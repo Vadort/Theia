@@ -1,0 +1,236 @@
+"""API Ingest : configuration des sources réservée aux administrateurs, validation des paramètres SRT,
+phrase secrète jamais renvoyée ni journalisée, suivi limité aux dossiers lisibles, relance sans doublon."""
+import logging
+import time
+import uuid
+
+import pytest
+
+from mam.auth import hash_password
+from mam.ingest import HEARTBEAT_KEY
+from mam.models import Asset, FolderGrant, FolderRole, IngestRecording, IngestSource, User
+from mam.permissions import create_folder
+
+PASSWORD = "mot de passe solide"
+SECRET = "phrase-secrete-srt-42"
+
+
+@pytest.fixture
+def world(ctx, monkeypatch):
+    monkeypatch.setenv("INGEST_PORT_MIN", "9000")
+    monkeypatch.setenv("INGEST_PORT_MAX", "9003")
+    client, storage, Session, queue = ctx
+    with Session() as s:
+        people = {}
+        for name, admin in (("admin", True), ("contrib", False), ("lecteur", False), ("autre", False)):
+            people[name] = User(email=f"{name}@example.org", password_hash=hash_password(PASSWORD), is_admin=admin)
+            s.add(people[name])
+        s.flush()
+        direct = create_folder(s, "Direct", None)
+        prive = create_folder(s, "Privé", None)
+        s.add_all([FolderGrant(folder_id=direct.id, user_id=people["contrib"].id, role=FolderRole.EDITOR),
+                   FolderGrant(folder_id=direct.id, user_id=people["lecteur"].id, role=FolderRole.READER)])
+        s.commit()
+        folders = {"direct": direct.id, "prive": prive.id}
+
+    def login(name):
+        r = client.post("/auth/login", json={"email": f"{name}@example.org", "password": PASSWORD})
+        return {"Authorization": f"Bearer {r.json()['access_token']}"}
+    return client, Session, queue, folders, login
+
+
+def body(fid, **over):
+    b = {"name": "Plateau A", "protocol": "srt", "folder_id": str(fid),
+         "config": {"port": 9000, "latency_ms": 200, "key_length": 16, "passphrase": SECRET}}
+    b.update(over)
+    return b
+
+
+def test_admin_creates_source_secret_never_returned(world, caplog):
+    client, Session, _, folders, login = world
+    h = login("admin")
+    with caplog.at_level(logging.INFO):
+        r = client.post("/ingest/sources", headers=h, json=body(folders["direct"]))
+    assert r.status_code == 201, r.text
+    src = r.json()
+    assert src["listen_port"] == 9000 and src["config"] == {"latency_ms": 200, "key_length": 16}
+    assert src["secret_set"] is True and SECRET not in r.text
+    assert src["address"].startswith("srt://") and ":9000?mode=caller" in src["address"] and SECRET not in src["address"]
+    assert src["state"] == "offline"                                     # service d'enregistrement absent
+    assert SECRET not in caplog.text
+    listed = client.get("/ingest/sources", headers=h).json()
+    assert SECRET not in str(listed) and listed["service_online"] is False
+    with Session() as s:
+        assert s.get(IngestSource, uuid.UUID(src["id"])).secret == SECRET  # transmis au service seulement
+
+
+def test_service_online_from_heartbeat(world):
+    client, _, queue, folders, login = world
+    h = login("admin")
+    client.post("/ingest/sources", headers=h, json=body(folders["direct"]))
+    queue.r.set(HEARTBEAT_KEY, str(time.time()))
+    listed = client.get("/ingest/sources", headers=h).json()
+    assert listed["service_online"] is True and listed["items"][0]["state"] == "stopped"
+
+
+@pytest.mark.parametrize("over,field", [
+    ({"config": {"port": 8999, "passphrase": SECRET}}, "port"),                   # hors plage ouverte
+    ({"config": {"port": 9004, "passphrase": SECRET}}, "port"),
+    ({"config": {"port": "9000", "passphrase": SECRET}}, "port"),                 # pas un entier
+    ({"config": {"passphrase": SECRET}}, "port"),                                 # port manquant
+    ({"config": {"port": 9000}}, "passphrase"),                                   # chiffrement obligatoire
+    ({"config": {"port": 9000, "passphrase": "court"}}, "passphrase"),            # < 10 caractères
+    ({"config": {"port": 9000, "passphrase": "x" * 80}}, "passphrase"),           # > 79
+    ({"config": {"port": 9000, "passphrase": "phrase accentuée é"}}, "passphrase"),
+    ({"config": {"port": 9000, "passphrase": SECRET, "latency_ms": 5}}, "latency_ms"),
+    ({"config": {"port": 9000, "passphrase": SECRET, "latency_ms": 9000}}, "latency_ms"),
+    ({"config": {"port": 9000, "passphrase": SECRET, "key_length": 20}}, "key_length"),
+    ({"protocol": "rtmp"}, "protocol"),                                           # connecteur inexistant
+    ({"name": "   "}, "name"),
+    ({"name": "a\x00b"}, "name"),
+    ({"folder_id": str(uuid.uuid4())}, "folder_id"),
+    ({"max_duration_seconds": 5}, "max_duration_seconds"),
+    ({"max_bytes": 10 ** 15}, "max_bytes"),
+])
+def test_invalid_source_refused(world, over, field):
+    client, Session, _, folders, login = world
+    r = client.post("/ingest/sources", headers=login("admin"), json=body(folders["direct"], **over))
+    assert r.status_code == 422, r.text
+    assert field in r.json()["detail"][0]["loc"]
+    with Session() as s:
+        assert s.query(IngestSource).count() == 0
+
+
+def test_port_and_name_unique(world):
+    client, _, _, folders, login = world
+    h = login("admin")
+    assert client.post("/ingest/sources", headers=h, json=body(folders["direct"])).status_code == 201
+    r = client.post("/ingest/sources", headers=h, json=body(folders["direct"], name="Plateau B"))
+    assert r.status_code == 422 and "déjà utilisé" in r.text                       # même port
+    r = client.post("/ingest/sources", headers=h, json=body(folders["direct"], config={"port": 9001, "passphrase": SECRET}))
+    assert r.status_code == 409                                                     # même nom
+
+
+def test_only_admins_configure(world):
+    client, _, _, folders, login = world
+    for who in ("contrib", "lecteur"):
+        h = login(who)
+        assert client.post("/ingest/sources", headers=h, json=body(folders["direct"])).status_code == 403
+    sid = client.post("/ingest/sources", headers=login("admin"), json=body(folders["direct"])).json()["id"]
+    h = login("contrib")
+    assert client.patch(f"/ingest/sources/{sid}", headers=h, json={"enabled": False}).status_code == 403
+    assert client.delete(f"/ingest/sources/{sid}", headers=h).status_code == 403
+    assert client.post("/ingest/sources", json=body(folders["direct"])).status_code == 401
+    # un token d'API, même d'un administrateur, ne configure pas l'ingest
+    ha = login("admin")
+    token = client.post("/tokens", headers=ha, json={"name": "t", "scopes": ["read", "upload", "edit"], "expires_in_days": 1}).json()["token"]
+    assert client.post("/ingest/sources", headers={"Authorization": f"Bearer {token}"},
+                       json=body(folders["direct"], name="X", config={"port": 9002, "passphrase": SECRET})).status_code == 403
+
+
+def test_visibility_follows_folder_rights(world):
+    client, _, _, folders, login = world
+    ha = login("admin")
+    client.post("/ingest/sources", headers=ha, json=body(folders["direct"]))
+    client.post("/ingest/sources", headers=ha, json=body(folders["prive"], name="Régie privée",
+                                                         config={"port": 9001, "passphrase": SECRET}))
+    contrib = client.get("/ingest/sources", headers=login("contrib")).json()["items"]
+    assert [s["name"] for s in contrib] == ["Plateau A"]
+    assert contrib[0]["address"] and contrib[0]["listen_port"] == 9000 and not contrib[0]["can_manage"]   # peut déposer
+    lecteur = client.get("/ingest/sources", headers=login("lecteur")).json()["items"]
+    assert [s["name"] for s in lecteur] == ["Plateau A"]
+    assert lecteur[0]["address"] is None and lecteur[0]["config"] is None and lecteur[0]["listen_port"] is None
+    assert client.get("/ingest/sources", headers=login("autre")).json()["items"] == []
+
+
+def test_update_keeps_secret_and_bumps_revision(world):
+    client, Session, _, folders, login = world
+    h = login("admin")
+    sid = client.post("/ingest/sources", headers=h, json=body(folders["direct"])).json()["id"]
+    r = client.patch(f"/ingest/sources/{sid}", headers=h, json={"config": {"port": 9002, "latency_ms": 300}})
+    assert r.status_code == 200 and r.json()["listen_port"] == 9002 and r.json()["secret_set"]
+    with Session() as s:
+        src = s.get(IngestSource, uuid.UUID(sid))
+        assert src.secret == SECRET and src.revision == 2
+    client.patch(f"/ingest/sources/{sid}", headers=h, json={"name": "Plateau A bis"})
+    with Session() as s:
+        assert s.get(IngestSource, uuid.UUID(sid)).revision == 2                   # renommage : pas de relance
+    client.patch(f"/ingest/sources/{sid}", headers=h, json={"config": {"port": 9002, "passphrase": "nouvelle-phrase-99"}})
+    with Session() as s:
+        src = s.get(IngestSource, uuid.UUID(sid))
+        assert src.secret == "nouvelle-phrase-99" and src.revision == 3
+
+
+def test_folder_targeted_by_source_cannot_be_deleted(world):
+    client, _, _, folders, login = world
+    h = login("admin")
+    client.post("/ingest/sources", headers=h, json=body(folders["prive"]))
+    r = client.delete(f"/folders/{folders['prive']}", headers=h)
+    assert r.status_code == 409 and "ingest" in r.json()["detail"]
+
+
+def _recording(Session, folder_id, status="completed", **kw):
+    with Session() as s:
+        r = IngestRecording(source_name="Plateau A", protocol="srt", folder_id=folder_id, status=status,
+                            asset_id=uuid.uuid4(), **kw)
+        s.add(r)
+        s.commit()
+        return r.id, r.asset_id
+
+
+def test_recordings_filtered_by_rights(world):
+    client, Session, _, folders, login = world
+    _recording(Session, folders["direct"])
+    _recording(Session, folders["prive"], status="failed", error="dossier cible supprimé")
+    admin = client.get("/ingest/recordings", headers=login("admin")).json()
+    assert admin["total"] == 2 and admin["counts"]["failed"] == 1
+    contrib = client.get("/ingest/recordings", headers=login("contrib")).json()
+    assert contrib["total"] == 1 and contrib["counts"] == {"receiving": 0, "finalizing": 0, "completed": 1, "failed": 0}
+    assert contrib["items"][0]["asset_id"] is None                              # média absent (supprimé)
+    assert client.get("/ingest/recordings", headers=login("autre")).json()["total"] == 0
+    assert client.get("/ingest/recordings?status=bidon", headers=login("admin")).status_code == 422
+
+
+def test_retry_failed_recording(world, tmp_path):
+    client, Session, _, folders, login = world
+    part = tmp_path / "x.part"
+    part.write_bytes(b"ts")
+    rid, _ = _recording(Session, folders["direct"], status="failed", error="stockage", local_path=str(part), attempts=5)
+    done, _ = _recording(Session, folders["direct"])
+    assert client.post(f"/ingest/recordings/{rid}/retry", headers=login("contrib")).status_code == 403
+    h = login("admin")
+    listed = {i["id"]: i for i in client.get("/ingest/recordings", headers=h).json()["items"]}
+    assert listed[str(rid)]["can_retry"] and not listed[str(done)]["can_retry"]
+    assert client.post(f"/ingest/recordings/{rid}/retry", headers=h).status_code == 202
+    with Session() as s:
+        r = s.get(IngestRecording, rid)
+        assert r.status == "finalizing" and r.attempts == 0
+    assert client.post(f"/ingest/recordings/{rid}/retry", headers=h).status_code == 409    # déjà relancé
+    assert client.post(f"/ingest/recordings/{done}/retry", headers=h).status_code == 409
+
+
+def test_recording_links_existing_asset(world):
+    client, Session, _, folders, login = world
+    rid, asset_id = _recording(Session, folders["direct"])
+    with Session() as s:
+        s.add(Asset(id=asset_id, title="t", filename="t.ts", mime_type="video/mp2t", size_bytes=1,
+                    storage_key=f"originals/{asset_id}", folder_id=folders["direct"]))
+        s.commit()
+    item = client.get("/ingest/recordings", headers=login("lecteur")).json()["items"][0]
+    assert item["asset_id"] == str(asset_id)
+
+
+def test_delete_source_keeps_history(world):
+    client, Session, _, folders, login = world
+    h = login("admin")
+    sid = client.post("/ingest/sources", headers=h, json=body(folders["direct"])).json()["id"]
+    _recording(Session, folders["direct"], source_id=uuid.UUID(sid))
+    assert client.delete(f"/ingest/sources/{sid}", headers=h).status_code == 204
+    assert client.get("/ingest/sources", headers=h).json()["items"] == []
+    assert client.get("/ingest/recordings", headers=h).json()["total"] == 1
+
+
+def test_protocols_listed(world):
+    client, _, _, _, login = world
+    p = client.get("/ingest/protocols", headers=login("lecteur")).json()
+    assert p[0]["protocol"] == "srt" and p[0]["transport"] == "udp" and (p[0]["port_min"], p[0]["port_max"]) == (9000, 9003)

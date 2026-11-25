@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_admin
 from mam.auth import Principal
-from mam.models import Asset, AuditEvent, Folder, FolderGrant, FolderRole, User
+from mam.models import Asset, AuditEvent, Folder, FolderGrant, FolderRole, User, IngestSource
 from mam.permissions import (LEVEL_ROLES, AccessLevel, Right, access_level, create_folder, effective_rights,
                              folder_rights_map, role_level)
 
@@ -175,6 +175,8 @@ def delete(folder_id: uuid.UUID, principal: Annotated[Principal, Depends(get_ses
     if db.scalar(select(exists().where(Folder.parent_id == folder.id))) or \
             db.scalar(select(exists().where(Asset.folder_id == folder.id))):
         raise HTTPException(status.HTTP_409_CONFLICT, "dossier non vide (sous-dossiers ou assets)")
+    if db.scalar(select(exists().where(IngestSource.folder_id == folder.id))):
+        raise HTTPException(status.HTTP_409_CONFLICT, "dossier cible d'une source d'ingest : changez d'abord le dossier de la source")
     db.delete(folder)  # grants et tokens limités à ce dossier : supprimés en cascade
     db.commit()
     audit_event(db, "folder_deleted", user_id=str(principal.user.id), target_type="folder", target_id=str(folder_id))

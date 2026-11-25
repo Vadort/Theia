@@ -1,0 +1,369 @@
+"""Ingest : sources de flux (SRT pour l'instant) et enregistrements reçus.
+
+- Configuration des sources (création, modification, suppression) : administrateurs connectés par session.
+  Les paramètres propres au protocole sont validés par son connecteur (mam.ingest.connectors) ; la phrase
+  secrète n'est jamais renvoyée (`secret_set: true`) ni journalisée.
+- Suivi : chaque personne voit les sources et enregistrements des dossiers cibles qu'elle peut lire ;
+  l'adresse de connexion est donnée à qui peut déposer dans le dossier cible (droit `upload`).
+- L'enregistrement lui-même est fait par le service `ingest` (mam.ingest.recorder), jamais par l'API.
+"""
+import logging
+import time
+import uuid
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from mam.api.deps import audit_event, get_db, require_admin, require_scope
+from mam.auth import Principal
+from mam.config import get_settings
+from mam.ingest import HEARTBEAT_KEY
+from mam.ingest.connectors import ConfigError, get_connector, port_range, protocols
+from mam.models import Asset, Folder, IngestRecording, IngestSource
+from mam.permissions import ALL_RIGHTS, Right, folder_rights_map
+from mam.queue import TaskQueue, get_queue
+
+log = logging.getLogger("mam.api.ingest")
+router = APIRouter(prefix="/ingest", tags=["ingest"])
+HEARTBEAT_STALE_SECONDS = 20
+
+
+def field_error(loc: list[str], message: str, code: int = 422) -> HTTPException:
+    """Même forme que les erreurs de validation FastAPI : l'interface rattache le message au champ."""
+    return HTTPException(code, [{"loc": ["body", *loc], "msg": message, "type": "value_error"}])
+
+
+def _clean_name(name: str) -> str:
+    if any(ord(c) < 32 or ord(c) == 127 for c in name):
+        raise field_error(["name"], "le nom contient des caractères de contrôle")
+    name = " ".join(name.split())
+    if not name:
+        raise field_error(["name"], "nom obligatoire")
+    if len(name) > 100:
+        raise field_error(["name"], "100 caractères au plus")
+    return name
+
+
+# --- Schémas ---------------------------------------------------------------------------------------
+
+class SourceIn(BaseModel):
+    name: str = Field(max_length=200)
+    protocol: str = Field(max_length=32)
+    folder_id: uuid.UUID
+    enabled: bool = True
+    max_duration_seconds: int | None = Field(None, description="défaut et maximum : INGEST_MAX_DURATION_SECONDS")
+    max_bytes: int | None = Field(None, description="défaut et maximum : INGEST_MAX_BYTES")
+    config: dict[str, Any] = Field(default_factory=dict, description="paramètres du protocole (SRT : port, latency_ms, key_length, passphrase)")
+
+
+class SourcePatch(BaseModel):
+    name: str | None = Field(None, max_length=200)
+    folder_id: uuid.UUID | None = None
+    enabled: bool | None = None
+    max_duration_seconds: int | None = None
+    max_bytes: int | None = None
+    config: dict[str, Any] | None = None
+
+
+class SourceOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    protocol: str
+    protocol_label: str
+    enabled: bool
+    folder_id: uuid.UUID
+    state: str = Field(description="stopped | listening | receiving | error | offline (service d'ingest injoignable)")
+    state_message: str | None
+    state_at: datetime | None
+    # Visibles des administrateurs et des personnes pouvant déposer dans le dossier cible
+    listen_port: int | None = None
+    transport: str | None = None
+    config: dict | None = None
+    secret_set: bool | None = None
+    address: str | None = Field(None, description="adresse à saisir dans l'émetteur (sans la phrase secrète)")
+    max_duration_seconds: int | None = None
+    max_bytes: int | None = None
+    current_recording_id: uuid.UUID | None = None
+    can_manage: bool = False
+
+
+class SourceListOut(BaseModel):
+    items: list[SourceOut]
+    service_online: bool = Field(description="le service d'enregistrement a donné signe de vie récemment")
+
+
+class ProtocolOut(BaseModel):
+    protocol: str
+    label: str
+    transport: str
+    port_min: int
+    port_max: int
+    max_duration_seconds: int
+    max_bytes: int
+
+
+class RecordingOut(BaseModel):
+    id: uuid.UUID
+    source_id: uuid.UUID | None
+    source_name: str
+    protocol: str
+    folder_id: uuid.UUID | None
+    status: str = Field(description="receiving | finalizing | completed | failed")
+    started_at: datetime
+    ended_at: datetime | None
+    bytes_received: int
+    duration_seconds: float | None
+    end_reason: str | None
+    error: str | None
+    attempts: int
+    asset_id: uuid.UUID | None = Field(description="média créé (null tant qu'il ne l'est pas, ou s'il a été supprimé)")
+    can_retry: bool
+
+
+class RecordingListOut(BaseModel):
+    items: list[RecordingOut]
+    total: int
+    limit: int
+    offset: int
+    counts: dict[str, int]
+
+
+# --- Outils ----------------------------------------------------------------------------------------
+
+def service_online(queue: TaskQueue) -> bool:
+    try:
+        beat = queue.r.get(HEARTBEAT_KEY)
+    except Exception:
+        return False
+    return bool(beat) and time.time() - float(beat) < HEARTBEAT_STALE_SECONDS
+
+
+def _rights(db: Session, principal: Principal):
+    if principal.user.is_admin and not principal.is_token:
+        return lambda folder_id: ALL_RIGHTS
+    rights = folder_rights_map(db, principal)
+    return lambda folder_id: rights.get(folder_id, frozenset())
+
+
+def _host(request: Request) -> str:
+    return get_settings().ingest_public_host or (request.url.hostname or "IP_DU_SERVEUR")
+
+
+def _source_out(db: Session, s: IngestSource, rights: frozenset, admin: bool, online: bool, host: str) -> SourceOut:
+    connector = get_connector(s.protocol)
+    out = SourceOut(id=s.id, name=s.name, protocol=s.protocol, protocol_label=connector.label, enabled=s.enabled,
+                    folder_id=s.folder_id, state=s.state if (online or not s.enabled) else "offline",
+                    state_message=s.state_message if online or not s.enabled else
+                    "Le service d'enregistrement ne répond pas : aucune réception possible pour l'instant.",
+                    state_at=s.state_at, can_manage=admin)
+    if not s.enabled:
+        out.state = "stopped"
+    if admin or Right.UPLOAD in rights:
+        out.listen_port, out.transport, out.config = s.listen_port, connector.transport, dict(s.config or {})
+        out.secret_set = bool(s.secret)
+        out.address = connector.address_hint(host, s.listen_port, s.config or {})
+        out.max_duration_seconds, out.max_bytes = s.max_duration_seconds, s.max_bytes
+    out.current_recording_id = db.scalar(select(IngestRecording.id).where(
+        IngestRecording.source_id == s.id, IngestRecording.status == "receiving").limit(1))
+    return out
+
+
+def _limits(duration: int | None, size: int | None) -> tuple[int, int]:
+    s = get_settings()
+    duration = s.ingest_max_duration_seconds if duration is None else duration
+    size = s.ingest_max_bytes if size is None else size
+    if not 10 <= duration <= s.ingest_max_duration_seconds:
+        raise field_error(["max_duration_seconds"], f"durée maximale entre 10 s et {s.ingest_max_duration_seconds} s")
+    if not 1024 ** 2 <= size <= s.ingest_max_bytes:
+        raise field_error(["max_bytes"], f"taille maximale entre 1 Mio et {s.ingest_max_bytes} octets")
+    return duration, size
+
+
+def _validate_config(db: Session, protocol: str, data: dict, source: IngestSource | None):
+    try:
+        connector = get_connector(protocol)
+    except ConfigError as exc:
+        raise field_error(["protocol"], str(exc)) from None
+    others = select(IngestSource.listen_port).where(IngestSource.listen_port.is_not(None))
+    if source is not None:
+        others = others.where(IngestSource.id != source.id)
+    try:
+        return connector.validate(data, current=source.config if source else None,
+                                  has_secret=bool(source and source.secret), ports_in_use=set(db.scalars(others)))
+    except ConfigError as exc:
+        raise field_error(["config", exc.field], str(exc)) from None
+
+
+def _target_folder(db: Session, folder_id: uuid.UUID) -> Folder:
+    folder = db.get(Folder, folder_id)
+    if folder is None:
+        raise field_error(["folder_id"], "dossier introuvable")
+    return folder
+
+
+def _commit_unique(db: Session) -> None:
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise field_error(["name"], "nom ou port déjà utilisé par une autre source", 409) from None
+
+
+# --- Routes -----------------------------------------------------------------------------------------
+
+@router.get("/protocols", response_model=list[ProtocolOut])
+def list_protocols(principal: Annotated[Principal, Depends(require_scope("read"))]) -> list[ProtocolOut]:
+    lo, hi = port_range()
+    s = get_settings()
+    return [ProtocolOut(protocol=c.protocol, label=c.label, transport=c.transport, port_min=lo, port_max=hi,
+                        max_duration_seconds=s.ingest_max_duration_seconds, max_bytes=s.ingest_max_bytes)
+            for c in protocols()]
+
+
+@router.get("/sources", response_model=SourceListOut)
+def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
+                 queue: Annotated[TaskQueue, Depends(get_queue)],
+                 principal: Annotated[Principal, Depends(require_scope("read"))]) -> SourceListOut:
+    rights = _rights(db, principal)
+    admin = principal.user.is_admin and not principal.is_token
+    online = service_online(queue)
+    host = _host(request)
+    items = [_source_out(db, s, rights(s.folder_id), admin, online, host)
+             for s in db.scalars(select(IngestSource).order_by(IngestSource.name))
+             if admin or Right.READ in rights(s.folder_id)]
+    return SourceListOut(items=items, service_online=online)
+
+
+@router.post("/sources", response_model=SourceOut, status_code=status.HTTP_201_CREATED)
+def create_source(body: SourceIn, request: Request, db: Annotated[Session, Depends(get_db)],
+                  queue: Annotated[TaskQueue, Depends(get_queue)],
+                  principal: Annotated[Principal, Depends(require_admin)]) -> SourceOut:
+    name = _clean_name(body.name)
+    folder = _target_folder(db, body.folder_id)
+    duration, size = _limits(body.max_duration_seconds, body.max_bytes)
+    cfg = _validate_config(db, body.protocol, body.config, None)
+    source = IngestSource(name=name, protocol=body.protocol, folder_id=folder.id, enabled=body.enabled,
+                          listen_port=cfg.listen_port, config=cfg.config, secret=cfg.secret,
+                          max_duration_seconds=duration, max_bytes=size, created_by=principal.user.id)
+    db.add(source)
+    _commit_unique(db)
+    audit_event(db, "ingest_source_created", user_id=str(principal.user.id), target_type="ingest_source",
+                target_id=str(source.id), protocol=source.protocol, port=source.listen_port, folder_id=str(folder.id))
+    return _source_out(db, source, ALL_RIGHTS, True, service_online(queue), _host(request))
+
+
+@router.patch("/sources/{source_id}", response_model=SourceOut)
+def update_source(source_id: uuid.UUID, body: SourcePatch, request: Request, db: Annotated[Session, Depends(get_db)],
+                  queue: Annotated[TaskQueue, Depends(get_queue)],
+                  principal: Annotated[Principal, Depends(require_admin)]) -> SourceOut:
+    source = db.get(IngestSource, source_id)
+    if source is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "source introuvable")
+    changed = []
+    if body.name is not None and _clean_name(body.name) != source.name:
+        source.name = _clean_name(body.name)
+        changed.append("name")
+    if body.folder_id is not None and body.folder_id != source.folder_id:
+        source.folder_id = _target_folder(db, body.folder_id).id
+        changed.append("folder_id")
+    if body.enabled is not None and body.enabled != source.enabled:
+        source.enabled = body.enabled
+        changed.append("enabled")
+    if body.max_duration_seconds is not None or body.max_bytes is not None:
+        duration, size = _limits(body.max_duration_seconds if body.max_duration_seconds is not None else source.max_duration_seconds,
+                                 body.max_bytes if body.max_bytes is not None else source.max_bytes)
+        if (duration, size) != (source.max_duration_seconds, source.max_bytes):
+            source.max_duration_seconds, source.max_bytes = duration, size
+            changed.append("limits")
+    if body.config is not None:
+        cfg = _validate_config(db, source.protocol, body.config, source)
+        if cfg.listen_port != source.listen_port or cfg.config != source.config or not cfg.keep_secret:
+            source.listen_port, source.config = cfg.listen_port, cfg.config
+            if not cfg.keep_secret:
+                source.secret = cfg.secret
+            changed.append("config")
+    if changed:
+        if set(changed) - {"name"}:
+            source.revision = IngestSource.revision + 1       # le service relance l'écoute
+        _commit_unique(db)
+        db.refresh(source)
+        audit_event(db, "ingest_source_updated", user_id=str(principal.user.id), target_type="ingest_source",
+                    target_id=str(source.id), changed=changed)
+    return _source_out(db, source, ALL_RIGHTS, True, service_online(queue), _host(request))
+
+
+@router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_source(source_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                  principal: Annotated[Principal, Depends(require_admin)]) -> Response:
+    """Supprime la source ; une réception en cours est arrêtée et ce qui a été reçu est enregistré.
+    L'historique des enregistrements est conservé."""
+    source = db.get(IngestSource, source_id)
+    if source is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "source introuvable")
+    name = source.name
+    db.delete(source)
+    db.commit()
+    audit_event(db, "ingest_source_deleted", user_id=str(principal.user.id), target_type="ingest_source",
+                target_id=str(source_id), source_name=name)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/recordings", response_model=RecordingListOut)
+def list_recordings(db: Annotated[Session, Depends(get_db)],
+                    principal: Annotated[Principal, Depends(require_scope("read"))],
+                    source_id: Annotated[uuid.UUID | None, Query()] = None,
+                    status_: Annotated[str | None, Query(alias="status", pattern="^(receiving|finalizing|completed|failed)$")] = None,
+                    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+                    offset: Annotated[int, Query(ge=0, le=10_000)] = 0) -> RecordingListOut:
+    admin = principal.user.is_admin and not principal.is_token
+    visible = []
+    if not admin:
+        readable = [fid for fid, r in folder_rights_map(db, principal).items() if Right.READ in r]
+        visible.append(IngestRecording.folder_id.in_(readable))
+    counts = dict(db.execute(select(IngestRecording.status, func.count()).where(*visible)
+                             .group_by(IngestRecording.status)).all())
+    filters = list(visible)
+    if source_id:
+        filters.append(IngestRecording.source_id == source_id)
+    if status_:
+        filters.append(IngestRecording.status == status_)
+    q = select(IngestRecording).where(*filters)
+    total = db.scalar(select(func.count()).select_from(IngestRecording).where(*filters))
+    rows = list(db.scalars(q.order_by(IngestRecording.started_at.desc()).limit(limit).offset(offset)))
+    existing = set(db.scalars(select(Asset.id).where(Asset.id.in_([r.asset_id for r in rows if r.asset_id]))))
+    items = [RecordingOut(id=r.id, source_id=r.source_id, source_name=r.source_name, protocol=r.protocol,
+                          folder_id=r.folder_id, status=r.status, started_at=r.started_at, ended_at=r.ended_at,
+                          bytes_received=r.bytes_received, duration_seconds=r.duration_seconds,
+                          end_reason=r.end_reason, error=r.error, attempts=r.attempts,
+                          asset_id=r.asset_id if r.asset_id in existing else None,
+                          can_retry=admin and r.status == "failed" and bool(r.local_path))
+             for r in rows]
+    return RecordingListOut(items=items, total=total, limit=limit, offset=offset,
+                            counts={k: counts.get(k, 0) for k in ("receiving", "finalizing", "completed", "failed")})
+
+
+@router.post("/recordings/{recording_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+def retry_recording(recording_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                    principal: Annotated[Principal, Depends(require_admin)]) -> dict:
+    """Relance la finalisation d'un enregistrement en échec dont le fichier est encore sur le serveur
+    d'ingest (stockage revenu, dossier cible recréé…). Même identifiant d'asset : aucun doublon."""
+    r = db.get(IngestRecording, recording_id)
+    if r is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "enregistrement introuvable")
+    if r.status != "failed" or not r.local_path:
+        raise HTTPException(status.HTTP_409_CONFLICT, "rien à relancer (enregistrement non en échec, ou fichier absent)")
+    if r.folder_id is None or db.get(Folder, r.folder_id) is None:
+        source = db.get(IngestSource, r.source_id) if r.source_id else None
+        if source is None:
+            raise HTTPException(status.HTTP_409_CONFLICT, "dossier cible supprimé et source absente : relance impossible")
+        r.folder_id = source.folder_id                         # dossier actuel de la source
+    r.status, r.attempts, r.error = "finalizing", 0, None
+    db.commit()
+    audit_event(db, "ingest_recording_retried", user_id=str(principal.user.id), target_type="ingest_recording",
+                target_id=str(r.id))
+    return {"status": "finalizing"}

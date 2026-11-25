@@ -65,6 +65,16 @@ class Settings:
     login_window_seconds: int = field(default_factory=lambda: int(_env("LOGIN_WINDOW_SECONDS", "900")))
     # Accès aux médias depuis le navigateur (<video>, <img>) : jeton court lié à la session
     media_token_ttl_seconds: int = field(default_factory=lambda: int(_env("MEDIA_TOKEN_TTL_SECONDS", "3600")))
+    # Ingest (service d'enregistrement) : plage de ports ouverte (UDP pour SRT), limites et espace disque
+    ingest_port_min: int = field(default_factory=lambda: int(_env("INGEST_PORT_MIN", "9000")))
+    ingest_port_max: int = field(default_factory=lambda: int(_env("INGEST_PORT_MAX", "9003")))
+    ingest_work_root: str = field(default_factory=lambda: _env("INGEST_WORK_ROOT", "/ingest"))
+    ingest_max_duration_seconds: int = field(default_factory=lambda: int(_env("INGEST_MAX_DURATION_SECONDS", str(4 * 3600))))
+    ingest_max_bytes: int = field(default_factory=lambda: int(_env("INGEST_MAX_BYTES", str(4 * 1024 ** 3))))
+    ingest_min_free_bytes: int = field(default_factory=lambda: int(_env("INGEST_MIN_FREE_BYTES", str(2 * 1024 ** 3))))
+    ingest_poll_seconds: float = field(default_factory=lambda: float(_env("INGEST_POLL_SECONDS", "3")))
+    # Adresse donnée aux émetteurs dans l'interface (IP ou nom du serveur) ; vide : nom de l'hôte de la page
+    ingest_public_host: str = field(default_factory=lambda: _env("INGEST_PUBLIC_HOST"))
 
 
 def get_settings() -> Settings:

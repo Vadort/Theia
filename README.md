@@ -21,6 +21,9 @@ mam/
   auth.py            # mots de passe, sessions, limitation des tentatives
   api/auth_routes.py # routes /auth et /users
   cli.py             # commandes d'administration (create-user)
+  ingest/connectors.py # interface commune des connecteurs d'ingest et registre
+  ingest/srt.py      # connecteur SRT (écoute, chiffrement, diagnostic)
+  ingest/recorder.py # service ingest : réception, enregistrement, finalisation sans doublon
 migrations/          # Alembic
 tests/               # pytest
 deploy/k8s/          # Kustomize : base, overlay Minikube, exemples HPA
@@ -48,6 +51,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `INDEXER_CPUS` / `INDEXER_MEMORY` | limites Compose du conteneur indexer (défauts 0.5, 256m) |
 | `TRANSCODER_CPUS` / `TRANSCODER_MEMORY` | limites Compose de chaque conteneur transcoder (défauts 2, 1g) |
 | `FFMPEG_RUNNER` / `LAUNCHER_TOKEN` / `FFMPEG_MAX_CONTAINERS` / `FFMPEG_CONTAINER_CPUS` / `FFMPEG_CONTAINER_MEMORY` / `FFMPEG_CONTAINER_PIDS` / `DOCKER_GID` | jobs FFmpeg en conteneurs dédiés, voir « Jobs FFmpeg en conteneurs dédiés » |
+| `INGEST_PORT_MIN` / `INGEST_PORT_MAX` (9000–9003) / `INGEST_BIND` (127.0.0.1) / `INGEST_PUBLIC_HOST` / `INGEST_MAX_DURATION_SECONDS` (14400) / `INGEST_MAX_BYTES` (4 Gio) / `INGEST_MIN_FREE_BYTES` (2 Gio) / `INGEST_WORK_ROOT` (/ingest) | ingest SRT : plage de ports UDP d'écoute, adresse publiée, adresse affichée aux émetteurs, limites par enregistrement et espace disque à préserver ; voir « Ingest de flux SRT » |
 | `MAM_ENV` | environnement inscrit dans le champ `environment` de chaque log JSON (défaut `development` ; mettre `production` en production) |
 | `LOG_FORMAT` | `json` (défaut, une ligne JSON par événement sur stdout) ou `text` |
 | `LOG_LEVEL` | niveau de log (défaut `INFO`) |
@@ -204,11 +208,12 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 | Écran | Accessible à | Contenu |
 |---|---|---|
 | Connexion | tous | messages distincts : identifiants refusés, trop de tentatives, session expirée, déconnexion |
-| En-tête (toutes les pages) | connectés | navigation **Accueil · Médias · Jobs · Dossiers** (gestion, administrateurs et responsables) **· Activité** ; **recherche** de médias (touche `/`) ouvrant les résultats dans « Médias » ; bouton **Déposer** (droit de dépôt) ; compte : « Mon compte », « Utilisateurs » (administrateurs), déconnexion |
+| En-tête (toutes les pages) | connectés | navigation **Accueil · Médias · Jobs · Ingest** (administrateurs et droit de dépôt) **· Dossiers** (gestion, administrateurs et responsables) **· Activité** ; **recherche** de médias (touche `/`) ouvrant les résultats dans « Médias » ; bouton **Déposer** (droit de dépôt) ; compte : « Mon compte », « Utilisateurs » (administrateurs), déconnexion |
 | Accueil | connectés | point d'entrée vers les quatre espaces : recherche, médias par statut, jobs par état (lien vers les échecs à relancer), dossiers accessibles avec votre niveau d'accès, derniers médias, état des services |
 | Médias | connectés | arborescence, recherche, filtres type et statut, tri, pagination serveur, vues liste et vignettes, mode dégradé signalé ; classement par glisser-déposer d'un média sur un dossier (cibles acceptées et refusées signalées pendant le glissement ; droit « Modification » sur les deux dossiers) |
 | Fiche média | droit `read` | lecteur vidéo (proxy) et vignette, téléchargement de l'original, statut d'indexation et des jobs avec avancement, métadonnées techniques et **métadonnées personnalisées** (paires clé/valeur lisibles par tous, ajoutées, modifiées ou retirées avec le droit `edit` ; erreurs signalées par champ ; actualisation automatique suspendue pendant la saisie), actualisation automatique pendant le traitement, relance globale ou par job — vignette, proxy (`edit`), suppression confirmée (`delete`) |
 | Jobs | connectés (jobs des médias lisibles) | générations de vignettes et transcodages des proxys : état, avancement, tentatives, dernière erreur, média associé ; compteurs par état, filtres, pagination serveur, actualisation automatique. Relance d'un job en échec (`edit`) par le bouton « Relancer » ou par le menu contextuel (clic droit, touche Menu ou Maj+F10) |
+| Ingest | administrateurs (configuration) ; droit `upload` sur le dossier cible (adresse de connexion) ; droit `read` (suivi) | sources SRT : état (en écoute, réception en cours avec durée, taille et débit, erreur, service injoignable), diagnostic des connexions refusées (phrase secrète incorrecte), adresse à saisir dans l'émetteur ; création, modification, activation, suppression confirmée (administrateurs) avec erreurs par champ ; enregistrements : état, durée, taille, raison de fin, erreur, lien vers le média créé, relance de l'envoi d'un enregistrement en échec ; actualisation automatique |
 | Déposer | droit `upload` sur au moins un dossier | plusieurs fichiers, progression, annulation, nouvelle tentative, suivi jusqu'à l'indexation |
 | Activité | connectés ; journal d'audit pour les administrateurs | services, traitements en attente ou en échec, audit filtrable |
 | Dossiers et droits | administrateurs et responsables de dossier | création, renommage, suppression, rôles par utilisateur, exceptions `none` |
@@ -449,6 +454,38 @@ transcoder (worker) ──HTTP + jeton──▶ ffmpeg-launcher ──socket Doc
 Mise en place : `LAUNCHER_TOKEN` (secret) et `DOCKER_GID` (groupe du socket : `stat -c %g /var/run/docker.sock`) dans `.env` ; l'image des jobs est celle du service transcoder (`FFMPEG_JOB_IMAGE`, défaut `mam-transcoder:latest`, à adapter si `COMPOSE_PROJECT_NAME` n'est pas `mam`). Docker ≥ 26 requis (montage d'un sous-dossier de volume). Pour plus de débit : `FFMPEG_MAX_CONTAINERS` (jusqu'à 8) et ressources par conteneur, dans la limite des ressources du serveur ; `--scale transcoder=N` n'augmente pas la limite globale.
 
 ⚠ Le lanceur accède au socket Docker (équivalent root sur l'hôte) : il est seul à le faire, sans port publié, avec une API qui ne permet que des conteneurs FFmpeg restreints. **Kubernetes** : pas encore adapté (le transcoder y reste en `FFMPEG_RUNNER=local`) ; l'équivalent serait des `Job` Kubernetes créés avec un compte de service limité.
+
+## Ingest de flux SRT
+
+Le menu **Ingest** reçoit des vidéos en direct via **SRT** et les enregistre dans la médiathèque. Tests : `tests/test_ingest_api.py`, `tests/test_ingest_recorder.py` (dont un vrai flux SRT émis par FFmpeg), parcours e2e « Ingest SRT ».
+
+```
+émetteur (OBS, encodeur, ffmpeg) ──SRT/UDP chiffré──▶ service ingest (FFmpeg en écoute, copie sans réencodage)
+                                                        │ /ingest/<enregistrement>.part
+                                                        ▼ fin du flux
+                                   stockage objet ◀── finalisation ──▶ asset (dossier cible) ──▶ file « index » ──▶ vignette, proxy
+```
+
+| Point | Comportement |
+|---|---|
+| Architecture | Couche séparée de l'API : `mam/ingest/connectors.py` définit l'interface commune (validation des paramètres, commande d'enregistrement, diagnostic, adresse) et un registre ; `srt.py` est le premier connecteur. Un nouveau protocole (MXL, RTMP…) = un connecteur enregistré, sans toucher à l'API, au modèle ni au service. Les paramètres propres au protocole sont rangés dans `ingest_sources.config` (migration 0010). |
+| Service `ingest` | Un fil par source active : FFmpeg en mode *listener*, flux MPEG-TS **enregistré tel quel** (`-c copy`). Indépendant des workers de transcodage : une file FFmpeg saturée n'interrompt pas la réception ; l'enregistrement n'occupe pas de place parmi les 8 conteneurs de transcodage. **Une seule instance** (les ports d'écoute ne se partagent pas). |
+| Sécurité | Configuration réservée aux **administrateurs connectés par session** (un token d'API ne peut pas). **Chiffrement obligatoire** : phrase secrète de 10 à 79 caractères ASCII, AES-128/192/256 ; un émetteur sans la bonne phrase est refusé par SRT (affiché sur la source). La phrase n'est **jamais renvoyée par l'API ni journalisée** ; elle est stockée en clair dans PostgreSQL (le service doit la transmettre à SRT) : protéger les accès à la base et à ses sauvegardes. Options SRT passées à FFmpeg comme arguments séparés, jamais dans l'URL. |
+| Validation | Nom (1–100 caractères), dossier cible existant, port entier dans la plage ouverte (`INGEST_PORT_MIN`–`INGEST_PORT_MAX`, unique), latence 20–8 000 ms, longueur de clé 16/24/32, durée et taille maximales bornées par `INGEST_MAX_DURATION_SECONDS` et `INGEST_MAX_BYTES` ; erreurs 422 rattachées au champ. |
+| Droits | Suivi : sources et enregistrements des dossiers cibles lisibles (`read`) ; adresse de connexion : droit `upload` sur le dossier cible ; un dossier cible d'une source ne peut pas être supprimé (409). |
+| Fin d'un enregistrement | Émetteur déconnecté, durée ou taille maximale atteinte, espace disque sous `INGEST_MIN_FREE_BYTES` (arrêt propre, fichier conservé), source désactivée/modifiée/supprimée (ce qui a été reçu est enregistré), redémarrage du service (reprise au démarrage). Un flux vide ne crée pas de média. |
+| Reprise sans doublon | L'identifiant de l'asset est réservé dès le début de la réception : une finalisation relancée (stockage indisponible : 5 tentatives à délai croissant, puis « En échec » avec bouton **Relancer l'envoi**) réutilise le même identifiant et la même clé de stockage. |
+| Suivi du service | Battement de cœur dans Redis (`mam:ingest:heartbeat`) : l'interface affiche « Service d'enregistrement injoignable » s'il cesse. Journaux `mam.ingest` (Kibana) : réception commencée/terminée, média enregistré. FFmpeg s'arrête avec le service (aucun écouteur orphelin). |
+
+Émettre un flux de test (adresse affichée sur la source) :
+
+```bash
+ffmpeg -re -f lavfi -i testsrc=duration=30:size=1280x720:rate=25 -f lavfi -i sine=duration=30 -shortest \
+  -c:v libx264 -preset veryfast -g 50 -c:a aac -f mpegts -passphrase 'LA_PHRASE_SECRÈTE' -pbkeylen 16 \
+  'srt://IP_DU_SERVEUR:9000?mode=caller&latency=120000'
+```
+
+Ports : Compose publie `INGEST_PORT_MIN`–`INGEST_PORT_MAX`/**UDP** sur `INGEST_BIND` (défaut `127.0.0.1`, local uniquement). Recevoir depuis le réseau demande `INGEST_BIND=0.0.0.0` **et** l'ouverture de ces ports UDP au pare-feu : décision d'exploitation à prendre explicitement ; ne pas les exposer sur Internet sans filtrage des adresses sources. **Kubernetes** : service `ingest` pas encore fourni (il faudrait un Service UDP de type NodePort ou LoadBalancer et un volume pour `/ingest`).
 
 ## Logs
 

@@ -279,3 +279,21 @@ def test_real_ffmpeg_progress_errors_and_timeout(tmp_path):
     with pytest.raises(FFmpegTimeout):
         run_ffmpeg(["-f", "lavfi", "-i", "testsrc=duration=60:size=1280x720:rate=30", "-f", "null", "-"], 1,
                    on_progress=lambda f: None, duration=60.0)
+
+
+def test_real_ffmpeg_thumbnail_falls_back_when_seek_fails(env, tmp_path):
+    """MPEG-TS reçu en direct avec une seule image clé (au début) : le saut à 10 % échoue (FFmpeg en erreur) ;
+    la vignette est prise sur la première image au lieu de faire échouer le job."""
+    from mam.indexer.probe import run_ffprobe
+
+    src = tmp_path / "live.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=4:size=320x240:rate=25",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-g", "250", "-output_ts_offset", "1.4",
+                    "-f", "mpegts", str(src)], check=True, timeout=60)
+    Session, queue = env
+    asset_id = add_asset(Session, duration=4.0)
+    storage = FakeStorage(source=src.read_bytes())
+    t = Transcoder(Session, storage, queue, Profile(threads=1, thumbnail_width=160), timeout=60, probe=run_ffprobe)
+    run_one(t, queue, "thumbnail", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.READY and (d.width, d.height) == (160, 120)

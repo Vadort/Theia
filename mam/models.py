@@ -282,3 +282,68 @@ def _record_search_changes(session: Session, _flush_context, _instances) -> None
             asset.version = Asset.version + 1  # incrément atomique côté SQL
     for asset_id in touched | deleted:
         session.add(SearchOutbox(asset_id=asset_id))
+
+
+class IngestSource(Base):
+    """Source d'ingest (connecteur) : configuration saisie par un administrateur et état courant écrit par
+    le service d'enregistrement. `protocol` désigne le connecteur (mam.ingest.connectors) : « srt » pour
+    l'instant ; d'autres protocoles s'ajoutent sans modifier ce modèle (paramètres dans `config`).
+
+    `secret` (phrase secrète SRT…) n'est jamais renvoyé par l'API ni journalisé ; il reste lisible en base
+    (et dans ses sauvegardes) car le service d'enregistrement doit le transmettre au protocole."""
+
+    __tablename__ = "ingest_sources"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    protocol: Mapped[str] = mapped_column(String(32), index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    folder_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("folders.id", ondelete="RESTRICT"), index=True)
+    listen_port: Mapped[int | None] = mapped_column(Integer, unique=True)  # port d'écoute (UDP pour SRT)
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    secret: Mapped[str | None] = mapped_column(Text)
+    max_duration_seconds: Mapped[int] = mapped_column(Integer)
+    max_bytes: Mapped[int] = mapped_column(BigInteger)
+    # +1 à chaque modification : le service relance l'écoute avec la nouvelle configuration.
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # État écrit par le service d'enregistrement : stopped | listening | receiving | error
+    state: Mapped[str] = mapped_column(String(16), default="stopped", server_default="stopped")
+    state_message: Mapped[str | None] = mapped_column(Text)
+    state_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    folder: Mapped["Folder"] = relationship()
+
+
+class IngestRecording(Base):
+    """Un flux reçu par une source : réception → finalisation (envoi au stockage, création de l'asset) →
+    terminé ou en échec. `asset_id` est réservé avant l'envoi : une reprise après panne réutilise le même
+    identifiant et ne crée jamais de doublon. Conservé si la source est supprimée (nom recopié)."""
+
+    __tablename__ = "ingest_recordings"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    source_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("ingest_sources.id", ondelete="SET NULL"), index=True)
+    source_name: Mapped[str] = mapped_column(String(100))
+    protocol: Mapped[str] = mapped_column(String(32))
+    folder_id: Mapped[uuid.UUID | None] = mapped_column(index=True)  # dossier cible au moment de la réception
+    # receiving | finalizing | completed | failed
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    bytes_received: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    duration_seconds: Mapped[float | None] = mapped_column(Float)
+    # sender_closed | max_duration | max_bytes | disk_low | stopped | service_restart | error
+    end_reason: Mapped[str | None] = mapped_column(String(32))
+    error: Mapped[str | None] = mapped_column(Text)
+    local_path: Mapped[str | None] = mapped_column(String(512))  # interne au service, jamais exposé
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # finalisations tentées
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

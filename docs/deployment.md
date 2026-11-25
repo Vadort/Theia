@@ -34,7 +34,8 @@ Pour valider un environnement, commencez par `scripts/verify_stack.sh` (Compose)
 | Elasticsearch | oui | `elasticsearch:8.15.3` | StatefulSet `elasticsearch` et PVC 5 Gi | 9200 |
 | Kibana et Filebeat (logs) | Compose seulement (`docker-compose.logs.yml`, facultatif) | `kibana:8.15.3`, `filebeat:8.15.3` | **non** | 5601 |
 | Jaeger, OpenTelemetry | **non** | — | — | — |
-| Watchfolders, SRT, MXL | **non** | — | — | — |
+| Ingest SRT (menu Ingest, service `ingest`) | Compose seulement | `mam:dev` | **non** (README, « Ingest de flux SRT ») | 9000–9003/UDP (`INGEST_BIND`, défaut 127.0.0.1) |
+| Watchfolders, MXL | **non** | — | — | — |
 | Chart Helm | **non** | Kustomize uniquement | — | — |
 | Ingress, NetworkPolicy | exemple d'Ingress seulement (`deploy/k8s/examples/ingress`) | — | — | — |
 

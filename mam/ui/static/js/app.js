@@ -9,6 +9,7 @@ import * as activity from './views/activity.js';
 import * as assetView from './views/asset.js';
 import * as dashboard from './views/dashboard.js';
 import * as folders from './views/folders.js';
+import * as ingest from './views/ingest.js';
 import * as jobs from './views/jobs.js';
 import * as library from './views/library.js';
 import * as login from './views/login.js';
@@ -30,6 +31,7 @@ const routes = [
   { path: '/assets/:id', view: assetView, nav: 'library' },
   { path: '/upload', view: upload, nav: 'upload' },
   { path: '/jobs', view: jobs, nav: 'jobs' },
+  { path: '/ingest', view: ingest, nav: 'ingest' },
   { path: '/activity', view: activity, nav: 'activity' },
   { path: '/account', view: account, nav: 'account' },
   { path: '/admin/folders', view: folders, nav: 'folders' },

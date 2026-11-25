@@ -22,6 +22,7 @@ from mam.api.main import app
 from mam.auth import LoginLimiter, hash_password
 from mam.db import Base
 from mam.indexer.worker import Indexer
+from mam.ingest.recorder import Recorder
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, FolderGrant, FolderRole, User
 from mam.permissions import create_folder
 from mam.queue import TaskQueue, get_queue
@@ -30,6 +31,9 @@ from mam.transcoder.ffmpeg import Profile
 from mam.transcoder.worker import Transcoder
 
 HERE = Path(os.environ["MAM_E2E_DIR"])
+# Ingest SRT de démonstration : ports UDP locaux, poll rapide (lus par get_settings() à l'appel).
+os.environ.update({"INGEST_PORT_MIN": "19600", "INGEST_PORT_MAX": "19603", "INGEST_WORK_ROOT": str(HERE / "ingest"),
+                   "INGEST_POLL_SECONDS": "1", "INGEST_MIN_FREE_BYTES": str(1024 ** 2), "INGEST_PUBLIC_HOST": "127.0.0.1"})
 (HERE / "demo.db").unlink(missing_ok=True)
 # Une connexion par session (comme PostgreSQL en production) ; SQLite sérialise les écritures.
 engine = create_engine(f"sqlite:///{HERE / 'demo.db'}", connect_args={"check_same_thread": False, "timeout": 30})
@@ -128,6 +132,8 @@ indexer = Indexer(Session, storage, queue)
 transcoder = Transcoder(Session, storage, queue, Profile(threads=1, thumbnail_width=160, proxy_max_height=180), timeout=60)
 threading.Thread(target=worker, args=("index", indexer.handle), daemon=True).start()
 threading.Thread(target=worker, args=("derive", transcoder.handle), daemon=True).start()
+# Service d'enregistrement réel (FFmpeg en écoute SRT), comme le service « ingest » de Compose.
+threading.Thread(target=Recorder(Session, storage, queue).run_forever, args=(threading.Event(),), daemon=True).start()
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

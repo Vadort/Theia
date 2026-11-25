@@ -5,12 +5,13 @@
 const TOKEN_KEY = 'mam.session';
 
 export class ApiError extends Error {
-  constructor(kind, status, message, retryAfter = null) {
+  constructor(kind, status, message, retryAfter = null, fields = null) {
     super(message);
     this.name = 'ApiError';
     this.kind = kind;            // unauthorized | forbidden | not_found | conflict | validation |
     this.status = status;        // too_large | rate_limited | unavailable | network | server
     this.retryAfter = retryAfter;
+    this.fields = fields;        // erreurs de validation par champ : { nom_du_champ: message } (ou null)
   }
 }
 
@@ -55,6 +56,18 @@ export function messageFromBody(kind, body) {
   return DEFAULT_MESSAGES[kind];
 }
 
+/** Erreurs FastAPI (detail = [{loc, msg}]) rangées par champ : dernier élément de `loc`. */
+export function fieldErrors(body) {
+  const detail = body && body.detail;
+  if (!Array.isArray(detail)) return null;
+  const out = {};
+  for (const d of detail) {
+    const name = Array.isArray(d.loc) ? d.loc[d.loc.length - 1] : null;
+    if (typeof name === 'string' && !(name in out)) out[name] = d.msg;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** URL d'un fichier média (thumbnail | proxy | original) avec le jeton média, pour <img>, <video> et les liens. */
 export function mediaUrl(assetId, kind, token, base = '') {
   return `${base}/assets/${encodeURIComponent(assetId)}/${kind}?access=${encodeURIComponent(token)}`;
@@ -90,7 +103,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     if (kind === 'rate_limited' && retryAfter) {
       message = `Trop de tentatives. Réessayez dans ${Math.ceil(retryAfter / 60)} min.`;
     }
-    return new ApiError(kind, res.status, message, retryAfter);
+    return new ApiError(kind, res.status, message, retryAfter, fieldErrors(body));
   }
 
   async function request(method, path, { query, json, form, signal, raw = false } = {}) {
@@ -178,6 +191,13 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     moveAsset: (id, folder_id) => request('POST', `/assets/${id}/move`, { json: { folder_id } }),
     setAssetMetadata: (id, items) => request('PUT', `/assets/${id}/metadata`, { json: { items } }),
     jobs: (query, signal) => request('GET', '/jobs', { query, signal }),
+    ingestProtocols: (signal) => request('GET', '/ingest/protocols', { signal }),
+    ingestSources: (signal) => request('GET', '/ingest/sources', { signal }),
+    createIngestSource: (body) => request('POST', '/ingest/sources', { json: body }),
+    updateIngestSource: (id, body) => request('PATCH', `/ingest/sources/${id}`, { json: body }),
+    deleteIngestSource: (id) => request('DELETE', `/ingest/sources/${id}`),
+    ingestRecordings: (query, signal) => request('GET', '/ingest/recordings', { query, signal }),
+    retryIngestRecording: (id) => request('POST', `/ingest/recordings/${id}/retry`),
     retryJob: (id) => request('POST', `/jobs/${id}/retry`),
     deleteAsset: (id) => request('DELETE', `/assets/${id}`),
     upload,

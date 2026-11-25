@@ -130,7 +130,30 @@ services:
     cpus: 0.25
     mem_limit: 192m
 
+  # Ingest de flux (SRT) : écoute sur une plage de ports UDP, enregistre le flux reçu sans réencodage,
+  # puis le dépose dans le stockage et la médiathèque. Indépendant des workers FFmpeg : une file de
+  # transcodage saturée n'interrompt pas la réception. Une seule instance (ports d'écoute).
+  # Ports publiés sur 127.0.0.1 par défaut : les ouvrir au réseau (INGEST_BIND=0.0.0.0) est une décision
+  # d'exploitation (pare-feu), à prendre explicitement.
+  ingest:
+    build: .
+    env_file: .env
+    command: python -m mam.ingest.recorder
+    environment:
+      INGEST_WORK_ROOT: /ingest
+      INGEST_PORT_MIN: ${INGEST_PORT_MIN:-9000}
+      INGEST_PORT_MAX: ${INGEST_PORT_MAX:-9003}
+    ports:
+      - "${INGEST_BIND:-127.0.0.1}:${INGEST_PORT_MIN:-9000}-${INGEST_PORT_MAX:-9003}:${INGEST_PORT_MIN:-9000}-${INGEST_PORT_MAX:-9003}/udp"
+    volumes: [ingestwork:/ingest]   # enregistrements en cours ou en attente d'envoi (supprimés après)
+    depends_on:
+      api: {condition: service_healthy}
+    stop_grace_period: 120s  # termine les fichiers et tente leur envoi ; le reste est repris au démarrage
+    cpus: ${INGEST_CPUS:-1}
+    mem_limit: ${INGEST_MEMORY:-512m}
+
 volumes:
+  ingestwork:
   ffmpegwork:
     name: mam-ffmpeg-work   # nom fixe : le lanceur le monte dans les conteneurs des jobs
   pgdata:

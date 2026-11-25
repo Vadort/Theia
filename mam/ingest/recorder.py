@@ -1,0 +1,481 @@
+"""Service d'enregistrement des ingests (`python -m mam.ingest.recorder`).
+
+- Un fil par source active : lance la commande d'écoute du connecteur (FFmpeg), attend l'émetteur,
+  enregistre le flux tel quel dans INGEST_WORK_ROOT, publie l'avancement, puis se remet à l'écoute.
+- La finalisation est séparée de la réception : envoi du fichier au stockage objet, création de l'asset
+  dans le dossier cible, tâche d'indexation (les dérivés suivent comme pour un dépôt). Une saturation des
+  workers FFmpeg ou du stockage ne bloque donc jamais la réception.
+- Reprise sans doublon : l'identifiant de l'asset est réservé dès le début de la réception ; une
+  finalisation relancée (panne, redémarrage, nouvelle tentative) réutilise cet identifiant.
+- Garde-fous : durée et taille maximales par source, arrêt propre si l'espace disque libre descend sous
+  INGEST_MIN_FREE_BYTES, nombre de sources borné par la plage de ports ouverte.
+
+Une seule instance de ce service (les ports d'écoute ne se partagent pas).
+"""
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from collections import deque
+from collections.abc import Callable, Iterable
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mam.config import Settings, get_settings
+from mam.ingest import HEARTBEAT_KEY
+from mam.ingest.connectors import get_connector
+from mam.models import Asset, Folder, IngestRecording, IngestSource
+
+log = logging.getLogger("mam.ingest")
+
+FINALIZE_MAX_ATTEMPTS = 5
+PROGRESS_WRITE_SECONDS = 2.0
+ERROR_BACKOFF_SECONDS = 10.0
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def mask(text: str, secrets: Iterable[str]) -> str:
+    for s in secrets:
+        if s:
+            text = text.replace(s, "•••")
+    return text
+
+
+def slug(text: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()
+    return s[:60] or "ingest"
+
+
+# --- Processus ----------------------------------------------------------------------------------
+
+def _load_prctl():
+    try:
+        import ctypes
+        return ctypes.CDLL(None, use_errno=True).prctl
+    except Exception:  # hors Linux
+        return None
+
+
+_PRCTL = _load_prctl()  # chargé à l'import : rien d'autre qu'un appel système entre fork et exec
+
+
+def _die_with_parent() -> None:
+    """FFmpeg reçoit SIGTERM si le service meurt brutalement : aucun écouteur orphelin ne garde le port."""
+    if _PRCTL is not None:
+        _PRCTL(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+
+
+class Process:
+    """Processus FFmpeg : sortie `-progress` (stdout) et messages (stderr) lus ligne à ligne."""
+
+    def __init__(self, args: list[str]):
+        self.p = subprocess.Popen(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats", *args],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+            preexec_fn=_die_with_parent)
+
+    def stdout_lines(self) -> Iterable[str]:
+        yield from self.p.stdout
+
+    def stderr_lines(self) -> Iterable[str]:
+        yield from self.p.stderr
+
+    def wait(self) -> int:
+        return self.p.wait()
+
+    def terminate(self) -> None:
+        """Arrêt propre : FFmpeg termine le fichier (SIGTERM), puis SIGKILL s'il ne répond pas."""
+        if self.p.poll() is None:
+            self.p.send_signal(signal.SIGTERM)
+            try:
+                self.p.wait(10)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+
+
+class SourceWorker(threading.Thread):
+    """Écoute et enregistrement pour une source (une révision de sa configuration)."""
+
+    def __init__(self, recorder: "Recorder", source: IngestSource):
+        super().__init__(name=f"ingest-{source.name}", daemon=True)
+        self.recorder = recorder
+        self.source_id = source.id
+        self.revision = source.revision
+        self.stopping = threading.Event()
+        self.stop_reason = "stopped"
+        self.proc: Process | None = None
+        self._lock = threading.Lock()
+
+    def stop(self, reason: str = "stopped") -> None:
+        self.stop_reason = reason
+        self.stopping.set()
+        with self._lock:
+            proc = self.proc
+        if proc:
+            proc.terminate()
+
+    def run(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                pause = self.listen_once()
+            except Exception as exc:  # jamais de fil mort silencieusement
+                log.exception("ingest : erreur inattendue", extra={"source_id": str(self.source_id)})
+                self.recorder.set_state(self.source_id, "error", f"erreur interne : {type(exc).__name__}")
+                pause = ERROR_BACKOFF_SECONDS
+            if pause:
+                self.stopping.wait(pause)
+
+    def listen_once(self) -> float:
+        """Une écoute : attend un émetteur, enregistre jusqu'à la fin du flux. Retour : pause avant la suivante."""
+        rec, s = self.recorder, self.recorder.settings
+        with rec.session() as db:
+            source = db.get(IngestSource, self.source_id)
+            if source is None or not source.enabled:
+                return 0
+            connector = get_connector(source.protocol)
+            name, folder_id, protocol = source.name, source.folder_id, source.protocol
+            max_seconds, max_bytes = source.max_duration_seconds, source.max_bytes
+            port, config, secret = source.listen_port, dict(source.config or {}), source.secret
+        free = rec.free_bytes()
+        if free < s.ingest_min_free_bytes:
+            rec.set_state(self.source_id, "error", f"espace disque insuffisant pour recevoir ({free // 1024 ** 2} Mo libres)")
+            return 30.0
+        recording_id = uuid.uuid4()
+        path = os.path.join(s.ingest_work_root, f"{recording_id}.part")
+        spec = connector.capture_args(port, config, secret, path, max_seconds, max_bytes)
+        rec.set_state(self.source_id, "listening", None)
+        with self._lock:
+            if self.stopping.is_set():
+                return 0
+            self.proc = proc = rec.process_factory(spec.args)
+        errors: deque[str] = deque(maxlen=8)
+
+        def read_stderr():
+            for line in proc.stderr_lines():
+                line = mask(line.strip(), spec.secrets)
+                if not line:
+                    continue
+                errors.append(line)
+                hint = connector.diagnose(line)
+                if hint:
+                    rec.set_state(self.source_id, None, f"{hint} ({utcnow():%H:%M:%S} UTC)")
+        reader = threading.Thread(target=read_stderr, daemon=True)
+        reader.start()
+
+        started = False
+        values: dict[str, str] = {}
+        last_write = 0.0
+        disk_low = False
+        for line in proc.stdout_lines():
+            key, _, value = line.strip().partition("=")
+            values[key] = value
+            if key != "progress":
+                continue
+            if not started:                    # premier bloc d'avancement : un émetteur est connecté
+                started = True
+                rec.start_recording(recording_id, self.source_id, name, protocol, folder_id, path)
+                rec.set_state(self.source_id, "receiving", None)
+            now = time.monotonic()
+            if now - last_write >= PROGRESS_WRITE_SECONDS or value == "end":
+                last_write = now
+                rec.update_progress(recording_id, _int(values.get("total_size")), _seconds(values.get("out_time_us")))
+                if not disk_low and rec.free_bytes() < s.ingest_min_free_bytes:
+                    disk_low = True
+                    log.warning("ingest : espace disque insuffisant, arrêt de l'enregistrement",
+                                extra={"source_id": str(self.source_id)})
+                    threading.Thread(target=proc.terminate, daemon=True).start()
+        code = proc.wait()
+        reader.join(5)
+        with self._lock:
+            self.proc = None
+        if not started:
+            if self.stopping.is_set():
+                return 0
+            detail = mask(errors[-1], spec.secrets) if errors else f"code {code}"
+            rec.set_state(self.source_id, "error", f"écoute interrompue : {detail[:300]}")
+            return ERROR_BACKOFF_SECONDS
+        size, duration = _int(values.get("total_size")), _seconds(values.get("out_time_us"))
+        if self.stopping.is_set():
+            reason = self.stop_reason
+        elif disk_low:
+            reason = "disk_low"
+        elif duration is not None and duration >= max_seconds - 1:
+            reason = "max_duration"
+        elif size >= max_bytes * 0.98:
+            reason = "max_bytes"
+        elif code != 0:
+            reason = "error"
+        else:
+            reason = "sender_closed"
+        error = mask(errors[-1], spec.secrets)[:500] if code != 0 and errors and reason == "error" else None
+        rec.end_recording(recording_id, size, duration, reason, error)
+        rec.set_state(self.source_id, "listening" if not self.stopping.is_set() else "stopped", None)
+        rec.wake_finalizer()
+        return 0
+
+
+def _int(value: str | None) -> int:
+    try:
+        return max(int(value or 0), 0)
+    except ValueError:
+        return 0
+
+
+def _seconds(value: str | None) -> float | None:
+    try:
+        return max(int(value), 0) / 1_000_000 if value not in (None, "", "N/A") else None
+    except ValueError:
+        return None
+
+
+# --- Service --------------------------------------------------------------------------------------
+
+class Recorder:
+    def __init__(self, session_factory: Callable[[], Session], storage, queue, settings: Settings | None = None,
+                 process_factory: Callable[[list[str]], Process] = Process,
+                 free_bytes: Callable[[], int] | None = None):
+        self.session = session_factory
+        self.storage = storage
+        self.queue = queue
+        self.settings = settings or get_settings()
+        self.process_factory = process_factory
+        self._free_bytes = free_bytes
+        self.workers: dict[uuid.UUID, SourceWorker] = {}
+        self._finalize_wakeup = threading.Event()
+
+    # État des sources -----------------------------------------------------------------------------
+    def free_bytes(self) -> int:
+        if self._free_bytes:
+            return self._free_bytes()
+        return shutil.disk_usage(self.settings.ingest_work_root).free
+
+    def set_state(self, source_id: uuid.UUID, state: str | None, message: str | None) -> None:
+        """state None : ne change que le message (diagnostic d'une tentative de connexion)."""
+        with self.session() as db:
+            source = db.get(IngestSource, source_id)
+            if source is None:
+                return
+            if state is not None and (source.state != state or source.state_message != message):
+                source.state, source.state_at = state, utcnow()
+                source.state_message = message
+            elif state is None:
+                source.state_message = message
+            source.heartbeat_at = utcnow()
+            db.commit()
+
+    # Enregistrements ------------------------------------------------------------------------------
+    def start_recording(self, recording_id, source_id, name, protocol, folder_id, path) -> None:
+        with self.session() as db:
+            db.add(IngestRecording(id=recording_id, source_id=source_id, source_name=name, protocol=protocol,
+                                   folder_id=folder_id, status="receiving", local_path=path, asset_id=uuid.uuid4(),
+                                   started_at=utcnow()))
+            db.commit()
+        log.info("ingest : réception commencée", extra={"source_id": str(source_id), "recording_id": str(recording_id)})
+
+    def update_progress(self, recording_id, size: int, duration: float | None) -> None:
+        with self.session() as db:
+            r = db.get(IngestRecording, recording_id)
+            if r is not None and r.status == "receiving":
+                r.bytes_received, r.duration_seconds = size, duration
+                db.commit()
+
+    def end_recording(self, recording_id, size: int, duration: float | None, reason: str, error: str | None) -> None:
+        with self.session() as db:
+            r = db.get(IngestRecording, recording_id)
+            if r is None:
+                return
+            r.bytes_received, r.duration_seconds = size, duration
+            r.ended_at, r.end_reason, r.error = utcnow(), reason, error
+            r.status = "finalizing"
+            db.commit()
+        log.info("ingest : réception terminée", extra={"recording_id": str(recording_id), "end_reason": reason,
+                                                        "bytes": size})
+
+    def recover(self) -> int:
+        """Au démarrage : les réceptions interrompues par l'arrêt du service sont finalisées avec ce qui a
+        été reçu (MPEG-TS lisible même tronqué). Retour : nombre d'enregistrements repris."""
+        n = 0
+        with self.session() as db:
+            for r in db.scalars(select(IngestRecording).where(IngestRecording.status == "receiving")):
+                r.status, r.end_reason, r.ended_at = "finalizing", "service_restart", r.ended_at or utcnow()
+                n += 1
+            for source in db.scalars(select(IngestSource)):
+                source.state, source.state_message, source.state_at = "stopped", None, utcnow()
+            db.commit()
+        return n
+
+    def wake_finalizer(self) -> None:
+        self._finalize_wakeup.set()
+
+    def finalize_pending(self) -> int:
+        """Finalise les enregistrements terminés (et retente ceux dont l'envoi a échoué, avec délai croissant)."""
+        done = 0
+        with self.session() as db:
+            ids = list(db.scalars(select(IngestRecording.id).where(IngestRecording.status == "finalizing")
+                                  .order_by(IngestRecording.started_at)))
+        for rid in ids:
+            if self.finalize(rid):
+                done += 1
+        return done
+
+    def finalize(self, recording_id: uuid.UUID) -> bool:
+        with self.session() as db:
+            r = db.get(IngestRecording, recording_id)
+            if r is None or r.status != "finalizing":
+                return False
+            if r.attempts and (utcnow() - _aware(r.updated_at)).total_seconds() < 30 * r.attempts:
+                return False                                       # nouvelle tentative plus tard
+            path = r.local_path
+            if db.get(Asset, r.asset_id) is not None:               # déjà créé (reprise) : pas de doublon
+                return self._complete(db, r, path)
+            size = os.path.getsize(path) if path and os.path.exists(path) else 0
+            if size == 0:
+                return self._fail(db, r, "aucune donnée reçue" if path and os.path.exists(path)
+                                  else "fichier d'enregistrement introuvable (perdu au redémarrage ?)", path)
+            folder = db.get(Folder, r.folder_id) if r.folder_id else None
+            if folder is None:
+                return self._fail(db, r, "dossier cible supprimé : enregistrement conservé sur le serveur d'ingest", None)
+            connector = get_connector(r.protocol)
+            mime, ext = connector.output_mime, connector.output_extension
+            key = f"originals/{r.asset_id}"
+            try:
+                with open(path, "rb") as fh:
+                    self.storage.put(key, fh, mime)
+            except Exception as exc:
+                r.attempts += 1
+                r.error = f"envoi au stockage impossible (tentative {r.attempts}/{FINALIZE_MAX_ATTEMPTS}) : {type(exc).__name__}"
+                if r.attempts >= FINALIZE_MAX_ATTEMPTS:
+                    r.status = "failed"
+                db.commit()
+                log.warning("ingest : envoi au stockage impossible", extra={"recording_id": str(r.id), "attempts": r.attempts})
+                return False
+            started = _aware(r.started_at)
+            asset = Asset(id=r.asset_id, title=f"{r.source_name} — {started:%Y-%m-%d %H:%M} UTC",
+                          filename=f"{slug(r.source_name)}-{started:%Y%m%d-%H%M%S}.{ext}", mime_type=mime,
+                          size_bytes=size, storage_key=key, folder_id=folder.id)
+            db.add(asset)
+            return self._complete(db, r, path)
+
+    def _complete(self, db: Session, r: IngestRecording, path: str | None) -> bool:
+        r.status, r.error, r.local_path = "completed", None, None
+        db.commit()
+        try:
+            self.queue.enqueue("index", "index", str(r.asset_id))
+        except Exception:
+            log.exception("ingest : tâche d'indexation non créée (le rattrapage la reprendra)")
+        if path:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+        log.info("ingest : média enregistré dans la médiathèque",
+                 extra={"recording_id": str(r.id), "asset_id": str(r.asset_id)})
+        return True
+
+    def _fail(self, db: Session, r: IngestRecording, message: str, path: str | None) -> bool:
+        r.status, r.error = "failed", message
+        if path is None:
+            pass
+        elif os.path.exists(path) and os.path.getsize(path) == 0:
+            os.remove(path)
+            r.local_path = None
+        db.commit()
+        log.warning("ingest : enregistrement en échec", extra={"recording_id": str(r.id), "reason": message})
+        return False
+
+    # Supervision ----------------------------------------------------------------------------------
+    def sync_workers(self) -> None:
+        """Démarre, arrête ou relance les fils selon la configuration en base ; battement de cœur."""
+        with self.session() as db:
+            sources = {s.id: (s.enabled, s.revision) for s in db.scalars(select(IngestSource))}
+        for sid, worker in list(self.workers.items()):
+            enabled, revision = sources.get(sid, (False, None))
+            if not enabled or revision != worker.revision or not worker.is_alive():
+                worker.stop("stopped")
+                worker.join(15)
+                del self.workers[sid]
+                if sid in sources and not enabled:
+                    self.set_state(sid, "stopped", None)
+        for sid, (enabled, _) in sources.items():
+            if enabled and sid not in self.workers:
+                with self.session() as db:
+                    source = db.get(IngestSource, sid)
+                    if source is None:
+                        continue
+                    worker = SourceWorker(self, source)
+                self.workers[sid] = worker
+                worker.start()
+        try:
+            self.queue.r.set(HEARTBEAT_KEY, str(time.time()), ex=120)
+        except Exception:
+            log.warning("ingest : battement de cœur non écrit (Redis indisponible)")
+        with self.session() as db:
+            now = utcnow()
+            for source in db.scalars(select(IngestSource).where(IngestSource.id.in_(list(self.workers)))):
+                source.heartbeat_at = now
+            db.commit()
+
+    def stop_all(self, reason: str = "service_restart") -> None:
+        for worker in self.workers.values():
+            worker.stop(reason)
+        for worker in self.workers.values():
+            worker.join(15)
+        self.workers.clear()
+
+    def run_forever(self, stop: threading.Event) -> None:
+        os.makedirs(self.settings.ingest_work_root, exist_ok=True)
+        resumed = self.recover()
+        if resumed:
+            log.warning("ingest : réceptions interrompues reprises", extra={"count": resumed})
+        finalizer = threading.Thread(target=self._finalize_loop, args=(stop,), name="ingest-finalize", daemon=True)
+        finalizer.start()
+        while not stop.is_set():
+            try:
+                self.sync_workers()
+            except Exception:
+                log.exception("ingest : supervision impossible (nouvel essai)")
+            stop.wait(self.settings.ingest_poll_seconds)
+        self.stop_all()
+        self.finalize_pending()
+
+    def _finalize_loop(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            try:
+                self.finalize_pending()
+            except Exception:
+                log.exception("ingest : finalisation impossible (nouvel essai)")
+            self._finalize_wakeup.wait(10)
+            self._finalize_wakeup.clear()
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def main() -> None:  # pragma: no cover - point d'entrée du conteneur
+    from mam.db import get_session
+    from mam.logs import configure_logging
+    from mam.queue import get_queue
+    from mam.storage import get_storage
+
+    configure_logging("ingest")
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    log.info("service d'ingest démarré")
+    Recorder(get_session, get_storage(), get_queue()).run_forever(stop)
+    log.info("service d'ingest arrêté")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

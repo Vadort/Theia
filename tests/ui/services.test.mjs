@@ -144,10 +144,12 @@ test('arborescence : tri, parents invisibles, chemin', () => {
 
 test('navigation selon le rôle', () => {
   const ids = (me, folders) => navFor(me, folders).map((i) => i.id);
-  // Navigation principale : Accueil, Médias, Jobs, Dossiers (gestion), Activité ; Déposer et le compte sont à part.
+  // Navigation principale : Accueil, Médias, Jobs, Ingest (administrateurs et droit de dépôt), Dossiers (gestion),
+  // Activité ; Déposer et le compte sont à part.
   assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'activity']);
-  assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'jobs', 'folders', 'activity']);
-  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'folders', 'activity']);
+  assert.deepEqual(ids({ is_admin: false }, FOLDERS.slice(0, 2)), ['dashboard', 'library', 'jobs', 'ingest', 'activity']);
+  assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
+  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
   assert.deepEqual(navFor({ is_admin: false }, []).map((i) => i.label), ['Accueil', 'Médias', 'Jobs', 'Activité']);
 });
 
@@ -353,4 +355,37 @@ test('API : métadonnées envoyées en PUT avec le jeton', async () => {
   assert.deepEqual(res.custom_metadata, [{ key: 'k', value: 'v' }]);
   assert.equal(calls[0].init.headers.Authorization, 'Bearer jeton');
   assert.deepEqual(JSON.parse(calls[0].init.body), { items: [{ key: 'k', value: 'v' }] });
+});
+
+// --- Ingest : contrôles de saisie, avancement, erreurs de champ renvoyées par l'API --------------
+import { fieldErrors } from '../../mam/ui/static/js/api.js';
+import { bitrate, refreshDelay as ingestDelay, validateSource } from '../../mam/ui/static/js/views/ingest.js';
+
+const SRT = { protocol: 'srt', port_min: 9000, port_max: 9003, max_duration_seconds: 14400, max_bytes: 4 * 1024 ** 3 };
+const okSource = { name: 'Plateau A', folder_id: 'f1', port: '9000', latency_ms: '120', passphrase: 'phrase-secrete-42', max_minutes: '60', max_gb: '2' };
+
+test('ingest : formulaire valide, puis erreurs par champ', () => {
+  assert.deepEqual(validateSource(okSource, { creating: true, protocol: SRT }), {});
+  const e = validateSource({ ...okSource, name: ' ', folder_id: '', port: '8999', latency_ms: '5', passphrase: 'court',
+    max_minutes: '500', max_gb: '5' }, { creating: true, protocol: SRT });
+  assert.deepEqual(Object.keys(e).sort(), ['folder_id', 'latency_ms', 'max_bytes', 'max_duration_seconds', 'name', 'passphrase', 'port']);
+  assert.match(validateSource({ ...okSource, passphrase: 'phrase accentuée é' }, { creating: true, protocol: SRT }).passphrase, /ASCII/);
+  // modification : phrase vide = conservée ; création : obligatoire
+  assert.deepEqual(validateSource({ ...okSource, passphrase: '' }, { creating: false, protocol: SRT }), {});
+  assert.ok(validateSource({ ...okSource, passphrase: '' }, { creating: true, protocol: SRT }).passphrase);
+});
+
+test('ingest : débit, rythme d’actualisation', () => {
+  assert.equal(bitrate({ bytes_received: 1_250_000, duration_seconds: 2 }), '5 Mbit/s');
+  assert.equal(bitrate({ bytes_received: 0, duration_seconds: null }), '—');
+  assert.equal(ingestDelay([{ state: 'receiving' }], []), 2000);
+  assert.equal(ingestDelay([{ state: 'listening' }], [{ status: 'finalizing' }]), 2000);
+  assert.equal(ingestDelay([{ state: 'listening' }], [{ status: 'completed' }]), 3000);
+  assert.equal(ingestDelay([{ state: 'stopped' }], [{ status: 'completed' }]), 10000);
+});
+
+test('API : erreurs de validation rangées par champ', () => {
+  assert.deepEqual(fieldErrors({ detail: [{ loc: ['body', 'config', 'port'], msg: 'port hors plage' }, { loc: ['body', 'name'], msg: 'nom' }] }),
+    { port: 'port hors plage', name: 'nom' });
+  assert.equal(fieldErrors({ detail: 'texte' }), null);
 });

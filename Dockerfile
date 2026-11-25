@@ -13,7 +13,8 @@ COPY migrations ./migrations
 # entrer sans test (cas de redis-py 8, qui a changé le timeout de lecture des workers).
 RUN pip install --no-cache-dir -c requirements.lock .
 # Dossier de travail des jobs FFmpeg (volume partagé worker ↔ conteneurs de jobs), propriété de l'utilisateur 10001.
-RUN mkdir -p /work && chown 10001:10001 /work
+# Dossier des enregistrements d'ingest (service ingest), même principe.
+RUN mkdir -p /work /ingest && chown 10001:10001 /work /ingest
 # Exécution sans privilèges : le code et les dépendances restent la propriété de root (lecture seule).
 USER 10001:10001
 EXPOSE 8000

@@ -1,0 +1,357 @@
+"""Service d'enregistrement des ingests : réception → finalisation (stockage, asset, indexation),
+reprise sans doublon, limites, espace disque, arrêt et redémarrage ; puis un vrai flux SRT (FFmpeg)."""
+import os
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from mam.config import get_settings
+from mam.ingest.connectors import get_connector
+from mam.ingest.recorder import Process, Recorder, SourceWorker
+from mam.models import Asset, IngestRecording, IngestSource
+from mam.permissions import create_folder
+
+SECRET = "phrase-secrete-srt-42"
+
+
+class FakeProcess:
+    """Simule FFmpeg : écrit le fichier de sortie et émet des blocs `-progress`."""
+
+    def __init__(self, args, *, chunks=3, chunk=b"x" * 1000, code=0, stderr=(), connect=True, hold=None):
+        self.args, self.output = args, args[-1]
+        self.chunks, self.chunk, self.code, self._stderr, self.connect, self.hold = chunks, chunk, code, stderr, connect, hold
+        self.terminated = threading.Event()
+
+    def stdout_lines(self):
+        if not self.connect:
+            return
+        size = 0
+        with open(self.output, "wb") as fh:
+            for i in range(self.chunks):
+                if self.terminated.is_set():
+                    break
+                fh.write(self.chunk)
+                fh.flush()
+                size += len(self.chunk)
+                yield f"total_size={size}\n"
+                yield f"out_time_us={(i + 1) * 1_000_000}\n"
+                yield "progress=continue\n"
+        if self.hold is not None:                     # émetteur toujours connecté jusqu'à l'arrêt
+            self.terminated.wait(self.hold)
+        yield "progress=end\n"
+
+    def stderr_lines(self):
+        yield from self._stderr
+
+    def wait(self):
+        return self.code
+
+    def terminate(self):
+        self.terminated.set()
+
+
+@pytest.fixture
+def env(ctx, tmp_path, monkeypatch):
+    monkeypatch.setenv("INGEST_WORK_ROOT", str(tmp_path))
+    monkeypatch.setenv("INGEST_MIN_FREE_BYTES", "1000")
+    _, storage, Session, queue = ctx
+    with Session() as s:
+        folder = create_folder(s, "Direct", None)
+        source = IngestSource(name="Plateau A", protocol="srt", folder_id=folder.id, listen_port=9000,
+                              config={"latency_ms": 120, "key_length": 16}, secret=SECRET,
+                              max_duration_seconds=3600, max_bytes=10 ** 9)
+        s.add(source)
+        s.commit()
+        ids = {"folder": folder.id, "source": source.id}
+    procs = []
+    behaviour = {}
+
+    def factory(args):
+        p = FakeProcess(args, **behaviour)
+        procs.append(p)
+        return p
+    free = {"bytes": 10 ** 12}
+    rec = Recorder(Session, storage, queue, get_settings(), process_factory=factory, free_bytes=lambda: free["bytes"])
+    return rec, Session, storage, queue, ids, procs, behaviour, free
+
+
+def worker(rec, Session, sid):
+    with Session() as s:
+        return SourceWorker(rec, s.get(IngestSource, sid))
+
+
+def recordings(Session):
+    with Session() as s:
+        return list(s.scalars(select(IngestRecording)))
+
+
+def test_stream_recorded_then_published_as_asset(env):
+    rec, Session, storage, queue, ids, procs, _, _ = env
+    assert worker(rec, Session, ids["source"]).listen_once() == 0
+    [r] = recordings(Session)
+    assert r.status == "finalizing" and r.end_reason == "sender_closed" and r.bytes_received == 3000
+    assert r.duration_seconds == 3.0 and r.folder_id == ids["folder"]
+    # la commande transmise : options SRT séparées de l'URL, copie sans réencodage, limites
+    args = procs[0].args
+    assert args[args.index("-passphrase") + 1] == SECRET and "srt://0.0.0.0:9000" in args
+    assert args[args.index("-c") + 1] == "copy" and args[args.index("-t") + 1] == "3600"
+    assert args.index("-analyzeduration") < args.index("-i")                        # réception signalée vite
+    assert rec.finalize_pending() == 1
+    [r] = recordings(Session)
+    assert r.status == "completed" and r.local_path is None
+    with Session() as s:
+        asset = s.get(Asset, r.asset_id)
+        assert asset.folder_id == ids["folder"] and asset.mime_type == "video/mp2t" and asset.size_bytes == 3000
+        assert asset.title.startswith("Plateau A — ") and asset.filename.startswith("plateau-a-") and asset.filename.endswith(".ts")
+    assert storage.objects[f"originals/{r.asset_id}"][0] == b"x" * 3000
+    assert str(r.asset_id) in queue.r.lindex("mam:q:index", 0)                          # indexation demandée
+    assert not os.listdir(get_settings().ingest_work_root)                             # fichier local supprimé
+    with Session() as s:
+        assert s.get(IngestSource, ids["source"]).state == "listening"
+
+
+def test_finalize_is_idempotent(env):
+    rec, Session, storage, _, ids, _, _, _ = env
+    worker(rec, Session, ids["source"]).listen_once()
+    [r] = recordings(Session)
+    rec.finalize(r.id)
+    with Session() as s:                         # relance forcée après succès : aucun second asset
+        x = s.get(IngestRecording, r.id)
+        x.status = "finalizing"
+        s.commit()
+    rec.finalize(r.id)
+    with Session() as s:
+        assert len(list(s.scalars(select(Asset)))) == 1
+    assert len(storage.objects) == 1
+
+
+def test_storage_outage_retried_then_failed_keeps_file(env):
+    rec, Session, storage, _, ids, _, _, _ = env
+    worker(rec, Session, ids["source"]).listen_once()
+    storage.fail = True
+    [r] = recordings(Session)
+    for attempt in range(1, 6):
+        with Session() as s:                     # on ignore le délai entre tentatives
+            x = s.get(IngestRecording, r.id)
+            x.updated_at = x.updated_at.replace(year=2000)
+            s.commit()
+        assert rec.finalize(r.id) is False
+    [r] = recordings(Session)
+    assert r.status == "failed" and r.attempts == 5 and "stockage" in r.error and os.path.exists(r.local_path)
+    with Session() as s:
+        assert not list(s.scalars(select(Asset)))
+    # stockage revenu : relance (API) → même asset, pas de doublon
+    storage.fail = False
+    with Session() as s:
+        x = s.get(IngestRecording, r.id)
+        x.status, x.attempts = "finalizing", 0
+        s.commit()
+    assert rec.finalize(r.id) is True
+    with Session() as s:
+        assert [a.id for a in s.scalars(select(Asset))] == [r.asset_id]
+
+
+def test_listener_error_reported_without_secret(env):
+    rec, Session, _, _, ids, _, behaviour, _ = env
+    behaviour.update(connect=False, code=1, stderr=[f"srt://0.0.0.0:9000?passphrase={SECRET}: Address already in use\n"])
+    assert worker(rec, Session, ids["source"]).listen_once() > 0          # nouvel essai après une pause
+    with Session() as s:
+        src = s.get(IngestSource, ids["source"])
+        assert src.state == "error" and "Address already in use" in src.state_message and SECRET not in src.state_message
+    assert recordings(Session) == []
+
+
+def test_srt_diagnostics():
+    srt = get_connector("srt")
+    assert "phrase secrète incorrecte" in srt.diagnose("SRT.cn: KMREQ/rcv: (snd) Rx process failure - BADSECRET")
+    assert srt.diagnose("Input #0, mpegts, from 'srt://0.0.0.0:9000'") is None
+
+
+def test_empty_stream_fails_without_asset(env):
+    rec, Session, _, _, ids, _, behaviour, _ = env
+    behaviour.update(chunk=b"", chunks=1)
+    worker(rec, Session, ids["source"]).listen_once()
+    rec.finalize_pending()
+    [r] = recordings(Session)
+    assert r.status == "failed" and r.error == "aucune donnée reçue"
+    with Session() as s:
+        assert not list(s.scalars(select(Asset)))
+
+
+def test_limits_reported(env):
+    rec, Session, _, _, ids, _, _, _ = env
+    with Session() as s:
+        s.get(IngestSource, ids["source"]).max_duration_seconds = 3
+        s.commit()
+    worker(rec, Session, ids["source"]).listen_once()
+    assert recordings(Session)[0].end_reason == "max_duration"
+    with Session() as s:
+        src = s.get(IngestSource, ids["source"])
+        src.max_duration_seconds, src.max_bytes = 3600, 3000
+        s.commit()
+    worker(rec, Session, ids["source"]).listen_once()
+    assert sorted(r.end_reason for r in recordings(Session)) == ["max_bytes", "max_duration"]
+
+
+def test_low_disk_space(env):
+    rec, Session, _, _, ids, procs, _, free = env
+    free["bytes"] = 10                                    # avant l'écoute : refus, pas de processus lancé
+    assert worker(rec, Session, ids["source"]).listen_once() == 30.0
+    with Session() as s:
+        assert "espace disque insuffisant" in s.get(IngestSource, ids["source"]).state_message
+    assert procs == []
+    calls = {"n": 0}
+
+    def shrinking():                                       # pendant la réception : arrêt propre, fichier gardé
+        calls["n"] += 1
+        return 10 ** 12 if calls["n"] == 1 else 10
+    rec._free_bytes = shrinking
+    worker(rec, Session, ids["source"]).listen_once()
+    assert recordings(Session)[0].end_reason == "disk_low" and procs[-1].terminated.wait(2)
+
+
+def test_stop_during_reception_keeps_what_was_received(env):
+    rec, Session, _, _, ids, procs, behaviour, _ = env
+    behaviour.update(hold=10)
+    w = worker(rec, Session, ids["source"])
+    t = threading.Thread(target=w.listen_once)
+    t.start()
+    for _ in range(100):
+        if recordings(Session) and recordings(Session)[0].bytes_received:
+            break
+        time.sleep(0.02)
+    w.stop("stopped")
+    t.join(5)
+    [r] = recordings(Session)
+    assert r.status == "finalizing" and r.end_reason == "stopped" and r.bytes_received == 3000
+
+
+def test_recover_after_restart(env):
+    rec, Session, _, _, ids, _, _, _ = env
+    path = os.path.join(get_settings().ingest_work_root, "orphan.part")
+    with open(path, "wb") as fh:
+        fh.write(b"ts" * 100)
+    with Session() as s:
+        s.add(IngestRecording(source_id=ids["source"], source_name="Plateau A", protocol="srt", folder_id=ids["folder"],
+                              status="receiving", local_path=path, asset_id=uuid.uuid4()))
+        src = s.get(IngestSource, ids["source"])
+        src.state = "receiving"
+        s.commit()
+    assert rec.recover() == 1
+    [r] = recordings(Session)
+    assert r.status == "finalizing" and r.end_reason == "service_restart"
+    assert rec.finalize_pending() == 1
+
+
+def test_supervision_starts_restarts_and_stops_workers(env, monkeypatch):
+    rec, Session, _, queue, ids, _, behaviour, _ = env
+    behaviour.update(connect=False, code=0)
+    started = []
+    monkeypatch.setattr(SourceWorker, "start", lambda self: started.append(self.revision))
+    monkeypatch.setattr(SourceWorker, "is_alive", lambda self: True)
+    monkeypatch.setattr(SourceWorker, "join", lambda self, timeout=None: None)
+    rec.sync_workers()
+    assert started == [1] and ids["source"] in rec.workers and queue.r.get("mam:ingest:heartbeat")
+    with Session() as s:
+        s.get(IngestSource, ids["source"]).revision = 2
+        s.commit()
+    rec.sync_workers()
+    assert started == [1, 2]                                  # nouvelle configuration : écoute relancée
+    with Session() as s:
+        s.get(IngestSource, ids["source"]).enabled = False
+        s.commit()
+    rec.sync_workers()
+    assert rec.workers == {}
+    with Session() as s:
+        assert s.get(IngestSource, ids["source"]).state == "stopped"
+
+
+def test_connector_registry_is_extensible():
+    from mam.ingest.connectors import CaptureSpec, StreamConnector, ValidatedConfig, protocols, register
+
+    class Dummy(StreamConnector):
+        protocol, label, transport = "dummy-test", "Test", "udp"
+        output_extension, output_mime = "ts", "video/mp2t"
+
+        def validate(self, data, *, current, has_secret, ports_in_use):
+            return ValidatedConfig(listen_port=None, config={})
+
+        def capture_args(self, *a):
+            return CaptureSpec(args=["-i", "x", a[3]])
+    register(Dummy())
+    assert get_connector("dummy-test").label == "Test" and "dummy-test" in [c.protocol for c in protocols()]
+    with pytest.raises(ValueError):
+        register(Dummy())
+
+
+# --- Vrai flux SRT ----------------------------------------------------------------------------------
+
+def _has_srt() -> bool:
+    if not shutil.which("ffmpeg"):
+        return False
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-protocols"], capture_output=True, text=True).stdout
+    return " srt" in out or "\n  srt" in out
+
+
+@pytest.mark.skipif(not _has_srt(), reason="FFmpeg avec SRT requis")
+def test_real_srt_stream_recorded_and_wrong_passphrase_refused(env):
+    rec, Session, storage, _, ids, _, _, _ = env
+    rec.process_factory = Process
+    port = 19555
+    with Session() as s:
+        s.get(IngestSource, ids["source"]).listen_port = port
+        s.commit()
+    w = worker(rec, Session, ids["source"])
+    t = threading.Thread(target=w.listen_once)
+    t.start()
+
+    def send(passphrase, seconds):
+        return subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=320x240:rate=25",
+             "-f", "lavfi", "-i", f"sine=duration={seconds}", "-shortest", "-c:v", "libx264", "-preset", "ultrafast",
+             "-c:a", "aac", "-f", "mpegts", "-passphrase", passphrase, "-pbkeylen", "16",
+             f"srt://127.0.0.1:{port}?mode=caller"], capture_output=True, timeout=30)
+    time.sleep(1)
+    send("mauvaise-phrase-xx", 1)                           # refusée : rien n'est enregistré
+    time.sleep(0.5)
+    with Session() as s:
+        assert "phrase secrète incorrecte" in (s.get(IngestSource, ids["source"]).state_message or "")
+    assert recordings(Session) == []
+    send(SECRET, 3)
+    t.join(20)
+    assert not t.is_alive()
+    [r] = recordings(Session)
+    assert r.status == "finalizing" and r.end_reason == "sender_closed" and r.bytes_received > 10_000
+    assert 2.0 <= r.duration_seconds <= 4.0
+    assert rec.finalize_pending() == 1
+    [r] = recordings(Session)
+    data = storage.objects[f"originals/{r.asset_id}"][0]
+    assert data[0] == 0x47                                   # MPEG-TS (octet de synchronisation)
+
+
+@pytest.mark.skipif(not _has_srt(), reason="FFmpeg avec SRT requis")
+def test_listener_dies_with_its_parent(tmp_path):
+    """Service tué brutalement : l'écouteur FFmpeg s'arrête aussi (port libéré, pas d'orphelin)."""
+    import sys
+    script = ("import time; from mam.ingest.recorder import Process\n"
+              "p = Process(['-mode', 'listener', '-passphrase', 'phrase-secrete-42', '-i', 'srt://0.0.0.0:19561', "
+              f"'-c', 'copy', '-f', 'mpegts', r'{tmp_path / 'o.ts'}'])\n"
+              "print(p.p.pid, flush=True); time.sleep(60)\n")
+    parent = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    child = int(parent.stdout.readline())
+    os.kill(child, 0)                                        # écouteur lancé
+    parent.kill()
+    parent.wait()
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(child, 9)
+    pytest.fail("écouteur FFmpeg orphelin après la mort du service")

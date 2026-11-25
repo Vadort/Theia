@@ -120,9 +120,16 @@ class Transcoder:
             self.ffmpeg(proxy_args(src, dst, self.profile), self.timeout, on_progress=progress, duration=duration)
         else:
             # Frame représentative : 10 % de la durée d'une vidéo ; repli sur la 1re image si rien n'est sorti.
+            # Le saut peut échouer (FFmpeg en erreur, ou rien en sortie) : flux sans image clé après le début,
+            # fréquent pour un MPEG-TS reçu en direct. La 1re image sert alors de vignette.
             seek = duration * 0.1 if media_kind == "video" and duration else None
-            self.ffmpeg(thumbnail_args(src, dst, self.profile, seek), self.timeout)
-            if seek and not _non_empty(dst):
+            if seek:
+                try:
+                    self.ffmpeg(thumbnail_args(src, dst, self.profile, seek), self.timeout)
+                except FFmpegError as exc:
+                    log.info("vignette : saut à %.1f s impossible, repli sur la première image", seek,
+                             extra={"error": str(exc)[:200]})
+            if not _non_empty(dst):
                 self.ffmpeg(thumbnail_args(src, dst, self.profile), self.timeout)
         if not _non_empty(dst):
             raise PermanentError("FFmpeg n'a produit aucune sortie")

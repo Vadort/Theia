@@ -1,5 +1,6 @@
 // Parcours critiques de l'interface dans Firefox (WebDriver BiDi, sans dépendance).
 // Lancé par tests/e2e/run_ui_e2e.sh. Usage : node ui.e2e.mjs <port-bidi> <url-ui> <dossier-captures> <pid-serveur>
+import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
 const [, , bidiPort, BASE, OUT] = process.argv;
@@ -96,7 +97,7 @@ await step('Connexion contributeur → tableau de bord adapté au rôle', async 
   await login('contrib@demo.local');
   await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'tableau de bord');
   const nav = await navLabels();
-  assert(nav === 'Accueil|Médias|Jobs|Activité', `navigation contributeur : ${nav}`);
+  assert(nav === 'Accueil|Médias|Jobs|Ingest|Activité', `navigation contributeur : ${nav}`);
   const head = await headerLabels();
   assert(head.includes('Déposer') && head.includes('Mon compte') && !head.includes('Utilisateurs'), head);
   await waitFor('document.activeElement?.id === "page-title"', 'focus titre');
@@ -332,6 +333,45 @@ await step('Administrateur : utilisateurs, droits par dossier, audit, suppressio
   await waitFor('location.hash.startsWith("#/library")', 'retour bibliothèque');
   const status = await js(`fetch('/assets/${goodId}', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
   assert(status === 404, `asset toujours présent (${status})`);
+});
+await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, enregistré puis indexé dans la médiathèque', async () => {
+  await go('#/ingest');
+  await waitFor('document.querySelector("#new-source")', 'page Ingest');
+  await js('document.querySelector("#new-source").click(); true');
+  await waitFor('document.activeElement?.id === "src-name"', 'formulaire de source');
+  const PASS = 'phrase-secrete-e2e-42';
+  await fill('#src-name', 'Plateau test');
+  await js(`(() => { const s = document.querySelector('#src-folder_id'); s.value = [...s.options].find(o => o.textContent.endsWith('Actualités')).value; return true; })()`);
+  await fill('#src-port', '19600');
+  await fill('#src-passphrase', 'court');
+  await js('document.querySelector(".ingest-form").requestSubmit(); true');
+  await waitFor('document.querySelector("#src-passphrase")?.getAttribute("aria-invalid") === "true" && document.activeElement?.id === "src-passphrase"', 'erreur phrase secrète');
+  await shot('14a-ingest-erreur');
+  await fill('#src-passphrase', PASS);
+  await js('document.querySelector(".ingest-form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Source « Plateau test » créée")', 'source créée');
+  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "En écoute")', 'en écoute', 20000);
+  const addr = await js('document.querySelector(".ingest-source input[readonly]").value');
+  assert(addr.startsWith('srt://127.0.0.1:19600?mode=caller'), `adresse : ${addr}`);
+  assert(!(await js(`document.documentElement.outerHTML.includes(${JSON.stringify(PASS)})`)), 'phrase secrète présente dans la page');
+  await shot('14b-ingest-en-ecoute');
+  const sender = spawn('ffmpeg', ['-nostdin', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=duration=8:size=320x240:rate=25',
+    '-f', 'lavfi', '-i', 'sine=duration=8', '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-f', 'mpegts', '-passphrase', PASS, '-pbkeylen', '16', 'srt://127.0.0.1:19600?mode=caller'], { stdio: 'ignore' });
+  await waitFor('document.querySelector(".ingest-live")?.innerText.includes("Réception en cours")', 'réception visible', 15000);
+  await shot('14c-ingest-reception');
+  await new Promise((r) => sender.on('exit', r));
+  await waitFor('[...document.querySelectorAll("tr[data-recording] .badge")].some(b => b.textContent === "Terminé") && [...document.querySelectorAll("tr[data-recording] a")].some(a => a.textContent === "Ouvrir le média")', 'enregistrement terminé', 40000);
+  assert((await text()).includes('Fin du flux (émetteur déconnecté)'), 'raison de fin absente');
+  await shot('14d-ingest-termine');
+  await js('[...document.querySelectorAll("tr[data-recording] a")].find(a => a.textContent === "Ouvrir le média").click(); true');
+  await waitFor('document.querySelector("h1")?.textContent.startsWith("Plateau test — ")', 'fiche du média reçu');
+  await waitFor('document.querySelector(".page-header .badge")?.textContent === "Indexé"', 'média indexé', 40000);
+  await shot('14e-ingest-media');
+  // API : la source est listée, sa phrase secrète n'est jamais renvoyée (seulement « définie »)
+  const auth = 'sessionStorage.getItem("mam.session")';
+  const sources = JSON.parse(await js(`fetch('/ingest/sources', {headers: {Authorization: 'Bearer ' + ${auth}}}).then(r => r.text())`));
+  assert(sources.items.length === 1 && sources.items[0].secret_set === true, 'liste des sources');
 });
 await step('Niveaux d’accès : l’admin interdit « Actualités » au lecteur, qui ne voit plus ni le dossier ni ses médias', async () => {
   const actu = await js('fetch("/folders", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)');

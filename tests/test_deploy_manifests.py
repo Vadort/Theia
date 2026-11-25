@@ -139,4 +139,13 @@ def test_compose_config_is_valid(tmp_path):
         pytest.skip("env_file relatif au projet")
     assert proc.returncode == 0, proc.stderr
     assert set(proc.stdout.split()) == {"postgres", "redis", "minio", "elasticsearch", "api", "indexer",
-                                        "transcoder", "search-sync", "ffmpeg-launcher"}
+                                        "transcoder", "search-sync", "ffmpeg-launcher", "ingest"}
+    # Ports d'ingest : UDP, plage configurée, publiés en local seulement par défaut (ouverture = décision explicite)
+    full = subprocess.run(["docker", "compose", "--env-file", str(env), "-f", str(ROOT / "docker-compose.yml"),
+                           "config", "--format", "json"], capture_output=True, text=True, cwd=tmp_path)
+    if full.returncode != 0 and "env file" in full.stderr and "not found" in full.stderr:
+        pytest.skip("env_file relatif au projet (pas de .env local) : ports vérifiés sur le serveur")
+    assert full.returncode == 0, full.stderr
+    import json
+    ports = json.loads(full.stdout)["services"]["ingest"]["ports"]
+    assert {(p["protocol"], p["host_ip"], p["target"]) for p in ports} == {("udp", "127.0.0.1", t) for t in range(9000, 9004)}
