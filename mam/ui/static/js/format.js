@@ -37,9 +37,24 @@ export const KIND_LABELS = { thumbnail: 'Vignette', proxy: 'Proxy vidéo' };
 export const MEDIA_TYPE_LABELS = { video: 'Vidéo', audio: 'Audio', image: 'Image', application: 'Document', text: 'Texte' };
 export const mediaTypeLabel = (mime) => MEDIA_TYPE_LABELS[(mime || '').split('/')[0]] || 'Autre';
 
+// Trois niveaux d'accès (CLAUDE.md) : Interdit (none), Lecture seule (reader), Modification (editor).
+// Rôles avancés : dépôt seul (contributor), gestion du dossier (manager).
 export const ROLE_LABELS = {
-  reader: 'Lecteur', contributor: 'Contributeur', editor: 'Éditeur', manager: 'Responsable', none: 'Aucun accès (exception)',
+  none: 'Interdit', reader: 'Lecture seule', editor: 'Modification',
+  contributor: 'Dépôt (lecture et dépôt)', manager: 'Gestion du dossier (tous les droits)',
 };
+export const LEVEL_ROLES = ['none', 'reader', 'editor'];
+export const ADVANCED_ROLES = ['contributor', 'manager'];
+export const ROLE_HELP = {
+  none: 'aucun accès : le dossier et ses médias sont invisibles, y compris en recherche',
+  reader: 'consulter, rechercher, lire les médias et télécharger les originaux',
+  editor: 'consulter, déposer, modifier et relancer les traitements (sans supprimer)',
+  contributor: 'consulter et déposer',
+  manager: 'tous les droits, y compris supprimer et gérer les droits du dossier',
+};
+export const ACCESS_LABELS = { forbidden: 'Interdit', read_only: 'Lecture seule', modify: 'Modification' };
+/** Libellé de l'accès effectif à un dossier : le niveau, ou « Gestion du dossier » avec le droit administrer. */
+export const accessLabel = (folder) => ((folder.rights || []).includes('admin') ? 'Gestion du dossier (tous les droits)' : ACCESS_LABELS[folder.access] || '—');
 export const RIGHT_LABELS = { read: 'lire', upload: 'déposer', edit: 'modifier', delete: 'supprimer', admin: 'administrer' };
 /** Droits dans l'ordre croissant (et non l'ordre alphabétique renvoyé par l'API). */
 export const rightsText = (rights) => Object.keys(RIGHT_LABELS).filter((r) => rights.includes(r)).map((r) => RIGHT_LABELS[r]).join(', ');

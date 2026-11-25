@@ -3,6 +3,9 @@
 Règles (CLAUDE.md, « Modèle d'accès ») :
 - droits : read, upload, edit, delete, admin ;
 - rôles : reader ⊂ contributor ⊂ editor ⊂ manager ; `none` = aucun droit ;
+- trois niveaux d'accès (CLAUDE.md) : **Interdit** = `none`, **Lecture seule** = `reader`,
+  **Modification** = `editor` (lire, déposer, modifier) ; `contributor` (dépôt) et `manager`
+  (gestion du dossier : supprimer, administrer) restent des rôles avancés ;
 - héritage : le grant le plus proche du dossier (lui-même, puis ses ancêtres) l'emporte ;
   un `none` sur un sous-dossier est une exception aux droits hérités ;
 - `is_admin` : tous les droits partout (avec une session ; jamais via un token) ;
@@ -36,6 +39,33 @@ ROLE_RIGHTS: dict[FolderRole, frozenset[Right]] = {
     FolderRole.NONE: frozenset(),
 }
 DEFAULT_FOLDER_NAME = "Médias"
+
+
+class AccessLevel(str, enum.Enum):
+    """Niveaux d'accès présentés aux utilisateurs ; chacun correspond à un rôle."""
+    FORBIDDEN = "forbidden"
+    READ_ONLY = "read_only"
+    MODIFY = "modify"
+
+
+LEVEL_ROLES: dict[AccessLevel, FolderRole] = {
+    AccessLevel.FORBIDDEN: FolderRole.NONE,
+    AccessLevel.READ_ONLY: FolderRole.READER,
+    AccessLevel.MODIFY: FolderRole.EDITOR,
+}
+_ROLE_LEVELS = {role: level for level, role in LEVEL_ROLES.items()}
+
+
+def role_level(role: FolderRole) -> AccessLevel | None:
+    """Niveau correspondant à un rôle ; None pour un rôle avancé (dépôt, gestion)."""
+    return _ROLE_LEVELS.get(role)
+
+
+def access_level(rights: frozenset[Right] | set[Right]) -> AccessLevel:
+    """Niveau effectif : sans lecture → Interdit ; avec modification → Modification ; sinon Lecture seule."""
+    if Right.READ not in rights:
+        return AccessLevel.FORBIDDEN
+    return AccessLevel.MODIFY if Right.EDIT in rights else AccessLevel.READ_ONLY
 
 
 def _role_for(chain: list[uuid.UUID], grants: dict[uuid.UUID, FolderRole]) -> FolderRole | None:

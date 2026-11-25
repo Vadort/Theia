@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -18,7 +18,8 @@ from sqlalchemy.orm import Session
 from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_admin
 from mam.auth import Principal
 from mam.models import Asset, AuditEvent, Folder, FolderGrant, FolderRole, User
-from mam.permissions import Right, create_folder, effective_rights, folder_rights_map
+from mam.permissions import (LEVEL_ROLES, AccessLevel, Right, access_level, create_folder, effective_rights,
+                             folder_rights_map, role_level)
 
 router = APIRouter(tags=["dossiers"])
 
@@ -48,16 +49,30 @@ class FolderOut(BaseModel):
     name: str
     parent_id: uuid.UUID | None
     rights: list[str]
+    access: AccessLevel = Field(description="votre niveau effectif : forbidden, read_only ou modify")
 
 
 class GrantIn(BaseModel):
-    role: FolderRole
+    """Exactement l'un des deux : `level` (forbidden, read_only, modify) ou `role` (rôles avancés compris)."""
+    role: FolderRole | None = None
+    level: AccessLevel | None = None
+
+    @model_validator(mode="after")
+    def _one_of(self):
+        if (self.role is None) == (self.level is None):
+            raise ValueError("indiquer soit `level` (forbidden, read_only, modify), soit `role`")
+        return self
+
+    @property
+    def resolved_role(self) -> FolderRole:
+        return self.role if self.role is not None else LEVEL_ROLES[self.level]
 
 
 class GrantOut(BaseModel):
     user_id: uuid.UUID
     email: str
     role: FolderRole
+    level: AccessLevel | None = Field(description="niveau correspondant ; null pour un rôle avancé (contributor, manager)")
     updated_at: datetime
 
 
@@ -76,7 +91,7 @@ class AuditOut(BaseModel):
 
 def _out(folder: Folder, rights) -> FolderOut:
     return FolderOut(id=folder.id, name=folder.name, parent_id=folder.parent_id,
-                     rights=sorted(r.value for r in rights))
+                     rights=sorted(r.value for r in rights), access=access_level(rights))
 
 
 def _visible(db: Session, principal: Principal, folder_id: uuid.UUID) -> tuple[Folder, frozenset[Right]]:
@@ -176,15 +191,18 @@ def list_grants(folder_id: uuid.UUID, principal: Annotated[Principal, Depends(ge
     _require(db, principal, folder, rights, Right.ADMIN)
     rows = db.execute(select(FolderGrant, User.email).join(User, User.id == FolderGrant.user_id)
                       .where(FolderGrant.folder_id == folder.id).order_by(User.email))
-    return [GrantOut(user_id=g.user_id, email=email, role=g.role, updated_at=g.updated_at) for g, email in rows]
+    return [GrantOut(user_id=g.user_id, email=email, role=g.role, level=role_level(g.role), updated_at=g.updated_at)
+            for g, email in rows]
 
 
 @router.put("/folders/{folder_id}/grants/{user_id}", response_model=GrantOut)
 def set_grant(folder_id: uuid.UUID, user_id: uuid.UUID, body: GrantIn,
               principal: Annotated[Principal, Depends(get_session_principal)],
               db: Annotated[Session, Depends(get_db)]) -> GrantOut:
-    """Crée ou remplace le rôle d'un utilisateur sur ce dossier (et ses sous-dossiers, par héritage).
-    `none` crée une exception qui retire les droits hérités."""
+    """Crée ou remplace l'accès d'un utilisateur à ce dossier et, par héritage, à ses sous-dossiers.
+    `level` : forbidden (Interdit), read_only (Lecture seule), modify (Modification) ; ou `role`.
+    Interdit sur un sous-dossier crée une exception qui retire les droits hérités."""
+    role = body.resolved_role
     folder, rights = _visible(db, principal, folder_id)
     _require(db, principal, folder, rights, Right.ADMIN)
     user = db.get(User, user_id)
@@ -193,14 +211,14 @@ def set_grant(folder_id: uuid.UUID, user_id: uuid.UUID, body: GrantIn,
     grant = db.scalar(select(FolderGrant).where(FolderGrant.folder_id == folder.id, FolderGrant.user_id == user_id))
     old = grant.role.value if grant else None
     if grant is None:
-        grant = FolderGrant(folder_id=folder.id, user_id=user_id, role=body.role, created_by=principal.user.id)
+        grant = FolderGrant(folder_id=folder.id, user_id=user_id, role=role, created_by=principal.user.id)
         db.add(grant)
     else:
-        grant.role = body.role
+        grant.role = role
     db.commit()
     audit_event(db, "grant_set", user_id=str(principal.user.id), target_type="folder", target_id=str(folder.id),
-                grantee_id=str(user_id), old_role=old, new_role=body.role.value)
-    return GrantOut(user_id=user_id, email=user.email, role=grant.role, updated_at=grant.updated_at)
+                grantee_id=str(user_id), old_role=old, new_role=role.value)
+    return GrantOut(user_id=user_id, email=user.email, role=grant.role, level=role_level(grant.role), updated_at=grant.updated_at)
 
 
 @router.delete("/folders/{folder_id}/grants/{user_id}", status_code=status.HTTP_204_NO_CONTENT)

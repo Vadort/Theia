@@ -300,16 +300,20 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8000/auth/me
 
 ### Dossiers et permissions
 
-Chaque asset appartient à un dossier, choisi à l'import (`folder_id`, par défaut `Médias`, créé par la migration 0006). Les droits du dossier s'appliquent à toutes les routes `/assets`. Un nouvel utilisateur n'a aucun droit tant qu'un administrateur ou un `manager` ne lui a pas attribué de rôle.
+Chaque asset appartient à un dossier, choisi à l'import (`folder_id`, par défaut `Médias`, créé par la migration 0006). Les droits du dossier s'appliquent à toutes les routes : dossiers, recherche, fiche, fichiers des médias, jobs, dépôt, relances, suppression. Un nouvel utilisateur n'a aucun accès tant qu'un administrateur ou un responsable de dossier ne lui en a pas attribué.
 
-| Rôle | Droits |
-|---|---|
-| `reader` | read |
-| `contributor` | read, upload |
-| `editor` | read, upload, edit |
-| `manager` | read, upload, edit, delete, admin (gérer le dossier et ses grants) |
-| `none` | aucun : exception qui retire les droits hérités dans ce sous-arbre |
+**Trois niveaux d'accès par dossier**, appliqués par l'API (testés : `tests/test_folder_levels.py`) :
 
+| Niveau (`level`) | Rôle | Droits | Effet |
+|---|---|---|---|
+| **Interdit** (`forbidden`) | `none` | aucun | dossier et médias invisibles, y compris en recherche, dans les jobs et pour les fichiers (404, existence non révélée). Sur un sous-dossier : exception aux droits hérités |
+| **Lecture seule** (`read_only`) | `reader` | read | consulter, rechercher, lire les médias, télécharger les originaux ; dépôt, modification et relance refusés (403, audité) |
+| **Modification** (`modify`) | `editor` | read, upload, edit | en plus : déposer, modifier, relancer les traitements ; **pas** de suppression |
+
+Rôles avancés, en plus des trois niveaux : `contributor` (read, upload : dépôt sans modification) et `manager` (tous les droits : supprimer, gérer le dossier et ses accès).
+
+- `PUT /folders/{id}/grants/{user_id}` accepte `{"level": "forbidden" | "read_only" | "modify"}` ou `{"role": ...}` (exactement l'un des deux, sinon 422). Les grants renvoient `role` et `level` (null pour un rôle avancé) ; chaque dossier renvoie votre accès effectif `access` (`read_only` ou `modify` ; un dossier interdit n'est pas listé).
+- Sans aucun accès attribué sur le dossier ou ses parents : Interdit.
 - Héritage : le grant le plus proche du dossier (lui-même, puis ses ancêtres) s'applique.
 - `is_admin` : tous les droits partout, avec une session.
 - Token : ses droits sont limités à ses permissions et à son dossier racine, et ne comprennent jamais `admin`.

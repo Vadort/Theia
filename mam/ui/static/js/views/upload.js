@@ -9,7 +9,7 @@ export async function render({ api, state, params, main, signal }) {
   const folders = uploadableFolders(state.folders);
   const header = pageHeader('Déposer des médias');
   if (!folders.length) {
-    replace(main, header, deniedState('Vous n’avez le droit de déposer dans aucun dossier. Demandez le rôle « Contributeur » au responsable d’un dossier.'));
+    replace(main, header, deniedState('Vous n’avez le droit de déposer dans aucun dossier. Demandez un accès « Modification » au responsable d’un dossier.'));
     return;
   }
   const label = (f) => folderPath(state.folders, f.id).map((x) => x.name).join(' › ');

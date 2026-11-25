@@ -283,3 +283,11 @@ test('jobs : texte de progression et cadence d’actualisation', async () => {
   assert.equal(refreshDelay([{ status: 'ready' }, { status: 'processing' }]), 3000);
   assert.equal(refreshDelay([{ status: 'ready' }, { status: 'failed' }]), 15000);
 });
+
+test('niveaux d’accès : libellés et accès effectif', async () => {
+  const { ROLE_LABELS, LEVEL_ROLES, accessLabel } = await import('../../mam/ui/static/js/format.js');
+  assert.deepEqual(LEVEL_ROLES.map((r) => ROLE_LABELS[r]), ['Interdit', 'Lecture seule', 'Modification']);
+  assert.equal(accessLabel({ access: 'read_only', rights: ['read'] }), 'Lecture seule');
+  assert.equal(accessLabel({ access: 'modify', rights: ['edit', 'read', 'upload'] }), 'Modification');
+  assert.equal(accessLabel({ access: 'modify', rights: ['admin', 'delete', 'edit', 'read', 'upload'] }), 'Gestion du dossier (tous les droits)');
+});

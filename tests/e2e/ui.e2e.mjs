@@ -249,6 +249,31 @@ await step('Administrateur : utilisateurs, droits par dossier, audit, suppressio
   const status = await js(`fetch('/assets/${goodId}', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
   assert(status === 404, `asset toujours présent (${status})`);
 });
+await step('Niveaux d’accès : l’admin interdit « Actualités » au lecteur, qui ne voit plus ni le dossier ni ses médias', async () => {
+  const actu = await js('fetch("/folders", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)');
+  await go(`#/admin/folders?id=${actu}`);
+  await waitFor('document.querySelector("main").innerText.includes("Attribuer un accès")', 'écran des accès');
+  const t = await text();
+  assert(t.includes('Interdit') && t.includes('Lecture seule') && t.includes('Modification') && t.includes('Votre accès ici'), 'niveaux non présentés');
+  const groups = await js('[...document.querySelectorAll("main form select optgroup")].map(g => g.label).join("|")');
+  assert(groups.includes('Niveaux d’accès') && groups.includes('Rôles avancés'), `groupes : ${groups}`);
+  await js(`(() => { const [who, level] = document.querySelectorAll('main form.inline-form select');
+    who.value = [...who.options].find(o => o.textContent === 'lecteur@demo.local').value; level.value = 'none';
+    who.closest('form').querySelector('button[type=submit]').click(); return true; })()`);
+  await waitFor('[...document.querySelectorAll("tbody tr")].some(r => r.innerText.includes("lecteur@demo.local") && r.querySelector("select").value === "none")', 'Interdit attribué');
+  await shot('11b-niveaux-acces');
+  await click('Se déconnecter');
+  await login('lecteur@demo.local');
+  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'lecteur connecté');
+  await go('#/library?view=list');
+  await waitFor('document.querySelector("main").innerText.includes("Aucun média")', 'médias d’Actualités invisibles');
+  assert(!(await text()).includes('Actualités'), 'dossier interdit visible dans l’arborescence');
+  const status = await js(`fetch('/folders/${actu}', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
+  assert(status === 404, `dossier interdit accessible par l’API (${status})`);
+  await click('Se déconnecter');
+  await login('admin@demo.local');
+  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'retour admin');
+});
 await step('Compte créé par un admin → changement de mot de passe imposé, configuration initiale fermée', async () => {
   await go('#/admin/users');
   await waitFor('document.querySelectorAll("tbody tr").length === 3', 'utilisateurs');

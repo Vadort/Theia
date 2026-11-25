@@ -1,7 +1,7 @@
 // Bibliothèque : dossiers, recherche, filtres, tri, pagination serveur, vues liste / vignettes.
 import { mediaUrl } from '../api.js';
 import { announce, errorState, field, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
-import { formatBytes, formatDate, formatDuration, mediaTypeLabel, pageInfo } from '../format.js';
+import { accessLabel, formatBytes, formatDate, formatDuration, mediaTypeLabel, pageInfo } from '../format.js';
 import { buildTree, can, folderPath } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
 
@@ -27,11 +27,13 @@ export async function render({ api, state, params, main, signal, navigate }) {
 
   const canUploadHere = folder ? can(folder.rights, 'upload') : state.folders.some((f) => can(f.rights, 'upload'));
   const header = pageHeader(folder ? `Bibliothèque — ${folder.name}` : 'Bibliothèque',
+    folder && folder.access ? h('span', { class: `badge badge-access badge-${folder.access}`, title: 'Votre accès à ce dossier' },
+      `Votre accès : ${accessLabel(folder)}`) : null,
     canUploadHere ? h('a', { class: 'btn btn-primary', href: `#/upload${folder ? `?folder=${folder.id}` : ''}` }, 'Déposer ici') : null);
 
   if (!state.folders.length) {
     replace(main, header, stateBox({ kind: 'info', title: 'Aucun dossier accessible',
-      message: 'Vous n’avez encore de droits sur aucun dossier. Demandez un rôle à un administrateur ou au responsable d’un dossier.' }));
+      message: 'Vous n’avez encore accès à aucun dossier. Demandez un accès (Lecture seule ou Modification) à un administrateur ou au responsable d’un dossier.' }));
     return;
   }
 

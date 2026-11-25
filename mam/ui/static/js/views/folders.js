@@ -1,12 +1,10 @@
 // Dossiers et droits : arborescence, création, renommage, suppression, rôles par utilisateur.
 // Visible des administrateurs et des responsables (droit « administrer ») ; l'API revérifie tout.
 import { busy, confirmDialog, deniedState, errorState, field, formMessage, h, loadingState, missingApi, pageHeader, replace, stateBox } from '../dom.js';
-import { ROLE_LABELS, formatDate, rightsText } from '../format.js';
+import { ADVANCED_ROLES, LEVEL_ROLES, ROLE_HELP, ROLE_LABELS, accessLabel, formatDate, rightsText } from '../format.js';
 import { buildTree, can, folderPath, managedFolders } from '../perm.js';
 import { folderById, refreshFolders } from '../store.js';
 import { alertError } from './account.js';
-
-const ROLES = ['reader', 'contributor', 'editor', 'manager', 'none'];
 
 export async function render(ctx) {
   const { state, params, main, navigate } = ctx;
@@ -63,10 +61,10 @@ async function renderDetail(ctx, folder, container) {
   const isManager = can(folder.rights, 'admin');
   const path = folderPath(state.folders, folder.id).map((f) => f.name).join(' › ');
   const parts = [h('h2', {}, folder.name), h('p', { class: 'muted' }, path),
-    h('p', {}, 'Vos droits ici : ', rightsText(folder.rights) || 'aucun', '.'),
+    h('p', {}, 'Votre accès ici : ', h('strong', {}, accessLabel(folder)), ` (${rightsText(folder.rights) || 'aucun droit'}).`),
     h('p', {}, h('a', { href: `#/library?folder=${folder.id}` }, 'Voir les médias de ce dossier'))];
   if (!isManager) {
-    replace(container, ...parts, h('p', { class: 'notice' }, 'Vous pouvez consulter ce dossier, mais pas gérer ses droits (rôle « Responsable » requis).'));
+    replace(container, ...parts, h('p', { class: 'notice' }, 'Vous pouvez consulter ce dossier, mais pas gérer ses droits (rôle « Gestion du dossier » requis).'));
     return;
   }
   const grants = h('section', { 'aria-labelledby': 'h-grants' }, h('h3', { id: 'h-grants' }, 'Droits attribués sur ce dossier'), loadingState());
@@ -121,21 +119,23 @@ async function loadGrants(ctx, folder, section) {
   }
   const reload = () => loadGrants(ctx, folder, section);
   const msg = h('div', {});
+  const option = (r, value) => h('option', { value: r, selected: r === value, title: ROLE_HELP[r] }, ROLE_LABELS[r]);
   const roleSelect = (value, labelText) => h('select', { 'aria-label': labelText },
-    ROLES.map((r) => h('option', { value: r, selected: r === value }, ROLE_LABELS[r])));
+    h('optgroup', { label: 'Niveaux d’accès' }, LEVEL_ROLES.map((r) => option(r, value))),
+    h('optgroup', { label: 'Rôles avancés' }, ADVANCED_ROLES.map((r) => option(r, value))));
 
   const table = grants.length ? h('div', { class: 'table-wrap' }, h('table', {},
     h('caption', { class: 'visually-hidden' }, 'Droits explicites'),
-    h('thead', {}, h('tr', {}, ['Utilisateur', 'Rôle', 'Modifié le', ''].map((c) => h('th', { scope: 'col' }, c)))),
+    h('thead', {}, h('tr', {}, ['Utilisateur', 'Accès', 'Modifié le', ''].map((c) => h('th', { scope: 'col' }, c)))),
     h('tbody', {}, grants.map((g) => {
-      const sel = roleSelect(g.role, `Rôle de ${g.email}`);
+      const sel = roleSelect(g.role, `Accès de ${g.email}`);
       sel.addEventListener('change', async () => {
-        try { await api.setGrant(folder.id, g.user_id, sel.value); formMessage(msg, 'ok', `Rôle de ${g.email} : ${ROLE_LABELS[sel.value]}.`); }
+        try { await api.setGrant(folder.id, g.user_id, sel.value); formMessage(msg, 'ok', `Accès de ${g.email} : ${ROLE_LABELS[sel.value]}.`); }
         catch (err) { sel.value = g.role; formMessage(msg, 'error', err.message); }
       });
       return h('tr', {}, h('td', {}, g.email), h('td', {}, sel), h('td', {}, formatDate(g.updated_at)),
         h('td', {}, h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: async () => {
-          const ok = await confirmDialog({ title: `Retirer le rôle de ${g.email} ?`, confirmLabel: 'Retirer',
+          const ok = await confirmDialog({ title: `Retirer l’accès attribué à ${g.email} ?`, confirmLabel: 'Retirer',
             consequences: ['Cette personne retrouvera les droits hérités des dossiers parents (ou aucun).'] });
           if (!ok) return;
           try { await api.removeGrant(folder.id, g.user_id); reload(); } catch (err) { alertError(err); }
@@ -146,9 +146,9 @@ async function loadGrants(ctx, folder, section) {
   const who = users
     ? h('select', {}, h('option', { value: '' }, 'Choisir…'), users.filter((u) => u.is_active).map((u) => h('option', { value: u.id }, u.email)))
     : h('input', { type: 'text', inputmode: 'text', placeholder: 'Identifiant (UUID) de l’utilisateur' });
-  const role = roleSelect('reader', 'Rôle à attribuer');
+  const role = roleSelect('reader', 'Accès à attribuer');
   const add = h('form', { class: 'card inline-form', novalidate: true },
-    field({ label: 'Utilisateur', input: who }), field({ label: 'Rôle', input: role }),
+    field({ label: 'Utilisateur', input: who }), field({ label: 'Accès', input: role }),
     h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, 'Attribuer'));
   add.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -157,7 +157,8 @@ async function loadGrants(ctx, folder, section) {
     catch (err) { formMessage(msg, 'error', err.kind === 'validation' ? 'Identifiant d’utilisateur invalide.' : err.message); }
   });
   replace(section, title,
-    h('p', { class: 'help' }, 'Un rôle s’applique à ce dossier et à ses sous-dossiers. « Aucun accès » crée une exception qui retire les droits hérités.'),
-    msg, table, h('h3', {}, 'Attribuer un rôle'), add,
+    h('p', { class: 'help' }, 'Un accès s’applique à ce dossier et à ses sous-dossiers. Sur un sous-dossier, il remplace l’accès hérité : « Interdit » crée une exception. Sans accès attribué, ici ou sur un dossier parent, une personne n’a aucun accès. Les administrateurs ont toujours tous les droits.'),
+    h('dl', { class: 'meta levels' }, [...LEVEL_ROLES, ...ADVANCED_ROLES].flatMap((r) => [h('dt', {}, ROLE_LABELS[r]), h('dd', {}, ROLE_HELP[r])])),
+    msg, table, h('h3', {}, 'Attribuer un accès'), add,
     users ? null : missingApi('Annuaire des utilisateurs', 'seuls les administrateurs peuvent lister les comptes ; demandez l’identifiant de la personne à un administrateur.'));
 }
