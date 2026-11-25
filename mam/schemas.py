@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from mam.models import AssetStatus, DerivativeKind, DerivativeStatus
 
@@ -41,9 +41,20 @@ class SearchItemOut(AssetOut):
     thumbnail_ready: bool = Field(False, description="vignette disponible (GET /assets/{id}/thumbnail)")
 
 
+class MetadataItem(BaseModel):
+    key: str
+    value: str
+
+
 class AssetDetailOut(AssetOut):
     error: str | None
     media_metadata: dict | None
+    custom_metadata: list[MetadataItem] = Field(default_factory=list, description="paires clé/valeur saisies par les utilisateurs")
+
+    @field_validator("custom_metadata", mode="before")
+    @classmethod
+    def _none_is_empty(cls, v):
+        return v or []
     updated_at: datetime
     derivatives: list[DerivativeOut]
 

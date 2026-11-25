@@ -125,6 +125,18 @@ tbody tr:hover { background: var(--surface-2); }
 dl.meta { display: grid; grid-template-columns: minmax(9rem, max-content) 1fr; gap: .3rem 1rem; margin: 0; }
 dl.meta dt { color: var(--muted); }
 dl.meta dd { margin: 0; overflow-wrap: anywhere; }
+dl.meta dd.meta-value { white-space: pre-wrap; }
+.custom-meta h3, .card > h3:first-child { margin-top: 0; }
+.meta-form table { width: 100%; }
+.meta-form td { vertical-align: top; }
+.meta-form td:first-child { width: 30%; }
+.meta-form input, .meta-form textarea { width: 100%; box-sizing: border-box; }
+.meta-form textarea { resize: vertical; min-height: 2.4rem; }
+@media (max-width: 40rem) {
+  .meta-form thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .meta-form tr { display: grid; grid-template-columns: 1fr; gap: .3rem; padding: .5rem 0; border-bottom: 1px solid var(--border, #ccc); }
+  .meta-form td, .meta-form td:first-child { width: auto; display: block; }
+}
 .badge { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .85rem; font-weight: 600; border: 1px solid currentColor; white-space: nowrap; }
 .badge-pending { color: var(--muted); }
 .badge-processing { color: var(--info); background: var(--info-bg); }

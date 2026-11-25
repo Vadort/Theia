@@ -1,10 +1,12 @@
-// Fiche média : aperçu (vidéo, vignette), statut de traitement, dérivés, métadonnées, actions permises.
+// Fiche média : aperçu (vidéo, vignette), statut de traitement, dérivés, métadonnées (techniques et
+// personnalisées), actions permises.
 // Les fichiers passent par l'API (droits revérifiés) avec un jeton média court lié à la session.
 import { mediaUrl } from '../api.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, missingApi, pageHeader, replace, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
 import { can, folderPath, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
+import { customMetadataSection } from '../metadata.js';
 
 const EXPECTED = { video: ['thumbnail', 'proxy'], image: ['thumbnail'] };
 const ACTIVE = new Set(['pending', 'processing']);
@@ -80,6 +82,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let token = null;
   let tokenError = null;
   let preview = { key: null, node: null };   // conservé tant que l'état ne change pas : la vidéo n'est pas relancée
+  let custom = { key: null, section: null };  // idem : une saisie en cours survit à l'actualisation automatique
   const msg = h('div', { 'aria-live': 'polite' });
   const loadToken = async () => {
     try { token = await mediaToken(api); tokenError = null; } catch (err) { tokenError = err; }
@@ -90,6 +93,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     if (!isProcessing(asset) || signal.aborted) return;
     timer = setTimeout(async () => {
       if (document.hidden) { schedule(asset); return; }  // pas d'appel inutile si l'onglet est masqué
+      if (custom.section?.editing()) { schedule(asset); return; }  // saisie en cours : pas de rafraîchissement (focus)
       try {
         const fresh = await api.asset(args.id, signal);
         await loadToken();
@@ -193,6 +197,13 @@ export async function render({ api, state, args, main, signal, navigate }) {
     }
     const download = token && !tokenError ? h('p', {}, h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename },
       'Télécharger l’original'), h('span', { class: 'help' }, ` ${formatBytes(asset.size_bytes)}`)) : null;
+    const canEditMeta = can(rights, 'edit');
+    const customKey = JSON.stringify([asset.custom_metadata || [], canEditMeta]);
+    if (!custom.section || (!custom.section.editing() && custom.key !== customKey)) {
+      custom = { key: customKey, section: customMetadataSection({ asset, canEdit: canEditMeta,
+        save: (items) => api.setAssetMetadata(asset.id, items),
+        onSaved: (fresh) => { custom.key = JSON.stringify([fresh.custom_metadata || [], canEditMeta]); } }) };
+    }
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
     const audio = (meta.streams || []).find((s) => s.codec_type === 'audio') || {};
 
@@ -218,7 +229,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
           h('p', { class: 'help' }, `Dernière mise à jour : ${formatDate(asset.updated_at)}. `,
             asset.derivatives.length ? h('a', { href: `#/jobs?asset=${asset.id}` }, 'Voir ses jobs') : null))),
       h('section', { 'aria-labelledby': 'h-meta' }, h('h2', { id: 'h-meta' }, 'Métadonnées'),
-        h('div', { class: 'card' }, h('dl', { class: 'meta' },
+        h('div', { class: 'card' }, custom.section.node),
+        h('div', { class: 'card' }, h('h3', {}, 'Informations techniques'), h('dl', { class: 'meta' },
           ...pair('Nom du fichier', asset.filename),
           ...pair('Type MIME', asset.mime_type),
           ...pair('Type détecté', meta.detected_kind ? `${meta.detected_kind}${meta.type_mismatch ? ' (différent du type déclaré)' : ''}` : '—'),
@@ -233,7 +245,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
           ...pair('Identifiant', h('span', { class: 'mono' }, asset.id))))),
       h('section', { 'aria-labelledby': 'h-versions' }, h('h2', { id: 'h-versions' }, 'Versions'),
         missingApi('Historique des versions', 'l’API ne conserve pas encore les versions successives d’un média.'),
-        can(rights, 'edit') ? missingApi('Modification des métadonnées', 'aucune route ne permet encore de modifier le titre ou les informations d’un média.') : null));
+        can(rights, 'edit') ? missingApi('Modification du titre', 'aucune route ne permet encore de renommer un média ; les métadonnées personnalisées se modifient dans la section « Métadonnées ».') : null));
     schedule(asset);
   };
 

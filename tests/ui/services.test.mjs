@@ -317,3 +317,40 @@ test('en-tête : liens du compte et bouton Déposer selon le profil', async () =
   assert.equal(canUpload([{ rights: ['read'] }]), false);
   assert.equal(canUpload([{ rights: ['read'] }, { rights: ['read', 'upload'] }]), true);
 });
+
+// --- Métadonnées personnalisées : validation côté interface (mêmes règles que l'API) -----------
+import { LIMITS, validateMetadata } from '../../mam/ui/static/js/metadata.js';
+
+test('métadonnées : normalisation, lignes vides ignorées, ordre conservé', () => {
+  const { items, errors } = validateMetadata([
+    { key: '  Lieu   de tournage ', value: '  Paris ' }, { key: '', value: '  ' }, { key: 'Notes', value: 'a\nb' }]);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(items, [{ key: 'Lieu de tournage', value: 'Paris' }, { key: 'Notes', value: 'a\nb' }]);
+});
+
+test('métadonnées : erreurs rattachées à la ligne et au champ', () => {
+  const { errors } = validateMetadata([
+    { key: 'Lieu', value: 'x' }, { key: 'LIEU', value: 'y' }, { key: 'Clé', value: '' }, { key: '', value: 'orpheline' },
+    { key: 'a\nb', value: 'x' }, { key: 'k'.repeat(LIMITS.key + 1), value: 'x' }, { key: 'v', value: 'v'.repeat(LIMITS.value + 1) },
+    { key: 'esc', value: 'a\u001bb' }]);
+  assert.deepEqual(errors.map((e) => [e.index, e.field]),
+    [[1, 'key'], [2, 'value'], [3, 'key'], [4, 'key'], [5, 'key'], [6, 'value'], [7, 'value']]);
+  assert.match(errors[0].message, /ligne 1/);
+});
+
+test('métadonnées : 50 paires au maximum', () => {
+  const rows = Array.from({ length: LIMITS.items + 1 }, (_, i) => ({ key: `k${i}`, value: 'v' }));
+  assert.ok(validateMetadata(rows).errors.some((e) => e.index === null));
+  assert.deepEqual(validateMetadata(rows.slice(0, LIMITS.items)).errors, []);
+});
+
+test('API : métadonnées envoyées en PUT avec le jeton', async () => {
+  const storage = memoryStorage();
+  storage.setItem('mam.session', 'jeton');
+  const { impl, calls } = fakeFetch({ 'PUT /assets/a1/metadata': () => ({ body: { id: 'a1', custom_metadata: [{ key: 'k', value: 'v' }] } }) });
+  const api = createApi({ storage, fetchImpl: impl });
+  const res = await api.setAssetMetadata('a1', [{ key: 'k', value: 'v' }]);
+  assert.deepEqual(res.custom_metadata, [{ key: 'k', value: 'v' }]);
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer jeton');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { items: [{ key: 'k', value: 'v' }] });
+});

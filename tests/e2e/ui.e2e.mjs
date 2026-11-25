@@ -233,6 +233,33 @@ await step('Glisser-déposer : cible autorisée et refusée visibles, classement
   await waitFor('document.querySelector("main").innerText.includes("Média classé dans « Actualités »")', 'déplacé par le formulaire');
   assert((await folderName()) === 'Actualités', 'retour dans Actualités');
 });
+await step('Métadonnées personnalisées : ajout de paires clé/valeur, erreurs signalées, enregistrement, affichage', async () => {
+  await go(`#/assets/${goodId}`);
+  await waitFor('document.querySelector("#meta-edit")', 'bouton métadonnées');
+  await js('document.querySelector("#meta-edit").click(); true');
+  await waitFor('document.activeElement?.classList.contains("meta-key")', 'focus sur la première clé');
+  const setRow = (i, k, v) => js(`(() => { const r = document.querySelectorAll('.meta-form tbody tr')[${i}];
+    r.querySelector('.meta-key').value = ${JSON.stringify(k)}; r.querySelector('.meta-val').value = ${JSON.stringify(v)}; return true; })()`);
+  await setRow(0, 'Réalisateur', 'Agnès Varda');
+  await click('Ajouter une paire');
+  await setRow(1, 'réalisateur', 'doublon');
+  await click('Ajouter une paire');
+  await setRow(2, 'Lieu', '');
+  await js('document.querySelector(".meta-form").requestSubmit(); true');
+  await waitFor('document.querySelectorAll(".meta-form [aria-invalid=true]").length === 2 && document.querySelector("main").innerText.includes("2 erreurs")', 'erreurs signalées');
+  assert(await js('document.activeElement.getAttribute("aria-invalid") === "true"'), 'focus non placé sur la première erreur');
+  await shot('07e-metadonnees-erreurs');
+  await setRow(1, 'Saison', '2');
+  await setRow(2, 'Lieu', 'Sète\nPlage');
+  await js('document.querySelector(".meta-form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Métadonnées enregistrées (3 paires)")', 'enregistrement');
+  await go('#/library');
+  await waitFor('document.querySelector("h1")?.textContent === "Médias"', 'bibliothèque');
+  await go(`#/assets/${goodId}`);
+  await waitFor('[...document.querySelectorAll(".custom-meta dt")].map(d => d.textContent).join("|") === "Réalisateur|Saison|Lieu"', 'paires affichées après rechargement');
+  assert(await js('[...document.querySelectorAll(".custom-meta dd")].some(d => d.textContent === "Sète\\nPlage")'), 'valeur multiligne');
+  await shot('07f-metadonnees-enregistrees');
+});
 await step('Token d’API affiché une seule fois puis effacé du DOM', async () => {
   await go('#/account');
   await waitFor('document.querySelector("main").innerText.includes("Nouveau token")', 'compte');
@@ -268,6 +295,10 @@ await step('Lecteur : lecture seule, pas de dépôt, administration refusée', a
   await go(`#/assets/${goodId}`);
   await waitFor('document.querySelector("main").innerText.includes("lecture seule")', 'lecture seule');
   assert(!(await has('Supprimer')), 'suppression visible');
+  await waitFor('document.querySelectorAll(".custom-meta dt").length === 3', 'métadonnées lisibles par le lecteur');
+  assert(!(await js('Boolean(document.querySelector("#meta-edit"))')), 'modification des métadonnées proposée au lecteur');
+  const st = await js(`fetch('/assets/${goodId}/metadata', {method: 'PUT', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'}, body: '{"items": []}'}).then(r => r.status)`);
+  assert(st === 403, `API : lecteur modifie les métadonnées → ${st}`);
   await go('#/admin/users');
   await waitFor('document.querySelector("main").innerText.includes("Accès refusé")', 'refus utilisateurs');
   await go('#/upload');

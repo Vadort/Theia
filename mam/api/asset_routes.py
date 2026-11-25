@@ -9,7 +9,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -221,6 +221,79 @@ def move_asset(asset_id: uuid.UUID, body: MoveIn, db: Annotated[Session, Depends
     db.commit()
     audit_event(db, "asset_moved", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                 from_folder=str(source) if source else None, to_folder=str(target.id),
+                token_id=str(principal.token.id) if principal.token else None)
+    return asset
+
+
+MAX_METADATA_ITEMS, MAX_KEY_LEN, MAX_VALUE_LEN = 50, 64, 2000
+
+
+def _no_control_chars(text: str, allow_newlines: bool) -> bool:
+    allowed = {"\n", "\t"} if allow_newlines else set()
+    return not any((ord(c) < 32 or ord(c) == 127) and c not in allowed for c in text)
+
+
+class MetadataItemIn(BaseModel):
+    key: str
+    value: str
+
+    @field_validator("key")
+    @classmethod
+    def _key(cls, v: str) -> str:
+        if not _no_control_chars(v, allow_newlines=False):
+            raise ValueError("la clé contient des caractères de contrôle (retour à la ligne, tabulation…)")
+        v = " ".join(v.split())  # espaces de début/fin retirés, espaces multiples réduits
+        if not v:
+            raise ValueError("la clé est obligatoire")
+        if len(v) > MAX_KEY_LEN:
+            raise ValueError(f"la clé dépasse {MAX_KEY_LEN} caractères")
+        return v
+
+    @field_validator("value")
+    @classmethod
+    def _value(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("la valeur est obligatoire")
+        if len(v) > MAX_VALUE_LEN:
+            raise ValueError(f"la valeur dépasse {MAX_VALUE_LEN} caractères")
+        if not _no_control_chars(v, allow_newlines=True):
+            raise ValueError("la valeur contient des caractères de contrôle")
+        return v
+
+
+class MetadataIn(BaseModel):
+    items: list[MetadataItemIn] = Field(max_length=MAX_METADATA_ITEMS)
+
+    @field_validator("items")
+    @classmethod
+    def _unique_keys(cls, items: list[MetadataItemIn]) -> list[MetadataItemIn]:
+        seen: set[str] = set()
+        for item in items:
+            folded = item.key.casefold()
+            if folded in seen:
+                raise ValueError(f"clé en double : « {item.key} » (la casse n'est pas distinguée)")
+            seen.add(folded)
+        return items
+
+
+@router.put("/assets/{asset_id}/metadata", response_model=AssetDetailOut)
+def set_asset_metadata(asset_id: uuid.UUID, body: MetadataIn, db: Annotated[Session, Depends(get_db)],
+                       principal: Annotated[Principal, Depends(require_scope("edit"))]) -> Asset:
+    """Remplace l'ensemble des métadonnées personnalisées de l'asset (liste ordonnée de paires clé/valeur).
+    Lecture : droit `read` (GET /assets/{id}) ; écriture : droit `edit` sur le dossier de l'asset.
+    Asset non lisible : 404 ; lecture seule : 403 audité. Liste vide : toutes les métadonnées sont retirées.
+    Clés uniques sans distinction de casse ; au plus 50 paires ; dernier enregistrement gagnant."""
+    asset = _asset_for(db, principal, asset_id, Right.EDIT)
+    items = [item.model_dump() for item in body.items]
+    if (asset.custom_metadata or []) == items:
+        return asset  # inchangé : ni nouvelle version, ni audit
+    asset.custom_metadata = items or None
+    db.commit()
+    db.refresh(asset)
+    # Les valeurs ne sont pas journalisées (elles peuvent être sensibles) : seulement leur nombre.
+    audit_event(db, "asset_metadata_updated", user_id=str(principal.user.id), target_type="asset",
+                target_id=str(asset.id), items=len(items),
                 token_id=str(principal.token.id) if principal.token else None)
     return asset
 

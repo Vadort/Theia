@@ -37,6 +37,8 @@ class Asset(Base):
     )
     duration_seconds: Mapped[float | None] = mapped_column(Float)
     media_metadata: Mapped[dict | None] = mapped_column(JSON)
+    # Métadonnées saisies par les utilisateurs : liste ordonnée de {"key", "value"} (voir PUT /assets/{id}/metadata).
+    custom_metadata: Mapped[list | None] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
     # Incrémentée en SQL (version = version + 1) à chaque modification de l'asset ou d'un de ses
     # dérivés ; sert de version externe pour l'index de recherche (jamais de retour en arrière).
