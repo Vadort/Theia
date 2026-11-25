@@ -1,0 +1,308 @@
+"""Service de lancement des conteneurs FFmpeg (`ffmpeg-launcher`).
+
+C'est le **seul** composant qui accède au socket Docker. Il n'expose qu'une API étroite — « exécuter ce job
+FFmpeg » — et construit lui-même la spécification du conteneur ; l'appelant ne choisit ni l'image, ni les
+montages, ni les privilèges. Un worker compromis ne peut donc que lancer FFmpeg, dans ces conditions :
+
+- image fixe (`FFMPEG_JOB_IMAGE`), point d'entrée `ffmpeg` ;
+- aucun réseau, système de fichiers en lecture seule (sauf `/tmp` en mémoire), utilisateur non root,
+  toutes les capacités Linux retirées, `no-new-privileges` ;
+- un seul montage : le sous-dossier du job dans le volume de travail (`/work/<job>`), rien d'autre ;
+- limites CPU, mémoire, nombre de processus et durée ;
+- au plus `effective_limit` conteneurs à la fois (jamais plus de 8), en plus de la limite globale Redis ;
+- conteneur **toujours supprimé** à la fin (succès, échec, délai dépassé, appelant déconnecté) ; au
+  démarrage et périodiquement, les conteneurs orphelins (étiquette `mam.ffmpeg-job`) sont supprimés.
+
+API (jeton `LAUNCHER_TOKEN` exigé, sauf /health) :
+- `GET /capacity` : limite effective et ressources du serveur ;
+- `POST /jobs` `{job_id, args, timeout_s}` : exécute le job ; réponse NDJSON en flux :
+  `started`, puis `progress` (`out_time_us`), puis `done` (`exit_code`, `timed_out`, `error`) ;
+- `DELETE /jobs/{job_id}` : arrête et supprime le conteneur d'un job.
+"""
+import hmac
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from functools import lru_cache
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from mam.ffmpeg_slots import ABSOLUTE_MAX, effective_limit, parse_memory
+from mam.logs import configure_logging
+
+log = logging.getLogger("mam.launcher")
+LABEL = "mam.ffmpeg-job"
+WORK_ROOT = "/work"
+REAP_EVERY_SECONDS = 30
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default)
+
+
+class Settings:
+    def __init__(self):
+        self.token = _env("LAUNCHER_TOKEN")
+        self.image = _env("FFMPEG_JOB_IMAGE", "mam-transcoder:latest")
+        self.work_volume = _env("FFMPEG_WORK_VOLUME", "mam-ffmpeg-work")
+        self.max_containers = int(_env("FFMPEG_MAX_CONTAINERS", "2"))
+        self.cpus = float(_env("FFMPEG_CONTAINER_CPUS", "1"))
+        self.memory = parse_memory(_env("FFMPEG_CONTAINER_MEMORY", "768m"))
+        self.pids = int(_env("FFMPEG_CONTAINER_PIDS", "128"))
+        self.max_timeout = int(_env("FFMPEG_TIMEOUT_SECONDS", "600")) + 60
+        self.user = _env("FFMPEG_CONTAINER_USER", "10001:10001")
+        self.work_root = _env("FFMPEG_WORK_ROOT", WORK_ROOT).rstrip("/")
+
+
+class DockerBackend:
+    """Accès Docker réel (bibliothèque officielle). Remplacé par un faux dans les tests."""
+
+    def __init__(self):
+        import docker
+        self.client = docker.from_env(version="auto")
+        self.api = self.client.api
+
+    def info(self) -> tuple[int, int]:
+        info = self.client.info()
+        return int(info.get("NCPU") or 0), int(info.get("MemTotal") or 0)
+
+    def jobs(self) -> list[dict]:
+        """Conteneurs de jobs (tous états) : id, job, état, création (epoch)."""
+        rows = self.api.containers(all=True, filters={"label": LABEL})
+        return [{"id": c["Id"], "job": c["Labels"].get(LABEL), "state": c["State"], "created": c["Created"]} for c in rows]
+
+    def run(self, name: str, spec: dict) -> str:
+        host = self.api.create_host_config(**spec["host_config"])
+        container = self.api.create_container(spec["image"], command=spec["command"], entrypoint=spec["entrypoint"],
+                                              user=spec["user"], labels=spec["labels"], host_config=host, name=name,
+                                              network_disabled=True)
+        self.api.start(container["Id"])
+        return container["Id"]
+
+    def stdout_lines(self, container_id: str):
+        buffer = b""
+        for chunk in self.api.logs(container_id, stdout=True, stderr=False, stream=True, follow=True):
+            buffer += chunk
+            *lines, buffer = buffer.split(b"\n")
+            yield from (line.decode(errors="replace") for line in lines)
+        if buffer:
+            yield buffer.decode(errors="replace")
+
+    def wait(self, container_id: str) -> int:
+        return int(self.api.wait(container_id).get("StatusCode", -1))
+
+    def stderr_tail(self, container_id: str) -> str:
+        return self.api.logs(container_id, stdout=False, stderr=True, tail=40).decode(errors="replace")
+
+    def kill(self, container_id: str) -> None:
+        self.api.kill(container_id)
+
+    def remove(self, container_id: str) -> None:
+        self.api.remove_container(container_id, force=True)
+
+
+class JobIn(BaseModel):
+    job_id: uuid.UUID
+    args: list[Annotated[str, Field(max_length=2048)]] = Field(min_length=1, max_length=64)
+    timeout_s: int = Field(ge=1, le=86_400)
+
+
+class Launcher:
+    def __init__(self, backend, settings: Settings):
+        self.backend = backend
+        self.s = settings
+        self.lock = threading.Lock()
+        self.active: dict[str, str] = {}   # job → conteneur, jobs suivis par un flux en cours
+        ncpu, mem = backend.info()
+        self.host_cpus, self.host_memory = ncpu, mem
+        self.limit = effective_limit(settings.max_containers, settings.memory, settings.cpus, mem, ncpu)
+        log.info("lanceur FFmpeg prêt", extra={"event": "launcher_ready", "effective_limit": self.limit,
+                                                "configured": settings.max_containers, "host_cpus": ncpu,
+                                                "host_memory": mem, "image": settings.image})
+
+    # --- Validation et spécification ------------------------------------------------------------
+    def validate(self, job: JobIn) -> list[str]:
+        prefix = f"{self.s.work_root}/{job.job_id}/"
+        for arg in job.args:
+            if "\x00" in arg:
+                raise HTTPException(422, "argument invalide")
+            # Tout chemin absolu doit rester dans le dossier du job (seul montage du conteneur).
+            if arg.startswith("/") and (not arg.startswith(prefix) or "/../" in arg or arg.endswith("/..")):
+                raise HTTPException(422, f"chemin hors du dossier du job : {arg[:80]}")
+        return ["-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats", *job.args]
+
+    def spec(self, job: JobIn, command: list[str]) -> dict:
+        return {
+            "image": self.s.image, "entrypoint": ["ffmpeg"], "command": command, "user": self.s.user,
+            "labels": {LABEL: str(job.job_id)},
+            "host_config": {
+                "network_mode": "none", "read_only": True, "tmpfs": {"/tmp": "size=64m,mode=1777"},
+                "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "privileged": False,
+                "pids_limit": self.s.pids, "mem_limit": self.s.memory, "memswap_limit": self.s.memory,
+                "nano_cpus": int(self.s.cpus * 1e9),
+                # Seul montage : le sous-dossier du job (VolumeOptions.Subpath, Docker ≥ 26).
+                "mounts": [{"Type": "volume", "Source": self.s.work_volume, "Target": f"{self.s.work_root}/{job.job_id}",
+                            "ReadOnly": False, "VolumeOptions": {"Subpath": str(job.job_id)}}],
+            },
+        }
+
+    # --- Exécution ------------------------------------------------------------------------------
+    def start(self, job: JobIn) -> str:
+        command = self.validate(job)
+        with self.lock:
+            running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
+            if len(running) >= self.limit:
+                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"capacité atteinte ({self.limit} conteneurs)")
+            if str(job.job_id) in self.active:
+                raise HTTPException(status.HTTP_409_CONFLICT, "job déjà en cours")
+            name = f"mam-ffmpeg-{str(job.job_id)[:8]}-{uuid.uuid4().hex[:6]}"
+            container_id = self.backend.run(name, self.spec(job, command))
+            self.active[str(job.job_id)] = container_id
+        log.info("conteneur FFmpeg démarré", extra={"event": "ffmpeg_container_started", "job": str(job.job_id),
+                                                     "container": container_id[:12]})
+        return container_id
+
+    def stream(self, job: JobIn, container_id: str):
+        timeout = min(job.timeout_s, self.s.max_timeout)
+        timed_out = threading.Event()
+
+        def on_timeout() -> None:
+            timed_out.set()
+            try:
+                self.backend.kill(container_id)
+            except Exception:
+                log.warning("arrêt du conteneur hors délai impossible", exc_info=True)
+
+        killer = threading.Timer(timeout, on_timeout)
+        killer.start()
+        started = time.monotonic()
+        result = {"event": "done", "exit_code": None, "timed_out": False, "error": None}
+        try:
+            yield json.dumps({"event": "started", "container": container_id[:12]}) + "\n"
+            for line in self.backend.stdout_lines(container_id):
+                key, _, value = line.strip().partition("=")
+                if key == "out_time_us" and value.isdigit():
+                    yield json.dumps({"event": "progress", "out_time_us": int(value)}) + "\n"
+            code = self.backend.wait(container_id)
+            result["exit_code"] = code
+            result["timed_out"] = timed_out.is_set()
+            if code != 0 and not timed_out.is_set():
+                result["error"] = self.backend.stderr_tail(container_id).strip()[-500:] or f"ffmpeg code {code}"
+            yield json.dumps(result) + "\n"
+        finally:
+            killer.cancel()
+            self.cleanup(str(job.job_id), container_id)
+            log.info("conteneur FFmpeg terminé et supprimé", extra={
+                "event": "ffmpeg_container_removed", "job": str(job.job_id), "container": container_id[:12],
+                "exit_code": result["exit_code"], "timed_out": result["timed_out"] or timed_out.is_set(),
+                "seconds": round(time.monotonic() - started, 1)})
+
+    def cleanup(self, job_id: str, container_id: str) -> None:
+        with self.lock:
+            self.active.pop(job_id, None)
+        try:
+            self.backend.remove(container_id)   # force : arrête aussi un conteneur encore actif
+        except Exception:
+            log.warning("suppression du conteneur impossible (le nettoyage périodique s'en chargera)", exc_info=True)
+
+    def stop_job(self, job_id: str) -> bool:
+        with self.lock:
+            container_id = self.active.get(job_id)
+        found = False
+        for c in self.backend.jobs():
+            if c["job"] == job_id or c["id"] == container_id:
+                found = True
+                self.backend.remove(c["id"])
+        return found
+
+    def reap(self, startup: bool = False) -> int:
+        """Supprime les conteneurs de jobs orphelins : au démarrage, tous ; ensuite, ceux qu'aucun flux ne
+        suit plus et ceux qui dépassent la durée maximale."""
+        with self.lock:
+            tracked = set(self.active.values())
+        removed = 0
+        now = time.time()
+        for c in self.backend.jobs():
+            orphan = startup or c["id"] not in tracked or now - c["created"] > self.s.max_timeout + 60
+            if orphan:
+                try:
+                    self.backend.remove(c["id"])
+                    removed += 1
+                except Exception:
+                    log.warning("suppression d'un conteneur orphelin impossible", exc_info=True)
+        if removed:
+            log.warning("conteneurs FFmpeg orphelins supprimés", extra={"event": "ffmpeg_orphans_removed", "count": removed})
+        return removed
+
+
+# --- Application -------------------------------------------------------------------------------
+
+@asynccontextmanager
+async def lifespan(_app):
+    # En service (LAUNCHER_EAGER=1) : connexion à Docker et nettoyage des orphelins dès le démarrage.
+    if os.environ.get("LAUNCHER_EAGER") == "1":
+        get_launcher()
+    yield
+
+
+app = FastAPI(title="MAM — lanceur FFmpeg", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+@lru_cache
+def get_launcher() -> Launcher:
+    launcher = Launcher(DockerBackend(), Settings())
+    launcher.reap(startup=True)
+
+    def periodic() -> None:
+        while True:
+            time.sleep(REAP_EVERY_SECONDS)
+            try:
+                launcher.reap()
+            except Exception:
+                log.warning("nettoyage périodique impossible", exc_info=True)
+
+    threading.Thread(target=periodic, name="reaper", daemon=True).start()
+    return launcher
+
+
+def authorized(authorization: Annotated[str | None, Header()] = None) -> None:
+    token = Settings().token
+    scheme, _, value = (authorization or "").partition(" ")
+    # Fermé par défaut : sans jeton configuré, aucune requête n'est acceptée.
+    if not token or scheme.lower() != "bearer" or not hmac.compare_digest(value.strip(), token):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "jeton du lanceur requis")
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+@app.get("/capacity", dependencies=[Depends(authorized)])
+def capacity(launcher: Annotated[Launcher, Depends(get_launcher)]) -> dict:
+    running = [c for c in launcher.backend.jobs() if c["state"] in ("created", "running")]
+    return {"effective_limit": launcher.limit, "absolute_max": ABSOLUTE_MAX, "configured": launcher.s.max_containers,
+            "running": len(running), "host_cpus": launcher.host_cpus, "host_memory": launcher.host_memory,
+            "container_cpus": launcher.s.cpus, "container_memory": launcher.s.memory}
+
+
+@app.post("/jobs", dependencies=[Depends(authorized)])
+def run_job(job: JobIn, launcher: Annotated[Launcher, Depends(get_launcher)]) -> StreamingResponse:
+    container_id = launcher.start(job)
+    return StreamingResponse(launcher.stream(job, container_id), media_type="application/x-ndjson")
+
+
+@app.delete("/jobs/{job_id}", dependencies=[Depends(authorized)], status_code=204)
+def delete_job(job_id: uuid.UUID, launcher: Annotated[Launcher, Depends(get_launcher)]) -> None:
+    if not launcher.stop_job(str(job_id)):
+        raise HTTPException(404, "aucun conteneur pour ce job")
+
+
+configure_logging("ffmpeg-launcher")

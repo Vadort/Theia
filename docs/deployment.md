@@ -24,7 +24,8 @@ Pour valider un environnement, commencez par `scripts/verify_stack.sh` (Compose)
 |---|---|---|---|---|
 | API et interface web (`/ui`) | oui | `mam:dev` (Dockerfile) | Deployment `api`, initContainer `migrate` | 8000 |
 | Indexer (ffprobe) et rattrapage depuis PostgreSQL | oui | `mam:dev` | Deployment `indexer` | — |
-| Transcoder (FFmpeg : vignette, proxy) | oui | `mam:dev` | Deployment `transcoder` | — |
+| Transcoder (vignette, proxy) | oui | `mam:dev` | Deployment `transcoder` (FFmpeg dans le pod) | — |
+| Lanceur des conteneurs FFmpeg (un conteneur par job, 8 au plus) | Compose seulement | `mam:dev` | **non** (README, « Jobs FFmpeg en conteneurs dédiés ») | — (interne) |
 | Synchronisation vers Elasticsearch | oui | `mam:dev` | Deployment `search-sync` | — |
 | Réparation de l'index (nuit) | oui | `mam:dev` | CronJob `search-reindex` | — |
 | PostgreSQL | oui | `postgres:16-alpine` | Deployment `postgres` et PVC 1 Gi | 5432 |
@@ -354,6 +355,7 @@ Ce qui est en place :
 - **Exécution** : image sous l'utilisateur 10001. Les pods applicatifs ont `runAsNonRoot`, `allowPrivilegeEscalation: false`, toutes les capacités Linux retirées et le profil seccomp `RuntimeDefault`.
 - **Exposition** : tous les Services sont en ClusterIP. Seule l'API est destinée à l'Ingress ; Elasticsearch, MinIO, PostgreSQL et Redis ne doivent jamais être exposés.
 - **Interface** : CSP stricte, aucune ressource externe, jeton de session dans `sessionStorage`. L'API revérifie tous les droits.
+- **Conteneurs FFmpeg (Compose)** : seul `ffmpeg-launcher` monte le socket Docker (équivalent root sur l'hôte) ; pas de port publié, jeton `LAUNCHER_TOKEN`, API limitée à des conteneurs FFmpeg sans réseau, non root, en lecture seule, sans capacités, avec le seul sous-dossier du job monté.
 - **Comptes** : aucun compte ni mot de passe par défaut ; mots de passe connus (dont `adminadminadmin`) refusés. Mot de passe fixé par un administrateur à changer à la première connexion (contrôlé par l'API). **Tant que la configuration initiale n'est pas faite, n'importe qui joignant l'API peut créer le premier administrateur** : la faire juste après le premier déploiement, par `kubectl port-forward` ou un tunnel SSH, avant toute exposition par Ingress. Vérifier ensuite : `curl …/setup/status` → `{"needs_setup": false}`.
 - **Secrets** : jamais dans Git ; un seul Secret `mam-env`.
 

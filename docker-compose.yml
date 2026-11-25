@@ -89,13 +89,50 @@ services:
     build: .
     env_file: .env
     command: python -m mam.transcoder.worker
+    environment:
+      # docker : chaque job FFmpeg (vignette, proxy) dans un conteneur dédié, lancé par ffmpeg-launcher ;
+      # local : FFmpeg dans ce conteneur (ancien mode).
+      FFMPEG_RUNNER: ${FFMPEG_RUNNER:-docker}
+      LAUNCHER_URL: http://ffmpeg-launcher:8090
+    volumes: [ffmpegwork:/work]   # dossiers des jobs, partagés avec les conteneurs FFmpeg (sous-dossier par job)
     depends_on:
       api: {condition: service_healthy}
+      ffmpeg-launcher: {condition: service_healthy}
     stop_grace_period: 120s  # laisse finir la tâche en cours ; sinon elle est reprise par la file
     cpus: ${TRANSCODER_CPUS:-2}
     mem_limit: ${TRANSCODER_MEMORY:-1g}
 
+  # Lanceur des conteneurs FFmpeg : SEUL service avec le socket Docker. API étroite (« exécuter ce job
+  # FFmpeg »), protégée par LAUNCHER_TOKEN, non publiée hors du réseau Compose. Il construit lui-même
+  # des conteneurs restreints : image fixe, sans réseau, non root, lecture seule, sans capacités, limites.
+  ffmpeg-launcher:
+    build: .
+    command: uvicorn mam.launcher.main:app --host 0.0.0.0 --port 8090 --no-access-log
+    environment:
+      LAUNCHER_EAGER: "1"
+      LAUNCHER_TOKEN: ${LAUNCHER_TOKEN:?LAUNCHER_TOKEN manquant dans .env}
+      FFMPEG_JOB_IMAGE: ${FFMPEG_JOB_IMAGE:-mam-transcoder:latest}   # image construite pour le service transcoder
+      FFMPEG_WORK_VOLUME: mam-ffmpeg-work
+      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-2}             # jamais plus de 8, quoi qu'on indique
+      FFMPEG_CONTAINER_CPUS: ${FFMPEG_CONTAINER_CPUS:-1}
+      FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}
+      FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}
+      FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-600}
+      MAM_ENV: ${MAM_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    group_add: ["${DOCKER_GID:-999}"]   # groupe propriétaire du socket sur l'hôte : accès sans être root
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    cpus: 0.25
+    mem_limit: 192m
+
 volumes:
+  ffmpegwork:
+    name: mam-ffmpeg-work   # nom fixe : le lanceur le monte dans les conteneurs des jobs
   pgdata:
   miniodata:
   redisdata:

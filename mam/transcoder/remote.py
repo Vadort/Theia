@@ -1,0 +1,98 @@
+"""Exécution des jobs FFmpeg dans des conteneurs dédiés, via le service `ffmpeg-launcher`.
+
+Le worker ne parle jamais à Docker : il prépare le dossier du job dans le volume de travail partagé
+(`/work/<job>`), demande au lanceur d'exécuter FFmpeg sur ces fichiers, lit l'avancement en flux, puis
+récupère le résultat. Même signature que `run_ffmpeg` : `(args, timeout, on_progress=None, duration=None)`.
+"""
+import json
+import logging
+import os
+import shutil
+import threading
+import uuid
+from collections.abc import Callable
+from contextlib import contextmanager
+
+import urllib3
+
+from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout
+
+log = logging.getLogger("mam.transcoder.remote")
+
+
+class LauncherError(Exception):
+    """Lanceur injoignable ou réponse inattendue : erreur transitoire (la tâche sera retentée)."""
+
+
+class LauncherRunner:
+    def __init__(self, url: str, token: str, work_root: str = "/work", http: urllib3.PoolManager | None = None):
+        self.url = url.rstrip("/")
+        self.token = token
+        self.work_root = work_root
+        self.http = http or urllib3.PoolManager(retries=False)
+        self._local = threading.local()
+
+    def _headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+
+    def capacity(self) -> dict:
+        r = self.http.request("GET", f"{self.url}/capacity", headers=self._headers(), timeout=urllib3.Timeout(5, 10))
+        if r.status != 200:
+            raise LauncherError(f"lanceur : capacité indisponible (HTTP {r.status})")
+        return json.loads(r.data)
+
+    @contextmanager
+    def workspace(self):
+        """Dossier du job dans le volume partagé ; supprimé à la fin, quoi qu'il arrive."""
+        job_id = str(uuid.uuid4())
+        path = os.path.join(self.work_root, job_id)
+        os.makedirs(path, mode=0o700)
+        self._local.job_id = job_id
+        try:
+            yield path
+        finally:
+            self._local.job_id = None
+            shutil.rmtree(path, ignore_errors=True)
+
+    def __call__(self, args: list[str], timeout: int, on_progress: Callable[[float], None] | None = None,
+                 duration: float | None = None) -> None:
+        job_id = getattr(self._local, "job_id", None)
+        if not job_id:
+            raise RuntimeError("LauncherRunner : appeler dans un bloc workspace()")
+        body = json.dumps({"job_id": job_id, "args": args, "timeout_s": int(timeout)}).encode()
+        try:
+            resp = self.http.request("POST", f"{self.url}/jobs", body=body, headers=self._headers(),
+                                     preload_content=False, timeout=urllib3.Timeout(connect=5, read=timeout + 60))
+        except urllib3.exceptions.HTTPError as exc:
+            raise LauncherError(f"lanceur injoignable : {exc}") from exc
+        done = None
+        try:
+            if resp.status != 200:
+                raise LauncherError(f"lanceur : HTTP {resp.status} {resp.data[:200].decode(errors='replace')}")
+            for raw in resp:
+                event = json.loads(raw)
+                if event.get("event") == "progress" and on_progress and duration:
+                    try:
+                        on_progress(min(event["out_time_us"] / 1_000_000 / duration, 1.0))
+                    except Exception:
+                        log.warning("mise à jour de l'avancement impossible", exc_info=True)
+                elif event.get("event") == "done":
+                    done = event
+        except (urllib3.exceptions.HTTPError, ValueError) as exc:
+            self._stop(job_id)
+            raise LauncherError(f"flux du lanceur interrompu : {exc}") from exc
+        finally:
+            resp.release_conn()
+        if done is None:
+            self._stop(job_id)
+            raise LauncherError("flux du lanceur terminé sans résultat")
+        if done.get("timed_out"):
+            raise FFmpegTimeout(f"ffmpeg a dépassé {timeout} s (conteneur arrêté)")
+        if done.get("exit_code") != 0:
+            raise FFmpegError(done.get("error") or f"ffmpeg code {done.get('exit_code')}")
+
+    def _stop(self, job_id: str) -> None:
+        try:
+            self.http.request("DELETE", f"{self.url}/jobs/{job_id}", headers=self._headers(), timeout=urllib3.Timeout(5, 10))
+        except Exception:
+            log.warning("arrêt du conteneur du job impossible (le lanceur le nettoiera)", exc_info=True)

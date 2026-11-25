@@ -1,0 +1,119 @@
+"""Limite globale des conteneurs FFmpeg actifs, partagée par tous les workers et réplicas (Redis).
+
+- **8 au maximum**, jamais plus : `FFMPEG_MAX_CONTAINERS` peut la réduire, une valeur supérieure est
+  ramenée à 8.
+- Protection contre la surcharge : la limite effective est aussi bornée par la mémoire et les CPU du
+  serveur (au plus 80 % de la mémoire et 100 % des CPU réservés par les conteneurs).
+- Chaque place est un **bail** à durée limitée, renouvelé pendant le job : si un worker s'arrête
+  brutalement, sa place se libère d'elle-même à l'expiration du bail (pas de place perdue).
+- Un worker ne prend une tâche dans la file qu'après avoir obtenu une place : les jobs excédentaires
+  restent en attente dans la file et démarrent dès qu'une place se libère.
+"""
+import logging
+import math
+import threading
+import uuid
+from contextlib import contextmanager
+
+log = logging.getLogger("mam.ffmpeg_slots")
+
+ABSOLUTE_MAX = 8
+KEY = "mam:ffmpeg:slots"
+MEMORY_SHARE = 0.8
+
+# ZSET : membre = bail, score = expiration (horloge Redis, commune à tous les workers).
+_ACQUIRE = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[1]) then
+  redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[3])
+  return 1
+end
+return 0
+"""
+_RENEW = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
+if redis.call('ZSCORE', KEYS[1], ARGV[2]) then
+  redis.call('ZADD', KEYS[1], now + tonumber(ARGV[1]), ARGV[2])
+  return 1
+end
+return 0
+"""
+_ACTIVE = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+return redis.call('ZCARD', KEYS[1])
+"""
+
+
+def parse_memory(value: str) -> int:
+    """« 768m », « 1g », « 1024k » ou un nombre d'octets → octets."""
+    v = value.strip().lower()
+    units = {"k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}
+    return int(float(v[:-1]) * units[v[-1]]) if v and v[-1] in units else int(v)
+
+
+def effective_limit(configured: int, container_memory: int | None = None, container_cpus: float | None = None,
+                    host_memory: int | None = None, host_cpus: int | None = None) -> int:
+    """Limite appliquée : configurée, ramenée entre 1 et 8, puis bornée par les ressources du serveur."""
+    limit = max(1, min(ABSOLUTE_MAX, int(configured)))
+    if configured > ABSOLUTE_MAX:
+        log.warning("FFMPEG_MAX_CONTAINERS=%s ramené à %d (maximum absolu)", configured, ABSOLUTE_MAX)
+    if host_memory and container_memory:
+        limit = min(limit, max(1, math.floor(host_memory * MEMORY_SHARE / container_memory)))
+    if host_cpus and container_cpus:
+        limit = min(limit, max(1, math.floor(host_cpus / container_cpus)))
+    return limit
+
+
+class SlotPool:
+    def __init__(self, redis_client, limit: int, lease_seconds: int = 60):
+        if not 1 <= limit <= ABSOLUTE_MAX:
+            raise ValueError(f"limite hors bornes (1 à {ABSOLUTE_MAX}) : {limit}")
+        self.r = redis_client
+        self.limit = limit
+        self.lease = lease_seconds
+        self._acquire = self.r.register_script(_ACQUIRE)
+        self._renew = self.r.register_script(_RENEW)
+        self._active = self.r.register_script(_ACTIVE)
+
+    def try_acquire(self) -> str | None:
+        token = uuid.uuid4().hex
+        return token if self._acquire(keys=[KEY], args=[self.limit, self.lease, token]) == 1 else None
+
+    def renew(self, token: str) -> bool:
+        return self._renew(keys=[KEY], args=[self.lease, token]) == 1
+
+    def release(self, token: str) -> None:
+        self.r.zrem(KEY, token)
+
+    def active(self) -> int:
+        return int(self._active(keys=[KEY]))
+
+    @contextmanager
+    def hold(self, token: str):
+        """Renouvelle le bail tant que le bloc s'exécute, puis libère la place (même en cas d'erreur)."""
+        stop = threading.Event()
+
+        def heartbeat() -> None:
+            while not stop.wait(self.lease / 3):
+                try:
+                    if not self.renew(token):
+                        log.warning("bail FFmpeg perdu (expiré) : la limite globale peut être dépassée brièvement")
+                except Exception:
+                    log.warning("renouvellement du bail FFmpeg impossible", exc_info=True)
+
+        thread = threading.Thread(target=heartbeat, name="ffmpeg-slot-heartbeat", daemon=True)
+        thread.start()
+        try:
+            yield token
+        finally:
+            stop.set()
+            thread.join(timeout=2)
+            try:
+                self.release(token)
+            except Exception:
+                log.warning("libération de la place FFmpeg impossible (expirera seule)", exc_info=True)

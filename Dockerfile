@@ -12,6 +12,8 @@ COPY migrations ./migrations
 # Versions épinglées (requirements.lock) : une nouvelle version majeure d'une dépendance ne doit pas
 # entrer sans test (cas de redis-py 8, qui a changé le timeout de lecture des workers).
 RUN pip install --no-cache-dir -c requirements.lock .
+# Dossier de travail des jobs FFmpeg (volume partagé worker ↔ conteneurs de jobs), propriété de l'utilisateur 10001.
+RUN mkdir -p /work && chown 10001:10001 /work
 # Exécution sans privilèges : le code et les dépendances restent la propriété de root (lecture seule).
 USER 10001:10001
 EXPOSE 8000

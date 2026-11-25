@@ -1,0 +1,194 @@
+"""Service ffmpeg-launcher : API étroite, conteneur restreint construit par le lanceur, nettoyage
+systématique (succès, échec, délai, déconnexion, orphelins), capacité limitée, jeton obligatoire."""
+import json
+import threading
+import time
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mam.launcher import main as launcher_main
+from mam.launcher.main import LABEL, JobIn, Launcher, Settings
+
+TOKEN = "jeton-de-test-du-lanceur"
+
+
+class FakeBackend:
+    def __init__(self, ncpu=4, mem=8 * 1024 ** 3):
+        self.ncpu, self.mem = ncpu, mem
+        self.containers = {}      # id → dict
+        self.specs, self.removed, self.killed = [], [], []
+        self.exit_code, self.progress, self.block = 0, ["frame=1", "out_time_us=1000000", "out_time_us=2000000", "progress=end"], None
+
+    def info(self):
+        return self.ncpu, self.mem
+
+    def jobs(self):
+        return [{"id": cid, "job": c["job"], "state": c["state"], "created": c["created"]} for cid, c in self.containers.items()]
+
+    def run(self, name, spec):
+        cid = uuid.uuid4().hex
+        self.specs.append(spec)
+        self.containers[cid] = {"job": spec["labels"][LABEL], "state": "running", "created": time.time()}
+        return cid
+
+    def stdout_lines(self, cid):
+        yield from self.progress
+        if self.block is not None:
+            self.block.wait(5)                  # conteneur bloqué jusqu'à ce qu'on le tue
+
+    def wait(self, cid):
+        if cid in self.containers:
+            self.containers[cid]["state"] = "exited"
+        return 137 if cid in self.killed else self.exit_code
+
+    def stderr_tail(self, cid):
+        return "Invalid data found when processing input"
+
+    def kill(self, cid):
+        self.killed.append(cid)
+        if self.block is not None:
+            self.block.set()
+
+    def remove(self, cid):
+        self.removed.append(cid)
+        self.containers.pop(cid, None)
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    monkeypatch.setenv("LAUNCHER_TOKEN", TOKEN)
+    monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", "2")
+    backend = FakeBackend()
+    launcher = Launcher(backend, Settings())
+    launcher_main.app.dependency_overrides[launcher_main.get_launcher] = lambda: launcher
+    yield TestClient(launcher_main.app), backend, launcher
+    launcher_main.app.dependency_overrides.clear()
+
+
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def job(job_id=None, args=None, timeout=30):
+    jid = job_id or str(uuid.uuid4())
+    return {"job_id": jid, "args": args or ["-i", f"/work/{jid}/source", f"/work/{jid}/proxy.mp4"], "timeout_s": timeout}
+
+
+def events(response):
+    return [json.loads(line) for line in response.text.splitlines() if line]
+
+
+# --- Sécurité de l'API -------------------------------------------------------------------------
+
+def test_token_required_and_fail_closed(setup, monkeypatch):
+    client, *_ = setup
+    assert client.get("/health").status_code == 200
+    assert client.post("/jobs", json=job()).status_code == 401
+    assert client.post("/jobs", json=job(), headers={"Authorization": "Bearer faux"}).status_code == 401
+    monkeypatch.setenv("LAUNCHER_TOKEN", "")
+    assert client.get("/capacity", headers={"Authorization": "Bearer "}).status_code == 401   # pas de jeton configuré
+
+
+@pytest.mark.parametrize("bad_args", [
+    lambda j: ["-i", "/etc/passwd", f"/work/{j}/out.mp4"],                 # chemin hors du job
+    lambda j: ["-i", f"/work/{uuid.uuid4()}/source", f"/work/{j}/o.mp4"],  # dossier d'un autre job
+    lambda j: ["-i", f"/work/{j}/../x/source", f"/work/{j}/o.mp4"],        # remontée
+    lambda j: ["-i", "a\x00b"],
+    lambda j: ["x"] * 65,                                                  # trop d'arguments
+])
+def test_invalid_arguments_refused(setup, bad_args):
+    client, backend, _ = setup
+    jid = str(uuid.uuid4())
+    assert client.post("/jobs", json=job(jid, bad_args(jid)), headers=AUTH).status_code == 422
+    assert backend.specs == []                                             # aucun conteneur créé
+
+
+def test_container_spec_is_restricted(setup):
+    """La spécification est construite par le lanceur : l'appelant ne choisit ni image, ni montage, ni privilège."""
+    client, backend, _ = setup
+    jid = str(uuid.uuid4())
+    assert client.post("/jobs", json=job(jid), headers=AUTH).status_code == 200
+    spec = backend.specs[0]
+    hc = spec["host_config"]
+    assert spec["entrypoint"] == ["ffmpeg"] and spec["user"] == "10001:10001" and spec["image"] == "mam-transcoder:latest"
+    assert hc["network_mode"] == "none" and hc["read_only"] is True and hc["privileged"] is False
+    assert hc["cap_drop"] == ["ALL"] and "no-new-privileges:true" in hc["security_opt"]
+    assert hc["mem_limit"] == hc["memswap_limit"] == 768 * 1024 ** 2 and hc["nano_cpus"] == 1_000_000_000 and hc["pids_limit"] == 128
+    assert hc["mounts"] == [{"Type": "volume", "Source": "mam-ffmpeg-work", "Target": f"/work/{jid}", "ReadOnly": False,
+                             "VolumeOptions": {"Subpath": jid}}]            # seul montage : le dossier du job
+    assert "binds" not in hc and "devices" not in hc
+    assert spec["command"][:8] == ["-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats"]
+
+
+# --- Exécution et nettoyage --------------------------------------------------------------------
+
+def test_success_streams_progress_and_removes_container(setup):
+    client, backend, launcher = setup
+    ev = events(client.post("/jobs", json=job(), headers=AUTH))
+    assert [e["event"] for e in ev] == ["started", "progress", "progress", "done"]
+    assert ev[1]["out_time_us"] == 1_000_000 and ev[-1] == {"event": "done", "exit_code": 0, "timed_out": False, "error": None}
+    assert backend.containers == {} and len(backend.removed) == 1 and launcher.active == {}
+
+
+def test_failure_reports_ffmpeg_error_and_removes_container(setup):
+    client, backend, _ = setup
+    backend.exit_code = 1
+    done = events(client.post("/jobs", json=job(), headers=AUTH))[-1]
+    assert done["exit_code"] == 1 and "Invalid data" in done["error"] and not done["timed_out"]
+    assert backend.containers == {}
+
+
+def test_timeout_kills_and_removes_container(setup):
+    client, backend, _ = setup
+    backend.block = threading.Event()
+    done = events(client.post("/jobs", json=job(timeout=1), headers=AUTH))[-1]
+    assert done["timed_out"] is True and backend.killed and backend.containers == {}
+
+
+def test_container_removed_when_client_disconnects(setup):
+    _, backend, launcher = setup
+    jid = str(uuid.uuid4())
+    j = JobIn(**job(jid))
+    gen = launcher.stream(j, launcher.start(j))
+    next(gen)                                   # « started » reçu, puis l'appelant disparaît
+    gen.close()
+    assert backend.containers == {} and launcher.active == {}
+
+
+def test_capacity_limit_enforced(setup):
+    client, backend, launcher = setup
+    for _ in range(2):
+        backend.containers[uuid.uuid4().hex] = {"job": str(uuid.uuid4()), "state": "running", "created": time.time()}
+    r = client.post("/jobs", json=job(), headers=AUTH)
+    assert r.status_code == 429 and len(backend.specs) == 0
+    cap = client.get("/capacity", headers=AUTH).json()
+    assert cap["effective_limit"] == 2 and cap["absolute_max"] == 8 and cap["running"] == 2
+
+
+def test_configured_limit_above_8_is_capped(monkeypatch):
+    monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", "50")
+    assert Launcher(FakeBackend(ncpu=64, mem=256 * 1024 ** 3), Settings()).limit == 8
+
+
+def test_limit_reduced_on_small_server(monkeypatch):
+    monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", "8")
+    monkeypatch.setenv("FFMPEG_CONTAINER_MEMORY", "1g")
+    assert Launcher(FakeBackend(ncpu=16, mem=4 * 1024 ** 3), Settings()).limit == 3   # 80 % de 4 Go / 1 Go
+
+
+def test_orphans_reaped_at_startup_and_periodically(setup):
+    _, backend, launcher = setup
+    old = uuid.uuid4().hex
+    backend.containers[old] = {"job": str(uuid.uuid4()), "state": "exited", "created": time.time() - 10_000}
+    assert launcher.reap() == 1 and old not in backend.containers
+    backend.containers["x"] = {"job": "j", "state": "running", "created": time.time()}
+    assert launcher.reap(startup=True) == 1 and backend.containers == {}
+
+
+def test_delete_job_stops_container(setup):
+    client, backend, _ = setup
+    jid = str(uuid.uuid4())
+    backend.containers["c1"] = {"job": jid, "state": "running", "created": time.time()}
+    assert client.delete(f"/jobs/{jid}", headers=AUTH).status_code == 204 and "c1" in backend.removed
+    assert client.delete(f"/jobs/{uuid.uuid4()}", headers=AUTH).status_code == 404

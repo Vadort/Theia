@@ -42,7 +42,8 @@ class Transcoder:
     def __init__(self, session_factory: Callable[[], Session], storage: S3Storage, queue: TaskQueue,
                  profile: Profile, timeout: int = 600,
                  ffmpeg: Callable[[list[str], int], None] = run_ffmpeg,
-                 probe: Callable[[str, int], dict] = run_ffprobe):
+                 probe: Callable[[str, int], dict] = run_ffprobe,
+                 workspace: Callable | None = None):
         self.session_factory = session_factory
         self.storage = storage
         self.queue = queue
@@ -50,6 +51,8 @@ class Transcoder:
         self.timeout = timeout
         self.ffmpeg = ffmpeg
         self.probe = probe
+        # Dossier de travail : temporaire local, ou dossier du job dans le volume partagé (conteneurs dédiés).
+        self.workspace = workspace or (lambda: tempfile.TemporaryDirectory(prefix="mam-derive-"))
 
     def handle(self, task: Task) -> None:
         """Traite une tâche et la confirme ou la signale en échec. Ne lève pas d'exception métier."""
@@ -87,7 +90,7 @@ class Transcoder:
             db.commit()
 
             try:
-                with tempfile.TemporaryDirectory(prefix="mam-derive-") as work:
+                with self.workspace() as work:
                     src = os.path.join(work, "source")
                     dst = os.path.join(work, f"{kind.value}.{ext}")
                     with open(src, "wb") as f:
@@ -187,8 +190,33 @@ def main() -> None:
         proxy_audio_bitrate=s.proxy_audio_bitrate, max_output_bytes=s.max_derivative_bytes,
     )
     queue = get_queue()
-    transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds)
-    run_workers(queue, QUEUE, transcoder.handle, concurrency=s.ffmpeg_concurrency)
+    if s.ffmpeg_runner == "docker":
+        transcoder, slots, threads = _docker_mode(s, queue, profile)
+    else:
+        transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds)
+        slots, threads = None, s.ffmpeg_concurrency
+    run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots)
+
+
+def _docker_mode(s, queue, profile):
+    """Un conteneur FFmpeg dédié par job, via le lanceur ; limite globale partagée dans Redis."""
+    from mam.ffmpeg_slots import SlotPool
+    from mam.transcoder.remote import LauncherRunner
+    runner = LauncherRunner(s.launcher_url, s.launcher_token, s.ffmpeg_work_root)
+    while True:  # le lanceur calcule la limite effective (configuration, 8 au plus, ressources du serveur)
+        try:
+            capacity = runner.capacity()
+            break
+        except Exception as exc:
+            log.warning("lanceur FFmpeg indisponible, nouvel essai dans 5 s : %s", exc)
+            time.sleep(5)
+    limit = int(capacity["effective_limit"])
+    log.info("jobs FFmpeg en conteneurs dédiés", extra={"event": "ffmpeg_runner_docker", "effective_limit": limit,
+                                                        "capacity": capacity})
+    transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds,
+                            ffmpeg=runner, workspace=runner.workspace)
+    # Autant de fils que de places : chacun attend une place avant de prendre une tâche.
+    return transcoder, SlotPool(queue.r, limit), limit
 
 
 if __name__ == "__main__":

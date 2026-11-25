@@ -12,7 +12,8 @@ dependencies = [
     "redis>=5.0",
     "boto3>=1.34",
     "python-multipart>=0.0.9",  # requis par FastAPI pour les uploads multipart
-    "elasticsearch>=8.15,<9",  # index de recherche (CLAUDE.md) ; même version majeure que le serveur
+    "elasticsearch>=8.15,<9",
+    "docker>=7.1,<8",  # service ffmpeg-launcher : un conteneur FFmpeg par job (seul composant avec le socket Docker)  # index de recherche (CLAUDE.md) ; même version majeure que le serveur
 ]
 
 [project.optional-dependencies]

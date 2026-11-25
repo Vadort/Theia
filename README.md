@@ -47,6 +47,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `PROXY_MAX_HEIGHT` / `PROXY_VIDEO_CODEC` / `PROXY_CRF` / `PROXY_PRESET` / `PROXY_AUDIO_BITRATE` | profil du proxy MP4 (défauts 720, libx264, 28, veryfast, 128k) |
 | `INDEXER_CPUS` / `INDEXER_MEMORY` | limites Compose du conteneur indexer (défauts 0.5, 256m) |
 | `TRANSCODER_CPUS` / `TRANSCODER_MEMORY` | limites Compose de chaque conteneur transcoder (défauts 2, 1g) |
+| `FFMPEG_RUNNER` / `LAUNCHER_TOKEN` / `FFMPEG_MAX_CONTAINERS` / `FFMPEG_CONTAINER_CPUS` / `FFMPEG_CONTAINER_MEMORY` / `FFMPEG_CONTAINER_PIDS` / `DOCKER_GID` | jobs FFmpeg en conteneurs dédiés, voir « Jobs FFmpeg en conteneurs dédiés » |
 | `MAM_ENV` | environnement inscrit dans le champ `environment` de chaque log JSON (défaut `development` ; mettre `production` en production) |
 | `LOG_FORMAT` | `json` (défaut, une ligne JSON par événement sur stdout) ou `text` |
 | `LOG_LEVEL` | niveau de log (défaut `INFO`) |
@@ -421,6 +422,31 @@ Garanties :
 - Un verrou Redis (`mam:lock:reindex`, une heure) et `concurrencyPolicy: Forbid` empêchent deux exécutions simultanées.
 - Codes de sortie : `0` succès, `1` erreurs d'indexation (détail sur la sortie d'erreur), `2` exécution déjà en cours.
 - Pendant la construction, l'ancien et le nouvel index coexistent : prévoir l'espace disque pour deux copies.
+
+## Jobs FFmpeg en conteneurs dédiés
+
+Sous Docker Compose (`FFMPEG_RUNNER=docker`, défaut), **chaque job FFmpeg — vignette ou proxy — s'exécute dans son propre conteneur**, supprimé à la fin du job. Tests : `tests/test_ffmpeg_slots.py`, `tests/test_launcher.py`, `tests/test_ffmpeg_containers.py`.
+
+```
+transcoder (worker) ──HTTP + jeton──▶ ffmpeg-launcher ──socket Docker──▶ conteneur FFmpeg du job
+      │  télécharge la source, envoie le résultat                         (aucun réseau, /work/<job> seul)
+      └──────────── volume mam-ffmpeg-work : /work/<job>/ ─────────────────┘
+```
+
+| Point | Comportement |
+|---|---|
+| Isolation | Seul `ffmpeg-launcher` a le socket Docker. Il n'expose que « exécuter ce job FFmpeg » (jeton `LAUNCHER_TOKEN`, port non publié) et construit lui-même le conteneur : image fixe, point d'entrée `ffmpeg`, **aucun réseau**, système de fichiers en lecture seule (`/tmp` en mémoire), utilisateur 10001, toutes capacités retirées, `no-new-privileges`, et pour **seul montage le sous-dossier du job** dans le volume de travail. Tout chemin hors de `/work/<job>/` est refusé. Le conteneur ne voit ni le stockage S3 ni ses identifiants : le worker télécharge la source et envoie le résultat. |
+| Limite | **8 conteneurs actifs au maximum**, tous workers et réplicas confondus : une place par job dans Redis (`mam:ffmpeg:slots`). `FFMPEG_MAX_CONTAINERS` la réduit (défaut 2) ; une valeur supérieure à 8 est ramenée à 8. Le lanceur refuse aussi au-delà (429), en seconde barrière. |
+| Protection contre la surcharge | Limite effective = min(configurée, 8, ⌊80 % de la mémoire du serveur / mémoire par conteneur⌋, ⌊CPU du serveur / CPU par conteneur⌋), journalisée au démarrage (`launcher_ready`). Exemple : serveur 4 vCPU / 7,6 Go, conteneurs 1 vCPU / 768 Mo, `FFMPEG_MAX_CONTAINERS=8` → 4. |
+| Ressources par conteneur | `FFMPEG_CONTAINER_CPUS` (défaut 1), `FFMPEG_CONTAINER_MEMORY` (768m, sans swap), `FFMPEG_CONTAINER_PIDS` (128), durée `FFMPEG_TIMEOUT_SECONDS`. |
+| File d'attente | Un fil du worker **prend une tâche seulement après avoir obtenu une place** : les jobs excédentaires restent `pending` dans la file (page Jobs) et démarrent dès qu'une place se libère. Le worker a autant de fils que de places. |
+| Fin du job | Le conteneur est **toujours supprimé** : succès, échec FFmpeg (fin de stderr conservée dans l'erreur du job), délai dépassé (conteneur tué, job retenté puis en échec), appelant déconnecté. Le dossier du job est supprimé. Statut, avancement et erreur restent en base (page Jobs) ; le cycle de vie est journalisé (`ffmpeg_container_started`, `ffmpeg_container_removed` avec code de sortie et durée → Kibana). |
+| Arrêt ou plantage d'un worker | Ses places reviennent seules à l'expiration du bail (60 s, renouvelé toutes les 20 s pendant le job). Le flux HTTP coupé, le lanceur supprime le conteneur ; la tâche est reprise par la file après `TASK_VISIBILITY_TIMEOUT`. |
+| Redémarrage du lanceur | Au démarrage, il supprime tous les conteneurs de jobs restants (étiquette `mam.ffmpeg-job`), puis toutes les 30 s les orphelins et ceux qui dépassent la durée maximale. Les jobs interrompus sont repris par la file. |
+
+Mise en place : `LAUNCHER_TOKEN` (secret) et `DOCKER_GID` (groupe du socket : `stat -c %g /var/run/docker.sock`) dans `.env` ; l'image des jobs est celle du service transcoder (`FFMPEG_JOB_IMAGE`, défaut `mam-transcoder:latest`, à adapter si `COMPOSE_PROJECT_NAME` n'est pas `mam`). Docker ≥ 26 requis (montage d'un sous-dossier de volume). Pour plus de débit : `FFMPEG_MAX_CONTAINERS` (jusqu'à 8) et ressources par conteneur, dans la limite des ressources du serveur ; `--scale transcoder=N` n'augmente pas la limite globale.
+
+⚠ Le lanceur accède au socket Docker (équivalent root sur l'hôte) : il est seul à le faire, sans port publié, avec une API qui ne permet que des conteneurs FFmpeg restreints. **Kubernetes** : pas encore adapté (le transcoder y reste en `FFMPEG_RUNNER=local`) ; l'équivalent serait des `Job` Kubernetes créés avec un compte de service limité.
 
 ## Logs
 

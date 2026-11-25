@@ -139,4 +139,4 @@ def test_compose_config_is_valid(tmp_path):
         pytest.skip("env_file relatif au projet")
     assert proc.returncode == 0, proc.stderr
     assert set(proc.stdout.split()) == {"postgres", "redis", "minio", "elasticsearch", "api", "indexer",
-                                        "transcoder", "search-sync"}
+                                        "transcoder", "search-sync", "ffmpeg-launcher"}
