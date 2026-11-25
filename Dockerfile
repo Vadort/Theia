@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim AS app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
@@ -20,3 +20,15 @@ USER 10001:10001
 EXPOSE 8000
 # Commande par défaut : API. Les workers surchargent la commande.
 CMD ["uvicorn", "mam.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+# --- Service storage-mounter : outils de montage SMB (cifs-utils) et NFS (nfs-common). Seule image exécutée en
+# root, avec CAP_SYS_ADMIN accordé par Compose ; elle ne fait que monter/démonter les stockages déclarés.
+FROM app AS mounter
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends cifs-utils nfs-common \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /storages /var/lib/mam-mounter/credentials \
+    && chmod 700 /var/lib/mam-mounter /var/lib/mam-mounter/credentials
+CMD ["uvicorn", "mam.storages.mounter:app", "--host", "0.0.0.0", "--port", "8091", "--no-access-log"]
+
+# Image par défaut (API et workers) : dernière étape.
+FROM app

@@ -56,6 +56,12 @@ services:
       interval: 10s
       timeout: 6s
       retries: 6
+    volumes:
+      - type: bind   # stockages SMB/NFS montés par storage-mounter (propagation : visibles sans redémarrer)
+        source: ${STORAGE_HOST_ROOT:-./storages}
+        target: /storages
+        read_only: true
+        bind: {propagation: rslave, create_host_path: true}
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
@@ -65,6 +71,12 @@ services:
     build: .
     env_file: .env
     command: python -m mam.indexer.worker
+    volumes:
+      - type: bind   # stockages SMB/NFS montés par storage-mounter (propagation : visibles sans redémarrer)
+        source: ${STORAGE_HOST_ROOT:-./storages}
+        target: /storages
+        read_only: true
+        bind: {propagation: rslave, create_host_path: true}
     depends_on:
       api: {condition: service_healthy}  # migrations appliquées et dépendances prêtes
     stop_grace_period: 90s
@@ -94,7 +106,13 @@ services:
       # local : FFmpeg dans ce conteneur (ancien mode).
       FFMPEG_RUNNER: ${FFMPEG_RUNNER:-docker}
       LAUNCHER_URL: http://ffmpeg-launcher:8090
-    volumes: [ffmpegwork:/work]   # dossiers des jobs, partagés avec les conteneurs FFmpeg (sous-dossier par job)
+    volumes:
+      - ffmpegwork:/work  # dossiers des jobs, partagés avec les conteneurs FFmpeg (sous-dossier par job)
+      - type: bind   # stockages SMB/NFS montés par storage-mounter (propagation : visibles sans redémarrer)
+        source: ${STORAGE_HOST_ROOT:-./storages}
+        target: /storages
+        read_only: true
+        bind: {propagation: rslave, create_host_path: true}
     depends_on:
       api: {condition: service_healthy}
       ffmpeg-launcher: {condition: service_healthy}
@@ -145,15 +163,51 @@ services:
       INGEST_PORT_MAX: ${INGEST_PORT_MAX:-9003}
     ports:
       - "${INGEST_BIND:-127.0.0.1}:${INGEST_PORT_MIN:-9000}-${INGEST_PORT_MAX:-9003}:${INGEST_PORT_MIN:-9000}-${INGEST_PORT_MAX:-9003}/udp"
-    volumes: [ingestwork:/ingest]   # enregistrements en cours ou en attente d'envoi (supprimés après)
+    volumes:
+      - ingestwork:/ingest  # enregistrements en cours ou en attente d'envoi (supprimés après)
+      - type: bind   # stockages SMB/NFS montés par storage-mounter (écriture : un ingest peut y déposer ses fichiers)
+        source: ${STORAGE_HOST_ROOT:-./storages}
+        target: /storages
+        bind: {propagation: rslave, create_host_path: true}
     depends_on:
       api: {condition: service_healthy}
     stop_grace_period: 120s  # termine les fichiers et tente leur envoi ; le reste est repris au démarrage
     cpus: ${INGEST_CPUS:-1}
     mem_limit: ${INGEST_MEMORY:-512m}
 
+  # Montage des stockages SMB/NFS déclarés dans le MAM (menu « Stockage »). SEUL service privilégié :
+  # root avec CAP_SYS_ADMIN, profil AppArmor par défaut levé (il interdit mount). Pas de port publié ; API
+  # interne réduite au dépôt des identifiants SMB (MOUNTER_TOKEN), gardés dans son volume privé.
+  # Les montages sont créés sous STORAGE_HOST_ROOT (propagation rshared) et vus par les autres services.
+  storage-mounter:
+    build: {context: ., target: mounter}
+    env_file: .env
+    environment:
+      MOUNTER_EAGER: "1"
+      MOUNTER_TOKEN: ${MOUNTER_TOKEN:?MOUNTER_TOKEN manquant dans .env}
+      STORAGE_MOUNT_ROOT: /storages
+    cap_add: [SYS_ADMIN, DAC_READ_SEARCH]
+    security_opt: ["apparmor:unconfined"]
+    volumes:
+      - type: bind
+        source: ${STORAGE_HOST_ROOT:-./storages}
+        target: /storages
+        bind: {propagation: rshared, create_host_path: true}
+      - mountercreds:/var/lib/mam-mounter   # identifiants SMB (fichiers 0600), jamais en base
+    depends_on:
+      api: {condition: service_healthy}     # tables créées par les migrations
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8091/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    stop_grace_period: 30s
+    cpus: 0.25
+    mem_limit: 192m
+
 volumes:
   ingestwork:
+  mountercreds:
   ffmpegwork:
     name: mam-ffmpeg-work   # nom fixe : le lanceur le monte dans les conteneurs des jobs
   pgdata:

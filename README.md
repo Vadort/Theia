@@ -24,6 +24,7 @@ mam/
   ingest/connectors.py # interface commune des connecteurs d'ingest et registre
   ingest/srt.py      # connecteur SRT (écoute, chiffrement, diagnostic)
   ingest/recorder.py # service ingest : réception, enregistrement, finalisation sans doublon
+  storages/          # stockages SMB/NFS : validation et montage (spec, mounter), fichiers en place (files), scans (scanner)
 migrations/          # Alembic
 tests/               # pytest
 deploy/k8s/          # Kustomize : base, overlay Minikube, exemples HPA
@@ -51,6 +52,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `INDEXER_CPUS` / `INDEXER_MEMORY` | limites Compose du conteneur indexer (défauts 0.5, 256m) |
 | `TRANSCODER_CPUS` / `TRANSCODER_MEMORY` | limites Compose de chaque conteneur transcoder (défauts 2, 1g) |
 | `FFMPEG_RUNNER` / `LAUNCHER_TOKEN` / `FFMPEG_MAX_CONTAINERS` / `FFMPEG_CONTAINER_CPUS` / `FFMPEG_CONTAINER_MEMORY` / `FFMPEG_CONTAINER_PIDS` / `DOCKER_GID` | jobs FFmpeg en conteneurs dédiés, voir « Jobs FFmpeg en conteneurs dédiés » |
+| `MOUNTER_TOKEN` / `STORAGE_HOST_ROOT` (./storages) / `STORAGE_STABLE_SECONDS` (60) / `STORAGE_MEDIA_EXTENSIONS` / `STORAGE_SCAN_MAX_FILES` (100000) / `STORAGE_MAX_STORAGES` (20) | stockages SMB/NFS : jeton API ↔ service de montage, dossier de l'hôte des montages, délai avant indexation d'un fichier, extensions indexées, limites ; voir « Stockages SMB/NFS » |
 | `INGEST_PORT_MIN` / `INGEST_PORT_MAX` (9000–9003) / `INGEST_BIND` (127.0.0.1) / `INGEST_PUBLIC_HOST` / `INGEST_MAX_DURATION_SECONDS` (14400) / `INGEST_MAX_BYTES` (4 Gio) / `INGEST_MIN_FREE_BYTES` (2 Gio) / `INGEST_WORK_ROOT` (/ingest) | ingest SRT : plage de ports UDP d'écoute, adresse publiée, adresse affichée aux émetteurs, limites par enregistrement et espace disque à préserver ; voir « Ingest de flux SRT » |
 | `MAM_ENV` | environnement inscrit dans le champ `environment` de chaque log JSON (défaut `development` ; mettre `production` en production) |
 | `LOG_FORMAT` | `json` (défaut, une ligne JSON par événement sur stdout) ou `text` |
@@ -208,12 +210,13 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 | Écran | Accessible à | Contenu |
 |---|---|---|
 | Connexion | tous | messages distincts : identifiants refusés, trop de tentatives, session expirée, déconnexion |
-| En-tête (toutes les pages) | connectés | navigation **Accueil · Médias · Jobs · Ingest** (administrateurs et droit de dépôt) **· Dossiers** (gestion, administrateurs et responsables) **· Activité** ; **recherche** de médias (touche `/`) ouvrant les résultats dans « Médias » ; bouton **Déposer** (droit de dépôt) ; compte : « Mon compte », « Utilisateurs » (administrateurs), déconnexion |
+| En-tête (toutes les pages) | connectés | navigation **Accueil · Médias · Jobs · Ingest** (administrateurs et droit de dépôt) **· Stockage** (administrateurs) **· Dossiers** (gestion, administrateurs et responsables) **· Activité** ; **recherche** de médias (touche `/`) ouvrant les résultats dans « Médias » ; bouton **Déposer** (droit de dépôt) ; compte : « Mon compte », « Utilisateurs » (administrateurs), déconnexion |
 | Accueil | connectés | point d'entrée vers les quatre espaces : recherche, médias par statut, jobs par état (lien vers les échecs à relancer), dossiers accessibles avec votre niveau d'accès, derniers médias, état des services |
 | Médias | connectés | arborescence, recherche, filtres type et statut, tri, pagination serveur, vues liste et vignettes, mode dégradé signalé ; classement par glisser-déposer d'un média sur un dossier (cibles acceptées et refusées signalées pendant le glissement ; droit « Modification » sur les deux dossiers) |
 | Fiche média | droit `read` | lecteur vidéo (proxy) et vignette, téléchargement de l'original, statut d'indexation et des jobs avec avancement, métadonnées techniques et **métadonnées personnalisées** (paires clé/valeur lisibles par tous, ajoutées, modifiées ou retirées avec le droit `edit` ; erreurs signalées par champ ; actualisation automatique suspendue pendant la saisie), actualisation automatique pendant le traitement, relance globale ou par job — vignette, proxy (`edit`), suppression confirmée (`delete`) |
 | Jobs | connectés (jobs des médias lisibles) | générations de vignettes et transcodages des proxys : état, avancement, tentatives, dernière erreur, média associé ; compteurs par état, filtres, pagination serveur, actualisation automatique. Relance d'un job en échec (`edit`) par le bouton « Relancer » ou par le menu contextuel (clic droit, touche Menu ou Maj+F10) |
 | Ingest | administrateurs (configuration) ; droit `upload` sur le dossier cible (adresse de connexion) ; droit `read` (suivi) | sources SRT : état (en écoute, réception en cours avec durée, taille et débit, erreur, service injoignable), diagnostic des connexions refusées (phrase secrète incorrecte), adresse à saisir dans l'émetteur ; création, modification, activation, suppression confirmée (administrateurs) avec erreurs par champ ; enregistrements : état, durée, taille, raison de fin, erreur, lien vers le média créé, relance de l'envoi d'un enregistrement en échec ; actualisation automatique |
+| Stockage | administrateurs | partages SMB et exports NFS : état du montage (monté, erreur expliquée, service injoignable), espace libre, médias indexés et absents ; connexion et modification avec erreurs par champ (mot de passe jamais réaffiché) ; parcours des dossiers et fichiers avec leur état dans le MAM ; « Indexer maintenant » et indexation automatique périodique ; démontage, suppression confirmée (refusée tant que des médias y sont indexés). La fiche média indique l'emplacement physique et signale un fichier absent |
 | Déposer | droit `upload` sur au moins un dossier | plusieurs fichiers, progression, annulation, nouvelle tentative, suivi jusqu'à l'indexation |
 | Activité | connectés ; journal d'audit pour les administrateurs | services, traitements en attente ou en échec, audit filtrable |
 | Dossiers et droits | administrateurs et responsables de dossier | création, renommage, suppression, rôles par utilisateur, exceptions `none` |
@@ -488,6 +491,31 @@ ffmpeg -re -f lavfi -i testsrc=duration=30:size=1280x720:rate=25 -f lavfi -i sin
 `linger=3` : à la fin, l'émetteur FFmpeg attend que ses derniers paquets soient partis avant de raccrocher. Sans cela (valeur par défaut de SRT en direct), environ 1 à 2 s de fin de flux sont perdues **côté émetteur** ; le MAM enregistre tout ce qu'il reçoit (mesuré : 250/250 images avec `linger=3`, 210/250 sans).
 
 Ports : Compose publie `INGEST_PORT_MIN`–`INGEST_PORT_MAX`/**UDP** sur `INGEST_BIND` (défaut `127.0.0.1`, local uniquement). Recevoir depuis le réseau demande `INGEST_BIND=0.0.0.0` **et** l'ouverture de ces ports UDP au pare-feu : décision d'exploitation à prendre explicitement ; ne pas les exposer sur Internet sans filtrage des adresses sources. **Kubernetes** : service `ingest` pas encore fourni (il faudrait un Service UDP de type NodePort ou LoadBalancer et un volume pour `/ingest`).
+
+## Stockages SMB/NFS
+
+Le menu **Stockage** connecte des partages **SMB** et des exports **NFS** ; leurs médias sont **indexés en place** (l'original reste sur le stockage ; vignette et proxy vont dans le stockage objet du MAM). Tests : `tests/test_storages.py`, parcours e2e « Stockage SMB » (montage simulé), vérification réelle sur le serveur avec `docker-compose.storage-test.yml`.
+
+```
+NAS (SMB/NFS) ◀── mount ── storage-mounter (seul service privilégié)
+                                │ STORAGE_HOST_ROOT/<id>  (propagation rshared → rslave)
+          ┌─────────────────────┼──────────────────────┬────────────────────┐
+         api (lecture : aperçu,  indexer + scanner     transcoder            ingest (écriture :
+         téléchargement)         (scan, ffprobe)       (vignette, proxy)     fichiers reçus)
+```
+
+| Point | Comportement |
+|---|---|
+| Montage | Service `storage-mounter` : root dans son conteneur avec **CAP_SYS_ADMIN** et profil AppArmor par défaut levé (il interdit `mount`) — **seul service privilégié**, sans port publié. Il lit la configuration voulue en base toutes les 10 s, monte/remonte/démonte sous `STORAGE_HOST_ROOT/<id>`, vérifie que le stockage répond (délai borné : un NAS tombé ne bloque rien) et écrit l'état, l'espace libre et une **erreur compréhensible** (identifiants refusés, serveur injoignable, partage introuvable, version refusée…). Options construites à partir de champs validés : `nosuid,nodev,noexec`, **lecture seule par défaut**, `soft` ; aucune option libre. |
+| Identifiants | Le mot de passe SMB va **de l'API directement au service de montage** (réseau interne, `MOUNTER_TOKEN`), qui l'écrit dans son volume privé (`mountercreds`, fichier 0600, `credentials=` de mount.cifs). Il n'est **ni en base ni dans ses sauvegardes, ni dans les journaux, ni sur une ligne de commande**, et n'est jamais réaffiché. NFS : accès selon l'adresse du serveur MAM (pas de mot de passe ; `sec=sys`). |
+| Droits | Configuration, parcours et scans : **administrateurs** connectés par session. Les médias indexés sont rangés dans le dossier choisi et suivent ses droits (Interdit / Lecture seule / Modification) ; l'état d'un stockage est visible de qui peut lire ce dossier. |
+| Indexation en place | « Indexer maintenant » ou périodiquement (`scan_interval_minutes`, 0 = manuel) : nouveau fichier média stable → asset (clé unique stockage + chemin : **aucun doublon**) puis indexation, vignette et proxy dans la limite des **8 conteneurs FFmpeg** ; fichier modifié → réindexé ; fichier disparu → marqué **« absent du stockage »** (jamais supprimé automatiquement) ; réapparu → marque retirée. Ignorés : fichiers en cours d'écriture (modifiés il y a moins de `STORAGE_STABLE_SECONDS`), cachés, liens symboliques, chemins > 400 caractères. **Un stockage non monté n'est jamais scanné** : une coupure ne passe pas pour une suppression. |
+| Lien asset ↔ fichier | `assets.storage_id` + `location_path` (migration 0011) ; la fiche média affiche l'emplacement. Lecture (aperçu, téléchargement avec plages, ffprobe, FFmpeg) directement sur le montage, sans sortir du dossier (`..` et liens refusés). **Supprimer un média du MAM ne supprime jamais le fichier du stockage.** Un stockage ne peut pas être supprimé tant que des médias y sont indexés (le démonter). |
+| Ingest vers un stockage | Une source d'ingest peut écrire sur un stockage **en écriture** (sous-dossier facultatif) : fichier écrit sous un nom caché puis renommé (le scanner ne voit jamais un fichier incomplet), nom déterministe (une reprise ne crée pas de doublon), puis **indexé automatiquement en place**. |
+
+Mise en place : `MOUNTER_TOKEN` (secret) dans `.env` ; noyau avec les modules `cifs` et `nfs` (Ubuntu : présents) ; rien à installer sur l'hôte. NFS : l'export doit autoriser l'adresse du serveur MAM et les fichiers être lisibles par l'utilisateur 10001 (ou par tous) ; en écriture, inscriptibles par 10001. Les montages restent actifs sur l'hôte si le service s'arrête (les autres services gardent l'accès) ; `umount STORAGE_HOST_ROOT/*` les retire. **Kubernetes** : pas encore fourni (l'équivalent serait des PersistentVolumes CSI SMB/NFS).
+
+Serveurs de **test** (jamais en production, non publiés) : `SMB_TEST_PASSWORD=… docker compose -f docker-compose.yml -f docker-compose.storage-test.yml up -d samba-test nfs-test`, puis déclarer `//samba-test/videos` (compte `mamtest`) et `nfs-test:/export` dans le menu Stockage.
 
 ## Logs
 

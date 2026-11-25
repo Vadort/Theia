@@ -46,9 +46,18 @@ class MetadataItem(BaseModel):
     value: str
 
 
+class LocationOut(BaseModel):
+    storage_id: uuid.UUID
+    storage_name: str | None
+    protocol: str | None
+    path: str
+    missing_since: datetime | None = Field(None, description="fichier absent du stockage au dernier scan")
+
+
 class AssetDetailOut(AssetOut):
     error: str | None
     media_metadata: dict | None
+    location: LocationOut | None = Field(None, description="emplacement physique (média indexé en place sur un stockage réseau)")
     custom_metadata: list[MetadataItem] = Field(default_factory=list, description="paires clé/valeur saisies par les utilisateurs")
 
     @field_validator("custom_metadata", mode="before")

@@ -102,7 +102,14 @@ class S3Storage:
 
 
 @lru_cache
-def get_storage() -> S3Storage:
+def get_storage():
+    """Stockage objet, précédé du routage vers les stockages réseau (originaux indexés en place)."""
+    from mam.storages.files import RoutingStorage
+    return RoutingStorage(get_s3_storage(), get_settings().storage_mount_root)
+
+
+@lru_cache
+def get_s3_storage() -> S3Storage:
     s = get_settings()
     client = boto3.client(
         "s3",

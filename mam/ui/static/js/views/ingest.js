@@ -96,6 +96,18 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const gb = input('max_gb', { type: 'number', min: '0.01', step: '0.01',
       value: String(Math.round(((source?.max_bytes ?? protocol.max_bytes) / 1024 ** 3) * 100) / 100) });
     const enabled = h('input', { type: 'checkbox', id: ids('enabled'), name: 'enabled', checked: source ? source.enabled : true });
+    const storageSel = h('select', { id: ids('storage_id'), name: 'storage_id' }, h('option', { value: '' }, 'Stockage objet du MAM (défaut)'));
+    const storageHelp = h('p', { class: 'help', id: `${storageSel.id}-help` }, 'Chargement des stockages…');
+    storageSel.setAttribute('aria-describedby', storageHelp.id);
+    // Stockages SMB/NFS en écriture : destination possible des fichiers reçus (indexés en place), chargés après
+    // l'affichage du formulaire (le focus et la saisie ne les attendent pas).
+    api.storages(signal).then((d) => d.items.filter((x) => !x.read_only)).catch(() => []).then((writable) => {
+      writable.forEach((x) => storageSel.append(h('option', { value: x.id, selected: source?.storage_id === x.id },
+        `Stockage « ${x.name} » (${x.protocol.toUpperCase()})`)));
+      storageHelp.textContent = writable.length ? 'Sur un stockage réseau, le fichier y est écrit puis indexé en place.'
+        : 'Aucun stockage en écriture connecté (menu Stockage).';
+    });
+    const subdir = input('storage_subdir', { type: 'text', maxlength: '200', value: source?.storage_subdir ?? '', placeholder: 'Direct/SRT' });
     const fld = (label, control, help) => {
       if (help) control.setAttribute('aria-describedby', `${control.id}-help`);
       return h('div', { class: 'field' }, h('label', { for: control.id }, label), control,
@@ -115,12 +127,14 @@ export async function render({ api, state, params, main, signal, navigate }) {
         fld('Phrase secrète', pass, creating ? 'Obligatoire, 10 à 79 caractères ASCII. À saisir aussi dans l’émetteur ; elle ne sera plus affichée.'
           : 'Jamais réaffichée. Saisir une nouvelle phrase pour la remplacer (l’émetteur devra être mis à jour).'),
         fld('Durée maximale par enregistrement (min)', minutes),
-        fld('Taille maximale par enregistrement (Gio)', gb)),
+        fld('Taille maximale par enregistrement (Gio)', gb),
+        h('div', { class: 'field' }, h('label', { for: storageSel.id }, 'Écrire les fichiers reçus sur'), storageSel, storageHelp),
+        fld('Sous-dossier sur le stockage (facultatif)', subdir, 'Lettres, chiffres, espaces, _ . - @ ( ) +, séparés par /.')),
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Source active (écoute en permanence)')),
       h('div', { class: 'actions' }, submit,
         h('button', { type: 'button', class: 'btn', onclick: () => { replace(formHost); document.getElementById('new-source')?.focus(); } }, 'Annuler')));
     const inputs = { name, folder_id: folder, port, latency_ms: latency, key_length: key, passphrase: pass,
-      max_duration_seconds: minutes, max_bytes: gb, max_minutes: minutes, max_gb: gb };
+      max_duration_seconds: minutes, max_bytes: gb, max_minutes: minutes, max_gb: gb, storage_id: storageSel, storage_subdir: subdir };
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       form.querySelectorAll('.field-error').forEach((x) => x.remove());
@@ -139,6 +153,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
       if (pass.value) config.passphrase = pass.value;
       const payload = { name: name.value.trim(), folder_id: folder.value, enabled: enabled.checked, config,
         max_duration_seconds: Math.round(Number(minutes.value) * 60), max_bytes: Math.round(Number(gb.value) * 1024 ** 3) };
+      if (storageSel.value) { payload.storage_id = storageSel.value; payload.storage_subdir = subdir.value.trim(); }
+      else if (!creating && source.storage_id) payload.clear_storage = true;
       busy(submit, true, 'Enregistrement…');
       try {
         const saved = creating ? await api.createIngestSource({ ...payload, protocol: protocol.protocol }) : await api.updateIngestSource(source.id, payload);
@@ -202,7 +218,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
       s.state_message ? h('p', { class: s.state === 'error' || s.state === 'offline' ? 'field-error' : 'help', role: s.state === 'error' ? 'alert' : null }, s.state_message) : null,
       current ? h('p', { class: 'ingest-live', role: 'status' }, h('strong', {}, 'Réception en cours : '),
         `${formatDuration(current.duration_seconds)} · ${formatBytes(current.bytes_received)} · ${bitrate(current)}`) : null,
-      h('p', {}, 'Destination : ', h('a', { href: `#/library?folder=${s.folder_id}` }, folderLabel(s.folder_id))),
+      h('p', {}, 'Destination : ', h('a', { href: `#/library?folder=${s.folder_id}` }, folderLabel(s.folder_id)),
+        s.storage_id ? ` · fichiers écrits sur un stockage réseau${s.storage_subdir ? `, dossier « ${s.storage_subdir} »` : ''}` : ''),
       details, actions.length ? h('div', { class: 'actions' }, actions) : null);
   };
 

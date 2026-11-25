@@ -149,7 +149,7 @@ test('navigation selon le rôle', () => {
   assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'activity']);
   assert.deepEqual(ids({ is_admin: false }, FOLDERS.slice(0, 2)), ['dashboard', 'library', 'jobs', 'ingest', 'activity']);
   assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
-  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
+  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'ingest', 'storages', 'folders', 'activity']);
   assert.deepEqual(navFor({ is_admin: false }, []).map((i) => i.label), ['Accueil', 'Médias', 'Jobs', 'Activité']);
 });
 
@@ -388,4 +388,27 @@ test('API : erreurs de validation rangées par champ', () => {
   assert.deepEqual(fieldErrors({ detail: [{ loc: ['body', 'config', 'port'], msg: 'port hors plage' }, { loc: ['body', 'name'], msg: 'nom' }] }),
     { port: 'port hors plage', name: 'nom' });
   assert.equal(fieldErrors({ detail: 'texte' }), null);
+});
+
+// --- Stockage : contrôles de saisie et résumé d'indexation ------------------------------------------
+import { scanSummary, validateStorage } from '../../mam/ui/static/js/views/storages.js';
+
+const okSmb = { name: 'NAS', protocol: 'smb', host: 'nas.local', share: 'videos', username: 'mam', password: 'x', folder_id: 'f', scan_interval_minutes: '60' };
+
+test('stockage : formulaire SMB/NFS valide, injections et oublis refusés', () => {
+  assert.deepEqual(validateStorage(okSmb, { creating: true }), {});
+  assert.deepEqual(validateStorage({ ...okSmb, protocol: 'nfs', share: '/exports/videos', username: '' }, { creating: true }), {});
+  const e = validateStorage({ ...okSmb, name: '', host: 'nas,uid=0', share: 'v,rw', username: 'a,b', folder_id: '', scan_interval_minutes: '-1' }, { creating: true });
+  assert.deepEqual(Object.keys(e).sort(), ['folder_id', 'host', 'name', 'scan_interval_minutes', 'share', 'username']);
+  assert.ok(validateStorage({ ...okSmb, password: '' }, { creating: true }).password);            // création : mot de passe exigé
+  assert.equal(validateStorage({ ...okSmb, password: '' }, { creating: false }).password, undefined); // modification : conservé
+  assert.ok(validateStorage({ ...okSmb, protocol: 'nfs', share: '/exports/../etc', username: '' }, { creating: true }).share);
+});
+
+test('stockage : résumé du dernier scan', () => {
+  assert.equal(scanSummary(null), 'Jamais indexé');
+  assert.equal(scanSummary({ status: 'running' }), 'Indexation en cours…');
+  assert.equal(scanSummary({ status: 'completed', files_seen: 3, added: 2, updated: 0, missing: 1, restored: 0, skipped: 0 }),
+    '3 fichiers média vus · 2 ajoutés · 1 absent');
+  assert.match(scanSummary({ status: 'failed', error: 'stockage non monté' }), /^Échec : stockage non monté/);
 });

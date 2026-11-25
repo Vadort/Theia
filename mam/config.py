@@ -65,6 +65,18 @@ class Settings:
     login_window_seconds: int = field(default_factory=lambda: int(_env("LOGIN_WINDOW_SECONDS", "900")))
     # Accès aux médias depuis le navigateur (<video>, <img>) : jeton court lié à la session
     media_token_ttl_seconds: int = field(default_factory=lambda: int(_env("MEDIA_TOKEN_TTL_SECONDS", "3600")))
+    # Stockages réseau SMB/NFS : dossier des montages (partagé avec storage-mounter), service de montage
+    storage_mount_root: str = field(default_factory=lambda: _env("STORAGE_MOUNT_ROOT", "/storages"))
+    mounter_url: str = field(default_factory=lambda: _env("MOUNTER_URL", "http://storage-mounter:8091"))
+    mounter_token: str = field(default_factory=lambda: _env("MOUNTER_TOKEN"))
+    mounter_credentials_dir: str = field(default_factory=lambda: _env("MOUNTER_CREDENTIALS_DIR", "/var/lib/mam-mounter/credentials"))
+    storage_poll_seconds: float = field(default_factory=lambda: float(_env("STORAGE_POLL_SECONDS", "10")))
+    storage_max_storages: int = field(default_factory=lambda: int(_env("STORAGE_MAX_STORAGES", "20")))
+    # Indexation : extensions retenues, fichier « stable » (non modifié depuis N s), limite par scan
+    storage_media_extensions: str = field(default_factory=lambda: _env(
+        "STORAGE_MEDIA_EXTENSIONS", "mxf,mov,mp4,m4v,mkv,avi,ts,m2ts,mts,mpg,mpeg,webm,wmv,dv,mp3,wav,aac,m4a,flac,jpg,jpeg,png,tif,tiff"))
+    storage_stable_seconds: int = field(default_factory=lambda: int(_env("STORAGE_STABLE_SECONDS", "60")))
+    storage_scan_max_files: int = field(default_factory=lambda: int(_env("STORAGE_SCAN_MAX_FILES", "100000")))
     # Ingest (service d'enregistrement) : plage de ports ouverte (UDP pour SRT), limites et espace disque
     ingest_port_min: int = field(default_factory=lambda: int(_env("INGEST_PORT_MIN", "9000")))
     ingest_port_max: int = field(default_factory=lambda: int(_env("INGEST_PORT_MAX", "9003")))

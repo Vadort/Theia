@@ -1,0 +1,422 @@
+"""Stockages réseau SMB/NFS : déclaration, état du montage, parcours, indexation en place.
+
+- Création, modification, suppression, parcours des fichiers et lancement d'un scan : administrateurs
+  connectés par session. Le montage lui-même est fait par le service `storage-mounter`.
+- Mot de passe SMB : transmis une seule fois au service de montage, jamais enregistré en base, jamais
+  renvoyé (`credentials_set: true`), jamais journalisé.
+- Consultation de l'état : stockages dont le dossier de destination est lisible.
+- Suppression refusée tant que des médias y sont indexés ou qu'une source d'ingest y écrit (409) : le lien
+  entre un asset et son emplacement physique n'est jamais rompu silencieusement.
+"""
+import os
+import stat as stat_mod
+import time
+import uuid
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from mam.api.deps import audit_event, get_db, require_admin, require_scope
+from mam.api.ingest_routes import field_error, _clean_name
+from mam.auth import Principal
+from mam.config import get_settings
+from mam.models import Asset, Folder, IngestSource, Storage, StorageScan
+from mam.permissions import Right, folder_rights_map
+from mam.queue import TaskQueue, get_queue
+from mam.storages import MOUNTER_HEARTBEAT_KEY
+from mam.storages.client import MounterClient, MounterUnavailable, get_mounter_client
+from mam.storages.files import is_mounted, mount_dir
+from mam.storages.spec import SpecError, validate
+
+router = APIRouter(prefix="/storages", tags=["storages"])
+HEARTBEAT_STALE_SECONDS = 60
+BROWSE_LIMIT = 500
+
+
+def require_mount() -> bool:
+    """Dépendance (remplacée dans les tests) : exiger un vrai point de montage."""
+    return True
+
+
+# --- Schémas ---------------------------------------------------------------------------------------
+
+class StorageIn(BaseModel):
+    name: str = Field(max_length=200)
+    protocol: str = Field(max_length=8)
+    host: str = Field(max_length=253)
+    share: str = Field(max_length=255)
+    options: dict = Field(default_factory=dict, description="SMB : version, username, domain ; NFS : version")
+    password: str | None = Field(None, max_length=256, description="mot de passe SMB (jamais renvoyé)")
+    read_only: bool = True
+    enabled: bool = True
+    folder_id: uuid.UUID
+    scan_interval_minutes: int = Field(60, ge=0, le=10080)
+
+
+class StoragePatch(BaseModel):
+    name: str | None = Field(None, max_length=200)
+    host: str | None = Field(None, max_length=253)
+    share: str | None = Field(None, max_length=255)
+    options: dict | None = None
+    password: str | None = Field(None, max_length=256)
+    read_only: bool | None = None
+    enabled: bool | None = None
+    folder_id: uuid.UUID | None = None
+    scan_interval_minutes: int | None = Field(None, ge=0, le=10080)
+
+
+class ScanOut(BaseModel):
+    id: uuid.UUID
+    status: str
+    trigger: str
+    created_at: datetime
+    started_at: datetime | None
+    ended_at: datetime | None
+    files_seen: int
+    added: int
+    updated: int
+    missing: int
+    restored: int
+    skipped: int
+    errors: list[str] | None
+    error: str | None
+
+
+class StorageOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    protocol: str
+    enabled: bool
+    read_only: bool
+    folder_id: uuid.UUID
+    state: str = Field(description="unmounted | mounted | error | offline (service de montage injoignable)")
+    state_message: str | None
+    state_at: datetime | None
+    total_bytes: int | None
+    free_bytes: int | None
+    last_scan_at: datetime | None
+    scan_interval_minutes: int
+    assets: int = Field(description="médias indexés depuis ce stockage")
+    missing: int = Field(description="médias dont le fichier est absent au dernier scan")
+    last_scan: ScanOut | None = None
+    # Administrateurs seulement
+    host: str | None = None
+    share: str | None = None
+    options: dict | None = None
+    credentials_set: bool | None = None
+    can_manage: bool = False
+
+
+class StorageListOut(BaseModel):
+    items: list[StorageOut]
+    service_online: bool
+
+
+class BrowseEntry(BaseModel):
+    name: str
+    path: str
+    type: str = Field(description="dir | file")
+    size: int | None = None
+    modified: float | None = None
+    media: bool = False
+    asset_id: uuid.UUID | None = None
+    missing: bool = False
+
+
+class BrowseOut(BaseModel):
+    path: str
+    parent: str | None
+    entries: list[BrowseEntry]
+    truncated: bool
+
+
+# --- Outils ----------------------------------------------------------------------------------------
+
+def service_online(queue: TaskQueue) -> bool:
+    try:
+        beat = queue.r.get(MOUNTER_HEARTBEAT_KEY)
+    except Exception:
+        return False
+    return bool(beat) and time.time() - float(beat) < HEARTBEAT_STALE_SECONDS
+
+
+def _scan_out(scan: StorageScan | None) -> ScanOut | None:
+    return ScanOut.model_validate(scan, from_attributes=True) if scan else None
+
+
+def _out(db: Session, s: Storage, admin: bool, online: bool) -> StorageOut:
+    counts = db.execute(select(func.count(), func.count(Asset.missing_since)).where(Asset.storage_id == s.id)).one()
+    last = db.scalar(select(StorageScan).where(StorageScan.storage_id == s.id).order_by(StorageScan.created_at.desc()).limit(1))
+    state, message = s.state, s.state_message
+    if s.enabled and not online:
+        state, message = "offline", "Le service de montage ne répond pas : état du stockage inconnu."
+    elif not s.enabled:
+        state, message = "unmounted", None
+    out = StorageOut(id=s.id, name=s.name, protocol=s.protocol, enabled=s.enabled, read_only=s.read_only,
+                     folder_id=s.folder_id, state=state, state_message=message, state_at=s.state_at,
+                     total_bytes=s.total_bytes, free_bytes=s.free_bytes, last_scan_at=s.last_scan_at,
+                     scan_interval_minutes=s.scan_interval_minutes, assets=counts[0], missing=counts[1],
+                     last_scan=_scan_out(last), can_manage=admin)
+    if admin:
+        out.host, out.share, out.options, out.credentials_set = s.host, s.share, dict(s.options or {}), s.credentials_set
+    return out
+
+
+def _spec(protocol, host, share, options, read_only):
+    try:
+        return validate(protocol, host, share, options, read_only)
+    except SpecError as exc:
+        loc = ["options", exc.field] if exc.field in ("version", "username", "domain") else [exc.field]
+        raise field_error(loc, str(exc)) from None
+
+
+def _folder(db: Session, folder_id: uuid.UUID) -> Folder:
+    folder = db.get(Folder, folder_id)
+    if folder is None:
+        raise field_error(["folder_id"], "dossier introuvable")
+    return folder
+
+
+def _get(db: Session, storage_id: uuid.UUID) -> Storage:
+    s = db.get(Storage, storage_id)
+    if s is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "stockage introuvable")
+    return s
+
+
+def _check_password(password: str | None) -> None:
+    if password is not None and any(c in password for c in "\r\n\x00"):
+        raise field_error(["password"], "le mot de passe contient un caractère non autorisé (retour à la ligne)")
+
+
+# --- Routes -----------------------------------------------------------------------------------------
+
+@router.get("", response_model=StorageListOut)
+def list_storages(db: Annotated[Session, Depends(get_db)], queue: Annotated[TaskQueue, Depends(get_queue)],
+                  principal: Annotated[Principal, Depends(require_scope("read"))]) -> StorageListOut:
+    admin = principal.user.is_admin and not principal.is_token
+    rights = None if admin else folder_rights_map(db, principal)
+    online = service_online(queue)
+    items = [_out(db, s, admin, online) for s in db.scalars(select(Storage).order_by(Storage.name))
+             if admin or Right.READ in rights.get(s.folder_id, frozenset())]
+    return StorageListOut(items=items, service_online=online)
+
+
+@router.post("", response_model=StorageOut, status_code=status.HTTP_201_CREATED)
+def create_storage(body: StorageIn, db: Annotated[Session, Depends(get_db)], queue: Annotated[TaskQueue, Depends(get_queue)],
+                   mounter: Annotated[MounterClient, Depends(get_mounter_client)],
+                   principal: Annotated[Principal, Depends(require_admin)]) -> StorageOut:
+    name = _clean_name(body.name)
+    spec = _spec(body.protocol, body.host, body.share, body.options, body.read_only)
+    folder = _folder(db, body.folder_id)
+    _check_password(body.password)
+    username = spec.options.get("username")
+    if spec.protocol == "smb" and username and not body.password:
+        raise field_error(["password"], "mot de passe obligatoire avec un identifiant SMB")
+    if spec.protocol == "nfs" and body.password:
+        raise field_error(["password"], "NFS n'utilise pas de mot de passe (accès selon l'adresse du serveur MAM)")
+    if db.scalar(select(func.count()).select_from(Storage)) >= get_settings().storage_max_storages:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{get_settings().storage_max_storages} stockages au plus")
+    s = Storage(id=uuid.uuid4(), name=name, protocol=spec.protocol, host=spec.host, share=spec.share, options=spec.options,
+                read_only=spec.read_only, enabled=body.enabled, folder_id=folder.id,
+                scan_interval_minutes=body.scan_interval_minutes, created_by=principal.user.id,
+                credentials_set=bool(username))
+    if username:                                   # identifiants d'abord : rien en base si le service est absent
+        try:
+            mounter.put_credentials(s.id, username, body.password, spec.options.get("domain"))
+        except MounterUnavailable as exc:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                                f"{exc} : identifiants non transmis, stockage non créé") from None
+    db.add(s)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if username:
+            _forget(mounter, s.id)
+        raise field_error(["name"], "un stockage porte déjà ce nom", 409) from None
+    audit_event(db, "storage_created", user_id=str(principal.user.id), target_type="storage", target_id=str(s.id),
+                protocol=s.protocol, read_only=s.read_only, folder_id=str(folder.id))
+    return _out(db, s, True, service_online(queue))
+
+
+def _forget(mounter: MounterClient, storage_id) -> None:
+    try:
+        mounter.delete_credentials(storage_id)
+    except MounterUnavailable:
+        pass                                        # le service efface aussi les identifiants orphelins
+
+
+@router.patch("/{storage_id}", response_model=StorageOut)
+def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Session, Depends(get_db)],
+                   queue: Annotated[TaskQueue, Depends(get_queue)],
+                   mounter: Annotated[MounterClient, Depends(get_mounter_client)],
+                   principal: Annotated[Principal, Depends(require_admin)]) -> StorageOut:
+    s = _get(db, storage_id)
+    changed: list[str] = []
+    if body.name is not None and _clean_name(body.name) != s.name:
+        s.name = _clean_name(body.name)
+        changed.append("name")
+    options = dict(s.options or {}) if body.options is None else body.options
+    spec = _spec(s.protocol, body.host if body.host is not None else s.host, body.share if body.share is not None else s.share,
+                 options, body.read_only if body.read_only is not None else s.read_only)
+    if (spec.host, spec.share, spec.options, spec.read_only) != (s.host, s.share, s.options, s.read_only):
+        if spec.read_only and not s.read_only and db.scalar(select(IngestSource.id).where(IngestSource.storage_id == s.id).limit(1)):
+            raise field_error(["read_only"], "une source d'ingest écrit sur ce stockage : il doit rester en écriture", 409)
+        s.host, s.share, s.options, s.read_only = spec.host, spec.share, spec.options, spec.read_only
+        changed.append("connection")
+    _check_password(body.password)
+    username = spec.options.get("username")
+    if s.protocol == "smb":
+        if username and body.password:
+            try:
+                mounter.put_credentials(s.id, username, body.password, spec.options.get("domain"))
+            except MounterUnavailable as exc:
+                db.rollback()
+                raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"{exc} : identifiants non transmis") from None
+            s.credentials_set = True
+            changed.append("credentials")
+        elif username and not s.credentials_set:
+            raise field_error(["password"], "mot de passe obligatoire avec un identifiant SMB")
+        elif not username and s.credentials_set:
+            _forget(mounter, s.id)
+            s.credentials_set = False
+            changed.append("credentials")
+    if body.enabled is not None and body.enabled != s.enabled:
+        s.enabled = body.enabled
+        changed.append("enabled")
+    if body.folder_id is not None and body.folder_id != s.folder_id:
+        s.folder_id = _folder(db, body.folder_id).id   # nouveaux médias seulement ; les existants restent classés
+        changed.append("folder_id")
+    if body.scan_interval_minutes is not None and body.scan_interval_minutes != s.scan_interval_minutes:
+        s.scan_interval_minutes = body.scan_interval_minutes
+        changed.append("scan_interval")
+    if set(changed) & {"connection", "credentials", "enabled"}:
+        s.revision = Storage.revision + 1            # le service de montage remonte le stockage
+    if changed:
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise field_error(["name"], "un stockage porte déjà ce nom", 409) from None
+        db.refresh(s)
+        audit_event(db, "storage_updated", user_id=str(principal.user.id), target_type="storage", target_id=str(s.id),
+                    changed=changed)
+    return _out(db, s, True, service_online(queue))
+
+
+@router.delete("/{storage_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                   mounter: Annotated[MounterClient, Depends(get_mounter_client)],
+                   principal: Annotated[Principal, Depends(require_admin)]) -> Response:
+    s = _get(db, storage_id)
+    n = db.scalar(select(func.count()).where(Asset.storage_id == s.id))
+    if n:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{n} média(s) indexé(s) depuis ce stockage : désactivez-le plutôt (les fichiers ne sont jamais supprimés)")
+    if db.scalar(select(IngestSource.id).where(IngestSource.storage_id == s.id).limit(1)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "une source d'ingest écrit sur ce stockage : changez d'abord sa destination")
+    name = s.name
+    db.delete(s)
+    db.commit()
+    _forget(mounter, storage_id)
+    audit_event(db, "storage_deleted", user_id=str(principal.user.id), target_type="storage", target_id=str(storage_id),
+                storage_name=name)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{storage_id}/scan", response_model=ScanOut, status_code=status.HTTP_202_ACCEPTED)
+def request_scan(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                 principal: Annotated[Principal, Depends(require_admin)]) -> ScanOut:
+    """Indexe les médias déjà présents et réconcilie (ajouts, modifications, suppressions hors du MAM)."""
+    s = _get(db, storage_id)
+    if not s.enabled or s.state != "mounted":
+        raise HTTPException(status.HTTP_409_CONFLICT, "stockage non monté : scan impossible pour l'instant")
+    busy = db.scalar(select(StorageScan).where(StorageScan.storage_id == s.id,
+                                               StorageScan.status.in_(("pending", "running"))).limit(1))
+    if busy is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "un scan est déjà en attente ou en cours")
+    scan = StorageScan(storage_id=s.id, status="pending", trigger="manual", requested_by=principal.user.id)
+    db.add(scan)
+    db.commit()
+    audit_event(db, "storage_scan_requested", user_id=str(principal.user.id), target_type="storage", target_id=str(s.id))
+    return _scan_out(scan)
+
+
+@router.get("/{storage_id}/scans", response_model=list[ScanOut])
+def list_scans(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+               principal: Annotated[Principal, Depends(require_scope("read"))],
+               limit: Annotated[int, Query(ge=1, le=50)] = 10) -> list[ScanOut]:
+    s = _get(db, storage_id)
+    if not (principal.user.is_admin and not principal.is_token) and \
+            Right.READ not in folder_rights_map(db, principal).get(s.folder_id, frozenset()):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "stockage introuvable")
+    return [_scan_out(x) for x in db.scalars(select(StorageScan).where(StorageScan.storage_id == s.id)
+                                              .order_by(StorageScan.created_at.desc()).limit(limit))]
+
+
+@router.get("/{storage_id}/browse", response_model=BrowseOut)
+def browse(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+           principal: Annotated[Principal, Depends(require_admin)],
+           must_mount: Annotated[bool, Depends(require_mount)],
+           path: Annotated[str, Query(max_length=400)] = "") -> BrowseOut:
+    """Contenu d'un dossier du stockage (administrateurs) : sous-dossiers, fichiers, médias déjà indexés."""
+    s = _get(db, storage_id)
+    root = get_settings().storage_mount_root
+    if not s.enabled or not is_mounted(root, s.id, must_mount):
+        raise HTTPException(status.HTTP_409_CONFLICT, "stockage non monté")
+    rel = browse_path_or_404(path)
+    base = os.path.realpath(mount_dir(root, s.id))
+    target = os.path.realpath(os.path.join(base, rel)) if rel else base
+    if os.path.commonpath([base, target]) != base or not os.path.isdir(target):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "dossier introuvable sur le stockage")
+    from mam.storages.scanner import Scanner
+    extensions = Scanner(None, None).extensions
+    entries: list[BrowseEntry] = []
+    truncated = False
+    try:
+        names = sorted(os.listdir(target), key=lambda n: n.lower())
+    except OSError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"lecture impossible : {exc.strerror}") from None
+    for name in names:
+        if name.startswith("."):
+            continue
+        if len(entries) >= BROWSE_LIMIT:
+            truncated = True
+            break
+        full = os.path.join(target, name)
+        try:
+            st = os.lstat(full)
+        except OSError:
+            continue
+        child = f"{rel}/{name}" if rel else name
+        if stat_mod.S_ISDIR(st.st_mode):
+            entries.append(BrowseEntry(name=name, path=child, type="dir"))
+        elif stat_mod.S_ISREG(st.st_mode):
+            entries.append(BrowseEntry(name=name, path=child, type="file", size=st.st_size, modified=st.st_mtime,
+                                       media="." in name and name.rsplit(".", 1)[-1].lower() in extensions))
+    files = [e.path for e in entries if e.type == "file"]
+    if files:
+        found = {a.location_path: a for a in db.scalars(select(Asset).where(Asset.storage_id == s.id,
+                                                                             Asset.location_path.in_(files)))}
+        for e in entries:
+            a = found.get(e.path)
+            if a is not None:
+                e.asset_id, e.missing = a.id, a.missing_since is not None
+    entries.sort(key=lambda e: (e.type != "dir", e.name.lower()))
+    parent = None if not rel else (rel.rsplit("/", 1)[0] if "/" in rel else "")
+    return BrowseOut(path=rel, parent=parent, entries=entries, truncated=truncated)
+
+
+def browse_path_or_404(path: str) -> str:
+    """Chemin relatif d'un dossier existant (noms réels : accents, virgules… acceptés). Refuse « .. »,
+    chemin absolu et octet nul ; la vérification d'inclusion dans le montage est faite ensuite."""
+    rel = path.strip().strip("/")
+    if "\x00" in rel or any(part in ("", ".", "..") for part in rel.split("/")) and rel:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "dossier introuvable sur le stockage")
+    return rel

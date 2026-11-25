@@ -39,6 +39,12 @@ class Asset(Base):
     media_metadata: Mapped[dict | None] = mapped_column(JSON)
     # Métadonnées saisies par les utilisateurs : liste ordonnée de {"key", "value"} (voir PUT /assets/{id}/metadata).
     custom_metadata: Mapped[list | None] = mapped_column(JSON)
+    # Emplacement physique d'un asset indexé en place sur un stockage SMB/NFS (sinon NULL : original dans S3).
+    # storage_key vaut alors « storages/<storage_id>/<location_path> » (lu par mam.storages.files, jamais supprimé).
+    storage_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("storages.id", ondelete="RESTRICT"), index=True)
+    location_path: Mapped[str | None] = mapped_column(String(400))
+    location_mtime: Mapped[float | None] = mapped_column(Float)
+    missing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # fichier absent au dernier scan
     error: Mapped[str | None] = mapped_column(Text)
     # Incrémentée en SQL (version = version + 1) à chaque modification de l'asset ou d'un de ses
     # dérivés ; sert de version externe pour l'index de recherche (jamais de retour en arrière).
@@ -53,6 +59,18 @@ class Asset(Base):
     )
     # Déclarée pour que l'ORM insère le dossier avant l'asset dans un même flush (clé étrangère).
     folder: Mapped["Folder | None"] = relationship()
+    storage: Mapped["Storage | None"] = relationship()
+
+    @property
+    def location(self) -> dict | None:
+        """Emplacement physique (stockage SMB/NFS et chemin) d'un asset indexé en place."""
+        if self.storage_id is None:
+            return None
+        return {"storage_id": self.storage_id, "storage_name": self.storage.name if self.storage else None,
+                "protocol": self.storage.protocol if self.storage else None,
+                "path": self.location_path, "missing_since": self.missing_since}
+
+    __table_args__ = (UniqueConstraint("storage_id", "location_path", name="uq_assets_storage_location"),)
 
 
 class DerivativeKind(str, enum.Enum):
@@ -299,6 +317,9 @@ class IngestSource(Base):
     protocol: Mapped[str] = mapped_column(String(32), index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     folder_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("folders.id", ondelete="RESTRICT"), index=True)
+    # Stockage SMB/NFS où écrire les fichiers reçus (sinon stockage objet du MAM), et sous-dossier.
+    storage_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("storages.id", ondelete="RESTRICT"))
+    storage_subdir: Mapped[str | None] = mapped_column(String(200))
     listen_port: Mapped[int | None] = mapped_column(Integer, unique=True)  # port d'écoute (UDP pour SRT)
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     secret: Mapped[str | None] = mapped_column(Text)
@@ -342,8 +363,72 @@ class IngestRecording(Base):
     end_reason: Mapped[str | None] = mapped_column(String(32))
     error: Mapped[str | None] = mapped_column(Text)
     local_path: Mapped[str | None] = mapped_column(String(512))  # interne au service, jamais exposé
+    # Destination : stockage SMB/NFS (fichier écrit puis indexé en place) ; sinon stockage objet du MAM.
+    storage_id: Mapped[uuid.UUID | None] = mapped_column()
+    storage_subdir: Mapped[str | None] = mapped_column(String(200))
     asset_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # finalisations tentées
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class Storage(Base):
+    """Stockage réseau SMB ou NFS monté par le service `storage-mounter` sous STORAGE_MOUNT_ROOT/<id>.
+
+    Paramètres non secrets seulement : l'identifiant et le mot de passe SMB sont transmis directement au
+    service de montage, qui les garde dans son volume privé (jamais en base, ni dans ses sauvegardes).
+    Les médias trouvés sont indexés en place dans `folder_id` (droits du dossier)."""
+
+    __tablename__ = "storages"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    protocol: Mapped[str] = mapped_column(String(8))          # smb | nfs
+    host: Mapped[str] = mapped_column(String(253))
+    share: Mapped[str] = mapped_column(String(255))           # partage SMB ou chemin d'export NFS
+    options: Mapped[dict] = mapped_column(JSON, default=dict)  # version, utilisateur SMB (sans mot de passe)…
+    read_only: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    folder_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("folders.id", ondelete="RESTRICT"), index=True)
+    credentials_set: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    scan_interval_minutes: Mapped[int] = mapped_column(Integer, default=60, server_default="60")  # 0 : manuel
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # Écrits par le service de montage : unmounted | mounted | error
+    state: Mapped[str] = mapped_column(String(16), default="unmounted", server_default="unmounted")
+    state_message: Mapped[str | None] = mapped_column(Text)
+    state_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mounted_revision: Mapped[int | None] = mapped_column(Integer)
+    total_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    free_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    last_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    folder: Mapped["Folder"] = relationship()
+
+
+class StorageScan(Base):
+    """Indexation (ou réconciliation) d'un stockage : fichiers trouvés, ajoutés, modifiés, absents, erreurs."""
+
+    __tablename__ = "storage_scans"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    storage_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("storages.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)  # pending | running | completed | failed
+    trigger: Mapped[str] = mapped_column(String(16))             # manual | schedule
+    requested_by: Mapped[uuid.UUID | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    files_seen: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    added: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    updated: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    missing: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    restored: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    skipped: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # en cours d'écriture, trop long…
+    errors: Mapped[list | None] = mapped_column(JSON)                               # 20 premières erreurs
+    error: Mapped[str | None] = mapped_column(Text)

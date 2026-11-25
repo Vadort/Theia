@@ -1,0 +1,6 @@
+# Serveur NFSv4 de TEST en espace utilisateur (NFS-Ganesha) — jamais en production.
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends nfs-ganesha nfs-ganesha-vfs \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /export /run/ganesha
+COPY ganesha.conf /etc/ganesha/ganesha.conf
+CMD ["ganesha.nfsd", "-F", "-L", "/dev/stdout", "-f", "/etc/ganesha/ganesha.conf"]

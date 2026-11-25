@@ -139,7 +139,8 @@ def test_compose_config_is_valid(tmp_path):
         pytest.skip("env_file relatif au projet")
     assert proc.returncode == 0, proc.stderr
     assert set(proc.stdout.split()) == {"postgres", "redis", "minio", "elasticsearch", "api", "indexer",
-                                        "transcoder", "search-sync", "ffmpeg-launcher", "ingest"}
+                                        "transcoder", "search-sync", "ffmpeg-launcher", "ingest",
+                                        "storage-mounter"}
     # Ports d'ingest : UDP, plage configurée, publiés en local seulement par défaut (ouverture = décision explicite)
     full = subprocess.run(["docker", "compose", "--env-file", str(env), "-f", str(ROOT / "docker-compose.yml"),
                            "config", "--format", "json"], capture_output=True, text=True, cwd=tmp_path)
@@ -149,3 +150,21 @@ def test_compose_config_is_valid(tmp_path):
     import json
     ports = json.loads(full.stdout)["services"]["ingest"]["ports"]
     assert {(p["protocol"], p["host_ip"], p["target"]) for p in ports} == {("udp", "127.0.0.1", t) for t in range(9000, 9004)}
+
+
+def test_storage_mounter_is_the_only_privileged_service():
+    """Seul storage-mounter a CAP_SYS_ADMIN ; les autres voient les montages en lecture seule (ingest excepté)."""
+    compose = load(ROOT / "docker-compose.yml")[0]["services"]
+    for name, svc in compose.items():
+        caps = set(svc.get("cap_add", []))
+        assert ("SYS_ADMIN" in caps) == (name == "storage-mounter"), name
+        assert not svc.get("privileged"), name
+    m = compose["storage-mounter"]
+    assert "ports" not in m and m["build"]["target"] == "mounter"
+    assert any(v.get("bind", {}).get("propagation") == "rshared" for v in m["volumes"] if isinstance(v, dict))
+    for name in ("api", "indexer", "transcoder", "ingest"):
+        binds = [v for v in compose[name]["volumes"] if isinstance(v, dict) and v.get("target") == "/storages"]
+        assert binds and binds[0]["bind"]["propagation"] == "rslave", name
+        assert binds[0].get("read_only", False) is (name != "ingest"), name
+    test = load(ROOT / "docker-compose.storage-test.yml")[0]["services"]
+    assert all("ports" not in svc for svc in test.values())                # serveurs de test non publiés

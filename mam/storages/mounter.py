@@ -1,0 +1,305 @@
+"""Service `storage-mounter` : monte les stockages SMB/NFS déclarés dans le MAM.
+
+Seul composant privilégié du MAM (CAP_SYS_ADMIN, root dans son conteneur). Rôle volontairement étroit :
+- toutes les STORAGE_POLL_SECONDS, lit la configuration voulue (table `storages`, sans secret) et monte,
+  remonte (configuration modifiée) ou démonte sous STORAGE_MOUNT_ROOT/<id> ; ce dossier est partagé
+  (propagation des montages) avec les autres services, qui le voient en lecture seule (ingest : écriture) ;
+- vérifie que chaque montage répond (délai borné : un serveur tombé ne bloque pas le service) et écrit
+  l'état, le message d'erreur compréhensible et l'espace libre ;
+- API HTTP minimale, réservée au réseau interne et protégée par MOUNTER_TOKEN : dépôt et effacement des
+  identifiants SMB, rangés dans son volume privé (fichier 0600 au format de mount.cifs). Ils ne passent ni
+  par la base, ni par les journaux, ni par la ligne de commande (`credentials=<fichier>`).
+Les options de montage sont construites par mam.storages.spec à partir de champs validés (nosuid, nodev,
+noexec, lecture seule par défaut) : l'API du MAM ne transmet jamais d'option libre.
+"""
+import hmac
+import logging
+import os
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from mam.config import get_settings
+from mam.models import Storage
+from mam.storages import MOUNTER_HEARTBEAT_KEY
+from mam.storages.spec import SpecError, credentials_file_content, mount_command, validate
+
+log = logging.getLogger("mam.storages.mounter")
+MOUNT_TIMEOUT = 40
+STAT_TIMEOUT = 10
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def explain(stderr: str, protocol: str) -> str:
+    """Message compréhensible pour une erreur de montage (le détail technique est conservé à la suite)."""
+    text = stderr.lower()
+    hints = [
+        (("permission denied", "access denied", "error(13)", "logon failure", "status_logon_failure"),
+         "accès refusé : identifiants ou droits sur le partage incorrects"),
+        (("no route to host", "host is down", "connection refused", "connection timed out", "timed out", "error(112)", "error(113)", "error(115)"),
+         "serveur injoignable (adresse, pare-feu ou service SMB/NFS arrêté)"),
+        (("no such file", "error(2)", "bad network name", "not found", "does not exist"),
+         "partage ou chemin d'export introuvable sur le serveur" if protocol == "nfs" else "partage introuvable sur le serveur"),
+        (("unknown filesystem type", "no such device"), "le noyau du serveur ne prend pas en charge ce protocole"),
+        (("protocol not supported", "error(95)", "vers=", "operation not supported"), "version du protocole refusée par le serveur"),
+        (("could not resolve", "name or service not known", "unable to find suitable address"), "nom du serveur introuvable (DNS)"),
+        (("operation not permitted",), "montage refusé au service (droits du conteneur storage-mounter)"),
+    ]
+    detail = " ".join(stderr.split())[:300]
+    for needles, hint in hints:
+        if any(n in text for n in needles):
+            return f"{hint} — {detail}" if detail else hint
+    return f"échec du montage — {detail}" if detail else "échec du montage"
+
+
+def run_command(args: list[str], timeout: int) -> tuple[int, str]:
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        return p.returncode, (p.stderr or p.stdout or "").strip()
+    except subprocess.TimeoutExpired:
+        return 124, "connection timed out"
+
+
+def statvfs_with_timeout(path: str, timeout: float = STAT_TIMEOUT) -> os.statvfs_result | None:
+    """statvfs dans un fil : un serveur NFS/SMB qui ne répond plus ne bloque pas la supervision."""
+    result: dict = {}
+
+    def target():
+        try:
+            result["st"] = os.statvfs(path)
+            os.listdir(path)                       # le partage répond vraiment
+        except OSError as exc:
+            result["error"] = exc
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive() or "error" in result:
+        return None
+    return result["st"]
+
+
+class Mounter:
+    def __init__(self, session_factory, root: str, credentials_dir: str, runner: Callable = run_command,
+                 is_mount: Callable[[str], bool] = os.path.ismount, stat: Callable = statvfs_with_timeout,
+                 redis=None):
+        self.session = session_factory
+        self.root = root
+        self.credentials_dir = credentials_dir
+        self.run = runner
+        self.is_mount = is_mount
+        self.stat = stat
+        self.redis = redis
+
+    def target(self, storage_id: uuid.UUID) -> str:
+        return os.path.join(self.root, str(storage_id))
+
+    def credentials_path(self, storage_id: uuid.UUID) -> str:
+        return os.path.join(self.credentials_dir, str(storage_id))
+
+    # Identifiants -----------------------------------------------------------------------------------
+    def save_credentials(self, storage_id: uuid.UUID, username: str, password: str, domain: str | None) -> None:
+        content = credentials_file_content(username, password, domain)
+        os.makedirs(self.credentials_dir, mode=0o700, exist_ok=True)
+        path = self.credentials_path(storage_id)
+        tmp = f"{path}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(content)
+        os.replace(tmp, path)
+
+    def delete_credentials(self, storage_id: uuid.UUID) -> bool:
+        try:
+            os.remove(self.credentials_path(storage_id))
+            return True
+        except FileNotFoundError:
+            return False
+
+    # Montages ---------------------------------------------------------------------------------------
+    def _set(self, storage_id, **values) -> None:
+        with self.session() as db:
+            s = db.get(Storage, storage_id)
+            if s is None:
+                return
+            if "state" in values and (values["state"] != s.state or values.get("state_message") != s.state_message):
+                values["state_at"] = utcnow()
+            for k, v in values.items():
+                setattr(s, k, v)
+            db.commit()
+
+    def unmount(self, path: str) -> bool:
+        if not self.is_mount(path):
+            return True
+        code, err = self.run(["umount", path], MOUNT_TIMEOUT)
+        if code != 0:
+            log.warning("démontage refusé, démontage différé", extra={"detail": err[:200]})
+            code, err = self.run(["umount", "-l", path], MOUNT_TIMEOUT)
+        return code == 0
+
+    def mount(self, s: Storage) -> None:
+        path = self.target(s.id)
+        try:
+            spec = validate(s.protocol, s.host, s.share, s.options, s.read_only)
+        except SpecError as exc:                      # configuration modifiée hors de l'API
+            self._set(s.id, state="error", state_message=f"configuration invalide : {exc}", mounted_revision=None)
+            return
+        creds = None
+        if s.protocol == "smb" and s.options.get("username"):
+            creds = self.credentials_path(s.id)
+            if not os.path.exists(creds):
+                self._set(s.id, state="error", state_message="identifiants SMB absents : les saisir à nouveau dans le MAM",
+                          mounted_revision=None)
+                return
+        if self.is_mount(path) and not self.unmount(path):
+            self._set(s.id, state="error", state_message="ancien montage impossible à retirer (fichiers ouverts ?)")
+            return
+        os.makedirs(path, mode=0o755, exist_ok=True)
+        code, err = self.run(mount_command(spec, path, creds), MOUNT_TIMEOUT)
+        if code != 0:
+            self._set(s.id, state="error", state_message=explain(err, s.protocol), mounted_revision=None,
+                      total_bytes=None, free_bytes=None)
+            log.warning("montage en échec", extra={"storage_id": str(s.id), "protocol": s.protocol})
+            return
+        log.info("stockage monté", extra={"storage_id": str(s.id), "protocol": s.protocol, "read_only": s.read_only})
+        self.check(s.id, s.revision)
+
+    def check(self, storage_id: uuid.UUID, revision: int) -> None:
+        st = self.stat(self.target(storage_id))
+        if st is None:
+            self._set(storage_id, state="error", mounted_revision=revision,
+                      state_message="le stockage ne répond pas (serveur arrêté ou réseau coupé) ; nouvel essai automatique")
+            return
+        self._set(storage_id, state="mounted", state_message=None, mounted_revision=revision,
+                  total_bytes=st.f_blocks * st.f_frsize, free_bytes=st.f_bavail * st.f_frsize)
+
+    def reconcile(self) -> None:
+        os.makedirs(self.root, exist_ok=True)
+        with self.session() as db:
+            storages = {s.id: s for s in db.scalars(select(Storage))}
+            for s in storages.values():
+                db.expunge(s)
+        for s in storages.values():
+            path = self.target(s.id)
+            mounted = self.is_mount(path)
+            if not s.enabled:
+                if mounted:
+                    self.unmount(path)
+                if s.state != "unmounted":
+                    self._set(s.id, state="unmounted", state_message=None, mounted_revision=None)
+                continue
+            if mounted and s.mounted_revision == s.revision:
+                self.check(s.id, s.revision)
+            elif not mounted or s.mounted_revision != s.revision:
+                self.mount(s)
+        # Montages et identifiants orphelins (stockage supprimé)
+        for name in os.listdir(self.root):
+            try:
+                sid = uuid.UUID(name)
+            except ValueError:
+                continue
+            if sid not in storages:
+                path = self.target(sid)
+                if self.unmount(path):
+                    try:
+                        os.rmdir(path)
+                    except OSError:
+                        pass
+        if os.path.isdir(self.credentials_dir):
+            for name in os.listdir(self.credentials_dir):
+                try:
+                    if uuid.UUID(name) not in storages:
+                        os.remove(os.path.join(self.credentials_dir, name))
+                except ValueError:
+                    continue
+        if self.redis is not None:
+            try:
+                self.redis.set(MOUNTER_HEARTBEAT_KEY, str(time.time()), ex=120)
+            except Exception:
+                log.warning("battement de cœur non écrit (Redis indisponible)")
+
+    def run_forever(self, stop: threading.Event, interval: float) -> None:
+        while not stop.is_set():
+            try:
+                self.reconcile()
+            except Exception:
+                log.exception("supervision des montages impossible (nouvel essai)")
+            stop.wait(interval)
+
+
+# --- API interne ---------------------------------------------------------------------------------
+
+class CredentialsIn(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+    domain: str | None = Field(None, max_length=63)
+
+
+_state: dict = {}
+
+
+def get_mounter() -> Mounter:
+    if "mounter" not in _state:
+        from mam.db import get_session
+        s = get_settings()
+        _state["mounter"] = Mounter(get_session, s.storage_mount_root, s.mounter_credentials_dir)
+    return _state["mounter"]
+
+
+def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
+    expected = get_settings().mounter_token
+    given = (authorization or "").removeprefix("Bearer ").strip()
+    if not expected or not given or not hmac.compare_digest(given, expected):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "jeton du service de montage requis")
+
+
+@asynccontextmanager
+async def lifespan(_app):  # pragma: no cover - conteneur
+    stop = threading.Event()
+    if os.environ.get("MOUNTER_EAGER") == "1":
+        from mam.logs import configure_logging
+        from mam.queue import get_queue
+        configure_logging("storage-mounter")
+        m = get_mounter()
+        m.redis = get_queue().r
+        threading.Thread(target=m.run_forever, args=(stop, get_settings().storage_poll_seconds), daemon=True,
+                         name="mounter").start()
+        log.info("service de montage démarré", extra={"root": m.root})
+    yield
+    stop.set()
+
+
+app = FastAPI(title="MAM storage-mounter", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+@app.get("/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+@app.put("/credentials/{storage_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_token)])
+def put_credentials(storage_id: uuid.UUID, body: CredentialsIn, mounter: Annotated[Mounter, Depends(get_mounter)]) -> Response:
+    try:
+        mounter.save_credentials(storage_id, body.username, body.password, body.domain)
+    except SpecError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.delete("/credentials/{storage_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_token)])
+def delete_credentials(storage_id: uuid.UUID, mounter: Annotated[Mounter, Depends(get_mounter)]) -> Response:
+    mounter.delete_credentials(storage_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+

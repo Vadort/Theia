@@ -23,6 +23,14 @@ from mam.auth import LoginLimiter, hash_password
 from mam.db import Base
 from mam.indexer.worker import Indexer
 from mam.ingest.recorder import Recorder
+from mam.api.storage_routes import require_mount
+from mam.models import Storage
+from mam.storages import MOUNTER_HEARTBEAT_KEY
+from mam.storages.client import get_mounter_client
+from mam.storages.files import RoutingStorage
+from mam.storages.scanner import Scanner
+from sqlalchemy import select
+import time
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, FolderGrant, FolderRole, User
 from mam.permissions import create_folder
 from mam.queue import TaskQueue, get_queue
@@ -33,7 +41,8 @@ from mam.transcoder.worker import Transcoder
 HERE = Path(os.environ["MAM_E2E_DIR"])
 # Ingest SRT de démonstration : ports UDP locaux, poll rapide (lus par get_settings() à l'appel).
 os.environ.update({"INGEST_PORT_MIN": "19600", "INGEST_PORT_MAX": "19603", "INGEST_WORK_ROOT": str(HERE / "ingest"),
-                   "INGEST_POLL_SECONDS": "1", "INGEST_MIN_FREE_BYTES": str(1024 ** 2), "INGEST_PUBLIC_HOST": "127.0.0.1"})
+                   "INGEST_POLL_SECONDS": "1", "INGEST_MIN_FREE_BYTES": str(1024 ** 2), "INGEST_PUBLIC_HOST": "127.0.0.1",
+                   "STORAGE_MOUNT_ROOT": str(HERE / "storages"), "STORAGE_STABLE_SECONDS": "5"})
 (HERE / "demo.db").unlink(missing_ok=True)
 # Une connexion par session (comme PostgreSQL en production) ; SQLite sérialise les écritures.
 engine = create_engine(f"sqlite:///{HERE / 'demo.db'}", connect_args={"check_same_thread": False, "timeout": 30})
@@ -69,7 +78,8 @@ class MemoryStorage:
         pass
 
 
-storage = MemoryStorage()
+# Originaux indexés en place lus sur HERE/storages/<id> (montage SIMULÉ, voir plus bas).
+storage = RoutingStorage(MemoryStorage(), str(HERE / "storages"), require_mount=False)
 server = fakeredis.FakeServer()
 queue = TaskQueue(fakeredis.FakeRedis(server=server, decode_responses=True), 2, 120, 3600)
 
@@ -84,6 +94,19 @@ app.dependency_overrides[get_storage] = lambda: storage
 app.dependency_overrides[get_queue] = lambda: queue
 app.dependency_overrides[deps.get_login_limiter] = lambda: LoginLimiter(queue.r, 5, 50, 900)
 app.dependency_overrides[get_search_backend] = lambda: None
+app.dependency_overrides[require_mount] = lambda: False
+
+
+class DemoMounterClient:
+    """Service de montage SIMULÉ : les identifiants ne sont conservés nulle part (démonstration)."""
+    def put_credentials(self, *a):
+        pass
+
+    def delete_credentials(self, *a):
+        pass
+
+
+app.dependency_overrides[get_mounter_client] = lambda: DemoMounterClient()
 
 
 @app.get("/e2e/sample.mp4", include_in_schema=False)
@@ -132,6 +155,25 @@ indexer = Indexer(Session, storage, queue)
 transcoder = Transcoder(Session, storage, queue, Profile(threads=1, thumbnail_width=160, proxy_max_height=180), timeout=60)
 threading.Thread(target=worker, args=("index", indexer.handle), daemon=True).start()
 threading.Thread(target=worker, args=("derive", transcoder.handle), daemon=True).start()
+# Montage SIMULÉ des stockages SMB/NFS (le vrai service storage-mounter exige root et le noyau) : chaque
+# stockage actif devient un dossier local contenant une vidéo de démonstration, puis l'état « monté ».
+def demo_mounter():
+    import shutil as _sh
+    while True:
+        with Session() as s:
+            for st in s.scalars(select(Storage).where(Storage.enabled.is_(True), Storage.state != "mounted")):
+                d = HERE / "storages" / str(st.id) / "Reportages"
+                d.mkdir(parents=True, exist_ok=True)
+                _sh.copy(HERE / "sample.mp4", d / "demo_plateau.mp4")
+                os.utime(d / "demo_plateau.mp4", (time.time() - 3600, time.time() - 3600))
+                st.state, st.mounted_revision, st.total_bytes, st.free_bytes = "mounted", st.revision, 10 * 1024 ** 3, 4 * 1024 ** 3
+            s.commit()
+        queue.r.set(MOUNTER_HEARTBEAT_KEY, str(time.time()))
+        time.sleep(1)
+
+
+threading.Thread(target=demo_mounter, daemon=True).start()
+threading.Thread(target=Scanner(Session, queue, require_mount=False).run_forever, args=(threading.Event(), 1.0), daemon=True).start()
 # Service d'enregistrement réel (FFmpeg en écoute SRT), comme le service « ingest » de Compose.
 threading.Thread(target=Recorder(Session, storage, queue).run_forever, args=(threading.Event(),), daemon=True).start()
 

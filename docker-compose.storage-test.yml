@@ -1,0 +1,20 @@
+# Serveurs SMB et NFS de TEST pour vérifier le menu « Stockage » (développement, vérification d'un
+# déploiement). Jamais en production : comptes de test, aucun port publié (joignables seulement depuis le
+# réseau Compose, par storage-mounter : hôtes « samba-test » et « nfs-test »).
+#   SMB_TEST_PASSWORD=… docker compose -f docker-compose.yml -f docker-compose.storage-test.yml up -d samba-test nfs-test
+#   docker compose -f docker-compose.yml -f docker-compose.storage-test.yml rm -sf samba-test nfs-test
+services:
+  samba-test:
+    build: {context: deploy/storage-test, dockerfile: Dockerfile.samba}
+    environment:
+      SMB_TEST_PASSWORD: ${SMB_TEST_PASSWORD:?SMB_TEST_PASSWORD requis pour le serveur SMB de test}
+    volumes: [smbtestdata:/share]
+    mem_limit: 128m
+  nfs-test:
+    build: {context: deploy/storage-test, dockerfile: Dockerfile.nfs}
+    cap_add: [DAC_READ_SEARCH, SYS_RESOURCE]   # NFS-Ganesha (FSAL VFS : open_by_handle_at)
+    volumes: [nfstestdata:/export]
+    mem_limit: 256m
+volumes:
+  smbtestdata:
+  nfstestdata:

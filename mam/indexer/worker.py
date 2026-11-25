@@ -20,7 +20,7 @@ from mam.storage import S3Storage, get_storage
 log = logging.getLogger("mam.indexer")
 QUEUE = "index"
 DERIVE_QUEUE = "derive"
-PROBED_PREFIXES = ("video/", "audio/", "image/")
+PROBED_PREFIXES = ("video/", "audio/", "image/", "application/mxf")  # MXF : conteneur vidéo professionnel
 # Dérivés à produire selon le type détecté par ffprobe
 DERIVATIVES_BY_KIND = {"video": ("thumbnail", "proxy"), "image": ("thumbnail",)}
 
@@ -117,6 +117,9 @@ def main() -> None:
     stop = threading.Event()
     # Rattrapage depuis PostgreSQL : l'indexer est toujours déployé, il porte cette tâche de fond.
     run_periodically(get_session, queue, settings.reconcile_interval_seconds, settings.reconcile_stale_seconds, stop)
+    # Indexation en place et réconciliation des stockages SMB/NFS (scans manuels et périodiques).
+    from mam.storages.scanner import Scanner
+    threading.Thread(target=Scanner(get_session, queue).run_forever, args=(stop,), name="storage-scanner", daemon=True).start()
     run_workers(queue, QUEUE, indexer.handle, stop=stop)
 
 

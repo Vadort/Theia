@@ -24,7 +24,8 @@ from mam.auth import Principal
 from mam.config import get_settings
 from mam.ingest import HEARTBEAT_KEY
 from mam.ingest.connectors import ConfigError, get_connector, port_range, protocols
-from mam.models import Asset, Folder, IngestRecording, IngestSource
+from mam.models import Asset, Folder, IngestRecording, IngestSource, Storage
+from mam.storages.spec import SpecError, validate_subdir
 from mam.permissions import ALL_RIGHTS, Right, folder_rights_map
 from mam.queue import TaskQueue, get_queue
 
@@ -59,6 +60,8 @@ class SourceIn(BaseModel):
     max_duration_seconds: int | None = Field(None, description="défaut et maximum : INGEST_MAX_DURATION_SECONDS")
     max_bytes: int | None = Field(None, description="défaut et maximum : INGEST_MAX_BYTES")
     config: dict[str, Any] = Field(default_factory=dict, description="paramètres du protocole (SRT : port, latency_ms, key_length, passphrase)")
+    storage_id: uuid.UUID | None = Field(None, description="écrire les fichiers reçus sur ce stockage SMB/NFS (en écriture)")
+    storage_subdir: str | None = Field(None, max_length=200)
 
 
 class SourcePatch(BaseModel):
@@ -68,6 +71,9 @@ class SourcePatch(BaseModel):
     max_duration_seconds: int | None = None
     max_bytes: int | None = None
     config: dict[str, Any] | None = None
+    storage_id: uuid.UUID | None = None
+    storage_subdir: str | None = Field(None, max_length=200)
+    clear_storage: bool = Field(False, description="revenir au stockage objet du MAM")
 
 
 class SourceOut(BaseModel):
@@ -88,6 +94,8 @@ class SourceOut(BaseModel):
     address: str | None = Field(None, description="adresse à saisir dans l'émetteur (sans la phrase secrète)")
     max_duration_seconds: int | None = None
     max_bytes: int | None = None
+    storage_id: uuid.UUID | None = None
+    storage_subdir: str | None = None
     current_recording_id: uuid.UUID | None = None
     can_manage: bool = False
 
@@ -168,6 +176,7 @@ def _source_out(db: Session, s: IngestSource, rights: frozenset, admin: bool, on
         out.secret_set = bool(s.secret)
         out.address = connector.address_hint(host, s.listen_port, s.config or {})
         out.max_duration_seconds, out.max_bytes = s.max_duration_seconds, s.max_bytes
+        out.storage_id, out.storage_subdir = s.storage_id, s.storage_subdir
     out.current_recording_id = db.scalar(select(IngestRecording.id).where(
         IngestRecording.source_id == s.id, IngestRecording.status == "receiving").limit(1))
     return out
@@ -197,6 +206,23 @@ def _validate_config(db: Session, protocol: str, data: dict, source: IngestSourc
                                   has_secret=bool(source and source.secret), ports_in_use=set(db.scalars(others)))
     except ConfigError as exc:
         raise field_error(["config", exc.field], str(exc)) from None
+
+
+def _target_storage(db: Session, storage_id: uuid.UUID | None, subdir: str | None) -> tuple[uuid.UUID | None, str | None]:
+    """Stockage SMB/NFS de destination : doit exister et être monté en écriture ; sous-dossier validé."""
+    if storage_id is None:
+        if subdir:
+            raise field_error(["storage_subdir"], "sous-dossier sans stockage de destination")
+        return None, None
+    storage = db.get(Storage, storage_id)
+    if storage is None:
+        raise field_error(["storage_id"], "stockage introuvable")
+    if storage.read_only:
+        raise field_error(["storage_id"], "stockage en lecture seule : l'ingest ne peut pas y écrire")
+    try:
+        return storage.id, validate_subdir(subdir, "storage_subdir")
+    except SpecError as exc:
+        raise field_error(["storage_subdir"], str(exc)) from None
 
 
 def _target_folder(db: Session, folder_id: uuid.UUID) -> Folder:
@@ -247,7 +273,9 @@ def create_source(body: SourceIn, request: Request, db: Annotated[Session, Depen
     folder = _target_folder(db, body.folder_id)
     duration, size = _limits(body.max_duration_seconds, body.max_bytes)
     cfg = _validate_config(db, body.protocol, body.config, None)
+    storage_id, subdir = _target_storage(db, body.storage_id, body.storage_subdir)
     source = IngestSource(name=name, protocol=body.protocol, folder_id=folder.id, enabled=body.enabled,
+                          storage_id=storage_id, storage_subdir=subdir,
                           listen_port=cfg.listen_port, config=cfg.config, secret=cfg.secret,
                           max_duration_seconds=duration, max_bytes=size, created_by=principal.user.id)
     db.add(source)
@@ -280,6 +308,15 @@ def update_source(source_id: uuid.UUID, body: SourcePatch, request: Request, db:
         if (duration, size) != (source.max_duration_seconds, source.max_bytes):
             source.max_duration_seconds, source.max_bytes = duration, size
             changed.append("limits")
+    if body.clear_storage and source.storage_id is not None:
+        source.storage_id, source.storage_subdir = None, None
+        changed.append("storage")
+    elif body.storage_id is not None or (body.storage_subdir is not None and source.storage_id is not None):
+        target = _target_storage(db, body.storage_id or source.storage_id,
+                                 body.storage_subdir if body.storage_subdir is not None else source.storage_subdir)
+        if target != (source.storage_id, source.storage_subdir):
+            source.storage_id, source.storage_subdir = target
+            changed.append("storage")
     if body.config is not None:
         cfg = _validate_config(db, source.protocol, body.config, source)
         if cfg.listen_port != source.listen_port or cfg.config != source.config or not cfg.keep_secret:

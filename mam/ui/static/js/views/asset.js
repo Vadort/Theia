@@ -2,7 +2,7 @@
 // personnalisées), actions permises.
 // Les fichiers passent par l'API (droits revérifiés) avec un jeton média court lié à la session.
 import { mediaUrl } from '../api.js';
-import { announce, busy, confirmDialog, formMessage, h, loadingState, missingApi, pageHeader, replace, statusBadge } from '../dom.js';
+import { announce, busy, confirmDialog, formMessage, h, loadingState, missingApi, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
 import { can, folderPath, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
@@ -133,7 +133,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
         const ok = await confirmDialog({
           title: `Supprimer « ${asset.title} » ?`,
           message: 'Cette action est définitive.',
-          consequences: ['Le fichier original est supprimé du stockage.', 'La vignette et le proxy sont supprimés.',
+          consequences: [asset.location ? `Le fichier original reste sur le stockage « ${asset.location.storage_name} » (il n’est jamais supprimé par le MAM) ; un prochain scan pourra l’indexer à nouveau.`
+            : 'Le fichier original est supprimé du stockage.', 'La vignette et le proxy sont supprimés.',
             'Le média disparaît de la recherche pour tous les utilisateurs.', 'La suppression est inscrite au journal d’audit.'],
           confirmLabel: 'Supprimer définitivement' });
         if (!ok) return;
@@ -215,6 +216,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
       pageHeader(asset.title, h('div', { class: 'actions' }, statusBadge(asset.status), actions)),
       msg,
       !can(rights, 'edit') && !can(rights, 'delete') ? h('p', { class: 'help' }, 'Vous consultez ce média en lecture seule.') : null,
+      asset.location?.missing_since ? stateBox({ kind: 'error', title: 'Fichier absent du stockage',
+        message: `Le fichier « ${asset.location.path} » n’a pas été trouvé sur « ${asset.location.storage_name} » lors du scan du ${formatDate(asset.location.missing_since)} (déplacé, renommé ou supprimé hors du MAM). L’aperçu existant reste consultable ; le média n’est pas supprimé.` }) : null,
       moveForm,
       h('div', { class: 'two-cols' },
         h('section', { 'aria-labelledby': 'h-preview' }, h('h2', { id: 'h-preview' }, 'Aperçu'),
@@ -241,6 +244,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
           ...pair('Codec audio', audio.codec_name ? `${audio.codec_name}${audio.channels ? `, ${audio.channels} ${audio.channels > 1 ? 'canaux' : 'canal'}` : ''}` : '—'),
           ...pair('Conteneur', meta.format_name || '—'),
           ...pair('Dossier', folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : '—'),
+          ...pair('Emplacement physique', asset.location ? h('span', {}, `${(asset.location.protocol || '').toUpperCase()} « ${asset.location.storage_name} » : `,
+            h('span', { class: 'mono' }, asset.location.path)) : 'Stockage objet du MAM'),
           ...pair('Déposé le', formatDate(asset.created_at)),
           ...pair('Identifiant', h('span', { class: 'mono' }, asset.id))))),
       h('section', { 'aria-labelledby': 'h-versions' }, h('h2', { id: 'h-versions' }, 'Versions'),

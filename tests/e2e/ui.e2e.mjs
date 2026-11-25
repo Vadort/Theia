@@ -373,6 +373,50 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   const sources = JSON.parse(await js(`fetch('/ingest/sources', {headers: {Authorization: 'Bearer ' + ${auth}}}).then(r => r.text())`));
   assert(sources.items.length === 1 && sources.items[0].secret_set === true, 'liste des sources');
 });
+await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation en place, média lu depuis le stockage', async () => {
+  await go('#/storages');
+  await waitFor('document.querySelector("#new-storage")', 'page Stockage');
+  await js('document.querySelector("#new-storage").click(); true');
+  await waitFor('document.activeElement?.id === "sto-name"', 'formulaire de stockage');
+  const PASS = 'mot-de-passe-nas-e2e';
+  await fill('#sto-name', 'NAS rédaction');
+  await fill('#sto-host', 'nas,uid=0');
+  await fill('#sto-share', 'videos');
+  await fill('#sto-username', 'mam');
+  await fill('#sto-password', PASS);
+  await fill('#sto-scan_interval_minutes', '0');   // indexation manuelle : le fichier reste « pas encore indexé »
+  await js(`(() => { const s = document.querySelector('#sto-folder_id'); s.value = [...s.options].find(o => o.textContent.endsWith('Actualités')).value; return true; })()`);
+  await js('document.querySelector(".ingest-form").requestSubmit(); true');
+  await waitFor('document.querySelector("#sto-host")?.getAttribute("aria-invalid") === "true" && document.activeElement?.id === "sto-host"', 'erreur adresse');
+  await shot('15a-stockage-erreur');
+  await fill('#sto-host', 'nas.local');
+  await js('document.querySelector(".ingest-form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Stockage « NAS rédaction » créé")', 'stockage créé');
+  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "Monté")', 'monté', 20000);
+  assert(!(await js(`document.documentElement.outerHTML.includes(${JSON.stringify(PASS)})`)), 'mot de passe présent dans la page');
+  assert((await text()).includes('mot de passe enregistré (non affiché)'), 'état des identifiants');
+  await click('Parcourir');
+  await waitFor('document.querySelector(".dir-link")?.textContent.includes("Reportages")', 'dossier racine');
+  await js('document.querySelector(".dir-link").click(); true');
+  await waitFor('document.querySelector("main").innerText.includes("demo_plateau.mp4") && document.querySelector("main").innerText.includes("Pas encore indexé")', 'fichier non indexé');
+  await shot('15b-stockage-parcours');
+  await click('Fermer');
+  await click('Indexer maintenant');
+  await waitFor('document.querySelector("main").innerText.includes("1 ajouté") && document.querySelector("main").innerText.includes("manuelle")', 'indexation terminée', 30000);
+  await shot('15c-stockage-indexe');
+  await click('Parcourir');
+  await waitFor('document.querySelector(".dir-link")', 'racine');
+  await js('document.querySelector(".dir-link").click(); true');
+  await waitFor('[...document.querySelectorAll("a")].some(a => a.textContent === "Ouvrir le média")', 'lien vers le média');
+  await js('[...document.querySelectorAll("a")].find(a => a.textContent === "Ouvrir le média").click(); true');
+  await waitFor('document.querySelector("h1")?.textContent === "demo plateau"', 'fiche du média indexé en place');
+  await waitFor('document.querySelector("main").innerText.includes("Reportages/demo_plateau.mp4") && [...document.querySelectorAll(".steps .badge")].filter(b => b.textContent === "Prêt").length === 2', 'emplacement et dérivés', 60000);
+  await shot('15d-stockage-media');
+  // suppression du stockage refusée tant qu'un média y est indexé (contrôle serveur)
+  const sid = await js('fetch("/storages", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(d => d.items[0].id)');
+  const st = await js(`fetch('/storages/${sid}', {method: 'DELETE', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
+  assert(st === 409, `suppression du stockage avec média : ${st}`);
+});
 await step('Niveaux d’accès : l’admin interdit « Actualités » au lecteur, qui ne voit plus ni le dossier ni ses médias', async () => {
   const actu = await js('fetch("/folders", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)');
   await go(`#/admin/folders?id=${actu}`);

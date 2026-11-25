@@ -1,0 +1,7 @@
+# Serveur SMB de TEST (vérification du menu Stockage) — jamais en production.
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends samba \
+    && rm -rf /var/lib/apt/lists/* && mkdir -p /share && useradd -M -s /usr/sbin/nologin mamtest
+COPY smb.conf /etc/samba/smb.conf
+# Mot de passe du compte de test fourni au démarrage (SMB_TEST_PASSWORD), jamais dans l'image.
+CMD ["sh", "-c", "test -n \"$SMB_TEST_PASSWORD\" && chown mamtest /share && (echo \"$SMB_TEST_PASSWORD\"; echo \"$SMB_TEST_PASSWORD\") | smbpasswd -s -a mamtest >/dev/null && exec smbd --foreground --no-process-group --debug-stdout"]

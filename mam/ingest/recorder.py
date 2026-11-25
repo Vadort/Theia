@@ -26,12 +26,14 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from mam.config import Settings, get_settings
 from mam.ingest import HEARTBEAT_KEY
 from mam.ingest.connectors import get_connector
 from mam.models import Asset, Folder, IngestRecording, IngestSource
+from mam.storages.files import external_key, is_mounted, mount_dir
 
 log = logging.getLogger("mam.ingest")
 
@@ -144,6 +146,7 @@ class SourceWorker(threading.Thread):
                 return 0
             connector = get_connector(source.protocol)
             name, folder_id, protocol = source.name, source.folder_id, source.protocol
+            target = (source.storage_id, source.storage_subdir)
             max_seconds, max_bytes = source.max_duration_seconds, source.max_bytes
             port, config, secret = source.listen_port, dict(source.config or {}), source.secret
         free = rec.free_bytes()
@@ -183,7 +186,7 @@ class SourceWorker(threading.Thread):
                 continue
             if not started:                    # premier bloc d'avancement : un émetteur est connecté
                 started = True
-                rec.start_recording(recording_id, self.source_id, name, protocol, folder_id, path)
+                rec.start_recording(recording_id, self.source_id, name, protocol, folder_id, path, target)
                 rec.set_state(self.source_id, "receiving", None)
             now = time.monotonic()
             if now - last_write >= PROGRESS_WRITE_SECONDS or value == "end":
@@ -243,13 +246,14 @@ def _seconds(value: str | None) -> float | None:
 class Recorder:
     def __init__(self, session_factory: Callable[[], Session], storage, queue, settings: Settings | None = None,
                  process_factory: Callable[[list[str]], Process] = Process,
-                 free_bytes: Callable[[], int] | None = None):
+                 free_bytes: Callable[[], int] | None = None, require_mount: bool = True):
         self.session = session_factory
         self.storage = storage
         self.queue = queue
         self.settings = settings or get_settings()
         self.process_factory = process_factory
         self._free_bytes = free_bytes
+        self.require_mount = require_mount
         self.workers: dict[uuid.UUID, SourceWorker] = {}
         self._finalize_wakeup = threading.Event()
 
@@ -274,11 +278,11 @@ class Recorder:
             db.commit()
 
     # Enregistrements ------------------------------------------------------------------------------
-    def start_recording(self, recording_id, source_id, name, protocol, folder_id, path) -> None:
+    def start_recording(self, recording_id, source_id, name, protocol, folder_id, path, target=(None, None)) -> None:
         with self.session() as db:
             db.add(IngestRecording(id=recording_id, source_id=source_id, source_name=name, protocol=protocol,
                                    folder_id=folder_id, status="receiving", local_path=path, asset_id=uuid.uuid4(),
-                                   started_at=utcnow()))
+                                   started_at=utcnow(), storage_id=target[0], storage_subdir=target[1]))
             db.commit()
         log.info("ingest : réception commencée", extra={"source_id": str(source_id), "recording_id": str(recording_id)})
 
@@ -347,6 +351,11 @@ class Recorder:
                 return self._fail(db, r, "dossier cible supprimé : enregistrement conservé sur le serveur d'ingest", None)
             connector = get_connector(r.protocol)
             mime, ext = connector.output_mime, connector.output_extension
+            started = _aware(r.started_at)
+            filename = f"{slug(r.source_name)}-{started:%Y%m%d-%H%M%S}.{ext}"
+            if r.storage_id is not None:                          # destination : stockage SMB/NFS
+                return self._finalize_to_storage(db, r, folder, path, size, mime,
+                                                 f"{slug(r.source_name)}-{started:%Y%m%d-%H%M%S}-{str(r.id)[:8]}.{ext}")
             key = f"originals/{r.asset_id}"
             try:
                 with open(path, "rb") as fh:
@@ -359,12 +368,58 @@ class Recorder:
                 db.commit()
                 log.warning("ingest : envoi au stockage impossible", extra={"recording_id": str(r.id), "attempts": r.attempts})
                 return False
-            started = _aware(r.started_at)
             asset = Asset(id=r.asset_id, title=f"{r.source_name} — {started:%Y-%m-%d %H:%M} UTC",
-                          filename=f"{slug(r.source_name)}-{started:%Y%m%d-%H%M%S}.{ext}", mime_type=mime,
+                          filename=filename, mime_type=mime,
                           size_bytes=size, storage_key=key, folder_id=folder.id)
             db.add(asset)
             return self._complete(db, r, path)
+
+    def _finalize_to_storage(self, db: Session, r: IngestRecording, folder, path: str, size: int, mime: str,
+                             filename: str) -> bool:
+        """Écrit le fichier reçu sur le stockage réseau puis crée l'asset indexé en place. Nom déterministe
+        (identifiant de l'enregistrement) : une reprise réécrit le même fichier, sans doublon. Écriture sous
+        un nom caché puis renommage : le scanner ne voit jamais un fichier incomplet."""
+        root = self.settings.storage_mount_root
+        rel = f"{r.storage_subdir}/{filename}" if r.storage_subdir else filename
+        if not is_mounted(root, r.storage_id, self.require_mount):
+            return self._retry_later(db, r, "stockage réseau non monté")
+        dest = os.path.join(mount_dir(root, r.storage_id), rel)
+        tmp = os.path.join(os.path.dirname(dest), f".{filename}.partial")
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(path, "rb") as src, open(tmp, "wb") as out:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp, dest)
+            mtime = os.stat(dest).st_mtime
+        except OSError as exc:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return self._retry_later(db, r, f"écriture sur le stockage réseau impossible : {exc.strerror}")
+        started = _aware(r.started_at)
+        db.add(Asset(id=r.asset_id, title=f"{r.source_name} — {started:%Y-%m-%d %H:%M} UTC", filename=filename,
+                     mime_type=mime, size_bytes=size, storage_key=external_key(r.storage_id, rel), folder_id=folder.id,
+                     storage_id=r.storage_id, location_path=rel, location_mtime=mtime))
+        try:
+            return self._complete(db, r, path)
+        except IntegrityError:                                    # déjà indexé par un scan entre-temps
+            db.rollback()
+            existing = db.scalar(select(Asset).where(Asset.storage_id == r.storage_id, Asset.location_path == rel))
+            r = db.get(IngestRecording, r.id)
+            r.asset_id = existing.id if existing else r.asset_id
+            return self._complete(db, r, path)
+
+    def _retry_later(self, db: Session, r: IngestRecording, message: str) -> bool:
+        r.attempts += 1
+        r.error = f"{message} (tentative {r.attempts}/{FINALIZE_MAX_ATTEMPTS})"
+        if r.attempts >= FINALIZE_MAX_ATTEMPTS:
+            r.status = "failed"
+        db.commit()
+        log.warning("ingest : finalisation reportée", extra={"recording_id": str(r.id), "attempts": r.attempts})
+        return False
 
     def _complete(self, db: Session, r: IngestRecording, path: str | None) -> bool:
         r.status, r.error, r.local_path = "completed", None, None

@@ -49,6 +49,7 @@ export function navFor(me, folders) {
   ];
   // Ingest : administrateurs (configuration) et personnes pouvant déposer (adresse de connexion, suivi).
   if (me.is_admin || uploadableFolders(folders).length) items.push({ href: '#/ingest', label: 'Ingest', id: 'ingest' });
+  if (me.is_admin) items.push({ href: '#/storages', label: 'Stockage', id: 'storages' });
   if (me.is_admin || managedFolders(folders).length) items.push({ href: '#/admin/folders', label: 'Dossiers', id: 'folders' });
   items.push({ href: '#/activity', label: 'Activité', id: 'activity' });
   return items;
