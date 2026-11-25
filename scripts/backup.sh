@@ -46,6 +46,7 @@ if [ "$WITH_MEDIA" = 1 ]; then
     chown "$(id -u):$(id -g)" "/backup/$ARCHIVE.part"
   tar tzf "$DIR/$ARCHIVE.part" >/dev/null || { rm -f "$DIR/$ARCHIVE.part"; log "ERREUR archive médias illisible"; exit 1; }
   mv "$DIR/$ARCHIVE.part" "$DIR/$ARCHIVE"
+  chmod 600 "$DIR/$ARCHIVE"  # créé dans un conteneur : l'umask local ne s'applique pas
   log "OK media $DIR/$ARCHIVE ($(du -h "$DIR/$ARCHIVE" | cut -f1))"
 fi
 
