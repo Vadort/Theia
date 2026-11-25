@@ -247,6 +247,12 @@ fournir une page de démonstration ou une console d’administration.
   et actions autorisées. L’aperçu vidéo est lisible dès que le proxy existe ;
   sinon, l’écran explique clairement si le traitement est en cours ou a échoué.
   Depuis la fiche, on peut relancer les jobs de vignette ou de proxy en échec.
+- Sur la fiche de chaque asset, une section **Métadonnées** permet de créer et
+  modifier des métadonnées personnalisées : plusieurs paires clé/valeur, que
+  l’on peut ajouter, enregistrer et afficher clairement. Les droits d’accès
+  sont vérifiés côté API (lecture avec **Lecture seule**, création et
+  modification avec **Modification**), et la fonctionnalité est livrée avec
+  ses tests.
 - Navigation dans les dossiers et gestion des droits d’accès. Classement des
   assets dans les dossiers par glisser-déposer : cible visible, opération
   refusée sans droit de modification (contrôle également fait par l’API).
@@ -260,6 +266,13 @@ fournir une page de démonstration ou une console d’administration.
   visibles uniquement aux personnes autorisées.
 - Configuration et état des watchfolders et des connecteurs d’ingest,
   selon les capacités réellement implémentées.
+- Un menu **Ingest** pour recevoir des vidéos via SRT : configurer les ingests,
+  suivre leur état, leur progression et leurs erreurs, et enregistrer les médias
+  reçus dans la médiathèque. Cette fonction s’appuie sur la couche d’ingest à
+  connecteurs (voir « Couche d’ingest extensible ») afin de pouvoir ajouter
+  ultérieurement d’autres serveurs et protocoles d’ingest. Entrées validées
+  (ports, adresses, paramètres SRT, dossier cible), droits vérifiés côté API,
+  tests fournis.
 - Pages de diagnostic et d’observabilité pour les utilisateurs autorisés ;
   ne jamais exposer de secrets ni d’informations sensibles.
 
@@ -338,3 +351,12 @@ Les exigences détaillées sont intégrées aux sections ci-dessus. À livrer pa
 8. Transcodage dans des conteneurs FFmpeg dédiés, supprimés à la fin de chaque
    job, avec 8 conteneurs actifs au maximum et une limite centralisée
    (Traitement vidéo et images).
+9. Section **Métadonnées** sur la fiche de chaque asset : création et
+   modification de métadonnées personnalisées (plusieurs paires clé/valeur),
+   enregistrées, affichées clairement, avec contrôle des droits d’accès et
+   tests (UI/UX, Utilisateurs, authentification et autorisations).
+10. Menu **Ingest** pour recevoir des vidéos via SRT : configuration et suivi
+    des ingests (état, progression, erreurs) et enregistrement des médias reçus
+    dans la médiathèque, intégré à la couche d’ingest à connecteurs pour
+    accueillir d’autres serveurs et protocoles ; validation des entrées,
+    contrôle des droits et tests (UI/UX, Couche d’ingest extensible).
