@@ -241,3 +241,18 @@ Avant de déclarer l’UI terminée :
 - tester les états vide, lent, erreur réseau et session expirée ;
 - fournir un résumé des écrans réalisés et des fonctions backend encore
   manquantes.
+  ## Création des comptes et compte administrateur initial
+
+- Les comptes utilisateurs doivent être créés et gérés depuis l’interface web,
+  selon les rôles et permissions définis par l’application.
+- Au premier démarrage uniquement, l’application doit permettre de créer le
+  compte administrateur initial depuis une page de configuration accessible
+  uniquement tant qu’aucun administrateur n’existe.
+- Ne crée pas automatiquement un compte avec un mot de passe connu ou codé en
+  dur, notamment `adminadminadmin`.
+- Si un identifiant initial `admin` et le mot de passe `adminadminadmin` sont
+  conservés pour le développement local, ils doivent être désactivés en
+  production et le changement du mot de passe doit être imposé à la première
+  connexion.
+- Stocke les mots de passe uniquement sous forme de hash sécurisé. Ne les écris
+  jamais dans le dépôt, les logs ou la documentation de déploiement.
