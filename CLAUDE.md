@@ -360,3 +360,13 @@ Les exigences détaillées sont intégrées aux sections ci-dessus. À livrer pa
     dans la médiathèque, intégré à la couche d’ingest à connecteurs pour
     accueillir d’autres serveurs et protocoles ; validation des entrées,
     contrôle des droits et tests (UI/UX, Couche d’ingest extensible).
+### Stockages, indexation et format pivot du MAM
+
+- Ajouter un menu **Stockage** pour connecter et gérer des stockages accessibles en **SMB** ou **NFS** sous Linux.
+- Permettre de parcourir les stockages connectés et d’indexer les vidéos déjà présentes. Afficher l’état de l’indexation et les éventuelles erreurs.
+- Tout média écrit sur un stockage par un **ingest** doit être automatiquement indexé dans le MAM. Prévoir aussi une réconciliation pour détecter les fichiers ajoutés, modifiés ou supprimés en dehors de l’application.
+- Éviter les doublons lors de l’indexation et conserver le lien entre chaque asset et son emplacement physique.
+- Dans **Paramètres**, permettre de choisir le **format pivot** utilisé par le MAM, avec **MXF** comme format souhaité par défaut.
+- Prendre en charge la génération et la lecture de **proxys en cours de création** (*growing proxies*) lorsque le format et les outils utilisés le permettent. Signaler clairement les limites éventuelles du MXF ou du lecteur.
+- Sécuriser les identifiants de connexion aux stockages et contrôler les droits d’accès.
+- L’indexation et les transcodages doivent respecter les limites de ressources configurées, notamment **8 jobs FFmpeg au maximum**.
