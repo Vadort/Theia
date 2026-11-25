@@ -36,6 +36,13 @@ Ne pas ajouter d’autres services sans nécessité démontrée.
 - Après chaque étape : lancer les tests concernés et résumer en 5 lignes maximum.
 - Si une décision bloque, choisir l’option la plus simple et la documenter.
 - Ne jamais mettre de secrets dans Git.
+- Avant toute opération destructive (suppression de données, migration
+  irréversible, écrasement) ou toute modification du cluster, du serveur de
+  déploiement ou du pare-feu : présenter les changements, les risques et le
+  retour arrière, puis attendre l’accord explicite de l’utilisateur.
+- Ne jamais annoncer qu’une fonctionnalité ou un déploiement a réussi sans
+  l’avoir vérifié (tests, état des services, logs, santé, parcours réel) ;
+  signaler ce qui n’a pas pu être vérifié.
 
 ## Traitement vidéo et images
 - Conserver le fichier original tel quel dans le stockage objet.
@@ -48,6 +55,8 @@ Ne pas ajouter d’autres services sans nécessité démontrée.
   créer de doublons.
 - Limiter la durée d’exécution, la taille des fichiers et la concurrence FFmpeg.
 - Enregistrer les erreurs de traitement et permettre une nouvelle tentative.
+  Une relance (par job ou pour un asset) passe par l’API, vérifie les droits
+  et ne crée ni doublon ni relances multiples accidentelles.
 - Ne jamais construire une commande shell en concaténant des valeurs fournies
   par l’utilisateur ; appeler FFmpeg avec des arguments séparés.
 - Le worker doit vérifier le type de média et gérer les formats non pris
@@ -75,6 +84,13 @@ Ne pas ajouter d’autres services sans nécessité démontrée.
 - Les tests passent.
 - Les erreurs et variables d’environnement sont documentées.
 - Le déploiement local Minikube est décrit dans README.md.
+- Chaque fonctionnalité est livrée avec ses tests, ses migrations et sa
+  documentation.
+- L’application déployée est accessible directement depuis le réseau par
+  l’adresse IP du serveur et le port (`http://IP_DU_SERVEUR:PORT`), sans tunnel
+  SSH, port-forwarding ni proxy tunnelisé. Toute exposition sur Internet et
+  toute modification du pare-feu restent soumises à l’accord de l’utilisateur.
+
 ## Recherche rapide avec Elasticsearch
 - Utiliser Elasticsearch comme moteur de recherche des médias.
 - PostgreSQL reste la source de vérité ; Elasticsearch est un index de recherche
@@ -91,6 +107,12 @@ Ne pas ajouter d’autres services sans nécessité démontrée.
 - Configurer les mappings et analyzers explicitement, avec une recherche
   adaptée au français.
 - Ajouter pagination, filtres, tri, timeout et limites de résultats.
+- Retrouver un asset à partir du début de son nom (titre et nom de fichier),
+  y compris lorsque seuls les premiers mots sont saisis.
+- Définir explicitement et tester le comportement pour les espaces, la casse
+  et les accents, ainsi que la recherche par préfixe et par plusieurs mots.
+- Exécuter la recherche via l’API et l’index, sans jamais charger tous les
+  assets dans le navigateur.
 - Prévoir des tests pour l’indexation, la mise à jour, la suppression
   et la reconstruction de l’index.
 - Si Elasticsearch est indisponible, l’API doit rester utilisable autant
@@ -127,6 +149,13 @@ Ne pas ajouter d’autres services sans nécessité démontrée.
   par héritage, avec possibilité de définir des exceptions.
 - Prévoir au minimum les droits : lire, déposer/importer, modifier,
   supprimer et administrer.
+- Proposer par dossier trois niveaux compréhensibles, appliqués côté API et pas
+  uniquement dans l’interface :
+  - **Interdit** : aucun accès (ni consultation, ni recherche) ;
+  - **Lecture seule** : consultation uniquement ;
+  - **Modification** : consultation et modification.
+- Servir les vignettes, proxies et originaux uniquement par des accès API
+  contrôlés par ces droits ; ne jamais rendre les médias publics par défaut.
 - Vérifier qu’un utilisateur ne peut ni rechercher ni ouvrir un média
   auquel il n’a pas accès.
 - Journaliser les actions importantes : connexion, changement de droits,
@@ -171,6 +200,7 @@ Ne pas ajouter d’autres services sans nécessité démontrée.
 - Fournir des exemples de configuration et un guide de déploiement.
 - Ne pas prétendre que l’ingest MXL fonctionne sans environnement,
   dépendances et tests d’intégration adaptés.
+
 ## Interface utilisateur et expérience (UI/UX)
 
 ### Objectif
@@ -188,16 +218,26 @@ fournir une page de démonstration ou une console d’administration.
   ne pas ajouter de dépendances sans justification.
 
 ### Parcours et écrans à prévoir
+- Une navigation logique et intuitive, organisée autour des assets, des
+  dossiers, de la recherche et des jobs.
 - Connexion, déconnexion, gestion de session et retours d’erreur.
 - Tableau de bord avec état des services et des tâches, selon les droits
   de l’utilisateur.
 - Bibliothèque média avec recherche, filtres, tri, pagination et vues liste
   ou vignettes.
 - Fiche média avec métadonnées, aperçu, versions, statut de traitement
-  et actions autorisées.
-- Navigation dans les dossiers et gestion des droits d’accès.
+  et actions autorisées. L’aperçu vidéo est lisible dès que le proxy existe ;
+  sinon, l’écran explique clairement si le traitement est en cours ou a échoué.
+  Depuis la fiche, on peut relancer les jobs de vignette ou de proxy en échec.
+- Navigation dans les dossiers et gestion des droits d’accès. Classement des
+  assets dans les dossiers par glisser-déposer : cible visible, opération
+  refusée sans droit de modification (contrôle également fait par l’API).
 - Dépôt de médias, suivi de progression et affichage des erreurs d’ingest.
 - Suivi des tâches d’indexation, de proxy, de vignetage et de transcodage.
+  Une page **Jobs** liste les transcodages et générations de vignettes avec
+  leur état, leur progression, l’asset associé et les erreurs. Un job en échec
+  se relance depuis un menu contextuel (clic droit) et par une commande
+  accessible sans clic droit (bouton, clavier).
 - Écrans d’administration des utilisateurs, rôles, tokens et sessions,
   visibles uniquement aux personnes autorisées.
 - Configuration et état des watchfolders et des connecteurs d’ingest,
@@ -241,7 +281,8 @@ Avant de déclarer l’UI terminée :
 - tester les états vide, lent, erreur réseau et session expirée ;
 - fournir un résumé des écrans réalisés et des fonctions backend encore
   manquantes.
-  ## Création des comptes et compte administrateur initial
+
+## Création des comptes et compte administrateur initial
 
 - Les comptes utilisateurs doivent être créés et gérés depuis l’interface web,
   selon les rôles et permissions définis par l’application.
@@ -256,3 +297,23 @@ Avant de déclarer l’UI terminée :
   connexion.
 - Stocke les mots de passe uniquement sous forme de hash sécurisé. Ne les écris
   jamais dans le dépôt, les logs ou la documentation de déploiement.
+
+## Améliorations demandées (à livrer)
+Les exigences détaillées sont intégrées aux sections ci-dessus. À livrer par
+étapes, chacune testée et vérifiée sur le déploiement :
+1. Interface réorganisée autour des assets, dossiers, recherche et jobs
+   (UI/UX).
+2. Page **Jobs** et relance des jobs en échec, depuis la page Jobs et depuis la
+   fiche d’un asset (UI/UX, Traitement vidéo et images).
+3. Aperçu vidéo : corriger l’aperçu actuellement indisponible (message « l’API
+   ne fournit pas l’accès à la vignette, au proxy ou à l’original ») en ajoutant
+   les accès API contrôlés aux médias (Utilisateurs, authentification et
+   autorisations).
+4. Classement des assets par glisser-déposer (UI/UX).
+5. Droits par dossier **Interdit**, **Lecture seule** et **Modification**
+   (Utilisateurs, authentification et autorisations).
+6. Recherche par début de nom et premiers mots, avec un comportement défini et
+   testé pour les espaces, la casse et les accents (Recherche rapide avec
+   Elasticsearch).
+7. Tests, migrations et documentation ; déploiement accessible par IP et port,
+   sans tunnel (Definition of done).
