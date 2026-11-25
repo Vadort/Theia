@@ -36,13 +36,24 @@ a { color: var(--primary); }
 .user-box { margin-left: auto; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .user-email { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
 .btn.nav-toggle { display: none; }
+.global-search { display: flex; gap: .3rem; flex: 1 1 16rem; max-width: 26rem; }
+.global-search input { flex: 1; min-width: 0; }
+.account-links { display: flex; gap: .25rem; list-style: none; margin: 0; padding: 0; }
+.account-links a { padding: .3rem .5rem; border-radius: var(--radius); text-decoration: none; color: var(--text); font-size: .95rem; }
+.account-links a:hover, .account-links a[aria-current="page"] { background: var(--surface-2); }
 @media (max-width: 760px) {
   .btn.nav-toggle { display: inline-flex; margin-left: auto; }
   .app-header nav { flex-basis: 100%; }
   .nav-list { display: none; flex-direction: column; }
   .nav-list.open { display: flex; }
+  .global-search { flex-basis: 100%; max-width: none; }
   .user-box { margin-left: 0; flex-basis: 100%; }
 }
+/* Accueil : accès aux quatre espaces */
+.hub-search { display: flex; gap: .5rem; max-width: 40rem; }
+.hub-search input { flex: 1; min-width: 0; font-size: 1.1rem; }
+.folder-list { list-style: none; padding: 0; margin: 0; display: grid; gap: .4rem; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.folder-list a { display: flex; justify-content: space-between; gap: .5rem; align-items: center; text-decoration: none; color: inherit; }
 .app-main { max-width: 1200px; margin: 0 auto; padding: 1rem; }
 .app-main:focus { outline: none; }
 .page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin-bottom: 1rem; }

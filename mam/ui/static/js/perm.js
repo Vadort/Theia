@@ -39,17 +39,24 @@ export function canMoveTo(asset, target, folders) {
 
 export const movableTargets = (asset, folders) => folders.filter((f) => canMoveTo(asset, f, folders));
 
-/** Navigation visible selon le profil. */
+/** Navigation principale, organisée autour des médias, des dossiers et des jobs (la recherche est dans
+ *  l'en-tête, sur toutes les pages). « Dossiers » : gestion, pour les administrateurs et responsables. */
 export function navFor(me, folders) {
   const items = [
-    { href: '#/', label: 'Tableau de bord', id: 'dashboard' },
-    { href: '#/library', label: 'Bibliothèque', id: 'library' },
+    { href: '#/', label: 'Accueil', id: 'dashboard' },
+    { href: '#/library', label: 'Médias', id: 'library' },
     { href: '#/jobs', label: 'Jobs', id: 'jobs' },
   ];
-  if (uploadableFolders(folders).length) items.push({ href: '#/upload', label: 'Déposer', id: 'upload' });
+  if (me.is_admin || managedFolders(folders).length) items.push({ href: '#/admin/folders', label: 'Dossiers', id: 'folders' });
   items.push({ href: '#/activity', label: 'Activité', id: 'activity' });
-  if (me.is_admin || managedFolders(folders).length) items.push({ href: '#/admin/folders', label: 'Dossiers et droits', id: 'folders' });
-  if (me.is_admin) items.push({ href: '#/admin/users', label: 'Utilisateurs', id: 'users' });
-  items.push({ href: '#/account', label: 'Mon compte', id: 'account' });
   return items;
 }
+
+/** Liens du compte, regroupés avec la déconnexion (hors navigation principale). */
+export function accountLinks(me) {
+  const links = [{ href: '#/account', label: 'Mon compte', id: 'account' }];
+  if (me.is_admin) links.push({ href: '#/admin/users', label: 'Utilisateurs', id: 'users' });
+  return links;
+}
+
+export const canUpload = (folders) => uploadableFolders(folders).length > 0;

@@ -26,7 +26,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const go = (changes) => navigate('/library', { ...params, page: undefined, ...changes });
 
   const canUploadHere = folder ? can(folder.rights, 'upload') : state.folders.some((f) => can(f.rights, 'upload'));
-  const header = pageHeader(folder ? `Bibliothèque — ${folder.name}` : 'Bibliothèque',
+  const header = pageHeader(folder ? `Médias — ${folder.name}` : 'Médias',
     folder && folder.access ? h('span', { class: `badge badge-access badge-${folder.access}`, title: 'Votre accès à ce dossier' },
       `Votre accès : ${accessLabel(folder)}`) : null,
     canUploadHere ? h('a', { class: 'btn btn-primary', href: `#/upload${folder ? `?folder=${folder.id}` : ''}` }, 'Déposer ici') : null);

@@ -1,7 +1,7 @@
 // Point d'entrée : routage, garde d'authentification, navigation selon le profil, hors ligne.
 import { createApi } from './api.js';
 import { announce, clear, deniedState, errorState, h, loadingState, stateBox } from './dom.js';
-import { navFor } from './perm.js';
+import { accountLinks, canUpload, navFor } from './perm.js';
 import { buildHash, matchRoute, parseHash } from './router.js';
 import { loadSession, resetState, state } from './store.js';
 import * as account from './views/account.js';
@@ -56,8 +56,8 @@ function renderHeader(activeNav) {
   clear(header);
   if (!state.me) { header.hidden = true; return; }
   header.hidden = false;
-  // Mot de passe à changer : aucune navigation, seulement la déconnexion.
-  const items = state.me.must_change_password ? [] : navFor(state.me, state.folders || []);
+  const locked = Boolean(state.me.must_change_password);   // mot de passe à changer : seulement la déconnexion
+  const items = locked ? [] : navFor(state.me, state.folders || []);
   const navList = h('ul', { id: 'nav-list', class: 'nav-list' }, items.map((item) =>
     h('li', {}, h('a', { href: item.href, 'aria-current': item.id === activeNav ? 'page' : null }, item.label))));
   const toggle = h('button', { type: 'button', class: 'btn nav-toggle', 'aria-expanded': 'false', 'aria-controls': 'nav-list',
@@ -72,14 +72,29 @@ function renderHeader(activeNav) {
     resetState();
     navigate('/login', { bye: '1' });
   } }, 'Se déconnecter');
+  // Recherche disponible sur toutes les pages (touche « / ») : ouvre les résultats dans « Médias ».
+  const query = h('input', { type: 'search', name: 'q', id: 'global-search', placeholder: 'Rechercher un média…',
+    'aria-label': 'Rechercher un média (raccourci : /)', autocomplete: 'off' });
+  const search = h('form', { role: 'search', class: 'global-search', 'aria-label': 'Recherche' }, query,
+    h('button', { type: 'submit', class: 'btn' }, 'Rechercher'));
+  search.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = query.value.trim();
+    navigate('/library', q ? { q } : {});
+  });
+  const accountNav = locked ? null : h('ul', { class: 'account-links', 'aria-label': 'Compte' },
+    accountLinks(state.me).map((l) => h('li', {}, h('a', { href: l.href, 'aria-current': l.id === activeNav ? 'page' : null }, l.label))));
   header.append(
     h('a', { class: 'brand', href: '#/' }, 'MAM'),
-    toggle,
+    locked ? null : toggle,
     h('nav', { 'aria-label': 'Navigation principale' }, navList),
+    locked ? null : search,
+    !locked && canUpload(state.folders || []) ? h('a', { class: 'btn btn-primary header-upload', href: '#/upload',
+      'aria-current': activeNav === 'upload' ? 'page' : null }, 'Déposer') : null,
     h('div', { class: 'user-box' },
       h('span', { class: 'user-email' }, state.me.email),
       state.me.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : null,
-      logout));
+      accountNav, logout));
 }
 
 async function render() {
@@ -140,6 +155,14 @@ function updateOnline() {
   announce(offline ? 'Connexion perdue : vous êtes hors ligne.' : 'Connexion rétablie.', offline);
 }
 
+// Raccourci « / » : aller à la recherche (sauf pendant une saisie).
+document.addEventListener('keydown', (e) => {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const el = document.activeElement;
+  if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return;
+  const field = document.getElementById('global-search');
+  if (field) { e.preventDefault(); field.focus(); }
+});
 window.addEventListener('hashchange', render);
 window.addEventListener('offline', updateOnline);
 window.addEventListener('online', () => { updateOnline(); render(); });

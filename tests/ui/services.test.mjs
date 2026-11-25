@@ -144,9 +144,11 @@ test('arborescence : tri, parents invisibles, chemin', () => {
 
 test('navigation selon le rôle', () => {
   const ids = (me, folders) => navFor(me, folders).map((i) => i.id);
-  assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'activity', 'account']);
-  assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'jobs', 'upload', 'activity', 'folders', 'account']);
-  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'activity', 'folders', 'users', 'account']);
+  // Navigation principale : Accueil, Médias, Jobs, Dossiers (gestion), Activité ; Déposer et le compte sont à part.
+  assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'activity']);
+  assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'jobs', 'folders', 'activity']);
+  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'folders', 'activity']);
+  assert.deepEqual(navFor({ is_admin: false }, []).map((i) => i.label), ['Accueil', 'Médias', 'Jobs', 'Activité']);
 });
 
 test('routeur', () => {
@@ -306,4 +308,12 @@ test('classement : cibles autorisées selon le droit « modifier » sur l’orig
   assert.equal(canMoveTo({ id: 'y', folder_id: 'a' }, folders[0], folders), false);  // origine en lecture seule
   assert.equal(canMoveTo({ id: 'z', folder_id: 'inconnu' }, folders[0], folders), false);
   assert.deepEqual(movableTargets(inProjects, folders).map((f) => f.id), ['t']);
+});
+
+test('en-tête : liens du compte et bouton Déposer selon le profil', async () => {
+  const { accountLinks, canUpload } = await import('../../mam/ui/static/js/perm.js');
+  assert.deepEqual(accountLinks({ is_admin: false }).map((l) => l.label), ['Mon compte']);
+  assert.deepEqual(accountLinks({ is_admin: true }).map((l) => l.label), ['Mon compte', 'Utilisateurs']);
+  assert.equal(canUpload([{ rights: ['read'] }]), false);
+  assert.equal(canUpload([{ rights: ['read'] }, { rights: ['read', 'upload'] }]), true);
 });

@@ -198,7 +198,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
 
     replace(main, 
       h('nav', { class: 'breadcrumb', 'aria-label': 'Fil d’Ariane' }, h('ol', {},
-        h('li', {}, h('a', { href: '#/library' }, 'Bibliothèque')),
+        h('li', {}, h('a', { href: '#/library' }, 'Médias')),
         folder ? folderPath(state.folders, folder.id).map((f) => h('li', {}, h('a', { href: `#/library?folder=${f.id}` }, f.name))) : null,
         h('li', {}, h('span', { 'aria-current': 'page' }, asset.title)))),
       pageHeader(asset.title, h('div', { class: 'actions' }, statusBadge(asset.status), actions)),

@@ -57,6 +57,8 @@ async function login(email, password = 'demo-mot-de-passe') {
   await js('document.querySelector("main form").requestSubmit(); true');
 }
 const navLabels = () => js('[...document.querySelectorAll("#nav-list a")].map(a => a.textContent).join("|")');
+/** Tous les liens et boutons de l'en-tête (navigation, Déposer, compte). */
+const headerLabels = () => js('[...document.querySelectorAll("#app-header a, #app-header button")].map(a => a.textContent.trim()).join("|")');
 const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
 
 await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
@@ -74,8 +76,8 @@ await step('Premier démarrage : configuration initiale → premier administrate
   await js(`(() => { const [p, c] = document.querySelectorAll('main form input[type=password]');
     for (const el of [p, c]) { el.value = 'demo-mot-de-passe'; el.dispatchEvent(new Event('input', {bubbles: true})); }
     document.querySelector('main form').requestSubmit(); return true; })()`);
-  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'connecté comme administrateur');
-  assert((await navLabels()).includes('Utilisateurs'), 'menu administrateur absent');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'connecté comme administrateur');
+  assert((await headerLabels()).includes('Utilisateurs'), 'lien administrateur absent');
   const st = await js('fetch("/setup/status").then(r => r.json()).then(j => j.needs_setup)');
   assert(st === false, 'configuration toujours ouverte');
   await click('Se déconnecter');
@@ -92,9 +94,11 @@ await step('Mauvais mot de passe → message clair', async () => {
 });
 await step('Connexion contributeur → tableau de bord adapté au rôle', async () => {
   await login('contrib@demo.local');
-  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'tableau de bord');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'tableau de bord');
   const nav = await navLabels();
-  assert(nav.includes('Déposer') && !nav.includes('Utilisateurs') && !nav.includes('Dossiers et droits'), nav);
+  assert(nav === 'Accueil|Médias|Jobs|Activité', `navigation contributeur : ${nav}`);
+  const head = await headerLabels();
+  assert(head.includes('Déposer') && head.includes('Mon compte') && !head.includes('Utilisateurs'), head);
   await waitFor('document.activeElement?.id === "page-title"', 'focus titre');
   assert(await js('getComputedStyle(document.querySelector(".nav-toggle")).display === "none"'), 'bouton Menu visible sur grand écran');
   await waitFor('document.querySelector("main").innerText.includes("Base de données")', 'services');
@@ -118,6 +122,23 @@ await step('Fichier invalide → échec de traitement visible, file non bloquée
     document.querySelector('input[type=file]').files = dt.files; document.querySelector('main form').requestSubmit(); return true; })()`);
   await waitFor('document.querySelector(".upload-list li").innerText.includes("En échec")', 'échec visible', 30000);
   badId = await js('document.querySelector(".upload-list li a").hash.split("/").pop()');
+});
+await step('Organisation : accueil (recherche, médias, jobs, dossiers) et recherche depuis l’en-tête avec « / »', async () => {
+  await go('#/');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil" && document.querySelector(\'a[href="#/jobs?status=failed"]\') && document.querySelector(\'a[href="#/library?status=indexed"]\')', 'accueil chargé (médias et jobs)');
+  const t = await text();
+  for (const s of ['Rechercher', 'Médias', 'Jobs', 'Dossiers', 'Derniers médias', 'Services']) assert(t.includes(s), `section « ${s} » absente`);
+  assert(await js('Boolean([...document.querySelectorAll(".folder-list a")].find(a => a.textContent.includes("Actualités") && a.textContent.includes("Modification")))'), 'dossier et niveau d’accès absents');
+  assert(!t.includes('n’expose pas encore'), 'ancien message « API manquante » encore affiché');
+  await shot('03b-accueil');
+  // depuis une autre page, « / » mène à la recherche de l'en-tête
+  await go('#/jobs');
+  await waitFor('document.querySelector("h1")?.textContent === "Jobs"', 'page Jobs');
+  await js('document.activeElement.blur(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true })); true');
+  await waitFor('document.activeElement?.id === "global-search"', 'raccourci « / »');
+  await js('document.querySelector("#global-search").value = "mire"; document.querySelector("#global-search").form.requestSubmit(); true');
+  await waitFor('location.hash.startsWith("#/library") && location.hash.includes("q=mire") && document.querySelector("h1")?.textContent === "Médias"', 'résultats dans Médias');
+  await waitFor('document.querySelector("main").innerText.includes("Mire de test")', 'média trouvé');
 });
 await step('Bibliothèque : liste, vignettes, filtre statut, recherche', async () => {
   await go('#/library?view=list');
@@ -241,9 +262,9 @@ await step('Déconnexion', async () => {
 });
 await step('Lecteur : lecture seule, pas de dépôt, administration refusée', async () => {
   await login('lecteur@demo.local');
-  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'tableau de bord');
-  const nav = await navLabels();
-  assert(!nav.includes('Déposer') && !nav.includes('Utilisateurs'), nav);
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'tableau de bord');
+  const head = await headerLabels();
+  assert(!head.includes('Déposer') && !head.includes('Utilisateurs'), head);
   await go(`#/assets/${goodId}`);
   await waitFor('document.querySelector("main").innerText.includes("lecture seule")', 'lecture seule');
   assert(!(await has('Supprimer')), 'suppression visible');
@@ -256,7 +277,7 @@ await step('Lecteur : lecture seule, pas de dépôt, administration refusée', a
 });
 await step('Administrateur : utilisateurs, droits par dossier, audit, suppression confirmée', async () => {
   await login('admin@demo.local');
-  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'tableau de bord');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'tableau de bord');
   await go('#/admin/users');
   await waitFor('document.querySelectorAll("tbody tr").length === 3', 'utilisateurs');
   await shot('10-admin-utilisateurs');
@@ -296,7 +317,7 @@ await step('Niveaux d’accès : l’admin interdit « Actualités » au lecteur
   await shot('11b-niveaux-acces');
   await click('Se déconnecter');
   await login('lecteur@demo.local');
-  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'lecteur connecté');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'lecteur connecté');
   await go('#/library?view=list');
   await waitFor('document.querySelector("main").innerText.includes("Aucun média")', 'médias d’Actualités invisibles');
   assert(!(await text()).includes('Actualités'), 'dossier interdit visible dans l’arborescence');
@@ -304,7 +325,7 @@ await step('Niveaux d’accès : l’admin interdit « Actualités » au lecteur
   assert(status === 404, `dossier interdit accessible par l’API (${status})`);
   await click('Se déconnecter');
   await login('admin@demo.local');
-  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'retour admin');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'retour admin');
 });
 await step('Compte créé par un admin → changement de mot de passe imposé, configuration initiale fermée', async () => {
   await go('#/admin/users');
@@ -319,6 +340,7 @@ await step('Compte créé par un admin → changement de mot de passe imposé, c
   await login('nouveau@demo.local', 'mot de passe initial 1');
   await waitFor('location.hash === "#/change-password" && document.querySelector("h1")?.textContent === "Changez votre mot de passe"', 'écran de changement imposé');
   assert((await navLabels()) === '', 'navigation visible avant le changement');
+  assert(!(await js('Boolean(document.querySelector("#global-search"))')), 'recherche visible avant le changement');
   await shot('15b-changement-mot-de-passe-impose');
   await go('#/library');
   await waitFor('location.hash === "#/change-password"', 'contournement par URL refusé');
@@ -327,12 +349,12 @@ await step('Compte créé par un admin → changement de mot de passe imposé, c
   await js(`(() => { const [c, n, k] = document.querySelectorAll('main form input[type=password]');
     for (const [el, v] of [[c, 'mot de passe initial 1'], [n, 'mon mot de passe perso'], [k, 'mon mot de passe perso']]) { el.value = v; el.dispatchEvent(new Event('input', {bubbles: true})); }
     document.querySelector('main form').requestSubmit(); return true; })()`);
-  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'accès après changement');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'accès après changement');
   const after = await js('fetch("/assets", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.status)');
   assert(after === 200, `API refusée après le changement (${after})`);
   await click('Se déconnecter');  // étapes suivantes : session administrateur, comme avant
   await login('admin@demo.local');
-  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'retour admin');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'retour admin');
 });
 await step('Mobile (390 px) : menu repliable accessible', async () => {
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
