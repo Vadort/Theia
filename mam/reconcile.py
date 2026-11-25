@@ -1,0 +1,94 @@
+"""Rattrapage depuis PostgreSQL : remet en file le travail dont la tâche Redis a disparu.
+
+PostgreSQL est la source de vérité. Si Redis perd ses données (redémarrage sans persistance,
+éviction, panne lors d'une mise en file), des assets ou dérivés peuvent rester en `pending`
+ou `processing` sans tâche. Ce module les retrouve et les remet en file. L'anti-doublon de la
+file rend l'opération sans risque : une tâche encore présente n'est pas dupliquée.
+
+Ne touche pas aux éléments `failed` : leur relance est une décision explicite.
+"""
+import logging
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import timedelta
+
+from sqlalchemy import and_, exists, or_, select
+from sqlalchemy.orm import Session
+
+from mam.auth import utcnow
+from mam.models import Asset, AssetStatus, Derivative, DerivativeStatus
+from mam.queue import TaskQueue
+
+log = logging.getLogger("mam.reconcile")
+INDEX_QUEUE, DERIVE_QUEUE = "index", "derive"
+# Doit rester cohérent avec mam.indexer.worker.DERIVATIVES_BY_KIND
+EXPECTED_DERIVATIVES = {"video": ("thumbnail", "proxy"), "image": ("thumbnail",)}
+LOCK_KEY = "mam:lock:reconcile"
+BATCH = 500
+
+
+@dataclass
+class ReconcileReport:
+    index: int = 0
+    derive: int = 0
+    missing_derivatives: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.index + self.derive + self.missing_derivatives
+
+
+def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileReport:
+    """Une passe de rattrapage. `stale_seconds` doit dépasser la durée maximale d'un traitement."""
+    cutoff = utcnow() - timedelta(seconds=stale_seconds)
+    report = ReconcileReport()
+    active = (AssetStatus.PENDING, AssetStatus.PROCESSING)
+
+    # 1. Assets jamais indexés ou bloqués en cours d'indexation.
+    for asset_id in db.scalars(select(Asset.id).where(Asset.status.in_(active), Asset.updated_at < cutoff)
+                               .limit(BATCH)):
+        report.index += queue.enqueue(INDEX_QUEUE, "index", str(asset_id))
+
+    # 2. Dérivés bloqués en attente ou en cours.
+    rows = db.execute(select(Derivative.asset_id, Derivative.kind).where(
+        Derivative.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)),
+        Derivative.updated_at < cutoff).limit(BATCH))
+    for asset_id, kind in rows:
+        report.derive += queue.enqueue(DERIVE_QUEUE, kind.value, str(asset_id))
+
+    # 3. Assets indexés dont un dérivé attendu n'a jamais été créé (tâche perdue avant traitement).
+    detected = Asset.media_metadata["detected_kind"].as_string()
+    for media_kind, kinds in EXPECTED_DERIVATIVES.items():
+        for kind in kinds:
+            missing = select(Asset.id).where(
+                Asset.status == AssetStatus.INDEXED, detected == media_kind, Asset.updated_at < cutoff,
+                ~exists().where(and_(Derivative.asset_id == Asset.id, Derivative.kind == kind)),
+            ).limit(BATCH)
+            for asset_id in db.scalars(missing):
+                report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, kind, str(asset_id))
+
+    if report.total:
+        log.warning("rattrapage : tâches remises en file", extra={
+            "event": "reconcile", "index": report.index, "derive": report.derive,
+            "missing_derivatives": report.missing_derivatives})
+    return report
+
+
+def run_periodically(session_factory: Callable[[], Session], queue: TaskQueue, interval: int, stale_seconds: int,
+                     stop: threading.Event) -> threading.Thread:
+    """Lance le rattrapage en tâche de fond. Un verrou Redis évite que plusieurs réplicas
+    le fassent en même temps (sans être nécessaire à la correction : l'anti-doublon suffit)."""
+
+    def loop() -> None:
+        while not stop.wait(interval):
+            try:
+                if queue.r.set(LOCK_KEY, "1", nx=True, ex=max(1, interval - 1)):
+                    with session_factory() as db:
+                        reconcile(db, queue, stale_seconds)
+            except Exception:
+                log.exception("rattrapage en échec, nouvel essai au prochain intervalle")
+
+    thread = threading.Thread(target=loop, name="reconcile", daemon=True)
+    thread.start()
+    return thread

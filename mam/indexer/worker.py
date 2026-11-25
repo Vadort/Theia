@@ -1,0 +1,124 @@
+"""Worker d'indexation : lit la file « index », extrait les métadonnées avec ffprobe."""
+import logging
+import tempfile
+import threading
+import uuid
+from collections.abc import Callable
+
+from sqlalchemy.orm import Session
+
+from mam.config import get_settings
+from mam.db import get_session
+from mam.logs import configure_logging
+from mam.indexer.probe import ProbeError, run_ffprobe, summarize
+from mam.models import Asset, AssetStatus
+from mam.queue import Task, TaskQueue, get_queue
+from mam.reconcile import run_periodically
+from mam.runner import run_workers
+from mam.storage import S3Storage, get_storage
+
+log = logging.getLogger("mam.indexer")
+QUEUE = "index"
+DERIVE_QUEUE = "derive"
+PROBED_PREFIXES = ("video/", "audio/", "image/")
+# Dérivés à produire selon le type détecté par ffprobe
+DERIVATIVES_BY_KIND = {"video": ("thumbnail", "proxy"), "image": ("thumbnail",)}
+
+
+class Indexer:
+    def __init__(self, session_factory: Callable[[], Session], storage: S3Storage, queue: TaskQueue,
+                 probe: Callable[[str, int], dict] = run_ffprobe, probe_timeout: int = 60):
+        self.session_factory = session_factory
+        self.storage = storage
+        self.queue = queue
+        self.probe = probe
+        self.probe_timeout = probe_timeout
+
+    def handle(self, task: Task) -> None:
+        """Traite une tâche et la confirme ou la signale en échec. Ne lève pas d'exception."""
+        try:
+            kind = self.index(task.asset_id)
+            self._enqueue_derivatives(task.asset_id, kind)
+        except Exception as exc:  # erreur transitoire : stockage, base, délai ffprobe…
+            log.warning("indexation de %s en échec (tentative %d) : %s", task.asset_id, task.attempts + 1, exc)
+            requeued = self.queue.fail(task, str(exc))
+            if requeued is True:
+                self._set_status(task.asset_id, AssetStatus.PENDING, f"nouvelle tentative prévue : {exc}")
+            elif requeued is False:
+                self._set_status(task.asset_id, AssetStatus.FAILED,
+                                 f"abandon après {task.attempts + 1} tentatives : {exc}")
+            # None : la tâche a déjà été reprise par un autre worker, ne rien écraser.
+        else:
+            self.queue.ack(task)
+
+    def _enqueue_derivatives(self, asset_id: str, kind: str | None) -> None:
+        for task_type in DERIVATIVES_BY_KIND.get(kind, ()):
+            self.queue.enqueue(DERIVE_QUEUE, task_type, asset_id)
+
+    def index(self, asset_id: str) -> str | None:
+        """Indexe l'asset ; renvoie le type détecté (video, image…) s'il est indexé."""
+        with self.session_factory() as db:
+            asset = db.get(Asset, uuid.UUID(asset_id))
+            if asset is None:
+                log.info("asset %s introuvable, tâche ignorée", asset_id)
+                return None
+            asset.status = AssetStatus.PROCESSING
+            db.commit()
+
+            base = {"filename": asset.filename, "mime_type": asset.mime_type, "size_bytes": asset.size_bytes}
+            if not asset.mime_type.startswith(PROBED_PREFIXES):
+                # Type non média : on indexe les métadonnées de base sans appeler ffprobe.
+                self._finish(db, asset, AssetStatus.INDEXED, {**base, "detected_kind": None}, None, None)
+                return None
+
+            with tempfile.NamedTemporaryFile(prefix="mam-index-") as tmp:
+                self.storage.download(asset.storage_key, tmp)
+                tmp.flush()
+                try:
+                    probe = self.probe(tmp.name, self.probe_timeout)  # ProbeTimeout => retenté
+                except ProbeError as exc:
+                    # Format illisible : erreur définitive, pas de nouvelle tentative.
+                    self._finish(db, asset, AssetStatus.FAILED, base, None, f"format non pris en charge : {exc}")
+                    return None
+
+            kind, duration, metadata = summarize(probe)
+            declared = asset.mime_type.split("/", 1)[0]
+            metadata = {**base, **metadata, "type_mismatch": kind != declared}
+            self._finish(db, asset, AssetStatus.INDEXED, metadata, duration, None)
+            return kind
+
+    @staticmethod
+    def _finish(db: Session, asset: Asset, status: AssetStatus, metadata: dict,
+                duration: float | None, error: str | None) -> None:
+        asset.status = status
+        asset.media_metadata = metadata
+        asset.duration_seconds = duration
+        asset.error = error
+        db.commit()
+        log.info("asset %s : %s", asset.id, status.value)
+
+    def _set_status(self, asset_id: str, status: AssetStatus, error: str) -> None:
+        try:
+            with self.session_factory() as db:
+                asset = db.get(Asset, uuid.UUID(asset_id))
+                if asset is not None:
+                    asset.status = status
+                    asset.error = error[:2000]
+                    db.commit()
+        except Exception:
+            log.exception("impossible de mettre à jour le statut de %s", asset_id)
+
+
+def main() -> None:
+    configure_logging("indexer")
+    settings = get_settings()
+    queue = get_queue()
+    indexer = Indexer(get_session, get_storage(), queue, probe_timeout=settings.ffprobe_timeout_seconds)
+    stop = threading.Event()
+    # Rattrapage depuis PostgreSQL : l'indexer est toujours déployé, il porte cette tâche de fond.
+    run_periodically(get_session, queue, settings.reconcile_interval_seconds, settings.reconcile_stale_seconds, stop)
+    run_workers(queue, QUEUE, indexer.handle, stop=stop)
+
+
+if __name__ == "__main__":
+    main()

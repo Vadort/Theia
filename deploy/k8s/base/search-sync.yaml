@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: search-sync}
+spec:
+  replicas: 1   # plusieurs réplicas possibles : outbox lue avec SKIP LOCKED, file anti-doublon
+  selector: {matchLabels: {app: search-sync}}
+  template:
+    metadata: {labels: {app: search-sync}}
+    spec:
+      automountServiceAccountToken: false  # le MAM n'appelle pas l'API Kubernetes
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: search-sync
+          image: mam:dev
+          imagePullPolicy: IfNotPresent
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          command: ["python", "-m", "mam.search.worker"]
+          envFrom: [{secretRef: {name: mam-env}}, {configMapRef: {name: worker-tuning}}]
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}

@@ -1,0 +1,66 @@
+"""Worker search-sync : file « search » → Elasticsearch, depuis l'état courant de PostgreSQL.
+
+Chaque tâche relit l'asset : présent → document indexé avec sa version ; absent → document supprimé.
+Rejouer une tâche est donc sans risque. Les erreurs (Elasticsearch indisponible…) suivent la
+politique de la file : nouvelles tentatives, puis liste des échecs ; la reconstruction complète de
+l'index (étape 19) répare tout écart.
+"""
+import logging
+import threading
+import uuid
+from collections.abc import Callable
+
+from sqlalchemy.orm import Session
+
+from mam.config import get_settings
+from mam.db import get_session
+from mam.logs import configure_logging
+from mam.models import Asset, Folder
+from mam.queue import Task, TaskQueue, get_queue
+from mam.runner import run_workers
+from mam.search.index import SearchIndex, build_document, get_search_index
+from mam.search.relay import SEARCH_QUEUE, run_relay
+
+log = logging.getLogger("mam.search.sync")
+
+
+class SearchSync:
+    def __init__(self, session_factory: Callable[[], Session], index: SearchIndex, queue: TaskQueue):
+        self.session_factory = session_factory
+        self.index = index
+        self.queue = queue
+
+    def sync(self, asset_id: str) -> str:
+        with self.session_factory() as db:
+            asset = db.get(Asset, uuid.UUID(asset_id))
+            if asset is None:
+                self.index.delete(asset_id)
+                return "deleted"
+            folder = db.get(Folder, asset.folder_id) if asset.folder_id else None
+            self.index.upsert(build_document(asset, folder))
+            return "indexed"
+
+    def handle(self, task: Task) -> None:
+        try:
+            result = self.sync(task.asset_id)
+        except Exception as exc:
+            requeued = self.queue.fail(task, str(exc))
+            log.warning("synchronisation en échec", extra={"error": str(exc)[:300], "requeued": requeued})
+        else:
+            self.queue.ack(task)
+            log.debug("synchronisé", extra={"result": result})
+
+
+def main() -> None:
+    configure_logging("search-sync")
+    s = get_settings()
+    queue = get_queue()
+    index = get_search_index()
+    index.ensure()  # échoue au démarrage si Elasticsearch est injoignable : le pod redémarre
+    stop = threading.Event()
+    run_relay(get_session, queue, s.sync_batch_size, s.sync_poll_interval_seconds, stop)
+    run_workers(queue, SEARCH_QUEUE, SearchSync(get_session, index, queue).handle, stop=stop)
+
+
+if __name__ == "__main__":
+    main()

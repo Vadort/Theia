@@ -1,0 +1,170 @@
+"""File de tâches fiable sur Redis (sans Celery/RQ).
+
+Clés, pour une file `name` :
+- mam:q:{name}             tâches en attente (LPUSH / BLMOVE côté droit = FIFO)
+- mam:q:{name}:processing  tâches prises par un worker
+- mam:q:{name}:deadlines   hash tâche -> échéance de visibilité (timestamp)
+- mam:q:{name}:failed      tâches abandonnées après TASK_MAX_RETRIES (JSON avec l'erreur)
+- mam:dedup:{name}:{id}    verrou anti-doublon, posé à l'enqueue, levé à l'ack ou à l'abandon
+
+Garanties :
+- anti-doublon : une même tâche (type + asset) ne peut être en file ou en cours qu'une fois ;
+- au moins une exécution : une tâche dont le worker meurt est reprise par `recover_stale`
+  après TASK_VISIBILITY_TIMEOUT. Les traitements doivent donc être idempotents.
+"""
+import json
+import time
+from dataclasses import dataclass
+from functools import lru_cache
+
+import redis
+
+from mam.config import get_settings
+
+
+FAILED_LIST_MAX = 1000  # liste des échecs bornée (mémoire Redis)
+
+# KEYS: dedup, pending | ARGV: ttl, payload
+_ENQUEUE = """
+if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then
+  redis.call('LPUSH', KEYS[2], ARGV[2])
+  return 1
+end
+return 0
+"""
+
+# KEYS: processing, deadlines, dedup | ARGV: raw
+_ACK = """
+local n = redis.call('LREM', KEYS[1], 1, ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
+if n == 1 then redis.call('DEL', KEYS[3]) end
+return n
+"""
+
+# KEYS: processing, deadlines, pending, failed, dedup | ARGV: raw, retry_payload ('' = abandon), failed_entry, max
+_FAIL = """
+local n = redis.call('LREM', KEYS[1], 1, ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
+if n == 0 then return -1 end
+if ARGV[2] ~= '' then
+  redis.call('LPUSH', KEYS[3], ARGV[2])
+  return 1
+end
+redis.call('LPUSH', KEYS[4], ARGV[3])
+redis.call('LTRIM', KEYS[4], 0, tonumber(ARGV[4]) - 1)
+redis.call('DEL', KEYS[5])
+return 0
+"""
+
+
+@dataclass(frozen=True)
+class Task:
+    queue: str
+    type: str
+    asset_id: str
+    attempts: int
+    raw: str
+
+    @property
+    def id(self) -> str:
+        return f"{self.type}:{self.asset_id}"
+
+
+class TaskQueue:
+    def __init__(self, client: redis.Redis, max_retries: int, visibility_timeout: int, dedup_ttl: int):
+        self.r = client
+        self.max_retries = max_retries
+        self.visibility_timeout = visibility_timeout
+        self.dedup_ttl = dedup_ttl
+        # Opérations multi-clés atomiques : un crash ne peut pas laisser un verrou sans tâche.
+        self._enqueue = client.register_script(_ENQUEUE)
+        self._ack = client.register_script(_ACK)
+        self._fail = client.register_script(_FAIL)
+
+    @staticmethod
+    def _keys(name: str) -> tuple[str, str, str, str]:
+        base = f"mam:q:{name}"
+        return base, f"{base}:processing", f"{base}:deadlines", f"{base}:failed"
+
+    @staticmethod
+    def _dedup_key(name: str, task_id: str) -> str:
+        return f"mam:dedup:{name}:{task_id}"
+
+    @staticmethod
+    def _encode(task_type: str, asset_id: str, attempts: int) -> str:
+        return json.dumps({"type": task_type, "asset_id": asset_id, "attempts": attempts}, sort_keys=True)
+
+    def enqueue(self, name: str, task_type: str, asset_id: str) -> bool:
+        """Ajoute la tâche ; renvoie False si elle est déjà en file ou en cours."""
+        pending = self._keys(name)[0]
+        dedup = self._dedup_key(name, f"{task_type}:{asset_id}")
+        return bool(self._enqueue(keys=[dedup, pending], args=[self.dedup_ttl, self._encode(task_type, asset_id, 0)]))
+
+    def reserve(self, name: str, timeout: float = 5) -> Task | None:
+        """Prend la prochaine tâche (bloquant jusqu'à `timeout` secondes)."""
+        pending, processing, deadlines, _ = self._keys(name)
+        # BLMOVE est atomique ; une commande bloquante ne peut pas être dans un script Lua.
+        # Si le worker meurt avant HSET, recover_stale() pose l'échéance plus tard.
+        raw = self.r.blmove(pending, processing, timeout, "RIGHT", "LEFT")
+        if raw is None:
+            return None
+        self.r.hset(deadlines, raw, time.time() + self.visibility_timeout)
+        data = json.loads(raw)
+        return Task(name, data["type"], data["asset_id"], data["attempts"], raw)
+
+    def ack(self, task: Task) -> None:
+        """Tâche terminée avec succès (sans effet si elle a déjà été reprise ailleurs)."""
+        _, processing, deadlines, _ = self._keys(task.queue)
+        self._ack(keys=[processing, deadlines, self._dedup_key(task.queue, task.id)], args=[task.raw])
+
+    def fail(self, task: Task, error: str) -> bool | None:
+        """Échec : remet en file si des tentatives restent, sinon abandon.
+
+        Renvoie True si la tâche est replanifiée, False si elle est abandonnée,
+        None si elle ne nous appartient plus (déjà reprise par recover_stale) : ne rien faire.
+        """
+        pending, processing, deadlines, failed = self._keys(task.queue)
+        attempts = task.attempts + 1
+        retry = self._encode(task.type, task.asset_id, attempts) if attempts < self.max_retries else ""
+        failed_entry = json.dumps({"type": task.type, "asset_id": task.asset_id, "attempts": attempts,
+                                   "error": error[:2000], "failed_at": time.time()})
+        result = self._fail(keys=[processing, deadlines, pending, failed, self._dedup_key(task.queue, task.id)],
+                            args=[task.raw, retry, failed_entry, FAILED_LIST_MAX])
+        return None if result == -1 else bool(result)
+
+    def recover_stale(self, name: str) -> int:
+        """Reprend les tâches dont le worker n'a pas répondu à temps (comptées comme un échec)."""
+        _, processing, deadlines, _ = self._keys(name)
+        now = time.time()
+        recovered = 0
+        for raw in self.r.lrange(processing, 0, -1):
+            deadline = self.r.hget(deadlines, raw)
+            if deadline is None:
+                # Worker mort entre BLMOVE et HSET : on lui accorde un délai complet.
+                self.r.hsetnx(deadlines, raw, now + self.visibility_timeout)
+                continue
+            if float(deadline) < now:
+                data = json.loads(raw)
+                task = Task(name, data["type"], data["asset_id"], data["attempts"], raw)
+                # Script atomique : un seul processus gagne la reprise.
+                if self.fail(task, "délai de visibilité dépassé (worker arrêté ?)") is not None:
+                    recovered += 1
+        return recovered
+
+    def failed(self, name: str, limit: int = 100) -> list[dict]:
+        """Dernières tâches abandonnées, la plus récente en premier."""
+        return [json.loads(x) for x in self.r.lrange(self._keys(name)[3], 0, limit - 1)]
+
+    def ping(self) -> None:
+        self.r.ping()
+
+    def stats(self, name: str) -> dict[str, int]:
+        pending, processing, _, failed = self._keys(name)
+        return {"pending": self.r.llen(pending), "processing": self.r.llen(processing), "failed": self.r.llen(failed)}
+
+
+@lru_cache
+def get_queue() -> TaskQueue:
+    s = get_settings()
+    client = redis.Redis.from_url(s.redis_url, decode_responses=True, socket_connect_timeout=5)
+    return TaskQueue(client, s.task_max_retries, s.task_visibility_timeout, s.task_dedup_ttl)

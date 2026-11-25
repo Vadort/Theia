@@ -1,0 +1,43 @@
+# Redis porte les files de tâches : persistance AOF sur volume, pas d'éviction.
+# En cas de perte malgré tout, le rattrapage depuis PostgreSQL (mam/reconcile.py) remet le travail en file.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: redis-data}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}  # jamais deux Redis sur le même volume
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      automountServiceAccountToken: false  # le MAM n'appelle pas l'API Kubernetes
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+                 "--maxmemory", "$(REDIS_MAXMEMORY)", "--maxmemory-policy", "noeviction"]
+          env:
+            - {name: REDIS_MAXMEMORY, valueFrom: {configMapKeyRef: {name: redis-config, key: REDIS_MAXMEMORY}}}
+          ports: [{containerPort: 6379}]
+          readinessProbe:
+            exec: {command: ["redis-cli", "ping"]}
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: "250m", memory: 256Mi}  # REDIS_MAXMEMORY doit rester sous cette limite
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: redis-data}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis}
+spec:
+  selector: {app: redis}
+  ports: [{port: 6379}]

@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      automountServiceAccountToken: false  # le MAM n'appelle pas l'API Kubernetes
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      initContainers:
+        - name: migrate
+          image: mam:dev
+          imagePullPolicy: IfNotPresent
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          command: ["alembic", "upgrade", "head"]
+          envFrom: [{secretRef: {name: mam-env}}]
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+      containers:
+        - name: api
+          image: mam:dev
+          imagePullPolicy: IfNotPresent
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          envFrom: [{secretRef: {name: mam-env}}]
+          ports: [{containerPort: 8000}]
+          livenessProbe:   # le processus répond ; aucune dépendance vérifiée
+            httpGet: {path: /health, port: 8000}
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:  # PostgreSQL, Redis et stockage joignables ; sinon retiré du Service
+            httpGet: {path: /ready, port: 8000}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}  # les imports volumineux passent par un fichier temporaire
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api}
+spec:
+  # Pas d'exposition hors du cluster par défaut : accès par kubectl port-forward.
+  type: ClusterIP
+  selector: {app: api}
+  ports: [{port: 8000, targetPort: 8000}]

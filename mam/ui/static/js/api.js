@@ -1,0 +1,179 @@
+// Accès à l'API du MAM. Aucune dépendance au DOM : testable sous Node.
+// Le jeton de session est conservé dans le stockage fourni (sessionStorage dans le navigateur :
+// effacé à la fermeture de l'onglet). Il n'est jamais journalisé ni affiché.
+
+const TOKEN_KEY = 'mam.session';
+
+export class ApiError extends Error {
+  constructor(kind, status, message, retryAfter = null) {
+    super(message);
+    this.name = 'ApiError';
+    this.kind = kind;            // unauthorized | forbidden | not_found | conflict | validation |
+    this.status = status;        // too_large | rate_limited | unavailable | network | server
+    this.retryAfter = retryAfter;
+  }
+}
+
+const DEFAULT_MESSAGES = {
+  unauthorized: 'Votre session a expiré ou n’est plus valide. Reconnectez-vous.',
+  forbidden: 'Accès refusé : vos droits ne permettent pas cette action.',
+  not_found: 'Élément introuvable, ou vous n’y avez pas accès.',
+  conflict: 'L’action est impossible dans l’état actuel.',
+  validation: 'Certaines valeurs sont invalides.',
+  too_large: 'Le fichier dépasse la taille maximale autorisée par le serveur.',
+  rate_limited: 'Trop de tentatives. Réessayez plus tard.',
+  unavailable: 'Le service est temporairement indisponible. Réessayez dans quelques instants.',
+  network: 'Connexion au serveur impossible. Vérifiez votre réseau puis réessayez.',
+  server: 'Erreur inattendue du serveur. Réessayez ; si le problème persiste, contactez un administrateur.',
+};
+
+export function kindForStatus(status) {
+  if (status === 401) return 'unauthorized';
+  if (status === 403) return 'forbidden';
+  if (status === 404) return 'not_found';
+  if (status === 409) return 'conflict';
+  if (status === 413) return 'too_large';
+  if (status === 422 || status === 400) return 'validation';
+  if (status === 429) return 'rate_limited';
+  if (status === 502 || status === 503 || status === 504) return 'unavailable';
+  return 'server';
+}
+
+/** Message lisible depuis le corps d'erreur FastAPI (`detail` texte ou liste de validation). */
+export function messageFromBody(kind, body) {
+  const detail = body && body.detail;
+  if (typeof detail === 'string' && detail && kind !== 'server') {
+    return detail.charAt(0).toUpperCase() + detail.slice(1) + (detail.endsWith('.') ? '' : '.');
+  }
+  if (Array.isArray(detail) && detail.length) {
+    const parts = detail.map((d) => {
+      const field = Array.isArray(d.loc) ? d.loc.filter((x) => x !== 'body' && x !== 'query').join('.') : '';
+      return field ? `${field} : ${d.msg}` : d.msg;
+    });
+    return `Valeurs invalides — ${parts.join(' ; ')}.`;
+  }
+  return DEFAULT_MESSAGES[kind];
+}
+
+export function createApi({ base = '', storage = null, fetchImpl = globalThis.fetch.bind(globalThis),
+                            onUnauthorized = () => {} } = {}) {
+  let memoryToken = null;
+  const getToken = () => (storage ? storage.getItem(TOKEN_KEY) : memoryToken);
+  const setToken = (t) => { if (storage) storage.setItem(TOKEN_KEY, t); else memoryToken = t; };
+  const clearToken = () => { if (storage) storage.removeItem(TOKEN_KEY); else memoryToken = null; };
+
+  function url(path, query) {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(query || {})) {
+      if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+    }
+    const qs = params.toString();
+    return `${base}${path}${qs ? `?${qs}` : ''}`;
+  }
+
+  async function toError(res, path, usedToken) {
+    let body = null;
+    try { body = await res.json(); } catch { /* corps non JSON */ }
+    const kind = kindForStatus(res.status);
+    const retryAfter = Number(res.headers.get('Retry-After')) || null;
+    if (kind === 'unauthorized' && path !== '/auth/login') {
+      // Une réponse tardive portant un ancien jeton ne doit pas effacer la session ouverte depuis.
+      if (usedToken && usedToken === getToken()) { clearToken(); onUnauthorized(); }
+      return new ApiError(kind, res.status, DEFAULT_MESSAGES.unauthorized);
+    }
+    let message = messageFromBody(kind, body);
+    if (kind === 'rate_limited' && retryAfter) {
+      message = `Trop de tentatives. Réessayez dans ${Math.ceil(retryAfter / 60)} min.`;
+    }
+    return new ApiError(kind, res.status, message, retryAfter);
+  }
+
+  async function request(method, path, { query, json, form, signal, raw = false } = {}) {
+    const headers = { Accept: 'application/json' };
+    const token = getToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    let body;
+    if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
+    if (form !== undefined) body = form;
+    let res;
+    try {
+      res = await fetchImpl(url(path, query), { method, headers, body, signal, credentials: 'same-origin' });
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
+      throw new ApiError('network', 0, DEFAULT_MESSAGES.network);
+    }
+    if (!res.ok) throw await toError(res, path, token);
+    if (raw) return res;
+    if (res.status === 204) return null;
+    return res.json();
+  }
+
+  /** Envoi de fichier avec progression (XMLHttpRequest : seule API navigateur qui la fournit). */
+  function upload(form, { onProgress = () => {}, XHR = globalThis.XMLHttpRequest } = {}) {
+    const xhr = new XHR();
+    const token = getToken();
+    const promise = new Promise((resolve, reject) => {
+      xhr.open('POST', `${base}/assets`);
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.setRequestHeader('Accept', 'application/json');
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      xhr.onerror = () => reject(new ApiError('network', 0, DEFAULT_MESSAGES.network));
+      xhr.onabort = () => reject(new ApiError('aborted', 0, 'Envoi annulé.'));
+      xhr.onload = async () => {
+        const res = {
+          ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status,
+          headers: { get: (h) => xhr.getResponseHeader(h) },
+          json: async () => JSON.parse(xhr.responseText),
+        };
+        if (res.ok) resolve(await res.json()); else reject(await toError(res, '/assets', token));
+      };
+      xhr.send(form);
+    });
+    return { promise, abort: () => xhr.abort() };
+  }
+
+  return {
+    hasSession: () => Boolean(getToken()),
+    clearSession: clearToken,
+    async login(email, password) {
+      const data = await request('POST', '/auth/login', { json: { email, password } });
+      setToken(data.access_token);
+      return data;
+    },
+    async logout() {
+      try { await request('POST', '/auth/logout'); } finally { clearToken(); }
+    },
+    me: () => request('GET', '/auth/me'),
+    sessions: () => request('GET', '/auth/sessions'),
+    revokeSession: (id) => request('DELETE', `/auth/sessions/${id}`),
+    changePassword: (current_password, new_password) =>
+      request('POST', '/auth/password', { json: { current_password, new_password } }),
+    users: () => request('GET', '/users'),
+    createUser: (body) => request('POST', '/users', { json: body }),
+    updateUser: (id, body) => request('PATCH', `/users/${id}`, { json: body }),
+    tokens: () => request('GET', '/tokens'),
+    createToken: (body) => request('POST', '/tokens', { json: body }),
+    revokeToken: (id) => request('DELETE', `/tokens/${id}`),
+    folders: () => request('GET', '/folders'),
+    createFolder: (name, parent_id) => request('POST', '/folders', { json: { name, parent_id } }),
+    renameFolder: (id, name) => request('PATCH', `/folders/${id}`, { json: { name } }),
+    deleteFolder: (id) => request('DELETE', `/folders/${id}`),
+    grants: (id) => request('GET', `/folders/${id}/grants`),
+    setGrant: (folderId, userId, role) => request('PUT', `/folders/${folderId}/grants/${userId}`, { json: { role } }),
+    removeGrant: (folderId, userId) => request('DELETE', `/folders/${folderId}/grants/${userId}`),
+    audit: (query) => request('GET', '/audit', { query }),
+    searchAssets: (query, signal) => request('GET', '/assets', { query, signal }),
+    asset: (id, signal) => request('GET', `/assets/${id}`, { signal }),
+    retryAsset: (id) => request('POST', `/assets/${id}/retry`),
+    deleteAsset: (id) => request('DELETE', `/assets/${id}`),
+    upload,
+    /** /ready est public : 200 ou 503 ont tous deux un corps utile. */
+    async ready() {
+      let res;
+      try { res = await fetchImpl(url('/ready'), { headers: { Accept: 'application/json' } }); } catch {
+        throw new ApiError('network', 0, DEFAULT_MESSAGES.network);
+      }
+      try { return await res.json(); } catch { throw new ApiError('server', res.status, DEFAULT_MESSAGES.server); }
+    },
+  };
+}

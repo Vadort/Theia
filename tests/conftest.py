@@ -1,0 +1,73 @@
+"""Fixture commune des tests de l'API : SQLite en mémoire, faux stockage, file fakeredis."""
+import fakeredis
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from mam.api.deps import get_login_limiter
+from mam.api.main import app, get_db
+from mam.auth import LoginLimiter
+from mam.db import Base
+from mam.queue import TaskQueue, get_queue
+from mam.storage import StorageError, get_storage
+
+
+class FakeStorage:
+    def __init__(self, fail=False):
+        self.objects, self.fail = {}, fail
+
+    def put(self, key, fileobj, content_type):
+        if self.fail:
+            raise StorageError("down")
+        self.objects[key] = (fileobj.read(), content_type)
+
+    def delete(self, key):
+        self.objects.pop(key, None)
+
+    def ping(self):
+        if self.fail:
+            raise StorageError("down")
+
+
+@pytest.fixture
+def ctx():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    storage = FakeStorage()
+
+    def db():
+        with Session() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = db
+    queue = TaskQueue(fakeredis.FakeRedis(decode_responses=True), 3, 60, 3600)
+    app.dependency_overrides[get_storage] = lambda: storage
+    app.dependency_overrides[get_queue] = lambda: queue
+    from mam.api.asset_routes import get_search_backend
+    app.dependency_overrides[get_search_backend] = lambda: None  # recherche SQL ; tests ES dédiés
+    limiter = LoginLimiter(queue.r, max_account=3, max_ip=10, window=900)
+    app.dependency_overrides[get_login_limiter] = lambda: limiter
+    yield TestClient(app), storage, Session, queue
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def auth_headers(ctx):
+    """En-tête Authorization d'un utilisateur ordinaire connecté, `contributor` du dossier par défaut."""
+    from mam.auth import hash_password
+    from mam.models import FolderGrant, FolderRole, User
+    from mam.permissions import default_folder
+
+    client, _, Session, _ = ctx
+    with Session() as s:
+        user = User(email="tester@example.org", password_hash=hash_password("mot de passe de test"),
+                    is_active=True, is_admin=False)
+        s.add(user)
+        s.flush()
+        s.add(FolderGrant(folder_id=default_folder(s).id, user_id=user.id, role=FolderRole.CONTRIBUTOR))
+        s.commit()
+    r = client.post("/auth/login", json={"email": "tester@example.org", "password": "mot de passe de test"})
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}

@@ -1,0 +1,77 @@
+"""Client du stockage objet S3-compatible (MinIO en local)."""
+from functools import lru_cache
+from typing import BinaryIO
+
+import boto3
+from botocore.client import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+from mam.config import get_settings
+
+
+class StorageError(Exception):
+    """Échec d'une opération sur le stockage objet."""
+
+
+class S3Storage:
+    def __init__(self, client, bucket: str):
+        self.client = client
+        self.bucket = bucket
+        self._bucket_ready = False
+
+    def ensure_bucket(self) -> None:
+        if self._bucket_ready:
+            return
+        try:
+            self.client.head_bucket(Bucket=self.bucket)
+        except ClientError:
+            try:
+                self.client.create_bucket(Bucket=self.bucket)
+            except (BotoCoreError, ClientError) as exc:
+                raise StorageError(f"bucket {self.bucket!r} indisponible") from exc
+        except BotoCoreError as exc:
+            raise StorageError("stockage objet injoignable") from exc
+        self._bucket_ready = True
+
+    def ping(self) -> None:
+        """Vérifie que le stockage répond et accepte nos identifiants (bucket absent = OK, il sera créé)."""
+        try:
+            self.client.head_bucket(Bucket=self.bucket)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") not in ("404", "NoSuchBucket"):
+                raise StorageError("stockage objet : accès refusé ou erreur") from exc
+        except BotoCoreError as exc:
+            raise StorageError("stockage objet injoignable") from exc
+
+    def put(self, key: str, fileobj: BinaryIO, content_type: str) -> None:
+        self.ensure_bucket()
+        try:
+            self.client.upload_fileobj(fileobj, self.bucket, key, ExtraArgs={"ContentType": content_type})
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError(f"échec de l'envoi de {key!r}") from exc
+
+    def download(self, key: str, fileobj: BinaryIO) -> None:
+        try:
+            self.client.download_fileobj(self.bucket, key, fileobj)
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError(f"échec du téléchargement de {key!r}") from exc
+
+    def delete(self, key: str) -> None:
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError(f"échec de la suppression de {key!r}") from exc
+
+
+@lru_cache
+def get_storage() -> S3Storage:
+    s = get_settings()
+    client = boto3.client(
+        "s3",
+        endpoint_url=s.s3_endpoint_url,
+        aws_access_key_id=s.s3_access_key,
+        aws_secret_access_key=s.s3_secret_key,
+        region_name=s.s3_region,
+        config=Config(s3={"addressing_style": "path"}, connect_timeout=5, retries={"max_attempts": 2}),
+    )
+    return S3Storage(client, s.s3_bucket)

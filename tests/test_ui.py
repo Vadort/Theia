@@ -1,0 +1,81 @@
+"""Interface web : service par l'API, en-têtes de sécurité, règles de code et tests JavaScript."""
+import re
+import shutil
+import subprocess
+import tomllib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = ROOT / "mam" / "ui" / "static"
+JS_FILES = sorted(STATIC.rglob("*.js"))
+
+
+def test_ui_served_with_security_headers(ctx):
+    client = ctx[0]
+    r = client.get("/ui/")
+    assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+    csp = r.headers["Content-Security-Policy"]
+    assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp and "unsafe" not in csp
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert r.headers["Referrer-Policy"] == "no-referrer"
+    js = client.get("/ui/js/app.js")
+    assert js.status_code == 200 and "javascript" in js.headers["content-type"]
+    assert "Content-Security-Policy" in js.headers
+
+
+def test_root_redirects_to_ui(ctx):
+    r = ctx[0].get("/", follow_redirects=False)
+    assert r.status_code in (302, 307) and r.headers["location"] == "/ui/"
+
+
+def test_ui_does_not_require_auth_but_api_does(ctx):
+    client = ctx[0]
+    assert client.get("/ui/").status_code == 200        # page publique : aucune donnée dedans
+    assert client.get("/assets").status_code == 401      # les données restent protégées
+
+
+def test_index_has_no_inline_code_or_external_resources():
+    html = (STATIC / "index.html").read_text()
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html), "script en ligne interdit (CSP)"
+    assert " style=" not in html and "<style" not in html
+    assert not re.search(r"(src|href)=\"(https?:)?//", html), "ressource externe interdite"
+
+
+@pytest.mark.parametrize("path", JS_FILES, ids=lambda p: str(p.relative_to(STATIC)))
+def test_js_has_no_dangerous_sinks_or_logging(path):
+    code = path.read_text()
+    for pattern in (r"\.innerHTML\b", r"\.outerHTML\b", r"insertAdjacentHTML", r"document\.write",
+                    r"\beval\(", r"new Function\(", r"console\.", r"\w\.replaceChildren\(", r"localStorage\.setItem\([^)]*[Tt]oken"):
+        assert not re.search(pattern, code), f"{pattern} interdit dans {path.name}"
+
+
+@pytest.mark.parametrize("path", JS_FILES, ids=lambda p: str(p.relative_to(STATIC)))
+def test_js_imports_resolve_and_are_used(path):
+    code = path.read_text()
+    for names, target in re.findall(r"import\s*(?:\{([^}]*)\}|\*\s+as\s+\w+)\s*from\s*'([^']+)'", code):
+        assert (path.parent / target).resolve().is_file(), f"{path.name} : import introuvable {target}"
+        for name in filter(None, (n.strip().split(" as ")[-1] for n in names.split(","))):
+            uses = len(re.findall(rf"\b{re.escape(name)}\b", code))
+            assert uses >= 2, f"{path.name} : import inutilisé « {name} »"
+
+
+def test_every_view_exports_render():
+    for view in (STATIC / "js" / "views").glob("*.js"):
+        assert re.search(r"export async function render\(", view.read_text()), view.name
+
+
+def test_static_files_are_packaged():
+    """Les motifs package-data couvrent tous les fichiers de l'interface (sinon absents de l'image)."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    patterns = config["tool"]["setuptools"]["package-data"]["mam"]
+    files = {p.relative_to(ROOT / "mam").as_posix() for p in STATIC.rglob("*") if p.is_file()}
+    covered = {f for f in files if any(Path(f).match(p) for p in patterns)}
+    assert covered == files, f"non embarqués : {sorted(files - covered)}"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node absent")
+def test_javascript_unit_tests():
+    proc = subprocess.run(["node", "--test", str(ROOT / "tests" / "ui")], capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-2000:]

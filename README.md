@@ -1,0 +1,500 @@
+# MAM — Media Asset Management (MVP)
+
+> Déploiement (Compose, Minikube, Kubernetes) : voir **[docs/deployment.md](docs/deployment.md)**.
+
+## Arborescence
+
+```
+mam/
+  config.py          # lecture des variables d'environnement
+  db.py              # Base SQLAlchemy
+  api/main.py        # service API (FastAPI)
+  indexer/worker.py  # worker d'indexation (file « index », ffprobe)
+  indexer/probe.py   # appel ffprobe et résumé des métadonnées
+  transcoder/worker.py # worker FFmpeg (file « derive ») : vignette et proxy
+  transcoder/ffmpeg.py # construction et exécution des commandes FFmpeg
+  runner.py          # boucle commune des workers (concurrence, reprise, arrêt propre)
+  search/            # index Elasticsearch (mapping français), relais outbox, worker search-sync
+  reconcile.py       # rattrapage depuis PostgreSQL des tâches perdues
+  permissions.py     # droits par dossier
+  ui/static/         # interface web (HTML, CSS, modules JavaScript), servie sur /ui
+  auth.py            # mots de passe, sessions, limitation des tentatives
+  api/auth_routes.py # routes /auth et /users
+  cli.py             # commandes d'administration (create-user)
+migrations/          # Alembic
+tests/               # pytest
+deploy/k8s/          # Kustomize : base, overlay Minikube, exemples HPA
+Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
+```
+
+## Variables d'environnement
+
+| Variable | Rôle |
+|---|---|
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | initialisation du conteneur PostgreSQL |
+| `DATABASE_URL` | URL SQLAlchemy (`postgresql+psycopg://…`) |
+| `REDIS_URL` | cache et file de tâches |
+| `S3_ENDPOINT_URL` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `S3_BUCKET` / `S3_REGION` | stockage objet (MinIO) ; le bucket est créé au premier import s'il n'existe pas |
+| `MAX_UPLOAD_BYTES` | taille maximale d'un import (défaut 524288000 = 500 Mo) |
+| `TASK_MAX_RETRIES` | tentatives par tâche avant abandon (défaut 3) |
+| `TASK_VISIBILITY_TIMEOUT` | secondes avant qu'une tâche prise par un worker muet soit reprise (défaut 900) ; doit dépasser la durée maximale d'un traitement |
+| `FFPROBE_TIMEOUT_SECONDS` | durée maximale d'un appel ffprobe (défaut 60) ; au-delà la tâche est retentée |
+| `FFMPEG_CONCURRENCY` | traitements FFmpeg simultanés par worker transcoder (défaut 1) |
+| `FFMPEG_THREADS` | threads par processus FFmpeg (défaut 2) |
+| `FFMPEG_TIMEOUT_SECONDS` | durée maximale d'un appel FFmpeg (défaut 600) ; au-delà la tâche est retentée |
+| `MAX_DERIVATIVE_BYTES` | taille maximale d'un dérivé (défaut 209715200 = 200 Mo) ; au-delà, échec définitif |
+| `THUMBNAIL_WIDTH` | largeur maximale de la vignette JPEG (défaut 320) |
+| `PROXY_MAX_HEIGHT` / `PROXY_VIDEO_CODEC` / `PROXY_CRF` / `PROXY_PRESET` / `PROXY_AUDIO_BITRATE` | profil du proxy MP4 (défauts 720, libx264, 28, veryfast, 128k) |
+| `INDEXER_CPUS` / `INDEXER_MEMORY` | limites Compose du conteneur indexer (défauts 0.5, 256m) |
+| `TRANSCODER_CPUS` / `TRANSCODER_MEMORY` | limites Compose de chaque conteneur transcoder (défauts 2, 1g) |
+| `LOG_FORMAT` | `json` (défaut, une ligne JSON par événement sur stdout) ou `text` |
+| `LOG_LEVEL` | niveau de log (défaut `INFO`) |
+| `SESSION_TTL_SECONDS` | durée de vie maximale d'une session (défaut 43200 = 12 h) |
+| `SESSION_IDLE_SECONDS` | inactivité au-delà de laquelle la session expire (défaut 3600) |
+| `PASSWORD_MIN_LENGTH` | longueur minimale des mots de passe (défaut 12) |
+| `LOGIN_MAX_FAILURES_ACCOUNT` / `LOGIN_MAX_FAILURES_IP` | échecs de connexion tolérés par compte / par IP avant blocage (défauts 5 / 20) |
+| `API_TOKEN_MAX_DAYS` | durée de validité maximale d'un token d'API, en jours (défaut 90) |
+| `API_TOKEN_MAX_PER_USER` | nombre maximal de tokens actifs par utilisateur (défaut 20) |
+| `LOGIN_WINDOW_SECONDS` | durée de la fenêtre de comptage et du blocage (défaut 900) |
+| `MAM_NEW_USER_PASSWORD` | uniquement pour `python -m mam.cli create-user` en mode non interactif ; ne pas laisser dans `.env` |
+| `ES_URL` / `ES_USERNAME` / `ES_PASSWORD` | Elasticsearch ; `ES_PASSWORD` est aussi le mot de passe du compte `elastic` du conteneur |
+| `ES_INDEX_ALIAS` | alias de l'index des assets (défaut `mam-assets`) ; l'index réel est `<alias>-v<version du mapping>` |
+| `ES_TIMEOUT_SECONDS` | délai des requêtes Elasticsearch (défaut 5) |
+| `ES_SHARDS` / `ES_REPLICAS` | à la création de l'index (défauts 1 / 0 ; 1 réplica ou plus en production multi-nœuds) |
+| `ES_JAVA_OPTS` / `ES_MEMORY` | tas Java et limite mémoire d'Elasticsearch sous Compose ; tas ≤ 50 % de la limite. Kubernetes : ConfigMap `elasticsearch-config` |
+| `SEARCH_BACKEND` | `elasticsearch` (défaut, repli SQL automatique) ou `postgres` |
+| `ES_SEARCH_TIMEOUT_MS` | délai d'une recherche Elasticsearch (défaut 2000) |
+| `SEARCH_ES_RETRY_AFTER_SECONDS` | après une panne, durée pendant laquelle la recherche passe directement par SQL (défaut 30) |
+| `SYNC_BATCH_SIZE` / `SYNC_POLL_INTERVAL_SECONDS` | lecture de l'outbox par search-sync (défauts 200 / 2 s) |
+| `SEARCH_SYNC_CPUS` / `SEARCH_SYNC_MEMORY` | limites Compose de search-sync |
+| `TASK_DEDUP_TTL` | durée de vie du verrou anti-doublon, en secondes (défaut 86400) ; doit dépasser `TASK_VISIBILITY_TIMEOUT` |
+| `RECONCILE_INTERVAL_SECONDS` | intervalle du rattrapage depuis PostgreSQL, exécuté dans l'indexer (défaut 300) |
+| `RECONCILE_STALE_SECONDS` | ancienneté au-delà de laquelle un asset ou dérivé `pending`/`processing` est remis en file (défaut 1800) ; doit dépasser la durée maximale d'un traitement |
+| `REDIS_MAXMEMORY` | mémoire maximale de Redis sous Compose (défaut 256mb). Sous Kubernetes : ConfigMap `redis-config` (200mb en base, 96mb sur Minikube) |
+
+Les secrets ne sont jamais versionnés : copier `.env.example` en `.env` et changer les mots de passe.
+
+## Lancement local (Docker Compose)
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+API sur http://localhost:8000/docs, console MinIO sur http://localhost:9001.
+
+Services : `postgres`, `redis`, `minio`, `api` (applique les migrations au démarrage), `indexer` (ffprobe), `transcoder` (FFmpeg : vignettes et proxys).
+
+Plus de workers ou de ressources :
+
+```bash
+docker compose up -d --scale transcoder=3          # 3 conteneurs FFmpeg
+# après avoir modifié FFMPEG_CONCURRENCY, TRANSCODER_CPUS, TRANSCODER_MEMORY… dans .env :
+docker compose up -d transcoder
+docker compose logs -f indexer transcoder
+```
+
+Capacité FFmpeg totale = nombre de conteneurs × `FFMPEG_CONCURRENCY`. Prévoir environ `FFMPEG_CONCURRENCY × FFMPEG_THREADS` CPU par conteneur. Les tâches en cours au moment d'un arrêt sont reprises par la file après `TASK_VISIBILITY_TIMEOUT`.
+
+## API
+
+`POST /assets` (multipart) : champs `title`, `file` et `folder_id` (facultatif ; par défaut le dossier `Médias`). Droit `upload` requis sur le dossier, vérifié avant l'envoi vers le stockage. Le nom de fichier, le type MIME et la taille viennent du fichier envoyé. L'original est stocké sous `originals/{id}` ; l'asset est créé en statut `pending` et une tâche d'indexation est mise en file. Si Redis est indisponible, l'import réussit quand même et l'asset reste `pending` (erreur journalisée).
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" -F title="Mon clip" -F file=@clip.mp4 [-F folder_id=…] http://localhost:8000/assets
+```
+
+| Code | Cause |
+|---|---|
+| 201 | asset créé |
+| 400 | fichier vide ou sans nom |
+| 413 | fichier plus grand que `MAX_UPLOAD_BYTES` |
+| 422 | champ `title` ou `file` manquant ou invalide |
+| 401 | session ou token absent ou invalide |
+| 403 | droit `upload` absent sur un dossier visible (refus audité) |
+| 404 | dossier cible invisible ou inexistant |
+| 502 | stockage objet injoignable ou en erreur |
+
+`GET /health` : vivacité, 200 tant que le processus répond (aucune dépendance vérifiée).
+
+`GET /ready` : disponibilité. Vérifie PostgreSQL (`SELECT 1`), Redis (`PING`) et le stockage objet (accès au bucket ; un bucket absent est accepté, il est créé au premier import). Renvoie 200 `{"status": "ready", "checks": {...}}` ou 503 `not_ready` avec `"error"` pour chaque dépendance en échec. Le détail de l'erreur n'est que dans les logs. Délai de connexion : 5 s par dépendance.
+
+`GET /assets` : recherche limitée aux dossiers où l'on a le droit `read` (tout pour un administrateur connecté par session). Les filtres se combinent (ET).
+
+| Paramètre | Effet |
+|---|---|
+| `q` | texte libre sur le titre (poids ×3) et le nom de fichier |
+| `title` / `filename` | mots du titre / du nom de fichier |
+| `type` | type MIME exact (`video/mp4`) ou famille (`video`) |
+| `status` | `pending`, `processing`, `indexed` ou `failed` |
+| `folder_id` | limiter à un dossier (sans ses sous-dossiers) ; un dossier invisible donne une liste vide |
+| `sort` | `relevance` (défaut avec du texte), `newest` (défaut sinon), `oldest`, `title` |
+| `limit` / `offset` | pagination : `limit` de 1 à 100 (défaut 50) ; `offset + limit` ≤ 10 000, sinon 422 |
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8000/assets?q=interview%20été&type=video&status=indexed'
+# {"items":[...], "total":12, "limit":50, "offset":0, "backend":"elasticsearch", "degraded":false}
+```
+
+Moteurs :
+- **Elasticsearch** (défaut) : recherche par mots analysés en français (« vidéos de l'été » trouve « Vidéo été »), triée par pertinence. Délai `ES_SEARCH_TIMEOUT_MS`.
+- **Repli SQL** : si Elasticsearch est en erreur ou hors délai, la même recherche est faite sur PostgreSQL, par sous-chaîne (« terv » trouve « interview »), sans pertinence (plus récents d'abord). La réponse le signale par `"degraded": true` et l'en-tête `X-Search-Degraded: true`, et l'événement est journalisé (`search_degraded`). Pendant `SEARCH_ES_RETRY_AFTER_SECONDS`, Elasticsearch n'est plus interrogé : pas d'attente répétée.
+- `SEARCH_BACKEND=postgres` force le SQL, sans signal de dégradation.
+- Dans tous les cas, l'en-tête `X-Search-Backend` indique le moteur utilisé.
+- Les résultats sont toujours relus dans PostgreSQL :
+  - le statut affiché est à jour ;
+  - un asset supprimé mais encore dans l'index n'apparaît pas ;
+  - les droits sont revérifiés, même si l'index était en retard.
+- `total` vient du moteur utilisé et est plafonné à 10 000. Avec Elasticsearch, il peut brièvement compter un asset supprimé non encore désindexé.
+
+Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
+
+| Route | Droit sur le dossier de l'asset | Effet |
+|---|---|---|
+| `GET /assets/{id}` | `read` | détail : métadonnées, erreur, dérivés (type, statut, format, dimensions, taille, erreur) |
+| `POST /assets/{id}/retry` | `edit` | asset `failed` : réindexation ; asset `indexed` : relance des dérivés `failed`. Réponse 202 `{"queued": [...]}`. 409 si rien n'a échoué ou si un traitement est en cours (le rattrapage gère les éléments bloqués). 503 si la file est indisponible : l'état est déjà repassé en `pending`, le rattrapage relancera |
+| `DELETE /assets/{id}` | `delete` | supprime l'asset et ses dérivés en base, puis leurs fichiers dans le stockage. Un échec côté stockage laisse un fichier orphelin journalisé, jamais un asset sans fichier |
+
+- Asset invisible ou inexistant : 404, même réponse dans les deux cas. Visible mais droit insuffisant : 403, avec un `access_denied` audité.
+- Un asset sans dossier n'est visible que des administrateurs connectés par session.
+- Audit : `asset_uploaded`, `asset_retried`, `asset_deleted`.
+- `tests/test_isolation.py` vérifie que **toute** route de l'API, sauf `/health`, `/ready` et `/auth/login`, répond 401 sans authentification. Une nouvelle route non protégée fait échouer ce test.
+
+## Interface web
+
+L'API sert l'interface sur **`/ui/`** (la racine `/` y redirige). Il n'y a ni service, ni dépendance, ni étape de build supplémentaires : HTML, CSS et modules JavaScript natifs.
+
+| Environnement | Adresse |
+|---|---|
+| Compose | http://localhost:8000/ |
+| Minikube | `kubectl -n mam port-forward svc/api 8000:8000`, puis http://localhost:8000/ |
+
+Créez d'abord un compte (`python -m mam.cli create-user … --admin`, voir « Authentification »), puis attribuez des rôles par dossier depuis l'écran « Dossiers et droits ».
+
+| Écran | Accessible à | Contenu |
+|---|---|---|
+| Connexion | tous | messages distincts : identifiants refusés, trop de tentatives, session expirée, déconnexion |
+| Tableau de bord | connectés | médias par statut, derniers médias, état des services (`/ready` et moteur de recherche) |
+| Bibliothèque | connectés | arborescence, recherche, filtres type et statut, tri, pagination serveur, vues liste et vignettes, mode dégradé signalé |
+| Fiche média | droit `read` | statut d'indexation, vignette et proxy, métadonnées techniques, actualisation automatique pendant le traitement, relance (`edit`), suppression confirmée (`delete`) |
+| Déposer | droit `upload` sur au moins un dossier | plusieurs fichiers, progression, annulation, nouvelle tentative, suivi jusqu'à l'indexation |
+| Activité | connectés ; journal d'audit pour les administrateurs | services, traitements en attente ou en échec, audit filtrable |
+| Dossiers et droits | administrateurs et responsables de dossier | création, renommage, suppression, rôles par utilisateur, exceptions `none` |
+| Utilisateurs | administrateurs | création, activation, droits administrateur, réinitialisation du mot de passe |
+| Mon compte | connectés | mot de passe, sessions actives, tokens d'API (valeur affichée une seule fois) |
+
+L'interface ne montre que les actions permises, mais **l'API revérifie chaque droit** : masquer un bouton n'est jamais un contrôle d'accès.
+
+Sécurité :
+- Le jeton de session est conservé dans `sessionStorage`, effacé à la fermeture de l'onglet. Il n'est jamais mis dans une URL ni journalisé.
+- Une réponse 401 renvoie à la connexion, puis ramène à la page demandée. Une réponse 401 tardive, portant un ancien jeton, ne ferme pas la nouvelle session.
+- En-têtes de `/ui` :
+  - `Content-Security-Policy` stricte : scripts et styles du même domaine uniquement, aucun code en ligne, aucune ressource externe, pas d'affichage dans un cadre ;
+  - `X-Content-Type-Options: nosniff` et `Referrer-Policy: no-referrer`.
+- Les données du serveur sont insérées comme texte, jamais comme HTML. Les tests interdisent `innerHTML`, `eval` et `console`.
+
+Accessibilité :
+- lien d'évitement, focus placé sur le titre à chaque changement de page ;
+- zones `aria-live` pour les messages, `aria-current` sur la page active de la navigation ;
+- dialogues natifs (`<dialog>`) avec retour du focus à leur fermeture ;
+- champs étiquetés, avec leurs erreurs liées par `aria-describedby` ;
+- statuts affichés en texte et pas seulement en couleur ;
+- thème sombre automatique, animations réduites si le système le demande ;
+- mise en page adaptée dès 390 px, avec un menu repliable.
+
+Fonctions non disponibles dans l'API, signalées comme telles à l'écran (jamais simulées) :
+- aperçu et téléchargement des fichiers (vignette, proxy, original) ;
+- historique des versions, modification des métadonnées d'un média ;
+- taille et contenu des files de tâches, état des workers, filtre sur les dérivés en échec ;
+- watchfolders et connecteurs d'ingest ;
+- annuaire des utilisateurs pour les responsables non administrateurs : il faut saisir l'identifiant de la personne ;
+- sessions et tokens des autres utilisateurs ;
+- déplacement de dossier, suppression de compte ;
+- taille maximale d'import.
+
+Tests :
+
+```bash
+pytest tests/test_ui.py      # service, en-têtes, règles de code, fichiers embarqués + tests JavaScript (node --test tests/ui/)
+tests/e2e/run_ui_e2e.sh      # parcours de bout en bout dans Firefox sans affichage (ffmpeg, node ≥ 22, firefox)
+```
+
+Le scénario de bout en bout utilise un **serveur de démonstration** (`tests/e2e/ui_demo_server.py`) : vraie API et vrais workers FFmpeg, avec SQLite, un faux Redis et un stockage en mémoire. Ses comptes `*@demo.local` sont créés dans une base jetable. **Ne jamais l'utiliser en production.**
+
+Le scénario vérifie, avec captures d'écran :
+- la connexion et les erreurs d'identifiants ;
+- un dépôt réel jusqu'aux dérivés, et un fichier invalide ;
+- la bibliothèque et la fiche média ;
+- un token affiché une seule fois ;
+- la session révoquée et la déconnexion ;
+- trois rôles : contributeur, lecteur, administrateur ;
+- une suppression confirmée ;
+- l'affichage mobile ;
+- un serveur injoignable ;
+- l'absence d'erreur JavaScript et de violation CSP dans la console.
+
+## Authentification
+
+> Toutes les routes exigent une session ou un token, sauf `/health`, `/ready` et `/auth/login` ; les accès aux assets sont contrôlés par dossier (voir « Dossiers et permissions »).
+
+Premier administrateur :
+
+```bash
+docker compose exec api python -m mam.cli create-user admin@example.org --admin        # mot de passe demandé
+kubectl -n mam exec -it deploy/api -- python -m mam.cli create-user admin@example.org --admin
+```
+
+```bash
+TOKEN=$(curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.org","password":"…"}' | python -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+curl -H "Authorization: Bearer $TOKEN" localhost:8000/auth/me
+```
+
+| Route | Rôle |
+|---|---|
+| `POST /auth/login` | e-mail + mot de passe ; renvoie `access_token` (`mam_sess_…`) et `expires_at` |
+| `POST /auth/logout` | révoque la session courante |
+| `GET /auth/me` | utilisateur connecté |
+| `GET /auth/sessions` / `DELETE /auth/sessions/{id}` | sessions actives de l'utilisateur ; révocation |
+| `POST /auth/password` | changement de mot de passe ; révoque les autres sessions |
+| `POST /tokens` / `GET /tokens` / `DELETE /tokens/{id}` | tokens d'API : création (valeur affichée une seule fois), liste, révocation (propriétaire, ou administrateur pour tout token) |
+| `GET /users`, `POST /users`, `PATCH /users/{id}` | administrateurs : liste, création, activation, droits admin, réinitialisation du mot de passe |
+
+| Code | Cause |
+|---|---|
+| 401 | jeton absent, inconnu, révoqué, expiré ou inactif trop longtemps ; compte désactivé ; identifiants invalides (même réponse que l'e-mail existe ou non) |
+| 403 | droits administrateur requis ; mot de passe actuel incorrect ; permission absente du token ; token utilisé sur une route qui exige une session |
+| 409 | e-mail déjà utilisé ; limite de tokens actifs atteinte |
+| 422 | e-mail invalide, mot de passe trop court |
+| 429 | trop d'échecs de connexion (en-tête `Retry-After`) |
+| 503 | Redis indisponible : connexion refusée faute de pouvoir compter les tentatives |
+
+### Dossiers et permissions
+
+Chaque asset appartient à un dossier, choisi à l'import (`folder_id`, par défaut `Médias`, créé par la migration 0006). Les droits du dossier s'appliquent à toutes les routes `/assets`. Un nouvel utilisateur n'a aucun droit tant qu'un administrateur ou un `manager` ne lui a pas attribué de rôle.
+
+| Rôle | Droits |
+|---|---|
+| `reader` | read |
+| `contributor` | read, upload |
+| `editor` | read, upload, edit |
+| `manager` | read, upload, edit, delete, admin (gérer le dossier et ses grants) |
+| `none` | aucun : exception qui retire les droits hérités dans ce sous-arbre |
+
+- Héritage : le grant le plus proche du dossier (lui-même, puis ses ancêtres) s'applique.
+- `is_admin` : tous les droits partout, avec une session.
+- Token : ses droits sont limités à ses permissions et à son dossier racine, et ne comprennent jamais `admin`.
+- Dossier sans aucun droit : 404, sans révéler son existence. Droit insuffisant sur un dossier visible : 403, et la tentative est auditée.
+
+| Route | Droit requis |
+|---|---|
+| `GET /folders`, `GET /folders/{id}` | au moins un droit (session ou token) ; réponse avec les droits effectifs |
+| `POST /folders` | racine : `is_admin` ; sous-dossier : `admin` sur le parent (session) |
+| `PATCH /folders/{id}` (renommer), `DELETE /folders/{id}` (vide seulement, sinon 409) | `admin` (session) |
+| `GET /folders/{id}/grants`, `PUT`/`DELETE /folders/{id}/grants/{user_id}` | `admin` (session) |
+| `GET /audit?action=&outcome=&actor_user_id=&target_id=&before_id=&limit=` | administrateur (session) |
+
+Déplacer un dossier n'est pas encore possible : il faudrait recalculer les chemins de tout le sous-arbre.
+
+### Audit
+
+Table `audit_events` (sans clé étrangère, pour survivre aux suppressions) et ligne de log `event=audit` pour chaque événement. Chaque événement est validé dans sa propre transaction. Si l'écriture en base échoue, la requête continue et la ligne de log reste.
+
+Actions enregistrées :
+- connexion : `login`, `login_failed`, `login_blocked`, `logout`, `session_revoked`, `password_changed`, `password_change_failed` ;
+- utilisateurs : `user_created`, `user_updated` ;
+- tokens : `token_created`, `token_revoked` ;
+- dossiers et droits : `folder_created`, `folder_renamed`, `folder_deleted`, `grant_set`, `grant_removed` ;
+- médias : `asset_uploaded` ;
+- refus : `access_denied`.
+
+`outcome` vaut `denied` pour les refus. Aucune rétention automatique pour l'instant.
+
+### Tokens d'API
+
+Pour les scripts et intégrations. Création depuis une session de connexion :
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' localhost:8000/tokens \
+  -d '{"name":"import nocturne","scopes":["upload"],"expires_in_days":30}'
+# → {"token":"mam_pat_…", "prefix":"mam_pat_AbCd", ...}   la valeur n'est plus jamais affichée
+curl -H "Authorization: Bearer mam_pat_…" -F title=… -F file=@… localhost:8000/assets
+```
+
+- Permissions : `read` (consulter, rechercher), `upload` (déposer), `edit`, `delete`. `edit` et `delete` serviront aux routes de modification et de suppression.
+- Les droits effectifs sont ceux du token, limités à ceux de son propriétaire. Aucune permission ne donne les droits d'administration.
+- Un token ne peut pas gérer le compte : `/tokens`, `/auth/sessions`, `/auth/password`, `/auth/logout` et `/users` exigent une session (403 avec un token). Seul `/auth/me` est accepté.
+- Expiration obligatoire (au plus `API_TOKEN_MAX_DAYS`). Révocation immédiate. Un token est aussi refusé dès que son propriétaire est désactivé.
+- Changer son mot de passe ne révoque **pas** ses tokens : en cas de compromission, les révoquer avec `DELETE /tokens/{id}`.
+- Stockage : seul le SHA-256 est conservé. `prefix` (12 premiers caractères) sert seulement à reconnaître un token.
+- Audit : `token_created`, `token_revoked`, `access_denied` (`scope_missing`, `session_required`), avec `token_id`, jamais la valeur.
+- `root_folder_id` (optionnel) limite le token à un sous-arbre. Le dossier doit être visible par le créateur. Supprimer ce dossier supprime le token.
+
+Sécurité :
+- Mots de passe hachés avec scrypt, sel aléatoire. Jetons de session aléatoires, dont seul le SHA-256 est stocké.
+- Désactiver un compte ou réinitialiser son mot de passe révoque toutes ses sessions.
+- Un administrateur ne peut pas se désactiver ni se retirer les droits.
+- Limitation des tentatives par compte (e-mail haché dans Redis) et par IP. L'IP est celle de la connexion : derrière un proxy, lancer uvicorn avec `--proxy-headers --forwarded-allow-ips=…`. Redis indisponible : la connexion est refusée (503).
+- Audit : lignes de log `event=audit` (`login`, `login_failed`, `login_blocked`, `logout`, `session_revoked`, `password_changed`, `user_created`, `user_updated`, `access_denied`), avec identifiants d'utilisateur et de session, jamais de mot de passe, de jeton ni d'e-mail. Une table d'audit est prévue à l'étape 15.
+
+## Recherche : synchronisation vers Elasticsearch
+
+Flux : écriture ORM (asset ou dérivé) → ligne `search_outbox` dans la même transaction → relais (dans search-sync) → tâche Redis `search:sync` → relecture de l'asset dans PostgreSQL → document Elasticsearch.
+
+- **Index** : alias `ES_INDEX_ALIAS` vers `<alias>-v1`, créé au démarrage de search-sync s'il n'existe pas.
+  - Mapping `strict` : tout champ non déclaré est refusé.
+  - Titre analysé en français (élisions, accents, mots vides, racinisation légère), noms de fichiers découpés sur `. _ -`.
+  - Champs indexés : titre, nom de fichier, type MIME et famille, type détecté, statut, taille, durée, dimensions, dossier et ses ancêtres (`folder_path`, pour le filtrage par droits), dérivés prêts, dates, version.
+  - Jamais le contenu des fichiers ni la clé de stockage.
+- **Cohérence** : la version du document est `assets.version`, en versionnement externe `external_gte`. Une synchronisation rejouée en retard ne peut pas écraser une version plus récente. Un asset supprimé est supprimé de l'index.
+- **Aucune perte de changement** : une ligne d'outbox n'est supprimée qu'une fois sa tâche mise en file. Si une synchronisation du même asset est déjà en file ou en cours, la ligne est gardée et retentée au tour suivant. Si Redis est indisponible, la transaction est annulée et la ligne reste.
+- **Elasticsearch indisponible** : search-sync ne démarre pas (le pod redémarre). En cours de route, les tâches échouent après `TASK_MAX_RETRIES` tentatives et vont dans la liste des échecs de la file `search`. L'index reste en retard jusqu'au prochain changement de l'asset ou à la réparation quotidienne (voir ci-dessous). Aucune donnée n'est perdue : PostgreSQL reste la référence.
+- **Kubernetes** :
+  - Elasticsearch tourne en StatefulSet à un nœud, avec un volume de 5 Gi. Sur Minikube : tas Java 512 Mo, limite 1,5 Gi.
+  - `node.store.allow_mmap=false` évite d'avoir à régler `vm.max_map_count` sur le nœud.
+  - search-sync est un Deployment, qui supporte plusieurs réplicas.
+  - Prévoir `minikube start --memory=8g`.
+- **Sécurité** : authentification activée, mot de passe dans le secret `mam-env` (`ES_PASSWORD`). HTTP sans TLS en local, TLS et compte applicatif dédié en production (étape 26). Elasticsearch n'est jamais exposé hors du cluster.
+
+### Reconstruction de l'index
+
+L'index se reconstruit entièrement depuis PostgreSQL :
+
+```bash
+python -m mam.cli reindex             # reconstruction complète, sans interruption de la recherche
+python -m mam.cli reindex --repair    # réparation différentielle, en place
+# options : --batch-size N (défaut 500), --keep-old (garder l'ancien index après la bascule)
+docker compose run --rm search-sync python -m mam.cli reindex
+kubectl -n mam exec deploy/search-sync -- python -m mam.cli reindex
+kubectl -n mam create job --from=cronjob/search-reindex reindex-manuel   # réparation à la demande
+```
+
+| Mode | Quand | Fonctionnement |
+|---|---|---|
+| reconstruction | après un changement de mapping (nouvelle `MAPPING_VERSION`), une perte ou une corruption de l'index | voir ci-dessous |
+| `--repair` | chaque nuit (CronJob `search-reindex`, 3 h 30), ou après une panne d'Elasticsearch | indexe les assets manquants, met à jour les documents dont la version est inférieure à celle de PostgreSQL, supprime les documents d'assets disparus. Une seconde passe n'écrit rien |
+
+Étapes d'une reconstruction :
+1. Création d'un nouvel index `<alias>-v<mapping>-<date>-<suffixe>`, rempli depuis PostgreSQL par lots (pagination par clé, mémoire bornée).
+2. Bascule atomique de l'alias : la recherche passe d'un index à l'autre sans interruption.
+3. Rattrapage des changements écrits par search-sync dans l'ancien index pendant la construction, par une réparation sur le nouvel index.
+4. Suppression des anciens index, sauf avec `--keep-old`.
+
+Garanties :
+- Toutes les écritures utilisent les versions externes : la reconstruction ne peut jamais écraser un document plus récent écrit en parallèle par search-sync.
+- Si une erreur d'indexation survient pendant la construction, le nouvel index est supprimé **avant** toute bascule : l'index en service reste intact.
+- Un verrou Redis (`mam:lock:reindex`, une heure) et `concurrencyPolicy: Forbid` empêchent deux exécutions simultanées.
+- Codes de sortie : `0` succès, `1` erreurs d'indexation (détail sur la sortie d'erreur), `2` exécution déjà en cours.
+- Pendant la construction, l'ancien et le nouvel index coexistent : prévoir l'espace disque pour deux copies.
+
+## Logs
+
+Chaque service écrit une ligne JSON par événement sur stdout : `ts` (UTC), `level`, `service`, `logger`, `message`, puis le contexte :
+- API : `request_id` (repris de l'en-tête `X-Request-ID` s'il est valide, sinon généré, et renvoyé dans la réponse). Une ligne `requête HTTP` par requête avec `method`, `path` (sans la chaîne de requête), `status`, `duration_ms` ; en `DEBUG` pour `/health` et `/ready`.
+- Workers : `queue`, `task`, `asset_id`, `attempt` sur toutes les lignes d'un traitement.
+- Erreurs : champ `exception` avec la trace.
+
+En local, `LOG_FORMAT=text` donne un format lisible. Aucun secret ni URL signée n'est journalisé.
+
+## Tests
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev]'
+pytest
+```
+
+Les tests de migration (`tests/test_migrations.py`) nécessitent un PostgreSQL jetable ; ils sont ignorés sans `TEST_DATABASE_URL` :
+
+```bash
+docker run -d --rm --name mam-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mam_test -p 55432:5432 postgres:16-alpine
+TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:55432/mam_test pytest
+```
+
+## Vérification de bout en bout
+
+```bash
+cp .env.example .env   # puis changer les mots de passe
+scripts/verify_stack.sh
+```
+
+Le script vérifie, dans l'ordre :
+1. les migrations sur un PostgreSQL jetable (aller-retour, et correspondance entre modèle et migrations) ;
+2. la pile Compose : `/ready`, création d'un utilisateur, refus de `/assets` sans session, import d'une vidéo générée, indexation, puis vignette et proxy prêts ;
+3. la persistance de Redis après un redémarrage ;
+4. le rendu Kustomize, si `kubectl` est installé.
+
+Il s'arrête au premier échec et indique le service à inspecter.
+
+## Déploiement Minikube et Kubernetes
+
+**Guide complet : [docs/deployment.md](docs/deployment.md)**. Il couvre les prérequis, la configuration et les secrets, Minikube, la production, la vérification, l'exploitation (mise à jour, sauvegarde, montée en charge, dépannage) et la sécurité, avec l'état de vérification de chaque partie.
+
+Démarrage rapide sur Minikube (non testé sur cette machine : ni kubectl ni Minikube disponibles) :
+
+```bash
+minikube start --cpus=4 --memory=8g --disk-size=30g
+minikube image build -t mam:dev .
+cp .env.example .env                                                    # puis remplacer les secrets
+kubectl create namespace mam
+kubectl -n mam create secret generic mam-env --from-env-file=.env       # secrets hors Git
+kubectl apply -k deploy/k8s/overlays/minikube
+kubectl -n mam rollout status deploy/api --timeout=10m
+kubectl -n mam exec -it deploy/api -c api -- python -m mam.cli create-user admin@example.org --admin
+kubectl -n mam port-forward svc/api 8000:8000                           # interface : http://localhost:8000/
+```
+
+```
+deploy/k8s/
+  base/                  postgres, redis, minio, elasticsearch (StatefulSet), api (+ migrations), indexer,
+                         transcoder, search-sync, CronJob search-reindex ; requests/limits, sondes, securityContext
+  overlays/minikube/     une instance de chaque, ressources réduites
+  examples/hpa/          FACULTATIF : autoscaling api et transcoder
+  examples/ingress/      FACULTATIF : exposition HTTPS (exemple, non testé)
+  examples/production/   point de départ pour la production (exemple, non testé)
+```
+
+### Réglages et mise à l'échelle
+
+- **Réglages des workers** (`FFMPEG_CONCURRENCY`, `FFMPEG_THREADS`, `FFMPEG_TIMEOUT_SECONDS`, `TASK_VISIBILITY_TIMEOUT`) : ConfigMap `worker-tuning`, définie dans `base/kustomization.yaml` et surchargée dans l'overlay. Elle prend le pas sur les mêmes clés du secret. Après modification : `kubectl apply -k …`, et les pods redémarrent automatiquement parce que le nom de la ConfigMap change.
+- **Ressources** : `resources` de chaque Deployment dans `base/`, valeurs Minikube dans `overlays/minikube/resources.yaml`. Pour le transcoder, prévoir environ `FFMPEG_CONCURRENCY × FFMPEG_THREADS` CPU par pod.
+- **Scaling manuel** :
+  ```bash
+  kubectl -n mam scale deployment/transcoder --replicas=3
+  kubectl -n mam scale deployment/indexer --replicas=2
+  ```
+  Capacité FFmpeg totale = réplicas × `FFMPEG_CONCURRENCY`. Les workers n'ont pas d'état durable : un pod arrêté libère sa tâche, qui est reprise après `TASK_VISIBILITY_TIMEOUT`. Pour un réglage permanent, modifier `replicas` dans un overlay.
+- **Autoscaling facultatif** (pas nécessaire au déploiement Minikube) :
+  ```bash
+  minikube addons enable metrics-server
+  kubectl apply -k deploy/k8s/examples/hpa
+  ```
+  L'HPA se base sur le CPU, ce qui reste approximatif pour un worker de file. Un HPA remplace le scaling manuel du Deployment qu'il cible.
+- PostgreSQL, Redis et MinIO restent à 1 instance (non conçus ici pour la réplication).
+
+## Décisions provisoires
+
+- Stockage S3 : MinIO, version épinglée (les images communautaires ne sont plus publiées en continu).
+- File de tâches (`mam/queue.py`) : listes Redis, sans Celery/RQ. Une tâche = (type, asset) ; un verrou Redis empêche de la mettre deux fois en file. Une tâche prise passe dans une liste « en cours » et n'en sort qu'à la confirmation. En cas d'échec, elle est remise en file jusqu'à `TASK_MAX_RETRIES`, puis placée dans `mam:q:{file}:failed` avec l'erreur (consultable via `failed()` / `stats()`). Une tâche dont le worker s'arrête est reprise après `TASK_VISIBILITY_TIMEOUT` : une tâche peut donc s'exécuter deux fois, les traitements doivent être idempotents.
+  - Les opérations sur plusieurs clés (mise en file avec verrou, confirmation, échec) sont des scripts Lua atomiques : un crash ne peut pas laisser un verrou sans tâche. La liste des échecs garde les 1000 dernières entrées.
+  - Persistance : Redis en AOF (`appendfsync everysec`, donc jusqu'à environ 1 s de tâches perdues lors d'un crash), volume dédié, `maxmemory` sans éviction (Redis refuse les écritures plutôt que de supprimer des tâches).
+  - Rattrapage depuis PostgreSQL (`mam/reconcile.py`, toutes les `RECONCILE_INTERVAL_SECONDS` dans l'indexer, ou `python -m mam.cli reconcile`) : remet en file les assets et dérivés `pending`/`processing` plus anciens que `RECONCILE_STALE_SECONDS`, ainsi que les dérivés attendus jamais créés. L'anti-doublon empêche toute duplication. Les éléments `failed` ne sont jamais relancés automatiquement.
+- PostgreSQL, MinIO et Redis utilisent la stratégie `Recreate` : jamais deux pods sur le même volume.
+- Migrations : `alembic upgrade head` au démarrage de l'API (Compose) ou en initContainer (K8s).
+- Indexer : statut `pending` → `processing` → `indexed` ou `failed`.
+  - Type MIME `video/*`, `audio/*`, `image/*` : le fichier est téléchargé dans un fichier temporaire puis lu par ffprobe (arguments séparés, sans shell, avec délai). Métadonnées stockées : type détecté, format, débit, flux (codec, dimensions, audio), durée pour la vidéo et l'audio, et `type_mismatch` si le type détecté diffère du type déclaré.
+  - Autre type MIME : `indexed` avec les métadonnées de base, sans ffprobe.
+  - Fichier illisible par ffprobe : `failed` immédiatement, sans nouvelle tentative, pour ne pas bloquer la file.
+  - Erreur transitoire (stockage, base, délai ffprobe) : retour à `pending` et nouvelle tentative, puis `failed` après `TASK_MAX_RETRIES`. Le message est enregistré dans `error`.
+  - Arrêt propre sur SIGTERM, après la tâche en cours. Le worker reprend aussi les tâches abandonnées par un autre worker (toutes les 30 s).
+- Transcoder (`python -m mam.transcoder.worker`) : quand l'indexer termine, il met en file une vignette (vidéo ou image) et un proxy (vidéo seulement).
+  - Vignette JPEG : image prise à 10 % de la durée d'une vidéo (repli sur la première image), ou l'image elle-même.
+  - Proxy MP4 H.264/AAC, hauteur limitée par `PROXY_MAX_HEIGHT`.
+  - Chaque dérivé a sa ligne `derivatives` et une clé fixe `derivatives/{asset_id}/{thumbnail.jpg|proxy.mp4}` : un nouveau traitement écrase le même objet, sans doublon.
+  - Échec FFmpeg, sortie vide ou trop volumineuse : `failed` sans nouvelle tentative. Délai dépassé, stockage ou base indisponible : nouvelle tentative, puis `failed` après `TASK_MAX_RETRIES`.
+  - Type de média non pris en charge : tâche ignorée, la file n'est pas bloquée.
+- Synchronisation de la recherche (préparation, migration 0003) : PostgreSQL reste la source de vérité.
+  - Toute écriture ORM qui crée, modifie ou supprime un asset ou un dérivé ajoute une ligne `search_outbox(asset_id)` dans la même transaction. Un rollback n'écrit donc rien, et un changement validé ne peut pas être perdu.
+  - `assets.version` est incrémentée en SQL (`version = version + 1`) à chaque modification de l'asset ou d'un de ses dérivés. Elle servira de version externe dans l'index.
+  - Mécanisme : hook SQLAlchemy `before_flush` dans `mam/models.py`. Un `UPDATE`/`DELETE` SQL direct le contourne et doit ajouter lui-même sa ligne d'outbox.
+  - La migration remplit l'outbox avec les assets existants, pour leur première indexation.

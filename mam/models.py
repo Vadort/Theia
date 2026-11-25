@@ -1,0 +1,277 @@
+"""Modèle de données Asset."""
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text,
+                        Index, UniqueConstraint, event, func)
+from sqlalchemy import text
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
+
+from mam.db import Base
+
+
+class AssetStatus(str, enum.Enum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    INDEXED = "indexed"
+    FAILED = "failed"
+
+
+class Asset(Base):
+    __tablename__ = "assets"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    title: Mapped[str] = mapped_column(String(255), index=True)
+    filename: Mapped[str] = mapped_column(String(255), index=True)
+    mime_type: Mapped[str] = mapped_column(String(127), index=True)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    storage_key: Mapped[str] = mapped_column(String(512), unique=True)
+    # Dossier de rattachement. Toujours renseigné par l'API ; NULL = visible des seuls administrateurs.
+    folder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("folders.id", ondelete="RESTRICT"), index=True)
+    status: Mapped[AssetStatus] = mapped_column(
+        Enum(AssetStatus, name="asset_status", values_callable=lambda e: [m.value for m in e]),
+        default=AssetStatus.PENDING,
+        server_default=AssetStatus.PENDING.value,
+        index=True,
+    )
+    duration_seconds: Mapped[float | None] = mapped_column(Float)
+    media_metadata: Mapped[dict | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    # Incrémentée en SQL (version = version + 1) à chaque modification de l'asset ou d'un de ses
+    # dérivés ; sert de version externe pour l'index de recherche (jamais de retour en arrière).
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    derivatives: Mapped[list["Derivative"]] = relationship(
+        back_populates="asset", cascade="all, delete-orphan", passive_deletes=True
+    )
+    # Déclarée pour que l'ORM insère le dossier avant l'asset dans un même flush (clé étrangère).
+    folder: Mapped["Folder | None"] = relationship()
+
+
+class DerivativeKind(str, enum.Enum):
+    THUMBNAIL = "thumbnail"
+    PROXY = "proxy"
+
+
+class DerivativeStatus(str, enum.Enum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+def _values(e: type[enum.Enum]) -> list[str]:
+    return [m.value for m in e]
+
+
+class Derivative(Base):
+    """Fichier dérivé d'un asset (vignette, proxy). Un seul dérivé par (asset, type) : idempotence."""
+
+    __tablename__ = "derivatives"
+    __table_args__ = (UniqueConstraint("asset_id", "kind", name="uq_derivatives_asset_kind"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[DerivativeKind] = mapped_column(Enum(DerivativeKind, name="derivative_kind", values_callable=_values))
+    status: Mapped[DerivativeStatus] = mapped_column(
+        Enum(DerivativeStatus, name="derivative_status", values_callable=_values),
+        default=DerivativeStatus.PENDING,
+        server_default=DerivativeStatus.PENDING.value,
+        index=True,
+    )
+    format: Mapped[str] = mapped_column(String(32))
+    storage_key: Mapped[str] = mapped_column(String(512), unique=True)
+    width: Mapped[int | None] = mapped_column(Integer)
+    height: Mapped[int | None] = mapped_column(Integer)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    asset: Mapped[Asset] = relationship(back_populates="derivatives")
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    email: Mapped[str] = mapped_column(String(254), unique=True)  # toujours en minuscules
+    password_hash: Mapped[str] = mapped_column(String(255))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class UserSession(Base):
+    """Session de connexion. Seul le SHA-256 du jeton est stocké."""
+
+    __tablename__ = "sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ip: Mapped[str | None] = mapped_column(String(64))
+    user_agent: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    user: Mapped[User] = relationship()
+
+
+class ApiToken(Base):
+    """Token d'API personnel : affiché une seule fois, seul son SHA-256 est stocké."""
+
+    __tablename__ = "api_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    token_prefix: Mapped[str] = mapped_column(String(16))  # pour reconnaître le token, pas pour l'utiliser
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    scopes: Mapped[list] = mapped_column(JSON)  # sous-ensemble trié de mam.auth.SCOPES
+    # Dossier racine optionnel : le token n'agit que dans ce sous-arbre. Supprimer le dossier supprime le token.
+    root_folder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("folders.id", ondelete="CASCADE"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    user: Mapped[User] = relationship()
+
+
+class Folder(Base):
+    """Dossier. `path` = identifiants des ancêtres puis de lui-même : « /<racine>/…/<id>/ »."""
+
+    __tablename__ = "folders"
+    __table_args__ = (
+        UniqueConstraint("parent_id", "name", name="uq_folders_parent_name"),
+        # Les NULL ne sont pas comparés par la contrainte ci-dessus : unicité des racines à part.
+        Index("uq_folders_root_name", "name", unique=True,
+              postgresql_where=text("parent_id IS NULL"), sqlite_where=text("parent_id IS NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("folders.id", ondelete="RESTRICT"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    path: Mapped[str] = mapped_column(String(2048), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    # Insère le parent avant l'enfant dans un même flush.
+    parent: Mapped["Folder | None"] = relationship(remote_side=[id])
+
+    def chain(self) -> list[uuid.UUID]:
+        """Identifiants de la racine jusqu'à ce dossier inclus."""
+        return [uuid.UUID(p) for p in self.path.strip("/").split("/")]
+
+
+class FolderRole(str, enum.Enum):
+    READER = "reader"
+    CONTRIBUTOR = "contributor"
+    EDITOR = "editor"
+    MANAGER = "manager"
+    NONE = "none"  # exception : retire les droits hérités pour ce sous-arbre
+
+
+class FolderGrant(Base):
+    __tablename__ = "folder_grants"
+    __table_args__ = (UniqueConstraint("folder_id", "user_id", name="uq_folder_grants_folder_user"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    folder_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("folders.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role: Mapped[FolderRole] = mapped_column(Enum(FolderRole, name="folder_role", values_callable=_values))
+    created_by: Mapped[uuid.UUID | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AuditEvent(Base):
+    """Journal d'audit persistant. Pas de clé étrangère : l'historique survit aux suppressions.
+    Ne jamais y stocker de secret (mot de passe, jeton, token)."""
+
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    action: Mapped[str] = mapped_column(String(64), index=True)
+    outcome: Mapped[str] = mapped_column(String(16))  # success | denied
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    actor_token_id: Mapped[uuid.UUID | None] = mapped_column()
+    ip: Mapped[str | None] = mapped_column(String(64))
+    target_type: Mapped[str | None] = mapped_column(String(32))
+    target_id: Mapped[str | None] = mapped_column(String(64))
+    details: Mapped[dict | None] = mapped_column(JSON)
+
+
+class SearchOutbox(Base):
+    """Asset à (re)synchroniser vers l'index de recherche.
+
+    Écrite dans la même transaction que la modification : aucun changement ne peut être perdu.
+    Ne contient que l'identifiant : le worker de synchronisation relit l'état courant dans
+    PostgreSQL (asset absent = suppression dans l'index).
+    """
+
+    __tablename__ = "search_outbox"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    asset_id: Mapped[uuid.UUID] = mapped_column(index=True)  # pas de clé étrangère : survit à la suppression
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_error: Mapped[str | None] = mapped_column(Text)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+@event.listens_for(Session, "before_flush")
+def _record_search_changes(session: Session, _flush_context, _instances) -> None:
+    """Pour chaque asset touché (directement ou via un dérivé) : version + 1 et ligne d'outbox.
+
+    S'applique à toute écriture passant par une Session ORM. Les UPDATE/DELETE SQL directs
+    contournent ce mécanisme : les éviter, ou ajouter la ligne d'outbox à la main.
+    """
+    touched: set[uuid.UUID] = set()
+    deleted: set[uuid.UUID] = set()
+    bump: dict[uuid.UUID, Asset] = {}
+
+    # Assets d'abord : leurs identifiants servent aux dérivés ajoutés dans le même flush.
+    for obj in sorted(session.new, key=lambda o: not isinstance(o, Asset)):
+        if isinstance(obj, Asset):
+            if obj.id is None:
+                obj.id = uuid.uuid4()  # le défaut de colonne n'est appliqué qu'à l'INSERT
+            touched.add(obj.id)  # version initiale 1
+        elif isinstance(obj, Derivative):
+            touched.add(obj.asset_id or obj.asset.id)
+    for obj in session.dirty:
+        if isinstance(obj, Asset) and session.is_modified(obj, include_collections=False):
+            touched.add(obj.id)
+            bump[obj.id] = obj
+        elif isinstance(obj, Derivative) and session.is_modified(obj, include_collections=False):
+            touched.add(obj.asset_id)
+    for obj in session.deleted:
+        if isinstance(obj, Asset):
+            deleted.add(obj.id)
+        elif isinstance(obj, Derivative):
+            touched.add(obj.asset_id)
+
+    new_ids = {o.id for o in session.new if isinstance(o, Asset)}
+    for asset_id in touched - deleted - new_ids:
+        asset = bump.get(asset_id) or session.get(Asset, asset_id)
+        if asset is not None:
+            asset.version = Asset.version + 1  # incrément atomique côté SQL
+    for asset_id in touched | deleted:
+        session.add(SearchOutbox(asset_id=asset_id))

@@ -1,0 +1,64 @@
+"""Configuration lue depuis les variables d'environnement (voir .env.example)."""
+import os
+from dataclasses import dataclass, field
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default)
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str = field(default_factory=lambda: _env("DATABASE_URL", "postgresql+psycopg://mam:mam@localhost:5432/mam"))
+    redis_url: str = field(default_factory=lambda: _env("REDIS_URL", "redis://localhost:6379/0"))
+    s3_endpoint_url: str = field(default_factory=lambda: _env("S3_ENDPOINT_URL", "http://localhost:9000"))
+    s3_access_key: str = field(default_factory=lambda: _env("S3_ACCESS_KEY"))
+    s3_secret_key: str = field(default_factory=lambda: _env("S3_SECRET_KEY"))
+    s3_bucket: str = field(default_factory=lambda: _env("S3_BUCKET", "media"))
+    s3_region: str = field(default_factory=lambda: _env("S3_REGION", "us-east-1"))
+    max_upload_bytes: int = field(default_factory=lambda: int(_env("MAX_UPLOAD_BYTES", str(500 * 1024 * 1024))))
+    task_max_retries: int = field(default_factory=lambda: int(_env("TASK_MAX_RETRIES", "3")))
+    task_visibility_timeout: int = field(default_factory=lambda: int(_env("TASK_VISIBILITY_TIMEOUT", "900")))
+    task_dedup_ttl: int = field(default_factory=lambda: int(_env("TASK_DEDUP_TTL", "86400")))
+    ffprobe_timeout_seconds: int = field(default_factory=lambda: int(_env("FFPROBE_TIMEOUT_SECONDS", "60")))
+    # Worker FFmpeg (dérivés)
+    ffmpeg_concurrency: int = field(default_factory=lambda: int(_env("FFMPEG_CONCURRENCY", "1")))
+    ffmpeg_threads: int = field(default_factory=lambda: int(_env("FFMPEG_THREADS", "2")))
+    ffmpeg_timeout_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_TIMEOUT_SECONDS", "600")))
+    max_derivative_bytes: int = field(default_factory=lambda: int(_env("MAX_DERIVATIVE_BYTES", str(200 * 1024 * 1024))))
+    thumbnail_width: int = field(default_factory=lambda: int(_env("THUMBNAIL_WIDTH", "320")))
+    proxy_max_height: int = field(default_factory=lambda: int(_env("PROXY_MAX_HEIGHT", "720")))
+    proxy_video_codec: str = field(default_factory=lambda: _env("PROXY_VIDEO_CODEC", "libx264"))
+    proxy_crf: int = field(default_factory=lambda: int(_env("PROXY_CRF", "28")))
+    proxy_preset: str = field(default_factory=lambda: _env("PROXY_PRESET", "veryfast"))
+    proxy_audio_bitrate: str = field(default_factory=lambda: _env("PROXY_AUDIO_BITRATE", "128k"))
+    # Rattrapage depuis PostgreSQL (tâches perdues dans Redis)
+    reconcile_interval_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_INTERVAL_SECONDS", "300")))
+    reconcile_stale_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_STALE_SECONDS", "1800")))
+    # Elasticsearch (index de recherche) et synchronisation
+    es_url: str = field(default_factory=lambda: _env("ES_URL", "http://localhost:9200"))
+    es_username: str = field(default_factory=lambda: _env("ES_USERNAME"))
+    es_password: str = field(default_factory=lambda: _env("ES_PASSWORD"))
+    es_index_alias: str = field(default_factory=lambda: _env("ES_INDEX_ALIAS", "mam-assets"))
+    es_timeout_seconds: float = field(default_factory=lambda: float(_env("ES_TIMEOUT_SECONDS", "5")))
+    es_shards: int = field(default_factory=lambda: int(_env("ES_SHARDS", "1")))
+    es_replicas: int = field(default_factory=lambda: int(_env("ES_REPLICAS", "0")))
+    search_backend: str = field(default_factory=lambda: _env("SEARCH_BACKEND", "elasticsearch"))
+    es_search_timeout_ms: int = field(default_factory=lambda: int(_env("ES_SEARCH_TIMEOUT_MS", "2000")))
+    search_es_retry_after_seconds: float = field(
+        default_factory=lambda: float(_env("SEARCH_ES_RETRY_AFTER_SECONDS", "30")))
+    sync_batch_size: int = field(default_factory=lambda: int(_env("SYNC_BATCH_SIZE", "200")))
+    sync_poll_interval_seconds: float = field(default_factory=lambda: float(_env("SYNC_POLL_INTERVAL_SECONDS", "2")))
+    # Authentification
+    session_ttl_seconds: int = field(default_factory=lambda: int(_env("SESSION_TTL_SECONDS", "43200")))
+    session_idle_seconds: int = field(default_factory=lambda: int(_env("SESSION_IDLE_SECONDS", "3600")))
+    password_min_length: int = field(default_factory=lambda: int(_env("PASSWORD_MIN_LENGTH", "12")))
+    login_max_failures_account: int = field(default_factory=lambda: int(_env("LOGIN_MAX_FAILURES_ACCOUNT", "5")))
+    login_max_failures_ip: int = field(default_factory=lambda: int(_env("LOGIN_MAX_FAILURES_IP", "20")))
+    api_token_max_days: int = field(default_factory=lambda: int(_env("API_TOKEN_MAX_DAYS", "90")))
+    api_token_max_per_user: int = field(default_factory=lambda: int(_env("API_TOKEN_MAX_PER_USER", "20")))
+    login_window_seconds: int = field(default_factory=lambda: int(_env("LOGIN_WINDOW_SECONDS", "900")))
+
+
+def get_settings() -> Settings:
+    return Settings()

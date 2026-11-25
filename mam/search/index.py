@@ -1,0 +1,209 @@
+"""Index Elasticsearch des assets.
+
+- PostgreSQL est la source de vérité ; l'index est reconstructible (étape 19).
+- Accès par alias (`ES_INDEX_ALIAS`) pointant vers `<alias>-v<MAPPING_VERSION>` : un changement de
+  structure crée un nouvel index puis bascule l'alias, sans interruption.
+- Version externe = `assets.version` (`external_gte`) : un document plus ancien ne peut jamais
+  écraser un plus récent ; réindexer la même version est sans effet.
+- Le contenu binaire des fichiers n'est jamais indexé.
+"""
+import time
+from functools import lru_cache
+
+from elasticsearch import Elasticsearch
+
+from mam.config import get_settings
+from mam.models import Asset, Folder
+
+MAPPING_VERSION = 1
+
+# Analyse adaptée au français : élisions (l', d'…), minuscules, accents, mots vides, racinisation légère.
+SETTINGS = {
+    "analysis": {
+        "filter": {
+            "fr_elision": {"type": "elision", "articles_case": True,
+                           "articles": ["l", "m", "t", "qu", "n", "s", "j", "d", "c", "jusqu", "quoiqu",
+                                        "lorsqu", "puisqu"]},
+            "fr_stop": {"type": "stop", "stopwords": "_french_"},
+            "fr_stemmer": {"type": "stemmer", "language": "light_french"},
+        },
+        "analyzer": {
+            "fr_text": {"tokenizer": "standard",
+                        "filter": ["fr_elision", "lowercase", "asciifolding", "fr_stop", "fr_stemmer"]},
+            # Noms de fichiers : découpe sur . _ - sans racinisation.
+            "filename": {"tokenizer": "filename_tokenizer", "filter": ["lowercase", "asciifolding"]},
+        },
+        "tokenizer": {"filename_tokenizer": {"type": "pattern", "pattern": "[\\W_]+"}},
+        "normalizer": {"lower_ascii": {"type": "custom", "filter": ["lowercase", "asciifolding"]}},
+    }
+}
+
+MAPPINGS = {
+    "dynamic": "strict",  # tout champ non déclaré est refusé
+    "properties": {
+        "id": {"type": "keyword"},
+        "title": {"type": "text", "analyzer": "fr_text",
+                  "fields": {"sort": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256}}},
+        "filename": {"type": "text", "analyzer": "filename",
+                     "fields": {"keyword": {"type": "keyword", "ignore_above": 256}}},
+        "mime_type": {"type": "keyword"},
+        "media_type": {"type": "keyword"},     # famille déclarée : video, audio, image…
+        "detected_kind": {"type": "keyword"},  # type détecté par ffprobe
+        "status": {"type": "keyword"},
+        "size_bytes": {"type": "long"},
+        "duration_seconds": {"type": "float"},
+        "width": {"type": "integer"},
+        "height": {"type": "integer"},
+        "folder_id": {"type": "keyword"},
+        "folder_path": {"type": "keyword"},    # dossier et ancêtres : filtrage par droits
+        "derivatives_ready": {"type": "keyword"},
+        "created_at": {"type": "date"},
+        "updated_at": {"type": "date"},
+        "version": {"type": "long"},
+    },
+}
+
+
+def build_document(asset: Asset, folder: Folder | None) -> dict:
+    """Document indexé pour un asset (métadonnées seulement)."""
+    meta = asset.media_metadata or {}
+    video = next((s for s in meta.get("streams", []) if s.get("codec_type") == "video"), {})
+    return {
+        "id": str(asset.id),
+        "title": asset.title,
+        "filename": asset.filename,
+        "mime_type": asset.mime_type,
+        "media_type": asset.mime_type.split("/", 1)[0],
+        "detected_kind": meta.get("detected_kind"),
+        "status": asset.status.value,
+        "size_bytes": asset.size_bytes,
+        "duration_seconds": asset.duration_seconds,
+        "width": video.get("width"),
+        "height": video.get("height"),
+        "folder_id": str(asset.folder_id) if asset.folder_id else None,
+        "folder_path": [str(f) for f in folder.chain()] if folder else [],
+        "derivatives_ready": sorted(d.kind.value for d in asset.derivatives if d.status.value == "ready"),
+        "created_at": asset.created_at.isoformat() if asset.created_at else None,
+        "updated_at": asset.updated_at.isoformat() if asset.updated_at else None,
+        "version": asset.version,
+    }
+
+
+class SearchIndex:
+    def __init__(self, client: Elasticsearch, alias: str, shards: int = 1, replicas: int = 0):
+        self.client = client
+        self.alias = alias
+        self.shards, self.replicas = shards, replicas
+        self._down_until = 0.0  # coupe-circuit de la recherche (par processus)
+
+    # --- Coupe-circuit : après une panne, on ne réessaie qu'après un délai -------------------------
+    def available(self) -> bool:
+        return time.monotonic() >= self._down_until
+
+    def mark_down(self, seconds: float) -> None:
+        self._down_until = time.monotonic() + seconds
+
+    def search(self, body: dict, timeout_ms: int) -> tuple[list[str], int]:
+        """Identifiants (dans l'ordre) et total, sans les sources : l'API relit PostgreSQL."""
+        response = self.client.options(request_timeout=timeout_ms / 1000 + 1).search(
+            index=self.alias, timeout=f"{timeout_ms}ms", source=False, **body)
+        if response.get("timed_out"):
+            raise TimeoutError("recherche Elasticsearch hors délai")
+        hits = response["hits"]
+        return [h["_id"] for h in hits["hits"]], hits["total"]["value"]
+
+    @property
+    def index_name(self) -> str:
+        return f"{self.alias}-v{MAPPING_VERSION}"
+
+    def ensure(self) -> None:
+        """Crée l'index et l'alias s'ils n'existent pas (idempotent)."""
+        if self.client.indices.exists_alias(name=self.alias):
+            return
+        settings = {**SETTINGS, "number_of_shards": self.shards, "number_of_replicas": self.replicas}
+        # 400 « resource_already_exists » ignoré : un autre réplica l'a créé en même temps.
+        self.client.options(ignore_status=400).indices.create(
+            index=self.index_name, settings=settings, mappings=MAPPINGS, aliases={self.alias: {}})
+
+    def upsert(self, document: dict) -> None:
+        # 409 : une version plus récente est déjà indexée ; rien à faire.
+        self.client.options(ignore_status=409).index(
+            index=self.alias, id=document["id"], document=document,
+            version=document["version"], version_type="external_gte")
+
+    def delete(self, asset_id: str) -> None:
+        self.client.options(ignore_status=404).delete(index=self.alias, id=asset_id)
+
+    def ping(self) -> bool:
+        return bool(self.client.ping())
+
+    # --- Reconstruction (mam/search/reindex.py) ---------------------------------------------------
+    def create_physical(self, name: str) -> None:
+        """Index réel sans alias (reconstruction) : rendu visible seulement par swap_alias()."""
+        settings = {**SETTINGS, "number_of_shards": self.shards, "number_of_replicas": self.replicas}
+        self.client.indices.create(index=name, settings=settings, mappings=MAPPINGS)
+
+    def alias_targets(self) -> list[str]:
+        if not self.client.indices.exists_alias(name=self.alias):
+            return []
+        return sorted(self.client.indices.get_alias(name=self.alias).keys())
+
+    def swap_alias(self, old: list[str], new: str) -> None:
+        """Bascule atomique : les recherches passent d'un index à l'autre sans interruption."""
+        actions = [{"remove": {"index": o, "alias": self.alias}} for o in old]
+        self.client.indices.update_aliases(actions=actions + [{"add": {"index": new, "alias": self.alias}}])
+
+    def delete_index(self, name: str) -> None:
+        self.client.options(ignore_status=404).indices.delete(index=name)
+
+    def refresh(self, target: str | None = None) -> None:
+        self.client.indices.refresh(index=target or self.alias)
+
+    def bulk(self, target: str, upserts: list[dict], deletes: list[str] = ()) -> list[str]:
+        """Écritures groupées (versions externes). Renvoie les erreurs autres que « version plus
+        récente déjà présente » (409) et « document absent » (404 sur suppression)."""
+        ops: list[dict] = []
+        for doc in upserts:
+            ops += [{"index": {"_index": target, "_id": doc["id"], "version": doc["version"],
+                               "version_type": "external_gte"}}, doc]
+        for asset_id in deletes:
+            ops.append({"delete": {"_index": target, "_id": asset_id}})
+        if not ops:
+            return []
+        response = self.client.bulk(operations=ops)
+        errors = []
+        for item in response.get("items", []) if response.get("errors") else []:
+            (action, result), = item.items()
+            status = result.get("status", 0)
+            if status >= 300 and not (status == 409 or (action == "delete" and status == 404)):
+                errors.append(f"{action} {result.get('_id')} : {status} {str(result.get('error'))[:200]}")
+        return errors
+
+    def scan_versions(self, target: str | None = None, page: int = 1000) -> dict[str, int]:
+        """Identifiant → version de chaque document (pagination search_after, sans les sources)."""
+        versions: dict[str, int] = {}
+        after = None
+        while True:
+            body = {"query": {"match_all": {}}, "sort": [{"id": "asc"}], "size": page,
+                    "source": ["version"], "track_total_hits": False}
+            if after is not None:
+                body["search_after"] = after
+            hits = self.client.search(index=target or self.alias, **body)["hits"]["hits"]
+            for h in hits:
+                versions[h["_id"]] = int(h["_source"]["version"])
+            if len(hits) < page:
+                return versions
+            after = hits[-1]["sort"]
+
+
+@lru_cache
+def get_search_index() -> SearchIndex:
+    s = get_settings()
+    client = Elasticsearch(
+        s.es_url,
+        basic_auth=(s.es_username, s.es_password) if s.es_username else None,
+        request_timeout=s.es_timeout_seconds,
+        max_retries=1,
+        retry_on_timeout=False,
+    )
+    return SearchIndex(client, s.es_index_alias, s.es_shards, s.es_replicas)

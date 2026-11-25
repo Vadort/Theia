@@ -1,0 +1,216 @@
+"""Mots de passe, sessions et limitation des tentatives de connexion.
+
+- Mots de passe : scrypt (bibliothèque standard), sel aléatoire, comparaison à temps constant.
+- Sessions : jeton opaque aléatoire « mam_sess_… », seul son SHA-256 est stocké ;
+  expiration absolue, expiration d'inactivité, révocation.
+- Tentatives : compteurs Redis par compte et par IP sur une fenêtre glissante simple.
+Ne jamais journaliser un mot de passe ni un jeton.
+"""
+import base64
+import hashlib
+import hmac
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import redis
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from mam.models import ApiToken, User, UserSession
+
+SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN = 2**14, 8, 1, 32
+SESSION_PREFIX = "mam_sess_"
+API_TOKEN_PREFIX = "mam_pat_"
+# Permissions d'un token. Aucune ne donne les droits d'administration : ceux-ci exigent une session.
+SCOPES = ("read", "upload", "edit", "delete")
+LAST_SEEN_RESOLUTION = timedelta(seconds=60)  # limite les écritures à chaque requête
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def as_utc(value: datetime) -> datetime:
+    """SQLite renvoie des dates sans fuseau : on les considère en UTC."""
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
+# --- Mots de passe -------------------------------------------------------------------------
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=SCRYPT_DKLEN)
+    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${b64(salt)}${b64(digest)}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algo, n, r, p, salt, digest = stored.split("$")
+        if algo != "scrypt":
+            return False
+        expected = base64.b64decode(digest)
+        actual = hashlib.scrypt(password.encode(), salt=base64.b64decode(salt), n=int(n), r=int(r), p=int(p),
+                                dklen=len(expected))
+    except (ValueError, TypeError):
+        return False
+    return hmac.compare_digest(actual, expected)
+
+
+# Vérifiée quand l'e-mail est inconnu : même durée de réponse qu'un mauvais mot de passe.
+_DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
+
+
+def check_password_policy(password: str, min_length: int) -> None:
+    if len(password) < min_length:
+        raise ValueError(f"le mot de passe doit contenir au moins {min_length} caractères")
+    if len(password) > 1024:
+        raise ValueError("mot de passe trop long")
+
+
+def authenticate(db: Session, email: str, password: str) -> User | None:
+    """Renvoie l'utilisateur actif si le couple est valide, sinon None (sans dire pourquoi)."""
+    user = db.scalar(select(User).where(User.email == normalize_email(email)))
+    if user is None:
+        verify_password(password, _DUMMY_HASH)
+        return None
+    if not verify_password(password, user.password_hash) or not user.is_active:
+        return None
+    return user
+
+
+# --- Sessions ------------------------------------------------------------------------------
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_session(db: Session, user: User, ttl_seconds: int, ip: str | None = None,
+                   user_agent: str | None = None) -> tuple[str, UserSession]:
+    """Crée une session ; renvoie le jeton en clair (à ne transmettre qu'une fois) et la session."""
+    token = SESSION_PREFIX + secrets.token_urlsafe(32)
+    now = utcnow()
+    session = UserSession(user_id=user.id, token_hash=hash_token(token), expires_at=now + timedelta(seconds=ttl_seconds),
+                          last_seen_at=now, ip=ip, user_agent=(user_agent or "")[:255] or None)
+    user.last_login_at = now
+    db.add(session)
+    db.commit()
+    return token, session
+
+
+@dataclass(frozen=True)
+class Principal:
+    """Identité authentifiée : soit une session (tous les droits de l'utilisateur), soit un token
+    (droits limités à `scopes`, intersectés avec ceux de l'utilisateur)."""
+    user: User
+    session: UserSession | None = None
+    token: ApiToken | None = None
+
+    @property
+    def is_token(self) -> bool:
+        return self.token is not None
+
+    def has_scope(self, scope: str) -> bool:
+        return self.token is None or scope in self.token.scopes
+
+
+def resolve_session(db: Session, token: str, idle_seconds: int) -> Principal | None:
+    """Session valide (non révoquée, non expirée, active récemment, utilisateur actif) ou None."""
+    if not token.startswith(SESSION_PREFIX):
+        return None
+    session = db.scalar(select(UserSession).where(UserSession.token_hash == hash_token(token)))
+    if session is None or session.revoked_at is not None:
+        return None
+    now = utcnow()
+    last_seen = as_utc(session.last_seen_at)
+    if as_utc(session.expires_at) <= now or last_seen + timedelta(seconds=idle_seconds) <= now:
+        return None
+    user = session.user
+    if not user.is_active:
+        return None
+    if now - last_seen >= LAST_SEEN_RESOLUTION:
+        session.last_seen_at = now
+        db.commit()
+    return Principal(user, session)
+
+
+def create_api_token(db: Session, user: User, name: str, scopes: list[str],
+                     days: int, root_folder_id: uuid.UUID | None = None) -> tuple[str, ApiToken]:
+    """Crée un token ; renvoie la valeur en clair (à afficher une seule fois) et l'enregistrement."""
+    unknown = set(scopes) - set(SCOPES)
+    if not scopes or unknown:
+        raise ValueError(f"permissions invalides : {sorted(unknown) or 'aucune'}")
+    token = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    record = ApiToken(user_id=user.id, name=name, token_prefix=token[:12], token_hash=hash_token(token),
+                      scopes=sorted(set(scopes)), expires_at=utcnow() + timedelta(days=days),
+                      root_folder_id=root_folder_id)
+    db.add(record)
+    db.commit()
+    return token, record
+
+
+def resolve_api_token(db: Session, token: str) -> Principal | None:
+    """Token valide (non révoqué, non expiré, propriétaire actif) ou None."""
+    if not token.startswith(API_TOKEN_PREFIX):
+        return None
+    record = db.scalar(select(ApiToken).where(ApiToken.token_hash == hash_token(token)))
+    now = utcnow()
+    if record is None or record.revoked_at is not None or as_utc(record.expires_at) <= now:
+        return None
+    if not record.user.is_active:
+        return None
+    if record.last_used_at is None or now - as_utc(record.last_used_at) >= LAST_SEEN_RESOLUTION:
+        record.last_used_at = now
+        db.commit()
+    return Principal(record.user, token=record)
+
+
+def revoke_sessions(db: Session, user_id: uuid.UUID, except_id: uuid.UUID | None = None) -> int:
+    """Révoque toutes les sessions actives d'un utilisateur (sauf `except_id`). Ne valide pas la transaction."""
+    query = update(UserSession).where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
+    if except_id is not None:
+        query = query.where(UserSession.id != except_id)
+    return db.execute(query.values(revoked_at=utcnow())).rowcount
+
+
+# --- Limitation des tentatives --------------------------------------------------------------
+
+class TooManyAttempts(Exception):
+    def __init__(self, retry_after: int):
+        super().__init__("trop de tentatives")
+        self.retry_after = retry_after
+
+
+class LoginLimiter:
+    """Compte les échecs par compte et par IP ; bloque au-delà des seuils pendant la fenêtre."""
+
+    def __init__(self, client: redis.Redis, max_account: int, max_ip: int, window: int):
+        self.r, self.max_account, self.max_ip, self.window = client, max_account, max_ip, window
+
+    def _keys(self, email: str, ip: str) -> tuple[str, str]:
+        # E-mail haché : pas de donnée personnelle en clair dans Redis.
+        return (f"mam:login:fail:acct:{hashlib.sha256(normalize_email(email).encode()).hexdigest()}",
+                f"mam:login:fail:ip:{ip}")
+
+    def check(self, email: str, ip: str) -> None:
+        acct, ipk = self._keys(email, ip)
+        counts = self.r.mget(acct, ipk)
+        for key, count, limit in ((acct, counts[0], self.max_account), (ipk, counts[1], self.max_ip)):
+            if count is not None and int(count) >= limit:
+                raise TooManyAttempts(max(1, self.r.ttl(key)))
+
+    def failure(self, email: str, ip: str) -> None:
+        pipe = self.r.pipeline()
+        for key in self._keys(email, ip):
+            pipe.incr(key)
+            pipe.expire(key, self.window, nx=True)
+        pipe.execute()
+
+    def success(self, email: str, ip: str) -> None:
+        self.r.delete(self._keys(email, ip)[0])

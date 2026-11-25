@@ -1,0 +1,112 @@
+import fakeredis
+import pytest
+
+from mam.queue import TaskQueue
+
+
+@pytest.fixture
+def q():
+    return TaskQueue(fakeredis.FakeRedis(decode_responses=True), max_retries=3, visibility_timeout=60, dedup_ttl=3600)
+
+
+def test_enqueue_reserve_ack(q):
+    assert q.enqueue("index", "index", "a1")
+    task = q.reserve("index", timeout=0.1)
+    assert (task.type, task.asset_id, task.attempts) == ("index", "a1", 0)
+    assert q.stats("index") == {"pending": 0, "processing": 1, "failed": 0}
+    q.ack(task)
+    assert q.stats("index") == {"pending": 0, "processing": 0, "failed": 0}
+
+
+def test_fifo_order(q):
+    q.enqueue("index", "index", "a1")
+    q.enqueue("index", "index", "a2")
+    assert q.reserve("index", 0.1).asset_id == "a1"
+    assert q.reserve("index", 0.1).asset_id == "a2"
+
+
+def test_reserve_empty_returns_none(q):
+    assert q.reserve("index", timeout=0.1) is None
+
+
+def test_dedup_while_pending_or_processing(q):
+    assert q.enqueue("index", "index", "a1")
+    assert not q.enqueue("index", "index", "a1")
+    task = q.reserve("index", 0.1)
+    assert not q.enqueue("index", "index", "a1")  # toujours en cours
+    assert q.enqueue("index", "other", "a1")       # autre type = autre tâche
+    q.ack(task)
+    assert q.enqueue("index", "index", "a1")       # terminée : de nouveau possible
+    assert q.stats("index")["pending"] == 2
+
+
+def test_retries_then_failed_list(q):
+    q.enqueue("derive", "proxy", "a1")
+    for expected_attempts in range(3):
+        task = q.reserve("derive", 0.1)
+        assert task.attempts == expected_attempts
+        requeued = q.fail(task, "ffmpeg exit 1")
+    assert requeued is False
+    assert q.reserve("derive", 0.1) is None
+    [failed] = q.failed("derive")
+    assert failed["asset_id"] == "a1" and failed["attempts"] == 3 and failed["error"] == "ffmpeg exit 1"
+    assert q.enqueue("derive", "proxy", "a1")  # nouvelle tentative manuelle possible
+
+
+def test_recover_stale_task(q, monkeypatch):
+    q.enqueue("index", "index", "a1")
+    q.reserve("index", 0.1)
+    assert q.recover_stale("index") == 0       # pas encore expirée
+    now = __import__("time").time()
+    monkeypatch.setattr("mam.queue.time.time", lambda: now + 120)
+    assert q.recover_stale("index") == 1
+    task = q.reserve("index", 0.1)
+    assert task.attempts == 1                  # l'abandon compte comme un échec
+
+
+def test_late_ack_after_recovery_is_harmless(q, monkeypatch):
+    q.enqueue("index", "index", "a1")
+    stale = q.reserve("index", 0.1)
+    now = __import__("time").time()
+    monkeypatch.setattr("mam.queue.time.time", lambda: now + 120)
+    q.recover_stale("index")
+    fresh = q.reserve("index", 0.1)
+    q.ack(stale)                               # ancien worker répond trop tard : sans effet
+    assert q.stats("index")["processing"] == 1
+    assert not q.enqueue("index", "index", "a1")  # verrou toujours tenu par la reprise
+    q.ack(fresh)
+    assert q.stats("index") == {"pending": 0, "processing": 0, "failed": 0}
+
+
+def test_late_fail_after_recovery_returns_none(q, monkeypatch):
+    q.enqueue("index", "index", "a1")
+    stale = q.reserve("index", 0.1)
+    now = __import__("time").time()
+    monkeypatch.setattr("mam.queue.time.time", lambda: now + 120)
+    q.recover_stale("index")
+    assert q.fail(stale, "trop tard") is None   # ne doit pas marquer l'asset en échec
+    assert q.stats("index") == {"pending": 1, "processing": 0, "failed": 0}
+
+
+def test_failed_list_is_bounded(q, monkeypatch):
+    monkeypatch.setattr("mam.queue.FAILED_LIST_MAX", 2)
+    small = TaskQueue(q.r, max_retries=1, visibility_timeout=60, dedup_ttl=3600)
+    for i in range(4):
+        small.enqueue("x", "t", f"a{i}")
+        small.fail(small.reserve("x", 0.1), "boom")
+    assert [f["asset_id"] for f in small.failed("x")] == ["a3", "a2"]
+
+
+def test_enqueue_is_single_atomic_script(q):
+    """Le verrou et la tâche sont posés ensemble : jamais de verrou sans tâche."""
+    calls = []
+    original = q.r.execute_command
+
+    def spy(*args, **kw):
+        calls.append(args[0])
+        return original(*args, **kw)
+
+    q.r.execute_command = spy
+    q.enqueue("index", "index", "a9")
+    assert "EVALSHA" in calls
+    assert not {"SET", "LPUSH"} & set(calls)  # aucune commande séparée côté client

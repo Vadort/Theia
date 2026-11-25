@@ -1,0 +1,16 @@
+# Mise à l'échelle sur le CPU, approximative pour un worker de file : un pod inactif
+# consomme peu, un pod qui transcode est proche de sa limite. Une mise à l'échelle sur
+# la longueur de la file Redis demanderait un composant supplémentaire (hors MVP).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: transcoder}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: transcoder}
+  minReplicas: 1
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 60}}
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 600  # éviter de couper un transcodage en cours trop vite

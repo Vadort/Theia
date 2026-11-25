@@ -1,0 +1,103 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: postgres
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "500m", memory: 512Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: redis
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: "100m", memory: 128Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: minio}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: minio
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "250m", memory: 256Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: api
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "500m", memory: 512Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: indexer}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: indexer
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: "250m", memory: 256Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: transcoder}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: transcoder
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: elasticsearch}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: elasticsearch
+          resources:
+            requests: {cpu: 250m, memory: 1536Mi}
+            limits: {cpu: "1", memory: 1536Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: search-sync}
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: search-sync
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: 250m, memory: 192Mi}

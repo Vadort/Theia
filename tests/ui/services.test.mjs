@@ -1,0 +1,194 @@
+// Tests unitaires des modules sans DOM de l'interface : node --test tests/ui/
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { ApiError, createApi, kindForStatus, messageFromBody } from '../../mam/ui/static/js/api.js';
+import { formatBytes, formatDuration, pageInfo, titleFromFilename } from '../../mam/ui/static/js/format.js';
+import { buildTree, can, folderPath, navFor, uploadableFolders } from '../../mam/ui/static/js/perm.js';
+import { buildHash, matchRoute, parseHash } from '../../mam/ui/static/js/router.js';
+import { canRetry, isProcessing } from '../../mam/ui/static/js/views/asset.js';
+
+function memoryStorage() {
+  const m = new Map();
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) };
+}
+
+function fakeFetch(routes) {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url, init });
+    const handler = routes[`${init.method || 'GET'} ${url.split('?')[0]}`];
+    if (!handler) throw new TypeError('Failed to fetch');
+    const { status = 200, body = null, headers = {} } = handler(url, init);
+    return { ok: status >= 200 && status < 300, status, headers: { get: (h) => headers[h] ?? null },
+      json: async () => { if (body === null) throw new Error('vide'); return body; } };
+  };
+  return { impl, calls };
+}
+
+test('connexion : jeton stocké puis envoyé, jamais dans l’URL', async () => {
+  const storage = memoryStorage();
+  const { impl, calls } = fakeFetch({
+    'POST /auth/login': () => ({ body: { access_token: 'mam_sess_secret', expires_at: 'x' } }),
+    'GET /auth/me': () => ({ body: { email: 'a@b.c' } }),
+  });
+  const api = createApi({ storage, fetchImpl: impl });
+  await api.login('a@b.c', 'pw');
+  assert.equal(storage.getItem('mam.session'), 'mam_sess_secret');
+  await api.me();
+  assert.equal(calls[1].init.headers.Authorization, 'Bearer mam_sess_secret');
+  assert.ok(calls.every((c) => !c.url.includes('mam_sess_')));
+});
+
+test('401 hors connexion : session effacée et redirection demandée', async () => {
+  const storage = memoryStorage();
+  storage.setItem('mam.session', 'mam_sess_old');
+  let expired = 0;
+  const { impl } = fakeFetch({ 'GET /assets': () => ({ status: 401, body: { detail: 'authentification requise' } }) });
+  const api = createApi({ storage, fetchImpl: impl, onUnauthorized: () => { expired += 1; } });
+  await assert.rejects(api.searchAssets({}), (e) => e instanceof ApiError && e.kind === 'unauthorized');
+  assert.equal(expired, 1);
+  assert.equal(api.hasSession(), false);
+});
+
+test('401 sur /auth/login : erreur d’identifiants, pas d’expiration de session', async () => {
+  let expired = 0;
+  const { impl } = fakeFetch({ 'POST /auth/login': () => ({ status: 401, body: { detail: 'identifiants invalides' } }) });
+  const api = createApi({ fetchImpl: impl, onUnauthorized: () => { expired += 1; } });
+  await assert.rejects(api.login('a', 'b'), (e) => e.kind === 'unauthorized' && e.message === 'Identifiants invalides.');
+  assert.equal(expired, 0);
+});
+
+test('erreurs : chaque statut HTTP donne un type et un message compréhensible', async () => {
+  const responses = {
+    403: { detail: 'droit « delete » requis' }, 404: { detail: 'asset introuvable' }, 409: { detail: 'rien à relancer' },
+    413: { detail: 'fichier trop volumineux' }, 422: { detail: [{ loc: ['query', 'limit'], msg: 'trop grand' }] },
+    500: { detail: 'Traceback interne' }, 503: null,
+  };
+  const impl = async (url) => {
+    const status = Number(url.split('/').pop());
+    return { ok: false, status, headers: { get: () => null },
+      json: async () => { if (!responses[status]) throw new Error('vide'); return responses[status]; } };
+  };
+  const api = createApi({ fetchImpl: impl });
+  const expect = {
+    403: ['forbidden', 'Droit « delete » requis.'], 404: ['not_found', 'Asset introuvable.'], 409: ['conflict', 'Rien à relancer.'],
+    413: ['too_large', 'Fichier trop volumineux.'], 422: ['validation', 'Valeurs invalides — limit : trop grand.'],
+    500: ['server', /Erreur inattendue/], 503: ['unavailable', /temporairement indisponible/],
+  };
+  for (const [status, [kind, message]] of Object.entries(expect)) {
+    await assert.rejects(api.asset(status), (e) => {
+      assert.equal(e.kind, kind, `statut ${status}`);
+      if (message instanceof RegExp) assert.match(e.message, message); else assert.equal(e.message, message);
+      return true;
+    });
+  }
+  // Un détail technique d'erreur 500 n'est jamais montré à l'utilisateur.
+  assert.equal(messageFromBody('server', { detail: 'Traceback interne' }).includes('Traceback'), false);
+  assert.equal(kindForStatus(429), 'rate_limited');
+  const offline = createApi({ fetchImpl: async () => { throw new TypeError('Failed to fetch'); } });
+  await assert.rejects(offline.me(), (e) => e.kind === 'network' && /réseau/.test(e.message));
+});
+
+test('429 : délai de reprise indiqué', async () => {
+  const { impl } = fakeFetch({ 'POST /auth/login': () => ({ status: 429, body: { detail: 'trop' }, headers: { 'Retry-After': '600' } }) });
+  const api = createApi({ fetchImpl: impl });
+  await assert.rejects(api.login('a', 'b'), (e) => e.kind === 'rate_limited' && /10 min/.test(e.message));
+});
+
+test('recherche : paramètres vides omis, 204 renvoie null', async () => {
+  const { impl, calls } = fakeFetch({
+    'GET /assets': () => ({ body: { items: [], total: 0 } }),
+    'DELETE /assets/1': () => ({ status: 204 }),
+  });
+  const api = createApi({ fetchImpl: impl });
+  await api.searchAssets({ q: 'été', type: '', status: undefined, limit: 24 });
+  assert.equal(calls[0].url, '/assets?q=%C3%A9t%C3%A9&limit=24');
+  assert.equal(await api.deleteAsset('1'), null);
+});
+
+test('déconnexion : jeton effacé même si le serveur échoue', async () => {
+  const storage = memoryStorage();
+  storage.setItem('mam.session', 'mam_sess_x');
+  const api = createApi({ storage, fetchImpl: async () => { throw new TypeError('offline'); } });
+  await assert.rejects(api.logout());
+  assert.equal(api.hasSession(), false);
+});
+
+test('formats', () => {
+  assert.equal(formatBytes(0), '0 o');
+  assert.equal(formatBytes(1536), '1,5 Ko');
+  assert.equal(formatBytes(null), '—');
+  assert.equal(formatDuration(3725), '1 h 02 min 05 s');
+  assert.equal(formatDuration(65), '1 min 05 s');
+  assert.equal(titleFromFilename('interview_marie.final.mp4'), 'interview marie.final');
+  assert.deepEqual(pageInfo(50, 24, 24), { page: 2, pages: 3, hasPrev: true, hasNext: true });
+  assert.deepEqual(pageInfo(0, 24, 0), { page: 1, pages: 1, hasPrev: false, hasNext: false });
+});
+
+const FOLDERS = [
+  { id: 'r', name: 'Racine', parent_id: null, rights: ['read'] },
+  { id: 'b', name: 'Bêta', parent_id: 'r', rights: ['read', 'upload'] },
+  { id: 'a', name: 'Alpha', parent_id: 'r', rights: ['read', 'upload', 'edit', 'delete', 'admin'] },
+  { id: 'o', name: 'Orphelin', parent_id: 'invisible', rights: ['read'] },
+];
+
+test('arborescence : tri, parents invisibles, chemin', () => {
+  const tree = buildTree(FOLDERS);
+  assert.deepEqual(tree.map((n) => n.name), ['Orphelin', 'Racine']);
+  assert.deepEqual(tree[1].children.map((n) => n.name), ['Alpha', 'Bêta']);
+  assert.deepEqual(folderPath(FOLDERS, 'a').map((f) => f.name), ['Racine', 'Alpha']);
+  assert.deepEqual(uploadableFolders(FOLDERS).map((f) => f.id), ['b', 'a']);
+  assert.equal(can(['read'], 'delete'), false);
+});
+
+test('navigation selon le rôle', () => {
+  const ids = (me, folders) => navFor(me, folders).map((i) => i.id);
+  assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'activity', 'account']);
+  assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'upload', 'activity', 'folders', 'account']);
+  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'activity', 'folders', 'users', 'account']);
+});
+
+test('routeur', () => {
+  assert.deepEqual(parseHash('#/library?q=a%20b&page=2'), { path: '/library', params: { q: 'a b', page: '2' } });
+  assert.deepEqual(parseHash(''), { path: '/', params: {} });
+  assert.equal(buildHash('/library', { q: 'été', page: undefined, status: '' }), '#/library?q=%C3%A9t%C3%A9');
+  const routes = [{ path: '/' }, { path: '/assets/:id' }];
+  assert.deepEqual(matchRoute(routes, '/assets/abc').args, { id: 'abc' });
+  assert.equal(matchRoute(routes, '/assets/abc/x'), null);
+});
+
+test('fiche média : traitement en cours et relance possible', () => {
+  const base = { status: 'indexed', media_metadata: { detected_kind: 'video' }, derivatives: [] };
+  assert.equal(isProcessing({ ...base, status: 'pending' }), true);
+  assert.equal(isProcessing(base), true);  // dérivés attendus pas encore créés
+  const done = { ...base, derivatives: [{ kind: 'thumbnail', status: 'ready' }, { kind: 'proxy', status: 'failed' }] };
+  assert.equal(isProcessing(done), false);
+  assert.equal(canRetry(done), true);
+  assert.equal(canRetry({ ...done, derivatives: [{ kind: 'thumbnail', status: 'ready' }, { kind: 'proxy', status: 'ready' }] }), false);
+  assert.equal(isProcessing({ status: 'indexed', media_metadata: { detected_kind: null }, derivatives: [] }), false);
+});
+
+test('401 tardif d’un ancien jeton : la nouvelle session est conservée', async () => {
+  const storage = memoryStorage();
+  storage.setItem('mam.session', 'mam_sess_ancien');
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  let expired = 0;
+  const api = createApi({ storage, onUnauthorized: () => { expired += 1; }, fetchImpl: async (url) => {
+    if (url.startsWith('/assets')) { await slow; return { ok: false, status: 401, headers: { get: () => null }, json: async () => ({}) }; }
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ access_token: 'mam_sess_nouveau' }) };
+  } });
+  const stale = api.searchAssets({});
+  await api.login('a', 'b');           // reconnexion pendant que l'ancienne requête est en vol
+  release();
+  await assert.rejects(stale, (e) => e.kind === 'unauthorized');
+  assert.equal(storage.getItem('mam.session'), 'mam_sess_nouveau');
+  assert.equal(expired, 0);
+});
+
+test('droits affichés dans l’ordre croissant', async () => {
+  const { rightsText } = await import('../../mam/ui/static/js/format.js');
+  assert.equal(rightsText(['admin', 'delete', 'edit', 'read', 'upload']), 'lire, déposer, modifier, supprimer, administrer');
+  assert.equal(rightsText([]), '');
+});

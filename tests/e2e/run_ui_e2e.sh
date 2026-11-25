@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Tests de bout en bout de l'interface : serveur de démonstration + Firefox sans affichage.
+# Prérequis : .venv (dépendances de dev), ffmpeg, node ≥ 22, firefox. Captures : $MAM_E2E_SHOTS ou dossier temporaire.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+WORK=$(mktemp -d)
+SHOTS=${MAM_E2E_SHOTS:-$WORK/shots}
+API_PORT=${MAM_E2E_PORT:-8765}
+BIDI_PORT=${MAM_E2E_BIDI_PORT:-9222}
+mkdir -p "$SHOTS" "$WORK/profile"
+cleanup() { kill "${FF_PID:-}" "${SERVER_PID:-}" 2>/dev/null || true; rm -rf "$WORK/profile"; }
+trap cleanup EXIT
+
+ffmpeg -v error -y -f lavfi -i testsrc=duration=3:size=640x360:rate=25 -f lavfi -i sine=duration=3 \
+  -shortest -pix_fmt yuv420p "$WORK/sample.mp4"
+MAM_E2E_DIR="$WORK" .venv/bin/python tests/e2e/ui_demo_server.py "$API_PORT" >"$WORK/server.log" 2>&1 &
+SERVER_PID=$!
+firefox --headless --no-remote --profile "$WORK/profile" --remote-debugging-port "$BIDI_PORT" about:blank >"$WORK/firefox.log" 2>&1 &
+FF_PID=$!
+for _ in $(seq 60); do
+  curl -fsS "http://127.0.0.1:$API_PORT/health" >/dev/null 2>&1 && grep -q "BiDi listening" "$WORK/firefox.log" && break
+  sleep 0.5
+done
+node tests/e2e/ui.e2e.mjs "$BIDI_PORT" "http://127.0.0.1:$API_PORT/ui" "$SHOTS" "$SERVER_PID"
+echo "Captures : $SHOTS"

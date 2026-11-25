@@ -1,0 +1,110 @@
+"""Serveur de DÉMONSTRATION pour les tests de bout en bout de l'interface — JAMAIS en production.
+
+Vraie API et vrais workers (ffprobe / FFmpeg) ; SQLite, fakeredis et stockage en mémoire remplacent
+PostgreSQL, Redis et S3. Comptes de démonstration : admin@, contrib@, lecteur@demo.local
+(mot de passe « demo-mot-de-passe »), créés au démarrage dans une base jetable.
+Lancé par tests/e2e/run_ui_e2e.sh ; MAM_E2E_DIR = dossier de travail (base, vidéo d'exemple)."""
+import os
+import sys
+import threading
+from pathlib import Path
+
+import fakeredis
+import uvicorn
+from fastapi.responses import FileResponse
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from mam.api import deps
+from mam.api.asset_routes import get_search_backend
+from mam.api.main import app
+from mam.auth import LoginLimiter, hash_password
+from mam.db import Base
+from mam.indexer.worker import Indexer
+from mam.models import FolderGrant, FolderRole, User
+from mam.permissions import create_folder
+from mam.queue import TaskQueue, get_queue
+from mam.storage import StorageError, get_storage
+from mam.transcoder.ffmpeg import Profile
+from mam.transcoder.worker import Transcoder
+
+HERE = Path(os.environ["MAM_E2E_DIR"])
+(HERE / "demo.db").unlink(missing_ok=True)
+# Une connexion par session (comme PostgreSQL en production) ; SQLite sérialise les écritures.
+engine = create_engine(f"sqlite:///{HERE / 'demo.db'}", connect_args={"check_same_thread": False, "timeout": 30})
+Base.metadata.create_all(engine)
+Session = sessionmaker(bind=engine, expire_on_commit=False)
+lock = threading.Lock()
+
+
+class MemoryStorage:
+    def __init__(self):
+        self.objects = {}
+
+    def put(self, key, fileobj, content_type):
+        self.objects[key] = fileobj.read()
+
+    def download(self, key, fileobj):
+        if key not in self.objects:
+            raise StorageError("absent")
+        fileobj.write(self.objects[key])
+
+    def delete(self, key):
+        self.objects.pop(key, None)
+
+    def ping(self):
+        pass
+
+
+storage = MemoryStorage()
+server = fakeredis.FakeServer()
+queue = TaskQueue(fakeredis.FakeRedis(server=server, decode_responses=True), 2, 120, 3600)
+
+
+def get_db():
+    with Session() as s:
+        yield s
+
+
+app.dependency_overrides[deps.get_db] = get_db
+app.dependency_overrides[get_storage] = lambda: storage
+app.dependency_overrides[get_queue] = lambda: queue
+app.dependency_overrides[deps.get_login_limiter] = lambda: LoginLimiter(queue.r, 5, 50, 900)
+app.dependency_overrides[get_search_backend] = lambda: None
+
+
+@app.get("/e2e/sample.mp4", include_in_schema=False)
+def sample():
+    return FileResponse(HERE / "sample.mp4", media_type="video/mp4")
+
+
+# --- Données de DÉMONSTRATION ----------------------------------------------------------------
+PASSWORD = "demo-mot-de-passe"
+with Session() as s:
+    root = create_folder(s, "Médias", None)
+    news = create_folder(s, "Actualités", root)
+    archives = create_folder(s, "Archives", root)
+    people = {n: User(email=f"{n}@demo.local", password_hash=hash_password(PASSWORD), is_active=True,
+                      is_admin=n == "admin") for n in ("admin", "contrib", "lecteur")}
+    s.add_all(people.values())
+    s.flush()
+    s.add_all([FolderGrant(folder_id=news.id, user_id=people["contrib"].id, role=FolderRole.EDITOR),
+               FolderGrant(folder_id=root.id, user_id=people["lecteur"].id, role=FolderRole.READER),
+               FolderGrant(folder_id=archives.id, user_id=people["lecteur"].id, role=FolderRole.NONE)])
+    s.commit()
+
+
+def worker(name, handler):
+    while True:
+        task = queue.reserve(name, timeout=1)
+        if task is not None:
+            handler(task)
+
+
+indexer = Indexer(Session, storage, queue)
+transcoder = Transcoder(Session, storage, queue, Profile(threads=1, thumbnail_width=160, proxy_max_height=180), timeout=60)
+threading.Thread(target=worker, args=("index", indexer.handle), daemon=True).start()
+threading.Thread(target=worker, args=("derive", transcoder.handle), daemon=True).start()
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

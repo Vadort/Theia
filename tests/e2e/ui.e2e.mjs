@@ -1,0 +1,222 @@
+// Parcours critiques de l'interface dans Firefox (WebDriver BiDi, sans dépendance).
+// Lancé par tests/e2e/run_ui_e2e.sh. Usage : node ui.e2e.mjs <port-bidi> <url-ui> <dossier-captures> <pid-serveur>
+import { writeFileSync } from 'node:fs';
+
+const [, , bidiPort, BASE, OUT] = process.argv;
+const ws = new WebSocket(`ws://127.0.0.1:${bidiPort}/session`);
+const pending = new Map();
+const consoleErrors = [];
+let seq = 0;
+ws.onmessage = (m) => {
+  const msg = JSON.parse(m.data);
+  if (msg.id && pending.has(msg.id)) { const { res, rej } = pending.get(msg.id); pending.delete(msg.id); msg.type === 'error' ? rej(new Error(`${msg.error}: ${msg.message}`)) : res(msg.result); }
+  else if (msg.method === 'log.entryAdded' && msg.params.level === 'error') consoleErrors.push(msg.params.text);
+};
+await new Promise((r) => { ws.onopen = r; });
+const send = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pending.set(id, { res, rej }); ws.send(JSON.stringify({ id, method, params })); });
+
+await send('session.new', { capabilities: {} });
+await send('session.subscribe', { events: ['log.entryAdded'] });
+const { contexts } = await send('browsingContext.getTree');
+const context = contexts[0].context;
+const results = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function js(expression) {
+  const r = await send('script.evaluate', { expression, target: { context }, awaitPromise: true, resultOwnership: 'none' });
+  if (r.type === 'exception') throw new Error(r.exceptionDetails.text);
+  const v = r.result;
+  return v.type === 'undefined' || v.type === 'null' ? null : v.value;
+}
+async function waitFor(expr, label, timeout = 15000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) { try { if (await js(expr)) return true; } catch { /* page en transition */ } await sleep(200); }
+  const where = await js('location.hash + " | " + (document.querySelector("main")?.innerText || "").slice(0, 160).split("\n").join(" / ")').catch(() => '?');
+  throw new Error(`délai dépassé : ${label} [${where}]`);
+}
+async function step(name, fn) {
+  try {
+    await fn();
+    const leak = await js('/\b(null|undefined|NaN|\[object Object\])\b/.exec(document.body.innerText)?.[0] ?? null').catch(() => null);
+    if (leak) throw new Error(`valeur technique affichée : « ${leak} »`);
+    results.push(['OK', name]);
+  } catch (e) { results.push(['KO', `${name} — ${e.message}`]); }
+}
+const go = (hash) => js(`location.hash = ${JSON.stringify(hash)}; true`);
+const shot = async (name) => { const { data } = await send('browsingContext.captureScreenshot', { context }); writeFileSync(`${OUT}/${name}.png`, Buffer.from(data, 'base64')); };
+const text = () => js('document.querySelector("main").innerText');
+const fill = (sel, v) => js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', {bubbles:true})); return true; })()`);
+const click = (label, tag = 'button,a') => js(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(tag)})].find(e => e.textContent.trim() === ${JSON.stringify(label)} && !e.disabled); if (!el) throw new Error('absent : ' + ${JSON.stringify(label)}); el.click(); return true; })()`);
+const has = (label, tag = 'button,a') => js(`[...document.querySelectorAll(${JSON.stringify(tag)})].some(e => e.textContent.trim() === ${JSON.stringify(label)})`);
+const h1 = () => js('document.querySelector("h1")?.textContent');
+async function login(email, password = 'demo-mot-de-passe') {
+  await waitFor('document.querySelector("input[name=email]")', 'formulaire de connexion');
+  await fill('input[name=email]', email);
+  await fill('input[name=password]', password);
+  await js('document.querySelector("main form").requestSubmit(); true');
+}
+const navLabels = () => js('[...document.querySelectorAll("#nav-list a")].map(a => a.textContent).join("|")');
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+
+await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
+await send('browsingContext.navigate', { context, url: `${BASE}/`, wait: 'complete' });
+
+await step('Accès sans session → page de connexion, focus sur l’e-mail', async () => {
+  await waitFor('location.hash.startsWith("#/login")', 'redirection');
+  await waitFor('document.activeElement?.name === "email"', 'focus e-mail');
+  await shot('01-connexion');
+});
+await step('Mauvais mot de passe → message clair', async () => {
+  await login('contrib@demo.local', 'faux');
+  await waitFor('document.querySelector(".form-msg-error")?.textContent.includes("incorrect")', 'message erreur');
+});
+await step('Connexion contributeur → tableau de bord adapté au rôle', async () => {
+  await login('contrib@demo.local');
+  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'tableau de bord');
+  const nav = await navLabels();
+  assert(nav.includes('Déposer') && !nav.includes('Utilisateurs') && !nav.includes('Dossiers et droits'), nav);
+  await waitFor('document.activeElement?.id === "page-title"', 'focus titre');
+  assert(await js('getComputedStyle(document.querySelector(".nav-toggle")).display === "none"'), 'bouton Menu visible sur grand écran');
+  await waitFor('document.querySelector("main").innerText.includes("Base de données")', 'services');
+  await shot('02-tableau-de-bord-contributeur');
+});
+let goodId; let badId;
+await step('Dépôt réel avec progression puis traitement complet (ffprobe + FFmpeg)', async () => {
+  await go('#/upload');
+  await waitFor('document.querySelector("input[type=file]")', 'formulaire dépôt');
+  await js(`(async () => { const b = await (await fetch('/e2e/sample.mp4')).blob(); const dt = new DataTransfer();
+    dt.items.add(new File([b], 'mire_test.mp4', {type: 'video/mp4'})); document.querySelector('input[type=file]').files = dt.files; return true; })()`);
+  await fill('input[name=title]', 'Mire de test');
+  await js('document.querySelector("main form").requestSubmit(); true');
+  await waitFor('[...document.querySelectorAll("a")].some(a => a.textContent === "Ouvrir la fiche")', 'dépôt terminé');
+  goodId = await js('[...document.querySelectorAll("a")].find(a => a.textContent === "Ouvrir la fiche").hash.split("/").pop()');
+  await waitFor('document.querySelector(".upload-list").innerText.includes("Traitement terminé")', 'traitement', 60000);
+  await shot('03-depot');
+});
+await step('Fichier invalide → échec de traitement visible, file non bloquée', async () => {
+  await js(`(() => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(2048).fill(7)], 'casse.mp4', {type: 'video/mp4'}));
+    document.querySelector('input[type=file]').files = dt.files; document.querySelector('main form').requestSubmit(); return true; })()`);
+  await waitFor('document.querySelector(".upload-list li").innerText.includes("En échec")', 'échec visible', 30000);
+  badId = await js('document.querySelector(".upload-list li a").hash.split("/").pop()');
+});
+await step('Bibliothèque : liste, vignettes, filtre statut, recherche', async () => {
+  await go('#/library?view=list');
+  await waitFor('document.querySelectorAll("tbody tr").length === 2', 'liste');
+  await shot('04-bibliotheque-liste');
+  await js('document.querySelector("input[name=view][value=grid]").click(); true');
+  await waitFor('document.querySelectorAll(".grid li").length === 2', 'vignettes');
+  await shot('05-bibliotheque-vignettes');
+  await go('#/library?status=failed&view=list');
+  await waitFor('document.querySelectorAll("tbody tr").length === 1 && document.querySelector("tbody").innerText.includes("casse")', 'filtre');
+  await go('#/library?q=introuvable-xyz');
+  await waitFor('document.querySelector("main").innerText.includes("Aucun média ne correspond")', 'état vide');
+});
+await step('Fiche média : dérivés prêts, actions selon les droits (éditeur : pas de suppression)', async () => {
+  await go(`#/assets/${goodId}`);
+  await waitFor('document.querySelector("main").innerText.includes("Proxy vidéo") && document.querySelectorAll(".badge-ready").length === 2', 'dérivés', 30000);
+  assert(!(await has('Supprimer')) && !(await has('Relancer le traitement')), 'actions inattendues');
+  const t = await text();
+  assert(t.includes('640 × 360') && t.includes('h264') && t.includes('Aperçu non disponible'), 'métadonnées');
+  await shot('06-fiche-media');
+  await go(`#/assets/${badId}`);
+  await waitFor('document.querySelector("main").innerText.includes("format non pris en charge")', 'erreur affichée');
+  await click('Relancer le traitement');
+  await waitFor('document.querySelector("main").innerText.includes("Relance demandée")', 'relance');
+});
+await step('Token d’API affiché une seule fois puis effacé du DOM', async () => {
+  await go('#/account');
+  await waitFor('document.querySelector("main").innerText.includes("Nouveau token")', 'compte');
+  await js(`(() => { const f = [...document.querySelectorAll('form')].find(f => f.innerText.includes('Nouveau token'));
+    f.querySelector('input[type=text]').value = 'script e2e'; f.requestSubmit(); return true; })()`);
+  await waitFor('document.querySelector("dialog input")?.value.startsWith("mam_pat_")', 'dialogue token');
+  const token = await js('document.querySelector("dialog input").value');
+  await shot('07-token-une-fois');
+  await click('J’ai copié le token');
+  await waitFor('document.querySelector("main").innerText.includes("script e2e")', 'liste tokens');
+  assert(!(await js(`document.documentElement.outerHTML.includes(${JSON.stringify(token)}) || [...document.querySelectorAll('input')].some(i => i.value === ${JSON.stringify(token)})`)), 'token encore présent');
+});
+await step('Session révoquée → retour à la connexion avec message, puis retour à la page demandée', async () => {
+  await js(`(async () => { const t = sessionStorage.getItem('mam.session'); const h = {Authorization: 'Bearer ' + t};
+    const s = (await (await fetch('/auth/sessions', {headers: h})).json()).find(x => x.current);
+    await fetch('/auth/sessions/' + s.id, {method: 'DELETE', headers: h}); return true; })()`);
+  await go('#/library?status=indexed');
+  await waitFor('location.hash.startsWith("#/login") && document.querySelector("main").innerText.includes("expiré")', 'session expirée');
+  await shot('08-session-expiree');
+  await login('contrib@demo.local');
+  await waitFor('location.hash === "#/library?status=indexed"', 'retour page demandée');
+});
+await step('Déconnexion', async () => {
+  await click('Se déconnecter');
+  await waitFor('document.querySelector("main").innerText.includes("Vous êtes déconnecté")', 'déconnecté');
+  assert(!(await js('sessionStorage.getItem("mam.session")')), 'jeton non effacé');
+});
+await step('Lecteur : lecture seule, pas de dépôt, administration refusée', async () => {
+  await login('lecteur@demo.local');
+  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'tableau de bord');
+  const nav = await navLabels();
+  assert(!nav.includes('Déposer') && !nav.includes('Utilisateurs'), nav);
+  await go(`#/assets/${goodId}`);
+  await waitFor('document.querySelector("main").innerText.includes("lecture seule")', 'lecture seule');
+  assert(!(await has('Supprimer')), 'suppression visible');
+  await go('#/admin/users');
+  await waitFor('document.querySelector("main").innerText.includes("Accès refusé")', 'refus utilisateurs');
+  await go('#/upload');
+  await waitFor('document.querySelector("main").innerText.includes("Accès refusé")', 'refus dépôt');
+  await shot('09-lecteur-acces-refuse');
+  await click('Se déconnecter');
+});
+await step('Administrateur : utilisateurs, droits par dossier, audit, suppression confirmée', async () => {
+  await login('admin@demo.local');
+  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'tableau de bord');
+  await go('#/admin/users');
+  await waitFor('document.querySelectorAll("tbody tr").length === 3', 'utilisateurs');
+  await shot('10-admin-utilisateurs');
+  const actu = await js('fetch("/folders", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)');
+  await go(`#/admin/folders?id=${actu}`);
+  await waitFor('document.querySelector("main").innerText.includes("contrib@demo.local")', 'droits');
+  await shot('11-dossiers-droits');
+  await go('#/activity');
+  await waitFor('document.querySelector("main").innerText.includes("Journal d’audit") && document.querySelectorAll("tbody tr").length > 3', 'audit');
+  await shot('12-activite-audit');
+  await go(`#/assets/${goodId}`);
+  await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Supprimer")', 'bouton supprimer');
+  await click('Supprimer');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("définitive")', 'confirmation');
+  await shot('13-confirmation-suppression');
+  await click('Annuler');
+  await waitFor('!document.querySelector("dialog")', 'annulé');
+  await click('Supprimer');
+  await waitFor('document.querySelector("dialog[open]")', 'confirmation 2');
+  await click('Supprimer définitivement');
+  await waitFor('location.hash.startsWith("#/library")', 'retour bibliothèque');
+  const status = await js(`fetch('/assets/${goodId}', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
+  assert(status === 404, `asset toujours présent (${status})`);
+});
+await step('Mobile (390 px) : menu repliable accessible', async () => {
+  await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
+  await go('#/');
+  await waitFor('document.querySelector(".nav-toggle")', 'menu');
+  assert(await js('getComputedStyle(document.querySelector("#nav-list")).display === "none"'), 'menu non replié');
+  await shot('14-mobile-menu-ferme');
+  await click('Menu');
+  assert(await js('document.querySelector(".nav-toggle").getAttribute("aria-expanded") === "true"'), 'aria-expanded');
+  assert(await js('document.documentElement.scrollWidth <= window.innerWidth'), 'défilement horizontal');
+  await shot('15-mobile-menu-ouvert');
+  await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
+});
+await step('Serveur injoignable → état « hors ligne » avec action de reprise', async () => {
+  process.kill(Number(process.argv[5]));  // arrêt du serveur de démonstration
+  await sleep(800);
+  await go('#/library?q=reseau');
+  await waitFor('document.querySelector("main").innerText.includes("Connexion au serveur impossible")', 'état hors ligne');
+  assert(await has('Réessayer'), 'action de reprise');
+  await shot('16-serveur-injoignable');
+});
+
+const csp = consoleErrors.filter((e) => /Content-Security-Policy|CSP/i.test(e));
+results.push([consoleErrors.filter((e) => !/NetworkError|Failed to fetch|fetch/i.test(e)).length ? 'KO' : 'OK',
+  `Console sans erreur JavaScript (${consoleErrors.length} message(s) réseau attendus, ${csp.length} violation(s) CSP)`]);
+for (const [s, n] of results) console.log(`${s}  ${n}`);
+if (consoleErrors.length) console.log('Console :', consoleErrors.slice(0, 8).join('\n  '));
+await send('session.end').catch(() => {});
+process.exit(results.some(([s]) => s === 'KO') ? 1 : 0);

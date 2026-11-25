@@ -1,0 +1,214 @@
+"""Routes des assets. Chaque accès est contrôlé par les droits du dossier de l'asset.
+
+- Asset non lisible (dossier sans droit `read`, ou asset inexistant) : 404, sans révéler son existence.
+- Lisible mais droit insuffisant (`edit`, `delete`) : 403, audité.
+- Asset sans dossier : réservé aux administrateurs (session).
+"""
+import logging
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from sqlalchemy.orm import Session
+
+from mam.api.deps import audit_event, get_db, require_scope
+from mam.auth import Principal
+from mam.config import get_settings
+from mam.models import Asset, AssetStatus, DerivativeStatus, Folder
+from mam.permissions import ALL_RIGHTS, Right, default_folder, effective_rights, readable_folder_ids
+from mam.queue import TaskQueue, get_queue
+from mam.schemas import AssetDetailOut, AssetOut, RetryOut, SearchOut
+from mam.search.index import SearchIndex, get_search_index
+from mam.search.query import MAX_WINDOW, SearchParams, Sort, search
+from mam.storage import S3Storage, StorageError, get_storage
+
+log = logging.getLogger("mam.api.assets")
+router = APIRouter(tags=["assets"])
+INDEX_QUEUE, DERIVE_QUEUE = "index", "derive"
+
+
+def _deny(db: Session, principal: Principal, target_type: str, target_id, right: Right) -> HTTPException:
+    audit_event(db, "access_denied", user_id=str(principal.user.id),
+                token_id=str(principal.token.id) if principal.token else None,
+                target_type=target_type, target_id=str(target_id), reason="right_missing", right=right.value)
+    return HTTPException(status.HTTP_403_FORBIDDEN, f"droit « {right.value} » requis")
+
+
+def _folder_rights(db: Session, principal: Principal, folder_id: uuid.UUID | None) -> frozenset[Right]:
+    if folder_id is None:
+        return ALL_RIGHTS if principal.user.is_admin and not principal.is_token else frozenset()
+    folder = db.get(Folder, folder_id)
+    return effective_rights(db, principal, folder) if folder else frozenset()
+
+
+def _asset_for(db: Session, principal: Principal, asset_id: uuid.UUID, right: Right) -> Asset:
+    asset = db.get(Asset, asset_id)
+    rights = _folder_rights(db, principal, asset.folder_id) if asset else frozenset()
+    if Right.READ not in rights:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "asset introuvable")
+    if right not in rights:
+        raise _deny(db, principal, "asset", asset_id, right)
+    return asset
+
+
+@router.post("/assets", response_model=AssetOut, status_code=status.HTTP_201_CREATED)
+def create_asset(
+    title: Annotated[str, Form(min_length=1, max_length=255)],
+    file: Annotated[UploadFile, File()],
+    db: Annotated[Session, Depends(get_db)],
+    storage: Annotated[S3Storage, Depends(get_storage)],
+    queue: Annotated[TaskQueue, Depends(get_queue)],
+    principal: Annotated[Principal, Depends(require_scope("upload"))],
+    folder_id: Annotated[uuid.UUID | None, Form(description="dossier cible ; défaut : « Médias »")] = None,
+) -> Asset:
+    # Droits vérifiés avant tout envoi vers le stockage.
+    folder = db.get(Folder, folder_id) if folder_id else default_folder(db)
+    rights = effective_rights(db, principal, folder) if folder else frozenset()
+    if not rights:
+        db.rollback()
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "dossier introuvable")
+    if Right.UPLOAD not in rights:
+        db.rollback()
+        raise _deny(db, principal, "folder", folder.id, Right.UPLOAD)
+
+    size = file.size or 0
+    if size == 0:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "fichier vide")
+    if size > get_settings().max_upload_bytes:
+        raise HTTPException(413, "fichier trop volumineux")
+    filename = (file.filename or "").strip()[:255]
+    if not filename:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "nom de fichier manquant")
+    mime_type = file.content_type or "application/octet-stream"
+
+    asset_id = uuid.uuid4()
+    # La clé ne contient aucune donnée utilisateur : seul l'identifiant généré.
+    key = f"originals/{asset_id}"
+    try:
+        storage.put(key, file.file, mime_type)
+    except StorageError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "stockage objet indisponible") from exc
+
+    asset = Asset(id=asset_id, title=title, filename=filename, mime_type=mime_type, size_bytes=size,
+                  storage_key=key, folder_id=folder.id)
+    try:
+        db.add(asset)
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            storage.delete(key)  # pas d'objet orphelin si l'écriture en base échoue
+        except StorageError:
+            pass
+        raise
+    db.refresh(asset)
+    try:
+        queue.enqueue(INDEX_QUEUE, "index", str(asset.id))
+    except Exception:
+        # L'asset reste « pending » ; le rattrapage depuis PostgreSQL le remettra en file.
+        log.exception("impossible de créer la tâche d'indexation", extra={"asset_id": str(asset.id)})
+    audit_event(db, "asset_uploaded", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                folder_id=str(asset.folder_id), size_bytes=size,
+                token_id=str(principal.token.id) if principal.token else None)
+    return asset
+
+
+def get_search_backend() -> SearchIndex | None:
+    """Index Elasticsearch, ou None si SEARCH_BACKEND=postgres (recherche SQL uniquement)."""
+    return None if get_settings().search_backend == "postgres" else get_search_index()
+
+
+@router.get("/assets", response_model=SearchOut)
+def search_assets(
+    response: Response,
+    db: Annotated[Session, Depends(get_db)],
+    principal: Annotated[Principal, Depends(require_scope("read"))],
+    index: Annotated[SearchIndex | None, Depends(get_search_backend)],
+    q: Annotated[str | None, Query(max_length=255, description="texte libre (titre et nom de fichier)")] = None,
+    title: Annotated[str | None, Query(max_length=255, description="mots du titre")] = None,
+    filename: Annotated[str | None, Query(max_length=255, description="mots du nom de fichier")] = None,
+    type: Annotated[str | None, Query(max_length=127, description="type MIME exact (video/mp4) ou famille (video)")] = None,
+    status: Annotated[AssetStatus | None, Query()] = None,
+    folder_id: Annotated[uuid.UUID | None, Query(description="limiter à ce dossier (sans sous-dossiers)")] = None,
+    sort: Annotated[Sort | None, Query(description="relevance (défaut avec texte), newest (défaut), oldest, title")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> SearchOut:
+    """Recherche limitée aux dossiers lisibles par le principal. Elasticsearch si disponible,
+    sinon repli SQL signalé par `degraded: true` et l'en-tête `X-Search-Degraded`."""
+    if offset + limit > MAX_WINDOW:
+        raise HTTPException(422, f"offset + limit ne peut pas dépasser {MAX_WINDOW} ; affiner la recherche")
+    readable = None if (principal.user.is_admin and not principal.is_token) else readable_folder_ids(db, principal)
+    s = get_settings()
+    params = SearchParams(q=q, title=title, filename=filename, type=type, status=status, folder_id=folder_id,
+                          sort=sort, limit=limit, offset=offset)
+    result = search(db, index, params, readable, s.es_search_timeout_ms, s.search_es_retry_after_seconds)
+    response.headers["X-Search-Backend"] = result.backend
+    if result.degraded:
+        response.headers["X-Search-Degraded"] = "true"
+    return SearchOut(items=[AssetOut.model_validate(a) for a in result.items], total=result.total,
+                     limit=limit, offset=offset, backend=result.backend, degraded=result.degraded)
+
+
+@router.get("/assets/{asset_id}", response_model=AssetDetailOut)
+def get_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+              principal: Annotated[Principal, Depends(require_scope("read"))]) -> Asset:
+    """Détail d'un asset et de ses dérivés."""
+    return _asset_for(db, principal, asset_id, Right.READ)
+
+
+@router.post("/assets/{asset_id}/retry", response_model=RetryOut, status_code=status.HTTP_202_ACCEPTED)
+def retry_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                queue: Annotated[TaskQueue, Depends(get_queue)],
+                principal: Annotated[Principal, Depends(require_scope("edit"))]) -> RetryOut:
+    """Relance ce qui a échoué : l'indexation si l'asset est `failed`, sinon les dérivés `failed`.
+    Les traitements en cours ne sont pas relancés (le rattrapage s'en charge s'ils sont bloqués)."""
+    asset = _asset_for(db, principal, asset_id, Right.EDIT)
+    tasks: list[tuple[str, str]] = []
+    if asset.status is AssetStatus.FAILED:
+        asset.status, asset.error = AssetStatus.PENDING, None
+        tasks.append((INDEX_QUEUE, "index"))
+    elif asset.status is AssetStatus.INDEXED:
+        for d in asset.derivatives:
+            if d.status is DerivativeStatus.FAILED:
+                d.status, d.error = DerivativeStatus.PENDING, None
+                tasks.append((DERIVE_QUEUE, d.kind.value))
+    if not tasks:
+        raise HTTPException(status.HTTP_409_CONFLICT, "rien à relancer (aucun échec, ou traitement en cours)")
+    db.commit()  # état `pending` d'abord : si la file est indisponible, le rattrapage relancera
+    try:
+        for name, task_type in tasks:
+            queue.enqueue(name, task_type, str(asset.id))
+    except Exception as exc:
+        log.exception("relance : file indisponible", extra={"asset_id": str(asset.id)})
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "file de tâches indisponible ; la relance sera reprise automatiquement") from exc
+    queued = [t for _, t in tasks]
+    audit_event(db, "asset_retried", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                queued=queued, token_id=str(principal.token.id) if principal.token else None)
+    return RetryOut(queued=queued)
+
+
+@router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                 storage: Annotated[S3Storage, Depends(get_storage)],
+                 principal: Annotated[Principal, Depends(require_scope("delete"))]) -> Response:
+    """Supprime l'asset, ses dérivés (base) puis ses fichiers (stockage, au mieux).
+    Base d'abord : un échec de suppression S3 laisse au pire un fichier orphelin, jamais un asset sans fichier."""
+    asset = _asset_for(db, principal, asset_id, Right.DELETE)
+    keys = [asset.storage_key] + [d.storage_key for d in asset.derivatives]
+    folder_id = asset.folder_id
+    db.delete(asset)
+    db.commit()
+    orphans = []
+    for key in keys:
+        try:
+            storage.delete(key)
+        except StorageError:
+            orphans.append(key)
+    if orphans:
+        log.error("fichiers non supprimés du stockage", extra={"asset_id": str(asset_id), "orphans": orphans})
+    audit_event(db, "asset_deleted", user_id=str(principal.user.id), target_type="asset", target_id=str(asset_id),
+                folder_id=str(folder_id) if folder_id else None, storage_orphans=len(orphans) or None,
+                token_id=str(principal.token.id) if principal.token else None)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

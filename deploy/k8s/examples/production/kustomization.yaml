@@ -1,0 +1,25 @@
+# EXEMPLE de point de départ pour un cluster de production (non testé dans ce dépôt).
+# Il ne suffit PAS à lui seul : voir docs/deployment.md, « Kubernetes / production ».
+# En production, remplacer PostgreSQL, Redis, MinIO et Elasticsearch internes (une instance chacun)
+# par des services managés ou des opérateurs (CloudNativePG, ECK…) avec réplication et sauvegardes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ../ingress
+images:
+  - name: mam                                   # remplace l'image locale « mam:dev »
+    newName: registry.example.com/mam/mam       # registre privé à adapter
+    newTag: "0.1.0"                             # tag immuable : jamais « latest »
+patches:
+  - target: {kind: Deployment, name: api}
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2
+configMapGenerator:
+  - name: worker-tuning
+    behavior: merge
+    literals:
+      - FFMPEG_CONCURRENCY=2
+      - FFMPEG_THREADS=2

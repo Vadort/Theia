@@ -1,0 +1,54 @@
+"""Schémas de réponse de l'API."""
+import uuid
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from mam.models import AssetStatus, DerivativeKind, DerivativeStatus
+
+
+class AssetOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    title: str
+    filename: str
+    mime_type: str
+    size_bytes: int
+    status: AssetStatus
+    duration_seconds: float | None
+    folder_id: uuid.UUID | None
+    created_at: datetime
+
+
+class DerivativeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    kind: DerivativeKind
+    status: DerivativeStatus
+    format: str
+    width: int | None
+    height: int | None
+    size_bytes: int | None
+    error: str | None
+    updated_at: datetime
+
+
+class AssetDetailOut(AssetOut):
+    error: str | None
+    media_metadata: dict | None
+    updated_at: datetime
+    derivatives: list[DerivativeOut]
+
+
+class RetryOut(BaseModel):
+    queued: list[str]
+
+
+class SearchOut(BaseModel):
+    items: list[AssetOut]
+    total: int = Field(description="nombre total de résultats (plafonné à 10 000)")
+    limit: int
+    offset: int
+    backend: str = Field(description="elasticsearch, ou postgres (repli)")
+    degraded: bool = Field(description="true : Elasticsearch indisponible, résultats issus du repli SQL")

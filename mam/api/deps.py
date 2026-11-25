@@ -1,0 +1,112 @@
+"""Dépendances FastAPI partagées : base de données, authentification."""
+import logging
+import uuid
+from collections.abc import Iterator
+from typing import Annotated
+
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy.orm import Session
+
+from mam.auth import API_TOKEN_PREFIX, LoginLimiter, Principal, resolve_api_token, resolve_session
+from mam.config import get_settings
+from mam.db import get_session
+from mam.models import AuditEvent
+from mam.queue import get_queue
+
+audit = logging.getLogger("mam.audit")
+
+
+def get_db() -> Iterator[Session]:
+    session = get_session()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def get_login_limiter() -> LoginLimiter:
+    s = get_settings()
+    return LoginLimiter(get_queue().r, s.login_max_failures_account, s.login_max_failures_ip, s.login_window_seconds)
+
+
+def client_ip(request: Request) -> str:
+    # Adresse de la connexion. Derrière un proxy, configurer uvicorn --proxy-headers / --forwarded-allow-ips.
+    return request.client.host if request.client else "unknown"
+
+
+DENIED_ACTIONS = {"access_denied", "login_failed", "login_blocked", "password_change_failed"}
+_COLUMNS = {"user_id": "actor_user_id", "token_id": "actor_token_id", "ip": "ip"}
+
+
+def audit_event(db: Session, action: str, *, target_type: str | None = None, target_id: str | None = None,
+                **fields) -> None:
+    """Journal d'audit : ligne de log `event=audit` + ligne `audit_events` en base.
+
+    À appeler hors transaction métier en cours (après commit, ou avant toute écriture) : l'événement
+    est validé immédiatement. Ne jamais y passer de secret (mot de passe, jeton, token, e-mail).
+    """
+    fields = {k: v for k, v in fields.items() if v is not None}
+    outcome = "denied" if action in DENIED_ACTIONS else "success"
+    audit.info(action, extra={"event": "audit", "action": action, "outcome": outcome,
+                              "target_type": target_type, "target_id": target_id, **fields})
+    columns = {col: fields.pop(key) for key, col in _COLUMNS.items() if key in fields}
+    for col in ("actor_user_id", "actor_token_id"):
+        if col in columns:
+            columns[col] = uuid.UUID(str(columns[col]))
+    try:
+        db.add(AuditEvent(action=action, outcome=outcome, target_type=target_type, target_id=target_id,
+                          details=fields or None, **columns))
+        db.commit()
+    except Exception:
+        # L'audit ne doit pas masquer l'erreur d'origine ; la ligne de log reste la trace minimale.
+        db.rollback()
+        audit.exception("échec d'écriture de l'audit en base", extra={"event": "audit_error", "action": action})
+
+
+_UNAUTHORIZED = HTTPException(status.HTTP_401_UNAUTHORIZED, "authentification requise",
+                              headers={"WWW-Authenticate": "Bearer"})
+
+
+def get_principal(request: Request, db: Annotated[Session, Depends(get_db)]) -> Principal:
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise _UNAUTHORIZED
+    token = token.strip()
+    if token.startswith(API_TOKEN_PREFIX):
+        principal = resolve_api_token(db, token)
+    else:
+        principal = resolve_session(db, token, get_settings().session_idle_seconds)
+    if principal is None:
+        raise _UNAUTHORIZED
+    return principal
+
+
+def get_session_principal(principal: Annotated[Principal, Depends(get_principal)],
+                          db: Annotated[Session, Depends(get_db)]) -> Principal:
+    """Routes de gestion du compte (sessions, mot de passe, tokens, administration) : session exigée,
+    un token d'API ne peut pas s'en servir pour étendre ses propres droits."""
+    if principal.is_token:
+        audit_event(db, "access_denied", user_id=str(principal.user.id), token_id=str(principal.token.id),
+                    reason="session_required")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "session de connexion requise (token d'API refusé)")
+    return principal
+
+
+def require_scope(scope: str):
+    """Dépendance : le principal doit avoir la permission `scope` (toujours vraie pour une session)."""
+    def dependency(principal: Annotated[Principal, Depends(get_principal)],
+                   db: Annotated[Session, Depends(get_db)]) -> Principal:
+        if not principal.has_scope(scope):
+            audit_event(db, "access_denied", user_id=str(principal.user.id), token_id=str(principal.token.id),
+                        reason="scope_missing", scope=scope)
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"permission « {scope} » absente du token")
+        return principal
+    return dependency
+
+
+def require_admin(principal: Annotated[Principal, Depends(get_session_principal)],
+                  db: Annotated[Session, Depends(get_db)]) -> Principal:
+    if not principal.user.is_admin:
+        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="admin_required")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "droits administrateur requis")
+    return principal

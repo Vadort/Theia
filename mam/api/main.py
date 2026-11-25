@@ -1,0 +1,109 @@
+"""Service API."""
+import logging
+import re
+import time
+import uuid
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from mam.api.auth_routes import router as auth_router
+from mam.api.asset_routes import router as asset_router
+from mam.api.deps import get_db
+from mam.api.folder_routes import router as folder_router
+from mam.api.token_routes import router as token_router
+from mam.logs import configure_logging, log_context
+from mam.queue import TaskQueue, get_queue
+from mam.storage import S3Storage, get_storage
+
+log = logging.getLogger(__name__)
+PROBE_PATHS = ("/health", "/ready")
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+# Configuré à l'import : uvicorn charge l'application avant ses premiers logs de démarrage.
+configure_logging("api")
+app = FastAPI(title="MAM API", version="0.1.0")
+app.include_router(auth_router)
+app.include_router(token_router)
+app.include_router(folder_router)
+app.include_router(asset_router)
+
+# Interface web : fichiers statiques servis par l'API (même origine, aucun service supplémentaire).
+UI_DIR = Path(__file__).resolve().parent.parent / "ui" / "static"
+# Aucun script ni style en ligne, aucune ressource externe : limite l'impact d'une injection.
+UI_SECURITY_HEADERS = {
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+                                "form-action 'self'; object-src 'none'"),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-cache",
+}
+app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
+
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    return RedirectResponse("/ui/")
+
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):
+    """Identifiant de requête (X-Request-ID repris s'il est valide, sinon généré) et log d'accès."""
+    incoming = request.headers.get("x-request-id", "")
+    request_id = incoming if REQUEST_ID_RE.match(incoming) else uuid.uuid4().hex
+    start = time.perf_counter()
+    status_code = 500
+    with log_context(request_id=request_id):
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+        finally:
+            # Les sondes (/health, /ready) sont appelées en boucle : en DEBUG pour ne pas noyer les logs.
+            level = logging.DEBUG if request.url.path in PROBE_PATHS else logging.INFO
+            log.log(level, "requête HTTP", extra={
+                "method": request.method, "path": request.url.path, "status": status_code,
+                "duration_ms": round((time.perf_counter() - start) * 1000, 1),
+            })
+    response.headers["X-Request-ID"] = request_id
+    if request.url.path.startswith("/ui"):
+        response.headers.update(UI_SECURITY_HEADERS)
+    return response
+
+
+@app.get("/health")
+def health() -> dict:
+    """Vivacité : le processus répond. Ne vérifie aucune dépendance."""
+    return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready(
+    db: Annotated[Session, Depends(get_db)],
+    storage: Annotated[S3Storage, Depends(get_storage)],
+    queue: Annotated[TaskQueue, Depends(get_queue)],
+) -> JSONResponse:
+    """Disponibilité : PostgreSQL, Redis et stockage objet joignables. 503 sinon."""
+    checks = {
+        "postgres": lambda: db.execute(text("SELECT 1")),
+        "redis": queue.ping,
+        "storage": storage.ping,
+    }
+    results = {}
+    for name, check in checks.items():
+        try:
+            check()
+            results[name] = "ok"
+        except Exception as exc:
+            # Détail dans les logs uniquement : la réponse n'expose ni hôte ni identifiants.
+            log.warning("dépendance indisponible", extra={"dependency": name, "error": repr(exc)[:300]})
+            results[name] = "error"
+    ok = all(v == "ok" for v in results.values())
+    return JSONResponse({"status": "ready" if ok else "not_ready", "checks": results},
+                        status_code=200 if ok else 503)

@@ -1,0 +1,52 @@
+// Connexion. Messages distincts : session expirée, déconnexion, identifiants refusés, blocage, hors ligne.
+import { busy, field, formMessage, h, replace, setPageTitle } from '../dom.js';
+import { loadSession } from '../store.js';
+
+export async function render({ api, params, main, navigate, state }) {
+  const next = params.next && params.next.startsWith('/') ? params.next : '/';
+  if (api.hasSession()) { navigate(next); return; }
+  setPageTitle('Connexion');
+  const email = h('input', { type: 'email', name: 'email', autocomplete: 'username', required: true, 'data-autofocus': true });
+  const password = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
+  const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Se connecter');
+  const msg = h('div', {});
+  const form = h('form', { class: 'card', novalidate: true }, field({ label: 'Adresse e-mail', input: email }),
+    field({ label: 'Mot de passe', input: password }), msg, h('div', { class: 'actions' }, submit));
+
+  const intro = [];
+  if (params.expired) {
+    intro.push(h('p', { class: 'notice notice-warn', role: 'alert' },
+      'Votre session a expiré ou a été révoquée. Reconnectez-vous pour reprendre là où vous étiez.'));
+  } else if (params.bye) {
+    intro.push(h('p', { class: 'notice', role: 'status' }, 'Vous êtes déconnecté.'));
+  }
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!email.value.trim() || !password.value) {
+      formMessage(msg, 'error', 'Saisissez votre adresse e-mail et votre mot de passe.');
+      (email.value.trim() ? password : email).focus();
+      return;
+    }
+    busy(submit, true, 'Connexion…');
+    formMessage(msg, null, '');
+    try {
+      await api.login(email.value.trim(), password.value);
+      await loadSession(api);
+      navigate(next);
+    } catch (err) {
+      busy(submit, false);
+      api.clearSession();
+      state.me = null;
+      const text = err.kind === 'unauthorized' ? 'Adresse e-mail ou mot de passe incorrect.' : err.message;
+      formMessage(msg, 'error', text);
+      password.value = '';
+      password.focus();
+    }
+  });
+
+  replace(main, h('div', { class: 'login' },
+    h('h1', { id: 'page-title', tabindex: '-1' }, 'Media Asset Management'),
+    ...intro, form,
+    h('p', { class: 'help' }, 'Pas de compte ? Demandez-en un à un administrateur du MAM.')));
+}

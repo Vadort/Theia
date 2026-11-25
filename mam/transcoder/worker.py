@@ -1,0 +1,172 @@
+"""Worker FFmpeg : lit la file « derive » et produit vignette JPEG et proxy vidéo."""
+import logging
+import os
+import tempfile
+import uuid
+from collections.abc import Callable
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mam.config import get_settings
+from mam.db import get_session
+from mam.logs import configure_logging
+from mam.indexer.probe import ProbeError, run_ffprobe
+from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus
+from mam.queue import Task, TaskQueue, get_queue
+from mam.runner import run_workers
+from mam.storage import S3Storage, get_storage
+from mam.transcoder.ffmpeg import FFmpegError, Profile, proxy_args, run_ffmpeg, thumbnail_args
+
+log = logging.getLogger("mam.transcoder")
+QUEUE = "derive"
+
+# type de dérivé -> (format, extension, type MIME, types de média acceptés)
+SPECS = {
+    DerivativeKind.THUMBNAIL: ("jpeg", "jpg", "image/jpeg", ("video", "image")),
+    DerivativeKind.PROXY: ("mp4", "mp4", "video/mp4", ("video",)),
+}
+
+
+class PermanentError(Exception):
+    """Erreur qui ne se résoudra pas en réessayant : le dérivé passe en échec sans nouvelle tentative."""
+
+
+def derivative_key(asset_id: uuid.UUID, kind: DerivativeKind) -> str:
+    """Clé fixe par (asset, type) : relancer un traitement écrase le même objet."""
+    return f"derivatives/{asset_id}/{kind.value}.{SPECS[kind][1]}"
+
+
+class Transcoder:
+    def __init__(self, session_factory: Callable[[], Session], storage: S3Storage, queue: TaskQueue,
+                 profile: Profile, timeout: int = 600,
+                 ffmpeg: Callable[[list[str], int], None] = run_ffmpeg,
+                 probe: Callable[[str, int], dict] = run_ffprobe):
+        self.session_factory = session_factory
+        self.storage = storage
+        self.queue = queue
+        self.profile = profile
+        self.timeout = timeout
+        self.ffmpeg = ffmpeg
+        self.probe = probe
+
+    def handle(self, task: Task) -> None:
+        """Traite une tâche et la confirme ou la signale en échec. Ne lève pas d'exception métier."""
+        try:
+            self.process(task.asset_id, DerivativeKind(task.type))
+        except Exception as exc:  # erreur transitoire : stockage, base, délai FFmpeg…
+            log.warning("%s de %s en échec (tentative %d) : %s", task.type, task.asset_id, task.attempts + 1, exc)
+            requeued = self.queue.fail(task, str(exc))
+            if requeued is True:
+                self._set_status(task, DerivativeStatus.PENDING, f"nouvelle tentative prévue : {exc}")
+            elif requeued is False:
+                self._set_status(task, DerivativeStatus.FAILED, f"abandon après {task.attempts + 1} tentatives : {exc}")
+            # None : la tâche a déjà été reprise par un autre worker, ne rien écraser.
+        else:
+            self.queue.ack(task)
+
+    def process(self, asset_id: str, kind: DerivativeKind) -> None:
+        fmt, ext, content_type, accepted = SPECS[kind]
+        with self.session_factory() as db:
+            asset = db.get(Asset, uuid.UUID(asset_id))
+            if asset is None:
+                log.info("asset %s introuvable, tâche ignorée", asset_id)
+                return
+            media_kind = (asset.media_metadata or {}).get("detected_kind")
+            if media_kind not in accepted:
+                # Ne bloque pas la file : rien à produire pour ce type de média.
+                log.info("%s non pris en charge pour %s (type %s), tâche ignorée", kind.value, asset_id, media_kind)
+                return
+
+            deriv = self._get_or_create(db, asset.id, kind, fmt)
+            deriv.status = DerivativeStatus.PROCESSING
+            deriv.attempts += 1
+            deriv.error = None
+            db.commit()
+
+            try:
+                with tempfile.TemporaryDirectory(prefix="mam-derive-") as work:
+                    src = os.path.join(work, "source")
+                    dst = os.path.join(work, f"{kind.value}.{ext}")
+                    with open(src, "wb") as f:
+                        self.storage.download(asset.storage_key, f)
+                    self._render(kind, src, dst, media_kind, asset.duration_seconds)
+                    size = os.path.getsize(dst)
+                    width, height = self._dimensions(dst)
+                    with open(dst, "rb") as f:
+                        self.storage.put(deriv.storage_key, f, content_type)
+            except (PermanentError, FFmpegError) as exc:
+                deriv.status = DerivativeStatus.FAILED
+                deriv.error = str(exc)[:2000]
+                db.commit()
+                log.info("%s de %s : échec définitif : %s", kind.value, asset_id, exc)
+                return
+
+            deriv.status = DerivativeStatus.READY
+            deriv.size_bytes, deriv.width, deriv.height = size, width, height
+            db.commit()
+            log.info("%s de %s prêt (%dx%s, %d octets)", kind.value, asset_id, width or 0, height, size)
+
+    def _render(self, kind: DerivativeKind, src: str, dst: str, media_kind: str, duration: float | None) -> None:
+        if kind is DerivativeKind.PROXY:
+            self.ffmpeg(proxy_args(src, dst, self.profile), self.timeout)
+        else:
+            # Frame représentative : 10 % de la durée d'une vidéo ; repli sur la 1re image si rien n'est sorti.
+            seek = duration * 0.1 if media_kind == "video" and duration else None
+            self.ffmpeg(thumbnail_args(src, dst, self.profile, seek), self.timeout)
+            if seek and not _non_empty(dst):
+                self.ffmpeg(thumbnail_args(src, dst, self.profile), self.timeout)
+        if not _non_empty(dst):
+            raise PermanentError("FFmpeg n'a produit aucune sortie")
+        if os.path.getsize(dst) >= self.profile.max_output_bytes:
+            raise PermanentError(f"dérivé tronqué : limite MAX_DERIVATIVE_BYTES ({self.profile.max_output_bytes}) atteinte")
+
+    def _dimensions(self, path: str) -> tuple[int | None, int | None]:
+        try:
+            streams = self.probe(path, self.timeout).get("streams", [])
+        except ProbeError as exc:
+            raise PermanentError(f"dérivé illisible : {exc}") from exc
+        video = next((s for s in streams if s.get("codec_type") == "video"), {})
+        return video.get("width"), video.get("height")
+
+    @staticmethod
+    def _get_or_create(db: Session, asset_id: uuid.UUID, kind: DerivativeKind, fmt: str) -> Derivative:
+        deriv = db.scalar(select(Derivative).where(Derivative.asset_id == asset_id, Derivative.kind == kind))
+        if deriv is None:
+            deriv = Derivative(asset_id=asset_id, kind=kind, format=fmt, attempts=0,
+                               storage_key=derivative_key(asset_id, kind))
+            db.add(deriv)
+        return deriv
+
+    def _set_status(self, task: Task, status: DerivativeStatus, error: str) -> None:
+        try:
+            with self.session_factory() as db:
+                deriv = db.scalar(select(Derivative).where(
+                    Derivative.asset_id == uuid.UUID(task.asset_id), Derivative.kind == DerivativeKind(task.type)))
+                if deriv is not None:
+                    deriv.status = status
+                    deriv.error = error[:2000]
+                    db.commit()
+        except Exception:
+            log.exception("impossible de mettre à jour le dérivé %s de %s", task.type, task.asset_id)
+
+
+def _non_empty(path: str) -> bool:
+    return os.path.exists(path) and os.path.getsize(path) > 0
+
+
+def main() -> None:
+    configure_logging("transcoder")
+    s = get_settings()
+    profile = Profile(
+        threads=s.ffmpeg_threads, thumbnail_width=s.thumbnail_width, proxy_max_height=s.proxy_max_height,
+        proxy_video_codec=s.proxy_video_codec, proxy_crf=s.proxy_crf, proxy_preset=s.proxy_preset,
+        proxy_audio_bitrate=s.proxy_audio_bitrate, max_output_bytes=s.max_derivative_bytes,
+    )
+    queue = get_queue()
+    transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds)
+    run_workers(queue, QUEUE, transcoder.handle, concurrency=s.ffmpeg_concurrency)
+
+
+if __name__ == "__main__":
+    main()
