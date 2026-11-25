@@ -315,7 +315,7 @@ test('classement : cibles autorisées selon le droit « modifier » sur l’orig
 test('en-tête : liens du compte et bouton Déposer selon le profil', async () => {
   const { accountLinks, canUpload } = await import('../../mam/ui/static/js/perm.js');
   assert.deepEqual(accountLinks({ is_admin: false }).map((l) => l.label), ['Mon compte']);
-  assert.deepEqual(accountLinks({ is_admin: true }).map((l) => l.label), ['Mon compte', 'Utilisateurs']);
+  assert.deepEqual(accountLinks({ is_admin: true }).map((l) => l.label), ['Mon compte', 'Utilisateurs', 'Paramètres']);
   assert.equal(canUpload([{ rights: ['read'] }]), false);
   assert.equal(canUpload([{ rights: ['read'] }, { rights: ['read', 'upload'] }]), true);
 });
@@ -411,4 +411,27 @@ test('stockage : résumé du dernier scan', () => {
   assert.equal(scanSummary({ status: 'completed', files_seen: 3, added: 2, updated: 0, missing: 1, restored: 0, skipped: 0 }),
     '3 fichiers média vus · 2 ajoutés · 1 absent');
   assert.match(scanSummary({ status: 'failed', error: 'stockage non monté' }), /^Échec : stockage non monté/);
+});
+
+// --- Format pivot : état et actions sur la fiche, paramètres ----------------------------------------
+import { pivotState } from '../../mam/ui/static/js/views/asset.js';
+import { sizeHint } from '../../mam/ui/static/js/views/settings.js';
+
+const PV = { profile: 'mxf_xdcam_hd422', profiles: [{ id: 'mxf_xdcam_hd422', label: 'MXF XDCAM' }, { id: 'mov_prores_422', label: 'ProRes' }] };
+const vid = (derivatives = []) => ({ status: 'indexed', derivatives });
+
+test('pivot : générer, relancer, régénérer après un changement de format, droits', () => {
+  assert.equal(pivotState(vid(), PV, true).action, 'generate');
+  assert.equal(pivotState(vid(), PV, false).action, null);                                // lecture seule
+  assert.equal(pivotState(vid(), { ...PV, profile: 'none' }, true).text, 'Aucun format pivot configuré');
+  assert.equal(pivotState(vid([{ kind: 'pivot', status: 'failed' }]), PV, true).action, 'retry');
+  const old = pivotState(vid([{ kind: 'pivot', status: 'ready', profile: 'mov_prores_422' }]), PV, true);
+  assert.ok(old.outdated && old.action === 'regenerate' && old.download && old.text === 'ProRes');
+  const same = pivotState(vid([{ kind: 'pivot', status: 'ready', profile: 'mxf_xdcam_hd422', uses_original: true }]), PV, true);
+  assert.equal(same.action, null);
+  assert.match(same.text, /l’original est déjà au format pivot/);
+});
+
+test('pivot : estimation d’espace lisible', () => {
+  assert.equal(sizeHint(375), '≈ 375 Mo par minute de vidéo (22,5 Go par heure)');
 });

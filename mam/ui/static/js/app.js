@@ -14,6 +14,7 @@ import * as jobs from './views/jobs.js';
 import * as library from './views/library.js';
 import * as login from './views/login.js';
 import * as passwordRequired from './views/password-required.js';
+import * as settingsView from './views/settings.js';
 import * as setup from './views/setup.js';
 import * as storages from './views/storages.js';
 import * as upload from './views/upload.js';
@@ -38,6 +39,7 @@ const routes = [
   { path: '/account', view: account, nav: 'account' },
   { path: '/admin/folders', view: folders, nav: 'folders' },
   { path: '/admin/users', view: users, nav: 'users', admin: true },
+  { path: '/admin/settings', view: settingsView, nav: 'settings', admin: true },
 ];
 
 const main = document.getElementById('main');

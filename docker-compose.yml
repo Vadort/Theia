@@ -136,6 +136,7 @@ services:
       FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}
       FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}
       FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-600}
+      PIVOT_TIMEOUT_SECONDS: ${PIVOT_TIMEOUT_SECONDS:-7200}   # format pivot : job plus long
       MAM_ENV: ${MAM_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     group_add: ["${DOCKER_GID:-999}"]   # groupe propriétaire du socket sur l'hôte : accès sans être root

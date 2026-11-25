@@ -12,6 +12,8 @@ from mam.db import get_session
 from mam.logs import configure_logging
 from mam.indexer.probe import ProbeError, run_ffprobe, summarize
 from mam.models import Asset, AssetStatus
+from mam.pivot import get_pivot_settings, request_pivot
+from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
 from mam.reconcile import run_periodically
 from mam.runner import run_workers
@@ -54,6 +56,12 @@ class Indexer:
     def _enqueue_derivatives(self, asset_id: str, kind: str | None) -> None:
         for task_type in DERIVATIVES_BY_KIND.get(kind, ()):
             self.queue.enqueue(DERIVE_QUEUE, task_type, asset_id)
+        if kind == "video":                          # format pivot, si la génération automatique est active
+            with self.session_factory() as db:
+                settings = get_pivot_settings(db)
+                prof = pivot_profile(settings["profile"])
+                if settings["auto"] and prof is not None:
+                    request_pivot(db, self.queue, uuid.UUID(asset_id), prof)
 
     def index(self, asset_id: str) -> str | None:
         """Indexe l'asset ; renvoie le type détecté (video, image…) s'il est indexé."""

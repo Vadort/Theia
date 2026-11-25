@@ -29,6 +29,8 @@ class DerivativeOut(BaseModel):
     status: DerivativeStatus
     progress: int | None = None
     attempts: int = 0
+    profile: str | None = Field(None, description="format pivot : profil utilisé")
+    uses_original: bool = Field(False, description="format pivot : l'original était déjà au format pivot")
     format: str
     width: int | None
     height: int | None

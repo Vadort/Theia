@@ -355,3 +355,24 @@ def test_listener_dies_with_its_parent(tmp_path):
         time.sleep(0.1)
     os.kill(child, 9)
     pytest.fail("écouteur FFmpeg orphelin après la mort du service")
+
+
+@pytest.mark.skipif(not _has_srt(), reason="FFmpeg avec SRT requis")
+def test_listener_stops_even_if_spawning_thread_blocked_signals(tmp_path):
+    """Masque de signaux hérité du fil appelant (tout bloqué) : l'écouteur doit quand même s'arrêter sur SIGTERM."""
+    import signal as sig
+    result = {}
+
+    def spawn():
+        sig.pthread_sigmask(sig.SIG_BLOCK, set(sig.valid_signals()) - {sig.SIGKILL, sig.SIGSTOP})
+        result["p"] = Process(["-mode", "listener", "-passphrase", "phrase-secrete-42", "-i", "srt://0.0.0.0:19562",
+                               "-c", "copy", "-f", "mpegts", str(tmp_path / "o.ts")])
+    t = threading.Thread(target=spawn)
+    t.start()
+    t.join()
+    p = result["p"]
+    blocked = int(next(l for l in open(f"/proc/{p.p.pid}/status") if l.startswith("SigBlk")).split()[1], 16)
+    assert not blocked & (1 << (sig.SIGTERM - 1))
+    started = time.monotonic()
+    p.terminate()
+    assert p.p.poll() is not None and time.monotonic() - started < 5          # arrêt par SIGTERM, sans SIGKILL

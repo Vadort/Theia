@@ -136,6 +136,21 @@ def get_proxy(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depe
     return _derivative(request, db, storage, principal, asset_id, DerivativeKind.PROXY, "proxy vidéo")
 
 
+@router.get("/assets/{asset_id}/pivot", response_class=StreamingResponse)
+def get_pivot(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
+              storage: Annotated[S3Storage, Depends(get_storage)],
+              principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
+    """Fichier au format pivot, en téléchargement. Si la source était déjà au format pivot : l'original."""
+    asset: Asset = _asset_for(db, principal, asset_id, Right.READ)
+    d = next((x for x in asset.derivatives if x.kind is DerivativeKind.PIVOT), None)
+    if d is None or d.status is not DerivativeStatus.READY:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"format pivot non disponible (état : {d.status.value if d else 'absent'})")
+    key = asset.storage_key if d.uses_original else d.storage_key
+    base = asset.filename.rsplit(".", 1)[0] if "." in asset.filename else asset.filename
+    name = asset.filename if d.uses_original else f"{base}_pivot.{d.format}"
+    return _stream(request, storage, key, "application/octet-stream", _attachment(name))
+
+
 def _attachment(filename: str) -> str:
     ascii_name = re.sub(r'[^A-Za-z0-9._-]+', "_", filename).strip("._") or "media"
     return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"

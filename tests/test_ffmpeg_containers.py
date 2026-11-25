@@ -109,8 +109,10 @@ def test_runner_requires_workspace(launcher_server):
 
 # --- Limite globale dans le transcoder ----------------------------------------------------------
 
-def test_transcoder_respects_global_limit_and_queues_extra_jobs():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def test_transcoder_respects_global_limit_and_queues_extra_jobs(tmp_path):
+    # Base SQLite sur fichier, une connexion par fil : avec une connexion unique partagée par 5 fils
+    # (StaticPool), des écritures concurrentes pouvaient se perdre et rendre le test instable.
+    engine = create_engine(f"sqlite:///{tmp_path / 'jobs.db'}", connect_args={"check_same_thread": False, "timeout": 30})
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
     queue = TaskQueue(fakeredis.FakeRedis(decode_responses=True), 2, 60, 3600)

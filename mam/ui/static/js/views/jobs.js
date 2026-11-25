@@ -145,7 +145,7 @@ export async function render({ api, params, main, signal, navigate }) {
   const statusSel = h('select', { name: 'status', id: 'f-status' },
     [['', 'Tous les états'], ...STATUS_ORDER.map((s) => [s, statusLabel(s)])].map(([v, l]) => h('option', { value: v, selected: v === filters.status }, l)));
   const kindSel = h('select', { name: 'kind', id: 'f-kind' },
-    [['', 'Tous les types'], ['thumbnail', 'Vignette'], ['proxy', 'Proxy vidéo']].map(([v, l]) => h('option', { value: v, selected: v === filters.kind }, l)));
+    [['', 'Tous les types'], ['thumbnail', 'Vignette'], ['proxy', 'Proxy vidéo'], ['pivot', 'Format pivot']].map(([v, l]) => h('option', { value: v, selected: v === filters.kind }, l)));
   const form = h('form', { class: 'card inline-form', 'aria-label': 'Filtrer les jobs' },
     h('div', { class: 'field' }, h('label', { for: 'f-status' }, 'État'), statusSel),
     h('div', { class: 'field' }, h('label', { for: 'f-kind' }, 'Type'), kindSel),

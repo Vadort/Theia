@@ -1,6 +1,7 @@
 """Worker FFmpeg : lit la file « derive » et produit vignette JPEG et proxy vidéo."""
 import logging
 import os
+import shutil
 import tempfile
 import time
 import uuid
@@ -14,6 +15,8 @@ from mam.db import get_session
 from mam.logs import configure_logging
 from mam.indexer.probe import ProbeError, run_ffprobe
 from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus
+from mam.pivot import get_pivot_settings
+from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
 from mam.runner import run_workers
 from mam.storage import S3Storage, get_storage
@@ -27,15 +30,16 @@ SPECS = {
     DerivativeKind.THUMBNAIL: ("jpeg", "jpg", "image/jpeg", ("video", "image")),
     DerivativeKind.PROXY: ("mp4", "mp4", "video/mp4", ("video",)),
 }
+# Le format pivot dépend du profil choisi dans les paramètres (mam.pivot) : voir Transcoder.process_pivot.
 
 
 class PermanentError(Exception):
     """Erreur qui ne se résoudra pas en réessayant : le dérivé passe en échec sans nouvelle tentative."""
 
 
-def derivative_key(asset_id: uuid.UUID, kind: DerivativeKind) -> str:
+def derivative_key(asset_id: uuid.UUID, kind: DerivativeKind, extension: str | None = None) -> str:
     """Clé fixe par (asset, type) : relancer un traitement écrase le même objet."""
-    return f"derivatives/{asset_id}/{kind.value}.{SPECS[kind][1]}"
+    return f"derivatives/{asset_id}/{kind.value}.{extension or SPECS[kind][1]}"
 
 
 class Transcoder:
@@ -43,7 +47,9 @@ class Transcoder:
                  profile: Profile, timeout: int = 600,
                  ffmpeg: Callable[[list[str], int], None] = run_ffmpeg,
                  probe: Callable[[str, int], dict] = run_ffprobe,
-                 workspace: Callable | None = None):
+                 workspace: Callable | None = None, pivot_timeout: int = 7200,
+                 pivot_max_bytes: int = 20 * 1024 ** 3, pivot_min_free_bytes: int = 5 * 1024 ** 3,
+                 work_root: str | None = None, free_bytes: Callable[[str], int] | None = None):
         self.session_factory = session_factory
         self.storage = storage
         self.queue = queue
@@ -53,6 +59,11 @@ class Transcoder:
         self.probe = probe
         # Dossier de travail : temporaire local, ou dossier du job dans le volume partagé (conteneurs dédiés).
         self.workspace = workspace or (lambda: tempfile.TemporaryDirectory(prefix="mam-derive-"))
+        self.pivot_timeout = pivot_timeout
+        self.pivot_max_bytes = pivot_max_bytes
+        self.pivot_min_free_bytes = pivot_min_free_bytes
+        self.work_root = work_root or tempfile.gettempdir()
+        self.free_bytes = free_bytes or (lambda path: shutil.disk_usage(path).free)
 
     def handle(self, task: Task) -> None:
         """Traite une tâche et la confirme ou la signale en échec. Ne lève pas d'exception métier."""
@@ -70,6 +81,8 @@ class Transcoder:
             self.queue.ack(task)
 
     def process(self, asset_id: str, kind: DerivativeKind) -> None:
+        if kind is DerivativeKind.PIVOT:
+            return self.process_pivot(asset_id)
         fmt, ext, content_type, accepted = SPECS[kind]
         with self.session_factory() as db:
             asset = db.get(Asset, uuid.UUID(asset_id))
@@ -112,6 +125,88 @@ class Transcoder:
             deriv.size_bytes, deriv.width, deriv.height = size, width, height
             db.commit()
             log.info("%s de %s prêt (%dx%s, %d octets)", kind.value, asset_id, width or 0, height, size)
+
+    def process_pivot(self, asset_id: str) -> None:
+        """Format pivot choisi dans les paramètres. Original conservé ; source déjà au format pivot : l'original
+        sert de pivot (aucune copie). Espace disque vérifié avant (estimation de taille) : pas de job qui sature."""
+        with self.session_factory() as db:
+            settings = get_pivot_settings(db)
+            prof = pivot_profile(settings["profile"])
+            asset = db.get(Asset, uuid.UUID(asset_id))
+            if asset is None or prof is None:
+                log.info("pivot de %s ignoré (asset absent ou aucun format pivot configuré)", asset_id)
+                return
+            if (asset.media_metadata or {}).get("detected_kind") != "video":
+                log.info("pivot non pris en charge pour %s (pas une vidéo), tâche ignorée", asset_id)
+                return
+            deriv = self._get_or_create(db, asset.id, DerivativeKind.PIVOT, prof.extension)
+            old_key, old_uses_original = deriv.storage_key, deriv.uses_original
+            deriv.storage_key = derivative_key(asset.id, DerivativeKind.PIVOT, prof.extension)
+            deriv.format, deriv.profile, deriv.uses_original = prof.extension, prof.id, False
+            deriv.status, deriv.error, deriv.progress = DerivativeStatus.PROCESSING, None, 0
+            deriv.attempts += 1
+            db.commit()
+
+            def fail(message: str) -> None:
+                deriv.status, deriv.error = DerivativeStatus.FAILED, message[:2000]
+                db.commit()
+                log.info("pivot de %s : échec définitif : %s", asset_id, message)
+
+            estimate = prof.estimate_bytes(asset.duration_seconds)
+            needed = asset.size_bytes + estimate + self.pivot_min_free_bytes
+            free = self.free_bytes(self.work_root)
+            if free < needed:
+                return fail(f"espace disque insuffisant pour le format pivot : environ {needed / 1024 ** 3:.1f} Go "
+                            f"nécessaires (dont {self.pivot_min_free_bytes / 1024 ** 3:.0f} Go de réserve), "
+                            f"{free / 1024 ** 3:.1f} Go libres ; libérer de l'espace puis relancer")
+            if estimate > self.pivot_max_bytes:
+                return fail(f"pivot estimé à {estimate / 1024 ** 3:.1f} Go : au-delà de PIVOT_MAX_BYTES "
+                            f"({self.pivot_max_bytes / 1024 ** 3:.0f} Go)")
+            try:
+                with self.workspace() as work:
+                    src = os.path.join(work, "source")
+                    dst = os.path.join(work, f"pivot.{prof.extension}")
+                    with open(src, "wb") as f:
+                        self.storage.download(asset.storage_key, f)
+                    try:
+                        info = self.probe(src, self.timeout)
+                    except ProbeError as exc:
+                        raise PermanentError(f"source illisible : {exc}") from exc
+                    if prof.matches(info):
+                        deriv.uses_original, deriv.size_bytes, (deriv.width, deriv.height) = True, asset.size_bytes, (1920, 1080)
+                        deriv.status, deriv.progress = DerivativeStatus.READY, 100
+                        db.commit()
+                        self._drop_old(old_key, old_uses_original, deriv.storage_key, replaced_by_original=True)
+                        log.info("pivot de %s : l'original est déjà au format %s", asset_id, prof.id)
+                        return
+                    video = next((x for x in info.get("streams", []) if x.get("codec_type") == "video"), {})
+                    progress = self._progress_writer(deriv.id) if asset.duration_seconds else None
+                    self.ffmpeg(prof.args(src, dst, video.get("r_frame_rate"), self.profile.threads, self.pivot_max_bytes),
+                                self.pivot_timeout, on_progress=progress, duration=asset.duration_seconds)
+                    if not _non_empty(dst):
+                        raise PermanentError("FFmpeg n'a produit aucune sortie")
+                    size = os.path.getsize(dst)
+                    if size >= self.pivot_max_bytes:
+                        raise PermanentError(f"pivot tronqué : limite PIVOT_MAX_BYTES ({self.pivot_max_bytes}) atteinte")
+                    width, height = self._dimensions(dst)
+                    with open(dst, "rb") as f:
+                        self.storage.put(deriv.storage_key, f, prof.mime)
+            except (PermanentError, FFmpegError) as exc:
+                return fail(str(exc))
+            deriv.status, deriv.progress = DerivativeStatus.READY, 100
+            deriv.size_bytes, deriv.width, deriv.height = size, width, height
+            db.commit()
+            self._drop_old(old_key, old_uses_original, deriv.storage_key)
+            log.info("pivot de %s prêt (%s, %d octets)", asset_id, prof.id, size)
+
+    def _drop_old(self, old_key: str | None, old_uses_original: bool, new_key: str, replaced_by_original: bool = False) -> None:
+        """Ancien fichier pivot devenu inutile (autre extension, ou l'original sert désormais de pivot) : supprimé
+        après l'enregistrement du nouveau. Jamais un original (clé hors de « derivatives/ »)."""
+        if old_key and not old_uses_original and (old_key != new_key or replaced_by_original) and old_key.startswith("derivatives/"):
+            try:
+                self.storage.delete(old_key)
+            except Exception:
+                log.warning("ancien fichier pivot non supprimé", extra={"key": old_key})
 
     def _render(self, kind: DerivativeKind, src: str, dst: str, media_kind: str, duration: float | None,
                 deriv_id: uuid.UUID | None = None) -> None:
@@ -164,8 +259,9 @@ class Transcoder:
     def _get_or_create(db: Session, asset_id: uuid.UUID, kind: DerivativeKind, fmt: str) -> Derivative:
         deriv = db.scalar(select(Derivative).where(Derivative.asset_id == asset_id, Derivative.kind == kind))
         if deriv is None:
+            ext = fmt if kind is DerivativeKind.PIVOT else None
             deriv = Derivative(asset_id=asset_id, kind=kind, format=fmt, attempts=0,
-                               storage_key=derivative_key(asset_id, kind))
+                               storage_key=derivative_key(asset_id, kind, ext))
             db.add(deriv)
         return deriv
 
@@ -200,9 +296,14 @@ def main() -> None:
     if s.ffmpeg_runner == "docker":
         transcoder, slots, threads = _docker_mode(s, queue, profile)
     else:
-        transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds)
+        transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds, **_pivot_kwargs(s))
         slots, threads = None, s.ffmpeg_concurrency
     run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots)
+
+
+def _pivot_kwargs(s) -> dict:
+    return {"pivot_timeout": s.pivot_timeout_seconds, "pivot_max_bytes": s.pivot_max_bytes,
+            "pivot_min_free_bytes": s.pivot_min_free_bytes}
 
 
 def _docker_mode(s, queue, profile):
@@ -221,7 +322,7 @@ def _docker_mode(s, queue, profile):
     log.info("jobs FFmpeg en conteneurs dédiés", extra={"event": "ffmpeg_runner_docker", "effective_limit": limit,
                                                         "capacity": capacity})
     transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds,
-                            ffmpeg=runner, workspace=runner.workspace)
+                            ffmpeg=runner, workspace=runner.workspace, work_root=s.ffmpeg_work_root, **_pivot_kwargs(s))
     # Autant de fils que de places : chacun attend une place avant de prendre une tâche.
     return transcoder, SlotPool(queue.r, limit), limit
 

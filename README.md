@@ -24,6 +24,7 @@ mam/
   ingest/connectors.py # interface commune des connecteurs d'ingest et registre
   ingest/srt.py      # connecteur SRT (écoute, chiffrement, diagnostic)
   ingest/recorder.py # service ingest : réception, enregistrement, finalisation sans doublon
+  pivot.py           # format pivot : profils (MXF XDCAM HD422 par défaut, DNxHR, ProRes), réglage, demande
   storages/          # stockages SMB/NFS : validation et montage (spec, mounter), fichiers en place (files), scans (scanner)
 migrations/          # Alembic
 tests/               # pytest
@@ -52,6 +53,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `INDEXER_CPUS` / `INDEXER_MEMORY` | limites Compose du conteneur indexer (défauts 0.5, 256m) |
 | `TRANSCODER_CPUS` / `TRANSCODER_MEMORY` | limites Compose de chaque conteneur transcoder (défauts 2, 1g) |
 | `FFMPEG_RUNNER` / `LAUNCHER_TOKEN` / `FFMPEG_MAX_CONTAINERS` / `FFMPEG_CONTAINER_CPUS` / `FFMPEG_CONTAINER_MEMORY` / `FFMPEG_CONTAINER_PIDS` / `DOCKER_GID` | jobs FFmpeg en conteneurs dédiés, voir « Jobs FFmpeg en conteneurs dédiés » |
+| `PIVOT_TIMEOUT_SECONDS` (7200) / `PIVOT_MAX_BYTES` (20 Gio) / `PIVOT_MIN_FREE_BYTES` (5 Gio) | format pivot : durée maximale d'un transcodage (appliquée aussi par le lanceur), taille maximale d'un fichier pivot, espace disque à préserver ; voir « Format pivot » |
 | `MOUNTER_TOKEN` / `STORAGE_HOST_ROOT` (./storages) / `STORAGE_STABLE_SECONDS` (60) / `STORAGE_MEDIA_EXTENSIONS` / `STORAGE_SCAN_MAX_FILES` (100000) / `STORAGE_MAX_STORAGES` (20) | stockages SMB/NFS : jeton API ↔ service de montage, dossier de l'hôte des montages, délai avant indexation d'un fichier, extensions indexées, limites ; voir « Stockages SMB/NFS » |
 | `INGEST_PORT_MIN` / `INGEST_PORT_MAX` (9000–9003) / `INGEST_BIND` (127.0.0.1) / `INGEST_PUBLIC_HOST` / `INGEST_MAX_DURATION_SECONDS` (14400) / `INGEST_MAX_BYTES` (4 Gio) / `INGEST_MIN_FREE_BYTES` (2 Gio) / `INGEST_WORK_ROOT` (/ingest) | ingest SRT : plage de ports UDP d'écoute, adresse publiée, adresse affichée aux émetteurs, limites par enregistrement et espace disque à préserver ; voir « Ingest de flux SRT » |
 | `MAM_ENV` | environnement inscrit dans le champ `environment` de chaque log JSON (défaut `development` ; mettre `production` en production) |
@@ -210,13 +212,14 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 | Écran | Accessible à | Contenu |
 |---|---|---|
 | Connexion | tous | messages distincts : identifiants refusés, trop de tentatives, session expirée, déconnexion |
-| En-tête (toutes les pages) | connectés | navigation **Accueil · Médias · Jobs · Ingest** (administrateurs et droit de dépôt) **· Stockage** (administrateurs) **· Dossiers** (gestion, administrateurs et responsables) **· Activité** ; **recherche** de médias (touche `/`) ouvrant les résultats dans « Médias » ; bouton **Déposer** (droit de dépôt) ; compte : « Mon compte », « Utilisateurs » (administrateurs), déconnexion |
+| En-tête (toutes les pages) | connectés | navigation **Accueil · Médias · Jobs · Ingest** (administrateurs et droit de dépôt) **· Stockage** (administrateurs) **· Dossiers** (gestion, administrateurs et responsables) **· Activité** ; **recherche** de médias (touche `/`) ouvrant les résultats dans « Médias » ; bouton **Déposer** (droit de dépôt) ; compte : « Mon compte », « Utilisateurs » et « Paramètres » (administrateurs), déconnexion |
 | Accueil | connectés | point d'entrée vers les quatre espaces : recherche, médias par statut, jobs par état (lien vers les échecs à relancer), dossiers accessibles avec votre niveau d'accès, derniers médias, état des services |
 | Médias | connectés | arborescence, recherche, filtres type et statut, tri, pagination serveur, vues liste et vignettes, mode dégradé signalé ; classement par glisser-déposer d'un média sur un dossier (cibles acceptées et refusées signalées pendant le glissement ; droit « Modification » sur les deux dossiers) |
 | Fiche média | droit `read` | lecteur vidéo (proxy) et vignette, téléchargement de l'original, statut d'indexation et des jobs avec avancement, métadonnées techniques et **métadonnées personnalisées** (paires clé/valeur lisibles par tous, ajoutées, modifiées ou retirées avec le droit `edit` ; erreurs signalées par champ ; actualisation automatique suspendue pendant la saisie), actualisation automatique pendant le traitement, relance globale ou par job — vignette, proxy (`edit`), suppression confirmée (`delete`) |
 | Jobs | connectés (jobs des médias lisibles) | générations de vignettes et transcodages des proxys : état, avancement, tentatives, dernière erreur, média associé ; compteurs par état, filtres, pagination serveur, actualisation automatique. Relance d'un job en échec (`edit`) par le bouton « Relancer » ou par le menu contextuel (clic droit, touche Menu ou Maj+F10) |
 | Ingest | administrateurs (configuration) ; droit `upload` sur le dossier cible (adresse de connexion) ; droit `read` (suivi) | sources SRT : état (en écoute, réception en cours avec durée, taille et débit, erreur, service injoignable), diagnostic des connexions refusées (phrase secrète incorrecte), adresse à saisir dans l'émetteur ; création, modification, activation, suppression confirmée (administrateurs) avec erreurs par champ ; enregistrements : état, durée, taille, raison de fin, erreur, lien vers le média créé, relance de l'envoi d'un enregistrement en échec ; actualisation automatique |
 | Stockage | administrateurs | partages SMB et exports NFS : état du montage (monté, erreur expliquée, service injoignable), espace libre, médias indexés et absents ; connexion et modification avec erreurs par champ (mot de passe jamais réaffiché) ; parcours des dossiers et fichiers avec leur état dans le MAM ; « Indexer maintenant » et indexation automatique périodique ; démontage, suppression confirmée (refusée tant que des médias y sont indexés). La fiche média indique l'emplacement physique et signale un fichier absent |
+| Paramètres | administrateurs | **format pivot** : profil (MXF XDCAM HD422 par défaut, MXF DNxHR HQ, MOV ProRes 422, ou aucun) avec description et taille estimée par minute, génération automatique des nouvelles vidéos ; la fiche média affiche l'état du pivot (avancement, format, « l'original est déjà au format pivot »), le téléchargement, « Générer le pivot », « Relancer le pivot » et « Régénérer au format actuel » (droit `edit`) |
 | Déposer | droit `upload` sur au moins un dossier | plusieurs fichiers, progression, annulation, nouvelle tentative, suivi jusqu'à l'indexation |
 | Activité | connectés ; journal d'audit pour les administrateurs | services, traitements en attente ou en échec, audit filtrable |
 | Dossiers et droits | administrateurs et responsables de dossier | création, renommage, suppression, rôles par utilisateur, exceptions `none` |
@@ -491,6 +494,26 @@ ffmpeg -re -f lavfi -i testsrc=duration=30:size=1280x720:rate=25 -f lavfi -i sin
 `linger=3` : à la fin, l'émetteur FFmpeg attend que ses derniers paquets soient partis avant de raccrocher. Sans cela (valeur par défaut de SRT en direct), environ 1 à 2 s de fin de flux sont perdues **côté émetteur** ; le MAM enregistre tout ce qu'il reçoit (mesuré : 250/250 images avec `linger=3`, 210/250 sans).
 
 Ports : Compose publie `INGEST_PORT_MIN`–`INGEST_PORT_MAX`/**UDP** sur `INGEST_BIND` (défaut `127.0.0.1`, local uniquement). Recevoir depuis le réseau demande `INGEST_BIND=0.0.0.0` **et** l'ouverture de ces ports UDP au pare-feu : décision d'exploitation à prendre explicitement ; ne pas les exposer sur Internet sans filtrage des adresses sources. **Kubernetes** : service `ingest` pas encore fourni (il faudrait un Service UDP de type NodePort ou LoadBalancer et un volume pour `/ingest`).
+
+## Format pivot
+
+Version normalisée (mezzanine) de chaque vidéo, produite **à côté de l'original, toujours conservé tel quel**. Choix dans **Paramètres** (administrateurs, audité) ; **MXF par défaut**. Tests : `tests/test_pivot.py` (dont un vrai transcodage MXF XDCAM HD422), parcours e2e « Format pivot ».
+
+| Profil | Conteneur / codec | Taille indicative |
+|---|---|---|
+| `mxf_xdcam_hd422` (**défaut**) | MXF OP1a, MPEG-2 4:2:2 50 Mbit/s (XDCAM HD422) | ~375 Mo/min |
+| `mxf_dnxhr_hq` | MXF OP1a, Avid DNxHR HQ 8 bits 4:2:2 | ~1,4 Go/min |
+| `mov_prores_422` | QuickTime MOV, Apple ProRes 422 10 bits | ~1,1 Go/min |
+| `none` | pas de format pivot | — |
+
+| Point | Comportement |
+|---|---|
+| Normalisation | 1920×1080 (image entière, bandes si besoin), cadence de diffusion conservée (25, 50, 24, 23,976, 29,97, 59,94 i/s ; sinon 25), audio PCM 24 bits 48 kHz, toutes les pistes (mono, stéréo, 5.1). Arguments FFmpeg construits à partir de valeurs fixes (`mam/pivot.py`). |
+| Déclenchement | Automatique après l'indexation d'une vidéo si l'option est active (défaut), sinon depuis la fiche (« Générer le pivot », droit `edit`, `POST /assets/{id}/pivot`). Un changement de profil **ne retraite pas** les médias existants (charge, espace) : la fiche signale l'ancien format et propose « Régénérer au format actuel ». |
+| Exécution | Dérivé `pivot` traité par le worker transcoder dans les **conteneurs FFmpeg dédiés (8 au plus, limite globale)**, avec avancement (page Jobs, type « Format pivot »), relance et erreurs comme les autres jobs. Durée maximale `PIVOT_TIMEOUT_SECONDS`, taille maximale `PIVOT_MAX_BYTES`. |
+| Espace disque | Avant chaque transcodage : taille estimée (débit × durée) + source + `PIVOT_MIN_FREE_BYTES` doivent tenir dans l'espace libre, sinon le job échoue tout de suite avec un message clair (rien n'est lancé). |
+| Source déjà au format | Conteneur, codec, échantillonnage et 1920×1080 identiques au profil : pas de transcodage, **l'original sert de pivot** (aucune copie, rien à supprimer). |
+| Accès | Téléchargement `GET /assets/{id}/pivot` (droit `read`, jeton média), nommé `<nom>_pivot.<ext>`. Supprimer le média supprime le fichier pivot (jamais l'original sur un stockage réseau). |
 
 ## Stockages SMB/NFS
 

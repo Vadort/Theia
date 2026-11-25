@@ -158,7 +158,9 @@ await step('Bibliothèque : liste, vignettes, filtre statut, recherche', async (
 });
 await step('Fiche média : dérivés prêts, actions selon les droits (éditeur : pas de suppression)', async () => {
   await go(`#/assets/${goodId}`);
-  await waitFor('document.querySelector("main").innerText.includes("Proxy vidéo") && document.querySelectorAll(".badge-ready").length === 2', 'dérivés', 30000);
+  // vignette et proxy prêts (le format pivot, plus long, est vérifié par son propre parcours)
+  const ready = (label) => `[...document.querySelectorAll(".steps li")].some(li => li.innerText.startsWith(${JSON.stringify(label)}) && li.querySelector(".badge-ready"))`;
+  await waitFor(`${ready('Vignette')} && ${ready('Proxy vidéo')}`, 'dérivés', 30000);
   assert(!(await has('Supprimer')) && !(await has('Relancer le traitement')), 'actions inattendues');
   const t = await text();
   assert(t.includes('640 × 360') && t.includes('h264'), 'métadonnées');
@@ -410,12 +412,41 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await waitFor('[...document.querySelectorAll("a")].some(a => a.textContent === "Ouvrir le média")', 'lien vers le média');
   await js('[...document.querySelectorAll("a")].find(a => a.textContent === "Ouvrir le média").click(); true');
   await waitFor('document.querySelector("h1")?.textContent === "demo plateau"', 'fiche du média indexé en place');
-  await waitFor('document.querySelector("main").innerText.includes("Reportages/demo_plateau.mp4") && [...document.querySelectorAll(".steps .badge")].filter(b => b.textContent === "Prêt").length === 2', 'emplacement et dérivés', 60000);
+  await waitFor('document.querySelector("main").innerText.includes("Reportages/demo_plateau.mp4") && [...document.querySelectorAll(".steps li")].filter(li => /^(Vignette|Proxy vidéo)/.test(li.innerText) && li.querySelector(".badge-ready")).length === 2', 'emplacement et dérivés', 60000);
   await shot('15d-stockage-media');
   // suppression du stockage refusée tant qu'un média y est indexé (contrôle serveur)
   const sid = await js('fetch("/storages", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(d => d.items[0].id)');
   const st = await js(`fetch('/storages/${sid}', {method: 'DELETE', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
   assert(st === 409, `suppression du stockage avec média : ${st}`);
+});
+await step('Format pivot : MXF par défaut, pivot produit et téléchargeable, changement de format puis régénération', async () => {
+  await go('#/admin/settings');
+  await waitFor('document.querySelector("#pv-mxf_xdcam_hd422")?.checked === true', 'MXF coché par défaut');
+  assert((await text()).includes('Par défaut') && (await text()).includes('375 Mo par minute'), 'profil par défaut et estimation');
+  await shot('16a-parametres-pivot');
+  // média indexé en place à l'étape « Stockage » : pivot MXF généré automatiquement
+  const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}';
+  const aid = await js(`fetch('/assets?q=demo%20plateau', ${auth}).then(r => r.json()).then(d => d.items[0].id)`);
+  await go(`#/assets/${aid}`);
+  await waitFor('[...document.querySelectorAll(".steps li")].some(li => li.innerText.includes("Format pivot") && li.innerText.includes("Prêt") && li.innerText.includes("MXF OP1a"))', 'pivot MXF prêt', 90000);
+  const head = await js(`(async () => { const a = [...document.querySelectorAll(".steps a")].find(x => x.textContent === "Télécharger");
+    const r = await fetch(a.href); const b = new Uint8Array(await r.arrayBuffer()); return r.status + ":" + [...b.slice(0, 4)].map(x => x.toString(16).padStart(2, "0")).join(""); })()`);
+  assert(head === '200:060e2b34', `fichier pivot : ${head}`);            // clé d'en-tête SMPTE d'un fichier MXF
+  await shot('16b-pivot-pret');
+  // changement de profil : l'ancien pivot est signalé, régénération à la demande
+  await go('#/admin/settings');
+  await waitFor('document.querySelector("#pv-mov_prores_422")', 'profils');
+  await js('document.querySelector("#pv-mov_prores_422").click(); document.querySelector("#pv-auto").checked = false; document.querySelector("main form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Paramètres enregistrés") && document.querySelector("main").innerText.includes("à la demande")', 'paramètres enregistrés');
+  await go(`#/assets/${aid}`);
+  await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Régénérer au format actuel")', 'proposition de régénération');
+  await click('Régénérer au format actuel');
+  await waitFor('[...document.querySelectorAll(".steps li")].some(li => li.innerText.includes("Format pivot") && li.innerText.includes("Prêt") && li.innerText.includes("ProRes"))', 'pivot ProRes prêt', 90000);
+  await shot('16c-pivot-regenere');
+  await go('#/admin/settings');
+  await waitFor('document.querySelector("#pv-mxf_xdcam_hd422")', 'profils 2');
+  await js('document.querySelector("#pv-mxf_xdcam_hd422").click(); document.querySelector("#pv-auto").checked = true; document.querySelector("main form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("génération automatique")', 'retour au profil par défaut');
 });
 await step('Niveaux d’accès : l’admin interdit « Actualités » au lecteur, qui ne voit plus ni le dossier ni ses médias', async () => {
   const actu = await js('fetch("/folders", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)');

@@ -56,7 +56,8 @@ class Settings:
         self.cpus = float(_env("FFMPEG_CONTAINER_CPUS", "1"))
         self.memory = parse_memory(_env("FFMPEG_CONTAINER_MEMORY", "768m"))
         self.pids = int(_env("FFMPEG_CONTAINER_PIDS", "128"))
-        self.max_timeout = int(_env("FFMPEG_TIMEOUT_SECONDS", "600")) + 60
+        # Le format pivot (job long) a sa propre durée maximale : la plus grande des deux s'applique.
+        self.max_timeout = max(int(_env("FFMPEG_TIMEOUT_SECONDS", "600")), int(_env("PIVOT_TIMEOUT_SECONDS", "7200"))) + 60
         self.user = _env("FFMPEG_CONTAINER_USER", "10001:10001")
         self.work_root = _env("FFMPEG_WORK_ROOT", WORK_ROOT).rstrip("/")
 

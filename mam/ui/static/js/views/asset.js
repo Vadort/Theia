@@ -17,7 +17,24 @@ export function isProcessing(asset) {
   if (ACTIVE.has(asset.status)) return true;
   if (asset.status !== 'indexed') return false;
   const expected = EXPECTED[asset.media_metadata?.detected_kind] || [];
+  if (asset.derivatives.some((d) => d.kind === 'pivot' && ACTIVE.has(d.status))) return true;   // pivot en cours
   return expected.some((k) => { const d = asset.derivatives.find((x) => x.kind === k); return !d || ACTIVE.has(d.status); });
+}
+
+/** Ligne « Format pivot » : état et actions possibles (sans DOM, testable). */
+export function pivotState(asset, settings, canEdit) {
+  const d = asset.derivatives.find((x) => x.kind === 'pivot');
+  const configured = settings && settings.profile !== 'none';
+  const label = (id) => settings?.profiles?.find((p) => p.id === id)?.label || id;
+  if (!d) {
+    return { status: null, text: configured ? 'Pas encore généré' : 'Aucun format pivot configuré',
+      action: canEdit && configured && asset.status === 'indexed' ? 'generate' : null, target: configured ? label(settings.profile) : null };
+  }
+  const outdated = configured && d.status === 'ready' && d.profile && d.profile !== settings.profile;
+  return { status: d.status, derivative: d, download: d.status === 'ready',
+    text: d.status === 'ready' ? (d.uses_original ? `${label(d.profile)} — l’original est déjà au format pivot` : label(d.profile)) : null,
+    outdated, action: !canEdit ? null : d.status === 'failed' ? 'retry' : outdated ? 'regenerate' : null,
+    target: configured ? label(settings.profile) : null };
 }
 
 /** Ce que l'aperçu peut montrer : video (proxy prêt), image (vignette prête), pending, failed ou none. */
@@ -83,6 +100,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let tokenError = null;
   let preview = { key: null, node: null };   // conservé tant que l'état ne change pas : la vidéo n'est pas relancée
   let custom = { key: null, section: null };  // idem : une saisie en cours survit à l'actualisation automatique
+  const pivotSettings = await api.pivotSettings(signal).catch(() => null);   // libellés et format attendu
   const msg = h('div', { 'aria-live': 'polite' });
   const loadToken = async () => {
     try { token = await mediaToken(api); tokenError = null; } catch (err) { tokenError = err; }
@@ -176,13 +194,14 @@ export async function render({ api, state, args, main, signal, navigate }) {
       // Relance de ce seul job (vignette ou proxy) ; l'API vérifie le droit de modification.
       const retryOne = d && d.status === 'failed' && can(rights, 'edit')
         ? h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: async (e) => {
-          busy(e.currentTarget, true, 'Relance…');
+          const btn = e.currentTarget;          // null après le premier await : conservé ici
+          busy(btn, true, 'Relance…');
           try {
             await api.retryJob(d.id);
             formMessage(msg, 'ok', `Relance demandée : ${KIND_LABELS[kind].toLowerCase()}.`);
             delay = 4000;
             draw(await api.asset(asset.id, signal));
-          } catch (err) { busy(e.currentTarget, false); formMessage(msg, 'error', err.message); }
+          } catch (err) { busy(btn, false); formMessage(msg, 'error', err.message); }
         } }, `Relancer ${kind === 'proxy' ? 'le proxy' : 'la vignette'}`) : null;
       const progress = d && d.status === 'processing' && d.progress !== null && d.progress !== undefined
         ? h('span', { class: 'job-progress' }, h('progress', { max: '100', value: String(d.progress), 'aria-label': `Avancement : ${d.progress} %` }), ` ${d.progress} %`) : null;
@@ -191,6 +210,31 @@ export async function render({ api, state, args, main, signal, navigate }) {
           d && d.status === 'ready' ? ` ${d.format.toUpperCase()} · ${d.width ?? '?'}×${d.height ?? '?'} · ${formatBytes(d.size_bytes)}` : '',
           d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '', retryOne ? ' ' : '', retryOne));
     });
+    // Format pivot (vidéos) : état, format, téléchargement, génération à la demande ou relance.
+    let pivotRow = null;
+    if (meta.detected_kind === 'video') {
+      const pv = pivotState(asset, pivotSettings, can(rights, 'edit'));
+      const d = pv.derivative;
+      const act = async (e, fn, ok) => {
+        const btn = e.currentTarget;            // null après le premier await : conservé ici
+        busy(btn, true, 'Demande…');
+        try { await fn(); formMessage(msg, 'ok', ok); delay = 4000; draw(await api.asset(asset.id, signal)); }
+        catch (err) { busy(btn, false); formMessage(msg, 'error', err.message); }
+      };
+      const button = pv.action === 'retry'
+        ? h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: (e) => act(e, () => api.retryJob(d.id), 'Relance demandée : format pivot.') }, 'Relancer le pivot')
+        : pv.action ? h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: (e) => act(e, () => api.requestPivot(asset.id), `Pivot demandé (${pv.target}).`) },
+          pv.action === 'regenerate' ? 'Régénérer au format actuel' : 'Générer le pivot') : null;
+      const progress = d && d.status === 'processing' && d.progress !== null && d.progress !== undefined
+        ? h('span', { class: 'job-progress' }, h('progress', { max: '100', value: String(d.progress), 'aria-label': `Avancement du pivot : ${d.progress} %` }), ` ${d.progress} %`) : null;
+      pivotRow = h('li', {}, h('span', {}, h('strong', {}, KIND_LABELS.pivot)),
+        h('span', {}, d ? statusBadge(d.status) : h('span', { class: 'help' }, pv.text), progress,
+          d && d.status === 'ready' ? ` ${pv.text}${d.uses_original ? '' : ` · ${formatBytes(d.size_bytes)}`}` : '',
+          pv.outdated ? h('span', { class: 'help' }, ` (format actuel : ${pv.target})`) : '',
+          d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '',
+          pv.download && token && !tokenError ? [' ', h('a', { href: mediaUrl(asset.id, 'pivot', token), download: '' }, 'Télécharger')] : null,
+          button ? ' ' : '', button));
+    }
     const key = JSON.stringify([previewState(asset), Boolean(tokenError)]);
     if (key !== preview.key) {
       const reload = async () => { preview.key = null; state.media = null; await loadToken(); draw(await api.asset(asset.id, signal)); };
@@ -226,7 +270,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
           h('ul', { class: 'steps' },
             h('li', {}, h('strong', {}, 'Indexation (métadonnées)'),
               h('span', {}, statusBadge(asset.status), asset.error ? h('span', { class: 'field-error' }, ` ${asset.error}`) : '')),
-            derivRows),
+            derivRows, pivotRow),
           asset.status === 'indexed' && !expected.length ? h('p', { class: 'help' }, 'Aucun dérivé n’est produit pour ce type de média.') : null,
           isProcessing(asset) ? h('p', { class: 'help', role: 'status' }, 'Traitement en cours : cette fiche s’actualise automatiquement.') : null,
           h('p', { class: 'help' }, `Dernière mise à jour : ${formatDate(asset.updated_at)}. `,

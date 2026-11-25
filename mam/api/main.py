@@ -19,6 +19,7 @@ from mam.api.folder_routes import router as folder_router
 from mam.api.ingest_routes import router as ingest_router
 from mam.api.job_routes import router as job_router
 from mam.api.media_routes import router as media_router
+from mam.api.settings_routes import router as settings_router
 from mam.api.storage_routes import router as storage_router
 from mam.api.token_routes import router as token_router
 from mam.logs import configure_logging, log_context
@@ -41,6 +42,7 @@ app.include_router(media_router)
 app.include_router(job_router)
 app.include_router(ingest_router)
 app.include_router(storage_router)
+app.include_router(settings_router)
 
 # Interface web : fichiers statiques servis par l'API (même origine, aucun service supplémentaire).
 UI_DIR = Path(__file__).resolve().parent.parent / "ui" / "static"

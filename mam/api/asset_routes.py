@@ -18,6 +18,8 @@ from mam.auth import Principal
 from mam.config import get_settings
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder
 from mam.permissions import ALL_RIGHTS, Right, default_folder, effective_rights, readable_folder_ids
+from mam.pivot import get_pivot_settings, request_pivot
+from mam.pivot import profile as pivot_profile
 from mam.queue import TaskQueue, get_queue
 from mam.schemas import AssetDetailOut, AssetOut, RetryOut, SearchItemOut, SearchOut
 from mam.search.index import SearchIndex, get_search_index
@@ -225,6 +227,35 @@ def move_asset(asset_id: uuid.UUID, body: MoveIn, db: Annotated[Session, Depends
     return asset
 
 
+class PivotRequestOut(BaseModel):
+    queued: bool
+    profile: str
+
+
+@router.post("/assets/{asset_id}/pivot", response_model=PivotRequestOut, status_code=status.HTTP_202_ACCEPTED)
+def request_asset_pivot(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                        queue: Annotated[TaskQueue, Depends(get_queue)],
+                        principal: Annotated[Principal, Depends(require_scope("edit"))]) -> PivotRequestOut:
+    """Génère (ou régénère, par exemple après un changement de format) le pivot d'une vidéo. Droit `edit`.
+    409 : aucun format pivot configuré, média non vidéo ou non indexé, pivot déjà en cours."""
+    asset = _asset_for(db, principal, asset_id, Right.EDIT)
+    prof = pivot_profile(get_pivot_settings(db)["profile"])
+    if prof is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "aucun format pivot n'est configuré (Paramètres)")
+    if asset.status is not AssetStatus.INDEXED or (asset.media_metadata or {}).get("detected_kind") != "video":
+        raise HTTPException(status.HTTP_409_CONFLICT, "le format pivot concerne les vidéos indexées")
+    try:
+        queued = request_pivot(db, queue, asset.id, prof)
+    except Exception as exc:
+        log.exception("pivot : file indisponible", extra={"asset_id": str(asset.id)})
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "file de tâches indisponible ; réessayer") from exc
+    if not queued:
+        raise HTTPException(status.HTTP_409_CONFLICT, "pivot déjà en cours de génération")
+    audit_event(db, "asset_pivot_requested", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                profile=prof.id, token_id=str(principal.token.id) if principal.token else None)
+    return PivotRequestOut(queued=True, profile=prof.id)
+
+
 MAX_METADATA_ITEMS, MAX_KEY_LEN, MAX_VALUE_LEN = 50, 64, 2000
 
 
@@ -305,7 +336,8 @@ def delete_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     """Supprime l'asset, ses dérivés (base) puis ses fichiers (stockage, au mieux).
     Base d'abord : un échec de suppression S3 laisse au pire un fichier orphelin, jamais un asset sans fichier."""
     asset = _asset_for(db, principal, asset_id, Right.DELETE)
-    keys = [asset.storage_key] + [d.storage_key for d in asset.derivatives]
+    # Un pivot qui réutilise l'original n'a pas de fichier propre.
+    keys = [asset.storage_key] + [d.storage_key for d in asset.derivatives if not d.uses_original]
     folder_id = asset.folder_id
     db.delete(asset)
     db.commit()

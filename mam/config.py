@@ -30,6 +30,10 @@ class Settings:
     launcher_url: str = field(default_factory=lambda: _env("LAUNCHER_URL", "http://ffmpeg-launcher:8090"))
     launcher_token: str = field(default_factory=lambda: _env("LAUNCHER_TOKEN"))
     ffmpeg_work_root: str = field(default_factory=lambda: _env("FFMPEG_WORK_ROOT", "/work"))
+    # Format pivot (dérivé lourd) : durée, taille maximale, espace disque à préserver
+    pivot_timeout_seconds: int = field(default_factory=lambda: int(_env("PIVOT_TIMEOUT_SECONDS", "7200")))
+    pivot_max_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MAX_BYTES", str(20 * 1024 ** 3))))
+    pivot_min_free_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MIN_FREE_BYTES", str(5 * 1024 ** 3))))
     max_derivative_bytes: int = field(default_factory=lambda: int(_env("MAX_DERIVATIVE_BYTES", str(200 * 1024 * 1024))))
     thumbnail_width: int = field(default_factory=lambda: int(_env("THUMBNAIL_WIDTH", "320")))
     proxy_max_height: int = field(default_factory=lambda: int(_env("PROXY_MAX_HEIGHT", "720")))

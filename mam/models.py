@@ -76,6 +76,7 @@ class Asset(Base):
 class DerivativeKind(str, enum.Enum):
     THUMBNAIL = "thumbnail"
     PROXY = "proxy"
+    PIVOT = "pivot"           # format pivot (mezzanine) choisi dans les paramètres
 
 
 class DerivativeStatus(str, enum.Enum):
@@ -113,6 +114,10 @@ class Derivative(Base):
     # Avancement 0-100 pendant le traitement (proxy : lu sur la sortie -progress de FFmpeg). Écrit par un
     # UPDATE direct, volontairement hors outbox : l'avancement n'est pas indexé dans Elasticsearch.
     progress: Mapped[int | None] = mapped_column(SmallInteger)
+    # Format pivot : profil utilisé (mam.pivot.PROFILES) ; uses_original : la source était déjà au format
+    # pivot, l'original sert de pivot (aucun fichier dérivé, rien à supprimer).
+    profile: Mapped[str | None] = mapped_column(String(32))
+    uses_original: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -432,3 +437,16 @@ class StorageScan(Base):
     skipped: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # en cours d'écriture, trop long…
     errors: Mapped[list | None] = mapped_column(JSON)                               # 20 premières erreurs
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class AppSetting(Base):
+    """Paramètres de l'application modifiables depuis l'interface (clé → valeur JSON), ex. « pivot »."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

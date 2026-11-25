@@ -71,10 +71,17 @@ def _load_prctl():
 _PRCTL = _load_prctl()  # chargé à l'import : rien d'autre qu'un appel système entre fork et exec
 
 
+_ALL_SIGNALS = set(signal.valid_signals())
+
+
 def _die_with_parent() -> None:
-    """FFmpeg reçoit SIGTERM si le service meurt brutalement : aucun écouteur orphelin ne garde le port."""
+    """Dans l'enfant, avant FFmpeg : signaux débloqués (le masque du fil appelant est hérité ; un SIGTERM bloqué
+    rendrait l'arrêt normal inopérant), puis SIGKILL si le service meurt brutalement : aucun écouteur orphelin
+    ne garde le port. SIGKILL et non SIGTERM : constaté sur FFmpeg 9, un écouteur SRT privé de son parent
+    ignore SIGTERM. La réception interrompue est reprise au redémarrage (fichier .part, MPEG-TS lisible)."""
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, _ALL_SIGNALS)
     if _PRCTL is not None:
-        _PRCTL(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+        _PRCTL(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
 
 class Process:
