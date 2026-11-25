@@ -1,0 +1,57 @@
+# Logs consultables dans Kibana (facultatif) : Filebeat collecte les logs des conteneurs du projet
+# et les envoie dans l'Elasticsearch de la pile ; Kibana les affiche (accès authentifié).
+#
+#   scripts/logs-setup.sh                                                  # 1. comptes, rôles, rétention
+#   docker compose -f docker-compose.yml -f docker-compose.logs.yml up -d   # 2. démarrage
+#   scripts/logs-setup.sh --dashboard                                      # 3. tableau de bord
+#
+# Variables (.env) : KIBANA_SYSTEM_PASSWORD, FILEBEAT_PASSWORD, KIBANA_USER, KIBANA_USER_PASSWORD,
+# KIBANA_ENCRYPTION_KEY (32 caractères minimum), LOGS_RETENTION_DAYS, KIBANA_MEMORY.
+# Seules les variables utiles sont transmises (pas d'env_file : ces services ne reçoivent pas les
+# autres secrets du MAM). Kibana n'est publié que sur la boucle locale par défaut.
+services:
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.15.3   # même version qu'Elasticsearch
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      ELASTICSEARCH_USERNAME: kibana_system          # compte de service intégré (mot de passe : logs-setup.sh)
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?KIBANA_SYSTEM_PASSWORD manquant dans .env}
+      XPACK_SECURITY_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY:?KIBANA_ENCRYPTION_KEY manquant dans .env}
+      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}
+      XPACK_REPORTING_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY}
+      TELEMETRY_OPTIN: "false"
+      I18N_LOCALE: fr-FR
+      NODE_OPTIONS: --max-old-space-size=600
+    ports: ["127.0.0.1:5601:5601"]
+    mem_limit: ${KIBANA_MEMORY:-1g}
+    healthcheck:
+      # 200 (ouvert) ou 401 (authentification demandée) : le serveur Kibana répond
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://localhost:5601/api/status | grep -q -E '^(200|401)$$'"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.15.3
+    # root : lecture de /var/lib/docker/containers. Le socket Docker (nom du conteneur, labels Compose)
+    # donne un accès étendu à l'hôte même en lecture seule : image officielle, collecte limitée au projet.
+    user: root
+    command: ["-environment", "container", "--strict.perms=false"]
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+    environment:
+      ES_URL: ${ES_URL:-http://elasticsearch:9200}
+      FILEBEAT_USER: ${FILEBEAT_USER:-mam-filebeat}
+      FILEBEAT_PASSWORD: ${FILEBEAT_PASSWORD:?FILEBEAT_PASSWORD manquant dans .env}
+      COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-mam}
+    volumes:
+      - ./deploy/logs/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - filebeatdata:/usr/share/filebeat/data   # positions de lecture : pas de doublon au redémarrage
+    mem_limit: ${FILEBEAT_MEMORY:-256m}
+
+volumes:
+  filebeatdata:

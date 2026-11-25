@@ -1,0 +1,92 @@
+# Filebeat (Docker Compose) : logs des conteneurs du projet MAM → Elasticsearch (data stream logs-mam-default).
+# Comptes, rôles, rétention et modèle d'index : scripts/logs-setup.sh (Filebeat n'a que le droit d'écrire).
+filebeat.inputs:
+  - type: filestream
+    id: docker-containers
+    paths: ["/var/lib/docker/containers/*/*-json.log"]
+    parsers:
+      - container: {stream: all, format: docker}
+
+processors:
+  - add_docker_metadata:
+      host: "unix:///var/run/docker.sock"
+  # Uniquement les conteneurs du projet Compose (pas les autres projets du serveur), sans Filebeat lui-même.
+  - drop_event:
+      when:
+        or:
+          - not:
+              equals: {container.labels.com_docker_compose_project: "${COMPOSE_PROJECT:mam}"}
+          - equals: {container.labels.com_docker_compose_service: filebeat}
+  # Logs JSON de l'API et des workers (mam/logs.py) : champs décodés sous mam.*, puis champs ECS
+  # utilisés par Kibana : message, log.level, service.name, service.environment.
+  - if:
+      regexp: {container.labels.com_docker_compose_service: "^(api|indexer|transcoder|search-sync)$"}
+    then:
+      - decode_json_fields:
+          fields: [message]
+          target: mam
+          max_depth: 1
+          add_error_key: false
+  - script:
+      lang: javascript
+      source: |
+        function process(event) {
+          var msg = event.Get("mam.message");
+          if (msg !== null) {
+            event.Put("message", msg);
+            event.Delete("mam.message");
+            var level = event.Get("mam.level");
+            if (level !== null) { event.Put("log.level", level); }
+            var env = event.Get("mam.environment");
+            if (env !== null) { event.Put("service.environment", env); }
+            var svc = event.Get("mam.service");
+            if (svc !== null) { event.Put("service.name", svc); }
+          }
+          if (event.Get("service.name") === null) {
+            var compose = event.Get("container.labels.com_docker_compose_service");
+            if (compose !== null) { event.Put("service.name", compose); }
+          }
+          if (event.Get("log.level") === null) { infraLevel(event); }
+        }
+        // Niveau des logs d'infrastructure (pour filtrer les erreurs de tous les services) :
+        // Elasticsearch (JSON ECS), Kibana ([date][NIVEAU]), PostgreSQL (ERROR:, FATAL:…).
+        var LEVELS = {TRACE: "debug", DEBUG: "debug", INFO: "info", LOG: "info", NOTICE: "info",
+                      WARN: "warning", WARNING: "warning", ERROR: "error", FATAL: "critical", PANIC: "critical", CRITICAL: "critical"};
+        function infraLevel(event) {
+          var msg = event.Get("message");
+          if (typeof msg !== "string") { return; }
+          var raw = null;
+          if (msg.charAt(0) === "{") {
+            try {
+              var obj = JSON.parse(msg);
+              raw = obj["log.level"] || null;
+              if (typeof obj.message === "string") { event.Put("message", obj.message); }
+              if (obj["log.logger"]) { event.Put("log.logger", obj["log.logger"]); }
+            } catch (e) { raw = null; }
+          }
+          if (raw === null) {
+            var m = /^\[[^\]]+\]\[(\w+)\s*\]/.exec(msg) || /\b(LOG|ERROR|FATAL|PANIC|WARNING|NOTICE):\s/.exec(msg);
+            if (m) { raw = m[1]; }
+          }
+          if (raw !== null) {
+            var level = LEVELS[String(raw).toUpperCase()];
+            if (level) { event.Put("log.level", level); }
+          }
+        }
+  - drop_fields:
+      fields: [agent.ephemeral_id, agent.id, ecs.version, log.offset, input.type]
+      ignore_missing: true
+
+output.elasticsearch:
+  hosts: ["${ES_URL}"]
+  username: "${FILEBEAT_USER}"
+  password: "${FILEBEAT_PASSWORD}"
+  index: "logs-mam-default"
+
+# Modèle d'index et politique de cycle de vie gérés par scripts/logs-setup.sh (droits minimaux ici).
+setup.template.enabled: false
+setup.ilm.enabled: false
+
+logging.level: warning
+logging.to_stderr: true
+monitoring.enabled: false

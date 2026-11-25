@@ -31,7 +31,8 @@ Pour valider un environnement, commencez par `scripts/verify_stack.sh` (Compose)
 | Redis (files de tâches, AOF) | oui | `redis:7-alpine` | Deployment `redis` et PVC 1 Gi | 6379 |
 | Stockage S3 | oui | `cgr.dev/chainguard/minio@sha256:f6243be1…` (MinIO RELEASE.2026-11-23) | Deployment `minio` et PVC 2 Gi | 9000 (console 9001 sous Compose seulement) |
 | Elasticsearch | oui | `elasticsearch:8.15.3` | StatefulSet `elasticsearch` et PVC 5 Gi | 9200 |
-| Kibana, Filebeat, Jaeger, OpenTelemetry | **non** | — | — | — |
+| Kibana et Filebeat (logs) | Compose seulement (`docker-compose.logs.yml`, facultatif) | `kibana:8.15.3`, `filebeat:8.15.3` | **non** | 5601 |
+| Jaeger, OpenTelemetry | **non** | — | — | — |
 | Watchfolders, SRT, MXL | **non** | — | — | — |
 | Chart Helm | **non** | Kustomize uniquement | — | — |
 | Ingress, NetworkPolicy | exemple d'Ingress seulement (`deploy/k8s/examples/ingress`) | — | — | — |
@@ -187,7 +188,7 @@ kubectl apply -k deploy/k8s/overlays/production
 | Elasticsearch | `elasticsearch.yaml` ; index et alias créés au démarrage de search-sync | `kubectl -n mam exec sts/elasticsearch -- sh -c 'curl -s -u elastic:$ELASTIC_PASSWORD localhost:9200/_cluster/health'` |
 | Indexer, transcoder, search-sync | Deployments du même nom | `kubectl -n mam logs deploy/indexer` (JSON, une ligne par événement) |
 | Réparation de l'index | CronJob `search-reindex` (3 h 30) | `kubectl -n mam get cronjob,jobs` |
-| Watchfolders, Kibana, Jaeger | **absents du dépôt** | — |
+| Watchfolders, Jaeger ; Kibana sous Kubernetes | **absents du dépôt** (Kibana : Compose seulement, README « Logs ») | — |
 
 ---
 
@@ -379,6 +380,6 @@ Ce qui est en place :
 
 - Non vérifiés ici : construction de l'image, déploiement Minikube, cluster réel, Ingress, sauvegarde et restauration, migrations et Elasticsearch réels.
 - Pas de chart Helm, de NetworkPolicy, d'overlay de production prêt à l'emploi ni de job de sauvegarde.
-- Pas de collecte de logs (Filebeat, Kibana), de traces (Jaeger) ni de watchfolders : ces composants figurent dans les exigences de CLAUDE.md mais ne sont pas implémentés.
+- Collecte de logs (Filebeat, Kibana) disponible sous Docker Compose uniquement (README, « Logs ») : pas encore de manifests Kubernetes, ni de TLS. Pas de traces (Jaeger) ni de watchfolders.
 - Pas de lecture ni de téléchargement des médias par l'API.
 - Les migrations tournent dans l'initContainer de chaque pod API, sans verrou (voir 5.1).

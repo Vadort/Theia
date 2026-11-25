@@ -392,12 +392,33 @@ Garanties :
 
 ## Logs
 
-Chaque service écrit une ligne JSON par événement sur stdout : `ts` (UTC), `level`, `service`, `logger`, `message`, puis le contexte :
+Chaque service écrit une ligne JSON par événement sur stdout : `ts` (UTC), `level`, `service`, `environment` (`MAM_ENV`), `logger`, `message`, puis le contexte :
 - API : `request_id` (repris de l'en-tête `X-Request-ID` s'il est valide, sinon généré, et renvoyé dans la réponse). Une ligne `requête HTTP` par requête avec `method`, `path` (sans la chaîne de requête), `status`, `duration_ms` ; en `DEBUG` pour `/health` et `/ready`.
 - Workers : `queue`, `task`, `asset_id`, `attempt` sur toutes les lignes d'un traitement.
 - Erreurs : champ `exception` avec la trace.
 
 En local, `LOG_FORMAT=text` donne un format lisible. Aucun secret ni URL signée n'est journalisé.
+
+### Consultation dans Kibana (Docker Compose, facultatif)
+
+`docker-compose.logs.yml` ajoute **Filebeat** (collecte des logs des conteneurs du projet, et d'eux seuls) et **Kibana** (consultation authentifiée), reliés à l'Elasticsearch de la pile. Les logs vont dans le data stream `logs-mam-default`, supprimés après `LOGS_RETENTION_DAYS` jours (7 par défaut, politique ILM `mam-logs`).
+
+```bash
+# 1. Secrets dans .env (voir .env.example) : KIBANA_SYSTEM_PASSWORD, FILEBEAT_PASSWORD, KIBANA_USER_PASSWORD,
+#    KIBANA_ENCRYPTION_KEY (32 caractères min.). Optionnel : COMPOSE_FILE=docker-compose.yml:docker-compose.logs.yml
+#    pour que toutes les commandes docker compose incluent les logs.
+scripts/logs-setup.sh                                                  # comptes, rôles, rétention, modèle d'index
+docker compose -f docker-compose.yml -f docker-compose.logs.yml up -d   # Kibana et Filebeat
+scripts/logs-setup.sh --dashboard                                      # tableau de bord « MAM — logs »
+```
+
+- Accès : http://localhost:5601 (Kibana n'est publié que sur la boucle locale ; pour un accès réseau, surcharger `ports` dans un fichier d'override, sans exposition à Internet). Connexion avec le compte `KIBANA_USER` (défaut `mam-logs`) et son mot de passe `KIBANA_USER_PASSWORD`.
+- Tableau de bord **MAM — logs** : erreurs (niveau `error`/`critical` ou exception) puis tous les logs ; filtres Service, Niveau, Environnement ; période en haut à droite. Recherches enregistrées « MAM — erreurs » et « MAM — tous les logs » dans Discover.
+- Champs : `service.name`, `log.level`, `service.environment`, `message`, `container.name` ; détail des logs MAM sous `mam.*` (`mam.request_id`, `mam.path`, `mam.status`, `mam.asset_id`, `mam.exception`…). Le niveau des logs d'Elasticsearch, Kibana et PostgreSQL est aussi extrait ; Redis et MinIO n'ont pas de niveau.
+- Comptes Elasticsearch au moindre privilège : `kibana_system` (serveur Kibana), `mam-filebeat` (écriture seule dans `logs-mam-*`), `mam-logs` (interface Kibana + lecture des logs). Le compte `elastic` n'est utilisé que par le script, depuis le conteneur Elasticsearch.
+- ⚠ Filebeat tourne en root et lit le socket Docker (nom des conteneurs, labels Compose) : accès étendu à l'hôte, même en lecture seule. Image officielle, collecte limitée au projet Compose (`COMPOSE_PROJECT_NAME`, défaut `mam`).
+- Ressources : Kibana jusqu'à `KIBANA_MEMORY` (1 Go), Filebeat `FILEBEAT_MEMORY` (256 Mo) ; environ 2,3 Go d'images.
+- Kibana et Filebeat ne sont pas encore fournis pour Kubernetes (exigence de CLAUDE.md restant à faire), ni en TLS.
 
 ## Tests
 
