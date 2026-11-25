@@ -125,13 +125,29 @@ curl -H "Authorization: Bearer $TOKEN" -F title="Mon clip" -F file=@clip.mp4 [-F
 
 | Paramètre | Effet |
 |---|---|
-| `q` | texte libre sur le titre (poids ×3) et le nom de fichier |
-| `title` / `filename` | mots du titre / du nom de fichier |
+| `q` | texte libre sur le titre (poids ×3) et le nom de fichier : début de mot, voir ci-dessous |
+| `title` / `filename` | même recherche, limitée au titre / au nom de fichier |
 | `type` | type MIME exact (`video/mp4`) ou famille (`video`) |
 | `status` | `pending`, `processing`, `indexed` ou `failed` |
 | `folder_id` | limiter à un dossier (sans ses sous-dossiers) ; un dossier invisible donne une liste vide |
 | `sort` | `relevance` (défaut avec du texte), `newest` (défaut sinon), `oldest`, `title` |
 | `limit` / `offset` | pagination : `limit` de 1 à 100 (défaut 50) ; `offset + limit` ≤ 10 000, sinon 422 |
+
+**Comportement de la recherche texte** (testé : `tests/test_search_prefix.py`, contre Elasticsearch et PostgreSQL réels) :
+
+| Règle | Exemples (titre « Réunion équipe déploiement », fichier `réunion_comité-2026.mp4`) |
+|---|---|
+| Chaque mot saisi doit être le **début d'un mot** du titre ou du nom de fichier, dans n'importe quel ordre | `reu`, `réunion éq`, `eq reu`, `équipe` trouvent la réunion |
+| Les noms qui **commencent** par la saisie sont classés en premier | `réunion` : « Réunion équipe… » avant « Compte rendu de la réunion » |
+| **Casse** et **accents** indifférents ; ligatures dépliées | `REUNION`, `reunion`, `comite` ; `coeur` = « Cœur » |
+| **Espaces** multiples, en début ou en fin : ignorés | `  réunion    équipe  ` = `réunion équipe` |
+| Apostrophes et ponctuation (`'` `’` `.` `_` `-` `—`) séparent les mots | `l'interv` et `interv` trouvent « L'interview » ; `été — reportage` trouve « Été 2026 — reportage » |
+| Tous les mots sont requis ; un mot peut être dans le titre, le suivant dans le nom de fichier | `ordre comité` ; `réunion xyz` ne trouve rien |
+| Les mots entiers gardent la racinisation française | `vidéo` trouve « Les vidéos de l'été » |
+
+Index Elasticsearch : sous-champs `title.prefix` / `filename.prefix` (n-grammes de début de mot, 1 à 30 caractères, à l'indexation seulement) et `title.sort` / `filename.sort` (nom normalisé, pour le bonus « commence par »). `MAPPING_VERSION = 2` : **après la mise à jour, lancer `python -m mam.cli reindex`** (reconstruction sans interruption ; d'ici là, l'ancien index sert les recherches avec l'ancien comportement et search-sync journalise `search_index_outdated`). Correctif inclus : les noms de fichiers accentués n'étaient pas découpés correctement (`réunion` donnait `r` + `union`).
+
+En mode dégradé (repli SQL), chaque mot est cherché n'importe où dans le titre ou le nom de fichier (sous-chaîne), casse et accents indifférents sous PostgreSQL, sans racinisation ni classement par pertinence. Une saisie sans aucun mot (`%`, `_`) est cherchée littéralement.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" 'http://localhost:8000/assets?q=interview%20été&type=video&status=indexed'

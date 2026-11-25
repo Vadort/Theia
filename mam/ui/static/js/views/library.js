@@ -49,7 +49,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const q = h('input', { type: 'search', name: 'q', value: params.q || '', placeholder: 'Titre, nom de fichier…' });
   const form = h('form', { role: 'search', class: 'card', 'aria-label': 'Rechercher des médias' },
     h('div', { class: 'filters' },
-      field({ label: 'Rechercher', input: q }),
+      field({ label: 'Rechercher', input: q, help: 'Début du nom ou premiers mots (« reu », « réunion éq ») ; majuscules et accents indifférents.' }),
       select('type', TYPES, params.type, 'Type'),
       select('status', STATUSES, params.status, 'Statut'),
       select('sort', SORTS, params.sort, 'Tri')),
@@ -112,7 +112,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       viewSwitch)];
     if (data.degraded) {
       children.push(h('p', { class: 'notice notice-warn', role: 'status' },
-        'Recherche simplifiée : le moteur de recherche est momentanément indisponible. Les résultats viennent de la base (recherche par portion de texte, sans tri par pertinence).'));
+        'Recherche simplifiée : le moteur de recherche est momentanément indisponible. Les résultats viennent de la base : chaque mot est cherché n’importe où dans le titre ou le nom de fichier, sans tri par pertinence.'));
     }
     if (!data.items.length) {
       children.push(filtered

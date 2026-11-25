@@ -151,7 +151,13 @@ def test_build_es_query_filters_and_sort():
     body = build_es_query(SearchParams(q="interview été", type="video", status=AssetStatus.INDEXED,
                                        folder_id=folder, limit=10, offset=20), readable={folder})
     must, filters = body["query"]["bool"]["must"], body["query"]["bool"]["filter"]
-    assert must[0]["multi_match"]["fields"] == ["title^3", "filename"]
+    prefix, whole = must[0]["bool"]["should"]
+    assert must[0]["bool"]["minimum_should_match"] == 1
+    assert prefix["multi_match"] == {"query": "interview été", "type": "cross_fields",
+                                     "fields": ["title.prefix^3", "filename.prefix"], "operator": "and"}
+    assert whole["multi_match"]["fields"] == ["title^3", "filename"] and whole["multi_match"]["operator"] == "and"
+    # bonus « le nom commence par », sur le texte normalisé (minuscules, sans accents)
+    assert {"prefix": {"title.sort": {"value": "interview ete", "boost": 10.0}}} in body["query"]["bool"]["should"]
     assert {"term": {"media_type": "video"}} in filters and {"term": {"status": "indexed"}} in filters
     assert {"term": {"folder_id": str(folder)}} in filters
     assert body["sort"][0] == "_score" and body["sort"][-1] == {"id": "asc"}
@@ -159,6 +165,9 @@ def test_build_es_query_filters_and_sort():
     exact = build_es_query(SearchParams(type="Video/MP4"), None)
     assert {"term": {"mime_type": "video/mp4"}} in exact["query"]["bool"]["filter"]
     assert exact["sort"][0] == {"created_at": "desc"} and exact["query"]["bool"]["must"] == [{"match_all": {}}]
+    assert "should" not in exact["query"]["bool"]
+    blank = build_es_query(SearchParams(q="   "), None)                 # saisie vide = pas de filtre texte
+    assert blank["query"]["bool"]["must"] == [{"match_all": {}}]
 
 
 @pytest.mark.skipif(not os.environ.get("TEST_ES_URL"), reason="TEST_ES_URL non défini")

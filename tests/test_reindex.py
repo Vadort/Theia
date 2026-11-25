@@ -11,7 +11,7 @@ from mam import cli
 from mam.db import Base
 from mam.models import Asset, AssetStatus
 from mam.permissions import create_folder
-from mam.search.index import SearchIndex, build_document
+from mam.search.index import MAPPING_VERSION, SearchIndex, build_document
 from mam.search.reindex import LOCK_KEY, ReindexError, rebuild, repair, run_locked
 
 
@@ -136,9 +136,9 @@ def test_rebuild_indexes_everything_and_swaps_alias(env):
     index.upsert({"id": "fantome", "version": 1, "title": "supprimé depuis longtemps"})
     report = rebuild(Session, index, batch_size=2)
     assert report.indexed == 5 and not report.errors
-    assert index.alias_targets() == [report.new_index] and report.new_index.startswith("mam-assets-v1-")
+    assert index.alias_targets() == [report.new_index] and report.new_index.startswith(f"mam-assets-v{MAPPING_VERSION}-")
     assert rebuild(Session, index).new_index != report.new_index     # noms uniques même à la seconde près
-    assert report.removed_indices == ["mam-assets-v1"] and "mam-assets-v1" not in cluster.data
+    assert report.removed_indices == [f"mam-assets-v{MAPPING_VERSION}"] and f"mam-assets-v{MAPPING_VERSION}" not in cluster.data
     assert sorted(cluster.docs()) == sorted(ids)                     # fantôme absent
     assert cluster.docs()[ids[0]]["folder_path"]                     # documents complets
 
@@ -146,7 +146,7 @@ def test_rebuild_indexes_everything_and_swaps_alias(env):
 def test_rebuild_keep_old(env):
     Session, cluster, index, _ = env
     report = rebuild(Session, index, keep_old=True)
-    assert "mam-assets-v1" in cluster.data and index.alias_targets() == [report.new_index]
+    assert f"mam-assets-v{MAPPING_VERSION}" in cluster.data and index.alias_targets() == [report.new_index]
 
 
 def test_changes_during_rebuild_are_caught_up(env):
@@ -182,8 +182,8 @@ def test_failed_rebuild_never_exposes_partial_index(env):
     cluster.fail_ids = {ids[3]}
     with pytest.raises(ReindexError):
         rebuild(Session, index, batch_size=2)
-    assert index.alias_targets() == ["mam-assets-v1"]                # l'ancien index reste en service
-    assert list(cluster.data) == ["mam-assets-v1"]                   # index partiel supprimé
+    assert index.alias_targets() == [f"mam-assets-v{MAPPING_VERSION}"]                # l'ancien index reste en service
+    assert list(cluster.data) == [f"mam-assets-v{MAPPING_VERSION}"]                   # index partiel supprimé
 
 
 def test_repair_fixes_missing_stale_and_extra(env):

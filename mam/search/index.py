@@ -7,6 +7,7 @@
   écraser un plus récent ; réindexer la même version est sans effet.
 - Le contenu binaire des fichiers n'est jamais indexé.
 """
+import logging
 import time
 from functools import lru_cache
 
@@ -15,7 +16,10 @@ from elasticsearch import Elasticsearch
 from mam.config import get_settings
 from mam.models import Asset, Folder
 
-MAPPING_VERSION = 1
+log = logging.getLogger("mam.search.index")
+
+# 2 : recherche par début de mot (sous-champs *.prefix, *.sort) ; découpage Unicode des noms de fichiers.
+MAPPING_VERSION = 2
 
 # Analyse adaptée au français : élisions (l', d'…), minuscules, accents, mots vides, racinisation légère.
 SETTINGS = {
@@ -26,14 +30,24 @@ SETTINGS = {
                                         "lorsqu", "puisqu"]},
             "fr_stop": {"type": "stop", "stopwords": "_french_"},
             "fr_stemmer": {"type": "stemmer", "language": "light_french"},
+            # Début de chaque mot (1 à 30 caractères) : « reu » trouve « réunion ».
+            "prefix_edge": {"type": "edge_ngram", "min_gram": 1, "max_gram": 30},
         },
         "analyzer": {
             "fr_text": {"tokenizer": "standard",
                         "filter": ["fr_elision", "lowercase", "asciifolding", "fr_stop", "fr_stemmer"]},
-            # Noms de fichiers : découpe sur . _ - sans racinisation.
+            # Noms de fichiers : découpe sur . _ - et la ponctuation, sans racinisation.
             "filename": {"tokenizer": "filename_tokenizer", "filter": ["lowercase", "asciifolding"]},
+            # Recherche par début de mot (titre et nom de fichier). Même découpage et mêmes filtres à
+            # l'indexation et à la recherche, sauf les n-grammes (indexation seulement) : chaque mot saisi
+            # doit être le début d'un mot du nom ; casse et accents indifférents ; espaces et ponctuation
+            # (' . _ - — …) = séparateurs.
+            "name_prefix": {"tokenizer": "filename_tokenizer", "filter": ["lowercase", "asciifolding", "prefix_edge"]},
+            "name_prefix_search": {"tokenizer": "filename_tokenizer", "filter": ["lowercase", "asciifolding"]},
         },
-        "tokenizer": {"filename_tokenizer": {"type": "pattern", "pattern": "[\\W_]+"}},
+        # UNICODE_CHARACTER_CLASS : sans ce drapeau, \W de Java traite les lettres accentuées comme des
+        # séparateurs (« réunion » donnait « r » + « union »).
+        "tokenizer": {"filename_tokenizer": {"type": "pattern", "pattern": "[\\W_]+", "flags": "UNICODE_CHARACTER_CLASS"}},
         "normalizer": {"lower_ascii": {"type": "custom", "filter": ["lowercase", "asciifolding"]}},
     }
 }
@@ -43,9 +57,12 @@ MAPPINGS = {
     "properties": {
         "id": {"type": "keyword"},
         "title": {"type": "text", "analyzer": "fr_text",
-                  "fields": {"sort": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256}}},
+                  "fields": {"sort": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256},
+                             "prefix": {"type": "text", "analyzer": "name_prefix", "search_analyzer": "name_prefix_search"}}},
         "filename": {"type": "text", "analyzer": "filename",
-                     "fields": {"keyword": {"type": "keyword", "ignore_above": 256}}},
+                     "fields": {"keyword": {"type": "keyword", "ignore_above": 256},
+                                "sort": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256},
+                                "prefix": {"type": "text", "analyzer": "name_prefix", "search_analyzer": "name_prefix_search"}}},
         "mime_type": {"type": "keyword"},
         "media_type": {"type": "keyword"},     # famille déclarée : video, audio, image…
         "detected_kind": {"type": "keyword"},  # type détecté par ffprobe
@@ -119,6 +136,11 @@ class SearchIndex:
     def ensure(self) -> None:
         """Crée l'index et l'alias s'ils n'existent pas (idempotent)."""
         if self.client.indices.exists_alias(name=self.alias):
+            outdated = [n for n in self.client.indices.get_alias(name=self.alias)
+                        if not n.startswith(f"{self.alias}-v{MAPPING_VERSION}")]
+            if outdated:
+                log.warning("index de recherche d'une version antérieure : lancer « python -m mam.cli reindex »",
+                            extra={"event": "search_index_outdated", "indices": outdated, "mapping_version": MAPPING_VERSION})
             return
         settings = {**SETTINGS, "number_of_shards": self.shards, "number_of_replicas": self.replicas}
         # 400 « resource_already_exists » ignoré : un autre réplica l'a créé en même temps.

@@ -11,7 +11,7 @@ from mam.db import Base
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, SearchOutbox
 from mam.permissions import create_folder
 from mam.queue import TaskQueue
-from mam.search.index import MAPPINGS, SETTINGS, SearchIndex, build_document
+from mam.search.index import MAPPING_VERSION, MAPPINGS, SETTINGS, SearchIndex, build_document
 from mam.search.relay import relay_once
 from mam.search.worker import SearchSync
 
@@ -25,6 +25,9 @@ class FakeES:
 
         def exists_alias(self, name):
             return name in self.es.aliases
+
+        def get_alias(self, name):
+            return {self.es.aliases[name]: {"aliases": {name: {}}}}
 
         def create(self, index, settings, mappings, aliases):
             if index in self.es.created:
@@ -112,8 +115,8 @@ def test_ensure_creates_versioned_index_and_alias_once(env):
     *_, es, index = env
     index.ensure()
     index.ensure()
-    assert es.aliases == {"mam-assets": "mam-assets-v1"}
-    assert es.created["mam-assets-v1"]["mappings"] is MAPPINGS
+    assert es.aliases == {"mam-assets": f"mam-assets-v{MAPPING_VERSION}"}
+    assert es.created[f"mam-assets-v{MAPPING_VERSION}"]["mappings"] is MAPPINGS
 
 
 def test_build_document_fields(env):
