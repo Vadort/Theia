@@ -120,10 +120,10 @@ await step('Fichier invalide → échec de traitement visible, file non bloquée
 });
 await step('Bibliothèque : liste, vignettes, filtre statut, recherche', async () => {
   await go('#/library?view=list');
-  await waitFor('document.querySelectorAll("tbody tr").length === 2', 'liste');
+  await waitFor('document.querySelectorAll("tbody tr").length === 3', 'liste');
   await shot('04-bibliotheque-liste');
   await js('document.querySelector("input[name=view][value=grid]").click(); true');
-  await waitFor('document.querySelectorAll(".grid li").length === 2', 'vignettes');
+  await waitFor('document.querySelectorAll(".grid li").length === 3', 'vignettes');
   // la vidéo traitée affiche sa vraie vignette (servie par l'API avec le jeton média), l'autre un symbole
   await waitFor('[...document.querySelectorAll(".grid .thumb img")].some(i => i.complete && i.naturalWidth > 0)', 'image de vignette chargée', 20000);
   assert(await js('[...document.querySelectorAll(".grid .thumb img")].every(i => i.src.includes("/thumbnail?access=mam_media_"))'), 'URL de vignette');
@@ -155,6 +155,30 @@ await step('Fiche média : dérivés prêts, actions selon les droits (éditeur 
   await waitFor('document.querySelector("main").innerText.includes("format non pris en charge")', 'erreur affichée');
   await click('Relancer le traitement');
   await waitFor('document.querySelector("main").innerText.includes("Relance demandée")', 'relance');
+});
+await step('Jobs : liste, relance par clic droit, menu au clavier, bouton sans clic droit', async () => {
+  assert((await navLabels()).includes('Jobs'), 'entrée « Jobs » absente du menu');
+  await go('#/jobs');
+  const rowSel = (kind) => `[...document.querySelectorAll("tr.job-row")].find(r => r.innerText.includes("Reportage à retraiter") && r.innerText.includes(${JSON.stringify(kind)}))`;
+  await waitFor(`${rowSel('Proxy vidéo')}?.querySelector(".badge-failed") && ${rowSel('Vignette')}?.querySelector(".badge-failed")`, 'deux jobs en échec');
+  assert((await text()).includes('échec simulé'), 'erreur du job non affichée');
+  // 1. clic droit sur le job du proxy → menu contextuel → « Relancer le job »
+  await js(`(() => { const r = ${rowSel('Proxy vidéo')}; const b = r.getBoundingClientRect();
+    r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.left + 40, clientY: b.top + 10 })); return true; })()`);
+  await waitFor('document.querySelector(".context-menu[role=menu]") && document.activeElement?.getAttribute("role") === "menuitem"', 'menu contextuel ouvert, focus sur la 1re action');
+  await shot('07b-jobs-menu-contextuel');
+  await click('Relancer le job');
+  await waitFor('document.querySelector("main").innerText.includes("Relance demandée : proxy vidéo")', 'relance du proxy');
+  await waitFor(`${rowSel('Proxy vidéo')}?.querySelector(".badge-ready")`, 'proxy prêt après relance (FFmpeg réel)', 40000);
+  // 2. clavier : touche Menu sur la ligne de la vignette → menu ; Échap le ferme et rend le focus à la ligne
+  await js(`(() => { const r = ${rowSel('Vignette')}; r.focus(); r.dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true })); return true; })()`);
+  await waitFor('document.activeElement?.getAttribute("role") === "menuitem"', 'menu ouvert au clavier');
+  await js('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true');
+  await waitFor(`!document.querySelector(".context-menu") && document.activeElement === ${rowSel('Vignette')}`, 'menu fermé, focus rendu');
+  // 3. commande sans clic droit : bouton « Relancer » de la ligne
+  await js(`(() => { [...${rowSel('Vignette')}.querySelectorAll("button")].find(b => b.textContent === "Relancer").click(); return true; })()`);
+  await waitFor(`${rowSel('Vignette')}?.querySelector(".badge-ready")`, 'vignette prête après relance', 40000);
+  await shot('07c-jobs-relances');
 });
 await step('Token d’API affiché une seule fois puis effacé du DOM', async () => {
   await go('#/account');

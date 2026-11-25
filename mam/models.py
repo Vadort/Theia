@@ -3,7 +3,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text,
+from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Integer, SmallInteger, String, Text,
                         Index, UniqueConstraint, event, func)
 from sqlalchemy import text
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
@@ -90,6 +90,9 @@ class Derivative(Base):
     height: Mapped[int | None] = mapped_column(Integer)
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Avancement 0-100 pendant le traitement (proxy : lu sur la sortie -progress de FFmpeg). Écrit par un
+    # UPDATE direct, volontairement hors outbox : l'avancement n'est pas indexé dans Elasticsearch.
+    progress: Mapped[int | None] = mapped_column(SmallInteger)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

@@ -2,10 +2,11 @@
 import logging
 import os
 import tempfile
+import time
 import uuid
 from collections.abc import Callable
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from mam.config import get_settings
@@ -82,6 +83,7 @@ class Transcoder:
             deriv.status = DerivativeStatus.PROCESSING
             deriv.attempts += 1
             deriv.error = None
+            deriv.progress = 0
             db.commit()
 
             try:
@@ -90,7 +92,7 @@ class Transcoder:
                     dst = os.path.join(work, f"{kind.value}.{ext}")
                     with open(src, "wb") as f:
                         self.storage.download(asset.storage_key, f)
-                    self._render(kind, src, dst, media_kind, asset.duration_seconds)
+                    self._render(kind, src, dst, media_kind, asset.duration_seconds, deriv.id)
                     size = os.path.getsize(dst)
                     width, height = self._dimensions(dst)
                     with open(dst, "rb") as f:
@@ -103,13 +105,16 @@ class Transcoder:
                 return
 
             deriv.status = DerivativeStatus.READY
+            deriv.progress = 100
             deriv.size_bytes, deriv.width, deriv.height = size, width, height
             db.commit()
             log.info("%s de %s prêt (%dx%s, %d octets)", kind.value, asset_id, width or 0, height, size)
 
-    def _render(self, kind: DerivativeKind, src: str, dst: str, media_kind: str, duration: float | None) -> None:
+    def _render(self, kind: DerivativeKind, src: str, dst: str, media_kind: str, duration: float | None,
+                deriv_id: uuid.UUID | None = None) -> None:
         if kind is DerivativeKind.PROXY:
-            self.ffmpeg(proxy_args(src, dst, self.profile), self.timeout)
+            progress = self._progress_writer(deriv_id) if deriv_id and duration else None
+            self.ffmpeg(proxy_args(src, dst, self.profile), self.timeout, on_progress=progress, duration=duration)
         else:
             # Frame représentative : 10 % de la durée d'une vidéo ; repli sur la 1re image si rien n'est sorti.
             seek = duration * 0.1 if media_kind == "video" and duration else None
@@ -120,6 +125,22 @@ class Transcoder:
             raise PermanentError("FFmpeg n'a produit aucune sortie")
         if os.path.getsize(dst) >= self.profile.max_output_bytes:
             raise PermanentError(f"dérivé tronqué : limite MAX_DERIVATIVE_BYTES ({self.profile.max_output_bytes}) atteinte")
+
+    def _progress_writer(self, deriv_id: uuid.UUID) -> Callable[[float], None]:
+        """Écrit l'avancement en base au plus tous les 5 % ou toutes les 2 s (UPDATE direct, hors outbox)."""
+        last = {"pct": -1, "at": 0.0}
+
+        def write(fraction: float) -> None:
+            pct = max(0, min(99, int(fraction * 100)))  # 100 seulement quand le dérivé est enregistré
+            now = time.monotonic()
+            if pct == last["pct"] or (pct - last["pct"] < 5 and now - last["at"] < 2):
+                return
+            last.update(pct=pct, at=now)
+            with self.session_factory() as db:
+                db.execute(update(Derivative).where(Derivative.id == deriv_id,
+                                                    Derivative.status == DerivativeStatus.PROCESSING).values(progress=pct))
+                db.commit()
+        return write
 
     def _dimensions(self, path: str) -> tuple[int | None, int | None]:
         try:
@@ -145,6 +166,8 @@ class Transcoder:
                     Derivative.asset_id == uuid.UUID(task.asset_id), Derivative.kind == DerivativeKind(task.type)))
                 if deriv is not None:
                     deriv.status = status
+                    if status is DerivativeStatus.PENDING:
+                        deriv.progress = None
                     deriv.error = error[:2000]
                     db.commit()
         except Exception:

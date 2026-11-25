@@ -22,7 +22,7 @@ from mam.api.main import app
 from mam.auth import LoginLimiter, hash_password
 from mam.db import Base
 from mam.indexer.worker import Indexer
-from mam.models import FolderGrant, FolderRole, User
+from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, FolderGrant, FolderRole, User
 from mam.permissions import create_folder
 from mam.queue import TaskQueue, get_queue
 from mam.storage import StorageError, get_storage
@@ -100,6 +100,18 @@ with Session() as s:
     s.add_all([FolderGrant(folder_id=news.id, user_id=people["contrib"].id, role=FolderRole.EDITOR),
                FolderGrant(folder_id=root.id, user_id=people["lecteur"].id, role=FolderRole.READER),
                FolderGrant(folder_id=archives.id, user_id=people["lecteur"].id, role=FolderRole.NONE)])
+    # Média de DÉMONSTRATION dont les deux jobs ont échoué : sert au parcours « Jobs » (relance réelle).
+    redo = Asset(title="Reportage à retraiter", filename="reportage.mp4", mime_type="video/mp4",
+                 size_bytes=(HERE / "sample.mp4").stat().st_size, storage_key="originals/demo-retraiter",
+                 folder_id=news.id, status=AssetStatus.INDEXED, duration_seconds=3.0,
+                 media_metadata={"detected_kind": "video"})
+    s.add(redo)
+    s.flush()
+    s.add_all([Derivative(asset_id=redo.id, kind=kind, status=DerivativeStatus.FAILED, format=fmt, attempts=3,
+                          storage_key=f"derivatives/{redo.id}/{kind.value}.{fmt}",
+                          error="échec simulé (données de démonstration)")
+               for kind, fmt in ((DerivativeKind.THUMBNAIL, "jpg"), (DerivativeKind.PROXY, "mp4"))])
+    storage.objects["originals/demo-retraiter"] = (HERE / "sample.mp4").read_bytes()
     s.commit()
 
 

@@ -144,9 +144,9 @@ test('arborescence : tri, parents invisibles, chemin', () => {
 
 test('navigation selon le rôle', () => {
   const ids = (me, folders) => navFor(me, folders).map((i) => i.id);
-  assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'activity', 'account']);
-  assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'upload', 'activity', 'folders', 'account']);
-  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'activity', 'folders', 'users', 'account']);
+  assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'activity', 'account']);
+  assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'jobs', 'upload', 'activity', 'folders', 'account']);
+  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'activity', 'folders', 'users', 'account']);
 });
 
 test('routeur', () => {
@@ -270,4 +270,16 @@ test('aperçu : vidéo si le proxy est prêt, sinon vignette, préparation ou é
   assert.deepEqual(previewState({ status: 'failed', media_metadata: null, derivatives: [] }), { mode: 'failed' });
   assert.deepEqual(previewState({ status: 'indexed', media_metadata: { detected_kind: 'audio' }, derivatives: [] }), { mode: 'none' });
   assert.deepEqual(previewState({ status: 'indexed', media_metadata: { detected_kind: 'image' }, derivatives: [d('thumbnail', 'ready')] }), { mode: 'image', proxy: null });
+});
+
+test('jobs : texte de progression et cadence d’actualisation', async () => {
+  const { progressText, refreshDelay } = await import('../../mam/ui/static/js/views/jobs.js');
+  assert.equal(progressText({ status: 'processing', progress: 42 }), '42 %');
+  assert.equal(progressText({ status: 'processing', progress: null }), 'En cours…');
+  assert.equal(progressText({ status: 'pending', progress: null }), 'En attente');
+  assert.equal(progressText({ status: 'ready', progress: 100 }), 'Terminé');
+  assert.equal(progressText({ status: 'failed', progress: 37 }), 'Interrompu à 37 %');
+  assert.equal(progressText({ status: 'failed', progress: null }), '—');
+  assert.equal(refreshDelay([{ status: 'ready' }, { status: 'processing' }]), 3000);
+  assert.equal(refreshDelay([{ status: 'ready' }, { status: 'failed' }]), 15000);
 });

@@ -24,8 +24,11 @@ class AssetOut(BaseModel):
 class DerivativeOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    id: uuid.UUID
     kind: DerivativeKind
     status: DerivativeStatus
+    progress: int | None = None
+    attempts: int = 0
     format: str
     width: int | None
     height: int | None

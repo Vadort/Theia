@@ -146,10 +146,23 @@ export async function render({ api, state, args, main, signal, navigate }) {
     const expected = EXPECTED[meta.detected_kind] || [];
     const derivRows = expected.map((kind) => {
       const d = asset.derivatives.find((x) => x.kind === kind);
+      // Relance de ce seul job (vignette ou proxy) ; l'API vérifie le droit de modification.
+      const retryOne = d && d.status === 'failed' && can(rights, 'edit')
+        ? h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: async (e) => {
+          busy(e.currentTarget, true, 'Relance…');
+          try {
+            await api.retryJob(d.id);
+            formMessage(msg, 'ok', `Relance demandée : ${KIND_LABELS[kind].toLowerCase()}.`);
+            delay = 4000;
+            draw(await api.asset(asset.id, signal));
+          } catch (err) { busy(e.currentTarget, false); formMessage(msg, 'error', err.message); }
+        } }, `Relancer ${kind === 'proxy' ? 'le proxy' : 'la vignette'}`) : null;
+      const progress = d && d.status === 'processing' && d.progress !== null && d.progress !== undefined
+        ? h('span', { class: 'job-progress' }, h('progress', { max: '100', value: String(d.progress), 'aria-label': `Avancement : ${d.progress} %` }), ` ${d.progress} %`) : null;
       return h('li', {}, h('span', {}, h('strong', {}, KIND_LABELS[kind])),
-        h('span', {}, d ? statusBadge(d.status) : statusBadge('pending'),
+        h('span', {}, d ? statusBadge(d.status) : statusBadge('pending'), progress,
           d && d.status === 'ready' ? ` ${d.format.toUpperCase()} · ${d.width ?? '?'}×${d.height ?? '?'} · ${formatBytes(d.size_bytes)}` : '',
-          d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : ''));
+          d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '', retryOne ? ' ' : '', retryOne));
     });
     const key = JSON.stringify([previewState(asset), Boolean(tokenError)]);
     if (key !== preview.key) {
@@ -179,7 +192,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
             derivRows),
           asset.status === 'indexed' && !expected.length ? h('p', { class: 'help' }, 'Aucun dérivé n’est produit pour ce type de média.') : null,
           isProcessing(asset) ? h('p', { class: 'help', role: 'status' }, 'Traitement en cours : cette fiche s’actualise automatiquement.') : null,
-          h('p', { class: 'help' }, `Dernière mise à jour : ${formatDate(asset.updated_at)}.`))),
+          h('p', { class: 'help' }, `Dernière mise à jour : ${formatDate(asset.updated_at)}. `,
+            asset.derivatives.length ? h('a', { href: `#/jobs?asset=${asset.id}` }, 'Voir ses jobs') : null))),
       h('section', { 'aria-labelledby': 'h-meta' }, h('h2', { id: 'h-meta' }, 'Métadonnées'),
         h('div', { class: 'card' }, h('dl', { class: 'meta' },
           ...pair('Nom du fichier', asset.filename),

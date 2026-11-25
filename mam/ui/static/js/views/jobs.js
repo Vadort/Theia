@@ -1,0 +1,164 @@
+// Jobs : générations de vignettes et transcodages des proxys vidéo, avec état, avancement, média
+// associé et erreurs. Relance d'un job en échec : bouton « Relancer » (sans clic droit), ou menu
+// contextuel (clic droit, touche Menu, Maj+F10). Les droits sont revérifiés par l'API à chaque relance.
+import { announce, busy, closeContextMenu, errorState, formMessage, h, isContextMenuOpen, loadingState, menuAnchor,
+  openContextMenu, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { KIND_LABELS, formatDate, pageInfo, statusLabel } from '../format.js';
+
+const PAGE_SIZE = 50;
+const ACTIVE = new Set(['pending', 'processing']);
+const STATUS_ORDER = ['processing', 'pending', 'failed', 'ready'];
+const STATUS_CHIPS = { processing: 'En cours', pending: 'En attente', failed: 'En échec', ready: 'Terminés' };
+
+/** Texte de la colonne « Progression ». */
+export function progressText(job) {
+  if (job.status === 'ready') return 'Terminé';
+  if (job.status === 'processing') return job.progress === null || job.progress === undefined ? 'En cours…' : `${job.progress} %`;
+  if (job.status === 'pending') return 'En attente';
+  return job.progress ? `Interrompu à ${job.progress} %` : '—';
+}
+
+/** Délai avant la prochaine actualisation : rapide tant qu'un job visible est actif. */
+export function refreshDelay(items) {
+  return items.some((j) => ACTIVE.has(j.status)) ? 3000 : 15000;
+}
+
+export async function render({ api, params, main, signal, navigate }) {
+  const page = Math.max(1, Number(params.page) || 1);
+  const filters = { status: params.status || '', kind: params.kind || '', asset_id: params.asset || '' };
+  const msg = h('div', { 'aria-live': 'polite' });
+  const results = h('section', { 'aria-labelledby': 'h-jobs-list' });
+  let timer = null;
+  let focusedId = null;
+
+  const retry = async (job, trigger) => {
+    if (trigger) busy(trigger, true, 'Relance…');
+    try {
+      await api.retryJob(job.id);
+      const text = `Relance demandée : ${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} ».`;
+      formMessage(msg, 'ok', text);
+      announce(text);
+    } catch (err) {
+      formMessage(msg, 'error', err.message);
+    }
+    await load();
+  };
+
+  const showMenu = (job, x, y, row) => {
+    openContextMenu({ x, y, returnFocus: row, label: `Actions pour ${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`,
+      items: [
+        { label: 'Relancer le job', disabled: !job.can_retry, action: () => retry(job, null),
+          hint: job.status !== 'failed' ? 'Seul un job en échec peut être relancé.' : 'Droit de modification requis sur le dossier.' },
+        { label: 'Ouvrir le média', action: () => navigate(`/assets/${job.asset.id}`) },
+        { label: 'Voir tous les jobs de ce média', action: () => navigate('/jobs', { asset: job.asset.id }) },
+      ] });
+  };
+
+  const row = (job) => {
+    const actions = job.can_retry
+      ? h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: (e) => retry(job, e.currentTarget) }, 'Relancer')
+      : job.status === 'failed' ? h('span', { class: 'help' }, 'Droit de modification requis') : '—';
+    const progress = job.status === 'processing'
+      ? h('div', { class: 'job-progress' },
+        job.progress === null || job.progress === undefined
+          ? h('progress', { 'aria-label': 'Avancement inconnu' })
+          : h('progress', { max: '100', value: String(job.progress), 'aria-label': `Avancement : ${job.progress} %` }),
+        h('span', {}, progressText(job)))
+      : progressText(job);
+    const tr = h('tr', { class: 'job-row', tabindex: '0', 'data-job': job.id,
+      'aria-label': `${KIND_LABELS[job.kind]} de « ${job.asset.title} », ${statusLabel(job.status)}. Touche Menu ou Maj+F10 pour les actions.` },
+      h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title)),
+      h('td', {}, KIND_LABELS[job.kind]),
+      h('td', {}, statusBadge(job.status)),
+      h('td', {}, progress),
+      h('td', {}, String(job.attempts)),
+      h('td', {}, job.error ? h('span', { class: 'job-error' }, job.error) : '—'),
+      h('td', {}, formatDate(job.updated_at)),
+      h('td', {}, actions));
+    tr.addEventListener('contextmenu', (e) => { e.preventDefault(); showMenu(job, e.clientX, e.clientY, tr); });
+    tr.addEventListener('keydown', (e) => {
+      if (e.target !== tr) return;
+      if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+        e.preventDefault();
+        const { x, y } = menuAnchor(tr);
+        showMenu(job, x, y, tr);
+      }
+    });
+    tr.addEventListener('focus', () => { focusedId = job.id; });
+    return tr;
+  };
+
+  const chips = (counts) => h('ul', { class: 'chips', 'aria-label': 'Jobs par état' },
+    h('li', {}, h('a', { class: 'chip', href: '#/jobs', 'aria-current': !filters.status ? 'page' : null },
+      'Tous', h('strong', {}, String(Object.values(counts).reduce((a, b) => a + b, 0))))),
+    STATUS_ORDER.map((s) => h('li', {}, h('a', { class: 'chip', href: `#/jobs?status=${s}`, 'aria-current': filters.status === s ? 'page' : null },
+      STATUS_CHIPS[s], h('strong', {}, String(counts[s] || 0))))));
+
+  const schedule = (items) => {
+    clearTimeout(timer);
+    if (signal.aborted) return;
+    timer = setTimeout(() => {
+      if (document.hidden || isContextMenuOpen()) { schedule(items); return; }  // pas d'actualisation sous le menu
+      load({ quiet: true });
+    }, refreshDelay(items));
+  };
+
+  async function load({ quiet = false } = {}) {
+    if (!quiet) replace(results, loadingState('Chargement des jobs…'));
+    let data;
+    try {
+      data = await api.jobs({ ...filters, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal);
+    } catch (err) {
+      if (err.name === 'AbortError' || signal.aborted) return;
+      if (quiet) { formMessage(msg, 'error', `Actualisation interrompue : ${err.message}`); schedule([]); return; }
+      replace(results, errorState(err, { onRetry: () => load(), what: 'les jobs' }));
+      return;
+    }
+    if (signal.aborted) return;
+    const info = pageInfo(data.total, PAGE_SIZE, (page - 1) * PAGE_SIZE);
+    const filtered = Boolean(filters.status || filters.kind || filters.asset_id);
+    const children = [chips(data.counts), h('h2', { id: 'h-jobs-list', class: 'visually-hidden' }, 'Liste des jobs')];
+    if (!data.items.length) {
+      children.push(filtered
+        ? stateBox({ kind: 'empty', title: 'Aucun job ne correspond à ces critères', actions: [h('a', { class: 'btn', href: '#/jobs' }, 'Voir tous les jobs')] })
+        : stateBox({ kind: 'empty', title: 'Aucun job', message: 'Les jobs apparaissent après le dépôt d’une vidéo ou d’une image, dans les dossiers que vous pouvez consulter.' }));
+    } else {
+      children.push(h('p', { class: 'help' }, 'Clic droit sur une ligne, ou touche Menu / Maj+F10 quand elle a le focus, pour ses actions. La liste s’actualise automatiquement.'),
+        h('div', { class: 'table-wrap' }, h('table', {},
+          h('caption', {}, `${data.total} job${data.total > 1 ? 's' : ''}${data.total > PAGE_SIZE ? ` — page ${info.page} sur ${info.pages}` : ''}`),
+          h('thead', {}, h('tr', {}, ['Média', 'Type', 'État', 'Progression', 'Tentatives', 'Dernière erreur', 'Mis à jour', 'Actions']
+            .map((c) => h('th', { scope: 'col' }, c)))),
+          h('tbody', {}, data.items.map(row)))));
+      if (info.pages > 1) {
+        children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },
+          h('button', { type: 'button', class: 'btn', disabled: !info.hasPrev, onclick: () => navigate('/jobs', { ...params, page: page - 1 }) }, '← Précédente'),
+          h('span', {}, `Page ${info.page} sur ${info.pages}`),
+          h('button', { type: 'button', class: 'btn', disabled: !info.hasNext, onclick: () => navigate('/jobs', { ...params, page: page + 1 }) }, 'Suivante →')));
+      }
+    }
+    const hadFocus = focusedId && results.contains(document.activeElement);
+    replace(results, ...children);
+    if (hadFocus) results.querySelector(`[data-job="${focusedId}"]`)?.focus();
+    schedule(data.items);
+  }
+
+  const statusSel = h('select', { name: 'status', id: 'f-status' },
+    [['', 'Tous les états'], ...STATUS_ORDER.map((s) => [s, statusLabel(s)])].map(([v, l]) => h('option', { value: v, selected: v === filters.status }, l)));
+  const kindSel = h('select', { name: 'kind', id: 'f-kind' },
+    [['', 'Tous les types'], ['thumbnail', 'Vignette'], ['proxy', 'Proxy vidéo']].map(([v, l]) => h('option', { value: v, selected: v === filters.kind }, l)));
+  const form = h('form', { class: 'card inline-form', 'aria-label': 'Filtrer les jobs' },
+    h('div', { class: 'field' }, h('label', { for: 'f-status' }, 'État'), statusSel),
+    h('div', { class: 'field' }, h('label', { for: 'f-kind' }, 'Type'), kindSel),
+    h('button', { type: 'submit', class: 'btn' }, 'Filtrer'),
+    filters.asset_id ? h('a', { class: 'btn btn-quiet', href: '#/jobs' }, 'Tous les médias') : null);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    navigate('/jobs', { status: statusSel.value || undefined, kind: kindSel.value || undefined, asset: filters.asset_id || undefined });
+  });
+
+  replace(main, pageHeader('Jobs'),
+    h('p', { class: 'help' }, filters.asset_id ? 'Jobs d’un seul média.' : 'Générations de vignettes et transcodages des proxys vidéo des médias que vous pouvez consulter.'),
+    form, msg, results);
+  await load();
+  return () => { clearTimeout(timer); closeContextMenu({ restoreFocus: false }); };
+}

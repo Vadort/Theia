@@ -34,6 +34,7 @@ export function navFor(me, folders) {
   const items = [
     { href: '#/', label: 'Tableau de bord', id: 'dashboard' },
     { href: '#/library', label: 'Bibliothèque', id: 'library' },
+    { href: '#/jobs', label: 'Jobs', id: 'jobs' },
   ];
   if (uploadableFolders(folders).length) items.push({ href: '#/upload', label: 'Déposer', id: 'upload' });
   items.push({ href: '#/activity', label: 'Activité', id: 'activity' });

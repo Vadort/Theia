@@ -154,6 +154,8 @@ Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
 | Route | Droit sur le dossier de l'asset | Effet |
 |---|---|---|
 | `GET /assets/{id}` | `read` | détail : métadonnées, erreur, dérivés (type, statut, format, dimensions, taille, erreur) |
+| `GET /jobs` | `read` (jobs des seuls assets lisibles) | jobs de vignette et de proxy : `status`, `kind`, `asset_id`, `limit` (≤ 100), `offset` ; tri en cours → en attente → en échec → terminés. Chaque job : état, `progress` (0-100, proxy), tentatives, dernière erreur, asset, `can_retry`. `counts` : nombre de jobs visibles par état |
+| `POST /jobs/{id}/retry` | `edit` | relance un job **en échec** (202). Ligne verrouillée : deux relances simultanées → une seule, la seconde reçoit 409 ; la file refuse aussi un doublon. 409 si le job n'est pas en échec ou si l'indexation du média a échoué ; 404 si l'asset n'est pas lisible ; 403 sans droit `edit`. Audit `job_retried` |
 | `POST /assets/{id}/retry` | `edit` | asset `failed` : réindexation ; asset `indexed` : relance des dérivés `failed`. Réponse 202 `{"queued": [...]}`. 409 si rien n'a échoué ou si un traitement est en cours (le rattrapage gère les éléments bloqués). 503 si la file est indisponible : l'état est déjà repassé en `pending`, le rattrapage relancera |
 | `GET /assets/{id}/thumbnail` | `read` | vignette JPEG ; 404 si elle n'est pas prête (le détail indique son état) |
 | `GET /assets/{id}/proxy` | `read` | proxy vidéo MP4, lecture partielle (`Range` → 206, `Content-Range`), pour lire et se déplacer dans la vidéo sans tout télécharger |
@@ -162,7 +164,8 @@ Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
 
 - Asset invisible ou inexistant : 404, même réponse dans les deux cas. Visible mais droit insuffisant : 403, avec un `access_denied` audité.
 - Un asset sans dossier n'est visible que des administrateurs connectés par session.
-- Audit : `asset_uploaded`, `asset_retried`, `asset_deleted`, `asset_downloaded`.
+- Audit : `asset_uploaded`, `asset_retried`, `asset_deleted`, `asset_downloaded`, `job_retried`.
+- **Avancement des jobs** : le transcoder lit la sortie `-progress` de FFmpeg pendant un proxy et écrit `derivatives.progress` au plus tous les 5 % ou toutes les 2 s (migration 0008). Une vignette passe directement de 0 à 100. L'avancement est remis à zéro quand un job repart en file.
 - **Accès aux fichiers des médias** : jamais publics. Les trois routes ci-dessus acceptent l'en-tête `Authorization` (session, ou token d'API avec la permission `read`) ou, pour les balises `<video>` et `<img>` du navigateur qui ne peuvent pas envoyer d'en-tête, un paramètre `access` : jeton média obtenu par `POST /auth/media-token` (session uniquement). Ce jeton est stocké haché dans Redis, expire après `MEDIA_TOKEN_TTL_SECONDS` et ne vaut que tant que la session est valide (déconnexion, révocation, expiration, compte désactivé ou mot de passe à changer : refusé). Les droits du dossier sont revérifiés à chaque requête ; la chaîne de requête n'est jamais journalisée. Réponses `Cache-Control: private`, `X-Content-Type-Options: nosniff`.
 - La recherche indique `thumbnail_ready` pour chaque résultat (affichage des vignettes dans la vue « Vignettes »).
 - `tests/test_isolation.py` vérifie que **toute** route de l'API, sauf `/health`, `/ready` et `/auth/login`, répond 401 sans authentification. Une nouvelle route non protégée fait échouer ce test.
@@ -183,7 +186,8 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 | Connexion | tous | messages distincts : identifiants refusés, trop de tentatives, session expirée, déconnexion |
 | Tableau de bord | connectés | médias par statut, derniers médias, état des services (`/ready` et moteur de recherche) |
 | Bibliothèque | connectés | arborescence, recherche, filtres type et statut, tri, pagination serveur, vues liste et vignettes, mode dégradé signalé |
-| Fiche média | droit `read` | statut d'indexation, vignette et proxy, métadonnées techniques, actualisation automatique pendant le traitement, relance (`edit`), suppression confirmée (`delete`) |
+| Fiche média | droit `read` | lecteur vidéo (proxy) et vignette, téléchargement de l'original, statut d'indexation et des jobs avec avancement, métadonnées techniques, actualisation automatique pendant le traitement, relance globale ou par job — vignette, proxy (`edit`), suppression confirmée (`delete`) |
+| Jobs | connectés (jobs des médias lisibles) | générations de vignettes et transcodages des proxys : état, avancement, tentatives, dernière erreur, média associé ; compteurs par état, filtres, pagination serveur, actualisation automatique. Relance d'un job en échec (`edit`) par le bouton « Relancer » ou par le menu contextuel (clic droit, touche Menu ou Maj+F10) |
 | Déposer | droit `upload` sur au moins un dossier | plusieurs fichiers, progression, annulation, nouvelle tentative, suivi jusqu'à l'indexation |
 | Activité | connectés ; journal d'audit pour les administrateurs | services, traitements en attente ou en échec, audit filtrable |
 | Dossiers et droits | administrateurs et responsables de dossier | création, renommage, suppression, rôles par utilisateur, exceptions `none` |

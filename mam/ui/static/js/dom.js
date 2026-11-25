@@ -168,3 +168,73 @@ export function busy(button, isBusy, busyLabel = 'Patientez…') {
     button.removeAttribute('aria-busy');
   }
 }
+
+// --- Menu contextuel ---------------------------------------------------------------------------
+let openMenu = null;
+
+/** Ferme le menu contextuel ouvert (le cas échéant) et rend le focus à son élément d'origine. */
+export function closeContextMenu({ restoreFocus = true } = {}) {
+  if (!openMenu) return;
+  const { menu, returnFocus, cleanup } = openMenu;
+  openMenu = null;
+  cleanup();
+  menu.remove();
+  if (restoreFocus && returnFocus && document.contains(returnFocus)) returnFocus.focus();
+}
+
+export const isContextMenuOpen = () => openMenu !== null;
+
+/**
+ * Menu contextuel accessible (clic droit, touche Menu ou Maj+F10) : role="menu", flèches haut/bas,
+ * Début/Fin, Entrée, Échap ou Tab pour fermer. Les actions restent aussi disponibles sans clic droit
+ * dans la page (boutons) : le menu n'est jamais le seul moyen d'agir.
+ * items : [{ label, action, disabled, hint }]
+ */
+export function openContextMenu({ x, y, label, items, returnFocus }) {
+  closeContextMenu({ restoreFocus: false });
+  const menu = h('div', { class: 'context-menu', role: 'menu', 'aria-label': label });
+  const buttons = items.map((item) => {
+    const b = h('button', { type: 'button', role: 'menuitem', class: 'context-item', tabindex: '-1',
+      'aria-disabled': item.disabled ? 'true' : null, title: item.disabled ? item.hint || null : null }, item.label);
+    b.addEventListener('click', () => {
+      if (item.disabled) return;
+      closeContextMenu({ restoreFocus: true });
+      item.action();
+    });
+    return b;
+  });
+  append(menu, buttons);
+  document.body.append(menu);
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8)) + window.scrollX}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8)) + window.scrollY}px`;
+  const focusAt = (i) => buttons[(i + buttons.length) % buttons.length].focus();
+  const onKey = (e) => {
+    const i = buttons.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); focusAt(i + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); focusAt(i - 1); }
+    else if (e.key === 'Home') { e.preventDefault(); focusAt(0); }
+    else if (e.key === 'End') { e.preventDefault(); focusAt(buttons.length - 1); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeContextMenu(); }
+    else if (e.key === 'Tab') { e.preventDefault(); closeContextMenu(); }
+  };
+  const onOutside = (e) => { if (!menu.contains(e.target)) closeContextMenu({ restoreFocus: false }); };
+  const onScroll = () => closeContextMenu({ restoreFocus: false });
+  menu.addEventListener('keydown', onKey);
+  document.addEventListener('pointerdown', onOutside, true);
+  window.addEventListener('resize', onScroll);
+  window.addEventListener('scroll', onScroll, true);
+  openMenu = { menu, returnFocus, cleanup: () => {
+    document.removeEventListener('pointerdown', onOutside, true);
+    window.removeEventListener('resize', onScroll);
+    window.removeEventListener('scroll', onScroll, true);
+  } };
+  focusAt(0);
+  return menu;
+}
+
+/** Position d'ouverture au clavier : sous l'élément ciblé. */
+export function menuAnchor(el) {
+  const r = el.getBoundingClientRect();
+  return { x: r.left + 24, y: r.bottom };
+}

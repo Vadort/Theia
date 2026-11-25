@@ -32,10 +32,13 @@ class FakeStorage:
         self.objects[key] = (fileobj.read(), content_type)
 
 
-def fake_ffmpeg(output=b"x" * 100, calls=None, error=None):
-    def run(args, timeout):
+def fake_ffmpeg(output=b"x" * 100, calls=None, error=None, progress=None):
+    def run(args, timeout, on_progress=None, duration=None):
         if calls is not None:
             calls.append(args)
+        if on_progress is not None and progress is not None:
+            for fraction in progress:
+                on_progress(fraction)
         if error:
             raise error
         with open(args[-1], "wb") as f:
@@ -210,3 +213,69 @@ def test_real_ffmpeg_thumbnail_and_proxy(env, tmp_path):
     proxy.write_bytes(storage.objects[derivative_key(uuid.UUID(asset_id), DerivativeKind.PROXY)][0])
     codecs = {s["codec_type"]: s["codec_name"] for s in run_ffprobe(str(proxy), 30)["streams"]}
     assert codecs == {"video": "h264", "audio": "aac"}
+
+
+def test_proxy_progress_written_while_processing(env):
+    """L'avancement est écrit en base pendant le proxy (par paliers), puis 100 quand il est prêt."""
+    Session, queue = env
+    asset_id = add_asset(Session)
+    seen = []
+
+    def spy_ffmpeg(args, timeout, on_progress=None, duration=None):
+        assert duration == 20.0 and on_progress is not None
+        for fraction in (0.01, 0.02, 0.30, 0.31, 0.75, 1.0):
+            on_progress(fraction)
+            with Session() as s:
+                seen.append(s.query(Derivative).one().progress)
+        with open(args[-1], "wb") as f:
+            f.write(b"x" * 100)
+
+    run_one(make(env, ffmpeg=spy_ffmpeg), queue, "proxy", asset_id)
+    assert seen[0] == 1 and 30 in seen and 75 in seen and max(seen) == 99  # paliers ; 100 réservé à la fin
+    assert seen[1] == 1  # 2 % : moins de 5 points et moins de 2 s → pas d'écriture
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.READY and d.progress == 100
+
+
+def test_progress_reset_when_requeued(env):
+    Session, queue = env
+    asset_id = add_asset(Session)
+    t = make(env, ffmpeg=fake_ffmpeg(error=FFmpegTimeout("trop long"), progress=[0.5]))
+    run_one(t, queue, "proxy", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.PENDING and d.progress is None
+
+
+def test_thumbnail_has_no_intermediate_progress(env):
+    Session, queue = env
+    asset_id = add_asset(Session)
+    calls = []
+
+    def spy(args, timeout, on_progress=None, duration=None):
+        calls.append(on_progress)
+        with open(args[-1], "wb") as f:
+            f.write(b"x" * 100)
+
+    run_one(make(env, ffmpeg=spy), queue, "thumbnail", asset_id)
+    assert calls == [None] and derivatives(Session)[0].progress == 100
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg absent")
+def test_real_ffmpeg_reports_progress(tmp_path):
+    src, dst = tmp_path / "src.mp4", tmp_path / "proxy.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=25",
+                    "-pix_fmt", "yuv420p", str(src)], check=True, timeout=60)
+    fractions = []
+    run_ffmpeg(proxy_args(str(src), str(dst), Profile(threads=1)), 60, on_progress=fractions.append, duration=3.0)
+    assert dst.stat().st_size > 0 and fractions and fractions == sorted(fractions) and fractions[-1] > 0.9
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg absent")
+def test_real_ffmpeg_progress_errors_and_timeout(tmp_path):
+    bad = tmp_path / "bad.mp4"
+    bad.write_bytes(b"pas une video")
+    with pytest.raises(FFmpegError):
+        run_ffmpeg(proxy_args(str(bad), str(tmp_path / "o.mp4"), Profile()), 30, on_progress=lambda f: None, duration=3.0)
+    with pytest.raises(FFmpegTimeout):
+        run_ffmpeg(["-f", "lavfi", "-i", "testsrc=duration=60:size=1280x720:rate=30", "-f", "null", "-"], 1,
+                   on_progress=lambda f: None, duration=60.0)

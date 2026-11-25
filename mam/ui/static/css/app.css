@@ -176,3 +176,20 @@ progress { width: 100%; height: .8rem; }
 /* Connexion */
 .login { max-width: 420px; margin: 8vh auto 0; }
 .login h1 { text-align: center; }
+
+/* Menu contextuel (Jobs) */
+.context-menu { position: absolute; z-index: 20; min-width: 220px; padding: .3rem; background: var(--surface); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 6px 24px rgb(0 0 0 / 18%); display: grid; }
+.context-item { text-align: left; background: none; border: 0; padding: .5rem .7rem; border-radius: calc(var(--radius) - 2px); font: inherit; color: inherit; cursor: pointer; }
+.context-item:hover, .context-item:focus { background: var(--surface-2); outline: 2px solid var(--primary); outline-offset: -2px; }
+.context-item[aria-disabled="true"] { color: var(--muted); cursor: not-allowed; }
+/* Jobs */
+.job-row { cursor: context-menu; }
+.job-row:focus { outline: 2px solid var(--primary); outline-offset: -2px; }
+.job-progress { display: flex; align-items: center; gap: .4rem; min-width: 9rem; }
+.job-progress progress { width: 6rem; }
+.job-error { color: var(--err); max-width: 28rem; overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: .5rem; list-style: none; padding: 0; margin: 0 0 1rem; }
+.chip { display: inline-flex; gap: .4rem; align-items: center; padding: .3rem .7rem; border: 1px solid var(--border); border-radius: 999px;
+  text-decoration: none; color: inherit; background: var(--surface); }
+.chip[aria-current="page"] { border-color: var(--primary); background: var(--surface-2); font-weight: 600; }
