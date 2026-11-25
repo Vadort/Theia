@@ -1,6 +1,6 @@
 """Logs structurés : une ligne JSON par événement sur stdout (collectée ensuite par l'infrastructure).
 
-Champs : ts, level, service, logger, message, plus le contexte courant (request_id côté API ;
+Champs : ts, level, service, environment (MAM_ENV, défaut development), logger, message, plus le contexte courant (request_id côté API ;
 task et asset_id côté workers) et tout champ passé via `extra=`.
 Ne jamais journaliser de secrets ni d'URL signées.
 """
@@ -27,15 +27,17 @@ def log_context(**fields):
 
 
 class JsonFormatter(logging.Formatter):
-    def __init__(self, service: str):
+    def __init__(self, service: str, environment: str | None = None):
         super().__init__()
         self.service = service
+        self.environment = environment or os.environ.get("MAM_ENV", "development")
 
     def format(self, record: logging.LogRecord) -> str:
         entry = {
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname.lower(),
             "service": self.service,
+            "environment": self.environment,
             "logger": record.name,
             "message": record.getMessage(),
             **_context.get(),

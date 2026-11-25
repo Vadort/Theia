@@ -120,3 +120,17 @@ def test_worker_runner_sets_task_context():
 
     runner.run_workers(q, "index", handle, stop=stop)
     assert seen == {"queue": "index", "task": "index", "asset_id": "a1", "attempt": 1}
+
+
+def test_json_formatter_environment(monkeypatch):
+    """Champ environment exigé par CLAUDE.md : MAM_ENV, development par défaut."""
+    import json
+    import logging
+
+    from mam.logs import JsonFormatter
+
+    record = logging.LogRecord("mam.test", logging.INFO, __file__, 1, "x", (), None)
+    monkeypatch.delenv("MAM_ENV", raising=False)
+    assert json.loads(JsonFormatter("api").format(record))["environment"] == "development"
+    monkeypatch.setenv("MAM_ENV", "production")
+    assert json.loads(JsonFormatter("api").format(record))["environment"] == "production"

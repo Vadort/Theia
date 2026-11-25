@@ -17,7 +17,10 @@ cleanup() { docker rm -f "$PG_TEST" >/dev/null 2>&1 || true; rm -rf "$TMP"; }
 trap cleanup EXIT
 
 [ -f .env ] || ko ".env absent : cp .env.example .env puis changer les mots de passe"
-set -a; . ./.env; set +a
+# .env n'est pas un script shell (valeurs avec espaces, ex. ES_JAVA_OPTS) : lecture des seules variables utiles.
+env_get() { grep -m1 "^$1=" .env | cut -d= -f2- || true; }
+POSTGRES_USER=$(env_get POSTGRES_USER); POSTGRES_DB=$(env_get POSTGRES_DB)
+ES_PASSWORD=$(env_get ES_PASSWORD); ES_INDEX_ALIAS=$(env_get ES_INDEX_ALIAS)
 
 echo "== 1. Migrations sur PostgreSQL réel"
 docker run -d --rm --name "$PG_TEST" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mam_test -p 55432:5432 postgres:16-alpine >/dev/null
@@ -76,6 +79,9 @@ for _ in $(seq 30); do
 done
 [ "$es_status" = indexed ] || ko "document absent ou périmé dans Elasticsearch : docker compose logs search-sync"
 ok "asset synchronisé dans Elasticsearch"
+
+psql_q "update users set is_active = false where email = '$EMAIL'" >/dev/null
+ok "compte de vérification désactivé (aucun compte actif laissé derrière)"
 
 echo "== 3. Persistance Redis"
 [ "$(docker compose exec -T redis redis-cli CONFIG GET appendonly | tail -1)" = yes ] || ko "AOF désactivé"

@@ -6,14 +6,15 @@ Ce guide couvre le déploiement **local / développement** (Docker Compose, Mini
 
 | Élément | Statut | Comment |
 |---|---|---|
-| Code applicatif (API, workers, interface) | **testé** | `pytest` : 250 tests sur SQLite et faux Redis, y compris les tests JavaScript ; parcours Firefox de bout en bout (`tests/e2e/run_ui_e2e.sh`) avec la vraie API et les vrais workers FFmpeg |
-| Fichier Compose | **testé (configuration)** | `docker compose config` valide ; pile **non démarrée** (démon Docker arrêté sur la machine de développement) |
+| Code applicatif (API, workers, interface) | **testé** | `pytest` : plus de 270 tests sur SQLite et faux Redis, y compris les tests JavaScript ; parcours Firefox de bout en bout (`tests/e2e/run_ui_e2e.sh`) avec la vraie API et les vrais workers FFmpeg |
+| Pile Compose | **testée en réel** | déployée le 2026-11-25 sur un serveur Ubuntu 24.04 (Docker 29, Compose v2.40) : santé, import, indexation, vignette et proxy, recherche Elasticsearch, droits, configuration initiale, changement de mot de passe imposé |
 | Manifests Kubernetes | **testés statiquement** | `tests/test_deploy_manifests.py` : références Kustomize, ressources, sécurité, sondes, secrets, patches. **Ni rendu par `kubectl kustomize` ni appliqués** (kubectl absent) |
 | Paquet Python (wheel) | **testé** | interface embarquée vérifiée |
-| Image Docker | **non testée** | `docker build` non exécuté |
-| Minikube, cluster réel, Ingress, sauvegardes et restauration | **non testés** | commandes standard des outils, à valider sur votre environnement |
-| Migrations sur PostgreSQL réel | **non testées** | tests prêts, ignorés sans `TEST_DATABASE_URL` |
-| Elasticsearch réel | **non testé** | tests prêts, ignorés sans `TEST_ES_URL` |
+| Image Docker | **testée** | construite et exécutée sur le serveur ; dépendances épinglées (`requirements.lock`) |
+| Sauvegarde et restauration (Compose) | **testées** | `scripts/backup.sh` et restauration dans une base jetable (chapitre 7) |
+| Minikube, cluster réel, Ingress | **non testés** | commandes standard des outils, à valider sur votre environnement |
+| Migrations sur PostgreSQL réel | **testées** | `tests/test_migrations.py` (aller-retour, modèle == migrations) sur PostgreSQL 16 ; 0001→0007 appliquées au déploiement |
+| Elasticsearch réel | **testé en fonctionnement** | indexation et recherche vérifiées sur la pile déployée ; tests d'intégration `TEST_ES_URL` non exécutés |
 
 Pour valider un environnement, commencez par `scripts/verify_stack.sh` (Compose), puis le chapitre 6 sur Kubernetes.
 
@@ -272,7 +273,25 @@ kubectl -n mam scale deploy/indexer deploy/transcoder deploy/search-sync --repli
 
 Les tâches interrompues ne sont pas perdues. Elles reprennent après `TASK_VISIBILITY_TIMEOUT`, et le rattrapage depuis PostgreSQL relance tout élément bloqué (`kubectl -n mam exec deploy/indexer -- python -m mam.cli reconcile`).
 
-### Sauvegarde et restauration (non testées ; aucun job de sauvegarde fourni)
+### Sauvegarde et restauration
+
+**Docker Compose : `scripts/backup.sh`** (sans nouveau service). Dump PostgreSQL vérifié par `pg_restore --list`, archive du volume MinIO avec `--with-media`, rotation (`BACKUP_RETENTION_DAYS`, défaut 7 jours ; `BACKUP_MEDIA_KEEP`, défaut 2 archives), verrou contre deux exécutions simultanées, fichiers en 600 dans `BACKUP_DIR` (défaut `~/mam-backups`, 700). Planification par cron :
+
+```cron
+30 2 * * *  cd ~/mam && scripts/backup.sh              >> ~/mam-backups/backup.log 2>&1
+45 3 * * 0  cd ~/mam && scripts/backup.sh --with-media >> ~/mam-backups/backup.log 2>&1
+```
+
+⚠ Ces sauvegardes sont sur le disque du serveur : elles protègent d'une erreur ou d'une migration ratée, pas d'une panne du serveur. Copiez `~/mam-backups` ailleurs (rsync, stockage objet externe). Test de restauration Compose dans une base jetable, sans toucher à la production :
+
+```bash
+docker run -d --rm --name mam-restore-test -e POSTGRES_PASSWORD=test postgres:16-alpine
+docker exec -i mam-restore-test sh -c 'until pg_isready -U postgres; do sleep 1; done; pg_restore -U postgres -d postgres --no-owner' < ~/mam-backups/mam-pg-<date>.dump
+docker exec mam-restore-test psql -U postgres -tAc 'select count(*) from users; select version_num from alembic_version'
+docker rm -f mam-restore-test
+```
+
+**Kubernetes :** aucun job de sauvegarde fourni (en production, utiliser les sauvegardes d'un PostgreSQL managé ou d'un opérateur).
 
 | Donnée | Méthode |
 |---|---|
@@ -295,7 +314,7 @@ Ordre de restauration :
 3. la reconstruction de l'index ;
 4. le rattrapage des tâches.
 
-Une restauration doit être **testée** régulièrement. Ce n'est pas encore fait pour ce dépôt.
+Une restauration doit être **testée** régulièrement (procédure Compose ci-dessus, vérifiée le 2026-11-25 sur le serveur de déploiement).
 
 ### Montée en charge
 

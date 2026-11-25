@@ -5,11 +5,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && groupadd --system --gid 10001 mam \
     && useradd --system --uid 10001 --gid mam --no-create-home --home-dir /app mam
 WORKDIR /app
-COPY pyproject.toml ./
+COPY pyproject.toml requirements.lock ./
 COPY mam ./mam
 COPY alembic.ini ./
 COPY migrations ./migrations
-RUN pip install --no-cache-dir .
+# Versions épinglées (requirements.lock) : une nouvelle version majeure d'une dépendance ne doit pas
+# entrer sans test (cas de redis-py 8, qui a changé le timeout de lecture des workers).
+RUN pip install --no-cache-dir -c requirements.lock .
 # Exécution sans privilèges : le code et les dépendances restent la propriété de root (lecture seule).
 USER 10001:10001
 EXPOSE 8000
