@@ -16,7 +16,8 @@ export async function render({ api, state, main, navigate }) {
   await Promise.all([loadSessions(api, sessions, navigate), loadTokens(api, state, tokens)]);
 }
 
-function passwordSection(api) {
+/** Formulaire de changement de mot de passe ; `onChanged` est appelé après succès (écran imposé). */
+export function passwordSection(api, { onChanged = null, title = 'Mot de passe' } = {}) {
   const current = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const next = h('input', { type: 'password', autocomplete: 'new-password', required: true, minlength: '12' });
   const confirm = h('input', { type: 'password', autocomplete: 'new-password', required: true });
@@ -36,10 +37,11 @@ function passwordSection(api) {
       await api.changePassword(current.value, next.value);
       form.reset();
       formMessage(msg, 'ok', 'Mot de passe modifié. Vos autres sessions ont été fermées.');
+      if (onChanged) { await onChanged(); return; }
     } catch (err) { formMessage(msg, 'error', err.message); }
     busy(submit, false);
   });
-  return h('section', { 'aria-labelledby': 'h-pwd' }, h('h2', { id: 'h-pwd' }, 'Mot de passe'), form);
+  return h('section', { 'aria-labelledby': 'h-pwd' }, h('h2', { id: 'h-pwd' }, title), form);
 }
 
 async function loadSessions(api, section, navigate) {

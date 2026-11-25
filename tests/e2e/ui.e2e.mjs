@@ -61,7 +61,26 @@ const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
 await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
 await send('browsingContext.navigate', { context, url: `${BASE}/`, wait: 'complete' });
 
+await step('Premier démarrage : configuration initiale → premier administrateur créé depuis l’interface', async () => {
+  await waitFor('location.hash.startsWith("#/setup") && document.querySelector("h1")?.textContent === "Configuration initiale du MAM"', 'page de configuration');
+  await waitFor('document.activeElement?.type === "email"', 'focus e-mail');
+  await shot('00-configuration-initiale');
+  await fill('main form input[type=email]', 'admin@demo.local');
+  await js(`(() => { const [p, c] = document.querySelectorAll('main form input[type=password]');
+    for (const el of [p, c]) { el.value = 'adminadminadmin'; el.dispatchEvent(new Event('input', {bubbles: true})); }
+    document.querySelector('main form').requestSubmit(); return true; })()`);
+  await waitFor('document.querySelector(".form-msg-error")?.textContent.includes("trop connu")', 'mot de passe par défaut refusé');
+  await js(`(() => { const [p, c] = document.querySelectorAll('main form input[type=password]');
+    for (const el of [p, c]) { el.value = 'demo-mot-de-passe'; el.dispatchEvent(new Event('input', {bubbles: true})); }
+    document.querySelector('main form').requestSubmit(); return true; })()`);
+  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'connecté comme administrateur');
+  assert((await navLabels()).includes('Utilisateurs'), 'menu administrateur absent');
+  const st = await js('fetch("/setup/status").then(r => r.json()).then(j => j.needs_setup)');
+  assert(st === false, 'configuration toujours ouverte');
+  await click('Se déconnecter');
+});
 await step('Accès sans session → page de connexion, focus sur l’e-mail', async () => {
+  await go('#/');
   await waitFor('location.hash.startsWith("#/login")', 'redirection');
   await waitFor('document.activeElement?.name === "email"', 'focus e-mail');
   await shot('01-connexion');
@@ -191,6 +210,34 @@ await step('Administrateur : utilisateurs, droits par dossier, audit, suppressio
   await waitFor('location.hash.startsWith("#/library")', 'retour bibliothèque');
   const status = await js(`fetch('/assets/${goodId}', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
   assert(status === 404, `asset toujours présent (${status})`);
+});
+await step('Compte créé par un admin → changement de mot de passe imposé, configuration initiale fermée', async () => {
+  await go('#/admin/users');
+  await waitFor('document.querySelectorAll("tbody tr").length === 3', 'utilisateurs');
+  await fill('main form input[type=email]', 'nouveau@demo.local');
+  await fill('main form input[type=password]', 'mot de passe initial 1');
+  await click('Créer le compte');
+  await waitFor('document.querySelectorAll("tbody tr").length === 4 && document.querySelector("main").innerText.includes("Mot de passe à changer")', 'compte créé, changement attendu');
+  await click('Se déconnecter');
+  await go('#/setup');
+  await waitFor('location.hash.startsWith("#/login")', 'configuration initiale fermée (un admin existe)');
+  await login('nouveau@demo.local', 'mot de passe initial 1');
+  await waitFor('location.hash === "#/change-password" && document.querySelector("h1")?.textContent === "Changez votre mot de passe"', 'écran de changement imposé');
+  assert((await navLabels()) === '', 'navigation visible avant le changement');
+  await shot('15b-changement-mot-de-passe-impose');
+  await go('#/library');
+  await waitFor('location.hash === "#/change-password"', 'contournement par URL refusé');
+  const before = await js('fetch("/assets", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.status)');
+  assert(before === 403, `API accessible avant le changement (${before})`);
+  await js(`(() => { const [c, n, k] = document.querySelectorAll('main form input[type=password]');
+    for (const [el, v] of [[c, 'mot de passe initial 1'], [n, 'mon mot de passe perso'], [k, 'mon mot de passe perso']]) { el.value = v; el.dispatchEvent(new Event('input', {bubbles: true})); }
+    document.querySelector('main form').requestSubmit(); return true; })()`);
+  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'accès après changement');
+  const after = await js('fetch("/assets", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.status)');
+  assert(after === 200, `API refusée après le changement (${after})`);
+  await click('Se déconnecter');  // étapes suivantes : session administrateur, comme avant
+  await login('admin@demo.local');
+  await waitFor('document.querySelector("h1")?.textContent === "Tableau de bord"', 'retour admin');
 });
 await step('Mobile (390 px) : menu repliable accessible', async () => {
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });

@@ -11,6 +11,8 @@ import * as dashboard from './views/dashboard.js';
 import * as folders from './views/folders.js';
 import * as library from './views/library.js';
 import * as login from './views/login.js';
+import * as passwordRequired from './views/password-required.js';
+import * as setup from './views/setup.js';
 import * as upload from './views/upload.js';
 import * as users from './views/users.js';
 
@@ -20,6 +22,8 @@ function safeSessionStorage() {
 
 const routes = [
   { path: '/login', view: login, public: true },
+  { path: '/setup', view: setup, public: true },
+  { path: '/change-password', view: passwordRequired },
   { path: '/', view: dashboard, nav: 'dashboard' },
   { path: '/library', view: library, nav: 'library' },
   { path: '/assets/:id', view: assetView, nav: 'library' },
@@ -39,7 +43,7 @@ const api = createApi({ storage: safeSessionStorage(), onUnauthorized: sessionEx
 /** 401 sur une requête : session expirée ou révoquée → page de connexion, retour prévu ensuite. */
 function sessionExpired() {
   const { path } = parseHash(location.hash);
-  if (path === '/login') return;
+  if (path === '/login' || path === '/setup') return;
   resetState();
   location.hash = buildHash('/login', { expired: '1', next: location.hash.slice(1) || '/' });
 }
@@ -50,7 +54,8 @@ function renderHeader(activeNav) {
   clear(header);
   if (!state.me) { header.hidden = true; return; }
   header.hidden = false;
-  const items = navFor(state.me, state.folders || []);
+  // Mot de passe à changer : aucune navigation, seulement la déconnexion.
+  const items = state.me.must_change_password ? [] : navFor(state.me, state.folders || []);
   const navList = h('ul', { id: 'nav-list', class: 'nav-list' }, items.map((item) =>
     h('li', {}, h('a', { href: item.href, 'aria-current': item.id === activeNav ? 'page' : null }, item.label))));
   const toggle = h('button', { type: 'button', class: 'btn nav-toggle', 'aria-expanded': 'false', 'aria-controls': 'nav-list',
@@ -101,6 +106,7 @@ async function render() {
       }
     }
   }
+  if (!route.public && state.me.must_change_password && path !== '/change-password') { navigate('/change-password'); return; }
   renderHeader(route.public ? null : route.nav);
   if (route.admin && !state.me.is_admin) {
     clear(main).append(deniedState('Cette page est réservée aux administrateurs.'));

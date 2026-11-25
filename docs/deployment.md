@@ -115,10 +115,9 @@ Sous Kubernetes, `.env` devient le Secret `mam-env`, créé à la main ; aucun m
 cp .env.example .env              # puis remplacer les secrets (chapitre 3)
 docker compose up -d --build
 docker compose ps
-docker compose exec api python -m mam.cli create-user admin@example.org --admin   # mot de passe demandé
 ```
 
-Interface : http://localhost:8000/. Vérification complète et automatique : `scripts/verify_stack.sh` (chapitre 6.3).
+Interface : http://localhost:8000/. Au premier démarrage, elle ouvre la page **Configuration initiale** pour créer le premier administrateur (fermée ensuite) ; les autres comptes se créent depuis « Utilisateurs ». Aucun compte par défaut n'existe. Vérification complète et automatique : `scripts/verify_stack.sh` (chapitre 6.3).
 
 ### 4.2 Minikube
 
@@ -134,8 +133,7 @@ kubectl apply -k deploy/k8s/overlays/minikube
 kubectl -n mam get pods -w                              # attendre que tout soit Running / Ready
 kubectl -n mam rollout status deploy/api --timeout=10m
 
-kubectl -n mam exec -it deploy/api -c api -- python -m mam.cli create-user admin@example.org --admin
-kubectl -n mam port-forward svc/api 8000:8000           # puis http://localhost:8000/
+kubectl -n mam port-forward svc/api 8000:8000           # puis http://localhost:8000/ → configuration initiale
 ```
 
 Remarques :
@@ -336,6 +334,7 @@ Ce qui est en place :
 - **Exécution** : image sous l'utilisateur 10001. Les pods applicatifs ont `runAsNonRoot`, `allowPrivilegeEscalation: false`, toutes les capacités Linux retirées et le profil seccomp `RuntimeDefault`.
 - **Exposition** : tous les Services sont en ClusterIP. Seule l'API est destinée à l'Ingress ; Elasticsearch, MinIO, PostgreSQL et Redis ne doivent jamais être exposés.
 - **Interface** : CSP stricte, aucune ressource externe, jeton de session dans `sessionStorage`. L'API revérifie tous les droits.
+- **Comptes** : aucun compte ni mot de passe par défaut ; mots de passe connus (dont `adminadminadmin`) refusés. Mot de passe fixé par un administrateur à changer à la première connexion (contrôlé par l'API). **Tant que la configuration initiale n'est pas faite, n'importe qui joignant l'API peut créer le premier administrateur** : la faire juste après le premier déploiement, par `kubectl port-forward` ou un tunnel SSH, avant toute exposition par Ingress. Vérifier ensuite : `curl …/setup/status` → `{"needs_setup": false}`.
 - **Secrets** : jamais dans Git ; un seul Secret `mam-env`.
 
 À faire avant la production (non fourni par le dépôt) :

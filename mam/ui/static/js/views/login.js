@@ -5,6 +5,8 @@ import { loadSession } from '../store.js';
 export async function render({ api, params, main, navigate, state }) {
   const next = params.next && params.next.startsWith('/') ? params.next : '/';
   if (api.hasSession()) { navigate(next); return; }
+  // Premier démarrage : aucun administrateur → page de configuration (sans bloquer la connexion si l'appel échoue).
+  try { if ((await api.setupStatus()).needs_setup) { navigate('/setup'); return; } } catch { /* connexion classique */ }
   setPageTitle('Connexion');
   const email = h('input', { type: 'email', name: 'email', autocomplete: 'username', required: true, 'data-autofocus': true });
   const password = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
@@ -33,7 +35,7 @@ export async function render({ api, params, main, navigate, state }) {
     try {
       await api.login(email.value.trim(), password.value);
       await loadSession(api);
-      navigate(next);
+      navigate(state.me.must_change_password ? '/change-password' : next);
     } catch (err) {
       busy(submit, false);
       api.clearSession();

@@ -192,3 +192,51 @@ test('droits affichés dans l’ordre croissant', async () => {
   assert.equal(rightsText(['admin', 'delete', 'edit', 'read', 'upload']), 'lire, déposer, modifier, supprimer, administrer');
   assert.equal(rightsText([]), '');
 });
+
+test('configuration initiale : statut et création, sans jeton envoyé', async () => {
+  const { impl, calls } = fakeFetch({
+    'GET /setup/status': () => ({ body: { needs_setup: true } }),
+    'POST /setup': () => ({ status: 201, body: { email: 'root@example.org', is_admin: true } }),
+  });
+  const api = createApi({ storage: memoryStorage(), fetchImpl: impl });
+  assert.deepEqual(await api.setupStatus(), { needs_setup: true });
+  await api.setup('root@example.org', 'phrase secrète du premier admin');
+  assert.equal(calls[1].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[1].init.body), { email: 'root@example.org', password: 'phrase secrète du premier admin' });
+  assert.ok(calls.every((c) => !c.init.headers.Authorization));
+});
+
+test('configuration déjà faite : 409 → erreur « conflict »', async () => {
+  const { impl } = fakeFetch({ 'POST /setup': () => ({ status: 409, body: { detail: 'la configuration initiale est déjà faite' } }) });
+  const api = createApi({ storage: memoryStorage(), fetchImpl: impl });
+  await assert.rejects(api.setup('x@example.org', 'phrase secrète'), (e) => e.kind === 'conflict');
+});
+
+test('mot de passe à changer : la session se charge sans appeler /folders (refusé par l’API)', async () => {
+  const { loadSession, state, resetState } = await import('../../mam/ui/static/js/store.js');
+  const { impl, calls } = fakeFetch({
+    'GET /auth/me': () => ({ body: { email: 'carol@example.org', is_admin: false, must_change_password: true } }),
+    'GET /folders': () => ({ status: 403, body: { detail: 'changement de mot de passe requis' } }),
+  });
+  const storage = memoryStorage();
+  storage.setItem('mam.session', 'mam_sess_x');
+  const api = createApi({ storage, fetchImpl: impl });
+  await loadSession(api);
+  assert.equal(state.me.must_change_password, true);
+  assert.deepEqual(state.folders, []);
+  assert.ok(!calls.some((c) => c.url.startsWith('/folders')));
+  resetState();
+});
+
+test('mot de passe changé : la session charge normalement les dossiers', async () => {
+  const { loadSession, state, resetState } = await import('../../mam/ui/static/js/store.js');
+  const { impl } = fakeFetch({
+    'GET /auth/me': () => ({ body: { email: 'carol@example.org', is_admin: false, must_change_password: false } }),
+    'GET /folders': () => ({ body: [{ id: 'f1', name: 'Médias', rights: ['read'] }] }),
+  });
+  const storage = memoryStorage();
+  storage.setItem('mam.session', 'mam_sess_x');
+  await loadSession(createApi({ storage, fetchImpl: impl }));
+  assert.equal(state.folders.length, 1);
+  resetState();
+});

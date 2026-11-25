@@ -1,4 +1,4 @@
-"""Routes d'authentification (/auth) et d'administration des utilisateurs (/users)."""
+"""Routes d'authentification (/auth), de configuration initiale (/setup) et d'administration des utilisateurs (/users)."""
 import uuid
 from datetime import datetime
 from typing import Annotated
@@ -6,7 +6,7 @@ from typing import Annotated
 import redis
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import exists, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -45,6 +45,7 @@ class UserOut(BaseModel):
     email: str
     is_active: bool
     is_admin: bool
+    must_change_password: bool
     last_login_at: datetime | None
     created_at: datetime
 
@@ -68,6 +69,20 @@ class UserCreateIn(BaseModel):
     email: str
     password: str = Field(max_length=1024)
     is_admin: bool = False
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, value: str) -> str:
+        return _email(value)
+
+
+class SetupStatusOut(BaseModel):
+    needs_setup: bool
+
+
+class SetupIn(BaseModel):
+    email: str
+    password: str = Field(max_length=1024)
 
     @field_validator("email")
     @classmethod
@@ -160,12 +175,52 @@ def change_password(body: PasswordChangeIn, principal: Annotated[Principal, Depe
     if not verify_password(body.current_password, user.password_hash):
         audit_event(db, "password_change_failed", user_id=str(user.id))
         raise HTTPException(status.HTTP_403_FORBIDDEN, "mot de passe actuel incorrect")
+    if body.new_password == body.current_password:
+        raise HTTPException(422, "le nouveau mot de passe doit être différent de l'actuel")
     _policy(body.new_password)
     user.password_hash = hash_password(body.new_password)
+    user.must_change_password = False
     revoke_sessions(db, user.id, except_id=principal.session.id)  # les autres appareils sont déconnectés
     db.commit()
     audit_event(db, "password_changed", user_id=str(user.id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- /setup : compte administrateur initial ---------------------------------------------------
+# Public, mais utilisable une seule fois : dès qu'un administrateur existe (même désactivé), la
+# configuration est fermée. Aucun compte ni mot de passe par défaut n'est jamais créé.
+
+SETUP_LOCK_KEY = 0x4D414D01  # verrou consultatif PostgreSQL : deux configurations simultanées → une seule réussit
+
+
+def _admin_exists(db: Session) -> bool:
+    return bool(db.scalar(select(exists().where(User.is_admin.is_(True)))))
+
+
+@router.get("/setup/status", response_model=SetupStatusOut)
+def setup_status(db: Annotated[Session, Depends(get_db)]) -> SetupStatusOut:
+    return SetupStatusOut(needs_setup=not _admin_exists(db))
+
+
+@router.post("/setup", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+def setup(body: SetupIn, request: Request, db: Annotated[Session, Depends(get_db)]) -> User:
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SETUP_LOCK_KEY})
+    if _admin_exists(db):
+        db.rollback()
+        audit_event(db, "access_denied", ip=client_ip(request), reason="setup_already_done")
+        raise HTTPException(status.HTTP_409_CONFLICT, "la configuration initiale est déjà faite")
+    _policy(body.password)
+    user = User(email=body.email, password_hash=hash_password(body.password), is_admin=True, is_active=True,
+                must_change_password=False)  # mot de passe choisi par la personne elle-même
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "un utilisateur existe déjà avec cet e-mail") from exc
+    audit_event(db, "initial_admin_created", user_id=str(user.id), ip=client_ip(request))
+    return user
 
 
 # --- /users (administrateurs) ------------------------------------------------------------------
@@ -179,8 +234,9 @@ def list_users(_: Annotated[Principal, Depends(require_admin)], db: Annotated[Se
 def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_admin)],
                 db: Annotated[Session, Depends(get_db)]) -> User:
     _policy(body.password)
+    # Mot de passe transmis par l'administrateur : la personne doit le changer à sa première connexion.
     user = User(email=body.email, password_hash=hash_password(body.password), is_admin=body.is_admin,
-                is_active=True)
+                is_active=True, must_change_password=True)
     db.add(user)
     try:
         db.commit()
@@ -206,6 +262,7 @@ def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Princip
     if body.password is not None:
         _policy(body.password)
         user.password_hash = hash_password(body.password)
+        user.must_change_password = True
         changes["password"] = "reset"
     if body.is_active is False or body.password is not None:
         revoke_sessions(db, user.id)

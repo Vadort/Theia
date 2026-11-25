@@ -13,7 +13,9 @@ from mam.permissions import create_folder
 
 PASSWORD = "mot de passe solide"
 PUBLIC_ROUTES = {("GET", "/health"), ("GET", "/ready"), ("POST", "/auth/login"),
-                 ("GET", "/openapi.json"), ("GET", "/docs"), ("GET", "/docs/oauth2-redirect"), ("GET", "/redoc")}
+                 ("GET", "/openapi.json"), ("GET", "/docs"), ("GET", "/docs/oauth2-redirect"), ("GET", "/redoc"),
+                 # configuration initiale : publique par nature, fermée (409) dès qu'un admin existe (test_account_setup.py)
+                 ("GET", "/setup/status"), ("POST", "/setup")}
 
 
 def test_every_route_requires_authentication(ctx):

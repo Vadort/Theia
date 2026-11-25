@@ -144,6 +144,9 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
       try { await request('POST', '/auth/logout'); } finally { clearToken(); }
     },
     me: () => request('GET', '/auth/me'),
+    /** Configuration initiale : publique, utilisable seulement tant qu'aucun administrateur n'existe. */
+    setupStatus: () => request('GET', '/setup/status'),
+    setup: (email, password) => request('POST', '/setup', { json: { email, password } }),
     sessions: () => request('GET', '/auth/sessions'),
     revokeSession: (id) => request('DELETE', `/auth/sessions/${id}`),
     changePassword: (current_password, new_password) =>

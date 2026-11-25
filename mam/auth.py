@@ -67,7 +67,14 @@ def verify_password(password: str, stored: str) -> bool:
 _DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
 
 
+# Mots de passe connus ou par défaut, refusés partout (développement compris) : aucun compte ne peut
+# fonctionner avec un identifiant par défaut du type admin / adminadminadmin.
+FORBIDDEN_PASSWORDS = frozenset({"adminadminadmin", "administrator", "changeme1234", "motdepasse123", "password1234"})
+
+
 def check_password_policy(password: str, min_length: int) -> None:
+    if password.strip().lower() in FORBIDDEN_PASSWORDS:
+        raise ValueError("ce mot de passe est trop connu, choisissez-en un autre")
     if len(password) < min_length:
         raise ValueError(f"le mot de passe doit contenir au moins {min_length} caractères")
     if len(password) > 1024:

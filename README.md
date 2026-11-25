@@ -169,7 +169,7 @@ L'API sert l'interface sur **`/ui/`** (la racine `/` y redirige). Il n'y a ni se
 | Compose | http://localhost:8000/ |
 | Minikube | `kubectl -n mam port-forward svc/api 8000:8000`, puis http://localhost:8000/ |
 
-Créez d'abord un compte (`python -m mam.cli create-user … --admin`, voir « Authentification »), puis attribuez des rôles par dossier depuis l'écran « Dossiers et droits ».
+Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour créer le premier administrateur (voir « Authentification »). Les autres comptes se créent ensuite depuis l'écran « Utilisateurs », puis on attribue des rôles par dossier depuis « Dossiers et droits ».
 
 | Écran | Accessible à | Contenu |
 |---|---|---|
@@ -235,14 +235,15 @@ Le scénario vérifie, avec captures d'écran :
 
 ## Authentification
 
-> Toutes les routes exigent une session ou un token, sauf `/health`, `/ready` et `/auth/login` ; les accès aux assets sont contrôlés par dossier (voir « Dossiers et permissions »).
+> Toutes les routes exigent une session ou un token, sauf `/health`, `/ready`, `/auth/login` et la configuration initiale (`/setup`, fermée dès qu'un administrateur existe) ; les accès aux assets sont contrôlés par dossier (voir « Dossiers et permissions »).
 
-Premier administrateur :
+### Comptes
 
-```bash
-docker compose exec api python -m mam.cli create-user admin@example.org --admin        # mot de passe demandé
-kubectl -n mam exec -it deploy/api -- python -m mam.cli create-user admin@example.org --admin
-```
+- **Premier administrateur** : au premier démarrage, ouvrir l'interface (`/ui/`). Tant qu'aucun administrateur n'existe, elle affiche la page **Configuration initiale** : la personne choisit son e-mail et son mot de passe. Dès qu'un administrateur existe, **même désactivé**, la page est fermée et `POST /setup` répond 409. Deux configurations simultanées : une seule réussit (verrou PostgreSQL).
+- **Aucun compte par défaut**, dans aucun environnement : le MAM ne crée jamais de compte au mot de passe connu. Les mots de passe connus (dont `adminadminadmin`) sont refusés partout (création, réinitialisation, changement, configuration initiale). Un identifiant `admin` n'est pas une adresse e-mail valide.
+- **Autres comptes** : créés par un administrateur depuis l'écran « Utilisateurs » (`POST /users`). Le mot de passe initial, et tout mot de passe réinitialisé par un administrateur, **doit être changé à la première connexion** : jusque-là, l'API refuse toute route sauf `/auth/me`, `/auth/password` et `/auth/logout` (403, y compris avec un token d'API), et l'interface n'affiche que l'écran de changement. Le nouveau mot de passe doit être différent de l'ancien.
+- Mots de passe stockés uniquement en hash scrypt salé ; jamais dans les logs ni l'audit. Audit : `initial_admin_created`, `user_created`, `user_updated`, `password_changed`, `access_denied` (`reason=setup_already_done`, `password_change_required`…).
+- **Recours en ligne de commande** (perte de tous les accès administrateur uniquement) : `python -m mam.cli create-user <e-mail> --admin`, mot de passe demandé de façon interactive. Ne pas l'utiliser pour la gestion courante.
 
 ```bash
 TOKEN=$(curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
@@ -252,13 +253,14 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8000/auth/me
 
 | Route | Rôle |
 |---|---|
+| `GET /setup/status` / `POST /setup` | public : `needs_setup` ; création du premier administrateur, 409 dès qu'un administrateur existe |
 | `POST /auth/login` | e-mail + mot de passe ; renvoie `access_token` (`mam_sess_…`) et `expires_at` |
 | `POST /auth/logout` | révoque la session courante |
-| `GET /auth/me` | utilisateur connecté |
+| `GET /auth/me` | utilisateur connecté, dont `must_change_password` |
 | `GET /auth/sessions` / `DELETE /auth/sessions/{id}` | sessions actives de l'utilisateur ; révocation |
-| `POST /auth/password` | changement de mot de passe ; révoque les autres sessions |
+| `POST /auth/password` | changement de mot de passe ; révoque les autres sessions et lève l'obligation de changement |
 | `POST /tokens` / `GET /tokens` / `DELETE /tokens/{id}` | tokens d'API : création (valeur affichée une seule fois), liste, révocation (propriétaire, ou administrateur pour tout token) |
-| `GET /users`, `POST /users`, `PATCH /users/{id}` | administrateurs : liste, création, activation, droits admin, réinitialisation du mot de passe |
+| `GET /users`, `POST /users`, `PATCH /users/{id}` | administrateurs : liste, création, activation, droits admin, réinitialisation du mot de passe (création et réinitialisation imposent un changement à la connexion suivante) |
 
 | Code | Cause |
 |---|---|
@@ -440,8 +442,7 @@ kubectl create namespace mam
 kubectl -n mam create secret generic mam-env --from-env-file=.env       # secrets hors Git
 kubectl apply -k deploy/k8s/overlays/minikube
 kubectl -n mam rollout status deploy/api --timeout=10m
-kubectl -n mam exec -it deploy/api -c api -- python -m mam.cli create-user admin@example.org --admin
-kubectl -n mam port-forward svc/api 8000:8000                           # interface : http://localhost:8000/
+kubectl -n mam port-forward svc/api 8000:8000                           # interface : http://localhost:8000/ → configuration initiale
 ```
 
 ```

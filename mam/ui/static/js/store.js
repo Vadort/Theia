@@ -2,7 +2,9 @@
 export const state = { me: null, folders: null, search: null };
 
 export async function loadSession(api) {
-  const [me, folders] = await Promise.all([api.me(), api.folders()]);
+  const me = await api.me();
+  // Mot de passe à changer : l'API refuse tout le reste (403), inutile de charger les dossiers.
+  const folders = me.must_change_password ? [] : await api.folders();
   state.me = me;
   state.folders = folders;
   return state;

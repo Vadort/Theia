@@ -32,7 +32,8 @@ export async function render({ api, state, main, refresh }) {
         if (ok) act(u, { is_admin: !u.is_admin }, 'Droits mis à jour.');
       } }, u.is_admin ? 'Retirer admin' : 'Nommer admin'),
       h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: () => resetPassword(api, u, msg) }, 'Réinitialiser le mot de passe'));
-    return h('tr', {}, h('td', {}, u.email), h('td', {}, h('span', { class: `badge badge-${u.is_active ? 'ok' : 'error'}` }, u.is_active ? 'Actif' : 'Désactivé')),
+    return h('tr', {}, h('td', {}, u.email), h('td', {}, h('span', { class: `badge badge-${u.is_active ? 'ok' : 'error'}` }, u.is_active ? 'Actif' : 'Désactivé'),
+        u.must_change_password ? h('span', { class: 'badge badge-warn' }, 'Mot de passe à changer') : null),
       h('td', {}, u.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : 'Utilisateur'),
       h('td', {}, formatDate(u.last_login_at)), h('td', {}, actions));
   });
@@ -55,7 +56,7 @@ function createForm(api, reload) {
   const msg = h('div', {});
   const form = h('form', { class: 'card', novalidate: true }, h('h2', {}, 'Nouveau compte'),
     h('div', { class: 'inline-form' }, field({ label: 'E-mail', input: email }),
-      field({ label: 'Mot de passe initial', input: password, help: '12 caractères minimum ; à transmettre par un canal sûr.' })),
+      field({ label: 'Mot de passe initial', input: password, help: '12 caractères minimum ; à transmettre par un canal sûr. La personne devra le changer à sa première connexion.' })),
     h('div', { class: 'checks' }, h('label', {}, admin, 'Administrateur')), msg, submit);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -79,7 +80,7 @@ function resetPassword(api, user, msg) {
     catch (err) { busy(save, false); formMessage(local, 'error', err.message); }
   } }, 'Réinitialiser');
   dialog = openDialog({ title: `Nouveau mot de passe pour ${user.email}`,
-    body: h('div', {}, field({ label: 'Nouveau mot de passe', input, help: 'Ses sessions actuelles seront fermées. Ses tokens restent valides.' }), local),
+    body: h('div', {}, field({ label: 'Nouveau mot de passe', input, help: 'Ses sessions actuelles seront fermées et elle devra changer ce mot de passe à sa prochaine connexion. Ses tokens sont refusés tant qu’elle ne l’a pas changé.' }), local),
     actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Annuler'), save] });
   input.focus();
 }

@@ -1,8 +1,9 @@
 """Serveur de DÉMONSTRATION pour les tests de bout en bout de l'interface — JAMAIS en production.
 
 Vraie API et vrais workers (ffprobe / FFmpeg) ; SQLite, fakeredis et stockage en mémoire remplacent
-PostgreSQL, Redis et S3. Comptes de démonstration : admin@, contrib@, lecteur@demo.local
-(mot de passe « demo-mot-de-passe »), créés au démarrage dans une base jetable.
+PostgreSQL, Redis et S3. Comptes de démonstration : contrib@, lecteur@demo.local (mot de passe
+« demo-mot-de-passe »), créés au démarrage dans une base jetable. Aucun administrateur au départ :
+le parcours e2e crée admin@demo.local par la page de configuration initiale, comme au premier démarrage.
 Lancé par tests/e2e/run_ui_e2e.sh ; MAM_E2E_DIR = dossier de travail (base, vidéo d'exemple)."""
 import os
 import sys
@@ -85,7 +86,7 @@ with Session() as s:
     news = create_folder(s, "Actualités", root)
     archives = create_folder(s, "Archives", root)
     people = {n: User(email=f"{n}@demo.local", password_hash=hash_password(PASSWORD), is_active=True,
-                      is_admin=n == "admin") for n in ("admin", "contrib", "lecteur")}
+                      is_admin=False) for n in ("contrib", "lecteur")}
     s.add_all(people.values())
     s.flush()
     s.add_all([FolderGrant(folder_id=news.id, user_id=people["contrib"].id, role=FolderRole.EDITOR),

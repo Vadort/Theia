@@ -67,6 +67,12 @@ _UNAUTHORIZED = HTTPException(status.HTTP_401_UNAUTHORIZED, "authentification re
                               headers={"WWW-Authenticate": "Bearer"})
 
 
+# Tant que le mot de passe fixé par un administrateur n'est pas changé, seules ces routes répondent
+# (session ou token : contrôle côté API, l'interface ne fait que rediriger).
+PASSWORD_CHANGE_PATHS = frozenset({"/auth/me", "/auth/password", "/auth/logout"})
+PASSWORD_CHANGE_REQUIRED = "changement de mot de passe requis avant toute autre action"
+
+
 def get_principal(request: Request, db: Annotated[Session, Depends(get_db)]) -> Principal:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
@@ -78,6 +84,9 @@ def get_principal(request: Request, db: Annotated[Session, Depends(get_db)]) -> 
         principal = resolve_session(db, token, get_settings().session_idle_seconds)
     if principal is None:
         raise _UNAUTHORIZED
+    if principal.user.must_change_password and request.url.path not in PASSWORD_CHANGE_PATHS:
+        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="password_change_required")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, PASSWORD_CHANGE_REQUIRED)
     return principal
 
 
