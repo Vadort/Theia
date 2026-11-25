@@ -9,6 +9,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -194,6 +195,34 @@ def retry_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     audit_event(db, "asset_retried", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                 queued=queued, token_id=str(principal.token.id) if principal.token else None)
     return RetryOut(queued=queued)
+
+
+class MoveIn(BaseModel):
+    folder_id: uuid.UUID
+
+
+@router.post("/assets/{asset_id}/move", response_model=AssetOut)
+def move_asset(asset_id: uuid.UUID, body: MoveIn, db: Annotated[Session, Depends(get_db)],
+               principal: Annotated[Principal, Depends(require_scope("edit"))]) -> Asset:
+    """Classe l'asset dans un autre dossier (glisser-déposer de l'interface). Droit `edit` exigé sur le
+    dossier d'origine **et** sur le dossier cible ; cible invisible : 404, droit absent : 403 audité.
+    L'index de recherche suit (nouvelle version de l'asset, synchronisation asynchrone)."""
+    asset = _asset_for(db, principal, asset_id, Right.EDIT)
+    target = db.get(Folder, body.folder_id)
+    rights = effective_rights(db, principal, target) if target else frozenset()
+    if Right.READ not in rights:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "dossier cible introuvable")
+    if Right.EDIT not in rights:
+        raise _deny(db, principal, "folder", target.id, Right.EDIT)
+    if asset.folder_id == target.id:
+        return asset  # déjà dans ce dossier : rien à faire
+    source = asset.folder_id
+    asset.folder_id = target.id
+    db.commit()
+    audit_event(db, "asset_moved", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                from_folder=str(source) if source else None, to_folder=str(target.id),
+                token_id=str(principal.token.id) if principal.token else None)
+    return asset
 
 
 @router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)

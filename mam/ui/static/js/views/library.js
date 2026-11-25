@@ -1,8 +1,8 @@
 // Bibliothèque : dossiers, recherche, filtres, tri, pagination serveur, vues liste / vignettes.
 import { mediaUrl } from '../api.js';
-import { announce, errorState, field, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { announce, errorState, field, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { accessLabel, formatBytes, formatDate, formatDuration, mediaTypeLabel, pageInfo } from '../format.js';
-import { buildTree, can, folderPath } from '../perm.js';
+import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
 
 const PAGE_SIZE = 24;
@@ -37,10 +37,72 @@ export async function render({ api, state, params, main, signal, navigate }) {
     return;
   }
 
-  // --- Arborescence ---
+  // --- Arborescence (et cibles du glisser-déposer) ---
   const treeNav = h('nav', { class: 'card', 'aria-label': 'Dossiers' }, h('h2', { class: 'visually-hidden' }, 'Dossiers'));
+  const moveMsg = h('div', { 'aria-live': 'polite' });
+  let dragged = null;   // asset en cours de glissement (dragover ne donne pas accès aux données)
+  const targets = () => [...treeNav.querySelectorAll('button[data-folder]')];
+  const markTargets = () => {
+    treeNav.classList.add('drag-active');
+    for (const b of targets()) {
+      const ok = canMoveTo(dragged, folderById(b.dataset.folder), state.folders);
+      b.classList.toggle('drop-ok', ok);
+      b.classList.toggle('drop-no', !ok);
+      b.title = ok ? `Déposer ici pour classer « ${dragged.title} » dans ce dossier` : 'Impossible : droit « Modification » requis (ou dossier actuel)';
+    }
+  };
+  const clearTargets = () => {
+    dragged = null;
+    treeNav.classList.remove('drag-active');
+    for (const b of targets()) { b.classList.remove('drop-ok', 'drop-no', 'drop-hover'); b.removeAttribute('title'); }
+  };
+  const moveTo = async (asset, target) => {
+    try {
+      await api.moveAsset(asset.id, target.id);
+      const text = `« ${asset.title} » classé dans « ${target.name} ».`;
+      formMessage(moveMsg, 'ok', text);
+      announce(text);
+      await load();
+    } catch (err) { formMessage(moveMsg, 'error', `Déplacement impossible : ${err.message}`); }
+  };
+  const dropTarget = (btn, folderNode) => {
+    btn.addEventListener('dragover', (e) => {
+      if (!dragged) return;
+      if (canMoveTo(dragged, folderById(folderNode.id), state.folders)) {
+        e.preventDefault();               // dépôt autorisé
+        e.dataTransfer.dropEffect = 'move';
+        btn.classList.add('drop-hover');
+      } else {
+        e.dataTransfer.dropEffect = 'none';
+      }
+    });
+    btn.addEventListener('dragleave', () => btn.classList.remove('drop-hover'));
+    btn.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const asset = dragged;
+      clearTargets();
+      if (asset) moveTo(asset, folderById(folderNode.id));
+    });
+    return btn;
+  };
+  /** Rend un média glissable si l'on peut le modifier dans son dossier actuel. */
+  const draggable = (el, asset) => {
+    const source = folderById(asset.folder_id);
+    if (!source || !can(source.rights, 'edit')) return el;
+    el.setAttribute('draggable', 'true');
+    el.classList.add('is-draggable');
+    el.addEventListener('dragstart', (e) => {
+      dragged = asset;
+      e.dataTransfer.setData('application/x-mam-asset', asset.id);
+      e.dataTransfer.effectAllowed = 'move';
+      markTargets();
+    });
+    el.addEventListener('dragend', clearTargets);
+    return el;
+  };
   const node = (n) => h('li', {},
-    h('button', { type: 'button', 'aria-current': n.id === params.folder ? 'true' : null, onclick: () => go({ folder: n.id }) }, n.name),
+    dropTarget(h('button', { type: 'button', 'data-folder': n.id, 'aria-current': n.id === params.folder ? 'true' : null,
+      onclick: () => go({ folder: n.id }) }, n.name), n),
     n.children.length ? h('ul', {}, n.children.map(node)) : null);
   treeNav.append(h('ul', { class: 'tree' },
     h('li', {}, h('button', { type: 'button', 'aria-current': params.folder ? null : 'true', onclick: () => go({ folder: undefined }) },
@@ -77,7 +139,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
     folderPath(state.folders, folder.id).map((f) => h('li', {}, f.id === folder.id
       ? h('span', { 'aria-current': 'page' }, f.name) : h('a', { href: `#/library?folder=${f.id}` }, f.name))))) : null;
 
-  replace(main, header, breadcrumb, h('div', { class: 'library' }, treeNav, h('div', {}, form, results)));
+  const canClassify = state.folders.some((f) => can(f.rights, 'edit'));
+  const dndHelp = canClassify ? h('p', { class: 'help' }, 'Pour classer un média, glissez-le sur un dossier de l’arborescence (droit « Modification » sur les deux dossiers). Sans souris : bouton « Déplacer » sur la fiche du média.') : null;
+  replace(main, header, breadcrumb, h('div', { class: 'library' }, treeNav, h('div', {}, form, dndHelp, moveMsg, results)));
   if (params.folder && !folder) {
     replace(results, stateBox({ kind: 'empty', title: 'Dossier introuvable',
       message: 'Ce dossier n’existe pas ou vous n’y avez pas accès.', actions: [h('a', { class: 'btn', href: '#/library' }, 'Tous mes dossiers')] }));
@@ -127,7 +191,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       announce('Aucun résultat.');
       return;
     }
-    children.push(view === 'grid' ? gridView(data.items, token) : listView(data.items));
+    children.push(view === 'grid' ? gridView(data.items, token, draggable) : listView(data.items, draggable));
     if (info.pages > 1) {
       children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },
         h('button', { type: 'button', class: 'btn', disabled: !info.hasPrev, onclick: () => navigate('/library', { ...params, page: page - 1 }) }, '← Précédente'),
@@ -141,21 +205,21 @@ export async function render({ api, state, params, main, signal, navigate }) {
   await load();
 }
 
-function listView(items) {
+function listView(items, decorate = (el) => el) {
   return h('div', { class: 'table-wrap' }, h('table', {},
     h('caption', { class: 'visually-hidden' }, 'Médias'),
     h('thead', {}, h('tr', {}, ['Titre', 'Type', 'Statut'].map((c) => h('th', { scope: 'col' }, c)),
       h('th', { scope: 'col', class: 'num' }, 'Taille'), h('th', { scope: 'col', class: 'num' }, 'Durée'), h('th', { scope: 'col' }, 'Déposé le'))),
-    h('tbody', {}, items.map((a) => h('tr', {},
+    h('tbody', {}, items.map((a) => decorate(h('tr', { 'data-asset': a.id },
       h('td', {}, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono' }, a.filename)),
       h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status)),
       h('td', { class: 'num' }, formatBytes(a.size_bytes)), h('td', { class: 'num' }, formatDuration(a.duration_seconds)),
-      h('td', {}, formatDate(a.created_at)))))));
+      h('td', {}, formatDate(a.created_at))), a)))));
 }
 
 const TYPE_SYMBOL = { Vidéo: '🎞', Audio: '♪', Image: '🖼', Document: '📄' };
 
-function gridView(items, token = null) {
+function gridView(items, token = null, decorate = (el) => el) {
   return h('ul', { class: 'grid' }, items.map((a) => {
     const type = mediaTypeLabel(a.mime_type);
     const symbol = h('span', {}, TYPE_SYMBOL[type] || '◻');
@@ -167,11 +231,11 @@ function gridView(items, token = null) {
       thumb.classList.add('has-img');
       replace(thumb, img);
     }
-    return h('li', {}, h('a', { class: 'card tile', href: `#/assets/${a.id}` },
+    return h('li', { 'data-asset': a.id }, decorate(h('a', { class: 'card tile', href: `#/assets/${a.id}` },
       thumb,
       h('span', { class: 'tile-title' }, a.title),
       h('span', { class: 'muted' }, `${type} · ${formatBytes(a.size_bytes)}`),
-      h('span', {}, statusBadge(a.status))));
+      h('span', {}, statusBadge(a.status))), a));
   }));
 }
 

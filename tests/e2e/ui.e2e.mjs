@@ -31,6 +31,7 @@ async function js(expression) {
 async function waitFor(expr, label, timeout = 15000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) { try { if (await js(expr)) return true; } catch { /* page en transition */ } await sleep(200); }
+  await shot(`echec-${label.replace(/[^a-z]/gi, '_')}`).catch(() => {});
   const where = await js('location.hash + " | " + (document.querySelector("main")?.innerText || "").slice(0, 160).split("\n").join(" / ")').catch(() => '?');
   throw new Error(`délai dépassé : ${label} [${where}]`);
 }
@@ -179,6 +180,37 @@ await step('Jobs : liste, relance par clic droit, menu au clavier, bouton sans c
   await js(`(() => { [...${rowSel('Vignette')}.querySelectorAll("button")].find(b => b.textContent === "Relancer").click(); return true; })()`);
   await waitFor(`${rowSel('Vignette')}?.querySelector(".badge-ready")`, 'vignette prête après relance', 40000);
   await shot('07c-jobs-relances');
+});
+await step('Glisser-déposer : cible autorisée et refusée visibles, classement, puis « Déplacer » au clavier', async () => {
+  await go('#/library?view=list');
+  const row = `document.querySelector('tr[data-asset="${goodId}"]')`;
+  await waitFor(`${row}?.getAttribute("draggable") === "true"`, 'média glissable');
+  const btn = (name) => `[...document.querySelectorAll(".tree button[data-folder]")].find(b => b.textContent === ${JSON.stringify(name)})`;
+  await js(`(() => { window.__dt = new DataTransfer(); ${row}.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: window.__dt })); return true; })()`);
+  await waitFor(`${btn('À trier')}?.classList.contains('drop-ok') && ${btn('Archives')}?.classList.contains('drop-no') && ${btn('Actualités')}?.classList.contains('drop-no')`, 'cibles signalées');
+  await shot('07d-glisser-cibles');
+  // cible en lecture seule : le dépôt n'est pas accepté (dragover non annulé)
+  const refused = await js(`(() => { const e = new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: window.__dt }); ${btn('Archives')}.dispatchEvent(e); return !e.defaultPrevented; })()`);
+  assert(refused, 'dépôt accepté sur un dossier en lecture seule');
+  await js(`(() => { const t = ${btn('À trier')}; const o = { bubbles: true, cancelable: true, dataTransfer: window.__dt };
+    t.dispatchEvent(new DragEvent('dragover', o)); t.dispatchEvent(new DragEvent('drop', o)); return true; })()`);
+  await waitFor('document.querySelector("main").innerText.includes("classé dans « À trier »")', 'message de classement');
+  const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}';
+  const folderName = async () => js(`(async () => { const a = await fetch('/assets/${goodId}', ${auth}).then(r => r.json());
+    const f = await fetch('/folders', ${auth}).then(r => r.json()); return f.find(x => x.id === a.folder_id).name; })()`);
+  assert((await folderName()) === 'À trier', 'média non déplacé');
+  // l'API refuse aussi le déplacement vers un dossier en lecture seule
+  const archivesId = await js(`fetch('/folders', ${auth}).then(r => r.json()).then(f => f.find(x => x.name === 'Archives').id)`);
+  const body = JSON.stringify(JSON.stringify({ folder_id: archivesId }));
+  const apiStatus = await js(`fetch('/assets/${goodId}/move', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'}, body: ${body}}).then(r => r.status)`);
+  assert(apiStatus === 403, `API : déplacement vers lecture seule → ${apiStatus}`);
+  // alternative sans souris : formulaire « Déplacer vers » de la fiche
+  await go(`#/assets/${goodId}`);
+  await waitFor('document.querySelector("#move-target")', 'formulaire de déplacement');
+  await js(`(() => { const s = document.querySelector('#move-target'); s.value = [...s.options].find(o => o.textContent.endsWith('Actualités')).value;
+    s.closest('form').requestSubmit(); return true; })()`);
+  await waitFor('document.querySelector("main").innerText.includes("Média classé dans « Actualités »")', 'déplacé par le formulaire');
+  assert((await folderName()) === 'Actualités', 'retour dans Actualités');
 });
 await step('Token d’API affiché une seule fois puis effacé du DOM', async () => {
   await go('#/account');

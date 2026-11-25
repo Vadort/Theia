@@ -291,3 +291,19 @@ test('niveaux d’accès : libellés et accès effectif', async () => {
   assert.equal(accessLabel({ access: 'modify', rights: ['edit', 'read', 'upload'] }), 'Modification');
   assert.equal(accessLabel({ access: 'modify', rights: ['admin', 'delete', 'edit', 'read', 'upload'] }), 'Gestion du dossier (tous les droits)');
 });
+
+test('classement : cibles autorisées selon le droit « modifier » sur l’origine et la cible', async () => {
+  const { canMoveTo, movableTargets } = await import('../../mam/ui/static/js/perm.js');
+  const folders = [
+    { id: 'p', name: 'Projets', rights: ['edit', 'read', 'upload'] },
+    { id: 't', name: 'À trier', parent_id: 'p', rights: ['edit', 'read', 'upload'] },
+    { id: 'a', name: 'Archives', rights: ['read'] },
+  ];
+  const inProjects = { id: 'x', folder_id: 'p' };
+  assert.equal(canMoveTo(inProjects, folders[1], folders), true);
+  assert.equal(canMoveTo(inProjects, folders[2], folders), false);       // cible en lecture seule
+  assert.equal(canMoveTo(inProjects, folders[0], folders), false);       // dossier actuel
+  assert.equal(canMoveTo({ id: 'y', folder_id: 'a' }, folders[0], folders), false);  // origine en lecture seule
+  assert.equal(canMoveTo({ id: 'z', folder_id: 'inconnu' }, folders[0], folders), false);
+  assert.deepEqual(movableTargets(inProjects, folders).map((f) => f.id), ['t']);
+});

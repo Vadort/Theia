@@ -175,6 +175,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     searchAssets: (query, signal) => request('GET', '/assets', { query, signal }),
     asset: (id, signal) => request('GET', `/assets/${id}`, { signal }),
     retryAsset: (id) => request('POST', `/assets/${id}/retry`),
+    moveAsset: (id, folder_id) => request('POST', `/assets/${id}/move`, { json: { folder_id } }),
     jobs: (query, signal) => request('GET', '/jobs', { query, signal }),
     retryJob: (id) => request('POST', `/jobs/${id}/retry`),
     deleteAsset: (id) => request('DELETE', `/assets/${id}`),

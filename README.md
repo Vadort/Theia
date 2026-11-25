@@ -176,11 +176,13 @@ Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
 | `GET /assets/{id}/thumbnail` | `read` | vignette JPEG ; 404 si elle n'est pas prête (le détail indique son état) |
 | `GET /assets/{id}/proxy` | `read` | proxy vidéo MP4, lecture partielle (`Range` → 206, `Content-Range`), pour lire et se déplacer dans la vidéo sans tout télécharger |
 | `GET /assets/{id}/original` | `read` | fichier original tel que déposé, toujours en pièce jointe (`Content-Disposition: attachment`) ; type `application/octet-stream` hors vidéo/image/audio. Audit `asset_downloaded` |
+| `POST /assets/{id}/move` | `edit` sur le dossier d'origine **et** sur le dossier cible | classe l'asset dans `{"folder_id": ...}` (glisser-déposer de l'interface). Cible invisible : 404 ; droit absent : 403 audité ; même dossier : sans effet. L'index de recherche suit. Audit `asset_moved` |
 | `DELETE /assets/{id}` | `delete` | supprime l'asset et ses dérivés en base, puis leurs fichiers dans le stockage. Un échec côté stockage laisse un fichier orphelin journalisé, jamais un asset sans fichier |
 
 - Asset invisible ou inexistant : 404, même réponse dans les deux cas. Visible mais droit insuffisant : 403, avec un `access_denied` audité.
 - Un asset sans dossier n'est visible que des administrateurs connectés par session.
-- Audit : `asset_uploaded`, `asset_retried`, `asset_deleted`, `asset_downloaded`, `job_retried`.
+- Audit : `asset_uploaded`, `asset_retried`, `asset_deleted`, `asset_downloaded`, `asset_moved`, `job_retried`.
+- Sans souris (clavier, lecteur d'écran, tactile) : formulaire « Déplacer vers » de la fiche média, limité aux dossiers autorisés.
 - **Avancement des jobs** : le transcoder lit la sortie `-progress` de FFmpeg pendant un proxy et écrit `derivatives.progress` au plus tous les 5 % ou toutes les 2 s (migration 0008). Une vignette passe directement de 0 à 100. L'avancement est remis à zéro quand un job repart en file.
 - **Accès aux fichiers des médias** : jamais publics. Les trois routes ci-dessus acceptent l'en-tête `Authorization` (session, ou token d'API avec la permission `read`) ou, pour les balises `<video>` et `<img>` du navigateur qui ne peuvent pas envoyer d'en-tête, un paramètre `access` : jeton média obtenu par `POST /auth/media-token` (session uniquement). Ce jeton est stocké haché dans Redis, expire après `MEDIA_TOKEN_TTL_SECONDS` et ne vaut que tant que la session est valide (déconnexion, révocation, expiration, compte désactivé ou mot de passe à changer : refusé). Les droits du dossier sont revérifiés à chaque requête ; la chaîne de requête n'est jamais journalisée. Réponses `Cache-Control: private`, `X-Content-Type-Options: nosniff`.
 - La recherche indique `thumbnail_ready` pour chaque résultat (affichage des vignettes dans la vue « Vignettes »).
@@ -201,7 +203,7 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 |---|---|---|
 | Connexion | tous | messages distincts : identifiants refusés, trop de tentatives, session expirée, déconnexion |
 | Tableau de bord | connectés | médias par statut, derniers médias, état des services (`/ready` et moteur de recherche) |
-| Bibliothèque | connectés | arborescence, recherche, filtres type et statut, tri, pagination serveur, vues liste et vignettes, mode dégradé signalé |
+| Bibliothèque | connectés | arborescence, recherche, filtres type et statut, tri, pagination serveur, vues liste et vignettes, mode dégradé signalé ; classement par glisser-déposer d'un média sur un dossier (cibles acceptées et refusées signalées pendant le glissement ; droit « Modification » sur les deux dossiers) |
 | Fiche média | droit `read` | lecteur vidéo (proxy) et vignette, téléchargement de l'original, statut d'indexation et des jobs avec avancement, métadonnées techniques, actualisation automatique pendant le traitement, relance globale ou par job — vignette, proxy (`edit`), suppression confirmée (`delete`) |
 | Jobs | connectés (jobs des médias lisibles) | générations de vignettes et transcodages des proxys : état, avancement, tentatives, dernière erreur, média associé ; compteurs par état, filtres, pagination serveur, actualisation automatique. Relance d'un job en échec (`edit`) par le bouton « Relancer » ou par le menu contextuel (clic droit, touche Menu ou Maj+F10) |
 | Déposer | droit `upload` sur au moins un dossier | plusieurs fichiers, progression, annulation, nouvelle tentative, suivi jusqu'à l'indexation |

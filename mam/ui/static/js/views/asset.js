@@ -3,7 +3,7 @@
 import { mediaUrl } from '../api.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, missingApi, pageHeader, replace, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
-import { can, folderPath } from '../perm.js';
+import { can, folderPath, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
 
 const EXPECTED = { video: ['thumbnail', 'proxy'], image: ['thumbnail'] };
@@ -143,6 +143,28 @@ export async function render({ api, state, args, main, signal, navigate }) {
       actions.push(del);
     }
 
+    // Classement : alternative au glisser-déposer de la bibliothèque (clavier, lecteur d'écran, tactile).
+    const targets = can(rights, 'edit') ? movableTargets(asset, state.folders) : [];
+    let moveForm = null;
+    if (targets.length) {
+      const select = h('select', { id: 'move-target' }, targets.map((f) => h('option', { value: f.id },
+        folderPath(state.folders, f.id).map((x) => x.name).join(' › '))));
+      const submit = h('button', { type: 'submit', class: 'btn requires-online' }, 'Déplacer');
+      moveForm = h('form', { class: 'inline-form move-form', 'aria-label': 'Classer dans un autre dossier' },
+        h('div', { class: 'field' }, h('label', { for: 'move-target' }, 'Déplacer vers'), select), submit);
+      moveForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        busy(submit, true, 'Déplacement…');
+        try {
+          await api.moveAsset(asset.id, select.value);
+          const target = targets.find((f) => f.id === select.value);
+          formMessage(msg, 'ok', `Média classé dans « ${target.name} ».`);
+          announce(`Média classé dans ${target.name}.`);
+          draw(await api.asset(asset.id, signal));
+        } catch (err) { busy(submit, false); formMessage(msg, 'error', `Déplacement impossible : ${err.message}`); }
+      });
+    }
+
     const expected = EXPECTED[meta.detected_kind] || [];
     const derivRows = expected.map((kind) => {
       const d = asset.derivatives.find((x) => x.kind === kind);
@@ -182,6 +204,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       pageHeader(asset.title, h('div', { class: 'actions' }, statusBadge(asset.status), actions)),
       msg,
       !can(rights, 'edit') && !can(rights, 'delete') ? h('p', { class: 'help' }, 'Vous consultez ce média en lecture seule.') : null,
+      moveForm,
       h('div', { class: 'two-cols' },
         h('section', { 'aria-labelledby': 'h-preview' }, h('h2', { id: 'h-preview' }, 'Aperçu'),
           preview.node, download),

@@ -29,6 +29,16 @@ export function folderPath(folders, id) {
 export const uploadableFolders = (folders) => folders.filter((f) => can(f.rights, 'upload'));
 export const managedFolders = (folders) => folders.filter((f) => can(f.rights, 'admin'));
 
+/** Peut-on classer cet asset dans ce dossier ? Droit « modifier » sur l'origine et sur la cible, cible différente.
+ *  Sert à l'affichage (cibles acceptées ou refusées) ; l'API refait le contrôle. */
+export function canMoveTo(asset, target, folders) {
+  if (!asset || !target || asset.folder_id === target.id) return false;
+  const source = folders.find((f) => f.id === asset.folder_id);
+  return Boolean(source) && can(source.rights, 'edit') && can(target.rights, 'edit');
+}
+
+export const movableTargets = (asset, folders) => folders.filter((f) => canMoveTo(asset, f, folders));
+
 /** Navigation visible selon le profil. */
 export function navFor(me, folders) {
   const items = [

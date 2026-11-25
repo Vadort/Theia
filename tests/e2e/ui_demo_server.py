@@ -93,11 +93,13 @@ with Session() as s:
     root = create_folder(s, "Médias", None)
     news = create_folder(s, "Actualités", root)
     archives = create_folder(s, "Archives", root)
+    create_folder(s, "À trier", news)  # cible du glisser-déposer (hérite de Modification pour contrib)
     people = {n: User(email=f"{n}@demo.local", password_hash=hash_password(PASSWORD), is_active=True,
                       is_admin=False) for n in ("contrib", "lecteur")}
     s.add_all(people.values())
     s.flush()
     s.add_all([FolderGrant(folder_id=news.id, user_id=people["contrib"].id, role=FolderRole.EDITOR),
+               FolderGrant(folder_id=archives.id, user_id=people["contrib"].id, role=FolderRole.READER),  # cible refusée
                FolderGrant(folder_id=root.id, user_id=people["lecteur"].id, role=FolderRole.READER),
                FolderGrant(folder_id=archives.id, user_id=people["lecteur"].id, role=FolderRole.NONE)])
     # Média de DÉMONSTRATION dont les deux jobs ont échoué : sert au parcours « Jobs » (relance réelle).

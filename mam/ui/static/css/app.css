@@ -199,3 +199,10 @@ progress { width: 100%; height: .8rem; }
 .badge-read_only { color: var(--info); background: var(--info-bg); }
 .badge-forbidden { color: var(--err); background: var(--err-bg); }
 .levels { margin: .5rem 0 1rem; }
+/* Glisser-déposer (bibliothèque) */
+.is-draggable { cursor: grab; }
+.is-draggable:active { cursor: grabbing; }
+.tree.drag-active, .drag-active .tree { outline: 2px dashed var(--border); outline-offset: 4px; }
+.tree button.drop-ok { outline: 2px dashed var(--ok); outline-offset: -2px; background: var(--ok-bg); }
+.tree button.drop-no { opacity: .55; cursor: not-allowed; }
+.tree button.drop-hover { outline-style: solid; outline-width: 3px; font-weight: 700; }
