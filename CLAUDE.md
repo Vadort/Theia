@@ -62,6 +62,22 @@ Ne pas ajouter d’autres services sans nécessité démontrée.
 - Le worker doit vérifier le type de média et gérer les formats non pris
   en charge sans bloquer la file.
 
+### Exécution des jobs FFmpeg en conteneurs dédiés
+- Chaque nouveau job de transcodage s’exécute dans un conteneur FFmpeg dédié.
+- Le conteneur est supprimé automatiquement à la fin du job, qu’il réussisse
+  ou échoue ; le statut et les logs du job sont conservés.
+- **8 conteneurs de transcodage actifs simultanément au maximum.** Les jobs
+  excédentaires restent en file d’attente et démarrent dès qu’une place se
+  libère.
+- Cette limite est appliquée de manière centralisée, même avec plusieurs
+  workers ou réplicas. Elle est configurable à la baisse selon les ressources
+  du serveur, mais ne peut jamais dépasser 8.
+- Fixer des limites CPU et mémoire par conteneur et ne pas lancer de job
+  susceptible de saturer le serveur.
+- Documenter et tester la concurrence maximale, la file d’attente, le
+  nettoyage des conteneurs et le comportement en cas d’échec, d’arrêt ou de
+  redémarrage.
+
 ## Scalabilité et ressources
 - Séparer les processus : API, worker d’indexation et worker FFmpeg.
 - Les workers sont sans état local durable : fichiers et dérivés vont dans
@@ -69,7 +85,9 @@ Ne pas ajouter d’autres services sans nécessité démontrée.
 - Utiliser Redis pour la file de tâches et le cache. Les tâches doivent avoir
   des retries limités, une visibilité sur les échecs et une stratégie
   anti-doublon.
-- Chaque worker doit limiter sa concurrence FFmpeg par variable de configuration.
+- Chaque worker doit limiter sa concurrence FFmpeg par variable de configuration,
+  sans jamais dépasser la limite globale des conteneurs de transcodage
+  (voir « Exécution des jobs FFmpeg en conteneurs dédiés »).
 - Fournir des requests/limits CPU et mémoire configurables pour chaque service.
 - Fournir des Deployments Kubernetes distincts et documenter le scaling manuel.
 - Ajouter des exemples HPA facultatifs ; ne pas les rendre indispensables
@@ -317,3 +335,6 @@ Les exigences détaillées sont intégrées aux sections ci-dessus. À livrer pa
    Elasticsearch).
 7. Tests, migrations et documentation ; déploiement accessible par IP et port,
    sans tunnel (Definition of done).
+8. Transcodage dans des conteneurs FFmpeg dédiés, supprimés à la fin de chaque
+   job, avec 8 conteneurs actifs au maximum et une limite centralisée
+   (Traitement vidéo et images).
