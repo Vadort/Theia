@@ -36,3 +36,24 @@ def test_put_error_is_wrapped(stubbed):
     stub.add_client_error("put_object", service_error_code="AccessDenied", http_status_code=403)
     with pytest.raises(StorageError):
         storage.put("k", io.BytesIO(b"abc"), "video/mp4")
+
+
+def test_open_range_and_errors(stubbed):
+    import io
+
+    from botocore.response import StreamingBody
+
+    from mam.storage import ObjectNotFound, RangeNotSatisfiable
+    storage, stub = stubbed
+    stub.add_response("get_object", {"Body": StreamingBody(io.BytesIO(b"0123"), 4), "ContentLength": 4,
+                                     "ContentRange": "bytes 0-3/10"},
+                      {"Bucket": storage.bucket, "Key": "k", "Range": "bytes=0-3"})
+    obj = storage.open("k", "bytes=0-3")
+    assert b"".join(obj.chunks) == b"0123" and obj.length == 4 and obj.content_range == "bytes 0-3/10"
+    obj.close()
+    stub.add_client_error("get_object", service_error_code="NoSuchKey", http_status_code=404)
+    with pytest.raises(ObjectNotFound):
+        storage.open("absent")
+    stub.add_client_error("get_object", service_error_code="InvalidRange", http_status_code=416)
+    with pytest.raises(RangeNotSatisfiable):
+        storage.open("k", "bytes=99-")

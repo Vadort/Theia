@@ -34,6 +34,10 @@ class DerivativeOut(BaseModel):
     updated_at: datetime
 
 
+class SearchItemOut(AssetOut):
+    thumbnail_ready: bool = Field(False, description="vignette disponible (GET /assets/{id}/thumbnail)")
+
+
 class AssetDetailOut(AssetOut):
     error: str | None
     media_metadata: dict | None
@@ -46,7 +50,7 @@ class RetryOut(BaseModel):
 
 
 class SearchOut(BaseModel):
-    items: list[AssetOut]
+    items: list[SearchItemOut]
     total: int = Field(description="nombre total de résultats (plafonné à 10 000)")
     limit: int
     offset: int

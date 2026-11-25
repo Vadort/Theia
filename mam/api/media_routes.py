@@ -1,0 +1,155 @@
+"""Accès contrôlé aux fichiers des médias : vignette, proxy vidéo et original.
+
+Aucun fichier n'est public : chaque requête vérifie le droit `read` sur le dossier de l'asset
+(404 sans droit, comme pour la fiche). Deux façons de s'authentifier :
+- en-tête `Authorization: Bearer` (session, ou token d'API avec la permission `read`) ;
+- paramètre `access` : jeton média court, pour les balises <video> et <img> du navigateur, qui ne
+  peuvent pas envoyer d'en-tête. Il est créé par `POST /auth/media-token` (session uniquement), stocké
+  haché dans Redis, et ne vaut que tant que la session reste valide (révocation, expiration,
+  désactivation du compte). Les droits sont revérifiés à chaque requête. Les logs ne contiennent jamais
+  la chaîne de requête, donc jamais ce jeton.
+
+Les plages d'octets (`Range`) sont transmises au stockage : lecture et déplacement dans la vidéo
+sans tout télécharger.
+"""
+import json
+import re
+import secrets
+import uuid
+from datetime import datetime, timedelta
+from typing import Annotated
+from urllib.parse import quote
+
+import redis
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
+
+from mam.api.asset_routes import _asset_for
+from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_scope
+from mam.auth import Principal, as_utc, hash_token, utcnow
+from mam.config import get_settings
+from mam.models import Asset, DerivativeKind, DerivativeStatus, UserSession
+from mam.permissions import Right
+from mam.queue import TaskQueue, get_queue
+from mam.storage import ObjectNotFound, RangeNotSatisfiable, S3Storage, StorageError, get_storage
+
+router = APIRouter(tags=["media"])
+
+MEDIA_TOKEN_PREFIX = "mam_media_"
+REDIS_PREFIX = "mam:media:"
+RANGE_RE = re.compile(r"bytes=(\d+-\d*|-\d+)")  # une seule plage ; sinon l'en-tête est ignoré (réponse entière)
+FORMAT_TYPES = {"jpeg": "image/jpeg", "jpg": "image/jpeg", "png": "image/png", "mp4": "video/mp4", "webm": "video/webm"}
+INLINE_FAMILIES = ("video/", "image/", "audio/")
+_UNAUTHORIZED = HTTPException(status.HTTP_401_UNAUTHORIZED, "authentification requise",
+                              headers={"WWW-Authenticate": "Bearer"})
+
+
+class MediaTokenOut(BaseModel):
+    token: str
+    expires_at: datetime
+
+
+@router.post("/auth/media-token", response_model=MediaTokenOut)
+def create_media_token(principal: Annotated[Principal, Depends(get_session_principal)],
+                       queue: Annotated[TaskQueue, Depends(get_queue)]) -> MediaTokenOut:
+    """Jeton court pour afficher les médias dans le navigateur (paramètre `access`)."""
+    ttl = get_settings().media_token_ttl_seconds
+    token = MEDIA_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    try:
+        queue.r.set(REDIS_PREFIX + hash_token(token), json.dumps({"session_id": str(principal.session.id)}), ex=ttl)
+    except redis.RedisError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "accès aux médias temporairement indisponible") from exc
+    expires = min(utcnow() + timedelta(seconds=ttl), as_utc(principal.session.expires_at))
+    return MediaTokenOut(token=token, expires_at=expires)
+
+
+def media_principal(request: Request, db: Annotated[Session, Depends(get_db)],
+                    queue: Annotated[TaskQueue, Depends(get_queue)],
+                    access: Annotated[str | None, Query(max_length=128, description="jeton média (POST /auth/media-token)")] = None,
+                    ) -> Principal:
+    if request.headers.get("authorization"):
+        return require_scope("read")(get_principal(request, db), db)
+    if not access or not access.startswith(MEDIA_TOKEN_PREFIX):
+        raise _UNAUTHORIZED
+    try:
+        raw = queue.r.get(REDIS_PREFIX + hash_token(access))
+    except redis.RedisError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "accès aux médias temporairement indisponible") from exc
+    if raw is None:
+        raise _UNAUTHORIZED
+    session = db.get(UserSession, uuid.UUID(json.loads(raw)["session_id"]))
+    if (session is None or session.revoked_at is not None or as_utc(session.expires_at) <= utcnow()
+            or not session.user.is_active or session.user.must_change_password):
+        raise _UNAUTHORIZED
+    return Principal(session.user, session=session)
+
+
+def _stream(request: Request, storage: S3Storage, key: str, media_type: str,
+            disposition: str | None = None) -> StreamingResponse:
+    byte_range = (request.headers.get("range") or "").strip()
+    if not RANGE_RE.fullmatch(byte_range):
+        byte_range = None
+    try:
+        obj = storage.open(key, byte_range)
+    except RangeNotSatisfiable as exc:
+        raise HTTPException(416, "plage d'octets invalide") from exc
+    except ObjectNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "fichier absent du stockage") from exc
+    except StorageError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "stockage temporairement indisponible") from exc
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(obj.length),
+               "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"}
+    if obj.content_range:
+        headers["Content-Range"] = obj.content_range
+    if disposition:
+        headers["Content-Disposition"] = disposition
+    return StreamingResponse(obj.chunks, status_code=206 if obj.content_range else 200, media_type=media_type,
+                             headers=headers, background=BackgroundTask(obj.close))
+
+
+def _derivative(request: Request, db: Session, storage: S3Storage, principal: Principal, asset_id: uuid.UUID,
+                kind: DerivativeKind, label: str) -> StreamingResponse:
+    asset = _asset_for(db, principal, asset_id, Right.READ)
+    d = next((x for x in asset.derivatives if x.kind is kind), None)
+    if d is None or d.status is not DerivativeStatus.READY:
+        state = d.status.value if d else "absent"
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"{label} non disponible (état : {state})")
+    return _stream(request, storage, d.storage_key, FORMAT_TYPES.get((d.format or "").lower(), "application/octet-stream"))
+
+
+@router.get("/assets/{asset_id}/thumbnail", response_class=StreamingResponse)
+def get_thumbnail(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
+                  storage: Annotated[S3Storage, Depends(get_storage)],
+                  principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
+    """Vignette JPEG (404 si elle n'est pas prête ou si l'asset n'est pas lisible)."""
+    return _derivative(request, db, storage, principal, asset_id, DerivativeKind.THUMBNAIL, "vignette")
+
+
+@router.get("/assets/{asset_id}/proxy", response_class=StreamingResponse)
+def get_proxy(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
+              storage: Annotated[S3Storage, Depends(get_storage)],
+              principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
+    """Proxy vidéo MP4, avec lecture partielle (`Range`)."""
+    return _derivative(request, db, storage, principal, asset_id, DerivativeKind.PROXY, "proxy vidéo")
+
+
+def _attachment(filename: str) -> str:
+    ascii_name = re.sub(r'[^A-Za-z0-9._-]+', "_", filename).strip("._") or "media"
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
+
+
+@router.get("/assets/{asset_id}/original", response_class=StreamingResponse)
+def get_original(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
+                 storage: Annotated[S3Storage, Depends(get_storage)],
+                 principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
+    """Fichier original, tel que déposé, en téléchargement (jamais affiché comme une page)."""
+    asset: Asset = _asset_for(db, principal, asset_id, Right.READ)
+    media_type = asset.mime_type if asset.mime_type.startswith(INLINE_FAMILIES) else "application/octet-stream"
+    byte_range = request.headers.get("range") or ""
+    if not byte_range or byte_range.strip().startswith("bytes=0-"):  # un téléchargement, pas chaque morceau
+        audit_event(db, "asset_downloaded", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                    token_id=str(principal.token.id) if principal.token else None)
+    return _stream(request, storage, asset.storage_key, media_type, _attachment(asset.filename))

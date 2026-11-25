@@ -55,6 +55,11 @@ export function messageFromBody(kind, body) {
   return DEFAULT_MESSAGES[kind];
 }
 
+/** URL d'un fichier média (thumbnail | proxy | original) avec le jeton média, pour <img>, <video> et les liens. */
+export function mediaUrl(assetId, kind, token, base = '') {
+  return `${base}/assets/${encodeURIComponent(assetId)}/${kind}?access=${encodeURIComponent(token)}`;
+}
+
 export function createApi({ base = '', storage = null, fetchImpl = globalThis.fetch.bind(globalThis),
                             onUnauthorized = () => {} } = {}) {
   let memoryToken = null;
@@ -144,6 +149,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
       try { await request('POST', '/auth/logout'); } finally { clearToken(); }
     },
     me: () => request('GET', '/auth/me'),
+    /** Jeton court lié à la session, pour afficher les médias (balises qui ne peuvent pas envoyer d'en-tête). */
+    mediaToken: () => request('POST', '/auth/media-token'),
     /** Configuration initiale : publique, utilisable seulement tant qu'aucun administrateur n'existe. */
     setupStatus: () => request('GET', '/setup/status'),
     setup: (email, password) => request('POST', '/setup', { json: { email, password } }),

@@ -9,15 +9,16 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.api.deps import audit_event, get_db, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
-from mam.models import Asset, AssetStatus, DerivativeStatus, Folder
+from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder
 from mam.permissions import ALL_RIGHTS, Right, default_folder, effective_rights, readable_folder_ids
 from mam.queue import TaskQueue, get_queue
-from mam.schemas import AssetDetailOut, AssetOut, RetryOut, SearchOut
+from mam.schemas import AssetDetailOut, AssetOut, RetryOut, SearchItemOut, SearchOut
 from mam.search.index import SearchIndex, get_search_index
 from mam.search.query import MAX_WINDOW, SearchParams, Sort, search
 from mam.storage import S3Storage, StorageError, get_storage
@@ -146,7 +147,13 @@ def search_assets(
     response.headers["X-Search-Backend"] = result.backend
     if result.degraded:
         response.headers["X-Search-Degraded"] = "true"
-    return SearchOut(items=[AssetOut.model_validate(a) for a in result.items], total=result.total,
+    ids = [a.id for a in result.items]
+    with_thumbnail = set(db.scalars(select(Derivative.asset_id).where(
+        Derivative.asset_id.in_(ids), Derivative.kind == DerivativeKind.THUMBNAIL,
+        Derivative.status == DerivativeStatus.READY))) if ids else set()  # une requête pour toute la page
+    items = [SearchItemOut.model_validate(a).model_copy(update={"thumbnail_ready": a.id in with_thumbnail})
+             for a in result.items]
+    return SearchOut(items=items, total=result.total,
                      limit=limit, offset=offset, backend=result.backend, degraded=result.degraded)
 
 

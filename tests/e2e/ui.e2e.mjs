@@ -124,6 +124,9 @@ await step('Bibliothèque : liste, vignettes, filtre statut, recherche', async (
   await shot('04-bibliotheque-liste');
   await js('document.querySelector("input[name=view][value=grid]").click(); true');
   await waitFor('document.querySelectorAll(".grid li").length === 2', 'vignettes');
+  // la vidéo traitée affiche sa vraie vignette (servie par l'API avec le jeton média), l'autre un symbole
+  await waitFor('[...document.querySelectorAll(".grid .thumb img")].some(i => i.complete && i.naturalWidth > 0)', 'image de vignette chargée', 20000);
+  assert(await js('[...document.querySelectorAll(".grid .thumb img")].every(i => i.src.includes("/thumbnail?access=mam_media_"))'), 'URL de vignette');
   await shot('05-bibliotheque-vignettes');
   await go('#/library?status=failed&view=list');
   await waitFor('document.querySelectorAll("tbody tr").length === 1 && document.querySelector("tbody").innerText.includes("casse")', 'filtre');
@@ -135,7 +138,18 @@ await step('Fiche média : dérivés prêts, actions selon les droits (éditeur 
   await waitFor('document.querySelector("main").innerText.includes("Proxy vidéo") && document.querySelectorAll(".badge-ready").length === 2', 'dérivés', 30000);
   assert(!(await has('Supprimer')) && !(await has('Relancer le traitement')), 'actions inattendues');
   const t = await text();
-  assert(t.includes('640 × 360') && t.includes('h264') && t.includes('Aperçu non disponible'), 'métadonnées');
+  assert(t.includes('640 × 360') && t.includes('h264'), 'métadonnées');
+  assert(!t.includes('ne fournit pas'), 'ancien message « aperçu non disponible » encore affiché');
+  // aperçu vidéo réellement lisible : métadonnées chargées depuis le proxy (lecture partielle Range)
+  await waitFor('document.querySelector(".preview video")?.readyState >= 1', 'vidéo chargée', 20000);
+  const v = JSON.parse(await js('(() => { const el = document.querySelector(".preview video"); return JSON.stringify({ d: el.duration, w: el.videoWidth, poster: el.poster }); })()'));
+  assert(v.d > 2 && v.w > 0 && v.poster.includes('/thumbnail?access='), `vidéo : ${JSON.stringify(v)}`);
+  await js('document.querySelector(".preview video").currentTime = 1.5; true');
+  await waitFor('Math.abs(document.querySelector(".preview video").currentTime - 1.5) < 0.3 && !document.querySelector(".preview video").seeking', 'déplacement dans la vidéo');
+  const dl = JSON.parse(await js('fetch([...document.querySelectorAll("a")].find(a => a.textContent === "Télécharger l’original").href).then(r => JSON.stringify([r.status, r.headers.get("content-disposition") || ""]))'));
+  assert(dl[0] === 200 && dl[1].startsWith('attachment'), `téléchargement de l’original : ${dl}`);
+  const anon = await js(`fetch('/assets/${goodId}/proxy').then(r => r.status)`);
+  assert(anon === 401, `proxy accessible sans jeton (${anon})`);
   await shot('06-fiche-media');
   await go(`#/assets/${badId}`);
   await waitFor('document.querySelector("main").innerText.includes("format non pris en charge")', 'erreur affichée');

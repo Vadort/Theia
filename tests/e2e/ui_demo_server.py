@@ -50,6 +50,14 @@ class MemoryStorage:
             raise StorageError("absent")
         fileobj.write(self.objects[key])
 
+    def open(self, key, byte_range=None):
+        from mam.storage import ObjectNotFound
+        if key not in self.objects:
+            raise ObjectNotFound(key)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from conftest import open_range
+        return open_range(self.objects[key], byte_range)
+
     def delete(self, key):
         self.objects.pop(key, None)
 

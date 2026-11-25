@@ -1,4 +1,6 @@
 """Client du stockage objet S3-compatible (MinIO en local)."""
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import BinaryIO
 
@@ -11,6 +13,23 @@ from mam.config import get_settings
 
 class StorageError(Exception):
     """Échec d'une opération sur le stockage objet."""
+
+
+class ObjectNotFound(StorageError):
+    """Objet absent du stockage."""
+
+
+class RangeNotSatisfiable(StorageError):
+    """Plage d'octets demandée hors du fichier (HTTP 416)."""
+
+
+@dataclass
+class StoredObject:
+    """Contenu d'un objet lu en flux. `content_range` est renseigné pour une lecture partielle."""
+    chunks: Iterator[bytes]
+    length: int
+    content_range: str | None
+    close: Callable[[], None]
 
 
 class S3Storage:
@@ -55,6 +74,25 @@ class S3Storage:
             self.client.download_fileobj(self.bucket, key, fileobj)
         except (BotoCoreError, ClientError) as exc:
             raise StorageError(f"échec du téléchargement de {key!r}") from exc
+
+    def open(self, key: str, byte_range: str | None = None) -> StoredObject:
+        """Lecture en flux, entière ou partielle (`byte_range` au format HTTP « bytes=début-fin »)."""
+        kwargs = {"Bucket": self.bucket, "Key": key}
+        if byte_range:
+            kwargs["Range"] = byte_range
+        try:
+            r = self.client.get_object(**kwargs)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            if code in ("NoSuchKey", "404", "NotFound"):
+                raise ObjectNotFound(key) from exc
+            if code == "InvalidRange":
+                raise RangeNotSatisfiable(key) from exc
+            raise StorageError(f"échec de la lecture de {key!r}") from exc
+        except BotoCoreError as exc:
+            raise StorageError("stockage objet injoignable") from exc
+        body = r["Body"]
+        return StoredObject(body.iter_chunks(64 * 1024), r["ContentLength"], r.get("ContentRange"), body.close)
 
     def delete(self, key: str) -> None:
         try:

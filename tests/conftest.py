@@ -23,12 +23,39 @@ class FakeStorage:
             raise StorageError("down")
         self.objects[key] = (fileobj.read(), content_type)
 
+    def open(self, key, byte_range=None):
+        from mam.storage import ObjectNotFound
+        if self.fail:
+            raise StorageError("down")
+        if key not in self.objects:
+            raise ObjectNotFound(key)
+        return open_range(self.objects[key][0], byte_range)
+
     def delete(self, key):
         self.objects.pop(key, None)
 
     def ping(self):
         if self.fail:
             raise StorageError("down")
+
+
+def open_range(data: bytes, byte_range):
+    """Lecture partielle d'un objet en mémoire, comme S3 (tests et serveur de démonstration)."""
+    import re as _re
+
+    from mam.storage import RangeNotSatisfiable, StoredObject
+    total = len(data)
+    if not byte_range:
+        return StoredObject(iter([data]), total, None, lambda: None)
+    m = _re.fullmatch(r"bytes=(\d*)-(\d*)", byte_range)
+    start, end = m.group(1), m.group(2)
+    if start == "":
+        start, end = max(total - int(end), 0), total - 1
+    else:
+        start, end = int(start), min(int(end) if end else total - 1, total - 1)
+    if start >= total or start > end:
+        raise RangeNotSatisfiable(byte_range)
+    return StoredObject(iter([data[start:end + 1]]), end - start + 1, f"bytes {start}-{end}/{total}", lambda: None)
 
 
 @pytest.fixture

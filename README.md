@@ -52,6 +52,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `LOG_LEVEL` | niveau de log (défaut `INFO`) |
 | `SESSION_TTL_SECONDS` | durée de vie maximale d'une session (défaut 43200 = 12 h) |
 | `SESSION_IDLE_SECONDS` | inactivité au-delà de laquelle la session expire (défaut 3600) |
+| `MEDIA_TOKEN_TTL_SECONDS` | durée de validité d'un jeton média (lecture des vignettes, proxys et originaux dans le navigateur ; défaut 3600). L'expiration d'inactivité de la session ne s'applique pas pendant la lecture d'une vidéo |
 | `PASSWORD_MIN_LENGTH` | longueur minimale des mots de passe (défaut 12) |
 | `LOGIN_MAX_FAILURES_ACCOUNT` / `LOGIN_MAX_FAILURES_IP` | échecs de connexion tolérés par compte / par IP avant blocage (défauts 5 / 20) |
 | `API_TOKEN_MAX_DAYS` | durée de validité maximale d'un token d'API, en jours (défaut 90) |
@@ -154,11 +155,16 @@ Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
 |---|---|---|
 | `GET /assets/{id}` | `read` | détail : métadonnées, erreur, dérivés (type, statut, format, dimensions, taille, erreur) |
 | `POST /assets/{id}/retry` | `edit` | asset `failed` : réindexation ; asset `indexed` : relance des dérivés `failed`. Réponse 202 `{"queued": [...]}`. 409 si rien n'a échoué ou si un traitement est en cours (le rattrapage gère les éléments bloqués). 503 si la file est indisponible : l'état est déjà repassé en `pending`, le rattrapage relancera |
+| `GET /assets/{id}/thumbnail` | `read` | vignette JPEG ; 404 si elle n'est pas prête (le détail indique son état) |
+| `GET /assets/{id}/proxy` | `read` | proxy vidéo MP4, lecture partielle (`Range` → 206, `Content-Range`), pour lire et se déplacer dans la vidéo sans tout télécharger |
+| `GET /assets/{id}/original` | `read` | fichier original tel que déposé, toujours en pièce jointe (`Content-Disposition: attachment`) ; type `application/octet-stream` hors vidéo/image/audio. Audit `asset_downloaded` |
 | `DELETE /assets/{id}` | `delete` | supprime l'asset et ses dérivés en base, puis leurs fichiers dans le stockage. Un échec côté stockage laisse un fichier orphelin journalisé, jamais un asset sans fichier |
 
 - Asset invisible ou inexistant : 404, même réponse dans les deux cas. Visible mais droit insuffisant : 403, avec un `access_denied` audité.
 - Un asset sans dossier n'est visible que des administrateurs connectés par session.
-- Audit : `asset_uploaded`, `asset_retried`, `asset_deleted`.
+- Audit : `asset_uploaded`, `asset_retried`, `asset_deleted`, `asset_downloaded`.
+- **Accès aux fichiers des médias** : jamais publics. Les trois routes ci-dessus acceptent l'en-tête `Authorization` (session, ou token d'API avec la permission `read`) ou, pour les balises `<video>` et `<img>` du navigateur qui ne peuvent pas envoyer d'en-tête, un paramètre `access` : jeton média obtenu par `POST /auth/media-token` (session uniquement). Ce jeton est stocké haché dans Redis, expire après `MEDIA_TOKEN_TTL_SECONDS` et ne vaut que tant que la session est valide (déconnexion, révocation, expiration, compte désactivé ou mot de passe à changer : refusé). Les droits du dossier sont revérifiés à chaque requête ; la chaîne de requête n'est jamais journalisée. Réponses `Cache-Control: private`, `X-Content-Type-Options: nosniff`.
+- La recherche indique `thumbnail_ready` pour chaque résultat (affichage des vignettes dans la vue « Vignettes »).
 - `tests/test_isolation.py` vérifie que **toute** route de l'API, sauf `/health`, `/ready` et `/auth/login`, répond 401 sans authentification. Une nouvelle route non protégée fait échouer ce test.
 
 ## Interface web

@@ -1,5 +1,5 @@
 // État partagé de la session (utilisateur, dossiers visibles). Évite les rechargements redondants.
-export const state = { me: null, folders: null, search: null };
+export const state = { me: null, folders: null, search: null, media: null };
 
 export async function loadSession(api) {
   const me = await api.me();
@@ -15,6 +15,13 @@ export async function refreshFolders(api) {
   return state.folders;
 }
 
-export function resetState() { state.me = null; state.folders = null; state.search = null; }
+export function resetState() { state.me = null; state.folders = null; state.search = null; state.media = null; }
+
+/** Jeton média en cache, renouvelé deux minutes avant son expiration. */
+export async function mediaToken(api, now = Date.now()) {
+  if (state.media && Date.parse(state.media.expires_at) - now > 120000) return state.media.token;
+  state.media = await api.mediaToken();
+  return state.media.token;
+}
 
 export const folderById = (id) => (state.folders || []).find((f) => f.id === id) || null;

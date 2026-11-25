@@ -1,8 +1,10 @@
-// Fiche média : aperçu (si disponible), statut de traitement, dérivés, métadonnées, actions permises.
+// Fiche média : aperçu (vidéo, vignette), statut de traitement, dérivés, métadonnées, actions permises.
+// Les fichiers passent par l'API (droits revérifiés) avec un jeton média court lié à la session.
+import { mediaUrl } from '../api.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, missingApi, pageHeader, replace, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
 import { can, folderPath } from '../perm.js';
-import { folderById } from '../store.js';
+import { folderById, mediaToken } from '../store.js';
 
 const EXPECTED = { video: ['thumbnail', 'proxy'], image: ['thumbnail'] };
 const ACTIVE = new Set(['pending', 'processing']);
@@ -16,6 +18,57 @@ export function isProcessing(asset) {
   return expected.some((k) => { const d = asset.derivatives.find((x) => x.kind === k); return !d || ACTIVE.has(d.status); });
 }
 
+/** Ce que l'aperçu peut montrer : video (proxy prêt), image (vignette prête), pending, failed ou none. */
+export function previewState(asset) {
+  const find = (k) => asset.derivatives.find((x) => x.kind === k);
+  const ready = (d) => Boolean(d) && d.status === 'ready';
+  const thumb = find('thumbnail');
+  const proxy = find('proxy');
+  if (ready(proxy)) return { mode: 'video', poster: ready(thumb) };
+  if (ACTIVE.has(asset.status)) return { mode: 'pending' };
+  if (asset.status === 'failed') return { mode: 'failed' };
+  const expected = EXPECTED[asset.media_metadata?.detected_kind] || [];
+  if (!expected.length) return { mode: 'none' };
+  const failed = expected.filter((k) => find(k)?.status === 'failed');
+  if (ready(thumb)) {
+    const proxyState = expected.includes('proxy') ? (failed.includes('proxy') ? 'failed' : 'pending') : null;
+    return { mode: 'image', proxy: proxyState };
+  }
+  return { mode: failed.length ? 'failed' : 'pending' };
+}
+
+function previewNode(asset, token, tokenError, canEdit, reload) {
+  const box = (cls, ...children) => h('div', { class: `preview ${cls}` }, ...children);
+  if (tokenError) {
+    return box('', h('p', {}, `Aperçu momentanément indisponible : ${tokenError.message}`),
+      h('button', { type: 'button', class: 'btn', onclick: reload }, 'Réessayer'));
+  }
+  const st = previewState(asset);
+  const retryHint = canEdit ? 'Utilisez « Relancer le traitement » ci-dessus.' : 'Une personne ayant le droit de modification peut relancer le traitement.';
+  if (st.mode === 'video') {
+    const container = box('has-media');
+    const player = h('video', { controls: true, preload: 'metadata', playsinline: true, src: mediaUrl(asset.id, 'proxy', token),
+      poster: st.poster ? mediaUrl(asset.id, 'thumbnail', token) : null, 'aria-label': `Aperçu vidéo de « ${asset.title} »` },
+      'Votre navigateur ne peut pas lire cette vidéo ; téléchargez l’original.');
+    player.addEventListener('error', () => {
+      container.classList.remove('has-media');
+      replace(container, h('p', {}, 'Lecture impossible : l’accès a expiré ou le fichier est indisponible.'),
+        h('button', { type: 'button', class: 'btn', onclick: reload }, 'Recharger l’aperçu'));
+    });
+    container.append(player);
+    return container;
+  }
+  if (st.mode === 'image') {
+    const note = st.proxy === 'failed' ? `La génération du proxy vidéo a échoué. ${retryHint}`
+      : st.proxy === 'pending' ? 'Proxy vidéo en préparation : la lecture sera disponible à la fin du traitement.' : null;
+    return h('div', {}, box('has-media', h('img', { src: mediaUrl(asset.id, 'thumbnail', token), alt: `Vignette de « ${asset.title} »` })),
+      note ? h('p', { class: 'help', role: 'status' }, note) : null);
+  }
+  if (st.mode === 'pending') return box('', h('p', {}, 'Aperçu en préparation : cette fiche s’actualise automatiquement.'));
+  if (st.mode === 'failed') return box('', h('p', {}, `Aperçu indisponible : le traitement a échoué. ${retryHint}`));
+  return box('', h('p', {}, `${mediaTypeLabel(asset.mime_type)} : pas d’aperçu pour ce type de média. Téléchargez l’original.`));
+}
+
 export function canRetry(asset) {
   return asset.status === 'failed' || (asset.status === 'indexed' && asset.derivatives.some((d) => d.status === 'failed'));
 }
@@ -24,7 +77,13 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let timer = null;
   let delay = 4000;
   let lastStatus = null;
+  let token = null;
+  let tokenError = null;
+  let preview = { key: null, node: null };   // conservé tant que l'état ne change pas : la vidéo n'est pas relancée
   const msg = h('div', { 'aria-live': 'polite' });
+  const loadToken = async () => {
+    try { token = await mediaToken(api); tokenError = null; } catch (err) { tokenError = err; }
+  };
 
   const schedule = (asset) => {
     clearTimeout(timer);
@@ -33,6 +92,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       if (document.hidden) { schedule(asset); return; }  // pas d'appel inutile si l'onglet est masqué
       try {
         const fresh = await api.asset(args.id, signal);
+        await loadToken();
         delay = Math.min(delay * 1.5, 30000);
         draw(fresh);
       } catch (err) {
@@ -58,6 +118,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
           const res = await api.retryAsset(asset.id);
           formMessage(msg, 'ok', `Relance demandée : ${res.queued.map((k) => KIND_LABELS[k] || 'indexation').join(', ')}.`);
           delay = 4000;
+          await loadToken();
           draw(await api.asset(asset.id, signal));
         } catch (err) { busy(retry, false); formMessage(msg, 'error', err.message); }
       } }, 'Relancer le traitement');
@@ -90,6 +151,13 @@ export async function render({ api, state, args, main, signal, navigate }) {
           d && d.status === 'ready' ? ` ${d.format.toUpperCase()} · ${d.width ?? '?'}×${d.height ?? '?'} · ${formatBytes(d.size_bytes)}` : '',
           d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : ''));
     });
+    const key = JSON.stringify([previewState(asset), Boolean(tokenError)]);
+    if (key !== preview.key) {
+      const reload = async () => { preview.key = null; state.media = null; await loadToken(); draw(await api.asset(asset.id, signal)); };
+      preview = { key, node: previewNode(asset, token, tokenError, can(rights, 'edit'), reload) };
+    }
+    const download = token && !tokenError ? h('p', {}, h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename },
+      'Télécharger l’original'), h('span', { class: 'help' }, ` ${formatBytes(asset.size_bytes)}`)) : null;
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
     const audio = (meta.streams || []).find((s) => s.codec_type === 'audio') || {};
 
@@ -103,8 +171,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       !can(rights, 'edit') && !can(rights, 'delete') ? h('p', { class: 'help' }, 'Vous consultez ce média en lecture seule.') : null,
       h('div', { class: 'two-cols' },
         h('section', { 'aria-labelledby': 'h-preview' }, h('h2', { id: 'h-preview' }, 'Aperçu'),
-          h('div', { class: 'preview' }, h('p', {}, mediaTypeLabel(asset.mime_type), h('br', {}),
-            'Aperçu non disponible : l’API ne fournit pas encore l’accès à la vignette, au proxy ni à l’original.'))),
+          preview.node, download),
         h('section', { 'aria-labelledby': 'h-proc' }, h('h2', { id: 'h-proc' }, 'Traitements'),
           h('ul', { class: 'steps' },
             h('li', {}, h('strong', {}, 'Indexation (métadonnées)'),
@@ -134,7 +201,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
   };
 
   replace(main, loadingState('Chargement du média…'));
-  draw(await api.asset(args.id, signal));
+  const [first] = await Promise.all([api.asset(args.id, signal), loadToken()]);
+  draw(first);
   const onVisible = () => { if (!document.hidden) delay = 4000; };
   document.addEventListener('visibilitychange', onVisible);
   return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };

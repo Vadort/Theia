@@ -151,6 +151,10 @@ dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 .two-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 @media (max-width: 860px) { .two-cols { grid-template-columns: 1fr; } }
 .preview { aspect-ratio: 16 / 9; display: grid; place-items: center; background: var(--surface-2); border-radius: var(--radius); padding: 1rem; text-align: center; color: var(--muted); }
+.preview.has-media { padding: 0; background: #000; overflow: hidden; }
+.preview video, .preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.thumb.has-img { padding: 0; overflow: hidden; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: var(--radius); }
 .breadcrumb ol { list-style: none; display: flex; flex-wrap: wrap; gap: .3rem; padding: 0; margin: 0 0 .5rem; color: var(--muted); }
 .breadcrumb li + li::before { content: "›"; margin-right: .3rem; }
 .steps { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }

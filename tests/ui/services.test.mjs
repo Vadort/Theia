@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { ApiError, createApi, kindForStatus, messageFromBody } from '../../mam/ui/static/js/api.js';
+import { ApiError, createApi, kindForStatus, mediaUrl, messageFromBody } from '../../mam/ui/static/js/api.js';
 import { formatBytes, formatDuration, pageInfo, titleFromFilename } from '../../mam/ui/static/js/format.js';
 import { buildTree, can, folderPath, navFor, uploadableFolders } from '../../mam/ui/static/js/perm.js';
 import { buildHash, matchRoute, parseHash } from '../../mam/ui/static/js/router.js';
-import { canRetry, isProcessing } from '../../mam/ui/static/js/views/asset.js';
+import { canRetry, isProcessing, previewState } from '../../mam/ui/static/js/views/asset.js';
 
 function memoryStorage() {
   const m = new Map();
@@ -239,4 +239,35 @@ test('mot de passe changé : la session charge normalement les dossiers', async 
   await loadSession(createApi({ storage, fetchImpl: impl }));
   assert.equal(state.folders.length, 1);
   resetState();
+});
+
+test('URL des médias : jeton encodé, jamais d’en-tête requis', () => {
+  assert.equal(mediaUrl('a1', 'proxy', 'mam_media_x+y/z'), '/assets/a1/proxy?access=mam_media_x%2By%2Fz');
+});
+
+test('jeton média : mis en cache puis renouvelé avant expiration, effacé à la déconnexion', async () => {
+  const { mediaToken, resetState, state } = await import('../../mam/ui/static/js/store.js');
+  let calls = 0;
+  const now = Date.parse('2026-11-25T12:00:00Z');
+  const api = { mediaToken: async () => { calls += 1; return { token: `t${calls}`, expires_at: new Date(now + 600000).toISOString() }; } };
+  resetState();
+  assert.equal(await mediaToken(api, now), 't1');
+  assert.equal(await mediaToken(api, now + 60000), 't1');          // encore valable : cache
+  assert.equal(await mediaToken(api, now + 500000), 't2');         // moins de 2 min restantes : renouvelé
+  resetState();
+  assert.equal(state.media, null);
+});
+
+test('aperçu : vidéo si le proxy est prêt, sinon vignette, préparation ou échec', () => {
+  const base = { status: 'indexed', media_metadata: { detected_kind: 'video' } };
+  const d = (kind, status) => ({ kind, status });
+  assert.deepEqual(previewState({ ...base, derivatives: [d('thumbnail', 'ready'), d('proxy', 'ready')] }), { mode: 'video', poster: true });
+  assert.deepEqual(previewState({ ...base, derivatives: [d('thumbnail', 'ready'), d('proxy', 'processing')] }), { mode: 'image', proxy: 'pending' });
+  assert.deepEqual(previewState({ ...base, derivatives: [d('thumbnail', 'ready'), d('proxy', 'failed')] }), { mode: 'image', proxy: 'failed' });
+  assert.deepEqual(previewState({ ...base, derivatives: [d('thumbnail', 'failed'), d('proxy', 'failed')] }), { mode: 'failed' });
+  assert.deepEqual(previewState({ ...base, derivatives: [] }), { mode: 'pending' });
+  assert.deepEqual(previewState({ status: 'processing', media_metadata: null, derivatives: [] }), { mode: 'pending' });
+  assert.deepEqual(previewState({ status: 'failed', media_metadata: null, derivatives: [] }), { mode: 'failed' });
+  assert.deepEqual(previewState({ status: 'indexed', media_metadata: { detected_kind: 'audio' }, derivatives: [] }), { mode: 'none' });
+  assert.deepEqual(previewState({ status: 'indexed', media_metadata: { detected_kind: 'image' }, derivatives: [d('thumbnail', 'ready')] }), { mode: 'image', proxy: null });
 });

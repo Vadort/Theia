@@ -16,6 +16,7 @@ from mam.api.auth_routes import router as auth_router
 from mam.api.asset_routes import router as asset_router
 from mam.api.deps import get_db
 from mam.api.folder_routes import router as folder_router
+from mam.api.media_routes import router as media_router
 from mam.api.token_routes import router as token_router
 from mam.logs import configure_logging, log_context
 from mam.queue import TaskQueue, get_queue
@@ -33,6 +34,7 @@ app.include_router(auth_router)
 app.include_router(token_router)
 app.include_router(folder_router)
 app.include_router(asset_router)
+app.include_router(media_router)
 
 # Interface web : fichiers statiques servis par l'API (même origine, aucun service supplémentaire).
 UI_DIR = Path(__file__).resolve().parent.parent / "ui" / "static"

@@ -1,8 +1,9 @@
 // Bibliothèque : dossiers, recherche, filtres, tri, pagination serveur, vues liste / vignettes.
-import { announce, errorState, field, h, loadingState, missingApi, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { mediaUrl } from '../api.js';
+import { announce, errorState, field, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { formatBytes, formatDate, formatDuration, mediaTypeLabel, pageInfo } from '../format.js';
 import { buildTree, can, folderPath } from '../perm.js';
-import { folderById } from '../store.js';
+import { folderById, mediaToken } from '../store.js';
 
 const PAGE_SIZE = 24;
 const VIEW_KEY = 'mam.libraryView';
@@ -93,10 +94,15 @@ export async function render({ api, state, params, main, signal, navigate }) {
       return;
     }
     state.search = { backend: data.backend, degraded: data.degraded, at: new Date() };
-    renderResults(data);
+    let token = null;
+    if (view === 'grid' && data.items.some((a) => a.thumbnail_ready)) {
+      try { token = await mediaToken(api); } catch { token = null; }  // sans jeton : symboles du type de média
+    }
+    if (signal.aborted) return;
+    renderResults(data, token);
   };
 
-  function renderResults(data) {
+  function renderResults(data, token = null) {
     const info = pageInfo(data.total, PAGE_SIZE, (page - 1) * PAGE_SIZE);
     const filtered = Boolean(params.q || params.type || params.status);
     const count = data.total >= 10000 ? 'Plus de 10 000 médias' : `${data.total} média${data.total > 1 ? 's' : ''}`;
@@ -119,8 +125,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       announce('Aucun résultat.');
       return;
     }
-    children.push(view === 'grid' ? gridView(data.items) : listView(data.items));
-    if (view === 'grid') children.push(missingApi('Vignettes', 'l’API ne fournit pas encore l’accès aux images des vignettes ; un symbole indique le type de média.'));
+    children.push(view === 'grid' ? gridView(data.items, token) : listView(data.items));
     if (info.pages > 1) {
       children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },
         h('button', { type: 'button', class: 'btn', disabled: !info.hasPrev, onclick: () => navigate('/library', { ...params, page: page - 1 }) }, '← Précédente'),
@@ -148,11 +153,20 @@ function listView(items) {
 
 const TYPE_SYMBOL = { Vidéo: '🎞', Audio: '♪', Image: '🖼', Document: '📄' };
 
-function gridView(items) {
+function gridView(items, token = null) {
   return h('ul', { class: 'grid' }, items.map((a) => {
     const type = mediaTypeLabel(a.mime_type);
+    const symbol = h('span', {}, TYPE_SYMBOL[type] || '◻');
+    const thumb = h('div', { class: 'thumb', 'aria-hidden': 'true' }, symbol);
+    if (token && a.thumbnail_ready) {
+      // Vignette servie par l'API ; en cas d'échec, retour au symbole du type de média.
+      const img = h('img', { src: mediaUrl(a.id, 'thumbnail', token), alt: '', loading: 'lazy', decoding: 'async' });
+      img.addEventListener('error', () => { thumb.classList.remove('has-img'); replace(thumb, symbol); });
+      thumb.classList.add('has-img');
+      replace(thumb, img);
+    }
     return h('li', {}, h('a', { class: 'card tile', href: `#/assets/${a.id}` },
-      h('div', { class: 'thumb', 'aria-hidden': 'true' }, h('span', {}, TYPE_SYMBOL[type] || '◻')),
+      thumb,
       h('span', { class: 'tile-title' }, a.title),
       h('span', { class: 'muted' }, `${type} · ${formatBytes(a.size_bytes)}`),
       h('span', {}, statusBadge(a.status))));

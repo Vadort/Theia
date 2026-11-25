@@ -381,5 +381,4 @@ Ce qui est en place :
 - Non vérifiés ici : construction de l'image, déploiement Minikube, cluster réel, Ingress, sauvegarde et restauration, migrations et Elasticsearch réels.
 - Pas de chart Helm, de NetworkPolicy, d'overlay de production prêt à l'emploi ni de job de sauvegarde.
 - Collecte de logs (Filebeat, Kibana) disponible sous Docker Compose uniquement (README, « Logs ») : pas encore de manifests Kubernetes, ni de TLS. Pas de traces (Jaeger) ni de watchfolders.
-- Pas de lecture ni de téléchargement des médias par l'API.
 - Les migrations tournent dans l'initContainer de chaque pod API, sans verrou (voir 5.1).

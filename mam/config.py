@@ -58,6 +58,8 @@ class Settings:
     api_token_max_days: int = field(default_factory=lambda: int(_env("API_TOKEN_MAX_DAYS", "90")))
     api_token_max_per_user: int = field(default_factory=lambda: int(_env("API_TOKEN_MAX_PER_USER", "20")))
     login_window_seconds: int = field(default_factory=lambda: int(_env("LOGIN_WINDOW_SECONDS", "900")))
+    # Accès aux médias depuis le navigateur (<video>, <img>) : jeton court lié à la session
+    media_token_ttl_seconds: int = field(default_factory=lambda: int(_env("MEDIA_TOKEN_TTL_SECONDS", "3600")))
 
 
 def get_settings() -> Settings:
