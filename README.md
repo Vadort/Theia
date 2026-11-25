@@ -474,7 +474,7 @@ deploy/k8s/
 
 ## Décisions provisoires
 
-- Stockage S3 : MinIO, version épinglée (les images communautaires ne sont plus publiées en continu).
+- Stockage S3 : MinIO, épinglé par digest. L'image `minio/minio` a été retirée de Docker Hub et de quay.io (constaté le 2026-11-25) ; le dépôt utilise `cgr.dev/chainguard/minio` (non root, uid 65532), dont seul le tag `latest` est gratuit, d'où l'épinglage par digest. Mettre à jour : `docker pull cgr.dev/chainguard/minio:latest` puis reporter le nouveau digest dans `docker-compose.yml` et `deploy/k8s/base/minio.yaml`. À moyen terme, envisager une alternative S3 maintenue en libre (MinIO communautaire n'est plus distribué en image).
 - File de tâches (`mam/queue.py`) : listes Redis, sans Celery/RQ. Une tâche = (type, asset) ; un verrou Redis empêche de la mettre deux fois en file. Une tâche prise passe dans une liste « en cours » et n'en sort qu'à la confirmation. En cas d'échec, elle est remise en file jusqu'à `TASK_MAX_RETRIES`, puis placée dans `mam:q:{file}:failed` avec l'erreur (consultable via `failed()` / `stats()`). Une tâche dont le worker s'arrête est reprise après `TASK_VISIBILITY_TIMEOUT` : une tâche peut donc s'exécuter deux fois, les traitements doivent être idempotents.
   - Les opérations sur plusieurs clés (mise en file avec verrou, confirmation, échec) sont des scripts Lua atomiques : un crash ne peut pas laisser un verrou sans tâche. La liste des échecs garde les 1000 dernières entrées.
   - Persistance : Redis en AOF (`appendfsync everysec`, donc jusqu'à environ 1 s de tâches perdues lors d'un crash), volume dédié, `maxmemory` sans éviction (Redis refuse les écritures plutôt que de supprimer des tâches).

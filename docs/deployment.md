@@ -28,7 +28,7 @@ Pour valider un environnement, commencez par `scripts/verify_stack.sh` (Compose)
 | Réparation de l'index (nuit) | oui | `mam:dev` | CronJob `search-reindex` | — |
 | PostgreSQL | oui | `postgres:16-alpine` | Deployment `postgres` et PVC 1 Gi | 5432 |
 | Redis (files de tâches, AOF) | oui | `redis:7-alpine` | Deployment `redis` et PVC 1 Gi | 6379 |
-| Stockage S3 | oui | `minio/minio:RELEASE.2025-04-22T22-12-26Z` | Deployment `minio` et PVC 2 Gi | 9000 (console 9001 sous Compose seulement) |
+| Stockage S3 | oui | `cgr.dev/chainguard/minio@sha256:f6243be1…` (MinIO RELEASE.2026-11-23) | Deployment `minio` et PVC 2 Gi | 9000 (console 9001 sous Compose seulement) |
 | Elasticsearch | oui | `elasticsearch:8.15.3` | StatefulSet `elasticsearch` et PVC 5 Gi | 9200 |
 | Kibana, Filebeat, Jaeger, OpenTelemetry | **non** | — | — | — |
 | Watchfolders, SRT, MXL | **non** | — | — | — |

@@ -110,3 +110,16 @@ def test_enqueue_is_single_atomic_script(q):
     q.enqueue("index", "index", "a9")
     assert "EVALSHA" in calls
     assert not {"SET", "LPUSH"} & set(calls)  # aucune commande séparée côté client
+
+
+def test_redis_read_timeout_exceeds_blocking_reserve(monkeypatch):
+    """La lecture ne doit pas expirer pendant BLMOVE (reserve bloque 5 s) : sinon une tâche peut être perdue en « en cours »."""
+    from mam import queue as queue_mod
+
+    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+    queue_mod.get_queue.cache_clear()
+    try:
+        kwargs = queue_mod.get_queue().r.connection_pool.connection_kwargs
+        assert kwargs["socket_timeout"] is not None and kwargs["socket_timeout"] > 5
+    finally:
+        queue_mod.get_queue.cache_clear()

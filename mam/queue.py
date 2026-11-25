@@ -166,5 +166,7 @@ class TaskQueue:
 @lru_cache
 def get_queue() -> TaskQueue:
     s = get_settings()
-    client = redis.Redis.from_url(s.redis_url, decode_responses=True, socket_connect_timeout=5)
+    # socket_timeout explicite et > attente de BLMOVE (reserve, 5 s) : avec redis-py 8, la lecture expirait
+    # pendant l'attente bloquante et une tâche livrée à cet instant restait « en cours » jusqu'au visibility timeout.
+    client = redis.Redis.from_url(s.redis_url, decode_responses=True, socket_connect_timeout=5, socket_timeout=30)
     return TaskQueue(client, s.task_max_retries, s.task_visibility_timeout, s.task_dedup_ttl)
