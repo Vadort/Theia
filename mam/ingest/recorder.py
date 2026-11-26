@@ -541,14 +541,46 @@ class Recorder:
         self.stop_all()
         self.finalize_pending()
 
+    def sweep_empty_dirs(self, min_age: float = 60.0) -> int:
+        """Supprime les dossiers d'enregistrement vides restés après la finalisation (le job du proxy en direct
+        les montait encore). Jamais celui d'une réception en cours, ni un dossier récent ou non vide."""
+        root = self.settings.ingest_work_root
+        with self.session() as db:
+            active = {str(i) for i in db.scalars(select(IngestRecording.id).where(
+                IngestRecording.status.in_(("receiving", "finalizing"))))}
+        removed = 0
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            return 0
+        for e in entries:
+            try:
+                if (not e.is_dir(follow_symlinks=False) or e.name in active or not _is_uuid(e.name)
+                        or time.time() - e.stat(follow_symlinks=False).st_mtime < min_age):
+                    continue
+                os.rmdir(e.path)                               # échoue (et on passe) si le dossier n'est pas vide
+                removed += 1
+            except OSError:
+                pass
+        return removed
+
     def _finalize_loop(self, stop: threading.Event) -> None:
         while not stop.is_set():
             try:
                 self.finalize_pending()
+                self.sweep_empty_dirs()
             except Exception:
                 log.exception("ingest : finalisation impossible (nouvel essai)")
             self._finalize_wakeup.wait(10)
             self._finalize_wakeup.clear()
+
+
+def _is_uuid(name: str) -> bool:
+    try:
+        uuid.UUID(name)
+        return True
+    except ValueError:
+        return False
 
 
 def _aware(dt: datetime) -> datetime:

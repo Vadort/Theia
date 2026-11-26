@@ -393,3 +393,16 @@ Les exigences détaillées sont intégrées aux sections ci-dessus. À livrer pa
 - Le conteneur du proxy doit être compatible avec la lecture dans le navigateur, par exemple **MP4**, avec un encodage H.264 adapté au lecteur web.
 - Ne pas confondre le format pivot des médias avec le format des proxys : le format pivot ne doit pas modifier l’exigence H.264 pour les proxys.
 - Vérifier la compatibilité des proxys en cours de création (*growing proxies*) avec FFmpeg, le conteneur choisi et le lecteur web. Afficher un état clair si un proxy n’est pas encore lisible.
+### Supervision complète avec Grafana
+
+- Fournir Grafana pour superviser l’ensemble des services et conteneurs du MAM, en environnement Kubernetes et Minikube.
+- Prévoir une collecte de métriques adaptée, par exemple avec Prometheus, ainsi que les exporters nécessaires pour Kubernetes, les conteneurs, Redis, les stockages et les autres composants déployés.
+- Créer des tableaux de bord lisibles pour :
+  - l’état général du MAM et la santé de ses services ;
+  - les ressources des conteneurs et des nœuds : CPU, mémoire, stockage et réseau ;
+  - les files de tâches, l’indexation, l’ingest, FFmpeg, les proxys H.264 et les vignettes ;
+  - Redis, Elasticsearch et les stockages configurés ;
+  - les erreurs, redémarrages, latences et volumes de requêtes.
+- Relier la supervision aux logs Elasticsearch/Kibana et aux traces Jaeger lorsque possible, avec des liens permettant de passer d’un service ou d’une alerte aux logs et traces correspondants.
+- Ajouter des alertes configurables pour les pannes, ressources saturées, erreurs répétées, tâches bloquées et retards d’indexation ou de transcodage.
+- Provisionner automatiquement les sources de données, tableaux de bord et alertes au déploiement. Ne pas intégrer de secrets ou mots de passe en clair.

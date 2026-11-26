@@ -98,6 +98,23 @@ def test_recorder_writes_per_recording_dir_and_requests_priority_live_proxy(env)
     assert not os.listdir(root)                                                       # fichier et dossier supprimés
 
 
+def test_empty_recording_dirs_swept_but_never_active_or_recent_ones(env):  # noqa: F811
+    rec, Session, _, _, _, _, _, _ = env
+    root = rec.settings.ingest_work_root
+    old_empty, active, full, recent = (str(uuid.uuid4()) for _ in range(4))
+    for d in (old_empty, active, full, recent, "pas-un-enregistrement"):
+        os.makedirs(os.path.join(root, d))
+    open(os.path.join(root, full, "stream.ts"), "wb").write(b"x")
+    with Session() as s:
+        s.add(IngestRecording(id=uuid.UUID(active), source_name="P", protocol="srt", status="receiving"))
+        s.commit()
+    past = time.time() - 120
+    for d in (old_empty, active, full, "pas-un-enregistrement"):
+        os.utime(os.path.join(root, d), (past, past))
+    assert rec.sweep_empty_dirs() == 1
+    assert sorted(os.listdir(root)) == sorted([active, full, recent, "pas-un-enregistrement"])
+
+
 def test_live_proxy_can_be_disabled(env, monkeypatch):  # noqa: F811
     rec, Session, _, queue, ids, _, _, _ = env
     monkeypatch.setenv("LIVE_PROXY_ENABLED", "false")
