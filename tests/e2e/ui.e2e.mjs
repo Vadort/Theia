@@ -251,6 +251,46 @@ await step('Jobs : liste, relance par clic droit, menu au clavier, bouton sans c
   await waitFor(`${rowSel('Vignette')}?.querySelector(".badge-ready")`, 'vignette prête après relance', 40000);
   await shot('07c-jobs-relances');
 });
+await step('Clic droit sur un asset : relancer proxy et vignette (confirmation, suivi, FFmpeg réel), sans doublon', async () => {
+  await go('#/library?view=list');
+  const row = '[...document.querySelectorAll("[data-asset]")].find(r => r.innerText.includes("Reportage à retraiter"))';
+  await waitFor(row, 'média dans la liste');
+  const menuOn = () => js(`(() => { const r = ${row}; const b = r.getBoundingClientRect();
+    r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.left + 60, clientY: b.top + 10 })); return true; })()`);
+  // 1. proxy déjà prêt (relancé à l'étape Jobs) : confirmation ; Annuler ne lance rien
+  await menuOn();
+  await waitFor('document.querySelector(".context-menu[role=menu]")?.innerText.includes("Relancer la création du proxy")', 'menu contextuel de l’asset');
+  await shot('07d-asset-menu-contextuel');
+  await click('Relancer la création du proxy', '.context-menu button');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Remplacer le proxy vidéo ?")', 'confirmation de remplacement');
+  await click('Annuler', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("Relance annulée")', 'annulation signalée');
+  // 2. confirmation → job lancé, suivi jusqu'au proxy prêt (worker FFmpeg réel)
+  await menuOn();
+  await click('Relancer la création du proxy', '.context-menu button');
+  await waitFor('document.querySelector("dialog[open]")', 'confirmation');
+  await click('Remplacer', 'dialog button');
+  await waitFor('/Le proxy vidéo de « Reportage à retraiter » : en (attente|cours)/.test(document.querySelector("main").innerText) || document.querySelector("main").innerText.includes("est prêt.")', 'lancement affiché');
+  // anti-doublon côté API : une seconde demande pendant le job est refusée (409) ou arrive après la fin (202 avec confirmation)
+  await waitFor('document.querySelector("main").innerText.includes("Le proxy vidéo de « Reportage à retraiter » est prêt.")', 'proxy régénéré', 40000);
+  await shot('07e-asset-proxy-regenere');
+  // 3. vignette au clavier (Maj+F10), confirmation, suivi jusqu'à « prête »
+  await js(`(() => { const r = ${row}; r.focus(); r.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true })); return true; })()`);
+  await waitFor('document.activeElement?.getAttribute("role") === "menuitem"', 'menu au clavier');
+  await click('Relancer la création de la vignette', '.context-menu button');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Remplacer la vignette ?")', 'confirmation vignette');
+  await click('Remplacer', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("La vignette de « Reportage à retraiter » est prête.")', 'vignette régénérée', 40000);
+  // 4. double demande simultanée par l'API : un seul job accepté
+  const id = await js(`${row}.dataset.asset`);
+  const codes = await js(`Promise.all([1, 2].map(() => fetch('/assets/${id}/derivatives/thumbnail/regenerate', {method: 'POST',
+    headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'}, body: '{"replace": true}'}).then(r => r.status))).then(c => c.sort().join(','))`);
+  assert(codes === '202,409', `doublon : ${codes}`);
+  // 5. statut visible dans Jobs pour cet asset
+  await go(`#/jobs?asset=${id}`);
+  await waitFor('[...document.querySelectorAll("tr.job-row")].filter(r => r.innerText.includes("Reportage à retraiter")).length >= 2', 'jobs de l’asset listés');
+  await waitFor('[...document.querySelectorAll("tr.job-row")].find(r => r.innerText.includes("Vignette"))?.querySelector(".badge-ready")', 'vignette prête dans Jobs', 40000);
+});
 await step('Glisser-déposer : cible autorisée et refusée visibles, classement, puis « Déplacer » au clavier', async () => {
   await go('#/library?view=list');
   const row = `document.querySelector('tr[data-asset="${goodId}"]')`;
@@ -418,6 +458,11 @@ await step('Lecteur : lecture seule, pas de dépôt, administration refusée', a
   assert(!(await js('Boolean(document.querySelector("#meta-edit"))')), 'modification des métadonnées proposée au lecteur');
   const st = await js(`fetch('/assets/${goodId}/metadata', {method: 'PUT', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'}, body: '{"items": []}'}).then(r => r.status)`);
   assert(st === 403, `API : lecteur modifie les métadonnées → ${st}`);
+  await go('#/library?view=list');
+  await waitFor('document.querySelector("[data-asset]")', 'liste lecteur');
+  await js(`(() => { const r = document.querySelector("[data-asset]"); r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 })); return true; })()`);
+  await waitFor('[...document.querySelectorAll(".context-menu button")].filter(b => b.textContent.startsWith("Relancer la création") && b.getAttribute("aria-disabled") === "true").length === 2', 'relances désactivées pour le lecteur');
+  await js('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true');
   await go('#/admin/users');
   await waitFor('document.querySelector("main").innerText.includes("Accès refusé")', 'refus utilisateurs');
   await go('#/upload');

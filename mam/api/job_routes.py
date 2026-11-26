@@ -11,7 +11,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
 from mam.api.asset_routes import DERIVE_QUEUE, _asset_for
@@ -138,6 +139,83 @@ def retry_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                             "file de tâches indisponible ; la relance sera reprise automatiquement") from exc
     audit_event(db, "job_retried", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                 job_id=str(deriv.id), kind=deriv.kind.value,
+                token_id=str(principal.token.id) if principal.token else None)
+    _, rights = _rights_lookup(db, principal)
+    return _job_out(deriv, asset, rights)
+
+
+# Dérivés régénérables à la demande, avec les types de média détectés qui les acceptent (comme le worker,
+# mam.transcoder.worker.SPECS : format, extension de la clé de stockage fixe, types acceptés).
+REGENERABLE = {
+    DerivativeKind.THUMBNAIL: ("jpeg", "jpg", ("video", "image")),
+    DerivativeKind.PROXY: ("mp4", "mp4", ("video",)),
+}
+KIND_LABEL = {DerivativeKind.THUMBNAIL: "la vignette", DerivativeKind.PROXY: "le proxy"}
+
+
+class RegenerateIn(BaseModel):
+    replace: bool = Field(False, description="confirmer le remplacement d'un dérivé déjà prêt")
+
+
+@router.post("/assets/{asset_id}/derivatives/{kind}/regenerate", response_model=JobOut,
+             status_code=status.HTTP_202_ACCEPTED,
+             responses={409: {"description": "déjà en cours, confirmation de remplacement requise, ou média non pris en charge"}})
+def regenerate_derivative(asset_id: uuid.UUID, kind: DerivativeKind, db: Annotated[Session, Depends(get_db)],
+                          queue: Annotated[TaskQueue, Depends(get_queue)],
+                          principal: Annotated[Principal, Depends(require_scope("edit"))],
+                          body: RegenerateIn | None = None) -> JobOut:
+    """Relance la création de la vignette ou du proxy d'un asset (menu contextuel de l'interface).
+
+    Droit `edit` sur le dossier de l'asset. Anti-doublon : ligne du dérivé verrouillée, refus (409) si un job
+    équivalent est déjà en attente ou en cours, et la file refuse une tâche identique déjà présente. Un dérivé
+    déjà prêt n'est remplacé qu'avec `replace: true` (409 sinon). Le job passe par la file `derive` : la limite
+    globale de conteneurs FFmpeg (8 au plus) est appliquée par les workers, l'excédent attend en file."""
+    if kind not in REGENERABLE:
+        raise HTTPException(422, "seuls la vignette et le proxy se relancent ici")
+    fmt, ext, accepted = REGENERABLE[kind]
+    asset = _asset_for(db, principal, asset_id, Right.EDIT)  # 404 si illisible, 403 (audité) sans droit edit
+    if asset.status is not AssetStatus.INDEXED:
+        raise HTTPException(status.HTTP_409_CONFLICT, "l'indexation du média doit d'abord réussir (relancer depuis sa fiche)")
+    if (asset.media_metadata or {}).get("detected_kind") not in accepted:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{KIND_LABEL[kind]} n'est pas disponible pour ce type de média")
+    deriv = db.scalar(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.kind == kind).with_for_update())
+    if deriv is None:
+        deriv = Derivative(asset_id=asset.id, kind=kind, format=fmt, attempts=0,
+                           storage_key=f"derivatives/{asset.id}/{kind.value}.{ext}")
+        db.add(deriv)
+    elif deriv.status in (DerivativeStatus.PENDING, DerivativeStatus.PROCESSING):
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"un job équivalent est déjà {'en cours' if deriv.status is DerivativeStatus.PROCESSING else 'en attente'}")
+    elif deriv.status is DerivativeStatus.READY and not (body and body.replace):
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{KIND_LABEL[kind]} existe déjà : confirmer son remplacement")
+    replaced = deriv.status is DerivativeStatus.READY
+    if deriv.id is not None:
+        # Passage conditionnel à `pending` (en plus du verrou) : deux demandes simultanées, une seule l'emporte,
+        # quelle que soit la base.
+        won = db.execute(update(Derivative).where(Derivative.id == deriv.id, Derivative.status == deriv.status)
+                         .values(status=DerivativeStatus.PENDING, error=None, progress=None)
+                         .execution_options(synchronize_session=False)).rowcount
+        if won != 1:
+            db.rollback()
+            raise HTTPException(status.HTTP_409_CONFLICT, "un job équivalent vient d'être lancé")
+    else:
+        deriv.status, deriv.error, deriv.progress = DerivativeStatus.PENDING, None, None
+    try:
+        db.commit()  # état `pending` d'abord : si la file est indisponible, le rattrapage relancera
+    except IntegrityError as exc:  # création simultanée du même dérivé : une seule demande l'emporte
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "un job équivalent vient d'être lancé") from exc
+    db.refresh(deriv)
+    try:
+        queue.enqueue(DERIVE_QUEUE, kind.value, str(asset.id))
+    except Exception as exc:
+        log.exception("régénération : file indisponible", extra={"asset_id": str(asset.id)})
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "file de tâches indisponible ; la relance sera reprise automatiquement") from exc
+    audit_event(db, "derivative_regenerated", user_id=str(principal.user.id), target_type="asset",
+                target_id=str(asset.id), job_id=str(deriv.id), kind=kind.value, replaced=replaced,
                 token_id=str(principal.token.id) if principal.token else None)
     _, rights = _rights_lookup(db, principal)
     return _job_out(deriv, asset, rights)

@@ -591,3 +591,27 @@ test('dates de l’API : sans fuseau = UTC', async () => {
   assert.equal(parseApiDate('2026-11-26T12:00:00Z').toISOString(), '2026-11-26T12:00:00.000Z');
   assert.ok(Number.isNaN(parseApiDate(null).getTime()));
 });
+
+test('menu contextuel : relance proxy/vignette selon droits, type et état ; plan selon le dérivé actuel', async () => {
+  const { regenAvailability, regenPlan, jobStatusText } = await import('../../mam/ui/static/js/regenerate.js');
+  const edit = { rights: ['read', 'edit'] };
+  const read = { rights: ['read'] };
+  const video = { title: 'Reportage', mime_type: 'video/mp4', status: 'indexed' };
+  const image = { title: 'Photo', mime_type: 'image/jpeg', status: 'indexed' };
+  assert.equal(regenAvailability(video, edit, 'proxy').disabled, false);
+  assert.equal(regenAvailability(video, edit, 'thumbnail').disabled, false);
+  assert.match(regenAvailability(video, read, 'proxy').hint, /Modification/);
+  assert.match(regenAvailability(video, null, 'thumbnail').hint, /Modification/);
+  assert.match(regenAvailability(image, edit, 'proxy').hint, /vidéos uniquement/);
+  assert.equal(regenAvailability(image, edit, 'thumbnail').disabled, false);
+  assert.match(regenAvailability({ ...video, status: 'failed' }, edit, 'proxy').hint, /indexation/);
+  assert.equal(regenPlan(undefined), 'launch');
+  assert.equal(regenPlan({ status: 'failed' }), 'launch');
+  assert.equal(regenPlan({ status: 'ready' }), 'confirm');
+  assert.equal(regenPlan({ status: 'pending' }), 'busy');
+  assert.equal(regenPlan({ status: 'processing' }), 'busy');
+  assert.match(jobStatusText({ kind: 'proxy', status: 'pending' }, 'X'), /en attente.*8 au maximum/);
+  assert.equal(jobStatusText({ kind: 'proxy', status: 'processing', progress: 40 }, 'X'), 'Le proxy vidéo de « X » : en cours (40 %)…');
+  assert.equal(jobStatusText({ kind: 'thumbnail', status: 'ready' }, 'X'), 'La vignette de « X » est prête.');
+  assert.equal(jobStatusText({ kind: 'proxy', status: 'failed', error: 'délai' }, 'X'), 'Le proxy vidéo de « X » : échec — délai.');
+});

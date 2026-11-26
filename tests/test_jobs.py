@@ -147,3 +147,81 @@ def test_asset_detail_exposes_job_ids_and_progress(world):
     derivs = client.get(f"/assets/{ids['a1']}", headers=login(client, "editor@example.org")).json()["derivatives"]
     thumb = next(d for d in derivs if d["kind"] == "thumbnail")
     assert thumb["id"] == str(ids["thumb"]) and thumb["progress"] == 100 and thumb["attempts"] == 1
+
+
+# --- Régénération à la demande (menu contextuel « Relancer la création du proxy / de la vignette ») ---
+
+def _regen(client, asset_id, kind, headers, replace=None):
+    body = None if replace is None else {"replace": replace}
+    return client.post(f"/assets/{asset_id}/derivatives/{kind}/regenerate", headers=headers, json=body)
+
+
+def test_regenerate_ready_thumbnail_requires_confirmation_then_queues_once(world, caplog):
+    client, Session, queue, ids = world
+    h = login(client, "editor@example.org")
+    r = _regen(client, ids["a1"], "thumbnail", h)
+    assert r.status_code == 409 and "confirmer" in r.json()["detail"]
+    assert queue.stats("derive")["pending"] == 0
+    with caplog.at_level(logging.INFO, logger="mam.audit"):
+        r = _regen(client, ids["a1"], "thumbnail", h, replace=True)
+    assert r.status_code == 202 and r.json()["id"] == str(ids["thumb"]) and r.json()["status"] == "pending"
+    assert queue.stats("derive")["pending"] == 1
+    assert "derivative_regenerated" in [rec.action for rec in caplog.records if getattr(rec, "event", None) == "audit"]
+    # double clic / second onglet : job équivalent déjà en attente → refus, aucune tâche en double
+    again = _regen(client, ids["a1"], "thumbnail", h, replace=True)
+    assert again.status_code == 409 and "en attente" in again.json()["detail"]
+    with Session() as s:
+        s.get(Derivative, ids["thumb"]).status = DerivativeStatus.PROCESSING
+        s.commit()
+    busy = _regen(client, ids["a1"], "thumbnail", h, replace=True)
+    assert busy.status_code == 409 and "en cours" in busy.json()["detail"]
+    assert queue.stats("derive")["pending"] == 1
+
+
+def test_regenerate_failed_proxy_without_confirmation(world):
+    client, Session, queue, ids = world
+    r = _regen(client, ids["a1"], "proxy", login(client, "editor@example.org"))
+    assert r.status_code == 202 and r.json()["id"] == str(ids["proxy"])
+    with Session() as s:
+        d = s.get(Derivative, ids["proxy"])
+        assert d.status is DerivativeStatus.PENDING and d.error is None
+    assert queue.stats("derive")["pending"] == 1
+
+
+def test_regenerate_creates_missing_derivative_once(world):
+    client, Session, queue, _ = world
+    with Session() as s:
+        a = _asset(s, "sans-derive", default_folder(s))
+        s.commit()
+        aid = a.id
+    h = login(client, "editor@example.org")
+    r = _regen(client, aid, "proxy", h)
+    assert r.status_code == 202 and r.json()["kind"] == "proxy" and r.json()["format"] == "mp4"
+    assert _regen(client, aid, "proxy", h).status_code == 409
+    with Session() as s:
+        rows = s.query(Derivative).filter_by(asset_id=aid).all()
+        assert [(d.kind, d.storage_key) for d in rows] == [(DerivativeKind.PROXY, f"derivatives/{aid}/proxy.mp4")]
+    assert queue.stats("derive")["pending"] == 1
+
+
+def test_regenerate_rights_and_media_checks(world):
+    client, Session, queue, ids = world
+    reader, editor = login(client, "reader@example.org"), login(client, "editor@example.org")
+    assert _regen(client, ids["a1"], "proxy", reader).status_code == 403
+    with Session() as s:
+        hidden_asset = s.get(Derivative, ids["hidden"]).asset_id
+        orphan_asset = s.get(Derivative, ids["orphan"]).asset_id
+        img = Asset(title="photo", filename="photo.jpg", mime_type="image/jpeg", size_bytes=1, storage_key="originals/photo",
+                    folder_id=default_folder(s).id, status=AssetStatus.INDEXED, media_metadata={"detected_kind": "image"})
+        s.add(img)
+        s.commit()
+        img_id = img.id
+    assert _regen(client, hidden_asset, "proxy", editor).status_code == 404            # dossier non lisible
+    assert _regen(client, ids["a1"], "proxy", None).status_code == 401
+    r = _regen(client, orphan_asset, "thumbnail", editor)
+    assert r.status_code == 409 and "indexation" in r.json()["detail"]
+    r = _regen(client, img_id, "proxy", editor)                                         # pas de proxy pour une image
+    assert r.status_code == 409 and "type de média" in r.json()["detail"]
+    assert _regen(client, img_id, "thumbnail", editor).status_code == 202
+    assert _regen(client, ids["a1"], "pivot", editor).status_code == 422
+    assert queue.stats("derive")["pending"] == 1

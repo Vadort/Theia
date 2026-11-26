@@ -10,6 +10,7 @@ import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
 import { attachPlayer, parseFps } from '../player.js';
 import { folderById, mediaToken } from '../store.js';
 import { previewState } from './asset.js';
+import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
 
 const PAGE_SIZE = 24;
 const VIEW_KEY = 'mam.libraryView';
@@ -321,7 +322,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const children = [h('div', { class: 'results-bar' },
       h('h2', { id: 'h-results', class: 'visually-hidden' }, 'Résultats'),
       h('p', { role: 'status' }, count, data.total > PAGE_SIZE ? ` — page ${info.page} sur ${info.pages}` : ''),
-      data.items.length ? h('span', { class: 'kbd-help' }, h('kbd', {}, '↑'), h('kbd', {}, '↓'), ' aperçu · ', h('kbd', {}, 'Entrée'), ' ouvrir') : null,
+      data.items.length ? h('span', { class: 'kbd-help' }, h('kbd', {}, '↑'), h('kbd', {}, '↓'), ' aperçu · ', h('kbd', {}, 'Entrée'), ' ouvrir · clic droit ou ', h('kbd', {}, 'Maj+F10'), ' actions') : null,
       viewSwitch)];
     if (data.degraded) {
       children.push(h('p', { class: 'notice notice-warn', role: 'status' },
@@ -346,6 +347,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       el.addEventListener('click', (e) => { if (!e.target.closest('a')) select(i, { focus: true }); });
       el.addEventListener('dblclick', (e) => { if (!e.target.closest('a')) navigate(`/assets/${a.id}`); });
       el.addEventListener('focus', () => { if (selected !== i && document.activeElement === el) select(i); });
+      attachAssetMenu(el, () => assetMenuItems({ api, asset: a, folder: folderById(a.folder_id), host: moveMsg, navigate }), a);
       return el;
     };
     children.push(view === 'grid' ? gridView(data.items, token, decorate) : listView(data.items, decorate, token));

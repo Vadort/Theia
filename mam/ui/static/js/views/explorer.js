@@ -8,6 +8,7 @@ import { accessLabel, formatBytes, formatDate, mediaTypeLabel } from '../format.
 import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
 import { folderById, refreshFolders } from '../store.js';
 import { icon } from '../icons.js';
+import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
 
 const PAGE = 100;
 
@@ -273,9 +274,10 @@ export async function render(ctx) {
     const rows = items.map((a) => {
       const box = editable ? h('input', { type: 'checkbox', 'aria-label': `Sélectionner « ${a.title} »`, checked: selected.has(a.id),
         onchange: (e) => { if (e.target.checked) selected.add(a.id); else selected.delete(a.id); drawSelection(); } }) : null;
-      const tr = h('tr', { 'data-asset': a.id },
+      const tr = h('tr', { 'data-asset': a.id, tabindex: '0', 'aria-label': `« ${a.title} ». Clic droit, touche Menu ou Maj+F10 pour les actions.` },
         h('td', {}, box), h('td', {}, h('span', { 'aria-hidden': 'true' }, icon('media', { size: 15 }), ' '), h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono' }, a.filename)),
         h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status)), h('td', { class: 'num' }, formatBytes(a.size_bytes)), h('td', {}, formatDate(a.created_at)));
+      attachAssetMenu(tr, () => assetMenuItems({ api, asset: a, folder: current, host: msg, navigate }), a);
       if (editable) {
         tr.setAttribute('draggable', 'true');
         tr.classList.add('is-draggable');

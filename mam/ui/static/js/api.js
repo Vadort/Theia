@@ -210,6 +210,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     storageScans: (id, signal) => request('GET', `/storages/${id}/scans`, { query: { limit: 5 }, signal }),
     browseStorage: (id, path, signal) => request('GET', `/storages/${id}/browse`, { query: { path }, signal }),
     retryJob: (id) => request('POST', `/jobs/${id}/retry`),
+    regenerateDerivative: (id, kind, replace = false) =>
+      request('POST', `/assets/${id}/derivatives/${kind}/regenerate`, { json: { replace } }),
     deleteAsset: (id) => request('DELETE', `/assets/${id}`),
     upload,
     /** /ready est public : 200 ou 503 ont tous deux un corps utile. */
