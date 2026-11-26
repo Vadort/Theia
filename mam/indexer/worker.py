@@ -13,6 +13,7 @@ from mam.config import get_settings
 from mam.db import get_session
 from mam.logs import configure_logging
 from mam.indexer.probe import ProbeError, run_ffprobe, summarize
+from mam.mediatypes import NOT_MEDIA_FORMATS, corrected, is_generic, is_media_name
 from mam.models import Asset, AssetStatus
 from mam.pivot import get_pivot_settings, request_pivot
 from mam.pivot import profile as pivot_profile
@@ -92,7 +93,10 @@ class Indexer:
             db.commit()
 
             base = {"filename": asset.filename, "mime_type": asset.mime_type, "size_bytes": asset.size_bytes}
-            if not asset.mime_type.startswith(PROBED_PREFIXES):
+            # Média attendu (type ou extension média) : illisible = échec. Type générique sans extension média
+            # (ex. .MOV envoyé en application/octet-stream par le navigateur) : ffprobe décide, sans échec.
+            media_expected = asset.mime_type.startswith(PROBED_PREFIXES) or is_media_name(asset.filename)
+            if not media_expected and not is_generic(asset.mime_type):
                 # Type non média : on indexe les métadonnées de base sans appeler ffprobe.
                 self._finish(db, asset, AssetStatus.INDEXED, {**base, "detected_kind": None}, None, None)
                 return None
@@ -109,14 +113,28 @@ class Indexer:
                             probe = self.probe(tmp.name, self.probe_timeout)  # ProbeTimeout => retenté
                     except ProbeError as exc:
                         metrics.FFPROBE_DURATION.observe(time.monotonic() - started)
+                        if not media_expected:       # fichier générique illisible par ffprobe : pas un média
+                            self._finish(db, asset, AssetStatus.INDEXED, {**base, "detected_kind": None}, None, None)
+                            return None
                         # Format illisible : erreur définitive, pas de nouvelle tentative.
                         self._finish(db, asset, AssetStatus.FAILED, base, None, f"format non pris en charge : {exc}")
                         return None
 
             metrics.FFPROBE_DURATION.observe(time.monotonic() - started)
             kind, duration, metadata = summarize(probe)
-            declared = asset.mime_type.split("/", 1)[0]
-            metadata = {**base, **metadata, "type_mismatch": kind != declared}
+            fmt = (metadata.get("format_name") or "").split(",", 1)[0]
+            if not media_expected and (kind == "unknown" or fmt in NOT_MEDIA_FORMATS):
+                self._finish(db, asset, AssetStatus.INDEXED, {**base, "detected_kind": None}, None, None)
+                return None
+            declared = asset.mime_type
+            fixed = corrected(declared, asset.filename, kind, metadata.get("format_name") or "")
+            extra = {"type_mismatch": fixed is not None and not is_generic(declared)}
+            if fixed:                                   # type annoncé faux ou générique : corrigé d'après ffprobe
+                asset.mime_type = fixed
+                extra.update(mime_type=fixed, declared_mime_type=declared)
+                log.info("type du média corrigé d'après son contenu", extra={"asset_id": str(asset.id),
+                                                                              "declared": declared, "detected": fixed})
+            metadata = {**base, **metadata, **extra}
             self._finish(db, asset, AssetStatus.INDEXED, metadata, duration, None)
             return kind
 

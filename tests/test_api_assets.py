@@ -180,3 +180,14 @@ def test_upload_goes_to_default_folder(ctx):
     with Session() as s:
         folder = s.get(Folder, s.get(Asset, __import__("uuid").UUID(asset_id)).folder_id)
     assert folder.name == "Médias" and folder.parent_id is None
+
+
+@pytest.mark.parametrize("name,sent,stored", [("P1010261.MOV", "application/octet-stream", "video/quicktime"),
+                                              ("rush.MXF", "application/octet-stream", "application/mxf"),
+                                              ("clip.mkv", "", "video/x-matroska"),
+                                              ("clip.mov", "video/quicktime", "video/quicktime")])
+def test_generic_browser_type_replaced_by_extension_type(ctx, name, sent, stored):
+    client, storage, _, _ = ctx
+    r = upload(client, name=name, mime=sent)
+    assert r.status_code == 201 and r.json()["mime_type"] == stored
+    assert storage.objects[f"originals/{r.json()['id']}"][1] == stored

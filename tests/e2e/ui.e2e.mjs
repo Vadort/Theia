@@ -685,6 +685,24 @@ await step('Compte créé par un admin → changement de mot de passe imposé, c
   await login('admin@demo.local');
   await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'retour admin');
 });
+await step('Dépôt d’un .MOV au type générique (application/octet-stream) → reconnu comme vidéo, vignette et proxy (FFmpeg réel)', async () => {
+  await go('#/upload');
+  await waitFor('document.querySelector("input[type=file]")', 'formulaire dépôt');
+  // Comme un navigateur qui ne connaît pas l'extension : type générique, nom en majuscules de caméra.
+  await js(`(async () => { const b = await (await fetch('/e2e/sample.mp4')).arrayBuffer(); const dt = new DataTransfer();
+    dt.items.add(new File([b], 'P1010261.MOV', {type: 'application/octet-stream'})); document.querySelector('input[type=file]').files = dt.files;
+    document.querySelector('main form').requestSubmit(); return true; })()`);
+  await waitFor('document.querySelector(".upload-list")?.innerText.includes("Traitement terminé")', 'traitement du .MOV', 60000);
+  const id = await js('[...document.querySelectorAll(".upload-list a")].find(a => a.textContent === "Ouvrir la fiche").hash.split("/").pop()');
+  const auth = "{headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}";
+  await waitFor(`fetch('/assets/${id}', ${auth}).then(r => r.json()).then(a => a.derivatives.filter(d => ['thumbnail', 'proxy'].includes(d.kind) && d.status === 'ready').length === 2)`,
+    'vignette et proxy du .MOV prêts', 60000);
+  const a = JSON.parse(await js(`fetch('/assets/${id}', ${auth}).then(r => r.text())`));
+  assert(a.mime_type === 'video/quicktime' && a.media_metadata.detected_kind === 'video', `type : ${a.mime_type} / ${a.media_metadata.detected_kind}`);
+  await go(`#/assets/${id}`);
+  await waitFor('document.querySelector("main video")', 'lecture du proxy du .MOV sur la fiche');
+  await shot('03c-depot-mov');
+});
 await step('Mobile (390 px) : menu repliable accessible', async () => {
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
   await go('#/');

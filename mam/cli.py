@@ -3,6 +3,7 @@
   python -m mam.cli create-user EMAIL [--admin]
   python -m mam.cli reconcile [--stale-seconds N]   # remet en file le travail bloqué (voir mam/reconcile.py)
   python -m mam.cli reindex [--repair] [--batch-size N] [--keep-old]   # index Elasticsearch (mam/search/reindex.py)
+  python -m mam.cli reprobe [--dry-run]   # réanalyse les médias indexés sans type détecté (ex. .MOV en octet-stream)
 
 Codes de sortie de reindex : 0 succès, 1 erreurs d'indexation, 2 reconstruction déjà en cours.
 
@@ -29,6 +30,28 @@ def create_user(email: str, password: str, is_admin: bool) -> User:
         db.add(user)
         db.commit()
         return user
+
+
+def reprobe(db, queue, dry_run: bool = False) -> list:
+    """Assets indexés sans analyse ffprobe alors qu'ils peuvent être des médias (type générique ou extension
+    média) : remis en indexation, qui corrige leur type et lance vignette et proxy. Idempotent."""
+    from mam.mediatypes import is_generic, is_media_name
+    from mam.models import Asset, AssetStatus
+    from sqlalchemy import select
+
+    found = []
+    for asset in db.scalars(select(Asset).where(Asset.status == AssetStatus.INDEXED)).all():
+        if (asset.media_metadata or {}).get("detected_kind"):
+            continue
+        if is_generic(asset.mime_type) or is_media_name(asset.filename):
+            found.append(asset)
+    if not dry_run:
+        for asset in found:
+            asset.status = AssetStatus.PENDING
+        db.commit()                      # état « pending » d'abord : le rattrapage relance si la file échoue
+        for asset in found:
+            queue.enqueue("index", "index", str(asset.id))
+    return found
 
 
 def _reindex(args) -> int:
@@ -73,7 +96,18 @@ def main(argv: list[str] | None = None) -> int:
     ri.add_argument("--repair", action="store_true", help="réparation différentielle en place (au lieu d'une reconstruction)")
     ri.add_argument("--batch-size", type=int, default=500)
     ri.add_argument("--keep-old", action="store_true", help="conserver l'ancien index après la bascule")
+    rp = sub.add_parser("reprobe", help="réanalyser les médias indexés sans type détecté (type générique, extension média)")
+    rp.add_argument("--dry-run", action="store_true", help="lister sans rien modifier")
     args = parser.parse_args(argv)
+
+    if args.command == "reprobe":
+        from mam.queue import get_queue
+        with get_session() as db:
+            found = reprobe(db, get_queue(), args.dry_run)
+            for a in found:
+                print(f"  {a.id}  {a.filename}  ({a.mime_type})")
+        print(f"{len(found)} média(s) {'à réanalyser' if args.dry_run else 'remis en indexation'}")
+        return 0
 
     if args.command == "reindex":
         return _reindex(args)

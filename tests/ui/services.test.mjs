@@ -604,6 +604,8 @@ test('menu contextuel : relance proxy/vignette selon droits, type et état ; pla
   assert.match(regenAvailability(video, null, 'thumbnail').hint, /Modification/);
   assert.match(regenAvailability(image, edit, 'proxy').hint, /vidéos uniquement/);
   assert.equal(regenAvailability(image, edit, 'thumbnail').disabled, false);
+  assert.equal(regenAvailability({ ...video, mime_type: 'application/mxf' }, edit, 'proxy').disabled, false);
+  assert.equal(regenAvailability({ ...video, mime_type: 'video/quicktime' }, edit, 'proxy').disabled, false);
   assert.match(regenAvailability({ ...video, status: 'failed' }, edit, 'proxy').hint, /indexation/);
   assert.equal(regenPlan(undefined), 'launch');
   assert.equal(regenPlan({ status: 'failed' }), 'launch');

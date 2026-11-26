@@ -17,6 +17,7 @@ from mam.api.deps import audit_event, get_db, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
 from mam import live
+from mam.mediatypes import resolve
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder, IngestRecording
 from mam.permissions import ALL_RIGHTS, Right, default_folder, effective_rights, readable_folder_ids
 from mam.pivot import get_pivot_settings, request_pivot
@@ -84,7 +85,7 @@ def create_asset(
     filename = (file.filename or "").strip()[:255]
     if not filename:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "nom de fichier manquant")
-    mime_type = file.content_type or "application/octet-stream"
+    mime_type = resolve(file.content_type, filename)   # type générique du navigateur : déduit de l'extension
 
     asset_id = uuid.uuid4()
     # La clé ne contient aucune donnée utilisateur : seul l'identifiant généré.

@@ -10,7 +10,6 @@ Un scan parcourt le montage et compare à PostgreSQL (clé unique stockage + che
 Un stockage non monté n'est jamais scanné : un montage perdu ne passe pas pour « tout a été supprimé ».
 Les scans automatiques (STORAGE.scan_interval_minutes) détectent les changements faits hors du MAM."""
 import logging
-import mimetypes
 import os
 import threading
 import time
@@ -22,23 +21,19 @@ from sqlalchemy import select, update
 from mam import metrics, tracing
 from mam.config import Settings, get_settings
 from mam.models import Asset, AssetStatus, Storage, StorageScan
+from mam.mediatypes import mime_for
 from mam.storages.files import external_key, is_mounted, mount_dir
 
 log = logging.getLogger("mam.storages.scanner")
 INDEX_QUEUE = "index"
 MAX_ERRORS_KEPT = 20
-EXTRA_TYPES = {"mxf": "application/mxf", "ts": "video/mp2t", "m2ts": "video/mp2t", "mts": "video/mp2t",
-               "mkv": "video/x-matroska", "dv": "video/dv", "m4v": "video/x-m4v", "wmv": "video/x-ms-wmv",
-               "flac": "audio/flac", "m4a": "audio/mp4"}
+
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def mime_for(name: str) -> str:
-    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    return EXTRA_TYPES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
 def title_for(name: str) -> str:
