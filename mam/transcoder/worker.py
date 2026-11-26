@@ -489,8 +489,7 @@ def main() -> None:
     if s.ffmpeg_runner == "docker":
         transcoder, slots, threads = _docker_mode(s, queue, profile)
     else:
-        transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds, **_pivot_kwargs(s))
-        slots, threads = None, s.ffmpeg_concurrency
+        transcoder, slots, threads = _local_mode(s, queue, profile)
     run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots)
 
 
@@ -503,6 +502,15 @@ def _pivot_kwargs(s) -> dict:
     return {"pivot_timeout": s.pivot_timeout_seconds, "pivot_max_bytes": s.pivot_max_bytes,
             "pivot_min_free_bytes": s.pivot_min_free_bytes,
             "live_timeout": s.ingest_max_duration_seconds + 600, "live_idle_seconds": s.live_proxy_idle_seconds}
+
+
+def _local_mode(s, queue, profile, storage=None, session_factory=None):
+    """FFmpeg dans ce processus (Kubernetes) : même limite globale qu'en conteneurs dédiés, partagée par tous les
+    réplicas via Redis — réplicas × FFMPEG_CONCURRENCY ne dépasse jamais FFMPEG_MAX_CONTAINERS (8 au plus)."""
+    from mam.ffmpeg_slots import SlotPool, effective_limit
+    transcoder = Transcoder(session_factory or get_session, storage or get_storage(), queue, profile,
+                            timeout=s.ffmpeg_timeout_seconds, **_pivot_kwargs(s))
+    return transcoder, SlotPool(queue.r, effective_limit(s.ffmpeg_max_jobs)), s.ffmpeg_concurrency
 
 
 def _docker_mode(s, queue, profile):

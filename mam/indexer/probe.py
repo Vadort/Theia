@@ -1,5 +1,6 @@
 """Lecture des métadonnées d'un fichier média avec ffprobe."""
 import json
+import re
 import subprocess
 
 
@@ -12,14 +13,25 @@ class ProbeTimeout(Exception):
 
 
 def run_ffprobe(path: str, timeout: int) -> dict:
-    # Arguments séparés, sans shell ; `path` est un fichier temporaire créé par le worker.
-    cmd = ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path]
+    """ffprobe sur un fichier local ou une URL signée du stockage objet (lecture partielle, sans copie).
+    Arguments séparés, sans shell ; protocoles limités à la source attendue ; l'URL (secret : signature)
+    n'apparaît jamais dans les messages d'erreur."""
+    remote = path.startswith(("http://", "https://"))
+    # « file: » : un nom contenant « : » n'est jamais pris pour un protocole.
+    source = path if remote else (path if path.startswith("file:") else f"file:{path}")
+    whitelist = "http,https,tcp,tls,crypto" if remote else "file"
+    cmd = ["ffprobe", "-v", "error", "-protocol_whitelist", whitelist, *(["-rw_timeout", "15000000"] if remote else []),
+           "-print_format", "json", "-show_format", "-show_streams", source]
     try:
         proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
         raise ProbeTimeout(f"ffprobe a dépassé {timeout} s") from exc
     if proc.returncode != 0:
-        raise ProbeError(proc.stderr.decode(errors="replace").strip()[:500] or "ffprobe a échoué")
+        message = proc.stderr.decode(errors="replace")
+        if remote:
+            message = message.replace(path, "<stockage objet>").replace(path.split("?", 1)[0], "<stockage objet>")
+            message = re.sub(r"https?://\S+", "<stockage objet>", message)
+        raise ProbeError(message.strip()[:500] or "ffprobe a échoué")
     try:
         return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:

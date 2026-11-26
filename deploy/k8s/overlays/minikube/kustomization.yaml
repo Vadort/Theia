@@ -11,6 +11,7 @@ configMapGenerator:
     literals:
       - FFMPEG_CONCURRENCY=1
       - FFMPEG_THREADS=1
+      - FFMPEG_MAX_CONTAINERS=2      # Minikube : 2 traitements FFmpeg simultanés au plus, tous réplicas
   - name: redis-config
     behavior: merge
     literals:

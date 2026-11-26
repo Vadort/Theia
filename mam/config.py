@@ -23,6 +23,8 @@ class Settings:
     ffprobe_timeout_seconds: int = field(default_factory=lambda: int(_env("FFPROBE_TIMEOUT_SECONDS", "60")))
     # Worker FFmpeg (dérivés)
     ffmpeg_concurrency: int = field(default_factory=lambda: int(_env("FFMPEG_CONCURRENCY", "1")))
+    # Limite GLOBALE des traitements FFmpeg simultanés (tous workers et réplicas, Redis) : 8 au plus, toujours.
+    ffmpeg_max_jobs: int = field(default_factory=lambda: int(_env("FFMPEG_MAX_CONTAINERS", "8")))
     ffmpeg_threads: int = field(default_factory=lambda: int(_env("FFMPEG_THREADS", "2")))
     ffmpeg_timeout_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_TIMEOUT_SECONDS", "600")))
     # local : FFmpeg dans le processus du worker ; docker : un conteneur dédié par job (service ffmpeg-launcher)

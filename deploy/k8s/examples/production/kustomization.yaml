@@ -8,9 +8,12 @@ resources:
   - ../../base
   - ../ingress
 images:
-  - name: mam                                   # remplace l'image locale « mam:dev »
+  - name: mam                                   # image avec FFmpeg (indexer, transcoder) : remplace « mam:dev »
     newName: registry.example.com/mam/mam       # registre privé à adapter
     newTag: "0.1.0"                             # tag immuable : jamais « latest »
+  - name: mam-runtime                           # image sans FFmpeg (API, search-sync) : remplace « mam-runtime:dev »
+    newName: registry.example.com/mam/mam-runtime
+    newTag: "0.1.0"
 patches:
   - target: {kind: Deployment, name: api}
     patch: |-

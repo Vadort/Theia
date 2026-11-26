@@ -102,3 +102,22 @@ def test_concurrency_never_exceeds_limit_under_contention():
     for t in threads:
         t.join()
     assert len(done) == 50 and peak[0] == 3
+
+
+def test_local_runner_also_uses_global_slot_limit(monkeypatch):
+    """Kubernetes (FFmpeg dans les pods transcoder) : limite globale Redis, jamais plus de 8, même configurée plus haut."""
+    import fakeredis
+    from mam.config import Settings
+    from mam.queue import TaskQueue
+    from mam.transcoder.ffmpeg import Profile
+    from mam.transcoder.worker import _local_mode
+    q = TaskQueue(fakeredis.FakeRedis(decode_responses=True), 2, 60, 3600)
+    for configured, expected in (("3", 3), ("20", 8)):
+        monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", configured)
+        monkeypatch.setenv("FFMPEG_CONCURRENCY", "4")
+        _, slots, threads = _local_mode(Settings(), q, Profile(), storage=object(), session_factory=lambda: None)
+        assert slots.limit == expected and threads == 4
+    # deux « réplicas » (deux pools sur le même Redis) : 8 places au total, pas 16
+    a, b = (_local_mode(Settings(), q, Profile(), storage=object(), session_factory=lambda: None)[1] for _ in range(2))
+    tokens = [t for t in (a.try_acquire() if i % 2 else b.try_acquire() for i in range(12)) if t]
+    assert len(tokens) == 8

@@ -47,7 +47,7 @@ services:
       retries: 30
 
   api:
-    build: .
+    build: {context: ., target: runtime}
     env_file: .env
     command: sh -c "alembic upgrade head && uvicorn mam.api.main:app --host 0.0.0.0 --port 8000"
     ports: ["8000:8000"]
@@ -68,7 +68,7 @@ services:
       minio: {condition: service_started}
 
   indexer:
-    build: .
+    build: {context: ., target: media}
     env_file: .env
     command: python -m mam.indexer.worker
     volumes:
@@ -85,7 +85,7 @@ services:
 
   # Synchronisation PostgreSQL (outbox) → Elasticsearch.
   search-sync:
-    build: .
+    build: {context: ., target: runtime}
     env_file: .env
     command: python -m mam.search.worker
     depends_on:
@@ -98,7 +98,7 @@ services:
   # Worker FFmpeg (vignettes, proxys). Sans port ni état local : se met à l'échelle avec
   #   docker compose up -d --scale transcoder=N
   transcoder:
-    build: .
+    build: {context: ., target: media}
     env_file: .env
     command: python -m mam.transcoder.worker
     environment:
@@ -124,7 +124,7 @@ services:
   # FFmpeg »), protégée par LAUNCHER_TOKEN, non publiée hors du réseau Compose. Il construit lui-même
   # des conteneurs restreints : image fixe, sans réseau, non root, lecture seule, sans capacités, limites.
   ffmpeg-launcher:
-    build: .
+    build: {context: ., target: runtime}
     command: uvicorn mam.launcher.main:app --host 0.0.0.0 --port 8090 --no-access-log
     environment:
       LAUNCHER_EAGER: "1"
@@ -157,7 +157,7 @@ services:
   # Ports publiés sur 127.0.0.1 par défaut : les ouvrir au réseau (INGEST_BIND=0.0.0.0) est une décision
   # d'exploitation (pare-feu), à prendre explicitement.
   ingest:
-    build: .
+    build: {context: ., target: media}
     env_file: .env
     command: python -m mam.ingest.recorder
     environment:

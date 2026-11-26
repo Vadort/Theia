@@ -23,4 +23,7 @@ def test_every_runtime_dependency_is_pinned():
 
 
 def test_dockerfile_uses_lock():
-    assert "-c requirements.lock" in (ROOT / "Dockerfile").read_text()
+    """Dépendances installées exactement depuis le fichier épinglé, puis le projet sans résolution de dépendances
+    (toute dépendance de pyproject doit donc figurer dans requirements.lock : test ci-dessus)."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    assert "pip install -r requirements.lock" in dockerfile and "pip install --no-deps ." in dockerfile

@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import uuid
@@ -159,8 +160,25 @@ def test_run_ffprobe_uses_argument_list(monkeypatch):
 
     monkeypatch.setattr(probe_mod.subprocess, "run", fake_run)
     run_ffprobe("/tmp/x; rm -rf /", 7)
-    assert calls["cmd"][-1] == "/tmp/x; rm -rf /"
+    assert calls["cmd"][-1] == "file:/tmp/x; rm -rf /"                  # argument séparé, jamais de shell
+    assert calls["cmd"][calls["cmd"].index("-protocol_whitelist") + 1] == "file"
     assert "shell" not in calls["kw"] and calls["kw"]["timeout"] == 7
+
+
+def test_run_ffprobe_on_signed_url_hides_it_in_errors(monkeypatch):
+    url = "https://minio:9000/media/originals/x?X-Amz-Signature=secret123&X-Amz-Credential=cle"
+    calls = {}
+
+    def fake_run(cmd, **kw):
+        calls["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 1, b"", f"[https @ 0x1] HTTP error 403 Forbidden\n{url}: Server returned 403".encode())
+
+    monkeypatch.setattr(probe_mod.subprocess, "run", fake_run)
+    with pytest.raises(probe_mod.ProbeError) as err:
+        run_ffprobe(url, 7)
+    assert "secret123" not in str(err.value) and "X-Amz" not in str(err.value) and "<stockage objet>" in str(err.value)
+    assert calls["cmd"][calls["cmd"].index("-protocol_whitelist") + 1] == "http,https,tcp,tls,crypto"
+    assert calls["cmd"][-1] == url and "-rw_timeout" in calls["cmd"]
 
 
 def test_run_ffprobe_timeout(monkeypatch):
@@ -198,3 +216,87 @@ def test_non_media_enqueues_no_derivative(env):
     asset_id = add_asset(Session, mime="application/pdf")
     run_one(Indexer(Session, FakeStorage(), queue), queue, asset_id)
     assert queue.stats("derive")["pending"] == 0
+
+
+# --- Lecture en place (sans copie complète de l'original) -------------------------------------------------
+
+class InPlaceStorage(FakeStorage):
+    def __init__(self, source="https://s3/obj?sig=x", fail_source=False):
+        super().__init__()
+        self.source, self.fail_source, self.downloads = source, fail_source, 0
+
+    def probe_source(self, key, expires=300):
+        if self.fail_source:
+            raise StorageError("url indisponible")
+        return self.source
+
+    def download(self, key, fileobj):
+        self.downloads += 1
+        super().download(key, fileobj)
+
+
+def test_probe_reads_original_in_place_without_download(env):
+    Session, queue = env
+    asset_id = add_asset(Session)
+    storage, seen = InPlaceStorage(), []
+    run_one(Indexer(Session, storage, queue, probe=lambda p, t: seen.append(p) or VIDEO_PROBE), queue, asset_id)
+    assert load(Session, asset_id).status is AssetStatus.INDEXED
+    assert seen == ["https://s3/obj?sig=x"] and storage.downloads == 0           # aucune copie de l'original
+
+
+def test_in_place_failure_falls_back_to_full_copy_and_never_fails_on_network(env):
+    Session, queue = env
+    asset_id = add_asset(Session)
+    storage, seen = InPlaceStorage(), []
+
+    def probe(p, t):
+        seen.append(p)
+        if p.startswith("https://"):
+            raise ProbeError("HTTP error 403 Forbidden")                         # URL expirée, réseau…
+        return VIDEO_PROBE
+    run_one(Indexer(Session, storage, queue, probe=probe), queue, asset_id)
+    assert load(Session, asset_id).status is AssetStatus.INDEXED                # pas d'échec définitif
+    assert storage.downloads == 1 and len(seen) == 2
+    asset_id2 = add_asset(Session)
+    storage2 = InPlaceStorage(fail_source=True)
+    run_one(Indexer(Session, storage2, queue, probe=lambda p, t: VIDEO_PROBE), queue, asset_id2)
+    assert load(Session, asset_id2).status is AssetStatus.INDEXED and storage2.downloads == 1
+
+
+def test_unreadable_format_still_decided_by_local_probe(env):
+    Session, queue = env
+    asset_id = add_asset(Session)
+
+    def bad(p, t):
+        raise ProbeError("Invalid data found when processing input")
+    storage = InPlaceStorage()
+    run_one(Indexer(Session, storage, queue, probe=bad), queue, asset_id)
+    asset = load(Session, asset_id)
+    assert asset.status is AssetStatus.FAILED and "Invalid data" in asset.error and storage.downloads == 1
+
+
+def test_routing_storage_probe_source_is_mounted_path(tmp_path):
+    from mam.storage import ObjectNotFound
+    from mam.storages.files import RoutingStorage, external_key, mount_dir
+    sid = uuid.uuid4()
+    root = tmp_path / "mnt"
+    d = mount_dir(str(root), sid)
+    os.makedirs(os.path.join(d, "Rushes"))
+    open(os.path.join(d, "Rushes", "a: b.mxf"), "wb").write(b"x")
+
+    class S3:
+        def probe_source(self, key, expires=300):
+            return f"https://s3/{key}?sig"
+    rs = RoutingStorage(S3(), str(root), require_mount=False)
+    assert rs.probe_source(external_key(sid, "Rushes/a: b.mxf")) == os.path.join(d, "Rushes", "a: b.mxf")
+    assert rs.probe_source("originals/x") == "https://s3/originals/x?sig"
+    with pytest.raises(ObjectNotFound):
+        rs.probe_source(external_key(sid, "Rushes/absent.mxf"))
+
+
+@pytest.mark.skipif(not shutil.which("ffprobe"), reason="ffprobe absent")
+def test_real_ffprobe_on_name_with_colon(tmp_path):
+    src = tmp_path / "plateau: 12h.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=64x64:rate=10", str(src)], check=True, timeout=30)
+    info = run_ffprobe(str(src), 30)
+    assert info["streams"][0]["codec_type"] == "video"

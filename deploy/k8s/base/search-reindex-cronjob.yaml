@@ -21,11 +21,15 @@ spec:
           restartPolicy: Never
           containers:
             - name: reindex
-              image: mam:dev
+              image: mam-runtime:dev  # image sans FFmpeg
               imagePullPolicy: IfNotPresent
-              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
               command: ["python", "-m", "mam.cli", "reindex", "--repair"]
               envFrom: [{secretRef: {name: mam-env}}]
               resources:
                 requests: {cpu: 100m, memory: 128Mi}
                 limits: {cpu: 500m, memory: 512Mi}
+              volumeMounts: [{name: tmp, mountPath: /tmp}]
+          volumes:
+            - name: tmp  # racine en lecture seule : /tmp en mémoire, borné
+              emptyDir: {medium: Memory, sizeLimit: 64Mi}

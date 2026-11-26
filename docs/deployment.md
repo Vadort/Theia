@@ -22,20 +22,20 @@ Pour valider un environnement, commencez par `scripts/verify_stack.sh` (Compose)
 
 | Composant | Présent | Image | Kubernetes | Port |
 |---|---|---|---|---|
-| API et interface web (`/ui`) | oui | `mam:dev` (Dockerfile) | Deployment `api`, initContainer `migrate` | 8000 |
-| Indexer (ffprobe) et rattrapage depuis PostgreSQL | oui | `mam:dev` | Deployment `indexer` | — |
+| API et interface web (`/ui`) | oui | `mam-runtime:dev` (Dockerfile, cible `runtime`, sans FFmpeg) | Deployment `api`, initContainer `migrate` | 8000 |
+| Indexer (ffprobe) et rattrapage depuis PostgreSQL | oui | `mam:dev` (cible `media`, avec FFmpeg) | Deployment `indexer` | — |
 | Transcoder (vignette, proxy) | oui | `mam:dev` | Deployment `transcoder` (FFmpeg dans le pod) | — |
-| Lanceur des conteneurs FFmpeg (un conteneur par job, 8 au plus) | Compose seulement | `mam:dev` | **non** (README, « Jobs FFmpeg en conteneurs dédiés ») | — (interne) |
-| Synchronisation vers Elasticsearch | oui | `mam:dev` | Deployment `search-sync` | — |
-| Réparation de l'index (nuit) | oui | `mam:dev` | CronJob `search-reindex` | — |
+| Lanceur des conteneurs FFmpeg (un conteneur par job, 8 au plus) | Compose seulement | cible `runtime` | **non** (README, « Jobs FFmpeg en conteneurs dédiés ») | — (interne) |
+| Synchronisation vers Elasticsearch | oui | `mam-runtime:dev` | Deployment `search-sync` | — |
+| Réparation de l'index (nuit) | oui | `mam-runtime:dev` | CronJob `search-reindex` | — |
 | PostgreSQL | oui | `postgres:16-alpine` | Deployment `postgres` et PVC 1 Gi | 5432 |
 | Redis (files de tâches, AOF) | oui | `redis:7-alpine` | Deployment `redis` et PVC 1 Gi | 6379 |
 | Stockage S3 | oui | `cgr.dev/chainguard/minio@sha256:f6243be1…` (MinIO RELEASE.2026-11-23) | Deployment `minio` et PVC 2 Gi | 9000 (console 9001 sous Compose seulement) |
 | Elasticsearch | oui | `elasticsearch:8.15.3` | StatefulSet `elasticsearch` et PVC 5 Gi | 9200 |
 | Kibana et Filebeat (logs) | Compose seulement (`docker-compose.logs.yml`, facultatif) | `kibana:8.15.3`, `filebeat:8.15.3` | **non** | 5601 |
 | Jaeger, OpenTelemetry | **non** | — | — | — |
-| Ingest SRT (menu Ingest, service `ingest`) | Compose seulement | `mam:dev` | **non** (README, « Ingest de flux SRT ») | 9000–9003/UDP (`INGEST_BIND`, défaut 127.0.0.1) |
-| Stockages SMB/NFS (menu Stockage, service `storage-mounter`, seul privilégié : CAP_SYS_ADMIN) | Compose seulement | `mam:dev` (étape `mounter`) | **non** (README, « Stockages SMB/NFS ») | — (aucun port) |
+| Ingest SRT (menu Ingest, service `ingest`) | Compose seulement | cible `media` | **non** (README, « Ingest de flux SRT ») | 9000–9003/UDP (`INGEST_BIND`, défaut 127.0.0.1) |
+| Stockages SMB/NFS (menu Stockage, service `storage-mounter`, seul privilégié : CAP_SYS_ADMIN) | Compose seulement | cible `mounter` | **non** (README, « Stockages SMB/NFS ») | — (aucun port) |
 | Watchfolders, MXL | **non** | — | — | — |
 | Chart Helm | **non** | Kustomize uniquement | — | — |
 | Ingress, NetworkPolicy | exemple d'Ingress seulement (`deploy/k8s/examples/ingress`) | — | — | — |
@@ -128,7 +128,8 @@ Interface : http://localhost:8000/. Au premier démarrage, elle ouvre la page **
 
 ```bash
 minikube start --cpus=4 --memory=8g --disk-size=30g
-minikube image build -t mam:dev .                       # image construite dans le cluster (pull policy IfNotPresent)
+minikube image build -t mam:dev .                       # indexer, transcoder : avec FFmpeg (pull policy IfNotPresent)
+minikube image build -t mam-runtime:dev --target runtime .   # API, search-sync, réindexation : sans FFmpeg
 
 cp .env.example .env                                    # puis remplacer les secrets
 kubectl create namespace mam
@@ -257,7 +258,8 @@ Ce qu'on doit observer :
 
 ```bash
 # Minikube : même tag reconstruit → redémarrage explicite des pods
-minikube image build -t mam:dev .
+minikube image build -t mam:dev .                                       # indexer, transcoder (avec FFmpeg)
+minikube image build -t mam-runtime:dev --target runtime .              # API, search-sync (sans FFmpeg)
 kubectl -n mam rollout restart deploy/api deploy/indexer deploy/transcoder deploy/search-sync
 # Production : nouveau tag dans l'overlay (images.newTag), puis
 kubectl apply -k deploy/k8s/overlays/production

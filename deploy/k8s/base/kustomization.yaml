@@ -18,6 +18,7 @@ configMapGenerator:
   - name: worker-tuning
     literals:
       - FFMPEG_CONCURRENCY=1
+      - FFMPEG_MAX_CONTAINERS=8      # limite GLOBALE (tous réplicas, Redis) : jamais plus de 8
       - FFMPEG_THREADS=2
       - FFMPEG_TIMEOUT_SECONDS=600
       - TASK_VISIBILITY_TIMEOUT=900

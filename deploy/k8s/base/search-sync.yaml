@@ -12,9 +12,9 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: search-sync
-          image: mam:dev
+          image: mam-runtime:dev  # image sans FFmpeg
           imagePullPolicy: IfNotPresent
-          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           command: ["python", "-m", "mam.search.worker"]
           envFrom: [{secretRef: {name: mam-env}}, {configMapRef: {name: worker-tuning}}]
           env: [{name: METRICS_PORT, value: "9100"}]
@@ -22,3 +22,7 @@ spec:
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes:
+        - name: tmp  # racine en lecture seule : /tmp en mémoire, borné
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}

@@ -15,7 +15,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: setup
-          image: mam:dev
+          image: mam-runtime:dev    # image sans FFmpeg
           imagePullPolicy: IfNotPresent
           command: ["python", "-m", "mam.observability_setup"]
           envFrom: [{secretRef: {name: mam-env}}, {secretRef: {name: mam-observability}}]

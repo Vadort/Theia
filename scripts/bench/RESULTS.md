@@ -1,0 +1,99 @@
+# Mesures de performance et d'images — avant / après (2026-11-26)
+
+Mesures réalisées sur le serveur de déploiement (4 vCPU, 7,6 Go, Ubuntu 24.04, Docker 29), dans une pile
+**jetable et isolée** (`scripts/bench/compose.yml` : réseau interne, aucun port publié, ressources bornées),
+pendant que le MAM de production tournait sur la même machine (il est resté disponible : `/ready` en
+5 à 15 ms pendant les mesures). Les chiffres absolus dépendent de cette charge ; la comparaison avant/après
+est faite dans les mêmes conditions, sur les mêmes données.
+
+- **Avant** : commit `d70ca2d` (image `mam-bench:before`).
+- **Après** : ce commit (images `runtime` pour l'API, `media` pour l'indexation).
+- **Données** (`seed.py`, fictives) : 10 000 médias, 17 048 dérivés, 42 dossiers (droits hérités et une
+  exception « Interdit »), 200 enregistrements d'ingest ; index Elasticsearch reconstruit.
+- **Charge** (`load.py`) : compte opérateur (non administrateur, droits par dossier), 8 clients en
+  parallèle, 15 s par scénario, API limitée à 1 CPU (un processus uvicorn).
+
+## Goulots d'étranglement identifiés
+
+| Constat (mesuré) | Cause | Correction |
+|---|---|---|
+| Liste des jobs 10× plus lente que les autres routes (17,9 req/s, p99 1,3 s) | tri `CASE` sur toutes les lignes jointes, colonnes lourdes de l'asset (JSON des métadonnées) traînées dans le tri ; total recalculé par une 3e requête | tri sur des colonnes étroites puis chargement des seules lignes affichées (`load_only`) ; total déduit des compteurs quand seul l'état filtre |
+| Indexation proportionnelle à la taille du fichier (11 s pour 1 Go) | copie complète de l'original (stockage objet ou partage SMB/NFS) avant ffprobe | ffprobe lit l'original en place : chemin monté, ou URL signée de courte durée lue par requêtes partielles ; copie complète seulement en repli |
+| Image unique de 1,03 Go pour tous les services, FFmpeg compris | FFmpeg dans l'API, search-sync, le lanceur ; pilotes OpenGL/LLVM tirés par le paquet Debian | images par rôle (Dockerfile multi-étapes) ; pilotes non liés par ffmpeg/ffprobe retirés |
+| Sur Kubernetes, aucune limite globale des traitements FFmpeg entre réplicas | le pool Redis n'était utilisé qu'en mode « conteneurs dédiés » | même pool Redis en mode local : réplicas × FFMPEG_CONCURRENCY ≤ FFMPEG_MAX_CONTAINERS ≤ 8 |
+
+Vérifié sans gain à chercher : aucune requête SQL répétée (N+1) sur les routes principales (5 à 8 requêtes
+par appel) ; recherche Elasticsearch ≈ 6 ms, droits ≈ 1 ms, relecture PostgreSQL ≈ 1,5 ms ; la date
+d'activité de session n'est déjà écrite qu'à intervalle.
+
+## Charge HTTP (req/s · p50 / p95 / p99 en ms)
+
+| Scénario | Avant | Après |
+|---|---|---|
+| **Jobs (50)** | 17,9 · 398 / 800 / 1 279 | **58,0 · 124 / 204 / 268** (×3,2 en débit) |
+| **Jobs en échec (5)** | 59,4 · 116 / 205 / 292 | **88,1 · 92 / 120 / 176** |
+| Recherche « reu » | 85,9 · 93 / 139 / 199 | 102,1 · 75 / 123 / 154 |
+| Recherche 2 mots | 102,4 · 75 / 116 / 140 | 104,3 · 73 / 117 / 144 |
+| Liste d'un dossier (récents) | 100,8 · 75 / 126 / 166 | 102,4 · 74 / 124 / 147 |
+| Liste filtrée (échecs) | 105,9 · 73 / 111 / 141 | 103,0 · 74 / 126 / 147 |
+| Fiche média | 159,2 · 47 / 82 / 123 | 157,3 · 48 / 77 / 117 |
+| Dossiers | 167,0 · 46 / 72 / 106 | 169,4 · 45 / 70 / 106 |
+| Enregistrements d'ingest | 126,0 · 62 / 85 / 120 | 116,3 · 65 / 118 / 155 |
+| Session (`/auth/me`) | 284,0 · 24 / 47 / 80 | 271,8 · 25 / 53 / 88 |
+
+Seules les deux routes des jobs ont changé de code : les écarts des autres lignes (±10 %) sont la
+variation de mesure due à l'activité de production. Aucune erreur dans les deux séries.
+
+Profil SQL d'un appel (`sql_profile.py`) : jobs (50) 29–32 ms de SQL → 15 ms ; jobs en échec 13,7 → 10,6 ms.
+
+## Indexation d'un fichier de 1 Go (`index_bench.py`, 3 mesures)
+
+| | Avant | Après |
+|---|---|---|
+| Durée (médiane) | 11,25 s (15,04 · 11,25 · 11,16) | **0,12 s** (0,24 · 0,10 · 0,12) |
+| Copie temporaire sur disque | 1 Go | aucune |
+
+Le temps ne dépend plus de la taille du fichier (ffprobe ne lit que l'en-tête et l'index).
+
+## Images
+
+| Image | Rôle | Taille (`docker image ls`) | Décompressée | pip |
+|---|---|---|---|---|
+| avant : image unique | tous les services | 1,03 Go | 721 Mo | présent |
+| `runtime` | API, search-sync, lanceur FFmpeg | 399 Mo | **278 Mo (−61 %)** | absent |
+| `media` | indexer, transcoder, ingest, jobs FFmpeg | 754 Mo | **516 Mo (−28 %)** | absent |
+| `mounter` | storage-mounter | 461 Mo | 321 Mo | absent |
+
+Dans `media`, `libllvm19`, `libz3-4`, `mesa-libgallium` et `libgl1-mesa-dri` (≈ 200 Mo) sont retirés : aucun
+n'est lié par `ffmpeg` ni `ffprobe` (vérifié par `ldd`, contrôle intégré au build). Tous les traitements
+FFmpeg du MAM ont été exécutés dans l'image réduite (`ffmpeg_smoke.sh`) : ffprobe, proxy H.264/AAC,
+vignette, pivots MXF XDCAM HD422 et DNxHR HQ, ProRes 422, HLS fMP4 du proxy en direct, protocole SRT.
+
+Démarrage (import de l'API, médiane de 5 démarrages à froid) : 1 428 ms → 1 374 ms, soit l'ordre de la
+variation de mesure : l'image d'avant contenait déjà le bytecode précompilé par pip. Le temps est celui du
+chargement des bibliothèques (boto3, SQLAlchemy, Elasticsearch, OpenTelemetry).
+
+## Sécurité des conteneurs (vérifiée sur l'image `runtime`)
+
+API démarrée avec racine en lecture seule (`--read-only`, `/tmp` en tmpfs), **aucune capacité Linux**
+(`CapEff = 0`), `no-new-privileges` : recherche, jobs, dépôt d'un fichier de 3 Mo (fichiers temporaires),
+suppression et métriques fonctionnent. Les manifests Kubernetes imposent désormais
+`readOnlyRootFilesystem: true` à tous les conteneurs du MAM (testé : `tests/test_deploy_manifests.py`).
+
+## Non mesuré ici
+
+- Kubernetes/Minikube (Docker indisponible sur le poste de développement ; trop lourd pour le serveur de
+  production) : rendu kustomize et tests des manifests seulement.
+- Transcodage : paramètres FFmpeg inchangés (preset `veryfast`, CRF 28) ; non comparé.
+
+## Reproduire
+
+```bash
+cd scripts/bench && cp .env.example .env   # puis remplacer les trois mots de passe
+docker build -t mam-bench:after --target runtime ../..
+BENCH_IMAGE=mam-bench:after docker compose up -d
+docker compose exec -T api python /bench/seed.py 10000 && docker compose exec -T api python -m mam.cli reindex
+docker compose exec -T api python /bench/sql_profile.py
+docker compose run --rm --no-deps -T api python /bench/load.py http://api:8000 15 8
+docker compose down -v                       # suppression complète
+```

@@ -12,7 +12,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from mam.api.asset_routes import DERIVE_QUEUE, _asset_for
 from mam.api.deps import audit_event, get_db, require_scope
@@ -88,16 +88,26 @@ def list_jobs(db: Annotated[Session, Depends(get_db)],
         filters.append(Derivative.kind == kind)
     if asset_id:
         filters.append(Derivative.asset_id == asset_id)
-    base = select(Derivative, Asset).join(Asset, Asset.id == Derivative.asset_id)
     order = case({DerivativeStatus.PROCESSING: 0, DerivativeStatus.PENDING: 1, DerivativeStatus.FAILED: 2},
                  value=Derivative.status, else_=3)
-    rows = db.execute(base.where(*filters).order_by(order, Derivative.updated_at.desc(), Derivative.id)
-                      .limit(limit).offset(offset)).all()
-    total = db.scalar(select(func.count()).select_from(base.where(*filters).subquery()))
+    # 1. Tri sur des colonnes étroites seulement (identifiant, état, date), puis 2. chargement des seules
+    # lignes affichées, sans les colonnes lourdes de l'asset (métadonnées JSON). Même ordre et mêmes
+    # résultats qu'une requête unique ; mesures dans scripts/bench/RESULTS.md.
+    page_ids = list(db.scalars(select(Derivative.id).join(Asset, Asset.id == Derivative.asset_id).where(*filters)
+                               .order_by(order, Derivative.updated_at.desc(), Derivative.id).limit(limit).offset(offset)))
+    rows = db.execute(select(Derivative, Asset).join(Asset, Asset.id == Derivative.asset_id)
+                      .where(Derivative.id.in_(page_ids))
+                      .options(load_only(Asset.id, Asset.title, Asset.mime_type, Asset.folder_id))).all() if page_ids else []
+    rank = {jid: n for n, jid in enumerate(page_ids)}
+    rows.sort(key=lambda row: rank[row[0].id])
     counts = {s.value: 0 for s in DerivativeStatus}
     for st, n in db.execute(select(Derivative.status, func.count()).join(Asset, Asset.id == Derivative.asset_id)
                             .where(*visible).group_by(Derivative.status)).all():
         counts[st.value] = n
+    if kind or asset_id:                       # filtres absents des compteurs : comptage dédié
+        total = db.scalar(select(func.count()).select_from(Derivative).join(Asset, Asset.id == Derivative.asset_id).where(*filters))
+    else:                                      # compteurs des jobs visibles = total, pour un état ou tous
+        total = counts[status_.value] if status_ else sum(counts.values())
     return JobListOut(items=[_job_out(d, a, rights) for d, a in rows], total=total, limit=limit, offset=offset,
                       counts=counts)
 

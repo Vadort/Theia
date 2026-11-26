@@ -11,6 +11,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 K8S = ROOT / "deploy" / "k8s"
 APP_IMAGE = "mam:dev"
+RUNTIME_IMAGE = "mam-runtime:dev"   # API, search-sync, réindexation : image sans FFmpeg (cible runtime)
 DATA_SERVICES = {"postgres", "redis", "minio", "elasticsearch"}
 
 
@@ -63,12 +64,13 @@ def test_pod_security(doc):
     spec = pod_spec(doc)
     assert spec.get("automountServiceAccountToken") is False, "jeton de compte de service monté inutilement"
     containers = spec.get("initContainers", []) + spec["containers"]
-    if all(c["image"] == APP_IMAGE for c in containers):
+    if all(c["image"] in (APP_IMAGE, RUNTIME_IMAGE) for c in containers):
         sec = spec["securityContext"]
         assert sec["runAsNonRoot"] is True and sec["runAsUser"] == 10001 and sec["seccompProfile"]["type"] == "RuntimeDefault"
         for c in containers:
             assert c["securityContext"]["allowPrivilegeEscalation"] is False
             assert c["securityContext"]["capabilities"]["drop"] == ["ALL"]
+            assert c["securityContext"]["readOnlyRootFilesystem"] is True, f"{c['name']} : racine inscriptible"
 
 
 def test_dockerfile_user_matches_pod_security():
@@ -125,8 +127,8 @@ def test_overlay_patches_target_existing_containers():
 
 def test_production_example_retargets_app_image():
     k = load(K8S / "examples" / "production" / "kustomization.yaml")[0]
-    assert [i["name"] for i in k["images"]] == [APP_IMAGE.split(":")[0]]
-    assert k["images"][0]["newTag"] not in ("latest", "dev")
+    assert [i["name"] for i in k["images"]] == [APP_IMAGE.split(":")[0], RUNTIME_IMAGE.split(":")[0]]
+    assert all(i["newTag"] not in ("latest", "dev") for i in k["images"])
 
 
 @pytest.mark.skipif(not shutil.which("docker"), reason="CLI docker absente")
@@ -168,3 +170,22 @@ def test_storage_mounter_is_the_only_privileged_service():
         assert binds[0].get("read_only", False) is (name != "ingest"), name
     test = load(ROOT / "docker-compose.storage-test.yml")[0]["services"]
     assert all("ports" not in svc for svc in test.values())                # serveurs de test non publiés
+
+
+def test_ffmpeg_only_where_needed():
+    """FFmpeg (image mam:dev) seulement pour l'indexer et le transcoder ; les autres utilisent l'image runtime."""
+    images = {doc["metadata"]["name"]: {c["image"] for c in pod_spec(doc)["containers"]} for doc in WORKLOADS
+              if any(c["image"] in (APP_IMAGE, RUNTIME_IMAGE) for c in pod_spec(doc)["containers"])}
+    assert images["indexer"] == {APP_IMAGE} and images["transcoder"] == {APP_IMAGE}
+    assert images["api"] == {RUNTIME_IMAGE} and images["search-sync"] == {RUNTIME_IMAGE}
+
+
+def test_dockerfile_targets_and_compose_use_them():
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    for target in ("deps", "runtime", "media", "mounter"):
+        assert re.search(rf"^FROM \S+ AS {target}$", dockerfile, re.M), target
+    assert "pip uninstall -y pip" in dockerfile and "ldd /usr/bin/ffmpeg" in dockerfile
+    compose = (ROOT / "docker-compose.yml").read_text()
+    for service, target in (("api", "runtime"), ("search-sync", "runtime"), ("ffmpeg-launcher", "runtime"),
+                            ("indexer", "media"), ("transcoder", "media"), ("ingest", "media"), ("storage-mounter", "mounter")):
+        assert re.search(rf"\n  {service}:\n    build: \{{context: \., target: {target}\}}", compose), service

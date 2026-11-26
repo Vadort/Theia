@@ -65,6 +65,22 @@ class Indexer:
                 if settings["auto"] and prof is not None:
                     request_pivot(db, self.queue, uuid.UUID(asset_id), prof)
 
+    def _probe_in_place(self, key: str) -> dict | None:
+        """ffprobe directement sur l'original (fichier du stockage réseau monté, ou URL signée du stockage
+        objet lue par requêtes partielles) : quelques Ko lus au lieu d'une copie complète. None si la
+        lecture directe n'est pas possible ou échoue : l'appelant se replie sur la copie complète, et seul
+        un ffprobe local décide qu'un format est illisible (une erreur réseau n'est jamais définitive)."""
+        source_for = getattr(self.storage, "probe_source", None)
+        if source_for is None:
+            return None
+        try:
+            source = source_for(key)
+            with tracing.span("ffprobe", **{"mam.probe.in_place": True}):
+                return self.probe(source, self.probe_timeout)
+        except Exception as exc:
+            log.info("lecture directe impossible, copie complète", extra={"error": type(exc).__name__})
+            return None
+
     def index(self, asset_id: str) -> str | None:
         """Indexe l'asset ; renvoie le type détecté (video, image…) s'il est indexé."""
         with self.session_factory() as db:
@@ -81,18 +97,21 @@ class Indexer:
                 self._finish(db, asset, AssetStatus.INDEXED, {**base, "detected_kind": None}, None, None)
                 return None
 
-            with tempfile.NamedTemporaryFile(prefix="mam-index-") as tmp:
-                self.storage.download(asset.storage_key, tmp)
-                tmp.flush()
-                started = time.monotonic()
-                try:
-                    with tracing.span("ffprobe"):
-                        probe = self.probe(tmp.name, self.probe_timeout)  # ProbeTimeout => retenté
-                except ProbeError as exc:
-                    metrics.FFPROBE_DURATION.observe(time.monotonic() - started)
-                    # Format illisible : erreur définitive, pas de nouvelle tentative.
-                    self._finish(db, asset, AssetStatus.FAILED, base, None, f"format non pris en charge : {exc}")
-                    return None
+            started = time.monotonic()
+            probe = self._probe_in_place(asset.storage_key)
+            if probe is None:
+                # Repli : copie complète puis ffprobe local (stockage sans lecture directe, ou échec en place).
+                with tempfile.NamedTemporaryFile(prefix="mam-index-") as tmp:
+                    self.storage.download(asset.storage_key, tmp)
+                    tmp.flush()
+                    try:
+                        with tracing.span("ffprobe"):
+                            probe = self.probe(tmp.name, self.probe_timeout)  # ProbeTimeout => retenté
+                    except ProbeError as exc:
+                        metrics.FFPROBE_DURATION.observe(time.monotonic() - started)
+                        # Format illisible : erreur définitive, pas de nouvelle tentative.
+                        self._finish(db, asset, AssetStatus.FAILED, base, None, f"format non pris en charge : {exc}")
+                        return None
 
             metrics.FFPROBE_DURATION.observe(time.monotonic() - started)
             kind, duration, metadata = summarize(probe)

@@ -199,6 +199,22 @@ Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
 - La recherche indique `thumbnail_ready` pour chaque résultat (affichage des vignettes dans la vue « Vignettes »).
 - `tests/test_isolation.py` vérifie que **toute** route de l'API, sauf `/health`, `/ready` et `/auth/login`, répond 401 sans authentification. Une nouvelle route non protégée fait échouer ce test.
 
+## Performances et images
+
+Mesures avant/après sur 10 000 médias (pile jetable, détails et méthode : [scripts/bench/RESULTS.md](scripts/bench/RESULTS.md)) :
+
+| | Avant | Après |
+|---|---|---|
+| Liste des jobs (8 clients) | 17,9 req/s, p99 1,3 s | 58,0 req/s, p99 0,27 s |
+| Indexation d'un fichier de 1 Go | 11,25 s + copie de 1 Go | 0,12 s, sans copie (ffprobe lit l'original en place) |
+| Image de l'API | 721 Mo (FFmpeg inclus) | 278 Mo (cible `runtime`, sans FFmpeg) |
+| Image des traitements FFmpeg | 721 Mo | 516 Mo (cible `media`, pilotes GPU non liés retirés) |
+
+Images (Dockerfile multi-étapes, utilisateur 10001, sans pip) : `runtime` (API, search-sync, lanceur), `media`
+(indexer, transcoder, ingest, jobs FFmpeg), `mounter` (storage-mounter). Compose choisit la cible de chaque
+service ; Kubernetes utilise `mam-runtime:dev` et `mam:dev`. Racine en lecture seule et aucune capacité Linux
+pour tous les conteneurs du MAM sur Kubernetes. Outils de mesure : `scripts/bench/`.
+
 ## Interface web
 
 L'API sert l'interface sur **`/ui/`** (la racine `/` y redirige). Il n'y a ni service, ni dépendance, ni étape de build supplémentaires : HTML, CSS et modules JavaScript natifs.
@@ -654,7 +670,8 @@ Démarrage rapide sur Minikube (non testé sur cette machine : ni kubectl ni Min
 
 ```bash
 minikube start --cpus=4 --memory=8g --disk-size=30g
-minikube image build -t mam:dev .
+minikube image build -t mam:dev .                                       # indexer, transcoder (avec FFmpeg)
+minikube image build -t mam-runtime:dev --target runtime .              # API, search-sync (sans FFmpeg)
 cp .env.example .env                                                    # puis remplacer les secrets
 kubectl create namespace mam
 kubectl -n mam create secret generic mam-env --from-env-file=.env       # secrets hors Git

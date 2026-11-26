@@ -1,0 +1,53 @@
+# Pile de MESURE jetable (projet « mambench ») : réseau interne isolé, aucun port publié, ressources
+# bornées pour ne pas gêner un MAM en service sur la même machine. Mots de passe : fichier .env local
+# (généré, non versionné). Voir scripts/bench/README.md.
+name: mambench
+x-env: &env
+  DATABASE_URL: postgresql+psycopg://bench:${BENCH_DB_PASSWORD}@pg:5432/bench
+  REDIS_URL: redis://redis:6379/0
+  S3_ENDPOINT_URL: http://minio:9000
+  S3_ACCESS_KEY: benchminio
+  S3_SECRET_KEY: ${BENCH_S3_SECRET}
+  S3_BUCKET: media
+  ES_URL: http://es:9200
+  MAM_ENV: bench
+  MAM_BENCH: "1"
+  BENCH_PASSWORD: ${BENCH_PASSWORD}
+  LOG_LEVEL: WARNING
+  LOGIN_MAX_ATTEMPTS_PER_IP: "100000"
+services:
+  pg:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: bench, POSTGRES_PASSWORD: "${BENCH_DB_PASSWORD}", POSTGRES_DB: bench}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U bench -d bench"], interval: 3s, retries: 30}
+    cpus: 1
+    mem_limit: 768m
+  redis:
+    image: redis:7-alpine
+    cpus: 0.5
+    mem_limit: 128m
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059
+    command: ["server", "/data"]
+    environment: {MINIO_ROOT_USER: benchminio, MINIO_ROOT_PASSWORD: "${BENCH_S3_SECRET}"}
+    cpus: 0.5
+    mem_limit: 256m
+  es:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"       # réseau interne jetable uniquement
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    healthcheck: {test: ["CMD-SHELL", "curl -fs 'localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s'"], interval: 5s, retries: 40}
+    cpus: 1
+    mem_limit: 1g
+  api:
+    image: ${BENCH_IMAGE:?BENCH_IMAGE}
+    command: sh -c "alembic upgrade head && uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --no-access-log"
+    environment: *env
+    volumes: ["./:/bench:ro"]
+    depends_on: {pg: {condition: service_healthy}, es: {condition: service_healthy}, redis: {condition: service_started}, minio: {condition: service_started}}
+    cpus: 1
+    mem_limit: 1g
+networks:
+  default: {internal: true}

@@ -94,6 +94,14 @@ class S3Storage:
         body = r["Body"]
         return StoredObject(body.iter_chunks(64 * 1024), r["ContentLength"], r.get("ContentRange"), body.close)
 
+    def probe_source(self, key: str, expires: int = 300) -> str:
+        """URL signée de courte durée (lecture seule de cet objet) : ffprobe n'en lit que les octets utiles
+        (requêtes partielles) au lieu d'un téléchargement complet. Secret : ne jamais la journaliser."""
+        try:
+            return self.client.generate_presigned_url("get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires)
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError("URL de lecture indisponible") from exc
+
     def delete(self, key: str) -> None:
         try:
             self.client.delete_object(Bucket=self.bucket, Key=key)

@@ -14,7 +14,7 @@ spec:
         - name: transcoder
           image: mam:dev
           imagePullPolicy: IfNotPresent
-          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           command: ["python", "-m", "mam.transcoder.worker"]
           envFrom: [{secretRef: {name: mam-env}}, {configMapRef: {name: worker-tuning}}]
           env: [{name: TMPDIR, value: /work}, {name: METRICS_PORT, value: "9100"}]

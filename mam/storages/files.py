@@ -83,6 +83,16 @@ class RoutingStorage:
             raise StorageError("écriture sur un stockage réseau interdite par cette voie")
         self.s3.put(key, fileobj, content_type)
 
+    def probe_source(self, key: str, expires: int = 300) -> str:
+        """Source lisible directement par ffprobe : chemin du fichier sur le stockage réseau monté (aucune
+        copie), sinon URL signée du stockage objet."""
+        path = self._path(key)
+        if path is None:
+            return self.s3.probe_source(key, expires)
+        if not os.path.isfile(path):
+            raise ObjectNotFound(key)
+        return path
+
     def download(self, key: str, fileobj: BinaryIO) -> None:
         path = self._path(key)
         if path is None:

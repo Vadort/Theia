@@ -14,7 +14,7 @@ spec:
         - name: indexer
           image: mam:dev
           imagePullPolicy: IfNotPresent
-          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           command: ["python", "-m", "mam.indexer.worker"]
           # Ordre important : worker-tuning (après) surcharge les mêmes clés du secret.
           envFrom: [{secretRef: {name: mam-env}}, {configMapRef: {name: worker-tuning}}]
