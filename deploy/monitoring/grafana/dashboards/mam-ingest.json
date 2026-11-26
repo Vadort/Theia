@@ -65,7 +65,7 @@
       "title": "",
       "options": {
         "mode": "markdown",
-        "content": "**Watchfolder** : non implémenté dans le MAM (aucune métrique). **Service d'ingest SRT** : fourni pour Docker Compose seulement (pas encore de Deployment Kubernetes) ; sur Kubernetes, les panneaux alimentés par le service (réceptions en cours, octets reçus, finalisations, battement de cœur) restent vides, ceux issus de la base (enregistrements, proxys en direct) reflètent l'historique."
+        "content": "**Watchfolder** : non implémenté dans le MAM (aucune métrique). **Service d'ingest SRT** : une instance sur le nœud média ; les panneaux du service (réceptions en cours, octets reçus, finalisations) se remplissent à chaque réception, ceux issus de la base (enregistrements, proxys en direct) reflètent l'historique."
       },
       "id": 1,
       "gridPos": {

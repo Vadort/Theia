@@ -1,0 +1,225 @@
+"""Fichiers de déploiement : pile Docker Swarm (deploy/swarm, cible de production) et Compose (développement local).
+
+Contrôles statiques (le rendu complet par `docker stack config` est fait par scripts/swarm.sh render, et vérifié
+sur un hôte Docker quand la CLI est présente) : placement des services à volume local, ressources, redémarrage,
+mises à jour, secrets jamais en clair, socket Docker réservé au lanceur FFmpeg, limite de 8 transcodages,
+ports publiés, cohérence avec le script d'exploitation."""
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+SWARM = ROOT / "deploy/swarm"
+STACK_FILES = ["stack.yml", "stack.logs.yml", "stack.monitoring.yml", "stack.local.yml", "stack.local.observability.yml",
+               "stack.prod.yml", "stack.prod.observability.yml"]
+STATEFUL = {"postgres", "redis", "minio", "elasticsearch", "prometheus", "alertmanager", "grafana"}
+MEDIA_NODE = {"api", "indexer", "transcoder", "ffmpeg-launcher", "ingest"}
+SECRET_KEY = re.compile(r"PASS|SECRET|TOKEN|ENCRYPTION|DATABASE_URL|ACCESS_KEY", re.I)
+
+
+def load(name: str) -> dict:
+    return yaml.safe_load((SWARM / name).read_text())
+
+
+def merged_services() -> dict:
+    """Fusion simple des surcouches (clés de premier niveau de chaque service), comme `docker stack deploy`."""
+    out: dict = {}
+    for name in STACK_FILES:
+        for svc, spec in (load(name).get("services") or {}).items():
+            base = out.setdefault(svc, {})
+            for key, value in spec.items():
+                if isinstance(value, dict) and isinstance(base.get(key), dict):
+                    base[key] = {**base[key], **value}
+                else:
+                    base[key] = value
+    return out
+
+
+def all_declared(kind: str) -> dict:
+    out = {}
+    for name in STACK_FILES:
+        out.update(load(name).get(kind) or {})
+    return out
+
+
+# --- Swarm ------------------------------------------------------------------------------------------------
+
+def test_no_compose_only_keys_and_images_pinned():
+    for name in STACK_FILES:
+        for svc, spec in (load(name).get("services") or {}).items():
+            for key in ("build", "depends_on", "container_name", "privileged", "cap_add", "security_opt", "devices",
+                        "mem_limit", "cpus", "restart", "pid", "group_add"):
+                assert key not in spec, f"{name} : {svc}.{key} ignoré ou refusé par Swarm"
+            image = spec.get("image")
+            if image:
+                assert image.startswith("${MAM_IMAGE_") or re.search(r"(:[\w.-]+|@sha256:[0-9a-f]{64})$", image), (svc, image)
+                assert not image.endswith(":latest"), (svc, image)
+
+
+def test_every_service_has_restart_policy_and_resource_limits():
+    for svc, spec in merged_services().items():
+        if "image" not in spec:
+            continue
+        deploy = spec.get("deploy", {})
+        assert deploy.get("restart_policy", {}).get("condition") == "any", svc
+        limits = deploy.get("resources", {}).get("limits", {})
+        assert limits.get("memory") and limits.get("cpus"), f"{svc} : limites CPU et mémoire requises"
+
+
+def test_local_volumes_are_pinned_and_stateful_services_never_overlap():
+    named = set(all_declared("volumes"))
+    for svc, spec in merged_services().items():
+        deploy = spec.get("deploy", {})
+        vols = [v.split(":")[0] for v in spec.get("volumes", []) if isinstance(v, str)]
+        if any(v in named for v in vols) and deploy.get("mode") != "global":
+            assert deploy.get("placement", {}).get("constraints"), f"{svc} : volume local sans contrainte de placement"
+        if svc in STATEFUL:
+            assert deploy["update_config"]["order"] == "stop-first", svc
+    services = merged_services()
+    for svc in ("api", "indexer", "search-sync", "transcoder"):
+        assert services[svc]["deploy"]["update_config"]["order"] == "start-first", svc
+    for svc in MEDIA_NODE:
+        assert services[svc]["deploy"]["placement"]["constraints"] == ["node.labels.mam.media == true"], svc
+    for svc in ("postgres", "redis", "minio", "elasticsearch"):
+        assert services[svc]["deploy"]["placement"]["constraints"] == ["node.labels.mam.data == true"], svc
+
+
+def test_secrets_never_in_clear_and_all_external():
+    secrets = all_declared("secrets")
+    assert secrets and all(s["external"] is True and s["name"].startswith("${MAM_SECRET_") for s in secrets.values())
+    for svc, spec in merged_services().items():
+        env = spec.get("environment") or {}
+        for key, value in env.items():
+            if SECRET_KEY.search(key) and not key.endswith("_FILE") and key != "DATA_SOURCE_PASS_FILE":
+                pytest.fail(f"{svc} : {key} en clair dans la pile")
+            if key.endswith("_FILE") and str(value).startswith("/run/secrets/"):
+                assert str(value).rsplit("/", 1)[1] in spec.get("secrets", []), f"{svc} : {key} sans secret monté"
+        for s in spec.get("secrets", []):
+            assert s in secrets, f"{svc} : secret {s} non déclaré"
+    secret_vars = set(re.findall(r"\w+:([A-Z0-9_]+)", (ROOT / "scripts/swarm.sh").read_text().split("SECRETS=(", 1)[1].split(")", 1)[0]))
+    assert {"DATABASE_URL", "S3_SECRET_KEY", "ES_PASSWORD", "LAUNCHER_TOKEN"} <= secret_vars
+    for env in ("mam.env.example", "local.env", "production.env.example"):
+        for line in (SWARM / env).read_text().splitlines():
+            if "=" in line and not line.startswith("#"):
+                assert line.split("=")[0] not in secret_vars, f"{env} : {line}"
+
+
+def test_script_creates_every_external_secret():
+    script = (ROOT / "scripts/swarm.sh").read_text()
+    declared = {s["name"].split(":-")[1].rstrip("}") for s in all_declared("secrets").values()}
+    created = {f"mam_{n}" for n in re.findall(r"(\w+):[A-Z_]+", script.split("SECRETS=(", 1)[1].split(")", 1)[0])}
+    created |= {"mam_tls_cert", "mam_tls_key"} if "cmd_tls" in script else set()   # fournis par l'exploitant
+    assert declared <= created, declared - created
+
+
+def test_docker_socket_writable_only_by_the_ffmpeg_launcher():
+    for svc, spec in merged_services().items():
+        for v in spec.get("volumes", []):
+            if isinstance(v, str) and v.startswith(("/var/run/docker.sock", "/var/run:")):
+                assert svc == "ffmpeg-launcher" or v.endswith(":ro"), f"{svc} : socket Docker en écriture"
+    launcher = merged_services()["ffmpeg-launcher"]
+    assert launcher["deploy"]["replicas"] == 1 and launcher["user"].startswith("10001:")
+
+
+def test_ffmpeg_limit_never_above_8_and_shared_volumes_named():
+    stack = load("stack.yml")
+    launcher = stack["services"]["ffmpeg-launcher"]["environment"]
+    assert launcher["FFMPEG_MAX_CONTAINERS"] == "${FFMPEG_MAX_CONTAINERS:-2}"
+    for env in ("local.env", "production.env.example"):
+        value = int(re.search(r"^FFMPEG_MAX_CONTAINERS=(\d+)", (SWARM / env).read_text(), re.M).group(1))
+        assert 1 <= value <= 8, env
+    assert stack["volumes"]["ffmpegwork"]["name"] == launcher["FFMPEG_WORK_VOLUME"]
+    assert stack["volumes"]["ingestwork"]["name"] == launcher["FFMPEG_INPUT_VOLUME"]
+    assert stack["services"]["transcoder"]["environment"]["FFMPEG_RUNNER"] == "docker"
+
+
+def test_published_ports():
+    """Commun : seul l'ingest publie (UDP, mode host). Local : API (et Grafana/Kibana). Prod : Traefik seul (80/443)."""
+    for name in ("stack.yml", "stack.logs.yml", "stack.monitoring.yml"):
+        for svc, spec in load(name)["services"].items():
+            if svc != "ingest":
+                assert "ports" not in spec, f"{name} : {svc}"
+    ingest = load("stack.yml")["services"]["ingest"]["ports"]
+    assert {(p["published"], p["protocol"], p["mode"]) for p in ingest} == {(p, "udp", "host") for p in range(9000, 9004)}
+    assert set(load("stack.local.yml")["services"]) == {"api"}
+    assert set(load("stack.local.observability.yml")["services"]) == {"grafana", "kibana"}
+    prod = load("stack.prod.yml")["services"]
+    assert {(p["published"]) for p in prod["traefik"]["ports"]} == {80, 443} and "ports" not in prod["api"]
+    assert prod["api"]["deploy"]["labels"]["traefik.enable"] == "true"
+    net = load("stack.prod.yml")["networks"]["backend"]
+    assert net == {**load("stack.yml")["networks"]["backend"], "driver_opts": {"encrypted": "true"}}
+
+
+def test_configs_point_to_existing_files():
+    for name in STACK_FILES:
+        for key, cfg in (load(name).get("configs") or {}).items():
+            path = cfg["file"]
+            if path.startswith("${"):
+                path = path.split(":-", 1)[1].rstrip("}")
+            assert (SWARM / path).is_file(), f"{name} : config {key} → {path}"
+            assert "${MAM_CONFIG_VERSION" in cfg["name"], f"{name} : config {key} sans version (immuable)"
+
+
+def test_storage_mounter_runs_outside_swarm_on_the_media_node():
+    node = yaml.safe_load((SWARM / "node/storage-mounter.yml").read_text())
+    m = node["services"]["storage-mounter"]
+    assert set(m["cap_add"]) == {"SYS_ADMIN", "DAC_READ_SEARCH"} and m["security_opt"] == ["apparmor:unconfined"]
+    assert node["networks"]["backend"] == {"name": "mam-backend", "external": True}
+    assert m["networks"]["backend"]["aliases"] == ["storage-mounter"]
+    assert load("stack.yml")["networks"]["backend"]["attachable"] is True
+    assert any(v.get("bind", {}).get("propagation") == "rshared" for v in m["volumes"] if isinstance(v, dict))
+    for svc in ("api", "indexer", "transcoder", "ingest"):
+        binds = [v for v in load("stack.yml")["services"][svc]["volumes"] if isinstance(v, dict) and v["target"] == "/storages"]
+        assert binds and binds[0]["bind"]["propagation"] == "rslave", svc
+
+
+def test_swarm_script_syntax():
+    subprocess.run(["bash", "-n", str(ROOT / "scripts/swarm.sh")], check=True)
+    subprocess.run(["bash", "-n", str(ROOT / "scripts/backup.sh")], check=True)
+
+
+@pytest.mark.skipif(not shutil.which("docker"), reason="CLI docker absente (rendu vérifié sur l'hôte Docker)")
+def test_stack_renders_with_docker(tmp_path):
+    for env in ("local", "prod"):
+        r = subprocess.run(["bash", str(ROOT / "scripts/swarm.sh"), "render", env], capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "MAM_TAG": "test", "HOME": str(tmp_path)})
+        if "absent (copier" in r.stderr or "Cannot connect to the Docker daemon" in r.stderr:
+            pytest.skip("mam.env / production.env non créés")
+        assert r.returncode == 0, r.stderr
+
+
+# --- Compose (développement local) --------------------------------------------------------------------------
+
+def compose(name: str = "docker-compose.yml") -> dict:
+    return yaml.safe_load((ROOT / name).read_text())
+
+
+def test_compose_storage_mounter_is_the_only_privileged_service():
+    services = compose()["services"]
+    for name, svc in services.items():
+        assert ("SYS_ADMIN" in set(svc.get("cap_add", []))) == (name == "storage-mounter"), name
+        assert not svc.get("privileged"), name
+    for name in ("api", "indexer", "transcoder", "ingest"):
+        binds = [v for v in services[name]["volumes"] if isinstance(v, dict) and v.get("target") == "/storages"]
+        assert binds and binds[0]["bind"]["propagation"] == "rslave", name
+    assert all("ports" not in svc for svc in compose("docker-compose.storage-test.yml")["services"].values())
+
+
+def test_dockerfile_targets_used_by_compose_and_swarm():
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    for target in ("deps", "runtime", "media", "mounter"):
+        assert re.search(rf"^FROM \S+ AS {target}$", dockerfile, re.M), target
+    services = compose()["services"]
+    for service, target in (("api", "runtime"), ("search-sync", "runtime"), ("ffmpeg-launcher", "runtime"),
+                            ("indexer", "media"), ("transcoder", "media"), ("ingest", "media"), ("storage-mounter", "mounter")):
+        assert services[service]["build"]["target"] == target, service
+    script = (ROOT / "scripts/swarm.sh").read_text()
+    for target in ("runtime", "media", "mounter"):
+        assert f"--target {target}" in script
+    stack = load("stack.yml")["services"]
+    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_MEDIA")} == {"indexer", "transcoder", "ingest"}
+    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher"}

@@ -419,7 +419,7 @@
     {
       "type": "table",
       "title": "Limites des conteneurs",
-      "description": "Limites Compose (cpus, mem_limit) lues par cAdvisor ; un service sans limite n'apparaît pas.",
+      "description": "Limites des services (deploy.resources.limits en Swarm, cpus / mem_limit en Compose) lues par cAdvisor ; un service sans limite n'apparaît pas.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -712,7 +712,7 @@
     {
       "type": "table",
       "title": "Conteneurs démarrés depuis moins de 24 h",
-      "description": "Mise à jour, arrêt inattendu ou redémarrage. Docker Compose ne compte pas les redémarrages.",
+      "description": "Mise à jour, arrêt inattendu ou redémarrage (Swarm remplace une tâche arrêtée par un nouveau conteneur).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -780,7 +780,7 @@
     {
       "type": "timeseries",
       "title": "Mémoire épuisée (OOM, sur 1 h)",
-      "description": "Événements OOM : le conteneur a atteint sa limite mémoire (mem_limit).",
+      "description": "Événements OOM : le conteneur a atteint sa limite mémoire.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -837,7 +837,7 @@
     },
     {
       "type": "row",
-      "title": "Hôte",
+      "title": "Nœuds",
       "id": 16,
       "collapsed": false,
       "gridPos": {

@@ -1,8 +1,8 @@
-"""Préparation de la supervision (`python -m mam.observability_setup`) : job Kubernetes observability-setup, ou
-`docker compose --profile setup run --rm observability-setup` (docker-compose.monitoring.yml).
+"""Préparation de la supervision (`python -m mam.observability_setup`) : job Swarm
+`scripts/swarm.sh setup`, ou `docker compose --profile setup run --rm observability-setup` (Compose).
 
-Idempotent : peut être relancé. Mots de passe lus dans l'environnement (secrets Kubernetes « mam-env » et
-« mam-observability »), jamais affichés, journalisés ni passés en argument de commande.
+Idempotent : peut être relancé. Mots de passe lus dans l'environnement (ou fichiers *_FILE : secrets
+Swarm), jamais affichés, journalisés ni passés en argument de commande.
 
 Elasticsearch (compte `elastic`, ES_PASSWORD) :
 - `kibana_system` : mot de passe du serveur Kibana ;

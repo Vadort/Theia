@@ -7,7 +7,7 @@
 
 Codes de sortie de reindex : 0 succès, 1 erreurs d'indexation, 2 reconstruction déjà en cours.
 
-Mot de passe : variable MAM_NEW_USER_PASSWORD (Job Kubernetes, scripts) ou saisie masquée.
+Mot de passe : variable MAM_NEW_USER_PASSWORD (job ponctuel, scripts) ou saisie masquée.
 """
 import argparse
 import getpass

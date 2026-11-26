@@ -66,5 +66,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && ffmpeg -hide_banner -protocols 2>/dev/null | grep -q srt
 USER 10001:10001
 
-# Image par défaut (tous les services, Kubernetes compris) : dernière étape.
+# Image par défaut (dernière étape) : image « media », avec FFmpeg.
 FROM media

@@ -68,24 +68,25 @@ def test_env_example_lists_logs_variables():
 
 
 def test_filebeat_script_levels_and_fields(tmp_path):
-    """Le processeur JavaScript de Filebeat (ES5) : champs MAM et niveau des logs d'infrastructure."""
+    """Le processeur JavaScript de Filebeat (ES5) : champs MAM et niveau des logs d'infrastructure (service.name
+    déjà posé par le processeur précédent)."""
     import shutil
 
     import pytest
     if not shutil.which("node"):
         pytest.skip("node absent")
     cfg = yaml.safe_load((ROOT / "deploy/logs/filebeat.yml").read_text())
-    src = next(p for p in cfg["processors"] if "script" in p)["script"]["source"]
+    src = next(p for p in cfg["processors"] if "script" in p and "mam.message" in p["script"]["source"])["script"]["source"]
     cases = [
         ({"mam.message": "requête HTTP", "mam.level": "error", "mam.service": "api", "mam.environment": "production"},
          {"svc": "api", "lvl": "error", "msg": "requête HTTP", "env": "production"}),
-        ({"message": '{"log.level": "ERROR", "message": "disque plein"}', "container.labels.com_docker_compose_service": "elasticsearch"},
+        ({"message": '{"log.level": "ERROR", "message": "disque plein"}', "service.name": "elasticsearch"},
          {"svc": "elasticsearch", "lvl": "error", "msg": "disque plein", "env": None}),
-        ({"message": "[2026-11-25T13:28:03.798+00:00][WARN ][plugins.x] attention", "container.labels.com_docker_compose_service": "kibana"},
+        ({"message": "[2026-11-25T13:28:03.798+00:00][WARN ][plugins.x] attention", "service.name": "kibana"},
          {"svc": "kibana", "lvl": "warning"}),
-        ({"message": "2026-11-25 12:00:00 UTC [1] FATAL:  échec", "container.labels.com_docker_compose_service": "postgres"},
+        ({"message": "2026-11-25 12:00:00 UTC [1] FATAL:  échec", "service.name": "postgres"},
          {"svc": "postgres", "lvl": "critical"}),
-        ({"message": "{pas du json", "container.labels.com_docker_compose_service": "elasticsearch"},
+        ({"message": "{pas du json", "service.name": "elasticsearch"},
          {"svc": "elasticsearch", "lvl": None, "msg": "{pas du json"}),
     ]
     harness = src + """
@@ -105,3 +106,36 @@ console.log(JSON.stringify(cases.map(function(c){var e=new Ev(c);processEvent(e)
     for got, (_, want) in zip(json.loads(out.stdout), cases):
         for key, value in want.items():
             assert got[key] == value, (got, want)
+
+
+def test_filebeat_service_name_for_compose_swarm_and_ffmpeg_jobs(tmp_path):
+    """Nom du service (service.name) : projet Compose « mam », pile Swarm « mam » (préfixe retiré), conteneurs
+    FFmpeg dédiés ; tout autre conteneur de l'hôte, et Filebeat lui-même, est ignoré."""
+    import shutil
+
+    import pytest
+    if not shutil.which("node"):
+        pytest.skip("node absent")
+    cfg = yaml.safe_load((ROOT / "deploy/logs/filebeat.yml").read_text())
+    src = next(p for p in cfg["processors"] if "script" in p and "com_docker_stack_namespace" in p["script"]["source"])["script"]["source"]
+    src = src.replace("${COMPOSE_PROJECT:mam}", "mam").replace("function process(event)", "function process_(event)", 1)
+    cases = [
+        ({"container.labels.com_docker_compose_project": "mam", "container.labels.com_docker_compose_service": "api"}, "api"),
+        ({"container.labels.com_docker_stack_namespace": "mam", "container.labels.com_docker_swarm_service_name": "mam_search-sync"}, "search-sync"),
+        ({"container.labels.mam_ffmpeg-job": "1234"}, "ffmpeg-job"),
+        ({"container.labels.com_docker_stack_namespace": "mam", "container.labels.com_docker_swarm_service_name": "mam_filebeat"}, None),
+        ({"container.labels.com_docker_compose_project": "autre", "container.labels.com_docker_compose_service": "api"}, None),
+        ({"container.labels.com_docker_stack_namespace": "traefik", "container.labels.com_docker_swarm_service_name": "traefik_proxy"}, None),
+    ]
+    harness = src + """
+function Ev(f){this.f=f;this.cancelled=false;}
+Ev.prototype.Get=function(k){return k in this.f?this.f[k]:null;};
+Ev.prototype.Put=function(k,v){this.f[k]=v;};
+Ev.prototype.Cancel=function(){this.cancelled=true;};
+var cases=JSON.parse(process.argv[2]);
+console.log(JSON.stringify(cases.map(function(c){var e=new Ev(c);process_(e);return e.cancelled?null:e.Get("service.name");})));
+"""
+    script = tmp_path / "svc.js"
+    script.write_text(harness)
+    out = subprocess.run(["node", str(script), json.dumps([c for c, _ in cases])], capture_output=True, text=True, check=True)
+    assert json.loads(out.stdout) == [want for _, want in cases]

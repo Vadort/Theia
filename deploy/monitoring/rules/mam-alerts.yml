@@ -1,5 +1,6 @@
-# FICHIER GÉNÉRÉ par deploy/monitoring/build_rules.py depuis deploy/k8s/components/observability/alerts.yaml.
-# Ne pas modifier dans le dépôt : modifier la source puis régénérer.
+# Alertes du MAM (Prometheus → Alertmanager → Grafana), communes à Docker Swarm et Docker Compose.
+# Seuils : mam-thresholds.yml. Toutes portent component=mam et des annotations de navigation : dashboard (uid
+# Grafana), logs (requête Kibana / Grafana Explore), runbook (README).
 groups:
 - name: mam-availability
   rules:
@@ -24,7 +25,7 @@ groups:
       component: mam
     annotations:
       summary: Conteneur {{ $labels.pod }} arrêté
-      description: Le service Compose {{ $labels.pod }} tournait il y a 15 min et n'a plus de conteneur en marche (arrêt, plantage, ou suppression
+      description: Le service {{ $labels.pod }} tournait il y a 15 min et n'a plus de conteneur en marche (arrêt, plantage, ou suppression
         volontaire).
       dashboard: mam-containers
       logs: service.name:"{{ $labels.pod }}"

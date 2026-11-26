@@ -1,0 +1,50 @@
+# Montage des stockages SMB/NFS (menu « Stockage ») sur le NŒUD MÉDIA — hors de la pile Swarm, avec Compose :
+#   docker compose -f deploy/swarm/node/storage-mounter.yml up -d      (scripts/swarm.sh mounter)
+# Pourquoi hors de Swarm : monter un partage exige CAP_SYS_ADMIN et la levée du profil AppArmor par défaut
+# (security_opt), que les services Swarm n'acceptent pas. Le conteneur rejoint le réseau overlay de la pile
+# (mam-backend, « attachable ») sous le nom storage-mounter, utilisé par l'API ; les montages sont créés sous
+# MAM_STORAGE_ROOT (propagation rshared) et vus par l'API, l'indexer, le transcoder et l'ingest du même nœud.
+# Secrets : fichiers 0600 de MAM_NODE_SECRETS (/etc/mam/secrets, root) écrits par `scripts/swarm.sh secrets`.
+name: mam
+services:
+  storage-mounter:
+    image: ${MAM_IMAGE_MOUNTER:?MAM_IMAGE_MOUNTER (scripts/swarm.sh build)}
+    environment:
+      MOUNTER_EAGER: "1"
+      STORAGE_MOUNT_ROOT: /storages
+      DATABASE_URL_FILE: /run/secrets/database_url
+      MOUNTER_TOKEN_FILE: /run/secrets/mounter_token
+      MAM_ENV: ${MAM_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    secrets: [database_url, mounter_token]
+    cap_add: [SYS_ADMIN, DAC_READ_SEARCH]
+    security_opt: ["apparmor:unconfined"]
+    volumes:
+      - type: bind
+        source: ${MAM_STORAGE_ROOT:-/srv/mam/storages}
+        target: /storages
+        bind: {propagation: rshared, create_host_path: true}
+      - mountercreds:/var/lib/mam-mounter   # identifiants SMB (fichiers 0600), jamais en base
+    networks:
+      backend: {aliases: [storage-mounter]}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8091/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    stop_grace_period: 30s
+    cpus: 0.25
+    mem_limit: 192m
+
+networks:
+  backend:
+    name: mam-backend
+    external: true
+
+volumes:
+  mountercreds:
+
+secrets:
+  database_url: {file: "${MAM_NODE_SECRETS:-/etc/mam/secrets}/database_url"}
+  mounter_token: {file: "${MAM_NODE_SECRETS:-/etc/mam/secrets}/mounter_token"}

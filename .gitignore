@@ -6,3 +6,6 @@ __pycache__/
 *.egg-info/
 build/
 scripts/bench/.env
+
+deploy/swarm/mam.env
+deploy/swarm/production.env

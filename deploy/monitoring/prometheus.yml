@@ -1,7 +1,7 @@
-# Prometheus de la pile Docker Compose (docker-compose.monitoring.yml).
-# Les cibles reçoivent les mêmes étiquettes que sur Kubernetes (namespace="mam", app, pod, container, et les
+# Prometheus de la pile Docker Compose (docker-compose.monitoring.yml). Variante Swarm : prometheus.swarm.yml.
+# Les cibles reçoivent les mêmes étiquettes qu'en Swarm (namespace="mam", app, pod, container, et les
 # noms de jobs mam/mam-services, mam/mam-exporters, mam/mam-minio) : tableaux de bord et alertes partagent
-# ainsi leurs requêtes avec la variante Kubernetes (deploy/k8s/monitoring/grafana/build_dashboards.py).
+# ainsi leurs requêtes (deploy/monitoring/build_dashboards.py).
 # Le nom du projet Compose est supposé être « mam » (dossier du dépôt) : sinon, adapter les regex « mam » ci-dessous.
 global:
   scrape_interval: 30s

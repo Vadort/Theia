@@ -1,0 +1,215 @@
+# Supervision (surcouche de stack.yml) : Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter
+# sur CHAQUE nœud (mode global), exporters Redis / Elasticsearch / PostgreSQL. Métriques et traces activées sur
+# les services du MAM. Configurations : Swarm configs (immuables, nom suffixé par MAM_CONFIG_VERSION, calculé
+# par scripts/swarm.sh à partir du contenu) ; mots de passe : Swarm secrets. Rien n'est publié ici : Grafana
+# l'est par stack.local.yml (port) ou stack.prod.yml (HTTPS) ; Prometheus, Alertmanager et Jaeger restent internes.
+# Comptes de supervision (ES, PostgreSQL) : `scripts/swarm.sh setup`.
+
+x-otel: &otel
+  METRICS_PORT: "9100"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-0.2}
+
+x-restart: &restart {condition: any, delay: 10s}
+x-update: &update {parallelism: 1, order: stop-first, failure_action: rollback, monitor: 30s}
+
+services:
+  # --- Services du MAM : métriques et traces --------------------------------------------------------------
+  api: {environment: *otel}
+  indexer: {environment: *otel}
+  search-sync: {environment: *otel}
+  transcoder: {environment: *otel}
+  ingest: {environment: *otel}
+
+  # --- Collecte -------------------------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v3.7.3
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-2GB}
+    configs:
+      - {source: prometheus, target: /etc/prometheus/prometheus.yml}
+      - {source: rules_alerts, target: /etc/prometheus/rules/mam-alerts.yml}
+      - {source: rules_thresholds, target: /etc/prometheus/rules/mam-thresholds.yml}
+    volumes: [prometheusdata:/prometheus]
+    networks: [backend]
+    deploy:
+      placement: {constraints: [node.labels.mam.data == true]}   # volume local
+      restart_policy: *restart
+      update_config: *update
+      resources:
+        limits: {cpus: "${PROMETHEUS_CPUS:-0.5}", memory: "${PROMETHEUS_MEMORY:-512M}"}
+
+  alertmanager:
+    image: prom/alertmanager:v0.29.0
+    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager]
+    configs: [{source: alertmanager, target: /etc/alertmanager/alertmanager.yml}]
+    volumes: [alertmanagerdata:/alertmanager]
+    networks: [backend]
+    deploy:
+      placement: {constraints: [node.labels.mam.data == true]}
+      restart_policy: *restart
+      update_config: *update
+      resources:
+        limits: {cpus: "0.2", memory: 64M}
+
+  # Conteneurs de chaque nœud (CPU, mémoire, limites, réseau, E/S, OOM). Swarm n'accepte pas `privileged` :
+  # lecture seule de l'hôte (cgroups, socket Docker). ≥ 0.54 : compatible stockage containerd de Docker 29.
+  cadvisor:
+    image: ghcr.io/google/cadvisor:0.56.2
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=30s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.stack.namespace,com.docker.swarm.service.name,com.docker.compose.project,com.docker.compose.service,mam.ffmpeg-job
+      - --enable_metrics=cpu,memory,network,oom_event,diskIO
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+    networks: [backend]
+    deploy:
+      mode: global
+      restart_policy: *restart
+      resources:
+        limits: {cpus: "0.3", memory: "${CADVISOR_MEMORY:-192M}"}
+
+  node-exporter:
+    image: prom/node-exporter:v1.10.2
+    command: [--path.rootfs=/host, "--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)"]
+    volumes: ["/:/host:ro,rslave"]
+    networks: [backend]
+    deploy:
+      mode: global
+      restart_policy: *restart
+      resources:
+        limits: {cpus: "0.2", memory: 64M}
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.97.0
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_EXPORTER_CHECK_SINGLE_KEYS: mam:q:index,mam:q:derive,mam:q:search
+    networks: [backend]
+    deploy:
+      restart_policy: *restart
+      resources:
+        limits: {cpus: "0.1", memory: 64M}
+
+  elasticsearch-exporter:
+    image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0
+    entrypoint: ["/bin/sh", "-c", "ES_PASSWORD=\"$$(cat /run/secrets/es_monitor_password)\" exec /bin/elasticsearch_exporter --es.uri=http://elasticsearch:9200 --es.indices --es.timeout=10s"]
+    environment:
+      ES_USERNAME: mam-es-monitor
+    secrets: [es_monitor_password]
+    networks: [backend]
+    deploy:
+      restart_policy: *restart
+      resources:
+        limits: {cpus: "0.1", memory: 96M}
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
+    environment:
+      DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: mam_monitor
+      DATA_SOURCE_PASS_FILE: /run/secrets/pg_monitor_password
+    secrets: [pg_monitor_password]
+    networks: [backend]
+    deploy:
+      restart_policy: *restart
+      resources:
+        limits: {cpus: "0.1", memory: 96M}
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    command: [--config, /etc/jaeger/config.yaml]
+    configs: [{source: jaeger, target: /etc/jaeger/config.yaml}]
+    networks: [backend]
+    deploy:
+      restart_policy: *restart
+      resources:
+        limits: {cpus: "0.5", memory: "${JAEGER_MEMORY:-384M}"}
+
+  # --- Consultation -------------------------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:12.3.0
+    entrypoint: ["/bin/sh", "-c", "export MAM_GRAFANA_ES_PASSWORD=\"$$(cat /run/secrets/grafana_es_password)\"; mkdir -p /tmp/mam-dashboards && for f in /etc/mam-dashboards/*.json; do sed \"s#__KIBANA_URL__#$${KIBANA_PUBLIC_URL}#g\" \"$$f\" > /tmp/mam-dashboards/$${f##*/}; done && exec /run.sh"]
+    environment:
+      KIBANA_PUBLIC_URL: ${KIBANA_PUBLIC_URL:-http://localhost:5601}
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SERVER_ROOT_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_DEFAULT_LANGUAGE: fr-FR
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /tmp/mam-dashboards/mam-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_FEATURE_TOGGLES_ENABLE: jaegerEnableGrpcEndpoint
+      GF_LOG_MODE: console
+      GF_LOG_CONSOLE_FORMAT: json
+    secrets: [grafana_admin_password, grafana_es_password]
+    configs:
+      - {source: grafana_datasources, target: /etc/grafana/provisioning/datasources/datasources.yml}
+      - {source: grafana_dashboards, target: /etc/grafana/provisioning/dashboards/mam.yml}
+      - {source: dash_overview, target: /etc/mam-dashboards/mam-overview.json}
+      - {source: dash_containers, target: /etc/mam-dashboards/mam-containers.json}
+      - {source: dash_api, target: /etc/mam-dashboards/mam-api.json}
+      - {source: dash_queues, target: /etc/mam-dashboards/mam-queues.json}
+      - {source: dash_video, target: /etc/mam-dashboards/mam-video.json}
+      - {source: dash_indexing, target: /etc/mam-dashboards/mam-indexing.json}
+      - {source: dash_ingest, target: /etc/mam-dashboards/mam-ingest.json}
+      - {source: dash_dependencies, target: /etc/mam-dashboards/mam-dependencies.json}
+    volumes: [grafanadata:/var/lib/grafana]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    deploy:
+      placement: {constraints: [node.labels.mam.data == true]}   # volume local (comptes, préférences)
+      restart_policy: *restart
+      update_config: *update
+      resources:
+        limits: {cpus: "0.5", memory: "${GRAFANA_MEMORY:-384M}"}
+
+volumes:
+  prometheusdata:
+  alertmanagerdata:
+  grafanadata:
+
+configs:
+  prometheus: {name: "mam_prometheus_${MAM_CONFIG_VERSION:?MAM_CONFIG_VERSION (scripts/swarm.sh)}", file: ../monitoring/prometheus.swarm.yml}
+  rules_alerts: {name: "mam_rules_alerts_${MAM_CONFIG_VERSION}", file: ../monitoring/rules/mam-alerts.yml}
+  # Seuils ajustables : MAM_RULES_THRESHOLDS=<fichier hors dépôt> (copie de deploy/monitoring/rules/mam-thresholds.yml)
+  rules_thresholds: {name: "mam_rules_thresholds_${MAM_CONFIG_VERSION}", file: "${MAM_RULES_THRESHOLDS:-../monitoring/rules/mam-thresholds.yml}"}
+  # Notifications : MAM_ALERTMANAGER_CONFIG=<fichier hors dépôt> (récepteurs e-mail, webhook… ; jamais dans Git)
+  alertmanager: {name: "mam_alertmanager_${MAM_CONFIG_VERSION}", file: "${MAM_ALERTMANAGER_CONFIG:-../monitoring/alertmanager.yml}"}
+  jaeger: {name: "mam_jaeger_${MAM_CONFIG_VERSION}", file: ../monitoring/jaeger.yml}
+  grafana_datasources: {name: "mam_grafana_datasources_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/provisioning/datasources/datasources.yml}
+  grafana_dashboards: {name: "mam_grafana_dashboards_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/provisioning/dashboards/mam.yml}
+  dash_overview: {name: "mam_dash_overview_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-overview.json}
+  dash_containers: {name: "mam_dash_containers_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-containers.json}
+  dash_api: {name: "mam_dash_api_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-api.json}
+  dash_queues: {name: "mam_dash_queues_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-queues.json}
+  dash_video: {name: "mam_dash_video_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-video.json}
+  dash_indexing: {name: "mam_dash_indexing_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-indexing.json}
+  dash_ingest: {name: "mam_dash_ingest_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-ingest.json}
+  dash_dependencies: {name: "mam_dash_dependencies_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-dependencies.json}
+
+secrets:
+  grafana_admin_password: {external: true, name: "${MAM_SECRET_GRAFANA_ADMIN_PASSWORD:-mam_grafana_admin_password}"}
+  grafana_es_password: {external: true, name: "${MAM_SECRET_GRAFANA_ES_PASSWORD:-mam_grafana_es_password}"}
+  es_monitor_password: {external: true, name: "${MAM_SECRET_ES_MONITOR_PASSWORD:-mam_es_monitor_password}"}
+  pg_monitor_password: {external: true, name: "${MAM_SECRET_PG_MONITOR_PASSWORD:-mam_pg_monitor_password}"}

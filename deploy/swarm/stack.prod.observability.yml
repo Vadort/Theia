@@ -1,0 +1,16 @@
+# Grafana et Kibana derrière Traefik en production (avec stack.prod.yml, stack.logs.yml, stack.monitoring.yml).
+services:
+  grafana:
+    deploy:
+      labels:
+        traefik.enable: "true"
+        traefik.http.routers.grafana.rule: Host(`${GRAFANA_HOST:?GRAFANA_HOST}`)
+        traefik.http.routers.grafana.entrypoints: websecure
+        traefik.http.services.grafana.loadbalancer.server.port: "3000"
+  kibana:
+    deploy:
+      labels:
+        traefik.enable: "true"
+        traefik.http.routers.kibana.rule: Host(`${KIBANA_HOST:?KIBANA_HOST}`)
+        traefik.http.routers.kibana.entrypoints: websecure
+        traefik.http.services.kibana.loadbalancer.server.port: "5601"

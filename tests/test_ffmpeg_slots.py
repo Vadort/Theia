@@ -105,7 +105,7 @@ def test_concurrency_never_exceeds_limit_under_contention():
 
 
 def test_local_runner_also_uses_global_slot_limit(monkeypatch):
-    """Kubernetes (FFmpeg dans les pods transcoder) : limite globale Redis, jamais plus de 8, même configurée plus haut."""
+    """FFmpeg dans le worker (FFMPEG_RUNNER=local) : limite globale Redis, jamais plus de 8, même configurée plus haut."""
     import fakeredis
     from mam.config import Settings
     from mam.queue import TaskQueue

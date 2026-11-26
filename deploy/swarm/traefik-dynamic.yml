@@ -1,0 +1,11 @@
+# Configuration dynamique de Traefik (production) : certificat servi par défaut, lu dans les secrets Swarm.
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /run/secrets/tls_cert
+        keyFile: /run/secrets/tls_key
+  options:
+    default:
+      minVersion: VersionTLS12
+      sniStrict: false

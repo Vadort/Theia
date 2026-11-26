@@ -1,0 +1,70 @@
+# Prometheus de la pile Docker Swarm (deploy/swarm/stack.monitoring.yml). Variante Compose : prometheus.yml.
+# Chaque réplica est découvert par le DNS de Swarm (tasks.mam_<service> : une adresse par tâche) ; les cibles
+# reçoivent les mêmes étiquettes qu'en Compose (namespace="mam", app, pod, container ; jobs mam/mam-services,
+# mam/mam-exporters, mam/mam-minio) : tableaux de bord et alertes sont communs aux deux.
+# Le nom de la pile est supposé être « mam » (regex « mam » et noms tasks.mam_… ci-dessous).
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs: [{targets: ["alertmanager:9093"]}]
+
+scrape_configs:
+  # Services du MAM : port METRICS_PORT (9100) de chaque réplica, jamais publié hors du réseau overlay.
+  - job_name: mam/mam-services
+    dns_sd_configs:
+      - names: [tasks.mam_api, tasks.mam_indexer, tasks.mam_transcoder, tasks.mam_search-sync, tasks.mam_ingest]
+        type: A
+        port: 9100
+    relabel_configs: &service-labels
+      - {source_labels: [__meta_dns_name], regex: 'tasks\.mam_(.+)', target_label: app}
+      - {source_labels: [__meta_dns_name], regex: 'tasks\.mam_(.+)', target_label: pod}
+      - {target_label: namespace, replacement: mam}
+
+  - job_name: mam/mam-exporters
+    dns_sd_configs:
+      - {names: [tasks.mam_redis-exporter], type: A, port: 9121}
+      - {names: [tasks.mam_elasticsearch-exporter], type: A, port: 9114}
+      - {names: [tasks.mam_postgres-exporter], type: A, port: 9187}
+    relabel_configs: *service-labels
+
+  - job_name: mam/mam-minio
+    metrics_path: /minio/v2/metrics/cluster
+    dns_sd_configs: [{names: [tasks.mam_minio], type: A, port: 9000}]
+    relabel_configs: *service-labels
+
+  - job_name: jaeger
+    dns_sd_configs: [{names: [tasks.mam_jaeger], type: A, port: 8888}]
+    relabel_configs: *service-labels
+
+  # Conteneurs (cAdvisor, un par nœud) : pile « mam », storage-mounter (projet Compose « mam » du nœud média)
+  # et conteneurs FFmpeg dédiés ; les autres conteneurs des nœuds sont ignorés.
+  - job_name: cadvisor
+    dns_sd_configs: [{names: [tasks.mam_cadvisor], type: A, port: 8080}]
+    metric_relabel_configs:
+      - {source_labels: [container_label_com_docker_stack_namespace], regex: mam, target_label: namespace, replacement: mam}
+      - {source_labels: [container_label_com_docker_swarm_service_name], regex: 'mam_(.+)', target_label: pod}
+      - {source_labels: [container_label_com_docker_compose_project], regex: mam, target_label: namespace, replacement: mam}
+      - {source_labels: [container_label_com_docker_compose_service], regex: '(.+)', target_label: pod}
+      - {source_labels: [container_label_mam_ffmpeg_job], regex: '.+', target_label: pod, replacement: ffmpeg-job}
+      - {source_labels: [container_label_mam_ffmpeg_job], regex: '.+', target_label: namespace, replacement: mam}
+      - {source_labels: [pod], regex: '(.+)', target_label: container}
+      - {source_labels: [namespace], regex: mam, action: keep}
+      - {regex: 'container_label_.*|id|image', action: labeldrop}
+
+  # Hôtes (node-exporter, un par nœud).
+  - job_name: node
+    dns_sd_configs: [{names: [tasks.mam_node-exporter], type: A, port: 9100}]
+
+  - job_name: prometheus
+    static_configs: [{targets: ["localhost:9090"]}]
+  - job_name: alertmanager
+    dns_sd_configs: [{names: [tasks.mam_alertmanager], type: A, port: 9093}]
+  - job_name: grafana
+    dns_sd_configs: [{names: [tasks.mam_grafana], type: A, port: 3000}]

@@ -1,6 +1,6 @@
 # MAM — Media Asset Management (MVP)
 
-> Déploiement (Compose, Minikube, Kubernetes) : voir **[docs/deployment.md](docs/deployment.md)**.
+> Déploiement : **Docker Swarm** (production) et Docker Compose (développement local) — voir **[docs/deployment.md](docs/deployment.md)**.
 
 ## Arborescence
 
@@ -28,8 +28,11 @@ mam/
   storages/          # stockages SMB/NFS : validation et montage (spec, mounter), fichiers en place (files), scans (scanner)
 migrations/          # Alembic
 tests/               # pytest
-deploy/k8s/          # Kustomize : base, overlay Minikube, exemples HPA
-Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
+deploy/swarm/        # piles Docker Swarm (commune, logs, supervision, local, prod), storage-mounter du nœud média
+deploy/monitoring/   # Prometheus, Alertmanager, Grafana (tableaux générés), Jaeger, règles d'alerte
+deploy/logs/         # Filebeat, objets Kibana
+scripts/swarm.sh     # exploitation Swarm : build, secrets, deploy, jobs, verify, backup
+Dockerfile, docker-compose*.yml (développement), alembic.ini, pyproject.toml, .env.example
 ```
 
 ## Variables d'environnement
@@ -73,7 +76,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `ES_INDEX_ALIAS` | alias de l'index des assets (défaut `mam-assets`) ; l'index réel est `<alias>-v<version du mapping>` |
 | `ES_TIMEOUT_SECONDS` | délai des requêtes Elasticsearch (défaut 5) |
 | `ES_SHARDS` / `ES_REPLICAS` | à la création de l'index (défauts 1 / 0 ; 1 réplica ou plus en production multi-nœuds) |
-| `ES_JAVA_OPTS` / `ES_MEMORY` | tas Java et limite mémoire d'Elasticsearch sous Compose ; tas ≤ 50 % de la limite. Kubernetes : ConfigMap `elasticsearch-config` |
+| `ES_JAVA_OPTS` / `ES_MEMORY` | tas Java et limite mémoire d'Elasticsearch (Compose : `.env` ; Swarm : `deploy/swarm/<env>.env`) ; tas ≤ 50 % de la limite |
 | `SEARCH_BACKEND` | `elasticsearch` (défaut, repli SQL automatique) ou `postgres` |
 | `ES_SEARCH_TIMEOUT_MS` | délai d'une recherche Elasticsearch (défaut 2000) |
 | `SEARCH_ES_RETRY_AFTER_SECONDS` | après une panne, durée pendant laquelle la recherche passe directement par SQL (défaut 30) |
@@ -82,7 +85,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `TASK_DEDUP_TTL` | durée de vie du verrou anti-doublon, en secondes (défaut 86400) ; doit dépasser `TASK_VISIBILITY_TIMEOUT` |
 | `RECONCILE_INTERVAL_SECONDS` | intervalle du rattrapage depuis PostgreSQL, exécuté dans l'indexer (défaut 300) |
 | `RECONCILE_STALE_SECONDS` | ancienneté au-delà de laquelle un asset ou dérivé `pending`/`processing` est remis en file (défaut 1800) ; doit dépasser la durée maximale d'un traitement |
-| `REDIS_MAXMEMORY` | mémoire maximale de Redis sous Compose (défaut 256mb). Sous Kubernetes : ConfigMap `redis-config` (200mb en base, 96mb sur Minikube) |
+| `REDIS_MAXMEMORY` | mémoire maximale de Redis (défaut 256mb ; Swarm : `deploy/swarm/<env>.env`) |
 
 Les secrets ne sont jamais versionnés : copier `.env.example` en `.env` et changer les mots de passe.
 
@@ -217,8 +220,8 @@ Mesures avant/après sur 10 000 médias (pile jetable, détails et méthode : [s
 
 Images (Dockerfile multi-étapes, utilisateur 10001, sans pip) : `runtime` (API, search-sync, lanceur), `media`
 (indexer, transcoder, ingest, jobs FFmpeg), `mounter` (storage-mounter). Compose choisit la cible de chaque
-service ; Kubernetes utilise `mam-runtime:dev` et `mam:dev`. Racine en lecture seule et aucune capacité Linux
-pour tous les conteneurs du MAM sur Kubernetes. Outils de mesure : `scripts/bench/`.
+service ; Swarm utilise les mêmes cibles (`scripts/swarm.sh build` : `mam-runtime`, `mam-media`, `mam-mounter`).
+Outils de mesure : `scripts/bench/`.
 
 ## Interface web
 
@@ -227,7 +230,7 @@ L'API sert l'interface sur **`/ui/`** (la racine `/` y redirige). Il n'y a ni se
 | Environnement | Adresse |
 |---|---|
 | Compose | http://localhost:8000/ |
-| Minikube | `kubectl -n mam port-forward svc/api 8000:8000`, puis http://localhost:8000/ |
+| Docker Swarm | local : `http://IP_DU_NŒUD:8000/` ; production : `https://MAM_HOST/` (Traefik) |
 
 Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour créer le premier administrateur (voir « Authentification »). Les autres comptes se créent ensuite depuis l'écran « Utilisateurs », puis on attribue des rôles par dossier depuis « Dossiers et droits ».
 
@@ -432,13 +435,10 @@ Flux : écriture ORM (asset ou dérivé) → ligne `search_outbox` dans la même
   - Jamais le contenu des fichiers ni la clé de stockage.
 - **Cohérence** : la version du document est `assets.version`, en versionnement externe `external_gte`. Une synchronisation rejouée en retard ne peut pas écraser une version plus récente. Un asset supprimé est supprimé de l'index.
 - **Aucune perte de changement** : une ligne d'outbox n'est supprimée qu'une fois sa tâche mise en file. Si une synchronisation du même asset est déjà en file ou en cours, la ligne est gardée et retentée au tour suivant. Si Redis est indisponible, la transaction est annulée et la ligne reste.
-- **Elasticsearch indisponible** : search-sync ne démarre pas (le pod redémarre). En cours de route, les tâches échouent après `TASK_MAX_RETRIES` tentatives et vont dans la liste des échecs de la file `search`. L'index reste en retard jusqu'au prochain changement de l'asset ou à la réparation quotidienne (voir ci-dessous). Aucune donnée n'est perdue : PostgreSQL reste la référence.
-- **Kubernetes** :
-  - Elasticsearch tourne en StatefulSet à un nœud, avec un volume de 5 Gi. Sur Minikube : tas Java 512 Mo, limite 1,5 Gi.
-  - `node.store.allow_mmap=false` évite d'avoir à régler `vm.max_map_count` sur le nœud.
-  - search-sync est un Deployment, qui supporte plusieurs réplicas.
-  - Prévoir `minikube start --memory=8g`.
-- **Sécurité** : authentification activée, mot de passe dans le secret `mam-env` (`ES_PASSWORD`). HTTP sans TLS en local, TLS et compte applicatif dédié en production (étape 26). Elasticsearch n'est jamais exposé hors du cluster.
+- **Elasticsearch indisponible** : search-sync ne démarre pas (le conteneur redémarre). En cours de route, les tâches échouent après `TASK_MAX_RETRIES` tentatives et vont dans la liste des échecs de la file `search`. L'index reste en retard jusqu'au prochain changement de l'asset ou à la réparation quotidienne (voir ci-dessous). Aucune donnée n'est perdue : PostgreSQL reste la référence.
+- **Docker Swarm** : Elasticsearch à un nœud, épinglé sur le nœud `mam.data` (volume local `mam_esdata`) ; tas
+  Java 512 Mo, limite 1,5 Go par défaut ; `node.store.allow_mmap=false` évite de régler `vm.max_map_count`.
+- **Sécurité** : authentification activée, mot de passe en secret (`ES_PASSWORD` ; Swarm : secret `mam_es_password`). HTTP sans TLS en local, TLS et compte applicatif dédié en production (étape 26). Elasticsearch n'est jamais exposé hors du cluster.
 
 ### Reconstruction de l'index
 
@@ -448,9 +448,8 @@ L'index se reconstruit entièrement depuis PostgreSQL :
 python -m mam.cli reindex             # reconstruction complète, sans interruption de la recherche
 python -m mam.cli reindex --repair    # réparation différentielle, en place
 # options : --batch-size N (défaut 500), --keep-old (garder l'ancien index après la bascule)
-docker compose run --rm search-sync python -m mam.cli reindex
-kubectl -n mam exec deploy/search-sync -- python -m mam.cli reindex
-kubectl -n mam create job --from=cronjob/search-reindex reindex-manuel   # réparation à la demande
+docker compose run --rm search-sync python -m mam.cli reindex   # Compose
+scripts/swarm.sh reindex                                        # Swarm (job ponctuel)
 ```
 
 | Mode | Quand | Fonctionnement |
@@ -494,7 +493,7 @@ transcoder (worker) ──HTTP + jeton──▶ ffmpeg-launcher ──socket Doc
 
 Mise en place : `LAUNCHER_TOKEN` (secret) et `DOCKER_GID` (groupe du socket : `stat -c %g /var/run/docker.sock`) dans `.env` ; l'image des jobs est celle du service transcoder (`FFMPEG_JOB_IMAGE`, défaut `mam-transcoder:latest`, à adapter si `COMPOSE_PROJECT_NAME` n'est pas `mam`). Docker ≥ 26 requis (montage d'un sous-dossier de volume). Pour plus de débit : `FFMPEG_MAX_CONTAINERS` (jusqu'à 8) et ressources par conteneur, dans la limite des ressources du serveur ; `--scale transcoder=N` n'augmente pas la limite globale.
 
-⚠ Le lanceur accède au socket Docker (équivalent root sur l'hôte) : il est seul à le faire, sans port publié, avec une API qui ne permet que des conteneurs FFmpeg restreints. **Kubernetes** : pas encore adapté (le transcoder y reste en `FFMPEG_RUNNER=local`) ; l'équivalent serait des `Job` Kubernetes créés avec un compte de service limité.
+⚠ Le lanceur accède au socket Docker (équivalent root sur l'hôte) : il est seul à le faire, sans port publié, avec une API qui ne permet que des conteneurs FFmpeg restreints. **Docker Swarm** : même mécanisme, le lanceur et le transcoder étant épinglés sur le nœud média (docs/deployment.md, « Jobs FFmpeg dans Swarm »).
 
 ## Ingest de flux SRT
 
@@ -530,7 +529,7 @@ Ne pas ajouter `-shortest` à un émetteur FFmpeg : cette option retient jusqu'�
 
 `linger=3` : à la fin, l'émetteur FFmpeg attend que ses derniers paquets soient partis avant de raccrocher. Sans cela (valeur par défaut de SRT en direct), environ 1 à 2 s de fin de flux sont perdues **côté émetteur** ; le MAM enregistre tout ce qu'il reçoit (mesuré : 250/250 images avec `linger=3`, 210/250 sans).
 
-Ports : Compose publie `INGEST_PORT_MIN`–`INGEST_PORT_MAX`/**UDP** sur `INGEST_BIND` (défaut `127.0.0.1`, local uniquement). Recevoir depuis le réseau demande `INGEST_BIND=0.0.0.0` **et** l'ouverture de ces ports UDP au pare-feu : décision d'exploitation à prendre explicitement ; ne pas les exposer sur Internet sans filtrage des adresses sources. **Kubernetes** : service `ingest` pas encore fourni (il faudrait un Service UDP de type NodePort ou LoadBalancer et un volume pour `/ingest`).
+Ports : Compose publie `INGEST_PORT_MIN`–`INGEST_PORT_MAX`/**UDP** sur `INGEST_BIND` (défaut `127.0.0.1`, local uniquement). Recevoir depuis le réseau demande `INGEST_BIND=0.0.0.0` **et** l'ouverture de ces ports UDP au pare-feu : décision d'exploitation à prendre explicitement ; ne pas les exposer sur Internet sans filtrage des adresses sources. **Docker Swarm** : ports 9000-9003/udp publiés en mode host sur le nœud média (`deploy/swarm/stack.yml`).
 
 ### Proxy en cours de création (*growing proxy*)
 
@@ -558,7 +557,7 @@ API (droit read du dossier) : /ingest/recordings/<enr>/live/index.m3u8, init.mp4
 | Tâches longues | La tâche repousse son échéance de visibilité tant qu'elle tourne (`TaskQueue.touch`, un tiers de `TASK_VISIBILITY_TIMEOUT`) : jamais reprise en double ; si le worker meurt, reprise après le délai et état « interrompu ». S'applique aussi au format pivot. |
 | Nettoyage | Segments supprimés quand le proxy définitif est prêt, ou quand le média est supprimé. |
 | Base | `ingest_recordings.live_status`, `live_error`, `live_segments` (durées des segments publiés), migration 0013 (ajouts seulement). |
-| Limites | **SRT seulement** (MPEG-TS : se lit pendant l'écriture). **MXF en cours d'écriture (« growing MXF ») non pris en charge** : index et partitions écrits au fil de l'eau ou à la fin, FFmpeg ne sait pas suivre ces fichiers de façon fiable ; les fichiers des stockages SMB/NFS sont indexés une fois stables. Pas de lecture en direct sur Kubernetes (service `ingest` non fourni). Désactivation : `LIVE_PROXY_ENABLED=false`. |
+| Limites | **SRT seulement** (MPEG-TS : se lit pendant l'écriture). **MXF en cours d'écriture (« growing MXF ») non pris en charge** : index et partitions écrits au fil de l'eau ou à la fin, FFmpeg ne sait pas suivre ces fichiers de façon fiable ; les fichiers des stockages SMB/NFS sont indexés une fois stables. Désactivation : `LIVE_PROXY_ENABLED=false`. |
 
 ## Format pivot
 
@@ -603,7 +602,7 @@ NAS (SMB/NFS) ◀── mount ── storage-mounter (seul service privilégié)
 
 Délai de détection : un changement fait **directement sur le NAS** (hors SMB) peut n'apparaître qu'après environ 30 s, durée du cache de dossiers du client SMB Linux ; il est alors pris en compte au scan suivant (vérifié sur le serveur : ajout, absence et retour d'un fichier détectés). Rien n'est perdu ni marqué absent à tort.
 
-Mise en place : `MOUNTER_TOKEN` (secret) dans `.env` ; noyau avec les modules `cifs` et `nfs` (Ubuntu : présents) ; rien à installer sur l'hôte. NFS : l'export doit autoriser l'adresse du serveur MAM et les fichiers être lisibles par l'utilisateur 10001 (ou par tous) ; en écriture, inscriptibles par 10001. Les montages restent actifs sur l'hôte si le service s'arrête (les autres services gardent l'accès) ; `umount STORAGE_HOST_ROOT/*` les retire. **Kubernetes** : pas encore fourni (l'équivalent serait des PersistentVolumes CSI SMB/NFS).
+Mise en place : `MOUNTER_TOKEN` (secret) dans `.env` ; noyau avec les modules `cifs` et `nfs` (Ubuntu : présents) ; rien à installer sur l'hôte. NFS : l'export doit autoriser l'adresse du serveur MAM et les fichiers être lisibles par l'utilisateur 10001 (ou par tous) ; en écriture, inscriptibles par 10001. Les montages restent actifs sur l'hôte si le service s'arrête (les autres services gardent l'accès) ; `umount STORAGE_HOST_ROOT/*` les retire. **Docker Swarm** : storage-mounter tourne avec Compose sur le nœud média, rattaché au réseau de la pile (Swarm refuse `CAP_SYS_ADMIN` et la levée d'AppArmor) : `deploy/swarm/node/storage-mounter.yml`, `scripts/swarm.sh mounter`.
 
 Serveurs de **test** (jamais en production, non publiés) : `SMB_TEST_PASSWORD=… docker compose -f docker-compose.yml -f docker-compose.storage-test.yml up -d samba-test nfs-test`, puis déclarer `//samba-test/videos` (compte `mamtest`) et `nfs-test:/export` dans le menu Stockage.
 
@@ -635,12 +634,12 @@ scripts/logs-setup.sh --dashboard                                      # tableau
 - Comptes Elasticsearch au moindre privilège : `kibana_system` (serveur Kibana), `mam-filebeat` (écriture seule dans `logs-mam-*`), `mam-logs` (interface Kibana + lecture des logs). Le compte `elastic` n'est utilisé que par le script, depuis le conteneur Elasticsearch.
 - ⚠ Filebeat tourne en root et lit le socket Docker (nom des conteneurs, labels Compose) : accès étendu à l'hôte, même en lecture seule. Image officielle, collecte limitée au projet Compose (`COMPOSE_PROJECT_NAME`, défaut `mam`).
 - Ressources : Kibana jusqu'à `KIBANA_MEMORY` (1 Go), Filebeat `FILEBEAT_MEMORY` (256 Mo) ; environ 2,3 Go d'images.
-- Kibana et Filebeat ne sont pas encore fournis pour Kubernetes (exigence de CLAUDE.md restant à faire), ni en TLS.
+- Docker Swarm : `deploy/swarm/stack.logs.yml` (Filebeat sur chaque nœud, Kibana ; comptes par `scripts/swarm.sh setup`, HTTPS par Traefik en production) — docs/deployment.md.
 
 
 ## Supervision (Grafana)
 
-`docker-compose.monitoring.yml` (Docker Compose, facultatif) supervise tous les services et conteneurs du MAM. La variante Kubernetes se trouve dans `deploy/k8s/monitoring/` et `deploy/k8s/components/observability/`.
+`docker-compose.monitoring.yml` (Docker Compose) et `deploy/swarm/stack.monitoring.yml` (Docker Swarm : Prometheus découvre chaque réplica, cAdvisor et node-exporter sur chaque nœud) supervisent tous les services et conteneurs du MAM, avec les mêmes tableaux de bord et alertes.
 
 | Composant | Rôle |
 |---|---|
@@ -660,7 +659,7 @@ docker compose up -d                                         # puis http://local
 ```
 
 - **Accès** : Grafana est publié sur la boucle locale (`127.0.0.1:3000`). Pour un accès réseau, ajouter dans un override serveur `grafana: {ports: !override ["0.0.0.0:3000:3000"]}`, sans exposition à Internet (pas de TLS). Prometheus (`127.0.0.1:9090`), Alertmanager, Jaeger et les exporters restent internes. Le compte `admin` a pour mot de passe `GRAFANA_ADMIN_PASSWORD` ; créer des comptes nominatifs dans Grafana.
-- **Tableaux de bord** : vue d'ensemble, conteneurs et hôte, API, files et workers, FFmpeg (proxys H.264, vignettes, pivot, conteneurs dédiés actifs et places réservées, 8 au plus), indexation, recherche et stockages, ingest, Redis/Elasticsearch/PostgreSQL/MinIO. Ils sont générés avec la variante Kubernetes par `deploy/k8s/monitoring/grafana/build_dashboards.py` : ne pas les modifier à la main.
+- **Tableaux de bord** : vue d'ensemble, conteneurs et hôte, API, files et workers, FFmpeg (proxys H.264, vignettes, pivot, conteneurs dédiés actifs et places réservées, 8 au plus), indexation, recherche et stockages, ingest, Redis/Elasticsearch/PostgreSQL/MinIO. Ils sont générés par `deploy/monitoring/build_dashboards.py` : ne pas les modifier à la main.
 - **Liens** : depuis un service, on ouvre ses logs (Grafana Explore ou Kibana) et ses traces (Grafana Explore, source Jaeger) ; depuis un log, sa trace (`trace.id`) ; depuis une trace, ses logs.
 - **Panneaux vides** : les compteurs d'événements (jobs FFmpeg, indexations, scans, erreurs 5xx, réceptions) restent vides tant que l'événement ne s'est pas produit depuis le démarrage.
 - **Limites connues** : les métriques réseau de node-exporter sont celles de son conteneur ; le trafic par conteneur vient de cAdvisor. Docker Compose ne compte pas les redémarrages : le tableau montre les conteneurs démarrés récemment. Les requêtes SQL n'apparaissent pas dans les traces (instrumentation SQLAlchemy incompatible avec SQLAlchemy 2.1). Jaeger garde au plus 20 000 traces, en mémoire (perdues à son redémarrage).
@@ -670,12 +669,12 @@ docker compose up -d                                         # puis http://local
 <a id="supervision-alertes"></a>
 ### Alertes
 
-23 alertes, générées depuis celles de Kubernetes par `deploy/monitoring/build_rules.py` (mêmes seuils, mêmes annotations) : service ou dépendance injoignable, conteneur arrêté, Elasticsearch rouge, erreurs 5xx et latence de l'API, tâches abandonnées, bloquées ou en retard, échecs FFmpeg, retards d'indexation, de transcodage, de pivot ou de synchronisation, stockage en erreur, CPU ou mémoire saturés, manque de mémoire (OOM), redémarrages en boucle, disque de l'hôte presque plein, Redis et tas JVM d'Elasticsearch. Chaque alerte indique le tableau de bord concerné et une requête de logs.
+23 alertes (`deploy/monitoring/rules/`, communes à Swarm et Compose) : service ou dépendance injoignable, conteneur arrêté, Elasticsearch rouge, erreurs 5xx et latence de l'API, tâches abandonnées, bloquées ou en retard, échecs FFmpeg, retards d'indexation, de transcodage, de pivot ou de synchronisation, stockage en erreur, CPU ou mémoire saturés, manque de mémoire (OOM), redémarrages en boucle, disque de l'hôte presque plein, Redis et tas JVM d'Elasticsearch. Chaque alerte indique le tableau de bord concerné et une requête de logs.
 
 - **Consultation** : Grafana → Alertes (liste filtrée par `component=mam`), annotations rouges sur les tableaux de bord, mise en sourdine depuis la source Alertmanager.
 - **Seuils** : sur le serveur, `PROMETHEUS_RULES_DIR=~/mam-rules` (copie de `deploy/monitoring/rules`), modifier `mam-thresholds.yml`, puis `docker compose up -d prometheus`. Supprimer un seuil désactive l'alerte correspondante.
 - **Notifications** : copier `deploy/monitoring/alertmanager.yml` hors du dépôt, y déclarer un récepteur (e-mail, webhook…), mettre `ALERTMANAGER_CONFIG=<fichier>` dans `.env`, puis `docker compose up -d alertmanager`. Les secrets des récepteurs ne vont jamais dans Git.
-- **Tests** : `tests/test_monitoring_compose.py` vérifie que les fichiers générés sont à jour, qu'aucune métrique Kubernetes n'est utilisée et que chaque requête porte sur une métrique réellement exposée (liste relevée sur la pile déployée : `tests/fixtures/compose_exporter_metrics.txt`). Il vérifie aussi les cibles Prometheus, l'absence de secrets en clair et l'absence de port publié hors de la boucle locale.
+- **Tests** : `tests/test_monitoring.py` vérifie que les tableaux générés sont à jour, que les cibles Swarm et Compose portent les mêmes étiquettes et que chaque requête porte sur une métrique réellement exposée (liste relevée sur la pile déployée : `tests/fixtures/compose_exporter_metrics.txt`). Il vérifie aussi les cibles Prometheus, l'absence de secrets en clair et l'absence de port publié hors de la boucle locale.
 
 ## Tests
 
@@ -703,65 +702,54 @@ Le script vérifie, dans l'ordre :
 1. les migrations sur un PostgreSQL jetable (aller-retour, et correspondance entre modèle et migrations) ;
 2. la pile Compose : `/ready`, création d'un utilisateur, refus de `/assets` sans session, import d'une vidéo générée, indexation, puis vignette et proxy prêts ;
 3. la persistance de Redis après un redémarrage ;
-4. le rendu Kustomize, si `kubectl` est installé.
+4. le rendu des piles Docker Swarm (`docker stack config`), si `deploy/swarm/mam.env` existe.
 
 Il s'arrête au premier échec et indique le service à inspecter.
 
-## Déploiement Minikube et Kubernetes
+## Déploiement Docker Swarm
 
-**Guide complet : [docs/deployment.md](docs/deployment.md)**. Il couvre les prérequis, la configuration et les secrets, Minikube, la production, la vérification, l'exploitation (mise à jour, sauvegarde, montée en charge, dépannage) et la sécurité, avec l'état de vérification de chaque partie.
-
-Démarrage rapide sur Minikube (non testé sur cette machine : ni kubectl ni Minikube disponibles) :
+**Guide complet : [docs/deployment.md](docs/deployment.md)** — architecture, stockage et affinité de nœud, jobs
+FFmpeg, initialisation du cluster, déploiement local et production (HTTPS), migration depuis Compose, mises à
+jour et retour arrière, secrets et rotation, sauvegarde et restauration, supervision, logs, montée en charge,
+retrait, dépannage, et comparaison Swarm / Nomad.
 
 ```bash
-minikube start --cpus=4 --memory=8g --disk-size=30g
-minikube image build -t mam:dev .                                       # indexer, transcoder (avec FFmpeg)
-minikube image build -t mam-runtime:dev --target runtime .              # API, search-sync (sans FFmpeg)
-cp .env.example .env                                                    # puis remplacer les secrets
-kubectl create namespace mam
-kubectl -n mam create secret generic mam-env --from-env-file=.env       # secrets hors Git
-kubectl apply -k deploy/k8s/overlays/minikube
-kubectl -n mam rollout status deploy/api --timeout=10m
-kubectl -n mam port-forward svc/api 8000:8000                           # interface : http://localhost:8000/ → configuration initiale
+docker swarm init --advertise-addr <IP>                 # une fois
+scripts/swarm.sh label <NŒUD> data media                # placement (volumes locaux ; fichiers médias sur le nœud média)
+cp deploy/swarm/mam.env.example deploy/swarm/mam.env    # réglages non secrets
+scripts/swarm.sh build && sudo -E scripts/swarm.sh secrets
+scripts/swarm.sh deploy local                           # ou prod (Traefik, HTTPS) ; --no-logs / --no-monitoring
+scripts/swarm.sh mounter && scripts/swarm.sh setup && scripts/swarm.sh verify http://<IP>:8000
 ```
 
 ```
-deploy/k8s/
-  base/                  postgres, redis, minio, elasticsearch (StatefulSet), api (+ migrations), indexer,
-                         transcoder, search-sync, CronJob search-reindex ; requests/limits, sondes, securityContext
-  overlays/minikube/     une instance de chaque, ressources réduites
-  examples/hpa/          FACULTATIF : autoscaling api et transcoder
-  examples/ingress/      FACULTATIF : exposition HTTPS (exemple, non testé)
-  examples/production/   point de départ pour la production (exemple, non testé)
+deploy/swarm/
+  stack.yml                    commun : données (nœud mam.data), application (nœud mam.media), secrets, réseau overlay
+  stack.logs.yml               Kibana, Filebeat (global)
+  stack.monitoring.yml         Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter (global), exporters
+  stack.local*.yml             ports publiés directement (8000, 3000, 5601), sans TLS
+  stack.prod*.yml              Traefik (80 → 443), overlay chiffré, hôtes MAM_HOST / GRAFANA_HOST / KIBANA_HOST
+  node/storage-mounter.yml     montage SMB/NFS (Compose, nœud média : CAP_SYS_ADMIN refusé aux services Swarm)
+  mam.env.example, local.env, production.env.example
 ```
 
-### Réglages et mise à l'échelle
-
-- **Réglages des workers** (`FFMPEG_CONCURRENCY`, `FFMPEG_THREADS`, `FFMPEG_TIMEOUT_SECONDS`, `TASK_VISIBILITY_TIMEOUT`) : ConfigMap `worker-tuning`, définie dans `base/kustomization.yaml` et surchargée dans l'overlay. Elle prend le pas sur les mêmes clés du secret. Après modification : `kubectl apply -k …`, et les pods redémarrent automatiquement parce que le nom de la ConfigMap change.
-- **Ressources** : `resources` de chaque Deployment dans `base/`, valeurs Minikube dans `overlays/minikube/resources.yaml`. Pour le transcoder, prévoir environ `FFMPEG_CONCURRENCY × FFMPEG_THREADS` CPU par pod.
-- **Scaling manuel** :
-  ```bash
-  kubectl -n mam scale deployment/transcoder --replicas=3
-  kubectl -n mam scale deployment/indexer --replicas=2
-  ```
-  Capacité FFmpeg totale = réplicas × `FFMPEG_CONCURRENCY`. Les workers n'ont pas d'état durable : un pod arrêté libère sa tâche, qui est reprise après `TASK_VISIBILITY_TIMEOUT`. Pour un réglage permanent, modifier `replicas` dans un overlay.
-- **Autoscaling facultatif** (pas nécessaire au déploiement Minikube) :
-  ```bash
-  minikube addons enable metrics-server
-  kubectl apply -k deploy/k8s/examples/hpa
-  ```
-  L'HPA se base sur le CPU, ce qui reste approximatif pour un worker de file. Un HPA remplace le scaling manuel du Deployment qu'il cible.
-- PostgreSQL, Redis et MinIO restent à 1 instance (non conçus ici pour la réplication).
+- Jobs FFmpeg : conteneurs dédiés créés par `ffmpeg-launcher` sur le nœud média, isolés, limités, supprimés à la
+  fin ; **8 au plus** (limite globale Redis).
+- Mise à l'échelle : `docker service scale mam_api=3 mam_indexer=2 mam_transcoder=3` (ou `*_REPLICAS` puis
+  `deploy`) ; pas d'autoscaling dans Swarm.
+- PostgreSQL, Redis, MinIO et Elasticsearch restent à une instance, épinglés sur leur nœud (volumes locaux).
+- État des tests : fichiers validés par `docker stack config` (Docker 29) et `tests/test_deploy_files.py` ;
+  **aucun déploiement réel sur un Swarm n'a encore été fait** (docs/deployment.md, chapitre 0).
 
 ## Décisions provisoires
 
-- Stockage S3 : MinIO, épinglé par digest. L'image `minio/minio` a été retirée de Docker Hub et de quay.io (constaté le 2026-11-25) ; le dépôt utilise `cgr.dev/chainguard/minio` (non root, uid 65532), dont seul le tag `latest` est gratuit, d'où l'épinglage par digest. Mettre à jour : `docker pull cgr.dev/chainguard/minio:latest` puis reporter le nouveau digest dans `docker-compose.yml` et `deploy/k8s/base/minio.yaml`. À moyen terme, envisager une alternative S3 maintenue en libre (MinIO communautaire n'est plus distribué en image).
+- Stockage S3 : MinIO, épinglé par digest. L'image `minio/minio` a été retirée de Docker Hub et de quay.io (constaté le 2026-11-25) ; le dépôt utilise `cgr.dev/chainguard/minio` (non root, uid 65532), dont seul le tag `latest` est gratuit, d'où l'épinglage par digest. Mettre à jour : `docker pull cgr.dev/chainguard/minio:latest` puis reporter le nouveau digest dans `docker-compose.yml` et `deploy/swarm/stack.yml`. À moyen terme, envisager une alternative S3 maintenue en libre (MinIO communautaire n'est plus distribué en image).
 - File de tâches (`mam/queue.py`) : listes Redis, sans Celery/RQ. Une tâche = (type, asset) ; un verrou Redis empêche de la mettre deux fois en file. Une tâche prise passe dans une liste « en cours » et n'en sort qu'à la confirmation. En cas d'échec, elle est remise en file jusqu'à `TASK_MAX_RETRIES`, puis placée dans `mam:q:{file}:failed` avec l'erreur (consultable via `failed()` / `stats()`). Une tâche dont le worker s'arrête est reprise après `TASK_VISIBILITY_TIMEOUT` : une tâche peut donc s'exécuter deux fois, les traitements doivent être idempotents.
   - Les opérations sur plusieurs clés (mise en file avec verrou, confirmation, échec) sont des scripts Lua atomiques : un crash ne peut pas laisser un verrou sans tâche. La liste des échecs garde les 1000 dernières entrées.
   - Persistance : Redis en AOF (`appendfsync everysec`, donc jusqu'à environ 1 s de tâches perdues lors d'un crash), volume dédié, `maxmemory` sans éviction (Redis refuse les écritures plutôt que de supprimer des tâches).
   - Rattrapage depuis PostgreSQL (`mam/reconcile.py`, toutes les `RECONCILE_INTERVAL_SECONDS` dans l'indexer, ou `python -m mam.cli reconcile`) : remet en file les assets et dérivés `pending`/`processing` plus anciens que `RECONCILE_STALE_SECONDS`, ainsi que les dérivés attendus jamais créés. L'anti-doublon empêche toute duplication. Les éléments `failed` ne sont jamais relancés automatiquement.
-- PostgreSQL, MinIO et Redis utilisent la stratégie `Recreate` : jamais deux pods sur le même volume.
-- Migrations : `alembic upgrade head` au démarrage de l'API (Compose) ou en initContainer (K8s).
+- PostgreSQL, MinIO et Redis : mise à jour `stop-first` en Swarm, jamais deux conteneurs sur le même volume.
+- Migrations : `alembic upgrade head` au démarrage de l'API (idempotent) ; en Swarm, `scripts/swarm.sh migrate` (job) avant une mise à jour.
 - Indexer : statut `pending` → `processing` → `indexed` ou `failed`.
   - Type MIME `video/*`, `audio/*`, `image/*` : le fichier est téléchargé dans un fichier temporaire puis lu par ffprobe (arguments séparés, sans shell, avec délai). Métadonnées stockées : type détecté, format, débit, flux (codec, dimensions, audio), durée pour la vidéo et l'audio, et `type_mismatch` si le type détecté diffère du type déclaré.
   - Autre type MIME : `indexed` avec les métadonnées de base, sans ffprobe.

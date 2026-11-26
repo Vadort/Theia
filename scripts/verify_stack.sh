@@ -3,7 +3,7 @@
 #   1. migrations sur un vrai PostgreSQL jetable (tests/test_migrations.py)
 #   2. pile Compose : /ready, création d'un utilisateur, import d'une vidéo, indexation, vignette + proxy
 #   3. persistance Redis (AOF) après redémarrage
-#   4. rendu Kustomize (si kubectl est installé)
+#   4. rendu des piles Docker Swarm (docker stack config)
 # Prérequis : Docker démarré, .env présent, ffmpeg, curl, .venv avec les dépendances de dev.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -93,11 +93,13 @@ for _ in $(seq 30); do docker compose exec -T redis redis-cli PING >/dev/null 2>
 docker compose exec -T redis redis-cli DEL mam:verify:persist >/dev/null
 ok "Redis conserve ses données au redémarrage"
 
-echo "== 4. Kustomize"
-if command -v kubectl >/dev/null; then
-  kubectl kustomize deploy/k8s/overlays/minikube >"$TMP/minikube.yaml" && ok "rendu overlay minikube ($(grep -c '^kind:' "$TMP/minikube.yaml") objets)"
-  kubectl kustomize deploy/k8s/examples/hpa >/dev/null && ok "rendu exemples HPA"
+echo "== 4. Pile Docker Swarm (rendu)"
+if [ -f deploy/swarm/mam.env ]; then
+  for env in local prod; do
+    if [ "$env" = prod ] && [ ! -f deploy/swarm/production.env ]; then echo "SKIP production.env absent"; continue; fi
+    MAM_TAG=verify scripts/swarm.sh render "$env" >"$TMP/stack-$env.yml" && ok "rendu de la pile $env ($(grep -c '^  [a-z][a-z-]*:$' "$TMP/stack-$env.yml") entrées)"
+  done
 else
-  echo "SKIP kubectl absent : kubectl kustomize deploy/k8s/overlays/minikube"
+  echo "SKIP deploy/swarm/mam.env absent (copier mam.env.example)"
 fi
 echo "Tout est vert."

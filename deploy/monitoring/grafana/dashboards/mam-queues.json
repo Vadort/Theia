@@ -722,7 +722,7 @@
     {
       "type": "stat",
       "title": "Places FFmpeg réservées (Docker)",
-      "description": "Limite globale des conteneurs FFmpeg dédiés (pile Docker Compose, 8 au plus). Chaque fil du transcoder réserve sa place avant de prendre une tâche : les fils en attente de tâche sont comptés. Sur Kubernetes, FFmpeg tourne dans les pods transcoder : 0.",
+      "description": "Limite globale des conteneurs FFmpeg dédiés (8 au plus, tous workers et nœuds). Chaque fil du transcoder réserve sa place avant de prendre une tâche : les fils en attente de tâche sont comptés.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

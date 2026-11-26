@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Sauvegarde de la pile Compose : PostgreSQL (source de vérité) et, en option, les médias MinIO.
+# Sauvegarde du MAM (Docker Swarm ou Compose) : PostgreSQL (source de vérité) et, en option, les médias MinIO.
+# Swarm : à lancer sur le nœud « data » (conteneur mam_postgres local) ; sinon pile Compose du dossier.
 #   scripts/backup.sh                 dump PostgreSQL vérifié, rotation
 #   scripts/backup.sh --with-media    + archive du volume MinIO (originaux et dérivés)
 # Elasticsearch n'est pas sauvegardé : l'index se reconstruit depuis PostgreSQL (mam.cli reindex).
 # Redis n'est pas sauvegardé : files de tâches, rattrapées par le reconcile depuis PostgreSQL.
 #
 # Variables : BACKUP_DIR (défaut ~/mam-backups), BACKUP_RETENTION_DAYS (dumps, défaut 7),
-#             BACKUP_MEDIA_KEEP (archives médias conservées, défaut 2), COMPOSE_PROJECT (défaut mam).
+#             BACKUP_MEDIA_KEEP (archives médias conservées, défaut 2), COMPOSE_PROJECT (pile/projet, défaut mam).
+# Volume MinIO : <projet>_miniodata dans les deux modes (nœud « data » en Swarm).
 # ⚠ Une sauvegarde sur le même disque ne protège pas d'une panne du serveur : copier BACKUP_DIR ailleurs.
 # Ne lit aucun secret : pg_dump s'exécute dans le conteneur avec ses propres variables.
 set -euo pipefail
@@ -27,9 +29,13 @@ exec 9>"$DIR/.lock"
 flock -n 9 || { log "ERREUR sauvegarde déjà en cours"; exit 1; }
 
 # --- PostgreSQL ---------------------------------------------------------------------------------
+# Conteneur de la tâche Swarm mam_postgres sur ce nœud s'il existe, sinon service Compose « postgres ».
+PG_CONTAINER=$(docker ps -q --filter "label=com.docker.swarm.service.name=${PROJECT}_postgres" | head -n1)
+pg() { if [ -n "$PG_CONTAINER" ]; then docker exec -i "$PG_CONTAINER" "$@"; else docker compose exec -T postgres "$@"; fi; }
+log "PostgreSQL : ${PG_CONTAINER:+conteneur Swarm $PG_CONTAINER}${PG_CONTAINER:-service Compose}"
 DUMP="$DIR/mam-pg-$TS.dump"
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' </dev/null >"$DUMP.part"
-TABLES=$(docker compose exec -T postgres pg_restore --list <"$DUMP.part" | grep -c 'TABLE DATA' || true)
+pg sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' </dev/null >"$DUMP.part"
+TABLES=$(pg pg_restore --list <"$DUMP.part" | grep -c 'TABLE DATA' || true)
 if [ "${TABLES:-0}" -lt 1 ]; then
   rm -f "$DUMP.part"; log "ERREUR dump PostgreSQL illisible ou vide"; exit 1
 fi

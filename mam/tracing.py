@@ -1,8 +1,8 @@
-"""Traces distribuées OpenTelemetry, envoyées en OTLP/HTTP (Jaeger sur Kubernetes).
+"""Traces distribuées OpenTelemetry, envoyées en OTLP/HTTP (Jaeger : piles Swarm et Compose).
 
 Activé seulement si `OTEL_EXPORTER_OTLP_ENDPOINT` (ou `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) est défini ;
 sinon tout reste sans effet (aucun export, coût négligeable). Variables standard OpenTelemetry :
-`OTEL_TRACES_SAMPLER` (défaut parentbased_always_on ; Minikube/production : parentbased_traceidratio
+`OTEL_TRACES_SAMPLER` (défaut parentbased_always_on ; Swarm/Compose : parentbased_traceidratio
 avec `OTEL_TRACES_SAMPLER_ARG`), `OTEL_SERVICE_NAME` (défaut mam-<service>).
 
 Ce qui est tracé : requêtes HTTP de l'API (hors /health, /ready, /ui), requêtes SQL, chaque tâche des

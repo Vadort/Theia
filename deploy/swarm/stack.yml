@@ -1,0 +1,324 @@
+# Pile Docker Swarm du MAM — configuration COMMUNE (données et application).
+#
+#   scripts/swarm.sh deploy local|prod     # voir docs/deployment.md
+#
+# Surcouches : stack.logs.yml (Kibana, Filebeat), stack.monitoring.yml (Prometheus, Grafana…),
+# stack.local.yml (ports publiés directement, ressources modestes) ou stack.prod.yml (HTTPS par Traefik).
+# Le nom de la pile est « mam » (services mam_<nom>) : la supervision et les scripts le supposent.
+#
+# Placement (étiquettes de nœud, posées par scripts/swarm.sh label) :
+#   mam.data=true   PostgreSQL, Redis, MinIO, Elasticsearch : volumes LOCAUX, le service suit son nœud.
+#   mam.media=true  API, indexer, transcoder, lanceur FFmpeg, ingest : partagent des volumes locaux (travail
+#                   FFmpeg, enregistrements d'ingest) et les montages SMB/NFS de l'hôte (storage-mounter,
+#                   deploy/swarm/node/storage-mounter.yml) → tous sur ce nœud.
+# Un seul nœud peut porter les deux étiquettes. Secrets : `docker secret` (scripts/swarm.sh secrets), lus par
+# fichier (/run/secrets/…, variables *_FILE) ; réglages non secrets : deploy/swarm/mam.env.
+# Swarm ignore `build`, `depends_on` et `container_name` : images construites à l'avance (scripts/swarm.sh
+# build), services qui réessaient seuls tant que leurs dépendances ne répondent pas (politique de redémarrage).
+
+x-restart: &restart
+  condition: any
+  delay: 5s
+  window: 60s
+
+x-update-app: &update-app        # sans état : le nouveau conteneur démarre avant l'arrêt de l'ancien
+  parallelism: 1
+  order: start-first
+  failure_action: rollback
+  monitor: 30s
+  delay: 5s
+
+x-update-stateful: &update-stateful   # volume local : l'ancien conteneur s'arrête d'abord (pas deux écrivains)
+  parallelism: 1
+  order: stop-first
+  failure_action: rollback
+  monitor: 60s
+
+x-app-env: &app-env
+  DATABASE_URL_FILE: /run/secrets/database_url
+  S3_ACCESS_KEY_FILE: /run/secrets/s3_access_key
+  S3_SECRET_KEY_FILE: /run/secrets/s3_secret_key
+  ES_PASSWORD_FILE: /run/secrets/es_password
+  LAUNCHER_TOKEN_FILE: /run/secrets/launcher_token
+  MOUNTER_TOKEN_FILE: /run/secrets/mounter_token
+
+x-app-secrets: &app-secrets [database_url, s3_access_key, s3_secret_key, es_password, launcher_token, mounter_token]
+
+x-storages: &storages            # montages SMB/NFS de l'hôte (storage-mounter), visibles sans redémarrer
+  type: bind
+  source: ${MAM_STORAGE_ROOT:-/srv/mam/storages}
+  target: /storages
+  read_only: true
+  bind: {propagation: rslave}
+
+x-media-node: &media-node
+  constraints: [node.labels.mam.media == true]
+
+x-data-node: &data-node
+  constraints: [node.labels.mam.data == true]
+
+services:
+  # --- Données ---------------------------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: mam
+      POSTGRES_DB: mam
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mam -d mam"]
+      interval: 5s
+      retries: 10
+      start_period: 30s
+    stop_grace_period: 60s
+    deploy:
+      placement: *data-node
+      restart_policy: *restart
+      update_config: *update-stateful
+      resources:
+        limits: {cpus: "${POSTGRES_CPUS:-1}", memory: "${POSTGRES_MEMORY:-512M}"}
+        reservations: {memory: 128M}
+
+  redis:
+    image: redis:7-alpine
+    # Files de tâches persistantes (AOF) ; pas d'éviction silencieuse.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+              "--maxmemory", "${REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+    deploy:
+      placement: *data-node
+      restart_policy: *restart
+      update_config: *update-stateful
+      resources:
+        limits: {cpus: "0.5", memory: "${REDIS_MEMORY:-384M}"}
+
+  minio:
+    # Image Chainguard (non root), épinglée par digest. Originaux, vignettes, proxys et pivots.
+    image: cgr.dev/chainguard/minio@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER_FILE: s3_access_key          # nom du secret, relatif à /run/secrets (convention MinIO)
+      MINIO_ROOT_PASSWORD_FILE: s3_secret_key
+      MINIO_PROMETHEUS_AUTH_TYPE: public           # métriques sur le réseau interne seulement
+    secrets: [s3_access_key, s3_secret_key]
+    volumes: [miniodata:/data]
+    networks: [backend]
+    stop_grace_period: 30s
+    deploy:
+      placement: *data-node
+      restart_policy: *restart
+      update_config: *update-stateful
+      resources:
+        limits: {cpus: "${MINIO_CPUS:-1}", memory: "${MINIO_MEMORY:-512M}"}
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"   # réseau overlay interne, jamais publié
+      ELASTIC_PASSWORD_FILE: /run/secrets/es_password
+      ES_JAVA_OPTS: ${ES_JAVA_OPTS:--Xms512m -Xmx512m}
+      node.store.allow_mmap: "false"            # n'exige pas vm.max_map_count sur l'hôte
+    secrets: [es_password]
+    volumes: [esdata:/usr/share/elasticsearch/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -u \"elastic:$$(cat /run/secrets/es_password)\" 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+    deploy:
+      placement: *data-node
+      restart_policy: *restart
+      update_config: *update-stateful
+      resources:
+        limits: {cpus: "${ES_CPUS:-1}", memory: "${ES_MEMORY:-1536M}"}
+        reservations: {memory: 768M}
+
+  # --- Application -----------------------------------------------------------------------------------------
+  api:
+    image: ${MAM_IMAGE_RUNTIME:?MAM_IMAGE_RUNTIME (scripts/swarm.sh build)}
+    env_file: mam.env
+    environment: *app-env
+    secrets: *app-secrets
+    # Migrations : déjà appliquées par `scripts/swarm.sh migrate` (job) avant chaque déploiement ; refaites ici
+    # sans effet (idempotentes) pour un démarrage autonome.
+    command: sh -c "alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"
+    volumes: [*storages]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 60s
+    stop_grace_period: 30s
+    deploy:
+      replicas: ${API_REPLICAS:-1}
+      placement: *media-node
+      restart_policy: *restart
+      update_config: *update-app
+      rollback_config: {parallelism: 1, order: start-first}
+      resources:
+        limits: {cpus: "${API_CPUS:-1}", memory: "${API_MEMORY:-512M}"}
+        reservations: {memory: 128M}
+
+  indexer:
+    image: ${MAM_IMAGE_MEDIA:?MAM_IMAGE_MEDIA (scripts/swarm.sh build)}
+    env_file: mam.env
+    environment: *app-env
+    secrets: *app-secrets
+    command: python -m mam.indexer.worker
+    volumes: [*storages]
+    networks: [backend]
+    stop_grace_period: 90s
+    deploy:
+      replicas: ${INDEXER_REPLICAS:-1}
+      placement: *media-node
+      restart_policy: *restart
+      update_config: *update-app
+      resources:
+        limits: {cpus: "${INDEXER_CPUS:-0.5}", memory: "${INDEXER_MEMORY:-256M}"}
+
+  # Synchronisation PostgreSQL (outbox) → Elasticsearch. Sans volume : placement libre.
+  search-sync:
+    image: ${MAM_IMAGE_RUNTIME}
+    env_file: mam.env
+    environment: *app-env
+    secrets: *app-secrets
+    command: python -m mam.search.worker
+    networks: [backend]
+    stop_grace_period: 30s
+    deploy:
+      restart_policy: *restart
+      update_config: *update-app
+      resources:
+        limits: {cpus: "${SEARCH_SYNC_CPUS:-0.5}", memory: "${SEARCH_SYNC_MEMORY:-256M}"}
+
+  # Worker FFmpeg : chaque job (vignette, proxy, pivot, proxy en direct) s'exécute dans un conteneur dédié
+  # créé par ffmpeg-launcher sur le MÊME nœud (volume de travail partagé). Limite globale : 8 au plus (Redis).
+  transcoder:
+    image: ${MAM_IMAGE_MEDIA}
+    env_file: mam.env
+    environment:
+      <<: *app-env
+      FFMPEG_RUNNER: docker
+      LAUNCHER_URL: http://ffmpeg-launcher:8090
+    secrets: *app-secrets
+    command: python -m mam.transcoder.worker
+    volumes:
+      - ffmpegwork:/work            # sous-dossier par job, monté aussi dans le conteneur FFmpeg du job
+      - *storages
+    networks: [backend]
+    stop_grace_period: 120s         # laisse finir la tâche en cours ; sinon elle est reprise par la file
+    deploy:
+      replicas: ${TRANSCODER_REPLICAS:-1}
+      placement: *media-node
+      restart_policy: *restart
+      update_config: *update-app
+      resources:
+        limits: {cpus: "${TRANSCODER_CPUS:-1}", memory: "${TRANSCODER_MEMORY:-512M}"}
+
+  # Lanceur des conteneurs FFmpeg : SEUL service avec le socket Docker. Il crée sur son nœud des conteneurs
+  # restreints (image fixe, sans réseau, non root, lecture seule, sans capacités, CPU/mémoire/PID limités,
+  # supprimés à la fin, au redémarrage du lanceur et par un nettoyeur périodique). API protégée par jeton.
+  ffmpeg-launcher:
+    image: ${MAM_IMAGE_RUNTIME}
+    command: uvicorn mam.launcher.main:app --host 0.0.0.0 --port 8090 --no-access-log
+    user: "10001:${DOCKER_GID:-999}"   # groupe propriétaire du socket sur l'hôte : accès sans être root
+    environment:
+      LAUNCHER_EAGER: "1"
+      LAUNCHER_TOKEN_FILE: /run/secrets/launcher_token
+      FFMPEG_JOB_IMAGE: ${MAM_IMAGE_MEDIA}
+      FFMPEG_WORK_VOLUME: mam-ffmpeg-work
+      FFMPEG_INPUT_VOLUME: mam_ingestwork
+      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-2}             # jamais plus de 8, quoi qu'on indique
+      FFMPEG_CONTAINER_CPUS: ${FFMPEG_CONTAINER_CPUS:-1}
+      FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}
+      FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}
+      FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-600}
+      PIVOT_TIMEOUT_SECONDS: ${PIVOT_TIMEOUT_SECONDS:-7200}
+      INGEST_MAX_DURATION_SECONDS: ${INGEST_MAX_DURATION_SECONDS:-14400}
+      MAM_ENV: ${MAM_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    secrets: [launcher_token]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      replicas: 1                   # un lanceur par nœud média (la limite globale reste dans Redis)
+      placement: *media-node
+      restart_policy: *restart
+      update_config: *update-stateful
+      resources:
+        limits: {cpus: "0.25", memory: 192M}
+
+  # Ingest SRT : ports UDP publiés en mode « host » (pas de maillage de routage : adresse source conservée,
+  # latence minimale) sur le nœud média. Une seule instance (ports d'écoute). Un port par entrée.
+  ingest:
+    image: ${MAM_IMAGE_MEDIA}
+    env_file: mam.env
+    environment:
+      <<: *app-env
+      INGEST_WORK_ROOT: /ingest
+      INGEST_PORT_MIN: "9000"
+      INGEST_PORT_MAX: "9003"
+    secrets: *app-secrets
+    command: python -m mam.ingest.recorder
+    ports:
+      - {target: 9000, published: 9000, protocol: udp, mode: host}
+      - {target: 9001, published: 9001, protocol: udp, mode: host}
+      - {target: 9002, published: 9002, protocol: udp, mode: host}
+      - {target: 9003, published: 9003, protocol: udp, mode: host}
+    volumes:
+      - ingestwork:/ingest          # enregistrements en cours ou en attente d'envoi
+      - {type: bind, source: "${MAM_STORAGE_ROOT:-/srv/mam/storages}", target: /storages, bind: {propagation: rslave}}
+    networks: [backend]
+    stop_grace_period: 120s
+    deploy:
+      replicas: 1
+      placement: *media-node
+      restart_policy: *restart
+      update_config: *update-stateful
+      resources:
+        limits: {cpus: "${INGEST_CPUS:-1}", memory: "${INGEST_MEMORY:-512M}"}
+
+networks:
+  backend:
+    name: mam-backend
+    driver: overlay
+    attachable: true                # storage-mounter (Compose, nœud média) et jobs ponctuels s'y rattachent
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  esdata:
+  ffmpegwork:
+    name: mam-ffmpeg-work           # nom fixe : le lanceur le monte dans les conteneurs des jobs
+  ingestwork:
+    name: mam_ingestwork            # nom fixe : monté en lecture seule dans les jobs de proxy en direct
+
+secrets:                            # créés par scripts/swarm.sh secrets ; rotation : docs/deployment.md
+  postgres_password: {external: true, name: "${MAM_SECRET_POSTGRES_PASSWORD:-mam_postgres_password}"}
+  database_url: {external: true, name: "${MAM_SECRET_DATABASE_URL:-mam_database_url}"}
+  s3_access_key: {external: true, name: "${MAM_SECRET_S3_ACCESS_KEY:-mam_s3_access_key}"}
+  s3_secret_key: {external: true, name: "${MAM_SECRET_S3_SECRET_KEY:-mam_s3_secret_key}"}
+  es_password: {external: true, name: "${MAM_SECRET_ES_PASSWORD:-mam_es_password}"}
+  launcher_token: {external: true, name: "${MAM_SECRET_LAUNCHER_TOKEN:-mam_launcher_token}"}
+  mounter_token: {external: true, name: "${MAM_SECRET_MOUNTER_TOKEN:-mam_mounter_token}"}

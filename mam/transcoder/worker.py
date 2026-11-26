@@ -505,7 +505,7 @@ def _pivot_kwargs(s) -> dict:
 
 
 def _local_mode(s, queue, profile, storage=None, session_factory=None):
-    """FFmpeg dans ce processus (Kubernetes) : même limite globale qu'en conteneurs dédiés, partagée par tous les
+    """FFmpeg dans ce processus (FFMPEG_RUNNER=local) : même limite globale qu'en conteneurs dédiés, partagée par tous les
     réplicas via Redis — réplicas × FFMPEG_CONCURRENCY ne dépasse jamais FFMPEG_MAX_CONTAINERS (8 au plus)."""
     from mam.ffmpeg_slots import SlotPool, effective_limit
     transcoder = Transcoder(session_factory or get_session, storage or get_storage(), queue, profile,

@@ -1,0 +1,68 @@
+# Logs consultables dans Kibana (surcouche de stack.yml) : Filebeat sur CHAQUE nœud (mode global) collecte les
+# logs des conteneurs de la pile « mam », des conteneurs FFmpeg dédiés et du storage-mounter, et les envoie à
+# l'Elasticsearch de la pile ; Kibana les affiche (accès authentifié, compte mam-logs).
+# Comptes, rôles, rétention et modèle d'index : `scripts/swarm.sh setup` (job mam.observability_setup).
+# Kibana ne lit pas de secret par fichier : un court script d'entrée exporte les variables depuis /run/secrets.
+
+services:
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.15.3   # même version qu'Elasticsearch
+    entrypoint: ["/bin/bash", "-c", "export ELASTICSEARCH_PASSWORD=\"$$(cat /run/secrets/kibana_system_password)\" K=\"$$(cat /run/secrets/kibana_encryption_key)\"; export XPACK_SECURITY_ENCRYPTIONKEY=\"$$K\" XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=\"$$K\" XPACK_REPORTING_ENCRYPTIONKEY=\"$$K\"; unset K; exec /bin/tini -- /usr/local/bin/kibana-docker"]
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      ELASTICSEARCH_USERNAME: kibana_system
+      TELEMETRY_OPTIN: "false"
+      I18N_LOCALE: fr-FR
+      NODE_OPTIONS: --max-old-space-size=600
+      SERVER_PUBLICBASEURL: ${KIBANA_PUBLIC_URL:-http://localhost:5601}
+    secrets: [kibana_system_password, kibana_encryption_key]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://localhost:5601/api/status | grep -q -E '^(200|401)$$'"]
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 120s
+    deploy:
+      restart_policy: {condition: any, delay: 10s}
+      update_config: {parallelism: 1, order: stop-first, failure_action: rollback, monitor: 120s}
+      resources:
+        limits: {cpus: "1", memory: "${KIBANA_MEMORY:-1G}"}
+
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.15.3
+    # root : lecture de /var/lib/docker/containers et du socket Docker (nom et étiquettes des conteneurs),
+    # en lecture seule. Image officielle ; collecte limitée aux conteneurs du MAM (voir filebeat.yml).
+    user: root
+    entrypoint: ["/bin/bash", "-c", "export FILEBEAT_PASSWORD=\"$$(cat /run/secrets/filebeat_password)\"; exec /usr/bin/tini -s -- /usr/local/bin/docker-entrypoint -environment container --strict.perms=false -c /etc/mam/filebeat.yml"]
+    environment:
+      ES_URL: http://elasticsearch:9200
+      FILEBEAT_USER: mam-filebeat
+      COMPOSE_PROJECT: mam
+    secrets: [filebeat_password]
+    configs:
+      - {source: filebeat, target: /etc/mam/filebeat.yml, mode: 0444}
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - filebeatdata:/usr/share/filebeat/data       # positions de lecture (par nœud) : pas de doublon au redémarrage
+    networks: [backend]
+    deploy:
+      mode: global
+      restart_policy: {condition: any, delay: 10s}
+      update_config: {parallelism: 1, order: stop-first, failure_action: rollback}
+      resources:
+        limits: {cpus: "0.5", memory: "${FILEBEAT_MEMORY:-256M}"}
+
+volumes:
+  filebeatdata:
+
+configs:
+  filebeat:
+    name: mam_filebeat_${MAM_CONFIG_VERSION:?MAM_CONFIG_VERSION (scripts/swarm.sh)}
+    file: ../logs/filebeat.yml
+
+secrets:
+  kibana_system_password: {external: true, name: "${MAM_SECRET_KIBANA_SYSTEM_PASSWORD:-mam_kibana_system_password}"}
+  kibana_encryption_key: {external: true, name: "${MAM_SECRET_KIBANA_ENCRYPTION_KEY:-mam_kibana_encryption_key}"}
+  filebeat_password: {external: true, name: "${MAM_SECRET_FILEBEAT_PASSWORD:-mam_filebeat_password}"}

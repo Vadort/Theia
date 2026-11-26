@@ -1,1 +1,0 @@
-# Rempli lors de la vérification Minikube

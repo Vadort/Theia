@@ -1,5 +1,8 @@
-# Filebeat (Docker Compose) : logs des conteneurs du projet MAM → Elasticsearch (data stream logs-mam-default).
-# Comptes, rôles, rétention et modèle d'index : scripts/logs-setup.sh (Filebeat n'a que le droit d'écrire).
+# Filebeat : logs des conteneurs du MAM → Elasticsearch (data stream logs-mam-default). Même fichier pour
+# Docker Compose (projet « mam ») et Docker Swarm (pile « mam », un Filebeat par nœud) ; les conteneurs FFmpeg
+# dédiés (étiquette mam.ffmpeg-job) sont inclus, les autres conteneurs de l'hôte ignorés.
+# Comptes, rôles, rétention et modèle d'index : scripts/logs-setup.sh (Compose) ou scripts/swarm.sh setup
+# (Swarm) ; Filebeat n'a que le droit d'écrire.
 filebeat.inputs:
   - type: filestream
     id: docker-containers
@@ -10,17 +13,29 @@ filebeat.inputs:
 processors:
   - add_docker_metadata:
       host: "unix:///var/run/docker.sock"
-  # Uniquement les conteneurs du projet Compose (pas les autres projets du serveur), sans Filebeat lui-même.
-  - drop_event:
-      when:
-        or:
-          - not:
-              equals: {container.labels.com_docker_compose_project: "${COMPOSE_PROJECT:mam}"}
-          - equals: {container.labels.com_docker_compose_service: filebeat}
+  # Nom du service MAM (service.name) : service Compose du projet, service Swarm de la pile (sans le préfixe
+  # « mam_ »), ou « ffmpeg-job ». Conteneurs étrangers au MAM et Filebeat lui-même : ignorés.
+  - script:
+      lang: javascript
+      source: |
+        var PROJECT = "${COMPOSE_PROJECT:mam}";
+        function process(event) {
+          var svc = null;
+          if (event.Get("container.labels.com_docker_compose_project") === PROJECT) {
+            svc = event.Get("container.labels.com_docker_compose_service");
+          } else if (event.Get("container.labels.com_docker_stack_namespace") === PROJECT) {
+            var full = event.Get("container.labels.com_docker_swarm_service_name") || "";
+            svc = full.indexOf(PROJECT + "_") === 0 ? full.substring(PROJECT.length + 1) : full;
+          } else if (event.Get("container.labels.mam_ffmpeg-job") !== null) {
+            svc = "ffmpeg-job";
+          }
+          if (svc === null || svc === "" || svc === "filebeat") { event.Cancel(); return; }
+          event.Put("service.name", svc);
+        }
   # Logs JSON de l'API et des workers (mam/logs.py) : champs décodés sous mam.*, puis champs ECS
   # utilisés par Kibana : message, log.level, service.name, service.environment.
   - if:
-      regexp: {container.labels.com_docker_compose_service: "^(api|indexer|transcoder|search-sync|ingest)$"}
+      regexp: {service.name: "^(api|indexer|transcoder|search-sync|ingest)$"}
     then:
       - decode_json_fields:
           fields: [message]
@@ -43,10 +58,6 @@ processors:
             if (svc !== null) { event.Put("service.name", svc); }
             var trace = event.Get("mam.trace_id");   // lien log → trace (Grafana, source Jaeger)
             if (trace !== null) { event.Put("trace.id", trace); }
-          }
-          if (event.Get("service.name") === null) {
-            var compose = event.Get("container.labels.com_docker_compose_service");
-            if (compose !== null) { event.Put("service.name", compose); }
           }
           if (event.Get("log.level") === null) { infraLevel(event); }
         }

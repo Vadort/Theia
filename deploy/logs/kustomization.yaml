@@ -1,7 +1,0 @@
-# Objets Kibana (vue de données, recherches, tableau de bord « MAM — logs ») partagés par la pile Compose
-# (scripts/logs-setup.sh --dashboard) et Kubernetes (job observability-setup, composant observability).
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-configMapGenerator:
-  - name: kibana-objects
-    files: [kibana-objects.ndjson]
