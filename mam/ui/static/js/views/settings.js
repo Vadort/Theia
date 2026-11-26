@@ -32,6 +32,8 @@ export async function render({ api, main, signal }) {
       + '1920×1080, cadence de diffusion conservée (sinon 25 i/s), audio PCM 24 bits 48 kHz. Une vidéo déjà au format pivot n’est pas '
       + 'transcodée : l’original sert de pivot. Le transcodage passe par les conteneurs FFmpeg (8 au plus) et n’est lancé que si '
       + 'l’espace disque le permet.'),
+    h('p', { class: 'help', id: 'pv-proxy-note' }, 'Ce réglage ne change pas les proxys de visionnage : ils sont toujours en H.264 '
+      + 'dans un fichier MP4, lisible dans le navigateur, quel que soit le format pivot.'),
     h('fieldset', {}, h('legend', {}, 'Profil'),
       data.profiles.map((p) => option(p.id, p.label, p.description, sizeHint(p.mb_per_minute))),
       option('none', 'Aucun format pivot', 'Seuls la vignette et le proxy de visionnage sont produits.')),

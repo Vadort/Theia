@@ -24,6 +24,7 @@ from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout, Profile
 from mam.transcoder.remote import LauncherError, LauncherRunner
 from mam.transcoder.worker import Transcoder
 from test_launcher import TOKEN, FakeBackend
+from web_mp4 import WEB_MP4, web_probe
 
 
 class WritingBackend(FakeBackend):
@@ -135,7 +136,7 @@ def test_transcoder_respects_global_limit_and_queues_extra_jobs(tmp_path):
             waiting_seen.append(queue.stats("derive")["pending"])
         time.sleep(0.15)
         with open(args[-1], "wb") as f:
-            f.write(b"x" * 100)
+            f.write(WEB_MP4)
         with lock:
             current[0] -= 1
 
@@ -151,7 +152,7 @@ def test_transcoder_respects_global_limit_and_queues_extra_jobs(tmp_path):
     for asset_id in ids:
         queue.enqueue("derive", "proxy", asset_id)
     t = Transcoder(Session, Storage(), queue, Profile(), timeout=5, ffmpeg=ffmpeg,
-                   probe=lambda p, timeout: {"streams": [{"codec_type": "video", "width": 1, "height": 1}]})
+                   probe=web_probe)
     stop = threading.Event()
     worker = threading.Thread(target=run_workers, args=(queue, "derive", t.handle), kwargs={"concurrency": 5, "stop": stop, "slots": pool})
     import signal

@@ -367,6 +367,12 @@ Les exigences détaillées sont intégrées aux sections ci-dessus. À livrer pa
 - Tout média écrit sur un stockage par un **ingest** doit être automatiquement indexé dans le MAM. Prévoir aussi une réconciliation pour détecter les fichiers ajoutés, modifiés ou supprimés en dehors de l’application.
 - Éviter les doublons lors de l’indexation et conserver le lien entre chaque asset et son emplacement physique.
 - Dans **Paramètres**, permettre de choisir le **format pivot** utilisé par le MAM, avec **MXF** comme format souhaité par défaut.
+- Le format pivot reste configurable dans les paramètres ; MXF est le format souhaité par défaut.
+- Tous les proxys vidéo sont transcodés en **H.264**, dans un conteneur compatible navigateur (par exemple MP4).
+  Format pivot et format des proxys sont deux réglages distincts : quel que soit le format pivot, les proxys
+  sont en H.264.
+- Vérifier les paramètres FFmpeg et la compatibilité de lecture web, y compris pour les proxys en cours de
+  création. Ne pas présenter un proxy comme lisible tant que le fichier et son conteneur ne le permettent pas.
 - Prendre en charge la génération et la lecture de **proxys en cours de création** (*growing proxies*) lorsque le format et les outils utilisés le permettent. Signaler clairement les limites éventuelles du MXF ou du lecteur.
 - Sécuriser les identifiants de connexion aux stockages et contrôler les droits d’accès.
 - L’indexation et les transcodages doivent respecter les limites de ressources configurées, notamment **8 jobs FFmpeg au maximum**.
@@ -379,3 +385,11 @@ Les exigences détaillées sont intégrées aux sections ci-dessus. À livrer pa
 - Autoriser le déplacement d’un asset vers un dossier ou un sous-dossier, tout en conservant les métadonnées et le lien vers le fichier sur le stockage.
 - Appliquer les droits définis pour chaque dossier : accès interdit, lecture seule ou modification.
 - Prévoir une navigation claire dans l’arborescence et des états vides, erreurs et confirmations.
+- 
+- ### Format pivot et transcodage des proxys
+
+- Le **format pivot du MAM** reste configurable dans les paramètres, avec **MXF** comme format souhaité par défaut.
+- Tous les proxys vidéo générés par le MAM doivent être encodés en **H.264**.
+- Le conteneur du proxy doit être compatible avec la lecture dans le navigateur, par exemple **MP4**, avec un encodage H.264 adapté au lecteur web.
+- Ne pas confondre le format pivot des médias avec le format des proxys : le format pivot ne doit pas modifier l’exigence H.264 pour les proxys.
+- Vérifier la compatibilité des proxys en cours de création (*growing proxies*) avec FFmpeg, le conteneur choisi et le lecteur web. Afficher un état clair si un proxy n’est pas encore lisible.

@@ -20,7 +20,7 @@ from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
 from mam.runner import run_workers
 from mam.storage import S3Storage, get_storage
-from mam.transcoder.ffmpeg import FFmpegError, Profile, proxy_args, run_ffmpeg, thumbnail_args
+from mam.transcoder.ffmpeg import FFmpegError, Profile, proxy_args, run_ffmpeg, thumbnail_args, web_playback_problem
 
 log = logging.getLogger("mam.transcoder")
 QUEUE = "derive"
@@ -110,7 +110,7 @@ class Transcoder:
                         self.storage.download(asset.storage_key, f)
                     self._render(kind, src, dst, media_kind, asset.duration_seconds, deriv.id)
                     size = os.path.getsize(dst)
-                    width, height = self._dimensions(dst)
+                    width, height = self._proxy_dimensions(dst) if kind is DerivativeKind.PROXY else self._dimensions(dst)
                     with open(dst, "rb") as f:
                         self.storage.put(deriv.storage_key, f, content_type)
             except (PermanentError, FFmpegError) as exc:
@@ -253,6 +253,18 @@ class Transcoder:
         except ProbeError as exc:
             raise PermanentError(f"dérivé illisible : {exc}") from exc
         video = next((s for s in streams if s.get("codec_type") == "video"), {})
+        return video.get("width"), video.get("height")
+
+    def _proxy_dimensions(self, path: str) -> tuple[int | None, int | None]:
+        """Le proxy n'est déclaré prêt (lisible) que si le fichier et son conteneur le permettent dans un navigateur."""
+        try:
+            info = self.probe(path, self.timeout)
+        except ProbeError as exc:
+            raise PermanentError(f"proxy illisible : {exc}") from exc
+        problem = web_playback_problem(info, path)
+        if problem:
+            raise PermanentError(f"proxy non lisible dans un navigateur : {problem}")
+        video = next(s for s in info["streams"] if s.get("codec_type") == "video")
         return video.get("width"), video.get("height")
 
     @staticmethod

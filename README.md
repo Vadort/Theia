@@ -49,7 +49,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `FFMPEG_TIMEOUT_SECONDS` | durée maximale d'un appel FFmpeg (défaut 600) ; au-delà la tâche est retentée |
 | `MAX_DERIVATIVE_BYTES` | taille maximale d'un dérivé (défaut 209715200 = 200 Mo) ; au-delà, échec définitif |
 | `THUMBNAIL_WIDTH` | largeur maximale de la vignette JPEG (défaut 320) |
-| `PROXY_MAX_HEIGHT` / `PROXY_VIDEO_CODEC` / `PROXY_CRF` / `PROXY_PRESET` / `PROXY_AUDIO_BITRATE` | profil du proxy MP4 (défauts 720, libx264, 28, veryfast, 128k) |
+| `PROXY_MAX_HEIGHT` / `PROXY_VIDEO_CODEC` / `PROXY_CRF` / `PROXY_PRESET` / `PROXY_AUDIO_BITRATE` | profil du proxy MP4 H.264 (défauts 720, libx264, 28, veryfast, 128k). `PROXY_VIDEO_CODEC` n'accepte que `libx264` (proxys toujours en H.264) et `PROXY_MAX_HEIGHT` est compris entre 144 et 1080 ; une autre valeur empêche le transcoder de démarrer |
 | `INDEXER_CPUS` / `INDEXER_MEMORY` | limites Compose du conteneur indexer (défauts 0.5, 256m) |
 | `TRANSCODER_CPUS` / `TRANSCODER_MEMORY` | limites Compose de chaque conteneur transcoder (défauts 2, 1g) |
 | `FFMPEG_RUNNER` / `LAUNCHER_TOKEN` / `FFMPEG_MAX_CONTAINERS` / `FFMPEG_CONTAINER_CPUS` / `FFMPEG_CONTAINER_MEMORY` / `FFMPEG_CONTAINER_PIDS` / `DOCKER_GID` | jobs FFmpeg en conteneurs dédiés, voir « Jobs FFmpeg en conteneurs dédiés » |
@@ -509,7 +509,7 @@ Ports : Compose publie `INGEST_PORT_MIN`–`INGEST_PORT_MAX`/**UDP** sur `INGEST
 
 ## Format pivot
 
-Version normalisée (mezzanine) de chaque vidéo, produite **à côté de l'original, toujours conservé tel quel**. Choix dans **Paramètres** (administrateurs, audité) ; **MXF par défaut**. Tests : `tests/test_pivot.py` (dont un vrai transcodage MXF XDCAM HD422), parcours e2e « Format pivot ».
+Version normalisée (mezzanine) de chaque vidéo, produite **à côté de l'original, toujours conservé tel quel**. Choix dans **Paramètres** (administrateurs, audité) ; **MXF par défaut**. Ce réglage ne concerne pas les proxys de lecture, qui restent **toujours en H.264 dans un MP4** (voir « Traitement vidéo »). Tests : `tests/test_pivot.py` (dont un vrai transcodage MXF XDCAM HD422), parcours e2e « Format pivot ».
 
 | Profil | Conteneur / codec | Taille indicative |
 |---|---|---|
@@ -676,7 +676,8 @@ deploy/k8s/
   - Arrêt propre sur SIGTERM, après la tâche en cours. Le worker reprend aussi les tâches abandonnées par un autre worker (toutes les 30 s).
 - Transcoder (`python -m mam.transcoder.worker`) : quand l'indexer termine, il met en file une vignette (vidéo ou image) et un proxy (vidéo seulement).
   - Vignette JPEG : image prise à 10 % de la durée d'une vidéo (repli sur la première image), ou l'image elle-même.
-  - Proxy MP4 H.264/AAC, hauteur limitée par `PROXY_MAX_HEIGHT`.
+  - Proxy **toujours H.264 dans un MP4**, lisible par les navigateurs, **quel que soit le format pivot** choisi dans « Paramètres » (deux réglages distincts : le pivot est un fichier de travail MXF/MOV, le proxy sert à la lecture web). Paramètres FFmpeg : H.264 profil High, 4:2:0 8 bits (`yuv420p`), largeur et hauteur paires, hauteur limitée par `PROXY_MAX_HEIGHT`, désentrelacement des seules images entrelacées (sources 1080i), première piste audio en AAC stéréo 48 kHz, index en tête (`+faststart`) pour lire et se déplacer avant la fin du téléchargement.
+  - **Un proxy n'est déclaré prêt (et le lecteur affiché) que s'il est réellement lisible** : après l'encodage, ffprobe vérifie le conteneur MP4, la vidéo H.264 (Baseline, Main ou High) en `yuv420p`, des dimensions paires, un audio AAC ou absent, et la place de l'index MP4 (`moov` avant `mdat`). Sinon le job passe en échec avec la raison (« proxy non lisible dans un navigateur : … »), relançable, et rien n'est publié. Tests : `tests/test_transcoder.py` (sources MXF MPEG-2 4:2:2 entrelacé + PCM 4 canaux et ProRes 10 bits réellement transcodées).
   - Chaque dérivé a sa ligne `derivatives` et une clé fixe `derivatives/{asset_id}/{thumbnail.jpg|proxy.mp4}` : un nouveau traitement écrase le même objet, sans doublon.
   - Échec FFmpeg, sortie vide ou trop volumineuse : `failed` sans nouvelle tentative. Délai dépassé, stockage ou base indisponible : nouvelle tentative, puis `failed` après `TASK_MAX_RETRIES`.
   - Type de média non pris en charge : tâche ignorée, la file n'est pas bloquée.

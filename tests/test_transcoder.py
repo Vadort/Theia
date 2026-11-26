@@ -15,6 +15,7 @@ from mam.queue import TaskQueue
 from mam.storage import StorageError
 from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout, Profile, proxy_args, run_ffmpeg, thumbnail_args
 from mam.transcoder.worker import Transcoder, derivative_key
+from web_mp4 import WEB_MP4, web_probe
 
 PROFILE = Profile(max_output_bytes=10_000)
 
@@ -32,7 +33,7 @@ class FakeStorage:
         self.objects[key] = (fileobj.read(), content_type)
 
 
-def fake_ffmpeg(output=b"x" * 100, calls=None, error=None, progress=None):
+def fake_ffmpeg(output=WEB_MP4, calls=None, error=None, progress=None):
     def run(args, timeout, on_progress=None, duration=None):
         if calls is not None:
             calls.append(args)
@@ -47,7 +48,7 @@ def fake_ffmpeg(output=b"x" * 100, calls=None, error=None, progress=None):
 
 
 def fake_probe(path, timeout):
-    return {"streams": [{"codec_type": "video", "width": 320, "height": 180}]}
+    return web_probe(path, timeout)
 
 
 @pytest.fixture
@@ -92,7 +93,7 @@ def test_thumbnail_ready(env):
     run_one(make(env, storage, fake_ffmpeg(calls=calls)), queue, "thumbnail", asset_id)
     [d] = derivatives(Session)
     assert d.kind is DerivativeKind.THUMBNAIL and d.status is DerivativeStatus.READY
-    assert (d.format, d.width, d.height, d.size_bytes, d.attempts) == ("jpeg", 320, 180, 100, 1)
+    assert (d.format, d.width, d.height, d.size_bytes, d.attempts) == ("jpeg", 320, 180, len(WEB_MP4), 1)
     assert d.storage_key == f"derivatives/{asset_id}/thumbnail.jpg"
     assert storage.objects[d.storage_key][1] == "image/jpeg"
     assert calls[0][:2] == ["-ss", "2.000"]  # 10 % de 20 s
@@ -175,7 +176,10 @@ def test_storage_error_is_retried(env):
 
 def test_args_are_lists_with_limits():
     args = proxy_args("/w/source", "/w/proxy.mp4", Profile(threads=3, proxy_max_height=480, max_output_bytes=99))
-    assert "scale=-2:'min(480,ih)'" in args
+    assert "yadif=deint=interlaced,scale=-2:'trunc(min(480,ih)/2)*2'" in args
+    assert args[args.index("-c:v") + 1] == "libx264" and args[args.index("-profile:v") + 1] == "high"
+    assert args[args.index("-pix_fmt") + 1] == "yuv420p" and args[args.index("-c:a") + 1] == "aac"
+    assert args[args.index("-movflags") + 1] == "+faststart" and args[-3:-1] == ["-f", "mp4"]
     assert args[args.index("-threads") + 1] == "3" and args[args.index("-fs") + 1] == "99"
     assert args[-1] == "/w/proxy.mp4"
     assert all(isinstance(a, str) for a in thumbnail_args("/w/source", "/w/t.jpg", Profile(), 1.5))
@@ -228,7 +232,7 @@ def test_proxy_progress_written_while_processing(env):
             with Session() as s:
                 seen.append(s.query(Derivative).one().progress)
         with open(args[-1], "wb") as f:
-            f.write(b"x" * 100)
+            f.write(WEB_MP4)
 
     run_one(make(env, ffmpeg=spy_ffmpeg), queue, "proxy", asset_id)
     assert seen[0] == 1 and 30 in seen and 75 in seen and max(seen) == 99  # paliers ; 100 réservé à la fin
@@ -297,3 +301,97 @@ def test_real_ffmpeg_thumbnail_falls_back_when_seek_fails(env, tmp_path):
     run_one(t, queue, "thumbnail", asset_id)
     [d] = derivatives(Session)
     assert d.status is DerivativeStatus.READY and (d.width, d.height) == (160, 120)
+
+
+# --- Proxys toujours H.264 / MP4 lisibles dans un navigateur, indépendants du format pivot ---------------------
+
+def test_proxy_codec_is_always_h264():
+    with pytest.raises(ValueError, match="H.264"):
+        Profile(proxy_video_codec="libx265")
+    with pytest.raises(ValueError, match="PROXY_MAX_HEIGHT"):
+        Profile(proxy_max_height=2160)
+
+
+def test_proxy_args_do_not_depend_on_pivot_setting(env):
+    from mam.models import AppSetting
+    Session, _ = env
+    before = proxy_args("/w/s", "/w/p.mp4", PROFILE)
+    with Session() as s:
+        s.add(AppSetting(key="pivot", value={"profile": "mov_prores_422", "auto": True}))
+        s.commit()
+    assert proxy_args("/w/s", "/w/p.mp4", PROFILE) == before
+
+
+@pytest.mark.parametrize("change, reason", [
+    (lambda p: p["format"].update(format_name="mxf"), "conteneur mxf"),
+    (lambda p: p["streams"][0].update(codec_name="mpeg2video"), "vidéo mpeg2video"),
+    (lambda p: p["streams"][0].update(profile="High 4:2:2"), "profil H.264"),
+    (lambda p: p["streams"][0].update(pix_fmt="yuv422p"), "échantillonnage"),
+    (lambda p: p["streams"][0].update(height=181), "dimensions impaires"),
+    (lambda p: p["streams"][1].update(codec_name="pcm_s24le"), "audio pcm_s24le"),
+    (lambda p: p["streams"].pop(0), "aucune piste vidéo"),
+])
+def test_proxy_not_ready_unless_browser_playable(env, change, reason):
+    Session, queue = env
+    asset_id = add_asset(Session)
+    storage = FakeStorage()
+
+    def probe(path, timeout):
+        p = web_probe(path, timeout)
+        change(p)
+        return p
+    t = Transcoder(Session, storage, queue, PROFILE, timeout=5, ffmpeg=fake_ffmpeg(), probe=probe)
+    run_one(t, queue, "proxy", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.FAILED and "non lisible dans un navigateur" in d.error and reason in d.error
+    assert not storage.objects                      # rien n'est publié comme lisible
+
+
+def test_proxy_with_index_after_data_is_refused(env, tmp_path):
+    from mam.transcoder.ffmpeg import moov_before_mdat
+    from web_mp4 import _box
+    late = _box(b"ftyp", b"isom\x00\x00\x02\x00") + _box(b"mdat", b"\x00" * 60) + _box(b"moov", b"\x00" * 16)
+    (tmp_path / "late.mp4").write_bytes(late)
+    (tmp_path / "ok.mp4").write_bytes(WEB_MP4)
+    (tmp_path / "cut.mp4").write_bytes(WEB_MP4[:20])
+    assert moov_before_mdat(str(tmp_path / "ok.mp4"))
+    assert not moov_before_mdat(str(tmp_path / "late.mp4")) and not moov_before_mdat(str(tmp_path / "cut.mp4"))
+    Session, queue = env
+    asset_id = add_asset(Session)
+    run_one(make(env, ffmpeg=fake_ffmpeg(output=late)), queue, "proxy", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.FAILED and "index MP4" in d.error
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg absent")
+@pytest.mark.parametrize("source, size, expect", [
+    # MXF XDCAM-like : MPEG-2 4:2:2 entrelacé, PCM 24 bits 4 canaux, hauteur impaire après réduction
+    (["-f", "lavfi", "-i", "testsrc=duration=2:size=720x481:rate=25", "-f", "lavfi",
+      "-i", "sine=duration=2:sample_rate=48000", "-filter_complex", "[1:a]pan=4c|c0=c0|c1=c0|c2=c0|c3=c0[a]",
+      "-map", "0:v", "-map", "[a]", "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-flags", "+ilme+ildct",
+      "-vf", "setfield=tff", "-c:a", "pcm_s24le", "-f", "mxf"], "src.mxf", (480, 480)),
+    # ProRes 10 bits sans audio, largeur impaire
+    (["-f", "lavfi", "-i", "testsrc=duration=2:size=641x360:rate=30", "-c:v", "prores_ks", "-profile:v", "2",
+      "-pix_fmt", "yuv422p10le"], "src.mov", (640, 360)),
+])
+def test_real_proxy_is_browser_playable_from_pro_sources(env, tmp_path, source, size, expect):
+    from mam.indexer.probe import run_ffprobe
+    from mam.transcoder.ffmpeg import web_playback_problem
+    src = tmp_path / size
+    subprocess.run(["ffmpeg", "-v", "error", *source, str(src)], check=True, timeout=60)
+    Session, queue = env
+    asset_id = add_asset(Session, duration=2.0)
+    storage = FakeStorage(source=src.read_bytes())
+    t = Transcoder(Session, storage, queue, Profile(threads=1, proxy_max_height=720), timeout=60, probe=run_ffprobe)
+    run_one(t, queue, "proxy", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.READY, d.error
+    out = tmp_path / "proxy.mp4"
+    out.write_bytes(storage.objects[derivative_key(uuid.UUID(asset_id), DerivativeKind.PROXY)][0])
+    info = run_ffprobe(str(out), 30)
+    assert web_playback_problem(info, str(out)) is None
+    v = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert (v["codec_name"], v["profile"], v["pix_fmt"]) == ("h264", "High", "yuv420p")
+    assert (v["width"] % 2, v["height"] % 2) == (0, 0) and v.get("field_order", "progressive") == "progressive"
+    audio = [s for s in info["streams"] if s["codec_type"] == "audio"]
+    assert all((a["codec_name"], a["channels"], a["sample_rate"]) == ("aac", 2, "48000") for a in audio)

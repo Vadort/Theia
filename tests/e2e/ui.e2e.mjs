@@ -513,8 +513,16 @@ await step('Format pivot : MXF par défaut, pivot produit et téléchargeable, c
   await click('Régénérer au format actuel');
   await waitFor('[...document.querySelectorAll(".steps li")].some(li => li.innerText.includes("Format pivot") && li.innerText.includes("Prêt") && li.innerText.includes("ProRes"))', 'pivot ProRes prêt', 90000);
   await shot('16c-pivot-regenere');
+  // le proxy reste un MP4 H.264 lisible par le navigateur, quel que soit le format pivot
+  await js('document.querySelector("video")?.load(); true');
+  await waitFor('(v => v && v.readyState >= 1 && v.videoWidth > 0 && !v.error)(document.querySelector("video"))', 'proxy lu par le navigateur', 30000);
+  const proxy = await js(`(async () => { const v = document.querySelector("video"); const r = await fetch(v.currentSrc, {headers: {Range: "bytes=0-63"}});
+    const b = new Uint8Array(await r.arrayBuffer()); return r.status + ":" + r.headers.get("content-type") + ":" + String.fromCharCode(...b.slice(4, 8))
+      + ":" + document.createElement("video").canPlayType('video/mp4; codecs="avc1.640028"'); })()`);
+  assert(/^206:video\/mp4:ftyp:(probably|maybe)$/.test(proxy), `proxy : ${proxy}`);
   await go('#/admin/settings');
   await waitFor('document.querySelector("#pv-mxf_xdcam_hd422")', 'profils 2');
+  assert((await text()).includes('toujours en H.264'), 'note : proxys indépendants du format pivot');
   await js('document.querySelector("#pv-mxf_xdcam_hd422").click(); document.querySelector("#pv-auto").checked = true; document.querySelector("main form").requestSubmit(); true');
   await waitFor('document.querySelector("main").innerText.includes("génération automatique")', 'retour au profil par défaut');
 });
