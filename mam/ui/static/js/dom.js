@@ -1,6 +1,7 @@
 // Composants d'interface réutilisables. Le texte est toujours inséré via textContent
 // (jamais innerHTML) : aucune donnée serveur ne peut injecter de HTML.
 import { statusLabel } from './format.js';
+import { icon } from './icons.js';
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -44,12 +45,17 @@ export function pageHeader(title, ...extra) {
   return h('div', { class: 'page-header' }, h('h1', { tabindex: '-1', id: 'page-title' }, title), ...extra);
 }
 
-const STATE_ICONS = { loading: '⏳', empty: '∅', error: '⚠', denied: '⛔', offline: '⇌', info: 'ℹ' };
+/** Bouton ou lien avec pictogramme (le texte reste le nom accessible ; l'icône est décorative). */
+export function iconButton(label, name, attrs = {}) {
+  return h(attrs.href ? 'a' : 'button', { type: attrs.href ? null : 'button', class: 'btn', ...attrs }, icon(name), label);
+}
+
+const STATE_ICONS = { empty: 'empty', error: 'alert', denied: 'lock', offline: 'wifi', info: 'info' };
 
 export function stateBox({ kind = 'info', title, message, actions = [] }) {
   const role = kind === 'error' || kind === 'denied' || kind === 'offline' ? 'alert' : 'status';
   return h('section', { class: `state state-${kind}`, role },
-    h('span', { class: 'state-icon', 'aria-hidden': 'true' }, STATE_ICONS[kind] || ''),
+    h('span', { class: 'state-icon', 'aria-hidden': 'true' }, icon(STATE_ICONS[kind] || 'info', { size: 20 })),
     h('div', {},
       title ? h('p', { class: 'state-title' }, title) : null,
       message ? h('p', {}, message) : null,

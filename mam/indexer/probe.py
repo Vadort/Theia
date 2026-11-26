@@ -55,7 +55,9 @@ def summarize(probe: dict) -> tuple[str, float | None, dict]:
         kind = "unknown"
 
     duration = _float(fmt.get("duration")) if kind in ("video", "audio") else None
-    keep = ("codec_type", "codec_name", "width", "height", "sample_rate", "channels", "bit_rate")
+    # r_frame_rate : cadence (timecode SMPTE du lecteur) ; field_order : entrelacement (1080i).
+    keep = ("codec_type", "codec_name", "width", "height", "sample_rate", "channels", "bit_rate", "r_frame_rate",
+            "field_order", "pix_fmt", "profile")
     metadata = {
         "detected_kind": kind,
         "format_name": format_name,

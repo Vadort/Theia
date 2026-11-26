@@ -406,3 +406,22 @@ Les exigences détaillées sont intégrées aux sections ci-dessus. À livrer pa
 - Relier la supervision aux logs Elasticsearch/Kibana et aux traces Jaeger lorsque possible, avec des liens permettant de passer d’un service ou d’une alerte aux logs et traces correspondants.
 - Ajouter des alertes configurables pour les pannes, ressources saturées, erreurs répétées, tâches bloquées et retards d’indexation ou de transcodage.
 - Provisionner automatiquement les sources de données, tableaux de bord et alertes au déploiement. Ne pas intégrer de secrets ou mots de passe en clair.
+- ### Optimisation des performances et des conteneurs
+
+- Analyse les performances de bout en bout : API, base de données, Elasticsearch, Redis, indexation, chargement des médias et tâches de transcodage.
+- Identifie les vrais goulots d’étranglement avant de modifier le code. Évite les optimisations spéculatives et préserve le comportement fonctionnel.
+- Réduis la taille des images de conteneurs : images multi-stage, base minimale adaptée, dépendances de build séparées des dépendances d’exécution, suppression des fichiers et outils inutiles.
+- Exécute les services avec un utilisateur non privilégié et conserve uniquement les binaires et bibliothèques nécessaires.
+- Définis des limites et demandes de ressources Kubernetes cohérentes, notamment pour les workers FFmpeg. Ne dépasse jamais la limite de 8 transcodages simultanés déjà spécifiée.
+- Mesure et documente les résultats avant/après : taille des images, temps de démarrage et indicateurs de performance pertinents.
+- Vérifie que le déploiement continue de fonctionner sous Minikube et Kubernetes.
+
+### Refonte UI/UX pour un environnement de production TV
+
+- Refonte l’interface pour qu’elle soit fluide, professionnelle, cohérente et ergonomique pour des personnes travaillant au quotidien dans la télévision et la production audiovisuelle.
+- Conçois les parcours autour des tâches réelles : rechercher et parcourir les médias, consulter un asset, prévisualiser les vidéos, gérer les dossiers et leurs droits, suivre les jobs, relancer un job en échec et surveiller les proxys et vignettes.
+- Priorise une navigation claire, une densité d’information maîtrisée et l’accès rapide aux actions fréquentes, y compris au clavier et par clic droit lorsque prévu.
+- Affiche distinctement les états de chargement, succès, absence de résultat, erreur, permissions insuffisantes et média indisponible. Fournis des messages compréhensibles et des actions de récupération.
+- Assure une prévisualisation fiable des médias disponibles et indique clairement quand un proxy, une vignette ou un original n’est pas encore prêt.
+- Harmonise les composants, tableaux, filtres, menus, formulaires, icônes, couleurs, typographie et notifications. Respecte l’accessibilité, le contraste et les différentes tailles d’écran utiles en environnement professionnel.
+- Ne retire aucune fonctionnalité existante sans remplacement validé. Ajoute ou adapte les tests UI et documente les principaux parcours.

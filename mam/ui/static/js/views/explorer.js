@@ -7,6 +7,7 @@ import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState
 import { accessLabel, formatBytes, formatDate, mediaTypeLabel } from '../format.js';
 import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
 import { folderById, refreshFolders } from '../store.js';
+import { icon } from '../icons.js';
 
 const PAGE = 100;
 
@@ -69,9 +70,9 @@ export async function render(ctx) {
       'aria-expanded': n.children.length ? String(open) : null, onclick: () => navigate('/folders', { id: n.id }) },
       h('span', { class: 'twisty', 'aria-hidden': 'true', onclick: (e) => { if (!n.children.length) return; e.stopPropagation(); toggle(n.id); } },
         n.children.length ? (open ? '▾' : '▸') : ''),
-      h('span', { class: 'folder-icon', 'aria-hidden': 'true' }, n.id === current?.id || open ? '📂' : '📁'),
+      h('span', { class: 'folder-icon', 'aria-hidden': 'true' }, icon('folder', { size: 16 })),
       h('span', { class: 'folder-name' }, n.name),
-      f && !can(f.rights, 'edit') ? h('span', { class: 'lock', title: accessLabel(f), 'aria-label': `(${accessLabel(f)})` }, '🔒') : null);
+      f && !can(f.rights, 'edit') ? h('span', { class: 'lock', title: accessLabel(f), 'aria-label': `(${accessLabel(f)})` }, icon('lock', { size: 14 })) : null);
     dropTarget(btn, n.id);
     return h('li', { role: 'none' }, btn, n.children.length && open ? h('ul', { role: 'group' }, n.children.map((c) => treeItem(c, level + 1))) : null);
   };
@@ -217,7 +218,7 @@ export async function render(ctx) {
             formMessage(msg, 'ok', `Dossier « ${f.name} » créé.`);
             announce(`Dossier ${f.name} créé.`);
             await reload(current ? current.id : f.id);
-          } }) }, '📁＋ Nouveau dossier'),
+          } }) }, icon('folder'), 'Nouveau dossier'),
     ];
     if (current) {
       buttons.push(h('button', { type: 'button', class: 'btn', id: 'rename-folder', disabled: !current.can_rename,
@@ -227,7 +228,7 @@ export async function render(ctx) {
             await api.renameFolder(current.id, name);
             formMessage(msg, 'ok', `Dossier renommé en « ${name} ».`);
             await reload(current.id);
-          } }) }, '✎ Renommer'));
+          } }) }, icon('move'), 'Renommer'));
       buttons.push(h('button', { type: 'button', class: 'btn btn-danger requires-online', id: 'delete-folder', disabled: !current.can_rename,
         title: current.can_rename ? null : '« Modification » requise sur ce dossier et sur son dossier parent',
         onclick: async () => {
@@ -241,7 +242,7 @@ export async function render(ctx) {
             announce(`Dossier ${current.name} supprimé.`);
             await reload(parent?.id);
           } catch (err) { formMessage(msg, 'error', `Suppression impossible : ${err.message}`); }
-        } }, '🗑 Supprimer'));
+        } }, icon('trash'), 'Supprimer'));
       if (can(current.rights, 'admin')) buttons.push(h('a', { class: 'btn btn-quiet', href: `#/admin/folders?id=${current.id}` }, 'Gérer les accès'));
     }
     return h('div', { class: 'actions explorer-toolbar', role: 'toolbar', 'aria-label': 'Actions sur le dossier' }, buttons);
@@ -266,14 +267,14 @@ export async function render(ctx) {
     const children = state.folders.filter((f) => f.parent_id === current.id).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
     const folderTiles = children.length ? h('ul', { class: 'folder-tiles', 'aria-label': 'Sous-dossiers' }, children.map((f) =>
       h('li', {}, dropTarget(h('a', { class: 'card folder-tile', href: `#/folders?id=${f.id}` },
-        h('span', { class: 'folder-icon big', 'aria-hidden': 'true' }, '📁'), h('span', {}, f.name),
+        h('span', { class: 'folder-icon big', 'aria-hidden': 'true' }, icon('folder', { size: 34 })), h('span', {}, f.name),
         !can(f.rights, 'edit') ? h('span', { class: 'help' }, accessLabel(f)) : null), f.id)))) : null;
     const editable = can(current.rights, 'edit');
     const rows = items.map((a) => {
       const box = editable ? h('input', { type: 'checkbox', 'aria-label': `Sélectionner « ${a.title} »`, checked: selected.has(a.id),
         onchange: (e) => { if (e.target.checked) selected.add(a.id); else selected.delete(a.id); drawSelection(); } }) : null;
       const tr = h('tr', { 'data-asset': a.id },
-        h('td', {}, box), h('td', {}, h('span', { 'aria-hidden': 'true' }, '🎞 '), h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono' }, a.filename)),
+        h('td', {}, box), h('td', {}, h('span', { 'aria-hidden': 'true' }, icon('media', { size: 15 }), ' '), h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono' }, a.filename)),
         h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status)), h('td', { class: 'num' }, formatBytes(a.size_bytes)), h('td', {}, formatDate(a.created_at)));
       if (editable) {
         tr.setAttribute('draggable', 'true');

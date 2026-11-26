@@ -1,40 +1,72 @@
-// Bibliothèque : dossiers, recherche, filtres, tri, pagination serveur, vues liste / vignettes.
+// Médias : arborescence, recherche et filtres sur une ligne (filtres actifs retirables), liste avec
+// vignettes ou mosaïque, panneau d'aperçu (lecture du proxy, informations clés) sans quitter la liste,
+// navigation au clavier (↑ ↓ sélection, Entrée ouvre la fiche, Échap ferme l'aperçu), glisser-déposer
+// vers un dossier. Pagination, filtres et tri côté serveur (API) ; droits revérifiés par l'API.
 import { mediaUrl } from '../api.js';
-import { announce, errorState, field, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
-import { accessLabel, formatBytes, formatDate, formatDuration, mediaTypeLabel, pageInfo } from '../format.js';
+import { announce, errorState, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, mediaTypeLabel, pageInfo, statusLabel } from '../format.js';
+import { icon } from '../icons.js';
 import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
+import { attachPlayer, parseFps } from '../player.js';
 import { folderById, mediaToken } from '../store.js';
+import { previewState } from './asset.js';
 
 const PAGE_SIZE = 24;
 const VIEW_KEY = 'mam.libraryView';
-const SORTS = [['', 'Par défaut'], ['relevance', 'Pertinence'], ['newest', 'Plus récents'], ['oldest', 'Plus anciens'], ['title', 'Titre (A→Z)']];
-const TYPES = [['', 'Tous les types'], ['video', 'Vidéo'], ['audio', 'Audio'], ['image', 'Image'], ['application', 'Document']];
-const STATUSES = [['', 'Tous les statuts'], ['pending', 'En attente'], ['processing', 'En cours'], ['indexed', 'Indexé'], ['failed', 'En échec']];
+export const SORTS = [['', 'Tri par défaut'], ['relevance', 'Pertinence'], ['newest', 'Plus récents'], ['oldest', 'Plus anciens'], ['title', 'Titre (A→Z)']];
+export const TYPES = [['', 'Tous les types'], ['video', 'Vidéo'], ['audio', 'Audio'], ['image', 'Image'], ['application', 'Document']];
+export const STATUSES = [['', 'Tous les statuts'], ['pending', 'En attente'], ['processing', 'En cours'], ['indexed', 'Indexé'], ['failed', 'En échec']];
+const TYPE_ICON = { Vidéo: 'media', Audio: 'activity', Image: 'grid', Document: 'list' };
 
 function preferredView(params) {
   if (params.view === 'grid' || params.view === 'list') return params.view;
   try { return localStorage.getItem(VIEW_KEY) || 'list'; } catch { return 'list'; }
 }
 
-const select = (name, options, value, label) => field({ label,
-  input: h('select', { name }, options.map(([v, l]) => h('option', { value: v, selected: v === (value || '') }, l))) });
+/** Filtres actifs affichés en pastilles retirables : [{ key, label }]. Fonction pure (testée). */
+export function activeFilters(params) {
+  const label = (list, v) => (list.find(([k]) => k === v) || [v, v])[1];
+  const out = [];
+  if (params.q) out.push({ key: 'q', label: `« ${params.q} »` });
+  if (params.type) out.push({ key: 'type', label: label(TYPES, params.type) });
+  if (params.status) out.push({ key: 'status', label: label(STATUSES, params.status) });
+  if (params.sort) out.push({ key: 'sort', label: label(SORTS, params.sort) });
+  return out;
+}
+
+/** Index de la sélection après une touche ↑ ↓ Début Fin (bornée). Fonction pure (testée). */
+export function moveSelection(index, key, count) {
+  if (!count) return -1;
+  if (key === 'ArrowDown') return Math.min(count - 1, index + 1);
+  if (key === 'ArrowUp') return Math.max(0, index < 0 ? 0 : index - 1);
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return index;
+}
+
+const compactSelect = (name, options, value, label) => {
+  const id = `flt-${name}`;
+  return h('div', { class: 'field' }, h('label', { for: id, class: 'visually-hidden' }, label),
+    h('select', { name, id }, options.map(([v, l]) => h('option', { value: v, selected: v === (value || '') }, l))));
+};
 
 export async function render({ api, state, params, main, signal, navigate }) {
   const page = Math.max(1, Number(params.page) || 1);
   const view = preferredView(params);
   const folder = params.folder ? folderById(params.folder) : null;
   const go = (changes) => navigate('/library', { ...params, page: undefined, ...changes });
+  const cleanups = [];
 
   const canUploadHere = folder ? can(folder.rights, 'upload') : state.folders.some((f) => can(f.rights, 'upload'));
   const header = pageHeader(folder ? `Médias — ${folder.name}` : 'Médias',
     folder && folder.access ? h('span', { class: `badge badge-access badge-${folder.access}`, title: 'Votre accès à ce dossier' },
       `Votre accès : ${accessLabel(folder)}`) : null,
-    canUploadHere ? h('a', { class: 'btn btn-primary', href: `#/upload${folder ? `?folder=${folder.id}` : ''}` }, 'Déposer ici') : null);
+    canUploadHere ? h('a', { class: 'btn btn-primary', href: `#/upload${folder ? `?folder=${folder.id}` : ''}` }, icon('upload'), 'Déposer ici') : null);
 
   if (!state.folders.length) {
     replace(main, header, stateBox({ kind: 'info', title: 'Aucun dossier accessible',
       message: 'Vous n’avez encore accès à aucun dossier. Demandez un accès (Lecture seule ou Modification) à un administrateur ou au responsable d’un dossier.' }));
-    return;
+    return undefined;
   }
 
   // --- Arborescence (et cibles du glisser-déposer) ---
@@ -69,7 +101,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     btn.addEventListener('dragover', (e) => {
       if (!dragged) return;
       if (canMoveTo(dragged, folderById(folderNode.id), state.folders)) {
-        e.preventDefault();               // dépôt autorisé
+        e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
         btn.classList.add('drop-hover');
       } else {
@@ -102,54 +134,168 @@ export async function render({ api, state, params, main, signal, navigate }) {
   };
   const node = (n) => h('li', {},
     dropTarget(h('button', { type: 'button', 'data-folder': n.id, 'aria-current': n.id === params.folder ? 'true' : null,
-      onclick: () => go({ folder: n.id }) }, n.name), n),
+      onclick: () => go({ folder: n.id }) }, icon('folder', { size: 16 }), n.name), n),
     n.children.length ? h('ul', {}, n.children.map(node)) : null);
   treeNav.append(h('ul', { class: 'tree' },
     h('li', {}, h('button', { type: 'button', 'aria-current': params.folder ? null : 'true', onclick: () => go({ folder: undefined }) },
-      'Tous mes dossiers')),
+      icon('media', { size: 16 }), 'Tous mes dossiers')),
     buildTree(state.folders).map(node)));
 
-  // --- Recherche et filtres ---
-  const q = h('input', { type: 'search', name: 'q', value: params.q || '', placeholder: 'Titre, nom de fichier…' });
-  const form = h('form', { role: 'search', class: 'card', 'aria-label': 'Rechercher des médias' },
+  // --- Recherche et filtres (une ligne) ---
+  const q = h('input', { type: 'search', name: 'q', id: 'flt-q', value: params.q || '', placeholder: 'Titre, nom de fichier, premiers mots…',
+    'aria-describedby': 'flt-help', autocomplete: 'off' });
+  const filters = activeFilters(params);
+  const form = h('form', { role: 'search', class: 'card filter-bar', 'aria-label': 'Rechercher des médias' },
     h('div', { class: 'filters' },
-      field({ label: 'Rechercher', input: q, help: 'Début du nom ou premiers mots (« reu », « réunion éq ») ; majuscules et accents indifférents.' }),
-      select('type', TYPES, params.type, 'Type'),
-      select('status', STATUSES, params.status, 'Statut'),
-      select('sort', SORTS, params.sort, 'Tri')),
-    h('div', { class: 'actions' },
-      h('button', { type: 'submit', class: 'btn btn-primary' }, 'Rechercher'),
-      (params.q || params.type || params.status || params.sort)
-        ? h('a', { class: 'btn btn-quiet', href: `#/library${params.folder ? `?folder=${params.folder}` : ''}` }, 'Effacer les filtres') : null));
+      h('div', { class: 'search-field' }, h('label', { for: 'flt-q', class: 'visually-hidden' }, 'Rechercher'), icon('search'), q),
+      compactSelect('type', TYPES, params.type, 'Type'),
+      compactSelect('status', STATUSES, params.status, 'Statut'),
+      compactSelect('sort', SORTS, params.sort, 'Tri'),
+      h('button', { type: 'submit', class: 'btn btn-primary' }, 'Rechercher')),
+    h('p', { class: 'help filter-help', id: 'flt-help' }, 'Début du nom ou premiers mots (« reu », « réunion éq ») ; majuscules et accents indifférents.'),
+    filters.length ? h('ul', { class: 'active-filters', 'aria-label': 'Filtres actifs' },
+      filters.map((f) => h('li', { class: 'filter-chip' }, f.label,
+        h('button', { type: 'button', 'aria-label': `Retirer le filtre ${f.label}`, title: 'Retirer ce filtre',
+          onclick: () => go({ [f.key]: undefined }) }, icon('close', { size: 14 })))),
+      h('li', {}, h('a', { class: 'btn btn-quiet btn-small', href: `#/library${params.folder ? `?folder=${params.folder}` : ''}` }, 'Effacer les filtres'))) : null);
   const values = () => Object.fromEntries(new FormData(form).entries());
   form.addEventListener('submit', (e) => { e.preventDefault(); go(values()); });
   form.querySelectorAll('select').forEach((s) => s.addEventListener('change', () => go(values())));
 
-  // --- Choix de la vue (groupe de boutons radio : accessible au clavier) ---
+  // --- Choix de la vue (boutons radio : accessible au clavier) ---
   const viewSwitch = h('fieldset', { class: 'segmented' }, h('legend', { class: 'visually-hidden' }, 'Affichage'),
-    [['list', 'Liste'], ['grid', 'Vignettes']].map(([v, label]) => h('label', {},
+    [['list', 'Liste', 'list'], ['grid', 'Vignettes', 'grid']].map(([v, label, ic]) => h('label', {},
       h('input', { type: 'radio', name: 'view', value: v, checked: v === view, onchange: () => {
         try { localStorage.setItem(VIEW_KEY, v); } catch { /* stockage indisponible */ }
         navigate('/library', { ...params, view: v });
-      } }), h('span', {}, label))));
+      } }), icon(ic, { size: 15 }), h('span', {}, label))));
 
-  const results = h('section', { 'aria-labelledby': 'h-results' }, loadingState('Recherche en cours…'));
+  const results = h('section', { 'aria-labelledby': 'h-results', class: 'results' }, loadingState('Recherche en cours…'));
+  const pane = h('aside', { class: 'card preview-pane', 'aria-labelledby': 'pane-title', hidden: true });
+  const layout = h('div', { class: 'library' }, treeNav, h('div', {}, form, moveMsg, results), pane);
   const breadcrumb = folder ? h('nav', { class: 'breadcrumb', 'aria-label': 'Fil d’Ariane' }, h('ol', {},
     h('li', {}, h('a', { href: '#/library' }, 'Tous mes dossiers')),
     folderPath(state.folders, folder.id).map((f) => h('li', {}, f.id === folder.id
       ? h('span', { 'aria-current': 'page' }, f.name) : h('a', { href: `#/library?folder=${f.id}` }, f.name))))) : null;
-
-  const canClassify = state.folders.some((f) => can(f.rights, 'edit'));
-  const dndHelp = canClassify ? h('p', { class: 'help' }, 'Pour classer un média, glissez-le sur un dossier de l’arborescence (droit « Modification » sur les deux dossiers). Sans souris : bouton « Déplacer » sur la fiche du média.') : null;
-  replace(main, header, breadcrumb, h('div', { class: 'library' }, treeNav, h('div', {}, form, dndHelp, moveMsg, results)));
+  replace(main, breadcrumb, header, layout);
   if (params.folder && !folder) {
     replace(results, stateBox({ kind: 'empty', title: 'Dossier introuvable',
       message: 'Ce dossier n’existe pas ou vous n’y avez pas accès.', actions: [h('a', { class: 'btn', href: '#/library' }, 'Tous mes dossiers')] }));
-    return;
+    return undefined;
   }
+
+  // --- Sélection et panneau d'aperçu ---
+  let items = [];
+  let token = null;
+  let selected = -1;
+  let paneSeq = 0;
+  let paneCleanup = null;
+  const rows = () => [...results.querySelectorAll('[data-asset]')];
+  const closePane = () => {
+    paneCleanup?.();
+    paneCleanup = null;
+    pane.hidden = true;
+    layout.classList.remove('with-preview');
+    replace(pane);
+    rows().forEach((r) => r.setAttribute('aria-selected', 'false'));
+    selected = -1;
+  };
+  const select = (index, { focus = false } = {}) => {
+    const list = rows();
+    if (index < 0 || index >= list.length) return;
+    selected = index;
+    list.forEach((r, i) => { r.setAttribute('aria-selected', String(i === index)); r.tabIndex = i === index ? 0 : -1; });
+    if (focus) list[index].focus();
+    showPane(items[index]);
+  };
+  async function showPane(asset) {
+    const seq = ++paneSeq;
+    paneCleanup?.();
+    paneCleanup = null;
+    pane.hidden = false;
+    layout.classList.add('with-preview');
+    const close = h('button', { type: 'button', class: 'btn btn-quiet btn-icon', 'aria-label': 'Fermer l’aperçu', title: 'Fermer l’aperçu (Échap)',
+      onclick: () => { const i = selected; closePane(); rows()[i]?.focus(); } }, icon('close'));
+    const head = h('div', { class: 'pane-head' }, h('h2', { id: 'pane-title' }, asset.title), close);
+    const body = h('div', { class: 'pane-body' }, loadingState('Chargement de l’aperçu…'));
+    replace(pane, head, body);
+    let detail;
+    try {
+      detail = await api.asset(asset.id, signal);
+    } catch (err) {
+      if (seq !== paneSeq || signal.aborted) return;
+      replace(body, errorState(err, { onRetry: () => showPane(asset), what: 'l’aperçu' }));
+      return;
+    }
+    if (seq !== paneSeq || signal.aborted) return;
+    if (!token && (detail.derivatives || []).some((d) => d.status === 'ready')) {
+      try { token = await mediaToken(api); } catch { token = null; }
+    }
+    replace(body, ...paneContent(detail));
+  }
+  function paneContent(a) {
+    const st = previewState(a);
+    const meta = a.media_metadata || {};
+    const video = (meta.streams || []).find((s) => s.codec_type === 'video');
+    let previewNode;
+    if (st.mode === 'video' && token) {
+      const player = h('video', { controls: true, preload: 'metadata', playsinline: true, src: mediaUrl(a.id, 'proxy', token),
+        poster: st.poster ? mediaUrl(a.id, 'thumbnail', token) : null, 'aria-label': `Aperçu de « ${a.title} »` });
+      const box = h('div', { class: 'preview has-media' }, player);
+      const fps = parseFps(meta);
+      const ctl = attachPlayer(player, { fps, container: pane, scope: 'container', duration: a.duration_seconds });
+      paneCleanup = ctl.destroy;
+      previewNode = h('div', {}, box, ctl.bar);
+    } else if ((st.mode === 'image' || st.mode === 'video') && token) {
+      previewNode = h('div', { class: 'preview has-media' }, h('img', { src: mediaUrl(a.id, 'thumbnail', token), alt: `Vignette de « ${a.title} »` }));
+    } else {
+      const text = st.mode === 'live' ? 'Proxy en direct disponible : ouvrez la fiche pour le regarder.'
+        : st.mode === 'pending' ? 'Aperçu en préparation.' : st.mode === 'failed' ? 'Aperçu indisponible : le traitement a échoué.'
+          : 'Pas d’aperçu pour ce type de média.';
+      previewNode = h('div', { class: 'preview' }, h('p', {}, text));
+    }
+    const f = a.folder_id ? folderById(a.folder_id) : null;
+    const pair = (k, v) => [h('dt', {}, k), h('dd', {}, v ?? '—')];
+    return [previewNode,
+      h('div', { class: 'actions' },
+        h('a', { class: 'btn btn-primary', href: `#/assets/${a.id}` }, icon('open'), 'Ouvrir la fiche'),
+        token ? h('a', { class: 'btn', href: mediaUrl(a.id, 'original', token), download: a.filename }, icon('download'), 'Original') : null),
+      h('dl', { class: 'meta' },
+        ...pair('Statut', statusBadge(a.status)),
+        ...pair('Type', mediaTypeLabel(a.mime_type)),
+        ...pair('Durée', formatDuration(a.duration_seconds)),
+        ...pair('Image', video ? `${video.width || '?'}×${video.height || '?'} · ${video.codec_name || ''}${video.r_frame_rate ? ` · ${String(parseFps(meta)).replace('.', ',')} i/s` : ''}` : null),
+        ...pair('Taille', formatBytes(a.size_bytes)),
+        ...pair('Fichier', h('span', { class: 'mono' }, a.filename)),
+        ...pair('Dossier', f ? folderPath(state.folders, f.id).map((x) => x.name).join(' › ') : null),
+        ...pair('Déposé le', formatDate(a.created_at))),
+      a.error ? h('p', { class: 'field-error' }, a.error) : null];
+  }
+  results.addEventListener('keydown', (e) => {
+    const list = rows();
+    const inRow = e.target.closest?.('[data-asset]');
+    if (!list.length || (!inRow && e.target !== results)) return;
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      e.preventDefault();
+      const current = inRow ? list.indexOf(inRow) : selected;
+      select(moveSelection(current, e.key, list.length), { focus: true });
+    } else if (e.key === 'Enter' && inRow && e.target === inRow) {
+      e.preventDefault();
+      navigate(`/assets/${inRow.dataset.asset}`);
+    } else if (e.key === 'Escape' && !pane.hidden) {
+      e.preventDefault();
+      const i = selected;
+      closePane();
+      list[i]?.focus();
+    }
+  });
+  const onEsc = (e) => { if (e.key === 'Escape' && !pane.hidden && pane.contains(e.target)) { const i = selected; closePane(); rows()[i]?.focus(); } };
+  document.addEventListener('keydown', onEsc);
+  cleanups.push(() => document.removeEventListener('keydown', onEsc), () => paneCleanup?.());
 
   const load = async () => {
     replace(results, loadingState('Recherche en cours…'));
+    closePane();
     let data;
     try {
       data = await api.searchAssets({ q: params.q, type: params.type, status: params.status, sort: params.sort,
@@ -160,21 +306,22 @@ export async function render({ api, state, params, main, signal, navigate }) {
       return;
     }
     state.search = { backend: data.backend, degraded: data.degraded, at: new Date() };
-    let token = null;
-    if (view === 'grid' && data.items.some((a) => a.thumbnail_ready)) {
+    if (data.items.some((a) => a.thumbnail_ready)) {
       try { token = await mediaToken(api); } catch { token = null; }  // sans jeton : symboles du type de média
     }
     if (signal.aborted) return;
-    renderResults(data, token);
+    items = data.items;
+    renderResults(data);
   };
 
-  function renderResults(data, token = null) {
+  function renderResults(data) {
     const info = pageInfo(data.total, PAGE_SIZE, (page - 1) * PAGE_SIZE);
     const filtered = Boolean(params.q || params.type || params.status);
     const count = data.total >= 10000 ? 'Plus de 10 000 médias' : `${data.total} média${data.total > 1 ? 's' : ''}`;
     const children = [h('div', { class: 'results-bar' },
       h('h2', { id: 'h-results', class: 'visually-hidden' }, 'Résultats'),
       h('p', { role: 'status' }, count, data.total > PAGE_SIZE ? ` — page ${info.page} sur ${info.pages}` : ''),
+      data.items.length ? h('span', { class: 'kbd-help' }, h('kbd', {}, '↑'), h('kbd', {}, '↓'), ' aperçu · ', h('kbd', {}, 'Entrée'), ' ouvrir') : null,
       viewSwitch)];
     if (data.degraded) {
       children.push(h('p', { class: 'notice notice-warn', role: 'status' },
@@ -183,6 +330,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     if (!data.items.length) {
       children.push(filtered
         ? stateBox({ kind: 'empty', title: 'Aucun média ne correspond à ces critères',
+          message: 'Essayez le début d’un autre mot, retirez un filtre, ou cherchez dans tous les dossiers.',
           actions: [h('a', { class: 'btn', href: `#/library${params.folder ? `?folder=${params.folder}` : ''}` }, 'Effacer les filtres')] })
         : stateBox({ kind: 'empty', title: folder ? 'Ce dossier ne contient aucun média' : 'Aucun média',
           message: folder ? 'Les sous-dossiers ne sont pas inclus : choisissez-les dans l’arborescence.' : null,
@@ -191,38 +339,62 @@ export async function render({ api, state, params, main, signal, navigate }) {
       announce('Aucun résultat.');
       return;
     }
-    children.push(view === 'grid' ? gridView(data.items, token, draggable) : listView(data.items, draggable));
+    const decorate = (el, a, i) => {
+      draggable(el, a);
+      el.setAttribute('aria-selected', 'false');
+      el.tabIndex = i === 0 ? 0 : -1;
+      el.addEventListener('click', (e) => { if (!e.target.closest('a')) select(i, { focus: true }); });
+      el.addEventListener('dblclick', (e) => { if (!e.target.closest('a')) navigate(`/assets/${a.id}`); });
+      el.addEventListener('focus', () => { if (selected !== i && document.activeElement === el) select(i); });
+      return el;
+    };
+    children.push(view === 'grid' ? gridView(data.items, token, decorate) : listView(data.items, decorate, token));
     if (info.pages > 1) {
       children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },
         h('button', { type: 'button', class: 'btn', disabled: !info.hasPrev, onclick: () => navigate('/library', { ...params, page: page - 1 }) }, '← Précédente'),
         h('span', {}, `Page ${info.page} sur ${info.pages}`),
         h('button', { type: 'button', class: 'btn', disabled: !info.hasNext, onclick: () => navigate('/library', { ...params, page: page + 1 }) }, 'Suivante →')));
     }
+    if (state.folders.some((f) => can(f.rights, 'edit'))) {
+      children.push(h('p', { class: 'help' }, 'Classer : glissez un média sur un dossier de l’arborescence (droit « Modification » sur les deux dossiers). Sans souris : « Déplacer vers » sur la fiche du média.'));
+    }
     replace(results, ...children);
     announce(`${count} trouvé${data.total > 1 ? 's' : ''}.`);
   }
 
   await load();
+  return () => cleanups.forEach((fn) => fn());
 }
 
-function listView(items, decorate = (el) => el) {
-  return h('div', { class: 'table-wrap' }, h('table', {},
-    h('caption', { class: 'visually-hidden' }, 'Médias'),
-    h('thead', {}, h('tr', {}, ['Titre', 'Type', 'Statut'].map((c) => h('th', { scope: 'col' }, c)),
-      h('th', { scope: 'col', class: 'num' }, 'Taille'), h('th', { scope: 'col', class: 'num' }, 'Durée'), h('th', { scope: 'col' }, 'Déposé le'))),
-    h('tbody', {}, items.map((a) => decorate(h('tr', { 'data-asset': a.id },
-      h('td', {}, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono' }, a.filename)),
+function thumbFor(a, token) {
+  const type = mediaTypeLabel(a.mime_type);
+  const symbol = icon(TYPE_ICON[type] || 'empty', { size: 16 });
+  const box = h('span', { class: 'row-thumb', 'aria-hidden': 'true' }, symbol);
+  if (token && a.thumbnail_ready) {
+    const img = h('img', { src: mediaUrl(a.id, 'thumbnail', token), alt: '', loading: 'lazy', decoding: 'async' });
+    img.addEventListener('error', () => replace(box, symbol));
+    replace(box, img);
+  }
+  return box;
+}
+
+function listView(items, decorate = (el) => el, token = null) {
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'media-table' },
+    h('caption', { class: 'visually-hidden' }, 'Médias (↑ ↓ pour l’aperçu, Entrée pour ouvrir la fiche)'),
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Titre'), h('th', { scope: 'col' }, 'Type'), h('th', { scope: 'col' }, 'Statut'),
+      h('th', { scope: 'col', class: 'num' }, 'Durée'), h('th', { scope: 'col', class: 'num' }, 'Taille'), h('th', { scope: 'col' }, 'Déposé le'))),
+    h('tbody', {}, items.map((a, i) => decorate(h('tr', { 'data-asset': a.id, 'aria-label': `${a.title}, ${statusLabel(a.status)}` },
+      h('td', {}, h('div', { class: 'media-title' }, thumbFor(a, token),
+        h('div', { class: 'truncate' }, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono truncate' }, a.filename)))),
       h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status)),
-      h('td', { class: 'num' }, formatBytes(a.size_bytes)), h('td', { class: 'num' }, formatDuration(a.duration_seconds)),
-      h('td', {}, formatDate(a.created_at))), a)))));
+      h('td', { class: 'num' }, formatClock(a.duration_seconds)), h('td', { class: 'num' }, formatBytes(a.size_bytes)),
+      h('td', { class: 'num' }, formatDate(a.created_at))), a, i)))));
 }
-
-const TYPE_SYMBOL = { Vidéo: '🎞', Audio: '♪', Image: '🖼', Document: '📄' };
 
 function gridView(items, token = null, decorate = (el) => el) {
-  return h('ul', { class: 'grid' }, items.map((a) => {
+  return h('ul', { class: 'grid' }, items.map((a, i) => {
     const type = mediaTypeLabel(a.mime_type);
-    const symbol = h('span', {}, TYPE_SYMBOL[type] || '◻');
+    const symbol = icon(TYPE_ICON[type] || 'empty', { size: 28 });
     const thumb = h('div', { class: 'thumb', 'aria-hidden': 'true' }, symbol);
     if (token && a.thumbnail_ready) {
       // Vignette servie par l'API ; en cas d'échec, retour au symbole du type de média.
@@ -231,11 +403,11 @@ function gridView(items, token = null, decorate = (el) => el) {
       thumb.classList.add('has-img');
       replace(thumb, img);
     }
-    return h('li', { 'data-asset': a.id }, decorate(h('a', { class: 'card tile', href: `#/assets/${a.id}` },
+    if (a.duration_seconds) thumb.append(h('span', { class: 'duration' }, formatClock(a.duration_seconds)));
+    return decorate(h('li', { 'data-asset': a.id, 'aria-label': `${a.title}, ${statusLabel(a.status)}` }, h('div', { class: 'card tile' },
       thumb,
-      h('span', { class: 'tile-title' }, a.title),
-      h('span', { class: 'muted' }, `${type} · ${formatBytes(a.size_bytes)}`),
-      h('span', {}, statusBadge(a.status))), a));
+      h('a', { class: 'tile-title', href: `#/assets/${a.id}` }, a.title),
+      h('span', { class: 'tile-meta' }, h('span', {}, `${type} · ${formatBytes(a.size_bytes)}`), statusBadge(a.status)))), a, i);
   }));
 }
 

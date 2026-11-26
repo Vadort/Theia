@@ -509,3 +509,85 @@ test('proxy en direct : états affichés, jamais « lisible » sans segment publ
   assert.match(liveStatusText({ state: 'replaced' }), /Proxy définitif prêt/);
   assert.match(liveStatusText({ state: 'unsupported', message: 'MSE absent' }), /MSE absent/);
 });
+
+// --- Refonte UI : thème, lecteur (timecode, raccourcis), médias (filtres, sélection), jobs, formats --------
+import { resolveTheme } from '../../mam/ui/static/js/theme.js';
+import { formatTimecode, parseFps, playerKeyAction } from '../../mam/ui/static/js/player.js';
+import { activeFilters, moveSelection } from '../../mam/ui/static/js/views/library.js';
+import { jobsBadge, retryable } from '../../mam/ui/static/js/views/jobs.js';
+import { formatClock, formatRelative } from '../../mam/ui/static/js/format.js';
+
+test('thème : sombre par défaut, clair au choix, auto selon le système', () => {
+  assert.equal(resolveTheme(undefined), 'dark');
+  assert.equal(resolveTheme('light'), 'light');
+  assert.equal(resolveTheme('auto', true), 'light');
+  assert.equal(resolveTheme('auto', false), 'dark');
+  assert.equal(resolveTheme('n’importe quoi'), 'dark');
+});
+
+test('lecteur : cadence lue dans les métadonnées, timecode SMPTE', () => {
+  assert.equal(parseFps({ streams: [{ codec_type: 'video', r_frame_rate: '30000/1001' }] }), 29.97);
+  assert.equal(parseFps({ streams: [{ codec_type: 'audio' }, { codec_type: 'video', r_frame_rate: '25/1' }] }), 25);
+  assert.equal(parseFps({ streams: [{ codec_type: 'video' }] }), null);           // média indexé avant : inconnu
+  assert.equal(parseFps({ streams: [{ codec_type: 'video', r_frame_rate: '0/0' }] }), null);
+  assert.equal(parseFps(null), null);
+  assert.equal(formatTimecode(0, 25), '00:00:00:00');
+  assert.equal(formatTimecode(1.04, 25), '00:00:01:01');
+  assert.equal(formatTimecode(3725.5, 25), '01:02:05:12');
+  assert.equal(formatTimecode(1 / 29.97 * 31, 29.97), '00:00:01:01');             // base 30 images
+  assert.equal(formatTimecode(-3, 25), '00:00:00:00');
+});
+
+test('lecteur : raccourcis de montage', () => {
+  assert.deepEqual(playerKeyAction(' '), { type: 'toggle' });
+  assert.deepEqual(playerKeyAction('k'), { type: 'toggle' });
+  assert.deepEqual(playerKeyAction('j'), { type: 'seek', value: -5 });
+  assert.deepEqual(playerKeyAction('L'), { type: 'seek', value: 5 });
+  assert.deepEqual(playerKeyAction('ArrowRight'), { type: 'frame', value: 1 });
+  assert.deepEqual(playerKeyAction('ArrowLeft', true), { type: 'seek', value: -1 });
+  assert.deepEqual(playerKeyAction('Home'), { type: 'start' });
+  assert.deepEqual(playerKeyAction('m'), { type: 'mute' });
+  assert.equal(playerKeyAction('x'), null);
+});
+
+test('médias : filtres actifs retirables, sélection au clavier bornée', () => {
+  assert.deepEqual(activeFilters({ q: 'mire', type: 'video', status: 'failed', sort: 'newest', folder: 'f1' }),
+    [{ key: 'q', label: '« mire »' }, { key: 'type', label: 'Vidéo' }, { key: 'status', label: 'En échec' }, { key: 'sort', label: 'Plus récents' }]);
+  assert.deepEqual(activeFilters({}), []);
+  assert.equal(moveSelection(-1, 'ArrowDown', 3), 0);
+  assert.equal(moveSelection(2, 'ArrowDown', 3), 2);
+  assert.equal(moveSelection(0, 'ArrowUp', 3), 0);
+  assert.equal(moveSelection(1, 'End', 3), 2);
+  assert.equal(moveSelection(2, 'Home', 3), 0);
+  assert.equal(moveSelection(0, 'ArrowDown', 0), -1);
+});
+
+test('jobs : pastille de navigation, échecs relançables', () => {
+  assert.deepEqual(jobsBadge({ failed: 2, processing: 1 }), { text: '2', kind: 'failed', label: '2 jobs en échec' });
+  assert.deepEqual(jobsBadge({ failed: 0, processing: 1, pending: 2 }), { text: '3', kind: 'busy', label: '3 jobs en cours ou en attente' });
+  assert.equal(jobsBadge({ failed: 0, processing: 0, pending: 0, ready: 9 }), null);
+  assert.equal(jobsBadge(null), null);
+  const items = [{ status: 'failed', can_retry: true }, { status: 'failed', can_retry: false }, { status: 'ready', can_retry: false }];
+  assert.equal(retryable(items).length, 1);
+});
+
+test('formats : durée compacte et date relative', () => {
+  assert.equal(formatClock(3), '0:03');
+  assert.equal(formatClock(725), '12:05');
+  assert.equal(formatClock(3723), '1:02:03');
+  assert.equal(formatClock(null), '—');
+  const now = Date.parse('2026-11-26T12:00:00Z');
+  assert.equal(formatRelative('2026-11-26T11:59:50Z', now), 'à l’instant');
+  assert.equal(formatRelative('2026-11-26T11:57:00Z', now), 'il y a 3 minutes');
+  assert.equal(formatRelative('2026-11-26T09:00:00Z', now), 'il y a 3 heures');
+  assert.equal(formatRelative('2026-11-24T12:00:00Z', now), 'avant-hier');
+  assert.equal(formatRelative(null, now), '—');
+});
+
+test('dates de l’API : sans fuseau = UTC', async () => {
+  const { parseApiDate } = await import('../../mam/ui/static/js/format.js');
+  assert.equal(parseApiDate('2026-11-26T12:00:00').toISOString(), '2026-11-26T12:00:00.000Z');
+  assert.equal(parseApiDate('2026-11-26T12:00:00+01:00').toISOString(), '2026-11-26T11:00:00.000Z');
+  assert.equal(parseApiDate('2026-11-26T12:00:00Z').toISOString(), '2026-11-26T12:00:00.000Z');
+  assert.ok(Number.isNaN(parseApiDate(null).getTime()));
+});

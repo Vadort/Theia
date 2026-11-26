@@ -58,8 +58,8 @@ async function login(email, password = 'demo-mot-de-passe') {
   await js('document.querySelector("main form").requestSubmit(); true');
 }
 const navLabels = () => js('[...document.querySelectorAll("#nav-list a")].map(a => a.textContent).join("|")');
-/** Tous les liens et boutons de l'en-tête (navigation, Déposer, compte). */
-const headerLabels = () => js('[...document.querySelectorAll("#app-header a, #app-header button")].map(a => a.textContent.trim()).join("|")');
+/** Tous les liens et boutons du cadre : barre supérieure (Déposer, compte) et barre latérale (navigation, administration). */
+const headerLabels = () => js('[...document.querySelectorAll("#app-header a, #app-header button, #app-sidebar a, #app-sidebar button")].map(a => a.textContent.trim()).join("|")');
 const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
 
 await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
@@ -180,6 +180,52 @@ await step('Fiche média : dérivés prêts, actions selon les droits (éditeur 
   await waitFor('document.querySelector("main").innerText.includes("format non pris en charge")', 'erreur affichée');
   await click('Relancer le traitement');
   await waitFor('document.querySelector("main").innerText.includes("Relance demandée")', 'relance');
+});
+await step('Opérateur : aperçu sans quitter la liste (clavier), timecode et image par image, thème, aide, relance groupée', async () => {
+  const key = (k, extra = '') => js(`(() => { const t = document.activeElement || document.body; t.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true${extra} })); return true; })()`);
+  // Médias : ↓ sélectionne et ouvre l'aperçu (lecture du proxy), Échap le ferme, Entrée ouvre la fiche
+  await go('#/library?view=list&sort=title');
+  await waitFor('document.querySelectorAll("tbody tr").length === 3', 'liste');
+  await js('document.querySelector("tbody tr td:nth-child(2)").click(); true');
+  const diag = await js('JSON.stringify([document.querySelector("tbody tr")?.getAttribute("aria-selected"), document.querySelector(".preview-pane")?.hidden, document.activeElement?.tagName])');
+  await waitFor('document.querySelector("tbody tr")?.getAttribute("aria-selected") === "true" && !document.querySelector(".preview-pane").hidden', `aperçu du premier média ${diag}`);
+  await key('ArrowDown');
+  await waitFor('document.querySelectorAll("tbody tr")[1].getAttribute("aria-selected") === "true" && document.activeElement === document.querySelectorAll("tbody tr")[1]', 'sélection au clavier');
+  await waitFor('document.querySelector("#pane-title")?.textContent === "Mire de test" && document.querySelector(".preview-pane video")', 'aperçu vidéo dans le panneau');
+  await waitFor('(v => v.readyState >= 1 && !v.error)(document.querySelector(".preview-pane video"))', 'proxy lisible dans le panneau', 20000);
+  assert((await text()).includes('Ouvrir la fiche') && (await text()).includes('640×360'), 'informations du panneau');
+  await shot('04b-bibliotheque-apercu');
+  await key('Escape');
+  await waitFor('document.querySelector(".preview-pane").hidden && document.activeElement?.dataset.asset', 'aperçu fermé, focus conservé');
+  await key('Enter');
+  await waitFor('document.querySelector("h1")?.textContent === "Mire de test"', 'fiche ouverte au clavier');
+  // Fiche : timecode SMPTE et image par image (→), cadence lue dans les métadonnées
+  await waitFor('document.querySelector(".tc") && (v => v.readyState >= 1)(document.querySelector(".preview video"))', 'lecteur et timecode', 20000);
+  await js('document.activeElement.blur(); true');
+  await key('ArrowRight');
+  await key('ArrowRight');
+  await waitFor('document.querySelector(".tc").textContent === "00:00:00:02"', 'deux images en avant (timecode)');
+  await key('Home');
+  await waitFor('document.querySelector(".tc").textContent === "00:00:00:00"', 'retour au début');
+  assert(!(await js('document.querySelector(".player-bar").innerText.includes("supposé")')), 'cadence non lue');
+  // Aide des raccourcis (?) et thème clair / sombre
+  await key('?');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Raccourcis clavier")', 'aide des raccourcis');
+  await shot('06b-aide-raccourcis');
+  await js('document.querySelector("dialog[open]").close(); true');
+  await click('Clair');
+  await waitFor('document.documentElement.dataset.theme === "light"', 'thème clair');
+  await shot('06c-fiche-theme-clair');
+  await click('Sombre');
+  await waitFor('document.documentElement.dataset.theme === "dark"', 'thème sombre');
+  // Jobs : pastille d'échecs dans la navigation, relance groupée proposée avec confirmation
+  await waitFor('document.querySelector("a[data-nav=jobs]")?.dataset.badge === "2"', 'pastille Jobs : 2 échecs');
+  await go('#/jobs?status=failed');
+  await waitFor('document.querySelector("#retry-all")?.textContent.includes("(2)")', 'relance groupée');
+  await js('document.querySelector("#retry-all").click(); true');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Relancer 2 jobs en échec")', 'confirmation');
+  await click('Annuler', 'dialog button');
+  await waitFor('!document.querySelector("dialog[open]") && document.querySelectorAll("tr.job-row.is-failed").length === 2', 'annulé : rien relancé');
 });
 await step('Jobs : liste, relance par clic droit, menu au clavier, bouton sans clic droit', async () => {
   assert((await navLabels()).includes('Jobs'), 'entrée « Jobs » absente du menu');

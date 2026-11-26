@@ -21,9 +21,16 @@ export function formatDuration(seconds) {
   return h ? `${h} h ${String(m).padStart(2, '0')} min ${sec} s` : `${m} min ${sec} s`;
 }
 
+/** Date de l'API : sans fuseau indiqué (base SQLite de démonstration), c'est de l'UTC. */
+export function parseApiDate(iso) {
+  if (!iso) return new Date(NaN);
+  const s = String(iso);
+  return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(s) || !s.includes('T') ? s : `${s}Z`);
+}
+
 export function formatDate(iso) {
   if (!iso) return '—';
-  const d = new Date(iso);
+  const d = parseApiDate(iso);
   return Number.isNaN(d.getTime()) ? '—' : dtf.format(d);
 }
 
@@ -79,4 +86,29 @@ export function pageInfo(total, limit, offset) {
   const pages = Math.max(1, Math.ceil(total / limit));
   const page = Math.min(pages, Math.floor(offset / limit) + 1);
   return { page, pages, hasPrev: page > 1, hasNext: page < pages };
+}
+
+/** Durée compacte façon horloge (0:03, 12:05, 1:02:03), pour les listes de médias. */
+export function formatClock(seconds) {
+  if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) return '—';
+  const s = Math.round(Number(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+
+const rtf = new Intl.RelativeTimeFormat('fr-FR', { numeric: 'auto' });
+/** Date relative (« il y a 3 minutes »), pour le suivi en direct ; la date exacte reste en infobulle. */
+export function formatRelative(iso, now = Date.now()) {
+  if (!iso) return '—';
+  const t = parseApiDate(iso).getTime();
+  if (Number.isNaN(t)) return '—';
+  const diff = Math.round((t - now) / 1000);
+  const abs = Math.abs(diff);
+  if (abs < 45) return 'à l’instant';
+  if (abs < 3600) return rtf.format(Math.round(diff / 60), 'minute');
+  if (abs < 86400) return rtf.format(Math.round(diff / 3600), 'hour');
+  if (abs < 86400 * 7) return rtf.format(Math.round(diff / 86400), 'day');
+  return formatDate(iso);
 }

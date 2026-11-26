@@ -4,6 +4,7 @@
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox } from '../dom.js';
 import { formatBytes, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
+import { icon } from '../icons.js';
 
 export const STORAGE_STATES = {
   mounted: ['Monté', 'ok'], unmounted: ['Non monté', 'pending'], error: ['Erreur', 'failed'], offline: ['Service de montage injoignable', 'warn'],
@@ -179,7 +180,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         : h('a', { href: '#', onclick: (e) => { e.preventDefault(); browser(st, parts.slice(0, i + 1).join('/')); } }, p)))));
     const rows = data.entries.map((e) => h('tr', {},
       h('td', {}, e.type === 'dir'
-        ? h('a', { href: '#', class: 'dir-link', onclick: (ev) => { ev.preventDefault(); browser(st, e.path); } }, `📁 ${e.name}`)
+        ? h('a', { href: '#', class: 'dir-link', onclick: (ev) => { ev.preventDefault(); browser(st, e.path); } }, icon('folder', { size: 15 }), ` ${e.name}`)
         : e.name),
       h('td', {}, e.type === 'dir' ? 'Dossier' : e.media ? 'Média' : 'Autre fichier'),
       h('td', {}, e.type === 'file' ? formatBytes(e.size) : '—'),

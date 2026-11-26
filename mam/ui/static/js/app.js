@@ -1,6 +1,8 @@
 // Point d'entrée : routage, garde d'authentification, navigation selon le profil, hors ligne.
 import { createApi } from './api.js';
-import { announce, clear, deniedState, errorState, h, loadingState, stateBox } from './dom.js';
+import { announce, append, clear, deniedState, errorState, h, loadingState, openDialog, stateBox } from './dom.js';
+import { icon } from './icons.js';
+import { THEMES, applyTheme, setTheme, storedTheme } from './theme.js';
 import { accountLinks, canUpload, navFor } from './perm.js';
 import { buildHash, matchRoute, parseHash } from './router.js';
 import { loadSession, resetState, state } from './store.js';
@@ -12,6 +14,7 @@ import * as explorer from './views/explorer.js';
 import * as folders from './views/folders.js';
 import * as ingest from './views/ingest.js';
 import * as jobs from './views/jobs.js';
+import { jobsBadge } from './views/jobs.js';
 import * as library from './views/library.js';
 import * as login from './views/login.js';
 import * as passwordRequired from './views/password-required.js';
@@ -60,49 +63,120 @@ function sessionExpired() {
 
 export function navigate(path, params) { location.hash = buildHash(path, params); }
 
+const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: 'ingest', storages: 'storage', folders: 'folder',
+  activity: 'activity', users: 'users', settings: 'settings', account: 'user' };
+const sidebar = document.getElementById('app-sidebar');
+let badgeTimer = null;
+
+function showJobsBadge(counts) {
+  const link = sidebar.querySelector('a[data-nav="jobs"]');
+  const desc = document.getElementById('jobs-badge-desc');
+  const badge = jobsBadge(counts);
+  if (link) {
+    if (badge) { link.dataset.badge = badge.text; link.dataset.badgeKind = badge.kind; } else { delete link.dataset.badge; delete link.dataset.badgeKind; }
+  }
+  if (desc) desc.textContent = badge ? badge.label : '';
+}
+document.addEventListener('mam:jobs-counts', (e) => showJobsBadge(e.detail));
+
+async function refreshJobsBadge() {
+  clearTimeout(badgeTimer);
+  if (!state.me || state.me.must_change_password) return;
+  try {
+    showJobsBadge((await api.jobs({ limit: 1 })).counts);
+  } catch { /* pastille facultative : erreurs ignorées (la page Jobs les affiche) */ }
+  if (!document.hidden) badgeTimer = setTimeout(refreshJobsBadge, 30000);
+}
+
+function themeSwitch() {
+  const pref = storedTheme();
+  const group = h('div', { class: 'theme-switch', role: 'group', 'aria-label': 'Thème d’affichage' });
+  for (const [value, label] of THEMES) {
+    const b = h('button', { type: 'button', 'aria-pressed': String(value === pref), title: `Thème ${label.toLowerCase()}`,
+      onclick: () => {
+        setTheme(value);
+        group.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      } }, value === 'light' ? icon('sun', { size: 14 }) : value === 'dark' ? icon('moon', { size: 14 }) : null, label);
+    group.append(b);
+  }
+  return group;
+}
+
 function renderHeader(activeNav) {
   clear(header);
-  if (!state.me) { header.hidden = true; return; }
+  clear(sidebar);
+  document.body.classList.toggle('logged-out', !state.me);
+  if (!state.me) { header.hidden = true; sidebar.hidden = true; return; }
   header.hidden = false;
+  sidebar.hidden = false;
   const locked = Boolean(state.me.must_change_password);   // mot de passe à changer : seulement la déconnexion
   const items = locked ? [] : navFor(state.me, state.folders || []);
-  const navList = h('ul', { id: 'nav-list', class: 'nav-list' }, items.map((item) =>
-    h('li', {}, h('a', { href: item.href, 'aria-current': item.id === activeNav ? 'page' : null }, item.label))));
-  const toggle = h('button', { type: 'button', class: 'btn nav-toggle', 'aria-expanded': 'false', 'aria-controls': 'nav-list',
+  const link = (item) => h('li', {}, h('a', { href: item.href, 'data-nav': item.id, 'aria-current': item.id === activeNav ? 'page' : null,
+    'aria-describedby': item.id === 'jobs' ? 'jobs-badge-desc' : null }, icon(NAV_ICONS[item.id]), item.label));
+  const navList = h('ul', { id: 'nav-list', class: 'nav-list' }, items.map(link));
+  const admin = locked ? [] : accountLinks(state.me).filter((l) => l.id !== 'account');
+  const toggle = h('button', { type: 'button', class: 'btn btn-quiet nav-toggle', 'aria-expanded': 'false', 'aria-controls': 'nav-list',
     onclick: () => {
       const open = toggle.getAttribute('aria-expanded') === 'true';
       toggle.setAttribute('aria-expanded', String(!open));
       navList.classList.toggle('open', !open);
-    } }, 'Menu');
+      sidebar.classList.toggle('open', !open);
+    } }, icon('menu'), 'Menu');
+  append(sidebar, [
+    h('a', { class: 'brand', href: '#/' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, 'M'), 'MAM'),
+    h('div', { class: 'nav-group' }, h('p', { class: 'nav-group-title', 'aria-hidden': 'true' }, 'Production'), navList),
+    admin.length ? h('div', { class: 'nav-group' }, h('p', { class: 'nav-group-title', id: 'admin-nav-title' }, 'Administration'),
+      h('ul', { id: 'admin-nav', class: 'nav-list', 'aria-labelledby': 'admin-nav-title' }, admin.map(link))) : null,
+    h('span', { id: 'jobs-badge-desc', class: 'visually-hidden' }),
+    h('div', { class: 'sidebar-foot' }, themeSwitch(),
+      h('p', { class: 'shortcut-hint' }, h('kbd', {}, '/'), ' recherche · ', h('kbd', {}, '?'), ' raccourcis'))]);
+
   const logout = h('button', { type: 'button', class: 'btn btn-quiet', onclick: async () => {
     logout.disabled = true;
     try { await api.logout(); } catch { /* jeton déjà effacé localement */ }
+    clearTimeout(badgeTimer);
     resetState();
     navigate('/login', { bye: '1' });
-  } }, 'Se déconnecter');
+  } }, icon('logout'), 'Se déconnecter');
   // Recherche disponible sur toutes les pages (touche « / ») : ouvre les résultats dans « Médias ».
-  const query = h('input', { type: 'search', name: 'q', id: 'global-search', placeholder: 'Rechercher un média…',
+  const query = h('input', { type: 'search', name: 'q', id: 'global-search', placeholder: 'Rechercher un média (titre, nom de fichier)…',
     'aria-label': 'Rechercher un média (raccourci : /)', autocomplete: 'off' });
-  const search = h('form', { role: 'search', class: 'global-search', 'aria-label': 'Recherche' }, query,
-    h('button', { type: 'submit', class: 'btn' }, 'Rechercher'));
+  const search = h('form', { role: 'search', class: 'global-search', 'aria-label': 'Recherche' }, icon('search'), query,
+    h('kbd', { 'aria-hidden': 'true' }, '/'), h('button', { type: 'submit', class: 'btn' }, 'Rechercher'));
   search.addEventListener('submit', (e) => {
     e.preventDefault();
     const q = query.value.trim();
     navigate('/library', q ? { q } : {});
   });
   const accountNav = locked ? null : h('ul', { class: 'account-links', 'aria-label': 'Compte' },
-    accountLinks(state.me).map((l) => h('li', {}, h('a', { href: l.href, 'aria-current': l.id === activeNav ? 'page' : null }, l.label))));
-  header.append(
-    h('a', { class: 'brand', href: '#/' }, 'MAM'),
+    h('li', {}, h('a', { href: '#/account', 'aria-current': activeNav === 'account' ? 'page' : null }, icon('user'), 'Mon compte')));
+  append(header, [
     locked ? null : toggle,
-    h('nav', { 'aria-label': 'Navigation principale' }, navList),
     locked ? null : search,
-    !locked && canUpload(state.folders || []) ? h('a', { class: 'btn btn-primary header-upload', href: '#/upload',
-      'aria-current': activeNav === 'upload' ? 'page' : null }, 'Déposer') : null,
-    h('div', { class: 'user-box' },
-      h('span', { class: 'user-email' }, state.me.email),
-      state.me.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : null,
-      accountNav, logout));
+    h('div', { class: 'topbar-actions' },
+      !locked && canUpload(state.folders || []) ? h('a', { class: 'btn btn-primary header-upload', href: '#/upload',
+        'aria-current': activeNav === 'upload' ? 'page' : null }, icon('upload'), 'Déposer') : null,
+      h('div', { class: 'user-box' },
+        h('span', { class: 'user-email', title: state.me.email }, state.me.email),
+        state.me.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : null,
+        accountNav, logout))]);
+  if (!locked) refreshJobsBadge();
+}
+
+/** Aide des raccourcis clavier (touche « ? »). */
+function shortcutsHelp() {
+  if (document.querySelector('dialog[open]')) return;
+  const rows = [['/', 'Aller à la recherche'], ['?', 'Afficher cette aide'],
+    ['↑ ↓', 'Médias : changer de média sélectionné (aperçu)'], ['Entrée', 'Médias : ouvrir la fiche du média sélectionné'],
+    ['Échap', 'Fermer l’aperçu, un menu ou une fenêtre'],
+    ['Espace / K', 'Lecteur : lecture / pause'], ['J / L', 'Lecteur : reculer / avancer de 5 s'],
+    ['← →', 'Lecteur : image précédente / suivante'], ['Maj + ← →', 'Lecteur : reculer / avancer d’1 s'],
+    ['Début / Fin', 'Lecteur : début / fin du média'], ['M', 'Lecteur : couper / rétablir le son'],
+    ['Menu, Maj+F10', 'Jobs : actions de la ligne (comme le clic droit)']];
+  let dialog;
+  dialog = openDialog({ title: 'Raccourcis clavier',
+    body: h('table', { class: 'shortcuts-table' }, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, v))))),
+    actions: [h('button', { type: 'button', class: 'btn', autofocus: true, onclick: () => dialog.close() }, 'Fermer')] });
 }
 
 async function render() {
@@ -163,14 +237,17 @@ function updateOnline() {
   announce(offline ? 'Connexion perdue : vous êtes hors ligne.' : 'Connexion rétablie.', offline);
 }
 
-// Raccourci « / » : aller à la recherche (sauf pendant une saisie).
+// Raccourcis globaux (sauf pendant une saisie) : « / » recherche, « ? » aide des raccourcis.
 document.addEventListener('keydown', (e) => {
-  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || (e.key !== '/' && e.key !== '?')) return;
   const el = document.activeElement;
   if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return;
+  if (e.key === '?') { if (state.me) { e.preventDefault(); shortcutsHelp(); } return; }
   const field = document.getElementById('global-search');
   if (field) { e.preventDefault(); field.focus(); }
 });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state.me) refreshJobsBadge(); });
+applyTheme();
 window.addEventListener('hashchange', render);
 window.addEventListener('offline', updateOnline);
 window.addEventListener('online', () => { updateOnline(); render(); });

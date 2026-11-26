@@ -2,6 +2,8 @@
 // personnalisées), actions permises.
 // Les fichiers passent par l'API (droits revérifiés) avec un jeton média court lié à la session.
 import { mediaUrl } from '../api.js';
+import { icon } from '../icons.js';
+import { attachPlayer, formatTimecode, parseFps } from '../player.js';
 import { livePanel } from '../livepanel.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, missingApi, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
@@ -72,13 +74,17 @@ function previewNode(asset, token, tokenError, canEdit, reload, api) {
     const player = h('video', { controls: true, preload: 'metadata', playsinline: true, src: mediaUrl(asset.id, 'proxy', token),
       poster: st.poster ? mediaUrl(asset.id, 'thumbnail', token) : null, 'aria-label': `Aperçu vidéo de « ${asset.title} »` },
       'Votre navigateur ne peut pas lire cette vidéo ; téléchargez l’original.');
+    const ctl = attachPlayer(player, { fps: parseFps(asset.media_metadata), scope: 'page', duration: asset.duration_seconds });
     player.addEventListener('error', () => {
       container.classList.remove('has-media');
+      ctl.bar.remove();
       replace(container, h('p', {}, 'Lecture impossible : l’accès a expiré ou le fichier est indisponible.'),
         h('button', { type: 'button', class: 'btn', onclick: reload }, 'Recharger l’aperçu'));
     });
     container.append(player);
-    return container;
+    const wrap = h('div', { class: 'player' }, container, ctl.bar);
+    wrap.destroy = ctl.destroy;
+    return wrap;
   }
   if (st.mode === 'live') {
     const panel = livePanel({ api, recordingId: st.recording, title: asset.title, atLiveEdge: st.growing });
@@ -154,7 +160,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
           await loadToken();
           draw(await api.asset(asset.id, signal));
         } catch (err) { busy(retry, false); formMessage(msg, 'error', err.message); }
-      } }, 'Relancer le traitement');
+      } }, icon('retry'), 'Relancer le traitement');
       actions.push(retry);
     }
     if (can(rights, 'delete')) {
@@ -173,7 +179,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
           announce(`« ${asset.title} » a été supprimé.`);
           navigate('/library', asset.folder_id ? { folder: asset.folder_id } : {});
         } catch (err) { busy(del, false); formMessage(msg, 'error', err.message); }
-      } }, 'Supprimer');
+      } }, icon('trash'), 'Supprimer');
       actions.push(del);
     }
 
@@ -184,8 +190,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
       const select = h('select', { id: 'move-target' }, targets.map((f) => h('option', { value: f.id },
         folderPath(state.folders, f.id).map((x) => x.name).join(' › '))));
       const submit = h('button', { type: 'submit', class: 'btn requires-online' }, 'Déplacer');
-      moveForm = h('form', { class: 'inline-form move-form', 'aria-label': 'Classer dans un autre dossier' },
-        h('div', { class: 'field' }, h('label', { for: 'move-target' }, 'Déplacer vers'), select), submit);
+      moveForm = h('form', { class: 'actions move-form', 'aria-label': 'Classer dans un autre dossier' },
+        h('label', { for: 'move-target' }, 'Déplacer vers'), select, submit);
       moveForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         busy(submit, true, 'Déplacement…');
@@ -252,8 +258,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
       preview.node?.destroy?.();                  // lecteur du proxy en direct : arrêt des chargements
       preview = { key, node: previewNode(asset, token, tokenError, can(rights, 'edit'), reload, api) };
     }
-    const download = token && !tokenError ? h('p', {}, h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename },
-      'Télécharger l’original'), h('span', { class: 'help' }, ` ${formatBytes(asset.size_bytes)}`)) : null;
+    const download = token && !tokenError ? h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename,
+      title: `Fichier original tel que déposé (${formatBytes(asset.size_bytes)})` }, icon('download'), 'Télécharger l’original') : null;
     const canEditMeta = can(rights, 'edit');
     const customKey = JSON.stringify([asset.custom_metadata || [], canEditMeta]);
     if (!custom.section || (!custom.section.editing() && custom.key !== customKey)) {
@@ -264,46 +270,55 @@ export async function render({ api, state, args, main, signal, navigate }) {
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
     const audio = (meta.streams || []).find((s) => s.codec_type === 'audio') || {};
 
-    replace(main, 
+    const techInfo = h('dl', { class: 'meta' },
+      ...pair('Nom du fichier', h('span', { class: 'mono' }, asset.filename)),
+      ...pair('Type MIME', asset.mime_type),
+      ...pair('Type détecté', meta.detected_kind ? `${meta.detected_kind}${meta.type_mismatch ? ' (différent du type déclaré)' : ''}` : '—'),
+      ...pair('Taille', formatBytes(asset.size_bytes)),
+      ...pair('Durée', asset.duration_seconds ? `${formatDuration(asset.duration_seconds)} (${formatTimecode(asset.duration_seconds, parseFps(meta) || 25)})` : '—'),
+      ...pair('Image', video.width ? `${video.width} × ${video.height}${parseFps(meta) ? ` · ${String(parseFps(meta)).replace('.', ',')} i/s` : ''}${video.field_order && !['progressive', 'unknown'].includes(video.field_order) ? ' · entrelacé' : ''}` : '—'),
+      ...pair('Codec vidéo', video.codec_name ? `${video.codec_name}${video.profile ? ` (${video.profile})` : ''}${video.pix_fmt ? ` · ${video.pix_fmt}` : ''}` : '—'),
+      ...pair('Codec audio', audio.codec_name ? `${audio.codec_name}${audio.channels ? `, ${audio.channels} ${audio.channels > 1 ? 'canaux' : 'canal'}` : ''}${audio.sample_rate ? ` · ${Number(audio.sample_rate) / 1000} kHz` : ''}` : '—'),
+      ...pair('Conteneur', meta.format_name || '—'),
+      ...pair('Dossier', folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : '—'),
+      ...pair('Emplacement physique', asset.location ? h('span', {}, `${(asset.location.protocol || '').toUpperCase()} « ${asset.location.storage_name} » : `,
+        h('span', { class: 'mono' }, asset.location.path)) : 'Stockage objet du MAM'),
+      ...pair('Déposé le', formatDate(asset.created_at)),
+      ...pair('Identifiant', h('span', { class: 'mono' }, asset.id)));
+    const toolbar = download || moveForm || actions.length
+      ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
+        moveForm, h('span', { class: 'spacer' }), actions) : null;
+
+    replace(main,
       h('nav', { class: 'breadcrumb', 'aria-label': 'Fil d’Ariane' }, h('ol', {},
         h('li', {}, h('a', { href: '#/library' }, 'Médias')),
         folder ? folderPath(state.folders, folder.id).map((f) => h('li', {}, h('a', { href: `#/library?folder=${f.id}` }, f.name))) : null,
         h('li', {}, h('span', { 'aria-current': 'page' }, asset.title)))),
-      pageHeader(asset.title, h('div', { class: 'actions' }, statusBadge(asset.status), actions)),
+      pageHeader(asset.title, statusBadge(asset.status),
+        h('p', { class: 'page-sub' }, [mediaTypeLabel(asset.mime_type), asset.duration_seconds ? formatDuration(asset.duration_seconds) : null,
+          video.width ? `${video.width}×${video.height}` : null, formatBytes(asset.size_bytes)].filter(Boolean).join(' · '),
+        !can(rights, 'edit') && !can(rights, 'delete') ? ' · lecture seule' : '')),
+      toolbar,
       msg,
       !can(rights, 'edit') && !can(rights, 'delete') ? h('p', { class: 'help' }, 'Vous consultez ce média en lecture seule.') : null,
       asset.location?.missing_since ? stateBox({ kind: 'error', title: 'Fichier absent du stockage',
         message: `Le fichier « ${asset.location.path} » n’a pas été trouvé sur « ${asset.location.storage_name} » lors du scan du ${formatDate(asset.location.missing_since)} (déplacé, renommé ou supprimé hors du MAM). L’aperçu existant reste consultable ; le média n’est pas supprimé.` }) : null,
-      moveForm,
-      h('div', { class: 'two-cols' },
-        h('section', { 'aria-labelledby': 'h-preview' }, h('h2', { id: 'h-preview' }, 'Aperçu'),
-          preview.node, download),
-        h('section', { 'aria-labelledby': 'h-proc' }, h('h2', { id: 'h-proc' }, 'Traitements'),
-          h('ul', { class: 'steps' },
-            h('li', {}, h('strong', {}, 'Indexation (métadonnées)'),
-              h('span', {}, statusBadge(asset.status), asset.error ? h('span', { class: 'field-error' }, ` ${asset.error}`) : '')),
-            derivRows, pivotRow),
-          asset.status === 'indexed' && !expected.length ? h('p', { class: 'help' }, 'Aucun dérivé n’est produit pour ce type de média.') : null,
-          isProcessing(asset) ? h('p', { class: 'help', role: 'status' }, 'Traitement en cours : cette fiche s’actualise automatiquement.') : null,
-          h('p', { class: 'help' }, `Dernière mise à jour : ${formatDate(asset.updated_at)}. `,
-            asset.derivatives.length ? h('a', { href: `#/jobs?asset=${asset.id}` }, 'Voir ses jobs') : null))),
+      h('div', { class: 'asset-layout' },
+        h('section', { 'aria-labelledby': 'h-preview' }, h('h2', { id: 'h-preview', class: 'visually-hidden' }, 'Aperçu'), preview.node),
+        h('div', {},
+          h('section', { class: 'card', 'aria-labelledby': 'h-proc' }, h('h2', { id: 'h-proc' }, 'Traitements'),
+            h('ul', { class: 'steps' },
+              h('li', {}, h('strong', {}, 'Indexation (métadonnées)'),
+                h('span', {}, statusBadge(asset.status), asset.error ? h('span', { class: 'field-error' }, ` ${asset.error}`) : '')),
+              derivRows, pivotRow),
+            asset.status === 'indexed' && !expected.length ? h('p', { class: 'help' }, 'Aucun dérivé n’est produit pour ce type de média.') : null,
+            isProcessing(asset) ? h('p', { class: 'help', role: 'status' }, 'Traitement en cours : cette fiche s’actualise automatiquement.') : null,
+            h('p', { class: 'help' }, `Dernière mise à jour : ${formatDate(asset.updated_at)}. `,
+              asset.derivatives.length ? h('a', { href: `#/jobs?asset=${asset.id}` }, 'Voir ses jobs') : null)),
+          h('section', { class: 'card', 'aria-labelledby': 'h-tech' }, h('h2', { id: 'h-tech' }, 'Informations techniques'), techInfo))),
       h('section', { 'aria-labelledby': 'h-meta' }, h('h2', { id: 'h-meta' }, 'Métadonnées'),
         h('div', { class: 'card' }, custom.section.node),
-        h('div', { class: 'card' }, h('h3', {}, 'Informations techniques'), h('dl', { class: 'meta' },
-          ...pair('Nom du fichier', asset.filename),
-          ...pair('Type MIME', asset.mime_type),
-          ...pair('Type détecté', meta.detected_kind ? `${meta.detected_kind}${meta.type_mismatch ? ' (différent du type déclaré)' : ''}` : '—'),
-          ...pair('Taille', formatBytes(asset.size_bytes)),
-          ...pair('Durée', formatDuration(asset.duration_seconds)),
-          ...pair('Dimensions', video.width ? `${video.width} × ${video.height}` : '—'),
-          ...pair('Codec vidéo', video.codec_name || '—'),
-          ...pair('Codec audio', audio.codec_name ? `${audio.codec_name}${audio.channels ? `, ${audio.channels} ${audio.channels > 1 ? 'canaux' : 'canal'}` : ''}` : '—'),
-          ...pair('Conteneur', meta.format_name || '—'),
-          ...pair('Dossier', folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : '—'),
-          ...pair('Emplacement physique', asset.location ? h('span', {}, `${(asset.location.protocol || '').toUpperCase()} « ${asset.location.storage_name} » : `,
-            h('span', { class: 'mono' }, asset.location.path)) : 'Stockage objet du MAM'),
-          ...pair('Déposé le', formatDate(asset.created_at)),
-          ...pair('Identifiant', h('span', { class: 'mono' }, asset.id))))),
+      ),
       h('section', { 'aria-labelledby': 'h-versions' }, h('h2', { id: 'h-versions' }, 'Versions'),
         missingApi('Historique des versions', 'l’API ne conserve pas encore les versions successives d’un média.'),
         can(rights, 'edit') ? missingApi('Modification du titre', 'aucune route ne permet encore de renommer un média ; les métadonnées personnalisées se modifient dans la section « Métadonnées ».') : null));
