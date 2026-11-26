@@ -625,3 +625,45 @@ test('renommage : titre normalisé et validé comme par l’API', async () => {
   assert.match(checkTitle('x'.repeat(TITLE_MAX + 1)).error, /dépasse 255/);
   assert.deepEqual(checkTitle('x'.repeat(TITLE_MAX)), { title: 'x'.repeat(TITLE_MAX) });
 });
+
+test('stockage : adresse, états de connexion et d’indexation, actions sans ambiguïté, résultat de test', async () => {
+  const { storageAddress, connectionState, indexState, indexActions, testResultText, scanSummary: summary } = await import('../../mam/ui/static/js/views/storages.js');
+  assert.equal(storageAddress('smb', 'nas.local', '/videos/'), '//nas.local/videos');
+  assert.equal(storageAddress('nfs', 'nas', '/exports/v'), 'nas:/exports/v');
+  assert.equal(storageAddress('smb', '', ''), '//serveur/partage');
+  const base = { enabled: true, state: 'mounted', scan_paused: false, scan_interval_minutes: 0, last_scan: null };
+  assert.equal(connectionState({ ...base, enabled: false }), 'disabled');
+  assert.equal(indexState(base), 'never');
+  assert.deepEqual(indexActions(base).map((a) => a.label), ['Indexer maintenant']);
+  assert.deepEqual(indexActions({ ...base, scan_interval_minutes: 60 }).map((a) => a.id), ['scan', 'pause']);
+  const running = { ...base, last_scan: { status: 'running', files_seen: 1200, added: 3 } };
+  assert.equal(indexState(running), 'running');
+  assert.deepEqual(indexActions(running).map((a) => a.id), ['pause']);
+  assert.equal(summary(running.last_scan), 'Indexation en cours : 1 200 fichiers média examinés, 3 ajoutés…');
+  const paused = { ...base, scan_paused: true, last_scan: { status: 'cancelled', files_seen: 2, added: 2, updated: 0, missing: 0, restored: 0, skipped: 0 } };
+  assert.equal(indexState(paused), 'paused');
+  assert.deepEqual(indexActions(paused).map((a) => [a.id, a.label]), [['resume', 'Reprendre l’indexation']]);
+  assert.equal(indexActions({ ...paused, state: 'error' })[0].disabled, true);            // non connecté : action désactivée
+  assert.equal(indexActions({ ...base, last_scan: { status: 'failed' } })[0].label, 'Relancer l’indexation');
+  assert.match(summary(paused.last_scan), /^Interrompue \(pause\) · 2 fichiers/);
+  assert.equal(testResultText({ ok: true, entries: 3, total_bytes: 4e12, free_bytes: 1e12, writable: true }),
+    `Connexion réussie · 3 éléments à la racine · ${formatBytes(1e12)} libres sur ${formatBytes(4e12)} · écriture vérifiée`);
+  assert.equal(testResultText({ ok: false, message: 'accès refusé' }), 'Connexion impossible : accès refusé');
+});
+
+test('ingest : port libre proposé, phrase secrète générée, format pivot, part des limites', async () => {
+  const { freePort, generatePassphrase, pivotText, ratio } = await import('../../mam/ui/static/js/views/ingest.js');
+  assert.equal(freePort([{ listen_port: 9000 }, { listen_port: 9001 }], SRT), 9002);
+  assert.equal(freePort([], SRT), 9000);
+  const p = generatePassphrase((n) => Uint32Array.from({ length: n }, (_, i) => i));
+  assert.equal(p.length, 32);
+  assert.ok(/^[\x20-\x7e]+$/.test(p) && !/[0O1lI]/.test(p));                 // ASCII, sans caractère ambigu
+  assert.deepEqual(validateSource({ ...okSource, passphrase: generatePassphrase() }, { creating: true, protocol: SRT }), {});
+  const settings = { profile: 'mxf_xdcam_hd422', auto: true, profiles: [{ id: 'mxf_xdcam_hd422', label: 'MXF XDCAM HD422' }] };
+  assert.equal(pivotText(settings), 'MXF XDCAM HD422 — généré automatiquement après la réception');
+  assert.equal(pivotText({ ...settings, auto: false }), 'MXF XDCAM HD422 — généré à la demande depuis la fiche');
+  assert.match(pivotText({ profile: 'none' }), /désactivé/);
+  assert.equal(ratio(30, 60), 0.5);
+  assert.equal(ratio(90, 60), 1);
+  assert.equal(ratio(0, 0), 0);
+});

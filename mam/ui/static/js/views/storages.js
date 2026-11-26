@@ -1,23 +1,69 @@
-// Stockage : stockages réseau SMB/NFS (administrateurs). État du montage et espace, parcours des fichiers,
-// indexation en place des médias déjà présents et réconciliation (ajouts, modifications, suppressions hors du
-// MAM), configuration avec erreurs par champ. Le mot de passe SMB n'est jamais réaffiché. L'API revérifie tout.
+// Stockage : partages SMB et exports NFS (administrateurs). Liste des stockages (protocole, connexion,
+// emplacement, espace, indexation avec progression), parcours guidé « Ajouter un stockage » en trois étapes
+// (type, connexion avec test avant d'enregistrer, utilisation), indexation lancée / mise en pause / reprise,
+// parcours des fichiers. Le mot de passe SMB n'est jamais réaffiché. L'API revérifie tout.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox } from '../dom.js';
 import { formatBytes, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
 import { icon } from '../icons.js';
 
+// État de la connexion (montage) tel que vu par l'utilisateur.
 export const STORAGE_STATES = {
-  mounted: ['Monté', 'ok'], unmounted: ['Non monté', 'pending'], error: ['Erreur', 'failed'], offline: ['Service de montage injoignable', 'warn'],
+  mounted: ['Connecté', 'ok'], unmounted: ['Connexion en cours…', 'processing'], error: ['Erreur de connexion', 'failed'],
+  offline: ['Service de montage injoignable', 'warn'], disabled: ['Déconnecté', 'pending'],
 };
-export const SCAN_STATES = { pending: ['En attente', 'pending'], running: ['En cours', 'processing'], completed: ['Terminé', 'ready'], failed: ['En échec', 'failed'] };
-const VERSIONS = { smb: ['3.1.1', '3.0', '2.1'], nfs: ['4.2', '4.1', '4', '3'] };
+export const SCAN_STATES = {
+  pending: ['En attente', 'pending'], running: ['En cours', 'processing'], completed: ['Terminée', 'ready'],
+  failed: ['En échec', 'failed'], cancelled: ['Interrompue', 'warn'], paused: ['En pause', 'warn'], never: ['Jamais indexé', 'pending'],
+};
+export const PROTOCOLS = {
+  smb: { label: 'SMB', title: 'Partage SMB', hint: 'Partage Windows ou NAS (Synology, QNAP, serveur de fichiers…)' },
+  nfs: { label: 'NFS', title: 'Export NFS', hint: 'Export Linux ou NAS, accès autorisé selon l’adresse du serveur MAM' },
+};
+const VERSIONS = { smb: [['3.1.1', 'SMB 3.1.1 (recommandé)'], ['3.0', 'SMB 3.0'], ['2.1', 'SMB 2.1 (anciens NAS)']],
+  nfs: [['4.2', 'NFS 4.2 (recommandé)'], ['4.1', 'NFS 4.1'], ['4', 'NFS 4.0'], ['3', 'NFS 3 (anciens serveurs)']] };
+const INTERVALS = [[0, 'Manuelle (bouton « Indexer maintenant »)'], [15, 'Toutes les 15 minutes'], [60, 'Toutes les heures'],
+  [360, 'Toutes les 6 heures'], [1440, 'Une fois par jour']];
 const badge = (map, key) => { const [label, cls] = map[key] || [key, 'pending']; return h('span', { class: `badge badge-${cls}` }, label); };
+const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
+
+/** Adresse lisible d'un stockage : //serveur/partage (SMB) ou serveur:/export (NFS). */
+export function storageAddress(protocol, host, share) {
+  const h_ = (host || '').trim() || 'serveur';
+  const s = (share || '').trim().replace(/^[/\\]+|[/\\]+$/g, '');
+  return protocol === 'smb' ? `//${h_}/${s || 'partage'}` : `${h_}:/${s || 'export'}`;
+}
+
+/** État de connexion affiché (un stockage désactivé est « Déconnecté », quel que soit le dernier état connu). */
+export const connectionState = (st) => (st.enabled ? st.state : 'disabled');
+
+/** État d'indexation affiché : scan en cours/en attente, pause, sinon résultat du dernier scan. */
+export function indexState(st) {
+  const scan = st.last_scan;
+  if (scan && (scan.status === 'pending' || scan.status === 'running')) return scan.status;
+  if (st.scan_paused) return 'paused';
+  return scan ? scan.status : 'never';
+}
+
+/** Actions d'indexation proposées, sans ambiguïté : une action principale selon l'état. */
+export function indexActions(st) {
+  const state = indexState(st);
+  const connected = st.enabled && st.state === 'mounted';
+  if (state === 'pending' || state === 'running') return [{ id: 'pause', label: 'Mettre en pause l’indexation' }];
+  if (state === 'paused') return [{ id: 'resume', label: 'Reprendre l’indexation', disabled: !connected }];
+  const retry = state === 'failed' || state === 'cancelled';
+  return [{ id: 'scan', label: retry ? 'Relancer l’indexation' : 'Indexer maintenant', disabled: !connected },
+    ...(st.scan_interval_minutes ? [{ id: 'pause', label: 'Mettre en pause l’indexation automatique' }] : [])];
+}
 
 /** Résumé lisible d'un scan. */
 export function scanSummary(scan) {
   if (!scan) return 'Jamais indexé';
   if (scan.status === 'pending') return 'Indexation en attente…';
-  if (scan.status === 'running') return 'Indexation en cours…';
+  if (scan.status === 'running') {
+    return scan.files_seen ? `Indexation en cours : ${plural(scan.files_seen, 'fichier média examiné', 'fichiers média examinés')}${scan.added ? `, ${plural(scan.added, 'ajouté')}` : ''}…`
+      : 'Indexation en cours…';
+  }
   if (scan.status === 'failed') return `Échec : ${scan.error || 'erreur inconnue'}`;
   const parts = [`${scan.files_seen} fichier${scan.files_seen > 1 ? 's' : ''} média vu${scan.files_seen > 1 ? 's' : ''}`];
   if (scan.added) parts.push(`${scan.added} ajouté${scan.added > 1 ? 's' : ''}`);
@@ -25,130 +71,227 @@ export function scanSummary(scan) {
   if (scan.missing) parts.push(`${scan.missing} absent${scan.missing > 1 ? 's' : ''}`);
   if (scan.restored) parts.push(`${scan.restored} retrouvé${scan.restored > 1 ? 's' : ''}`);
   if (scan.skipped) parts.push(`${scan.skipped} ignoré${scan.skipped > 1 ? 's' : ''} (en cours d’écriture, illisible…)`);
+  if (scan.status === 'cancelled') parts.unshift('Interrompue (pause)');
   return parts.join(' · ');
 }
 
-/** Contrôles de saisie (l'API refait tous les contrôles). */
-export function validateStorage(v, { creating }) {
+/** Contrôles de saisie (l'API refait tous les contrôles). `account` : accès par compte (SMB). */
+export function validateStorage(v, { creating, account = Boolean((v.username || '').trim()), keepPassword = !creating }) {
   const e = {};
-  if (!v.name.trim()) e.name = 'Saisissez un nom.';
-  if (!v.host.trim()) e.host = 'Saisissez l’adresse IP ou le nom du serveur.';
-  else if (/[\s,=/\\]/.test(v.host.trim())) e.host = 'Adresse sans espace, virgule, « = » ni barre oblique.';
+  if (!v.name.trim()) e.name = 'Saisissez un nom, par exemple « NAS rédaction ».';
+  if (!v.host.trim()) e.host = 'Saisissez l’adresse IP ou le nom du serveur, par exemple 192.168.1.20 ou nas.local.';
+  else if (/[\s,=/\\]/.test(v.host.trim())) e.host = 'Adresse sans espace, virgule, « = » ni barre oblique (ex. nas.local).';
   if (v.protocol === 'smb') {
-    if (!/^[A-Za-z0-9][A-Za-z0-9 _.$-]{0,79}$/.test(v.share.trim().replace(/^[/\\]+|[/\\]+$/g, ''))) e.share = 'Nom de partage SMB invalide (ex. « videos »).';
-    if (v.username && !/^[A-Za-z0-9][A-Za-z0-9 _.@-]{0,63}$/.test(v.username.trim())) e.username = 'Identifiant invalide.';
-    if (v.username.trim() && creating && !v.password) e.password = 'Mot de passe obligatoire avec un identifiant.';
+    if (!/^[A-Za-z0-9][A-Za-z0-9 _.$-]{0,79}$/.test(v.share.trim().replace(/^[/\\]+|[/\\]+$/g, ''))) e.share = 'Nom du partage seul, sans le serveur (ex. « videos »).';
+    if (account) {
+      if (!v.username.trim()) e.username = 'Saisissez l’identifiant du compte, ou choisissez l’accès invité.';
+      else if (!/^[A-Za-z0-9][A-Za-z0-9 _.@-]{0,63}$/.test(v.username.trim())) e.username = 'Identifiant invalide (lettres, chiffres, _ . @ -).';
+      if (!v.password && !keepPassword) e.password = 'Saisissez le mot de passe du compte.';
+    }
   } else if (!/^\/[A-Za-z0-9 _./-]{0,254}$/.test(v.share.trim()) || /(^|\/)\.\.(\/|$)/.test(v.share)) {
-    e.share = 'Chemin d’export NFS absolu (ex. « /exports/videos »).';
+    e.share = 'Chemin d’export absolu, commençant par « / » (ex. « /exports/videos »).';
   }
-  if (!v.folder_id) e.folder_id = 'Choisissez le dossier où classer les médias trouvés.';
+  if (!v.folder_id) e.folder_id = 'Choisissez le dossier de la médiathèque où classer les médias trouvés.';
   const n = Number(v.scan_interval_minutes);
-  if (!Number.isInteger(n) || n < 0 || n > 10080) e.scan_interval_minutes = 'Entre 0 (manuel) et 10 080 minutes (une semaine).';
+  if (!Number.isInteger(n) || n < 0 || n > 10080) e.scan_interval_minutes = 'Entre 0 (manuelle) et 10 080 minutes (une semaine).';
   return e;
 }
 
-export async function render({ api, state, params, main, signal, navigate }) {
+/** Texte du résultat d'un test de connexion. */
+export function testResultText(r) {
+  if (!r.ok) return `Connexion impossible : ${r.message}`;
+  const parts = ['Connexion réussie'];
+  if (r.entries !== null && r.entries !== undefined) parts.push(`${plural(r.entries, 'élément')} à la racine`);
+  if (r.total_bytes) parts.push(`${formatBytes(r.free_bytes)} libres sur ${formatBytes(r.total_bytes)}`);
+  if (r.writable) parts.push('écriture vérifiée');
+  return parts.join(' · ');
+}
+
+export async function render({ api, state, params, main, signal }) {
   const msg = h('div', { 'aria-live': 'polite' });
   const formHost = h('div');
   const live = h('div');
   let timer = null;
   let focusKey = null;
+  let formOpen = false;
   const folderLabel = (id) => folderPath(state.folders, id).map((f) => f.name).join(' › ') || 'Dossier inaccessible';
+  const sortedFolders = () => [...state.folders].map((f) => ({ f, label: folderLabel(f.id) })).sort((a, b) => a.label.localeCompare(b.label, 'fr'));
+  const closeForm = (focus = 'new-storage') => { formOpen = false; replace(formHost); document.getElementById(focus)?.focus(); };
 
-  // --- Formulaire ----------------------------------------------------------------------------------
+  // --- Parcours guidé : ajouter / modifier un stockage ---------------------------------------------------
   const openForm = (st = null) => {
+    formOpen = true;
     const creating = !st;
     const id = (n) => `sto-${n}`;
-    const input = (n, attrs) => h('input', { id: id(n), name: n, ...attrs });
-    const name = input('name', { type: 'text', maxlength: '100', value: st?.name ?? '', autocomplete: 'off' });
-    const protocol = h('select', { id: id('protocol'), disabled: !creating },
-      h('option', { value: 'smb', selected: (st?.protocol ?? 'smb') === 'smb' }, 'SMB (partage Windows, NAS)'),
-      h('option', { value: 'nfs', selected: st?.protocol === 'nfs' }, 'NFS (Linux, NAS)'));
-    const host = input('host', { type: 'text', maxlength: '253', value: st?.host ?? '', autocomplete: 'off', placeholder: '192.168.1.20 ou nas.local' });
-    const share = input('share', { type: 'text', maxlength: '255', value: st?.share ?? '', autocomplete: 'off' });
-    const version = h('select', { id: id('version') });
-    const username = input('username', { type: 'text', maxlength: '64', value: st?.options?.username ?? '', autocomplete: 'off' });
-    const domain = input('domain', { type: 'text', maxlength: '63', value: st?.options?.domain ?? '', autocomplete: 'off' });
-    const password = input('password', { type: 'password', maxlength: '256', autocomplete: 'new-password',
-      placeholder: st?.credentials_set ? 'Laisser vide pour conserver le mot de passe actuel' : '' });
-    const readOnly = h('input', { type: 'checkbox', id: id('read_only'), checked: st ? st.read_only : true });
-    const folder = h('select', { id: id('folder_id') }, h('option', { value: '' }, '— Choisir —'),
-      [...state.folders].map((f) => ({ f, label: folderLabel(f.id) })).sort((a, b) => a.label.localeCompare(b.label, 'fr'))
-        .map(({ f, label }) => h('option', { value: f.id, selected: st?.folder_id === f.id }, label)));
-    const interval = input('scan_interval_minutes', { type: 'number', min: '0', max: '10080', step: '1', value: String(st?.scan_interval_minutes ?? 60) });
-    const enabled = h('input', { type: 'checkbox', id: id('enabled'), checked: st ? st.enabled : true });
-    const fld = (label, control, help) => {
+    const req = (text) => [text, h('span', { class: 'req', 'aria-hidden': 'true' }, ' *'), h('span', { class: 'visually-hidden' }, ' (obligatoire)')];
+    const fld = (label, control, help, { required = false } = {}) => {
       if (help) control.setAttribute('aria-describedby', `${control.id}-help`);
-      return h('div', { class: 'field' }, h('label', { for: control.id }, label), control,
+      if (required) control.setAttribute('aria-required', 'true');
+      return h('div', { class: 'field' }, h('label', { for: control.id }, required ? req(label) : label), control,
         help ? h('p', { class: 'help', id: `${control.id}-help` }, help) : null);
     };
+    const input = (n, attrs) => h('input', { id: id(n), name: n, autocomplete: 'off', ...attrs });
+
+    // Étape 1 : type de stockage
+    let protocol = st?.protocol ?? 'smb';
+    const protoChoice = h('fieldset', { class: 'choice-cards', id: id('protocol') },
+      h('legend', { class: 'visually-hidden' }, 'Type de stockage'),
+      Object.entries(PROTOCOLS).map(([key, p]) => h('label', { class: 'choice-card' },
+        h('input', { type: 'radio', name: 'sto-protocol', value: key, checked: key === protocol, disabled: !creating,
+          onchange: () => { protocol = key; sync(); } }),
+        h('span', { class: 'choice-title' }, p.title), h('span', { class: 'choice-hint' }, p.hint))));
+
+    // Étape 2 : connexion
+    const host = input('host', { type: 'text', maxlength: '253', value: st?.host ?? '', placeholder: '192.168.1.20 ou nas.local' });
+    const share = input('share', { type: 'text', maxlength: '255', value: st?.share ?? '' });
     const shareLabel = h('label', { for: share.id });
     const shareHelp = h('p', { class: 'help', id: `${share.id}-help` });
     share.setAttribute('aria-describedby', shareHelp.id);
-    const smbFields = h('div', { class: 'form-grid' },
-      fld('Identifiant SMB', username, 'Vide : accès invité. Compte dédié en lecture seule recommandé.'),
-      fld('Domaine (facultatif)', domain),
-      fld('Mot de passe', password, creating ? 'Transmis au seul service de montage ; jamais enregistré en base ni réaffiché.'
-        : 'Jamais réaffiché. Saisir un nouveau mot de passe pour le remplacer.'));
-    const sync = () => {
-      const smb = protocol.value === 'smb';
-      shareLabel.textContent = smb ? 'Nom du partage' : 'Chemin d’export';
-      share.placeholder = smb ? 'videos' : '/exports/videos';
-      shareHelp.textContent = smb ? `Monté comme //serveur/partage. Exemple : //${host.value || 'nas.local'}/${share.value || 'videos'}.`
-        : 'Le serveur NFS doit autoriser l’adresse du serveur MAM ; les fichiers doivent être lisibles par l’utilisateur 10001 (ou par tous).';
-      smbFields.hidden = !smb;
-      const current = version.value || st?.options?.version;
-      replace(version, VERSIONS[protocol.value].map((v) => h('option', { value: v, selected: v === current }, `${smb ? 'SMB' : 'NFS'} ${v}`)));
+    share.setAttribute('aria-required', 'true');
+    const shareField = h('div', { class: 'field' }, shareLabel, share, shareHelp);
+    const version = h('select', { id: id('version') });
+    const account = st?.options?.username ? 'account' : 'guest';
+    const accessChoice = h('fieldset', { class: 'inline-choice' }, h('legend', {}, 'Accès au partage'),
+      [['guest', 'Invité (sans identifiant)'], ['account', 'Compte utilisateur']].map(([v, l]) => h('label', {},
+        h('input', { type: 'radio', name: 'sto-access', value: v, id: id(`access-${v}`), checked: v === account, onchange: () => sync() }), ` ${l}`)));
+    const username = input('username', { type: 'text', maxlength: '64', value: st?.options?.username ?? '', placeholder: 'mam-lecture' });
+    const domain = input('domain', { type: 'text', maxlength: '63', value: st?.options?.domain ?? '', placeholder: 'REDACTION' });
+    const password = input('password', { type: 'password', maxlength: '256', autocomplete: 'new-password' });
+    let replacingPassword = creating || !st?.credentials_set;
+    const passwordSlot = h('div');
+    const drawPassword = () => {
+      if (replacingPassword) {
+        replace(passwordSlot, fld('Mot de passe', password, creating || !st?.credentials_set
+          ? 'Transmis au seul service de montage : jamais enregistré en base, jamais réaffiché.'
+          : 'Nouveau mot de passe (l’ancien est remplacé à l’enregistrement).', { required: true }));
+      } else {
+        replace(passwordSlot, h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Mot de passe'),
+          h('p', { class: 'secret-set' }, icon('lock', { size: 15 }), ' Enregistré — masqué ',
+            h('button', { type: 'button', class: 'btn btn-small', id: id('replace-password'),
+              onclick: () => { replacingPassword = true; drawPassword(); password.focus(); } }, 'Remplacer le mot de passe'))));
+      }
     };
-    protocol.addEventListener('change', sync);
-    host.addEventListener('input', sync);
-    sync();
+    drawPassword();
+    const smbAccount = h('div', { class: 'form-grid' }, fld('Identifiant', username, 'Compte dédié en lecture seule recommandé.', { required: true }),
+      fld('Domaine (facultatif)', domain, 'Seulement pour un compte de domaine Windows.'), passwordSlot);
+    const smbBlock = h('div', {}, accessChoice, smbAccount);
+    const address = h('p', { class: 'address-preview', 'aria-live': 'polite' });
+    const testBtn = h('button', { type: 'button', class: 'btn requires-online', id: id('test') }, icon('check', { size: 15 }), 'Tester la connexion');
+    const testResult = h('div', { class: 'test-result', 'aria-live': 'polite' });
+
+    // Étape 3 : utilisation
+    const name = input('name', { type: 'text', maxlength: '100', value: st?.name ?? '', placeholder: 'NAS rédaction' });
+    const folder = h('select', { id: id('folder_id') }, h('option', { value: '' }, '— Choisir un dossier —'),
+      sortedFolders().map(({ f, label }) => h('option', { value: f.id, selected: st?.folder_id === f.id }, label)));
+    const current = st?.scan_interval_minutes ?? 60;
+    const interval = h('select', { id: id('scan_interval_minutes') },
+      [...INTERVALS, ...(INTERVALS.some(([m]) => m === current) ? [] : [[current, `Toutes les ${current} minutes`]])]
+        .map(([m, l]) => h('option', { value: String(m), selected: m === current }, l)));
+    const mode = st ? (st.read_only ? 'ro' : 'rw') : 'ro';
+    const modeChoice = h('fieldset', { class: 'inline-choice' }, h('legend', {}, 'Utilisation'),
+      [['ro', 'Lecture seule — indexer les médias présents (recommandé)'], ['rw', 'Lecture et écriture — un ingest SRT peut y enregistrer']]
+        .map(([v, l]) => h('label', {}, h('input', { type: 'radio', name: 'sto-mode', value: v, id: id(`mode-${v}`), checked: v === mode }), ` ${l}`)));
+    const enabled = h('input', { type: 'checkbox', id: id('enabled'), checked: st ? st.enabled : true });
+
+    const sync = () => {
+      const smb = protocol === 'smb';
+      replace(shareLabel, ...req(smb ? 'Nom du partage' : 'Chemin d’export'));
+      share.placeholder = smb ? 'videos' : '/exports/videos';
+      shareHelp.textContent = smb ? 'Le nom du partage seul, sans le serveur. Exemple : videos.'
+        : 'Chemin absolu sur le serveur NFS. Exemple : /exports/videos. Le serveur doit autoriser l’adresse du serveur MAM ; fichiers lisibles par l’utilisateur 10001 (ou par tous).';
+      smbBlock.hidden = !smb;
+      smbAccount.hidden = !smb || form.querySelector('input[name="sto-access"]:checked')?.value !== 'account';
+      const cur = version.value || st?.options?.version;
+      replace(version, VERSIONS[protocol].map(([v, l]) => h('option', { value: v, selected: v === cur }, l)));
+      replace(address, 'Adresse : ', h('span', { class: 'mono' }, storageAddress(protocol, host.value, share.value)));
+    };
+
     const formMsg = h('div', { 'aria-live': 'polite' });
-    const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, creating ? 'Connecter le stockage' : 'Enregistrer');
-    const form = h('form', { class: 'card ingest-form', novalidate: true, 'aria-labelledby': 'h-sto-form' },
-      h('h2', { id: 'h-sto-form' }, creating ? 'Nouveau stockage' : `Modifier « ${st.name} »`), formMsg,
-      h('div', { class: 'form-grid' },
-        fld('Nom', name, 'Ex. « NAS rédaction ».'),
-        fld('Protocole', protocol, creating ? null : 'Pour changer de protocole, créez un autre stockage.'),
-        fld('Serveur', host),
-        h('div', { class: 'field' }, shareLabel, share, shareHelp),
-        fld('Version du protocole', version),
-        fld('Dossier du MAM pour les médias trouvés', folder, 'Les droits de ce dossier s’appliquent aux médias indexés.'),
-        fld('Indexation automatique (minutes)', interval, 'Réconciliation périodique des changements faits hors du MAM ; 0 = manuelle.')),
-      smbFields,
-      h('div', { class: 'field field-check' }, readOnly, h('label', { for: readOnly.id }, 'Lecture seule (recommandé ; décocher pour qu’un ingest puisse y écrire)')),
-      h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Monter ce stockage')),
-      h('div', { class: 'actions' }, submit,
-        h('button', { type: 'button', class: 'btn', onclick: () => { replace(formHost); document.getElementById('new-storage')?.focus(); } }, 'Annuler')));
-    const inputs = { name, host, share, username, domain, password, folder_id: folder, scan_interval_minutes: interval, version, read_only: readOnly };
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
+    const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, creating ? 'Enregistrer et connecter' : 'Enregistrer les modifications');
+    const step = (n, title, ...content) => h('section', { class: 'wizard-step', 'aria-labelledby': `sto-step-${n}` },
+      h('h3', { id: `sto-step-${n}` }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, String(n)), title), ...content);
+    const form = h('form', { class: 'card ingest-form wizard', novalidate: true, 'aria-labelledby': 'h-sto-form' },
+      h('h2', { id: 'h-sto-form' }, creating ? 'Ajouter un stockage' : `Modifier « ${st.name} »`),
+      h('p', { class: 'help' }, 'Les champs marqués ', h('span', { class: 'req' }, '*'), ' sont obligatoires. Testez la connexion avant d’enregistrer.'),
+      formMsg,
+      step(1, 'Type de stockage', protoChoice, creating ? null : h('p', { class: 'help' }, 'Pour changer de type, ajoutez un autre stockage.')),
+      step(2, 'Connexion', h('div', { class: 'form-grid' }, fld('Serveur', host, 'Adresse IP ou nom du serveur. Exemple : 192.168.1.20 ou nas.local.', { required: true }),
+        shareField, fld('Version du protocole', version, 'Laisser la valeur recommandée, sauf ancien serveur.')),
+      smbBlock, address, h('div', { class: 'actions' }, testBtn), testResult),
+      step(3, 'Utilisation', h('div', { class: 'form-grid' },
+        fld('Nom affiché', name, 'Ex. « NAS rédaction » ou « Archives JT ».', { required: true }),
+        fld('Dossier de la médiathèque', folder, 'Les médias trouvés y sont classés ; les droits de ce dossier s’appliquent.', { required: true }),
+        fld('Indexation automatique', interval, 'Détecte régulièrement les fichiers ajoutés, modifiés ou supprimés hors du MAM.')),
+      modeChoice,
+      h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Connecter le stockage dès l’enregistrement'))),
+      h('div', { class: 'actions' }, submit, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(st ? `edit-${st.id}` : 'new-storage') }, 'Annuler')));
+    const inputs = { name, host, share, username, domain, password, folder_id: folder, scan_interval_minutes: interval, version,
+      'options.version': version, 'options.username': username, 'options.domain': domain, read_only: modeChoice };
+    host.addEventListener('input', sync);
+    share.addEventListener('input', sync);
+    const clearErrors = () => {
+      formMessage(formMsg, 'ok', '');
       form.querySelectorAll('.field-error').forEach((x) => x.remove());
       form.querySelectorAll('[aria-invalid]').forEach((x) => x.removeAttribute('aria-invalid'));
-      const values = { name: name.value, protocol: protocol.value, host: host.value, share: share.value, username: username.value,
-        password: password.value, folder_id: folder.value, scan_interval_minutes: interval.value };
-      const show = (errors, prefix) => {
-        for (const [f, t] of Object.entries(errors)) { if (inputs[f]) markInvalid(inputs[f], t); }
-        const n = Object.keys(errors).length;
-        formMessage(formMsg, 'error', `${prefix} : ${n} erreur${n > 1 ? 's' : ''} à corriger.`);
-        form.querySelector('[aria-invalid="true"]')?.focus();
-      };
-      const errors = validateStorage(values, { creating });
-      if (Object.keys(errors).length) { show(errors, 'Stockage non enregistré'); return; }
+    };
+    const show = (errors, prefix) => {
+      for (const [f, t] of Object.entries(errors)) { if (inputs[f]) markInvalid(inputs[f], t); }
+      const n = Object.keys(errors).length;
+      formMessage(formMsg, 'error', `${prefix} : ${n} erreur${n > 1 ? 's' : ''} à corriger (signalée${n > 1 ? 's' : ''} sous chaque champ).`);
+      form.querySelector('[aria-invalid="true"]')?.focus();
+    };
+    const values = () => {
+      const isAccount = protocol === 'smb' && form.querySelector('input[name="sto-access"]:checked')?.value === 'account';
+      return { isAccount, name: name.value, protocol, host: host.value, share: share.value, username: isAccount ? username.value : '',
+        password: replacingPassword ? password.value : '', folder_id: folder.value, scan_interval_minutes: interval.value,
+        readOnly: form.querySelector('input[name="sto-mode"]:checked')?.value !== 'rw' };
+    };
+    const connection = (v) => {
       const options = { version: version.value };
-      if (protocol.value === 'smb' && username.value.trim()) {
-        options.username = username.value.trim();
+      if (v.isAccount) {
+        options.username = v.username.trim();
         if (domain.value.trim()) options.domain = domain.value.trim();
       }
-      const body = { name: name.value.trim(), host: host.value.trim(), share: share.value.trim(), options, read_only: readOnly.checked,
-        enabled: enabled.checked, folder_id: folder.value, scan_interval_minutes: Number(interval.value) };
-      if (password.value) body.password = password.value;
+      return { host: v.host.trim(), share: v.share.trim(), options, read_only: v.readOnly };
+    };
+    testBtn.addEventListener('click', async () => {
+      clearErrors();
+      const v = values();
+      const errors = Object.fromEntries(Object.entries(validateStorage({ ...v, name: v.name || 'x', folder_id: v.folder_id || 'x' },
+        { creating, account: v.isAccount, keepPassword: !replacingPassword })).filter(([k]) => !['name', 'folder_id'].includes(k)));
+      if (Object.keys(errors).length) { show(errors, 'Test impossible'); return; }
+      const body = { protocol, ...connection(v) };
+      if (v.password) body.password = v.password;
+      if (st) body.storage_id = st.id;
+      busy(testBtn, true, 'Test en cours (jusqu’à 40 s)…');
+      replace(testResult, h('p', { class: 'help' }, 'Montage temporaire du partage, lecture', v.readOnly ? '' : ' et écriture', '…'));
+      try {
+        const r = await api.testStorage(body);
+        replace(testResult, h('p', { class: `form-msg form-msg-${r.ok ? 'ok' : 'error'}`, role: r.ok ? 'status' : 'alert' }, testResultText(r)));
+        if (!r.ok && r.field && inputs[r.field]) markInvalid(inputs[r.field], r.message);
+        announce(testResultText(r));
+      } catch (err) {
+        if (err.fields) show(err.fields, 'Test refusé');
+        replace(testResult, h('p', { class: 'form-msg form-msg-error', role: 'alert' }, `Test impossible : ${err.message}`));
+      }
+      busy(testBtn, false);
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearErrors();
+      const v = values();
+      const errors = validateStorage(v, { creating, account: v.isAccount, keepPassword: !replacingPassword });
+      if (Object.keys(errors).length) { show(errors, 'Stockage non enregistré'); return; }
+      const body = { name: v.name.trim(), ...connection(v), enabled: enabled.checked, folder_id: v.folder_id,
+        scan_interval_minutes: Number(v.scan_interval_minutes) };
+      if (v.password) body.password = v.password;
       busy(submit, true, 'Enregistrement…');
       try {
-        const saved = creating ? await api.createStorage({ ...body, protocol: protocol.value }) : await api.updateStorage(st.id, body);
+        const saved = creating ? await api.createStorage({ ...body, protocol }) : await api.updateStorage(st.id, body);
         password.value = '';
+        formOpen = false;
         replace(formHost);
-        const text = creating ? `Stockage « ${saved.name} » créé : montage en cours (quelques secondes).` : `Stockage « ${saved.name} » enregistré.`;
+        const text = creating ? `Stockage « ${saved.name} » créé : connexion en cours (quelques secondes).` : `Stockage « ${saved.name} » enregistré.`;
         formMessage(msg, 'ok', text);
         announce(text);
         focusKey = `browse-${saved.id}`;
@@ -160,11 +303,13 @@ export async function render({ api, state, params, main, signal, navigate }) {
       }
     });
     replace(formHost, form);
-    name.focus();
+    sync();
+    (creating ? form.querySelector('input[name="sto-protocol"]:checked') : host)?.focus();
   };
 
-  // --- Parcours -----------------------------------------------------------------------------------
+  // --- Parcours des fichiers ---------------------------------------------------------------------------
   const browser = async (st, path) => {
+    formOpen = true;
     const box = h('section', { class: 'card', 'aria-labelledby': 'h-browse' }, h('h2', { id: 'h-browse' }, `Parcourir « ${st.name} »`), loadingState('Lecture du stockage…'));
     replace(formHost, box);
     let data;
@@ -192,68 +337,99 @@ export async function render({ api, state, params, main, signal, navigate }) {
         h('caption', {}, `${data.entries.length} élément${data.entries.length > 1 ? 's' : ''}${data.truncated ? ' (500 premiers seulement)' : ''}`),
         h('thead', {}, h('tr', {}, ['Nom', 'Type', 'Taille', 'Modifié le', 'Dans le MAM'].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, rows))) : stateBox({ kind: 'empty', title: 'Dossier vide' }),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn', onclick: () => { replace(formHost); live.querySelector(`[data-key="browse-${st.id}"]`)?.focus(); } }, 'Fermer')));
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(`browse-${st.id}`) }, 'Fermer')));
     (box.querySelector('.dir-link') || box.querySelector('a'))?.focus();
   };
 
-  // --- Liste ----------------------------------------------------------------------------------------
+  // --- Actions -----------------------------------------------------------------------------------------
+  const run = async (button, label, fn, key) => {
+    busy(button, true, label);
+    try { await fn(); } catch (err) { formMessage(msg, 'error', err.message); }
+    focusKey = key;
+    await load({ quiet: true });
+  };
+  const indexAction = (st, a) => h('button', { type: 'button', class: `btn btn-small requires-online${a.id === 'pause' ? '' : ' btn-primary'}`,
+    'data-key': `${a.id}-${st.id}`, disabled: a.disabled, title: a.disabled ? 'Le stockage doit être connecté.' : null,
+    onclick: (e) => run(e.currentTarget, 'Patientez…', async () => {
+      if (a.id === 'pause') {
+        await api.updateStorage(st.id, { scan_paused: true });
+        formMessage(msg, 'ok', `Indexation de « ${st.name} » mise en pause : le scan en cours s’arrête (les médias déjà trouvés sont conservés) et aucun scan automatique ne sera lancé.`);
+      } else {
+        await api.scanStorage(st.id);
+        formMessage(msg, 'ok', `Indexation de « ${st.name} » lancée : les médias trouvés apparaîtront dans « ${folderLabel(st.folder_id)} ».`);
+      }
+    }, `${a.id === 'pause' ? 'resume' : 'pause'}-${st.id}`) }, a.label);
+
+  const testExisting = (st, button) => run(button, 'Test en cours…', async () => {
+    const r = await api.testStorage({ protocol: st.protocol, host: st.host, share: st.share, options: st.options, read_only: st.read_only, storage_id: st.id });
+    formMessage(msg, r.ok ? 'ok' : 'error', `« ${st.name} » : ${testResultText(r)}`);
+  }, `test-${st.id}`);
+
+  // --- Liste -------------------------------------------------------------------------------------------
   const card = (st) => {
-    const act = (label, key, fn, cls = 'btn btn-small requires-online') => h('button', { type: 'button', class: cls, 'data-key': `${key}-${st.id}`, onclick: fn }, label);
-    const actions = [
-      act('Parcourir', 'browse', () => browser(st, ''), 'btn btn-small'),
-      act('Indexer maintenant', 'scan', async (e) => {
-        busy(e.currentTarget, true, 'Demande…');
-        try {
-          await api.scanStorage(st.id);
-          formMessage(msg, 'ok', `Indexation de « ${st.name} » demandée : les médias trouvés apparaîtront dans « ${folderLabel(st.folder_id)} ».`);
-          focusKey = `scan-${st.id}`;
-        } catch (err) { formMessage(msg, 'error', err.message); }
-        await load({ quiet: true });
-      }),
-      act('Modifier', 'edit', () => openForm(st), 'btn btn-small'),
-      act(st.enabled ? 'Démonter' : 'Monter', 'toggle', async (e) => {
-        busy(e.currentTarget, true, 'Patientez…');
-        try {
-          await api.updateStorage(st.id, { enabled: !st.enabled });
-          formMessage(msg, 'ok', st.enabled ? `« ${st.name} » sera démonté : ses médias restent dans le MAM mais leurs originaux deviennent inaccessibles.` : `« ${st.name} » sera monté dans quelques secondes.`);
-          focusKey = `toggle-${st.id}`;
-        } catch (err) { formMessage(msg, 'error', err.message); }
-        await load({ quiet: true });
-      }),
-      act('Supprimer', 'delete', async () => {
-        const ok = await confirmDialog({ title: `Supprimer le stockage « ${st.name} » ?`, message: 'Le stockage est démonté et sa configuration effacée.',
-          consequences: ['Aucun fichier n’est supprimé sur le serveur SMB/NFS.', 'Les identifiants enregistrés pour ce stockage sont effacés.',
-            st.assets ? `Impossible tant que ${st.assets} média(s) y sont indexés : démontez-le plutôt.` : 'Aucun média n’est indexé depuis ce stockage.'],
-          confirmLabel: 'Supprimer le stockage' });
-        if (!ok) return;
-        try { await api.deleteStorage(st.id); formMessage(msg, 'ok', `Stockage « ${st.name} » supprimé.`); announce(`Stockage ${st.name} supprimé.`); } catch (err) { formMessage(msg, 'error', err.message); }
-        await load({ quiet: true });
-      }, 'btn btn-small btn-danger requires-online'),
-    ];
+    const act = (label, key, fn, cls = 'btn btn-small') => h('button', { type: 'button', class: cls, 'data-key': `${key}-${st.id}`, id: key === 'edit' ? `edit-${st.id}` : null, onclick: fn }, label);
     const scan = st.last_scan;
-    return h('li', { class: 'card ingest-source', 'data-storage': st.id },
-      h('div', { class: 'ingest-head' }, h('h3', {}, st.name), badge(STORAGE_STATES, st.state),
-        h('span', { class: 'help' }, `${st.protocol.toUpperCase()} · ${st.read_only ? 'lecture seule' : 'lecture et écriture'}`)),
-      st.state_message ? h('p', { class: st.state === 'error' || st.state === 'offline' ? 'field-error' : 'help', role: st.state === 'error' ? 'alert' : null }, st.state_message) : null,
+    const istate = indexState(st);
+    const cstate = connectionState(st);
+    const space = st.total_bytes ? h('div', { class: 'space' },
+      h('meter', { min: '0', max: String(st.total_bytes), value: String(st.total_bytes - st.free_bytes), low: String(st.total_bytes * 0.8),
+        high: String(st.total_bytes * 0.9), optimum: '0', 'aria-label': 'Espace utilisé' }),
+      ` ${formatBytes(st.free_bytes)} libres sur ${formatBytes(st.total_bytes)}`) : '—';
+    return h('li', { class: 'card ingest-source storage-card', 'data-storage': st.id },
+      h('div', { class: 'ingest-head' }, h('h3', {}, st.name), h('span', { class: 'proto-chip' }, PROTOCOLS[st.protocol]?.label || st.protocol),
+        badge(STORAGE_STATES, cstate), h('span', { class: 'help' }, st.read_only ? 'Lecture seule' : 'Lecture et écriture')),
+      st.enabled && st.state_message ? h('p', { class: st.state === 'error' || st.state === 'offline' ? 'field-error' : 'help', role: st.state === 'error' ? 'alert' : null }, st.state_message) : null,
       h('dl', { class: 'meta' },
-        h('dt', {}, 'Adresse'), h('dd', { class: 'mono' }, st.protocol === 'smb' ? `//${st.host}/${st.share}` : `${st.host}:${st.share}`),
-        h('dt', {}, 'Accès'), h('dd', {}, st.protocol === 'smb' ? (st.options?.username ? `${st.options.domain ? `${st.options.domain}\\` : ''}${st.options.username} · mot de passe ${st.credentials_set ? 'enregistré (non affiché)' : 'absent'}` : 'invité') : 'selon l’adresse du serveur MAM', ` · version ${st.options?.version ?? '—'}`),
-        h('dt', {}, 'Espace'), h('dd', {}, st.total_bytes ? `${formatBytes(st.free_bytes)} libres sur ${formatBytes(st.total_bytes)}` : '—'),
-        h('dt', {}, 'Médias'), h('dd', {}, h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)), ` · ${st.assets} indexé${st.assets > 1 ? 's' : ''}`,
-          st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : ''),
-        h('dt', {}, 'Indexation'), h('dd', {}, scan ? badge(SCAN_STATES, scan.status) : null, ' ', scanSummary(scan),
-          scan?.ended_at ? h('span', { class: 'help' }, ` (${formatDate(scan.ended_at)})`) : '',
-          ` · ${st.scan_interval_minutes ? `automatique toutes les ${st.scan_interval_minutes} min` : 'manuelle'}`)),
-      scan?.errors?.length ? h('details', {}, h('summary', {}, `${scan.errors.length} fichier(s) ignoré(s) ou en erreur`),
-        h('ul', {}, scan.errors.map((x) => h('li', { class: 'mono' }, x)))) : null,
-      h('div', { class: 'actions' }, actions));
+        h('dt', {}, 'Emplacement'), h('dd', { class: 'mono' }, storageAddress(st.protocol, st.host, st.share)),
+        h('dt', {}, 'Accès'), h('dd', {}, st.protocol === 'smb' ? (st.options?.username
+          ? [`Compte ${st.options.domain ? `${st.options.domain}\\` : ''}${st.options.username} · mot de passe `, st.credentials_set ? 'enregistré (masqué)' : h('strong', { class: 'field-error' }, 'absent')]
+          : 'Invité') : 'Selon l’adresse du serveur MAM', ` · version ${st.options?.version ?? '—'}`),
+        h('dt', {}, 'Espace'), h('dd', {}, space),
+        h('dt', {}, 'Médiathèque'), h('dd', {}, h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)), ` · ${plural(st.assets, 'média indexé', 'médias indexés')}`,
+          st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : '')),
+      h('div', { class: 'index-block' },
+        h('div', { class: 'ingest-head' }, h('strong', {}, 'Indexation'), badge(SCAN_STATES, istate),
+          h('span', { class: 'help' }, st.scan_paused ? 'automatique suspendue' : st.scan_interval_minutes ? `automatique toutes les ${st.scan_interval_minutes} min` : 'manuelle')),
+        istate === 'running' || istate === 'pending' ? h('progress', { 'aria-label': 'Indexation en cours' }) : null,
+        h('p', { class: istate === 'failed' ? 'field-error' : 'help', role: istate === 'running' ? 'status' : null }, scanSummary(scan),
+          scan?.ended_at && istate !== 'running' ? ` (${formatDate(scan.ended_at)})` : ''),
+        scan?.errors?.length ? h('details', {}, h('summary', {}, `${scan.errors.length} fichier(s) ignoré(s) ou en erreur`),
+          h('ul', {}, scan.errors.map((x) => h('li', { class: 'mono' }, x)))) : null,
+        st.can_manage ? h('div', { class: 'actions' }, indexActions(st).map((a) => indexAction(st, a))) : null),
+      st.can_manage ? h('div', { class: 'actions' },
+        act('Tester la connexion', 'test', (e) => testExisting(st, e.currentTarget), 'btn btn-small requires-online'),
+        act('Parcourir', 'browse', () => browser(st, ''), 'btn btn-small'),
+        act('Modifier', 'edit', () => openForm(st)),
+        act(st.enabled ? 'Déconnecter' : 'Connecter', 'toggle', async (e) => {
+          const btn = e.currentTarget;
+          if (st.enabled) {
+            const ok = await confirmDialog({ title: `Déconnecter « ${st.name} » ?`, message: 'Le partage est démonté du serveur MAM.',
+              consequences: [`Les ${plural(st.assets, 'média indexé', 'médias indexés')} restent dans la médiathèque, mais leurs originaux deviennent inaccessibles (aperçus conservés).`,
+                'L’indexation s’arrête ; un ingest qui écrit sur ce stockage met ses enregistrements en attente.', 'Aucun fichier n’est supprimé sur le serveur.'],
+              confirmLabel: 'Déconnecter' });
+            if (!ok) return;
+          }
+          await run(btn, 'Patientez…', async () => {
+            await api.updateStorage(st.id, { enabled: !st.enabled });
+            formMessage(msg, 'ok', st.enabled ? `« ${st.name} » déconnecté.` : `« ${st.name} » sera connecté dans quelques secondes.`);
+          }, `toggle-${st.id}`);
+        }, 'btn btn-small requires-online'),
+        act('Supprimer', 'delete', async () => {
+          const ok = await confirmDialog({ title: `Supprimer le stockage « ${st.name} » ?`, message: 'Le stockage est déconnecté et sa configuration effacée.',
+            consequences: ['Aucun fichier n’est supprimé sur le serveur SMB/NFS.', 'Les identifiants enregistrés pour ce stockage sont effacés.',
+              st.assets ? `Impossible tant que ${plural(st.assets, 'média y est indexé', 'médias y sont indexés')} : déconnectez-le plutôt.` : 'Aucun média n’est indexé depuis ce stockage.'],
+            confirmLabel: 'Supprimer le stockage' });
+          if (!ok) return;
+          try { await api.deleteStorage(st.id); formMessage(msg, 'ok', `Stockage « ${st.name} » supprimé.`); announce(`Stockage ${st.name} supprimé.`); } catch (err) { formMessage(msg, 'error', err.message); }
+          await load({ quiet: true });
+        }, 'btn btn-small btn-danger requires-online')) : null);
   };
 
   const schedule = (items) => {
     clearTimeout(timer);
     if (signal.aborted) return;
     const busyNow = items.some((s) => ['pending', 'running'].includes(s.last_scan?.status) || (s.enabled && s.state === 'unmounted'));
-    timer = setTimeout(() => { if (document.hidden) { schedule(items); return; } load({ quiet: true }); }, busyNow ? 3000 : 10000);
+    timer = setTimeout(() => { if (document.hidden) { schedule(items); return; } load({ quiet: true }); }, busyNow ? 2000 : 10000);
   };
 
   async function load({ quiet = false } = {}) {
@@ -269,10 +445,16 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const children = [];
     if (!data.service_online && data.items.length) {
       children.push(stateBox({ kind: 'offline', title: 'Service de montage injoignable',
-        message: 'Les montages existants restent utilisables, mais aucun stockage ne peut être monté ou remonté. Vérifiez le service « storage-mounter ».' }));
+        message: 'Les stockages déjà connectés restent utilisables, mais aucun ne peut être connecté, reconnecté ni testé. Vérifiez le service « storage-mounter ».' }));
     }
-    children.push(data.items.length ? h('ul', { class: 'ingest-sources' }, data.items.map(card))
-      : stateBox({ kind: 'empty', title: 'Aucun stockage connecté', message: 'Connectez un partage SMB ou un export NFS : ses vidéos seront indexées sur place, sans copie.' }));
+    const counts = { ok: data.items.filter((s) => connectionState(s) === 'mounted').length, err: data.items.filter((s) => ['error', 'offline'].includes(connectionState(s))).length };
+    children.push(h('section', { 'aria-labelledby': 'h-storages' },
+      h('div', { class: 'section-head' }, h('h2', { id: 'h-storages' }, 'Stockages configurés'),
+        data.items.length ? h('p', { class: 'help', role: 'status' }, `${plural(data.items.length, 'stockage')} · ${counts.ok} connecté${counts.ok > 1 ? 's' : ''}`,
+          counts.err ? h('strong', { class: 'field-error' }, ` · ${counts.err} en erreur`) : '') : null),
+      data.items.length ? h('ul', { class: 'ingest-sources' }, data.items.map(card))
+        : stateBox({ kind: 'empty', title: 'Aucun stockage connecté', message: 'Ajoutez un partage SMB ou un export NFS : ses vidéos seront indexées sur place, sans copie.',
+          actions: [h('button', { type: 'button', class: 'btn btn-primary', onclick: () => openForm() }, 'Ajouter un stockage')] })));
     const active = document.activeElement;
     const keep = focusKey || (live.contains(active) ? active?.dataset?.key : null);
     replace(live, ...children);
@@ -280,11 +462,11 @@ export async function render({ api, state, params, main, signal, navigate }) {
     schedule(data.items);
   }
 
-  replace(main, pageHeader('Stockage', h('button', { type: 'button', class: 'btn btn-primary', id: 'new-storage', onclick: () => openForm() }, 'Connecter un stockage')),
-    h('p', { class: 'help' }, 'Partages SMB et exports NFS montés par le MAM. Les vidéos présentes sont indexées sur place (l’original reste sur le stockage ; vignette et proxy sont produits par le MAM). Supprimer un média du MAM ne supprime jamais le fichier du stockage.'),
+  replace(main, pageHeader('Stockage', h('button', { type: 'button', class: 'btn btn-primary', id: 'new-storage', onclick: () => openForm() }, icon('storage'), 'Ajouter un stockage')),
+    h('p', { class: 'help' }, 'Partages SMB et exports NFS connectés au MAM. Les vidéos présentes sont indexées sur place : l’original reste sur le stockage, vignette et proxy sont produits par le MAM. Supprimer un média du MAM ne supprime jamais le fichier du stockage.'),
     msg, formHost, live);
   await load();
-  if (params.browse) {
+  if (params.browse && !formOpen) {
     const st = (await api.storages(signal).catch(() => ({ items: [] }))).items.find((x) => x.id === params.browse);
     if (st) browser(st, params.path || '');
   }

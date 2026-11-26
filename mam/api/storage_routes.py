@@ -68,6 +68,29 @@ class StoragePatch(BaseModel):
     enabled: bool | None = None
     folder_id: uuid.UUID | None = None
     scan_interval_minutes: int | None = Field(None, ge=0, le=10080)
+    scan_paused: bool | None = Field(None, description="true : indexation en pause (scan en cours arrêté, plus de scan automatique)")
+
+
+class StorageTestIn(BaseModel):
+    """Paramètres à tester avant d'enregistrer (rien n'est conservé). `storage_id` : stockage existant dont les
+    identifiants déjà enregistrés servent si aucun mot de passe n'est saisi."""
+    protocol: str = Field(max_length=8)
+    host: str = Field(max_length=253)
+    share: str = Field(max_length=255)
+    options: dict = Field(default_factory=dict)
+    password: str | None = Field(None, max_length=256)
+    read_only: bool = True
+    storage_id: uuid.UUID | None = None
+
+
+class StorageTestOut(BaseModel):
+    ok: bool
+    message: str
+    field: str | None = Field(None, description="champ en cause (host, share, options.version, password…)")
+    total_bytes: int | None = None
+    free_bytes: int | None = None
+    entries: int | None = Field(None, description="éléments visibles à la racine du partage")
+    writable: bool | None = Field(None, description="écriture vérifiée (stockage en écriture seulement)")
 
 
 class ScanOut(BaseModel):
@@ -101,6 +124,7 @@ class StorageOut(BaseModel):
     free_bytes: int | None
     last_scan_at: datetime | None
     scan_interval_minutes: int
+    scan_paused: bool = False
     assets: int = Field(description="médias indexés depuis ce stockage")
     missing: int = Field(description="médias dont le fichier est absent au dernier scan")
     last_scan: ScanOut | None = None
@@ -160,7 +184,8 @@ def _out(db: Session, s: Storage, admin: bool, online: bool) -> StorageOut:
     out = StorageOut(id=s.id, name=s.name, protocol=s.protocol, enabled=s.enabled, read_only=s.read_only,
                      folder_id=s.folder_id, state=state, state_message=message, state_at=s.state_at,
                      total_bytes=s.total_bytes, free_bytes=s.free_bytes, last_scan_at=s.last_scan_at,
-                     scan_interval_minutes=s.scan_interval_minutes, assets=counts[0], missing=counts[1],
+                     scan_interval_minutes=s.scan_interval_minutes, scan_paused=bool(s.scan_paused),
+                     assets=counts[0], missing=counts[1],
                      last_scan=_scan_out(last), can_manage=admin)
     if admin:
         out.host, out.share, out.options, out.credentials_set = s.host, s.share, dict(s.options or {}), s.credentials_set
@@ -296,6 +321,12 @@ def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Sess
     if body.scan_interval_minutes is not None and body.scan_interval_minutes != s.scan_interval_minutes:
         s.scan_interval_minutes = body.scan_interval_minutes
         changed.append("scan_interval")
+    if body.scan_paused is not None and body.scan_paused != bool(s.scan_paused):
+        s.scan_paused = body.scan_paused
+        changed.append("scan_paused" if body.scan_paused else "scan_resumed")
+        if body.scan_paused:                       # scan en attente annulé ; un scan en cours s'arrête de lui-même
+            for scan in db.scalars(select(StorageScan).where(StorageScan.storage_id == s.id, StorageScan.status == "pending")):
+                scan.status, scan.error = "cancelled", "indexation mise en pause avant le démarrage du scan"
     if set(changed) & {"connection", "credentials", "enabled"}:
         s.revision = Storage.revision + 1            # le service de montage remonte le stockage
     if changed:
@@ -341,11 +372,39 @@ def request_scan(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                                                StorageScan.status.in_(("pending", "running"))).limit(1))
     if busy is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "un scan est déjà en attente ou en cours")
+    s.scan_paused = False                          # lancer l'indexation la sort de pause
     scan = StorageScan(storage_id=s.id, status="pending", trigger="manual", requested_by=principal.user.id)
     db.add(scan)
     db.commit()
     audit_event(db, "storage_scan_requested", user_id=str(principal.user.id), target_type="storage", target_id=str(s.id))
     return _scan_out(scan)
+
+
+@router.post("/test", response_model=StorageTestOut)
+def test_storage(body: StorageTestIn, db: Annotated[Session, Depends(get_db)],
+                 mounter: Annotated[MounterClient, Depends(get_mounter_client)],
+                 principal: Annotated[Principal, Depends(require_admin)]) -> StorageTestOut:
+    """Teste la connexion avec les paramètres saisis, AVANT d'enregistrer : montage temporaire par le service
+    de montage, lecture (et écriture si demandée), démontage. Le mot de passe éventuel n'est conservé nulle part."""
+    spec = _spec(body.protocol, body.host, body.share, body.options, body.read_only)   # erreurs par champ (422)
+    _check_password(body.password)
+    if spec.protocol == "nfs" and body.password:
+        raise field_error(["password"], "NFS n'utilise pas de mot de passe (accès selon l'adresse du serveur MAM)")
+    if body.storage_id is not None:
+        _get(db, body.storage_id)
+    payload = {"protocol": spec.protocol, "host": spec.host, "share": spec.share, "options": spec.options,
+               "read_only": spec.read_only, "password": body.password,
+               "storage_id": str(body.storage_id) if body.storage_id else None}
+    try:
+        result = mounter.test(payload)
+    except MounterUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"{exc} : test impossible pour l'instant") from None
+    field = result.get("field")
+    if field in ("version", "username", "domain"):
+        field = f"options.{field}"
+    return StorageTestOut(ok=bool(result.get("ok")), message=str(result.get("message") or ""), field=field,
+                          total_bytes=result.get("total_bytes"), free_bytes=result.get("free_bytes"),
+                          entries=result.get("entries"), writable=result.get("writable"))
 
 
 @router.get("/{storage_id}/scans", response_model=list[ScanOut])

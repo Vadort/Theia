@@ -433,6 +433,8 @@ class Storage(Base):
     folder_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("folders.id", ondelete="RESTRICT"), index=True)
     credentials_set: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     scan_interval_minutes: Mapped[int] = mapped_column(Integer, default=60, server_default="60")  # 0 : manuel
+    # Indexation en pause : plus de scan automatique, le scan en cours s'arrête au prochain point de contrôle.
+    scan_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # Écrits par le service de montage : unmounted | mounted | error
     state: Mapped[str] = mapped_column(String(16), default="unmounted", server_default="unmounted")
@@ -458,7 +460,7 @@ class StorageScan(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     storage_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("storages.id", ondelete="CASCADE"), index=True)
-    status: Mapped[str] = mapped_column(String(16), index=True)  # pending | running | completed | failed
+    status: Mapped[str] = mapped_column(String(16), index=True)  # pending | running | completed | failed | cancelled
     trigger: Mapped[str] = mapped_column(String(16))             # manual | schedule
     requested_by: Mapped[uuid.UUID | None] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

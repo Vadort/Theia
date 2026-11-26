@@ -27,6 +27,8 @@ from mam.storages.files import external_key, is_mounted, mount_dir
 log = logging.getLogger("mam.storages.scanner")
 INDEX_QUEUE = "index"
 MAX_ERRORS_KEPT = 20
+PROGRESS_EVERY_FILES = 100      # avancement publié et pause vérifiée tous les N fichiers…
+PROGRESS_EVERY_SECONDS = 2.0    # … ou toutes les N secondes
 
 
 
@@ -58,7 +60,7 @@ class Scanner:
         now = utcnow()
         with self.session() as db:
             for s in db.scalars(select(Storage).where(Storage.enabled.is_(True), Storage.state == "mounted",
-                                                      Storage.scan_interval_minutes > 0)):
+                                                      Storage.scan_interval_minutes > 0, Storage.scan_paused.is_(False))):
                 last = s.last_scan_at.replace(tzinfo=timezone.utc) if s.last_scan_at and not s.last_scan_at.tzinfo else s.last_scan_at
                 if last and now - last < timedelta(minutes=s.scan_interval_minutes):
                     continue
@@ -93,9 +95,12 @@ class Scanner:
             storage = db.get(Storage, scan.storage_id)
             scan.status, scan.started_at = "running", utcnow()
             db.commit()
-            sid, folder_id = storage.id, storage.folder_id
+            sid, folder_id, paused = storage.id, storage.folder_id, storage.scan_paused
             ok = storage.enabled and storage.state == "mounted" and \
                 is_mounted(self.settings.storage_mount_root, sid, self.require_mount)
+        if paused:
+            self._end(scan_id, "cancelled", error="indexation en pause : scan non lancé")
+            return
         if not ok:
             self._end(scan_id, "failed", error="stockage non monté : scan impossible (aucun média marqué absent)")
             return
@@ -143,12 +148,24 @@ class Scanner:
         seen: set[str] = set()
         to_index: list[str] = []
         now = self.clock()
+        cancelled = False
+        checkpoint = time.monotonic()
         with self.session() as db:
             known = {a.location_path: a for a in db.scalars(select(Asset).where(Asset.storage_id == sid))}
             for rel, size, mtime in self._walk(root, stats, errors):
                 if stats["files_seen"] >= self.settings.storage_scan_max_files:
                     errors.append(f"limite de {self.settings.storage_scan_max_files} fichiers atteinte : scan partiel")
                     break
+                if stats["files_seen"] % PROGRESS_EVERY_FILES == 0 or time.monotonic() - checkpoint >= PROGRESS_EVERY_SECONDS:
+                    # Point de contrôle : avancement visible dans l'interface, et arrêt si l'indexation est mise en pause
+                    # (les médias déjà trouvés sont conservés et indexés ; rien n'est marqué absent).
+                    checkpoint = time.monotonic()
+                    db.execute(update(StorageScan).where(StorageScan.id == scan_id).values(**stats))
+                    paused = db.scalar(select(Storage.scan_paused).where(Storage.id == sid))
+                    db.commit()
+                    if paused:
+                        cancelled = True
+                        break
                 stats["files_seen"] += 1
                 seen.add(rel)
                 asset = known.get(rel)
@@ -174,7 +191,7 @@ class Scanner:
                         to_index.append(str(asset.id))
                 if len(to_index) and len(to_index) % 200 == 0:
                     db.commit()
-            partial = any("scan partiel" in e for e in errors)
+            partial = cancelled or any("scan partiel" in e for e in errors)
             if not partial and is_mounted(self.settings.storage_mount_root, sid, self.require_mount):
                 for rel, asset in known.items():
                     if rel not in seen and asset.missing_since is None:
@@ -186,6 +203,11 @@ class Scanner:
                 self.queue.enqueue(INDEX_QUEUE, "index", asset_id)
             except Exception:
                 log.exception("tâche d'indexation non créée (le rattrapage la reprendra)")
+        if cancelled:
+            self._end(scan_id, "cancelled", stats=stats, errors=errors,
+                      error="indexation mise en pause : médias déjà trouvés conservés, aucun marqué absent")
+            log.info("scan du stockage mis en pause", extra={"storage_id": str(sid), **stats})
+            return
         self._end(scan_id, "completed", stats=stats, errors=errors)
         log.info("scan du stockage terminé", extra={"storage_id": str(sid), **stats})
 

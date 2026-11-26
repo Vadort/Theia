@@ -76,6 +76,30 @@ class SourcePatch(BaseModel):
     clear_storage: bool = Field(False, description="revenir au stockage objet du MAM")
 
 
+class SourceTestIn(BaseModel):
+    """Configuration à vérifier AVANT d'enregistrer (rien n'est modifié). `source_id` : source existante (son
+    port n'est pas compté comme pris, sa phrase secrète actuelle est conservée si aucune n'est saisie)."""
+    protocol: str = Field("srt", max_length=32)
+    folder_id: uuid.UUID | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+    storage_id: uuid.UUID | None = None
+    storage_subdir: str | None = Field(None, max_length=200)
+    source_id: uuid.UUID | None = None
+
+
+class TestCheck(BaseModel):
+    key: str
+    label: str
+    status: str = Field(description="ok | warning | error")
+    message: str
+
+
+class SourceTestOut(BaseModel):
+    ok: bool = Field(description="aucune vérification en erreur")
+    checks: list[TestCheck]
+    address: str | None = Field(None, description="adresse à saisir dans l'émetteur (sans la phrase secrète)")
+
+
 class SourceOut(BaseModel):
     id: uuid.UUID
     name: str
@@ -336,6 +360,72 @@ def update_source(source_id: uuid.UUID, body: SourcePatch, request: Request, db:
         db.refresh(source)
         audit_event(db, "ingest_source_updated", user_id=str(principal.user.id), target_type="ingest_source",
                     target_id=str(source.id), changed=changed)
+    return _source_out(db, source, ALL_RIGHTS, True, service_online(queue), _host(request))
+
+
+@router.post("/sources/test", response_model=SourceTestOut)
+def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Depends(get_db)],
+                queue: Annotated[TaskQueue, Depends(get_queue)],
+                principal: Annotated[Principal, Depends(require_admin)]) -> SourceTestOut:
+    """Vérifie une configuration de source sans l'enregistrer : paramètres du protocole (erreurs par champ, 422),
+    port libre dans la plage ouverte, service d'enregistrement joignable, dossier et stockage de destination."""
+    source = db.get(IngestSource, body.source_id) if body.source_id else None
+    if body.source_id and source is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "source introuvable")
+    cfg = _validate_config(db, body.protocol, body.config, source)
+    checks: list[TestCheck] = []
+    lo, hi = port_range()
+    checks.append(TestCheck(key="config", label="Paramètres SRT", status="ok",
+                            message=f"port {cfg.listen_port} libre (plage {lo}–{hi}), latence {cfg.config.get('latency_ms')} ms, "
+                                    f"chiffrement AES-{int(cfg.config.get('key_length', 16)) * 8}"))
+    online = service_online(queue)
+    checks.append(TestCheck(key="service", label="Service d'enregistrement", status="ok" if online else "error",
+                            message="joignable : l'écoute démarre quelques secondes après l'enregistrement" if online
+                            else "injoignable : aucune réception possible tant qu'il n'est pas relancé"))
+    if body.folder_id is None or db.get(Folder, body.folder_id) is None:
+        checks.append(TestCheck(key="folder", label="Dossier de destination", status="error",
+                                message="choisissez un dossier existant de la médiathèque"))
+    else:
+        checks.append(TestCheck(key="folder", label="Dossier de destination", status="ok", message="les médias reçus y seront classés"))
+    if body.storage_id is None:
+        if body.storage_subdir:
+            raise field_error(["storage_subdir"], "sous-dossier sans stockage de destination")
+        checks.append(TestCheck(key="storage", label="Écriture des fichiers", status="ok", message="stockage objet du MAM"))
+    else:
+        storage_id, _subdir = _target_storage(db, body.storage_id, body.storage_subdir)
+        storage = db.get(Storage, storage_id)
+        if storage.enabled and storage.state == "mounted":
+            checks.append(TestCheck(key="storage", label="Écriture des fichiers", status="ok",
+                                    message=f"stockage « {storage.name} » monté en écriture"))
+        else:
+            checks.append(TestCheck(key="storage", label="Écriture des fichiers", status="warning",
+                                    message=f"stockage « {storage.name} » non monté : les enregistrements attendront son retour "
+                                            "sur le serveur d'ingest avant d'être déposés"))
+    if source is not None and source.enabled and online and source.state == "error":
+        checks.append(TestCheck(key="listen", label="Écoute actuelle", status="warning",
+                                message=source.state_message or "erreur d'écoute : enregistrer ou redémarrer l'écoute"))
+    connector = get_connector(body.protocol)
+    return SourceTestOut(ok=all(c.status != "error" for c in checks), checks=checks,
+                         address=connector.address_hint(_host(request), cfg.listen_port, cfg.config))
+
+
+@router.post("/sources/{source_id}/restart", response_model=SourceOut)
+def restart_source(source_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
+                   queue: Annotated[TaskQueue, Depends(get_queue)],
+                   principal: Annotated[Principal, Depends(require_admin)]) -> SourceOut:
+    """Redémarre l'écoute (après une erreur, un émetteur bloqué…). Une réception en cours est arrêtée et ce qui a
+    été reçu est enregistré ; l'émetteur peut ensuite se reconnecter."""
+    source = db.get(IngestSource, source_id)
+    if source is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "source introuvable")
+    if not source.enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT, "source arrêtée : démarrez l'écoute plutôt que de la redémarrer")
+    receiving = source.state == "receiving"
+    source.revision = IngestSource.revision + 1         # le service relance l'écoute (comme après une modification)
+    db.commit()
+    db.refresh(source)
+    audit_event(db, "ingest_source_restarted", user_id=str(principal.user.id), target_type="ingest_source",
+                target_id=str(source.id), interrupted_reception=receiving)
     return _source_out(db, source, ALL_RIGHTS, True, service_online(queue), _host(request))
 
 

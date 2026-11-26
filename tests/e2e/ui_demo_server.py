@@ -105,6 +105,15 @@ class DemoMounterClient:
     def delete_credentials(self, *a):
         pass
 
+    def test(self, payload):
+        """Test de connexion SIMULÉ : « nas.local » répond, tout autre serveur est injoignable."""
+        if payload["host"] != "nas.local":
+            return {"ok": False, "field": "host", "message": "serveur injoignable (adresse, pare-feu ou service SMB/NFS arrêté)"}
+        if payload["options"].get("username") and not payload.get("password") and not payload.get("storage_id"):
+            return {"ok": False, "field": "password", "message": "saisissez le mot de passe pour tester la connexion"}
+        return {"ok": True, "message": "connexion réussie", "total_bytes": 4 * 1024 ** 4, "free_bytes": 3 * 1024 ** 4,
+                "entries": 1, "writable": None if payload["read_only"] else True}
+
 
 app.dependency_overrides[get_mounter_client] = lambda: DemoMounterClient()
 

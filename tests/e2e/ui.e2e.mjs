@@ -500,28 +500,44 @@ await step('Administrateur : utilisateurs, droits par dossier, audit, suppressio
 await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, enregistré puis indexé dans la médiathèque', async () => {
   await go('#/ingest');
   await waitFor('document.querySelector("#new-source")', 'page Ingest');
+  await waitFor('document.querySelector("main").innerText.includes("Aucune source SRT") && document.querySelector("#h-dest")', 'état vide des sources et destinations');
   await js('document.querySelector("#new-source").click(); true');
   await waitFor('document.activeElement?.id === "src-name"', 'formulaire de source');
   const PASS = 'phrase-secrete-e2e-42';
   await fill('#src-name', 'Plateau test');
   await js(`(() => { const s = document.querySelector('#src-folder_id'); s.value = [...s.options].find(o => o.textContent.endsWith('Actualités')).value; return true; })()`);
   await fill('#src-port', '19600');
+  // Parcours guidé : options SRT techniques repliées par défaut (mode avancé)
+  assert(await js('!document.querySelector("details.advanced").open && !document.querySelector("#src-latency_ms").checkVisibility()'), 'options avancées affichées par défaut');
+  assert((await text()).includes('MPEG-TS') && (await text()).includes('Format pivot'), 'format d’enregistrement non expliqué');
   await fill('#src-passphrase', 'court');
+  await js('document.querySelector("#src-test").click(); true');
+  await waitFor('document.querySelector("#src-passphrase")?.getAttribute("aria-invalid") === "true"', 'test : erreur phrase secrète près du champ');
   await js('document.querySelector(".ingest-form").requestSubmit(); true');
   await waitFor('document.querySelector("#src-passphrase")?.getAttribute("aria-invalid") === "true" && document.activeElement?.id === "src-passphrase"', 'erreur phrase secrète');
   await shot('14a-ingest-erreur');
   await fill('#src-passphrase', PASS);
+  await js('document.querySelector("#src-test").click(); true');
+  await waitFor('document.querySelector(".checklist")?.innerText.includes("Configuration valide") && document.querySelector(".checklist").innerText.includes("srt://")', 'test de configuration réussi');
+  await shot('14a2-ingest-test');
   await js('document.querySelector(".ingest-form").requestSubmit(); true');
   await waitFor('document.querySelector("main").innerText.includes("Source « Plateau test » créée")', 'source créée');
   await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "En écoute")', 'en écoute', 20000);
   const addr = await js('document.querySelector(".ingest-source input[readonly]").value');
   assert(addr.startsWith('srt://127.0.0.1:19600?mode=caller'), `adresse : ${addr}`);
   assert(!(await js(`document.documentElement.outerHTML.includes(${JSON.stringify(PASS)})`)), 'phrase secrète présente dans la page');
+  assert(await js('[...document.querySelectorAll("#h-dest ~ .table-wrap tbody tr")].some(r => r.innerText.includes("Plateau test") && r.innerText.includes("Actualités") && r.innerText.includes("MPEG-TS"))'), 'destination non affichée');
   await shot('14b-ingest-en-ecoute');
   const sender = spawn('ffmpeg', ['-nostdin', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=duration=30:size=320x240:rate=25',
     '-f', 'lavfi', '-i', 'sine=duration=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-f', 'mpegts', '-passphrase', PASS, '-pbkeylen', '16', 'srt://127.0.0.1:19600?mode=caller'], { stdio: 'ignore' });
   await waitFor('document.querySelector(".ingest-live")?.innerText.includes("Réception en cours")', 'réception visible', 15000);
+  await waitFor('document.querySelector(".ingest-live .live-stats")?.innerText.includes("Mbit/s") && document.querySelector(".ingest-live progress")', 'débit et limites pendant la réception', 10000);
+  // Prévenir avant d'interrompre un flux : redémarrer l'écoute pendant la réception demande confirmation
+  await click('Redémarrer l’écoute');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Un flux est en cours de réception")', 'confirmation avant interruption');
+  await click('Annuler', 'dialog button');
+  await waitFor('!document.querySelector("dialog[open]") && document.querySelector(".ingest-live")', 'réception non interrompue');
   await shot('14c-ingest-reception');
   // Proxy en cours de création : lisible dans le navigateur pendant la réception (HLS fMP4 H.264, lecteur MSE)
   await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Regarder en direct")', 'proxy en direct disponible', 20000);
@@ -541,6 +557,14 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await waitFor('["ended", "replaced"].includes(document.querySelector(".ingest-viewer .live-status")?.dataset.state)', 'fin du direct signalée', 30000);
   await js('[...document.querySelectorAll(".ingest-viewer button")].find(b => b.textContent === "Fermer le lecteur")?.click(); true');
   await shot('14d-ingest-termine');
+  // Arrêter puis démarrer l'écoute (sans réception : pas de confirmation), redémarrer
+  await click('Arrêter l’écoute');
+  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "Arrêtée") && [...document.querySelectorAll("button")].some(b => b.textContent === "Démarrer l’écoute")', 'écoute arrêtée', 20000);
+  await click('Démarrer l’écoute');
+  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "En écoute")', 'écoute redémarrée', 20000);
+  await click('Redémarrer l’écoute');
+  await waitFor('document.querySelector("main").innerText.includes("Écoute de « Plateau test » redémarrée")', 'redémarrage demandé');
+  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "En écoute")', 'de nouveau en écoute', 20000);
   await js('[...document.querySelectorAll("tr[data-recording] a")].find(a => a.textContent === "Ouvrir le média").click(); true');
   await waitFor('document.querySelector("h1")?.textContent.startsWith("Plateau test — ")', 'fiche du média reçu');
   await waitFor('document.querySelector(".page-header .badge")?.textContent === "Indexé"', 'média indexé', 40000);
@@ -553,14 +577,29 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
 await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation en place, média lu depuis le stockage', async () => {
   await go('#/storages');
   await waitFor('document.querySelector("#new-storage")', 'page Stockage');
+  await waitFor('document.querySelector("main").innerText.includes("Aucun stockage connecté")', 'état vide des stockages');
   await js('document.querySelector("#new-storage").click(); true');
-  await waitFor('document.activeElement?.id === "sto-name"', 'formulaire de stockage');
+  await waitFor('document.activeElement?.name === "sto-protocol" && document.activeElement.value === "smb"', 'parcours guidé : type de stockage');
   const PASS = 'mot-de-passe-nas-e2e';
+  assert(await js('document.querySelector("#sto-username").offsetParent === null'), 'champs du compte affichés en accès invité');
+  await js('document.querySelector("#sto-access-account").click(); true');
   await fill('#sto-name', 'NAS rédaction');
   await fill('#sto-host', 'nas,uid=0');
   await fill('#sto-share', 'videos');
   await fill('#sto-username', 'mam');
   await fill('#sto-password', PASS);
+  // Tester la connexion avant d'enregistrer : saisie refusée près du champ, serveur injoignable, puis réussite
+  await js('document.querySelector("#sto-test").click(); true');
+  await waitFor('document.querySelector("#sto-host")?.getAttribute("aria-invalid") === "true"', 'test : adresse invalide signalée');
+  await fill('#sto-host', 'autre.local');
+  await js('document.querySelector("#sto-test").click(); true');
+  await waitFor('document.querySelector(".test-result")?.innerText.includes("Connexion impossible : serveur injoignable") && document.querySelector("#sto-host").getAttribute("aria-invalid") === "true"', 'test : serveur injoignable');
+  await fill('#sto-host', 'nas.local');
+  await js('document.querySelector("#sto-test").click(); true');
+  await waitFor('document.querySelector(".test-result")?.innerText.startsWith("Connexion réussie")', 'test : connexion réussie');
+  assert((await text()).includes('//nas.local/videos'), 'aperçu de l’adresse');
+  await shot('15a0-stockage-test');
+  await fill('#sto-host', 'nas,uid=0');
   await fill('#sto-scan_interval_minutes', '0');   // indexation manuelle : le fichier reste « pas encore indexé »
   await js(`(() => { const s = document.querySelector('#sto-folder_id'); s.value = [...s.options].find(o => o.textContent.endsWith('Actualités')).value; return true; })()`);
   await js('document.querySelector(".ingest-form").requestSubmit(); true');
@@ -569,9 +608,11 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await fill('#sto-host', 'nas.local');
   await js('document.querySelector(".ingest-form").requestSubmit(); true');
   await waitFor('document.querySelector("main").innerText.includes("Stockage « NAS rédaction » créé")', 'stockage créé');
-  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "Monté")', 'monté', 20000);
+  await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "Connecté")', 'connecté', 20000);
   assert(!(await js(`document.documentElement.outerHTML.includes(${JSON.stringify(PASS)})`)), 'mot de passe présent dans la page');
-  assert((await text()).includes('mot de passe enregistré (non affiché)'), 'état des identifiants');
+  assert((await text()).includes('mot de passe enregistré (masqué)') && (await text()).includes('//nas.local/videos'), 'état des identifiants et emplacement');
+  await click('Tester la connexion');
+  await waitFor('document.querySelector("main").innerText.includes("« NAS rédaction » : Connexion réussie")', 'test d’un stockage existant');
   await click('Parcourir');
   await waitFor('document.querySelector(".dir-link")?.textContent.includes("Reportages")', 'dossier racine');
   await js('document.querySelector(".dir-link").click(); true');
@@ -581,6 +622,18 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await click('Indexer maintenant');
   await waitFor('document.querySelector("main").innerText.includes("1 ajouté") && document.querySelector("main").innerText.includes("manuelle")', 'indexation terminée', 30000);
   await shot('15c-stockage-indexe');
+  // Modifier : mot de passe jamais réaffiché ; indexation automatique, puis pause et reprise sans ambiguïté
+  await click('Modifier');
+  await waitFor('document.querySelector("#sto-replace-password") && !document.querySelector("#sto-password")?.isConnected', 'mot de passe masqué en modification');
+  await js(`(() => { const s = document.querySelector('#sto-scan_interval_minutes'); s.value = '60'; return true; })()`);
+  await js('document.querySelector(".ingest-form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Stockage « NAS rédaction » enregistré")', 'stockage modifié');
+  await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Mettre en pause l’indexation automatique")', 'pause proposée (indexation automatique)', 15000);
+  await click('Mettre en pause l’indexation automatique');
+  await waitFor('[...document.querySelectorAll(".index-block .badge")].some(b => b.textContent === "En pause") && [...document.querySelectorAll("button")].some(b => b.textContent === "Reprendre l’indexation")', 'indexation en pause', 15000);
+  await shot('15c2-stockage-pause');
+  await click('Reprendre l’indexation');
+  await waitFor('[...document.querySelectorAll(".index-block .badge")].some(b => b.textContent === "Terminée") && document.querySelector("main").innerText.includes("automatique toutes les 60 min")', 'indexation reprise', 30000);
   await click('Parcourir');
   await waitFor('document.querySelector(".dir-link")', 'racine');
   await js('document.querySelector(".dir-link").click(); true');

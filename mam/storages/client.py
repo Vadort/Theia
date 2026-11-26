@@ -39,6 +39,20 @@ class MounterClient:
     def delete_credentials(self, storage_id) -> None:
         self._request("DELETE", f"/credentials/{storage_id}")
 
+    def test(self, body: dict) -> dict:
+        """Test de connexion (montage temporaire) ; le mot de passe éventuel transite sans être conservé."""
+        if not self.token:
+            raise MounterUnavailable("MOUNTER_TOKEN non configuré")
+        try:
+            r = self.http.request("POST", f"{self.url}/test", headers={"Authorization": f"Bearer {self.token}",
+                                                                      "Content-Type": "application/json"},
+                                  body=json.dumps(body, default=str).encode(), timeout=urllib3.Timeout(connect=3, read=90))
+        except urllib3.exceptions.HTTPError as exc:
+            raise MounterUnavailable("service de montage injoignable") from exc
+        if r.status >= 400:
+            raise MounterUnavailable(f"service de montage : HTTP {r.status}")
+        return json.loads(r.data)
+
 
 @lru_cache
 def get_mounter_client() -> MounterClient:

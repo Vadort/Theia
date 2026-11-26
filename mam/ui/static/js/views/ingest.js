@@ -1,8 +1,11 @@
-// Ingest : réception de vidéos en flux (SRT). Sources (état, adresse à donner à l'émetteur, réception en
-// cours), historique des enregistrements (avancement, erreurs, média créé dans la médiathèque) et, pour
-// les administrateurs, configuration des sources. L'API revérifie les droits et valide chaque paramètre.
+// Ingest SRT : réception de vidéos en direct. Sources (état du flux, adresse pour l'émetteur, réception en cours
+// avec durée, volume, débit et limites), destinations (dossier de la médiathèque, stockage, format enregistré et
+// format pivot), historique des enregistrements. Administrateurs : création guidée (essentiel d'abord, options SRT
+// techniques en mode avancé), test de configuration avant d'enregistrer, démarrage / arrêt / redémarrage de
+// l'écoute avec confirmation dès qu'une réception peut être interrompue. L'API revérifie droits et paramètres.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox } from '../dom.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
+import { icon } from '../icons.js';
 import { livePanel } from '../livepanel.js';
 import { folderPath } from '../perm.js';
 
@@ -11,6 +14,11 @@ export const SOURCE_STATES = {
   listening: ['En écoute', 'ok'], receiving: ['Réception en cours', 'processing'], stopped: ['Arrêtée', 'pending'],
   error: ['Erreur', 'failed'], offline: ['Service injoignable', 'warn'],
 };
+export const SOURCE_HINTS = {
+  listening: 'En attente d’un flux : l’émetteur peut se connecter.', receiving: 'Flux reçu et enregistré.',
+  stopped: 'L’écoute est arrêtée : aucun flux ne peut être reçu.', error: 'L’écoute a échoué : voir le message ci-dessous.',
+  offline: 'Le service d’enregistrement ne répond pas.',
+};
 export const RECORDING_STATES = {
   receiving: ['Réception', 'processing'], finalizing: ['Envoi dans la médiathèque', 'processing'],
   completed: ['Terminé', 'ready'], failed: ['En échec', 'failed'],
@@ -18,9 +26,10 @@ export const RECORDING_STATES = {
 export const END_REASONS = {
   sender_closed: 'Fin du flux (émetteur déconnecté)', max_duration: 'Durée maximale atteinte',
   max_bytes: 'Taille maximale atteinte', disk_low: 'Arrêté : espace disque insuffisant',
-  stopped: 'Arrêté (source modifiée, désactivée ou supprimée)', service_restart: 'Interrompu par un redémarrage du service',
+  stopped: 'Arrêté (source modifiée, arrêtée, redémarrée ou supprimée)', service_restart: 'Interrompu par un redémarrage du service',
   error: 'Erreur de réception',
 };
+const CHECK_ICONS = { ok: ['check', 'ok'], warning: ['alert', 'warn'], error: ['alert', 'failed'] };
 const badge = (map, key) => { const [label, cls] = map[key] || [key, 'pending']; return h('span', { class: `badge badge-${cls}` }, label); };
 
 /** Proxy en cours de création d'un enregistrement : { text, watch } (watch : lecture possible). */
@@ -43,6 +52,30 @@ export function bitrate(rec) {
   return `${((rec.bytes_received * 8) / rec.duration_seconds / 1e6).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mbit/s`;
 }
 
+/** Part (0–1) d'une limite déjà consommée, bornée. */
+export const ratio = (value, max) => (max > 0 && value > 0 ? Math.min(1, value / max) : 0);
+
+/** Premier port libre de la plage (création d'une source). */
+export function freePort(sources, protocol) {
+  const used = new Set(sources.map((s) => s.listen_port).filter(Boolean));
+  for (let p = protocol.port_min; p <= protocol.port_max; p += 1) if (!used.has(p)) return p;
+  return protocol.port_min;
+}
+
+/** Phrase secrète aléatoire (32 caractères ASCII sans ambiguïté de lecture). */
+export function generatePassphrase(random = (n) => crypto.getRandomValues(new Uint32Array(n))) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  return Array.from(random(32), (x) => alphabet[x % alphabet.length]).join('');
+}
+
+/** Format pivot appliqué aux médias reçus, d'après les paramètres. */
+export function pivotText(settings) {
+  if (!settings) return 'Format pivot : réglage indisponible';
+  if (settings.profile === 'none') return 'Pas de format pivot (désactivé dans Paramètres)';
+  const label = settings.profiles?.find((p) => p.id === settings.profile)?.label || settings.profile;
+  return `${label} — ${settings.auto ? 'généré automatiquement après la réception' : 'généré à la demande depuis la fiche'}`;
+}
+
 /** Actualisation : rapide pendant une réception ou un envoi, assez fréquente pour voir arriver un flux
  *  tant qu'une source écoute, lente sinon. */
 export function refreshDelay(sources, recordings) {
@@ -54,7 +87,7 @@ export function refreshDelay(sources, recordings) {
 /** Contrôles de saisie du formulaire de source (l'API refait tous les contrôles). */
 export function validateSource(v, { creating, protocol }) {
   const errors = {};
-  if (!v.name.trim()) errors.name = 'Saisissez un nom.';
+  if (!v.name.trim()) errors.name = 'Saisissez un nom, par exemple « Plateau A ».';
   else if (v.name.trim().length > 100) errors.name = '100 caractères au plus.';
   if (!v.folder_id) errors.folder_id = 'Choisissez le dossier qui recevra les médias.';
   const port = Number(v.port);
@@ -64,7 +97,7 @@ export function validateSource(v, { creating, protocol }) {
   const latency = Number(v.latency_ms);
   if (!Number.isInteger(latency) || latency < 20 || latency > 8000) errors.latency_ms = 'Latence entre 20 et 8 000 ms.';
   if (v.passphrase || creating) {
-    if (v.passphrase.length < 10 || v.passphrase.length > 79) errors.passphrase = 'Phrase secrète de 10 à 79 caractères.';
+    if (v.passphrase.length < 10 || v.passphrase.length > 79) errors.passphrase = 'Phrase secrète de 10 à 79 caractères (bouton « Générer » pour en créer une).';
     else if (!/^[\x20-\x7e]+$/.test(v.passphrase)) errors.passphrase = 'Caractères ASCII imprimables uniquement (sans accent).';
   }
   const minutes = Number(v.max_minutes);
@@ -75,6 +108,8 @@ export function validateSource(v, { creating, protocol }) {
   if (!Number.isFinite(gb) || gb < 0.01 || gb > maxGb) errors.max_bytes = `Taille entre 0,01 et ${maxGb.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} Gio.`;
   return errors;
 }
+
+const ADVANCED_FIELDS = new Set(['latency_ms', 'key_length', 'max_duration_seconds', 'max_bytes', 'max_minutes', 'max_gb']);
 
 export async function render({ api, state, params, main, signal, navigate }) {
   const admin = state.me.is_admin;
@@ -88,90 +123,194 @@ export async function render({ api, state, params, main, signal, navigate }) {
   let timer = null;
   let focusKey = null;
   let protocol = null;
+  let pivot = null;
+  let storages = [];
+  let lastSources = [];
   const folderLabel = (id) => folderPath(state.folders, id).map((f) => f.name).join(' › ') || 'Dossier inaccessible';
+  const storageLabel = (s) => {
+    if (!s.storage_id) return 'Stockage objet du MAM';
+    const st = storages.find((x) => x.id === s.storage_id);
+    return `${st ? `Stockage « ${st.name} » (${st.protocol.toUpperCase()})` : 'Stockage réseau'}${s.storage_subdir ? `, dossier « ${s.storage_subdir} »` : ''}`;
+  };
+  const closeForm = (focus = 'new-source') => { replace(formHost); document.getElementById(focus)?.focus(); };
 
-  // --- Formulaire (création / modification) — hors de la zone actualisée automatiquement ----------
-  const openForm = (source = null) => {
+  // --- Création guidée / modification d'une source --------------------------------------------------------
+  const openForm = (source = null, { section } = {}) => {
     const creating = !source;
     const ids = (n) => `src-${n}`;
-    const input = (n, attrs) => h('input', { id: ids(n), name: n, ...attrs });
-    const name = input('name', { type: 'text', maxlength: '100', required: true, value: source?.name ?? '', autocomplete: 'off' });
-    const folder = h('select', { id: ids('folder_id'), name: 'folder_id', required: true },
-      h('option', { value: '' }, '— Choisir —'),
+    const req = (text) => [text, h('span', { class: 'req', 'aria-hidden': 'true' }, ' *'), h('span', { class: 'visually-hidden' }, ' (obligatoire)')];
+    const input = (n, attrs) => h('input', { id: ids(n), name: n, autocomplete: 'off', ...attrs });
+    const fld = (label, control, help, { required = false } = {}) => {
+      if (help) control.setAttribute('aria-describedby', `${control.id}-help`);
+      if (required) control.setAttribute('aria-required', 'true');
+      return h('div', { class: 'field' }, h('label', { for: control.id }, required ? req(label) : label), control,
+        help ? h('p', { class: 'help', id: `${control.id}-help` }, help) : null);
+    };
+    // Essentiel
+    const name = input('name', { type: 'text', maxlength: '100', value: source?.name ?? '', placeholder: 'Plateau A' });
+    const port = input('port', { type: 'number', min: String(protocol.port_min), max: String(protocol.port_max), step: '1', inputmode: 'numeric',
+      value: String(source?.listen_port ?? freePort(lastSources, protocol)) });
+    const pass = input('passphrase', { type: 'password', maxlength: '79', autocomplete: 'new-password', class: 'mono' });
+    let replacingPass = creating;
+    const passSlot = h('div');
+    const reveal = h('button', { type: 'button', class: 'btn btn-small', 'aria-pressed': 'false', onclick: () => {
+      const shown = pass.type === 'text';
+      pass.type = shown ? 'password' : 'text';
+      reveal.setAttribute('aria-pressed', String(!shown));
+      reveal.textContent = shown ? 'Afficher' : 'Masquer';
+    } }, 'Afficher');
+    const generate = h('button', { type: 'button', class: 'btn btn-small', onclick: () => {
+      pass.value = generatePassphrase();
+      pass.type = 'text';
+      reveal.setAttribute('aria-pressed', 'true');
+      reveal.textContent = 'Masquer';
+      announce('Phrase secrète générée : notez-la pour l’émetteur, elle ne sera plus affichée après l’enregistrement.');
+      pass.focus();
+      pass.select();
+    } }, 'Générer');
+    const drawPass = () => {
+      if (replacingPass) {
+        pass.setAttribute('aria-describedby', `${pass.id}-help`);
+        pass.setAttribute('aria-required', 'true');
+        replace(passSlot, h('div', { class: 'field' }, h('label', { for: pass.id }, ...req('Phrase secrète (chiffrement)')),
+          h('div', { class: 'input-row' }, pass, generate, reveal),
+          h('p', { class: 'help', id: `${pass.id}-help` }, '10 à 79 caractères ASCII. À saisir aussi dans l’émetteur : notez-la, elle ne sera plus affichée après l’enregistrement.')));
+      } else {
+        replace(passSlot, h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Phrase secrète (chiffrement)'),
+          h('p', { class: 'secret-set' }, icon('lock', { size: 15 }), ' Enregistrée — masquée ',
+            h('button', { type: 'button', class: 'btn btn-small', id: ids('replace-passphrase'), onclick: () => { replacingPass = true; drawPass(); pass.focus(); } },
+              'Remplacer la phrase secrète')),
+          h('p', { class: 'help' }, 'La remplacer oblige à mettre à jour l’émetteur.')));
+      }
+    };
+    drawPass();
+    const enabled = h('input', { type: 'checkbox', id: ids('enabled'), checked: source ? source.enabled : true });
+    // Destination
+    const folder = h('select', { id: ids('folder_id') }, h('option', { value: '' }, '— Choisir un dossier —'),
       [...state.folders].map((f) => ({ f, label: folderLabel(f.id) })).sort((a, b) => a.label.localeCompare(b.label, 'fr'))
         .map(({ f, label }) => h('option', { value: f.id, selected: source?.folder_id === f.id }, label)));
-    const port = input('port', { type: 'number', min: String(protocol.port_min), max: String(protocol.port_max), step: '1', required: true,
-      value: String(source?.listen_port ?? protocol.port_min), inputmode: 'numeric' });
+    const writable = storages.filter((x) => !x.read_only);
+    const storageSel = h('select', { id: ids('storage_id') }, h('option', { value: '' }, 'Stockage objet du MAM (recommandé)'),
+      writable.map((x) => h('option', { value: x.id, selected: source?.storage_id === x.id }, `Stockage « ${x.name} » (${x.protocol.toUpperCase()})`)));
+    const subdir = input('storage_subdir', { type: 'text', maxlength: '200', value: source?.storage_subdir ?? '', placeholder: 'Direct/SRT' });
+    const subdirField = fld('Sous-dossier sur le stockage (facultatif)', subdir, 'Lettres, chiffres, espaces, _ . - @ ( ) +, séparés par /.');
+    const syncStorage = () => { subdirField.hidden = !storageSel.value; };
+    storageSel.addEventListener('change', syncStorage);
+    // Avancé
     const latency = input('latency_ms', { type: 'number', min: '20', max: '8000', step: '1', value: String(source?.config?.latency_ms ?? 120) });
-    const key = h('select', { id: ids('key_length'), name: 'key_length' },
-      [[16, 'AES-128 (16 octets)'], [24, 'AES-192 (24 octets)'], [32, 'AES-256 (32 octets)']]
-        .map(([v, l]) => h('option', { value: String(v), selected: (source?.config?.key_length ?? 16) === v }, l)));
-    const pass = input('passphrase', { type: 'password', maxlength: '79', autocomplete: 'new-password',
-      placeholder: creating ? '' : 'Laisser vide pour conserver la phrase actuelle' });
+    const key = h('select', { id: ids('key_length') }, [[16, 'AES-128 (16 octets)'], [24, 'AES-192 (24 octets)'], [32, 'AES-256 (32 octets)']]
+      .map(([v, l]) => h('option', { value: String(v), selected: (source?.config?.key_length ?? 16) === v }, l)));
     const minutes = input('max_minutes', { type: 'number', min: '1', step: '1',
       value: String(Math.round((source?.max_duration_seconds ?? protocol.max_duration_seconds) / 60)) });
     const gb = input('max_gb', { type: 'number', min: '0.01', step: '0.01',
       value: String(Math.round(((source?.max_bytes ?? protocol.max_bytes) / 1024 ** 3) * 100) / 100) });
-    const enabled = h('input', { type: 'checkbox', id: ids('enabled'), name: 'enabled', checked: source ? source.enabled : true });
-    const storageSel = h('select', { id: ids('storage_id'), name: 'storage_id' }, h('option', { value: '' }, 'Stockage objet du MAM (défaut)'));
-    const storageHelp = h('p', { class: 'help', id: `${storageSel.id}-help` }, 'Chargement des stockages…');
-    storageSel.setAttribute('aria-describedby', storageHelp.id);
-    // Stockages SMB/NFS en écriture : destination possible des fichiers reçus (indexés en place), chargés après
-    // l'affichage du formulaire (le focus et la saisie ne les attendent pas).
-    api.storages(signal).then((d) => d.items.filter((x) => !x.read_only)).catch(() => []).then((writable) => {
-      writable.forEach((x) => storageSel.append(h('option', { value: x.id, selected: source?.storage_id === x.id },
-        `Stockage « ${x.name} » (${x.protocol.toUpperCase()})`)));
-      storageHelp.textContent = writable.length ? 'Sur un stockage réseau, le fichier y est écrit puis indexé en place.'
-        : 'Aucun stockage en écriture connecté (menu Stockage).';
-    });
-    const subdir = input('storage_subdir', { type: 'text', maxlength: '200', value: source?.storage_subdir ?? '', placeholder: 'Direct/SRT' });
-    const fld = (label, control, help) => {
-      if (help) control.setAttribute('aria-describedby', `${control.id}-help`);
-      return h('div', { class: 'field' }, h('label', { for: control.id }, label), control,
-        help ? h('p', { class: 'help', id: `${control.id}-help` }, help) : null);
-    };
-    const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, creating ? 'Créer la source' : 'Enregistrer');
-    const formMsg = h('div', { 'aria-live': 'polite' });
-    const form = h('form', { class: 'card ingest-form', novalidate: true, 'aria-labelledby': 'h-src-form' },
-      h('h2', { id: 'h-src-form' }, creating ? 'Nouvelle source SRT' : `Modifier « ${source.name} »`),
-      formMsg,
+    const advanced = h('details', { class: 'advanced', open: section === 'advanced' },
+      h('summary', {}, 'Options SRT avancées (latence, chiffrement, limites)'),
       h('div', { class: 'form-grid' },
-        fld('Nom de la source', name, 'Ex. « Plateau A » : sert aussi au titre des médias reçus.'),
-        fld('Dossier de destination', folder, 'Les vidéos reçues y sont enregistrées.'),
-        fld(`Port UDP (${protocol.port_min}–${protocol.port_max})`, port, 'Un port par source, dans la plage ouverte sur le serveur.'),
-        fld('Latence (ms)', latency, '120 ms sur un réseau local ; augmenter (500–2 000) sur Internet ou un réseau instable.'),
-        fld('Chiffrement', key),
-        fld('Phrase secrète', pass, creating ? 'Obligatoire, 10 à 79 caractères ASCII. À saisir aussi dans l’émetteur ; elle ne sera plus affichée.'
-          : 'Jamais réaffichée. Saisir une nouvelle phrase pour la remplacer (l’émetteur devra être mis à jour).'),
-        fld('Durée maximale par enregistrement (min)', minutes),
-        fld('Taille maximale par enregistrement (Gio)', gb),
-        h('div', { class: 'field' }, h('label', { for: storageSel.id }, 'Écrire les fichiers reçus sur'), storageSel, storageHelp),
-        fld('Sous-dossier sur le stockage (facultatif)', subdir, 'Lettres, chiffres, espaces, _ . - @ ( ) +, séparés par /.')),
-      h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Source active (écoute en permanence)')),
-      h('div', { class: 'actions' }, submit,
-        h('button', { type: 'button', class: 'btn', onclick: () => { replace(formHost); document.getElementById('new-source')?.focus(); } }, 'Annuler')));
+        fld('Latence (ms)', latency, '120 ms sur un réseau local ; 500 à 2 000 ms sur Internet ou un réseau instable. Doit correspondre à l’émetteur.'),
+        fld('Chiffrement', key, 'AES-128 suffit dans la plupart des cas ; l’émetteur doit utiliser la même longueur de clé.'),
+        fld('Durée maximale par enregistrement (min)', minutes, `Au-delà, l’enregistrement s’arrête (maximum ${Math.floor(protocol.max_duration_seconds / 60)} min).`),
+        fld('Taille maximale par enregistrement (Gio)', gb, `Au-delà, l’enregistrement s’arrête (maximum ${formatBytes(protocol.max_bytes)}).`)));
+
+    const testBtn = h('button', { type: 'button', class: 'btn requires-online', id: ids('test') }, icon('check', { size: 15 }), 'Tester la configuration');
+    const testResult = h('div', { class: 'test-result', 'aria-live': 'polite' });
+    const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, creating ? 'Créer la source' : 'Enregistrer les modifications');
+    const formMsg = h('div', { 'aria-live': 'polite' });
+    const step = (n, title, ...content) => h('section', { class: 'wizard-step', 'aria-labelledby': `src-step-${n}` },
+      h('h3', { id: `src-step-${n}` }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, String(n)), title), ...content);
+    const form = h('form', { class: 'card ingest-form wizard', novalidate: true, 'aria-labelledby': 'h-src-form' },
+      h('h2', { id: 'h-src-form' }, creating ? 'Nouvelle source SRT' : `Modifier « ${source.name} »`),
+      h('p', { class: 'help' }, 'Le MAM écoute sur un port UDP ; l’émetteur (encodeur, régie, vMix, OBS…) s’y connecte en mode « caller ». Champs ',
+        h('span', { class: 'req' }, '*'), ' obligatoires.'),
+      formMsg,
+      step(1, 'Source', h('div', { class: 'form-grid' },
+        fld('Nom de la source', name, 'Ex. « Plateau A » ou « Car régie » : sert aussi au titre des médias reçus.', { required: true }),
+        fld(`Port UDP (${protocol.port_min}–${protocol.port_max})`, port, 'Un port par source, dans la plage ouverte sur le serveur. Premier port libre proposé.', { required: true })),
+      passSlot,
+      h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Démarrer l’écoute dès l’enregistrement'))),
+      step(2, 'Destination de l’enregistrement', h('div', { class: 'form-grid' },
+        fld('Dossier de la médiathèque', folder, 'Les vidéos reçues y apparaissent comme médias ; les droits de ce dossier s’appliquent.', { required: true }),
+        fld('Écrire les fichiers reçus sur', storageSel, writable.length ? 'Sur un stockage réseau, le fichier y est écrit puis indexé sur place.'
+          : 'Aucun stockage réseau en écriture : voir le menu Stockage.'),
+        subdirField),
+      h('div', { class: 'format-info' }, h('p', {}, h('strong', {}, 'Fichier enregistré : '), 'flux SRT tel que reçu (MPEG-TS, sans réencodage).'),
+        h('p', {}, h('strong', {}, 'Format pivot : '), pivotText(pivot), ' ', admin ? h('a', { href: '#/settings' }, 'Changer dans Paramètres') : null),
+        h('p', { class: 'help' }, 'Vignette et proxy H.264 sont ensuite produits comme pour un dépôt ; un proxy provisoire permet de regarder pendant la réception.'))),
+      step(3, 'Vérifier et enregistrer', advanced, h('div', { class: 'actions' }, testBtn), testResult),
+      h('div', { class: 'actions' }, submit, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(source ? `edit-${source.id}` : 'new-source') }, 'Annuler')));
     const inputs = { name, folder_id: folder, port, latency_ms: latency, key_length: key, passphrase: pass,
       max_duration_seconds: minutes, max_bytes: gb, max_minutes: minutes, max_gb: gb, storage_id: storageSel, storage_subdir: subdir };
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
+    const clearErrors = () => {
+      formMessage(formMsg, 'ok', '');
       form.querySelectorAll('.field-error').forEach((x) => x.remove());
       form.querySelectorAll('[aria-invalid]').forEach((x) => x.removeAttribute('aria-invalid'));
-      const values = { name: name.value, folder_id: folder.value, port: port.value, latency_ms: latency.value, passphrase: pass.value,
-        max_minutes: minutes.value, max_gb: gb.value };
-      const showErrors = (errors, prefix) => {
-        for (const [field, text] of Object.entries(errors)) { if (inputs[field]) markInvalid(inputs[field], text); }
-        const n = Object.keys(errors).length;
-        formMessage(formMsg, 'error', `${prefix} : ${n} erreur${n > 1 ? 's' : ''} à corriger.`);
-        form.querySelector('[aria-invalid="true"]')?.focus();
-      };
-      const errors = validateSource(values, { creating, protocol });
+    };
+    const showErrors = (errors, prefix) => {
+      if (Object.keys(errors).some((f) => ADVANCED_FIELDS.has(f))) advanced.open = true;
+      for (const [field, text] of Object.entries(errors)) { if (inputs[field]) markInvalid(inputs[field], text); }
+      const n = Object.keys(errors).length;
+      formMessage(formMsg, 'error', `${prefix} : ${n} erreur${n > 1 ? 's' : ''} à corriger (signalée${n > 1 ? 's' : ''} sous chaque champ).`);
+      form.querySelector('[aria-invalid="true"]')?.focus();
+    };
+    const values = () => ({ name: name.value, folder_id: folder.value, port: port.value, latency_ms: latency.value,
+      passphrase: replacingPass ? pass.value : '', max_minutes: minutes.value, max_gb: gb.value });
+    const config = (v) => {
+      const c = { port: Number(port.value), latency_ms: Number(latency.value), key_length: Number(key.value) };
+      if (v.passphrase) c.passphrase = v.passphrase;
+      return c;
+    };
+    testBtn.addEventListener('click', async () => {
+      clearErrors();
+      const v = values();
+      const errors = validateSource({ ...v, name: v.name || 'x', folder_id: v.folder_id || 'x' }, { creating: replacingPass, protocol });
+      delete errors.name;
+      delete errors.folder_id;
+      if (Object.keys(errors).length) { showErrors(errors, 'Test impossible'); return; }
+      const body = { protocol: protocol.protocol, config: config(v), folder_id: folder.value || null,
+        storage_id: storageSel.value || null, storage_subdir: storageSel.value ? subdir.value.trim() || null : null };
+      if (source) body.source_id = source.id;
+      busy(testBtn, true, 'Vérification…');
+      try {
+        const r = await api.testIngestSource(body);
+        replace(testResult, h('div', { class: `checklist ${r.ok ? 'is-ok' : 'is-error'}`, role: r.ok ? 'status' : 'alert' },
+          h('p', {}, h('strong', {}, r.ok ? 'Configuration valide.' : 'Configuration à corriger avant de recevoir un flux.')),
+          h('ul', {}, r.checks.map((c) => h('li', { class: `check-${c.status}` }, icon(CHECK_ICONS[c.status][0], { size: 15 }), ' ',
+            h('strong', {}, `${c.label} : `), c.message))),
+          r.address ? h('p', {}, 'Adresse pour l’émetteur : ', h('code', {}, r.address)) : null));
+        announce(r.ok ? 'Configuration valide.' : 'Configuration à corriger.');
+      } catch (err) {
+        if (err.fields) showErrors(err.fields, 'Configuration refusée');
+        replace(testResult, h('p', { class: 'form-msg form-msg-error', role: 'alert' }, `Test impossible : ${err.message}`));
+      }
+      busy(testBtn, false);
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearErrors();
+      const v = values();
+      const errors = validateSource(v, { creating: replacingPass, protocol });
+      if (!creating && !replacingPass) delete errors.passphrase;
       if (Object.keys(errors).length) { showErrors(errors, 'Source non enregistrée'); return; }
-      const config = { port: Number(port.value), latency_ms: Number(latency.value), key_length: Number(key.value) };
-      if (pass.value) config.passphrase = pass.value;
-      const payload = { name: name.value.trim(), folder_id: folder.value, enabled: enabled.checked, config,
+      const payload = { name: name.value.trim(), folder_id: folder.value, enabled: enabled.checked, config: config(v),
         max_duration_seconds: Math.round(Number(minutes.value) * 60), max_bytes: Math.round(Number(gb.value) * 1024 ** 3) };
       if (storageSel.value) { payload.storage_id = storageSel.value; payload.storage_subdir = subdir.value.trim(); }
       else if (!creating && source.storage_id) payload.clear_storage = true;
+      // Toute modification autre que le nom relance l'écoute : une réception en cours serait interrompue.
+      if (!creating && source.state === 'receiving') {
+        const onlyName = payload.enabled === source.enabled && payload.folder_id === source.folder_id && !v.passphrase
+          && payload.config.port === source.listen_port && payload.config.latency_ms === source.config.latency_ms
+          && payload.config.key_length === source.config.key_length && payload.max_duration_seconds === source.max_duration_seconds
+          && payload.max_bytes === source.max_bytes && (payload.storage_id || null) === (source.storage_id || null)
+          && (payload.storage_subdir || null) === (source.storage_subdir || null);
+        if (!onlyName) {
+          const ok = await confirmDialog({ title: `Interrompre la réception de « ${source.name} » ?`,
+            message: 'Un flux est en cours de réception. Enregistrer ces modifications redémarre l’écoute.',
+            consequences: ['La réception en cours est arrêtée ; ce qui a déjà été reçu est enregistré dans la médiathèque.',
+              'L’émetteur devra se reconnecter (avec la nouvelle phrase secrète si elle change).'],
+            confirmLabel: 'Enregistrer et redémarrer l’écoute' });
+          if (!ok) return;
+        }
+      }
       busy(submit, true, 'Enregistrement…');
       try {
         const saved = creating ? await api.createIngestSource({ ...payload, protocol: protocol.protocol }) : await api.updateIngestSource(source.id, payload);
@@ -189,58 +328,128 @@ export async function render({ api, state, params, main, signal, navigate }) {
       }
     });
     replace(formHost, form);
-    name.focus();
+    syncStorage();
+    (section === 'destination' ? folder : section === 'advanced' ? latency : name).focus();
   };
 
-  // --- Sources et enregistrements (zone actualisée) ------------------------------------------------
-  const sourceCard = (s, current) => {
-    const actions = [];
-    if (s.can_manage) {
-      actions.push(h('button', { type: 'button', class: 'btn btn-small', 'data-key': `src-${s.id}`, onclick: () => openForm(s) }, 'Modifier'));
-      actions.push(h('button', { type: 'button', class: 'btn btn-small requires-online', 'data-key': `toggle-${s.id}`, onclick: async (e) => {
-        busy(e.currentTarget, true, s.enabled ? 'Arrêt…' : 'Démarrage…');
-        try {
-          await api.updateIngestSource(s.id, { enabled: !s.enabled });
-          formMessage(msg, 'ok', s.enabled ? `Source « ${s.name} » désactivée : l’écoute s’arrête${s.state === 'receiving' ? ' et ce qui a été reçu est enregistré' : ''}.` : `Source « ${s.name} » activée.`);
-          focusKey = `toggle-${s.id}`;
-        } catch (err) { formMessage(msg, 'error', err.message); }
-        await load({ quiet: true });
-      } }, s.enabled ? 'Désactiver' : 'Activer'));
-      actions.push(h('button', { type: 'button', class: 'btn btn-small btn-danger requires-online', onclick: async () => {
-        const ok = await confirmDialog({ title: `Supprimer la source « ${s.name} » ?`,
-          message: 'L’émetteur ne pourra plus se connecter sur ce port.',
-          consequences: [s.state === 'receiving' ? 'La réception en cours est arrêtée ; ce qui a déjà été reçu est enregistré dans la médiathèque.' : 'Aucune réception n’est en cours.',
-            'Les médias déjà reçus et l’historique des enregistrements sont conservés.', 'La phrase secrète est effacée.'],
-          confirmLabel: 'Supprimer la source' });
-        if (!ok) return;
-        try {
-          await api.deleteIngestSource(s.id);
-          formMessage(msg, 'ok', `Source « ${s.name} » supprimée.`);
-          announce(`Source ${s.name} supprimée.`);
-        } catch (err) { formMessage(msg, 'error', err.message); }
-        await load({ quiet: true });
-      } }, 'Supprimer'));
+  // --- Actions sur une source -----------------------------------------------------------------------------
+  const act = async (button, label, fn, key) => {
+    busy(button, true, label);
+    try { await fn(); } catch (err) { formMessage(msg, 'error', err.message); }
+    focusKey = key;
+    await load({ quiet: true });
+  };
+  const interrupting = (s, title, confirmLabel, extra) => (s.state !== 'receiving' ? Promise.resolve(true) : confirmDialog({
+    title, message: 'Un flux est en cours de réception sur cette source.',
+    consequences: ['La réception en cours est arrêtée ; ce qui a déjà été reçu est enregistré dans la médiathèque.', ...extra], confirmLabel }));
+  const sourceActions = (s) => {
+    if (!s.can_manage) return null;
+    const btn = (label, key, onclick, cls = 'btn btn-small requires-online') => h('button', { type: 'button', class: cls, 'data-key': `${key}-${s.id}`, id: key === 'edit' ? `edit-${s.id}` : null, onclick }, label);
+    const list = [];
+    if (s.enabled) {
+      list.push(btn('Arrêter l’écoute', 'toggle', async (e) => {
+        const b = e.currentTarget;
+        if (!(await interrupting(s, `Arrêter l’écoute de « ${s.name} » ?`, 'Arrêter l’écoute', ['L’émetteur ne pourra plus se connecter tant que l’écoute n’est pas redémarrée.']))) return;
+        await act(b, 'Arrêt…', async () => {
+          await api.updateIngestSource(s.id, { enabled: false });
+          formMessage(msg, 'ok', `Écoute de « ${s.name} » arrêtée${s.state === 'receiving' ? ' ; ce qui a été reçu est enregistré' : ''}.`);
+        }, `toggle-${s.id}`);
+      }));
+      list.push(btn('Redémarrer l’écoute', 'restart', async (e) => {
+        const b = e.currentTarget;
+        if (!(await interrupting(s, `Redémarrer l’écoute de « ${s.name} » ?`, 'Redémarrer l’écoute', ['L’émetteur pourra se reconnecter quelques secondes après.']))) return;
+        await act(b, 'Redémarrage…', async () => {
+          await api.restartIngestSource(s.id);
+          formMessage(msg, 'ok', `Écoute de « ${s.name} » redémarrée : en écoute dans quelques secondes.`);
+        }, `restart-${s.id}`);
+      }));
+    } else {
+      list.push(btn('Démarrer l’écoute', 'toggle', (e) => act(e.currentTarget, 'Démarrage…', async () => {
+        await api.updateIngestSource(s.id, { enabled: true });
+        formMessage(msg, 'ok', `Écoute de « ${s.name} » démarrée : l’émetteur pourra se connecter dans quelques secondes.`);
+      }, `toggle-${s.id}`), 'btn btn-small btn-primary requires-online'));
     }
-    const details = [];
+    list.push(btn('Tester', 'test', (e) => act(e.currentTarget, 'Vérification…', async () => {
+      const r = await api.testIngestSource({ protocol: s.protocol, source_id: s.id, folder_id: s.folder_id, storage_id: s.storage_id,
+        storage_subdir: s.storage_subdir, config: { port: s.listen_port, latency_ms: s.config.latency_ms, key_length: s.config.key_length } });
+      const bad = r.checks.filter((c) => c.status !== 'ok');
+      formMessage(msg, r.ok ? 'ok' : 'error', `« ${s.name} » : ${r.ok ? 'configuration valide' : 'à corriger'}${bad.length ? ` — ${bad.map((c) => `${c.label} : ${c.message}`).join(' ; ')}` : '.'}`);
+    }, `test-${s.id}`)));
+    list.push(btn('Modifier', 'edit', () => openForm(s), 'btn btn-small'));
+    list.push(btn('Supprimer', 'delete', async () => {
+      const ok = await confirmDialog({ title: `Supprimer la source « ${s.name} » ?`, message: 'L’émetteur ne pourra plus se connecter sur ce port.',
+        consequences: [s.state === 'receiving' ? 'La réception en cours est arrêtée ; ce qui a déjà été reçu est enregistré dans la médiathèque.' : 'Aucune réception n’est en cours.',
+          'Les médias déjà reçus et l’historique des enregistrements sont conservés.', 'La phrase secrète est effacée.'],
+        confirmLabel: 'Supprimer la source' });
+      if (!ok) return;
+      try {
+        await api.deleteIngestSource(s.id);
+        formMessage(msg, 'ok', `Source « ${s.name} » supprimée.`);
+        announce(`Source ${s.name} supprimée.`);
+      } catch (err) { formMessage(msg, 'error', err.message); }
+      await load({ quiet: true });
+    }, 'btn btn-small btn-danger requires-online'));
+    return h('div', { class: 'actions' }, list);
+  };
+
+  // --- Sources, destinations et enregistrements (zone actualisée) -----------------------------------------
+  const copyButton = (input) => h('button', { type: 'button', class: 'btn btn-small', onclick: async (e) => {
+    const b = e.currentTarget;
+    try { await navigator.clipboard.writeText(input.value); b.textContent = 'Copiée'; announce('Adresse copiée.'); } catch {
+      input.select(); b.textContent = 'Sélectionnée : Ctrl+C';
+    }
+    setTimeout(() => { b.textContent = 'Copier'; }, 2500);
+  } }, 'Copier');
+
+  const receivingBlock = (s, current) => {
+    const li = liveInfo(current);
+    const durRatio = ratio(current.duration_seconds, s.max_duration_seconds);
+    const sizeRatio = ratio(current.bytes_received, s.max_bytes);
+    return h('div', { class: 'ingest-live', role: 'status' },
+      h('p', {}, h('strong', {}, 'Réception en cours'), ` depuis ${formatDate(current.started_at)}`),
+      h('dl', { class: 'live-stats' },
+        h('div', {}, h('dt', {}, 'Durée'), h('dd', {}, formatDuration(current.duration_seconds))),
+        h('div', {}, h('dt', {}, 'Volume'), h('dd', {}, formatBytes(current.bytes_received))),
+        h('div', {}, h('dt', {}, 'Débit moyen'), h('dd', {}, bitrate(current)))),
+      s.max_duration_seconds ? h('div', { class: 'limit' }, h('span', {}, `Durée : ${Math.round(durRatio * 100)} % de la limite (${formatDuration(s.max_duration_seconds)})`),
+        h('progress', { max: '100', value: String(Math.round(durRatio * 100)), 'aria-label': 'Part de la durée maximale' })) : null,
+      s.max_bytes ? h('div', { class: 'limit' }, h('span', {}, `Taille : ${Math.round(sizeRatio * 100)} % de la limite (${formatBytes(s.max_bytes)})`),
+        h('progress', { max: '100', value: String(Math.round(sizeRatio * 100)), 'aria-label': 'Part de la taille maximale' })) : null,
+      li.text ? h('p', { class: 'help' }, li.text, li.watch ? [' ', watchButton(current)] : null) : null);
+  };
+
+  const sourceCard = (s, current) => {
+    let details = null;
     if (s.address) {
       const addr = h('input', { type: 'text', readonly: true, value: s.address, id: `addr-${s.id}`, class: 'mono', 'aria-describedby': `addr-${s.id}-help` });
-      details.push(h('div', { class: 'field' }, h('label', { for: addr.id }, 'Adresse pour l’émetteur (mode caller)'), addr,
-        h('p', { class: 'help', id: `addr-${s.id}-help` }, `Port ${s.listen_port}/${(s.transport || '').toUpperCase()} · latence ${s.config.latency_ms} ms · `,
-          `chiffrement AES-${s.config.key_length * 8} · phrase secrète ${s.secret_set ? 'définie (non affichée, à demander à un administrateur)' : 'absente'}. `,
-          `Limites : ${formatDuration(s.max_duration_seconds)}, ${formatBytes(s.max_bytes)} par enregistrement.`)));
+      details = [h('div', { class: 'field' }, h('label', { for: addr.id }, 'Adresse à saisir dans l’émetteur (mode caller)'),
+        h('div', { class: 'input-row' }, addr, copyButton(addr)),
+        h('p', { class: 'help', id: `addr-${s.id}-help` }, `Phrase secrète ${s.secret_set ? 'définie (masquée, à demander à un administrateur)' : 'absente'}.`)),
+      h('dl', { class: 'meta compact' },
+        h('dt', {}, 'Port'), h('dd', {}, `${s.listen_port}/${(s.transport || 'udp').toUpperCase()}`),
+        h('dt', {}, 'Latence'), h('dd', {}, `${s.config.latency_ms} ms`),
+        h('dt', {}, 'Chiffrement'), h('dd', {}, `AES-${s.config.key_length * 8}`),
+        h('dt', {}, 'Limites'), h('dd', {}, `${formatDuration(s.max_duration_seconds)} · ${formatBytes(s.max_bytes)} par enregistrement`))];
     }
     return h('li', { class: 'card ingest-source', 'data-source': s.id },
-      h('div', { class: 'ingest-head' }, h('h3', {}, s.name), badge(SOURCE_STATES, s.state),
-        h('span', { class: 'help' }, s.protocol_label)),
+      h('div', { class: 'ingest-head' }, h('h3', {}, s.name), badge(SOURCE_STATES, s.state), h('span', { class: 'proto-chip' }, `${s.protocol_label} · écoute`)),
+      h('p', { class: 'help' }, SOURCE_HINTS[s.state] || ''),
       s.state_message ? h('p', { class: s.state === 'error' || s.state === 'offline' ? 'field-error' : 'help', role: s.state === 'error' ? 'alert' : null }, s.state_message) : null,
-      current ? h('p', { class: 'ingest-live', role: 'status' }, h('strong', {}, 'Réception en cours : '),
-        `${formatDuration(current.duration_seconds)} · ${formatBytes(current.bytes_received)} · ${bitrate(current)}`,
-        liveInfo(current).text ? h('span', { class: 'help' }, ` · ${liveInfo(current).text}`) : null,
-        liveInfo(current).watch ? [' ', watchButton(current)] : null) : null,
-      h('p', {}, 'Destination : ', h('a', { href: `#/library?folder=${s.folder_id}` }, folderLabel(s.folder_id)),
-        s.storage_id ? ` · fichiers écrits sur un stockage réseau${s.storage_subdir ? `, dossier « ${s.storage_subdir} »` : ''}` : ''),
-      details, actions.length ? h('div', { class: 'actions' }, actions) : null);
+      current ? receivingBlock(s, current) : null,
+      details, sourceActions(s));
   };
+
+  const destinations = (sources) => h('section', { 'aria-labelledby': 'h-dest' },
+    h('h2', { id: 'h-dest' }, 'Destinations'),
+    sources.length ? h('div', { class: 'table-wrap' }, h('table', {},
+      h('caption', { class: 'visually-hidden' }, 'Destination des enregistrements de chaque source'),
+      h('thead', {}, h('tr', {}, ['Source', 'Dossier de la médiathèque', 'Écriture des fichiers', 'Fichier enregistré', 'Format pivot', ''].map((c) => h('th', { scope: 'col' }, c)))),
+      h('tbody', {}, sources.map((s) => h('tr', {},
+        h('td', {}, s.name), h('td', {}, h('a', { href: `#/library?folder=${s.folder_id}` }, folderLabel(s.folder_id))),
+        h('td', {}, s.can_manage || s.address ? storageLabel(s) : '—'), h('td', {}, 'MPEG-TS tel que reçu'),
+        h('td', {}, pivotText(pivot)),
+        h('td', {}, s.can_manage ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => openForm(s, { section: 'destination' }) }, 'Changer') : null))))))
+      : h('p', { class: 'help' }, 'Les destinations apparaîtront ici une fois une source créée.'));
 
   const recordingRow = (r) => {
     const retry = r.can_retry ? h('button', { type: 'button', class: 'btn btn-small requires-online', 'data-key': `retry-${r.id}`, onclick: async (e) => {
@@ -258,7 +467,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
     return h('tr', { 'data-recording': r.id },
       h('td', {}, r.source_name), h('td', {}, badge(RECORDING_STATES, r.status)),
       h('td', {}, formatDate(r.started_at)), h('td', {}, formatDuration(r.duration_seconds)),
-      h('td', {}, formatBytes(r.bytes_received)), h('td', {}, r.end_reason ? END_REASONS[r.end_reason] || r.end_reason : r.status === 'receiving' ? 'En cours' : '—'),
+      h('td', {}, formatBytes(r.bytes_received)), h('td', {}, bitrate(r)),
+      h('td', {}, r.end_reason ? END_REASONS[r.end_reason] || r.end_reason : r.status === 'receiving' ? 'En cours' : '—'),
       h('td', {}, r.error ? h('span', { class: 'job-error' }, r.error) : '—'),
       h('td', {}, media, retry ? ' ' : '', retry, liveCell));
   };
@@ -306,22 +516,29 @@ export async function render({ api, state, params, main, signal, navigate }) {
       return;
     }
     if (signal.aborted) return;
+    lastSources = src.items;
     const receiving = new Map(active.items.map((r) => [r.id, r]));
     const children = [];
     if (!src.service_online) {
       children.push(stateBox({ kind: 'offline', title: 'Service d’enregistrement injoignable',
         message: 'Aucun flux ne peut être reçu pour l’instant. Les enregistrements déjà terminés restent disponibles ; un administrateur doit vérifier le service « ingest ».' }));
     }
-    children.push(h('section', { 'aria-labelledby': 'h-sources' }, h('h2', { id: 'h-sources' }, 'Sources'),
+    const counts = { listening: src.items.filter((s) => s.state === 'listening').length, receiving: src.items.filter((s) => s.state === 'receiving').length };
+    children.push(h('section', { 'aria-labelledby': 'h-sources' },
+      h('div', { class: 'section-head' }, h('h2', { id: 'h-sources' }, 'Sources SRT'),
+        src.items.length ? h('p', { class: 'help', role: 'status' }, `${src.items.length} source${src.items.length > 1 ? 's' : ''} · ${counts.listening} en écoute · `,
+          counts.receiving ? h('strong', {}, `${counts.receiving} en réception`) : '0 en réception') : null),
       src.items.length ? h('ul', { class: 'ingest-sources' }, src.items.map((s) => sourceCard(s, receiving.get(s.current_recording_id))))
-        : stateBox({ kind: 'empty', title: 'Aucune source d’ingest',
-          message: admin ? 'Créez une source SRT : le MAM écoutera sur un port UDP et enregistrera les vidéos reçues dans le dossier choisi.'
-            : 'Aucune source ne dépose dans les dossiers auxquels vous avez accès. Un administrateur peut en créer une.' })));
+        : stateBox({ kind: 'empty', title: 'Aucune source SRT',
+          message: admin ? 'Créez une source : le MAM écoutera sur un port UDP et enregistrera les vidéos reçues dans le dossier choisi.'
+            : 'Aucune source ne dépose dans les dossiers auxquels vous avez accès. Un administrateur peut en créer une.',
+          actions: admin && protocol ? [h('button', { type: 'button', class: 'btn btn-primary', onclick: () => openForm() }, 'Nouvelle source SRT')] : [] })));
+    children.push(destinations(src.items));
     const info = { pages: Math.max(1, Math.ceil(recs.total / PAGE_SIZE)) };
     children.push(h('section', { 'aria-labelledby': 'h-recs' }, h('h2', { id: 'h-recs' }, 'Enregistrements'), chips(recs.counts),
       recs.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
         h('caption', {}, `${recs.total} enregistrement${recs.total > 1 ? 's' : ''}${info.pages > 1 ? ` — page ${page} sur ${info.pages}` : ''}`),
-        h('thead', {}, h('tr', {}, ['Source', 'État', 'Début', 'Durée', 'Taille', 'Fin', 'Erreur', 'Média'].map((c) => h('th', { scope: 'col' }, c)))),
+        h('thead', {}, h('tr', {}, ['Source', 'État', 'Début', 'Durée', 'Taille', 'Débit', 'Fin', 'Erreur', 'Média'].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, recs.items.map(recordingRow))))
         : stateBox({ kind: 'empty', title: statusFilter ? 'Aucun enregistrement dans cet état' : 'Aucun enregistrement pour l’instant',
           message: statusFilter ? null : 'Chaque flux reçu apparaît ici, puis comme média dans le dossier de destination.' }),
@@ -336,16 +553,18 @@ export async function render({ api, state, params, main, signal, navigate }) {
     schedule(src.items, recs.items);
   }
 
-  replace(main, pageHeader('Ingest'), loadingState('Chargement…'));
+  replace(main, pageHeader('Ingest SRT'), loadingState('Chargement…'));
   try {
     protocol = (await api.ingestProtocols(signal)).find((p) => p.protocol === 'srt');
   } catch (err) {
     if (signal.aborted) return undefined;
-    replace(main, pageHeader('Ingest'), errorState(err, { onRetry: () => navigate('/ingest', params), what: 'les protocoles d’ingest' }));
+    replace(main, pageHeader('Ingest SRT'), errorState(err, { onRetry: () => navigate('/ingest', params), what: 'les protocoles d’ingest' }));
     return undefined;
   }
-  const newBtn = admin && protocol ? h('button', { type: 'button', class: 'btn btn-primary', id: 'new-source', onclick: () => openForm() }, 'Nouvelle source SRT') : null;
-  replace(main, pageHeader('Ingest', newBtn),
+  [pivot, storages] = await Promise.all([api.pivotSettings(signal).catch(() => null),
+    api.storages(signal).then((d) => d.items).catch(() => [])]);
+  const newBtn = admin && protocol ? h('button', { type: 'button', class: 'btn btn-primary', id: 'new-source', onclick: () => openForm() }, icon('ingest'), 'Nouvelle source SRT') : null;
+  replace(main, pageHeader('Ingest SRT', newBtn),
     h('p', { class: 'help' }, 'Réception de vidéos en direct via SRT. Chaque flux reçu est enregistré tel quel, puis déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
       admin ? '' : ' Seuls les administrateurs configurent les sources.'),
     msg, formHost, viewer, live);

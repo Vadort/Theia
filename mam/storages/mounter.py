@@ -15,7 +15,9 @@ noexec, lecture seule par défaut) : l'API du MAM ne transmet jamais d'option li
 import hmac
 import logging
 import os
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -174,6 +176,58 @@ class Mounter:
         log.info("stockage monté", extra={"storage_id": str(s.id), "protocol": s.protocol, "read_only": s.read_only})
         self.check(s.id, s.revision)
 
+    # Test de connexion -------------------------------------------------------------------------------
+    def test(self, body: TestIn) -> dict:
+        """Monte le partage dans un dossier temporaire PRIVÉ au service (hors de la racine partagée : rien n'est
+        visible des autres services), vérifie la lecture (et l'écriture pour un stockage en écriture, par un
+        fichier temporaire aussitôt effacé), puis démonte. Rien n'est enregistré, ni en base ni sur disque."""
+        spec = validate(body.protocol, body.host, body.share, body.options, body.read_only)   # SpecError → 422
+        work = tempfile.mkdtemp(prefix="mam-test-")
+        target = os.path.join(work, "mnt")
+        os.makedirs(target, mode=0o755)
+        creds = None
+        try:
+            username = spec.options.get("username")
+            if spec.protocol == "smb" and username:
+                if body.password:
+                    creds = os.path.join(work, "credentials")
+                    fd = os.open(creds, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "w") as fh:
+                        fh.write(credentials_file_content(username, body.password, spec.options.get("domain")))
+                elif body.storage_id and os.path.exists(self.credentials_path(body.storage_id)):
+                    creds = self.credentials_path(body.storage_id)
+                else:
+                    return {"ok": False, "field": "password", "message": "saisissez le mot de passe pour tester la connexion"}
+            code, err = self.run(mount_command(spec, target, creds), MOUNT_TIMEOUT)
+            if code != 0:
+                return {"ok": False, "message": explain(err, spec.protocol)}
+            try:
+                st = self.stat(target)
+                if st is None:
+                    return {"ok": False, "message": "partage monté mais illisible ou sans réponse (droits du compte, serveur lent)"}
+                try:
+                    entries = sum(1 for n in os.listdir(target) if not n.startswith("."))
+                except OSError:
+                    entries = None
+                out = {"ok": True, "message": "connexion réussie", "total_bytes": st.f_blocks * st.f_frsize,
+                       "free_bytes": st.f_bavail * st.f_frsize, "entries": entries, "writable": None}
+                if not spec.read_only:
+                    probe = os.path.join(target, f".mam-test-{uuid.uuid4().hex}")
+                    try:
+                        with open(probe, "wb") as fh:
+                            fh.write(b"mam")
+                        os.remove(probe)
+                        out["writable"] = True
+                    except OSError as exc:
+                        out.update(writable=False, ok=False,
+                                   message=f"lecture possible mais écriture refusée ({exc.strerror}) : décochez « lecture "
+                                           "et écriture » ou donnez le droit d'écriture au compte")
+                return out
+            finally:
+                self.unmount(target)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)    # identifiants temporaires effacés (jamais sur un montage)
+
     def check(self, storage_id: uuid.UUID, revision: int) -> None:
         st = self.stat(self.target(storage_id))
         if st is None:
@@ -239,6 +293,18 @@ class Mounter:
 
 # --- API interne ---------------------------------------------------------------------------------
 
+class TestIn(BaseModel):
+    """Paramètres d'un stockage à tester, non enregistrés. Sans mot de passe, les identifiants déjà déposés
+    pour `storage_id` sont utilisés (modification d'un stockage existant)."""
+    protocol: str = Field(max_length=8)
+    host: str = Field(max_length=253)
+    share: str = Field(max_length=255)
+    options: dict = Field(default_factory=dict)
+    read_only: bool = True
+    password: str | None = Field(None, max_length=256)
+    storage_id: uuid.UUID | None = None
+
+
 class CredentialsIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
@@ -285,6 +351,14 @@ app = FastAPI(title="MAM storage-mounter", docs_url=None, redoc_url=None, openap
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
+
+
+@app.post("/test", dependencies=[Depends(require_token)])
+def test_storage(body: TestIn, mounter: Annotated[Mounter, Depends(get_mounter)]) -> dict:
+    try:
+        return mounter.test(body)
+    except SpecError as exc:
+        return {"ok": False, "field": exc.field, "message": str(exc)}
 
 
 @app.put("/credentials/{storage_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_token)])
