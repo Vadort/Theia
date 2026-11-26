@@ -46,6 +46,12 @@ class Asset(Base):
     location_mtime: Mapped[float | None] = mapped_column(Float)
     missing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # fichier absent au dernier scan
     error: Mapped[str | None] = mapped_column(Text)
+    # Version du fichier original (1 au dépôt, +1 à chaque nouvelle version déposée) ; les originaux remplacés
+    # sont conservés dans asset_versions. Distincte de `version` (synchronisation de l'index de recherche).
+    file_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    file_version_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # NULL : date de dépôt
+    file_version_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    file_version_comment: Mapped[str | None] = mapped_column(String(500))
     # Incrémentée en SQL (version = version + 1) à chaque modification de l'asset ou d'un de ses
     # dérivés ; sert de version externe pour l'index de recherche (jamais de retour en arrière).
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
@@ -56,6 +62,9 @@ class Asset(Base):
 
     derivatives: Mapped[list["Derivative"]] = relationship(
         back_populates="asset", cascade="all, delete-orphan", passive_deletes=True
+    )
+    versions: Mapped[list["AssetVersion"]] = relationship(
+        back_populates="asset", cascade="all, delete-orphan", passive_deletes=True, order_by="AssetVersion.number.desc()"
     )
     # Déclarée pour que l'ORM insère le dossier avant l'asset dans un même flush (clé étrangère).
     folder: Mapped["Folder | None"] = relationship()
@@ -125,6 +134,27 @@ class Derivative(Base):
     )
 
     asset: Mapped[Asset] = relationship(back_populates="derivatives")
+
+
+class AssetVersion(Base):
+    """Original remplacé par une version plus récente, conservé tel quel dans le stockage objet."""
+
+    __tablename__ = "asset_versions"
+    __table_args__ = (UniqueConstraint("asset_id", "number", name="uq_asset_versions_number"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), index=True)
+    number: Mapped[int] = mapped_column(Integer)
+    storage_key: Mapped[str] = mapped_column(String(512), unique=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    mime_type: Mapped[str] = mapped_column(String(127))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))      # dépôt de cette version
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    comment: Mapped[str | None] = mapped_column(String(500))
+    replaced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    asset: Mapped[Asset] = relationship(back_populates="versions")
 
 
 class User(Base):

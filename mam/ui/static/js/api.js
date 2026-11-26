@@ -127,11 +127,11 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
   }
 
   /** Envoi de fichier avec progression (XMLHttpRequest : seule API navigateur qui la fournit). */
-  function upload(form, { onProgress = () => {}, XHR = globalThis.XMLHttpRequest } = {}) {
+  function upload(form, { onProgress = () => {}, XHR = globalThis.XMLHttpRequest, path = '/assets' } = {}) {
     const xhr = new XHR();
     const token = getToken();
     const promise = new Promise((resolve, reject) => {
-      xhr.open('POST', `${base}/assets`);
+      xhr.open('POST', `${base}${path}`);
       if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
       xhr.setRequestHeader('Accept', 'application/json');
       xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
@@ -143,7 +143,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
           headers: { get: (h) => xhr.getResponseHeader(h) },
           json: async () => JSON.parse(xhr.responseText),
         };
-        if (res.ok) resolve(await res.json()); else reject(await toError(res, '/assets', token));
+        if (res.ok) resolve(await res.json()); else reject(await toError(res, path, token));
       };
       xhr.send(form);
     });
@@ -190,6 +190,10 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     retryAsset: (id) => request('POST', `/assets/${id}/retry`),
     moveAsset: (id, folder_id) => request('POST', `/assets/${id}/move`, { json: { folder_id } }),
     moveImpact: (targetId, sourceId) => request('GET', `/folders/${targetId}/move-impact`, { query: { source_id: sourceId } }),
+    renameAsset: (id, title) => request('PATCH', `/assets/${id}`, { json: { title } }),
+    assetVersions: (id, signal) => request('GET', `/assets/${id}/versions`, { signal }),
+    /** Nouvelle version du fichier (multipart : file, comment) avec progression ; renvoie { promise, abort }. */
+    addVersion: (id, form, opts = {}) => upload(form, { ...opts, path: `/assets/${encodeURIComponent(id)}/versions` }),
     setAssetMetadata: (id, items) => request('PUT', `/assets/${id}/metadata`, { json: { items } }),
     jobs: (query, signal) => request('GET', '/jobs', { query, signal }),
     ingestProtocols: (signal) => request('GET', '/ingest/protocols', { signal }),

@@ -66,6 +66,7 @@ class LiveProxyOut(BaseModel):
 
 class AssetDetailOut(AssetOut):
     error: str | None
+    file_version: int = Field(1, description="numéro de la version courante du fichier original (historique : /versions)")
     media_metadata: dict | None
     location: LocationOut | None = Field(None, description="emplacement physique (média indexé en place sur un stockage réseau)")
     custom_metadata: list[MetadataItem] = Field(default_factory=list, description="paires clé/valeur saisies par les utilisateurs")

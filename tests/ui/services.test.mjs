@@ -617,3 +617,11 @@ test('menu contextuel : relance proxy/vignette selon droits, type et état ; pla
   assert.equal(jobStatusText({ kind: 'thumbnail', status: 'ready' }, 'X'), 'La vignette de « X » est prête.');
   assert.equal(jobStatusText({ kind: 'proxy', status: 'failed', error: 'délai' }, 'X'), 'Le proxy vidéo de « X » : échec — délai.');
 });
+
+test('renommage : titre normalisé et validé comme par l’API', async () => {
+  const { checkTitle, TITLE_MAX } = await import('../../mam/ui/static/js/versions.js');
+  assert.deepEqual(checkTitle('  Journal   de 20 h '), { title: 'Journal de 20 h' });
+  assert.match(checkTitle('   ').error, /Saisissez/);
+  assert.match(checkTitle('x'.repeat(TITLE_MAX + 1)).error, /dépasse 255/);
+  assert.deepEqual(checkTitle('x'.repeat(TITLE_MAX)), { title: 'x'.repeat(TITLE_MAX) });
+});

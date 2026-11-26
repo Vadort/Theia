@@ -22,6 +22,7 @@ from mam.api.media_routes import router as media_router
 from mam.api.settings_routes import router as settings_router
 from mam.api.storage_routes import router as storage_router
 from mam.api.token_routes import router as token_router
+from mam.api.version_routes import router as version_router
 from mam import metrics, tracing
 from mam.logs import configure_logging, log_context
 from mam.queue import TaskQueue, get_queue
@@ -39,6 +40,7 @@ app.include_router(auth_router)
 app.include_router(token_router)
 app.include_router(folder_router)
 app.include_router(asset_router)
+app.include_router(version_router)
 app.include_router(media_router)
 app.include_router(job_router)
 app.include_router(ingest_router)

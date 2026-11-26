@@ -703,6 +703,40 @@ await step('Dépôt d’un .MOV au type générique (application/octet-stream) �
   await waitFor('document.querySelector("main video")', 'lecture du proxy du .MOV sur la fiche');
   await shot('03c-depot-mov');
 });
+await step('Fiche : renommer le média, déposer une nouvelle version (historique, téléchargement, retraitement FFmpeg réel)', async () => {
+  const id = await js('location.hash.split("/").pop()');            // fiche du .MOV de l'étape précédente
+  const auth = "{headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}";
+  await waitFor('document.querySelector("#rename-open") && document.querySelector(".versions table")', 'renommer et historique affichés');
+  assert(!(await text()).includes('non disponible'), 'ancien message « non disponible » encore affiché');
+  // 1. renommer : titre vide refusé, puis enregistré (en-tête et API)
+  await js('document.querySelector("#rename-open").click(); true');
+  await waitFor('document.activeElement?.id === "rename-title"', 'champ titre');
+  await fill('#rename-title', '   ');
+  await js('document.querySelector(".rename-form").requestSubmit(); true');
+  await waitFor('document.querySelector("#rename-title")?.getAttribute("aria-invalid") === "true"', 'titre vide refusé');
+  await fill('#rename-title', 'Rushes  caméra  P1010261');
+  await js('document.querySelector(".rename-form").requestSubmit(); true');
+  await waitFor('document.querySelector("h1")?.textContent === "Rushes caméra P1010261" && document.querySelector("main").innerText.includes("Média renommé")', 'titre renommé');
+  // 2. nouvelle version : confirmation, envoi, historique v2 / v1
+  await js(`(async () => { const b = await (await fetch('/e2e/sample.mp4')).arrayBuffer(); const dt = new DataTransfer();
+    dt.items.add(new File([b], 'P1010261_v2.mov', {type: ''})); document.querySelector('#version-file').files = dt.files; return true; })()`);
+  await fill('#version-comment', 'Étalonnage final');
+  await js('document.querySelector(".version-form").requestSubmit(); true');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("deviendra la version 2")', 'confirmation de la nouvelle version');
+  await shot('06d-nouvelle-version-confirmation');
+  await click('Déposer la nouvelle version', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("Version 2 déposée")', 'version 2 déposée');
+  const versions = JSON.parse(await js(`fetch('/assets/${id}/versions', ${auth}).then(r => r.text())`));
+  assert(versions.items.map((v) => v.number).join() === '2,1' && versions.items[0].comment === 'Étalonnage final'
+    && versions.items[0].filename === 'P1010261_v2.mov' && versions.items[1].filename === 'P1010261.MOV', JSON.stringify(versions.items));
+  // 3. retraitement réel de la nouvelle version, aperçu de retour ; les deux originaux restent téléchargeables
+  await waitFor(`fetch('/assets/${id}', ${auth}).then(r => r.json()).then(a => a.status === 'indexed' && a.derivatives.filter(d => ['thumbnail', 'proxy'].includes(d.kind) && d.status === 'ready').length === 2)`,
+    'v2 indexée, vignette et proxy refaits', 60000);
+  await waitFor('document.querySelector("main video") && document.querySelectorAll(".versions tbody tr").length === 2', 'aperçu et historique à jour');
+  const sizes = await js(`Promise.all([...document.querySelectorAll('.versions a[download]')].map(a => fetch(a.href).then(r => r.ok ? r.arrayBuffer() : null).then(b => b && b.byteLength))).then(x => x.join())`);
+  assert(/^\d+,\d+$/.test(sizes) && !sizes.split(',').includes('0'), `téléchargement des versions : ${sizes}`);
+  await shot('06e-versions');
+});
 await step('Mobile (390 px) : menu repliable accessible', async () => {
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
   await go('#/');

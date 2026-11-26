@@ -171,6 +171,27 @@ def get_original(asset_id: uuid.UUID, request: Request, db: Annotated[Session, D
     return _stream(request, storage, asset.storage_key, media_type, _attachment(asset.filename))
 
 
+@router.get("/assets/{asset_id}/versions/{number}/original", response_class=StreamingResponse)
+def get_version_original(asset_id: uuid.UUID, number: int, request: Request, db: Annotated[Session, Depends(get_db)],
+                         storage: Annotated[S3Storage, Depends(get_storage)],
+                         principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
+    """Fichier d'une version (courante ou précédente) de l'original, en téléchargement. Droit read."""
+    asset: Asset = _asset_for(db, principal, asset_id, Right.READ)
+    if number == asset.file_version:
+        key, filename, mime = asset.storage_key, asset.filename, asset.mime_type
+    else:
+        v = next((v for v in asset.versions if v.number == number), None)
+        if v is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "version introuvable")
+        key, filename, mime = v.storage_key, v.filename, v.mime_type
+    media_type = mime if mime.startswith(INLINE_FAMILIES) else "application/octet-stream"
+    byte_range = request.headers.get("range") or ""
+    if not byte_range or byte_range.strip().startswith("bytes=0-"):
+        audit_event(db, "asset_downloaded", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                    version=number, token_id=str(principal.token.id) if principal.token else None)
+    return _stream(request, storage, key, media_type, _attachment(filename))
+
+
 # --- Proxy en cours de création (ingest en direct, voir mam.live) ------------------------------------
 
 def _live_recording(db: Session, principal: Principal, recording_id: uuid.UUID) -> IngestRecording:

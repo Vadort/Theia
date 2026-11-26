@@ -448,3 +448,11 @@ details.job-error[open] summary { white-space: normal; }
 /* Aperçu ouvert : la liste garde l'essentiel (titre, statut, durée, taille), sans défilement horizontal. */
 .library.with-preview .media-table th:nth-child(2), .library.with-preview .media-table td:nth-child(2),
 .library.with-preview .media-table th:nth-child(6), .library.with-preview .media-table td:nth-child(6) { display: none; }
+
+/* Fiche média : renommage en place et versions du fichier original */
+.rename-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.rename-form input { min-width: min(28rem, 70vw); }
+.versions tr.is-current td { background: var(--primary-soft); }
+.version-form { margin-top: 1rem; display: grid; gap: .6rem; max-width: 40rem; }
+.version-form h3 { margin: 0; font-size: 1rem; }
+.version-form progress { width: 12rem; }
