@@ -4,6 +4,13 @@
     python3 deploy/k8s/monitoring/grafana/build_dashboards.py          # régénère les fichiers
     python3 deploy/k8s/monitoring/grafana/build_dashboards.py --check  # échoue s'ils ne sont pas à jour
 
+Deux variantes : Kubernetes (dashboards/ ici) et Docker Compose (deploy/monitoring/grafana/dashboards/). En
+Compose, Prometheus ajoute les mêmes étiquettes (namespace, app, pod, container : deploy/monitoring/prometheus.yml)
+pour que les requêtes mam_* soient identiques ; les panneaux propres à Kubernetes (réplicas, limites,
+redémarrages, volumes) y sont remplacés par leurs équivalents cAdvisor, et les traces s'ouvrent dans Grafana
+(Explore, source Jaeger) car l'interface Jaeger n'est pas publiée. L'adresse de Kibana y est un marqueur
+(__KIBANA_URL__) remplacé au démarrage de Grafana (KIBANA_PUBLIC_URL).
+
 Chaque requête porte sur des métriques réellement exposées : mam_* (mam/metrics.py, vérifié par
 tests/test_monitoring.py), Kubernetes (kube-state-metrics, cAdvisor/kubelet, node-exporter) et exporters
 déployés (redis_exporter, elasticsearch-exporter, postgres-exporter, MinIO) — noms relevés sur un vrai
@@ -16,6 +23,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 OUT = Path(__file__).resolve().parent / "dashboards"
+OUT_COMPOSE = Path(__file__).resolve().parents[3] / "monitoring" / "grafana" / "dashboards"
+PLATFORM = "k8s"            # "k8s" ou "compose" (voir render)
 PROM = {"type": "prometheus", "uid": "${datasource}"}
 LOGS = {"type": "elasticsearch", "uid": "mam-logs"}
 NS = 'namespace="$namespace"'
@@ -34,6 +43,21 @@ def explore_logs(query: str) -> str:
     return "/explore?orgId=1&left=" + quote(json.dumps(left, separators=(",", ":")), safe="${}_.")
 
 
+def explore_traces(service: str) -> str:
+    """URL Grafana Explore sur la source Jaeger (recherche des traces d'un service)."""
+    left = {"datasource": "jaeger", "queries": [{"refId": "A", "datasource": {"type": "jaeger", "uid": "jaeger"},
+                                                 "queryType": "search", "service": service}],
+            "range": {"from": "${__from}", "to": "${__to}"}}
+    return "/explore?orgId=1&left=" + quote(json.dumps(left, separators=(",", ":")), safe="${}_.")
+
+
+def traces_link(title: str, service: str | None) -> dict:
+    """Lien vers les traces : interface Jaeger (Kubernetes) ou Grafana Explore (Compose, Jaeger non publié)."""
+    if PLATFORM == "compose":
+        return {"title": title, "url": explore_traces(service or "")}
+    return {"title": title, "targetBlank": True, "url": "${jaeger_url}/search" + (f"?service={service}" if service else "")}
+
+
 def service_links(label: str = "app") -> list:
     """Liens de panneau pour la série survolée : logs (Grafana, Kibana) et traces (Jaeger) du service."""
     svc = "${__field.labels.%s}" % label
@@ -42,18 +66,19 @@ def service_links(label: str = "app") -> list:
         {"title": f"Erreurs de {svc} (Grafana)", "url": explore_logs(f'service.name:"{svc}" AND log.level:(error OR critical)')},
         {"title": f"Logs de {svc} (Kibana)", "targetBlank": True,
          "url": "${kibana_url}/app/discover#/?_g=(time:(from:now-1h,to:now))&_a=(query:(language:kuery,query:'service.name:%22" + svc + "%22'))"},
-        {"title": f"Traces de {svc} (Jaeger)", "targetBlank": True, "url": "${jaeger_url}/search?service=mam-" + svc},
+        traces_link(f"Traces de {svc} (Jaeger)", "mam-" + svc),
     ]
 
 
-DASH_LINKS = [
-    {"title": "Tableaux de bord MAM", "type": "dashboards", "tags": TAGS, "asDropdown": True, "includeVars": True, "keepTime": True},
-    {"title": "Logs (Grafana)", "type": "link", "icon": "doc", "url": explore_logs("*"), "keepTime": False},
-    {"title": "Erreurs (Grafana)", "type": "link", "icon": "bolt", "url": explore_logs("log.level:(error OR critical)")},
-    {"title": "Kibana", "type": "link", "icon": "external link", "targetBlank": True, "url": "${kibana_url}/app/discover"},
-    {"title": "Jaeger", "type": "link", "icon": "external link", "targetBlank": True, "url": "${jaeger_url}/search"},
-    {"title": "Alertes", "type": "link", "icon": "bolt", "url": "/alerting/list?search=component%3Dmam"},
-]
+def dash_links() -> list:
+    return [
+        {"title": "Tableaux de bord MAM", "type": "dashboards", "tags": TAGS, "asDropdown": True, "includeVars": True, "keepTime": True},
+        {"title": "Logs (Grafana)", "type": "link", "icon": "doc", "url": explore_logs("*"), "keepTime": False},
+        {"title": "Erreurs (Grafana)", "type": "link", "icon": "bolt", "url": explore_logs("log.level:(error OR critical)")},
+        {"title": "Kibana", "type": "link", "icon": "external link", "targetBlank": True, "url": "${kibana_url}/app/discover"},
+        {"title": "Jaeger", "type": "link", "icon": "external link", **traces_link("Jaeger", None)},
+        {"title": "Alertes", "type": "link", "icon": "bolt", "url": "/alerting/list?search=component%3Dmam"},
+    ]
 
 
 # --- Panneaux ----------------------------------------------------------------------------------------------
@@ -99,7 +124,7 @@ class Board:
             "uid": self.uid, "title": self.title, "description": self.description, "tags": TAGS,
             "editable": False, "graphTooltip": 1, "schemaVersion": 39, "version": 1,
             "time": {"from": "now-6h", "to": "now"}, "refresh": "30s", "timezone": "browser",
-            "links": DASH_LINKS, "panels": self.panels,
+            "links": dash_links(), "panels": self.panels,
             "templating": {"list": [
                 {"name": "datasource", "label": "Prometheus", "type": "datasource", "query": "prometheus",
                  "current": {"text": "Prometheus", "value": "prometheus"}, "hide": 0},
@@ -107,9 +132,10 @@ class Board:
                  "query": {"query": "label_values(mam_build_info, namespace)", "refId": "ns"},
                  "definition": "label_values(mam_build_info, namespace)", "refresh": 2,
                  "current": {"text": "mam", "value": "mam"}, "hide": 0},
-                {"name": "kibana_url", "label": "Kibana", "type": "constant", "query": "http://localhost:5601", "hide": 2},
-                {"name": "jaeger_url", "label": "Jaeger", "type": "constant", "query": "http://localhost:16686", "hide": 2},
-            ]},
+                {"name": "kibana_url", "label": "Kibana", "type": "constant",
+                 "query": "__KIBANA_URL__" if PLATFORM == "compose" else "http://localhost:5601", "hide": 2},
+            ] + ([] if PLATFORM == "compose" else [
+                {"name": "jaeger_url", "label": "Jaeger", "type": "constant", "query": "http://localhost:16686", "hide": 2}])},
             "annotations": {"list": [{"name": "Alertes MAM", "datasource": PROM, "enable": True, "iconColor": "red",
                                       "expr": 'ALERTS{component="mam", alertstate="firing"}', "step": "60s",
                                       "titleFormat": "{{alertname}}", "textFormat": "{{summary}}", "useValueForTime": False}]},
@@ -182,6 +208,15 @@ def pct(expr_num: str, expr_den: str) -> str:
     return f"({expr_num}) / clamp_min({expr_den}, 1e-9)"
 
 
+def limit(resource: str) -> str:
+    """Limite CPU (cœurs) ou mémoire (octets) par conteneur : kube-state-metrics, ou cAdvisor en Compose."""
+    if PLATFORM != "compose":
+        return f'kube_pod_container_resource_limits{{{NS}, resource="{resource}"}}'
+    if resource == "cpu":
+        return f'(container_spec_cpu_quota{{{NS}, pod!=""}} > 0) / container_spec_cpu_period{{{NS}, pod!=""}}'
+    return f'(container_spec_memory_limit_bytes{{{NS}, pod!=""}} > 0 < 1e15)'
+
+
 # --- Tableaux de bord --------------------------------------------------------------------------------------
 
 def overview() -> dict:
@@ -198,11 +233,20 @@ def overview() -> dict:
         target(f'max(up{{{NS}, job="$namespace/mam-minio"}})', "MinIO", "D"),
         target(f'max(up{{{NS}, app="jaeger"}})', "Jaeger", "E"),
     ], steps=RED_GREEN, mappings=UP_MAP), 12, 4)
-    b.add(stat("Pods prêts / attendus", [
-        target(f'sum(kube_deployment_status_replicas_available{{{NS}}})', "disponibles", "A"),
-        target(f'sum(kube_deployment_spec_replicas{{{NS}}})', "attendus", "B")], color="none"), 6, 4)
-    b.add(stat("Redémarrages (1 h)", [target(f'sum(increase(kube_pod_container_status_restarts_total{{{NS}}}[1h]))', "redémarrages")],
-               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}], unit="none"), 6, 4)
+    if PLATFORM == "compose":
+        b.add(stat("Conteneurs en marche", [
+            target(f'count(container_start_time_seconds{{{NS}, pod!="", pod!="ffmpeg-job"}})', "services", "A"),
+            target(f'count(container_start_time_seconds{{{NS}, pod="ffmpeg-job"}}) or vector(0)', "jobs FFmpeg", "B")], color="none",
+            desc="Conteneurs du projet Compose vus par cAdvisor ; jobs FFmpeg : conteneurs de transcodage dédiés (8 au plus)."), 6, 4)
+        b.add(stat("Démarrés depuis moins d'1 h", [target(f'count((time() - container_start_time_seconds{{{NS}, pod!="", pod!="ffmpeg-job"}}) < 3600) or vector(0)', "conteneurs")],
+                   desc="Conteneurs (re)démarrés récemment : mise à jour, arrêt inattendu ou redémarrage.",
+                   steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}], unit="none"), 6, 4)
+    else:
+        b.add(stat("Pods prêts / attendus", [
+            target(f'sum(kube_deployment_status_replicas_available{{{NS}}})', "disponibles", "A"),
+            target(f'sum(kube_deployment_spec_replicas{{{NS}}})', "attendus", "B")], color="none"), 6, 4)
+        b.add(stat("Redémarrages (1 h)", [target(f'sum(increase(kube_pod_container_status_restarts_total{{{NS}}}[1h]))', "redémarrages")],
+                   steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}], unit="none"), 6, 4)
     b.add(stat("Alertes MAM en cours", [target('count(ALERTS{component="mam", alertstate="firing"}) or vector(0)', "alertes")],
                steps=ZERO_OK, links=[{"title": "Voir les alertes", "url": "/alerting/list?search=component%3Dmam"}]), 6, 4)
     b.add(stat("État partagé lisible (API)", [target(f'min by (source) (mam_state_source_up{{{NS}}})', "{{source}}")],
@@ -234,7 +278,7 @@ def containers() -> dict:
     b.row("CPU")
     b.add(ts("CPU par pod", [target(f'sum by (pod) (rate(container_cpu_usage_seconds_total{{{C}}}[5m]))', "{{pod}}")], "cores"), 12, 8)
     b.add(ts("CPU / limite", [target(f'sum by (pod, container) (rate(container_cpu_usage_seconds_total{{{C}}}[5m])) / '
-                                     f'sum by (pod, container) (kube_pod_container_resource_limits{{{NS}, resource="cpu"}})',
+                                     f'sum by (pod, container) ({limit("cpu")})',
                                      "{{pod}}/{{container}}")], "percentunit",
              thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 0.8}, {"color": "red", "value": 0.9}]), 12, 8)
     b.add(ts("Bridage CPU (throttling)", [target(f'sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{{{C}}}[5m])) / '
@@ -243,10 +287,18 @@ def containers() -> dict:
     b.row("Mémoire")
     b.add(ts("Mémoire (working set) par pod", [target(f'sum by (pod) (container_memory_working_set_bytes{{{C}}})', "{{pod}}")], "bytes"), 12, 8)
     b.add(ts("Mémoire / limite", [target(f'sum by (pod, container) (container_memory_working_set_bytes{{{C}}}) / '
-                                         f'sum by (pod, container) (kube_pod_container_resource_limits{{{NS}, resource="memory"}})',
+                                         f'sum by (pod, container) ({limit("memory")})',
                                          "{{pod}}/{{container}}")], "percentunit",
              thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 0.8}, {"color": "red", "value": 0.9}]), 12, 8)
-    b.add(table("Requêtes et limites des conteneurs", [
+    if PLATFORM == "compose":
+        b.add(table("Limites des conteneurs", [
+            target(f'max by (pod) ({limit("cpu")})', "", "A", True),
+            target(f'max by (pod) ({limit("memory")})', "", "B", True)],
+            desc="Limites Compose (cpus, mem_limit) lues par cAdvisor ; un service sans limite n'apparaît pas.",
+            rename={"Value #A": "CPU limite", "Value #B": "Mémoire limite", "pod": "Service"},
+            units={"CPU limite": "cores", "Mémoire limite": "bytes"}), 24, 8)
+    else:
+      b.add(table("Requêtes et limites des conteneurs", [
         target(f'sum by (pod, container) (kube_pod_container_resource_requests{{{NS}, resource="cpu"}})', "", "A", True),
         target(f'sum by (pod, container) (kube_pod_container_resource_limits{{{NS}, resource="cpu"}})', "", "B", True),
         target(f'sum by (pod, container) (kube_pod_container_resource_requests{{{NS}, resource="memory"}})', "", "C", True),
@@ -257,19 +309,29 @@ def containers() -> dict:
     b.row("Réseau et stockage")
     b.add(ts("Réseau reçu par pod", [target(f'sum by (pod) (rate(container_network_receive_bytes_total{{{NS}}}[5m]))', "{{pod}}")], "Bps"), 12, 7)
     b.add(ts("Réseau émis par pod", [target(f'sum by (pod) (rate(container_network_transmit_bytes_total{{{NS}}}[5m]))', "{{pod}}")], "Bps"), 12, 7)
-    b.add(ts("Volumes persistants : espace utilisé", [target(
+    if PLATFORM != "compose":
+      b.add(ts("Volumes persistants : espace utilisé", [target(
         f'max by (persistentvolumeclaim) (kubelet_volume_stats_used_bytes{{{NS}}}) / max by (persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{{{NS}}})',
         "{{persistentvolumeclaim}}")], "percentunit",
         desc="Selon le fournisseur de volumes (le provisionneur hostPath de Minikube ne publie pas ces statistiques).",
         thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 0.9}]), 12, 7)
     b.add(ts("Écritures disque par pod", [target(f'sum by (pod) (rate(container_fs_writes_bytes_total{{{C}}}[5m]))', "{{pod}}")], "Bps"), 12, 7)
-    b.row("Redémarrages")
-    b.add(ts("Redémarrages (sur 1 h)", [target(f'sum by (pod, container) (increase(kube_pod_container_status_restarts_total{{{NS}}}[1h]))',
+    if PLATFORM == "compose":
+        b.row("Démarrages et mémoire épuisée")
+        b.add(table("Conteneurs démarrés depuis moins de 24 h", [target(
+            f'(time() - max by (pod) (container_start_time_seconds{{{C}}})) < 86400', "", "A", True)],
+            rename={"pod": "Service", "Value": "Démarré il y a"}, units={"Démarré il y a": "s"},
+            desc="Mise à jour, arrêt inattendu ou redémarrage. Docker Compose ne compte pas les redémarrages."), 12, 7)
+        b.add(ts("Mémoire épuisée (OOM, sur 1 h)", [target(f'sum by (pod) (increase(container_oom_events_total{{{C}}}[1h]))', "{{pod}}")],
+                 "none", desc="Événements OOM : le conteneur a atteint sa limite mémoire (mem_limit)."), 12, 7)
+    else:
+      b.row("Redémarrages")
+      b.add(ts("Redémarrages (sur 1 h)", [target(f'sum by (pod, container) (increase(kube_pod_container_status_restarts_total{{{NS}}}[1h]))',
                                                "{{pod}}/{{container}}")], "none"), 12, 7)
-    b.add(table("Dernière cause d'arrêt", [target(f'max by (pod, container, reason) (kube_pod_container_status_last_terminated_reason{{{NS}}}) == 1',
+      b.add(table("Dernière cause d'arrêt", [target(f'max by (pod, container, reason) (kube_pod_container_status_last_terminated_reason{{{NS}}}) == 1',
                                                   "", "A", True)],
                 rename={"pod": "Pod", "container": "Conteneur", "reason": "Raison", "Value": "Actif"}), 12, 7)
-    b.row("Nœuds")
+    b.row("Hôte" if PLATFORM == "compose" else "Nœuds")
     b.add(ts("CPU des nœuds", [target('1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))', "{{instance}}")], "percentunit"), 8, 7)
     b.add(ts("Mémoire disponible des nœuds", [target('node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes', "{{instance}}")], "percentunit"), 8, 7)
     b.add(ts("Disque libre des nœuds", [target('min by (instance) (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"} / '
@@ -323,10 +385,16 @@ def queues() -> dict:
                                                "{{queue}}/{{type}}")], "s"), 12, 8)
     b.add(ts("Tâches en cours par pod", [target(f'sum by (pod, queue) (mam_tasks_in_progress{{{NS}}})', "{{pod}} {{queue}}")], "short",
              links=service_links()), 12, 8)
-    b.add(stat("Réplicas des workers", [target(f'max by (deployment) (kube_deployment_status_replicas_available{{{NS}, deployment=~"indexer|transcoder|search-sync"}})',
-                                               "{{deployment}}")], steps=RED_GREEN, color="value"), 12, 4)
-    b.add(stat("Places FFmpeg occupées (Docker)", [target(f'max(mam_ffmpeg_slots_active{{{NS}}})', "places")], color="value",
-               desc="Limite globale des conteneurs FFmpeg dédiés (pile Docker Compose). Sur Kubernetes, FFmpeg tourne dans les pods transcoder : 0."), 12, 4)
+    if PLATFORM == "compose":
+        b.add(stat("Conteneurs des workers", [target(f'count by (pod) (container_start_time_seconds{{{NS}, pod=~"indexer|transcoder|search-sync|ingest"}})',
+                                                    "{{pod}}")], steps=RED_GREEN, color="value"), 12, 4)
+    else:
+        b.add(stat("Réplicas des workers", [target(f'max by (deployment) (kube_deployment_status_replicas_available{{{NS}, deployment=~"indexer|transcoder|search-sync"}})',
+                                                   "{{deployment}}")], steps=RED_GREEN, color="value"), 12, 4)
+    b.add(stat("Places FFmpeg réservées (Docker)", [target(f'max(mam_ffmpeg_slots_active{{{NS}}})', "places")], color="value",
+               desc="Limite globale des conteneurs FFmpeg dédiés (pile Docker Compose, 8 au plus). Chaque fil du transcoder réserve "
+                    "sa place avant de prendre une tâche : les fils en attente de tâche sont comptés. Sur Kubernetes, FFmpeg "
+                    "tourne dans les pods transcoder : 0."), 12, 4)
     return b.build()
 
 
@@ -345,6 +413,13 @@ def video() -> dict:
         target(f'histogram_quantile(0.95, sum by (le, kind) (rate(mam_ffmpeg_job_duration_seconds_bucket{{{NS}}}[30m])))', "p95 {{kind}}", "B")], "s"), 12, 8)
     b.add(ts("Jobs en cours", [target(f'sum by (kind) (mam_ffmpeg_jobs_running{{{NS}}})', "{{kind}}")], "short", stack=True,
              links=service_links()), 12, 8)
+    if PLATFORM == "compose":
+        b.add(ts("Conteneurs FFmpeg dédiés actifs (8 au plus)", [
+            target(f'count(container_start_time_seconds{{{NS}, pod="ffmpeg-job"}}) or vector(0)', "actifs", "A"),
+            target(f'max(mam_ffmpeg_slots_active{{{NS}}})', "places réservées", "B")], "short",
+            desc="Conteneurs de transcodage vus par cAdvisor, et places de la limite globale réservées par les workers "
+                 "(y compris les fils en attente de tâche).",
+            thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 8}]), 24, 6)
     b.row("Dérivés (proxy H.264, vignettes, pivot)")
     b.add(ts("Dérivés par statut", [target(f'max by (kind, status) (mam_derivatives{{{NS}}})', "{{kind}} {{status}}")], "short"), 12, 8)
     b.add(ts("Plus ancien dérivé en attente", [target(f'max by (kind) (mam_derivative_oldest_pending_seconds{{{NS}}})', "{{kind}}")], "s",
@@ -432,7 +507,7 @@ def dependencies() -> dict:
                steps=[{"color": "blue", "value": None}]), 4, 5)
     b.add(ts("Tas JVM utilisé", [target(f'max(elasticsearch_jvm_memory_used_bytes{{{NS}, area="heap"}}) / max(elasticsearch_jvm_memory_max_bytes{{{NS}, area="heap"}})', "tas")],
              "percentunit", thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 0.9}]), 10, 5)
-    b.add(ts("Documents par index", [target(f'topk(8, max by (index) (elasticsearch_indices_docs_primary{{{NS}}}))', "{{index}}")], "short"), 10, 5)
+    b.add(ts("Documents par index", [target(f'topk(8, max by (index) (elasticsearch_indices_docs{{{NS}}}))', "{{index}}")], "short"), 10, 5)
     b.add(ts("Indexation (docs/s)", [target(f'sum(rate(elasticsearch_indices_indexing_index_total{{{NS}}}[5m]))', "indexés")], "ops"), 8, 6)
     b.add(ts("Recherches (requêtes/s)", [target(f'sum(rate(elasticsearch_indices_search_query_total{{{NS}}}[5m]))', "requêtes")], "ops"), 8, 6)
     b.add(ts("Disque libre (données)", [target(f'min(elasticsearch_filesystem_data_available_bytes{{{NS}}}) / min(elasticsearch_filesystem_data_size_bytes{{{NS}}})', "libre")],
@@ -449,7 +524,7 @@ def dependencies() -> dict:
                                 target(f'max(minio_cluster_capacity_usable_free_bytes{{{NS}}})', "libre", "B")], "bytes"), 8, 6)
     b.add(ts("Objets stockés", [target(f'max(minio_cluster_usage_object_total{{{NS}}})', "objets")], "short"), 8, 6)
     b.add(ts("Requêtes S3 et erreurs", [target(f'sum(rate(minio_s3_requests_total{{{NS}}}[5m]))', "requêtes", "A"),
-                                        target(f'sum(rate(minio_s3_requests_errors_total{{{NS}}}[5m]))', "erreurs", "B")], "ops"), 8, 6)
+                                        target(f'sum(rate(minio_s3_requests_errors_total{{{NS}}}[5m])) or vector(0)', "erreurs", "B")], "ops"), 8, 6)
     return b.build()
 
 
@@ -457,22 +532,29 @@ BOARDS = {"mam-overview": overview, "mam-containers": containers, "mam-api": api
           "mam-video": video, "mam-indexing": indexing, "mam-ingest": ingest, "mam-dependencies": dependencies}
 
 
-def render() -> dict[str, str]:
-    return {f"{name}.json": json.dumps(fn(), ensure_ascii=False, indent=2) + "\n" for name, fn in BOARDS.items()}
+def render(platform: str = "k8s") -> dict[str, str]:
+    global PLATFORM
+    previous, PLATFORM = PLATFORM, platform
+    try:
+        return {f"{name}.json": json.dumps(fn(), ensure_ascii=False, indent=2) + "\n" for name, fn in BOARDS.items()}
+    finally:
+        PLATFORM = previous
 
 
 def main(argv: list[str]) -> int:
-    files = render()
+    outputs = {OUT: render("k8s"), OUT_COMPOSE: render("compose")}
     if "--check" in argv:
-        stale = [n for n, content in files.items() if not (OUT / n).exists() or (OUT / n).read_text() != content]
+        stale = [str(out / n) for out, files in outputs.items() for n, content in files.items()
+                 if not (out / n).exists() or (out / n).read_text() != content]
         if stale:
             print("tableaux de bord à régénérer :", ", ".join(stale))
             return 1
         return 0
-    OUT.mkdir(exist_ok=True)
-    for name, content in files.items():
-        (OUT / name).write_text(content)
-    print(f"{len(files)} tableaux de bord écrits dans {OUT}")
+    for out, files in outputs.items():
+        out.mkdir(parents=True, exist_ok=True)
+        for name, content in files.items():
+            (out / name).write_text(content)
+        print(f"{len(files)} tableaux de bord écrits dans {out}")
     return 0
 
 

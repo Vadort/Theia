@@ -1,4 +1,5 @@
-"""Préparation de la supervision sur Kubernetes (`python -m mam.observability_setup`, job observability-setup).
+"""Préparation de la supervision (`python -m mam.observability_setup`) : job Kubernetes observability-setup, ou
+`docker compose --profile setup run --rm observability-setup` (docker-compose.monitoring.yml).
 
 Idempotent : peut être relancé. Mots de passe lus dans l'environnement (secrets Kubernetes « mam-env » et
 « mam-observability »), jamais affichés, journalisés ni passés en argument de commande.
@@ -6,7 +7,7 @@ Idempotent : peut être relancé. Mots de passe lus dans l'environnement (secret
 Elasticsearch (compte `elastic`, ES_PASSWORD) :
 - `kibana_system` : mot de passe du serveur Kibana ;
 - `mam-filebeat` : écriture seule dans logs-mam-* ; `mam-logs` : consultation dans Kibana ;
-- `mam-grafana` : lecture seule de logs-mam-* (source de logs de Grafana) ;
+- `mam-grafana` : lecture seule de logs-mam-* et santé du cluster (source de logs de Grafana) ;
 - `mam-es-monitor` : statistiques du cluster et des index (exporter Prometheus) ;
 - politique de rétention `mam-logs` (LOGS_RETENTION_DAYS, défaut 7) et modèle d'index logs-mam-*.
 PostgreSQL (compte du MAM, DATABASE_URL) : rôle `mam_monitor` membre de pg_monitor (statistiques seulement).
@@ -29,11 +30,13 @@ ROLES = {
     "mam_logs_writer": {"cluster": ["monitor"], "indices": [{"names": ["logs-mam-*"], "privileges": ["create_doc", "auto_configure"]}]},
     "mam_logs_reader": {"indices": [{"names": ["logs-mam-*"], "privileges": ["read", "view_index_metadata"]}]},
     "mam_es_monitor": {"cluster": ["monitor"], "indices": [{"names": ["*"], "privileges": ["monitor"], "allow_restricted_indices": False}]},
+    # Version et santé du cluster (GET /), demandées par la source Elasticsearch de Grafana : aucune donnée.
+    "mam_cluster_info": {"cluster": ["monitor"]},
 }
 USERS = {   # utilisateur → (variable du mot de passe, rôles, nom complet)
     "mam-filebeat": ("FILEBEAT_PASSWORD", ["mam_logs_writer"], "Filebeat MAM"),
     "mam-logs": ("KIBANA_USER_PASSWORD", ["kibana_admin", "mam_logs_reader"], "Consultation des logs MAM"),
-    "mam-grafana": ("GRAFANA_ES_PASSWORD", ["mam_logs_reader"], "Grafana (lecture des logs)"),
+    "mam-grafana": ("GRAFANA_ES_PASSWORD", ["mam_logs_reader", "mam_cluster_info"], "Grafana (lecture des logs)"),
     "mam-es-monitor": ("ES_MONITOR_PASSWORD", ["mam_es_monitor"], "Exporter Prometheus Elasticsearch"),
 }
 REQUIRED = ["ES_PASSWORD", "KIBANA_SYSTEM_PASSWORD", *[v[0] for v in USERS.values()], "PG_MONITOR_PASSWORD"]

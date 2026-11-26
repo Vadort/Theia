@@ -628,7 +628,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "topk(8, max by (index) (elasticsearch_indices_docs_primary{namespace=\"$namespace\"}))",
+          "expr": "topk(8, max by (index) (elasticsearch_indices_docs{namespace=\"$namespace\"}))",
           "legendFormat": "{{index}}",
           "refId": "A"
         }
@@ -1339,7 +1339,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(minio_s3_requests_errors_total{namespace=\"$namespace\"}[5m]))",
+          "expr": "sum(rate(minio_s3_requests_errors_total{namespace=\"$namespace\"}[5m])) or vector(0)",
           "legendFormat": "erreurs",
           "refId": "B"
         }

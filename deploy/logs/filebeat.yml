@@ -20,7 +20,7 @@ processors:
   # Logs JSON de l'API et des workers (mam/logs.py) : champs décodés sous mam.*, puis champs ECS
   # utilisés par Kibana : message, log.level, service.name, service.environment.
   - if:
-      regexp: {container.labels.com_docker_compose_service: "^(api|indexer|transcoder|search-sync)$"}
+      regexp: {container.labels.com_docker_compose_service: "^(api|indexer|transcoder|search-sync|ingest)$"}
     then:
       - decode_json_fields:
           fields: [message]
@@ -41,6 +41,8 @@ processors:
             if (env !== null) { event.Put("service.environment", env); }
             var svc = event.Get("mam.service");
             if (svc !== null) { event.Put("service.name", svc); }
+            var trace = event.Get("mam.trace_id");   // lien log → trace (Grafana, source Jaeger)
+            if (trace !== null) { event.Put("trace.id", trace); }
           }
           if (event.Get("service.name") === null) {
             var compose = event.Get("container.labels.com_docker_compose_service");

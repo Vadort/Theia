@@ -1,0 +1,12 @@
+# Tableaux de bord MAM (générés par deploy/k8s/monitoring/grafana/build_dashboards.py, variante Compose).
+# Copiés au démarrage dans /tmp/mam-dashboards avec l'adresse de Kibana (KIBANA_PUBLIC_URL) : voir
+# docker-compose.monitoring.yml. Non modifiables depuis l'interface (source : le dépôt).
+apiVersion: 1
+providers:
+  - name: mam
+    folder: MAM
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options: {path: /tmp/mam-dashboards}

@@ -633,6 +633,46 @@ scripts/logs-setup.sh --dashboard                                      # tableau
 - Ressources : Kibana jusqu'à `KIBANA_MEMORY` (1 Go), Filebeat `FILEBEAT_MEMORY` (256 Mo) ; environ 2,3 Go d'images.
 - Kibana et Filebeat ne sont pas encore fournis pour Kubernetes (exigence de CLAUDE.md restant à faire), ni en TLS.
 
+
+## Supervision (Grafana)
+
+`docker-compose.monitoring.yml` (Docker Compose, facultatif) supervise tous les services et conteneurs du MAM. La variante Kubernetes se trouve dans `deploy/k8s/monitoring/` et `deploy/k8s/components/observability/`.
+
+| Composant | Rôle |
+|---|---|
+| **Prometheus** | métriques `mam_*` de l'API, de l'indexer, du transcoder, de search-sync et de l'ingest (`METRICS_PORT=9100`, jamais publié) ; règles d'alerte ; rétention `PROMETHEUS_RETENTION` (15 j) et `PROMETHEUS_RETENTION_SIZE` (2 Go) |
+| **cAdvisor** (≥ 0.54, nécessaire avec le stockage containerd de Docker 29) | CPU, mémoire, limites, réseau, E/S et OOM de chaque conteneur du projet `mam` et des conteneurs FFmpeg dédiés (`pod="ffmpeg-job"`) |
+| **node-exporter** | CPU, mémoire et disques de l'hôte |
+| exporters **Redis**, **Elasticsearch**, **PostgreSQL** ; métriques **MinIO** | dépendances, avec des comptes en lecture ou supervision seule (`mam-es-monitor`, `mam_monitor` membre de `pg_monitor`) |
+| **Alertmanager** | aucune notification par défaut : les alertes s'affichent dans Grafana |
+| **Jaeger** | traces OpenTelemetry (`OTEL_SAMPLE_RATIO`, 20 % par défaut), consultées dans Grafana |
+| **Grafana** | 8 tableaux de bord provisionnés (dossier MAM), sources Prometheus, Alertmanager, logs Elasticsearch (compte `mam-grafana`, lecture seule) et Jaeger |
+
+```bash
+# 1. .env : GRAFANA_ADMIN_PASSWORD, GRAFANA_ES_PASSWORD, ES_MONITOR_PASSWORD, PG_MONITOR_PASSWORD (openssl rand -hex 24),
+#    KIBANA_PUBLIC_URL ; COMPOSE_FILE=docker-compose.yml:docker-compose.logs.yml:docker-compose.monitoring.yml[:override]
+docker compose --profile setup run --rm observability-setup   # comptes de supervision (idempotent)
+docker compose up -d                                         # puis http://localhost:3000, compte « admin »
+```
+
+- **Accès** : Grafana est publié sur la boucle locale (`127.0.0.1:3000`). Pour un accès réseau, ajouter dans un override serveur `grafana: {ports: !override ["0.0.0.0:3000:3000"]}`, sans exposition à Internet (pas de TLS). Prometheus (`127.0.0.1:9090`), Alertmanager, Jaeger et les exporters restent internes. Le compte `admin` a pour mot de passe `GRAFANA_ADMIN_PASSWORD` ; créer des comptes nominatifs dans Grafana.
+- **Tableaux de bord** : vue d'ensemble, conteneurs et hôte, API, files et workers, FFmpeg (proxys H.264, vignettes, pivot, conteneurs dédiés actifs et places réservées, 8 au plus), indexation, recherche et stockages, ingest, Redis/Elasticsearch/PostgreSQL/MinIO. Ils sont générés avec la variante Kubernetes par `deploy/k8s/monitoring/grafana/build_dashboards.py` : ne pas les modifier à la main.
+- **Liens** : depuis un service, on ouvre ses logs (Grafana Explore ou Kibana) et ses traces (Grafana Explore, source Jaeger) ; depuis un log, sa trace (`trace.id`) ; depuis une trace, ses logs.
+- **Panneaux vides** : les compteurs d'événements (jobs FFmpeg, indexations, scans, erreurs 5xx, réceptions) restent vides tant que l'événement ne s'est pas produit depuis le démarrage.
+- **Limites connues** : les métriques réseau de node-exporter sont celles de son conteneur ; le trafic par conteneur vient de cAdvisor. Docker Compose ne compte pas les redémarrages : le tableau montre les conteneurs démarrés récemment. Les requêtes SQL n'apparaissent pas dans les traces (instrumentation SQLAlchemy incompatible avec SQLAlchemy 2.1). Jaeger garde au plus 20 000 traces, en mémoire (perdues à son redémarrage).
+- **Ressources** : environ 1 Go de mémoire au total (Prometheus 512 Mo, Grafana 384 Mo, Jaeger 384 Mo, cAdvisor 192 Mo, exporters 64 à 96 Mo), ajustable avec les variables `*_MEMORY`.
+- ⚠ cAdvisor est privilégié et node-exporter lit le système de fichiers de l'hôte en lecture seule : ce sont des images officielles et aucun de leurs ports n'est publié.
+
+<a id="supervision-alertes"></a>
+### Alertes
+
+23 alertes, générées depuis celles de Kubernetes par `deploy/monitoring/build_rules.py` (mêmes seuils, mêmes annotations) : service ou dépendance injoignable, conteneur arrêté, Elasticsearch rouge, erreurs 5xx et latence de l'API, tâches abandonnées, bloquées ou en retard, échecs FFmpeg, retards d'indexation, de transcodage, de pivot ou de synchronisation, stockage en erreur, CPU ou mémoire saturés, manque de mémoire (OOM), redémarrages en boucle, disque de l'hôte presque plein, Redis et tas JVM d'Elasticsearch. Chaque alerte indique le tableau de bord concerné et une requête de logs.
+
+- **Consultation** : Grafana → Alertes (liste filtrée par `component=mam`), annotations rouges sur les tableaux de bord, mise en sourdine depuis la source Alertmanager.
+- **Seuils** : sur le serveur, `PROMETHEUS_RULES_DIR=~/mam-rules` (copie de `deploy/monitoring/rules`), modifier `mam-thresholds.yml`, puis `docker compose up -d prometheus`. Supprimer un seuil désactive l'alerte correspondante.
+- **Notifications** : copier `deploy/monitoring/alertmanager.yml` hors du dépôt, y déclarer un récepteur (e-mail, webhook…), mettre `ALERTMANAGER_CONFIG=<fichier>` dans `.env`, puis `docker compose up -d alertmanager`. Les secrets des récepteurs ne vont jamais dans Git.
+- **Tests** : `tests/test_monitoring_compose.py` vérifie que les fichiers générés sont à jour, qu'aucune métrique Kubernetes n'est utilisée et que chaque requête porte sur une métrique réellement exposée (liste relevée sur la pile déployée : `tests/fixtures/compose_exporter_metrics.txt`). Il vérifie aussi les cibles Prometheus, l'absence de secrets en clair et l'absence de port publié hors de la boucle locale.
+
 ## Tests
 
 ```bash

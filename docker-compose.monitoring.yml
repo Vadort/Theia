@@ -1,0 +1,186 @@
+# Supervision complète du MAM avec Grafana (facultatif) : métriques Prometheus des services et des
+# dépendances, conteneurs (cAdvisor) et hôte (node-exporter), alertes (Prometheus + Alertmanager), traces
+# (Jaeger) ; Grafana relie métriques, logs (Elasticsearch, pile docker-compose.logs.yml requise) et traces.
+#
+#   1. .env : GRAFANA_ADMIN_PASSWORD, GRAFANA_ES_PASSWORD, ES_MONITOR_PASSWORD, PG_MONITOR_PASSWORD (aléatoires),
+#      KIBANA_PUBLIC_URL ; ajouter docker-compose.monitoring.yml à COMPOSE_FILE (après docker-compose.logs.yml)
+#   2. docker compose --profile setup run --rm observability-setup   # comptes de supervision ES et PostgreSQL
+#   3. docker compose up -d                                         # puis http://localhost:3000 (compte admin)
+#
+# Aucun port publié hors de la boucle locale par défaut ; Prometheus, Alertmanager et Jaeger restent internes
+# (consultés depuis Grafana). Ressources modestes, ajustables par variables (*_MEMORY, *_CPUS).
+# Détails : README, « Supervision (Grafana) ».
+
+x-otel: &otel
+  METRICS_PORT: "9100"                           # /metrics de chaque service, lu par Prometheus (non publié)
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-0.2}
+
+services:
+  # --- Services du MAM : métriques et traces activées ---------------------------------------------------
+  api:
+    environment: *otel
+  indexer:
+    environment: *otel
+  search-sync:
+    environment: *otel
+  transcoder:
+    environment: *otel
+  ingest:
+    environment: *otel
+  minio:
+    environment:
+      MINIO_PROMETHEUS_AUTH_TYPE: public           # /minio/v2/metrics/cluster, réseau Compose seulement (port 9000 non publié)
+
+  # --- Préparation (une fois, puis après un changement de mot de passe) -------------------------------------
+  observability-setup:
+    profiles: [setup]
+    build: {context: ., target: runtime}
+    env_file: .env
+    command: python -m mam.observability_setup
+    environment:
+      ES_URL: http://elasticsearch:9200
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+
+  # --- Collecte -------------------------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v3.7.3
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-2GB}
+      - --web.enable-lifecycle                     # rechargement : docker compose kill -s HUP prometheus
+    volumes:
+      - ./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${PROMETHEUS_RULES_DIR:-./deploy/monitoring/rules}:/etc/prometheus/rules:ro
+      - prometheusdata:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    cpus: ${PROMETHEUS_CPUS:-0.5}
+    mem_limit: ${PROMETHEUS_MEMORY:-512m}
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.29.0
+    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager]
+    volumes:
+      - ${ALERTMANAGER_CONFIG:-./deploy/monitoring/alertmanager.yml}:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanagerdata:/alertmanager
+    cpus: 0.2
+    mem_limit: 64m
+    restart: unless-stopped
+
+  # Conteneurs du projet et conteneurs FFmpeg dédiés : CPU, mémoire, réseau, E/S, OOM, limites.
+  # Privilégié et en lecture seule sur l'hôte (cgroups, socket Docker) : image officielle, aucun port publié.
+  cadvisor:
+    image: ghcr.io/google/cadvisor:0.56.2
+    privileged: true
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=30s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service,mam.ffmpeg-job
+      - --enable_metrics=cpu,memory,network,oom_event,diskIO
+    devices: [/dev/kmsg]
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+    cpus: 0.3
+    mem_limit: ${CADVISOR_MEMORY:-192m}
+    restart: unless-stopped
+
+  # Hôte : CPU, mémoire, disques (réseau : celui du conteneur, voir README).
+  node-exporter:
+    image: prom/node-exporter:v1.10.2
+    command: [--path.rootfs=/host, "--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)"]
+    pid: host
+    volumes: ["/:/host:ro,rslave"]
+    cpus: 0.2
+    mem_limit: 64m
+    restart: unless-stopped
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.97.0
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_EXPORTER_CHECK_SINGLE_KEYS: mam:q:index,mam:q:derive,mam:q:search   # longueur des files du MAM
+    cpus: 0.1
+    mem_limit: 64m
+    restart: unless-stopped
+
+  elasticsearch-exporter:
+    image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0
+    command: [--es.uri=http://elasticsearch:9200, --es.indices, --es.timeout=10s]
+    environment:
+      ES_USERNAME: mam-es-monitor                   # statistiques du cluster seulement (observability-setup)
+      ES_PASSWORD: ${ES_MONITOR_PASSWORD:?ES_MONITOR_PASSWORD manquant dans .env}
+    cpus: 0.1
+    mem_limit: 96m
+    restart: unless-stopped
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
+    environment:
+      DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: mam_monitor                 # rôle pg_monitor (observability-setup)
+      DATA_SOURCE_PASS: ${PG_MONITOR_PASSWORD:?PG_MONITOR_PASSWORD manquant dans .env}
+    cpus: 0.1
+    mem_limit: 96m
+    restart: unless-stopped
+
+  # Traces OpenTelemetry (OTLP HTTP 4318), consultées dans Grafana (source Jaeger) : interface non publiée.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    command: [--config, /etc/jaeger/config.yaml]
+    volumes: [./deploy/monitoring/jaeger.yml:/etc/jaeger/config.yaml:ro]
+    cpus: 0.5
+    mem_limit: ${JAEGER_MEMORY:-384m}
+    restart: unless-stopped
+
+  # --- Consultation -------------------------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:12.3.0
+    # Tableaux de bord du dépôt copiés avec l'adresse de Kibana (liens), puis démarrage normal.
+    entrypoint: ["/bin/sh", "-c", "mkdir -p /tmp/mam-dashboards && for f in /etc/mam-dashboards/*.json; do sed \"s#__KIBANA_URL__#$${KIBANA_PUBLIC_URL}#g\" \"$$f\" > /tmp/mam-dashboards/$${f##*/}; done && exec /run.sh"]
+    environment:
+      KIBANA_PUBLIC_URL: ${KIBANA_PUBLIC_URL:-http://localhost:5601}
+      MAM_GRAFANA_ES_PASSWORD: ${GRAFANA_ES_PASSWORD:?GRAFANA_ES_PASSWORD manquant dans .env}
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD manquant dans .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_DEFAULT_LANGUAGE: fr-FR
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /tmp/mam-dashboards/mam-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_FEATURE_TOGGLES_ENABLE: jaegerEnableGrpcEndpoint   # Jaeger 2.x : API v3 (l'ancienne /api/services n'existe plus)
+      GF_LOG_MODE: console
+      GF_LOG_CONSOLE_FORMAT: json
+    volumes:
+      - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/monitoring/grafana/dashboards:/etc/mam-dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [prometheus]
+    cpus: 0.5
+    mem_limit: ${GRAFANA_MEMORY:-384m}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  prometheusdata:
+  alertmanagerdata:
+  grafanadata:

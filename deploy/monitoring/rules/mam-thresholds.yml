@@ -1,0 +1,37 @@
+# FICHIER GÉNÉRÉ par deploy/monitoring/build_rules.py depuis deploy/k8s/components/observability/alert-thresholds.yaml.
+# Ne pas modifier dans le dépôt : modifier la source puis régénérer.
+# Seuils ajustables sur le serveur (fichier monté) : puis `docker compose kill -s HUP prometheus`.
+groups:
+- name: mam-thresholds
+  interval: 5m
+  rules:
+  - record: mam:threshold:api_error_ratio
+    expr: vector(0.05)
+  - record: mam:threshold:api_latency_p95_seconds
+    expr: vector(2)
+  - record: mam:threshold:tasks_abandoned_15m
+    expr: vector(3)
+  - record: mam:threshold:ffmpeg_failures_30m
+    expr: vector(5)
+  - record: mam:threshold:queue_backlog
+    expr: vector(200)
+  - record: mam:threshold:indexing_delay_seconds
+    expr: vector(1800)
+  - record: mam:threshold:transcoding_delay_seconds
+    expr: vector(3600)
+  - record: mam:threshold:pivot_delay_seconds
+    expr: vector(14400)
+  - record: mam:threshold:search_sync_delay_seconds
+    expr: vector(900)
+  - record: mam:threshold:cpu_saturation_ratio
+    expr: vector(0.9)
+  - record: mam:threshold:memory_saturation_ratio
+    expr: vector(0.9)
+  - record: mam:threshold:restarts_30m
+    expr: vector(3)
+  - record: mam:threshold:volume_free_ratio
+    expr: vector(0.1)
+  - record: mam:threshold:redis_memory_ratio
+    expr: vector(0.85)
+  - record: mam:threshold:es_heap_ratio
+    expr: vector(0.9)

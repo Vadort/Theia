@@ -1,0 +1,84 @@
+# Prometheus de la pile Docker Compose (docker-compose.monitoring.yml).
+# Les cibles reçoivent les mêmes étiquettes que sur Kubernetes (namespace="mam", app, pod, container, et les
+# noms de jobs mam/mam-services, mam/mam-exporters, mam/mam-minio) : tableaux de bord et alertes partagent
+# ainsi leurs requêtes avec la variante Kubernetes (deploy/k8s/monitoring/grafana/build_dashboards.py).
+# Le nom du projet Compose est supposé être « mam » (dossier du dépôt) : sinon, adapter les regex « mam » ci-dessous.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs: [{targets: ["alertmanager:9093"]}]
+
+scrape_configs:
+  # Services du MAM : port METRICS_PORT (9100), jamais publié hors du réseau Compose.
+  - job_name: mam/mam-services
+    static_configs:
+      - {targets: ["api:9100"], labels: {namespace: mam, app: api, pod: api}}
+      - {targets: ["indexer:9100"], labels: {namespace: mam, app: indexer, pod: indexer}}
+      - {targets: ["transcoder:9100"], labels: {namespace: mam, app: transcoder, pod: transcoder}}
+      - {targets: ["search-sync:9100"], labels: {namespace: mam, app: search-sync, pod: search-sync}}
+      - {targets: ["ingest:9100"], labels: {namespace: mam, app: ingest, pod: ingest}}
+
+  # Exporters des dépendances (comptes en lecture/supervision seulement).
+  - job_name: mam/mam-exporters
+    static_configs:
+      - {targets: ["redis-exporter:9121"], labels: {namespace: mam, app: redis-exporter, pod: redis-exporter}}
+      - {targets: ["elasticsearch-exporter:9114"], labels: {namespace: mam, app: elasticsearch-exporter, pod: elasticsearch-exporter}}
+      - {targets: ["postgres-exporter:9187"], labels: {namespace: mam, app: postgres-exporter, pod: postgres-exporter}}
+
+  # MinIO publie ses propres métriques (MINIO_PROMETHEUS_AUTH_TYPE=public, réseau Compose uniquement).
+  - job_name: mam/mam-minio
+    metrics_path: /minio/v2/metrics/cluster
+    static_configs:
+      - {targets: ["minio:9000"], labels: {namespace: mam, app: minio, pod: minio}}
+
+  - job_name: jaeger
+    static_configs:
+      - {targets: ["jaeger:8888"], labels: {namespace: mam, app: jaeger, pod: jaeger}}
+
+  # Conteneurs (cAdvisor) : seuls ceux du projet « mam » et les conteneurs FFmpeg dédiés sont gardés.
+  # pod = container = nom du service Compose ; « ffmpeg-job » pour les conteneurs de transcodage.
+  - job_name: cadvisor
+    scrape_interval: 30s
+    static_configs: [{targets: ["cadvisor:8080"]}]
+    metric_relabel_configs:
+      - source_labels: [container_label_com_docker_compose_project]
+        regex: mam
+        target_label: namespace
+        replacement: mam
+      - source_labels: [container_label_com_docker_compose_service]
+        regex: (.+)
+        target_label: pod
+      - source_labels: [container_label_mam_ffmpeg_job]
+        regex: .+
+        target_label: pod
+        replacement: ffmpeg-job
+      - source_labels: [container_label_mam_ffmpeg_job]
+        regex: .+
+        target_label: namespace
+        replacement: mam
+      - source_labels: [pod]
+        regex: (.+)
+        target_label: container
+      - source_labels: [namespace]
+        regex: mam
+        action: keep
+      - regex: container_label_.*|id|image
+        action: labeldrop
+
+  # Hôte (CPU, mémoire, disques, réseau).
+  - job_name: node
+    static_configs: [{targets: ["node-exporter:9100"], labels: {instance: hote-mam}}]
+
+  - job_name: prometheus
+    static_configs: [{targets: ["localhost:9090"]}]
+  - job_name: alertmanager
+    static_configs: [{targets: ["alertmanager:9093"]}]
+  - job_name: grafana
+    static_configs: [{targets: ["grafana:3000"]}]
