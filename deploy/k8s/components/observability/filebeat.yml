@@ -1,0 +1,64 @@
+# Filebeat (Kubernetes) : logs des conteneurs du namespace mam → Elasticsearch (data stream logs-mam-default).
+# Mêmes champs que la pile Compose (deploy/logs/filebeat.yml) : message, log.level, service.name,
+# service.environment, plus mam.trace_id / mam.span_id (lien vers la trace Jaeger dans Grafana).
+filebeat.inputs:
+  - type: filestream
+    id: mam-containers
+    paths: ["/var/log/containers/*_mam_*.log"]       # <pod>_<namespace>_<conteneur>-<id>.log
+    prospector.scanner.symlinks: true
+    parsers:
+      - container: {stream: all, format: auto}
+
+processors:
+  - add_kubernetes_metadata:
+      host: ${NODE_NAME}
+      matchers:
+        - logs_path: {logs_path: "/var/log/containers/"}
+  - drop_event:
+      when:
+        or:
+          - not: {equals: {kubernetes.namespace: mam}}
+          - equals: {kubernetes.container.name: filebeat}
+  # Logs JSON de l'API et des workers (mam/logs.py) : décodés sous mam.*, puis champs ECS.
+  - if:
+      regexp: {kubernetes.labels.app: "^(api|indexer|transcoder|search-sync|search-reindex)$"}
+    then:
+      - decode_json_fields: {fields: [message], target: mam, max_depth: 1, add_error_key: false}
+  - script:
+      lang: javascript
+      source: |
+        function process(event) {
+          var msg = event.Get("mam.message");
+          if (msg !== null) {
+            event.Put("message", msg);
+            event.Delete("mam.message");
+            var level = event.Get("mam.level");
+            if (level !== null) { event.Put("log.level", level); }
+            var env = event.Get("mam.environment");
+            if (env !== null) { event.Put("service.environment", env); }
+            var svc = event.Get("mam.service");
+            if (svc !== null) { event.Put("service.name", svc); }
+            var trace = event.Get("mam.trace_id");
+            if (trace !== null) { event.Put("trace.id", trace); }
+          }
+          if (event.Get("service.name") === null) {
+            var app = event.Get("kubernetes.labels.app");
+            if (app !== null) { event.Put("service.name", app); }
+          }
+        }
+  - drop_fields:
+      fields: [agent.ephemeral_id, agent.id, ecs.version, log.offset, input.type, kubernetes.node.labels,
+               kubernetes.namespace_labels, kubernetes.labels.pod-template-hash]
+      ignore_missing: true
+
+output.elasticsearch:
+  hosts: ["${ES_URL}"]
+  username: "${FILEBEAT_USER}"
+  password: "${FILEBEAT_PASSWORD}"
+  index: "logs-mam-default"
+
+setup.template.enabled: false
+setup.ilm.enabled: false
+logging.level: warning
+logging.to_stderr: true
+monitoring.enabled: false

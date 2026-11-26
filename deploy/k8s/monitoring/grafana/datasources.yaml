@@ -1,0 +1,37 @@
+# Sources de données Grafana provisionnées (Prometheus et Alertmanager : fournis par le chart).
+# Le mot de passe du compte Elasticsearch « mam-grafana » (lecture seule des logs) vient de la variable
+# d'environnement MAM_GRAFANA_ES_PASSWORD (secret mam-grafana-es) : jamais en clair dans ce fichier.
+apiVersion: 1
+datasources:
+  - name: Logs MAM
+    uid: mam-logs
+    type: elasticsearch
+    access: proxy
+    url: http://elasticsearch.mam.svc:9200
+    basicAuth: true
+    basicAuthUser: mam-grafana
+    secureJsonData:
+      basicAuthPassword: $MAM_GRAFANA_ES_PASSWORD
+    jsonData:
+      index: "logs-mam-*"
+      timeField: "@timestamp"
+      logMessageField: message
+      logLevelField: log.level
+      maxConcurrentShardRequests: 5
+      # Lien log → trace : le champ trace.id (trace_id des logs JSON) ouvre la trace dans Jaeger.
+      dataLinks:
+        - {field: trace.id, datasourceUid: jaeger, url: "${__value.raw}"}
+  - name: Jaeger
+    uid: jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger.mam.svc:16686
+    jsonData:
+      nodeGraph: {enabled: true}
+      # Lien trace → logs : les logs portant le même trace.id, ±5 min autour du span.
+      tracesToLogsV2:
+        datasourceUid: mam-logs
+        spanStartTimeShift: "-5m"
+        spanEndTimeShift: "5m"
+        customQuery: true
+        query: 'trace.id:"${__trace.traceId}"'

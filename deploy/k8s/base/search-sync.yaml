@@ -5,7 +5,7 @@ spec:
   replicas: 1   # plusieurs réplicas possibles : outbox lue avec SKIP LOCKED, file anti-doublon
   selector: {matchLabels: {app: search-sync}}
   template:
-    metadata: {labels: {app: search-sync}}
+    metadata: {labels: {app: search-sync, app.kubernetes.io/part-of: mam}}  # part-of : cible des métriques (PodMonitor)
     spec:
       automountServiceAccountToken: false  # le MAM n'appelle pas l'API Kubernetes
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
@@ -17,6 +17,8 @@ spec:
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           command: ["python", "-m", "mam.search.worker"]
           envFrom: [{secretRef: {name: mam-env}}, {configMapRef: {name: worker-tuning}}]
+          env: [{name: METRICS_PORT, value: "9100"}]
+          ports: [{name: metrics, containerPort: 9100}]  # lu par Prometheus seulement
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: 500m, memory: 256Mi}

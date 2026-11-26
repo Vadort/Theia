@@ -1,0 +1,27 @@
+# Seuils des alertes du MAM, ajustables sans toucher aux règles (alerts.yaml) : chaque seuil est une
+# constante Prometheus (`vector(…)`) lue par les alertes avec scalar(). Pour les modifier : copier ce
+# fichier dans un overlay et remplacer la ressource (voir README, « Supervision »). Un seuil supprimé
+# désactive l'alerte correspondante (comparaison à NaN, toujours fausse).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata: {name: mam-alert-thresholds, labels: {app.kubernetes.io/part-of: mam}}
+spec:
+  groups:
+    - name: mam-thresholds
+      interval: 5m
+      rules:
+        - {record: "mam:threshold:api_error_ratio", expr: "vector(0.05)"}            # part de réponses 5xx (10 min)
+        - {record: "mam:threshold:api_latency_p95_seconds", expr: "vector(2)"}       # p95 des requêtes API (10 min)
+        - {record: "mam:threshold:tasks_abandoned_15m", expr: "vector(3)"}           # tâches abandonnées en 15 min
+        - {record: "mam:threshold:ffmpeg_failures_30m", expr: "vector(5)"}           # jobs FFmpeg en échec en 30 min
+        - {record: "mam:threshold:queue_backlog", expr: "vector(200)"}               # tâches en attente (30 min)
+        - {record: "mam:threshold:indexing_delay_seconds", expr: "vector(1800)"}     # plus vieux média non indexé
+        - {record: "mam:threshold:transcoding_delay_seconds", expr: "vector(3600)"}  # plus vieux vignette/proxy en attente
+        - {record: "mam:threshold:pivot_delay_seconds", expr: "vector(14400)"}       # plus vieux format pivot en attente
+        - {record: "mam:threshold:search_sync_delay_seconds", expr: "vector(900)"}   # changement non synchronisé vers ES
+        - {record: "mam:threshold:cpu_saturation_ratio", expr: "vector(0.9)"}        # CPU / limite (15 min)
+        - {record: "mam:threshold:memory_saturation_ratio", expr: "vector(0.9)"}     # mémoire / limite (10 min)
+        - {record: "mam:threshold:restarts_30m", expr: "vector(3)"}                  # redémarrages d'un conteneur en 30 min
+        - {record: "mam:threshold:volume_free_ratio", expr: "vector(0.1)"}           # espace libre d'un volume persistant
+        - {record: "mam:threshold:redis_memory_ratio", expr: "vector(0.85)"}         # mémoire Redis / maxmemory (noeviction)
+        - {record: "mam:threshold:es_heap_ratio", expr: "vector(0.9)"}               # tas JVM Elasticsearch

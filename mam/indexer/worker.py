@@ -2,11 +2,13 @@
 import logging
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Callable
 
 from sqlalchemy.orm import Session
 
+from mam import metrics, tracing
 from mam.config import get_settings
 from mam.db import get_session
 from mam.logs import configure_logging
@@ -82,13 +84,17 @@ class Indexer:
             with tempfile.NamedTemporaryFile(prefix="mam-index-") as tmp:
                 self.storage.download(asset.storage_key, tmp)
                 tmp.flush()
+                started = time.monotonic()
                 try:
-                    probe = self.probe(tmp.name, self.probe_timeout)  # ProbeTimeout => retenté
+                    with tracing.span("ffprobe"):
+                        probe = self.probe(tmp.name, self.probe_timeout)  # ProbeTimeout => retenté
                 except ProbeError as exc:
+                    metrics.FFPROBE_DURATION.observe(time.monotonic() - started)
                     # Format illisible : erreur définitive, pas de nouvelle tentative.
                     self._finish(db, asset, AssetStatus.FAILED, base, None, f"format non pris en charge : {exc}")
                     return None
 
+            metrics.FFPROBE_DURATION.observe(time.monotonic() - started)
             kind, duration, metadata = summarize(probe)
             declared = asset.mime_type.split("/", 1)[0]
             metadata = {**base, **metadata, "type_mismatch": kind != declared}
@@ -119,6 +125,9 @@ class Indexer:
 
 def main() -> None:
     configure_logging("indexer")
+    metrics.start_metrics_server("indexer")
+    from mam.db import get_engine
+    tracing.setup_tracing("indexer", engine=get_engine())
     settings = get_settings()
     queue = get_queue()
     indexer = Indexer(get_session, get_storage(), queue, probe_timeout=settings.ffprobe_timeout_seconds)

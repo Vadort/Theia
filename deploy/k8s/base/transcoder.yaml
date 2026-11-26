@@ -5,7 +5,7 @@ spec:
   replicas: 1
   selector: {matchLabels: {app: transcoder}}
   template:
-    metadata: {labels: {app: transcoder}}
+    metadata: {labels: {app: transcoder, app.kubernetes.io/part-of: mam}}  # part-of : cible des métriques (PodMonitor)
     spec:
       automountServiceAccountToken: false  # le MAM n'appelle pas l'API Kubernetes
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
@@ -17,7 +17,8 @@ spec:
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           command: ["python", "-m", "mam.transcoder.worker"]
           envFrom: [{secretRef: {name: mam-env}}, {configMapRef: {name: worker-tuning}}]
-          env: [{name: TMPDIR, value: /work}]
+          env: [{name: TMPDIR, value: /work}, {name: METRICS_PORT, value: "9100"}]
+          ports: [{name: metrics, containerPort: 9100}]  # lu par Prometheus seulement
           # Prévoir environ FFMPEG_CONCURRENCY x FFMPEG_THREADS CPU.
           resources:
             requests: {cpu: "1", memory: 512Mi}

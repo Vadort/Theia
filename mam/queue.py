@@ -21,6 +21,7 @@ from functools import lru_cache
 
 import redis
 
+from mam import metrics, tracing
 from mam.config import get_settings
 
 
@@ -76,6 +77,7 @@ class Task:
     asset_id: str
     attempts: int
     raw: str
+    trace: dict | None = None          # contexte OpenTelemetry de la requête ou tâche d'origine
 
     @property
     def id(self) -> str:
@@ -104,8 +106,11 @@ class TaskQueue:
         return f"mam:dedup:{name}:{task_id}"
 
     @staticmethod
-    def _encode(task_type: str, asset_id: str, attempts: int) -> str:
-        return json.dumps({"type": task_type, "asset_id": asset_id, "attempts": attempts}, sort_keys=True)
+    def _encode(task_type: str, asset_id: str, attempts: int, trace_ctx: dict | None = None) -> str:
+        data = {"type": task_type, "asset_id": asset_id, "attempts": attempts}
+        if trace_ctx:
+            data["trace"] = trace_ctx
+        return json.dumps(data, sort_keys=True)
 
     def enqueue(self, name: str, task_type: str, asset_id: str, priority: bool = False) -> bool:
         """Ajoute la tâche ; renvoie False si elle est déjà en file ou en cours. `priority` : prise avant
@@ -113,7 +118,8 @@ class TaskQueue:
         pending = self._keys(name)[0]
         dedup = self._dedup_key(name, f"{task_type}:{asset_id}")
         return bool(self._enqueue(keys=[dedup, pending],
-                                  args=[self.dedup_ttl, self._encode(task_type, asset_id, 0), "1" if priority else "0"]))
+                                  args=[self.dedup_ttl, self._encode(task_type, asset_id, 0, tracing.inject()),
+                                        "1" if priority else "0"]))
 
     def touch(self, task: Task) -> bool:
         """Repousse l'échéance de visibilité d'une tâche en cours (job long : proxy en direct, pivot). Sans
@@ -132,12 +138,13 @@ class TaskQueue:
             return None
         self.r.hset(deadlines, raw, time.time() + self.visibility_timeout)
         data = json.loads(raw)
-        return Task(name, data["type"], data["asset_id"], data["attempts"], raw)
+        return Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"))
 
     def ack(self, task: Task) -> None:
         """Tâche terminée avec succès (sans effet si elle a déjà été reprise ailleurs)."""
         _, processing, deadlines, _ = self._keys(task.queue)
-        self._ack(keys=[processing, deadlines, self._dedup_key(task.queue, task.id)], args=[task.raw])
+        if self._ack(keys=[processing, deadlines, self._dedup_key(task.queue, task.id)], args=[task.raw]):
+            metrics.TASKS.labels(task.queue, task.type, "done").inc()
 
     def fail(self, task: Task, error: str) -> bool | None:
         """Échec : remet en file si des tentatives restent, sinon abandon.
@@ -147,11 +154,13 @@ class TaskQueue:
         """
         pending, processing, deadlines, failed = self._keys(task.queue)
         attempts = task.attempts + 1
-        retry = self._encode(task.type, task.asset_id, attempts) if attempts < self.max_retries else ""
+        retry = self._encode(task.type, task.asset_id, attempts, task.trace) if attempts < self.max_retries else ""
         failed_entry = json.dumps({"type": task.type, "asset_id": task.asset_id, "attempts": attempts,
                                    "error": error[:2000], "failed_at": time.time()})
         result = self._fail(keys=[processing, deadlines, pending, failed, self._dedup_key(task.queue, task.id)],
                             args=[task.raw, retry, failed_entry, FAILED_LIST_MAX])
+        if result != -1:
+            metrics.TASKS.labels(task.queue, task.type, "retry" if result else "abandoned").inc()
         return None if result == -1 else bool(result)
 
     def recover_stale(self, name: str) -> int:
@@ -167,7 +176,7 @@ class TaskQueue:
                 continue
             if float(deadline) < now:
                 data = json.loads(raw)
-                task = Task(name, data["type"], data["asset_id"], data["attempts"], raw)
+                task = Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"))
                 # Script atomique : un seul processus gagne la reprise.
                 if self.fail(task, "délai de visibilité dépassé (worker arrêté ?)") is not None:
                     recovered += 1

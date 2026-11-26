@@ -16,14 +16,15 @@ from mam.config import get_settings
 from mam.db import get_session
 from mam.logs import configure_logging
 from mam.indexer.probe import ProbeError, run_ffprobe
-from mam import live
+from mam import live, metrics, tracing
 from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus, IngestRecording
 from mam.pivot import get_pivot_settings
 from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
 from mam.runner import run_workers
 from mam.storage import S3Storage, get_storage
-from mam.transcoder.ffmpeg import FFmpegError, Profile, proxy_args, run_ffmpeg, thumbnail_args, web_playback_problem
+from mam.transcoder.ffmpeg import (FFmpegError, FFmpegTimeout, Profile, proxy_args, run_ffmpeg, thumbnail_args,
+                                   web_playback_problem)
 
 log = logging.getLogger("mam.transcoder")
 QUEUE = "derive"
@@ -140,6 +141,7 @@ class Transcoder:
             deriv.progress = 100
             deriv.size_bytes, deriv.width, deriv.height = size, width, height
             db.commit()
+            metrics.DERIVATIVE_BYTES.labels(kind.value).inc(size)
             log.info("%s de %s prêt (%dx%s, %d octets)", kind.value, asset_id, width or 0, height, size)
             if kind is DerivativeKind.PROXY:
                 self._drop_live_proxy(db, asset.id)
@@ -199,7 +201,7 @@ class Transcoder:
                         return
                     video = next((x for x in info.get("streams", []) if x.get("codec_type") == "video"), {})
                     progress = self._progress_writer(deriv.id) if asset.duration_seconds else None
-                    self.ffmpeg(prof.args(src, dst, video.get("r_frame_rate"), self.profile.threads, self.pivot_max_bytes),
+                    self._ff("pivot", prof.args(src, dst, video.get("r_frame_rate"), self.profile.threads, self.pivot_max_bytes),
                                 self.pivot_timeout, on_progress=progress, duration=asset.duration_seconds)
                     if not _non_empty(dst):
                         raise PermanentError("FFmpeg n'a produit aucune sortie")
@@ -214,8 +216,29 @@ class Transcoder:
             deriv.status, deriv.progress = DerivativeStatus.READY, 100
             deriv.size_bytes, deriv.width, deriv.height = size, width, height
             db.commit()
+            metrics.DERIVATIVE_BYTES.labels("pivot").inc(size)
             self._drop_old(old_key, old_uses_original, deriv.storage_key)
             log.info("pivot de %s prêt (%s, %d octets)", asset_id, prof.id, size)
+
+    def _ff(self, kind: str, args: list[str], timeout: int, **kw) -> None:
+        """Lance un job FFmpeg (local ou conteneur dédié) : durée, issue et span de trace par type de dérivé."""
+        started = time.monotonic()
+        outcome = "error"
+        metrics.FFMPEG_RUNNING.labels(kind).inc()
+        try:
+            with tracing.span(f"ffmpeg {kind}", **{"mam.derivative.kind": kind}):
+                self.ffmpeg(args, timeout, **kw)
+            outcome = "success"
+        except FFmpegTimeout:
+            outcome = "timeout"
+            raise
+        except FFmpegError:
+            outcome = "failed"
+            raise
+        finally:
+            metrics.FFMPEG_RUNNING.labels(kind).dec()
+            metrics.FFMPEG_JOBS.labels(kind, outcome).inc()
+            metrics.FFMPEG_DURATION.labels(kind).observe(time.monotonic() - started)
 
     # --- Proxy en cours de création (ingest en direct) -----------------------------------------------
     def process_live(self, recording_id: str) -> None:
@@ -260,7 +283,7 @@ class Transcoder:
             thread = threading.Thread(target=publisher, name=f"live-{rid}", daemon=True)
             thread.start()
             try:
-                self.ffmpeg(live.live_args(src, work, self.profile, self.live_idle_seconds), self.live_timeout, **extra)
+                self._ff("live", live.live_args(src, work, self.profile, self.live_idle_seconds), self.live_timeout, **extra)
             except Exception as exc:                          # FFmpeg, lanceur, délai : ce qui est publié reste lisible
                 error = str(exc)[:500] or type(exc).__name__
             finally:
@@ -319,6 +342,7 @@ class Transcoder:
             with open(path, "rb") as f:
                 self.storage.put(live.segment_key(rid, index), f, "video/iso.segment")
             published["durations"].append(round(duration, 3))
+            metrics.LIVE_SEGMENTS.inc()
             try:
                 os.remove(path)                               # disque du job borné : segment envoyé
             except OSError:
@@ -367,7 +391,7 @@ class Transcoder:
                 deriv_id: uuid.UUID | None = None) -> None:
         if kind is DerivativeKind.PROXY:
             progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-            self.ffmpeg(proxy_args(src, dst, self.profile), self.timeout, on_progress=progress, duration=duration)
+            self._ff("proxy", proxy_args(src, dst, self.profile), self.timeout, on_progress=progress, duration=duration)
         else:
             # Frame représentative : 10 % de la durée d'une vidéo ; repli sur la 1re image si rien n'est sorti.
             # Le saut peut échouer (FFmpeg en erreur, ou rien en sortie) : flux sans image clé après le début,
@@ -375,12 +399,12 @@ class Transcoder:
             seek = duration * 0.1 if media_kind == "video" and duration else None
             if seek:
                 try:
-                    self.ffmpeg(thumbnail_args(src, dst, self.profile, seek), self.timeout)
+                    self._ff("thumbnail", thumbnail_args(src, dst, self.profile, seek), self.timeout)
                 except FFmpegError as exc:
                     log.info("vignette : saut à %.1f s impossible, repli sur la première image", seek,
                              extra={"error": str(exc)[:200]})
             if not _non_empty(dst):
-                self.ffmpeg(thumbnail_args(src, dst, self.profile), self.timeout)
+                self._ff("thumbnail", thumbnail_args(src, dst, self.profile), self.timeout)
         if not _non_empty(dst):
             raise PermanentError("FFmpeg n'a produit aucune sortie")
         if os.path.getsize(dst) >= self.profile.max_output_bytes:
@@ -453,6 +477,8 @@ def _non_empty(path: str) -> bool:
 
 def main() -> None:
     configure_logging("transcoder")
+    metrics.start_metrics_server("transcoder")
+    tracing.setup_tracing("transcoder", engine=_engine())
     s = get_settings()
     profile = Profile(
         threads=s.ffmpeg_threads, thumbnail_width=s.thumbnail_width, proxy_max_height=s.proxy_max_height,
@@ -466,6 +492,11 @@ def main() -> None:
         transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds, **_pivot_kwargs(s))
         slots, threads = None, s.ffmpeg_concurrency
     run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots)
+
+
+def _engine():
+    from mam.db import get_engine
+    return get_engine()
 
 
 def _pivot_kwargs(s) -> dict:

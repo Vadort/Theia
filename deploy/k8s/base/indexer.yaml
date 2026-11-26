@@ -5,7 +5,7 @@ spec:
   replicas: 1
   selector: {matchLabels: {app: indexer}}
   template:
-    metadata: {labels: {app: indexer}}
+    metadata: {labels: {app: indexer, app.kubernetes.io/part-of: mam}}  # part-of : cible des métriques (PodMonitor)
     spec:
       automountServiceAccountToken: false  # le MAM n'appelle pas l'API Kubernetes
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
@@ -18,7 +18,8 @@ spec:
           command: ["python", "-m", "mam.indexer.worker"]
           # Ordre important : worker-tuning (après) surcharge les mêmes clés du secret.
           envFrom: [{secretRef: {name: mam-env}}, {configMapRef: {name: worker-tuning}}]
-          env: [{name: TMPDIR, value: /work}]
+          env: [{name: TMPDIR, value: /work}, {name: METRICS_PORT, value: "9100"}]
+          ports: [{name: metrics, containerPort: 9100}]  # lu par Prometheus seulement
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: 500m, memory: 256Mi}

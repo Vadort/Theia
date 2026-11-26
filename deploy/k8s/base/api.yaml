@@ -5,7 +5,7 @@ spec:
   replicas: 1
   selector: {matchLabels: {app: api}}
   template:
-    metadata: {labels: {app: api}}
+    metadata: {labels: {app: api, app.kubernetes.io/part-of: mam}}  # part-of : cible des métriques (PodMonitor)
     spec:
       automountServiceAccountToken: false  # le MAM n'appelle pas l'API Kubernetes
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
@@ -25,7 +25,8 @@ spec:
           imagePullPolicy: IfNotPresent
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
           envFrom: [{secretRef: {name: mam-env}}]
-          ports: [{containerPort: 8000}]
+          ports: [{name: http, containerPort: 8000}, {name: metrics, containerPort: 9100}]  # metrics : non publié par le Service
+          env: [{name: METRICS_PORT, value: "9100"}]
           livenessProbe:   # le processus répond ; aucune dépendance vérifiée
             httpGet: {path: /health, port: 8000}
             periodSeconds: 10

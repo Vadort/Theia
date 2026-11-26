@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 
+from mam import metrics, tracing
 from mam.config import Settings, get_settings
 from mam.models import Asset, AssetStatus, Storage, StorageScan
 from mam.storages.files import external_key, is_mounted, mount_dir
@@ -103,11 +104,15 @@ class Scanner:
         if not ok:
             self._end(scan_id, "failed", error="stockage non monté : scan impossible (aucun média marqué absent)")
             return
+        started = time.monotonic()
         try:
-            self._scan(scan_id, sid, folder_id)
+            with tracing.span("storage scan", **{"mam.storage_id": str(sid)}):
+                self._scan(scan_id, sid, folder_id)
         except Exception as exc:
             log.exception("scan du stockage en échec", extra={"storage_id": str(sid)})
             self._end(scan_id, "failed", error=f"scan interrompu : {type(exc).__name__}: {str(exc)[:300]}")
+        finally:
+            metrics.SCAN_DURATION.observe(time.monotonic() - started)
 
     def _walk(self, root: str, stats: dict, errors: list):
         """Fichiers candidats (chemin relatif, taille, mtime), sans suivre les liens ni les fichiers cachés."""
@@ -190,6 +195,9 @@ class Scanner:
         log.info("scan du stockage terminé", extra={"storage_id": str(sid), **stats})
 
     def _end(self, scan_id, status: str, stats: dict | None = None, errors: list | None = None, error: str | None = None):
+        metrics.SCANS.labels(status).inc()
+        for key, value in (stats or {}).items():
+            metrics.SCAN_FILES.labels("seen" if key == "files_seen" else key).inc(value)
         with self.session() as db:
             scan = db.get(StorageScan, scan_id)
             scan.status, scan.ended_at, scan.error = status, utcnow(), error

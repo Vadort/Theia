@@ -6,11 +6,25 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 
+from mam import metrics, tracing
 from mam.logs import log_context
 from mam.queue import Task, TaskQueue
 
 log = logging.getLogger("mam.runner")
 RECOVER_EVERY_SECONDS = 30
+
+
+@contextmanager
+def _measured(name: str, task: Task):
+    """Durée et tâches en cours (métriques), span de la tâche rattaché à sa trace d'origine."""
+    started = time.monotonic()
+    metrics.TASKS_IN_PROGRESS.labels(name).inc()
+    try:
+        with tracing.task_span(name, task.type, task.asset_id, task.attempts + 1, task.trace):
+            yield
+    finally:
+        metrics.TASKS_IN_PROGRESS.labels(name).dec()
+        metrics.TASK_DURATION.labels(name, task.type).observe(time.monotonic() - started)
 
 
 @contextmanager
@@ -69,7 +83,7 @@ def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], con
                     task = queue.reserve(name, timeout=5)
                     if task is not None:
                         with log_context(queue=name, task=task.type, asset_id=task.asset_id, attempt=task.attempts + 1), \
-                                _keep_visible(queue, task):
+                                _keep_visible(queue, task), _measured(name, task):
                             if token is not None:
                                 with slots.hold(token):
                                     handle(task)

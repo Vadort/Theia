@@ -1,0 +1,235 @@
+"""Métriques Prometheus du MAM (bibliothèque prometheus_client).
+
+Deux familles :
+- **compteurs de processus** (chaque service, sur son propre port `METRICS_PORT`) : tâches traitées par
+  file et par issue, durées, jobs FFmpeg par type de dérivé, scans de stockage, ingest, requêtes HTTP ;
+- **état partagé** (exposé par l'API seulement, `StateCollector`) : longueur des files Redis, tâches
+  bloquées, places FFmpeg, médias et dérivés par statut, retards (âge du plus ancien en attente),
+  enregistrements, stockages. Lu dans Redis et PostgreSQL au plus toutes les `METRICS_STATE_TTL` s, avec
+  un délai court ; une source injoignable donne `mam_state_source_up{source} 0` au lieu d'une erreur.
+  Plusieurs réplicas d'API exposent les mêmes valeurs : les tableaux de bord prennent `max`.
+
+Aucun identifiant de média, chemin ou nom d'utilisateur en étiquette (cardinalité bornée, rien de
+sensible) ; le nom d'un stockage réseau (choisi par un administrateur) est la seule étiquette libre.
+Le port des métriques n'est pas publié par les Services applicatifs : seul Prometheus le lit.
+"""
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timezone
+
+from prometheus_client import REGISTRY, Counter, Gauge, Histogram, start_http_server
+from prometheus_client.core import GaugeMetricFamily
+
+log = logging.getLogger("mam.metrics")
+
+QUEUES = ("index", "derive", "search")
+DURATION_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400)
+HTTP_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
+
+BUILD_INFO = Gauge("mam_build_info", "Service MAM démarré (1), avec son nom", ["service"])
+
+# --- Files de tâches et workers --------------------------------------------------------------------
+TASKS = Counter("mam_tasks_total", "Tâches terminées par file, type et issue (done, retry, abandoned)",
+                ["queue", "type", "outcome"])
+TASK_DURATION = Histogram("mam_task_duration_seconds", "Durée de traitement d'une tâche", ["queue", "type"],
+                          buckets=DURATION_BUCKETS)
+TASKS_IN_PROGRESS = Gauge("mam_tasks_in_progress", "Tâches en cours de traitement dans ce processus", ["queue"])
+
+# --- FFmpeg et dérivés -----------------------------------------------------------------------------
+FFMPEG_JOBS = Counter("mam_ffmpeg_jobs_total", "Jobs FFmpeg terminés par type de dérivé et issue "
+                      "(success, failed, timeout, error)", ["kind", "outcome"])
+FFMPEG_DURATION = Histogram("mam_ffmpeg_job_duration_seconds", "Durée d'un job FFmpeg", ["kind"], buckets=DURATION_BUCKETS)
+FFMPEG_RUNNING = Gauge("mam_ffmpeg_jobs_running", "Jobs FFmpeg en cours dans ce processus", ["kind"])
+DERIVATIVE_BYTES = Counter("mam_derivative_output_bytes_total", "Octets de dérivés produits (prêts)", ["kind"])
+LIVE_SEGMENTS = Counter("mam_live_segments_published_total", "Segments du proxy en direct publiés")
+FFPROBE_DURATION = Histogram("mam_ffprobe_duration_seconds", "Durée d'une lecture ffprobe (indexation)",
+                             buckets=DURATION_BUCKETS)
+
+# --- Stockages réseau ------------------------------------------------------------------------------
+SCANS = Counter("mam_storage_scans_total", "Scans de stockage terminés (completed, failed)", ["outcome"])
+SCAN_DURATION = Histogram("mam_storage_scan_duration_seconds", "Durée d'un scan de stockage", buckets=DURATION_BUCKETS)
+SCAN_FILES = Counter("mam_storage_scan_files_total", "Fichiers vus par les scans, par résultat "
+                     "(seen, added, updated, missing, restored, skipped)", ["result"])
+
+# --- Ingest ----------------------------------------------------------------------------------------
+INGEST_RECORDINGS = Counter("mam_ingest_recordings_total", "Réceptions terminées par protocole et raison de fin",
+                            ["protocol", "end_reason"])
+INGEST_BYTES = Counter("mam_ingest_received_bytes_total", "Octets reçus par les ingests", ["protocol"])
+INGEST_RECEIVING = Gauge("mam_ingest_receiving", "Réceptions en cours dans le service d'ingest")
+INGEST_FINALIZE = Counter("mam_ingest_finalize_total", "Finalisations (completed, retry, failed)", ["outcome"])
+
+# --- API HTTP --------------------------------------------------------------------------------------
+HTTP_REQUESTS = Counter("mam_http_requests_total", "Requêtes HTTP par méthode, route (modèle) et code",
+                        ["method", "route", "status"])
+HTTP_DURATION = Histogram("mam_http_request_duration_seconds", "Durée des requêtes HTTP", ["method", "route"],
+                          buckets=HTTP_BUCKETS)
+HTTP_IN_FLIGHT = Gauge("mam_http_requests_in_flight", "Requêtes HTTP en cours")
+
+_server_started = False
+_lock = threading.Lock()
+
+
+def start_metrics_server(service: str, port: int | None = None) -> int | None:
+    """Démarre le serveur /metrics de ce processus sur METRICS_PORT (0 ou absent : désactivé). Une fois."""
+    global _server_started
+    port = int(os.environ.get("METRICS_PORT", "0") or 0) if port is None else port
+    BUILD_INFO.labels(service).set(1)
+    with _lock:
+        if _server_started or port <= 0:
+            return None
+        start_http_server(port, addr=os.environ.get("METRICS_ADDR", "0.0.0.0"))
+        _server_started = True
+    log.info("métriques Prometheus exposées", extra={"port": port})
+    return port
+
+
+def _age(dt: datetime | None, now: float) -> float:
+    if dt is None:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return max(0.0, now - dt.timestamp())
+
+
+class StateCollector:
+    """État partagé du MAM (files Redis, PostgreSQL), calculé à la demande et mis en cache."""
+
+    def __init__(self, session_factory, redis_client, ttl: float | None = None, visibility_timeout: int = 900,
+                 clock=time.time):
+        self.session_factory = session_factory
+        self.r = redis_client
+        self.ttl = float(os.environ.get("METRICS_STATE_TTL", "15")) if ttl is None else ttl
+        self.visibility_timeout = visibility_timeout
+        self.clock = clock
+        self._cache: tuple[float, list] | None = None
+        self._lock = threading.Lock()
+
+    def describe(self):
+        return []                          # pas de description statique : évite un calcul à l'enregistrement
+
+    def collect(self):
+        with self._lock:
+            now = self.clock()
+            if self._cache is None or now - self._cache[0] >= self.ttl:
+                self._cache = (now, self._compute(now))
+            return list(self._cache[1])
+
+    # -- calcul ------------------------------------------------------------------------------------
+    def _compute(self, now: float) -> list:
+        up = GaugeMetricFamily("mam_state_source_up", "Source de l'état partagé joignable (redis, postgres)", labels=["source"])
+        out = [up]
+        try:
+            out += self._redis(now)
+            up.add_metric(["redis"], 1)
+        except Exception:
+            log.warning("métriques : Redis injoignable", exc_info=True)
+            up.add_metric(["redis"], 0)
+        try:
+            out += self._postgres(now)
+            up.add_metric(["postgres"], 1)
+        except Exception:
+            log.warning("métriques : PostgreSQL injoignable", exc_info=True)
+            up.add_metric(["postgres"], 0)
+        return out
+
+    def _redis(self, now: float) -> list:
+        tasks = GaugeMetricFamily("mam_queue_tasks", "Tâches par file et état (pending, processing, failed)",
+                                  labels=["queue", "state"])
+        stale = GaugeMetricFamily("mam_queue_stale_tasks", "Tâches en cours dont l'échéance de visibilité est "
+                                  "dépassée (worker arrêté ou bloqué)", labels=["queue"])
+        oldest = GaugeMetricFamily("mam_queue_oldest_processing_seconds", "Ancienneté de la plus vieille tâche en cours "
+                                   "(depuis sa prise ou son dernier renouvellement)", labels=["queue"])
+        pipe = self.r.pipeline()
+        for q in QUEUES:
+            base = f"mam:q:{q}"
+            pipe.llen(base)
+            pipe.llen(f"{base}:processing")
+            pipe.llen(f"{base}:failed")
+            pipe.hvals(f"{base}:deadlines")
+        res = pipe.execute()
+        for i, q in enumerate(QUEUES):
+            pending, processing, failed, deadlines = res[4 * i:4 * i + 4]
+            tasks.add_metric([q, "pending"], pending)
+            tasks.add_metric([q, "processing"], processing)
+            tasks.add_metric([q, "failed"], failed)
+            values = [float(d) for d in deadlines]
+            stale.add_metric([q], sum(1 for d in values if d < now))
+            oldest.add_metric([q], max([now - (d - self.visibility_timeout) for d in values] or [0.0]))
+        slots = GaugeMetricFamily("mam_ffmpeg_slots_active", "Places FFmpeg occupées (limite globale partagée, Docker)")
+        slots.add_metric([], self.r.zcount("mam:ffmpeg:slots", now, "+inf"))
+        beat = self.r.get("mam:ingest:heartbeat")
+        hb = GaugeMetricFamily("mam_ingest_heartbeat_age_seconds", "Âge du dernier battement de cœur du service d'ingest "
+                               "(absent : service non déployé)")
+        if beat:
+            hb.add_metric([], max(0.0, now - float(beat)))
+        return [tasks, stale, oldest, slots, hb]
+
+    def _postgres(self, now: float) -> list:
+        from sqlalchemy import func, select, text
+
+        from mam.models import (Asset, AssetStatus, Derivative, DerivativeStatus, IngestRecording, SearchOutbox,
+                                Storage, StorageScan)
+        with self.session_factory() as db:
+            if db.bind.dialect.name == "postgresql":
+                db.execute(text("SET LOCAL statement_timeout = 3000"))
+            assets = GaugeMetricFamily("mam_assets", "Médias par statut", labels=["status"])
+            for status, n in db.execute(select(Asset.status, func.count()).group_by(Asset.status)):
+                assets.add_metric([status.value], n)
+            missing = GaugeMetricFamily("mam_assets_missing_from_storage", "Médias absents de leur stockage au dernier scan")
+            missing.add_metric([], db.scalar(select(func.count()).where(Asset.missing_since.is_not(None))) or 0)
+            waiting = GaugeMetricFamily("mam_asset_oldest_unindexed_seconds", "Âge du plus ancien média en attente ou en "
+                                        "cours d'indexation (depuis sa dernière modification)")
+            oldest_asset = db.scalar(select(func.min(Asset.updated_at)).where(Asset.status.in_((AssetStatus.PENDING, AssetStatus.PROCESSING))))
+            waiting.add_metric([], _age(oldest_asset, now))
+
+            derivs = GaugeMetricFamily("mam_derivatives", "Dérivés par type et statut", labels=["kind", "status"])
+            for kind, status, n in db.execute(select(Derivative.kind, Derivative.status, func.count())
+                                              .group_by(Derivative.kind, Derivative.status)):
+                derivs.add_metric([kind.value, status.value], n)
+            dwait = GaugeMetricFamily("mam_derivative_oldest_pending_seconds", "Âge du plus ancien dérivé en attente ou en "
+                                      "cours, par type", labels=["kind"])
+            for kind, oldest in db.execute(select(Derivative.kind, func.min(Derivative.updated_at))
+                                           .where(Derivative.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)))
+                                           .group_by(Derivative.kind)):
+                dwait.add_metric([kind.value], _age(oldest, now))
+
+            recs = GaugeMetricFamily("mam_ingest_recordings", "Enregistrements d'ingest par statut", labels=["status"])
+            for status, n in db.execute(select(IngestRecording.status, func.count()).group_by(IngestRecording.status)):
+                recs.add_metric([status], n)
+            lives = GaugeMetricFamily("mam_live_proxies", "Proxys en direct par état", labels=["status"])
+            for status, n in db.execute(select(IngestRecording.live_status, func.count())
+                                        .where(IngestRecording.live_status.is_not(None))
+                                        .group_by(IngestRecording.live_status)):
+                lives.add_metric([status], n)
+
+            storages = GaugeMetricFamily("mam_storages", "Stockages réseau par état de montage", labels=["state"])
+            for state, n in db.execute(select(Storage.state, func.count()).group_by(Storage.state)):
+                storages.add_metric([state], n)
+            last_scan = GaugeMetricFamily("mam_storage_last_scan_age_seconds", "Âge du dernier scan terminé, par stockage "
+                                          "actif", labels=["storage"])
+            for name, at in db.execute(select(Storage.name, Storage.last_scan_at).where(Storage.enabled.is_(True))):
+                if at is not None:
+                    last_scan.add_metric([name], _age(at, now))
+            scans = GaugeMetricFamily("mam_storage_scans", "Scans en attente ou en cours", labels=["status"])
+            for status, n in db.execute(select(StorageScan.status, func.count())
+                                        .where(StorageScan.status.in_(("pending", "running"))).group_by(StorageScan.status)):
+                scans.add_metric([status], n)
+
+            outbox = GaugeMetricFamily("mam_search_outbox_pending", "Changements à synchroniser vers Elasticsearch")
+            outbox.add_metric([], db.scalar(select(func.count()).select_from(SearchOutbox)) or 0)
+            outbox_age = GaugeMetricFamily("mam_search_outbox_oldest_seconds", "Âge du plus ancien changement non synchronisé")
+            outbox_age.add_metric([], _age(db.scalar(select(func.min(SearchOutbox.created_at))), now))
+        return [assets, missing, waiting, derivs, dwait, recs, lives, storages, last_scan, scans, outbox, outbox_age]
+
+
+_state_registered = False
+
+
+def register_state_collector(session_factory, redis_client, visibility_timeout: int) -> None:
+    global _state_registered
+    with _lock:
+        if not _state_registered:
+            REGISTRY.register(StateCollector(session_factory, redis_client, visibility_timeout=visibility_timeout))
+            _state_registered = True

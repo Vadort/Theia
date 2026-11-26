@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 from sqlalchemy.orm import Session
 
+from mam import metrics, tracing
 from mam.config import get_settings
 from mam.db import get_session
 from mam.logs import configure_logging
@@ -53,6 +54,9 @@ class SearchSync:
 
 def main() -> None:
     configure_logging("search-sync")
+    metrics.start_metrics_server("search-sync")
+    from mam.db import get_engine
+    tracing.setup_tracing("search-sync", engine=get_engine())
     s = get_settings()
     queue = get_queue()
     index = get_search_index()

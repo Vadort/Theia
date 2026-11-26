@@ -1,7 +1,8 @@
 """Logs structurés : une ligne JSON par événement sur stdout (collectée ensuite par l'infrastructure).
 
 Champs : ts, level, service, environment (MAM_ENV, défaut development), logger, message, plus le contexte courant (request_id côté API ;
-task et asset_id côté workers) et tout champ passé via `extra=`.
+task et asset_id côté workers), trace_id et span_id quand une trace OpenTelemetry est active, et tout champ
+passé via `extra=`.
 Ne jamais journaliser de secrets ni d'URL signées.
 """
 import contextvars
@@ -26,6 +27,15 @@ def log_context(**fields):
         _context.reset(token)
 
 
+def _trace_ids() -> dict:
+    """trace_id / span_id du span OpenTelemetry courant (lien log → trace dans Grafana/Jaeger)."""
+    try:
+        from mam.tracing import current_ids
+        return current_ids()
+    except Exception:
+        return {}
+
+
 class JsonFormatter(logging.Formatter):
     def __init__(self, service: str, environment: str | None = None):
         super().__init__()
@@ -41,6 +51,7 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
             **_context.get(),
+            **_trace_ids(),
         }
         entry.update({k: v for k, v in vars(record).items() if k not in _STANDARD and not k.startswith("_")})
         if record.exc_info:

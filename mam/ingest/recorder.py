@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from mam import live
+from mam import live, metrics
 from mam.config import Settings, get_settings
 from mam.ingest import HEARTBEAT_KEY
 from mam.ingest.connectors import get_connector
@@ -311,6 +311,7 @@ class Recorder:
                                    live_status="pending" if live_on else None))
             db.commit()
         log.info("ingest : réception commencée", extra={"source_id": str(source_id), "recording_id": str(recording_id)})
+        metrics.INGEST_RECEIVING.inc()
         if live_on:
             # Proxy en direct : tâche prioritaire, traitée dès qu'une place FFmpeg est libre. Jamais bloquant
             # pour la réception (Redis indisponible : pas de proxy en direct, le proxy final suivra).
@@ -339,10 +340,14 @@ class Recorder:
             r = db.get(IngestRecording, recording_id)
             if r is None:
                 return
+            protocol = r.protocol
             r.bytes_received, r.duration_seconds = size, duration
             r.ended_at, r.end_reason, r.error = utcnow(), reason, error
             r.status = "finalizing"
             db.commit()
+        metrics.INGEST_RECEIVING.dec()
+        metrics.INGEST_RECORDINGS.labels(protocol, reason).inc()
+        metrics.INGEST_BYTES.labels(protocol).inc(size)
         log.info("ingest : réception terminée", extra={"recording_id": str(recording_id), "end_reason": reason,
                                                         "bytes": size})
 
@@ -407,6 +412,7 @@ class Recorder:
                 if r.attempts >= FINALIZE_MAX_ATTEMPTS:
                     r.status = "failed"
                 db.commit()
+                metrics.INGEST_FINALIZE.labels("failed" if r.status == "failed" else "retry").inc()
                 log.warning("ingest : envoi au stockage impossible", extra={"recording_id": str(r.id), "attempts": r.attempts})
                 return False
             asset = Asset(id=r.asset_id, title=f"{r.source_name} — {started:%Y-%m-%d %H:%M} UTC",
@@ -459,12 +465,14 @@ class Recorder:
         if r.attempts >= FINALIZE_MAX_ATTEMPTS:
             r.status = "failed"
         db.commit()
+        metrics.INGEST_FINALIZE.labels("failed" if r.status == "failed" else "retry").inc()
         log.warning("ingest : finalisation reportée", extra={"recording_id": str(r.id), "attempts": r.attempts})
         return False
 
     def _complete(self, db: Session, r: IngestRecording, path: str | None) -> bool:
         r.status, r.error, r.local_path = "completed", None, None
         db.commit()
+        metrics.INGEST_FINALIZE.labels("completed").inc()
         try:
             self.queue.enqueue("index", "index", str(r.asset_id))
         except Exception:
@@ -476,6 +484,7 @@ class Recorder:
         return True
 
     def _fail(self, db: Session, r: IngestRecording, message: str, path: str | None) -> bool:
+        metrics.INGEST_FINALIZE.labels("failed").inc()
         r.status, r.error = "failed", message
         if path is None:
             pass
@@ -594,6 +603,7 @@ def main() -> None:  # pragma: no cover - point d'entrée du conteneur
     from mam.storage import get_storage
 
     configure_logging("ingest")
+    metrics.start_metrics_server("ingest")
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())

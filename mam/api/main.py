@@ -22,6 +22,7 @@ from mam.api.media_routes import router as media_router
 from mam.api.settings_routes import router as settings_router
 from mam.api.storage_routes import router as storage_router
 from mam.api.token_routes import router as token_router
+from mam import metrics, tracing
 from mam.logs import configure_logging, log_context
 from mam.queue import TaskQueue, get_queue
 from mam.storage import S3Storage, get_storage
@@ -60,6 +61,26 @@ UI_SECURITY_HEADERS = {
 app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
 
 
+def _observability() -> None:
+    """Métriques (port METRICS_PORT, hors du port de l'API : non publié par le Service) avec l'état partagé
+    (files, retards, statuts), et traces OpenTelemetry si un collecteur est configuré."""
+    import os
+    from mam.db import get_engine, get_session
+    if int(os.environ.get("METRICS_PORT", "0") or 0) > 0:
+        from mam.config import get_settings
+        metrics.register_state_collector(get_session, get_queue().r, get_settings().task_visibility_timeout)
+        metrics.start_metrics_server("api")
+    tracing.setup_tracing("api", app=app, engine=get_engine() if tracing_wanted() else None)
+
+
+def tracing_wanted() -> bool:
+    import os
+    return bool(os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") or os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
+
+
+_observability()
+
+
 @app.get("/", include_in_schema=False)
 def root() -> RedirectResponse:
     return RedirectResponse("/ui/")
@@ -72,11 +93,19 @@ async def request_context(request: Request, call_next):
     request_id = incoming if REQUEST_ID_RE.match(incoming) else uuid.uuid4().hex
     start = time.perf_counter()
     status_code = 500
+    metrics.HTTP_IN_FLIGHT.inc()
     with log_context(request_id=request_id):
         try:
             response = await call_next(request)
             status_code = response.status_code
         finally:
+            # Route = modèle de chemin (/assets/{asset_id}), jamais le chemin réel : cardinalité bornée.
+            matched = request.scope.get("route")
+            route = getattr(matched, "path", None) or "unmatched"
+            elapsed = time.perf_counter() - start
+            metrics.HTTP_IN_FLIGHT.dec()
+            metrics.HTTP_REQUESTS.labels(request.method, route, str(status_code)).inc()
+            metrics.HTTP_DURATION.labels(request.method, route).observe(elapsed)
             # Les sondes (/health, /ready) sont appelées en boucle : en DEBUG pour ne pas noyer les logs.
             level = logging.DEBUG if request.url.path in PROBE_PATHS else logging.INFO
             log.log(level, "requête HTTP", extra={
