@@ -11,23 +11,25 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_admin
 from mam.auth import Principal
-from mam.models import Asset, AuditEvent, Folder, FolderGrant, FolderRole, User, IngestSource
-from mam.permissions import (LEVEL_ROLES, AccessLevel, Right, access_level, create_folder, effective_rights,
-                             folder_rights_map, role_level)
+from mam.models import Asset, AuditEvent, Folder, FolderGrant, FolderRole, IngestSource, Storage, User
+from mam.permissions import (LEVEL_ROLES, AccessLevel, Right, access_level, can_create_child, can_rename_or_delete,
+                             create_folder, effective_rights, folder_rights_map, move_impact, role_level)
 
 router = APIRouter(tags=["dossiers"])
 
 
 def _clean_name(value: str) -> str:
-    value = value.strip()
-    if not value or len(value) > 255 or any(ord(c) < 32 for c in value):
-        raise ValueError("nom de dossier invalide")
+    value = " ".join(value.split())
+    if not value or len(value) > 255 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError("nom de dossier invalide (1 à 255 caractères, sans caractère de contrôle)")
+    if any(c in value for c in "/\\") or value in (".", ".."):
+        raise ValueError("nom de dossier invalide : « / », « \\ », « . » et « .. » sont interdits")
     return value
 
 
@@ -50,6 +52,15 @@ class FolderOut(BaseModel):
     parent_id: uuid.UUID | None
     rights: list[str]
     access: AccessLevel = Field(description="votre niveau effectif : forbidden, read_only ou modify")
+    can_create_child: bool = Field(False, description="vous pouvez y créer un sous-dossier")
+    can_rename: bool = Field(False, description="vous pouvez le renommer ou le supprimer (s'il est vide)")
+
+
+class MoveImpactOut(BaseModel):
+    same_access: bool = Field(description="les mêmes personnes, au même niveau, voient la source et la cible")
+    newly_visible: int = Field(description="personnes qui verront le média après le déplacement")
+    no_longer_visible: int = Field(description="personnes qui ne le verront plus")
+    level_changed: int = Field(description="personnes dont le niveau (lecture seule / modification) change")
 
 
 class GrantIn(BaseModel):
@@ -89,9 +100,31 @@ class AuditOut(BaseModel):
     details: dict | None
 
 
-def _out(folder: Folder, rights) -> FolderOut:
+def _out(folder: Folder, rights, parent_rights=None) -> FolderOut:
     return FolderOut(id=folder.id, name=folder.name, parent_id=folder.parent_id,
-                     rights=sorted(r.value for r in rights), access=access_level(rights))
+                     rights=sorted(r.value for r in rights), access=access_level(rights),
+                     can_create_child=can_create_child(rights), can_rename=can_rename_or_delete(rights, parent_rights))
+
+
+def _parent_rights(db: Session, principal: Principal, folder: Folder) -> frozenset[Right] | None:
+    if folder.parent_id is None:
+        return None
+    parent = db.get(Folder, folder.parent_id)
+    return effective_rights(db, principal, parent) if parent else frozenset()
+
+
+def _sibling_conflict(db: Session, name: str, parent_id: uuid.UUID | None, exclude: uuid.UUID | None = None) -> bool:
+    """Conflit de nom sans distinction de casse ni d'accents composés (« Projets » / « projets »)."""
+    siblings = db.scalars(select(Folder.name).where(Folder.parent_id.is_(None) if parent_id is None else Folder.parent_id == parent_id,
+                                                    Folder.id != exclude if exclude else True))
+    return name.casefold() in {n.casefold() for n in siblings}
+
+
+def _deny_manage(db: Session, principal: Principal, folder_id, reason: str) -> HTTPException:
+    audit_event(db, "access_denied", user_id=str(principal.user.id), target_type="folder", target_id=str(folder_id),
+                reason=reason)
+    return HTTPException(status.HTTP_403_FORBIDDEN, "droit « Modification » requis sur le dossier et sur son dossier parent "
+                         "(ou « Gestion du dossier »)")
 
 
 def _visible(db: Session, principal: Principal, folder_id: uuid.UUID) -> tuple[Folder, frozenset[Right]]:
@@ -120,13 +153,26 @@ def list_folders(principal: Annotated[Principal, Depends(get_principal)],
     if not rights:
         return []
     folders = db.scalars(select(Folder).where(Folder.id.in_(list(rights))).order_by(Folder.path))
-    return [_out(f, rights[f.id]) for f in folders]
+    return [_out(f, rights[f.id], None if f.parent_id is None else rights.get(f.parent_id, frozenset())) for f in folders]
 
 
 @router.get("/folders/{folder_id}", response_model=FolderOut)
 def get_folder(folder_id: uuid.UUID, principal: Annotated[Principal, Depends(get_principal)],
                db: Annotated[Session, Depends(get_db)]) -> FolderOut:
-    return _out(*_visible(db, principal, folder_id))
+    folder, rights = _visible(db, principal, folder_id)
+    return _out(folder, rights, _parent_rights(db, principal, folder))
+
+
+@router.get("/folders/{folder_id}/move-impact", response_model=MoveImpactOut)
+def get_move_impact(folder_id: uuid.UUID, source_id: uuid.UUID, principal: Annotated[Principal, Depends(get_principal)],
+                    db: Annotated[Session, Depends(get_db)]) -> MoveImpactOut:
+    """Effet d'un déplacement de médias de `source_id` vers ce dossier sur les accès des autres personnes
+    (nombres seulement, aucun nom). Réservé à qui peut faire ce déplacement (Modification sur les deux)."""
+    target, t_rights = _visible(db, principal, folder_id)
+    source, s_rights = _visible(db, principal, source_id)
+    if Right.EDIT not in t_rights or Right.EDIT not in s_rights:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "droit « Modification » requis sur les deux dossiers")
+    return MoveImpactOut(**move_impact(db, source, target))
 
 
 @router.post("/folders", response_model=FolderOut, status_code=status.HTTP_201_CREATED)
@@ -140,7 +186,10 @@ def create(body: FolderIn, principal: Annotated[Principal, Depends(get_session_p
             raise HTTPException(status.HTTP_403_FORBIDDEN, "seul un administrateur crée un dossier racine")
     else:
         parent, rights = _visible(db, principal, body.parent_id)
-        _require(db, principal, parent, rights, Right.ADMIN)
+        if not can_create_child(rights):
+            raise _deny_manage(db, principal, parent.id, "create_child_denied")
+    if _sibling_conflict(db, body.name, body.parent_id):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"un dossier « {body.name} » existe déjà à cet endroit")
     folder = create_folder(db, body.name, parent)
     try:
         db.commit()
@@ -149,32 +198,46 @@ def create(body: FolderIn, principal: Annotated[Principal, Depends(get_session_p
         raise HTTPException(status.HTTP_409_CONFLICT, "un dossier de ce nom existe déjà à cet endroit") from exc
     audit_event(db, "folder_created", user_id=str(principal.user.id), target_type="folder",
                 target_id=str(folder.id), parent_id=str(body.parent_id) if body.parent_id else None)
-    return _out(folder, effective_rights(db, principal, folder))
+    return _out(folder, effective_rights(db, principal, folder), effective_rights(db, principal, parent) if parent else None)
 
 
 @router.patch("/folders/{folder_id}", response_model=FolderOut)
 def rename(folder_id: uuid.UUID, body: FolderRename, principal: Annotated[Principal, Depends(get_session_principal)],
            db: Annotated[Session, Depends(get_db)]) -> FolderOut:
     folder, rights = _visible(db, principal, folder_id)
-    _require(db, principal, folder, rights, Right.ADMIN)
+    parent_rights = _parent_rights(db, principal, folder)
+    if not can_rename_or_delete(rights, parent_rights):
+        raise _deny_manage(db, principal, folder.id, "rename_denied")
+    if body.name == folder.name:
+        return _out(folder, rights, parent_rights)
+    if _sibling_conflict(db, body.name, folder.parent_id, exclude=folder.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"un dossier « {body.name} » existe déjà à cet endroit")
+    old_name = folder.name
     folder.name = body.name
     try:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "un dossier de ce nom existe déjà à cet endroit") from exc
-    audit_event(db, "folder_renamed", user_id=str(principal.user.id), target_type="folder", target_id=str(folder.id))
-    return _out(folder, rights)
+    audit_event(db, "folder_renamed", user_id=str(principal.user.id), target_type="folder", target_id=str(folder.id),
+                old_name=old_name, new_name=folder.name)
+    return _out(folder, rights, parent_rights)
 
 
 @router.delete("/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete(folder_id: uuid.UUID, principal: Annotated[Principal, Depends(get_session_principal)],
            db: Annotated[Session, Depends(get_db)]) -> Response:
     folder, rights = _visible(db, principal, folder_id)
-    _require(db, principal, folder, rights, Right.ADMIN)
-    if db.scalar(select(exists().where(Folder.parent_id == folder.id))) or \
-            db.scalar(select(exists().where(Asset.folder_id == folder.id))):
-        raise HTTPException(status.HTTP_409_CONFLICT, "dossier non vide (sous-dossiers ou assets)")
+    if not can_rename_or_delete(rights, _parent_rights(db, principal, folder)):
+        raise _deny_manage(db, principal, folder.id, "delete_denied")
+    # Compté sur tous les contenus, y compris ceux que la personne ne voit pas (exceptions « Interdit »).
+    children = db.scalar(select(func.count()).where(Folder.parent_id == folder.id))
+    assets = db.scalar(select(func.count()).where(Asset.folder_id == folder.id))
+    if children or assets:
+        parts = ([f"{children} sous-dossier(s)"] if children else []) + ([f"{assets} média(s)"] if assets else [])
+        raise HTTPException(status.HTTP_409_CONFLICT, f"dossier non vide ({' et '.join(parts)}) : déplacez ou supprimez d'abord son contenu")
+    if db.scalar(select(exists().where(Storage.folder_id == folder.id))):
+        raise HTTPException(status.HTTP_409_CONFLICT, "dossier de destination d'un stockage SMB/NFS : changez d'abord le dossier du stockage")
     if db.scalar(select(exists().where(IngestSource.folder_id == folder.id))):
         raise HTTPException(status.HTTP_409_CONFLICT, "dossier cible d'une source d'ingest : changez d'abord le dossier de la source")
     db.delete(folder)  # grants et tokens limités à ce dossier : supprimés en cascade

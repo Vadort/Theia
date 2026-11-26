@@ -98,13 +98,73 @@ def test_root_creation_admin_only(ctx, tree):
     assert client.post("/folders", headers=login(client, "admin"), json={"name": "  "}).status_code == 422
 
 
-def test_subfolder_requires_admin_right(ctx, tree):
+def test_subfolder_creation_requires_modification(ctx, tree):
+    """Créer un sous-dossier : « Modification » ou « Gestion » sur le parent ; « Lecture seule » ou dépôt : refusé."""
     client = ctx[0]
     grant(tree, "alice", "projets", FolderRole.EDITOR)
-    grant(tree, "bob", "projets", FolderRole.MANAGER)
-    body = {"name": "Neuf", "parent_id": str(tree["projets"])}
-    assert client.post("/folders", headers=login(client, "alice"), json=body).status_code == 403
-    assert client.post("/folders", headers=login(client, "bob"), json=body).status_code == 201
+    grant(tree, "bob", "public", FolderRole.CONTRIBUTOR)
+    r = client.post("/folders", headers=login(client, "alice"), json={"name": "Neuf", "parent_id": str(tree["projets"])})
+    assert r.status_code == 201 and r.json()["can_rename"] is True and r.json()["can_create_child"] is True
+    r = client.post("/folders", headers=login(client, "bob"), json={"name": "Neuf", "parent_id": str(tree["public"])})
+    assert r.status_code == 403
+    assert client.post("/folders", headers=login(client, "alice"), json={"name": "Racine 2"}).status_code == 403  # racine : admin
+
+
+def test_rename_and_delete_need_modification_on_folder_and_parent(ctx, tree):
+    client = ctx[0]
+    grant(tree, "alice", "projets", FolderRole.EDITOR)
+    alice = login(client, "alice")
+    # Secret hérite de Modification et son parent (Projets) aussi : autorisé
+    assert client.patch(f"/folders/{tree['secret']}", headers=alice, json={"name": "Archives 2024"}).status_code == 200
+    # Projets : Modification, mais pas sur son parent (Racine) → refusé
+    assert client.patch(f"/folders/{tree['projets']}", headers=alice, json={"name": "X"}).status_code == 403
+    assert client.delete(f"/folders/{tree['projets']}", headers=alice).status_code == 403
+    # exception « Lecture seule » sur le sous-dossier : il reste protégé
+    grant(tree, "alice", "secret", FolderRole.READER)
+    assert client.patch(f"/folders/{tree['secret']}", headers=alice, json={"name": "Y"}).status_code == 403
+    assert client.delete(f"/folders/{tree['secret']}", headers=alice).status_code == 403
+    listed = {f["name"]: f for f in client.get("/folders", headers=alice).json()}
+    assert listed["Archives 2024"]["can_rename"] is False and listed["Projets"]["can_create_child"] is True
+
+
+def test_name_conflicts_and_invalid_names(ctx, tree):
+    client = ctx[0]
+    admin = login(client, "admin")
+    r = client.post("/folders", headers=admin, json={"name": "projets", "parent_id": str(tree["root"])})
+    assert r.status_code == 409 and "existe déjà" in r.json()["detail"]                # casse ignorée
+    assert client.patch(f"/folders/{tree['public']}", headers=admin, json={"name": "PROJETS"}).status_code == 409
+    assert client.patch(f"/folders/{tree['public']}", headers=admin, json={"name": "Public"}).status_code == 200  # inchangé
+    for bad in ("a/b", "a\\b", "..", "  ", "x\x00y"):
+        assert client.post("/folders", headers=admin, json={"name": bad, "parent_id": str(tree["root"])}).status_code == 422, bad
+    r = client.post("/folders", headers=admin, json={"name": "  Été   2026 ", "parent_id": str(tree["root"])})
+    assert r.status_code == 201 and r.json()["name"] == "Été 2026"
+
+
+def test_delete_non_empty_counts_hidden_content(ctx, tree):
+    """Le contenu invisible pour la personne (exception « Interdit ») compte aussi : rien n'est supprimé en cachette."""
+    client = ctx[0]
+    grant(tree, "alice", "projets", FolderRole.EDITOR)
+    grant(tree, "alice", "secret", FolderRole.NONE)
+    admin = login(client, "admin")
+    r = client.delete(f"/folders/{tree['projets']}", headers=admin)
+    assert r.status_code == 409 and "1 sous-dossier" in r.json()["detail"]
+    assert client.delete(f"/folders/{tree['secret']}", headers=admin).status_code == 204
+    assert client.delete(f"/folders/{tree['projets']}", headers=admin).status_code == 204
+
+
+def test_move_impact_counts_only(ctx, tree):
+    client = ctx[0]
+    grant(tree, "alice", "root", FolderRole.EDITOR)
+    grant(tree, "bob", "public", FolderRole.READER)
+    alice = login(client, "alice")
+    same = client.get(f"/folders/{tree['secret']}/move-impact", headers=alice, params={"source_id": str(tree["projets"])}).json()
+    assert same == {"same_access": True, "newly_visible": 0, "no_longer_visible": 0, "level_changed": 0}
+    r = client.get(f"/folders/{tree['public']}/move-impact", headers=alice, params={"source_id": str(tree["projets"])})
+    assert r.json() == {"same_access": False, "newly_visible": 1, "no_longer_visible": 0, "level_changed": 0}
+    assert "bob" not in r.text                                                            # aucun nom
+    bob = login(client, "bob")
+    assert client.get(f"/folders/{tree['public']}/move-impact", headers=bob,
+                      params={"source_id": str(tree["public"])}).status_code == 403           # lecture seule
 
 
 def test_invisible_folder_is_404_visible_is_403(ctx, tree):

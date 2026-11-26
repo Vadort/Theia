@@ -370,3 +370,12 @@ Les exigences détaillées sont intégrées aux sections ci-dessus. À livrer pa
 - Prendre en charge la génération et la lecture de **proxys en cours de création** (*growing proxies*) lorsque le format et les outils utilisés le permettent. Signaler clairement les limites éventuelles du MXF ou du lecteur.
 - Sécuriser les identifiants de connexion aux stockages et contrôler les droits d’accès.
 - L’indexation et les transcodages doivent respecter les limites de ressources configurées, notamment **8 jobs FFmpeg au maximum**.
+- 
+- ### Dossiers et organisation des assets
+
+- Présenter les dossiers avec une interface visuelle familière, inspirée d’un explorateur de fichiers, avec des icônes distinctes pour les dossiers et les sous-dossiers.
+- Permettre de créer, renommer et supprimer des dossiers et sous-dossiers, selon les droits de l’utilisateur.
+- Permettre de déplacer les assets dans les dossiers par glisser-déposer, avec une indication visuelle de la destination avant de confirmer le déplacement.
+- Autoriser le déplacement d’un asset vers un dossier ou un sous-dossier, tout en conservant les métadonnées et le lien vers le fichier sur le stockage.
+- Appliquer les droits définis pour chaque dossier : accès interdit, lecture seule ou modification.
+- Prévoir une navigation claire dans l’arborescence et des états vides, erreurs et confirmations.

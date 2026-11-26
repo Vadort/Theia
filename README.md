@@ -222,7 +222,8 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 | Paramètres | administrateurs | **format pivot** : profil (MXF XDCAM HD422 par défaut, MXF DNxHR HQ, MOV ProRes 422, ou aucun) avec description et taille estimée par minute, génération automatique des nouvelles vidéos ; la fiche média affiche l'état du pivot (avancement, format, « l'original est déjà au format pivot »), le téléchargement, « Générer le pivot », « Relancer le pivot » et « Régénérer au format actuel » (droit `edit`) |
 | Déposer | droit `upload` sur au moins un dossier | plusieurs fichiers, progression, annulation, nouvelle tentative, suivi jusqu'à l'indexation |
 | Activité | connectés ; journal d'audit pour les administrateurs | services, traitements en attente ou en échec, audit filtrable |
-| Dossiers et droits | administrateurs et responsables de dossier | création, renommage, suppression, rôles par utilisateur, exceptions `none` |
+| Dossiers (explorateur, `#/folders`) | connectés (dossiers lisibles ; actions selon les droits) | arborescence avec icônes (📁/📂, 🔒 en lecture seule), navigable au clavier (flèches, début/fin) ; fil d'Ariane ; contenu du dossier : sous-dossiers en vignettes puis médias (sélection multiple, pagination) ; « Nouveau dossier », « Renommer », « Supprimer » (actions grisées sans le droit, avec la raison), conflits de noms signalés sur le champ ; glisser-déposer d'un ou plusieurs médias sur un dossier de l'arborescence, une vignette ou le fil d'Ariane (cibles autorisées en vert, refusées grisées, destination complète annoncée), confirmation pour les déplacements sensibles, « Annuler le déplacement » ; « Déplacer vers… » sans souris ; dossier vide, refus et erreurs expliqués ; « Gérer les accès » (droit de gestion) |
+| Dossiers et droits (`#/admin/folders`) | administrateurs et responsables de dossier | rôles par utilisateur, exceptions `none` (ouvert depuis l'explorateur par « Gérer les accès ») |
 | Utilisateurs | administrateurs | création, activation, droits administrateur, réinitialisation du mot de passe |
 | Mon compte | connectés | mot de passe, sessions actives, tokens d'API (valeur affichée une seule fois) |
 
@@ -327,6 +328,17 @@ Chaque asset appartient à un dossier, choisi à l'import (`folder_id`, par déf
 | **Modification** (`modify`) | `editor` | read, upload, edit | en plus : déposer, modifier, relancer les traitements ; **pas** de suppression |
 
 Rôles avancés, en plus des trois niveaux : `contributor` (read, upload : dépôt sans modification) et `manager` (tous les droits : supprimer, gérer le dossier et ses accès).
+
+**Organisation des dossiers** (explorateur, contrôlée par l'API, testée : `tests/test_folders.py`) :
+
+| Action | Droit exigé |
+|---|---|
+| Créer un sous-dossier | **Modification** (ou Gestion) sur le dossier parent ; dossier racine : administrateurs |
+| Renommer, supprimer | Gestion du dossier, ou **Modification sur le dossier et sur son parent** (un sous-dossier en exception « Lecture seule » reste protégé) ; suppression d'un dossier **vide** seulement (contenu compté en entier, y compris ce que la personne ne voit pas ; message « 2 sous-dossier(s) et 3 média(s) »), et pas d'un dossier de destination d'une source d'ingest ou d'un stockage |
+| Gérer les accès | Gestion du dossier (inchangé) |
+| Déplacer un média | Modification sur le dossier d'origine et sur la destination (`POST /assets/{id}/move`) |
+
+Noms : 1 à 255 caractères, espaces réduits, sans `/`, `\`, `.`, `..` ni caractère de contrôle ; un nom déjà pris à cet endroit est refusé **sans distinction de casse** (409). `GET /folders` renvoie pour chaque dossier `can_create_child` et `can_rename`. Un déplacement ne change que le classement dans le MAM : le fichier physique (stockage objet ou SMB/NFS) n'est ni déplacé ni modifié ; métadonnées, dérivés, historique (audit `asset_moved`) et emplacement physique sont conservés. `GET /folders/{id}/move-impact?source_id=…` (Modification sur les deux dossiers) indique combien de personnes verraient, ne verraient plus le média ou changeraient de niveau — des nombres, jamais de noms ; l'interface demande confirmation si l'accès change ou si plusieurs médias sont déplacés.
 
 - `PUT /folders/{id}/grants/{user_id}` accepte `{"level": "forbidden" | "read_only" | "modify"}` ou `{"role": ...}` (exactement l'un des deux, sinon 422). Les grants renvoient `role` et `level` (null pour un rôle avancé) ; chaque dossier renvoie votre accès effectif `access` (`read_only` ou `modify` ; un dossier interdit n'est pas listé).
 - Sans aucun accès attribué sur le dossier ou ses parents : Interdit.

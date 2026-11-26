@@ -140,3 +140,48 @@ def default_folder(db: Session) -> Folder:
         folder = create_folder(db, DEFAULT_FOLDER_NAME, None)
         db.flush()
     return folder
+
+
+# --- Gestion des sous-dossiers et impact d'un déplacement ------------------------------------------
+
+def can_create_child(rights: frozenset[Right]) -> bool:
+    """Créer un sous-dossier : « Modification » ou « Gestion du dossier » sur le dossier parent."""
+    return Right.EDIT in rights or Right.ADMIN in rights
+
+
+def can_rename_or_delete(rights: frozenset[Right], parent_rights: frozenset[Right] | None) -> bool:
+    """Renommer ou supprimer : « Gestion » du dossier, ou « Modification » sur le dossier ET sur son parent
+    (un sous-dossier en exception « Lecture seule » reste protégé). Dossier racine : administrateurs."""
+    if Right.ADMIN in rights:
+        return True
+    return parent_rights is not None and Right.EDIT in rights and Right.EDIT in parent_rights
+
+
+def folder_audience(db: Session, folder: Folder) -> dict[uuid.UUID, AccessLevel]:
+    """Niveau d'accès de chaque utilisateur actif non administrateur ayant un accès à ce dossier (les
+    administrateurs voient tout, partout : ils ne changent rien à la comparaison)."""
+    from mam.models import User
+    chain = folder.chain()
+    rows = db.execute(select(FolderGrant.user_id, FolderGrant.folder_id, FolderGrant.role)
+                      .join(User, User.id == FolderGrant.user_id)
+                      .where(FolderGrant.folder_id.in_(chain), User.is_active.is_(True), User.is_admin.is_(False))).all()
+    per_user: dict[uuid.UUID, dict[uuid.UUID, FolderRole]] = {}
+    for user_id, folder_id, role in rows:
+        per_user.setdefault(user_id, {})[folder_id] = role
+    out = {}
+    for user_id, grants in per_user.items():
+        role = _role_for(chain, grants)
+        level = access_level(ROLE_RIGHTS[role]) if role else AccessLevel.FORBIDDEN
+        if level is not AccessLevel.FORBIDDEN:
+            out[user_id] = level
+    return out
+
+
+def move_impact(db: Session, source: Folder, target: Folder) -> dict[str, int | bool]:
+    """Ce que change un déplacement source → cible pour les autres utilisateurs (nombres seulement)."""
+    before, after = folder_audience(db, source), folder_audience(db, target)
+    gained = sum(1 for u in after if u not in before)
+    lost = sum(1 for u in before if u not in after)
+    changed = sum(1 for u in after if u in before and after[u] != before[u])
+    return {"same_access": not (gained or lost or changed), "newly_visible": gained, "no_longer_visible": lost,
+            "level_changed": changed}

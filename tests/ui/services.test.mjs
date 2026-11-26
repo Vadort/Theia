@@ -146,11 +146,11 @@ test('navigation selon le rôle', () => {
   const ids = (me, folders) => navFor(me, folders).map((i) => i.id);
   // Navigation principale : Accueil, Médias, Jobs, Ingest (administrateurs et droit de dépôt), Dossiers (gestion),
   // Activité ; Déposer et le compte sont à part.
-  assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'activity']);
-  assert.deepEqual(ids({ is_admin: false }, FOLDERS.slice(0, 2)), ['dashboard', 'library', 'jobs', 'ingest', 'activity']);
+  assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'folders', 'activity']);
+  assert.deepEqual(ids({ is_admin: false }, FOLDERS.slice(0, 2)), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
   assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
   assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'ingest', 'storages', 'folders', 'activity']);
-  assert.deepEqual(navFor({ is_admin: false }, []).map((i) => i.label), ['Accueil', 'Médias', 'Jobs', 'Activité']);
+  assert.deepEqual(navFor({ is_admin: false }, []).map((i) => i.label), ['Accueil', 'Médias', 'Jobs', 'Dossiers', 'Activité']);
 });
 
 test('routeur', () => {
@@ -434,4 +434,27 @@ test('pivot : générer, relancer, régénérer après un changement de format, 
 
 test('pivot : estimation d’espace lisible', () => {
   assert.equal(sizeHint(375), '≈ 375 Mo par minute de vidéo (22,5 Go par heure)');
+});
+
+// --- Explorateur de dossiers : noms, confirmation des déplacements sensibles --------------------------
+import { folderNameError, impactLines, needsConfirmation } from '../../mam/ui/static/js/views/explorer.js';
+
+test('dossiers : noms refusés (vide, /, \\, .., conflit sans casse) et normalisés', () => {
+  assert.equal(folderNameError('  Été   2026 ', ['Projets']), null);
+  assert.match(folderNameError('   '), /Saisissez/);
+  assert.match(folderNameError('a/b'), /interdits/);
+  assert.match(folderNameError('a\\b'), /interdits/);
+  assert.match(folderNameError('..'), /interdits/);
+  assert.match(folderNameError('PROJETS', ['Projets']), /existe déjà/);
+  assert.match(folderNameError('x'.repeat(256)), /255/);
+});
+
+test('dossiers : confirmation seulement si plusieurs médias ou accès différents', () => {
+  const same = { same_access: true, newly_visible: 0, no_longer_visible: 0, level_changed: 0 };
+  assert.equal(needsConfirmation(1, same), false);
+  assert.equal(needsConfirmation(2, same), true);
+  assert.equal(needsConfirmation(1, { ...same, same_access: false, newly_visible: 3 }), true);
+  assert.equal(needsConfirmation(1, null), true);                         // impact inconnu : prudence
+  assert.deepEqual(impactLines({ same_access: false, newly_visible: 3, no_longer_visible: 1, level_changed: 0 }),
+    ['3 personnes pourront le voir alors qu’elles ne le voyaient pas', '1 personne ne pourra plus le voir']);
 });

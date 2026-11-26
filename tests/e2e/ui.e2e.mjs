@@ -97,7 +97,7 @@ await step('Connexion contributeur → tableau de bord adapté au rôle', async 
   await login('contrib@demo.local');
   await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'tableau de bord');
   const nav = await navLabels();
-  assert(nav === 'Accueil|Médias|Jobs|Ingest|Activité', `navigation contributeur : ${nav}`);
+  assert(nav === 'Accueil|Médias|Jobs|Ingest|Dossiers|Activité', `navigation contributeur : ${nav}`);
   const head = await headerLabels();
   assert(head.includes('Déposer') && head.includes('Mon compte') && !head.includes('Utilisateurs'), head);
   await waitFor('document.activeElement?.id === "page-title"', 'focus titre');
@@ -262,6 +262,76 @@ await step('Métadonnées personnalisées : ajout de paires clé/valeur, erreurs
   await waitFor('[...document.querySelectorAll(".custom-meta dt")].map(d => d.textContent).join("|") === "Réalisateur|Saison|Lieu"', 'paires affichées après rechargement');
   assert(await js('[...document.querySelectorAll(".custom-meta dd")].some(d => d.textContent === "Sète\\nPlage")'), 'valeur multiligne');
   await shot('07f-metadonnees-enregistrees');
+});
+await step('Dossiers (explorateur) : arborescence au clavier, création avec conflit, renommage, glisser-déposer avec annulation, refus, déplacement groupé confirmé, suppression', async () => {
+  const actu = await js('fetch("/folders", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)');
+  await go(`#/folders?id=${actu}`);
+  await waitFor('document.querySelector("h2#h-contents")?.textContent === "Actualités" && document.querySelector("tr[data-asset]")', 'contenu d’Actualités');
+  // clavier : flèche bas dans l'arborescence
+  await js('(() => { const t = document.querySelector("[role=treeitem][tabindex=\'0\']"); t.focus(); t.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); return true; })()');
+  assert(await js('document.activeElement?.getAttribute("role") === "treeitem" && document.activeElement.tabIndex === 0'), 'focus clavier dans l’arborescence');
+  await shot('17a-dossiers-explorateur');
+  // création : conflit de nom (casse ignorée), puis création
+  await js('document.querySelector("#new-folder").click(); true');
+  await waitFor('document.activeElement?.id === "folder-name"', 'formulaire de dossier');
+  await fill('#folder-name', 'à TRIER');
+  await js('document.querySelector("#folder-name").closest("form").requestSubmit(); true');
+  await waitFor('document.querySelector("#folder-name")?.getAttribute("aria-invalid") === "true" && document.querySelector("main").innerText.includes("existe déjà")', 'conflit de nom');
+  await fill('#folder-name', 'Montage');
+  await js('document.querySelector("#folder-name").closest("form").requestSubmit(); true');
+  await waitFor('[...document.querySelectorAll(".folder-tile")].some(t => t.textContent.includes("Montage"))', 'sous-dossier créé');
+  // renommage (dans le sous-dossier)
+  await js('[...document.querySelectorAll(".folder-tile")].find(t => t.textContent.includes("Montage")).click(); true');
+  await waitFor('document.querySelector("h2#h-contents")?.textContent === "Montage" && document.querySelector("main").innerText.includes("Ce dossier est vide")', 'dossier vide');
+  await js('document.querySelector("#rename-folder").click(); true');
+  await waitFor('document.activeElement?.id === "folder-name"', 'formulaire de renommage');
+  await fill('#folder-name', 'Montage final');
+  await js('document.querySelector("#folder-name").closest("form").requestSubmit(); true');
+  await waitFor('document.querySelector("h2#h-contents")?.textContent === "Montage final"', 'renommé');
+  const montage = await js('new URLSearchParams(location.hash.split("?")[1]).get("id")');
+  // glisser-déposer d'un média sur la vignette du sous-dossier (mêmes accès : pas de confirmation), puis annulation
+  await go(`#/folders?id=${actu}`);
+  await waitFor(`document.querySelector('tr[data-asset="${goodId}"]')`, 'média glissable');
+  const dragTo = (sel) => js(`(() => { const dt = new DataTransfer(); document.querySelector('tr[data-asset="${goodId}"]').dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+    const t = ${sel}; const o = { bubbles: true, cancelable: true, dataTransfer: dt }; const over = new DragEvent('dragover', o); t.dispatchEvent(over);
+    const accepted = over.defaultPrevented; const status = document.querySelector('.drop-status').innerText; if (accepted) t.dispatchEvent(new DragEvent('drop', o)); else document.querySelector('tr[data-asset="${goodId}"]').dispatchEvent(new DragEvent('dragend', { bubbles: true }));
+    return JSON.stringify({ accepted, status }); })()`);
+  const archives = '[...document.querySelectorAll("[role=treeitem]")].find(b => b.textContent.includes("Archives"))';
+  const refused = JSON.parse(await dragTo(archives));
+  assert(!refused.accepted && refused.status.includes('Modification'), `dépôt sur un dossier en lecture seule : ${JSON.stringify(refused)}`);
+  const ok = JSON.parse(await dragTo('[...document.querySelectorAll(".folder-tile")].find(t => t.textContent.includes("Montage final"))'));
+  assert(ok.accepted && ok.status.includes('Déposer dans « Actualités › Montage final »'), `destination affichée : ${JSON.stringify(ok)}`);
+  await waitFor('document.querySelector("main").innerText.includes("déplacé vers « Montage final »") && document.querySelector("#undo-move")', 'déplacé sans confirmation');
+  assert(!(await js('Boolean(document.querySelector("dialog[open]"))')), 'confirmation inattendue (mêmes accès)');
+  await shot('17b-dossiers-deplace');
+  await js('document.querySelector("#undo-move").click(); true');
+  await waitFor(`document.querySelector("main").innerText.includes("déplacé vers « Actualités »") && document.querySelector('tr[data-asset="${goodId}"]')`, 'annulé');
+  // déplacement groupé (2 médias) : confirmation, puis retour
+  const checkAll = () => js('[...document.querySelectorAll("tr[data-asset] input[type=checkbox]")].slice(0, 2).forEach(c => { c.checked = true; c.dispatchEvent(new Event("change")); }); true');
+  await checkAll();
+  await waitFor('document.querySelector("#move-select") && document.querySelector(".selection-bar").innerText.includes("2 sélectionnés")', 'sélection');
+  await js(`(() => { const s = document.querySelector('#move-select'); s.value = ${JSON.stringify(montage)}; [...document.querySelectorAll('.selection-bar button')].find(b => b.textContent === 'Déplacer').click(); return true; })()`);
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Déplacer 2 médias") && document.querySelector("dialog[open]").innerText.includes("fichier physique n’est ni déplacé ni modifié")', 'confirmation du déplacement groupé');
+  await shot('17c-dossiers-confirmation');
+  await click('Déplacer', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("2 médias déplacés")', 'déplacement groupé');
+  // suppression : refusée tant que le dossier contient des médias
+  await go(`#/folders?id=${montage}`);
+  await waitFor('document.querySelectorAll("tr[data-asset]").length === 2', 'contenu déplacé');
+  await js('document.querySelector("#delete-folder").click(); true');
+  await waitFor('document.querySelector("dialog[open]")', 'confirmation de suppression');
+  await click('Supprimer le dossier', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("Suppression impossible") && document.querySelector("main").innerText.includes("2 média(s)")', 'suppression refusée');
+  await checkAll();
+  await waitFor('document.querySelector("#move-select")', 'sélection 2');
+  await js(`(() => { const s = document.querySelector('#move-select'); s.value = ${JSON.stringify(actu)}; [...document.querySelectorAll('.selection-bar button')].find(b => b.textContent === 'Déplacer').click(); return true; })()`);
+  await waitFor('document.querySelector("dialog[open]")', 'confirmation retour');
+  await click('Déplacer', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("Ce dossier est vide")', 'dossier vidé');
+  await js('document.querySelector("#delete-folder").click(); true');
+  await waitFor('document.querySelector("dialog[open]")', 'confirmation de suppression 2');
+  await click('Supprimer le dossier', 'dialog button');
+  await waitFor('document.querySelector("h2#h-contents")?.textContent === "Actualités" && !document.querySelector("main").innerText.includes("Montage final")', 'dossier supprimé');
 });
 await step('Token d’API affiché une seule fois puis effacé du DOM', async () => {
   await go('#/account');

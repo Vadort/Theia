@@ -189,6 +189,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     asset: (id, signal) => request('GET', `/assets/${id}`, { signal }),
     retryAsset: (id) => request('POST', `/assets/${id}/retry`),
     moveAsset: (id, folder_id) => request('POST', `/assets/${id}/move`, { json: { folder_id } }),
+    moveImpact: (targetId, sourceId) => request('GET', `/folders/${targetId}/move-impact`, { query: { source_id: sourceId } }),
     setAssetMetadata: (id, items) => request('PUT', `/assets/${id}/metadata`, { json: { items } }),
     jobs: (query, signal) => request('GET', '/jobs', { query, signal }),
     ingestProtocols: (signal) => request('GET', '/ingest/protocols', { signal }),
