@@ -330,6 +330,7 @@ def test_proxy_args_do_not_depend_on_pivot_setting(env):
     (lambda p: p["streams"][0].update(height=181), "dimensions impaires"),
     (lambda p: p["streams"][1].update(codec_name="pcm_s24le"), "audio pcm_s24le"),
     (lambda p: p["streams"].pop(0), "aucune piste vidéo"),
+    (lambda p: p["streams"].append({"codec_type": "data", "codec_tag_string": "tmcd"}), "piste inattendue"),
 ])
 def test_proxy_not_ready_unless_browser_playable(env, change, reason):
     Session, queue = env
@@ -369,7 +370,7 @@ def test_proxy_with_index_after_data_is_refused(env, tmp_path):
     (["-f", "lavfi", "-i", "testsrc=duration=2:size=720x481:rate=25", "-f", "lavfi",
       "-i", "sine=duration=2:sample_rate=48000", "-filter_complex", "[1:a]pan=4c|c0=c0|c1=c0|c2=c0|c3=c0[a]",
       "-map", "0:v", "-map", "[a]", "-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-flags", "+ilme+ildct",
-      "-vf", "setfield=tff", "-c:a", "pcm_s24le", "-f", "mxf"], "src.mxf", (480, 480)),
+      "-vf", "setfield=tff", "-c:a", "pcm_s24le", "-timecode", "10:00:00:00", "-f", "mxf"], "src.mxf", (480, 480)),
     # ProRes 10 bits sans audio, largeur impaire
     (["-f", "lavfi", "-i", "testsrc=duration=2:size=641x360:rate=30", "-c:v", "prores_ks", "-profile:v", "2",
       "-pix_fmt", "yuv422p10le"], "src.mov", (640, 360)),
@@ -393,5 +394,6 @@ def test_real_proxy_is_browser_playable_from_pro_sources(env, tmp_path, source, 
     v = next(s for s in info["streams"] if s["codec_type"] == "video")
     assert (v["codec_name"], v["profile"], v["pix_fmt"]) == ("h264", "High", "yuv420p")
     assert (v["width"] % 2, v["height"] % 2) == (0, 0) and v.get("field_order", "progressive") == "progressive"
+    assert {s["codec_type"] for s in info["streams"]} <= {"video", "audio"}     # pas de piste timecode « tmcd »
     audio = [s for s in info["streams"] if s["codec_type"] == "audio"]
     assert all((a["codec_name"], a["channels"], a["sample_rate"]) == ("aac", 2, "48000") for a in audio)

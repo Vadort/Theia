@@ -54,13 +54,14 @@ def thumbnail_args(src: str, dst: str, profile: Profile, seek: float | None = No
 
 def proxy_args(src: str, dst: str, profile: Profile) -> list[str]:
     # Désentrelacement des seules images entrelacées (sources broadcast 1080i), hauteur et largeur paires
-    # (exigées en 4:2:0), rapport d'aspect conservé ; audio : 1re piste, stéréo 48 kHz.
+    # (exigées en 4:2:0), rapport d'aspect conservé ; audio : 1re piste, stéréo 48 kHz ; ni sous-titres, ni
+    # données, ni piste de timecode (« tmcd », recopiée sinon depuis un MXF).
     return ["-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
             "-vf", f"yadif=deint=interlaced,scale=-2:'trunc(min({profile.proxy_max_height},ih)/2)*2'",
             "-c:v", profile.proxy_video_codec, "-profile:v", "high", "-pix_fmt", "yuv420p",
             "-crf", str(profile.proxy_crf), "-preset", profile.proxy_preset,
             "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", profile.proxy_audio_bitrate,
-            "-movflags", "+faststart", "-threads", str(profile.threads), "-fs", str(profile.max_output_bytes),
+            "-movflags", "+faststart", "-write_tmcd", "0", "-threads", str(profile.threads), "-fs", str(profile.max_output_bytes),
             "-f", "mp4", dst]
 
 
@@ -106,6 +107,9 @@ def web_playback_problem(probe: dict, path: str) -> str | None:
         return f"échantillonnage {v.get('pix_fmt')} au lieu de yuv420p"
     if (v.get("width") or 0) % 2 or (v.get("height") or 0) % 2:
         return "dimensions impaires"
+    other = [s.get("codec_type") for s in streams if s.get("codec_type") not in ("video", "audio")]
+    if other:
+        return f"piste inattendue ({other[0]})"
     bad_audio = [s.get("codec_name") for s in streams if s.get("codec_type") == "audio" and s.get("codec_name") != "aac"]
     if bad_audio:
         return f"audio {bad_audio[0]} au lieu de AAC"
