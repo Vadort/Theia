@@ -1,0 +1,113 @@
+"""Proxy en cours de création (« growing proxy ») des ingests en direct.
+
+Pendant la réception d'un flux SRT, l'enregistreur écrit le flux tel quel (MPEG-TS) dans
+`INGEST_WORK_ROOT/<enregistrement>/stream.ts`. Une tâche « live » prioritaire lance un job FFmpeg (conteneur
+dédié, une des 8 places au plus) qui suit ce fichier pendant qu'il grossit (`-follow 1`) et produit un HLS
+à segments fMP4 de 2 s en **H.264 / AAC**, lisible dans le navigateur. Le transcoder envoie chaque segment
+terminé au stockage objet (`live/<enregistrement>/…`) et enregistre sa durée en base ; l'API sert la liste
+de lecture et les segments avec le contrôle des droits du dossier.
+
+Pourquoi MPEG-TS et pas MXF : un TS se lit pendant son écriture (paquets autonomes, pas d'index). Un MXF
+écrit ses partitions et son index au fur et à mesure ou à la fin (« growing MXF ») : FFmpeg ne sait pas
+suivre un tel fichier de façon fiable, ces fichiers ne sont donc pas pris en charge (ils sont indexés une
+fois stables).
+
+Limites : retard d'environ 6 à 10 s sur le direct (segments de 2 s + envoi + interrogation) ; lecture par
+Media Source Extensions (Chrome, Edge, Firefox, Safari macOS, Safari iOS ≥ 17.1 via ManagedMediaSource).
+Le proxy en direct est provisoire : le proxy MP4 définitif est produit après l'enregistrement, puis les
+segments sont supprimés.
+"""
+import math
+import re
+
+from mam.transcoder.ffmpeg import Profile
+
+SEGMENT_SECONDS = 2
+MIN_START_BYTES = 188 * 1000          # ~1 000 paquets TS reçus avant de lancer FFmpeg (fichier non vide, analysable)
+PLAYLIST = "live.m3u8"
+INIT = "init.mp4"
+SEGMENT_RE = re.compile(r"^seg_(\d{5})\.m4s$")
+CODECS = 'avc1.640028,mp4a.40.2'   # H.264 High + AAC-LC (annoncé au lecteur)
+# États : pending (en attente d'une place FFmpeg), live (segments en cours), complete, failed, skipped
+# (réception terminée avant le démarrage), replaced (proxy définitif prêt, segments supprimés).
+ACTIVE = ("pending", "live")
+PLAYABLE = ("live", "complete", "failed")
+
+
+def recording_file(root: str, recording_id) -> str:
+    return f"{root.rstrip('/')}/{recording_id}/stream.ts"
+
+
+def init_key(recording_id) -> str:
+    return f"live/{recording_id}/{INIT}"
+
+
+def segment_key(recording_id, index: int) -> str:
+    return f"live/{recording_id}/seg_{index:05d}.m4s"
+
+
+def live_args(src: str, out_dir: str, profile: Profile, idle_seconds: int) -> list[str]:
+    """FFmpeg : suit le fichier en cours d'écriture (fin après `idle_seconds` sans nouvelle donnée), proxy
+    H.264 High 4:2:0 + AAC stéréo comme le proxy définitif, image clé toutes les 2 s (segments réguliers et
+    indépendants), HLS fMP4 en liste « EVENT » (segments ajoutés, jamais retirés)."""
+    return ["-follow", "1", "-rw_timeout", str(int(idle_seconds) * 1_000_000), "-i", src,
+            "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+            "-vf", f"yadif=deint=interlaced,scale=-2:'trunc(min({profile.proxy_max_height},ih)/2)*2'",
+            "-c:v", profile.proxy_video_codec, "-profile:v", "high", "-pix_fmt", "yuv420p",
+            "-crf", str(profile.proxy_crf), "-preset", profile.proxy_preset,
+            "-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT_SECONDS})", "-sc_threshold", "0",
+            "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", profile.proxy_audio_bitrate,
+            "-threads", str(profile.threads),
+            "-f", "hls", "-hls_time", str(SEGMENT_SECONDS), "-hls_playlist_type", "event",
+            "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", INIT,
+            "-hls_flags", "independent_segments+temp_file",
+            "-hls_segment_filename", f"{out_dir}/seg_%05d.m4s", f"{out_dir}/{PLAYLIST}"]
+
+
+def parse_ffmpeg_playlist(text: str) -> list[tuple[int, float]]:
+    """Segments terminés annoncés par FFmpeg (qui réécrit sa liste après chaque segment) : [(index, durée)].
+    Noms inattendus ignorés ; s'arrête au premier trou (ordre strict exigé pour la publication)."""
+    out: list[tuple[int, float]] = []
+    duration = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#EXTINF:"):
+            try:
+                duration = float(line[8:].split(",", 1)[0])
+            except ValueError:
+                duration = None
+        elif line and not line.startswith("#"):
+            m = SEGMENT_RE.match(line)
+            if m is None or duration is None or not 0 < duration <= 60:
+                break
+            index = int(m.group(1))
+            if index != len(out):
+                break
+            out.append((index, duration))
+            duration = None
+    return out
+
+
+def build_playlist(durations: list[float], ended: bool) -> str:
+    """Liste HLS servie au navigateur (noms relatifs : init.mp4, seg_00000.m4s…). « EVENT » tant que le
+    proxy grossit ; ENDLIST quand il est terminé (ou interrompu : ce qui est publié reste lisible)."""
+    target = max([SEGMENT_SECONDS, *[math.ceil(d) for d in durations]])
+    lines = ["#EXTM3U", "#EXT-X-VERSION:7", f"#EXT-X-TARGETDURATION:{target}", "#EXT-X-MEDIA-SEQUENCE:0",
+             "#EXT-X-PLAYLIST-TYPE:EVENT", "#EXT-X-INDEPENDENT-SEGMENTS", f'#EXT-X-MAP:URI="{INIT}"']
+    for i, d in enumerate(durations):
+        lines += [f"#EXTINF:{d:.3f},", f"seg_{i:05d}.m4s"]
+    if ended:
+        lines.append("#EXT-X-ENDLIST")
+    return "\n".join(lines) + "\n"
+
+
+def drop_live(storage, recording, status: str = "replaced") -> None:
+    """Supprime les segments publiés d'un enregistrement (proxy définitif prêt, média supprimé…).
+    Les erreurs de suppression n'empêchent rien : les clés restent sous live/<enregistrement>/."""
+    count = len(recording.live_segments or [])
+    for key in [init_key(recording.id), *[segment_key(recording.id, i) for i in range(count)]]:
+        try:
+            storage.delete(key)
+        except Exception:
+            pass
+    recording.live_status, recording.live_segments = status, []

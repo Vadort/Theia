@@ -4,12 +4,37 @@ import signal
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 
 from mam.logs import log_context
 from mam.queue import Task, TaskQueue
 
 log = logging.getLogger("mam.runner")
 RECOVER_EVERY_SECONDS = 30
+
+
+@contextmanager
+def _keep_visible(queue: TaskQueue, task: Task):
+    """Tant que la tâche est traitée, son échéance de visibilité est repoussée (tiers du délai) : un job
+    plus long que TASK_VISIBILITY_TIMEOUT (proxy en direct, pivot) n'est pas repris en double. Si le
+    worker meurt, plus de renouvellement : la tâche est reprise après le délai, comme avant."""
+    done = threading.Event()
+    period = max(1.0, queue.visibility_timeout / 3)
+
+    def beat() -> None:
+        while not done.wait(period):
+            try:
+                if not queue.touch(task):
+                    return
+            except Exception:
+                log.warning("échéance de la tâche non repoussée (Redis indisponible ?)", exc_info=True)
+    thread = threading.Thread(target=beat, name=f"visible-{task.id}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(5)
 
 
 def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], concurrency: int = 1,
@@ -43,7 +68,8 @@ def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], con
                 try:
                     task = queue.reserve(name, timeout=5)
                     if task is not None:
-                        with log_context(queue=name, task=task.type, asset_id=task.asset_id, attempt=task.attempts + 1):
+                        with log_context(queue=name, task=task.type, asset_id=task.asset_id, attempt=task.attempts + 1), \
+                                _keep_visible(queue, task):
                             if token is not None:
                                 with slots.hold(token):
                                     handle(task)

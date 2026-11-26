@@ -42,7 +42,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `S3_ENDPOINT_URL` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `S3_BUCKET` / `S3_REGION` | stockage objet (MinIO) ; le bucket est créé au premier import s'il n'existe pas |
 | `MAX_UPLOAD_BYTES` | taille maximale d'un import (défaut 524288000 = 500 Mo) |
 | `TASK_MAX_RETRIES` | tentatives par tâche avant abandon (défaut 3) |
-| `TASK_VISIBILITY_TIMEOUT` | secondes avant qu'une tâche prise par un worker muet soit reprise (défaut 900) ; doit dépasser la durée maximale d'un traitement |
+| `TASK_VISIBILITY_TIMEOUT` | secondes avant qu'une tâche prise par un worker muet soit reprise (défaut 900). Un worker actif repousse l'échéance de ses tâches tous les tiers de ce délai : un traitement plus long (pivot, proxy en direct) n'est pas repris en double |
 | `FFPROBE_TIMEOUT_SECONDS` | durée maximale d'un appel ffprobe (défaut 60) ; au-delà la tâche est retentée |
 | `FFMPEG_CONCURRENCY` | traitements FFmpeg simultanés par worker transcoder (défaut 1) |
 | `FFMPEG_THREADS` | threads par processus FFmpeg (défaut 2) |
@@ -56,6 +56,7 @@ Dockerfile, docker-compose.yml, alembic.ini, pyproject.toml, .env.example
 | `PIVOT_TIMEOUT_SECONDS` (7200) / `PIVOT_MAX_BYTES` (20 Gio) / `PIVOT_MIN_FREE_BYTES` (5 Gio) | format pivot : durée maximale d'un transcodage (appliquée aussi par le lanceur), taille maximale d'un fichier pivot, espace disque à préserver ; voir « Format pivot » |
 | `MOUNTER_TOKEN` / `STORAGE_HOST_ROOT` (./storages) / `STORAGE_STABLE_SECONDS` (60) / `STORAGE_MEDIA_EXTENSIONS` / `STORAGE_SCAN_MAX_FILES` (100000) / `STORAGE_MAX_STORAGES` (20) | stockages SMB/NFS : jeton API ↔ service de montage, dossier de l'hôte des montages, délai avant indexation d'un fichier, extensions indexées, limites ; voir « Stockages SMB/NFS » |
 | `INGEST_PORT_MIN` / `INGEST_PORT_MAX` (9000–9003) / `INGEST_BIND` (127.0.0.1) / `INGEST_PUBLIC_HOST` / `INGEST_MAX_DURATION_SECONDS` (14400) / `INGEST_MAX_BYTES` (4 Gio) / `INGEST_MIN_FREE_BYTES` (2 Gio) / `INGEST_WORK_ROOT` (/ingest) | ingest SRT : plage de ports UDP d'écoute, adresse publiée, adresse affichée aux émetteurs, limites par enregistrement et espace disque à préserver ; voir « Ingest de flux SRT » |
+| `LIVE_PROXY_ENABLED` (true) / `LIVE_PROXY_IDLE_SECONDS` (20) | proxy en cours de création pendant la réception SRT (HLS fMP4 H.264) ; fin du job après ce nombre de secondes sans nouvelle donnée ; voir « Proxy en cours de création » |
 | `MAM_ENV` | environnement inscrit dans le champ `environment` de chaque log JSON (défaut `development` ; mettre `production` en production) |
 | `LOG_FORMAT` | `json` (défaut, une ligne JSON par événement sur stdout) ou `text` |
 | `LOG_LEVEL` | niveau de log (défaut `INFO`) |
@@ -475,11 +476,11 @@ Mise en place : `LAUNCHER_TOKEN` (secret) et `DOCKER_GID` (groupe du socket : `s
 
 ## Ingest de flux SRT
 
-Le menu **Ingest** reçoit des vidéos en direct via **SRT** et les enregistre dans la médiathèque. Tests : `tests/test_ingest_api.py`, `tests/test_ingest_recorder.py` (dont un vrai flux SRT émis par FFmpeg), parcours e2e « Ingest SRT ».
+Le menu **Ingest** reçoit des vidéos en direct via **SRT** et les enregistre dans la médiathèque ; pendant la réception, un **proxy en cours de création** est lisible dans le navigateur (voir plus bas). Tests : `tests/test_ingest_api.py`, `tests/test_ingest_recorder.py` (dont un vrai flux SRT émis par FFmpeg), `tests/test_live_proxy.py`, parcours e2e « Ingest SRT » (lecture du direct dans Firefox).
 
 ```
 émetteur (OBS, encodeur, ffmpeg) ──SRT/UDP chiffré──▶ service ingest (FFmpeg en écoute, copie sans réencodage)
-                                                        │ /ingest/<enregistrement>.part
+                                                        │ /ingest/<enregistrement>/stream.ts ──▶ proxy en direct (HLS H.264)
                                                         ▼ fin du flux
                                    stockage objet ◀── finalisation ──▶ asset (dossier cible) ──▶ file « index » ──▶ vignette, proxy
 ```
@@ -498,14 +499,44 @@ Le menu **Ingest** reçoit des vidéos en direct via **SRT** et les enregistre d
 Émettre un flux de test (adresse affichée sur la source) :
 
 ```bash
-ffmpeg -re -f lavfi -i testsrc=duration=30:size=1280x720:rate=25 -f lavfi -i sine=duration=30 -shortest \
+ffmpeg -re -f lavfi -i testsrc=duration=30:size=1280x720:rate=25 -f lavfi -i sine=duration=30 \
   -c:v libx264 -preset veryfast -g 50 -c:a aac -f mpegts -passphrase 'LA_PHRASE_SECRÈTE' -pbkeylen 16 \
   'srt://IP_DU_SERVEUR:9000?mode=caller&latency=120000&linger=3'
 ```
 
+Ne pas ajouter `-shortest` à un émetteur FFmpeg : cette option retient jusqu'à 10 s de paquets avant l'envoi (flux reçu par à-coups, proxy en direct retardé).
+
 `linger=3` : à la fin, l'émetteur FFmpeg attend que ses derniers paquets soient partis avant de raccrocher. Sans cela (valeur par défaut de SRT en direct), environ 1 à 2 s de fin de flux sont perdues **côté émetteur** ; le MAM enregistre tout ce qu'il reçoit (mesuré : 250/250 images avec `linger=3`, 210/250 sans).
 
 Ports : Compose publie `INGEST_PORT_MIN`–`INGEST_PORT_MAX`/**UDP** sur `INGEST_BIND` (défaut `127.0.0.1`, local uniquement). Recevoir depuis le réseau demande `INGEST_BIND=0.0.0.0` **et** l'ouverture de ces ports UDP au pare-feu : décision d'exploitation à prendre explicitement ; ne pas les exposer sur Internet sans filtrage des adresses sources. **Kubernetes** : service `ingest` pas encore fourni (il faudrait un Service UDP de type NodePort ou LoadBalancer et un volume pour `/ingest`).
+
+### Proxy en cours de création (*growing proxy*)
+
+Pendant qu'un flux SRT est reçu, un proxy **H.264 lisible dans le navigateur** est produit au fil du direct : bouton **Regarder en direct** sur la page Ingest (source en réception et historique), puis sur la fiche du média tant que le proxy définitif n'est pas prêt. Le fichier reçu reste enregistré tel quel ; le proxy MP4 définitif est produit ensuite comme pour un dépôt, puis remplace l'aperçu provisoire (segments supprimés). Code : `mam/live.py`, `Transcoder.process_live`, `mam/ui/static/js/liveplayer.js`.
+
+```
+enregistreur : /ingest/<enr>/stream.ts (MPEG-TS, écrit à chaque trame)
+      │ tâche « live » prioritaire dès le début de la réception
+      ▼
+conteneur FFmpeg dédié (1 des 8 places) : -follow 1 (suit le fichier), H.264 High + AAC, image clé toutes les 2 s,
+      │ HLS à segments fMP4 de 2 s ; /input = dossier de l'enregistrement monté en LECTURE SEULE
+      ▼
+transcoder : chaque segment terminé → stockage objet live/<enr>/seg_NNNNN.m4s, durée en base
+      ▼
+API (droit read du dossier) : /ingest/recordings/<enr>/live/index.m3u8, init.mp4, seg_NNNNN.m4s ──▶ lecteur MSE
+```
+
+| Point | Comportement |
+|---|---|
+| Format | HLS à segments **fMP4** (`init.mp4` + segments de 2 s, `#EXT-X-PLAYLIST-TYPE:EVENT`, `#EXT-X-ENDLIST` à la fin), vidéo **H.264 High 4:2:0**, audio AAC stéréo 48 kHz : mêmes réglages que le proxy définitif (`PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET`), indépendants du format pivot. |
+| Ce qui est présenté comme lisible | Uniquement des segments **complets** et déjà envoyés au stockage : la liste servie est construite depuis la base, jamais depuis la liste en cours d'écriture de FFmpeg. Bouton « Regarder » affiché seulement à partir du premier segment publié. |
+| Lecture | Lecteur intégré sans dépendance (Media Source Extensions) : Chrome, Edge, Firefox, Safari macOS ; Safari iOS ≥ 17.1 (ManagedMediaSource). Navigateur sans MSE H.264 : message explicite, pas de lecture. Démarrage près du direct, **retard d'environ 6 à 10 s** (segment de 2 s + envoi + relecture de la liste toutes les 2 s) ; « Revenir au direct » si l'on a pris du retard. Mémoire bornée (~30 s chargées en avance, ce qui est à plus de 60 s derrière est retiré). CSP : seul ajout `media-src blob:`. |
+| Ressources | Le job occupe **une des 8 places FFmpeg** pendant toute la réception ; tâche **prioritaire** (prise avant les vignettes, proxys et pivots en attente), jamais au-delà de la limite. Aucune place libre pendant toute la réception : pas de proxy en direct (« Pas de proxy en direct »), le proxy définitif suit. L'enregistrement n'attend jamais le job : une saturation FFmpeg n'interrompt pas la réception. Durée maximale du job : `INGEST_MAX_DURATION_SECONDS` + 10 min (lanceur). |
+| Fin | FFmpeg s'arrête `LIVE_PROXY_IDLE_SECONDS` (20 s) après les dernières données reçues. Arrêt alors que la réception continue (silence prolongé) : « Proxy en direct interrompu », ce qui est publié reste lisible. Le job ne démarre qu'après les premiers octets reçus. |
+| Tâches longues | La tâche repousse son échéance de visibilité tant qu'elle tourne (`TaskQueue.touch`, un tiers de `TASK_VISIBILITY_TIMEOUT`) : jamais reprise en double ; si le worker meurt, reprise après le délai et état « interrompu ». S'applique aussi au format pivot. |
+| Nettoyage | Segments supprimés quand le proxy définitif est prêt, ou quand le média est supprimé. |
+| Base | `ingest_recordings.live_status`, `live_error`, `live_segments` (durées des segments publiés), migration 0013 (ajouts seulement). |
+| Limites | **SRT seulement** (MPEG-TS : se lit pendant l'écriture). **MXF en cours d'écriture (« growing MXF ») non pris en charge** : index et partitions écrits au fil de l'eau ou à la fin, FFmpeg ne sait pas suivre ces fichiers de façon fiable ; les fichiers des stockages SMB/NFS sont indexés une fois stables. Pas de lecture en direct sur Kubernetes (service `ingest` non fourni). Désactivation : `LIVE_PROXY_ENABLED=false`. |
 
 ## Format pivot
 

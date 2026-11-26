@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 from mam.api.deps import audit_event, get_db, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
-from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder
+from mam import live
+from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder, IngestRecording
 from mam.permissions import ALL_RIGHTS, Right, default_folder, effective_rights, readable_folder_ids
 from mam.pivot import get_pivot_settings, request_pivot
 from mam.pivot import profile as pivot_profile
@@ -163,8 +164,18 @@ def search_assets(
 @router.get("/assets/{asset_id}", response_model=AssetDetailOut)
 def get_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
               principal: Annotated[Principal, Depends(require_scope("read"))]) -> Asset:
-    """Détail d'un asset et de ses dérivés."""
-    return _asset_for(db, principal, asset_id, Right.READ)
+    """Détail d'un asset et de ses dérivés. `live_proxy` : proxy provisoire de l'ingest en direct (HLS),
+    proposé tant que le proxy définitif n'est pas prêt."""
+    asset = _asset_for(db, principal, asset_id, Right.READ)
+    proxy = next((d for d in asset.derivatives if d.kind is DerivativeKind.PROXY), None)
+    if proxy is None or proxy.status is not DerivativeStatus.READY:
+        r = db.scalar(select(IngestRecording).where(IngestRecording.asset_id == asset.id,
+                                                    IngestRecording.live_status.in_(live.PLAYABLE)))
+        if r is not None and r.live_segments:
+            asset.live_proxy = {"recording_id": r.id, "status": r.live_status, "segments": len(r.live_segments),
+                                "duration_seconds": round(sum(r.live_segments), 3),
+                                "playlist": f"/ingest/recordings/{r.id}/live/index.m3u8"}
+    return asset
 
 
 @router.post("/assets/{asset_id}/retry", response_model=RetryOut, status_code=status.HTTP_202_ACCEPTED)
@@ -339,6 +350,9 @@ def delete_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     # Un pivot qui réutilise l'original n'a pas de fichier propre.
     keys = [asset.storage_key] + [d.storage_key for d in asset.derivatives if not d.uses_original]
     folder_id = asset.folder_id
+    for r in db.scalars(select(IngestRecording).where(IngestRecording.asset_id == asset.id)):
+        if r.live_segments:                               # segments du proxy en direct (au mieux)
+            live.drop_live(storage, r, status="replaced")
     db.delete(asset)
     db.commit()
     orphans = []

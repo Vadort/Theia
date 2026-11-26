@@ -458,3 +458,54 @@ test('dossiers : confirmation seulement si plusieurs médias ou accès différen
   assert.deepEqual(impactLines({ same_access: false, newly_visible: 3, no_longer_visible: 1, level_changed: 0 }),
     ['3 personnes pourront le voir alors qu’elles ne le voyaient pas', '1 personne ne pourra plus le voir']);
 });
+
+// --- Proxy en cours de création (lecteur du direct) -------------------------------------------------------
+import { LIVE_TYPE, mediaSourceFor, parsePlaylist, segmentAt, startIndex } from '../../mam/ui/static/js/liveplayer.js';
+import { liveStatusText } from '../../mam/ui/static/js/livepanel.js';
+import { liveInfo } from '../../mam/ui/static/js/views/ingest.js';
+
+const LIST = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MAP:URI="init.mp4?access=t"\n'
+  + '#EXTINF:2.000,\nseg_00000.m4s?access=t\n#EXTINF:2.000,\nseg_00001.m4s?access=t\n#EXTINF:1.960,\nseg_00002.m4s?access=t\n'
+  + '#EXTINF:2.000,\nseg_00003.m4s?access=t\n#EXTINF:2.000,\nseg_00004.m4s?access=t\n';
+
+test('proxy en direct : liste HLS lue, segment par instant, départ près du direct', () => {
+  const p = parsePlaylist(LIST);
+  assert.equal(p.init, 'init.mp4?access=t');
+  assert.equal(p.segments.length, 5);
+  assert.equal(p.ended, false);
+  assert.ok(Math.abs(p.total - 9.96) < 1e-9);
+  assert.deepEqual(p.segments[2], { uri: 'seg_00002.m4s?access=t', duration: 1.96, start: 4 });
+  assert.equal(segmentAt(p.segments, 0), 0);
+  assert.equal(segmentAt(p.segments, 5.5), 2);
+  assert.equal(segmentAt(p.segments, 5.97), 3);
+  assert.equal(segmentAt(p.segments, 99), 4);
+  assert.equal(startIndex(p), 2);                                   // ≈ 3 segments de retard sur le direct
+  assert.equal(startIndex(p, { atLiveEdge: false }), 0);
+  const ended = parsePlaylist(`${LIST}#EXT-X-ENDLIST\n`);
+  assert.equal(ended.ended, true);
+  assert.equal(startIndex(ended), 0);                               // terminé : lecture depuis le début
+  assert.deepEqual(parsePlaylist('#EXTM3U\n'), { init: null, segments: [], ended: false, total: 0 });
+});
+
+test('proxy en direct : navigateur sans Media Source → lecture déclarée impossible', () => {
+  assert.equal(mediaSourceFor({}), null);
+  assert.equal(mediaSourceFor({ MediaSource: { isTypeSupported: () => false } }), null);
+  const MS = { isTypeSupported: (t) => t === LIVE_TYPE };
+  assert.deepEqual(mediaSourceFor({ MediaSource: MS }), { MS, managed: false });
+  assert.deepEqual(mediaSourceFor({ ManagedMediaSource: MS, MediaSource: {} }), { MS, managed: true });   // Safari iOS
+  assert.match(LIVE_TYPE, /avc1\.64/);                               // H.264 High
+});
+
+test('proxy en direct : états affichés, jamais « lisible » sans segment publié', () => {
+  assert.equal(liveInfo({ live_status: 'pending' }).watch, false);
+  assert.equal(liveInfo({ live_status: 'live', live_segments: 0 }).watch, false);
+  assert.deepEqual(liveInfo({ live_status: 'live', live_segments: 3, live_duration_seconds: 6 }), { text: 'Proxy en direct : 0 min 06 s lisibles', watch: true });
+  assert.equal(liveInfo({ live_status: 'complete', live_segments: 4 }).watch, true);
+  assert.equal(liveInfo({ live_status: 'failed', live_segments: 0, live_error: 'x' }).watch, false);
+  assert.equal(liveInfo({ live_status: 'replaced', live_segments: 0 }).text, null);
+  assert.equal(liveInfo({ live_status: null }).text, null);
+  assert.match(liveStatusText({ state: 'live', latency: 7.4 }), /En direct · retard d’environ 7 s/);
+  assert.match(liveStatusText({ state: 'ended' }), /proxy définitif/);
+  assert.match(liveStatusText({ state: 'replaced' }), /Proxy définitif prêt/);
+  assert.match(liveStatusText({ state: 'unsupported', message: 'MSE absent' }), /MSE absent/);
+});

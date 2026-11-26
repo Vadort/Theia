@@ -59,7 +59,9 @@ class SrtConnector(StreamConnector):
                 "-analyzeduration", "1000000", "-probesize", "5000000",
                 "-i", f"srt://0.0.0.0:{int(listen_port)}",
                 "-map", "0", "-c", "copy", "-t", str(int(max_seconds)), "-fs", str(int(max_bytes)),
-                "-f", "mpegts", output_path]
+                # Écriture au fil de l'eau (à chaque trame) : le fichier grossit en continu, ce qui permet au
+                # proxy en direct de le suivre (sinon blocs de 256 Ko : jusqu'à ~10 s d'attente à bas débit).
+                "-flush_packets", "1", "-f", "mpegts", output_path]
         return CaptureSpec(args=args, secrets=[secret] if secret else [])
 
     def diagnose(self, line):

@@ -373,6 +373,11 @@ class IngestRecording(Base):
     storage_subdir: Mapped[str | None] = mapped_column(String(200))
     asset_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # finalisations tentées
+    # Proxy en cours de création (HLS fMP4 H.264, voir mam.live) : null (aucun) | pending | live | complete |
+    # failed | skipped | replaced. `live_segments` : durées (s) des segments publiés, dans l'ordre.
+    live_status: Mapped[str | None] = mapped_column(String(16))
+    live_error: Mapped[str | None] = mapped_column(Text)
+    live_segments: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

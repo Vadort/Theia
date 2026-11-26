@@ -22,16 +22,17 @@ from urllib.parse import quote
 
 import redis
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
-from mam.api.asset_routes import _asset_for
+from mam import live
+from mam.api.asset_routes import _asset_for, _folder_rights
 from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_scope
 from mam.auth import Principal, as_utc, hash_token, utcnow
 from mam.config import get_settings
-from mam.models import Asset, DerivativeKind, DerivativeStatus, UserSession
+from mam.models import Asset, DerivativeKind, DerivativeStatus, IngestRecording, UserSession
 from mam.permissions import Right
 from mam.queue import TaskQueue, get_queue
 from mam.storage import ObjectNotFound, RangeNotSatisfiable, S3Storage, StorageError, get_storage
@@ -168,3 +169,48 @@ def get_original(asset_id: uuid.UUID, request: Request, db: Annotated[Session, D
         audit_event(db, "asset_downloaded", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                     token_id=str(principal.token.id) if principal.token else None)
     return _stream(request, storage, asset.storage_key, media_type, _attachment(asset.filename))
+
+
+# --- Proxy en cours de création (ingest en direct, voir mam.live) ------------------------------------
+
+def _live_recording(db: Session, principal: Principal, recording_id: uuid.UUID) -> IngestRecording:
+    """Droit `read` sur le dossier du média s'il existe déjà (il a pu être déplacé), sinon sur le dossier
+    cible de l'enregistrement ; 404 sans droit, comme pour les médias."""
+    r = db.get(IngestRecording, recording_id)
+    asset = db.get(Asset, r.asset_id) if r is not None and r.asset_id else None
+    folder_id = asset.folder_id if asset is not None else (r.folder_id if r is not None else None)
+    if r is None or folder_id is None or Right.READ not in _folder_rights(db, principal, folder_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "enregistrement introuvable")
+    if r.live_status not in live.PLAYABLE or not r.live_segments:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "proxy en direct non disponible")
+    return r
+
+
+@router.get("/ingest/recordings/{recording_id}/live/index.m3u8")
+def get_live_playlist(recording_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                      principal: Annotated[Principal, Depends(media_principal)],
+                      access: Annotated[str | None, Query(max_length=128)] = None) -> Response:
+    """Liste de lecture HLS (fMP4) du proxy en cours de création : segments H.264 complets et publiés ;
+    `#EXT-X-ENDLIST` quand la réception est terminée. Jamais en cache (elle grossit)."""
+    r = _live_recording(db, principal, recording_id)
+    text = live.build_playlist(list(r.live_segments), ended=r.live_status != "live")
+    if access:                     # lecteur HLS natif (sans en-tête) : le jeton média suit dans chaque URI
+        suffix = "?access=" + quote(access, safe="")
+        text = re.sub(r'^(seg_\d{5}\.m4s)$', lambda m: m.group(1) + suffix, text, flags=re.M)
+        text = text.replace(f'URI="{live.INIT}"', f'URI="{live.INIT}{suffix}"')
+    return Response(text, media_type="application/vnd.apple.mpegurl",
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/ingest/recordings/{recording_id}/live/{name}", response_class=StreamingResponse)
+def get_live_segment(recording_id: uuid.UUID, name: str, request: Request, db: Annotated[Session, Depends(get_db)],
+                     storage: Annotated[S3Storage, Depends(get_storage)],
+                     principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
+    """Segment d'initialisation (`init.mp4`) ou segment `seg_NNNNN.m4s` déjà publié."""
+    r = _live_recording(db, principal, recording_id)
+    if name == live.INIT:
+        return _stream(request, storage, live.init_key(r.id), "video/mp4")
+    m = live.SEGMENT_RE.match(name)
+    if m is None or int(m.group(1)) >= len(r.live_segments):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "segment inconnu")
+    return _stream(request, storage, live.segment_key(r.id, int(m.group(1))), "video/iso.segment")

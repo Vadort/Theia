@@ -152,9 +152,12 @@ def worker(name, handler):
 
 
 indexer = Indexer(Session, storage, queue)
-transcoder = Transcoder(Session, storage, queue, Profile(threads=1, thumbnail_width=160, proxy_max_height=180), timeout=60)
+transcoder = Transcoder(Session, storage, queue, Profile(threads=1, thumbnail_width=160, proxy_max_height=180), timeout=60,
+                        live_idle_seconds=8, live_poll_seconds=0.5)
 threading.Thread(target=worker, args=("index", indexer.handle), daemon=True).start()
-threading.Thread(target=worker, args=("derive", transcoder.handle), daemon=True).start()
+# Deux fils « derive » : un proxy en direct occupe le sien pendant toute la réception (comme une place FFmpeg).
+for _ in range(2):
+    threading.Thread(target=worker, args=("derive", transcoder.handle), daemon=True).start()
 # Montage SIMULÉ des stockages SMB/NFS (le vrai service storage-mounter exige root et le noyau) : chaque
 # stockage actif devient un dossier local contenant une vidéo de démonstration, puis l'état « monté ».
 def demo_mounter():

@@ -47,9 +47,11 @@ app.include_router(settings_router)
 # Interface web : fichiers statiques servis par l'API (même origine, aucun service supplémentaire).
 UI_DIR = Path(__file__).resolve().parent.parent / "ui" / "static"
 # Aucun script ni style en ligne, aucune ressource externe : limite l'impact d'une injection.
+# media-src blob: : seul ajout, pour le lecteur du proxy en direct (Media Source Extensions, URL blob: créée
+# par la page elle-même) ; les scripts restent limités à 'self'.
 UI_SECURITY_HEADERS = {
     "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-                                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+                                "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
                                 "form-action 'self'; object-src 'none'"),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",

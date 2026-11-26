@@ -54,12 +54,18 @@ class LauncherRunner:
             self._local.job_id = None
             shutil.rmtree(path, ignore_errors=True)
 
+    # Proxy en direct : l'enregistrement est monté en lecture seule sur /input dans le conteneur du job.
+    input_root = "/input"
+
     def __call__(self, args: list[str], timeout: int, on_progress: Callable[[float], None] | None = None,
-                 duration: float | None = None) -> None:
+                 duration: float | None = None, input_dir: str | None = None) -> None:
         job_id = getattr(self._local, "job_id", None)
         if not job_id:
             raise RuntimeError("LauncherRunner : appeler dans un bloc workspace()")
-        body = json.dumps({"job_id": job_id, "args": args, "timeout_s": int(timeout)}).encode()
+        payload = {"job_id": job_id, "args": args, "timeout_s": int(timeout)}
+        if input_dir:
+            payload["input_dir"] = input_dir
+        body = json.dumps(payload).encode()
         try:
             resp = self.http.request("POST", f"{self.url}/jobs", body=body, headers=self._headers(),
                                      preload_content=False, timeout=urllib3.Timeout(connect=5, read=timeout + 60))

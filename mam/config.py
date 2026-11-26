@@ -86,6 +86,10 @@ class Settings:
     ingest_port_max: int = field(default_factory=lambda: int(_env("INGEST_PORT_MAX", "9003")))
     ingest_work_root: str = field(default_factory=lambda: _env("INGEST_WORK_ROOT", "/ingest"))
     ingest_max_duration_seconds: int = field(default_factory=lambda: int(_env("INGEST_MAX_DURATION_SECONDS", str(4 * 3600))))
+    # Proxy en cours de création pour les ingests en direct (HLS fMP4 H.264) ; fin du job après
+    # LIVE_PROXY_IDLE_SECONDS sans nouvelle donnée dans l'enregistrement.
+    live_proxy_enabled: bool = field(default_factory=lambda: _env("LIVE_PROXY_ENABLED", "true").lower() in ("1", "true", "yes"))
+    live_proxy_idle_seconds: int = field(default_factory=lambda: int(_env("LIVE_PROXY_IDLE_SECONDS", "20")))
     ingest_max_bytes: int = field(default_factory=lambda: int(_env("INGEST_MAX_BYTES", str(4 * 1024 ** 3))))
     ingest_min_free_bytes: int = field(default_factory=lambda: int(_env("INGEST_MIN_FREE_BYTES", str(2 * 1024 ** 3))))
     ingest_poll_seconds: float = field(default_factory=lambda: float(_env("INGEST_POLL_SECONDS", "3")))

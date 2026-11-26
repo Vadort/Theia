@@ -427,14 +427,28 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   assert(addr.startsWith('srt://127.0.0.1:19600?mode=caller'), `adresse : ${addr}`);
   assert(!(await js(`document.documentElement.outerHTML.includes(${JSON.stringify(PASS)})`)), 'phrase secrète présente dans la page');
   await shot('14b-ingest-en-ecoute');
-  const sender = spawn('ffmpeg', ['-nostdin', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=duration=8:size=320x240:rate=25',
-    '-f', 'lavfi', '-i', 'sine=duration=8', '-shortest', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+  const sender = spawn('ffmpeg', ['-nostdin', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=duration=30:size=320x240:rate=25',
+    '-f', 'lavfi', '-i', 'sine=duration=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-f', 'mpegts', '-passphrase', PASS, '-pbkeylen', '16', 'srt://127.0.0.1:19600?mode=caller'], { stdio: 'ignore' });
   await waitFor('document.querySelector(".ingest-live")?.innerText.includes("Réception en cours")', 'réception visible', 15000);
   await shot('14c-ingest-reception');
+  // Proxy en cours de création : lisible dans le navigateur pendant la réception (HLS fMP4 H.264, lecteur MSE)
+  await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Regarder en direct")', 'proxy en direct disponible', 20000);
+  await js('[...document.querySelectorAll("button")].find(b => b.textContent === "Regarder en direct").click(); true');
+  await waitFor('document.querySelector(".ingest-viewer video")', 'lecteur du direct');
+  await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".ingest-viewer video"))', 'images du direct décodées', 20000);
+  const t0 = await js('document.querySelector(".ingest-viewer video").currentTime');
+  await waitFor(`document.querySelector(".ingest-viewer video").currentTime > ${t0} + 1`, 'lecture qui avance', 15000);
+  const st0 = await js('(e => e ? e.dataset.state + " : " + e.innerText : "absent")(document.querySelector(".ingest-viewer .live-status"))');
+  await waitFor('document.querySelector(".ingest-viewer .live-status")?.dataset.state === "live"', `état « en direct » (actuel : ${st0})`, 10000);
+  const liveState = await js('[document.querySelector(".ingest-viewer .live-status").innerText, document.querySelector(".ingest-live")?.innerText.includes("Réception en cours")].join("|")');
+  assert(/^En direct/.test(liveState) && liveState.endsWith('|true'), `lecture pendant la réception : ${liveState}`);
+  await shot('14c2-ingest-proxy-en-direct');
   await new Promise((r) => sender.on('exit', r));
   await waitFor('[...document.querySelectorAll("tr[data-recording] .badge")].some(b => b.textContent === "Terminé") && [...document.querySelectorAll("tr[data-recording] a")].some(a => a.textContent === "Ouvrir le média")', 'enregistrement terminé', 40000);
   assert((await text()).includes('Fin du flux (émetteur déconnecté)'), 'raison de fin absente');
+  await waitFor('["ended", "replaced"].includes(document.querySelector(".ingest-viewer .live-status")?.dataset.state)', 'fin du direct signalée', 30000);
+  await js('[...document.querySelectorAll(".ingest-viewer button")].find(b => b.textContent === "Fermer le lecteur")?.click(); true');
   await shot('14d-ingest-termine');
   await js('[...document.querySelectorAll("tr[data-recording] a")].find(a => a.textContent === "Ouvrir le média").click(); true');
   await waitFor('document.querySelector("h1")?.textContent.startsWith("Plateau test — ")', 'fiche du média reçu');

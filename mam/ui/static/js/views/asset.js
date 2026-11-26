@@ -2,6 +2,7 @@
 // personnalisées), actions permises.
 // Les fichiers passent par l'API (droits revérifiés) avec un jeton média court lié à la session.
 import { mediaUrl } from '../api.js';
+import { livePanel } from '../livepanel.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, missingApi, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
 import { can, folderPath, movableTargets } from '../perm.js';
@@ -44,6 +45,8 @@ export function previewState(asset) {
   const thumb = find('thumbnail');
   const proxy = find('proxy');
   if (ready(proxy)) return { mode: 'video', poster: ready(thumb) };
+  // Ingest en direct : proxy provisoire (HLS) lisible tant que le proxy définitif n'est pas prêt.
+  if (asset.live_proxy) return { mode: 'live', recording: asset.live_proxy.recording_id, growing: asset.live_proxy.status === 'live' };
   if (ACTIVE.has(asset.status)) return { mode: 'pending' };
   if (asset.status === 'failed') return { mode: 'failed' };
   const expected = EXPECTED[asset.media_metadata?.detected_kind] || [];
@@ -56,7 +59,7 @@ export function previewState(asset) {
   return { mode: failed.length ? 'failed' : 'pending' };
 }
 
-function previewNode(asset, token, tokenError, canEdit, reload) {
+function previewNode(asset, token, tokenError, canEdit, reload, api) {
   const box = (cls, ...children) => h('div', { class: `preview ${cls}` }, ...children);
   if (tokenError) {
     return box('', h('p', {}, `Aperçu momentanément indisponible : ${tokenError.message}`),
@@ -76,6 +79,14 @@ function previewNode(asset, token, tokenError, canEdit, reload) {
     });
     container.append(player);
     return container;
+  }
+  if (st.mode === 'live') {
+    const panel = livePanel({ api, recordingId: st.recording, title: asset.title, atLiveEdge: st.growing });
+    const node = h('div', {}, panel.node,
+      h('p', { class: 'help' }, st.growing ? 'Ce média est en cours de réception : vous regardez le proxy provisoire, créé au fil du direct.'
+        : 'Proxy définitif en préparation : en attendant, le proxy provisoire créé pendant la réception est lisible.'));
+    node.destroy = panel.destroy;
+    return node;
   }
   if (st.mode === 'image') {
     const note = st.proxy === 'failed' ? `La génération du proxy vidéo a échoué. ${retryHint}`
@@ -238,7 +249,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
     const key = JSON.stringify([previewState(asset), Boolean(tokenError)]);
     if (key !== preview.key) {
       const reload = async () => { preview.key = null; state.media = null; await loadToken(); draw(await api.asset(asset.id, signal)); };
-      preview = { key, node: previewNode(asset, token, tokenError, can(rights, 'edit'), reload) };
+      preview.node?.destroy?.();                  // lecteur du proxy en direct : arrêt des chargements
+      preview = { key, node: previewNode(asset, token, tokenError, can(rights, 'edit'), reload, api) };
     }
     const download = token && !tokenError ? h('p', {}, h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename },
       'Télécharger l’original'), h('span', { class: 'help' }, ` ${formatBytes(asset.size_bytes)}`)) : null;
@@ -303,7 +315,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   draw(first);
   const onVisible = () => { if (!document.hidden) delay = 4000; };
   document.addEventListener('visibilitychange', onVisible);
-  return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
+  return () => { clearTimeout(timer); preview.node?.destroy?.(); document.removeEventListener('visibilitychange', onVisible); };
 }
 
 const pair = (label, value) => [h('dt', {}, label), h('dd', {}, value ?? '—')];

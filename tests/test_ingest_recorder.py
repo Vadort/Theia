@@ -101,6 +101,7 @@ def test_stream_recorded_then_published_as_asset(env):
     assert args[args.index("-passphrase") + 1] == SECRET and "srt://0.0.0.0:9000" in args
     assert args[args.index("-c") + 1] == "copy" and args[args.index("-t") + 1] == "3600"
     assert args.index("-analyzeduration") < args.index("-i")                        # réception signalée vite
+    assert args[args.index("-flush_packets") + 1] == "1"                              # fichier suivi en direct
     assert rec.finalize_pending() == 1
     [r] = recordings(Session)
     assert r.status == "completed" and r.local_path is None

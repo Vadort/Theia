@@ -267,3 +267,9 @@ legend { font-weight: 600; padding: 0 .3rem; }
 .drag-active [data-drop].drop-no { opacity: .55; cursor: not-allowed; }
 .drag-active [data-drop].drop-hover { outline-style: solid; outline-width: 3px; font-weight: 700; }
 .btn:disabled, .btn-danger:disabled { background: var(--surface-2); color: var(--muted); border-color: var(--border); cursor: not-allowed; }
+
+/* Proxy en cours de création (lecteur du direct) */
+.live-panel .live-status[data-state="live"]::before { content: "● "; color: var(--danger); }
+.live-panel .actions { margin-top: .25rem; }
+.ingest-viewer:empty { display: none; }
+.ingest-viewer .preview video { max-height: 60vh; }

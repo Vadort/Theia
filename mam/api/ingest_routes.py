@@ -131,6 +131,11 @@ class RecordingOut(BaseModel):
     attempts: int
     asset_id: uuid.UUID | None = Field(description="média créé (null tant qu'il ne l'est pas, ou s'il a été supprimé)")
     can_retry: bool
+    live_status: str | None = Field(None, description="proxy en cours de création : pending | live | complete | failed | "
+                                                       "skipped | replaced (null : désactivé)")
+    live_error: str | None = None
+    live_segments: int = Field(0, description="segments HLS publiés (lisibles)")
+    live_duration_seconds: float = 0
 
 
 class RecordingListOut(BaseModel):
@@ -378,7 +383,9 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
                           bytes_received=r.bytes_received, duration_seconds=r.duration_seconds,
                           end_reason=r.end_reason, error=r.error, attempts=r.attempts,
                           asset_id=r.asset_id if r.asset_id in existing else None,
-                          can_retry=admin and r.status == "failed" and bool(r.local_path))
+                          can_retry=admin and r.status == "failed" and bool(r.local_path),
+                          live_status=r.live_status, live_error=r.live_error, live_segments=len(r.live_segments or []),
+                          live_duration_seconds=round(sum(r.live_segments or []), 3))
              for r in rows]
     return RecordingListOut(items=items, total=total, limit=limit, offset=offset,
                             counts={k: counts.get(k, 0) for k in ("receiving", "finalizing", "completed", "failed")})

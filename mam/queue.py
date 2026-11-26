@@ -9,6 +9,8 @@ Clés, pour une file `name` :
 
 Garanties :
 - anti-doublon : une même tâche (type + asset) ne peut être en file ou en cours qu'une fois ;
+- priorité : une tâche prioritaire (proxy en direct) est placée du côté pris en premier par les workers ;
+- tâches longues : le worker repousse l'échéance de visibilité tant qu'il travaille (`touch`) ;
 - au moins une exécution : une tâche dont le worker meurt est reprise par `recover_stale`
   après TASK_VISIBILITY_TIMEOUT. Les traitements doivent donc être idempotents.
 """
@@ -24,10 +26,20 @@ from mam.config import get_settings
 
 FAILED_LIST_MAX = 1000  # liste des échecs bornée (mémoire Redis)
 
-# KEYS: dedup, pending | ARGV: ttl, payload
+# KEYS: dedup, pending | ARGV: ttl, payload, priority ('1' : côté droit, pris en premier par BLMOVE)
 _ENQUEUE = """
 if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then
-  redis.call('LPUSH', KEYS[2], ARGV[2])
+  if ARGV[3] == '1' then redis.call('RPUSH', KEYS[2], ARGV[2]) else redis.call('LPUSH', KEYS[2], ARGV[2]) end
+  return 1
+end
+return 0
+"""
+
+# KEYS: deadlines, dedup | ARGV: raw, deadline, ttl — seulement si la tâche est encore à nous
+_TOUCH = """
+if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then
+  redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+  redis.call('EXPIRE', KEYS[2], ARGV[3])
   return 1
 end
 return 0
@@ -80,6 +92,7 @@ class TaskQueue:
         self._enqueue = client.register_script(_ENQUEUE)
         self._ack = client.register_script(_ACK)
         self._fail = client.register_script(_FAIL)
+        self._touch = client.register_script(_TOUCH)
 
     @staticmethod
     def _keys(name: str) -> tuple[str, str, str, str]:
@@ -94,11 +107,20 @@ class TaskQueue:
     def _encode(task_type: str, asset_id: str, attempts: int) -> str:
         return json.dumps({"type": task_type, "asset_id": asset_id, "attempts": attempts}, sort_keys=True)
 
-    def enqueue(self, name: str, task_type: str, asset_id: str) -> bool:
-        """Ajoute la tâche ; renvoie False si elle est déjà en file ou en cours."""
+    def enqueue(self, name: str, task_type: str, asset_id: str, priority: bool = False) -> bool:
+        """Ajoute la tâche ; renvoie False si elle est déjà en file ou en cours. `priority` : prise avant
+        les tâches déjà en attente (sans dépasser la limite des conteneurs FFmpeg, appliquée par les workers)."""
         pending = self._keys(name)[0]
         dedup = self._dedup_key(name, f"{task_type}:{asset_id}")
-        return bool(self._enqueue(keys=[dedup, pending], args=[self.dedup_ttl, self._encode(task_type, asset_id, 0)]))
+        return bool(self._enqueue(keys=[dedup, pending],
+                                  args=[self.dedup_ttl, self._encode(task_type, asset_id, 0), "1" if priority else "0"]))
+
+    def touch(self, task: Task) -> bool:
+        """Repousse l'échéance de visibilité d'une tâche en cours (job long : proxy en direct, pivot). Sans
+        effet si la tâche a déjà été reprise ailleurs. Un worker arrêté ne touche plus : reprise normale."""
+        _, _, deadlines, _ = self._keys(task.queue)
+        return bool(self._touch(keys=[deadlines, self._dedup_key(task.queue, task.id)],
+                                args=[task.raw, time.time() + self.visibility_timeout, self.dedup_ttl]))
 
     def reserve(self, name: str, timeout: float = 5) -> Task | None:
         """Prend la prochaine tâche (bloquant jusqu'à `timeout` secondes)."""

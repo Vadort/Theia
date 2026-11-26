@@ -3,6 +3,7 @@
 // les administrateurs, configuration des sources. L'API revérifie les droits et valide chaque paramètre.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox } from '../dom.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
+import { livePanel } from '../livepanel.js';
 import { folderPath } from '../perm.js';
 
 const PAGE_SIZE = 25;
@@ -21,6 +22,20 @@ export const END_REASONS = {
   error: 'Erreur de réception',
 };
 const badge = (map, key) => { const [label, cls] = map[key] || [key, 'pending']; return h('span', { class: `badge badge-${cls}` }, label); };
+
+/** Proxy en cours de création d'un enregistrement : { text, watch } (watch : lecture possible). */
+export function liveInfo(r) {
+  const n = r.live_segments || 0;
+  switch (r.live_status) {
+    case 'pending': return { text: 'Proxy en direct : en attente d’une place FFmpeg', watch: false };
+    case 'live': return n ? { text: `Proxy en direct : ${formatDuration(r.live_duration_seconds)} lisibles`, watch: true }
+      : { text: 'Proxy en direct : premiers segments en préparation', watch: false };
+    case 'complete': return { text: 'Proxy provisoire complet', watch: n > 0 };
+    case 'failed': return { text: `Proxy en direct interrompu${r.live_error ? ` : ${r.live_error}` : ''}`, watch: n > 0 };
+    case 'skipped': return { text: r.live_error || 'Pas de proxy en direct (aucune place FFmpeg pendant la réception)', watch: false };
+    default: return { text: null, watch: false };     // désactivé, ou remplacé par le proxy définitif
+  }
+}
 
 /** Débit moyen lisible (Mbit/s) d'un enregistrement. */
 export function bitrate(rec) {
@@ -68,6 +83,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const msg = h('div', { 'aria-live': 'polite' });
   const formHost = h('div');
   const live = h('div');
+  const viewer = h('div', { class: 'ingest-viewer' });
+  let watching = null;          // { id, panel } : lecteur ouvert (conservé entre deux actualisations)
   let timer = null;
   let focusKey = null;
   let protocol = null;
@@ -217,7 +234,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
         h('span', { class: 'help' }, s.protocol_label)),
       s.state_message ? h('p', { class: s.state === 'error' || s.state === 'offline' ? 'field-error' : 'help', role: s.state === 'error' ? 'alert' : null }, s.state_message) : null,
       current ? h('p', { class: 'ingest-live', role: 'status' }, h('strong', {}, 'Réception en cours : '),
-        `${formatDuration(current.duration_seconds)} · ${formatBytes(current.bytes_received)} · ${bitrate(current)}`) : null,
+        `${formatDuration(current.duration_seconds)} · ${formatBytes(current.bytes_received)} · ${bitrate(current)}`,
+        liveInfo(current).text ? h('span', { class: 'help' }, ` · ${liveInfo(current).text}`) : null,
+        liveInfo(current).watch ? [' ', watchButton(current)] : null) : null,
       h('p', {}, 'Destination : ', h('a', { href: `#/library?folder=${s.folder_id}` }, folderLabel(s.folder_id)),
         s.storage_id ? ` · fichiers écrits sur un stockage réseau${s.storage_subdir ? `, dossier « ${s.storage_subdir} »` : ''}` : ''),
       details, actions.length ? h('div', { class: 'actions' }, actions) : null);
@@ -234,12 +253,30 @@ export async function render({ api, state, params, main, signal, navigate }) {
     } }, 'Relancer l’envoi') : null;
     const media = r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, 'Ouvrir le média')
       : r.status === 'completed' ? h('span', { class: 'help' }, 'Média supprimé') : '—';
+    const li = liveInfo(r);
+    const liveCell = li.text || li.watch ? h('div', { class: 'help' }, li.text, li.watch ? [' ', watchButton(r)] : null) : null;
     return h('tr', { 'data-recording': r.id },
       h('td', {}, r.source_name), h('td', {}, badge(RECORDING_STATES, r.status)),
       h('td', {}, formatDate(r.started_at)), h('td', {}, formatDuration(r.duration_seconds)),
       h('td', {}, formatBytes(r.bytes_received)), h('td', {}, r.end_reason ? END_REASONS[r.end_reason] || r.end_reason : r.status === 'receiving' ? 'En cours' : '—'),
       h('td', {}, r.error ? h('span', { class: 'job-error' }, r.error) : '—'),
-      h('td', {}, media, retry ? ' ' : '', retry));
+      h('td', {}, media, retry ? ' ' : '', retry, liveCell));
+  };
+
+  // Lecteur du proxy en direct : hors de la zone actualisée, la vidéo n'est pas interrompue par le rafraîchissement.
+  const watchButton = (r) => h('button', { type: 'button', class: 'btn btn-small', 'data-key': `watch-${r.id}`,
+    'aria-pressed': watching?.id === r.id ? 'true' : 'false', onclick: () => openViewer(r) },
+  r.live_status === 'live' ? 'Regarder en direct' : 'Revoir le direct');
+  const closeViewer = () => { watching?.panel.destroy(); watching = null; replace(viewer); };
+  const openViewer = (r) => {
+    closeViewer();
+    const panel = livePanel({ api, recordingId: r.id, title: r.source_name, atLiveEdge: r.live_status === 'live',
+      onClose: () => { closeViewer(); live.querySelector(`[data-key="watch-${r.id}"]`)?.focus(); } });
+    watching = { id: r.id, panel };
+    replace(viewer, h('section', { class: 'card', 'aria-labelledby': 'h-viewer' },
+      h('h2', { id: 'h-viewer' }, `Proxy en direct — ${r.source_name}`), panel.node,
+      h('p', { class: 'help' }, 'Aperçu provisoire en H.264 créé pendant la réception (quelques secondes de retard). Le fichier reçu est enregistré tel quel ; vignette et proxy définitif suivent dans la médiathèque.')));
+    viewer.querySelector('video')?.focus();
   };
 
   const chips = (counts) => h('ul', { class: 'chips', 'aria-label': 'Enregistrements par état' },
@@ -311,7 +348,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   replace(main, pageHeader('Ingest', newBtn),
     h('p', { class: 'help' }, 'Réception de vidéos en direct via SRT. Chaque flux reçu est enregistré tel quel, puis déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
       admin ? '' : ' Seuls les administrateurs configurent les sources.'),
-    msg, formHost, live);
+    msg, formHost, viewer, live);
   await load();
-  return () => clearTimeout(timer);
+  return () => { clearTimeout(timer); watching?.panel.destroy(); };
 }

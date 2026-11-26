@@ -1,8 +1,10 @@
-"""Worker FFmpeg : lit la file « derive » et produit vignette JPEG et proxy vidéo."""
+"""Worker FFmpeg : lit la file « derive » et produit vignette JPEG, proxy vidéo, format pivot et proxy en
+direct des ingests (tâche « live », voir mam.live)."""
 import logging
 import os
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -14,7 +16,8 @@ from mam.config import get_settings
 from mam.db import get_session
 from mam.logs import configure_logging
 from mam.indexer.probe import ProbeError, run_ffprobe
-from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus
+from mam import live
+from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus, IngestRecording
 from mam.pivot import get_pivot_settings
 from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
@@ -49,7 +52,8 @@ class Transcoder:
                  probe: Callable[[str, int], dict] = run_ffprobe,
                  workspace: Callable | None = None, pivot_timeout: int = 7200,
                  pivot_max_bytes: int = 20 * 1024 ** 3, pivot_min_free_bytes: int = 5 * 1024 ** 3,
-                 work_root: str | None = None, free_bytes: Callable[[str], int] | None = None):
+                 work_root: str | None = None, free_bytes: Callable[[str], int] | None = None,
+                 live_timeout: int = 4 * 3600 + 600, live_idle_seconds: int = 20, live_poll_seconds: float = 1.0):
         self.session_factory = session_factory
         self.storage = storage
         self.queue = queue
@@ -64,9 +68,21 @@ class Transcoder:
         self.pivot_min_free_bytes = pivot_min_free_bytes
         self.work_root = work_root or tempfile.gettempdir()
         self.free_bytes = free_bytes or (lambda path: shutil.disk_usage(path).free)
+        self.live_timeout = live_timeout
+        self.live_idle_seconds = live_idle_seconds
+        self.live_poll_seconds = live_poll_seconds
+        self.live_start_timeout = max(60, 3 * live_idle_seconds)   # attente des premières données reçues
 
     def handle(self, task: Task) -> None:
         """Traite une tâche et la confirme ou la signale en échec. Ne lève pas d'exception métier."""
+        if task.type == "live":            # proxy en direct : jamais retenté (le direct est passé), voir process_live
+            try:
+                self.process_live(task.asset_id)
+            except Exception:
+                log.exception("proxy en direct de %s en échec", task.asset_id)
+                self._live_state(task.asset_id, "failed", "erreur interne du proxy en direct")
+            self.queue.ack(task)
+            return
         try:
             self.process(task.asset_id, DerivativeKind(task.type))
         except Exception as exc:  # erreur transitoire : stockage, base, délai FFmpeg…
@@ -125,6 +141,8 @@ class Transcoder:
             deriv.size_bytes, deriv.width, deriv.height = size, width, height
             db.commit()
             log.info("%s de %s prêt (%dx%s, %d octets)", kind.value, asset_id, width or 0, height, size)
+            if kind is DerivativeKind.PROXY:
+                self._drop_live_proxy(db, asset.id)
 
     def process_pivot(self, asset_id: str) -> None:
         """Format pivot choisi dans les paramètres. Original conservé ; source déjà au format pivot : l'original
@@ -198,6 +216,143 @@ class Transcoder:
             db.commit()
             self._drop_old(old_key, old_uses_original, deriv.storage_key)
             log.info("pivot de %s prêt (%s, %d octets)", asset_id, prof.id, size)
+
+    # --- Proxy en cours de création (ingest en direct) -----------------------------------------------
+    def process_live(self, recording_id: str) -> None:
+        """Suit l'enregistrement pendant la réception et publie les segments HLS au fur et à mesure.
+        Démarré après la fin de la réception (file saturée) : abandonné, le proxy définitif suffit."""
+        rid = uuid.UUID(recording_id)
+        with self.session_factory() as db:
+            r = db.get(IngestRecording, rid)
+            if r is None or r.live_status not in live.ACTIVE:
+                return
+            if r.status != "receiving":
+                resumed = r.live_status == "live"
+                r.live_status = "failed" if resumed else "skipped"
+                r.live_error = ("proxy en direct interrompu (redémarrage du service)" if resumed else
+                                "réception terminée avant qu'une place FFmpeg se libère : le proxy sera disponible "
+                                "après l'enregistrement")
+                db.commit()
+                return
+            local_path = r.local_path
+            r.live_status, r.live_error, r.live_segments = "live", None, []
+            db.commit()
+        # L'enregistreur analyse le flux avant d'écrire ses premiers octets : FFmpeg ne démarre qu'une fois des
+        # données reçues (sinon il échouerait sur un fichier vide). Compteur lu en base : valable aussi quand
+        # le fichier n'est visible que du conteneur du job.
+        if not self._wait_first_bytes(rid):
+            return
+        if getattr(self.ffmpeg, "input_root", None):          # conteneur dédié : enregistrement monté sur /input
+            src, extra = f"{self.ffmpeg.input_root}/{os.path.basename(local_path)}", {"input_dir": str(rid)}
+        else:
+            src, extra = local_path, {}
+        published: dict = {"init": False, "durations": []}
+        error = None
+        with self.workspace() as work:
+            done = threading.Event()
+
+            def publisher() -> None:
+                while not done.wait(self.live_poll_seconds):
+                    try:
+                        self._publish_live(rid, work, published)
+                    except Exception:
+                        log.warning("segments du proxy en direct non publiés (nouvel essai)", exc_info=True)
+            thread = threading.Thread(target=publisher, name=f"live-{rid}", daemon=True)
+            thread.start()
+            try:
+                self.ffmpeg(live.live_args(src, work, self.profile, self.live_idle_seconds), self.live_timeout, **extra)
+            except Exception as exc:                          # FFmpeg, lanceur, délai : ce qui est publié reste lisible
+                error = str(exc)[:500] or type(exc).__name__
+            finally:
+                done.set()
+                thread.join(30)
+            try:
+                self._publish_live(rid, work, published)
+            except Exception as exc:
+                error = error or f"publication des derniers segments impossible : {exc}"
+        if error is None and not published["durations"]:
+            error = "aucun segment produit (flux sans vidéo lisible ?)"
+        if error is None:
+            with self.session_factory() as db:
+                r = db.get(IngestRecording, rid)
+                if r is not None and r.status == "receiving":   # FFmpeg arrêté sur silence, réception toujours ouverte
+                    error = (f"aucune donnée reçue pendant {self.live_idle_seconds} s : proxy en direct arrêté "
+                             "(l'enregistrement continue, le proxy définitif suivra)")
+        self._live_state(rid, "failed" if error else "complete", error)
+        log.info("proxy en direct de %s terminé (%d segments)", rid, len(published["durations"]),
+                 extra={"recording_id": str(rid), "error": error})
+
+    def _wait_first_bytes(self, rid: uuid.UUID) -> bool:
+        deadline = time.monotonic() + self.live_start_timeout
+        while True:
+            with self.session_factory() as db:
+                r = db.get(IngestRecording, rid)
+                if r is None:
+                    return False
+                if r.bytes_received >= live.MIN_START_BYTES:
+                    return True
+                if r.status != "receiving" or time.monotonic() > deadline:
+                    r.live_status = "skipped" if r.status != "receiving" else "failed"
+                    r.live_error = ("réception terminée avant les premières données" if r.status != "receiving"
+                                    else "aucune donnée reçue : proxy en direct abandonné")
+                    db.commit()
+                    return False
+            time.sleep(min(0.5, self.live_poll_seconds))
+
+    def _publish_live(self, rid: uuid.UUID, work: str, published: dict) -> None:
+        """Envoie au stockage objet les segments terminés pas encore publiés, dans l'ordre, puis enregistre
+        leurs durées (la liste servie au navigateur ne contient que des segments complets et envoyés)."""
+        playlist = os.path.join(work, live.PLAYLIST)
+        if not os.path.exists(playlist):
+            return
+        with open(playlist, encoding="utf-8", errors="replace") as f:
+            ready = live.parse_ffmpeg_playlist(f.read())
+        new = ready[len(published["durations"]):]
+        if not new:
+            return
+        if not published["init"]:
+            with open(os.path.join(work, live.INIT), "rb") as f:
+                self.storage.put(live.init_key(rid), f, "video/mp4")
+            published["init"] = True
+        for index, duration in new:
+            path = os.path.join(work, f"seg_{index:05d}.m4s")
+            with open(path, "rb") as f:
+                self.storage.put(live.segment_key(rid, index), f, "video/iso.segment")
+            published["durations"].append(round(duration, 3))
+            try:
+                os.remove(path)                               # disque du job borné : segment envoyé
+            except OSError:
+                pass
+        with self.session_factory() as db:
+            db.execute(update(IngestRecording).where(IngestRecording.id == rid)
+                       .values(live_segments=list(published["durations"])))
+            db.commit()
+
+    def _live_state(self, rid, status: str, error: str | None) -> None:
+        try:
+            with self.session_factory() as db:
+                r = db.get(IngestRecording, uuid.UUID(str(rid)))
+                if r is not None and r.live_status != "replaced":
+                    r.live_status, r.live_error = status, error
+                    # Enregistrement court : le proxy définitif peut être prêt avant la fin du job live.
+                    if status in ("complete", "failed") and r.asset_id and db.scalar(
+                            select(Derivative.id).where(Derivative.asset_id == r.asset_id,
+                                                        Derivative.kind == DerivativeKind.PROXY,
+                                                        Derivative.status == DerivativeStatus.READY)):
+                        live.drop_live(self.storage, r)
+                    db.commit()
+        except Exception:
+            log.exception("état du proxy en direct non enregistré")
+
+    def _drop_live_proxy(self, db: Session, asset_id: uuid.UUID) -> None:
+        """Proxy définitif prêt : les segments provisoires de l'ingest en direct sont supprimés."""
+        try:
+            for r in db.scalars(select(IngestRecording).where(IngestRecording.asset_id == asset_id,
+                                                              IngestRecording.live_status.in_(("complete", "failed")))):
+                live.drop_live(self.storage, r)
+            db.commit()
+        except Exception:
+            log.warning("segments du proxy en direct non supprimés", exc_info=True)
 
     def _drop_old(self, old_key: str | None, old_uses_original: bool, new_key: str, replaced_by_original: bool = False) -> None:
         """Ancien fichier pivot devenu inutile (autre extension, ou l'original sert désormais de pivot) : supprimé
@@ -315,7 +470,8 @@ def main() -> None:
 
 def _pivot_kwargs(s) -> dict:
     return {"pivot_timeout": s.pivot_timeout_seconds, "pivot_max_bytes": s.pivot_max_bytes,
-            "pivot_min_free_bytes": s.pivot_min_free_bytes}
+            "pivot_min_free_bytes": s.pivot_min_free_bytes,
+            "live_timeout": s.ingest_max_duration_seconds + 600, "live_idle_seconds": s.live_proxy_idle_seconds}
 
 
 def _docker_mode(s, queue, profile):

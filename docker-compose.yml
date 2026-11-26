@@ -137,6 +137,8 @@ services:
       FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}
       FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-600}
       PIVOT_TIMEOUT_SECONDS: ${PIVOT_TIMEOUT_SECONDS:-7200}   # format pivot : job plus long
+      INGEST_MAX_DURATION_SECONDS: ${INGEST_MAX_DURATION_SECONDS:-14400}   # proxy en direct : durée d'un enregistrement + 10 min
+      FFMPEG_INPUT_VOLUME: mam_ingestwork   # enregistrements d'ingest (lecture seule, un sous-dossier par job live)
       MAM_ENV: ${MAM_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     group_add: ["${DOCKER_GID:-999}"]   # groupe propriétaire du socket sur l'hôte : accès sans être root
@@ -208,6 +210,7 @@ services:
 
 volumes:
   ingestwork:
+    name: mam_ingestwork    # nom fixe (= nom Compose du projet « mam ») : le lanceur en monte un sous-dossier, en lecture seule, dans un job de proxy en direct
   mountercreds:
   ffmpegwork:
     name: mam-ffmpeg-work   # nom fixe : le lanceur le monte dans les conteneurs des jobs

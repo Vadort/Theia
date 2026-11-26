@@ -7,7 +7,9 @@ montages, ni les privilèges. Un worker compromis ne peut donc que lancer FFmpeg
 - image fixe (`FFMPEG_JOB_IMAGE`), point d'entrée `ffmpeg` ;
 - aucun réseau, système de fichiers en lecture seule (sauf `/tmp` en mémoire), utilisateur non root,
   toutes les capacités Linux retirées, `no-new-privileges` ;
-- un seul montage : le sous-dossier du job dans le volume de travail (`/work/<job>`), rien d'autre ;
+- un seul montage en écriture : le sous-dossier du job dans le volume de travail (`/work/<job>`) ; pour un
+  proxy en direct, en plus, le dossier d'un enregistrement d'ingest en **lecture seule** (`/input`,
+  `input_dir` = identifiant de l'enregistrement, sous-dossier du volume d'ingest) ; rien d'autre ;
 - limites CPU, mémoire, nombre de processus et durée ;
 - au plus `effective_limit` conteneurs à la fois (jamais plus de 8), en plus de la limite globale Redis ;
 - conteneur **toujours supprimé** à la fin (succès, échec, délai dépassé, appelant déconnecté) ; au
@@ -15,7 +17,7 @@ montages, ni les privilèges. Un worker compromis ne peut donc que lancer FFmpeg
 
 API (jeton `LAUNCHER_TOKEN` exigé, sauf /health) :
 - `GET /capacity` : limite effective et ressources du serveur ;
-- `POST /jobs` `{job_id, args, timeout_s}` : exécute le job ; réponse NDJSON en flux :
+- `POST /jobs` `{job_id, args, timeout_s, input_dir?}` : exécute le job ; réponse NDJSON en flux :
   `started`, puis `progress` (`out_time_us`), puis `done` (`exit_code`, `timed_out`, `error`) ;
 - `DELETE /jobs/{job_id}` : arrête et supprime le conteneur d'un job.
 """
@@ -40,6 +42,7 @@ from mam.logs import configure_logging
 log = logging.getLogger("mam.launcher")
 LABEL = "mam.ffmpeg-job"
 WORK_ROOT = "/work"
+INPUT_ROOT = "/input"   # enregistrement d'ingest lu par un proxy en direct (lecture seule)
 REAP_EVERY_SECONDS = 30
 
 
@@ -56,8 +59,12 @@ class Settings:
         self.cpus = float(_env("FFMPEG_CONTAINER_CPUS", "1"))
         self.memory = parse_memory(_env("FFMPEG_CONTAINER_MEMORY", "768m"))
         self.pids = int(_env("FFMPEG_CONTAINER_PIDS", "128"))
-        # Le format pivot (job long) a sa propre durée maximale : la plus grande des deux s'applique.
-        self.max_timeout = max(int(_env("FFMPEG_TIMEOUT_SECONDS", "600")), int(_env("PIVOT_TIMEOUT_SECONDS", "7200"))) + 60
+        # Le format pivot et le proxy en direct (jobs longs) ont leur propre durée maximale : la plus grande
+        # s'applique. Proxy en direct : durée maximale d'un enregistrement + 10 min.
+        self.max_timeout = max(int(_env("FFMPEG_TIMEOUT_SECONDS", "600")), int(_env("PIVOT_TIMEOUT_SECONDS", "7200")),
+                               int(_env("INGEST_MAX_DURATION_SECONDS", str(4 * 3600))) + 600) + 60
+        self.input_volume = _env("FFMPEG_INPUT_VOLUME", "mam_ingestwork")
+        self.input_root = INPUT_ROOT
         self.user = _env("FFMPEG_CONTAINER_USER", "10001:10001")
         self.work_root = _env("FFMPEG_WORK_ROOT", WORK_ROOT).rstrip("/")
 
@@ -113,6 +120,8 @@ class JobIn(BaseModel):
     job_id: uuid.UUID
     args: list[Annotated[str, Field(max_length=2048)]] = Field(min_length=1, max_length=64)
     timeout_s: int = Field(ge=1, le=86_400)
+    # Proxy en direct : dossier d'un enregistrement (identifiant), monté en lecture seule sur /input.
+    input_dir: uuid.UUID | None = None
 
 
 class Launcher:
@@ -130,12 +139,14 @@ class Launcher:
 
     # --- Validation et spécification ------------------------------------------------------------
     def validate(self, job: JobIn) -> list[str]:
-        prefix = f"{self.s.work_root}/{job.job_id}/"
+        prefixes = [f"{self.s.work_root}/{job.job_id}/"]
+        if job.input_dir is not None:
+            prefixes.append(f"{self.s.input_root}/")
         for arg in job.args:
             if "\x00" in arg:
                 raise HTTPException(422, "argument invalide")
-            # Tout chemin absolu doit rester dans le dossier du job (seul montage du conteneur).
-            if arg.startswith("/") and (not arg.startswith(prefix) or "/../" in arg or arg.endswith("/..")):
+            # Tout chemin absolu doit rester dans les montages du conteneur (dossier du job, entrée éventuelle).
+            if arg.startswith("/") and (not any(arg.startswith(p) for p in prefixes) or "/../" in arg or arg.endswith("/..")):
                 raise HTTPException(422, f"chemin hors du dossier du job : {arg[:80]}")
         return ["-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats", *job.args]
 
@@ -150,7 +161,9 @@ class Launcher:
                 "nano_cpus": int(self.s.cpus * 1e9),
                 # Seul montage : le sous-dossier du job (VolumeOptions.Subpath, Docker ≥ 26).
                 "mounts": [{"Type": "volume", "Source": self.s.work_volume, "Target": f"{self.s.work_root}/{job.job_id}",
-                            "ReadOnly": False, "VolumeOptions": {"Subpath": str(job.job_id)}}],
+                            "ReadOnly": False, "VolumeOptions": {"Subpath": str(job.job_id)}}]
+                + ([{"Type": "volume", "Source": self.s.input_volume, "Target": self.s.input_root, "ReadOnly": True,
+                     "VolumeOptions": {"Subpath": str(job.input_dir)}}] if job.input_dir is not None else []),
             },
         }
 

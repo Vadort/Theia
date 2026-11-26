@@ -56,6 +56,14 @@ class LocationOut(BaseModel):
     missing_since: datetime | None = Field(None, description="fichier absent du stockage au dernier scan")
 
 
+class LiveProxyOut(BaseModel):
+    recording_id: uuid.UUID
+    status: str = Field(description="live (en cours de création) | complete | failed (segments publiés lisibles)")
+    segments: int
+    duration_seconds: float
+    playlist: str = Field(description="liste HLS fMP4 (H.264/AAC)")
+
+
 class AssetDetailOut(AssetOut):
     error: str | None
     media_metadata: dict | None
@@ -68,6 +76,7 @@ class AssetDetailOut(AssetOut):
         return v or []
     updated_at: datetime
     derivatives: list[DerivativeOut]
+    live_proxy: LiveProxyOut | None = Field(None, description="proxy provisoire de l'ingest en direct, tant que le proxy définitif n'est pas prêt")
 
 
 class RetryOut(BaseModel):

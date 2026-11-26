@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from mam import live
 from mam.config import Settings, get_settings
 from mam.ingest import HEARTBEAT_KEY
 from mam.ingest.connectors import get_connector
@@ -161,7 +162,9 @@ class SourceWorker(threading.Thread):
             rec.set_state(self.source_id, "error", f"espace disque insuffisant pour recevoir ({free // 1024 ** 2} Mo libres)")
             return 30.0
         recording_id = uuid.uuid4()
-        path = os.path.join(s.ingest_work_root, f"{recording_id}.part")
+        # Un dossier par enregistrement : le job du proxy en direct le monte seul, en lecture seule.
+        path = live.recording_file(s.ingest_work_root, recording_id)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         spec = connector.capture_args(port, config, secret, path, max_seconds, max_bytes)
         rec.set_state(self.source_id, "listening", None)
         with self._lock:
@@ -234,6 +237,20 @@ class SourceWorker(threading.Thread):
         return 0
 
 
+def _remove_recording_file(path: str) -> None:
+    """Supprime le fichier reçu et son dossier d'enregistrement (s'il est vide). Un job de proxy en direct
+    qui lit encore le fichier le garde ouvert : la suppression ne l'interrompt pas."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    if os.path.basename(path) == "stream.ts":            # dossier propre à l'enregistrement (jamais la racine)
+        try:
+            os.rmdir(os.path.dirname(path))
+        except OSError:
+            pass
+
+
 def _int(value: str | None) -> int:
     try:
         return max(int(value or 0), 0)
@@ -286,12 +303,29 @@ class Recorder:
 
     # Enregistrements ------------------------------------------------------------------------------
     def start_recording(self, recording_id, source_id, name, protocol, folder_id, path, target=(None, None)) -> None:
+        live_on = self.settings.live_proxy_enabled
         with self.session() as db:
             db.add(IngestRecording(id=recording_id, source_id=source_id, source_name=name, protocol=protocol,
                                    folder_id=folder_id, status="receiving", local_path=path, asset_id=uuid.uuid4(),
-                                   started_at=utcnow(), storage_id=target[0], storage_subdir=target[1]))
+                                   started_at=utcnow(), storage_id=target[0], storage_subdir=target[1],
+                                   live_status="pending" if live_on else None))
             db.commit()
         log.info("ingest : réception commencée", extra={"source_id": str(source_id), "recording_id": str(recording_id)})
+        if live_on:
+            # Proxy en direct : tâche prioritaire, traitée dès qu'une place FFmpeg est libre. Jamais bloquant
+            # pour la réception (Redis indisponible : pas de proxy en direct, le proxy final suivra).
+            try:
+                self.queue.enqueue("derive", "live", str(recording_id), priority=True)
+            except Exception:
+                log.warning("ingest : proxy en direct non demandé (file indisponible)", exc_info=True)
+                self._live_unavailable(recording_id)
+
+    def _live_unavailable(self, recording_id) -> None:
+        with self.session() as db:
+            r = db.get(IngestRecording, recording_id)
+            if r is not None:
+                r.live_status, r.live_error = "failed", "file de tâches indisponible : pas de proxy en direct"
+                db.commit()
 
     def update_progress(self, recording_id, size: int, duration: float | None) -> None:
         with self.session() as db:
@@ -436,10 +470,7 @@ class Recorder:
         except Exception:
             log.exception("ingest : tâche d'indexation non créée (le rattrapage la reprendra)")
         if path:
-            try:
-                os.remove(path)
-            except FileNotFoundError:
-                pass
+            _remove_recording_file(path)
         log.info("ingest : média enregistré dans la médiathèque",
                  extra={"recording_id": str(r.id), "asset_id": str(r.asset_id)})
         return True
@@ -449,7 +480,7 @@ class Recorder:
         if path is None:
             pass
         elif os.path.exists(path) and os.path.getsize(path) == 0:
-            os.remove(path)
+            _remove_recording_file(path)
             r.local_path = None
         db.commit()
         log.warning("ingest : enregistrement en échec", extra={"recording_id": str(r.id), "reason": message})
