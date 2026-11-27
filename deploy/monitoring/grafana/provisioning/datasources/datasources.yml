@@ -21,7 +21,7 @@ datasources:
     jsonData:
       implementation: prometheus
       handleGrafanaManagedAlerts: false
-  - name: Logs MAM
+  - name: Logs Theia
     uid: mam-logs
     type: elasticsearch
     access: proxy

@@ -1,4 +1,4 @@
-// Paramètres (administrateurs) : format pivot du MAM — profil (MXF XDCAM HD422 par défaut) et génération
+// Paramètres (administrateurs) : format pivot de Theia — profil (MXF XDCAM HD422 par défaut) et génération
 // automatique pour les nouvelles vidéos (changer de profil ne retraite pas les médias existants) ; champs de
 // métadonnées descriptives (fields-admin.js).
 import { announce, busy, errorState, formMessage, h, loadingState, pageHeader, replace } from '../dom.js';

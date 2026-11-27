@@ -1,4 +1,4 @@
-# Supervision complète du MAM avec Grafana (facultatif) : métriques Prometheus des services et des
+# Supervision complète de Theia avec Grafana (facultatif) : métriques Prometheus des services et des
 # dépendances, conteneurs (cAdvisor) et hôte (node-exporter), alertes (Prometheus + Alertmanager), traces
 # (Jaeger) ; Grafana relie métriques, logs (Elasticsearch, pile docker-compose.logs.yml requise) et traces.
 #
@@ -18,7 +18,7 @@ x-otel: &otel
   OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-0.2}
 
 services:
-  # --- Services du MAM : métriques et traces activées ---------------------------------------------------
+  # --- Services de Theia : métriques et traces activées ---------------------------------------------------
   api:
     environment: *otel
   indexer:
@@ -109,7 +109,7 @@ services:
     image: oliver006/redis_exporter:v1.97.0
     environment:
       REDIS_ADDR: redis://redis:6379
-      REDIS_EXPORTER_CHECK_SINGLE_KEYS: mam:q:index,mam:q:derive,mam:q:search   # longueur des files du MAM
+      REDIS_EXPORTER_CHECK_SINGLE_KEYS: mam:q:index,mam:q:derive,mam:q:search   # longueur des files de Theia
     cpus: 0.1
     mem_limit: 64m
     restart: unless-stopped

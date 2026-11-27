@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sauvegarde du MAM (Docker Swarm ou Compose) : PostgreSQL (source de vérité) et, en option, les médias MinIO.
+# Sauvegarde de Theia (Docker Swarm ou Compose) : PostgreSQL (source de vérité) et, en option, les médias MinIO.
 # Swarm : à lancer sur le nœud « data » (conteneur mam_postgres local) ; sinon pile Compose du dossier.
 #   scripts/backup.sh                 dump PostgreSQL vérifié, rotation
 #   scripts/backup.sh --with-media    + archive du volume MinIO (originaux et dérivés)

@@ -2,7 +2,7 @@
 
 Mesures réalisées sur le serveur de déploiement (4 vCPU, 7,6 Go, Ubuntu 24.04, Docker 29), dans une pile
 **jetable et isolée** (`scripts/bench/compose.yml` : réseau interne, aucun port publié, ressources bornées),
-pendant que le MAM de production tournait sur la même machine (il est resté disponible : `/ready` en
+pendant que Theia de production tournait sur la même machine (il est resté disponible : `/ready` en
 5 à 15 ms pendant les mesures). Les chiffres absolus dépendent de cette charge ; la comparaison avant/après
 est faite dans les mêmes conditions, sur les mêmes données.
 
@@ -66,7 +66,7 @@ Le temps ne dépend plus de la taille du fichier (ffprobe ne lit que l'en-tête 
 
 Dans `media`, `libllvm19`, `libz3-4`, `mesa-libgallium` et `libgl1-mesa-dri` (≈ 200 Mo) sont retirés : aucun
 n'est lié par `ffmpeg` ni `ffprobe` (vérifié par `ldd`, contrôle intégré au build). Tous les traitements
-FFmpeg du MAM ont été exécutés dans l'image réduite (`ffmpeg_smoke.sh`) : ffprobe, proxy H.264/AAC,
+FFmpeg de Theia ont été exécutés dans l'image réduite (`ffmpeg_smoke.sh`) : ffprobe, proxy H.264/AAC,
 vignette, pivots MXF XDCAM HD422 et DNxHR HQ, ProRes 422, HLS fMP4 du proxy en direct, protocole SRT.
 
 Démarrage (import de l'API, médiane de 5 démarrages à froid) : 1 428 ms → 1 374 ms, soit l'ordre de la
@@ -78,7 +78,7 @@ chargement des bibliothèques (boto3, SQLAlchemy, Elasticsearch, OpenTelemetry).
 API démarrée avec racine en lecture seule (`--read-only`, `/tmp` en tmpfs), **aucune capacité Linux**
 (`CapEff = 0`), `no-new-privileges` : recherche, jobs, dépôt d'un fichier de 3 Mo (fichiers temporaires),
 suppression et métriques fonctionnent. Les manifests Kubernetes imposent désormais
-`readOnlyRootFilesystem: true` à tous les conteneurs du MAM (testé : `tests/test_deploy_manifests.py`).
+`readOnlyRootFilesystem: true` à tous les conteneurs de Theia (testé : `tests/test_deploy_manifests.py`).
 
 ## Non mesuré ici
 

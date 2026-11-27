@@ -1,4 +1,4 @@
-# Jaeger v2 (traces OpenTelemetry du MAM), piles Swarm et Compose : stockage en mémoire, 20 000 traces au plus.
+# Jaeger v2 (traces OpenTelemetry de Theia), piles Swarm et Compose : stockage en mémoire, 20 000 traces au plus.
 service:
   extensions: [jaeger_storage, jaeger_query, healthcheckv2]
   pipelines:

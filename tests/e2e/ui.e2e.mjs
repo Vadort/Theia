@@ -49,6 +49,7 @@ const shot = async (name) => { const { data } = await send('browsingContext.capt
 const text = () => js('document.querySelector("main").innerText');
 const fill = (sel, v) => js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', {bubbles:true})); return true; })()`);
 const click = (label, tag = 'button,a') => js(`(() => { const el = [...document.querySelectorAll(${JSON.stringify(tag)})].find(e => e.textContent.trim() === ${JSON.stringify(label)} && !e.disabled); if (!el) throw new Error('absent : ' + ${JSON.stringify(label)}); el.click(); return true; })()`);
+const countLabel = (label, sel = "button,a") => js(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => e.textContent.trim() === ${JSON.stringify(label)} && e.offsetParent !== null).length`);
 const has = (label, tag = 'button,a') => js(`[...document.querySelectorAll(${JSON.stringify(tag)})].some(e => e.textContent.trim() === ${JSON.stringify(label)})`);
 const h1 = () => js('document.querySelector("h1")?.textContent');
 async function login(email, password = 'demo-mot-de-passe') {
@@ -66,7 +67,7 @@ await send('browsingContext.setViewport', { context, viewport: { width: 1280, he
 await send('browsingContext.navigate', { context, url: `${BASE}/`, wait: 'complete' });
 
 await step('Premier démarrage : configuration initiale → premier administrateur créé depuis l’interface', async () => {
-  await waitFor('location.hash.startsWith("#/setup") && document.querySelector("h1")?.textContent === "Configuration initiale du MAM"', 'page de configuration');
+  await waitFor('location.hash.startsWith("#/setup") && document.querySelector("h1")?.textContent === "Configuration initiale de Theia"', 'page de configuration');
   await waitFor('document.activeElement?.type === "email"', 'focus e-mail');
   await shot('00-configuration-initiale');
   await fill('main form input[type=email]', 'admin@demo.local');
@@ -78,6 +79,7 @@ await step('Premier démarrage : configuration initiale → premier administrate
     for (const el of [p, c]) { el.value = 'demo-mot-de-passe'; el.dispatchEvent(new Event('input', {bubbles: true})); }
     document.querySelector('main form').requestSubmit(); return true; })()`);
   await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'connecté comme administrateur');
+  assert(await js('document.querySelector(".sidebar .brand .brand-name")?.textContent === "Theia" && document.title === "Accueil — Theia"'), 'nom Theia absent de la navigation ou du titre');
   assert((await headerLabels()).includes('Utilisateurs'), 'lien administrateur absent');
   const st = await js('fetch("/setup/status").then(r => r.json()).then(j => j.needs_setup)');
   assert(st === false, 'configuration toujours ouverte');
@@ -87,7 +89,20 @@ await step('Accès sans session → page de connexion, focus sur l’e-mail', as
   await go('#/');
   await waitFor('location.hash.startsWith("#/login")', 'redirection');
   await waitFor('document.activeElement?.name === "email"', 'focus e-mail');
+  // Identité Theia : titre de l'onglet, volet de présentation, titre et champs étiquetés, aucune ancienne appellation
+  assert(await js('document.title') === 'Connexion — Theia', `titre de l’onglet : ${await js('document.title')}`);
+  assert(await js('document.querySelector(".auth-hero .auth-name")?.textContent === "Theia" && Boolean(document.querySelector(".auth-hero svg.logo"))'), 'identité Theia absente');
+  assert(await js('document.querySelector("h1#page-title")?.textContent === "Connexion" && document.querySelector(".auth-panel")?.getAttribute("aria-labelledby") === "page-title"'), 'titre de la connexion');
+  assert(await js('[...document.querySelectorAll(".auth-card input")].every(i => i.labels && i.labels.length === 1)'), 'champ sans étiquette');
+  assert(await js('!/\\bMAM\\b/.test(document.body.innerText) && !/\\bMAM\\b/.test(document.title)'), 'ancienne appellation visible');
   await shot('01-connexion');
+  // Mobile : volets empilés (présentation compacte puis formulaire), sans défilement horizontal
+  await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
+  await waitFor('document.querySelector(".auth-hero").getBoundingClientRect().bottom <= document.querySelector(".auth-panel").getBoundingClientRect().top + 1', 'volets empilés sur mobile');
+  assert(await js('document.documentElement.scrollWidth <= window.innerWidth'), 'défilement horizontal (connexion mobile)');
+  assert(await js('document.querySelector(".auth-card input[name=email]").getBoundingClientRect().top < window.innerHeight'), 'formulaire hors de l’écran sur mobile');
+  await shot('01b-connexion-mobile');
+  await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
 });
 await step('Mauvais mot de passe → message clair', async () => {
   await login('contrib@demo.local', 'faux');
@@ -128,7 +143,9 @@ await step('Organisation : accueil (recherche, médias, jobs, dossiers) et reche
   await go('#/');
   await waitFor('document.querySelector("h1")?.textContent === "Accueil" && document.querySelector(\'a[href="#/jobs?status=failed"]\') && document.querySelector(\'a[href="#/library?status=indexed"]\')', 'accueil chargé (médias et jobs)');
   const t = await text();
-  for (const s of ['Rechercher', 'Médias', 'Jobs', 'Dossiers', 'Derniers médias', 'Services']) assert(t.includes(s), `section « ${s} » absente`);
+  for (const s of ['Médias', 'Jobs', 'Dossiers', 'Derniers médias', 'Services']) assert(t.includes(s), `section « ${s} » absente`);
+  // une seule commande de recherche : le champ de l'en-tête (plus de second champ sur l'accueil)
+  assert(await js('document.querySelectorAll("form[role=search]").length === 1 && !document.querySelector("#hub-search") && Boolean(document.querySelector("#global-search"))'), 'recherche en double sur l’accueil');
   assert(await js('Boolean([...document.querySelectorAll(".folder-list a")].find(a => a.textContent.includes("Actualités") && a.textContent.includes("Modification")))'), 'dossier et niveau d’accès absents');
   assert(!t.includes('n’expose pas encore'), 'ancien message « API manquante » encore affiché');
   await shot('03b-accueil');
@@ -155,6 +172,15 @@ await step('Bibliothèque : liste, vignettes, filtre statut, recherche', async (
   await waitFor('document.querySelectorAll("tbody tr").length === 1 && document.querySelector("tbody").innerText.includes("casse")', 'filtre');
   await go('#/library?q=introuvable-xyz');
   await waitFor('document.querySelector("main").innerText.includes("Aucun média ne correspond")', 'état vide');
+  assert(await countLabel('Effacer les filtres') === 1, '« Effacer les filtres » en double (barre de filtres et état vide)');
+  // « Déposer ici » seulement dans un dossier ; à la racine, le bouton « Déposer » de l'en-tête suffit
+  await go('#/library?view=list');
+  await waitFor('document.querySelectorAll("tbody tr").length === 3', 'liste (racine)');
+  assert(await countLabel('Déposer ici') === 0 && await countLabel('Déposer') === 1, 'dépôt en double à la racine des médias');
+  const actuId = await js('fetch("/folders", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)');
+  await go(`#/library?folder=${actuId}&view=list`);
+  await waitFor('document.querySelector("h1")?.textContent.includes("Actualités")', 'dossier Actualités');
+  assert(await countLabel('Déposer ici') === 1, '« Déposer ici » absent dans un dossier');
 });
 await step('Fiche média : dérivés prêts, actions selon les droits (éditeur : pas de suppression)', async () => {
   await go(`#/assets/${goodId}`);
@@ -229,6 +255,11 @@ await step('Opérateur : aperçu sans quitter la liste (clavier), timecode et im
 });
 await step('Jobs : liste, relance par clic droit, menu au clavier, bouton sans clic droit', async () => {
   assert((await navLabels()).includes('Jobs'), 'entrée « Jobs » absente du menu');
+  // Fiche d'un média dont seuls des jobs ont échoué : relance sur chaque ligne de « Traitements », pas de bouton global en double
+  const retId = await js('fetch("/assets?q=Reportage%20%C3%A0%20retraiter", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(d => d.items[0].id)');
+  await go(`#/assets/${retId}`);
+  await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Relancer le proxy") && [...document.querySelectorAll("button")].some(b => b.textContent === "Relancer la vignette")', 'relances par job sur la fiche');
+  assert(!(await has('Relancer le traitement')), '« Relancer le traitement » en double des relances par job');
   await go('#/jobs');
   const rowSel = (kind) => `[...document.querySelectorAll("tr.job-row")].find(r => r.innerText.includes("Reportage à retraiter") && r.innerText.includes(${JSON.stringify(kind)}))`;
   await waitFor(`${rowSel('Proxy vidéo')}?.querySelector(".badge-failed") && ${rowSel('Vignette')}?.querySelector(".badge-failed")`, 'deux jobs en échec');
@@ -501,6 +532,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await go('#/ingest');
   await waitFor('document.querySelector("#new-source")', 'page Ingest');
   await waitFor('document.querySelector("main").innerText.includes("Aucune source SRT") && document.querySelector("#h-dest")', 'état vide des sources et destinations');
+  assert(await countLabel('Nouvelle source SRT') === 1, '« Nouvelle source SRT » en double (en-tête et état vide)');
   await js('document.querySelector("#new-source").click(); true');
   await waitFor('document.activeElement?.id === "src-name"', 'formulaire de source');
   const PASS = 'phrase-secrete-e2e-42';
@@ -527,6 +559,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   assert(addr.startsWith('srt://127.0.0.1:19600?mode=caller'), `adresse : ${addr}`);
   assert(!(await js(`document.documentElement.outerHTML.includes(${JSON.stringify(PASS)})`)), 'phrase secrète présente dans la page');
   assert(await js('[...document.querySelectorAll("#h-dest ~ .table-wrap tbody tr")].some(r => r.innerText.includes("Plateau test") && r.innerText.includes("Actualités") && r.innerText.includes("MPEG-TS"))'), 'destination non affichée');
+  assert(await countLabel('Changer') === 0 && await countLabel('Modifier') === 1, 'modification de la source en double (carte et tableau des destinations)');
   await shot('14b-ingest-en-ecoute');
   const sender = spawn('ffmpeg', ['-nostdin', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=duration=30:size=320x240:rate=25',
     '-f', 'lavfi', '-i', 'sine=duration=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
@@ -578,6 +611,7 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await go('#/storages');
   await waitFor('document.querySelector("#new-storage")', 'page Stockage');
   await waitFor('document.querySelector("main").innerText.includes("Aucun stockage connecté")', 'état vide des stockages');
+  assert(await countLabel('Ajouter un stockage') === 1, '« Ajouter un stockage » en double (en-tête et état vide)');
   await js('document.querySelector("#new-storage").click(); true');
   await waitFor('document.activeElement?.name === "sto-protocol" && document.activeElement.value === "smb"', 'parcours guidé : type de stockage');
   const PASS = 'mot-de-passe-nas-e2e';
@@ -914,7 +948,9 @@ await step('Fiche : renommer le média, déposer une nouvelle version (historiqu
   await waitFor(`fetch('/assets/${id}', ${auth}).then(r => r.json()).then(a => a.status === 'indexed' && a.derivatives.filter(d => ['thumbnail', 'proxy'].includes(d.kind) && d.status === 'ready').length === 2)`,
     'v2 indexée, vignette et proxy refaits', 60000);
   await waitFor('document.querySelector("main video") && document.querySelectorAll(".versions tbody tr").length === 2', 'aperçu et historique à jour');
-  const sizes = await js(`Promise.all([...document.querySelectorAll('.versions a[download]')].map(a => fetch(a.href).then(r => r.ok ? r.arrayBuffer() : null).then(b => b && b.byteLength))).then(x => x.join())`);
+  // version actuelle : bouton « Télécharger l'original » seulement ; version précédente : lien dans l'historique
+  assert(await js('document.querySelectorAll(".versions a[download]").length === 1 && document.querySelector(".versions tr.is-current").innerText.includes("Bouton « Télécharger l’original »")'), 'téléchargement de la version actuelle en double');
+  const sizes = await js(`Promise.all([...document.querySelectorAll('.versions a[download]'), [...document.querySelectorAll('a')].find(a => a.textContent === 'Télécharger l’original')].map(a => fetch(a.href).then(r => r.ok ? r.arrayBuffer() : null).then(b => b && b.byteLength))).then(x => x.join())`);
   assert(/^\d+,\d+$/.test(sizes) && !sizes.split(',').includes('0'), `téléchargement des versions : ${sizes}`);
   await shot('06e-versions');
 });
@@ -923,7 +959,7 @@ await step('Documentation de l’API : Swagger UI servie par l’API (sans CDN),
   const token = await js('sessionStorage.getItem("mam.session")');
   await send('browsingContext.navigate', { context, url: `${origin}/docs`, wait: 'complete' });
   try {
-  await waitFor('document.querySelector(".swagger-ui .info .title")?.textContent.includes("MAM API")', 'Swagger UI affichée', 20000);
+  await waitFor('document.querySelector(".swagger-ui .info .title")?.textContent.includes("Theia API")', 'Swagger UI affichée', 20000);
   await waitFor('document.querySelectorAll(".opblock-tag-section").length >= 10', 'groupes d’opérations (tags)');
   assert(await js('[...document.scripts].every(s => !s.src || s.src.startsWith(location.origin))'), 'script externe chargé');
   assert(await js('document.querySelector(".scheme-container .authorize") !== null'), 'bouton Authorize');

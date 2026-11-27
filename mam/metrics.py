@@ -1,4 +1,4 @@
-"""Métriques Prometheus du MAM (bibliothèque prometheus_client).
+"""Métriques Prometheus de Theia (bibliothèque prometheus_client).
 
 Deux familles :
 - **compteurs de processus** (chaque service, sur son propre port `METRICS_PORT`) : tâches traitées par
@@ -28,7 +28,7 @@ QUEUES = ("index", "derive", "search")
 DURATION_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400)
 HTTP_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
 
-BUILD_INFO = Gauge("mam_build_info", "Service MAM démarré (1), avec son nom", ["service"])
+BUILD_INFO = Gauge("mam_build_info", "Service Theia démarré (1), avec son nom", ["service"])
 
 # --- Files de tâches et workers --------------------------------------------------------------------
 TASKS = Counter("mam_tasks_total", "Tâches terminées par file, type et issue (done, retry, abandoned)",
@@ -94,7 +94,7 @@ def _age(dt: datetime | None, now: float) -> float:
 
 
 class StateCollector:
-    """État partagé du MAM (files Redis, PostgreSQL), calculé à la demande et mis en cache."""
+    """État partagé de Theia (files Redis, PostgreSQL), calculé à la demande et mis en cache."""
 
     def __init__(self, session_factory, redis_client, ttl: float | None = None, visibility_timeout: int = 900,
                  clock=time.time):

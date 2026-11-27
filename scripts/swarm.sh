@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exploitation du MAM sur Docker Swarm (pile « mam »). Procédure complète : docs/deployment.md.
+# Exploitation de Theia sur Docker Swarm (pile « mam »). Procédure complète : docs/deployment.md.
 #
 #   scripts/swarm.sh label NŒUD [data] [media]     étiquettes de placement (mam.data / mam.media)
 #   scripts/swarm.sh build [TAG]                   images runtime / media / mounter (+ push si MAM_REGISTRY)

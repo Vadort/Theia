@@ -1,6 +1,6 @@
 {
   "uid": "mam-api",
-  "title": "MAM — API",
+  "title": "Theia — API",
   "description": "Requêtes, erreurs et latences de l'API, par route (modèle de chemin).",
   "tags": [
     "mam"
@@ -17,7 +17,7 @@
   "timezone": "browser",
   "links": [
     {
-      "title": "Tableaux de bord MAM",
+      "title": "Tableaux de bord Theia",
       "type": "dashboards",
       "tags": [
         "mam"
@@ -685,7 +685,7 @@
   "annotations": {
     "list": [
       {
-        "name": "Alertes MAM",
+        "name": "Alertes Theia",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"

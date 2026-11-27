@@ -10,8 +10,8 @@ Elasticsearch (compte `elastic`, ES_PASSWORD) :
 - `mam-grafana` : lecture seule de logs-mam-* et santé du cluster (source de logs de Grafana) ;
 - `mam-es-monitor` : statistiques du cluster et des index (exporter Prometheus) ;
 - politique de rétention `mam-logs` (LOGS_RETENTION_DAYS, défaut 7) et modèle d'index logs-mam-*.
-PostgreSQL (compte du MAM, DATABASE_URL) : rôle `mam_monitor` membre de pg_monitor (statistiques seulement).
-Kibana : import de la vue de données, des recherches et du tableau de bord « MAM — logs » (KIBANA_OBJECTS).
+PostgreSQL (compte de Theia, DATABASE_URL) : rôle `mam_monitor` membre de pg_monitor (statistiques seulement).
+Kibana : import de la vue de données, des recherches et du tableau de bord « Theia — logs » (KIBANA_OBJECTS).
 """
 import base64
 import json
@@ -34,8 +34,8 @@ ROLES = {
     "mam_cluster_info": {"cluster": ["monitor"]},
 }
 USERS = {   # utilisateur → (variable du mot de passe, rôles, nom complet)
-    "mam-filebeat": ("FILEBEAT_PASSWORD", ["mam_logs_writer"], "Filebeat MAM"),
-    "mam-logs": ("KIBANA_USER_PASSWORD", ["kibana_admin", "mam_logs_reader"], "Consultation des logs MAM"),
+    "mam-filebeat": ("FILEBEAT_PASSWORD", ["mam_logs_writer"], "Filebeat Theia"),
+    "mam-logs": ("KIBANA_USER_PASSWORD", ["kibana_admin", "mam_logs_reader"], "Consultation des logs Theia"),
     "mam-grafana": ("GRAFANA_ES_PASSWORD", ["mam_logs_reader", "mam_cluster_info"], "Grafana (lecture des logs)"),
     "mam-es-monitor": ("ES_MONITOR_PASSWORD", ["mam_es_monitor"], "Exporter Prometheus Elasticsearch"),
 }
@@ -107,7 +107,7 @@ def setup_elasticsearch(es: Http, retention_days: int, sleep=time.sleep) -> None
         "composed_of": ["logs@mappings", "logs@settings", "ecs@mappings"],
         "ignore_missing_component_templates": ["logs@mappings", "logs@settings", "ecs@mappings"],
         "template": {"settings": {"index.lifecycle.name": "mam-logs", "index.number_of_replicas": 0}},
-        "_meta": {"description": "Logs des conteneurs MAM (Filebeat), voir mam/observability_setup.py"}})[0])
+        "_meta": {"description": "Logs des conteneurs Theia (Filebeat), voir mam/observability_setup.py"}})[0])
 
 
 def setup_postgres(database_url: str, connect=None) -> None:

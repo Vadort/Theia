@@ -55,3 +55,34 @@ export function icon(name, { size = 18, cls = '' } = {}) {
 }
 
 export const ICON_NAMES = Object.keys(PATHS);
+
+// Logo Theia : un œil (contour), son iris et un point de lumière (Theia, titanide de la vue et de la lumière).
+// Mêmes tracés que favicon.svg. Couleurs par la feuille de style (.logo-eye, .logo-iris, .logo-light).
+export const LOGO_SHAPES = {
+  eye: 'M3 16c3.6-6.2 8-9.3 13-9.3S25.4 9.8 29 16c-3.6 6.2-8 9.3-13 9.3S6.6 22.2 3 16z',
+  iris: { cx: 16, cy: 16, r: 5.4 },
+  light: { cx: 17.8, cy: 14.2, r: 2 },
+};
+
+/** Logo décoratif (le nom « Theia » est toujours écrit à côté). */
+export function logo({ size = 28 } = {}) {
+  if (typeof document === 'undefined') return null;
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 32 32');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.setAttribute('class', 'logo');
+  const eye = document.createElementNS(NS, 'path');
+  eye.setAttribute('d', LOGO_SHAPES.eye);
+  eye.setAttribute('class', 'logo-eye');
+  const circle = (c, cls) => {
+    const el = document.createElementNS(NS, 'circle');
+    for (const [k, v] of Object.entries(c)) el.setAttribute(k, String(v));
+    el.setAttribute('class', cls);
+    return el;
+  };
+  svg.append(eye, circle(LOGO_SHAPES.iris, 'logo-iris'), circle(LOGO_SHAPES.light, 'logo-light'));
+  return svg;
+}

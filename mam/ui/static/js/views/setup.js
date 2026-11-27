@@ -1,6 +1,7 @@
 // Configuration initiale : création du premier administrateur. Accessible seulement tant que l'API
 // indique qu'aucun administrateur n'existe ; l'API refuse de toute façon (409) une fois la configuration faite.
 import { busy, errorState, field, formMessage, h, markInvalid, replace, setPageTitle } from '../dom.js';
+import { authLayout } from '../auth-layout.js';
 import { loadSession } from '../store.js';
 
 export async function render({ api, main, navigate, state }) {
@@ -51,9 +52,8 @@ export async function render({ api, main, navigate, state }) {
     }
   });
 
-  replace(main, h('div', { class: 'login' },
-    h('h1', { id: 'page-title', tabindex: '-1' }, 'Configuration initiale du MAM'),
+  replace(main, authLayout({ heading: 'Configuration initiale de Theia', content: [
     h('p', { class: 'notice', role: 'status' },
       'Aucun administrateur n’existe encore. Créez le premier compte administrateur ; cette page sera ensuite fermée définitivement. Les autres comptes se créent depuis « Utilisateurs ».'),
-    form));
+    form] }));
 }

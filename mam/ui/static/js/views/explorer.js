@@ -1,6 +1,6 @@
 // Dossiers : explorateur familier. Arborescence (icônes, clavier), contenu du dossier (sous-dossiers puis
 // médias), création, renommage, suppression selon les droits renvoyés par l'API, classement des médias par
-// glisser-déposer (ou « Déplacer vers… » au clavier). Un déplacement ne change que le dossier dans le MAM :
+// glisser-déposer (ou « Déplacer vers… » au clavier). Un déplacement ne change que le dossier dans Theia :
 // le fichier physique, ses métadonnées, son historique et son emplacement sur un stockage sont conservés.
 // Confirmation seulement pour les déplacements sensibles (plusieurs médias, ou accès différents).
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
@@ -157,7 +157,7 @@ export async function render(ctx) {
       if (needsConfirmation(assets.length, impact)) {
         const ok = await confirmDialog({ title: `Déplacer ${assets.length > 1 ? `${assets.length} médias` : `« ${assets[0].title} »`} vers « ${target.name} » ?`,
           message: `De « ${pathLabel(sourceId)} » vers « ${pathLabel(targetId)} ».`,
-          consequences: [...impactLines(impact), 'Seul le classement change dans le MAM : le fichier physique n’est ni déplacé ni modifié ; métadonnées, historique et emplacement sur le stockage sont conservés.'],
+          consequences: [...impactLines(impact), 'Seul le classement change dans Theia : le fichier physique n’est ni déplacé ni modifié ; métadonnées, historique et emplacement sur le stockage sont conservés.'],
           confirmLabel: 'Déplacer', danger: false });
         if (!ok) { announce('Déplacement annulé.'); return; }
       }

@@ -1,6 +1,6 @@
 {
   "uid": "mam-queues",
-  "title": "MAM — Files de tâches et workers",
+  "title": "Theia — Files de tâches et workers",
   "description": "Files Redis (index, derive, search) : attente, en cours, abandons, tâches bloquées, débit, durées.",
   "tags": [
     "mam"
@@ -17,7 +17,7 @@
   "timezone": "browser",
   "links": [
     {
-      "title": "Tableaux de bord MAM",
+      "title": "Tableaux de bord Theia",
       "type": "dashboards",
       "tags": [
         "mam"
@@ -824,7 +824,7 @@
   "annotations": {
     "list": [
       {
-        "name": "Alertes MAM",
+        "name": "Alertes Theia",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"

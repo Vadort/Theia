@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Génère les tableaux de bord Grafana du MAM (dashboards/*.json) à partir de cette description unique.
+"""Génère les tableaux de bord Grafana de Theia (dashboards/*.json) à partir de cette description unique.
 
     python3 deploy/monitoring/build_dashboards.py          # régénère deploy/monitoring/grafana/dashboards/
     python3 deploy/monitoring/build_dashboards.py --check  # échoue s'ils ne sont pas à jour
@@ -66,7 +66,7 @@ def service_links(label: str = "app") -> list:
 
 def dash_links() -> list:
     return [
-        {"title": "Tableaux de bord MAM", "type": "dashboards", "tags": TAGS, "asDropdown": True, "includeVars": True, "keepTime": True},
+        {"title": "Tableaux de bord Theia", "type": "dashboards", "tags": TAGS, "asDropdown": True, "includeVars": True, "keepTime": True},
         {"title": "Logs (Grafana)", "type": "link", "icon": "doc", "url": explore_logs("*"), "keepTime": False},
         {"title": "Erreurs (Grafana)", "type": "link", "icon": "bolt", "url": explore_logs("log.level:(error OR critical)")},
         {"title": "Kibana", "type": "link", "icon": "external link", "targetBlank": True, "url": "${kibana_url}/app/discover"},
@@ -129,7 +129,7 @@ class Board:
                 {"name": "kibana_url", "label": "Kibana", "type": "constant",
                  "query": "__KIBANA_URL__", "hide": 2},
             ]},
-            "annotations": {"list": [{"name": "Alertes MAM", "datasource": PROM, "enable": True, "iconColor": "red",
+            "annotations": {"list": [{"name": "Alertes Theia", "datasource": PROM, "enable": True, "iconColor": "red",
                                       "expr": 'ALERTS{component="mam", alertstate="firing"}', "step": "60s",
                                       "titleFormat": "{{alertname}}", "textFormat": "{{summary}}", "useValueForTime": False}]},
         }
@@ -211,10 +211,10 @@ def limit(resource: str) -> str:
 # --- Tableaux de bord --------------------------------------------------------------------------------------
 
 def overview() -> dict:
-    b = Board("mam-overview", "MAM — Vue d'ensemble",
-              "Santé des services et dépendances du MAM, trafic API, files et retards, alertes en cours.")
+    b = Board("mam-overview", "Theia — Vue d'ensemble",
+              "Santé des services et dépendances de Theia, trafic API, files et retards, alertes en cours.")
     b.row("Santé des services")
-    b.add(stat("Services MAM", [target(f'max by (app) (up{{{NS}, job="$namespace/mam-services"}})', "{{app}}")],
+    b.add(stat("Services Theia", [target(f'max by (app) (up{{{NS}, job="$namespace/mam-services"}})', "{{app}}")],
                desc="Métriques lues par Prometheus (processus vivant). Lien : logs et traces du service.",
                steps=RED_GREEN, mappings=UP_MAP, links=service_links()), 12, 4)
     b.add(stat("Dépendances", [
@@ -231,7 +231,7 @@ def overview() -> dict:
     b.add(stat("Démarrés depuis moins d'1 h", [target(f'count((time() - container_start_time_seconds{{{NS}, pod!="", pod!="ffmpeg-job"}}) < 3600) or vector(0)', "conteneurs")],
                desc="Conteneurs (re)démarrés récemment : mise à jour, arrêt inattendu ou redémarrage.",
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}], unit="none"), 6, 4)
-    b.add(stat("Alertes MAM en cours", [target('count(ALERTS{component="mam", alertstate="firing"}) or vector(0)', "alertes")],
+    b.add(stat("Alertes Theia en cours", [target('count(ALERTS{component="mam", alertstate="firing"}) or vector(0)', "alertes")],
                steps=ZERO_OK, links=[{"title": "Voir les alertes", "url": "/alerting/list?search=component%3Dmam"}]), 6, 4)
     b.add(stat("État partagé lisible (API)", [target(f'min by (source) (mam_state_source_up{{{NS}}})', "{{source}}")],
                desc="L'API lit Redis et PostgreSQL pour les métriques d'état (files, retards).", steps=RED_GREEN, mappings=UP_MAP), 6, 4)
@@ -251,12 +251,12 @@ def overview() -> dict:
         target(f'max by (kind) (mam_derivative_oldest_pending_seconds{{{NS}}})', "{{kind}}", "B"),
         target(f'max(mam_search_outbox_oldest_seconds{{{NS}}})', "synchro recherche", "C")], "s"), 8, 7)
     b.row("Logs récents (Elasticsearch)")
-    b.add(logs_panel("Erreurs des services MAM", "log.level:(error OR critical)"), 24, 9)
+    b.add(logs_panel("Erreurs des services Theia", "log.level:(error OR critical)"), 24, 9)
     return b.build()
 
 
 def containers() -> dict:
-    b = Board("mam-containers", "MAM — Conteneurs et nœuds",
+    b = Board("mam-containers", "Theia — Conteneurs et nœuds",
               "CPU, mémoire, réseau, stockage, redémarrages et limites des conteneurs du namespace, et des nœuds.")
     C = f'{NS}, container!="", container!="POD"'
     b.row("CPU")
@@ -301,7 +301,7 @@ def containers() -> dict:
 
 
 def api() -> dict:
-    b = Board("mam-api", "MAM — API", "Requêtes, erreurs et latences de l'API, par route (modèle de chemin).")
+    b = Board("mam-api", "Theia — API", "Requêtes, erreurs et latences de l'API, par route (modèle de chemin).")
     R = f"mam_http_requests_total{{{NS}}}"
     b.row("Volume")
     b.add(ts("Requêtes par seconde, par route", [target(f'topk(10, sum by (route) (rate({R}[5m])))', "{{route}}")], "reqps"), 12, 8)
@@ -325,7 +325,7 @@ def api() -> dict:
 
 
 def queues() -> dict:
-    b = Board("mam-queues", "MAM — Files de tâches et workers",
+    b = Board("mam-queues", "Theia — Files de tâches et workers",
               "Files Redis (index, derive, search) : attente, en cours, abandons, tâches bloquées, débit, durées.")
     b.row("État des files")
     b.add(ts("En attente", [target(f'max by (queue) (mam_queue_tasks{{{NS}, state="pending"}})', "{{queue}}")], "short"), 8, 7)
@@ -354,7 +354,7 @@ def queues() -> dict:
 
 
 def video() -> dict:
-    b = Board("mam-video", "MAM — FFmpeg, proxys H.264 et vignettes",
+    b = Board("mam-video", "Theia — FFmpeg, proxys H.264 et vignettes",
               "Jobs FFmpeg par type de dérivé (vignette JPEG, proxy H.264/MP4, format pivot, proxy en direct HLS H.264), "
               "issues, durées, dérivés par statut et retards.")
     b.row("Jobs FFmpeg")
@@ -381,7 +381,7 @@ def video() -> dict:
     b.add(ts("Volume produit", [target(f'sum by (kind) (rate(mam_derivative_output_bytes_total{{{NS}}}[15m]))', "{{kind}}")], "Bps"), 12, 7)
     b.add(stat("Dérivés en échec", [target(f'max by (kind) (mam_derivatives{{{NS}, status="failed"}})', "{{kind}}")],
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
-               links=[{"title": "Page Jobs du MAM (relance)", "url": "/ui/#/jobs?status=failed"}]), 12, 7)
+               links=[{"title": "Page Jobs de Theia (relance)", "url": "/ui/#/jobs?status=failed"}]), 12, 7)
     b.row("Proxy en direct (ingest)")
     b.add(ts("Segments HLS publiés", [target(f'sum(rate(mam_live_segments_published_total{{{NS}}}[5m])) * 60', "segments / min")], "short"), 12, 6)
     b.add(ts("Proxys en direct par état", [target(f'max by (status) (mam_live_proxies{{{NS}}})', "{{status}}")], "short"), 12, 6)
@@ -390,7 +390,7 @@ def video() -> dict:
 
 
 def indexing() -> dict:
-    b = Board("mam-indexing", "MAM — Indexation, recherche et stockages",
+    b = Board("mam-indexing", "Theia — Indexation, recherche et stockages",
               "Indexation ffprobe, synchronisation Elasticsearch, scans des stockages SMB/NFS (indexation en place).")
     b.row("Indexation")
     b.add(ts("Médias par statut", [target(f'max by (status) (mam_assets{{{NS}}})', "{{status}}")], "short"), 8, 7)
@@ -422,8 +422,8 @@ def indexing() -> dict:
 
 
 def ingest() -> dict:
-    b = Board("mam-ingest", "MAM — Ingest", "Enregistrements des flux SRT, proxys en direct, service d'enregistrement.")
-    b.text("**Watchfolder** : non implémenté dans le MAM (aucune métrique). **Service d'ingest SRT** : une instance sur le "
+    b = Board("mam-ingest", "Theia — Ingest", "Enregistrements des flux SRT, proxys en direct, service d'enregistrement.")
+    b.text("**Watchfolder** : non implémenté dans Theia (aucune métrique). **Service d'ingest SRT** : une instance sur le "
            "nœud média ; les panneaux du service (réceptions en cours, octets reçus, finalisations) se remplissent à chaque "
            "réception, ceux issus de la base (enregistrements, proxys en direct) reflètent l'historique.", h=3)
     b.row("Enregistrements (base de données)")
@@ -442,8 +442,8 @@ def ingest() -> dict:
 
 
 def dependencies() -> dict:
-    b = Board("mam-dependencies", "MAM — Redis, Elasticsearch, PostgreSQL, MinIO",
-              "Dépendances déployées par le MAM : file de tâches (Redis), recherche et logs (Elasticsearch), "
+    b = Board("mam-dependencies", "Theia — Redis, Elasticsearch, PostgreSQL, MinIO",
+              "Dépendances déployées par Theia : file de tâches (Redis), recherche et logs (Elasticsearch), "
               "source de vérité (PostgreSQL), stockage objet (MinIO).")
     b.row("Redis")
     b.add(stat("Redis", [target(f'max(redis_up{{{NS}}})', "joignable")], steps=RED_GREEN, mappings=UP_MAP), 4, 5)

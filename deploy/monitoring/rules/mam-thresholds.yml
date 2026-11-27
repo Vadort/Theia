@@ -1,4 +1,4 @@
-# Seuils des alertes du MAM : constantes Prometheus (`vector(…)`) lues par les alertes avec scalar(). Un seuil
+# Seuils des alertes de Theia : constantes Prometheus (`vector(…)`) lues par les alertes avec scalar(). Un seuil
 # supprimé désactive l'alerte correspondante. Pour les ajuster sans toucher au dépôt : copie hors dépôt, puis
 # MAM_RULES_THRESHOLDS=<fichier> (Swarm) ou PROMETHEUS_RULES_DIR=<dossier> (Compose) et redéploiement.
 groups:

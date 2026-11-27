@@ -1,4 +1,4 @@
-// Accès à l'API du MAM. Aucune dépendance au DOM : testable sous Node.
+// Accès à l'API de Theia. Aucune dépendance au DOM : testable sous Node.
 // Le jeton de session est conservé dans le stockage fourni (sessionStorage dans le navigateur :
 // effacé à la fermeture de l'onglet). Il n'est jamais journalisé ni affiché.
 

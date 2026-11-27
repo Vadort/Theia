@@ -32,7 +32,7 @@ services:
   filebeat:
     image: docker.elastic.co/beats/filebeat:8.15.3
     # root : lecture de /var/lib/docker/containers et du socket Docker (nom et étiquettes des conteneurs),
-    # en lecture seule. Image officielle ; collecte limitée aux conteneurs du MAM (voir filebeat.yml).
+    # en lecture seule. Image officielle ; collecte limitée aux conteneurs de Theia (voir filebeat.yml).
     user: root
     entrypoint: ["/bin/bash", "-c", "export FILEBEAT_PASSWORD=\"$$(cat /run/secrets/filebeat_password)\"; exec /usr/bin/tini -s -- /usr/local/bin/docker-entrypoint -environment container --strict.perms=false -c /etc/mam/filebeat.yml"]
     environment:

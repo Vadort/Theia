@@ -351,7 +351,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="MAM — lanceur FFmpeg", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app = FastAPI(title="Theia — lanceur FFmpeg", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 @lru_cache

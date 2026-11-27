@@ -80,7 +80,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const header = pageHeader(folder ? `Médias — ${folder.name}` : 'Médias',
     folder && folder.access ? h('span', { class: `badge badge-access badge-${folder.access}`, title: 'Votre accès à ce dossier' },
       `Votre accès : ${accessLabel(folder)}`) : null,
-    canUploadHere ? h('a', { class: 'btn btn-primary', href: `#/upload${folder ? `?folder=${folder.id}` : ''}` }, icon('upload'), 'Déposer ici') : null);
+    // Dépôt dans le dossier affiché seulement : sans dossier, c'est le bouton « Déposer » de l'en-tête.
+    folder && canUploadHere ? h('a', { class: 'btn btn-primary', href: `#/upload?folder=${folder.id}` }, icon('upload'), 'Déposer ici') : null);
 
   if (!state.folders.length) {
     replace(main, header, stateBox({ kind: 'info', title: 'Aucun dossier accessible',
@@ -374,11 +375,11 @@ export async function render({ api, state, params, main, signal, navigate }) {
     if (!data.items.length) {
       children.push(filtered
         ? stateBox({ kind: 'empty', title: 'Aucun média ne correspond à ces critères',
-          message: 'Essayez le début d’un autre mot, retirez un filtre, ou cherchez dans tous les dossiers.',
-          actions: [h('a', { class: 'btn', href: `#/library${params.folder ? `?folder=${params.folder}` : ''}` }, 'Effacer les filtres')] })
+          message: 'Essayez le début d’un autre mot, retirez un filtre ou utilisez « Effacer les filtres » ci-dessus.' })
         : stateBox({ kind: 'empty', title: folder ? 'Ce dossier ne contient aucun média' : 'Aucun média',
-          message: folder ? 'Les sous-dossiers ne sont pas inclus : choisissez-les dans l’arborescence.' : null,
-          actions: canUploadHere ? [h('a', { class: 'btn', href: `#/upload${folder ? `?folder=${folder.id}` : ''}` }, 'Déposer un média')] : [] }));
+          message: [folder ? 'Les sous-dossiers ne sont pas inclus : choisissez-les dans l’arborescence.' : null,
+            canUploadHere ? (folder ? 'Pour y importer un média : « Déposer ici ».' : 'Pour importer un média : « Déposer » en haut de la page.') : null]
+            .filter(Boolean).join(' ') || null }));
       replace(results, ...children);
       announce('Aucun résultat.');
       return;

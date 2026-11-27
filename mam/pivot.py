@@ -1,4 +1,4 @@
-"""Format pivot (mezzanine) du MAM : version normalisée de chaque vidéo, dans un format professionnel unique,
+"""Format pivot (mezzanine) de Theia : version normalisée de chaque vidéo, dans un format professionnel unique,
 produite à côté de l'original (conservé tel quel). Choisi dans « Paramètres » ; MXF par défaut.
 
 Chaque profil fixe le conteneur, le codec, la résolution (1920×1080, image entière conservée et complétée

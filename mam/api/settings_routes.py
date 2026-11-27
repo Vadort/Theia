@@ -50,7 +50,7 @@ def _out(db: Session) -> PivotOut:
 @router.get("/pivot", response_model=PivotOut)
 def get_pivot(db: Annotated[Session, Depends(get_db)],
               principal: Annotated[Principal, Depends(require_scope("read"))]) -> PivotOut:
-    """Format pivot du MAM : profil choisi (MXF XDCAM HD422 par défaut), génération automatique, profils
+    """Format pivot de Theia : profil choisi (MXF XDCAM HD422 par défaut), génération automatique, profils
     disponibles."""
     return _out(db)
 

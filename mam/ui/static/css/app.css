@@ -1,32 +1,39 @@
-/* MAM — feuille de style unique.
+/* Theia — feuille de style unique.
    Thème « régie » sombre par défaut (travail sur l'image, salles peu éclairées), thème clair au choix
    (bouton de thème, mémorisé). Contrastes WCAG AA vérifiés pour le texte et les états. Densité compacte,
    chiffres tabulaires (durées, tailles, timecodes alignés). */
 :root, :root[data-theme="dark"] {
-  --bg: #0e1115; --surface: #151a20; --surface-2: #1c222a; --surface-3: #252c36; --raised: #1a2028;
-  --text: #e7eaee; --muted: #9ba5b2; --faint: #6f7a87; --border: #2b333e; --border-strong: #3a4552;
-  --primary: #5b9bff; --primary-strong: #2f6fe4; --primary-text: #ffffff; --primary-soft: #16294a;
+  /* Identité Theia (titanide de la vue et de la lumière) : nuit d'encre, indigo pour les actions, or réservé au
+     logo. Couleurs d'état distinctes de l'indigo : ok vert, alerte ambre, erreur rouge, information cyan. */
+  --bg: #0b0e13; --surface: #12161d; --surface-2: #181d26; --surface-3: #212834; --raised: #161b23;
+  --text: #e8ebf0; --muted: #9ba5b3; --faint: #7a8593; --border: #262d39; --border-strong: #364051;
+  --primary: #959bff; --primary-strong: #5a5fe0; --primary-text: #ffffff; --primary-soft: #1d2048;
   --danger: #ff7a70; --danger-strong: #d6362b; --danger-text: #ffffff;
   --ok: #57d68d; --ok-bg: #11301f; --warn: #ffc15a; --warn-bg: #362508; --err: #ff8a80; --err-bg: #3a1513;
-  --info: #8fb6ff; --info-bg: #15233f; --live: #ff4d4d; --focus: #ffb020;
-  --radius: 6px; --radius-lg: 10px; --shadow: 0 8px 28px rgb(0 0 0 / 45%);
+  --info: #6ccbe8; --info-bg: #0f2d38; --live: #ff4d4d; --focus: #ffb020;
+  --brand-gold: #f0c668; --brand-iris: #959bff; --hero-bg: #0d1020; --hero-glow: rgb(120 126 255 / 22%);
+  --radius: 7px; --radius-lg: 11px; --shadow: 0 10px 30px rgb(0 0 0 / 45%);
+  --space-1: .25rem; --space-2: .5rem; --space-3: .75rem; --space-4: 1rem; --space-5: 1.5rem; --space-6: 2rem;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   --sidebar-w: 224px; --topbar-h: 56px;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --bg: #f3f5f8; --surface: #ffffff; --surface-2: #eef1f5; --surface-3: #e2e7ee; --raised: #ffffff;
-  --text: #171b21; --muted: #4c5663; --faint: #6b7583; --border: #d3d9e1; --border-strong: #b5bfcb;
-  --primary: #1d5bd8; --primary-strong: #1d4ed8; --primary-text: #ffffff; --primary-soft: #e3ecff;
+  --bg: #f4f5f9; --surface: #ffffff; --surface-2: #eef0f5; --surface-3: #e2e5ee; --raised: #ffffff;
+  --text: #151922; --muted: #4a5463; --faint: #5f6a79; --border: #d5d9e3; --border-strong: #b6becc;
+  --primary: #4347c9; --primary-strong: #4347c9; --primary-text: #ffffff; --primary-soft: #e9e9ff;
   --danger: #b42318; --danger-strong: #b42318; --danger-text: #ffffff;
   --ok: #146c2e; --ok-bg: #e2f4e7; --warn: #8a4b00; --warn-bg: #fff1d6; --err: #b42318; --err-bg: #fde7e5;
-  --info: #1d4ed8; --info-bg: #e5edff; --live: #d11a1a; --focus: #d97706;
-  --shadow: 0 8px 24px rgb(15 23 42 / 14%);
+  --info: #0a6a86; --info-bg: #e0f3f9; --live: #d11a1a; --focus: #d97706;
+  --brand-gold: #c48a12; --brand-iris: #4347c9; --hero-bg: #151a3a; --hero-glow: rgb(150 156 255 / 28%);
+  --shadow: 0 10px 26px rgb(21 25 34 / 13%);
   color-scheme: light;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { font-size: 100%; }
-body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+body { margin: 0; font: 15px/1.45 var(--font-sans);
   background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
 a { color: var(--primary); text-underline-offset: 2px; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -42,10 +49,14 @@ a { color: var(--primary); text-underline-offset: 2px; }
 .app-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .sidebar { width: var(--sidebar-w); flex: none; background: var(--surface); border-right: 1px solid var(--border);
   position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; overflow-y: auto; }
-.brand { display: flex; align-items: center; gap: .55rem; height: var(--topbar-h); padding: 0 1rem; font-weight: 750;
-  font-size: 1.05rem; letter-spacing: .02em; text-decoration: none; color: var(--text); border-bottom: 1px solid var(--border); }
-.brand-mark { width: 1.6rem; height: 1.6rem; border-radius: 5px; display: grid; place-items: center; background: var(--primary-strong);
-  color: #fff; font-size: .75rem; font-weight: 800; }
+.brand { display: flex; align-items: center; gap: .6rem; height: var(--topbar-h); padding: 0 1rem; font-weight: 700;
+  font-size: 1.12rem; letter-spacing: .06em; text-decoration: none; color: var(--text); border-bottom: 1px solid var(--border); }
+.brand:focus-visible { outline-offset: -3px; }
+/* Logo Theia : œil (contour indigo), iris, point de lumière doré. */
+.logo { flex: none; }
+.logo .logo-eye, .logo .logo-iris { fill: none; stroke: var(--brand-iris); stroke-width: 2; stroke-linejoin: round; }
+.logo .logo-light { fill: var(--brand-gold); }
+.topbar-brand { display: none; height: auto; padding: 0; border: 0; font-size: 1rem; }
 .nav-group { padding: .6rem .5rem; }
 .nav-group + .nav-group { border-top: 1px solid var(--border); }
 .nav-group-title { margin: .2rem .6rem .4rem; font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
@@ -92,6 +103,7 @@ body.logged-out .app-main { max-width: 480px; }
   .app-shell { flex-direction: column; }
   .sidebar { width: 100%; height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--border); }
   .sidebar .brand { display: none; }
+  .topbar-brand { display: flex; }
   .sidebar .nav-group { padding: .4rem .5rem; }
   .sidebar .nav-group-title, .sidebar-foot { display: none; }
   .sidebar.open .nav-group-title, .sidebar.open .sidebar-foot { display: block; }
@@ -112,7 +124,7 @@ body.logged-out .app-main { max-width: 480px; }
 .page-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin: .1rem 0 1rem; }
 .page-header h1 { margin-right: auto; }
 .page-header .page-sub { flex-basis: 100%; margin: -.3rem 0 0; color: var(--muted); font-size: .9rem; }
-h1 { font-size: 1.45rem; font-weight: 700; margin: .1rem 0; letter-spacing: -.01em; }
+h1 { font-size: 1.5rem; font-weight: 700; margin: .1rem 0; letter-spacing: -.015em; line-height: 1.25; }
 h1:focus { outline: none; }
 h2 { font-size: 1.05rem; font-weight: 650; margin: 1.4rem 0 .6rem; }
 h3 { font-size: .98rem; font-weight: 650; margin: .9rem 0 .4rem; }
@@ -155,6 +167,7 @@ body.is-offline .requires-online { opacity: .5; pointer-events: none; }
 .btn-quiet { border-color: transparent; background: transparent; color: var(--muted); }
 .btn-quiet:hover { color: var(--text); background: var(--surface-2); }
 .btn-small { min-height: 1.85rem; padding: .15rem .55rem; font-size: .85rem; }
+.btn-block { width: 100%; }
 .btn-icon { padding: .35rem; min-width: 2.25rem; }
 .btn:disabled, .btn-danger:disabled, .btn-primary:disabled { background: var(--surface-2); color: var(--faint); border-color: var(--border); cursor: not-allowed; filter: none; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
@@ -237,12 +250,10 @@ dl.meta dd.meta-value { white-space: pre-wrap; }
 .badge-live { color: #fff; background: var(--live); }
 .badge-live::before { background: #fff; animation: pulse 1s ease-in-out infinite; }
 .muted { color: var(--muted); }
-.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .85rem; overflow-wrap: anywhere; }
+.mono { font-family: var(--font-mono); font-size: .85rem; overflow-wrap: anywhere; }
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* --- Accueil ----------------------------------------------------------------------------------- */
-.hub-search { display: flex; gap: .5rem; max-width: 46rem; }
-.hub-search input { flex: 1; min-width: 0; font-size: 1.05rem; min-height: 2.6rem; }
 .home-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
 @media (max-width: 1100px) { .home-grid { grid-template-columns: 1fr; } }
 .todo-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
@@ -365,9 +376,45 @@ progress { width: 100%; height: .5rem; accent-color: var(--primary); }
 .secret-box input { flex: 1; min-width: 12rem; font-family: ui-monospace, monospace; }
 .shortcuts-table td:first-child { white-space: nowrap; }
 
-/* --- Connexion --------------------------------------------------------------------------------- */
-.login { max-width: 420px; margin: 9vh auto 0; }
-.login h1 { text-align: center; }
+/* --- Connexion, configuration initiale, mot de passe imposé (pages hors session) ------------------- */
+/* Deux volets : identité Theia (toujours sombre, quel que soit le thème) et formulaire ; empilés sur mobile.
+   Aucune image ni police externe ; seul effet : un halo lumineux statique derrière le logo. */
+body.logged-out .app-main { max-width: none; padding: 0; }
+.auth { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
+.auth-hero { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: 1.4rem;
+  padding: clamp(2rem, 6vw, 5rem); background: var(--hero-bg); color: #e9ebff; }
+.auth-hero::before { content: ""; position: absolute; width: 34rem; height: 34rem; left: -9rem; top: -10rem; border-radius: 50%;
+  background: radial-gradient(circle, var(--hero-glow), transparent 68%); pointer-events: none; }
+.auth-hero > * { position: relative; }
+.auth-brand { display: flex; align-items: center; gap: .9rem; }
+.auth-brand .logo .logo-eye, .auth-brand .logo .logo-iris { stroke: #a9aeff; }
+.auth-brand .logo .logo-light { fill: #f0c668; }
+.auth-name { font-size: clamp(2rem, 4vw, 2.75rem); font-weight: 700; letter-spacing: .08em; }
+.auth-tagline { margin: 0; max-width: 30rem; font-size: 1.15rem; line-height: 1.45; color: #c9cdf5; }
+.auth-points { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .8rem; max-width: 30rem; }
+.auth-points li { display: flex; gap: .75rem; align-items: flex-start; color: #d7daf7; }
+.auth-points .icon { color: #a9aeff; margin-top: .1rem; }
+.auth-foot { position: absolute; left: clamp(2rem, 6vw, 5rem); bottom: 1.6rem; margin: 0; font-size: .85rem; color: #9ea3d6; }
+.auth-panel { display: flex; align-items: center; justify-content: center; padding: clamp(1.5rem, 5vw, 4rem) clamp(1rem, 4vw, 3rem); background: var(--bg); }
+.auth-card { width: 100%; max-width: 26rem; }
+.auth-card h1 { font-size: 1.6rem; margin-bottom: .35rem; }
+.auth-lead { margin: 0 0 1.4rem; color: var(--muted); }
+.auth-card form { display: grid; gap: .2rem; }
+.auth-card input { min-height: 2.6rem; }
+.auth-card .btn-primary { min-height: 2.6rem; margin-top: .4rem; font-size: 1rem; }
+.auth-card .help { margin-top: 1.25rem; }
+.auth-card .card { padding: 0; border: 0; background: none; }
+/* Mot de passe imposé : écran affiché dans le cadre connecté (barre du haut avec la déconnexion). */
+body:not(.logged-out) .auth { min-height: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+@media (max-width: 860px) {
+  .auth { grid-template-columns: 1fr; min-height: 0; }
+  .auth-hero { padding: 1.5rem 1.25rem 1.4rem; gap: .7rem; }
+  .auth-hero::before { width: 22rem; height: 22rem; left: -7rem; top: -9rem; }
+  .auth-name { font-size: 1.8rem; }
+  .auth-tagline { font-size: 1rem; }
+  .auth-points, .auth-foot { display: none; }
+  .auth-panel { align-items: flex-start; padding: 1.5rem 1.25rem 2.5rem; }
+}
 
 /* --- Menu contextuel --------------------------------------------------------------------------- */
 .context-menu { position: absolute; z-index: 40; min-width: 230px; padding: .3rem; background: var(--raised); color: var(--text);

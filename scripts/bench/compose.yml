@@ -1,5 +1,5 @@
 # Pile de MESURE jetable (projet « mambench ») : réseau interne isolé, aucun port publié, ressources
-# bornées pour ne pas gêner un MAM en service sur la même machine. Mots de passe : fichier .env local
+# bornées pour ne pas gêner Theia en service sur la même machine. Mots de passe : fichier .env local
 # (généré, non versionné). Voir scripts/bench/README.md.
 name: mambench
 x-env: &env

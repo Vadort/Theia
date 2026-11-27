@@ -11,13 +11,13 @@ Un scan parcourt le montage et compare à PostgreSQL (clé unique stockage + che
 - fichier réapparu → marque retirée ;
 - chemin trop long, lien symbolique, fichier caché (dont les `.xxx.partial` de l'ingest) → ignoré.
 Un stockage non monté n'est jamais scanné : un montage perdu ne passe pas pour « tout a été supprimé ».
-Les scans automatiques (STORAGE.scan_interval_minutes) détectent les changements faits hors du MAM.
+Les scans automatiques (STORAGE.scan_interval_minutes) détectent les changements faits hors de Theia.
 
 Surveillance (watch folder, `Storage.watch_enabled`) : scan initial à l'activation, puis toutes les
 `watch_interval_seconds` (60 s au moins : charge maîtrisée sur SMB/NFS, aucune dépendance aux notifications de
 fichiers, qui ne remontent pas les changements faits par d'autres clients du partage), et scan de réconciliation dès
 que le stockage est remonté après une coupure (état « mounted » plus récent que le dernier scan).
-Le MAM ne fait que lire : aucun fichier source n'est jamais modifié, déplacé ni supprimé."""
+Theia ne fait que lire : aucun fichier source n'est jamais modifié, déplacé ni supprimé."""
 import logging
 import os
 import threading

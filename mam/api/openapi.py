@@ -1,4 +1,4 @@
-"""Documentation OpenAPI et Swagger UI de l'API du MAM.
+"""Documentation OpenAPI et Swagger UI de l'API de Theia.
 
 - Le schéma est **généré à partir du code** par FastAPI (routes, paramètres, modèles Pydantic, docstrings) à chaque
   démarrage : il ne peut pas diverger du code. Ce module l'enrichit sans rien saisir à la main par route :
@@ -35,7 +35,7 @@ media_scheme = APIKeyQuery(
                 "et `<img>` du navigateur, qui ne peuvent pas envoyer d'en-tête. Lecture seule, quelques minutes.")
 
 DESCRIPTION = """
-API du **MAM** (Media Asset Management) : import, consultation, recherche et traitement des médias, dossiers et
+API de **Theia** (Media Asset Management) : import, consultation, recherche et traitement des médias, dossiers et
 droits, ingest SRT, stockages SMB/NFS, jobs FFmpeg, métadonnées.
 
 ## Authentification
@@ -217,12 +217,13 @@ def swagger_page(openapi_url: str) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MAM API — documentation (Swagger UI)</title>
+<title>Theia API — documentation (Swagger UI)</title>
 <link rel="stylesheet" href="/docs/static/swagger-ui.css">
 <link rel="stylesheet" href="/docs/static/mam-docs.css">
+<link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
 </head>
 <body>
-<header class="mam-docs-bar"><a href="/ui/">← Retour au MAM</a> · <a href="{openapi_url}" download="mam-openapi.json">Télécharger le schéma OpenAPI (JSON)</a></header>
+<header class="mam-docs-bar"><a href="/ui/">← Retour à Theia</a> · <a href="{openapi_url}" download="theia-openapi.json">Télécharger le schéma OpenAPI (JSON)</a></header>
 <div id="swagger-ui" data-openapi-url="{openapi_url}"></div>
 <script src="/docs/static/swagger-ui-bundle.js"></script>
 <script src="/docs/static/mam-docs.js"></script>

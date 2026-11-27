@@ -1,4 +1,4 @@
-"""Connecteur SRT (Secure Reliable Transport) : le MAM écoute (mode listener) sur un port UDP ; l'émetteur
+"""Connecteur SRT (Secure Reliable Transport) : Theia écoute (mode listener) sur un port UDP ; l'émetteur
 (encodeur, OBS, FFmpeg…) s'y connecte en mode caller avec la même phrase secrète. Le flux MPEG-TS reçu est
 enregistré tel quel (sans réencodage) ; les dérivés sont produits ensuite par les workers habituels.
 

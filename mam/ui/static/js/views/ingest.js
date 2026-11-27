@@ -128,7 +128,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   let lastSources = [];
   const folderLabel = (id) => folderPath(state.folders, id).map((f) => f.name).join(' › ') || 'Dossier inaccessible';
   const storageLabel = (s) => {
-    if (!s.storage_id) return 'Stockage objet du MAM';
+    if (!s.storage_id) return 'Stockage objet de Theia';
     const st = storages.find((x) => x.id === s.storage_id);
     return `${st ? `Stockage « ${st.name} » (${st.protocol.toUpperCase()})` : 'Stockage réseau'}${s.storage_subdir ? `, dossier « ${s.storage_subdir} »` : ''}`;
   };
@@ -190,7 +190,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       [...state.folders].map((f) => ({ f, label: folderLabel(f.id) })).sort((a, b) => a.label.localeCompare(b.label, 'fr'))
         .map(({ f, label }) => h('option', { value: f.id, selected: source?.folder_id === f.id }, label)));
     const writable = storages.filter((x) => !x.read_only);
-    const storageSel = h('select', { id: ids('storage_id') }, h('option', { value: '' }, 'Stockage objet du MAM (recommandé)'),
+    const storageSel = h('select', { id: ids('storage_id') }, h('option', { value: '' }, 'Stockage objet de Theia (recommandé)'),
       writable.map((x) => h('option', { value: x.id, selected: source?.storage_id === x.id }, `Stockage « ${x.name} » (${x.protocol.toUpperCase()})`)));
     const subdir = input('storage_subdir', { type: 'text', maxlength: '200', value: source?.storage_subdir ?? '', placeholder: 'Direct/SRT' });
     const subdirField = fld('Sous-dossier sur le stockage (facultatif)', subdir, 'Lettres, chiffres, espaces, _ . - @ ( ) +, séparés par /.');
@@ -220,7 +220,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       h('h3', { id: `src-step-${n}` }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, String(n)), title), ...content);
     const form = h('form', { class: 'card ingest-form wizard', novalidate: true, 'aria-labelledby': 'h-src-form' },
       h('h2', { id: 'h-src-form' }, creating ? 'Nouvelle source SRT' : `Modifier « ${source.name} »`),
-      h('p', { class: 'help' }, 'Le MAM écoute sur un port UDP ; l’émetteur (encodeur, régie, vMix, OBS…) s’y connecte en mode « caller ». Champs ',
+      h('p', { class: 'help' }, 'Theia écoute sur un port UDP ; l’émetteur (encodeur, régie, vMix, OBS…) s’y connecte en mode « caller ». Champs ',
         h('span', { class: 'req' }, '*'), ' obligatoires.'),
       formMsg,
       step(1, 'Source', h('div', { class: 'form-grid' },
@@ -443,12 +443,13 @@ export async function render({ api, state, params, main, signal, navigate }) {
     h('h2', { id: 'h-dest' }, 'Destinations'),
     sources.length ? h('div', { class: 'table-wrap' }, h('table', {},
       h('caption', { class: 'visually-hidden' }, 'Destination des enregistrements de chaque source'),
-      h('thead', {}, h('tr', {}, ['Source', 'Dossier de la médiathèque', 'Écriture des fichiers', 'Fichier enregistré', 'Format pivot', ''].map((c) => h('th', { scope: 'col' }, c)))),
+      h('thead', {}, h('tr', {}, ['Source', 'Dossier de la médiathèque', 'Écriture des fichiers', 'Fichier enregistré', 'Format pivot'].map((c) => h('th', { scope: 'col' }, c)))),
       h('tbody', {}, sources.map((s) => h('tr', {},
         h('td', {}, s.name), h('td', {}, h('a', { href: `#/library?folder=${s.folder_id}` }, folderLabel(s.folder_id))),
         h('td', {}, s.can_manage || s.address ? storageLabel(s) : '—'), h('td', {}, 'MPEG-TS tel que reçu'),
-        h('td', {}, pivotText(pivot)),
-        h('td', {}, s.can_manage ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => openForm(s, { section: 'destination' }) }, 'Changer') : null))))))
+        h('td', {}, pivotText(pivot)))))),
+      // Modification : bouton « Modifier » de la carte de la source (une seule commande par action).
+      h('p', { class: 'help' }, 'Pour changer la destination d’une source : « Modifier » sur sa carte ci-dessus.'))
       : h('p', { class: 'help' }, 'Les destinations apparaîtront ici une fois une source créée.'));
 
   const recordingRow = (r) => {
@@ -530,9 +531,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
           counts.receiving ? h('strong', {}, `${counts.receiving} en réception`) : '0 en réception') : null),
       src.items.length ? h('ul', { class: 'ingest-sources' }, src.items.map((s) => sourceCard(s, receiving.get(s.current_recording_id))))
         : stateBox({ kind: 'empty', title: 'Aucune source SRT',
-          message: admin ? 'Créez une source : le MAM écoutera sur un port UDP et enregistrera les vidéos reçues dans le dossier choisi.'
-            : 'Aucune source ne dépose dans les dossiers auxquels vous avez accès. Un administrateur peut en créer une.',
-          actions: admin && protocol ? [h('button', { type: 'button', class: 'btn btn-primary', onclick: () => openForm() }, 'Nouvelle source SRT')] : [] })));
+          message: admin ? 'Créez une source avec « Nouvelle source SRT » en haut de la page : Theia écoutera sur un port UDP et enregistrera les vidéos reçues dans le dossier choisi.'
+            : 'Aucune source ne dépose dans les dossiers auxquels vous avez accès. Un administrateur peut en créer une.' })));
     children.push(destinations(src.items));
     const info = { pages: Math.max(1, Math.ceil(recs.total / PAGE_SIZE)) };
     children.push(h('section', { 'aria-labelledby': 'h-recs' }, h('h2', { id: 'h-recs' }, 'Enregistrements'), chips(recs.counts),

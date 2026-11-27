@@ -1,7 +1,7 @@
 {
   "uid": "mam-overview",
-  "title": "MAM — Vue d'ensemble",
-  "description": "Santé des services et dépendances du MAM, trafic API, files et retards, alertes en cours.",
+  "title": "Theia — Vue d'ensemble",
+  "description": "Santé des services et dépendances de Theia, trafic API, files et retards, alertes en cours.",
   "tags": [
     "mam"
   ],
@@ -17,7 +17,7 @@
   "timezone": "browser",
   "links": [
     {
-      "title": "Tableaux de bord MAM",
+      "title": "Tableaux de bord Theia",
       "type": "dashboards",
       "tags": [
         "mam"
@@ -75,7 +75,7 @@
     },
     {
       "type": "stat",
-      "title": "Services MAM",
+      "title": "Services Theia",
       "description": "Métriques lues par Prometheus (processus vivant). Lien : logs et traces du service.",
       "datasource": {
         "type": "prometheus",
@@ -421,7 +421,7 @@
     },
     {
       "type": "stat",
-      "title": "Alertes MAM en cours",
+      "title": "Alertes Theia en cours",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -989,7 +989,7 @@
     },
     {
       "type": "logs",
-      "title": "Erreurs des services MAM",
+      "title": "Erreurs des services Theia",
       "datasource": {
         "type": "elasticsearch",
         "uid": "mam-logs"
@@ -1074,7 +1074,7 @@
   "annotations": {
     "list": [
       {
-        "name": "Alertes MAM",
+        "name": "Alertes Theia",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"

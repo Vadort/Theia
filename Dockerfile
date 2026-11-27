@@ -1,4 +1,4 @@
-# Images du MAM, construites en plusieurs étapes (mesures avant/après : scripts/bench/RESULTS.md).
+# Images de Theia, construites en plusieurs étapes (mesures avant/après : scripts/bench/RESULTS.md).
 #   deps     : dépendances Python épinglées (requirements.lock) dans /opt/venv — étape de construction seulement
 #   runtime  : API, search-sync, ffmpeg-launcher (sans FFmpeg)
 #   media    : runtime + FFmpeg (indexer/ffprobe, transcoder, ingest SRT, conteneurs des jobs FFmpeg)
@@ -54,7 +54,7 @@ CMD ["uvicorn", "mam.storages.mounter:app", "--host", "0.0.0.0", "--port", "8091
 
 # --- FFmpeg (paquet Debian : libx264, SRT, MXF, ProRes, DNxHR…). Les pilotes OpenGL/Mesa et LLVM tirés par le
 # paquet (~200 Mo) ne sont liés ni par ffmpeg ni par ffprobe : chargés à la demande pour l'accélération
-# matérielle, que le MAM n'utilise pas. Ils sont retirés (vérification : ldd ci-dessous, puis tests FFmpeg
+# matérielle, que Theia n'utilise pas. Ils sont retirés (vérification : ldd ci-dessous, puis tests FFmpeg
 # réels — proxy H.264, vignette, pivots MXF/ProRes, SRT, HLS — dans scripts/bench/ffmpeg_smoke.sh).
 FROM runtime AS media
 USER root

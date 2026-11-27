@@ -93,7 +93,7 @@ def test_new_and_modified_files_detected_by_spaced_scans(scan_env):
     assert sc.schedule_due() == 0                         # intervalle de surveillance non écoulé : aucune charge
     sc.advance(120)
     put("nouveau.mxf")
-    put("a.mp4", b"version 2", mtime=time.time() - 30)   # modifié hors du MAM
+    put("a.mp4", b"version 2", mtime=time.time() - 30)   # modifié hors de Theia
     assert run_due(sc) == 1 and last_scan(Session, sid).trigger == "watch"
     assert last_scan(Session, sid).pending == 2
     sc.advance(STABLE + 1)

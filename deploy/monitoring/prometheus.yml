@@ -16,7 +16,7 @@ alerting:
     - static_configs: [{targets: ["alertmanager:9093"]}]
 
 scrape_configs:
-  # Services du MAM : port METRICS_PORT (9100), jamais publié hors du réseau Compose.
+  # Services de Theia : port METRICS_PORT (9100), jamais publié hors du réseau Compose.
   - job_name: mam/mam-services
     static_configs:
       - {targets: ["api:9100"], labels: {namespace: mam, app: api, pod: api}}

@@ -1,7 +1,7 @@
 // Point d'entrée : routage, garde d'authentification, navigation selon le profil, hors ligne.
 import { createApi } from './api.js';
 import { announce, append, clear, deniedState, errorState, h, loadingState, openDialog, stateBox } from './dom.js';
-import { icon } from './icons.js';
+import { icon, logo } from './icons.js';
 import { THEMES, applyTheme, setTheme, storedTheme } from './theme.js';
 import { accountLinks, canUpload, navFor } from './perm.js';
 import { buildHash, matchRoute, parseHash } from './router.js';
@@ -125,7 +125,7 @@ function renderHeader(activeNav) {
       sidebar.classList.toggle('open', !open);
     } }, icon('menu'), 'Menu');
   append(sidebar, [
-    h('a', { class: 'brand', href: '#/' }, h('span', { class: 'brand-mark', 'aria-hidden': 'true' }, 'M'), 'MAM'),
+    h('a', { class: 'brand', href: '#/' }, logo({ size: 26 }), h('span', { class: 'brand-name' }, 'Theia')),
     h('div', { class: 'nav-group' }, h('p', { class: 'nav-group-title', 'aria-hidden': 'true' }, 'Production'), navList),
     admin.length ? h('div', { class: 'nav-group' }, h('p', { class: 'nav-group-title', id: 'admin-nav-title' }, 'Administration'),
       h('ul', { id: 'admin-nav', class: 'nav-list', 'aria-labelledby': 'admin-nav-title' }, admin.map(link))) : null,
@@ -154,6 +154,8 @@ function renderHeader(activeNav) {
     h('li', {}, h('a', { href: '#/account', 'aria-current': activeNav === 'account' ? 'page' : null }, icon('user'), 'Mon compte')));
   append(header, [
     locked ? null : toggle,
+    // Nom et logo dans la barre du haut sur petit écran (la barre latérale, qui les porte, y est repliée).
+    h('a', { class: 'brand topbar-brand', href: '#/' }, logo({ size: 22 }), h('span', { class: 'brand-name' }, 'Theia')),
     locked ? null : search,
     h('div', { class: 'topbar-actions' },
       !locked && canUpload(state.folders || []) ? h('a', { class: 'btn btn-primary header-upload', href: '#/upload',

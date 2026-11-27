@@ -1,4 +1,4 @@
-# Filebeat : logs des conteneurs du MAM → Elasticsearch (data stream logs-mam-default). Même fichier pour
+# Filebeat : logs des conteneurs de Theia → Elasticsearch (data stream logs-mam-default). Même fichier pour
 # Docker Compose (projet « mam ») et Docker Swarm (pile « mam », un Filebeat par nœud) ; les conteneurs FFmpeg
 # dédiés (étiquette mam.ffmpeg-job) sont inclus, les autres conteneurs de l'hôte ignorés.
 # Comptes, rôles, rétention et modèle d'index : scripts/logs-setup.sh (Compose) ou scripts/swarm.sh setup
@@ -13,8 +13,8 @@ filebeat.inputs:
 processors:
   - add_docker_metadata:
       host: "unix:///var/run/docker.sock"
-  # Nom du service MAM (service.name) : service Compose du projet, service Swarm de la pile (sans le préfixe
-  # « mam_ »), ou « ffmpeg-job ». Conteneurs étrangers au MAM et Filebeat lui-même : ignorés.
+  # Nom du service Theia (service.name) : service Compose du projet, service Swarm de la pile (sans le préfixe
+  # « mam_ »), ou « ffmpeg-job ». Conteneurs étrangers à Theia et Filebeat lui-même : ignorés.
   - script:
       lang: javascript
       source: |

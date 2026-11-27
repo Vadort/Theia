@@ -194,7 +194,7 @@ def test_compose_dashboards_link_logs_traces_and_kibana():
     overview = boards()["mam-overview"]
     kibana = next(v for v in overview["templating"]["list"] if v["name"] == "kibana_url")
     assert kibana["query"] == "__KIBANA_URL__"                                # remplacé au démarrage de Grafana
-    links = next(p for p in overview["panels"] if p.get("title") == "Services MAM")["fieldConfig"]["defaults"]["links"]
+    links = next(p for p in overview["panels"] if p.get("title") == "Services Theia")["fieldConfig"]["defaults"]["links"]
     traces = next(link for link in links if "Jaeger" in link["title"])
     assert traces["url"].startswith("/explore?") and "jaeger" in traces["url"]   # Jaeger non publié : Explore
     assert "jaeger_url" not in json.dumps(boards())

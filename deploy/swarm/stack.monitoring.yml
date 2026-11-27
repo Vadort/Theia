@@ -1,6 +1,6 @@
 # Supervision (surcouche de stack.yml) : Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter
 # sur CHAQUE nœud (mode global), exporters Redis / Elasticsearch / PostgreSQL. Métriques et traces activées sur
-# les services du MAM. Configurations : Swarm configs (immuables, nom suffixé par MAM_CONFIG_VERSION, calculé
+# les services de Theia. Configurations : Swarm configs (immuables, nom suffixé par MAM_CONFIG_VERSION, calculé
 # par scripts/swarm.sh à partir du contenu) ; mots de passe : Swarm secrets. Rien n'est publié ici : Grafana
 # l'est par stack.local.yml (port) ou stack.prod.yml (HTTPS) ; Prometheus, Alertmanager et Jaeger restent internes.
 # Comptes de supervision (ES, PostgreSQL) : `scripts/swarm.sh setup`.
@@ -15,7 +15,7 @@ x-restart: &restart {condition: any, delay: 10s}
 x-update: &update {parallelism: 1, order: stop-first, failure_action: rollback, monitor: 30s}
 
 services:
-  # --- Services du MAM : métriques et traces --------------------------------------------------------------
+  # --- Services de Theia : métriques et traces --------------------------------------------------------------
   api: {environment: *otel}
   indexer: {environment: *otel}
   search-sync: {environment: *otel}

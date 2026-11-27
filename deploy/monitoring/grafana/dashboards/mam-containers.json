@@ -1,6 +1,6 @@
 {
   "uid": "mam-containers",
-  "title": "MAM — Conteneurs et nœuds",
+  "title": "Theia — Conteneurs et nœuds",
   "description": "CPU, mémoire, réseau, stockage, redémarrages et limites des conteneurs du namespace, et des nœuds.",
   "tags": [
     "mam"
@@ -17,7 +17,7 @@
   "timezone": "browser",
   "links": [
     {
-      "title": "Tableaux de bord MAM",
+      "title": "Tableaux de bord Theia",
       "type": "dashboards",
       "tags": [
         "mam"
@@ -1068,7 +1068,7 @@
   "annotations": {
     "list": [
       {
-        "name": "Alertes MAM",
+        "name": "Alertes Theia",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"

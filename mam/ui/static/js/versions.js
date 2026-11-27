@@ -85,8 +85,10 @@ export function versionsSection({ api, asset, token, onChanged }) {
       h('td', { class: 'num' }, formatBytes(v.size_bytes)),
       h('td', {}, formatDate(v.created_at), v.created_by ? h('div', { class: 'muted' }, v.created_by) : null),
       h('td', {}, v.comment || '—'),
-      h('td', {}, token ? h('a', { href: mediaUrl(asset.id, `versions/${v.number}/original`, token), download: v.filename,
-        'aria-label': `Télécharger la version ${v.number} (${v.filename})` }, icon('download', { size: 15 }), ' Télécharger') : '—')));
+      // Version actuelle : même fichier que « Télécharger l'original » (barre d'actions), pas de second bouton.
+      h('td', {}, v.current ? h('span', { class: 'help' }, 'Bouton « Télécharger l’original »')
+        : token ? h('a', { href: mediaUrl(asset.id, `versions/${v.number}/original`, token), download: v.filename,
+          'aria-label': `Télécharger la version ${v.number} (${v.filename})` }, icon('download', { size: 15 }), ' Télécharger') : '—')));
     replace(node,
       h('div', { class: 'table-wrap' }, h('table', {},
         h('caption', {}, data.items.length > 1 ? `${data.items.length} versions du fichier original` : 'Une seule version du fichier original'),

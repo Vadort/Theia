@@ -19,7 +19,7 @@ export const SCAN_STATES = {
 };
 export const PROTOCOLS = {
   smb: { label: 'SMB', title: 'Partage SMB', hint: 'Partage Windows ou NAS (Synology, QNAP, serveur de fichiers…)' },
-  nfs: { label: 'NFS', title: 'Export NFS', hint: 'Export Linux ou NAS, accès autorisé selon l’adresse du serveur MAM' },
+  nfs: { label: 'NFS', title: 'Export NFS', hint: 'Export Linux ou NAS, accès autorisé selon l’adresse du serveur Theia' },
 };
 const VERSIONS = { smb: [['3.1.1', 'SMB 3.1.1 (recommandé)'], ['3.0', 'SMB 3.0'], ['2.1', 'SMB 2.1 (anciens NAS)']],
   nfs: [['4.2', 'NFS 4.2 (recommandé)'], ['4.1', 'NFS 4.1'], ['4', 'NFS 4.0'], ['3', 'NFS 3 (anciens serveurs)']] };
@@ -231,7 +231,7 @@ export async function render({ api, state, params, main, signal }) {
       replace(shareLabel, ...req(smb ? 'Nom du partage' : 'Chemin d’export'));
       share.placeholder = smb ? 'videos' : '/exports/videos';
       shareHelp.textContent = smb ? 'Le nom du partage seul, sans le serveur. Exemple : videos.'
-        : 'Chemin absolu sur le serveur NFS. Exemple : /exports/videos. Le serveur doit autoriser l’adresse du serveur MAM ; fichiers lisibles par l’utilisateur 10001 (ou par tous).';
+        : 'Chemin absolu sur le serveur NFS. Exemple : /exports/videos. Le serveur doit autoriser l’adresse du serveur Theia ; fichiers lisibles par l’utilisateur 10001 (ou par tous).';
       smbBlock.hidden = !smb;
       smbAccount.hidden = !smb || form.querySelector('input[name="sto-access"]:checked')?.value !== 'account';
       const cur = version.value || st?.options?.version;
@@ -254,7 +254,7 @@ export async function render({ api, state, params, main, signal }) {
       step(3, 'Utilisation', h('div', { class: 'form-grid' },
         fld('Nom affiché', name, 'Ex. « NAS rédaction » ou « Archives JT ».', { required: true }),
         fld('Dossier de la médiathèque', folder, 'Les médias trouvés y sont classés ; les droits de ce dossier s’appliquent.', { required: true }),
-        fld('Indexation automatique', interval, 'Détecte régulièrement les fichiers ajoutés, modifiés ou supprimés hors du MAM.')),
+        fld('Indexation automatique', interval, 'Détecte régulièrement les fichiers ajoutés, modifiés ou supprimés hors de Theia.')),
       modeChoice,
       h('div', { class: 'field field-check' }, watch, h('label', { for: watch.id }, 'Surveiller ce stockage (watch folder)')),
       h('p', { class: 'help', id: id('watch-help') }, 'Indexe les médias déjà présents, puis chaque nouveau fichier ou fichier modifié, une fois sa copie terminée. Les fichiers du partage ne sont jamais modifiés.'),
@@ -372,7 +372,7 @@ export async function render({ api, state, params, main, signal }) {
     replace(box, h('h2', { id: 'h-browse' }, `Parcourir « ${st.name} »`), crumbs,
       data.entries.length ? h('div', { class: 'table-wrap' }, h('table', {},
         h('caption', {}, `${data.entries.length} élément${data.entries.length > 1 ? 's' : ''}${data.truncated ? ' (500 premiers seulement)' : ''}`),
-        h('thead', {}, h('tr', {}, ['Nom', 'Type', 'Taille', 'Modifié le', 'Dans le MAM'].map((c) => h('th', { scope: 'col' }, c)))),
+        h('thead', {}, h('tr', {}, ['Nom', 'Type', 'Taille', 'Modifié le', 'Dans Theia'].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, rows))) : stateBox({ kind: 'empty', title: 'Dossier vide' }),
       h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(`browse-${st.id}`) }, 'Fermer')));
     (box.querySelector('.dir-link') || box.querySelector('a'))?.focus();
@@ -446,7 +446,7 @@ export async function render({ api, state, params, main, signal }) {
         h('dt', {}, 'Emplacement'), h('dd', { class: 'mono' }, storageAddress(st.protocol, st.host, st.share)),
         h('dt', {}, 'Accès'), h('dd', {}, st.protocol === 'smb' ? (st.options?.username
           ? [`Compte ${st.options.domain ? `${st.options.domain}\\` : ''}${st.options.username} · mot de passe `, st.credentials_set ? 'enregistré (masqué)' : h('strong', { class: 'field-error' }, 'absent')]
-          : 'Invité') : 'Selon l’adresse du serveur MAM', ` · version ${st.options?.version ?? '—'}`),
+          : 'Invité') : 'Selon l’adresse du serveur Theia', ` · version ${st.options?.version ?? '—'}`),
         h('dt', {}, 'Espace'), h('dd', {}, space),
         h('dt', {}, 'Médiathèque'), h('dd', {}, h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)), ` · ${plural(st.assets, 'média indexé', 'médias indexés')}`,
           st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : '')),
@@ -468,7 +468,7 @@ export async function render({ api, state, params, main, signal }) {
         act(st.enabled ? 'Déconnecter' : 'Connecter', 'toggle', async (e) => {
           const btn = e.currentTarget;
           if (st.enabled) {
-            const ok = await confirmDialog({ title: `Déconnecter « ${st.name} » ?`, message: 'Le partage est démonté du serveur MAM.',
+            const ok = await confirmDialog({ title: `Déconnecter « ${st.name} » ?`, message: 'Le partage est démonté du serveur Theia.',
               consequences: [`Les ${plural(st.assets, 'média indexé', 'médias indexés')} restent dans la médiathèque, mais leurs originaux deviennent inaccessibles (aperçus conservés).`,
                 'L’indexation s’arrête ; un ingest qui écrit sur ce stockage met ses enregistrements en attente.', 'Aucun fichier n’est supprimé sur le serveur.'],
               confirmLabel: 'Déconnecter' });
@@ -519,8 +519,8 @@ export async function render({ api, state, params, main, signal }) {
         data.items.length ? h('p', { class: 'help', role: 'status' }, `${plural(data.items.length, 'stockage')} · ${counts.ok} connecté${counts.ok > 1 ? 's' : ''}`,
           counts.err ? h('strong', { class: 'field-error' }, ` · ${counts.err} en erreur`) : '') : null),
       data.items.length ? h('ul', { class: 'ingest-sources' }, data.items.map(card))
-        : stateBox({ kind: 'empty', title: 'Aucun stockage connecté', message: 'Ajoutez un partage SMB ou un export NFS : ses vidéos seront indexées sur place, sans copie.',
-          actions: [h('button', { type: 'button', class: 'btn btn-primary', onclick: () => openForm() }, 'Ajouter un stockage')] })));
+        : stateBox({ kind: 'empty', title: 'Aucun stockage connecté',
+          message: 'Utilisez « Ajouter un stockage » en haut de la page pour connecter un partage SMB ou un export NFS : ses vidéos seront indexées sur place, sans copie.' })));
     const active = document.activeElement;
     const keep = focusKey || (live.contains(active) ? active?.dataset?.key : null);
     replace(live, ...children);
@@ -529,7 +529,7 @@ export async function render({ api, state, params, main, signal }) {
   }
 
   replace(main, pageHeader('Stockage', h('button', { type: 'button', class: 'btn btn-primary', id: 'new-storage', onclick: () => openForm() }, icon('storage'), 'Ajouter un stockage')),
-    h('p', { class: 'help' }, 'Partages SMB et exports NFS connectés au MAM. Les vidéos présentes sont indexées sur place : l’original reste sur le stockage, vignette et proxy sont produits par le MAM. Supprimer un média du MAM ne supprime jamais le fichier du stockage.'),
+    h('p', { class: 'help' }, 'Partages SMB et exports NFS connectés à Theia. Les vidéos présentes sont indexées sur place : l’original reste sur le stockage, vignette et proxy sont produits par Theia. Supprimer un média de Theia ne supprime jamais le fichier du stockage.'),
     msg, formHost, live);
   await load();
   if (params.browse && !formOpen) {

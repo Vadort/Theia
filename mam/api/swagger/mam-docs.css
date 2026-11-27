@@ -1,5 +1,5 @@
-/* Bandeau de la page de documentation de l'API (Swagger UI). */
+/* Bandeau de la page de documentation de l'API (Swagger UI), aux couleurs de Theia. */
 body { margin: 0; }
-.mam-docs-bar { padding: .6rem 1.2rem; background: #151a20; color: #e7eaee; font: 14px/1.4 system-ui, sans-serif; }
-.mam-docs-bar a { color: #8ab4ff; }
-.mam-docs-bar a:focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }
+.mam-docs-bar { padding: .6rem 1.2rem; background: #0d1020; color: #e9ebff; font: 14px/1.4 system-ui, sans-serif; }
+.mam-docs-bar a { color: #a9aeff; }
+.mam-docs-bar a:focus-visible { outline: 2px solid #ffb020; outline-offset: 2px; }

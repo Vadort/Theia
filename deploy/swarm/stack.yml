@@ -1,4 +1,4 @@
-# Pile Docker Swarm du MAM — configuration COMMUNE (données et application).
+# Pile Docker Swarm de Theia — configuration COMMUNE (données et application).
 #
 #   scripts/swarm.sh deploy local|prod     # voir docs/deployment.md
 #

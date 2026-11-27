@@ -402,7 +402,7 @@ class IngestSource(Base):
     protocol: Mapped[str] = mapped_column(String(32), index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     folder_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("folders.id", ondelete="RESTRICT"), index=True)
-    # Stockage SMB/NFS où écrire les fichiers reçus (sinon stockage objet du MAM), et sous-dossier.
+    # Stockage SMB/NFS où écrire les fichiers reçus (sinon stockage objet de Theia), et sous-dossier.
     storage_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("storages.id", ondelete="RESTRICT"))
     storage_subdir: Mapped[str | None] = mapped_column(String(200))
     listen_port: Mapped[int | None] = mapped_column(Integer, unique=True)  # port d'écoute (UDP pour SRT)
@@ -448,7 +448,7 @@ class IngestRecording(Base):
     end_reason: Mapped[str | None] = mapped_column(String(32))
     error: Mapped[str | None] = mapped_column(Text)
     local_path: Mapped[str | None] = mapped_column(String(512))  # interne au service, jamais exposé
-    # Destination : stockage SMB/NFS (fichier écrit puis indexé en place) ; sinon stockage objet du MAM.
+    # Destination : stockage SMB/NFS (fichier écrit puis indexé en place) ; sinon stockage objet de Theia.
     storage_id: Mapped[uuid.UUID | None] = mapped_column()
     storage_subdir: Mapped[str | None] = mapped_column(String(200))
     asset_id: Mapped[uuid.UUID | None] = mapped_column(index=True)

@@ -1,4 +1,4 @@
-// Initialisation de Swagger UI pour l'API du MAM (fichier séparé : aucun script en ligne, CSP script-src 'self').
+// Initialisation de Swagger UI pour l'API de Theia (fichier séparé : aucun script en ligne, CSP script-src 'self').
 // - schéma : /openapi.json, généré depuis le code ;
 // - persistAuthorization: false : le jeton saisi dans « Authorize » reste dans l'onglet, jamais dans le stockage du
 //   navigateur ;

@@ -298,7 +298,7 @@ def create_storage(body: StorageIn, db: Annotated[Session, Depends(get_db)], que
     if spec.protocol == "smb" and username and not body.password:
         raise field_error(["password"], "mot de passe obligatoire avec un identifiant SMB")
     if spec.protocol == "nfs" and body.password:
-        raise field_error(["password"], "NFS n'utilise pas de mot de passe (accès selon l'adresse du serveur MAM)")
+        raise field_error(["password"], "NFS n'utilise pas de mot de passe (accès selon l'adresse du serveur Theia)")
     if db.scalar(select(func.count()).select_from(Storage)) >= get_settings().storage_max_storages:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{get_settings().storage_max_storages} stockages au plus")
     s = Storage(id=uuid.uuid4(), name=name, protocol=spec.protocol, host=spec.host, share=spec.share, options=spec.options,
@@ -435,7 +435,7 @@ def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
 @router.post("/{storage_id}/scan", response_model=ScanOut, status_code=status.HTTP_202_ACCEPTED)
 def request_scan(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                  principal: Annotated[Principal, Depends(require_admin)]) -> ScanOut:
-    """Indexe les médias déjà présents et réconcilie (ajouts, modifications, suppressions hors du MAM)."""
+    """Indexe les médias déjà présents et réconcilie (ajouts, modifications, suppressions hors de Theia)."""
     s = _get(db, storage_id)
     if not s.enabled or s.state != "mounted":
         raise HTTPException(status.HTTP_409_CONFLICT, "stockage non monté : scan impossible pour l'instant")
@@ -460,7 +460,7 @@ def test_storage(body: StorageTestIn, db: Annotated[Session, Depends(get_db)],
     spec = _spec(body.protocol, body.host, body.share, body.options, body.read_only)   # erreurs par champ (422)
     _check_password(body.password)
     if spec.protocol == "nfs" and body.password:
-        raise field_error(["password"], "NFS n'utilise pas de mot de passe (accès selon l'adresse du serveur MAM)")
+        raise field_error(["password"], "NFS n'utilise pas de mot de passe (accès selon l'adresse du serveur Theia)")
     if body.storage_id is not None:
         _get(db, body.storage_id)
     payload = {"protocol": spec.protocol, "host": spec.host, "share": spec.share, "options": spec.options,

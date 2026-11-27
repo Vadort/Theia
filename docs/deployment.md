@@ -1,4 +1,4 @@
-# Déploiement du MAM — Docker Swarm
+# Déploiement de Theia — Docker Swarm
 
 La cible de déploiement est **Docker Swarm** (un ou plusieurs nœuds). Kubernetes et Minikube ne sont plus pris
 en charge : leurs manifests ont été retirés du dépôt. **Docker Compose** reste fourni pour le développement
@@ -68,7 +68,7 @@ redémarrage `any`) tant que leurs dépendances ne répondent pas.
 | Files de tâches | Redis (AOF), `mam_redisdata` | perte tolérée (rattrapage depuis PostgreSQL) |
 | Travail FFmpeg | `mam-ffmpeg-work` | **local au nœud média**, partagé par le transcoder et les conteneurs FFmpeg |
 | Enregistrements d'ingest en cours | `mam_ingestwork` | **local au nœud média**, lu par les jobs de proxy en direct |
-| Stockages SMB/NFS déclarés dans le MAM | `MAM_STORAGE_ROOT` (`/srv/mam/storages`) | montés **sur le nœud média** par storage-mounter, vus par api, indexer, transcoder et ingest (propagation des montages) |
+| Stockages SMB/NFS déclarés dans Theia | `MAM_STORAGE_ROOT` (`/srv/mam/storages`) | montés **sur le nœud média** par storage-mounter, vus par api, indexer, transcoder et ingest (propagation des montages) |
 
 Conséquences :
 - Les volumes Docker sont **locaux à un nœud** : chaque service à volume est épinglé par contrainte de placement.
@@ -139,7 +139,7 @@ administrateur** (page de configuration initiale, ouverte tant qu'aucun administ
 
 | | Local (`stack.local*.yml`) | Production (`stack.prod*.yml`) |
 |---|---|---|
-| MAM | `http://IP:8000` (tous les nœuds, maillage de routage) | `https://MAM_HOST` |
+| Theia | `http://IP:8000` (tous les nœuds, maillage de routage) | `https://MAM_HOST` |
 | Grafana (compte `admin`, secret `mam_grafana_admin_password`) | `http://IP:3000` | `https://GRAFANA_HOST` |
 | Kibana (compte `mam-logs`, secret `mam_kibana_user_password`) | `http://IP:5601` | `https://KIBANA_HOST` |
 | Ingest SRT | `srt://IP_NŒUD_MÉDIA:9000…9003` (UDP, mode host) | idem |
@@ -236,7 +236,7 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
   (fichier hors dépôt) ; seuils : `MAM_RULES_THRESHOLDS`.
 - **Logs** (`stack.logs.yml`) : Filebeat sur chaque nœud → Elasticsearch (`logs-mam-*`, rétention
   `LOGS_RETENTION_DAYS`) ; conteneurs de la pile, conteneurs FFmpeg et storage-mounter ; `service.name` = nom du
-  service sans le préfixe `mam_`. Kibana : tableau de bord « MAM — logs » importé par `setup`.
+  service sans le préfixe `mam_`. Kibana : tableau de bord « Theia — logs » importé par `setup`.
 - **Routage** : local, maillage de routage Swarm (port publié sur tous les nœuds) ; production, **Traefik** (seul
   point d'entrée, HTTP → HTTPS, TLS ≥ 1.2, délais de 1 h pour les dépôts volumineux, en-têtes transmis à l'API
   `--proxy-headers`). Let's Encrypt n'est pas configuré : certificat fourni (`scripts/swarm.sh tls`).
@@ -310,7 +310,7 @@ overlay multi-nœuds, reprise des volumes Compose). Premier essai recommandé su
 | Écosystème, pérennité | stable, peu d'évolutions | actif ; licence BSL depuis 2023 |
 | Compétences requises | Docker | Nomad + Consul (+ Vault) |
 
-**Recommandation : Docker Swarm.** Le MAM tient sur un à trois nœuds, dont les services à fichiers sont de toute
+**Recommandation : Docker Swarm.** Theia tient sur un à trois nœuds, dont les services à fichiers sont de toute
 façon liés au nœud média ; la limite de 8 transcodages est déjà appliquée par Redis et le lanceur, sans
 ordonnanceur de batch. Swarm réutilise les fichiers Compose, les images et les compétences existantes et ajoute
 ce qui manquait (secrets, configs immuables, mises à jour progressives avec retour arrière, placement, redémarrage)

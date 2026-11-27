@@ -335,9 +335,9 @@ def test_scan_reconciles_changes_made_outside(scan_env):
         for a in s.scalars(select(Asset).where(Asset.storage_id == sid)):
             a.status = AssetStatus.INDEXED
         s.commit()
-    put("a.mp4", b"contenu modifie", mtime=time.time() - 120)       # modifié hors du MAM
-    os.remove(d / "b.mp4")                                   # supprimé hors du MAM
-    put("c.mp4")                                             # ajouté hors du MAM
+    put("a.mp4", b"contenu modifie", mtime=time.time() - 120)       # modifié hors de Theia
+    os.remove(d / "b.mp4")                                   # supprimé hors de Theia
+    put("c.mp4")                                             # ajouté hors de Theia
     r = scan()
     assert (r.added, r.updated, r.missing, r.pending) == (0, 0, 1, 2)    # absent : tout de suite ; ajouts : stabilité
     sc.advance(61)

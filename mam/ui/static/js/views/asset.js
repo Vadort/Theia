@@ -71,7 +71,9 @@ function previewNode(asset, token, tokenError, canEdit, reload, api) {
       h('button', { type: 'button', class: 'btn', onclick: reload }, 'Réessayer'));
   }
   const st = previewState(asset);
-  const retryHint = canEdit ? 'Utilisez « Relancer le traitement » ci-dessus.' : 'Une personne ayant le droit de modification peut relancer le traitement.';
+  // La commande de relance est là où l'échec est affiché : barre d'actions (indexation) ou ligne « Traitements ».
+  const retryHint = !canEdit ? 'Une personne ayant le droit de modification peut relancer le traitement.'
+    : asset.status === 'failed' ? 'Utilisez « Relancer le traitement » ci-dessus.' : 'Utilisez « Relancer le proxy » dans « Traitements ».';
   if (st.mode === 'video') {
     const container = box('has-media');
     const player = h('video', { controls: true, preload: 'metadata', playsinline: true, src: mediaUrl(asset.id, 'proxy', token),
@@ -111,6 +113,10 @@ function previewNode(asset, token, tokenError, canEdit, reload, api) {
 export function canRetry(asset) {
   return asset.status === 'failed' || (asset.status === 'indexed' && asset.derivatives.some((d) => d.status === 'failed'));
 }
+
+/** Bouton « Relancer le traitement » de la barre d'actions : seulement si l'indexation a échoué. Un job de vignette,
+ *  de proxy ou de pivot en échec se relance depuis sa ligne de « Traitements » (une seule commande par action). */
+export const showAssetRetry = (asset) => asset.status === 'failed';
 
 export async function render({ api, state, args, main, signal, navigate }) {
   let timer = null;
@@ -159,7 +165,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     const meta = asset.media_metadata || {};
 
     const actions = [];
-    if (can(rights, 'edit') && canRetry(asset)) {
+    if (can(rights, 'edit') && showAssetRetry(asset)) {
       const retry = h('button', { type: 'button', class: 'btn requires-online', onclick: async () => {
         busy(retry, true, 'Relance…');
         try {
@@ -177,7 +183,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
         const ok = await confirmDialog({
           title: `Supprimer « ${asset.title} » ?`,
           message: 'Cette action est définitive.',
-          consequences: [asset.location ? `Le fichier original reste sur le stockage « ${asset.location.storage_name} » (il n’est jamais supprimé par le MAM) ; un prochain scan pourra l’indexer à nouveau.`
+          consequences: [asset.location ? `Le fichier original reste sur le stockage « ${asset.location.storage_name} » (il n’est jamais supprimé par Theia) ; un prochain scan pourra l’indexer à nouveau.`
             : 'Le fichier original est supprimé du stockage.', 'La vignette et le proxy sont supprimés.',
             'Le média disparaît de la recherche pour tous les utilisateurs.', 'La suppression est inscrite au journal d’audit.'],
           confirmLabel: 'Supprimer définitivement' });
@@ -311,7 +317,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       ...pair('Conteneur', meta.format_name || '—'),
       ...pair('Dossier', folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : '—'),
       ...pair('Emplacement physique', asset.location ? h('span', {}, `${(asset.location.protocol || '').toUpperCase()} « ${asset.location.storage_name} » : `,
-        h('span', { class: 'mono' }, asset.location.path)) : 'Stockage objet du MAM'),
+        h('span', { class: 'mono' }, asset.location.path)) : 'Stockage objet de Theia'),
       ...pair('Déposé le', formatDate(asset.created_at)),
       ...pair('Identifiant', h('span', { class: 'mono' }, asset.id)));
     const toolbar = download || moveForm || actions.length
@@ -332,7 +338,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       msg,
       !can(rights, 'edit') && !can(rights, 'delete') ? h('p', { class: 'help' }, 'Vous consultez ce média en lecture seule.') : null,
       asset.location?.missing_since ? stateBox({ kind: 'error', title: 'Fichier absent du stockage',
-        message: `Le fichier « ${asset.location.path} » n’a pas été trouvé sur « ${asset.location.storage_name} » lors du scan du ${formatDate(asset.location.missing_since)} (déplacé, renommé ou supprimé hors du MAM). L’aperçu existant reste consultable ; le média n’est pas supprimé.` }) : null,
+        message: `Le fichier « ${asset.location.path} » n’a pas été trouvé sur « ${asset.location.storage_name} » lors du scan du ${formatDate(asset.location.missing_since)} (déplacé, renommé ou supprimé hors de Theia). L’aperçu existant reste consultable ; le média n’est pas supprimé.` }) : null,
       h('div', { class: 'asset-layout' },
         h('section', { 'aria-labelledby': 'h-preview' }, h('h2', { id: 'h-preview', class: 'visually-hidden' }, 'Aperçu'), preview.node),
         h('div', {},

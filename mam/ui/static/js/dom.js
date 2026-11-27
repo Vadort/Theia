@@ -37,7 +37,7 @@ export function announce(message, assertive = false) {
   setTimeout(() => { region.textContent = message; }, 50);
 }
 
-export function setPageTitle(text) { document.title = `${text} — MAM`; }
+export function setPageTitle(text) { document.title = `${text} — Theia`; }
 
 /** Titre de page focalisé après navigation (annonce la nouvelle page au lecteur d'écran). */
 export function pageHeader(title, ...extra) {

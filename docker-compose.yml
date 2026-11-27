@@ -185,7 +185,7 @@ services:
     cpus: ${INGEST_CPUS:-1}
     mem_limit: ${INGEST_MEMORY:-512m}
 
-  # Montage des stockages SMB/NFS déclarés dans le MAM (menu « Stockage »). SEUL service privilégié :
+  # Montage des stockages SMB/NFS déclarés dans Theia (menu « Stockage »). SEUL service privilégié :
   # root avec CAP_SYS_ADMIN, profil AppArmor par défaut levé (il interdit mount). Pas de port publié ; API
   # interne réduite au dépôt des identifiants SMB (MOUNTER_TOKEN), gardés dans son volume privé.
   # Les montages sont créés sous STORAGE_HOST_ROOT (propagation rshared) et vus par les autres services.

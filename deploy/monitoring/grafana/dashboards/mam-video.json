@@ -1,6 +1,6 @@
 {
   "uid": "mam-video",
-  "title": "MAM — FFmpeg, proxys H.264 et vignettes",
+  "title": "Theia — FFmpeg, proxys H.264 et vignettes",
   "description": "Jobs FFmpeg par type de dérivé (vignette JPEG, proxy H.264/MP4, format pivot, proxy en direct HLS H.264), issues, durées, dérivés par statut et retards.",
   "tags": [
     "mam"
@@ -17,7 +17,7 @@
   "timezone": "browser",
   "links": [
     {
-      "title": "Tableaux de bord MAM",
+      "title": "Tableaux de bord Theia",
       "type": "dashboards",
       "tags": [
         "mam"
@@ -659,7 +659,7 @@
           },
           "links": [
             {
-              "title": "Page Jobs du MAM (relance)",
+              "title": "Page Jobs de Theia (relance)",
               "url": "/ui/#/jobs?status=failed"
             }
           ]
@@ -904,7 +904,7 @@
   "annotations": {
     "list": [
       {
-        "name": "Alertes MAM",
+        "name": "Alertes Theia",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"

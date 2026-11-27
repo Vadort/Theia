@@ -16,7 +16,7 @@ alerting:
     - static_configs: [{targets: ["alertmanager:9093"]}]
 
 scrape_configs:
-  # Services du MAM : port METRICS_PORT (9100) de chaque réplica, jamais publié hors du réseau overlay.
+  # Services de Theia : port METRICS_PORT (9100) de chaque réplica, jamais publié hors du réseau overlay.
   - job_name: mam/mam-services
     dns_sd_configs:
       - names: [tasks.mam_api, tasks.mam_indexer, tasks.mam_transcoder, tasks.mam_search-sync, tasks.mam_ingest]

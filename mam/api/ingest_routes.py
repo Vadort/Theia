@@ -73,7 +73,7 @@ class SourcePatch(BaseModel):
     config: dict[str, Any] | None = None
     storage_id: uuid.UUID | None = None
     storage_subdir: str | None = Field(None, max_length=200)
-    clear_storage: bool = Field(False, description="revenir au stockage objet du MAM")
+    clear_storage: bool = Field(False, description="revenir au stockage objet de Theia")
 
 
 class SourceTestIn(BaseModel):
@@ -395,7 +395,7 @@ def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Dep
     if body.storage_id is None:
         if body.storage_subdir:
             raise field_error(["storage_subdir"], "sous-dossier sans stockage de destination")
-        checks.append(TestCheck(key="storage", label="Écriture des fichiers", status="ok", message="stockage objet du MAM"))
+        checks.append(TestCheck(key="storage", label="Écriture des fichiers", status="ok", message="stockage objet de Theia"))
     else:
         storage_id, _subdir = _target_storage(db, body.storage_id, body.storage_subdir)
         storage = db.get(Storage, storage_id)

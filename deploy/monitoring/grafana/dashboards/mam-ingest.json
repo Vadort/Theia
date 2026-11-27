@@ -1,6 +1,6 @@
 {
   "uid": "mam-ingest",
-  "title": "MAM — Ingest",
+  "title": "Theia — Ingest",
   "description": "Enregistrements des flux SRT, proxys en direct, service d'enregistrement.",
   "tags": [
     "mam"
@@ -17,7 +17,7 @@
   "timezone": "browser",
   "links": [
     {
-      "title": "Tableaux de bord MAM",
+      "title": "Tableaux de bord Theia",
       "type": "dashboards",
       "tags": [
         "mam"
@@ -65,7 +65,7 @@
       "title": "",
       "options": {
         "mode": "markdown",
-        "content": "**Watchfolder** : non implémenté dans le MAM (aucune métrique). **Service d'ingest SRT** : une instance sur le nœud média ; les panneaux du service (réceptions en cours, octets reçus, finalisations) se remplissent à chaque réception, ceux issus de la base (enregistrements, proxys en direct) reflètent l'historique."
+        "content": "**Watchfolder** : non implémenté dans Theia (aucune métrique). **Service d'ingest SRT** : une instance sur le nœud média ; les panneaux du service (réceptions en cours, octets reçus, finalisations) se remplissent à chaque réception, ceux issus de la base (enregistrements, proxys en direct) reflètent l'historique."
       },
       "id": 1,
       "gridPos": {
@@ -559,7 +559,7 @@
   "annotations": {
     "list": [
       {
-        "name": "Alertes MAM",
+        "name": "Alertes Theia",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"

@@ -1,7 +1,7 @@
 {
   "uid": "mam-dependencies",
-  "title": "MAM — Redis, Elasticsearch, PostgreSQL, MinIO",
-  "description": "Dépendances déployées par le MAM : file de tâches (Redis), recherche et logs (Elasticsearch), source de vérité (PostgreSQL), stockage objet (MinIO).",
+  "title": "Theia — Redis, Elasticsearch, PostgreSQL, MinIO",
+  "description": "Dépendances déployées par Theia : file de tâches (Redis), recherche et logs (Elasticsearch), source de vérité (PostgreSQL), stockage objet (MinIO).",
   "tags": [
     "mam"
   ],
@@ -17,7 +17,7 @@
   "timezone": "browser",
   "links": [
     {
-      "title": "Tableaux de bord MAM",
+      "title": "Tableaux de bord Theia",
       "type": "dashboards",
       "tags": [
         "mam"
@@ -1428,7 +1428,7 @@
   "annotations": {
     "list": [
       {
-        "name": "Alertes MAM",
+        "name": "Alertes Theia",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"

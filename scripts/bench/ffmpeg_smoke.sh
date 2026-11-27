@@ -1,6 +1,6 @@
 #!/bin/sh
 # Vérification fonctionnelle de FFmpeg dans une image (après retrait des pilotes GPU) : chaque traitement du
-# MAM est exécuté réellement. Usage : docker run --rm -v $PWD:/bench:ro --entrypoint sh <image> /bench/ffmpeg_smoke.sh
+# Theia est exécuté réellement. Usage : docker run --rm -v $PWD:/bench:ro --entrypoint sh <image> /bench/ffmpeg_smoke.sh
 set -eu
 cd "$(mktemp -d)"
 ok() { echo "OK   $1"; }

@@ -39,5 +39,5 @@ testpaths = ["tests"]
 [tool.setuptools.package-data]
 # Interface web servie par l'API (/ui) : doit être présente dans l'image Docker.
 # Swagger UI (/docs) : fichiers servis par l'API elle-même (aucun CDN), licence Apache-2.0 jointe.
-mam = ["ui/static/*.html", "ui/static/css/*.css", "ui/static/js/*.js", "ui/static/js/views/*.js",
+mam = ["ui/static/*.html", "ui/static/*.svg", "ui/static/css/*.css", "ui/static/js/*.js", "ui/static/js/views/*.js",
        "api/swagger/*.js", "api/swagger/*.css", "api/swagger/LICENSE", "api/swagger/NOTICE"]

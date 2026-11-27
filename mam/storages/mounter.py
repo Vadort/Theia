@@ -1,6 +1,6 @@
-"""Service `storage-mounter` : monte les stockages SMB/NFS déclarés dans le MAM.
+"""Service `storage-mounter` : monte les stockages SMB/NFS déclarés dans Theia.
 
-Seul composant privilégié du MAM (CAP_SYS_ADMIN, root dans son conteneur). Rôle volontairement étroit :
+Seul composant privilégié de Theia (CAP_SYS_ADMIN, root dans son conteneur). Rôle volontairement étroit :
 - toutes les STORAGE_POLL_SECONDS, lit la configuration voulue (table `storages`, sans secret) et monte,
   remonte (configuration modifiée) ou démonte sous STORAGE_MOUNT_ROOT/<id> ; ce dossier est partagé
   (propagation des montages) avec les autres services, qui le voient en lecture seule (ingest : écriture) ;
@@ -10,7 +10,7 @@ Seul composant privilégié du MAM (CAP_SYS_ADMIN, root dans son conteneur). Rô
   identifiants SMB, rangés dans son volume privé (fichier 0600 au format de mount.cifs). Ils ne passent ni
   par la base, ni par les journaux, ni par la ligne de commande (`credentials=<fichier>`).
 Les options de montage sont construites par mam.storages.spec à partir de champs validés (nosuid, nodev,
-noexec, lecture seule par défaut) : l'API du MAM ne transmet jamais d'option libre.
+noexec, lecture seule par défaut) : l'API de Theia ne transmet jamais d'option libre.
 """
 import hmac
 import logging
@@ -172,7 +172,7 @@ class Mounter:
         if s.protocol == "smb" and s.options.get("username"):
             creds = self.credentials_path(s.id)
             if not os.path.exists(creds):
-                self._set(s.id, state="error", state_message="identifiants SMB absents : les saisir à nouveau dans le MAM",
+                self._set(s.id, state="error", state_message="identifiants SMB absents : les saisir à nouveau dans Theia",
                           mounted_revision=None)
                 return
         if self.is_mount(path) and not self.unmount(path):
@@ -345,7 +345,7 @@ async def lifespan(_app):  # pragma: no cover - conteneur
     stop.set()
 
 
-app = FastAPI(title="MAM storage-mounter", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app = FastAPI(title="Theia storage-mounter", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 @app.get("/health")

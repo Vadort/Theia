@@ -60,7 +60,7 @@ class VersionOut(BaseModel):
 
 class VersionListOut(BaseModel):
     items: list[VersionOut]
-    can_add: bool = Field(description="droit edit et original dans le stockage objet du MAM")
+    can_add: bool = Field(description="droit edit et original dans le stockage objet de Theia")
 
 
 @router.patch("/assets/{asset_id}", response_model=AssetOut)

@@ -22,7 +22,7 @@ def test_versions_aligned_with_elasticsearch():
 def test_no_secret_values_and_no_env_file():
     logs = _compose("docker-compose.logs.yml")["services"]
     for name, svc in logs.items():
-        assert "env_file" not in svc, f"{name} recevrait tous les secrets du MAM"
+        assert "env_file" not in svc, f"{name} recevrait tous les secrets de Theia"
         for key, value in (svc.get("environment") or {}).items():
             if re.search(r"PASSWORD|KEY", key):
                 assert str(value).startswith("${"), f"{name}.{key} : valeur en clair"
@@ -68,7 +68,7 @@ def test_env_example_lists_logs_variables():
 
 
 def test_filebeat_script_levels_and_fields(tmp_path):
-    """Le processeur JavaScript de Filebeat (ES5) : champs MAM et niveau des logs d'infrastructure (service.name
+    """Le processeur JavaScript de Filebeat (ES5) : champs Theia et niveau des logs d'infrastructure (service.name
     déjà posé par le processeur précédent)."""
     import shutil
 

@@ -1,10 +1,10 @@
-# Tableaux de bord MAM (générés par deploy/monitoring/build_dashboards.py), communs à Swarm et Compose.
+# Tableaux de bord Theia (générés par deploy/monitoring/build_dashboards.py), communs à Swarm et Compose.
 # Copiés au démarrage dans /tmp/mam-dashboards avec l'adresse de Kibana (KIBANA_PUBLIC_URL) : voir
 # docker-compose.monitoring.yml et deploy/swarm/stack.monitoring.yml. Non modifiables depuis l'interface (source : le dépôt).
 apiVersion: 1
 providers:
   - name: mam
-    folder: MAM
+    folder: Theia
     type: file
     disableDeletion: true
     allowUiUpdates: false

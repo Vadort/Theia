@@ -48,9 +48,9 @@ JSON
   es PUT /_security/role/mam_logs_reader <<'JSON' | expect_2xx "rôle mam_logs_reader (lecture des logs)"
 {"indices": [{"names": ["logs-mam-*"], "privileges": ["read", "view_index_metadata"]}]}
 JSON
-  password_body FILEBEAT_PASSWORD '{"roles": ["mam_logs_writer"], "full_name": "Filebeat MAM"}' \
+  password_body FILEBEAT_PASSWORD '{"roles": ["mam_logs_writer"], "full_name": "Filebeat Theia"}' \
     | es PUT "/_security/user/$FILEBEAT_USER" | expect_2xx "compte $FILEBEAT_USER"
-  password_body KIBANA_USER_PASSWORD '{"roles": ["kibana_admin", "mam_logs_reader"], "full_name": "Consultation des logs MAM"}' \
+  password_body KIBANA_USER_PASSWORD '{"roles": ["kibana_admin", "mam_logs_reader"], "full_name": "Consultation des logs Theia"}' \
     | es PUT "/_security/user/$KIBANA_USER" | expect_2xx "compte $KIBANA_USER"
 
   es PUT /_ilm/policy/mam-logs <<JSON | expect_2xx "rétention : suppression après $RETENTION jour(s)"
@@ -58,14 +58,14 @@ JSON
   "hot": {"actions": {"rollover": {"max_age": "1d", "max_primary_shard_size": "1gb"}}},
   "delete": {"min_age": "${RETENTION}d", "actions": {"delete": {}}}}}}
 JSON
-  # Modèle propre au MAM, prioritaire sur le modèle intégré logs-*-* (mêmes mappings ECS), sans réplique
+  # Modèle propre à Theia, prioritaire sur le modèle intégré logs-*-* (mêmes mappings ECS), sans réplique
   # (nœud unique) et avec la politique de rétention ci-dessus.
   es PUT /_index_template/logs-mam <<'JSON' | expect_2xx "modèle d'index logs-mam-* (data stream)"
 {"index_patterns": ["logs-mam-*"], "priority": 200, "data_stream": {},
  "composed_of": ["logs@mappings", "logs@settings", "ecs@mappings"],
  "ignore_missing_component_templates": ["logs@mappings", "logs@settings", "ecs@mappings"],
  "template": {"settings": {"index.lifecycle.name": "mam-logs", "index.number_of_replicas": 0}},
- "_meta": {"description": "Logs des conteneurs MAM (Filebeat), voir scripts/logs-setup.sh"}}
+ "_meta": {"description": "Logs des conteneurs Theia (Filebeat), voir scripts/logs-setup.sh"}}
 JSON
   # Data stream existant : appliquer aussi la rétention à ses index actuels.
   es PUT '/logs-mam-*/_settings?allow_no_indices=true&expand_wildcards=all' <<'JSON' >/dev/null || true
@@ -89,7 +89,7 @@ setup_dashboard() {
         "$KIBANA_URL/api/saved_objects/_import?overwrite=true")
   python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print("Kibana :", r.get("successCount", 0), "objet(s) importé(s)"); errs=r.get("errors") or ([r] if "statusCode" in r else []); [print("  erreur :", e) for e in errs]; sys.exit(1 if errs or not r.get("success") else 0)' "$out" \
     || ko "import du tableau de bord"
-  ok "vue de données, recherches et tableau de bord « MAM — logs »"
+  ok "vue de données, recherches et tableau de bord « Theia — logs »"
 }
 
 if [ "${1:-}" = "--dashboard" ]; then setup_dashboard; else setup_elasticsearch; fi

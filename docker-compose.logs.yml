@@ -8,7 +8,7 @@
 # Variables (.env) : KIBANA_SYSTEM_PASSWORD, FILEBEAT_PASSWORD, KIBANA_USER, KIBANA_USER_PASSWORD,
 # KIBANA_ENCRYPTION_KEY (32 caractères minimum), LOGS_RETENTION_DAYS, KIBANA_MEMORY.
 # Seules les variables utiles sont transmises (pas d'env_file : ces services ne reçoivent pas les
-# autres secrets du MAM). Kibana n'est publié que sur la boucle locale par défaut.
+# autres secrets de Theia). Kibana n'est publié que sur la boucle locale par défaut.
 services:
   kibana:
     image: docker.elastic.co/kibana/kibana:8.15.3   # même version qu'Elasticsearch

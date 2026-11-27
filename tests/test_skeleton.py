@@ -3,7 +3,7 @@ from mam.config import get_settings
 
 
 def test_app_importable():
-    assert app.title == "MAM API"
+    assert app.title == "Theia API"
 
 
 def test_settings_from_env(monkeypatch):

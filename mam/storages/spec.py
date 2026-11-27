@@ -15,7 +15,7 @@ EXPORT_RE = re.compile(r"^/[A-Za-z0-9 _./-]{0,254}$")                        # c
 SUBDIR_RE = re.compile(r"^[A-Za-z0-9 _.@()+-]+(/[A-Za-z0-9 _.@()+-]+)*$")   # sous-dossier relatif
 USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.@-]{0,63}$")
 DOMAIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$")
-MOUNT_UID = MOUNT_GID = 10001                                                 # utilisateur des services du MAM
+MOUNT_UID = MOUNT_GID = 10001                                                 # utilisateur des services de Theia
 
 
 class SpecError(ValueError):

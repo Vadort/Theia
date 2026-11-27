@@ -1,4 +1,4 @@
-# Alertes du MAM (Prometheus → Alertmanager → Grafana), communes à Docker Swarm et Docker Compose.
+# Alertes de Theia (Prometheus → Alertmanager → Grafana), communes à Docker Swarm et Docker Compose.
 # Seuils : mam-thresholds.yml. Toutes portent component=mam et des annotations de navigation : dashboard (uid
 # Grafana), logs (requête Kibana / Grafana Explore), runbook (README).
 groups:
@@ -11,7 +11,7 @@ groups:
       severity: critical
       component: mam
     annotations:
-      summary: Service MAM {{ $labels.app }} injoignable
+      summary: Service Theia {{ $labels.app }} injoignable
       description: Prometheus ne lit plus les métriques de {{ $labels.pod }} depuis 2 min (processus arrêté, bloqué ou en redémarrage).
       dashboard: mam-overview
       logs: service.name:"{{ $labels.app }}"
@@ -38,7 +38,7 @@ groups:
       severity: critical
       component: mam
     annotations:
-      summary: Dépendance du MAM indisponible ({{ $labels.app }})
+      summary: Dépendance de Theia indisponible ({{ $labels.app }})
       description: 'Redis, PostgreSQL, Elasticsearch ou MinIO ne répond plus (ou son exporter) depuis 2 min : files, recherche ou stockage affectés.'
       dashboard: mam-dependencies
       logs: service.name:"{{ $labels.app }}"

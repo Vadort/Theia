@@ -6,7 +6,7 @@ import { ApiError, createApi, kindForStatus, mediaUrl, messageFromBody } from '.
 import { formatBytes, formatDuration, pageInfo, titleFromFilename } from '../../mam/ui/static/js/format.js';
 import { buildTree, can, folderPath, navFor, uploadableFolders } from '../../mam/ui/static/js/perm.js';
 import { buildHash, matchRoute, parseHash } from '../../mam/ui/static/js/router.js';
-import { canRetry, isProcessing, previewState } from '../../mam/ui/static/js/views/asset.js';
+import { canRetry, isProcessing, previewState, showAssetRetry } from '../../mam/ui/static/js/views/asset.js';
 
 function memoryStorage() {
   const m = new Map();
@@ -727,4 +727,52 @@ test('groupes : origine des droits et règles affichées', async () => {
   for (const k of ['admin', 'single', 'union', 'direct_forbidden']) assert.ok(RULE_TEXT[k]);
   assert.deepEqual(Object.keys(LEVEL_LABELS), ['forbidden', 'read_only', 'modify']);
   assert.equal(RULES_HELP.length, 4);
+});
+
+test('fiche : une seule commande de relance par échec (barre d’actions pour l’indexation, ligne du job sinon)', () => {
+  const derivFailed = { status: 'indexed', derivatives: [{ kind: 'proxy', status: 'failed' }] };
+  assert.equal(canRetry(derivFailed), true);              // relance possible (ligne « Traitements », jobs, menu contextuel)
+  assert.equal(showAssetRetry(derivFailed), false);       // mais pas de bouton global en double sur la fiche
+  assert.equal(showAssetRetry({ status: 'failed', derivatives: [] }), true);   // échec d'indexation : bouton global
+  assert.equal(showAssetRetry({ status: 'indexed', derivatives: [] }), false);
+});
+
+test('identité Theia : contrastes WCAG AA des couleurs du thème (sombre et clair), lus dans app.css', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../../mam/ui/static/css/app.css', import.meta.url), 'utf8');
+  const block = (selector) => {
+    const start = css.indexOf(selector);
+    const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('\n}', start));
+    return Object.fromEntries([...body.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-f]{6})/gi)].map((m) => [m[1], m[2]]));
+  };
+  const lum = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const dark = block(':root, :root[data-theme="dark"]');
+  const light = { ...dark, ...block(':root[data-theme="light"]') };
+  // [premier plan, fond, seuil] : texte 4,5:1 ; logo (élément graphique) 3:1
+  const pairs = [['text', 'bg', 4.5], ['text', 'surface', 4.5], ['muted', 'surface', 4.5], ['muted', 'surface-2', 4.5],
+    ['faint', 'surface', 4.5], ['primary', 'bg', 4.5], ['primary', 'surface', 4.5], ['primary-text', 'primary-strong', 4.5],
+    ['text', 'primary-soft', 4.5], ['info', 'info-bg', 4.5], ['ok', 'ok-bg', 4.5], ['warn', 'warn-bg', 4.5], ['err', 'err-bg', 4.5],
+    ['danger-text', 'danger-strong', 4.5], ['brand-gold', 'hero-bg', 3], ['brand-iris', 'surface', 3]];
+  for (const [name, theme] of [['sombre', dark], ['clair', light]]) {
+    for (const [fg, bg, min] of pairs) {
+      assert.ok(theme[fg] && theme[bg], `${name} : jeton --${fg} ou --${bg} absent`);
+      const r = ratio(theme[fg], theme[bg]);
+      assert.ok(r >= min, `${name} : --${fg} sur --${bg} = ${r.toFixed(2)} < ${min}`);
+    }
+  }
+  // couleurs d'état distinctes de la couleur principale (indigo) : l'information n'est plus bleue
+  assert.notEqual(dark.info, dark.primary);
+});
+
+test('identité Theia : nom et accroche de l’écran de connexion', async () => {
+  const { PRODUCT_NAME, TAGLINE, HIGHLIGHTS } = await import('../../mam/ui/static/js/auth-layout.js');
+  const { LOGO_SHAPES } = await import('../../mam/ui/static/js/icons.js');
+  assert.equal(PRODUCT_NAME, 'Theia');
+  assert.ok(TAGLINE.length > 10 && HIGHLIGHTS.length === 3);
+  assert.ok(LOGO_SHAPES.eye.startsWith('M') && LOGO_SHAPES.iris.r > LOGO_SHAPES.light.r);
 });

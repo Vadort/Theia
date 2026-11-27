@@ -1,5 +1,6 @@
 // Connexion. Messages distincts : session expirée, déconnexion, identifiants refusés, blocage, hors ligne.
 import { busy, field, formMessage, h, replace, setPageTitle } from '../dom.js';
+import { PRODUCT_NAME, authLayout } from '../auth-layout.js';
 import { loadSession } from '../store.js';
 
 export async function render({ api, params, main, navigate, state }) {
@@ -10,10 +11,10 @@ export async function render({ api, params, main, navigate, state }) {
   setPageTitle('Connexion');
   const email = h('input', { type: 'email', name: 'email', autocomplete: 'username', required: true, 'data-autofocus': true });
   const password = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
-  const submit = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Se connecter');
-  const msg = h('div', {});
-  const form = h('form', { class: 'card', novalidate: true }, field({ label: 'Adresse e-mail', input: email }),
-    field({ label: 'Mot de passe', input: password }), msg, h('div', { class: 'actions' }, submit));
+  const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Se connecter');
+  const msg = h('div', { 'aria-live': 'polite' });
+  const form = h('form', { novalidate: true, 'aria-labelledby': 'page-title' }, field({ label: 'Adresse e-mail', input: email }),
+    field({ label: 'Mot de passe', input: password }), msg, submit);
 
   const intro = [];
   if (params.expired) {
@@ -47,8 +48,7 @@ export async function render({ api, params, main, navigate, state }) {
     }
   });
 
-  replace(main, h('div', { class: 'login' },
-    h('h1', { id: 'page-title', tabindex: '-1' }, 'Media Asset Management'),
+  replace(main, authLayout({ heading: 'Connexion', lead: `Accédez à ${PRODUCT_NAME} avec votre compte.`, content: [
     ...intro, form,
-    h('p', { class: 'help' }, 'Pas de compte ? Demandez-en un à un administrateur du MAM.')));
+    h('p', { class: 'help' }, `Pas de compte ? Demandez-en un à un administrateur de ${PRODUCT_NAME}.`)] }));
 }

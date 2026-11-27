@@ -17,30 +17,21 @@ const section = (id, title, ...content) => h('section', { 'aria-labelledby': id 
 
 export async function render({ api, state, main, signal, navigate }) {
   const uploadAllowed = canUpload(state.folders);
-  const header = pageHeader('Accueil', h('p', { class: 'page-sub' }, 'Vue d’ensemble de vos médias et des traitements en cours.'));
+  const header = pageHeader('Accueil', h('p', { class: 'page-sub' }, 'Vue d’ensemble de vos médias et des traitements en cours. Pour rechercher : champ en haut de la page, ou touche « / ».'));
   if (!state.folders.length) {
     replace(main, header, stateBox({ kind: 'info', title: 'Aucun dossier accessible',
       message: 'Vous n’avez encore accès à aucun dossier. Demandez un accès (Lecture seule ou Modification) à un administrateur ou au responsable d’un dossier.' }));
     return;
   }
 
-  const query = h('input', { type: 'search', name: 'q', id: 'hub-search', 'aria-label': 'Rechercher un média', placeholder: 'Début du nom ou premiers mots…' });
-  const searchForm = h('form', { role: 'search', class: 'hub-search', 'aria-label': 'Rechercher des médias' }, query,
-    h('button', { type: 'submit', class: 'btn btn-primary' }, icon('search'), 'Rechercher'));
-  searchForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    navigate('/library', query.value.trim() ? { q: query.value.trim() } : {});
-  });
-  const searchSection = section('h-search', 'Rechercher', searchForm,
-    h('p', { class: 'help' }, 'Majuscules et accents indifférents. Depuis n’importe quelle page : champ en haut, ou touche « / ».'));
-
+  // Recherche : une seule commande, le champ de l'en-tête (présent sur toutes les pages, touche « / »).
   const jobs = section('h-jobs', 'Jobs', loadingState());
   const counts = section('h-counts', 'Médias', loadingState());
   const todo = section('h-todo', 'À traiter', loadingState());
   const recent = section('h-recent', 'Derniers médias', loadingState());
   const folders = foldersSection(state);
   const services = section('h-services', 'Services', loadingState());
-  replace(main, header, searchSection, jobs, counts,
+  replace(main, header, jobs, counts,
     h('div', { class: 'home-grid' }, h('div', {}, todo, recent), h('div', {}, folders, services)));
 
   const load = async () => {
@@ -123,7 +114,7 @@ export async function render({ api, state, main, signal, navigate }) {
     const items = result.value.items;
     if (!items.length) {
       replace(recent, title, stateBox({ kind: 'empty', title: 'Aucun média pour l’instant',
-        actions: uploadAllowed ? [h('a', { class: 'btn', href: '#/upload' }, 'Déposer un premier média')] : [] }));
+        message: uploadAllowed ? 'Utilisez « Déposer » en haut de la page pour importer un premier média.' : null }));
       return;
     }
     replace(recent, title, h('ul', { class: 'grid' }, items.map((a) => {

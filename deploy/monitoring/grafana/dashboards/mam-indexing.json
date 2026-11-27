@@ -1,6 +1,6 @@
 {
   "uid": "mam-indexing",
-  "title": "MAM — Indexation, recherche et stockages",
+  "title": "Theia — Indexation, recherche et stockages",
   "description": "Indexation ffprobe, synchronisation Elasticsearch, scans des stockages SMB/NFS (indexation en place).",
   "tags": [
     "mam"
@@ -17,7 +17,7 @@
   "timezone": "browser",
   "links": [
     {
-      "title": "Tableaux de bord MAM",
+      "title": "Tableaux de bord Theia",
       "type": "dashboards",
       "tags": [
         "mam"
@@ -1053,7 +1053,7 @@
   "annotations": {
     "list": [
       {
-        "name": "Alertes MAM",
+        "name": "Alertes Theia",
         "datasource": {
           "type": "prometheus",
           "uid": "${datasource}"
