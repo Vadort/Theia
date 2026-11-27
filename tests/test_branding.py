@@ -26,7 +26,8 @@ def tracked_files():
 
 def test_old_product_name_no_longer_visible_anywhere():
     leftovers = [f"{p.relative_to(ROOT)}:{i}: {line.strip()[:100]}" for p in tracked_files()
-                 for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if OLD.search(line)]
+                 for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
+                 if OLD.search(line) and "ancien nom (migration Grafana)" not in line]
     assert not leftovers, "ancien nom encore présent :\n" + "\n".join(leftovers[:20])
 
 
@@ -74,6 +75,8 @@ def test_observability_named_theia():
     ds = yaml.safe_load((ROOT / "deploy/monitoring/grafana/provisioning/datasources/datasources.yml").read_text())
     logs = next(d for d in ds["datasources"] if d["uid"] == "mam-logs")
     assert logs["name"] == "Logs Theia"                                                       # référencée par uid
+    # l'ancienne source (même uid) est supprimée par Grafana avant la création : sinon « uid already exists » au démarrage
+    assert ds["deleteDatasources"] == [{"name": "Logs MAM", "orgId": 1}]
     kibana = [json.loads(line) for line in (ROOT / "deploy/logs/kibana-objects.ndjson").read_text().splitlines() if line.strip()]
     titles = [o["attributes"]["title"] for o in kibana if o["type"] != "index-pattern"]
     assert titles and all(t.startswith("Theia — ") for t in titles)

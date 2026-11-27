@@ -2,6 +2,12 @@
 # (lecture seule des logs) vient de la variable d'environnement MAM_GRAFANA_ES_PASSWORD (.env :
 # GRAFANA_ES_PASSWORD) : jamais en clair dans ce fichier.
 apiVersion: 1
+# Renommage de la source des logs : Grafana identifie les sources provisionnées par leur nom ; l'ancienne entrée
+# (même uid « mam-logs ») est supprimée avant de créer « Logs Theia », sinon Grafana refuse de démarrer
+# (uid déjà utilisé). Sans effet si elle n'existe plus.
+deleteDatasources:
+  - name: Logs MAM  # ancien nom (migration Grafana)
+    orgId: 1
 datasources:
   - name: Prometheus
     uid: prometheus
