@@ -3,6 +3,8 @@
 
     python3 deploy/monitoring/build_dashboards.py          # régénère deploy/monitoring/grafana/dashboards/
     python3 deploy/monitoring/build_dashboards.py --check  # échoue s'ils ne sont pas à jour
+    python3 deploy/monitoring/build_dashboards.py --live http://127.0.0.1:9090   # exécute chaque requête sur un
+        # Prometheus réel : séries renvoyées, et métriques inconnues (absentes de toute la rétention) signalées
 
 Communs à Docker Swarm et Docker Compose : Prometheus donne aux cibles les mêmes étiquettes dans les deux cas
 (namespace="mam", app, pod = nom du service, container ; prometheus.swarm.yml et prometheus.yml). Conteneurs et
@@ -75,6 +77,111 @@ def dash_links() -> list:
     ]
 
 
+# --- Descriptions des panneaux ----------------------------------------------------------------------------
+# Une phrase par panneau : ce qu'il montre et quand s'inquiéter. Appliquées par Board.add aux panneaux sans
+# description (les descriptions écrites sur place restent prioritaires) ; tests/test_monitoring.py exige qu'aucun
+# panneau ne reste sans description.
+DESCRIPTIONS = {
+    # Vue d'ensemble
+    "Dépendances": "Redis (file de tâches), PostgreSQL (données), Elasticsearch (recherche et logs, rouge = indisponible), MinIO (fichiers), Jaeger (traces). INJOIGNABLE : le service dépendant est dégradé.",
+    "Alertes Theia en cours": "Alertes Prometheus de Theia déclenchées en ce moment ; le lien ouvre leur détail.",
+    "Part d'erreurs 5xx": "Part des requêtes de l'API terminées par une erreur du serveur ; au-delà de 5 %, consulter les logs de l'API.",
+    "Latence API p95": "95 % des requêtes de l'API répondent en moins de cette durée ; orange au-delà de 1 s, rouge au-delà de 2,5 s.",
+    "Tâches en attente": "Tâches qui attendent un worker, par file (index, derive, search) ; une hausse durable signale des workers saturés ou arrêtés.",
+    "Tâches abandonnées (cumul)": "Tâches abandonnées après toutes leurs tentatives (liste des échecs de chaque file) ; à relancer après correction.",
+    "Retards : plus ancien élément en attente": "Âge du plus ancien média non indexé, dérivé en attente (par type) et changement non synchronisé vers la recherche ; 0 = rien en attente.",
+    "Dérivés en échec (total)": "Vignettes, proxys et pivots en échec définitif ; à relancer depuis la page Jobs.",
+    "CPU des nœuds": "Utilisation CPU de chaque nœud (hors temps d'inactivité) ; orange au-delà de 85 %, rouge au-delà de 95 %.",
+    "Mémoire disponible des nœuds": "Part de la mémoire encore disponible sur chaque nœud ; orange sous 20 %, rouge sous 10 %.",
+    "Disque libre des nœuds": "Espace libre du système de fichiers racine de chaque nœud (images, volumes, médias en local) ; orange sous 20 %, rouge sous 10 %.",
+    "Conteneurs proches de leur limite mémoire": "Nombre de conteneurs au-delà de 80 % de leur limite mémoire (risque d'arrêt pour mémoire épuisée).",
+    "Requêtes API par seconde": "Trafic de l'API par code de réponse (2xx, 3xx, 4xx, 5xx).",
+    "Tâches terminées par minute": "Débit des workers : tâches terminées avec succès par minute, par file.",
+    "Jobs FFmpeg terminés par heure": "Vignettes, proxys, pivots et proxys en direct produits par heure (toutes issues confondues).",
+    "Erreurs des services Theia": "Dernières erreurs (error, critical) de tous les services, avec leur message explicite et l'action conseillée (champ mam.action).",
+    # API
+    "Requêtes par seconde, par route": "Les 10 routes les plus sollicitées (modèle de chemin, ex. /assets/{asset_id}).",
+    "Requêtes par code": "Toutes les requêtes par code de réponse, empilées.",
+    "Requêtes en cours": "Requêtes en cours de traitement par l'API à cet instant.",
+    "Erreurs 5xx par route": "Routes qui renvoient des erreurs du serveur ; 0 en fonctionnement normal. Le lien ouvre les logs d'erreur de l'API.",
+    "Latence globale": "Médiane (p50), p95 et p99 de la durée des requêtes de l'API ; orange au-delà de 1 s, rouge au-delà de 2,5 s.",
+    "Latence p95 par route": "Les 10 routes les plus lentes au 95e centile ; les téléchargements et dépôts de gros fichiers sont naturellement longs.",
+    "Routes les plus lentes (p95 sur 1 h)": "Classement des routes les plus lentes sur la dernière heure, avec leur nombre de requêtes.",
+    "Logs de l'API (avertissements et erreurs)": "Avertissements et erreurs de l'API (requêtes 5xx, dépendances injoignables…).",
+    # Conteneurs
+    "CPU par pod": "Cœurs CPU consommés par chaque service.",
+    "CPU / limite": "CPU consommé rapporté à la limite du conteneur ; au-delà de 90 %, le conteneur est bridé.",
+    "Mémoire (working set) par pod": "Mémoire réellement utilisée par chaque service (working set, comparée à la limite).",
+    "Mémoire / limite": "Mémoire rapportée à la limite du conteneur ; à 100 %, le conteneur est arrêté (OOM) puis redémarré.",
+    "Réseau reçu par pod": "Octets reçus par seconde par service (dépôts, flux SRT, lecture des stockages).",
+    "Réseau émis par pod": "Octets émis par seconde par service (lecture des médias, envoi vers le stockage objet).",
+    "Écritures disque par pod": "Octets écrits par seconde sur le disque du conteneur (fichiers temporaires FFmpeg, ingest).",
+    # Dépendances
+    "Redis": "Redis répond à l'exporter ; INJOIGNABLE : plus aucune tâche n'est distribuée.",
+    "Commandes par seconde": "Activité de Redis (files de tâches, places FFmpeg, jetons média).",
+    "Clients connectés": "Connexions ouvertes vers Redis par les services.",
+    "Longueur des files (Redis)": "Taille brute des listes de tâches dans Redis (en attente, en cours, échecs).",
+    "Clés par base": "Nombre de clés par base Redis.",
+    "État du cluster": "Couleur de santé d'Elasticsearch : green (tout va bien), yellow (copies manquantes, normal avec un seul nœud), red (données indisponibles).",
+    "Tas JVM utilisé": "Mémoire du tas Java d'Elasticsearch ; orange au-delà de 75 %, rouge au-delà de 90 % (ralentissements, refus).",
+    "Documents par index": "Documents des index principaux (médias, logs).",
+    "Indexation (docs/s)": "Documents écrits par seconde dans Elasticsearch (synchronisation des médias, logs).",
+    "Recherches (requêtes/s)": "Requêtes de recherche exécutées par Elasticsearch.",
+    "Disque libre (données)": "Espace libre du volume de données d'Elasticsearch ; sous 15 %, Elasticsearch cesse d'écrire (seuils de disque).",
+    "PostgreSQL": "PostgreSQL répond à l'exporter ; INJOIGNABLE : l'API et les workers sont arrêtés.",
+    "Connexions par état": "Connexions à la base de Theia par état (active, idle…).",
+    "Transactions par seconde": "Transactions validées et annulées par seconde sur la base de Theia.",
+    "Taille de la base": "Taille de la base de données de Theia.",
+    "Interblocages et conflits": "Interblocages détectés par PostgreSQL sur la dernière heure ; 0 attendu.",
+    "Espace utilisé": "Espace occupé et espace libre du stockage objet (originaux, dérivés).",
+    "Objets stockés": "Nombre d'objets dans le stockage objet.",
+    "Requêtes S3 et refus": "Requêtes S3 reçues par MinIO, et requêtes refusées (authentification, en-têtes, signature, horodatage) ; des refus répétés signalent une configuration erronée.",
+    # Indexation
+    "Médias par statut": "Médias par statut d'indexation (pending, processing, indexed, failed).",
+    "Plus ancien média non indexé": "Âge du plus ancien média en attente d'indexation ; rouge au-delà de 30 min.",
+    "Indexations par issue": "Indexations terminées par issue : done (réussie), retry (nouvel essai), abandoned (abandon).",
+    "Durée ffprobe (p50 / p95)": "Durée de lecture des métadonnées par ffprobe.",
+    "Changements à synchroniser": "Changements de médias pas encore envoyés à Elasticsearch ; reste proche de 0 en fonctionnement normal.",
+    "Plus ancien changement non synchronisé": "Retard de la recherche sur la base ; au-delà de quelques minutes, vérifier search-sync et Elasticsearch.",
+    "Synchronisations par issue": "Synchronisations vers Elasticsearch par issue (done, retry, abandoned).",
+    "Médias absents de leur stockage": "Médias indexés en place dont le fichier a disparu du stockage SMB/NFS au dernier scan.",
+    "Scans en attente / en cours": "Scans de stockage demandés ou en cours.",
+    "Scans par issue": "Scans terminés sur la dernière heure, par issue (completed, failed, cancelled).",
+    "Ancienneté du dernier scan": "Temps écoulé depuis le dernier scan de chaque stockage actif (surveillance : quelques minutes au plus).",
+    "Durée des scans (p95)": "Durée d'un scan complet d'un stockage.",
+    "Logs de l'indexation et des stockages": "Avertissements et erreurs de l'indexer, de la synchronisation de la recherche et du service de montage.",
+    # Ingest
+    "Enregistrements par statut": "Enregistrements des flux SRT par statut (receiving, finalizing, completed, failed), d'après la base.",
+    "Proxys en direct par état": "Proxys de visionnage en direct par état, d'après la base.",
+    "Réceptions en cours": "Flux SRT en cours de réception par le service d'ingest.",
+    "Réceptions terminées par raison": "Fins de réception sur la dernière heure, par raison (fin du flux, limite de durée ou de taille, arrêt…).",
+    "Finalisations par issue": "Envois des enregistrements vers la médiathèque sur la dernière heure (completed, retry, failed).",
+    "Logs de l'ingest": "Avertissements et erreurs du service d'ingest (réception, finalisation, espace disque).",
+    # Files
+    "En attente": "Tâches en attente d'un worker, par file.",
+    "En cours": "Tâches prises par un worker, par file.",
+    "Abandonnées (liste des échecs)": "Tâches abandonnées après toutes leurs tentatives, par file.",
+    "Tâches par type": "Tâches réussies par seconde, par file et type (index, thumbnail, proxy, pivot, live, sync).",
+    "Durée des tâches (p95)": "Durée de traitement au 95e centile, par file et type.",
+    "Tâches en cours par pod": "Tâches en cours dans chaque processus worker.",
+    "Conteneurs des workers": "Conteneurs des workers en marche (indexer, transcoder, search-sync, ingest).",
+    # Vidéo
+    "Jobs FFmpeg par type et issue": "Jobs FFmpeg terminés par type (thumbnail, proxy, pivot, live) et issue (success, failed, timeout, error).",
+    "Taux de réussite (1 h)": "Part des jobs FFmpeg réussis sur la dernière heure, par type ; une baisse signale des fichiers illisibles ou des ressources insuffisantes.",
+    "Durée des jobs (p50 / p95)": "Durée des jobs FFmpeg par type (un proxy ou un pivot dure en proportion de la durée du média).",
+    "Jobs en cours": "Jobs FFmpeg en cours dans le transcoder, par type.",
+    "Dérivés par statut": "Dérivés par type et statut, d'après la base.",
+    "Plus ancien dérivé en attente": "Âge du plus ancien dérivé en attente ou en cours, par type ; rouge au-delà d'une heure.",
+    "Volume produit": "Octets de dérivés produits par seconde (vignettes, proxys, pivots).",
+    "Dérivés en échec": "Dérivés en échec définitif par type ; le lien ouvre la page Jobs pour les relancer.",
+    "Segments HLS publiés": "Segments du proxy en direct publiés par minute pendant une réception.",
+    "Logs du transcodage": "Avertissements et erreurs du transcoder, du lanceur de conteneurs et des jobs FFmpeg (sortie d'erreur de FFmpeg).",
+}
+LATENCY = [{"color": "transparent", "value": None}, {"color": "orange", "value": 1}, {"color": "red", "value": 2.5}]
+HIGH_USAGE = [{"color": "transparent", "value": None}, {"color": "orange", "value": 0.85}, {"color": "red", "value": 0.95}]
+LOW_FREE = [{"color": "red", "value": None}, {"color": "orange", "value": 0.1}, {"color": "transparent", "value": 0.2}]
+
+
 # --- Panneaux ----------------------------------------------------------------------------------------------
 
 class Board:
@@ -105,6 +212,8 @@ class Board:
         self.y += 1
 
     def add(self, panel: dict, w: int, h: int) -> None:
+        if not panel.get("description") and panel.get("title") in DESCRIPTIONS:
+            panel["description"] = DESCRIPTIONS[panel["title"]]
         panel["id"] = self.next_id
         panel["gridPos"] = self._place(w, h)
         self.next_id += 1
@@ -143,7 +252,8 @@ def target(expr: str, legend: str = "", ref: str = "A", instant: bool = False) -
 
 
 def ts(title: str, targets: list, unit: str = "short", desc: str = "", stack: bool = False, links=None,
-       min0: bool = True, thresholds=None, legend_calcs=("mean", "max", "lastNotNull")) -> dict:
+       min0: bool = True, thresholds=None, legend_calcs=("mean", "max", "lastNotNull"), zero: bool = False) -> dict:
+    """`zero` : compte d'événements, 0 affiché (au lieu de « No data ») tant que rien ne s'est produit."""
     defaults = {"unit": unit, "custom": {"lineWidth": 1, "fillOpacity": 15 if stack else 8, "showPoints": "never",
                                          "stacking": {"mode": "normal" if stack else "none"}, "spanNulls": True}}
     if min0:
@@ -153,6 +263,8 @@ def ts(title: str, targets: list, unit: str = "short", desc: str = "", stack: bo
         defaults["custom"]["thresholdsStyle"] = {"mode": "line+area"}
     if links:
         defaults["links"] = links
+    if zero:
+        defaults["noValue"] = "0"
     return {"type": "timeseries", "title": title, "description": desc, "datasource": PROM, "targets": targets,
             "fieldConfig": {"defaults": defaults, "overrides": []},
             "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": list(legend_calcs)},
@@ -185,7 +297,7 @@ def table(title: str, targets: list, desc: str = "", rename=None, links=None, un
 
 
 def logs_panel(title: str, query: str) -> dict:
-    return {"type": "logs", "title": title, "datasource": LOGS,
+    return {"type": "logs", "title": title, "description": DESCRIPTIONS.get(title, ""), "datasource": LOGS,
             "targets": [{"refId": "A", "datasource": LOGS, "query": query, "metrics": [{"type": "logs", "id": "1"}],
                          "bucketAggs": [], "timeField": "@timestamp"}],
             "options": {"showTime": True, "wrapLogMessage": True, "sortOrder": "Descending", "enableLogDetails": True,
@@ -212,10 +324,14 @@ def limit(resource: str) -> str:
 
 def overview() -> dict:
     b = Board("mam-overview", "Theia — Vue d'ensemble",
-              "Santé des services et dépendances de Theia, trafic API, files et retards, alertes en cours.")
-    b.row("Santé des services")
+              "En un coup d'œil : disponibilité des services et dépendances, erreurs, performances et retards, ressources "
+              "des nœuds et conteneurs, activité. Chaque panneau renvoie vers le tableau de bord détaillé ou les logs.")
+    C = f'{NS}, container!="", container!="POD"'
+    b.row("État et disponibilité")
     b.add(stat("Services Theia", [target(f'max by (app) (up{{{NS}, job="$namespace/mam-services"}})', "{{app}}")],
-               desc="Métriques lues par Prometheus (processus vivant). Lien : logs et traces du service.",
+               desc="Services de Theia dont Prometheus lit les métriques (processus vivant) : api, indexer, transcoder, "
+                    "search-sync, ingest. Le lanceur FFmpeg et le service de montage n'exposent pas de métriques : leur "
+                    "conteneur apparaît dans « Conteneurs en marche ». Lien : logs et traces du service.",
                steps=RED_GREEN, mappings=UP_MAP, links=service_links()), 12, 4)
     b.add(stat("Dépendances", [
         target(f'max(redis_up{{{NS}}})', "Redis", "A"),
@@ -229,27 +345,51 @@ def overview() -> dict:
         target(f'count(container_start_time_seconds{{{NS}, pod="ffmpeg-job"}}) or vector(0)', "jobs FFmpeg", "B")], color="none",
         desc="Conteneurs de la pile vus par cAdvisor ; jobs FFmpeg : conteneurs de transcodage dédiés (8 au plus)."), 6, 4)
     b.add(stat("Démarrés depuis moins d'1 h", [target(f'count((time() - container_start_time_seconds{{{NS}, pod!="", pod!="ffmpeg-job"}}) < 3600) or vector(0)', "conteneurs")],
-               desc="Conteneurs (re)démarrés récemment : mise à jour, arrêt inattendu ou redémarrage.",
+               desc="Conteneurs (re)démarrés récemment : mise à jour, arrêt inattendu ou redémarrage en boucle (orange dès 1, rouge dès 5).",
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}], unit="none"), 6, 4)
     b.add(stat("Alertes Theia en cours", [target('count(ALERTS{component="mam", alertstate="firing"}) or vector(0)', "alertes")],
                steps=ZERO_OK, links=[{"title": "Voir les alertes", "url": "/alerting/list?search=component%3Dmam"}]), 6, 4)
     b.add(stat("État partagé lisible (API)", [target(f'min by (source) (mam_state_source_up{{{NS}}})', "{{source}}")],
-               desc="L'API lit Redis et PostgreSQL pour les métriques d'état (files, retards).", steps=RED_GREEN, mappings=UP_MAP), 6, 4)
-    b.row("Trafic et erreurs de l'API")
-    b.add(ts("Requêtes API par seconde", [target(f'sum by (status) (rate(mam_http_requests_total{{{NS}}}[5m]))', "{{status}}")],
-             "reqps", stack=True), 8, 7)
+               desc="L'API lit Redis et PostgreSQL pour les métriques d'état (files, retards) ; INJOIGNABLE : ces panneaux sont figés.",
+               steps=RED_GREEN, mappings=UP_MAP), 6, 4)
+    b.row("Erreurs")
     b.add(ts("Part d'erreurs 5xx", [target(pct(f'sum(rate(mam_http_requests_total{{{NS}, status=~"5.."}}[5m]))',
-                                               f'sum(rate(mam_http_requests_total{{{NS}}}[5m]))'), "5xx")], "percentunit",
-             thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 0.05}]), 8, 7)
+                                               f'sum(rate(mam_http_requests_total{{{NS}}}[5m]))') + " or vector(0)", "5xx")], "percentunit",
+             thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 0.05}],
+             links=[{"title": "Erreurs de l'API (Grafana)", "url": explore_logs('service.name:"api" AND log.level:(error OR critical)')}]), 8, 7)
+    b.add(ts("Tâches abandonnées (cumul)", [target(f'max by (queue) (mam_queue_tasks{{{NS}, state="failed"}})', "{{queue}}")], "short",
+             thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 1}]), 8, 7)
+    b.add(stat("Dérivés en échec (total)", [target(f'sum(mam_derivatives{{{NS}, status="failed"}}) or vector(0)', "en échec")],
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}], color="value",
+               links=[{"title": "Page Jobs de Theia (relance)", "url": "/ui/#/jobs?status=failed"}]), 8, 7)
+    b.row("Performances et retards")
     b.add(ts("Latence API p95", [target(f'histogram_quantile(0.95, sum by (le) (rate(mam_http_request_duration_seconds_bucket{{{NS}}}[5m])))', "p95")],
-             "s"), 8, 7)
-    b.row("Files et retards")
+             "s", thresholds=LATENCY), 8, 7)
     b.add(ts("Tâches en attente", [target(f'max by (queue) (mam_queue_tasks{{{NS}, state="pending"}})', "{{queue}}")], "short"), 8, 7)
-    b.add(ts("Tâches abandonnées (cumul)", [target(f'max by (queue) (mam_queue_tasks{{{NS}, state="failed"}})', "{{queue}}")], "short"), 8, 7)
     b.add(ts("Retards : plus ancien élément en attente", [
         target(f'max(mam_asset_oldest_unindexed_seconds{{{NS}}})', "indexation", "A"),
         target(f'max by (kind) (mam_derivative_oldest_pending_seconds{{{NS}}})', "{{kind}}", "B"),
-        target(f'max(mam_search_outbox_oldest_seconds{{{NS}}})', "synchro recherche", "C")], "s"), 8, 7)
+        target(f'max(mam_search_outbox_oldest_seconds{{{NS}}})', "synchro recherche", "C")], "s",
+        thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 900}, {"color": "red", "value": 3600}]), 8, 7)
+    b.row("Ressources")
+    b.add(ts("CPU des nœuds", [target('1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))', "{{instance}}")],
+             "percentunit", thresholds=HIGH_USAGE), 6, 7)
+    b.add(ts("Mémoire disponible des nœuds", [target('node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes', "{{instance}}")],
+             "percentunit", thresholds=LOW_FREE), 6, 7)
+    b.add(ts("Disque libre des nœuds", [target('min by (instance) (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"} / '
+                                               'node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"})', "{{instance}}")],
+             "percentunit", thresholds=LOW_FREE), 6, 7)
+    b.add(stat("Conteneurs proches de leur limite mémoire", [target(
+        f'count((sum by (pod, container) (container_memory_working_set_bytes{{{C}}}) / sum by (pod, container) ({limit("memory")})) > 0.8) or vector(0)',
+        "conteneurs")], steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}], color="value", unit="none",
+        links=[{"title": "Conteneurs et nœuds", "url": "/d/mam-containers"}]), 6, 7)
+    b.row("Activité")
+    b.add(ts("Requêtes API par seconde", [target(f'sum by (status) (rate(mam_http_requests_total{{{NS}}}[5m]))', "{{status}}")],
+             "reqps", stack=True, zero=True), 8, 7)
+    b.add(ts("Tâches terminées par minute", [target(f'sum by (queue) (rate(mam_tasks_total{{{NS}, outcome="done"}}[5m])) * 60', "{{queue}}")],
+             "short", zero=True), 8, 7)
+    b.add(ts("Jobs FFmpeg terminés par heure", [target(f'sum by (kind) (increase(mam_ffmpeg_jobs_total{{{NS}}}[1h]))', "{{kind}}")],
+             "short", zero=True, links=[{"title": "FFmpeg, proxys et vignettes", "url": "/d/mam-video"}]), 8, 7)
     b.row("Logs récents (Elasticsearch)")
     b.add(logs_panel("Erreurs des services Theia", "log.level:(error OR critical)"), 24, 9)
     return b.build()
@@ -290,13 +430,16 @@ def containers() -> dict:
         rename={"pod": "Service", "Value": "Démarré il y a"}, units={"Démarré il y a": "s"},
         desc="Mise à jour, arrêt inattendu ou redémarrage (Swarm remplace une tâche arrêtée par un nouveau conteneur)."), 12, 7)
     b.add(ts("Mémoire épuisée (OOM, sur 1 h)", [target(f'sum by (pod) (increase(container_oom_events_total{{{C}}}[1h]))', "{{pod}}")],
-             "none", desc="Événements OOM : le conteneur a atteint sa limite mémoire."), 12, 7)
+             "none", desc="Événements OOM : le conteneur a atteint sa limite mémoire et a été arrêté ; augmenter la limite ou réduire la charge.",
+             zero=True), 12, 7)
     b.row("Nœuds")
-    b.add(ts("CPU des nœuds", [target('1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))', "{{instance}}")], "percentunit"), 8, 7)
-    b.add(ts("Mémoire disponible des nœuds", [target('node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes', "{{instance}}")], "percentunit"), 8, 7)
+    b.add(ts("CPU des nœuds", [target('1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))', "{{instance}}")], "percentunit",
+             thresholds=HIGH_USAGE), 8, 7)
+    b.add(ts("Mémoire disponible des nœuds", [target('node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes', "{{instance}}")], "percentunit",
+             thresholds=LOW_FREE), 8, 7)
     b.add(ts("Disque libre des nœuds", [target('min by (instance) (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"} / '
                                                'node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"})', "{{instance}}")],
-             "percentunit"), 8, 7)
+             "percentunit", thresholds=LOW_FREE), 8, 7)
     return b.build()
 
 
@@ -308,14 +451,15 @@ def api() -> dict:
     b.add(ts("Requêtes par code", [target(f'sum by (status) (rate({R}[5m]))', "{{status}}")], "reqps", stack=True), 12, 8)
     b.add(ts("Requêtes en cours", [target(f'sum(mam_http_requests_in_flight{{{NS}}})', "en cours")], "short"), 8, 6)
     b.add(ts("Refus d'accès et introuvables", [target(f'sum by (status) (rate(mam_http_requests_total{{{NS}, status=~"401|403|404|429"}}[5m]))', "{{status}}")],
-             "reqps", desc="401 session expirée, 403 droits insuffisants, 404 introuvable ou sans droit, 429 limitation."), 8, 6)
+             "reqps", desc="401 session expirée, 403 droits insuffisants, 404 introuvable ou sans droit, 429 limitation.", zero=True), 8, 6)
     b.add(ts("Erreurs 5xx par route", [target(f'sum by (route) (rate(mam_http_requests_total{{{NS}, status=~"5.."}}[5m]))', "{{route}}")],
-             "reqps", links=[{"title": "Erreurs de l'API (Grafana)", "url": explore_logs('service.name:"api" AND log.level:(error OR critical)')}]), 8, 6)
+             "reqps", zero=True, links=[{"title": "Erreurs de l'API (Grafana)", "url": explore_logs('service.name:"api" AND log.level:(error OR critical)')}]), 8, 6)
     b.row("Latence")
     H = f"mam_http_request_duration_seconds_bucket{{{NS}}}"
     b.add(ts("Latence globale", [target(f'histogram_quantile({q}, sum by (le) (rate({H}[5m])))', f"p{int(q*100)}", chr(65 + i))
-                                  for i, q in enumerate((0.5, 0.95, 0.99))], "s"), 12, 8)
-    b.add(ts("Latence p95 par route", [target(f'topk(10, histogram_quantile(0.95, sum by (le, route) (rate({H}[5m]))))', "{{route}}")], "s"), 12, 8)
+                                  for i, q in enumerate((0.5, 0.95, 0.99))], "s", thresholds=LATENCY), 12, 8)
+    b.add(ts("Latence p95 par route", [target(f'topk(10, histogram_quantile(0.95, sum by (le, route) (rate({H}[5m]))))', "{{route}}")], "s",
+             thresholds=LATENCY), 12, 8)
     b.add(table("Routes les plus lentes (p95 sur 1 h)", [
         target(f'topk(15, histogram_quantile(0.95, sum by (le, method, route) (rate({H}[1h]))))', "", "A", True),
         target(f'sum by (method, route) (increase(mam_http_requests_total{{{NS}}}[1h]))', "", "B", True)],
@@ -338,8 +482,9 @@ def queues() -> dict:
              "s", desc="Depuis sa prise ou le dernier renouvellement de son échéance (tâches longues : renouvelée régulièrement)."), 12, 7)
     b.row("Débit et issues")
     b.add(ts("Tâches terminées par issue", [target(f'sum by (queue, outcome) (rate(mam_tasks_total{{{NS}}}[5m]))', "{{queue}} {{outcome}}")],
-             "ops", desc="done : réussie ; retry : remise en file ; abandoned : abandon après toutes les tentatives."), 12, 8)
-    b.add(ts("Tâches par type", [target(f'sum by (queue, type) (rate(mam_tasks_total{{{NS}, outcome="done"}}[5m]))', "{{queue}}/{{type}}")], "ops"), 12, 8)
+             "ops", desc="done : réussie ; retry : remise en file ; abandoned : abandon après toutes les tentatives.", zero=True), 12, 8)
+    b.add(ts("Tâches par type", [target(f'sum by (queue, type) (rate(mam_tasks_total{{{NS}, outcome="done"}}[5m]))', "{{queue}}/{{type}}")], "ops",
+             zero=True), 12, 8)
     b.row("Workers")
     b.add(ts("Durée des tâches (p95)", [target(f'histogram_quantile(0.95, sum by (le, queue, type) (rate(mam_task_duration_seconds_bucket{{{NS}}}[15m])))',
                                                "{{queue}}/{{type}}")], "s"), 12, 8)
@@ -359,7 +504,7 @@ def video() -> dict:
               "issues, durées, dérivés par statut et retards.")
     b.row("Jobs FFmpeg")
     b.add(ts("Jobs FFmpeg par type et issue", [target(f'sum by (kind, outcome) (rate(mam_ffmpeg_jobs_total{{{NS}}}[5m]))', "{{kind}} {{outcome}}")],
-             "ops", stack=True), 12, 8)
+             "ops", stack=True, zero=True), 12, 8)
     b.add(ts("Taux de réussite (1 h)", [target(pct(f'sum by (kind) (increase(mam_ffmpeg_jobs_total{{{NS}, outcome="success"}}[1h]))',
                                                    f'sum by (kind) (increase(mam_ffmpeg_jobs_total{{{NS}}}[1h]))'), "{{kind}}")],
              "percentunit", min0=True), 12, 8)
@@ -378,14 +523,14 @@ def video() -> dict:
     b.add(ts("Dérivés par statut", [target(f'max by (kind, status) (mam_derivatives{{{NS}}})', "{{kind}} {{status}}")], "short"), 12, 8)
     b.add(ts("Plus ancien dérivé en attente", [target(f'max by (kind) (mam_derivative_oldest_pending_seconds{{{NS}}})', "{{kind}}")], "s",
              thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 3600}]), 12, 8)
-    b.add(ts("Volume produit", [target(f'sum by (kind) (rate(mam_derivative_output_bytes_total{{{NS}}}[15m]))', "{{kind}}")], "Bps"), 12, 7)
+    b.add(ts("Volume produit", [target(f'sum by (kind) (rate(mam_derivative_output_bytes_total{{{NS}}}[15m]))', "{{kind}}")], "Bps", zero=True), 12, 7)
     b.add(stat("Dérivés en échec", [target(f'max by (kind) (mam_derivatives{{{NS}, status="failed"}})', "{{kind}}")],
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
                links=[{"title": "Page Jobs de Theia (relance)", "url": "/ui/#/jobs?status=failed"}]), 12, 7)
     b.row("Proxy en direct (ingest)")
-    b.add(ts("Segments HLS publiés", [target(f'sum(rate(mam_live_segments_published_total{{{NS}}}[5m])) * 60', "segments / min")], "short"), 12, 6)
+    b.add(ts("Segments HLS publiés", [target(f'sum(rate(mam_live_segments_published_total{{{NS}}}[5m])) * 60 or vector(0)', "segments / min")], "short"), 12, 6)
     b.add(ts("Proxys en direct par état", [target(f'max by (status) (mam_live_proxies{{{NS}}})', "{{status}}")], "short"), 12, 6)
-    b.add(logs_panel("Logs du transcoder", 'service.name:"transcoder" AND log.level:(warning OR error OR critical)'), 24, 8)
+    b.add(logs_panel("Logs du transcodage", 'service.name:("transcoder" OR "ffmpeg-launcher" OR "ffmpeg-job") AND log.level:(warning OR error OR critical)'), 24, 8)
     return b.build()
 
 
@@ -396,7 +541,7 @@ def indexing() -> dict:
     b.add(ts("Médias par statut", [target(f'max by (status) (mam_assets{{{NS}}})', "{{status}}")], "short"), 8, 7)
     b.add(ts("Plus ancien média non indexé", [target(f'max(mam_asset_oldest_unindexed_seconds{{{NS}}})', "attente")], "s",
              thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 1800}]), 8, 7)
-    b.add(ts("Indexations par issue", [target(f'sum by (outcome) (rate(mam_tasks_total{{{NS}, queue="index"}}[5m]))', "{{outcome}}")], "ops",
+    b.add(ts("Indexations par issue", [target(f'sum by (outcome) (rate(mam_tasks_total{{{NS}, queue="index"}}[5m]))', "{{outcome}}")], "ops", zero=True,
              links=[{"title": "Logs de l'indexer (Grafana)", "url": explore_logs('service.name:"indexer"')}]), 8, 7)
     b.add(ts("Durée ffprobe (p50 / p95)", [
         target(f'histogram_quantile(0.5, sum by (le) (rate(mam_ffprobe_duration_seconds_bucket{{{NS}}}[15m])))', "p50", "A"),
@@ -406,18 +551,22 @@ def indexing() -> dict:
     b.row("Recherche (Elasticsearch)")
     b.add(ts("Changements à synchroniser", [target(f'max(mam_search_outbox_pending{{{NS}}})', "en attente")], "short"), 8, 7)
     b.add(ts("Plus ancien changement non synchronisé", [target(f'max(mam_search_outbox_oldest_seconds{{{NS}}})', "retard")], "s"), 8, 7)
-    b.add(ts("Synchronisations par issue", [target(f'sum by (outcome) (rate(mam_tasks_total{{{NS}, queue="search"}}[5m]))', "{{outcome}}")], "ops"), 8, 7)
+    b.add(ts("Synchronisations par issue", [target(f'sum by (outcome) (rate(mam_tasks_total{{{NS}, queue="search"}}[5m]))', "{{outcome}}")], "ops",
+             zero=True), 8, 7)
     b.row("Stockages SMB/NFS (exploration et indexation en place)")
     b.add(stat("Stockages par état", [target(f'max by (state) (mam_storages{{{NS}}})', "{{state}}")], color="value",
                desc="mounted : monté ; error : montage impossible ; unmounted : désactivé ou en attente."), 8, 5)
     b.add(stat("Médias absents de leur stockage", [target(f'max(mam_assets_missing_from_storage{{{NS}}})', "absents")],
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}]), 8, 5)
     b.add(stat("Scans en attente / en cours", [target(f'max by (status) (mam_storage_scans{{{NS}}})', "{{status}}")], color="value"), 8, 5)
-    b.add(ts("Scans par issue", [target(f'sum by (outcome) (increase(mam_storage_scans_total{{{NS}}}[1h]))', "{{outcome}}")], "short"), 8, 7)
+    b.add(ts("Scans par issue", [target(f'sum by (outcome) (increase(mam_storage_scans_total{{{NS}}}[1h]))', "{{outcome}}")], "short", zero=True), 8, 7)
     b.add(ts("Fichiers vus par les scans", [target(f'sum by (result) (increase(mam_storage_scan_files_total{{{NS}}}[1h]))', "{{result}}")], "short",
-             desc="seen : examinés ; added / updated / missing / restored ; skipped : en cours d'écriture, cachés, chemin trop long."), 8, 7)
+             desc="seen : examinés ; added / updated / missing / restored ; pending : copie en cours (en attente de stabilité) ; "
+                  "skipped : cachés, illisibles, chemin trop long.", zero=True), 8, 7)
     b.add(ts("Ancienneté du dernier scan", [target(f'max by (storage) (mam_storage_last_scan_age_seconds{{{NS}}})', "{{storage}}")], "s"), 8, 7)
     b.add(ts("Durée des scans (p95)", [target(f'histogram_quantile(0.95, sum by (le) (rate(mam_storage_scan_duration_seconds_bucket{{{NS}}}[1h])))', "p95")], "s"), 24, 6)
+    b.add(logs_panel("Logs de l'indexation et des stockages",
+                     'service.name:("indexer" OR "search-sync" OR "storage-mounter") AND log.level:(warning OR error OR critical)'), 24, 8)
     return b.build()
 
 
@@ -435,9 +584,12 @@ def ingest() -> dict:
                desc="Âge du dernier battement de cœur (Redis) : au-delà de 60 s, le service ne reçoit plus."), 6, 5)
     b.add(stat("Réceptions en cours", [target(f'sum(mam_ingest_receiving{{{NS}}})', "en cours")], color="value"), 6, 5)
     b.add(ts("Débit reçu", [target(f'sum by (protocol) (rate(mam_ingest_received_bytes_total{{{NS}}}[5m])) * 8', "{{protocol}}")], "bps",
-             desc="Compté à la fin de chaque réception."), 12, 5)
-    b.add(ts("Réceptions terminées par raison", [target(f'sum by (end_reason) (increase(mam_ingest_recordings_total{{{NS}}}[1h]))', "{{end_reason}}")], "short"), 12, 7)
-    b.add(ts("Finalisations par issue", [target(f'sum by (outcome) (increase(mam_ingest_finalize_total{{{NS}}}[1h]))', "{{outcome}}")], "short"), 12, 7)
+             desc="Débit moyen des flux SRT, compté à la fin de chaque réception (0 entre deux réceptions).", zero=True), 12, 5)
+    b.add(ts("Réceptions terminées par raison", [target(f'sum by (end_reason) (increase(mam_ingest_recordings_total{{{NS}}}[1h]))', "{{end_reason}}")],
+             "short", zero=True), 12, 7)
+    b.add(ts("Finalisations par issue", [target(f'sum by (outcome) (increase(mam_ingest_finalize_total{{{NS}}}[1h]))', "{{outcome}}")], "short",
+             zero=True), 12, 7)
+    b.add(logs_panel("Logs de l'ingest", 'service.name:"ingest" AND log.level:(warning OR error OR critical)'), 24, 8)
     return b.build()
 
 
@@ -459,25 +611,31 @@ def dependencies() -> dict:
                mappings=[{"type": "value", "options": {"1": {"text": "actif"}}}], text_mode="name",
                steps=[{"color": "blue", "value": None}]), 4, 5)
     b.add(ts("Tas JVM utilisé", [target(f'max(elasticsearch_jvm_memory_used_bytes{{{NS}, area="heap"}}) / max(elasticsearch_jvm_memory_max_bytes{{{NS}, area="heap"}})', "tas")],
-             "percentunit", thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 0.9}]), 10, 5)
+             "percentunit", thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 0.75}, {"color": "red", "value": 0.9}]), 10, 5)
     b.add(ts("Documents par index", [target(f'topk(8, max by (index) (elasticsearch_indices_docs{{{NS}}}))', "{{index}}")], "short"), 10, 5)
     b.add(ts("Indexation (docs/s)", [target(f'sum(rate(elasticsearch_indices_indexing_index_total{{{NS}}}[5m]))', "indexés")], "ops"), 8, 6)
     b.add(ts("Recherches (requêtes/s)", [target(f'sum(rate(elasticsearch_indices_search_query_total{{{NS}}}[5m]))', "requêtes")], "ops"), 8, 6)
     b.add(ts("Disque libre (données)", [target(f'min(elasticsearch_filesystem_data_available_bytes{{{NS}}}) / min(elasticsearch_filesystem_data_size_bytes{{{NS}}})', "libre")],
-             "percentunit"), 8, 6)
+             "percentunit", thresholds=[{"color": "red", "value": None}, {"color": "orange", "value": 0.15}, {"color": "transparent", "value": 0.25}]), 8, 6)
     b.row("PostgreSQL")
     b.add(stat("PostgreSQL", [target(f'max(pg_up{{{NS}}})', "joignable")], steps=RED_GREEN, mappings=UP_MAP), 4, 5)
     b.add(ts("Connexions par état", [target(f'sum by (state) (pg_stat_activity_count{{{NS}, datname="mam"}})', "{{state}}")], "short"), 10, 5)
     b.add(ts("Transactions par seconde", [target(f'sum(rate(pg_stat_database_xact_commit{{{NS}, datname="mam"}}[5m]))', "validées", "A"),
                                           target(f'sum(rate(pg_stat_database_xact_rollback{{{NS}, datname="mam"}}[5m]))', "annulées", "B")], "ops"), 10, 5)
     b.add(ts("Taille de la base", [target(f'max(pg_database_size_bytes{{{NS}, datname="mam"}})', "mam")], "bytes"), 12, 6)
-    b.add(ts("Interblocages et conflits", [target(f'sum(increase(pg_stat_database_deadlocks{{{NS}, datname="mam"}}[1h]))', "interblocages (1 h)")], "short"), 12, 6)
+    b.add(ts("Interblocages et conflits", [target(f'sum(increase(pg_stat_database_deadlocks{{{NS}, datname="mam"}}[1h]))', "interblocages (1 h)")], "short",
+             thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 1}]), 12, 6)
     b.row("MinIO (stockage objet)")
     b.add(ts("Espace utilisé", [target(f'max(minio_cluster_usage_total_bytes{{{NS}}})', "utilisé", "A"),
                                 target(f'max(minio_cluster_capacity_usable_free_bytes{{{NS}}})', "libre", "B")], "bytes"), 8, 6)
     b.add(ts("Objets stockés", [target(f'max(minio_cluster_usage_object_total{{{NS}}})', "objets")], "short"), 8, 6)
-    b.add(ts("Requêtes S3 et erreurs", [target(f'sum(rate(minio_s3_requests_total{{{NS}}}[5m]))', "requêtes", "A"),
-                                        target(f'sum(rate(minio_s3_requests_errors_total{{{NS}}}[5m])) or vector(0)', "erreurs", "B")], "ops"), 8, 6)
+    # MinIO n'expose pas de compteur d'erreurs S3 global : les refus (authentification, en-têtes, signature,
+    # horodatage) sont les compteurs minio_s3_requests_rejected_*_total.
+    b.add(ts("Requêtes S3 et refus", [target(f'sum(rate(minio_s3_requests_total{{{NS}}}[5m]))', "requêtes", "A"),
+                                      target(" + ".join(f'sum(rate(minio_s3_requests_rejected_{k}_total{{{NS}}}[5m]))'
+                                                        for k in ("auth", "header", "invalid", "timestamp")) + " or vector(0)",
+                                             "refusées", "B")],
+             "ops"), 8, 6)
     return b.build()
 
 
@@ -489,7 +647,57 @@ def render() -> dict[str, str]:
     return {f"{name}.json": json.dumps(fn(), ensure_ascii=False, indent=2) + "\n" for name, fn in BOARDS.items()}
 
 
+def queries() -> list[dict]:
+    """Toutes les requêtes PromQL des tableaux de bord, variables remplacées par des valeurs de test."""
+    out = []
+    for name, fn in BOARDS.items():
+        board = fn()
+        for panel in board["panels"]:
+            for t in panel.get("targets", []):
+                if "expr" in t:
+                    expr = (t["expr"].replace("$namespace", "mam").replace("$__rate_interval", "5m")
+                            .replace("$__interval", "1m").replace("$__range", "6h"))
+                    out.append({"board": board["title"], "panel": panel.get("title", ""), "expr": expr})
+    return out
+
+
+def live_check(url: str) -> int:
+    """Exécute chaque requête sur Prometheus. Échec si une requête est refusée, ou utilise une métrique d'exporter que
+    Prometheus n'a jamais vue (métrique inexistante). Seulement signalé : une requête sans série (aucun événement
+    récent), ou une métrique de Theia (mam_*) pas encore émise (ex. aucun stockage configuré)."""
+    import re
+    import urllib.parse
+    import urllib.request
+
+    def get(path: str, data: dict | None = None) -> dict:
+        body = urllib.parse.urlencode(data).encode() if data else None
+        with urllib.request.urlopen(url.rstrip("/") + path, body, timeout=20) as r:
+            return json.load(r)
+    known = set(get("/api/v1/label/__name__/values")["data"])
+    failed = 0
+    for q in queries():
+        names = {n for n in re.findall(r"\b([a-z_][a-z0-9_]*)\s*(?:\{|\[)", q["expr"])
+                 if n not in ("by", "without", "on", "ignoring", "group_left", "group_right", "sum", "max", "min", "count",
+                              "avg", "rate", "increase", "topk", "histogram_quantile", "clamp_min", "vector", "time")}
+        unknown = sorted(n for n in names if n not in known and not n.startswith("mam_"))
+        pending = sorted(n for n in names if n not in known and n.startswith("mam_"))
+        try:
+            res = get("/api/v1/query", {"query": q["expr"]})
+            series = len(res["data"]["result"]) if res.get("status") == "success" else -1
+        except Exception as exc:                       # requête refusée par Prometheus (400, 422) ou injoignable
+            series, unknown = -1, unknown + [str(exc)[:80]]
+        status = ("ERREUR" if series < 0 or unknown else "non émise" if pending else "ok" if series else "vide")
+        unknown = unknown or pending
+        failed += status == "ERREUR"
+        if status != "ok":
+            print(f"{status:6} {q['board']} | {q['panel']} | {', '.join(unknown) or q['expr'][:110]}")
+    print(f"{len(queries())} requêtes vérifiées, {failed} en erreur")
+    return 1 if failed else 0
+
+
 def main(argv: list[str]) -> int:
+    if "--live" in argv:
+        return live_check(argv[argv.index("--live") + 1])
     files = render()
     if "--check" in argv:
         stale = [n for n, content in files.items() if not (OUT / n).exists() or (OUT / n).read_text() != content]

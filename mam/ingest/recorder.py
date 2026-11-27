@@ -139,7 +139,7 @@ class SourceWorker(threading.Thread):
             try:
                 pause = self.listen_once()
             except Exception as exc:  # jamais de fil mort silencieusement
-                log.exception("ingest : erreur inattendue", extra={"source_id": str(self.source_id)})
+                log.exception("ingest : réception interrompue par une erreur inattendue ; la source se remet à l'écoute", extra={"event": "ingest_unexpected_error", "action": "consulter « error » ; signaler si l'erreur se répète", "source_id": str(self.source_id)})
                 self.recorder.set_state(self.source_id, "error", f"erreur interne : {type(exc).__name__}")
                 pause = ERROR_BACKOFF_SECONDS
             if pause:
@@ -204,8 +204,8 @@ class SourceWorker(threading.Thread):
                 rec.update_progress(recording_id, _int(values.get("total_size")), _seconds(values.get("out_time_us")))
                 if not disk_low and rec.free_bytes() < s.ingest_min_free_bytes:
                     disk_low = True
-                    log.warning("ingest : espace disque insuffisant, arrêt de l'enregistrement",
-                                extra={"source_id": str(self.source_id)})
+                    log.warning("ingest : enregistrement arrêté, espace disque insuffisant sur le serveur d'ingest (la partie reçue est conservée)",
+                                extra={"event": "ingest_disk_full", "action": "libérer de l'espace disque sur le nœud d'ingest", "source_id": str(self.source_id)})
                     threading.Thread(target=proc.terminate, daemon=True).start()
         code = proc.wait()
         reader.join(5)
@@ -318,7 +318,7 @@ class Recorder:
             try:
                 self.queue.enqueue("derive", "live", str(recording_id), priority=True)
             except Exception:
-                log.warning("ingest : proxy en direct non demandé (file indisponible)", exc_info=True)
+                log.warning("ingest : proxy en direct non lancé (file Redis indisponible) ; l'enregistrement continue", exc_info=True, extra={"event": "ingest_live_proxy_not_queued", "action": "si le message se répète : vérifier le service Redis"})
                 self._live_unavailable(recording_id)
 
     def _live_unavailable(self, recording_id) -> None:
@@ -413,7 +413,7 @@ class Recorder:
                     r.status = "failed"
                 db.commit()
                 metrics.INGEST_FINALIZE.labels("failed" if r.status == "failed" else "retry").inc()
-                log.warning("ingest : envoi au stockage impossible", extra={"recording_id": str(r.id), "attempts": r.attempts})
+                log.warning("ingest : envoi du fichier reçu vers le stockage objet impossible ; nouvel essai automatique", extra={"event": "ingest_upload_failed", "action": "si les tentatives s'épuisent : vérifier le stockage objet (MinIO)", "recording_id": str(r.id), "attempts": r.attempts})
                 return False
             asset = Asset(id=r.asset_id, title=f"{r.source_name} — {started:%Y-%m-%d %H:%M} UTC",
                           filename=filename, mime_type=mime,
@@ -466,7 +466,7 @@ class Recorder:
             r.status = "failed"
         db.commit()
         metrics.INGEST_FINALIZE.labels("failed" if r.status == "failed" else "retry").inc()
-        log.warning("ingest : finalisation reportée", extra={"recording_id": str(r.id), "attempts": r.attempts})
+        log.warning("ingest : finalisation de l'enregistrement reportée (stockage indisponible) ; nouvel essai automatique", extra={"event": "ingest_finalize_deferred", "recording_id": str(r.id), "attempts": r.attempts})
         return False
 
     def _complete(self, db: Session, r: IngestRecording, path: str | None) -> bool:
@@ -476,7 +476,7 @@ class Recorder:
         try:
             self.queue.enqueue("index", "index", str(r.asset_id))
         except Exception:
-            log.exception("ingest : tâche d'indexation non créée (le rattrapage la reprendra)")
+            log.exception("ingest : enregistrement terminé mais tâche d'indexation non créée (Redis injoignable) : le rattrapage la créera", extra={"event": "ingest_index_task_not_queued", "action": "si le message se répète : vérifier le service Redis"})
         if path:
             _remove_recording_file(path)
         log.info("ingest : média enregistré dans la médiathèque",
@@ -492,7 +492,7 @@ class Recorder:
             _remove_recording_file(path)
             r.local_path = None
         db.commit()
-        log.warning("ingest : enregistrement en échec", extra={"recording_id": str(r.id), "reason": message})
+        log.error("ingest : enregistrement en échec, fichier conservé sur le serveur d'ingest", extra={"event": "ingest_recording_failed", "action": "consulter « reason » puis relancer l'envoi depuis le menu Ingest", "recording_id": str(r.id), "reason": message})
         return False
 
     # Supervision ----------------------------------------------------------------------------------
@@ -520,7 +520,7 @@ class Recorder:
         try:
             self.queue.r.set(HEARTBEAT_KEY, str(time.time()), ex=120)
         except Exception:
-            log.warning("ingest : battement de cœur non écrit (Redis indisponible)")
+            log.warning("ingest : battement de cœur non écrit (Redis injoignable) ; l'interface peut afficher le service comme arrêté", extra={"event": "ingest_heartbeat_failed", "action": "si le message se répète : vérifier le service Redis"})
         with self.session() as db:
             now = utcnow()
             for source in db.scalars(select(IngestSource).where(IngestSource.id.in_(list(self.workers)))):
@@ -538,14 +538,14 @@ class Recorder:
         os.makedirs(self.settings.ingest_work_root, exist_ok=True)
         resumed = self.recover()
         if resumed:
-            log.warning("ingest : réceptions interrompues reprises", extra={"count": resumed})
+            log.warning("ingest : réceptions interrompues par un redémarrage reprises (fichiers reçus finalisés)", extra={"event": "ingest_resumed", "count": resumed})
         finalizer = threading.Thread(target=self._finalize_loop, args=(stop,), name="ingest-finalize", daemon=True)
         finalizer.start()
         while not stop.is_set():
             try:
                 self.sync_workers()
             except Exception:
-                log.exception("ingest : supervision impossible (nouvel essai)")
+                log.exception("ingest : supervision des sources impossible (PostgreSQL injoignable ?) ; nouvel essai", extra={"event": "ingest_supervision_failed", "action": "si le message se répète : vérifier le service PostgreSQL"})
             stop.wait(self.settings.ingest_poll_seconds)
         self.stop_all()
         self.finalize_pending()
@@ -579,7 +579,7 @@ class Recorder:
                 self.finalize_pending()
                 self.sweep_empty_dirs()
             except Exception:
-                log.exception("ingest : finalisation impossible (nouvel essai)")
+                log.exception("ingest : finalisation des enregistrements impossible (PostgreSQL injoignable ?) ; nouvel essai", extra={"event": "ingest_finalize_loop_failed", "action": "si le message se répète : vérifier le service PostgreSQL"})
             self._finalize_wakeup.wait(10)
             self._finalize_wakeup.clear()
 
@@ -607,7 +607,7 @@ def main() -> None:  # pragma: no cover - point d'entrée du conteneur
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    log.info("service d'ingest démarré")
+    log.info("service d'ingest démarré : écoute des sources SRT actives", extra={"event": "ingest_started"})
     Recorder(get_session, get_storage(), get_queue()).run_forever(stop)
     log.info("service d'ingest arrêté")
 

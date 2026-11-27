@@ -76,7 +76,7 @@
     {
       "type": "timeseries",
       "title": "En attente",
-      "description": "",
+      "description": "Tâches en attente d'un worker, par file.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -134,7 +134,7 @@
     {
       "type": "timeseries",
       "title": "En cours",
-      "description": "",
+      "description": "Tâches prises par un worker, par file.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -192,7 +192,7 @@
     {
       "type": "timeseries",
       "title": "Abandonnées (liste des échecs)",
-      "description": "",
+      "description": "Tâches abandonnées après toutes leurs tentatives, par file.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -423,7 +423,8 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -453,7 +454,7 @@
     {
       "type": "timeseries",
       "title": "Tâches par type",
-      "description": "",
+      "description": "Tâches réussies par seconde, par file et type (index, thumbnail, proxy, pivot, live, sync).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -481,7 +482,8 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -524,7 +526,7 @@
     {
       "type": "timeseries",
       "title": "Durée des tâches (p95)",
-      "description": "",
+      "description": "Durée de traitement au 95e centile, par file et type.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -582,7 +584,7 @@
     {
       "type": "timeseries",
       "title": "Tâches en cours par pod",
-      "description": "",
+      "description": "Tâches en cours dans chaque processus worker.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -659,7 +661,7 @@
     {
       "type": "stat",
       "title": "Conteneurs des workers",
-      "description": "",
+      "description": "Conteneurs des workers en marche (indexer, transcoder, search-sync, ingest).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

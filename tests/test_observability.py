@@ -255,3 +255,16 @@ def test_tracing_disabled_without_collector(monkeypatch):
     assert "trace" not in json.loads(q.r.lindex("mam:q:index", 0))                  # tâche inchangée
     with tracing.task_span("index", "index", "a", 1, None) as s:
         assert s is None
+
+
+def test_known_series_published_at_zero_before_any_event():
+    """Les séries attendues existent à 0 dès le démarrage : « 0 » sur les tableaux de bord, pas « No data »."""
+    from prometheus_client import generate_latest
+    metrics.prime("transcoder")
+    metrics.prime("indexer")
+    metrics.prime("ingest")
+    text = generate_latest().decode()
+    assert 'mam_ffmpeg_jobs_total{kind="proxy",outcome="success"}' in text
+    assert 'mam_tasks_total{outcome="abandoned",queue="derive",type="pivot"}' in text
+    assert 'mam_storage_scans_total{outcome="completed"}' in text and 'mam_storage_scan_files_total{result="pending"}' in text
+    assert 'mam_ingest_finalize_total{outcome="failed"}' in text

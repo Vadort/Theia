@@ -13,29 +13,52 @@ filebeat.inputs:
 processors:
   - add_docker_metadata:
       host: "unix:///var/run/docker.sock"
-  # Nom du service Theia (service.name) : service Compose du projet, service Swarm de la pile (sans le préfixe
-  # « mam_ »), ou « ffmpeg-job ». Conteneurs étrangers à Theia et Filebeat lui-même : ignorés.
+  # Nom du service Theia (service.name) : « ffmpeg-job » pour les conteneurs FFmpeg dédiés (testé EN PREMIER : ils
+  # héritent des étiquettes Compose de l'image mam-transcoder et passaient sinon pour « transcoder »), service
+  # Compose du projet, service Swarm de la pile (sans le préfixe « mam_ »). Conteneurs étrangers à Theia et
+  # Filebeat lui-même : ignorés.
+  # Jobs FFmpeg : la sortie standard est le flux d'avancement (-progress pipe:1, lignes clé=valeur) lu par le
+  # lanceur, pas un log : ignorée (plus de 160 000 lignes par jour). La sortie d'erreur (ffmpeg -v error) ne contient
+  # que des erreurs : niveau error, identifiant du job dans mam.job_id.
+  # Nom du projet passé en paramètre (params → register) : une variable ${…} écrite DANS le script empêchait Filebeat
+  # de démarrer (« can not convert 'object' into 'string' »). Aucun signe dollar dans les scripts.
   - script:
       lang: javascript
+      params: {project: "${COMPOSE_PROJECT:mam}"}
       source: |
-        var PROJECT = "${COMPOSE_PROJECT:mam}";
+        var PROJECT = "mam";
+        function register(params) { if (params && params.project) { PROJECT = params.project; } }
+        var PROGRESS = /^[a-z0-9_]+=[^\s]*\s*(?![\s\S])/;
         function process(event) {
           var svc = null;
+          var job = event.Get("container.labels.mam_ffmpeg-job");
+          if (job !== null) {
+            var line = event.Get("message");
+            if (event.Get("stream") !== "stderr" && typeof line === "string" && PROGRESS.test(line)) { event.Cancel(); return; }
+            event.Put("service.name", "ffmpeg-job");
+            event.Put("mam.job_id", job);
+            if (event.Get("stream") === "stderr") {
+              event.Put("log.level", "error");
+              event.Put("event.action", "ffmpeg_error");
+              if (typeof line === "string") { event.Put("message", "FFmpeg : " + line.replace(/\s+(?![\s\S])/, "")); }
+            }
+            return;
+          }
           if (event.Get("container.labels.com_docker_compose_project") === PROJECT) {
             svc = event.Get("container.labels.com_docker_compose_service");
           } else if (event.Get("container.labels.com_docker_stack_namespace") === PROJECT) {
             var full = event.Get("container.labels.com_docker_swarm_service_name") || "";
             svc = full.indexOf(PROJECT + "_") === 0 ? full.substring(PROJECT.length + 1) : full;
-          } else if (event.Get("container.labels.mam_ffmpeg-job") !== null) {
-            svc = "ffmpeg-job";
           }
           if (svc === null || svc === "" || svc === "filebeat") { event.Cancel(); return; }
           event.Put("service.name", svc);
         }
-  # Logs JSON de l'API et des workers (mam/logs.py) : champs décodés sous mam.*, puis champs ECS
-  # utilisés par Kibana : message, log.level, service.name, service.environment.
+  # Logs JSON de tous les services Theia (mam/logs.py : api, workers, ingest, storage-mounter, ffmpeg-launcher…),
+  # reconnus à leur forme ({"ts": …}) plutôt qu'à une liste de services : champs décodés sous mam.*, puis champs ECS
+  # utilisés par Kibana et les alertes (message, log.level, service.name, service.environment, event.action,
+  # error.message, error.stack_trace, log.logger, trace.id).
   - if:
-      regexp: {service.name: "^(api|indexer|transcoder|search-sync|ingest)$"}
+      regexp: {message: '^\{"ts": '}
     then:
       - decode_json_fields:
           fields: [message]
@@ -58,13 +81,25 @@ processors:
             if (svc !== null) { event.Put("service.name", svc); }
             var trace = event.Get("mam.trace_id");   // lien log → trace (Grafana, source Jaeger)
             if (trace !== null) { event.Put("trace.id", trace); }
+            var code = event.Get("mam.event");       // code stable de l'événement (recherches, alertes)
+            if (code !== null) { event.Put("event.action", code); }
+            var err = event.Get("mam.error");
+            if (err !== null) { event.Put("error.message", err); }
+            var stack = event.Get("mam.exception");  // pile complète : champ ECS, plus de doublon sous mam.*
+            if (stack !== null) { event.Put("error.stack_trace", stack); event.Delete("mam.exception"); }
+            var logger = event.Get("mam.logger");
+            if (logger !== null) { event.Put("log.logger", logger); }
           }
           if (event.Get("log.level") === null) { infraLevel(event); }
         }
-        // Niveau des logs d'infrastructure (pour filtrer les erreurs de tous les services) :
-        // Elasticsearch (JSON ECS), Kibana ([date][NIVEAU]), PostgreSQL (ERROR:, FATAL:…).
-        var LEVELS = {TRACE: "debug", DEBUG: "debug", INFO: "info", LOG: "info", NOTICE: "info",
-                      WARN: "warning", WARNING: "warning", ERROR: "error", FATAL: "critical", PANIC: "critical", CRITICAL: "critical"};
+        // Niveau des logs d'infrastructure, ramené aux niveaux de Theia (debug, info, warning, error, critical) pour
+        // filtrer les erreurs de tous les services : Elasticsearch (JSON ECS), Grafana et Jaeger (JSON « level »),
+        // Prometheus, Alertmanager et exporters (logfmt level=…), Jaeger (Zap, tabulations), cAdvisor (glog I/W/E/F),
+        // Redis (* # - .), Kibana ([date][NIVEAU]), PostgreSQL (ERROR:, FATAL:…), alembic et uvicorn (INFO  [x] / INFO:).
+        var LEVELS = {TRACE: "debug", DEBUG: "debug", DBUG: "debug", INFO: "info", LOG: "info", NOTICE: "info",
+                      WARN: "warning", WARNING: "warning", ERROR: "error", EROR: "error", ERR: "error", CRIT: "critical",
+                      FATAL: "critical", PANIC: "critical", CRITICAL: "critical", I: "info", W: "warning", E: "error", F: "critical"};
+        var REDIS = {".": "debug", "-": "debug", "*": "info", "#": "warning"};
         function infraLevel(event) {
           var msg = event.Get("message");
           if (typeof msg !== "string") { return; }
@@ -72,14 +107,32 @@ processors:
           if (msg.charAt(0) === "{") {
             try {
               var obj = JSON.parse(msg);
-              raw = obj["log.level"] || null;
-              if (typeof obj.message === "string") { event.Put("message", obj.message); }
-              if (obj["log.logger"]) { event.Put("log.logger", obj["log.logger"]); }
+              raw = obj["log.level"] || obj.level || obj.lvl || obj.severity || null;
+              var text = typeof obj.message === "string" ? obj.message : (typeof obj.msg === "string" ? obj.msg : null);
+              if (text !== null) { event.Put("message", text); }
+              if (typeof obj.error === "string") { event.Put("error.message", obj.error); }
+              if (obj["log.logger"] || obj.logger) { event.Put("log.logger", obj["log.logger"] || obj.logger); }
             } catch (e) { raw = null; }
           }
+          var m = null;
           if (raw === null) {
-            var m = /^\[[^\]]+\]\[(\w+)\s*\]/.exec(msg) || /\b(LOG|ERROR|FATAL|PANIC|WARNING|NOTICE):\s/.exec(msg);
-            if (m) { raw = m[1]; }
+            if ((m = /(?:^|\s)(?:level|lvl)=("?)(\w+)\1(?:\s|(?![\s\S]))/.exec(msg))) {             // logfmt
+              raw = m[2];
+              var said = /\bmsg=("([^"\\]*(?:\\.[^"\\]*)*)"|\S+)/.exec(msg);
+              if (said) { event.Put("message", said[2] !== undefined ? said[2].replace(/\\"/g, '"') : said[1]); }
+            } else if ((m = /^\S+\t(debug|info|warn|error|dpanic|panic|fatal)\t/.exec(msg))) {      // Zap (Jaeger)
+              raw = m[1] === "dpanic" ? "error" : m[1];
+            } else if ((m = /^([IWEF])\d{4} \d\d:\d\d:\d\d/.exec(msg))) {                       // glog (cAdvisor)
+              raw = m[1];
+            } else if ((m = /^\d+:[XCSM] \d+ \w+ \d{4} [\d:.]+ ([.\-*#]) /.exec(msg))) {         // Redis
+              event.Put("log.level", REDIS[m[1]]);
+              return;
+            } else if ((m = /^(DEBUG|INFO|WARNING|ERROR|CRITICAL):?\s+(?:\[|\S)/.exec(msg))) {     // alembic, uvicorn
+              raw = m[1];
+            } else {
+              m = /^\[[^\]]+\]\[(\w+)\s*\]/.exec(msg) || /\b(LOG|ERROR|FATAL|PANIC|WARNING|NOTICE):\s/.exec(msg);
+              if (m) { raw = m[1]; }
+            }
           }
           if (raw !== null) {
             var level = LEVELS[String(raw).toUpperCase()];

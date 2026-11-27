@@ -3,7 +3,17 @@
 Champs : ts, level, service, environment (MAM_ENV, défaut development), logger, message, plus le contexte courant (request_id côté API ;
 task et asset_id côté workers), trace_id et span_id quand une trace OpenTelemetry est active, et tout champ
 passé via `extra=`.
-Ne jamais journaliser de secrets ni d'URL signées.
+
+Conventions (lisibilité dans Kibana, recherches et alertes) :
+- `message` : phrase en français qui dit ce qui s'est passé, sur quoi, et la conséquence ; les identifiants vont
+  dans des champs (asset_id, storage_id, recording_id, job_id, queue, dependency…), pas seulement dans le texte ;
+- `level` : debug, info (fonctionnement normal), warning (anomalie gérée automatiquement : nouvel essai, repli),
+  error (échec à examiner), critical (service inutilisable) ;
+- `event` : code stable en snake_case (ex. storage_mount_failed), pour les recherches et les alertes ;
+- `action` : ce qu'une personne doit faire, quand il faut agir ; `action_required` (ajouté ici) vaut vrai si une
+  action est indiquée ou si le niveau est error ou critical ;
+- `error` (ajouté ici) : résumé d'une ligne de l'exception ; `exception` : pile complète.
+Ne jamais journaliser de secrets (mots de passe, jetons, clés, cookies), d'URL signées ni le contenu des fichiers.
 """
 import contextvars
 import json
@@ -55,7 +65,11 @@ class JsonFormatter(logging.Formatter):
         }
         entry.update({k: v for k, v in vars(record).items() if k not in _STANDARD and not k.startswith("_")})
         if record.exc_info:
+            exc = record.exc_info[1]
+            if exc is not None and "error" not in entry:
+                entry["error"] = f"{type(exc).__name__}: {' '.join(str(exc).split())}"[:500]
             entry["exception"] = self.formatException(record.exc_info)
+        entry["action_required"] = bool(entry.get("action")) or record.levelno >= logging.ERROR
         return json.dumps(entry, ensure_ascii=False, default=str)
 
 
@@ -82,3 +96,7 @@ def configure_logging(service: str) -> None:
         lg = logging.getLogger(name)
         lg.handlers, lg.propagate = [], True
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    # Bibliothèques bavardes : une ligne par requête Elasticsearch ou HTTP sortante, en double des logs de Theia
+    # (accès HTTP de l'API, tâches des workers). Leurs avertissements et erreurs restent journalisés.
+    for name in ("elastic_transport", "elasticsearch", "urllib3"):
+        logging.getLogger(name).setLevel(logging.WARNING)

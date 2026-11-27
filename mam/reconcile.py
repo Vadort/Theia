@@ -69,7 +69,7 @@ def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileRep
                 report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, kind, str(asset_id))
 
     if report.total:
-        log.warning("rattrapage : tâches remises en file", extra={
+        log.warning("rattrapage : tâches bloquées ou perdues remises en file (traitement repris automatiquement)", extra={"event": "reconcile_requeued", 
             "event": "reconcile", "index": report.index, "derive": report.derive,
             "missing_derivatives": report.missing_derivatives})
     return report
@@ -87,7 +87,7 @@ def run_periodically(session_factory: Callable[[], Session], queue: TaskQueue, i
                     with session_factory() as db:
                         reconcile(db, queue, stale_seconds)
             except Exception:
-                log.exception("rattrapage en échec, nouvel essai au prochain intervalle")
+                log.exception("rattrapage des tâches impossible pour cet intervalle (Redis ou PostgreSQL injoignable) : nouvel essai au prochain intervalle", extra={"event": "reconcile_failed", "action": "si le message se répète : vérifier Redis et PostgreSQL"})
 
     thread = threading.Thread(target=loop, name="reconcile", daemon=True)
     thread.start()

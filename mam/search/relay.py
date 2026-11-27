@@ -61,7 +61,7 @@ def run_relay(session_factory, queue: TaskQueue, batch_size: int, interval: floa
                 if moved >= batch_size:
                     continue  # retard à rattraper : pas d'attente
             except Exception:
-                log.exception("relais outbox en échec, nouvel essai")
+                log.exception("synchronisation vers la recherche reportée : lecture des changements ou mise en file impossible (PostgreSQL ou Redis injoignable), nouvel essai", extra={"event": "search_relay_failed", "action": "si le message se répète : vérifier Redis et PostgreSQL"})
             stop.wait(interval)
 
     thread = threading.Thread(target=loop, name="outbox-relay", daemon=True)

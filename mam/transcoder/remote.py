@@ -30,7 +30,9 @@ class LauncherRunner:
         self.url = url.rstrip("/")
         self.token = token
         self.work_root = work_root
-        self.http = http or urllib3.PoolManager(retries=False)
+        # Une connexion par job FFmpeg simultané (8 au plus) : avec la taille par défaut (1), urllib3 jetait les
+        # connexions en trop (« Connection pool is full ») à chaque job parallèle.
+        self.http = http or urllib3.PoolManager(retries=False, maxsize=8)
         self._local = threading.local()
 
     def _headers(self) -> dict:
@@ -99,7 +101,7 @@ class LauncherRunner:
                     try:
                         on_progress(min(event["out_time_us"] / 1_000_000 / duration, 1.0))
                     except Exception:
-                        log.warning("mise à jour de l'avancement impossible", exc_info=True)
+                        log.warning("avancement du job FFmpeg non enregistré (base injoignable) : le job continue", exc_info=True, extra={"event": "ffmpeg_progress_not_saved"})
                 elif event.get("event") == "done":
                     done = event
         except (urllib3.exceptions.HTTPError, ValueError) as exc:
@@ -119,4 +121,4 @@ class LauncherRunner:
         try:
             self.http.request("DELETE", f"{self.url}/jobs/{job_id}", headers=self._headers(), timeout=urllib3.Timeout(5, 10))
         except Exception:
-            log.warning("arrêt du conteneur du job impossible (le lanceur le nettoiera)", exc_info=True)
+            log.warning("conteneur du job FFmpeg non arrêté : le nettoyage périodique du lanceur le supprimera", exc_info=True, extra={"event": "ffmpeg_container_stop_failed"})

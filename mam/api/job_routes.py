@@ -138,7 +138,7 @@ def retry_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     try:
         queue.enqueue(DERIVE_QUEUE, deriv.kind.value, str(asset.id))
     except Exception as exc:
-        log.exception("relance du job : file indisponible", extra={"asset_id": str(asset.id)})
+        log.exception("relance du job refusée : file Redis indisponible (réponse 503 à l'utilisateur)", extra={"event": "job_retry_queue_unavailable", "action": "si le message se répète : vérifier le service Redis", "asset_id": str(asset.id)})
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                             "file de tâches indisponible ; la relance sera reprise automatiquement") from exc
     audit_event(db, "job_retried", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
@@ -215,7 +215,7 @@ def regenerate_derivative(asset_id: uuid.UUID, kind: DerivativeKind, db: Annotat
     try:
         queue.enqueue(DERIVE_QUEUE, kind.value, str(asset.id))
     except Exception as exc:
-        log.exception("régénération : file indisponible", extra={"asset_id": str(asset.id)})
+        log.exception("régénération refusée : file Redis indisponible (réponse 503 à l'utilisateur)", extra={"event": "regenerate_queue_unavailable", "action": "si le message se répète : vérifier le service Redis", "asset_id": str(asset.id)})
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                             "file de tâches indisponible ; la relance sera reprise automatiquement") from exc
     audit_event(db, "derivative_regenerated", user_id=str(principal.user.id), target_type="asset",

@@ -65,7 +65,7 @@ groups:
       summary: L'API ne lit plus {{ $labels.source }} pour les métriques d'état
       description: Files, retards et statuts ne sont plus à jour dans Grafana (source {{ $labels.source }} injoignable depuis l'API).
       dashboard: mam-queues
-      logs: service.name:"api" and message:"métriques"
+      logs: event.action:(metrics_redis_unreachable or metrics_postgres_unreachable)
       runbook: README.md#supervision-alertes
 - name: mam-errors
   rules:
@@ -104,7 +104,7 @@ groups:
       summary: Tâches {{ $labels.queue }}/{{ $labels.type }} abandonnées après toutes leurs tentatives
       description: '{{ $value | printf "%.0f" }} tâches abandonnées en 15 min : erreurs répétées (voir les logs et la page Jobs).'
       dashboard: mam-queues
-      logs: task:"{{ $labels.type }}" and log.level:(warning or error)
+      logs: mam.task:"{{ $labels.type }}" and log.level:(warning or error)
       runbook: README.md#supervision-alertes
   - alert: MamFfmpegFailures
     expr: sum by (kind) (increase(mam_ffmpeg_jobs_total{namespace="mam", outcome=~"failed|timeout|error"}[30m])) > scalar(mam:threshold:ffmpeg_failures_30m)
@@ -115,7 +115,7 @@ groups:
       summary: Échecs FFmpeg répétés ({{ $labels.kind }})
       description: '{{ $value | printf "%.0f" }} jobs FFmpeg {{ $labels.kind }} en échec ou hors délai en 30 min.'
       dashboard: mam-video
-      logs: service.name:"transcoder" and log.level:(warning or error)
+      logs: service.name:("transcoder" or "ffmpeg-job" or "ffmpeg-launcher") and log.level:(warning or error)
       runbook: README.md#supervision-alertes
 - name: mam-delays
   rules:
@@ -130,7 +130,7 @@ groups:
       description: '{{ $value }} tâche(s) en cours n''ont plus été renouvelées (worker arrêté ou figé) depuis 10 min ; elles seront reprises par
         la file.'
       dashboard: mam-queues
-      logs: queue:"{{ $labels.queue }}"
+      logs: mam.queue:"{{ $labels.queue }}"
       runbook: README.md#supervision-alertes
   - alert: MamQueueBacklog
     expr: max by (queue) (mam_queue_tasks{namespace="mam", state="pending"}) > scalar(mam:threshold:queue_backlog)
@@ -142,7 +142,7 @@ groups:
       summary: File {{ $labels.queue }} en retard ({{ $value }} tâches en attente)
       description: 'Les workers ne suivent pas : augmenter leur nombre ou vérifier les erreurs.'
       dashboard: mam-queues
-      logs: queue:"{{ $labels.queue }}"
+      logs: mam.queue:"{{ $labels.queue }}"
       runbook: README.md#supervision-alertes
   - alert: MamIndexingDelayed
     expr: max(mam_asset_oldest_unindexed_seconds{namespace="mam"}) > scalar(mam:threshold:indexing_delay_seconds)
@@ -178,7 +178,7 @@ groups:
       summary: Format pivot en retard ({{ $value | humanizeDuration }})
       description: Un format pivot attend depuis plus longtemps que le seuil.
       dashboard: mam-video
-      logs: service.name:"transcoder" and task:"pivot"
+      logs: service.name:"transcoder" and (mam.task:"pivot" or event.action:"pivot_failed")
       runbook: README.md#supervision-alertes
   - alert: MamSearchSyncDelayed
     expr: max(mam_search_outbox_oldest_seconds{namespace="mam"}) > scalar(mam:threshold:search_sync_delay_seconds)
@@ -202,7 +202,7 @@ groups:
       summary: Stockage réseau en erreur de montage
       description: '{{ $value }} stockage(s) SMB/NFS non montés : pas d''indexation ni de lecture de leurs médias.'
       dashboard: mam-indexing
-      logs: message:"stockage"
+      logs: event.action:(storage_mount_failed or storage_scan_failed or storage_unmount_deferred)
       runbook: README.md#supervision-alertes
 - name: mam-resources
   rules:

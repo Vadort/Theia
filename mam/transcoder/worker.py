@@ -88,18 +88,24 @@ class Transcoder:
             try:
                 self.process_live(task.asset_id)
             except Exception:
-                log.exception("proxy en direct de %s en échec", task.asset_id)
+                log.exception("proxy en direct du média %s arrêté sur une erreur : l'enregistrement continue, le proxy définitif sera produit à la fin", task.asset_id, extra={"event": "live_proxy_failed"})
                 self._live_state(task.asset_id, "failed", "erreur interne du proxy en direct")
             self.queue.ack(task)
             return
         try:
             self.process(task.asset_id, DerivativeKind(task.type))
         except Exception as exc:  # erreur transitoire : stockage, base, délai FFmpeg…
-            log.warning("%s de %s en échec (tentative %d) : %s", task.type, task.asset_id, task.attempts + 1, exc)
             requeued = self.queue.fail(task, str(exc))
+            fields = {"asset_id": task.asset_id, "kind": task.type, "attempt": task.attempts + 1,
+                      "error": f"{type(exc).__name__}: {exc}"[:500]}
             if requeued is True:
+                log.warning("%s du média en échec (tentative %d) : nouvel essai automatique", task.type, task.attempts + 1,
+                            extra={"event": "derivative_attempt_failed", **fields})
                 self._set_status(task, DerivativeStatus.PENDING, f"nouvelle tentative prévue : {exc}")
             elif requeued is False:
+                log.error("%s du média abandonné après %d tentatives", task.type, task.attempts + 1,
+                          extra={"event": "derivative_abandoned", **fields,
+                                 "action": "relancer le job depuis la page Jobs ou la fiche du média après avoir corrigé la cause"})
                 self._set_status(task, DerivativeStatus.FAILED, f"abandon après {task.attempts + 1} tentatives : {exc}")
             # None : la tâche a déjà été reprise par un autre worker, ne rien écraser.
         else:
@@ -112,7 +118,7 @@ class Transcoder:
         with self.session_factory() as db:
             asset = db.get(Asset, uuid.UUID(asset_id))
             if asset is None:
-                log.info("asset %s introuvable, tâche ignorée", asset_id)
+                log.info("tâche de dérivé ignorée : média supprimé entre-temps", extra={"event": "derivative_task_skipped", "asset_id": asset_id})
                 return
             media_kind = (asset.media_metadata or {}).get("detected_kind")
             if media_kind not in accepted:
@@ -143,7 +149,9 @@ class Transcoder:
                 deriv.status = DerivativeStatus.FAILED
                 deriv.error = str(exc)[:2000]
                 db.commit()
-                log.info("%s de %s : échec définitif : %s", kind.value, asset_id, exc)
+                log.error("%s du média en échec définitif (fichier illisible ou non pris en charge, pas de nouvel essai)", kind.value,
+                          extra={"event": "derivative_failed", "asset_id": asset_id, "kind": kind.value, "error": str(exc)[:500],
+                                 "action": "vérifier le fichier source ; relancer depuis la page Jobs si la cause est corrigée"})
                 return
 
             deriv.status = DerivativeStatus.READY
@@ -151,7 +159,8 @@ class Transcoder:
             deriv.size_bytes, deriv.width, deriv.height = size, width, height
             db.commit()
             metrics.DERIVATIVE_BYTES.labels(kind.value).inc(size)
-            log.info("%s de %s prêt (%dx%s, %d octets)", kind.value, asset_id, width or 0, height, size)
+            log.info("%s du média prêt (%sx%s, %d octets)", kind.value, width or 0, height, size,
+                     extra={"event": "derivative_ready", "asset_id": asset_id, "kind": kind.value, "size_bytes": size})
             if kind is DerivativeKind.PROXY:
                 self._drop_live_proxy(db, asset.id)
 
@@ -182,7 +191,9 @@ class Transcoder:
             def fail(message: str) -> None:
                 deriv.status, deriv.error = DerivativeStatus.FAILED, message[:2000]
                 db.commit()
-                log.info("pivot de %s : échec définitif : %s", asset_id, message)
+                log.error("format pivot du média en échec définitif (pas de nouvel essai)",
+                          extra={"event": "pivot_failed", "asset_id": asset_id, "error": str(message)[:500],
+                                 "action": "consulter l'erreur sur la fiche du média ; relancer le pivot après correction"})
 
             try:
                 with self.workspace() as work:
@@ -329,7 +340,7 @@ class Transcoder:
                     try:
                         self._publish_live(rid, work, published)
                     except Exception:
-                        log.warning("segments du proxy en direct non publiés (nouvel essai)", exc_info=True)
+                        log.warning("segments du proxy en direct non publiés (stockage objet injoignable) : nouvel essai", exc_info=True, extra={"event": "live_segments_not_published"})
             thread = threading.Thread(target=publisher, name=f"live-{rid}", daemon=True)
             thread.start()
             try:
@@ -416,7 +427,7 @@ class Transcoder:
                         live.drop_live(self.storage, r)
                     db.commit()
         except Exception:
-            log.exception("état du proxy en direct non enregistré")
+            log.exception("état du proxy en direct non enregistré (PostgreSQL injoignable)", extra={"event": "live_state_not_saved", "action": "si le message se répète : vérifier le service PostgreSQL"})
 
     def _drop_live_proxy(self, db: Session, asset_id: uuid.UUID) -> None:
         """Proxy définitif prêt : les segments provisoires de l'ingest en direct sont supprimés."""
@@ -426,7 +437,7 @@ class Transcoder:
                 live.drop_live(self.storage, r)
             db.commit()
         except Exception:
-            log.warning("segments du proxy en direct non supprimés", exc_info=True)
+            log.warning("segments du proxy en direct non supprimés du stockage objet (orphelins)", exc_info=True, extra={"event": "live_segments_orphan"})
 
     def _drop_old(self, old_key: str | None, old_uses_original: bool, new_key: str, replaced_by_original: bool = False) -> None:
         """Ancien fichier pivot devenu inutile (autre extension, ou l'original sert désormais de pivot) : supprimé
@@ -435,7 +446,7 @@ class Transcoder:
             try:
                 self.storage.delete(old_key)
             except Exception:
-                log.warning("ancien fichier pivot non supprimé", extra={"key": old_key})
+                log.warning("ancien fichier pivot non supprimé du stockage objet (orphelin)", extra={"event": "pivot_file_orphan", "action": "supprimer l'objet indiqué dans « key » du stockage objet si l'espace est nécessaire", "key": old_key})
 
     def _render(self, kind: DerivativeKind, src: str, dst: str, media_kind: str, duration: float | None,
                 deriv_id: uuid.UUID | None = None) -> None:
@@ -567,7 +578,7 @@ class Transcoder:
                     deriv.error = error[:2000]
                     db.commit()
         except Exception:
-            log.exception("impossible de mettre à jour le dérivé %s de %s", task.type, task.asset_id)
+            log.exception("statut du dérivé %s du média %s non enregistré (PostgreSQL injoignable) : le rattrapage le reprendra", task.type, task.asset_id, extra={"event": "derivative_status_not_saved", "action": "si le message se répète : vérifier le service PostgreSQL"})
 
 
 def _non_empty(path: str) -> bool:
@@ -624,7 +635,7 @@ def _docker_mode(s, queue, profile):
             capacity = runner.capacity()
             break
         except Exception as exc:
-            log.warning("lanceur FFmpeg indisponible, nouvel essai dans 5 s : %s", exc)
+            log.warning("lanceur de conteneurs FFmpeg injoignable : aucun transcodage possible, nouvel essai dans 5 s (%s)", exc, extra={"event": "launcher_unreachable", "action": "vérifier le service ffmpeg-launcher"})
             time.sleep(5)
     limit = int(capacity["effective_limit"])
     log.info("jobs FFmpeg en conteneurs dédiés", extra={"event": "ffmpeg_runner_docker", "effective_limit": limit,

@@ -211,7 +211,7 @@ def run_ffmpeg(args: list[str], timeout: int, on_progress: Callable[[float], Non
                     try:
                         on_progress(min(pos / 1_000_000 / duration, 1.0))
                     except Exception:  # l'avancement ne doit jamais faire échouer le traitement
-                        log.warning("mise à jour de l'avancement impossible", exc_info=True)
+                        log.warning("avancement du job FFmpeg non enregistré (base injoignable) : le job continue", exc_info=True, extra={"event": "ffmpeg_progress_not_saved"})
             proc.wait()
         finally:
             reader.join(5)

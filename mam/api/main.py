@@ -131,11 +131,20 @@ async def request_context(request: Request, call_next):
             metrics.HTTP_IN_FLIGHT.dec()
             metrics.HTTP_REQUESTS.labels(request.method, route, str(status_code)).inc()
             metrics.HTTP_DURATION.labels(request.method, route).observe(elapsed)
-            # Les sondes (/health, /ready) sont appelées en boucle : en DEBUG pour ne pas noyer les logs.
-            level = logging.DEBUG if request.url.path in PROBE_PATHS else logging.INFO
-            log.log(level, "requête HTTP", extra={
-                "method": request.method, "path": request.url.path, "status": status_code,
-                "duration_ms": round((time.perf_counter() - start) * 1000, 1),
+            # Message lisible (« GET /assets/{asset_id} → 404 en 3 ms ») et champs pour les recherches. Niveau : error pour
+            # une erreur du serveur (5xx) ; debug pour les sondes (/health, /ready, appelées en boucle) et les fichiers de
+            # l'interface et de Swagger qui réussissent (une page en charge une vingtaine) ; info sinon.
+            duration_ms = round((time.perf_counter() - start) * 1000, 1)
+            path = request.url.path
+            static = path.startswith(("/ui/", "/docs/static/")) and status_code < 400
+            level = (logging.ERROR if status_code >= 500 else
+                     logging.DEBUG if path in PROBE_PATHS or static else logging.INFO)
+            shown = route if route != "unmatched" else path
+            log.log(level, f"{request.method} {shown} → {status_code} en {duration_ms:g} ms", extra={
+                "event": "http_request", "method": request.method, "path": path, "route": route,
+                "status": status_code, "duration_ms": duration_ms,
+                **({"action": "erreur du serveur : consulter les logs de l'API autour de cette requête (request_id)"}
+                   if status_code >= 500 else {}),
             })
     response.headers["X-Request-ID"] = request_id
     if request.url.path.startswith("/ui"):
@@ -170,7 +179,7 @@ def ready(
             results[name] = "ok"
         except Exception as exc:
             # Détail dans les logs uniquement : la réponse n'expose ni hôte ni identifiants.
-            log.warning("dépendance indisponible", extra={"dependency": name, "error": repr(exc)[:300]})
+            log.warning("contrôle de disponibilité (/ready) : dépendance injoignable, l'API répond 503 et le répartiteur peut l'écarter", extra={"event": "ready_dependency_down", "action": "vérifier le service indiqué dans « dependency »", "dependency": name, "error": repr(exc)[:300]})
             results[name] = "error"
     ok = all(v == "ok" for v in results.values())
     return JSONResponse({"status": "ready" if ok else "not_ready", "checks": results},

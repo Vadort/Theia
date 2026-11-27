@@ -204,3 +204,77 @@ def test_compose_dashboards_link_logs_traces_and_kibana():
 def test_rules_and_config_valid_for_promtool():
     r = subprocess.run(["promtool", "check", "rules", *map(str, (MON / "rules").glob("*.yml"))], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def _boards():
+    import json as _json
+    return {f.stem: _json.loads(f.read_text()) for f in sorted((ROOT / "deploy/monitoring/grafana/dashboards").glob("*.json"))}
+
+
+def test_every_panel_has_title_description_and_unit():
+    for uid, board in _boards().items():
+        assert board["description"], uid
+        for p in board["panels"]:
+            if p["type"] in ("row", "text"):
+                continue
+            assert p.get("title") and p.get("description"), (uid, p.get("title"))
+            if p["type"] in ("timeseries", "stat"):
+                assert p["fieldConfig"]["defaults"].get("unit"), (uid, p["title"])
+
+
+def test_overview_sections_and_meaningful_thresholds():
+    boards = _boards()
+    rows = [p["title"] for p in boards["mam-overview"]["panels"] if p["type"] == "row"]
+    assert rows == ["État et disponibilité", "Erreurs", "Performances et retards", "Ressources", "Activité", "Logs récents (Elasticsearch)"]
+    steps = lambda board, title: [s["value"] for s in next(p for p in boards[board]["panels"] if p.get("title") == title)  # noqa: E731
+                                  ["fieldConfig"]["defaults"]["thresholds"]["steps"]]
+    assert steps("mam-overview", "Latence API p95") == [None, 1, 2.5]
+    assert steps("mam-api", "Latence globale") == [None, 1, 2.5]
+    assert steps("mam-containers", "CPU des nœuds") == [None, 0.85, 0.95]
+    assert steps("mam-containers", "Disque libre des nœuds") == [None, 0.1, 0.2]
+    # compte d'événements : 0 affiché au lieu de « No data »
+    jobs = next(p for p in boards["mam-video"]["panels"] if p.get("title") == "Jobs FFmpeg par type et issue")
+    assert jobs["fieldConfig"]["defaults"]["noValue"] == "0"
+
+
+def test_no_nonexistent_metric_and_logs_panels_cover_all_services():
+    text = "".join((ROOT / "deploy/monitoring/grafana/dashboards" / f"{b}.json").read_text() for b in _boards())
+    assert "minio_s3_requests_errors_total" not in text                  # n'existe pas dans MinIO
+    assert "minio_s3_requests_rejected_auth_total" in text
+    queries = [p["targets"][0]["query"] for b in _boards().values() for p in b["panels"] if p["type"] == "logs"]
+    assert any("ffmpeg-job" in q and "ffmpeg-launcher" in q for q in queries)
+    assert any("storage-mounter" in q for q in queries) and any('"ingest"' in q for q in queries)
+
+
+def test_live_check_reports_unknown_and_failed_queries(monkeypatch, capsys):
+    """--live : requêtes refusées et métriques d'exporter inexistantes = échec ; métrique de Theia non émise = signalée."""
+    import importlib.util
+    import io
+    import json as _json
+    import urllib.error
+    import urllib.request
+    spec = importlib.util.spec_from_file_location("build_dashboards", ROOT / "deploy/monitoring/build_dashboards.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    known = {"up", "mam_http_requests_total"}
+
+    def fake_urlopen(url, data=None, timeout=None):
+        if url.endswith("/api/v1/label/__name__/values"):
+            return io.BytesIO(_json.dumps({"data": sorted(known)}).encode())
+        q = urllib.parse.parse_qs(data.decode())["query"][0]
+        if "bad" in q:
+            raise urllib.error.HTTPError(url, 422, "Unprocessable Entity", {}, None)
+        return io.BytesIO(_json.dumps({"status": "success", "data": {"result": [1] if "up" in q else []}}).encode())
+    import urllib.parse  # noqa: F401
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(mod, "queries", lambda: [
+        {"board": "B", "panel": "ok", "expr": 'max(up{namespace="mam"})'},
+        {"board": "B", "panel": "idle", "expr": 'sum(rate(mam_http_requests_total{namespace="mam"}[5m]))'},
+        {"board": "B", "panel": "pending", "expr": 'max(mam_storage_scans{namespace="mam"})'},
+        {"board": "B", "panel": "missing", "expr": 'sum(rate(minio_s3_requests_errors_total{namespace="mam"}[5m]))'},
+        {"board": "B", "panel": "refused", "expr": 'bad(up)'}])
+    assert mod.live_check("http://prom") == 1
+    out = capsys.readouterr().out
+    assert "vide   B | idle" in out and "non émise B | pending" in out
+    assert "ERREUR B | missing | minio_s3_requests_errors_total" in out and "ERREUR B | refused" in out
+    assert "5 requêtes vérifiées, 2 en erreur" in out

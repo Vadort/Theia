@@ -76,7 +76,7 @@
     {
       "type": "timeseries",
       "title": "Jobs FFmpeg par type et issue",
-      "description": "",
+      "description": "Jobs FFmpeg terminés par type (thumbnail, proxy, pivot, live) et issue (success, failed, timeout, error).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -104,7 +104,8 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -134,7 +135,7 @@
     {
       "type": "timeseries",
       "title": "Taux de réussite (1 h)",
-      "description": "",
+      "description": "Part des jobs FFmpeg réussis sur la dernière heure, par type ; une baisse signale des fichiers illisibles ou des ressources insuffisantes.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -192,7 +193,7 @@
     {
       "type": "timeseries",
       "title": "Durée des jobs (p50 / p95)",
-      "description": "",
+      "description": "Durée des jobs FFmpeg par type (un proxy ou un pivot dure en proportion de la durée du média).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -259,7 +260,7 @@
     {
       "type": "timeseries",
       "title": "Jobs en cours",
-      "description": "",
+      "description": "Jobs FFmpeg en cours dans le transcoder, par type.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -432,7 +433,7 @@
     {
       "type": "timeseries",
       "title": "Dérivés par statut",
-      "description": "",
+      "description": "Dérivés par type et statut, d'après la base.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -490,7 +491,7 @@
     {
       "type": "timeseries",
       "title": "Plus ancien dérivé en attente",
-      "description": "",
+      "description": "Âge du plus ancien dérivé en attente ou en cours, par type ; rouge au-delà d'une heure.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -564,7 +565,7 @@
     {
       "type": "timeseries",
       "title": "Volume produit",
-      "description": "",
+      "description": "Octets de dérivés produits par seconde (vignettes, proxys, pivots).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -592,7 +593,8 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -622,7 +624,7 @@
     {
       "type": "stat",
       "title": "Dérivés en échec",
-      "description": "",
+      "description": "Dérivés en échec définitif par type ; le lien ouvre la page Jobs pour les relancer.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -704,7 +706,7 @@
     {
       "type": "timeseries",
       "title": "Segments HLS publiés",
-      "description": "",
+      "description": "Segments du proxy en direct publiés par minute pendant une réception.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -715,7 +717,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(mam_live_segments_published_total{namespace=\"$namespace\"}[5m])) * 60",
+          "expr": "sum(rate(mam_live_segments_published_total{namespace=\"$namespace\"}[5m])) * 60 or vector(0)",
           "legendFormat": "segments / min",
           "refId": "A"
         }
@@ -762,7 +764,7 @@
     {
       "type": "timeseries",
       "title": "Proxys en direct par état",
-      "description": "",
+      "description": "Proxys de visionnage en direct par état, d'après la base.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -819,7 +821,8 @@
     },
     {
       "type": "logs",
-      "title": "Logs du transcoder",
+      "title": "Logs du transcodage",
+      "description": "Avertissements et erreurs du transcoder, du lanceur de conteneurs et des jobs FFmpeg (sortie d'erreur de FFmpeg).",
       "datasource": {
         "type": "elasticsearch",
         "uid": "mam-logs"
@@ -831,7 +834,7 @@
             "type": "elasticsearch",
             "uid": "mam-logs"
           },
-          "query": "service.name:\"transcoder\" AND log.level:(warning OR error OR critical)",
+          "query": "service.name:(\"transcoder\" OR \"ffmpeg-launcher\" OR \"ffmpeg-job\") AND log.level:(warning OR error OR critical)",
           "metrics": [
             {
               "type": "logs",

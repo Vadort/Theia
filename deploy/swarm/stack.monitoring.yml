@@ -103,7 +103,7 @@ services:
 
   elasticsearch-exporter:
     image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0
-    entrypoint: ["/bin/sh", "-c", "ES_PASSWORD=\"$$(cat /run/secrets/es_monitor_password)\" exec /bin/elasticsearch_exporter --es.uri=http://elasticsearch:9200 --es.indices --es.timeout=10s"]
+    entrypoint: ["/bin/sh", "-c", "ES_PASSWORD=\"$$(cat /run/secrets/es_monitor_password)\" exec /bin/elasticsearch_exporter --es.uri=http://elasticsearch:9200 --es.indices --no-es.aliases --es.timeout=10s"]
     environment:
       ES_USERNAME: mam-es-monitor
     secrets: [es_monitor_password]

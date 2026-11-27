@@ -149,7 +149,7 @@ class Scanner:
             with tracing.span("storage scan", **{"mam.storage_id": str(sid)}):
                 self._scan(scan_id, sid, folder_id)
         except Exception as exc:
-            log.exception("scan du stockage en échec", extra={"storage_id": str(sid)})
+            log.exception("scan du stockage interrompu par une erreur : aucun média marqué absent, nouvel essai au prochain scan", extra={"event": "storage_scan_failed", "action": "consulter « error » ; vérifier l'accès au partage si l'erreur se répète", "storage_id": str(sid)})
             self._end(scan_id, "failed", error=f"scan interrompu : {type(exc).__name__}: {str(exc)[:300]}")
         finally:
             metrics.SCAN_DURATION.observe(time.monotonic() - started)
@@ -238,14 +238,16 @@ class Scanner:
             try:
                 self.queue.enqueue(INDEX_QUEUE, "index", asset_id)
             except Exception:
-                log.exception("tâche d'indexation non créée (le rattrapage la reprendra)")
+                log.exception("média trouvé sur le stockage mais tâche d'indexation non créée (Redis injoignable) : le rattrapage la créera", extra={"event": "storage_index_task_not_queued", "action": "si le message se répète : vérifier le service Redis"})
         if cancelled:
             self._end(scan_id, "cancelled", stats=stats, errors=errors,
                       error="indexation mise en pause : médias déjà trouvés conservés, aucun marqué absent")
             log.info("scan du stockage mis en pause", extra={"storage_id": str(sid), **stats})
             return
         self._end(scan_id, "completed", stats=stats, errors=errors)
-        log.info("scan du stockage terminé", extra={"storage_id": str(sid), **stats})
+        log.info("scan du stockage terminé : %d fichier(s) vu(s), %d ajouté(s), %d modifié(s), %d absent(s)",
+                 stats.get("files_seen", 0), stats.get("added", 0), stats.get("updated", 0), stats.get("missing", 0),
+                 extra={"event": "storage_scan_completed", "storage_id": str(sid), **stats})
 
     # Stabilité et création des assets ---------------------------------------------------------------
     def _observe(self, db, sid, folder_id, root, rel, size, mtime, pending: dict, known: dict) -> str:
@@ -333,7 +335,7 @@ class Scanner:
             try:
                 self.queue.enqueue(INDEX_QUEUE, "index", asset_id)
             except Exception:
-                log.exception("tâche d'indexation non créée (le rattrapage la reprendra)")
+                log.exception("média trouvé sur le stockage mais tâche d'indexation non créée (Redis injoignable) : le rattrapage la créera", extra={"event": "storage_index_task_not_queued", "action": "si le message se répète : vérifier le service Redis"})
         if to_index:
             log.info("fichiers stabilisés indexés", extra={"event": "storage_pending_confirmed", "count": len(to_index)})
         return len(to_index)
@@ -361,5 +363,5 @@ class Scanner:
                 self.run_pending()
                 self.confirm_pending()
             except Exception:
-                log.exception("planification des scans impossible (nouvel essai)")
+                log.exception("planification des scans de stockage impossible (PostgreSQL injoignable ?) : nouvel essai dans quelques secondes", extra={"event": "storage_schedule_failed", "action": "si le message se répète : vérifier le service PostgreSQL"})
             stop.wait(interval)

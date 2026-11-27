@@ -165,8 +165,8 @@ class SearchIndex:
             outdated = [n for n in self.client.indices.get_alias(name=self.alias)
                         if not n.startswith(f"{self.alias}-v{MAPPING_VERSION}")]
             if outdated:
-                log.warning("index de recherche d'une version antérieure : lancer « python -m mam.cli reindex »",
-                            extra={"event": "search_index_outdated", "indices": outdated, "mapping_version": MAPPING_VERSION})
+                log.warning("index de recherche d'une version antérieure : la recherche fonctionne avec l'ancien comportement",
+                            extra={"event": "search_index_outdated", "action": "lancer « python -m mam.cli reindex »", "event": "search_index_outdated", "indices": outdated, "mapping_version": MAPPING_VERSION})
             return
         settings = {**SETTINGS, "number_of_shards": self.shards, "number_of_replicas": self.replicas}
         # 400 « resource_already_exists » ignoré : un autre réplica l'a créé en même temps.

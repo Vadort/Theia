@@ -1,7 +1,7 @@
 {
   "uid": "mam-overview",
   "title": "Theia — Vue d'ensemble",
-  "description": "Santé des services et dépendances de Theia, trafic API, files et retards, alertes en cours.",
+  "description": "En un coup d'œil : disponibilité des services et dépendances, erreurs, performances et retards, ressources des nœuds et conteneurs, activité. Chaque panneau renvoie vers le tableau de bord détaillé ou les logs.",
   "tags": [
     "mam"
   ],
@@ -62,7 +62,7 @@
   "panels": [
     {
       "type": "row",
-      "title": "Santé des services",
+      "title": "État et disponibilité",
       "id": 1,
       "collapsed": false,
       "gridPos": {
@@ -76,7 +76,7 @@
     {
       "type": "stat",
       "title": "Services Theia",
-      "description": "Métriques lues par Prometheus (processus vivant). Lien : logs et traces du service.",
+      "description": "Services de Theia dont Prometheus lit les métriques (processus vivant) : api, indexer, transcoder, search-sync, ingest. Le lanceur FFmpeg et le service de montage n'exposent pas de métriques : leur conteneur apparaît dans « Conteneurs en marche ». Lien : logs et traces du service.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -173,7 +173,7 @@
     {
       "type": "stat",
       "title": "Dépendances",
-      "description": "",
+      "description": "Redis (file de tâches), PostgreSQL (données), Elasticsearch (recherche et logs, rouge = indisponible), MinIO (fichiers), Jaeger (traces). INJOIGNABLE : le service dépendant est dégradé.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -355,7 +355,7 @@
     {
       "type": "stat",
       "title": "Démarrés depuis moins d'1 h",
-      "description": "Conteneurs (re)démarrés récemment : mise à jour, arrêt inattendu ou redémarrage.",
+      "description": "Conteneurs (re)démarrés récemment : mise à jour, arrêt inattendu ou redémarrage en boucle (orange dès 1, rouge dès 5).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -422,7 +422,7 @@
     {
       "type": "stat",
       "title": "Alertes Theia en cours",
-      "description": "",
+      "description": "Alertes Prometheus de Theia déclenchées en ce moment ; le lien ouvre leur détail.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -491,7 +491,7 @@
     {
       "type": "stat",
       "title": "État partagé lisible (API)",
-      "description": "L'API lit Redis et PostgreSQL pour les métriques d'état (files, retards).",
+      "description": "L'API lit Redis et PostgreSQL pour les métriques d'état (files, retards) ; INJOIGNABLE : ces panneaux sont figés.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -568,7 +568,7 @@
     },
     {
       "type": "row",
-      "title": "Trafic et erreurs de l'API",
+      "title": "Erreurs",
       "id": 8,
       "collapsed": false,
       "gridPos": {
@@ -581,66 +581,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Requêtes API par seconde",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (status) (rate(mam_http_requests_total{namespace=\"$namespace\"}[5m]))",
-          "legendFormat": "{{status}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal"
-            },
-            "spanNulls": true
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "mean",
-            "max",
-            "lastNotNull"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "id": 9,
-      "gridPos": {
-        "x": 0,
-        "y": 10,
-        "w": 8,
-        "h": 7
-      }
-    },
-    {
-      "type": "timeseries",
       "title": "Part d'erreurs 5xx",
-      "description": "",
+      "description": "Part des requêtes de l'API terminées par une erreur du serveur ; au-delà de 5 %, consulter les logs de l'API.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -651,7 +593,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum(rate(mam_http_requests_total{namespace=\"$namespace\", status=~\"5..\"}[5m]))) / clamp_min(sum(rate(mam_http_requests_total{namespace=\"$namespace\"}[5m])), 1e-9)",
+          "expr": "(sum(rate(mam_http_requests_total{namespace=\"$namespace\", status=~\"5..\"}[5m]))) / clamp_min(sum(rate(mam_http_requests_total{namespace=\"$namespace\"}[5m])), 1e-9) or vector(0)",
           "legendFormat": "5xx",
           "refId": "A"
         }
@@ -684,6 +626,86 @@
                 "value": 0.05
               }
             ]
+          },
+          "links": [
+            {
+              "title": "Erreurs de l'API (Grafana)",
+              "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-logs%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22elasticsearch%22%2C%22uid%22%3A%22mam-logs%22}%2C%22query%22%3A%22service.name%3A%5C%22api%5C%22%20AND%20log.level%3A%28error%20OR%20critical%29%22%2C%22metrics%22%3A%5B{%22type%22%3A%22logs%22%2C%22id%22%3A%221%22}%5D%2C%22bucketAggs%22%3A%5B%5D%2C%22timeField%22%3A%22%40timestamp%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 9,
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 8,
+        "h": 7
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Tâches abandonnées (cumul)",
+      "description": "Tâches abandonnées après toutes leurs tentatives (liste des échecs de chaque file) ; à relancer après correction.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (queue) (mam_queue_tasks{namespace=\"$namespace\", state=\"failed\"})",
+          "legendFormat": "{{queue}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            },
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
           }
         },
         "overrides": []
@@ -712,9 +734,91 @@
       }
     },
     {
+      "type": "stat",
+      "title": "Dérivés en échec (total)",
+      "description": "Vignettes, proxys et pivots en échec définitif ; à relancer depuis la page Jobs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(mam_derivatives{namespace=\"$namespace\", status=\"failed\"}) or vector(0)",
+          "legendFormat": "en échec",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "links": [
+            {
+              "title": "Page Jobs de Theia (relance)",
+              "url": "/ui/#/jobs?status=failed"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 11,
+      "gridPos": {
+        "x": 16,
+        "y": 10,
+        "w": 8,
+        "h": 7
+      }
+    },
+    {
+      "type": "row",
+      "title": "Performances et retards",
+      "id": 12,
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
       "type": "timeseries",
       "title": "Latence API p95",
-      "description": "",
+      "description": "95 % des requêtes de l'API répondent en moins de cette durée ; orange au-delà de 1 s, rouge au-delà de 2,5 s.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -740,9 +844,29 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
           },
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2.5
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -761,31 +885,18 @@
           "sort": "desc"
         }
       },
-      "id": 11,
+      "id": 13,
       "gridPos": {
-        "x": 16,
-        "y": 10,
+        "x": 0,
+        "y": 18,
         "w": 8,
         "h": 7
       }
     },
     {
-      "type": "row",
-      "title": "Files et retards",
-      "id": 12,
-      "collapsed": false,
-      "gridPos": {
-        "x": 0,
-        "y": 17,
-        "w": 24,
-        "h": 1
-      },
-      "panels": []
-    },
-    {
       "type": "timeseries",
       "title": "Tâches en attente",
-      "description": "",
+      "description": "Tâches qui attendent un worker, par file (index, derive, search) ; une hausse durable signale des workers saturés ou arrêtés.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -832,64 +943,6 @@
           "sort": "desc"
         }
       },
-      "id": 13,
-      "gridPos": {
-        "x": 0,
-        "y": 18,
-        "w": 8,
-        "h": 7
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Tâches abandonnées (cumul)",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "max by (queue) (mam_queue_tasks{namespace=\"$namespace\", state=\"failed\"})",
-          "legendFormat": "{{queue}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "none"
-            },
-            "spanNulls": true
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "mean",
-            "max",
-            "lastNotNull"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
       "id": 14,
       "gridPos": {
         "x": 8,
@@ -901,7 +954,7 @@
     {
       "type": "timeseries",
       "title": "Retards : plus ancien élément en attente",
-      "description": "",
+      "description": "Âge du plus ancien média non indexé, dérivé en attente (par type) et changement non synchronisé vers la recherche ; 0 = rien en attente.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -945,9 +998,29 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
           },
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 900
+              },
+              {
+                "color": "red",
+                "value": 3600
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -976,7 +1049,7 @@
     },
     {
       "type": "row",
-      "title": "Logs récents (Elasticsearch)",
+      "title": "Ressources",
       "id": 16,
       "collapsed": false,
       "gridPos": {
@@ -988,8 +1061,521 @@
       "panels": []
     },
     {
+      "type": "timeseries",
+      "title": "CPU des nœuds",
+      "description": "Utilisation CPU de chaque nœud (hors temps d'inactivité) ; orange au-delà de 85 %, rouge au-delà de 95 %.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "1 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m]))",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            },
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.85
+              },
+              {
+                "color": "red",
+                "value": 0.95
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 17,
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 6,
+        "h": 7
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Mémoire disponible des nœuds",
+      "description": "Part de la mémoire encore disponible sur chaque nœud ; orange sous 20 %, rouge sous 10 %.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            },
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.1
+              },
+              {
+                "color": "transparent",
+                "value": 0.2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 18,
+      "gridPos": {
+        "x": 6,
+        "y": 26,
+        "w": 6,
+        "h": 7
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Disque libre des nœuds",
+      "description": "Espace libre du système de fichiers racine de chaque nœud (images, volumes, médias en local) ; orange sous 20 %, rouge sous 10 %.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "min by (instance) (node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\", mountpoint=\"/\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs\", mountpoint=\"/\"})",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            },
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.1
+              },
+              {
+                "color": "transparent",
+                "value": 0.2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 19,
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 6,
+        "h": 7
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Conteneurs proches de leur limite mémoire",
+      "description": "Nombre de conteneurs au-delà de 80 % de leur limite mémoire (risque d'arrêt pour mémoire épuisée).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count((sum by (pod, container) (container_memory_working_set_bytes{namespace=\"$namespace\", container!=\"\", container!=\"POD\"}) / sum by (pod, container) ((container_spec_memory_limit_bytes{namespace=\"$namespace\", pod!=\"\"} > 0 < 1e15))) > 0.8) or vector(0)",
+          "legendFormat": "conteneurs",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "links": [
+            {
+              "title": "Conteneurs et nœuds",
+              "url": "/d/mam-containers"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 20,
+      "gridPos": {
+        "x": 18,
+        "y": 26,
+        "w": 6,
+        "h": 7
+      }
+    },
+    {
+      "type": "row",
+      "title": "Activité",
+      "id": 21,
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Requêtes API par seconde",
+      "description": "Trafic de l'API par code de réponse (2xx, 3xx, 4xx, 5xx).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (status) (rate(mam_http_requests_total{namespace=\"$namespace\"}[5m]))",
+          "legendFormat": "{{status}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            },
+            "spanNulls": true
+          },
+          "min": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 22,
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 8,
+        "h": 7
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Tâches terminées par minute",
+      "description": "Débit des workers : tâches terminées avec succès par minute, par file.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (queue) (rate(mam_tasks_total{namespace=\"$namespace\", outcome=\"done\"}[5m])) * 60",
+          "legendFormat": "{{queue}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            },
+            "spanNulls": true
+          },
+          "min": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 23,
+      "gridPos": {
+        "x": 8,
+        "y": 34,
+        "w": 8,
+        "h": 7
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Jobs FFmpeg terminés par heure",
+      "description": "Vignettes, proxys, pivots et proxys en direct produits par heure (toutes issues confondues).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (kind) (increase(mam_ffmpeg_jobs_total{namespace=\"$namespace\"}[1h]))",
+          "legendFormat": "{{kind}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            },
+            "spanNulls": true
+          },
+          "min": 0,
+          "links": [
+            {
+              "title": "FFmpeg, proxys et vignettes",
+              "url": "/d/mam-video"
+            }
+          ],
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 24,
+      "gridPos": {
+        "x": 16,
+        "y": 34,
+        "w": 8,
+        "h": 7
+      }
+    },
+    {
+      "type": "row",
+      "title": "Logs récents (Elasticsearch)",
+      "id": 25,
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
       "type": "logs",
       "title": "Erreurs des services Theia",
+      "description": "Dernières erreurs (error, critical) de tous les services, avec leur message explicite et l'action conseillée (champ mam.action).",
       "datasource": {
         "type": "elasticsearch",
         "uid": "mam-logs"
@@ -1020,10 +1606,10 @@
         "dedupStrategy": "none",
         "prettifyLogMessage": false
       },
-      "id": 17,
+      "id": 26,
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 42,
         "w": 24,
         "h": 9
       }

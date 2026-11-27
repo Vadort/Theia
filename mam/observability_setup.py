@@ -154,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
             import_kibana_objects(Http(os.environ.get("KIBANA_URL", "http://kibana:5601"), "mam-logs",
                                        _secret("KIBANA_USER_PASSWORD")), objects)
     except SetupError as exc:
-        log.error("préparation de la supervision impossible : %s", exc)
+        log.error("préparation de la supervision (comptes, rôles, modèles de logs) interrompue : %s", exc, extra={"event": "observability_setup_failed", "action": "corriger la cause indiquée puis relancer la préparation de la supervision"})
         return 1
     log.info("supervision préparée")
     return 0

@@ -242,7 +242,7 @@ class Launcher:
             try:
                 self.backend.remove(cid)
             except Exception:
-                log.warning("suppression du conteneur d'essai NVENC impossible", exc_info=True)
+                log.warning("conteneur d'essai NVENC non supprimé : le nettoyage périodique s'en chargera", exc_info=True, extra={"event": "nvenc_test_container_not_removed"})
         self._nvenc = {**result, "checked_at": now}
         log.info("disponibilité de NVENC (conteneurs de jobs)", extra={"event": "nvenc_check", **result})
         return result
@@ -271,7 +271,7 @@ class Launcher:
             try:
                 self.backend.kill(container_id)
             except Exception:
-                log.warning("arrêt du conteneur hors délai impossible", exc_info=True)
+                log.warning("conteneur FFmpeg hors délai non arrêté : nouvel essai au prochain nettoyage", exc_info=True, extra={"event": "ffmpeg_container_kill_failed", "action": "si le message se répète : vérifier Docker sur le nœud"})
 
         dog = Watchdog(timeout, job.idle_timeout_s, kill, tick=self.tick)
         dog.thread.start()
@@ -309,7 +309,7 @@ class Launcher:
         try:
             self.backend.remove(container_id)   # force : arrête aussi un conteneur encore actif
         except Exception:
-            log.warning("suppression du conteneur impossible (le nettoyage périodique s'en chargera)", exc_info=True)
+            log.warning("conteneur FFmpeg terminé non supprimé : le nettoyage périodique s'en chargera", exc_info=True, extra={"event": "ffmpeg_container_not_removed"})
 
     def stop_job(self, job_id: str) -> bool:
         with self.lock:
@@ -335,9 +335,9 @@ class Launcher:
                     self.backend.remove(c["id"])
                     removed += 1
                 except Exception:
-                    log.warning("suppression d'un conteneur orphelin impossible", exc_info=True)
+                    log.warning("conteneur FFmpeg orphelin non supprimé : nouvel essai au prochain nettoyage", exc_info=True, extra={"event": "ffmpeg_orphan_not_removed", "action": "si le message se répète : vérifier Docker sur le nœud"})
         if removed:
-            log.warning("conteneurs FFmpeg orphelins supprimés", extra={"event": "ffmpeg_orphans_removed", "count": removed})
+            log.warning("conteneurs FFmpeg orphelins supprimés (job interrompu ou worker arrêté) : jobs repris par la file", extra={"event": "ffmpeg_orphans_removed", "event": "ffmpeg_orphans_removed", "count": removed})
         return removed
 
 
@@ -365,7 +365,7 @@ def get_launcher() -> Launcher:
             try:
                 launcher.reap()
             except Exception:
-                log.warning("nettoyage périodique impossible", exc_info=True)
+                log.warning("nettoyage périodique des conteneurs FFmpeg impossible (Docker injoignable ?) : nouvel essai dans 30 s", exc_info=True, extra={"event": "launcher_reap_failed", "action": "si le message se répète : vérifier le socket Docker du lanceur"})
 
     threading.Thread(target=periodic, name="reaper", daemon=True).start()
     return launcher

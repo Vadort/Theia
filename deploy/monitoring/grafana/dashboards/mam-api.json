@@ -76,7 +76,7 @@
     {
       "type": "timeseries",
       "title": "Requêtes par seconde, par route",
-      "description": "",
+      "description": "Les 10 routes les plus sollicitées (modèle de chemin, ex. /assets/{asset_id}).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -134,7 +134,7 @@
     {
       "type": "timeseries",
       "title": "Requêtes par code",
-      "description": "",
+      "description": "Toutes les requêtes par code de réponse, empilées.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -192,7 +192,7 @@
     {
       "type": "timeseries",
       "title": "Requêtes en cours",
-      "description": "",
+      "description": "Requêtes en cours de traitement par l'API à cet instant.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -278,7 +278,8 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -308,7 +309,7 @@
     {
       "type": "timeseries",
       "title": "Erreurs 5xx par route",
-      "description": "",
+      "description": "Routes qui renvoient des erreurs du serveur ; 0 en fonctionnement normal. Le lien ouvre les logs d'erreur de l'API.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -342,7 +343,8 @@
               "title": "Erreurs de l'API (Grafana)",
               "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-logs%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22elasticsearch%22%2C%22uid%22%3A%22mam-logs%22}%2C%22query%22%3A%22service.name%3A%5C%22api%5C%22%20AND%20log.level%3A%28error%20OR%20critical%29%22%2C%22metrics%22%3A%5B{%22type%22%3A%22logs%22%2C%22id%22%3A%221%22}%5D%2C%22bucketAggs%22%3A%5B%5D%2C%22timeField%22%3A%22%40timestamp%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}"
             }
-          ]
+          ],
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -385,7 +387,7 @@
     {
       "type": "timeseries",
       "title": "Latence globale",
-      "description": "",
+      "description": "Médiane (p50), p95 et p99 de la durée des requêtes de l'API ; orange au-delà de 1 s, rouge au-delà de 2,5 s.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -429,9 +431,29 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
           },
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2.5
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -461,7 +483,7 @@
     {
       "type": "timeseries",
       "title": "Latence p95 par route",
-      "description": "",
+      "description": "Les 10 routes les plus lentes au 95e centile ; les téléchargements et dépôts de gros fichiers sont naturellement longs.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -487,9 +509,29 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
           },
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 2.5
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -519,7 +561,7 @@
     {
       "type": "table",
       "title": "Routes les plus lentes (p95 sur 1 h)",
-      "description": "",
+      "description": "Classement des routes les plus lentes sur la dernière heure, avec leur nombre de requêtes.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -601,6 +643,7 @@
     {
       "type": "logs",
       "title": "Logs de l'API (avertissements et erreurs)",
+      "description": "Avertissements et erreurs de l'API (requêtes 5xx, dépendances injoignables…).",
       "datasource": {
         "type": "elasticsearch",
         "uid": "mam-logs"

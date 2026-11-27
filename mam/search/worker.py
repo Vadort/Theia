@@ -46,7 +46,7 @@ class SearchSync:
             result = self.sync(task.asset_id)
         except Exception as exc:
             requeued = self.queue.fail(task, str(exc))
-            log.warning("synchronisation en échec", extra={"error": str(exc)[:300], "requeued": requeued})
+            log.warning("synchronisation d'un média vers la recherche en échec (Elasticsearch ?) ; nouvel essai automatique tant que des tentatives restent", extra={"event": "search_sync_failed", "action": "si le message se répète : vérifier Elasticsearch", "error": str(exc)[:300], "requeued": requeued})
         else:
             self.queue.ack(task)
             log.debug("synchronisé", extra={"result": result})

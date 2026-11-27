@@ -161,7 +161,7 @@ def add_version(asset_id: uuid.UUID, file: Annotated[UploadFile, File()], db: An
     try:
         queue.enqueue(INDEX_QUEUE, "index", str(asset.id))
     except Exception:
-        log.exception("nouvelle version : file indisponible (le rattrapage reprendra)", extra={"asset_id": str(asset.id)})
+        log.exception("nouvelle version enregistrée mais retraitement non mis en file (Redis indisponible) : le rattrapage le reprendra", extra={"event": "version_queue_unavailable", "action": "si le message se répète : vérifier le service Redis", "asset_id": str(asset.id)})
     audit_event(db, "asset_version_added", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                 version=current + 1, size_bytes=size, token_id=str(principal.token.id) if principal.token else None)
     db.refresh(asset)
@@ -173,4 +173,4 @@ def _drop(storage: S3Storage, keys: list[str]) -> None:
         try:
             storage.delete(key)
         except StorageError:
-            log.warning("fichier non supprimé du stockage", extra={"key": key})
+            log.warning("fichier d'une version non supprimé du stockage objet (orphelin)", extra={"event": "version_file_orphan", "action": "supprimer l'objet indiqué dans « key » du stockage objet si l'espace est nécessaire", "key": key})

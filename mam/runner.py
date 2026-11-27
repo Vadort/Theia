@@ -41,7 +41,7 @@ def _keep_visible(queue: TaskQueue, task: Task):
                 if not queue.touch(task):
                     return
             except Exception:
-                log.warning("échéance de la tâche non repoussée (Redis indisponible ?)", exc_info=True)
+                log.warning("échéance de la tâche en cours non prolongée (Redis injoignable) : elle pourra être reprise par un autre worker", exc_info=True, extra={"event": "task_lease_renew_failed", "action": "si le message se répète : vérifier le service Redis"})
     thread = threading.Thread(target=beat, name=f"visible-{task.id}", daemon=True)
     thread.start()
     try:
@@ -93,14 +93,15 @@ def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], con
                     if token is not None:
                         slots.release(token)
             except Exception:
-                log.exception("erreur de la boucle (Redis indisponible ?), nouvel essai dans 5 s")
+                log.exception("worker en pause : lecture de la file impossible (Redis injoignable ?), nouvel essai dans 5 s", extra={"event": "worker_loop_error", "action": "si le message se répète : vérifier le service Redis"})
                 stop.wait(5)
 
     threads = [threading.Thread(target=loop, args=(i == 0,), name=f"{name}-{i}", daemon=True)
                for i in range(max(1, concurrency))]
     for t in threads:
         t.start()
-    log.info("file %r : %d fil(s) de traitement", name, len(threads))
+    log.info("worker démarré : file « %s », %d fil(s) de traitement", name, len(threads),
+             extra={"event": "worker_started", "queue": name, "threads": len(threads)})
     while any(t.is_alive() for t in threads):
         for t in threads:
             t.join(timeout=1)

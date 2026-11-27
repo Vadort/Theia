@@ -116,7 +116,7 @@ def create_asset(
         queue.enqueue(INDEX_QUEUE, "index", str(asset.id))
     except Exception:
         # L'asset reste « pending » ; le rattrapage depuis PostgreSQL le remettra en file.
-        log.exception("impossible de créer la tâche d'indexation", extra={"asset_id": str(asset.id)})
+        log.exception("média importé mais tâche d'indexation non créée (file Redis indisponible) : le rattrapage la créera", extra={"event": "index_task_not_queued", "action": "si le message se répète : vérifier le service Redis", "asset_id": str(asset.id)})
     audit_event(db, "asset_uploaded", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                 folder_id=str(asset.folder_id), size_bytes=size,
                 token_id=str(principal.token.id) if principal.token else None)
@@ -230,7 +230,7 @@ def retry_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
         for name, task_type in tasks:
             queue.enqueue(name, task_type, str(asset.id))
     except Exception as exc:
-        log.exception("relance : file indisponible", extra={"asset_id": str(asset.id)})
+        log.exception("relance du traitement refusée : file Redis indisponible (réponse 503 à l'utilisateur)", extra={"event": "retry_queue_unavailable", "action": "si le message se répète : vérifier le service Redis", "asset_id": str(asset.id)})
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                             "file de tâches indisponible ; la relance sera reprise automatiquement") from exc
     queued = [t for _, t in tasks]
@@ -287,7 +287,7 @@ def request_asset_pivot(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_
     try:
         queued = request_pivot(db, queue, asset.id, prof)
     except Exception as exc:
-        log.exception("pivot : file indisponible", extra={"asset_id": str(asset.id)})
+        log.exception("demande de format pivot refusée : file Redis indisponible (réponse 503 à l'utilisateur)", extra={"event": "pivot_queue_unavailable", "action": "si le message se répète : vérifier le service Redis", "asset_id": str(asset.id)})
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "file de tâches indisponible ; réessayer") from exc
     if not queued:
         raise HTTPException(status.HTTP_409_CONFLICT, "pivot déjà en cours de génération")
@@ -392,7 +392,7 @@ def delete_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
         except StorageError:
             orphans.append(key)
     if orphans:
-        log.error("fichiers non supprimés du stockage", extra={"asset_id": str(asset_id), "orphans": orphans})
+        log.error("média supprimé de Theia mais fichiers restés dans le stockage objet (orphelins)", extra={"event": "storage_orphans", "action": "supprimer les objets listés dans « orphans » du stockage objet (MinIO) si l'espace est nécessaire", "asset_id": str(asset_id), "orphans": orphans})
     audit_event(db, "asset_deleted", user_id=str(principal.user.id), target_type="asset", target_id=str(asset_id),
                 folder_id=str(folder_id) if folder_id else None, storage_orphans=len(orphans) or None,
                 token_id=str(principal.token.id) if principal.token else None)

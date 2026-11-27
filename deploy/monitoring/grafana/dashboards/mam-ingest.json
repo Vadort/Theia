@@ -91,7 +91,7 @@
     {
       "type": "timeseries",
       "title": "Enregistrements par statut",
-      "description": "",
+      "description": "Enregistrements des flux SRT par statut (receiving, finalizing, completed, failed), d'après la base.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -149,7 +149,7 @@
     {
       "type": "timeseries",
       "title": "Proxys en direct par état",
-      "description": "",
+      "description": "Proxys de visionnage en direct par état, d'après la base.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -283,7 +283,7 @@
     {
       "type": "stat",
       "title": "Réceptions en cours",
-      "description": "",
+      "description": "Flux SRT en cours de réception par le service d'ingest.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -342,7 +342,7 @@
     {
       "type": "timeseries",
       "title": "Débit reçu",
-      "description": "Compté à la fin de chaque réception.",
+      "description": "Débit moyen des flux SRT, compté à la fin de chaque réception (0 entre deux réceptions).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -370,7 +370,8 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -400,7 +401,7 @@
     {
       "type": "timeseries",
       "title": "Réceptions terminées par raison",
-      "description": "",
+      "description": "Fins de réception sur la dernière heure, par raison (fin du flux, limite de durée ou de taille, arrêt…).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -428,7 +429,8 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -458,7 +460,7 @@
     {
       "type": "timeseries",
       "title": "Finalisations par issue",
-      "description": "",
+      "description": "Envois des enregistrements vers la médiathèque sur la dernière heure (completed, retry, failed).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -486,7 +488,8 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -511,6 +514,48 @@
         "y": 17,
         "w": 12,
         "h": 7
+      }
+    },
+    {
+      "type": "logs",
+      "title": "Logs de l'ingest",
+      "description": "Avertissements et erreurs du service d'ingest (réception, finalisation, espace disque).",
+      "datasource": {
+        "type": "elasticsearch",
+        "uid": "mam-logs"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "elasticsearch",
+            "uid": "mam-logs"
+          },
+          "query": "service.name:\"ingest\" AND log.level:(warning OR error OR critical)",
+          "metrics": [
+            {
+              "type": "logs",
+              "id": "1"
+            }
+          ],
+          "bucketAggs": [],
+          "timeField": "@timestamp"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "prettifyLogMessage": false
+      },
+      "id": 11,
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 8
       }
     }
   ],

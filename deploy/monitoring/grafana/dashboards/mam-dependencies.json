@@ -76,7 +76,7 @@
     {
       "type": "stat",
       "title": "Redis",
-      "description": "",
+      "description": "Redis répond à l'exporter ; INJOIGNABLE : plus aucune tâche n'est distribuée.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -228,7 +228,7 @@
     {
       "type": "timeseries",
       "title": "Commandes par seconde",
-      "description": "",
+      "description": "Activité de Redis (files de tâches, places FFmpeg, jetons média).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -286,7 +286,7 @@
     {
       "type": "timeseries",
       "title": "Clients connectés",
-      "description": "",
+      "description": "Connexions ouvertes vers Redis par les services.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -344,7 +344,7 @@
     {
       "type": "timeseries",
       "title": "Longueur des files (Redis)",
-      "description": "",
+      "description": "Taille brute des listes de tâches dans Redis (en attente, en cours, échecs).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -402,7 +402,7 @@
     {
       "type": "timeseries",
       "title": "Clés par base",
-      "description": "",
+      "description": "Nombre de clés par base Redis.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -473,7 +473,7 @@
     {
       "type": "stat",
       "title": "État du cluster",
-      "description": "",
+      "description": "Couleur de santé d'Elasticsearch : green (tout va bien), yellow (copies manquantes, normal avec un seul nœud), red (données indisponibles).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -542,7 +542,7 @@
     {
       "type": "timeseries",
       "title": "Tas JVM utilisé",
-      "description": "",
+      "description": "Mémoire du tas Java d'Elasticsearch ; orange au-delà de 75 %, rouge au-delà de 90 % (ralentissements, refus).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -582,6 +582,10 @@
                 "value": null
               },
               {
+                "color": "orange",
+                "value": 0.75
+              },
+              {
                 "color": "red",
                 "value": 0.9
               }
@@ -616,7 +620,7 @@
     {
       "type": "timeseries",
       "title": "Documents par index",
-      "description": "",
+      "description": "Documents des index principaux (médias, logs).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -674,7 +678,7 @@
     {
       "type": "timeseries",
       "title": "Indexation (docs/s)",
-      "description": "",
+      "description": "Documents écrits par seconde dans Elasticsearch (synchronisation des médias, logs).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -732,7 +736,7 @@
     {
       "type": "timeseries",
       "title": "Recherches (requêtes/s)",
-      "description": "",
+      "description": "Requêtes de recherche exécutées par Elasticsearch.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -790,7 +794,7 @@
     {
       "type": "timeseries",
       "title": "Disque libre (données)",
-      "description": "",
+      "description": "Espace libre du volume de données d'Elasticsearch ; sous 15 %, Elasticsearch cesse d'écrire (seuils de disque).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -816,9 +820,29 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
           },
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.15
+              },
+              {
+                "color": "transparent",
+                "value": 0.25
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -861,7 +885,7 @@
     {
       "type": "stat",
       "title": "PostgreSQL",
-      "description": "",
+      "description": "PostgreSQL répond à l'exporter ; INJOIGNABLE : l'API et les workers sont arrêtés.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -939,7 +963,7 @@
     {
       "type": "timeseries",
       "title": "Connexions par état",
-      "description": "",
+      "description": "Connexions à la base de Theia par état (active, idle…).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -997,7 +1021,7 @@
     {
       "type": "timeseries",
       "title": "Transactions par seconde",
-      "description": "",
+      "description": "Transactions validées et annulées par seconde sur la base de Theia.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1064,7 +1088,7 @@
     {
       "type": "timeseries",
       "title": "Taille de la base",
-      "description": "",
+      "description": "Taille de la base de données de Theia.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1122,7 +1146,7 @@
     {
       "type": "timeseries",
       "title": "Interblocages et conflits",
-      "description": "",
+      "description": "Interblocages détectés par PostgreSQL sur la dernière heure ; 0 attendu.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1148,9 +1172,25 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
           },
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -1193,7 +1233,7 @@
     {
       "type": "timeseries",
       "title": "Espace utilisé",
-      "description": "",
+      "description": "Espace occupé et espace libre du stockage objet (originaux, dérivés).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1260,7 +1300,7 @@
     {
       "type": "timeseries",
       "title": "Objets stockés",
-      "description": "",
+      "description": "Nombre d'objets dans le stockage objet.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1317,8 +1357,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Requêtes S3 et erreurs",
-      "description": "",
+      "title": "Requêtes S3 et refus",
+      "description": "Requêtes S3 reçues par MinIO, et requêtes refusées (authentification, en-têtes, signature, horodatage) ; des refus répétés signalent une configuration erronée.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1338,8 +1378,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(rate(minio_s3_requests_errors_total{namespace=\"$namespace\"}[5m])) or vector(0)",
-          "legendFormat": "erreurs",
+          "expr": "sum(rate(minio_s3_requests_rejected_auth_total{namespace=\"$namespace\"}[5m])) + sum(rate(minio_s3_requests_rejected_header_total{namespace=\"$namespace\"}[5m])) + sum(rate(minio_s3_requests_rejected_invalid_total{namespace=\"$namespace\"}[5m])) + sum(rate(minio_s3_requests_rejected_timestamp_total{namespace=\"$namespace\"}[5m])) or vector(0)",
+          "legendFormat": "refusées",
           "refId": "B"
         }
       ],

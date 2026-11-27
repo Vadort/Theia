@@ -70,12 +70,44 @@ HTTP_IN_FLIGHT = Gauge("mam_http_requests_in_flight", "Requêtes HTTP en cours")
 _server_started = False
 _lock = threading.Lock()
 
+# Combinaisons d'étiquettes connues, publiées à 0 dès le démarrage de chaque service : un compteur à étiquettes
+# n'existe sinon qu'après son premier événement, et les tableaux de bord affichaient « No data » (lu comme une panne)
+# au lieu de 0 tant que rien ne s'était produit.
+TASK_TYPES = {"index": ("index",), "derive": ("thumbnail", "proxy", "pivot", "live"), "search": ("sync",)}
+SERVICE_QUEUES = {"indexer": ("index",), "transcoder": ("derive",), "search-sync": ("search",)}
+FFMPEG_KINDS = ("thumbnail", "proxy", "pivot", "live")
+
+
+def prime(service: str) -> None:
+    """Crée à 0 les séries attendues pour ce service (aucun effet sur les valeurs déjà comptées)."""
+    for queue in SERVICE_QUEUES.get(service, ()):
+        TASKS_IN_PROGRESS.labels(queue)
+        for task_type in TASK_TYPES[queue]:
+            for outcome in ("done", "retry", "abandoned"):
+                TASKS.labels(queue, task_type, outcome)
+    if service == "transcoder":
+        for kind in FFMPEG_KINDS:
+            FFMPEG_RUNNING.labels(kind)
+            DERIVATIVE_BYTES.labels(kind)
+            for outcome in ("success", "failed", "timeout", "error"):
+                FFMPEG_JOBS.labels(kind, outcome)
+    if service == "indexer":                       # le scanner des stockages tourne dans l'indexer
+        for outcome in ("completed", "failed", "cancelled"):
+            SCANS.labels(outcome)
+        for result in ("seen", "added", "updated", "missing", "restored", "skipped", "pending"):
+            SCAN_FILES.labels(result)
+    if service == "ingest":
+        INGEST_BYTES.labels("srt")
+        for outcome in ("completed", "retry", "failed"):
+            INGEST_FINALIZE.labels(outcome)
+
 
 def start_metrics_server(service: str, port: int | None = None) -> int | None:
     """Démarre le serveur /metrics de ce processus sur METRICS_PORT (0 ou absent : désactivé). Une fois."""
     global _server_started
     port = int(os.environ.get("METRICS_PORT", "0") or 0) if port is None else port
     BUILD_INFO.labels(service).set(1)
+    prime(service)
     with _lock:
         if _server_started or port <= 0:
             return None
@@ -124,13 +156,13 @@ class StateCollector:
             out += self._redis(now)
             up.add_metric(["redis"], 1)
         except Exception:
-            log.warning("métriques : Redis injoignable", exc_info=True)
+            log.warning("métriques d'état incomplètes : Redis injoignable (files et places FFmpeg non mesurées)", exc_info=True, extra={"event": "metrics_redis_unreachable", "action": "si le message se répète : vérifier le service Redis"})
             up.add_metric(["redis"], 0)
         try:
             out += self._postgres(now)
             up.add_metric(["postgres"], 1)
         except Exception:
-            log.warning("métriques : PostgreSQL injoignable", exc_info=True)
+            log.warning("métriques d'état incomplètes : PostgreSQL injoignable (médias, dérivés et ingests non mesurés)", exc_info=True, extra={"event": "metrics_postgres_unreachable", "action": "si le message se répète : vérifier le service PostgreSQL"})
             up.add_metric(["postgres"], 0)
         return out
 
@@ -190,10 +222,14 @@ class StateCollector:
                 derivs.add_metric([kind.value, status.value], n)
             dwait = GaugeMetricFamily("mam_derivative_oldest_pending_seconds", "Âge du plus ancien dérivé en attente ou en "
                                       "cours, par type", labels=["kind"])
+            from mam.models import DerivativeKind
+            ages = {k.value: 0.0 for k in DerivativeKind}                 # 0 : rien en attente pour ce type
             for kind, oldest in db.execute(select(Derivative.kind, func.min(Derivative.updated_at))
                                            .where(Derivative.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)))
                                            .group_by(Derivative.kind)):
-                dwait.add_metric([kind.value], _age(oldest, now))
+                ages[kind.value] = _age(oldest, now)
+            for kind, age in ages.items():
+                dwait.add_metric([kind], age)
 
             recs = GaugeMetricFamily("mam_ingest_recordings", "Enregistrements d'ingest par statut", labels=["status"])
             for status, n in db.execute(select(IngestRecording.status, func.count()).group_by(IngestRecording.status)):
@@ -205,7 +241,9 @@ class StateCollector:
                 lives.add_metric([status], n)
 
             storages = GaugeMetricFamily("mam_storages", "Stockages réseau par état de montage", labels=["state"])
-            for state, n in db.execute(select(Storage.state, func.count()).group_by(Storage.state)):
+            counts = {"mounted": 0, "unmounted": 0, "error": 0}          # 0 publié pour chaque état (pas de « No data »)
+            counts.update(dict(db.execute(select(Storage.state, func.count()).group_by(Storage.state)).all()))
+            for state, n in counts.items():
                 storages.add_metric([state], n)
             last_scan = GaugeMetricFamily("mam_storage_last_scan_age_seconds", "Âge du dernier scan terminé, par stockage "
                                           "actif", labels=["storage"])
@@ -213,8 +251,10 @@ class StateCollector:
                 if at is not None:
                     last_scan.add_metric([name], _age(at, now))
             scans = GaugeMetricFamily("mam_storage_scans", "Scans en attente ou en cours", labels=["status"])
-            for status, n in db.execute(select(StorageScan.status, func.count())
-                                        .where(StorageScan.status.in_(("pending", "running"))).group_by(StorageScan.status)):
+            running = {"pending": 0, "running": 0}
+            running.update(dict(db.execute(select(StorageScan.status, func.count())
+                                           .where(StorageScan.status.in_(("pending", "running"))).group_by(StorageScan.status)).all()))
+            for status, n in running.items():
                 scans.add_metric([status], n)
 
             outbox = GaugeMetricFamily("mam_search_outbox_pending", "Changements à synchroniser vers Elasticsearch")

@@ -61,7 +61,7 @@ def effective_limit(configured: int, container_memory: int | None = None, contai
     """Limite appliquée : configurée, ramenée entre 1 et 8, puis bornée par les ressources du serveur."""
     limit = max(1, min(ABSOLUTE_MAX, int(configured)))
     if configured > ABSOLUTE_MAX:
-        log.warning("FFMPEG_MAX_CONTAINERS=%s ramené à %d (maximum absolu)", configured, ABSOLUTE_MAX)
+        log.warning("configuration : FFMPEG_MAX_CONTAINERS=%s dépasse le maximum, %d conteneurs FFmpeg simultanés au plus", configured, ABSOLUTE_MAX, extra={"event": "ffmpeg_limit_capped", "action": "corriger FFMPEG_MAX_CONTAINERS (8 au plus)"})
     if host_memory and container_memory:
         limit = min(limit, max(1, math.floor(host_memory * MEMORY_SHARE / container_memory)))
     if host_cpus and container_cpus:
@@ -102,9 +102,9 @@ class SlotPool:
             while not stop.wait(self.lease / 3):
                 try:
                     if not self.renew(token):
-                        log.warning("bail FFmpeg perdu (expiré) : la limite globale peut être dépassée brièvement")
+                        log.warning("place FFmpeg perdue (bail expiré pendant le job) : la limite globale de conteneurs peut être dépassée brièvement", extra={"event": "ffmpeg_slot_lost", "action": "si le message se répète : vérifier la charge du worker et la latence de Redis"})
                 except Exception:
-                    log.warning("renouvellement du bail FFmpeg impossible", exc_info=True)
+                    log.warning("renouvellement de la place FFmpeg impossible (Redis injoignable) : nouvel essai", exc_info=True, extra={"event": "ffmpeg_slot_renew_failed", "action": "si le message se répète : vérifier le service Redis"})
 
         thread = threading.Thread(target=heartbeat, name="ffmpeg-slot-heartbeat", daemon=True)
         thread.start()
@@ -116,4 +116,4 @@ class SlotPool:
             try:
                 self.release(token)
             except Exception:
-                log.warning("libération de la place FFmpeg impossible (expirera seule)", exc_info=True)
+                log.warning("place FFmpeg non libérée (Redis injoignable) : elle se libérera seule à l'expiration du bail (60 s)", exc_info=True, extra={"event": "ffmpeg_slot_release_failed"})

@@ -116,7 +116,9 @@ services:
 
   elasticsearch-exporter:
     image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0
-    command: [--es.uri=http://elasticsearch:9200, --es.indices, --es.timeout=10s]
+    # --no-es.aliases : alias d'index non collectés (inutilisés par les tableaux de bord) ; sinon erreur 403 toutes les
+    # 30 s, le compte de supervision n'ayant volontairement pas le droit view_index_metadata.
+    command: [--es.uri=http://elasticsearch:9200, --es.indices, --no-es.aliases, --es.timeout=10s]
     environment:
       ES_USERNAME: mam-es-monitor                   # statistiques du cluster seulement (observability-setup)
       ES_PASSWORD: ${ES_MONITOR_PASSWORD:?ES_MONITOR_PASSWORD manquant dans .env}

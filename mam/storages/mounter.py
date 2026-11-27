@@ -157,7 +157,7 @@ class Mounter:
             return True
         code, err = self.run(["umount", path], MOUNT_TIMEOUT)
         if code != 0:
-            log.warning("démontage refusé, démontage différé", extra={"detail": err[:200]})
+            log.warning("démontage d'un stockage refusé (fichiers ouverts) : nouvel essai au prochain passage", extra={"event": "storage_unmount_deferred", "detail": err[:200]})
             code, err = self.run(["umount", "-l", path], MOUNT_TIMEOUT)
         return code == 0
 
@@ -183,7 +183,7 @@ class Mounter:
         if code != 0:
             self._set(s.id, state="error", state_message=explain(err, s.protocol), mounted_revision=None,
                       total_bytes=None, free_bytes=None)
-            log.warning("montage en échec", extra={"storage_id": str(s.id), "protocol": s.protocol})
+            log.error("montage du stockage en échec : ses médias sont inaccessibles et il n'est plus scanné", extra={"event": "storage_mount_failed", "action": "voir le message d'état dans le menu Stockage (identifiants, serveur, partage) et corriger la connexion", "storage_id": str(s.id), "protocol": s.protocol})
             return
         log.info("stockage monté", extra={"storage_id": str(s.id), "protocol": s.protocol, "read_only": s.read_only})
         self.check(s.id, s.revision)
@@ -292,14 +292,14 @@ class Mounter:
             try:
                 self.redis.set(MOUNTER_HEARTBEAT_KEY, str(time.time()), ex=120)
             except Exception:
-                log.warning("battement de cœur non écrit (Redis indisponible)")
+                log.warning("service de montage : battement de cœur non écrit (Redis injoignable) ; l'interface peut le signaler injoignable", extra={"event": "mounter_heartbeat_failed", "action": "si le message se répète : vérifier le service Redis"})
 
     def run_forever(self, stop: threading.Event, interval: float) -> None:
         while not stop.is_set():
             try:
                 self.reconcile()
             except Exception:
-                log.exception("supervision des montages impossible (nouvel essai)")
+                log.exception("supervision des montages impossible (PostgreSQL injoignable ?) ; nouvel essai", extra={"event": "mounter_loop_failed", "action": "si le message se répète : vérifier le service PostgreSQL"})
             stop.wait(interval)
 
 

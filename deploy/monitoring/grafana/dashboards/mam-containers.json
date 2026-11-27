@@ -76,7 +76,7 @@
     {
       "type": "timeseries",
       "title": "CPU par pod",
-      "description": "",
+      "description": "Cœurs CPU consommés par chaque service.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -134,7 +134,7 @@
     {
       "type": "timeseries",
       "title": "CPU / limite",
-      "description": "",
+      "description": "CPU consommé rapporté à la limite du conteneur ; au-delà de 90 %, le conteneur est bridé.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -283,7 +283,7 @@
     {
       "type": "timeseries",
       "title": "Mémoire (working set) par pod",
-      "description": "",
+      "description": "Mémoire réellement utilisée par chaque service (working set, comparée à la limite).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -341,7 +341,7 @@
     {
       "type": "timeseries",
       "title": "Mémoire / limite",
-      "description": "",
+      "description": "Mémoire rapportée à la limite du conteneur ; à 100 %, le conteneur est arrêté (OOM) puis redémarré.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -525,7 +525,7 @@
     {
       "type": "timeseries",
       "title": "Réseau reçu par pod",
-      "description": "",
+      "description": "Octets reçus par seconde par service (dépôts, flux SRT, lecture des stockages).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -583,7 +583,7 @@
     {
       "type": "timeseries",
       "title": "Réseau émis par pod",
-      "description": "",
+      "description": "Octets émis par seconde par service (lecture des médias, envoi vers le stockage objet).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -641,7 +641,7 @@
     {
       "type": "timeseries",
       "title": "Écritures disque par pod",
-      "description": "",
+      "description": "Octets écrits par seconde sur le disque du conteneur (fichiers temporaires FFmpeg, ingest).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -780,7 +780,7 @@
     {
       "type": "timeseries",
       "title": "Mémoire épuisée (OOM, sur 1 h)",
-      "description": "Événements OOM : le conteneur a atteint sa limite mémoire.",
+      "description": "Événements OOM : le conteneur a atteint sa limite mémoire et a été arrêté ; augmenter la limite ou réduire la charge.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -808,7 +808,8 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "noValue": "0"
         },
         "overrides": []
       },
@@ -851,7 +852,7 @@
     {
       "type": "timeseries",
       "title": "CPU des nœuds",
-      "description": "",
+      "description": "Utilisation CPU de chaque nœud (hors temps d'inactivité) ; orange au-delà de 85 %, rouge au-delà de 95 %.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -877,9 +878,29 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
           },
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.85
+              },
+              {
+                "color": "red",
+                "value": 0.95
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -909,7 +930,7 @@
     {
       "type": "timeseries",
       "title": "Mémoire disponible des nœuds",
-      "description": "",
+      "description": "Part de la mémoire encore disponible sur chaque nœud ; orange sous 20 %, rouge sous 10 %.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -935,9 +956,29 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
           },
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.1
+              },
+              {
+                "color": "transparent",
+                "value": 0.2
+              }
+            ]
+          }
         },
         "overrides": []
       },
@@ -967,7 +1008,7 @@
     {
       "type": "timeseries",
       "title": "Disque libre des nœuds",
-      "description": "",
+      "description": "Espace libre du système de fichiers racine de chaque nœud (images, volumes, médias en local) ; orange sous 20 %, rouge sous 10 %.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -993,9 +1034,29 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
           },
-          "min": 0
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.1
+              },
+              {
+                "color": "transparent",
+                "value": 0.2
+              }
+            ]
+          }
         },
         "overrides": []
       },

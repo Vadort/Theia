@@ -45,11 +45,16 @@ class Indexer:
             kind = self.index(task.asset_id)
             self._enqueue_derivatives(task.asset_id, kind)
         except Exception as exc:  # erreur transitoire : stockage, base, délai ffprobe…
-            log.warning("indexation de %s en échec (tentative %d) : %s", task.asset_id, task.attempts + 1, exc)
             requeued = self.queue.fail(task, str(exc))
+            fields = {"asset_id": task.asset_id, "attempt": task.attempts + 1, "error": f"{type(exc).__name__}: {exc}"[:500]}
             if requeued is True:
+                log.warning("indexation du média en échec (tentative %d) : nouvel essai automatique", task.attempts + 1,
+                            extra={"event": "index_attempt_failed", **fields})
                 self._set_status(task.asset_id, AssetStatus.PENDING, f"nouvelle tentative prévue : {exc}")
             elif requeued is False:
+                log.error("indexation du média abandonnée après %d tentatives", task.attempts + 1,
+                          extra={"event": "index_abandoned", **fields,
+                                 "action": "consulter l'erreur sur la fiche du média, corriger la cause puis relancer le traitement"})
                 self._set_status(task.asset_id, AssetStatus.FAILED,
                                  f"abandon après {task.attempts + 1} tentatives : {exc}")
             # None : la tâche a déjà été reprise par un autre worker, ne rien écraser.
@@ -87,7 +92,7 @@ class Indexer:
         with self.session_factory() as db:
             asset = db.get(Asset, uuid.UUID(asset_id))
             if asset is None:
-                log.info("asset %s introuvable, tâche ignorée", asset_id)
+                log.info("tâche d'indexation ignorée : média supprimé entre-temps", extra={"event": "index_task_skipped", "asset_id": asset_id})
                 return None
             asset.status = AssetStatus.PROCESSING
             db.commit()
@@ -146,7 +151,9 @@ class Indexer:
         asset.duration_seconds = duration
         asset.error = error
         db.commit()
-        log.info("asset %s : %s", asset.id, status.value)
+        log.info("indexation du média terminée : %s", status.value,
+                 extra={"event": "asset_indexed" if status.value == "indexed" else "asset_index_failed", "asset_id": str(asset.id),
+                        "status": status.value})
 
     def _set_status(self, asset_id: str, status: AssetStatus, error: str) -> None:
         try:
@@ -157,7 +164,7 @@ class Indexer:
                     asset.error = error[:2000]
                     db.commit()
         except Exception:
-            log.exception("impossible de mettre à jour le statut de %s", asset_id)
+            log.exception("statut du média %s non enregistré (PostgreSQL injoignable) : le rattrapage le reprendra", asset_id, extra={"event": "index_status_not_saved", "action": "si le message se répète : vérifier le service PostgreSQL"})
 
 
 def main() -> None:
