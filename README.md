@@ -50,7 +50,8 @@ Dockerfile, docker-compose*.yml (développement), alembic.ini, pyproject.toml, .
 | `FFMPEG_CONCURRENCY` | traitements FFmpeg simultanés par worker transcoder (défaut 1) |
 | `FFMPEG_THREADS` | threads par processus FFmpeg (défaut 2) |
 | `FFMPEG_TIMEOUT_SECONDS` | durée maximale d'un job FFmpeg **court** (vignette ; défaut 600) ; au-delà la tâche est retentée. Ne s'applique plus aux proxys ni au format pivot |
-| `MAX_DERIVATIVE_BYTES` | taille maximale d'un dérivé (défaut 209715200 = 200 Mo) ; au-delà, échec définitif |
+| `MAX_DERIVATIVE_BYTES` | taille maximale d'une vignette (défaut 209715200 = 200 Mo) ; au-delà, échec définitif. Ne s'applique pas aux proxys |
+| `PROXY_MIN_FREE_BYTES` | espace disque toujours gardé libre dans le dossier de travail FFmpeg (défaut 1073741824 = 1 Go). Un proxy n'a pas de taille fixe : il peut utiliser l'espace libre restant. Moins que cette réserve au départ, ou proxy arrêté faute d'espace : échec clair (« espace disque »), aucun fichier partiel publié ; libérer de l'espace puis relancer le job |
 | `THUMBNAIL_WIDTH` | largeur maximale de la vignette JPEG (défaut 320) |
 | `PROXY_MAX_HEIGHT` / `PROXY_VIDEO_CODEC` / `PROXY_CRF` / `PROXY_PRESET` / `PROXY_AUDIO_BITRATE` | profil du proxy MP4 H.264 (défauts 720, libx264, 28, veryfast, 128k). `PROXY_VIDEO_CODEC` n'accepte que `libx264` (proxys toujours en H.264) et `PROXY_MAX_HEIGHT` est compris entre 144 et 1080 ; une autre valeur empêche le transcoder de démarrer |
 | `INDEXER_CPUS` / `INDEXER_MEMORY` | limites Compose du conteneur indexer (défauts 0.5, 256m) |

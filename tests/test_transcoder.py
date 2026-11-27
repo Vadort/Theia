@@ -146,12 +146,57 @@ def test_ffmpeg_error_fails_without_retry(env):
     assert queue.stats("derive") == {"pending": 0, "processing": 0, "failed": 0}
 
 
-def test_output_over_limit_fails(env):
+def test_thumbnail_over_limit_fails(env):
     Session, queue = env
     asset_id = add_asset(Session)
-    run_one(make(env, ffmpeg=fake_ffmpeg(output=b"x" * PROFILE.max_output_bytes)), queue, "proxy", asset_id)
+    run_one(make(env, ffmpeg=fake_ffmpeg(output=b"x" * PROFILE.max_output_bytes)), queue, "thumbnail", asset_id)
     [d] = derivatives(Session)
     assert d.status is DerivativeStatus.FAILED and "MAX_DERIVATIVE_BYTES" in d.error
+
+
+def test_proxy_has_no_fixed_size_limit(env):
+    """MAX_DERIVATIVE_BYTES ne s'applique plus aux proxys : un proxy plus gros que la limite des vignettes réussit ;
+    seul plafond passé à FFmpeg (-fs) : l'espace disque libre moins PROXY_MIN_FREE_BYTES."""
+    Session, queue = env
+    asset_id = add_asset(Session)
+    calls = []
+    big = WEB_MP4 + b"\0" * PROFILE.max_output_bytes
+    t = Transcoder(Session, FakeStorage(), queue, PROFILE, timeout=5, ffmpeg=fake_ffmpeg(output=big, calls=calls),
+                   probe=fake_probe, free_bytes=lambda p: 50 * 1024 ** 3, proxy_min_free_bytes=1024 ** 3)
+    run_one(t, queue, "proxy", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.READY and d.size_bytes > PROFILE.max_output_bytes
+    args = calls[-1]
+    assert args[args.index("-fs") + 1] == str(49 * 1024 ** 3)
+
+
+def test_proxy_refused_when_disk_nearly_full(env):
+    """Moins de PROXY_MIN_FREE_BYTES libres : échec clair avant FFmpeg (le disque n'est jamais rempli)."""
+    Session, queue = env
+    asset_id = add_asset(Session)
+    calls = []
+    t = Transcoder(Session, FakeStorage(), queue, PROFILE, timeout=5, ffmpeg=fake_ffmpeg(calls=calls), probe=fake_probe,
+                   free_bytes=lambda p: 512 * 1024 ** 2, proxy_min_free_bytes=1024 ** 3)
+    run_one(t, queue, "proxy", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.FAILED and "espace disque insuffisant" in d.error and not calls
+
+
+def test_proxy_truncated_at_disk_cap_fails_without_keeping_file(env):
+    """FFmpeg s'arrête sans erreur au plafond -fs : le proxy tronqué n'est jamais publié."""
+    Session, queue = env
+    asset_id = add_asset(Session)
+    storage = FakeStorage()
+    room = 2048
+    t = Transcoder(Session, storage, queue, PROFILE, timeout=5, ffmpeg=fake_ffmpeg(output=b"x" * room), probe=fake_probe,
+                   free_bytes=lambda p: 1024 ** 3 + room, proxy_min_free_bytes=1024 ** 3)
+    run_one(t, queue, "proxy", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.FAILED and "espace disque" in d.error and not storage.objects
+
+
+def test_proxy_args_without_disk_cap_have_no_fs():
+    assert "-fs" not in proxy_args("/w/source", "/w/proxy.mp4", Profile(max_output_bytes=99))
 
 
 def test_timeout_retried_then_failed(env):
@@ -175,7 +220,7 @@ def test_storage_error_is_retried(env):
 
 
 def test_args_are_lists_with_limits():
-    args = proxy_args("/w/source", "/w/proxy.mp4", Profile(threads=3, proxy_max_height=480, max_output_bytes=99))
+    args = proxy_args("/w/source", "/w/proxy.mp4", Profile(threads=3, proxy_max_height=480, proxy_max_bytes=99))
     assert "yadif=deint=interlaced,scale=-2:'trunc(min(480,ih)/2)*2'" in args
     assert args[args.index("-c:v") + 1] == "libx264" and args[args.index("-profile:v") + 1] == "high"
     assert args[args.index("-pix_fmt") + 1] == "yuv420p" and args[args.index("-c:a") + 1] == "aac"

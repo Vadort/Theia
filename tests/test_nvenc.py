@@ -371,3 +371,19 @@ def test_container_refused_at_start_is_removed_immediately():
     with pytest.raises(RuntimeError):
         backend.run("n", spec)
     assert backend.api.removed == [("c1", True)]
+
+
+def test_nvenc_proxy_at_disk_cap_fails_without_cpu_retry(env):
+    """Proxy NVENC arrêté au plafond d'espace disque : pas de bascule vers le mode actuel (même résultat, disque
+    encore sollicité) ; échec clair, aucun fichier conservé."""
+    from mam.models import DerivativeKind as K
+    Session, queue = env
+    aid, calls = add_asset(Session, duration=2.0), []
+    room = len(WEB_MP4)
+    t = Transcoder(Session, Store(), queue, Profile(), ffmpeg=recording_ffmpeg(calls), probe=web_probe,
+                   nvenc=status(True), free_bytes=lambda p: 1024 ** 3 + room, proxy_min_free_bytes=1024 ** 3)
+    t.process(str(aid), K.PROXY)
+    with Session() as s:
+        d = s.scalar(select(Derivative).where(Derivative.kind == K.PROXY))
+    assert d.status is DerivativeStatus.FAILED and "espace disque" in d.error
+    assert [c["gpu"] for c in calls] == [True]

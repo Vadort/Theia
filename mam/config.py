@@ -45,7 +45,10 @@ class Settings:
     ffmpeg_nvenc_check_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_NVENC_CHECK_SECONDS", "300")))
     pivot_max_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MAX_BYTES", str(20 * 1024 ** 3))))
     pivot_min_free_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MIN_FREE_BYTES", str(5 * 1024 ** 3))))
+    # Taille maximale d'une vignette (garde-fou). Les proxys n'ont pas de taille fixe : leur seule limite est l'espace
+    # disque du dossier de travail, moins PROXY_MIN_FREE_BYTES gardés libres (le disque n'est jamais rempli).
     max_derivative_bytes: int = field(default_factory=lambda: int(_env("MAX_DERIVATIVE_BYTES", str(200 * 1024 * 1024))))
+    proxy_min_free_bytes: int = field(default_factory=lambda: int(_env("PROXY_MIN_FREE_BYTES", str(1024 ** 3))))
     thumbnail_width: int = field(default_factory=lambda: int(_env("THUMBNAIL_WIDTH", "320")))
     proxy_max_height: int = field(default_factory=lambda: int(_env("PROXY_MAX_HEIGHT", "720")))
     proxy_video_codec: str = field(default_factory=lambda: _env("PROXY_VIDEO_CODEC", "libx264"))

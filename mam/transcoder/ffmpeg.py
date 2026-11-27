@@ -37,7 +37,9 @@ class Profile:
     proxy_crf: int = 28
     proxy_preset: str = "veryfast"
     proxy_audio_bitrate: str = "128k"
-    max_output_bytes: int = 200 * 1024 * 1024
+    max_output_bytes: int = 200 * 1024 * 1024       # vignettes seulement (MAX_DERIVATIVE_BYTES)
+    proxy_max_bytes: int | None = None              # proxys : None = aucune taille fixe (plafond posé par le worker
+                                                    # d'après l'espace disque libre, voir Transcoder._render_proxy)
 
     def __post_init__(self) -> None:
         if self.proxy_video_codec not in PROXY_VIDEO_CODECS:
@@ -64,7 +66,8 @@ def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False) -> lis
             # conteneur identiques (mam.transcoder.nvenc).
             *video_encoder_args(profile.proxy_video_codec, profile.proxy_crf, profile.proxy_preset, nvenc),
             "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", profile.proxy_audio_bitrate,
-            "-movflags", "+faststart", "-write_tmcd", "0", "-threads", str(profile.threads), "-fs", str(profile.max_output_bytes),
+            "-movflags", "+faststart", "-write_tmcd", "0", "-threads", str(profile.threads),
+            *(["-fs", str(profile.proxy_max_bytes)] if profile.proxy_max_bytes else []),
             "-f", "mp4", dst]
 
 

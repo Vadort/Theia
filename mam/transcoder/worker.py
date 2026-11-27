@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import replace
 from collections.abc import Callable
 
 from sqlalchemy import select, update
@@ -43,6 +44,10 @@ class PermanentError(Exception):
     """Erreur qui ne se résoudra pas en réessayant : le dérivé passe en échec sans nouvelle tentative."""
 
 
+class ProxyDiskFull(PermanentError):
+    """Proxy arrêté au plafond d'espace disque : ni bascule NVENC → mode actuel (même résultat), ni nouvel essai."""
+
+
 def derivative_key(asset_id: uuid.UUID, kind: DerivativeKind, extension: str | None = None) -> str:
     """Clé fixe par (asset, type) : relancer un traitement écrase le même objet."""
     return f"derivatives/{asset_id}/{kind.value}.{extension or SPECS[kind][1]}"
@@ -56,6 +61,7 @@ class Transcoder:
                  workspace: Callable | None = None, long_timeout: int = 86400, idle_timeout: int | None = 300,
                  pivot_max_bytes: int = 20 * 1024 ** 3, pivot_min_free_bytes: int = 5 * 1024 ** 3,
                  work_root: str | None = None, free_bytes: Callable[[str], int] | None = None,
+                 proxy_min_free_bytes: int = 1024 ** 3,
                  live_timeout: int = 4 * 3600 + 600, live_idle_seconds: int = 20, live_poll_seconds: float = 1.0,
                  nvenc: NvencDetector | None = None):
         self.session_factory = session_factory
@@ -75,6 +81,7 @@ class Transcoder:
         self.nvenc = nvenc or NvencDetector(lambda: NvencStatus(False, "détection NVENC non configurée pour ce worker", time.time()))
         self.pivot_max_bytes = pivot_max_bytes
         self.pivot_min_free_bytes = pivot_min_free_bytes
+        self.proxy_min_free_bytes = proxy_min_free_bytes
         self.work_root = work_root or tempfile.gettempdir()
         self.free_bytes = free_bytes or (lambda path: shutil.disk_usage(path).free)
         self.live_timeout = live_timeout
@@ -467,13 +474,25 @@ class Transcoder:
                 self._ff("thumbnail", thumbnail_args(src, dst, self.profile), self.timeout)
         if not _non_empty(dst):
             raise PermanentError("FFmpeg n'a produit aucune sortie")
-        if os.path.getsize(dst) >= self.profile.max_output_bytes:
-            raise PermanentError(f"dérivé tronqué : limite MAX_DERIVATIVE_BYTES ({self.profile.max_output_bytes}) atteinte")
+        if kind is not DerivativeKind.PROXY and os.path.getsize(dst) >= self.profile.max_output_bytes:
+            raise PermanentError(f"vignette tronquée : limite MAX_DERIVATIVE_BYTES ({self.profile.max_output_bytes}) atteinte")
+
+    def _proxy_profile(self, dst: str) -> Profile:
+        """Pas de taille fixe pour un proxy (une vidéo longue donne un gros proxy) : seul plafond, l'espace libre du
+        dossier de travail moins PROXY_MIN_FREE_BYTES, pour ne jamais remplir le disque du serveur."""
+        free = self.free_bytes(os.path.dirname(dst) or ".")
+        room = free - self.proxy_min_free_bytes
+        if room <= 0:
+            raise PermanentError(f"espace disque insuffisant pour produire le proxy : {free / 1024 ** 3:.1f} Go libres, "
+                                 f"réserve de {self.proxy_min_free_bytes / 1024 ** 3:.1f} Go (PROXY_MIN_FREE_BYTES) ; "
+                                 "libérer de l'espace sur le serveur puis relancer le job")
+        return replace(self.profile, proxy_max_bytes=room)
 
     def _render_proxy(self, src: str, dst: str, duration: float | None, deriv_id: uuid.UUID | None) -> dict:
         """Proxy H.264 : NVENC si le GPU NVIDIA est réellement utilisable, sinon mode actuel (libx264). Un échec de
         NVENC (démarrage, traitement, sortie invalide) est consigné, le fichier partiel supprimé et le proxy refait
         entièrement en mode actuel, puis vérifié comme d'habitude. Mode enregistré dans le job (`encoder`)."""
+        profile = self._proxy_profile(dst)
         status = self.nvenc.status()
         fallback = None
         if status.available:
@@ -481,12 +500,15 @@ class Transcoder:
             self._set_encoder(deriv_id, info)
             try:
                 progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-                self._ff("proxy", proxy_args(src, dst, self.profile, nvenc=True), self.long_timeout, on_progress=progress,
+                self._ff("proxy", proxy_args(src, dst, profile, nvenc=True), self.long_timeout, on_progress=progress,
                          duration=duration, idle_timeout=self.idle_timeout, gpu=True)
                 if not _non_empty(dst):
                     raise PermanentError("NVENC n'a produit aucune sortie")
+                self._check_proxy_room(dst, profile)
                 self._proxy_dimensions(dst, duration)                  # sortie complète et lisible, sinon bascule
                 return info
+            except ProxyDiskFull:
+                raise
             except (FFmpegError, FFmpegTimeout, PermanentError, LauncherError) as exc:
                 message = " ".join(str(exc).split())[:400]
                 log.warning("NVENC en échec, bascule vers le mode actuel (sans NVIDIA)",
@@ -501,9 +523,21 @@ class Transcoder:
         info = encoder_info("cpu", status.reason, fallback)
         self._set_encoder(deriv_id, info)
         progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-        self._ff("proxy", proxy_args(src, dst, self.profile), self.long_timeout, on_progress=progress, duration=duration,
+        self._ff("proxy", proxy_args(src, dst, profile), self.long_timeout, on_progress=progress, duration=duration,
                  idle_timeout=self.idle_timeout)
+        self._check_proxy_room(dst, profile)
         return info
+
+    def _check_proxy_room(self, dst: str, profile: Profile) -> None:
+        """FFmpeg s'arrête sans erreur au plafond -fs : un proxy qui l'atteint est tronqué faute d'espace disque."""
+        if profile.proxy_max_bytes and _non_empty(dst) and os.path.getsize(dst) >= profile.proxy_max_bytes:
+            try:
+                os.remove(dst)
+            except FileNotFoundError:
+                pass
+            raise ProxyDiskFull(f"proxy interrompu : espace disque du serveur presque plein ({profile.proxy_max_bytes / 1024 ** 3:.1f} Go "
+                                f"utilisables, réserve de {self.proxy_min_free_bytes / 1024 ** 3:.1f} Go) ; libérer de l'espace "
+                                "puis relancer le job")
 
     def _set_encoder(self, deriv_id: uuid.UUID | None, info: dict | None) -> None:
         """Mode d'encodage visible dans le job dès le début (UPDATE direct : conservé même si le job échoue)."""
@@ -611,7 +645,7 @@ def _engine():
 def _pivot_kwargs(s) -> dict:
     return {"long_timeout": s.ffmpeg_max_job_seconds, "idle_timeout": s.ffmpeg_idle_timeout_seconds,
             "pivot_max_bytes": s.pivot_max_bytes,
-            "pivot_min_free_bytes": s.pivot_min_free_bytes,
+            "pivot_min_free_bytes": s.pivot_min_free_bytes, "proxy_min_free_bytes": s.proxy_min_free_bytes,
             "live_timeout": s.ingest_max_duration_seconds + 600, "live_idle_seconds": s.live_proxy_idle_seconds}
 
 
