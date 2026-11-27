@@ -36,6 +36,7 @@ from mam.permissions import create_folder
 from mam.queue import TaskQueue, get_queue
 from mam.storage import StorageError, get_storage
 from mam.transcoder.ffmpeg import Profile
+from mam.transcoder.nvenc import NvencDetector, detect_local
 from mam.transcoder.worker import Transcoder
 
 HERE = Path(os.environ["MAM_E2E_DIR"])
@@ -162,7 +163,9 @@ def worker(name, handler):
 
 indexer = Indexer(Session, storage, queue)
 transcoder = Transcoder(Session, storage, queue, Profile(threads=1, thumbnail_width=160, proxy_max_height=180), timeout=60,
-                        live_idle_seconds=8, live_poll_seconds=0.5)
+                        live_idle_seconds=8, live_poll_seconds=0.5,
+                        # NVENC réellement vérifié sur la machine (GPU NVIDIA) ; FFMPEG_NVENC=off force le mode actuel.
+                        nvenc=NvencDetector(detect_local, mode=os.environ.get("FFMPEG_NVENC", "auto")))
 threading.Thread(target=worker, args=("index", indexer.handle), daemon=True).start()
 # Deux fils « derive » : un proxy en direct occupe le sien pendant toute la réception (comme une place FFmpeg).
 for _ in range(2):

@@ -11,6 +11,8 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from mam.transcoder.nvenc import video_encoder_args
+
 log = logging.getLogger("mam.transcoder.ffmpeg")
 
 
@@ -52,14 +54,15 @@ def thumbnail_args(src: str, dst: str, profile: Profile, seek: float | None = No
             "-q:v", "3", "-threads", str(profile.threads), "-fs", str(profile.max_output_bytes), dst]
 
 
-def proxy_args(src: str, dst: str, profile: Profile) -> list[str]:
+def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False) -> list[str]:
     # Désentrelacement des seules images entrelacées (sources broadcast 1080i), hauteur et largeur paires
     # (exigées en 4:2:0), rapport d'aspect conservé ; audio : 1re piste, stéréo 48 kHz ; ni sous-titres, ni
     # données, ni piste de timecode (« tmcd », recopiée sinon depuis un MXF).
     return ["-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
             "-vf", f"yadif=deint=interlaced,scale=-2:'trunc(min({profile.proxy_max_height},ih)/2)*2'",
-            "-c:v", profile.proxy_video_codec, "-profile:v", "high", "-pix_fmt", "yuv420p",
-            "-crf", str(profile.proxy_crf), "-preset", profile.proxy_preset,
+            # Encodeur : libx264 (mode actuel) ou h264_nvenc (GPU NVIDIA disponible) ; filtres, profil, audio et
+            # conteneur identiques (mam.transcoder.nvenc).
+            *video_encoder_args(profile.proxy_video_codec, profile.proxy_crf, profile.proxy_preset, nvenc),
             "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", profile.proxy_audio_bitrate,
             "-movflags", "+faststart", "-write_tmcd", "0", "-threads", str(profile.threads), "-fs", str(profile.max_output_bytes),
             "-f", "mp4", dst]
@@ -181,10 +184,11 @@ class Watchdog:
 
 
 def run_ffmpeg(args: list[str], timeout: int, on_progress: Callable[[float], None] | None = None,
-               duration: float | None = None, idle_timeout: int | None = None) -> None:
+               duration: float | None = None, idle_timeout: int | None = None, gpu: bool = False) -> None:
     """Exécute FFmpeg. Job court (vignette) : durée maximale `timeout`. Job long (`idle_timeout` donné : proxy,
     pivot) : arrêté seulement s'il ne progresse plus pendant `idle_timeout`, ou au plafond de sécurité `timeout`.
-    Avec `on_progress` et `duration`, l'avancement (0 à 1) est lu sur `-progress pipe:1`."""
+    Avec `on_progress` et `duration`, l'avancement (0 à 1) est lu sur `-progress pipe:1`. `gpu` : sans effet ici
+    (le processus voit directement le GPU s'il en a un) ; utilisé par le lanceur de conteneurs dédiés."""
     if (on_progress is None or not duration) and not idle_timeout:
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", *args]
         try:

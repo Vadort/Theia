@@ -106,6 +106,8 @@ services:
       # local : FFmpeg dans ce conteneur (ancien mode).
       FFMPEG_RUNNER: ${FFMPEG_RUNNER:-docker}
       LAUNCHER_URL: http://ffmpeg-launcher:8090
+      FFMPEG_NVENC: ${FFMPEG_NVENC:-auto}                             # NVENC si réellement utilisable, sinon mode actuel
+      FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
     volumes:
       - ffmpegwork:/work  # dossiers des jobs, partagés avec les conteneurs FFmpeg (sous-dossier par job)
       - type: bind   # stockages SMB/NFS montés par storage-mounter (propagation : visibles sans redémarrer)
@@ -139,6 +141,9 @@ services:
       # Jobs longs (proxy, pivot) : arrêt seulement si FFmpeg ne progresse plus ; plafond de sécurité très large.
       FFMPEG_IDLE_TIMEOUT_SECONDS: ${FFMPEG_IDLE_TIMEOUT_SECONDS:-300}
       FFMPEG_MAX_JOB_SECONDS: ${FFMPEG_MAX_JOB_SECONDS:-86400}
+      # GPU NVIDIA attribué aux conteneurs de jobs si nvidia-container-toolkit est installé sur l'hôte (README).
+      FFMPEG_NVENC: ${FFMPEG_NVENC:-auto}
+      FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
       INGEST_MAX_DURATION_SECONDS: ${INGEST_MAX_DURATION_SECONDS:-14400}   # proxy en direct : durée d'un enregistrement + 10 min
       FFMPEG_INPUT_VOLUME: mam_ingestwork   # enregistrements d'ingest (lecture seule, un sous-dossier par job live)
       MAM_ENV: ${MAM_ENV:-development}

@@ -11,7 +11,7 @@ import { can, folderPath, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
 import { customMetadataSection } from '../metadata.js';
 import { renameControl, versionsSection } from '../versions.js';
-import { decisionNode } from '../decision.js';
+import { decisionNode, encoderNode } from '../decision.js';
 
 const EXPECTED = { video: ['thumbnail', 'proxy'], image: ['thumbnail'] };
 const ACTIVE = new Set(['pending', 'processing']);
@@ -229,7 +229,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
       return h('li', {}, h('span', {}, h('strong', {}, KIND_LABELS[kind])),
         h('span', {}, d ? statusBadge(d.status) : statusBadge('pending'), progress,
           d && d.status === 'ready' ? ` ${d.format.toUpperCase()} · ${d.width ?? '?'}×${d.height ?? '?'} · ${formatBytes(d.size_bytes)}` : '',
-          d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '', retryOne ? ' ' : '', retryOne));
+          d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '', retryOne ? ' ' : '', retryOne,
+          kind === 'proxy' ? encoderNode(d?.encoder) : null));
     });
     // Format pivot (vidéos) : état, format, téléchargement, génération à la demande ou relance.
     let pivotRow = null;
@@ -253,6 +254,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
           d && d.status === 'ready' ? ` ${pv.text}${d.uses_original ? '' : ` · ${formatBytes(d.size_bytes)}`}` : '',
           pv.outdated ? h('span', { class: 'help' }, ` (format actuel : ${pv.target})`) : '',
           d?.decision ? decisionNode(d.decision) : '',
+          encoderNode(d?.encoder),
           d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '',
           pv.download && token && !tokenError ? [' ', h('a', { href: mediaUrl(asset.id, 'pivot', token), download: '' }, 'Télécharger')] : null,
           button ? ' ' : '', button));

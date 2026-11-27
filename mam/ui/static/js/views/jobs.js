@@ -5,7 +5,7 @@ import { announce, busy, closeContextMenu, confirmDialog, errorState, formMessag
   openContextMenu, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatDate, formatRelative, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
-import { decisionLabel, decisionNode } from '../decision.js';
+import { decisionLabel, decisionNode, encoderNode } from '../decision.js';
 
 const PAGE_SIZE = 50;
 const ACTIVE = new Set(['pending', 'processing']);
@@ -84,7 +84,7 @@ export async function render({ api, params, main, signal, navigate }) {
     const tr = h('tr', { class: `job-row is-${job.status}`, tabindex: '0', 'data-job': job.id,
       'aria-label': `${KIND_LABELS[job.kind]} de « ${job.asset.title} », ${statusLabel(job.status)}. Touche Menu ou Maj+F10 pour les actions.` },
       h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title)),
-      h('td', {}, KIND_LABELS[job.kind], job.decision ? h('div', { class: `decision-chip ${job.decision.outcome === 'conform' ? 'is-conform' : 'is-convert'}`, title: decisionLabel(job.decision) }, decisionNode(job.decision)) : null),
+      h('td', {}, KIND_LABELS[job.kind], job.decision ? h('div', { class: `decision-chip ${job.decision.outcome === 'conform' ? 'is-conform' : 'is-convert'}`, title: decisionLabel(job.decision) }, decisionNode(job.decision)) : null, encoderNode(job.encoder)),
       h('td', {}, statusBadge(job.status)),
       h('td', {}, progress),
       h('td', { class: 'num' }, String(job.attempts)),

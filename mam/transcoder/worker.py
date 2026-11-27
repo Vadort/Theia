@@ -23,6 +23,8 @@ from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
 from mam.runner import run_workers
 from mam.storage import S3Storage, get_storage
+from mam.transcoder.nvenc import NvencDetector, NvencStatus, detect_local, encoder_info
+from mam.transcoder.remote import LauncherError
 from mam.transcoder.ffmpeg import (FFmpegError, FFmpegTimeout, Profile, proxy_args, run_ffmpeg, thumbnail_args,
                                    web_playback_problem)
 
@@ -54,7 +56,8 @@ class Transcoder:
                  workspace: Callable | None = None, long_timeout: int = 86400, idle_timeout: int | None = 300,
                  pivot_max_bytes: int = 20 * 1024 ** 3, pivot_min_free_bytes: int = 5 * 1024 ** 3,
                  work_root: str | None = None, free_bytes: Callable[[str], int] | None = None,
-                 live_timeout: int = 4 * 3600 + 600, live_idle_seconds: int = 20, live_poll_seconds: float = 1.0):
+                 live_timeout: int = 4 * 3600 + 600, live_idle_seconds: int = 20, live_poll_seconds: float = 1.0,
+                 nvenc: NvencDetector | None = None):
         self.session_factory = session_factory
         self.storage = storage
         self.queue = queue
@@ -68,6 +71,8 @@ class Transcoder:
         # `timeout` (FFMPEG_TIMEOUT_SECONDS) ne s'applique plus qu'aux jobs courts (vignettes) et à ffprobe.
         self.long_timeout = long_timeout
         self.idle_timeout = idle_timeout
+        # Encodage NVIDIA (NVENC) des proxys si réellement disponible ; sinon mode actuel (mam.transcoder.nvenc).
+        self.nvenc = nvenc or NvencDetector(lambda: NvencStatus(False, "détection NVENC non configurée pour ce worker", time.time()))
         self.pivot_max_bytes = pivot_max_bytes
         self.pivot_min_free_bytes = pivot_min_free_bytes
         self.work_root = work_root or tempfile.gettempdir()
@@ -130,7 +135,8 @@ class Transcoder:
                         self.storage.download(asset.storage_key, f)
                     self._render(kind, src, dst, media_kind, asset.duration_seconds, deriv.id)
                     size = os.path.getsize(dst)
-                    width, height = self._proxy_dimensions(dst) if kind is DerivativeKind.PROXY else self._dimensions(dst)
+                    width, height = (self._proxy_dimensions(dst, asset.duration_seconds) if kind is DerivativeKind.PROXY
+                                     else self._dimensions(dst))
                     with open(dst, "rb") as f:
                         self.storage.put(deriv.storage_key, f, content_type)
             except (PermanentError, FFmpegError) as exc:
@@ -168,6 +174,7 @@ class Transcoder:
             old_key, old_uses_original = deriv.storage_key, deriv.uses_original
             deriv.storage_key = derivative_key(asset.id, DerivativeKind.PIVOT, prof.extension)
             deriv.format, deriv.profile, deriv.uses_original = prof.extension, prof.id, False
+            deriv.decision, deriv.encoder = None, None
             deriv.status, deriv.error, deriv.progress = DerivativeStatus.PROCESSING, None, 0
             deriv.attempts += 1
             db.commit()
@@ -199,6 +206,7 @@ class Transcoder:
                     if check.conform:
                         decision["copy"] = "aucune : l'original, conservé tel quel, sert de média pivot"
                         deriv.decision = decision
+                        deriv.encoder = {"mode": "none", "label": "aucun encodage (original conforme)"}
                         deriv.uses_original, deriv.size_bytes, (deriv.width, deriv.height) = True, asset.size_bytes, (1920, 1080)
                         deriv.status, deriv.progress = DerivativeStatus.READY, 100
                         db.commit()
@@ -208,6 +216,9 @@ class Transcoder:
                     decision["copy"] = ("copie de l'original dans le dossier de travail du job (le conteneur FFmpeg, sans "
                                         "réseau, ne lit que ce dossier), effacée à la fin ; ce n'est pas un transcodage")
                     deriv.decision = decision
+                    # NVENC n'encode que le H.264, le HEVC et l'AV1 : les codecs pivot restent en mode actuel.
+                    deriv.encoder = encoder_info("cpu", f"{prof.codec_label or prof.video_codec} : codec non pris en charge "
+                                                        "par NVENC (H.264, HEVC et AV1 seulement)")
                     db.commit()
                     log.info("pivot de %s : %s", asset_id, check.summary())
                     # Place pour la copie et le pivot vérifiée seulement quand une conversion est nécessaire.
@@ -429,9 +440,7 @@ class Transcoder:
     def _render(self, kind: DerivativeKind, src: str, dst: str, media_kind: str, duration: float | None,
                 deriv_id: uuid.UUID | None = None) -> None:
         if kind is DerivativeKind.PROXY:
-            progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-            self._ff("proxy", proxy_args(src, dst, self.profile), self.long_timeout, on_progress=progress, duration=duration,
-                     idle_timeout=self.idle_timeout)
+            self._render_proxy(src, dst, duration, deriv_id)
         else:
             # Frame représentative : 10 % de la durée d'une vidéo ; repli sur la 1re image si rien n'est sorti.
             # Le saut peut échouer (FFmpeg en erreur, ou rien en sortie) : flux sans image clé après le début,
@@ -449,6 +458,49 @@ class Transcoder:
             raise PermanentError("FFmpeg n'a produit aucune sortie")
         if os.path.getsize(dst) >= self.profile.max_output_bytes:
             raise PermanentError(f"dérivé tronqué : limite MAX_DERIVATIVE_BYTES ({self.profile.max_output_bytes}) atteinte")
+
+    def _render_proxy(self, src: str, dst: str, duration: float | None, deriv_id: uuid.UUID | None) -> dict:
+        """Proxy H.264 : NVENC si le GPU NVIDIA est réellement utilisable, sinon mode actuel (libx264). Un échec de
+        NVENC (démarrage, traitement, sortie invalide) est consigné, le fichier partiel supprimé et le proxy refait
+        entièrement en mode actuel, puis vérifié comme d'habitude. Mode enregistré dans le job (`encoder`)."""
+        status = self.nvenc.status()
+        fallback = None
+        if status.available:
+            info = encoder_info("nvenc", status.reason)
+            self._set_encoder(deriv_id, info)
+            try:
+                progress = self._progress_writer(deriv_id) if deriv_id and duration else None
+                self._ff("proxy", proxy_args(src, dst, self.profile, nvenc=True), self.long_timeout, on_progress=progress,
+                         duration=duration, idle_timeout=self.idle_timeout, gpu=True)
+                if not _non_empty(dst):
+                    raise PermanentError("NVENC n'a produit aucune sortie")
+                self._proxy_dimensions(dst, duration)                  # sortie complète et lisible, sinon bascule
+                return info
+            except (FFmpegError, FFmpegTimeout, PermanentError, LauncherError) as exc:
+                message = " ".join(str(exc).split())[:400]
+                log.warning("NVENC en échec, bascule vers le mode actuel (sans NVIDIA)",
+                            extra={"event": "nvenc_fallback", "error": message})
+                self.nvenc.invalidate(message)
+                metrics.FFMPEG_JOBS.labels("proxy_nvenc_fallback", "fallback").inc()
+                try:
+                    os.remove(dst)                                     # jamais de fichier partiel conservé
+                except FileNotFoundError:
+                    pass
+                fallback = f"NVENC a échoué ({message}) : proxy refait entièrement en mode actuel, puis vérifié"
+        info = encoder_info("cpu", status.reason, fallback)
+        self._set_encoder(deriv_id, info)
+        progress = self._progress_writer(deriv_id) if deriv_id and duration else None
+        self._ff("proxy", proxy_args(src, dst, self.profile), self.long_timeout, on_progress=progress, duration=duration,
+                 idle_timeout=self.idle_timeout)
+        return info
+
+    def _set_encoder(self, deriv_id: uuid.UUID | None, info: dict | None) -> None:
+        """Mode d'encodage visible dans le job dès le début (UPDATE direct : conservé même si le job échoue)."""
+        if deriv_id is None:
+            return
+        with self.session_factory() as db:
+            db.execute(update(Derivative).where(Derivative.id == deriv_id).values(encoder=info))
+            db.commit()
 
     def _progress_writer(self, deriv_id: uuid.UUID) -> Callable[[float], None]:
         """Écrit l'avancement en base au plus tous les 5 % ou toutes les 2 s (UPDATE direct, hors outbox)."""
@@ -474,8 +526,9 @@ class Transcoder:
         video = next((s for s in streams if s.get("codec_type") == "video"), {})
         return video.get("width"), video.get("height")
 
-    def _proxy_dimensions(self, path: str) -> tuple[int | None, int | None]:
-        """Le proxy n'est déclaré prêt (lisible) que si le fichier et son conteneur le permettent dans un navigateur."""
+    def _proxy_dimensions(self, path: str, expected_duration: float | None = None) -> tuple[int | None, int | None]:
+        """Le proxy n'est déclaré prêt (lisible) que si le fichier et son conteneur le permettent dans un navigateur,
+        et qu'il couvre toute la durée de la source (intégrité : pas de fichier tronqué)."""
         try:
             info = self.probe(path, self.timeout)
         except ProbeError as exc:
@@ -483,6 +536,12 @@ class Transcoder:
         problem = web_playback_problem(info, path)
         if problem:
             raise PermanentError(f"proxy non lisible dans un navigateur : {problem}")
+        try:
+            got = float((info.get("format") or {}).get("duration") or 0)
+        except ValueError:
+            got = 0
+        if expected_duration and got and abs(got - expected_duration) > max(1.0, expected_duration * 0.02):
+            raise PermanentError(f"proxy incomplet : {got:.1f} s au lieu de {expected_duration:.1f} s")
         video = next(s for s in info["streams"] if s.get("codec_type") == "video")
         return video.get("width"), video.get("height")
 
@@ -549,8 +608,9 @@ def _local_mode(s, queue, profile, storage=None, session_factory=None):
     """FFmpeg dans ce processus (FFMPEG_RUNNER=local) : même limite globale qu'en conteneurs dédiés, partagée par tous les
     réplicas via Redis — réplicas × FFMPEG_CONCURRENCY ne dépasse jamais FFMPEG_MAX_CONTAINERS (8 au plus)."""
     from mam.ffmpeg_slots import SlotPool, effective_limit
+    nvenc = NvencDetector(detect_local, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc)
     transcoder = Transcoder(session_factory or get_session, storage or get_storage(), queue, profile,
-                            timeout=s.ffmpeg_timeout_seconds, **_pivot_kwargs(s))
+                            timeout=s.ffmpeg_timeout_seconds, nvenc=nvenc, **_pivot_kwargs(s))
     return transcoder, SlotPool(queue.r, effective_limit(s.ffmpeg_max_jobs)), s.ffmpeg_concurrency
 
 
@@ -569,8 +629,11 @@ def _docker_mode(s, queue, profile):
     limit = int(capacity["effective_limit"])
     log.info("jobs FFmpeg en conteneurs dédiés", extra={"event": "ffmpeg_runner_docker", "effective_limit": limit,
                                                         "capacity": capacity})
+    # NVENC vérifié par le lanceur, dans un vrai conteneur de job muni du GPU (le transcoder n'y a pas accès).
+    nvenc = NvencDetector(runner.nvenc_status, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc)
     transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds,
-                            ffmpeg=runner, workspace=runner.workspace, work_root=s.ffmpeg_work_root, **_pivot_kwargs(s))
+                            ffmpeg=runner, workspace=runner.workspace, work_root=s.ffmpeg_work_root, nvenc=nvenc,
+                            **_pivot_kwargs(s))
     # Autant de fils que de places : chacun attend une place avant de prendre une tâche.
     return transcoder, SlotPool(queue.r, limit), limit
 

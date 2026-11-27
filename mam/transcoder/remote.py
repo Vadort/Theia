@@ -5,6 +5,7 @@ Le worker ne parle jamais à Docker : il prépare le dossier du job dans le volu
 récupère le résultat. Même signature que `run_ffmpeg` : `(args, timeout, on_progress=None, duration=None)`.
 """
 import json
+import time
 import logging
 import os
 import shutil
@@ -35,6 +36,15 @@ class LauncherRunner:
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
 
+    def nvenc_status(self) -> "NvencStatus":
+        """NVENC réellement utilisable dans un conteneur de job (vérifié par le lanceur, encodage d'essai)."""
+        from mam.transcoder.nvenc import NvencStatus
+        r = self.http.request("GET", f"{self.url}/nvenc", headers=self._headers(), timeout=urllib3.Timeout(5, 120))
+        if r.status != 200:
+            raise LauncherError(f"lanceur : statut NVENC indisponible (HTTP {r.status})")
+        data = json.loads(r.data)
+        return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time())
+
     def capacity(self) -> dict:
         r = self.http.request("GET", f"{self.url}/capacity", headers=self._headers(), timeout=urllib3.Timeout(5, 10))
         if r.status != 200:
@@ -58,13 +68,16 @@ class LauncherRunner:
     input_root = "/input"
 
     def __call__(self, args: list[str], timeout: int, on_progress: Callable[[float], None] | None = None,
-                 duration: float | None = None, input_dir: str | None = None, idle_timeout: int | None = None) -> None:
+                 duration: float | None = None, input_dir: str | None = None, idle_timeout: int | None = None,
+                 gpu: bool = False) -> None:
         job_id = getattr(self._local, "job_id", None)
         if not job_id:
             raise RuntimeError("LauncherRunner : appeler dans un bloc workspace()")
         payload = {"job_id": job_id, "args": args, "timeout_s": int(timeout)}
         if idle_timeout:
             payload["idle_timeout_s"] = int(idle_timeout)
+        if gpu:
+            payload["gpu"] = True                  # conteneur muni du GPU NVIDIA (NVENC)
         if input_dir:
             payload["input_dir"] = input_dir
         body = json.dumps(payload).encode()

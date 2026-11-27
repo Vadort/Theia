@@ -21,7 +21,10 @@ API (jeton `LAUNCHER_TOKEN` exigé, sauf /health) :
   `started`, puis `progress` (`out_time_us`), puis `done` (`exit_code`, `timed_out`, `timeout_reason`, `error`) ;
   `timeout_s` est le plafond de sécurité ; avec `idle_timeout_s` (jobs longs : proxy, pivot), le conteneur n'est
   arrêté que si FFmpeg ne progresse plus pendant ce délai — jamais tant qu'il avance ;
-- `DELETE /jobs/{job_id}` : arrête et supprime le conteneur d'un job.
+- `DELETE /jobs/{job_id}` : arrête et supprime le conteneur d'un job ;
+- `GET /nvenc` : NVENC réellement utilisable dans un conteneur de job (conteneur d'essai muni du GPU NVIDIA, encodage
+  de quelques images ; résultat mis en cache FFMPEG_NVENC_CHECK_SECONDS). Un job `{"gpu": true}` reçoit le GPU
+  (`device_requests` NVIDIA, capacités video/compute/utility) ; sans GPU disponible, il est refusé (409).
 """
 import hmac
 import json
@@ -70,6 +73,8 @@ class Settings:
         self.input_root = INPUT_ROOT
         self.user = _env("FFMPEG_CONTAINER_USER", "10001:10001")
         self.work_root = _env("FFMPEG_WORK_ROOT", WORK_ROOT).rstrip("/")
+        self.nvenc_mode = _env("FFMPEG_NVENC", "auto").strip().lower()          # auto | off
+        self.nvenc_check_seconds = int(_env("FFMPEG_NVENC_CHECK_SECONDS", "300"))
 
 
 class DockerBackend:
@@ -93,7 +98,7 @@ class DockerBackend:
         host = self.api.create_host_config(**spec["host_config"])
         container = self.api.create_container(spec["image"], command=spec["command"], entrypoint=spec["entrypoint"],
                                               user=spec["user"], labels=spec["labels"], host_config=host, name=name,
-                                              network_disabled=True)
+                                              network_disabled=True, environment=spec.get("environment"))
         self.api.start(container["Id"])
         return container["Id"]
 
@@ -126,6 +131,7 @@ class JobIn(BaseModel):
     idle_timeout_s: int | None = Field(None, ge=1, le=86_400, description="arrêt si FFmpeg ne progresse plus pendant ce délai")
     # Proxy en direct : dossier d'un enregistrement (identifiant), monté en lecture seule sur /input.
     input_dir: uuid.UUID | None = None
+    gpu: bool = Field(False, description="conteneur muni du GPU NVIDIA (encodage NVENC)")
 
 
 class Launcher:
@@ -135,6 +141,7 @@ class Launcher:
         self.lock = threading.Lock()
         self.active: dict[str, str] = {}   # job → conteneur, jobs suivis par un flux en cours
         self.tick = 1.0                     # période de la surveillance (inactivité, plafond)
+        self._nvenc: dict | None = None     # dernier statut NVENC vérifié (cache)
         ncpu, mem = backend.info()
         self.host_cpus, self.host_memory = ncpu, mem
         self.limit = effective_limit(settings.max_containers, settings.memory, settings.cpus, mem, ncpu)
@@ -156,6 +163,21 @@ class Launcher:
         return ["-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats", *job.args]
 
     def spec(self, job: JobIn, command: list[str]) -> dict:
+        spec = self._spec(job, command)
+        if job.gpu:
+            self._with_gpu(spec)
+        return spec
+
+    @staticmethod
+    def _with_gpu(spec: dict) -> dict:
+        """GPU NVIDIA attribué au conteneur par le runtime NVIDIA (nvidia-container-toolkit sur l'hôte) : capacités
+        « video » (NVENC), « compute » et « utility ». Les autres restrictions (réseau, utilisateur, CPU, mémoire,
+        PID, lecture seule) restent inchangées."""
+        spec["host_config"]["device_requests"] = [{"driver": "nvidia", "count": -1, "capabilities": [["gpu", "video", "compute", "utility"]]}]
+        spec["environment"] = {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "video,compute,utility"}
+        return spec
+
+    def _spec(self, job: JobIn, command: list[str]) -> dict:
         return {
             "image": self.s.image, "entrypoint": ["ffmpeg"], "command": command, "user": self.s.user,
             "labels": {LABEL: str(job.job_id)},
@@ -173,8 +195,56 @@ class Launcher:
         }
 
     # --- Exécution ------------------------------------------------------------------------------
+    # --- NVENC -----------------------------------------------------------------------------------
+    def nvenc_status(self, refresh: bool = False) -> dict:
+        """NVENC utilisable dans un conteneur de job ? Vérifié par un conteneur d'essai muni du GPU (même image,
+        mêmes restrictions) qui encode quelques images ; compté dans la limite des conteneurs, jamais lancé si elle
+        est atteinte. Résultat mis en cache."""
+        from mam.transcoder.nvenc import TEST_ARGS, explain_failure
+        if self.s.nvenc_mode == "off":
+            return {"available": False, "reason": "NVENC désactivé (FFMPEG_NVENC=off)"}
+        now = time.time()
+        cached = self._nvenc
+        if cached and not refresh and now - cached["checked_at"] < self.s.nvenc_check_seconds:
+            return {k: cached[k] for k in ("available", "reason")}
+        with self.lock:
+            running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
+            if len(running) >= self.limit:
+                return {k: cached[k] for k in ("available", "reason")} if cached else \
+                    {"available": False, "reason": "NVENC non vérifié : tous les conteneurs FFmpeg sont occupés"}
+            job = JobIn(job_id=uuid.uuid4(), args=TEST_ARGS, timeout_s=120)
+            spec = self._with_gpu(self._spec(job, ["-nostdin", "-hide_banner", "-v", "error", "-y", *TEST_ARGS]))
+            spec["host_config"]["mounts"] = []                       # aucun montage pour l'essai
+            name = f"mam-ffmpeg-nvenc-test-{uuid.uuid4().hex[:6]}"
+            try:
+                cid = self.backend.run(name, spec)
+            except Exception as exc:
+                text = str(exc)
+                reason = ("aucun GPU NVIDIA attribuable aux conteneurs (runtime NVIDIA / nvidia-container-toolkit absent "
+                          "sur l'hôte)") if "nvidia" in text.lower() or "device driver" in text.lower() else \
+                    f"conteneur d'essai NVENC impossible : {text[:200]}"
+                self._nvenc = {"available": False, "reason": reason, "checked_at": now}
+                return {"available": False, "reason": reason}
+        try:
+            code = self.backend.wait(cid)
+            if code == 0:
+                result = {"available": True, "reason": "encodage d'essai NVENC réussi dans un conteneur de job"}
+            else:
+                result = {"available": False, "reason": "GPU NVIDIA attribué mais NVENC indisponible dans le conteneur : "
+                                                         + explain_failure(self.backend.stderr_tail(cid))}
+        finally:
+            try:
+                self.backend.remove(cid)
+            except Exception:
+                log.warning("suppression du conteneur d'essai NVENC impossible", exc_info=True)
+        self._nvenc = {**result, "checked_at": now}
+        log.info("disponibilité de NVENC (conteneurs de jobs)", extra={"event": "nvenc_check", **result})
+        return result
+
     def start(self, job: JobIn) -> str:
         command = self.validate(job)
+        if job.gpu and not self.nvenc_status()["available"]:
+            raise HTTPException(status.HTTP_409_CONFLICT, "NVENC indisponible : job à lancer sans GPU")
         with self.lock:
             running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
             if len(running) >= self.limit:
@@ -314,6 +384,11 @@ def capacity(launcher: Annotated[Launcher, Depends(get_launcher)]) -> dict:
     return {"effective_limit": launcher.limit, "absolute_max": ABSOLUTE_MAX, "configured": launcher.s.max_containers,
             "running": len(running), "host_cpus": launcher.host_cpus, "host_memory": launcher.host_memory,
             "container_cpus": launcher.s.cpus, "container_memory": launcher.s.memory}
+
+
+@app.get("/nvenc", dependencies=[Depends(authorized)])
+def nvenc(launcher: Annotated[Launcher, Depends(get_launcher)], refresh: bool = False) -> dict:
+    return launcher.nvenc_status(refresh)
 
 
 @app.post("/jobs", dependencies=[Depends(authorized)])

@@ -31,3 +31,14 @@ export function decisionNode(decision) {
         h('td', {}, h('span', { class: `badge badge-${c.ok ? 'ok' : 'warn'}` }, c.ok ? 'conforme' : 'à convertir')))))),
     decision.copy ? h('p', { class: 'help' }, `Copie : ${decision.copy}.`) : null);
 }
+
+/** Mode d'encodage d'un job (proxy, pivot) : « NVENC (NVIDIA) » ou « mode actuel (sans NVIDIA) », raison du choix
+ *  et bascule éventuelle après un échec de NVENC. */
+export function encoderNode(encoder) {
+  if (!encoder || !encoder.label) return null;
+  const cls = encoder.fallback ? 'is-fallback' : `is-${encoder.mode}`;
+  const details = [encoder.reason, encoder.fallback ? `Bascule : ${encoder.fallback}` : null].filter(Boolean);
+  const label = h('span', { class: `encoder-mode ${cls}` }, `Encodage : ${encoder.label}${encoder.fallback ? ' (après échec de NVENC)' : ''}`);
+  if (!details.length) return h('div', { class: 'encoder' }, label);
+  return h('details', { class: 'encoder' }, h('summary', {}, label), details.map((t) => h('p', { class: 'help' }, t)));
+}

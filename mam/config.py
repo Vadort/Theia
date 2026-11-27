@@ -38,6 +38,9 @@ class Settings:
     # FFMPEG_TIMEOUT_SECONDS ne concerne plus que les jobs courts (vignettes).
     ffmpeg_idle_timeout_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_IDLE_TIMEOUT_SECONDS", "300")))
     ffmpeg_max_job_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_MAX_JOB_SECONDS", "86400")))
+    # Encodage NVIDIA des proxys : auto (si NVENC fonctionne réellement) ou off ; vérification mise en cache (s).
+    ffmpeg_nvenc: str = field(default_factory=lambda: _env("FFMPEG_NVENC", "auto").strip().lower())
+    ffmpeg_nvenc_check_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_NVENC_CHECK_SECONDS", "300")))
     pivot_max_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MAX_BYTES", str(20 * 1024 ** 3))))
     pivot_min_free_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MIN_FREE_BYTES", str(5 * 1024 ** 3))))
     max_derivative_bytes: int = field(default_factory=lambda: int(_env("MAX_DERIVATIVE_BYTES", str(200 * 1024 * 1024))))

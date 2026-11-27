@@ -1,0 +1,133 @@
+"""Encodage matériel NVIDIA (NVENC) des proxys, quand il est réellement utilisable.
+
+Disponibilité vérifiée par étapes, la présence d'une carte ne suffisant pas :
+1. FFmpeg compilé avec l'encodeur `h264_nvenc` ;
+2. périphériques NVIDIA accessibles (`/dev/nvidiactl`, `/dev/nvidia0`… : dans un conteneur, seulement si le GPU
+   lui est attribué par le runtime NVIDIA) ;
+3. **un vrai encodage d'essai** (quelques images) réussit : bibliothèque `libnvidia-encode`, pilote, session NVENC.
+Le résultat est mis en cache `FFMPEG_NVENC_CHECK_SECONDS` (300 s) et invalidé après un échec de NVENC en cours de
+job. `FFMPEG_NVENC=off` désactive NVENC (mode actuel, sans GPU).
+
+Seuls les encodages H.264 (proxys) en profitent : les formats pivot (MPEG-2 XDCAM, DNxHR, ProRes) ne sont pas pris
+en charge par NVENC (H.264, HEVC et AV1 seulement). Les paramètres de sortie sont conservés : filtres (désentrelacement,
+mise à l'échelle) sur le CPU comme avant, même profil H.264 High 4:2:0, même audio, même conteneur ; seule la qualité
+est traduite (CRF x264 → CQ NVENC, preset x264 → preset NVENC).
+"""
+import glob
+import logging
+import subprocess
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+log = logging.getLogger("mam.transcoder.nvenc")
+
+NVENC_LABEL = "NVENC (NVIDIA)"
+CPU_LABEL = "mode actuel (sans NVIDIA)"
+# Encodage d'essai : 10 images 256×256 vers la sortie nulle (aucun fichier écrit).
+TEST_ARGS = ["-f", "lavfi", "-i", "color=c=black:s=256x256:r=25:d=0.4", "-frames:v", "10", "-c:v", "h264_nvenc",
+             "-preset", "p4", "-pix_fmt", "yuv420p", "-f", "null", "-"]
+# Preset x264 → preset NVENC (p1 le plus rapide … p7 la meilleure qualité).
+PRESETS = {"ultrafast": "p1", "superfast": "p2", "veryfast": "p3", "faster": "p4", "fast": "p4", "medium": "p5",
+           "slow": "p6", "slower": "p7", "veryslow": "p7"}
+# Codecs vidéo encodables par NVENC (formats pivot exclus).
+NVENC_CODECS = {"h264", "libx264", "hevc", "av1"}
+
+
+@dataclass(frozen=True)
+class NvencStatus:
+    available: bool
+    reason: str
+    checked_at: float = 0.0
+
+    def as_dict(self) -> dict:
+        return {"available": self.available, "reason": self.reason}
+
+
+def video_encoder_args(codec: str, crf: int, preset: str, nvenc: bool) -> list[str]:
+    """Arguments de l'encodeur vidéo H.264 du proxy : libx264 (mode actuel) ou h264_nvenc, mêmes profil et format
+    de pixels ; qualité constante équivalente (CRF → CQ, débit libre)."""
+    if not nvenc:
+        return ["-c:v", codec, "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", preset]
+    return ["-c:v", "h264_nvenc", "-profile:v", "high", "-pix_fmt", "yuv420p", "-rc", "vbr", "-cq", str(crf),
+            "-b:v", "0", "-preset", PRESETS.get(preset, "p4"), "-tune", "hq"]
+
+
+def encoder_info(mode: str, reason: str | None = None, fallback: str | None = None) -> dict:
+    """Mode d'encodage d'un job, affiché dans ses détails : « NVENC (NVIDIA) » ou « mode actuel (sans NVIDIA) »."""
+    info = {"mode": mode, "label": NVENC_LABEL if mode == "nvenc" else CPU_LABEL}
+    if reason:
+        info["reason"] = reason
+    if fallback:
+        info["fallback"] = fallback
+    return info
+
+
+def explain_failure(stderr: str) -> str:
+    """Raison lisible d'un échec de NVENC (le détail technique suit)."""
+    text = stderr.lower()
+    lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+    useful = [ln for ln in lines if any(k in ln.lower() for k in ("nvenc", "cuda", "nvidia", "failed", "cannot", "no capable"))]
+    detail = " ".join((useful[0] if useful else " ".join(lines[-2:])).split())[:240]
+    if "cannot load libnvidia-encode" in text or "libnvidia-encode" in text:
+        hint = "bibliothèque NVENC du pilote absente (libnvidia-encode) : GPU non exposé au conteneur avec la capacité « video »"
+    elif "no capable devices" in text or "no nvenc capable devices" in text or "cuda_error_no_device" in text:
+        hint = "aucun GPU NVIDIA capable de NVENC accessible"
+    elif "driver does not support the required nvenc api" in text or "minimum required nvidia driver" in text:
+        hint = "pilote NVIDIA trop ancien pour l'API NVENC de cette version de FFmpeg"
+    elif "openencodesessionex failed" in text or "out of memory" in text or "incompatible client key" in text:
+        hint = "session NVENC refusée (sessions simultanées épuisées sur cette carte, ou mémoire GPU insuffisante)"
+    elif "unknown encoder" in text:
+        hint = "FFmpeg compilé sans l'encodeur h264_nvenc"
+    else:
+        hint = "encodage d'essai NVENC en échec"
+    return f"{hint} — {detail}" if detail else hint
+
+
+def detect_local(run: Callable = subprocess.run, devices: Callable[[], list[str]] | None = None,
+                 timeout: int = 30) -> NvencStatus:
+    """Disponibilité réelle de NVENC pour le FFmpeg de ce processus (ou de ce conteneur)."""
+    try:
+        enc = run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return NvencStatus(False, f"FFmpeg introuvable ou bloqué : {exc}", time.time())
+    if "h264_nvenc" not in (enc.stdout or ""):
+        return NvencStatus(False, "FFmpeg compilé sans l'encodeur h264_nvenc", time.time())
+    nodes = (devices or (lambda: glob.glob("/dev/nvidia[0-9]*") + glob.glob("/dev/nvidiactl")))()
+    if not any(n.endswith("nvidiactl") for n in nodes) or not any(n[len("/dev/nvidia"):].isdigit() for n in nodes):
+        return NvencStatus(False, "aucun GPU NVIDIA accessible (périphériques /dev/nvidia* absents)", time.time())
+    try:
+        p = run(["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", *TEST_ARGS], capture_output=True, text=True,
+                timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return NvencStatus(False, "GPU NVIDIA présent mais encodage d'essai NVENC bloqué (délai dépassé)", time.time())
+    if p.returncode != 0:
+        return NvencStatus(False, f"GPU NVIDIA présent mais NVENC indisponible : {explain_failure(p.stderr or '')}", time.time())
+    return NvencStatus(True, "encodage d'essai NVENC réussi", time.time())
+
+
+class NvencDetector:
+    """Statut NVENC mis en cache (`ttl` secondes), recalculé à la demande ; invalidé après un échec en cours de job."""
+
+    def __init__(self, probe: Callable[[], NvencStatus], ttl: float = 300, mode: str = "auto", clock=time.time):
+        self.probe, self.ttl, self.mode, self.clock = probe, ttl, mode, clock
+        self._status: NvencStatus | None = None
+        self._lock = threading.Lock()
+
+    def status(self) -> NvencStatus:
+        if self.mode == "off":
+            return NvencStatus(False, "NVENC désactivé (FFMPEG_NVENC=off)", self.clock())
+        with self._lock:
+            if self._status is None or self.clock() - self._status.checked_at >= self.ttl:
+                try:
+                    self._status = self.probe()
+                except Exception as exc:                      # la détection ne doit jamais bloquer un job
+                    self._status = NvencStatus(False, f"détection NVENC impossible : {exc}", self.clock())
+                log.info("disponibilité de NVENC", extra={"nvenc": self._status.available, "reason": self._status.reason[:200]})
+            return self._status
+
+    def invalidate(self, reason: str) -> None:
+        """Après un échec de NVENC : mode actuel jusqu'à la prochaine vérification (TTL)."""
+        with self._lock:
+            self._status = NvencStatus(False, f"NVENC en échec lors d'un job récent : {reason[:200]}", self.clock())

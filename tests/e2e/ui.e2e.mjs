@@ -641,6 +641,8 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await js('[...document.querySelectorAll("a")].find(a => a.textContent === "Ouvrir le média").click(); true');
   await waitFor('document.querySelector("h1")?.textContent === "demo plateau"', 'fiche du média indexé en place');
   await waitFor('document.querySelector("main").innerText.includes("Reportages/demo_plateau.mp4") && [...document.querySelectorAll(".steps li")].filter(li => /^(Vignette|Proxy vidéo)/.test(li.innerText) && li.querySelector(".badge-ready")).length === 2', 'emplacement et dérivés', 60000);
+  // mode d'encodage du proxy visible : NVENC (NVIDIA) si le GPU est réellement utilisable, sinon mode actuel
+  await waitFor('[...document.querySelectorAll(".steps li")].some(li => li.innerText.startsWith("Proxy vidéo") && /Encodage : (NVENC \\(NVIDIA\\)|mode actuel \\(sans NVIDIA\\))/.test(li.innerText))', 'mode d\'encodage du proxy');
   await shot('15d-stockage-media');
   // suppression du stockage refusée tant qu'un média y est indexé (contrôle serveur)
   const sid = await js('fetch("/storages", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(d => d.items[0].id)');
@@ -666,6 +668,8 @@ await step('Format pivot : MXF par défaut, pivot produit et téléchargeable, c
   assert(await js('document.querySelector("details.decision .decision-table").innerText.includes("MXF OP1a")'), 'critères de la décision');
   await go('#/jobs?kind=pivot');
   await waitFor('[...document.querySelectorAll("tr.job-row")].some(r => r.innerText.includes("Conversion nécessaire"))', 'décision dans la page Jobs');
+  // pivot MPEG-2 : jamais NVENC (codec non pris en charge), raison dépliable
+  assert(await js('[...document.querySelectorAll("tr.job-row")].some(r => r.innerText.includes("Encodage : mode actuel (sans NVIDIA)"))'), 'mode d\'encodage du pivot');
   await go(`#/assets/${aid}`);
   await waitFor('document.querySelector(".steps")', 'fiche');
   await shot('16b-pivot-pret');

@@ -504,6 +504,10 @@ dl.meta.compact { grid-template-columns: minmax(6.5rem, max-content) 1fr; font-s
 
 /* Décision du format pivot (conforme / conversion nécessaire) */
 details.decision { margin-top: .35rem; font-size: .88rem; }
+.encoder { margin-top: .25rem; font-size: .85rem; }
+details.encoder > summary { cursor: pointer; }
+.encoder-mode.is-nvenc { color: var(--ok); font-weight: 600; }
+.encoder-mode.is-fallback { color: var(--warn); }
 details.decision > summary { cursor: pointer; }
 details.decision.is-conform > summary strong { color: var(--ok); }
 details.decision.is-convert > summary strong { color: var(--warn); }

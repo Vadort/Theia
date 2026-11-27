@@ -214,6 +214,8 @@ services:
       <<: *app-env
       FFMPEG_RUNNER: docker
       LAUNCHER_URL: http://ffmpeg-launcher:8090
+      FFMPEG_NVENC: ${FFMPEG_NVENC:-auto}                             # NVENC si réellement utilisable, sinon mode actuel
+      FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
     secrets: *app-secrets
     command: python -m mam.transcoder.worker
     volumes:
@@ -249,6 +251,9 @@ services:
       FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-600}
       FFMPEG_IDLE_TIMEOUT_SECONDS: ${FFMPEG_IDLE_TIMEOUT_SECONDS:-300}
       FFMPEG_MAX_JOB_SECONDS: ${FFMPEG_MAX_JOB_SECONDS:-86400}
+      # GPU NVIDIA attribué aux conteneurs de jobs si nvidia-container-toolkit est installé sur l'hôte (README).
+      FFMPEG_NVENC: ${FFMPEG_NVENC:-auto}
+      FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
       INGEST_MAX_DURATION_SECONDS: ${INGEST_MAX_DURATION_SECONDS:-14400}
       MAM_ENV: ${MAM_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

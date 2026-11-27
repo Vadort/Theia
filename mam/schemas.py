@@ -31,6 +31,8 @@ class DerivativeOut(BaseModel):
     attempts: int = 0
     profile: str | None = Field(None, description="format pivot : profil utilisé")
     uses_original: bool = Field(False, description="format pivot : l'original était déjà au format pivot")
+    encoder: dict | None = Field(None, description="mode d'encodage : mode nvenc|cpu|none, label (« NVENC (NVIDIA) » ou "
+                                                      "« mode actuel (sans NVIDIA) »), reason, fallback")
     decision: dict | None = Field(None, description="format pivot : décision avant traitement (outcome conform|convert, "
                                                        "summary, criteria [{key, label, expected, actual, ok}], copy)")
     format: str

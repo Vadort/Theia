@@ -58,6 +58,7 @@ Dockerfile, docker-compose*.yml (développement), alembic.ini, pyproject.toml, .
 | `FFMPEG_RUNNER` / `LAUNCHER_TOKEN` / `FFMPEG_MAX_CONTAINERS` / `FFMPEG_CONTAINER_CPUS` / `FFMPEG_CONTAINER_MEMORY` / `FFMPEG_CONTAINER_PIDS` / `DOCKER_GID` | jobs FFmpeg en conteneurs dédiés, voir « Jobs FFmpeg en conteneurs dédiés » |
 | `PIVOT_MAX_BYTES` (20 Gio) / `PIVOT_MIN_FREE_BYTES` (5 Gio) | format pivot : taille maximale d'un fichier pivot, espace disque à préserver ; voir « Format pivot ». `PIVOT_TIMEOUT_SECONDS` n'est plus utilisé (remplacé par les deux variables ci-dessous) |
 | `FFMPEG_IDLE_TIMEOUT_SECONDS` (300) / `FFMPEG_MAX_JOB_SECONDS` (86400) | jobs longs (proxy, format pivot) : **aucune durée fixe** ; arrêtés seulement si FFmpeg ne progresse plus (position, images ou taille de sortie) pendant `FFMPEG_IDLE_TIMEOUT_SECONDS`, ou au plafond de sécurité `FFMPEG_MAX_JOB_SECONDS` (24 h). Appliqués par le worker et par le lanceur ; garder l'inactivité au-dessus de la latence de l'encodeur (x264 : ~40 images) |
+| `FFMPEG_NVENC` (auto) / `FFMPEG_NVENC_CHECK_SECONDS` (300) | encodage NVIDIA des proxys H.264 : `auto` = NVENC seulement si un encodage d'essai réussit dans un conteneur de job muni du GPU (résultat mis en cache), sinon mode actuel (libx264) ; `off` = toujours le mode actuel. Voir « Accélération NVIDIA (NVENC) » |
 | `MOUNTER_TOKEN` / `STORAGE_HOST_ROOT` (./storages) / `STORAGE_STABLE_SECONDS` (60) / `STORAGE_MEDIA_EXTENSIONS` / `STORAGE_SCAN_MAX_FILES` (100000) / `STORAGE_MAX_STORAGES` (20) | stockages SMB/NFS : jeton API ↔ service de montage, dossier de l'hôte des montages, délai avant indexation d'un fichier, extensions indexées, limites ; voir « Stockages SMB/NFS » |
 | `INGEST_PORT_MIN` / `INGEST_PORT_MAX` (9000–9003) / `INGEST_BIND` (127.0.0.1) / `INGEST_PUBLIC_HOST` / `INGEST_MAX_DURATION_SECONDS` (14400) / `INGEST_MAX_BYTES` (4 Gio) / `INGEST_MIN_FREE_BYTES` (2 Gio) / `INGEST_WORK_ROOT` (/ingest) | ingest SRT : plage de ports UDP d'écoute, adresse publiée, adresse affichée aux émetteurs, limites par enregistrement et espace disque à préserver ; voir « Ingest de flux SRT » |
 | `LIVE_PROXY_ENABLED` (true) / `LIVE_PROXY_IDLE_SECONDS` (20) | proxy en cours de création pendant la réception SRT (HLS fMP4 H.264) ; fin du job après ce nombre de secondes sans nouvelle donnée ; voir « Proxy en cours de création » |
@@ -493,6 +494,33 @@ transcoder (worker) ──HTTP + jeton──▶ ffmpeg-launcher ──socket Doc
 | Redémarrage du lanceur | Au démarrage, il supprime tous les conteneurs de jobs restants (étiquette `mam.ffmpeg-job`), puis toutes les 30 s les orphelins et ceux qui dépassent la durée maximale. Les jobs interrompus sont repris par la file. |
 
 Mise en place : `LAUNCHER_TOKEN` (secret) et `DOCKER_GID` (groupe du socket : `stat -c %g /var/run/docker.sock`) dans `.env` ; l'image des jobs est celle du service transcoder (`FFMPEG_JOB_IMAGE`, défaut `mam-transcoder:latest`, à adapter si `COMPOSE_PROJECT_NAME` n'est pas `mam`). Docker ≥ 26 requis (montage d'un sous-dossier de volume). Pour plus de débit : `FFMPEG_MAX_CONTAINERS` (jusqu'à 8) et ressources par conteneur, dans la limite des ressources du serveur ; `--scale transcoder=N` n'augmente pas la limite globale.
+
+#### Accélération NVIDIA (NVENC)
+
+Pour chaque job de **proxy**, le transcoder choisit l'encodeur selon la disponibilité **réelle** de NVENC, la simple présence d'une carte ne suffisant pas :
+
+| Étape | Vérification |
+|---|---|
+| 1. Encodeur | FFmpeg de l'image des jobs compilé avec `h264_nvenc` (FFmpeg 7.1 de Debian 13 : oui). |
+| 2. GPU attribué | Le lanceur crée un **conteneur d'essai** avec la même image et les mêmes restrictions, auquel il attribue le GPU (`device_requests` NVIDIA, capacités `video,compute,utility`). Sans runtime NVIDIA sur l'hôte, Docker refuse : mode actuel. |
+| 3. Encodage d'essai | Le conteneur encode 10 images en `h264_nvenc`, ce qui vérifie le pilote, `libnvidia-encode` et l'ouverture d'une session NVENC. Le conteneur est supprimé ensuite et compte dans la limite des 8 (aucun essai si elle est atteinte). |
+
+Le résultat est mis en cache `FFMPEG_NVENC_CHECK_SECONDS` (300 s). Ensuite :
+
+- **NVENC disponible** : le job est lancé avec le GPU. Paramètres identiques : désentrelacement et mise à l'échelle sur le CPU, H.264 High 4:2:0, même hauteur maximale, même cadence, même audio AAC stéréo 48 kHz, même MP4 `faststart`. La qualité est traduite : CRF x264 → `-rc vbr -cq` (même valeur), preset x264 → `p1`…`p7` (veryfast → p3).
+- **Échec de NVENC** (au démarrage, en cours, ou sortie illisible dans un navigateur ou plus courte que la source) : l'erreur est journalisée (`nvenc_fallback`), le fichier partiel est supprimé et le proxy est **refait entièrement en mode actuel**, puis vérifié comme d'habitude (lecture web, durée complète). NVENC n'est pas réessayé avant la prochaine vérification.
+- **Format pivot** (MPEG-2 XDCAM, DNxHR, ProRes) : toujours en mode actuel, car NVENC n'encode que le H.264, le HEVC et l'AV1. Vignettes : inchangées.
+- **Détails du job** (page Jobs, fiche de l'asset) : « Encodage : NVENC (NVIDIA) » ou « Encodage : mode actuel (sans NVIDIA) », avec la raison et la bascule éventuelle.
+
+La limite de 8 conteneurs et les limites CPU/RAM par conteneur ne changent pas. Une carte grand public limite aussi le nombre de sessions NVENC simultanées ; au-delà, la session est refusée, et le job bascule en mode actuel.
+
+Pour activer NVENC sur un serveur avec une carte NVIDIA :
+1. installer le pilote NVIDIA et `nvidia-container-toolkit` ;
+2. lancer `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker` ;
+3. vérifier avec `docker run --rm --gpus all,capabilities=video mam-transcoder:latest -hide_banner -f lavfi -i color=s=256x256:d=1 -c:v h264_nvenc -f null -` ;
+4. redémarrer `ffmpeg-launcher`.
+
+Aucune autre configuration n'est nécessaire. Sous Swarm, le lanceur crée les conteneurs de jobs sur son propre nœud : il faut y placer le lanceur, sur un nœud avec un GPU (contrainte de placement). En mode `FFMPEG_RUNNER=local`, le conteneur transcoder doit lui-même recevoir le GPU (`deploy.resources.reservations.devices`).
 
 ⚠ Le lanceur accède au socket Docker (équivalent root sur l'hôte) : il est seul à le faire, sans port publié, avec une API qui ne permet que des conteneurs FFmpeg restreints. **Docker Swarm** : même mécanisme, le lanceur et le transcoder étant épinglés sur le nœud média (docs/deployment.md, « Jobs FFmpeg dans Swarm »).
 
