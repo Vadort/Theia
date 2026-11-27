@@ -92,6 +92,18 @@ def statvfs_with_timeout(path: str, timeout: float = STAT_TIMEOUT) -> os.statvfs
     return result["st"]
 
 
+class TestIn(BaseModel):
+    """Paramètres d'un stockage à tester, non enregistrés. Sans mot de passe, les identifiants déjà déposés
+    pour `storage_id` sont utilisés (modification d'un stockage existant)."""
+    protocol: str = Field(max_length=8)
+    host: str = Field(max_length=253)
+    share: str = Field(max_length=255)
+    options: dict = Field(default_factory=dict)
+    read_only: bool = True
+    password: str | None = Field(None, max_length=256)
+    storage_id: uuid.UUID | None = None
+
+
 class Mounter:
     def __init__(self, session_factory, root: str, credentials_dir: str, runner: Callable = run_command,
                  is_mount: Callable[[str], bool] = os.path.ismount, stat: Callable = statvfs_with_timeout,
@@ -292,18 +304,6 @@ class Mounter:
 
 
 # --- API interne ---------------------------------------------------------------------------------
-
-class TestIn(BaseModel):
-    """Paramètres d'un stockage à tester, non enregistrés. Sans mot de passe, les identifiants déjà déposés
-    pour `storage_id` sont utilisés (modification d'un stockage existant)."""
-    protocol: str = Field(max_length=8)
-    host: str = Field(max_length=253)
-    share: str = Field(max_length=255)
-    options: dict = Field(default_factory=dict)
-    read_only: bool = True
-    password: str | None = Field(None, max_length=256)
-    storage_id: uuid.UUID | None = None
-
 
 class CredentialsIn(BaseModel):
     username: str = Field(min_length=1, max_length=64)
