@@ -68,8 +68,7 @@ async function renderDetail(ctx, folder, container) {
     return;
   }
   const grants = h('section', { 'aria-labelledby': 'h-grants' }, h('h3', { id: 'h-grants' }, 'Droits attribués sur ce dossier'), loadingState());
-  replace(container, ...parts, folderActions(ctx, folder), grants,
-    missingApi('Déplacement de dossier', 'l’API ne permet pas encore de déplacer un dossier.'));
+  replace(container, ...parts, folderActions(ctx, folder), grants);
   await loadGrants(ctx, folder, grants);
 }
 
