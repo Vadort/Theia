@@ -58,6 +58,12 @@ Chaque opération indique son **accès** :
 Les droits **par dossier** (Interdit, Lecture seule, Modification) s'appliquent en plus : un média d'un dossier
 interdit répond **404** (son existence n'est pas révélée), une action sans le droit requis répond **403**.
 
+**Groupes** : un utilisateur hérite des accès de ses groupes, en plus de ses accès directs. Pour chaque source (accès
+directs, chaque groupe), l'accès attribué le plus proche du dossier s'applique ; les sources se cumulent (le rôle le
+plus permissif l'emporte, jamais plus qu'une source ne donne seule) ; un **Interdit attribué directement** à la
+personne prime sur ses groupes ; un Interdit attribué à un groupe n'annule que ce que ce groupe donnait. Un groupe ne
+rend jamais administrateur global. `GET /users/{id}/access` détaille les droits effectifs et leur origine.
+
 ## Erreurs
 
 Corps `{"detail": "message"}` ; validation (422) : `{"detail": [{"loc": [...], "msg": "...", "type": "..."}]}`, `loc`
@@ -70,6 +76,8 @@ Chaque réponse porte un en-tête `X-Request-ID` (repris de la requête s'il est
 
 TAGS = [
     {"name": "auth", "description": "Connexion, sessions, mot de passe, utilisateurs, configuration initiale."},
+    {"name": "groupes", "description": "Groupes d'utilisateurs : membres, accès par dossier hérités par les membres, droits "
+                                       "effectifs et leur origine (règles : voir « Autorisations »)."},
     {"name": "tokens", "description": "Tokens d'API : affichés une seule fois, expiration, permissions limitées, révocation."},
     {"name": "dossiers", "description": "Arborescence, droits par dossier (Interdit, Lecture seule, Modification), héritage."},
     {"name": "assets", "description": "Import, recherche (Elasticsearch, repli SQL), fiche, déplacement, suppression, relances."},

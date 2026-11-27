@@ -39,6 +39,12 @@ class LoginOut(BaseModel):
     expires_at: datetime
 
 
+class GroupRef(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    name: str
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
@@ -48,6 +54,7 @@ class UserOut(BaseModel):
     must_change_password: bool
     last_login_at: datetime | None
     created_at: datetime
+    groups: list[GroupRef] = Field(default_factory=list, description="groupes du compte (droits hérités : GET /users/{id}/access)")
 
 
 class SessionOut(BaseModel):

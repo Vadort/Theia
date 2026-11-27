@@ -23,6 +23,7 @@ import * as setup from './views/setup.js';
 import * as storages from './views/storages.js';
 import * as upload from './views/upload.js';
 import * as users from './views/users.js';
+import * as groupsView from './views/groups.js';
 
 function safeSessionStorage() {
   try { const s = window.sessionStorage; s.setItem('mam.t', '1'); s.removeItem('mam.t'); return s; } catch { return null; }
@@ -44,6 +45,7 @@ const routes = [
   { path: '/folders', view: explorer, nav: 'folders' },
   { path: '/admin/folders', view: folders, nav: 'folders' },
   { path: '/admin/users', view: users, nav: 'users', admin: true },
+  { path: '/admin/groups', view: groupsView, nav: 'groups', admin: true },
   { path: '/admin/settings', view: settingsView, nav: 'settings', admin: true },
 ];
 
@@ -64,7 +66,7 @@ function sessionExpired() {
 export function navigate(path, params) { location.hash = buildHash(path, params); }
 
 const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: 'ingest', storages: 'storage', folders: 'folder',
-  activity: 'activity', users: 'users', settings: 'settings', account: 'user' };
+  activity: 'activity', users: 'users', groups: 'users', settings: 'settings', account: 'user' };
 const sidebar = document.getElementById('app-sidebar');
 let badgeTimer = null;
 

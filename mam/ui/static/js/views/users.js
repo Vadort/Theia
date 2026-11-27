@@ -1,5 +1,6 @@
 // Administration des utilisateurs (administrateurs uniquement ; l'API l'exige aussi).
-import { busy, confirmDialog, field, formMessage, h, markInvalid, missingApi, openDialog, pageHeader, replace } from '../dom.js';
+import { busy, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid, missingApi, openDialog, pageHeader, replace } from '../dom.js';
+import { RULES_HELP, accessTable, groupChips } from '../access.js';
 import { formatDate } from '../format.js';
 
 export async function render({ api, state, main, refresh }) {
@@ -32,18 +33,20 @@ export async function render({ api, state, main, refresh }) {
         if (ok) act(u, { is_admin: !u.is_admin }, 'Droits mis à jour.');
       } }, u.is_admin ? 'Retirer admin' : 'Nommer admin'),
       h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: () => resetPassword(api, u, msg) }, 'Réinitialiser le mot de passe'));
+    const accessBtn = h('button', { type: 'button', class: 'btn btn-small', 'data-access': u.id, onclick: () => showAccess(api, u) }, 'Droits effectifs');
     return h('tr', {}, h('td', {}, u.email), h('td', {}, h('span', { class: `badge badge-${u.is_active ? 'ok' : 'error'}` }, u.is_active ? 'Actif' : 'Désactivé'),
         u.must_change_password ? h('span', { class: 'badge badge-warn' }, 'Mot de passe à changer') : null),
       h('td', {}, u.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : 'Utilisateur'),
-      h('td', {}, formatDate(u.last_login_at)), h('td', {}, actions));
+      h('td', {}, groupChips(u.groups)),
+      h('td', {}, formatDate(u.last_login_at)), h('td', {}, h('div', { class: 'actions' }, accessBtn, actions)));
   });
 
   replace(main, pageHeader('Utilisateurs'), msg, createForm(api, reload),
     h('div', { class: 'table-wrap' }, h('table', {},
       h('caption', {}, `${users.length} compte${users.length > 1 ? 's' : ''}`),
-      h('thead', {}, h('tr', {}, ['E-mail', 'État', 'Rôle global', 'Dernière connexion', 'Actions'].map((c) => h('th', { scope: 'col' }, c)))),
+      h('thead', {}, h('tr', {}, ['E-mail', 'État', 'Rôle global', 'Groupes', 'Dernière connexion', 'Actions'].map((c) => h('th', { scope: 'col' }, c)))),
       h('tbody', {}, rows))),
-    h('p', { class: 'help' }, 'Les droits sur les dossiers se gèrent dans « Dossiers et droits ».'),
+    h('p', { class: 'help' }, 'Les droits sur les dossiers se gèrent dans « Dossiers et droits » (par personne) et dans ', h('a', { href: '#/admin/groups' }, 'Groupes'), ' (par groupe). « Droits effectifs » montre le résultat et son origine.'),
     missingApi('Sessions et tokens des autres utilisateurs', 'l’API ne permet pas de les lister ; désactiver un compte ferme ses sessions et bloque ses tokens.'),
     missingApi('Suppression de compte', 'non prévue par l’API ; désactivez le compte.'));
 }
@@ -85,3 +88,16 @@ function resetPassword(api, user, msg) {
   input.focus();
 }
 
+
+/** Droits effectifs d'un compte et leur origine (accès direct, groupe, hérité), dans une boîte de dialogue. */
+async function showAccess(api, user) {
+  const body = h('div', {}, loadingState('Calcul des droits…'));
+  let dialog;
+  dialog = openDialog({ title: `Droits effectifs de ${user.email}`, body,
+    actions: [h('button', { type: 'button', class: 'btn', 'data-autofocus': true, onclick: () => dialog.close() }, 'Fermer')] });
+  try {
+    const data = await api.userAccess(user.id);
+    replace(body, h('p', {}, 'Groupes : ', groupChips(data.groups)), accessTable(data),
+      h('details', {}, h('summary', {}, 'Règles appliquées'), h('ul', {}, RULES_HELP.map((t) => h('li', {}, t)))));
+  } catch (err) { replace(body, errorState(err, { onRetry: () => { dialog.close(); showAccess(api, user); }, what: 'les droits' })); }
+}

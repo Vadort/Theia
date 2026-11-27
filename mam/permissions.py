@@ -10,6 +10,17 @@ Règles (CLAUDE.md, « Modèle d'accès ») :
   un `none` sur un sous-dossier est une exception aux droits hérités ;
 - `is_admin` : tous les droits partout (avec une session ; jamais via un token) ;
 - token : droits ∩ permissions du token (jamais admin) ∩ sous-arbre de son dossier racine.
+
+Groupes (droits hérités des groupes, en plus des droits directs) — règles appliquées dans cet ordre :
+1. **Sources** : les grants directs de l'utilisateur, et ceux de chacun de ses groupes.
+2. **Par source**, le grant le plus proche du dossier s'applique (règle d'héritage ci-dessus) : un « Interdit »
+   d'un groupe sur un sous-dossier annule seulement ce que ce groupe donnait par héritage.
+3. **Cumul** : les droits des sources s'additionnent ; comme les rôles sont emboîtés, le résultat est le rôle le
+   plus permissif parmi les sources — jamais plus qu'une source ne donne à elle seule.
+4. **Conflit avec un Interdit direct** : si le grant direct le plus proche de l'utilisateur est « Interdit »,
+   il n'a aucun accès à ce sous-arbre, quels que soient ses groupes (exclusion individuelle explicite).
+5. Un groupe ne donne jamais le rôle d'administrateur global (attribut du compte seulement) ; il peut donner
+   « Gestion du dossier » sur un dossier. Les tokens restent limités à leurs permissions et à leur sous-arbre.
 """
 import enum
 import uuid
@@ -19,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.auth import Principal
-from mam.models import Folder, FolderGrant, FolderRole
+from mam.models import Folder, FolderGrant, FolderRole, Group, GroupFolderGrant, GroupMember
 
 
 class Right(str, enum.Enum):
@@ -92,12 +103,37 @@ def _user_grants(db: Session, user_id: uuid.UUID, folder_ids: Iterable[uuid.UUID
     return dict(db.execute(query).all())
 
 
+def _group_grants(db: Session, user_id: uuid.UUID, folder_ids: Iterable[uuid.UUID] | None = None) -> dict:
+    """{groupe: {dossier: rôle}} pour les groupes dont l'utilisateur est membre."""
+    query = (select(GroupFolderGrant.group_id, GroupFolderGrant.folder_id, GroupFolderGrant.role)
+             .join(GroupMember, GroupMember.group_id == GroupFolderGrant.group_id).where(GroupMember.user_id == user_id))
+    if folder_ids is not None:
+        query = query.where(GroupFolderGrant.folder_id.in_(list(folder_ids)))
+    out: dict[uuid.UUID, dict[uuid.UUID, FolderRole]] = {}
+    for group_id, folder_id, role in db.execute(query):
+        out.setdefault(group_id, {})[folder_id] = role
+    return out
+
+
+ROLE_RANK = {FolderRole.NONE: 0, FolderRole.READER: 1, FolderRole.CONTRIBUTOR: 2, FolderRole.EDITOR: 3, FolderRole.MANAGER: 4}
+
+
+def combined_role(chain: list[uuid.UUID], direct: dict, groups: dict) -> FolderRole | None:
+    """Rôle effectif selon les règles du module (sources, proximité par source, cumul, Interdit direct).
+    None : aucune source ne s'applique (aucun accès)."""
+    own = _role_for(chain, direct)
+    if own is FolderRole.NONE:
+        return FolderRole.NONE                                   # règle 4 : exclusion individuelle explicite
+    roles = [r for r in [own, *(_role_for(chain, g) for g in groups.values())] if r is not None]
+    return max(roles, key=ROLE_RANK.__getitem__) if roles else None   # règle 3 : le plus permissif
+
+
 def effective_rights(db: Session, principal: Principal, folder: Folder) -> frozenset[Right]:
     chain = folder.chain()
     if principal.user.is_admin:
         base = ALL_RIGHTS
     else:
-        role = _role_for(chain, _user_grants(db, principal.user.id, chain))
+        role = combined_role(chain, _user_grants(db, principal.user.id, chain), _group_grants(db, principal.user.id, chain))
         base = ROLE_RIGHTS[role] if role else frozenset()
     return _apply_principal(principal, chain, base)
 
@@ -107,18 +143,51 @@ def folder_rights_map(db: Session, principal: Principal) -> dict[uuid.UUID, froz
     MVP : calcul en mémoire sur tous les dossiers ; à mettre en cache (Redis) si le nombre grandit."""
     folders = db.execute(select(Folder.id, Folder.path)).all()
     grants = {} if principal.user.is_admin else _user_grants(db, principal.user.id)
+    groups = {} if principal.user.is_admin else _group_grants(db, principal.user.id)
     result = {}
     for folder_id, path in folders:
         chain = [uuid.UUID(p) for p in path.strip("/").split("/")]
         if principal.user.is_admin:
             base = ALL_RIGHTS
         else:
-            role = _role_for(chain, grants)
+            role = combined_role(chain, grants, groups)
             base = ROLE_RIGHTS[role] if role else frozenset()
         rights = _apply_principal(principal, chain, base)
         if rights:
             result[folder_id] = rights
     return result
+
+
+def explain_access(db: Session, user) -> list[dict]:
+    """Droits effectifs d'un utilisateur, dossier par dossier, avec leur origine (affichage « droits hérités »).
+    Un élément par dossier où une source s'applique : rôle effectif, règle appliquée et sources
+    [{kind: direct|group, group_id, group_name, role, granted_on (dossier du grant), inherited}]."""
+    folders = db.execute(select(Folder.id, Folder.name, Folder.path)).all()
+    names = {fid: name for fid, name, _ in folders}
+    if user.is_admin:
+        return [{"folder_id": fid, "role": FolderRole.MANAGER, "rule": "admin", "sources": []} for fid, _, _ in folders]
+    direct = _user_grants(db, user.id)
+    groups = _group_grants(db, user.id)
+    group_names = dict(db.execute(select(Group.id, Group.name).where(Group.id.in_(list(groups)))).all()) if groups else {}
+    out = []
+    for fid, _, path in folders:
+        chain = [uuid.UUID(p) for p in path.strip("/").split("/")]
+        sources = []
+        for kind, gid, grants in [("direct", None, direct), *(("group", g, gr) for g, gr in groups.items())]:
+            on = next((f for f in reversed(chain) if f in grants), None)
+            if on is not None:
+                sources.append({"kind": kind, "group_id": gid, "group_name": group_names.get(gid) if gid else None,
+                                "role": grants[on], "granted_on": on, "granted_on_name": names.get(on), "inherited": on != fid})
+        if not sources:
+            continue
+        role = combined_role(chain, direct, groups)
+        own = next((x for x in sources if x["kind"] == "direct"), None)
+        if len(sources) == 1:
+            rule = "single"
+        else:                                                    # plusieurs sources : Interdit direct, sinon cumul
+            rule = "direct_forbidden" if own and own["role"] is FolderRole.NONE else "union"
+        out.append({"folder_id": fid, "role": role, "rule": rule, "sources": sources})
+    return out
 
 
 def readable_folder_ids(db: Session, principal: Principal) -> set[uuid.UUID]:
@@ -168,9 +237,15 @@ def folder_audience(db: Session, folder: Folder) -> dict[uuid.UUID, AccessLevel]
     per_user: dict[uuid.UUID, dict[uuid.UUID, FolderRole]] = {}
     for user_id, folder_id, role in rows:
         per_user.setdefault(user_id, {})[folder_id] = role
+    per_user_groups: dict[uuid.UUID, dict[uuid.UUID, dict[uuid.UUID, FolderRole]]] = {}
+    for user_id, group_id, folder_id, role in db.execute(
+            select(GroupMember.user_id, GroupFolderGrant.group_id, GroupFolderGrant.folder_id, GroupFolderGrant.role)
+            .join(GroupMember, GroupMember.group_id == GroupFolderGrant.group_id).join(User, User.id == GroupMember.user_id)
+            .where(GroupFolderGrant.folder_id.in_(chain), User.is_active.is_(True), User.is_admin.is_(False))):
+        per_user_groups.setdefault(user_id, {}).setdefault(group_id, {})[folder_id] = role
     out = {}
-    for user_id, grants in per_user.items():
-        role = _role_for(chain, grants)
+    for user_id in set(per_user) | set(per_user_groups):
+        role = combined_role(chain, per_user.get(user_id, {}), per_user_groups.get(user_id, {}))
         level = access_level(ROLE_RIGHTS[role]) if role else AccessLevel.FORBIDDEN
         if level is not AccessLevel.FORBIDDEN:
             out[user_id] = level

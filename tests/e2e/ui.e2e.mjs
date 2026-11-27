@@ -782,6 +782,61 @@ await step('Niveaux d’accès : l’admin interdit « Actualités » au lecteur
   await login('admin@demo.local');
   await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'retour admin');
 });
+await step('Groupes : création, membre, accès hérité ; Interdit direct prioritaire, puis droits hérités visibles (admin et utilisateur), suppression confirmée', async () => {
+  const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}';
+  const actu = await js(`fetch("/folders", ${auth}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)`);
+  await go('#/admin/groups');
+  await waitFor('document.querySelector("#grp-name")', 'page Groupes');
+  await js('document.querySelector("#grp-name").closest("form").requestSubmit(); true');
+  await waitFor('document.querySelector("#grp-name")?.getAttribute("aria-invalid") === "true"', 'nom obligatoire signalé');
+  await fill('#grp-name', 'Rédaction');
+  await fill('#grp-desc', 'Journalistes');
+  await js('document.querySelector("#grp-name").closest("form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Groupe « Rédaction » créé")', 'groupe créé');
+  await waitFor('document.querySelector("[data-group]")', 'groupe listé');
+  await js('document.querySelector("[data-group]").click(); true');
+  await waitFor('document.querySelector("#grp-add-member")', 'détail du groupe');
+  await js(`(() => { const s = document.querySelector('#grp-add-member'); s.value = [...s.options].find(o => o.textContent.startsWith('lecteur@demo.local')).value; s.closest('form').requestSubmit(); return true; })()`);
+  await waitFor('document.querySelector("main").innerText.includes("lecteur@demo.local ajouté au groupe")', 'membre ajouté');
+  await waitFor('document.querySelector("#grp-grant-folder")', 'formulaire d’accès');
+  await js(`(() => { const f = document.querySelector('#grp-grant-folder'); f.value = ${JSON.stringify(actu)}; document.querySelector('#grp-grant-role').value = 'editor'; f.closest('form').requestSubmit(); return true; })()`);
+  await waitFor('document.querySelector("main").innerText.includes("Modification sur « Actualités » et ses sous-dossiers")', 'accès attribué au groupe');
+  await shot('11c-groupe');
+  // Le lecteur a un Interdit direct sur Actualités (étape précédente) : il prime sur le groupe.
+  await go('#/admin/users');
+  await waitFor('[...document.querySelectorAll("tbody tr")].some(r => r.innerText.includes("lecteur@demo.local") && r.innerText.includes("Rédaction"))', 'groupe affiché dans la liste des comptes');
+  const uid = await js(`fetch('/users', ${auth}).then(r => r.json()).then(l => l.find(u => u.email === 'lecteur@demo.local').id)`);
+  await waitFor(`document.querySelector('[data-access="${uid}"]')`, `bouton « Droits effectifs » (${uid})`);
+  await js(`document.querySelector('[data-access="${uid}"]').click(); true`);
+  await waitFor('document.querySelector("dialog[open] .access-table")?.innerText.includes("Interdit attribué à la personne : prime sur ses groupes")', 'Interdit direct prioritaire expliqué');
+  assert(await js('document.querySelector("dialog[open]").innerText.includes("Groupe Rédaction : Modification")'), 'origine groupe affichée');
+  await shot('11d-droits-effectifs');
+  await click('Fermer', 'dialog button');
+  // Retrait de l'Interdit direct : le lecteur hérite de la Modification du groupe
+  await js(`fetch('/folders/${actu}/grants/${uid}', {method: 'DELETE', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
+  await click('Se déconnecter');
+  await login('lecteur@demo.local');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'lecteur connecté');
+  await go('#/account');
+  await waitFor('document.querySelector("#h-access") && document.querySelector(".access-table")?.innerText.includes("Groupe Rédaction : Modification")', 'droits hérités visibles par l’utilisateur');
+  assert((await text()).includes('Rédaction') && (await text()).includes('Actualités'), 'groupes et dossier affichés');
+  const st = await js(`fetch('/folders/${actu}', ${auth}).then(r => r.json()).then(f => [...f.rights].sort().join(','))`);
+  assert(st === 'edit,read,upload', `droits hérités du groupe : ${st}`);
+  assert(await js(`fetch('/groups', ${auth}).then(r => r.status)`) === 403, 'gestion des groupes accessible à un utilisateur');
+  await shot('11e-mes-droits');
+  await click('Se déconnecter');
+  await login('admin@demo.local');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'retour admin');
+  // Suppression confirmée : les droits du groupe disparaissent
+  await go('#/admin/groups');
+  await waitFor('document.querySelector("[data-group]")', 'liste des groupes');
+  await js('document.querySelector("[data-group]").click(); true');
+  await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Supprimer le groupe")', 'bouton de suppression');
+  await click('Supprimer le groupe');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("1 membre(s) perdent aussitôt")', 'conséquences annoncées');
+  await click('Supprimer le groupe', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("Groupe « Rédaction » supprimé") && document.querySelector("main").innerText.includes("Aucun groupe")', 'groupe supprimé');
+});
 await step('Compte créé par un admin → changement de mot de passe imposé, configuration initiale fermée', async () => {
   await go('#/admin/users');
   await waitFor('document.querySelectorAll("tbody tr").length === 3', 'utilisateurs');

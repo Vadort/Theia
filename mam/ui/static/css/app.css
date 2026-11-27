@@ -527,3 +527,10 @@ details.decision.is-convert > summary strong { color: var(--warn); }
 .meta-filters > summary { cursor: pointer; font-weight: 600; color: var(--muted); }
 .meta-filters[open] > summary { margin-bottom: .5rem; }
 .fields-table td.mono { white-space: nowrap; }
+
+/* Groupes et droits effectifs */
+.plain-list { margin: 0; padding: 0; list-style: none; }
+.plain-list li + li { margin-top: .15rem; }
+.access-table th[scope=row] { font-weight: 600; }
+.group-detail h3 { margin-top: 1.4rem; }
+details.rules > summary { cursor: pointer; font-weight: 600; }

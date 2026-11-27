@@ -111,8 +111,11 @@ async function loadGrants(ctx, folder, section) {
   const title = h('h3', { id: 'h-grants' }, 'Droits attribués sur ce dossier');
   let grants;
   let users = null;
+  let groupGrants = [];
+  let groups = [];
   try {
-    [grants, users] = await Promise.all([api.grants(folder.id), state.me.is_admin ? api.users() : Promise.resolve(null)]);
+    [grants, users, groupGrants, groups] = await Promise.all([api.grants(folder.id), state.me.is_admin ? api.users() : Promise.resolve(null),
+      api.groupGrants(folder.id), api.groups()]);
   } catch (err) {
     replace(section, title, errorState(err, { onRetry: () => loadGrants(ctx, folder, section), what: 'les droits' }));
     return;
@@ -156,9 +159,42 @@ async function loadGrants(ctx, folder, section) {
     try { await api.setGrant(folder.id, who.value.trim(), role.value); reload(); }
     catch (err) { formMessage(msg, 'error', err.kind === 'validation' ? 'Identifiant d’utilisateur invalide.' : err.message); }
   });
+  // Accès des groupes : mêmes niveaux ; les membres les cumulent avec leurs accès directs.
+  const groupTable = groupGrants.length ? h('div', { class: 'table-wrap' }, h('table', {},
+    h('caption', { class: 'visually-hidden' }, 'Accès des groupes'),
+    h('thead', {}, h('tr', {}, ['Groupe', 'Membres', 'Accès', 'Modifié le', ''].map((c) => h('th', { scope: 'col' }, c)))),
+    h('tbody', {}, groupGrants.map((g) => {
+      const sel = roleSelect(g.role, `Accès du groupe ${g.group_name}`);
+      sel.addEventListener('change', async () => {
+        try { await api.setGroupGrant(folder.id, g.group_id, sel.value); formMessage(msg, 'ok', `Accès du groupe ${g.group_name} : ${ROLE_LABELS[sel.value]}.`); }
+        catch (err) { sel.value = g.role; formMessage(msg, 'error', err.message); }
+      });
+      return h('tr', {}, h('td', {}, state.me.is_admin ? h('a', { href: `#/admin/groups?group=${g.group_id}` }, g.group_name) : g.group_name),
+        h('td', { class: 'num' }, String(g.members)), h('td', {}, sel), h('td', {}, formatDate(g.updated_at)),
+        h('td', {}, h('button', { type: 'button', class: 'btn btn-small requires-online', 'aria-label': `Retirer l’accès du groupe ${g.group_name}`, onclick: async () => {
+          const ok = await confirmDialog({ title: `Retirer l’accès du groupe ${g.group_name} ?`, confirmLabel: 'Retirer',
+            consequences: [`Ses ${g.members} membre(s) perdent ce que ce groupe leur donnait ici (sous-dossiers compris), sauf accès hérité ou venant d’ailleurs.`] });
+          if (!ok) return;
+          try { await api.removeGroupGrant(folder.id, g.group_id); reload(); } catch (err) { alertError(err); }
+        } }, 'Retirer')));
+    })))) : stateBox({ kind: 'empty', title: 'Aucun accès de groupe', message: 'Aucun groupe n’a d’accès attribué sur ce dossier.' });
+  const whichGroup = h('select', {}, h('option', { value: '' }, 'Choisir…'), groups.map((g) => h('option', { value: g.id }, `${g.name} (${g.members} membre${g.members > 1 ? 's' : ''})`)));
+  const groupRole = roleSelect('reader', 'Accès à attribuer au groupe');
+  const addGroup = h('form', { class: 'card inline-form', novalidate: true },
+    field({ label: 'Groupe', input: whichGroup }), field({ label: 'Accès', input: groupRole }),
+    h('button', { type: 'submit', class: 'btn btn-primary requires-online', disabled: !groups.length }, 'Attribuer au groupe'));
+  addGroup.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!whichGroup.value) { formMessage(msg, 'error', 'Choisissez un groupe.'); return; }
+    try { await api.setGroupGrant(folder.id, whichGroup.value, groupRole.value); reload(); }
+    catch (err) { formMessage(msg, 'error', err.message); }
+  });
   replace(section, title,
     h('p', { class: 'help' }, 'Un accès s’applique à ce dossier et à ses sous-dossiers. Sur un sous-dossier, il remplace l’accès hérité : « Interdit » crée une exception. Sans accès attribué, ici ou sur un dossier parent, une personne n’a aucun accès. Les administrateurs ont toujours tous les droits.'),
     h('dl', { class: 'meta levels' }, [...LEVEL_ROLES, ...ADVANCED_ROLES].flatMap((r) => [h('dt', {}, ROLE_LABELS[r]), h('dd', {}, ROLE_HELP[r])])),
     msg, table, h('h3', {}, 'Attribuer un accès'), add,
+    h('h3', {}, 'Accès des groupes'),
+    h('p', { class: 'help' }, 'Les membres d’un groupe cumulent l’accès du groupe et leurs accès personnels : le plus permissif l’emporte. Un « Interdit » attribué à une personne prime sur ses groupes ; « Interdit » pour un groupe n’annule que ce que ce groupe donnait.'),
+    groupTable, groups.length ? addGroup : h('p', { class: 'help' }, state.me.is_admin ? h('a', { href: '#/admin/groups' }, 'Créer un groupe') : 'Aucun groupe n’existe.'),
     users ? null : missingApi('Annuaire des utilisateurs', 'seuls les administrateurs peuvent lister les comptes ; demandez l’identifiant de la personne à un administrateur.'));
 }

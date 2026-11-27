@@ -315,7 +315,7 @@ test('classement : cibles autorisées selon le droit « modifier » sur l’orig
 test('en-tête : liens du compte et bouton Déposer selon le profil', async () => {
   const { accountLinks, canUpload } = await import('../../mam/ui/static/js/perm.js');
   assert.deepEqual(accountLinks({ is_admin: false }).map((l) => l.label), ['Mon compte']);
-  assert.deepEqual(accountLinks({ is_admin: true }).map((l) => l.label), ['Mon compte', 'Utilisateurs', 'Paramètres']);
+  assert.deepEqual(accountLinks({ is_admin: true }).map((l) => l.label), ['Mon compte', 'Utilisateurs', 'Groupes', 'Paramètres']);
   assert.equal(canUpload([{ rights: ['read'] }]), false);
   assert.equal(canUpload([{ rights: ['read'] }, { rights: ['read', 'upload'] }]), true);
 });
@@ -717,4 +717,14 @@ test('métadonnées descriptives : validation, affichage, clés et filtres', asy
     ['Mot-clé : Sport', 'Tournage jusqu’au 30/09/2026', 'Statut : Libre']);
   assert.equal(hasMetaFilters({ q: 'x' }), false);
   assert.equal(hasMetaFilters({ programme: 'JT' }), true);
+});
+
+test('groupes : origine des droits et règles affichées', async () => {
+  const { sourceText, RULE_TEXT, LEVEL_LABELS, RULES_HELP } = await import('../../mam/ui/static/js/access.js');
+  assert.equal(sourceText({ kind: 'group', group_name: 'Rédaction', role: 'editor', inherited: true, granted_on_name: 'Actualités' }),
+    'Groupe Rédaction : Modification, hérité de « Actualités »');
+  assert.equal(sourceText({ kind: 'direct', role: 'none', inherited: false }), 'Accès direct : Interdit');
+  for (const k of ['admin', 'single', 'union', 'direct_forbidden']) assert.ok(RULE_TEXT[k]);
+  assert.deepEqual(Object.keys(LEVEL_LABELS), ['forbidden', 'read_only', 'modify']);
+  assert.equal(RULES_HELP.length, 4);
 });

@@ -406,9 +406,39 @@ Noms : 1 à 255 caractères, espaces réduits, sans `/`, `\`, `.`, `..` ni carac
 | `POST /folders` | racine : `is_admin` ; sous-dossier : `admin` sur le parent (session) |
 | `PATCH /folders/{id}` (renommer), `DELETE /folders/{id}` (vide seulement, sinon 409) | `admin` (session) |
 | `GET /folders/{id}/grants`, `PUT`/`DELETE /folders/{id}/grants/{user_id}` | `admin` (session) |
+| `GET /folders/{id}/group-grants`, `PUT`/`DELETE /folders/{id}/group-grants/{group_id}` | `admin` sur le dossier (session) ; même corps que les grants (`level` ou `role`) |
 | `GET /audit?action=&outcome=&actor_user_id=&target_id=&before_id=&limit=` | administrateur (session) |
 
 Déplacer un dossier n'est pas encore possible : il faudrait recalculer les chemins de tout le sous-arbre.
+
+### Groupes et droits hérités
+
+Un **groupe** réunit des comptes qui ont besoin des mêmes accès : on lui attribue des accès sur des dossiers (mêmes niveaux et rôles que pour une personne : Interdit, Lecture seule, Modification, Dépôt, Gestion du dossier) et ses membres en héritent, **en plus de leurs accès directs**. Un compte peut appartenir à plusieurs groupes.
+
+**Règles d'héritage** (appliquées par l'API, `mam/permissions.py`, dans cet ordre) :
+
+| # | Règle |
+|---|---|
+| 1 | **Sources** : les accès attribués directement à la personne, et ceux de chacun de ses groupes. |
+| 2 | **Par source**, l'accès attribué le plus proche du dossier s'applique (sur le dossier, sinon sur le parent le plus proche). Un « Interdit » attribué à un **groupe** sur un sous-dossier annule seulement ce que **ce groupe** donnait par héritage ; il n'affecte ni les autres groupes ni les accès directs. |
+| 3 | **Cumul** : les droits des sources s'additionnent. Les rôles étant emboîtés (Lecture seule ⊂ Dépôt ⊂ Modification ⊂ Gestion), le résultat est **le rôle le plus permissif** parmi les sources — jamais un droit qu'aucune source ne donne seule. |
+| 4 | **Conflit avec un Interdit direct** : si l'accès direct le plus proche de la personne est « Interdit », elle n'a **aucun accès** à ce sous-arbre, quels que soient ses groupes (exclusion individuelle explicite). Un accès direct autre qu'Interdit ne réduit pas ce qu'un groupe donne : pour restreindre un membre, lui attribuer « Interdit » ou le retirer du groupe. |
+| 5 | Un groupe ne donne **jamais** le rôle d'administrateur global (attribut du compte). Les tokens d'API restent limités à leurs permissions et à leur sous-arbre, quels que soient les groupes. |
+| 6 | Les droits sont recalculés à chaque requête : ajouter, retirer un membre ou supprimer un groupe prend effet immédiatement. |
+
+Exemple : *Rédaction* a Modification sur Actualités et Interdit sur Actualités/Confidentiel ; *Direction* a Lecture seule sur Actualités. Un membre des deux lit Confidentiel (Direction) ; un membre de Rédaction seule ne le voit pas. Si une personne a un Interdit direct sur Confidentiel, elle ne le voit pas, même membre de Direction.
+
+| Route | Accès |
+|---|---|
+| `GET /groups` | administrateur, ou responsable (« Gestion ») d'au moins un dossier (session) |
+| `POST /groups`, `GET`/`PATCH`/`DELETE /groups/{id}` | administrateur (session) ; nom unique (409) ; supprimer retire appartenances et accès du groupe |
+| `PUT`/`DELETE /groups/{id}/members/{user_id}` | administrateur (session) ; ajout idempotent |
+| `GET /users/{id}/access` | administrateur : droits effectifs du compte par dossier, avec leur **origine** (direct, groupe, hérité de quel dossier) et la **règle** appliquée (`single`, `union`, `direct_forbidden`, `admin`) |
+| `GET /auth/me/access` | soi-même (session) : mes groupes et mes droits effectifs |
+
+`GET /users` et `GET /auth/me` renvoient les groupes du compte. Toutes les opérations sont auditées (`group_created`, `group_updated`, `group_deleted`, `group_member_added/removed`, `group_grant_set/removed`, refus `access_denied`). Données : tables `groups`, `group_members`, `group_folder_grants` (migration 0020, ajouts seulement : les droits existants sont inchangés).
+
+**Interface** : menu **Groupes** (administrateurs) pour créer, renommer, supprimer un groupe (confirmation avec les conséquences), gérer ses membres et ses accès par dossier ; **Dossiers et droits** affiche et modifie aussi les accès des groupes sur un dossier ; **Utilisateurs** montre les groupes de chaque compte et un bouton **Droits effectifs** (dossier, accès effectif, origine, règle) ; **Mon compte** affiche « Mes groupes et mes droits ». Tests : `tests/test_groups.py`, parcours e2e « Groupes ».
 
 ### Audit
 

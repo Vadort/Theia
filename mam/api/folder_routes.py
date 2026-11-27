@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 
 from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_admin
 from mam.auth import Principal
-from mam.models import Asset, AuditEvent, Folder, FolderGrant, FolderRole, IngestSource, Storage, User
+from mam.models import (Asset, AuditEvent, Folder, FolderGrant, FolderRole, Group, GroupFolderGrant, GroupMember, IngestSource,
+                        Storage, User)
 from mam.permissions import (LEVEL_ROLES, AccessLevel, Right, access_level, can_create_child, can_rename_or_delete,
                              create_folder, effective_rights, folder_rights_map, move_impact, role_level)
 
@@ -82,6 +83,15 @@ class GrantIn(BaseModel):
 class GrantOut(BaseModel):
     user_id: uuid.UUID
     email: str
+    role: FolderRole
+    level: AccessLevel | None = Field(description="niveau correspondant ; null pour un rôle avancé (contributor, manager)")
+    updated_at: datetime
+
+
+class GroupGrantFolderOut(BaseModel):
+    group_id: uuid.UUID
+    group_name: str
+    members: int
     role: FolderRole
     level: AccessLevel | None = Field(description="niveau correspondant ; null pour un rôle avancé (contributor, manager)")
     updated_at: datetime
@@ -307,6 +317,70 @@ def remove_grant(folder_id: uuid.UUID, user_id: uuid.UUID,
     db.commit()
     audit_event(db, "grant_removed", user_id=str(principal.user.id), target_type="folder", target_id=str(folder.id),
                 grantee_id=str(user_id), old_role=old)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- Accès des groupes -------------------------------------------------------------------------
+
+def _group_grant_out(db: Session, g: GroupFolderGrant, name: str) -> GroupGrantFolderOut:
+    members = db.scalar(select(func.count()).where(GroupMember.group_id == g.group_id)) or 0
+    return GroupGrantFolderOut(group_id=g.group_id, group_name=name, members=members, role=g.role, level=role_level(g.role),
+                               updated_at=g.updated_at)
+
+
+@router.get("/folders/{folder_id}/group-grants", response_model=list[GroupGrantFolderOut])
+def list_group_grants(folder_id: uuid.UUID, principal: Annotated[Principal, Depends(get_session_principal)],
+                      db: Annotated[Session, Depends(get_db)]) -> list[GroupGrantFolderOut]:
+    """Accès attribués à des groupes sur ce dossier (droit « Gestion » du dossier, comme les accès individuels)."""
+    folder, rights = _visible(db, principal, folder_id)
+    _require(db, principal, folder, rights, Right.ADMIN)
+    rows = db.execute(select(GroupFolderGrant, Group.name).join(Group, Group.id == GroupFolderGrant.group_id)
+                      .where(GroupFolderGrant.folder_id == folder.id).order_by(Group.name))
+    return [_group_grant_out(db, g, name) for g, name in rows]
+
+
+@router.put("/folders/{folder_id}/group-grants/{group_id}", response_model=GroupGrantFolderOut)
+def set_group_grant(folder_id: uuid.UUID, group_id: uuid.UUID, body: GrantIn,
+                    principal: Annotated[Principal, Depends(get_session_principal)],
+                    db: Annotated[Session, Depends(get_db)]) -> GroupGrantFolderOut:
+    """Crée ou remplace l'accès d'un groupe à ce dossier et à ses sous-dossiers : ses membres en héritent, en plus de
+    leurs droits directs (le plus permissif s'applique ; un « Interdit » attribué directement à une personne prime).
+    « Interdit » pour un groupe annule seulement ce que ce groupe donnait par héritage."""
+    role = body.resolved_role
+    folder, rights = _visible(db, principal, folder_id)
+    _require(db, principal, folder, rights, Right.ADMIN)
+    group = db.get(Group, group_id)
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "groupe introuvable")
+    grant = db.scalar(select(GroupFolderGrant).where(GroupFolderGrant.folder_id == folder.id, GroupFolderGrant.group_id == group_id))
+    old = grant.role.value if grant else None
+    if grant is None:
+        grant = GroupFolderGrant(folder_id=folder.id, group_id=group_id, role=role, created_by=principal.user.id)
+        db.add(grant)
+    else:
+        grant.role = role
+    db.commit()
+    audit_event(db, "group_grant_set", user_id=str(principal.user.id), target_type="folder", target_id=str(folder.id),
+                group_id=str(group_id), old_role=old, new_role=role.value)
+    return _group_grant_out(db, grant, group.name)
+
+
+@router.delete("/folders/{folder_id}/group-grants/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_group_grant(folder_id: uuid.UUID, group_id: uuid.UUID,
+                       principal: Annotated[Principal, Depends(get_session_principal)],
+                       db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Retire l'accès du groupe sur ce dossier : ses membres retrouvent ce que le groupe donne sur les dossiers
+    parents (ou rien), plus leurs autres droits."""
+    folder, rights = _visible(db, principal, folder_id)
+    _require(db, principal, folder, rights, Right.ADMIN)
+    grant = db.scalar(select(GroupFolderGrant).where(GroupFolderGrant.folder_id == folder.id, GroupFolderGrant.group_id == group_id))
+    if grant is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "aucun accès attribué à ce groupe sur ce dossier")
+    old = grant.role.value
+    db.delete(grant)
+    db.commit()
+    audit_event(db, "group_grant_removed", user_id=str(principal.user.id), target_type="folder", target_id=str(folder.id),
+                group_id=str(group_id), old_role=old)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

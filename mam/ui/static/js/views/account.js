@@ -2,18 +2,30 @@
 import { busy, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace, stateBox } from '../dom.js';
 import { SCOPE_LABELS, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
+import { RULES_HELP, accessTable, groupChips } from '../access.js';
 
 export async function render({ api, state, main, navigate }) {
   const sessions = h('section', { 'aria-labelledby': 'h-sessions' }, h('h2', { id: 'h-sessions' }, 'Sessions actives'), loadingState());
   const tokens = h('section', { 'aria-labelledby': 'h-tokens' }, h('h2', { id: 'h-tokens' }, 'Tokens d’API'), loadingState());
+  const access = h('section', { 'aria-labelledby': 'h-access' }, h('h2', { id: 'h-access' }, 'Mes groupes et mes droits'), loadingState());
   replace(main, pageHeader('Mon compte'),
     h('section', { 'aria-labelledby': 'h-profile' }, h('h2', { id: 'h-profile' }, 'Profil'),
       h('div', { class: 'card' }, h('dl', { class: 'meta' },
         h('dt', {}, 'Adresse e-mail'), h('dd', {}, state.me.email),
         h('dt', {}, 'Rôle global'), h('dd', {}, state.me.is_admin ? 'Administrateur (tous les droits)' : 'Utilisateur (droits attribués par dossier)'),
         h('dt', {}, 'Dernière connexion'), h('dd', {}, formatDate(state.me.last_login_at))))),
-    passwordSection(api), sessions, tokens);
-  await Promise.all([loadSessions(api, sessions, navigate), loadTokens(api, state, tokens)]);
+    access, passwordSection(api), sessions, tokens);
+  await Promise.all([loadAccess(api, access), loadSessions(api, sessions, navigate), loadTokens(api, state, tokens)]);
+}
+
+async function loadAccess(api, section) {
+  const title = h('h2', { id: 'h-access' }, 'Mes groupes et mes droits');
+  try {
+    const data = await api.myAccess();
+    replace(section, title, h('div', { class: 'card' }, h('p', {}, 'Groupes : ', groupChips(data.groups)),
+      accessTable(data, { caption: 'Mes droits effectifs par dossier' }),
+      h('details', {}, h('summary', {}, 'Comment ces droits sont calculés'), h('ul', {}, RULES_HELP.map((t) => h('li', {}, t))))));
+  } catch (err) { replace(section, title, errorState(err, { onRetry: () => loadAccess(api, section), what: 'vos droits' })); }
 }
 
 /** Formulaire de changement de mot de passe ; `onChanged` est appelé après succès (écran imposé). */
