@@ -39,6 +39,8 @@ class Asset(Base):
     media_metadata: Mapped[dict | None] = mapped_column(JSON)
     # Métadonnées saisies par les utilisateurs : liste ordonnée de {"key", "value"} (voir PUT /assets/{id}/metadata).
     custom_metadata: Mapped[list | None] = mapped_column(JSON)
+    # Métadonnées descriptives selon le schéma configurable ({clé: valeur}), voir mam.metadata_fields.
+    fields: Mapped[dict | None] = mapped_column(JSON)
     # Emplacement physique d'un asset indexé en place sur un stockage SMB/NFS (sinon NULL : original dans S3).
     # storage_key vaut alors « storages/<storage_id>/<location_path> » (lu par mam.storages.files, jamais supprimé).
     storage_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("storages.id", ondelete="RESTRICT"), index=True)
@@ -503,6 +505,34 @@ class StoragePendingFile(Base):
     mtime: Mapped[float] = mapped_column(Float)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))   # 1re observation de cette taille/date
     note: Mapped[str | None] = mapped_column(Text)                           # ex. lecture refusée par le partage
+
+
+class MetadataField(Base):
+    """Champ de métadonnées descriptives (Paramètres) ; les champs TV standards ont `builtin` vrai."""
+
+    __tablename__ = "metadata_fields"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    key: Mapped[str] = mapped_column(String(40), unique=True)
+    label: Mapped[str] = mapped_column(String(80))
+    type: Mapped[str] = mapped_column(String(16))          # text | textarea | number | date | choice | tags
+    choices: Mapped[list | None] = mapped_column(JSON)
+    required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    builtin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    help: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+@event.listens_for(MetadataField.__table__, "after_create")
+def _seed_builtin_fields(target, connection, **kw):
+    """Champs TV standards à la création de la table (tests, create_all) ; la migration 0019 fait de même."""
+    from mam.metadata_fields import BUILTIN
+    connection.execute(target.insert(), [{"id": uuid.uuid4(), "key": k, "label": label, "type": t, "help": hlp,
+                                          "required": False, "builtin": True, "active": True, "position": i}
+                                         for i, (k, label, t, hlp) in enumerate(BUILTIN)])
 
 
 class AppSetting(Base):

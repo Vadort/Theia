@@ -24,16 +24,34 @@ function preferredView(params) {
   try { return localStorage.getItem(VIEW_KEY) || 'list'; } catch { return 'list'; }
 }
 
-/** Filtres actifs affichés en pastilles retirables : [{ key, label }]. Fonction pure (testée). */
-export function activeFilters(params) {
+// Filtres de métadonnées descriptives (paramètres de GET /assets) et leur libellé.
+export const META_FILTERS = [['tag', 'Mot-clé'], ['programme', 'Émission'], ['author', 'Journaliste / auteur'], ['location', 'Lieu']];
+const frDate = (iso) => (/^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? iso.split('-').reverse().join('/') : iso);
+
+/** Filtres actifs affichés en pastilles retirables : [{ key, label }]. `fieldLabels` : clé → libellé des champs du
+ *  schéma (filtre « field »). Fonction pure (testée). */
+export function activeFilters(params, fieldLabels = {}) {
   const label = (list, v) => (list.find(([k]) => k === v) || [v, v])[1];
   const out = [];
   if (params.q) out.push({ key: 'q', label: `« ${params.q} »` });
   if (params.type) out.push({ key: 'type', label: label(TYPES, params.type) });
   if (params.status) out.push({ key: 'status', label: label(STATUSES, params.status) });
+  for (const [k, l] of META_FILTERS) if (params[k]) out.push({ key: k, label: `${l} : ${params[k]}` });
+  if (params.shot_from || params.shot_to) {
+    const text = params.shot_from && params.shot_to ? `du ${frDate(params.shot_from)} au ${frDate(params.shot_to)}`
+      : params.shot_from ? `à partir du ${frDate(params.shot_from)}` : `jusqu’au ${frDate(params.shot_to)}`;
+    out.push({ key: ['shot_from', 'shot_to'], label: `Tournage ${text}` });
+  }
+  if (params.field && params.field.includes('=')) {
+    const [k, ...rest] = params.field.split('=');
+    out.push({ key: 'field', label: `${fieldLabels[k] || k} : ${rest.join('=')}` });
+  }
   if (params.sort) out.push({ key: 'sort', label: label(SORTS, params.sort) });
   return out;
 }
+
+/** Les filtres de métadonnées sont-ils renseignés ? (bloc déplié à l'ouverture) */
+export const hasMetaFilters = (params) => Boolean(META_FILTERS.some(([k]) => params[k]) || params.shot_from || params.shot_to || params.field);
 
 /** Index de la sélection après une touche ↑ ↓ Début Fin (bornée). Fonction pure (testée). */
 export function moveSelection(index, key, count) {
@@ -145,7 +163,23 @@ export async function render({ api, state, params, main, signal, navigate }) {
   // --- Recherche et filtres (une ligne) ---
   const q = h('input', { type: 'search', name: 'q', id: 'flt-q', value: params.q || '', placeholder: 'Titre, nom de fichier, premiers mots…',
     'aria-describedby': 'flt-help', autocomplete: 'off' });
-  const filters = activeFilters(params);
+  const fieldDefs = await api.metadataFields(signal).catch(() => []);    // filtre « autre champ » (repli : aucun)
+  const custom = fieldDefs.filter((f) => !f.builtin);
+  const fieldLabels = Object.fromEntries(fieldDefs.map((f) => [f.key, f.label]));
+  const filters = activeFilters(params, fieldLabels);
+  const [fieldKey, ...fieldRest] = (params.field || '').split('=');
+  const metaInput = (name, labelText, attrs = {}) => h('div', { class: 'field' }, h('label', { for: `flt-${name}` }, labelText),
+    h('input', { name, id: `flt-${name}`, value: params[name] || '', autocomplete: 'off', ...attrs }));
+  const metaBlock = h('details', { class: 'meta-filters', open: hasMetaFilters(params) },
+    h('summary', {}, 'Filtres de métadonnées'),
+    h('div', { class: 'form-grid' },
+      ...META_FILTERS.map(([k, l]) => metaInput(k, l, { type: 'text', maxlength: k === 'tag' ? '50' : '500' })),
+      metaInput('shot_from', 'Tournage à partir du', { type: 'date' }), metaInput('shot_to', 'Tournage jusqu’au', { type: 'date' }),
+      custom.length ? h('div', { class: 'field' }, h('label', { for: 'flt-fk' }, 'Autre champ'),
+        h('select', { name: 'fk', id: 'flt-fk' }, h('option', { value: '' }, '— Choisir un champ —'),
+          custom.map((f) => h('option', { value: f.key, selected: f.key === fieldKey }, f.label)))) : null,
+      custom.length ? metaInput('fv', 'Valeur exacte', { type: 'text', value: fieldRest.join('=') }) : null),
+    h('p', { class: 'help' }, 'Valeurs exactes (majuscules et accents indifférents). La recherche texte ci-dessus cherche aussi dans la description, les mots-clés et les autres informations de production.'));
   const form = h('form', { role: 'search', class: 'card filter-bar', 'aria-label': 'Rechercher des médias' },
     h('div', { class: 'filters' },
       h('div', { class: 'search-field' }, h('label', { for: 'flt-q', class: 'visually-hidden' }, 'Rechercher'), icon('search'), q),
@@ -153,15 +187,23 @@ export async function render({ api, state, params, main, signal, navigate }) {
       compactSelect('status', STATUSES, params.status, 'Statut'),
       compactSelect('sort', SORTS, params.sort, 'Tri'),
       h('button', { type: 'submit', class: 'btn btn-primary' }, 'Rechercher')),
+    metaBlock,
     h('p', { class: 'help filter-help', id: 'flt-help' }, 'Début du nom ou premiers mots (« reu », « réunion éq ») ; majuscules et accents indifférents.'),
     filters.length ? h('ul', { class: 'active-filters', 'aria-label': 'Filtres actifs' },
       filters.map((f) => h('li', { class: 'filter-chip' }, f.label,
         h('button', { type: 'button', 'aria-label': `Retirer le filtre ${f.label}`, title: 'Retirer ce filtre',
-          onclick: () => go({ [f.key]: undefined }) }, icon('close', { size: 14 })))),
+          onclick: () => go(Object.fromEntries([f.key].flat().map((k) => [k, undefined]))) }, icon('close', { size: 14 })))),
       h('li', {}, h('a', { class: 'btn btn-quiet btn-small', href: `#/library${params.folder ? `?folder=${params.folder}` : ''}` }, 'Effacer les filtres'))) : null);
-  const values = () => Object.fromEntries(new FormData(form).entries());
+  const values = () => {
+    const v = Object.fromEntries(new FormData(form).entries());
+    v.field = v.fk && v.fv && v.fv.trim() ? `${v.fk}=${v.fv.trim()}` : undefined;
+    delete v.fk;
+    delete v.fv;
+    for (const k of Object.keys(v)) if (v[k] === '') v[k] = undefined;
+    return v;
+  };
   form.addEventListener('submit', (e) => { e.preventDefault(); go(values()); });
-  form.querySelectorAll('select').forEach((s) => s.addEventListener('change', () => go(values())));
+  form.querySelectorAll('.filters select').forEach((s) => s.addEventListener('change', () => go(values())));
 
   // --- Choix de la vue (boutons radio : accessible au clavier) ---
   const viewSwitch = h('fieldset', { class: 'segmented' }, h('legend', { class: 'visually-hidden' }, 'Affichage'),
@@ -300,7 +342,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
     let data;
     try {
       data = await api.searchAssets({ q: params.q, type: params.type, status: params.status, sort: params.sort,
-        folder_id: params.folder, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal);
+        folder_id: params.folder, tag: params.tag, programme: params.programme, author: params.author, location: params.location,
+        shot_from: params.shot_from, shot_to: params.shot_to, field: params.field, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal);
     } catch (err) {
       if (err.name === 'AbortError' || signal.aborted) return;
       replace(results, errorState(err, { onRetry: load, what: 'les résultats' }));
@@ -317,7 +360,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
 
   function renderResults(data) {
     const info = pageInfo(data.total, PAGE_SIZE, (page - 1) * PAGE_SIZE);
-    const filtered = Boolean(params.q || params.type || params.status);
+    const filtered = Boolean(params.q || params.type || params.status || hasMetaFilters(params));
     const count = data.total >= 10000 ? 'Plus de 10 000 médias' : `${data.total} média${data.total > 1 ? 's' : ''}`;
     const children = [h('div', { class: 'results-bar' },
       h('h2', { id: 'h-results', class: 'visually-hidden' }, 'Résultats'),

@@ -1,6 +1,8 @@
 // Paramètres (administrateurs) : format pivot du MAM — profil (MXF XDCAM HD422 par défaut) et génération
-// automatique pour les nouvelles vidéos. Changer de profil ne retraite pas les médias existants.
+// automatique pour les nouvelles vidéos (changer de profil ne retraite pas les médias existants) ; champs de
+// métadonnées descriptives (fields-admin.js).
 import { announce, busy, errorState, formMessage, h, loadingState, pageHeader, replace } from '../dom.js';
+import { fieldsAdmin } from '../fields-admin.js';
 
 /** Texte d'estimation d'espace pour un profil. */
 export function sizeHint(mbPerMinute) {
@@ -54,6 +56,6 @@ export async function render({ api, main, signal }) {
     } catch (err) { formMessage(msg, 'error', `Paramètres non enregistrés : ${err.message}`); }
     busy(submit, false);
   });
-  replace(main, pageHeader('Paramètres'), form);
+  replace(main, pageHeader('Paramètres'), form, fieldsAdmin({ api, signal }));
   return undefined;
 }

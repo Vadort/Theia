@@ -14,9 +14,15 @@ Comportement de la recherche texte (`q`, `title`, `filename`), identique pour le
   séparent les mots ;
 - `q` cherche dans le titre et le nom de fichier (un mot peut être dans l'un, le suivant dans l'autre).
 
+Métadonnées descriptives (mam.metadata_fields) : `q` cherche aussi, en mots entiers racinisés, dans la description,
+les mots-clés, l'émission, l'auteur, le lieu, les droits et le texte des champs ajoutés (classement moindre que
+le titre). Filtres exacts, casse et accents indifférents : `tag` (un mot-clé), `programme`, `author`, `location`,
+`field` (« clé=valeur », répétable, tout champ du schéma) ; `shot_from` / `shot_to` : date de tournage incluse.
+
 Repli SQL (Elasticsearch indisponible) : chaque mot doit apparaître n'importe où dans le titre ou le nom
 (sous-chaîne, donc aussi un début de mot) ; casse et accents indifférents sous PostgreSQL ; pas de
-racinisation ni de classement par pertinence.
+racinisation ni de classement par pertinence ; mêmes filtres de métadonnées, `q` cherche aussi dans les valeurs
+des champs descriptifs (sous-chaîne).
 """
 import logging
 import re
@@ -24,6 +30,8 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 from typing import Literal
+
+from datetime import date
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -44,6 +52,14 @@ class SearchParams:
     type: str | None = None
     status: AssetStatus | None = None
     folder_id: uuid.UUID | None = None
+    tag: str | None = None
+    programme: str | None = None
+    author: str | None = None
+    location: str | None = None
+    shot_from: date | None = None
+    shot_to: date | None = None
+    fields: tuple[tuple[str, str, str], ...] = ()   # (clé, type du champ, valeur)
+    text_keys: tuple[str, ...] = ()                 # champs texte cherchés par `q` en repli SQL
     sort: Sort | None = None
     limit: int = 50
     offset: int = 0
@@ -91,11 +107,39 @@ def _text_query(text: str, prefix_fields: list[str], word_fields: list[str], sor
     boosts = [{"prefix": {field: {"value": folded, "boost": boost}}} for field, boost in sort_fields] if folded else []
     return required, boosts
 
+META_WORD_FIELDS = ["description", "tags.text", "programme", "author", "location", "rights", "meta_text"]
+ES_FIELD_FOR = {"tags": "tags", "programme": "programme.keyword", "author": "author.keyword",
+                "location": "location.keyword", "shot_date": "shot_date"}
+
+
+def _meta_filters(p: SearchParams) -> list[dict]:
+    filters = []
+    for value, field in ((p.tag, "tags"), (p.programme, "programme.keyword"), (p.author, "author.keyword"),
+                         (p.location, "location.keyword")):
+        if value and value.strip():
+            filters.append({"term": {field: " ".join(value.split())}})
+    if p.shot_from or p.shot_to:
+        rng = {}
+        if p.shot_from:
+            rng["gte"] = p.shot_from.isoformat()
+        if p.shot_to:
+            rng["lte"] = p.shot_to.isoformat()
+        filters.append({"range": {"shot_date": rng}})
+    for key, kind, value in p.fields:
+        if key in ES_FIELD_FOR:
+            filters.append({"term": {ES_FIELD_FOR[key]: value}})
+        elif key in ("description", "rights"):
+            filters.append({"match": {key: {"query": value, "operator": "and"}}})
+        else:
+            filters.append({"term": {"meta_kv": f"{key}={value}"}})
+    return filters
+
+
 def build_es_query(p: SearchParams, readable: set[uuid.UUID] | None) -> dict:
     """Corps de requête. `readable` = dossiers lisibles ; None = aucun filtre (admin en session)."""
     must, filters, should = [], [], []
     for text, prefix_fields, word_fields, sort_fields in (
-            (p.q, ["title.prefix^3", "filename.prefix"], ["title^3", "filename"], [("title.sort", 10.0), ("filename.sort", 4.0)]),
+            (p.q, ["title.prefix^3", "filename.prefix"], ["title^3", "filename", *META_WORD_FIELDS], [("title.sort", 10.0), ("filename.sort", 4.0)]),
             (p.title, ["title.prefix"], ["title"], [("title.sort", 10.0)]),
             (p.filename, ["filename.prefix"], ["filename"], [("filename.sort", 10.0)])):
         if text and text.strip():
@@ -109,6 +153,7 @@ def build_es_query(p: SearchParams, readable: set[uuid.UUID] | None) -> dict:
         filters.append({"term": {"status": p.status.value}})
     if p.folder_id:
         filters.append({"term": {"folder_id": str(p.folder_id)}})
+    filters += _meta_filters(p)
     if readable is not None:
         filters.append({"terms": {"folder_id": sorted(str(f) for f in readable)}})
     sort = {
@@ -145,7 +190,8 @@ def _sql_filters(p: SearchParams, readable: set[uuid.UUID] | None, dialect: str 
     if p.folder_id:
         conds.append(Asset.folder_id == p.folder_id)
     title, filename = _folded(Asset.title, dialect), _folded(Asset.filename, dialect)
-    for raw, columns in ((p.q, (title, filename)), (p.title, (title,)), (p.filename, (filename,))):
+    meta = tuple(_folded(Asset.fields[k].as_string(), dialect) for k in p.text_keys)
+    for raw, columns in ((p.q, (title, filename, *meta)), (p.title, (title,)), (p.filename, (filename,))):
         if not raw or not raw.strip():
             continue
         # Chaque mot doit figurer dans l'une des colonnes. Saisie sans aucun mot (« % », « _ ») : recherche
@@ -157,6 +203,37 @@ def _sql_filters(p: SearchParams, readable: set[uuid.UUID] | None, dialect: str 
         conds.append(Asset.mime_type == t if "/" in t else Asset.mime_type.startswith(f"{t}/", autoescape=True))
     if p.status:
         conds.append(Asset.status == p.status)
+    conds += _sql_meta_filters(p, dialect)
+    return conds
+
+
+def _sql_meta_filters(p: SearchParams, dialect: str) -> list:
+    """Mêmes filtres de métadonnées qu'Elasticsearch (égalité casse et accents indifférents sous PostgreSQL)."""
+    conds = []
+
+    def equals(key: str, value: str):
+        return _folded(Asset.fields[key].as_string(), dialect) == fold(value)
+
+    def has_tag(key: str, value: str):          # valeur JSON d'une liste : '["Sport", "JT"]'
+        return _folded(Asset.fields[key].as_string(), dialect).contains(f'"{fold(value)}"', autoescape=True)
+    if p.tag and p.tag.strip():
+        conds.append(has_tag("tags", p.tag))
+    for key, value in (("programme", p.programme), ("author", p.author), ("location", p.location)):
+        if value and value.strip():
+            conds.append(equals(key, value))
+    if p.shot_from:
+        conds.append(Asset.fields["shot_date"].as_string() >= p.shot_from.isoformat())
+    if p.shot_to:
+        conds.append(Asset.fields["shot_date"].as_string() <= p.shot_to.isoformat())
+    for key, kind, value in p.fields:
+        if kind == "tags":
+            conds.append(has_tag(key, value))
+        elif kind in ("description", "textarea"):
+            conds += [_folded(Asset.fields[key].as_string(), dialect).contains(w, autoescape=True) for w in words(value)]
+        else:
+            conds.append(equals(key, value))
+    if conds:
+        conds.insert(0, Asset.fields.is_not(None))
     return conds
 
 

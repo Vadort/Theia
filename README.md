@@ -160,7 +160,7 @@ curl -H "Authorization: Bearer $TOKEN" -F title="Mon clip" -F file=@clip.mp4 [-F
 | Tous les mots sont requis ; un mot peut être dans le titre, le suivant dans le nom de fichier | `ordre comité` ; `réunion xyz` ne trouve rien |
 | Les mots entiers gardent la racinisation française | `vidéo` trouve « Les vidéos de l'été » |
 
-Index Elasticsearch : sous-champs `title.prefix` / `filename.prefix` (n-grammes de début de mot, 1 à 30 caractères, à l'indexation seulement) et `title.sort` / `filename.sort` (nom normalisé, pour le bonus « commence par »). `MAPPING_VERSION = 2` : **après la mise à jour, lancer `python -m mam.cli reindex`** (reconstruction sans interruption ; d'ici là, l'ancien index sert les recherches avec l'ancien comportement et search-sync journalise `search_index_outdated`). Correctif inclus : les noms de fichiers accentués n'étaient pas découpés correctement (`réunion` donnait `r` + `union`).
+Index Elasticsearch : sous-champs `title.prefix` / `filename.prefix` (n-grammes de début de mot, 1 à 30 caractères, à l'indexation seulement) et `title.sort` / `filename.sort` (nom normalisé, pour le bonus « commence par »). `MAPPING_VERSION = 3` (métadonnées descriptives ; 2 : recherche par préfixe) : **après la mise à jour, lancer `python -m mam.cli reindex`** (reconstruction sans interruption ; d'ici là, l'ancien index sert les recherches avec l'ancien comportement et search-sync journalise `search_index_outdated`). Correctif inclus : les noms de fichiers accentués n'étaient pas découpés correctement (`réunion` donnait `r` + `union`).
 
 En mode dégradé (repli SQL), chaque mot est cherché n'importe où dans le titre ou le nom de fichier (sous-chaîne), casse et accents indifférents sous PostgreSQL, sans racinisation ni classement par pertinence. Une saisie sans aucun mot (`%`, `_`) est cherchée littéralement.
 
@@ -198,6 +198,9 @@ Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
 | `POST /assets/{id}/versions` | `edit` | nouvelle version (multipart : `file`, `comment` facultatif ≤ 500 caractères). L'original actuel est **conservé tel quel** (table `asset_versions`, migration 0014) ; le nouveau devient l'original (type déduit comme au dépôt), puis indexation, vignette, proxy et pivot sont refaits (anciens dérivés supprimés). 409 si un traitement est en cours, si le média est indexé sur un stockage SMB/NFS (déposer la version sur le stockage) ou si une autre version vient d'être déposée (une seule à la fois) ; 400 fichier vide ; 413 trop volumineux. Titre, dossier, droits et métadonnées personnalisées sont conservés ; la suppression du média supprime toutes ses versions. Audit `asset_version_added` |
 | `GET /assets/{id}/versions/{n}/original` | `read` (jeton média ou en-tête) | télécharge le fichier de la version `n` (courante ou précédente) ; 404 si elle n'existe pas. Audit `asset_downloaded` avec `version` |
 | `PUT /assets/{id}/metadata` | `edit` sur le dossier de l'asset (lecture : `read`, via `GET /assets/{id}` → `custom_metadata`) | remplace les métadonnées personnalisées par `{"items": [{"key": ..., "value": ...}]}` (ordre conservé ; liste vide = tout retirer). Clé : 1 à 64 caractères, sans retour à la ligne ni caractère de contrôle, espaces réduits, unique sans distinction de casse ; valeur : 1 à 2 000 caractères (retours à la ligne permis) ; 50 paires au maximum ; sinon 422. Dernier enregistrement gagnant. Asset invisible : 404 ; lecture seule : 403 audité. Audit `asset_metadata_updated` (nombre de paires, jamais les valeurs). Migration 0009 |
+| `GET /metadata-fields` | toute personne connectée (`?include_archived=true` : administrateurs, avec `used_by`) | schéma des métadonnées descriptives : champs TV standards et champs ajoutés (clé, libellé, type, choix, obligatoire, aide, ordre) |
+| `POST /metadata-fields`, `PATCH /metadata-fields/{id}`, `DELETE /metadata-fields/{id}` | administrateurs (session) | gestion du schéma (voir « Métadonnées descriptives ») ; audit `metadata_field_created/updated/deleted` |
+| `PUT /assets/{id}/fields` | `edit` sur le dossier de l'asset (lecture : `GET /assets/{id}` → `fields`) | valeurs des champs actifs `{"fields": {"programme": "JT 20h", "tags": ["Sport"], ...}}` ; champ absent ou vide = valeur retirée ; erreurs par champ (422, `loc` = `["body", "fields", clé]`) ; asset invisible 404, lecture seule 403 audité ; audit `asset_fields_updated` (clés seulement, jamais les valeurs). Migration 0019 |
 | `DELETE /assets/{id}` | `delete` | supprime l'asset et ses dérivés en base, puis leurs fichiers dans le stockage. Un échec côté stockage laisse un fichier orphelin journalisé, jamais un asset sans fichier |
 
 - Asset invisible ou inexistant : 404, même réponse dans les deux cas. Visible mais droit insuffisant : 403, avec un `access_denied` audité.
@@ -276,7 +279,6 @@ Accessibilité :
 - mise en page adaptée dès 390 px, avec un menu repliable.
 
 Fonctions non disponibles dans l'API, signalées comme telles à l'écran (jamais simulées) :
-- historique des versions, modification des métadonnées d'un média ;
 - taille et contenu des files de tâches, état des workers, filtre sur les dérivés en échec ;
 - watchfolders locaux (les stockages SMB/NFS servent de watch folders : menu Stockage) ;
 - annuaire des utilisateurs pour les responsables non administrateurs : il faut saisir l'identifiant de la personne ;
@@ -426,6 +428,22 @@ Sécurité :
 - Limitation des tentatives par compte (e-mail haché dans Redis) et par IP. L'IP est celle de la connexion : derrière un proxy, lancer uvicorn avec `--proxy-headers --forwarded-allow-ips=…`. Redis indisponible : la connexion est refusée (503).
 - Audit : lignes de log `event=audit` (`login`, `login_failed`, `login_blocked`, `logout`, `session_revoked`, `password_changed`, `user_created`, `user_updated`, `access_denied`), avec identifiants d'utilisateur et de session, jamais de mot de passe, de jeton ni d'e-mail. Une table d'audit est prévue à l'étape 15.
 
+## Métadonnées descriptives (champs TV standards et schéma configurable)
+
+Chaque média a une section **Informations de production** sur sa fiche : saisie avec le droit **Modification**, lecture avec **Lecture seule**, rien sur un dossier **Interdit** (contrôles faits par l'API). Les champs sont définis dans **Paramètres → Champs de métadonnées** (administrateurs). Les métadonnées libres clé/valeur restent disponibles à côté (« Métadonnées personnalisées »).
+
+| Point | Comportement |
+|---|---|
+| Champs TV standards | Fournis à l'installation : Description (texte long), Mots-clés, Émission, Journaliste / auteur, Date de tournage, Lieu de tournage, Droits / copyright. Ni supprimables ni modifiables dans leur clé ou leur type ; libellé, aide, ordre et caractère obligatoire modifiables ; archivables. |
+| Champs ajoutés | Types : texte court (500 car.), texte long (5 000), nombre, date (AAAA-MM-JJ), liste de choix (100 choix), mots-clés (30 × 50 car.). Clé stable (`[a-z][a-z0-9_]`, 2 à 40 caractères, proposée depuis le libellé), 60 champs au plus. |
+| Obligatoire | Vérifié quand on enregistre la fiche ; le dépôt, l'ingest et l'indexation des stockages ne sont jamais bloqués. La fiche signale les champs obligatoires vides. |
+| Modifier le schéma | Type non modifiable une fois un champ renseigné (créer un autre champ) ; choix encore utilisé non retirable (409, nombre d'assets) ; **archiver** masque le champ (fiche, recherche) en conservant les valeurs, qui réapparaissent à la réactivation ; **supprimer** n'est possible que pour un champ ajouté jamais renseigné. Ordre : ↑ ↓ dans Paramètres. |
+| Recherche | `q` (barre de recherche) cherche aussi dans la description, les mots-clés, l'émission, l'auteur, le lieu, les droits et le texte des champs ajoutés (mots entiers, analyse française ; le titre reste prioritaire). Filtres exacts, majuscules et accents indifférents (bloc « Filtres de métadonnées » de la bibliothèque, ou `GET /assets`) : `tag`, `programme`, `author`, `location`, `shot_from` / `shot_to` (date de tournage incluse), `field=clé=valeur` (tout champ, répétable). |
+| Index | Champs standards mappés explicitement ; champs ajoutés regroupés dans `meta_text` (plein texte) et `meta_kv` (« clé=valeur », filtres exacts), sans champ Elasticsearch par champ ajouté : mapping strict, aucune explosion du nombre de champs, aucun réindexage quand on ajoute un champ. Archiver ou réactiver un champ resynchronise les assets concernés. Limite : pas de filtre par intervalle sur un nombre ou une date d'un champ ajouté (filtre exact seulement). |
+| Repli SQL (Elasticsearch indisponible) | Mêmes filtres sur PostgreSQL (valeurs JSON, casse et accents indifférents) ; `q` cherche les mots en sous-chaîne dans les valeurs des champs texte, sans racinisation. |
+
+Données : table `metadata_fields`, colonne `assets.fields` (JSON), migration 0019 (ajouts seulement). Tests : `tests/test_metadata_fields.py`, parcours e2e « Métadonnées descriptives ». **Déploiement : relancer `python -m mam.cli reindex`** (mapping v3), sinon les documents contenant les nouveaux champs sont refusés par l'ancien index jusqu'à la reconstruction.
+
 ## Recherche : synchronisation vers Elasticsearch
 
 Flux : écriture ORM (asset ou dérivé) → ligne `search_outbox` dans la même transaction → relais (dans search-sync) → tâche Redis `search:sync` → relecture de l'asset dans PostgreSQL → document Elasticsearch.
@@ -433,7 +451,7 @@ Flux : écriture ORM (asset ou dérivé) → ligne `search_outbox` dans la même
 - **Index** : alias `ES_INDEX_ALIAS` vers `<alias>-v1`, créé au démarrage de search-sync s'il n'existe pas.
   - Mapping `strict` : tout champ non déclaré est refusé.
   - Titre analysé en français (élisions, accents, mots vides, racinisation légère), noms de fichiers découpés sur `. _ -`.
-  - Champs indexés : titre, nom de fichier, type MIME et famille, type détecté, statut, taille, durée, dimensions, dossier et ses ancêtres (`folder_path`, pour le filtrage par droits), dérivés prêts, dates, version.
+  - Champs indexés : titre, nom de fichier, type MIME et famille, type détecté, statut, taille, durée, dimensions, dossier et ses ancêtres (`folder_path`, pour le filtrage par droits), dérivés prêts, dates, version, métadonnées descriptives (champs TV standards sous leur nom ; champs ajoutés dans `meta_text` et `meta_kv`, voir « Métadonnées descriptives »).
   - Jamais le contenu des fichiers ni la clé de stockage.
 - **Cohérence** : la version du document est `assets.version`, en versionnement externe `external_gte`. Une synchronisation rejouée en retard ne peut pas écraser une version plus récente. Un asset supprimé est supprimé de l'index.
 - **Aucune perte de changement** : une ligne d'outbox n'est supprimée qu'une fois sa tâche mise en file. Si une synchronisation du même asset est déjà en file ou en cours, la ligne est gardée et retentée au tour suivant. Si Redis est indisponible, la transaction est annulée et la ligne reste.

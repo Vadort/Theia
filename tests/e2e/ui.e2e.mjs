@@ -706,6 +706,57 @@ await step('Format pivot : MXF par défaut, pivot produit et téléchargeable, c
   await js('document.querySelector("#pv-mxf_xdcam_hd422").click(); document.querySelector("#pv-auto").checked = true; document.querySelector("main form").requestSubmit(); true');
   await waitFor('document.querySelector("main").innerText.includes("génération automatique")', 'retour au profil par défaut');
 });
+await step('Métadonnées descriptives : champ ajouté dans Paramètres, champ standard rendu obligatoire, saisie sur la fiche, filtres de la bibliothèque', async () => {
+  await go('#/admin/settings');
+  await waitFor('[...document.querySelectorAll(".fields-table tbody th")].some(t => t.textContent.startsWith("Émission") && t.textContent.includes("Standard"))', 'champs TV standards');
+  // champ ajouté : liste de choix (clé proposée depuis le libellé)
+  await click('Ajouter un champ');
+  await waitFor('document.activeElement?.id === "fa-label"', 'formulaire de champ');
+  await fill('#fa-label', 'Statut des droits');
+  assert(await js('document.querySelector("#fa-key").value === "statut_des_droits"'), 'clé proposée');
+  await js('(() => { const t = document.querySelector("#fa-type"); t.value = "choice"; t.dispatchEvent(new Event("change")); return true; })()');
+  await js('document.querySelector(".fields-admin-form").requestSubmit(); true');
+  await waitFor('document.querySelector("#fa-choices")?.getAttribute("aria-invalid") === "true"', 'choix obligatoires signalés');
+  await fill('#fa-choices', 'Libre\nRestreint\nInterdit');
+  await js('document.querySelector(".fields-admin-form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Champ « Statut des droits » ajouté")', 'champ ajouté');
+  // champ standard rendu obligatoire
+  await js('[...document.querySelectorAll(".fields-table tbody tr")].find(r => r.querySelector("th").textContent.startsWith("Description")).querySelector("[data-edit]").click(); true');
+  await waitFor('document.querySelector("#fa-type")?.disabled === true && document.querySelector("#fa-key").disabled', 'clé et type d’un champ standard verrouillés');
+  await js('document.querySelector("#fa-required").click(); document.querySelector(".fields-admin-form").requestSubmit(); true');
+  await waitFor('[...document.querySelectorAll(".fields-table tbody th")].some(t => t.textContent.startsWith("Description") && t.textContent.includes("Obligatoire"))', 'description obligatoire');
+  await shot('16d-parametres-champs');
+  // saisie sur la fiche
+  const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}';
+  const aid = await js(`fetch('/assets?q=demo%20plateau', ${auth}).then(r => r.json()).then(d => d.items[0].id)`);
+  await go(`#/assets/${aid}`);
+  await waitFor('document.querySelector(".production-meta")?.innerText.includes("obligatoire à renseigner : Description")', 'champ obligatoire signalé sur la fiche');
+  await js('document.querySelector("#fields-edit").click(); true');
+  await waitFor('document.querySelector("#fld-statut_des_droits")', 'formulaire des informations');
+  await fill('#fld-programme', 'JT 20h');
+  await fill('#fld-tags', 'Plateau, Démo, plateau');
+  await fill('#fld-shot_date', '2026-09-01');
+  await js('document.querySelector("#fld-statut_des_droits").value = "Libre"; true');
+  await js('document.querySelector(".fields-form").requestSubmit(); true');
+  await waitFor('document.querySelector("#fld-description")?.getAttribute("aria-invalid") === "true" && document.activeElement?.id === "fld-description"', 'description manquante signalée');
+  await fill('#fld-description', 'Plateau de démonstration\navec invité');
+  await js('document.querySelector(".fields-form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Informations de production enregistrées")', 'informations enregistrées');
+  await waitFor('[...document.querySelectorAll(".production-meta .tag")].map(t => t.textContent).join("|") === "Plateau|Démo" && document.querySelector(".production-meta").innerText.includes("1 septembre 2026") && document.querySelector(".production-meta").innerText.includes("Libre")', 'valeurs affichées (mots-clés, date, choix)');
+  await shot('16e-fiche-informations-production');
+  // recherche : texte de la description, filtres émission et autre champ
+  await go(`#/library?q=${encodeURIComponent('avec invit')}`);   // démo : repli SQL sur SQLite (accents non repliés)
+  await waitFor('document.querySelector("main").innerText.includes("demo plateau")', 'recherche dans la description');
+  await go(`#/library?programme=${encodeURIComponent('jt 20H')}`);
+  await waitFor('document.querySelector("details.meta-filters")?.open && [...document.querySelectorAll(".filter-chip")].some(c => c.textContent.includes("Émission : jt 20H")) && document.querySelector("main").innerText.includes("demo plateau")', 'filtre émission');
+  await go(`#/library?field=${encodeURIComponent('statut_des_droits=Restreint')}`);
+  await waitFor('document.querySelector("main").innerText.includes("Aucun média") || document.querySelector("main").innerText.includes("0 média")', 'filtre autre champ sans résultat');
+  await go(`#/library?field=${encodeURIComponent('statut_des_droits=libre')}`);
+  await waitFor('document.querySelector("main").innerText.includes("demo plateau") && [...document.querySelectorAll(".filter-chip")].some(c => c.textContent.includes("Statut des droits : libre"))', 'filtre autre champ');
+  await shot('16f-bibliotheque-filtres-metadonnees');
+  // remise en état : description facultative pour la suite
+  await js(`fetch('/metadata-fields', ${auth}).then(r => r.json()).then(l => fetch('/metadata-fields/' + l.find(f => f.key === 'description').id, {method: 'PATCH', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'}, body: JSON.stringify({required: false})})).then(r => r.status)`);
+});
 await step('Niveaux d’accès : l’admin interdit « Actualités » au lecteur, qui ne voit plus ni le dossier ni ses médias', async () => {
   const actu = await js('fetch("/folders", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)');
   await go(`#/admin/folders?id=${actu}`);

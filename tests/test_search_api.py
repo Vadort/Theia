@@ -9,7 +9,7 @@ from mam.auth import hash_password
 from mam.models import Asset, AssetStatus, FolderGrant, FolderRole, User
 from mam.permissions import create_folder
 from mam.search.index import SearchIndex
-from mam.search.query import SearchParams, build_es_query
+from mam.search.query import META_WORD_FIELDS, SearchParams, build_es_query
 
 PASSWORD = "mot de passe solide"
 
@@ -155,7 +155,7 @@ def test_build_es_query_filters_and_sort():
     assert must[0]["bool"]["minimum_should_match"] == 1
     assert prefix["multi_match"] == {"query": "interview été", "type": "cross_fields",
                                      "fields": ["title.prefix^3", "filename.prefix"], "operator": "and"}
-    assert whole["multi_match"]["fields"] == ["title^3", "filename"] and whole["multi_match"]["operator"] == "and"
+    assert whole["multi_match"]["fields"] == ["title^3", "filename", *META_WORD_FIELDS] and whole["multi_match"]["operator"] == "and"
     # bonus « le nom commence par », sur le texte normalisé (minuscules, sans accents)
     assert {"prefix": {"title.sort": {"value": "interview ete", "boost": 10.0}}} in body["query"]["bool"]["should"]
     assert {"term": {"media_type": "video"}} in filters and {"term": {"status": "indexed"}} in filters

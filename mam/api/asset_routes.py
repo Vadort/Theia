@@ -6,6 +6,7 @@
 """
 import logging
 import uuid
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
@@ -24,7 +25,8 @@ from mam.pivot import get_pivot_settings, request_pivot
 from mam.pivot import profile as pivot_profile
 from mam.queue import TaskQueue, get_queue
 from mam.schemas import AssetDetailOut, AssetOut, RetryOut, SearchItemOut, SearchOut
-from mam.search.index import SearchIndex, get_search_index
+from mam.metadata_fields import FieldDef, clean_value
+from mam.search.index import SearchIndex, field_definitions, get_search_index
 from mam.search.query import MAX_WINDOW, SearchParams, Sort, search
 from mam.storage import S3Storage, StorageError, get_storage
 
@@ -130,7 +132,7 @@ def search_assets(
     db: Annotated[Session, Depends(get_db)],
     principal: Annotated[Principal, Depends(require_scope("read"))],
     index: Annotated[SearchIndex | None, Depends(get_search_backend)],
-    q: Annotated[str | None, Query(max_length=255, description="texte libre (titre et nom de fichier)")] = None,
+    q: Annotated[str | None, Query(max_length=255, description="texte libre (titre, nom de fichier et métadonnées descriptives)")] = None,
     title: Annotated[str | None, Query(max_length=255, description="mots du titre")] = None,
     filename: Annotated[str | None, Query(max_length=255, description="mots du nom de fichier")] = None,
     type: Annotated[str | None, Query(max_length=127, description="type MIME exact (video/mp4) ou famille (video)")] = None,
@@ -139,6 +141,13 @@ def search_assets(
     sort: Annotated[Sort | None, Query(description="relevance (défaut avec texte), newest (défaut), oldest, title")] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    tag: Annotated[str | None, Query(max_length=50, description="mot-clé (exact, casse et accents indifférents)")] = None,
+    programme: Annotated[str | None, Query(max_length=500, description="émission (exacte)")] = None,
+    author: Annotated[str | None, Query(max_length=500, description="journaliste / auteur (exact)")] = None,
+    location: Annotated[str | None, Query(max_length=500, description="lieu de tournage (exact)")] = None,
+    shot_from: Annotated[date | None, Query(description="date de tournage à partir de (AAAA-MM-JJ)")] = None,
+    shot_to: Annotated[date | None, Query(description="date de tournage jusqu'au (AAAA-MM-JJ, inclus)")] = None,
+    field: Annotated[list[str] | None, Query(max_length=10, description="« clé=valeur » d'un champ du schéma, répétable")] = None,
 ) -> SearchOut:
     """Recherche limitée aux dossiers lisibles par le principal. Elasticsearch si disponible,
     sinon repli SQL signalé par `degraded: true` et l'en-tête `X-Search-Degraded`."""
@@ -146,7 +155,24 @@ def search_assets(
         raise HTTPException(422, f"offset + limit ne peut pas dépasser {MAX_WINDOW} ; affiner la recherche")
     readable = None if (principal.user.is_admin and not principal.is_token) else readable_folder_ids(db, principal)
     s = get_settings()
+    defs = {f.key: f for f in field_definitions(db) if f.active}
+    filters = []
+    for raw in field or []:
+        key, sep, value = raw.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or key not in defs or not value:
+            raise HTTPException(422, [{"loc": ["query", "field"], "type": "value_error",
+                                       "msg": f"« {raw[:60]} » : attendu « clé=valeur » avec une clé du schéma ({', '.join(sorted(defs))})"}])
+        f = defs[key]
+        try:
+            normalized = clean_value(FieldDef(f.key, f.label, "text" if f.type == "textarea" else f.type, f.choices), value)
+        except ValueError as exc:
+            raise HTTPException(422, [{"loc": ["query", "field"], "type": "value_error", "msg": f"{key} : {exc}"}]) from None
+        filters.append((key, f.type, normalized[0] if isinstance(normalized, list) else str(normalized)))
     params = SearchParams(q=q, title=title, filename=filename, type=type, status=status, folder_id=folder_id,
+                          tag=tag, programme=programme, author=author, location=location, shot_from=shot_from,
+                          shot_to=shot_to, fields=tuple(filters),
+                          text_keys=tuple(k for k, f in defs.items() if f.type in ("text", "textarea", "choice", "tags")),
                           sort=sort, limit=limit, offset=offset)
     result = search(db, index, params, readable, s.es_search_timeout_ms, s.search_es_retry_after_seconds)
     response.headers["X-Search-Backend"] = result.backend

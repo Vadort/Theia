@@ -83,7 +83,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
   function url(path, query) {
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(query || {})) {
-      if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+      if (Array.isArray(v)) v.filter((x) => x !== undefined && x !== null && x !== '').forEach((x) => params.append(k, String(x)));
+      else if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
     }
     const qs = params.toString();
     return `${base}${path}${qs ? `?${qs}` : ''}`;
@@ -195,6 +196,11 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     /** Nouvelle version du fichier (multipart : file, comment) avec progression ; renvoie { promise, abort }. */
     addVersion: (id, form, opts = {}) => upload(form, { ...opts, path: `/assets/${encodeURIComponent(id)}/versions` }),
     setAssetMetadata: (id, items) => request('PUT', `/assets/${id}/metadata`, { json: { items } }),
+    setAssetFields: (id, fields) => request('PUT', `/assets/${id}/fields`, { json: { fields } }),
+    metadataFields: (signal, includeArchived = false) => request('GET', '/metadata-fields', { query: { include_archived: includeArchived || undefined }, signal }),
+    createMetadataField: (body) => request('POST', '/metadata-fields', { json: body }),
+    updateMetadataField: (id, body) => request('PATCH', `/metadata-fields/${id}`, { json: body }),
+    deleteMetadataField: (id) => request('DELETE', `/metadata-fields/${id}`),
     jobs: (query, signal) => request('GET', '/jobs', { query, signal }),
     ingestProtocols: (signal) => request('GET', '/ingest/protocols', { signal }),
     ingestSources: (signal) => request('GET', '/ingest/sources', { signal }),

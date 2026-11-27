@@ -514,3 +514,16 @@ details.decision.is-convert > summary strong { color: var(--warn); }
 .decision-table { margin-top: .4rem; font-size: .85rem; }
 .decision-table tr.ko td { color: var(--text); }
 .decision-chip { max-width: 34rem; }
+
+/* Métadonnées descriptives : fiche, Paramètres, filtres de la bibliothèque */
+.tag-list { display: flex; flex-wrap: wrap; gap: .3rem; margin: 0; padding: 0; list-style: none; }
+.tag { padding: .1rem .55rem; border-radius: 999px; background: var(--surface-3); border: 1px solid var(--border); font-size: .85rem; }
+.fields-form .field-wide { grid-column: 1 / -1; }
+.fields-table .order-buttons { display: inline-flex; gap: .2rem; }
+.fields-table th .badge { margin-left: .4rem; }
+.fields-table tr.is-archived { color: var(--muted); }
+.fields-admin-form { margin: 1rem 0; }
+.meta-filters { margin-top: .6rem; }
+.meta-filters > summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+.meta-filters[open] > summary { margin-bottom: .5rem; }
+.fields-table td.mono { white-space: nowrap; }

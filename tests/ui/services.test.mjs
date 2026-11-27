@@ -693,3 +693,28 @@ test('stockage : surveillance (watch folder), intervalle et détails affichés',
   for (const k of ['off', 'active', 'scanning', 'paused', 'interrupted']) assert.ok(WATCH_STATES[k]);
   assert.match(summary({ status: 'completed', files_seen: 3, added: 1, pending: 2 }), /1 ajouté · 2 en attente de fin de copie/);
 });
+
+test('métadonnées descriptives : validation, affichage, clés et filtres', async () => {
+  const { validateFields, formatFieldValue, parseTags } = await import('../../mam/ui/static/js/fields.js');
+  const { slugify, parseChoices } = await import('../../mam/ui/static/js/fields-admin.js');
+  const { activeFilters: filters, hasMetaFilters } = await import('../../mam/ui/static/js/views/library.js');
+  const defs = [{ key: 'description', type: 'textarea', required: true }, { key: 'tags', type: 'tags' },
+    { key: 'shot_date', type: 'date' }, { key: 'n', type: 'number' }, { key: 'statut', type: 'choice', choices: ['Libre'] },
+    { key: 'old', type: 'text', active: false }];
+  const ok = validateFields(defs, { description: ' Sujet ', tags: 'Sport, sport, JT', shot_date: '2026-09-01', n: '3,5', statut: 'Libre', old: 'x' });
+  assert.deepEqual(ok, { values: { description: 'Sujet', tags: ['Sport', 'JT'], shot_date: '2026-09-01', n: '3.5', statut: 'Libre' }, errors: {} });
+  const ko = validateFields(defs, { description: '', n: 'douze', statut: 'Autre', tags: Array.from({ length: 31 }, (_, i) => `t${i}`).join(',') });
+  assert.deepEqual(Object.keys(ko.errors).sort(), ['description', 'n', 'statut', 'tags']);
+  assert.equal(formatFieldValue({ type: 'date' }, '2026-09-01'), '1 septembre 2026');
+  assert.equal(formatFieldValue({ type: 'tags' }, ['a', 'b']), 'a, b');
+  assert.equal(formatFieldValue({ type: 'text' }, ''), '—');
+  assert.deepEqual(parseTags(' a ,, b  c, A'), ['a', 'b c']);
+  assert.equal(slugify('N° de sujet'), 'n_de_sujet');
+  assert.equal(slugify('Émission / Cœur'), 'emission_coeur');
+  assert.equal(slugify('2e partie'), 'champ_2e_partie');
+  assert.deepEqual(parseChoices('Libre\n\n Restreint \n'), ['Libre', 'Restreint']);
+  assert.deepEqual(filters({ tag: 'Sport', shot_to: '2026-09-30', field: 'statut=Libre' }, { statut: 'Statut' }).map((f) => f.label),
+    ['Mot-clé : Sport', 'Tournage jusqu’au 30/09/2026', 'Statut : Libre']);
+  assert.equal(hasMetaFilters({ q: 'x' }), false);
+  assert.equal(hasMetaFilters({ programme: 'JT' }), true);
+});

@@ -14,12 +14,14 @@ from functools import lru_cache
 from elasticsearch import Elasticsearch
 
 from mam.config import get_settings
-from mam.models import Asset, Folder
+from mam.metadata_fields import BUILTIN, ES_KEYWORD_FIELDS, FieldDef, es_fields
+from mam.models import Asset, Folder, MetadataField
 
 log = logging.getLogger("mam.search.index")
 
 # 2 : recherche par début de mot (sous-champs *.prefix, *.sort) ; découpage Unicode des noms de fichiers.
-MAPPING_VERSION = 2
+# 3 : métadonnées descriptives (champs TV standards, champs ajoutés dans meta_text / meta_kv).
+MAPPING_VERSION = 3
 
 # Analyse adaptée au français : élisions (l', d'…), minuscules, accents, mots vides, racinisation légère.
 SETTINGS = {
@@ -77,12 +79,35 @@ MAPPINGS = {
         "created_at": {"type": "date"},
         "updated_at": {"type": "date"},
         "version": {"type": "long"},
+        # Métadonnées descriptives (mam.metadata_fields) : champs TV standards…
+        "description": {"type": "text", "analyzer": "fr_text"},
+        "tags": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256,
+                 "fields": {"text": {"type": "text", "analyzer": "fr_text"}}},
+        **{k: {"type": "text", "analyzer": "fr_text",
+               "fields": {"keyword": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256}}}
+           for k in ES_KEYWORD_FIELDS},
+        "rights": {"type": "text", "analyzer": "fr_text"},
+        "shot_date": {"type": "date", "format": "strict_date"},
+        # … et champs ajoutés par les administrateurs, sans champ Elasticsearch dédié (mapping strict).
+        "meta_text": {"type": "text", "analyzer": "fr_text"},
+        "meta_kv": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256},
     },
 }
 
 
-def build_document(asset: Asset, folder: Folder | None) -> dict:
-    """Document indexé pour un asset (métadonnées seulement)."""
+def field_definitions(db) -> list[FieldDef]:
+    from sqlalchemy import select
+    return [FieldDef(f.key, f.label, f.type, tuple(f.choices or ()), f.required, f.active)
+            for f in db.scalars(select(MetadataField))]
+
+
+def build_document(asset: Asset, folder: Folder | None, defs: list[FieldDef] | None = None) -> dict:
+    """Document indexé pour un asset (métadonnées seulement). `defs` : schéma des champs descriptifs, relu dans la
+    session de l'asset si absent (champs standards par défaut sans session)."""
+    if defs is None:
+        from sqlalchemy.orm import object_session
+        db = object_session(asset)
+        defs = field_definitions(db) if db is not None else [FieldDef(k, label, t) for k, label, t, _ in BUILTIN]
     meta = asset.media_metadata or {}
     video = next((s for s in meta.get("streams", []) if s.get("codec_type") == "video"), {})
     return {
@@ -103,6 +128,7 @@ def build_document(asset: Asset, folder: Folder | None) -> dict:
         "created_at": asset.created_at.isoformat() if asset.created_at else None,
         "updated_at": asset.updated_at.isoformat() if asset.updated_at else None,
         "version": asset.version,
+        **es_fields(asset.fields, defs),
     }
 
 

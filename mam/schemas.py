@@ -74,6 +74,12 @@ class AssetDetailOut(AssetOut):
     media_metadata: dict | None
     location: LocationOut | None = Field(None, description="emplacement physique (média indexé en place sur un stockage réseau)")
     custom_metadata: list[MetadataItem] = Field(default_factory=list, description="paires clé/valeur saisies par les utilisateurs")
+    fields: dict = Field(default_factory=dict, description="métadonnées descriptives {clé: valeur} (schéma : GET /metadata-fields)")
+
+    @field_validator("fields", mode="before")
+    @classmethod
+    def _no_fields(cls, v):
+        return v or {}
 
     @field_validator("custom_metadata", mode="before")
     @classmethod

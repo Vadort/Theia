@@ -1,0 +1,145 @@
+// Métadonnées descriptives d'un asset (« Informations de production ») : champs TV standards et champs définis par
+// les administrateurs dans Paramètres (schéma : GET /metadata-fields). Lecture pour tous les lecteurs ; saisie avec
+// le droit de modification (contrôle refait par l'API, erreurs rattachées à chaque champ).
+import { announce, busy, formMessage, h, markInvalid, replace } from './dom.js';
+
+export const FIELD_TYPES = [['text', 'Texte court'], ['textarea', 'Texte long'], ['number', 'Nombre'], ['date', 'Date'],
+  ['choice', 'Liste de choix'], ['tags', 'Mots-clés']];
+export const LIMITS = { text: 500, textarea: 5000, tags: 30, tag: 50 };
+
+const isEmpty = (v) => v === undefined || v === null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length);
+
+/** Valeur affichée : date en français, nombre avec séparateurs, mots-clés séparés par des virgules. */
+export function formatFieldValue(field, value) {
+  if (isEmpty(value)) return '—';
+  if (field.type === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const [y, m, d] = value.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+  }
+  if (field.type === 'number') return Number(value).toLocaleString('fr-FR');
+  if (field.type === 'tags') return (Array.isArray(value) ? value : [value]).join(', ');
+  return String(value);
+}
+
+/** Mots-clés saisis « a, b ,a » → ['a', 'b'] (doublons sans distinction de casse retirés). */
+export function parseTags(text) {
+  const seen = new Set();
+  return String(text || '').split(',').map((t) => t.split(/\s+/).filter(Boolean).join(' ')).filter((t) => {
+    if (!t || seen.has(t.toLowerCase())) return false;
+    seen.add(t.toLowerCase());
+    return true;
+  });
+}
+
+/** Contrôles de saisie (l'API refait tout). Retour : { values, errors: { clé: message } }. */
+export function validateFields(defs, raw) {
+  const values = {};
+  const errors = {};
+  for (const f of defs.filter((d) => d.active !== false)) {
+    let v = raw[f.key];
+    if (f.type === 'tags') v = parseTags(v);
+    else if (typeof v === 'string') v = f.type === 'textarea' ? v.trim() : v.split(/\s+/).filter(Boolean).join(' ');
+    if (isEmpty(v)) { if (f.required) errors[f.key] = 'Champ obligatoire.'; continue; }
+    if ((f.type === 'text' || f.type === 'textarea') && v.length > LIMITS[f.type]) errors[f.key] = `${LIMITS[f.type].toLocaleString('fr-FR')} caractères au plus.`;
+    else if (f.type === 'number' && !Number.isFinite(Number(String(v).replace(',', '.').replace(/[\s ]/g, '')))) errors[f.key] = 'Nombre attendu (ex. 12 ou 3,5).';
+    else if (f.type === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(v)) errors[f.key] = 'Date attendue (jj/mm/aaaa).';
+    else if (f.type === 'choice' && !(f.choices || []).includes(v)) errors[f.key] = 'Choisissez une valeur de la liste.';
+    else if (f.type === 'tags' && v.length > LIMITS.tags) errors[f.key] = `${LIMITS.tags} mots-clés au plus.`;
+    else if (f.type === 'tags' && v.some((t) => t.length > LIMITS.tag)) errors[f.key] = `Chaque mot-clé : ${LIMITS.tag} caractères au plus.`;
+    else values[f.key] = f.type === 'number' ? String(v).replace(',', '.').replace(/[\s ]/g, '') : v;
+  }
+  return { values, errors };
+}
+
+function inputFor(f, value) {
+  const id = `fld-${f.key}`;
+  const common = { id, name: f.key, 'aria-describedby': f.help ? `${id}-help` : null, 'aria-required': f.required ? 'true' : null };
+  if (f.type === 'textarea') {
+    const t = h('textarea', { ...common, rows: '4', maxlength: String(LIMITS.textarea) });
+    t.value = value ?? '';
+    return t;
+  }
+  if (f.type === 'choice') {
+    return h('select', common, h('option', { value: '' }, f.required ? '— Choisir —' : '— Aucun —'),
+      (f.choices || []).map((c) => h('option', { value: c, selected: c === value }, c)));
+  }
+  if (f.type === 'date') return h('input', { ...common, type: 'date', value: value ?? '' });
+  if (f.type === 'number') return h('input', { ...common, type: 'text', inputmode: 'decimal', value: value ?? '' });
+  if (f.type === 'tags') return h('input', { ...common, type: 'text', value: Array.isArray(value) ? value.join(', ') : (value ?? ''), autocomplete: 'off' });
+  return h('input', { ...common, type: 'text', maxlength: String(LIMITS.text), value: value ?? '' });
+}
+
+/** Section « Informations de production ». `save(values)` renvoie l'asset à jour. Retour : { node, editing() }. */
+export function productionSection({ asset, defs, canEdit, save, onSaved }) {
+  let values = asset.fields || {};
+  let editing = false;
+  const msg = h('div', { 'aria-live': 'polite' });
+  const node = h('section', { class: 'production-meta', 'aria-labelledby': 'h-production' });
+  const active = defs.filter((d) => d.active !== false);
+
+  const view = () => {
+    editing = false;
+    const filled = active.filter((f) => !isEmpty(values[f.key]));
+    const list = filled.length
+      ? h('dl', { class: 'meta' }, filled.flatMap((f) => [h('dt', {}, f.label),
+        h('dd', { class: 'meta-value' }, f.type === 'tags' ? h('ul', { class: 'tag-list', 'aria-label': f.label }, values[f.key].map((t) => h('li', { class: 'tag' }, t)))
+          : formatFieldValue(f, values[f.key]))]))
+      : h('p', { class: 'help' }, canEdit ? 'Aucune information de production. Renseignez la description, l’émission, les mots-clés…' : 'Aucune information de production.');
+    const missing = active.filter((f) => f.required && isEmpty(values[f.key]));
+    const edit = canEdit ? h('button', { type: 'button', class: 'btn requires-online', id: 'fields-edit', onclick: () => form() },
+      filled.length ? 'Modifier les informations' : 'Renseigner les informations') : null;
+    replace(node, h('h3', { id: 'h-production' }, 'Informations de production'), msg,
+      missing.length ? h('p', { class: 'notice notice-warn' }, `Champ${missing.length > 1 ? 's' : ''} obligatoire${missing.length > 1 ? 's' : ''} à renseigner : ${missing.map((f) => f.label).join(', ')}.`) : null,
+      list, edit ? h('p', {}, edit) : null);
+  };
+
+  const form = () => {
+    editing = true;
+    const inputs = {};
+    const rows = active.map((f) => {
+      const input = inputFor(f, values[f.key]);
+      inputs[f.key] = input;
+      return h('div', { class: `field${f.type === 'textarea' ? ' field-wide' : ''}` },
+        h('label', { for: input.id }, f.label, f.required ? h('span', { class: 'req', 'aria-hidden': 'true' }, ' *') : null),
+        input, f.help || f.type === 'tags' ? h('p', { class: 'help', id: `${input.id}-help` }, f.help || 'Séparés par des virgules.') : null);
+    });
+    const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online', id: 'fields-save' }, 'Enregistrer');
+    const cancel = h('button', { type: 'button', class: 'btn', onclick: () => { view(); node.querySelector('#fields-edit')?.focus(); } }, 'Annuler');
+    const f = h('form', { class: 'fields-form', 'aria-labelledby': 'h-production', novalidate: true },
+      h('p', { class: 'help' }, 'Les champs marqués ', h('span', { class: 'req' }, '*'), ' sont obligatoires. Champs gérés par les administrateurs dans Paramètres.'),
+      h('div', { class: 'form-grid' }, rows), h('div', { class: 'actions' }, submit, cancel));
+    const showErrors = (errors, prefix) => {
+      for (const [k, m] of Object.entries(errors)) if (inputs[k]) markInvalid(inputs[k], m);
+      const n = Object.keys(errors).length;
+      formMessage(msg, 'error', `${prefix} : ${n} erreur${n > 1 ? 's' : ''} à corriger (signalée${n > 1 ? 's' : ''} sous chaque champ).`);
+      f.querySelector('[aria-invalid="true"]')?.focus();
+    };
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      f.querySelectorAll('.field-error').forEach((x) => x.remove());
+      f.querySelectorAll('[aria-invalid]').forEach((x) => x.removeAttribute('aria-invalid'));
+      const raw = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value]));
+      const { values: clean, errors } = validateFields(active, raw);
+      if (Object.keys(errors).length) { showErrors(errors, 'Informations non enregistrées'); return; }
+      busy(submit, true, 'Enregistrement…');
+      try {
+        const fresh = await save(clean);
+        values = fresh.fields || {};
+        view();
+        formMessage(msg, 'ok', 'Informations de production enregistrées.');
+        announce('Informations de production enregistrées.');
+        node.querySelector('#fields-edit')?.focus();
+        onSaved?.(fresh);
+      } catch (err) {
+        busy(submit, false);
+        if (err.fields) showErrors(err.fields, 'Informations refusées par le serveur');
+        else formMessage(msg, 'error', `Informations non enregistrées : ${err.message}`);
+      }
+    });
+    replace(node, h('h3', { id: 'h-production' }, 'Informations de production'), msg, f);
+    (f.querySelector('input, textarea, select'))?.focus();
+  };
+
+  view();
+  return { node, editing: () => editing };
+}

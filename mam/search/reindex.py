@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from mam.models import Asset, Folder
-from mam.search.index import MAPPING_VERSION, SearchIndex, build_document
+from mam.search.index import MAPPING_VERSION, SearchIndex, build_document, field_definitions
 
 log = logging.getLogger("mam.search.reindex")
 LOCK_KEY = "mam:lock:reindex"
@@ -75,6 +75,7 @@ def repair(session_factory, index: SearchIndex, batch_size: int = 500, target: s
     indexed = index.scan_versions(target)
     seen: set[str] = set()
     with session_factory() as db:
+        defs = field_definitions(db)
         for batch in iter_batches(db, batch_size):
             docs = []
             for asset, folder in batch:
@@ -84,7 +85,7 @@ def repair(session_factory, index: SearchIndex, batch_size: int = 500, target: s
                 if current is not None and current >= asset.version:
                     report.unchanged += 1
                     continue
-                docs.append(build_document(asset, folder))
+                docs.append(build_document(asset, folder, defs))
                 if current is None:
                     report.indexed += 1
                 else:
@@ -107,8 +108,9 @@ def rebuild(session_factory, index: SearchIndex, batch_size: int = 500, keep_old
     index.create_physical(new)
     try:
         with session_factory() as db:
+            defs = field_definitions(db)
             for batch in iter_batches(db, batch_size):
-                errors = index.bulk(new, [build_document(a, f) for a, f in batch])
+                errors = index.bulk(new, [build_document(a, f, defs) for a, f in batch])
                 if errors:
                     raise ReindexError(f"{len(errors)} erreur(s) d'indexation, ex. : {errors[0]}")
                 report.indexed += len(batch)

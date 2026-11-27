@@ -10,6 +10,7 @@ import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, s
 import { can, folderPath, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
 import { customMetadataSection } from '../metadata.js';
+import { productionSection } from '../fields.js';
 import { renameControl, versionsSection } from '../versions.js';
 import { decisionNode, encoderNode } from '../decision.js';
 
@@ -119,9 +120,13 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let tokenError = null;
   let preview = { key: null, node: null };   // conservé tant que l'état ne change pas : la vidéo n'est pas relancée
   let custom = { key: null, section: null };  // idem : une saisie en cours survit à l'actualisation automatique
+  let production = { key: null, section: null };   // informations de production : même principe
   let rename = { key: null, control: null };   // renommage en cours : conservé lui aussi
   let versions = null;                         // historique des versions, rechargé quand la version change
   const pivotSettings = await api.pivotSettings(signal).catch(() => null);   // libellés et format attendu
+  let fieldDefs = null;                                                       // schéma des métadonnées descriptives
+  let fieldDefsError = null;
+  try { fieldDefs = await api.metadataFields(signal); } catch (err) { fieldDefsError = err; }
   const msg = h('div', { 'aria-live': 'polite' });
   const loadToken = async () => {
     try { token = await mediaToken(api); tokenError = null; } catch (err) { tokenError = err; }
@@ -132,7 +137,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     if (!isProcessing(asset) || signal.aborted) return;
     timer = setTimeout(async () => {
       if (document.hidden) { schedule(asset); return; }  // pas d'appel inutile si l'onglet est masqué
-      if (custom.section?.editing() || rename.control?.editing() || versions?.busy()) { schedule(asset); return; }  // saisie en cours : pas de rafraîchissement (focus)
+      if (custom.section?.editing() || production.section?.editing() || rename.control?.editing() || versions?.busy()) { schedule(asset); return; }  // saisie en cours : pas de rafraîchissement (focus)
       try {
         const fresh = await api.asset(args.id, signal);
         await loadToken();
@@ -274,6 +279,12 @@ export async function render({ api, state, args, main, signal, navigate }) {
         save: (items) => api.setAssetMetadata(asset.id, items),
         onSaved: (fresh) => { custom.key = JSON.stringify([fresh.custom_metadata || [], canEditMeta]); } }) };
     }
+    const prodKey = JSON.stringify([asset.fields || {}, canEditMeta]);
+    if (fieldDefs && (!production.section || (!production.section.editing() && production.key !== prodKey))) {
+      production = { key: prodKey, section: productionSection({ asset, defs: fieldDefs, canEdit: canEditMeta,
+        save: (values) => api.setAssetFields(asset.id, values),
+        onSaved: (fresh) => { production.key = JSON.stringify([fresh.fields || {}, canEditMeta]); } }) };
+    }
     const refresh = async () => { delay = 4000; await loadToken(); draw(await api.asset(asset.id, signal)); };
     const renameKey = JSON.stringify([asset.title, can(rights, 'edit')]);
     if (!rename.control?.editing() && rename.key !== renameKey) {
@@ -336,6 +347,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
               asset.derivatives.length ? h('a', { href: `#/jobs?asset=${asset.id}` }, 'Voir ses jobs') : null)),
           h('section', { class: 'card', 'aria-labelledby': 'h-tech' }, h('h2', { id: 'h-tech' }, 'Informations techniques'), techInfo))),
       h('section', { 'aria-labelledby': 'h-meta' }, h('h2', { id: 'h-meta' }, 'Métadonnées'),
+        h('div', { class: 'card' }, production.section ? production.section.node
+          : h('p', { class: 'field-error', role: 'alert' }, `Informations de production indisponibles : ${fieldDefsError?.message || 'schéma des champs non chargé'}.`)),
         h('div', { class: 'card' }, custom.section.node),
       ),
       h('section', { 'aria-labelledby': 'h-versions' }, h('h2', { id: 'h-versions' }, `Versions (actuelle : v${asset.file_version || 1})`),
