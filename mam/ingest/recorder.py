@@ -224,7 +224,7 @@ class SourceWorker(threading.Thread):
             reason = "disk_low"
         elif duration is not None and duration >= max_seconds - 1:
             reason = "max_duration"
-        elif size >= max_bytes * 0.98:
+        elif max_bytes and size >= max_bytes * 0.98:
             reason = "max_bytes"
         elif code != 0:
             reason = "error"

@@ -51,7 +51,7 @@ class StreamConnector(ABC):
 
     @abstractmethod
     def capture_args(self, listen_port: int | None, config: dict, secret: str | None,
-                     output_path: str, max_seconds: int, max_bytes: int) -> CaptureSpec:
+                     output_path: str, max_seconds: int, max_bytes: int | None) -> CaptureSpec:
         """Commande d'enregistrement : écoute, attend l'émetteur, enregistre jusqu'à sa déconnexion."""
 
     def diagnose(self, stderr_line: str) -> str | None:

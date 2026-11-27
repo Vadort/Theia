@@ -103,9 +103,16 @@ export function validateSource(v, { creating, protocol }) {
   const minutes = Number(v.max_minutes);
   const maxMinutes = Math.floor(protocol.max_duration_seconds / 60);
   if (!Number.isFinite(minutes) || minutes < 1 || minutes > maxMinutes) errors.max_duration_seconds = `Durée entre 1 et ${maxMinutes} min.`;
-  const gb = Number(v.max_gb);
-  const maxGb = protocol.max_bytes / 1024 ** 3;
-  if (!Number.isFinite(gb) || gb < 0.01 || gb > maxGb) errors.max_bytes = `Taille entre 0,01 et ${maxGb.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} Gio.`;
+  // Taille : facultative (vide = aucune limite), sauf plafond imposé par le serveur (protocol.max_bytes).
+  const gbText = String(v.max_gb ?? '').trim().replace(',', '.');
+  const maxGb = protocol.max_bytes ? protocol.max_bytes / 1024 ** 3 : null;
+  if (gbText || maxGb) {
+    const gb = Number(gbText);
+    if (!gbText || !Number.isFinite(gb) || gb < 0.01 || (maxGb && gb > maxGb)) {
+      errors.max_bytes = maxGb ? `Taille entre 0,01 et ${maxGb.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} Gio.`
+        : 'Taille d’au moins 0,01 Gio, ou champ vide pour ne pas limiter la taille.';
+    }
+  }
   return errors;
 }
 
@@ -202,15 +209,18 @@ export async function render({ api, state, params, main, signal, navigate }) {
       .map(([v, l]) => h('option', { value: String(v), selected: (source?.config?.key_length ?? 16) === v }, l)));
     const minutes = input('max_minutes', { type: 'number', min: '1', step: '1',
       value: String(Math.round((source?.max_duration_seconds ?? protocol.max_duration_seconds) / 60)) });
-    const gb = input('max_gb', { type: 'number', min: '0.01', step: '0.01',
-      value: String(Math.round(((source?.max_bytes ?? protocol.max_bytes) / 1024 ** 3) * 100) / 100) });
+    const sizeLimit = source ? source.max_bytes : protocol.max_bytes;
+    const gb = input('max_gb', { type: 'number', min: '0.01', step: '0.01', placeholder: protocol.max_bytes ? '' : 'Sans limite',
+      value: sizeLimit ? String(Math.round((sizeLimit / 1024 ** 3) * 100) / 100) : '' });
     const advanced = h('details', { class: 'advanced', open: section === 'advanced' },
       h('summary', {}, 'Options SRT avancées (latence, chiffrement, limites)'),
       h('div', { class: 'form-grid' },
         fld('Latence (ms)', latency, '120 ms sur un réseau local ; 500 à 2 000 ms sur Internet ou un réseau instable. Doit correspondre à l’émetteur.'),
         fld('Chiffrement', key, 'AES-128 suffit dans la plupart des cas ; l’émetteur doit utiliser la même longueur de clé.'),
         fld('Durée maximale par enregistrement (min)', minutes, `Au-delà, l’enregistrement s’arrête (maximum ${Math.floor(protocol.max_duration_seconds / 60)} min).`),
-        fld('Taille maximale par enregistrement (Gio)', gb, `Au-delà, l’enregistrement s’arrête (maximum ${formatBytes(protocol.max_bytes)}).`)));
+        fld('Taille maximale par enregistrement (Gio)', gb, protocol.max_bytes
+          ? `Au-delà, l’enregistrement s’arrête (maximum ${formatBytes(protocol.max_bytes)}).`
+          : 'Facultatif : laisser vide pour ne pas limiter la taille. L’enregistrement s’arrête de toute façon, en conservant la partie reçue, si le disque du serveur est presque plein.')));
 
     const testBtn = h('button', { type: 'button', class: 'btn requires-online', id: ids('test') }, icon('check', { size: 15 }), 'Tester la configuration');
     const testResult = h('div', { class: 'test-result', 'aria-live': 'polite' });
@@ -292,7 +302,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       if (!creating && !replacingPass) delete errors.passphrase;
       if (Object.keys(errors).length) { showErrors(errors, 'Source non enregistrée'); return; }
       const payload = { name: name.value.trim(), folder_id: folder.value, enabled: enabled.checked, config: config(v),
-        max_duration_seconds: Math.round(Number(minutes.value) * 60), max_bytes: Math.round(Number(gb.value) * 1024 ** 3) };
+        max_duration_seconds: Math.round(Number(minutes.value) * 60), max_bytes: gb.value.trim() ? Math.round(Number(gb.value) * 1024 ** 3) : 0 };
       if (storageSel.value) { payload.storage_id = storageSel.value; payload.storage_subdir = subdir.value.trim(); }
       else if (!creating && source.storage_id) payload.clear_storage = true;
       // Toute modification autre que le nom relance l'écoute : une réception en cours serait interrompue.
@@ -300,7 +310,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         const onlyName = payload.enabled === source.enabled && payload.folder_id === source.folder_id && !v.passphrase
           && payload.config.port === source.listen_port && payload.config.latency_ms === source.config.latency_ms
           && payload.config.key_length === source.config.key_length && payload.max_duration_seconds === source.max_duration_seconds
-          && payload.max_bytes === source.max_bytes && (payload.storage_id || null) === (source.storage_id || null)
+          && (payload.max_bytes || null) === (source.max_bytes || null) && (payload.storage_id || null) === (source.storage_id || null)
           && (payload.storage_subdir || null) === (source.storage_subdir || null);
         if (!onlyName) {
           const ok = await confirmDialog({ title: `Interrompre la réception de « ${source.name} » ?`,
@@ -429,7 +439,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         h('dt', {}, 'Port'), h('dd', {}, `${s.listen_port}/${(s.transport || 'udp').toUpperCase()}`),
         h('dt', {}, 'Latence'), h('dd', {}, `${s.config.latency_ms} ms`),
         h('dt', {}, 'Chiffrement'), h('dd', {}, `AES-${s.config.key_length * 8}`),
-        h('dt', {}, 'Limites'), h('dd', {}, `${formatDuration(s.max_duration_seconds)} · ${formatBytes(s.max_bytes)} par enregistrement`))];
+        h('dt', {}, 'Limites'), h('dd', {}, `${formatDuration(s.max_duration_seconds)} · ${s.max_bytes ? formatBytes(s.max_bytes) : 'sans limite de taille'} par enregistrement`))];
     }
     return h('li', { class: 'card ingest-source', 'data-source': s.id },
       h('div', { class: 'ingest-head' }, h('h3', {}, s.name), badge(SOURCE_STATES, s.state), h('span', { class: 'proto-chip' }, `${s.protocol_label} · écoute`)),

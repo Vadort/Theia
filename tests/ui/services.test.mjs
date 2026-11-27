@@ -361,18 +361,28 @@ test('API : métadonnées envoyées en PUT avec le jeton', async () => {
 import { fieldErrors } from '../../mam/ui/static/js/api.js';
 import { bitrate, refreshDelay as ingestDelay, validateSource } from '../../mam/ui/static/js/views/ingest.js';
 
-const SRT = { protocol: 'srt', port_min: 9000, port_max: 9003, max_duration_seconds: 14400, max_bytes: 4 * 1024 ** 3 };
+const SRT = { protocol: 'srt', port_min: 9000, port_max: 9003, max_duration_seconds: 43200, max_bytes: null };
+const SRT_CAPPED = { ...SRT, max_bytes: 4 * 1024 ** 3 };
 const okSource = { name: 'Plateau A', folder_id: 'f1', port: '9000', latency_ms: '120', passphrase: 'phrase-secrete-42', max_minutes: '60', max_gb: '2' };
 
 test('ingest : formulaire valide, puis erreurs par champ', () => {
   assert.deepEqual(validateSource(okSource, { creating: true, protocol: SRT }), {});
   const e = validateSource({ ...okSource, name: ' ', folder_id: '', port: '8999', latency_ms: '5', passphrase: 'court',
-    max_minutes: '500', max_gb: '5' }, { creating: true, protocol: SRT });
+    max_minutes: '800', max_gb: '5' }, { creating: true, protocol: SRT_CAPPED });
   assert.deepEqual(Object.keys(e).sort(), ['folder_id', 'latency_ms', 'max_bytes', 'max_duration_seconds', 'name', 'passphrase', 'port']);
   assert.match(validateSource({ ...okSource, passphrase: 'phrase accentuée é' }, { creating: true, protocol: SRT }).passphrase, /ASCII/);
   // modification : phrase vide = conservée ; création : obligatoire
   assert.deepEqual(validateSource({ ...okSource, passphrase: '' }, { creating: false, protocol: SRT }), {});
   assert.ok(validateSource({ ...okSource, passphrase: '' }, { creating: true, protocol: SRT }).passphrase);
+});
+
+test('ingest : taille facultative (vide = sans limite), durée jusqu’à 12 h', () => {
+  assert.deepEqual(validateSource({ ...okSource, max_gb: '' }, { creating: true, protocol: SRT }), {});
+  assert.deepEqual(validateSource({ ...okSource, max_gb: '500' }, { creating: true, protocol: SRT }), {});   // au-delà de 4 Gio
+  assert.deepEqual(validateSource({ ...okSource, max_minutes: '720' }, { creating: true, protocol: SRT }), {});
+  assert.ok(validateSource({ ...okSource, max_minutes: '721' }, { creating: true, protocol: SRT }).max_duration_seconds);
+  assert.ok(validateSource({ ...okSource, max_gb: '0' }, { creating: true, protocol: SRT }).max_bytes);
+  assert.ok(validateSource({ ...okSource, max_gb: '' }, { creating: true, protocol: SRT_CAPPED }).max_bytes);  // plafond serveur
 });
 
 test('ingest : débit, rythme d’actualisation', () => {

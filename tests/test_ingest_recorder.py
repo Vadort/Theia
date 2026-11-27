@@ -199,6 +199,16 @@ def test_limits_reported(env):
     assert sorted(r.end_reason for r in recordings(Session)) == ["max_bytes", "max_duration"]
 
 
+def test_srt_capture_without_size_limit():
+    """Aucune limite de taille : pas d'option -fs ; la durée maximale (-t) reste appliquée."""
+    srt = get_connector("srt")
+    cfg = {"latency_ms": 120, "key_length": 16}
+    args = srt.capture_args(9000, cfg, "phrase-secrete-42", "/ingest/r/stream.ts", 12 * 3600, None).args
+    assert "-fs" not in args and args[args.index("-t") + 1] == str(12 * 3600)
+    capped = srt.capture_args(9000, cfg, "phrase-secrete-42", "/ingest/r/stream.ts", 3600, 3000).args
+    assert capped[capped.index("-fs") + 1] == "3000"
+
+
 def test_low_disk_space(env):
     rec, Session, _, _, ids, procs, _, free = env
     free["bytes"] = 10                                    # avant l'écoute : refus, pas de processus lancé

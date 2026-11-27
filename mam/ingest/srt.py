@@ -58,7 +58,8 @@ class SrtConnector(StreamConnector):
                 # signalée environ 1,5 s après la connexion au lieu de 5 s, sans perdre de piste.
                 "-analyzeduration", "1000000", "-probesize", "5000000",
                 "-i", f"srt://0.0.0.0:{int(listen_port)}",
-                "-map", "0", "-c", "copy", "-t", str(int(max_seconds)), "-fs", str(int(max_bytes)),
+                "-map", "0", "-c", "copy", "-t", str(int(max_seconds)),
+                *(["-fs", str(int(max_bytes))] if max_bytes else []),
                 # Écriture au fil de l'eau (à chaque trame) : le fichier grossit en continu, ce qui permet au
                 # proxy en direct de le suivre (sinon blocs de 256 Ko : jusqu'à ~10 s d'attente à bas débit).
                 "-flush_packets", "1", "-f", "mpegts", output_path]

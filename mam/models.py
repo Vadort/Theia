@@ -409,7 +409,7 @@ class IngestSource(Base):
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     secret: Mapped[str | None] = mapped_column(Text)
     max_duration_seconds: Mapped[int] = mapped_column(Integer)
-    max_bytes: Mapped[int] = mapped_column(BigInteger)
+    max_bytes: Mapped[int | None] = mapped_column(BigInteger)  # None : pas de limite de taille
     # +1 à chaque modification : le service relance l'écoute avec la nouvelle configuration.
     revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # État écrit par le service d'enregistrement : stopped | listening | receiving | error

@@ -58,7 +58,8 @@ class SourceIn(BaseModel):
     folder_id: uuid.UUID
     enabled: bool = True
     max_duration_seconds: int | None = Field(None, description="défaut et maximum : INGEST_MAX_DURATION_SECONDS")
-    max_bytes: int | None = Field(None, description="défaut et maximum : INGEST_MAX_BYTES")
+    max_bytes: int | None = Field(None, description="taille maximale d'un enregistrement ; absent ou 0 : aucune limite "
+                                  "(sauf plafond INGEST_MAX_BYTES s'il est défini)")
     config: dict[str, Any] = Field(default_factory=dict, description="paramètres du protocole (SRT : port, latency_ms, key_length, passphrase)")
     storage_id: uuid.UUID | None = Field(None, description="écrire les fichiers reçus sur ce stockage SMB/NFS (en écriture)")
     storage_subdir: str | None = Field(None, max_length=200)
@@ -69,7 +70,7 @@ class SourcePatch(BaseModel):
     folder_id: uuid.UUID | None = None
     enabled: bool | None = None
     max_duration_seconds: int | None = None
-    max_bytes: int | None = None
+    max_bytes: int | None = Field(None, description="0 : retirer la limite de taille")
     config: dict[str, Any] | None = None
     storage_id: uuid.UUID | None = None
     storage_subdir: str | None = Field(None, max_length=200)
@@ -136,7 +137,7 @@ class ProtocolOut(BaseModel):
     port_min: int
     port_max: int
     max_duration_seconds: int
-    max_bytes: int
+    max_bytes: int | None = Field(description="plafond de taille ; null : aucune limite")
 
 
 class RecordingOut(BaseModel):
@@ -211,14 +212,17 @@ def _source_out(db: Session, s: IngestSource, rights: frozenset, admin: bool, on
     return out
 
 
-def _limits(duration: int | None, size: int | None) -> tuple[int, int]:
+def _limits(duration: int | None, size: int | None) -> tuple[int, int | None]:
+    """Durée : défaut et maximum INGEST_MAX_DURATION_SECONDS. Taille : None ou 0 = aucune limite, sauf plafond
+    INGEST_MAX_BYTES (> 0) qui s'applique alors."""
     s = get_settings()
     duration = s.ingest_max_duration_seconds if duration is None else duration
-    size = s.ingest_max_bytes if size is None else size
+    cap = s.ingest_max_bytes or None
+    size = size or cap
     if not 10 <= duration <= s.ingest_max_duration_seconds:
         raise field_error(["max_duration_seconds"], f"durée maximale entre 10 s et {s.ingest_max_duration_seconds} s")
-    if not 1024 ** 2 <= size <= s.ingest_max_bytes:
-        raise field_error(["max_bytes"], f"taille maximale entre 1 Mio et {s.ingest_max_bytes} octets")
+    if size is not None and not 1024 ** 2 <= size <= (cap or 2 ** 62):
+        raise field_error(["max_bytes"], f"taille maximale entre 1 Mio et {cap} octets" if cap else "taille maximale d'au moins 1 Mio")
     return duration, size
 
 
@@ -277,7 +281,7 @@ def list_protocols(principal: Annotated[Principal, Depends(require_scope("read")
     lo, hi = port_range()
     s = get_settings()
     return [ProtocolOut(protocol=c.protocol, label=c.label, transport=c.transport, port_min=lo, port_max=hi,
-                        max_duration_seconds=s.ingest_max_duration_seconds, max_bytes=s.ingest_max_bytes)
+                        max_duration_seconds=s.ingest_max_duration_seconds, max_bytes=s.ingest_max_bytes or None)
             for c in protocols()]
 
 

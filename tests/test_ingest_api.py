@@ -90,7 +90,8 @@ def test_service_online_from_heartbeat(world):
     ({"name": "a\x00b"}, "name"),
     ({"folder_id": str(uuid.uuid4())}, "folder_id"),
     ({"max_duration_seconds": 5}, "max_duration_seconds"),
-    ({"max_bytes": 10 ** 15}, "max_bytes"),
+    ({"max_bytes": 1000}, "max_bytes"),                                          # moins de 1 Mio
+    ({"max_duration_seconds": 12 * 3600 + 1}, "max_duration_seconds"),           # au-delà de 12 h
 ])
 def test_invalid_source_refused(world, over, field):
     client, Session, _, folders, login = world
@@ -234,3 +235,21 @@ def test_protocols_listed(world):
     client, _, _, _, login = world
     p = client.get("/ingest/protocols", headers=login("lecteur")).json()
     assert p[0]["protocol"] == "srt" and p[0]["transport"] == "udp" and (p[0]["port_min"], p[0]["port_max"]) == (9000, 9003)
+
+
+def test_recording_limits_no_size_limit_by_default_and_12_hours(world, monkeypatch):
+    """Pas de limite de taille par défaut (ni 4 Gio) ; durée maximale par défaut et plafond : 12 h. Une limite de
+    taille reste possible par source et se retire avec 0 ; un plafond INGEST_MAX_BYTES (> 0) s'applique s'il est défini."""
+    client, Session, _, folders, login = world
+    h = login("admin")
+    [proto] = client.get("/ingest/protocols", headers=h).json()
+    assert proto["max_duration_seconds"] == 12 * 3600 and proto["max_bytes"] is None
+    src = client.post("/ingest/sources", headers=h, json=body(folders["direct"])).json()
+    assert src["max_duration_seconds"] == 12 * 3600 and src["max_bytes"] is None
+    r = client.patch(f"/ingest/sources/{src['id']}", headers=h, json={"max_bytes": 50 * 1024 ** 3})   # 50 Gio, au-delà de 4 Gio
+    assert r.status_code == 200 and r.json()["max_bytes"] == 50 * 1024 ** 3
+    r = client.patch(f"/ingest/sources/{src['id']}", headers=h, json={"max_bytes": 0})
+    assert r.status_code == 200 and r.json()["max_bytes"] is None
+    monkeypatch.setenv("INGEST_MAX_BYTES", str(4 * 1024 ** 3))
+    r = client.patch(f"/ingest/sources/{src['id']}", headers=h, json={"max_bytes": 5 * 1024 ** 3})
+    assert r.status_code == 422 and "max_bytes" in r.json()["detail"][0]["loc"]
