@@ -344,3 +344,30 @@ def test_real_fallback_produces_a_complete_valid_proxy(env, tmp_path, monkeypatc
     assert web_playback_problem(info, str(out)) is None and abs(float(info["format"]["duration"]) - 4.0) < 0.5
     decode = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-f", "null", "-"], capture_output=True, text=True)
     assert decode.returncode == 0 and decode.stderr.strip() == ""      # décodable de bout en bout, sans erreur
+
+
+def test_container_refused_at_start_is_removed_immediately():
+    """GPU demandé sur un hôte sans runtime NVIDIA : Docker crée le conteneur puis refuse de le démarrer. Il est
+    supprimé aussitôt, sans occuper une des 8 places jusqu'au nettoyage périodique."""
+    from mam.launcher.main import DockerBackend
+
+    class Api:
+        removed = []
+
+        def create_host_config(self, **kw):
+            return kw
+
+        def create_container(self, *a, **kw):
+            return {"Id": "c1"}
+
+        def start(self, cid):
+            raise RuntimeError('could not select device driver "nvidia" with capabilities: [[gpu]]')
+
+        def remove_container(self, cid, force=False):
+            self.removed.append((cid, force))
+    backend = DockerBackend.__new__(DockerBackend)
+    backend.api = Api()
+    spec = {"image": "i", "command": [], "entrypoint": ["ffmpeg"], "user": "10001", "labels": {}, "host_config": {}}
+    with pytest.raises(RuntimeError):
+        backend.run("n", spec)
+    assert backend.api.removed == [("c1", True)]

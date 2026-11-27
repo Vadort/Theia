@@ -99,7 +99,13 @@ class DockerBackend:
         container = self.api.create_container(spec["image"], command=spec["command"], entrypoint=spec["entrypoint"],
                                               user=spec["user"], labels=spec["labels"], host_config=host, name=name,
                                               network_disabled=True, environment=spec.get("environment"))
-        self.api.start(container["Id"])
+        try:
+            self.api.start(container["Id"])
+        except Exception:
+            # Démarrage refusé (ex. GPU demandé sans runtime NVIDIA) : jamais de conteneur « Created » qui occuperait
+            # une place jusqu'au nettoyage périodique.
+            self.api.remove_container(container["Id"], force=True)
+            raise
         return container["Id"]
 
     def stdout_lines(self, container_id: str):
