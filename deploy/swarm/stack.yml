@@ -220,7 +220,8 @@ services:
     command: python -m mam.transcoder.worker
     volumes:
       - ffmpegwork:/work            # sous-dossier par job, monté aussi dans le conteneur FFmpeg du job
-      - *storages
+      # Écriture : envois « Send to » vers les stockages de playout (ply) ; les sources indexées ne sont jamais écrites.
+      - {type: bind, source: "${MAM_STORAGE_ROOT:-/srv/mam/storages}", target: /storages, bind: {propagation: rslave}}
     networks: [backend]
     stop_grace_period: 120s         # laisse finir la tâche en cours ; sinon elle est reprise par la file
     deploy:

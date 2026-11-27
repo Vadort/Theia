@@ -791,3 +791,28 @@ test('identité Theia : nom et accroche de l’écran de connexion', async () =>
   // planète Theia, croissant éclairé, Lune plus petite que la planète
   assert.ok(LOGO_SHAPES.crescent.startsWith('M') && LOGO_SHAPES.planet.r > LOGO_SHAPES.moon.r);
 });
+
+// --- Send to : contrôles et libellés ------------------------------------------------------------------
+test('send to : nom de fichier contrôlé comme par l’API, libellés de la source et des destinations', async () => {
+  const { filenameProblem, sourceText, targetLabel } = await import('../../mam/ui/static/js/send.js');
+  assert.equal(filenameProblem('JT 13h - ouverture.mxf'), null);
+  assert.equal(filenameProblem('Sujet été (v2).mxf'), null);
+  for (const bad of ['', '   ', '.cache', 'a/b.mxf', '..\\x', 'x'.repeat(201)]) assert.ok(filenameProblem(bad), bad);
+  assert.match(sourceText({ state: 'ready', label: 'format pivot MXF', size_bytes: 1024 ** 2 }), /^Fichier envoyé : format pivot MXF \(1/);
+  assert.match(sourceText({ state: 'wait', label: 'format pivot MXF à produire' }), /démarrera automatiquement/);
+  assert.match(sourceText({ state: 'failed', label: 'format pivot MXF en échec : x' }), /^Format pivot MXF en échec/);
+  assert.match(targetLabel({ name: 'Playout A', protocol: 'smb', state: 'mounted', free_bytes: 2 * 1024 ** 3 }), /^Playout A — SMB · 2/);
+  assert.match(targetLabel({ name: 'Playout B', protocol: 'nfs', state: 'error', free_bytes: null }), /non monté/);
+});
+
+test('stockages : mode playout (étiquette ply) dans le formulaire', async () => {
+  const { MODES, storageMode, storageTags } = await import('../../mam/ui/static/js/views/storages.js');
+  assert.deepEqual(MODES.map(([v]) => v), ['ro', 'rw', 'ply']);
+  assert.equal(storageMode(null), 'ro');
+  assert.equal(storageMode({ read_only: true }), 'ro');
+  assert.equal(storageMode({ read_only: false }), 'rw');
+  assert.equal(storageMode({ read_only: false, playout: true, tags: ['ply'] }), 'ply');
+  assert.deepEqual(storageTags(['archive'], true), ['archive', 'ply']);
+  assert.deepEqual(storageTags(['archive', 'ply'], false), ['archive']);
+  assert.deepEqual(storageTags(undefined, true), ['ply']);
+});

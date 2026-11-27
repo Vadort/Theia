@@ -49,6 +49,8 @@ class Settings:
     # disque du dossier de travail, moins PROXY_MIN_FREE_BYTES gardés libres (le disque n'est jamais rempli).
     max_derivative_bytes: int = field(default_factory=lambda: int(_env("MAX_DERIVATIVE_BYTES", str(200 * 1024 * 1024))))
     proxy_min_free_bytes: int = field(default_factory=lambda: int(_env("PROXY_MIN_FREE_BYTES", str(1024 ** 3))))
+    # Envois « Send to » simultanés par réplica du transcoder (copies vers les stockages de playout, sans FFmpeg).
+    send_concurrency: int = field(default_factory=lambda: int(_env("SEND_CONCURRENCY", "2")))
     thumbnail_width: int = field(default_factory=lambda: int(_env("THUMBNAIL_WIDTH", "320")))
     proxy_max_height: int = field(default_factory=lambda: int(_env("PROXY_MAX_HEIGHT", "720")))
     proxy_video_codec: str = field(default_factory=lambda: _env("PROXY_VIDEO_CODEC", "libx264"))

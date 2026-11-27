@@ -25,7 +25,7 @@ from mam.api.deps import audit_event, get_db, require_admin, require_scope
 from mam.api.ingest_routes import field_error, _clean_name
 from mam.auth import Principal
 from mam.config import get_settings
-from mam.models import Asset, Folder, IngestSource, Storage, StoragePendingFile, StorageScan
+from mam.models import PLAYOUT_TAG, Asset, Folder, IngestSource, SendJob, Storage, StoragePendingFile, StorageScan
 from mam.permissions import Right, folder_rights_map
 from mam.queue import TaskQueue, get_queue
 from mam.storages import MOUNTER_HEARTBEAT_KEY
@@ -58,6 +58,8 @@ class StorageIn(BaseModel):
     scan_interval_minutes: int = Field(60, ge=0, le=10080)
     watch_enabled: bool = Field(False, description="surveillance (watch folder) : nouveaux et modifiés indexés automatiquement")
     watch_interval_seconds: int = Field(120, ge=60, le=86400, description="intervalle entre deux scans de surveillance")
+    tags: list[str] = Field(default_factory=list, description="étiquettes ; « ply » : stockage de playout (destination "
+                            "« Send to », jamais indexé ni surveillé, doit être en écriture)")
 
 
 class StoragePatch(BaseModel):
@@ -73,6 +75,7 @@ class StoragePatch(BaseModel):
     scan_paused: bool | None = Field(None, description="true : indexation en pause (scan en cours arrêté, plus de scan automatique)")
     watch_enabled: bool | None = Field(None, description="true : surveillance (scan initial, puis scans rapprochés)")
     watch_interval_seconds: int | None = Field(None, ge=60, le=86400)
+    tags: list[str] | None = Field(None, description="remplace les étiquettes ; « ply » : stockage de playout")
 
 
 class StorageTestIn(BaseModel):
@@ -144,6 +147,8 @@ class StorageOut(BaseModel):
     watch_enabled: bool = False
     watch_interval_seconds: int = 120
     watch: WatchStatus | None = None
+    tags: list[str] = Field(default_factory=list)
+    playout: bool = Field(False, description="étiquette ply : destination « Send to », ni indexé ni surveillé")
     assets: int = Field(description="médias indexés depuis ce stockage")
     missing: int = Field(description="médias dont le fichier est absent au dernier scan")
     last_scan: ScanOut | None = None
@@ -234,7 +239,7 @@ def _out(db: Session, s: Storage, admin: bool, online: bool) -> StorageOut:
                      total_bytes=s.total_bytes, free_bytes=s.free_bytes, last_scan_at=s.last_scan_at,
                      scan_interval_minutes=s.scan_interval_minutes, scan_paused=bool(s.scan_paused),
                      watch_enabled=bool(s.watch_enabled), watch_interval_seconds=s.watch_interval_seconds or 120,
-                     watch=_watch(db, s, state, last),
+                     watch=_watch(db, s, state, last), tags=list(s.tags or []), playout=s.is_playout,
                      assets=counts[0], missing=counts[1],
                      last_scan=_scan_out(last), can_manage=admin)
     if admin:
@@ -255,6 +260,39 @@ def _folder(db: Session, folder_id: uuid.UUID) -> Folder:
     if folder is None:
         raise field_error(["folder_id"], "dossier introuvable")
     return folder
+
+
+TAG_RE = __import__("re").compile(r"[a-z0-9][a-z0-9_-]{0,19}")
+
+
+def _tags(value: list[str]) -> list[str]:
+    tags: list[str] = []
+    for raw in value:
+        tag = (raw or "").strip().lower()
+        if not TAG_RE.fullmatch(tag):
+            raise field_error(["tags"], f"étiquette invalide : « {raw} » (lettres minuscules, chiffres, - et _ ; 20 caractères au plus)")
+        if tag not in tags:
+            tags.append(tag)
+    if len(tags) > 10:
+        raise field_error(["tags"], "10 étiquettes au plus")
+    return tags
+
+
+def _playout_rules(read_only: bool, watch_enabled: bool) -> None:
+    """Un stockage de playout reçoit les envois « Send to » : en écriture, jamais surveillé (ni indexé)."""
+    if read_only:
+        raise field_error(["read_only"], "un stockage de playout (ply) doit être en écriture pour recevoir les envois")
+    if watch_enabled:
+        raise field_error(["watch_enabled"], "un stockage de playout (ply) n'est jamais surveillé ni indexé")
+
+
+def _stop_indexing(db: Session, s: Storage) -> None:
+    """Passage en playout : surveillance coupée, scans en attente annulés, fichiers en attente oubliés."""
+    s.watch_enabled, s.watch_since, s.scan_interval_minutes = False, None, 0
+    for scan in db.scalars(select(StorageScan).where(StorageScan.storage_id == s.id, StorageScan.status == "pending")):
+        scan.status, scan.error = "cancelled", "stockage de playout (ply) : jamais indexé"
+    for p in db.scalars(select(StoragePendingFile).where(StoragePendingFile.storage_id == s.id)):
+        db.delete(p)
 
 
 def _get(db: Session, storage_id: uuid.UUID) -> Storage:
@@ -299,11 +337,15 @@ def create_storage(body: StorageIn, db: Annotated[Session, Depends(get_db)], que
         raise field_error(["password"], "mot de passe obligatoire avec un identifiant SMB")
     if spec.protocol == "nfs" and body.password:
         raise field_error(["password"], "NFS n'utilise pas de mot de passe (accès selon l'adresse du serveur Theia)")
+    tags = _tags(body.tags)
+    playout = PLAYOUT_TAG in tags
+    if playout:
+        _playout_rules(spec.read_only, body.watch_enabled)
     if db.scalar(select(func.count()).select_from(Storage)) >= get_settings().storage_max_storages:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{get_settings().storage_max_storages} stockages au plus")
     s = Storage(id=uuid.uuid4(), name=name, protocol=spec.protocol, host=spec.host, share=spec.share, options=spec.options,
                 read_only=spec.read_only, enabled=body.enabled, folder_id=folder.id,
-                scan_interval_minutes=body.scan_interval_minutes, created_by=principal.user.id,
+                scan_interval_minutes=0 if playout else body.scan_interval_minutes, created_by=principal.user.id, tags=tags,
                 watch_enabled=body.watch_enabled, watch_interval_seconds=body.watch_interval_seconds,
                 watch_since=datetime.now(timezone.utc) if body.watch_enabled else None,
                 credentials_set=bool(username))
@@ -322,7 +364,7 @@ def create_storage(body: StorageIn, db: Annotated[Session, Depends(get_db)], que
             _forget(mounter, s.id)
         raise field_error(["name"], "un stockage porte déjà ce nom", 409) from None
     audit_event(db, "storage_created", user_id=str(principal.user.id), target_type="storage", target_id=str(s.id),
-                protocol=s.protocol, read_only=s.read_only, folder_id=str(folder.id))
+                protocol=s.protocol, read_only=s.read_only, folder_id=str(folder.id), tags=tags)
     return _out(db, s, True, service_online(queue))
 
 
@@ -341,6 +383,18 @@ def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Sess
     """Modifie un stockage : connexion, dossier cible, indexation (pause), surveillance (watch folder)."""
     s = _get(db, storage_id)
     changed: list[str] = []
+    tags = _tags(body.tags) if body.tags is not None else list(s.tags or [])
+    playout = PLAYOUT_TAG in tags
+    if playout:
+        _playout_rules(body.read_only if body.read_only is not None else s.read_only, bool(body.watch_enabled))
+        if not s.is_playout and db.scalar(select(IngestSource.id).where(IngestSource.storage_id == s.id).limit(1)):
+            raise field_error(["tags"], "une source d'ingest écrit sur ce stockage (fichiers indexés automatiquement) : "
+                                        "il ne peut pas devenir un stockage de playout", 409)
+    if tags != list(s.tags or []):
+        s.tags = tags
+        changed.append("tags")
+        if playout:
+            _stop_indexing(db, s)
     if body.name is not None and _clean_name(body.name) != s.name:
         s.name = _clean_name(body.name)
         changed.append("name")
@@ -375,6 +429,8 @@ def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Sess
     if body.folder_id is not None and body.folder_id != s.folder_id:
         s.folder_id = _folder(db, body.folder_id).id   # nouveaux médias seulement ; les existants restent classés
         changed.append("folder_id")
+    if body.scan_interval_minutes is not None and playout and body.scan_interval_minutes > 0:
+        raise field_error(["scan_interval_minutes"], "un stockage de playout (ply) n'est jamais indexé")
     if body.scan_interval_minutes is not None and body.scan_interval_minutes != s.scan_interval_minutes:
         s.scan_interval_minutes = body.scan_interval_minutes
         changed.append("scan_interval")
@@ -423,6 +479,8 @@ def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
                             f"{n} média(s) indexé(s) depuis ce stockage : désactivez-le plutôt (les fichiers ne sont jamais supprimés)")
     if db.scalar(select(IngestSource.id).where(IngestSource.storage_id == s.id).limit(1)):
         raise HTTPException(status.HTTP_409_CONFLICT, "une source d'ingest écrit sur ce stockage : changez d'abord sa destination")
+    if db.scalar(select(SendJob.id).where(SendJob.storage_id == s.id, SendJob.status.in_(("pending", "processing"))).limit(1)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "un envoi « Send to » vers ce stockage est en attente ou en cours")
     name = s.name
     db.delete(s)
     db.commit()
@@ -437,6 +495,8 @@ def request_scan(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                  principal: Annotated[Principal, Depends(require_admin)]) -> ScanOut:
     """Indexe les médias déjà présents et réconcilie (ajouts, modifications, suppressions hors de Theia)."""
     s = _get(db, storage_id)
+    if s.is_playout:
+        raise HTTPException(status.HTTP_409_CONFLICT, "stockage de playout (ply) : jamais indexé par Theia")
     if not s.enabled or s.state != "mounted":
         raise HTTPException(status.HTTP_409_CONFLICT, "stockage non monté : scan impossible pour l'instant")
     busy = db.scalar(select(StorageScan).where(StorageScan.storage_id == s.id,

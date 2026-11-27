@@ -491,6 +491,8 @@ class Storage(Base):
     watch_interval_seconds: Mapped[int] = mapped_column(Integer, default=120, server_default="120")
     watch_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # Étiquettes. « ply » (playout) : stockage de destination pour « Send to », jamais indexé ni surveillé.
+    tags: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     # Écrits par le service de montage : unmounted | mounted | error
     state: Mapped[str] = mapped_column(String(16), default="unmounted", server_default="unmounted")
     state_message: Mapped[str | None] = mapped_column(Text)
@@ -506,6 +508,45 @@ class Storage(Base):
     )
 
     folder: Mapped["Folder"] = relationship()
+
+    @property
+    def is_playout(self) -> bool:
+        return PLAYOUT_TAG in (self.tags or [])
+
+
+PLAYOUT_TAG = "ply"
+
+
+class SendJob(Base):
+    """Envoi d'un média vers un stockage de playout (« Send to ») : copie du pivot (ou de l'original quand il est
+    conforme ou qu'aucun format pivot n'est configuré) sous `storage_subdir/filename`. File en base : réclamée par le
+    service transcoder (mise à jour conditionnelle, sans doublon entre réplicas), reprise si le service s'arrête.
+
+    status : pending (en attente, éventuellement du format pivot) | processing | done | failed."""
+
+    __tablename__ = "send_jobs"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), index=True)
+    # Historique supprimé avec la configuration du stockage (refusé tant qu'un envoi est actif).
+    storage_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("storages.id", ondelete="CASCADE"), index=True)
+    storage_subdir: Mapped[str | None] = mapped_column(String(200))
+    filename: Mapped[str] = mapped_column(String(200))
+    overwrite: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    status: Mapped[str] = mapped_column(String(16), index=True, default="pending", server_default="pending")
+    detail: Mapped[str | None] = mapped_column(Text)              # étape lisible (« en attente du format pivot »…)
+    source: Mapped[str | None] = mapped_column(String(16))         # pivot | original (fixé à l'envoi)
+    source_label: Mapped[str | None] = mapped_column(String(200))
+    bytes_total: Mapped[int | None] = mapped_column(BigInteger)
+    bytes_done: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[uuid.UUID | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 class StorageScan(Base):

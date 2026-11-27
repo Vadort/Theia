@@ -252,6 +252,9 @@ def _target_storage(db: Session, storage_id: uuid.UUID | None, subdir: str | Non
         raise field_error(["storage_id"], "stockage introuvable")
     if storage.read_only:
         raise field_error(["storage_id"], "stockage en lecture seule : l'ingest ne peut pas y écrire")
+    if storage.is_playout:
+        raise field_error(["storage_id"], "stockage de playout (ply) : jamais indexé, il ne peut pas recevoir un ingest "
+                                          "(les fichiers reçus doivent être indexés dans la médiathèque)")
     try:
         return storage.id, validate_subdir(subdir, "storage_subdir")
     except SpecError as exc:

@@ -5,13 +5,14 @@
 const TOKEN_KEY = 'mam.session';
 
 export class ApiError extends Error {
-  constructor(kind, status, message, retryAfter = null, fields = null) {
+  constructor(kind, status, message, retryAfter = null, fields = null, info = null) {
     super(message);
     this.name = 'ApiError';
     this.kind = kind;            // unauthorized | forbidden | not_found | conflict | validation |
     this.status = status;        // too_large | rate_limited | unavailable | network | server
     this.retryAfter = retryAfter;
     this.fields = fields;        // erreurs de validation par champ : { nom_du_champ: message } (ou null)
+    this.info = info;            // détail structuré de l'API ({ code, message, suggestion… }) ou null
   }
 }
 
@@ -45,6 +46,9 @@ export function messageFromBody(kind, body) {
   const detail = body && body.detail;
   if (typeof detail === 'string' && detail && kind !== 'server') {
     return detail.charAt(0).toUpperCase() + detail.slice(1) + (detail.endsWith('.') ? '' : '.');
+  }
+  if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string') {
+    return messageFromBody(kind, { detail: detail.message });
   }
   if (Array.isArray(detail) && detail.length) {
     const parts = detail.map((d) => {
@@ -104,7 +108,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     if (kind === 'rate_limited' && retryAfter) {
       message = `Trop de tentatives. Réessayez dans ${Math.ceil(retryAfter / 60)} min.`;
     }
-    return new ApiError(kind, res.status, message, retryAfter, fieldErrors(body));
+    const info = body && body.detail && typeof body.detail === 'object' && !Array.isArray(body.detail) ? body.detail : null;
+    return new ApiError(kind, res.status, message, retryAfter, fieldErrors(body), info);
   }
 
   async function request(method, path, { query, json, form, signal, raw = false } = {}) {
@@ -234,6 +239,10 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     testStorage: (body) => request('POST', '/storages/test', { json: body }),
     storageScans: (id, signal) => request('GET', `/storages/${id}/scans`, { query: { limit: 5 }, signal }),
     browseStorage: (id, path, signal) => request('GET', `/storages/${id}/browse`, { query: { path }, signal }),
+    sendOptions: (assetId, signal) => request('GET', `/assets/${assetId}/send-options`, { signal }),
+    sendAsset: (assetId, body) => request('POST', `/assets/${assetId}/sends`, { json: body }),
+    assetSends: (assetId, signal) => request('GET', `/assets/${assetId}/sends`, { signal }),
+    retrySend: (sendId, body = {}) => request('POST', `/sends/${sendId}/retry`, { json: body }),
     retryJob: (id) => request('POST', `/jobs/${id}/retry`),
     regenerateDerivative: (id, kind, replace = false) =>
       request('POST', `/assets/${id}/derivatives/${kind}/regenerate`, { json: { replace } }),

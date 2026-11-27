@@ -51,6 +51,7 @@ Dockerfile, docker-compose*.yml (développement), alembic.ini, pyproject.toml, .
 | `FFMPEG_THREADS` | threads par processus FFmpeg (défaut 2) |
 | `FFMPEG_TIMEOUT_SECONDS` | durée maximale d'un job FFmpeg **court** (vignette ; défaut 600) ; au-delà la tâche est retentée. Ne s'applique plus aux proxys ni au format pivot |
 | `MAX_DERIVATIVE_BYTES` | taille maximale d'une vignette (défaut 209715200 = 200 Mo) ; au-delà, échec définitif. Ne s'applique pas aux proxys |
+| `SEND_CONCURRENCY` | envois « Send to » simultanés par réplica du transcoder (défaut 2) : copies vers les stockages de playout, sans place FFmpeg |
 | `PROXY_MIN_FREE_BYTES` | espace disque toujours gardé libre dans le dossier de travail FFmpeg (défaut 1073741824 = 1 Go). Un proxy n'a pas de taille fixe : il peut utiliser l'espace libre restant. Moins que cette réserve au départ, ou proxy arrêté faute d'espace : échec clair (« espace disque »), aucun fichier partiel publié ; libérer de l'espace puis relancer le job |
 | `THUMBNAIL_WIDTH` | largeur maximale de la vignette JPEG (défaut 320) |
 | `PROXY_MAX_HEIGHT` / `PROXY_VIDEO_CODEC` / `PROXY_CRF` / `PROXY_PRESET` / `PROXY_AUDIO_BITRATE` | profil du proxy MP4 H.264 (défauts 720, libx264, 28, veryfast, 128k). `PROXY_VIDEO_CODEC` n'accepte que `libx264` (proxys toujours en H.264) et `PROXY_MAX_HEIGHT` est compris entre 144 et 1080 ; une autre valeur empêche le transcoder de démarrer |
@@ -705,7 +706,9 @@ NAS (SMB/NFS) ◀── mount ── storage-mounter (seul service privilégié)
                                 │ STORAGE_HOST_ROOT/<id>  (propagation rshared → rslave)
           ┌─────────────────────┼──────────────────────┬────────────────────┐
          api (lecture : aperçu,  indexer + scanner     transcoder            ingest (écriture :
-         téléchargement)         (scan, ffprobe)       (vignette, proxy)     fichiers reçus)
+         téléchargement)         (scan, ffprobe)       (vignette, proxy ;    fichiers reçus)
+                                                       écriture : Send to
+                                                       vers les ply)
 ```
 
 | Point | Comportement |
@@ -741,6 +744,28 @@ Délai de détection : un changement fait **directement sur le NAS** (hors SMB) 
 Mise en place : `MOUNTER_TOKEN` (secret) dans `.env` ; noyau avec les modules `cifs` et `nfs` (Ubuntu : présents) ; rien à installer sur l'hôte. NFS : l'export doit autoriser l'adresse du serveur Theia et les fichiers être lisibles par l'utilisateur 10001 (ou par tous) ; en écriture, inscriptibles par 10001. Les montages restent actifs sur l'hôte si le service s'arrête (les autres services gardent l'accès) ; `umount STORAGE_HOST_ROOT/*` les retire. **Docker Swarm** : storage-mounter tourne avec Compose sur le nœud média, rattaché au réseau de la pile (Swarm refuse `CAP_SYS_ADMIN` et la levée d'AppArmor) : `deploy/swarm/node/storage-mounter.yml`, `scripts/swarm.sh mounter`.
 
 Serveurs de **test** (jamais en production, non publiés) : `SMB_TEST_PASSWORD=… docker compose -f docker-compose.yml -f docker-compose.storage-test.yml up -d samba-test nfs-test`, puis déclarer `//samba-test/videos` (compte `mamtest`) et `nfs-test:/export` dans le menu Stockage.
+
+## Send to (envoi vers le playout)
+
+Depuis la fiche d'un média, **Send to** copie le média vers un **stockage de playout** : un stockage SMB ou NFS
+ajouté dans **Stockage** avec l'utilisation « **Playout (étiquette `ply`)** ».
+
+| Point | Comportement |
+|---|---|
+| Fichier envoyé | Le **format pivot** de Theia (Paramètres). Original **déjà conforme** au pivot : envoyé tel quel, **sans transcodage**. Pivot absent, périmé (autre format) ou en échec : il est demandé, l'envoi attend (« en attente : format pivot à produire ») puis part dès qu'il est prêt ; un pivot qui échoue met l'envoi en échec avec la raison. Aucun format pivot configuré, ou média qui n'est pas une vidéo : original tel quel. |
+| Destinations | Seulement les stockages `ply`, actifs et en écriture. Un stockage indexé n'est jamais une destination (le fichier y réapparaîtrait comme un doublon). |
+| Droits (API) | Lecture du média **et** droit de dépôt dans le **dossier rattaché au stockage de playout** (« Dossier des droits d'envoi ») ; administrateurs : tout. Token d'API : permission `upload`. |
+| Anti-écrasement | Nom déjà présent : refus (409, code `exists`) avec un **nom libre proposé** (« nom (2).mxf ») ; remplacement uniquement sur **confirmation explicite**. Revérifié juste avant d'écrire : un fichier apparu entre-temps n'est jamais écrasé. Écriture sous un nom caché `.nom.xxxx.partial`, puis renommage : jamais de fichier incomplet sous le nom final. |
+| Suivi | Section **Envois (Send to)** de la fiche : En attente / En cours (progression) / Terminé / En échec (détails dépliables, bouton **Relancer**, au besoin sous un autre nom). Une relance ne passe qu'une fois (double clic sans effet) ; un envoi identique déjà actif n'est pas dupliqué. |
+| Erreurs | Passagères (stockage injoignable, lecture interrompue) : 3 tentatives automatiques. Stockage non monté : l'envoi attend la connexion. Espace insuffisant, nom en conflit, stockage plus `ply` ou en lecture seule : échec clair. |
+| Exécution | Fils dédiés du service **transcoder** (`SEND_CONCURRENCY`, 2 par défaut) : une copie **n'occupe aucune place FFmpeg** (limite de 8 inchangée). File en base (comme les scans) : un seul service réclame un envoi, même avec plusieurs réplicas ; envoi interrompu par un arrêt repris au redémarrage. Le transcoder monte donc les stockages **en écriture** ; il n'écrit que dans les stockages `ply`. |
+
+**Stockage de playout (`ply`)** : jamais indexé ni surveillé, ni par l'interface, ni par l'API (scan refusé : 409 ;
+surveillance ou indexation automatique refusées : 422), ni par le planificateur, les scans ou la revérification des
+fichiers en attente du service indexer. Il doit être en écriture et ne peut pas recevoir un ingest (les fichiers reçus
+doivent être indexés). Étiqueter `ply` un stockage existant coupe sa surveillance, annule ses scans en attente et oublie
+ses fichiers en attente ; les médias déjà indexés depuis ce stockage restent dans la médiathèque. Supprimer un stockage
+de playout supprime l'historique de ses envois (refusé tant qu'un envoi est actif) ; aucun fichier n'est supprimé.
 
 ## Logs
 

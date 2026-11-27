@@ -87,6 +87,7 @@ TAGS = [
     {"name": "jobs", "description": "Jobs d'indexation, vignettes, proxys, format pivot : suivi et relance."},
     {"name": "ingest", "description": "Sources d'ingest (connecteurs, SRT), enregistrements, proxy en direct."},
     {"name": "storages", "description": "Stockages SMB/NFS : connexion, parcours, indexation en place, surveillance."},
+    {"name": "send", "description": "« Send to » : envoi d'un média (format pivot) vers un stockage de playout (étiquette ply)."},
     {"name": "settings", "description": "Paramètres de l'application (format pivot)."},
     {"name": "santé", "description": "Sondes de vivacité et de disponibilité."},
 ]

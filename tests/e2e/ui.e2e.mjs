@@ -740,6 +740,70 @@ await step('Format pivot : MXF par défaut, pivot produit et téléchargeable, c
   await js('document.querySelector("#pv-mxf_xdcam_hd422").click(); document.querySelector("#pv-auto").checked = true; document.querySelector("main form").requestSubmit(); true');
   await waitFor('document.querySelector("main").innerText.includes("génération automatique")', 'retour au profil par défaut');
 });
+await step('Send to : stockage de playout (ply) jamais indexé, envoi du pivot, conflit de nom sans écrasement, suivi', async () => {
+  const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}';
+  // 1. Stockage de playout : mode « Playout (étiquette ply) », indexation et surveillance masquées
+  await go('#/storages');
+  await waitFor('document.querySelector("#new-storage")', 'page Stockage');
+  await js('document.querySelector("#new-storage").click(); true');
+  await waitFor('document.querySelector("#sto-mode-ply")', 'mode playout proposé');
+  await js('document.querySelector("#sto-proto-nfs, input[name=sto-protocol][value=nfs]").click(); true');
+  await fill('#sto-name', 'Playout A');
+  await fill('#sto-host', 'playout.local');
+  await fill('#sto-share', '/air');
+  await js(`(() => { const s = document.querySelector('#sto-folder_id'); s.value = [...s.options].find(o => o.textContent.endsWith('Actualités')).value; return true; })()`);
+  await js('document.querySelector("#sto-mode-ply").click(); true');
+  await waitFor('document.querySelector("#sto-watch_enabled").offsetParent === null && document.querySelector("#sto-scan_interval_minutes").offsetParent === null && !document.querySelector("#sto-ply-help").hidden', 'indexation et surveillance masquées');
+  assert((await text()).includes('Dossier des droits d’envoi'), 'libellé du dossier en mode playout');
+  await shot('18a-stockage-playout-formulaire');
+  await js('document.querySelector(".ingest-form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Stockage « Playout A » créé")', 'stockage de playout créé');
+  const card = '[...document.querySelectorAll(".storage-card")].find(c => c.querySelector("h3").textContent === "Playout A")';
+  await waitFor(`(c => c && c.innerText.includes("Playout · ply") && c.innerText.includes("Destination « Send to »") && [...c.querySelectorAll(".badge")].some(b => b.textContent === "Connecté"))(${card})`, 'carte du stockage de playout', 20000);
+  assert(await js(`(c => !c.querySelector(".watch-block") && ![...c.querySelectorAll("button")].some(b => /Indexer|surveillance/.test(b.textContent)))(${card})`), 'ni indexation ni surveillance proposées');
+  await shot('18b-stockage-playout');
+  // le montage de démonstration y dépose une vidéo : elle n'est jamais indexée (planificateur et scans ignorés)
+  await new Promise((r) => setTimeout(r, 8000));
+  const indexed = await js(`fetch('/assets?q=demo%20plateau', ${auth}).then(r => r.json()).then(d => d.total)`);
+  assert(indexed === 1, `vidéo du stockage de playout indexée : ${indexed} média(s) « demo plateau »`);
+  const plyId = await js(`fetch('/storages', ${auth}).then(r => r.json()).then(d => d.items.find(s => s.name === 'Playout A').id)`);
+  const scanStatus = await js(`fetch('/storages/${plyId}/scan', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
+  assert(scanStatus === 409, `scan d'un stockage de playout : ${scanStatus}`);
+  // 2. Send to depuis la fiche : destination, source (pivot), sous-dossier, nom proposé
+  const aid = await js(`fetch('/assets?q=demo%20plateau', ${auth}).then(r => r.json()).then(d => d.items[0].id)`);
+  await go(`#/assets/${aid}`);
+  await waitFor('document.querySelector("#send-to-open")', 'bouton Send to');
+  await js('document.querySelector("#send-to-open").click(); true');
+  await waitFor('document.querySelector("dialog #send-target") && document.activeElement?.id === "send-target"', 'dialogue Send to');
+  const targets = await js('[...document.querySelector("#send-target").options].map(o => o.textContent).join("|")');
+  assert(targets.startsWith('Playout A — NFS') && !targets.includes('NAS rédaction'), `destinations proposées : ${targets}`);
+  assert(await js('document.querySelector("dialog .notice").innerText.startsWith("Fichier envoyé : format pivot")'), 'source annoncée');
+  const name = await js('document.querySelector("#send-filename").value');
+  assert(name === 'demo plateau.mxf', `nom proposé : ${name}`);
+  await fill('#send-subdir', 'Antenne');
+  await shot('18c-send-to-dialogue');
+  await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Envoyer").click(); true');
+  await waitFor('!document.querySelector("dialog") && document.querySelector("main").innerText.includes("demo plateau.mxf")', 'envoi demandé');
+  await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/demo plateau.mxf") && i.querySelector(".badge-ready"))', 'envoi terminé (pivot produit puis copié)', 120000);
+  await shot('18d-send-to-termine');
+  const files = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.filter(e => e.type === 'file').map(e => e.name + ':' + (e.size > 0)).join('|'))`);
+  assert(files === 'demo plateau.mxf:true', `fichier sur le stockage de playout : ${files}`);
+  // 3. Même nom : conflit signalé, fichier existant intact, nom libre proposé
+  await js('document.querySelector("#send-to-open").click(); true');
+  await waitFor('document.activeElement?.id === "send-target"', 'dialogue Send to (2)');
+  await fill('#send-subdir', 'Antenne');
+  await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Envoyer").click(); true');
+  await waitFor('document.querySelector("dialog .send-conflict")?.innerText.includes("existe déjà")', 'conflit de nom signalé');
+  assert(await js('[...document.querySelectorAll("dialog .send-conflict button")].map(b => b.textContent).join("|") === "Utiliser « demo plateau (2).mxf »|Remplacer le fichier existant"'), 'choix proposés');
+  await shot('18e-send-to-conflit');
+  await js('document.querySelector("dialog .send-conflict .btn-primary").click(); true');
+  await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/demo plateau (2).mxf") && i.querySelector(".badge-ready"))', 'second envoi sous le nom libre', 60000);
+  const files2 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.filter(e => e.type === 'file').map(e => e.name).sort().join('|'))`);
+  assert(files2 === 'demo plateau (2).mxf|demo plateau.mxf', `fichiers après le second envoi : ${files2}`);
+  // 4. Destination inconnue (ou non ply) : refusée par le serveur
+  const denied = await js(`fetch('/assets/${aid}/sends', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'}, body: JSON.stringify({storage_id: '00000000-0000-0000-0000-000000000000'})}).then(r => r.status)`);
+  assert(denied === 422, `destination inconnue : ${denied}`);
+});
 await step('Métadonnées descriptives : champ ajouté dans Paramètres, champ standard rendu obligatoire, saisie sur la fiche, filtres de la bibliothèque', async () => {
   await go('#/admin/settings');
   await waitFor('[...document.querySelectorAll(".fields-table tbody th")].some(t => t.textContent.startsWith("Émission") && t.textContent.includes("Standard"))', 'champs TV standards');

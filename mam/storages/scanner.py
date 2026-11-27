@@ -17,7 +17,8 @@ Surveillance (watch folder, `Storage.watch_enabled`) : scan initial à l'activat
 `watch_interval_seconds` (60 s au moins : charge maîtrisée sur SMB/NFS, aucune dépendance aux notifications de
 fichiers, qui ne remontent pas les changements faits par d'autres clients du partage), et scan de réconciliation dès
 que le stockage est remonté après une coupure (état « mounted » plus récent que le dernier scan).
-Theia ne fait que lire : aucun fichier source n'est jamais modifié, déplacé ni supprimé."""
+Theia ne fait que lire : aucun fichier source n'est jamais modifié, déplacé ni supprimé.
+Stockages de playout (étiquette `ply`, destinations « Send to ») : jamais planifiés, scannés ni surveillés."""
 import logging
 import os
 import threading
@@ -30,7 +31,7 @@ from sqlalchemy.exc import IntegrityError
 
 from mam import metrics, tracing
 from mam.config import Settings, get_settings
-from mam.models import Asset, AssetStatus, Storage, StoragePendingFile, StorageScan
+from mam.models import PLAYOUT_TAG, Asset, AssetStatus, Storage, StoragePendingFile, StorageScan
 from mam.mediatypes import mime_for
 from mam.storages.files import external_key, is_mounted, mount_dir
 
@@ -88,6 +89,8 @@ class Scanner:
         with self.session() as db:
             for s in db.scalars(select(Storage).where(Storage.enabled.is_(True), Storage.state == "mounted",
                                                       Storage.scan_paused.is_(False))):
+                if s.is_playout:                  # stockage de playout : jamais indexé ni surveillé
+                    continue
                 last, mounted_at = _aware(s.last_scan_at), _aware(s.state_at)
                 if s.watch_enabled:
                     interval = timedelta(seconds=max(WATCH_MIN_INTERVAL_SECONDS, s.watch_interval_seconds or 0))
@@ -135,9 +138,12 @@ class Scanner:
             storage = db.get(Storage, scan.storage_id)
             scan.status, scan.started_at = "running", utcnow()
             db.commit()
-            sid, folder_id, paused = storage.id, storage.folder_id, storage.scan_paused
+            sid, folder_id, paused, playout = storage.id, storage.folder_id, storage.scan_paused, storage.is_playout
             ok = storage.enabled and storage.state == "mounted" and \
                 is_mounted(self.settings.storage_mount_root, sid, self.require_mount)
+        if playout:
+            self._end(scan_id, "cancelled", error="stockage de playout (ply) : jamais indexé")
+            return
         if paused:
             self._end(scan_id, "cancelled", error="indexation en pause : scan non lancé")
             return
@@ -303,11 +309,13 @@ class Scanner:
         limit = self._now() - timedelta(seconds=self.settings.storage_stable_seconds)
         to_index: list[str] = []
         with self.session() as db:
-            rows = db.execute(select(StoragePendingFile, Storage.folder_id).join(Storage, Storage.id == StoragePendingFile.storage_id)
+            rows = db.execute(select(StoragePendingFile, Storage.folder_id, Storage.tags).join(Storage, Storage.id == StoragePendingFile.storage_id)
                               .where(Storage.enabled.is_(True), Storage.state == "mounted", Storage.scan_paused.is_(False),
                                      StoragePendingFile.observed_at <= limit).limit(500)).all()
             mounted: dict = {}
-            for p, folder_id in rows:
+            for p, folder_id, tags in rows:
+                if PLAYOUT_TAG in (tags or []):           # stockage de playout : jamais indexé
+                    continue
                 sid = p.storage_id
                 if sid not in mounted:
                     mounted[sid] = is_mounted(self.settings.storage_mount_root, sid, self.require_mount)

@@ -13,6 +13,7 @@ import { customMetadataSection } from '../metadata.js';
 import { productionSection } from '../fields.js';
 import { renameControl, versionsSection } from '../versions.js';
 import { decisionNode, encoderNode } from '../decision.js';
+import { sendSection } from '../send.js';
 
 const EXPECTED = { video: ['thumbnail', 'proxy'], image: ['thumbnail'] };
 const ACTIVE = new Set(['pending', 'processing']);
@@ -129,6 +130,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let production = { key: null, section: null };   // informations de production : même principe
   let rename = { key: null, control: null };   // renommage en cours : conservé lui aussi
   let versions = null;                         // historique des versions, rechargé quand la version change
+  let sends = null;                            // envois « Send to » (suivi autonome, actualisé tant qu'un envoi est actif)
   const pivotSettings = await api.pivotSettings(signal).catch(() => null);   // libellés et format attendu
   let fieldDefs = null;                                                       // schéma des métadonnées descriptives
   let fieldDefsError = null;
@@ -300,6 +302,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
         main.querySelector('#rename-open')?.focus();
       } }) : null };
     }
+    if (!sends) sends = sendSection({ api, asset, signal, onMessage: (kind, text) => formMessage(msg, kind, text) });
+    else sends.update(asset);
     if (!versions) versions = versionsSection({ api, asset, token: tokenError ? null : token, onChanged: refresh });
     else versions.update(asset, tokenError ? null : token);
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
@@ -320,8 +324,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
         h('span', { class: 'mono' }, asset.location.path)) : 'Stockage objet de Theia'),
       ...pair('Déposé le', formatDate(asset.created_at)),
       ...pair('Identifiant', h('span', { class: 'mono' }, asset.id)));
-    const toolbar = download || moveForm || actions.length
-      ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
+    const toolbar = download || moveForm || actions.length || sends
+      ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends.button, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
         moveForm, h('span', { class: 'spacer' }), actions) : null;
 
     replace(main,
@@ -357,6 +361,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
           : h('p', { class: 'field-error', role: 'alert' }, `Informations de production indisponibles : ${fieldDefsError?.message || 'schéma des champs non chargé'}.`)),
         h('div', { class: 'card' }, custom.section.node),
       ),
+      h('section', { 'aria-labelledby': 'h-sends' }, h('h2', { id: 'h-sends' }, 'Envois (Send to)'),
+        h('div', { class: 'card' }, sends.node)),
       h('section', { 'aria-labelledby': 'h-versions' }, h('h2', { id: 'h-versions' }, `Versions (actuelle : v${asset.file_version || 1})`),
         h('div', { class: 'card' }, versions.node)));
     schedule(asset);
@@ -367,7 +373,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   draw(first);
   const onVisible = () => { if (!document.hidden) delay = 4000; };
   document.addEventListener('visibilitychange', onVisible);
-  return () => { clearTimeout(timer); preview.node?.destroy?.(); document.removeEventListener('visibilitychange', onVisible); };
+  return () => { clearTimeout(timer); preview.node?.destroy?.(); sends?.destroy(); document.removeEventListener('visibilitychange', onVisible); };
 }
 
 const pair = (label, value) => [h('dt', {}, label), h('dd', {}, value ?? '—')];

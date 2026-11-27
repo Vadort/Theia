@@ -125,6 +125,26 @@ export function validateStorage(v, { creating, account = Boolean((v.username || 
   return e;
 }
 
+// Modes d'utilisation d'un stockage (formulaire) : lecture seule, écriture (ingest), playout (étiquette ply).
+export const MODES = [
+  ['ro', 'Lecture seule — indexer les médias présents (recommandé)'],
+  ['rw', 'Lecture et écriture — un ingest SRT peut y enregistrer'],
+  ['ply', 'Playout (étiquette ply) — destination de « Send to », jamais indexé ni surveillé'],
+];
+
+/** Mode d'un stockage existant (fonction pure, testée). */
+export function storageMode(st) {
+  if (!st) return 'ro';
+  if (st.playout || st.tags?.includes('ply')) return 'ply';
+  return st.read_only ? 'ro' : 'rw';
+}
+
+/** Étiquettes à enregistrer : celles déjà présentes, avec ou sans « ply » (fonction pure, testée). */
+export function storageTags(current, ply) {
+  const tags = (current || []).filter((t) => t !== 'ply');
+  return ply ? [...tags, 'ply'] : tags;
+}
+
 /** Texte du résultat d'un test de connexion. */
 export function testResultText(r) {
   if (!r.ok) return `Connexion impossible : ${r.message}`;
@@ -215,16 +235,36 @@ export async function render({ api, state, params, main, signal }) {
     const interval = h('select', { id: id('scan_interval_minutes') },
       [...INTERVALS, ...(INTERVALS.some(([m]) => m === current) ? [] : [[current, `Toutes les ${current} minutes`]])]
         .map(([m, l]) => h('option', { value: String(m), selected: m === current }, l)));
-    const mode = st ? (st.read_only ? 'ro' : 'rw') : 'ro';
+    const mode = storageMode(st);
     const modeChoice = h('fieldset', { class: 'inline-choice' }, h('legend', {}, 'Utilisation'),
-      [['ro', 'Lecture seule — indexer les médias présents (recommandé)'], ['rw', 'Lecture et écriture — un ingest SRT peut y enregistrer']]
-        .map(([v, l]) => h('label', {}, h('input', { type: 'radio', name: 'sto-mode', value: v, id: id(`mode-${v}`), checked: v === mode }), ` ${l}`)));
+      MODES.map(([v, l]) => h('label', {}, h('input', { type: 'radio', name: 'sto-mode', value: v, id: id(`mode-${v}`), checked: v === mode }), ` ${l}`)));
     const enabled = h('input', { type: 'checkbox', id: id('enabled'), checked: st ? st.enabled : true });
     const watch = h('input', { type: 'checkbox', id: id('watch_enabled'), checked: Boolean(st?.watch_enabled), 'aria-describedby': id('watch-help') });
     const curWatch = st?.watch_interval_seconds ?? 120;
     const watchInterval = h('select', { id: id('watch_interval_seconds') },
       [...WATCH_INTERVALS, ...(WATCH_INTERVALS.some(([v]) => v === curWatch) ? [] : [[curWatch, `Toutes les ${intervalText(curWatch)}`]])]
         .map(([v, l]) => h('option', { value: String(v), selected: v === curWatch }, l)));
+
+    // Playout (ply) : ni indexation ni surveillance ; le dossier définit qui peut envoyer vers ce stockage.
+    const folderField = fld('Dossier de la médiathèque', folder, 'Les médias trouvés y sont classés ; les droits de ce dossier s’appliquent.', { required: true });
+    const intervalField = fld('Indexation automatique', interval, 'Détecte régulièrement les fichiers ajoutés, modifiés ou supprimés hors de Theia.');
+    const plyHelp = h('p', { class: 'notice', id: id('ply-help') }, 'Stockage de playout : destination de « Send to » depuis la fiche d’un média. ',
+      'Theia y écrit les fichiers envoyés, mais ne l’indexe jamais et ne le surveille jamais. ',
+      'Les personnes autorisées à déposer dans le dossier choisi peuvent envoyer vers ce stockage.');
+    const watchFields = h('div', {},
+      h('div', { class: 'field field-check' }, watch, h('label', { for: watch.id }, 'Surveiller ce stockage (watch folder)')),
+      h('p', { class: 'help', id: id('watch-help') }, 'Indexe les médias déjà présents, puis chaque nouveau fichier ou fichier modifié, une fois sa copie terminée. Les fichiers du partage ne sont jamais modifiés.'),
+      h('div', { class: 'form-grid' }, fld('Fréquence de surveillance', watchInterval, 'Un scan léger du partage ; un intervalle court augmente la charge sur le serveur de fichiers.')));
+    const syncMode = () => {
+      const ply = form.querySelector('input[name="sto-mode"]:checked')?.value === 'ply';
+      plyHelp.hidden = !ply;
+      watchFields.hidden = ply;
+      intervalField.hidden = ply;
+      folderField.querySelector('label').firstChild.textContent = ply ? 'Dossier des droits d’envoi' : 'Dossier de la médiathèque';
+      folderField.querySelector('.help').textContent = ply ? 'Droit de dépôt dans ce dossier requis pour envoyer vers ce stockage (aucun média n’y est classé).'
+        : 'Les médias trouvés y sont classés ; les droits de ce dossier s’appliquent.';
+    };
+    modeChoice.addEventListener('change', syncMode);
 
     const sync = () => {
       const smb = protocol === 'smb';
@@ -253,12 +293,11 @@ export async function render({ api, state, params, main, signal }) {
       smbBlock, address, h('div', { class: 'actions' }, testBtn), testResult),
       step(3, 'Utilisation', h('div', { class: 'form-grid' },
         fld('Nom affiché', name, 'Ex. « NAS rédaction » ou « Archives JT ».', { required: true }),
-        fld('Dossier de la médiathèque', folder, 'Les médias trouvés y sont classés ; les droits de ce dossier s’appliquent.', { required: true }),
-        fld('Indexation automatique', interval, 'Détecte régulièrement les fichiers ajoutés, modifiés ou supprimés hors de Theia.')),
+        folderField,
+        intervalField),
       modeChoice,
-      h('div', { class: 'field field-check' }, watch, h('label', { for: watch.id }, 'Surveiller ce stockage (watch folder)')),
-      h('p', { class: 'help', id: id('watch-help') }, 'Indexe les médias déjà présents, puis chaque nouveau fichier ou fichier modifié, une fois sa copie terminée. Les fichiers du partage ne sont jamais modifiés.'),
-      h('div', { class: 'form-grid' }, fld('Fréquence de surveillance', watchInterval, 'Un scan léger du partage ; un intervalle court augmente la charge sur le serveur de fichiers.')),
+      plyHelp,
+      watchFields,
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Connecter le stockage dès l’enregistrement'))),
       h('div', { class: 'actions' }, submit, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(st ? `edit-${st.id}` : 'new-storage') }, 'Annuler')));
     const inputs = { name, host, share, username, domain, password, folder_id: folder, scan_interval_minutes: interval, version,
@@ -280,7 +319,8 @@ export async function render({ api, state, params, main, signal }) {
       const isAccount = protocol === 'smb' && form.querySelector('input[name="sto-access"]:checked')?.value === 'account';
       return { isAccount, name: name.value, protocol, host: host.value, share: share.value, username: isAccount ? username.value : '',
         password: replacingPassword ? password.value : '', folder_id: folder.value, scan_interval_minutes: interval.value,
-        readOnly: form.querySelector('input[name="sto-mode"]:checked')?.value !== 'rw' };
+        mode: form.querySelector('input[name="sto-mode"]:checked')?.value || 'ro',
+        readOnly: form.querySelector('input[name="sto-mode"]:checked')?.value === 'ro' || !form.querySelector('input[name="sto-mode"]:checked') };
     };
     const connection = (v) => {
       const options = { version: version.value };
@@ -318,9 +358,10 @@ export async function render({ api, state, params, main, signal }) {
       const v = values();
       const errors = validateStorage(v, { creating, account: v.isAccount, keepPassword: !replacingPassword });
       if (Object.keys(errors).length) { show(errors, 'Stockage non enregistré'); return; }
+      const ply = v.mode === 'ply';
       const body = { name: v.name.trim(), ...connection(v), enabled: enabled.checked, folder_id: v.folder_id,
-        scan_interval_minutes: Number(v.scan_interval_minutes), watch_enabled: watch.checked,
-        watch_interval_seconds: Number(watchInterval.value) };
+        scan_interval_minutes: ply ? 0 : Number(v.scan_interval_minutes), watch_enabled: ply ? false : watch.checked,
+        watch_interval_seconds: Number(watchInterval.value), tags: storageTags(st?.tags, ply) };
       if (v.password) body.password = v.password;
       busy(submit, true, 'Enregistrement…');
       try {
@@ -341,6 +382,7 @@ export async function render({ api, state, params, main, signal }) {
     });
     replace(formHost, form);
     sync();
+    syncMode();
     (creating ? form.querySelector('input[name="sto-protocol"]:checked') : host)?.focus();
   };
 
@@ -440,7 +482,8 @@ export async function render({ api, state, params, main, signal }) {
       ` ${formatBytes(st.free_bytes)} libres sur ${formatBytes(st.total_bytes)}`) : '—';
     return h('li', { class: 'card ingest-source storage-card', 'data-storage': st.id },
       h('div', { class: 'ingest-head' }, h('h3', {}, st.name), h('span', { class: 'proto-chip' }, PROTOCOLS[st.protocol]?.label || st.protocol),
-        badge(STORAGE_STATES, cstate), h('span', { class: 'help' }, st.read_only ? 'Lecture seule' : 'Lecture et écriture')),
+        badge(STORAGE_STATES, cstate), st.playout ? h('span', { class: 'badge badge-plain badge-ply', title: 'Étiquette ply : stockage de playout' }, 'Playout · ply') : null,
+        h('span', { class: 'help' }, st.read_only ? 'Lecture seule' : 'Lecture et écriture')),
       st.enabled && st.state_message ? h('p', { class: st.state === 'error' || st.state === 'offline' ? 'field-error' : 'help', role: st.state === 'error' ? 'alert' : null }, st.state_message) : null,
       h('dl', { class: 'meta' },
         h('dt', {}, 'Emplacement'), h('dd', { class: 'mono' }, storageAddress(st.protocol, st.host, st.share)),
@@ -448,9 +491,13 @@ export async function render({ api, state, params, main, signal }) {
           ? [`Compte ${st.options.domain ? `${st.options.domain}\\` : ''}${st.options.username} · mot de passe `, st.credentials_set ? 'enregistré (masqué)' : h('strong', { class: 'field-error' }, 'absent')]
           : 'Invité') : 'Selon l’adresse du serveur Theia', ` · version ${st.options?.version ?? '—'}`),
         h('dt', {}, 'Espace'), h('dd', {}, space),
-        h('dt', {}, 'Médiathèque'), h('dd', {}, h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)), ` · ${plural(st.assets, 'média indexé', 'médias indexés')}`,
-          st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : '')),
-      h('div', { class: 'index-block' },
+        st.playout ? [h('dt', {}, 'Droits d’envoi'), h('dd', {}, `dépôt dans « ${folderLabel(st.folder_id)} »`)]
+          : [h('dt', {}, 'Médiathèque'), h('dd', {}, h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)), ` · ${plural(st.assets, 'média indexé', 'médias indexés')}`,
+            st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : '')]),
+      st.playout ? h('div', { class: 'index-block' },
+        h('div', { class: 'ingest-head' }, h('strong', {}, 'Destination « Send to »')),
+        h('p', { class: 'help' }, 'Reçoit les médias envoyés depuis leur fiche (format pivot). Jamais indexé ni surveillé par Theia : les fichiers déposés ici n’apparaissent pas dans la médiathèque.'))
+        : h('div', { class: 'index-block' },
         h('div', { class: 'ingest-head' }, h('strong', {}, 'Indexation'), badge(SCAN_STATES, istate),
           h('span', { class: 'help' }, st.scan_paused ? 'automatique suspendue' : st.watch_enabled ? `surveillance toutes les ${intervalText(st.watch_interval_seconds)}`
             : st.scan_interval_minutes ? `automatique toutes les ${st.scan_interval_minutes} min` : 'manuelle')),
@@ -460,7 +507,7 @@ export async function render({ api, state, params, main, signal }) {
         scan?.errors?.length ? h('details', {}, h('summary', {}, `${scan.errors.length} fichier(s) ignoré(s) ou en erreur`),
           h('ul', {}, scan.errors.map((x) => h('li', { class: 'mono' }, x)))) : null,
         st.can_manage ? h('div', { class: 'actions' }, indexActions(st).map((a) => indexAction(st, a))) : null),
-      watchBlock(st),
+      st.playout ? null : watchBlock(st),
       st.can_manage ? h('div', { class: 'actions' },
         act('Tester la connexion', 'test', (e) => testExisting(st, e.currentTarget), 'btn btn-small requires-online'),
         act('Parcourir', 'browse', () => browser(st, ''), 'btn btn-small'),

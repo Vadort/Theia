@@ -189,6 +189,10 @@ def demo_mounter():
 
 threading.Thread(target=demo_mounter, daemon=True).start()
 threading.Thread(target=Scanner(Session, queue, require_mount=False).run_forever, args=(threading.Event(), 1.0), daemon=True).start()
+# Envois « Send to » vers les stockages de playout (fil du service transcoder en production).
+from mam.send import Sender  # noqa: E402
+threading.Thread(target=Sender(Session, storage, queue, str(HERE / "storages"), require_mount=False).run_forever,
+                 args=(threading.Event(), 1.0), daemon=True).start()
 # Service d'enregistrement réel (FFmpeg en écoute SRT), comme le service « ingest » de Compose.
 threading.Thread(target=Recorder(Session, storage, queue).run_forever, args=(threading.Event(),), daemon=True).start()
 

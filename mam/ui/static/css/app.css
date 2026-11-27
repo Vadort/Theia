@@ -515,6 +515,26 @@ details.job-error[open] summary { white-space: normal; }
 .ingest-viewer:empty { display: none; }
 .ingest-viewer .preview video { max-height: 60vh; }
 
+/* --- Send to (envois vers un stockage de playout) ------------------------------------------------ */
+.send-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
+.send-item { padding: .5rem .65rem; border: 1px solid var(--border); border-left: 3px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--surface-2); }
+.send-item.is-processing { border-left-color: var(--info); }
+.send-item.is-done { border-left-color: var(--ok); }
+.send-item.is-failed { border-left-color: var(--err); }
+.send-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
+.send-head .btn { margin-left: auto; }
+.send-dest { font-weight: 600; overflow-wrap: anywhere; }
+.send-item .help { margin-top: .25rem; }
+.send-progress { display: flex; align-items: center; gap: .5rem; margin-top: .35rem; font-size: .82rem; color: var(--muted); }
+.send-progress progress { flex: 1; max-width: 22rem; height: .4rem; accent-color: var(--info); }
+.send-error { color: var(--err); margin-top: .3rem; }
+.send-error p { margin: .25rem 0 0; color: var(--text); overflow-wrap: anywhere; }
+.send-conflict { margin-top: .5rem; }
+.send-conflict p { margin: 0 0 .45rem; }
+.send-dialog select, .send-dialog input { width: 100%; }
+.badge-ply { color: var(--brand-silver); background: var(--surface-3); border-color: var(--border-strong); letter-spacing: .03em; }
+
 /* --- Paramètres -------------------------------------------------------------------------------- */
 .radio-card { display: grid; grid-template-columns: auto 1fr; gap: .2rem .6rem; align-items: start; padding: .6rem 0; border-bottom: 1px solid var(--border); }
 .radio-card:last-child { border-bottom: 0; }

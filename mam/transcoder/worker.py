@@ -634,7 +634,18 @@ def main() -> None:
         transcoder, slots, threads = _docker_mode(s, queue, profile)
     else:
         transcoder, slots, threads = _local_mode(s, queue, profile)
+    _start_senders(s, queue)
     run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots)
+
+
+def _start_senders(s, queue) -> None:
+    """Envois « Send to » vers les stockages de playout : fils dédiés (SEND_CONCURRENCY), sans place FFmpeg ; une copie
+    longue ne retarde donc ni les vignettes ni les proxys. Un envoi interrompu par l'arrêt du service est repris."""
+    from mam.send import Sender
+    stop = threading.Event()
+    for i in range(max(1, s.send_concurrency)):
+        sender = Sender(get_session, get_storage(), queue, s.storage_mount_root)
+        threading.Thread(target=sender.run_forever, args=(stop,), name=f"send-{i}", daemon=True).start()
 
 
 def _engine():

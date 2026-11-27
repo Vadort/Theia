@@ -25,6 +25,7 @@ from mam.api.settings_routes import router as settings_router
 from mam.api.metadata_field_routes import router as metadata_field_router
 from mam.api.group_routes import router as group_router
 from mam.api.storage_routes import router as storage_router
+from mam.api.send_routes import router as send_router
 from mam.api.token_routes import router as token_router
 from mam.api.version_routes import router as version_router
 from mam import metrics, tracing
@@ -55,6 +56,7 @@ app.include_router(media_router)
 app.include_router(job_router)
 app.include_router(ingest_router)
 app.include_router(storage_router)
+app.include_router(send_router)
 app.include_router(settings_router)
 app.include_router(metadata_field_router)
 app.include_router(group_router)
