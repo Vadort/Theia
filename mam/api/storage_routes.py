@@ -12,7 +12,7 @@ import os
 import stat as stat_mod
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -25,7 +25,7 @@ from mam.api.deps import audit_event, get_db, require_admin, require_scope
 from mam.api.ingest_routes import field_error, _clean_name
 from mam.auth import Principal
 from mam.config import get_settings
-from mam.models import Asset, Folder, IngestSource, Storage, StorageScan
+from mam.models import Asset, Folder, IngestSource, Storage, StoragePendingFile, StorageScan
 from mam.permissions import Right, folder_rights_map
 from mam.queue import TaskQueue, get_queue
 from mam.storages import MOUNTER_HEARTBEAT_KEY
@@ -56,6 +56,8 @@ class StorageIn(BaseModel):
     enabled: bool = True
     folder_id: uuid.UUID
     scan_interval_minutes: int = Field(60, ge=0, le=10080)
+    watch_enabled: bool = Field(False, description="surveillance (watch folder) : nouveaux et modifiés indexés automatiquement")
+    watch_interval_seconds: int = Field(120, ge=60, le=86400, description="intervalle entre deux scans de surveillance")
 
 
 class StoragePatch(BaseModel):
@@ -69,6 +71,8 @@ class StoragePatch(BaseModel):
     folder_id: uuid.UUID | None = None
     scan_interval_minutes: int | None = Field(None, ge=0, le=10080)
     scan_paused: bool | None = Field(None, description="true : indexation en pause (scan en cours arrêté, plus de scan automatique)")
+    watch_enabled: bool | None = Field(None, description="true : surveillance (scan initial, puis scans rapprochés)")
+    watch_interval_seconds: int | None = Field(None, ge=60, le=86400)
 
 
 class StorageTestIn(BaseModel):
@@ -106,8 +110,20 @@ class ScanOut(BaseModel):
     missing: int
     restored: int
     skipped: int
+    pending: int = Field(0, description="fichiers en attente de stabilité (copie ou écriture en cours)")
     errors: list[str] | None
     error: str | None
+
+
+class WatchStatus(BaseModel):
+    state: str = Field(description="off | active | scanning | paused | interrupted")
+    label: str
+    message: str | None = None
+    since: datetime | None = None
+    interval_seconds: int
+    next_scan_at: datetime | None = None
+    pending_files: int = Field(0, description="fichiers vus, en attente de stabilité avant indexation")
+    unreadable: list[str] = Field(default_factory=list, description="fichiers en attente que le partage refuse de lire (5 au plus)")
 
 
 class StorageOut(BaseModel):
@@ -125,6 +141,9 @@ class StorageOut(BaseModel):
     last_scan_at: datetime | None
     scan_interval_minutes: int
     scan_paused: bool = False
+    watch_enabled: bool = False
+    watch_interval_seconds: int = 120
+    watch: WatchStatus | None = None
     assets: int = Field(description="médias indexés depuis ce stockage")
     missing: int = Field(description="médias dont le fichier est absent au dernier scan")
     last_scan: ScanOut | None = None
@@ -173,6 +192,35 @@ def _scan_out(scan: StorageScan | None) -> ScanOut | None:
     return ScanOut.model_validate(scan, from_attributes=True) if scan else None
 
 
+def _aware(dt: datetime | None) -> datetime | None:
+    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+
+
+def _watch(db: Session, s: Storage, state: str, last: StorageScan | None) -> WatchStatus:
+    """État de la surveillance tel qu'affiché dans le menu Stockage."""
+    interval = max(60, s.watch_interval_seconds or 120)
+    pending = db.scalar(select(func.count()).where(StoragePendingFile.storage_id == s.id)) or 0
+    unreadable = list(db.scalars(select(StoragePendingFile.path).where(StoragePendingFile.storage_id == s.id,
+                                                                       StoragePendingFile.note.is_not(None)).limit(5)))
+    base = dict(since=s.watch_since, interval_seconds=interval, pending_files=pending, unreadable=unreadable)
+    if not s.watch_enabled:
+        return WatchStatus(state="off", label="Surveillance désactivée", **base)
+    if s.scan_paused:
+        return WatchStatus(state="paused", label="Surveillance en pause",
+                           message="Indexation en pause : aucun scan tant qu'elle n'est pas reprise.", **base)
+    if state != "mounted":
+        return WatchStatus(state="interrupted", label="Surveillance interrompue",
+                           message="Stockage non monté : la surveillance reprendra et réconciliera les changements manqués "
+                                   "dès la reconnexion. Aucun média n'est marqué absent entre-temps.", **base)
+    if last is not None and last.status in ("pending", "running"):
+        initial = last.trigger == "watch_start"
+        return WatchStatus(state="scanning", label="Scan initial en cours" if initial else
+                           ("Réconciliation après reconnexion" if last.trigger == "reconnect" else "Scan en cours"), **base)
+    last_at = _aware(s.last_scan_at)
+    return WatchStatus(state="active", label="Surveillance active",
+                       next_scan_at=last_at + timedelta(seconds=interval) if last_at else None, **base)
+
+
 def _out(db: Session, s: Storage, admin: bool, online: bool) -> StorageOut:
     counts = db.execute(select(func.count(), func.count(Asset.missing_since)).where(Asset.storage_id == s.id)).one()
     last = db.scalar(select(StorageScan).where(StorageScan.storage_id == s.id).order_by(StorageScan.created_at.desc()).limit(1))
@@ -185,6 +233,8 @@ def _out(db: Session, s: Storage, admin: bool, online: bool) -> StorageOut:
                      folder_id=s.folder_id, state=state, state_message=message, state_at=s.state_at,
                      total_bytes=s.total_bytes, free_bytes=s.free_bytes, last_scan_at=s.last_scan_at,
                      scan_interval_minutes=s.scan_interval_minutes, scan_paused=bool(s.scan_paused),
+                     watch_enabled=bool(s.watch_enabled), watch_interval_seconds=s.watch_interval_seconds or 120,
+                     watch=_watch(db, s, state, last),
                      assets=counts[0], missing=counts[1],
                      last_scan=_scan_out(last), can_manage=admin)
     if admin:
@@ -250,6 +300,8 @@ def create_storage(body: StorageIn, db: Annotated[Session, Depends(get_db)], que
     s = Storage(id=uuid.uuid4(), name=name, protocol=spec.protocol, host=spec.host, share=spec.share, options=spec.options,
                 read_only=spec.read_only, enabled=body.enabled, folder_id=folder.id,
                 scan_interval_minutes=body.scan_interval_minutes, created_by=principal.user.id,
+                watch_enabled=body.watch_enabled, watch_interval_seconds=body.watch_interval_seconds,
+                watch_since=datetime.now(timezone.utc) if body.watch_enabled else None,
                 credentials_set=bool(username))
     if username:                                   # identifiants d'abord : rien en base si le service est absent
         try:
@@ -327,6 +379,18 @@ def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Sess
         if body.scan_paused:                       # scan en attente annulé ; un scan en cours s'arrête de lui-même
             for scan in db.scalars(select(StorageScan).where(StorageScan.storage_id == s.id, StorageScan.status == "pending")):
                 scan.status, scan.error = "cancelled", "indexation mise en pause avant le démarrage du scan"
+    if body.watch_interval_seconds is not None and body.watch_interval_seconds != s.watch_interval_seconds:
+        s.watch_interval_seconds = body.watch_interval_seconds
+        changed.append("watch_interval")
+    if body.watch_enabled is not None and body.watch_enabled != bool(s.watch_enabled):
+        s.watch_enabled = body.watch_enabled
+        s.watch_since = datetime.now(timezone.utc) if body.watch_enabled else None
+        changed.append("watch_enabled" if body.watch_enabled else "watch_disabled")
+        if body.watch_enabled and not s.scan_paused and s.enabled and s.state == "mounted" and db.scalar(
+                select(StorageScan.id).where(StorageScan.storage_id == s.id,
+                                             StorageScan.status.in_(("pending", "running"))).limit(1)) is None:
+            # Scan initial : indexe les médias déjà présents (non monté : fait à la reconnexion par le planificateur).
+            db.add(StorageScan(storage_id=s.id, status="pending", trigger="watch_start", requested_by=principal.user.id))
     if set(changed) & {"connection", "credentials", "enabled"}:
         s.revision = Storage.revision + 1            # le service de montage remonte le stockage
     if changed:

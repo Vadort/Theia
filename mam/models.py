@@ -441,6 +441,11 @@ class Storage(Base):
     scan_interval_minutes: Mapped[int] = mapped_column(Integer, default=60, server_default="60")  # 0 : manuel
     # Indexation en pause : plus de scan automatique, le scan en cours s'arrête au prochain point de contrôle.
     scan_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Surveillance (watch folder) : scans rapprochés (watch_interval_seconds, 60 s au moins) au lieu de
+    # scan_interval_minutes, scan initial à l'activation, réconciliation dès que le stockage est remonté.
+    watch_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    watch_interval_seconds: Mapped[int] = mapped_column(Integer, default=120, server_default="120")
+    watch_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # Écrits par le service de montage : unmounted | mounted | error
     state: Mapped[str] = mapped_column(String(16), default="unmounted", server_default="unmounted")
@@ -477,9 +482,27 @@ class StorageScan(Base):
     updated: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     missing: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     restored: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    skipped: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # en cours d'écriture, trop long…
+    skipped: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # chemin trop long, illisible…
+    pending: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # en attente de stabilité (copie)
     errors: Mapped[list | None] = mapped_column(JSON)                               # 20 premières erreurs
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class StoragePendingFile(Base):
+    """Fichier vu sur un stockage mais pas encore indexé : il doit garder la même taille et la même date entre deux
+    observations espacées de STORAGE_STABLE_SECONDS, et être lisible (copie ou écriture terminée). Vérifié à chaque
+    scan et, entre deux scans, par un simple `stat` du fichier (mam.storages.scanner.Scanner.confirm_pending)."""
+
+    __tablename__ = "storage_pending_files"
+    __table_args__ = (UniqueConstraint("storage_id", "path", name="uq_storage_pending_path"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    storage_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("storages.id", ondelete="CASCADE"), index=True)
+    path: Mapped[str] = mapped_column(String(400))
+    size: Mapped[int] = mapped_column(BigInteger)
+    mtime: Mapped[float] = mapped_column(Float)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))   # 1re observation de cette taille/date
+    note: Mapped[str | None] = mapped_column(Text)                           # ex. lecture refusée par le partage
 
 
 class AppSetting(Base):

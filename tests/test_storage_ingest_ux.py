@@ -125,6 +125,8 @@ def test_paused_storage_not_scheduled_and_running_scan_stops_with_progress(scan_
     with Session() as s:
         s.get(Storage, sid).scan_paused = False
         s.commit()
+    assert scan().pending == 5                                            # 1re observation (stabilité)
+    sc.advance(61)
     seen = []
     real_walk = sc._walk
 

@@ -620,7 +620,8 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await shot('15b-stockage-parcours');
   await click('Fermer');
   await click('Indexer maintenant');
-  await waitFor('document.querySelector("main").innerText.includes("1 ajouté") && document.querySelector("main").innerText.includes("manuelle")', 'indexation terminée', 30000);
+  // 1re observation, puis indexation une fois la taille et la date stables (STORAGE_STABLE_SECONDS=5 en démonstration)
+  await waitFor('document.querySelector("main").innerText.includes("1 média indexé") && document.querySelector("main").innerText.includes("manuelle")', 'indexation terminée', 30000);
   await shot('15c-stockage-indexe');
   // Modifier : mot de passe jamais réaffiché ; indexation automatique, puis pause et reprise sans ambiguïté
   await click('Modifier');
@@ -634,6 +635,15 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await shot('15c2-stockage-pause');
   await click('Reprendre l’indexation');
   await waitFor('[...document.querySelectorAll(".index-block .badge")].some(b => b.textContent === "Terminée") && document.querySelector("main").innerText.includes("automatique toutes les 60 min")', 'indexation reprise', 30000);
+  // Surveillance (watch folder) : activation (scan initial), état affiché, puis désactivation
+  assert(await js('[...document.querySelectorAll(".watch-block .badge")].some(b => b.textContent === "Désactivée")'), 'surveillance désactivée par défaut');
+  await click('Activer la surveillance');
+  await waitFor('document.querySelector("main").innerText.includes("Surveillance de « NAS rédaction » activée")', 'surveillance activée');
+  await waitFor('document.querySelector(".watch-block [role=switch]")?.getAttribute("aria-checked") === "true" && document.querySelector(".watch-block").innerText.includes("Scan toutes les 2 min") && [...document.querySelectorAll(".watch-block .badge")].some(b => ["Active", "Scan en cours"].includes(b.textContent))', 'état de la surveillance', 20000);
+  await waitFor('[...document.querySelectorAll(".watch-block .badge")].some(b => b.textContent === "Active") && document.querySelector(".watch-block").innerText.includes("prochain scan vers")', 'surveillance active', 30000);
+  await shot('15c3-stockage-surveillance');
+  await click('Désactiver la surveillance');
+  await waitFor('[...document.querySelectorAll(".watch-block .badge")].some(b => b.textContent === "Désactivée")', 'surveillance désactivée', 15000);
   await click('Parcourir');
   await waitFor('document.querySelector(".dir-link")', 'racine');
   await js('document.querySelector(".dir-link").click(); true');

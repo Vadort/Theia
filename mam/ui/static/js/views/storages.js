@@ -1,7 +1,8 @@
 // Stockage : partages SMB et exports NFS (administrateurs). Liste des stockages (protocole, connexion,
 // emplacement, espace, indexation avec progression), parcours guidé « Ajouter un stockage » en trois étapes
 // (type, connexion avec test avant d'enregistrer, utilisation), indexation lancée / mise en pause / reprise,
-// parcours des fichiers. Le mot de passe SMB n'est jamais réaffiché. L'API revérifie tout.
+// parcours des fichiers, surveillance (watch folder) activable par stockage avec son état. Le mot de passe SMB
+// n'est jamais réaffiché. L'API revérifie tout.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox } from '../dom.js';
 import { formatBytes, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
@@ -24,6 +25,13 @@ const VERSIONS = { smb: [['3.1.1', 'SMB 3.1.1 (recommandé)'], ['3.0', 'SMB 3.0'
   nfs: [['4.2', 'NFS 4.2 (recommandé)'], ['4.1', 'NFS 4.1'], ['4', 'NFS 4.0'], ['3', 'NFS 3 (anciens serveurs)']] };
 const INTERVALS = [[0, 'Manuelle (bouton « Indexer maintenant »)'], [15, 'Toutes les 15 minutes'], [60, 'Toutes les heures'],
   [360, 'Toutes les 6 heures'], [1440, 'Une fois par jour']];
+// Surveillance (watch folder) : état calculé par l'API (mam.api.storage_routes._watch).
+export const WATCH_STATES = {
+  off: ['Désactivée', 'pending'], active: ['Active', 'ok'], scanning: ['Scan en cours', 'processing'],
+  paused: ['En pause', 'warn'], interrupted: ['Interrompue', 'failed'],
+};
+const WATCH_INTERVALS = [[60, 'Toutes les minutes'], [120, 'Toutes les 2 minutes (recommandé)'], [300, 'Toutes les 5 minutes'],
+  [900, 'Toutes les 15 minutes'], [1800, 'Toutes les 30 minutes']];
 const badge = (map, key) => { const [label, cls] = map[key] || [key, 'pending']; return h('span', { class: `badge badge-${cls}` }, label); };
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
 
@@ -56,6 +64,25 @@ export function indexActions(st) {
     ...(st.scan_interval_minutes ? [{ id: 'pause', label: 'Mettre en pause l’indexation automatique' }] : [])];
 }
 
+/** Intervalle lisible : « 2 min », « 1 h 30 min », « 45 s ». */
+export function intervalText(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s < 60) return `${s} s`;
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`;
+}
+
+/** Détails de la surveillance : fréquence, fichiers en attente de fin de copie, fichiers illisibles. */
+export function watchDetails(st) {
+  const w = st.watch;
+  if (!w || w.state === 'off') return [];
+  const out = [`Scan toutes les ${intervalText(w.interval_seconds)}`];
+  if (w.pending_files) out.push(`${plural(w.pending_files, 'fichier en attente', 'fichiers en attente')} de fin de copie (indexé${w.pending_files > 1 ? 's' : ''} dès que taille et date ne changent plus)`);
+  if (w.unreadable?.length) out.push(`${plural(w.unreadable.length, 'fichier illisible', 'fichiers illisibles')} (droits du partage ou verrou d’écriture)`);
+  return out;
+}
+
 /** Résumé lisible d'un scan. */
 export function scanSummary(scan) {
   if (!scan) return 'Jamais indexé';
@@ -70,7 +97,8 @@ export function scanSummary(scan) {
   if (scan.updated) parts.push(`${scan.updated} modifié${scan.updated > 1 ? 's' : ''}`);
   if (scan.missing) parts.push(`${scan.missing} absent${scan.missing > 1 ? 's' : ''}`);
   if (scan.restored) parts.push(`${scan.restored} retrouvé${scan.restored > 1 ? 's' : ''}`);
-  if (scan.skipped) parts.push(`${scan.skipped} ignoré${scan.skipped > 1 ? 's' : ''} (en cours d’écriture, illisible…)`);
+  if (scan.pending) parts.push(`${scan.pending} en attente de fin de copie`);
+  if (scan.skipped) parts.push(`${scan.skipped} ignoré${scan.skipped > 1 ? 's' : ''} (illisible, chemin trop long…)`);
   if (scan.status === 'cancelled') parts.unshift('Interrompue (pause)');
   return parts.join(' · ');
 }
@@ -192,6 +220,11 @@ export async function render({ api, state, params, main, signal }) {
       [['ro', 'Lecture seule — indexer les médias présents (recommandé)'], ['rw', 'Lecture et écriture — un ingest SRT peut y enregistrer']]
         .map(([v, l]) => h('label', {}, h('input', { type: 'radio', name: 'sto-mode', value: v, id: id(`mode-${v}`), checked: v === mode }), ` ${l}`)));
     const enabled = h('input', { type: 'checkbox', id: id('enabled'), checked: st ? st.enabled : true });
+    const watch = h('input', { type: 'checkbox', id: id('watch_enabled'), checked: Boolean(st?.watch_enabled), 'aria-describedby': id('watch-help') });
+    const curWatch = st?.watch_interval_seconds ?? 120;
+    const watchInterval = h('select', { id: id('watch_interval_seconds') },
+      [...WATCH_INTERVALS, ...(WATCH_INTERVALS.some(([v]) => v === curWatch) ? [] : [[curWatch, `Toutes les ${intervalText(curWatch)}`]])]
+        .map(([v, l]) => h('option', { value: String(v), selected: v === curWatch }, l)));
 
     const sync = () => {
       const smb = protocol === 'smb';
@@ -223,6 +256,9 @@ export async function render({ api, state, params, main, signal }) {
         fld('Dossier de la médiathèque', folder, 'Les médias trouvés y sont classés ; les droits de ce dossier s’appliquent.', { required: true }),
         fld('Indexation automatique', interval, 'Détecte régulièrement les fichiers ajoutés, modifiés ou supprimés hors du MAM.')),
       modeChoice,
+      h('div', { class: 'field field-check' }, watch, h('label', { for: watch.id }, 'Surveiller ce stockage (watch folder)')),
+      h('p', { class: 'help', id: id('watch-help') }, 'Indexe les médias déjà présents, puis chaque nouveau fichier ou fichier modifié, une fois sa copie terminée. Les fichiers du partage ne sont jamais modifiés.'),
+      h('div', { class: 'form-grid' }, fld('Fréquence de surveillance', watchInterval, 'Un scan léger du partage ; un intervalle court augmente la charge sur le serveur de fichiers.')),
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Connecter le stockage dès l’enregistrement'))),
       h('div', { class: 'actions' }, submit, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(st ? `edit-${st.id}` : 'new-storage') }, 'Annuler')));
     const inputs = { name, host, share, username, domain, password, folder_id: folder, scan_interval_minutes: interval, version,
@@ -283,7 +319,8 @@ export async function render({ api, state, params, main, signal }) {
       const errors = validateStorage(v, { creating, account: v.isAccount, keepPassword: !replacingPassword });
       if (Object.keys(errors).length) { show(errors, 'Stockage non enregistré'); return; }
       const body = { name: v.name.trim(), ...connection(v), enabled: enabled.checked, folder_id: v.folder_id,
-        scan_interval_minutes: Number(v.scan_interval_minutes) };
+        scan_interval_minutes: Number(v.scan_interval_minutes), watch_enabled: watch.checked,
+        watch_interval_seconds: Number(watchInterval.value) };
       if (v.password) body.password = v.password;
       busy(submit, true, 'Enregistrement…');
       try {
@@ -365,6 +402,32 @@ export async function render({ api, state, params, main, signal }) {
     formMessage(msg, r.ok ? 'ok' : 'error', `« ${st.name} » : ${testResultText(r)}`);
   }, `test-${st.id}`);
 
+  // --- Surveillance (watch folder) ----------------------------------------------------------------------
+  const watchBlock = (st) => {
+    const w = st.watch || { state: st.watch_enabled ? 'active' : 'off', label: '' };
+    const on = w.state !== 'off';
+    const toggle = st.can_manage ? h('button', { type: 'button', role: 'switch', 'aria-checked': String(on), class: `btn btn-small requires-online${on ? '' : ' btn-primary'}`,
+      'data-key': `watch-${st.id}`, onclick: (e) => run(e.currentTarget, 'Patientez…', async () => {
+        await api.updateStorage(st.id, { watch_enabled: !on });
+        const text = on ? `Surveillance de « ${st.name} » désactivée : les médias déjà indexés restent dans la médiathèque.`
+          : `Surveillance de « ${st.name} » activée : scan initial des médias présents, puis toutes les ${intervalText(st.watch_interval_seconds)}.`;
+        formMessage(msg, 'ok', text);
+        announce(text);
+      }, `watch-${st.id}`) }, on ? 'Désactiver la surveillance' : 'Activer la surveillance') : null;
+    const details = watchDetails(st);
+    return h('div', { class: 'index-block watch-block' },
+      h('div', { class: 'ingest-head' }, h('strong', {}, 'Surveillance (watch folder)'), badge(WATCH_STATES, w.state),
+        on && w.label && w.state !== 'active' ? h('span', { class: 'help' }, w.label) : null),
+      w.message ? h('p', { class: w.state === 'interrupted' ? 'field-error' : 'help' }, w.message) : null,
+      on ? h('p', { class: 'help' }, details.join(' · '),
+        w.next_scan_at && w.state === 'active' ? ` · prochain scan vers ${formatDate(w.next_scan_at)}` : '',
+        w.since ? ` · active depuis le ${formatDate(w.since)}` : '')
+        : h('p', { class: 'help' }, 'Activez-la pour indexer automatiquement les nouveaux médias et les fichiers modifiés.'),
+      w.unreadable?.length ? h('details', {}, h('summary', {}, 'Fichiers que le partage refuse de lire'),
+        h('ul', {}, w.unreadable.map((x) => h('li', { class: 'mono' }, x)))) : null,
+      toggle ? h('div', { class: 'actions' }, toggle) : null);
+  };
+
   // --- Liste -------------------------------------------------------------------------------------------
   const card = (st) => {
     const act = (label, key, fn, cls = 'btn btn-small') => h('button', { type: 'button', class: cls, 'data-key': `${key}-${st.id}`, id: key === 'edit' ? `edit-${st.id}` : null, onclick: fn }, label);
@@ -389,13 +452,15 @@ export async function render({ api, state, params, main, signal }) {
           st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : '')),
       h('div', { class: 'index-block' },
         h('div', { class: 'ingest-head' }, h('strong', {}, 'Indexation'), badge(SCAN_STATES, istate),
-          h('span', { class: 'help' }, st.scan_paused ? 'automatique suspendue' : st.scan_interval_minutes ? `automatique toutes les ${st.scan_interval_minutes} min` : 'manuelle')),
+          h('span', { class: 'help' }, st.scan_paused ? 'automatique suspendue' : st.watch_enabled ? `surveillance toutes les ${intervalText(st.watch_interval_seconds)}`
+            : st.scan_interval_minutes ? `automatique toutes les ${st.scan_interval_minutes} min` : 'manuelle')),
         istate === 'running' || istate === 'pending' ? h('progress', { 'aria-label': 'Indexation en cours' }) : null,
         h('p', { class: istate === 'failed' ? 'field-error' : 'help', role: istate === 'running' ? 'status' : null }, scanSummary(scan),
           scan?.ended_at && istate !== 'running' ? ` (${formatDate(scan.ended_at)})` : ''),
         scan?.errors?.length ? h('details', {}, h('summary', {}, `${scan.errors.length} fichier(s) ignoré(s) ou en erreur`),
           h('ul', {}, scan.errors.map((x) => h('li', { class: 'mono' }, x)))) : null,
         st.can_manage ? h('div', { class: 'actions' }, indexActions(st).map((a) => indexAction(st, a))) : null),
+      watchBlock(st),
       st.can_manage ? h('div', { class: 'actions' },
         act('Tester la connexion', 'test', (e) => testExisting(st, e.currentTarget), 'btn btn-small requires-online'),
         act('Parcourir', 'browse', () => browser(st, ''), 'btn btn-small'),
@@ -428,7 +493,8 @@ export async function render({ api, state, params, main, signal }) {
   const schedule = (items) => {
     clearTimeout(timer);
     if (signal.aborted) return;
-    const busyNow = items.some((s) => ['pending', 'running'].includes(s.last_scan?.status) || (s.enabled && s.state === 'unmounted'));
+    const busyNow = items.some((s) => ['pending', 'running'].includes(s.last_scan?.status) || (s.enabled && s.state === 'unmounted')
+      || s.watch?.pending_files);
     timer = setTimeout(() => { if (document.hidden) { schedule(items); return; } load({ quiet: true }); }, busyNow ? 2000 : 10000);
   };
 

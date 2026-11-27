@@ -678,3 +678,18 @@ test('format pivot : libellé et résumé court de la décision', async () => {
   assert.equal(decisionDetail({ outcome: 'conform', criteria: [{}, {}, {}] }), '3 critères vérifiés');
   assert.equal(decisionLabel(null), null);
 });
+
+test('stockage : surveillance (watch folder), intervalle et détails affichés', async () => {
+  const { intervalText, watchDetails, WATCH_STATES, scanSummary: summary } = await import('../../mam/ui/static/js/views/storages.js');
+  assert.equal(intervalText(60), '1 min');
+  assert.equal(intervalText(120), '2 min');
+  assert.equal(intervalText(5400), '1 h 30 min');
+  assert.equal(intervalText(3600), '1 h');
+  assert.deepEqual(watchDetails({ watch: { state: 'off' } }), []);
+  assert.deepEqual(watchDetails({ watch: { state: 'active', interval_seconds: 120, pending_files: 0, unreadable: [] } }), ['Scan toutes les 2 min']);
+  const d = watchDetails({ watch: { state: 'active', interval_seconds: 300, pending_files: 1, unreadable: ['a.mxf'] } });
+  assert.equal(d[1], '1 fichier en attente de fin de copie (indexé dès que taille et date ne changent plus)');
+  assert.match(d[2], /^1 fichier illisible/);
+  for (const k of ['off', 'active', 'scanning', 'paused', 'interrupted']) assert.ok(WATCH_STATES[k]);
+  assert.match(summary({ status: 'completed', files_seen: 3, added: 1, pending: 2 }), /1 ajouté · 2 en attente de fin de copie/);
+});

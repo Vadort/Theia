@@ -278,7 +278,9 @@ def scan_env(ctx, tmp_path, monkeypatch):
         p.write_bytes(data)
         os.utime(p, (mtime, mtime))
     from mam.config import get_settings
-    sc = Scanner(Session, queue, get_settings(), require_mount=False)
+    clock = [time.time()]
+    sc = Scanner(Session, queue, get_settings(), require_mount=False, clock=lambda: clock[0])
+    sc.advance = lambda seconds: clock.__setitem__(0, clock[0] + seconds)   # horloge du scanner (stabilité)
 
     def scan():
         with Session() as s:
@@ -298,16 +300,20 @@ def assets(Session, sid):
 
 
 def test_scan_indexes_existing_media_in_place(scan_env):
-    Session, queue, sid, fid, d, put, scan, _ = scan_env
+    Session, queue, sid, fid, d, put, scan, sc = scan_env
     put("Reportages/Été 2026/plateau_A.mxf")
     put("clip.MP4")
     put("notes.txt")                                          # pas un média
     put(".cache/x.mp4")                                       # dossier caché
     put("._clip.mp4")                                         # fichier caché (métadonnées macOS)
-    put("en_cours.mov", mtime=time.time())                    # en cours d'écriture
+    put("en_cours.mov", b"debut", mtime=time.time())          # en cours d'écriture
     os.symlink("/etc/passwd", d / "lien.mp4")                 # lien : ignoré
+    r = scan()                                                # 1re observation : rien d'indexé tant que non stable
+    assert r.status == "completed" and (r.added, r.pending, r.missing) == (0, 3, 0) and queue.r.llen("mam:q:index") == 0
+    put("en_cours.mov", b"debut et suite", mtime=time.time())  # la copie continue : taille changée
+    sc.advance(61)
     r = scan()
-    assert r.status == "completed" and (r.added, r.skipped, r.missing) == (2, 1, 0)
+    assert r.status == "completed" and (r.added, r.pending, r.missing) == (2, 1, 0)
     found = assets(Session, sid)
     assert set(found) == {"Reportages/Été 2026/plateau_A.mxf", "clip.MP4"}
     a = found["Reportages/Été 2026/plateau_A.mxf"]
@@ -319,9 +325,11 @@ def test_scan_indexes_existing_media_in_place(scan_env):
 
 
 def test_scan_reconciles_changes_made_outside(scan_env):
-    Session, queue, sid, _, d, put, scan, _ = scan_env
+    Session, queue, sid, _, d, put, scan, sc = scan_env
     put("a.mp4")
     put("b.mp4")
+    scan()
+    sc.advance(61)
     scan()
     with Session() as s:
         for a in s.scalars(select(Asset).where(Asset.storage_id == sid)):
@@ -331,7 +339,10 @@ def test_scan_reconciles_changes_made_outside(scan_env):
     os.remove(d / "b.mp4")                                   # supprimé hors du MAM
     put("c.mp4")                                             # ajouté hors du MAM
     r = scan()
-    assert (r.added, r.updated, r.missing) == (1, 1, 1)
+    assert (r.added, r.updated, r.missing, r.pending) == (0, 0, 1, 2)    # absent : tout de suite ; ajouts : stabilité
+    sc.advance(61)
+    r = scan()
+    assert (r.added, r.updated, r.missing) == (1, 1, 0)
     found = assets(Session, sid)
     assert found["a.mp4"].status is AssetStatus.PENDING and found["a.mp4"].size_bytes == len(b"contenu modifie")
     assert found["b.mp4"].missing_since is not None and found["b.mp4"].status is AssetStatus.INDEXED   # jamais supprimé
@@ -343,6 +354,8 @@ def test_scan_reconciles_changes_made_outside(scan_env):
 def test_unmounted_storage_never_marks_files_missing(scan_env):
     Session, _, sid, _, d, put, scan, sc = scan_env
     put("a.mp4")
+    scan()
+    sc.advance(61)
     scan()
     sc.require_mount = True                                   # le dossier existe mais n'est pas un montage
     r = scan()

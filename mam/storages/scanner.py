@@ -1,14 +1,23 @@
 """Indexation en place et réconciliation des stockages SMB/NFS (fil de fond du service indexer).
 
 Un scan parcourt le montage et compare à PostgreSQL (clé unique stockage + chemin relatif) :
-- fichier nouveau et stable (non modifié depuis STORAGE_STABLE_SECONDS) → asset créé dans le dossier du
-  stockage, tâche d'indexation (puis vignette et proxy, dans la limite des 8 conteneurs FFmpeg) ;
+- fichier nouveau et stable → asset créé dans le dossier du stockage, tâche d'indexation (puis vignette et proxy,
+  dans la limite des 8 conteneurs FFmpeg). « Stable » : **même taille et même date entre deux observations espacées
+  d'au moins STORAGE_STABLE_SECONDS**, et fichier lisible. La date seule ne suffit pas (une copie `cp -p`, robocopy ou
+  rsync conserve la date d'origine). Les fichiers en attente (`storage_pending_files`) sont revérifiés entre deux
+  scans par un simple `stat` (confirm_pending), sans reparcourir le partage ;
 - fichier modifié (taille ou date) → asset mis à jour et réindexé, dérivés régénérés ;
 - fichier disparu → asset marqué « absent du stockage » (jamais supprimé automatiquement) ;
 - fichier réapparu → marque retirée ;
-- fichier en cours d'écriture, chemin trop long, lien symbolique, fichier caché → ignoré (compté).
+- chemin trop long, lien symbolique, fichier caché (dont les `.xxx.partial` de l'ingest) → ignoré.
 Un stockage non monté n'est jamais scanné : un montage perdu ne passe pas pour « tout a été supprimé ».
-Les scans automatiques (STORAGE.scan_interval_minutes) détectent les changements faits hors du MAM."""
+Les scans automatiques (STORAGE.scan_interval_minutes) détectent les changements faits hors du MAM.
+
+Surveillance (watch folder, `Storage.watch_enabled`) : scan initial à l'activation, puis toutes les
+`watch_interval_seconds` (60 s au moins : charge maîtrisée sur SMB/NFS, aucune dépendance aux notifications de
+fichiers, qui ne remontent pas les changements faits par d'autres clients du partage), et scan de réconciliation dès
+que le stockage est remonté après une coupure (état « mounted » plus récent que le dernier scan).
+Le MAM ne fait que lire : aucun fichier source n'est jamais modifié, déplacé ni supprimé."""
 import logging
 import os
 import threading
@@ -16,11 +25,12 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 
 from mam import metrics, tracing
 from mam.config import Settings, get_settings
-from mam.models import Asset, AssetStatus, Storage, StorageScan
+from mam.models import Asset, AssetStatus, Storage, StoragePendingFile, StorageScan
 from mam.mediatypes import mime_for
 from mam.storages.files import external_key, is_mounted, mount_dir
 
@@ -29,13 +39,25 @@ INDEX_QUEUE = "index"
 MAX_ERRORS_KEPT = 20
 PROGRESS_EVERY_FILES = 100      # avancement publié et pause vérifiée tous les N fichiers…
 PROGRESS_EVERY_SECONDS = 2.0    # … ou toutes les N secondes
-
+WATCH_MIN_INTERVAL_SECONDS = 60
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _aware(dt: datetime | None) -> datetime | None:
+    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+
+
+def readable(path: str) -> str | None:
+    """None si le fichier se lit (premier octet) ; sinon la raison (droits du partage, verrou d'écriture…)."""
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+        return None
+    except OSError as exc:
+        return f"lecture impossible : {exc.strerror or type(exc).__name__}"
 
 
 def title_for(name: str) -> str:
@@ -53,22 +75,40 @@ class Scanner:
         self.clock = clock
         self.extensions = {e.strip().lower().lstrip(".") for e in self.settings.storage_media_extensions.split(",") if e.strip()}
 
+    def _now(self) -> datetime:
+        return datetime.fromtimestamp(self.clock(), timezone.utc)
+
     # Planification ---------------------------------------------------------------------------------
     def schedule_due(self) -> int:
-        """Crée les scans automatiques échus (stockages montés, intervalle > 0, aucun scan en attente)."""
+        """Crée les scans automatiques échus (stockages montés, non en pause, aucun scan en attente) :
+        - surveillés : toutes les `watch_interval_seconds`, et tout de suite après une remontée (réconciliation) ;
+        - autres : toutes les `scan_interval_minutes` (0 : manuel)."""
         created = 0
-        now = utcnow()
+        now = self._now()
         with self.session() as db:
             for s in db.scalars(select(Storage).where(Storage.enabled.is_(True), Storage.state == "mounted",
-                                                      Storage.scan_interval_minutes > 0, Storage.scan_paused.is_(False))):
-                last = s.last_scan_at.replace(tzinfo=timezone.utc) if s.last_scan_at and not s.last_scan_at.tzinfo else s.last_scan_at
-                if last and now - last < timedelta(minutes=s.scan_interval_minutes):
-                    continue
+                                                      Storage.scan_paused.is_(False))):
+                last, mounted_at = _aware(s.last_scan_at), _aware(s.state_at)
+                if s.watch_enabled:
+                    interval = timedelta(seconds=max(WATCH_MIN_INTERVAL_SECONDS, s.watch_interval_seconds or 0))
+                    if last is None or (mounted_at and mounted_at > last):
+                        trigger = "reconnect" if last is not None else "watch_start"
+                    elif now - last >= interval:
+                        trigger = "watch"
+                    else:
+                        continue
+                else:
+                    if s.scan_interval_minutes <= 0 or (last and now - last < timedelta(minutes=s.scan_interval_minutes)):
+                        continue
+                    trigger = "schedule"
                 busy = db.scalar(select(StorageScan.id).where(StorageScan.storage_id == s.id,
                                                               StorageScan.status.in_(("pending", "running"))).limit(1))
                 if busy is None:
-                    db.add(StorageScan(storage_id=s.id, status="pending", trigger="schedule"))
+                    db.add(StorageScan(storage_id=s.id, status="pending", trigger=trigger))
                     created += 1
+                    if trigger == "reconnect":
+                        log.info("stockage remonté : réconciliation des changements manqués",
+                                 extra={"event": "storage_watch_reconnect", "storage_id": str(s.id)})
             db.commit()
         return created
 
@@ -143,15 +183,15 @@ class Scanner:
 
     def _scan(self, scan_id, sid, folder_id) -> None:
         root = mount_dir(self.settings.storage_mount_root, sid)
-        stats = {"files_seen": 0, "added": 0, "updated": 0, "missing": 0, "restored": 0, "skipped": 0}
+        stats = {"files_seen": 0, "added": 0, "updated": 0, "missing": 0, "restored": 0, "skipped": 0, "pending": 0}
         errors: list[str] = []
         seen: set[str] = set()
         to_index: list[str] = []
-        now = self.clock()
         cancelled = False
         checkpoint = time.monotonic()
         with self.session() as db:
             known = {a.location_path: a for a in db.scalars(select(Asset).where(Asset.storage_id == sid))}
+            pending = {p.path: p for p in db.scalars(select(StoragePendingFile).where(StoragePendingFile.storage_id == sid))}
             for rel, size, mtime in self._walk(root, stats, errors):
                 if stats["files_seen"] >= self.settings.storage_scan_max_files:
                     errors.append(f"limite de {self.settings.storage_scan_max_files} fichiers atteinte : scan partiel")
@@ -169,26 +209,19 @@ class Scanner:
                 stats["files_seen"] += 1
                 seen.add(rel)
                 asset = known.get(rel)
-                if now - mtime < self.settings.storage_stable_seconds:
-                    stats["skipped"] += 1                     # en cours d'écriture : repris au prochain scan
+                if asset is not None and asset.missing_since is not None:
+                    asset.missing_since = None
+                    stats["restored"] += 1
+                if asset is not None and asset.size_bytes == size and asset.location_mtime == mtime:
+                    if rel in pending:                        # revenu à l'état indexé : plus rien à attendre
+                        db.delete(pending.pop(rel))
                     continue
-                if asset is None:
-                    asset = Asset(id=uuid.uuid4(), title=title_for(os.path.basename(rel)),
-                                  filename=os.path.basename(rel)[:255], mime_type=mime_for(rel), size_bytes=size,
-                                  storage_key=external_key(sid, rel), folder_id=folder_id, storage_id=sid,
-                                  location_path=rel, location_mtime=mtime, status=AssetStatus.PENDING)
-                    db.add(asset)
-                    stats["added"] += 1
-                    to_index.append(str(asset.id))
-                else:
-                    if asset.missing_since is not None:
-                        asset.missing_since = None
-                        stats["restored"] += 1
-                    if asset.size_bytes != size or asset.location_mtime != mtime:
-                        asset.size_bytes, asset.location_mtime = size, mtime
-                        asset.status, asset.error = AssetStatus.PENDING, None
-                        stats["updated"] += 1
-                        to_index.append(str(asset.id))
+                outcome = self._observe(db, sid, folder_id, root, rel, size, mtime, pending, known)
+                if outcome in ("added", "updated"):
+                    stats[outcome] += 1
+                    to_index.append(str(known[rel].id))
+                elif outcome == "pending":
+                    stats["pending"] += 1
                 if len(to_index) and len(to_index) % 200 == 0:
                     db.commit()
             partial = cancelled or any("scan partiel" in e for e in errors)
@@ -197,6 +230,9 @@ class Scanner:
                     if rel not in seen and asset.missing_since is None:
                         asset.missing_since = utcnow()
                         stats["missing"] += 1
+                for rel, p in pending.items():               # disparu avant la fin de sa copie
+                    if rel not in seen:
+                        db.delete(p)
             db.commit()
         for asset_id in to_index:
             try:
@@ -211,6 +247,97 @@ class Scanner:
         self._end(scan_id, "completed", stats=stats, errors=errors)
         log.info("scan du stockage terminé", extra={"storage_id": str(sid), **stats})
 
+    # Stabilité et création des assets ---------------------------------------------------------------
+    def _observe(self, db, sid, folder_id, root, rel, size, mtime, pending: dict, known: dict) -> str:
+        """Fichier nouveau ou modifié. Indexé seulement s'il garde la même taille et la même date depuis au moins
+        STORAGE_STABLE_SECONDS et qu'il est lisible ; sinon noté en attente (« pending »)."""
+        now = self._now()
+        p = pending.get(rel)
+        if p is None or p.size != size or p.mtime != mtime:
+            if p is None:
+                p = StoragePendingFile(storage_id=sid, path=rel)
+                db.add(p)
+                pending[rel] = p
+            p.size, p.mtime, p.observed_at, p.note = size, mtime, now, None
+            return "pending"
+        if now - _aware(p.observed_at) < timedelta(seconds=self.settings.storage_stable_seconds):
+            return "pending"
+        problem = readable(os.path.join(root, rel))
+        if problem:
+            p.note = problem                                 # droits du partage, verrou : rien n'est forcé
+            return "pending"
+        db.delete(pending.pop(rel))
+        return self._accept(db, sid, folder_id, rel, size, mtime, known)
+
+    def _accept(self, db, sid, folder_id, rel, size, mtime, known: dict) -> str:
+        """Crée ou met à jour l'asset du fichier stable. Sans doublon : l'asset a pu être créé entre-temps par
+        l'ingest (même clé stockage + chemin) ; il est alors repris tel quel."""
+        asset = known.get(rel) or db.scalar(select(Asset).where(Asset.storage_id == sid, Asset.location_path == rel))
+        if asset is None:
+            asset = Asset(id=uuid.uuid4(), title=title_for(os.path.basename(rel)), filename=os.path.basename(rel)[:255],
+                          mime_type=mime_for(rel), size_bytes=size, storage_key=external_key(sid, rel),
+                          folder_id=folder_id, storage_id=sid, location_path=rel, location_mtime=mtime,
+                          status=AssetStatus.PENDING)
+            try:
+                with db.begin_nested():
+                    db.add(asset)
+            except IntegrityError:                           # créé au même instant par l'ingest
+                asset = db.scalar(select(Asset).where(Asset.storage_id == sid, Asset.location_path == rel))
+                known[rel] = asset
+                return "duplicate"
+            known[rel] = asset
+            return "added"
+        known[rel] = asset
+        asset.missing_since = None
+        if asset.size_bytes == size and asset.location_mtime == mtime:
+            return "duplicate"                               # déjà indexé (ex. par l'ingest) : aucune tâche de plus
+        asset.size_bytes, asset.location_mtime = size, mtime
+        asset.status, asset.error = AssetStatus.PENDING, None
+        return "updated"
+
+    def confirm_pending(self) -> int:
+        """Entre deux scans : revérifie (stat seulement) les fichiers en attente dont la période de stabilité est
+        écoulée, sur les stockages montés et non en pause. Retourne le nombre d'assets créés ou mis à jour."""
+        limit = self._now() - timedelta(seconds=self.settings.storage_stable_seconds)
+        to_index: list[str] = []
+        with self.session() as db:
+            rows = db.execute(select(StoragePendingFile, Storage.folder_id).join(Storage, Storage.id == StoragePendingFile.storage_id)
+                              .where(Storage.enabled.is_(True), Storage.state == "mounted", Storage.scan_paused.is_(False),
+                                     StoragePendingFile.observed_at <= limit).limit(500)).all()
+            mounted: dict = {}
+            for p, folder_id in rows:
+                sid = p.storage_id
+                if sid not in mounted:
+                    mounted[sid] = is_mounted(self.settings.storage_mount_root, sid, self.require_mount)
+                if not mounted[sid]:
+                    continue                                  # montage perdu : rien n'est conclu
+                root = mount_dir(self.settings.storage_mount_root, sid)
+                try:
+                    st = os.lstat(os.path.join(root, p.path))
+                except FileNotFoundError:
+                    db.delete(p)                              # supprimé ou renommé avant la fin de la copie
+                    continue
+                except OSError as exc:
+                    p.note = f"lecture impossible : {exc.strerror}"
+                    continue
+                busy = db.scalar(select(StorageScan.id).where(StorageScan.storage_id == sid,
+                                                              StorageScan.status == "running").limit(1))
+                if busy is not None:
+                    continue                                  # le scan en cours s'en charge
+                known: dict = {}
+                outcome = self._observe(db, sid, folder_id, root, p.path, st.st_size, st.st_mtime, {p.path: p}, known)
+                if outcome in ("added", "updated"):
+                    to_index.append(str(known[p.path].id))
+            db.commit()
+        for asset_id in to_index:
+            try:
+                self.queue.enqueue(INDEX_QUEUE, "index", asset_id)
+            except Exception:
+                log.exception("tâche d'indexation non créée (le rattrapage la reprendra)")
+        if to_index:
+            log.info("fichiers stabilisés indexés", extra={"event": "storage_pending_confirmed", "count": len(to_index)})
+        return len(to_index)
+
     def _end(self, scan_id, status: str, stats: dict | None = None, errors: list | None = None, error: str | None = None):
         metrics.SCANS.labels(status).inc()
         for key, value in (stats or {}).items():
@@ -223,7 +350,7 @@ class Scanner:
             scan.errors = errors or None
             storage = db.get(Storage, scan.storage_id)
             if storage is not None:
-                storage.last_scan_at = utcnow()
+                storage.last_scan_at = self._now()
             db.commit()
 
     def run_forever(self, stop: threading.Event, interval: float = 5.0) -> None:
@@ -232,6 +359,7 @@ class Scanner:
             try:
                 self.schedule_due()
                 self.run_pending()
+                self.confirm_pending()
             except Exception:
                 log.exception("planification des scans impossible (nouvel essai)")
             stop.wait(interval)
