@@ -127,7 +127,7 @@ def test_success_streams_progress_and_removes_container(setup):
     client, backend, launcher = setup
     ev = events(client.post("/jobs", json=job(), headers=AUTH))
     assert [e["event"] for e in ev] == ["started", "progress", "progress", "done"]
-    assert ev[1]["out_time_us"] == 1_000_000 and ev[-1] == {"event": "done", "exit_code": 0, "timed_out": False, "error": None}
+    assert ev[1]["out_time_us"] == 1_000_000 and ev[-1] == {"event": "done", "exit_code": 0, "timed_out": False, "timeout_reason": None, "error": None}
     assert backend.containers == {} and len(backend.removed) == 1 and launcher.active == {}
 
 

@@ -44,6 +44,8 @@ class JobOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     asset: JobAsset
+    decision: dict | None = Field(None, description="format pivot : « conforme — transcodage ignoré » ou « conversion "
+                                                       "nécessaire », avec les critères (attendu, constaté)")
     can_retry: bool = Field(description="job en échec et droit edit sur le dossier de l'asset")
 
 
@@ -66,7 +68,7 @@ def _rights_lookup(db: Session, principal: Principal):
 
 def _job_out(d: Derivative, a: Asset, rights) -> JobOut:
     return JobOut(id=d.id, kind=d.kind, status=d.status, progress=d.progress, attempts=d.attempts, error=d.error,
-                  format=d.format, created_at=d.created_at, updated_at=d.updated_at,
+                  format=d.format, created_at=d.created_at, updated_at=d.updated_at, decision=d.decision,
                   asset=JobAsset(id=a.id, title=a.title, mime_type=a.mime_type, folder_id=a.folder_id),
                   can_retry=d.status is DerivativeStatus.FAILED and Right.EDIT in rights(a.folder_id))
 

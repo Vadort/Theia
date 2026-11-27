@@ -667,3 +667,14 @@ test('ingest : port libre proposé, phrase secrète générée, format pivot, pa
   assert.equal(ratio(90, 60), 1);
   assert.equal(ratio(0, 0), 0);
 });
+
+test('format pivot : libellé et résumé court de la décision', async () => {
+  const { decisionLabel, decisionDetail } = await import('../../mam/ui/static/js/decision.js');
+  const convert = { outcome: 'convert', criteria: [{ label: 'Conteneur', ok: false, expected: 'MXF OP1a', actual: 'mp4' },
+    { label: 'Codec vidéo', ok: false }, { label: 'Résolution', ok: true }] };
+  assert.equal(decisionLabel(convert), 'Conversion nécessaire');
+  assert.equal(decisionDetail(convert), 'conteneur, codec vidéo');
+  assert.equal(decisionLabel({ outcome: 'conform', criteria: [] }), 'Conforme — transcodage ignoré');
+  assert.equal(decisionDetail({ outcome: 'conform', criteria: [{}, {}, {}] }), '3 critères vérifiés');
+  assert.equal(decisionLabel(null), null);
+});

@@ -129,7 +129,7 @@ def test_transcoder_respects_global_limit_and_queues_extra_jobs(tmp_path):
         def put(self, key, f, ct):
             self.objects[key] = f.read()
 
-    def ffmpeg(args, timeout, on_progress=None, duration=None):
+    def ffmpeg(args, timeout, on_progress=None, duration=None, idle_timeout=None):
         with lock:
             current[0] += 1
             peak[0] = max(peak[0], current[0])

@@ -118,10 +118,74 @@ def web_playback_problem(probe: dict, path: str) -> str | None:
     return None
 
 
+PROGRESS_KEYS = ("out_time_us", "frame", "total_size")   # valeurs qui augmentent tant que FFmpeg avance
+
+
+class Watchdog:
+    """Arrête un FFmpeg qui ne progresse plus (aucune hausse de position, d'images ou de taille pendant
+    `idle_timeout`) ou qui atteint le plafond de sécurité `timeout`. Un job long qui progresse n'est jamais arrêté
+    avant le plafond. `kill` est appelé une seule fois ; `reason` vaut alors « idle » ou « max »."""
+
+    def __init__(self, timeout: float, idle_timeout: float | None, kill: Callable[[], None], clock=None, tick: float = 1.0):
+        import time as _time
+        self.clock = clock or _time.monotonic
+        self.timeout, self.idle_timeout, self.kill = timeout, idle_timeout, kill
+        self.start = self.last = self.clock()
+        self.seen: dict[str, int] = {}
+        self.reason: str | None = None
+        self.done = threading.Event()
+        self.tick = tick
+        self.thread = threading.Thread(target=self._run, daemon=True, name="ffmpeg-watchdog")
+
+    def feed(self, line: str) -> int | None:
+        """Ligne de `-progress` ; renvoie out_time_us quand il est lu (avancement)."""
+        key, _, value = line.strip().partition("=")
+        if key in PROGRESS_KEYS and value.isdigit():
+            v = int(value)
+            if v > self.seen.get(key, -1):
+                self.seen[key] = v
+                self.last = self.clock()
+            return v if key == "out_time_us" else None
+        return None
+
+    def check(self) -> bool:
+        now = self.clock()
+        if now - self.start >= self.timeout:
+            self.reason = "max"
+        elif self.idle_timeout and now - self.last >= self.idle_timeout:
+            self.reason = "idle"
+        if self.reason:
+            try:
+                self.kill()
+            finally:
+                self.done.set()
+            return True
+        return False
+
+    def _run(self) -> None:
+        while not self.done.wait(self.tick):
+            if self.check():
+                return
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.done.set()
+
+    def message(self) -> str:
+        if self.reason == "idle":
+            return f"FFmpeg ne progresse plus depuis {int(self.idle_timeout)} s : job arrêté (relance possible)"
+        return f"plafond de sécurité de {int(self.timeout)} s atteint : job arrêté (FFMPEG_MAX_JOB_SECONDS)"
+
+
 def run_ffmpeg(args: list[str], timeout: int, on_progress: Callable[[float], None] | None = None,
-               duration: float | None = None) -> None:
-    """Exécute FFmpeg. Avec `on_progress` et `duration`, l'avancement (0 à 1) est lu sur `-progress pipe:1`."""
-    if on_progress is None or not duration:
+               duration: float | None = None, idle_timeout: int | None = None) -> None:
+    """Exécute FFmpeg. Job court (vignette) : durée maximale `timeout`. Job long (`idle_timeout` donné : proxy,
+    pivot) : arrêté seulement s'il ne progresse plus pendant `idle_timeout`, ou au plafond de sécurité `timeout`.
+    Avec `on_progress` et `duration`, l'avancement (0 à 1) est lu sur `-progress pipe:1`."""
+    if (on_progress is None or not duration) and not idle_timeout:
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", *args]
         try:
             proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
@@ -135,28 +199,20 @@ def run_ffmpeg(args: list[str], timeout: int, on_progress: Callable[[float], Non
     stderr: list[bytes] = []
     reader = threading.Thread(target=lambda: stderr.append(proc.stderr.read()), daemon=True)  # évite le blocage du tube
     reader.start()
-    timed_out = threading.Event()
-
-    def kill() -> None:
-        timed_out.set()
-        proc.kill()
-
-    killer = threading.Timer(timeout, kill)
-    killer.start()
-    try:
-        for raw in proc.stdout:
-            key, _, value = raw.decode(errors="replace").strip().partition("=")
-            if key == "out_time_us" and value.isdigit():
-                try:
-                    on_progress(min(int(value) / 1_000_000 / duration, 1.0))
-                except Exception:  # l'avancement ne doit jamais faire échouer le traitement
-                    log.warning("mise à jour de l'avancement impossible", exc_info=True)
-        proc.wait()
-    finally:
-        killer.cancel()
-        reader.join(5)
-    if timed_out.is_set():
-        raise FFmpegTimeout(f"ffmpeg a dépassé {timeout} s")
+    with Watchdog(timeout, idle_timeout, proc.kill) as dog:
+        try:
+            for raw in proc.stdout:
+                pos = dog.feed(raw.decode(errors="replace"))
+                if pos is not None and on_progress and duration:
+                    try:
+                        on_progress(min(pos / 1_000_000 / duration, 1.0))
+                    except Exception:  # l'avancement ne doit jamais faire échouer le traitement
+                        log.warning("mise à jour de l'avancement impossible", exc_info=True)
+            proc.wait()
+        finally:
+            reader.join(5)
+    if dog.reason:
+        raise FFmpegTimeout(dog.message() if idle_timeout or dog.reason == "idle" else f"ffmpeg a dépassé {timeout} s")
     if proc.returncode != 0:
         message = b"".join(stderr).decode(errors="replace").strip()[-500:]
         raise FFmpegError(message or f"ffmpeg code {proc.returncode}")

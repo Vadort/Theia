@@ -34,7 +34,7 @@ class FakeStorage:
 
 
 def fake_ffmpeg(output=WEB_MP4, calls=None, error=None, progress=None):
-    def run(args, timeout, on_progress=None, duration=None):
+    def run(args, timeout, on_progress=None, duration=None, idle_timeout=None):
         if calls is not None:
             calls.append(args)
         if on_progress is not None and progress is not None:
@@ -225,7 +225,7 @@ def test_proxy_progress_written_while_processing(env):
     asset_id = add_asset(Session)
     seen = []
 
-    def spy_ffmpeg(args, timeout, on_progress=None, duration=None):
+    def spy_ffmpeg(args, timeout, on_progress=None, duration=None, idle_timeout=None):
         assert duration == 20.0 and on_progress is not None
         for fraction in (0.01, 0.02, 0.30, 0.31, 0.75, 1.0):
             on_progress(fraction)

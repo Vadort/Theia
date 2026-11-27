@@ -11,6 +11,7 @@ import { can, folderPath, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
 import { customMetadataSection } from '../metadata.js';
 import { renameControl, versionsSection } from '../versions.js';
+import { decisionNode } from '../decision.js';
 
 const EXPECTED = { video: ['thumbnail', 'proxy'], image: ['thumbnail'] };
 const ACTIVE = new Set(['pending', 'processing']);
@@ -251,6 +252,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
         h('span', {}, d ? statusBadge(d.status) : h('span', { class: 'help' }, pv.text), progress,
           d && d.status === 'ready' ? ` ${pv.text}${d.uses_original ? '' : ` · ${formatBytes(d.size_bytes)}`}` : '',
           pv.outdated ? h('span', { class: 'help' }, ` (format actuel : ${pv.target})`) : '',
+          d?.decision ? decisionNode(d.decision) : '',
           d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '',
           pv.download && token && !tokenError ? [' ', h('a', { href: mediaUrl(asset.id, 'pivot', token), download: '' }, 'Télécharger')] : null,
           button ? ' ' : '', button));

@@ -51,7 +51,7 @@ class Transcoder:
                  profile: Profile, timeout: int = 600,
                  ffmpeg: Callable[[list[str], int], None] = run_ffmpeg,
                  probe: Callable[[str, int], dict] = run_ffprobe,
-                 workspace: Callable | None = None, pivot_timeout: int = 7200,
+                 workspace: Callable | None = None, long_timeout: int = 86400, idle_timeout: int | None = 300,
                  pivot_max_bytes: int = 20 * 1024 ** 3, pivot_min_free_bytes: int = 5 * 1024 ** 3,
                  work_root: str | None = None, free_bytes: Callable[[str], int] | None = None,
                  live_timeout: int = 4 * 3600 + 600, live_idle_seconds: int = 20, live_poll_seconds: float = 1.0):
@@ -64,7 +64,10 @@ class Transcoder:
         self.probe = probe
         # Dossier de travail : temporaire local, ou dossier du job dans le volume partagé (conteneurs dédiés).
         self.workspace = workspace or (lambda: tempfile.TemporaryDirectory(prefix="mam-derive-"))
-        self.pivot_timeout = pivot_timeout
+        # Jobs longs (proxy, pivot) : plafond de sécurité + arrêt seulement si FFmpeg ne progresse plus ;
+        # `timeout` (FFMPEG_TIMEOUT_SECONDS) ne s'applique plus qu'aux jobs courts (vignettes) et à ffprobe.
+        self.long_timeout = long_timeout
+        self.idle_timeout = idle_timeout
         self.pivot_max_bytes = pivot_max_bytes
         self.pivot_min_free_bytes = pivot_min_free_bytes
         self.work_root = work_root or tempfile.gettempdir()
@@ -147,8 +150,10 @@ class Transcoder:
                 self._drop_live_proxy(db, asset.id)
 
     def process_pivot(self, asset_id: str) -> None:
-        """Format pivot choisi dans les paramètres. Original conservé ; source déjà au format pivot : l'original
-        sert de pivot (aucune copie). Espace disque vérifié avant (estimation de taille) : pas de job qui sature."""
+        """Format pivot choisi dans les paramètres. Original conservé. Les caractéristiques réelles de la source
+        (ffprobe, lue sur place) sont comparées au profil : conforme → l'original sert de pivot, sans transcodage ni
+        copie ; sinon transcodage. La décision et ses critères sont enregistrés dans le job (`decision`).
+        Espace disque vérifié avant (estimation de taille) : pas de job qui sature."""
         with self.session_factory() as db:
             settings = get_pivot_settings(db)
             prof = pivot_profile(settings["profile"])
@@ -172,37 +177,59 @@ class Transcoder:
                 db.commit()
                 log.info("pivot de %s : échec définitif : %s", asset_id, message)
 
-            estimate = prof.estimate_bytes(asset.duration_seconds)
-            needed = asset.size_bytes + estimate + self.pivot_min_free_bytes
-            free = self.free_bytes(self.work_root)
-            if free < needed:
-                return fail(f"espace disque insuffisant pour le format pivot : environ {needed / 1024 ** 3:.1f} Go "
-                            f"nécessaires (dont {self.pivot_min_free_bytes / 1024 ** 3:.0f} Go de réserve), "
-                            f"{free / 1024 ** 3:.1f} Go libres ; libérer de l'espace puis relancer")
-            if estimate > self.pivot_max_bytes:
-                return fail(f"pivot estimé à {estimate / 1024 ** 3:.1f} Go : au-delà de PIVOT_MAX_BYTES "
-                            f"({self.pivot_max_bytes / 1024 ** 3:.0f} Go)")
             try:
                 with self.workspace() as work:
                     src = os.path.join(work, "source")
                     dst = os.path.join(work, f"pivot.{prof.extension}")
-                    with open(src, "wb") as f:
-                        self.storage.download(asset.storage_key, f)
-                    try:
-                        info = self.probe(src, self.timeout)
-                    except ProbeError as exc:
-                        raise PermanentError(f"source illisible : {exc}") from exc
-                    if prof.matches(info):
+                    # 1. Caractéristiques réelles de l'original, lues sur place (quelques Ko, sans copie) ; repli sur
+                    #    la copie complète si la lecture directe est impossible.
+                    info = self._probe_original(asset.storage_key)
+                    copied = info is None
+                    if copied:
+                        with open(src, "wb") as f:
+                            self.storage.download(asset.storage_key, f)
+                        try:
+                            info = self.probe(src, self.timeout)
+                        except ProbeError as exc:
+                            raise PermanentError(f"source illisible : {exc}") from exc
+                    # 2. Décision visible dans le job : conforme (aucun transcodage) ou conversion nécessaire.
+                    check = prof.conformance(info)
+                    decision = {"outcome": "conform" if check.conform else "convert", "summary": check.summary(),
+                                "profile": prof.id, "criteria": [c.as_dict() for c in check.criteria]}
+                    if check.conform:
+                        decision["copy"] = "aucune : l'original, conservé tel quel, sert de média pivot"
+                        deriv.decision = decision
                         deriv.uses_original, deriv.size_bytes, (deriv.width, deriv.height) = True, asset.size_bytes, (1920, 1080)
                         deriv.status, deriv.progress = DerivativeStatus.READY, 100
                         db.commit()
                         self._drop_old(old_key, old_uses_original, deriv.storage_key, replaced_by_original=True)
-                        log.info("pivot de %s : l'original est déjà au format %s", asset_id, prof.id)
+                        log.info("pivot de %s : conforme au format %s, transcodage ignoré", asset_id, prof.id)
                         return
+                    decision["copy"] = ("copie de l'original dans le dossier de travail du job (le conteneur FFmpeg, sans "
+                                        "réseau, ne lit que ce dossier), effacée à la fin ; ce n'est pas un transcodage")
+                    deriv.decision = decision
+                    db.commit()
+                    log.info("pivot de %s : %s", asset_id, check.summary())
+                    # Place pour la copie et le pivot vérifiée seulement quand une conversion est nécessaire.
+                    estimate = prof.estimate_bytes(asset.duration_seconds)
+                    needed = (0 if copied else asset.size_bytes) + estimate + self.pivot_min_free_bytes
+                    free = self.free_bytes(self.work_root)
+                    if free < needed:
+                        raise PermanentError(f"espace disque insuffisant pour le format pivot : environ {needed / 1024 ** 3:.1f} Go "
+                                             f"nécessaires (dont {self.pivot_min_free_bytes / 1024 ** 3:.0f} Go de réserve), "
+                                             f"{free / 1024 ** 3:.1f} Go libres ; libérer de l'espace puis relancer")
+                    if estimate > self.pivot_max_bytes:
+                        raise PermanentError(f"pivot estimé à {estimate / 1024 ** 3:.1f} Go : au-delà de PIVOT_MAX_BYTES "
+                                             f"({self.pivot_max_bytes / 1024 ** 3:.0f} Go)")
+
+                    if not copied:
+                        with open(src, "wb") as f:
+                            self.storage.download(asset.storage_key, f)
                     video = next((x for x in info.get("streams", []) if x.get("codec_type") == "video"), {})
                     progress = self._progress_writer(deriv.id) if asset.duration_seconds else None
-                    self._ff("pivot", prof.args(src, dst, video.get("r_frame_rate"), self.profile.threads, self.pivot_max_bytes),
-                                self.pivot_timeout, on_progress=progress, duration=asset.duration_seconds)
+                    self._ff("pivot", prof.args(src, dst, video.get("r_frame_rate"), self.profile.threads, self.pivot_max_bytes,
+                                                interlaced=check.interlaced),
+                             self.long_timeout, on_progress=progress, duration=asset.duration_seconds, idle_timeout=self.idle_timeout)
                     if not _non_empty(dst):
                         raise PermanentError("FFmpeg n'a produit aucune sortie")
                     size = os.path.getsize(dst)
@@ -219,6 +246,18 @@ class Transcoder:
             metrics.DERIVATIVE_BYTES.labels("pivot").inc(size)
             self._drop_old(old_key, old_uses_original, deriv.storage_key)
             log.info("pivot de %s prêt (%s, %d octets)", asset_id, prof.id, size)
+
+    def _probe_original(self, key: str) -> dict | None:
+        """ffprobe directement sur l'original (stockage réseau monté, ou URL signée du stockage objet) ; None si
+        impossible (l'appelant copie alors le fichier et l'analyse localement)."""
+        source_for = getattr(self.storage, "probe_source", None)
+        if source_for is None:
+            return None
+        try:
+            return self.probe(source_for(key), self.timeout)
+        except Exception as exc:
+            log.info("analyse sur place impossible, copie complète", extra={"error": type(exc).__name__})
+            return None
 
     def _ff(self, kind: str, args: list[str], timeout: int, **kw) -> None:
         """Lance un job FFmpeg (local ou conteneur dédié) : durée, issue et span de trace par type de dérivé."""
@@ -391,7 +430,8 @@ class Transcoder:
                 deriv_id: uuid.UUID | None = None) -> None:
         if kind is DerivativeKind.PROXY:
             progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-            self._ff("proxy", proxy_args(src, dst, self.profile), self.timeout, on_progress=progress, duration=duration)
+            self._ff("proxy", proxy_args(src, dst, self.profile), self.long_timeout, on_progress=progress, duration=duration,
+                     idle_timeout=self.idle_timeout)
         else:
             # Frame représentative : 10 % de la durée d'une vidéo ; repli sur la 1re image si rien n'est sorti.
             # Le saut peut échouer (FFmpeg en erreur, ou rien en sortie) : flux sans image clé après le début,
@@ -499,7 +539,8 @@ def _engine():
 
 
 def _pivot_kwargs(s) -> dict:
-    return {"pivot_timeout": s.pivot_timeout_seconds, "pivot_max_bytes": s.pivot_max_bytes,
+    return {"long_timeout": s.ffmpeg_max_job_seconds, "idle_timeout": s.ffmpeg_idle_timeout_seconds,
+            "pivot_max_bytes": s.pivot_max_bytes,
             "pivot_min_free_bytes": s.pivot_min_free_bytes,
             "live_timeout": s.ingest_max_duration_seconds + 600, "live_idle_seconds": s.live_proxy_idle_seconds}
 

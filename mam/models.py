@@ -127,6 +127,9 @@ class Derivative(Base):
     # pivot, l'original sert de pivot (aucun fichier dérivé, rien à supprimer).
     profile: Mapped[str | None] = mapped_column(String(32))
     uses_original: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Décision prise avant le traitement, visible dans le job (format pivot) : {"outcome": "conform" | "convert",
+    # "summary", "criteria": [{key, label, expected, actual, ok}], "copy"} ; voir mam.pivot.PivotProfile.conformance.
+    decision: Mapped[dict | None] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

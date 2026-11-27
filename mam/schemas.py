@@ -31,6 +31,8 @@ class DerivativeOut(BaseModel):
     attempts: int = 0
     profile: str | None = Field(None, description="format pivot : profil utilisé")
     uses_original: bool = Field(False, description="format pivot : l'original était déjà au format pivot")
+    decision: dict | None = Field(None, description="format pivot : décision avant traitement (outcome conform|convert, "
+                                                       "summary, criteria [{key, label, expected, actual, ok}], copy)")
     format: str
     width: int | None
     height: int | None

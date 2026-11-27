@@ -501,3 +501,12 @@ details.advanced > summary { cursor: pointer; font-weight: 500; padding: .3rem 0
 .live-stats dd { margin: 0; font-size: 1.15rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .limit { display: grid; gap: .1rem; font-size: .85rem; margin-top: .3rem; }
 dl.meta.compact { grid-template-columns: minmax(6.5rem, max-content) 1fr; font-size: .9rem; margin-top: .4rem; }
+
+/* Décision du format pivot (conforme / conversion nécessaire) */
+details.decision { margin-top: .35rem; font-size: .88rem; }
+details.decision > summary { cursor: pointer; }
+details.decision.is-conform > summary strong { color: var(--ok); }
+details.decision.is-convert > summary strong { color: var(--warn); }
+.decision-table { margin-top: .4rem; font-size: .85rem; }
+.decision-table tr.ko td { color: var(--text); }
+.decision-chip { max-width: 34rem; }

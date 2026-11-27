@@ -660,6 +660,14 @@ await step('Format pivot : MXF par défaut, pivot produit et téléchargeable, c
   const head = await js(`(async () => { const a = [...document.querySelectorAll(".steps a")].find(x => x.textContent === "Télécharger");
     const r = await fetch(a.href); const b = new Uint8Array(await r.arrayBuffer()); return r.status + ":" + [...b.slice(0, 4)].map(x => x.toString(16).padStart(2, "0")).join(""); })()`);
   assert(head === '200:060e2b34', `fichier pivot : ${head}`);            // clé d'en-tête SMPTE d'un fichier MXF
+  // décision visible : source MP4 H.264 → conversion nécessaire, critères en cause dépliables
+  await waitFor('[...document.querySelectorAll("details.decision")].some(d => d.querySelector("summary").textContent.includes("Conversion nécessaire") && d.querySelector("summary").textContent.includes("codec vidéo"))', 'décision du pivot affichée');
+  await js('document.querySelector("details.decision").open = true; true');
+  assert(await js('document.querySelector("details.decision .decision-table").innerText.includes("MXF OP1a")'), 'critères de la décision');
+  await go('#/jobs?kind=pivot');
+  await waitFor('[...document.querySelectorAll("tr.job-row")].some(r => r.innerText.includes("Conversion nécessaire"))', 'décision dans la page Jobs');
+  await go(`#/assets/${aid}`);
+  await waitFor('document.querySelector(".steps")', 'fiche');
   await shot('16b-pivot-pret');
   // changement de profil : l'ancien pivot est signalé, régénération à la demande
   await go('#/admin/settings');

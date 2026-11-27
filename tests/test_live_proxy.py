@@ -300,7 +300,7 @@ def test_final_proxy_replaces_live_segments(tx):
     for key in (live.init_key(rid), live.segment_key(rid, 0), live.segment_key(rid, 1)):
         store.objects[key] = (b"x", "video/mp4")
 
-    def ffmpeg(args, timeout, on_progress=None, duration=None):
+    def ffmpeg(args, timeout, on_progress=None, duration=None, idle_timeout=None):
         with open(args[-1], "wb") as f:
             f.write(WEB_MP4)
     t = Transcoder(Session, store, queue, Profile(max_output_bytes=10_000), timeout=5, ffmpeg=ffmpeg, probe=web_probe)

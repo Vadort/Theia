@@ -17,8 +17,10 @@ montages, ni les privilèges. Un worker compromis ne peut donc que lancer FFmpeg
 
 API (jeton `LAUNCHER_TOKEN` exigé, sauf /health) :
 - `GET /capacity` : limite effective et ressources du serveur ;
-- `POST /jobs` `{job_id, args, timeout_s, input_dir?}` : exécute le job ; réponse NDJSON en flux :
-  `started`, puis `progress` (`out_time_us`), puis `done` (`exit_code`, `timed_out`, `error`) ;
+- `POST /jobs` `{job_id, args, timeout_s, idle_timeout_s?, input_dir?}` : exécute le job ; réponse NDJSON en flux :
+  `started`, puis `progress` (`out_time_us`), puis `done` (`exit_code`, `timed_out`, `timeout_reason`, `error`) ;
+  `timeout_s` est le plafond de sécurité ; avec `idle_timeout_s` (jobs longs : proxy, pivot), le conteneur n'est
+  arrêté que si FFmpeg ne progresse plus pendant ce délai — jamais tant qu'il avance ;
 - `DELETE /jobs/{job_id}` : arrête et supprime le conteneur d'un job.
 """
 import hmac
@@ -38,6 +40,7 @@ from pydantic import BaseModel, Field
 
 from mam.ffmpeg_slots import ABSOLUTE_MAX, effective_limit, parse_memory
 from mam.logs import configure_logging
+from mam.transcoder.ffmpeg import Watchdog
 
 log = logging.getLogger("mam.launcher")
 LABEL = "mam.ffmpeg-job"
@@ -59,9 +62,9 @@ class Settings:
         self.cpus = float(_env("FFMPEG_CONTAINER_CPUS", "1"))
         self.memory = parse_memory(_env("FFMPEG_CONTAINER_MEMORY", "768m"))
         self.pids = int(_env("FFMPEG_CONTAINER_PIDS", "128"))
-        # Le format pivot et le proxy en direct (jobs longs) ont leur propre durée maximale : la plus grande
-        # s'applique. Proxy en direct : durée maximale d'un enregistrement + 10 min.
-        self.max_timeout = max(int(_env("FFMPEG_TIMEOUT_SECONDS", "600")), int(_env("PIVOT_TIMEOUT_SECONDS", "7200")),
+        # Plafond de sécurité d'un job (jamais une durée courte fixe : un proxy ou un pivot long qui progresse va
+        # jusqu'au bout) : FFMPEG_MAX_JOB_SECONDS (24 h), au moins la durée d'un enregistrement d'ingest + 10 min.
+        self.max_timeout = max(int(_env("FFMPEG_MAX_JOB_SECONDS", "86400")), int(_env("FFMPEG_TIMEOUT_SECONDS", "600")),
                                int(_env("INGEST_MAX_DURATION_SECONDS", str(4 * 3600))) + 600) + 60
         self.input_volume = _env("FFMPEG_INPUT_VOLUME", "mam_ingestwork")
         self.input_root = INPUT_ROOT
@@ -119,7 +122,8 @@ class DockerBackend:
 class JobIn(BaseModel):
     job_id: uuid.UUID
     args: list[Annotated[str, Field(max_length=2048)]] = Field(min_length=1, max_length=64)
-    timeout_s: int = Field(ge=1, le=86_400)
+    timeout_s: int = Field(ge=1, le=7 * 86_400, description="plafond de sécurité")
+    idle_timeout_s: int | None = Field(None, ge=1, le=86_400, description="arrêt si FFmpeg ne progresse plus pendant ce délai")
     # Proxy en direct : dossier d'un enregistrement (identifiant), monté en lecture seule sur /input.
     input_dir: uuid.UUID | None = None
 
@@ -130,6 +134,7 @@ class Launcher:
         self.s = settings
         self.lock = threading.Lock()
         self.active: dict[str, str] = {}   # job → conteneur, jobs suivis par un flux en cours
+        self.tick = 1.0                     # période de la surveillance (inactivité, plafond)
         ncpu, mem = backend.info()
         self.host_cpus, self.host_memory = ncpu, mem
         self.limit = effective_limit(settings.max_containers, settings.memory, settings.cpus, mem, ncpu)
@@ -185,37 +190,41 @@ class Launcher:
 
     def stream(self, job: JobIn, container_id: str):
         timeout = min(job.timeout_s, self.s.max_timeout)
-        timed_out = threading.Event()
 
-        def on_timeout() -> None:
-            timed_out.set()
+        def kill() -> None:
             try:
                 self.backend.kill(container_id)
             except Exception:
                 log.warning("arrêt du conteneur hors délai impossible", exc_info=True)
 
-        killer = threading.Timer(timeout, on_timeout)
-        killer.start()
+        dog = Watchdog(timeout, job.idle_timeout_s, kill, tick=self.tick)
+        dog.thread.start()
         started = time.monotonic()
-        result = {"event": "done", "exit_code": None, "timed_out": False, "error": None}
+        result = {"event": "done", "exit_code": None, "timed_out": False, "timeout_reason": None, "error": None}
         try:
             yield json.dumps({"event": "started", "container": container_id[:12]}) + "\n"
             for line in self.backend.stdout_lines(container_id):
-                key, _, value = line.strip().partition("=")
-                if key == "out_time_us" and value.isdigit():
-                    yield json.dumps({"event": "progress", "out_time_us": int(value)}) + "\n"
+                pos = dog.feed(line)
+                if pos is not None:
+                    yield json.dumps({"event": "progress", "out_time_us": pos}) + "\n"
             code = self.backend.wait(container_id)
+            dog.done.set()
             result["exit_code"] = code
-            result["timed_out"] = timed_out.is_set()
-            if code != 0 and not timed_out.is_set():
+            result["timed_out"] = dog.reason is not None
+            result["timeout_reason"] = dog.reason
+            if dog.reason:
+                result["error"] = dog.message()
+            elif code != 0:
                 result["error"] = self.backend.stderr_tail(container_id).strip()[-500:] or f"ffmpeg code {code}"
             yield json.dumps(result) + "\n"
         finally:
-            killer.cancel()
+            dog.done.set()
+            timed_out = dog
             self.cleanup(str(job.job_id), container_id)
             log.info("conteneur FFmpeg terminé et supprimé", extra={
                 "event": "ffmpeg_container_removed", "job": str(job.job_id), "container": container_id[:12],
-                "exit_code": result["exit_code"], "timed_out": result["timed_out"] or timed_out.is_set(),
+                "exit_code": result["exit_code"], "timed_out": result["timed_out"] or timed_out.reason is not None,
+                "timeout_reason": timed_out.reason,
                 "seconds": round(time.monotonic() - started, 1)})
 
     def cleanup(self, job_id: str, container_id: str) -> None:

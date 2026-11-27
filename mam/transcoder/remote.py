@@ -58,17 +58,22 @@ class LauncherRunner:
     input_root = "/input"
 
     def __call__(self, args: list[str], timeout: int, on_progress: Callable[[float], None] | None = None,
-                 duration: float | None = None, input_dir: str | None = None) -> None:
+                 duration: float | None = None, input_dir: str | None = None, idle_timeout: int | None = None) -> None:
         job_id = getattr(self._local, "job_id", None)
         if not job_id:
             raise RuntimeError("LauncherRunner : appeler dans un bloc workspace()")
         payload = {"job_id": job_id, "args": args, "timeout_s": int(timeout)}
+        if idle_timeout:
+            payload["idle_timeout_s"] = int(idle_timeout)
         if input_dir:
             payload["input_dir"] = input_dir
         body = json.dumps(payload).encode()
         try:
             resp = self.http.request("POST", f"{self.url}/jobs", body=body, headers=self._headers(),
-                                     preload_content=False, timeout=urllib3.Timeout(connect=5, read=timeout + 60))
+                                     preload_content=False,
+                                     # Délai entre deux lectures du flux (pas une durée totale) : le lanceur envoie
+                                     # l'avancement en continu, et applique lui-même inactivité et plafond.
+                                     timeout=urllib3.Timeout(connect=5, read=(idle_timeout or timeout) + 60))
         except urllib3.exceptions.HTTPError as exc:
             raise LauncherError(f"lanceur injoignable : {exc}") from exc
         done = None
@@ -93,7 +98,7 @@ class LauncherRunner:
             self._stop(job_id)
             raise LauncherError("flux du lanceur terminé sans résultat")
         if done.get("timed_out"):
-            raise FFmpegTimeout(f"ffmpeg a dépassé {timeout} s (conteneur arrêté)")
+            raise FFmpegTimeout(done.get("error") or f"ffmpeg a dépassé {timeout} s (conteneur arrêté)")
         if done.get("exit_code") != 0:
             raise FFmpegError(done.get("error") or f"ffmpeg code {done.get('exit_code')}")
 

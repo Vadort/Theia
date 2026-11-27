@@ -33,7 +33,11 @@ class Settings:
     launcher_token: str = field(default_factory=lambda: _env("LAUNCHER_TOKEN"))
     ffmpeg_work_root: str = field(default_factory=lambda: _env("FFMPEG_WORK_ROOT", "/work"))
     # Format pivot (dérivé lourd) : durée, taille maximale, espace disque à préserver
-    pivot_timeout_seconds: int = field(default_factory=lambda: int(_env("PIVOT_TIMEOUT_SECONDS", "7200")))
+    # Jobs longs (proxy, format pivot) : jamais de durée fixe courte. Arrêt si FFmpeg ne progresse plus pendant
+    # FFMPEG_IDLE_TIMEOUT_SECONDS, plafond de sécurité FFMPEG_MAX_JOB_SECONDS (24 h par défaut).
+    # FFMPEG_TIMEOUT_SECONDS ne concerne plus que les jobs courts (vignettes).
+    ffmpeg_idle_timeout_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_IDLE_TIMEOUT_SECONDS", "300")))
+    ffmpeg_max_job_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_MAX_JOB_SECONDS", "86400")))
     pivot_max_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MAX_BYTES", str(20 * 1024 ** 3))))
     pivot_min_free_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MIN_FREE_BYTES", str(5 * 1024 ** 3))))
     max_derivative_bytes: int = field(default_factory=lambda: int(_env("MAX_DERIVATIVE_BYTES", str(200 * 1024 * 1024))))
