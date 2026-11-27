@@ -60,7 +60,7 @@ def main() -> None:
     s = get_settings()
     queue = get_queue()
     index = get_search_index()
-    index.ensure()  # échoue au démarrage si Elasticsearch est injoignable : le pod redémarre
+    index.ensure()  # échoue au démarrage si Elasticsearch est injoignable : le conteneur redémarre
     stop = threading.Event()
     run_relay(get_session, queue, s.sync_batch_size, s.sync_poll_interval_seconds, stop)
     run_workers(queue, SEARCH_QUEUE, SearchSync(get_session, index, queue).handle, stop=stop)

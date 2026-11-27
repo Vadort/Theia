@@ -1,8 +1,7 @@
 # Déploiement de Theia — Docker Swarm
 
-La cible de déploiement est **Docker Swarm** (un ou plusieurs nœuds). Kubernetes et Minikube ne sont plus pris
-en charge : leurs manifests ont été retirés du dépôt. **Docker Compose** reste fourni pour le développement
-local (`docker-compose*.yml`, chapitre 12).
+La cible de déploiement est **Docker Swarm** (un ou plusieurs nœuds). **Docker Compose** est fourni pour le
+développement local et les installations sur un seul serveur (`docker-compose*.yml`, chapitre 12).
 
 Fichiers : `deploy/swarm/` (piles), `deploy/monitoring/` et `deploy/logs/` (configurations communes), script
 d'exploitation `scripts/swarm.sh`.
@@ -213,7 +212,11 @@ rotation, fichiers 0600 dans `BACKUP_DIR` (`~/mam-backups`). Planification (cron
 ```cron
 30 2 * * *  cd /opt/mam && scripts/swarm.sh backup              >> ~/mam-backups/backup.log 2>&1
 45 3 * * 0  cd /opt/mam && scripts/swarm.sh backup --with-media >> ~/mam-backups/backup.log 2>&1
+30 3 * * *  cd /opt/mam && scripts/swarm.sh reindex --repair     >> ~/mam-backups/reindex.log 2>&1
 ```
+
+La dernière ligne répare chaque nuit l'index de recherche (synchronisations abandonnées pendant une panne
+d'Elasticsearch, documents en retard ou orphelins), sans interrompre la recherche.
 
 ⚠ Copier `~/mam-backups` hors du serveur. Elasticsearch n'est pas sauvegardé (reconstruit par `reindex`) ; Redis
 non plus (rattrapage). Restauration, application arrêtée :
@@ -250,7 +253,7 @@ docker service scale mam_api=3 mam_indexer=2 mam_transcoder=3     # nœud média
 - Transcoder : plus de réplicas = plus de fils demandeurs, mais **jamais plus de 8** conteneurs FFmpeg au total ;
   augmenter `FFMPEG_MAX_CONTAINERS` (≤ 8) et les ressources du nœud média.
 - Ressources : variables `*_CPUS` / `*_MEMORY` de `deploy/swarm/<env>.env` (limites `deploy.resources`).
-- Pas d'autoscaling dans Swarm (pas d'équivalent HPA) : mise à l'échelle manuelle ou par script.
+- Pas de mise à l'échelle automatique dans Swarm : mise à l'échelle manuelle ou par script.
 
 ## 12. Développement local avec Docker Compose
 

@@ -223,3 +223,30 @@ def test_dockerfile_targets_used_by_compose_and_swarm():
     stack = load("stack.yml")["services"]
     assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_MEDIA")} == {"indexer", "transcoder", "ingest"}
     assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher"}
+
+
+def test_swarm_reindex_options_and_nightly_repair_documented():
+    """Réparation nocturne de l'index (remplace l'ancien CronJob Kubernetes) : option --repair transmise, option
+    inconnue refusée avant tout appel à Docker, planification décrite dans le guide de déploiement."""
+    import subprocess
+    text = (ROOT / "scripts/swarm.sh").read_text()
+    assert 'reindex) shift; cmd_reindex "$@"' in text and 'python -m mam.cli reindex "$@"' in text
+    out = subprocess.run(["bash", str(ROOT / "scripts/swarm.sh"), "reindex", "--supprimer-tout"], capture_output=True, text=True,
+                         cwd=ROOT, timeout=30)
+    assert out.returncode != 0 and "option de reindex inconnue" in (out.stdout + out.stderr)
+    assert "scripts/swarm.sh reindex --repair" in (ROOT / "docs/deployment.md").read_text()
+
+
+def test_no_kubernetes_deployment_left():
+    """La cible est Docker Swarm (et Compose en local) : plus de manifests, chart, kustomize ni procédure Kubernetes."""
+    import re
+    import subprocess
+    files = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=ROOT,
+                           capture_output=True, text=True).stdout.split()
+    assert not [f for f in files if re.search(r"(^|/)(k8s|helm|charts?|kustomization\.ya?ml|minikube)", f, re.I)]
+    pattern = re.compile(r"kubectl|minikube|kustomiz|helm |\bhpa\b|CronJob|Kubernetes", re.I)
+    allowed = {"tests/test_monitoring.py", "tests/test_deploy_files.py", "tests/fixtures/compose_exporter_metrics.txt", "CLAUDE.md"}
+    hits = [f for f in files if f not in allowed and not f.startswith("mam/api/swagger/") and (ROOT / f).is_file()
+            and f.endswith((".py", ".md", ".yml", ".yaml", ".sh", ".toml", ".example", ".js", ".mjs", ".json", ".txt", "Dockerfile"))
+            and pattern.search((ROOT / f).read_text(encoding="utf-8", errors="ignore"))]
+    assert not hits, hits

@@ -87,7 +87,7 @@ if DOCS_ENABLED:
 
 
 def _observability() -> None:
-    """Métriques (port METRICS_PORT, hors du port de l'API : non publié par le Service) avec l'état partagé
+    """Métriques (port METRICS_PORT, hors du port de l'API, jamais publié hors du réseau interne) avec l'état partagé
     (files, retards, statuts), et traces OpenTelemetry si un collecteur est configuré."""
     import os
     from mam.db import get_engine, get_session

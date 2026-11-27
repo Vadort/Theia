@@ -6,7 +6,7 @@ Deux modes :
   suppression des anciens index. À utiliser après un changement de mapping ou une perte d'index.
 - `repair` (différentiel, en place) : compare les versions indexées à celles de PostgreSQL ;
   indexe les manquants et les périmés, supprime les documents d'assets disparus. Usage périodique
-  (CronJob) : répare les synchronisations abandonnées (Elasticsearch indisponible, etc.).
+  (tâche planifiée, cron du nœud) : répare les synchronisations abandonnées (Elasticsearch indisponible, etc.).
 
 Les versions externes (`assets.version`, `external_gte`) garantissent qu'aucune de ces opérations
 ne peut écraser un document plus récent écrit en parallèle par search-sync.
@@ -134,7 +134,7 @@ def rebuild(session_factory, index: SearchIndex, batch_size: int = 500, keep_old
 
 
 def run_locked(redis_client, fn, ttl: int = 3600):
-    """Empêche deux reconstructions simultanées (CronJob + commande manuelle, plusieurs pods)."""
+    """Empêche deux reconstructions simultanées (tâche planifiée + commande manuelle, plusieurs réplicas)."""
     if not redis_client.set(LOCK_KEY, "1", nx=True, ex=ttl):
         return None
     try:

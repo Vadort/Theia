@@ -7,7 +7,8 @@
 #   scripts/swarm.sh tls CERT.pem CLE.pem          certificat HTTPS de production (secrets mam_tls_cert / mam_tls_key)
 #   scripts/swarm.sh deploy local|prod [--no-logs] [--no-monitoring]
 #   scripts/swarm.sh mounter                       storage-mounter (Compose) sur le nœud média
-#   scripts/swarm.sh migrate | setup | reindex     jobs ponctuels (migrations, comptes ES/PG + Kibana, index)
+#   scripts/swarm.sh migrate | setup               jobs ponctuels (migrations, comptes ES/PG + Kibana)
+#   scripts/swarm.sh reindex [--repair]            index de recherche : reconstruction, ou réparation (cron nocturne)
 #   scripts/swarm.sh status | verify [URL]         état des services ; contrôles (santé, réplicas, conteneurs FFmpeg)
 #   scripts/swarm.sh backup [--with-media]         = scripts/backup.sh (à lancer sur le nœud data)
 #   scripts/swarm.sh rm                            retire la pile (volumes et secrets conservés)
@@ -212,10 +213,16 @@ cmd_setup() {
 }
 
 cmd_reindex() {
+  # Options transmises à « python -m mam.cli reindex » : --repair (réparation en place, planifiable chaque nuit),
+  # --keep-old, --batch-size N ; sans option : reconstruction complète sans interruption.
+  local arg
+  for arg in "$@"; do
+    case "$arg" in --repair|--keep-old|--batch-size|[0-9]*) ;; *) die "option de reindex inconnue : $arg" ;; esac
+  done
   images
   mapfile -t sec < <(app_secret_args database_url es_password)
   run_job reindex "${sec[@]}" -e DATABASE_URL_FILE=/run/secrets/database_url -e ES_PASSWORD_FILE=/run/secrets/es_password \
-    --env-file "$SWARM_DIR/mam.env" "$MAM_IMAGE_RUNTIME" python -m mam.cli reindex
+    --env-file "$SWARM_DIR/mam.env" "$MAM_IMAGE_RUNTIME" python -m mam.cli reindex "$@"
 }
 
 cmd_mounter() {
@@ -253,11 +260,11 @@ case "${1:-}" in
   render) shift; cmd_render "$@" ;;
   migrate) cmd_migrate ;;
   setup) cmd_setup ;;
-  reindex) cmd_reindex ;;
+  reindex) shift; cmd_reindex "$@" ;;
   mounter) cmd_mounter ;;
   status) cmd_status ;;
   verify) shift; cmd_verify "$@" ;;
   backup) shift; exec scripts/backup.sh "$@" ;;
   rm) docker stack rm "$STACK"; docker compose -f "$SWARM_DIR/node/storage-mounter.yml" down 2>/dev/null || true ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

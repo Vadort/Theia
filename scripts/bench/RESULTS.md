@@ -20,7 +20,7 @@ est faite dans les mêmes conditions, sur les mêmes données.
 | Liste des jobs 10× plus lente que les autres routes (17,9 req/s, p99 1,3 s) | tri `CASE` sur toutes les lignes jointes, colonnes lourdes de l'asset (JSON des métadonnées) traînées dans le tri ; total recalculé par une 3e requête | tri sur des colonnes étroites puis chargement des seules lignes affichées (`load_only`) ; total déduit des compteurs quand seul l'état filtre |
 | Indexation proportionnelle à la taille du fichier (11 s pour 1 Go) | copie complète de l'original (stockage objet ou partage SMB/NFS) avant ffprobe | ffprobe lit l'original en place : chemin monté, ou URL signée de courte durée lue par requêtes partielles ; copie complète seulement en repli |
 | Image unique de 1,03 Go pour tous les services, FFmpeg compris | FFmpeg dans l'API, search-sync, le lanceur ; pilotes OpenGL/LLVM tirés par le paquet Debian | images par rôle (Dockerfile multi-étapes) ; pilotes non liés par ffmpeg/ffprobe retirés |
-| Sur Kubernetes, aucune limite globale des traitements FFmpeg entre réplicas | le pool Redis n'était utilisé qu'en mode « conteneurs dédiés » | même pool Redis en mode local : réplicas × FFMPEG_CONCURRENCY ≤ FFMPEG_MAX_CONTAINERS ≤ 8 |
+| Avec plusieurs réplicas du transcoder, aucune limite globale des traitements FFmpeg | le pool Redis n'était utilisé qu'en mode « conteneurs dédiés » | même pool Redis en mode local : réplicas × FFMPEG_CONCURRENCY ≤ FFMPEG_MAX_CONTAINERS ≤ 8 |
 
 Vérifié sans gain à chercher : aucune requête SQL répétée (N+1) sur les routes principales (5 à 8 requêtes
 par appel) ; recherche Elasticsearch ≈ 6 ms, droits ≈ 1 ms, relecture PostgreSQL ≈ 1,5 ms ; la date
@@ -77,13 +77,10 @@ chargement des bibliothèques (boto3, SQLAlchemy, Elasticsearch, OpenTelemetry).
 
 API démarrée avec racine en lecture seule (`--read-only`, `/tmp` en tmpfs), **aucune capacité Linux**
 (`CapEff = 0`), `no-new-privileges` : recherche, jobs, dépôt d'un fichier de 3 Mo (fichiers temporaires),
-suppression et métriques fonctionnent. Les manifests Kubernetes imposent désormais
-`readOnlyRootFilesystem: true` à tous les conteneurs de Theia (testé : `tests/test_deploy_manifests.py`).
+suppression et métriques fonctionnent.
 
 ## Non mesuré ici
 
-- Kubernetes/Minikube (Docker indisponible sur le poste de développement ; trop lourd pour le serveur de
-  production) : rendu kustomize et tests des manifests seulement.
 - Transcodage : paramètres FFmpeg inchangés (preset `veryfast`, CRF 28) ; non comparé.
 
 ## Reproduire

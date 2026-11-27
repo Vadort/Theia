@@ -543,7 +543,7 @@ scripts/swarm.sh reindex                                        # Swarm (job pon
 | Mode | Quand | Fonctionnement |
 |---|---|---|
 | reconstruction | après un changement de mapping (nouvelle `MAPPING_VERSION`), une perte ou une corruption de l'index | voir ci-dessous |
-| `--repair` | chaque nuit (CronJob `search-reindex`, 3 h 30), ou après une panne d'Elasticsearch | indexe les assets manquants, met à jour les documents dont la version est inférieure à celle de PostgreSQL, supprime les documents d'assets disparus. Une seconde passe n'écrit rien |
+| `--repair` | chaque nuit si planifié (cron du nœud : `scripts/swarm.sh reindex --repair` en Swarm, `docker compose exec -T search-sync python -m mam.cli reindex --repair` en Compose ; docs/deployment.md, chapitre 9), ou après une panne d'Elasticsearch | indexe les assets manquants, met à jour les documents dont la version est inférieure à celle de PostgreSQL, supprime les documents d'assets disparus. Une seconde passe n'écrit rien |
 
 Étapes d'une reconstruction :
 1. Création d'un nouvel index `<alias>-v<mapping>-<date>-<suffixe>`, rempli depuis PostgreSQL par lots (pagination par clé, mémoire bornée).
