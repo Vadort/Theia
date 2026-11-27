@@ -3,7 +3,7 @@
 // (type, connexion avec test avant d'enregistrer, utilisation), indexation lancée / mise en pause / reprise,
 // parcours des fichiers, surveillance (watch folder) activable par stockage avec son état. Le mot de passe SMB
 // n'est jamais réaffiché. L'API revérifie tout.
-import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox } from '../dom.js';
+import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox, typedConfirmDialog } from '../dom.js';
 import { formatBytes, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
 import { icon } from '../icons.js';
@@ -131,6 +131,17 @@ export const MODES = [
   ['rw', 'Lecture et écriture — un ingest SRT peut y enregistrer'],
   ['ply', 'Playout (étiquette ply) — destination de « Send to », jamais indexé ni surveillé'],
 ];
+
+/** Conséquences affichées avant de supprimer un stockage (fonction pure, testée). */
+export function deleteConsequences(st) {
+  const out = [];
+  if (st.playout) out.push('Stockage de playout : l’historique des envois « Send to » vers ce stockage est effacé.');
+  else if (st.assets) out.push(`${plural(st.assets, 'média indexé depuis ce stockage est retiré', 'médias indexés depuis ce stockage sont retirés')} de Theia (fiches, vignettes, proxys, pivots, métadonnées).`);
+  else out.push('Aucun média n’est indexé depuis ce stockage.');
+  out.push('Aucun fichier n’est supprimé sur le serveur SMB/NFS : les originaux restent sur le partage.');
+  out.push('Les identifiants enregistrés pour ce stockage sont effacés.');
+  return out;
+}
 
 /** Mode d'un stockage existant (fonction pure, testée). */
 export function storageMode(st) {
@@ -517,7 +528,7 @@ export async function render({ api, state, params, main, signal }) {
           if (st.enabled) {
             const ok = await confirmDialog({ title: `Déconnecter « ${st.name} » ?`, message: 'Le partage est démonté du serveur Theia.',
               consequences: [`Les ${plural(st.assets, 'média indexé', 'médias indexés')} restent dans la médiathèque, mais leurs originaux deviennent inaccessibles (aperçus conservés).`,
-                'L’indexation s’arrête ; un ingest qui écrit sur ce stockage met ses enregistrements en attente.', 'Aucun fichier n’est supprimé sur le serveur.'],
+                'L’indexation s’arrête ; un ingest qui écrit sur ce stockage met ses enregistrements en attente.', 'Aucun fichier n’est supprimé sur le serveur.', 'Une fois déconnecté, le stockage pourra être supprimé.'],
               confirmLabel: 'Déconnecter' });
             if (!ok) return;
           }
@@ -526,15 +537,20 @@ export async function render({ api, state, params, main, signal }) {
             formMessage(msg, 'ok', st.enabled ? `« ${st.name} » déconnecté.` : `« ${st.name} » sera connecté dans quelques secondes.`);
           }, `toggle-${st.id}`);
         }, 'btn btn-small requires-online'),
-        act('Supprimer', 'delete', async () => {
-          const ok = await confirmDialog({ title: `Supprimer le stockage « ${st.name} » ?`, message: 'Le stockage est déconnecté et sa configuration effacée.',
-            consequences: ['Aucun fichier n’est supprimé sur le serveur SMB/NFS.', 'Les identifiants enregistrés pour ce stockage sont effacés.',
-              st.assets ? `Impossible tant que ${plural(st.assets, 'média y est indexé', 'médias y sont indexés')} : déconnectez-le plutôt.` : 'Aucun média n’est indexé depuis ce stockage.'],
-            confirmLabel: 'Supprimer le stockage' });
-          if (!ok) return;
-          try { await api.deleteStorage(st.id); formMessage(msg, 'ok', `Stockage « ${st.name} » supprimé.`); announce(`Stockage ${st.name} supprimé.`); } catch (err) { formMessage(msg, 'error', err.message); }
+        // Suppression : seulement une fois déconnecté, et après saisie du mot « Supprimer » (revérifié par l'API).
+        st.enabled ? null : act('Supprimer', 'delete', async () => {
+          const word = await typedConfirmDialog({ title: `Supprimer le stockage « ${st.name} » ?`,
+            message: 'La configuration du stockage est effacée. Cette action est irréversible.',
+            consequences: deleteConsequences(st), confirmLabel: 'Supprimer le stockage' });
+          if (!word) return;
+          try {
+            await api.deleteStorage(st.id, word);
+            formMessage(msg, 'ok', `Stockage « ${st.name} » supprimé.`);
+            announce(`Stockage ${st.name} supprimé.`);
+          } catch (err) { formMessage(msg, 'error', `Suppression impossible : ${err.message}`); }
           await load({ quiet: true });
-        }, 'btn btn-small btn-danger requires-online')) : null);
+        }, 'btn btn-small btn-danger requires-online')) : null,
+      st.can_manage && st.enabled ? h('p', { class: 'help' }, 'Pour supprimer ce stockage, déconnectez-le d’abord.') : null);
   };
 
   const schedule = (items) => {

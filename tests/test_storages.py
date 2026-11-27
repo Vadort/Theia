@@ -495,20 +495,72 @@ def test_update_password_and_revision(api):
     assert sid in fake.deleted
 
 
-def test_delete_refused_while_media_indexed(api):
-    client, Session, _, fake, folders, login, _ = api
+def app_storage():
+    """Stockage objet de test injecté dans l'API (fixture ctx)."""
+    from mam.api.main import app
+    from mam.storage import get_storage
+    return app.dependency_overrides[get_storage]()
+
+
+def test_delete_only_disconnected_with_typed_confirmation_removes_indexed_media_not_files(api):
+    """Suppression : stockage déconnecté seulement, mot « Supprimer » exigé par l'API ; ses médias indexés sont retirés
+    de Theia (dérivés effacés du stockage objet, index de recherche mis à jour), le fichier du partage est conservé."""
+    from mam.models import Derivative, DerivativeKind, DerivativeStatus, SearchOutbox
+    client, Session, _, fake, folders, login, root = api
     h = login("admin")
     sid = client.post("/storages", headers=h, json=smb(folders["nas"])).json()["id"]
+    share_file = root / sid / "t.mxf"
+    share_file.parent.mkdir(parents=True)
+    share_file.write_bytes(b"original sur le partage")
+    storage = app_storage()
+    storage.objects["derivatives/x/proxy.mp4"] = (b"proxy", "video/mp4")
     with Session() as s:
-        s.add(Asset(title="t", filename="t.mxf", mime_type="application/mxf", size_bytes=1, folder_id=folders["nas"],
-                    storage_key=external_key(uuid.UUID(sid), "t.mxf"), storage_id=uuid.UUID(sid), location_path="t.mxf"))
+        a = Asset(title="t", filename="t.mxf", mime_type="application/mxf", size_bytes=1, folder_id=folders["nas"],
+                  storage_key=external_key(uuid.UUID(sid), "t.mxf"), storage_id=uuid.UUID(sid), location_path="t.mxf")
+        s.add(a)
+        s.flush()
+        s.add(Derivative(asset_id=a.id, kind=DerivativeKind.PROXY, status=DerivativeStatus.READY, format="mp4", storage_key="derivatives/x/proxy.mp4"))
         s.commit()
-    r = client.delete(f"/storages/{sid}", headers=h)
-    assert r.status_code == 409 and "1 média" in r.json()["detail"]
+        aid = a.id
+    r = client.delete(f"/storages/{sid}", headers=h)                                     # sans le mot de confirmation
+    assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "confirm"
+    assert client.delete(f"/storages/{sid}", headers=h, params={"confirm": "supprimer"}).status_code == 422   # mot exact
+    r = client.delete(f"/storages/{sid}", headers=h, params={"confirm": "Supprimer"})    # encore connecté
+    assert r.status_code == 409 and "déconnectez" in r.json()["detail"]
+    assert client.delete(f"/storages/{sid}", headers=login("lecteur"), params={"confirm": "Supprimer"}).status_code == 403
+    client.patch(f"/storages/{sid}", headers=h, json={"enabled": False})
+    assert client.delete(f"/storages/{sid}", headers=h, params={"confirm": "Supprimer"}).status_code == 204
+    assert sid in fake.deleted
     with Session() as s:
-        s.query(Asset).delete()
+        assert s.get(Storage, uuid.UUID(sid)) is None and s.get(Asset, aid) is None
+        assert s.scalar(select(SearchOutbox).where(SearchOutbox.asset_id == aid)) is not None   # retiré de l'index
+    assert "derivatives/x/proxy.mp4" not in storage.objects                              # dérivé effacé
+    assert share_file.read_bytes() == b"original sur le partage"                         # partage intact
+
+
+def test_delete_refused_while_ingest_writes_or_send_copies(api):
+    from mam.models import IngestSource, SendJob
+    client, Session, _, fake, folders, login, _ = api
+    h = login("admin")
+    sid = client.post("/storages", headers=h, json=smb(folders["nas"], read_only=False)).json()["id"]
+    client.patch(f"/storages/{sid}", headers=h, json={"enabled": False})
+    with Session() as s:
+        src = IngestSource(name="Plateau", protocol="srt", folder_id=folders["nas"], storage_id=uuid.UUID(sid), listen_port=9000,
+                           config={}, max_duration_seconds=3600)
+        s.add(src)
         s.commit()
-    assert client.delete(f"/storages/{sid}", headers=h).status_code == 204 and sid in fake.deleted
+        src_id = src.id
+    r = client.delete(f"/storages/{sid}", headers=h, params={"confirm": "Supprimer"})
+    assert r.status_code == 409 and "ingest" in r.json()["detail"]
+    with Session() as s:
+        s.delete(s.get(IngestSource, src_id))
+        a = Asset(title="t", filename="t.mxf", mime_type="application/mxf", size_bytes=1, folder_id=folders["nas"], storage_key="originals/t")
+        s.add(a)
+        s.flush()
+        s.add(SendJob(asset_id=a.id, storage_id=uuid.UUID(sid), filename="t.mxf", status="processing"))
+        s.commit()
+    r = client.delete(f"/storages/{sid}", headers=h, params={"confirm": "Supprimer"})
+    assert r.status_code == 409 and "envoi" in r.json()["detail"]
 
 
 def test_scan_request_and_browse(api):
@@ -612,6 +664,7 @@ def test_ingest_source_storage_target_validated(api):
     assert r.status_code == 201 and r.json()["storage_id"] == rw
     r = client.patch(f"/storages/{rw}", headers=h, json={"read_only": True})
     assert r.status_code == 409                                                          # l'ingest y écrit
-    assert client.delete(f"/storages/{rw}", headers=h).status_code == 409
+    client.patch(f"/storages/{rw}", headers=h, json={"enabled": False})
+    assert client.delete(f"/storages/{rw}", headers=h, params={"confirm": "Supprimer"}).status_code == 409   # l'ingest y écrit
     with Session() as s:
         assert s.query(IngestSource).one().storage_subdir == "Direct/SRT"

@@ -5,9 +5,10 @@
 - Mot de passe SMB : transmis une seule fois au service de montage, jamais enregistré en base, jamais
   renvoyé (`credentials_set: true`), jamais journalisé.
 - Consultation de l'état : stockages dont le dossier de destination est lisible.
-- Suppression refusée tant que des médias y sont indexés ou qu'une source d'ingest y écrit (409) : le lien
-  entre un asset et son emplacement physique n'est jamais rompu silencieusement.
+- Suppression : stockage déconnecté seulement, mot « Supprimer » saisi (vérifié ici), aucune source d'ingest liée.
+  Ses médias indexés sont retirés de Theia (jamais un média sans fichier) ; aucun fichier n'est supprimé sur le partage.
 """
+import logging
 import os
 import stat as stat_mod
 import time
@@ -25,6 +26,7 @@ from mam.api.deps import audit_event, get_db, require_admin, require_scope
 from mam.api.ingest_routes import field_error, _clean_name
 from mam.auth import Principal
 from mam.config import get_settings
+from mam.storage import S3Storage, StorageError, get_storage
 from mam.models import PLAYOUT_TAG, Asset, Folder, IngestSource, SendJob, Storage, StoragePendingFile, StorageScan
 from mam.permissions import Right, folder_rights_map
 from mam.queue import TaskQueue, get_queue
@@ -34,6 +36,7 @@ from mam.storages.files import is_mounted, mount_dir
 from mam.storages.spec import SpecError, validate
 
 router = APIRouter(prefix="/storages", tags=["storages"])
+log = logging.getLogger(__name__)
 HEARTBEAT_STALE_SECONDS = 60
 BROWSE_LIMIT = 500
 
@@ -466,27 +469,55 @@ def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Sess
     return _out(db, s, True, service_online(queue))
 
 
-@router.delete("/{storage_id}", status_code=status.HTTP_204_NO_CONTENT)
+CONFIRM_WORD = "Supprimer"
+
+
+@router.delete("/{storage_id}", status_code=status.HTTP_204_NO_CONTENT,
+               responses={409: {"description": "stockage encore connecté, source d'ingest liée ou envoi en cours"},
+                          422: {"description": "confirmation absente : `confirm` doit valoir « Supprimer »"}})
 def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                    mounter: Annotated[MounterClient, Depends(get_mounter_client)],
-                   principal: Annotated[Principal, Depends(require_admin)]) -> Response:
-    """Supprime la configuration d'un stockage (aucun fichier n'est supprimé sur le serveur). Médias indexés ou
-    source d'ingest liée : 409."""
+                   objects: Annotated[S3Storage, Depends(get_storage)],
+                   principal: Annotated[Principal, Depends(require_admin)],
+                   confirm: Annotated[str, Query(description="mot de confirmation, saisi par l'utilisateur : « Supprimer »")] = "") -> Response:
+    """Supprime un stockage **déconnecté** et sa configuration. Les médias indexés depuis ce stockage sont retirés de
+    Theia (fiches, vignettes, proxys, pivots, métadonnées) ; aucun fichier n'est jamais supprimé sur le partage SMB/NFS.
+    Confirmation obligatoire (`confirm=Supprimer`)."""
     s = _get(db, storage_id)
-    n = db.scalar(select(func.count()).where(Asset.storage_id == s.id))
-    if n:
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            f"{n} média(s) indexé(s) depuis ce stockage : désactivez-le plutôt (les fichiers ne sont jamais supprimés)")
+    if confirm.strip() != CONFIRM_WORD:
+        raise field_error(["confirm"], f"saisissez « {CONFIRM_WORD} » pour confirmer la suppression")
+    if s.enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT, "déconnectez d'abord le stockage : seul un stockage déconnecté peut être supprimé")
     if db.scalar(select(IngestSource.id).where(IngestSource.storage_id == s.id).limit(1)):
         raise HTTPException(status.HTTP_409_CONFLICT, "une source d'ingest écrit sur ce stockage : changez d'abord sa destination")
-    if db.scalar(select(SendJob.id).where(SendJob.storage_id == s.id, SendJob.status.in_(("pending", "processing"))).limit(1)):
-        raise HTTPException(status.HTTP_409_CONFLICT, "un envoi « Send to » vers ce stockage est en attente ou en cours")
+    if db.scalar(select(SendJob.id).where(SendJob.storage_id == s.id, SendJob.status == "processing").limit(1)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "un envoi « Send to » vers ce stockage est en cours de copie : réessayez à la fin")
     name = s.name
+    # Médias indexés en place : retirés de Theia (suppression ORM : l'index de recherche suit). Les originaux restent sur
+    # le partage (clés « storages/… » jamais supprimées) ; seuls les fichiers propres à Theia (dérivés) sont effacés.
+    keys: list[str] = []
+    removed = 0
+    for asset in db.scalars(select(Asset).where(Asset.storage_id == s.id)):
+        keys += [d.storage_key for d in asset.derivatives if not d.uses_original and d.storage_key]
+        keys += [v.storage_key for v in asset.versions if v.storage_key]
+        db.delete(asset)
+        removed += 1
+    db.flush()
     db.delete(s)
     db.commit()
     _forget(mounter, storage_id)
+    orphans = 0
+    for key in keys:
+        try:
+            objects.delete(key)
+        except StorageError:
+            orphans += 1
+    if orphans:
+        log.error("stockage supprimé : fichiers dérivés restés dans le stockage objet (orphelins)",
+                  extra={"event": "storage_orphans", "storage_id": str(storage_id), "orphans_count": orphans,
+                         "action": "nettoyer le stockage objet (MinIO) si l'espace est nécessaire"})
     audit_event(db, "storage_deleted", user_id=str(principal.user.id), target_type="storage", target_id=str(storage_id),
-                storage_name=name)
+                storage_name=name, assets_removed=removed, storage_orphans=orphans or None)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

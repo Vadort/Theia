@@ -234,7 +234,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     requestPivot: (id) => request('POST', `/assets/${id}/pivot`),
     createStorage: (body) => request('POST', '/storages', { json: body }),
     updateStorage: (id, body) => request('PATCH', `/storages/${id}`, { json: body }),
-    deleteStorage: (id) => request('DELETE', `/storages/${id}`),
+    deleteStorage: (id, confirm) => request('DELETE', `/storages/${id}`, { query: { confirm } }),
     scanStorage: (id) => request('POST', `/storages/${id}/scan`),
     testStorage: (body) => request('POST', '/storages/test', { json: body }),
     storageScans: (id, signal) => request('GET', `/storages/${id}/scans`, { query: { limit: 5 }, signal }),

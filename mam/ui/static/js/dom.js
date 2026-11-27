@@ -142,6 +142,31 @@ export function confirmDialog({ title, message, consequences = [], confirmLabel 
   });
 }
 
+/** Confirmation renforcée : le bouton ne s'active qu'une fois le mot exact saisi (ex. « Supprimer »). Résout avec le
+ *  mot saisi (à transmettre à l'API, qui le revérifie) ou null si l'utilisateur annule. */
+export function typedConfirmDialog({ title, message, consequences = [], word = 'Supprimer', confirmLabel = 'Supprimer définitivement' }) {
+  return new Promise((resolve) => {
+    let dialog;
+    const fid = `typed-${Math.random().toString(36).slice(2)}`;
+    const input = h('input', { type: 'text', id: fid, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': `${fid}-help` });
+    const cancel = h('button', { type: 'button', class: 'btn', onclick: () => dialog.close('cancel') }, 'Annuler');
+    const ok = h('button', { type: 'button', class: 'btn btn-danger', disabled: true, onclick: () => dialog.close('confirm') }, confirmLabel);
+    const sync = () => { ok.disabled = input.value.trim() !== word; };
+    input.addEventListener('input', sync);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !ok.disabled) { e.preventDefault(); dialog.close('confirm'); } });
+    dialog = openDialog({
+      title,
+      body: h('div', {}, message ? h('p', {}, message) : null,
+        consequences.length ? h('ul', { class: 'consequences' }, consequences.map((c) => h('li', {}, c))) : null,
+        h('div', { class: 'field typed-confirm' }, h('label', { for: fid }, 'Pour confirmer, saisissez ', h('strong', {}, `« ${word} »`)),
+          input, h('p', { class: 'help', id: `${fid}-help` }, 'Le bouton de suppression s’active quand le mot est saisi exactement (majuscule comprise).'))),
+      actions: [cancel, ok],
+      onClose: (v) => resolve(v === 'confirm' ? input.value.trim() : null),
+    });
+    input.focus();
+  });
+}
+
 /** Champ de formulaire étiqueté, avec aide liée par aria-describedby. */
 export function field({ label, input, help, id }) {
   const fid = id || input.id || `f-${Math.random().toString(36).slice(2)}`;

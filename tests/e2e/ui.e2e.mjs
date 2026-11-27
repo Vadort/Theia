@@ -690,8 +690,10 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await shot('15d-stockage-media');
   // suppression du stockage refusée tant qu'un média y est indexé (contrôle serveur)
   const sid = await js('fetch("/storages", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(d => d.items[0].id)');
-  const st = await js(`fetch('/storages/${sid}', {method: 'DELETE', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
-  assert(st === 409, `suppression du stockage avec média : ${st}`);
+  // suppression : mot de confirmation exigé, puis refusée tant que le stockage est connecté (contrôles serveur)
+  const del = (q) => js(`fetch('/storages/${sid}${q}', {method: 'DELETE', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
+  assert(await del('') === 422, 'suppression sans le mot de confirmation');
+  assert(await del('?confirm=Supprimer') === 409, 'suppression d’un stockage connecté');
 });
 await step('Format pivot : MXF par défaut, pivot produit et téléchargeable, changement de format puis régénération', async () => {
   await go('#/admin/settings');
@@ -800,7 +802,26 @@ await step('Send to : stockage de playout (ply) jamais indexé, envoi du pivot, 
   await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/demo plateau (2).mxf") && i.querySelector(".badge-ready"))', 'second envoi sous le nom libre', 60000);
   const files2 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.filter(e => e.type === 'file').map(e => e.name).sort().join('|'))`);
   assert(files2 === 'demo plateau (2).mxf|demo plateau.mxf', `fichiers après le second envoi : ${files2}`);
-  // 4. Destination inconnue (ou non ply) : refusée par le serveur
+  // 4. Suppression du stockage de playout : bouton seulement une fois déconnecté, mot « Supprimer » à saisir
+  await go('#/storages');
+  await waitFor(`${card}`, 'carte Playout A');
+  assert(await js(`!(${card}).querySelector('[data-key^="delete-"]') && (${card}).innerText.includes("déconnectez-le d’abord")`), 'suppression proposée sur un stockage connecté');
+  await js(`(${card}).querySelector('[data-key^="toggle-"]').click(); true`);
+  await waitFor('document.querySelector("dialog")?.innerText.includes("pourra être supprimé")', 'confirmation de déconnexion');
+  await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Déconnecter").click(); true');
+  await waitFor(`(${card})?.querySelector('[data-key^="delete-"]')`, 'bouton Supprimer après déconnexion', 15000);
+  await js(`(${card}).querySelector('[data-key^="delete-"]').click(); true`);
+  await waitFor('document.querySelector("dialog .typed-confirm input") && document.activeElement === document.querySelector("dialog .typed-confirm input")', 'saisie du mot de confirmation');
+  const delBtn = '[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Supprimer le stockage")';
+  assert(await js(`${delBtn}.disabled`), 'bouton actif sans le mot');
+  await fill('dialog .typed-confirm input', 'supprimer');
+  assert(await js(`${delBtn}.disabled`), 'mot inexact accepté');
+  await fill('dialog .typed-confirm input', 'Supprimer');
+  assert(!(await js(`${delBtn}.disabled`)), 'bouton inactif avec le mot exact');
+  await shot('18f-stockage-suppression-confirmee');
+  await js(`${delBtn}.click(); true`);
+  await waitFor('document.querySelector("main").innerText.includes("Stockage « Playout A » supprimé") && ![...document.querySelectorAll(".storage-card h3")].some(h => h.textContent === "Playout A")', 'stockage supprimé', 15000);
+  // 5. Destination inconnue (ou non ply) : refusée par le serveur
   const denied = await js(`fetch('/assets/${aid}/sends', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'}, body: JSON.stringify({storage_id: '00000000-0000-0000-0000-000000000000'})}).then(r => r.status)`);
   assert(denied === 422, `destination inconnue : ${denied}`);
 });

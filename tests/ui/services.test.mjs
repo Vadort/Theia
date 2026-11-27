@@ -816,3 +816,13 @@ test('stockages : mode playout (étiquette ply) dans le formulaire', async () =>
   assert.deepEqual(storageTags(['archive', 'ply'], false), ['archive']);
   assert.deepEqual(storageTags(undefined, true), ['ply']);
 });
+
+test('stockages : conséquences annoncées avant suppression (médias retirés de Theia, fichiers du partage conservés)', async () => {
+  const { deleteConsequences } = await import('../../mam/ui/static/js/views/storages.js');
+  const indexed = deleteConsequences({ assets: 3, playout: false });
+  assert.match(indexed[0], /^3 médias indexés depuis ce stockage sont retirés de Theia/);
+  assert.ok(indexed.some((c) => c.includes('Aucun fichier n’est supprimé sur le serveur SMB/NFS')));
+  assert.match(deleteConsequences({ assets: 1 })[0], /^1 média indexé depuis ce stockage est retiré/);
+  assert.match(deleteConsequences({ assets: 0 })[0], /Aucun média/);
+  assert.match(deleteConsequences({ assets: 0, playout: true })[0], /historique des envois/);
+});
