@@ -65,6 +65,7 @@ Dockerfile, docker-compose*.yml (développement), alembic.ini, pyproject.toml, .
 | `MAM_ENV` | environnement inscrit dans le champ `environment` de chaque log JSON (défaut `development` ; mettre `production` en production) |
 | `LOG_FORMAT` | `json` (défaut, une ligne JSON par événement sur stdout) ou `text` |
 | `LOG_LEVEL` | niveau de log (défaut `INFO`) |
+| `API_DOCS_ENABLED` | documentation de l'API : Swagger UI (`/docs`) et schéma OpenAPI (`/openapi.json`) ; défaut `true`, `false` les retire (404). Voir « Documentation de l'API » |
 | `SESSION_TTL_SECONDS` | durée de vie maximale d'une session (défaut 43200 = 12 h) |
 | `SESSION_IDLE_SECONDS` | inactivité au-delà de laquelle la session expire (défaut 3600) |
 | `MEDIA_TOKEN_TTL_SECONDS` | durée de validité d'un jeton média (lecture des vignettes, proxys et originaux dans le navigateur ; défaut 3600). L'expiration d'inactivité de la session ne s'applique pas pendant la lecture d'une vidéo |
@@ -114,6 +115,28 @@ docker compose logs -f indexer transcoder
 Capacité FFmpeg totale = nombre de conteneurs × `FFMPEG_CONCURRENCY`. Prévoir environ `FFMPEG_CONCURRENCY × FFMPEG_THREADS` CPU par conteneur. Les tâches en cours au moment d'un arrêt sont reprises par la file après `TASK_VISIBILITY_TIMEOUT`.
 
 ## API
+
+### Documentation de l'API (Swagger UI / OpenAPI)
+
+| | URL |
+|---|---|
+| **Swagger UI** (documentation et essai des appels) | `http://IP_DU_SERVEUR:8000/docs` (local : http://localhost:8000/docs) |
+| Schéma OpenAPI 3.1 (JSON) | `http://IP_DU_SERVEUR:8000/openapi.json` |
+
+- **Toujours à jour** : le schéma est généré par FastAPI à partir du code (routes, paramètres, modèles Pydantic, docstrings) ; `mam/api/openapi.py` l'enrichit automatiquement. Les schémas d'authentification et l'**accès** de chaque opération (public, permission `read`/`upload`/`edit`/`delete`, session, administrateur, jeton média) viennent des dépendances d'autorisation elles-mêmes. Les erreurs communes (401, 403, 404, format `{"detail": …}`) et des exemples de requêtes et réponses sont ajoutés ; les tests vérifient que les exemples respectent le schéma.
+- **Essayer un appel** : `POST /auth/login` (bouton *Try it out*), copier `access_token`, bouton **Authorize** → `bearerAuth`, coller le jeton. Pour un script, un token d'API `mam_pat_…` (`POST /tokens`, permissions minimales). Le jeton ne reste que dans l'onglet (`persistAuthorization` désactivé, rien dans le stockage du navigateur) ; `POST /auth/logout` le révoque. Les appels passent par la même origine que l'API : aucune règle CORS ajoutée, droits et audit identiques à l'interface.
+- **Sécurité** : fichiers Swagger UI (swagger-ui-dist 5.17.14, Apache-2.0, `mam/api/swagger/`) servis par l'API, **sans CDN** ni script en ligne, sans appel au validateur en ligne ; même politique de sécurité (CSP) que l'interface, styles en ligne permis pour Swagger UI seulement. Le schéma ne contient aucun secret. ReDoc (chargé depuis un CDN par FastAPI) n'est pas proposé. `API_DOCS_ENABLED=false` retire `/docs` et `/openapi.json` (404) si la structure de l'API ne doit pas être exposée sur un réseau.
+- **Exporter le schéma** (fichier JSON, sans base ni réseau) :
+
+```bash
+python -m mam.cli openapi -o mam-openapi.json                 # depuis le dépôt
+docker compose exec api python -m mam.cli openapi > mam-openapi.json   # depuis la pile en service
+curl -o mam-openapi.json http://IP_DU_SERVEUR:8000/openapi.json        # depuis le service
+```
+
+Tests : `tests/test_openapi.py` (page, en-têtes, schéma valide avec openapi-spec-validator, accès de chaque route, exemples, export, désactivation), parcours e2e « Documentation de l'API » (Swagger UI dans Firefox, *Authorize*, appel réel, aucune violation CSP).
+
+### Import
 
 `POST /assets` (multipart) : champs `title`, `file` et `folder_id` (facultatif ; par défaut le dossier `Médias`). Droit `upload` requis sur le dossier, vérifié avant l'envoi vers le stockage. Le nom de fichier, le type MIME et la taille viennent du fichier envoyé. Tous les formats vidéo lisibles par FFmpeg sont acceptés : un type absent ou générique (`application/octet-stream`, fréquent pour les `.MOV` de caméra) est remplacé par celui de l'extension, insensible à la casse (`mam/mediatypes.py` : MOV, MP4, MKV, WebM, AVI, MXF, TS/MTS/M2TS, MPG, VOB, WMV, FLV, 3GP, DV…). À l'indexation, ffprobe a le dernier mot : un fichier au type générique ou à extension média est analysé ; s'il contient de la vidéo, de l'audio ou une image, son type est corrigé (le type annoncé est conservé dans `media_metadata.declared_mime_type`), puis la vignette et le proxy sont générés. Un fichier à extension média illisible passe en échec ; un fichier générique illisible est indexé comme document. Médias déjà indexés sans analyse : `python -m mam.cli reprobe [--dry-run]` les remet en indexation. L'original est stocké sous `originals/{id}` ; l'asset est créé en statut `pending` et une tâche d'indexation est mise en file. Si Redis est indisponible, l'import réussit quand même et l'asset reste `pending` (erreur journalisée).
 

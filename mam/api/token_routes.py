@@ -50,6 +50,8 @@ def _out(t: ApiToken) -> dict:
 @router.post("", response_model=TokenCreatedOut, status_code=status.HTTP_201_CREATED)
 def create_token(body: TokenCreateIn, principal: Annotated[Principal, Depends(get_session_principal)],
                  db: Annotated[Session, Depends(get_db)]) -> TokenCreatedOut:
+    """Crée un token d'API : sa valeur n'est renvoyée **qu'une seule fois**. Expiration obligatoire, permissions
+    limitées, sous-arbre de dossiers facultatif."""
     settings = get_settings()
     if body.expires_in_days > settings.api_token_max_days:
         raise HTTPException(422, f"expiration maximale : {settings.api_token_max_days} jours")
@@ -73,6 +75,8 @@ def create_token(body: TokenCreateIn, principal: Annotated[Principal, Depends(ge
 @router.get("", response_model=list[TokenOut])
 def list_tokens(principal: Annotated[Principal, Depends(get_session_principal)],
                 db: Annotated[Session, Depends(get_db)]) -> list[dict]:
+    """Tokens d'API du compte (préfixe, permissions, expiration, dernière utilisation, révocation) ; jamais leur
+    valeur."""
     rows = db.scalars(select(ApiToken).where(ApiToken.user_id == principal.user.id)
                       .order_by(ApiToken.created_at.desc()))
     return [_out(t) for t in rows]

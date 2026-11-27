@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 from mam.api.auth_routes import router as auth_router
 from mam.api.asset_routes import router as asset_router
 from mam.api.deps import get_db
+from mam.api.openapi import DESCRIPTION, SWAGGER_DIR, TAGS, setup_openapi, swagger_page
+from mam.config import get_settings
 from mam.api.folder_routes import router as folder_router
 from mam.api.ingest_routes import router as ingest_router
 from mam.api.job_routes import router as job_router
@@ -36,7 +38,13 @@ REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 # Configuré à l'import : uvicorn charge l'application avant ses premiers logs de démarrage.
 configure_logging("api")
-app = FastAPI(title="MAM API", version="0.1.0")
+# Documentation : schéma OpenAPI généré depuis le code (/openapi.json) et Swagger UI servie par l'API (/docs), sans
+# CDN ; ReDoc (chargé depuis un CDN par FastAPI) n'est pas proposé. API_DOCS_ENABLED=false retire les deux (404).
+DOCS_ENABLED = get_settings().api_docs_enabled
+OPENAPI_URL = "/openapi.json"
+app = FastAPI(title="MAM API", version="0.1.0", description=DESCRIPTION, openapi_tags=TAGS,
+              openapi_url=OPENAPI_URL if DOCS_ENABLED else None, docs_url=None, redoc_url=None)
+setup_openapi(app)
 app.include_router(auth_router)
 app.include_router(token_router)
 app.include_router(folder_router)
@@ -63,6 +71,17 @@ UI_SECURITY_HEADERS = {
     "Cache-Control": "no-cache",
 }
 app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
+# Swagger UI : même politique que l'interface (scripts et ressources de l'API seulement) ; styles en ligne permis car
+# Swagger UI en pose sur ses éléments (attributs style), jamais de script en ligne ni d'appel externe.
+DOCS_SECURITY_HEADERS = {**UI_SECURITY_HEADERS, "Content-Security-Policy": UI_SECURITY_HEADERS["Content-Security-Policy"]
+                         .replace("style-src 'self'", "style-src 'self' 'unsafe-inline'")}
+if DOCS_ENABLED:
+    app.mount("/docs/static", StaticFiles(directory=SWAGGER_DIR), name="docs-static")
+
+    @app.get("/docs", include_in_schema=False)
+    def docs() -> HTMLResponse:
+        """Swagger UI : documentation et essai des appels (bouton « Authorize » pour le jeton)."""
+        return HTMLResponse(swagger_page(OPENAPI_URL))
 
 
 def _observability() -> None:
@@ -119,16 +138,18 @@ async def request_context(request: Request, call_next):
     response.headers["X-Request-ID"] = request_id
     if request.url.path.startswith("/ui"):
         response.headers.update(UI_SECURITY_HEADERS)
+    elif request.url.path == "/docs" or request.url.path.startswith("/docs/") or request.url.path == OPENAPI_URL:
+        response.headers.update(DOCS_SECURITY_HEADERS)
     return response
 
 
-@app.get("/health")
+@app.get("/health", tags=["santé"])
 def health() -> dict:
     """Vivacité : le processus répond. Ne vérifie aucune dépendance."""
     return {"status": "ok"}
 
 
-@app.get("/ready")
+@app.get("/ready", tags=["santé"], responses={503: {"description": "une dépendance est indisponible (détail dans `checks`)"}})
 def ready(
     db: Annotated[Session, Depends(get_db)],
     storage: Annotated[S3Storage, Depends(get_storage)],

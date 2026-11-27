@@ -23,7 +23,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "httpx>=0.27", "fakeredis[lua]>=2.23"]  # fakeredis (+ Lua) : tests de la file sans serveur Redis
+# fakeredis (+ Lua) : tests de la file sans serveur Redis ; openapi-spec-validator : validité du schéma OpenAPI
+dev = ["pytest>=8.0", "httpx>=0.27", "fakeredis[lua]>=2.23", "openapi-spec-validator>=0.7"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -37,4 +38,6 @@ testpaths = ["tests"]
 
 [tool.setuptools.package-data]
 # Interface web servie par l'API (/ui) : doit être présente dans l'image Docker.
-mam = ["ui/static/*.html", "ui/static/css/*.css", "ui/static/js/*.js", "ui/static/js/views/*.js"]
+# Swagger UI (/docs) : fichiers servis par l'API elle-même (aucun CDN), licence Apache-2.0 jointe.
+mam = ["ui/static/*.html", "ui/static/css/*.css", "ui/static/js/*.js", "ui/static/js/views/*.js",
+       "api/swagger/*.js", "api/swagger/*.css", "api/swagger/LICENSE", "api/swagger/NOTICE"]

@@ -863,6 +863,34 @@ await step('Fiche : renommer le média, déposer une nouvelle version (historiqu
   assert(/^\d+,\d+$/.test(sizes) && !sizes.split(',').includes('0'), `téléchargement des versions : ${sizes}`);
   await shot('06e-versions');
 });
+await step('Documentation de l’API : Swagger UI servie par l’API (sans CDN), jeton via « Authorize », essai d’un appel réel', async () => {
+  const origin = BASE.replace(/\/ui\/?$/, '');
+  const token = await js('sessionStorage.getItem("mam.session")');
+  await send('browsingContext.navigate', { context, url: `${origin}/docs`, wait: 'complete' });
+  try {
+  await waitFor('document.querySelector(".swagger-ui .info .title")?.textContent.includes("MAM API")', 'Swagger UI affichée', 20000);
+  await waitFor('document.querySelectorAll(".opblock-tag-section").length >= 10', 'groupes d’opérations (tags)');
+  assert(await js('[...document.scripts].every(s => !s.src || s.src.startsWith(location.origin))'), 'script externe chargé');
+  assert(await js('document.querySelector(".scheme-container .authorize") !== null'), 'bouton Authorize');
+  // jeton saisi pour cet onglet seulement, puis appel réel GET /auth/me via « Try it out »
+  await js(`window.ui.preauthorizeApiKey("bearerAuth", ${JSON.stringify(token)}); true`);
+  await js('document.querySelector("#operations-tag-auth").click(); true');            // groupe « auth » déplié
+  await waitFor('document.querySelector("#operations-auth-me_auth_me_get")', 'opération GET /auth/me');
+  await js('(() => { const op = document.querySelector("#operations-auth-me_auth_me_get"); if (!op.classList.contains("is-open")) op.querySelector(".opblock-summary-control").click(); return true; })()');
+  await waitFor('document.querySelector("#operations-auth-me_auth_me_get .try-out__btn")', 'bouton Try it out');
+  await js('document.querySelector("#operations-auth-me_auth_me_get .try-out__btn").click(); true');
+  await waitFor('document.querySelector("#operations-auth-me_auth_me_get .execute")', 'bouton Execute');
+  await js('document.querySelector("#operations-auth-me_auth_me_get .execute").click(); true');
+  await waitFor('document.querySelector("#operations-auth-me_auth_me_get .live-responses-table .response-col_status")', 'réponse de GET /auth/me', 15000);
+  const live = await js('document.querySelector("#operations-auth-me_auth_me_get .live-responses-table").innerText');
+  assert(/^\s*200\b/m.test(live) && live.includes('"email"'), `réponse de GET /auth/me : ${live.slice(0, 300)}`);
+  assert(await js('Object.keys(localStorage).every(k => !/auth/i.test(k)) && !JSON.stringify(localStorage).includes(' + JSON.stringify(token) + ')'), 'jeton enregistré dans le navigateur');
+  await shot('17-swagger-ui');
+  } finally {                                                                            // les étapes suivantes partent de l'interface
+    await send('browsingContext.navigate', { context, url: `${BASE}/`, wait: 'complete' });
+    await waitFor('document.querySelector("h1")', 'retour à l’interface');
+  }
+});
 await step('Mobile (390 px) : menu repliable accessible', async () => {
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
   await go('#/');

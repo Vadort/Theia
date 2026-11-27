@@ -1,0 +1,5 @@
+/* Bandeau de la page de documentation de l'API (Swagger UI). */
+body { margin: 0; }
+.mam-docs-bar { padding: .6rem 1.2rem; background: #151a20; color: #e7eaee; font: 14px/1.4 system-ui, sans-serif; }
+.mam-docs-bar a { color: #8ab4ff; }
+.mam-docs-bar a:focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }

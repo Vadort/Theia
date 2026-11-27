@@ -4,9 +4,11 @@ import uuid
 from collections.abc import Iterator
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, Security, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
+from mam.api.openapi import bearer_scheme
 from mam.auth import API_TOKEN_PREFIX, LoginLimiter, Principal, resolve_api_token, resolve_session
 from mam.config import get_settings
 from mam.db import get_session
@@ -73,7 +75,10 @@ PASSWORD_CHANGE_PATHS = frozenset({"/auth/me", "/auth/password", "/auth/logout"}
 PASSWORD_CHANGE_REQUIRED = "changement de mot de passe requis avant toute autre action"
 
 
-def get_principal(request: Request, db: Annotated[Session, Depends(get_db)]) -> Principal:
+def get_principal(request: Request, db: Annotated[Session, Depends(get_db)],
+                  _bearer: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme)] = None) -> Principal:
+    # `_bearer` : déclare le schéma d'authentification dans OpenAPI (aucune erreur automatique) ; l'en-tête est lu
+    # ci-dessous, comme avant.
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise _UNAUTHORIZED
@@ -90,7 +95,7 @@ def get_principal(request: Request, db: Annotated[Session, Depends(get_db)]) -> 
     return principal
 
 
-def get_session_principal(principal: Annotated[Principal, Depends(get_principal)],
+def get_session_principal(principal: Annotated[Principal, Security(get_principal, scopes=["session"])],
                           db: Annotated[Session, Depends(get_db)]) -> Principal:
     """Routes de gestion du compte (sessions, mot de passe, tokens, administration) : session exigée,
     un token d'API ne peut pas s'en servir pour étendre ses propres droits."""
@@ -103,7 +108,7 @@ def get_session_principal(principal: Annotated[Principal, Depends(get_principal)
 
 def require_scope(scope: str):
     """Dépendance : le principal doit avoir la permission `scope` (toujours vraie pour une session)."""
-    def dependency(principal: Annotated[Principal, Depends(get_principal)],
+    def dependency(principal: Annotated[Principal, Security(get_principal, scopes=[scope])],
                    db: Annotated[Session, Depends(get_db)]) -> Principal:
         if not principal.has_scope(scope):
             audit_event(db, "access_denied", user_id=str(principal.user.id), token_id=str(principal.token.id),
@@ -113,7 +118,7 @@ def require_scope(scope: str):
     return dependency
 
 
-def require_admin(principal: Annotated[Principal, Depends(get_session_principal)],
+def require_admin(principal: Annotated[Principal, Security(get_session_principal, scopes=["admin"])],
                   db: Annotated[Session, Depends(get_db)]) -> Principal:
     if not principal.user.is_admin:
         audit_event(db, "access_denied", user_id=str(principal.user.id), reason="admin_required")

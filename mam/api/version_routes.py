@@ -30,7 +30,7 @@ from mam.schemas import AssetOut
 from mam.storage import S3Storage, StorageError, get_storage
 
 log = logging.getLogger("mam.api.versions")
-router = APIRouter(tags=["assets"])
+router = APIRouter(tags=["versions"])
 BUSY = (AssetStatus.PENDING, AssetStatus.PROCESSING)
 
 
@@ -86,6 +86,7 @@ def _emails(db: Session, ids: set) -> dict:
 @router.get("/assets/{asset_id}/versions", response_model=VersionListOut)
 def list_versions(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                   principal: Annotated[Principal, Depends(require_scope("read"))]) -> VersionListOut:
+    """Historique des versions du fichier original d'un média (la plus récente d'abord)."""
     asset = _asset_for(db, principal, asset_id, Right.READ)
     old = list(asset.versions)
     who = _emails(db, {asset.file_version_by, *(v.created_by for v in old)})

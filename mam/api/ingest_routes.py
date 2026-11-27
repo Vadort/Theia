@@ -273,6 +273,7 @@ def _commit_unique(db: Session) -> None:
 
 @router.get("/protocols", response_model=list[ProtocolOut])
 def list_protocols(principal: Annotated[Principal, Depends(require_scope("read"))]) -> list[ProtocolOut]:
+    """Connecteurs d'ingest disponibles (SRT…) et leurs paramètres."""
     lo, hi = port_range()
     s = get_settings()
     return [ProtocolOut(protocol=c.protocol, label=c.label, transport=c.transport, port_min=lo, port_max=hi,
@@ -284,6 +285,7 @@ def list_protocols(principal: Annotated[Principal, Depends(require_scope("read")
 def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
                  queue: Annotated[TaskQueue, Depends(get_queue)],
                  principal: Annotated[Principal, Depends(require_scope("read"))]) -> SourceListOut:
+    """Sources d'ingest et leur état (réception, erreurs) ; paramètres complets pour les administrateurs."""
     rights = _rights(db, principal)
     admin = principal.user.is_admin and not principal.is_token
     online = service_online(queue)
@@ -298,6 +300,8 @@ def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
 def create_source(body: SourceIn, request: Request, db: Annotated[Session, Depends(get_db)],
                   queue: Annotated[TaskQueue, Depends(get_queue)],
                   principal: Annotated[Principal, Depends(require_admin)]) -> SourceOut:
+    """Crée une source d'ingest (connecteur, port, paramètres, dossier ou stockage cible). Entrées validées ;
+    erreurs rattachées aux champs (422)."""
     name = _clean_name(body.name)
     folder = _target_folder(db, body.folder_id)
     duration, size = _limits(body.max_duration_seconds, body.max_bytes)
@@ -318,6 +322,7 @@ def create_source(body: SourceIn, request: Request, db: Annotated[Session, Depen
 def update_source(source_id: uuid.UUID, body: SourcePatch, request: Request, db: Annotated[Session, Depends(get_db)],
                   queue: Annotated[TaskQueue, Depends(get_queue)],
                   principal: Annotated[Principal, Depends(require_admin)]) -> SourceOut:
+    """Modifie une source d'ingest (configuration, activation). Source inconnue : 404."""
     source = db.get(IngestSource, source_id)
     if source is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "source introuvable")
@@ -452,6 +457,8 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
                     status_: Annotated[str | None, Query(alias="status", pattern="^(receiving|finalizing|completed|failed)$")] = None,
                     limit: Annotated[int, Query(ge=1, le=100)] = 25,
                     offset: Annotated[int, Query(ge=0, le=10_000)] = 0) -> RecordingListOut:
+    """Enregistrements des ingests (en réception, en finalisation, terminés, en échec), paginés, filtrables par
+    source et statut."""
     admin = principal.user.is_admin and not principal.is_token
     visible = []
     if not admin:

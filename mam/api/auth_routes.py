@@ -17,7 +17,7 @@ from mam.auth import (LoginLimiter, Principal, TooManyAttempts, authenticate, ch
 from mam.config import get_settings
 from mam.models import User, UserSession
 
-router = APIRouter()
+router = APIRouter(tags=["auth"])
 
 
 def _email(value: str) -> str:
@@ -108,6 +108,8 @@ def _policy(password: str) -> None:
 @router.post("/auth/login", response_model=LoginOut)
 def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db)],
           limiter: Annotated[LoginLimiter, Depends(get_login_limiter)]) -> LoginOut:
+    """Ouvre une session : renvoie un jeton (`access_token`) à envoyer dans `Authorization: Bearer …`. Tentatives
+    limitées par adresse (429) ; identifiants invalides : 401 ; connexion et échecs audités."""
     ip = client_ip(request)
     try:
         limiter.check(body.email, ip)
@@ -132,6 +134,7 @@ def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db
 
 @router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(principal: Annotated[Principal, Depends(get_session_principal)], db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Ferme la session courante (jeton révoqué immédiatement)."""
     session = db.get(UserSession, principal.session.id)
     session.revoked_at = utcnow()
     db.commit()
@@ -141,12 +144,14 @@ def logout(principal: Annotated[Principal, Depends(get_session_principal)], db: 
 
 @router.get("/auth/me", response_model=UserOut)
 def me(principal: Annotated[Principal, Depends(get_principal)]) -> User:
+    """Compte connecté : identité, rôle administrateur, changement de mot de passe exigé."""
     return principal.user
 
 
 @router.get("/auth/sessions", response_model=list[SessionOut])
 def my_sessions(principal: Annotated[Principal, Depends(get_session_principal)],
                 db: Annotated[Session, Depends(get_db)]) -> list[SessionOut]:
+    """Sessions ouvertes du compte connecté (appareil, dernière activité, expiration)."""
     now = utcnow()
     rows = db.scalars(select(UserSession).where(
         UserSession.user_id == principal.user.id, UserSession.revoked_at.is_(None),
@@ -158,6 +163,7 @@ def my_sessions(principal: Annotated[Principal, Depends(get_session_principal)],
 @router.delete("/auth/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 def revoke_my_session(session_id: uuid.UUID, principal: Annotated[Principal, Depends(get_session_principal)],
                       db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Révoque une de ses propres sessions (déconnexion d'un autre appareil). Session inconnue : 404."""
     session = db.get(UserSession, session_id)
     if session is None or session.user_id != principal.user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "session introuvable")
@@ -171,6 +177,7 @@ def revoke_my_session(session_id: uuid.UUID, principal: Annotated[Principal, Dep
 @router.post("/auth/password", status_code=status.HTTP_204_NO_CONTENT)
 def change_password(body: PasswordChangeIn, principal: Annotated[Principal, Depends(get_session_principal)],
                     db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Change son mot de passe (mot de passe actuel exigé : 403 sinon). Les autres sessions sont révoquées."""
     user = db.get(User, principal.user.id)
     if not verify_password(body.current_password, user.password_hash):
         audit_event(db, "password_change_failed", user_id=str(user.id))
@@ -199,11 +206,14 @@ def _admin_exists(db: Session) -> bool:
 
 @router.get("/setup/status", response_model=SetupStatusOut)
 def setup_status(db: Annotated[Session, Depends(get_db)]) -> SetupStatusOut:
+    """Indique si la configuration initiale (création du premier administrateur) est encore possible."""
     return SetupStatusOut(needs_setup=not _admin_exists(db))
 
 
 @router.post("/setup", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def setup(body: SetupIn, request: Request, db: Annotated[Session, Depends(get_db)]) -> User:
+    """Configuration initiale : crée le premier administrateur. Possible uniquement tant qu'aucun administrateur
+    n'existe (409 ensuite)."""
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SETUP_LOCK_KEY})
     if _admin_exists(db):
@@ -227,12 +237,14 @@ def setup(body: SetupIn, request: Request, db: Annotated[Session, Depends(get_db
 
 @router.get("/users", response_model=list[UserOut])
 def list_users(_: Annotated[Principal, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]) -> list[User]:
+    """Liste des utilisateurs."""
     return list(db.scalars(select(User).order_by(User.email)))
 
 
 @router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_admin)],
                 db: Annotated[Session, Depends(get_db)]) -> User:
+    """Crée un compte ; le changement de mot de passe est imposé à la première connexion. E-mail déjà utilisé : 409."""
     _policy(body.password)
     # Mot de passe transmis par l'administrateur : la personne doit le changer à sa première connexion.
     user = User(email=body.email, password_hash=hash_password(body.password), is_admin=body.is_admin,
@@ -251,6 +263,8 @@ def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_
 @router.patch("/users/{user_id}", response_model=UserOut)
 def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Principal, Depends(require_admin)],
                 db: Annotated[Session, Depends(get_db)]) -> User:
+    """Modifie un compte (activation, rôle administrateur, mot de passe). On ne peut ni se désactiver ni se retirer
+    ses propres droits (400)."""
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "utilisateur introuvable")

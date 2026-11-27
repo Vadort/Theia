@@ -117,6 +117,7 @@ def _help(value: str | None) -> str | None:
 @router.get("/metadata-fields", response_model=list[FieldOut])
 def list_fields(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(require_scope("read"))],
                 include_archived: Annotated[bool, Query(description="champs archivés (administrateurs)")] = False) -> list[FieldOut]:
+    """Champs de métadonnées actifs (champs TV standards et champs ajoutés), dans l'ordre d'affichage."""
     admin = bool(principal.user.is_admin and principal.token is None)
     rows = db.scalars(select(MetadataField).order_by(MetadataField.position, MetadataField.label))
     return [_out(db, f, admin) for f in rows if f.active or (include_archived and admin)]
@@ -125,6 +126,7 @@ def list_fields(db: Annotated[Session, Depends(get_db)], principal: Annotated[Pr
 @router.post("/metadata-fields", response_model=FieldOut, status_code=status.HTTP_201_CREATED)
 def create_field(body: FieldIn, db: Annotated[Session, Depends(get_db)],
                  principal: Annotated[Principal, Depends(require_admin)]) -> FieldOut:
+    """Ajoute un champ de métadonnées (clé stable, libellé, type, choix, obligatoire, aide)."""
     key = body.key.strip()
     if not KEY_RE.fullmatch(key):
         raise field_error(["key"], "2 à 40 caractères : minuscules sans accent, chiffres et _, en commençant par une lettre")
@@ -149,6 +151,8 @@ def create_field(body: FieldIn, db: Annotated[Session, Depends(get_db)],
 @router.patch("/metadata-fields/{field_id}", response_model=FieldOut)
 def update_field(field_id: uuid.UUID, body: FieldPatch, db: Annotated[Session, Depends(get_db)],
                  principal: Annotated[Principal, Depends(require_admin)]) -> FieldOut:
+    """Modifie un champ : libellé, aide, obligatoire, choix, ordre, archivage. Type non modifiable une fois
+    renseigné, choix utilisé non retirable (409)."""
     f = _get(db, field_id)
     changed = []
     if body.type is not None and body.type != f.type:
@@ -203,6 +207,7 @@ def update_field(field_id: uuid.UUID, body: FieldPatch, db: Annotated[Session, D
 @router.delete("/metadata-fields/{field_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_field(field_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                  principal: Annotated[Principal, Depends(require_admin)]) -> Response:
+    """Supprime un champ ajouté jamais renseigné. Champ standard ou déjà renseigné : 409 (l'archiver)."""
     f = _get(db, field_id)
     if f.builtin:
         raise HTTPException(status.HTTP_409_CONFLICT, "champ standard : archivez-le plutôt que de le supprimer")

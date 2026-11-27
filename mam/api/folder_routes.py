@@ -159,6 +159,7 @@ def list_folders(principal: Annotated[Principal, Depends(get_principal)],
 @router.get("/folders/{folder_id}", response_model=FolderOut)
 def get_folder(folder_id: uuid.UUID, principal: Annotated[Principal, Depends(get_principal)],
                db: Annotated[Session, Depends(get_db)]) -> FolderOut:
+    """Détail d'un dossier visible et droits effectifs de l'appelant. Dossier interdit : 404."""
     folder, rights = _visible(db, principal, folder_id)
     return _out(folder, rights, _parent_rights(db, principal, folder))
 
@@ -178,6 +179,8 @@ def get_move_impact(folder_id: uuid.UUID, source_id: uuid.UUID, principal: Annot
 @router.post("/folders", response_model=FolderOut, status_code=status.HTTP_201_CREATED)
 def create(body: FolderIn, principal: Annotated[Principal, Depends(get_session_principal)],
            db: Annotated[Session, Depends(get_db)]) -> FolderOut:
+    """Crée un dossier (droit d'administration du dossier parent ; dossier racine : administrateurs). Nom déjà pris
+    au même endroit : 409."""
     parent = None
     if body.parent_id is None:
         if not principal.user.is_admin:
@@ -204,6 +207,7 @@ def create(body: FolderIn, principal: Annotated[Principal, Depends(get_session_p
 @router.patch("/folders/{folder_id}", response_model=FolderOut)
 def rename(folder_id: uuid.UUID, body: FolderRename, principal: Annotated[Principal, Depends(get_session_principal)],
            db: Annotated[Session, Depends(get_db)]) -> FolderOut:
+    """Renomme un dossier (droit d'administration). Nom déjà pris au même endroit : 409."""
     folder, rights = _visible(db, principal, folder_id)
     parent_rights = _parent_rights(db, principal, folder)
     if not can_rename_or_delete(rights, parent_rights):
@@ -227,6 +231,8 @@ def rename(folder_id: uuid.UUID, body: FolderRename, principal: Annotated[Princi
 @router.delete("/folders/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete(folder_id: uuid.UUID, principal: Annotated[Principal, Depends(get_session_principal)],
            db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Supprime un dossier vide (droit d'administration). Dossier non vide, cible d'un stockage ou d'une source
+    d'ingest : 409."""
     folder, rights = _visible(db, principal, folder_id)
     if not can_rename_or_delete(rights, _parent_rights(db, principal, folder)):
         raise _deny_manage(db, principal, folder.id, "delete_denied")

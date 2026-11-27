@@ -274,6 +274,8 @@ def _check_password(password: str | None) -> None:
 @router.get("", response_model=StorageListOut)
 def list_storages(db: Annotated[Session, Depends(get_db)], queue: Annotated[TaskQueue, Depends(get_queue)],
                   principal: Annotated[Principal, Depends(require_scope("read"))]) -> StorageListOut:
+    """Stockages SMB/NFS : état de connexion, espace, indexation et surveillance. Paramètres de connexion :
+    administrateurs seulement."""
     admin = principal.user.is_admin and not principal.is_token
     rights = None if admin else folder_rights_map(db, principal)
     online = service_online(queue)
@@ -286,6 +288,8 @@ def list_storages(db: Annotated[Session, Depends(get_db)], queue: Annotated[Task
 def create_storage(body: StorageIn, db: Annotated[Session, Depends(get_db)], queue: Annotated[TaskQueue, Depends(get_queue)],
                    mounter: Annotated[MounterClient, Depends(get_mounter_client)],
                    principal: Annotated[Principal, Depends(require_admin)]) -> StorageOut:
+    """Ajoute un stockage SMB/NFS. Le mot de passe SMB est transmis au service de montage, jamais enregistré en base
+    ni renvoyé."""
     name = _clean_name(body.name)
     spec = _spec(body.protocol, body.host, body.share, body.options, body.read_only)
     folder = _folder(db, body.folder_id)
@@ -334,6 +338,7 @@ def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Sess
                    queue: Annotated[TaskQueue, Depends(get_queue)],
                    mounter: Annotated[MounterClient, Depends(get_mounter_client)],
                    principal: Annotated[Principal, Depends(require_admin)]) -> StorageOut:
+    """Modifie un stockage : connexion, dossier cible, indexation (pause), surveillance (watch folder)."""
     s = _get(db, storage_id)
     changed: list[str] = []
     if body.name is not None and _clean_name(body.name) != s.name:
@@ -409,6 +414,8 @@ def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Sess
 def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                    mounter: Annotated[MounterClient, Depends(get_mounter_client)],
                    principal: Annotated[Principal, Depends(require_admin)]) -> Response:
+    """Supprime la configuration d'un stockage (aucun fichier n'est supprimé sur le serveur). Médias indexés ou
+    source d'ingest liée : 409."""
     s = _get(db, storage_id)
     n = db.scalar(select(func.count()).where(Asset.storage_id == s.id))
     if n:
@@ -475,6 +482,7 @@ def test_storage(body: StorageTestIn, db: Annotated[Session, Depends(get_db)],
 def list_scans(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                principal: Annotated[Principal, Depends(require_scope("read"))],
                limit: Annotated[int, Query(ge=1, le=50)] = 10) -> list[ScanOut]:
+    """Derniers scans d'indexation d'un stockage (fichiers vus, ajoutés, modifiés, absents, en attente, erreurs)."""
     s = _get(db, storage_id)
     if not (principal.user.is_admin and not principal.is_token) and \
             Right.READ not in folder_rights_map(db, principal).get(s.folder_id, frozenset()):

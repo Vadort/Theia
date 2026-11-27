@@ -21,13 +21,15 @@ from typing import Annotated
 from urllib.parse import quote
 
 import redis
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from mam import live
+from mam.api.openapi import bearer_scheme, media_scheme
 from mam.api.asset_routes import _asset_for, _folder_rights
 from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_scope
 from mam.auth import Principal, as_utc, hash_token, utcnow
@@ -69,11 +71,14 @@ def create_media_token(principal: Annotated[Principal, Depends(get_session_princ
 
 def media_principal(request: Request, db: Annotated[Session, Depends(get_db)],
                     queue: Annotated[TaskQueue, Depends(get_queue)],
-                    access: Annotated[str | None, Query(max_length=128, description="jeton média (POST /auth/media-token)")] = None,
+                    access: Annotated[str | None, Security(media_scheme)] = None,
+                    _bearer: Annotated[HTTPAuthorizationCredentials | None, Security(bearer_scheme, scopes=["read"])] = None,
                     ) -> Principal:
+    """En-tête Authorization (permission read) OU paramètre `access` (jeton média) : les deux schémas sont déclarés
+    dans OpenAPI ; la documentation les présente comme deux possibilités."""
     if request.headers.get("authorization"):
         return require_scope("read")(get_principal(request, db), db)
-    if not access or not access.startswith(MEDIA_TOKEN_PREFIX):
+    if not access or len(access) > 128 or not access.startswith(MEDIA_TOKEN_PREFIX):
         raise _UNAUTHORIZED
     try:
         raw = queue.r.get(REDIS_PREFIX + hash_token(access))

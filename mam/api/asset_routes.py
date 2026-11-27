@@ -69,6 +69,8 @@ def create_asset(
     principal: Annotated[Principal, Depends(require_scope("upload"))],
     folder_id: Annotated[uuid.UUID | None, Form(description="dossier cible ; défaut : « Médias »")] = None,
 ) -> Asset:
+    """Importe un média (multipart : `title`, `file`, `folder_id` facultatif) : fichier stocké tel quel, indexation
+    puis vignette et proxy lancées. Droit de dépôt sur le dossier ; fichier vide 400, trop volumineux 413."""
     # Droits vérifiés avant tout envoi vers le stockage.
     folder = db.get(Folder, folder_id) if folder_id else default_folder(db)
     rights = effective_rights(db, principal, folder) if folder else frozenset()

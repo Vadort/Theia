@@ -84,6 +84,20 @@ def _reindex(args) -> int:
     return 1 if report.errors else 0
 
 
+def _openapi(output: str) -> int:
+    """Schéma identique à GET /openapi.json (même génération), écrit en JSON lisible."""
+    import json
+    from mam.api.main import app
+    text = json.dumps(app.openapi(), ensure_ascii=False, indent=2) + "\n"
+    if output == "-":
+        sys.stdout.write(text)
+    else:
+        with open(output, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"schéma OpenAPI écrit dans {output} ({len(app.openapi()['paths'])} chemins)", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m mam.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -96,9 +110,14 @@ def main(argv: list[str] | None = None) -> int:
     ri.add_argument("--repair", action="store_true", help="réparation différentielle en place (au lieu d'une reconstruction)")
     ri.add_argument("--batch-size", type=int, default=500)
     ri.add_argument("--keep-old", action="store_true", help="conserver l'ancien index après la bascule")
+    oa = sub.add_parser("openapi", help="exporter le schéma OpenAPI de l'API (généré depuis le code, sans base ni réseau)")
+    oa.add_argument("-o", "--output", default="-", help="fichier de sortie (défaut : sortie standard)")
     rp = sub.add_parser("reprobe", help="réanalyser les médias indexés sans type détecté (type générique, extension média)")
     rp.add_argument("--dry-run", action="store_true", help="lister sans rien modifier")
     args = parser.parse_args(argv)
+
+    if args.command == "openapi":
+        return _openapi(args.output)
 
     if args.command == "reprobe":
         from mam.queue import get_queue

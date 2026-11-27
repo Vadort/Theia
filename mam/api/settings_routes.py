@@ -50,12 +50,15 @@ def _out(db: Session) -> PivotOut:
 @router.get("/pivot", response_model=PivotOut)
 def get_pivot(db: Annotated[Session, Depends(get_db)],
               principal: Annotated[Principal, Depends(require_scope("read"))]) -> PivotOut:
+    """Format pivot du MAM : profil choisi (MXF XDCAM HD422 par défaut), génération automatique, profils
+    disponibles."""
     return _out(db)
 
 
 @router.put("/pivot", response_model=PivotOut)
 def put_pivot(body: PivotIn, db: Annotated[Session, Depends(get_db)],
               principal: Annotated[Principal, Depends(require_admin)]) -> PivotOut:
+    """Change le format pivot et la génération automatique (les médias existants ne sont pas retraités)."""
     if body.profile != NONE and body.profile not in PROFILES:
         raise field_error(["profile"], f"profil inconnu ; valeurs : {', '.join([*PROFILES, NONE])}")
     before = get_pivot_settings(db)
