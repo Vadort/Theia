@@ -187,7 +187,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       compactSelect('type', TYPES, params.type, 'Type'),
       compactSelect('status', STATUSES, params.status, 'Statut'),
       compactSelect('sort', SORTS, params.sort, 'Tri'),
-      h('button', { type: 'submit', class: 'btn btn-primary' }, 'Rechercher')),
+      h('button', { type: 'submit', class: 'btn' }, icon('search', { size: 15 }), 'Rechercher')),
     metaBlock,
     h('p', { class: 'help filter-help', id: 'flt-help' }, 'Début du nom ou premiers mots (« reu », « réunion éq ») ; majuscules et accents indifférents.'),
     filters.length ? h('ul', { class: 'active-filters', 'aria-label': 'Filtres actifs' },

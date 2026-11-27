@@ -16,6 +16,8 @@ export const HIGHLIGHTS = [
 export function authLayout({ heading, lead = null, content = [] }) {
   return h('div', { class: 'auth' },
     h('section', { class: 'auth-hero', 'aria-label': `Présentation de ${PRODUCT_NAME}` },
+      // Décor : Theia, la protoplanète dont l'impact avec la Terre a formé la Lune (purement visuel).
+      h('div', { class: 'auth-sky', 'aria-hidden': 'true' }, h('span', { class: 'auth-planet' }), h('span', { class: 'auth-moon' })),
       h('div', { class: 'auth-brand' }, logo({ size: 56 }), h('span', { class: 'auth-name' }, PRODUCT_NAME)),
       h('p', { class: 'auth-tagline' }, TAGLINE),
       h('ul', { class: 'auth-points' }, HIGHLIGHTS.map(([name, text]) => h('li', {}, icon(name, { size: 20 }), h('span', {}, text)))),

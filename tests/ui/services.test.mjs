@@ -767,7 +767,8 @@ test('identité Theia : contrastes WCAG AA des couleurs du thème (sombre et cla
   const pairs = [['text', 'bg', 4.5], ['text', 'surface', 4.5], ['muted', 'surface', 4.5], ['muted', 'surface-2', 4.5],
     ['faint', 'surface', 4.5], ['primary', 'bg', 4.5], ['primary', 'surface', 4.5], ['primary-text', 'primary-strong', 4.5],
     ['text', 'primary-soft', 4.5], ['info', 'info-bg', 4.5], ['ok', 'ok-bg', 4.5], ['warn', 'warn-bg', 4.5], ['err', 'err-bg', 4.5],
-    ['danger-text', 'danger-strong', 4.5], ['brand-gold', 'hero-bg', 3], ['brand-iris', 'surface', 3]];
+    ['danger-text', 'danger-strong', 4.5], ['danger', 'surface', 4.5], ['brand-ember', 'hero-bg', 3], ['brand-ember', 'surface', 3],
+    ['brand-silver', 'surface', 3], ['field-border', 'bg', 3], ['field-border', 'surface', 3], ['focus', 'bg', 3], ['focus', 'surface', 3]];
   for (const [name, theme] of [['sombre', dark], ['clair', light]]) {
     for (const [fg, bg, min] of pairs) {
       assert.ok(theme[fg] && theme[bg], `${name} : jeton --${fg} ou --${bg} absent`);
@@ -775,8 +776,11 @@ test('identité Theia : contrastes WCAG AA des couleurs du thème (sombre et cla
       assert.ok(r >= min, `${name} : --${fg} sur --${bg} = ${r.toFixed(2)} < ${min}`);
     }
   }
-  // couleurs d'état distinctes de la couleur principale (indigo) : l'information n'est plus bleue
-  assert.notEqual(dark.info, dark.primary);
+  // couleurs d'état distinctes de la couleur d'action ; la braise de l'identité n'est jamais une couleur d'état
+  for (const theme of [dark, light]) {
+    assert.notEqual(theme.info, theme.primary);
+    for (const state of ['ok', 'warn', 'err', 'info', 'live']) assert.notEqual(theme['brand-ember'], theme[state]);
+  }
 });
 
 test('identité Theia : nom et accroche de l’écran de connexion', async () => {
@@ -784,5 +788,6 @@ test('identité Theia : nom et accroche de l’écran de connexion', async () =>
   const { LOGO_SHAPES } = await import('../../mam/ui/static/js/icons.js');
   assert.equal(PRODUCT_NAME, 'Theia');
   assert.ok(TAGLINE.length > 10 && HIGHLIGHTS.length === 3);
-  assert.ok(LOGO_SHAPES.eye.startsWith('M') && LOGO_SHAPES.iris.r > LOGO_SHAPES.light.r);
+  // planète Theia, croissant éclairé, Lune plus petite que la planète
+  assert.ok(LOGO_SHAPES.crescent.startsWith('M') && LOGO_SHAPES.planet.r > LOGO_SHAPES.moon.r);
 });

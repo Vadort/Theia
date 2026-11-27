@@ -46,8 +46,8 @@ def test_interface_shell_and_favicon():
     svg = ET.parse(ROOT / "mam/ui/static/favicon.svg").getroot()
     assert svg.tag.endswith("svg") and svg.get("viewBox") == "0 0 32 32"
     icons = (ROOT / "mam/ui/static/js/icons.js").read_text()
-    eye = re.search(r"eye: '([^']+)'", icons).group(1)
-    assert any(el.get("d") == eye for el in svg.iter() if el.tag.endswith("path"))          # même tracé que le logo
+    crescent = re.search(r"crescent: '([^']+)'", icons).group(1)
+    assert any(el.get("d") == crescent for el in svg.iter() if el.tag.endswith("path"))     # même tracé que le logo
     pyproject = (ROOT / "pyproject.toml").read_text()
     assert '"ui/static/*.svg"' in pyproject                                                  # présent dans l'image
 
