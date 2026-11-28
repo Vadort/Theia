@@ -189,6 +189,10 @@ class TaskQueue:
     def ping(self) -> None:
         self.r.ping()
 
+    def waiting(self, name: str) -> int:
+        """Nombre de tâches en attente (lecture simple, sans réserver)."""
+        return int(self.r.llen(self._keys(name)[0]))
+
     def stats(self, name: str) -> dict[str, int]:
         pending, processing, _, failed = self._keys(name)
         return {"pending": self.r.llen(pending), "processing": self.r.llen(processing), "failed": self.r.llen(failed)}

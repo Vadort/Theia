@@ -75,12 +75,17 @@ def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], con
                     last_recover = time.monotonic()
                 token = None
                 if slots is not None:
+                    # Un fil inoccupé ne garde jamais de place : sinon les places FFmpeg seraient prises en permanence
+                    # par des fils qui attendent une tâche, au détriment des autres demandeurs (envois « Send to »).
+                    if queue.waiting(name) == 0:
+                        stop.wait(1)
+                        continue
                     token = slots.try_acquire()
                     if token is None:      # limite globale atteinte : la tâche attend dans la file
                         stop.wait(1)
                         continue
                 try:
-                    task = queue.reserve(name, timeout=5)
+                    task = queue.reserve(name, timeout=1 if token is not None else 5)
                     if task is not None:
                         with log_context(queue=name, task=task.type, asset_id=task.asset_id, attempt=task.attempts + 1), \
                                 _keep_visible(queue, task), _measured(name, task):

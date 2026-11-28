@@ -316,7 +316,7 @@ class Sender:
             if not waited:
                 self._step(job_id, f"en attente d'une place FFmpeg (8 au plus) : {label}")
                 waited = True
-            time.sleep(2)
+            time.sleep(0.5)
             self._step(job_id)
             token = self.slots.try_acquire()
         with self.slots.hold(token):

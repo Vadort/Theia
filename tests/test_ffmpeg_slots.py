@@ -121,3 +121,38 @@ def test_local_runner_also_uses_global_slot_limit(monkeypatch):
     a, b = (_local_mode(Settings(), q, Profile(), storage=object(), session_factory=lambda: None)[1] for _ in range(2))
     tokens = [t for t in (a.try_acquire() if i % 2 else b.try_acquire() for i in range(12)) if t]
     assert len(tokens) == 8
+
+
+def test_idle_workers_hold_no_slot_so_other_requesters_get_one():
+    """Régression : les fils d'un worker prenaient une place avant d'attendre une tâche et la gardaient ; avec autant
+    de fils que de places, un autre demandeur (envoi « Send to ») n'en obtenait jamais. Inoccupés, ils n'en gardent aucune."""
+    from mam.queue import TaskQueue
+    from mam.runner import run_workers
+    r = fakeredis.FakeRedis(decode_responses=True)
+    queue = TaskQueue(r, 3, 60, 3600)
+    pool = SlotPool(r, 3)
+    stop = threading.Event()
+    handled = []
+    t = threading.Thread(target=run_workers, args=(queue, "derive", lambda task: handled.append(task.asset_id)),
+                         kwargs={"concurrency": 3, "stop": stop, "slots": pool}, daemon=True)
+    import signal as _signal
+    orig = _signal.signal
+    _signal.signal = lambda *a, **k: None                   # run_workers hors du fil principal (test)
+    try:
+        t.start()
+        time.sleep(1.5)
+        assert pool.active() == 0                                    # 3 fils inoccupés : aucune place prise
+        tokens = [pool.try_acquire() for _ in range(3)]
+        assert all(tokens)                                           # un autre demandeur obtient les 3 places
+        for tok in tokens:
+            pool.release(tok)
+        queue.enqueue("derive", "proxy", "a-1")                      # une tâche arrive : elle est traitée
+        for _ in range(50):
+            if handled:
+                break
+            time.sleep(0.1)
+        assert handled == ["a-1"] and pool.active() == 0             # place rendue après le traitement
+    finally:
+        stop.set()
+        t.join(timeout=5)
+        _signal.signal = orig
