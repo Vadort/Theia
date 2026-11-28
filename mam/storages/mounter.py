@@ -165,6 +165,9 @@ class Mounter:
         self.redis = redis
         self.access_probe = access_probe
         self.clock = clock
+        # Un montage CIFS/NFS reste lié à l'espace de noms réseau du conteneur qui l'a créé : après un redémarrage de ce
+        # service, les montages de l'instance précédente ne répondent plus. Au premier passage, tout est remonté.
+        self.remount_inherited = True
 
     def target(self, storage_id: uuid.UUID) -> str:
         return os.path.join(self.root, str(storage_id))
@@ -309,8 +312,9 @@ class Mounter:
     def check(self, storage_id: uuid.UUID, revision: int) -> None:
         st = self.stat(self.target(storage_id))
         if st is None:
-            self._set(storage_id, state="error", mounted_revision=revision,
-                      state_message="le stockage ne répond pas (serveur arrêté ou réseau coupé) ; nouvel essai automatique")
+            # Montage figé (serveur redémarré, coupure réseau, session perdue) : remonté au passage suivant.
+            self._set(storage_id, state="error", mounted_revision=None,
+                      state_message="le stockage ne répond pas (serveur arrêté ou réseau coupé) ; nouvelle connexion automatique")
             return
         self._set(storage_id, state="mounted", state_message=None, mounted_revision=revision,
                   total_bytes=st.f_blocks * st.f_frsize, free_bytes=st.f_bavail * st.f_frsize)
@@ -330,12 +334,16 @@ class Mounter:
                 if s.state != "unmounted" or s.access is not None:
                     self._set(s.id, state="unmounted", state_message=None, mounted_revision=None, access=None, access_checked_at=None)
                 continue
-            if mounted and s.mounted_revision == s.revision:
+            if mounted and s.mounted_revision == s.revision and not self.remount_inherited:
                 self.check(s.id, s.revision)
                 self._check_access(s, force=False)
-            elif not mounted or s.mounted_revision != s.revision:
+            else:
+                if mounted and self.remount_inherited:
+                    log.info("montage hérité d'une instance précédente : remonté", extra={"event": "storage_remount_inherited",
+                                                                                      "storage_id": str(s.id)})
                 self.mount(s)
                 self._check_access(s, force=True)
+        self.remount_inherited = False
         # Montages et identifiants orphelins (stockage supprimé)
         for name in os.listdir(self.root):
             try:

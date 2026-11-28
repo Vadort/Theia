@@ -155,3 +155,46 @@ def test_send_to_still_offers_ply_storages(api):
         aid = a.id
     opts = client.get(f"/assets/{aid}/send-options", headers=login("admin")).json()
     assert [t["id"] for t in opts["targets"]] == [str(ply)]
+
+
+def test_inherited_and_frozen_mounts_are_remounted(ctx, tmp_path):
+    """Un montage CIFS/NFS reste lié à l'espace de noms réseau du conteneur qui l'a créé : après un redémarrage du
+    service de montage, les montages hérités sont refaits ; un montage qui ne répond plus est refait au passage suivant."""
+    from mam.permissions import create_folder
+    _, _, Session, _ = ctx
+    with Session() as s:
+        folder = create_folder(s, "NAS", None)
+        st = Storage(name="NAS", protocol="nfs", host="nas", share="/v", options={"version": "4.1"}, read_only=False,
+                     folder_id=folder.id, state="mounted", revision=3, mounted_revision=3, access="rw")
+        s.add(st)
+        s.commit()
+        sid = st.id
+    target = str(tmp_path / "root" / str(sid))
+    mounted = {target}                                                   # monté par l'instance précédente
+    calls: list[str] = []
+
+    def runner(args, timeout):
+        calls.append(args[0])
+        if args[0] == "mount":
+            mounted.add(args[4])
+        else:
+            mounted.discard(args[-1])
+        return 0, ""
+    responding = [True]
+    stat = lambda p: os.statvfs(str(tmp_path)) if responding[0] else None
+    m = Mounter(Session, str(tmp_path / "root"), str(tmp_path / "creds"), runner=runner, is_mount=lambda p: p in mounted,
+                stat=stat, access_probe=lambda p, ro: "rw")
+    m.reconcile()
+    assert calls == ["umount", "mount"]                                   # montage hérité : démonté puis remonté
+    calls.clear()
+    m.reconcile()
+    assert calls == []                                                    # ensuite : simple vérification
+    responding[0] = False                                                 # session perdue : le montage ne répond plus
+    m.reconcile()
+    with Session() as s:
+        assert s.get(Storage, sid).state == "error" and s.get(Storage, sid).mounted_revision is None
+    responding[0] = True
+    m.reconcile()                                                         # passage suivant : remonté
+    assert calls == ["umount", "mount"]
+    with Session() as s:
+        assert s.get(Storage, sid).state == "mounted" and s.get(Storage, sid).access == "rw"
