@@ -59,15 +59,17 @@ CMD ["uvicorn", "mam.storages.mounter:app", "--host", "0.0.0.0", "--port", "8091
 FROM ${PYTHON_IMAGE} AS bmx
 ARG BMX_VERSION=v1.7
 ARG BMX_SHA256=fbdbba241e8d0e8f30a5f8419e0f0a9059d072e58e37c761f6cd4c1c62c0edb5
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl g++ make cmake pkg-config \
+# git : bmx récupère à la compilation un module CMake épinglé (cmake-git-version-tracking, commit 904dbda, patch
+# fourni par bmx) ; uriparser et expat viennent des paquets Debian.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git g++ make cmake pkg-config \
         uuid-dev liburiparser-dev libexpat1-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 RUN curl -fsSL "https://github.com/ebu/bmx/archive/refs/tags/${BMX_VERSION}.tar.gz" -o bmx.tgz \
     && echo "${BMX_SHA256}  bmx.tgz" | sha256sum -c - \
     && tar xzf bmx.tgz && mkdir out && cd out \
-    && cmake -DCMAKE_BUILD_TYPE=Release -DBMX_BUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/opt/bmx ../bmx-* >/dev/null \
-    && make -j"$(nproc)" >/dev/null && make install >/dev/null \
+    && cmake -DCMAKE_BUILD_TYPE=Release -DBMX_BUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/opt/bmx ../bmx-* \
+    && make -j"$(nproc)" && make install \
     && mkdir -p /opt/bmx-run/bin /opt/bmx-run/lib \
     && cp /opt/bmx/bin/raw2bmx /opt/bmx/bin/mxf2raw /opt/bmx-run/bin/ \
     && cp -a /opt/bmx/lib*/libbmx.so* /opt/bmx/lib*/libMXF.so* /opt/bmx/lib*/libMXF++.so* /opt/bmx-run/lib/
