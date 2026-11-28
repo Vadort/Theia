@@ -27,7 +27,8 @@ export function sourceText(source) {
 }
 
 /** Mode de livraison lisible (fonction pure, testée). */
-export const MODE_LABELS = { copy: 'copie sans transcodage (média déjà conforme)', transcode: 'transcodage direct vers le stockage' };
+export const MODE_LABELS = { copy: 'copie sans transcodage (média déjà conforme)', transcode: 'transcodage direct vers le stockage',
+  pivot: 'format pivot envoyé tel quel, sans transcodage ni contrôle PAD' };
 
 /** Résumé du contrôle de conformité (fonction pure, testée). */
 export function qcSummary(qc) {

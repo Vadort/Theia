@@ -541,6 +541,8 @@ details.job-error[open] summary { white-space: normal; }
 .qc-table td.mono { font-size: .78rem; }
 .qc-table tr.is-ko th, .qc-table tr.is-ko td { background: color-mix(in srgb, var(--err) 8%, transparent); }
 .send-progress span:last-child { color: var(--text); }
+.send-actions { display: grid; gap: .3rem; justify-items: start; }
+.send-actions .help { max-width: 16rem; }
 .badge-ply { color: var(--brand-silver); background: var(--surface-3); border-color: var(--border-strong); letter-spacing: .03em; }
 
 /* --- Paramètres -------------------------------------------------------------------------------- */

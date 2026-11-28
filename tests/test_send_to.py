@@ -514,3 +514,79 @@ def test_sends_listed_for_jobs_page_with_rights(env):
     assert client.get("/sends", headers=h, params={"status": "done"}).json()["total"] == 1
     assert client.get("/sends", headers=login("autre")).json()["total"] == 0     # média non lisible : invisible
     assert client.get("/sends", headers=login("admin")).json()["total"] == 2
+
+
+# --- « Envoyer quand même (format pivot) » ----------------------------------------------------------------
+
+def _pivot(Session, asset_id, data_key="derivatives/jt/pivot.mxf", uses_original=False, size=None):
+    from mam.models import Derivative, DerivativeKind, DerivativeStatus
+    with Session() as s:
+        s.add(Derivative(asset_id=asset_id, kind=DerivativeKind.PIVOT, format="mxf", profile="mxf_xdcam_hd422",
+                         status=DerivativeStatus.READY, storage_key=data_key, uses_original=uses_original,
+                         size_bytes=size if size is not None else len(b"PIVOT-MXF" * 100), attempts=1))
+        s.commit()
+
+
+def _failed_pad(client, Session, queue, root, ids, login_op, filename="a.mxf"):
+    r = client.post(f"/assets/{ids['asset']}/sends", headers=login_op(), json={"storage_id": str(ids["ply"]), "filename": filename})
+    sender(Session, queue, root, tools=FakeTools(gamut=0.3)).run_once()          # non conforme : échec
+    return r.json()["id"]
+
+
+def test_force_pivot_creates_distinct_job_copying_pivot_without_transcoding(env):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    sid = _failed_pad(client, Session, queue, root, ids, login_op)
+    h = login_op()
+    failed = next(x for x in client.get("/sends", headers=h).json()["items"] if x["id"] == sid)
+    assert failed["can_retry"] and not failed["can_force_pivot"] and "aucun format pivot" in failed["force_pivot_info"]
+    r = client.post(f"/sends/{sid}/force-pivot", headers=h, json={})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "no_pivot"
+    _pivot(Session, ids["asset"])
+    failed = next(x for x in client.get("/sends", headers=h).json()["items"] if x["id"] == sid)
+    assert failed["can_force_pivot"] and "MXF OP1a" in failed["force_pivot_info"]
+    r = client.post(f"/sends/{sid}/force-pivot", headers=h, json={})
+    assert r.status_code == 201, r.text
+    forced = r.json()
+    assert forced["id"] != sid and forced["kind"] == "pivot" and forced["forced_from"] == sid and forced["filename"] == "a.mxf"
+    tools = FakeTools()
+    store = Store({"originals/jt": ORIGINAL, "derivatives/jt/pivot.mxf": b"PIVOT-MXF" * 100})
+    sender(Session, queue, root, store=store, tools=tools).run_once()
+    j = job(Session, forced["id"])
+    assert j.status == "done" and j.mode == "pivot" and "sans contrôle PAD" in j.detail and "vérifié" in j.detail
+    assert tools.calls == []                                                     # aucun transcodage, aucun contrôle
+    assert ply_file(root, ids, "a.mxf").read_bytes() == b"PIVOT-MXF" * 100 and leftovers(root, ids) == []
+    assert job(Session, sid).status == "failed"                                  # l'envoi en échec est conservé
+    listed = {x["id"]: x for x in client.get("/sends", headers=h).json()["items"]}
+    assert listed[forced["id"]]["kind"] == "pivot" and listed[forced["id"]]["mode"] == "pivot"
+
+
+def test_force_pivot_and_retry_stay_distinct(env):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    _pivot(Session, ids["asset"])
+    sid = _failed_pad(client, Session, queue, root, ids, login_op)
+    h = login_op()
+    assert client.post(f"/sends/{sid}/force-pivot", headers=h, json={}).status_code == 201
+    r = client.post(f"/sends/{sid}/force-pivot", headers=h, json={})              # même cible déjà active : refus
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "duplicate"
+    # « Relancer » reste la livraison PAD normale de l'envoi en échec (même identifiant, type pad)
+    with Session() as s:
+        s.query(SendJob).filter(SendJob.kind == "pivot").delete()
+        s.commit()
+    r = client.post(f"/sends/{sid}/retry", headers=h, json={})
+    assert r.status_code == 202 and r.json()["id"] == sid and r.json()["kind"] == "pad"
+
+
+def test_force_pivot_rules(env):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    _pivot(Session, ids["asset"], uses_original=True, size=len(ORIGINAL))       # pivot = original conforme
+    sid = _failed_pad(client, Session, queue, root, ids, login_op, filename="x.mxf")
+    ply_file(root, ids, "x.mxf").write_bytes(b"existant")
+    r = client.post(f"/sends/{sid}/force-pivot", headers=login_op(), json={})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "exists" and r.json()["detail"]["suggestion"] == "x (2).mxf"
+    assert client.post(f"/sends/{sid}/force-pivot", headers=login("lecteur"), json={}).status_code == 403
+    r = client.post(f"/sends/{sid}/force-pivot", headers=login_op(), json={"filename": "x (2).mxf"})
+    assert r.status_code == 201
+    sender(Session, queue, root).run_once()
+    assert ply_file(root, ids, "x (2).mxf").read_bytes() == ORIGINAL and ply_file(root, ids, "x.mxf").read_bytes() == b"existant"
+    # un envoi « pivot » ne se force pas lui-même
+    assert client.post(f"/sends/{r.json()['id']}/force-pivot", headers=login_op(), json={}).status_code == 409

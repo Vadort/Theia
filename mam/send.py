@@ -57,6 +57,24 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def available_pivot(db: Session, asset: Asset) -> dict | None:
+    """Format pivot déjà produit par Theia pour ce média (prêt), ou None. Un pivot « conforme » qui réutilise l'original
+    renvoie l'original. Le profil courant est préféré ; à défaut, le dernier pivot prêt (format indiqué)."""
+    from mam.models import Derivative, DerivativeKind, DerivativeStatus
+    from mam.pivot import get_pivot_settings, profile as pivot_profile
+    d = db.scalar(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.kind == DerivativeKind.PIVOT,
+                                           Derivative.status == DerivativeStatus.READY))
+    if d is None:
+        return None
+    prof = pivot_profile(d.profile) if d.profile else None
+    label = prof.label if prof else (d.format or "pivot").upper()
+    current = get_pivot_settings(db)["profile"] == d.profile
+    if d.uses_original:
+        return {"key": asset.storage_key, "size": asset.size_bytes, "extension": d.format or "mxf",
+                "label": f"{label} (original conforme)", "current": current}
+    return {"key": d.storage_key, "size": d.size_bytes, "extension": d.format or "mxf", "label": label, "current": current}
+
+
 def describe_delivery() -> dict:
     """Ce que produit un envoi (affiché avant l'envoi ; la conformité réelle est vérifiée pendant l'envoi)."""
     return {"profile": pad.PROFILE_ID, "label": pad.PROFILE_LABEL, "extension": "mxf",
@@ -374,7 +392,8 @@ class Sender:
         with self.session() as db:
             job = db.get(SendJob, job_id)
             job.progress, job.bytes_done = 100, size
-            self._finish(db, job, "done", f"terminé : fichier présent sur « {published['storage']} » › {published['path']} "
+            what = "format pivot envoyé sans contrôle PAD, " if job.kind == "pivot" else ""
+            self._finish(db, job, "done", f"terminé : {what}fichier présent sur « {published['storage']} » › {published['path']} "
                                           f"({size / 1024 ** 2:.1f} Mo, vérifié)")
         log.info("média livré au playout : fichier conforme présent à destination", extra={
             "event": "send_done", "mode": job.mode, "path": published["path"], "size_bytes": size, **ctx})
@@ -403,7 +422,12 @@ class Sender:
                 raise Fail(f"« {storage.name} » est désactivé ou en lecture seule : écriture impossible")
             name, overwrite, subdir, filename = storage.name, job.overwrite, job.storage_subdir, job.filename
             key, size, src_name, duration = asset.storage_key, asset.size_bytes, asset.filename, asset.duration_seconds or 0
-            storage_id = storage.id
+            storage_id, kind = storage.id, job.kind or "pad"
+            pivot = available_pivot(db, asset) if kind == "pivot" else None
+            if kind == "pivot":
+                if pivot is None:
+                    raise Fail("aucun format pivot prêt pour ce média : générez-le depuis sa fiche, puis renvoyez")
+                key, size = pivot["key"], pivot["size"]
         try:
             dest = destination(self.mount_root, storage_id, subdir, filename, self.require_mount)
         except FileNotFoundError:
@@ -433,12 +457,13 @@ class Sender:
                 raise Fail(f"écriture refusée sur « {name} » (droits du partage pour l'utilisateur 10001)") from None
             except OSError as exc:
                 raise Retry(f"stockage « {name} » injoignable ou en erreur : {exc.strerror or exc}") from None
-            need = size + 2 * pad.estimate_final_bytes(duration) + SPACE_MARGIN
+            need = size + SPACE_MARGIN if kind == "pivot" else size + 2 * pad.estimate_final_bytes(duration) + SPACE_MARGIN
             if free < need:
                 raise Fail(f"espace insuffisant sur « {name} » : environ {need / 1024 ** 3:.1f} Go nécessaires pendant "
                            f"l'envoi (source, flux intermédiaires et fichier final), {free / 1024 ** 3:.1f} Go libres")
             try:
-                candidate = self._produce(job_id, work, key, size, src_name)
+                candidate = (self._copy_pivot(job_id, work, key, size, pivot) if kind == "pivot"
+                             else self._produce(job_id, work, key, size, src_name))
                 # 6. Publication : nom revérifié (jamais d'écrasement non confirmé), renommage atomique.
                 if os.path.lexists(dest) and not overwrite:
                     raise Fail(f"« {filename} » est apparu sur la destination pendant l'envoi : fichier existant "
@@ -462,6 +487,31 @@ class Sender:
         finally:
             shutil.rmtree(work, ignore_errors=True)        # jamais de fichier temporaire laissé sur le stockage
         return published
+
+    def _copy_pivot(self, job_id: uuid.UUID, work: str, key: str, size: int, pivot: dict) -> str:
+        """« Envoyer quand même » : copie du format pivot déjà produit (aucun transcodage, aucun contrôle PAD)."""
+        target = os.path.join(work, f"pivot.{pivot['extension']}")
+        self._step(job_id, f"copie du format pivot ({pivot['label']}) vers le stockage, sans transcodage", 1, bytes_total=size,
+                   mode="pivot", source="pivot", source_label=pivot["label"])
+        last = [self.clock()]
+
+        def progress(done: int) -> None:
+            if self.clock() - last[0] >= PROGRESS_SECONDS:
+                last[0] = self.clock()
+                self._step(job_id, progress=1 + 95 * done / max(size, 1), bytes_done=done)
+        try:
+            with open(target, "wb") as fh:
+                self.storage.download(key, _Writer(fh, progress))
+                fh.flush()
+                os.fsync(fh.fileno())
+        except ObjectNotFound:
+            raise Fail("fichier du format pivot introuvable dans Theia (supprimé ou régénéré) : regénérez le pivot") from None
+        except StorageError as exc:
+            raise Retry(f"lecture du format pivot impossible : {exc}") from None
+        if size and os.path.getsize(target) != size:
+            raise Retry(f"copie incomplète : {os.path.getsize(target)} octets sur {size}")
+        self._step(job_id, bytes_done=os.path.getsize(target))
+        return target
 
     def _produce(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str) -> str:
         """Copie la source, analyse, transcode si nécessaire, contrôle le fichier final. Retourne le fichier conforme

@@ -551,7 +551,11 @@ class SendJob(Base):
     bytes_total: Mapped[int | None] = mapped_column(BigInteger)
     bytes_done: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     progress: Mapped[int | None] = mapped_column(Integer)          # 0-100 sur l'ensemble des étapes
-    mode: Mapped[str | None] = mapped_column(String(16))           # copy (déjà conforme) | transcode
+    # pad : livraison au profil PAD (contrôle complet) ; pivot : « Envoyer quand même », copie du format pivot déjà
+    # produit par Theia (ou de l'original qui en tient lieu), sans transcodage ni contrôle PAD.
+    kind: Mapped[str] = mapped_column(String(8), default="pad", server_default="pad")
+    forced_from: Mapped[uuid.UUID | None] = mapped_column()        # envoi en échec à l'origine d'un envoi « pivot »
+    mode: Mapped[str | None] = mapped_column(String(16))           # copy (déjà conforme) | transcode | pivot
     qc: Mapped[dict | None] = mapped_column(JSON)                  # rapport de conformité (mam.pad.report)
     error: Mapped[str | None] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

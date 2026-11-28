@@ -849,6 +849,18 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   assert(rows.includes('Playout A › Antenne/Mire PAD.mxf') && rows.includes('Terminé') && rows.includes('transcodage direct'), `envoi terminé dans Jobs : ${rows}`);
   assert(await js('!document.querySelector("#h-jobs-list")'), 'filtre « Send to » : seuls les envois sont listés');
   await shot('18g-jobs-send-to');
+  // « Envoyer quand même (format pivot) » sur l'envoi refusé : nouvel envoi distinct, sans transcodage ni contrôle PAD
+  const failedRow = '[...document.querySelectorAll("tr.send-row")].find(r => r.innerText.includes("Antenne/demo plateau.mxf") && r.querySelector(".badge-failed"))';
+  assert(await js(`(r => [...r.querySelectorAll("button")].map(b => b.textContent.trim()).join("|"))(${failedRow})`) === 'Relancer|Envoyer quand même (format pivot)', 'deux actions distinctes sur l’envoi en échec');
+  await js(`[...(${failedRow}).querySelectorAll("button")].find(b => b.textContent.includes("Envoyer quand même")).click(); true`);
+  await waitFor('document.querySelector("dialog")?.innerText.includes("Aucun contrôle PAD")', 'confirmation de l’envoi du format pivot');
+  await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Envoyer le format pivot").click(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Envoi du format pivot de « demo plateau » lancé")', 'envoi du pivot lancé');
+  await waitFor('[...document.querySelectorAll("tr.send-row")].some(r => r.innerText.includes("Send to · format pivot") && r.querySelector(".badge-ready") && r.innerText.includes("sans contrôle PAD"))', 'envoi du format pivot terminé', 60000);
+  assert(await js(`!!(${failedRow})`), 'envoi en échec conservé');
+  const files3 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name).sort().join('|'))`);
+  assert(/demo plateau\.(mxf|mov)/.test(files3), `format pivot livré : ${files3}`);
+  await shot('18h-jobs-envoyer-quand-meme');
   // 4. Suppression du stockage de playout : bouton seulement une fois déconnecté, mot « Supprimer » à saisir
   await go('#/storages');
   await waitFor(`${card}`, 'carte Playout A');
