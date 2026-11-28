@@ -590,3 +590,27 @@ def test_force_pivot_rules(env):
     assert ply_file(root, ids, "x (2).mxf").read_bytes() == ORIGINAL and ply_file(root, ids, "x.mxf").read_bytes() == b"existant"
     # un envoi « pivot » ne se force pas lui-même
     assert client.post(f"/sends/{r.json()['id']}/force-pivot", headers=login_op(), json={}).status_code == 409
+
+
+# --- Rapport de conformité téléchargeable ------------------------------------------------------------
+
+def test_conformity_report_download_with_rights(env):
+    import json as _json
+    client, Session, queue, folders, login, login_op, root, ids = env
+    h = login_op()
+    ok = client.post(f"/assets/{ids['asset']}/sends", headers=h, json={"storage_id": str(ids["ply"]), "storage_subdir": "Antenne",
+                                                                      "filename": "jt.mxf"}).json()
+    sender(Session, queue, root).run_once()
+    assert job(Session, ok["id"]).status == "done"
+    r = client.get(f"/sends/{ok['id']}/report", headers=h)
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
+    assert "attachment" in r.headers["content-disposition"] and "rapport-conformite-jt.txt" in r.headers["content-disposition"]
+    text = r.text
+    assert "Résultat : CONFORME" in text and "Playout A › Antenne/jt.mxf" in text and "[OK] AMWA AS-10" in text
+    assert "Non vérifié automatiquement" in text and "Terminé" in text
+    data = _json.loads(client.get(f"/sends/{ok['id']}/report", headers=h, params={"format": "json"}).text)
+    assert data["conform"] is True and data["path"] == "Antenne/jt.mxf" and data["checks"]
+    assert client.get(f"/sends/{ok['id']}/report", headers=login("autre")).status_code == 404       # média non lisible
+    assert client.get(f"/sends/{ok['id']}/report", headers=h, params={"format": "pdf"}).status_code == 422
+    pending = client.post(f"/assets/{ids['asset']}/sends", headers=h, json={"storage_id": str(ids["ply"]), "filename": "b.mxf"}).json()
+    assert client.get(f"/sends/{pending['id']}/report", headers=h).status_code == 404               # pas encore de rapport

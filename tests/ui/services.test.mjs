@@ -868,3 +868,23 @@ test('send to : libellé du mode « format pivot » (Envoyer quand même)', asyn
   const { MODE_LABELS } = await import('../../mam/ui/static/js/send.js');
   assert.match(MODE_LABELS.pivot, /sans transcodage ni contrôle PAD/);
 });
+
+test('jobs : erreur affichée une seule fois, jamais répétée', async () => {
+  const { splitError, sendErrorText } = await import('../../mam/ui/static/js/views/jobs.js');
+  assert.deepEqual(splitError('court'), { head: 'court', tail: '' });
+  const long = 'ffmpeg : lanceur : HTTP 422 la liste des arguments dépasse la limite autorisée pour un job de transcodage PAD';
+  const { head, tail } = splitError(long);
+  assert.equal(head + tail, long);                                             // début + suite = le texte, une fois
+  assert.ok(head.length <= 90 && tail.length > 0 && !tail.startsWith(head));
+  const qcFail = { error: 'non conforme après transcodage : Niveaux vidéo (EBU R 103) (voir le rapport ; fichier non publié)', qc: { conform: false } };
+  assert.match(sendErrorText(qcFail), /^Fichier non publié/);                  // le détail est déjà dans « Conformité »
+  assert.equal(sendErrorText({ error: 'écriture refusée sur « NAS1 »', qc: null }), 'écriture refusée sur « NAS1 »');
+  assert.equal(sendErrorText({ error: null }), null);
+});
+
+test('jobs : étape d’un envoi terminé courte (chemin déjà en « Destination »)', async () => {
+  const { sendStepText } = await import('../../mam/ui/static/js/views/jobs.js');
+  assert.match(sendStepText({ status: 'done', bytes_done: 32 * 1024 ** 2 }), /^fichier vérifié à destination \(32/);
+  assert.equal(sendStepText({ status: 'failed', detail: 'x' }), 'échec');
+  assert.equal(sendStepText({ status: 'processing', detail: 'transcodage' }), 'transcodage');
+});

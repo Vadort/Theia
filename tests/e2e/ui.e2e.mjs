@@ -845,22 +845,42 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   await waitFor('document.querySelector("#h-sends-jobs") && document.querySelectorAll("tr.send-row").length >= 3', 'envois dans la page Jobs');
   const rows = await js('[...document.querySelectorAll("tr.send-row")].map(r => r.innerText.replace(/\\s+/g, " ")).join(" || ")');
   assert(/Playout A › Antenne\/demo plateau\.mxf En échec.*Non conforme : Niveaux vidéo/.test(rows), `envoi refusé dans Jobs : ${rows}`);
-  assert(/Antenne\/Mire PAD\.mxf Terminé terminé : fichier présent sur « Playout A » › Antenne\/Mire PAD\.mxf \([0-9.]+ Mo, vérifié\)/.test(rows), `destination vérifiée : ${rows}`);
+  assert(/Antenne\/Mire PAD\.mxf Terminé fichier vérifié à destination \([0-9,]+ Mo\)/.test(rows), `destination vérifiée : ${rows}`);
   assert(rows.includes('Playout A › Antenne/Mire PAD.mxf') && rows.includes('Terminé') && rows.includes('transcodage direct'), `envoi terminé dans Jobs : ${rows}`);
   assert(await js('!document.querySelector("#h-jobs-list")'), 'filtre « Send to » : seuls les envois sont listés');
   await shot('18g-jobs-send-to');
+  // Erreur présentée une seule fois (le détail de non-conformité n'est pas répété dans « Dernière erreur »)
+  const failedText = await js('[...document.querySelectorAll("tr.send-row")].find(r => r.querySelector(".badge-failed")).innerText');
+  assert((failedText.match(/Niveaux vidéo \(EBU R 103\)/g) || []).length === 1, `erreur répétée : ${failedText}`);
+  // Rapport de conformité d'un envoi conforme : bouton dans la ligne, téléchargement avec la session
+  const okRow = '[...document.querySelectorAll("tr.send-row")].find(r => r.innerText.includes("Antenne/Mire PAD.mxf") && r.querySelector(".badge-ready"))';
+  assert(await js(`(${okRow}).innerText.includes("Conforme : 12 contrôles réussis") && !!(${okRow}).querySelector(".report-btn")`), 'bouton Rapport sur l’envoi conforme');
+  await js(`(${okRow}).querySelector(".report-btn").click(); true`);
+  await waitFor('!document.querySelector(".report-btn[aria-busy]")', 'téléchargement du rapport');
+  assert(!(await text()).includes('Rapport indisponible'), 'erreur au téléchargement du rapport');
+  const report = await js(`(async () => { const id = (${okRow}).querySelector(".report-btn").dataset.report;
+    const r = await fetch('/sends/' + id + '/report', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}});
+    return r.status + '|' + r.headers.get('content-disposition') + '|' + (await r.text()); })()`);
+  assert(/^200\|attachment; filename\*=UTF-8''rapport-conformite-Mire%20PAD\.txt\|/.test(report) && report.includes('Résultat : CONFORME (12/12 contrôles réussis)')
+    && report.includes('Playout A › Antenne/Mire PAD.mxf'), `rapport téléchargé : ${report.slice(0, 300)}`);
   // « Envoyer quand même (format pivot) » sur l'envoi refusé : nouvel envoi distinct, sans transcodage ni contrôle PAD
   const failedRow = '[...document.querySelectorAll("tr.send-row")].find(r => r.innerText.includes("Antenne/demo plateau.mxf") && r.querySelector(".badge-failed"))';
-  assert(await js(`(r => [...r.querySelectorAll("button")].map(b => b.textContent.trim()).join("|"))(${failedRow})`) === 'Relancer|Envoyer quand même (format pivot)', 'deux actions distinctes sur l’envoi en échec');
+  assert(await js(`(r => [...r.querySelectorAll(".send-actions button")].map(b => b.textContent.trim()).join("|"))(${failedRow})`) === 'Relancer|Envoyer quand même (format pivot)', 'deux actions distinctes sur l’envoi en échec');
+  assert(await js(`!!(${failedRow}).querySelector(".report-btn")`), 'rapport téléchargeable aussi pour un envoi refusé');
   await js(`[...(${failedRow}).querySelectorAll("button")].find(b => b.textContent.includes("Envoyer quand même")).click(); true`);
   await waitFor('document.querySelector("dialog")?.innerText.includes("Aucun contrôle PAD")', 'confirmation de l’envoi du format pivot');
   await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Envoyer le format pivot").click(); true');
   await waitFor('document.querySelector("main").innerText.includes("Envoi du format pivot de « demo plateau » lancé")', 'envoi du pivot lancé');
-  await waitFor('[...document.querySelectorAll("tr.send-row")].some(r => r.innerText.includes("Send to · format pivot") && r.querySelector(".badge-ready") && r.innerText.includes("sans contrôle PAD"))', 'envoi du format pivot terminé', 60000);
+  await waitFor('[...document.querySelectorAll("tr.send-row")].some(r => r.innerText.includes("Send to · format pivot") && r.querySelector(".badge-ready") && r.innerText.includes("sans transcodage ni contrôle PAD"))', 'envoi du format pivot terminé', 60000);
   assert(await js(`!!(${failedRow})`), 'envoi en échec conservé');
   const files3 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name).sort().join('|'))`);
   assert(/demo plateau\.(mxf|mov)/.test(files3), `format pivot livré : ${files3}`);
   await shot('18h-jobs-envoyer-quand-meme');
+  // « Relancer » : même envoi, livraison PAD normale (de nouveau refusée pour ce média hors gamut, état visible)
+  await js(`[...(${failedRow}).querySelectorAll("button")].find(b => b.textContent.trim() === "Relancer").click(); true`);
+  await waitFor('document.querySelector("main").innerText.includes("Envoi de « demo plateau.mxf » vers « Playout A » relancé")', 'relance demandée');
+  await waitFor(`(r => r && !r.querySelector(".badge-failed"))([...document.querySelectorAll("tr.send-row")].find(r => r.innerText.includes("Antenne/demo plateau.mxf")))`, 'envoi relancé (en attente ou en cours)', 20000);
+  await waitFor(`(${failedRow}) && (${failedRow}).innerText.includes("Fichier non publié")`, 'relance terminée : de nouveau refusée, erreur visible', 120000);
   // 4. Suppression du stockage de playout : bouton seulement une fois déconnecté, mot « Supprimer » à saisir
   await go('#/storages');
   await waitFor(`${card}`, 'carte Playout A');

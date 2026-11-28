@@ -467,8 +467,10 @@ body:not(.logged-out) .auth { min-height: 0; border: 1px solid var(--border); bo
 .job-progress { display: flex; align-items: center; gap: .45rem; min-width: 9rem; font-variant-numeric: tabular-nums; }
 .job-progress progress { width: 6rem; }
 .job-error { color: var(--err); max-width: 30rem; overflow-wrap: anywhere; }
-details.job-error summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 26rem; }
-details.job-error[open] summary { white-space: normal; }
+details.job-error summary { cursor: pointer; display: inline; }
+details.job-error[open] .ellipsis { display: none; }
+details.job-error[open] summary { display: inline; }
+.report-btn { margin-top: .2rem; }
 .chips { display: flex; flex-wrap: wrap; gap: .4rem; list-style: none; padding: 0; margin: 0 0 .9rem; }
 .chip { display: inline-flex; gap: .45rem; align-items: center; padding: .28rem .75rem; border: 1px solid var(--border-strong); border-radius: 999px;
   text-decoration: none; color: var(--muted); background: var(--surface); font-weight: 550; font-size: .88rem; }
@@ -542,6 +544,7 @@ details.job-error[open] summary { white-space: normal; }
 .qc-table tr.is-ko th, .qc-table tr.is-ko td { background: color-mix(in srgb, var(--err) 8%, transparent); }
 .send-progress span:last-child { color: var(--text); }
 .send-actions { display: grid; gap: .3rem; justify-items: start; }
+.send-actions .btn { white-space: normal; text-align: left; max-width: 12rem; }
 .send-actions .help { max-width: 16rem; }
 .badge-ply { color: var(--brand-silver); background: var(--surface-3); border-color: var(--border-strong); letter-spacing: .03em; }
 

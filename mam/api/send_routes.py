@@ -10,13 +10,16 @@ Un token d'API doit avoir la permission `upload`.
 Anti-écrasement : un nom déjà présent sur la destination est refusé (409, code `exists`) avec un nom libre proposé,
 sauf confirmation explicite (`overwrite: true`). Un envoi identique déjà en attente ou en cours n'est pas dupliqué
 (409, code `duplicate`)."""
+import json
 import logging
 import os
+import re
+from urllib.parse import quote
 import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
@@ -257,6 +260,63 @@ def list_all_sends(db: Annotated[Session, Depends(get_db)], principal: Annotated
     order = case((SendJob.status == "failed", 0), (SendJob.status == "processing", 1), (SendJob.status == "pending", 2), else_=3)
     jobs = db.scalars(base.order_by(order, SendJob.created_at.desc()).limit(limit).offset(offset))
     return SendListOut(items=[_out(db, j) for j in jobs], total=total or 0, counts=counts)
+
+
+def report_text(db: Session, job: SendJob) -> str:
+    """Rapport de conformité lisible (texte UTF-8) : média, destination, profil, contrôles, corrections, notes, limites."""
+    asset = db.get(Asset, job.asset_id)
+    storage = db.get(Storage, job.storage_id)
+    qc = job.qc or {}
+    path = f"{job.storage_subdir}/{job.filename}" if job.storage_subdir else job.filename
+    verdict = "CONFORME" if qc.get("conform") else "NON CONFORME"
+    lines = ["Theia — rapport de conformité « Send to »", "=" * 44, "",
+             f"Média          : {asset.title if asset else '(supprimé)'}",
+             f"Fichier source : {asset.filename if asset else '—'}",
+             f"Destination    : {storage.name if storage else '(stockage supprimé)'} › {path}",
+             f"Profil         : {qc.get('profile_label', '—')}",
+             f"Mode           : {qc.get('mode', job.mode or '—')}",
+             f"État de l'envoi: {STATUS_LABELS.get(job.status, job.status)}" + (f" ({job.detail})" if job.status == "done" and job.detail else ""),
+             f"Envoi          : {job.id}",
+             f"Terminé le     : {job.finished_at:%Y-%m-%d %H:%M:%S} UTC" if job.finished_at else "Terminé le     : —",
+             "", f"Résultat : {verdict} ({sum(1 for c in qc.get('checks', []) if c.get('ok'))}/{len(qc.get('checks', []))} contrôles réussis)", ""]
+    for c in qc.get("checks", []):
+        lines += [f"[{'OK' if c.get('ok') else 'NON CONFORME'}] {c.get('label')}",
+                  f"    attendu   : {c.get('expected')}", f"    mesuré    : {c.get('actual')}", f"    référence : {c.get('ref')}"]
+    for title, key in (("Corrections appliquées", "corrections"), ("Notes", "notes"), ("Non vérifié automatiquement", "limits")):
+        if qc.get(key):
+            lines += ["", f"{title} :", *[f"  - {x}" for x in qc[key]]]
+    if job.error:
+        lines += ["", f"Erreur : {job.error}"]
+    return "\n".join(lines) + "\n"
+
+
+@router.get("/sends/{send_id}/report", responses={200: {"content": {"text/plain": {}, "application/json": {}},
+                                                        "description": "rapport de conformité (téléchargement)"},
+                                                   404: {"description": "envoi introuvable, ou sans rapport de conformité"}})
+def download_report(send_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                    principal: Annotated[Principal, Depends(require_scope("read"))],
+                    fmt: Annotated[str, Query(alias="format", pattern="^(txt|json)$")] = "txt") -> Response:
+    """Télécharge le rapport de conformité PAD d'un envoi (texte lisible, ou JSON). Droit de lecture sur le média."""
+    job = db.get(SendJob, send_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "envoi introuvable")
+    _asset_for(db, principal, job.asset_id, Right.READ)                 # média non lisible : 404
+    if not job.qc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "aucun rapport de conformité pour cet envoi")
+    stem = re.sub(r"[^\w.() -]", "_", (job.filename.rsplit(".", 1)[0] if "." in job.filename else job.filename))[:120]
+    if fmt == "json":
+        body = json.dumps({"send_id": str(job.id), "asset_id": str(job.asset_id), "storage_id": str(job.storage_id),
+                           "path": f"{job.storage_subdir}/{job.filename}" if job.storage_subdir else job.filename,
+                           "status": job.status, "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+                           **job.qc}, ensure_ascii=False, indent=2)
+        media, ext = "application/json", "json"
+    else:
+        body, media, ext = report_text(db, job), "text/plain", "txt"
+    name = f"rapport-conformite-{stem}.{ext}"
+    audit_event(db, "send_report_downloaded", user_id=str(principal.user.id), target_type="asset", target_id=str(job.asset_id),
+                send_id=str(job.id))
+    return Response(body.encode("utf-8"), media_type=f"{media}; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
 
 class ForcePivotIn(BaseModel):

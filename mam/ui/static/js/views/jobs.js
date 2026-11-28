@@ -4,7 +4,7 @@
 // contextuel (clic droit, touche Menu, Maj+F10). Les droits sont revérifiés par l'API à chaque relance.
 import { announce, busy, closeContextMenu, confirmDialog, errorState, formMessage, h, isContextMenuOpen, loadingState, menuAnchor,
   openContextMenu, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
-import { KIND_LABELS, formatDate, formatRelative, pageInfo, statusLabel } from '../format.js';
+import { KIND_LABELS, formatBytes, formatDate, formatRelative, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { decisionLabel, decisionNode, encoderNode } from '../decision.js';
 import { MODE_LABELS, qcSummary } from '../send.js';
@@ -13,6 +13,37 @@ const PAGE_SIZE = 50;
 const ACTIVE = new Set(['pending', 'processing']);
 const STATUS_ORDER = ['processing', 'pending', 'failed', 'ready'];
 const STATUS_CHIPS = { processing: 'En cours', pending: 'En attente', failed: 'En échec', ready: 'Terminés' };
+
+/** Erreur affichée une seule fois : texte court tel quel ; texte long en deux parties (début visible, suite dépliable),
+ *  jamais répété. Fonction pure (sans DOM) : { head, tail }, testée. */
+export function splitError(text, max = 90) {
+  const t = (text || '').trim();
+  if (t.length <= max) return { head: t, tail: '' };
+  const cut = t.lastIndexOf(' ', max) > max / 2 ? t.lastIndexOf(' ', max) : max;
+  return { head: t.slice(0, cut), tail: t.slice(cut) };
+}
+
+const errorNode = (text) => {
+  const { head, tail } = splitError(text);
+  if (!tail) return h('span', { class: 'job-error' }, head);
+  return h('details', { class: 'job-error' }, h('summary', {}, head, h('span', { class: 'ellipsis', 'aria-hidden': 'true' }, ' …')),
+    h('span', {}, tail));
+};
+
+/** Texte de la colonne « Dernière erreur » d'un envoi : le détail d'une non-conformité figure déjà dans la colonne
+ *  « Conformité » ; il n'est pas répété (fonction pure, testée). */
+export function sendErrorText(s) {
+  if (!s.error) return null;
+  if (s.qc && s.qc.conform === false && /^non conforme/.test(s.error)) return 'Fichier non publié : contrôle de conformité en échec (rapport téléchargeable).';
+  return s.error;
+}
+
+/** Colonne « Étape » d'un envoi : courte (le chemin figure déjà dans « Destination ») ; fonction pure, testée. */
+export function sendStepText(s) {
+  if (s.status === 'failed') return 'échec';
+  if (s.status === 'done') return `fichier vérifié à destination${s.bytes_done ? ` (${formatBytes(s.bytes_done)})` : ''}`;
+  return s.detail || '—';
+}
 
 const SEND_STATUS = { pending: 'pending', processing: 'processing', done: 'ready', failed: 'failed' };
 /** État des envois pour un filtre d'état des jobs (« Terminés » = done) ; fonction pure, testée. */
@@ -94,7 +125,7 @@ export async function render({ api, params, main, signal, navigate }) {
         h('span', {}, progressText(job)))
       : progressText(job);
     const error = !job.error ? '—' : job.error.length > 90
-      ? h('details', { class: 'job-error' }, h('summary', {}, job.error), h('p', {}, job.error)) : h('span', { class: 'job-error' }, job.error);
+      ? errorNode(job.error) : h('span', { class: 'job-error' }, job.error);
     const tr = h('tr', { class: `job-row is-${job.status}`, tabindex: '0', 'data-job': job.id,
       'aria-label': `${KIND_LABELS[job.kind]} de « ${job.asset.title} », ${statusLabel(job.status)}. Touche Menu ou Maj+F10 pour les actions.` },
       h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title)),
@@ -227,6 +258,27 @@ export async function render({ api, params, main, signal, navigate }) {
     await load({ quiet: true });
   };
 
+  // Rapport de conformité : téléchargé avec la session (droit de lecture revérifié par l'API), jamais par lien public.
+  const downloadReport = async (s, trigger) => {
+    busy(trigger, true, 'Téléchargement…');
+    try {
+      const res = await api.sendReport(s.id);
+      const blob = await res.blob();
+      const match = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') || '');
+      const name = match ? decodeURIComponent(match[1]) : `rapport-conformite-${s.filename}.txt`;
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: name, hidden: true });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      announce(`Rapport de conformité téléchargé : ${name}.`);
+    } catch (err) {
+      formMessage(msg, 'error', `Rapport indisponible : ${err.message}`);
+    }
+    busy(trigger, false);
+  };
+
   // « Envoyer quand même (format pivot) » : nouvel envoi, distinct de « Relancer » (qui refait la livraison PAD).
   const forcePivot = async (s, trigger, body = {}) => {
     if (!body.overwrite && !body.filename) {
@@ -268,10 +320,12 @@ export async function render({ api, params, main, signal, navigate }) {
     h('td', {}, s.status === 'processing' && s.progress != null
       ? h('div', { class: 'job-progress' }, h('progress', { max: '100', value: String(s.progress), 'aria-label': `Avancement de l’envoi de ${s.filename}` }),
         h('span', {}, `${s.progress} %`)) : null,
-      h('div', { class: 'help' }, s.status === 'failed' ? 'échec' : s.detail || '—')),
-    h('td', {}, s.qc ? h('span', { class: s.qc.conform ? '' : 'field-error' }, qcSummary(s.qc)) : '—'),
-    h('td', {}, s.error ? (s.error.length > 90
-      ? h('details', { class: 'job-error' }, h('summary', {}, s.error), h('p', {}, s.error)) : h('span', { class: 'job-error' }, s.error)) : '—'),
+      h('div', { class: 'help' }, sendStepText(s))),
+    h('td', {}, s.qc ? [h('span', { class: s.qc.conform ? '' : 'field-error' }, qcSummary(s.qc)),
+      h('button', { type: 'button', class: 'btn btn-small btn-quiet report-btn', 'data-report': s.id,
+        'aria-label': `Télécharger le rapport de conformité de « ${s.asset_title} » (${s.path})`,
+        onclick: (e) => downloadReport(s, e.currentTarget) }, icon('download', { size: 14 }), 'Rapport')] : '—'),
+    h('td', {}, sendErrorText(s) ? errorNode(sendErrorText(s)) : '—'),
     h('td', {}, h('time', { datetime: s.finished_at || s.started_at || s.created_at, title: formatDate(s.finished_at || s.started_at || s.created_at) },
       formatRelative(s.finished_at || s.started_at || s.created_at))),
     h('td', {}, sendActions(s)));
