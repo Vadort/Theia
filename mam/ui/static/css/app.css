@@ -104,6 +104,14 @@ kbd { font: 600 .75rem/1 ui-monospace, monospace; padding: .15rem .35rem; border
 .app-main:focus { outline: none; }
 body.logged-out .app-main { max-width: 480px; }
 
+/* Écrans moyens (961-1279 px) : en-tête compact — adresse e-mail masquée (rappelée dans « Mon compte »), recherche
+   rétrécissable, libellés des liens de compte remplacés par leurs icônes (nom accessible conservé). */
+@media (max-width: 1279px) {
+  .global-search { min-width: 0; flex: 1 1 12rem; }
+  .user-email { display: none; }
+  .account-links a { padding: .35rem .45rem; }
+  .account-links a .account-label, .topbar-actions .btn-quiet .account-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
 @media (max-width: 960px) {
   .app-shell { flex-direction: column; }
   .sidebar { width: 100%; height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--border); }
@@ -222,7 +230,7 @@ legend { font-weight: 650; padding: 0 .3rem; }
 .stat { font-size: 1.5rem; font-weight: 700; margin: .1rem 0; font-variant-numeric: tabular-nums; }
 .stat-link { text-decoration: none; color: inherit; display: block; }
 .stat-link:hover { border-color: var(--primary); }
-.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.table-wrap { scrollbar-color: var(--border-strong) var(--surface); scrollbar-width: thin; overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
 table { border-collapse: collapse; width: 100%; }
 caption { text-align: left; padding: .5rem .75rem; color: var(--muted); font-size: .85rem; }
 th, td { text-align: left; padding: .36rem .65rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
@@ -471,6 +479,11 @@ details.job-error summary { cursor: pointer; display: inline; }
 details.job-error[open] .ellipsis { display: none; }
 details.job-error[open] summary { display: inline; }
 .report-btn { margin-top: .2rem; }
+/* Page Jobs : section « Send to » nettement séparée des traitements des médias. */
+.sends-jobs { margin-bottom: 3rem; padding-bottom: 2rem; border-bottom: 1px solid var(--border-strong); }
+.sends-jobs > h2 { margin-top: .4rem; }
+.jobs-section-title { margin: 0 0 .6rem; }
+@media (max-width: 860px) { .sends-jobs { margin-bottom: 2.25rem; padding-bottom: 1.5rem; } }
 .chips { display: flex; flex-wrap: wrap; gap: .4rem; list-style: none; padding: 0; margin: 0 0 .9rem; }
 .chip { display: inline-flex; gap: .45rem; align-items: center; padding: .28rem .75rem; border: 1px solid var(--border-strong); border-radius: 999px;
   text-decoration: none; color: var(--muted); background: var(--surface); font-weight: 550; font-size: .88rem; }

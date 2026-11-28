@@ -45,6 +45,14 @@ export function sendStepText(s) {
   return s.detail || '—';
 }
 
+/** Adresse de la page Jobs pour des paramètres (vides omis) ; fonction pure, testée. */
+export function jobsHash(params) {
+  const q = new URLSearchParams();
+  for (const k of ['status', 'kind', 'asset', 'page']) if (params[k]) q.set(k, params[k]);
+  const qs = q.toString();
+  return `#/jobs${qs ? `?${qs}` : ''}`;
+}
+
 const SEND_STATUS = { pending: 'pending', processing: 'processing', done: 'ready', failed: 'failed' };
 /** État des envois pour un filtre d'état des jobs (« Terminés » = done) ; fonction pure, testée. */
 export const sendStatusFilter = (status) => (status === 'ready' ? 'done' : status || '');
@@ -83,7 +91,7 @@ export function refreshDelay(items) {
 }
 
 export async function render({ api, params, main, signal, navigate }) {
-  const page = Math.max(1, Number(params.page) || 1);
+  let page = Math.max(1, Number(params.page) || 1);
   const filters = { status: params.status || '', kind: params.kind || '', asset_id: params.asset || '' };
   const msg = h('div', { 'aria-live': 'polite' });
   const results = h('section', { 'aria-labelledby': 'h-jobs-list' });
@@ -149,11 +157,25 @@ export async function render({ api, params, main, signal, navigate }) {
     return tr;
   };
 
+  // Filtre par état appliqué sur place : pas de nouveau rendu de la page, donc ni retour en haut ni perte du focus.
+  // L'adresse est mise à jour (historique, lien partageable) ; un clic avec modificateur ouvre toujours un onglet.
+  const applyStatus = async (status) => {
+    filters.status = status;
+    page = 1;
+    statusSel.value = status;
+    history.pushState(null, '', jobsHash({ ...params, status, page: undefined }));
+    await load({ quiet: true, focusStatus: status || 'all' });
+  };
+  const chipLink = (status, label, count, cls) => h('a', { class: cls, href: jobsHash({ ...params, status, page: undefined }),
+    'data-status': status || 'all', 'aria-current': (filters.status || '') === status ? 'page' : null,
+    onclick: (e) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      applyStatus(status);
+    } }, label, h('strong', {}, String(count)));
   const chips = (counts) => h('ul', { class: 'chips', 'aria-label': 'Jobs par état' },
-    h('li', {}, h('a', { class: 'chip', href: '#/jobs', 'aria-current': !filters.status ? 'page' : null },
-      'Tous', h('strong', {}, String(Object.values(counts).reduce((a, b) => a + b, 0))))),
-    STATUS_ORDER.map((s) => h('li', {}, h('a', { class: `chip chip-${s}`, href: `#/jobs?status=${s}`, 'aria-current': filters.status === s ? 'page' : null },
-      STATUS_CHIPS[s], h('strong', {}, String(counts[s] || 0))))));
+    h('li', {}, chipLink('', 'Tous', Object.values(counts).reduce((a, b) => a + b, 0), 'chip')),
+    STATUS_ORDER.map((s) => h('li', {}, chipLink(s, STATUS_CHIPS[s], counts[s] || 0, `chip chip-${s}`))));
 
   const schedule = (items) => {
     clearTimeout(timer);
@@ -164,7 +186,7 @@ export async function render({ api, params, main, signal, navigate }) {
     }, refreshDelay(items));
   };
 
-  async function load({ quiet = false } = {}) {
+  async function load({ quiet = false, focusStatus = null } = {}) {
     if (!quiet) replace(results, loadingState('Chargement des jobs…'));
     let data;
     let sends = null;
@@ -191,7 +213,8 @@ export async function render({ api, params, main, signal, navigate }) {
     if (!filters.asset_id) document.dispatchEvent(new CustomEvent('mam:jobs-counts', { detail: mergeCounts(data.counts, sends?.counts) }));
     const info = pageInfo(data.total, PAGE_SIZE, (page - 1) * PAGE_SIZE);
     const filtered = Boolean(filters.status || filters.kind || filters.asset_id);
-    const children = filters.kind === 'send' ? [] : [chips(data.counts), h('h2', { id: 'h-jobs-list', class: 'visually-hidden' }, 'Liste des jobs')];
+    const children = filters.kind === 'send' ? [] : [h('h2', { id: 'h-jobs-list', class: 'jobs-section-title' }, 'Traitements des médias (vignettes, proxys, formats pivot)'),
+      chips(data.counts)];
     if (filters.kind === 'send') {
       // envois seulement
     } else if (!data.items.length) {
@@ -238,7 +261,9 @@ export async function render({ api, params, main, signal, navigate }) {
     if (showSends(filters.kind)) children.unshift(sendsSection(sends, sendsError));
     const hadFocus = focusedId && results.contains(document.activeElement);
     replace(results, ...children);
-    if (hadFocus) results.querySelector(`[data-job="${focusedId}"], [data-send="${focusedId}"]`)?.focus();
+    if (focusStatus) results.querySelector(`.chips a[data-status="${focusStatus}"]`)?.focus({ preventScroll: true });
+    else if (hadFocus) results.querySelector(`[data-job="${focusedId}"], [data-send="${focusedId}"]`)?.focus({ preventScroll: true });
+    if (focusStatus) announce(`${data.total} job${data.total > 1 ? 's' : ''} ${filters.status ? `: ${STATUS_CHIPS[filters.status].toLowerCase()}` : 'au total'}.`);
     schedule([...data.items, ...(sends?.items || []).map((x) => ({ status: x.status === 'done' ? 'ready' : x.status }))]);
   }
 

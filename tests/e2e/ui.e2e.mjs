@@ -881,6 +881,35 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   const files3 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name).sort().join('|'))`);
   assert(files3.includes('demo plateau.mxf'), `format pivot livré : ${files3}`);
   await shot('18h-jobs-envoyer-quand-meme');
+  // Page Jobs : filtre d'état des traitements sans retour en haut ; sections nettement séparées ; plusieurs tailles d'écran
+  await go('#/jobs');
+  await waitFor('document.querySelector("#h-sends-jobs") && document.querySelector("#h-jobs-list") && document.querySelector("#h-jobs-list").offsetParent', 'deux sections de Jobs');
+  const gap = await js('Math.round(document.querySelector("#h-jobs-list").getBoundingClientRect().top - document.querySelector(".sends-jobs").getBoundingClientRect().bottom + parseFloat(getComputedStyle(document.querySelector(".sends-jobs")).marginBottom) * 0 )');
+  const sep = await js('(s => [parseFloat(getComputedStyle(s).marginBottom), getComputedStyle(s).borderBottomStyle])(document.querySelector(".sends-jobs")).join("|")');
+  assert(gap >= 40 && sep.endsWith('|solid'), `séparation des sections : ${gap} px, ${sep}`);
+  await js('window.scrollTo(0, 0); document.querySelector("#h-jobs-list").scrollIntoView({block: "start"}); true');
+  await new Promise((r) => setTimeout(r, 300));
+  const before = await js('Math.round(window.scrollY)');
+  assert(before > 100, `page défilée avant le filtre : ${before}`);
+  await js('document.querySelector(\'#h-jobs-list ~ .chips a[data-status="ready"]\').click(); true');
+  await waitFor('document.querySelector(\'.chips a[data-status="ready"]\')?.getAttribute("aria-current") === "page" && location.hash === "#/jobs?status=ready"', 'filtre « Terminés » appliqué sur place');
+  const after = await js('Math.round(window.scrollY)');
+  assert(Math.abs(after - before) <= 40, `position de défilement perdue : ${before} → ${after}`);
+  assert(await js('document.activeElement?.dataset.status === "ready"'), 'focus conservé sur le filtre');
+  assert(await js('[...document.querySelectorAll("tr.job-row:not(.send-row)")].every(r => r.querySelector(".badge-ready"))'), 'jobs filtrés (terminés seulement)');
+  await js('document.querySelector(\'.chips a[data-status="all"]\').click(); true');
+  await waitFor('location.hash === "#/jobs" && document.querySelector(\'.chips a[data-status="all"]\')?.getAttribute("aria-current") === "page"', 'retour à « Tous »');
+  for (const [w, hgt, name] of [[390, 844, '18i-jobs-390'], [1024, 768, '18i-jobs-1024'], [1920, 1080, '18i-jobs-1920']]) {
+    await send('browsingContext.setViewport', { context, viewport: { width: w, height: hgt } });
+    await new Promise((r) => setTimeout(r, 400));
+    await js('window.scrollTo(0, 0); document.querySelector(".sends-jobs").scrollIntoView({block: "end"}); window.scrollBy(0, 120); true');
+    await new Promise((r) => setTimeout(r, 200));
+    const overflow = await js('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+    const culprits = overflow > 1 ? await js(`[...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1 && !(e.parentElement && e.parentElement.getBoundingClientRect().right > document.documentElement.clientWidth + 1)).slice(0, 6).map(e => e.tagName + '.' + [...e.classList].join('.') + ':' + Math.round(e.getBoundingClientRect().right)).join(', ')`) : '';
+    assert(overflow <= 1, `${w} px : débordement horizontal de la page (${overflow} px) : ${culprits}`);
+    await shot(name);
+  }
+  await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
   // 4. Suppression du stockage de playout : bouton seulement une fois déconnecté, mot « Supprimer » à saisir
   await go('#/storages');
   await waitFor(`${card}`, 'carte Playout A');

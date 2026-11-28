@@ -888,3 +888,11 @@ test('jobs : étape d’un envoi terminé courte (chemin déjà en « Destinatio
   assert.equal(sendStepText({ status: 'failed', detail: 'x' }), 'échec');
   assert.equal(sendStepText({ status: 'processing', detail: 'transcodage' }), 'transcodage');
 });
+
+test('jobs : adresse de la page conservant les filtres (filtre appliqué sur place)', async () => {
+  const { jobsHash } = await import('../../mam/ui/static/js/views/jobs.js');
+  assert.equal(jobsHash({}), '#/jobs');
+  assert.equal(jobsHash({ status: 'failed' }), '#/jobs?status=failed');
+  assert.equal(jobsHash({ status: 'ready', kind: 'proxy', asset: 'a1', page: undefined }), '#/jobs?status=ready&kind=proxy&asset=a1');
+  assert.equal(jobsHash({ status: '', kind: 'send' }), '#/jobs?kind=send');
+});

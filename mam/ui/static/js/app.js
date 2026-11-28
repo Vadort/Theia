@@ -140,7 +140,7 @@ function renderHeader(activeNav) {
     clearTimeout(badgeTimer);
     resetState();
     navigate('/login', { bye: '1' });
-  } }, icon('logout'), 'Se déconnecter');
+  }, title: 'Se déconnecter' }, icon('logout'), h('span', { class: 'account-label' }, 'Se déconnecter'));
   // Recherche disponible sur toutes les pages (touche « / ») : ouvre les résultats dans « Médias ».
   const query = h('input', { type: 'search', name: 'q', id: 'global-search', placeholder: 'Rechercher un média (titre, nom de fichier)…',
     'aria-label': 'Rechercher un média (raccourci : /)', autocomplete: 'off' });
@@ -152,7 +152,7 @@ function renderHeader(activeNav) {
     navigate('/library', q ? { q } : {});
   });
   const accountNav = locked ? null : h('ul', { class: 'account-links', 'aria-label': 'Compte' },
-    h('li', {}, h('a', { href: '#/account', 'aria-current': activeNav === 'account' ? 'page' : null }, icon('user'), 'Mon compte')));
+    h('li', {}, h('a', { href: '#/account', 'aria-current': activeNav === 'account' ? 'page' : null, title: 'Mon compte' }, icon('user'), h('span', { class: 'account-label' }, 'Mon compte'))));
   append(header, [
     locked ? null : toggle,
     // Nom et logo dans la barre du haut sur petit écran (la barre latérale, qui les porte, y est repliée).
