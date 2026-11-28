@@ -1,16 +1,24 @@
 // Jobs : générations de vignettes et transcodages des proxys vidéo, avec état, avancement, média
-// associé et erreurs. Relance d'un job en échec : bouton « Relancer » (sans clic droit), ou menu
+// associé et erreurs ; envois « Send to » vers le playout (type de job distinct : étape, avancement, conformité,
+// destination exacte, erreur, relance). Relance d'un job en échec : bouton « Relancer » (sans clic droit), ou menu
 // contextuel (clic droit, touche Menu, Maj+F10). Les droits sont revérifiés par l'API à chaque relance.
 import { announce, busy, closeContextMenu, confirmDialog, errorState, formMessage, h, isContextMenuOpen, loadingState, menuAnchor,
   openContextMenu, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatDate, formatRelative, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { decisionLabel, decisionNode, encoderNode } from '../decision.js';
+import { MODE_LABELS, qcSummary } from '../send.js';
 
 const PAGE_SIZE = 50;
 const ACTIVE = new Set(['pending', 'processing']);
 const STATUS_ORDER = ['processing', 'pending', 'failed', 'ready'];
 const STATUS_CHIPS = { processing: 'En cours', pending: 'En attente', failed: 'En échec', ready: 'Terminés' };
+
+const SEND_STATUS = { pending: 'pending', processing: 'processing', done: 'ready', failed: 'failed' };
+/** État des envois pour un filtre d'état des jobs (« Terminés » = done) ; fonction pure, testée. */
+export const sendStatusFilter = (status) => (status === 'ready' ? 'done' : status || '');
+/** Les envois sont-ils affichés pour ce filtre de type ? (tous les types, ou « Send to ») ; fonction pure, testée. */
+export const showSends = (kind) => !kind || kind === 'send';
 
 /** Texte de la colonne « Progression ». */
 export function progressText(job) {
@@ -122,8 +130,19 @@ export async function render({ api, params, main, signal, navigate }) {
   async function load({ quiet = false } = {}) {
     if (!quiet) replace(results, loadingState('Chargement des jobs…'));
     let data;
+    let sends = null;
+    let sendsError = null;
     try {
-      data = await api.jobs({ ...filters, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal);
+      data = filters.kind === 'send' ? { items: [], total: 0, counts: {} }
+        : await api.jobs({ ...filters, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal);
+      if (showSends(filters.kind)) {
+        try {
+          sends = await api.sends({ status: sendStatusFilter(filters.status) || undefined, asset_id: filters.asset_id || undefined, limit: 50 }, signal);
+        } catch (err) {
+          if (err.name === 'AbortError' || signal.aborted) return;
+          sendsError = err;
+        }
+      }
     } catch (err) {
       if (err.name === 'AbortError' || signal.aborted) return;
       if (quiet) { formMessage(msg, 'error', `Actualisation interrompue : ${err.message}`); schedule([]); return; }
@@ -135,8 +154,10 @@ export async function render({ api, params, main, signal, navigate }) {
     if (!filters.asset_id) document.dispatchEvent(new CustomEvent('mam:jobs-counts', { detail: data.counts }));
     const info = pageInfo(data.total, PAGE_SIZE, (page - 1) * PAGE_SIZE);
     const filtered = Boolean(filters.status || filters.kind || filters.asset_id);
-    const children = [chips(data.counts), h('h2', { id: 'h-jobs-list', class: 'visually-hidden' }, 'Liste des jobs')];
-    if (!data.items.length) {
+    const children = filters.kind === 'send' ? [] : [chips(data.counts), h('h2', { id: 'h-jobs-list', class: 'visually-hidden' }, 'Liste des jobs')];
+    if (filters.kind === 'send') {
+      // envois seulement
+    } else if (!data.items.length) {
       children.push(filtered
         ? stateBox({ kind: 'empty', title: 'Aucun job ne correspond à ces critères', actions: [h('a', { class: 'btn', href: '#/jobs' }, 'Voir tous les jobs')] })
         : stateBox({ kind: 'empty', title: 'Aucun job', message: 'Les jobs apparaissent après le dépôt d’une vidéo ou d’une image, dans les dossiers que vous pouvez consulter.' }));
@@ -176,16 +197,64 @@ export async function render({ api, params, main, signal, navigate }) {
           h('button', { type: 'button', class: 'btn', disabled: !info.hasNext, onclick: () => navigate('/jobs', { ...params, page: page + 1 }) }, 'Suivante →')));
       }
     }
+    if (showSends(filters.kind)) children.push(sendsSection(sends, sendsError));
     const hadFocus = focusedId && results.contains(document.activeElement);
     replace(results, ...children);
-    if (hadFocus) results.querySelector(`[data-job="${focusedId}"]`)?.focus();
-    schedule(data.items);
+    if (hadFocus) results.querySelector(`[data-job="${focusedId}"], [data-send="${focusedId}"]`)?.focus();
+    schedule([...data.items, ...(sends?.items || []).map((x) => ({ status: x.status === 'done' ? 'ready' : x.status }))]);
   }
+
+  // --- Envois « Send to » (type de job distinct du transcodage) -----------------------------------
+  const retrySend = async (s, trigger) => {
+    busy(trigger, true, 'Relance…');
+    try {
+      await api.retrySend(s.id);
+      const text = `Envoi de « ${s.filename} » vers « ${s.storage_name} » relancé.`;
+      formMessage(msg, 'ok', text);
+      announce(text);
+    } catch (err) {
+      formMessage(msg, 'error', err.info?.code === 'exists'
+        ? `« ${s.filename} » existe déjà sur « ${s.storage_name} » : relancez depuis la fiche du média pour choisir « ${err.info.suggestion} » ou confirmer le remplacement.`
+        : `Relance impossible : ${err.message}`);
+    }
+    await load({ quiet: true });
+  };
+
+  const sendRow = (s) => h('tr', { class: `job-row send-row is-${SEND_STATUS[s.status]}`, tabindex: '0', 'data-send': s.id,
+    'aria-label': `Send to de « ${s.asset_title} » vers ${s.storage_name}, ${s.status_label}`, onfocus: () => { focusedId = s.id; } },
+    h('td', {}, h('a', { href: `#/assets/${s.asset_id}` }, s.asset_title || 'Média supprimé')),
+    h('td', {}, h('strong', {}, 'Send to'), s.mode ? h('div', { class: 'help' }, MODE_LABELS[s.mode]) : null),
+    h('td', {}, `${s.storage_name || 'Stockage supprimé'} › `, h('span', { class: 'mono' }, s.path)),
+    h('td', {}, h('span', { class: `badge badge-${SEND_STATUS[s.status]}` }, s.status_label)),
+    h('td', {}, s.status === 'processing' && s.progress != null
+      ? h('div', { class: 'job-progress' }, h('progress', { max: '100', value: String(s.progress), 'aria-label': `Avancement de l’envoi de ${s.filename}` }),
+        h('span', {}, `${s.progress} %`)) : null,
+      h('div', { class: 'help' }, s.status === 'failed' ? 'échec' : s.detail || '—')),
+    h('td', {}, s.qc ? h('span', { class: s.qc.conform ? '' : 'field-error' }, qcSummary(s.qc)) : '—'),
+    h('td', {}, s.error ? (s.error.length > 90
+      ? h('details', { class: 'job-error' }, h('summary', {}, s.error), h('p', {}, s.error)) : h('span', { class: 'job-error' }, s.error)) : '—'),
+    h('td', {}, h('time', { datetime: s.finished_at || s.started_at || s.created_at, title: formatDate(s.finished_at || s.started_at || s.created_at) },
+      formatRelative(s.finished_at || s.started_at || s.created_at))),
+    h('td', {}, s.can_retry ? h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: (e) => retrySend(s, e.currentTarget) },
+      icon('retry', { size: 14 }), 'Relancer') : '—'));
+
+  const sendsSection = (sends, err) => h('section', { class: 'sends-jobs', 'aria-labelledby': 'h-sends-jobs' },
+    h('h2', { id: 'h-sends-jobs' }, 'Envois vers le playout (Send to)'),
+    err ? errorState(err, { onRetry: () => load(), what: 'les envois' })
+      : !sends.items.length ? stateBox({ kind: 'empty', title: 'Aucun envoi', message: 'Les envois « Send to » lancés depuis la fiche d’un média apparaissent ici, avec leurs étapes, leur conformité et leurs erreurs.' })
+        : [h('ul', { class: 'chips', 'aria-label': 'Envois par état' }, ['processing', 'pending', 'failed', 'done'].map((k) =>
+          h('li', {}, h('span', { class: `chip chip-${SEND_STATUS[k]}` }, { processing: 'En cours', pending: 'En attente', failed: 'En échec', done: 'Terminés' }[k],
+            h('strong', {}, String(sends.counts[k] || 0)))))),
+        h('div', { class: 'table-wrap' }, h('table', {},
+          h('caption', {}, `${sends.total} envoi${sends.total > 1 ? 's' : ''}${sends.total > sends.items.length ? ` (les ${sends.items.length} plus utiles affichés : échecs et envois actifs d’abord)` : ''}`),
+          h('thead', {}, h('tr', {}, ['Média', 'Type', 'Destination', 'État', 'Étape', 'Conformité', 'Dernière erreur', 'Mis à jour', 'Actions']
+            .map((c) => h('th', { scope: 'col' }, c)))),
+          h('tbody', {}, sends.items.map(sendRow))))]);
 
   const statusSel = h('select', { name: 'status', id: 'f-status' },
     [['', 'Tous les états'], ...STATUS_ORDER.map((s) => [s, statusLabel(s)])].map(([v, l]) => h('option', { value: v, selected: v === filters.status }, l)));
   const kindSel = h('select', { name: 'kind', id: 'f-kind' },
-    [['', 'Tous les types'], ['thumbnail', 'Vignette'], ['proxy', 'Proxy vidéo'], ['pivot', 'Format pivot']].map(([v, l]) => h('option', { value: v, selected: v === filters.kind }, l)));
+    [['', 'Tous les types'], ['thumbnail', 'Vignette'], ['proxy', 'Proxy vidéo'], ['pivot', 'Format pivot'], ['send', 'Send to (envoi au playout)']].map(([v, l]) => h('option', { value: v, selected: v === filters.kind }, l)));
   const form = h('form', { class: 'toolbar inline-form', 'aria-label': 'Filtrer les jobs' },
     h('div', { class: 'field' }, h('label', { for: 'f-status' }, 'État'), statusSel),
     h('div', { class: 'field' }, h('label', { for: 'f-kind' }, 'Type'), kindSel),
@@ -197,7 +266,7 @@ export async function render({ api, params, main, signal, navigate }) {
   });
 
   replace(main, pageHeader('Jobs',
-    h('p', { class: 'page-sub' }, filters.asset_id ? 'Jobs d’un seul média.' : 'Vignettes, proxys vidéo H.264 et formats pivot des médias que vous pouvez consulter.')),
+    h('p', { class: 'page-sub' }, filters.asset_id ? 'Jobs d’un seul média.' : 'Vignettes, proxys vidéo H.264, formats pivot et envois « Send to » des médias que vous pouvez consulter.')),
     form, msg, results);
   await load();
   return () => { clearTimeout(timer); closeContextMenu({ restoreFocus: false }); };

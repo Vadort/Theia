@@ -153,7 +153,9 @@ class DockerBackend:
 
 class JobIn(BaseModel):
     job_id: uuid.UUID
-    args: list[Annotated[str, Field(max_length=2048)]] = Field(min_length=1, max_length=64)
+    # Jobs PAD (« Send to ») : 1 sortie vidéo + 8 sorties audio (~125 arguments), graphe d'analyse EBU R 103 (~1 000
+    # caractères). Limites larges mais bornées ; tout chemin reste contrôlé argument par argument (validate).
+    args: list[Annotated[str, Field(max_length=8192)]] = Field(min_length=1, max_length=256)
     timeout_s: int = Field(ge=1, le=7 * 86_400, description="plafond de sécurité")
     idle_timeout_s: int | None = Field(None, ge=1, le=86_400, description="arrêt si FFmpeg ne progresse plus pendant ce délai")
     # Proxy en direct : dossier d'un enregistrement (identifiant), monté en lecture seule sur /input.

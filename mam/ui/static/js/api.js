@@ -242,6 +242,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     sendOptions: (assetId, signal) => request('GET', `/assets/${assetId}/send-options`, { signal }),
     sendAsset: (assetId, body) => request('POST', `/assets/${assetId}/sends`, { json: body }),
     assetSends: (assetId, signal) => request('GET', `/assets/${assetId}/sends`, { signal }),
+    sends: (query, signal) => request('GET', '/sends', { query, signal }),
     retrySend: (sendId, body = {}) => request('POST', `/sends/${sendId}/retry`, { json: body }),
     retryJob: (id) => request('POST', `/jobs/${id}/retry`),
     regenerateDerivative: (id, kind, replace = false) =>

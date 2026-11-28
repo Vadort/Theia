@@ -16,9 +16,9 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from mam.api.asset_routes import _asset_for, _deny, _folder_rights
@@ -28,7 +28,7 @@ from mam.api.storage_routes import require_mount
 from mam.auth import Principal
 from mam.config import get_settings
 from mam.models import Asset, SendJob, Storage
-from mam.permissions import Right
+from mam.permissions import Right, readable_folder_ids
 from mam.queue import TaskQueue, get_queue
 from mam.send import ACTIVE, default_filename, describe_delivery, destination, suggest_name, validate_filename
 from mam.storages.spec import SpecError, validate_subdir
@@ -68,6 +68,12 @@ class SendIn(BaseModel):
     overwrite: bool = Field(False, description="true : remplacer un fichier existant de même nom (confirmation explicite)")
 
 
+class SendListOut(BaseModel):
+    items: list["SendOut"]
+    total: int
+    counts: dict[str, int] = Field(description="envois visibles par état : pending, processing, done, failed")
+
+
 class RetryIn(BaseModel):
     filename: str | None = Field(None, max_length=200, description="nouveau nom (par exemple après un conflit de nom)")
     overwrite: bool | None = None
@@ -76,6 +82,7 @@ class RetryIn(BaseModel):
 class SendOut(BaseModel):
     id: uuid.UUID
     asset_id: uuid.UUID
+    asset_title: str | None = None
     storage_id: uuid.UUID
     storage_name: str | None
     storage_subdir: str | None
@@ -106,7 +113,9 @@ STATUS_LABELS = {"pending": "En attente", "processing": "En cours", "done": "Ter
 def _out(db: Session, job: SendJob) -> SendOut:
     storage = db.get(Storage, job.storage_id)
     progress = 100 if job.status == "done" else job.progress
-    return SendOut(id=job.id, asset_id=job.asset_id, storage_id=job.storage_id, storage_name=storage.name if storage else None,
+    asset = db.get(Asset, job.asset_id)
+    return SendOut(id=job.id, asset_id=job.asset_id, asset_title=asset.title if asset else None, storage_id=job.storage_id,
+                   storage_name=storage.name if storage else None,
                    storage_subdir=job.storage_subdir, filename=job.filename,
                    path=f"{job.storage_subdir}/{job.filename}" if job.storage_subdir else job.filename,
                    overwrite=job.overwrite, status=job.status, status_label=STATUS_LABELS.get(job.status, job.status),
@@ -212,6 +221,30 @@ def list_sends(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     asset = _asset_for(db, principal, asset_id, Right.READ)
     return [_out(db, j) for j in db.scalars(select(SendJob).where(SendJob.asset_id == asset.id)
                                               .order_by(SendJob.created_at.desc()).limit(50))]
+
+
+@router.get("/sends", response_model=SendListOut)
+def list_all_sends(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(require_scope("read"))],
+                   status_filter: Annotated[str | None, Query(alias="status", description="pending | processing | done | failed")] = None,
+                   asset_id: uuid.UUID | None = None,
+                   limit: Annotated[int, Query(ge=1, le=200)] = 50, offset: Annotated[int, Query(ge=0)] = 0) -> SendListOut:
+    """Envois « Send to » des médias que vous pouvez consulter (page Jobs) : étape, avancement, conformité, erreur."""
+    admin = principal.user.is_admin and not principal.is_token
+    base = select(SendJob).join(Asset, Asset.id == SendJob.asset_id)
+    if not admin:                                    # droits par dossier : jamais un envoi d'un média non lisible
+        base = base.where(Asset.folder_id.in_(readable_folder_ids(db, principal)))
+    if asset_id is not None:
+        base = base.where(SendJob.asset_id == asset_id)
+    counts = {k: 0 for k in ("pending", "processing", "done", "failed")}
+    for st, n in db.execute(base.with_only_columns(SendJob.status, func.count()).group_by(SendJob.status)).all():
+        counts[st] = n
+    if status_filter:
+        base = base.where(SendJob.status == status_filter)
+    total = db.scalar(base.with_only_columns(func.count()))
+    # Échecs et envois actifs d'abord (ce qui demande une action), puis les plus récents.
+    order = case((SendJob.status == "failed", 0), (SendJob.status == "processing", 1), (SendJob.status == "pending", 2), else_=3)
+    jobs = db.scalars(base.order_by(order, SendJob.created_at.desc()).limit(limit).offset(offset))
+    return SendListOut(items=[_out(db, j) for j in jobs], total=total or 0, counts=counts)
 
 
 @router.post("/sends/{send_id}/retry", response_model=SendOut, status_code=status.HTTP_202_ACCEPTED,

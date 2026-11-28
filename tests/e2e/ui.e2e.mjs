@@ -840,6 +840,15 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/Mire PAD (2).mxf") && i.querySelector(".badge-ready"))', 'second envoi sous le nom libre', 180000);
   const files2 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name).sort().join('|'))`);
   assert(files2 === 'Mire PAD (2).mxf|Mire PAD.mxf', `fichiers après le second envoi : ${files2}`);
+  // Page Jobs : « Send to » est un type de job distinct, avec étapes, conformité, destination exacte et erreurs
+  await go('#/jobs?kind=send');
+  await waitFor('document.querySelector("#h-sends-jobs") && document.querySelectorAll("tr.send-row").length >= 3', 'envois dans la page Jobs');
+  const rows = await js('[...document.querySelectorAll("tr.send-row")].map(r => r.innerText.replace(/\\s+/g, " ")).join(" || ")');
+  assert(/Playout A › Antenne\/demo plateau\.mxf En échec.*Non conforme : Niveaux vidéo/.test(rows), `envoi refusé dans Jobs : ${rows}`);
+  assert(/Antenne\/Mire PAD\.mxf Terminé terminé : fichier présent sur « Playout A » › Antenne\/Mire PAD\.mxf \([0-9.]+ Mo, vérifié\)/.test(rows), `destination vérifiée : ${rows}`);
+  assert(rows.includes('Playout A › Antenne/Mire PAD.mxf') && rows.includes('Terminé') && rows.includes('transcodage direct'), `envoi terminé dans Jobs : ${rows}`);
+  assert(await js('!document.querySelector("#h-jobs-list")'), 'filtre « Send to » : seuls les envois sont listés');
+  await shot('18g-jobs-send-to');
   // 4. Suppression du stockage de playout : bouton seulement une fois déconnecté, mot « Supprimer » à saisir
   await go('#/storages');
   await waitFor(`${card}`, 'carte Playout A');

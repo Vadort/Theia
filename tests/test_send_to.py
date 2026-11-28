@@ -478,3 +478,39 @@ def test_scanner_never_indexes_ply_storage(scan_env):
     with Session() as s:
         assert s.scalar(select(Asset).where(Asset.storage_id == sid)) is None
     assert queue.r.llen("mam:q:index") == 0
+
+
+# --- « Terminé » seulement si le fichier est à destination ; envois dans la page Jobs --------------------
+
+def test_done_only_after_file_verified_at_destination(env, monkeypatch):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    r = client.post(f"/assets/{ids['asset']}/sends", headers=login_op(), json={"storage_id": str(ids["ply"]), "storage_subdir": "tt"})
+    sender(Session, queue, root).run_once()
+    j = job(Session, r.json()["id"])
+    assert j.status == "done" and "tt/JT 13h - ouverture.mxf" in j.detail and "vérifié" in j.detail
+    assert ply_file(root, ids, "tt/JT 13h - ouverture.mxf").stat().st_size == len(ORIGINAL)
+    # renommage « réussi » mais fichier absent à destination (partage incohérent) : jamais « terminé »
+    r = client.post(f"/assets/{ids['asset']}/sends", headers=login_op(), json={"storage_id": str(ids["ply"]), "filename": "b.mxf"})
+    monkeypatch.setattr("mam.send.os.replace", lambda src, dst: os.remove(src))
+    s = sender(Session, queue, root)
+    for _ in range(3):
+        s.run_once()
+    j = job(Session, r.json()["id"])
+    assert j.status == "failed" and "absent de la destination" in j.error and not ply_file(root, ids, "b.mxf").exists()
+
+
+def test_sends_listed_for_jobs_page_with_rights(env):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    h = login_op()
+    ok = client.post(f"/assets/{ids['asset']}/sends", headers=h, json={"storage_id": str(ids["ply"]), "filename": "ok.mxf"}).json()
+    ko = client.post(f"/assets/{ids['asset']}/sends", headers=h, json={"storage_id": str(ids["ply"]), "filename": "ko.mxf"}).json()
+    sender(Session, queue, root).run_once()                                     # premier : terminé
+    sender(Session, queue, root, tools=FakeTools(gamut=0.3)).run_once()         # second : non conforme
+    out = client.get("/sends", headers=h).json()
+    assert out["total"] == 2 and out["counts"] == {"pending": 0, "processing": 0, "done": 1, "failed": 1}
+    assert [x["id"] for x in out["items"]] == [ko["id"], ok["id"]]               # échecs d'abord
+    first = out["items"][0]
+    assert first["asset_title"] == "JT 13h — ouverture" and first["qc"]["conform"] is False and first["can_retry"]
+    assert client.get("/sends", headers=h, params={"status": "done"}).json()["total"] == 1
+    assert client.get("/sends", headers=login("autre")).json()["total"] == 0     # média non lisible : invisible
+    assert client.get("/sends", headers=login("admin")).json()["total"] == 2

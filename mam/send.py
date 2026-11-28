@@ -295,6 +295,8 @@ class Sender:
         """Étape et avancement visibles dans l'interface, avec signe de vie (session séparée)."""
         if detail is not None:
             values["detail"] = detail
+            log.info("envoi « Send to » : %s", detail, extra={"event": "send_step", "send_id": str(job_id),
+                                                              "progress": None if progress is None else int(progress)})
         if progress is not None:
             values["progress"] = max(0, min(100, int(progress)))
         values["heartbeat_at"] = utcnow()
@@ -342,7 +344,7 @@ class Sender:
                 return
             ctx = {"send_id": str(job.id), "asset_id": str(job.asset_id), "storage_id": str(job.storage_id)}
         try:
-            self._deliver(job_id)
+            published = self._deliver(job_id)
         except Retry as exc:
             with self.session() as db:
                 job = db.get(SendJob, job_id)
@@ -368,11 +370,14 @@ class Sender:
                 self._finish(db, db.get(SendJob, job_id), "failed", f"erreur interne : {type(exc).__name__}: {str(exc)[:300]}")
             log.exception("envoi « Send to » : erreur inattendue", extra={"event": "send_failed", **ctx})
             return
+        size = published["bytes"]
         with self.session() as db:
             job = db.get(SendJob, job_id)
-            job.progress = 100
-            self._finish(db, job, "done", "terminé : fichier conforme publié")
-        log.info("média livré au playout (fichier conforme)", extra={"event": "send_done", "mode": job.mode, **ctx})
+            job.progress, job.bytes_done = 100, size
+            self._finish(db, job, "done", f"terminé : fichier présent sur « {published['storage']} » › {published['path']} "
+                                          f"({size / 1024 ** 2:.1f} Mo, vérifié)")
+        log.info("média livré au playout : fichier conforme présent à destination", extra={
+            "event": "send_done", "mode": job.mode, "path": published["path"], "size_bytes": size, **ctx})
 
     @staticmethod
     def _finish(db: Session, job: SendJob, status: str, message: str | None) -> None:
@@ -383,7 +388,7 @@ class Sender:
             job.error, job.detail = None, message
         db.commit()
 
-    def _deliver(self, job_id: uuid.UUID) -> None:
+    def _deliver(self, job_id: uuid.UUID) -> dict:
         with self.session() as db:
             job = db.get(SendJob, job_id)
             asset = db.get(Asset, job.asset_id)
@@ -439,11 +444,24 @@ class Sender:
                     raise Fail(f"« {filename} » est apparu sur la destination pendant l'envoi : fichier existant "
                                "conservé, relancez avec un autre nom")
                 self._step(job_id, "publication du fichier conforme", 98)
+                expected = os.path.getsize(candidate)
                 os.replace(candidate, dest)
+                # « Terminé » seulement si le fichier est bien présent à destination, à la taille attendue (relu sur le
+                # partage, pas déduit du renommage).
+                self._step(job_id, "vérification du fichier à destination", 99)
+                try:
+                    got = os.stat(dest).st_size
+                except FileNotFoundError:
+                    raise Retry(f"fichier absent de la destination après publication : {subdir + '/' if subdir else ''}{filename}") from None
+                if got != expected:
+                    raise Fail(f"fichier publié incomplet sur « {name} » : {got} octets au lieu de {expected}")
+                published = {"storage": name, "path": f"{subdir}/{filename}" if subdir else filename, "bytes": got,
+                             "absolute": dest}
             except OSError as exc:
                 raise Retry(f"écriture impossible sur « {name} » : {exc.strerror or exc}") from None
         finally:
             shutil.rmtree(work, ignore_errors=True)        # jamais de fichier temporaire laissé sur le stockage
+        return published
 
     def _produce(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str) -> str:
         """Copie la source, analyse, transcode si nécessaire, contrôle le fichier final. Retourne le fichier conforme

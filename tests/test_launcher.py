@@ -95,7 +95,7 @@ def test_token_required_and_fail_closed(setup, monkeypatch):
     lambda j: ["-i", f"/work/{uuid.uuid4()}/source", f"/work/{j}/o.mp4"],  # dossier d'un autre job
     lambda j: ["-i", f"/work/{j}/../x/source", f"/work/{j}/o.mp4"],        # remontée
     lambda j: ["-i", "a\x00b"],
-    lambda j: ["x"] * 65,                                                  # trop d'arguments
+    lambda j: ["x"] * 257,                                                 # trop d'arguments (256 au plus)
 ])
 def test_invalid_arguments_refused(setup, bad_args):
     client, backend, _ = setup

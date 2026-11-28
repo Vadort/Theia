@@ -846,3 +846,11 @@ test('stockages : droits constatés affichés', async () => {
   assert.match(accessText({ access: 'rw', ingest_target: true }), /^lecture et écriture · peut recevoir un ingest$/);
   assert.match(accessText({ access: 'wo' }), /^écriture sans lecture/);
 });
+
+test('jobs : envois Send to filtrés comme un type de job distinct', async () => {
+  const { sendStatusFilter, showSends } = await import('../../mam/ui/static/js/views/jobs.js');
+  assert.equal(sendStatusFilter('ready'), 'done');
+  assert.equal(sendStatusFilter('failed'), 'failed');
+  assert.equal(sendStatusFilter(''), '');
+  assert.ok(showSends('') && showSends('send') && !showSends('proxy') && !showSends('pivot'));
+});

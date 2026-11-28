@@ -224,3 +224,33 @@ def test_out_of_gamut_detected_and_never_published(world, media):
     levels = next(c for c in job.qc["checks"] if c["key"] == "levels")
     assert levels["ok"] is False and "trame(s) hors tolérance" in levels["actual"]
     assert not dest.exists() and _leftovers(ply) == []
+
+
+# --- Contrat avec le lanceur de conteneurs (production : FFMPEG_RUNNER=docker) -----------------------------
+
+@pytest.mark.parametrize("chans", [(2,), (1,), (1, 1), (6,), (1,) * 8, (2, 2, 2, 2)])
+def test_every_pad_job_accepted_by_the_launcher(monkeypatch, chans):
+    """Régression : le lanceur refusait les jobs de plus de 64 arguments (transcodage PAD : ~125, une sortie par
+    piste audio) — HTTP 422, aucun fichier livré. Chaque job PAD passe la validation réelle du lanceur."""
+    from mam.launcher.main import JobIn, Launcher, Settings
+    from test_launcher import FakeBackend
+    monkeypatch.setenv("LAUNCHER_TOKEN", "x")
+    launcher = Launcher(FakeBackend(), Settings())
+    launcher.s.storage_host_root = "/srv/mam/storages"
+    info = {"format": {"format_name": "mov", "duration": "3600"},
+            "streams": [{"codec_type": "video", "codec_name": "h264", "width": 1280, "height": 720, "r_frame_rate": "50/1",
+                         "field_order": "progressive"}] + [{"codec_type": "audio", "channels": c} for c in chans]}
+    out, sid, send = "/output", str(uuid.uuid4()), str(uuid.uuid4())
+    jobs = {
+        "ffmpeg (sonie)": ("ffmpeg", pad.loudness_args(f"{out}/source.mp4", out, info, "src_r128")),
+        "ffmpeg (transcodage)": ("ffmpeg", pad.transcode_args(f"{out}/source.mp4", out, info, 3.5, False)[0]),
+        "ffmpeg (vidéo copiée)": ("ffmpeg", pad.transcode_args(f"{out}/source.mp4", out, info, 0.0, True)[0]),
+        "raw2bmx": ("raw2bmx", pad.wrap_args(out, f"{out}/pad.mxf")),
+        "mxf2raw": ("mxf2raw", pad.inspect_args(out, f"{out}/pad.mxf")),
+        "ffmpeg (contrôle)": ("ffmpeg", pad.qc_args(f"{out}/pad.mxf", out, info, 1)),
+    }
+    for name, (tool, args) in jobs.items():
+        job = JobIn(job_id=uuid.uuid4(), tool=tool, args=args, timeout_s=600,
+                    output_dir={"storage_id": sid, "path": f"Antenne/.theia-send-{send}"})
+        launcher.validate(job)                                                   # lève HTTPException 422 sinon
+        assert len(args) <= 256 and max(map(len, args)) <= 8192, name
