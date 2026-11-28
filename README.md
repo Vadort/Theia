@@ -98,7 +98,7 @@ Les secrets ne sont jamais versionnés : copier `.env.example` en `.env` et chan
 
 ## Lancement local (Docker Compose)
 
-Installation sur un serveur (prérequis, script `scripts/install.sh`, configuration, stockages, sauvegardes, dépannage) : **[docs/installation.md](docs/installation.md)**.
+Installation sur un serveur (prérequis, script `scripts/install.sh`, configuration, stockages, sauvegardes, dépannage) : **[docs/installation.md](docs/installation.md)**. Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 
 ```bash
 cp .env.example .env

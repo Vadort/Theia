@@ -2,7 +2,8 @@
 
 Ce guide décrit l'installation et l'exploitation de Theia **sur un serveur unique avec Docker Compose**. C'est
 le mode utilisé en production aujourd'hui, et celui que prend en charge `scripts/install.sh`. Pour un cluster
-Docker Swarm (plusieurs nœuds, secrets Swarm, Traefik), voir [deployment.md](deployment.md). Le détail fonctionnel
+Docker Swarm (plusieurs nœuds, secrets Swarm, Traefik), voir [deployment.md](deployment.md). Rôle détaillé de chaque service :
+[services.md](services.md). Le détail fonctionnel
 de chaque domaine (API, droits, recherche, Send to…) est dans le [README](../README.md) : ce guide y renvoie au
 lieu de le recopier.
 

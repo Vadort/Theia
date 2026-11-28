@@ -1,0 +1,376 @@
+# Theia — rôle de chaque service
+
+Ce document décrit, service par service, ce que fait chaque conteneur de la pile, comment il travaille, avec qui
+il échange, et ce qu'il ne fait pas. Installation et exploitation : [installation.md](installation.md). Détail
+fonctionnel et API : [README](../README.md).
+
+Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · [indexer](#indexer) ·
+[transcoder](#transcoder) · [ffmpeg-launcher](#ffmpeg-launcher) · [conteneurs de jobs FFmpeg](#conteneurs-de-jobs-ffmpeg) ·
+[search-sync](#search-sync) · [ingest](#ingest) · [storage-mounter](#storage-mounter) · **Infrastructure** :
+[postgres](#postgres) · [redis](#redis) · [minio](#minio) · [elasticsearch](#elasticsearch) · **Facultatifs** :
+[logs](#logs--kibana-et-filebeat) · [supervision](#supervision--grafana-prometheus-et-compagnie) ·
+[Parcours d'un média](#parcours-dun-média-de-bout-en-bout)
+
+---
+
+## Vue d'ensemble
+
+```
+                         navigateur / clients API
+                                   │ HTTP :8000
+                                   ▼
+   ┌───────────────────────────── api ─────────────────────────────┐
+   │ interface web, API, droits, sessions, migrations au démarrage  │
+   └──┬──────────────┬──────────────┬──────────────┬───────────────┘
+      │              │              │              │ (identifiants SMB)
+  PostgreSQL       Redis          MinIO        storage-mounter ──mount──▶ NAS SMB/NFS
+  (vérité)      (files, places,  (fichiers)          │
+                 verrous)                            ▼ STORAGE_HOST_ROOT/<id>  (vu par api, indexer,
+      ▲              ▲              ▲                                         transcoder, ingest)
+      │              │              │
+  indexer ── file « index » ──▶ ffprobe, scans des stockages, rattrapage ──▶ file « derive »
+  transcoder ◀── file « derive » ── vignettes, proxys, pivots ; envois Send to
+      │ HTTP + jeton
+      ▼
+  ffmpeg-launcher ──socket Docker──▶ conteneurs FFmpeg (un par job, 8 au plus, supprimés à la fin)
+  search-sync ── outbox PostgreSQL → file « search » ──▶ Elasticsearch
+  ingest ◀── SRT/UDP 9000-9003 ── émetteurs ; dépose les enregistrements, puis file « index »
+```
+
+| Service | Type | Image (cible Dockerfile) | Port publié | Mise à l'échelle |
+|---|---|---|---|---|
+| `api` | application | `runtime` | 8000/tcp | plusieurs réplicas possibles (sans état) |
+| `indexer` | worker | `media` | — | plusieurs possibles (verrous Redis) |
+| `transcoder` | worker | `media` | — | `--scale transcoder=N` (limite globale de 8 jobs FFmpeg conservée) |
+| `ffmpeg-launcher` | service interne | `runtime` | — | **un par hôte Docker** |
+| conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 8 au plus |
+| `search-sync` | worker | `runtime` | — | plusieurs possibles |
+| `ingest` | service réseau | `media` | 9000-9003/udp | **une seule instance** (ports d'écoute) |
+| `storage-mounter` | service privilégié | `mounter` | — | **un par hôte** qui porte les montages |
+| `postgres`, `redis`, `minio`, `elasticsearch` | infrastructure | images officielles | — (console MinIO 9001 en local) | une instance |
+
+Principes communs aux services de Theia :
+
+- **Logs JSON sur stdout** : horodatage UTC, niveau, service, environnement, message, `request_id` et `trace_id`.
+  Jamais de secret.
+- **Pas d'état local durable** : les fichiers vont dans MinIO (ou restent sur leur stockage SMB/NFS d'origine),
+  les états dans PostgreSQL.
+- **Files Redis** avec tentatives limitées, anti-doublon et reprise des tâches abandonnées. Une tâche est
+  **idempotente** : la rejouer ne crée pas de doublon.
+- **Utilisateur non privilégié** (UID 10001), sauf `storage-mounter`, et limites CPU et mémoire par conteneur.
+- Métriques Prometheus sur un port interne (`METRICS_PORT=9100`, jamais publié) quand la supervision est
+  active.
+
+---
+
+## Application
+
+### api
+
+**Rôle** : point d'entrée unique de Theia. Il sert l'**interface web** et l'**API** HTTP, et applique toutes
+les règles d'accès.
+
+| Responsabilité | Détail |
+|---|---|
+| Interface web | fichiers statiques sous `/ui` (JavaScript sans framework, CSP stricte) |
+| Authentification | sessions révocables (expiration, inactivité), tokens d'API (hachés, expiration, permissions), limitation des échecs de connexion, page de première configuration (`/setup`) tant qu'aucun administrateur n'existe |
+| Autorisations | droits par dossier (Interdit / Lecture seule / Modification, hérités, avec exceptions), groupes, rôles ; contrôlés **côté serveur** à chaque requête |
+| Import | réception des fichiers (`POST /assets`), dépôt dans MinIO, création de l'asset et de la tâche d'indexation |
+| Consultation | fiches, métadonnées personnalisées, versions, dossiers, glisser-déposer, jobs, activité |
+| Médias | vignettes, proxys, pivots et originaux servis **par l'API seulement**, après contrôle des droits ; jeton média court pour les balises `<video>` et `<img>` ; lecture par plages (`Range`) |
+| Recherche | requêtes Elasticsearch filtrées par les dossiers lisibles ; **repli automatique en SQL** si Elasticsearch est indisponible |
+| Pilotage | déclaration des stockages (transmis à storage-mounter), sources d'ingest, Paramètres (format pivot), relances de jobs, envois Send to |
+| Audit | connexions, changements de droits, dépôts, suppressions, accès refusés, téléchargements |
+| Santé | `/health` (processus vivant), `/ready` (PostgreSQL, Redis et MinIO joignables, sinon 503 avec le détail) |
+
+**Au démarrage** : `alembic upgrade head` (migrations), puis `uvicorn`. Les workers attendent que l'API soit
+saine avant de démarrer, ce qui garantit que les tables existent.
+
+**Échanges** : PostgreSQL (lecture et écriture), Redis (mise en file, jetons média, limitation des connexions),
+MinIO (dépôt, lecture des médias), Elasticsearch (recherche), storage-mounter (identifiants SMB et tests de
+connexion, par HTTP interne avec `MOUNTER_TOKEN`). Il lit aussi les stockages montés, en **lecture seule**, pour
+l'aperçu et le téléchargement des médias indexés en place.
+
+**Ne fait pas** : aucun traitement lourd (ffprobe, FFmpeg). Il délègue tout aux workers par les files.
+
+**Si l'API s'arrête** : l'interface et l'API sont indisponibles, mais les traitements en cours continuent dans
+les workers.
+
+---
+
+### indexer
+
+**Rôle** : **analyser** les médias et **découvrir** ceux des stockages SMB/NFS.
+
+| Tâche | Détail |
+|---|---|
+| Indexation (file `index`) | ffprobe sur le fichier : type réel (vidéo, audio, image, MXF), durée, dimensions, codecs. Il corrige le type MIME déclaré s'il est faux, puis met en file les dérivés (vidéo : vignette + proxy ; image : vignette ; pivot si l'option est active). Format non pris en charge : asset marqué en échec avec un message, **sans bloquer la file** |
+| Scans des stockages | indexation en place : liste les dossiers et lit les attributs ; nouveau fichier → asset (clé unique stockage + chemin, aucun doublon) ; modifié → réindexé ; disparu → « absent du stockage » (jamais supprimé) |
+| Surveillance (watch folder) | scans périodiques par stockage surveillé (60 s minimum) ; fichier indexé seulement si sa taille et sa date sont **stables** entre deux observations (`STORAGE_STABLE_SECONDS`) ; scan de réconciliation après une reconnexion |
+| Rattrapage (reconcile) | toutes les `RECONCILE_INTERVAL_SECONDS` : remet en file les assets et dérivés restés `pending` ou `processing` trop longtemps (worker arrêté, tâche perdue). Verrou Redis : une seule exécution à la fois |
+
+**Sécurité** : ffprobe est lancé avec une liste d'arguments (sans shell), une liste blanche de protocoles et un
+délai maximal (`FFPROBE_TIMEOUT_SECONDS`). Les stockages sont montés **en lecture seule** pour l'indexer : il ne
+modifie, ne déplace ni ne renomme jamais un fichier source.
+
+**Échanges** : PostgreSQL, Redis (files `index` → `derive`), MinIO (fichiers importés), montages
+`/storages` (lecture).
+
+**Ne fait pas** : aucune production de fichier (vignettes, proxys) ; c'est le travail du transcoder. Il ne
+scanne jamais les stockages de playout (`ply`), ni un stockage non monté (une coupure ne passe pas pour une
+suppression).
+
+---
+
+### transcoder
+
+**Rôle** : **produire les fichiers dérivés** et **livrer les envois Send to**. Il organise les jobs, et délègue
+l'exécution de FFmpeg à des conteneurs dédiés.
+
+| Tâche (file `derive`) | Résultat |
+|---|---|
+| Vignette | JPEG (`THUMBNAIL_WIDTH`) : image d'une photo, ou image représentative d'une vidéo |
+| Proxy vidéo | **toujours H.264 / MP4** (≤ `PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET`), lisible dans le navigateur ; **NVENC** si un GPU NVIDIA est réellement utilisable, sinon libx264 (mode affiché dans le job) |
+| Format pivot | profil choisi dans Paramètres (MXF XDCAM HD422 par défaut) ; décision critère par critère : aucun transcodage si l'original est déjà conforme |
+| Proxy en direct (ingest) | suit l'enregistrement SRT pendant qu'il grossit et produit des segments HLS H.264 envoyés dans MinIO ; remplacé par le proxy définitif à la fin |
+| Envois Send to (fils dédiés, `SEND_CONCURRENCY`) | copie vers le stockage `ply`, contrôle PAD (EBU R 103, EBU R 128), transcodage et encapsulation AS-10 (bmx) si nécessaire, contrôle du fichier final, renommage atomique, vérification à destination ; ou livraison au format pivot (« Envoyer quand même ») |
+
+**Déroulement d'un job** :
+
+```
+file Redis ──▶ transcoder ──(HTTP + LAUNCHER_TOKEN)──▶ ffmpeg-launcher ──▶ conteneur FFmpeg du job
+                   │
+                   ├─ 1. réserve une place FFmpeg (Redis, 8 au plus, tous workers confondus)
+                   ├─ 2. prépare /work/<job> (volume mam-ffmpeg-work) et y copie la source
+                   ├─ 3. demande l'exécution au lanceur ; suit la progression (page Jobs)
+                   ├─ 4. vérifie le fichier produit, l'envoie dans MinIO
+                   └─ 5. enregistre l'état, la progression et l'erreur en base ; libère la place
+```
+
+- **File d'attente** : un fil ne prend une tâche **qu'après avoir obtenu une place**. Les jobs excédentaires
+  restent `pending` et démarrent dès qu'une place se libère.
+- **Limites** : vignettes, durée maximale `FFMPEG_TIMEOUT_SECONDS`. Proxys et pivots n'ont pas de durée fixe :
+  arrêt si FFmpeg ne progresse plus (`FFMPEG_IDLE_TIMEOUT_SECONDS`) ou au plafond `FFMPEG_MAX_JOB_SECONDS`.
+  Espace disque contrôlé avant de lancer (`PROXY_MIN_FREE_BYTES`, `PIVOT_MIN_FREE_BYTES`).
+- **Échec** : message de FFmpeg conservé, tentatives limitées, puis « En échec » avec **Relancer** (page Jobs ou
+  fiche du média). Une relance ne crée jamais de doublon.
+- **Arrêt ou plantage** : ses places reviennent seules à l'expiration du bail (60 s) et la tâche est reprise
+  par la file (`TASK_VISIBILITY_TIMEOUT`). Un envoi Send to interrompu recommence depuis le début, et son dossier
+  temporaire est supprimé.
+
+**Échanges** : Redis, PostgreSQL, MinIO, ffmpeg-launcher, montages `/storages`. Il n'écrit **que** dans les
+dossiers temporaires `.theia-send-<id>` des stockages `ply` ; les sources indexées ne sont jamais écrites.
+
+**Ne fait pas** : aucun accès au socket Docker (seul le lanceur l'a), aucune indexation, aucune réception de
+flux.
+
+---
+
+### ffmpeg-launcher
+
+**Rôle** : **seul service autorisé à créer des conteneurs**. Il exécute un job FFmpeg à la demande du
+transcoder, dans un conteneur jetable et restreint.
+
+| Point | Détail |
+|---|---|
+| API interne | `POST /jobs` (exécuter un job, progression en flux), `GET /capacity` (places), `GET /nvenc` (GPU utilisable ?), `GET /health` ; jeton `LAUNCHER_TOKEN` comparé à temps constant ; **aucun port publié** |
+| Validation | outils autorisés : `ffmpeg`, `raw2bmx`, `mxf2raw` ; nombre et taille des arguments bornés ; chemins limités à `/work/<job>/` (et `/output` pour un envoi) ; montages choisis **par le lanceur**, jamais fournis par l'appelant |
+| Conteneur créé | image fixe (`FFMPEG_JOB_IMAGE`), **aucun réseau**, système de fichiers en lecture seule, UID 10001, toutes capacités retirées, `no-new-privileges`, limites `FFMPEG_CONTAINER_CPUS` / `_MEMORY` / `_PIDS` ; GPU attribué si NVENC est utilisable |
+| Limite | 8 conteneurs au maximum, ramenée selon le CPU et la mémoire de l'hôte (valeur journalisée `launcher_ready`) ; refus (429) au-delà, en seconde barrière après les places Redis |
+| Nettoyage | conteneur **toujours supprimé** à la fin (succès, échec, délai, appelant déconnecté) ; au démarrage, suppression des conteneurs de jobs restants ; toutes les 30 s, suppression des orphelins |
+
+**Pourquoi un service séparé** : le socket Docker équivaut à un accès root sur l'hôte. Il est isolé dans un
+petit service à l'API très étroite, plutôt que donné au transcoder, qui manipule des fichiers non fiables.
+
+**Ne fait pas** : il ne lit pas la base et n'a pas d'identifiants S3 ; il ne décide pas des jobs à lancer.
+
+---
+
+### Conteneurs de jobs FFmpeg
+
+**Rôle** : exécuter **un seul** traitement FFmpeg, ou bmx pour un envoi PAD, puis disparaître.
+
+- Ils sont créés par ffmpeg-launcher, avec l'étiquette `mam.ffmpeg-job`, et visibles pendant le job avec
+  `docker ps --filter label=mam.ffmpeg-job`.
+- Ils ne voient que le dossier de leur job : `/work/<job>`, ou `/output` (le dossier temporaire d'un envoi sur
+  le stockage `ply`).
+- Sans réseau, ils ne peuvent ni joindre la base, ni MinIO, ni Internet, même si un fichier piégé exploitait une
+  faille de FFmpeg.
+- Leurs logs (stderr de FFmpeg) sont collectés sous `service.name: ffmpeg-job` quand Kibana est actif. Le statut
+  et l'erreur restent en base après leur suppression.
+
+---
+
+### search-sync
+
+**Rôle** : tenir l'**index de recherche Elasticsearch** à jour à partir de PostgreSQL.
+
+| Étape | Détail |
+|---|---|
+| Relais (outbox) | chaque modification d'un asset écrit, dans la même transaction, une ligne dans une table outbox de PostgreSQL ; le relais la lit par lots (`SYNC_BATCH_SIZE`, toutes les `SYNC_POLL_INTERVAL_SECONDS`) et la place dans la file `search`. Aucun changement ne se perd, même si Redis ou Elasticsearch sont arrêtés |
+| Synchronisation | chaque tâche **relit l'asset** dans PostgreSQL : présent → document indexé (nom, titre, description, type, tags, dates, durée, dimensions, dossier) ; absent → document supprimé. Rejouer une tâche est sans risque |
+| Démarrage | crée l'index et ses mappings (analyse française, préfixes) s'ils n'existent pas ; redémarre si Elasticsearch est injoignable |
+
+**Principe** : PostgreSQL est la source de vérité, et Elasticsearch n'est qu'un **index reconstructible**. En cas
+d'écart, `python -m mam.cli reindex` le reconstruit ; `reindex --repair` le répare en place (conseillé chaque
+nuit).
+
+**Ne fait pas** : il ne répond pas aux recherches (c'est l'API) et n'indexe jamais le contenu binaire des
+fichiers.
+
+---
+
+### ingest
+
+**Rôle** : **recevoir des flux vidéo en direct (SRT)** et les enregistrer dans la médiathèque.
+
+| Point | Détail |
+|---|---|
+| Réception | un fil par source active : FFmpeg en mode *listener* sur un port de la plage `INGEST_PORT_MIN`–`INGEST_PORT_MAX` ; chiffrement obligatoire (phrase secrète) ; flux MPEG-TS enregistré **sans réencodage** dans `/ingest` (volume `mam_ingestwork`) |
+| Proxy en direct | pendant la réception, proxy HLS H.264 lisible dans le navigateur (6 à 10 s de retard) : job confié au **transcoder**, qui suit le fichier en cours d'écriture dans un conteneur FFmpeg prioritaire (dans la limite des 8) et envoie les segments dans MinIO (`live/…`) |
+| Fin d'enregistrement | émetteur déconnecté, durée maximale (`INGEST_MAX_DURATION_SECONDS`, 12 h), taille maximale si elle est fixée, ou espace disque sous `INGEST_MIN_FREE_BYTES` (arrêt propre) |
+| Finalisation | fichier déposé dans MinIO ou sur un stockage SMB/NFS en écriture (non `ply`, droits `rw` constatés) sous un nom caché puis renommé ; asset créé dans le dossier cible, puis file `index`. Identifiant réservé dès le début : une finalisation relancée ne crée pas de doublon |
+| Suivi | battement de cœur Redis (`mam:ingest:heartbeat`) ; l'interface affiche « Service d'enregistrement injoignable » s'il s'arrête |
+
+**Indépendance** : l'enregistrement n'utilise **pas** de place FFmpeg de transcodage. Une file de transcodage
+saturée n'interrompt donc ni la réception ni l'enregistrement.
+
+**Architecture** : couche à connecteurs (`mam/ingest/connectors.py`). SRT est le premier connecteur ; un
+nouveau protocole s'ajoute sans toucher au cœur.
+
+**Ne fait pas** : il ne transcode pas les enregistrements (le transcoder s'en charge ensuite, comme pour un
+import).
+
+---
+
+### storage-mounter
+
+**Rôle** : **monter les partages SMB et NFS** déclarés dans le menu Stockage, et en surveiller l'état.
+
+| Point | Détail |
+|---|---|
+| Boucle | toutes les 10 s, lit la configuration voulue en base et monte, remonte ou démonte sous `STORAGE_HOST_ROOT/<id>` ; les montages sont propagés (`rshared` → `rslave`) aux autres services |
+| Options | construites à partir de champs validés : `nosuid,nodev,noexec`, `soft`, **lecture seule par défaut** ; aucune option libre |
+| État | vérifie que le stockage répond (délai borné : un NAS tombé ne bloque rien) ; écrit l'état, l'espace libre et une erreur compréhensible (identifiants refusés, serveur injoignable, partage introuvable…) |
+| Droits constatés | mesure les droits réels de l'UID 10001 (`rw`, `ro`, `wo`, `none`) avec un fichier témoin caché, à chaque montage puis toutes les heures |
+| Identifiants SMB | reçus de l'API (`PUT /credentials/{id}`, jeton `MOUNTER_TOKEN`) et écrits dans son volume privé (`mountercreds`, fichier 0600) ; **jamais en base, dans les logs ni sur une ligne de commande** |
+| Test | `POST /test` : monte le partage dans un dossier temporaire privé, vérifie la lecture (et l'écriture), puis démonte ; rien n'est enregistré |
+| Robustesse | au démarrage, refait les montages hérités d'un conteneur précédent (sinon les accès se figent) ; remonte un montage figé |
+
+**Privilèges** : seul service avec `CAP_SYS_ADMIN` et le profil AppArmor levé (il en a besoin pour `mount`).
+Sans port publié, son API ne sert qu'aux identifiants et aux tests.
+
+**Ne fait pas** : il ne lit ni n'indexe les fichiers (c'est l'indexer) et ne supprime jamais rien sur un
+partage.
+
+---
+
+## Infrastructure
+
+### postgres
+
+**Rôle** : **source de vérité** de Theia.
+
+- Contenu : utilisateurs, sessions, tokens (hachés), groupes, droits, dossiers, assets, versions, métadonnées,
+  dérivés et jobs (états, progression, erreurs), stockages, scans, sources d'ingest, envois Send to, journal
+  d'audit, outbox de synchronisation.
+- Schéma géré par **Alembic** (`migrations/`), appliqué par l'API au démarrage.
+- Volume `mam_pgdata`. C'est la donnée la plus critique : sauvegardée par `scripts/backup.sh`.
+- Aucun port publié.
+
+### redis
+
+**Rôle** : **coordination** entre les services. Ce n'est pas une base de données.
+
+| Clé | Usage |
+|---|---|
+| `mam:q:*` | files de tâches `index`, `derive`, `search` : tentatives limitées, reprise des tâches abandonnées, liste des échecs |
+| `mam:dedup:*` | anti-doublon : une même tâche n'est pas mise deux fois en file |
+| `mam:ffmpeg:slots` | places FFmpeg (8 au plus, tous workers confondus), avec bail renouvelé |
+| `mam:lock:*` | verrous (rattrapage, reconstruction de l'index) |
+| `mam:media:*` | jetons média (courts, hachés) |
+| `mam:login:*` | compteurs d'échecs de connexion |
+| `mam:*:heartbeat` | battements de cœur d'ingest et de storage-mounter |
+
+- Persistance AOF (`appendonly yes`), sans éviction silencieuse (`noeviction`, `REDIS_MAXMEMORY`).
+- Pas de sauvegarde nécessaire : en cas de perte, le rattrapage depuis PostgreSQL remet en file ce qui était en
+  cours.
+
+### minio
+
+**Rôle** : **stockage objet compatible S3** des fichiers.
+
+- Contenu : originaux importés (par l'interface ou l'ingest), vignettes, proxys, pivots, segments du proxy en
+  direct. Les médias indexés en place restent sur leur stockage SMB/NFS ; seuls leurs dérivés vont dans MinIO.
+- Bucket `S3_BUCKET` (défaut `media`), créé automatiquement par l'application.
+- Jamais public : les fichiers sont servis **par l'API**, après contrôle des droits.
+- Volume `mam_miniodata`, sauvegardé par `scripts/backup.sh --with-media`. Console d'administration sur 9001
+  (boucle locale).
+
+### elasticsearch
+
+**Rôle** : **moteur de recherche** des médias et, si Kibana est actif, stockage des logs.
+
+- Index des assets derrière l'alias `ES_INDEX_ALIAS`, avec mappings et analyseurs explicites (français, préfixe
+  sur le titre et le nom de fichier, accents et casse ignorés).
+- Alimenté uniquement par search-sync, interrogé uniquement par l'API, jamais directement par le navigateur.
+- Reconstructible depuis PostgreSQL : pas de sauvegarde.
+- ⚠ Seuils de disque : à 90 %, il n'alloue plus de nouveaux index ; à 95 %, il passe ses index **en lecture
+  seule**. L'API se replie alors sur la recherche SQL et le signale.
+
+---
+
+## Facultatifs
+
+### Logs : Kibana et Filebeat
+
+Fichier `docker-compose.logs.yml`.
+
+- **Filebeat** : collecte les logs JSON des conteneurs du projet (et d'eux seuls), les normalise (niveaux,
+  champs ECS) et les envoie dans le data stream `logs-mam-default`. La rétention vaut `LOGS_RETENTION_DAYS`
+  jours (politique ILM). Il tourne en root et lit le socket Docker en lecture seule.
+- **Kibana** : consultation authentifiée (compte `mam-logs`), tableau de bord « Theia — logs » (actions
+  nécessaires, erreurs, filtres par service, niveau, environnement et période). Port 5601, en local par défaut.
+- Comptes au moindre privilège, créés par `scripts/logs-setup.sh`.
+
+### Supervision : Grafana, Prometheus et compagnie
+
+Fichier `docker-compose.monitoring.yml`.
+
+| Service | Rôle |
+|---|---|
+| Prometheus | collecte les métriques `mam_*` des services et celles des exporters ; règles d'alerte |
+| Alertmanager | alertes (aucune notification par défaut, affichées dans Grafana) |
+| cAdvisor | CPU, mémoire, réseau et OOM de chaque conteneur, conteneurs FFmpeg compris |
+| node-exporter | CPU, mémoire et disques de l'hôte |
+| exporters Redis, Elasticsearch, PostgreSQL | état des dépendances (comptes de lecture seule) |
+| Jaeger | traces OpenTelemetry (échantillonnage `OTEL_SAMPLE_RATIO`) |
+| Grafana | tableaux de bord provisionnés (vue d'ensemble, FFmpeg, files, indexation, ingest, stockages…), liens vers les logs et les traces ; port 3000 en local |
+| observability-setup | job ponctuel : crée les comptes de supervision dans Elasticsearch et PostgreSQL |
+
+---
+
+## Parcours d'un média de bout en bout
+
+**Import par l'interface** :
+
+1. **api** : contrôle du droit de dépôt sur le dossier, fichier envoyé dans **MinIO**, asset `pending` dans
+   **PostgreSQL**, tâche dans la file `index` (**Redis**) et ligne outbox.
+2. **search-sync** : l'asset apparaît dans la recherche (**Elasticsearch**).
+3. **indexer** : ffprobe, métadonnées et durée enregistrées, asset `indexed` ; tâches vignette, proxy (et pivot)
+   dans la file `derive`.
+4. **transcoder** : pour chaque dérivé, il obtient une place et délègue à **ffmpeg-launcher**, qui crée un
+   **conteneur FFmpeg**, le supprime à la fin, puis le dérivé est rangé dans MinIO. État et progression sont
+   visibles dans la page Jobs.
+5. **api** : la fiche affiche la vignette et lit le proxy H.264, servis après contrôle des droits.
+
+**Fichier copié sur un NAS surveillé** : **storage-mounter** maintient le montage ; **indexer** détecte le
+fichier, attend la fin de la copie, crée l'asset sans doublon. La suite est identique (étapes 2 à 5), et
+l'original reste sur le NAS.
+
+**Flux SRT** : **ingest** reçoit et enregistre (proxy en direct pendant la réception), dépose le fichier, crée
+l'asset, puis étapes 2 à 5.
+
+**Send to** : depuis la fiche (**api**), l'envoi est confié au **transcoder**. Il copie l'original dans le
+dossier temporaire du stockage `ply`, contrôle, transcode si nécessaire dans un **conteneur FFmpeg/bmx**,
+contrôle le résultat, publie par renommage atomique et vérifie le fichier à destination.
