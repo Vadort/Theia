@@ -241,8 +241,11 @@ def _validate_config(db: Session, protocol: str, data: dict, source: IngestSourc
         raise field_error(["config", exc.field], str(exc)) from None
 
 
-def _target_storage(db: Session, storage_id: uuid.UUID | None, subdir: str | None) -> tuple[uuid.UUID | None, str | None]:
-    """Stockage SMB/NFS de destination : doit exister et être monté en écriture ; sous-dossier validé."""
+def _target_storage(db: Session, storage_id: uuid.UUID | None, subdir: str | None,
+                    current: uuid.UUID | None = None) -> tuple[uuid.UUID | None, str | None]:
+    """Stockage SMB/NFS de destination : jamais un stockage de playout (ply), monté en écriture, lecture ET écriture
+    confirmées par le service de montage. `current` : stockage déjà affecté à la source, qu'on peut conserver même si
+    ses droits ne sont plus confirmés (coupure passagère) ; le choisir à nouveau, lui ou un autre, exige la règle."""
     if storage_id is None:
         if subdir:
             raise field_error(["storage_subdir"], "sous-dossier sans stockage de destination")
@@ -250,11 +253,17 @@ def _target_storage(db: Session, storage_id: uuid.UUID | None, subdir: str | Non
     storage = db.get(Storage, storage_id)
     if storage is None:
         raise field_error(["storage_id"], "stockage introuvable")
-    if storage.read_only:
-        raise field_error(["storage_id"], "stockage en lecture seule : l'ingest ne peut pas y écrire")
     if storage.is_playout:
         raise field_error(["storage_id"], "stockage de playout (ply) : jamais indexé, il ne peut pas recevoir un ingest "
                                           "(les fichiers reçus doivent être indexés dans la médiathèque)")
+    if storage.read_only:
+        raise field_error(["storage_id"], "stockage en lecture seule : l'ingest ne peut pas y écrire")
+    if storage.access != "rw" and storage.id != current:
+        why = {"ro": "lecture seule constatée sur le partage", "wo": "écriture sans lecture constatée sur le partage",
+               "none": "ni lecture ni écriture constatées sur le partage"}.get(storage.access or "", "droits non confirmés "
+               "(stockage non monté ou pas encore vérifié)")
+        raise field_error(["storage_id"], f"« {storage.name} » : {why} ; un ingest exige la lecture et l'écriture confirmées "
+                                          "(voir le menu Stockage)")
     try:
         return storage.id, validate_subdir(subdir, "storage_subdir")
     except SpecError as exc:
@@ -354,7 +363,8 @@ def update_source(source_id: uuid.UUID, body: SourcePatch, request: Request, db:
         changed.append("storage")
     elif body.storage_id is not None or (body.storage_subdir is not None and source.storage_id is not None):
         target = _target_storage(db, body.storage_id or source.storage_id,
-                                 body.storage_subdir if body.storage_subdir is not None else source.storage_subdir)
+                                 body.storage_subdir if body.storage_subdir is not None else source.storage_subdir,
+                                 current=source.storage_id)
         if target != (source.storage_id, source.storage_subdir):
             source.storage_id, source.storage_subdir = target
             changed.append("storage")

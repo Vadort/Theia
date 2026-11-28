@@ -33,7 +33,7 @@ from sqlalchemy import select
 from mam.config import get_settings
 from mam.models import Storage
 from mam.storages import MOUNTER_HEARTBEAT_KEY
-from mam.storages.spec import SpecError, credentials_file_content, mount_command, validate
+from mam.storages.spec import MOUNT_GID, MOUNT_UID, SpecError, credentials_file_content, mount_command, validate
 
 log = logging.getLogger("mam.storages.mounter")
 MOUNT_TIMEOUT = 40
@@ -64,6 +64,54 @@ def explain(stderr: str, protocol: str) -> str:
         if any(n in text for n in needles):
             return f"{hint} — {detail}" if detail else hint
     return f"échec du montage — {detail}" if detail else "échec du montage"
+
+
+ACCESS_RECHECK_SECONDS = 3600
+ACCESS_TIMEOUT = 20
+# Droits réels pour l'utilisateur des services : liste du dossier, écriture d'un fichier témoin caché (ignoré par
+# l'indexation), relecture, suppression. Exécuté sous l'utilisateur 10001 (le service de montage est root).
+ACCESS_PROBE = """
+import os, sys, uuid
+path, read_only = sys.argv[1], sys.argv[2] == "1"
+readable = writable = False
+try:
+    os.listdir(path)
+    readable = True
+except OSError:
+    pass
+if not read_only:
+    probe = os.path.join(path, ".theia-access-" + uuid.uuid4().hex)
+    try:
+        with open(probe, "wb") as fh:
+            fh.write(b"theia")
+            fh.flush()
+            os.fsync(fh.fileno())
+        writable = True
+        if readable:
+            with open(probe, "rb") as fh:
+                readable = fh.read() == b"theia"
+    except OSError:
+        pass
+    finally:
+        try:
+            os.remove(probe)
+        except OSError:
+            pass
+print("rw" if readable and writable else "ro" if readable else "wo" if writable else "none")
+"""
+
+
+def probe_access(path: str, read_only: bool) -> str | None:
+    """rw | ro | wo | none, ou None si le stockage ne répond pas dans le délai (droits non confirmés)."""
+    import sys
+    as_service = {"user": MOUNT_UID, "group": MOUNT_GID} if os.geteuid() == 0 else {}
+    try:
+        out = subprocess.run([sys.executable, "-c", ACCESS_PROBE, path, "1" if read_only else "0"], capture_output=True,
+                             text=True, timeout=ACCESS_TIMEOUT, check=False, **as_service)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    value = out.stdout.strip()
+    return value if value in ("rw", "ro", "wo", "none") else None
 
 
 def run_command(args: list[str], timeout: int) -> tuple[int, str]:
@@ -107,7 +155,7 @@ class TestIn(BaseModel):
 class Mounter:
     def __init__(self, session_factory, root: str, credentials_dir: str, runner: Callable = run_command,
                  is_mount: Callable[[str], bool] = os.path.ismount, stat: Callable = statvfs_with_timeout,
-                 redis=None):
+                 redis=None, access_probe: Callable[[str, bool], str | None] = probe_access, clock=time.time):
         self.session = session_factory
         self.root = root
         self.credentials_dir = credentials_dir
@@ -115,6 +163,8 @@ class Mounter:
         self.is_mount = is_mount
         self.stat = stat
         self.redis = redis
+        self.access_probe = access_probe
+        self.clock = clock
 
     def target(self, storage_id: uuid.UUID) -> str:
         return os.path.join(self.root, str(storage_id))
@@ -240,6 +290,22 @@ class Mounter:
         finally:
             shutil.rmtree(work, ignore_errors=True)    # identifiants temporaires effacés (jamais sur un montage)
 
+    def _check_access(self, s: Storage, force: bool) -> None:
+        """Droits réels mesurés au montage, puis toutes les heures ; jamais sur un stockage non monté (non confirmés)."""
+        path = self.target(s.id)
+        if not self.is_mount(path):
+            if s.access is not None:
+                self._set(s.id, access=None, access_checked_at=None)
+            return
+        last = s.access_checked_at.timestamp() if s.access_checked_at else None
+        if not force and last is not None and self.clock() - last < ACCESS_RECHECK_SECONDS:
+            return
+        access = self.access_probe(path, s.read_only)
+        self._set(s.id, access=access, access_checked_at=utcnow())
+        if access != s.access:
+            log.info("droits du stockage constatés", extra={"event": "storage_access_checked", "storage_id": str(s.id),
+                                                            "access": access or "non confirmés"})
+
     def check(self, storage_id: uuid.UUID, revision: int) -> None:
         st = self.stat(self.target(storage_id))
         if st is None:
@@ -261,13 +327,15 @@ class Mounter:
             if not s.enabled:
                 if mounted:
                     self.unmount(path)
-                if s.state != "unmounted":
-                    self._set(s.id, state="unmounted", state_message=None, mounted_revision=None)
+                if s.state != "unmounted" or s.access is not None:
+                    self._set(s.id, state="unmounted", state_message=None, mounted_revision=None, access=None, access_checked_at=None)
                 continue
             if mounted and s.mounted_revision == s.revision:
                 self.check(s.id, s.revision)
+                self._check_access(s, force=False)
             elif not mounted or s.mounted_revision != s.revision:
                 self.mount(s)
+                self._check_access(s, force=True)
         # Montages et identifiants orphelins (stockage supprimé)
         for name in os.listdir(self.root):
             try:

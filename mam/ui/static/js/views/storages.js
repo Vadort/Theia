@@ -132,6 +132,16 @@ export const MODES = [
   ['ply', 'Playout (étiquette ply) — destination de « Send to », jamais indexé ni surveillé'],
 ];
 
+const ACCESS_LABELS = { rw: 'lecture et écriture', ro: 'lecture seule', wo: 'écriture sans lecture', none: 'aucun accès' };
+
+/** Droits réellement constatés par le service de montage (fonction pure, testée). */
+export function accessText(st) {
+  if (!st.access) return 'non confirmés (stockage non monté ou vérification en attente)';
+  const when = st.access_checked_at ? ` · vérifiés le ${formatDate(st.access_checked_at)}` : '';
+  const ingest = st.ingest_target ? ' · peut recevoir un ingest' : '';
+  return `${ACCESS_LABELS[st.access] || st.access}${when}${ingest}`;
+}
+
 /** Conséquences affichées avant de supprimer un stockage (fonction pure, testée). */
 export function deleteConsequences(st) {
   const out = [];
@@ -502,6 +512,7 @@ export async function render({ api, state, params, main, signal }) {
           ? [`Compte ${st.options.domain ? `${st.options.domain}\\` : ''}${st.options.username} · mot de passe `, st.credentials_set ? 'enregistré (masqué)' : h('strong', { class: 'field-error' }, 'absent')]
           : 'Invité') : 'Selon l’adresse du serveur Theia', ` · version ${st.options?.version ?? '—'}`),
         h('dt', {}, 'Espace'), h('dd', {}, space),
+        h('dt', {}, 'Droits constatés'), h('dd', {}, accessText(st)),
         st.playout ? [h('dt', {}, 'Droits d’envoi'), h('dd', {}, `dépôt dans « ${folderLabel(st.folder_id)} »`)]
           : [h('dt', {}, 'Médiathèque'), h('dd', {}, h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)), ` · ${plural(st.assets, 'média indexé', 'médias indexés')}`,
             st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : '')]),

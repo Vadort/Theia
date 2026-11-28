@@ -152,6 +152,11 @@ class StorageOut(BaseModel):
     watch: WatchStatus | None = None
     tags: list[str] = Field(default_factory=list)
     playout: bool = Field(False, description="étiquette ply : destination « Send to », ni indexé ni surveillé")
+    access: str | None = Field(None, description="droits constatés par le service de montage : rw | ro | wo | none ; "
+                                                 "null : non confirmés")
+    access_checked_at: datetime | None = None
+    ingest_target: bool = Field(False, description="utilisable comme destination d'un ingest (pas ply, lecture et "
+                                                   "écriture confirmées)")
     assets: int = Field(description="médias indexés depuis ce stockage")
     missing: int = Field(description="médias dont le fichier est absent au dernier scan")
     last_scan: ScanOut | None = None
@@ -243,6 +248,7 @@ def _out(db: Session, s: Storage, admin: bool, online: bool) -> StorageOut:
                      scan_interval_minutes=s.scan_interval_minutes, scan_paused=bool(s.scan_paused),
                      watch_enabled=bool(s.watch_enabled), watch_interval_seconds=s.watch_interval_seconds or 120,
                      watch=_watch(db, s, state, last), tags=list(s.tags or []), playout=s.is_playout,
+                     access=s.access, access_checked_at=s.access_checked_at, ingest_target=s.ingest_target and s.enabled,
                      assets=counts[0], missing=counts[1],
                      last_scan=_scan_out(last), can_manage=admin)
     if admin:

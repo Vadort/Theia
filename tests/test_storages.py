@@ -658,6 +658,11 @@ def test_ingest_source_storage_target_validated(api):
            "config": {"port": 9000, "passphrase": "phrase-secrete-42"}}
     r = client.post("/ingest/sources", headers=h, json={**src, "storage_id": ro})
     assert r.status_code == 422 and "lecture seule" in r.text
+    r = client.post("/ingest/sources", headers=h, json={**src, "storage_id": rw})                 # droits non confirmés
+    assert r.status_code == 422 and "droits non confirmés" in r.text
+    with Session() as s:                                     # le service de montage a constaté lecture et écriture
+        s.get(Storage, uuid.UUID(rw)).access = "rw"
+        s.commit()
     r = client.post("/ingest/sources", headers=h, json={**src, "storage_id": rw, "storage_subdir": "../x"})
     assert r.status_code == 422 and "storage_subdir" in r.json()["detail"][0]["loc"]
     r = client.post("/ingest/sources", headers=h, json={**src, "storage_id": rw, "storage_subdir": "Direct/SRT"})

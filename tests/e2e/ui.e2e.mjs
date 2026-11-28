@@ -771,6 +771,19 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   const plyId = await js(`fetch('/storages', ${auth}).then(r => r.json()).then(d => d.items.find(s => s.name === 'Playout A').id)`);
   const scanStatus = await js(`fetch('/storages/${plyId}/scan', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
   assert(scanStatus === 409, `scan d'un stockage de playout : ${scanStatus}`);
+  // 1 bis. Ingest SRT : ni le stockage ply ni le NAS en lecture seule ne sont proposés ; plus de « (recommandé) »
+  await go('#/ingest');
+  await waitFor('document.querySelector("#new-source")', 'page Ingest');
+  await js('document.querySelector("#new-source").click(); true');
+  await waitFor('document.querySelector("#src-storage_id")', 'choix du stockage de l’ingest');
+  const ingestOpts = await js('[...document.querySelector("#src-storage_id").options].map(o => o.textContent).join("|")');
+  assert(ingestOpts === 'Stockage objet de Theia', `stockages proposés à l'ingest : ${ingestOpts}`);
+  const direct = await js(`(async () => { const H = {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'};
+    const ply = (await (await fetch('/storages', {headers: H})).json()).items.find(x => x.name === 'Playout A');
+    const r = await fetch('/ingest/sources', {method: 'POST', headers: H, body: JSON.stringify({name: 'Direct ply', protocol: 'srt',
+      folder_id: ply.folder_id, storage_id: ply.id, config: {port: 19603, passphrase: 'phrase-secrete-42'}})});
+    const d = await r.json(); return r.status + ':' + d.detail[0].loc.at(-1) + ':' + d.detail[0].msg; })()`);
+  assert(/^422:storage_id:.*playout/.test(direct), `requête directe vers un stockage ply : ${direct}`);
   // 2. Send to d'un média NON conforme (mire testsrc : couleurs hors gamut EBU R 103) : refus, rapport, rien de publié
   const aid = await js(`fetch('/assets?q=demo%20plateau', ${auth}).then(r => r.json()).then(d => d.items[0].id)`);
   await go(`#/assets/${aid}`);

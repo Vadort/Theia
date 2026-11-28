@@ -500,6 +500,11 @@ class Storage(Base):
     mounted_revision: Mapped[int | None] = mapped_column(Integer)
     total_bytes: Mapped[int | None] = mapped_column(BigInteger)
     free_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    # Droits réellement constatés par le service de montage, pour l'utilisateur des services (10001) : rw (lecture et
+    # écriture), ro (lecture seule), wo (écriture sans lecture), none, ou None (non confirmés). Mesurés au montage, puis
+    # toutes les heures (liste du dossier, écriture, relecture et suppression d'un fichier témoin caché).
+    access: Mapped[str | None] = mapped_column(String(8))
+    access_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[uuid.UUID | None] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -512,6 +517,11 @@ class Storage(Base):
     @property
     def is_playout(self) -> bool:
         return PLAYOUT_TAG in (self.tags or [])
+
+    @property
+    def ingest_target(self) -> bool:
+        """Cible possible d'un ingest : pas un stockage de playout, monté en écriture, lecture ET écriture confirmées."""
+        return not self.is_playout and not self.read_only and self.access == "rw"
 
 
 PLAYOUT_TAG = "ply"

@@ -6,6 +6,7 @@ PostgreSQL, Redis et S3. Comptes de démonstration : contrib@, lecteur@demo.loca
 le parcours e2e crée admin@demo.local par la page de configuration initiale, comme au premier démarrage.
 Lancé par tests/e2e/run_ui_e2e.sh ; MAM_E2E_DIR = dossier de travail (base, vidéo d'exemple)."""
 import os
+from datetime import datetime, timezone
 import sys
 import threading
 from pathlib import Path
@@ -188,6 +189,9 @@ def demo_mounter():
                 _sh.copy(HERE / "sample.mp4", d / "demo_plateau.mp4")
                 os.utime(d / "demo_plateau.mp4", (time.time() - 3600, time.time() - 3600))
                 st.state, st.mounted_revision, st.total_bytes, st.free_bytes = "mounted", st.revision, 10 * 1024 ** 3, 4 * 1024 ** 3
+                # droits réellement constatés, comme le service de montage (fichier témoin sur le dossier local)
+                from mam.storages.mounter import probe_access
+                st.access, st.access_checked_at = probe_access(str(HERE / "storages" / str(st.id)), st.read_only), datetime.now(timezone.utc)
             s.commit()
         queue.r.set(MOUNTER_HEARTBEAT_KEY, str(time.time()))
         time.sleep(1)

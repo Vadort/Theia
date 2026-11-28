@@ -116,6 +116,13 @@ export function validateSource(v, { creating, protocol }) {
   return errors;
 }
 
+/** Stockages proposés pour écrire les fichiers reçus (fonction pure, testée) : ceux que l'API déclare cibles d'ingest
+ *  (pas ply, lecture et écriture confirmées) ; le stockage déjà affecté à la source reste affiché pour ne jamais
+ *  basculer silencieusement vers le stockage de Theia. */
+export function ingestTargets(storages, currentId = null) {
+  return (storages || []).filter((x) => x.ingest_target || (currentId && x.id === currentId && !x.playout));
+}
+
 const ADVANCED_FIELDS = new Set(['latency_ms', 'key_length', 'max_duration_seconds', 'max_bytes', 'max_minutes', 'max_gb']);
 
 export async function render({ api, state, params, main, signal, navigate }) {
@@ -196,9 +203,11 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const folder = h('select', { id: ids('folder_id') }, h('option', { value: '' }, '— Choisir un dossier —'),
       [...state.folders].map((f) => ({ f, label: folderLabel(f.id) })).sort((a, b) => a.label.localeCompare(b.label, 'fr'))
         .map(({ f, label }) => h('option', { value: f.id, selected: source?.folder_id === f.id }, label)));
-    const writable = storages.filter((x) => !x.read_only);
-    const storageSel = h('select', { id: ids('storage_id') }, h('option', { value: '' }, 'Stockage objet de Theia (recommandé)'),
-      writable.map((x) => h('option', { value: x.id, selected: source?.storage_id === x.id }, `Stockage « ${x.name} » (${x.protocol.toUpperCase()})`)));
+    // Stockages proposés : jamais un stockage de playout (ply), lecture et écriture confirmées (règle vérifiée par l'API).
+    const writable = ingestTargets(storages, source?.storage_id);
+    const storageSel = h('select', { id: ids('storage_id') }, h('option', { value: '' }, 'Stockage objet de Theia'),
+      writable.map((x) => h('option', { value: x.id, selected: source?.storage_id === x.id },
+        `Stockage « ${x.name} » (${x.protocol.toUpperCase()})${x.ingest_target ? '' : ' — droits non confirmés, à changer'}`)));
     const subdir = input('storage_subdir', { type: 'text', maxlength: '200', value: source?.storage_subdir ?? '', placeholder: 'Direct/SRT' });
     const subdirField = fld('Sous-dossier sur le stockage (facultatif)', subdir, 'Lettres, chiffres, espaces, _ . - @ ( ) +, séparés par /.');
     const syncStorage = () => { subdirField.hidden = !storageSel.value; };
@@ -240,8 +249,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Démarrer l’écoute dès l’enregistrement'))),
       step(2, 'Destination de l’enregistrement', h('div', { class: 'form-grid' },
         fld('Dossier de la médiathèque', folder, 'Les vidéos reçues y apparaissent comme médias ; les droits de ce dossier s’appliquent.', { required: true }),
-        fld('Écrire les fichiers reçus sur', storageSel, writable.length ? 'Sur un stockage réseau, le fichier y est écrit puis indexé sur place.'
-          : 'Aucun stockage réseau en écriture : voir le menu Stockage.'),
+        fld('Écrire les fichiers reçus sur', storageSel, writable.length ? 'Sur un stockage réseau, le fichier y est écrit puis indexé sur place. Seuls les stockages en lecture et écriture confirmées sont proposés (jamais un stockage de playout).'
+          : 'Aucun stockage réseau en lecture et écriture confirmées (les stockages de playout « ply » sont exclus) : voir le menu Stockage.'),
         subdirField),
       h('div', { class: 'format-info' }, h('p', {}, h('strong', {}, 'Fichier enregistré : '), 'flux SRT tel que reçu (MPEG-TS, sans réencodage).'),
         h('p', {}, h('strong', {}, 'Format pivot : '), pivotText(pivot), ' ', admin ? h('a', { href: '#/settings' }, 'Changer dans Paramètres') : null),

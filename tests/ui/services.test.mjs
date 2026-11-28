@@ -830,3 +830,19 @@ test('stockages : conséquences annoncées avant suppression (médias retirés d
   assert.match(deleteConsequences({ assets: 0 })[0], /Aucun média/);
   assert.match(deleteConsequences({ assets: 0, playout: true })[0], /historique des envois/);
 });
+
+test('ingest : stockages proposés (pas ply, lecture et écriture confirmées), stockage actuel conservé', async () => {
+  const { ingestTargets } = await import('../../mam/ui/static/js/views/ingest.js');
+  const list = [{ id: 'a', ingest_target: true }, { id: 'p', ingest_target: false, playout: true }, { id: 'u', ingest_target: false },
+    { id: 'r', ingest_target: false, read_only: true }];
+  assert.deepEqual(ingestTargets(list).map((x) => x.id), ['a']);
+  assert.deepEqual(ingestTargets(list, 'u').map((x) => x.id), ['a', 'u']);     // déjà affecté : affiché « à changer »
+  assert.deepEqual(ingestTargets(list, 'p').map((x) => x.id), ['a']);          // un stockage ply n'est jamais proposé
+});
+
+test('stockages : droits constatés affichés', async () => {
+  const { accessText } = await import('../../mam/ui/static/js/views/storages.js');
+  assert.match(accessText({ access: null }), /^non confirmés/);
+  assert.match(accessText({ access: 'rw', ingest_target: true }), /^lecture et écriture · peut recevoir un ingest$/);
+  assert.match(accessText({ access: 'wo' }), /^écriture sans lecture/);
+});
