@@ -866,7 +866,7 @@ test('jobs : pastille de navigation comptant aussi les envois Send to', async ()
 
 test('send to : libellé du mode « format pivot » (Envoyer quand même)', async () => {
   const { MODE_LABELS } = await import('../../mam/ui/static/js/send.js');
-  assert.match(MODE_LABELS.pivot, /sans transcodage ni contrôle PAD/);
+  assert.match(MODE_LABELS.pivot, /format pivot \(produit si nécessaire\)/);
 });
 
 test('jobs : erreur affichée une seule fois, jamais répétée', async () => {

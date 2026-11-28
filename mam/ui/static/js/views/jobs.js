@@ -281,19 +281,10 @@ export async function render({ api, params, main, signal, navigate }) {
 
   // « Envoyer quand même (format pivot) » : nouvel envoi, distinct de « Relancer » (qui refait la livraison PAD).
   const forcePivot = async (s, trigger, body = {}) => {
-    if (!body.overwrite && !body.filename) {
-      const ok = await confirmDialog({ title: `Envoyer quand même « ${s.asset_title} » au format pivot ?`, danger: false,
-        confirmLabel: 'Envoyer le format pivot',
-        message: `${s.force_pivot_info}. Un nouvel envoi copie ce fichier vers « ${s.storage_name} »${s.storage_subdir ? ` › ${s.storage_subdir}` : ''}, sans transcodage.`,
-        consequences: ['Aucun contrôle PAD (CST-RT-040, EBU R 103, EBU R 128) : le fichier peut être refusé par la chaîne.',
-          'L’envoi en échec reste dans la liste ; « Relancer » refait la livraison au profil PAD.',
-          'Rien n’est écrasé sans confirmation : un nom déjà présent est signalé.'] });
-      if (!ok) return;
-    }
     busy(trigger, true, 'Envoi…');
     try {
       const job = await api.forcePivot(s.id, body);
-      const text = `Envoi du format pivot de « ${s.asset_title} » lancé : ${job.path} sur « ${job.storage_name} ».`;
+      const text = `Envoi au format pivot de « ${s.asset_title} » lancé vers « ${job.storage_name} » › ${job.path} : ${s.force_pivot_info}. Suivi ci-dessous.`;
       formMessage(msg, 'ok', text);
       announce(text);
     } catch (err) {
@@ -336,9 +327,9 @@ export async function render({ api, params, main, signal, navigate }) {
       h('button', { type: 'button', class: 'btn btn-small requires-online', title: 'Refaire la livraison au profil PAD (contrôle complet)',
         onclick: (e) => retrySend(s, e.currentTarget) }, icon('retry', { size: 14 }), 'Relancer'),
       s.kind !== 'pivot' ? (s.can_force_pivot
-        ? h('button', { type: 'button', class: 'btn btn-small requires-online', title: s.force_pivot_info,
+        ? h('button', { type: 'button', class: 'btn btn-small requires-online', title: `Livrer : ${s.force_pivot_info}`,
           onclick: (e) => forcePivot(s, e.currentTarget) }, icon('send', { size: 14 }), 'Envoyer quand même (format pivot)')
-        : h('p', { class: 'help' }, s.force_pivot_info || 'format pivot indisponible')) : null);
+        : null) : null);
   };
 
   const sendsSection = (sends, err) => h('section', { class: 'sends-jobs', 'aria-labelledby': 'h-sends-jobs' },

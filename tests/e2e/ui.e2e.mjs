@@ -863,24 +863,24 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
     return r.status + '|' + r.headers.get('content-disposition') + '|' + (await r.text()); })()`);
   assert(/^200\|attachment; filename\*=UTF-8''rapport-conformite-Mire%20PAD\.txt\|/.test(report) && report.includes('Résultat : CONFORME (12/12 contrôles réussis)')
     && report.includes('Playout A › Antenne/Mire PAD.mxf'), `rapport téléchargé : ${report.slice(0, 300)}`);
-  // « Envoyer quand même (format pivot) » sur l'envoi refusé : nouvel envoi distinct, sans transcodage ni contrôle PAD
+  // Deux actions distinctes sur l'envoi en échec
   const failedRow = '[...document.querySelectorAll("tr.send-row")].find(r => r.innerText.includes("Antenne/demo plateau.mxf") && r.querySelector(".badge-failed"))';
   assert(await js(`(r => [...r.querySelectorAll(".send-actions button")].map(b => b.textContent.trim()).join("|"))(${failedRow})`) === 'Relancer|Envoyer quand même (format pivot)', 'deux actions distinctes sur l’envoi en échec');
   assert(await js(`!!(${failedRow}).querySelector(".report-btn")`), 'rapport téléchargeable aussi pour un envoi refusé');
-  await js(`[...(${failedRow}).querySelectorAll("button")].find(b => b.textContent.includes("Envoyer quand même")).click(); true`);
-  await waitFor('document.querySelector("dialog")?.innerText.includes("Aucun contrôle PAD")', 'confirmation de l’envoi du format pivot');
-  await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Envoyer le format pivot").click(); true');
-  await waitFor('document.querySelector("main").innerText.includes("Envoi du format pivot de « demo plateau » lancé")', 'envoi du pivot lancé');
-  await waitFor('[...document.querySelectorAll("tr.send-row")].some(r => r.innerText.includes("Send to · format pivot") && r.querySelector(".badge-ready") && r.innerText.includes("sans transcodage ni contrôle PAD"))', 'envoi du format pivot terminé', 60000);
-  assert(await js(`!!(${failedRow})`), 'envoi en échec conservé');
-  const files3 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name).sort().join('|'))`);
-  assert(/demo plateau\.(mxf|mov)/.test(files3), `format pivot livré : ${files3}`);
-  await shot('18h-jobs-envoyer-quand-meme');
   // « Relancer » : même envoi, livraison PAD normale (de nouveau refusée pour ce média hors gamut, état visible)
   await js(`[...(${failedRow}).querySelectorAll("button")].find(b => b.textContent.trim() === "Relancer").click(); true`);
   await waitFor('document.querySelector("main").innerText.includes("Envoi de « demo plateau.mxf » vers « Playout A » relancé")', 'relance demandée');
   await waitFor(`(r => r && !r.querySelector(".badge-failed"))([...document.querySelectorAll("tr.send-row")].find(r => r.innerText.includes("Antenne/demo plateau.mxf")))`, 'envoi relancé (en attente ou en cours)', 20000);
   await waitFor(`(${failedRow}) && (${failedRow}).innerText.includes("Fichier non publié")`, 'relance terminée : de nouveau refusée, erreur visible', 120000);
+  // « Envoyer quand même (format pivot) » : sans avertissement ; nouvelle tâche qui produit le pivot si nécessaire et livre
+  await js(`[...(${failedRow}).querySelectorAll("button")].find(b => b.textContent.includes("Envoyer quand même")).click(); true`);
+  await waitFor('document.querySelector("main").innerText.includes("Envoi au format pivot de « demo plateau » lancé")', 'envoi au format pivot lancé');
+  assert(!(await js('!!document.querySelector("dialog")')) && !(await text()).includes('peut être refusé'), 'aucun avertissement au clic');
+  await waitFor('[...document.querySelectorAll("tr.send-row")].some(r => r.innerText.includes("Send to · format pivot") && r.querySelector(".badge-ready") && r.innerText.includes("fichier vérifié à destination"))', 'envoi au format pivot terminé', 120000);
+  assert(await js(`!!(${failedRow})`), 'envoi en échec conservé');
+  const files3 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name).sort().join('|'))`);
+  assert(files3.includes('demo plateau.mxf'), `format pivot livré : ${files3}`);
+  await shot('18h-jobs-envoyer-quand-meme');
   // 4. Suppression du stockage de playout : bouton seulement une fois déconnecté, mot « Supprimer » à saisir
   await go('#/storages');
   await waitFor(`${card}`, 'carte Playout A');

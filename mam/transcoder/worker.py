@@ -651,7 +651,8 @@ def _start_senders(s, queue, slots) -> None:
     stop = threading.Event()
     for i in range(max(1, s.send_concurrency)):
         sender = Sender(get_session, get_storage(), queue, s.storage_mount_root, tools=tools, slots=slots,
-                        qc_fps=s.pad_qc_fps, timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds)
+                        qc_fps=s.pad_qc_fps, timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds,
+                        pivot_threads=s.ffmpeg_threads, pivot_max_bytes=s.pivot_max_bytes)
         threading.Thread(target=sender.run_forever, args=(stop,), name=f"send-{i}", daemon=True).start()
 
 

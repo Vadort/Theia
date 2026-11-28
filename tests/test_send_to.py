@@ -80,6 +80,9 @@ class FakeTools:
         w = lambda name, text: open(os.path.join(work, name), "w").write(text)
         if kind == "loudness":
             w("src_r128.txt", R128.format(s=self.src_loudness, i=self.src_loudness, lra=5, tp=self.src_tp))
+        elif kind == "transcode" and os.path.basename(args[-1]).startswith("pivot."):   # format pivot produit
+            self.calls[-1] = "pivot"
+            open(args[-1], "wb").write(b"PIVOT-PRODUIT")
         elif kind == "transcode":
             for f in ["v.m2v", *[f"a{t}.wav" for t in range(1, 9)]]:
                 w(f, "x")
@@ -533,31 +536,52 @@ def _failed_pad(client, Session, queue, root, ids, login_op, filename="a.mxf"):
     return r.json()["id"]
 
 
-def test_force_pivot_creates_distinct_job_copying_pivot_without_transcoding(env):
+def test_force_pivot_produces_pivot_when_missing_then_delivers(env):
+    """Sans pivot déjà généré, « Envoyer quand même » ne bloque pas : la nouvelle tâche produit le format pivot des
+    Paramètres dans le dossier temporaire du stockage, puis le livre ; l'envoi en échec est conservé."""
     client, Session, queue, folders, login, login_op, root, ids = env
     sid = _failed_pad(client, Session, queue, root, ids, login_op)
     h = login_op()
     failed = next(x for x in client.get("/sends", headers=h).json()["items"] if x["id"] == sid)
-    assert failed["can_retry"] and not failed["can_force_pivot"] and "aucun format pivot" in failed["force_pivot_info"]
-    r = client.post(f"/sends/{sid}/force-pivot", headers=h, json={})
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "no_pivot"
-    _pivot(Session, ids["asset"])
-    failed = next(x for x in client.get("/sends", headers=h).json()["items"] if x["id"] == sid)
-    assert failed["can_force_pivot"] and "MXF OP1a" in failed["force_pivot_info"]
+    assert failed["can_retry"] and failed["can_force_pivot"] and "produit pendant l'envoi" in failed["force_pivot_info"]
     r = client.post(f"/sends/{sid}/force-pivot", headers=h, json={})
     assert r.status_code == 201, r.text
     forced = r.json()
     assert forced["id"] != sid and forced["kind"] == "pivot" and forced["forced_from"] == sid and forced["filename"] == "a.mxf"
     tools = FakeTools()
-    store = Store({"originals/jt": ORIGINAL, "derivatives/jt/pivot.mxf": b"PIVOT-MXF" * 100})
-    sender(Session, queue, root, store=store, tools=tools).run_once()
+    sender(Session, queue, root, tools=tools).run_once()
     j = job(Session, forced["id"])
-    assert j.status == "done" and j.mode == "pivot" and "sans contrôle PAD" in j.detail and "vérifié" in j.detail
-    assert tools.calls == []                                                     # aucun transcodage, aucun contrôle
-    assert ply_file(root, ids, "a.mxf").read_bytes() == b"PIVOT-MXF" * 100 and leftovers(root, ids) == []
+    assert j.status == "done" and j.mode == "pivot" and "format pivot livré" in j.detail and "vérifié" in j.detail, j.error
+    assert tools.calls == ["pivot"]                                              # production du pivot, aucun contrôle PAD
+    assert ply_file(root, ids, "a.mxf").read_bytes() == b"PIVOT-PRODUIT" and leftovers(root, ids) == []
     assert job(Session, sid).status == "failed"                                  # l'envoi en échec est conservé
     listed = {x["id"]: x for x in client.get("/sends", headers=h).json()["items"]}
-    assert listed[forced["id"]]["kind"] == "pivot" and listed[forced["id"]]["mode"] == "pivot"
+    assert listed[forced["id"]]["kind"] == "pivot" and listed[forced["id"]]["status"] == "done"
+
+
+def test_force_pivot_copies_ready_pivot_without_transcoding(env):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    _pivot(Session, ids["asset"])
+    sid = _failed_pad(client, Session, queue, root, ids, login_op, filename="r.mxf")
+    failed = next(x for x in client.get("/sends", headers=login_op()).json()["items"] if x["id"] == sid)
+    assert "déjà produit" in failed["force_pivot_info"]
+    forced = client.post(f"/sends/{sid}/force-pivot", headers=login_op(), json={}).json()
+    tools = FakeTools()
+    store = Store({"originals/jt": ORIGINAL, "derivatives/jt/pivot.mxf": b"PIVOT-MXF" * 100})
+    sender(Session, queue, root, store=store, tools=tools).run_once()
+    assert job(Session, forced["id"]).status == "done" and tools.calls == []        # simple copie
+    assert ply_file(root, ids, "r.mxf").read_bytes() == b"PIVOT-MXF" * 100
+
+
+def test_force_pivot_failure_visible(env):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    sid = _failed_pad(client, Session, queue, root, ids, login_op, filename="e.mxf")
+    forced = client.post(f"/sends/{sid}/force-pivot", headers=login_op(), json={}).json()
+    sender(Session, queue, root, tools=FakeTools(fail={"transcode": "ffmpeg : Invalid data found"})).run_once()
+    j = job(Session, forced["id"])
+    assert j.status == "failed" and "production du format pivot impossible" in j.error and not ply_file(root, ids, "e.mxf").exists()
+    listed = {x["id"]: x for x in client.get("/sends", headers=login_op()).json()["items"]}
+    assert listed[forced["id"]]["can_retry"] and not listed[forced["id"]]["can_force_pivot"]   # relançable, pas re-forçable
 
 
 def test_force_pivot_and_retry_stay_distinct(env):

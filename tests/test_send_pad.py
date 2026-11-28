@@ -160,7 +160,7 @@ def world(ctx, tmp_path):
         sid, fid = st.id, folder.id
     (root / str(sid)).mkdir(parents=True)
 
-    def send(path, filename):
+    def send(path, filename, kind="pad"):
         from mam.send import LocalTools, Sender
         size = os.path.getsize(path)
         with Session() as s:
@@ -169,7 +169,7 @@ def world(ctx, tmp_path):
                       duration_seconds=pad.duration_of(_probe(str(path))))
             s.add(a)
             s.flush()
-            j = SendJob(asset_id=a.id, storage_id=sid, filename=filename, status="pending")
+            j = SendJob(asset_id=a.id, storage_id=sid, filename=filename, status="pending", kind=kind)
             s.add(j)
             s.commit()
             jid = j.id
@@ -254,3 +254,30 @@ def test_every_pad_job_accepted_by_the_launcher(monkeypatch, chans):
                     output_dir={"storage_id": sid, "path": f"Antenne/.theia-send-{send}"})
         launcher.validate(job)                                                   # lève HTTPException 422 sinon
         assert len(args) <= 256 and max(map(len, args)) <= 8192, name
+
+
+@needs_tools
+def test_force_pivot_produces_pivot_with_real_ffmpeg_and_delivers(world, media):
+    """« Envoyer quand même » d'un média non conforme PAD (hors gamut) : le format pivot (MXF XDCAM HD422 par défaut) est
+    produit pendant l'envoi et livré, sans blocage PAD."""
+    send, ply = world
+    job, dest = send(media / "hot.mp4", "hot-pivot.mxf", kind="pivot")
+    assert job.status == "done", job.error
+    assert job.mode == "pivot" and "format pivot livré" in job.detail
+    probe = _probe(str(dest))
+    v = probe["streams"][0]
+    assert probe["format"]["format_name"] == "mxf" and v["codec_name"] == "mpeg2video" and (v["width"], v["height"]) == (1920, 1080)
+    assert _leftovers(ply) == []
+
+
+def test_pivot_production_job_accepted_by_the_launcher(monkeypatch):
+    from mam.launcher.main import JobIn, Launcher, Settings
+    from mam.pivot import PROFILES
+    from test_launcher import FakeBackend
+    monkeypatch.setenv("LAUNCHER_TOKEN", "x")
+    launcher = Launcher(FakeBackend(), Settings())
+    launcher.s.storage_host_root = "/srv/mam/storages"
+    for prof in PROFILES.values():
+        args = prof.args("/output/source.mp4", f"/output/pivot.{prof.extension}", "25/1", 2, 20 * 1024 ** 3, interlaced=True)
+        launcher.validate(JobIn(job_id=uuid.uuid4(), tool="ffmpeg", args=args, timeout_s=600,
+                                output_dir={"storage_id": str(uuid.uuid4()), "path": f"A/.theia-send-{uuid.uuid4()}"}))

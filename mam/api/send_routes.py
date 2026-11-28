@@ -33,7 +33,7 @@ from mam.config import get_settings
 from mam.models import Asset, SendJob, Storage
 from mam.permissions import Right, readable_folder_ids
 from mam.queue import TaskQueue, get_queue
-from mam.send import ACTIVE, available_pivot, default_filename, describe_delivery, destination, suggest_name, validate_filename
+from mam.send import ACTIVE, default_filename, pivot_plan, describe_delivery, destination, suggest_name, validate_filename
 from mam.storages.spec import SpecError, validate_subdir
 
 log = logging.getLogger(__name__)
@@ -111,8 +111,9 @@ class SendOut(BaseModel):
     kind: str = Field("pad", description="pad (livraison au profil PAD, contrôlée) | pivot (« Envoyer quand même » : format "
                                          "pivot tel quel, sans transcodage ni contrôle PAD)")
     forced_from: uuid.UUID | None = Field(None, description="envoi en échec à l'origine de cet envoi « pivot »")
-    can_force_pivot: bool = Field(False, description="« Envoyer quand même (format pivot) » possible (envoi PAD en échec, pivot prêt)")
-    force_pivot_info: str | None = Field(None, description="format pivot qui serait envoyé, ou raison de l'indisponibilité")
+    can_force_pivot: bool = Field(False, description="« Envoyer quand même (format pivot) » possible (envoi PAD en échec)")
+    force_pivot_info: str | None = Field(None, description="ce que livrera « Envoyer quand même » (pivot prêt, produit pendant "
+                                                            "l'envoi, ou original)")
 
 
 STATUS_LABELS = {"pending": "En attente", "processing": "En cours", "done": "Terminé", "failed": "En échec"}
@@ -124,10 +125,8 @@ def _out(db: Session, job: SendJob) -> SendOut:
     asset = db.get(Asset, job.asset_id)
     can_force, force_info = False, None
     if job.status == "failed" and (job.kind or "pad") == "pad" and asset is not None:
-        pivot = available_pivot(db, asset)
-        can_force = pivot is not None and storage is not None and storage.is_playout
-        force_info = (f"format pivot prêt : {pivot['label']}" + ("" if pivot["current"] else " (ancien format des paramètres)")
-                      if pivot else "aucun format pivot prêt pour ce média (à générer depuis sa fiche)")
+        can_force = storage is not None and storage.is_playout
+        force_info = pivot_plan(db, asset)["label"]
     return SendOut(kind=job.kind or "pad", forced_from=job.forced_from, can_force_pivot=can_force, force_pivot_info=force_info,
                    id=job.id, asset_id=job.asset_id, asset_title=asset.title if asset else None, storage_id=job.storage_id,
                    storage_name=storage.name if storage else None,
@@ -326,13 +325,13 @@ class ForcePivotIn(BaseModel):
 
 
 @router.post("/sends/{send_id}/force-pivot", response_model=SendOut, status_code=status.HTTP_201_CREATED,
-             responses={409: {"description": "envoi non en échec, aucun format pivot prêt (no_pivot), nom déjà présent (exists) "
-                                             "ou envoi identique actif (duplicate)"}})
+             responses={409: {"description": "envoi non en échec, nom déjà présent (exists) ou envoi identique actif (duplicate)"}})
 def force_pivot(send_id: uuid.UUID, body: ForcePivotIn, db: Annotated[Session, Depends(get_db)],
                 principal: Annotated[Principal, Depends(require_scope("upload"))],
                 must_mount: Annotated[bool, Depends(require_mount)]) -> SendOut:
-    """« Envoyer quand même (format pivot) » : nouvel envoi qui copie le format pivot déjà produit par Theia vers la même
-    destination, sans transcodage ni contrôle PAD. L'envoi en échec est conservé ; « Relancer » reste distinct."""
+    """« Envoyer quand même (format pivot) » : nouvel envoi qui livre le média au format pivot des Paramètres vers la même
+    destination — pivot déjà prêt copié, sinon produit pendant l'envoi (original conforme : livré tel quel) — sans le
+    blocage du profil PAD. L'envoi en échec est conservé ; « Relancer » reste distinct."""
     job = db.get(SendJob, send_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "envoi introuvable")
@@ -341,10 +340,7 @@ def force_pivot(send_id: uuid.UUID, body: ForcePivotIn, db: Annotated[Session, D
     if job.status != "failed" or (job.kind or "pad") != "pad":
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "not_failed",
                             "message": "« Envoyer quand même » s'applique à un envoi PAD en échec"})
-    pivot = available_pivot(db, asset)
-    if pivot is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "no_pivot",
-                            "message": "aucun format pivot prêt pour ce média : générez-le depuis sa fiche"})
+    pivot = pivot_plan(db, asset)
     stem = job.filename.rsplit(".", 1)[0] if "." in job.filename else job.filename
     try:
         filename = validate_filename(body.filename or f"{stem}.{pivot['extension']}")
@@ -353,7 +349,7 @@ def force_pivot(send_id: uuid.UUID, body: ForcePivotIn, db: Annotated[Session, D
     _check_name(db, storage, job.storage_subdir, filename, body.overwrite, must_mount)
     forced = SendJob(asset_id=asset.id, storage_id=storage.id, storage_subdir=job.storage_subdir, filename=filename,
                      overwrite=body.overwrite, status="pending", kind="pivot", forced_from=job.id, created_by=principal.user.id,
-                     detail=f"en attente : envoi du format pivot ({pivot['label']}), sans transcodage ni contrôle PAD")
+                     detail=f"en attente : {pivot['label']}")
     db.add(forced)
     db.commit()
     audit_event(db, "asset_send_forced_pivot", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),

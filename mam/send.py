@@ -75,6 +75,25 @@ def available_pivot(db: Session, asset: Asset) -> dict | None:
     return {"key": d.storage_key, "size": d.size_bytes, "extension": d.format or "mxf", "label": label, "current": current}
 
 
+def pivot_plan(db: Session, asset: Asset) -> dict:
+    """« Envoyer quand même » : ce que livrera l'envoi « format pivot ».
+    - copy : pivot du format courant (Paramètres) déjà prêt, copié tel quel ;
+    - produce : pivot à produire pendant l'envoi (original conforme : livré tel quel, sinon transcodage) ;
+    - original : aucun format pivot configuré, ou média qui n'est pas une vidéo : original tel quel."""
+    from mam.pivot import get_pivot_settings, profile as pivot_profile
+    prof = pivot_profile(get_pivot_settings(db)["profile"])
+    ext = asset.filename.rsplit(".", 1)[1].lower() if "." in asset.filename else "bin"
+    if prof is None or (asset.media_metadata or {}).get("detected_kind") != "video":
+        why = "aucun format pivot configuré" if prof is None else "le format pivot ne concerne que les vidéos"
+        return {"mode": "original", "key": asset.storage_key, "size": asset.size_bytes, "extension": ext,
+                "label": f"original tel quel ({why})", "profile": None}
+    ready = available_pivot(db, asset)
+    if ready and ready["current"]:
+        return {"mode": "copy", **ready, "label": f"format pivot {ready['label']} (déjà produit)", "profile": prof.id}
+    return {"mode": "produce", "key": asset.storage_key, "size": asset.size_bytes, "extension": prof.extension,
+            "label": f"format pivot {prof.label} (produit pendant l'envoi)", "profile": prof.id}
+
+
 def describe_delivery() -> dict:
     """Ce que produit un envoi (affiché avant l'envoi ; la conformité réelle est vérifiée pendant l'envoi)."""
     return {"profile": pad.PROFILE_ID, "label": pad.PROFILE_LABEL, "extension": "mxf",
@@ -243,7 +262,7 @@ def _read(work: str, name: str) -> str:
 class Sender:
     def __init__(self, session_factory, storage, queue, mount_root: str, require_mount: bool = True,
                  free_bytes=None, clock=time.monotonic, tools=None, slots=None, probe=None, qc_fps: float = 1.0,
-                 timeout: int = 86400, idle_timeout: int = 300):
+                 timeout: int = 86400, idle_timeout: int = 300, pivot_threads: int = 2, pivot_max_bytes: int = 20 * 1024 ** 3):
         self.session = session_factory
         self.storage = storage
         self.queue = queue
@@ -257,6 +276,8 @@ class Sender:
         self.qc_fps = qc_fps
         self.timeout = timeout
         self.idle_timeout = idle_timeout
+        self.pivot_threads = pivot_threads
+        self.pivot_max_bytes = pivot_max_bytes
 
     # Boucle -----------------------------------------------------------------------------------------
     def run_forever(self, stop: threading.Event, idle: float = 3.0) -> None:
@@ -392,7 +413,7 @@ class Sender:
         with self.session() as db:
             job = db.get(SendJob, job_id)
             job.progress, job.bytes_done = 100, size
-            what = "format pivot envoyé sans contrôle PAD, " if job.kind == "pivot" else ""
+            what = "format pivot livré, " if job.kind == "pivot" else ""
             self._finish(db, job, "done", f"terminé : {what}fichier présent sur « {published['storage']} » › {published['path']} "
                                           f"({size / 1024 ** 2:.1f} Mo, vérifié)")
         log.info("média livré au playout : fichier conforme présent à destination", extra={
@@ -423,10 +444,8 @@ class Sender:
             name, overwrite, subdir, filename = storage.name, job.overwrite, job.storage_subdir, job.filename
             key, size, src_name, duration = asset.storage_key, asset.size_bytes, asset.filename, asset.duration_seconds or 0
             storage_id, kind = storage.id, job.kind or "pad"
-            pivot = available_pivot(db, asset) if kind == "pivot" else None
-            if kind == "pivot":
-                if pivot is None:
-                    raise Fail("aucun format pivot prêt pour ce média : générez-le depuis sa fiche, puis renvoyez")
+            pivot = pivot_plan(db, asset) if kind == "pivot" else None
+            if pivot is not None and pivot["mode"] == "copy":
                 key, size = pivot["key"], pivot["size"]
         try:
             dest = destination(self.mount_root, storage_id, subdir, filename, self.require_mount)
@@ -457,13 +476,23 @@ class Sender:
                 raise Fail(f"écriture refusée sur « {name} » (droits du partage pour l'utilisateur 10001)") from None
             except OSError as exc:
                 raise Retry(f"stockage « {name} » injoignable ou en erreur : {exc.strerror or exc}") from None
-            need = size + SPACE_MARGIN if kind == "pivot" else size + 2 * pad.estimate_final_bytes(duration) + SPACE_MARGIN
+            if kind != "pivot":
+                need = size + 2 * pad.estimate_final_bytes(duration) + SPACE_MARGIN
+            elif pivot["mode"] == "produce":
+                from mam.pivot import profile as pivot_profile
+                need = size + pivot_profile(pivot["profile"]).estimate_bytes(duration) + SPACE_MARGIN
+            else:
+                need = size + SPACE_MARGIN
             if free < need:
                 raise Fail(f"espace insuffisant sur « {name} » : environ {need / 1024 ** 3:.1f} Go nécessaires pendant "
                            f"l'envoi (source, flux intermédiaires et fichier final), {free / 1024 ** 3:.1f} Go libres")
             try:
-                candidate = (self._copy_pivot(job_id, work, key, size, pivot) if kind == "pivot"
-                             else self._produce(job_id, work, key, size, src_name))
+                if kind != "pivot":
+                    candidate = self._produce(job_id, work, key, size, src_name)
+                elif pivot["mode"] == "produce":
+                    candidate = self._produce_pivot(job_id, work, key, size, src_name, pivot)
+                else:
+                    candidate = self._copy_pivot(job_id, work, key, size, pivot)
                 # 6. Publication : nom revérifié (jamais d'écrasement non confirmé), renommage atomique.
                 if os.path.lexists(dest) and not overwrite:
                     raise Fail(f"« {filename} » est apparu sur la destination pendant l'envoi : fichier existant "
@@ -489,9 +518,9 @@ class Sender:
         return published
 
     def _copy_pivot(self, job_id: uuid.UUID, work: str, key: str, size: int, pivot: dict) -> str:
-        """« Envoyer quand même » : copie du format pivot déjà produit (aucun transcodage, aucun contrôle PAD)."""
+        """« Envoyer quand même » : copie du format pivot déjà produit, ou de l'original quand aucun pivot ne s'applique."""
         target = os.path.join(work, f"pivot.{pivot['extension']}")
-        self._step(job_id, f"copie du format pivot ({pivot['label']}) vers le stockage, sans transcodage", 1, bytes_total=size,
+        self._step(job_id, f"copie vers le stockage : {pivot['label']}", 1, bytes_total=size,
                    mode="pivot", source="pivot", source_label=pivot["label"])
         last = [self.clock()]
 
@@ -511,6 +540,63 @@ class Sender:
         if size and os.path.getsize(target) != size:
             raise Retry(f"copie incomplète : {os.path.getsize(target)} octets sur {size}")
         self._step(job_id, bytes_done=os.path.getsize(target))
+        return target
+
+    def _produce_pivot(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str, pivot: dict) -> str:
+        """« Envoyer quand même » sans pivot prêt : le format pivot des Paramètres est produit dans le dossier temporaire
+        du stockage (conteneur FFmpeg dédié, une place des 8), puis livré. Original déjà conforme : livré tel quel."""
+        from mam.pivot import profile as pivot_profile
+        prof = pivot_profile(pivot["profile"])
+        out = self.tools.prefix(work)
+        ext = re.sub(r"[^a-z0-9]", "", src_name.rsplit(".", 1)[1].lower())[:8] if "." in src_name else ""
+        src = os.path.join(work, f"source.{ext or 'bin'}")
+        self._step(job_id, "copie de la source vers le stockage de playout", 1, bytes_total=size, mode="pivot",
+                   source="pivot", source_label=pivot["label"])
+        last = [self.clock()]
+
+        def progress(done: int) -> None:
+            if self.clock() - last[0] >= PROGRESS_SECONDS:
+                last[0] = self.clock()
+                self._step(job_id, progress=1 + 14 * done / max(size, 1), bytes_done=done)
+        try:
+            with open(src, "wb") as fh:
+                self.storage.download(key, _Writer(fh, progress))
+                fh.flush()
+                os.fsync(fh.fileno())
+        except ObjectNotFound:
+            raise Fail("fichier original introuvable dans Theia") from None
+        except StorageError as exc:
+            raise Retry(f"lecture de l'original impossible : {exc}") from None
+        if os.path.getsize(src) != size:
+            raise Retry(f"copie incomplète : {os.path.getsize(src)} octets sur {size}")
+        self._step(job_id, "analyse de la source", 15, bytes_done=size)
+        try:
+            info = self.probe(src)
+        except Exception as exc:
+            raise Fail(f"source illisible : {exc}") from None
+        check = prof.conformance(info)
+        if check.conform:                                  # original déjà au format pivot : aucun transcodage
+            self._step(job_id, f"original déjà au format pivot {prof.label} : livré sans transcodage", 90)
+            return src
+        video = pad.video_stream(info) or {}
+        duration = pad.duration_of(info)
+        target = os.path.join(work, f"pivot.{prof.extension}")
+        try:
+            self._run(job_id, "ffmpeg", prof.args(f"{out}/{os.path.basename(src)}", f"{out}/pivot.{prof.extension}",
+                                                  video.get("r_frame_rate"), self.pivot_threads, self.pivot_max_bytes,
+                                                  interlaced=check.interlaced),
+                      work, f"production du format pivot ({prof.label}) vers le stockage de playout", 15, 95, duration)
+        except ToolError as exc:
+            raise Fail(f"production du format pivot impossible : {exc}") from None
+        if not os.path.exists(target) or os.path.getsize(target) == 0:
+            raise Fail("production du format pivot : aucun fichier produit")
+        if os.path.getsize(target) >= self.pivot_max_bytes:
+            raise Fail(f"format pivot tronqué : limite PIVOT_MAX_BYTES ({self.pivot_max_bytes}) atteinte")
+        try:
+            self.probe(target)                             # fichier produit lisible (pas de fichier partiel livré)
+        except Exception as exc:
+            raise Fail(f"format pivot produit illisible : {exc}") from None
+        os.remove(src)
         return target
 
     def _produce(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str) -> str:
@@ -553,9 +639,9 @@ class Sender:
         # 3. Sonie de la source (mixage principal) : gain linéaire nécessaire, ou refus (correction impossible).
         try:
             self._run(job_id, "ffmpeg", pad.loudness_args(src_in, out, info, "src_r128"), work,
-                      "mesure de la sonie de la source (EBU R 128)", 15, 20, duration)
+                      "mesure du niveau sonore de la source (EBU R 128)", 15, 20, duration)
         except ToolError as exc:
-            raise Fail(f"mesure de la sonie impossible : {exc}") from None
+            raise Fail(f"mesure du niveau sonore impossible : {exc}") from None
         loud_src = pad.parse_r128(_read(work, "src_r128.txt"))
         gain, refusal = pad.loudness_gain(loud_src, duration)
         if refusal:
@@ -641,7 +727,7 @@ class Sender:
         sample = 0 if duration <= pad.SHORT_MAX_SECONDS else self.qc_fps      # programme court : toutes les images
         try:
             self._run(job_id, "ffmpeg", pad.qc_args(path_in, out, probe, sample), work,
-                      "contrôle des niveaux vidéo (EBU R 103) et de la sonie (EBU R 128)", lo + 2, hi, duration)
+                      "contrôle des niveaux vidéo (EBU R 103) et du niveau sonore (EBU R 128)", lo + 2, hi, duration)
         except ToolError as exc:
             raise Fail(f"contrôle de conformité impossible : {exc}") from None
         gamut = pad.parse_gamut(_read(work, "qc_gamut.txt"), sample)
