@@ -198,3 +198,15 @@ def test_inherited_and_frozen_mounts_are_remounted(ctx, tmp_path):
     assert calls == ["umount", "mount"]
     with Session() as s:
         assert s.get(Storage, sid).state == "mounted" and s.get(Storage, sid).access == "rw"
+
+
+def test_mount_table_detects_mounts_without_touching_the_share(monkeypatch, tmp_path):
+    """Un montage figé ne répond pas à stat : la détection lit la table du noyau, jamais le partage."""
+    from mam.storages import mounter
+    table = tmp_path / "mounts"
+    table.write_text("//nas/partage /storages/abc cifs rw 0 0\nnas:/v /storages/with\\040space nfs rw 0 0\n")
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda p, *a, **k: real_open(table, *a, **k) if p == "/proc/self/mounts" else real_open(p, *a, **k))
+    monkeypatch.setattr(mounter.os.path, "ismount", lambda p: (_ for _ in ()).throw(AssertionError("stat interdit")))
+    assert mounter.in_mount_table("/storages/abc") and mounter.in_mount_table("/storages/abc/")
+    assert mounter.in_mount_table("/storages/with space") and not mounter.in_mount_table("/storages/autre")

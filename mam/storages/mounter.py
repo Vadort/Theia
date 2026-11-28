@@ -114,6 +114,21 @@ def probe_access(path: str, read_only: bool) -> str | None:
     return value if value in ("rw", "ro", "wo", "none") else None
 
 
+def in_mount_table(path: str) -> bool:
+    """Point de montage d'après la table du noyau (/proc/self/mounts), sans accéder au partage : un montage CIFS/NFS
+    figé reste détecté (os.path.ismount, qui fait un stat, le croirait absent)."""
+    target = os.path.normpath(path)
+    try:
+        with open("/proc/self/mounts", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) > 1 and parts[1].replace("\\040", " ") == target:
+                    return True
+    except OSError:
+        return os.path.ismount(path)
+    return False
+
+
 def run_command(args: list[str], timeout: int) -> tuple[int, str]:
     try:
         p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -154,7 +169,7 @@ class TestIn(BaseModel):
 
 class Mounter:
     def __init__(self, session_factory, root: str, credentials_dir: str, runner: Callable = run_command,
-                 is_mount: Callable[[str], bool] = os.path.ismount, stat: Callable = statvfs_with_timeout,
+                 is_mount: Callable[[str], bool] = in_mount_table, stat: Callable = statvfs_with_timeout,
                  redis=None, access_probe: Callable[[str, bool], str | None] = probe_access, clock=time.time):
         self.session = session_factory
         self.root = root
@@ -231,7 +246,12 @@ class Mounter:
         if self.is_mount(path) and not self.unmount(path):
             self._set(s.id, state="error", state_message="ancien montage impossible à retirer (fichiers ouverts ?)")
             return
-        os.makedirs(path, mode=0o755, exist_ok=True)
+        try:
+            os.makedirs(path, mode=0o755, exist_ok=True)
+        except OSError as exc:                         # point de montage encore inaccessible (montage figé non retiré)
+            self._set(s.id, state="error", state_message=f"point de montage inaccessible ({exc.strerror}) ; nouvel essai automatique",
+                      mounted_revision=None)
+            return
         code, err = self.run(mount_command(spec, path, creds), MOUNT_TIMEOUT)
         if code != 0:
             self._set(s.id, state="error", state_message=explain(err, s.protocol), mounted_revision=None,
