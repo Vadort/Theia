@@ -1,0 +1,569 @@
+# Theia — installation et exploitation
+
+Ce guide décrit l'installation et l'exploitation de Theia **sur un serveur unique avec Docker Compose**. C'est
+le mode utilisé en production aujourd'hui, et celui que prend en charge `scripts/install.sh`. Pour un cluster
+Docker Swarm (plusieurs nœuds, secrets Swarm, Traefik), voir [deployment.md](deployment.md). Le détail fonctionnel
+de chaque domaine (API, droits, recherche, Send to…) est dans le [README](../README.md) : ce guide y renvoie au
+lieu de le recopier.
+
+Sommaire : [Prérequis](#1-prérequis) · [Architecture](#2-architecture-et-services) ·
+[Installation](#3-installation) · [Configuration](#4-configuration) · [Premier démarrage](#5-premier-démarrage) ·
+[Commandes](#6-lancement-arrêt-et-commandes-utiles) · [Stockages](#7-stockages-smb--nfs-et-stockages-ply) ·
+[Indexation et watch folders](#8-indexation-recherche-et-watch-folders) · [Jobs et transcodage](#9-jobs-et-transcodage) ·
+[Ingest SRT](#10-ingest-srt) · [Send to](#11-envoi-vers-une-destination-send-to) ·
+[Logs et supervision](#12-logs-et-supervision-facultatif) · [Mises à jour](#13-mises-à-jour-et-retour-arrière) ·
+[Sauvegardes](#14-sauvegarde-et-restauration) · [Secrets](#15-secrets) · [Dépannage](#16-dépannage) ·
+[Points manuels](#17-récapitulatif-des-points-à-configurer-à-la-main)
+
+---
+
+## 1. Prérequis
+
+| Élément | Exigence | Pourquoi |
+|---|---|---|
+| Système | Linux x86-64 (testé : Ubuntu 24.04) | montages SMB/NFS, propagation des montages |
+| Docker Engine | **≥ 26** (testé : 29.1) | montage d'un sous-dossier de volume dans les conteneurs FFmpeg |
+| Docker Compose | plugin v2 **≥ 2.24.4** | balise `!override` de `docker-compose.override.yml` |
+| Outils hôte | `openssl`, `curl`, `awk`, `ss`, `findmnt` (paquets de base) | script d'installation |
+| Modules noyau | `cifs` et `nfs` (Ubuntu : `linux-modules-extra-$(uname -r)` si absents) | stockages SMB / NFS |
+| Montages | point de montage contenant `STORAGE_HOST_ROOT` en propagation **shared** (défaut systemd) | les montages faits par storage-mounter sont vus par les autres services |
+| Ressources | 4 CPU, 8 Go de RAM, disque 30 Go **plus** les médias (minimum testé : 4 vCPU / 7,6 Go / 25 Go, tendu) | Elasticsearch, FFmpeg |
+| Réseau | port TCP de l'interface (défaut 8000) ouvert sur le réseau local ; UDP SRT seulement si l'ingest réseau est voulu | — |
+
+Le script lance au démarrage ces vérifications (`scripts/install.sh --check`, sans rien modifier). Il contrôle
+aussi l'espace libre, Elasticsearch posant deux seuils sur le remplissage du disque :
+
+- **90 %** : il n'alloue plus de nouveaux index (les logs du lendemain, par exemple) ;
+- **95 %** : il passe ses index **en lecture seule** (recherche et logs bloqués).
+
+La construction de l'image du transcoder demande environ 1 Go temporaire. Prévoir de la marge.
+
+Ubuntu, installation de Docker (manuelle, hors script) : https://docs.docker.com/engine/install/ubuntu/, puis
+`sudo usermod -aG docker $USER` et reconnexion.
+
+## 2. Architecture et services
+
+```
+navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au démarrage)
+                             │            │             │
+                         PostgreSQL     Redis        MinIO (S3)        Elasticsearch
+                       (vérité : assets, (files de    (originaux,       (index de recherche,
+                        droits, jobs)    tâches,       vignettes,        reconstructible ;
+                                         places FFmpeg) proxys, pivots)   logs si Kibana)
+                             ▲            ▲             ▲                  ▲
+   indexer (ffprobe, scans des stockages, surveillance)  search-sync (PostgreSQL → ES)
+   transcoder (vignettes, proxys H.264, pivots, envois Send to) ──▶ ffmpeg-launcher ──socket──▶ conteneurs FFmpeg
+   ingest (réception SRT, UDP)                                         (un par job, 8 au plus, supprimés à la fin)
+   storage-mounter (montages SMB/NFS sous STORAGE_HOST_ROOT, seul service privilégié)
+```
+
+| Service | Image (cible du Dockerfile) | Rôle | Port publié | Données |
+|---|---|---|---|---|
+| `postgres` | postgres:16-alpine | base, **source de vérité** | aucun | volume `mam_pgdata` |
+| `redis` | redis:7-alpine | files de tâches (AOF), places FFmpeg, cache | aucun | `mam_redisdata` |
+| `minio` | Chainguard MinIO | stockage objet S3 : originaux importés et dérivés | console 9001 (127.0.0.1) | `mam_miniodata` |
+| `elasticsearch` | elasticsearch 8.15.3 | recherche (index reconstructible) | aucun | `mam_esdata` |
+| `api` | `runtime` | API, interface web, `alembic upgrade head` au démarrage | **8000** | — |
+| `indexer` | `media` | ffprobe, scans et surveillance des stockages, rattrapage | aucun | — |
+| `search-sync` | `runtime` | outbox PostgreSQL → Elasticsearch | aucun | — |
+| `transcoder` | `media` | jobs vignette / proxy / pivot, envois Send to | aucun | `mam-ffmpeg-work` |
+| `ffmpeg-launcher` | `runtime` | seul accès au socket Docker ; crée les conteneurs FFmpeg | aucun | — |
+| `ingest` | `media` | réception SRT | UDP 9000-9003 (127.0.0.1 par défaut) | `mam_ingestwork` |
+| `storage-mounter` | `mounter` | montages SMB/NFS (CAP_SYS_ADMIN) | aucun | `mountercreds` (identifiants SMB) |
+| `kibana`, `filebeat` | facultatif (`docker-compose.logs.yml`) | consultation des logs | 5601 (127.0.0.1) | `filebeatdata` |
+| Grafana, Prometheus, exporters, Jaeger | facultatif (`docker-compose.monitoring.yml`) | supervision | 3000 (127.0.0.1) | `prometheusdata`, `grafanadata`… |
+
+Points structurants :
+
+- **Le nom de projet Compose doit être `mam`.** Les noms de volumes `mam_ingestwork` et `mam-ffmpeg-work`, et
+  l'image des jobs `mam-transcoder:latest`, sont fixes. Le script inscrit `COMPOSE_PROJECT_NAME=mam` dans
+  `.env`.
+- **Les fichiers de travail n'ont pas d'état local durable.** Les médias et dérivés vont dans MinIO (ou restent
+  sur leur stockage SMB/NFS d'origine), les états dans PostgreSQL. Elasticsearch et Redis se reconstruisent ou
+  se rattrapent depuis PostgreSQL.
+- **Le conteneur FFmpeg d'un job n'a aucun réseau.** Il est non root, en lecture seule, et ne monte que le dossier
+  de ce job.
+
+## 3. Installation
+
+### 3.1 Avec le script (recommandé)
+
+```bash
+git clone <URL_DU_DÉPÔT> /opt/mam && cd /opt/mam     # ou copie de l'archive du dépôt
+scripts/install.sh --check                            # prérequis seulement, aucune modification
+scripts/install.sh                                     # installation (questions éventuelles : --yes pour les éviter)
+```
+
+Options (validées ; aucune n'accepte de secret) :
+
+| Option | Défaut | Effet (variable de `.env`) |
+|---|---|---|
+| `--api-bind ADRESSE` | `0.0.0.0` | adresse d'écoute de l'interface (`MAM_API_BIND`) ; `127.0.0.1` = poste local seulement |
+| `--api-port PORT` | `8000` | port de l'interface (`MAM_API_PORT`) |
+| `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
+| `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
+| `--ffmpeg-max N` | `2` | conteneurs FFmpeg simultanés, 1 à 8 (`FFMPEG_MAX_CONTAINERS`) |
+| `--ingest-bind ADRESSE` | `127.0.0.1` | écoute SRT (`INGEST_BIND`) ; `0.0.0.0` pour recevoir du réseau |
+| `--ingest-ports MIN-MAX` | `9000-9003` | plage UDP SRT (`INGEST_PORT_MIN`/`MAX`) |
+| `--public-host HÔTE` | IP détectée | adresse affichée aux émetteurs SRT (`INGEST_PUBLIC_HOST`) |
+| `--with-logs` | non | Kibana + Filebeat, comptes et tableau de bord créés |
+| `--with-monitoring` | non | Grafana, Prometheus, exporters (implique `--with-logs`) |
+| `--no-build` / `--no-start` | — | sans reconstruction / configuration seule |
+
+Étapes affichées par le script :
+
+1. **Prérequis.**
+2. **`.env`** : créé depuis `.env.example` (droits 600). Chaque valeur `change-me…` reçoit un secret aléatoire
+   distinct (`openssl rand`), et `DATABASE_URL` est construite avec le mot de passe généré. Les secrets ne sont
+   jamais affichés.
+3. **`docker-compose.override.yml`** : l'API est publiée ; la console MinIO, Kibana et Grafana restent sur
+   127.0.0.1.
+4. **Dossier des stockages**, avec contrôle de la propagation.
+5. **Construction des images** : 10 à 20 min au premier passage, bmx compris.
+6. **Démarrage** : les migrations sont appliquées par l'API. Avec les logs, les comptes Elasticsearch sont
+   créés avant Kibana.
+7. **Vérification** : `/health`, `/ready`, services en marche, page de première configuration.
+
+**Réexécution sans risque** :
+
+- un `.env` existant n'est jamais réécrit : seules les variables apparues depuis dans `.env.example` sont
+  ajoutées ;
+- un override sans la marque `# Généré par scripts/install.sh` n'est jamais remplacé ;
+- les volumes et les données sont conservés ;
+- le script refuse de créer un `.env` neuf si le volume `mam_pgdata` existe déjà, car le mot de passe de la base
+  serait perdu.
+
+**Le script ne fait pas** : installer Docker, ouvrir le pare-feu, déclarer des stockages, créer des comptes ni
+planifier les sauvegardes. Voir [§ 17](#17-récapitulatif-des-points-à-configurer-à-la-main).
+
+Tests du script : `tests/test_install_script.py`. Ils couvrent les prérequis, les secrets, l'idempotence, les
+refus et les ports publiés (validés par `docker compose config`). Ils s'exécutent avec un faux démon Docker :
+une installation complète sur un serveur vierge reste à vérifier sur une machine de test.
+
+### 3.2 Installation manuelle (équivalent)
+
+```bash
+cp .env.example .env && chmod 600 .env
+# remplacer CHAQUE valeur change-me… par un secret : openssl rand -hex 24
+# DATABASE_URL=postgresql+psycopg://mam:<POSTGRES_PASSWORD>@postgres:5432/mam
+# ajouter : COMPOSE_PROJECT_NAME=mam, DOCKER_GID=$(stat -c %g /var/run/docker.sock), STORAGE_HOST_ROOT=/srv/mam/storages
+sudo mkdir -p /srv/mam/storages
+docker compose build && docker compose up -d
+```
+
+Sans override, `docker-compose.yml` publie l'API sur `0.0.0.0:8000` et la console MinIO sur `0.0.0.0:9001`.
+Restreindre la console MinIO dans un override, comme le fait le script.
+
+## 4. Configuration
+
+### 4.1 Fichiers
+
+| Fichier | Versionné | Contenu |
+|---|---|---|
+| `.env` | **non** (secrets, 600) | toutes les variables, lues par Compose et par les services (`env_file`) |
+| `.env.example` | oui | référence commentée de chaque variable, valeurs de développement |
+| `docker-compose.yml` | oui | pile de base |
+| `docker-compose.logs.yml` / `docker-compose.monitoring.yml` | oui | logs (Kibana) / supervision (Grafana), facultatifs |
+| `docker-compose.override.yml` | **non** | spécifique au serveur : ports publiés |
+| `COMPOSE_FILE` (dans `.env`) | — | liste des fichiers chargés par chaque `docker compose …`, séparés par `:` |
+
+Après une modification de `.env`, recréer les services concernés : `docker compose up -d <service>`. Un simple
+`restart` ne relit pas `.env`.
+
+### 4.2 Ports
+
+| Port | Service | Exposition par défaut (script) |
+|---|---|---|
+| 8000/tcp (`MAM_API_PORT`) | interface web + API (`/docs` si `API_DOCS_ENABLED=true`) | réseau (`MAM_API_BIND`), **sans TLS** |
+| 9001/tcp | console MinIO | 127.0.0.1 |
+| 9000-9003/udp | ingest SRT | 127.0.0.1 (`INGEST_BIND`) |
+| 5601/tcp | Kibana (facultatif) | 127.0.0.1 |
+| 3000/tcp | Grafana (facultatif) | 127.0.0.1 |
+| 9090/tcp | Prometheus (facultatif) | 127.0.0.1 |
+
+Aucun port de données (PostgreSQL, Redis, S3, Elasticsearch) n'est publié. Pour exposer Kibana ou Grafana au
+réseau local, ajouter dans l'override `kibana: {ports: !override ["0.0.0.0:5601:5601"]}`, retirer la ligne de
+marque pour que le script ne régénère plus le fichier, et **ne jamais rediriger ces ports vers Internet**.
+L'exposition sur Internet demande TLS : voir le routage Traefik de [deployment.md](deployment.md).
+
+### 4.3 Chemins
+
+| Chemin | Où | Rôle |
+|---|---|---|
+| `STORAGE_HOST_ROOT` (`/srv/mam/storages`) | hôte | un sous-dossier par stockage monté (`<id>`) ; vu en `/storages` par les services |
+| volume `mam-ffmpeg-work` → `/work` | transcoder, conteneurs FFmpeg | dossiers temporaires des jobs (supprimés à la fin) |
+| volume `mam_ingestwork` → `/ingest` | ingest | enregistrements SRT en cours |
+| `~/mam-backups` (`BACKUP_DIR`) | hôte | sauvegardes (`scripts/backup.sh`) |
+| `/var/run/docker.sock` | ffmpeg-launcher (et Filebeat) | création des conteneurs FFmpeg |
+
+### 4.4 Variables d'environnement principales
+
+La liste complète, commentée, est dans `.env.example`.
+
+**Secrets** (générés par le script, à conserver en lieu sûr) :
+
+| Variable | Usage |
+|---|---|
+| `POSTGRES_PASSWORD` (et dans `DATABASE_URL`) | base PostgreSQL |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | compte racine MinIO, utilisé par les services |
+| `ES_PASSWORD` | compte `elastic` |
+| `LAUNCHER_TOKEN` | transcoder ↔ ffmpeg-launcher (obligatoire) |
+| `MOUNTER_TOKEN` | api ↔ storage-mounter (obligatoire) |
+| `KIBANA_*`, `FILEBEAT_PASSWORD` | logs (si `--with-logs`) |
+| `GRAFANA_*`, `ES_MONITOR_PASSWORD`, `PG_MONITOR_PASSWORD` | supervision |
+
+**Réglages courants** :
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `MAM_ENV`, `LOG_LEVEL`, `LOG_FORMAT` | production, INFO, json | logs JSON sur stdout |
+| `API_DOCS_ENABLED` | `false` en production (script) | Swagger UI `/docs`, `/openapi.json` |
+| `MAX_UPLOAD_BYTES` | 500 Mo | taille maximale d'un import par l'interface |
+| `SESSION_TTL_SECONDS`, `SESSION_IDLE_SECONDS` | 12 h, 1 h | sessions |
+| `PASSWORD_MIN_LENGTH` | 12 | mots de passe |
+| `FFMPEG_MAX_CONTAINERS` | 2 | conteneurs FFmpeg simultanés (**8 au maximum**, une valeur supérieure est ramenée à 8) |
+| `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | 1 / 768m | ressources par conteneur de job |
+| `FFMPEG_NVENC` | auto | NVENC si un GPU NVIDIA est réellement utilisable, sinon libx264 |
+| `PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET` | 720, 28, veryfast | proxys (toujours H.264 / MP4) |
+| `PIVOT_MAX_BYTES`, `PIVOT_MIN_FREE_BYTES` | 20 Gio, 5 Gio | format pivot |
+| `SEND_CONCURRENCY`, `PAD_QC_FPS` | 2, 1 | envois Send to |
+| `STORAGE_STABLE_SECONDS` | 60 | délai de stabilité avant d'indexer un fichier (copie terminée) |
+| `STORAGE_MEDIA_EXTENSIONS`, `STORAGE_SCAN_MAX_FILES`, `STORAGE_MAX_STORAGES` | voir `.env.example` | indexation des stockages |
+| `INGEST_*` | voir § 10 | ingest SRT |
+| `SEARCH_BACKEND` | elasticsearch | `postgres` = recherche SQL seule |
+| `ES_JAVA_OPTS`, `ES_MEMORY` | 512 Mo, 1,5 Go | mémoire Elasticsearch |
+| `INDEXER_*`, `TRANSCODER_*`, `SEARCH_SYNC_*` (CPUS / MEMORY) | voir `.env.example` | limites des conteneurs |
+
+Le détail de chaque variable se trouve dans le [README, « Variables d'environnement »](../README.md#variables-denvironnement).
+
+## 5. Premier démarrage
+
+1. Ouvrir `http://IP_DU_SERVEUR:8000/`. Tant qu'aucun administrateur n'existe, l'interface redirige vers la
+   **page de configuration** (`#/setup`). Y créer le compte administrateur initial, avec 12 caractères minimum.
+   La page se ferme dès qu'un administrateur existe. **Aucun compte par défaut** n'est créé, et aucun mot de passe
+   connu n'existe.
+   - Hors navigateur : `docker compose exec api python -m mam.cli create-user <email> --admin`. Le mot de passe
+     est demandé de façon interactive.
+2. **Utilisateurs, groupes** (Administration) : créer les comptes nominatifs.
+3. **Dossiers** : créer l'arborescence et définir les droits (Interdit / Lecture seule / Modification, hérités par
+   les sous-dossiers).
+4. **Paramètres** : choisir le format pivot (défaut MXF XDCAM HD422, voir § 9).
+5. **Stockage** : déclarer les partages SMB/NFS (§ 7).
+
+## 6. Lancement, arrêt et commandes utiles
+
+Toutes les commandes se lancent depuis le dossier d'installation. `COMPOSE_FILE`, dans `.env`, inclut les
+fichiers facultatifs.
+
+```bash
+docker compose up -d                       # démarrer / appliquer une modification de configuration
+docker compose stop                        # arrêter (données conservées)
+docker compose ps                          # état et santé
+docker compose logs -f api transcoder      # logs (JSON) d'un ou plusieurs services
+curl -s http://127.0.0.1:8000/health       # vivant
+curl -s http://127.0.0.1:8000/ready        # dépendances prêtes (base, Redis, stockage objet)
+docker ps --filter label=mam.ffmpeg-job    # conteneurs FFmpeg de jobs en cours (8 au plus)
+
+docker compose exec api python -m mam.cli reconcile             # remettre en file les éléments bloqués
+docker compose exec api python -m mam.cli reindex               # reconstruire l'index de recherche
+docker compose exec api python -m mam.cli reindex --repair      # réparer l'index en place
+docker compose exec api python -m mam.cli reprobe --dry-run     # médias indexés sans type détecté
+docker compose exec api python -m mam.cli openapi -o /tmp/openapi.json
+docker compose exec api alembic current                         # version du schéma
+```
+
+`docker compose down` retire les conteneurs mais garde les volumes. **`docker compose down -v` supprime toutes
+les données** : base, médias MinIO, index. C'est irréversible.
+
+## 7. Stockages SMB / NFS et stockages `ply`
+
+Les stockages se déclarent **dans l'interface**, menu **Stockage** (administrateurs). Aucun fichier de
+configuration n'est à écrire, et les identifiants SMB ne doivent jamais être placés dans un fichier.
+
+Fonctionnement :
+
+- `storage-mounter` lit la configuration en base toutes les 10 s et monte chaque partage sous
+  `STORAGE_HOST_ROOT/<id>`, avec les options `nosuid,nodev,noexec,soft`, **en lecture seule par défaut**.
+- Les autres services voient les montages par propagation.
+- Le mot de passe SMB va de l'API au service de montage, qui le stocke dans son volume privé (fichier 0600). Il
+  n'est ni en base, ni dans les logs, ni réaffiché.
+
+| Champ du formulaire | SMB | NFS |
+|---|---|---|
+| Serveur / partage | `//nas1.local/videos` | `nas1.local:/export/videos` |
+| Authentification | compte + mot de passe (+ domaine) | aucune : l'export autorise l'**adresse IP du serveur Theia** (`sec=sys`) |
+| Droits sur les fichiers | ceux du compte SMB | lisibles (et inscriptibles si écriture) par l'**UID 10001** ou par tous |
+| Accès | lecture seule (défaut) ou écriture | idem |
+| Utilisation | **Indexé** (médiathèque) ou **Playout (`ply`)** | idem |
+
+Exemple d'export NFS côté serveur de fichiers (`/etc/exports`), en remplaçant l'IP par celle du serveur Theia :
+
+```
+/export/videos  192.168.1.3(ro,sync,no_subtree_check,all_squash,anonuid=10001,anongid=10001)
+```
+
+- **Tester avant d'enregistrer** : le bouton « Tester » monte le partage dans un dossier temporaire, vérifie la
+  lecture (et l'écriture si demandé), puis démonte. Le message d'erreur est explicite : identifiants refusés,
+  serveur injoignable, partage introuvable…
+- **Droits constatés** : affichés sur la carte du stockage (`rw`, `ro`, `wo`, `none`). Ce sont ceux de l'UID
+  10001, mesurés à chaque montage puis toutes les heures.
+- **Stockage `ply` (playout)** : destination des envois Send to (§ 11). Il n'est **jamais indexé ni surveillé**,
+  doit être monté **en écriture**, et ne peut pas recevoir d'ingest.
+- **Suppression** : possible seulement une fois le stockage **déconnecté**, en tapant le mot `Supprimer`. Les
+  médias indexés depuis ce stockage sont retirés de Theia, mais **aucun fichier n'est supprimé sur le partage**.
+- Serveurs de **test** SMB/NFS, jamais en production : `docker-compose.storage-test.yml`. Voir le README.
+
+Détails : [README, « Stockages SMB/NFS »](../README.md#stockages-smbnfs).
+
+## 8. Indexation, recherche et watch folders
+
+- **Import direct** : bouton « Déposer » de l'interface ou `POST /assets` (jusqu'à `MAX_UPLOAD_BYTES`). Le
+  fichier va dans MinIO, puis le job d'indexation (ffprobe : type, durée, dimensions…) et les dérivés suivent.
+- **Indexation en place d'un stockage** : « Indexer maintenant » ou intervalle périodique.
+  - L'original reste sur le partage ; seuls la vignette, le proxy et le pivot vont dans MinIO.
+  - La clé unique (stockage + chemin) empêche tout doublon.
+  - Un fichier disparu est marqué « absent du stockage », jamais supprimé.
+  - Un stockage non monté n'est jamais scanné : une coupure ne passe pas pour une suppression.
+- **Watch folder** : la **surveillance d'un stockage SMB/NFS** (« Activer la surveillance » sur sa carte).
+  - Un scan initial est lancé, puis des scans périodiques (`watch_interval_seconds`, 60 s minimum, défaut
+    120 s), car inotify ne voit pas les écritures des autres clients d'un partage réseau.
+  - Un fichier n'est indexé qu'après deux observations identiques (taille et date) espacées de
+    `STORAGE_STABLE_SECONDS` : un fichier en cours de copie n'est jamais ingéré.
+  - Après une reconnexion, un scan de réconciliation est lancé.
+  - Theia **ne déplace, ne renomme ni ne marque jamais** les fichiers source : le suivi est en base.
+- **Point à configurer à la main** : il n'existe **pas de watch folder sur un simple dossier local** de l'hôte.
+  Pour en obtenir un, partager ce dossier en SMB ou NFS et le déclarer comme stockage. En production, aucun disque
+  local partagé n'est supposé.
+- **Recherche** : par l'API uniquement (Elasticsearch, analyse française, préfixe, accents et casse ignorés),
+  avec repli automatique en SQL si Elasticsearch est indisponible. Pour reconstruire l'index :
+  `python -m mam.cli reindex` (§ 6). Une réparation nocturne `--repair` est conseillée (§ 14).
+
+Détails : [README, « Surveillance (watch folder) »](../README.md#surveillance-watch-folder) et
+[« Recherche »](../README.md#recherche--synchronisation-vers-elasticsearch).
+
+## 9. Jobs et transcodage
+
+| Job | Déclenchement | Sortie |
+|---|---|---|
+| Indexation | après import / scan | métadonnées techniques (ffprobe) |
+| Vignette | après indexation | JPEG (`THUMBNAIL_WIDTH`) |
+| Proxy vidéo | après indexation | **toujours H.264 dans un MP4** (≤ `PROXY_MAX_HEIGHT`), lisible dans le navigateur ; NVENC si disponible |
+| Format pivot | automatique (option) ou « Générer le pivot » | profil de **Paramètres** : `mxf_xdcam_hd422` (défaut), `mxf_dnxhr_hq`, `mov_prores_422`, `none` |
+| Send to | fiche du média | voir § 11 |
+
+- **Limite globale : 8 conteneurs FFmpeg actifs au maximum**, tous workers confondus (places dans Redis).
+  - `FFMPEG_MAX_CONTAINERS` la réduit.
+  - Le lanceur la plafonne aussi selon le CPU et la mémoire du serveur. La valeur retenue est journalisée au
+    démarrage (`launcher_ready`).
+  - Les jobs excédentaires attendent dans la file.
+- **Conteneurs** : chaque conteneur est supprimé à la fin du job, qu'il réussisse ou échoue. Le statut, la
+  progression et l'erreur restent visibles dans la page **Jobs**.
+- **Relance** : depuis la page Jobs (clic droit, bouton ou clavier), ou depuis la fiche du média (« Relancer la
+  création du proxy / de la vignette »). Une relance ne crée jamais de doublon.
+- **Format pivot** : il n'y a pas de transcodage si l'original est déjà conforme au profil. Le format pivot est
+  distinct du format des proxys.
+- **GPU NVIDIA** : installer `nvidia-container-toolkit` sur l'hôte (manuel). La détection est automatique et
+  faite à chaque job ; le mode utilisé est affiché dans le job.
+- **Plus de débit** : augmenter `FFMPEG_MAX_CONTAINERS` (≤ 8) et `FFMPEG_CONTAINER_CPUS`, dans la limite du
+  serveur. `docker compose up -d --scale transcoder=N` ne dépasse jamais la limite globale.
+
+Détails : [README, « Jobs FFmpeg en conteneurs dédiés »](../README.md#jobs-ffmpeg-en-conteneurs-dédiés) et
+[« Format pivot »](../README.md#format-pivot).
+
+## 10. Ingest SRT
+
+Le menu **Ingest** déclare des sources SRT (mode listener, chiffrement obligatoire). Chaque source utilise un
+port de la plage `INGEST_PORT_MIN`–`INGEST_PORT_MAX` et un dossier cible. Le flux est enregistré sans réencodage,
+avec un proxy lisible pendant la réception, puis le média est versé dans la médiathèque.
+
+L'ingest peut écrire sur un stockage SMB/NFS non `ply`, en droits `rw` constatés.
+
+**Configuration manuelle** pour recevoir du réseau :
+
+- `--ingest-bind 0.0.0.0` (ou `INGEST_BIND=0.0.0.0` puis `docker compose up -d ingest`) ;
+- **ouvrir la plage UDP au pare-feu**, depuis les émetteurs seulement ;
+- `INGEST_PUBLIC_HOST` = adresse que les émetteurs doivent viser.
+
+Limites par enregistrement :
+
+- durée `INGEST_MAX_DURATION_SECONDS` : 12 h ;
+- taille `INGEST_MAX_BYTES` : 0, soit aucune limite ;
+- arrêt propre sous `INGEST_MIN_FREE_BYTES` d'espace libre.
+
+Détails : [README, « Ingest de flux SRT »](../README.md#ingest-de-flux-srt).
+
+## 11. Envoi vers une destination (Send to)
+
+Depuis la fiche d'un média, **Send to** livre le fichier sur un stockage **`ply`**, au profil **PAD HD**
+(CST-RT-040-TV v1.2 : MXF OP1a AS-10, XDCAM HD422 1080i25, 8 pistes PCM, contrôles EBU R 103 et EBU R 128).
+
+1. L'original est copié dans un dossier caché `.theia-send-<id>` du stockage de destination.
+2. Il est analysé ; s'il est déjà conforme, il est livré tel quel.
+3. Sinon, il est transcodé dans ce dossier (conteneur FFmpeg dédié et bmx), puis le fichier final subit un
+   contrôle complet.
+4. Le fichier est renommé de façon atomique **seulement s'il est conforme**. L'envoi passe à « Terminé » après
+   relecture du fichier à destination.
+
+Les envois sont suivis dans la page **Jobs**, section « Envois vers le playout (Send to) » :
+
+- étape et avancement ;
+- conformité, avec un **rapport téléchargeable** ;
+- erreurs ;
+- **Relancer** ;
+- sur un envoi refusé, **Envoyer quand même (format pivot)** : un nouvel envoi livre le média au format pivot des
+  Paramètres, et le produit pendant l'envoi s'il n'existe pas.
+
+Prérequis manuels :
+
+- un stockage SMB/NFS déclaré avec l'utilisation **Playout (`ply`)**, monté en écriture ;
+- le droit de dépôt sur le dossier rattaché à ce stockage.
+
+Un nom déjà présent n'est jamais écrasé sans confirmation.
+
+Détails : [README, « Send to »](../README.md#send-to-envoi-vers-le-playout).
+
+## 12. Logs et supervision (facultatif)
+
+Tous les services écrivent des logs JSON sur stdout (`docker compose logs`). Les mots de passe, jetons et
+contenus de fichiers n'y figurent jamais.
+
+| Composant | Activation | Accès |
+|---|---|---|
+| Kibana + Filebeat | `scripts/install.sh --with-logs`, ou à la main : `scripts/logs-setup.sh`, `docker compose up -d`, `scripts/logs-setup.sh --dashboard` | `http://127.0.0.1:5601`, compte `KIBANA_USER` (`mam-logs`) ; rétention `LOGS_RETENTION_DAYS` (7 j) |
+| Grafana, Prometheus, Alertmanager, Jaeger, exporters | `--with-monitoring`, ou `docker compose --profile setup run --rm observability-setup` puis `up -d` | `http://127.0.0.1:3000`, compte `admin` / `GRAFANA_ADMIN_PASSWORD` |
+
+Kibana et Grafana sont sur la boucle locale. Depuis un poste : `ssh -L 5601:127.0.0.1:5601 -L
+3000:127.0.0.1:3000 <serveur>`, ou bien exposition au réseau local par l'override (§ 4.2).
+
+Les notifications d'alerte (e-mail, webhook) se configurent à la main, par un fichier Alertmanager hors du
+dépôt (`ALERTMANAGER_CONFIG`). Détails : [README, « Logs »](../README.md#logs) et
+[« Supervision »](../README.md#supervision-grafana).
+
+## 13. Mises à jour et retour arrière
+
+```bash
+cd /opt/mam
+scripts/backup.sh                                  # 1. sauvegarde de la base (toujours avant une mise à jour)
+for s in api indexer transcoder ingest storage-mounter; do docker tag mam-$s:latest mam-$s:pre-maj; done   # 2. images de retour
+git pull                                           # 3. nouvelle version (ou copie de l'archive)
+scripts/install.sh --yes                           # 4. ajoute les variables nouvelles, reconstruit, redémarre
+```
+
+L'API applique les migrations à son démarrage (`alembic upgrade head`). Pendant une mise à jour :
+
+- les jobs en cours sont repris par la file après `TASK_VISIBILITY_TIMEOUT` ;
+- un envoi Send to interrompu recommence depuis le début.
+
+Préférer un moment sans envoi ni transcodage actif : page Jobs, ou
+`docker ps --filter label=mam.ffmpeg-job`.
+
+**Retour arrière** :
+
+1. Si la mise à jour a appliqué une migration (`alembic current` avant / après), la rétrograder **d'abord**, avec
+   la nouvelle image qui la connaît : `docker compose run --rm --no-deps api alembic downgrade <révision d'avant>`.
+2. Remettre les anciennes images : `docker tag mam-<s>:pre-maj mam-<s>:latest` pour chaque service, puis
+   `docker compose up -d --no-build`.
+3. À défaut (migration non réversible), restaurer la sauvegarde de la base (§ 14).
+
+**Disque** : chaque jeu d'images de retour occupe plusieurs Go. Supprimer les anciennes avec
+`docker image rm mam-<s>:<tag>`, puis `docker builder prune -f`.
+
+## 14. Sauvegarde et restauration
+
+Ce qu'il faut sauvegarder :
+
+| Donnée | Sauvegarde |
+|---|---|
+| PostgreSQL (source de vérité) | `scripts/backup.sh` : dump vérifié, rotation `BACKUP_RETENTION_DAYS` (7) |
+| Médias MinIO (originaux importés, dérivés) | `scripts/backup.sh --with-media` (archive du volume `mam_miniodata`) |
+| `.env` | **à copier à part** (gestionnaire de secrets) : sans lui, la base et MinIO sont inaccessibles |
+| Fichiers des stockages SMB/NFS | ceux du NAS (Theia ne les modifie jamais) |
+| Elasticsearch, Redis | non : reconstruits ou rattrapés depuis PostgreSQL |
+
+Planification (crontab de l'utilisateur d'exploitation) :
+
+```cron
+30 2 * * *  cd /opt/mam && scripts/backup.sh                                        >> ~/mam-backups/backup.log 2>&1
+45 3 * * 0  cd /opt/mam && scripts/backup.sh --with-media                           >> ~/mam-backups/backup.log 2>&1
+30 3 * * *  cd /opt/mam && docker compose exec -T api python -m mam.cli reindex --repair >> ~/mam-backups/reindex.log 2>&1
+```
+
+⚠ Copier `~/mam-backups` **hors du serveur** : une sauvegarde sur le même disque ne protège pas d'une panne.
+
+Restauration, application arrêtée :
+
+```bash
+docker compose stop api indexer transcoder search-sync ingest storage-mounter
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < ~/mam-backups/mam-pg-<date>.dump
+# médias (si nécessaire) :
+# docker run --rm -v mam_miniodata:/data -v ~/mam-backups:/b alpine sh -c 'tar xzf /b/mam-media-<date>.tar.gz -C /data'
+docker compose up -d
+docker compose exec api python -m mam.cli reindex
+```
+
+Tester régulièrement une restauration dans une base jetable (`docker run --rm postgres:16-alpine` puis
+`pg_restore`).
+
+## 15. Secrets
+
+- Ils sont uniquement dans `.env` (droits 600, ignoré par Git). Ils ne doivent jamais apparaître dans le dépôt,
+  les logs, les tickets ou la documentation.
+- Les mots de passe des utilisateurs de Theia sont hachés en base. Les tokens d'API sont affichés une seule fois,
+  hachés, révocables et expirent.
+- **Rotation** :
+  - `LAUNCHER_TOKEN`, `MOUNTER_TOKEN` : changer la valeur, puis `docker compose up -d`.
+  - `POSTGRES_PASSWORD` : la variable ne sert qu'à l'initialisation du volume. Changer d'abord le mot de passe
+    dans la base (`docker compose exec postgres psql -U mam -c "\password mam"`), puis `POSTGRES_PASSWORD` et
+    `DATABASE_URL` dans `.env`, puis `docker compose up -d`.
+  - `ES_PASSWORD` : `docker compose exec elasticsearch bin/elasticsearch-reset-password -u elastic -i`, puis `.env`
+    et `up -d`.
+  - `S3_SECRET_KEY` : compte racine MinIO, lu à son démarrage. Changer `.env`, puis
+    `docker compose up -d minio api indexer transcoder ingest`.
+  - Comptes des logs et de la supervision : relancer `scripts/logs-setup.sh` / `observability-setup` après
+    modification.
+- Swarm : secrets Swarm et rotation dans [deployment.md, § 8](deployment.md).
+
+## 16. Dépannage
+
+| Symptôme | Cause probable | Action |
+|---|---|---|
+| `LAUNCHER_TOKEN manquant dans .env` | `.env` absent ou incomplet | `scripts/install.sh` (ajoute les variables manquantes) |
+| api redémarre en boucle | base pas prête, migration en échec, MinIO injoignable | `docker compose logs api` ; `curl …/ready` |
+| `/ready` en 503 | une dépendance ne répond pas | le corps de la réponse nomme la dépendance ; `docker compose ps` |
+| recherche « indisponible », résultats en SQL | Elasticsearch arrêté, rouge, ou disque ≥ 95 % (lecture seule) | `docker compose logs elasticsearch` ; `df -h` ; libérer de l'espace, puis `reindex --repair` |
+| plus de logs du jour dans Kibana | disque ≥ 90 % (seuil d'Elasticsearch) | libérer de l'espace (images de retour, `docker builder prune -af`) |
+| jobs « en attente » sans fin | places FFmpeg toutes prises, ou lanceur en panne | page Jobs ; `docker ps --filter label=mam.ffmpeg-job` ; `docker compose logs ffmpeg-launcher` (valeur retenue `launcher_ready`) |
+| job en échec « délai » ou « mémoire » | ressources par conteneur trop faibles | `FFMPEG_CONTAINER_MEMORY` / `_CPUS`, puis « Relancer » |
+| stockage « erreur » : identifiants refusés / serveur injoignable | partage, compte, réseau | message sur la carte ; « Tester » ; `docker compose logs storage-mounter` |
+| stockage monté mais dossiers qui ne répondent plus | montage CIFS figé (service de montage recréé) | `docker compose restart storage-mounter` : les montages hérités sont refaits au démarrage |
+| `… is not a shared mount` au démarrage de storage-mounter | propagation privée sur `STORAGE_HOST_ROOT` | `sudo mount --make-rshared <point de montage>` (et l'inscrire dans fstab ou une unité systemd) |
+| stockage non proposé comme cible d'ingest | stockage `ply`, en lecture seule, ou droits ≠ `rw` | « Droits constatés » sur la carte ; droits de l'UID 10001 sur le partage |
+| Send to refusé « Niveaux vidéo (EBU R 103) » | image hors gamut (politique : refus) | voir le **Rapport** ; « Envoyer quand même (format pivot) » si la chaîne l'accepte |
+| Send to « droits d'écriture refusés » | stockage `ply` monté en lecture seule, ou partage | monter en écriture ; vérifier les droits constatés |
+| port 8000 déjà utilisé | autre service sur l'hôte | `scripts/install.sh --api-port 8080` |
+| interface injoignable depuis le réseau | pare-feu, ou `MAM_API_BIND=127.0.0.1` | ouvrir le port TCP au réseau local ; vérifier l'override |
+
+Diagnostic général :
+
+- `docker compose ps` ;
+- `docker compose logs --since 10m <service>` ;
+- page **Activité** de l'interface (journal d'audit) ;
+- Kibana, tableau de bord « Theia — logs » (actions nécessaires, erreurs) ;
+- Grafana, vue d'ensemble.
+
+## 17. Récapitulatif des points à configurer à la main
+
+| Point | Pourquoi ce n'est pas automatisé |
+|---|---|
+| Installer Docker Engine et Compose (≥ 26 / ≥ 2.24.4) | dépend de la distribution ; modification système |
+| Modules noyau `cifs` / `nfs`, propagation shared | modification système (souvent déjà en place) |
+| Pare-feu : port TCP de l'interface, plage UDP SRT éventuelle | décision d'exploitation ; jamais modifié par le script |
+| TLS / exposition Internet | non fourni sous Compose (Traefik : voir Swarm) ; ne pas exposer les ports HTTP en clair |
+| Compte administrateur initial | page `#/setup` dans le navigateur ; aucun compte par défaut |
+| Stockages SMB/NFS, utilisation `ply`, surveillance | menu Stockage (les identifiants ne vont dans aucun fichier) |
+| Exports NFS / droits SMB pour l'UID 10001 | côté serveur de fichiers |
+| Watch folder sur un dossier local | non pris en charge : partager le dossier en SMB/NFS |
+| GPU NVIDIA (NVENC) | `nvidia-container-toolkit` sur l'hôte |
+| Planification des sauvegardes et copie hors site | crontab, destination externe |
+| Conservation de `.env` | gestionnaire de secrets de l'exploitant |
+| Notifications d'alertes | récepteurs Alertmanager (secrets hors dépôt) |

@@ -1,7 +1,8 @@
 # Déploiement de Theia — Docker Swarm
 
 La cible de déploiement est **Docker Swarm** (un ou plusieurs nœuds). **Docker Compose** est fourni pour le
-développement local et les installations sur un seul serveur (`docker-compose*.yml`, chapitre 12).
+développement local et les installations sur un seul serveur (`docker-compose*.yml`, chapitre 12) ; installation
+sur un seul serveur avec `scripts/install.sh` : [installation.md](installation.md).
 
 Fichiers : `deploy/swarm/` (piles), `deploy/monitoring/` et `deploy/logs/` (configurations communes), script
 d'exploitation `scripts/swarm.sh`.
