@@ -854,3 +854,12 @@ test('jobs : envois Send to filtrés comme un type de job distinct', async () =>
   assert.equal(sendStatusFilter(''), '');
   assert.ok(showSends('') && showSends('send') && !showSends('proxy') && !showSends('pivot'));
 });
+
+test('jobs : pastille de navigation comptant aussi les envois Send to', async () => {
+  const { mergeCounts, jobsBadge } = await import('../../mam/ui/static/js/views/jobs.js');
+  const c = mergeCounts({ failed: 0, processing: 1, pending: 0, ready: 5 }, { failed: 0, processing: 2, pending: 1, done: 3 });
+  assert.deepEqual(c, { failed: 0, processing: 3, pending: 1, ready: 8 });
+  assert.equal(jobsBadge(c).text, '4');                                   // 3 en cours + 1 en attente
+  assert.equal(jobsBadge(mergeCounts({}, { failed: 1 })).kind, 'failed'); // un envoi en échec signalé
+  assert.deepEqual(mergeCounts({ failed: 2 }), { failed: 2, processing: 0, pending: 0, ready: 0 });
+});

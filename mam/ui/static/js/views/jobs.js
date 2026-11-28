@@ -29,6 +29,12 @@ export function progressText(job) {
 }
 
 /** Pastille du lien « Jobs » : échecs (prioritaires) sinon jobs en cours. Fonction pure (testée). */
+/** Compteurs des jobs et des envois « Send to » réunis (pastille de navigation) ; fonction pure, testée. */
+export function mergeCounts(jobs = {}, sends = {}) {
+  return { failed: (jobs.failed || 0) + (sends.failed || 0), processing: (jobs.processing || 0) + (sends.processing || 0),
+    pending: (jobs.pending || 0) + (sends.pending || 0), ready: (jobs.ready || 0) + (sends.done || 0) };
+}
+
 export function jobsBadge(counts) {
   if (!counts) return null;
   if (counts.failed) return { text: String(counts.failed), kind: 'failed', label: `${counts.failed} job${counts.failed > 1 ? 's' : ''} en échec` };
@@ -151,7 +157,7 @@ export async function render({ api, params, main, signal, navigate }) {
     }
     if (signal.aborted) return;
     // Compteurs à jour pour la pastille « Jobs » de la navigation (comptes de tous les jobs visibles).
-    if (!filters.asset_id) document.dispatchEvent(new CustomEvent('mam:jobs-counts', { detail: data.counts }));
+    if (!filters.asset_id) document.dispatchEvent(new CustomEvent('mam:jobs-counts', { detail: mergeCounts(data.counts, sends?.counts) }));
     const info = pageInfo(data.total, PAGE_SIZE, (page - 1) * PAGE_SIZE);
     const filtered = Boolean(filters.status || filters.kind || filters.asset_id);
     const children = filters.kind === 'send' ? [] : [chips(data.counts), h('h2', { id: 'h-jobs-list', class: 'visually-hidden' }, 'Liste des jobs')];
@@ -197,7 +203,8 @@ export async function render({ api, params, main, signal, navigate }) {
           h('button', { type: 'button', class: 'btn', disabled: !info.hasNext, onclick: () => navigate('/jobs', { ...params, page: page + 1 }) }, 'Suivante →')));
       }
     }
-    if (showSends(filters.kind)) children.push(sendsSection(sends, sendsError));
+    // Envois « Send to » en tête : sinon ils restaient sous la liste des jobs (50 lignes), invisibles sans défiler.
+    if (showSends(filters.kind)) children.unshift(sendsSection(sends, sendsError));
     const hadFocus = focusedId && results.contains(document.activeElement);
     replace(results, ...children);
     if (hadFocus) results.querySelector(`[data-job="${focusedId}"], [data-send="${focusedId}"]`)?.focus();

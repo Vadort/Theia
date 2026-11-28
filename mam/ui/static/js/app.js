@@ -14,7 +14,7 @@ import * as explorer from './views/explorer.js';
 import * as folders from './views/folders.js';
 import * as ingest from './views/ingest.js';
 import * as jobs from './views/jobs.js';
-import { jobsBadge } from './views/jobs.js';
+import { jobsBadge, mergeCounts } from './views/jobs.js';
 import * as library from './views/library.js';
 import * as login from './views/login.js';
 import * as passwordRequired from './views/password-required.js';
@@ -85,7 +85,8 @@ async function refreshJobsBadge() {
   clearTimeout(badgeTimer);
   if (!state.me || state.me.must_change_password) return;
   try {
-    showJobsBadge((await api.jobs({ limit: 1 })).counts);
+    const [jobs, sends] = await Promise.all([api.jobs({ limit: 1 }), api.sends({ limit: 1 }).catch(() => ({ counts: {} }))]);
+    showJobsBadge(mergeCounts(jobs.counts, sends.counts));
   } catch { /* pastille facultative : erreurs ignorées (la page Jobs les affiche) */ }
   if (!document.hidden) badgeTimer = setTimeout(refreshJobsBadge, 30000);
 }

@@ -197,7 +197,7 @@ export function sendSection({ api, asset, signal, onMessage }) {
         dialog.close('sent');
         const text = job.status === 'pending' && job.detail?.startsWith('en attente :')
           ? `Envoi de « ${job.filename} » programmé : ${job.detail.replace('en attente : ', '')}.`
-          : `Envoi de « ${job.filename} » vers « ${job.storage_name} » demandé.`;
+          : `Envoi de « ${job.filename} » vers « ${job.storage_name} » lancé : suivi des étapes ci-dessous et dans la page Jobs (type « Send to »). Le fichier n’apparaît à destination qu’une fois conforme et vérifié.`;
         onMessage('ok', text);
         announce(text);
         await load();
