@@ -117,6 +117,56 @@ class LauncherRunner:
         if done.get("exit_code") != 0:
             raise FFmpegError(done.get("error") or f"ffmpeg code {done.get('exit_code')}")
 
+    def run_tool(self, tool: str, args: list[str], timeout: int, output_dir: dict | None = None,
+                 on_progress: Callable[[float], None] | None = None, duration: float | None = None,
+                 idle_timeout: int | None = None) -> None:
+        """Envoi PAD : exécute `tool` (ffmpeg, raw2bmx, mxf2raw) dans un conteneur dédié dont le seul montage en
+        écriture, en plus du dossier du job, est le dossier temporaire de l'envoi sur le stockage de playout (/output)."""
+        with self.workspace():
+            job_id = self._local.job_id
+            payload = {"job_id": job_id, "args": args, "timeout_s": int(timeout), "tool": tool}
+            if idle_timeout:
+                payload["idle_timeout_s"] = int(idle_timeout)
+            if output_dir:
+                payload["output_dir"] = output_dir
+            self._post(job_id, payload, timeout, idle_timeout, on_progress, duration)
+
+    def _post(self, job_id: str, payload: dict, timeout: int, idle_timeout, on_progress, duration) -> None:
+        body = json.dumps(payload).encode()
+        try:
+            resp = self.http.request("POST", f"{self.url}/jobs", body=body, headers=self._headers(), preload_content=False,
+                                     timeout=urllib3.Timeout(connect=5, read=(idle_timeout or timeout) + 60))
+        except urllib3.exceptions.HTTPError as exc:
+            raise LauncherError(f"lanceur injoignable : {exc}") from exc
+        done = None
+        try:
+            if resp.status == 429:
+                raise LauncherError("lanceur : capacité atteinte (8 conteneurs au plus), nouvel essai")
+            if resp.status != 200:
+                raise FFmpegError(f"lanceur : HTTP {resp.status} {resp.data[:300].decode(errors='replace')}")
+            for raw in resp:
+                event = json.loads(raw)
+                if event.get("event") == "progress" and on_progress and duration:
+                    try:
+                        on_progress(min(event["out_time_us"] / 1_000_000 / duration, 1.0))
+                    except Exception:
+                        log.warning("avancement non enregistré (base injoignable) : le job continue", exc_info=True,
+                                    extra={"event": "ffmpeg_progress_not_saved"})
+                elif event.get("event") == "done":
+                    done = event
+        except (urllib3.exceptions.HTTPError, ValueError) as exc:
+            self._stop(job_id)
+            raise LauncherError(f"flux du lanceur interrompu : {exc}") from exc
+        finally:
+            resp.release_conn()
+        if done is None:
+            self._stop(job_id)
+            raise LauncherError("flux du lanceur terminé sans résultat")
+        if done.get("timed_out"):
+            raise FFmpegTimeout(done.get("error") or f"délai de {timeout} s dépassé (conteneur arrêté)")
+        if done.get("exit_code") != 0:
+            raise FFmpegError(done.get("error") or f"code {done.get('exit_code')}")
+
     def _stop(self, job_id: str) -> None:
         try:
             self.http.request("DELETE", f"{self.url}/jobs/{job_id}", headers=self._headers(), timeout=urllib3.Timeout(5, 10))

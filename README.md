@@ -51,7 +51,9 @@ Dockerfile, docker-compose*.yml (développement), alembic.ini, pyproject.toml, .
 | `FFMPEG_THREADS` | threads par processus FFmpeg (défaut 2) |
 | `FFMPEG_TIMEOUT_SECONDS` | durée maximale d'un job FFmpeg **court** (vignette ; défaut 600) ; au-delà la tâche est retentée. Ne s'applique plus aux proxys ni au format pivot |
 | `MAX_DERIVATIVE_BYTES` | taille maximale d'une vignette (défaut 209715200 = 200 Mo) ; au-delà, échec définitif. Ne s'applique pas aux proxys |
-| `SEND_CONCURRENCY` | envois « Send to » simultanés par réplica du transcoder (défaut 2) : copies vers les stockages de playout, sans place FFmpeg |
+| `SEND_CONCURRENCY` | envois « Send to » simultanés par réplica du transcoder (défaut 2) ; chaque job FFmpeg/bmx d'un envoi prend une place de la limite globale (8 au plus) |
+| `PAD_QC_FPS` | contrôle PAD des niveaux vidéo (EBU R 103) des programmes de plus de 2 min : images analysées par seconde (défaut 1 ; 0 = toutes). Programmes courts et sonie : toujours tout le programme |
+| `BMX_BIN_DIR` | dossier de `raw2bmx` / `mxf2raw` en exécution locale (développement) ; vide : PATH. Inutile dans les images Docker (bmx inclus) |
 | `PROXY_MIN_FREE_BYTES` | espace disque toujours gardé libre dans le dossier de travail FFmpeg (défaut 1073741824 = 1 Go). Un proxy n'a pas de taille fixe : il peut utiliser l'espace libre restant. Moins que cette réserve au départ, ou proxy arrêté faute d'espace : échec clair (« espace disque »), aucun fichier partiel publié ; libérer de l'espace puis relancer le job |
 | `THUMBNAIL_WIDTH` | largeur maximale de la vignette JPEG (défaut 320) |
 | `PROXY_MAX_HEIGHT` / `PROXY_VIDEO_CODEC` / `PROXY_CRF` / `PROXY_PRESET` / `PROXY_AUDIO_BITRATE` | profil du proxy MP4 H.264 (défauts 720, libx264, 28, veryfast, 128k). `PROXY_VIDEO_CODEC` n'accepte que `libx264` (proxys toujours en H.264) et `PROXY_MAX_HEIGHT` est compris entre 144 et 1080 ; une autre valeur empêche le transcoder de démarrer |
@@ -748,18 +750,51 @@ Serveurs de **test** (jamais en production, non publiés) : `SMB_TEST_PASSWORD=�
 
 ## Send to (envoi vers le playout)
 
-Depuis la fiche d'un média, **Send to** copie le média vers un **stockage de playout** : un stockage SMB ou NFS
-ajouté dans **Stockage** avec l'utilisation « **Playout (étiquette `ply`)** ».
+Depuis la fiche d'un média, **Send to** livre le média à un **stockage de playout** : un stockage SMB ou NFS
+ajouté dans **Stockage** avec l'utilisation « **Playout (étiquette `ply`)** ». Le fichier livré respecte le profil
+**PAD HD** de la recommandation **CST-RT-040-TV v1.2** (13/12/2016, CST/FICAM/HD Forum, version en vigueur
+citée par les diffuseurs), les niveaux vidéo **EBU R 103 v3.0** (2020) et la sonie **EBU R 128**.
+
+### Profil appliqué (mam/pad.py)
+
+| Domaine | Exigence | Référence |
+|---|---|---|
+| Conteneur | MXF OP1a, **AMWA AS-10 shim HIGH_HD_2014** (métadonnées AS-10 écrites par **bmx**, EBU), frame wrapping, aucune piste SMPTE 436 | CST §3.1, §3.2.1 |
+| Vidéo | MPEG-2 4:2:2P@HL Long GOP 50 Mbit/s CBR (XDCAM HD422), 1920×1080, **1080i25 trame haute en premier**, 16:9, BT.709, GOP fermé et constant | CST §1.4.2, §2.1.1 ; AS-10 |
+| Niveaux | R, G, B (donc Y) entre **20 et 984** (10 bits ; 5–246 en 8 bits) après filtrage 1/16·[1 2 3 4 3 2 1] horizontal et 1/4·[1 2 1] vertical par trame ; hors tolérance si **plus de 1 %** des pixels de l'image active | CST §2.1.3 ; EBU R 103 |
+| Audio | **8 pistes mono PCM 24 bits 48 kHz**. 1-2 : mixage principal (impaire = gauche ; mono dupliqué ; 5.1 réduit en Lo/Ro, centre et arrières à −3 dB) ; 3-8 : autres canaux de la source dans l'ordre, sinon silence | CST §2.2.5, §3.2.3 |
+| Sonie (pistes 1-2) | > 2 min : **−23,0 LUFS ± 1 LU**, LRA ≤ 20 LU ; ≤ 2 min : −23,0 LUFS, court terme max ≤ −20 LUFS ; **crêtes vraies ≤ −3 dBTP** | CST §2.2.2 |
+| Timecode | **10:00:00:00**, identique dans Material Package, File Source Package et System Item | CST §3.1, §3.2.1 |
+
+### Déroulement d'un envoi
+
+1. **Vérifications** : stockage `ply` actif, en écriture, monté ; nom libre (ou remplacement confirmé) ; dossier
+   temporaire caché `.theia-send-<id>` créé sur le stockage et **écriture vérifiée** (connectivité SMB/NFS, droits) ;
+   **espace libre** suffisant (source + flux intermédiaires + fichier final).
+2. **Copie de l'original** dans ce dossier temporaire (rien n'est écrit sur le stockage de Theia : **aucun pivot
+   intermédiaire**).
+3. **Analyse** : structure (ffprobe), sonie EBU R 128 du mixage principal. Média **déjà au profil** → contrôle complet
+   de la source elle-même ; conforme → publié **tel quel, sans transcodage**.
+4. Sinon, **transcodage direct dans le dossier temporaire du stockage `ply`** (conteneur FFmpeg dédié : vidéo
+   recopiée si elle est déjà conforme, sinon encodée ; 50p → 1080i25 par entrelacement de deux images ; 25p transporté
+   en 1080i25 ; autre cadence convertie et signalée), puis encapsulation AS-10 par bmx (qui vérifie aussi les
+   paramètres exigés par le shim).
+5. **Contrôle complet du fichier final** : structure et métadonnées AS-10, intégrité (`mxf2raw --check-complete`),
+   timecodes image par image, vidéo, 8 pistes audio, durée, niveaux EBU R 103, sonie EBU R 128.
+6. **Conforme seulement** : renommage **atomique** vers le nom final (même dossier). Le dossier temporaire est
+   toujours supprimé ; un fichier partiel ou non conforme n'apparaît jamais sous le nom final.
 
 | Point | Comportement |
 |---|---|
-| Fichier envoyé | Le **format pivot** de Theia (Paramètres). Original **déjà conforme** au pivot : envoyé tel quel, **sans transcodage**. Pivot absent, périmé (autre format) ou en échec : il est demandé, l'envoi attend (« en attente : format pivot à produire ») puis part dès qu'il est prêt ; un pivot qui échoue met l'envoi en échec avec la raison. Aucun format pivot configuré, ou média qui n'est pas une vidéo : original tel quel. |
-| Destinations | Seulement les stockages `ply`, actifs et en écriture. Un stockage indexé n'est jamais une destination (le fichier y réapparaîtrait comme un doublon). |
-| Droits (API) | Lecture du média **et** droit de dépôt dans le **dossier rattaché au stockage de playout** (« Dossier des droits d'envoi ») ; administrateurs : tout. Token d'API : permission `upload`. |
-| Anti-écrasement | Nom déjà présent : refus (409, code `exists`) avec un **nom libre proposé** (« nom (2).mxf ») ; remplacement uniquement sur **confirmation explicite**. Revérifié juste avant d'écrire : un fichier apparu entre-temps n'est jamais écrasé. Écriture sous un nom caché `.nom.xxxx.partial`, puis renommage : jamais de fichier incomplet sous le nom final. |
-| Suivi | Section **Envois (Send to)** de la fiche : En attente / En cours (progression) / Terminé / En échec (détails dépliables, bouton **Relancer**, au besoin sous un autre nom). Une relance ne passe qu'une fois (double clic sans effet) ; un envoi identique déjà actif n'est pas dupliqué. |
-| Erreurs | Passagères (stockage injoignable, lecture interrompue) : 3 tentatives automatiques. Stockage non monté : l'envoi attend la connexion. Espace insuffisant, nom en conflit, stockage plus `ply` ou en lecture seule : échec clair. |
-| Exécution | Fils dédiés du service **transcoder** (`SEND_CONCURRENCY`, 2 par défaut) : une copie **n'occupe aucune place FFmpeg** (limite de 8 inchangée). File en base (comme les scans) : un seul service réclame un envoi, même avec plusieurs réplicas ; envoi interrompu par un arrêt repris au redémarrage. Le transcoder monte donc les stockages **en écriture** ; il n'écrit que dans les stockages `ply`. |
+| Non-conformité | Niveaux vidéo hors tolérance : **refus** (Theia ne corrige pas l'image ; EBU R 103 déconseille les correcteurs automatiques). Sonie : **gain linéaire** pour atteindre −23 LUFS si les crêtes vraies restent ≤ −3 dBTP (et, programme court, court terme ≤ −20 LUFS) ; sinon refus (« à reprendre au mixage », aucune compression ni limiteur). LRA > 20 LU : refus. |
+| Rapport | Section **Envois (Send to)** de la fiche : étape et avancement global, mode (**copie sans transcodage** ou **transcodage direct**), rapport de conformité (contrôle, attendu, mesuré, résultat, référence), corrections appliquées, notes (conversion, affectation des 8 pistes) et limites. Ouvert d'office en cas de non-conformité. |
+| Destinations, droits | Stockages `ply` seulement (jamais un stockage indexé). Lecture du média **et** dépôt dans le **dossier rattaché au stockage de playout** ; token d'API : `upload`. |
+| Anti-écrasement | Nom déjà présent : refus (409, code `exists`) avec un **nom libre proposé** ; remplacement uniquement sur **confirmation explicite** ; revérifié juste avant la publication. |
+| Erreurs, reprise | Stockage non monté : l'envoi attend. Stockage injoignable, lecture interrompue, lanceur saturé : 3 tentatives automatiques (tout est recommencé proprement). Droits d'écriture refusés, espace insuffisant, non-conformité : échec expliqué, **Relancer** (au besoin sous un autre nom). Arrêt du service : envoi repris depuis le début, reste temporaire supprimé. Relance unique (double clic sans effet) ; envoi identique actif non dupliqué. |
+| Ressources | Chaque conteneur FFmpeg/bmx d'un envoi prend **une place de la limite globale (8 au plus)** avant de démarrer (étape « en attente d'une place FFmpeg ») ; la copie n'en prend pas. Niveaux vidéo des programmes de plus de 2 min analysés sur `PAD_QC_FPS` images/s (défaut 1 ; 0 = toutes) ; programmes courts et sonie : tout le programme. |
+| Conteneurs | Le lanceur monte dans le conteneur d'un envoi le **seul** dossier `.theia-send-<id>` du stockage, sur `/output` (outils `ffmpeg`, `raw2bmx`, `mxf2raw` seulement ; chemin hôte lu sur son propre montage `/storages`, jamais fourni par le worker). |
+| Non vérifié automatiquement | Plage des dialogues en court terme (−30 à −16 LUFS), qualité subjective, downmix et phase, suppression verticale propre au cadrage, **fiche XML** de l'éditeur et sous-titres STL (formats propres à chaque chaîne, non produits). Ces limites figurent dans chaque rapport. |
+| Outils | FFmpeg (paquet Debian) et **bmx v1.7** (EBU, BSD-3, compilé dans l'image depuis l'archive publiée, empreinte vérifiée). Hors image (développement) : `BMX_BIN_DIR`. |
 
 **Stockage de playout (`ply`)** : jamais indexé ni surveillé, ni par l'interface, ni par l'API (scan refusé : 409 ;
 surveillance ou indexation automatique refusées : 422), ni par le planificateur, les scans ou la revérification des

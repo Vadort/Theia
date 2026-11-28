@@ -794,15 +794,19 @@ test('identité Theia : nom et accroche de l’écran de connexion', async () =>
 
 // --- Send to : contrôles et libellés ------------------------------------------------------------------
 test('send to : nom de fichier contrôlé comme par l’API, libellés de la source et des destinations', async () => {
-  const { filenameProblem, sourceText, targetLabel } = await import('../../mam/ui/static/js/send.js');
+  const { filenameProblem, sourceText, targetLabel, qcSummary, MODE_LABELS } = await import('../../mam/ui/static/js/send.js');
   assert.equal(filenameProblem('JT 13h - ouverture.mxf'), null);
   assert.equal(filenameProblem('Sujet été (v2).mxf'), null);
   for (const bad of ['', '   ', '.cache', 'a/b.mxf', '..\\x', 'x'.repeat(201)]) assert.ok(filenameProblem(bad), bad);
-  assert.match(sourceText({ state: 'ready', label: 'format pivot MXF', size_bytes: 1024 ** 2 }), /^Fichier envoyé : format pivot MXF \(1/);
-  assert.match(sourceText({ state: 'wait', label: 'format pivot MXF à produire' }), /démarrera automatiquement/);
-  assert.match(sourceText({ state: 'failed', label: 'format pivot MXF en échec : x' }), /^Format pivot MXF en échec/);
+  assert.equal(sourceText({ label: 'PAD HD CST-RT-040 v1.2', text: 'Copie sans transcodage si conforme.' }),
+    'Livraison au profil PAD HD CST-RT-040 v1.2. Copie sans transcodage si conforme.');
   assert.match(targetLabel({ name: 'Playout A', protocol: 'smb', state: 'mounted', free_bytes: 2 * 1024 ** 3 }), /^Playout A — SMB · 2/);
   assert.match(targetLabel({ name: 'Playout B', protocol: 'nfs', state: 'error', free_bytes: null }), /non monté/);
+  assert.equal(qcSummary(null), null);
+  assert.equal(qcSummary({ conform: true, checks: [{ ok: true }, { ok: true }] }), 'Conforme : 2 contrôles réussis');
+  assert.equal(qcSummary({ conform: false, checks: [{ ok: true, label: 'Vidéo' }, { ok: false, label: 'Niveaux vidéo (EBU R 103)' }] }),
+    'Non conforme : Niveaux vidéo (EBU R 103)');
+  assert.match(MODE_LABELS.copy, /sans transcodage/);
 });
 
 test('stockages : mode playout (étiquette ply) dans le formulaire', async () => {

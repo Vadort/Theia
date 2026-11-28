@@ -533,6 +533,14 @@ details.job-error[open] summary { white-space: normal; }
 .send-conflict { margin-top: .5rem; }
 .send-conflict p { margin: 0 0 .45rem; }
 .send-dialog select, .send-dialog input { width: 100%; }
+.send-qc { margin-top: .45rem; }
+.send-qc > summary { cursor: pointer; font-weight: 600; }
+.send-qc h4 { margin: .6rem 0 .25rem; font-size: .82rem; }
+.send-qc ul { margin: 0; padding-left: 1.1rem; }
+.qc-table { font-size: .82rem; margin-top: .35rem; }
+.qc-table td.mono { font-size: .78rem; }
+.qc-table tr.is-ko th, .qc-table tr.is-ko td { background: color-mix(in srgb, var(--err) 8%, transparent); }
+.send-progress span:last-child { color: var(--text); }
 .badge-ply { color: var(--brand-silver); background: var(--surface-3); border-color: var(--border-strong); letter-spacing: .03em; }
 
 /* --- Paramètres -------------------------------------------------------------------------------- */

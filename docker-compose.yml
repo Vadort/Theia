@@ -143,12 +143,20 @@ services:
       # GPU NVIDIA attribué aux conteneurs de jobs si nvidia-container-toolkit est installé sur l'hôte (README).
       FFMPEG_NVENC: ${FFMPEG_NVENC:-auto}
       FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
-      INGEST_MAX_DURATION_SECONDS: ${INGEST_MAX_DURATION_SECONDS:-14400}   # proxy en direct : durée d'un enregistrement + 10 min
+      INGEST_MAX_DURATION_SECONDS: ${INGEST_MAX_DURATION_SECONDS:-43200}   # proxy en direct : durée d'un enregistrement + 10 min
       FFMPEG_INPUT_VOLUME: mam_ingestwork   # enregistrements d'ingest (lecture seule, un sous-dossier par job live)
       MAM_ENV: ${MAM_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     group_add: ["${DOCKER_GID:-999}"]   # groupe propriétaire du socket sur l'hôte : accès sans être root
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Envois PAD : le lanceur lit sur ce montage le chemin hôte des stockages, pour monter dans le conteneur d'un envoi
+      # le seul dossier temporaire de cet envoi (/output). Lecture seule ; jamais un chemin fourni par l'appelant.
+      - type: bind
+        source: ${STORAGE_HOST_ROOT:-./storages}
+        target: /storages
+        read_only: true
+        bind: {propagation: rslave, create_host_path: true}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/health', timeout=3)"]
       interval: 10s

@@ -1,35 +1,44 @@
-"""« Send to » : envoi d'un média vers un stockage de playout (étiquette `ply`) monté en SMB ou NFS.
+"""« Send to » : livraison d'un média vers un stockage de playout (étiquette `ply`) monté en SMB ou NFS, au profil
+PAD CST-RT-040 / EBU R 103 / EBU R 128 (mam.pad), avec contrôle de conformité complet avant publication.
 
-Ce qui est envoyé (`plan_source`) :
-- le format pivot de Theia (Paramètres) quand il est prêt pour le format courant ;
-- l'original, sans aucun transcodage, quand il est déjà conforme au format pivot (le pivot « utilise l'original ») ;
-- l'original tel quel quand aucun format pivot n'est configuré, ou pour un média qui n'est pas une vidéo ;
-- sinon l'envoi attend le pivot (demandé à la création de l'envoi) et échoue clairement si le pivot échoue.
+Déroulement d'un envoi (fils dédiés du service transcoder) :
+1. vérifications : stockage `ply` actif, en écriture et monté ; nom libre (ou remplacement confirmé) ; dossier
+   temporaire caché `.theia-send-<id>` créé sur le stockage et écriture vérifiée (connectivité SMB/NFS, droits) ;
+   espace libre suffisant ;
+2. l'original est copié dans ce dossier temporaire (rien n'est écrit sur le stockage de Theia, aucun pivot
+   intermédiaire) ;
+3. analyse de la source : structure (ffprobe), sonie EBU R 128 du mixage principal. Source déjà au profil (MXF
+   AS-10, vidéo et audio conformes, sonie dans la tolérance) → contrôle complet de la source elle-même ; s'il
+   réussit, elle est publiée telle quelle (**aucun transcodage**) ;
+4. sinon, transcodage **directement dans le dossier temporaire du stockage `ply`** par un conteneur FFmpeg dédié
+   (vidéo recopiée si elle est déjà conforme, sinon encodée en XDCAM HD422 1080i25 ; 8 pistes PCM, gain linéaire si
+   la sonie doit être corrigée et que les crêtes le permettent), puis encapsulation AS-10 par bmx ;
+5. contrôle complet du fichier final (structure et métadonnées AS-10, intégrité, timecodes, vidéo, audio, durée,
+   niveaux EBU R 103, sonie) : rapport enregistré dans l'envoi ;
+6. conforme seulement : renommage atomique vers le nom final (même dossier, même système de fichiers). Le dossier
+   temporaire est toujours supprimé ; un fichier partiel ou non conforme n'apparaît jamais sous le nom final.
 
-Le fichier de destination n'est jamais écrasé par accident : l'API refuse un nom déjà présent sans confirmation
-explicite (`overwrite`) et propose un nom libre ; le service le revérifie juste avant d'écrire. L'écriture se fait
-sous un nom caché puis par renommage : un fichier incomplet n'apparaît jamais sous le nom final côté playout.
-
-File des envois en base (comme les scans de stockage) : un envoi « pending » est réclamé par mise à jour
-conditionnelle (un seul service le traite, même avec plusieurs réplicas) ; un envoi interrompu (arrêt du service) est
-repris d'après son signe de vie. La copie n'occupe aucune place FFmpeg (limite des 8 conteneurs inchangée)."""
+File en base (comme les scans de stockage) : un envoi « pending » est réclamé par mise à jour conditionnelle ; un envoi
+interrompu (arrêt du service) est repris depuis le début d'après son signe de vie. Chaque conteneur FFmpeg/bmx prend une
+place de la limite globale (8 au plus) avant de démarrer ; la copie de la source n'en prend pas.
+"""
 import logging
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 import unicodedata
 import uuid
-from dataclasses import dataclass
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus, SendJob, Storage
-from mam.pivot import get_pivot_settings, request_pivot
-from mam.pivot import profile as pivot_profile
+from mam import pad
+from mam.models import Asset, SendJob, Storage
 from mam.storage import ObjectNotFound, StorageError
 from mam.storages.files import is_mounted, mount_dir
 
@@ -38,60 +47,22 @@ ACTIVE = ("pending", "processing")
 MAX_ATTEMPTS = 3
 STALE_SECONDS = 120              # « processing » sans signe de vie depuis plus longtemps : service arrêté, repris
 PROGRESS_SECONDS = 2.0
-CHUNK = 1024 * 1024
 NAME_RE = re.compile(r"[\w .,()+@&'-]+")
 MAX_NAME = 200
+TMP_PREFIX = ".theia-send-"
+SPACE_MARGIN = 512 * 1024 ** 2
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-# --- Source à envoyer --------------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class SourcePlan:
-    state: str                   # ready | wait | failed
-    source: str | None = None    # pivot | original
-    key: str | None = None
-    size: int | None = None
-    extension: str | None = None
-    label: str = ""
-    pivot_requestable: bool = False
-
-
-def _ext(filename: str) -> str | None:
-    return filename.rsplit(".", 1)[1].lower() if "." in filename and not filename.endswith(".") else None
-
-
-def plan_source(db: Session, asset: Asset) -> SourcePlan:
-    prof = pivot_profile(get_pivot_settings(db)["profile"])
-    if prof is None:
-        return SourcePlan("ready", "original", asset.storage_key, asset.size_bytes, _ext(asset.filename),
-                          "original tel quel (aucun format pivot configuré)")
-    if (asset.media_metadata or {}).get("detected_kind") != "video":
-        return SourcePlan("ready", "original", asset.storage_key, asset.size_bytes, _ext(asset.filename),
-                          "original tel quel (le format pivot ne concerne que les vidéos)")
-    d = db.scalar(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.kind == DerivativeKind.PIVOT))
-    current = d is not None and d.profile == prof.id
-    if current and d.status is DerivativeStatus.READY:
-        if d.uses_original:
-            return SourcePlan("ready", "original", asset.storage_key, asset.size_bytes, prof.extension,
-                              f"original, déjà conforme au format pivot {prof.label} : envoyé sans transcodage")
-        return SourcePlan("ready", "pivot", d.storage_key, d.size_bytes, prof.extension, f"format pivot {prof.label}")
-    if current and d.status is DerivativeStatus.FAILED:
-        return SourcePlan("failed", "pivot", extension=prof.extension, pivot_requestable=True,
-                          label=f"format pivot {prof.label} en échec : {(d.error or 'erreur inconnue')[:300]}")
-    in_progress = current and d.status in (DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)
-    return SourcePlan("wait", "pivot", extension=prof.extension, pivot_requestable=not in_progress,
-                      label=f"format pivot {prof.label} {'en cours de production' if in_progress else 'à produire'}")
-
-
-def ensure_pivot(db: Session, queue, asset: Asset) -> None:
-    """Demande le pivot s'il manque, est périmé (autre format) ou en échec. Un pivot en cours n'est pas relancé."""
-    prof = pivot_profile(get_pivot_settings(db)["profile"])
-    if prof is not None:
-        request_pivot(db, queue, asset.id, prof)
+def describe_delivery() -> dict:
+    """Ce que produit un envoi (affiché avant l'envoi ; la conformité réelle est vérifiée pendant l'envoi)."""
+    return {"profile": pad.PROFILE_ID, "label": pad.PROFILE_LABEL, "extension": "mxf",
+            "text": "Copie sans transcodage si le média est déjà conforme ; sinon transcodage direct vers le stockage de "
+                    "playout. Contrôle complet (structure AS-10, vidéo, 8 pistes audio, timecode 10:00:00:00, niveaux "
+                    "EBU R 103, sonie EBU R 128) avant publication du fichier."}
 
 
 # --- Noms et chemins ---------------------------------------------------------------------------------
@@ -140,9 +111,94 @@ def suggest_name(directory: str, filename: str) -> str:
     return f"{stem} ({uuid.uuid4().hex[:6]}){'.' + ext if ext else ''}"
 
 
-# --- Service d'envoi (fil du transcoder) --------------------------------------------------------------
+# --- Exécution des outils (FFmpeg, raw2bmx, mxf2raw) ---------------------------------------------------
 
-class _Counting:
+class ToolError(Exception):
+    """Un outil a échoué (code de sortie non nul ou délai dépassé)."""
+
+
+def _tool_message(tool: str, code, stderr: str, work_dir: str) -> str:
+    """Message d'erreur lisible : fin de la sortie d'erreur, ou erreurs du journal bmx s'il existe."""
+    text = " ".join((stderr or "").split())[-400:]
+    if tool != "ffmpeg":
+        for name in ("bmx.log", "mxf2raw.log"):
+            p = os.path.join(work_dir, name)
+            if os.path.exists(p):
+                errs = [ln for ln in open(p, errors="replace").read().splitlines() if "ERROR" in ln or "Warning" in ln]
+                if errs:
+                    text = " ".join(errs[-3:])[-400:]
+    return f"{tool} : {text or f'code {code}'}"
+
+
+class LocalTools:
+    """Outils exécutés dans ce processus (FFMPEG_RUNNER=local, tests, démonstration). Chemins réels."""
+
+    def __init__(self, bmx_dir: str = ""):
+        self.bmx_dir = bmx_dir
+
+    def prefix(self, work_dir: str) -> str:
+        return work_dir
+
+    def run(self, tool: str, args: list[str], work_dir: str, timeout: int, on_progress=None, duration=None,
+            idle_timeout=None) -> None:
+        if tool == "ffmpeg":
+            from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout, run_ffmpeg
+            try:
+                run_ffmpeg(args, timeout, on_progress=on_progress, duration=duration, idle_timeout=idle_timeout)
+            except (FFmpegError, FFmpegTimeout) as exc:
+                raise ToolError(f"ffmpeg : {exc}") from exc
+            return
+        exe = os.path.join(self.bmx_dir, tool) if self.bmx_dir else tool
+        env = None
+        lib = os.path.join(os.path.dirname(self.bmx_dir.rstrip("/")), "lib") if self.bmx_dir else ""
+        if lib and os.path.isdir(lib):          # bmx compilé hors de l'image (développement) : bibliothèques à côté
+            env = {**os.environ, "LD_LIBRARY_PATH": f"{lib}:{os.environ.get('LD_LIBRARY_PATH', '')}".rstrip(":")}
+        try:
+            proc = subprocess.run([exe, *args], capture_output=True, timeout=timeout, check=False, env=env)
+        except subprocess.TimeoutExpired as exc:
+            raise ToolError(f"{tool} a dépassé {timeout} s") from exc
+        except FileNotFoundError as exc:
+            raise ToolError(f"{tool} introuvable (outils MXF bmx non installés)") from exc
+        if proc.returncode != 0:
+            raise ToolError(_tool_message(tool, proc.returncode, proc.stderr.decode(errors="replace"), work_dir))
+
+
+class LauncherTools:
+    """Conteneurs dédiés via ffmpeg-launcher : le dossier temporaire de l'envoi est monté sur /output."""
+
+    def __init__(self, runner, mount_root: str):
+        self.runner = runner
+        self.mount_root = os.path.realpath(mount_root)
+
+    def prefix(self, work_dir: str) -> str:
+        return "/output"
+
+    def run(self, tool: str, args: list[str], work_dir: str, timeout: int, on_progress=None, duration=None,
+            idle_timeout=None) -> None:
+        from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout
+        rel = os.path.relpath(os.path.realpath(work_dir), self.mount_root)
+        storage_id, _, path = rel.partition("/")
+        from mam.transcoder.remote import LauncherError
+        try:
+            self.runner.run_tool(tool, args, timeout, output_dir={"storage_id": storage_id, "path": path},
+                                 on_progress=on_progress, duration=duration, idle_timeout=idle_timeout)
+        except (FFmpegError, FFmpegTimeout) as exc:
+            raise ToolError(_tool_message(tool, None, str(exc), work_dir)) from exc
+        except LauncherError as exc:                 # lanceur injoignable ou saturé : passager
+            raise Retry(f"lanceur de conteneurs : {exc}") from exc
+
+
+# --- Service d'envoi -----------------------------------------------------------------------------------
+
+class Retry(Exception):
+    """Erreur passagère : nouvel essai automatique (MAX_ATTEMPTS au plus)."""
+
+
+class Fail(Exception):
+    """Erreur définitive : l'envoi passe en échec (relance possible par l'utilisateur)."""
+
+
+class _Writer:
     def __init__(self, fh, on_progress):
         self.fh, self.on_progress, self.done = fh, on_progress, 0
 
@@ -153,17 +209,23 @@ class _Counting:
         return n
 
 
-class Retry(Exception):
-    """Erreur passagère : nouvel essai automatique (MAX_ATTEMPTS au plus)."""
+def _probe(path: str, timeout: int = 120) -> dict:
+    from mam.indexer.probe import run_ffprobe
+    return run_ffprobe(path, timeout)
 
 
-class Fail(Exception):
-    """Erreur définitive : l'envoi passe en échec (relance possible par l'utilisateur)."""
+def _read(work: str, name: str) -> str:
+    try:
+        with open(os.path.join(work, name), errors="replace") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return ""
 
 
 class Sender:
     def __init__(self, session_factory, storage, queue, mount_root: str, require_mount: bool = True,
-                 free_bytes=None, clock=time.monotonic):
+                 free_bytes=None, clock=time.monotonic, tools=None, slots=None, probe=None, qc_fps: float = 1.0,
+                 timeout: int = 86400, idle_timeout: int = 300):
         self.session = session_factory
         self.storage = storage
         self.queue = queue
@@ -171,6 +233,12 @@ class Sender:
         self.require_mount = require_mount
         self.free_bytes = free_bytes or (lambda path: shutil.disk_usage(path).free)
         self.clock = clock
+        self.tools = tools or LocalTools(os.environ.get("BMX_BIN_DIR", ""))
+        self.slots = slots
+        self.probe = probe or _probe
+        self.qc_fps = qc_fps
+        self.timeout = timeout
+        self.idle_timeout = idle_timeout
 
     # Boucle -----------------------------------------------------------------------------------------
     def run_forever(self, stop: threading.Event, idle: float = 3.0) -> None:
@@ -190,37 +258,30 @@ class Sender:
         limit = utcnow() - timedelta(seconds=STALE_SECONDS)
         with self.session() as db:
             n = db.execute(update(SendJob).where(SendJob.status == "processing", SendJob.heartbeat_at < limit)
-                           .values(status="pending", detail="repris après l'arrêt du service d'envoi")).rowcount
+                           .values(status="pending", detail="repris après l'arrêt du service d'envoi (fichier temporaire "
+                                                            "abandonné, envoi recommencé)")).rowcount
             db.commit()
         return n
 
     def run_once(self) -> bool:
-        """Traite au plus un envoi prêt ; met à jour l'étape des envois en attente. True si un envoi a été traité."""
+        """Traite au plus un envoi ; met à jour l'étape des envois en attente. True si un envoi a été traité."""
         with self.session() as db:
             jobs = list(db.scalars(select(SendJob).where(SendJob.status == "pending").order_by(SendJob.created_at).limit(50)))
             for job in jobs:
-                asset = db.get(Asset, job.asset_id)
-                if asset is None:
-                    continue
-                plan = plan_source(db, asset)
-                if plan.state == "wait":
-                    self._detail(db, job, f"en attente : {plan.label}")
-                    continue
-                if plan.state == "failed":
-                    self._finish(db, job, "failed", f"{plan.label} ; relancez le format pivot depuis la fiche, puis l'envoi")
+                if db.get(Asset, job.asset_id) is None:
                     continue
                 storage = db.get(Storage, job.storage_id)
                 if storage is not None and storage.is_playout and storage.enabled and not storage.read_only and (
                         storage.state != "mounted" or not is_mounted(self.mount_root, storage.id, self.require_mount)):
-                    self._detail(db, job, f"en attente : stockage « {storage.name} » non monté")
+                    self._detail(db, job, f"en attente : stockage « {storage.name} » non monté ou injoignable")
                     continue
                 claimed = db.execute(update(SendJob).where(SendJob.id == job.id, SendJob.status == "pending").values(
                     status="processing", attempts=SendJob.attempts + 1, started_at=utcnow(), heartbeat_at=utcnow(),
-                    detail="copie en cours", error=None, bytes_done=0, source=plan.source, source_label=plan.label,
-                    bytes_total=plan.size).execution_options(synchronize_session=False)).rowcount
+                    detail="préparation", error=None, bytes_done=0, progress=0, qc=None, mode=None, source="original",
+                    source_label=pad.PROFILE_LABEL).execution_options(synchronize_session=False)).rowcount
                 db.commit()
                 if claimed:
-                    self.process(job.id, plan)
+                    self.process(job.id)
                     return True
         return False
 
@@ -229,6 +290,89 @@ class Sender:
         if job.detail != detail:
             job.detail = detail
             db.commit()
+
+    def _step(self, job_id: uuid.UUID, detail: str | None = None, progress: float | None = None, **values) -> None:
+        """Étape et avancement visibles dans l'interface, avec signe de vie (session séparée)."""
+        if detail is not None:
+            values["detail"] = detail
+        if progress is not None:
+            values["progress"] = max(0, min(100, int(progress)))
+        values["heartbeat_at"] = utcnow()
+        with self.session() as s:
+            s.execute(update(SendJob).where(SendJob.id == job_id).values(**values))
+            s.commit()
+
+    @contextmanager
+    def _slot(self, job_id: uuid.UUID, label: str):
+        """Une place de la limite globale des conteneurs FFmpeg (8 au plus) pendant le job."""
+        if self.slots is None:
+            yield
+            return
+        token = self.slots.try_acquire()
+        waited = False
+        while token is None:
+            if not waited:
+                self._step(job_id, f"en attente d'une place FFmpeg (8 au plus) : {label}")
+                waited = True
+            time.sleep(2)
+            self._step(job_id)
+            token = self.slots.try_acquire()
+        with self.slots.hold(token):
+            yield
+
+    def _run(self, job_id, tool, args, work, label, lo=None, hi=None, duration=None) -> None:
+        on_progress = None
+        if lo is not None and hi is not None and duration:
+            last = [0.0]
+
+            def on_progress(frac: float) -> None:
+                if self.clock() - last[0] >= PROGRESS_SECONDS:
+                    last[0] = self.clock()
+                    self._step(job_id, progress=lo + (hi - lo) * frac)
+        with self._slot(job_id, label):
+            self._step(job_id, label, lo)
+            self.tools.run(tool, args, work, self.timeout, on_progress=on_progress, duration=duration,
+                           idle_timeout=self.idle_timeout if tool == "ffmpeg" and duration else None)
+
+    # Traitement d'un envoi ---------------------------------------------------------------------------
+    def process(self, job_id: uuid.UUID) -> None:
+        with self.session() as db:
+            job = db.get(SendJob, job_id)
+            if job is None:
+                return
+            ctx = {"send_id": str(job.id), "asset_id": str(job.asset_id), "storage_id": str(job.storage_id)}
+        try:
+            self._deliver(job_id)
+        except Retry as exc:
+            with self.session() as db:
+                job = db.get(SendJob, job_id)
+                if job.attempts >= MAX_ATTEMPTS:
+                    self._finish(db, job, "failed", f"{exc} (après {job.attempts} tentatives)")
+                    log.error("envoi « Send to » en échec après plusieurs tentatives", extra={"event": "send_failed",
+                              "error": str(exc)[:300], "action": "vérifier le stockage de playout, puis relancer l'envoi", **ctx})
+                else:
+                    job.status, job.error, job.progress = "pending", str(exc)[:2000], 0
+                    job.detail = f"nouvel essai automatique ({job.attempts}/{MAX_ATTEMPTS})"
+                    db.commit()
+                    log.warning("envoi « Send to » interrompu : nouvel essai automatique",
+                                extra={"event": "send_retry", "error": str(exc)[:300], **ctx})
+            return
+        except Fail as exc:
+            with self.session() as db:
+                self._finish(db, db.get(SendJob, job_id), "failed", str(exc))
+            log.error("envoi « Send to » en échec", extra={"event": "send_failed", "error": str(exc)[:300],
+                                                            "action": "consulter le rapport sur la fiche du média, corriger puis relancer", **ctx})
+            return
+        except Exception as exc:            # jamais de fil mort ni d'envoi bloqué « en cours »
+            with self.session() as db:
+                self._finish(db, db.get(SendJob, job_id), "failed", f"erreur interne : {type(exc).__name__}: {str(exc)[:300]}")
+            log.exception("envoi « Send to » : erreur inattendue", extra={"event": "send_failed", **ctx})
+            return
+        with self.session() as db:
+            job = db.get(SendJob, job_id)
+            job.progress = 100
+            self._finish(db, job, "done", "terminé : fichier conforme publié")
+        log.info("média livré au playout (fichier conforme)", extra={"event": "send_done", "mode": job.mode, **ctx})
 
     @staticmethod
     def _finish(db: Session, job: SendJob, status: str, message: str | None) -> None:
@@ -239,97 +383,208 @@ class Sender:
             job.error, job.detail = None, message
         db.commit()
 
-    # Envoi ------------------------------------------------------------------------------------------
-    def process(self, job_id: uuid.UUID, plan: SourcePlan) -> None:
+    def _deliver(self, job_id: uuid.UUID) -> None:
         with self.session() as db:
             job = db.get(SendJob, job_id)
-            if job is None:
-                return
-            ctx = {"send_id": str(job.id), "asset_id": str(job.asset_id), "storage_id": str(job.storage_id)}
-            try:
-                self._copy(db, job, plan)
-            except Retry as exc:
-                job = db.get(SendJob, job_id)
-                if job.attempts >= MAX_ATTEMPTS:
-                    self._finish(db, job, "failed", f"{exc} (après {job.attempts} tentatives)")
-                    log.error("envoi « Send to » en échec après plusieurs tentatives",
-                              extra={"event": "send_failed", "error": str(exc)[:300],
-                                     "action": "vérifier le stockage de playout, puis relancer l'envoi depuis la fiche", **ctx})
-                else:
-                    job.status, job.error = "pending", str(exc)[:2000]
-                    job.detail = f"nouvel essai automatique ({job.attempts}/{MAX_ATTEMPTS})"
-                    db.commit()
-                    log.warning("envoi « Send to » interrompu : nouvel essai automatique",
-                                extra={"event": "send_retry", "error": str(exc)[:300], **ctx})
-                return
-            except Fail as exc:
-                self._finish(db, db.get(SendJob, job_id), "failed", str(exc))
-                log.error("envoi « Send to » en échec", extra={"event": "send_failed", "error": str(exc)[:300],
-                                                                "action": "consulter l'erreur sur la fiche du média, corriger puis relancer", **ctx})
-                return
-            job = db.get(SendJob, job_id)
-            self._finish(db, job, "done", "terminé")
-            log.info("média envoyé vers le stockage de playout", extra={"event": "send_done", "bytes": job.bytes_done, **ctx})
-
-    def _copy(self, db: Session, job: SendJob, plan: SourcePlan) -> str:
-        storage = db.get(Storage, job.storage_id)
-        if storage is None:
-            raise Fail("stockage de destination supprimé")
-        if not storage.is_playout:
-            raise Fail(f"« {storage.name} » n'est plus un stockage de playout (étiquette ply retirée)")
-        if storage.read_only or not storage.enabled:
-            raise Fail(f"« {storage.name} » est désactivé ou en lecture seule : écriture impossible")
+            asset = db.get(Asset, job.asset_id)
+            storage = db.get(Storage, job.storage_id)
+            if asset is None:
+                raise Fail("média supprimé")
+            if storage is None:
+                raise Fail("stockage de destination supprimé")
+            if not storage.is_playout:
+                raise Fail(f"« {storage.name} » n'est plus un stockage de playout (étiquette ply retirée)")
+            if storage.read_only or not storage.enabled:
+                raise Fail(f"« {storage.name} » est désactivé ou en lecture seule : écriture impossible")
+            name, overwrite, subdir, filename = storage.name, job.overwrite, job.storage_subdir, job.filename
+            key, size, src_name, duration = asset.storage_key, asset.size_bytes, asset.filename, asset.duration_seconds or 0
+            storage_id = storage.id
         try:
-            dest = destination(self.mount_root, storage.id, job.storage_subdir, job.filename, self.require_mount)
+            dest = destination(self.mount_root, storage_id, subdir, filename, self.require_mount)
         except FileNotFoundError:
-            raise Retry(f"stockage « {storage.name} » non monté") from None
+            raise Retry(f"stockage « {name} » non monté") from None
         except ValueError as exc:
             raise Fail(str(exc)) from None
         directory = os.path.dirname(dest)
-        if os.path.lexists(dest) and not job.overwrite:
-            raise Fail(f"« {job.filename} » existe déjà sur la destination : relancez avec un autre nom ou en confirmant "
+        if os.path.lexists(dest) and not overwrite:
+            raise Fail(f"« {filename} » existe déjà sur la destination : relancez avec un autre nom ou en confirmant "
                        "le remplacement (le fichier existant n'a pas été modifié)")
+        work = os.path.join(directory, f"{TMP_PREFIX}{job_id}")
         try:
-            os.makedirs(directory, exist_ok=True)
-            if plan.size and self.free_bytes(directory) < plan.size:
-                raise Fail(f"espace insuffisant sur « {storage.name} » : {plan.size / 1024 ** 3:.2f} Go nécessaires, "
-                           f"{self.free_bytes(directory) / 1024 ** 3:.2f} Go libres")
-        except OSError as exc:
-            raise Retry(f"écriture impossible sur « {storage.name} » : {exc.strerror or exc}") from None
-        tmp = os.path.join(directory, f".{job.filename}.{str(job.id)[:8]}.partial")
+            # 1. Dossier temporaire sur le stockage ply, écriture vérifiée (connectivité, droits), espace libre.
+            try:
+                os.makedirs(directory, exist_ok=True)
+                if os.path.isdir(work):
+                    shutil.rmtree(work)                     # reste d'un essai interrompu : on recommence proprement
+                os.makedirs(work)
+                probe_file = os.path.join(work, ".write-test")
+                with open(probe_file, "wb") as fh:
+                    fh.write(b"theia")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.remove(probe_file)
+                free = self.free_bytes(work)
+            except PermissionError:
+                raise Fail(f"écriture refusée sur « {name} » (droits du partage pour l'utilisateur 10001)") from None
+            except OSError as exc:
+                raise Retry(f"stockage « {name} » injoignable ou en erreur : {exc.strerror or exc}") from None
+            need = size + 2 * pad.estimate_final_bytes(duration) + SPACE_MARGIN
+            if free < need:
+                raise Fail(f"espace insuffisant sur « {name} » : environ {need / 1024 ** 3:.1f} Go nécessaires pendant "
+                           f"l'envoi (source, flux intermédiaires et fichier final), {free / 1024 ** 3:.1f} Go libres")
+            try:
+                candidate = self._produce(job_id, work, key, size, src_name)
+                # 6. Publication : nom revérifié (jamais d'écrasement non confirmé), renommage atomique.
+                if os.path.lexists(dest) and not overwrite:
+                    raise Fail(f"« {filename} » est apparu sur la destination pendant l'envoi : fichier existant "
+                               "conservé, relancez avec un autre nom")
+                self._step(job_id, "publication du fichier conforme", 98)
+                os.replace(candidate, dest)
+            except OSError as exc:
+                raise Retry(f"écriture impossible sur « {name} » : {exc.strerror or exc}") from None
+        finally:
+            shutil.rmtree(work, ignore_errors=True)        # jamais de fichier temporaire laissé sur le stockage
+
+    def _produce(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str) -> str:
+        """Copie la source, analyse, transcode si nécessaire, contrôle le fichier final. Retourne le fichier conforme
+        (dans le dossier temporaire) ; Fail avec le rapport enregistré s'il n'est pas conforme."""
+        out = self.tools.prefix(work)
+        ext = re.sub(r"[^a-z0-9]", "", src_name.rsplit(".", 1)[1].lower())[:8] if "." in src_name else ""
+        src = os.path.join(work, f"source.{ext or 'bin'}")
+        src_in = f"{out}/{os.path.basename(src)}"
+        # 2. Copie de l'original dans le dossier temporaire du stockage ply.
+        self._step(job_id, "copie de la source vers le stockage de playout", 1, bytes_total=size)
         last = [self.clock()]
 
         def progress(done: int) -> None:
             if self.clock() - last[0] >= PROGRESS_SECONDS:
                 last[0] = self.clock()
-                with self.session() as s2:
-                    s2.execute(update(SendJob).where(SendJob.id == job.id).values(bytes_done=done, heartbeat_at=utcnow()))
-                    s2.commit()
+                self._step(job_id, progress=1 + 14 * done / max(size, 1), bytes_done=done)
         try:
-            with open(tmp, "wb") as out:
-                counter = _Counting(out, progress)
-                self.storage.download(plan.key, counter)
-                out.flush()
-                os.fsync(out.fileno())
-            written = os.path.getsize(tmp)
-            if plan.size and written != plan.size:
-                raise Retry(f"copie incomplète : {written} octets écrits sur {plan.size}")
-            if os.path.lexists(dest) and not job.overwrite:      # apparu pendant la copie : jamais écrasé
-                raise Fail(f"« {job.filename} » est apparu sur la destination pendant l'envoi : fichier existant conservé, "
-                           "relancez avec un autre nom")
-            os.replace(tmp, dest)
+            with open(src, "wb") as fh:
+                self.storage.download(key, _Writer(fh, progress))
+                fh.flush()
+                os.fsync(fh.fileno())
         except ObjectNotFound:
-            raise Fail("fichier source introuvable dans Theia (supprimé ou régénéré) : relancez l'envoi") from None
+            raise Fail("fichier original introuvable dans Theia") from None
         except StorageError as exc:
-            raise Retry(f"lecture de la source impossible : {exc}") from None
-        except OSError as exc:
-            raise Retry(f"écriture impossible sur « {storage.name} » : {exc.strerror or exc}") from None
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-        job.bytes_done, job.bytes_total = written, plan.size or written
-        db.commit()
-        return dest
+            raise Retry(f"lecture de l'original impossible : {exc}") from None
+        if os.path.getsize(src) != size:
+            raise Retry(f"copie incomplète : {os.path.getsize(src)} octets sur {size}")
+        self._step(job_id, "analyse de la source", 15, bytes_done=size)
+        try:
+            info = self.probe(src)
+        except Exception as exc:
+            raise Fail(f"source illisible : {exc}") from None
+        duration = pad.duration_of(info)
+        v = pad.video_stream(info)
+        if v is None:
+            raise Fail("aucune piste vidéo : le profil PAD concerne les programmes vidéo")
+        if not pad.audio_streams(info):
+            raise Fail("aucune piste audio : le profil PAD exige un mixage principal sur les pistes 1-2")
+        # 3. Sonie de la source (mixage principal) : gain linéaire nécessaire, ou refus (correction impossible).
+        try:
+            self._run(job_id, "ffmpeg", pad.loudness_args(src_in, out, info, "src_r128"), work,
+                      "mesure de la sonie de la source (EBU R 128)", 15, 20, duration)
+        except ToolError as exc:
+            raise Fail(f"mesure de la sonie impossible : {exc}") from None
+        loud_src = pad.parse_r128(_read(work, "src_r128.txt"))
+        gain, refusal = pad.loudness_gain(loud_src, duration)
+        if refusal:
+            self._save_report(job_id, pad.report([pad._check("loudness_src", "Sonie de la source", "correctible par un gain linéaire",
+                                                             refusal, False, "CST §2.2.2")], "refus", [], []))
+            raise Fail(f"non conforme : {refusal}")
+        video_issues = pad.video_conform(v)
+        a = pad.audio_streams(info)
+        structural = (info.get("format") or {}).get("format_name") == "mxf" and not video_issues and len(a) == pad.TRACKS and all(
+            s.get("codec_name") == "pcm_s24le" and int(s.get("sample_rate") or 0) == pad.RATE and int(s.get("channels") or 0) == 1 for s in a)
+        notes: list[str] = []
+        corrections: list[str] = []
+        if structural and gain == 0:
+            # Source déjà au profil : contrôle complet de la source elle-même ; conforme → publiée sans transcodage.
+            checks = self._qc(job_id, work, out, src, src_in, duration, 20, 90)
+            levels = next((c for c in checks if c["key"] == "levels"), None)
+            if all(c["ok"] for c in checks):
+                self._save_report(job_id, pad.report(checks, "copie", ["source déjà conforme : copiée sans transcodage"], []),
+                                  mode="copy")
+                return src
+            if levels is not None and not levels["ok"]:
+                self._save_report(job_id, pad.report(checks, "refus", ["niveaux vidéo hors tolérance : Theia ne corrige pas "
+                                                                        "l'image (EBU R 103 déconseille les correcteurs automatiques)"], []))
+                raise Fail("non conforme : niveaux vidéo hors tolérance EBU R 103 (voir le rapport)")
+            notes.append("source proche du profil : réencapsulée (" + ", ".join(c["label"] for c in checks if not c["ok"]) + ")")
+        # 4. Transcodage direct dans le dossier temporaire du stockage ply, puis encapsulation AS-10.
+        if gain:
+            tp = loud_src.get("true_peak")
+            corrections.append(f"sonie corrigée par un gain linéaire de {gain:+.1f} dB (source : {loud_src['integrated']:.1f} LUFS"
+                               + (f", crêtes vraies {tp:.1f} → {tp + gain:.1f} dBTP)" if tp is not None else ")"))
+        copy_video = not video_issues
+        target = os.path.join(work, "pad.mxf")
+        keep = {os.path.basename(src), "src_r128.txt"}
+        tnotes: list[str] = []
+        for attempt in (1, 2):
+            args, tnotes = pad.transcode_args(src_in, out, info, gain, copy_video)
+            try:
+                self._run(job_id, "ffmpeg", args, work, "transcodage vers le stockage de playout"
+                          + (" (vidéo recopiée)" if copy_video else " (XDCAM HD422 1080i25)"), 20, 70, duration)
+                self._run(job_id, "raw2bmx", pad.wrap_args(out, f"{out}/pad.mxf"), work, "encapsulation MXF AS-10 (bmx)", 70, 74)
+                break
+            except ToolError as exc:
+                if copy_video and attempt == 1:     # flux copié refusé par bmx (GOP ouvert, etc.) : réencodage
+                    notes.append(f"vidéo source refusée par le contrôle AS-10 de bmx ({str(exc)[:160]}) : réencodée")
+                    copy_video = False
+                    for f in os.listdir(work):
+                        if f not in keep:
+                            os.remove(os.path.join(work, f))
+                    continue
+                raise Fail(f"transcodage impossible : {exc}") from None
+        notes += tnotes
+        for f in ["v.m2v", *[f"a{t}.wav" for t in range(1, pad.TRACKS + 1)], os.path.basename(src)]:   # place libérée
+            try:
+                os.remove(os.path.join(work, f))
+            except FileNotFoundError:
+                pass
+        # 5. Contrôle complet du fichier final.
+        checks = self._qc(job_id, work, out, target, f"{out}/pad.mxf", duration, 75, 97)
+        conform = all(c["ok"] for c in checks)
+        self._save_report(job_id, pad.report(checks, "transcodage" if conform else "refus", notes, corrections),
+                          mode="transcode")
+        if not conform:
+            failed = ", ".join(c["label"] for c in checks if not c["ok"])
+            raise Fail(f"non conforme après transcodage : {failed} (voir le rapport ; fichier non publié)")
+        return target
+
+    def _qc(self, job_id, work, out, path, path_in, duration, lo, hi) -> list[dict]:
+        """Structure, AS-10, intégrité, timecodes (mxf2raw), propriétés (ffprobe), niveaux et sonie (FFmpeg)."""
+        mxf_error = None
+        try:
+            self._run(job_id, "mxf2raw", pad.inspect_args(out, path_in), work, "contrôle de la structure MXF / AS-10", lo, lo + 2)
+            mxf = pad.parse_mxf_info(_read(work, "qc_info.txt"))
+            system_tc = pad.first_system_tc(_read(work, "qc_tc.txt"))
+        except ToolError as exc:
+            mxf_error = str(exc)
+            mxf = {"op1a": False, "frame_wrapped": False, "shim": None, "material_tc": None, "file_source_tc": None,
+                   "pictures": 0, "sounds": 0, "others": 0, "essence": None}
+            system_tc = None
+        try:
+            probe = self.probe(path)
+        except Exception as exc:
+            raise Fail(f"fichier produit illisible : {exc}") from None
+        sample = 0 if duration <= pad.SHORT_MAX_SECONDS else self.qc_fps      # programme court : toutes les images
+        try:
+            self._run(job_id, "ffmpeg", pad.qc_args(path_in, out, probe, sample), work,
+                      "contrôle des niveaux vidéo (EBU R 103) et de la sonie (EBU R 128)", lo + 2, hi, duration)
+        except ToolError as exc:
+            raise Fail(f"contrôle de conformité impossible : {exc}") from None
+        gamut = pad.parse_gamut(_read(work, "qc_gamut.txt"), sample)
+        loud = pad.parse_r128(_read(work, "qc_r128.txt"))
+        checks = pad.evaluate(probe, mxf, system_tc, gamut, loud, duration)
+        if mxf_error:
+            checks.insert(0, pad._check("integrity", "Intégrité MXF", "fichier complet et lisible", mxf_error[:200], False, "mxf2raw"))
+        return checks
+
+    def _save_report(self, job_id: uuid.UUID, rep: dict, mode: str | None = None) -> None:
+        values = {"qc": rep}
+        if mode:
+            values["mode"] = mode
+        self._step(job_id, **values)

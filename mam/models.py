@@ -518,9 +518,10 @@ PLAYOUT_TAG = "ply"
 
 
 class SendJob(Base):
-    """Envoi d'un média vers un stockage de playout (« Send to ») : copie du pivot (ou de l'original quand il est
-    conforme ou qu'aucun format pivot n'est configuré) sous `storage_subdir/filename`. File en base : réclamée par le
-    service transcoder (mise à jour conditionnelle, sans doublon entre réplicas), reprise si le service s'arrête.
+    """Envoi d'un média vers un stockage de playout (« Send to ») au profil PAD CST-RT-040 (mam.pad) : copie si le
+    média est déjà conforme, sinon transcodage direct vers le stockage ; publié sous `storage_subdir/filename` après
+    contrôle complet (rapport dans `qc`). File en base : réclamée par le service transcoder (mise à jour
+    conditionnelle, sans doublon entre réplicas), reprise si le service s'arrête.
 
     status : pending (en attente, éventuellement du format pivot) | processing | done | failed."""
 
@@ -539,6 +540,9 @@ class SendJob(Base):
     source_label: Mapped[str | None] = mapped_column(String(200))
     bytes_total: Mapped[int | None] = mapped_column(BigInteger)
     bytes_done: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    progress: Mapped[int | None] = mapped_column(Integer)          # 0-100 sur l'ensemble des étapes
+    mode: Mapped[str | None] = mapped_column(String(16))           # copy (déjà conforme) | transcode
+    qc: Mapped[dict | None] = mapped_column(JSON)                  # rapport de conformité (mam.pad.report)
     error: Mapped[str | None] = mapped_column(Text)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

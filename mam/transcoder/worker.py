@@ -634,17 +634,24 @@ def main() -> None:
         transcoder, slots, threads = _docker_mode(s, queue, profile)
     else:
         transcoder, slots, threads = _local_mode(s, queue, profile)
-    _start_senders(s, queue)
+    _start_senders(s, queue, slots)
     run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots)
 
 
-def _start_senders(s, queue) -> None:
-    """Envois « Send to » vers les stockages de playout : fils dédiés (SEND_CONCURRENCY), sans place FFmpeg ; une copie
-    longue ne retarde donc ni les vignettes ni les proxys. Un envoi interrompu par l'arrêt du service est repris."""
-    from mam.send import Sender
+def _start_senders(s, queue, slots) -> None:
+    """Envois « Send to » au profil PAD vers les stockages de playout : fils dédiés (SEND_CONCURRENCY). Chaque job
+    FFmpeg/bmx d'un envoi prend une place de la même limite globale (8 au plus) ; la copie de la source n'en prend pas.
+    Conteneurs dédiés (FFMPEG_RUNNER=docker) : le dossier temporaire de l'envoi sur le stockage est monté sur /output."""
+    from mam.send import LauncherTools, LocalTools, Sender
+    if s.ffmpeg_runner == "docker":
+        from mam.transcoder.remote import LauncherRunner
+        tools = LauncherTools(LauncherRunner(s.launcher_url, s.launcher_token, s.ffmpeg_work_root), s.storage_mount_root)
+    else:
+        tools = LocalTools(s.bmx_bin_dir)
     stop = threading.Event()
     for i in range(max(1, s.send_concurrency)):
-        sender = Sender(get_session, get_storage(), queue, s.storage_mount_root)
+        sender = Sender(get_session, get_storage(), queue, s.storage_mount_root, tools=tools, slots=slots,
+                        qc_fps=s.pad_qc_fps, timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds)
         threading.Thread(target=sender.run_forever, args=(stop,), name=f"send-{i}", daemon=True).start()
 
 

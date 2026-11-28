@@ -192,3 +192,54 @@ def test_delete_job_stops_container(setup):
     backend.containers["c1"] = {"job": jid, "state": "running", "created": time.time()}
     assert client.delete(f"/jobs/{jid}", headers=AUTH).status_code == 204 and "c1" in backend.removed
     assert client.delete(f"/jobs/{uuid.uuid4()}", headers=AUTH).status_code == 404
+
+
+# --- Envoi PAD : outils MXF et dossier temporaire du stockage de playout ------------------------
+
+def pad_job(tool="raw2bmx", path=None, args=None):
+    jid, sid, send = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    path = path if path is not None else f"Antenne/.theia-send-{send}"
+    return {"job_id": jid, "tool": tool, "timeout_s": 60, "output_dir": {"storage_id": sid, "path": path},
+            "args": args or ["-o", "/output/pad.mxf", "--wave", "/output/a1.wav"]}, sid, path
+
+
+def test_pad_job_mounts_only_the_send_temp_dir(setup, monkeypatch):
+    client, backend, launcher = setup
+    launcher.s.storage_host_root = "/srv/mam/storages"
+    body, sid, path = pad_job()
+    assert client.post("/jobs", json=body, headers=AUTH).status_code == 200
+    spec = backend.specs[0]
+    assert spec["entrypoint"] == ["raw2bmx"] and spec["command"] == body["args"]           # outil de la liste fermée
+    out = [m for m in spec["host_config"]["mounts"] if m["Target"] == "/output"]
+    assert out == [{"Type": "bind", "Source": f"/srv/mam/storages/{sid}/{path}", "Target": "/output", "ReadOnly": False,
+                    "BindOptions": {"Propagation": "rslave"}}]
+    assert spec["host_config"]["network_mode"] == "none" and spec["host_config"]["read_only"] is True
+
+
+def test_storage_host_root_read_from_own_mount(setup):
+    client, backend, launcher = setup
+    launcher.s.storage_host_root = ""
+    backend.host_path = lambda target: "/home/mxl/mam/storages" if target == "/storages" else None
+    body, sid, path = pad_job(tool="mxf2raw", args=["--info", "/output/pad.mxf"])
+    assert client.post("/jobs", json=body, headers=AUTH).status_code == 200
+    assert backend.specs[0]["host_config"]["mounts"][-1]["Source"] == f"/home/mxl/mam/storages/{sid}/{path}"
+    backend.host_path = lambda target: None                                   # montage absent : refus explicite
+    body, *_ = pad_job()
+    assert client.post("/jobs", json=body, headers=AUTH).status_code == 409
+
+
+@pytest.mark.parametrize("path, tool, args", [
+    ("Antenne", "raw2bmx", None),                                              # pas un dossier d'envoi
+    (f"../x/.theia-send-{uuid.uuid4()}", "raw2bmx", None),                     # remontée
+    (f".cache/.theia-send-{uuid.uuid4()}", "raw2bmx", None),                   # dossier caché intermédiaire
+    (f".theia-send-{uuid.uuid4()}/../..", "raw2bmx", None),
+    (None, "bash", None),                                                      # outil hors liste
+    (None, "raw2bmx", ["-o", "/etc/passwd"]),                                  # chemin hors des montages
+    (None, "mxf2raw", ["--info", "/output/../../secret"]),
+])
+def test_pad_job_refused_outside_rules(setup, path, tool, args):
+    client, backend, launcher = setup
+    launcher.s.storage_host_root = "/srv/mam/storages"
+    body, *_ = pad_job(tool=tool, path=path, args=args)
+    assert client.post("/jobs", json=body, headers=AUTH).status_code == 422
+    assert backend.specs == []

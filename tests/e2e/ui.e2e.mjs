@@ -742,7 +742,7 @@ await step('Format pivot : MXF par défaut, pivot produit et téléchargeable, c
   await js('document.querySelector("#pv-mxf_xdcam_hd422").click(); document.querySelector("#pv-auto").checked = true; document.querySelector("main form").requestSubmit(); true');
   await waitFor('document.querySelector("main").innerText.includes("génération automatique")', 'retour au profil par défaut');
 });
-await step('Send to : stockage de playout (ply) jamais indexé, envoi du pivot, conflit de nom sans écrasement, suivi', async () => {
+await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103 refusée, transcodage direct conforme (AS-10), conflit de nom', async () => {
   const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}';
   // 1. Stockage de playout : mode « Playout (étiquette ply) », indexation et surveillance masquées
   await go('#/storages');
@@ -771,7 +771,7 @@ await step('Send to : stockage de playout (ply) jamais indexé, envoi du pivot, 
   const plyId = await js(`fetch('/storages', ${auth}).then(r => r.json()).then(d => d.items.find(s => s.name === 'Playout A').id)`);
   const scanStatus = await js(`fetch('/storages/${plyId}/scan', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
   assert(scanStatus === 409, `scan d'un stockage de playout : ${scanStatus}`);
-  // 2. Send to depuis la fiche : destination, source (pivot), sous-dossier, nom proposé
+  // 2. Send to d'un média NON conforme (mire testsrc : couleurs hors gamut EBU R 103) : refus, rapport, rien de publié
   const aid = await js(`fetch('/assets?q=demo%20plateau', ${auth}).then(r => r.json()).then(d => d.items[0].id)`);
   await go(`#/assets/${aid}`);
   await waitFor('document.querySelector("#send-to-open")', 'bouton Send to');
@@ -779,29 +779,54 @@ await step('Send to : stockage de playout (ply) jamais indexé, envoi du pivot, 
   await waitFor('document.querySelector("dialog #send-target") && document.activeElement?.id === "send-target"', 'dialogue Send to');
   const targets = await js('[...document.querySelector("#send-target").options].map(o => o.textContent).join("|")');
   assert(targets.startsWith('Playout A — NFS') && !targets.includes('NAS rédaction'), `destinations proposées : ${targets}`);
-  assert(await js('document.querySelector("dialog .notice").innerText.startsWith("Fichier envoyé : format pivot")'), 'source annoncée');
+  assert(await js('document.querySelector("dialog .notice").innerText.startsWith("Livraison au profil PAD HD CST-RT-040")'), 'profil PAD annoncé');
   const name = await js('document.querySelector("#send-filename").value');
   assert(name === 'demo plateau.mxf', `nom proposé : ${name}`);
   await fill('#send-subdir', 'Antenne');
   await shot('18c-send-to-dialogue');
   await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Envoyer").click(); true');
   await waitFor('!document.querySelector("dialog") && document.querySelector("main").innerText.includes("demo plateau.mxf")', 'envoi demandé');
-  await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/demo plateau.mxf") && i.querySelector(".badge-ready"))', 'envoi terminé (pivot produit puis copié)', 120000);
-  await shot('18d-send-to-termine');
-  const files = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.filter(e => e.type === 'file').map(e => e.name + ':' + (e.size > 0)).join('|'))`);
-  assert(files === 'demo plateau.mxf:true', `fichier sur le stockage de playout : ${files}`);
-  // 3. Même nom : conflit signalé, fichier existant intact, nom libre proposé
+  await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/demo plateau.mxf") && i.querySelector(".badge-failed") && i.querySelector("details.send-qc[open]"))', 'non-conformité détectée', 120000);
+  assert(await js('[...document.querySelectorAll(".send-qc tr.is-ko th")].some(t => t.textContent.startsWith("Niveaux vidéo (EBU R 103)"))'), 'niveaux vidéo signalés');
+  await js('document.querySelector(".send-qc").scrollIntoView(); true');
+  await shot('18d-send-to-non-conforme');
+  const none = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.status === 404 ? '' : r.json().then(d => d.entries.map(e => e.name).join('|')))`);
+  assert(none === '', `fichier non conforme publié : ${none}`);
+  // 3. Média conforme après transcodage direct vers le stockage ply (mire légale 720p50, sonie corrigée par gain)
+  await go('#/upload');
+  await waitFor('document.querySelector("input[type=file]")', 'formulaire dépôt');
+  await js(`(async () => { const b = await (await fetch('/e2e/bars.mp4')).blob(); const dt = new DataTransfer();
+    dt.items.add(new File([b], 'mire_pad.mp4', {type: 'video/mp4'})); document.querySelector('input[type=file]').files = dt.files; return true; })()`);
+  await fill('input[name=title]', 'Mire PAD');
+  // rangée dans « Actualités » comme les autres médias de démonstration (droits du lecteur testés ensuite)
+  await js(`(() => { const s = document.querySelector('select[name=folder]'); s.value = [...s.options].find(o => o.textContent.trim().endsWith('Actualités')).value; return true; })()`);
+  await js('document.querySelector("main form").requestSubmit(); true');
+  await waitFor('document.querySelector(".upload-list")?.innerText.includes("Traitement terminé")', 'mire indexée', 60000);
+  const pid = await js('[...document.querySelectorAll(".upload-list a")].find(a => a.textContent === "Ouvrir la fiche").hash.split("/").pop()');
+  await go(`#/assets/${pid}`);
+  await waitFor('document.querySelector("#send-to-open")', 'bouton Send to (mire)');
+  await js('document.querySelector("#send-to-open").click(); true');
+  await waitFor('document.activeElement?.id === "send-target"', 'dialogue Send to (mire)');
+  await fill('#send-subdir', 'Antenne');
+  await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Envoyer").click(); true');
+  await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/Mire PAD.mxf") && i.querySelector(".badge-ready") && i.innerText.includes("transcodage direct"))', 'envoi conforme terminé', 180000);
+  assert(await js('document.querySelector(".send-qc summary").innerText.includes("Conforme") && [...document.querySelectorAll(".send-qc li")].some(l => l.textContent.includes("gain linéaire"))'), 'rapport conforme et correction de sonie');
+  await js('document.querySelector(".send-qc").open = true; document.querySelector(".send-qc").scrollIntoView(); true');
+  await shot('18d2-send-to-conforme');
+  const files = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name + ':' + (e.size > 0)).join('|'))`);
+  assert(files === 'Mire PAD.mxf:true', `fichiers sur le stockage de playout (aucun temporaire) : ${files}`);
+  // Même nom : conflit signalé, fichier existant intact, nom libre proposé
   await js('document.querySelector("#send-to-open").click(); true');
   await waitFor('document.activeElement?.id === "send-target"', 'dialogue Send to (2)');
   await fill('#send-subdir', 'Antenne');
   await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Envoyer").click(); true');
   await waitFor('document.querySelector("dialog .send-conflict")?.innerText.includes("existe déjà")', 'conflit de nom signalé');
-  assert(await js('[...document.querySelectorAll("dialog .send-conflict button")].map(b => b.textContent).join("|") === "Utiliser « demo plateau (2).mxf »|Remplacer le fichier existant"'), 'choix proposés');
+  assert(await js('[...document.querySelectorAll("dialog .send-conflict button")].map(b => b.textContent).join("|") === "Utiliser « Mire PAD (2).mxf »|Remplacer le fichier existant"'), 'choix proposés');
   await shot('18e-send-to-conflit');
   await js('document.querySelector("dialog .send-conflict .btn-primary").click(); true');
-  await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/demo plateau (2).mxf") && i.querySelector(".badge-ready"))', 'second envoi sous le nom libre', 60000);
-  const files2 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.filter(e => e.type === 'file').map(e => e.name).sort().join('|'))`);
-  assert(files2 === 'demo plateau (2).mxf|demo plateau.mxf', `fichiers après le second envoi : ${files2}`);
+  await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/Mire PAD (2).mxf") && i.querySelector(".badge-ready"))', 'second envoi sous le nom libre', 180000);
+  const files2 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name).sort().join('|'))`);
+  assert(files2 === 'Mire PAD (2).mxf|Mire PAD.mxf', `fichiers après le second envoi : ${files2}`);
   // 4. Suppression du stockage de playout : bouton seulement une fois déconnecté, mot « Supprimer » à saisir
   await go('#/storages');
   await waitFor(`${card}`, 'carte Playout A');

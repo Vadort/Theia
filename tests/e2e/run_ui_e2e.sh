@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests de bout en bout de l'interface : serveur de démonstration + Firefox sans affichage.
-# Prérequis : .venv (dépendances de dev), ffmpeg, node ≥ 22, firefox. Captures : $MAM_E2E_SHOTS ou dossier temporaire.
+# Prérequis : .venv (dépendances de dev), ffmpeg, bmx (raw2bmx, mxf2raw : PATH ou BMX_BIN_DIR), node ≥ 22, firefox. Captures : $MAM_E2E_SHOTS ou dossier temporaire.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 WORK=$(mktemp -d)
@@ -13,6 +13,9 @@ trap cleanup EXIT
 
 ffmpeg -v error -y -f lavfi -i testsrc=duration=3:size=640x360:rate=25 -f lavfi -i sine=duration=3 \
   -shortest -pix_fmt yuv420p "$WORK/sample.mp4"
+# Mire légale 720p50 + son stéréo (« Send to » PAD : transcodage direct conforme). Outils bmx : BMX_BIN_DIR ou PATH.
+ffmpeg -v error -y -f lavfi -i smptehdbars=size=1280x720:rate=50:duration=4 -f lavfi -i "sine=f=1000:duration=4:sample_rate=48000,volume=-8dB" \
+  -filter_complex "[1:a]pan=stereo|c0=c0|c1=c0[a]" -map 0:v -map "[a]" -pix_fmt yuv420p -c:v libx264 -c:a aac "$WORK/bars.mp4"
 MAM_E2E_DIR="$WORK" .venv/bin/python tests/e2e/ui_demo_server.py "$API_PORT" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 firefox --headless --no-remote --profile "$WORK/profile" --remote-debugging-port "$BIDI_PORT" about:blank >"$WORK/firefox.log" 2>&1 &

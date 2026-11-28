@@ -1,4 +1,5 @@
-"""« Send to » : envoi d'un média vers un stockage de playout (étiquette `ply`, SMB ou NFS monté en écriture).
+"""« Send to » : livraison d'un média à un stockage de playout (étiquette `ply`, SMB ou NFS monté en écriture), au profil
+PAD CST-RT-040 (mam.pad, mam.send).
 
 Droits, vérifiés ici (jamais seulement dans l'interface) :
 - lecture du média (le droit qui permet déjà de télécharger l'original) ;
@@ -29,7 +30,7 @@ from mam.config import get_settings
 from mam.models import Asset, SendJob, Storage
 from mam.permissions import Right
 from mam.queue import TaskQueue, get_queue
-from mam.send import ACTIVE, default_filename, destination, ensure_pivot, plan_source, suggest_name, validate_filename
+from mam.send import ACTIVE, default_filename, describe_delivery, destination, suggest_name, validate_filename
 from mam.storages.spec import SpecError, validate_subdir
 
 log = logging.getLogger(__name__)
@@ -46,11 +47,12 @@ class TargetOut(BaseModel):
 
 
 class SourceOut(BaseModel):
-    state: str = Field(description="ready (envoi immédiat) | wait (format pivot à produire ou en cours) | failed")
-    source: str | None = Field(description="pivot | original")
+    """Profil de livraison appliqué ; la conformité réelle du média est analysée pendant l'envoi."""
+    profile: str
     label: str
-    size_bytes: int | None
-    extension: str | None
+    text: str
+    size_bytes: int | None = Field(description="taille de l'original copié vers le stockage")
+    extension: str
 
 
 class SendOptionsOut(BaseModel):
@@ -87,7 +89,9 @@ class SendOut(BaseModel):
     source_label: str | None
     bytes_total: int | None
     bytes_done: int
-    progress: int | None = Field(description="pourcentage copié (en cours)")
+    progress: int | None = Field(description="avancement global 0-100 (copie, analyse, transcodage, contrôle)")
+    mode: str | None = Field(None, description="copy (média déjà conforme, aucun transcodage) | transcode")
+    qc: dict | None = Field(None, description="rapport de conformité PAD (contrôles, corrections, notes, limites)")
     error: str | None
     attempts: int
     created_at: datetime
@@ -101,15 +105,13 @@ STATUS_LABELS = {"pending": "En attente", "processing": "En cours", "done": "Ter
 
 def _out(db: Session, job: SendJob) -> SendOut:
     storage = db.get(Storage, job.storage_id)
-    progress = None
-    if job.bytes_total:
-        progress = min(100, int(job.bytes_done * 100 / job.bytes_total)) if job.status != "done" else 100
+    progress = 100 if job.status == "done" else job.progress
     return SendOut(id=job.id, asset_id=job.asset_id, storage_id=job.storage_id, storage_name=storage.name if storage else None,
                    storage_subdir=job.storage_subdir, filename=job.filename,
                    path=f"{job.storage_subdir}/{job.filename}" if job.storage_subdir else job.filename,
                    overwrite=job.overwrite, status=job.status, status_label=STATUS_LABELS.get(job.status, job.status),
                    detail=job.detail, source=job.source, source_label=job.source_label, bytes_total=job.bytes_total,
-                   bytes_done=job.bytes_done or 0, progress=progress, error=job.error, attempts=job.attempts,
+                   bytes_done=job.bytes_done or 0, progress=progress, mode=job.mode, qc=job.qc, error=job.error, attempts=job.attempts,
                    created_at=job.created_at, started_at=job.started_at, finished_at=job.finished_at,
                    can_retry=job.status == "failed")
 
@@ -134,17 +136,17 @@ def _target(db: Session, principal: Principal, storage_id: uuid.UUID) -> Storage
     return s
 
 
-def _plan_out(db: Session, asset: Asset) -> SourceOut:
-    plan = plan_source(db, asset)
-    return SourceOut(state=plan.state, source=plan.source, label=plan.label, size_bytes=plan.size, extension=plan.extension)
+def _plan_out(asset: Asset) -> SourceOut:
+    d = describe_delivery()
+    return SourceOut(profile=d["profile"], label=d["label"], text=d["text"], size_bytes=asset.size_bytes, extension=d["extension"])
 
 
 @router.get("/assets/{asset_id}/send-options", response_model=SendOptionsOut)
 def send_options(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                  principal: Annotated[Principal, Depends(require_scope("upload"))]) -> SendOptionsOut:
-    """Destinations de playout possibles, fichier qui sera envoyé (pivot ou original conforme) et nom proposé."""
+    """Destinations de playout possibles, profil de livraison PAD appliqué et nom proposé."""
     asset = _asset_for(db, principal, asset_id, Right.READ)
-    source = _plan_out(db, asset)
+    source = _plan_out(asset)
     return SendOptionsOut(targets=[TargetOut(id=s.id, name=s.name, protocol=s.protocol, state=s.state, free_bytes=s.free_bytes,
                                              total_bytes=s.total_bytes) for s in _targets(db, principal)],
                           source=source, default_filename=default_filename(asset.title, source.extension))
@@ -180,27 +182,21 @@ def create_send(asset_id: uuid.UUID, body: SendIn, db: Annotated[Session, Depend
                 queue: Annotated[TaskQueue, Depends(get_queue)],
                 principal: Annotated[Principal, Depends(require_scope("upload"))],
                 must_mount: Annotated[bool, Depends(require_mount)]) -> SendOut:
-    """Envoie le média vers un stockage de playout, au format pivot (sans transcodage si l'original est conforme)."""
+    """Livre le média à un stockage de playout au profil PAD CST-RT-040 : copie s'il est déjà conforme, sinon
+    transcodage direct vers le stockage ; publié seulement après contrôle complet de conformité."""
     asset = _asset_for(db, principal, asset_id, Right.READ)
     storage = _target(db, principal, body.storage_id)
     try:
         subdir = validate_subdir(body.storage_subdir, "storage_subdir")
     except SpecError as exc:
         raise field_error(["storage_subdir"], str(exc)) from None
-    plan = plan_source(db, asset)
     try:
-        filename = validate_filename(body.filename or default_filename(asset.title, plan.extension))
+        filename = validate_filename(body.filename or default_filename(asset.title, describe_delivery()["extension"]))
     except ValueError as exc:
         raise field_error(["filename"], str(exc)) from None
     _check_name(db, storage, subdir, filename, body.overwrite, must_mount)
-    if plan.pivot_requestable:
-        try:
-            ensure_pivot(db, queue, asset)
-        except Exception as exc:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "file de tâches indisponible ; réessayer") from exc
     job = SendJob(asset_id=asset.id, storage_id=storage.id, storage_subdir=subdir, filename=filename,
-                  overwrite=body.overwrite, status="pending", created_by=principal.user.id,
-                  detail="en attente" if plan.state == "ready" else f"en attente : {plan.label}")
+                  overwrite=body.overwrite, status="pending", created_by=principal.user.id, detail="en attente")
     db.add(job)
     db.commit()
     audit_event(db, "asset_send_requested", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
@@ -239,15 +235,9 @@ def retry_send(send_id: uuid.UUID, body: RetryIn, db: Annotated[Session, Depends
         except ValueError as exc:
             raise field_error(["filename"], str(exc)) from None
     _check_name(db, storage, job.storage_subdir, filename, overwrite, must_mount, ignore=job.id)
-    plan = plan_source(db, asset)
-    if plan.pivot_requestable:
-        try:
-            ensure_pivot(db, queue, asset)
-        except Exception as exc:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "file de tâches indisponible ; réessayer") from exc
     won = db.execute(update(SendJob).where(SendJob.id == job.id, SendJob.status == "failed").values(
         status="pending", filename=filename, overwrite=overwrite, error=None, attempts=0, bytes_done=0, finished_at=None,
-        detail="relancé").execution_options(synchronize_session=False)).rowcount
+        progress=None, qc=None, mode=None, detail="relancé").execution_options(synchronize_session=False)).rowcount
     db.commit()
     if not won:                                    # double clic, ou relance simultanée : une seule passe
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "not_failed", "message": "envoi déjà relancé"})

@@ -124,6 +124,12 @@ def sample():
     return FileResponse(HERE / "sample.mp4", media_type="video/mp4")
 
 
+@app.get("/e2e/bars.mp4", include_in_schema=False)
+def bars():
+    """Mire légale (niveaux EBU R 103) avec son : livrable au profil PAD après transcodage."""
+    return FileResponse(HERE / "bars.mp4", media_type="video/mp4")
+
+
 # --- Données de DÉMONSTRATION ----------------------------------------------------------------
 PASSWORD = "demo-mot-de-passe"
 with Session() as s:
@@ -190,8 +196,10 @@ def demo_mounter():
 threading.Thread(target=demo_mounter, daemon=True).start()
 threading.Thread(target=Scanner(Session, queue, require_mount=False).run_forever, args=(threading.Event(), 1.0), daemon=True).start()
 # Envois « Send to » vers les stockages de playout (fil du service transcoder en production).
-from mam.send import Sender  # noqa: E402
-threading.Thread(target=Sender(Session, storage, queue, str(HERE / "storages"), require_mount=False).run_forever,
+# Profil PAD : FFmpeg et bmx réels (BMX_BIN_DIR si bmx n'est pas dans le PATH), analyse de toutes les images.
+from mam.send import LocalTools, Sender  # noqa: E402
+threading.Thread(target=Sender(Session, storage, queue, str(HERE / "storages"), require_mount=False,
+                               tools=LocalTools(os.environ.get("BMX_BIN_DIR", "")), qc_fps=0, timeout=600, idle_timeout=120).run_forever,
                  args=(threading.Event(), 1.0), daemon=True).start()
 # Service d'enregistrement réel (FFmpeg en écoute SRT), comme le service « ingest » de Compose.
 threading.Thread(target=Recorder(Session, storage, queue).run_forever, args=(threading.Event(),), daemon=True).start()

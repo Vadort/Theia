@@ -20,12 +20,21 @@ export function filenameProblem(name) {
   return null;
 }
 
-/** Phrase décrivant ce qui sera envoyé (fonction pure, testée). */
+/** Phrase décrivant la livraison (fonction pure, testée) : profil PAD appliqué et déroulement. */
 export function sourceText(source) {
   if (!source) return '';
-  if (source.state === 'ready') return `Fichier envoyé : ${source.label}${source.size_bytes ? ` (${formatBytes(source.size_bytes)})` : ''}.`;
-  if (source.state === 'wait') return `Fichier envoyé : ${source.label}. L’envoi démarrera automatiquement dès que le format pivot sera prêt.`;
-  return `${source.label.charAt(0).toUpperCase()}${source.label.slice(1)}. L’envoi relance le format pivot, puis attend qu’il soit prêt.`;
+  return `Livraison au profil ${source.label}. ${source.text}`;
+}
+
+/** Mode de livraison lisible (fonction pure, testée). */
+export const MODE_LABELS = { copy: 'copie sans transcodage (média déjà conforme)', transcode: 'transcodage direct vers le stockage' };
+
+/** Résumé du contrôle de conformité (fonction pure, testée). */
+export function qcSummary(qc) {
+  if (!qc) return null;
+  const failed = qc.checks.filter((c) => !c.ok);
+  return qc.conform ? `Conforme : ${qc.checks.length} contrôle${qc.checks.length > 1 ? 's' : ''} réussi${qc.checks.length > 1 ? 's' : ''}`
+    : `Non conforme : ${failed.map((c) => c.label).join(', ')}`;
 }
 
 /** Libellé d'une destination : nom, protocole, espace libre ou attente de connexion (fonction pure, testée). */
@@ -79,15 +88,32 @@ export function sendSection({ api, asset, signal, onMessage }) {
         h('strong', { class: 'send-dest' }, `${s.storage_name || 'Stockage supprimé'} › `, h('span', { class: 'mono' }, s.path)),
         retry),
       s.status === 'processing' && s.progress != null
-        ? h('div', { class: 'send-progress' }, h('progress', { max: '100', value: String(s.progress), 'aria-label': `Copie de ${s.filename}` }),
-          h('span', { class: 'num' }, `${s.progress} % · ${formatBytes(s.bytes_done)}${s.bytes_total ? ` sur ${formatBytes(s.bytes_total)}` : ''}`)) : null,
-      h('p', { class: 'help' }, [s.detail && s.status !== 'failed' ? s.detail : null, s.source_label,
+        ? h('div', { class: 'send-progress' }, h('progress', { max: '100', value: String(s.progress), 'aria-label': `Avancement de l’envoi de ${s.filename}` }),
+          h('span', { class: 'num' }, `${s.progress} %`), h('span', {}, s.detail || '')) : null,
+      h('p', { class: 'help' }, [s.status === 'pending' ? s.detail : null, s.mode ? MODE_LABELS[s.mode] : null,
         s.overwrite ? 'remplacement confirmé' : null,
         s.finished_at ? `${s.status === 'done' ? 'terminé' : 'arrêté'} le ${formatDate(s.finished_at)}` : `demandé le ${formatDate(s.created_at)}`]
         .filter(Boolean).join(' · ')),
       s.error ? h('details', { class: 'send-error' }, h('summary', {}, 'Détails de l’échec'), h('p', {}, s.error),
-        s.attempts ? h('p', { class: 'help' }, `${s.attempts} tentative${s.attempts > 1 ? 's' : ''}.`) : null) : null);
+        s.attempts ? h('p', { class: 'help' }, `${s.attempts} tentative${s.attempts > 1 ? 's' : ''}.`) : null) : null,
+      s.qc ? qcReport(s.qc) : null);
   };
+
+  // Rapport de conformité PAD : contrôles (attendu, mesuré, référence), corrections appliquées, notes et limites.
+  const qcReport = (qc) => h('details', { class: `send-qc ${qc.conform ? 'is-ok' : 'is-ko'}`, open: !qc.conform },
+    h('summary', {}, h('span', { class: `badge badge-${qc.conform ? 'ready' : 'failed'}` }, qc.conform ? 'Conforme' : 'Non conforme'),
+      ` ${qcSummary(qc)}`),
+    h('p', { class: 'help' }, qc.profile_label),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'qc-table' },
+      h('caption', { class: 'visually-hidden' }, 'Contrôles de conformité'),
+      h('thead', {}, h('tr', {}, ['Contrôle', 'Attendu', 'Mesuré', 'Résultat', 'Référence'].map((c) => h('th', { scope: 'col' }, c)))),
+      h('tbody', {}, qc.checks.map((c) => h('tr', { class: c.ok ? '' : 'is-ko' },
+        h('th', { scope: 'row' }, c.label), h('td', {}, c.expected), h('td', { class: 'mono' }, c.actual),
+        h('td', {}, h('span', { class: `badge badge-${c.ok ? 'ready' : 'failed'}` }, c.ok ? 'OK' : 'Non conforme')),
+        h('td', { class: 'help' }, c.ref)))))),
+    qc.corrections?.length ? h('div', {}, h('h4', {}, 'Corrections appliquées'), h('ul', {}, qc.corrections.map((x) => h('li', {}, x)))) : null,
+    qc.notes?.length ? h('div', {}, h('h4', {}, 'Notes'), h('ul', {}, qc.notes.map((x) => h('li', {}, x)))) : null,
+    h('div', {}, h('h4', {}, 'Non vérifié automatiquement'), h('ul', { class: 'help' }, qc.limits.map((x) => h('li', {}, x)))));
 
   // Conflit de nom (409 « exists ») : remplacer explicitement, ou utiliser le nom proposé.
   const conflictChoice = (info, { onReplace, onRename }) => h('div', { class: 'notice notice-warn send-conflict', role: 'alert' },
@@ -149,7 +175,7 @@ export function sendSection({ api, asset, signal, onMessage }) {
     subdir.setAttribute('aria-describedby', `${subdir.id}-help`);
     filename.setAttribute('aria-describedby', `${filename.id}-help`);
     replace(body,
-      h('p', { class: `notice${options.source.state === 'failed' ? ' notice-warn' : ''}` }, sourceText(options.source)),
+      h('p', { class: 'notice' }, sourceText(options.source)),
       fld('Destination (stockage de playout)', target),
       fld('Sous-dossier (facultatif)', subdir, 'Créé s’il n’existe pas. Lettres, chiffres, espaces, _ . - @ ( ) +, séparés par /.'),
       fld('Nom du fichier', filename, 'Si un fichier porte déjà ce nom, Theia demande quoi faire : rien n’est écrasé sans confirmation.'),

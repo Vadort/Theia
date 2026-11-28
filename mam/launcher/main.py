@@ -21,6 +21,10 @@ API (jeton `LAUNCHER_TOKEN` exigé, sauf /health) :
   `started`, puis `progress` (`out_time_us`), puis `done` (`exit_code`, `timed_out`, `timeout_reason`, `error`) ;
   `timeout_s` est le plafond de sécurité ; avec `idle_timeout_s` (jobs longs : proxy, pivot), le conteneur n'est
   arrêté que si FFmpeg ne progresse plus pendant ce délai — jamais tant qu'il avance ;
+- envoi PAD « Send to » : `tool` (`ffmpeg`, ou les outils MXF de l'EBU `raw2bmx` / `mxf2raw`, liste fermée) et
+  `output_dir` `{storage_id, path}` : le **seul** dossier temporaire d'un envoi sur un stockage de playout
+  (dernier élément `.theia-send-<identifiant>`, créé au préalable par le worker) est monté en écriture sur `/output`.
+  Le chemin hôte des stockages est lu sur le propre montage `/storages` du lanceur (jamais fourni par l'appelant) ;
 - `DELETE /jobs/{job_id}` : arrête et supprime le conteneur d'un job ;
 - `GET /nvenc` : NVENC réellement utilisable dans un conteneur de job (conteneur d'essai muni du GPU NVIDIA, encodage
   de quelques images ; résultat mis en cache FFMPEG_NVENC_CHECK_SECONDS). Un job `{"gpu": true}` reçoit le GPU
@@ -49,6 +53,10 @@ log = logging.getLogger("mam.launcher")
 LABEL = "mam.ffmpeg-job"
 WORK_ROOT = "/work"
 INPUT_ROOT = "/input"   # enregistrement d'ingest lu par un proxy en direct (lecture seule)
+OUTPUT_ROOT = "/output"  # dossier temporaire d'un envoi PAD sur un stockage de playout (écriture)
+TOOLS = ("ffmpeg", "raw2bmx", "mxf2raw")
+SEND_DIR_RE = __import__("re").compile(r"\.theia-send-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+SEGMENT_RE = __import__("re").compile(r"[A-Za-z0-9 _.@()+-]{1,200}")
 REAP_EVERY_SECONDS = 30
 
 
@@ -75,6 +83,10 @@ class Settings:
         self.work_root = _env("FFMPEG_WORK_ROOT", WORK_ROOT).rstrip("/")
         self.nvenc_mode = _env("FFMPEG_NVENC", "auto").strip().lower()          # auto | off
         self.nvenc_check_seconds = int(_env("FFMPEG_NVENC_CHECK_SECONDS", "300"))
+        # Dossier hôte des stockages SMB/NFS (montages du service storage-mounter). Vide : lu sur le montage /storages
+        # du lanceur lui-même (Compose et Swarm), jamais fourni par l'appelant.
+        self.storage_host_root = _env("FFMPEG_STORAGE_HOST_ROOT").rstrip("/")
+        self.storage_mount = _env("STORAGE_MOUNT_ROOT", "/storages").rstrip("/")
 
 
 class DockerBackend:
@@ -120,6 +132,15 @@ class DockerBackend:
     def wait(self, container_id: str) -> int:
         return int(self.api.wait(container_id).get("StatusCode", -1))
 
+    def host_path(self, target: str) -> str | None:
+        """Source hôte d'un montage de ce conteneur (ex. /storages), lue par l'API Docker."""
+        import socket
+        try:
+            mounts = self.api.inspect_container(socket.gethostname()).get("Mounts") or []
+        except Exception:
+            return None
+        return next((m.get("Source") for m in mounts if m.get("Destination") == target), None)
+
     def stderr_tail(self, container_id: str) -> str:
         return self.api.logs(container_id, stdout=False, stderr=True, tail=40).decode(errors="replace")
 
@@ -138,6 +159,17 @@ class JobIn(BaseModel):
     # Proxy en direct : dossier d'un enregistrement (identifiant), monté en lecture seule sur /input.
     input_dir: uuid.UUID | None = None
     gpu: bool = Field(False, description="conteneur muni du GPU NVIDIA (encodage NVENC)")
+    tool: str = Field("ffmpeg", description="ffmpeg | raw2bmx | mxf2raw")
+    # Envoi PAD : dossier temporaire de l'envoi sur le stockage de playout, monté en écriture sur /output.
+    output_dir: "OutputDir | None" = None
+
+
+class OutputDir(BaseModel):
+    storage_id: uuid.UUID
+    path: str = Field(max_length=400, description="chemin relatif au stockage, terminé par .theia-send-<identifiant>")
+
+
+JobIn.model_rebuild()
 
 
 class Launcher:
@@ -157,16 +189,35 @@ class Launcher:
 
     # --- Validation et spécification ------------------------------------------------------------
     def validate(self, job: JobIn) -> list[str]:
+        if job.tool not in TOOLS:
+            raise HTTPException(422, "outil inconnu")
         prefixes = [f"{self.s.work_root}/{job.job_id}/"]
         if job.input_dir is not None:
             prefixes.append(f"{self.s.input_root}/")
+        if job.output_dir is not None:
+            self._output_source(job.output_dir)                      # chemin vérifié avant tout lancement
+            prefixes.append(f"{OUTPUT_ROOT}/")
         for arg in job.args:
             if "\x00" in arg:
                 raise HTTPException(422, "argument invalide")
             # Tout chemin absolu doit rester dans les montages du conteneur (dossier du job, entrée éventuelle).
             if arg.startswith("/") and (not any(arg.startswith(p) for p in prefixes) or "/../" in arg or arg.endswith("/..")):
                 raise HTTPException(422, f"chemin hors du dossier du job : {arg[:80]}")
+        if job.tool != "ffmpeg":
+            return list(job.args)
         return ["-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats", *job.args]
+
+    def _output_source(self, out: "OutputDir") -> str:
+        """Chemin hôte du dossier temporaire d'un envoi : <racine des stockages>/<stockage>/<chemin>, dont le dernier
+        élément est .theia-send-<uuid> ; aucun « .. », aucun élément vide ou caché ailleurs qu'au dernier niveau."""
+        parts = out.path.strip("/").split("/")
+        if not parts or not SEND_DIR_RE.fullmatch(parts[-1]) or any(
+                p in ("", ".", "..") or p.startswith(".") or not SEGMENT_RE.fullmatch(p) for p in parts[:-1]):
+            raise HTTPException(422, "dossier de sortie invalide (attendu : <sous-dossier>/.theia-send-<identifiant>)")
+        root = self.s.storage_host_root or (self.backend.host_path(self.s.storage_mount) if hasattr(self.backend, "host_path") else None)
+        if not root:
+            raise HTTPException(status.HTTP_409_CONFLICT, "emplacement des stockages inconnu du lanceur (montage /storages absent)")
+        return f"{root.rstrip('/')}/{out.storage_id}/{'/'.join(parts)}"
 
     def spec(self, job: JobIn, command: list[str]) -> dict:
         spec = self._spec(job, command)
@@ -184,19 +235,25 @@ class Launcher:
         return spec
 
     def _spec(self, job: JobIn, command: list[str]) -> dict:
+        mounts = [{"Type": "volume", "Source": self.s.work_volume, "Target": f"{self.s.work_root}/{job.job_id}",
+                   "ReadOnly": False, "VolumeOptions": {"Subpath": str(job.job_id)}}]
+        if job.input_dir is not None:
+            mounts.append({"Type": "volume", "Source": self.s.input_volume, "Target": self.s.input_root, "ReadOnly": True,
+                           "VolumeOptions": {"Subpath": str(job.input_dir)}})
+        if job.output_dir is not None:
+            mounts.append({"Type": "bind", "Source": self._output_source(job.output_dir), "Target": OUTPUT_ROOT,
+                           "ReadOnly": False, "BindOptions": {"Propagation": "rslave"}})
         return {
-            "image": self.s.image, "entrypoint": ["ffmpeg"], "command": command, "user": self.s.user,
+            "image": self.s.image, "entrypoint": [job.tool], "command": command, "user": self.s.user,
             "labels": {LABEL: str(job.job_id)},
             "host_config": {
                 "network_mode": "none", "read_only": True, "tmpfs": {"/tmp": "size=64m,mode=1777"},
                 "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "privileged": False,
                 "pids_limit": self.s.pids, "mem_limit": self.s.memory, "memswap_limit": self.s.memory,
                 "nano_cpus": int(self.s.cpus * 1e9),
-                # Seul montage : le sous-dossier du job (VolumeOptions.Subpath, Docker ≥ 26).
-                "mounts": [{"Type": "volume", "Source": self.s.work_volume, "Target": f"{self.s.work_root}/{job.job_id}",
-                            "ReadOnly": False, "VolumeOptions": {"Subpath": str(job.job_id)}}]
-                + ([{"Type": "volume", "Source": self.s.input_volume, "Target": self.s.input_root, "ReadOnly": True,
-                     "VolumeOptions": {"Subpath": str(job.input_dir)}}] if job.input_dir is not None else []),
+                # Montages : le sous-dossier du job (VolumeOptions.Subpath, Docker ≥ 26) ; l'enregistrement lu par un
+                # proxy en direct (lecture seule) ; le dossier temporaire d'un envoi PAD (écriture).
+                "mounts": mounts,
             },
         }
 

@@ -51,6 +51,11 @@ class Settings:
     proxy_min_free_bytes: int = field(default_factory=lambda: int(_env("PROXY_MIN_FREE_BYTES", str(1024 ** 3))))
     # Envois « Send to » simultanés par réplica du transcoder (copies vers les stockages de playout, sans FFmpeg).
     send_concurrency: int = field(default_factory=lambda: int(_env("SEND_CONCURRENCY", "2")))
+    # Contrôle PAD des niveaux vidéo (EBU R 103) des programmes de plus de 2 min : images analysées par seconde
+    # (0 = toutes ; programmes courts : toujours toutes). Sonie toujours mesurée sur tout le programme.
+    pad_qc_fps: float = field(default_factory=lambda: float(_env("PAD_QC_FPS", "1")))
+    # Dossier des outils bmx (raw2bmx, mxf2raw) en exécution locale ; vide : cherchés dans le PATH.
+    bmx_bin_dir: str = field(default_factory=lambda: _env("BMX_BIN_DIR"))
     thumbnail_width: int = field(default_factory=lambda: int(_env("THUMBNAIL_WIDTH", "320")))
     proxy_max_height: int = field(default_factory=lambda: int(_env("PROXY_MAX_HEIGHT", "720")))
     proxy_video_codec: str = field(default_factory=lambda: _env("PROXY_VIDEO_CODEC", "libx264"))

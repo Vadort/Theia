@@ -3,6 +3,7 @@
 #   runtime  : API, search-sync, ffmpeg-launcher (sans FFmpeg)
 #   media    : runtime + FFmpeg (indexer/ffprobe, transcoder, ingest SRT, conteneurs des jobs FFmpeg)
 #   mounter  : runtime + outils de montage SMB/NFS (service storage-mounter, seul exécuté en root)
+#   bmx      : compilation des outils MXF de l'EBU (raw2bmx, mxf2raw) — étape de construction seulement
 # Dernière étape (image par défaut, `docker build .`) : media, utilisable par tous les services.
 ARG PYTHON_IMAGE=python:3.12-slim
 
@@ -52,18 +53,42 @@ RUN apt-get update && apt-get install -y --no-install-recommends cifs-utils nfs-
     && chmod 700 /var/lib/mam-mounter /var/lib/mam-mounter/credentials
 CMD ["uvicorn", "mam.storages.mounter:app", "--host", "0.0.0.0", "--port", "8091", "--no-access-log"]
 
+# --- bmx (EBU, licence BSD-3) : encapsulation MXF AMWA AS-10 (shim HIGH_HD_2014 exigé par la CST pour les fichiers
+# PAD) et contrôle des fichiers produits. Aucun paquet Debian : compilé ici depuis l'archive de la version publiée,
+# vérifiée par empreinte. Seuls les deux outils utilisés et leurs bibliothèques passent dans l'image « media ».
+FROM ${PYTHON_IMAGE} AS bmx
+ARG BMX_VERSION=v1.7
+ARG BMX_SHA256=fbdbba241e8d0e8f30a5f8419e0f0a9059d072e58e37c761f6cd4c1c62c0edb5
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl g++ make cmake pkg-config \
+        uuid-dev liburiparser-dev libexpat1-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /build
+RUN curl -fsSL "https://github.com/ebu/bmx/archive/refs/tags/${BMX_VERSION}.tar.gz" -o bmx.tgz \
+    && echo "${BMX_SHA256}  bmx.tgz" | sha256sum -c - \
+    && tar xzf bmx.tgz && mkdir out && cd out \
+    && cmake -DCMAKE_BUILD_TYPE=Release -DBMX_BUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/opt/bmx ../bmx-* >/dev/null \
+    && make -j"$(nproc)" >/dev/null && make install >/dev/null \
+    && mkdir -p /opt/bmx-run/bin /opt/bmx-run/lib \
+    && cp /opt/bmx/bin/raw2bmx /opt/bmx/bin/mxf2raw /opt/bmx-run/bin/ \
+    && cp -a /opt/bmx/lib*/libbmx.so* /opt/bmx/lib*/libMXF.so* /opt/bmx/lib*/libMXF++.so* /opt/bmx-run/lib/
+
 # --- FFmpeg (paquet Debian : libx264, SRT, MXF, ProRes, DNxHR…). Les pilotes OpenGL/Mesa et LLVM tirés par le
 # paquet (~200 Mo) ne sont liés ni par ffmpeg ni par ffprobe : chargés à la demande pour l'accélération
 # matérielle, que Theia n'utilise pas. Ils sont retirés (vérification : ldd ci-dessous, puis tests FFmpeg
 # réels — proxy H.264, vignette, pivots MXF/ProRes, SRT, HLS — dans scripts/bench/ffmpeg_smoke.sh).
 FROM runtime AS media
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+COPY --from=bmx /opt/bmx-run/bin/ /usr/local/bin/
+COPY --from=bmx /opt/bmx-run/lib/ /usr/local/lib/
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburiparser1 \
+    && ldconfig \
     && { dpkg --purge --force-depends libllvm19 libz3-4 mesa-libgallium libgl1-mesa-dri 2>/dev/null || true; } \
     && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/info \
     && ! (ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep -q "not found") \
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264 \
-    && ffmpeg -hide_banner -protocols 2>/dev/null | grep -q srt
+    && ffmpeg -hide_banner -protocols 2>/dev/null | grep -q srt \
+    && ! (ldd /usr/local/bin/raw2bmx /usr/local/bin/mxf2raw | grep -q "not found") \
+    && raw2bmx -v >/dev/null 2>&1 && mxf2raw -v >/dev/null 2>&1
 USER 10001:10001
 
 # Image par défaut (dernière étape) : image « media », avec FFmpeg.
