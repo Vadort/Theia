@@ -436,6 +436,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
       children.push(h('p', { class: 'notice notice-warn', role: 'status' },
         'Recherche simplifiée : le moteur de recherche est momentanément indisponible. Les résultats viennent de la base : chaque mot est cherché n’importe où dans le titre ou le nom de fichier, sans tri par pertinence.'));
     }
+    // Compte-rendu de la dernière action groupée : affiché même si la liste est désormais vide.
+    children.push(bulkMsg);
     if (!data.items.length) {
       children.push(filtered
         ? stateBox({ kind: 'empty', title: 'Aucun média ne correspond à ces critères',
@@ -462,7 +464,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       children.push(h('div', { class: 'grid-select' }, h('label', {},
         selectAllCheckbox('Sélectionner tous les médias de la page', selectionState(data.items.map((a) => a.id), checked), (on) => sel.setAll(on)), ' Tout sélectionner (page)')));
     }
-    children.push(bulkMsg, bulkHost);
+    children.push(bulkHost);
     children.push(view === 'grid' ? gridView(data.items, token, decorate, sel) : listView(data.items, decorate, token, sel));
     if (info.pages > 1) {
       children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },

@@ -25,6 +25,11 @@ from mam.models import User
 def create_user(username: str, password: str, is_admin: bool, email: str | None = None) -> User:
     check_password_policy(password, get_settings().password_min_length)
     username = validate_username(username)
+    if not email and "@" in username:          # comme l'API : un identifiant en forme d'e-mail sert aussi d'e-mail
+        try:
+            email = validate_email(username)
+        except ValueError:
+            email = None
     email = validate_email(email) if email else None
     with get_session() as db:
         user = User(username=username, email=email, password_hash=hash_password(password), is_admin=is_admin,
