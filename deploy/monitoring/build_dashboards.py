@@ -869,7 +869,8 @@ def queries() -> list[dict]:
             for t in panel.get("targets", []):
                 if "expr" in t and t.get("datasource") == PROM:
                     expr = (t["expr"].replace("$namespace", "mam").replace("$__rate_interval", "5m")
-                            .replace("$__interval", "1m").replace("$__range", "6h"))
+                            .replace("$__interval", "1m").replace("$__range", "6h")
+                            .replace("$pod", ".*").replace("$kind", ".*"))
                     out.append({"board": board["title"], "panel": panel.get("title", ""), "expr": expr})
     return out
 
