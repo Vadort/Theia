@@ -51,10 +51,12 @@ if [ "$YES" = 0 ]; then
   [[ "$r" =~ ^[oOyY] ]] || { echo "Abandon : rien n'a été supprimé."; exit 0; }
 fi
 # Suppressions par nom exact (Elasticsearch refuse les jokers pour les suppressions : destructive_requires_name).
-for ds in $(es GET "/_data_stream/logs-mam-*?expand_wildcards=all" | grep -o '"name":"logs-mam-[^"]*"' | cut -d'"' -f4); do
+# Data streams (anciens logs, journal d'événements de Kibana) : supprimés en tant que data streams, l'index d'écriture
+# d'un data stream (.ds-…) ne pouvant pas être supprimé directement.
+for ds in $(es GET "/_data_stream/logs-mam-*,.kibana*?expand_wildcards=all" | grep -o '"name":"\(logs-mam-\|\.kibana\)[^"]*"' | cut -d'"' -f4); do
   printf '  data stream %s : ' "$ds"; es DELETE "/_data_stream/$ds"; echo
 done
-for idx in $(es GET "/_cat/indices/.kibana*?h=index&expand_wildcards=all"); do
+for idx in $(es GET "/_cat/indices/.kibana*?h=index&expand_wildcards=all" | grep -v '^\.ds-'); do
   printf '  index %s : ' "$idx"; es DELETE "/$idx"; echo
 done
 printf '  modèle logs-mam : '; es DELETE "/_index_template/logs-mam"; echo
