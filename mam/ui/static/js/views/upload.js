@@ -1,6 +1,6 @@
 // Dépôt : choix du dossier (droit « déposer »), fichiers multiples, progression, annulation,
 // reprise en cas d'erreur, puis suivi du traitement jusqu'à l'indexation.
-import { announce, deniedState, field, formMessage, h, missingApi, pageHeader, replace, statusBadge } from '../dom.js';
+import { announce, deniedState, field, formMessage, h, pageHeader, replace, statusBadge } from '../dom.js';
 import { formatBytes, statusLabel, titleFromFilename } from '../format.js';
 import { folderPath, uploadableFolders } from '../perm.js';
 import { isProcessing } from './asset.js';
@@ -118,9 +118,7 @@ export async function render({ api, state, params, main, signal }) {
   replace(main, header, form,
     h('section', { 'aria-labelledby': 'h-queue' }, h('h2', { id: 'h-queue' }, 'Suivi des dépôts'),
       h('p', { class: 'help' }, 'Les dépôts de cette page apparaissent ici. Après l’envoi, l’indexation puis la vignette et le proxy sont produits automatiquement.'),
-      list),
-    h('section', { 'aria-labelledby': 'h-watch' }, h('h2', { id: 'h-watch' }, 'Watchfolders et connecteurs'),
-      missingApi('Watchfolders, SRT', 'l’ingest automatique n’est pas encore implémenté côté serveur ; seul le dépôt manuel ci-dessus est disponible.')));
+      list));
 
   return () => { clearTimeout(pollTimer); window.removeEventListener('beforeunload', beforeUnload); };
 }
