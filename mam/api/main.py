@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from mam.api.auth_routes import router as auth_router
+from mam.api.auth_routes import router as auth_router, users_router
 from mam.api.asset_routes import router as asset_router
 from mam.api.deps import get_db
 from mam.api.openapi import DESCRIPTION, SWAGGER_DIR, TAGS, setup_openapi, swagger_page
@@ -48,6 +48,7 @@ app = FastAPI(title="Theia API", version="0.1.0", description=DESCRIPTION, opena
               openapi_url=OPENAPI_URL if DOCS_ENABLED else None, docs_url=None, redoc_url=None)
 setup_openapi(app)
 app.include_router(auth_router)
+app.include_router(users_router)
 app.include_router(token_router)
 app.include_router(folder_router)
 app.include_router(asset_router)

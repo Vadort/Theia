@@ -298,7 +298,7 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 | Activité | connectés ; journal d'audit pour les administrateurs | services, traitements en attente ou en échec, audit filtrable |
 | Dossiers (explorateur, `#/folders`) | connectés (dossiers lisibles ; actions selon les droits) | arborescence avec icônes (dossier, cadenas en lecture seule), navigable au clavier (flèches, début/fin) ; fil d'Ariane ; contenu du dossier : sous-dossiers en vignettes puis médias (sélection multiple, pagination) ; « Nouveau dossier », « Renommer », « Supprimer » (actions grisées sans le droit, avec la raison), conflits de noms signalés sur le champ ; glisser-déposer d'un ou plusieurs médias sur un dossier de l'arborescence, une vignette ou le fil d'Ariane (cibles autorisées en vert, refusées grisées, destination complète annoncée), confirmation pour les déplacements sensibles, « Annuler le déplacement » ; « Déplacer vers… » sans souris ; dossier vide, refus et erreurs expliqués ; « Gérer les accès » (droit de gestion) |
 | Dossiers et droits (`#/admin/folders`) | administrateurs et responsables de dossier | rôles par utilisateur, exceptions `none` (ouvert depuis l'explorateur par « Gérer les accès ») |
-| Utilisateurs | administrateurs | création, activation, droits administrateur, réinitialisation du mot de passe |
+| Utilisateurs | administrateurs | recherche (e-mail ou groupe) et filtres (actifs, désactivés, administrateurs, mot de passe à changer, jamais connectés) ; création dans une boîte de dialogue (mot de passe généré, groupes, administrateur confirmé) ; menu « Actions » par ligne (bouton, clic droit, touche Menu) : droits effectifs, réinitialisation du mot de passe, activation, droits administrateur, **suppression définitive** avec confirmation saisie (« SUPPRIMER ») ; impossible sur son propre compte ou le dernier administrateur actif |
 | Mon compte | connectés | mot de passe, sessions actives, tokens d'API (valeur affichée une seule fois) |
 
 L'interface ne montre que les actions permises, mais **l'API revérifie chaque droit** : masquer un bouton n'est jamais un contrôle d'accès.
@@ -378,7 +378,8 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8000/auth/me
 | `GET /auth/sessions` / `DELETE /auth/sessions/{id}` | sessions actives de l'utilisateur ; révocation |
 | `POST /auth/password` | changement de mot de passe ; révoque les autres sessions et lève l'obligation de changement |
 | `POST /tokens` / `GET /tokens` / `DELETE /tokens/{id}` | tokens d'API : création (valeur affichée une seule fois), liste, révocation (propriétaire, ou administrateur pour tout token) |
-| `GET /users`, `POST /users`, `PATCH /users/{id}` | administrateurs : liste, création, activation, droits admin, réinitialisation du mot de passe (création et réinitialisation imposent un changement à la connexion suivante) |
+| `GET /users`, `POST /users` | administrateurs (session) **ou token d'API muni de la permission `users`** (créé par un administrateur, effectif tant qu'il le reste) : liste et création ; `group_ids` facultatif ; un token ne peut pas créer d'administrateur (403) ; création imposant un changement de mot de passe à la connexion suivante |
+| `PATCH /users/{id}`, `DELETE /users/{id}` | administrateurs (session) : activation, droits admin, réinitialisation du mot de passe ; suppression définitive (sessions, tokens, accès directs, groupes supprimés ; médias conservés sans auteur ; audit conservé) — 400 sur soi-même, 409 sur le dernier administrateur actif |
 
 | Code | Cause |
 |---|---|
@@ -467,7 +468,7 @@ Table `audit_events` (sans clé étrangère, pour survivre aux suppressions) et 
 
 Actions enregistrées :
 - connexion : `login`, `login_failed`, `login_blocked`, `logout`, `session_revoked`, `password_changed`, `password_change_failed` ;
-- utilisateurs : `user_created`, `user_updated` ;
+- utilisateurs : `user_created`, `user_updated`, `user_deleted` (identifiant seulement, jamais l'e-mail) ;
 - tokens : `token_created`, `token_revoked` ;
 - dossiers et droits : `folder_created`, `folder_renamed`, `folder_deleted`, `grant_set`, `grant_removed` ;
 - médias : `asset_uploaded` ;

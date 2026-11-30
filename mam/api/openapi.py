@@ -28,7 +28,7 @@ bearer_scheme = HTTPBearer(
         "- **jeton de session** : renvoyé par `POST /auth/login` (`access_token`), expire après inactivité, révocable "
         "(`POST /auth/logout`, `DELETE /auth/sessions/{id}`) ;\n"
         "- **token d'API** `mam_pat_…` : créé par `POST /tokens`, affiché une seule fois, avec une date d'expiration et des "
-        "permissions limitées (`read`, `upload`, `edit`, `delete`). Refusé par les routes marquées « session »."))
+        "permissions limitées (`read`, `upload`, `edit`, `delete`, et `users` pour les administrateurs). Refusé par les routes marquées « session »."))
 media_scheme = APIKeyQuery(
     name="access", auto_error=False, scheme_name="mediaAccess",
     description="Jeton média court `mam_media_…` (`POST /auth/media-token`), passé dans l'URL des balises `<video>` "
@@ -53,7 +53,15 @@ Chaque opération indique son **accès** :
 - *permission `read` / `upload` / `edit` / `delete`* : une session a toutes les permissions ; un token d'API
   seulement celles choisies à sa création ;
 - *session* : token d'API refusé (gestion du compte, des tokens, administration) ;
-- *administrateur* : session d'un compte administrateur.
+- *administrateur* : session d'un compte administrateur ;
+- *permission `users`* : session d'un administrateur, ou token d'API d'un administrateur créé avec la permission
+  `users` (création et liste des comptes depuis un script ; jamais de création d'administrateur par token).
+
+## Créer des utilisateurs par l'API
+
+1. En administrateur : `POST /tokens` avec `{"name": "Provisioning", "scopes": ["users"], "expires_in_days": 30}`.
+2. `POST /users` avec `Authorization: Bearer mam_pat_…` et `{"email": …, "password": …, "group_ids": [...]}` →
+   201. Le compte doit changer son mot de passe à la première connexion. E-mail déjà pris : 409.
 
 Les droits **par dossier** (Interdit, Lecture seule, Modification) s'appliquent en plus : un média d'un dossier
 interdit répond **404** (son existence n'est pas révélée), une action sans le droit requis répond **403**.
@@ -75,7 +83,9 @@ Chaque réponse porte un en-tête `X-Request-ID` (repris de la requête s'il est
 """
 
 TAGS = [
-    {"name": "auth", "description": "Connexion, sessions, mot de passe, utilisateurs, configuration initiale."},
+    {"name": "auth", "description": "Connexion, sessions, mot de passe, configuration initiale."},
+    {"name": "utilisateurs", "description": "Comptes : liste, création (session administrateur ou token `users`), "
+                                            "modification, suppression définitive."},
     {"name": "groupes", "description": "Groupes d'utilisateurs : membres, accès par dossier hérités par les membres, droits "
                                        "effectifs et leur origine (règles : voir « Autorisations »)."},
     {"name": "tokens", "description": "Tokens d'API : affichés une seule fois, expiration, permissions limitées, révocation."},
@@ -93,7 +103,8 @@ TAGS = [
 ]
 
 ROLE_TEXT = {"read": "permission `read`", "upload": "permission `upload`", "edit": "permission `edit`",
-             "delete": "permission `delete`", "session": "session (token d'API refusé)", "admin": "administrateur"}
+             "delete": "permission `delete`",
+             "users": "administrateur (session, ou token d'API muni de la permission `users`)", "session": "session (token d'API refusé)", "admin": "administrateur"}
 
 ERROR_SCHEMA = {
     "title": "Erreur", "type": "object", "required": ["detail"],
@@ -113,6 +124,10 @@ EXAMPLES = {
         "request": {"email": "redaction@example.org", "password": "mot-de-passe-solide"},
         "response": ("200", {"access_token": "Xq3…jeton-opaque…", "token_type": "bearer",
                              "expires_at": "2026-11-28T08:00:00Z"}),
+    },
+    ("post", "/users"): {
+        "request": {"email": "monteur@example.org", "password": "mot-de-passe-initial-solide",
+                    "is_admin": False, "group_ids": ["3f2b8c1e-5d4a-4b7e-9c61-0a1b2c3d4e5f"]},
     },
     ("post", "/tokens"): {
         "request": {"name": "Script d'import nocturne", "scopes": ["read", "upload"], "expires_in_days": 90},

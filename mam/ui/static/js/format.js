@@ -65,12 +65,14 @@ export const accessLabel = (folder) => ((folder.rights || []).includes('admin') 
 export const RIGHT_LABELS = { read: 'lire', upload: 'déposer', edit: 'modifier', delete: 'supprimer', admin: 'administrer' };
 /** Droits dans l'ordre croissant (et non l'ordre alphabétique renvoyé par l'API). */
 export const rightsText = (rights) => Object.keys(RIGHT_LABELS).filter((r) => rights.includes(r)).map((r) => RIGHT_LABELS[r]).join(', ');
-export const SCOPE_LABELS = { read: 'Lire', upload: 'Déposer', edit: 'Modifier', delete: 'Supprimer' };
+export const SCOPE_LABELS = { read: 'Lire', upload: 'Déposer', edit: 'Modifier', delete: 'Supprimer', users: 'Gérer les utilisateurs' };
+/** Permissions réservées aux administrateurs (proposées seulement à eux ; l'API le vérifie aussi). */
+export const ADMIN_SCOPES = ['users'];
 
 export const AUDIT_LABELS = {
   login: 'Connexion', login_failed: 'Connexion refusée', login_blocked: 'Connexion bloquée', logout: 'Déconnexion',
   session_revoked: 'Session révoquée', password_changed: 'Mot de passe modifié',
-  password_change_failed: 'Changement de mot de passe refusé', user_created: 'Utilisateur créé',
+  password_change_failed: 'Changement de mot de passe refusé', user_created: 'Utilisateur créé', user_deleted: 'Utilisateur supprimé',
   user_updated: 'Utilisateur modifié', token_created: 'Token créé', token_revoked: 'Token révoqué',
   folder_created: 'Dossier créé', folder_renamed: 'Dossier renommé', folder_deleted: 'Dossier supprimé',
   grant_set: 'Droit attribué', grant_removed: 'Droit retiré', asset_uploaded: 'Média déposé',

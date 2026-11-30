@@ -1,6 +1,6 @@
 // Mon compte : profil, mot de passe, sessions actives, tokens d'API (valeur affichée une seule fois).
 import { busy, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace, stateBox } from '../dom.js';
-import { SCOPE_LABELS, formatDate } from '../format.js';
+import { ADMIN_SCOPES, SCOPE_LABELS, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
 
@@ -118,7 +118,9 @@ async function loadTokens(api, state, section) {
 function createTokenForm(api, state, reload) {
   const name = h('input', { type: 'text', required: true, maxlength: '100' });
   const days = h('input', { type: 'number', min: '1', max: '90', value: '30', required: true });
-  const scopes = Object.entries(SCOPE_LABELS).map(([v, l]) => h('label', {}, h('input', { type: 'checkbox', value: v, checked: v === 'read' }), l));
+  const scopes = Object.entries(SCOPE_LABELS).filter(([v]) => state.me.is_admin || !ADMIN_SCOPES.includes(v))
+    .map(([v, l]) => h('label', { title: v === 'users' ? 'Lister et créer des comptes (non administrateurs) par l’API ; aucun droit sur les dossiers.' : null },
+      h('input', { type: 'checkbox', value: v, checked: v === 'read' }), l));
   const root = h('select', {}, h('option', { value: '' }, 'Tous mes dossiers'),
     state.folders.map((f) => h('option', { value: f.id }, folderPath(state.folders, f.id).map((x) => x.name).join(' › '))));
   const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, 'Créer le token');

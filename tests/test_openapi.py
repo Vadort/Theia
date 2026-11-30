@@ -107,7 +107,8 @@ def test_security_derived_from_dependencies(spec):
         if k not in PUBLIC:
             assert "401" in o["responses"] and "403" in o["responses"], k
     roles = lambda m, p: set(ops[(m, p)]["security"][0]["bearerAuth"])  # noqa: E731
-    assert roles("get", "/users") >= {"admin", "session"}
+    assert roles("get", "/users") == {"users"}                       # session admin ou token « users »
+    assert roles("delete", "/users/{user_id}") >= {"admin", "session"}
     assert roles("post", "/tokens") == {"session"}
     assert roles("delete", "/assets/{asset_id}") == {"delete"}
     assert roles("put", "/assets/{asset_id}/fields") == {"edit"}
@@ -115,7 +116,8 @@ def test_security_derived_from_dependencies(spec):
     assert roles("post", "/assets") == {"upload"}
     media = ops[("get", "/assets/{asset_id}/proxy")]["security"]
     assert {"mediaAccess": []} in media and {"bearerAuth": ["read"]} in media and len(media) == 2   # OU, pas ET
-    assert ops[("get", "/users")]["x-mam-access"] == "administrateur"
+    assert ops[("get", "/users")]["x-mam-access"] == "administrateur (session, ou token d'API muni de la permission `users`)"
+    assert ops[("patch", "/users/{user_id}")]["x-mam-access"] == "administrateur"
     assert "404" in ops[("get", "/assets/{asset_id}")]["responses"]
     assert spec["components"]["responses"]["Unauthorized"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/Erreur"}
 

@@ -1033,8 +1033,10 @@ await step('Groupes : création, membre, accès hérité ; Interdit direct prior
   await go('#/admin/users');
   await waitFor('[...document.querySelectorAll("tbody tr")].some(r => r.innerText.includes("lecteur@demo.local") && r.innerText.includes("Rédaction"))', 'groupe affiché dans la liste des comptes');
   const uid = await js(`fetch('/users', ${auth}).then(r => r.json()).then(l => l.find(u => u.email === 'lecteur@demo.local').id)`);
-  await waitFor(`document.querySelector('[data-access="${uid}"]')`, `bouton « Droits effectifs » (${uid})`);
-  await js(`document.querySelector('[data-access="${uid}"]').click(); true`);
+  await waitFor(`document.querySelector('[data-actions="${uid}"]')`, `bouton « Actions » (${uid})`);
+  await js(`document.querySelector('[data-actions="${uid}"]').click(); true`);
+  await waitFor('document.querySelector(".context-menu[role=menu]")', 'menu des actions');
+  await click('Voir les droits effectifs', '[role=menuitem]');
   await waitFor('document.querySelector("dialog[open] .access-table")?.innerText.includes("Interdit attribué à la personne : prime sur ses groupes")', 'Interdit direct prioritaire expliqué');
   assert(await js('document.querySelector("dialog[open]").innerText.includes("Groupe Rédaction : Modification")'), 'origine groupe affichée');
   await shot('11d-droits-effectifs');
@@ -1067,10 +1069,22 @@ await step('Groupes : création, membre, accès hérité ; Interdit direct prior
 await step('Compte créé par un admin → changement de mot de passe imposé, configuration initiale fermée', async () => {
   await go('#/admin/users');
   await waitFor('document.querySelectorAll("tbody tr").length === 3', 'utilisateurs');
-  await fill('main form input[type=email]', 'nouveau@demo.local');
-  await fill('main form input[type=password]', 'mot de passe initial 1');
-  await click('Créer le compte');
-  await waitFor('document.querySelectorAll("tbody tr").length === 4 && document.querySelector("main").innerText.includes("Mot de passe à changer")', 'compte créé, changement attendu');
+  await click('Nouveau compte');
+  await waitFor('document.querySelector("dialog[open] #new-user-email")', 'boîte de création');
+  await fill('#new-user-email', 'pas-un-email');
+  await click('Créer le compte', 'dialog button');
+  await waitFor('document.querySelector("#new-user-email[aria-invalid=true]")', 'e-mail invalide signalé');
+  await fill('#new-user-email', 'nouveau@demo.local');
+  await fill('#new-user-pw', 'mot de passe initial 1');
+  await shot('15a-creation-compte');
+  await click('Créer le compte', 'dialog button');
+  await waitFor('!document.querySelector("dialog[open]") && document.querySelectorAll("tbody tr").length === 4 && document.querySelector("main").innerText.includes("Mot de passe à changer")', 'compte créé, changement attendu');
+  await js('document.querySelector("[data-filter=password]").click(); true');
+  await waitFor('document.querySelectorAll("tbody tr").length === 1', 'filtre « mot de passe à changer »');
+  await fill('#user-search', 'introuvable-xyz');
+  await waitFor('document.querySelector("main").innerText.includes("Aucun compte ne correspond")', 'état vide de la recherche');
+  await click('Tout afficher');
+  await waitFor('document.querySelectorAll("tbody tr").length === 4', 'liste complète');
   await click('Se déconnecter');
   await go('#/setup');
   await waitFor('location.hash.startsWith("#/login")', 'configuration initiale fermée (un admin existe)');
@@ -1092,6 +1106,28 @@ await step('Compte créé par un admin → changement de mot de passe imposé, c
   await click('Se déconnecter');  // étapes suivantes : session administrateur, comme avant
   await login('admin@demo.local');
   await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'retour admin');
+});
+await step('Utilisateurs : suppression d’un compte avec confirmation saisie, impossible sur soi-même', async () => {
+  const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session"), "Content-Type": "application/json"}}';
+  const created = await js(`fetch('/users', {method: 'POST', ...${auth}, body: JSON.stringify({email: 'a-supprimer@demo.local', password: 'mot de passe initial 2'})}).then(r => r.json()).then(u => u.id)`);
+  const me = await js(`fetch('/auth/me', ${auth}).then(r => r.json()).then(u => u.id)`);
+  await go('#/admin/users');
+  await waitFor(`document.querySelector('[data-actions="${created}"]')`, 'compte à supprimer listé');
+  // Son propre compte : suppression proposée mais désactivée, avec la raison.
+  await js(`document.querySelector('[data-actions="${me}"]').click(); true`);
+  await waitFor('[...document.querySelectorAll("[role=menuitem]")].some(b => b.textContent === "Supprimer le compte…" && b.getAttribute("aria-disabled") === "true")', 'suppression de soi désactivée');
+  await js('document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"})); document.querySelector(".context-menu")?.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true})); true');
+  await waitFor('!document.querySelector(".context-menu")', 'menu fermé');
+  await js(`document.querySelector('[data-actions="${created}"]').click(); true`);
+  await click('Supprimer le compte…', '[role=menuitem]');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("irréversible")', 'confirmation de suppression');
+  assert(await js('[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Supprimer le compte").disabled'), 'suppression possible sans saisie');
+  await shot('15c-suppression-compte');
+  await fill('dialog[open] input[type=text]', 'SUPPRIMER');
+  await click('Supprimer le compte', 'dialog button');
+  await waitFor(`!document.querySelector('[data-actions="${created}"]') && document.querySelector("main").innerText.includes("Compte a-supprimer@demo.local supprimé")`, 'compte supprimé');
+  const left = await js(`fetch('/users', ${auth}).then(r => r.json()).then(l => l.some(u => u.email === 'a-supprimer@demo.local'))`);
+  assert(!left, 'compte toujours présent côté API');
 });
 await step('Dépôt d’un .MOV au type générique (application/octet-stream) → reconnu comme vidéo, vignette et proxy (FFmpeg réel)', async () => {
   await go('#/upload');

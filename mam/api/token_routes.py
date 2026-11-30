@@ -15,7 +15,7 @@ from mam.models import ApiToken, Folder
 from mam.permissions import effective_rights
 
 router = APIRouter(prefix="/tokens", tags=["tokens"])
-Scope = Literal["read", "upload", "edit", "delete"]  # = mam.auth.SCOPES
+Scope = Literal["read", "upload", "edit", "delete", "users"]  # = mam.auth.SCOPES ; « users » : administrateurs
 
 
 class TokenCreateIn(BaseModel):
@@ -53,6 +53,9 @@ def create_token(body: TokenCreateIn, principal: Annotated[Principal, Depends(ge
     """Crée un token d'API : sa valeur n'est renvoyée **qu'une seule fois**. Expiration obligatoire, permissions
     limitées, sous-arbre de dossiers facultatif."""
     settings = get_settings()
+    if "users" in body.scopes and not principal.user.is_admin:
+        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="admin_required", scope="users")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "permission « users » réservée aux administrateurs")
     if body.expires_in_days > settings.api_token_max_days:
         raise HTTPException(422, f"expiration maximale : {settings.api_token_max_days} jours")
     active = db.scalar(select(func.count()).select_from(ApiToken).where(

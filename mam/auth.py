@@ -24,7 +24,9 @@ SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN = 2**14, 8, 1, 32
 SESSION_PREFIX = "mam_sess_"
 API_TOKEN_PREFIX = "mam_pat_"
 # Permissions d'un token. Aucune ne donne les droits d'administration : ceux-ci exigent une session.
-SCOPES = ("read", "upload", "edit", "delete")
+# « users » : gestion des comptes (GET/POST /users) ; attribuable par un administrateur seulement, effective tant
+# que le propriétaire du token reste administrateur. Ne donne aucun droit sur les dossiers.
+SCOPES = ("read", "upload", "edit", "delete", "users")
 LAST_SEEN_RESOLUTION = timedelta(seconds=60)  # limite les écritures à chaque requête
 
 

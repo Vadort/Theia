@@ -93,7 +93,9 @@ def _apply_principal(principal: Principal, chain: list[uuid.UUID], rights: froze
         return rights
     if token.root_folder_id is not None and token.root_folder_id not in chain:
         return frozenset()
-    return rights & {Right(s) for s in token.scopes} - {Right.ADMIN}
+    # Seules les permissions de dossier comptent ici (« users » ne concerne que la gestion des comptes).
+    folder_scopes = {Right(s) for s in token.scopes if s in Right._value2member_map_}
+    return rights & folder_scopes - {Right.ADMIN}
 
 
 def _user_grants(db: Session, user_id: uuid.UUID, folder_ids: Iterable[uuid.UUID] | None = None) -> dict:

@@ -192,6 +192,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     removeGroupGrant: (folderId, groupId) => request('DELETE', `/folders/${folderId}/group-grants/${groupId}`),
     createUser: (body) => request('POST', '/users', { json: body }),
     updateUser: (id, body) => request('PATCH', `/users/${id}`, { json: body }),
+    deleteUser: (id) => request('DELETE', `/users/${id}`),
     tokens: () => request('GET', '/tokens'),
     createToken: (body) => request('POST', '/tokens', { json: body }),
     revokeToken: (id) => request('DELETE', `/tokens/${id}`),

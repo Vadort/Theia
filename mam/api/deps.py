@@ -118,6 +118,21 @@ def require_scope(scope: str):
     return dependency
 
 
+def require_user_admin(principal: Annotated[Principal, Security(get_principal, scopes=["users"])],
+                       db: Annotated[Session, Depends(get_db)]) -> Principal:
+    """Gestion des comptes : session d'un administrateur, ou token d'API muni de la permission « users » appartenant
+    à un administrateur (vérifié à chaque appel : un administrateur rétrogradé perd ce pouvoir)."""
+    if principal.is_token and not principal.has_scope("users"):
+        audit_event(db, "access_denied", user_id=str(principal.user.id), token_id=str(principal.token.id),
+                    reason="scope_missing", scope="users")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "permission « users » absente du token")
+    if not principal.user.is_admin:
+        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="admin_required",
+                    token_id=str(principal.token.id) if principal.is_token else None)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "droits administrateur requis")
+    return principal
+
+
 def require_admin(principal: Annotated[Principal, Security(get_session_principal, scopes=["admin"])],
                   db: Annotated[Session, Depends(get_db)]) -> Principal:
     if not principal.user.is_admin:

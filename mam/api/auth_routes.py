@@ -6,18 +6,19 @@ from typing import Annotated
 import redis
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import exists, select, text
+from sqlalchemy import delete, exists, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from mam.api.deps import (audit_event, client_ip, get_db, get_login_limiter, get_principal,
-                          get_session_principal, require_admin)
+                          get_session_principal, require_admin, require_user_admin)
 from mam.auth import (LoginLimiter, Principal, TooManyAttempts, authenticate, check_password_policy,
                       create_session, hash_password, normalize_email, revoke_sessions, utcnow, verify_password)
 from mam.config import get_settings
-from mam.models import User, UserSession
+from mam.models import ApiToken, Asset, AssetVersion, FolderGrant, Group, GroupMember, User, UserSession
 
 router = APIRouter(tags=["auth"])
+users_router = APIRouter(tags=["utilisateurs"])
 
 
 def _email(value: str) -> str:
@@ -73,9 +74,12 @@ class PasswordChangeIn(BaseModel):
 
 
 class UserCreateIn(BaseModel):
-    email: str
-    password: str = Field(max_length=1024)
-    is_admin: bool = False
+    email: str = Field(description="identifiant de connexion, enregistré en minuscules ; unique")
+    password: str = Field(max_length=1024, description="mot de passe initial (politique : PASSWORD_MIN_LENGTH) ; "
+                                                       "à changer par la personne à sa première connexion")
+    is_admin: bool = Field(False, description="administrateur global ; refusé avec un token d'API (session requise)")
+    group_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100,
+                                       description="groupes à rejoindre dès la création (accès hérités)")
 
     @field_validator("email")
     @classmethod
@@ -242,32 +246,79 @@ def setup(body: SetupIn, request: Request, db: Annotated[Session, Depends(get_db
 
 # --- /users (administrateurs) ------------------------------------------------------------------
 
-@router.get("/users", response_model=list[UserOut])
-def list_users(_: Annotated[Principal, Depends(require_admin)], db: Annotated[Session, Depends(get_db)]) -> list[User]:
-    """Liste des utilisateurs."""
+@users_router.get("/users", response_model=list[UserOut])
+def list_users(_: Annotated[Principal, Depends(require_user_admin)], db: Annotated[Session, Depends(get_db)]) -> list[User]:
+    """Liste des utilisateurs, triés par e-mail."""
     return list(db.scalars(select(User).order_by(User.email)))
 
 
-@router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
-def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_admin)],
+@users_router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_user_admin)],
                 db: Annotated[Session, Depends(get_db)]) -> User:
-    """Crée un compte ; le changement de mot de passe est imposé à la première connexion. E-mail déjà utilisé : 409."""
+    """Crée un compte actif, éventuellement membre de groupes ; le changement de mot de passe est imposé à la première
+    connexion. Utilisable depuis un script avec un token d'API muni de la permission `users` (comptes non
+    administrateurs uniquement). E-mail déjà utilisé : 409 ; groupe inconnu : 422."""
+    if body.is_admin and admin.is_token:
+        audit_event(db, "access_denied", user_id=str(admin.user.id), token_id=str(admin.token.id),
+                    reason="session_required", action_requested="create_admin")
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "création d'un administrateur : session de connexion requise (token d'API refusé)")
     _policy(body.password)
+    group_ids = list(dict.fromkeys(body.group_ids))
+    if group_ids:
+        found = set(db.scalars(select(Group.id).where(Group.id.in_(group_ids))))
+        missing = [str(g) for g in group_ids if g not in found]
+        if missing:
+            raise HTTPException(422, [{"loc": ["body", "group_ids"], "msg": f"groupe(s) introuvable(s) : {', '.join(missing)}",
+                                       "type": "value_error"}])
     # Mot de passe transmis par l'administrateur : la personne doit le changer à sa première connexion.
     user = User(email=body.email, password_hash=hash_password(body.password), is_admin=body.is_admin,
                 is_active=True, must_change_password=True)
     db.add(user)
     try:
+        db.flush()
+        db.add_all(GroupMember(group_id=g, user_id=user.id, created_by=admin.user.id) for g in group_ids)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "un utilisateur existe déjà avec cet e-mail") from exc
+    db.refresh(user)
     audit_event(db, "user_created", user_id=str(admin.user.id), target_type="user", target_id=str(user.id),
-                is_admin=user.is_admin)
+                is_admin=user.is_admin, groups=[str(g) for g in group_ids] or None,
+                token_id=str(admin.token.id) if admin.is_token else None)
     return user
 
 
-@router.patch("/users/{user_id}", response_model=UserOut)
+@users_router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(user_id: uuid.UUID, admin: Annotated[Principal, Depends(require_admin)],
+                db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Supprime définitivement un compte : ses sessions, tokens d'API, accès directs aux dossiers et appartenances aux
+    groupes sont supprimés ; les médias qu'il a importés sont conservés (sans auteur) ; le journal d'audit garde la
+    trace de ses actions. Impossible de supprimer son propre compte (400) ou le dernier administrateur actif (409)."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "utilisateur introuvable")
+    if user.id == admin.user.id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "impossible de supprimer son propre compte")
+    if user.is_admin and user.is_active:
+        others = db.scalar(select(func.count()).select_from(User).where(
+            User.is_admin.is_(True), User.is_active.is_(True), User.id != user.id)) or 0
+        if others == 0:
+            raise HTTPException(status.HTTP_409_CONFLICT, "impossible de supprimer le dernier administrateur actif")
+    was_admin = user.is_admin
+    # Explicite (mêmes effets que les ON DELETE de la base, quel que soit le moteur) : rien d'orphelin.
+    for model in (UserSession, ApiToken, FolderGrant, GroupMember):
+        db.execute(delete(model).where(model.user_id == user.id))
+    db.execute(update(Asset).where(Asset.file_version_by == user.id).values(file_version_by=None))
+    db.execute(update(AssetVersion).where(AssetVersion.created_by == user.id).values(created_by=None))
+    db.delete(user)
+    db.commit()
+    audit_event(db, "user_deleted", user_id=str(admin.user.id), target_type="user", target_id=str(user_id),
+                was_admin=was_admin)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@users_router.patch("/users/{user_id}", response_model=UserOut)
 def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Principal, Depends(require_admin)],
                 db: Annotated[Session, Depends(get_db)]) -> User:
     """Modifie un compte (activation, rôle administrateur, mot de passe). On ne peut ni se désactiver ni se retirer

@@ -896,3 +896,36 @@ test('jobs : adresse de la page conservant les filtres (filtre appliqué sur pla
   assert.equal(jobsHash({ status: 'ready', kind: 'proxy', asset: 'a1', page: undefined }), '#/jobs?status=ready&kind=proxy&asset=a1');
   assert.equal(jobsHash({ status: '', kind: 'send' }), '#/jobs?kind=send');
 });
+
+test('utilisateurs : filtres, recherche sans accents, actions possibles et mot de passe généré', async () => {
+  const { USER_FILTERS, countUsers, filterUsers, generatePassword, userActions } = await import('../../mam/ui/static/js/views/users.js');
+  const users = [
+    { id: 'a', email: 'admin@example.org', is_active: true, is_admin: true, must_change_password: false, last_login_at: '2026-11-30T10:00:00Z', groups: [] },
+    { id: 'b', email: 'monteur@example.org', is_active: true, is_admin: false, must_change_password: true, last_login_at: null, groups: [{ id: 'g', name: 'Régie' }] },
+    { id: 'c', email: 'ancien@example.org', is_active: false, is_admin: false, must_change_password: false, last_login_at: null, groups: [] },
+  ];
+  assert.deepEqual(countUsers(users), { all: 3, active: 2, inactive: 1, admin: 1, password: 1, never: 2 });
+  assert.equal(USER_FILTERS[0].key, 'all');
+  assert.deepEqual(filterUsers(users, { query: 'REGIE' }).map((u) => u.id), ['b']);          // groupe, casse et accents
+  assert.deepEqual(filterUsers(users, { query: 'example monteur' }).map((u) => u.id), ['b']); // plusieurs mots
+  assert.deepEqual(filterUsers(users, { filter: 'inactive' }).map((u) => u.id), ['c']);
+  assert.deepEqual(filterUsers(users, { filter: 'inconnu' }).length, 3);
+  const byKey = (list) => Object.fromEntries(list.map((a) => [a.key, a]));
+  const self = byKey(userActions(users[0], { meId: 'a', activeAdmins: 1 }));
+  assert.ok(self.delete.disabled && self['toggle-active'].disabled && !self.access.disabled);
+  const lastAdmin = byKey(userActions(users[0], { meId: 'b', activeAdmins: 1 }));
+  assert.ok(lastAdmin.delete.disabled && /Dernier administrateur/.test(lastAdmin.delete.hint));
+  assert.ok(!byKey(userActions(users[0], { meId: 'b', activeAdmins: 2 })).delete.disabled);
+  assert.ok(!byKey(userActions(users[1], { meId: 'a', activeAdmins: 1 })).delete.disabled);
+  const pw = generatePassword();
+  assert.equal(pw.length, 20);
+  assert.match(pw, /^[A-Za-z2-9._-]+$/);
+  assert.notEqual(pw, generatePassword());
+});
+
+test('utilisateurs : suppression envoyée en DELETE', async () => {
+  const { impl, calls } = fakeFetch({ 'DELETE /users/u1': () => ({ status: 204 }) });
+  const api = createApi({ fetchImpl: impl, storage: memoryStorage() });
+  assert.equal(await api.deleteUser('u1'), null);
+  assert.equal(calls[0].init.method, 'DELETE');
+});
