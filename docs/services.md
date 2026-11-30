@@ -107,6 +107,7 @@ les workers.
 | Indexation (file `index`) | ffprobe sur le fichier : type réel (vidéo, audio, image, MXF), durée, dimensions, codecs. Il corrige le type MIME déclaré s'il est faux, puis met en file les dérivés (vidéo : vignette + proxy ; image : vignette ; pivot si l'option est active). Format non pris en charge : asset marqué en échec avec un message, **sans bloquer la file** |
 | Scans des stockages | indexation en place : liste les dossiers et lit les attributs ; nouveau fichier → asset (clé unique stockage + chemin, aucun doublon) ; modifié → réindexé ; disparu → « absent du stockage » (jamais supprimé) |
 | Surveillance (watch folder) | scans périodiques par stockage surveillé (60 s minimum) ; fichier indexé seulement si sa taille et sa date sont **stables** entre deux observations (`STORAGE_STABLE_SECONDS`) ; scan de réconciliation après une reconnexion |
+| Annuaire AD/LDAP | fil `ldap-sync` : synchronisation des comptes depuis AD/LDAP si elle est activée dans l'interface (une fois par jour par défaut, ou à la demande) ; verrou Redis : une seule à la fois ; exécutions interrompues reprises sans doublon (README, « Annuaire AD/LDAP ») |
 | Rattrapage (reconcile) | toutes les `RECONCILE_INTERVAL_SECONDS` : remet en file les assets et dérivés restés `pending` ou `processing` trop longtemps (worker arrêté, tâche perdue). Verrou Redis : une seule exécution à la fois |
 
 **Sécurité** : ffprobe est lancé avec une liste d'arguments (sans shell), une liste blanche de protocoles et un

@@ -279,6 +279,12 @@ Le détail de chaque variable se trouve dans le [README, « Variables d'environn
    - Hors navigateur : `docker compose exec api python -m mam.cli create-user <identifiant> --admin [--email <e-mail>]`. Le mot de passe
      est demandé de façon interactive.
 2. **Utilisateurs, groupes** (Administration) : créer les comptes nominatifs.
+   - Avec Active Directory / LDAP : **Administration → Annuaire AD/LDAP** (modèle « Active Directory »), saisir le
+     serveur (LDAPS 636 ou StartTLS 389), la base DN, un compte de service en lecture seule et son mot de passe,
+     le certificat de l'autorité interne si besoin, puis **Tester la connexion**, activer et enregistrer : la
+     première synchronisation démarre dans la minute, puis une fois par jour. Prévoir l'ouverture du port 636 ou
+     389 du serveur Theia vers les contrôleurs de domaine. Garder un administrateur **local** (accès si l'annuaire
+     est injoignable). Détails : README, « Annuaire AD/LDAP ».
 3. **Dossiers** : créer l'arborescence et définir les droits (Interdit / Lecture seule / Modification, hérités par
    les sous-dossiers).
 4. **Paramètres** : choisir le format pivot (défaut MXF XDCAM HD422, voir § 9).
@@ -583,6 +589,10 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
   hachés, révocables et expirent.
 - **Rotation** :
   - `LAUNCHER_TOKEN`, `MOUNTER_TOKEN` : changer la valeur, puis `docker compose up -d`.
+  - `MAM_SECRET_KEY` (chiffrement des secrets saisis dans l'interface : mot de passe du compte de service AD/LDAP) :
+    générée par `scripts/install.sh`. Après une rotation (`.env`, puis `docker compose up -d api indexer`), ces secrets
+    deviennent illisibles : l'écran Annuaire AD/LDAP le signale ; saisir de nouveau le mot de passe du compte de
+    service. Ne pas la perdre : une sauvegarde de la base sans cette clé ne permet pas de relire ces secrets.
   - `POSTGRES_PASSWORD` : la variable ne sert qu'à l'initialisation du volume. Changer d'abord le mot de passe
     dans la base (`docker compose exec postgres psql -U mam -c "\password mam"`), puis `POSTGRES_PASSWORD` et
     `DATABASE_URL` dans `.env`, puis `docker compose up -d`.

@@ -315,7 +315,7 @@ test('classement : cibles autorisées selon le droit « modifier » sur l’orig
 test('en-tête : liens du compte et bouton Déposer selon le profil', async () => {
   const { accountLinks, canUpload } = await import('../../mam/ui/static/js/perm.js');
   assert.deepEqual(accountLinks({ is_admin: false }).map((l) => l.label), ['Mon compte']);
-  assert.deepEqual(accountLinks({ is_admin: true }).map((l) => l.label), ['Mon compte', 'Utilisateurs', 'Groupes', 'Paramètres']);
+  assert.deepEqual(accountLinks({ is_admin: true }).map((l) => l.label), ['Mon compte', 'Utilisateurs', 'Groupes', 'Annuaire AD/LDAP', 'Paramètres']);
   assert.equal(canUpload([{ rights: ['read'] }]), false);
   assert.equal(canUpload([{ rights: ['read'] }, { rights: ['read', 'upload'] }]), true);
 });
@@ -904,7 +904,7 @@ test('utilisateurs : filtres, recherche sans accents, actions possibles et mot d
     { id: 'b', username: 'monteur01', email: null, is_active: true, is_admin: false, must_change_password: true, last_login_at: null, groups: [{ id: 'g', name: 'Régie' }] },
     { id: 'c', username: 'ancien@example.org', email: 'ancien@example.org', is_active: false, is_admin: false, must_change_password: false, last_login_at: null, groups: [] },
   ];
-  assert.deepEqual(countUsers(users), { all: 3, active: 2, inactive: 1, admin: 1, password: 1, never: 2 });
+  assert.deepEqual(countUsers(users), { all: 3, active: 2, inactive: 1, admin: 1, password: 1, never: 2, directory: 0, missing: 0 });
   assert.equal(USER_FILTERS[0].key, 'all');
   assert.deepEqual(filterUsers(users, { query: 'REGIE' }).map((u) => u.id), ['b']);          // groupe, casse et accents
   assert.deepEqual(filterUsers(users, { query: 'monteur 01' }).map((u) => u.id), ['b']);      // plusieurs mots, sans e-mail
@@ -1036,4 +1036,29 @@ test('sélection multiple : Ctrl/Cmd + clic, Maj + clic (plage, ordre affiché),
   assert.ok(!isSelectAll(key({ tagName: 'DIV', isContentEditable: true })));
   assert.ok(!isSelectAll({ key: 'a', target: { tagName: 'TR' } }));          // sans Ctrl/Cmd
   assert.ok(!isSelectAll(key({ tagName: 'TR' }, { altKey: true })));
+});
+
+test('annuaire AD/LDAP : validation du formulaire, résumé d’exécution, fréquence, action de mot de passe', async () => {
+  const { validateLdapForm, runSummary, intervalLabel, runStatusLabel } = await import('../../mam/ui/static/js/views/directory.js');
+  const ok = { enabled: true, has_password: true, host: 'dc1.exemple.local', port: 636, base_dn: 'DC=exemple,DC=local',
+    bind_dn: 'svc@exemple.local', user_filter: '(&(objectClass=user)(mail=*))', missing_max_percent: 20,
+    attributes: { id: 'objectGUID', username: 'sAMAccountName', email: 'mail', groups: 'memberOf' }, group_mappings: [] };
+  assert.deepEqual(validateLdapForm(ok), {});
+  const bad = validateLdapForm({ ...ok, host: 'ldaps://dc1', port: 0, base_dn: 'exemple', bind_dn: 'svc', user_filter: '(a=b',
+    has_password: false, missing_max_percent: 0, attributes: { id: '', username: '', email: '', groups: '' },
+    group_mappings: [{ ldap_dn: 'Régie', group_id: '' }] });
+  assert.deepEqual(Object.keys(bad).sort(), ['base_dn', 'bind_dn', 'bind_password', 'groups', 'host', 'id', 'map-dn-0', 'map-group-0',
+    'missing_max_percent', 'port', 'user_filter', 'username'].sort());
+  assert.ok(validateLdapForm({ ...ok, host: 'dc1:636' }).host);
+  assert.equal(validateLdapForm({ ...ok, enabled: false, has_password: false }).bind_password, undefined);
+  assert.equal(runSummary({ found: 12, created: 2, updated: 1, unchanged: 9, missing: 1, disabled: 0, reactivated: 0, memberships: 3 }),
+    '12 comptes lus : 2 comptes créés, 1 mis à jour, 1 absent de l’annuaire, 3 appartenances aux groupes modifiées, 9 inchangés.');
+  assert.equal(runSummary({ found: 0, created: 0, updated: 0, unchanged: 0, missing: 0, disabled: 0, reactivated: 0, memberships: 0 }), '0 compte lu.');
+  assert.equal(intervalLabel(1440), 'Une fois par jour');
+  assert.equal(intervalLabel(120), 'Toutes les 2 heures');
+  assert.equal(runStatusLabel('partial'), 'Terminée avec des erreurs');
+  const { userActions } = await import('../../mam/ui/static/js/views/users.js');
+  const pw = (u) => userActions(u, { meId: 'moi', activeAdmins: 2 }).find((a) => a.key === 'password');
+  assert.ok(pw({ id: 'x', auth_source: 'ldap' }).disabled && pw({ id: 'x', auth_source: 'ldap' }).hint.includes('annuaire'));
+  assert.ok(!pw({ id: 'x', auth_source: 'local' }).disabled);
 });

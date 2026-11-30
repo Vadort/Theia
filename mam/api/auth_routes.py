@@ -86,6 +86,12 @@ class UserOut(BaseModel):
     last_login_at: datetime | None
     created_at: datetime
     groups: list[GroupRef] = Field(default_factory=list, description="groupes du compte (droits hérités : GET /users/{id}/access)")
+    auth_source: str = Field("local", description="origine du compte : « local » (mot de passe Theia) ou « ldap » "
+                                                  "(synchronisé depuis l'annuaire AD/LDAP, mot de passe vérifié par "
+                                                  "l'annuaire)")
+    ldap_missing_since: datetime | None = Field(None, description="compte de l'annuaire absent de la dernière "
+                                                                  "synchronisation depuis cette date")
+    ldap_disabled: bool = Field(False, description="désactivé par la synchronisation (absent de l'annuaire)")
 
 
 class SessionOut(BaseModel):
@@ -161,7 +167,15 @@ def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db
         audit_event(db, "login_blocked", ip=ip)
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "trop de tentatives, réessayer plus tard",
                             headers={"Retry-After": str(exc.retry_after)}) from exc
-    user = authenticate(db, body.identifier, body.password)
+    from mam.ldapsync.directory import DirectoryUnavailable
+    try:
+        user = authenticate(db, body.identifier, body.password)
+    except DirectoryUnavailable as exc:
+        # Ni succès ni échec compté : l'annuaire ne répond pas. Les comptes locaux restent utilisables.
+        audit_event(db, "login_directory_unavailable", ip=ip, reason=exc.step)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "annuaire (AD/LDAP) injoignable : connexion des comptes de l'annuaire impossible pour le "
+                            "moment ; les comptes locaux restent utilisables") from exc
     if user is None:
         limiter.failure(account, ip)
         audit_event(db, "login_failed", ip=ip)
@@ -220,6 +234,9 @@ def change_password(body: PasswordChangeIn, principal: Annotated[Principal, Depe
                     db: Annotated[Session, Depends(get_db)]) -> Response:
     """Change son mot de passe (mot de passe actuel exigé : 403 sinon). Les autres sessions sont révoquées."""
     user = db.get(User, principal.user.id)
+    if user.auth_source == "ldap":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "mot de passe géré par l'annuaire (AD/LDAP) : le changer dans "
+                                                         "l'annuaire")
     if not verify_password(body.current_password, user.password_hash):
         audit_event(db, "password_change_failed", user_id=str(user.id))
         raise HTTPException(status.HTTP_403_FORBIDDEN, "mot de passe actuel incorrect")
@@ -375,9 +392,14 @@ def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Princip
         raise HTTPException(status.HTTP_404_NOT_FOUND, "utilisateur introuvable")
     if user.id == admin.user.id and (body.is_active is False or body.is_admin is False):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "impossible de se désactiver ou de se retirer les droits")
+    if body.password is not None and user.auth_source == "ldap":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "compte de l'annuaire (AD/LDAP) : mot de passe géré par "
+                                                         "l'annuaire, pas par Theia")
     changes = body.model_dump(exclude_none=True, exclude={"password"})
     for field, value in changes.items():
         setattr(user, field, value)
+    if body.is_active is not None:
+        user.ldap_disabled = False     # décision d'un administrateur : plus « désactivé par la synchronisation »
     if body.password is not None:
         _policy(body.password)
         user.password_hash = hash_password(body.password)

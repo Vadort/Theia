@@ -181,6 +181,10 @@ def main() -> None:
     # Indexation en place et réconciliation des stockages SMB/NFS (scans manuels et périodiques).
     from mam.storages.scanner import Scanner
     threading.Thread(target=Scanner(get_session, queue).run_forever, args=(stop,), name="storage-scanner", daemon=True).start()
+    # Synchronisation des utilisateurs depuis AD/LDAP (si activée dans l'interface ; verrou Redis : une à la fois).
+    from mam.ldapsync.scheduler import LdapScheduler
+    threading.Thread(target=LdapScheduler(get_session, queue.r).run_forever, args=(stop,), name="ldap-sync",
+                     daemon=True).start()
     run_workers(queue, QUEUE, indexer.handle, stop=stop)
 
 

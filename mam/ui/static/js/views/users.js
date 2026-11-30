@@ -17,6 +17,8 @@ export const USER_FILTERS = [
   { key: 'admin', label: 'Administrateurs', test: (u) => u.is_admin },
   { key: 'password', label: 'Mot de passe à changer', test: (u) => u.must_change_password },
   { key: 'never', label: 'Jamais connectés', test: (u) => !u.last_login_at },
+  { key: 'directory', label: 'Annuaire AD/LDAP', test: (u) => u.auth_source === 'ldap' },
+  { key: 'missing', label: 'Absents de l’annuaire', test: (u) => Boolean(u.ldap_missing_since) },
 ];
 
 /** Comptes correspondant au filtre et à la recherche (identifiant, e-mail ou nom de groupe, sans casse ni accents). */
@@ -37,7 +39,8 @@ export function userActions(user, { meId, activeAdmins }) {
   const selfHint = 'Impossible sur votre propre compte.';
   return [
     { key: 'access', label: 'Voir les droits effectifs' },
-    { key: 'password', label: 'Réinitialiser le mot de passe…', disabled: self, hint: 'Changez votre mot de passe depuis « Mon compte ».' },
+    { key: 'password', label: 'Réinitialiser le mot de passe…', disabled: self || user.auth_source === 'ldap',
+      hint: user.auth_source === 'ldap' ? 'Compte de l’annuaire : mot de passe géré dans l’annuaire (AD/LDAP).' : 'Changez votre mot de passe depuis « Mon compte ».' },
     { key: 'toggle-active', label: user.is_active ? 'Désactiver le compte…' : 'Réactiver le compte', disabled: self, hint: selfHint },
     { key: 'toggle-admin', label: user.is_admin ? 'Retirer les droits administrateur…' : 'Nommer administrateur…', disabled: self, hint: selfHint },
     { key: 'delete', label: 'Supprimer le compte…', disabled: self || lastAdmin,
@@ -57,8 +60,8 @@ const MIN_PASSWORD = 12;
 
 // --- Page ------------------------------------------------------------------------------------------------------
 
-export async function render({ api, state, main }) {
-  const view = { users: [], query: '', filter: 'all', highlight: null };
+export async function render({ api, state, main, params = {} }) {
+  const view = { users: [], query: params.q || '', filter: 'all', highlight: null };
   const msg = h('div', { 'aria-live': 'polite' });
   const chipsHost = h('div');
   const listHost = h('div', {}, loadingState('Chargement des comptes…'));
@@ -89,7 +92,7 @@ export async function render({ api, state, main }) {
   const bulkHost = h('div', { hidden: true });
   const bulkMsg = h('div', { 'aria-live': 'polite' });
   const search = h('input', { type: 'search', id: 'user-search', placeholder: 'Identifiant, e-mail ou groupe…', autocomplete: 'off',
-    'aria-controls': 'users-table' });
+    'aria-controls': 'users-table', value: view.query });
   search.addEventListener('input', () => { view.query = search.value; draw(); });
 
   function notify(kind, text) { formMessage(msg, kind, text); announce(text); }
@@ -175,7 +178,9 @@ export async function render({ api, state, main }) {
       h('th', { scope: 'row' }, h('span', { class: 'user-email' }, u.username), self ? [' ', h('span', { class: 'badge badge-plain' }, 'Vous')] : null,
         u.email && u.email !== u.username ? h('div', { class: 'help' }, u.email) : null),
       h('td', {}, h('span', { class: `badge badge-${u.is_active ? 'ok' : 'error'}` }, u.is_active ? 'Actif' : 'Désactivé'),
-        u.must_change_password ? [' ', h('span', { class: 'badge badge-warn', title: 'Mot de passe initial ou réinitialisé : à changer à la prochaine connexion' }, 'Mot de passe à changer')] : null),
+        u.must_change_password ? [' ', h('span', { class: 'badge badge-warn', title: 'Mot de passe initial ou réinitialisé : à changer à la prochaine connexion' }, 'Mot de passe à changer')] : null,
+        u.auth_source === 'ldap' ? [' ', h('span', { class: 'badge badge-plain', title: 'Compte synchronisé depuis l’annuaire AD/LDAP : connexion avec le mot de passe de l’annuaire' }, 'Annuaire')] : null,
+        u.ldap_missing_since ? [' ', h('span', { class: 'badge badge-warn', title: `Absent de l’annuaire depuis le ${formatDate(u.ldap_missing_since)}` }, 'Absent de l’annuaire')] : null),
       h('td', {}, u.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : 'Utilisateur'),
       h('td', {}, u.groups?.length ? groupChips(u.groups) : h('span', { class: 'help' }, 'Aucun')),
       h('td', {}, u.last_login_at ? formatDate(u.last_login_at) : h('span', { class: 'help' }, 'Jamais')),

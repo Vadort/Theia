@@ -28,6 +28,7 @@ die() { log "ERREUR $*" >&2; exit 1; }
 # Secrets : nom Swarm → variable d'un .env Compose (reprise lors d'une migration depuis Compose)
 SECRETS=(postgres_password:POSTGRES_PASSWORD database_url:DATABASE_URL s3_access_key:S3_ACCESS_KEY
          s3_secret_key:S3_SECRET_KEY es_password:ES_PASSWORD launcher_token:LAUNCHER_TOKEN mounter_token:MOUNTER_TOKEN
+         secret_key:MAM_SECRET_KEY
          grafana_admin_password:GRAFANA_ADMIN_PASSWORD
          es_monitor_password:ES_MONITOR_PASSWORD pg_monitor_password:PG_MONITOR_PASSWORD)
 NODE_FILE_SECRETS=(database_url mounter_token)   # aussi écrits en fichiers 0600 pour storage-mounter (Compose)

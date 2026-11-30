@@ -88,6 +88,9 @@ TAGS = [
                                             "modification, suppression définitive."},
     {"name": "groupes", "description": "Groupes d'utilisateurs : membres, accès par dossier hérités par les membres, droits "
                                        "effectifs et leur origine (règles : voir « Autorisations »)."},
+    {"name": "annuaire AD/LDAP", "description": "Synchronisation des comptes depuis Active Directory / LDAP : configuration "
+                                                "(secret chiffré, jamais renvoyé), test de connexion, synchronisation, "
+                                                "historique, comptes absents. Administrateurs connectés."},
     {"name": "tokens", "description": "Tokens d'API : affichés une seule fois, expiration, permissions limitées, révocation."},
     {"name": "dossiers", "description": "Arborescence, droits par dossier (Interdit, Lecture seule, Modification), héritage."},
     {"name": "assets", "description": "Import, recherche (Elasticsearch, repli SQL), fiche, déplacement, suppression, relances."},

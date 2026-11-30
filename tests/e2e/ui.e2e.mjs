@@ -1,7 +1,7 @@
 // Parcours critiques de l'interface dans Firefox (WebDriver BiDi, sans dépendance).
 // Lancé par tests/e2e/run_ui_e2e.sh. Usage : node ui.e2e.mjs <port-bidi> <url-ui> <dossier-captures> <pid-serveur>
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const [, , bidiPort, BASE, OUT] = process.argv;
 const ws = new WebSocket(`ws://127.0.0.1:${bidiPort}/session`);
@@ -1352,6 +1352,73 @@ await step('Sélection multiple : médias (tout sélectionner, Ctrl/Maj + clic, 
   await shot('18-selection-multiple-mobile');
   await click('Tout désélectionner');
   await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
+});
+await step('Annuaire AD/LDAP : page, erreurs de saisie et de connexion expliquées ; avec un vrai OpenLDAP : test, enregistrement, synchronisation manuelle, compte de l’annuaire connecté', async () => {
+  const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session"), "Content-Type": "application/json"}}';
+  await go('#/admin/directory');
+  await waitFor('document.querySelector("#ldap-host") && document.querySelector("#h-ldap-status")', 'page Annuaire');
+  assert((await text()).includes('Désactivée'), 'état initial');
+  assert(await js('document.querySelector("#ldap-interval").value === "1440"'), 'fréquence par défaut : une fois par jour');
+  assert(await js('document.querySelector("#ldap-missing-flag").checked'), 'règle par défaut : signaler');
+  assert(await js('document.querySelector("#ldap-sync-now").disabled'), 'synchronisation proposée alors que désactivée');
+  assert(await js('[...document.querySelectorAll("#app-sidebar a")].some(a => a.textContent.includes("Annuaire AD/LDAP"))'), 'entrée de navigation');
+  // Saisie invalide : erreurs sur les champs, rien n'est envoyé.
+  await fill('#ldap-host', 'ldaps://dc1');
+  await fill('#ldap-base', 'pas-un-dn');
+  await js('document.querySelector("#ldap-host").closest("form").requestSubmit(); true');
+  await waitFor('document.querySelector("#ldap-host[aria-invalid=true]") && document.querySelector("#ldap-base[aria-invalid=true]")', 'erreurs de saisie');
+  assert((await text()).includes('sans « ldaps:// » ni port'), 'message du champ adresse');
+  // Serveur injoignable : étape « Connexion » en échec, expliquée.
+  await fill('#ldap-host', '127.0.0.1');
+  await js(`(() => { const p = document.querySelector('#ldap-port'); p.value = '1'; return true; })()`);
+  await fill('#ldap-base', 'DC=exemple,DC=local');
+  await fill('#ldap-bind', 'svc@exemple.local');
+  await fill('#ldap-password', 'mot-de-passe-essai');
+  await js('document.querySelector("#ldap-test").click(); true');
+  await waitFor('document.querySelector("#ldap-test-result")?.innerText.includes("La connexion a échoué") && document.querySelector("#ldap-test-result").innerText.includes("refusée")', 'connexion refusée expliquée', 30000);
+  await shot('19-annuaire-erreur');
+  const file = process.env.MAM_E2E_LDAP_JSON;
+  if (!file || !existsSync(file)) { console.log('  (annuaire OpenLDAP réel absent : parcours de synchronisation ignoré)'); return; }
+  const L = JSON.parse(readFileSync(file, 'utf8'));
+  const gid = await js(`fetch('/groups', {method: 'POST', ...${auth}, body: JSON.stringify({name: 'Régie annuaire'})}).then(r => r.json()).then(g => g.id)`);
+  await go('#/admin/users');                       // recharge la page Annuaire avec le nouveau groupe
+  await go('#/admin/directory');
+  await waitFor('document.querySelector("#ldap-preset")', 'page Annuaire (rechargée)');
+  await js('document.querySelector("#ldap-preset").value = "openldap"; true');
+  await click('Appliquer le modèle');
+  await js('document.querySelector("#ldap-enc-starttls").click(); true');
+  await fill('#ldap-host', 'localhost');
+  await js(`(() => { document.querySelector('#ldap-port').value = '${L.plain}'; const ca = document.querySelector('#ldap-ca'); ca.value = ${JSON.stringify(L.ca)}; return true; })()`);
+  await fill('#ldap-base', 'ou=people,dc=example,dc=org');
+  await fill('#ldap-bind', 'cn=readonly,dc=example,dc=org');
+  await fill('#ldap-password', L.bind_password);
+  await js('document.querySelector("#ldap-add-map").click(); true');
+  await fill('#map-dn-0', 'cn=regie,ou=groups,dc=example,dc=org');
+  await js(`(() => { const s = document.querySelector('#map-group-0'); s.value = ${JSON.stringify(gid)}; s.dispatchEvent(new Event('change')); return true; })()`);
+  await js('document.querySelector("#ldap-test").click(); true');
+  await waitFor('document.querySelector("#ldap-test-result")?.innerText.includes("Connexion réussie") && document.querySelector("#ldap-test-result").innerText.includes("alice")', 'test réussi (StartTLS, certificat vérifié)', 30000);
+  await shot('20-annuaire-test-ok');
+  await js('document.querySelector("#ldap-enabled").click(); true');
+  await js('document.querySelector("#ldap-host").closest("form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Configuration enregistrée. Synchronisation activée")', 'configuration enregistrée');
+  assert(await js(`document.querySelector('#ldap-password').value === '' && !document.body.innerText.includes(${JSON.stringify(L.bind_password)})`), 'mot de passe réaffiché');
+  await waitFor('!document.querySelector("#ldap-sync-now").disabled || document.querySelector("main").innerText.includes("Réussie") || document.querySelector("main").innerText.includes("Terminée avec des erreurs")', 'synchronisation possible');
+  if (!(await js('document.querySelector("#ldap-sync-now").disabled'))) await js('document.querySelector("#ldap-sync-now").click(); true');
+  // alice, bob et « admin » (l'administrateur local de cette démonstration s'appelle admin@demo.local : pas de conflit).
+  await waitFor('document.querySelector("#ldap-last-summary")?.innerText.includes("3 comptes créés") && document.querySelector("main").innerText.includes("Réussie")', 'synchronisation exécutée : 3 comptes créés', 60000);
+  await shot('21-annuaire-synchronise');
+  await go('#/admin/users');
+  await fill('#user-search', 'alice');
+  await waitFor('[...document.querySelectorAll("tbody tr")].some(r => r.innerText.includes("alice") && r.innerText.includes("Annuaire") && r.innerText.includes("Régie annuaire"))', 'compte de l’annuaire et groupe associé');
+  await click('Se déconnecter');
+  await login('alice', L.alice_password);
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'connexion avec le mot de passe de l’annuaire');
+  await click('Se déconnecter');
+  await login('admin@demo.local');
+  await waitFor('document.querySelector("h1")?.textContent === "Accueil"', 'retour admin');
+  // Remise à l'état désactivé (étapes suivantes indépendantes de l'annuaire).
+  await js(`(async () => { const st = await fetch('/admin/ldap', ${auth}).then(r => r.json());
+    return fetch('/admin/ldap', {method: 'PUT', ...${auth}, body: JSON.stringify({...st.config, enabled: false})}).then(r => r.status); })()`);
 });
 await step('Mobile (390 px) : menu repliable accessible', async () => {
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });

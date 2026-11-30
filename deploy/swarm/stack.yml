@@ -41,8 +41,9 @@ x-app-env: &app-env
   ES_PASSWORD_FILE: /run/secrets/es_password
   LAUNCHER_TOKEN_FILE: /run/secrets/launcher_token
   MOUNTER_TOKEN_FILE: /run/secrets/mounter_token
+  MAM_SECRET_KEY_FILE: /run/secrets/secret_key
 
-x-app-secrets: &app-secrets [database_url, s3_access_key, s3_secret_key, es_password, launcher_token, mounter_token]
+x-app-secrets: &app-secrets [database_url, s3_access_key, s3_secret_key, es_password, launcher_token, mounter_token, secret_key]
 
 x-storages: &storages            # montages SMB/NFS de l'hôte (storage-mounter), visibles sans redémarrer
   type: bind
@@ -331,3 +332,4 @@ secrets:                            # créés par scripts/swarm.sh secrets ; rot
   es_password: {external: true, name: "${MAM_SECRET_ES_PASSWORD:-mam_es_password}"}
   launcher_token: {external: true, name: "${MAM_SECRET_LAUNCHER_TOKEN:-mam_launcher_token}"}
   mounter_token: {external: true, name: "${MAM_SECRET_MOUNTER_TOKEN:-mam_mounter_token}"}
+  secret_key: {external: true, name: "${MAM_SECRET_SECRET_KEY:-mam_secret_key}"}   # chiffrement des secrets saisis dans l'interface (AD/LDAP)

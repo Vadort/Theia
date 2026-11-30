@@ -60,6 +60,7 @@ export function accountLinks(me) {
   const links = [{ href: '#/account', label: 'Mon compte', id: 'account' }];
   if (me.is_admin) links.push({ href: '#/admin/users', label: 'Utilisateurs', id: 'users' });
   if (me.is_admin) links.push({ href: '#/admin/groups', label: 'Groupes', id: 'groups' });
+  if (me.is_admin) links.push({ href: '#/admin/directory', label: 'Annuaire AD/LDAP', id: 'directory' });
   if (me.is_admin) links.push({ href: '#/admin/settings', label: 'Paramètres', id: 'settings' });
   return links;
 }

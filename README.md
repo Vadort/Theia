@@ -455,6 +455,57 @@ Noms : 1 à 255 caractères, espaces réduits, sans `/`, `\`, `.`, `..` ni carac
 
 Déplacer un dossier n'est pas encore possible : il faudrait recalculer les chemins de tout le sous-arbre.
 
+### Annuaire AD/LDAP (synchronisation des comptes)
+
+Écran **Administration → Annuaire AD/LDAP** (administrateurs connectés ; API `/admin/ldap`). Tout se configure
+dans l'interface, sans fichier à modifier ; seule la clé de chiffrement `MAM_SECRET_KEY` vient de l'environnement
+(générée par `scripts/install.sh`, secret Swarm `mam_secret_key`).
+
+| Réglage | Comportement |
+|---|---|
+| Serveur | adresse (nom DNS présent dans le certificat), port, **LDAPS** (636) ou **StartTLS** (389) — jamais de connexion en clair ; certificat du serveur et nom toujours vérifiés (autorité du système, ou certificat d'autorité PEM fourni) |
+| Compte de service | DN ou nom principal (`svc-theia@exemple.local`), en lecture seule ; mot de passe **chiffré en base** (Fernet, clé `MAM_SECRET_KEY` hors base), **jamais réaffiché** ni journalisé ; « Effacer le mot de passe enregistré » désactive la synchronisation |
+| Comptes | base DN, filtre (modèle AD : personnes actives, comptes désactivés dans AD exclus), attributs : identifiant stable (`objectGUID` / `entryUUID`), identifiant de connexion (`sAMAccountName` / `uid`), e-mail (`mail`), groupes (`memberOf`). Modèles « Active Directory » et « OpenLDAP » |
+| Groupes | correspondance *groupe de l'annuaire (DN)* → *groupe Theia* (et donc ses droits par dossier) ; appartenance directe ; les ajouts manuels dans Theia ne sont jamais retirés |
+| Fréquence | **une fois par jour par défaut** ; de 15 min à 7 jours ; « Synchroniser maintenant » à tout moment |
+| Comptes absents | **Signaler** (par défaut : marqués « Absent de l'annuaire ») ou **Désactiver** (sessions fermées ; réactivés s'ils réapparaissent). Jamais supprimés. Seuil de protection (20 % par défaut) : si plus de comptes disparaissent d'un coup (base DN ou filtre modifiés par erreur), aucun n'est désactivé |
+
+Validation à la saisie (champs signalés) puis **« Tester la connexion »** : connexion, chiffrement et certificat,
+compte de service, recherche et attributs, avec un aperçu de 5 comptes ; chaque erreur est expliquée (port fermé,
+nom introuvable, autorité inconnue ou certificat incomplet, nom absent du certificat, mauvais port pour LDAPS,
+identifiants refusés, base DN introuvable, filtre refusé).
+
+**Synchronisation** (worker indexer, fil `ldap-sync` ; verrou Redis : une seule à la fois, même à plusieurs) :
+
+- correspondance par **identifiant stable** : relancer ne crée aucun doublon ; un renommage ou un déplacement
+  dans l'annuaire met à jour le compte existant ;
+- chaque compte est validé dans sa propre transaction : une **interruption** (service arrêté) laisse un état
+  cohérent, l'exécution est marquée « Interrompue » et la suivante complète le reste (nouvel essai au plus tard
+  une heure après un échec) ;
+- les absences ne sont traitées qu'après une lecture **complète et sans erreur** de l'annuaire (jamais si elle
+  échoue ou ne renvoie aucun compte) ;
+- les **comptes locaux** (dont les administrateurs locaux) ne sont **jamais modifiés ni désactivés** ; un compte de
+  l'annuaire dont l'identifiant ou l'e-mail est déjà pris par un compte local est signalé et ignoré ; un compte de
+  l'annuaire nommé administrateur dans Theia est seulement signalé, jamais désactivé automatiquement ;
+- « Synchroniser maintenant » est refusé (409) si une synchronisation est déjà en cours ou demandée.
+
+Suivi : dernière exécution (date, déclenchement, résultat, comptes lus / créés / mis à jour / absents / désactivés,
+groupes modifiés, erreurs par compte), historique et liste des comptes absents. Page Utilisateurs : badges
+« Annuaire » et « Absent de l'annuaire », filtres correspondants. Audit : `ldap_config_updated` (noms des champs
+changés, jamais de valeur secrète), `ldap_test`, `ldap_sync_requested`, `ldap_sync`, `ldap_user_created`,
+`ldap_user_updated`, `ldap_user_disabled`, `login_directory_unavailable`.
+
+**Connexion des comptes de l'annuaire** : avec leur mot de passe de l'annuaire, vérifié à chaque connexion par un
+bind LDAP chiffré avec leur DN, puis relecture de leur propre entrée avec le filtre (compte sorti du périmètre ou
+désactivé dans AD : refusé) ; aucun mot de passe de l'annuaire n'est stocké. Leur mot de passe ne se change ni ne se
+réinitialise dans Theia. Annuaire injoignable : 503 « annuaire injoignable », les **comptes locaux restent
+utilisables** (garder au moins un administrateur local). Synchronisation désactivée : connexion des comptes de
+l'annuaire refusée.
+
+Limites : appartenance aux groupes **directe** (groupes imbriqués d'AD non suivis) ; un seul annuaire ; essais
+réels sur OpenLDAP (LDAPS et StartTLS, `tests/test_ldap_real.py`, e2e), Active Directory simulé (objectGUID binaire,
+filtre `userAccountControl`) : à valider sur votre domaine avec « Tester la connexion ».
+
 ### Groupes et droits hérités
 
 Un **groupe** réunit des comptes qui ont besoin des mêmes accès : on lui attribue des accès sur des dossiers (mêmes niveaux et rôles que pour une personne : Interdit, Lecture seule, Modification, Dépôt, Gestion du dossier) et ses membres en héritent, **en plus de leurs accès directs**. Un compte peut appartenir à plusieurs groupes.

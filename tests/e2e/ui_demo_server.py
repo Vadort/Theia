@@ -44,7 +44,9 @@ HERE = Path(os.environ["MAM_E2E_DIR"])
 # Ingest SRT de démonstration : ports UDP locaux, poll rapide (lus par get_settings() à l'appel).
 os.environ.update({"INGEST_PORT_MIN": "19600", "INGEST_PORT_MAX": "19603", "INGEST_WORK_ROOT": str(HERE / "ingest"),
                    "INGEST_POLL_SECONDS": "1", "INGEST_MIN_FREE_BYTES": str(1024 ** 2), "INGEST_PUBLIC_HOST": "127.0.0.1",
-                   "STORAGE_MOUNT_ROOT": str(HERE / "storages"), "STORAGE_STABLE_SECONDS": "5"})
+                   "STORAGE_MOUNT_ROOT": str(HERE / "storages"), "STORAGE_STABLE_SECONDS": "5",
+                   # Annuaire AD/LDAP : clé de chiffrement d'essai (jamais en production), vérifications rapprochées.
+                   "MAM_SECRET_KEY": "cle-de-demonstration-e2e-0123456789abcdef", "LDAP_POLL_SECONDS": "5"})
 (HERE / "demo.db").unlink(missing_ok=True)
 # Une connexion par session (comme PostgreSQL en production) ; SQLite sérialise les écritures.
 engine = create_engine(f"sqlite:///{HERE / 'demo.db'}", connect_args={"check_same_thread": False, "timeout": 30})
@@ -207,6 +209,9 @@ threading.Thread(target=Sender(Session, storage, queue, str(HERE / "storages"), 
                  args=(threading.Event(), 1.0), daemon=True).start()
 # Service d'enregistrement réel (FFmpeg en écoute SRT), comme le service « ingest » de Compose.
 threading.Thread(target=Recorder(Session, storage, queue).run_forever, args=(threading.Event(),), daemon=True).start()
+# Synchronisation AD/LDAP (fil du worker indexer en production).
+from mam.ldapsync.scheduler import LdapScheduler  # noqa: E402
+threading.Thread(target=LdapScheduler(Session, queue.r).run_forever, args=(threading.Event(),), daemon=True).start()
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

@@ -130,6 +130,12 @@ class Settings:
     mxl_x264_quantizer: int = field(default_factory=lambda: int(_env("MXL_X264_QUANTIZER", "20")))
     # Flux qui ne produit plus rien pendant ce délai (écrivain arrêté) : fin de l'enregistrement.
     mxl_stall_seconds: int = field(default_factory=lambda: int(_env("MXL_STALL_SECONDS", "15")))
+    # Clé de chiffrement des secrets saisis dans l'interface (mot de passe du compte de service AD/LDAP) :
+    # mam.secretbox. Jamais en base ; générée par scripts/install.sh, secret Swarm mam_secret_key.
+    secret_key: str = field(default_factory=lambda: _env("MAM_SECRET_KEY"))
+    # Synchronisation AD/LDAP (worker indexer) : vérification des demandes et de l'échéance, délais réseau.
+    ldap_poll_seconds: int = field(default_factory=lambda: int(_env("LDAP_POLL_SECONDS", "30")))
+    ldap_timeout_seconds: int = field(default_factory=lambda: int(_env("LDAP_TIMEOUT_SECONDS", "10")))
 
 
 def get_settings() -> Settings:

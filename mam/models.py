@@ -179,6 +179,18 @@ class User(Base):
     # Mot de passe fixé par un administrateur (création, réinitialisation) : à changer avant tout autre usage.
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Origine du compte : « local » (mot de passe Theia) ou « ldap » (synchronisé depuis l'annuaire AD/LDAP,
+    # mot de passe vérifié par l'annuaire, jamais stocké). La synchronisation ne touche jamais un compte local.
+    auth_source: Mapped[str] = mapped_column(String(16), default="local", server_default="local")
+    # Identifiant stable dans l'annuaire (objectGUID d'AD, entryUUID d'OpenLDAP), en minuscules : clé de
+    # correspondance de la synchronisation (un renommage ou un déplacement dans l'annuaire ne crée pas de doublon).
+    external_id: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    ldap_dn: Mapped[str | None] = mapped_column(Text)              # DN utilisé pour vérifier le mot de passe
+    ldap_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Absent de l'annuaire depuis (règle « signaler » ou « désactiver ») ; None : présent.
+    ldap_missing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Désactivé par la synchronisation (et non par un administrateur) : réactivé s'il réapparaît dans l'annuaire.
+    ldap_disabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -304,6 +316,9 @@ class GroupMember(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # « manual » (ajout par un administrateur) ou « ldap » (correspondance d'un groupe de l'annuaire) : la
+    # synchronisation ne retire que les appartenances qu'elle a créées.
+    source: Mapped[str] = mapped_column(String(16), default="manual", server_default="manual")
     created_by: Mapped[uuid.UUID | None] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -659,3 +674,28 @@ class AppSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class LdapSyncRun(Base):
+    """Exécution de la synchronisation AD/LDAP : déclencheur, résultat, compteurs et erreurs (sans secret)."""
+
+    __tablename__ = "ldap_sync_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    trigger: Mapped[str] = mapped_column(String(16))                 # auto | manual
+    requested_by: Mapped[uuid.UUID | None] = mapped_column()
+    # running | success | partial (terminée avec des erreurs) | failed | interrupted (service arrêté en cours)
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    found: Mapped[int] = mapped_column(Integer, default=0, server_default="0")        # entrées lues dans l'annuaire
+    created: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    updated: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    unchanged: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    missing: Mapped[int] = mapped_column(Integer, default=0, server_default="0")      # absents signalés
+    disabled: Mapped[int] = mapped_column(Integer, default=0, server_default="0")     # désactivés par la règle
+    reactivated: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    memberships: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # ajouts + retraits de groupes
+    message: Mapped[str | None] = mapped_column(Text)
+    errors: Mapped[list | None] = mapped_column(JSON, default=list)

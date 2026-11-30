@@ -126,6 +126,17 @@ def authenticate(db: Session, identifier: str, password: str) -> User | None:
     if user is None:
         verify_password(password, _DUMMY_HASH)
         return None
+    if user.auth_source == "ldap":
+        # Compte synchronisé depuis l'annuaire : mot de passe vérifié par l'annuaire (jamais stocké ici). Lève
+        # mam.ldapsync.directory.DirectoryUnavailable si l'annuaire est injoignable.
+        if not user.is_active or not password or not user.ldap_dn:
+            return None
+        from mam.ldapsync import configured, load_config
+        from mam.ldapsync.directory import check_password
+        cfg = load_config(db)
+        if not cfg.get("enabled") or not configured(cfg):
+            return None
+        return user if check_password(cfg, user.ldap_dn, password) else None
     if not verify_password(password, user.password_hash) or not user.is_active:
         return None
     return user
