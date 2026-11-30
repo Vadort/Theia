@@ -65,6 +65,9 @@ class SrtConnector(StreamConnector):
                 "-flush_packets", "1", "-f", "mpegts", output_path]
         return CaptureSpec(args=args, secrets=[secret] if secret else [])
 
+    def describe(self, config):
+        return f"latence {config.get('latency_ms')} ms, chiffrement AES-{int(config.get('key_length', 16)) * 8}"
+
     def diagnose(self, line):
         if "BADSECRET" in line or "Incorrect passphrase" in line:
             return "connexion refusée : phrase secrète incorrecte côté émetteur"

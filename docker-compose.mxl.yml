@@ -1,0 +1,36 @@
+# Ingest MXL (Media eXchange Layer) : FACULTATIF. À ajouter à COMPOSE_FILE (scripts/install.sh --mxl-domain CHEMIN).
+#
+# MXL échange des flux NON compressés en mémoire partagée entre applications du MÊME serveur : le domaine MXL
+# (dossier sur un tmpfs, ex. /dev/shm/mxl) doit être celui où écrivent les applications de production. Theia le
+# lit : l'api en lecture seule (découverte des flux), l'ingest pour l'enregistrement (image media-mxl : SDK MXL et
+# GStreamer). Aucun port, aucun secret. Les fichiers du domaine doivent être lisibles par l'utilisateur 10001
+# (droits ou groupe du domaine, umask de l'écrivain).
+#
+# Le domaine de l'hôte (MXL_DOMAIN, ex. /dev/shm/mxl) est monté sur /mxl dans les conteneurs : un point de montage
+# SOUS /dev/shm n'est pas vu dans un conteneur (Docker y monte son propre /dev/shm), constaté à l'essai.
+# Les deux conteneurs le montent en lecture seule (vérifié : mxlsrc lit sans écrire dans le domaine).
+#
+# Encodage H.264 / AAC à la réception : prévoir plusieurs cœurs (INGEST_CPUS) en Full HD.
+services:
+  api:
+    environment:
+      MXL_DOMAINS: /mxl
+    volumes:
+      - type: bind
+        source: ${MXL_DOMAIN:?MXL_DOMAIN (chemin du domaine MXL sur l'hôte)}
+        target: /mxl
+        read_only: true
+        bind: {create_host_path: false}
+  ingest:
+    build: {context: ., target: media-mxl}
+    image: mam-ingest-mxl
+    environment:
+      MXL_DOMAINS: /mxl
+    volumes:
+      - type: bind
+        source: ${MXL_DOMAIN}
+        target: /mxl
+        read_only: true
+        bind: {create_host_path: false}
+    cpus: ${INGEST_CPUS:-4}
+    mem_limit: ${INGEST_MEMORY:-2g}

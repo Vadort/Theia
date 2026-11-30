@@ -11,7 +11,7 @@ Sommaire : [Prérequis](#1-prérequis) · [Architecture](#2-architecture-et-serv
 [Installation](#3-installation) · [Configuration](#4-configuration) · [Premier démarrage](#5-premier-démarrage) ·
 [Commandes](#6-lancement-arrêt-et-commandes-utiles) · [Stockages](#7-stockages-smb--nfs-et-stockages-ply) ·
 [Indexation et watch folders](#8-indexation-recherche-et-watch-folders) · [Jobs et transcodage](#9-jobs-et-transcodage) ·
-[Ingest SRT](#10-ingest-srt) · [Send to](#11-envoi-vers-une-destination-send-to) ·
+[Ingest SRT](#10-ingest-srt) · [Ingest MXL](#10-bis-ingest-mxl-facultatif) · [Send to](#11-envoi-vers-une-destination-send-to) ·
 [Logs et supervision](#12-logs-et-supervision-facultatif) · [Mises à jour](#13-mises-à-jour-et-retour-arrière) ·
 [Sauvegardes](#14-sauvegarde-et-restauration) · [Secrets](#15-secrets) · [Dépannage](#16-dépannage) ·
 [Points manuels](#17-récapitulatif-des-points-à-configurer-à-la-main)
@@ -429,6 +429,31 @@ Limites par enregistrement :
 - arrêt propre sous `INGEST_MIN_FREE_BYTES` d'espace libre.
 
 Détails : [README, « Ingest de flux SRT »](../README.md#ingest-de-flux-srt).
+
+### 10 bis. Ingest MXL (facultatif)
+
+MXL (Media eXchange Layer) partage des flux non compressés **en mémoire, sur le même serveur** : une application
+de production (encodeur, mélangeur, carte d'acquisition) écrit dans un « domaine » MXL ; Theia le lit et enregistre
+les flux choisis comme médias. Détails, vérifications et limites : README, « Ingest MXL ».
+
+Prérequis :
+
+- une application MXL sur **ce** serveur, qui écrit dans un domaine sur un tmpfs (ex. `/dev/shm/mxl`) ;
+- fichiers du domaine lisibles par l'utilisateur **10001** (droits du dossier, groupe ou `umask` de l'écrivain) ;
+- 20 à 40 min et ~6 Go de disque pour la première construction (SDK MXL, Rust, vcpkg), ~1,1 Go pour l'image ;
+- plusieurs cœurs pour l'encodage H.264 temps réel (`INGEST_CPUS`, 4 par défaut avec MXL ; Full HD 50p : 4 à 8).
+
+```bash
+scripts/install.sh --mxl-domain /dev/shm/mxl     # active MXL (mémorisé) ; --no-mxl pour le retirer
+```
+
+Le domaine de l'hôte est monté sur `/mxl` dans l'api (découverte) et l'ingest (enregistrement), en lecture seule.
+Ensuite : page **Ingest** → panneau « Flux MXL du serveur » (flux actifs) → « Créer une source » ou « Nouvelle
+source MXL » → « Vérifier ». Sans SDK dans l'image d'ingest, le protocole est affiché indisponible avec la raison ;
+rien n'est simulé.
+
+Vérifier l'image : `docker compose exec ingest gst-inspect-1.0 --exists mxlsrc && echo ok` ; lister les flux du
+domaine : `docker compose exec ingest mxl-info -d /mxl -l`.
 
 ## 11. Envoi vers une destination (Send to)
 

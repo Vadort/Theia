@@ -15,7 +15,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 REAL_DOCKER = shutil.which("docker")
 FILES = ["scripts/install.sh", "docker-compose.yml", "docker-compose.logs.yml",
-         "docker-compose.monitoring.yml", ".env.example", "Dockerfile"]
+         "docker-compose.monitoring.yml", "docker-compose.mxl.yml", ".env.example", "Dockerfile"]
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
@@ -532,3 +532,47 @@ R=$(gf_api admin "$OLD" GET /api/user); echo "ancien ${R##*$'\n'}"
         assert new_pw not in args and "ancien-mot-de-passe-1" not in args                   # jamais en argument
     finally:
         subprocess.run([REAL_DOCKER, "rm", "-f", name], capture_output=True)
+
+
+# --- Ingest MXL (facultatif) ---------------------------------------------------------------------------------
+
+def test_mxl_disabled_by_default_and_enabled_with_domain(repo, tmp_path):
+    root = repo[0]
+    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st")).returncode == 0
+    env = env_of(root)
+    assert "docker-compose.mxl.yml" not in env["COMPOSE_FILE"] and env["MAM_INSTALL_MXL"] == ""
+    dom = tmp_path / "mxl"
+    dom.mkdir()
+    r = run(repo, "--no-start", "--mxl-domain", str(dom))
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(root)
+    assert env["COMPOSE_FILE"].split(":")[-2:] == ["docker-compose.mxl.yml", "docker-compose.override.yml"]
+    assert env["MXL_DOMAIN"] == env["MAM_INSTALL_MXL"] == str(dom)
+    assert "hors d'un tmpfs" in r.stdout or "tmpfs" not in r.stdout                   # avertissement si pas en mémoire
+    assert run(repo, "--no-start").returncode == 0 and env_of(root)["MAM_INSTALL_MXL"] == str(dom)   # mémorisé
+    assert run(repo, "--no-start", "--no-mxl").returncode == 0
+    assert "docker-compose.mxl.yml" not in env_of(root)["COMPOSE_FILE"]
+
+
+@pytest.mark.parametrize("bad", ["relatif/mxl", "/dev/shm/mxl;rm", "/a b"])
+def test_mxl_domain_validated(repo, bad):
+    r = run(repo, "--no-start", "--mxl-domain", bad)
+    assert r.returncode != 0 and "--mxl-domain" in r.stderr
+
+
+@pytest.mark.skipif(not REAL_DOCKER, reason="binaire docker absent")
+def test_mxl_overlay_renders(repo, tmp_path):
+    root = repo[0]
+    dom = tmp_path / "mxl"
+    dom.mkdir()
+    assert run(repo, "--no-start", "--mxl-domain", str(dom), "--storage-root", str(tmp_path / "st")).returncode == 0
+    import json
+    out = subprocess.run([REAL_DOCKER, "compose", "config", "--format", "json"], cwd=root, capture_output=True, text=True,
+                         env={**os.environ, "COMPOSE_FILE": env_of(root)["COMPOSE_FILE"]})
+    assert out.returncode == 0, out.stderr
+    svc = json.loads(out.stdout)["services"]
+    assert svc["ingest"]["build"]["target"] == "media-mxl" and svc["ingest"]["environment"]["MXL_DOMAINS"] == "/mxl"
+    for name in ("api", "ingest"):     # monté sur /mxl (pas sous /dev/shm, masqué dans un conteneur), lecture seule
+        mount = next(v for v in svc[name]["volumes"] if v.get("target") == "/mxl")
+        assert mount["source"] == str(dom) and mount["read_only"] is True, name
+    assert "ports" not in {k for k in svc["ingest"] if k == "ports" and str(dom) in str(svc["ingest"]["ports"])}

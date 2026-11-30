@@ -25,6 +25,9 @@
 #                            terminal. Sinon, saisie masquée et confirmée ; jamais en argument de commande.
 #   --reset-grafana-credentials
 #                            Grafana déjà installé : remplace son nom et son mot de passe administrateur (confirmation)
+#   --mxl-domain CHEMIN      ingest MXL (Media eXchange Layer, mémoire partagée) : domaine MXL de l'hôte (ex.
+#                            /dev/shm/mxl) ; construit l'image d'ingest avec le SDK MXL (long). Désactivé par défaut.
+#   --no-mxl                 désactive l'ingest MXL (choix mémorisé)
 #   --with-logs, --with-monitoring, --with-swagger, --with-gpu
 #                            réactivent un composant désactivé lors d'une exécution précédente
 #   --no-build               ne reconstruit pas les images (relance seule)
@@ -63,7 +66,7 @@ MANUAL=()
 
 # --- Options -----------------------------------------------------------------------------------------------
 API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
-GF_USER_OPT= GF_PASS_FILE= GF_RESET=0
+GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
@@ -74,6 +77,8 @@ while [ $# -gt 0 ]; do
     --grafana-user) need_arg "$@"; GF_USER_OPT=$2; shift ;;
     --grafana-password-file) need_arg "$@"; GF_PASS_FILE=$2; shift ;;
     --reset-grafana-credentials) GF_RESET=1 ;;
+    --mxl-domain) need_arg "$@"; MXL_OPT=$2; shift ;;
+    --no-mxl) MXL_OPT=off ;;
     --storage-root) need_arg "$@"; STORAGE_ROOT=$2; shift ;;
     --env) need_arg "$@"; MAM_ENV_OPT=$2; shift ;;
     --ffmpeg-max) need_arg "$@"; FFMPEG_MAX=$2; shift ;;
@@ -108,6 +113,8 @@ GF_CHARS='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 gf_user_ok() { [[ "$1" =~ ^[$GF_CHARS][$GF_CHARS._@-]{0,63}$ ]]; }
 [ -z "$GF_USER_OPT" ] || gf_user_ok "$GF_USER_OPT" || die "--grafana-user : 1 à 64 caractères (lettres, chiffres, . _ @ -)"
 [ -z "$GF_PASS_FILE" ] || [ -r "$GF_PASS_FILE" ] || die "--grafana-password-file : fichier illisible"
+[ -z "$MXL_OPT" ] || [ "$MXL_OPT" = off ] || [[ "$MXL_OPT" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] \
+  || die "--mxl-domain : chemin absolu attendu (lettres, chiffres, . _ / -), ex. /dev/shm/mxl"
 [ -z "$API_PORT" ] || is_port "$API_PORT" || die "--api-port : port 1-65535 attendu"
 [ -z "$INGEST_BIND_OPT" ] || is_ip "$INGEST_BIND_OPT" || die "--ingest-bind : adresse IPv4 attendue"
 if [ -n "$INGEST_PORTS" ]; then
@@ -378,10 +385,26 @@ elif [ -n "$OPT_GPU" ] || ! env_has FFMPEG_NVENC; then env_set FFMPEG_NVENC auto
 FILES=docker-compose.yml
 [ "$WITH_LOGS" = 1 ] && FILES+=:docker-compose.logs.yml
 [ "$WITH_MON" = 1 ] && FILES+=:docker-compose.monitoring.yml
+# Ingest MXL : option > choix mémorisé (MAM_INSTALL_MXL : chemin du domaine, ou vide) ; jamais par défaut.
+MXL_DOMAIN_CHOICE=${MXL_OPT:-$(env_get MAM_INSTALL_MXL)}
+[ "$MXL_DOMAIN_CHOICE" = off ] && MXL_DOMAIN_CHOICE=
+env_set MAM_INSTALL_MXL "$MXL_DOMAIN_CHOICE"
+if [ -n "$MXL_DOMAIN_CHOICE" ]; then
+  [[ "$MXL_DOMAIN_CHOICE" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "MAM_INSTALL_MXL invalide dans .env : chemin absolu attendu."
+  FILES+=:docker-compose.mxl.yml
+  env_set MXL_DOMAIN "$MXL_DOMAIN_CHOICE"
+  if [ ! -d "$MXL_DOMAIN_CHOICE" ]; then
+    warn "domaine MXL $MXL_DOMAIN_CHOICE absent sur l'hôte : le créer (ou démarrer l'application MXL qui le crée) avant le démarrage ; l'ingest MXL ne démarrera pas sans lui."
+  elif [ "$(stat -f -c %T "$MXL_DOMAIN_CHOICE" 2>/dev/null)" != tmpfs ]; then
+    warn "domaine MXL $MXL_DOMAIN_CHOICE hors d'un tmpfs : MXL attend un dossier en mémoire (ex. /dev/shm/mxl)."
+  fi
+  MANUAL+=("MXL : les fichiers du domaine $MXL_DOMAIN_CHOICE doivent être lisibles par l'utilisateur 10001 (droits, groupe ou umask de l'application qui écrit les flux). Encodage à la réception : prévoir INGEST_CPUS ≥ 4 en Full HD.")
+fi
 FILES+=:docker-compose.override.yml
 env_set COMPOSE_FILE "$FILES"
 ok "projet mam ; interface sur $(env_get MAM_API_BIND):$(env_get MAM_API_PORT) ; environnement $(env_get MAM_ENV) ; FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS) conteneurs"
 ok "fichiers Compose : $FILES"
+ok "MXL $([ -n "$MXL_DOMAIN_CHOICE" ] && echo "oui (domaine $MXL_DOMAIN_CHOICE)" || echo non)"
 ok "logs $([ "$WITH_LOGS" = 1 ] && echo oui || echo non) ; supervision $([ "$WITH_MON" = 1 ] && echo oui || echo non) ; Swagger $([ "$WITH_SWAGGER" = 1 ] && echo oui || echo non) ; GPU $GPU_MODE"
 
 # =========================================================================================================

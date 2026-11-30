@@ -7,6 +7,7 @@
   l'adresse de connexion est donnée à qui peut déposer dans le dossier cible (droit `upload`).
 - L'enregistrement lui-même est fait par le service `ingest` (mam.ingest.recorder), jamais par l'API.
 """
+import json
 import logging
 import time
 import uuid
@@ -22,7 +23,7 @@ from sqlalchemy.orm import Session
 from mam.api.deps import audit_event, get_db, require_admin, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
-from mam.ingest import HEARTBEAT_KEY
+from mam.ingest import CAPABILITIES_KEY, HEARTBEAT_KEY, mxl
 from mam.ingest.announce import announce_host, announce_note
 from mam.ingest.connectors import ConfigError, get_connector, port_range, protocols
 from mam.models import Asset, Folder, IngestRecording, IngestSource, Storage
@@ -141,6 +142,36 @@ class ProtocolOut(BaseModel):
     port_max: int
     max_duration_seconds: int
     max_bytes: int | None = Field(description="plafond de taille ; null : aucune limite")
+    network: bool = Field(True, description="flux reçu sur un port réseau (SRT) ; false : source locale (MXL)")
+    available: bool | None = Field(None, description="réception possible dans le service d'ingest ; null : inconnu "
+                                                     "(service injoignable)")
+    unavailable_reason: str | None = None
+
+
+class MxlFlowOut(BaseModel):
+    id: str
+    label: str
+    kind: str = Field(description="video | audio | data | other")
+    media_type: str | None
+    active: bool = Field(description="un écrivain tient le flux (même test que mxlIsFlowActive)")
+    rate: str | None
+    width: int | None = None
+    height: int | None = None
+    channels: int | None = None
+    error: str | None = None
+
+
+class MxlDomainOut(BaseModel):
+    path: str
+    readable: bool
+    error: str | None
+    flows: list[MxlFlowOut]
+
+
+class MxlFlowsOut(BaseModel):
+    configured: bool = Field(description="MXL_DOMAINS renseigné sur ce serveur")
+    capture: dict | None = Field(None, description="enregistrement possible dans le service d'ingest : {available, reason}")
+    domains: list[MxlDomainOut]
 
 
 class RecordingOut(BaseModel):
@@ -182,6 +213,15 @@ def service_online(queue: TaskQueue) -> bool:
     except Exception:
         return False
     return bool(beat) and time.time() - float(beat) < HEARTBEAT_STALE_SECONDS
+
+
+def ingest_capabilities(queue: TaskQueue) -> dict:
+    """Capacités publiées par le service d'ingest ({protocole: {available, reason}}) ; {} si inconnues."""
+    try:
+        raw = queue.r.get(CAPABILITIES_KEY)
+        return json.loads(raw) if raw else {}
+    except Exception:
+        return {}
 
 
 def _rights(db: Session, principal: Principal):
@@ -248,6 +288,37 @@ def _validate_config(db: Session, protocol: str, data: dict, source: IngestSourc
         raise field_error(["config", exc.field], str(exc)) from None
 
 
+def _mxl_checks(config: dict, queue: TaskQueue) -> list["TestCheck"]:
+    """Flux présents et actifs dans le domaine (vu depuis l'API), enregistrement possible dans le service d'ingest."""
+    out = []
+    found = mxl.discover(config["domain"])
+    if not found["readable"]:
+        out.append(TestCheck(key="mxl_domain", label="Domaine MXL", status="error", message=found["error"]))
+        return out
+    flows = {f["id"]: f for f in found["flows"]}
+    for key, label, flow_id, kind in (("mxl_video", "Flux vidéo", config["video_flow_id"], "video"),
+                                      ("mxl_audio", "Flux audio", config.get("audio_flow_id"), "audio")):
+        if not flow_id:
+            continue
+        f = flows.get(flow_id)
+        if f is None:
+            out.append(TestCheck(key=key, label=label, status="warning",
+                                 message="absent du domaine pour l'instant : l'enregistrement démarrera quand son écrivain le créera"))
+        elif f["kind"] != kind:
+            out.append(TestCheck(key=key, label=label, status="error", message=f"ce flux est de type « {f['kind']} », pas {kind}"))
+        else:
+            detail = ", ".join(x for x in (f.get("media_type"), f"{f['width']}×{f['height']}" if f.get("width") else None,
+                                           f.get("rate"), f"{f['channels']} canaux" if f.get("channels") else None) if x)
+            out.append(TestCheck(key=key, label=label, status="ok" if f["active"] else "warning",
+                                 message=f"« {f['label']} » ({detail}) — " + ("actif" if f["active"] else "aucun écrivain actif pour l'instant")))
+    cap = ingest_capabilities(queue).get("mxl")
+    if cap and not cap.get("available"):
+        out.append(TestCheck(key="mxl_capture", label="Enregistrement MXL", status="error", message=cap.get("reason") or "indisponible"))
+    elif cap:
+        out.append(TestCheck(key="mxl_capture", label="Enregistrement MXL", status="ok", message="SDK MXL et GStreamer présents dans le service d'ingest"))
+    return out
+
+
 def _target_storage(db: Session, storage_id: uuid.UUID | None, subdir: str | None,
                     current: uuid.UUID | None = None) -> tuple[uuid.UUID | None, str | None]:
     """Stockage SMB/NFS de destination : jamais un stockage de playout (ply), monté en écriture, lecture ET écriture
@@ -295,13 +366,35 @@ def _commit_unique(db: Session) -> None:
 # --- Routes -----------------------------------------------------------------------------------------
 
 @router.get("/protocols", response_model=list[ProtocolOut])
-def list_protocols(principal: Annotated[Principal, Depends(require_scope("read"))]) -> list[ProtocolOut]:
-    """Connecteurs d'ingest disponibles (SRT…) et leurs paramètres."""
+def list_protocols(queue: Annotated[TaskQueue, Depends(get_queue)],
+                   principal: Annotated[Principal, Depends(require_scope("read"))]) -> list[ProtocolOut]:
+    """Connecteurs d'ingest (SRT, MXL…), leurs paramètres et leur disponibilité réelle dans le service d'ingest
+    (outils présents, configuration) : un protocole indisponible est signalé, jamais simulé."""
     lo, hi = port_range()
     s = get_settings()
-    return [ProtocolOut(protocol=c.protocol, label=c.label, transport=c.transport, port_min=lo, port_max=hi,
-                        max_duration_seconds=s.ingest_max_duration_seconds, max_bytes=s.ingest_max_bytes or None)
-            for c in protocols()]
+    caps = ingest_capabilities(queue) if service_online(queue) else {}
+    out = []
+    for c in protocols():
+        cap = caps.get(c.protocol)
+        available, reason = (cap.get("available"), cap.get("reason")) if cap else (None, None)
+        if c.protocol == "mxl" and not s.mxl_domains:
+            available, reason = False, "MXL non configuré sur ce serveur (MXL_DOMAINS vide)"
+        out.append(ProtocolOut(protocol=c.protocol, label=c.label, transport=c.transport, port_min=lo, port_max=hi,
+                               max_duration_seconds=s.ingest_max_duration_seconds, max_bytes=s.ingest_max_bytes or None,
+                               network=bool(c.transport), available=available, unavailable_reason=reason))
+    return out
+
+
+@router.get("/mxl/flows", response_model=MxlFlowsOut)
+def list_mxl_flows(queue: Annotated[TaskQueue, Depends(get_queue)],
+                   principal: Annotated[Principal, Depends(require_admin)]) -> MxlFlowsOut:
+    """Découverte des flux MXL des domaines configurés (MXL_DOMAINS, montés en lecture dans l'API) : identifiant,
+    libellé, type, format, cadence, dimensions, flux actif (écrivain présent). Lecture des descriptions NMOS
+    `flow_def.json` seulement : aucun accès aux images, aucun SDK requis côté API."""
+    domains = get_settings().mxl_domains
+    caps = ingest_capabilities(queue).get("mxl") if service_online(queue) else None
+    return MxlFlowsOut(configured=bool(domains), capture=caps,
+                       domains=[MxlDomainOut(**mxl.discover(d)) for d in domains])
 
 
 @router.get("/sources", response_model=SourceListOut)
@@ -404,9 +497,15 @@ def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Dep
     cfg = _validate_config(db, body.protocol, body.config, source)
     checks: list[TestCheck] = []
     lo, hi = port_range()
-    checks.append(TestCheck(key="config", label="Paramètres SRT", status="ok",
-                            message=f"port {cfg.listen_port} libre (plage {lo}–{hi}), latence {cfg.config.get('latency_ms')} ms, "
-                                    f"chiffrement AES-{int(cfg.config.get('key_length', 16)) * 8}"))
+    connector = get_connector(body.protocol)
+    if connector.transport:
+        checks.append(TestCheck(key="config", label=f"Paramètres {connector.protocol.upper()}", status="ok",
+                                message=f"port {cfg.listen_port} libre (plage {lo}–{hi}), {connector.describe(cfg.config)}"))
+    else:
+        checks.append(TestCheck(key="config", label=f"Paramètres {connector.protocol.upper()}", status="ok",
+                                message=connector.describe(cfg.config)))
+    if body.protocol == "mxl":
+        checks += _mxl_checks(cfg.config, queue)
     online = service_online(queue)
     checks.append(TestCheck(key="service", label="Service d'enregistrement", status="ok" if online else "error",
                             message="joignable : l'écoute démarre quelques secondes après l'enregistrement" if online
@@ -433,7 +532,6 @@ def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Dep
     if source is not None and source.enabled and online and source.state == "error":
         checks.append(TestCheck(key="listen", label="Écoute actuelle", status="warning",
                                 message=source.state_message or "erreur d'écoute : enregistrer ou redémarrer l'écoute"))
-    connector = get_connector(body.protocol)
     host, note = _host(request)
     return SourceTestOut(ok=all(c.status != "error" for c in checks), checks=checks,
                          address=connector.address_hint(host, cfg.listen_port, cfg.config), address_note=note)

@@ -222,7 +222,7 @@ fichiers.
 
 ### ingest
 
-**Rôle** : **recevoir des flux vidéo en direct (SRT)** et les enregistrer dans la médiathèque.
+**Rôle** : **recevoir des flux vidéo en direct (SRT, et MXL si activé)** et les enregistrer dans la médiathèque.
 
 | Point | Détail |
 |---|---|
@@ -230,7 +230,8 @@ fichiers.
 | Proxy en direct | pendant la réception, proxy HLS H.264 lisible dans le navigateur (6 à 10 s de retard) : job confié au **transcoder**, qui suit le fichier en cours d'écriture dans un conteneur FFmpeg prioritaire (dans la limite des 8) et envoie les segments dans MinIO (`live/…`) |
 | Fin d'enregistrement | émetteur déconnecté, durée maximale (`INGEST_MAX_DURATION_SECONDS`, 12 h), taille maximale si elle est fixée, ou espace disque sous `INGEST_MIN_FREE_BYTES` (arrêt propre) |
 | Finalisation | fichier déposé dans MinIO ou sur un stockage SMB/NFS en écriture (non `ply`, droits `rw` constatés) sous un nom caché puis renommé ; asset créé dans le dossier cible, puis file `index`. Identifiant réservé dès le début : une finalisation relancée ne crée pas de doublon |
-| Suivi | battement de cœur Redis (`mam:ingest:heartbeat`) ; l'interface affiche « Service d'enregistrement injoignable » s'il s'arrête |
+| MXL (facultatif) | lecture de flux MXL en mémoire partagée du même serveur (domaine monté sur `/mxl`, lecture seule) : GStreamer `mxlsrc` → H.264/AAC → FFmpeg, mêmes limites et finalisation que SRT ; fin aussi quand le flux ne produit plus rien (`MXL_STALL_SECONDS`). Image `media-mxl` (SDK MXL), `docker-compose.mxl.yml` |
+| Suivi | battement de cœur Redis (`mam:ingest:heartbeat`) ; l'interface affiche « Service d'enregistrement injoignable » s'il s'arrête ; capacités par protocole (`mam:ingest:capabilities` : MXL disponible ou raison) |
 
 **Indépendance** : l'enregistrement n'utilise **pas** de place FFmpeg de transcodage. Une file de transcodage
 saturée n'interrompt donc ni la réception ni l'enregistrement.

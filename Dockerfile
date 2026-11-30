@@ -93,5 +93,44 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburipa
     && raw2bmx -v >/dev/null 2>&1 && mxf2raw -v >/dev/null 2>&1
 USER 10001:10001
 
+# --- MXL (Media eXchange Layer) : FACULTATIF, construit seulement par docker-compose.mxl.yml -------------------
+# SDK C++ (libmxl, outils mxl-info…) et greffon GStreamer Rust (mxlsrc), à une révision figée. Construction longue
+# (vcpkg, Rust : 20 à 40 min, ~6 Go de cache de construction), image d'ingest finale ~+300 Mo.
+FROM debian:trixie-slim AS mxl-builder
+ARG MXL_REPO=https://github.com/dmf-mxl/mxl.git
+ARG MXL_REF=ce5ac2bffa5d4cc14e1202d5a1ccca3b68f67ca3
+ARG RUST_VERSION=1.90.0
+ENV DEBIAN_FRONTEND=noninteractive HOME=/root
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates build-essential bison flex cmake \
+      ninja-build curl zip unzip tar pkg-config git clang-19 libclang-19-dev autoconf automake libtool python3 \
+      libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone https://github.com/microsoft/vcpkg.git /root/vcpkg && /root/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+# Sources dans /opt/mxl-src : le greffon Rust (option mxl-not-built) charge libmxl.so au chemin de construction
+# figé à la compilation (<sources>/build/Linux-Clang-Release/lib) ; ce chemin doit être lisible à l'exécution.
+RUN git clone "$MXL_REPO" /opt/mxl-src && git -C /opt/mxl-src checkout --quiet "$MXL_REF"
+ENV VCPKG_ROOT=/root/vcpkg
+RUN cmake -S /opt/mxl-src --preset Linux-GCC-Release -DCMAKE_INSTALL_PREFIX=/opt/mxl \
+    && ninja -C /opt/mxl-src/build/Linux-GCC-Release && ninja -C /opt/mxl-src/build/Linux-GCC-Release install
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
+ENV PATH=/root/.cargo/bin:$PATH LIBCLANG_PATH=/usr/lib/llvm-19/lib
+RUN cd /opt/mxl-src/rust && cargo build --release --features mxl-sys/mxl-not-built,mxl/mxl-not-built \
+    && mkdir -p /opt/mxl/gst && cp target/release/libgstmxl.so /opt/mxl/gst/
+
+# Image d'ingest MXL : image « media » + GStreamer (lecture MXL, x264, AAC, MPEG-TS) + SDK MXL.
+FROM media AS media-mxl
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends gstreamer1.0-tools gstreamer1.0-plugins-base \
+      gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
+    && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man
+COPY --from=mxl-builder /opt/mxl /opt/mxl
+RUN mkdir -p /opt/mxl-src/build/Linux-Clang-Release/lib \
+    && for f in /opt/mxl/lib/libmxl.so* /opt/mxl/lib/*/libmxl.so*; do [ -e "$f" ] && ln -sf "$f" /opt/mxl-src/build/Linux-Clang-Release/lib/; done; \
+    ls /opt/mxl-src/build/Linux-Clang-Release/lib/libmxl.so
+ENV LD_LIBRARY_PATH=/opt/mxl/lib:/opt/mxl/lib/x86_64-linux-gnu GST_PLUGIN_PATH=/opt/mxl/gst PATH=/opt/mxl/bin:$PATH
+RUN gst-inspect-1.0 --exists mxlsrc && gst-inspect-1.0 --exists x264enc && gst-inspect-1.0 --exists avenc_aac \
+    && gst-inspect-1.0 --exists mpegtsmux
+USER 10001:10001
+
 # Image par défaut (dernière étape) : image « media », avec FFmpeg.
 FROM media

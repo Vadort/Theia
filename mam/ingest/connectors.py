@@ -36,6 +36,11 @@ class CaptureSpec:
     """Ce que le service d'enregistrement exécute pour une source."""
     args: list[str]                       # arguments FFmpeg (sans « ffmpeg » ni options globales)
     secrets: list[str] = field(default_factory=list)   # valeurs à masquer dans les messages d'erreur
+    # Source locale (ex. MXL) : commande dont la sortie standard alimente FFmpeg (« -i pipe:0 ») ; None pour un flux
+    # réseau reçu directement par FFmpeg (SRT).
+    feeder: list[str] | None = None
+    # Avec une source locale : fin de l'enregistrement si rien n'est reçu pendant ce délai (écrivain arrêté).
+    stall_seconds: int | None = None
 
 
 class StreamConnector(ABC):
@@ -61,6 +66,14 @@ class StreamConnector(ABC):
     def address_hint(self, host: str, listen_port: int | None, config: dict) -> str | None:
         """Adresse à donner à l'émetteur (affichée dans l'interface)."""
         return None
+
+    def availability(self) -> tuple[bool, str | None]:
+        """Réception possible dans ce service (outils, configuration) ? (False, raison) sinon."""
+        return True, None
+
+    def describe(self, config: dict) -> str:
+        """Résumé lisible de la configuration (vérification d'une source)."""
+        return ", ".join(f"{k} {v}" for k, v in config.items())
 
 
 _REGISTRY: dict[str, StreamConnector] = {}
@@ -90,4 +103,5 @@ def port_range() -> tuple[int, int]:
 
 
 # Connecteurs fournis (import en fin de module : ils s'enregistrent eux-mêmes).
-from mam.ingest import srt  # noqa: E402,F401
+from mam.ingest import srt  # noqa: E402,F401,I001  (SRT en premier : protocole historique)
+from mam.ingest import mxl  # noqa: E402,F401

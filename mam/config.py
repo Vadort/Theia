@@ -120,6 +120,16 @@ class Settings:
     # (IP de INGEST_BIND si précise, sinon hôte de la page) — voir mam/ingest/announce.py
     ingest_public_host: str = field(default_factory=lambda: _env("INGEST_PUBLIC_HOST"))
     ingest_bind: str = field(default_factory=lambda: _env("INGEST_BIND"))
+    # MXL (Media eXchange Layer, mémoire partagée sur le même hôte) : domaines autorisés (chemins absolus séparés par
+    # des virgules, montés dans l'api en lecture et dans l'ingest) ; vide = MXL désactivé. Voir mam/ingest/mxl.py.
+    mxl_domains: list = field(default_factory=lambda: [d.strip().rstrip("/") or "/" for d in _env("MXL_DOMAINS").split(",") if d.strip()])
+    mxl_gst_launch: str = field(default_factory=lambda: _env("MXL_GST_LAUNCH", "gst-launch-1.0"))
+    mxl_gst_inspect: str = field(default_factory=lambda: _env("MXL_GST_INSPECT", "gst-inspect-1.0"))
+    # Encodage à la réception (le flux MXL est non compressé) : H.264 x264 à qualité constante, AAC.
+    mxl_x264_preset: str = field(default_factory=lambda: _env("MXL_X264_PRESET", "veryfast"))
+    mxl_x264_quantizer: int = field(default_factory=lambda: int(_env("MXL_X264_QUANTIZER", "20")))
+    # Flux qui ne produit plus rien pendant ce délai (écrivain arrêté) : fin de l'enregistrement.
+    mxl_stall_seconds: int = field(default_factory=lambda: int(_env("MXL_STALL_SECONDS", "15")))
 
 
 def get_settings() -> Settings:

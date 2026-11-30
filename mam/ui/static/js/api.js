@@ -222,6 +222,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     deleteMetadataField: (id) => request('DELETE', `/metadata-fields/${id}`),
     jobs: (query, signal) => request('GET', '/jobs', { query, signal }),
     ingestProtocols: (signal) => request('GET', '/ingest/protocols', { signal }),
+    mxlFlows: (signal) => request('GET', '/ingest/mxl/flows', { signal }),
     ingestSources: (signal) => request('GET', '/ingest/sources', { signal }),
     createIngestSource: (body) => request('POST', '/ingest/sources', { json: body }),
     updateIngestSource: (id, body) => request('PATCH', `/ingest/sources/${id}`, { json: body }),

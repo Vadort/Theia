@@ -687,6 +687,22 @@ API (droit read du dossier) : /ingest/recordings/<enr>/live/index.m3u8, init.mp4
 | Base | `ingest_recordings.live_status`, `live_error`, `live_segments` (durées des segments publiés), migration 0013 (ajouts seulement). |
 | Limites | **SRT seulement** (MPEG-TS : se lit pendant l'écriture). **MXF en cours d'écriture (« growing MXF ») non pris en charge** : index et partitions écrits au fil de l'eau ou à la fin, FFmpeg ne sait pas suivre ces fichiers de façon fiable ; les fichiers des stockages SMB/NFS sont indexés une fois stables. Désactivation : `LIVE_PROXY_ENABLED=false`. |
 
+## Ingest MXL (Media eXchange Layer) — première étape
+
+[MXL](https://github.com/dmf-mxl/mxl) (SDK alpha de l'EBU / DMF, Apache-2.0) échange des flux **non compressés en mémoire partagée** entre applications **du même serveur** : un « domaine » (dossier sur un tmpfs, ex. `/dev/shm/mxl`) contient un dossier par flux (`<uuid>.mxl-flow/` : `flow_def.json` NMOS IS-04, `data`, `grains/`). Ce n'est ni un protocole réseau ni un format de fichier. Theia lit ces flux et en fait des médias.
+
+| Étape | Fonctionnement |
+|---|---|
+| Activation | `scripts/install.sh --mxl-domain /dev/shm/mxl` (désactivé par défaut) : ajoute `docker-compose.mxl.yml`, construit l'image d'ingest **media-mxl** (SDK MXL à une révision figée + greffon GStreamer Rust `mxlsrc` + GStreamer x264/AAC/MPEG-TS : 20 à 40 min, ~6 Go de cache de construction). Le domaine de l'hôte est monté **en lecture seule** sur `/mxl` dans l'api et l'ingest. |
+| Découverte | `GET /ingest/mxl/flows` (administrateurs) et panneau « Flux MXL du serveur » de la page Ingest : identifiant, libellé, type (vidéo, audio, données), format, dimensions, cadence, canaux, **actif** (même test que `mxlIsFlowActive` du SDK : verrou de l'écrivain sur `data`). Lecture des descriptions seulement : aucun SDK requis côté API. |
+| Source | « Nouvelle source MXL » : flux vidéo (obligatoire) et audio (facultatif) choisis parmi les flux découverts (ou UUID saisi pour un flux pas encore créé), dossier de destination, durée maximale ; « Vérifier » contrôle domaine, flux (présents, actifs, bon type) et SDK. |
+| Enregistrement | GStreamer lit les flux (`mxlsrc`), encode en **H.264** (x264, qualité constante `MXL_X264_QUANTIZER`) et **AAC** stéréo 48 kHz, multiplexe en MPEG-TS vers FFmpeg, qui l'enregistre comme un flux SRT (limites de durée et de taille, avancement, proxy en direct, dépôt et indexation dans la médiathèque). Fin : durée maximale, arrêt de la source, ou **flux qui ne produit plus rien pendant `MXL_STALL_SECONDS`** (`mxlsrc` ne signale pas la fin quand l'écrivain s'arrête : constaté à l'essai). |
+| SDK absent | Le service d'ingest publie ses capacités : protocole « indisponible » avec la raison (`MXL non configuré`, `GStreamer absent`, `greffon mxlsrc absent`), source en erreur explicite, nouvel essai chaque minute. Rien n'est simulé ; SRT et le reste de Theia ne sont pas affectés. |
+
+**Vérifié** (`tests/test_ingest_mxl.py`) : découverte, validation, commande sans shell, capacités, API, et un **essai réel** — écrivain `mxlsink` (1080p25 v210 + audio float32), service d'enregistrement réel avec GStreamer `mxlsrc` dans l'image MXL (domaine en lecture seule), arrêt de l'écrivain détecté, fichier H.264 1080p + AAC, média créé (`MAM_MXL_IMAGE=mam-ingest-mxl pytest tests/test_ingest_mxl.py`).
+
+**Limites** : même serveur uniquement (l'API « Fabrics » du SDK, RDMA entre serveurs, n'est pas intégrée) ; un flux vidéo et un flux audio par source (pas de flux de données / ANC, audio mixé en stéréo) ; encodage temps réel exigeant (plusieurs cœurs en Full HD : `INGEST_CPUS`, 4 par défaut avec MXL ; 8 bits 4:2:0, pas de 10 bits) ; SDK en version alpha ; les fichiers du domaine doivent être lisibles par l'utilisateur 10001 ; Docker Swarm non couvert (le domaine est local à un nœud).
+
 ## Format pivot
 
 Version normalisée (mezzanine) de chaque vidéo, produite **à côté de l'original, toujours conservé tel quel**. Choix dans **Paramètres** (administrateurs, audité) ; **MXF par défaut**. Ce réglage ne concerne pas les proxys de lecture, qui restent **toujours en H.264 dans un MP4** (voir « Traitement vidéo »). Tests : `tests/test_pivot.py` (dont un vrai transcodage MXF XDCAM HD422), parcours e2e « Format pivot ».

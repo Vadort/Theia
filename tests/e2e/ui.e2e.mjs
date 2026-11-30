@@ -531,8 +531,11 @@ await step('Administrateur : utilisateurs, droits par dossier, audit, suppressio
 await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, enregistré puis indexé dans la médiathèque', async () => {
   await go('#/ingest');
   await waitFor('document.querySelector("#new-source")', 'page Ingest');
-  await waitFor('document.querySelector("main").innerText.includes("Aucune source SRT") && document.querySelector("#h-dest")', 'état vide des sources et destinations');
+  await waitFor('document.querySelector("main").innerText.includes("Aucune source") && document.querySelector("#h-dest")', 'état vide des sources et destinations');
   assert(await countLabel('Nouvelle source SRT') === 1, '« Nouvelle source SRT » en double (en-tête et état vide)');
+  // MXL non configuré (MXL_DOMAINS vide) : expliqué aux administrateurs, aucune source MXL proposée (rien de simulé).
+  await waitFor('document.querySelector("#h-mxl") && document.querySelector("main").innerText.includes("MXL non configuré sur ce serveur")', 'MXL non configuré expliqué');
+  assert(!(await js('Boolean(document.querySelector("#new-mxl-source"))')), '« Nouvelle source MXL » proposée sans MXL configuré');
   await js('document.querySelector("#new-source").click(); true');
   await waitFor('document.activeElement?.id === "src-name"', 'formulaire de source');
   const PASS = 'phrase-secrete-e2e-42';

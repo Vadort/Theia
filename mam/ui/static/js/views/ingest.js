@@ -8,6 +8,7 @@ import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { icon } from '../icons.js';
 import { livePanel } from '../livepanel.js';
 import { folderPath } from '../perm.js';
+import { mxlDetails, openMxlForm, renderMxlPanel } from '../ingest-mxl.js';
 
 const PAGE_SIZE = 25;
 export const SOURCE_STATES = {
@@ -137,6 +138,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
   let timer = null;
   let focusKey = null;
   let protocol = null;
+  let mxlProtocol = null;
+  const mxlHost = h('div');
   let pivot = null;
   let storages = [];
   let lastSources = [];
@@ -147,6 +150,17 @@ export async function render({ api, state, params, main, signal, navigate }) {
     return `${st ? `Stockage « ${st.name} » (${st.protocol.toUpperCase()})` : 'Stockage réseau'}${s.storage_subdir ? `, dossier « ${s.storage_subdir} »` : ''}`;
   };
   const closeForm = (focus = 'new-source') => { replace(formHost); document.getElementById(focus)?.focus(); };
+  const openMxl = (source = null, preset = null) => openMxlForm({ api, host: formHost, protocol: mxlProtocol, source, preset,
+    folders: [...state.folders], folderLabel,
+    onCancel: () => closeForm(source ? `edit-${source.id}` : 'new-mxl-source'),
+    onSaved: async (saved, creating) => {
+      replace(formHost);
+      const text = creating ? `Source MXL « ${saved.name} » créée.` : `Source « ${saved.name} » enregistrée.`;
+      formMessage(msg, 'ok', `${text}${saved.enabled ? ' Le service d’enregistrement lit le flux dans quelques secondes.' : ''}`);
+      announce(text);
+      focusKey = `src-${saved.id}`;
+      await load();
+    } });
 
   // --- Création guidée / modification d'une source --------------------------------------------------------
   const openForm = (source = null, { section } = {}) => {
@@ -391,15 +405,17 @@ export async function render({ api, state, params, main, signal, navigate }) {
     }
     list.push(btn('Tester', 'test', (e) => act(e.currentTarget, 'Vérification…', async () => {
       const r = await api.testIngestSource({ protocol: s.protocol, source_id: s.id, folder_id: s.folder_id, storage_id: s.storage_id,
-        storage_subdir: s.storage_subdir, config: { port: s.listen_port, latency_ms: s.config.latency_ms, key_length: s.config.key_length } });
+        storage_subdir: s.storage_subdir, config: s.protocol === 'mxl' ? { ...s.config }
+          : { port: s.listen_port, latency_ms: s.config.latency_ms, key_length: s.config.key_length } });
       const bad = r.checks.filter((c) => c.status !== 'ok');
       formMessage(msg, r.ok ? 'ok' : 'error', `« ${s.name} » : ${r.ok ? 'configuration valide' : 'à corriger'}${bad.length ? ` — ${bad.map((c) => `${c.label} : ${c.message}`).join(' ; ')}` : '.'}`);
     }, `test-${s.id}`)));
-    list.push(btn('Modifier', 'edit', () => openForm(s), 'btn btn-small'));
+    list.push(btn('Modifier', 'edit', () => (s.protocol === 'mxl' ? openMxl(s) : openForm(s)), 'btn btn-small'));
     list.push(btn('Supprimer', 'delete', async () => {
-      const ok = await confirmDialog({ title: `Supprimer la source « ${s.name} » ?`, message: 'L’émetteur ne pourra plus se connecter sur ce port.',
+      const ok = await confirmDialog({ title: `Supprimer la source « ${s.name} » ?`,
+        message: s.protocol === 'mxl' ? 'Le flux MXL ne sera plus enregistré (l’application qui l’écrit n’est pas affectée).' : 'L’émetteur ne pourra plus se connecter sur ce port.',
         consequences: [s.state === 'receiving' ? 'La réception en cours est arrêtée ; ce qui a déjà été reçu est enregistré dans la médiathèque.' : 'Aucune réception n’est en cours.',
-          'Les médias déjà reçus et l’historique des enregistrements sont conservés.', 'La phrase secrète est effacée.'],
+          'Les médias déjà reçus et l’historique des enregistrements sont conservés.', s.protocol === 'mxl' ? null : 'La phrase secrète est effacée.'].filter(Boolean),
         confirmLabel: 'Supprimer la source' });
       if (!ok) return;
       try {
@@ -440,7 +456,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
 
   const sourceCard = (s, current) => {
     let details = null;
-    if (s.address) {
+    if (s.protocol === 'mxl') {
+      details = [mxlDetails(s), h('p', { class: 'help' }, `Limite : ${formatDuration(s.max_duration_seconds)} par enregistrement ; fin aussi quand le flux ne produit plus rien.`)];
+    } else if (s.address) {
       const addr = h('input', { type: 'text', readonly: true, value: s.address, id: `addr-${s.id}`, class: 'mono', 'aria-describedby': `addr-${s.id}-help` });
       details = [h('div', { class: 'field' }, h('label', { for: addr.id }, 'Adresse à saisir dans l’émetteur (mode caller)'),
         h('div', { class: 'input-row' }, addr, copyButton(addr)),
@@ -453,7 +471,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         h('dt', {}, 'Limites'), h('dd', {}, `${formatDuration(s.max_duration_seconds)} · ${s.max_bytes ? formatBytes(s.max_bytes) : 'sans limite de taille'} par enregistrement`))];
     }
     return h('li', { class: 'card ingest-source', 'data-source': s.id },
-      h('div', { class: 'ingest-head' }, h('h3', {}, s.name), badge(SOURCE_STATES, s.state), h('span', { class: 'proto-chip' }, `${s.protocol_label} · écoute`)),
+      h('div', { class: 'ingest-head' }, h('h3', {}, s.name), badge(SOURCE_STATES, s.state), h('span', { class: 'proto-chip' }, `${s.protocol_label} · ${s.protocol === 'mxl' ? 'lecture locale' : 'écoute'}`)),
       h('p', { class: 'help' }, SOURCE_HINTS[s.state] || ''),
       s.state_message ? h('p', { class: s.state === 'error' || s.state === 'offline' ? 'field-error' : 'help', role: s.state === 'error' ? 'alert' : null }, s.state_message) : null,
       current ? receivingBlock(s, current) : null,
@@ -467,7 +485,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       h('thead', {}, h('tr', {}, ['Source', 'Dossier de la médiathèque', 'Écriture des fichiers', 'Fichier enregistré', 'Format pivot'].map((c) => h('th', { scope: 'col' }, c)))),
       h('tbody', {}, sources.map((s) => h('tr', {},
         h('td', {}, s.name), h('td', {}, h('a', { href: `#/library?folder=${s.folder_id}` }, folderLabel(s.folder_id))),
-        h('td', {}, s.can_manage || s.address ? storageLabel(s) : '—'), h('td', {}, 'MPEG-TS tel que reçu'),
+        h('td', {}, s.can_manage || s.address ? storageLabel(s) : '—'), h('td', {}, s.protocol === 'mxl' ? 'H.264 / AAC (MPEG-TS), encodé à la réception' : 'MPEG-TS tel que reçu'),
         h('td', {}, pivotText(pivot)))))),
       // Modification : bouton « Modifier » de la carte de la source (une seule commande par action).
       h('p', { class: 'help' }, 'Pour changer la destination d’une source : « Modifier » sur sa carte ci-dessus.'))
@@ -547,12 +565,12 @@ export async function render({ api, state, params, main, signal, navigate }) {
     }
     const counts = { listening: src.items.filter((s) => s.state === 'listening').length, receiving: src.items.filter((s) => s.state === 'receiving').length };
     children.push(h('section', { 'aria-labelledby': 'h-sources' },
-      h('div', { class: 'section-head' }, h('h2', { id: 'h-sources' }, 'Sources SRT'),
+      h('div', { class: 'section-head' }, h('h2', { id: 'h-sources' }, 'Sources'),
         src.items.length ? h('p', { class: 'help', role: 'status' }, `${src.items.length} source${src.items.length > 1 ? 's' : ''} · ${counts.listening} en écoute · `,
           counts.receiving ? h('strong', {}, `${counts.receiving} en réception`) : '0 en réception') : null),
       src.items.length ? h('ul', { class: 'ingest-sources' }, src.items.map((s) => sourceCard(s, receiving.get(s.current_recording_id))))
-        : stateBox({ kind: 'empty', title: 'Aucune source SRT',
-          message: admin ? 'Créez une source avec « Nouvelle source SRT » en haut de la page : Theia écoutera sur un port UDP et enregistrera les vidéos reçues dans le dossier choisi.'
+        : stateBox({ kind: 'empty', title: 'Aucune source',
+          message: admin ? 'Créez une source en haut de la page : « Nouvelle source SRT » (flux reçu sur un port UDP) ou « Nouvelle source MXL » (flux en mémoire partagée sur ce serveur, si MXL est configuré).'
             : 'Aucune source ne dépose dans les dossiers auxquels vous avez accès. Un administrateur peut en créer une.' })));
     children.push(destinations(src.items));
     const info = { pages: Math.max(1, Math.ceil(recs.total / PAGE_SIZE)) };
@@ -574,21 +592,27 @@ export async function render({ api, state, params, main, signal, navigate }) {
     schedule(src.items, recs.items);
   }
 
-  replace(main, pageHeader('Ingest SRT'), loadingState('Chargement…'));
+  replace(main, pageHeader('Ingest'), loadingState('Chargement…'));
   try {
-    protocol = (await api.ingestProtocols(signal)).find((p) => p.protocol === 'srt');
+    const protos = await api.ingestProtocols(signal);
+    protocol = protos.find((p) => p.protocol === 'srt');
+    mxlProtocol = protos.find((p) => p.protocol === 'mxl') || null;
   } catch (err) {
     if (signal.aborted) return undefined;
-    replace(main, pageHeader('Ingest SRT'), errorState(err, { onRetry: () => navigate('/ingest', params), what: 'les protocoles d’ingest' }));
+    replace(main, pageHeader('Ingest'), errorState(err, { onRetry: () => navigate('/ingest', params), what: 'les protocoles d’ingest' }));
     return undefined;
   }
   [pivot, storages] = await Promise.all([api.pivotSettings(signal).catch(() => null),
     api.storages(signal).then((d) => d.items).catch(() => [])]);
   const newBtn = admin && protocol ? h('button', { type: 'button', class: 'btn btn-primary', id: 'new-source', onclick: () => openForm() }, icon('ingest'), 'Nouvelle source SRT') : null;
-  replace(main, pageHeader('Ingest SRT', newBtn),
-    h('p', { class: 'help' }, 'Réception de vidéos en direct via SRT. Chaque flux reçu est enregistré tel quel, puis déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
+  // MXL : proposé dès qu'il est configuré (MXL_DOMAINS), même si le SDK manque encore (la source l'indiquera).
+  const mxlConfigured = mxlProtocol && !(mxlProtocol.available === false && /MXL_DOMAINS/.test(mxlProtocol.unavailable_reason || ''));
+  const newMxl = admin && mxlConfigured ? h('button', { type: 'button', class: 'btn', id: 'new-mxl-source', onclick: () => openMxl() }, icon('ingest'), 'Nouvelle source MXL') : null;
+  replace(main, pageHeader('Ingest', newBtn, newMxl),
+    h('p', { class: 'help' }, 'Réception de vidéos en direct : SRT (flux reçu sur le réseau, enregistré tel quel) et MXL (flux en mémoire partagée sur ce serveur, encodé à la réception). Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
       admin ? '' : ' Seuls les administrateurs configurent les sources.'),
-    msg, formHost, viewer, live);
+    msg, formHost, viewer, live, admin && mxlProtocol ? mxlHost : null);
+  if (admin && mxlProtocol) renderMxlPanel(mxlHost, { api, protocol: mxlConfigured ? mxlProtocol : null, onUse: (flow) => openMxl(null, flow) });
   await load();
   return () => { clearTimeout(timer); watching?.panel.destroy(); };
 }

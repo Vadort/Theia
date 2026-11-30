@@ -12,6 +12,7 @@
 
 Une seule instance de ce service (les ports d'écoute ne se partagent pas).
 """
+import json
 import logging
 import os
 import re
@@ -31,8 +32,8 @@ from sqlalchemy.orm import Session
 
 from mam import live, metrics
 from mam.config import Settings, get_settings
-from mam.ingest import HEARTBEAT_KEY
-from mam.ingest.connectors import get_connector
+from mam.ingest import CAPABILITIES_KEY, HEARTBEAT_KEY
+from mam.ingest.connectors import get_connector, protocols
 from mam.models import Asset, Folder, IngestRecording, IngestSource
 from mam.storages.files import external_key, is_mounted, mount_dir
 
@@ -41,6 +42,8 @@ log = logging.getLogger("mam.ingest")
 FINALIZE_MAX_ATTEMPTS = 5
 PROGRESS_WRITE_SECONDS = 2.0
 ERROR_BACKOFF_SECONDS = 10.0
+UNAVAILABLE_BACKOFF_SECONDS = 60.0     # protocole indisponible (outil absent, non configuré) : nouvel essai
+
 
 
 def utcnow() -> datetime:
@@ -86,13 +89,27 @@ def _die_with_parent() -> None:
 
 
 class Process:
-    """Processus FFmpeg : sortie `-progress` (stdout) et messages (stderr) lus ligne à ligne."""
+    """Processus FFmpeg : sortie `-progress` (stdout) et messages (stderr) lus ligne à ligne. Avec `feeder` (source
+    locale, ex. MXL), une commande dont la sortie standard alimente FFmpeg ; ses messages s'ajoutent aux erreurs."""
 
-    def __init__(self, args: list[str]):
+    def __init__(self, args: list[str], feeder: list[str] | None = None):
+        self.feeder = None
+        stdin = subprocess.DEVNULL
+        if feeder:
+            self.feeder = subprocess.Popen(feeder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                           preexec_fn=_die_with_parent)
+            stdin = self.feeder.stdout
         self.p = subprocess.Popen(
             ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats", *args],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
             preexec_fn=_die_with_parent)
+        if self.feeder:
+            self.feeder.stdout.close()          # FFmpeg seul lit la sortie de la source (fin de flux transmise)
+
+    def feeder_stderr_lines(self) -> Iterable[str]:
+        if self.feeder:
+            for raw in self.feeder.stderr:
+                yield raw.decode("utf-8", "replace")
 
     def stdout_lines(self) -> Iterable[str]:
         yield from self.p.stdout
@@ -101,16 +118,40 @@ class Process:
         yield from self.p.stderr
 
     def wait(self) -> int:
-        return self.p.wait()
+        code = self.p.wait()
+        self._stop_feeder()
+        return code
+
+    def _stop_feeder(self) -> None:
+        f = self.feeder
+        if f is not None and f.poll() is None:
+            f.send_signal(signal.SIGINT)              # GStreamer « -e » : fin de flux propre
+            try:
+                f.wait(10)
+            except subprocess.TimeoutExpired:
+                f.kill()
+                f.wait()
 
     def terminate(self) -> None:
-        """Arrêt propre : FFmpeg termine le fichier (SIGTERM), puis SIGKILL s'il ne répond pas."""
+        """Arrêt propre : la source locale reçoit une fin de flux (SIGINT, FFmpeg termine alors le fichier) ; FFmpeg
+        reçoit SIGTERM s'il est encore là, puis SIGKILL s'il ne répond pas."""
+        if self.feeder is not None and self.feeder.poll() is None:
+            self._stop_feeder()
+            try:
+                self.p.wait(10)
+            except subprocess.TimeoutExpired:
+                pass
         if self.p.poll() is None:
             self.p.send_signal(signal.SIGTERM)
             try:
                 self.p.wait(10)
             except subprocess.TimeoutExpired:
                 self.p.kill()
+
+
+def proc_alive(proc) -> bool:
+    p = getattr(proc, "p", None)
+    return p.poll() is None if p is not None else not getattr(proc, "done", False)
 
 
 class SourceWorker(threading.Thread):
@@ -165,12 +206,19 @@ class SourceWorker(threading.Thread):
         # Un dossier par enregistrement : le job du proxy en direct le monte seul, en lecture seule.
         path = live.recording_file(s.ingest_work_root, recording_id)
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        available, why = connector.availability()
+        if not available:
+            # Protocole indisponible dans ce service (ex. SDK MXL absent) : signalé, rien n'est simulé ; nouvel essai
+            # dans une minute (capacités relues : installation ou configuration corrigée sans redémarrer la source).
+            rec.set_state(self.source_id, "error", f"{connector.label} indisponible : {why}")
+            return UNAVAILABLE_BACKOFF_SECONDS
         spec = connector.capture_args(port, config, secret, path, max_seconds, max_bytes)
         rec.set_state(self.source_id, "listening", None)
         with self._lock:
             if self.stopping.is_set():
                 return 0
-            self.proc = proc = rec.process_factory(spec.args)
+            self.proc = proc = (rec.process_factory(spec.args, feeder=spec.feeder) if spec.feeder
+                                else rec.process_factory(spec.args))
         errors: deque[str] = deque(maxlen=8)
 
         def read_stderr():
@@ -184,6 +232,29 @@ class SourceWorker(threading.Thread):
                     rec.set_state(self.source_id, None, f"{hint} ({utcnow():%H:%M:%S} UTC)")
         reader = threading.Thread(target=read_stderr, daemon=True)
         reader.start()
+        if spec.feeder and hasattr(proc, "feeder_stderr_lines"):
+            def read_feeder():
+                for line in proc.feeder_stderr_lines():
+                    line = mask(line.strip(), spec.secrets)
+                    if line:
+                        errors.append(line)
+                        hint = connector.diagnose(line)
+                        if hint:
+                            rec.set_state(self.source_id, None, f"{hint} ({utcnow():%H:%M:%S} UTC)")
+            threading.Thread(target=read_feeder, daemon=True).start()
+        # Source locale : rien reçu pendant `stall_seconds` après le début (écrivain arrêté) → fin d'enregistrement.
+        growth = {"size": -1, "at": time.monotonic(), "stalled": False, "started": False}
+        if spec.stall_seconds:
+            def watchdog():
+                while proc_alive(proc) and not self.stopping.is_set():
+                    time.sleep(1)
+                    if growth["started"] and time.monotonic() - growth["at"] > spec.stall_seconds:
+                        growth["stalled"] = True
+                        log.warning("ingest : le flux local ne produit plus rien, enregistrement terminé (partie reçue conservée)",
+                                    extra={"event": "ingest_source_stalled", "source_id": str(self.source_id), "seconds": spec.stall_seconds})
+                        proc.terminate()
+                        return
+            threading.Thread(target=watchdog, daemon=True).start()
 
         started = False
         values: dict[str, str] = {}
@@ -192,8 +263,13 @@ class SourceWorker(threading.Thread):
         for line in proc.stdout_lines():
             key, _, value = line.strip().partition("=")
             values[key] = value
+            if key == "total_size":
+                size_now = _int(value)
+                if size_now != growth["size"]:
+                    growth["size"], growth["at"] = size_now, time.monotonic()
             if key != "progress":
                 continue
+            growth["started"] = True
             if not started:                    # premier bloc d'avancement : un émetteur est connecté
                 started = True
                 rec.start_recording(recording_id, self.source_id, name, protocol, folder_id, path, target)
@@ -222,6 +298,8 @@ class SourceWorker(threading.Thread):
             reason = self.stop_reason
         elif disk_low:
             reason = "disk_low"
+        elif growth["stalled"]:
+            reason = "sender_closed"
         elif duration is not None and duration >= max_seconds - 1:
             reason = "max_duration"
         elif max_bytes and size >= max_bytes * 0.98:
@@ -279,6 +357,7 @@ class Recorder:
         self._free_bytes = free_bytes
         self.require_mount = require_mount
         self.workers: dict[uuid.UUID, SourceWorker] = {}
+        self._caps: tuple[float, dict] | None = None
         self._finalize_wakeup = threading.Event()
 
     # État des sources -----------------------------------------------------------------------------
@@ -519,6 +598,7 @@ class Recorder:
                 worker.start()
         try:
             self.queue.r.set(HEARTBEAT_KEY, str(time.time()), ex=120)
+            self.queue.r.set(CAPABILITIES_KEY, json.dumps(self.capabilities()), ex=300)
         except Exception:
             log.warning("ingest : battement de cœur non écrit (Redis injoignable) ; l'interface peut afficher le service comme arrêté", extra={"event": "ingest_heartbeat_failed", "action": "si le message se répète : vérifier le service Redis"})
         with self.session() as db:
@@ -526,6 +606,17 @@ class Recorder:
             for source in db.scalars(select(IngestSource).where(IngestSource.id.in_(list(self.workers)))):
                 source.heartbeat_at = now
             db.commit()
+
+    def capabilities(self) -> dict:
+        """Disponibilité de chaque protocole dans ce service (relue au plus toutes les 5 min)."""
+        now = time.monotonic()
+        if self._caps is None or now - self._caps[0] > 300:
+            caps = {}
+            for c in protocols():
+                ok, why = c.availability()
+                caps[c.protocol] = {"available": ok, "reason": why}
+            self._caps = (now, caps)
+        return self._caps[1]
 
     def stop_all(self, reason: str = "service_restart") -> None:
         for worker in self.workers.values():

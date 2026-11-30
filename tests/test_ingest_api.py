@@ -242,7 +242,7 @@ def test_recording_limits_no_size_limit_by_default_and_12_hours(world, monkeypat
     taille reste possible par source et se retire avec 0 ; un plafond INGEST_MAX_BYTES (> 0) s'applique s'il est défini."""
     client, Session, _, folders, login = world
     h = login("admin")
-    [proto] = client.get("/ingest/protocols", headers=h).json()
+    proto = next(p for p in client.get("/ingest/protocols", headers=h).json() if p["protocol"] == "srt")
     assert proto["max_duration_seconds"] == 12 * 3600 and proto["max_bytes"] is None
     src = client.post("/ingest/sources", headers=h, json=body(folders["direct"])).json()
     assert src["max_duration_seconds"] == 12 * 3600 and src["max_bytes"] is None
