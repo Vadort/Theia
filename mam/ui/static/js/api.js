@@ -159,8 +159,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
   return {
     hasSession: () => Boolean(getToken()),
     clearSession: clearToken,
-    async login(email, password) {
-      const data = await request('POST', '/auth/login', { json: { email, password } });
+    async login(username, password) {
+      const data = await request('POST', '/auth/login', { json: { username, password } });
       setToken(data.access_token);
       return data;
     },
@@ -172,7 +172,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     mediaToken: () => request('POST', '/auth/media-token'),
     /** Configuration initiale : publique, utilisable seulement tant qu'aucun administrateur n'existe. */
     setupStatus: () => request('GET', '/setup/status'),
-    setup: (email, password) => request('POST', '/setup', { json: { email, password } }),
+    setup: (username, password, email = null) => request('POST', '/setup', { json: { username, password, email: email || null } }),
     sessions: () => request('GET', '/auth/sessions'),
     revokeSession: (id) => request('DELETE', `/auth/sessions/${id}`),
     changePassword: (current_password, new_password) =>

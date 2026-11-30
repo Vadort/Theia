@@ -271,10 +271,12 @@ Le détail de chaque variable se trouve dans le [README, « Variables d'environn
 ## 5. Premier démarrage
 
 1. Ouvrir `http://IP_DU_SERVEUR:8000/`. Tant qu'aucun administrateur n'existe, l'interface redirige vers la
-   **page de configuration** (`#/setup`). Y créer le compte administrateur initial, avec 12 caractères minimum.
+   **page de configuration** (`#/setup`). Y créer le compte administrateur initial : un **identifiant** (2 à 64
+   caractères : lettres sans accent, chiffres, `. _ - @` ; pas besoin d'adresse e-mail), une adresse e-mail
+   facultative, un mot de passe de 12 caractères minimum. On se connecte ensuite avec l'identifiant (ou l'e-mail).
    La page se ferme dès qu'un administrateur existe. **Aucun compte par défaut** n'est créé, et aucun mot de passe
    connu n'existe.
-   - Hors navigateur : `docker compose exec api python -m mam.cli create-user <email> --admin`. Le mot de passe
+   - Hors navigateur : `docker compose exec api python -m mam.cli create-user <identifiant> --admin [--email <e-mail>]`. Le mot de passe
      est demandé de façon interactive.
 2. **Utilisateurs, groupes** (Administration) : créer les comptes nominatifs.
 3. **Dossiers** : créer l'arborescence et définir les droits (Interdit / Lecture seule / Modification, hérités par

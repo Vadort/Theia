@@ -40,7 +40,7 @@ droits, ingest SRT, stockages SMB/NFS, jobs FFmpeg, métadonnées.
 
 ## Authentification
 
-1. `POST /auth/login` avec `{"email": …, "password": …}` → `access_token`.
+1. `POST /auth/login` avec `{"username": …, "password": …}` (identifiant, ou adresse e-mail du compte) → `access_token`.
 2. Bouton **Authorize** de cette page : coller le jeton (sans le préfixe `Bearer`). Il n'est conservé que dans cet
    onglet (rien n'est enregistré dans le navigateur) ; `POST /auth/logout` le révoque.
 3. Pour un script : créer un **token d'API** (`POST /tokens`, permissions minimales) et l'envoyer dans
@@ -60,8 +60,8 @@ Chaque opération indique son **accès** :
 ## Créer des utilisateurs par l'API
 
 1. En administrateur : `POST /tokens` avec `{"name": "Provisioning", "scopes": ["users"], "expires_in_days": 30}`.
-2. `POST /users` avec `Authorization: Bearer mam_pat_…` et `{"email": …, "password": …, "group_ids": [...]}` →
-   201. Le compte doit changer son mot de passe à la première connexion. E-mail déjà pris : 409.
+2. `POST /users` avec `Authorization: Bearer mam_pat_…` et `{"username": …, "password": …, "email": … (facultatif), "group_ids": [...]}` →
+   201. Le compte doit changer son mot de passe à la première connexion. Identifiant ou e-mail déjà pris : 409.
 
 Les droits **par dossier** (Interdit, Lecture seule, Modification) s'appliquent en plus : un média d'un dossier
 interdit répond **404** (son existence n'est pas révélée), une action sans le droit requis répond **403**.
@@ -121,12 +121,12 @@ COMMON_RESPONSES = {
 # qu'ils respectent le schéma généré : un modèle modifié sans mettre à jour son exemple fait échouer les tests.
 EXAMPLES = {
     ("post", "/auth/login"): {
-        "request": {"email": "redaction@example.org", "password": "mot-de-passe-solide"},
+        "request": {"username": "redaction", "password": "mot-de-passe-solide"},
         "response": ("200", {"access_token": "Xq3…jeton-opaque…", "token_type": "bearer",
                              "expires_at": "2026-11-28T08:00:00Z"}),
     },
     ("post", "/users"): {
-        "request": {"email": "monteur@example.org", "password": "mot-de-passe-initial-solide",
+        "request": {"username": "monteur01", "email": "monteur@example.org", "password": "mot-de-passe-initial-solide",
                     "is_admin": False, "group_ids": ["3f2b8c1e-5d4a-4b7e-9c61-0a1b2c3d4e5f"]},
     },
     ("post", "/tokens"): {

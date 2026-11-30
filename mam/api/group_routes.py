@@ -47,7 +47,8 @@ class GroupOut(BaseModel):
 
 class MemberOut(BaseModel):
     user_id: uuid.UUID
-    email: str
+    username: str = Field(description="identifiant de connexion")
+    email: str | None = Field(description="adresse e-mail facultative")
     is_active: bool
     is_admin: bool
     added_at: datetime
@@ -90,7 +91,8 @@ class AccessOut(BaseModel):
 
 class UserAccessOut(BaseModel):
     user_id: uuid.UUID
-    email: str
+    username: str = Field(description="identifiant de connexion")
+    email: str | None = Field(description="adresse e-mail facultative")
     is_admin: bool
     groups: list[dict] = Field(description="[{id, name}]")
     folders: list[AccessOut]
@@ -127,9 +129,9 @@ def _out(db: Session, g: Group) -> GroupOut:
 
 
 def _detail(db: Session, g: Group) -> GroupDetailOut:
-    members = [MemberOut(user_id=u.id, email=u.email, is_active=u.is_active, is_admin=u.is_admin, added_at=m.created_at)
+    members = [MemberOut(user_id=u.id, username=u.username, email=u.email, is_active=u.is_active, is_admin=u.is_admin, added_at=m.created_at)
                for m, u in db.execute(select(GroupMember, User).join(User, User.id == GroupMember.user_id)
-                                      .where(GroupMember.group_id == g.id).order_by(User.email))]
+                                      .where(GroupMember.group_id == g.id).order_by(User.username))]
     grants = [GroupGrantOut(folder_id=gr.folder_id, folder_name=name, role=gr.role, level=role_level(gr.role),
                             updated_at=gr.updated_at)
               for gr, name in db.execute(select(GroupFolderGrant, Folder.name).join(Folder, Folder.id == GroupFolderGrant.folder_id)
@@ -263,7 +265,7 @@ def user_access(db: Session, user: User) -> UserAccessOut:
                                role=row["role"], level=access_level(rights), rights=sorted(r.value for r in rights),
                                rule=row["rule"], sources=[AccessSourceOut(**s) for s in row["sources"]]))
     items.sort(key=lambda a: [n.casefold() for n in a.folder_path])
-    return UserAccessOut(user_id=user.id, email=user.email, is_admin=user.is_admin,
+    return UserAccessOut(user_id=user.id, username=user.username, email=user.email, is_admin=user.is_admin,
                          groups=[{"id": str(g.id), "name": g.name} for g in user.groups], folders=items)
 
 

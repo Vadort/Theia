@@ -94,13 +94,13 @@ export async function render({ api, state, main, params, navigate }) {
     const memberIds = new Set(g.member_list.map((m) => m.user_id));
     const candidates = users.filter((u) => !memberIds.has(u.id));
     const who = h('select', { id: 'grp-add-member' }, h('option', { value: '' }, 'Choisir un compte…'),
-      candidates.map((u) => h('option', { value: u.id }, `${u.email}${u.is_active ? '' : ' (désactivé)'}`)));
+      candidates.map((u) => h('option', { value: u.id }, `${u.username}${u.is_active ? '' : ' (désactivé)'}`)));
     const addMember = h('form', { class: 'inline-form', novalidate: true }, field({ label: 'Ajouter un membre', input: who }),
       h('button', { type: 'submit', class: 'btn btn-primary requires-online', disabled: !candidates.length }, 'Ajouter'));
     addMember.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!who.value) { markInvalid(who, 'Choisissez un compte.'); who.focus(); return; }
-      const email = users.find((u) => u.id === who.value)?.email;
+      const email = users.find((u) => u.id === who.value)?.username;
       try { await api.addGroupMember(id, who.value); await refresh(`${email} ajouté au groupe « ${g.name} » : il hérite de ses accès.`); }
       catch (err) { fail(err); }
     });
@@ -108,15 +108,15 @@ export async function render({ api, state, main, params, navigate }) {
       h('caption', { class: 'visually-hidden' }, 'Membres du groupe'),
       h('thead', {}, h('tr', {}, ['Membre', 'Compte', 'Ajouté le', ''].map((c) => h('th', { scope: 'col' }, c)))),
       h('tbody', {}, g.member_list.map((m) => h('tr', {},
-        h('th', { scope: 'row' }, m.email),
+        h('th', { scope: 'row' }, m.username),
         h('td', {}, m.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : null,
           m.is_active ? null : h('span', { class: 'badge badge-error' }, 'Désactivé')),
         h('td', {}, formatDate(m.added_at)),
-        h('td', {}, h('button', { type: 'button', class: 'btn btn-small requires-online', 'aria-label': `Retirer ${m.email} du groupe`, onclick: async () => {
-          const ok = await confirmDialog({ title: `Retirer ${m.email} du groupe « ${g.name} » ?`, confirmLabel: 'Retirer',
+        h('td', {}, h('button', { type: 'button', class: 'btn btn-small requires-online', 'aria-label': `Retirer ${m.username} du groupe`, onclick: async () => {
+          const ok = await confirmDialog({ title: `Retirer ${m.username} du groupe « ${g.name} » ?`, confirmLabel: 'Retirer',
             consequences: ['Cette personne perd aussitôt les accès que ce groupe lui donnait.', 'Ses accès directs et ceux de ses autres groupes sont conservés.'] });
           if (!ok) return;
-          try { await api.removeGroupMember(id, m.user_id); await refresh(`${m.email} retiré du groupe « ${g.name} ».`); } catch (err) { fail(err); }
+          try { await api.removeGroupMember(id, m.user_id); await refresh(`${m.username} retiré du groupe « ${g.name} ».`); } catch (err) { fail(err); }
         } }, 'Retirer'))))))) : stateBox({ kind: 'empty', title: 'Aucun membre', message: 'Ajoutez des comptes : ils hériteront des accès du groupe.' });
 
     // Accès par dossier

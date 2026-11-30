@@ -5,7 +5,7 @@ from typing import Annotated
 
 import redis
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import delete, exists, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from mam.api.deps import (audit_event, client_ip, get_db, get_login_limiter, get_principal,
                           get_session_principal, require_admin, require_user_admin)
 from mam.auth import (LoginLimiter, Principal, TooManyAttempts, authenticate, check_password_policy,
-                      create_session, hash_password, normalize_email, revoke_sessions, utcnow, verify_password)
+                      create_session, find_user, hash_password, revoke_sessions, utcnow, validate_email,
+                      validate_username, verify_password)
 from mam.config import get_settings
 from mam.models import ApiToken, Asset, AssetVersion, FolderGrant, Group, GroupMember, User, UserSession
 
@@ -21,17 +22,44 @@ router = APIRouter(tags=["auth"])
 users_router = APIRouter(tags=["utilisateurs"])
 
 
-def _email(value: str) -> str:
-    value = normalize_email(value)
-    local, _, domain = value.partition("@")
-    if not local or "." not in domain or len(value) > 254 or " " in value:
-        raise ValueError("adresse e-mail invalide")
-    return value
+USERNAME_DOC = ("identifiant de connexion : 2 à 64 caractères (lettres sans accent, chiffres, . _ - @), commençant par "
+                "une lettre ou un chiffre, enregistré en minuscules, unique ; « @ » accepté mais jamais exigé")
+EMAIL_DOC = "adresse e-mail facultative (contact), unique si renseignée ; n'est pas l'identifiant"
+
+
+class Identity(BaseModel):
+    """Identifiant obligatoire, e-mail facultatif. Compatibilité : sans `username`, l'e-mail fourni sert
+    d'identifiant (ancien comportement)."""
+    username: str | None = Field(None, max_length=254, description=USERNAME_DOC)
+    email: str | None = Field(None, max_length=254, description=EMAIL_DOC)
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, value: str | None) -> str | None:
+        return validate_email(value) if value not in (None, "") else None
+
+    @model_validator(mode="after")
+    def _username(self):
+        if self.username in (None, "") and not self.email:
+            raise ValueError("identifiant (username) obligatoire")
+        self.username = validate_username(self.username if self.username not in (None, "") else self.email)
+        return self
 
 
 class LoginIn(BaseModel):
-    email: str = Field(max_length=254)
+    username: str | None = Field(None, max_length=254, description="identifiant, ou adresse e-mail du compte")
+    email: str | None = Field(None, max_length=254, description="ancien nom du champ : accepté comme identifiant")
     password: str = Field(max_length=1024)
+
+    @model_validator(mode="after")
+    def _one(self):
+        if not (self.username or self.email):
+            raise ValueError("identifiant (username) obligatoire")
+        return self
+
+    @property
+    def identifier(self) -> str:
+        return self.username or self.email or ""
 
 
 class LoginOut(BaseModel):
@@ -49,7 +77,8 @@ class GroupRef(BaseModel):
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
-    email: str
+    username: str = Field(description="identifiant de connexion")
+    email: str | None = Field(description="adresse e-mail facultative")
     is_active: bool
     is_admin: bool
     must_change_password: bool
@@ -73,38 +102,36 @@ class PasswordChangeIn(BaseModel):
     new_password: str = Field(max_length=1024)
 
 
-class UserCreateIn(BaseModel):
-    email: str = Field(description="identifiant de connexion, enregistré en minuscules ; unique")
+class UserCreateIn(Identity):
     password: str = Field(max_length=1024, description="mot de passe initial (politique : PASSWORD_MIN_LENGTH) ; "
                                                        "à changer par la personne à sa première connexion")
     is_admin: bool = Field(False, description="administrateur global ; refusé avec un token d'API (session requise)")
     group_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100,
                                        description="groupes à rejoindre dès la création (accès hérités)")
 
-    @field_validator("email")
-    @classmethod
-    def _valid_email(cls, value: str) -> str:
-        return _email(value)
-
 
 class SetupStatusOut(BaseModel):
     needs_setup: bool
 
 
-class SetupIn(BaseModel):
-    email: str
+class SetupIn(Identity):
     password: str = Field(max_length=1024)
-
-    @field_validator("email")
-    @classmethod
-    def _valid_email(cls, value: str) -> str:
-        return _email(value)
 
 
 class UserUpdateIn(BaseModel):
     is_active: bool | None = None
     is_admin: bool | None = None
     password: str | None = Field(default=None, max_length=1024)
+
+
+def _identity_conflict(db: Session, username: str, email: str | None) -> None:
+    """Identifiant et e-mail uniques, et jamais égaux à l'identifiant ou à l'e-mail d'un autre compte (connexion
+    possible par l'un ou l'autre : aucune ambiguïté)."""
+    taken = [username] + ([email] if email else [])
+    if db.scalar(select(func.count()).select_from(User).where(User.username.in_(taken) | User.email.in_(taken))):
+        clash = db.scalar(select(func.count()).select_from(User).where((User.username == username) | (User.email == username)))
+        raise HTTPException(status.HTTP_409_CONFLICT, "un compte utilise déjà cet identifiant" if clash
+                            else "un compte utilise déjà cette adresse e-mail")
 
 
 def _policy(password: str) -> None:
@@ -123,7 +150,9 @@ def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db
     limitées par adresse (429) ; identifiants invalides : 401 ; connexion et échecs audités."""
     ip = client_ip(request)
     try:
-        limiter.check(body.email, ip)
+        known = find_user(db, body.identifier)
+        account = known.username if known is not None else body.identifier   # même compteur, identifiant ou e-mail
+        limiter.check(account, ip)
     except redis.RedisError as exc:
         # Sans compteur de tentatives, on refuse plutôt que d'ouvrir la porte au bourrage d'identifiants.
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "connexion temporairement indisponible") from exc
@@ -131,12 +160,12 @@ def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db
         audit_event(db, "login_blocked", ip=ip)
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "trop de tentatives, réessayer plus tard",
                             headers={"Retry-After": str(exc.retry_after)}) from exc
-    user = authenticate(db, body.email, body.password)
+    user = authenticate(db, body.identifier, body.password)
     if user is None:
-        limiter.failure(body.email, ip)
+        limiter.failure(account, ip)
         audit_event(db, "login_failed", ip=ip)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "identifiants invalides")
-    limiter.success(body.email, ip)
+    limiter.success(account, ip)
     token, session = create_session(db, user, get_settings().session_ttl_seconds, ip,
                                     request.headers.get("user-agent"))
     audit_event(db, "login", user_id=str(user.id), session_id=str(session.id), ip=ip)
@@ -232,14 +261,15 @@ def setup(body: SetupIn, request: Request, db: Annotated[Session, Depends(get_db
         audit_event(db, "access_denied", ip=client_ip(request), reason="setup_already_done")
         raise HTTPException(status.HTTP_409_CONFLICT, "la configuration initiale est déjà faite")
     _policy(body.password)
-    user = User(email=body.email, password_hash=hash_password(body.password), is_admin=True, is_active=True,
-                must_change_password=False)  # mot de passe choisi par la personne elle-même
+    _identity_conflict(db, body.username, body.email)
+    user = User(username=body.username, email=body.email, password_hash=hash_password(body.password), is_admin=True,
+                is_active=True, must_change_password=False)  # mot de passe choisi par la personne elle-même
     db.add(user)
     try:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "un utilisateur existe déjà avec cet e-mail") from exc
+        raise HTTPException(status.HTTP_409_CONFLICT, "un compte utilise déjà cet identifiant ou cette adresse e-mail") from exc
     audit_event(db, "initial_admin_created", user_id=str(user.id), ip=client_ip(request))
     return user
 
@@ -248,8 +278,8 @@ def setup(body: SetupIn, request: Request, db: Annotated[Session, Depends(get_db
 
 @users_router.get("/users", response_model=list[UserOut])
 def list_users(_: Annotated[Principal, Depends(require_user_admin)], db: Annotated[Session, Depends(get_db)]) -> list[User]:
-    """Liste des utilisateurs, triés par e-mail."""
-    return list(db.scalars(select(User).order_by(User.email)))
+    """Liste des utilisateurs, triés par identifiant."""
+    return list(db.scalars(select(User).order_by(User.username)))
 
 
 @users_router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -264,6 +294,7 @@ def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "création d'un administrateur : session de connexion requise (token d'API refusé)")
     _policy(body.password)
+    _identity_conflict(db, body.username, body.email)
     group_ids = list(dict.fromkeys(body.group_ids))
     if group_ids:
         found = set(db.scalars(select(Group.id).where(Group.id.in_(group_ids))))
@@ -272,8 +303,8 @@ def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_
             raise HTTPException(422, [{"loc": ["body", "group_ids"], "msg": f"groupe(s) introuvable(s) : {', '.join(missing)}",
                                        "type": "value_error"}])
     # Mot de passe transmis par l'administrateur : la personne doit le changer à sa première connexion.
-    user = User(email=body.email, password_hash=hash_password(body.password), is_admin=body.is_admin,
-                is_active=True, must_change_password=True)
+    user = User(username=body.username, email=body.email, password_hash=hash_password(body.password),
+                is_admin=body.is_admin, is_active=True, must_change_password=True)
     db.add(user)
     try:
         db.flush()
@@ -281,7 +312,7 @@ def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "un utilisateur existe déjà avec cet e-mail") from exc
+        raise HTTPException(status.HTTP_409_CONFLICT, "un compte utilise déjà cet identifiant ou cette adresse e-mail") from exc
     db.refresh(user)
     audit_event(db, "user_created", user_id=str(admin.user.id), target_type="user", target_id=str(user.id),
                 is_admin=user.is_admin, groups=[str(g) for g in group_ids] or None,

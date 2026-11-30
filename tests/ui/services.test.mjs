@@ -204,9 +204,9 @@ test('configuration initiale : statut et création, sans jeton envoyé', async (
   });
   const api = createApi({ storage: memoryStorage(), fetchImpl: impl });
   assert.deepEqual(await api.setupStatus(), { needs_setup: true });
-  await api.setup('root@example.org', 'phrase secrète du premier admin');
+  await api.setup('regie', 'phrase secrète du premier admin');               // identifiant sans « @ », sans e-mail
   assert.equal(calls[1].init.method, 'POST');
-  assert.deepEqual(JSON.parse(calls[1].init.body), { email: 'root@example.org', password: 'phrase secrète du premier admin' });
+  assert.deepEqual(JSON.parse(calls[1].init.body), { username: 'regie', password: 'phrase secrète du premier admin', email: null });
   assert.ok(calls.every((c) => !c.init.headers.Authorization));
 });
 
@@ -900,14 +900,15 @@ test('jobs : adresse de la page conservant les filtres (filtre appliqué sur pla
 test('utilisateurs : filtres, recherche sans accents, actions possibles et mot de passe généré', async () => {
   const { USER_FILTERS, countUsers, filterUsers, generatePassword, userActions } = await import('../../mam/ui/static/js/views/users.js');
   const users = [
-    { id: 'a', email: 'admin@example.org', is_active: true, is_admin: true, must_change_password: false, last_login_at: '2026-11-30T10:00:00Z', groups: [] },
-    { id: 'b', email: 'monteur@example.org', is_active: true, is_admin: false, must_change_password: true, last_login_at: null, groups: [{ id: 'g', name: 'Régie' }] },
-    { id: 'c', email: 'ancien@example.org', is_active: false, is_admin: false, must_change_password: false, last_login_at: null, groups: [] },
+    { id: 'a', username: 'chef', email: 'admin@example.org', is_active: true, is_admin: true, must_change_password: false, last_login_at: '2026-11-30T10:00:00Z', groups: [] },
+    { id: 'b', username: 'monteur01', email: null, is_active: true, is_admin: false, must_change_password: true, last_login_at: null, groups: [{ id: 'g', name: 'Régie' }] },
+    { id: 'c', username: 'ancien@example.org', email: 'ancien@example.org', is_active: false, is_admin: false, must_change_password: false, last_login_at: null, groups: [] },
   ];
   assert.deepEqual(countUsers(users), { all: 3, active: 2, inactive: 1, admin: 1, password: 1, never: 2 });
   assert.equal(USER_FILTERS[0].key, 'all');
   assert.deepEqual(filterUsers(users, { query: 'REGIE' }).map((u) => u.id), ['b']);          // groupe, casse et accents
-  assert.deepEqual(filterUsers(users, { query: 'example monteur' }).map((u) => u.id), ['b']); // plusieurs mots
+  assert.deepEqual(filterUsers(users, { query: 'monteur 01' }).map((u) => u.id), ['b']);      // plusieurs mots, sans e-mail
+  assert.deepEqual(filterUsers(users, { query: 'admin@example' }).map((u) => u.id), ['a']);    // par e-mail
   assert.deepEqual(filterUsers(users, { filter: 'inactive' }).map((u) => u.id), ['c']);
   assert.deepEqual(filterUsers(users, { filter: 'inconnu' }).length, 3);
   const byKey = (list) => Object.fromEntries(list.map((a) => [a.key, a]));
@@ -928,4 +929,19 @@ test('utilisateurs : suppression envoyée en DELETE', async () => {
   const api = createApi({ fetchImpl: impl, storage: memoryStorage() });
   assert.equal(await api.deleteUser('u1'), null);
   assert.equal(calls[0].init.method, 'DELETE');
+});
+
+
+test('identifiant : règles identiques à l’API, « @ » jamais exigé', async () => {
+  const { usernameError, isEmail } = await import('../../mam/ui/static/js/format.js');
+  for (const ok of ['jdupont', 'Jean.Dupont', 'monteur_01', 'a@b.fr', 'r-2']) assert.equal(usernameError(ok), null, ok);
+  for (const bad of ['', 'x', '-x', 'a b', 'régie', 'a'.repeat(65)]) assert.ok(usernameError(bad), bad);
+  assert.ok(isEmail('a@b.fr') && !isEmail('regie'));
+});
+
+test('connexion : identifiant envoyé dans « username »', async () => {
+  const { impl, calls } = fakeFetch({ 'POST /auth/login': () => ({ body: { access_token: 'mam_sess_x', expires_at: 'x' } }) });
+  const api = createApi({ storage: memoryStorage(), fetchImpl: impl });
+  await api.login('monteur01', 'pw');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { username: 'monteur01', password: 'pw' });
 });

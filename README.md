@@ -298,7 +298,7 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 | Activité | connectés ; journal d'audit pour les administrateurs | services, traitements en attente ou en échec, audit filtrable |
 | Dossiers (explorateur, `#/folders`) | connectés (dossiers lisibles ; actions selon les droits) | arborescence avec icônes (dossier, cadenas en lecture seule), navigable au clavier (flèches, début/fin) ; fil d'Ariane ; contenu du dossier : sous-dossiers en vignettes puis médias (sélection multiple, pagination) ; « Nouveau dossier », « Renommer », « Supprimer » (actions grisées sans le droit, avec la raison), conflits de noms signalés sur le champ ; glisser-déposer d'un ou plusieurs médias sur un dossier de l'arborescence, une vignette ou le fil d'Ariane (cibles autorisées en vert, refusées grisées, destination complète annoncée), confirmation pour les déplacements sensibles, « Annuler le déplacement » ; « Déplacer vers… » sans souris ; dossier vide, refus et erreurs expliqués ; « Gérer les accès » (droit de gestion) |
 | Dossiers et droits (`#/admin/folders`) | administrateurs et responsables de dossier | rôles par utilisateur, exceptions `none` (ouvert depuis l'explorateur par « Gérer les accès ») |
-| Utilisateurs | administrateurs | recherche (e-mail ou groupe) et filtres (actifs, désactivés, administrateurs, mot de passe à changer, jamais connectés) ; création dans une boîte de dialogue (mot de passe généré, groupes, administrateur confirmé) ; menu « Actions » par ligne (bouton, clic droit, touche Menu) : droits effectifs, réinitialisation du mot de passe, activation, droits administrateur, **suppression définitive** avec confirmation saisie (« SUPPRIMER ») ; impossible sur son propre compte ou le dernier administrateur actif |
+| Utilisateurs | administrateurs | recherche (identifiant, e-mail ou groupe) et filtres (actifs, désactivés, administrateurs, mot de passe à changer, jamais connectés) ; création dans une boîte de dialogue (mot de passe généré, groupes, administrateur confirmé) ; menu « Actions » par ligne (bouton, clic droit, touche Menu) : droits effectifs, réinitialisation du mot de passe, activation, droits administrateur, **suppression définitive** avec confirmation saisie (« SUPPRIMER ») ; impossible sur son propre compte ou le dernier administrateur actif |
 | Mon compte | connectés | mot de passe, sessions actives, tokens d'API (valeur affichée une seule fois) |
 
 L'interface ne montre que les actions permises, mais **l'API revérifie chaque droit** : masquer un bouton n'est jamais un contrôle d'accès.
@@ -357,22 +357,23 @@ Le scénario vérifie, avec captures d'écran :
 
 ### Comptes
 
-- **Premier administrateur** : au premier démarrage, ouvrir l'interface (`/ui/`). Tant qu'aucun administrateur n'existe, elle affiche la page **Configuration initiale** : la personne choisit son e-mail et son mot de passe. Dès qu'un administrateur existe, **même désactivé**, la page est fermée et `POST /setup` répond 409. Deux configurations simultanées : une seule réussit (verrou PostgreSQL).
+- **Premier administrateur** : au premier démarrage, ouvrir l'interface (`/ui/`). Tant qu'aucun administrateur n'existe, elle affiche la page **Configuration initiale** : la personne choisit son **identifiant** (« @ » non obligatoire), une adresse e-mail facultative et son mot de passe. Dès qu'un administrateur existe, **même désactivé**, la page est fermée et `POST /setup` répond 409. Deux configurations simultanées : une seule réussit (verrou PostgreSQL).
 - **Aucun compte par défaut**, dans aucun environnement : Theia ne crée jamais de compte au mot de passe connu. Les mots de passe connus (dont `adminadminadmin`) sont refusés partout (création, réinitialisation, changement, configuration initiale). Un identifiant `admin` n'est pas une adresse e-mail valide.
 - **Autres comptes** : créés par un administrateur depuis l'écran « Utilisateurs » (`POST /users`). Le mot de passe initial, et tout mot de passe réinitialisé par un administrateur, **doit être changé à la première connexion** : jusque-là, l'API refuse toute route sauf `/auth/me`, `/auth/password` et `/auth/logout` (403, y compris avec un token d'API), et l'interface n'affiche que l'écran de changement. Le nouveau mot de passe doit être différent de l'ancien.
 - Mots de passe stockés uniquement en hash scrypt salé ; jamais dans les logs ni l'audit. Audit : `initial_admin_created`, `user_created`, `user_updated`, `password_changed`, `access_denied` (`reason=setup_already_done`, `password_change_required`…).
-- **Recours en ligne de commande** (perte de tous les accès administrateur uniquement) : `python -m mam.cli create-user <e-mail> --admin`, mot de passe demandé de façon interactive. Ne pas l'utiliser pour la gestion courante.
+- **Identifiant et e-mail** : chaque compte a un **identifiant de connexion** (2 à 64 caractères : lettres sans accent, chiffres, `.` `_` `-` `@`, commençant par une lettre ou un chiffre ; enregistré en minuscules, unique) et une **adresse e-mail facultative** (contact, unique si renseignée, vérifiée seulement si elle est saisie). « @ » est accepté mais jamais exigé. On se connecte avec l'identifiant ou avec l'e-mail du compte ; un identifiant ne peut pas être l'e-mail d'un autre compte (aucune ambiguïté). Les comptes créés avant cette séparation ont gardé leur e-mail comme identifiant (migration 0026) : rien ne change pour eux.
+- **Recours en ligne de commande** (perte de tous les accès administrateur uniquement) : `python -m mam.cli create-user <identifiant> --admin [--email <e-mail>]`, mot de passe demandé de façon interactive. Ne pas l'utiliser pour la gestion courante.
 
 ```bash
 TOKEN=$(curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
-  -d '{"email":"admin@example.org","password":"…"}' | python -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+  -d '{"username":"admin","password":"…"}' | python -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
 curl -H "Authorization: Bearer $TOKEN" localhost:8000/auth/me
 ```
 
 | Route | Rôle |
 |---|---|
 | `GET /setup/status` / `POST /setup` | public : `needs_setup` ; création du premier administrateur, 409 dès qu'un administrateur existe |
-| `POST /auth/login` | e-mail + mot de passe ; renvoie `access_token` (`mam_sess_…`) et `expires_at` |
+| `POST /auth/login` | identifiant (`username`, ou l'adresse e-mail du compte ; l'ancien champ `email` reste accepté) + mot de passe ; renvoie `access_token` (`mam_sess_…`) et `expires_at` |
 | `POST /auth/logout` | révoque la session courante |
 | `GET /auth/me` | utilisateur connecté, dont `must_change_password` |
 | `GET /auth/sessions` / `DELETE /auth/sessions/{id}` | sessions actives de l'utilisateur ; révocation |
@@ -383,10 +384,10 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8000/auth/me
 
 | Code | Cause |
 |---|---|
-| 401 | jeton absent, inconnu, révoqué, expiré ou inactif trop longtemps ; compte désactivé ; identifiants invalides (même réponse que l'e-mail existe ou non) |
+| 401 | jeton absent, inconnu, révoqué, expiré ou inactif trop longtemps ; compte désactivé ; identifiants invalides (même réponse que le compte existe ou non) |
 | 403 | droits administrateur requis ; mot de passe actuel incorrect ; permission absente du token ; token utilisé sur une route qui exige une session |
-| 409 | e-mail déjà utilisé ; limite de tokens actifs atteinte |
-| 422 | e-mail invalide, mot de passe trop court |
+| 409 | identifiant ou e-mail déjà utilisé ; limite de tokens actifs atteinte |
+| 422 | identifiant ou e-mail invalide, mot de passe trop court |
 | 429 | trop d'échecs de connexion (en-tête `Retry-After`) |
 | 503 | Redis indisponible : connexion refusée faute de pouvoir compter les tentatives |
 
@@ -500,7 +501,7 @@ Sécurité :
 - Mots de passe hachés avec scrypt, sel aléatoire. Jetons de session aléatoires, dont seul le SHA-256 est stocké.
 - Désactiver un compte ou réinitialiser son mot de passe révoque toutes ses sessions.
 - Un administrateur ne peut pas se désactiver ni se retirer les droits.
-- Limitation des tentatives par compte (e-mail haché dans Redis) et par IP. L'IP est celle de la connexion : derrière un proxy, lancer uvicorn avec `--proxy-headers --forwarded-allow-ips=…`. Redis indisponible : la connexion est refusée (503).
+- Limitation des tentatives par compte (identifiant du compte haché dans Redis : un seul compteur, que l'on saisisse l'identifiant ou l'e-mail) et par IP. L'IP est celle de la connexion : derrière un proxy, lancer uvicorn avec `--proxy-headers --forwarded-allow-ips=…`. Redis indisponible : la connexion est refusée (503).
 - Audit : lignes de log `event=audit` (`login`, `login_failed`, `login_blocked`, `logout`, `session_revoked`, `password_changed`, `user_created`, `user_updated`, `access_denied`), avec identifiants d'utilisateur et de session, jamais de mot de passe, de jeton ni d'e-mail. Une table d'audit est prévue à l'étape 15.
 
 ## Métadonnées descriptives (champs TV standards et schéma configurable)

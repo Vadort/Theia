@@ -9,6 +9,7 @@ Ne jamais journaliser un mot de passe ni un jeton.
 import base64
 import hashlib
 import hmac
+import re
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -41,6 +42,32 @@ def as_utc(value: datetime) -> datetime:
 
 def normalize_email(email: str) -> str:
     return email.strip().lower()
+
+
+# Identifiant de connexion : 2 à 64 caractères, lettres ASCII, chiffres, . _ - @ ; commence par une lettre ou un
+# chiffre ; enregistré en minuscules. « @ » est accepté (anciens comptes identifiés par leur e-mail), jamais exigé.
+USERNAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
+USERNAME_RE = re.compile(rf"^[{USERNAME_CHARS}][{USERNAME_CHARS}._@-]{{1,63}}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def normalize_username(value: str) -> str:
+    return value.strip().lower()
+
+
+def validate_username(value: str) -> str:
+    value = normalize_username(value)
+    if not USERNAME_RE.match(value):
+        raise ValueError("identifiant invalide : 2 à 64 caractères (lettres sans accent, chiffres, . _ - @), "
+                         "commençant par une lettre ou un chiffre")
+    return value
+
+
+def validate_email(value: str) -> str:
+    value = normalize_email(value)
+    if len(value) > 254 or not EMAIL_RE.match(value):
+        raise ValueError("adresse e-mail invalide")
+    return value
 
 
 # --- Mots de passe -------------------------------------------------------------------------
@@ -83,9 +110,19 @@ def check_password_policy(password: str, min_length: int) -> None:
         raise ValueError("mot de passe trop long")
 
 
-def authenticate(db: Session, email: str, password: str) -> User | None:
-    """Renvoie l'utilisateur actif si le couple est valide, sinon None (sans dire pourquoi)."""
-    user = db.scalar(select(User).where(User.email == normalize_email(email)))
+def find_user(db: Session, identifier: str) -> User | None:
+    """Compte désigné par son identifiant, ou à défaut par son adresse e-mail (sans tenir compte de la casse)."""
+    ident = normalize_username(identifier)
+    user = db.scalar(select(User).where(User.username == ident))
+    if user is None and "@" in ident:
+        user = db.scalar(select(User).where(User.email == ident))
+    return user
+
+
+def authenticate(db: Session, identifier: str, password: str) -> User | None:
+    """Renvoie l'utilisateur actif si le couple (identifiant ou e-mail, mot de passe) est valide, sinon None (sans
+    dire pourquoi)."""
+    user = find_user(db, identifier)
     if user is None:
         verify_password(password, _DUMMY_HASH)
         return None
@@ -202,9 +239,10 @@ class LoginLimiter:
     def __init__(self, client: redis.Redis, max_account: int, max_ip: int, window: int):
         self.r, self.max_account, self.max_ip, self.window = client, max_account, max_ip, window
 
-    def _keys(self, email: str, ip: str) -> tuple[str, str]:
-        # E-mail haché : pas de donnée personnelle en clair dans Redis.
-        return (f"mam:login:fail:acct:{hashlib.sha256(normalize_email(email).encode()).hexdigest()}",
+    def _keys(self, account: str, ip: str) -> tuple[str, str]:
+        # Identifiant du compte (canonique : le même compte compte une fois, qu'on saisisse identifiant ou e-mail),
+        # haché : pas de donnée personnelle en clair dans Redis.
+        return (f"mam:login:fail:acct:{hashlib.sha256(normalize_username(account).encode()).hexdigest()}",
                 f"mam:login:fail:ip:{ip}")
 
     def check(self, email: str, ip: str) -> None:

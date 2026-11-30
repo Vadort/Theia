@@ -65,6 +65,18 @@ export const accessLabel = (folder) => ((folder.rights || []).includes('admin') 
 export const RIGHT_LABELS = { read: 'lire', upload: 'déposer', edit: 'modifier', delete: 'supprimer', admin: 'administrer' };
 /** Droits dans l'ordre croissant (et non l'ordre alphabétique renvoyé par l'API). */
 export const rightsText = (rights) => Object.keys(RIGHT_LABELS).filter((r) => rights.includes(r)).map((r) => RIGHT_LABELS[r]).join(', ');
+// Identifiant de connexion (mêmes règles que l'API, mam/auth.py) ; l'e-mail est facultatif et distinct.
+export const USERNAME_HELP = '2 à 64 caractères : lettres sans accent, chiffres, . _ - @ ; commence par une lettre ou un chiffre. Pas besoin d’adresse e-mail.';
+/** Message d'erreur pour un identifiant, ou null s'il est valide. */
+export function usernameError(value) {
+  const v = (value || '').trim().toLowerCase();
+  if (!v) return 'Saisissez un identifiant.';
+  if (v.length < 2 || v.length > 64) return 'Entre 2 et 64 caractères.';
+  if (!/^[a-z0-9][a-z0-9._@-]*$/.test(v)) return 'Lettres sans accent, chiffres, . _ - @, en commençant par une lettre ou un chiffre.';
+  return null;
+}
+export const isEmail = (value) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test((value || '').trim());
+
 export const SCOPE_LABELS = { read: 'Lire', upload: 'Déposer', edit: 'Modifier', delete: 'Supprimer', users: 'Gérer les utilisateurs' };
 /** Permissions réservées aux administrateurs (proposées seulement à eux ; l'API le vérifie aussi). */
 export const ADMIN_SCOPES = ['users'];

@@ -5,7 +5,7 @@ from datetime import datetime
 
 from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Integer, SmallInteger, String, Text,
                         Index, UniqueConstraint, event, func)
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from mam.db import Base
@@ -169,7 +169,10 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
-    email: Mapped[str] = mapped_column(String(254), unique=True)  # toujours en minuscules
+    # Identifiant de connexion (minuscules, unique) ; les comptes antérieurs ont gardé leur e-mail comme identifiant.
+    username: Mapped[str] = mapped_column(String(254), unique=True)
+    # Adresse e-mail facultative (contact), unique si renseignée, toujours en minuscules ; jamais exigée pour se connecter.
+    email: Mapped[str | None] = mapped_column(String(254), unique=True, nullable=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
@@ -182,6 +185,15 @@ class User(Base):
     )
     # Groupes du compte (lecture seule : l'appartenance se gère par group_members).
     groups: Mapped[list["Group"]] = relationship(secondary="group_members", viewonly=True, order_by="Group.name")
+
+
+@event.listens_for(User, "before_insert")
+def _default_username(mapper, connection, user: User) -> None:  # noqa: ARG001
+    """Compte créé sans identifiant (anciens appels, outils) : son e-mail en minuscules, comme lors de la migration."""
+    if not user.username and user.email:
+        user.username = user.email.strip().lower()
+    if user.email:
+        user.email = user.email.strip().lower()
 
 
 class UserSession(Base):

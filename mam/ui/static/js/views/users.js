@@ -3,7 +3,7 @@
 import { announce, busy, closeContextMenu, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid,
   menuAnchor, openContextMenu, openDialog, pageHeader, replace, stateBox, typedConfirmDialog } from '../dom.js';
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
-import { formatDate } from '../format.js';
+import { USERNAME_HELP, formatDate, isEmail, usernameError } from '../format.js';
 import { icon } from '../icons.js';
 
 // --- Logique sans DOM (testée dans tests/ui) ---------------------------------------------------------------
@@ -17,13 +17,13 @@ export const USER_FILTERS = [
   { key: 'never', label: 'Jamais connectés', test: (u) => !u.last_login_at },
 ];
 
-/** Comptes correspondant au filtre et à la recherche (e-mail ou nom de groupe, sans casse ni accents). */
+/** Comptes correspondant au filtre et à la recherche (identifiant, e-mail ou nom de groupe, sans casse ni accents). */
 export function filterUsers(users, { query = '', filter = 'all' } = {}) {
   const norm = (s) => (s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const terms = norm(query).split(/\s+/).filter(Boolean);
   const f = USER_FILTERS.find((x) => x.key === filter) || USER_FILTERS[0];
   return users.filter((u) => f.test(u) && terms.every((t) =>
-    norm(u.email).includes(t) || (u.groups || []).some((g) => norm(g.name).includes(t))));
+    norm(u.username).includes(t) || norm(u.email).includes(t) || (u.groups || []).some((g) => norm(g.name).includes(t))));
 }
 
 export const countUsers = (users) => Object.fromEntries(USER_FILTERS.map((f) => [f.key, users.filter(f.test).length]));
@@ -60,7 +60,7 @@ export async function render({ api, state, main }) {
   const msg = h('div', { 'aria-live': 'polite' });
   const chipsHost = h('div');
   const listHost = h('div', {}, loadingState('Chargement des comptes…'));
-  const search = h('input', { type: 'search', id: 'user-search', placeholder: 'E-mail ou groupe…', autocomplete: 'off',
+  const search = h('input', { type: 'search', id: 'user-search', placeholder: 'Identifiant, e-mail ou groupe…', autocomplete: 'off',
     'aria-controls': 'users-table' });
   search.addEventListener('input', () => { view.query = search.value; draw(); });
 
@@ -119,13 +119,14 @@ export async function render({ api, state, main }) {
   function row(u, activeAdmins) {
     const self = u.id === state.me.id;
     const items = userActions(u, { meId: state.me.id, activeAdmins });
-    const openMenu = (pos, returnFocus) => openContextMenu({ ...pos, label: `Actions pour ${u.email}`, returnFocus,
+    const openMenu = (pos, returnFocus) => openContextMenu({ ...pos, label: `Actions pour ${u.username}`, returnFocus,
       items: items.map((it) => ({ label: it.label, disabled: it.disabled, hint: it.hint, action: () => run(it.key, u) })) });
     const menuBtn = h('button', { type: 'button', class: 'btn btn-small', 'aria-haspopup': 'menu', 'data-actions': u.id,
-      'aria-label': `Actions pour ${u.email}`, onclick: (e) => openMenu(menuAnchor(e.currentTarget), e.currentTarget) },
+      'aria-label': `Actions pour ${u.username}`, onclick: (e) => openMenu(menuAnchor(e.currentTarget), e.currentTarget) },
     'Actions', icon('menu', { size: 14 }));
     const tr = h('tr', { tabindex: '-1', 'data-user': u.id, class: u.is_active ? null : 'is-muted' },
-      h('th', { scope: 'row' }, h('span', { class: 'user-email' }, u.email), self ? [' ', h('span', { class: 'badge badge-plain' }, 'Vous')] : null),
+      h('th', { scope: 'row' }, h('span', { class: 'user-email' }, u.username), self ? [' ', h('span', { class: 'badge badge-plain' }, 'Vous')] : null,
+        u.email && u.email !== u.username ? h('div', { class: 'help' }, u.email) : null),
       h('td', {}, h('span', { class: `badge badge-${u.is_active ? 'ok' : 'error'}` }, u.is_active ? 'Actif' : 'Désactivé'),
         u.must_change_password ? [' ', h('span', { class: 'badge badge-warn', title: 'Mot de passe initial ou réinitialisé : à changer à la prochaine connexion' }, 'Mot de passe à changer')] : null),
       h('td', {}, u.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : 'Utilisateur'),
@@ -150,22 +151,22 @@ export async function render({ api, state, main }) {
     if (key === 'access') { showAccess(api, u); return; }
     if (key === 'password') { resetPassword(api, u, notify); return; }
     if (key === 'toggle-active') {
-      if (u.is_active && !await confirmDialog({ title: `Désactiver ${u.email} ?`, confirmLabel: 'Désactiver',
+      if (u.is_active && !await confirmDialog({ title: `Désactiver ${u.username} ?`, confirmLabel: 'Désactiver',
         consequences: ['Toutes ses sessions sont fermées immédiatement.', 'Ses tokens d’API sont refusés tant que le compte est désactivé.',
           'Ses droits sur les dossiers et ses groupes sont conservés et reviendront à la réactivation.'] })) return;
-      await update(u, { is_active: !u.is_active }, u.is_active ? `${u.email} désactivé.` : `${u.email} réactivé.`);
+      await update(u, { is_active: !u.is_active }, u.is_active ? `${u.username} désactivé.` : `${u.username} réactivé.`);
       return;
     }
     if (key === 'toggle-admin') {
-      const ok = await confirmDialog({ title: u.is_admin ? `Retirer les droits administrateur à ${u.email} ?` : `Nommer ${u.email} administrateur ?`,
+      const ok = await confirmDialog({ title: u.is_admin ? `Retirer les droits administrateur à ${u.username} ?` : `Nommer ${u.username} administrateur ?`,
         confirmLabel: 'Confirmer', danger: !u.is_admin,
         consequences: u.is_admin ? ['Cette personne ne gardera que ses droits par dossier et ceux de ses groupes.', 'Ses tokens munis de la permission « Gérer les utilisateurs » cessent de fonctionner.']
           : ['Cette personne aura tous les droits sur tous les dossiers, les utilisateurs, les paramètres et le journal d’audit.'] });
-      if (ok) await update(u, { is_admin: !u.is_admin }, u.is_admin ? `${u.email} n’est plus administrateur.` : `${u.email} est maintenant administrateur.`);
+      if (ok) await update(u, { is_admin: !u.is_admin }, u.is_admin ? `${u.username} n’est plus administrateur.` : `${u.username} est maintenant administrateur.`);
       return;
     }
     if (key === 'delete') {
-      const ok = await typedConfirmDialog({ title: `Supprimer définitivement ${u.email} ?`,
+      const ok = await typedConfirmDialog({ title: `Supprimer définitivement ${u.username} ?`,
         message: 'Cette action est irréversible. Pour seulement couper l’accès en gardant tout, choisissez plutôt « Désactiver ».',
         consequences: ['Ses sessions sont fermées et ses tokens d’API supprimés.',
           'Ses accès directs aux dossiers et ses appartenances aux groupes sont effacés.',
@@ -174,7 +175,7 @@ export async function render({ api, state, main }) {
           'La même adresse pourra servir à créer un nouveau compte, sans rien récupérer.'],
         word: 'SUPPRIMER', confirmLabel: 'Supprimer le compte' });
       if (!ok) return;
-      try { await api.deleteUser(u.id); notify('ok', `Compte ${u.email} supprimé.`); await load(); search.focus(); }
+      try { await api.deleteUser(u.id); notify('ok', `Compte ${u.username} supprimé.`); await load(); search.focus(); }
       catch (err) { notify('error', err.message); }
     }
   }
@@ -185,7 +186,9 @@ export async function render({ api, state, main }) {
 // --- Création -----------------------------------------------------------------------------------------------
 
 function createDialog(api, onCreated, notify) {
-  const email = h('input', { type: 'email', id: 'new-user-email', required: true, autocomplete: 'off', maxlength: '254' });
+  const username = h('input', { type: 'text', id: 'new-user-username', required: true, autocomplete: 'off', autocapitalize: 'none',
+    spellcheck: 'false', maxlength: '64' });
+  const email = h('input', { type: 'email', id: 'new-user-email', autocomplete: 'off', maxlength: '254' });
   const password = h('input', { type: 'password', id: 'new-user-pw', required: true, autocomplete: 'new-password',
     minlength: String(MIN_PASSWORD), 'aria-describedby': 'new-user-pw-help' });
   const reveal = h('button', { type: 'button', class: 'btn btn-small', 'aria-pressed': 'false' }, 'Afficher');
@@ -209,7 +212,8 @@ function createDialog(api, onCreated, notify) {
   let dialog;
   const save = h('button', { type: 'submit', class: 'btn btn-primary requires-online', form: 'new-user-form' }, 'Créer le compte');
   const form = h('form', { id: 'new-user-form', novalidate: true },
-    field({ label: 'E-mail', input: email, help: 'Identifiant de connexion.' }),
+    field({ label: 'Identifiant', input: username, help: `Identifiant de connexion. ${USERNAME_HELP}` }),
+    field({ label: 'E-mail (facultatif)', input: email, help: 'Contact ; permet aussi de se connecter.' }),
     h('div', { class: 'field' }, h('label', { for: password.id }, 'Mot de passe initial'),
       h('div', { class: 'input-row' }, password, reveal, generate),
       h('p', { class: 'help', id: 'new-user-pw-help' }, `${MIN_PASSWORD} caractères minimum. À transmettre par un canal sûr : la personne devra le changer à sa première connexion.`)),
@@ -218,28 +222,30 @@ function createDialog(api, onCreated, notify) {
     local);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    [email, password].forEach((i) => i.removeAttribute('aria-invalid'));
-    const value = email.value.trim();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value)) { markInvalid(email, 'Adresse e-mail invalide.'); email.focus(); return; }
+    [username, email, password].forEach((i) => i.removeAttribute('aria-invalid'));
+    const value = username.value.trim().toLowerCase();
+    const uerr = usernameError(value);
+    if (uerr) { markInvalid(username, uerr); username.focus(); return; }
+    if (email.value.trim() && !isEmail(email.value)) { markInvalid(email, 'Adresse e-mail invalide.'); email.focus(); return; }
     if (password.value.length < MIN_PASSWORD) { markInvalid(password, `Au moins ${MIN_PASSWORD} caractères.`); password.focus(); return; }
     if (admin.checked && !await confirmDialog({ title: `Créer ${value} comme administrateur ?`, confirmLabel: 'Créer l’administrateur',
       consequences: ['Ce compte aura tous les droits sur tous les dossiers, les utilisateurs et les paramètres.'] })) return;
     busy(save, true, 'Création…');
     try {
-      const user = await api.createUser({ email: value, password: password.value, is_admin: admin.checked,
+      const user = await api.createUser({ username: value, email: email.value.trim() || null, password: password.value, is_admin: admin.checked,
         group_ids: groupBoxes.filter((b) => b.checked).map((b) => b.value) });
       dialog.close();
-      notify('ok', `Compte ${user.email} créé. Transmettez-lui le mot de passe initial par un canal sûr.`);
+      notify('ok', `Compte ${user.username} créé. Transmettez-lui le mot de passe initial par un canal sûr.`);
       await onCreated(user);
     } catch (err) {
       busy(save, false);
-      if (err.kind === 'conflict') markInvalid(email, 'Un compte existe déjà avec cet e-mail.');
+      if (err.kind === 'conflict') markInvalid(/e-mail/.test(err.message) ? email : username, err.message);
       formMessage(local, 'error', err.message);
     }
   });
   dialog = openDialog({ title: 'Nouveau compte', body: form,
     actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Annuler'), save] });
-  email.focus();
+  username.focus();
 }
 
 // --- Mot de passe et droits -------------------------------------------------------------------------------------
@@ -251,11 +257,11 @@ function resetPassword(api, user, notify) {
   const save = h('button', { type: 'button', class: 'btn btn-primary', onclick: async () => {
     if (input.value.length < MIN_PASSWORD) { markInvalid(input, `Au moins ${MIN_PASSWORD} caractères.`); input.focus(); return; }
     busy(save, true);
-    try { await api.updateUser(user.id, { password: input.value }); dialog.close(); notify('ok', `Mot de passe de ${user.email} réinitialisé ; ses sessions sont fermées.`); }
+    try { await api.updateUser(user.id, { password: input.value }); dialog.close(); notify('ok', `Mot de passe de ${user.username} réinitialisé ; ses sessions sont fermées.`); }
     catch (err) { busy(save, false); formMessage(local, 'error', err.message); }
   } }, 'Réinitialiser');
   const gen = h('button', { type: 'button', class: 'btn btn-small', onclick: () => { input.value = generatePassword(); input.focus(); input.select(); } }, 'Générer');
-  dialog = openDialog({ title: `Nouveau mot de passe pour ${user.email}`,
+  dialog = openDialog({ title: `Nouveau mot de passe pour ${user.username}`,
     body: h('div', {}, h('div', { class: 'field' }, h('label', { for: input.id }, 'Nouveau mot de passe'),
       h('div', { class: 'input-row' }, input, gen),
       h('p', { class: 'help' }, 'Ses sessions actuelles seront fermées et la personne devra changer ce mot de passe à sa prochaine connexion. Ses tokens sont refusés tant qu’elle ne l’a pas changé.')), local),
@@ -267,7 +273,7 @@ function resetPassword(api, user, notify) {
 async function showAccess(api, user) {
   const body = h('div', {}, loadingState('Calcul des droits…'));
   let dialog;
-  dialog = openDialog({ title: `Droits effectifs de ${user.email}`, body,
+  dialog = openDialog({ title: `Droits effectifs de ${user.username}`, body,
     actions: [h('button', { type: 'button', class: 'btn', 'data-autofocus': true, onclick: () => dialog.close() }, 'Fermer')] });
   try {
     const data = await api.userAccess(user.id);

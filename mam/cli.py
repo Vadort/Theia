@@ -16,16 +16,18 @@ import sys
 
 from sqlalchemy.exc import IntegrityError
 
-from mam.auth import check_password_policy, hash_password, normalize_email
+from mam.auth import check_password_policy, hash_password, validate_email, validate_username
 from mam.config import get_settings
 from mam.db import get_session
 from mam.models import User
 
 
-def create_user(email: str, password: str, is_admin: bool) -> User:
+def create_user(username: str, password: str, is_admin: bool, email: str | None = None) -> User:
     check_password_policy(password, get_settings().password_min_length)
+    username = validate_username(username)
+    email = validate_email(email) if email else None
     with get_session() as db:
-        user = User(email=normalize_email(email), password_hash=hash_password(password), is_admin=is_admin,
+        user = User(username=username, email=email, password_hash=hash_password(password), is_admin=is_admin,
                     is_active=True)
         db.add(user)
         db.commit()
@@ -102,7 +104,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m mam.cli")
     sub = parser.add_subparsers(dest="command", required=True)
     cu = sub.add_parser("create-user", help="créer un utilisateur")
-    cu.add_argument("email")
+    cu.add_argument("username", help="identifiant de connexion (2 à 64 caractères : lettres, chiffres, . _ - @)")
+    cu.add_argument("--email", help="adresse e-mail facultative")
     cu.add_argument("--admin", action="store_true", help="donner les droits administrateur")
     rc = sub.add_parser("reconcile", help="remettre en file les assets/dérivés bloqués")
     rc.add_argument("--stale-seconds", type=int, default=None)
@@ -143,14 +146,14 @@ def main(argv: list[str] | None = None) -> int:
 
     password = os.environ.get("MAM_NEW_USER_PASSWORD") or getpass.getpass("Mot de passe : ")
     try:
-        user = create_user(args.email, password, args.admin)
+        user = create_user(args.username, password, args.admin, args.email)
     except ValueError as exc:
         print(f"erreur : {exc}", file=sys.stderr)
         return 2
     except IntegrityError:
-        print("erreur : un utilisateur existe déjà avec cet e-mail", file=sys.stderr)
+        print("erreur : un compte utilise déjà cet identifiant ou cette adresse e-mail", file=sys.stderr)
         return 1
-    print(f"utilisateur créé : {user.id} {user.email}{' (admin)' if user.is_admin else ''}")
+    print(f"utilisateur créé : {user.id} {user.username}{' (admin)' if user.is_admin else ''}")
     return 0
 
 

@@ -82,7 +82,8 @@ class GrantIn(BaseModel):
 
 class GrantOut(BaseModel):
     user_id: uuid.UUID
-    email: str
+    username: str = Field(description="identifiant de connexion")
+    email: str | None = Field(description="adresse e-mail facultative")
     role: FolderRole
     level: AccessLevel | None = Field(description="niveau correspondant ; null pour un rôle avancé (contributor, manager)")
     updated_at: datetime
@@ -270,10 +271,10 @@ def list_grants(folder_id: uuid.UUID, principal: Annotated[Principal, Depends(ge
     """Grants explicites posés sur ce dossier (les droits hérités viennent des ancêtres)."""
     folder, rights = _visible(db, principal, folder_id)
     _require(db, principal, folder, rights, Right.ADMIN)
-    rows = db.execute(select(FolderGrant, User.email).join(User, User.id == FolderGrant.user_id)
-                      .where(FolderGrant.folder_id == folder.id).order_by(User.email))
-    return [GrantOut(user_id=g.user_id, email=email, role=g.role, level=role_level(g.role), updated_at=g.updated_at)
-            for g, email in rows]
+    rows = db.execute(select(FolderGrant, User.username, User.email).join(User, User.id == FolderGrant.user_id)
+                      .where(FolderGrant.folder_id == folder.id).order_by(User.username))
+    return [GrantOut(user_id=g.user_id, username=username, email=email, role=g.role, level=role_level(g.role),
+                     updated_at=g.updated_at) for g, username, email in rows]
 
 
 @router.put("/folders/{folder_id}/grants/{user_id}", response_model=GrantOut)
@@ -299,7 +300,7 @@ def set_grant(folder_id: uuid.UUID, user_id: uuid.UUID, body: GrantIn,
     db.commit()
     audit_event(db, "grant_set", user_id=str(principal.user.id), target_type="folder", target_id=str(folder.id),
                 grantee_id=str(user_id), old_role=old, new_role=role.value)
-    return GrantOut(user_id=user_id, email=user.email, role=grant.role, level=role_level(grant.role), updated_at=grant.updated_at)
+    return GrantOut(user_id=user_id, username=user.username, email=user.email, role=grant.role, level=role_level(grant.role), updated_at=grant.updated_at)
 
 
 @router.delete("/folders/{folder_id}/grants/{user_id}", status_code=status.HTTP_204_NO_CONTENT)

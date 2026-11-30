@@ -11,7 +11,8 @@ export async function render({ api, state, main, navigate }) {
   replace(main, pageHeader('Mon compte'),
     h('section', { 'aria-labelledby': 'h-profile' }, h('h2', { id: 'h-profile' }, 'Profil'),
       h('div', { class: 'card' }, h('dl', { class: 'meta' },
-        h('dt', {}, 'Adresse e-mail'), h('dd', {}, state.me.email),
+        h('dt', {}, 'Identifiant'), h('dd', {}, state.me.username),
+        h('dt', {}, 'Adresse e-mail'), h('dd', {}, state.me.email || 'non renseignée'),
         h('dt', {}, 'Rôle global'), h('dd', {}, state.me.is_admin ? 'Administrateur (tous les droits)' : 'Utilisateur (droits attribués par dossier)'),
         h('dt', {}, 'Dernière connexion'), h('dd', {}, formatDate(state.me.last_login_at))))),
     access, passwordSection(api), sessions, tokens);

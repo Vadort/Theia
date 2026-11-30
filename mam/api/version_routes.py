@@ -78,9 +78,10 @@ def rename_asset(asset_id: uuid.UUID, body: RenameIn, db: Annotated[Session, Dep
     return asset
 
 
-def _emails(db: Session, ids: set) -> dict:
+def _names(db: Session, ids: set) -> dict:
+    """Identifiant de connexion de chaque auteur (affiché dans l'historique)."""
     ids = {i for i in ids if i}
-    return dict(db.execute(select(User.id, User.email).where(User.id.in_(ids))).all()) if ids else {}
+    return dict(db.execute(select(User.id, User.username).where(User.id.in_(ids))).all()) if ids else {}
 
 
 @router.get("/assets/{asset_id}/versions", response_model=VersionListOut)
@@ -89,7 +90,7 @@ def list_versions(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     """Historique des versions du fichier original d'un média (la plus récente d'abord)."""
     asset = _asset_for(db, principal, asset_id, Right.READ)
     old = list(asset.versions)
-    who = _emails(db, {asset.file_version_by, *(v.created_by for v in old)})
+    who = _names(db, {asset.file_version_by, *(v.created_by for v in old)})
     items = [VersionOut(number=asset.file_version, current=True, filename=asset.filename, mime_type=asset.mime_type,
                         size_bytes=asset.size_bytes, created_at=asset.file_version_at or asset.created_at,
                         created_by=who.get(asset.file_version_by), comment=asset.file_version_comment, replaced_at=None)]

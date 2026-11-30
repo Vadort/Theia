@@ -91,3 +91,23 @@ def test_existing_assets_moved_to_default_folder(alembic_cfg):
             "SELECT f.name FROM assets a JOIN folders f ON f.id = a.folder_id")).scalar()
     engine.dispose()
     assert name == "Médias"
+
+
+def test_0026_existing_accounts_keep_their_identifier(alembic_cfg):
+    """Avant 0026, l'e-mail était l'identifiant : après la migration, chaque compte a pour identifiant son e-mail
+    (minuscules), l'e-mail est conservé et devient facultatif ; le retour arrière n'en perd aucun."""
+    command.upgrade(alembic_cfg, "0025")
+    engine = create_engine(URL)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO users (id, email, password_hash) VALUES (gen_random_uuid(), 'Chef@Example.org', 'h')"))
+    command.upgrade(alembic_cfg, "head")
+    with engine.begin() as conn:
+        assert conn.execute(text("SELECT username, email FROM users")).one() == ("chef@example.org", "Chef@Example.org")
+        conn.execute(text("INSERT INTO users (id, username, password_hash) VALUES (gen_random_uuid(), 'regie', 'h')"))
+        with pytest.raises(Exception):
+            with conn.begin_nested():
+                conn.execute(text("INSERT INTO users (id, username, password_hash) VALUES (gen_random_uuid(), 'regie', 'h')"))
+    command.downgrade(alembic_cfg, "0025")
+    with engine.connect() as conn:
+        assert sorted(conn.execute(text("SELECT email FROM users")).scalars()) == ["Chef@Example.org", "regie"]
+    engine.dispose()

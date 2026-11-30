@@ -53,8 +53,8 @@ const countLabel = (label, sel = "button,a") => js(`[...document.querySelectorAl
 const has = (label, tag = 'button,a') => js(`[...document.querySelectorAll(${JSON.stringify(tag)})].some(e => e.textContent.trim() === ${JSON.stringify(label)})`);
 const h1 = () => js('document.querySelector("h1")?.textContent');
 async function login(email, password = 'demo-mot-de-passe') {
-  await waitFor('document.querySelector("input[name=email]")', 'formulaire de connexion');
-  await fill('input[name=email]', email);
+  await waitFor('document.querySelector("input[name=username]")', 'formulaire de connexion');
+  await fill('input[name=username]', email);
   await fill('input[name=password]', password);
   await js('document.querySelector("main form").requestSubmit(); true');
 }
@@ -68,9 +68,9 @@ await send('browsingContext.navigate', { context, url: `${BASE}/`, wait: 'comple
 
 await step('Premier démarrage : configuration initiale → premier administrateur créé depuis l’interface', async () => {
   await waitFor('location.hash.startsWith("#/setup") && document.querySelector("h1")?.textContent === "Configuration initiale de Theia"', 'page de configuration');
-  await waitFor('document.activeElement?.type === "email"', 'focus e-mail');
+  await waitFor('document.activeElement?.id === "setup-username"', 'focus identifiant');
   await shot('00-configuration-initiale');
-  await fill('main form input[type=email]', 'admin@demo.local');
+  await fill('#setup-username', 'admin@demo.local');   // « @ » accepté (identifiant historique), jamais exigé
   await js(`(() => { const [p, c] = document.querySelectorAll('main form input[type=password]');
     for (const el of [p, c]) { el.value = 'adminadminadmin'; el.dispatchEvent(new Event('input', {bubbles: true})); }
     document.querySelector('main form').requestSubmit(); return true; })()`);
@@ -100,7 +100,7 @@ await step('Accès sans session → page de connexion, focus sur l’e-mail', as
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
   await waitFor('document.querySelector(".auth-hero").getBoundingClientRect().bottom <= document.querySelector(".auth-panel").getBoundingClientRect().top + 1', 'volets empilés sur mobile');
   assert(await js('document.documentElement.scrollWidth <= window.innerWidth'), 'défilement horizontal (connexion mobile)');
-  assert(await js('document.querySelector(".auth-card input[name=email]").getBoundingClientRect().top < window.innerHeight'), 'formulaire hors de l’écran sur mobile');
+  assert(await js('document.querySelector(".auth-card input[name=username]").getBoundingClientRect().top < window.innerHeight'), 'formulaire hors de l’écran sur mobile');
   await shot('01b-connexion-mobile');
   await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
 });
@@ -1070,11 +1070,12 @@ await step('Compte créé par un admin → changement de mot de passe imposé, c
   await go('#/admin/users');
   await waitFor('document.querySelectorAll("tbody tr").length === 3', 'utilisateurs');
   await click('Nouveau compte');
-  await waitFor('document.querySelector("dialog[open] #new-user-email")', 'boîte de création');
-  await fill('#new-user-email', 'pas-un-email');
+  await waitFor('document.querySelector("dialog[open] #new-user-username")', 'boîte de création');
+  await fill('#new-user-username', 'nouveau');                 // identifiant sans « @ »
+  await fill('#new-user-email', 'pas-un-email');                // e-mail facultatif, mais vérifié s'il est saisi
   await click('Créer le compte', 'dialog button');
   await waitFor('document.querySelector("#new-user-email[aria-invalid=true]")', 'e-mail invalide signalé');
-  await fill('#new-user-email', 'nouveau@demo.local');
+  await fill('#new-user-email', '');
   await fill('#new-user-pw', 'mot de passe initial 1');
   await shot('15a-creation-compte');
   await click('Créer le compte', 'dialog button');
@@ -1088,7 +1089,7 @@ await step('Compte créé par un admin → changement de mot de passe imposé, c
   await click('Se déconnecter');
   await go('#/setup');
   await waitFor('location.hash.startsWith("#/login")', 'configuration initiale fermée (un admin existe)');
-  await login('nouveau@demo.local', 'mot de passe initial 1');
+  await login('nouveau', 'mot de passe initial 1');   // connexion avec un identifiant sans « @ »
   await waitFor('location.hash === "#/change-password" && document.querySelector("h1")?.textContent === "Changez votre mot de passe"', 'écran de changement imposé');
   assert((await navLabels()) === '', 'navigation visible avant le changement');
   assert(!(await js('Boolean(document.querySelector("#global-search"))')), 'recherche visible avant le changement');

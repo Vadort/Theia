@@ -130,14 +130,14 @@ async function loadGrants(ctx, folder, section) {
     h('caption', { class: 'visually-hidden' }, 'Droits explicites'),
     h('thead', {}, h('tr', {}, ['Utilisateur', 'Accès', 'Modifié le', ''].map((c) => h('th', { scope: 'col' }, c)))),
     h('tbody', {}, grants.map((g) => {
-      const sel = roleSelect(g.role, `Accès de ${g.email}`);
+      const sel = roleSelect(g.role, `Accès de ${g.username}`);
       sel.addEventListener('change', async () => {
-        try { await api.setGrant(folder.id, g.user_id, sel.value); formMessage(msg, 'ok', `Accès de ${g.email} : ${ROLE_LABELS[sel.value]}.`); }
+        try { await api.setGrant(folder.id, g.user_id, sel.value); formMessage(msg, 'ok', `Accès de ${g.username} : ${ROLE_LABELS[sel.value]}.`); }
         catch (err) { sel.value = g.role; formMessage(msg, 'error', err.message); }
       });
-      return h('tr', {}, h('td', {}, g.email), h('td', {}, sel), h('td', {}, formatDate(g.updated_at)),
+      return h('tr', {}, h('td', {}, g.username), h('td', {}, sel), h('td', {}, formatDate(g.updated_at)),
         h('td', {}, h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: async () => {
-          const ok = await confirmDialog({ title: `Retirer l’accès attribué à ${g.email} ?`, confirmLabel: 'Retirer',
+          const ok = await confirmDialog({ title: `Retirer l’accès attribué à ${g.username} ?`, confirmLabel: 'Retirer',
             consequences: ['Cette personne retrouvera les droits hérités des dossiers parents (ou aucun).'] });
           if (!ok) return;
           try { await api.removeGrant(folder.id, g.user_id); reload(); } catch (err) { alertError(err); }
@@ -146,7 +146,7 @@ async function loadGrants(ctx, folder, section) {
 
   // Ajout : les administrateurs choisissent dans la liste ; les responsables doivent saisir l'identifiant.
   const who = users
-    ? h('select', {}, h('option', { value: '' }, 'Choisir…'), users.filter((u) => u.is_active).map((u) => h('option', { value: u.id }, u.email)))
+    ? h('select', {}, h('option', { value: '' }, 'Choisir…'), users.filter((u) => u.is_active).map((u) => h('option', { value: u.id }, u.username)))
     : h('input', { type: 'text', inputmode: 'text', placeholder: 'Identifiant (UUID) de l’utilisateur' });
   const role = roleSelect('reader', 'Accès à attribuer');
   const add = h('form', { class: 'card inline-form', novalidate: true },

@@ -9,11 +9,11 @@ export async function render({ api, params, main, navigate, state }) {
   // Premier démarrage : aucun administrateur → page de configuration (sans bloquer la connexion si l'appel échoue).
   try { if ((await api.setupStatus()).needs_setup) { navigate('/setup'); return; } } catch { /* connexion classique */ }
   setPageTitle('Connexion');
-  const email = h('input', { type: 'email', name: 'email', autocomplete: 'username', required: true, 'data-autofocus': true });
+  const email = h('input', { type: 'text', name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, 'data-autofocus': true });
   const password = h('input', { type: 'password', name: 'password', autocomplete: 'current-password', required: true });
   const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Se connecter');
   const msg = h('div', { 'aria-live': 'polite' });
-  const form = h('form', { novalidate: true, 'aria-labelledby': 'page-title' }, field({ label: 'Adresse e-mail', input: email }),
+  const form = h('form', { novalidate: true, 'aria-labelledby': 'page-title' }, field({ label: 'Identifiant', input: email, help: 'Votre identifiant de connexion (ou l’adresse e-mail de votre compte).' }),
     field({ label: 'Mot de passe', input: password }), msg, submit);
 
   const intro = [];
@@ -27,7 +27,7 @@ export async function render({ api, params, main, navigate, state }) {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (!email.value.trim() || !password.value) {
-      formMessage(msg, 'error', 'Saisissez votre adresse e-mail et votre mot de passe.');
+      formMessage(msg, 'error', 'Saisissez votre identifiant et votre mot de passe.');
       (email.value.trim() ? password : email).focus();
       return;
     }
@@ -41,7 +41,7 @@ export async function render({ api, params, main, navigate, state }) {
       busy(submit, false);
       api.clearSession();
       state.me = null;
-      const text = err.kind === 'unauthorized' ? 'Adresse e-mail ou mot de passe incorrect.' : err.message;
+      const text = err.kind === 'unauthorized' ? 'Identifiant ou mot de passe incorrect.' : err.message;
       formMessage(msg, 'error', text);
       password.value = '';
       password.focus();
