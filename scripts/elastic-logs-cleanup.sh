@@ -56,9 +56,23 @@ fi
 for ds in $(es GET "/_data_stream/logs-mam-*,.kibana*?expand_wildcards=all" | grep -o '"name":"\(logs-mam-\|\.kibana\)[^"]*"' | cut -d'"' -f4); do
   printf '  data stream %s : ' "$ds"; es DELETE "/_data_stream/$ds"; echo
 done
-for idx in $(es GET "/_cat/indices/.kibana*?h=index&expand_wildcards=all" | grep -v '^\.ds-'); do
-  printf '  index %s : ' "$idx"; es DELETE "/$idx"; echo
-done
+# Index de Kibana : index système « restreints », refusés même au super-utilisateur « elastic ». Seul un rôle les
+# autorisant explicitement (allow_restricted_indices) peut les supprimer : rôle et compte temporaires limités à
+# .kibana*, mot de passe aléatoire généré et utilisé dans le conteneur (jamais affiché), supprimés aussitôt après.
+# (L'API _features/_reset n'est pas utilisée : elle efface aussi l'index de sécurité, donc tous les comptes.)
+mapfile -t KIDX < <(es GET "/_cat/indices/.kibana*?h=index&expand_wildcards=all" | grep -v '^\.ds-')
+if [ ${#KIDX[@]} -gt 0 ]; then
+  docker compose exec -T elasticsearch sh -c '
+    U=http://localhost:9200; R=mam_tmp_kibana_cleanup; T=mam-tmp-kibana-cleanup
+    P=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n")
+    adm() { printf "user = \"elastic:%s\"\n" "$ELASTIC_PASSWORD" | curl -s -K - -H "Content-Type: application/json" "$@" >/dev/null; }
+    adm -X PUT "$U/_security/role/$R" -d "{\"indices\":[{\"names\":[\".kibana*\"],\"privileges\":[\"delete_index\",\"view_index_metadata\"],\"allow_restricted_indices\":true}]}"
+    adm -X PUT "$U/_security/user/$T" -d "{\"password\":\"$P\",\"roles\":[\"$R\"]}"
+    for idx in "$@"; do
+      printf "  index %s : " "$idx"; printf "user = \"%s:%s\"\n" "$T" "$P" | curl -s -K - -X DELETE "$U/$idx"; echo
+    done
+    adm -X DELETE "$U/_security/user/$T"; adm -X DELETE "$U/_security/role/$R"' _ "${KIDX[@]}"
+fi
 printf '  modèle logs-mam : '; es DELETE "/_index_template/logs-mam"; echo
 printf '  politique mam-logs : '; es DELETE "/_ilm/policy/mam-logs"; echo
 echo "Index de recherche après nettoyage (doit être inchangé) :"
