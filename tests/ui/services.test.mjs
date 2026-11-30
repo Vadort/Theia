@@ -945,3 +945,36 @@ test('connexion : identifiant envoyé dans « username »', async () => {
   await api.login('monteur01', 'pw');
   assert.deepEqual(JSON.parse(calls[0].init.body), { username: 'monteur01', password: 'pw' });
 });
+
+test('sélection multiple : état de « tout sélectionner », élagage, compte-rendu sans faux succès', async () => {
+  const { pruneSelection, runEach, selectionState, summarizeBulk } = await import('../../mam/ui/static/js/bulk.js');
+  const set = new Set(['a', 'b', 'z']);
+  assert.equal(selectionState(['a', 'b', 'c'], new Set()), 'none');
+  assert.equal(selectionState(['a', 'b', 'c'], set), 'some');
+  assert.equal(selectionState(['a', 'b'], set), 'all');
+  assert.deepEqual([...pruneSelection(set, ['a', 'c'])], ['a']);            // élément disparu de la liste : décoché
+  const ok = summarizeBulk({ succeeded: ['1', '2'], failed: [] }, { verb: 'supprimé', one: 'média', many: 'médias' });
+  assert.deepEqual([ok.kind, ok.text], ['ok', '2 médias supprimés.']);
+  const part = summarizeBulk({ succeeded: ['1'], failed: [{ id: '2', status: 403, detail: 'droit insuffisant' }] },
+    { verb: 'supprimé', one: 'média', many: 'médias', nameOf: (id) => `« m${id} »` });
+  assert.equal(part.kind, 'error');
+  assert.equal(part.text, 'Opération partielle : 1 média supprimé, 1 échec.');
+  assert.deepEqual(part.reasons, ['« m2 » : droit insuffisant']);
+  const none = summarizeBulk({ succeeded: [], failed: [{ id: 'x', detail: 'introuvable' }] }, { verb: 'supprimé', one: 'compte', many: 'comptes' });
+  assert.equal(none.text, 'Aucun élément supprimé : 1 échec.');
+  const moved = summarizeBulk({ succeeded: ['1', '2'], failed: [] }, { verb: 'classé', where: ' dans « Rushes »', one: 'média', many: 'médias' });
+  assert.equal(moved.text, '2 médias classés dans « Rushes ».');
+  const ran = await runEach(['a', 'b', 'c'], async (id) => { if (id === 'b') { const e = new Error('refusé'); e.status = 403; throw e; } });
+  assert.deepEqual(ran, { succeeded: ['a', 'c'], failed: [{ id: 'b', status: 403, detail: 'refusé' }] });   // l'échec n'arrête pas la suite
+});
+
+test('suppression groupée : un seul appel POST avec les identifiants', async () => {
+  const { impl, calls } = fakeFetch({
+    'POST /assets/delete': () => ({ body: { requested: 2, succeeded: ['a'], failed: [{ id: 'b', status: 403, detail: 'x' }] } }),
+    'POST /users/delete': () => ({ body: { requested: 1, succeeded: ['u'], failed: [] } }),
+  });
+  const api = createApi({ storage: memoryStorage(), fetchImpl: impl });
+  assert.equal((await api.deleteAssets(['a', 'b'])).failed.length, 1);
+  await api.deleteUsers(['u']);
+  assert.deepEqual(calls.map((c) => [c.init.method, JSON.parse(c.init.body)]), [['POST', { ids: ['a', 'b'] }], ['POST', { ids: ['u'] }]]);
+});

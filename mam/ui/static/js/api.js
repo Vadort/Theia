@@ -193,6 +193,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     createUser: (body) => request('POST', '/users', { json: body }),
     updateUser: (id, body) => request('PATCH', `/users/${id}`, { json: body }),
     deleteUser: (id) => request('DELETE', `/users/${id}`),
+    deleteUsers: (ids) => request('POST', '/users/delete', { json: { ids } }),
     tokens: () => request('GET', '/tokens'),
     createToken: (body) => request('POST', '/tokens', { json: body }),
     revokeToken: (id) => request('DELETE', `/tokens/${id}`),
@@ -251,6 +252,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     regenerateDerivative: (id, kind, replace = false) =>
       request('POST', `/assets/${id}/derivatives/${kind}/regenerate`, { json: { replace } }),
     deleteAsset: (id) => request('DELETE', `/assets/${id}`),
+    deleteAssets: (ids) => request('POST', '/assets/delete', { json: { ids } }),
     upload,
     /** /ready est public : 200 ou 503 ont tous deux un corps utile. */
     async ready() {

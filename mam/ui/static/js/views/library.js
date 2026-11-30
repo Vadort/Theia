@@ -3,7 +3,8 @@
 // navigation au clavier (↑ ↓ sélection, Entrée ouvre la fiche, Échap ferme l'aperçu), glisser-déposer
 // vers un dossier. Pagination, filtres et tri côté serveur (API) ; droits revérifiés par l'API.
 import { mediaUrl } from '../api.js';
-import { announce, errorState, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { announce, confirmDialog, errorState, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { failureDetails, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox, selectionState, summarizeBulk } from '../bulk.js';
 import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, mediaTypeLabel, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
@@ -326,6 +327,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
     } else if (e.key === 'Enter' && inRow && e.target === inRow) {
       e.preventDefault();
       navigate(`/assets/${inRow.dataset.asset}`);
+    } else if (e.key === ' ' && inRow && e.target === inRow) {          // Espace : cocher / décocher la ligne
+      e.preventDefault();
+      sel.toggle(inRow.dataset.asset, !checked.has(inRow.dataset.asset));
     } else if (e.key === 'Escape' && !pane.hidden) {
       e.preventDefault();
       const i = selected;
@@ -359,7 +363,67 @@ export async function render({ api, state, params, main, signal, navigate }) {
     renderResults(data);
   };
 
+  // --- Sélection multiple et actions groupées (page affichée) ---
+  const checked = new Set();
+  const bulkHost = h('div', { hidden: true });
+  const bulkMsg = h('div', { 'aria-live': 'polite' });
+  const nameOf = (id) => `« ${items.find((a) => a.id === id)?.title ?? id} »`;
+  const sel = {
+    isChecked: (id) => checked.has(id),
+    toggle(id, on) { if (on) checked.add(id); else checked.delete(id); this.refresh(); },
+    setAll(on) { for (const a of items) { if (on) checked.add(a.id); else checked.delete(a.id); } this.refresh(); },
+    refresh() {
+      for (const box of results.querySelectorAll('.row-check[data-id]')) box.checked = checked.has(box.dataset.id);
+      const all = results.querySelector('.row-check[data-all]');
+      if (all) { const st = selectionState(items.map((a) => a.id), checked); all.checked = st === 'all'; all.indeterminate = st === 'some'; }
+      drawBulk();
+    },
+  };
+  function report(result, verb, where = '') {
+    const { kind, text, reasons } = summarizeBulk(result, { verb, where, one: 'média', many: 'médias', nameOf });
+    replace(bulkMsg, h('p', { class: `form-msg form-msg-${kind === 'ok' ? 'ok' : 'error'}`, role: kind === 'ok' ? 'status' : 'alert' }, text), failureDetails(reasons));
+    announce(text);
+  }
+  function drawBulk() {
+    const chosen = items.filter((a) => checked.has(a.id));
+    const deletable = chosen.filter((a) => can(folderById(a.folder_id)?.rights, 'delete'));
+    const targets = state.folders.filter((f) => chosen.length && chosen.every((a) => canMoveTo(a, f, state.folders)))
+      .map((f) => ({ f, label: folderPath(state.folders, f.id).map((x) => x.name).join(' › ') })).sort((x, y) => x.label.localeCompare(y.label, 'fr'));
+    const target = h('select', { id: 'bulk-move-target', 'aria-label': 'Dossier de destination', disabled: !targets.length },
+      targets.length ? targets.map(({ f, label }) => h('option', { value: f.id }, label)) : h('option', {}, 'Aucun dossier possible'));
+    renderBulkBar(bulkHost, { count: chosen.length, noun: 'média', onClear: () => { checked.clear(); sel.refresh(); },
+      actions: [
+        h('span', { class: 'bulk-move' }, target, h('button', { type: 'button', class: 'btn btn-small requires-online', disabled: !targets.length,
+          title: targets.length ? null : 'Aucun dossier où vous pouvez classer tous ces médias (droit Modification sur les dossiers d’origine et de destination).',
+          onclick: async (e) => {
+            const btn = e.currentTarget; btn.disabled = true;
+            const dest = folderById(target.value);
+            const result = await runEach(chosen.map((a) => a.id), (id) => api.moveAsset(id, dest.id));
+            report(result, 'classé', ` dans « ${dest.name} »`);
+            checked.clear(); await load();
+          } }, 'Déplacer')),
+        h('button', { type: 'button', class: 'btn btn-danger btn-small requires-online', disabled: !deletable.length,
+          title: deletable.length ? null : 'Droit de suppression absent sur les dossiers de ces médias.',
+          onclick: async () => {
+            const refused = chosen.length - deletable.length;
+            const ok = await confirmDialog({ title: `Supprimer ${chosen.length} média${chosen.length > 1 ? 's' : ''} ?`, confirmLabel: `Supprimer ${chosen.length} média${chosen.length > 1 ? 's' : ''}`,
+              message: 'Suppression définitive : fiche, vignette, proxy, format pivot et fichier original déposé dans Theia.',
+              consequences: [
+                `${chosen.length} média${chosen.length > 1 ? 's sélectionnés' : ' sélectionné'} sur cette page.`,
+                refused ? `${refused} sans droit de suppression : ${refused > 1 ? 'ils seront refusés' : 'il sera refusé'} et ${refused > 1 ? 'resteront' : 'restera'} en place.` : null,
+                'Les fichiers indexés sur un stockage réseau (SMB/NFS) ne sont pas supprimés de ce stockage.',
+                'Cette action est irréversible.'].filter(Boolean) });
+            if (!ok) return;
+            let result;
+            try { result = await api.deleteAssets(chosen.map((a) => a.id)); } catch (err) { formMessage(bulkMsg, 'error', `Suppression impossible : ${err.message}`); return; }
+            report(result, 'supprimé');
+            checked.clear(); await load();
+          } }, `Supprimer${deletable.length ? ` (${deletable.length})` : ''}…`),
+      ] });
+  }
+
   function renderResults(data) {
+    pruneSelection(checked, data.items.map((a) => a.id));
     const info = pageInfo(data.total, PAGE_SIZE, (page - 1) * PAGE_SIZE);
     const filtered = Boolean(params.q || params.type || params.status || hasMetaFilters(params));
     const count = data.total >= 10000 ? 'Plus de 10 000 médias' : `${data.total} média${data.total > 1 ? 's' : ''}`;
@@ -394,7 +458,12 @@ export async function render({ api, state, params, main, signal, navigate }) {
       attachAssetMenu(el, () => assetMenuItems({ api, asset: a, folder: folderById(a.folder_id), host: moveMsg, navigate }), a);
       return el;
     };
-    children.push(view === 'grid' ? gridView(data.items, token, decorate) : listView(data.items, decorate, token));
+    if (view === 'grid') {
+      children.push(h('div', { class: 'grid-select' }, h('label', {},
+        selectAllCheckbox('Sélectionner tous les médias de la page', selectionState(data.items.map((a) => a.id), checked), (on) => sel.setAll(on)), ' Tout sélectionner (page)')));
+    }
+    children.push(bulkMsg, bulkHost);
+    children.push(view === 'grid' ? gridView(data.items, token, decorate, sel) : listView(data.items, decorate, token, sel));
     if (info.pages > 1) {
       children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },
         h('button', { type: 'button', class: 'btn', disabled: !info.hasPrev, onclick: () => navigate('/library', { ...params, page: page - 1 }) }, '← Précédente'),
@@ -405,6 +474,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       children.push(h('p', { class: 'help' }, 'Classer : glissez un média sur un dossier de l’arborescence (droit « Modification » sur les deux dossiers). Sans souris : « Déplacer vers » sur la fiche du média.'));
     }
     replace(results, ...children);
+    sel.refresh();
     announce(`${count} trouvé${data.total > 1 ? 's' : ''}.`);
   }
 
@@ -424,12 +494,21 @@ function thumbFor(a, token) {
   return box;
 }
 
-function listView(items, decorate = (el) => el, token = null) {
+function checkCell(sel, a, tag = 'td') {
+  if (!sel) return null;
+  const box = rowCheckbox(`Sélectionner « ${a.title} »`, sel.isChecked(a.id), (on) => sel.toggle(a.id, on));
+  box.dataset.id = a.id;
+  return h(tag, { class: 'check-cell' }, box);
+}
+
+function listView(items, decorate = (el) => el, token = null, sel = null) {
+  const allBox = sel ? selectAllCheckbox('Sélectionner tous les médias de la page', 'none', (on) => sel.setAll(on)) : null;
   return h('div', { class: 'table-wrap' }, h('table', { class: 'media-table' },
-    h('caption', { class: 'visually-hidden' }, 'Médias (↑ ↓ pour l’aperçu, Entrée pour ouvrir la fiche)'),
-    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Titre'), h('th', { scope: 'col' }, 'Type'), h('th', { scope: 'col' }, 'Statut'),
+    h('caption', { class: 'visually-hidden' }, 'Médias (↑ ↓ pour l’aperçu, Espace pour cocher, Entrée pour ouvrir la fiche)'),
+    h('thead', {}, h('tr', {}, sel ? h('th', { scope: 'col', class: 'check-cell' }, allBox) : null, h('th', { scope: 'col' }, 'Titre'), h('th', { scope: 'col' }, 'Type'), h('th', { scope: 'col' }, 'Statut'),
       h('th', { scope: 'col', class: 'num' }, 'Durée'), h('th', { scope: 'col', class: 'num' }, 'Taille'), h('th', { scope: 'col' }, 'Déposé le'))),
     h('tbody', {}, items.map((a, i) => decorate(h('tr', { 'data-asset': a.id, 'aria-label': `${a.title}, ${statusLabel(a.status)}` },
+      checkCell(sel, a),
       h('td', {}, h('div', { class: 'media-title' }, thumbFor(a, token),
         h('div', { class: 'truncate' }, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono truncate' }, a.filename)))),
       h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status)),
@@ -437,7 +516,7 @@ function listView(items, decorate = (el) => el, token = null) {
       h('td', { class: 'num' }, formatDate(a.created_at))), a, i)))));
 }
 
-function gridView(items, token = null, decorate = (el) => el) {
+function gridView(items, token = null, decorate = (el) => el, sel = null) {
   return h('ul', { class: 'grid' }, items.map((a, i) => {
     const type = mediaTypeLabel(a.mime_type);
     const symbol = icon(TYPE_ICON[type] || 'empty', { size: 28 });
@@ -451,6 +530,7 @@ function gridView(items, token = null, decorate = (el) => el) {
     }
     if (a.duration_seconds) thumb.append(h('span', { class: 'duration' }, formatClock(a.duration_seconds)));
     return decorate(h('li', { 'data-asset': a.id, 'aria-label': `${a.title}, ${statusLabel(a.status)}` }, h('div', { class: 'card tile' },
+      sel ? h('span', { class: 'tile-check' }, checkCell(sel, a, 'span')) : null,
       thumb,
       h('a', { class: 'tile-title', href: `#/assets/${a.id}` }, a.title),
       h('span', { class: 'tile-meta' }, h('span', {}, `${type} · ${formatBytes(a.size_bytes)}`), statusBadge(a.status)))), a, i);

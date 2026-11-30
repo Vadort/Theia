@@ -85,10 +85,10 @@ await step('Premier démarrage : configuration initiale → premier administrate
   assert(st === false, 'configuration toujours ouverte');
   await click('Se déconnecter');
 });
-await step('Accès sans session → page de connexion, focus sur l’e-mail', async () => {
+await step('Accès sans session → page de connexion, focus sur l’identifiant', async () => {
   await go('#/');
   await waitFor('location.hash.startsWith("#/login")', 'redirection');
-  await waitFor('document.activeElement?.name === "email"', 'focus e-mail');
+  await waitFor('document.activeElement?.name === "username"', 'focus identifiant');
   // Identité Theia : titre de l'onglet, volet de présentation, titre et champs étiquetés, aucune ancienne appellation
   assert(await js('document.title') === 'Connexion — Theia', `titre de l’onglet : ${await js('document.title')}`);
   assert(await js('document.querySelector(".auth-hero .auth-name")?.textContent === "Theia" && Boolean(document.querySelector(".auth-hero svg.logo"))'), 'identité Theia absente');
@@ -1211,6 +1211,74 @@ await step('Documentation de l’API : Swagger UI servie par l’API (sans CDN),
     await send('browsingContext.navigate', { context, url: `${BASE}/`, wait: 'complete' });
     await waitFor('document.querySelector("h1")', 'retour à l’interface');
   }
+});
+await step('Sélection multiple : médias (tout sélectionner, barre d’actions, suppression groupée confirmée avec le nombre), comptes, mobile', async () => {
+  const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session"), "Content-Type": "application/json"}}';
+  // Deux médias jetables, importés pour ce test.
+  const ids = [];
+  for (const t of ['lot-a', 'lot-b']) {
+    ids.push(await js(`(async () => { const fd = new FormData(); fd.append('title', '${t}'); fd.append('file', new Blob(['x'], {type: 'video/mp4'}), '${t}.mp4');
+      const r = await fetch('/assets', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}, body: fd}); return (await r.json()).id; })()`));
+  }
+  await go('#/library?q=lot&view=list');
+  await waitFor(`document.querySelectorAll('.row-check[data-id]').length >= 2 && document.querySelector('.row-check[data-id="${ids[0]}"]')`, 'cases par ligne');
+  assert(await js('document.querySelector(".bulk-bar")?.hidden !== false'), 'barre visible sans sélection');
+  await js(`document.querySelector('.row-check[data-id="${ids[0]}"]').click(); true`);
+  await waitFor('document.querySelector(".bulk-bar:not([hidden])")?.innerText.includes("1 média sélectionné")', 'barre après une case');
+  assert(await js('document.querySelector(".row-check[data-all]").indeterminate'), 'tout sélectionner : état intermédiaire');
+  await js('document.querySelector(".row-check[data-all]").click(); true');
+  const n = await js('document.querySelectorAll(".row-check[data-id]").length');
+  await waitFor(`document.querySelector(".bulk-bar").innerText.includes("${n} médias sélectionnés")`, 'tout sélectionné');
+  await js('document.querySelector(".row-check[data-all]").click(); true');
+  await waitFor('document.querySelector(".bulk-bar").hidden', 'tout désélectionné');
+  // Espace sur une ligne : cochée ; puis la seconde par sa case.
+  await js(`(() => { const tr = document.querySelector('tr[data-asset="${ids[0]}"]'); tr.focus(); tr.dispatchEvent(new KeyboardEvent('keydown', {key: ' ', bubbles: true})); return true; })()`);
+  await js(`document.querySelector('.row-check[data-id="${ids[1]}"]').click(); true`);
+  await waitFor('document.querySelector(".bulk-bar").innerText.includes("2 médias sélectionnés")', 'deux médias cochés (Espace + case)');
+  await shot('16-selection-multiple-medias');
+  await click('Supprimer (2)…');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Supprimer 2 médias")', 'confirmation avec le nombre');
+  await click('Annuler', 'dialog button');
+  await waitFor('!document.querySelector("dialog[open]")', 'annulé');
+  assert(await js(`fetch('/assets/${ids[0]}', ${auth}).then(r => r.status)`) === 200, 'supprimé malgré l’annulation');
+  await click('Supprimer (2)…');
+  await waitFor('document.querySelector("dialog[open]")', 'confirmation 2');
+  await click('Supprimer 2 médias', 'dialog button');
+  await waitFor('document.querySelector(".results")?.innerText.includes("2 médias supprimés")', 'compte-rendu');
+  await waitFor(`!document.querySelector('tr[data-asset="${ids[0]}"]') && document.querySelector(".bulk-bar").hidden`, 'liste actualisée, sélection vidée');
+  for (const id of ids) assert(await js(`fetch('/assets/${id}', ${auth}).then(r => r.status)`) === 404, 'média toujours présent');
+  // Comptes : son propre compte n'est pas sélectionnable ; suppression groupée avec confirmation saisie.
+  const made = [];
+  for (const u of ['lot-un', 'lot-deux']) {
+    made.push(await js(`fetch('/users', {method: 'POST', ...${auth}, body: JSON.stringify({username: '${u}', password: 'mot de passe initial 9'})}).then(r => r.json()).then(u => u.id)`));
+  }
+  const me = await js(`fetch('/auth/me', ${auth}).then(r => r.json()).then(u => u.id)`);
+  await go('#/admin/users');
+  await waitFor(`document.querySelector('.row-check[data-id="${made[0]}"]')`, 'cases des comptes');
+  assert(await js(`document.querySelector('.row-check[data-id="${me}"]').disabled`), 'son propre compte sélectionnable');
+  await fill('#user-search', 'lot-');
+  await waitFor('document.querySelectorAll("tbody tr").length === 2', 'filtre');
+  await js('document.querySelector(".row-check[data-all]").click(); true');
+  await waitFor('document.querySelector(".bulk-bar:not([hidden])")?.innerText.includes("2 comptes sélectionnés")', 'comptes sélectionnés');
+  await shot('17-selection-multiple-comptes');
+  await click('Supprimer (2)…');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Supprimer définitivement 2 comptes")', 'confirmation comptes');
+  await fill('dialog[open] input[type=text]', 'SUPPRIMER');
+  await click('Supprimer 2 comptes', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("2 comptes supprimés")', 'comptes supprimés');
+  const left = await js(`fetch('/users', ${auth}).then(r => r.json()).then(l => l.filter(u => u.username.startsWith('lot-')).length)`);
+  assert(left === 0, 'comptes toujours présents');
+  // Mobile : barre d'actions en bas de l'écran, sans défilement horizontal.
+  await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
+  await fill('#user-search', '');
+  await waitFor('document.querySelectorAll(".row-check[data-id]:not([disabled])").length >= 1', 'comptes (mobile)');
+  await js('document.querySelector(".row-check[data-id]:not([disabled])").click(); true');
+  await waitFor('document.querySelector(".bulk-bar:not([hidden])")', 'barre (mobile)');
+  assert(await js('(() => { const r = document.querySelector(".bulk-bar").getBoundingClientRect(); return getComputedStyle(document.querySelector(".bulk-bar")).position === "fixed" && Math.abs(r.bottom - window.innerHeight) < 2; })()'), 'barre non fixée en bas sur mobile');
+  assert(await js('document.documentElement.scrollWidth <= window.innerWidth'), 'défilement horizontal sur mobile');
+  await shot('18-selection-multiple-mobile');
+  await click('Tout désélectionner');
+  await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
 });
 await step('Mobile (390 px) : menu repliable accessible', async () => {
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });

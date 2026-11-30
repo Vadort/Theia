@@ -5,6 +5,7 @@ import { announce, busy, closeContextMenu, confirmDialog, errorState, field, for
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
 import { USERNAME_HELP, formatDate, isEmail, usernameError } from '../format.js';
 import { icon } from '../icons.js';
+import { failureDetails, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox, selectionState, summarizeBulk } from '../bulk.js';
 
 // --- Logique sans DOM (testée dans tests/ui) ---------------------------------------------------------------
 
@@ -60,6 +61,10 @@ export async function render({ api, state, main }) {
   const msg = h('div', { 'aria-live': 'polite' });
   const chipsHost = h('div');
   const listHost = h('div', {}, loadingState('Chargement des comptes…'));
+  // Sélection multiple (comptes affichés ; son propre compte n'est jamais sélectionnable).
+  const checked = new Set();
+  const bulkHost = h('div', { hidden: true });
+  const bulkMsg = h('div', { 'aria-live': 'polite' });
   const search = h('input', { type: 'search', id: 'user-search', placeholder: 'Identifiant, e-mail ou groupe…', autocomplete: 'off',
     'aria-controls': 'users-table' });
   search.addEventListener('input', () => { view.query = search.value; draw(); });
@@ -75,7 +80,7 @@ export async function render({ api, state, main }) {
       h('a', { href: '#/admin/groups' }, 'Groupes'), '.')),
   msg,
   h('div', { class: 'toolbar', role: 'search' }, h('label', { for: search.id }, icon('search', { size: 16 }), 'Rechercher'), search),
-  chipsHost, listHost,
+  chipsHost, bulkMsg, bulkHost, listHost,
   h('p', { class: 'help' }, 'Clic droit sur une ligne, ou touche Menu / Maj+F10 quand elle a le focus, pour ses actions ; elles sont aussi dans le bouton « Actions ».'),
   h('details', { class: 'card rules' }, h('summary', {}, 'Désactiver ou supprimer ?'), h('ul', {},
     h('li', {}, 'Désactiver : la personne ne peut plus se connecter, ses sessions sont fermées et ses tokens refusés ; tout est conservé et revient à la réactivation.'),
@@ -100,16 +105,26 @@ export async function render({ api, state, main }) {
     if (!view.users.length) { replace(listHost, stateBox({ kind: 'empty', title: 'Aucun compte' })); return; }
     const shown = filterUsers(view.users, view);
     if (!shown.length) {
+      checked.clear();
+      renderBulkBar(bulkHost, { count: 0 });
       replace(listHost, stateBox({ kind: 'empty', title: 'Aucun compte ne correspond',
         message: 'Modifiez la recherche ou choisissez un autre filtre.',
         actions: [h('button', { type: 'button', class: 'btn', onclick: () => { view.query = ''; view.filter = 'all'; search.value = ''; draw(); } }, 'Tout afficher')] }));
       return;
     }
     const activeAdmins = view.users.filter((u) => u.is_admin && u.is_active).length;
+    const selectable = shown.filter((u) => u.id !== state.me.id).map((u) => u.id);
+    pruneSelection(checked, selectable);
+    const allBox = selectAllCheckbox('Sélectionner tous les comptes affichés', selectionState(selectable, checked), (on) => {
+      for (const id of selectable) { if (on) checked.add(id); else checked.delete(id); }
+      draw();
+    });
     replace(listHost, h('div', { class: 'table-wrap' }, h('table', { id: 'users-table', class: 'users-table' },
       h('caption', {}, `${shown.length} compte${shown.length > 1 ? 's' : ''}${shown.length !== view.users.length ? ` sur ${view.users.length}` : ''}`),
-      h('thead', {}, h('tr', {}, ['Compte', 'État', 'Rôle global', 'Groupes', 'Dernière connexion', 'Créé le', 'Actions'].map((c) => h('th', { scope: 'col' }, c)))),
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col', class: 'check-cell' }, allBox),
+        ['Compte', 'État', 'Rôle global', 'Groupes', 'Dernière connexion', 'Créé le', 'Actions'].map((c) => h('th', { scope: 'col' }, c)))),
       h('tbody', {}, shown.map((u) => row(u, activeAdmins))))));
+    drawBulk(shown);
     if (view.highlight) {
       listHost.querySelector(`tr[data-user="${view.highlight}"]`)?.focus();
       view.highlight = null;
@@ -124,7 +139,14 @@ export async function render({ api, state, main }) {
     const menuBtn = h('button', { type: 'button', class: 'btn btn-small', 'aria-haspopup': 'menu', 'data-actions': u.id,
       'aria-label': `Actions pour ${u.username}`, onclick: (e) => openMenu(menuAnchor(e.currentTarget), e.currentTarget) },
     'Actions', icon('menu', { size: 14 }));
-    const tr = h('tr', { tabindex: '-1', 'data-user': u.id, class: u.is_active ? null : 'is-muted' },
+    const box = rowCheckbox(`Sélectionner ${u.username}`, checked.has(u.id), (on) => {
+      if (on) checked.add(u.id); else checked.delete(u.id);
+      draw();
+      listHost.querySelector(`.row-check[data-id="${u.id}"]`)?.focus();
+    }, { disabled: self, title: self ? 'Votre propre compte ne peut pas faire partie d’une action groupée.' : null });
+    box.dataset.id = u.id;
+    const tr = h('tr', { tabindex: '-1', 'data-user': u.id, class: [u.is_active ? null : 'is-muted', checked.has(u.id) ? 'is-checked' : null].filter(Boolean).join(' ') || null },
+      h('td', { class: 'check-cell' }, box),
       h('th', { scope: 'row' }, h('span', { class: 'user-email' }, u.username), self ? [' ', h('span', { class: 'badge badge-plain' }, 'Vous')] : null,
         u.email && u.email !== u.username ? h('div', { class: 'help' }, u.email) : null),
       h('td', {}, h('span', { class: `badge badge-${u.is_active ? 'ok' : 'error'}` }, u.is_active ? 'Actif' : 'Désactivé'),
@@ -139,6 +161,49 @@ export async function render({ api, state, main }) {
       if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); openMenu(menuAnchor(tr), tr); }
     });
     return tr;
+  }
+
+  function bulkReport(result, verb) {
+    const nameOf = (id) => view.users.find((x) => x.id === id)?.username ?? id;
+    const { kind, text, reasons } = summarizeBulk(result, { verb, one: 'compte', many: 'comptes', nameOf });
+    replace(bulkMsg, h('p', { class: `form-msg form-msg-${kind === 'ok' ? 'ok' : 'error'}`, role: kind === 'ok' ? 'status' : 'alert' }, text), failureDetails(reasons));
+    announce(text);
+  }
+
+  function drawBulk(shown) {
+    const chosen = shown.filter((u) => checked.has(u.id));
+    const toDisable = chosen.filter((u) => u.is_active);
+    const toEnable = chosen.filter((u) => !u.is_active);
+    const after = async () => { checked.clear(); await load(); };
+    renderBulkBar(bulkHost, { count: chosen.length, noun: 'compte', onClear: () => { checked.clear(); draw(); },
+      actions: [
+        h('button', { type: 'button', class: 'btn btn-small requires-online', disabled: !toDisable.length, onclick: async () => {
+          const ok = await confirmDialog({ title: `Désactiver ${toDisable.length} compte${toDisable.length > 1 ? 's' : ''} ?`, confirmLabel: 'Désactiver',
+            consequences: ['Leurs sessions sont fermées immédiatement et leurs tokens refusés.', 'Droits, groupes et historique sont conservés : la réactivation les rétablit.'] });
+          if (!ok) return;
+          bulkReport(await runEach(toDisable.map((u) => u.id), (id) => api.updateUser(id, { is_active: false })), 'désactivé');
+          await after();
+        } }, `Désactiver${toDisable.length ? ` (${toDisable.length})` : ''}`),
+        h('button', { type: 'button', class: 'btn btn-small requires-online', disabled: !toEnable.length, onclick: async () => {
+          bulkReport(await runEach(toEnable.map((u) => u.id), (id) => api.updateUser(id, { is_active: true })), 'réactivé');
+          await after();
+        } }, `Réactiver${toEnable.length ? ` (${toEnable.length})` : ''}`),
+        h('button', { type: 'button', class: 'btn btn-danger btn-small requires-online', onclick: async () => {
+          const n = chosen.length;
+          const admins = chosen.filter((u) => u.is_admin).length;
+          const ok = await typedConfirmDialog({ title: `Supprimer définitivement ${n} compte${n > 1 ? 's' : ''} ?`,
+            message: 'Action irréversible. Pour seulement couper l’accès en gardant tout, choisissez plutôt « Désactiver ».',
+            consequences: [`${n} compte${n > 1 ? 's' : ''} : ${chosen.slice(0, 8).map((u) => u.username).join(', ')}${n > 8 ? '…' : ''}.`,
+              admins ? `${admins} administrateur${admins > 1 ? 's' : ''} parmi eux ; le dernier administrateur actif est toujours conservé.` : null,
+              'Sessions, tokens, accès directs et appartenances aux groupes sont effacés ; médias et journal d’audit conservés.'].filter(Boolean),
+            word: 'SUPPRIMER', confirmLabel: `Supprimer ${n} compte${n > 1 ? 's' : ''}` });
+          if (!ok) return;
+          let result;
+          try { result = await api.deleteUsers(chosen.map((u) => u.id)); } catch (err) { formMessage(bulkMsg, 'error', `Suppression impossible : ${err.message}`); return; }
+          bulkReport(result, 'supprimé');
+          await after();
+        } }, `Supprimer (${chosen.length})…`),
+      ] });
   }
 
   async function update(u, body, success) {

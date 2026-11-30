@@ -10,6 +10,7 @@ from sqlalchemy import delete, exists, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
 from mam.api.deps import (audit_event, client_ip, get_db, get_login_limiter, get_principal,
                           get_session_principal, require_admin, require_user_admin)
 from mam.auth import (LoginLimiter, Principal, TooManyAttempts, authenticate, check_password_policy,
@@ -320,12 +321,9 @@ def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_
     return user
 
 
-@users_router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_user(user_id: uuid.UUID, admin: Annotated[Principal, Depends(require_admin)],
-                db: Annotated[Session, Depends(get_db)]) -> Response:
-    """Supprime définitivement un compte : ses sessions, tokens d'API, accès directs aux dossiers et appartenances aux
-    groupes sont supprimés ; les médias qu'il a importés sont conservés (sans auteur) ; le journal d'audit garde la
-    trace de ses actions. Impossible de supprimer son propre compte (400) ou le dernier administrateur actif (409)."""
+def _delete_user(db: Session, admin: Principal, user_id: uuid.UUID) -> None:
+    """Suppression définitive d'un compte (garde-fous, nettoyage, audit) : commune à DELETE /users/{id} et à la
+    suppression groupée."""
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "utilisateur introuvable")
@@ -346,7 +344,25 @@ def delete_user(user_id: uuid.UUID, admin: Annotated[Principal, Depends(require_
     db.commit()
     audit_event(db, "user_deleted", user_id=str(admin.user.id), target_type="user", target_id=str(user_id),
                 was_admin=was_admin)
+
+
+@users_router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(user_id: uuid.UUID, admin: Annotated[Principal, Depends(require_admin)],
+                db: Annotated[Session, Depends(get_db)]) -> Response:
+    """Supprime définitivement un compte : ses sessions, tokens d'API, accès directs aux dossiers et appartenances aux
+    groupes sont supprimés ; les médias qu'il a importés sont conservés (sans auteur) ; le journal d'audit garde la
+    trace de ses actions. Impossible de supprimer son propre compte (400) ou le dernier administrateur actif (409)."""
+    _delete_user(db, admin, user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@users_router.post("/users/delete", response_model=BulkResultOut)
+def delete_users(body: BulkIdsIn, admin: Annotated[Principal, Depends(require_admin)],
+                 db: Annotated[Session, Depends(get_db)]) -> BulkResultOut:
+    """Suppression groupée : chaque compte est traité comme par `DELETE /users/{id}`, l'un après l'autre (le
+    dernier administrateur actif reste protégé même s'il fait partie de la sélection, son propre compte est refusé).
+    Réponse 200 : réussites, et pour chaque échec le code et la raison."""
+    return run_bulk(db, body.ids, lambda item: _delete_user(db, admin, item))
 
 
 @users_router.patch("/users/{user_id}", response_model=UserOut)

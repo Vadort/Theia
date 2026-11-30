@@ -9,6 +9,7 @@ import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
 import { folderById, refreshFolders } from '../store.js';
 import { icon } from '../icons.js';
 import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
+import { failureDetails, selectAllCheckbox, selectionState, summarizeBulk } from '../bulk.js';
 
 const PAGE = 100;
 
@@ -270,9 +271,10 @@ export async function render(ctx) {
       h('li', {}, dropTarget(h('a', { class: 'card folder-tile', href: `#/folders?id=${f.id}` },
         h('span', { class: 'folder-icon big', 'aria-hidden': 'true' }, icon('folder', { size: 34 })), h('span', {}, f.name),
         !can(f.rights, 'edit') ? h('span', { class: 'help' }, accessLabel(f)) : null), f.id)))) : null;
-    const editable = can(current.rights, 'edit');
+    const editable = can(current.rights, 'edit') || can(current.rights, 'delete');
+    const canDelete = can(current.rights, 'delete');
     const rows = items.map((a) => {
-      const box = editable ? h('input', { type: 'checkbox', 'aria-label': `Sélectionner « ${a.title} »`, checked: selected.has(a.id),
+      const box = editable ? h('input', { type: 'checkbox', class: 'row-check', 'aria-label': `Sélectionner « ${a.title} »`, checked: selected.has(a.id),
         onchange: (e) => { if (e.target.checked) selected.add(a.id); else selected.delete(a.id); drawSelection(); } }) : null;
       const tr = h('tr', { 'data-asset': a.id, tabindex: '0', 'aria-label': `« ${a.title} ». Clic droit, touche Menu ou Maj+F10 pour les actions.` },
         h('td', {}, box), h('td', {}, h('span', { 'aria-hidden': 'true' }, icon('media', { size: 15 }), ' '), h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono' }, a.filename)),
@@ -298,10 +300,29 @@ export async function render(ctx) {
       const targetsOk = state.folders.filter((f) => chosen.length && chosen.every((a) => canMoveTo(a, f, state.folders)))
         .map((f) => ({ f, label: pathLabel(f.id) })).sort((x, y) => x.label.localeCompare(y.label, 'fr'));
       const sel = h('select', { id: 'move-select', disabled: !targetsOk.length }, targetsOk.map(({ f, label }) => h('option', { value: f.id }, label)));
+      const all = contents.querySelector('.row-check[data-all]');
+      if (all) { const st = selectionState(items.map((x) => x.id), selected); all.checked = st === 'all'; all.indeterminate = st === 'some'; }
       replace(selectionBar,
         h('span', {}, chosen.length ? `${chosen.length} sélectionné${chosen.length > 1 ? 's' : ''}` : 'Cochez des médias, ou glissez-les sur un dossier.'),
         chosen.length ? [h('label', { for: sel.id }, ' Déplacer vers '), sel,
-          h('button', { type: 'button', class: 'btn btn-small requires-online', disabled: !targetsOk.length, onclick: () => move(chosen, sel.value) }, 'Déplacer')] : null);
+          h('button', { type: 'button', class: 'btn btn-small requires-online', disabled: !targetsOk.length, onclick: () => move(chosen, sel.value) }, 'Déplacer'),
+          canDelete ? h('button', { type: 'button', class: 'btn btn-danger btn-small requires-online', onclick: () => removeChosen(chosen) }, `Supprimer (${chosen.length})…`) : null,
+          h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => { selected.clear(); for (const b of contents.querySelectorAll('tbody .row-check')) b.checked = false; drawSelection(); } }, 'Tout désélectionner')] : null);
+    }
+    async function removeChosen(chosen) {
+      const n = chosen.length;
+      const ok = await confirmDialog({ title: `Supprimer ${n} média${n > 1 ? 's' : ''} de « ${current.name} » ?`, confirmLabel: `Supprimer ${n} média${n > 1 ? 's' : ''}`,
+        message: 'Suppression définitive : fiche, vignette, proxy, format pivot et fichier original déposé dans Theia.',
+        consequences: [`${n} média${n > 1 ? 's sélectionnés' : ' sélectionné'}.`, 'Les fichiers indexés sur un stockage réseau (SMB/NFS) ne sont pas supprimés de ce stockage.', 'Cette action est irréversible.'] });
+      if (!ok) return;
+      let result;
+      try { result = await api.deleteAssets(chosen.map((a) => a.id)); } catch (err) { formMessage(msg, 'error', `Suppression impossible : ${err.message}`); return; }
+      const nameOf = (id) => `« ${items.find((x) => x.id === id)?.title ?? id} »`;
+      const { kind, text, reasons } = summarizeBulk(result, { verb: 'supprimé', one: 'média', many: 'médias', nameOf });
+      replace(msg, h('p', { class: `form-msg form-msg-${kind === 'ok' ? 'ok' : 'error'}`, role: kind === 'ok' ? 'status' : 'alert' }, text), failureDetails(reasons));
+      announce(text);
+      selected.clear();
+      await loadContents();
     }
     drawSelection();
     const empty = !children.length && !items.length;
@@ -312,7 +333,11 @@ export async function render(ctx) {
       folderTiles,
       items.length ? [selectionBar, h('div', { class: 'table-wrap' }, h('table', {},
         h('caption', {}, `${data.total} média${data.total > 1 ? 's' : ''} dans ce dossier (sans les sous-dossiers)`),
-        h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, editable ? h('span', { class: 'visually-hidden' }, 'Sélection') : ''),
+        h('thead', {}, h('tr', {}, h('th', { scope: 'col', class: 'check-cell' }, editable ? selectAllCheckbox('Sélectionner tous les médias affichés', selectionState(items.map((x) => x.id), selected), (on) => {
+          for (const x of items) { if (on) selected.add(x.id); else selected.delete(x.id); }
+          for (const b of contents.querySelectorAll('tbody .row-check')) b.checked = on;
+          drawSelection();
+        }) : ''),
           ['Titre', 'Type', 'Statut'].map((c) => h('th', { scope: 'col' }, c)), h('th', { scope: 'col', class: 'num' }, 'Taille'), h('th', { scope: 'col' }, 'Déposé le'))),
         h('tbody', {}, rows))),
       items.length < data.total ? h('button', { type: 'button', class: 'btn', onclick: () => loadContents(items.length) }, `Afficher plus (${data.total - items.length} restants)`) : null] : null);

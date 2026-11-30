@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
 from mam.api.deps import audit_event, get_db, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
@@ -369,12 +370,9 @@ def set_asset_metadata(asset_id: uuid.UUID, body: MetadataIn, db: Annotated[Sess
     return asset
 
 
-@router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
-                 storage: Annotated[S3Storage, Depends(get_storage)],
-                 principal: Annotated[Principal, Depends(require_scope("delete"))]) -> Response:
-    """Supprime l'asset, ses dérivés (base) puis ses fichiers (stockage, au mieux).
-    Base d'abord : un échec de suppression S3 laisse au pire un fichier orphelin, jamais un asset sans fichier."""
+def _delete_asset(db: Session, storage: S3Storage, principal: Principal, asset_id: uuid.UUID) -> None:
+    """Suppression d'un asset (contrôle des droits, base, fichiers, audit) : commune à DELETE /assets/{id} et à la
+    suppression groupée. Lève HTTPException (404 introuvable ou sans droit de lecture, 403 sans droit de suppression)."""
     asset = _asset_for(db, principal, asset_id, Right.DELETE)
     # Un pivot qui réutilise l'original n'a pas de fichier propre.
     keys = [asset.storage_key] + [d.storage_key for d in asset.derivatives if not d.uses_original] \
@@ -396,4 +394,24 @@ def delete_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     audit_event(db, "asset_deleted", user_id=str(principal.user.id), target_type="asset", target_id=str(asset_id),
                 folder_id=str(folder_id) if folder_id else None, storage_orphans=len(orphans) or None,
                 token_id=str(principal.token.id) if principal.token else None)
+
+
+@router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                 storage: Annotated[S3Storage, Depends(get_storage)],
+                 principal: Annotated[Principal, Depends(require_scope("delete"))]) -> Response:
+    """Supprime l'asset, ses dérivés (base) puis ses fichiers (stockage, au mieux).
+    Base d'abord : un échec de suppression S3 laisse au pire un fichier orphelin, jamais un asset sans fichier."""
+    _delete_asset(db, storage, principal, asset_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/assets/delete", response_model=BulkResultOut)
+def delete_assets(body: BulkIdsIn, db: Annotated[Session, Depends(get_db)],
+                  storage: Annotated[S3Storage, Depends(get_storage)],
+                  principal: Annotated[Principal, Depends(require_scope("delete"))]) -> BulkResultOut:
+    """Suppression groupée : chaque média est traité comme par `DELETE /assets/{id}` (mêmes droits, même audit),
+    indépendamment des autres. Réponse 200 avec les réussites et, pour chaque échec, le code et la raison
+    (404 introuvable ou non visible, 403 sans droit de suppression) : une réussite partielle n'est jamais présentée
+    comme totale."""
+    return run_bulk(db, body.ids, lambda item: _delete_asset(db, storage, principal, item))
