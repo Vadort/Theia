@@ -48,9 +48,10 @@ export async function runEach(ids, fn) {
 /** Case d'une ligne ; `label` : nom accessible (« Sélectionner … »). Ne déclenche pas les actions de la ligne. */
 export function rowCheckbox(label, checked, onChange, { disabled = false, title = null } = {}) {
   const box = h('input', { type: 'checkbox', class: 'row-check', 'aria-label': label, checked, disabled, title });
-  box.addEventListener('click', (e) => e.stopPropagation());
-  box.addEventListener('keydown', (e) => e.stopPropagation());
-  box.addEventListener('change', () => onChange(box.checked));
+  // « click » (et non « change ») : l'événement porte Maj / Ctrl ; déclenché aussi par Espace sur la case.
+  box.addEventListener('click', (e) => { e.stopPropagation(); onChange(box.checked, e); });
+  // Les touches de la case ne déclenchent pas les raccourcis de la ligne, sauf Échap et Ctrl/Cmd + A (liste).
+  box.addEventListener('keydown', (e) => { if (e.key !== 'Escape' && !isSelectAll(e)) e.stopPropagation(); });
   return box;
 }
 
@@ -85,4 +86,49 @@ export function failureDetails(reasons) {
   if (!reasons.length) return null;
   return h('details', { class: 'bulk-failures', open: reasons.length <= 5 }, h('summary', {}, `Détail des échecs (${reasons.length})`),
     h('ul', {}, reasons.map((r) => h('li', {}, r))));
+}
+
+// --- Raccourcis (souris et clavier) ------------------------------------------------------------------------
+
+/** Identifiants de la plage entre `fromId` et `toId` (bornes incluses), dans l'ordre affiché ; [toId] sans ancre. */
+export function rangeIds(ids, fromId, toId) {
+  const a = ids.indexOf(fromId);
+  const b = ids.indexOf(toId);
+  if (b < 0) return [];
+  if (a < 0) return [toId];
+  return ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+}
+
+/**
+ * Applique un geste de sélection à `checked` (Set) et renvoie la nouvelle ancre.
+ * - toggle (Ctrl/Cmd + clic, Espace) : ajoute ou retire l'élément, les autres restent ;
+ * - range (Maj + clic, Maj + Espace) : ajoute la plage depuis l'ancre (dernier élément coché ou décoché) ;
+ * Les éléments hors de `ids` (masqués) ne sont jamais touchés.
+ */
+export function applySelection(checked, ids, id, { mode, anchor }) {
+  if (!ids.includes(id)) return anchor;
+  if (mode === 'range' && anchor && ids.includes(anchor)) {
+    for (const x of rangeIds(ids, anchor, id)) checked.add(x);
+    return anchor;                                 // l'ancre reste : plusieurs Maj + clic successifs ajustent la plage
+  }
+  if (checked.has(id)) checked.delete(id); else checked.add(id);
+  return id;
+}
+
+/** Geste demandé par un clic (null : clic simple, comportement habituel de la ligne). */
+export function clickMode(e) {
+  if (e.shiftKey) return 'range';
+  if (e.ctrlKey || e.metaKey) return 'toggle';
+  return null;
+}
+
+const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset']);
+
+/** Ctrl/Cmd + A dans la liste ; pas dans un champ de saisie de texte, qui garde la sélection de son contenu. */
+export function isSelectAll(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.key !== 'a' && e.key !== 'A')) return false;
+  const t = e.target;
+  if (!t) return true;
+  if (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') return false;
+  return t.tagName !== 'INPUT' || NON_TEXT_INPUTS.has((t.type || '').toLowerCase());
 }

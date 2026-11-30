@@ -9,7 +9,7 @@ import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
 import { folderById, refreshFolders } from '../store.js';
 import { icon } from '../icons.js';
 import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
-import { failureDetails, selectAllCheckbox, selectionState, summarizeBulk } from '../bulk.js';
+import { applySelection, clickMode, failureDetails, isSelectAll, selectAllCheckbox, selectionState, summarizeBulk } from '../bulk.js';
 
 const PAGE = 100;
 
@@ -51,6 +51,7 @@ export async function render(ctx) {
   const contents = h('section', { 'aria-labelledby': 'h-contents', class: 'explorer-contents' });
   let expanded = new Set(current ? folderPath(state.folders, current.id).map((f) => f.id) : []);
   let selected = new Set();
+  let anchor = null;             // dernier média coché ou décoché (point de départ de Maj + clic)
   let items = [];
   let dragged = null;            // médias en cours de glissement
   let undo = null;
@@ -180,6 +181,7 @@ export async function render(ctx) {
       } }, 'Annuler le déplacement'));
     }
     selected = new Set();
+    anchor = null;
     await loadContents();
   }
 
@@ -274,13 +276,26 @@ export async function render(ctx) {
     const editable = can(current.rights, 'edit') || can(current.rights, 'delete');
     const canDelete = can(current.rights, 'delete');
     const rows = items.map((a) => {
-      const box = editable ? h('input', { type: 'checkbox', class: 'row-check', 'aria-label': `Sélectionner « ${a.title} »`, checked: selected.has(a.id),
-        onchange: (e) => { if (e.target.checked) selected.add(a.id); else selected.delete(a.id); drawSelection(); } }) : null;
-      const tr = h('tr', { 'data-asset': a.id, tabindex: '0', 'aria-label': `« ${a.title} ». Clic droit, touche Menu ou Maj+F10 pour les actions.` },
+      const box = editable ? h('input', { type: 'checkbox', class: 'row-check', 'data-id': a.id, 'aria-label': `Sélectionner « ${a.title} »`, checked: selected.has(a.id),
+        onclick: (e) => {                     // Maj + clic sur la case : plage depuis l'ancre
+          if (e.shiftKey && anchor) gesture(a.id, 'range');
+          else { if (e.target.checked) selected.add(a.id); else selected.delete(a.id); anchor = a.id; drawSelection(); }
+        } }) : null;
+      const tr = h('tr', { 'data-asset': a.id, tabindex: '0', class: selected.has(a.id) ? 'is-checked' : null, 'aria-label': `« ${a.title} ». Clic droit, touche Menu ou Maj+F10 pour les actions.` },
         h('td', {}, box), h('td', {}, h('span', { 'aria-hidden': 'true' }, icon('media', { size: 15 }), ' '), h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono' }, a.filename)),
         h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status)), h('td', { class: 'num' }, formatBytes(a.size_bytes)), h('td', {}, formatDate(a.created_at)));
       attachAssetMenu(tr, () => assetMenuItems({ api, asset: a, folder: current, host: msg, navigate }), a);
       if (editable) {
+        tr.addEventListener('mousedown', (e) => { if (e.shiftKey) e.preventDefault(); });   // pas de sélection de texte
+        tr.addEventListener('click', (e) => {   // Ctrl/Cmd + clic : cocher / décocher ; Maj + clic : plage
+          const mode = clickMode(e);
+          if (!mode || e.target.closest('a, .row-check')) return;
+          e.preventDefault();
+          gesture(a.id, mode);
+        });
+        tr.addEventListener('keydown', (e) => {  // Espace : cocher / décocher ; Maj + Espace : plage
+          if (e.key === ' ' && e.target === tr) { e.preventDefault(); gesture(a.id, e.shiftKey ? 'range' : 'toggle'); }
+        });
         tr.setAttribute('draggable', 'true');
         tr.classList.add('is-draggable');
         tr.addEventListener('dragstart', (e) => {
@@ -294,7 +309,13 @@ export async function render(ctx) {
       return tr;
     });
     const selectionBar = h('div', { class: 'selection-bar', 'aria-live': 'polite' });
+    function gesture(id, mode) {
+      anchor = applySelection(selected, items.map((x) => x.id), id, { mode, anchor });
+      drawSelection();
+    }
     function drawSelection() {
+      for (const b of contents.querySelectorAll('tbody .row-check[data-id]')) b.checked = selected.has(b.dataset.id);
+      for (const tr of contents.querySelectorAll('tbody tr[data-asset]')) tr.classList.toggle('is-checked', selected.has(tr.dataset.asset));
       if (!editable || !items.length) { replace(selectionBar); return; }
       const chosen = items.filter((x) => selected.has(x.id));
       const targetsOk = state.folders.filter((f) => chosen.length && chosen.every((a) => canMoveTo(a, f, state.folders)))
@@ -307,7 +328,7 @@ export async function render(ctx) {
         chosen.length ? [h('label', { for: sel.id }, ' Déplacer vers '), sel,
           h('button', { type: 'button', class: 'btn btn-small requires-online', disabled: !targetsOk.length, onclick: () => move(chosen, sel.value) }, 'Déplacer'),
           canDelete ? h('button', { type: 'button', class: 'btn btn-danger btn-small requires-online', onclick: () => removeChosen(chosen) }, `Supprimer (${chosen.length})…`) : null,
-          h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => { selected.clear(); for (const b of contents.querySelectorAll('tbody .row-check')) b.checked = false; drawSelection(); } }, 'Tout désélectionner')] : null);
+          h('button', { type: 'button', class: 'btn btn-quiet btn-small', onclick: () => { selected.clear(); anchor = null; drawSelection(); } }, 'Tout désélectionner')] : null);
     }
     async function removeChosen(chosen) {
       const n = chosen.length;
@@ -339,7 +360,21 @@ export async function render(ctx) {
           drawSelection();
         }) : ''),
           ['Titre', 'Type', 'Statut'].map((c) => h('th', { scope: 'col' }, c)), h('th', { scope: 'col', class: 'num' }, 'Taille'), h('th', { scope: 'col' }, 'Déposé le'))),
-        h('tbody', {}, rows))),
+        h('tbody', { onkeydown: (e) => {      // Ctrl/Cmd + A : médias affichés ; Échap : vider la sélection
+          if (!editable) return;
+          if (isSelectAll(e)) {
+            e.preventDefault();
+            items.forEach((x) => selected.add(x.id));
+            drawSelection();
+            announce(`${items.length} média${items.length > 1 ? 's' : ''} sélectionné${items.length > 1 ? 's' : ''}.`);
+          } else if (e.key === 'Escape' && selected.size && !e.defaultPrevented) {
+            e.preventDefault();
+            selected.clear();
+            anchor = null;
+            drawSelection();
+            announce('Sélection vidée.');
+          }
+        } }, rows))),
       items.length < data.total ? h('button', { type: 'button', class: 'btn', onclick: () => loadContents(items.length) }, `Afficher plus (${data.total - items.length} restants)`) : null] : null);
   }
 

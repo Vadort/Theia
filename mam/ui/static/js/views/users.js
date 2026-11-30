@@ -5,7 +5,8 @@ import { announce, busy, closeContextMenu, confirmDialog, errorState, field, for
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
 import { USERNAME_HELP, formatDate, isEmail, usernameError } from '../format.js';
 import { icon } from '../icons.js';
-import { failureDetails, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox, selectionState, summarizeBulk } from '../bulk.js';
+import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox,
+  selectionState, summarizeBulk } from '../bulk.js';
 
 // --- Logique sans DOM (testée dans tests/ui) ---------------------------------------------------------------
 
@@ -63,6 +64,28 @@ export async function render({ api, state, main }) {
   const listHost = h('div', {}, loadingState('Chargement des comptes…'));
   // Sélection multiple (comptes affichés ; son propre compte n'est jamais sélectionnable).
   const checked = new Set();
+  let anchor = null;                   // dernier compte coché ou décoché (point de départ de Maj + clic)
+  let selectable = [];                 // comptes affichés et sélectionnables, dans l'ordre affiché
+  const gesture = (id, mode) => {
+    anchor = applySelection(checked, selectable, id, { mode, anchor });
+    draw();
+    listHost.querySelector(`tr[data-user="${id}"]`)?.focus();
+  };
+  // Ctrl/Cmd + A (tous les comptes affichés, sauf le sien) et Échap (vider), focus dans la liste.
+  listHost.addEventListener('keydown', (e) => {
+    if (isSelectAll(e) && selectable.length) {
+      e.preventDefault();
+      selectable.forEach((id) => checked.add(id));
+      draw();
+      announce(`${selectable.length} compte${selectable.length > 1 ? 's' : ''} sélectionné${selectable.length > 1 ? 's' : ''}.`);
+    } else if (e.key === 'Escape' && checked.size && !e.defaultPrevented) {
+      e.preventDefault();
+      checked.clear();
+      anchor = null;
+      draw();
+      announce('Sélection vidée.');
+    }
+  });
   const bulkHost = h('div', { hidden: true });
   const bulkMsg = h('div', { 'aria-live': 'polite' });
   const search = h('input', { type: 'search', id: 'user-search', placeholder: 'Identifiant, e-mail ou groupe…', autocomplete: 'off',
@@ -113,8 +136,9 @@ export async function render({ api, state, main }) {
       return;
     }
     const activeAdmins = view.users.filter((u) => u.is_admin && u.is_active).length;
-    const selectable = shown.filter((u) => u.id !== state.me.id).map((u) => u.id);
+    selectable = shown.filter((u) => u.id !== state.me.id).map((u) => u.id);
     pruneSelection(checked, selectable);
+    if (anchor && !selectable.includes(anchor)) anchor = null;
     const allBox = selectAllCheckbox('Sélectionner tous les comptes affichés', selectionState(selectable, checked), (on) => {
       for (const id of selectable) { if (on) checked.add(id); else checked.delete(id); }
       draw();
@@ -139,8 +163,9 @@ export async function render({ api, state, main }) {
     const menuBtn = h('button', { type: 'button', class: 'btn btn-small', 'aria-haspopup': 'menu', 'data-actions': u.id,
       'aria-label': `Actions pour ${u.username}`, onclick: (e) => openMenu(menuAnchor(e.currentTarget), e.currentTarget) },
     'Actions', icon('menu', { size: 14 }));
-    const box = rowCheckbox(`Sélectionner ${u.username}`, checked.has(u.id), (on) => {
-      if (on) checked.add(u.id); else checked.delete(u.id);
+    const box = rowCheckbox(`Sélectionner ${u.username}`, checked.has(u.id), (on, e) => {
+      if (e?.shiftKey && anchor) applySelection(checked, selectable, u.id, { mode: 'range', anchor });
+      else { if (on) checked.add(u.id); else checked.delete(u.id); anchor = u.id; }
       draw();
       listHost.querySelector(`.row-check[data-id="${u.id}"]`)?.focus();
     }, { disabled: self, title: self ? 'Votre propre compte ne peut pas faire partie d’une action groupée.' : null });
@@ -157,8 +182,16 @@ export async function render({ api, state, main }) {
       h('td', {}, formatDate(u.created_at)),
       h('td', {}, menuBtn));
     tr.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, menuBtn); });
+    tr.addEventListener('mousedown', (e) => { if (e.shiftKey) e.preventDefault(); });      // pas de sélection de texte
+    tr.addEventListener('click', (e) => {              // Ctrl/Cmd + clic : cocher / décocher ; Maj + clic : plage
+      const mode = clickMode(e);
+      if (!mode || self || e.target.closest('a, button, .row-check')) return;
+      e.preventDefault();
+      gesture(u.id, mode);
+    });
     tr.addEventListener('keydown', (e) => {
       if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); openMenu(menuAnchor(tr), tr); }
+      else if (e.key === ' ' && e.target === tr && !self) { e.preventDefault(); gesture(u.id, e.shiftKey ? 'range' : 'toggle'); }
     });
     return tr;
   }

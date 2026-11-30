@@ -4,7 +4,8 @@
 // vers un dossier. Pagination, filtres et tri côté serveur (API) ; droits revérifiés par l'API.
 import { mediaUrl } from '../api.js';
 import { announce, confirmDialog, errorState, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
-import { failureDetails, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox, selectionState, summarizeBulk } from '../bulk.js';
+import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox,
+  selectionState, summarizeBulk } from '../bulk.js';
 import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, mediaTypeLabel, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
@@ -318,6 +319,18 @@ export async function render({ api, state, params, main, signal, navigate }) {
   }
   results.addEventListener('keydown', (e) => {
     const list = rows();
+    if (list.length && isSelectAll(e)) {                               // Ctrl/Cmd + A : tous les médias affichés
+      e.preventDefault();
+      sel.setAll(true);
+      announce(`${items.length} média${items.length > 1 ? 's' : ''} sélectionné${items.length > 1 ? 's' : ''}.`);
+      return;
+    }
+    if (e.key === 'Escape' && pane.hidden && checked.size) {           // Échap : vider la sélection
+      e.preventDefault();
+      sel.setAll(false);
+      announce('Sélection vidée.');
+      return;
+    }
     const inRow = e.target.closest?.('[data-asset]');
     if (!list.length || (!inRow && e.target !== results)) return;
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
@@ -327,9 +340,10 @@ export async function render({ api, state, params, main, signal, navigate }) {
     } else if (e.key === 'Enter' && inRow && e.target === inRow) {
       e.preventDefault();
       navigate(`/assets/${inRow.dataset.asset}`);
-    } else if (e.key === ' ' && inRow && e.target === inRow) {          // Espace : cocher / décocher la ligne
+    } else if (e.key === ' ' && inRow && e.target === inRow) {          // Espace : cocher / décocher ; Maj + Espace : plage
       e.preventDefault();
-      sel.toggle(inRow.dataset.asset, !checked.has(inRow.dataset.asset));
+      sel.gesture(inRow.dataset.asset, e.shiftKey ? 'range' : 'toggle');
+
     } else if (e.key === 'Escape' && !pane.hidden) {
       e.preventDefault();
       const i = selected;
@@ -368,10 +382,18 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const bulkHost = h('div', { hidden: true });
   const bulkMsg = h('div', { 'aria-live': 'polite' });
   const nameOf = (id) => `« ${items.find((a) => a.id === id)?.title ?? id} »`;
+  let anchor = null;                // dernier élément coché ou décoché (point de départ de Maj + clic)
+  const ids = () => items.map((a) => a.id);
   const sel = {
     isChecked: (id) => checked.has(id),
-    toggle(id, on) { if (on) checked.add(id); else checked.delete(id); this.refresh(); },
-    setAll(on) { for (const a of items) { if (on) checked.add(a.id); else checked.delete(a.id); } this.refresh(); },
+    // Case cochée : Maj = plage depuis l'ancre ; sinon l'élément seul (Ctrl/Cmd ou non : les autres restent cochés).
+    toggle(id, on, e) {
+      if (e?.shiftKey && anchor) applySelection(checked, ids(), id, { mode: 'range', anchor });
+      else { if (on) checked.add(id); else checked.delete(id); anchor = id; }
+      this.refresh();
+    },
+    gesture(id, mode) { anchor = applySelection(checked, ids(), id, { mode, anchor }); this.refresh(); },
+    setAll(on) { for (const a of items) { if (on) checked.add(a.id); else checked.delete(a.id); } if (!on) anchor = null; this.refresh(); },
     refresh() {
       for (const box of results.querySelectorAll('.row-check[data-id]')) box.checked = checked.has(box.dataset.id);
       const all = results.querySelector('.row-check[data-all]');
@@ -424,6 +446,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
 
   function renderResults(data) {
     pruneSelection(checked, data.items.map((a) => a.id));
+    if (anchor && !checked.has(anchor) && !data.items.some((a) => a.id === anchor)) anchor = null;
     const info = pageInfo(data.total, PAGE_SIZE, (page - 1) * PAGE_SIZE);
     const filtered = Boolean(params.q || params.type || params.status || hasMetaFilters(params));
     const count = data.total >= 10000 ? 'Plus de 10 000 médias' : `${data.total} média${data.total > 1 ? 's' : ''}`;
@@ -436,8 +459,10 @@ export async function render({ api, state, params, main, signal, navigate }) {
       children.push(h('p', { class: 'notice notice-warn', role: 'status' },
         'Recherche simplifiée : le moteur de recherche est momentanément indisponible. Les résultats viennent de la base : chaque mot est cherché n’importe où dans le titre ou le nom de fichier, sans tri par pertinence.'));
     }
-    // Compte-rendu de la dernière action groupée : affiché même si la liste est désormais vide.
-    children.push(bulkMsg);
+    // Compte-rendu de la dernière action groupée et barre d'actions : présents même si la liste est désormais vide
+    // (barre alors masquée, sélection vide).
+    children.push(bulkMsg, bulkHost);
+    drawBulk();
     if (!data.items.length) {
       children.push(filtered
         ? stateBox({ kind: 'empty', title: 'Aucun média ne correspond à ces critères',
@@ -454,7 +479,13 @@ export async function render({ api, state, params, main, signal, navigate }) {
       draggable(el, a);
       el.setAttribute('aria-selected', 'false');
       el.tabIndex = i === 0 ? 0 : -1;
-      el.addEventListener('click', (e) => { if (!e.target.closest('a')) select(i, { focus: true }); });
+      el.addEventListener('mousedown', (e) => { if (e.shiftKey) e.preventDefault(); });   // pas de sélection de texte
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('a, .row-check')) return;
+        const mode = clickMode(e);                  // Ctrl/Cmd + clic : cocher / décocher ; Maj + clic : plage
+        if (mode) { e.preventDefault(); sel.gesture(a.id, mode); return; }
+        select(i, { focus: true });                 // clic simple : aperçu, comme avant
+      });
       el.addEventListener('dblclick', (e) => { if (!e.target.closest('a')) navigate(`/assets/${a.id}`); });
       el.addEventListener('focus', () => { if (selected !== i && document.activeElement === el) select(i); });
       attachAssetMenu(el, () => assetMenuItems({ api, asset: a, folder: folderById(a.folder_id), host: moveMsg, navigate }), a);
@@ -464,7 +495,6 @@ export async function render({ api, state, params, main, signal, navigate }) {
       children.push(h('div', { class: 'grid-select' }, h('label', {},
         selectAllCheckbox('Sélectionner tous les médias de la page', selectionState(data.items.map((a) => a.id), checked), (on) => sel.setAll(on)), ' Tout sélectionner (page)')));
     }
-    children.push(bulkHost);
     children.push(view === 'grid' ? gridView(data.items, token, decorate, sel) : listView(data.items, decorate, token, sel));
     if (info.pages > 1) {
       children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },
@@ -498,7 +528,7 @@ function thumbFor(a, token) {
 
 function checkCell(sel, a, tag = 'td') {
   if (!sel) return null;
-  const box = rowCheckbox(`Sélectionner « ${a.title} »`, sel.isChecked(a.id), (on) => sel.toggle(a.id, on));
+  const box = rowCheckbox(`Sélectionner « ${a.title} »`, sel.isChecked(a.id), (on, e) => sel.toggle(a.id, on, e));
   box.dataset.id = a.id;
   return h(tag, { class: 'check-cell' }, box);
 }

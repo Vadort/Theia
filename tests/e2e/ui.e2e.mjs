@@ -52,6 +52,28 @@ const click = (label, tag = 'button,a') => js(`(() => { const el = [...document.
 const countLabel = (label, sel = "button,a") => js(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => e.textContent.trim() === ${JSON.stringify(label)} && e.offsetParent !== null).length`);
 const has = (label, tag = 'button,a') => js(`[...document.querySelectorAll(${JSON.stringify(tag)})].some(e => e.textContent.trim() === ${JSON.stringify(label)})`);
 const h1 = () => js('document.querySelector("h1")?.textContent');
+// Vraies entrées souris / clavier (WebDriver BiDi), avec touches de modification maintenues.
+const MOD = { ctrl: '\uE009', shift: '\uE008' };
+async function realClick(selector, mods = []) {
+  const raw = await js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; el.scrollIntoView({block: 'center'});
+    const r = el.getBoundingClientRect(); return JSON.stringify({x: Math.round(r.left + Math.min(r.width / 2, 40)), y: Math.round(r.top + r.height / 2)}); })()`);
+  const p = raw && JSON.parse(raw);
+  if (!p) throw new Error(`élément introuvable : ${selector}`);
+  const down = mods.map((m) => ({ type: 'keyDown', value: MOD[m] }));
+  const up = mods.map((m) => ({ type: 'keyUp', value: MOD[m] }));
+  await send('input.performActions', { context, actions: [
+    { type: 'key', id: 'kbd', actions: [...down, { type: 'pause' }, { type: 'pause' }, { type: 'pause' }, ...up] },
+    { type: 'pointer', id: 'souris', parameters: { pointerType: 'mouse' }, actions: [
+      ...down.map(() => ({ type: 'pause' })),
+      { type: 'pointerMove', x: p.x, y: p.y }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
+  await send('input.releaseActions', { context });
+}
+async function realKey(key, mods = []) {
+  await send('input.performActions', { context, actions: [{ type: 'key', id: 'kbd', actions: [
+    ...mods.map((m) => ({ type: 'keyDown', value: MOD[m] })), { type: 'keyDown', value: key }, { type: 'keyUp', value: key },
+    ...mods.map((m) => ({ type: 'keyUp', value: MOD[m] }))] }] });
+  await send('input.releaseActions', { context });
+}
 async function login(email, password = 'demo-mot-de-passe') {
   await waitFor('document.querySelector("input[name=username]")', 'formulaire de connexion');
   await fill('input[name=username]', email);
@@ -424,9 +446,14 @@ await step('Dossiers (explorateur) : arborescence au clavier, création avec con
   await js('document.querySelector("#undo-move").click(); true');
   await waitFor(`document.querySelector("main").innerText.includes("déplacé vers « Actualités »") && document.querySelector('tr[data-asset="${goodId}"]')`, 'annulé');
   // déplacement groupé (2 médias) : confirmation, puis retour
-  const checkAll = () => js('[...document.querySelectorAll("tr[data-asset] input[type=checkbox]")].slice(0, 2).forEach(c => { c.checked = true; c.dispatchEvent(new Event("change")); }); true');
-  await checkAll();
-  await waitFor('document.querySelector("#move-select") && document.querySelector(".selection-bar").innerText.includes("2 sélectionnés")', 'sélection');
+  const checkAll = () => js('[...document.querySelectorAll("tr[data-asset] input[type=checkbox]")].slice(0, 2).forEach(c => c.click()); true');
+  // Sélection par raccourcis (vraies entrées) : Ctrl + clic sur la 1re ligne, Maj + clic sur la 2e (plage).
+  const exRows = JSON.parse(await js('JSON.stringify([...document.querySelectorAll("tr[data-asset]")].map(t => t.dataset.asset))'));
+  await realClick(`tr[data-asset="${exRows[0]}"] td:last-child`, ['ctrl']);
+  await waitFor('document.querySelector(".selection-bar").innerText.includes("1 sélectionné")', 'explorateur : Ctrl + clic');
+  await realClick(`tr[data-asset="${exRows[1]}"] td:last-child`, ['shift']);
+  await waitFor('document.querySelector("#move-select") && document.querySelector(".selection-bar").innerText.includes("2 sélectionnés")', 'explorateur : Maj + clic');
+  assert(await js('location.hash.startsWith("#/folders")'), 'Ctrl/Maj + clic a quitté l’explorateur');
   await js(`(() => { const s = document.querySelector('#move-select'); s.value = ${JSON.stringify(montage)}; [...document.querySelectorAll('.selection-bar button')].find(b => b.textContent === 'Déplacer').click(); return true; })()`);
   await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Déplacer 2 médias") && document.querySelector("dialog[open]").innerText.includes("fichier physique n’est ni déplacé ni modifié")', 'confirmation du déplacement groupé');
   await shot('17c-dossiers-confirmation');
@@ -1215,16 +1242,21 @@ await step('Documentation de l’API : Swagger UI servie par l’API (sans CDN),
     await waitFor('document.querySelector("h1")', 'retour à l’interface');
   }
 });
-await step('Sélection multiple : médias (tout sélectionner, barre d’actions, suppression groupée confirmée avec le nombre), comptes, mobile', async () => {
+await step('Sélection multiple : médias (tout sélectionner, Ctrl/Maj + clic, Ctrl + A, Échap, suppression groupée confirmée), comptes, mobile', async () => {
   const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session"), "Content-Type": "application/json"}}';
   // Deux médias jetables, importés pour ce test.
   const ids = [];
-  for (const t of ['lot-a', 'lot-b']) {
+  for (const t of ['lot-a', 'lot-b', 'lot-c']) {
     ids.push(await js(`(async () => { const fd = new FormData(); fd.append('title', '${t}'); fd.append('file', new Blob(['x'], {type: 'video/mp4'}), '${t}.mp4');
       const r = await fetch('/assets', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}, body: fd}); return (await r.json()).id; })()`));
   }
   await go('#/library?q=lot&view=list');
-  await waitFor(`document.querySelectorAll('.row-check[data-id]').length >= 2 && document.querySelector('.row-check[data-id="${ids[0]}"]')`, 'cases par ligne');
+  // Recherche indexée de façon asynchrone : recharger jusqu'à voir les trois médias.
+  for (let i = 0; i < 20 && !(await js(`${JSON.stringify(ids)}.every(i => document.querySelector('.row-check[data-id="' + i + '"]'))`)); i++) {
+    await sleep(500);
+    if (i % 4 === 3) await js('location.reload(); true');
+  }
+  await waitFor(`${JSON.stringify(ids)}.every(i => document.querySelector('.row-check[data-id="' + i + '"]'))`, 'cases par ligne (trois médias)');
   assert(await js('document.querySelector(".bulk-bar")?.hidden !== false'), 'barre visible sans sélection');
   await js(`document.querySelector('.row-check[data-id="${ids[0]}"]').click(); true`);
   await waitFor('document.querySelector(".bulk-bar:not([hidden])")?.innerText.includes("1 média sélectionné")', 'barre après une case');
@@ -1234,6 +1266,34 @@ await step('Sélection multiple : médias (tout sélectionner, barre d’actions
   await waitFor(`document.querySelector(".bulk-bar").innerText.includes("${n} médias sélectionnés")`, 'tout sélectionné');
   await js('document.querySelector(".row-check[data-all]").click(); true');
   await waitFor('document.querySelector(".bulk-bar").hidden', 'tout désélectionné');
+  // Raccourcis, vraies entrées : Ctrl + clic, Maj + clic (plage dans l'ordre affiché), Ctrl + clic pour retirer,
+  // Échap, Ctrl + A dans la liste, Ctrl + A dans le champ de recherche (texte seulement).
+  const order = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('tr[data-asset]')].map(t => t.dataset.asset).filter(i => ${JSON.stringify(ids)}.includes(i)))`));
+  const span = await js(`(() => { const all = [...document.querySelectorAll('tr[data-asset]')].map(t => t.dataset.asset);
+    return all.indexOf(${JSON.stringify(order[2])}) - all.indexOf(${JSON.stringify(order[0])}) + 1; })()`);
+  const cell = (id) => `tr[data-asset="${id}"] td:last-child`;
+  await realClick(cell(order[0]), ['ctrl']);
+  await waitFor('document.querySelector(".bulk-bar:not([hidden])")?.innerText.includes("1 média sélectionné")', 'Ctrl + clic : un média');
+  assert(await js('document.querySelector(".pane, .preview-pane")?.hidden !== false'), 'Ctrl + clic a ouvert l’aperçu');
+  await realClick(cell(order[2]), ['shift']);
+  await waitFor(`document.querySelector(".bulk-bar").innerText.includes("${span} médias sélectionnés")`, 'Maj + clic : plage');
+  assert(await js(`document.querySelector('.row-check[data-id="${order[1]}"]').checked`), 'élément du milieu hors de la plage');
+  await realClick(cell(order[1]), ['ctrl']);
+  await waitFor(`document.querySelector(".bulk-bar").innerText.includes("${span - 1} média")`, 'Ctrl + clic : retiré, les autres restent');
+  assert(await js(`document.querySelector('.row-check[data-id="${order[0]}"]').checked && !document.querySelector('.row-check[data-id="${order[1]}"]').checked`), 'Ctrl + clic a vidé la sélection');
+  await js(`document.querySelector('tr[data-asset="${order[0]}"]').focus(); true`);
+  await realKey('\uE00C');                                      // Échap
+  await waitFor('document.querySelector(".bulk-bar").hidden', 'Échap : sélection vidée');
+  await realKey('a', ['ctrl']);
+  await waitFor(`document.querySelector(".bulk-bar:not([hidden])")?.innerText.includes("${n} médias sélectionnés")`, 'Ctrl + A : tous les médias affichés');
+  await realKey('\uE00C');
+  await waitFor('document.querySelector(".bulk-bar").hidden', 'Échap après Ctrl + A');
+  const search = await js('(() => { const i = document.querySelector("main input[type=search]"); if (!i) return null; i.focus(); return true; })()');
+  if (search) {
+    await realKey('a', ['ctrl']);
+    await sleep(300);
+    assert(await js('document.querySelector(".bulk-bar").hidden'), 'Ctrl + A dans le champ de recherche a sélectionné des médias');
+  }
   // Espace sur une ligne : cochée ; puis la seconde par sa case.
   await js(`(() => { const tr = document.querySelector('tr[data-asset="${ids[0]}"]'); tr.focus(); tr.dispatchEvent(new KeyboardEvent('keydown', {key: ' ', bubbles: true})); return true; })()`);
   await js(`document.querySelector('.row-check[data-id="${ids[1]}"]').click(); true`);
@@ -1249,10 +1309,11 @@ await step('Sélection multiple : médias (tout sélectionner, barre d’actions
   await click('Supprimer 2 médias', 'dialog button');
   await waitFor('document.querySelector(".results")?.innerText.includes("2 médias supprimés")', 'compte-rendu');
   await waitFor(`!document.querySelector('tr[data-asset="${ids[0]}"]') && document.querySelector(".bulk-bar").hidden`, 'liste actualisée, sélection vidée');
-  for (const id of ids) assert(await js(`fetch('/assets/${id}', ${auth}).then(r => r.status)`) === 404, 'média toujours présent');
+  for (const id of ids.slice(0, 2)) assert(await js(`fetch('/assets/${id}', ${auth}).then(r => r.status)`) === 404, 'média toujours présent');
+  await js(`fetch('/assets/${ids[2]}', {method: 'DELETE', ...${auth}}).then(r => r.status)`);
   // Comptes : son propre compte n'est pas sélectionnable ; suppression groupée avec confirmation saisie.
   const made = [];
-  for (const u of ['lot-un', 'lot-deux']) {
+  for (const u of ['lot-un', 'lot-deux', 'lot-trois']) {
     made.push(await js(`fetch('/users', {method: 'POST', ...${auth}, body: JSON.stringify({username: '${u}', password: 'mot de passe initial 9'})}).then(r => r.json()).then(u => u.id)`));
   }
   const me = await js(`fetch('/auth/me', ${auth}).then(r => r.json()).then(u => u.id)`);
@@ -1260,15 +1321,24 @@ await step('Sélection multiple : médias (tout sélectionner, barre d’actions
   await waitFor(`document.querySelector('.row-check[data-id="${made[0]}"]')`, 'cases des comptes');
   assert(await js(`document.querySelector('.row-check[data-id="${me}"]').disabled`), 'son propre compte sélectionnable');
   await fill('#user-search', 'lot-');
-  await waitFor('document.querySelectorAll("tbody tr").length === 2', 'filtre');
-  await js('document.querySelector(".row-check[data-all]").click(); true');
-  await waitFor('document.querySelector(".bulk-bar:not([hidden])")?.innerText.includes("2 comptes sélectionnés")', 'comptes sélectionnés');
+  await waitFor('document.querySelectorAll("tbody tr").length === 3', 'filtre');
+  // Raccourcis sur les comptes : Ctrl + clic, Maj + clic (plage), Échap, Ctrl + A (comptes affichés).
+  const urows = JSON.parse(await js('JSON.stringify([...document.querySelectorAll("tbody tr[data-user]")].map(t => t.dataset.user))'));
+  await realClick(`tr[data-user="${urows[0]}"] th`, ['ctrl']);
+  await waitFor('document.querySelector(".bulk-bar:not([hidden])")?.innerText.includes("1 compte sélectionné")', 'Ctrl + clic : un compte');
+  await realClick(`tr[data-user="${urows[2]}"] th`, ['shift']);
+  await waitFor('document.querySelector(".bulk-bar").innerText.includes("3 comptes sélectionnés")', 'Maj + clic : plage de comptes');
+  await realKey('\uE00C');
+  await waitFor('document.querySelector(".bulk-bar").hidden', 'Échap : comptes désélectionnés');
+  await js(`document.querySelector('tr[data-user="${urows[1]}"]').focus(); true`);
+  await realKey('a', ['ctrl']);
+  await waitFor('document.querySelector(".bulk-bar:not([hidden])")?.innerText.includes("3 comptes sélectionnés")', 'Ctrl + A : comptes affichés');
   await shot('17-selection-multiple-comptes');
-  await click('Supprimer (2)…');
-  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Supprimer définitivement 2 comptes")', 'confirmation comptes');
+  await click('Supprimer (3)…');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Supprimer définitivement 3 comptes")', 'confirmation comptes');
   await fill('dialog[open] input[type=text]', 'SUPPRIMER');
-  await click('Supprimer 2 comptes', 'dialog button');
-  await waitFor('document.querySelector("main").innerText.includes("2 comptes supprimés")', 'comptes supprimés');
+  await click('Supprimer 3 comptes', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("3 comptes supprimés")', 'comptes supprimés');
   const left = await js(`fetch('/users', ${auth}).then(r => r.json()).then(l => l.filter(u => u.username.startsWith('lot-')).length)`);
   assert(left === 0, 'comptes toujours présents');
   // Mobile : barre d'actions en bas de l'écran, sans défilement horizontal.

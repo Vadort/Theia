@@ -1000,3 +1000,40 @@ test('ingest MXL : flux proposés par type, résumé, validation identique à l�
   assert.ok(validateMxl({ ...ok, max_minutes: '9999' }, { maxMinutes: 720 }).max_minutes);
   assert.deepEqual(Object.keys(validateMxl({}, { maxMinutes: 720 })).sort(), ['folder_id', 'max_minutes', 'name', 'video_flow_id']);
 });
+
+test('sélection multiple : Ctrl/Cmd + clic, Maj + clic (plage, ordre affiché), Ctrl/Cmd + A hors champs de saisie', async () => {
+  const { applySelection, clickMode, isSelectAll, rangeIds } = await import('../../mam/ui/static/js/bulk.js');
+  const ids = ['a', 'b', 'c', 'd', 'e'];
+  assert.deepEqual(rangeIds(ids, 'b', 'd'), ['b', 'c', 'd']);
+  assert.deepEqual(rangeIds(ids, 'd', 'b'), ['b', 'c', 'd']);              // vers le haut : même plage
+  assert.deepEqual(rangeIds(ids, 'zz', 'c'), ['c']);                       // ancre disparue (page, filtre) : l'élément seul
+  const sel = new Set(['e']);
+  let anchor = applySelection(sel, ids, 'b', { mode: 'toggle', anchor: null });
+  assert.deepEqual([...sel].sort(), ['b', 'e']);                            // les autres restent cochés
+  assert.equal(anchor, 'b');
+  anchor = applySelection(sel, ids, 'd', { mode: 'range', anchor });
+  assert.deepEqual([...sel].sort(), ['b', 'c', 'd', 'e']);
+  assert.equal(anchor, 'b');                                                // l'ancre reste pour un autre Maj + clic
+  applySelection(sel, ids, 'b', { mode: 'toggle', anchor });
+  assert.ok(!sel.has('b') && sel.has('c'));                                 // décocher un élément seul
+  const hidden = new Set(['x']);                                            // élément hors de la liste : jamais touché
+  applySelection(hidden, ids, 'x', { mode: 'toggle', anchor: null });
+  assert.ok(hidden.has('x'));
+  const shown = ['c', 'a', 'b'];                                            // autre tri : la plage suit l'ordre affiché
+  const s2 = new Set();
+  applySelection(s2, shown, 'b', { mode: 'range', anchor: 'c' });
+  assert.deepEqual([...s2].sort(), ['a', 'b', 'c']);
+  assert.equal(clickMode({ shiftKey: true }), 'range');
+  assert.equal(clickMode({ ctrlKey: true }), 'toggle');
+  assert.equal(clickMode({ metaKey: true }), 'toggle');
+  assert.equal(clickMode({}), null);
+  const key = (target, extra = {}) => ({ key: 'a', ctrlKey: true, target, ...extra });
+  assert.ok(isSelectAll(key({ tagName: 'TR' })));
+  assert.ok(isSelectAll({ key: 'A', metaKey: true, target: { tagName: 'DIV' } }));
+  assert.ok(isSelectAll(key({ tagName: 'INPUT', type: 'checkbox' })));       // case de la liste : sélection de la liste
+  assert.ok(!isSelectAll(key({ tagName: 'INPUT', type: 'search' })));        // champ de recherche : texte du champ
+  assert.ok(!isSelectAll(key({ tagName: 'TEXTAREA' })));
+  assert.ok(!isSelectAll(key({ tagName: 'DIV', isContentEditable: true })));
+  assert.ok(!isSelectAll({ key: 'a', target: { tagName: 'TR' } }));          // sans Ctrl/Cmd
+  assert.ok(!isSelectAll(key({ tagName: 'TR' }, { altKey: true })));
+});
