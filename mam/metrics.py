@@ -169,26 +169,27 @@ class StateCollector:
         except Exception:
             log.warning("métriques d'état incomplètes : PostgreSQL injoignable (médias, dérivés et ingests non mesurés)", exc_info=True, extra={"event": "metrics_postgres_unreachable", "action": "si le message se répète : vérifier le service PostgreSQL"})
             up.add_metric(["postgres"], 0)
-        try:
-            out += self._catalog_metrics(now)
-        except Exception:
-            log.warning("indicateurs de la médiathèque non calculés (PostgreSQL injoignable ou lent) : dernières valeurs "
-                        "conservées si elles existent", exc_info=True,
-                        extra={"event": "metrics_catalog_failed", "action": "si le message se répète : vérifier PostgreSQL"})
-            if self._catalog is not None:
+            if self._catalog is not None:          # base injoignable : derniers indicateurs de la médiathèque
                 out += self._catalog[1]
         return out
 
-    def _catalog_metrics(self, now: float) -> list:
+    def _catalog_metrics(self, db, now: float) -> list:
+        """Indicateurs de la médiathèque, dans la session du collecteur (aucune connexion de plus), recalculés au
+        plus toutes les catalog_ttl secondes ; en cas d'échec, dernières valeurs conservées."""
         if self._catalog is not None and now - self._catalog[0] < self.catalog_ttl:
             return self._catalog[1]
         from sqlalchemy import text
 
         from mam import catalog_metrics
-        with self.session_factory() as db:
+        try:
             if db.bind.dialect.name == "postgresql":
                 db.execute(text("SET LOCAL statement_timeout = 10000"))
             metrics = catalog_metrics.collect(db, now)
+        except Exception:
+            log.warning("indicateurs de la médiathèque non calculés (PostgreSQL lent ou erreur) : dernières valeurs "
+                        "conservées si elles existent", exc_info=True,
+                        extra={"event": "metrics_catalog_failed", "action": "si le message se répète : vérifier PostgreSQL"})
+            return self._catalog[1] if self._catalog is not None else []
         self._catalog = (now, metrics)
         return metrics
 
@@ -287,7 +288,8 @@ class StateCollector:
             outbox.add_metric([], db.scalar(select(func.count()).select_from(SearchOutbox)) or 0)
             outbox_age = GaugeMetricFamily("mam_search_outbox_oldest_seconds", "Âge du plus ancien changement non synchronisé")
             outbox_age.add_metric([], _age(db.scalar(select(func.min(SearchOutbox.created_at))), now))
-        return [assets, missing, waiting, derivs, dwait, recs, lives, storages, last_scan, scans, outbox, outbox_age]
+            catalog = self._catalog_metrics(db, now)          # en dernier : un échec n'affecte pas les mesures ci-dessus
+        return [assets, missing, waiting, derivs, dwait, recs, lives, storages, last_scan, scans, outbox, outbox_age, *catalog]
 
 
 _state_registered = False
