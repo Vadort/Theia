@@ -7,6 +7,8 @@
 # Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déjà présentes dans .env) :
 #   --api-bind ADRESSE       adresse d'écoute de l'interface et de l'API sur l'hôte (défaut 0.0.0.0 : réseau local)
 #   --api-port PORT          port publié de l'interface et de l'API (défaut 8000)
+#   --consoles-bind ADRESSE  adresse d'écoute de Grafana (3000) et Kibana (5601), consoles authentifiées
+#                            (défaut 0.0.0.0 : réseau local, http://IP:PORT ; 127.0.0.1 : tunnel SSH)
 #   --storage-root CHEMIN    dossier de l'hôte où les stockages SMB/NFS sont montés (défaut /srv/mam/storages)
 #   --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
 #   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 8 (défaut 2)
@@ -54,13 +56,14 @@ WARNINGS=()
 MANUAL=()
 
 # --- Options -----------------------------------------------------------------------------------------------
-API_BIND= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
+API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --api-bind) need_arg "$@"; API_BIND=$2; shift ;;
     --api-port) need_arg "$@"; API_PORT=$2; shift ;;
+    --consoles-bind) need_arg "$@"; CONSOLES_BIND_OPT=$2; shift ;;
     --storage-root) need_arg "$@"; STORAGE_ROOT=$2; shift ;;
     --env) need_arg "$@"; MAM_ENV_OPT=$2; shift ;;
     --ffmpeg-max) need_arg "$@"; FFMPEG_MAX=$2; shift ;;
@@ -89,6 +92,7 @@ done
 is_ip() { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && for o in ${1//./ }; do [ "$o" -le 255 ] || return 1; done; }
 is_port() { [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
 [ -z "$API_BIND" ] || is_ip "$API_BIND" || die "--api-bind : adresse IPv4 attendue (ex. 0.0.0.0 ou 127.0.0.1)"
+[ -z "$CONSOLES_BIND_OPT" ] || is_ip "$CONSOLES_BIND_OPT" || die "--consoles-bind : adresse IPv4 attendue (ex. 0.0.0.0 ou 127.0.0.1)"
 [ -z "$API_PORT" ] || is_port "$API_PORT" || die "--api-port : port 1-65535 attendu"
 [ -z "$INGEST_BIND_OPT" ] || is_ip "$INGEST_BIND_OPT" || die "--ingest-bind : adresse IPv4 attendue"
 if [ -n "$INGEST_PORTS" ]; then
@@ -326,6 +330,10 @@ set_opt COMPOSE_PROJECT_NAME "" mam
 [ "$(env_get COMPOSE_PROJECT_NAME)" = mam ] || die "COMPOSE_PROJECT_NAME doit valoir « mam » (noms de volumes et d'image fixes)."
 set_opt MAM_API_BIND "$API_BIND" 0.0.0.0
 set_opt MAM_API_PORT "$API_PORT" 8000
+# Grafana et Kibana : authentifiés (comptes .env, inscription et accès anonyme désactivés) → réseau local par
+# défaut. Prometheus, Alertmanager, Jaeger, exporters (sans authentification) et console MinIO restent locaux.
+set_opt CONSOLES_BIND "$CONSOLES_BIND_OPT" 0.0.0.0
+is_ip "$(env_get CONSOLES_BIND)" || die "CONSOLES_BIND invalide dans .env : adresse IPv4 attendue."
 set_opt STORAGE_HOST_ROOT "$STORAGE_ROOT" /srv/mam/storages
 set_opt MAM_ENV "$MAM_ENV_OPT" production
 set_opt FFMPEG_MAX_CONTAINERS "$FFMPEG_MAX" 2
@@ -368,17 +376,19 @@ else
   {
     echo "$MARK — régénéré à chaque exécution ; pour le personnaliser, retirer cette première ligne."
     echo "# Interface et API sur le réseau (http://IP:PORT, sans TLS : ne pas rediriger vers Internet)."
-    echo "# Consoles d'administration et données : boucle locale uniquement (accès : tunnel SSH ou poste local)."
+    echo "# Grafana et Kibana (authentifiés) sur CONSOLES_BIND ; Prometheus, Jaeger, exporters, console MinIO et"
+    echo "# données : boucle locale uniquement (accès : tunnel SSH ou poste local)."
     echo "services:"
     echo "  api:"
     echo "    ports: !override [\"\${MAM_API_BIND:-0.0.0.0}:\${MAM_API_PORT:-8000}:8000\"]"
     echo "  minio:"
     echo "    ports: !override [\"127.0.0.1:9001:9001\"]"
-    [ "$WITH_LOGS" = 1 ] && { echo "  kibana:"; echo "    ports: !override [\"127.0.0.1:5601:5601\"]"; }
-    [ "$WITH_MON" = 1 ] && { echo "  grafana:"; echo "    ports: !override [\"127.0.0.1:3000:3000\"]"; }
+    [ "$WITH_LOGS" = 1 ] && { echo "  kibana:"; echo "    ports: !override [\"\${CONSOLES_BIND:-127.0.0.1}:5601:5601\"]"; }
+    [ "$WITH_MON" = 1 ] && { echo "  grafana:"; echo "    ports: !override [\"\${CONSOLES_BIND:-127.0.0.1}:3000:3000\"]"; }
     true
   } >docker-compose.override.yml
-  ok "override écrit : api publiée, console MinIO$( [ "$WITH_LOGS" = 1 ] && echo ', Kibana')$( [ "$WITH_MON" = 1 ] && echo ', Grafana') sur 127.0.0.1"
+  CB=$(env_get CONSOLES_BIND)
+  ok "override écrit : api sur $(env_get MAM_API_BIND)$( [ "$WITH_LOGS" = 1 ] && echo ", Kibana")$( [ "$WITH_MON" = 1 ] && echo ", Grafana")$( { [ "$WITH_LOGS" = 1 ] || [ "$WITH_MON" = 1 ]; } && echo " sur $CB") ; console MinIO, Prometheus, Jaeger sur 127.0.0.1"
 fi
 docker compose config -q || die "configuration Compose invalide (docker compose config)."
 ok "configuration Compose valide"
@@ -484,10 +494,21 @@ if [ "$WITH_SWAGGER" = 1 ]; then
     "$([ "$DOCS_OK" = 200 ] || echo " — ATTENTION : /docs répond $DOCS_OK")"
 fi
 if [ "$WITH_LOGS" = 1 ] || [ "$WITH_MON" = 1 ]; then
-  T=""; [ "$WITH_LOGS" = 1 ] && T+=" -L 5601:127.0.0.1:5601"; [ "$WITH_MON" = 1 ] && T+=" -L 3000:127.0.0.1:3000"
-  [ "$WITH_LOGS" = 1 ] && printf '  - Kibana (logs)    http://127.0.0.1:5601  compte %s, mot de passe KIBANA_USER_PASSWORD de .env ; tableau de bord « Theia — logs »\n' "$(env_get KIBANA_USER)"
-  [ "$WITH_MON" = 1 ] && printf '  - Grafana          http://127.0.0.1:3000  compte admin, mot de passe GRAFANA_ADMIN_PASSWORD de .env ; tableaux de bord et alertes provisionnés\n'
-  printf '    Consoles sur la boucle locale du serveur (non exposées) ; depuis un poste : ssh%s %s@%s\n' "$T" "$(id -un)" "$PUB"
+  CB=$(env_get CONSOLES_BIND); CH=127.0.0.1
+  case "$CB" in 0.0.0.0) CH=$HOST_IP ;; 127.0.0.1) ;; *) CH=$CB ;; esac
+  [ "$WITH_LOGS" = 1 ] && printf '  - Kibana (logs)    http://%s:5601  compte %s, mot de passe KIBANA_USER_PASSWORD de .env ; tableau de bord « Theia — logs »\n' "$CH" "$(env_get KIBANA_USER)"
+  [ "$WITH_MON" = 1 ] && printf '  - Grafana          http://%s:3000  compte admin, mot de passe GRAFANA_ADMIN_PASSWORD de .env ; tableaux de bord et alertes provisionnés\n' "$CH"
+  if [ "$CB" = 127.0.0.1 ]; then
+    T=""; [ "$WITH_LOGS" = 1 ] && T+=" -L 5601:127.0.0.1:5601"; [ "$WITH_MON" = 1 ] && T+=" -L 3000:127.0.0.1:3000"
+    printf '    Consoles sur la boucle locale du serveur (--consoles-bind 127.0.0.1) ; depuis un poste : ssh%s %s@%s\n' "$T" "$(id -un)" "$PUB"
+  else
+    for pc in "5601:kibana:$WITH_LOGS" "3000:grafana:$WITH_MON"; do
+      IFS=: read -r cp cs cw <<<"$pc"; [ "$cw" = 1 ] || continue
+      code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$cp/" || true)
+      case "$code" in 200|302|401) ;; *) warn "$cs ne répond pas sur le port $cp (code $code) : docker compose logs $cs" ;; esac
+    done
+    MANUAL+=("Pare-feu : Grafana (3000/tcp) et Kibana (5601/tcp) sont ouverts au réseau local, sans TLS ; ne les autoriser que depuis le réseau local, jamais depuis Internet (ou --consoles-bind 127.0.0.1).")
+  fi
 fi
 case "$GPU_STATE:$NVENC_RESULT" in
   off:*) printf '  - Transcodage      CPU (--no-gpu)\n' ;;

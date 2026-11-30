@@ -139,7 +139,7 @@ def test_existing_database_without_env_is_refused(repo):
 
 
 @pytest.mark.parametrize("args, msg", [
-    (["--ffmpeg-max", "9"], "1 à 8"), (["--api-port", "70000"], "port"), (["--api-bind", "a;b"], "IPv4"),
+    (["--ffmpeg-max", "9"], "1 à 8"), (["--consoles-bind", "0.0.0.0;x"], "--consoles-bind"), (["--api-port", "70000"], "port"), (["--api-bind", "a;b"], "IPv4"),
     (["--ingest-ports", "9000-9200"], "plage"), (["--storage-root", "rel/path"], "chemin absolu"),
     (["--env", "prod; rm -rf /"], "nom simple"), (["--bogus"], "option inconnue"),
 ])
@@ -158,21 +158,36 @@ def test_with_monitoring_implies_logs_and_keeps_consoles_local(repo, tmp_path):
     assert env["COMPOSE_FILE"] == ("docker-compose.yml:docker-compose.logs.yml:docker-compose.monitoring.yml:"
                                    "docker-compose.override.yml")
     override = (root / "docker-compose.override.yml").read_text()
-    assert '"127.0.0.1:5601:5601"' in override and '"127.0.0.1:3000:3000"' in override
+    assert '"${CONSOLES_BIND:-127.0.0.1}:5601:5601"' in override and '"${CONSOLES_BIND:-127.0.0.1}:3000:3000"' in override
+    assert env["CONSOLES_BIND"] == "0.0.0.0"
+
+
+def published_ports(root):
+    import json
+    out = subprocess.run([REAL_DOCKER, "compose", "config", "--format", "json"], cwd=root, capture_output=True,
+                         text=True, check=True, env={**os.environ, "COMPOSE_FILE": env_of(root)["COMPOSE_FILE"]}).stdout
+    return {(s, p.get("host_ip", ""), p.get("published")) for s, svc in json.loads(out)["services"].items()
+            for p in svc.get("ports", [])}
 
 
 @pytest.mark.skipif(not REAL_DOCKER, reason="binaire docker absent")
-def test_generated_configuration_publishes_only_the_api(repo, tmp_path):
+def test_generated_configuration_publishes_api_and_authenticated_consoles_only(repo, tmp_path):
     root = repo[0]
-    assert run(repo, "--no-start", "--with-monitoring", "--storage-root", str(tmp_path / "st"),
-               "--api-port", "8080").returncode == 0
-    out = subprocess.run([REAL_DOCKER, "compose", "config", "--format", "json"], cwd=root, capture_output=True,
-                         text=True, check=True, env={**os.environ, "COMPOSE_FILE": env_of(root)["COMPOSE_FILE"]}).stdout
-    import json
-    published = {(s, p.get("host_ip", ""), p.get("published")) for s, svc in json.loads(out)["services"].items()
-                 for p in svc.get("ports", [])}
-    assert ("api", "0.0.0.0", "8080") in published
-    assert all(ip == "127.0.0.1" for s, ip, _ in published if s != "api"), published
+    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--api-port", "8080").returncode == 0
+    published = published_ports(root)
+    network = {(s, p) for s, ip, p in published if ip != "127.0.0.1"}
+    # Réseau : interface/API, Grafana et Kibana (authentifiés). Le reste (Prometheus, MinIO…) : boucle locale.
+    assert network == {("api", "8080"), ("grafana", "3000"), ("kibana", "5601")}, published
+    assert all(ip in ("0.0.0.0", "127.0.0.1") for _, ip, _ in published), published
+
+
+@pytest.mark.skipif(not REAL_DOCKER, reason="binaire docker absent")
+def test_consoles_can_stay_local(repo, tmp_path):
+    root = repo[0]
+    r = run(repo, "--no-start", "--consoles-bind", "127.0.0.1", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert {s for s, ip, _ in published_ports(root) if ip != "127.0.0.1"} == {"api"}
+    assert run(repo, "--no-start").returncode == 0 and env_of(root)["CONSOLES_BIND"] == "127.0.0.1"   # mémorisé
 
 
 # --- Composants activés par défaut, désactivables, choix mémorisés ---------------------------------------

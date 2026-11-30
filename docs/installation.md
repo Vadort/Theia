@@ -101,6 +101,7 @@ Options (validées ; aucune n'accepte de secret) :
 |---|---|---|
 | `--api-bind ADRESSE` | `0.0.0.0` | adresse d'écoute de l'interface (`MAM_API_BIND`) ; `127.0.0.1` = poste local seulement |
 | `--api-port PORT` | `8000` | port de l'interface (`MAM_API_PORT`) |
+| `--consoles-bind ADRESSE` | `0.0.0.0` | écoute de Grafana (3000) et Kibana (5601), consoles authentifiées (`CONSOLES_BIND`) ; `127.0.0.1` = tunnel SSH |
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
 | `--ffmpeg-max N` | `2` | conteneurs FFmpeg simultanés, 1 à 8 (`FFMPEG_MAX_CONTAINERS`) |
@@ -140,8 +141,9 @@ vérifié » ou la raison du mode CPU. Chaque job refait ce choix (`FFMPEG_NVENC
 2. **`.env`** : créé depuis `.env.example` (droits 600). Chaque valeur `change-me…` reçoit un secret aléatoire
    distinct (`openssl rand`), et `DATABASE_URL` est construite avec le mot de passe généré. Les secrets ne sont
    jamais affichés.
-3. **`docker-compose.override.yml`** : l'API est publiée ; la console MinIO, Kibana et Grafana restent sur
-   127.0.0.1.
+3. **`docker-compose.override.yml`** : l'API, Grafana et Kibana sont publiés sur le réseau (`MAM_API_BIND`,
+   `CONSOLES_BIND`) ; la console MinIO, Prometheus, Alertmanager, Jaeger et les exporters, sans authentification
+   ou réservés à l'administration, restent sur 127.0.0.1.
 4. **Dossier des stockages**, avec contrôle de la propagation.
 5. **Construction des images** : 10 à 20 min au premier passage, bmx compris.
 6. **Démarrage** : les migrations sont appliquées par l'API. Avec les logs, les comptes Elasticsearch sont
@@ -203,8 +205,8 @@ Après une modification de `.env`, recréer les services concernés : `docker co
 | 8000/tcp (`MAM_API_PORT`) | interface web + API (`/docs` si `API_DOCS_ENABLED=true`) | réseau (`MAM_API_BIND`), **sans TLS** |
 | 9001/tcp | console MinIO | 127.0.0.1 |
 | 9000-9003/udp | ingest SRT | 127.0.0.1 (`INGEST_BIND`) |
-| 5601/tcp | Kibana (facultatif) | 127.0.0.1 |
-| 3000/tcp | Grafana (facultatif) | 127.0.0.1 |
+| 5601/tcp | Kibana (authentifié) | réseau (`CONSOLES_BIND`, défaut 0.0.0.0), **sans TLS** |
+| 3000/tcp | Grafana (authentifié) | réseau (`CONSOLES_BIND`, défaut 0.0.0.0), **sans TLS** |
 | 9090/tcp | Prometheus (facultatif) | 127.0.0.1 |
 
 Aucun port de données (PostgreSQL, Redis, S3, Elasticsearch) n'est publié. Pour exposer Kibana ou Grafana au
@@ -462,8 +464,11 @@ contenus de fichiers n'y figurent jamais.
 | Kibana + Filebeat | par défaut (`--no-logs` pour s'en passer), ou à la main : `scripts/logs-setup.sh`, `docker compose up -d`, `scripts/logs-setup.sh --dashboard` | `http://127.0.0.1:5601`, compte `KIBANA_USER` (`mam-logs`) ; rétention `LOGS_RETENTION_DAYS` (7 j) |
 | Grafana, Prometheus, Alertmanager, Jaeger, exporters | par défaut (`--no-monitoring`), ou `docker compose --profile setup run --rm observability-setup` puis `up -d` | `http://127.0.0.1:3000`, compte `admin` / `GRAFANA_ADMIN_PASSWORD` |
 
-Kibana et Grafana sont sur la boucle locale. Depuis un poste : `ssh -L 5601:127.0.0.1:5601 -L
-3000:127.0.0.1:3000 <serveur>`, ou bien exposition au réseau local par l'override (§ 4.2).
+Kibana et Grafana sont joignables sur `http://IP_DU_SERVEUR:5601` et `http://IP_DU_SERVEUR:3000` (connexion
+obligatoire ; inscription et accès anonyme désactivés dans Grafana, protection contre les essais de mot de passe
+active). Sans TLS : à réserver au réseau local, jamais redirigés depuis Internet. Pour les garder sur la boucle
+locale : `scripts/install.sh --consoles-bind 127.0.0.1`, puis `ssh -L 5601:127.0.0.1:5601 -L
+3000:127.0.0.1:3000 <serveur>` depuis un poste.
 
 Les notifications d'alerte (e-mail, webhook) se configurent à la main, par un fichier Alertmanager hors du
 dépôt (`ALERTMANAGER_CONFIG`). Détails : [README, « Logs »](../README.md#logs) et
