@@ -101,6 +101,9 @@ Options (validées ; aucune n'accepte de secret) :
 |---|---|---|
 | `--api-bind ADRESSE` | `0.0.0.0` | adresse d'écoute de l'interface (`MAM_API_BIND`) ; `127.0.0.1` = poste local seulement |
 | `--api-port PORT` | `8000` | port de l'interface (`MAM_API_PORT`) |
+| `--grafana-user NOM` | `admin` (ou valeur de `.env`) | nom de l'administrateur Grafana ; demandé en interactif (`GRAFANA_ADMIN_USER`) |
+| `--grafana-password-file FICHIER` | — | mot de passe administrateur Grafana lu dans ce fichier (exécution sans terminal) ; sinon saisie masquée et confirmée |
+| `--reset-grafana-credentials` | — | Grafana déjà installé : remplace nom et mot de passe administrateur, après confirmation |
 | `--consoles-bind ADRESSE` | `0.0.0.0` | écoute de Grafana (3000 : métriques, logs, traces), console authentifiée (`CONSOLES_BIND`) ; `127.0.0.1` = tunnel SSH |
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
@@ -194,6 +197,7 @@ Restreindre la console MinIO dans un override, comme le fait le script.
 | `docker-compose.yml` | oui | pile de base |
 | `docker-compose.logs.yml` / `docker-compose.monitoring.yml` | oui | logs (Loki, Alloy) / supervision (Grafana), installés par défaut |
 | `docker-compose.override.yml` | **non** | spécifique au serveur : ports publiés |
+| `secrets/grafana_admin_password` | **non** (dossier 700) | mot de passe administrateur Grafana (saisi à l'installation), lu par Grafana via `GF_SECURITY_ADMIN_PASSWORD__FILE` |
 | `COMPOSE_FILE` (dans `.env`) | — | liste des fichiers chargés par chaque `docker compose …`, séparés par `:` |
 
 Après une modification de `.env`, recréer les services concernés : `docker compose up -d <service>`. Un simple
@@ -238,7 +242,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `LAUNCHER_TOKEN` | transcoder ↔ ffmpeg-launcher (obligatoire) |
 | `MOUNTER_TOKEN` | api ↔ storage-mounter (obligatoire) |
 | `LOGS_RETENTION_DAYS`, `LOKI_MEMORY`, `ALLOY_MEMORY` | logs (sauf `--no-logs`) : rétention (7 j), mémoire ; aucun secret |
-| `GRAFANA_*`, `ES_MONITOR_PASSWORD`, `PG_MONITOR_PASSWORD` | supervision |
+| `GRAFANA_ADMIN_USER` (le mot de passe est dans `secrets/grafana_admin_password`, pas dans `.env`), `ES_MONITOR_PASSWORD`, `PG_MONITOR_PASSWORD` | supervision |
 
 **Réglages courants** :
 
@@ -462,7 +466,7 @@ contenus de fichiers n'y figurent jamais.
 | Composant | Activation | Accès |
 |---|---|---|
 | Loki + Alloy | par défaut (`--no-logs` pour s'en passer) ; rien à préparer (aucun compte ni secret) | dans Grafana : tableau de bord « Theia — Logs » (`/d/mam-logs`), Explore (source « Logs Theia (Loki) ») ; rétention `LOGS_RETENTION_DAYS` (7 j) |
-| Grafana, Prometheus, Alertmanager, Jaeger, exporters | par défaut (`--no-monitoring`), ou `docker compose --profile setup run --rm observability-setup` puis `up -d` | `http://127.0.0.1:3000`, compte `admin` / `GRAFANA_ADMIN_PASSWORD` |
+| Grafana, Prometheus, Alertmanager, Jaeger, exporters | par défaut (`--no-monitoring`), ou `docker compose --profile setup run --rm observability-setup` puis `up -d` | `http://IP:3000`, compte choisi à l'installation (`GRAFANA_ADMIN_USER`), mot de passe dans `secrets/grafana_admin_password` |
 
 Grafana est joignable sur `http://IP_DU_SERVEUR:3000` (connexion obligatoire ; inscription et accès anonyme
 désactivés, protection contre les essais de mot de passe active) : métriques, logs et traces. Sans TLS : à
@@ -546,7 +550,7 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
 
 ## 15. Secrets
 
-- Ils sont uniquement dans `.env` (droits 600, ignoré par Git). Ils ne doivent jamais apparaître dans le dépôt,
+- Ils sont uniquement dans `.env` (droits 600) et dans `secrets/` (dossier 700), ignorés par Git. Ils ne doivent jamais apparaître dans le dépôt,
   les logs, les tickets ou la documentation.
 - Les mots de passe des utilisateurs de Theia sont hachés en base. Les tokens d'API sont affichés une seule fois,
   hachés, révocables et expirent.
@@ -560,6 +564,15 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
   - `S3_SECRET_KEY` : compte racine MinIO, lu à son démarrage. Changer `.env`, puis
     `docker compose up -d minio api indexer transcoder ingest`.
   - Comptes de supervision : relancer `observability-setup` après modification (les logs n'ont pas de compte).
+  - **Administrateur Grafana** : `scripts/install.sh --reset-grafana-credentials` (nom et mot de passe saisis,
+    masqués et confirmés ; sans terminal : `--yes --grafana-password-file FICHIER`). Grafana n'applique le compte de
+    `.env` / `secrets/` qu'à sa première initialisation : le script change ensuite les identifiants par l'API de
+    Grafana, avec les anciens, puis vérifie la connexion ; en cas d'échec, les anciens sont conservés.
+    Mot de passe perdu (anciens identifiants inconnus) : écrire le nouveau dans `secrets/grafana_admin_password`
+    puis `docker compose exec -T grafana grafana cli admin reset-admin-password --password-from-stdin
+    < secrets/grafana_admin_password`.
+  - Installations antérieures : le script déplace `GRAFANA_ADMIN_PASSWORD` de `.env` vers
+    `secrets/grafana_admin_password`, sans changer les identifiants.
 - Swarm : secrets Swarm et rotation dans [deployment.md, § 8](deployment.md).
 
 ## 16. Dépannage

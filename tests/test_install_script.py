@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 REAL_DOCKER = shutil.which("docker")
@@ -30,6 +31,7 @@ case "$*" in
   "compose config"*) if [ -n "$REAL_DOCKER" ]; then exec "$REAL_DOCKER" "$@"; fi ;;
   "compose ps"*) ;;
   "volume inspect mam_pgdata") [ -n "${FAKE_PGDATA:-}" ] || exit 1 ;;
+  "volume inspect mam_grafanadata") [ -n "${FAKE_GRAFANA:-}" ] || exit 1 ;;
   *) ;;
 esac
 exit 0
@@ -348,3 +350,185 @@ def test_check_reports_gpu_without_changes(repo):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "NVIDIA RTX A2000" in r.stdout and "sera installé" in r.stdout
     assert sudo_calls(calls) == "" and not (repo[0] / ".env").exists()
+
+
+# --- Administrateur Grafana ---------------------------------------------------------------------------------
+
+PW = 'Mot de passe "solide" \\ $HOME 2026'
+
+
+def run_tty(repo, answers, *args, **env_extra):
+    """Exécution dans un vrai terminal (pty) : chaque réponse n'est tapée qu'après l'apparition de sa question, comme
+    une personne (une saisie anticipée serait renvoyée par le terminal avant que l'écho soit coupé). `answers` :
+    liste de (fragment de question, réponse). Sortie complète du terminal (écho compris)."""
+    import pty
+    import select
+    root, bin_dir, sock, log = repo
+    tmp = bin_dir.parent
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "MAM_INSTALL_DOCKER_SOCK": str(sock),
+           "FAKE_LOG": str(log), "REAL_DOCKER": REAL_DOCKER or "", "FAKE_STATE": str(tmp / "state"),
+           "MAM_INSTALL_NVIDIA_SMI": "fake-nvidia-smi", "MAM_INSTALL_NVIDIA_CTK": "fake-nvidia-ctk",
+           "MAM_INSTALL_SYSFS_PCI": str(tmp / "pci"), "MAM_INSTALL_OS_RELEASE": str(tmp / "os-release"), **env_extra}
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(root)
+        os.execvpe("bash", ["bash", str(root / "scripts/install.sh"), *args], env)
+    out, pending, seen = b"", list(answers), 0
+    deadline = __import__("time").time() + 120
+    while __import__("time").time() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+        text = out.decode("utf-8", "replace")
+        if pending and pending[0][0] in text[seen:]:
+            seen = text.index(pending[0][0], seen) + len(pending[0][0])
+            os.write(fd, (pending.pop(0)[1] + "\n").encode())
+    _, status = os.waitpid(pid, 0)
+    return subprocess.CompletedProcess(args, os.waitstatus_to_exitcode(status), out.decode("utf-8", "replace"), "")
+
+
+def secret(root):
+    return (root / "secrets/grafana_admin_password").read_text()
+
+
+def test_grafana_credentials_asked_masked_confirmed(repo, tmp_path):
+    root = repo[0]
+    keys = [("Nom de l'administrateur Grafana", "chef.prod"), ("Mot de passe de chef.prod", "court"),
+            ("Mot de passe de chef.prod", PW), ("Confirmer", "autre chose"),
+            ("Mot de passe de chef.prod", PW), ("Confirmer", PW)]
+    r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert secret(root) == PW
+    assert PW not in out and "solide" not in out, "mot de passe affiché"                     # saisie masquée
+    assert "12 à 128 caractères" in out and "Les deux saisies diffèrent" in out           # trop court, non confirmé
+    env = env_of(root)
+    assert env["GRAFANA_ADMIN_USER"] == "chef.prod" and "GRAFANA_ADMIN_PASSWORD" not in env
+    assert PW not in (root / ".env").read_text() and PW not in repo[3].read_text()        # ni .env, ni argument docker
+    assert oct((root / "secrets").stat().st_mode & 0o777) == "0o700"
+    assert oct((root / "secrets/grafana_admin_password").stat().st_mode & 0o777) == "0o644"   # lu par l'uid de Grafana
+
+
+def test_grafana_password_not_confirmed_aborts(repo, tmp_path):
+    keys = [("Nom de l'administrateur Grafana", "")] + [a for i in range(3) for a in (("Mot de passe de admin", PW), ("Confirmer", f"faux {i}"))]
+    r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode != 0 and "non confirmé après 3 essais" in r.stdout + r.stderr
+    assert not (repo[0] / "secrets/grafana_admin_password").exists()
+
+
+def test_grafana_without_terminal_gets_random_password(repo, tmp_path):
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    pw = secret(repo[0])
+    assert len(pw) == 48 and pw not in r.stdout + r.stderr and env_of(repo[0])["GRAFANA_ADMIN_USER"] == "admin"
+
+
+def test_grafana_password_file_and_user_option(repo, tmp_path):
+    f = tmp_path / "pw"
+    f.write_text(PW + "\n")
+    r = run(repo, "--no-start", "--grafana-user", "exploitation", "--grafana-password-file", str(f), "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert secret(repo[0]) == PW and env_of(repo[0])["GRAFANA_ADMIN_USER"] == "exploitation"
+    assert PW not in r.stdout + r.stderr
+    f.write_text("court\n")
+    assert run(repo, "--no-start", "--grafana-password-file", str(f), FAKE_GRAFANA="").returncode != 0
+
+
+@pytest.mark.parametrize("bad", ["a b", "x;rm", "-x", "é", "chéf"])
+def test_grafana_user_validated(repo, bad):
+    r = run(repo, "--no-start", "--grafana-user", bad, LC_ALL="fr_FR.UTF-8", LANG="fr_FR.UTF-8")
+    assert r.returncode != 0 and "--grafana-user" in r.stderr
+
+
+def test_existing_install_migrates_password_out_of_env_without_changing_it(repo, tmp_path):
+    root = repo[0]
+    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st")).returncode == 0
+    (root / "secrets/grafana_admin_password").unlink()
+    with (root / ".env").open("a") as f:
+        f.write("GRAFANA_ADMIN_PASSWORD=ancien-mot-de-passe-123\n")
+    r = run(repo, "--no-start", FAKE_GRAFANA="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert secret(root) == "ancien-mot-de-passe-123" and "GRAFANA_ADMIN_PASSWORD" not in env_of(root)
+    assert "identifiants inchangés" in r.stdout and "ancien-mot-de-passe-123" not in r.stdout + r.stderr
+
+
+def test_existing_grafana_never_reset_without_explicit_request(repo, tmp_path):
+    root = repo[0]
+    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st")).returncode == 0
+    before = secret(root)
+    f = tmp_path / "pw"
+    f.write_text(PW)
+    r = run(repo, "--no-start", "--yes", "--grafana-password-file", str(f), FAKE_GRAFANA="1")
+    assert r.returncode == 0 and secret(root) == before and "ignorés sans --reset-grafana-credentials" in r.stdout
+    r = run(repo, "--no-start", "--yes", "--reset-grafana-credentials", "--grafana-password-file", str(f), FAKE_GRAFANA="1")
+    assert r.returncode != 0 and "retirer --no-start" in r.stderr and secret(root) == before
+    r = run(repo, "--no-start", "--reset-grafana-credentials", "--grafana-password-file", str(f), FAKE_GRAFANA="1")
+    assert r.returncode != 0 and secret(root) == before                 # sans terminal ni --yes : pas de confirmation
+
+
+def test_existing_grafana_interactive_change_declined(repo, tmp_path):
+    root = repo[0]
+    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st")).returncode == 0
+    before = secret(root)
+    r = run_tty(repo, [("modifier le nom ou le mot de passe", "n")], "--no-start", FAKE_GRAFANA="1")
+    assert r.returncode == 0, r.stdout
+    assert "modifier le nom ou le mot de passe" in r.stdout and secret(root) == before
+
+
+def _grafana_image():
+    if not REAL_DOCKER:
+        return None
+    img = yaml.safe_load((REPO / "docker-compose.monitoring.yml").read_text())["services"]["grafana"]["image"]
+    return img if subprocess.run([REAL_DOCKER, "image", "inspect", img], capture_output=True).returncode == 0 else None
+
+
+@pytest.mark.skipif(_grafana_image() is None, reason="Docker ou image Grafana absents (pas de téléchargement en test)")
+def test_grafana_api_change_with_real_grafana(tmp_path):
+    """Fonctions gf_api / json_str du script, contre un vrai Grafana : mot de passe à caractères spéciaux changé, compte
+    renommé, nouveaux identifiants acceptés, anciens refusés ; rien en argument de commande."""
+    import time
+    import uuid
+    name = f"mam-gf-test-{uuid.uuid4().hex[:6]}"
+    sec = tmp_path / "secrets"
+    sec.mkdir()
+    (sec / "pw").write_text("ancien-mot-de-passe-1")
+    (sec / "pw").chmod(0o644)
+    subprocess.run([REAL_DOCKER, "run", "-d", "--rm", "--name", name, "-e", "GF_SECURITY_ADMIN_USER=admin",
+                    "-e", "GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/pw", "-v", f"{sec}:/run/secrets:ro",
+                    _grafana_image()], check=True, capture_output=True)
+    try:
+        for _ in range(60):
+            if subprocess.run([REAL_DOCKER, "exec", name, "curl", "-sf", "http://localhost:3000/api/health"], capture_output=True).returncode == 0:
+                break
+            time.sleep(1)
+        script = (REPO / "scripts/install.sh").read_text()
+        funcs = script[script.index("gf_api() {"):script.index("if [ \"$GF_APPLY\" = 1 ]; then")]
+        shim = tmp_path / "bin"
+        shim.mkdir()
+        (shim / "docker").write_text(f'#!/usr/bin/env bash\n# docker compose exec -T grafana CMD… → docker exec -i {name} CMD…\n'
+                                     f'echo "$*" >> {tmp_path}/args.log\nshift 4; exec {REAL_DOCKER} exec -i {name} "$@"\n')
+        (shim / "docker").chmod(0o755)
+        new_pw = 'N0uveau "mot" \\ de passe $x `y`'
+        prog = funcs + r"""
+set -e
+ME=$(gf_api admin "$OLD" GET /api/user); [ "${ME##*$'\n'}" = 200 ]
+R=$(gf_api admin "$OLD" PUT /api/admin/users/1/password "{\"password\":$(json_str "$NEW")}"); echo "pw ${R##*$'\n'}"
+R=$(gf_api admin "$NEW" PUT /api/users/1 "{\"login\":$(json_str chef),\"name\":$(json_str chef),\"email\":$(json_str admin@localhost)}"); echo "login ${R##*$'\n'}"
+R=$(gf_api chef "$NEW" GET /api/user); echo "nouveau ${R##*$'\n'}"
+R=$(gf_api admin "$OLD" GET /api/user); echo "ancien ${R##*$'\n'}"
+"""
+        r = subprocess.run(["bash", "-c", prog], env={**os.environ, "PATH": f"{shim}:{os.environ['PATH']}",
+                                                     "OLD": "ancien-mot-de-passe-1", "NEW": new_pw},
+                           capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout.split() == ["pw", "200", "login", "200", "nouveau", "200", "ancien", "401"], r.stdout
+        args = (tmp_path / "args.log").read_text()
+        assert new_pw not in args and "ancien-mot-de-passe-1" not in args                   # jamais en argument
+    finally:
+        subprocess.run([REAL_DOCKER, "rm", "-f", name], capture_output=True)

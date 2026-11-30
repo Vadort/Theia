@@ -1,4 +1,6 @@
 .env
+# Fichiers secrets (mot de passe administrateur Grafana…) : jamais versionnés
+secrets/
 __pycache__/
 *.pyc
 .venv/

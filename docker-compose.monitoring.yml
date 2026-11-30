@@ -2,7 +2,8 @@
 # dépendances, conteneurs (cAdvisor) et hôte (node-exporter), alertes (Prometheus + Alertmanager), traces
 # (Jaeger) ; Grafana relie métriques, logs (Loki, pile docker-compose.logs.yml requise) et traces.
 #
-#   1. .env : GRAFANA_ADMIN_PASSWORD, ES_MONITOR_PASSWORD, PG_MONITOR_PASSWORD (aléatoires) ; ajouter
+#   1. .env : GRAFANA_ADMIN_USER, ES_MONITOR_PASSWORD, PG_MONITOR_PASSWORD (aléatoires) ; mot de passe administrateur
+#      Grafana dans secrets/grafana_admin_password (scripts/install.sh le demande, masqué) ; ajouter
 #      docker-compose.monitoring.yml à COMPOSE_FILE (après docker-compose.logs.yml)
 #   2. docker compose --profile setup run --rm observability-setup   # comptes de supervision ES et PostgreSQL
 #   3. docker compose up -d                                         # puis http://localhost:3000 (compte admin)
@@ -149,8 +150,11 @@ services:
   grafana:
     image: grafana/grafana:12.3.0
     environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD manquant dans .env}
+      # Compte administrateur appliqué à la PREMIÈRE initialisation de Grafana (volume grafanadata vide) ; ensuite,
+      # changement par scripts/install.sh --reset-grafana-credentials (API de Grafana). Mot de passe lu dans un
+      # fichier secret (jamais dans .env ni dans l'environnement visible par docker inspect).
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_USERS_DEFAULT_LANGUAGE: fr-FR
@@ -163,6 +167,7 @@ services:
       GF_FEATURE_TOGGLES_ENABLE: jaegerEnableGrpcEndpoint   # Jaeger 2.x : API v3 (l'ancienne /api/services n'existe plus)
       GF_LOG_MODE: console
       GF_LOG_CONSOLE_FORMAT: json
+    secrets: [grafana_admin_password]
     volumes:
       - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./deploy/monitoring/grafana/dashboards:/etc/mam-dashboards:ro
@@ -177,6 +182,10 @@ services:
       timeout: 5s
       retries: 20
     restart: unless-stopped
+
+secrets:
+  grafana_admin_password:
+    file: ${GRAFANA_ADMIN_PASSWORD_FILE:-./secrets/grafana_admin_password}   # 0644 dans secrets/ (0700) : lu par l'uid 472 de Grafana
 
 volumes:
   prometheusdata:

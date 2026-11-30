@@ -19,6 +19,12 @@
 #   --no-monitoring          sans Grafana, Prometheus, Alertmanager, Jaeger, exporters (installés par défaut)
 #   --no-swagger             sans documentation interactive de l'API /docs (activée par défaut)
 #   --no-gpu                 sans détection ni configuration NVIDIA : transcodage CPU (FFMPEG_NVENC=off)
+#   --grafana-user NOM       administrateur Grafana (défaut : valeur de .env, sinon « admin » ; demandé en interactif)
+#   --grafana-password-file FICHIER
+#                            mot de passe administrateur Grafana lu dans ce fichier (1re ligne) : exécution sans
+#                            terminal. Sinon, saisie masquée et confirmée ; jamais en argument de commande.
+#   --reset-grafana-credentials
+#                            Grafana déjà installé : remplace son nom et son mot de passe administrateur (confirmation)
 #   --with-logs, --with-monitoring, --with-swagger, --with-gpu
 #                            réactivent un composant désactivé lors d'une exécution précédente
 #   --no-build               ne reconstruit pas les images (relance seule)
@@ -57,6 +63,7 @@ MANUAL=()
 
 # --- Options -----------------------------------------------------------------------------------------------
 API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
+GF_USER_OPT= GF_PASS_FILE= GF_RESET=0
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
@@ -64,6 +71,9 @@ while [ $# -gt 0 ]; do
     --api-bind) need_arg "$@"; API_BIND=$2; shift ;;
     --api-port) need_arg "$@"; API_PORT=$2; shift ;;
     --consoles-bind) need_arg "$@"; CONSOLES_BIND_OPT=$2; shift ;;
+    --grafana-user) need_arg "$@"; GF_USER_OPT=$2; shift ;;
+    --grafana-password-file) need_arg "$@"; GF_PASS_FILE=$2; shift ;;
+    --reset-grafana-credentials) GF_RESET=1 ;;
     --storage-root) need_arg "$@"; STORAGE_ROOT=$2; shift ;;
     --env) need_arg "$@"; MAM_ENV_OPT=$2; shift ;;
     --ffmpeg-max) need_arg "$@"; FFMPEG_MAX=$2; shift ;;
@@ -93,6 +103,11 @@ is_ip() { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && for o in ${1//./ }; do 
 is_port() { [[ "$1" =~ ^[0-9]{1,5}$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
 [ -z "$API_BIND" ] || is_ip "$API_BIND" || die "--api-bind : adresse IPv4 attendue (ex. 0.0.0.0 ou 127.0.0.1)"
 [ -z "$CONSOLES_BIND_OPT" ] || is_ip "$CONSOLES_BIND_OPT" || die "--consoles-bind : adresse IPv4 attendue (ex. 0.0.0.0 ou 127.0.0.1)"
+# Liste explicite (pas d'intervalle A-Z : selon la locale, il inclut les lettres accentuées).
+GF_CHARS='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+gf_user_ok() { [[ "$1" =~ ^[$GF_CHARS][$GF_CHARS._@-]{0,63}$ ]]; }
+[ -z "$GF_USER_OPT" ] || gf_user_ok "$GF_USER_OPT" || die "--grafana-user : 1 à 64 caractères (lettres, chiffres, . _ @ -)"
+[ -z "$GF_PASS_FILE" ] || [ -r "$GF_PASS_FILE" ] || die "--grafana-password-file : fichier illisible"
 [ -z "$API_PORT" ] || is_port "$API_PORT" || die "--api-port : port 1-65535 attendu"
 [ -z "$INGEST_BIND_OPT" ] || is_ip "$INGEST_BIND_OPT" || die "--ingest-bind : adresse IPv4 attendue"
 if [ -n "$INGEST_PORTS" ]; then
@@ -119,6 +134,10 @@ confirm() {  # confirm "question" → 0 si oui
 ENV_FILE=.env
 env_get() { [ -f "$ENV_FILE" ] || return 0; grep -m1 "^$1=" "$ENV_FILE" | cut -d= -f2- || true; }
 env_has() { [ -f "$ENV_FILE" ] && grep -q "^$1=" "$ENV_FILE"; }
+env_del() {  # retire KEY de .env (migration)
+  local tmp; tmp=$(mktemp "$ROOT/.env.XXXXXX"); chmod 600 "$tmp"
+  grep -v "^$1=" "$ENV_FILE" >"$tmp" || true; mv "$tmp" "$ENV_FILE"
+}
 env_set() {  # remplace ou ajoute KEY=VALUE (valeur validée en amont, sans retour à la ligne)
   local k=$1 v=$2 tmp
   tmp=$(mktemp "$ROOT/.env.XXXXXX"); chmod 600 "$tmp"
@@ -392,6 +411,99 @@ docker compose config -q || die "configuration Compose invalide (docker compose 
 ok "configuration Compose valide"
 
 # =========================================================================================================
+# Administrateur Grafana. Mot de passe : fichier secrets/grafana_admin_password (dossier 0700 non versionné, fichier
+# 0644 lisible par l'uid 472 de Grafana dans le conteneur), lu par Grafana via GF_SECURITY_ADMIN_PASSWORD__FILE ;
+# jamais dans .env, en argument de commande, dans la sortie du script ni dans l'environnement des conteneurs.
+# Grafana n'applique ce compte qu'à sa PREMIÈRE initialisation : sur une installation existante, le changement
+# passe par son API (anciens identifiants), après confirmation, et seulement avec --reset-grafana-credentials ou
+# une réponse explicite.
+GF_SECRET=secrets/grafana_admin_password
+GF_APPLY=0 GF_OLD_USER= GF_OLD_PASS= GF_NEW_PASS=
+gf_pass_ok() {  # 12 à 128 caractères, sans caractère de contrôle (retour à la ligne, tabulation…)
+  [ ${#1} -ge 12 ] && [ ${#1} -le 128 ] && ! [[ "$1" =~ [[:cntrl:]] ]]
+}
+gf_write_secret() {  # gf_write_secret MOT_DE_PASSE : écriture atomique, droits restreints
+  local tmp
+  (umask 077; mkdir -p secrets); chmod 700 secrets
+  tmp=$(mktemp secrets/.grafana.XXXXXX)
+  printf '%s' "$1" >"$tmp"; chmod 644 "$tmp"; mv "$tmp" "$GF_SECRET"
+}
+gf_ask() {  # demande nom et mot de passe (GF_NEW_USER, GF_NEW_PASS) ; renvoie 1 sans saisie possible
+  local def=$1 u="${GF_USER_OPT:-}" p1 p2 i
+  if [ -n "$GF_PASS_FILE" ]; then
+    IFS= read -r GF_NEW_PASS <"$GF_PASS_FILE" || true
+    gf_pass_ok "$GF_NEW_PASS" || die "--grafana-password-file : mot de passe de 12 à 128 caractères attendu, sans caractère de contrôle."
+    GF_NEW_USER=${u:-$def}; return 0
+  fi
+  [ -t 0 ] || return 1
+  if [ -z "$u" ]; then
+    for i in 1 2 3; do
+      read -r -p "  ?     Nom de l'administrateur Grafana [$def] : " u; u=${u:-$def}
+      gf_user_ok "$u" && break
+      printf '        1 à 64 caractères : lettres, chiffres, . _ @ -\n'; u=
+    done
+    [ -n "$u" ] || die "nom d'administrateur Grafana invalide."
+  fi
+  GF_NEW_USER=$u
+  for i in 1 2 3; do
+    read -r -s -p "  ?     Mot de passe de $u (12 caractères min., saisie masquée) : " p1; printf '\n'
+    if ! gf_pass_ok "$p1"; then printf '        12 à 128 caractères, sans caractère de contrôle.\n'; continue; fi
+    read -r -s -p "  ?     Confirmer le mot de passe : " p2; printf '\n'
+    [ "$p1" = "$p2" ] && { GF_NEW_PASS=$p1; p1= p2=; return 0; }
+    printf '        Les deux saisies diffèrent.\n'
+  done
+  p1= p2=
+  die "mot de passe Grafana non confirmé après 3 essais : rien n'a été modifié."
+}
+if [ "$WITH_MON" = 1 ]; then
+  step "Administrateur Grafana"
+  GF_EXISTS=0; docker volume inspect mam_grafanadata >/dev/null 2>&1 && GF_EXISTS=1
+  CUR_USER=$(env_get GRAFANA_ADMIN_USER); CUR_USER=${CUR_USER:-admin}
+  # Migration : mot de passe autrefois dans .env → fichier secret (mêmes identifiants, rien ne change dans Grafana).
+  OLD_ENV_PASS=$(env_get GRAFANA_ADMIN_PASSWORD)
+  if [ -n "$OLD_ENV_PASS" ] && [ ! -s "$GF_SECRET" ]; then
+    gf_write_secret "$OLD_ENV_PASS"; ok "mot de passe Grafana déplacé de .env vers $GF_SECRET (identifiants inchangés)"
+  fi
+  env_has GRAFANA_ADMIN_PASSWORD && env_del GRAFANA_ADMIN_PASSWORD; OLD_ENV_PASS=
+  env_has GRAFANA_ADMIN_USER || env_set GRAFANA_ADMIN_USER "$CUR_USER"
+  if [ "$GF_EXISTS" = 0 ] || [ ! -s "$GF_SECRET" ]; then
+    # Première initialisation de Grafana : le compte saisi (ou aléatoire sans terminal) sera créé au démarrage.
+    if [ "$GF_EXISTS" = 1 ]; then
+      warn "Grafana est déjà initialisé mais son mot de passe est introuvable ($GF_SECRET) : le compte ci-dessous ne sera pris en compte qu'après « docker compose exec grafana grafana cli admin reset-admin-password --password-from-stdin » (voir docs/installation.md)."
+    fi
+    if gf_ask "$CUR_USER"; then
+      ok "administrateur Grafana : $GF_NEW_USER (mot de passe saisi, non affiché)"
+    else
+      GF_NEW_USER=${GF_USER_OPT:-$CUR_USER}; GF_NEW_PASS=$(rand_secret)
+      ok "administrateur Grafana : $GF_NEW_USER, mot de passe aléatoire (sans terminal ; lisible dans $GF_SECRET)"
+    fi
+    gf_write_secret "$GF_NEW_PASS"; env_set GRAFANA_ADMIN_USER "$GF_NEW_USER"; GF_NEW_PASS=
+  else
+    want=0
+    if [ "$GF_RESET" = 1 ] || [ -n "$GF_USER_OPT" ] || [ -n "$GF_PASS_FILE" ]; then
+      [ "$GF_RESET" = 1 ] || warn "Grafana déjà installé : --grafana-user / --grafana-password-file ignorés sans --reset-grafana-credentials (identifiants inchangés)."
+      if [ "$GF_RESET" = 1 ]; then
+        info "Grafana est déjà installé (compte « $CUR_USER ») : ses identifiants vont être REMPLACÉS ; les sessions ouvertes devront se reconnecter."
+        confirm "remplacer le nom et le mot de passe de l'administrateur Grafana ?" && want=1
+      fi
+    elif [ -t 0 ] && [ "$YES" = 0 ]; then
+      info "Grafana est déjà installé : administrateur « $CUR_USER », identifiants conservés."
+      confirm_soft "modifier le nom ou le mot de passe de l'administrateur Grafana ?" && want=1
+    else
+      ok "Grafana déjà installé : administrateur « $CUR_USER », identifiants conservés"
+    fi
+    if [ "$want" = 1 ]; then
+      [ "$START" = 1 ] || die "changement des identifiants d'un Grafana existant : la pile doit démarrer (retirer --no-start)."
+      GF_OLD_USER=$CUR_USER; GF_OLD_PASS=$(cat "$GF_SECRET")
+      gf_ask "$CUR_USER" || die "saisie impossible sans terminal : utiliser --grafana-password-file."
+      GF_APPLY=1
+      ok "nouveaux identifiants Grafana enregistrés ; appliqués à Grafana après son démarrage"
+    fi
+  fi
+  MANUAL+=("Grafana : compte $(env_get GRAFANA_ADMIN_USER) ; mot de passe dans $ROOT/$GF_SECRET (lisible par $(id -un) seulement). Changer : scripts/install.sh --reset-grafana-credentials.")
+fi
+
+# =========================================================================================================
 step "Dossier des stockages SMB/NFS"
 SR=$(env_get STORAGE_HOST_ROOT)
 case "$SR" in /*) ;; *) SR="$ROOT/${SR#./}" ;; esac
@@ -440,6 +552,36 @@ docker compose up -d --quiet-pull --remove-orphans || die "démarrage incomplet 
 wait_healthy api 300 || die "l'api ne devient pas saine : docker compose logs api (migrations, base, MinIO)."
 ok "api saine"
 for s in storage-mounter ffmpeg-launcher; do wait_healthy "$s" 180 && ok "$s sain" || warn "$s pas encore sain (docker compose logs $s)."; done
+gf_api() {  # gf_api UTILISATEUR MOT_DE_PASSE MÉTHODE CHEMIN [JSON] : appel de l'API de Grafana DANS son conteneur ;
+  # identifiants et corps passés par l'entrée standard (configuration curl), jamais en argument.
+  local esc_u esc_p cfg
+  esc_u=${1//\\/\\\\}; esc_u=${esc_u//\"/\\\"}; esc_p=${2//\\/\\\\}; esc_p=${esc_p//\"/\\\"}
+  cfg="user = \"$esc_u:$esc_p\""
+  if [ -n "${5:-}" ]; then local d=${5//\\/\\\\}; d=${d//\"/\\\"}; cfg+=$'\n'"data = \"$d\""$'\n'"header = \"Content-Type: application/json\""; fi
+  printf '%s\n' "$cfg" | docker compose exec -T grafana curl -s -K - -X "$3" -w '\n%{http_code}' "http://localhost:3000$4" 2>/dev/null
+}
+json_str() { local v=${1//\\/\\\\}; v=${v//\"/\\\"}; printf '"%s"' "$v"; }
+if [ "$GF_APPLY" = 1 ]; then
+  wait_healthy grafana 180 || die "Grafana ne devient pas sain : identifiants non modifiés (docker compose logs grafana)."
+  NEW_PASS=$(cat "$GF_SECRET"); NEW_USER=$(env_get GRAFANA_ADMIN_USER)
+  gf_restore() { gf_write_secret "$GF_OLD_PASS"; env_set GRAFANA_ADMIN_USER "$GF_OLD_USER"; docker compose up -d grafana >/dev/null 2>&1 || true; }
+  ME=$(gf_api "$GF_OLD_USER" "$GF_OLD_PASS" GET /api/user)
+  if [ "${ME##*$'\n'}" != 200 ]; then
+    gf_restore; die "anciens identifiants Grafana refusés (HTTP ${ME##*$'\n'}) : rien n'a été modifié. Mot de passe oublié : voir docs/installation.md, « Grafana »."
+  fi
+  UID_GF=$(printf '%s' "$ME" | grep -o '"id":[0-9]*' | head -n1 | cut -d: -f2)
+  EMAIL=$(printf '%s' "$ME" | grep -o '"email":"[^"]*"' | head -n1 | cut -d'"' -f4)
+  R=$(gf_api "$GF_OLD_USER" "$GF_OLD_PASS" PUT "/api/admin/users/$UID_GF/password" "{\"password\":$(json_str "$NEW_PASS")}")
+  [ "${R##*$'\n'}" = 200 ] || { gf_restore; die "mot de passe Grafana non modifié (HTTP ${R##*$'\n'}) : anciens identifiants conservés."; }
+  if [ "$NEW_USER" != "$GF_OLD_USER" ]; then
+    R=$(gf_api "$GF_OLD_USER" "$NEW_PASS" PUT "/api/users/$UID_GF" "{\"login\":$(json_str "$NEW_USER"),\"name\":$(json_str "$NEW_USER"),\"email\":$(json_str "${EMAIL:-$NEW_USER@localhost}")}")
+    [ "${R##*$'\n'}" = 200 ] || warn "nom de l'administrateur Grafana non modifié (HTTP ${R##*$'\n'}) : connexion avec « $GF_OLD_USER » et le nouveau mot de passe."
+  fi
+  R=$(gf_api "$NEW_USER" "$NEW_PASS" GET /api/user)
+  if [ "${R##*$'\n'}" = 200 ]; then ok "identifiants Grafana modifiés et vérifiés (connexion de « $NEW_USER »)"
+  else warn "connexion de « $NEW_USER » refusée après modification (HTTP ${R##*$'\n'}) : voir docs/installation.md, « Grafana »."; fi
+  NEW_PASS= GF_OLD_PASS=
+fi
 # Transcodage GPU : même vérification que les jobs (le lanceur crée un conteneur de job muni du GPU et encode en
 # h264_nvenc). Le jeton du lanceur est lu dans le conteneur, jamais passé en argument ni affiché.
 NVENC_RESULT=
@@ -463,7 +605,7 @@ if [ "$WITH_LOGS" = 1 ]; then
   LOGS_SEEN=
   for _ in $(seq 1 20); do
     if [ "$WITH_MON" = 1 ]; then
-      LOGS_SEEN=$(docker compose exec -T grafana sh -c 'wget -q -O - --header "Authorization: Basic $(printf "admin:%s" "$GF_SECURITY_ADMIN_PASSWORD" | base64)" "http://localhost:3000/api/datasources/proxy/uid/mam-loki/loki/api/v1/label/service/values"' 2>/dev/null || true)
+      LOGS_SEEN=$(gf_api "$(env_get GRAFANA_ADMIN_USER)" "$(cat "$GF_SECRET" 2>/dev/null)" GET "/api/datasources/proxy/uid/mam-loki/loki/api/v1/label/service/values" | head -n1)
     else
       LOGS_SEEN=$(docker compose exec -T loki wget -q -O - "http://localhost:3100/loki/api/v1/label/service/values" 2>/dev/null || true)
     fi
@@ -505,7 +647,7 @@ fi
 if [ "$WITH_LOGS" = 1 ] || [ "$WITH_MON" = 1 ]; then
   CB=$(env_get CONSOLES_BIND); CH=127.0.0.1
   case "$CB" in 0.0.0.0) CH=$HOST_IP ;; 127.0.0.1) ;; *) CH=$CB ;; esac
-  [ "$WITH_MON" = 1 ] && printf '  - Grafana          http://%s:3000  compte admin, mot de passe GRAFANA_ADMIN_PASSWORD de .env ; tableaux de bord et alertes provisionnés\n' "$CH"
+  [ "$WITH_MON" = 1 ] && printf '  - Grafana          http://%s:3000  compte %s, mot de passe défini à l'"'"'installation (%s) ; tableaux de bord et alertes provisionnés\n' "$CH" "$(env_get GRAFANA_ADMIN_USER)" "$GF_SECRET"
   [ "$WITH_MON" = 1 ] && [ "$WITH_LOGS" = 1 ] && printf '  - Logs             http://%s:3000/d/mam-logs  (Grafana, « Theia — Logs » : service, niveau, environnement, texte ; rétention %s j)\n' "$CH" "$(env_get LOGS_RETENTION_DAYS)"
   if [ "$CB" = 127.0.0.1 ]; then
     T=""; [ "$WITH_MON" = 1 ] && T+=" -L 3000:127.0.0.1:3000"

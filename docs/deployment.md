@@ -140,7 +140,7 @@ administrateur** (page de configuration initiale, ouverte tant qu'aucun administ
 | | Local (`stack.local*.yml`) | Production (`stack.prod*.yml`) |
 |---|---|---|
 | Theia | `http://IP:8000` (tous les nœuds, maillage de routage) | `https://MAM_HOST` |
-| Grafana (compte `admin`, secret `mam_grafana_admin_password`) | `http://IP:3000` | `https://GRAFANA_HOST` |
+| Grafana (compte `GRAFANA_ADMIN_USER`, défaut `admin` ; secret `mam_grafana_admin_password`) | `http://IP:3000` | `https://GRAFANA_HOST` |
 | Logs (Grafana, tableau de bord « Theia — Logs ») | `http://IP:3000/d/mam-logs` | `https://GRAFANA_HOST/d/mam-logs` |
 | Ingest SRT | `srt://IP_NŒUD_MÉDIA:9000…9003` (UDP, mode host) | idem |
 
