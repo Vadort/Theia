@@ -117,12 +117,15 @@ ENV PATH=/root/.cargo/bin:$PATH LIBCLANG_PATH=/usr/lib/llvm-19/lib
 RUN cd /opt/mxl-src/rust && cargo build --release --features mxl-sys/mxl-not-built,mxl/mxl-not-built \
     && mkdir -p /opt/mxl/gst && cp target/release/libgstmxl.so /opt/mxl/gst/
 
-# Image d'ingest MXL : image « media » + GStreamer (lecture MXL, x264, AAC, MPEG-TS) + SDK MXL.
-FROM media AS media-mxl
+# Image d'ingest MXL : image « runtime » + FFmpeg + GStreamer (lecture MXL, x264, AAC, MPEG-TS) + SDK MXL.
+# Base « runtime » et non « media » : « media » retire des bibliothèques graphiques (dpkg --force-depends) dont
+# GStreamer dépend, ce qui rend apt inutilisable ; l'ingest n'a pas besoin des outils bmx de « media ».
+FROM runtime AS media-mxl
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends gstreamer1.0-tools gstreamer1.0-plugins-base \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base \
       gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
-    && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man
+    && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man \
+    && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264
 COPY --from=mxl-builder /opt/mxl /opt/mxl
 RUN mkdir -p /opt/mxl-src/build/Linux-Clang-Release/lib \
     && for f in /opt/mxl/lib/libmxl.so* /opt/mxl/lib/*/libmxl.so*; do [ -e "$f" ] && ln -sf "$f" /opt/mxl-src/build/Linux-Clang-Release/lib/; done; \
