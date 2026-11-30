@@ -69,6 +69,18 @@ groups:
       runbook: README.md#supervision-alertes
 - name: mam-errors
   rules:
+  - alert: MamAssetsFailedRising
+    expr: max(mam_assets{namespace="mam", status="failed"}) - max(mam_assets{namespace="mam", status="failed"} offset 1h) > scalar(mam:threshold:assets_failed_1h)
+    for: 5m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: '{{ $value | printf "%.0f" }} médias de plus en échec d''indexation en 1 h'
+      description: Des fichiers déposés ou indexés sur un stockage sont illisibles ou non pris en charge ; voir la page Jobs (filtre échec) et les logs de l'indexer.
+      dashboard: mam-catalog
+      logs: '{service="indexer", level=~"warning|error"}'
+      runbook: README.md#supervision-alertes
   - alert: MamApiErrorRateHigh
     expr: "sum(rate(mam_http_requests_total{namespace=\"mam\", status=~\"5..\"}[10m]))\n  / clamp_min(sum(rate(mam_http_requests_total{namespace=\"\
       mam\"}[10m])), 0.01)\n  > scalar(mam:threshold:api_error_ratio)\n"
@@ -119,6 +131,18 @@ groups:
       runbook: README.md#supervision-alertes
 - name: mam-delays
   rules:
+  - alert: MamCatalogStale
+    expr: time() - max(mam_catalog_computed_timestamp_seconds{namespace="mam"}) > scalar(mam:threshold:catalog_stale_seconds)
+    for: 5m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Indicateurs de la médiathèque non mis à jour depuis {{ $value | humanizeDuration }}
+      description: L'API ne recalcule plus les indicateurs (PostgreSQL injoignable ou trop lent) ; le tableau de bord Médiathèque montre des valeurs anciennes.
+      dashboard: mam-catalog
+      logs: '{service="api"} | event="metrics_catalog_failed"'
+      runbook: README.md#supervision-alertes
   - alert: MamTasksStuck
     expr: max by (queue) (mam_queue_stale_tasks{namespace="mam"}) > 0
     for: 10m

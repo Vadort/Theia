@@ -29,6 +29,10 @@ groups:
     expr: vector(0.9)
   - record: mam:threshold:restarts_30m
     expr: vector(3)
+  - record: mam:threshold:assets_failed_1h
+    expr: vector(5)
+  - record: mam:threshold:catalog_stale_seconds
+    expr: vector(900)
   - record: mam:threshold:volume_free_ratio
     expr: vector(0.1)
   - record: mam:threshold:redis_memory_ratio

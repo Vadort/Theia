@@ -8,6 +8,9 @@ Deux familles :
   enregistrements, stockages. Lu dans Redis et PostgreSQL au plus toutes les `METRICS_STATE_TTL` s, avec
   un délai court ; une source injoignable donne `mam_state_source_up{source} 0` au lieu d'une erreur.
   Plusieurs réplicas d'API exposent les mêmes valeurs : les tableaux de bord prennent `max`.
+- **indicateurs de la médiathèque** (`mam_catalog_*`, mam.catalog_metrics, API seulement) : médias par type,
+  codec, format, résolution, durée, volume et créations quotidiennes ; recalculés au plus toutes les
+  `METRICS_CATALOG_TTL` s (300), sans effet sur les autres métriques en cas d'échec.
 
 Aucun identifiant de média, chemin ou nom d'utilisateur en étiquette (cardinalité bornée, rien de
 sensible) ; le nom d'un stockage réseau (choisi par un administrateur) est la seule étiquette libre.
@@ -135,6 +138,8 @@ class StateCollector:
         self.ttl = float(os.environ.get("METRICS_STATE_TTL", "15")) if ttl is None else ttl
         self.visibility_timeout = visibility_timeout
         self.clock = clock
+        self.catalog_ttl = float(os.environ.get("METRICS_CATALOG_TTL", "300"))
+        self._catalog: tuple[float, list] | None = None
         self._cache: tuple[float, list] | None = None
         self._lock = threading.Lock()
 
@@ -164,7 +169,28 @@ class StateCollector:
         except Exception:
             log.warning("métriques d'état incomplètes : PostgreSQL injoignable (médias, dérivés et ingests non mesurés)", exc_info=True, extra={"event": "metrics_postgres_unreachable", "action": "si le message se répète : vérifier le service PostgreSQL"})
             up.add_metric(["postgres"], 0)
+        try:
+            out += self._catalog_metrics(now)
+        except Exception:
+            log.warning("indicateurs de la médiathèque non calculés (PostgreSQL injoignable ou lent) : dernières valeurs "
+                        "conservées si elles existent", exc_info=True,
+                        extra={"event": "metrics_catalog_failed", "action": "si le message se répète : vérifier PostgreSQL"})
+            if self._catalog is not None:
+                out += self._catalog[1]
         return out
+
+    def _catalog_metrics(self, now: float) -> list:
+        if self._catalog is not None and now - self._catalog[0] < self.catalog_ttl:
+            return self._catalog[1]
+        from sqlalchemy import text
+
+        from mam import catalog_metrics
+        with self.session_factory() as db:
+            if db.bind.dialect.name == "postgresql":
+                db.execute(text("SET LOCAL statement_timeout = 10000"))
+            metrics = catalog_metrics.collect(db, now)
+        self._catalog = (now, metrics)
+        return metrics
 
     def _redis(self, now: float) -> list:
         tasks = GaugeMetricFamily("mam_queue_tasks", "Tâches par file et état (pending, processing, failed)",

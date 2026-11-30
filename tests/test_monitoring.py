@@ -96,7 +96,7 @@ def test_generated_files_are_up_to_date():
     r = subprocess.run([sys.executable, str(MON / "build_dashboards.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert set(boards()) == {"mam-overview", "mam-containers", "mam-api", "mam-queues", "mam-video", "mam-indexing",
-                             "mam-ingest", "mam-dependencies", "mam-logs"}
+                             "mam-ingest", "mam-dependencies", "mam-logs", "mam-catalog"}
 
 
 def test_no_kubernetes_metric_and_mam_metrics_exist():
@@ -293,3 +293,44 @@ def test_live_check_reports_unknown_and_failed_queries(monkeypatch, capsys):
     assert "vide   B | idle" in out and "non émise B | pending" in out
     assert "ERREUR B | missing | minio_s3_requests_errors_total" in out and "ERREUR B | refused" in out
     assert "5 requêtes vérifiées, 2 en erreur" in out
+
+
+def test_catalog_dashboard_covers_business_indicators():
+    board = _boards()["mam-catalog"]
+    exprs = " ".join(t["expr"] for p in board["panels"] for t in p.get("targets", []))
+    for metric in ("mam_catalog_assets", "mam_catalog_assets_by_codec", "mam_catalog_assets_by_format",
+                   "mam_catalog_assets_by_resolution", "mam_catalog_assets_by_duration", "mam_catalog_size_bytes",
+                   "mam_catalog_duration_seconds", "mam_catalog_assets_created_daily", "mam_assets"):
+        assert metric + "{" in exprs, metric
+    titles = {p.get("title") for p in board["panels"]}
+    assert {"Médias", "Nombre de médias", "Répartition par codec", "Codecs : nombre et part", "Répartition par format",
+            "Répartition par statut", "Résolution des vidéos", "Durée des médias"} <= titles
+    codec_table = next(p for p in board["panels"] if p.get("title") == "Codecs : nombre et part")
+    assert "/ scalar(sum(" in codec_table["targets"][1]["expr"]                       # pourcentage
+    assert 'kind=~"$kind"' in codec_table["targets"][0]["expr"]
+    assert [v["name"] for v in board["templating"]["list"]] == ["datasource", "namespace", "kind"]
+    pies = [p for p in board["panels"] if p["type"] == "piechart"]
+    assert pies and all("percent" in p["options"]["legend"]["values"] for p in pies)
+
+
+def test_catalog_metrics_exist_in_code():
+    import re as _re
+    code = (ROOT / "mam/catalog_metrics.py").read_text()
+    used = set(_re.findall(r"\b(mam_catalog_[a-z_]+)\{", json.dumps(_boards())))
+    assert used and all(f'"{m}"' in code for m in used), used
+
+
+def test_containers_dashboard_has_kpis_service_filter_and_trends():
+    board = _boards()["mam-containers"]
+    assert [v["name"] for v in board["templating"]["list"]][-1] == "pod"
+    rows = [p["title"] for p in board["panels"] if p["type"] == "row"]
+    assert rows[:2] == ["Indicateurs clés", "Plus gros consommateurs"] and "Nœuds" in rows
+    container_exprs = [t["expr"] for p in board["panels"] for t in p.get("targets", []) if "container_" in t["expr"]]
+    assert container_exprs and all('pod=~"$pod"' in e for e in container_exprs), [e for e in container_exprs if '$pod' not in e]
+    assert any("predict_linear" in t["expr"] for p in board["panels"] for t in p.get("targets", []))
+
+
+def test_swarm_provisions_every_dashboard():
+    text = (ROOT / "deploy/swarm/stack.monitoring.yml").read_text()
+    for uid in _boards():
+        assert f"/etc/mam-dashboards/{uid}.json" in text and f"grafana/dashboards/{uid}.json" in text, uid

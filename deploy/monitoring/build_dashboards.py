@@ -189,6 +189,7 @@ class Board:
         self.x = 0
         self.row_h = 0
         self.next_id = 1
+        self.variables: list = []          # variables propres au tableau de bord (après datasource et namespace)
 
     def _place(self, w: int, h: int) -> dict:
         if self.x + w > 24:
@@ -232,6 +233,7 @@ class Board:
                  "query": {"query": "label_values(mam_build_info, namespace)", "refId": "ns"},
                  "definition": "label_values(mam_build_info, namespace)", "refresh": 2,
                  "current": {"text": "mam", "value": "mam"}, "hide": 0},
+                *self.variables,
             ]},
             "annotations": {"list": [{"name": "Alertes Theia", "datasource": PROM, "enable": True, "iconColor": "red",
                                       "expr": 'ALERTS{component="mam", alertstate="firing"}', "step": "60s",
@@ -293,6 +295,60 @@ def table(title: str, targets: list, desc: str = "", rename=None, links=None, un
 
 def loki_target(expr: str, legend: str = "", ref: str = "A", query_type: str = "range") -> dict:
     return {"refId": ref, "datasource": LOGS, "expr": expr, "queryType": query_type, "legendFormat": legend}
+
+
+def prom_var(name: str, label: str, query: str, all_value: str = ".*") -> dict:
+    """Variable Prometheus à choix multiple (« All » par défaut)."""
+    return {"name": name, "label": label, "type": "query", "datasource": PROM, "refresh": 2, "sort": 1,
+            "query": {"query": query, "refId": f"var-{name}"}, "definition": query, "includeAll": True, "multi": True,
+            "allValue": all_value, "current": {"text": ["All"], "value": ["$__all"]}, "hide": 0}
+
+
+def pie(title: str, expr: str, legend: str, desc: str = "") -> dict:
+    """Camembert (donut) d'une répartition, nombre et pourcentage dans la légende."""
+    return {"type": "piechart", "title": title, "description": desc, "datasource": PROM,
+            "targets": [target(expr, legend, instant=False) | {"instant": True, "range": False}],
+            "fieldConfig": {"defaults": {"unit": "short", "color": {"mode": "palette-classic"}}, "overrides": []},
+            "options": {"pieType": "donut", "displayLabels": ["percent"],
+                        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
+                        "legend": {"displayMode": "table", "placement": "right", "values": ["value", "percent"],
+                                   "sortBy": "Value", "sortDesc": True},
+                        "tooltip": {"mode": "single"}}}
+
+
+def bars(title: str, expr: str, label: str, desc: str = "", ordered: bool = False, unit: str = "short") -> dict:
+    """Barres par catégorie (requête instantanée) : triées par rang (`ordered`, label rank) ou par valeur."""
+    sort = {"id": "sortBy", "options": {"sort": [{"field": "rank" if ordered else "Value", "desc": not ordered}]}}
+    if ordered:   # rang numérique (le label est une chaîne : « 10 » avant « 2 » sinon)
+        sort = [{"id": "convertFieldType", "options": {"conversions": [{"targetField": "rank", "destinationType": "number"}]}}, sort]
+    else:
+        sort = [sort]
+    return {"type": "barchart", "title": title, "description": desc, "datasource": PROM,
+            "targets": [target(expr, "", "A", True)],
+            "transformations": [*sort, {"id": "organize", "options": {"includeByName": {label: True, "Value": True},
+                                                                       "renameByName": {"Value": "Médias"}}}],
+            "fieldConfig": {"defaults": {"unit": unit, "min": 0, "color": {"mode": "fixed", "fixedColor": "blue"},
+                                         "custom": {"fillOpacity": 80, "lineWidth": 0}}, "overrides": []},
+            "options": {"xField": label, "orientation": "auto", "showValue": "always", "barWidth": 0.7,
+                        "legend": {"showLegend": False, "displayMode": "list", "placement": "bottom"},
+                        "tooltip": {"mode": "single"}, "xTickLabelRotation": 0}}
+
+
+def share_table(title: str, expr: str, label: str, header: str, desc: str = "", ordered: bool = False) -> dict:
+    """Nombre et pourcentage par catégorie (deux requêtes instantanées fusionnées)."""
+    t = table(title, [target(expr, "", "A", True), target(f"{expr} / scalar(sum({expr}))", "", "B", True)], desc=desc,
+              rename={label: header, "Value #A": "Médias", "Value #B": "Part"}, units={"Part": "percentunit"})
+    keep = {label: True, "Value #A": True, "Value #B": True}
+    t["transformations"] = [{"id": "merge"},
+                            {"id": "sortBy", "options": {"sort": [{"field": "Value #A", "desc": True}]}},
+                            {"id": "organize", "options": {"includeByName": keep, "renameByName": {label: header, "Value #A": "Médias", "Value #B": "Part"},
+                                                           "indexByName": {label: 0, "Value #A": 1, "Value #B": 2}}}]
+    if ordered:
+        t["transformations"][1] = {"id": "sortBy", "options": {"sort": [{"field": "rank"}]}}
+        t["transformations"].insert(1, {"id": "convertFieldType", "options": {"conversions": [{"targetField": "rank", "destinationType": "number"}]}})
+    t["fieldConfig"]["overrides"].append({"matcher": {"id": "byName", "options": "Part"}, "properties": [
+        {"id": "custom.cellOptions", "value": {"type": "gauge", "mode": "basic"}}, {"id": "max", "value": 1}, {"id": "min", "value": 0}]})
+    return t
 
 
 def logs_panel(title: str, query: str, desc: str = "") -> dict:
@@ -402,33 +458,66 @@ def overview() -> dict:
 
 def containers() -> dict:
     b = Board("mam-containers", "Theia — Conteneurs et nœuds",
-              "CPU, mémoire, réseau, stockage, redémarrages et limites des conteneurs du namespace, et des nœuds.")
-    C = f'{NS}, container!="", container!="POD"'
+              "État, ressources et limites des conteneurs du namespace (filtre Service), et des nœuds : indicateurs clés, "
+              "plus gros consommateurs, tendances, redémarrages et mémoire épuisée.")
+    b.variables.append(prom_var("pod", "Service", f'label_values(container_memory_working_set_bytes{{{NS}, pod!=""}}, pod)'))
+    C = f'{NS}, container!="", container!="POD", pod=~"$pod"'
+    mem_ratio = (f'sum by (pod) (container_memory_working_set_bytes{{{C}}}) / '
+                 f'sum by (pod) ({limit("memory")})').replace('pod!=""}', 'pod!="", pod=~"$pod"}')
+    cpu_ratio = (f'sum by (pod) (rate(container_cpu_usage_seconds_total{{{C}}}[5m])) / '
+                 f'sum by (pod) ({limit("cpu")})').replace('pod!=""}', 'pod!="", pod=~"$pod"}')
+    b.row("Indicateurs clés")
+    b.add(stat("Conteneurs en marche", [target(f'count(container_last_seen{{{C}}} > time() - 60)', "en marche")],
+               desc="Conteneurs du namespace (filtre Service) vus par cAdvisor dans la dernière minute.", color="none"), 4, 4)
+    b.add(stat("CPU utilisé", [target(f'sum(rate(container_cpu_usage_seconds_total{{{C}}}[5m]))', "cœurs")], "cores",
+               desc="Cœurs consommés par les conteneurs sélectionnés (moyenne sur 5 min).", color="none"), 4, 4)
+    b.add(stat("Mémoire utilisée", [target(f'sum(container_memory_working_set_bytes{{{C}}})', "mémoire")], "bytes",
+               desc="Mémoire de travail des conteneurs sélectionnés.", color="none"), 4, 4)
+    b.add(stat("Proches de la limite mémoire", [target(f'count(({mem_ratio}) > 0.8) or vector(0)', "> 80 %")],
+               desc="Conteneurs au-delà de 80 % de leur limite mémoire : risque d'arrêt (OOM).",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}]), 4, 4)
+    b.add(stat("Démarrés depuis 1 h", [target(f'count((time() - max by (pod) (container_start_time_seconds{{{C}}})) < 3600) or vector(0)', "récents")],
+               desc="Mise à jour, arrêt inattendu ou redémarrage dans l'heure (Swarm remplace une tâche arrêtée).",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}]), 4, 4)
+    b.add(stat("Mémoire épuisée (24 h)", [target(f'sum(increase(container_oom_events_total{{{C}}}[24h])) or vector(0)', "OOM")],
+               desc="Arrêts pour mémoire épuisée sur 24 h : augmenter la limite du service ou réduire la charge.",
+               steps=ZERO_OK), 4, 4)
+    b.row("Plus gros consommateurs")
+    b.add(bars("CPU par service (maintenant)", f'topk(10, sum by (pod) (rate(container_cpu_usage_seconds_total{{{C}}}[5m])))', "pod",
+               desc="Dix services les plus consommateurs de CPU (cœurs, moyenne sur 5 min).", unit="cores"), 8, 8)
+    b.add(bars("Mémoire par service (maintenant)", f'topk(10, sum by (pod) (container_memory_working_set_bytes{{{C}}}))', "pod",
+               desc="Dix services occupant le plus de mémoire.", unit="bytes"), 8, 8)
+    b.add(bars("Mémoire / limite (maintenant)", f'topk(10, {mem_ratio})', "pod",
+               desc="Part de la limite mémoire utilisée ; au-delà de 90 % (alerte MamContainerMemorySaturated), le service "
+                    "risque l'arrêt.", unit="percentunit"), 8, 8)
     b.row("CPU")
-    b.add(ts("CPU par pod", [target(f'sum by (pod) (rate(container_cpu_usage_seconds_total{{{C}}}[5m]))', "{{pod}}")], "cores"), 12, 8)
-    b.add(ts("CPU / limite", [target(f'sum by (pod, container) (rate(container_cpu_usage_seconds_total{{{C}}}[5m])) / '
-                                     f'sum by (pod, container) ({limit("cpu")})',
-                                     "{{pod}}/{{container}}")], "percentunit",
+    b.add(ts("CPU par service", [target(f'sum by (pod) (rate(container_cpu_usage_seconds_total{{{C}}}[5m]))', "{{pod}}")], "cores",
+             desc="Tendance de la consommation CPU, par service."), 12, 8)
+    b.add(ts("CPU / limite", [target(cpu_ratio, "{{pod}}")], "percentunit",
+             desc="Part de la limite CPU utilisée ; orange 80 %, rouge 90 % (alerte MamContainerCpuSaturated).",
              thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 0.8}, {"color": "red", "value": 0.9}]), 12, 8)
     b.add(ts("Bridage CPU (throttling)", [target(f'sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{{{C}}}[5m])) / '
                                                  f'clamp_min(sum by (pod) (rate(container_cpu_cfs_periods_total{{{C}}}[5m])), 1e-9)', "{{pod}}")],
-             "percentunit", desc="Part des périodes où le conteneur a atteint sa limite CPU."), 24, 7)
+             "percentunit", desc="Part des périodes où le conteneur a atteint sa limite CPU : traitements ralentis."), 24, 7)
     b.row("Mémoire")
-    b.add(ts("Mémoire (working set) par pod", [target(f'sum by (pod) (container_memory_working_set_bytes{{{C}}})', "{{pod}}")], "bytes"), 12, 8)
-    b.add(ts("Mémoire / limite", [target(f'sum by (pod, container) (container_memory_working_set_bytes{{{C}}}) / '
-                                         f'sum by (pod, container) ({limit("memory")})',
-                                         "{{pod}}/{{container}}")], "percentunit",
+    b.add(ts("Mémoire (working set) par service", [target(f'sum by (pod) (container_memory_working_set_bytes{{{C}}})', "{{pod}}")], "bytes",
+             desc="Tendance de la mémoire de travail, par service."), 12, 8)
+    b.add(ts("Mémoire / limite", [target(mem_ratio, "{{pod}}")], "percentunit",
+             desc="Part de la limite mémoire utilisée ; orange 80 %, rouge 90 % (alerte MamContainerMemorySaturated).",
              thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 0.8}, {"color": "red", "value": 0.9}]), 12, 8)
     b.add(table("Limites des conteneurs", [
-        target(f'max by (pod) ({limit("cpu")})', "", "A", True),
-        target(f'max by (pod) ({limit("memory")})', "", "B", True)],
+        target(f'max by (pod) ({limit("cpu")})'.replace('pod!=""}', 'pod!="", pod=~"$pod"}'), "", "A", True),
+        target(f'max by (pod) ({limit("memory")})'.replace('pod!=""}', 'pod!="", pod=~"$pod"}'), "", "B", True)],
         desc="Limites des services (deploy.resources.limits en Swarm, cpus / mem_limit en Compose) lues par cAdvisor ; un service sans limite n'apparaît pas.",
         rename={"Value #A": "CPU limite", "Value #B": "Mémoire limite", "pod": "Service"},
         units={"CPU limite": "cores", "Mémoire limite": "bytes"}), 24, 8)
     b.row("Réseau et stockage")
-    b.add(ts("Réseau reçu par pod", [target(f'sum by (pod) (rate(container_network_receive_bytes_total{{{NS}}}[5m]))', "{{pod}}")], "Bps"), 12, 7)
-    b.add(ts("Réseau émis par pod", [target(f'sum by (pod) (rate(container_network_transmit_bytes_total{{{NS}}}[5m]))', "{{pod}}")], "Bps"), 12, 7)
-    b.add(ts("Écritures disque par pod", [target(f'sum by (pod) (rate(container_fs_writes_bytes_total{{{C}}}[5m]))', "{{pod}}")], "Bps"), 12, 7)
+    b.add(ts("Réseau reçu par service", [target(f'sum by (pod) (rate(container_network_receive_bytes_total{{{NS}, pod=~"$pod"}}[5m]))', "{{pod}}")], "Bps",
+             desc="Débit réseau entrant, par service."), 12, 7)
+    b.add(ts("Réseau émis par service", [target(f'sum by (pod) (rate(container_network_transmit_bytes_total{{{NS}, pod=~"$pod"}}[5m]))', "{{pod}}")], "Bps",
+             desc="Débit réseau sortant, par service."), 12, 7)
+    b.add(ts("Écritures disque par service", [target(f'sum by (pod) (rate(container_fs_writes_bytes_total{{{C}}}[5m]))', "{{pod}}")], "Bps",
+             desc="Débit d'écriture disque des conteneurs (hors volumes réseau)."), 24, 7)
     b.row("Démarrages et mémoire épuisée")
     b.add(table("Conteneurs démarrés depuis moins de 24 h", [target(
         f'(time() - max by (pod) (container_start_time_seconds{{{C}}})) < 86400', "", "A", True)],
@@ -438,13 +527,90 @@ def containers() -> dict:
              "none", desc="Événements OOM : le conteneur a atteint sa limite mémoire et a été arrêté ; augmenter la limite ou réduire la charge.",
              zero=True), 12, 7)
     b.row("Nœuds")
+    b.add(stat("Nœuds", [target('count(node_uname_info)', "nœuds")], desc="Nœuds supervisés (node-exporter).", color="none"), 4, 6)
+    b.add(stat("Charge (1 min / cœur)", [target('max(node_load1 / on (instance) count by (instance) (node_cpu_seconds_total{mode="idle"}))', "charge")],
+               "percentunit", desc="Charge moyenne sur 1 minute rapportée au nombre de cœurs du nœud le plus chargé ; au-delà de 100 %, des "
+               "processus attendent le CPU.", steps=[{"color": "green", "value": None}, {"color": "orange", "value": 0.8}, {"color": "red", "value": 1.2}]), 4, 6)
     b.add(ts("CPU des nœuds", [target('1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))', "{{instance}}")], "percentunit",
-             thresholds=HIGH_USAGE), 8, 7)
+             desc="Part du CPU utilisée par nœud ; orange 85 %, rouge 95 %.", thresholds=HIGH_USAGE), 8, 6)
     b.add(ts("Mémoire disponible des nœuds", [target('node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes', "{{instance}}")], "percentunit",
-             thresholds=LOW_FREE), 8, 7)
+             desc="Part de la mémoire disponible ; orange sous 20 %, rouge sous 10 %.", thresholds=LOW_FREE), 8, 6)
     b.add(ts("Disque libre des nœuds", [target('min by (instance) (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"} / '
                                                'node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"})', "{{instance}}")],
-             "percentunit", thresholds=LOW_FREE), 8, 7)
+             "percentunit", desc="Part du disque racine libre ; orange sous 20 %, rouge sous 10 % (alerte MamHostDiskFilling). Elasticsearch "
+             "passe en lecture seule à 95 % d'occupation.", thresholds=LOW_FREE), 12, 7)
+    b.add(ts("Disque : prévision à 24 h", [target('min by (instance) (predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"}[6h], 86400))', "{{instance}}")],
+             "bytes", desc="Espace libre prévu dans 24 h d'après la tendance des 6 dernières heures ; sous 0, le disque sera plein.",
+             min0=False, thresholds=[{"color": "red", "value": None}, {"color": "transparent", "value": 0}]), 12, 7)
+    return b.build()
+
+
+def catalog() -> dict:
+    """Indicateurs métier de la médiathèque (mam_catalog_*, calculés depuis PostgreSQL par l'API, toutes les 5 min)."""
+    b = Board("mam-catalog", "Theia — Médiathèque",
+              "Contenu de la médiathèque : nombre de médias et évolution, codecs, formats, statuts, résolutions, durées "
+              "et volumes. Données issues de la base (recalculées toutes les 5 minutes).")
+    b.variables.append(prom_var("kind", "Type de média", f'label_values(mam_catalog_assets_by_codec{{{NS}}}, kind)'))
+    A = f'mam_catalog_assets{{{NS}}}'
+    b.row("Vue d'ensemble")
+    b.add(stat("Médias", [target(f'sum(max by (kind, status) ({A}))', "médias")], desc="Nombre total de médias dans la médiathèque.", color="none"), 4, 4)
+    b.add(stat("Indexés", [target(f'sum(max by (kind) ({A[:-1]}, status="indexed"}})) or vector(0)', "indexés")],
+               desc="Médias indexés (métadonnées lues, consultables).", color="none"), 4, 4)
+    b.add(stat("En attente ou en cours", [target(f'sum(max by (kind, status) ({A[:-1]}, status=~"pending|processing"}})) or vector(0)', "à indexer")],
+               desc="Médias pas encore indexés.", steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}]), 4, 4)
+    b.add(stat("En échec", [target(f'sum(max by (kind) ({A[:-1]}, status="failed"}})) or vector(0)', "en échec")],
+               desc="Médias dont l'indexation a échoué (fichier illisible ou non pris en charge) ; à relancer depuis la page Jobs.",
+               steps=ZERO_OK, links=[{"title": "Page Jobs de Theia", "url": "/ui/#/jobs?status=failed", "targetBlank": True}]), 4, 4)
+    b.add(stat("Volume des originaux", [target(f'sum(max by (kind) (mam_catalog_size_bytes{{{NS}}}))', "volume")], "bytes",
+               desc="Taille cumulée des fichiers originaux (hors dérivés : vignettes, proxys, pivots).", color="none"), 4, 4)
+    b.add(stat("Durée cumulée", [target(f'sum(max by (kind) (mam_catalog_duration_seconds{{{NS}}}))', "durée")], "dtdurations",
+               desc="Durée totale des médias vidéo et audio.", color="none"), 4, 4)
+    b.row("Évolution")
+    b.add(ts("Nombre de médias", [target(f'sum(max by (status) (mam_assets{{{NS}}}))', "total", "A"),
+                                  target(f'max by (status) (mam_assets{{{NS}}})', "{{status}}", "B")], "short",
+             desc="Nombre de médias au fil du temps (historique conservé par Prometheus : PROMETHEUS_RETENTION, 15 j par défaut), "
+                  "total et par statut.", legend_calcs=("lastNotNull", "max")), 14, 8)
+    b.add(bars("Médias créés par jour (30 j)", f'max by (day) (mam_catalog_assets_created_daily{{{NS}}})', "day",
+               desc="Médias ajoutés chaque jour (UTC) sur les 30 derniers jours, d'après la base ; un média supprimé depuis "
+                    "n'est plus compté.", ordered=False) | {"transformations": [
+                   {"id": "sortBy", "options": {"sort": [{"field": "day"}]}},
+                   {"id": "organize", "options": {"includeByName": {"day": True, "Value": True}, "renameByName": {"Value": "Médias"}}}]},
+          10, 8)
+    b.row("Codecs (filtre Type de média)")
+    C = f'max by (codec) (mam_catalog_assets_by_codec{{{NS}, kind=~"$kind"}})'
+    b.add(pie("Répartition par codec", C, "{{codec}}",
+              "Codec de la piste principale : vidéo pour un média vidéo ou image, audio pour un média audio. Nombre et "
+              "pourcentage dans la légende."), 12, 9)
+    b.add(share_table("Codecs : nombre et part", C, "codec", "Codec",
+                      "Médias par codec et part du total (filtre Type de média) ; 15 codecs au plus par type, le reste dans « autre »."), 12, 9)
+    b.row("Formats, types et statuts")
+    b.add(pie("Répartition par format", f'max by (format) (mam_catalog_assets_by_format{{{NS}}})', "{{format}}",
+              "Format de conteneur du fichier original (MP4 / MOV, MXF, MPEG-TS…) ; « inconnu » : média pas encore indexé ou illisible."), 8, 8)
+    b.add(pie("Répartition par type", f'sum by (kind) (max by (kind, status) ({A}))', "{{kind}}",
+              "Type détecté à l'indexation (video, audio, image ; unknown : illisible ; inconnu : pas encore indexé)."), 8, 8)
+    b.add(pie("Répartition par statut", f'sum by (status) (max by (kind, status) ({A}))', "{{status}}",
+              "Statut de traitement : pending (en attente), processing (en cours), indexed (indexé), failed (échec)."), 8, 8)
+    b.add(share_table("Formats : nombre et part", f'max by (format) (mam_catalog_assets_by_format{{{NS}}})', "format", "Format",
+                      "Médias par format de conteneur et part du total ; 12 formats au plus, le reste dans « autre »."), 24, 7)
+    b.row("Résolutions et durées")
+    R = f'max by (resolution, rank) (mam_catalog_assets_by_resolution{{{NS}}})'
+    D = f'max by (range, rank) (mam_catalog_assets_by_duration{{{NS}}})'
+    b.add(bars("Résolution des vidéos", R, "resolution", "Médias vidéo par classe de hauteur d'image (SD ≤ 576 lignes, HD 720, "
+               "Full HD 1080, QHD 1440, UHD 2160) ; « inconnue » : hauteur non lue.", ordered=True), 12, 8)
+    b.add(bars("Durée des médias", D, "range", "Médias vidéo et audio par tranche de durée ; « inconnue » : durée non lue.", ordered=True), 12, 8)
+    b.add(share_table("Résolutions : nombre et part", R, "resolution", "Résolution", "Médias vidéo par classe de résolution et part du total.",
+                      ordered=True), 12, 7)
+    b.add(share_table("Durées : nombre et part", D, "range", "Durée", "Médias vidéo et audio par tranche de durée et part du total.",
+                      ordered=True), 12, 7)
+    b.row("Volumes et fraîcheur")
+    b.add(pie("Volume par type", f'max by (kind) (mam_catalog_size_bytes{{{NS}}})', "{{kind}}", "Taille des originaux par type de média.")
+          | {"fieldConfig": {"defaults": {"unit": "bytes", "color": {"mode": "palette-classic"}}, "overrides": []}}, 8, 7)
+    b.add(ts("Volume des originaux", [target(f'sum(max by (kind) (mam_catalog_size_bytes{{{NS}}}))', "volume")], "bytes",
+             desc="Évolution de la taille cumulée des originaux.", legend_calcs=("lastNotNull",)), 10, 7)
+    b.add(stat("Indicateurs calculés il y a", [target(f'time() - max(mam_catalog_computed_timestamp_seconds{{{NS}}})', "âge")], "s",
+               desc="Âge du dernier calcul (toutes les 5 min, METRICS_CATALOG_TTL) ; au-delà de 15 min, l'API ou PostgreSQL ne répond "
+                    "pas (alerte MamCatalogStale).",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 600}, {"color": "red", "value": 900}]), 6, 7)
     return b.build()
 
 
@@ -687,7 +853,7 @@ def logs() -> dict:
 
 BOARDS = {"mam-overview": overview, "mam-containers": containers, "mam-api": api, "mam-queues": queues,
           "mam-video": video, "mam-indexing": indexing, "mam-ingest": ingest, "mam-dependencies": dependencies,
-          "mam-logs": logs}
+          "mam-logs": logs, "mam-catalog": catalog}
 
 
 def render() -> dict[str, str]:

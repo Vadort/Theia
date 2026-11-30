@@ -168,6 +168,7 @@ services:
       - {source: dash_ingest, target: /etc/mam-dashboards/mam-ingest.json}
       - {source: dash_dependencies, target: /etc/mam-dashboards/mam-dependencies.json}
       - {source: dash_logs, target: /etc/mam-dashboards/mam-logs.json}
+      - {source: dash_catalog, target: /etc/mam-dashboards/mam-catalog.json}
     volumes: [grafanadata:/var/lib/grafana]
     networks: [backend]
     healthcheck:
@@ -207,6 +208,7 @@ configs:
   dash_ingest: {name: "mam_dash_ingest_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-ingest.json}
   dash_dependencies: {name: "mam_dash_dependencies_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-dependencies.json}
   dash_logs: {name: "mam_dash_logs_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-logs.json}
+  dash_catalog: {name: "mam_dash_catalog_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-catalog.json}
 
 secrets:
   grafana_admin_password: {external: true, name: "${MAM_SECRET_GRAFANA_ADMIN_PASSWORD:-mam_grafana_admin_password}"}

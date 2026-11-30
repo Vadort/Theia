@@ -1,7 +1,7 @@
 {
   "uid": "mam-containers",
   "title": "Theia — Conteneurs et nœuds",
-  "description": "CPU, mémoire, réseau, stockage, redémarrages et limites des conteneurs du namespace, et des nœuds.",
+  "description": "État, ressources et limites des conteneurs du namespace (filtre Service), et des nœuds : indicateurs clés, plus gros consommateurs, tendances, redémarrages et mémoire épuisée.",
   "tags": [
     "mam"
   ],
@@ -55,7 +55,7 @@
   "panels": [
     {
       "type": "row",
-      "title": "CPU",
+      "title": "Indicateurs clés",
       "id": 1,
       "collapsed": false,
       "gridPos": {
@@ -67,9 +67,9 @@
       "panels": []
     },
     {
-      "type": "timeseries",
-      "title": "CPU par pod",
-      "description": "Cœurs CPU consommés par chaque service.",
+      "type": "stat",
+      "title": "Conteneurs en marche",
+      "description": "Conteneurs du namespace (filtre Service) vus par cAdvisor dans la dernière minute.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -80,7 +80,654 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\"}[5m]))",
+          "expr": "count(container_last_seen{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"} > time() - 60)",
+          "legendFormat": "en marche",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 2,
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "CPU utilisé",
+      "description": "Cœurs consommés par les conteneurs sélectionnés (moyenne sur 5 min).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}[5m]))",
+          "legendFormat": "cœurs",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cores",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 3,
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Mémoire utilisée",
+      "description": "Mémoire de travail des conteneurs sélectionnés.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(container_memory_working_set_bytes{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"})",
+          "legendFormat": "mémoire",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 4,
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Proches de la limite mémoire",
+      "description": "Conteneurs au-delà de 80 % de leur limite mémoire : risque d'arrêt (OOM).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count((sum by (pod) (container_memory_working_set_bytes{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}) / sum by (pod) ((container_spec_memory_limit_bytes{namespace=\"$namespace\", pod!=\"\", pod=~\"$pod\"} > 0 < 1e15))) > 0.8) or vector(0)",
+          "legendFormat": "> 80 %",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 5,
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Démarrés depuis 1 h",
+      "description": "Mise à jour, arrêt inattendu ou redémarrage dans l'heure (Swarm remplace une tâche arrêtée).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count((time() - max by (pod) (container_start_time_seconds{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"})) < 3600) or vector(0)",
+          "legendFormat": "récents",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 6,
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Mémoire épuisée (24 h)",
+      "description": "Arrêts pour mémoire épuisée sur 24 h : augmenter la limite du service ou réduire la charge.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(container_oom_events_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}[24h])) or vector(0)",
+          "legendFormat": "OOM",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 7,
+      "gridPos": {
+        "x": 20,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "row",
+      "title": "Plus gros consommateurs",
+      "id": 8,
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "barchart",
+      "title": "CPU par service (maintenant)",
+      "description": "Dix services les plus consommateurs de CPU (cœurs, moyenne sur 5 min).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk(10, sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}[5m])))",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Value",
+                "desc": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": {
+              "pod": true,
+              "Value": true
+            },
+            "renameByName": {
+              "Value": "Médias"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cores",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "xField": "pod",
+        "orientation": "auto",
+        "showValue": "always",
+        "barWidth": 0.7,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        },
+        "xTickLabelRotation": 0
+      },
+      "id": 9,
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "Mémoire par service (maintenant)",
+      "description": "Dix services occupant le plus de mémoire.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk(10, sum by (pod) (container_memory_working_set_bytes{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}))",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Value",
+                "desc": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": {
+              "pod": true,
+              "Value": true
+            },
+            "renameByName": {
+              "Value": "Médias"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "xField": "pod",
+        "orientation": "auto",
+        "showValue": "always",
+        "barWidth": 0.7,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        },
+        "xTickLabelRotation": 0
+      },
+      "id": 10,
+      "gridPos": {
+        "x": 8,
+        "y": 6,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "Mémoire / limite (maintenant)",
+      "description": "Part de la limite mémoire utilisée ; au-delà de 90 % (alerte MamContainerMemorySaturated), le service risque l'arrêt.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk(10, sum by (pod) (container_memory_working_set_bytes{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}) / sum by (pod) ((container_spec_memory_limit_bytes{namespace=\"$namespace\", pod!=\"\", pod=~\"$pod\"} > 0 < 1e15)))",
+          "legendFormat": "__auto",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Value",
+                "desc": true
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": {
+              "pod": true,
+              "Value": true
+            },
+            "renameByName": {
+              "Value": "Médias"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "xField": "pod",
+        "orientation": "auto",
+        "showValue": "always",
+        "barWidth": 0.7,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        },
+        "xTickLabelRotation": 0
+      },
+      "id": 11,
+      "gridPos": {
+        "x": 16,
+        "y": 6,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "row",
+      "title": "CPU",
+      "id": 12,
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU par service",
+      "description": "Tendance de la consommation CPU, par service.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}[5m]))",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -116,10 +763,10 @@
           "sort": "desc"
         }
       },
-      "id": 2,
+      "id": 13,
       "gridPos": {
         "x": 0,
-        "y": 1,
+        "y": 15,
         "w": 12,
         "h": 8
       }
@@ -127,7 +774,7 @@
     {
       "type": "timeseries",
       "title": "CPU / limite",
-      "description": "CPU consommé rapporté à la limite du conteneur ; au-delà de 90 %, le conteneur est bridé.",
+      "description": "Part de la limite CPU utilisée ; orange 80 %, rouge 90 % (alerte MamContainerCpuSaturated).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -138,8 +785,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod, container) (rate(container_cpu_usage_seconds_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\"}[5m])) / sum by (pod, container) ((container_spec_cpu_quota{namespace=\"$namespace\", pod!=\"\"} > 0) / container_spec_cpu_period{namespace=\"$namespace\", pod!=\"\"})",
-          "legendFormat": "{{pod}}/{{container}}",
+          "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}[5m])) / sum by (pod) ((container_spec_cpu_quota{namespace=\"$namespace\", pod!=\"\", pod=~\"$pod\"} > 0) / container_spec_cpu_period{namespace=\"$namespace\", pod!=\"\", pod=~\"$pod\"})",
+          "legendFormat": "{{pod}}",
           "refId": "A"
         }
       ],
@@ -194,10 +841,10 @@
           "sort": "desc"
         }
       },
-      "id": 3,
+      "id": 14,
       "gridPos": {
         "x": 12,
-        "y": 1,
+        "y": 15,
         "w": 12,
         "h": 8
       }
@@ -205,7 +852,7 @@
     {
       "type": "timeseries",
       "title": "Bridage CPU (throttling)",
-      "description": "Part des périodes où le conteneur a atteint sa limite CPU.",
+      "description": "Part des périodes où le conteneur a atteint sa limite CPU : traitements ralentis.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -216,7 +863,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\"}[5m])) / clamp_min(sum by (pod) (rate(container_cpu_cfs_periods_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\"}[5m])), 1e-9)",
+          "expr": "sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}[5m])) / clamp_min(sum by (pod) (rate(container_cpu_cfs_periods_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}[5m])), 1e-9)",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -252,10 +899,10 @@
           "sort": "desc"
         }
       },
-      "id": 4,
+      "id": 15,
       "gridPos": {
         "x": 0,
-        "y": 9,
+        "y": 23,
         "w": 24,
         "h": 7
       }
@@ -263,11 +910,11 @@
     {
       "type": "row",
       "title": "Mémoire",
-      "id": 5,
+      "id": 16,
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 30,
         "w": 24,
         "h": 1
       },
@@ -275,8 +922,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Mémoire (working set) par pod",
-      "description": "Mémoire réellement utilisée par chaque service (working set, comparée à la limite).",
+      "title": "Mémoire (working set) par service",
+      "description": "Tendance de la mémoire de travail, par service.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -287,7 +934,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"$namespace\", container!=\"\", container!=\"POD\"})",
+          "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"})",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -323,10 +970,10 @@
           "sort": "desc"
         }
       },
-      "id": 6,
+      "id": 17,
       "gridPos": {
         "x": 0,
-        "y": 17,
+        "y": 31,
         "w": 12,
         "h": 8
       }
@@ -334,7 +981,7 @@
     {
       "type": "timeseries",
       "title": "Mémoire / limite",
-      "description": "Mémoire rapportée à la limite du conteneur ; à 100 %, le conteneur est arrêté (OOM) puis redémarré.",
+      "description": "Part de la limite mémoire utilisée ; orange 80 %, rouge 90 % (alerte MamContainerMemorySaturated).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -345,8 +992,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod, container) (container_memory_working_set_bytes{namespace=\"$namespace\", container!=\"\", container!=\"POD\"}) / sum by (pod, container) ((container_spec_memory_limit_bytes{namespace=\"$namespace\", pod!=\"\"} > 0 < 1e15))",
-          "legendFormat": "{{pod}}/{{container}}",
+          "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}) / sum by (pod) ((container_spec_memory_limit_bytes{namespace=\"$namespace\", pod!=\"\", pod=~\"$pod\"} > 0 < 1e15))",
+          "legendFormat": "{{pod}}",
           "refId": "A"
         }
       ],
@@ -401,10 +1048,10 @@
           "sort": "desc"
         }
       },
-      "id": 7,
+      "id": 18,
       "gridPos": {
         "x": 12,
-        "y": 17,
+        "y": 31,
         "w": 12,
         "h": 8
       }
@@ -423,7 +1070,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (pod) ((container_spec_cpu_quota{namespace=\"$namespace\", pod!=\"\"} > 0) / container_spec_cpu_period{namespace=\"$namespace\", pod!=\"\"})",
+          "expr": "max by (pod) ((container_spec_cpu_quota{namespace=\"$namespace\", pod!=\"\", pod=~\"$pod\"} > 0) / container_spec_cpu_period{namespace=\"$namespace\", pod!=\"\", pod=~\"$pod\"})",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -435,7 +1082,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (pod) ((container_spec_memory_limit_bytes{namespace=\"$namespace\", pod!=\"\"} > 0 < 1e15))",
+          "expr": "max by (pod) ((container_spec_memory_limit_bytes{namespace=\"$namespace\", pod!=\"\", pod=~\"$pod\"} > 0 < 1e15))",
           "legendFormat": "__auto",
           "refId": "B",
           "instant": true,
@@ -494,10 +1141,10 @@
         "showHeader": true,
         "cellHeight": "sm"
       },
-      "id": 8,
+      "id": 19,
       "gridPos": {
         "x": 0,
-        "y": 25,
+        "y": 39,
         "w": 24,
         "h": 8
       }
@@ -505,11 +1152,11 @@
     {
       "type": "row",
       "title": "Réseau et stockage",
-      "id": 9,
+      "id": 20,
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 33,
+        "y": 47,
         "w": 24,
         "h": 1
       },
@@ -517,8 +1164,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Réseau reçu par pod",
-      "description": "Octets reçus par seconde par service (dépôts, flux SRT, lecture des stockages).",
+      "title": "Réseau reçu par service",
+      "description": "Débit réseau entrant, par service.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -529,7 +1176,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (rate(container_network_receive_bytes_total{namespace=\"$namespace\"}[5m]))",
+          "expr": "sum by (pod) (rate(container_network_receive_bytes_total{namespace=\"$namespace\", pod=~\"$pod\"}[5m]))",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -565,18 +1212,18 @@
           "sort": "desc"
         }
       },
-      "id": 10,
+      "id": 21,
       "gridPos": {
         "x": 0,
-        "y": 34,
+        "y": 48,
         "w": 12,
         "h": 7
       }
     },
     {
       "type": "timeseries",
-      "title": "Réseau émis par pod",
-      "description": "Octets émis par seconde par service (lecture des médias, envoi vers le stockage objet).",
+      "title": "Réseau émis par service",
+      "description": "Débit réseau sortant, par service.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -587,7 +1234,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (rate(container_network_transmit_bytes_total{namespace=\"$namespace\"}[5m]))",
+          "expr": "sum by (pod) (rate(container_network_transmit_bytes_total{namespace=\"$namespace\", pod=~\"$pod\"}[5m]))",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -623,18 +1270,18 @@
           "sort": "desc"
         }
       },
-      "id": 11,
+      "id": 22,
       "gridPos": {
         "x": 12,
-        "y": 34,
+        "y": 48,
         "w": 12,
         "h": 7
       }
     },
     {
       "type": "timeseries",
-      "title": "Écritures disque par pod",
-      "description": "Octets écrits par seconde sur le disque du conteneur (fichiers temporaires FFmpeg, ingest).",
+      "title": "Écritures disque par service",
+      "description": "Débit d'écriture disque des conteneurs (hors volumes réseau).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -645,7 +1292,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (rate(container_fs_writes_bytes_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\"}[5m]))",
+          "expr": "sum by (pod) (rate(container_fs_writes_bytes_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}[5m]))",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -681,22 +1328,22 @@
           "sort": "desc"
         }
       },
-      "id": 12,
+      "id": 23,
       "gridPos": {
         "x": 0,
-        "y": 41,
-        "w": 12,
+        "y": 55,
+        "w": 24,
         "h": 7
       }
     },
     {
       "type": "row",
       "title": "Démarrages et mémoire épuisée",
-      "id": 13,
+      "id": 24,
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 48,
+        "y": 62,
         "w": 24,
         "h": 1
       },
@@ -716,7 +1363,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(time() - max by (pod) (container_start_time_seconds{namespace=\"$namespace\", container!=\"\", container!=\"POD\"})) < 86400",
+          "expr": "(time() - max by (pod) (container_start_time_seconds{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"})) < 86400",
           "legendFormat": "__auto",
           "refId": "A",
           "instant": true,
@@ -762,10 +1409,10 @@
         "showHeader": true,
         "cellHeight": "sm"
       },
-      "id": 14,
+      "id": 25,
       "gridPos": {
         "x": 0,
-        "y": 49,
+        "y": 63,
         "w": 12,
         "h": 7
       }
@@ -784,7 +1431,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (pod) (increase(container_oom_events_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\"}[1h]))",
+          "expr": "sum by (pod) (increase(container_oom_events_total{namespace=\"$namespace\", container!=\"\", container!=\"POD\", pod=~\"$pod\"}[1h]))",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }
@@ -821,10 +1468,10 @@
           "sort": "desc"
         }
       },
-      "id": 15,
+      "id": 26,
       "gridPos": {
         "x": 12,
-        "y": 49,
+        "y": 63,
         "w": 12,
         "h": 7
       }
@@ -832,20 +1479,146 @@
     {
       "type": "row",
       "title": "Nœuds",
-      "id": 16,
+      "id": 27,
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 70,
         "w": 24,
         "h": 1
       },
       "panels": []
     },
     {
+      "type": "stat",
+      "title": "Nœuds",
+      "description": "Nœuds supervisés (node-exporter).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count(node_uname_info)",
+          "legendFormat": "nœuds",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 28,
+      "gridPos": {
+        "x": 0,
+        "y": 71,
+        "w": 4,
+        "h": 6
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Charge (1 min / cœur)",
+      "description": "Charge moyenne sur 1 minute rapportée au nombre de cœurs du nœud le plus chargé ; au-delà de 100 %, des processus attendent le CPU.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(node_load1 / on (instance) count by (instance) (node_cpu_seconds_total{mode=\"idle\"}))",
+          "legendFormat": "charge",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1.2
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "auto",
+        "orientation": "auto"
+      },
+      "id": 29,
+      "gridPos": {
+        "x": 4,
+        "y": 71,
+        "w": 4,
+        "h": 6
+      }
+    },
+    {
       "type": "timeseries",
       "title": "CPU des nœuds",
-      "description": "Utilisation CPU de chaque nœud (hors temps d'inactivité) ; orange au-delà de 85 %, rouge au-delà de 95 %.",
+      "description": "Part du CPU utilisée par nœud ; orange 85 %, rouge 95 %.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -912,18 +1685,18 @@
           "sort": "desc"
         }
       },
-      "id": 17,
+      "id": 30,
       "gridPos": {
-        "x": 0,
-        "y": 57,
+        "x": 8,
+        "y": 71,
         "w": 8,
-        "h": 7
+        "h": 6
       }
     },
     {
       "type": "timeseries",
       "title": "Mémoire disponible des nœuds",
-      "description": "Part de la mémoire encore disponible sur chaque nœud ; orange sous 20 %, rouge sous 10 %.",
+      "description": "Part de la mémoire disponible ; orange sous 20 %, rouge sous 10 %.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -990,18 +1763,18 @@
           "sort": "desc"
         }
       },
-      "id": 18,
+      "id": 31,
       "gridPos": {
-        "x": 8,
-        "y": 57,
+        "x": 16,
+        "y": 71,
         "w": 8,
-        "h": 7
+        "h": 6
       }
     },
     {
       "type": "timeseries",
       "title": "Disque libre des nœuds",
-      "description": "Espace libre du système de fichiers racine de chaque nœud (images, volumes, médias en local) ; orange sous 20 %, rouge sous 10 %.",
+      "description": "Part du disque racine libre ; orange sous 20 %, rouge sous 10 % (alerte MamHostDiskFilling). Elasticsearch passe en lecture seule à 95 % d'occupation.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1068,11 +1841,84 @@
           "sort": "desc"
         }
       },
-      "id": 19,
+      "id": 32,
       "gridPos": {
-        "x": 16,
-        "y": 57,
-        "w": 8,
+        "x": 0,
+        "y": 77,
+        "w": 12,
+        "h": 7
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Disque : prévision à 24 h",
+      "description": "Espace libre prévu dans 24 h d'après la tendance des 6 dernières heures ; sous 0, le disque sera plein.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "min by (instance) (predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\", mountpoint=\"/\"}[6h], 86400))",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            },
+            "spanNulls": true,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "transparent",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 33,
+      "gridPos": {
+        "x": 12,
+        "y": 77,
+        "w": 12,
         "h": 7
       }
     }
@@ -1107,6 +1953,34 @@
         "current": {
           "text": "mam",
           "value": "mam"
+        },
+        "hide": 0
+      },
+      {
+        "name": "pod",
+        "label": "Service",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "query": {
+          "query": "label_values(container_memory_working_set_bytes{namespace=\"$namespace\", pod!=\"\"}, pod)",
+          "refId": "var-pod"
+        },
+        "definition": "label_values(container_memory_working_set_bytes{namespace=\"$namespace\", pod!=\"\"}, pod)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
         },
         "hide": 0
       }
