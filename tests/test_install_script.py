@@ -32,6 +32,7 @@ case "$*" in
   "compose ps"*) ;;
   "volume inspect mam_pgdata") [ -n "${FAKE_PGDATA:-}" ] || exit 1 ;;
   "volume inspect mam_grafanadata") [ -n "${FAKE_GRAFANA:-}" ] || exit 1 ;;
+  "image inspect mam-ingest-mxl:latest") [ -f "$FAKE_STATE/mxl-image" ] || exit 1 ;;
   *) ;;
 esac
 exit 0
@@ -65,7 +66,9 @@ def run(repo, *args, **env_extra):
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "MAM_INSTALL_DOCKER_SOCK": str(sock),
            "FAKE_LOG": str(log), "REAL_DOCKER": REAL_DOCKER or "", "FAKE_STATE": str(tmp / "state"),
            "MAM_INSTALL_NVIDIA_SMI": "fake-nvidia-smi", "MAM_INSTALL_NVIDIA_CTK": "fake-nvidia-ctk",
-           "MAM_INSTALL_SYSFS_PCI": str(tmp / "pci"), "MAM_INSTALL_OS_RELEASE": str(tmp / "os-release"), **env_extra}
+           "MAM_INSTALL_SYSFS_PCI": str(tmp / "pci"), "MAM_INSTALL_OS_RELEASE": str(tmp / "os-release"),
+           # MXL activé par défaut : domaine de test (jamais /dev/shm/mxl de la machine), espace disque suffisant.
+           "MAM_INSTALL_MXL_DEFAULT": str(tmp / "shm" / "mxl"), "MXL_MIN_FREE_GB": "0", **env_extra}
     return subprocess.run(["bash", str(root / "scripts/install.sh"), *args], cwd=root, env=env,
                           capture_output=True, text=True, timeout=120)
 
@@ -99,7 +102,7 @@ def test_fresh_install_generates_secrets_and_override(repo, tmp_path):
     # Par défaut : logs, supervision, Swagger et détection GPU activés (choix mémorisés).
     assert env["API_DOCS_ENABLED"] == "true" and env["FFMPEG_NVENC"] == "auto"
     assert env["COMPOSE_FILE"] == ("docker-compose.yml:docker-compose.logs.yml:docker-compose.monitoring.yml:"
-                                   "docker-compose.override.yml")
+                                   "docker-compose.mxl.yml:docker-compose.override.yml")
     assert (env["MAM_INSTALL_LOGS"], env["MAM_INSTALL_MONITORING"], env["MAM_INSTALL_SWAGGER"],
             env["MAM_INSTALL_GPU"]) == ("1", "1", "1", "auto")
     override = (root / "docker-compose.override.yml").read_text()
@@ -158,7 +161,7 @@ def test_with_monitoring_implies_logs_and_keeps_consoles_local(repo, tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(root)
     assert env["COMPOSE_FILE"] == ("docker-compose.yml:docker-compose.logs.yml:docker-compose.monitoring.yml:"
-                                   "docker-compose.override.yml")
+                                   "docker-compose.mxl.yml:docker-compose.override.yml")
     override = (root / "docker-compose.override.yml").read_text()
     assert '"${CONSOLES_BIND:-127.0.0.1}:3000:3000"' in override and "5601" not in override and "loki" not in override
     assert env["CONSOLES_BIND"] == "0.0.0.0"
@@ -200,20 +203,20 @@ def test_disabled_components_are_remembered_and_can_be_reenabled(repo, tmp_path)
     r = run(repo, "--no-start", "--no-logs", "--no-swagger", "--no-gpu", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(root)
-    assert env["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.override.yml"   # --no-logs ⇒ sans supervision
+    assert env["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.mxl.yml:docker-compose.override.yml"   # --no-logs ⇒ sans supervision
     assert env["API_DOCS_ENABLED"] == "false" and env["FFMPEG_NVENC"] == "off" and env["MAM_INSTALL_GPU"] == "off"
     assert "grafana" not in (root / "docker-compose.override.yml").read_text()
     assert run(repo, "--no-start").returncode == 0
     assert env_of(root) == env, "réexécution sans option : choix précédents conservés"
     assert run(repo, "--no-start", "--with-logs", "--with-swagger", "--with-gpu").returncode == 0
     env = env_of(root)
-    assert env["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.logs.yml:docker-compose.override.yml"
+    assert env["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.logs.yml:docker-compose.mxl.yml:docker-compose.override.yml"
     assert env["API_DOCS_ENABLED"] == "true" and env["FFMPEG_NVENC"] == "auto"
 
 
 def test_no_monitoring_keeps_logs(repo, tmp_path):
     assert run(repo, "--no-start", "--no-monitoring", "--storage-root", str(tmp_path / "st")).returncode == 0
-    assert env_of(repo[0])["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.logs.yml:docker-compose.override.yml"
+    assert env_of(repo[0])["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.logs.yml:docker-compose.mxl.yml:docker-compose.override.yml"
 
 
 def test_invalid_remembered_choice_refused(repo, tmp_path):
@@ -534,24 +537,45 @@ R=$(gf_api admin "$OLD" GET /api/user); echo "ancien ${R##*$'\n'}"
         subprocess.run([REAL_DOCKER, "rm", "-f", name], capture_output=True)
 
 
-# --- Ingest MXL (facultatif) ---------------------------------------------------------------------------------
+# --- Ingest MXL (activé par défaut) --------------------------------------------------------------------------
 
-def test_mxl_disabled_by_default_and_enabled_with_domain(repo, tmp_path):
+def test_mxl_enabled_by_default_with_shm_domain_created(repo, tmp_path):
     root = repo[0]
-    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st")).returncode == 0
-    env = env_of(root)
-    assert "docker-compose.mxl.yml" not in env["COMPOSE_FILE"] and env["MAM_INSTALL_MXL"] == ""
-    dom = tmp_path / "mxl"
-    dom.mkdir()
-    r = run(repo, "--no-start", "--mxl-domain", str(dom))
+    default = tmp_path / "shm" / "mxl"          # /dev/shm/mxl hors tests (MAM_INSTALL_MXL_DEFAULT)
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(root)
     assert env["COMPOSE_FILE"].split(":")[-2:] == ["docker-compose.mxl.yml", "docker-compose.override.yml"]
-    assert env["MXL_DOMAIN"] == env["MAM_INSTALL_MXL"] == str(dom)
-    assert "hors d'un tmpfs" in r.stdout or "tmpfs" not in r.stdout                   # avertissement si pas en mémoire
-    assert run(repo, "--no-start").returncode == 0 and env_of(root)["MAM_INSTALL_MXL"] == str(dom)   # mémorisé
-    assert run(repo, "--no-start", "--no-mxl").returncode == 0
+    assert env["MXL_DOMAIN"] == str(default) and env["MAM_INSTALL_MXL"] == ""      # défaut, non figé dans .env
+    assert default.is_dir() and "domaine MXL" in r.stdout and "20 à 40 min" in r.stdout
+    assert run(repo, "--no-start", "--no-mxl").returncode == 0                       # désactivé : mémorisé
+    env = env_of(root)
+    assert "docker-compose.mxl.yml" not in env["COMPOSE_FILE"] and env["MAM_INSTALL_MXL"] == "off"
+    assert run(repo, "--no-start").returncode == 0
     assert "docker-compose.mxl.yml" not in env_of(root)["COMPOSE_FILE"]
+    dom = tmp_path / "autre-mxl"
+    r = run(repo, "--no-start", "--mxl-domain", str(dom))                            # autre domaine : mémorisé
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(root)
+    assert env["MXL_DOMAIN"] == env["MAM_INSTALL_MXL"] == str(dom) and dom.is_dir()
+    fs = subprocess.run(["stat", "-f", "-c", "%T", str(dom)], capture_output=True, text=True).stdout.strip()
+    assert ("hors d'un tmpfs" in r.stdout) == (fs != "tmpfs")                         # pas en mémoire : averti
+    assert run(repo, "--no-start").returncode == 0 and env_of(root)["MXL_DOMAIN"] == str(dom)
+
+
+def test_mxl_skipped_without_disk_space_not_remembered(repo, tmp_path):
+    root = repo[0]
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), MXL_MIN_FREE_GB="100000")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(root)
+    assert "docker-compose.mxl.yml" not in env["COMPOSE_FILE"] and env["MAM_INSTALL_MXL"] == ""   # non mémorisé
+    assert "MXL non activé pour cette exécution" in r.stdout and "100000 Go nécessaires" in r.stdout
+    assert run(repo, "--no-start").returncode == 0                                    # espace libéré : activé
+    assert "docker-compose.mxl.yml" in env_of(root)["COMPOSE_FILE"]
+    (tmp_path / "state" / "mxl-image").write_text("")                                 # image déjà construite
+    r = run(repo, "--no-start", MXL_MIN_FREE_GB="100000")
+    assert r.returncode == 0 and "docker-compose.mxl.yml" in env_of(root)["COMPOSE_FILE"]
+    assert "MXL non activé" not in r.stdout
 
 
 @pytest.mark.parametrize("bad", ["relatif/mxl", "/dev/shm/mxl;rm", "/a b"])

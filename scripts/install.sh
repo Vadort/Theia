@@ -25,8 +25,10 @@
 #                            terminal. Sinon, saisie masquée et confirmée ; jamais en argument de commande.
 #   --reset-grafana-credentials
 #                            Grafana déjà installé : remplace son nom et son mot de passe administrateur (confirmation)
-#   --mxl-domain CHEMIN      ingest MXL (Media eXchange Layer, mémoire partagée) : domaine MXL de l'hôte (ex.
-#                            /dev/shm/mxl) ; construit l'image d'ingest avec le SDK MXL (long). Désactivé par défaut.
+#   --mxl-domain CHEMIN      ingest MXL (Media eXchange Layer, mémoire partagée) : domaine MXL de l'hôte. ACTIVÉ PAR
+#                            DÉFAUT avec /dev/shm/mxl ; construit l'image d'ingest avec le SDK MXL (20 à 40 min la
+#                            première fois, MXL_MIN_FREE_GB Go libres requis, 10 par défaut ; sinon MXL n'est pas
+#                            activé pour cette exécution, sans être mémorisé)
 #   --no-mxl                 désactive l'ingest MXL (choix mémorisé)
 #   --with-logs, --with-monitoring, --with-swagger, --with-gpu
 #                            réactivent un composant désactivé lors d'une exécution précédente
@@ -385,17 +387,37 @@ elif [ -n "$OPT_GPU" ] || ! env_has FFMPEG_NVENC; then env_set FFMPEG_NVENC auto
 FILES=docker-compose.yml
 [ "$WITH_LOGS" = 1 ] && FILES+=:docker-compose.logs.yml
 [ "$WITH_MON" = 1 ] && FILES+=:docker-compose.monitoring.yml
-# Ingest MXL : option > choix mémorisé (MAM_INSTALL_MXL : chemin du domaine, ou vide) ; jamais par défaut.
-MXL_DOMAIN_CHOICE=${MXL_OPT:-$(env_get MAM_INSTALL_MXL)}
+# Ingest MXL : option > choix mémorisé (MAM_INSTALL_MXL : chemin du domaine, ou « off ») > défaut : activé avec
+# /dev/shm/mxl. Garde d'espace : la première construction de l'image MXL (SDK, Rust, vcpkg) demande ~6 Go de cache ;
+# sous MXL_MIN_FREE_GB Go libres (10 par défaut) et sans image déjà construite, MXL n'est pas activé pour cette
+# exécution (choix non mémorisé : il le sera à une exécution ultérieure, une fois l'espace libéré).
+MXL_DEFAULT_DOMAIN=${MAM_INSTALL_MXL_DEFAULT:-/dev/shm/mxl}   # variable : tests seulement
+MXL_MEM=$(env_get MAM_INSTALL_MXL)
+if [ -n "$MXL_OPT" ]; then MXL_DOMAIN_CHOICE=$MXL_OPT
+elif [ -n "$MXL_MEM" ]; then MXL_DOMAIN_CHOICE=$MXL_MEM
+else MXL_DOMAIN_CHOICE=$MXL_DEFAULT_DOMAIN; fi
+MXL_SKIPPED=""
+MXL_MIN_FREE_GB=${MXL_MIN_FREE_GB:-10}
+[[ "$MXL_MIN_FREE_GB" =~ ^[0-9]+$ ]] || die "MXL_MIN_FREE_GB : nombre de Go attendu."
+# Mémorisé : « off » (--no-mxl) ou le chemin donné par --mxl-domain ; vide = défaut (activé, /dev/shm/mxl).
+if [ -n "$MXL_OPT" ]; then env_set MAM_INSTALL_MXL "$MXL_OPT"; else env_set MAM_INSTALL_MXL "$MXL_MEM"; fi
+if [ "$MXL_DOMAIN_CHOICE" != off ] && [ "${FREE_GB:-0}" -lt "$MXL_MIN_FREE_GB" ] \
+   && ! docker image inspect mam-ingest-mxl:latest >/dev/null 2>&1; then
+  MXL_SKIPPED="${FREE_GB:-?} Go libres sous $DOCKER_ROOT, $MXL_MIN_FREE_GB Go nécessaires pour construire l'image MXL"
+  MXL_DOMAIN_CHOICE=off
+fi
 [ "$MXL_DOMAIN_CHOICE" = off ] && MXL_DOMAIN_CHOICE=
-env_set MAM_INSTALL_MXL "$MXL_DOMAIN_CHOICE"
 if [ -n "$MXL_DOMAIN_CHOICE" ]; then
   [[ "$MXL_DOMAIN_CHOICE" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "MAM_INSTALL_MXL invalide dans .env : chemin absolu attendu."
   FILES+=:docker-compose.mxl.yml
   env_set MXL_DOMAIN "$MXL_DOMAIN_CHOICE"
   if [ ! -d "$MXL_DOMAIN_CHOICE" ]; then
-    warn "domaine MXL $MXL_DOMAIN_CHOICE absent sur l'hôte : le créer (ou démarrer l'application MXL qui le crée) avant le démarrage ; l'ingest MXL ne démarrera pas sans lui."
-  elif [ "$(stat -f -c %T "$MXL_DOMAIN_CHOICE" 2>/dev/null)" != tmpfs ]; then
+    # Dossier vide, lisible par l'utilisateur des services (10001) ; recréé par Docker au démarrage s'il disparaît
+    # (tmpfs vidé au redémarrage). L'application MXL qui écrit les flux doit pouvoir y écrire.
+    if mkdir -p -m 755 "$MXL_DOMAIN_CHOICE" 2>/dev/null; then ok "domaine MXL $MXL_DOMAIN_CHOICE créé (vide)"
+    else warn "domaine MXL $MXL_DOMAIN_CHOICE non créé (droits) : Docker le créera au démarrage."; fi
+  fi
+  if [ -d "$MXL_DOMAIN_CHOICE" ] && [ "$(stat -f -c %T "$MXL_DOMAIN_CHOICE" 2>/dev/null)" != tmpfs ]; then
     warn "domaine MXL $MXL_DOMAIN_CHOICE hors d'un tmpfs : MXL attend un dossier en mémoire (ex. /dev/shm/mxl)."
   fi
   MANUAL+=("MXL : les fichiers du domaine $MXL_DOMAIN_CHOICE doivent être lisibles par l'utilisateur 10001 (droits, groupe ou umask de l'application qui écrit les flux). Encodage à la réception : prévoir INGEST_CPUS ≥ 4 en Full HD.")
@@ -404,7 +426,12 @@ FILES+=:docker-compose.override.yml
 env_set COMPOSE_FILE "$FILES"
 ok "projet mam ; interface sur $(env_get MAM_API_BIND):$(env_get MAM_API_PORT) ; environnement $(env_get MAM_ENV) ; FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS) conteneurs"
 ok "fichiers Compose : $FILES"
-ok "MXL $([ -n "$MXL_DOMAIN_CHOICE" ] && echo "oui (domaine $MXL_DOMAIN_CHOICE)" || echo non)"
+if [ -n "$MXL_SKIPPED" ]; then
+  warn "MXL non activé pour cette exécution : $MXL_SKIPPED. Libérer de l'espace puis relancer le script (MXL sera activé), ou --no-mxl pour ne plus le proposer."
+  MANUAL+=("MXL : non activé faute d'espace disque ($MXL_SKIPPED).")
+else
+  ok "MXL $([ -n "$MXL_DOMAIN_CHOICE" ] && echo "oui (domaine $MXL_DOMAIN_CHOICE ; première construction de l'image : 20 à 40 min)" || echo "non (--no-mxl)")"
+fi
 ok "logs $([ "$WITH_LOGS" = 1 ] && echo oui || echo non) ; supervision $([ "$WITH_MON" = 1 ] && echo oui || echo non) ; Swagger $([ "$WITH_SWAGGER" = 1 ] && echo oui || echo non) ; GPU $GPU_MODE"
 
 # =========================================================================================================

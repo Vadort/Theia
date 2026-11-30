@@ -1,4 +1,5 @@
-# Ingest MXL (Media eXchange Layer) : FACULTATIF. À ajouter à COMPOSE_FILE (scripts/install.sh --mxl-domain CHEMIN).
+# Ingest MXL (Media eXchange Layer) : ajouté à COMPOSE_FILE par scripts/install.sh (activé par défaut, domaine
+# /dev/shm/mxl ; --mxl-domain CHEMIN pour un autre domaine, --no-mxl pour le retirer).
 #
 # MXL échange des flux NON compressés en mémoire partagée entre applications du MÊME serveur : le domaine MXL
 # (dossier sur un tmpfs, ex. /dev/shm/mxl) doit être celui où écrivent les applications de production. Theia le
@@ -10,6 +11,9 @@
 # SOUS /dev/shm n'est pas vu dans un conteneur (Docker y monte son propre /dev/shm), constaté à l'essai.
 # Les deux conteneurs le montent en lecture seule (vérifié : mxlsrc lit sans écrire dans le domaine).
 #
+# Domaine absent au démarrage (tmpfs vidé au redémarrage du serveur, application MXL pas encore lancée) : créé vide
+# par Docker (create_host_path), pour que l'api et l'ingest démarrent ; aucun flux n'est alors proposé.
+#
 # Encodage H.264 / AAC à la réception : prévoir plusieurs cœurs (INGEST_CPUS) en Full HD.
 services:
   api:
@@ -20,7 +24,7 @@ services:
         source: ${MXL_DOMAIN:?MXL_DOMAIN (chemin du domaine MXL sur l'hôte)}
         target: /mxl
         read_only: true
-        bind: {create_host_path: false}
+        bind: {create_host_path: true}
   ingest:
     build: {context: ., target: media-mxl}
     image: mam-ingest-mxl
@@ -31,6 +35,6 @@ services:
         source: ${MXL_DOMAIN}
         target: /mxl
         read_only: true
-        bind: {create_host_path: false}
+        bind: {create_host_path: true}
     cpus: ${INGEST_CPUS:-4}
     mem_limit: ${INGEST_MEMORY:-2g}

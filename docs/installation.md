@@ -436,7 +436,7 @@ Limites par enregistrement :
 
 Détails : [README, « Ingest de flux SRT »](../README.md#ingest-de-flux-srt).
 
-### 10 bis. Ingest MXL (facultatif)
+### 10 bis. Ingest MXL (activé par défaut)
 
 MXL (Media eXchange Layer) partage des flux non compressés **en mémoire, sur le même serveur** : une application
 de production (encodeur, mélangeur, carte d'acquisition) écrit dans un « domaine » MXL ; Theia le lit et enregistre
@@ -450,8 +450,17 @@ Prérequis :
 - plusieurs cœurs pour l'encodage H.264 temps réel (`INGEST_CPUS`, 4 par défaut avec MXL ; Full HD 50p : 4 à 8).
 
 ```bash
-scripts/install.sh --mxl-domain /dev/shm/mxl     # active MXL (mémorisé) ; --no-mxl pour le retirer
+scripts/install.sh                                # MXL activé par défaut, domaine /dev/shm/mxl
+scripts/install.sh --mxl-domain /srv/mxl-domaine  # autre domaine (mémorisé)
+scripts/install.sh --no-mxl                       # retirer MXL (mémorisé)
 ```
+
+Sans application MXL sur le serveur, l'activation est sans effet visible (aucun flux proposé) mais coûte la
+construction de l'image (temps, disque). Si l'espace disque est insuffisant (`MXL_MIN_FREE_GB`, 10 Go par défaut)
+et que l'image n'existe pas encore, le script n'active pas MXL pour cette exécution et le signale ; il l'activera à
+une exécution ultérieure, une fois l'espace libéré. Le domaine `/dev/shm/mxl` est créé vide par le script, puis
+recréé par Docker au démarrage s'il a disparu (tmpfs vidé au redémarrage du serveur) : l'application MXL doit
+pouvoir y écrire.
 
 Le domaine de l'hôte est monté sur `/mxl` dans l'api (découverte) et l'ingest (enregistrement), en lecture seule.
 Ensuite : page **Ingest** → panneau « Flux MXL du serveur » (flux actifs) → « Créer une source » ou « Nouvelle
