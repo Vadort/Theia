@@ -182,11 +182,16 @@ def test_no_secret_in_clear_and_nothing_published_outside_loopback():
             assert str(port).startswith("127.0.0.1:"), f"{name} : {port}"
         env = svc.get("environment") or {}
         for key, value in env.items():
-            if re.search(r"PASS|SECRET|TOKEN", key):
+            if key.endswith("__FILE"):                       # chemin d'un fichier secret, pas une valeur
+                assert str(value).startswith("/run/secrets/"), f"{name} : {key}"
+            elif re.search(r"PASS|SECRET|TOKEN", key):
                 assert str(value).startswith("${"), f"{name} : {key} en clair"
     ds = yaml.safe_load((MON / "grafana/provisioning/datasources/datasources.yml").read_text())["datasources"]
     assert not any(d["type"] == "elasticsearch" for d in ds)                 # logs : Loki, sans secret
     assert not any("secureJsonData" in d for d in ds)
+    grafana = yaml.safe_load(COMPOSE.read_text())
+    assert grafana["services"]["grafana"]["secrets"] == ["grafana_admin_password"]
+    assert grafana["secrets"]["grafana_admin_password"]["file"].endswith("secrets/grafana_admin_password}")
     assert {d["uid"] for d in ds} == {"prometheus", "alertmanager", "mam-loki", "jaeger"}
 
 
