@@ -27,24 +27,17 @@
       "keepTime": true
     },
     {
-      "title": "Logs (Grafana)",
+      "title": "Logs",
       "type": "link",
       "icon": "doc",
-      "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-logs%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22elasticsearch%22%2C%22uid%22%3A%22mam-logs%22}%2C%22query%22%3A%22%2A%22%2C%22metrics%22%3A%5B{%22type%22%3A%22logs%22%2C%22id%22%3A%221%22}%5D%2C%22bucketAggs%22%3A%5B%5D%2C%22timeField%22%3A%22%40timestamp%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}",
-      "keepTime": false
+      "url": "/d/mam-logs",
+      "keepTime": true
     },
     {
-      "title": "Erreurs (Grafana)",
+      "title": "Erreurs (Explore)",
       "type": "link",
       "icon": "bolt",
-      "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-logs%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22elasticsearch%22%2C%22uid%22%3A%22mam-logs%22}%2C%22query%22%3A%22log.level%3A%28error%20OR%20critical%29%22%2C%22metrics%22%3A%5B{%22type%22%3A%22logs%22%2C%22id%22%3A%221%22}%5D%2C%22bucketAggs%22%3A%5B%5D%2C%22timeField%22%3A%22%40timestamp%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}"
-    },
-    {
-      "title": "Kibana",
-      "type": "link",
-      "icon": "external link",
-      "targetBlank": true,
-      "url": "${kibana_url}/app/discover"
+      "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-loki%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22loki%22%2C%22uid%22%3A%22mam-loki%22}%2C%22expr%22%3A%22{service%3D~%5C%22.%2B%5C%22%2C%20level%3D~%5C%22error%7Ccritical%5C%22}%22%2C%22queryType%22%3A%22range%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}"
     },
     {
       "title": "Jaeger",
@@ -1116,13 +1109,6 @@
           "value": "mam"
         },
         "hide": 0
-      },
-      {
-        "name": "kibana_url",
-        "label": "Kibana",
-        "type": "constant",
-        "query": "__KIBANA_URL__",
-        "hide": 2
       }
     ]
   },

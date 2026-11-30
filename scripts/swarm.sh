@@ -7,7 +7,7 @@
 #   scripts/swarm.sh tls CERT.pem CLE.pem          certificat HTTPS de production (secrets mam_tls_cert / mam_tls_key)
 #   scripts/swarm.sh deploy local|prod [--no-logs] [--no-monitoring]
 #   scripts/swarm.sh mounter                       storage-mounter (Compose) sur le nœud média
-#   scripts/swarm.sh migrate | setup               jobs ponctuels (migrations, comptes ES/PG + Kibana)
+#   scripts/swarm.sh migrate | setup               jobs ponctuels (migrations, comptes de supervision ES/PG)
 #   scripts/swarm.sh reindex [--repair]            index de recherche : reconstruction, ou réparation (cron nocturne)
 #   scripts/swarm.sh status | verify [URL]         état des services ; contrôles (santé, réplicas, conteneurs FFmpeg)
 #   scripts/swarm.sh backup [--with-media]         = scripts/backup.sh (à lancer sur le nœud data)
@@ -28,9 +28,7 @@ die() { log "ERREUR $*" >&2; exit 1; }
 # Secrets : nom Swarm → variable d'un .env Compose (reprise lors d'une migration depuis Compose)
 SECRETS=(postgres_password:POSTGRES_PASSWORD database_url:DATABASE_URL s3_access_key:S3_ACCESS_KEY
          s3_secret_key:S3_SECRET_KEY es_password:ES_PASSWORD launcher_token:LAUNCHER_TOKEN mounter_token:MOUNTER_TOKEN
-         kibana_system_password:KIBANA_SYSTEM_PASSWORD kibana_encryption_key:KIBANA_ENCRYPTION_KEY
-         filebeat_password:FILEBEAT_PASSWORD kibana_user_password:KIBANA_USER_PASSWORD
-         grafana_admin_password:GRAFANA_ADMIN_PASSWORD grafana_es_password:GRAFANA_ES_PASSWORD
+         grafana_admin_password:GRAFANA_ADMIN_PASSWORD
          es_monitor_password:ES_MONITOR_PASSWORD pg_monitor_password:PG_MONITOR_PASSWORD)
 NODE_FILE_SECRETS=(database_url mounter_token)   # aussi écrits en fichiers 0600 pour storage-mounter (Compose)
 
@@ -59,8 +57,8 @@ config_version() {   # empreinte des fichiers montés en configs Swarm (immuable
   local extra=()
   for f in "${MAM_RULES_THRESHOLDS:-}" "${MAM_ALERTMANAGER_CONFIG:-}"; do if [ -n "$f" ]; then extra+=("$f"); fi; done
   {
-    find deploy/logs/filebeat.yml deploy/monitoring "$SWARM_DIR/traefik-dynamic.yml" deploy/logs/kibana-objects.ndjson \
-         -type f \( -name '*.yml' -o -name '*.json' -o -name '*.ndjson' \) -print0 | sort -z | xargs -0 cat
+    find deploy/logs deploy/monitoring "$SWARM_DIR/traefik-dynamic.yml" \
+         -type f \( -name '*.yml' -o -name '*.json' -o -name '*.alloy' \) -print0 | sort -z | xargs -0 cat
     [ ${#extra[@]} -eq 0 ] || cat "${extra[@]}"
   } | sha256sum | cut -c1-10
 }
@@ -108,8 +106,6 @@ cmd_secrets() {
       value="postgresql+psycopg://mam:${values[postgres_password]}@postgres:5432/mam"
     elif [ "$name" = s3_access_key ]; then
       value="mam-$(openssl rand -hex 6)"
-    elif [ "$name" = kibana_encryption_key ]; then
-      value=$(openssl rand -hex 32)
     else
       value=$(openssl rand -hex 24)
     fi
@@ -144,7 +140,7 @@ stack_files() {   # $1 : local | prod ; puis options
   [ $logs = 1 ] && files+=(-c "$SWARM_DIR/stack.logs.yml")
   [ $mon = 1 ] && files+=(-c "$SWARM_DIR/stack.monitoring.yml")
   files+=(-c "$SWARM_DIR/stack.$env.yml")
-  [ $logs = 1 ] && [ $mon = 1 ] && files+=(-c "$SWARM_DIR/stack.$env.observability.yml")
+  [ $mon = 1 ] && files+=(-c "$SWARM_DIR/stack.$env.observability.yml")
   printf '%s\n' "${files[@]}"
 }
 
@@ -198,18 +194,11 @@ cmd_migrate() {
 
 cmd_setup() {
   images
-  local ver; ver=$(config_version)
-  docker config inspect "mam_kibana_objects_$ver" >/dev/null 2>&1 \
-    || docker config create "mam_kibana_objects_$ver" deploy/logs/kibana-objects.ndjson >/dev/null
-  mapfile -t sec < <(app_secret_args database_url es_password kibana_system_password filebeat_password \
-    kibana_user_password grafana_es_password es_monitor_password pg_monitor_password)
-  run_job setup "${sec[@]}" --config "source=mam_kibana_objects_$ver,target=/etc/mam/kibana-objects.ndjson" \
+  mapfile -t sec < <(app_secret_args database_url es_password es_monitor_password pg_monitor_password)
+  run_job setup "${sec[@]}" \
     -e DATABASE_URL_FILE=/run/secrets/database_url -e ES_PASSWORD_FILE=/run/secrets/es_password \
-    -e KIBANA_SYSTEM_PASSWORD_FILE=/run/secrets/kibana_system_password -e FILEBEAT_PASSWORD_FILE=/run/secrets/filebeat_password \
-    -e KIBANA_USER_PASSWORD_FILE=/run/secrets/kibana_user_password -e GRAFANA_ES_PASSWORD_FILE=/run/secrets/grafana_es_password \
     -e ES_MONITOR_PASSWORD_FILE=/run/secrets/es_monitor_password -e PG_MONITOR_PASSWORD_FILE=/run/secrets/pg_monitor_password \
-    -e ES_URL=http://elasticsearch:9200 -e KIBANA_URL=http://kibana:5601 -e KIBANA_OBJECTS=/etc/mam/kibana-objects.ndjson \
-    -e LOGS_RETENTION_DAYS="${LOGS_RETENTION_DAYS:-7}" "$MAM_IMAGE_RUNTIME" python -m mam.observability_setup
+    -e ES_URL=http://elasticsearch:9200 "$MAM_IMAGE_RUNTIME" python -m mam.observability_setup
 }
 
 cmd_reindex() {

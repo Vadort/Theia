@@ -9,13 +9,13 @@
 Communs à Docker Swarm et Docker Compose : Prometheus donne aux cibles les mêmes étiquettes dans les deux cas
 (namespace="mam", app, pod = nom du service, container ; prometheus.swarm.yml et prometheus.yml). Conteneurs et
 limites : cAdvisor ; hôtes : node-exporter. Les traces s'ouvrent dans Grafana (Explore, source Jaeger : interface
-Jaeger non publiée). L'adresse de Kibana est un marqueur (__KIBANA_URL__) remplacé au démarrage de Grafana
-(KIBANA_PUBLIC_URL).
+Jaeger non publiée). Logs : source Loki (uid mam-loki, requêtes LogQL sur les labels service, level, environment).
 
 Chaque requête porte sur des métriques réellement exposées : mam_* (mam/metrics.py) et exporters déployés
 (cAdvisor, node-exporter, redis_exporter, elasticsearch-exporter, postgres-exporter, MinIO, Jaeger) — noms
 relevés sur la pile déployée (tests/fixtures/compose_exporter_metrics.txt, vérifié par tests/test_monitoring.py).
-Liens contextuels : logs (Grafana Explore et Kibana) et traces d'un service, depuis les panneaux et l'en-tête.
+Liens contextuels : logs (Grafana Explore, tableau de bord « Theia — Logs ») et traces d'un service, depuis les
+panneaux et l'en-tête.
 """
 import json
 import sys
@@ -24,7 +24,8 @@ from urllib.parse import quote
 
 OUT = Path(__file__).resolve().parent / "grafana" / "dashboards"
 PROM = {"type": "prometheus", "uid": "${datasource}"}
-LOGS = {"type": "elasticsearch", "uid": "mam-logs"}
+LOGS = {"type": "loki", "uid": "mam-loki"}
+PROBLEMS = 'level=~"warning|error|critical"'
 NS = 'namespace="$namespace"'
 SERVICES = "api|indexer|transcoder|search-sync"
 TAGS = ["mam"]
@@ -33,10 +34,8 @@ TAGS = ["mam"]
 # --- Liens -------------------------------------------------------------------------------------------------
 
 def explore_logs(query: str) -> str:
-    """URL Grafana Explore sur la source de logs Elasticsearch (requête Lucene)."""
-    left = {"datasource": "mam-logs", "queries": [{"refId": "A", "datasource": LOGS, "query": query,
-                                                   "metrics": [{"type": "logs", "id": "1"}], "bucketAggs": [],
-                                                   "timeField": "@timestamp"}],
+    """URL Grafana Explore sur la source de logs Loki (requête LogQL)."""
+    left = {"datasource": "mam-loki", "queries": [{"refId": "A", "datasource": LOGS, "expr": query, "queryType": "range"}],
             "range": {"from": "${__from}", "to": "${__to}"}}
     return "/explore?orgId=1&left=" + quote(json.dumps(left, separators=(",", ":")), safe="${}_.")
 
@@ -55,13 +54,12 @@ def traces_link(title: str, service: str | None) -> dict:
 
 
 def service_links(label: str = "app") -> list:
-    """Liens de panneau pour la série survolée : logs (Grafana, Kibana) et traces (Jaeger) du service."""
+    """Liens de panneau pour la série survolée : logs (Grafana Explore, tableau de bord des logs) et traces (Jaeger)."""
     svc = "${__field.labels.%s}" % label
     return [
-        {"title": f"Logs de {svc} (Grafana)", "url": explore_logs(f'service.name:"{svc}"')},
-        {"title": f"Erreurs de {svc} (Grafana)", "url": explore_logs(f'service.name:"{svc}" AND log.level:(error OR critical)')},
-        {"title": f"Logs de {svc} (Kibana)", "targetBlank": True,
-         "url": "${kibana_url}/app/discover#/?_g=(time:(from:now-1h,to:now))&_a=(query:(language:kuery,query:'service.name:%22" + svc + "%22'))"},
+        {"title": f"Logs de {svc}", "url": explore_logs('{service="%s"}' % svc)},
+        {"title": f"Erreurs de {svc}", "url": explore_logs('{service="%s", level=~"error|critical"}' % svc)},
+        {"title": f"Tableau de bord des logs ({svc})", "url": "/d/mam-logs?var-service=" + svc + "&${__url_time_range}"},
         traces_link(f"Traces de {svc} (Jaeger)", "mam-" + svc),
     ]
 
@@ -69,9 +67,8 @@ def service_links(label: str = "app") -> list:
 def dash_links() -> list:
     return [
         {"title": "Tableaux de bord Theia", "type": "dashboards", "tags": TAGS, "asDropdown": True, "includeVars": True, "keepTime": True},
-        {"title": "Logs (Grafana)", "type": "link", "icon": "doc", "url": explore_logs("*"), "keepTime": False},
-        {"title": "Erreurs (Grafana)", "type": "link", "icon": "bolt", "url": explore_logs("log.level:(error OR critical)")},
-        {"title": "Kibana", "type": "link", "icon": "external link", "targetBlank": True, "url": "${kibana_url}/app/discover"},
+        {"title": "Logs", "type": "link", "icon": "doc", "url": "/d/mam-logs", "keepTime": True},
+        {"title": "Erreurs (Explore)", "type": "link", "icon": "bolt", "url": explore_logs('{service=~".+", level=~"error|critical"}')},
         {"title": "Jaeger", "type": "link", "icon": "external link", **traces_link("Jaeger", None)},
         {"title": "Alertes", "type": "link", "icon": "bolt", "url": "/alerting/list?search=component%3Dmam"},
     ]
@@ -83,7 +80,7 @@ def dash_links() -> list:
 # panneau ne reste sans description.
 DESCRIPTIONS = {
     # Vue d'ensemble
-    "Dépendances": "Redis (file de tâches), PostgreSQL (données), Elasticsearch (recherche et logs, rouge = indisponible), MinIO (fichiers), Jaeger (traces). INJOIGNABLE : le service dépendant est dégradé.",
+    "Dépendances": "Redis (file de tâches), PostgreSQL (données), Elasticsearch (recherche, rouge = indisponible), MinIO (fichiers), Jaeger (traces). INJOIGNABLE : le service dépendant est dégradé.",
     "Alertes Theia en cours": "Alertes Prometheus de Theia déclenchées en ce moment ; le lien ouvre leur détail.",
     "Part d'erreurs 5xx": "Part des requêtes de l'API terminées par une erreur du serveur ; au-delà de 5 %, consulter les logs de l'API.",
     "Latence API p95": "95 % des requêtes de l'API répondent en moins de cette durée ; orange au-delà de 1 s, rouge au-delà de 2,5 s.",
@@ -125,7 +122,7 @@ DESCRIPTIONS = {
     "État du cluster": "Couleur de santé d'Elasticsearch : green (tout va bien), yellow (copies manquantes, normal avec un seul nœud), red (données indisponibles).",
     "Tas JVM utilisé": "Mémoire du tas Java d'Elasticsearch ; orange au-delà de 75 %, rouge au-delà de 90 % (ralentissements, refus).",
     "Documents par index": "Documents des index principaux (médias, logs).",
-    "Indexation (docs/s)": "Documents écrits par seconde dans Elasticsearch (synchronisation des médias, logs).",
+    "Indexation (docs/s)": "Documents écrits par seconde dans Elasticsearch (synchronisation des médias pour la recherche).",
     "Recherches (requêtes/s)": "Requêtes de recherche exécutées par Elasticsearch.",
     "Disque libre (données)": "Espace libre du volume de données d'Elasticsearch ; sous 15 %, Elasticsearch cesse d'écrire (seuils de disque).",
     "PostgreSQL": "PostgreSQL répond à l'exporter ; INJOIGNABLE : l'API et les workers sont arrêtés.",
@@ -235,8 +232,6 @@ class Board:
                  "query": {"query": "label_values(mam_build_info, namespace)", "refId": "ns"},
                  "definition": "label_values(mam_build_info, namespace)", "refresh": 2,
                  "current": {"text": "mam", "value": "mam"}, "hide": 0},
-                {"name": "kibana_url", "label": "Kibana", "type": "constant",
-                 "query": "__KIBANA_URL__", "hide": 2},
             ]},
             "annotations": {"list": [{"name": "Alertes Theia", "datasource": PROM, "enable": True, "iconColor": "red",
                                       "expr": 'ALERTS{component="mam", alertstate="firing"}', "step": "60s",
@@ -296,12 +291,22 @@ def table(title: str, targets: list, desc: str = "", rename=None, links=None, un
             "options": {"showHeader": True, "cellHeight": "sm"}}
 
 
-def logs_panel(title: str, query: str) -> dict:
-    return {"type": "logs", "title": title, "description": DESCRIPTIONS.get(title, ""), "datasource": LOGS,
-            "targets": [{"refId": "A", "datasource": LOGS, "query": query, "metrics": [{"type": "logs", "id": "1"}],
-                         "bucketAggs": [], "timeField": "@timestamp"}],
-            "options": {"showTime": True, "wrapLogMessage": True, "sortOrder": "Descending", "enableLogDetails": True,
-                        "dedupStrategy": "none", "prettifyLogMessage": False}}
+def loki_target(expr: str, legend: str = "", ref: str = "A", query_type: str = "range") -> dict:
+    return {"refId": ref, "datasource": LOGS, "expr": expr, "queryType": query_type, "legendFormat": legend}
+
+
+def logs_panel(title: str, query: str, desc: str = "") -> dict:
+    """Panneau de logs Loki : la ligne JSON des services Theia est conservée (détails : champs, trace_id → Jaeger)."""
+    return {"type": "logs", "title": title, "description": desc or DESCRIPTIONS.get(title, ""), "datasource": LOGS,
+            "targets": [loki_target(query)],
+            "options": {"showTime": True, "showLabels": False, "showCommonLabels": False, "wrapLogMessage": True,
+                        "sortOrder": "Descending", "enableLogDetails": True, "dedupStrategy": "none",
+                        "prettifyLogMessage": False}}
+
+
+def problems(services: str) -> str:
+    """Avertissements et erreurs des services (expression régulière sur le label service)."""
+    return '{service=~"%s", %s}' % (services, PROBLEMS)
 
 
 UP_MAP = [{"type": "value", "options": {"0": {"text": "INJOIGNABLE", "color": "red"}, "1": {"text": "OK", "color": "green"}}}]
@@ -356,7 +361,7 @@ def overview() -> dict:
     b.add(ts("Part d'erreurs 5xx", [target(pct(f'sum(rate(mam_http_requests_total{{{NS}, status=~"5.."}}[5m]))',
                                                f'sum(rate(mam_http_requests_total{{{NS}}}[5m]))') + " or vector(0)", "5xx")], "percentunit",
              thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 0.05}],
-             links=[{"title": "Erreurs de l'API (Grafana)", "url": explore_logs('service.name:"api" AND log.level:(error OR critical)')}]), 8, 7)
+             links=[{"title": "Erreurs de l'API (Grafana)", "url": explore_logs('{service="api", level=~"error|critical"}')}]), 8, 7)
     b.add(ts("Tâches abandonnées (cumul)", [target(f'max by (queue) (mam_queue_tasks{{{NS}, state="failed"}})', "{{queue}}")], "short",
              thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 1}]), 8, 7)
     b.add(stat("Dérivés en échec (total)", [target(f'sum(mam_derivatives{{{NS}, status="failed"}}) or vector(0)', "en échec")],
@@ -390,8 +395,8 @@ def overview() -> dict:
              "short", zero=True), 8, 7)
     b.add(ts("Jobs FFmpeg terminés par heure", [target(f'sum by (kind) (increase(mam_ffmpeg_jobs_total{{{NS}}}[1h]))', "{{kind}}")],
              "short", zero=True, links=[{"title": "FFmpeg, proxys et vignettes", "url": "/d/mam-video"}]), 8, 7)
-    b.row("Logs récents (Elasticsearch)")
-    b.add(logs_panel("Erreurs des services Theia", "log.level:(error OR critical)"), 24, 9)
+    b.row("Logs récents (Loki)")
+    b.add(logs_panel("Erreurs des services Theia", '{service=~".+", level=~"error|critical"}'), 24, 9)
     return b.build()
 
 
@@ -453,7 +458,7 @@ def api() -> dict:
     b.add(ts("Refus d'accès et introuvables", [target(f'sum by (status) (rate(mam_http_requests_total{{{NS}, status=~"401|403|404|429"}}[5m]))', "{{status}}")],
              "reqps", desc="401 session expirée, 403 droits insuffisants, 404 introuvable ou sans droit, 429 limitation.", zero=True), 8, 6)
     b.add(ts("Erreurs 5xx par route", [target(f'sum by (route) (rate(mam_http_requests_total{{{NS}, status=~"5.."}}[5m]))', "{{route}}")],
-             "reqps", zero=True, links=[{"title": "Erreurs de l'API (Grafana)", "url": explore_logs('service.name:"api" AND log.level:(error OR critical)')}]), 8, 6)
+             "reqps", zero=True, links=[{"title": "Erreurs de l'API (Grafana)", "url": explore_logs('{service="api", level=~"error|critical"}')}]), 8, 6)
     b.row("Latence")
     H = f"mam_http_request_duration_seconds_bucket{{{NS}}}"
     b.add(ts("Latence globale", [target(f'histogram_quantile({q}, sum by (le) (rate({H}[5m])))', f"p{int(q*100)}", chr(65 + i))
@@ -464,7 +469,7 @@ def api() -> dict:
         target(f'topk(15, histogram_quantile(0.95, sum by (le, method, route) (rate({H}[1h]))))', "", "A", True),
         target(f'sum by (method, route) (increase(mam_http_requests_total{{{NS}}}[1h]))', "", "B", True)],
         rename={"Value #A": "p95", "Value #B": "Requêtes (1 h)", "method": "Méthode", "route": "Route"}, units={"p95": "s"}), 24, 9)
-    b.add(logs_panel("Logs de l'API (avertissements et erreurs)", 'service.name:"api" AND log.level:(warning OR error OR critical)'), 24, 8)
+    b.add(logs_panel("Logs de l'API (avertissements et erreurs)", problems("api")), 24, 8)
     return b.build()
 
 
@@ -530,7 +535,7 @@ def video() -> dict:
     b.row("Proxy en direct (ingest)")
     b.add(ts("Segments HLS publiés", [target(f'sum(rate(mam_live_segments_published_total{{{NS}}}[5m])) * 60 or vector(0)', "segments / min")], "short"), 12, 6)
     b.add(ts("Proxys en direct par état", [target(f'max by (status) (mam_live_proxies{{{NS}}})', "{{status}}")], "short"), 12, 6)
-    b.add(logs_panel("Logs du transcodage", 'service.name:("transcoder" OR "ffmpeg-launcher" OR "ffmpeg-job") AND log.level:(warning OR error OR critical)'), 24, 8)
+    b.add(logs_panel("Logs du transcodage", problems("transcoder|ffmpeg-launcher|ffmpeg-job")), 24, 8)
     return b.build()
 
 
@@ -542,7 +547,7 @@ def indexing() -> dict:
     b.add(ts("Plus ancien média non indexé", [target(f'max(mam_asset_oldest_unindexed_seconds{{{NS}}})', "attente")], "s",
              thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 1800}]), 8, 7)
     b.add(ts("Indexations par issue", [target(f'sum by (outcome) (rate(mam_tasks_total{{{NS}, queue="index"}}[5m]))', "{{outcome}}")], "ops", zero=True,
-             links=[{"title": "Logs de l'indexer (Grafana)", "url": explore_logs('service.name:"indexer"')}]), 8, 7)
+             links=[{"title": "Logs de l'indexer (Grafana)", "url": explore_logs('{service="indexer"}')}]), 8, 7)
     b.add(ts("Durée ffprobe (p50 / p95)", [
         target(f'histogram_quantile(0.5, sum by (le) (rate(mam_ffprobe_duration_seconds_bucket{{{NS}}}[15m])))', "p50", "A"),
         target(f'histogram_quantile(0.95, sum by (le) (rate(mam_ffprobe_duration_seconds_bucket{{{NS}}}[15m])))', "p95", "B")], "s"), 12, 7)
@@ -565,8 +570,7 @@ def indexing() -> dict:
                   "skipped : cachés, illisibles, chemin trop long.", zero=True), 8, 7)
     b.add(ts("Ancienneté du dernier scan", [target(f'max by (storage) (mam_storage_last_scan_age_seconds{{{NS}}})', "{{storage}}")], "s"), 8, 7)
     b.add(ts("Durée des scans (p95)", [target(f'histogram_quantile(0.95, sum by (le) (rate(mam_storage_scan_duration_seconds_bucket{{{NS}}}[1h])))', "p95")], "s"), 24, 6)
-    b.add(logs_panel("Logs de l'indexation et des stockages",
-                     'service.name:("indexer" OR "search-sync" OR "storage-mounter") AND log.level:(warning OR error OR critical)'), 24, 8)
+    b.add(logs_panel("Logs de l'indexation et des stockages", problems("indexer|search-sync|storage-mounter")), 24, 8)
     return b.build()
 
 
@@ -589,13 +593,13 @@ def ingest() -> dict:
              "short", zero=True), 12, 7)
     b.add(ts("Finalisations par issue", [target(f'sum by (outcome) (increase(mam_ingest_finalize_total{{{NS}}}[1h]))', "{{outcome}}")], "short",
              zero=True), 12, 7)
-    b.add(logs_panel("Logs de l'ingest", 'service.name:"ingest" AND log.level:(warning OR error OR critical)'), 24, 8)
+    b.add(logs_panel("Logs de l'ingest", problems("ingest")), 24, 8)
     return b.build()
 
 
 def dependencies() -> dict:
     b = Board("mam-dependencies", "Theia — Redis, Elasticsearch, PostgreSQL, MinIO",
-              "Dépendances déployées par Theia : file de tâches (Redis), recherche et logs (Elasticsearch), "
+              "Dépendances déployées par Theia : file de tâches (Redis), recherche (Elasticsearch), "
               "source de vérité (PostgreSQL), stockage objet (MinIO).")
     b.row("Redis")
     b.add(stat("Redis", [target(f'max(redis_up{{{NS}}})', "joignable")], steps=RED_GREEN, mappings=UP_MAP), 4, 5)
@@ -639,8 +643,51 @@ def dependencies() -> dict:
     return b.build()
 
 
+def logs() -> dict:
+    """Consultation des logs (remplace le tableau de bord Kibana) : filtres service, niveau, environnement, texte."""
+    sel = '{service=~"$service", level=~"$level", environment=~"$environment"} |~ "(?i)$search"'
+    b = Board("mam-logs", "Theia — Logs", "Logs de tous les services Theia et de leurs dépendances (Loki) : filtrer par "
+              "service, niveau, environnement, texte et période ; erreurs par service.")
+    b.text("**Filtres** en haut de page (service, niveau, environnement, texte recherché, sans casse) ; période : sélecteur "
+           "de temps. Une ligne s'ouvre pour voir ses champs ; **trace_id** ouvre la trace dans Jaeger. Requêtes libres : "
+           "menu Explore, source « Logs Theia (Loki) », par ex. `{service=\"api\"} | json | status >= 500`.", h=3)
+    b.add({"type": "timeseries", "title": "Volume de logs par niveau", "datasource": LOGS,
+           "description": "Lignes par niveau sur la période (filtres appliqués) ; un pic d'erreurs se repère ici.",
+           "targets": [loki_target(f'sum by (level) (count_over_time({sel} [$__auto]))', "{{level}}")],
+           "fieldConfig": {"defaults": {"unit": "short", "min": 0, "custom": {"drawStyle": "bars", "fillOpacity": 60,
+                                                                               "stacking": {"mode": "normal"}, "lineWidth": 0}},
+                           "overrides": [{"matcher": {"id": "byName", "options": n}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": c}}]}
+                                         for n, c in (("error", "red"), ("critical", "dark-red"), ("warning", "orange"), ("info", "green"), ("debug", "blue"))]},
+           "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}}}, 16, 8)
+    b.add({"type": "bargauge", "title": "Erreurs par service", "datasource": LOGS,
+           "description": "Lignes de niveau error ou critical sur la période, par service (filtres service et environnement appliqués).",
+           "targets": [loki_target('sum by (service) (count_over_time({service=~"$service", level=~"error|critical", environment=~"$environment"} [$__range]))',
+                                   "{{service}}", query_type="instant")],
+           "fieldConfig": {"defaults": {"unit": "short", "min": 0, "color": {"mode": "fixed", "fixedColor": "red"}}, "overrides": []},
+           "options": {"orientation": "horizontal", "displayMode": "basic", "showUnfilled": True,
+                       "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False}}}, 8, 8)
+    b.add(logs_panel("Logs", sel, "Lignes correspondant aux filtres, les plus récentes en premier (1 000 au plus ; "
+                     "réduire la période ou préciser les filtres pour remonter plus loin)."), 24, 18)
+    board = b.build()
+    loki_var = lambda name, label, all_value: {                                          # noqa: E731
+        "name": name, "label": label, "type": "query", "datasource": LOGS, "refresh": 2, "sort": 1,
+        "query": {"qryType": 1, "query": f"label_values({name})", "refId": f"var-{name}"},
+        "definition": f"label_values({name})", "includeAll": True, "multi": True, "allValue": all_value,
+        "current": {"text": ["All"], "value": ["$__all"]}, "hide": 0}
+    board["templating"]["list"] = [
+        loki_var("service", "Service", ".+"),
+        loki_var("level", "Niveau", ".*"),
+        loki_var("environment", "Environnement", ".*"),
+        {"name": "search", "label": "Texte", "type": "textbox", "query": "", "current": {"text": "", "value": ""}, "hide": 0},
+    ]
+    board["time"] = {"from": "now-1h", "to": "now"}
+    board["annotations"] = {"list": []}
+    return board
+
+
 BOARDS = {"mam-overview": overview, "mam-containers": containers, "mam-api": api, "mam-queues": queues,
-          "mam-video": video, "mam-indexing": indexing, "mam-ingest": ingest, "mam-dependencies": dependencies}
+          "mam-video": video, "mam-indexing": indexing, "mam-ingest": ingest, "mam-dependencies": dependencies,
+          "mam-logs": logs}
 
 
 def render() -> dict[str, str]:
@@ -654,7 +701,7 @@ def queries() -> list[dict]:
         board = fn()
         for panel in board["panels"]:
             for t in panel.get("targets", []):
-                if "expr" in t:
+                if "expr" in t and t.get("datasource") == PROM:
                     expr = (t["expr"].replace("$namespace", "mam").replace("$__rate_interval", "5m")
                             .replace("$__interval", "1m").replace("$__range", "6h"))
                     out.append({"board": board["title"], "panel": panel.get("title", ""), "expr": expr})

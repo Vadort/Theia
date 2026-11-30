@@ -13,7 +13,7 @@ d'exploitation `scripts/swarm.sh`.
 |---|---|---|
 | Fichiers de pile (commune, logs, supervision, local, prod) | **validés par Docker** | `scripts/swarm.sh render local|prod` (`docker stack config`, Docker 29) ; `tests/test_deploy_files.py` (placement, ressources, secrets, ports, socket Docker, limite FFmpeg) |
 | **Déploiement réel sur un Swarm** | **non testé** | aucun environnement Swarm disponible pour l'essai (serveur de production en Compose, disque insuffisant pour un Swarm isolé à côté) ; à valider sur un environnement de test avant la migration (chapitre 6) |
-| Configurations Prometheus / Filebeat / Grafana | testées | `tests/test_monitoring.py`, `tests/test_logs_stack.py` ; tableaux de bord et alertes communs à Compose (déjà en production) |
+| Configurations Prometheus / Loki / Alloy / Grafana | testées | `tests/test_monitoring.py`, `tests/test_logs_stack.py` ; tableaux de bord et alertes communs à Compose (déjà en production) |
 | Lecture des secrets par fichier (`*_FILE`) | testée | `tests/test_secretfiles.py` |
 | HTTPS (Traefik, `stack.prod.yml`) | rendu validé ; certificat réel non testé | dépend de votre DNS et de votre certificat |
 | Multi-nœuds (overlay chiffré, registre) | **non testé** (un seul serveur disponible) | procédure standard Docker, chapitre 4 |
@@ -31,8 +31,8 @@ d'exploitation `scripts/swarm.sh`.
  ou Traefik (prod)    │ storage-mounter (Compose, hors Swarm)                  │
                       │ conteneurs FFmpeg dédiés (≤ 8, créés par le lanceur)   │   SRT 9000-9003/udp (host)
                       └───────────────────────────────────────────────────────┘
-   tous les nœuds : cadvisor, node-exporter, filebeat (mode global)
-   placement libre : search-sync, kibana, jaeger, exporters
+   tous les nœuds : cadvisor, node-exporter, alloy (mode global)
+   placement libre : search-sync, jaeger, exporters ; loki : nœud fixe (MAM_LOKI_NODE, défaut un manager)
 ```
 
 Un seul serveur peut porter les deux étiquettes (configuration actuelle).
@@ -47,7 +47,7 @@ Un seul serveur peut porter les deux étiquettes (configuration actuelle).
 | ingest | `mam-media` | `mam.media` | `mam_ingestwork`, montages (rw) | 9000-9003/udp, mode host | 1 |
 | search-sync | `mam-runtime` | libre | — | — | 1 |
 | storage-mounter | `mam-mounter` | nœud média, **Compose** | montages (rshared) | — | 1 |
-| kibana, filebeat | Elastic 8.15.3 | libre / global | — | local `:5601` ; prod Traefik | 1 / global |
+| loki, alloy | grafana/loki 3.5.5, grafana/alloy v1.10.2 | `MAM_LOKI_NODE` / global | `lokidata`, `alloydata` | aucun (consultés dans Grafana) | 1 / global |
 | prometheus, alertmanager, grafana | officielles | `mam.data` | locaux | Grafana : local `:3000` ; prod Traefik | 1 |
 | jaeger, exporters | officielles | libre | — | aucune | 1 |
 | cadvisor, node-exporter | officielles | global | lecture seule de l'hôte | aucune | global |
@@ -129,8 +129,8 @@ sudo -E scripts/swarm.sh secrets                                # secrets aléat
 scripts/swarm.sh tls fullchain.pem privkey.pem                  # prod seulement : certificat HTTPS
 scripts/swarm.sh deploy local                                   # ou : deploy prod   (options --no-logs, --no-monitoring)
 scripts/swarm.sh mounter                                        # sur le nœud média : montage SMB/NFS
-scripts/swarm.sh setup                                          # comptes Elasticsearch (logs, Grafana, supervision), rôle
-                                                                # PostgreSQL pg_monitor, rétention, vue Kibana
+scripts/swarm.sh setup                                          # compte de supervision Elasticsearch, rôle PostgreSQL
+                                                                # pg_monitor ; retire les anciens comptes Kibana/Filebeat
 scripts/swarm.sh verify http://<IP_DU_NŒUD>:8000                # réplicas, /ready, conteneurs FFmpeg ≤ 8
 ```
 
@@ -141,7 +141,7 @@ administrateur** (page de configuration initiale, ouverte tant qu'aucun administ
 |---|---|---|
 | Theia | `http://IP:8000` (tous les nœuds, maillage de routage) | `https://MAM_HOST` |
 | Grafana (compte `admin`, secret `mam_grafana_admin_password`) | `http://IP:3000` | `https://GRAFANA_HOST` |
-| Kibana (compte `mam-logs`, secret `mam_kibana_user_password`) | `http://IP:5601` | `https://KIBANA_HOST` |
+| Logs (Grafana, tableau de bord « Theia — Logs ») | `http://IP:3000/d/mam-logs` | `https://GRAFANA_HOST/d/mam-logs` |
 | Ingest SRT | `srt://IP_NŒUD_MÉDIA:9000…9003` (UDP, mode host) | idem |
 
 Aucun tunnel ni port-forward. L'ouverture de ces ports au réseau, et a fortiori à Internet, est une décision
@@ -173,7 +173,7 @@ MAM_TAG=<ancien_commit> scripts/swarm.sh deploy prod   # ou redéploiement compl
 - Services à volume (bases, lanceur, ingest) : `order: stop-first` (jamais deux écrivains sur un volume local).
 - Arrêt propre : `stop_grace_period` (transcoder 120 s, ingest 120 s, indexer 90 s) ; une tâche interrompue est
   reprise par la file (`TASK_VISIBILITY_TIMEOUT`) et le rattrapage depuis PostgreSQL.
-- Configurations (Prometheus, Filebeat, Grafana, alertes) : configs Swarm immuables, renommées à chaque changement
+- Configurations (Prometheus, Loki, Alloy, Grafana, alertes) : configs Swarm immuables, renommées à chaque changement
   de contenu (`MAM_CONFIG_VERSION`, empreinte calculée par le script) : un `deploy` suffit.
 - Une migration irréversible (suppression de colonne…) se prépare avec un dump préalable (chapitre 9).
 
@@ -185,8 +185,7 @@ MAM_TAG=<ancien_commit> scripts/swarm.sh deploy prod   # ou redéploiement compl
 | `mam_s3_access_key`, `mam_s3_secret_key` | MinIO ; application |
 | `mam_es_password` | Elasticsearch (`elastic`) ; application, setup |
 | `mam_launcher_token`, `mam_mounter_token` | transcoder ↔ lanceur ; API ↔ storage-mounter |
-| `mam_kibana_system_password`, `mam_kibana_encryption_key`, `mam_filebeat_password`, `mam_kibana_user_password` | Kibana, Filebeat, setup |
-| `mam_grafana_admin_password`, `mam_grafana_es_password`, `mam_es_monitor_password`, `mam_pg_monitor_password` | Grafana, exporters, setup |
+| `mam_grafana_admin_password`, `mam_es_monitor_password`, `mam_pg_monitor_password` | Grafana, exporters, setup |
 | `mam_tls_cert`, `mam_tls_key` | Traefik (prod) |
 
 Les services lisent `/run/secrets/<nom>` (variables `*_FILE` ; `mam/secretfiles.py` pour l'application) : aucune
@@ -236,11 +235,13 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
 
 - **Grafana** (`stack.monitoring.yml`) : 8 tableaux de bord et 23 alertes communs à Compose (README,
   « Supervision ») ; Prometheus découvre chaque réplica ; cAdvisor et node-exporter sur chaque nœud ; liens vers
-  les logs (Elasticsearch) et les traces (Jaeger, consultées dans Grafana). Notifications : `MAM_ALERTMANAGER_CONFIG`
+  les logs (Loki) et les traces (Jaeger, consultées dans Grafana). Notifications : `MAM_ALERTMANAGER_CONFIG`
   (fichier hors dépôt) ; seuils : `MAM_RULES_THRESHOLDS`.
-- **Logs** (`stack.logs.yml`) : Filebeat sur chaque nœud → Elasticsearch (`logs-mam-*`, rétention
-  `LOGS_RETENTION_DAYS`) ; conteneurs de la pile, conteneurs FFmpeg et storage-mounter ; `service.name` = nom du
-  service sans le préfixe `mam_`. Kibana : tableau de bord « Theia — logs » importé par `setup`.
+- **Logs** (`stack.logs.yml`) : Alloy sur chaque nœud → Loki (rétention `LOGS_RETENTION_DAYS`, volume local du
+  nœud `MAM_LOKI_NODE`) ; conteneurs de la pile et conteneurs FFmpeg ; label `service` = nom du service sans le
+  préfixe `mam_`, label `node` = nœud. Consultation : Grafana, tableau de bord « Theia — Logs ». Aucun secret.
+  Anciens secrets Kibana/Filebeat (`mam_kibana_*`, `mam_filebeat_password`, `mam_grafana_es_password`) : inutilisés,
+  à retirer avec `docker secret rm` une fois la pile mise à jour.
 - **Routage** : local, maillage de routage Swarm (port publié sur tous les nœuds) ; production, **Traefik** (seul
   point d'entrée, HTTP → HTTPS, TLS ≥ 1.2, délais de 1 h pour les dépôts volumineux, en-têtes transmis à l'API
   `--proxy-headers`). Let's Encrypt n'est pas configuré : certificat fourni (`scripts/swarm.sh tls`).
@@ -282,13 +283,14 @@ puis `docker swarm leave --force`.
 | api redémarre en boucle au premier démarrage | base pas encore prête | normal quelques secondes ; sinon `docker service logs mam_api` |
 | stockage SMB/NFS en erreur | storage-mounter absent ou hors du réseau | `scripts/swarm.sh mounter` sur le nœud média ; `docker logs mam-storage-mounter-1` |
 | jobs FFmpeg en attente | 8 conteneurs actifs ou ressources du nœud | tableau « FFmpeg » de Grafana ; `docker ps --filter label=mam.ffmpeg-job` |
-| Grafana / Kibana sans données | `setup` non lancé | `scripts/swarm.sh setup` |
+| Grafana sans métriques Elasticsearch / PostgreSQL | `setup` non lancé | `scripts/swarm.sh setup` |
+| Grafana sans logs | Alloy absent d'un nœud, ou Loki arrêté | `docker service ps mam_alloy mam_loki` |
 
 Diagnostic : `scripts/swarm.sh status`, `docker service ps mam_<service> --no-trunc`, `docker service logs -f mam_<service>`.
 
 **Sécurité** : secrets Swarm (chiffrés dans le journal Raft, montés en mémoire) ; aucun port de données publié ;
 seul `ffmpeg-launcher` peut écrire sur le socket Docker (équivalent root sur l'hôte : jeton, aucun port publié,
-API restreinte) ; storage-mounter seul avec `CAP_SYS_ADMIN` (hors Swarm) ; cAdvisor, node-exporter, Filebeat et
+API restreinte) ; storage-mounter seul avec `CAP_SYS_ADMIN` (hors Swarm) ; cAdvisor, node-exporter, Alloy et
 Traefik lisent l'hôte en lecture seule ; overlay chiffré en production. Restent à prévoir : TLS vers
 Elasticsearch et S3 si le réseau n'est pas de confiance, comptes applicatifs dédiés MinIO/Elasticsearch, mot de
 passe Redis, sauvegardes hors site.
@@ -296,7 +298,7 @@ passe Redis, sauvegardes hors site.
 **Vérifications faites** : rendu complet des piles par `docker stack config` (Docker 29.1, local et prod, avec et
 sans logs/supervision) ; `docker compose config` du storage-mounter ; tests du dépôt (`tests/test_deploy_files.py`,
 `tests/test_monitoring.py`, `tests/test_logs_stack.py`, `tests/test_secretfiles.py`) ; points d'entrée des images
-Kibana, Filebeat et elasticsearch-exporter vérifiés. **Non vérifié** : un déploiement réel (convergence des
+Loki, Alloy et elasticsearch-exporter vérifiés. **Non vérifié** : un déploiement réel (convergence des
 services, secrets montés, MinIO avec `MINIO_ROOT_*_FILE`, jobs FFmpeg créés par le lanceur sous Swarm, Traefik,
 overlay multi-nœuds, reprise des volumes Compose). Premier essai recommandé sur un serveur de test :
 `deploy local`, puis `verify`, un dépôt de vidéo (vignette, proxy), `docker service update --force mam_api`

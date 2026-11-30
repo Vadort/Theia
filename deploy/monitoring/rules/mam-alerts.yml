@@ -1,6 +1,6 @@
 # Alertes de Theia (Prometheus → Alertmanager → Grafana), communes à Docker Swarm et Docker Compose.
 # Seuils : mam-thresholds.yml. Toutes portent component=mam et des annotations de navigation : dashboard (uid
-# Grafana), logs (requête Kibana / Grafana Explore), runbook (README).
+# Grafana), logs (requête LogQL pour Grafana Explore, source « Logs Theia (Loki) »), runbook (README).
 groups:
 - name: mam-availability
   rules:
@@ -14,7 +14,7 @@ groups:
       summary: Service Theia {{ $labels.app }} injoignable
       description: Prometheus ne lit plus les métriques de {{ $labels.pod }} depuis 2 min (processus arrêté, bloqué ou en redémarrage).
       dashboard: mam-overview
-      logs: service.name:"{{ $labels.app }}"
+      logs: '{service="{{ $labels.app }}"}'
       runbook: README.md#supervision-alertes
   - alert: MamContainerMissing
     expr: "count by (pod) (container_start_time_seconds{namespace=\"mam\", pod!=\"\", pod!=\"ffmpeg-job\"} offset 15m)\n  unless count by (pod)\
@@ -28,7 +28,7 @@ groups:
       description: Le service {{ $labels.pod }} tournait il y a 15 min et n'a plus de conteneur en marche (arrêt, plantage, ou suppression
         volontaire).
       dashboard: mam-containers
-      logs: service.name:"{{ $labels.pod }}"
+      logs: '{service="{{ $labels.pod }}"}'
       runbook: README.md#supervision-alertes
   - alert: MamDependencyDown
     expr: "(redis_up{namespace=\"mam\"} == 0) or (pg_up{namespace=\"mam\"} == 0)\n  or (up{namespace=\"mam\", job=\"mam/mam-exporters\"} == 0)\
@@ -41,7 +41,7 @@ groups:
       summary: Dépendance de Theia indisponible ({{ $labels.app }})
       description: 'Redis, PostgreSQL, Elasticsearch ou MinIO ne répond plus (ou son exporter) depuis 2 min : files, recherche ou stockage affectés.'
       dashboard: mam-dependencies
-      logs: service.name:"{{ $labels.app }}"
+      logs: '{service="{{ $labels.app }}"}'
       runbook: README.md#supervision-alertes
   - alert: MamElasticsearchRed
     expr: elasticsearch_cluster_health_status{namespace="mam", color="red"} == 1
@@ -53,7 +53,7 @@ groups:
       summary: Elasticsearch en état rouge
       description: 'Des index primaires sont indisponibles : recherche et logs dégradés.'
       dashboard: mam-dependencies
-      logs: service.name:"elasticsearch"
+      logs: '{service="elasticsearch"}'
       runbook: README.md#supervision-alertes
   - alert: MamStateSourceDown
     expr: mam_state_source_up{namespace="mam"} == 0
@@ -65,7 +65,7 @@ groups:
       summary: L'API ne lit plus {{ $labels.source }} pour les métriques d'état
       description: Files, retards et statuts ne sont plus à jour dans Grafana (source {{ $labels.source }} injoignable depuis l'API).
       dashboard: mam-queues
-      logs: event.action:(metrics_redis_unreachable or metrics_postgres_unreachable)
+      logs: '{service=~".+"} | event=~"metrics_redis_unreachable|metrics_postgres_unreachable"'
       runbook: README.md#supervision-alertes
 - name: mam-errors
   rules:
@@ -80,7 +80,7 @@ groups:
       summary: Erreurs 5xx de l'API au-dessus du seuil
       description: '{{ $value | humanizePercentage }} des réponses de l''API sont des erreurs serveur sur 10 min.'
       dashboard: mam-api
-      logs: service.name:"api" and log.level:(error or critical)
+      logs: '{service="api", level=~"error|critical"}'
       runbook: README.md#supervision-alertes
   - alert: MamApiLatencyHigh
     expr: "histogram_quantile(0.95, sum by (le) (rate(mam_http_request_duration_seconds_bucket{namespace=\"mam\", route!~\"/ui|/assets/\\\\{asset_id\\\
@@ -93,7 +93,7 @@ groups:
       summary: Latence p95 de l'API élevée ({{ $value | humanizeDuration }})
       description: Le 95e centile des requêtes API (hors téléchargements de fichiers) dépasse le seuil depuis 10 min.
       dashboard: mam-api
-      logs: service.name:"api"
+      logs: '{service="api"}'
       runbook: README.md#supervision-alertes
   - alert: MamTasksAbandoned
     expr: sum by (queue, type) (increase(mam_tasks_total{namespace="mam", outcome="abandoned"}[15m])) > scalar(mam:threshold:tasks_abandoned_15m)
@@ -104,7 +104,7 @@ groups:
       summary: Tâches {{ $labels.queue }}/{{ $labels.type }} abandonnées après toutes leurs tentatives
       description: '{{ $value | printf "%.0f" }} tâches abandonnées en 15 min : erreurs répétées (voir les logs et la page Jobs).'
       dashboard: mam-queues
-      logs: mam.task:"{{ $labels.type }}" and log.level:(warning or error)
+      logs: '{service=~".+", level=~"warning|error"} | json | task="{{ $labels.type }}"'
       runbook: README.md#supervision-alertes
   - alert: MamFfmpegFailures
     expr: sum by (kind) (increase(mam_ffmpeg_jobs_total{namespace="mam", outcome=~"failed|timeout|error"}[30m])) > scalar(mam:threshold:ffmpeg_failures_30m)
@@ -115,7 +115,7 @@ groups:
       summary: Échecs FFmpeg répétés ({{ $labels.kind }})
       description: '{{ $value | printf "%.0f" }} jobs FFmpeg {{ $labels.kind }} en échec ou hors délai en 30 min.'
       dashboard: mam-video
-      logs: service.name:("transcoder" or "ffmpeg-job" or "ffmpeg-launcher") and log.level:(warning or error)
+      logs: '{service=~"transcoder|ffmpeg-job|ffmpeg-launcher", level=~"warning|error"}'
       runbook: README.md#supervision-alertes
 - name: mam-delays
   rules:
@@ -130,7 +130,7 @@ groups:
       description: '{{ $value }} tâche(s) en cours n''ont plus été renouvelées (worker arrêté ou figé) depuis 10 min ; elles seront reprises par
         la file.'
       dashboard: mam-queues
-      logs: mam.queue:"{{ $labels.queue }}"
+      logs: '{service=~".+"} | json | queue="{{ $labels.queue }}"'
       runbook: README.md#supervision-alertes
   - alert: MamQueueBacklog
     expr: max by (queue) (mam_queue_tasks{namespace="mam", state="pending"}) > scalar(mam:threshold:queue_backlog)
@@ -142,7 +142,7 @@ groups:
       summary: File {{ $labels.queue }} en retard ({{ $value }} tâches en attente)
       description: 'Les workers ne suivent pas : augmenter leur nombre ou vérifier les erreurs.'
       dashboard: mam-queues
-      logs: mam.queue:"{{ $labels.queue }}"
+      logs: '{service=~".+"} | json | queue="{{ $labels.queue }}"'
       runbook: README.md#supervision-alertes
   - alert: MamIndexingDelayed
     expr: max(mam_asset_oldest_unindexed_seconds{namespace="mam"}) > scalar(mam:threshold:indexing_delay_seconds)
@@ -154,7 +154,7 @@ groups:
       summary: Indexation en retard ({{ $value | humanizeDuration }})
       description: Un média attend son indexation depuis plus longtemps que le seuil.
       dashboard: mam-indexing
-      logs: service.name:"indexer"
+      logs: '{service="indexer"}'
       runbook: README.md#supervision-alertes
   - alert: MamTranscodingDelayed
     expr: max by (kind) (mam_derivative_oldest_pending_seconds{namespace="mam", kind=~"thumbnail|proxy"}) > scalar(mam:threshold:transcoding_delay_seconds)
@@ -166,7 +166,7 @@ groups:
       summary: Génération {{ $labels.kind }} en retard ({{ $value | humanizeDuration }})
       description: Un dérivé {{ $labels.kind }} attend depuis plus longtemps que le seuil (FFmpeg saturé ou bloqué).
       dashboard: mam-video
-      logs: service.name:"transcoder"
+      logs: '{service="transcoder"}'
       runbook: README.md#supervision-alertes
   - alert: MamPivotDelayed
     expr: max(mam_derivative_oldest_pending_seconds{namespace="mam", kind="pivot"}) > scalar(mam:threshold:pivot_delay_seconds)
@@ -178,7 +178,7 @@ groups:
       summary: Format pivot en retard ({{ $value | humanizeDuration }})
       description: Un format pivot attend depuis plus longtemps que le seuil.
       dashboard: mam-video
-      logs: service.name:"transcoder" and (mam.task:"pivot" or event.action:"pivot_failed")
+      logs: '{service="transcoder"} | json | task="pivot" or event="pivot_failed"'
       runbook: README.md#supervision-alertes
   - alert: MamSearchSyncDelayed
     expr: max(mam_search_outbox_oldest_seconds{namespace="mam"}) > scalar(mam:threshold:search_sync_delay_seconds)
@@ -190,7 +190,7 @@ groups:
       summary: Synchronisation vers Elasticsearch en retard ({{ $value | humanizeDuration }})
       description: Des changements ne sont pas encore cherchables (search-sync arrêté ou Elasticsearch indisponible).
       dashboard: mam-indexing
-      logs: service.name:"search-sync"
+      logs: '{service="search-sync"}'
       runbook: README.md#supervision-alertes
   - alert: MamStorageError
     expr: max(mam_storages{namespace="mam", state="error"}) > 0
@@ -202,7 +202,7 @@ groups:
       summary: Stockage réseau en erreur de montage
       description: '{{ $value }} stockage(s) SMB/NFS non montés : pas d''indexation ni de lecture de leurs médias.'
       dashboard: mam-indexing
-      logs: event.action:(storage_mount_failed or storage_scan_failed or storage_unmount_deferred)
+      logs: '{service=~".+"} | event=~"storage_mount_failed|storage_scan_failed|storage_unmount_deferred"'
       runbook: README.md#supervision-alertes
 - name: mam-resources
   rules:
@@ -217,7 +217,7 @@ groups:
       summary: CPU de {{ $labels.pod }}/{{ $labels.container }} proche de sa limite ({{ $value | humanizePercentage }})
       description: 'Le conteneur est bridé (throttling) : traitements ralentis. Augmenter la limite ou le nombre de réplicas.'
       dashboard: mam-containers
-      logs: service.name:"{{ $labels.pod }}"
+      logs: '{service="{{ $labels.pod }}"}'
       runbook: README.md#supervision-alertes
   - alert: MamContainerMemorySaturated
     expr: "sum by (pod, container) (container_memory_working_set_bytes{namespace=\"mam\", pod!=\"\"})\n  / sum by (pod, container) (container_spec_memory_limit_bytes{namespace=\"\
@@ -230,7 +230,7 @@ groups:
       summary: Mémoire de {{ $labels.pod }}/{{ $labels.container }} proche de sa limite ({{ $value | humanizePercentage }})
       description: Risque d'arrêt par manque de mémoire (OOMKilled).
       dashboard: mam-containers
-      logs: service.name:"{{ $labels.pod }}"
+      logs: '{service="{{ $labels.pod }}"}'
       runbook: README.md#supervision-alertes
   - alert: MamContainerRestarting
     expr: max by (pod, container) (changes(container_start_time_seconds{namespace="mam", pod!=""}[30m])) > scalar(mam:threshold:restarts_30m)
@@ -242,7 +242,7 @@ groups:
       description: '{{ $value | printf "%.0f" }} redémarrages du même conteneur en 30 min (politique de redémarrage ou docker restart). Une recréation
         (mise à jour) n''est pas comptée.'
       dashboard: mam-containers
-      logs: service.name:"{{ $labels.pod }}"
+      logs: '{service="{{ $labels.pod }}"}'
       runbook: README.md#supervision-alertes
   - alert: MamContainerOOMKilled
     expr: sum by (pod, container) (increase(container_oom_events_total{namespace="mam", pod!=""}[15m])) > 0
@@ -253,7 +253,7 @@ groups:
       summary: '{{ $labels.pod }} a manqué de mémoire'
       description: 'Le conteneur a atteint sa limite mémoire (mem_limit) : processus tué par le noyau.'
       dashboard: mam-containers
-      logs: service.name:"{{ $labels.pod }}"
+      logs: '{service="{{ $labels.pod }}"}'
       runbook: README.md#supervision-alertes
   - alert: MamHostDiskFilling
     expr: "node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}\n  / node_filesystem_size_bytes{fstype!~\"\
@@ -266,7 +266,7 @@ groups:
       summary: Disque {{ $labels.mountpoint }} de l'hôte presque plein ({{ $value | humanizePercentage }} libre)
       description: 'Les volumes Docker (PostgreSQL, MinIO, Redis, Elasticsearch) et les images sont sur ce disque : risque d''écritures impossibles.'
       dashboard: mam-containers
-      logs: log.level:(error or critical)
+      logs: '{service=~".+", level=~"error|critical"}'
       runbook: README.md#supervision-alertes
   - alert: MamRedisMemoryHigh
     expr: "redis_memory_used_bytes{namespace=\"mam\"} / (redis_memory_max_bytes{namespace=\"mam\"} > 0)\n  > scalar(mam:threshold:redis_memory_ratio)\n"
@@ -278,7 +278,7 @@ groups:
       summary: Mémoire Redis à {{ $value | humanizePercentage }} de maxmemory
       description: 'Politique noeviction : à 100 %, les écritures (nouvelles tâches) sont refusées.'
       dashboard: mam-dependencies
-      logs: service.name:"redis"
+      logs: '{service="redis"}'
       runbook: README.md#supervision-alertes
   - alert: MamElasticsearchHeapHigh
     expr: "elasticsearch_jvm_memory_used_bytes{namespace=\"mam\", area=\"heap\"} / elasticsearch_jvm_memory_max_bytes{namespace=\"mam\", area=\"\
@@ -291,5 +291,5 @@ groups:
       summary: Tas JVM Elasticsearch à {{ $value | humanizePercentage }}
       description: Risque de ralentissements et d'erreurs de recherche ; augmenter ES_JAVA_OPTS et la limite mémoire.
       dashboard: mam-dependencies
-      logs: service.name:"elasticsearch"
+      logs: '{service="elasticsearch"}'
       runbook: README.md#supervision-alertes

@@ -27,24 +27,17 @@
       "keepTime": true
     },
     {
-      "title": "Logs (Grafana)",
+      "title": "Logs",
       "type": "link",
       "icon": "doc",
-      "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-logs%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22elasticsearch%22%2C%22uid%22%3A%22mam-logs%22}%2C%22query%22%3A%22%2A%22%2C%22metrics%22%3A%5B{%22type%22%3A%22logs%22%2C%22id%22%3A%221%22}%5D%2C%22bucketAggs%22%3A%5B%5D%2C%22timeField%22%3A%22%40timestamp%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}",
-      "keepTime": false
+      "url": "/d/mam-logs",
+      "keepTime": true
     },
     {
-      "title": "Erreurs (Grafana)",
+      "title": "Erreurs (Explore)",
       "type": "link",
       "icon": "bolt",
-      "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-logs%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22elasticsearch%22%2C%22uid%22%3A%22mam-logs%22}%2C%22query%22%3A%22log.level%3A%28error%20OR%20critical%29%22%2C%22metrics%22%3A%5B{%22type%22%3A%22logs%22%2C%22id%22%3A%221%22}%5D%2C%22bucketAggs%22%3A%5B%5D%2C%22timeField%22%3A%22%40timestamp%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}"
-    },
-    {
-      "title": "Kibana",
-      "type": "link",
-      "icon": "external link",
-      "targetBlank": true,
-      "url": "${kibana_url}/app/discover"
+      "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-loki%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22loki%22%2C%22uid%22%3A%22mam-loki%22}%2C%22expr%22%3A%22{service%3D~%5C%22.%2B%5C%22%2C%20level%3D~%5C%22error%7Ccritical%5C%22}%22%2C%22queryType%22%3A%22range%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}"
     },
     {
       "title": "Jaeger",
@@ -341,7 +334,7 @@
           "links": [
             {
               "title": "Erreurs de l'API (Grafana)",
-              "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-logs%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22elasticsearch%22%2C%22uid%22%3A%22mam-logs%22}%2C%22query%22%3A%22service.name%3A%5C%22api%5C%22%20AND%20log.level%3A%28error%20OR%20critical%29%22%2C%22metrics%22%3A%5B{%22type%22%3A%22logs%22%2C%22id%22%3A%221%22}%5D%2C%22bucketAggs%22%3A%5B%5D%2C%22timeField%22%3A%22%40timestamp%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}"
+              "url": "/explore?orgId=1&left={%22datasource%22%3A%22mam-loki%22%2C%22queries%22%3A%5B{%22refId%22%3A%22A%22%2C%22datasource%22%3A{%22type%22%3A%22loki%22%2C%22uid%22%3A%22mam-loki%22}%2C%22expr%22%3A%22{service%3D%5C%22api%5C%22%2C%20level%3D~%5C%22error%7Ccritical%5C%22}%22%2C%22queryType%22%3A%22range%22}%5D%2C%22range%22%3A{%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22}}"
             }
           ],
           "noValue": "0"
@@ -645,29 +638,25 @@
       "title": "Logs de l'API (avertissements et erreurs)",
       "description": "Avertissements et erreurs de l'API (requêtes 5xx, dépendances injoignables…).",
       "datasource": {
-        "type": "elasticsearch",
-        "uid": "mam-logs"
+        "type": "loki",
+        "uid": "mam-loki"
       },
       "targets": [
         {
           "refId": "A",
           "datasource": {
-            "type": "elasticsearch",
-            "uid": "mam-logs"
+            "type": "loki",
+            "uid": "mam-loki"
           },
-          "query": "service.name:\"api\" AND log.level:(warning OR error OR critical)",
-          "metrics": [
-            {
-              "type": "logs",
-              "id": "1"
-            }
-          ],
-          "bucketAggs": [],
-          "timeField": "@timestamp"
+          "expr": "{service=~\"api\", level=~\"warning|error|critical\"}",
+          "queryType": "range",
+          "legendFormat": ""
         }
       ],
       "options": {
         "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
         "wrapLogMessage": true,
         "sortOrder": "Descending",
         "enableLogDetails": true,
@@ -715,13 +704,6 @@
           "value": "mam"
         },
         "hide": 0
-      },
-      {
-        "name": "kibana_url",
-        "label": "Kibana",
-        "type": "constant",
-        "query": "__KIBANA_URL__",
-        "hide": 2
       }
     ]
   },

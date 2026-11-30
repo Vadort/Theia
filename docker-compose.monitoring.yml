@@ -1,9 +1,9 @@
 # Supervision complète de Theia avec Grafana (facultatif) : métriques Prometheus des services et des
 # dépendances, conteneurs (cAdvisor) et hôte (node-exporter), alertes (Prometheus + Alertmanager), traces
-# (Jaeger) ; Grafana relie métriques, logs (Elasticsearch, pile docker-compose.logs.yml requise) et traces.
+# (Jaeger) ; Grafana relie métriques, logs (Loki, pile docker-compose.logs.yml requise) et traces.
 #
-#   1. .env : GRAFANA_ADMIN_PASSWORD, GRAFANA_ES_PASSWORD, ES_MONITOR_PASSWORD, PG_MONITOR_PASSWORD (aléatoires),
-#      KIBANA_PUBLIC_URL ; ajouter docker-compose.monitoring.yml à COMPOSE_FILE (après docker-compose.logs.yml)
+#   1. .env : GRAFANA_ADMIN_PASSWORD, ES_MONITOR_PASSWORD, PG_MONITOR_PASSWORD (aléatoires) ; ajouter
+#      docker-compose.monitoring.yml à COMPOSE_FILE (après docker-compose.logs.yml)
 #   2. docker compose --profile setup run --rm observability-setup   # comptes de supervision ES et PostgreSQL
 #   3. docker compose up -d                                         # puis http://localhost:3000 (compte admin)
 #
@@ -148,17 +148,13 @@ services:
   # --- Consultation -------------------------------------------------------------------------------------------
   grafana:
     image: grafana/grafana:12.3.0
-    # Tableaux de bord du dépôt copiés avec l'adresse de Kibana (liens), puis démarrage normal.
-    entrypoint: ["/bin/sh", "-c", "mkdir -p /tmp/mam-dashboards && for f in /etc/mam-dashboards/*.json; do sed \"s#__KIBANA_URL__#$${KIBANA_PUBLIC_URL}#g\" \"$$f\" > /tmp/mam-dashboards/$${f##*/}; done && exec /run.sh"]
     environment:
-      KIBANA_PUBLIC_URL: ${KIBANA_PUBLIC_URL:-http://localhost:5601}
-      MAM_GRAFANA_ES_PASSWORD: ${GRAFANA_ES_PASSWORD:?GRAFANA_ES_PASSWORD manquant dans .env}
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD manquant dans .env}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_USERS_DEFAULT_LANGUAGE: fr-FR
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /tmp/mam-dashboards/mam-overview.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/mam-dashboards/mam-overview.json
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"

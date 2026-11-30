@@ -7,7 +7,7 @@
 # Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déjà présentes dans .env) :
 #   --api-bind ADRESSE       adresse d'écoute de l'interface et de l'API sur l'hôte (défaut 0.0.0.0 : réseau local)
 #   --api-port PORT          port publié de l'interface et de l'API (défaut 8000)
-#   --consoles-bind ADRESSE  adresse d'écoute de Grafana (3000) et Kibana (5601), consoles authentifiées
+#   --consoles-bind ADRESSE  adresse d'écoute de Grafana (3000 : métriques, logs, traces), console authentifiée
 #                            (défaut 0.0.0.0 : réseau local, http://IP:PORT ; 127.0.0.1 : tunnel SSH)
 #   --storage-root CHEMIN    dossier de l'hôte où les stockages SMB/NFS sont montés (défaut /srv/mam/storages)
 #   --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
@@ -15,7 +15,7 @@
 #   --ingest-bind ADRESSE    adresse d'écoute des ports SRT (défaut 127.0.0.1 ; 0.0.0.0 pour recevoir du réseau)
 #   --ingest-ports MIN-MAX   plage de ports UDP SRT (défaut 9000-9003)
 #   --public-host HÔTE       IP ou nom du serveur affiché aux émetteurs SRT (défaut : détection automatique)
-#   --no-logs                sans Kibana + Filebeat (installés par défaut ; implique --no-monitoring)
+#   --no-logs                sans Loki + Alloy (logs dans Grafana, installés par défaut ; implique --no-monitoring)
 #   --no-monitoring          sans Grafana, Prometheus, Alertmanager, Jaeger, exporters (installés par défaut)
 #   --no-swagger             sans documentation interactive de l'API /docs (activée par défaut)
 #   --no-gpu                 sans détection ni configuration NVIDIA : transcodage CPU (FFMPEG_NVENC=off)
@@ -131,8 +131,8 @@ env_set() {  # remplace ou ajoute KEY=VALUE (valeur validée en amont, sans reto
 }
 rand_secret() { openssl rand -hex 24; }
 
-# Composants : option > choix mémorisé dans .env > défaut (activé). Monitoring sans logs impossible (Grafana lit
-# les logs dans Elasticsearch avec les comptes créés par logs-setup.sh).
+# Composants : option > choix mémorisé dans .env > défaut (activé). Supervision sans logs : non proposée (Grafana
+# affiche les logs de Loki dans ses tableaux de bord, ses liens et ses alertes).
 choice() { local opt=$1 key=$2 def=$3 v; v=${opt:-$(env_get "$key")}; printf '%s' "${v:-$def}"; }
 WITH_LOGS=$(choice "$OPT_LOGS" MAM_INSTALL_LOGS 1)
 WITH_MON=$(choice "$OPT_MON" MAM_INSTALL_MONITORING 1)
@@ -165,7 +165,7 @@ SOCK_GID=$(stat -c %g "$SOCK" 2>/dev/null || true)
 ok "socket Docker (groupe $SOCK_GID)"
 
 CPUS=$(nproc); MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
-MIN_MEM=6000; [ "$WITH_LOGS" = 1 ] && MIN_MEM=7000; [ "$WITH_MON" = 1 ] && MIN_MEM=7500
+MIN_MEM=6000; [ "$WITH_LOGS" = 1 ] && MIN_MEM=6500; [ "$WITH_MON" = 1 ] && MIN_MEM=7000
 [ "$CPUS" -ge 4 ] && ok "$CPUS CPU" || warn "$CPUS CPU : 4 au minimum conseillés (transcodages lents ou en attente)."
 [ "$MEM_MB" -ge "$MIN_MEM" ] && ok "$MEM_MB Mo de mémoire" || warn "$MEM_MB Mo de mémoire : environ $MIN_MEM Mo conseillés pour cette configuration."
 DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)
@@ -299,7 +299,7 @@ if [ ! -f "$ENV_FILE" ]; then
   # Chaque valeur « change-me… » reçoit un secret aléatoire distinct ; jamais affiché ni passé en argument.
   n=0
   for k in $(grep -E '^[A-Z0-9_]+=change-me' "$ENV_FILE" | cut -d= -f1); do
-    [ "$k" = KIBANA_ENCRYPTION_KEY ] && v="$(rand_secret)$(rand_secret)" || v=$(rand_secret)
+    v=$(rand_secret)
     env_set "$k" "$v"; n=$((n + 1))
   done
   env_set DATABASE_URL "postgresql+psycopg://$(env_get POSTGRES_USER):$(env_get POSTGRES_PASSWORD)@postgres:5432/$(env_get POSTGRES_DB)"
@@ -330,7 +330,7 @@ set_opt COMPOSE_PROJECT_NAME "" mam
 [ "$(env_get COMPOSE_PROJECT_NAME)" = mam ] || die "COMPOSE_PROJECT_NAME doit valoir « mam » (noms de volumes et d'image fixes)."
 set_opt MAM_API_BIND "$API_BIND" 0.0.0.0
 set_opt MAM_API_PORT "$API_PORT" 8000
-# Grafana et Kibana : authentifiés (comptes .env, inscription et accès anonyme désactivés) → réseau local par
+# Grafana : authentifié (compte admin de .env, inscription et accès anonyme désactivés) → réseau local par
 # défaut. Prometheus, Alertmanager, Jaeger, exporters (sans authentification) et console MinIO restent locaux.
 set_opt CONSOLES_BIND "$CONSOLES_BIND_OPT" 0.0.0.0
 is_ip "$(env_get CONSOLES_BIND)" || die "CONSOLES_BIND invalide dans .env : adresse IPv4 attendue."
@@ -361,7 +361,6 @@ FILES=docker-compose.yml
 [ "$WITH_MON" = 1 ] && FILES+=:docker-compose.monitoring.yml
 FILES+=:docker-compose.override.yml
 env_set COMPOSE_FILE "$FILES"
-[ "$WITH_LOGS" = 1 ] && set_opt KIBANA_PUBLIC_URL "" "http://$HOST_IP:5601"
 ok "projet mam ; interface sur $(env_get MAM_API_BIND):$(env_get MAM_API_PORT) ; environnement $(env_get MAM_ENV) ; FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS) conteneurs"
 ok "fichiers Compose : $FILES"
 ok "logs $([ "$WITH_LOGS" = 1 ] && echo oui || echo non) ; supervision $([ "$WITH_MON" = 1 ] && echo oui || echo non) ; Swagger $([ "$WITH_SWAGGER" = 1 ] && echo oui || echo non) ; GPU $GPU_MODE"
@@ -371,24 +370,23 @@ step "Ports publiés (docker-compose.override.yml)"
 MARK="# Généré par scripts/install.sh"
 if [ -f docker-compose.override.yml ] && ! grep -q "^$MARK" docker-compose.override.yml; then
   ok "override écrit à la main conservé tel quel (vérifier qu'il publie l'api ; les autres ports restent locaux par défaut)"
-  [ "$WITH_LOGS" = 1 ] || [ "$WITH_MON" = 1 ] && info "les services kibana / grafana doivent exister dans COMPOSE_FILE si l'override les mentionne"
+  [ "$WITH_MON" = 1 ] && info "le service grafana doit exister dans COMPOSE_FILE si l'override le mentionne"
 else
   {
     echo "$MARK — régénéré à chaque exécution ; pour le personnaliser, retirer cette première ligne."
     echo "# Interface et API sur le réseau (http://IP:PORT, sans TLS : ne pas rediriger vers Internet)."
-    echo "# Grafana et Kibana (authentifiés) sur CONSOLES_BIND ; Prometheus, Jaeger, exporters, console MinIO et"
+    echo "# Grafana (authentifié) sur CONSOLES_BIND ; Loki, Prometheus, Jaeger, exporters, console MinIO et"
     echo "# données : boucle locale uniquement (accès : tunnel SSH ou poste local)."
     echo "services:"
     echo "  api:"
     echo "    ports: !override [\"\${MAM_API_BIND:-0.0.0.0}:\${MAM_API_PORT:-8000}:8000\"]"
     echo "  minio:"
     echo "    ports: !override [\"127.0.0.1:9001:9001\"]"
-    [ "$WITH_LOGS" = 1 ] && { echo "  kibana:"; echo "    ports: !override [\"\${CONSOLES_BIND:-127.0.0.1}:5601:5601\"]"; }
     [ "$WITH_MON" = 1 ] && { echo "  grafana:"; echo "    ports: !override [\"\${CONSOLES_BIND:-127.0.0.1}:3000:3000\"]"; }
     true
   } >docker-compose.override.yml
   CB=$(env_get CONSOLES_BIND)
-  ok "override écrit : api sur $(env_get MAM_API_BIND)$( [ "$WITH_LOGS" = 1 ] && echo ", Kibana")$( [ "$WITH_MON" = 1 ] && echo ", Grafana")$( { [ "$WITH_LOGS" = 1 ] || [ "$WITH_MON" = 1 ]; } && echo " sur $CB") ; console MinIO, Prometheus, Jaeger sur 127.0.0.1"
+  ok "override écrit : api sur $(env_get MAM_API_BIND)$( [ "$WITH_MON" = 1 ] && echo ", Grafana sur $CB") ; console MinIO, Prometheus, Jaeger, Loki non publiés"
 fi
 docker compose config -q || die "configuration Compose invalide (docker compose config)."
 ok "configuration Compose valide"
@@ -431,19 +429,14 @@ wait_healthy() {  # wait_healthy SERVICE SECONDES
   done
   return 1
 }
-if [ "$WITH_LOGS" = 1 ]; then
-  # Comptes Elasticsearch des logs avant Kibana/Filebeat (sinon ils échouent à l'authentification).
-  docker compose up -d elasticsearch >/dev/null
-  wait_healthy elasticsearch 300 || die "Elasticsearch ne devient pas sain (docker compose logs elasticsearch)."
-  scripts/logs-setup.sh >/dev/null && ok "logs : comptes, rôles et rétention Elasticsearch (scripts/logs-setup.sh)" \
-    || die "scripts/logs-setup.sh a échoué (relancer à la main pour le détail)."
-fi
 if [ "$WITH_MON" = 1 ]; then
   docker compose up -d postgres >/dev/null; wait_healthy postgres 120 || die "PostgreSQL ne devient pas sain."
   docker compose --profile setup run --rm observability-setup >/dev/null \
     && ok "supervision : comptes de lecture Elasticsearch / PostgreSQL" || die "observability-setup a échoué (docker compose --profile setup run --rm observability-setup)."
 fi
-docker compose up -d --quiet-pull || die "démarrage incomplet (docker compose ps ; docker compose logs)." 
+# --remove-orphans : retire les conteneurs de services qui ne font plus partie de la pile (ex. Kibana et Filebeat,
+# remplacés par Loki et Alloy) ; leurs volumes et données sont conservés.
+docker compose up -d --quiet-pull --remove-orphans || die "démarrage incomplet (docker compose ps ; docker compose logs)." 
 wait_healthy api 300 || die "l'api ne devient pas saine : docker compose logs api (migrations, base, MinIO)."
 ok "api saine"
 for s in storage-mounter ffmpeg-launcher; do wait_healthy "$s" 180 && ok "$s sain" || warn "$s pas encore sain (docker compose logs $s)."; done
@@ -464,8 +457,24 @@ print(("OUI " if s.get("available") else "NON ") + str(s.get("reason") or ""))' 
   esac
 fi
 if [ "$WITH_LOGS" = 1 ]; then
-  wait_healthy kibana 300 && scripts/logs-setup.sh --dashboard >/dev/null && ok "Kibana : tableau de bord « Theia — logs » importé" \
-    || warn "tableau de bord Kibana non importé : relancer scripts/logs-setup.sh --dashboard quand Kibana répond."
+  wait_healthy loki 180 && ok "Loki sain (rétention $(env_get LOGS_RETENTION_DAYS) j)" || warn "Loki pas encore sain (docker compose logs loki)."
+  # Logs reçus : services connus de Loki ; avec la supervision, la même requête passe par Grafana (source mam-loki),
+  # le mot de passe admin restant dans le conteneur Grafana.
+  LOGS_SEEN=
+  for _ in $(seq 1 20); do
+    if [ "$WITH_MON" = 1 ]; then
+      LOGS_SEEN=$(docker compose exec -T grafana sh -c 'wget -q -O - --header "Authorization: Basic $(printf "admin:%s" "$GF_SECURITY_ADMIN_PASSWORD" | base64)" "http://localhost:3000/api/datasources/proxy/uid/mam-loki/loki/api/v1/label/service/values"' 2>/dev/null || true)
+    else
+      LOGS_SEEN=$(docker compose exec -T loki wget -q -O - "http://localhost:3100/loki/api/v1/label/service/values" 2>/dev/null || true)
+    fi
+    [[ "$LOGS_SEEN" == *'"api"'* ]] && break
+    sleep 3
+  done
+  if [[ "$LOGS_SEEN" == *'"api"'* ]]; then
+    ok "logs reçus$([ "$WITH_MON" = 1 ] && echo " dans Grafana (Loki)") : $(printf '%s' "$LOGS_SEEN" | grep -o '"data":\[[^]]*\]' | sed 's/"data":\[//; s/\]//; s/"//g; s/,/, /g')"
+  else
+    warn "aucun log de l'api visible dans Loki pour l'instant (docker compose logs alloy loki)."
+  fi
 fi
 
 # =========================================================================================================
@@ -496,18 +505,18 @@ fi
 if [ "$WITH_LOGS" = 1 ] || [ "$WITH_MON" = 1 ]; then
   CB=$(env_get CONSOLES_BIND); CH=127.0.0.1
   case "$CB" in 0.0.0.0) CH=$HOST_IP ;; 127.0.0.1) ;; *) CH=$CB ;; esac
-  [ "$WITH_LOGS" = 1 ] && printf '  - Kibana (logs)    http://%s:5601  compte %s, mot de passe KIBANA_USER_PASSWORD de .env ; tableau de bord « Theia — logs »\n' "$CH" "$(env_get KIBANA_USER)"
   [ "$WITH_MON" = 1 ] && printf '  - Grafana          http://%s:3000  compte admin, mot de passe GRAFANA_ADMIN_PASSWORD de .env ; tableaux de bord et alertes provisionnés\n' "$CH"
+  [ "$WITH_MON" = 1 ] && [ "$WITH_LOGS" = 1 ] && printf '  - Logs             http://%s:3000/d/mam-logs  (Grafana, « Theia — Logs » : service, niveau, environnement, texte ; rétention %s j)\n' "$CH" "$(env_get LOGS_RETENTION_DAYS)"
   if [ "$CB" = 127.0.0.1 ]; then
-    T=""; [ "$WITH_LOGS" = 1 ] && T+=" -L 5601:127.0.0.1:5601"; [ "$WITH_MON" = 1 ] && T+=" -L 3000:127.0.0.1:3000"
+    T=""; [ "$WITH_MON" = 1 ] && T+=" -L 3000:127.0.0.1:3000"
     printf '    Consoles sur la boucle locale du serveur (--consoles-bind 127.0.0.1) ; depuis un poste : ssh%s %s@%s\n' "$T" "$(id -un)" "$PUB"
   else
-    for pc in "5601:kibana:$WITH_LOGS" "3000:grafana:$WITH_MON"; do
+    for pc in "3000:grafana:$WITH_MON"; do
       IFS=: read -r cp cs cw <<<"$pc"; [ "$cw" = 1 ] || continue
       code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$cp/" || true)
       case "$code" in 200|302|401) ;; *) warn "$cs ne répond pas sur le port $cp (code $code) : docker compose logs $cs" ;; esac
     done
-    MANUAL+=("Pare-feu : Grafana (3000/tcp) et Kibana (5601/tcp) sont ouverts au réseau local, sans TLS ; ne les autoriser que depuis le réseau local, jamais depuis Internet (ou --consoles-bind 127.0.0.1).")
+    [ "$WITH_MON" = 1 ] && MANUAL+=("Pare-feu : Grafana (3000/tcp) est ouvert au réseau local, sans TLS ; ne l'autoriser que depuis le réseau local, jamais depuis Internet (ou --consoles-bind 127.0.0.1).")
   fi
 fi
 case "$GPU_STATE:$NVENC_RESULT" in
@@ -518,6 +527,9 @@ esac
 printf '\nÀ faire à la main :\n'
 [ "$(env_get MAM_API_BIND)" = 0.0.0.0 ] && MANUAL+=("Pare-feu : autoriser $PORT/tcp depuis le réseau local seulement (non fait par le script). Pas de TLS : ne pas exposer à Internet.")
 [ "$(env_get INGEST_BIND)" = 0.0.0.0 ] && MANUAL+=("Ingest SRT : ouvrir $(env_get INGEST_PORT_MIN)-$(env_get INGEST_PORT_MAX)/udp au pare-feu pour les émetteurs.")
+if docker volume inspect mam_filebeatdata >/dev/null 2>&1; then
+  MANUAL+=("Ancienne pile de logs Elastic : données conservées. Inventaire : scripts/elastic-logs-cleanup.sh ; suppression (anciens logs, index Kibana) : --apply ; volume mam_filebeatdata (positions de Filebeat) : docker volume rm mam_filebeatdata.")
+fi
 MANUAL+=("Sauvegardes : planifier scripts/backup.sh (cron) et copier ~/mam-backups hors du serveur.")
 MANUAL+=("Copier .env en lieu sûr (gestionnaire de secrets) : sans lui, la base et les médias sont inaccessibles.")
 for m in "${MANUAL[@]}"; do printf '  - %s\n' "$m"; done

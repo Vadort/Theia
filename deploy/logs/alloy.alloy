@@ -1,0 +1,135 @@
+// Grafana Alloy : logs des conteneurs de Theia → Loki. Même fichier pour Docker Compose (projet « mam ») et Docker
+// Swarm (pile « mam », un Alloy par nœud) ; les conteneurs FFmpeg dédiés (étiquette mam.ffmpeg-job) sont inclus, les
+// autres conteneurs de l'hôte ignorés. Lecture par l'API Docker (socket en lecture seule) ; positions de lecture dans
+// /var/lib/alloy/data (volume) : pas de doublon au redémarrage.
+//
+// Labels (peu de valeurs, pour filtrer) : service, level, stream, environment, node.
+// Métadonnées structurées (sans index, filtrables en LogQL : | trace_id="…") : trace_id, request_id, logger, event.
+
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "15s"
+}
+
+// Conteneurs de Theia uniquement (Compose, Swarm, jobs FFmpeg) ; Alloy lui-même exclu.
+discovery.relabel "theia" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project", "__meta_docker_container_label_com_docker_stack_namespace", "__meta_docker_container_label_mam_ffmpeg_job"]
+    separator     = ";"
+    regex         = "mam;.*;.*|[^;]*;mam;.*|[^;]*;[^;]*;.+"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service", "__meta_docker_container_label_com_docker_swarm_service_name"]
+    separator     = ";"
+    regex         = "alloy;.*|;mam_alloy"
+    action        = "drop"
+  }
+}
+
+// Label « service » : jobs FFmpeg (testé en dernier : ils héritent des étiquettes Compose de l'image mam-transcoder),
+// service Compose, ou service Swarm sans le préfixe « mam_ ». Flux stdout / stderr.
+discovery.relabel "labels" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_swarm_service_name"]
+    regex         = "mam_(.+)"
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "(.+)"
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_mam_ffmpeg_job"]
+    regex         = ".+"
+    target_label  = "service"
+    replacement   = "ffmpeg-job"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+}
+
+loki.source.docker "theia" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.relabel.theia.output
+  relabel_rules = discovery.relabel.labels.rules
+  forward_to    = [loki.process.theia.receiver]
+}
+
+loki.process "theia" {
+  forward_to = [loki.write.loki.receiver]
+
+  // Jobs FFmpeg : la sortie standard est le flux d'avancement (-progress pipe:1) lu par le lanceur, pas un log
+  // (plus de 160 000 lignes par jour) ; la sortie d'erreur (ffmpeg -v error) ne contient que des erreurs.
+  stage.match {
+    selector            = "{service=\"ffmpeg-job\", stream=\"stdout\"}"
+    action              = "drop"
+    drop_counter_reason = "ffmpeg_progress"
+  }
+  stage.match {
+    selector = "{service=\"ffmpeg-job\", stream=\"stderr\"}"
+    stage.static_labels {
+      values = {level = "error"}
+    }
+  }
+
+  // Logs JSON des services Theia (mam/logs.py : {"ts": …, "level": …, "message": …}) : niveau en label, identifiants
+  // de corrélation en métadonnées structurées ; la ligne JSON complète est conservée (| json dans Grafana).
+  stage.match {
+    selector = "{service=~\".+\"} |~ \"^\\\\{\\\"ts\\\": \""
+    stage.json {
+      expressions = {level = "level", trace_id = "trace_id", request_id = "request_id", logger = "logger", event = "event"}
+    }
+    stage.structured_metadata {
+      values = {trace_id = "", request_id = "", logger = "", event = ""}
+    }
+  }
+
+  // Niveau des logs d'infrastructure (la dernière forme reconnue l'emporte) : PostgreSQL (ERROR:, FATAL:…), cAdvisor
+  // (glog I/W/E/F), alembic et uvicorn (INFO:), logfmt (Prometheus, Alertmanager, exporters, Loki : level=…), JSON
+  // (Elasticsearch, Grafana, Jaeger : "level": …). Valeurs limitées à une liste fermée (peu de séries).
+  stage.match {
+    selector = "{service=~\".+\", service!=\"ffmpeg-job\"} !~ \"^\\\\{\\\"ts\\\": \""
+    stage.regex {
+      expression = "\\b(?P<level>ERROR|FATAL|PANIC|WARNING):\\s"
+    }
+    stage.regex {
+      expression = "^(?P<level>[IWEF])\\d{4} \\d\\d:\\d\\d:\\d\\d"
+    }
+    stage.regex {
+      expression = "^(?P<level>DEBUG|INFO|WARNING|ERROR|CRITICAL):?\\s"
+    }
+    stage.regex {
+      expression = "(?:^|\\s)(?:level|lvl)=\"?(?P<level>(?i:trace|debug|dbug|info|notice|warn|warning|error|eror|err|crit|critical|fatal|panic))\\b"
+    }
+    stage.regex {
+      expression = "\"(?:log\\.level|level|lvl|severity)\"\\s*:\\s*\"(?P<level>(?i:trace|debug|info|notice|warn|warning|error|err|crit|critical|fatal|panic))\""
+    }
+  }
+
+  // Niveaux ramenés à ceux de Theia : debug, info, warning, error, critical.
+  stage.template {
+    source   = "level"
+    template = "{{ $v := ToLower .Value }}{{ if or (eq $v \"warn\") (eq $v \"w\") }}warning{{ else if or (eq $v \"err\") (eq $v \"eror\") (eq $v \"e\") }}error{{ else if or (eq $v \"crit\") (eq $v \"fatal\") (eq $v \"panic\") (eq $v \"f\") }}critical{{ else if or (eq $v \"trace\") (eq $v \"dbug\") }}debug{{ else if or (eq $v \"i\") (eq $v \"notice\") }}info{{ else }}{{ $v }}{{ end }}"
+  }
+  stage.labels {
+    values = {level = ""}
+  }
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+  external_labels = {
+    environment = coalesce(sys.env("MAM_ENV"), "production"),
+    node        = coalesce(sys.env("MAM_NODE"), "local"),
+  }
+}

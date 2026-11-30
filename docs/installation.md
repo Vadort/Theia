@@ -50,7 +50,7 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
                          PostgreSQL     Redis        MinIO (S3)        Elasticsearch
                        (vérité : assets, (files de    (originaux,       (index de recherche,
                         droits, jobs)    tâches,       vignettes,        reconstructible ;
-                                         places FFmpeg) proxys, pivots)   logs si Kibana)
+                                         places FFmpeg) proxys, pivots)   médias seulement)
                              ▲            ▲             ▲                  ▲
    indexer (ffprobe, scans des stockages, surveillance)  search-sync (PostgreSQL → ES)
    transcoder (vignettes, proxys H.264, pivots, envois Send to) ──▶ ffmpeg-launcher ──socket──▶ conteneurs FFmpeg
@@ -71,8 +71,8 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
 | `ffmpeg-launcher` | `runtime` | seul accès au socket Docker ; crée les conteneurs FFmpeg | aucun | — |
 | `ingest` | `media` | réception SRT | UDP 9000-9003 (127.0.0.1 par défaut) | `mam_ingestwork` |
 | `storage-mounter` | `mounter` | montages SMB/NFS (CAP_SYS_ADMIN) | aucun | `mountercreds` (identifiants SMB) |
-| `kibana`, `filebeat` | facultatif (`docker-compose.logs.yml`) | consultation des logs | 5601 (127.0.0.1) | `filebeatdata` |
-| Grafana, Prometheus, exporters, Jaeger | facultatif (`docker-compose.monitoring.yml`) | supervision | 3000 (127.0.0.1) | `prometheusdata`, `grafanadata`… |
+| `loki`, `alloy` | par défaut (`docker-compose.logs.yml`) | logs : collecte (Alloy) et stockage (Loki), consultés dans Grafana | aucun | `lokidata`, `alloydata` |
+| Grafana, Prometheus, exporters, Jaeger | par défaut (`docker-compose.monitoring.yml`) | supervision, logs, traces | 3000 (`CONSOLES_BIND`) | `prometheusdata`, `grafanadata`… |
 
 Points structurants :
 
@@ -101,14 +101,14 @@ Options (validées ; aucune n'accepte de secret) :
 |---|---|---|
 | `--api-bind ADRESSE` | `0.0.0.0` | adresse d'écoute de l'interface (`MAM_API_BIND`) ; `127.0.0.1` = poste local seulement |
 | `--api-port PORT` | `8000` | port de l'interface (`MAM_API_PORT`) |
-| `--consoles-bind ADRESSE` | `0.0.0.0` | écoute de Grafana (3000) et Kibana (5601), consoles authentifiées (`CONSOLES_BIND`) ; `127.0.0.1` = tunnel SSH |
+| `--consoles-bind ADRESSE` | `0.0.0.0` | écoute de Grafana (3000 : métriques, logs, traces), console authentifiée (`CONSOLES_BIND`) ; `127.0.0.1` = tunnel SSH |
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
 | `--ffmpeg-max N` | `2` | conteneurs FFmpeg simultanés, 1 à 8 (`FFMPEG_MAX_CONTAINERS`) |
 | `--ingest-bind ADRESSE` | `127.0.0.1` | écoute SRT (`INGEST_BIND`) ; `0.0.0.0` pour recevoir du réseau |
 | `--ingest-ports MIN-MAX` | `9000-9003` | plage UDP SRT (`INGEST_PORT_MIN`/`MAX`) |
 | `--public-host HÔTE` | vide (détection automatique) | adresse affichée aux émetteurs SRT (`INGEST_PUBLIC_HOST`) ; avertissement si l'IP renseignée n'est pas celle de la machine |
-| `--no-logs` | logs **installés** | sans Kibana + Filebeat (implique `--no-monitoring`) |
+| `--no-logs` | logs **installés** | sans Loki + Alloy (implique `--no-monitoring`) |
 | `--no-monitoring` | supervision **installée** | sans Grafana, Prometheus, Alertmanager, Jaeger, exporters |
 | `--no-swagger` | Swagger **activé** | sans `/docs` ni `/openapi.json` (`API_DOCS_ENABLED=false`) |
 | `--no-gpu` | détection **activée** | ni détection ni configuration NVIDIA ; transcodage CPU (`FFMPEG_NVENC=off`) |
@@ -141,15 +141,16 @@ vérifié » ou la raison du mode CPU. Chaque job refait ce choix (`FFMPEG_NVENC
 2. **`.env`** : créé depuis `.env.example` (droits 600). Chaque valeur `change-me…` reçoit un secret aléatoire
    distinct (`openssl rand`), et `DATABASE_URL` est construite avec le mot de passe généré. Les secrets ne sont
    jamais affichés.
-3. **`docker-compose.override.yml`** : l'API, Grafana et Kibana sont publiés sur le réseau (`MAM_API_BIND`,
+3. **`docker-compose.override.yml`** : l'API et Grafana sont publiés sur le réseau (`MAM_API_BIND`,
    `CONSOLES_BIND`) ; la console MinIO, Prometheus, Alertmanager, Jaeger et les exporters, sans authentification
-   ou réservés à l'administration, restent sur 127.0.0.1.
+   ou réservés à l'administration, restent sur 127.0.0.1 ; Loki n'est publié sur aucun port.
 4. **Dossier des stockages**, avec contrôle de la propagation.
 5. **Construction des images** : 10 à 20 min au premier passage, bmx compris.
-6. **Démarrage** : les migrations sont appliquées par l'API. Avec les logs, les comptes Elasticsearch sont
-   créés avant Kibana.
+6. **Démarrage** : les migrations sont appliquées par l'API. Les conteneurs de services retirés de la pile
+   (ex. Kibana, Filebeat) sont supprimés (`--remove-orphans`), leurs volumes conservés. Avec les logs, le script
+   vérifie que Loki est sain et que Grafana reçoit les logs de l'API.
 7. **Vérification** : `/health`, `/ready`, services en marche, `/docs`, encodage d'essai NVENC, page de première
-   configuration. Un récapitulatif liste les accès : interface, Swagger, Kibana, Grafana (avec la commande
+   configuration. Un récapitulatif liste les accès : interface, Swagger, Grafana et ses logs (avec la commande
    `ssh -L` pour les consoles locales) et le mode de transcodage.
 
 **Réexécution sans risque** :
@@ -191,7 +192,7 @@ Restreindre la console MinIO dans un override, comme le fait le script.
 | `.env` | **non** (secrets, 600) | toutes les variables, lues par Compose et par les services (`env_file`) |
 | `.env.example` | oui | référence commentée de chaque variable, valeurs de développement |
 | `docker-compose.yml` | oui | pile de base |
-| `docker-compose.logs.yml` / `docker-compose.monitoring.yml` | oui | logs (Kibana) / supervision (Grafana), facultatifs |
+| `docker-compose.logs.yml` / `docker-compose.monitoring.yml` | oui | logs (Loki, Alloy) / supervision (Grafana), installés par défaut |
 | `docker-compose.override.yml` | **non** | spécifique au serveur : ports publiés |
 | `COMPOSE_FILE` (dans `.env`) | — | liste des fichiers chargés par chaque `docker compose …`, séparés par `:` |
 
@@ -205,13 +206,12 @@ Après une modification de `.env`, recréer les services concernés : `docker co
 | 8000/tcp (`MAM_API_PORT`) | interface web + API (`/docs` si `API_DOCS_ENABLED=true`) | réseau (`MAM_API_BIND`), **sans TLS** |
 | 9001/tcp | console MinIO | 127.0.0.1 |
 | 9000-9003/udp | ingest SRT | 127.0.0.1 (`INGEST_BIND`) |
-| 5601/tcp | Kibana (authentifié) | réseau (`CONSOLES_BIND`, défaut 0.0.0.0), **sans TLS** |
 | 3000/tcp | Grafana (authentifié) | réseau (`CONSOLES_BIND`, défaut 0.0.0.0), **sans TLS** |
 | 9090/tcp | Prometheus (facultatif) | 127.0.0.1 |
 
-Aucun port de données (PostgreSQL, Redis, S3, Elasticsearch) n'est publié. Pour exposer Kibana ou Grafana au
-réseau local, ajouter dans l'override `kibana: {ports: !override ["0.0.0.0:5601:5601"]}`, retirer la ligne de
-marque pour que le script ne régénère plus le fichier, et **ne jamais rediriger ces ports vers Internet**.
+Aucun port de données (PostgreSQL, Redis, S3, Elasticsearch, Loki) n'est publié. Grafana suit `CONSOLES_BIND` ;
+pour une autre exposition, modifier l'override et retirer sa ligne de marque pour que le script ne le régénère
+plus, et **ne jamais rediriger ces ports vers Internet**.
 L'exposition sur Internet demande TLS : voir le routage Traefik de [deployment.md](deployment.md).
 
 ### 4.3 Chemins
@@ -222,7 +222,7 @@ L'exposition sur Internet demande TLS : voir le routage Traefik de [deployment.m
 | volume `mam-ffmpeg-work` → `/work` | transcoder, conteneurs FFmpeg | dossiers temporaires des jobs (supprimés à la fin) |
 | volume `mam_ingestwork` → `/ingest` | ingest | enregistrements SRT en cours |
 | `~/mam-backups` (`BACKUP_DIR`) | hôte | sauvegardes (`scripts/backup.sh`) |
-| `/var/run/docker.sock` | ffmpeg-launcher (et Filebeat) | création des conteneurs FFmpeg |
+| `/var/run/docker.sock` | ffmpeg-launcher ; Alloy (lecture seule) | création des conteneurs FFmpeg ; lecture des logs |
 
 ### 4.4 Variables d'environnement principales
 
@@ -237,7 +237,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `ES_PASSWORD` | compte `elastic` |
 | `LAUNCHER_TOKEN` | transcoder ↔ ffmpeg-launcher (obligatoire) |
 | `MOUNTER_TOKEN` | api ↔ storage-mounter (obligatoire) |
-| `KIBANA_*`, `FILEBEAT_PASSWORD` | logs (sauf `--no-logs`) |
+| `LOGS_RETENTION_DAYS`, `LOKI_MEMORY`, `ALLOY_MEMORY` | logs (sauf `--no-logs`) : rétention (7 j), mémoire ; aucun secret |
 | `GRAFANA_*`, `ES_MONITOR_PASSWORD`, `PG_MONITOR_PASSWORD` | supervision |
 
 **Réglages courants** :
@@ -461,14 +461,19 @@ contenus de fichiers n'y figurent jamais.
 
 | Composant | Activation | Accès |
 |---|---|---|
-| Kibana + Filebeat | par défaut (`--no-logs` pour s'en passer), ou à la main : `scripts/logs-setup.sh`, `docker compose up -d`, `scripts/logs-setup.sh --dashboard` | `http://127.0.0.1:5601`, compte `KIBANA_USER` (`mam-logs`) ; rétention `LOGS_RETENTION_DAYS` (7 j) |
+| Loki + Alloy | par défaut (`--no-logs` pour s'en passer) ; rien à préparer (aucun compte ni secret) | dans Grafana : tableau de bord « Theia — Logs » (`/d/mam-logs`), Explore (source « Logs Theia (Loki) ») ; rétention `LOGS_RETENTION_DAYS` (7 j) |
 | Grafana, Prometheus, Alertmanager, Jaeger, exporters | par défaut (`--no-monitoring`), ou `docker compose --profile setup run --rm observability-setup` puis `up -d` | `http://127.0.0.1:3000`, compte `admin` / `GRAFANA_ADMIN_PASSWORD` |
 
-Kibana et Grafana sont joignables sur `http://IP_DU_SERVEUR:5601` et `http://IP_DU_SERVEUR:3000` (connexion
-obligatoire ; inscription et accès anonyme désactivés dans Grafana, protection contre les essais de mot de passe
-active). Sans TLS : à réserver au réseau local, jamais redirigés depuis Internet. Pour les garder sur la boucle
-locale : `scripts/install.sh --consoles-bind 127.0.0.1`, puis `ssh -L 5601:127.0.0.1:5601 -L
-3000:127.0.0.1:3000 <serveur>` depuis un poste.
+Grafana est joignable sur `http://IP_DU_SERVEUR:3000` (connexion obligatoire ; inscription et accès anonyme
+désactivés, protection contre les essais de mot de passe active) : métriques, logs et traces. Sans TLS : à
+réserver au réseau local, jamais redirigé depuis Internet. Pour le garder sur la boucle locale :
+`scripts/install.sh --consoles-bind 127.0.0.1`, puis `ssh -L 3000:127.0.0.1:3000 <serveur>` depuis un poste.
+
+**Ancienne pile Kibana / Filebeat** (installations antérieures) : `scripts/install.sh` retire ses conteneurs et
+`observability-setup` ses comptes Elasticsearch. Ses données restent : `scripts/elastic-logs-cleanup.sh` en fait
+l'inventaire (taille récupérable), `--apply` supprime les anciens logs (`logs-mam-*`) et les index `.kibana*`
+après confirmation, sans toucher à l'index de recherche des médias ; le volume `mam_filebeatdata` (positions de
+lecture de Filebeat, quelques Ko) se supprime avec `docker volume rm mam_filebeatdata`.
 
 Les notifications d'alerte (e-mail, webhook) se configurent à la main, par un fichier Alertmanager hors du
 dépôt (`ALERTMANAGER_CONFIG`). Détails : [README, « Logs »](../README.md#logs) et
@@ -554,8 +559,7 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
     et `up -d`.
   - `S3_SECRET_KEY` : compte racine MinIO, lu à son démarrage. Changer `.env`, puis
     `docker compose up -d minio api indexer transcoder ingest`.
-  - Comptes des logs et de la supervision : relancer `scripts/logs-setup.sh` / `observability-setup` après
-    modification.
+  - Comptes de supervision : relancer `observability-setup` après modification (les logs n'ont pas de compte).
 - Swarm : secrets Swarm et rotation dans [deployment.md, § 8](deployment.md).
 
 ## 16. Dépannage
@@ -566,7 +570,7 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
 | api redémarre en boucle | base pas prête, migration en échec, MinIO injoignable | `docker compose logs api` ; `curl …/ready` |
 | `/ready` en 503 | une dépendance ne répond pas | le corps de la réponse nomme la dépendance ; `docker compose ps` |
 | recherche « indisponible », résultats en SQL | Elasticsearch arrêté, rouge, ou disque ≥ 95 % (lecture seule) | `docker compose logs elasticsearch` ; `df -h` ; libérer de l'espace, puis `reindex --repair` |
-| plus de logs du jour dans Kibana | disque ≥ 90 % (seuil d'Elasticsearch) | libérer de l'espace (images de retour, `docker builder prune -af`) |
+| plus de logs récents dans Grafana | Alloy ou Loki arrêté, ou disque plein | `docker compose ps alloy loki`, `docker compose logs alloy loki` ; libérer de l'espace |
 | jobs « en attente » sans fin | places FFmpeg toutes prises, ou lanceur en panne | page Jobs ; `docker ps --filter label=mam.ffmpeg-job` ; `docker compose logs ffmpeg-launcher` (valeur retenue `launcher_ready`) |
 | job en échec « délai » ou « mémoire » | ressources par conteneur trop faibles | `FFMPEG_CONTAINER_MEMORY` / `_CPUS`, puis « Relancer » |
 | stockage « erreur » : identifiants refusés / serveur injoignable | partage, compte, réseau | message sur la carte ; « Tester » ; `docker compose logs storage-mounter` |
@@ -583,7 +587,7 @@ Diagnostic général :
 - `docker compose ps` ;
 - `docker compose logs --since 10m <service>` ;
 - page **Activité** de l'interface (journal d'audit) ;
-- Kibana, tableau de bord « Theia — logs » (actions nécessaires, erreurs) ;
+- Grafana, tableau de bord « Theia — Logs » (filtre Niveau : error, critical) ;
 - Grafana, vue d'ensemble.
 
 ## 17. Récapitulatif des points à configurer à la main

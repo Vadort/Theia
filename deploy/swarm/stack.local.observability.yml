@@ -1,6 +1,4 @@
-# Ports de Grafana et Kibana en environnement local (avec stack.logs.yml et stack.monitoring.yml).
+# Port de Grafana en environnement local (avec stack.monitoring.yml) : métriques, logs (Loki) et traces.
 services:
   grafana:
     ports: [{target: 3000, published: "${GRAFANA_PORT:-3000}", protocol: tcp, mode: ingress}]
-  kibana:
-    ports: [{target: 5601, published: "${KIBANA_PORT:-5601}", protocol: tcp, mode: ingress}]

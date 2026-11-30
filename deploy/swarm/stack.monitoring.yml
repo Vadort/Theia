@@ -139,16 +139,14 @@ services:
   # --- Consultation -------------------------------------------------------------------------------------------
   grafana:
     image: grafana/grafana:12.3.0
-    entrypoint: ["/bin/sh", "-c", "export MAM_GRAFANA_ES_PASSWORD=\"$$(cat /run/secrets/grafana_es_password)\"; mkdir -p /tmp/mam-dashboards && for f in /etc/mam-dashboards/*.json; do sed \"s#__KIBANA_URL__#$${KIBANA_PUBLIC_URL}#g\" \"$$f\" > /tmp/mam-dashboards/$${f##*/}; done && exec /run.sh"]
     environment:
-      KIBANA_PUBLIC_URL: ${KIBANA_PUBLIC_URL:-http://localhost:5601}
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
       GF_SERVER_ROOT_URL: ${GRAFANA_PUBLIC_URL:-http://localhost:3000}
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_USERS_DEFAULT_LANGUAGE: fr-FR
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /tmp/mam-dashboards/mam-overview.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/mam-dashboards/mam-overview.json
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
@@ -157,7 +155,7 @@ services:
       GF_FEATURE_TOGGLES_ENABLE: jaegerEnableGrpcEndpoint
       GF_LOG_MODE: console
       GF_LOG_CONSOLE_FORMAT: json
-    secrets: [grafana_admin_password, grafana_es_password]
+    secrets: [grafana_admin_password]
     configs:
       - {source: grafana_datasources, target: /etc/grafana/provisioning/datasources/datasources.yml}
       - {source: grafana_dashboards, target: /etc/grafana/provisioning/dashboards/mam.yml}
@@ -169,6 +167,7 @@ services:
       - {source: dash_indexing, target: /etc/mam-dashboards/mam-indexing.json}
       - {source: dash_ingest, target: /etc/mam-dashboards/mam-ingest.json}
       - {source: dash_dependencies, target: /etc/mam-dashboards/mam-dependencies.json}
+      - {source: dash_logs, target: /etc/mam-dashboards/mam-logs.json}
     volumes: [grafanadata:/var/lib/grafana]
     networks: [backend]
     healthcheck:
@@ -207,9 +206,9 @@ configs:
   dash_indexing: {name: "mam_dash_indexing_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-indexing.json}
   dash_ingest: {name: "mam_dash_ingest_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-ingest.json}
   dash_dependencies: {name: "mam_dash_dependencies_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-dependencies.json}
+  dash_logs: {name: "mam_dash_logs_${MAM_CONFIG_VERSION}", file: ../monitoring/grafana/dashboards/mam-logs.json}
 
 secrets:
   grafana_admin_password: {external: true, name: "${MAM_SECRET_GRAFANA_ADMIN_PASSWORD:-mam_grafana_admin_password}"}
-  grafana_es_password: {external: true, name: "${MAM_SECRET_GRAFANA_ES_PASSWORD:-mam_grafana_es_password}"}
   es_monitor_password: {external: true, name: "${MAM_SECRET_ES_MONITOR_PASSWORD:-mam_es_monitor_password}"}
   pg_monitor_password: {external: true, name: "${MAM_SECRET_PG_MONITOR_PASSWORD:-mam_pg_monitor_password}"}

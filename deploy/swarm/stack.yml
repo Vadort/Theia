@@ -2,7 +2,7 @@
 #
 #   scripts/swarm.sh deploy local|prod     # voir docs/deployment.md
 #
-# Surcouches : stack.logs.yml (Kibana, Filebeat), stack.monitoring.yml (Prometheus, Grafana…),
+# Surcouches : stack.logs.yml (Loki, Alloy), stack.monitoring.yml (Prometheus, Grafana…),
 # stack.local.yml (ports publiés directement, ressources modestes) ou stack.prod.yml (HTTPS par Traefik).
 # Le nom de la pile est « mam » (services mam_<nom>) : la supervision et les scripts le supposent.
 #

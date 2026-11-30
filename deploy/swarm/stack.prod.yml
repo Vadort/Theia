@@ -1,7 +1,7 @@
 # Environnement de PRODUCTION (surcouche) : HTTPS par Traefik (seul point d'entrée, ports 80 → 443), réseau
 # overlay chiffré, ressources plus larges. Certificat et clé : secrets Swarm mam_tls_cert / mam_tls_key
 # (certificat d'entreprise ou Let's Encrypt obtenu à part ; voir docs/deployment.md). Hôtes : MAM_HOST,
-# GRAFANA_HOST, KIBANA_HOST (deploy/swarm/production.env). Toute exposition sur Internet et l'ouverture du
+# GRAFANA_HOST (deploy/swarm/production.env). Toute exposition sur Internet et l'ouverture du
 # pare-feu restent des décisions d'exploitation, à valider explicitement.
 services:
   traefik:

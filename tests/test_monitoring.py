@@ -96,7 +96,7 @@ def test_generated_files_are_up_to_date():
     r = subprocess.run([sys.executable, str(MON / "build_dashboards.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert set(boards()) == {"mam-overview", "mam-containers", "mam-api", "mam-queues", "mam-video", "mam-indexing",
-                             "mam-ingest", "mam-dependencies"}
+                             "mam-ingest", "mam-dependencies", "mam-logs"}
 
 
 def test_no_kubernetes_metric_and_mam_metrics_exist():
@@ -185,16 +185,18 @@ def test_no_secret_in_clear_and_nothing_published_outside_loopback():
             if re.search(r"PASS|SECRET|TOKEN", key):
                 assert str(value).startswith("${"), f"{name} : {key} en clair"
     ds = yaml.safe_load((MON / "grafana/provisioning/datasources/datasources.yml").read_text())["datasources"]
-    es = next(d for d in ds if d["type"] == "elasticsearch")
-    assert es["secureJsonData"]["basicAuthPassword"] == "$MAM_GRAFANA_ES_PASSWORD"
-    assert {d["uid"] for d in ds} == {"prometheus", "alertmanager", "mam-logs", "jaeger"}
+    assert not any(d["type"] == "elasticsearch" for d in ds)                 # logs : Loki, sans secret
+    assert not any("secureJsonData" in d for d in ds)
+    assert {d["uid"] for d in ds} == {"prometheus", "alertmanager", "mam-loki", "jaeger"}
 
 
-def test_compose_dashboards_link_logs_traces_and_kibana():
+def test_dashboards_link_logs_and_traces_in_grafana():
     overview = boards()["mam-overview"]
-    kibana = next(v for v in overview["templating"]["list"] if v["name"] == "kibana_url")
-    assert kibana["query"] == "__KIBANA_URL__"                                # remplacé au démarrage de Grafana
+    assert "kibana" not in json.dumps(boards()).lower()
     links = next(p for p in overview["panels"] if p.get("title") == "Services Theia")["fieldConfig"]["defaults"]["links"]
+    logs = next(link for link in links if link["title"].startswith("Logs de"))
+    assert logs["url"].startswith("/explore?") and "mam-loki" in logs["url"]
+    assert any(link["url"].startswith("/d/mam-logs?var-service=") for link in links)
     traces = next(link for link in links if "Jaeger" in link["title"])
     assert traces["url"].startswith("/explore?") and "jaeger" in traces["url"]   # Jaeger non publié : Explore
     assert "jaeger_url" not in json.dumps(boards())
@@ -225,7 +227,7 @@ def test_every_panel_has_title_description_and_unit():
 def test_overview_sections_and_meaningful_thresholds():
     boards = _boards()
     rows = [p["title"] for p in boards["mam-overview"]["panels"] if p["type"] == "row"]
-    assert rows == ["État et disponibilité", "Erreurs", "Performances et retards", "Ressources", "Activité", "Logs récents (Elasticsearch)"]
+    assert rows == ["État et disponibilité", "Erreurs", "Performances et retards", "Ressources", "Activité", "Logs récents (Loki)"]
     steps = lambda board, title: [s["value"] for s in next(p for p in boards[board]["panels"] if p.get("title") == title)  # noqa: E731
                                   ["fieldConfig"]["defaults"]["thresholds"]["steps"]]
     assert steps("mam-overview", "Latence API p95") == [None, 1, 2.5]
@@ -241,9 +243,22 @@ def test_no_nonexistent_metric_and_logs_panels_cover_all_services():
     text = "".join((ROOT / "deploy/monitoring/grafana/dashboards" / f"{b}.json").read_text() for b in _boards())
     assert "minio_s3_requests_errors_total" not in text                  # n'existe pas dans MinIO
     assert "minio_s3_requests_rejected_auth_total" in text
-    queries = [p["targets"][0]["query"] for b in _boards().values() for p in b["panels"] if p["type"] == "logs"]
+    panels = [p for b in _boards().values() for p in b["panels"] if p["type"] == "logs"]
+    assert all(p["datasource"] == {"type": "loki", "uid": "mam-loki"} for p in panels)
+    queries = [p["targets"][0]["expr"] for p in panels]
+    assert all(q.startswith("{") for q in queries), queries                 # LogQL (sélecteur de flux)
     assert any("ffmpeg-job" in q and "ffmpeg-launcher" in q for q in queries)
     assert any("storage-mounter" in q for q in queries) and any('"ingest"' in q for q in queries)
+
+
+def test_logs_dashboard_filters_by_service_level_environment_and_text():
+    board = _boards()["mam-logs"]
+    names = [v["name"] for v in board["templating"]["list"]]
+    assert names == ["service", "level", "environment", "search"]
+    exprs = [t["expr"] for p in board["panels"] for t in p.get("targets", [])]
+    assert all('service=~"$service"' in e for e in exprs)
+    assert any('level=~"$level"' in e and 'environment=~"$environment"' in e and "$search" in e for e in exprs)
+    assert {p["type"] for p in board["panels"]} >= {"logs", "timeseries", "bargauge"}
 
 
 def test_live_check_reports_unknown_and_failed_queries(monkeypatch, capsys):

@@ -4,7 +4,7 @@ Champs : ts, level, service, environment (MAM_ENV, défaut development), logger,
 task et asset_id côté workers), trace_id et span_id quand une trace OpenTelemetry est active, et tout champ
 passé via `extra=`.
 
-Conventions (lisibilité dans Kibana, recherches et alertes) :
+Conventions (lisibilité dans Grafana / Loki, recherches et alertes) :
 - `message` : phrase en français qui dit ce qui s'est passé, sur quoi, et la conséquence ; les identifiants vont
   dans des champs (asset_id, storage_id, recording_id, job_id, queue, dependency…), pas seulement dans le texte ;
 - `level` : debug, info (fonctionnement normal), warning (anomalie gérée automatiquement : nouvel essai, repli),

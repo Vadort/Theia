@@ -30,7 +30,7 @@ migrations/          # Alembic
 tests/               # pytest
 deploy/swarm/        # piles Docker Swarm (commune, logs, supervision, local, prod), storage-mounter du nœud média
 deploy/monitoring/   # Prometheus, Alertmanager, Grafana (tableaux générés), Jaeger, règles d'alerte
-deploy/logs/         # Filebeat, objets Kibana
+deploy/logs/         # Loki (stockage, rétention), Grafana Alloy (collecte des logs des conteneurs)
 scripts/swarm.sh     # exploitation Swarm : build, secrets, deploy, jobs, verify, backup
 Dockerfile, docker-compose*.yml (développement), alembic.ini, pyproject.toml, .env.example
 ```
@@ -261,7 +261,7 @@ Outils de mesure : `scripts/bench/`.
 
 ### Identité visuelle : Theia
 
-L'application s'appelle **Theia** (titanide grecque de la vue et de la lumière) ; « Media Asset Management » désigne la catégorie de logiciel. Les identifiants techniques ne changent pas : paquet Python `mam`, services et images `mam-*`, variables `MAM_*`, clés Redis `mam:*`, métriques `mam_*`, uid des tableaux de bord — le renommage ne touche que ce qui est visible (interface, titres, messages, API et Swagger, Grafana, Kibana, alertes, documentation). `tests/test_branding.py` vérifie qu'aucune ancienne appellation ne reste visible.
+L'application s'appelle **Theia** (titanide grecque de la vue et de la lumière) ; « Media Asset Management » désigne la catégorie de logiciel. Les identifiants techniques ne changent pas : paquet Python `mam`, services et images `mam-*`, variables `MAM_*`, clés Redis `mam:*`, métriques `mam_*`, uid des tableaux de bord — le renommage ne touche que ce qui est visible (interface, titres, messages, API et Swagger, Grafana, alertes, documentation). `tests/test_branding.py` vérifie qu'aucune ancienne appellation ne reste visible.
 
 | Élément | Choix |
 |---|---|
@@ -582,7 +582,7 @@ transcoder (worker) ──HTTP + jeton──▶ ffmpeg-launcher ──socket Doc
 | Protection contre la surcharge | Limite effective = min(configurée, 8, ⌊80 % de la mémoire du serveur / mémoire par conteneur⌋, ⌊CPU du serveur / CPU par conteneur⌋), journalisée au démarrage (`launcher_ready`). Exemple : serveur 4 vCPU / 7,6 Go, conteneurs 1 vCPU / 768 Mo, `FFMPEG_MAX_CONTAINERS=8` → 4. |
 | Ressources par conteneur | `FFMPEG_CONTAINER_CPUS` (défaut 1), `FFMPEG_CONTAINER_MEMORY` (768m, sans swap), `FFMPEG_CONTAINER_PIDS` (128). Durée : vignettes `FFMPEG_TIMEOUT_SECONDS` ; proxys et pivot **sans durée fixe**, conteneur arrêté seulement si FFmpeg ne progresse plus (`FFMPEG_IDLE_TIMEOUT_SECONDS`) ou au plafond `FFMPEG_MAX_JOB_SECONDS` ; conteneur toujours supprimé à la fin (succès, échec, inactivité, déconnexion) ; échec : statut, message de FFmpeg et relance (page Jobs, fiche). |
 | File d'attente | Un fil du worker **prend une tâche seulement après avoir obtenu une place** : les jobs excédentaires restent `pending` dans la file (page Jobs) et démarrent dès qu'une place se libère. Le worker a autant de fils que de places. |
-| Fin du job | Le conteneur est **toujours supprimé** : succès, échec FFmpeg (fin de stderr conservée dans l'erreur du job), délai dépassé (conteneur tué, job retenté puis en échec), appelant déconnecté. Le dossier du job est supprimé. Statut, avancement et erreur restent en base (page Jobs) ; le cycle de vie est journalisé (`ffmpeg_container_started`, `ffmpeg_container_removed` avec code de sortie et durée → Kibana). |
+| Fin du job | Le conteneur est **toujours supprimé** : succès, échec FFmpeg (fin de stderr conservée dans l'erreur du job), délai dépassé (conteneur tué, job retenté puis en échec), appelant déconnecté. Le dossier du job est supprimé. Statut, avancement et erreur restent en base (page Jobs) ; le cycle de vie est journalisé (`ffmpeg_container_started`, `ffmpeg_container_removed` avec code de sortie et durée → logs dans Grafana). |
 | Arrêt ou plantage d'un worker | Ses places reviennent seules à l'expiration du bail (60 s, renouvelé toutes les 20 s pendant le job). Le flux HTTP coupé, le lanceur supprime le conteneur ; la tâche est reprise par la file après `TASK_VISIBILITY_TIMEOUT`. |
 | Redémarrage du lanceur | Au démarrage, il supprime tous les conteneurs de jobs restants (étiquette `mam.ffmpeg-job`), puis toutes les 30 s les orphelins et ceux qui dépassent la durée maximale. Les jobs interrompus sont repris par la file. |
 
@@ -638,7 +638,7 @@ Le menu **Ingest** reçoit des vidéos en direct via **SRT** et les enregistre d
 | Droits | Suivi : sources et enregistrements des dossiers cibles lisibles (`read`) ; adresse de connexion : droit `upload` sur le dossier cible ; un dossier cible d'une source ne peut pas être supprimé (409). |
 | Fin d'un enregistrement | Émetteur déconnecté, durée ou taille maximale atteinte, espace disque sous `INGEST_MIN_FREE_BYTES` (arrêt propre, fichier conservé), source désactivée/modifiée/supprimée (ce qui a été reçu est enregistré), redémarrage du service (reprise au démarrage). Un flux vide ne crée pas de média. |
 | Reprise sans doublon | L'identifiant de l'asset est réservé dès le début de la réception : une finalisation relancée (stockage indisponible : 5 tentatives à délai croissant, puis « En échec » avec bouton **Relancer l'envoi**) réutilise le même identifiant et la même clé de stockage. |
-| Suivi du service | Battement de cœur dans Redis (`mam:ingest:heartbeat`) : l'interface affiche « Service d'enregistrement injoignable » s'il cesse. Journaux `mam.ingest` (Kibana) : réception commencée/terminée, média enregistré. FFmpeg s'arrête avec le service (aucun écouteur orphelin). |
+| Suivi du service | Battement de cœur dans Redis (`mam:ingest:heartbeat`) : l'interface affiche « Service d'enregistrement injoignable » s'il cesse. Journaux `mam.ingest` (Grafana, logs) : réception commencée/terminée, média enregistré. FFmpeg s'arrête avec le service (aucun écouteur orphelin). |
 
 Adresse affichée aux émetteurs (`mam/ingest/announce.py`, recalculée à chaque affichage, jamais mémorisée) : `INGEST_PUBLIC_HOST` s'il est renseigné ; sinon l'IP de `INGEST_BIND` si elle est précise (seule IP où les ports sont publiés) ; sinon l'hôte par lequel on ouvre l'interface. L'API tourne en conteneur et ne lit jamais ses propres interfaces (172.x). Un avertissement accompagne l'adresse si les ports ne sont publiés que sur 127.0.0.1. En Swarm, renseigner `INGEST_PUBLIC_HOST` avec l'IP du nœud média.
 
@@ -826,37 +826,27 @@ Chaque service écrit une ligne JSON par événement sur stdout : `ts` (UTC), `l
 |---|---|
 | `message` | Phrase en français : ce qui s'est passé, sur quoi, et la conséquence (« montage du stockage en échec : ses médias sont inaccessibles et il n'est plus scanné »). Les identifiants sont aussi dans des champs (`asset_id`, `storage_id`, `recording_id`, `job_id`, `queue`, `dependency`…). |
 | `level` | `debug` ; `info` (fonctionnement normal) ; `warning` (anomalie gérée seule : nouvel essai, repli) ; `error` (échec à examiner : tâche abandonnée, montage impossible, 5xx) ; `critical` (service inutilisable). Une tentative intermédiaire est un `warning`, l'abandon après la dernière un `error`. |
-| `event` | Code stable (`storage_mount_failed`, `derivative_abandoned`, `search_degraded`, `http_request`…) pour les recherches et les alertes ; `event.action` dans Kibana. |
+| `event` | Code stable (`storage_mount_failed`, `derivative_abandoned`, `search_degraded`, `http_request`…) pour les recherches et les alertes ; métadonnée `event` dans Loki (`| event="…"`). |
 | `action` | Ce qu'une personne doit faire, quand il faut agir (« relancer le job depuis la page Jobs après avoir corrigé la cause »). `action_required` vaut vrai si une action est indiquée ou si le niveau est `error`/`critical`. |
 
 Bruit retiré : les bibliothèques Elasticsearch et urllib3 ne journalisent plus chaque requête (avertissements et erreurs conservés) ; plus de « Connection pool is full » (pool de connexions vers le lanceur FFmpeg dimensionné à 8) ; un seul avertissement explicite au lieu d'une erreur à chaque démarrage pour l'instrumentation SQL des traces.
 
 En local, `LOG_FORMAT=text` donne un format lisible. Aucun secret ni URL signée n'est journalisé.
 
-### Consultation dans Kibana (Docker Compose, facultatif)
+### Consultation dans Grafana (Loki)
 
-`docker-compose.logs.yml` ajoute **Filebeat** (collecte des logs des conteneurs du projet, et d'eux seuls) et **Kibana** (consultation authentifiée), reliés à l'Elasticsearch de la pile. Les logs vont dans le data stream `logs-mam-default`, supprimés après `LOGS_RETENTION_DAYS` jours (7 par défaut, politique ILM `mam-logs`).
+`docker-compose.logs.yml` (installé par défaut par `scripts/install.sh`) ajoute **Grafana Alloy**, qui collecte les logs des conteneurs du projet (et d'eux seuls) par l'API Docker, et **Loki**, qui les stocke. Les logs se consultent dans **Grafana** (`docker-compose.monitoring.yml`), à côté des métriques et des traces. Ils sont supprimés après `LOGS_RETENTION_DAYS` jours (7 par défaut, compacteur de Loki). Elasticsearch ne sert plus qu'à la recherche des médias.
 
-```bash
-# 1. Secrets dans .env (voir .env.example) : KIBANA_SYSTEM_PASSWORD, FILEBEAT_PASSWORD, KIBANA_USER_PASSWORD,
-#    KIBANA_ENCRYPTION_KEY (32 caractères min.). Optionnel : COMPOSE_FILE=docker-compose.yml:docker-compose.logs.yml
-#    pour que toutes les commandes docker compose incluent les logs.
-scripts/logs-setup.sh                                                  # comptes, rôles, rétention, modèle d'index
-docker compose -f docker-compose.yml -f docker-compose.logs.yml up -d   # Kibana et Filebeat
-scripts/logs-setup.sh --dashboard                                      # tableau de bord « Theia — logs »
-```
-
-- Accès : http://localhost:5601 (Kibana n'est publié que sur la boucle locale ; pour un accès réseau, surcharger `ports` dans un fichier d'override, sans exposition à Internet). Connexion avec le compte `KIBANA_USER` (défaut `mam-logs`) et son mot de passe `KIBANA_USER_PASSWORD`.
-- Tableau de bord **Theia — logs** : **actions nécessaires** (logs avec `mam.action_required : true`, colonne `mam.action` = quoi faire), puis erreurs (niveau `error`/`critical` ou exception), puis tous les logs ; filtres Service, Niveau, Environnement ; période en haut à droite. Recherches enregistrées « Theia — actions nécessaires », « Theia — erreurs » et « Theia — tous les logs » dans Discover.
-- Champs (ECS) : `service.name`, `log.level`, `service.environment`, `message`, `event.action` (code de l'événement), `error.message`, `error.stack_trace`, `log.logger`, `trace.id`, `container.name` ; détail des logs Theia sous `mam.*` (`mam.action`, `mam.action_required`, `mam.request_id`, `mam.route`, `mam.status`, `mam.asset_id`, `mam.job_id`…).
-- Niveaux uniformes (`debug`, `info`, `warning`, `error`, `critical`) pour tous les services : ceux de Theia, et ceux extraits des logs d'Elasticsearch, Kibana, PostgreSQL, Grafana, Jaeger, Prometheus, Alertmanager, exporters (logfmt), cAdvisor, Redis, des migrations (alembic) et d'uvicorn. MinIO n'a pas de niveau.
-- Conteneurs FFmpeg dédiés : `service.name: "ffmpeg-job"` (et non `transcoder`, dont ils héritent les étiquettes Compose), identifiant du job dans `mam.job_id`. Leur sortie d'erreur est journalisée au niveau `error` (`event.action: ffmpeg_error`) ; leur sortie standard, le flux d'avancement lu par le lanceur (`frame=…`, `fps=…`), n'est pas collectée (plus de 160 000 lignes par jour auparavant).
-- Les logs JSON de **tous** les services de Theia sont décodés (reconnus à leur forme `{"ts": …}`) : storage-mounter et ffmpeg-launcher étaient auparavant indexés sans niveau, avec le JSON brut en message.
-- Tests : `tests/test_logs_stack.py` exécute les processeurs JavaScript de Filebeat sous Node avec des lignes réelles de chaque service ; `tests/test_logs_format.py` vérifie le format, les niveaux, le journal d'accès et l'absence de mot de passe.
-- Comptes Elasticsearch au moindre privilège : `kibana_system` (serveur Kibana), `mam-filebeat` (écriture seule dans `logs-mam-*`), `mam-logs` (interface Kibana + lecture des logs). Le compte `elastic` n'est utilisé que par le script, depuis le conteneur Elasticsearch.
-- ⚠ Filebeat tourne en root et lit le socket Docker (nom des conteneurs, labels Compose) : accès étendu à l'hôte, même en lecture seule. Image officielle, collecte limitée au projet Compose (`COMPOSE_PROJECT_NAME`, défaut `mam`).
-- Ressources : Kibana jusqu'à `KIBANA_MEMORY` (1 Go), Filebeat `FILEBEAT_MEMORY` (256 Mo) ; environ 2,3 Go d'images.
-- Docker Swarm : `deploy/swarm/stack.logs.yml` (Filebeat sur chaque nœud, Kibana ; comptes par `scripts/swarm.sh setup`, HTTPS par Traefik en production) — docs/deployment.md.
+- **Accès** : Grafana, tableau de bord **Theia — Logs** (`http://IP:3000/d/mam-logs`) : filtres Service, Niveau, Environnement et texte recherché (sans casse), période en haut à droite ; volume de logs par niveau, erreurs par service, puis les lignes. Requêtes libres : menu **Explore**, source « Logs Theia (Loki) », par ex. `{service="api", level=~"error|critical"}` ou `{service="api"} | json | status >= 500`.
+- **Labels** (peu de valeurs, pour filtrer) : `service` (service Compose ou Swarm, `ffmpeg-job` pour les conteneurs FFmpeg dédiés), `level` (`debug`, `info`, `warning`, `error`, `critical`), `stream` (`stdout`/`stderr`), `environment` (`MAM_ENV`), `node` (nœud Swarm, `local` sous Compose). **Métadonnées structurées** (filtrables sans index : `| trace_id="…"`) : `trace_id`, `request_id`, `logger`, `event`. La ligne JSON complète des services Theia est conservée : `| json` donne accès à tous ses champs (`action`, `action_required`, `route`, `status`, `asset_id`, `job_id`…).
+- **Niveaux uniformes** pour tous les services : ceux de Theia (logs JSON reconnus à leur forme `{"ts": …}`), et ceux extraits des logs de PostgreSQL, cAdvisor, alembic/uvicorn, des composants en logfmt (Prometheus, Alertmanager, exporters, Loki) et en JSON (Elasticsearch, Grafana, Jaeger). Redis et MinIO n'ont pas de niveau reconnu.
+- **Conteneurs FFmpeg dédiés** : `service="ffmpeg-job"` (et non `transcoder`, dont ils héritent les étiquettes Compose) ; leur sortie d'erreur est au niveau `error` ; leur sortie standard, le flux d'avancement lu par le lanceur (`frame=…`), n'est pas collectée. L'identifiant du job figure dans les logs du lanceur et du transcoder (`| json | job_id="…"`).
+- **Liens** : un log ouvre sa trace dans Jaeger (`trace_id`), une trace ouvre ses logs ; les tableaux de bord ouvrent les logs et les erreurs d'un service ; les alertes portent une requête LogQL (annotation `logs`).
+- **Sécurité** : Loki n'est publié sur aucun port (réseau interne : Alloy écrit, Grafana lit) et n'a donc pas de secret ; la consultation passe par la connexion à Grafana. ⚠ Alloy tourne en root et lit le socket Docker (en lecture seule) : accès étendu à l'hôte. Image officielle, collecte limitée aux conteneurs de Theia.
+- **Ressources** : Loki `LOKI_MEMORY` (512 Mo), Alloy `ALLOY_MEMORY` (256 Mo) ; environ 800 Mo d'images (contre 2,3 Go pour Kibana et Filebeat).
+- **Tests** : `tests/test_logs_stack.py` (configuration, et pipeline réel : Loki et Alloy en conteneurs, conteneurs Theia simulés, requêtes LogQL) ; `tests/test_logs_format.py` (format, niveaux, journal d'accès, aucun mot de passe).
+- **Docker Swarm** : `deploy/swarm/stack.logs.yml` (Alloy sur chaque nœud, Loki sur un nœud fixe : `MAM_LOKI_NODE`) — docs/deployment.md.
+- **Ancienne pile Elastic** (Kibana, Filebeat) : retirée. Ses comptes Elasticsearch sont supprimés par `observability-setup` ; ses **données** (anciens logs `logs-mam-*`, index `.kibana*`) restent dans Elasticsearch jusqu'à `scripts/elastic-logs-cleanup.sh --apply` (sans option : inventaire et taille, aucune suppression). L'index de recherche des médias n'est jamais touché.
 
 
 ## Supervision (Grafana)
@@ -871,18 +861,18 @@ scripts/logs-setup.sh --dashboard                                      # tableau
 | exporters **Redis**, **Elasticsearch**, **PostgreSQL** ; métriques **MinIO** | dépendances, avec des comptes en lecture ou supervision seule (`mam-es-monitor`, `mam_monitor` membre de `pg_monitor`) |
 | **Alertmanager** | aucune notification par défaut : les alertes s'affichent dans Grafana |
 | **Jaeger** | traces OpenTelemetry (`OTEL_SAMPLE_RATIO`, 20 % par défaut), consultées dans Grafana |
-| **Grafana** | 8 tableaux de bord provisionnés (dossier Theia), sources Prometheus, Alertmanager, logs Elasticsearch (compte `mam-grafana`, lecture seule) et Jaeger |
+| **Grafana** | 9 tableaux de bord provisionnés (dossier Theia, dont « Theia — Logs »), sources Prometheus, Alertmanager, Loki (logs) et Jaeger |
 
 ```bash
-# 1. .env : GRAFANA_ADMIN_PASSWORD, GRAFANA_ES_PASSWORD, ES_MONITOR_PASSWORD, PG_MONITOR_PASSWORD (openssl rand -hex 24),
-#    KIBANA_PUBLIC_URL ; COMPOSE_FILE=docker-compose.yml:docker-compose.logs.yml:docker-compose.monitoring.yml[:override]
+# 1. .env : GRAFANA_ADMIN_PASSWORD, ES_MONITOR_PASSWORD, PG_MONITOR_PASSWORD (openssl rand -hex 24) ;
+#    COMPOSE_FILE=docker-compose.yml:docker-compose.logs.yml:docker-compose.monitoring.yml[:override]
 docker compose --profile setup run --rm observability-setup   # comptes de supervision (idempotent)
 docker compose up -d                                         # puis http://localhost:3000, compte « admin »
 ```
 
 - **Accès** : Grafana est publié sur la boucle locale (`127.0.0.1:3000`). Pour un accès réseau, ajouter dans un override serveur `grafana: {ports: !override ["0.0.0.0:3000:3000"]}`, sans exposition à Internet (pas de TLS). Prometheus (`127.0.0.1:9090`), Alertmanager, Jaeger et les exporters restent internes. Le compte `admin` a pour mot de passe `GRAFANA_ADMIN_PASSWORD` ; créer des comptes nominatifs dans Grafana.
-- **Tableaux de bord** : vue d'ensemble, conteneurs et hôte, API, files et workers, FFmpeg (proxys H.264, vignettes, pivot, conteneurs dédiés actifs et places réservées, 8 au plus), indexation, recherche et stockages, ingest, Redis/Elasticsearch/PostgreSQL/MinIO. Ils sont générés par `deploy/monitoring/build_dashboards.py` : ne pas les modifier à la main.
-- **Liens** : depuis un service, on ouvre ses logs (Grafana Explore ou Kibana) et ses traces (Grafana Explore, source Jaeger) ; depuis un log, sa trace (`trace.id`) ; depuis une trace, ses logs.
+- **Tableaux de bord** : vue d'ensemble, conteneurs et hôte, API, files et workers, FFmpeg (proxys H.264, vignettes, pivot, conteneurs dédiés actifs et places réservées, 8 au plus), indexation, recherche et stockages, ingest, Redis/Elasticsearch/PostgreSQL/MinIO, logs. Ils sont générés par `deploy/monitoring/build_dashboards.py` : ne pas les modifier à la main.
+- **Liens** : depuis un service, on ouvre ses logs (Grafana Explore ou tableau de bord « Theia — Logs ») et ses traces (Grafana Explore, source Jaeger) ; depuis un log, sa trace (`trace_id`) ; depuis une trace, ses logs.
 - **Organisation** : la vue d'ensemble suit l'ordre de lecture d'un incident — état et disponibilité, erreurs, performances et retards, ressources (CPU, mémoire, disque des nœuds, conteneurs proches de leur limite mémoire), activité, puis les dernières erreurs ; les autres tableaux détaillent chaque domaine. Chaque panneau a une description (survol du « i » : ce qu'il montre et quand s'inquiéter), une unité, et des seuils là où ils ont un sens (latence : orange 1 s, rouge 2,5 s ; CPU des nœuds : 85 / 95 % ; disque et mémoire libres : 20 / 10 % ; tas JVM : 75 / 90 %…).
 - **Zéros** : les séries attendues (tâches par file et issue, jobs FFmpeg par type et issue, scans, finalisations d'ingest, états des stockages et des scans, retards par type de dérivé) sont publiées à 0 dès le démarrage, et les panneaux de comptes affichent 0 au lieu de « No data » tant que rien ne s'est produit. Restent vides par nature : « Ancienneté du dernier scan » sans stockage configuré, et les durées (p50/p95) tant qu'aucun traitement n'a eu lieu.
 - **Validation sur la pile** : `python3 deploy/monitoring/build_dashboards.py --live http://127.0.0.1:9090` (sur le serveur) exécute chacune des requêtes : échec si Prometheus la refuse ou si une métrique d'exporter n'existe pas ; requêtes sans donnée et métriques de Theia pas encore émises signalées.
@@ -949,10 +939,10 @@ scripts/swarm.sh mounter && scripts/swarm.sh setup && scripts/swarm.sh verify ht
 ```
 deploy/swarm/
   stack.yml                    commun : données (nœud mam.data), application (nœud mam.media), secrets, réseau overlay
-  stack.logs.yml               Kibana, Filebeat (global)
+  stack.logs.yml               Loki (nœud fixe), Grafana Alloy (global)
   stack.monitoring.yml         Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter (global), exporters
-  stack.local*.yml             ports publiés directement (8000, 3000, 5601), sans TLS
-  stack.prod*.yml              Traefik (80 → 443), overlay chiffré, hôtes MAM_HOST / GRAFANA_HOST / KIBANA_HOST
+  stack.local*.yml             ports publiés directement (8000, 3000), sans TLS
+  stack.prod*.yml              Traefik (80 → 443), overlay chiffré, hôtes MAM_HOST / GRAFANA_HOST
   node/storage-mounter.yml     montage SMB/NFS (Compose, nœud média : CAP_SYS_ADMIN refusé aux services Swarm)
   mam.env.example, local.env, production.env.example
 ```

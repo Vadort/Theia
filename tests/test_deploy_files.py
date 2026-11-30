@@ -138,7 +138,7 @@ def test_ffmpeg_limit_never_above_8_and_shared_volumes_named():
 
 
 def test_published_ports():
-    """Commun : seul l'ingest publie (UDP, mode host). Local : API (et Grafana/Kibana). Prod : Traefik seul (80/443)."""
+    """Commun : seul l'ingest publie (UDP, mode host). Local : API (et Grafana). Prod : Traefik seul (80/443)."""
     for name in ("stack.yml", "stack.logs.yml", "stack.monitoring.yml"):
         for svc, spec in load(name)["services"].items():
             if svc != "ingest":
@@ -146,7 +146,7 @@ def test_published_ports():
     ingest = load("stack.yml")["services"]["ingest"]["ports"]
     assert {(p["published"], p["protocol"], p["mode"]) for p in ingest} == {(p, "udp", "host") for p in range(9000, 9004)}
     assert set(load("stack.local.yml")["services"]) == {"api"}
-    assert set(load("stack.local.observability.yml")["services"]) == {"grafana", "kibana"}
+    assert set(load("stack.local.observability.yml")["services"]) == {"grafana"}
     prod = load("stack.prod.yml")["services"]
     assert {(p["published"]) for p in prod["traefik"]["ports"]} == {80, 443} and "ports" not in prod["api"]
     assert prod["api"]["deploy"]["labels"]["traefik.enable"] == "true"

@@ -1,5 +1,5 @@
 """Nom « Theia » partout où il est visible, sans renommer les composants internes (paquet `mam`, services, variables
-MAM_*, clés Redis, métriques) : interface, API et Swagger, Grafana, Kibana, alertes, documentation."""
+MAM_*, clés Redis, métriques) : interface, API et Swagger, Grafana, alertes, documentation."""
 import json
 import pathlib
 import re
@@ -73,12 +73,9 @@ def test_observability_named_theia():
     prov = yaml.safe_load((ROOT / "deploy/monitoring/grafana/provisioning/dashboards/mam.yml").read_text())
     assert prov["providers"][0]["folder"] == "Theia"
     ds = yaml.safe_load((ROOT / "deploy/monitoring/grafana/provisioning/datasources/datasources.yml").read_text())
-    logs = next(d for d in ds["datasources"] if d["uid"] == "mam-logs")
-    assert logs["name"] == "Logs Theia"                                                       # référencée par uid
-    # l'ancienne source (même uid) est supprimée par Grafana avant la création : sinon « uid already exists » au démarrage
-    assert ds["deleteDatasources"] == [{"name": "Logs MAM", "orgId": 1}]
-    kibana = [json.loads(line) for line in (ROOT / "deploy/logs/kibana-objects.ndjson").read_text().splitlines() if line.strip()]
-    titles = [o["attributes"]["title"] for o in kibana if o["type"] != "index-pattern"]
-    assert titles and all(t.startswith("Theia — ") for t in titles)
+    logs = next(d for d in ds["datasources"] if d["uid"] == "mam-loki")
+    assert logs["name"] == "Logs Theia (Loki)" and logs["type"] == "loki"                     # référencée par uid
+    # anciennes sources (Elasticsearch) supprimées par Grafana au démarrage, avant la création des sources actuelles
+    assert ds["deleteDatasources"] == [{"name": "Logs MAM", "orgId": 1}, {"name": "Logs Theia", "orgId": 1}]
     rules = (ROOT / "deploy/monitoring/rules/mam-alerts.yml").read_text()
     assert "Service Theia" in rules

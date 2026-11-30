@@ -8,7 +8,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
 [transcoder](#transcoder) · [ffmpeg-launcher](#ffmpeg-launcher) · [conteneurs de jobs FFmpeg](#conteneurs-de-jobs-ffmpeg) ·
 [search-sync](#search-sync) · [ingest](#ingest) · [storage-mounter](#storage-mounter) · **Infrastructure** :
 [postgres](#postgres) · [redis](#redis) · [minio](#minio) · [elasticsearch](#elasticsearch) · **Facultatifs** :
-[logs](#logs--kibana-et-filebeat) · [supervision](#supervision--grafana-prometheus-et-compagnie) ·
+[logs](#logs--loki-et-grafana-alloy) · [supervision](#supervision--grafana-prometheus-et-compagnie) ·
 [Parcours d'un média](#parcours-dun-média-de-bout-en-bout)
 
 ---
@@ -196,7 +196,7 @@ petit service à l'API très étroite, plutôt que donné au transcoder, qui man
   le stockage `ply`).
 - Sans réseau, ils ne peuvent ni joindre la base, ni MinIO, ni Internet, même si un fichier piégé exploitait une
   faille de FFmpeg.
-- Leurs logs (stderr de FFmpeg) sont collectés sous `service.name: ffmpeg-job` quand Kibana est actif. Le statut
+- Leurs logs (stderr de FFmpeg) sont collectés sous `service="ffmpeg-job"` (Loki, niveau error). Le statut
   et l'erreur restent en base après leur suppression.
 
 ---
@@ -309,7 +309,7 @@ partage.
 
 ### elasticsearch
 
-**Rôle** : **moteur de recherche** des médias et, si Kibana est actif, stockage des logs.
+**Rôle** : **moteur de recherche** des médias (les logs sont dans Loki).
 
 - Index des assets derrière l'alias `ES_INDEX_ALIAS`, avec mappings et analyseurs explicites (français, préfixe
   sur le titre et le nom de fichier, accents et casse ignorés).
@@ -322,16 +322,17 @@ partage.
 
 ## Facultatifs
 
-### Logs : Kibana et Filebeat
+### Logs : Loki et Grafana Alloy
 
-Fichier `docker-compose.logs.yml`.
+Fichier `docker-compose.logs.yml` (installé par défaut).
 
-- **Filebeat** : collecte les logs JSON des conteneurs du projet (et d'eux seuls), les normalise (niveaux,
-  champs ECS) et les envoie dans le data stream `logs-mam-default`. La rétention vaut `LOGS_RETENTION_DAYS`
-  jours (politique ILM). Il tourne en root et lit le socket Docker en lecture seule.
-- **Kibana** : consultation authentifiée (compte `mam-logs`), tableau de bord « Theia — logs » (actions
-  nécessaires, erreurs, filtres par service, niveau, environnement et période). Port 5601, en local par défaut.
-- Comptes au moindre privilège, créés par `scripts/logs-setup.sh`.
+- **Alloy** : collecte les logs des conteneurs du projet (et d'eux seuls) par l'API Docker, en déduit les labels
+  `service`, `level`, `stream`, `environment` (niveaux uniformes) et les métadonnées `trace_id`, `request_id`,
+  `logger`, `event`, puis les envoie à Loki. Il tourne en root et lit le socket Docker en lecture seule.
+- **Loki** : stocke les logs (volume `lokidata`), les supprime après `LOGS_RETENTION_DAYS` jours (compacteur).
+  Publié sur aucun port, sans compte ni secret : seuls Alloy et Grafana le joignent par le réseau interne.
+- **Consultation** : dans Grafana (connexion obligatoire), tableau de bord « Theia — Logs » (filtres service,
+  niveau, environnement, texte et période ; volume par niveau ; erreurs par service) et menu Explore (LogQL).
 
 ### Supervision : Grafana, Prometheus et compagnie
 

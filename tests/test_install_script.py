@@ -13,7 +13,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 REAL_DOCKER = shutil.which("docker")
-FILES = ["scripts/install.sh", "scripts/logs-setup.sh", "docker-compose.yml", "docker-compose.logs.yml",
+FILES = ["scripts/install.sh", "docker-compose.yml", "docker-compose.logs.yml",
          "docker-compose.monitoring.yml", ".env.example", "Dockerfile"]
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
@@ -89,7 +89,7 @@ def test_fresh_install_generates_secrets_and_override(repo, tmp_path):
     assert not any(v.startswith("change-me") for v in env.values()), "secret de démonstration restant"
     secrets = [env[k] for k in ("POSTGRES_PASSWORD", "S3_SECRET_KEY", "ES_PASSWORD", "LAUNCHER_TOKEN", "MOUNTER_TOKEN")]
     assert len(set(secrets)) == len(secrets) and all(len(s) >= 32 for s in secrets), "secrets distincts et longs"
-    assert len(env["KIBANA_ENCRYPTION_KEY"]) >= 32
+    assert not any(k.startswith(("KIBANA_", "FILEBEAT_")) for k in env), "variables de l'ancienne pile de logs"
     assert env["DATABASE_URL"] == f"postgresql+psycopg://mam:{env['POSTGRES_PASSWORD']}@postgres:5432/mam"
     assert env["COMPOSE_PROJECT_NAME"] == "mam" and env["MAM_API_PORT"] == "8080" and env["FFMPEG_MAX_CONTAINERS"] == "4"
     assert env["STORAGE_HOST_ROOT"] == str(tmp_path / "st") and (tmp_path / "st").is_dir()
@@ -158,7 +158,7 @@ def test_with_monitoring_implies_logs_and_keeps_consoles_local(repo, tmp_path):
     assert env["COMPOSE_FILE"] == ("docker-compose.yml:docker-compose.logs.yml:docker-compose.monitoring.yml:"
                                    "docker-compose.override.yml")
     override = (root / "docker-compose.override.yml").read_text()
-    assert '"${CONSOLES_BIND:-127.0.0.1}:5601:5601"' in override and '"${CONSOLES_BIND:-127.0.0.1}:3000:3000"' in override
+    assert '"${CONSOLES_BIND:-127.0.0.1}:3000:3000"' in override and "5601" not in override and "loki" not in override
     assert env["CONSOLES_BIND"] == "0.0.0.0"
 
 
@@ -176,8 +176,9 @@ def test_generated_configuration_publishes_api_and_authenticated_consoles_only(r
     assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--api-port", "8080").returncode == 0
     published = published_ports(root)
     network = {(s, p) for s, ip, p in published if ip != "127.0.0.1"}
-    # Réseau : interface/API, Grafana et Kibana (authentifiés). Le reste (Prometheus, MinIO…) : boucle locale.
-    assert network == {("api", "8080"), ("grafana", "3000"), ("kibana", "5601")}, published
+    # Réseau : interface/API et Grafana (authentifié). Le reste (Prometheus, MinIO…) : boucle locale ; Loki non publié.
+    assert network == {("api", "8080"), ("grafana", "3000")}, published
+    assert not any(s == "loki" for s, _, _ in published), published
     assert all(ip in ("0.0.0.0", "127.0.0.1") for _, ip, _ in published), published
 
 
@@ -199,7 +200,7 @@ def test_disabled_components_are_remembered_and_can_be_reenabled(repo, tmp_path)
     env = env_of(root)
     assert env["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.override.yml"   # --no-logs ⇒ sans supervision
     assert env["API_DOCS_ENABLED"] == "false" and env["FFMPEG_NVENC"] == "off" and env["MAM_INSTALL_GPU"] == "off"
-    assert "kibana" not in (root / "docker-compose.override.yml").read_text()
+    assert "grafana" not in (root / "docker-compose.override.yml").read_text()
     assert run(repo, "--no-start").returncode == 0
     assert env_of(root) == env, "réexécution sans option : choix précédents conservés"
     assert run(repo, "--no-start", "--with-logs", "--with-swagger", "--with-gpu").returncode == 0
