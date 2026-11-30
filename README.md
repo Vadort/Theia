@@ -606,7 +606,7 @@ Le résultat est mis en cache `FFMPEG_NVENC_CHECK_SECONDS` (300 s). Ensuite :
 
 La limite de 8 conteneurs et les limites CPU/RAM par conteneur ne changent pas. Une carte grand public limite aussi le nombre de sessions NVENC simultanées ; au-delà, la session est refusée, et le job bascule en mode actuel.
 
-Pour activer NVENC sur un serveur avec une carte NVIDIA :
+Pour activer NVENC sur un serveur avec une carte NVIDIA : `scripts/install.sh` le fait automatiquement lorsque le pilote fonctionne (détection, installation du toolkit, encodage d'essai ; voir docs/installation.md §3). À la main :
 1. installer le pilote NVIDIA et `nvidia-container-toolkit` ;
 2. lancer `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker` ;
 3. vérifier avec `docker run --rm --gpus all,capabilities=video mam-transcoder:latest -hide_banner -f lavfi -i color=s=256x256:d=1 -c:v h264_nvenc -f null -` ;
@@ -638,6 +638,8 @@ Le menu **Ingest** reçoit des vidéos en direct via **SRT** et les enregistre d
 | Fin d'un enregistrement | Émetteur déconnecté, durée ou taille maximale atteinte, espace disque sous `INGEST_MIN_FREE_BYTES` (arrêt propre, fichier conservé), source désactivée/modifiée/supprimée (ce qui a été reçu est enregistré), redémarrage du service (reprise au démarrage). Un flux vide ne crée pas de média. |
 | Reprise sans doublon | L'identifiant de l'asset est réservé dès le début de la réception : une finalisation relancée (stockage indisponible : 5 tentatives à délai croissant, puis « En échec » avec bouton **Relancer l'envoi**) réutilise le même identifiant et la même clé de stockage. |
 | Suivi du service | Battement de cœur dans Redis (`mam:ingest:heartbeat`) : l'interface affiche « Service d'enregistrement injoignable » s'il cesse. Journaux `mam.ingest` (Kibana) : réception commencée/terminée, média enregistré. FFmpeg s'arrête avec le service (aucun écouteur orphelin). |
+
+Adresse affichée aux émetteurs (`mam/ingest/announce.py`, recalculée à chaque affichage, jamais mémorisée) : `INGEST_PUBLIC_HOST` s'il est renseigné ; sinon l'IP de `INGEST_BIND` si elle est précise (seule IP où les ports sont publiés) ; sinon l'hôte par lequel on ouvre l'interface. L'API tourne en conteneur et ne lit jamais ses propres interfaces (172.x). Un avertissement accompagne l'adresse si les ports ne sont publiés que sur 127.0.0.1. En Swarm, renseigner `INGEST_PUBLIC_HOST` avec l'IP du nœud média.
 
 Émettre un flux de test (adresse affichée sur la source) :
 

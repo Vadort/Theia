@@ -106,10 +106,33 @@ Options (validées ; aucune n'accepte de secret) :
 | `--ffmpeg-max N` | `2` | conteneurs FFmpeg simultanés, 1 à 8 (`FFMPEG_MAX_CONTAINERS`) |
 | `--ingest-bind ADRESSE` | `127.0.0.1` | écoute SRT (`INGEST_BIND`) ; `0.0.0.0` pour recevoir du réseau |
 | `--ingest-ports MIN-MAX` | `9000-9003` | plage UDP SRT (`INGEST_PORT_MIN`/`MAX`) |
-| `--public-host HÔTE` | IP détectée | adresse affichée aux émetteurs SRT (`INGEST_PUBLIC_HOST`) |
-| `--with-logs` | non | Kibana + Filebeat, comptes et tableau de bord créés |
-| `--with-monitoring` | non | Grafana, Prometheus, exporters (implique `--with-logs`) |
+| `--public-host HÔTE` | vide (détection automatique) | adresse affichée aux émetteurs SRT (`INGEST_PUBLIC_HOST`) ; avertissement si l'IP renseignée n'est pas celle de la machine |
+| `--no-logs` | logs **installés** | sans Kibana + Filebeat (implique `--no-monitoring`) |
+| `--no-monitoring` | supervision **installée** | sans Grafana, Prometheus, Alertmanager, Jaeger, exporters |
+| `--no-swagger` | Swagger **activé** | sans `/docs` ni `/openapi.json` (`API_DOCS_ENABLED=false`) |
+| `--no-gpu` | détection **activée** | ni détection ni configuration NVIDIA ; transcodage CPU (`FFMPEG_NVENC=off`) |
+| `--with-logs` / `--with-monitoring` / `--with-swagger` / `--with-gpu` | — | réactivent un composant désactivé auparavant |
 | `--no-build` / `--no-start` | — | sans reconstruction / configuration seule |
+
+Les choix de composants sont mémorisés dans `.env` (`MAM_INSTALL_LOGS`, `MAM_INSTALL_MONITORING`,
+`MAM_INSTALL_SWAGGER`, `MAM_INSTALL_GPU`) : une réexécution sans option garde la configuration en place. Une
+installation antérieure qui n'avait pas ces variables reçoit les nouveaux défauts (tout activé) : passer
+`--no-…` une fois pour garder un composant retiré.
+
+**GPU NVIDIA**, étape 2 du script (aussi en `--check`, sans modification) :
+
+| Situation | Comportement |
+|---|---|
+| `--no-gpu` | rien n'est détecté ni modifié ; transcodage CPU |
+| aucune carte NVIDIA | message, transcodage CPU |
+| carte présente, `nvidia-smi` absent ou en erreur | avertissement, transcodage CPU ; **le pilote n'est jamais installé par le script** |
+| pilote OK, toolkit déjà configuré (`nvidia-ctk` + runtime `nvidia` dans `docker info`) | rien n'est modifié |
+| pilote OK, toolkit absent, distribution prise en charge | après confirmation (ou `--yes`) : installation de `nvidia-container-toolkit` (dépôt officiel NVIDIA pour Debian/Ubuntu, RHEL/Fedora, SUSE ; paquet de la distribution pour Arch), `nvidia-ctk runtime configure --runtime=docker`, **redémarrage de Docker** (les conteneurs de la machine redémarrent) |
+| distribution non prise en charge, pas de sudo, ou refus / exécution non interactive sans `--yes` | configuration inchangée, transcodage CPU, marche à suivre affichée |
+
+Après le démarrage, le script demande au lanceur FFmpeg un **encodage d'essai `h264_nvenc` dans un conteneur de
+job muni du GPU** (le même contrôle que pour les jobs) et affiche le résultat : « Transcodage GPU NVIDIA (NVENC)
+vérifié » ou la raison du mode CPU. Chaque job refait ce choix (`FFMPEG_NVENC=auto`).
 
 Étapes affichées par le script :
 
@@ -123,7 +146,9 @@ Options (validées ; aucune n'accepte de secret) :
 5. **Construction des images** : 10 à 20 min au premier passage, bmx compris.
 6. **Démarrage** : les migrations sont appliquées par l'API. Avec les logs, les comptes Elasticsearch sont
    créés avant Kibana.
-7. **Vérification** : `/health`, `/ready`, services en marche, page de première configuration.
+7. **Vérification** : `/health`, `/ready`, services en marche, `/docs`, encodage d'essai NVENC, page de première
+   configuration. Un récapitulatif liste les accès : interface, Swagger, Kibana, Grafana (avec la commande
+   `ssh -L` pour les consoles locales) et le mode de transcodage.
 
 **Réexécution sans risque** :
 
@@ -210,7 +235,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `ES_PASSWORD` | compte `elastic` |
 | `LAUNCHER_TOKEN` | transcoder ↔ ffmpeg-launcher (obligatoire) |
 | `MOUNTER_TOKEN` | api ↔ storage-mounter (obligatoire) |
-| `KIBANA_*`, `FILEBEAT_PASSWORD` | logs (si `--with-logs`) |
+| `KIBANA_*`, `FILEBEAT_PASSWORD` | logs (sauf `--no-logs`) |
 | `GRAFANA_*`, `ES_MONITOR_PASSWORD`, `PG_MONITOR_PASSWORD` | supervision |
 
 **Réglages courants** :
@@ -218,7 +243,7 @@ La liste complète, commentée, est dans `.env.example`.
 | Variable | Défaut | Rôle |
 |---|---|---|
 | `MAM_ENV`, `LOG_LEVEL`, `LOG_FORMAT` | production, INFO, json | logs JSON sur stdout |
-| `API_DOCS_ENABLED` | `false` en production (script) | Swagger UI `/docs`, `/openapi.json` |
+| `API_DOCS_ENABLED` | `true` (script ; `--no-swagger` → `false`) | Swagger UI `/docs`, `/openapi.json` ; documentation seule, chaque appel reste authentifié |
 | `MAX_UPLOAD_BYTES` | 500 Mo | taille maximale d'un import par l'interface |
 | `SESSION_TTL_SECONDS`, `SESSION_IDLE_SECONDS` | 12 h, 1 h | sessions |
 | `PASSWORD_MIN_LENGTH` | 12 | mots de passe |
@@ -363,8 +388,8 @@ Détails : [README, « Surveillance (watch folder) »](../README.md#surveillance
   création du proxy / de la vignette »). Une relance ne crée jamais de doublon.
 - **Format pivot** : il n'y a pas de transcodage si l'original est déjà conforme au profil. Le format pivot est
   distinct du format des proxys.
-- **GPU NVIDIA** : installer `nvidia-container-toolkit` sur l'hôte (manuel). La détection est automatique et
-  faite à chaque job ; le mode utilisé est affiché dans le job.
+- **GPU NVIDIA** : le script d'installation configure `nvidia-container-toolkit` si le pilote fonctionne (voir
+  §3). La détection est faite à chaque job ; le mode utilisé est affiché dans le job.
 - **Plus de débit** : augmenter `FFMPEG_MAX_CONTAINERS` (≤ 8) et `FFMPEG_CONTAINER_CPUS`, dans la limite du
   serveur. `docker compose up -d --scale transcoder=N` ne dépasse jamais la limite globale.
 
@@ -383,7 +408,11 @@ L'ingest peut écrire sur un stockage SMB/NFS non `ply`, en droits `rw` constat�
 
 - `--ingest-bind 0.0.0.0` (ou `INGEST_BIND=0.0.0.0` puis `docker compose up -d ingest`) ;
 - **ouvrir la plage UDP au pare-feu**, depuis les émetteurs seulement ;
-- `INGEST_PUBLIC_HOST` = adresse que les émetteurs doivent viser.
+- adresse affichée aux émetteurs (`srt://HÔTE:PORT`) : par défaut détectée à chaque affichage —
+  `INGEST_PUBLIC_HOST` si renseigné, sinon l'IP de `INGEST_BIND` si elle est précise, sinon l'adresse
+  par laquelle vous ouvrez l'interface. Renseignez `INGEST_PUBLIC_HOST` (IP ou nom, sans port) si le
+  serveur a plusieurs interfaces, est derrière un NAT, ou si vous ouvrez l'interface par `localhost`.
+  Ne copiez pas un `.env` d'une machine à l'autre sans vérifier cette valeur.
 
 Limites par enregistrement :
 
@@ -423,15 +452,15 @@ Un nom déjà présent n'est jamais écrasé sans confirmation.
 
 Détails : [README, « Send to »](../README.md#send-to-envoi-vers-le-playout).
 
-## 12. Logs et supervision (facultatif)
+## 12. Logs et supervision (installés par défaut)
 
 Tous les services écrivent des logs JSON sur stdout (`docker compose logs`). Les mots de passe, jetons et
 contenus de fichiers n'y figurent jamais.
 
 | Composant | Activation | Accès |
 |---|---|---|
-| Kibana + Filebeat | `scripts/install.sh --with-logs`, ou à la main : `scripts/logs-setup.sh`, `docker compose up -d`, `scripts/logs-setup.sh --dashboard` | `http://127.0.0.1:5601`, compte `KIBANA_USER` (`mam-logs`) ; rétention `LOGS_RETENTION_DAYS` (7 j) |
-| Grafana, Prometheus, Alertmanager, Jaeger, exporters | `--with-monitoring`, ou `docker compose --profile setup run --rm observability-setup` puis `up -d` | `http://127.0.0.1:3000`, compte `admin` / `GRAFANA_ADMIN_PASSWORD` |
+| Kibana + Filebeat | par défaut (`--no-logs` pour s'en passer), ou à la main : `scripts/logs-setup.sh`, `docker compose up -d`, `scripts/logs-setup.sh --dashboard` | `http://127.0.0.1:5601`, compte `KIBANA_USER` (`mam-logs`) ; rétention `LOGS_RETENTION_DAYS` (7 j) |
+| Grafana, Prometheus, Alertmanager, Jaeger, exporters | par défaut (`--no-monitoring`), ou `docker compose --profile setup run --rm observability-setup` puis `up -d` | `http://127.0.0.1:3000`, compte `admin` / `GRAFANA_ADMIN_PASSWORD` |
 
 Kibana et Grafana sont sur la boucle locale. Depuis un poste : `ssh -L 5601:127.0.0.1:5601 -L
 3000:127.0.0.1:3000 <serveur>`, ou bien exposition au réseau local par l'override (§ 4.2).

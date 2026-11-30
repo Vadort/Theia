@@ -12,21 +12,32 @@
 #   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 8 (défaut 2)
 #   --ingest-bind ADRESSE    adresse d'écoute des ports SRT (défaut 127.0.0.1 ; 0.0.0.0 pour recevoir du réseau)
 #   --ingest-ports MIN-MAX   plage de ports UDP SRT (défaut 9000-9003)
-#   --public-host HÔTE       IP ou nom du serveur affiché aux émetteurs SRT et dans les liens (défaut : IP détectée)
-#   --with-logs              ajoute Kibana + Filebeat (docker-compose.logs.yml)
-#   --with-monitoring        ajoute Grafana, Prometheus, exporters (implique --with-logs)
+#   --public-host HÔTE       IP ou nom du serveur affiché aux émetteurs SRT (défaut : détection automatique)
+#   --no-logs                sans Kibana + Filebeat (installés par défaut ; implique --no-monitoring)
+#   --no-monitoring          sans Grafana, Prometheus, Alertmanager, Jaeger, exporters (installés par défaut)
+#   --no-swagger             sans documentation interactive de l'API /docs (activée par défaut)
+#   --no-gpu                 sans détection ni configuration NVIDIA : transcodage CPU (FFMPEG_NVENC=off)
+#   --with-logs, --with-monitoring, --with-swagger, --with-gpu
+#                            réactivent un composant désactivé lors d'une exécution précédente
 #   --no-build               ne reconstruit pas les images (relance seule)
 #   --no-start               prépare la configuration sans démarrer la pile
 #   -y, --yes                pas de question (exécution automatisée)
 #   --check                  prérequis seulement
 #
 # Ce que fait le script, dans l'ordre : prérequis → .env (secrets aléatoires, jamais affichés) → override des
-# ports → dossier des stockages → construction des images → démarrage (migrations appliquées par l'api) →
-# comptes des logs/supervision → vérification (/health, /ready, page de première configuration).
+# ports → dossier des stockages → GPU NVIDIA (pilote vérifié, NVIDIA Container Toolkit installé si absent) →
+# construction des images → démarrage (migrations appliquées par l'api) → comptes des logs/supervision →
+# vérification (/health, /ready, encodage d'essai NVENC dans un conteneur de job, page de première configuration).
+#
+# Choix mémorisés dans .env (MAM_INSTALL_LOGS, MAM_INSTALL_MONITORING, MAM_INSTALL_SWAGGER, MAM_INSTALL_GPU) :
+# option fournie > choix d'une exécution précédente > défaut (tout activé).
 #
 # Idempotent : un .env existant n'est jamais réécrit (seules les variables absentes sont ajoutées) ; un override
 # écrit à la main (sans la marque du script) n'est jamais remplacé ; les images, volumes et données sont conservés.
-# Ne touche ni au pare-feu, ni à Docker lui-même, ni à des stockages : ces points restent manuels (voir la fin).
+# Ne touche ni au pare-feu ni aux stockages. Seule modification du système : avec un GPU NVIDIA dont le pilote
+# fonctionne, installation de nvidia-container-toolkit (dépôt officiel NVIDIA ou paquets de la distribution),
+# `nvidia-ctk runtime configure --runtime=docker` et redémarrage de Docker — uniquement si ce n'est pas déjà fait,
+# après confirmation (ou --yes). Pilote NVIDIA jamais installé par le script.
 # Ne crée aucun compte applicatif : l'administrateur initial se crée dans le navigateur (page de configuration).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -44,7 +55,7 @@ MANUAL=()
 
 # --- Options -----------------------------------------------------------------------------------------------
 API_BIND= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
-WITH_LOGS=0 WITH_MON=0 BUILD=1 START=1 YES=0 CHECK_ONLY=0
+OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -56,13 +67,19 @@ while [ $# -gt 0 ]; do
     --ingest-bind) need_arg "$@"; INGEST_BIND_OPT=$2; shift ;;
     --ingest-ports) need_arg "$@"; INGEST_PORTS=$2; shift ;;
     --public-host) need_arg "$@"; PUBLIC_HOST=$2; shift ;;
-    --with-logs) WITH_LOGS=1 ;;
-    --with-monitoring) WITH_MON=1; WITH_LOGS=1 ;;
+    --with-logs) OPT_LOGS=1 ;;
+    --no-logs) OPT_LOGS=0; OPT_MON=0 ;;
+    --with-monitoring) OPT_MON=1; OPT_LOGS=1 ;;
+    --no-monitoring) OPT_MON=0 ;;
+    --with-swagger) OPT_SWAGGER=1 ;;
+    --no-swagger) OPT_SWAGGER=0 ;;
+    --with-gpu) OPT_GPU=auto ;;
+    --no-gpu) OPT_GPU=off ;;
     --no-build) BUILD=0 ;;
     --no-start) START=0 ;;
     -y|--yes) YES=1 ;;
     --check) CHECK_ONLY=1 ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "option inconnue : $1 (scripts/install.sh --help)" ;;
   esac
   shift
@@ -85,6 +102,9 @@ fi
 [ -z "$STORAGE_ROOT" ] || [[ "$STORAGE_ROOT" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--storage-root : chemin absolu sans espace ni caractère spécial"
 [ -z "$PUBLIC_HOST" ] || [[ "$PUBLIC_HOST" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || die "--public-host : IP ou nom d'hôte attendu"
 
+# Confirmation qui n'arrête pas l'installation : non interactif sans --yes → « non ».
+confirm_soft() { [ "$YES" = 1 ] && return 0; [ -t 0 ] || return 1; local r; read -r -p "  ?     $1 [o/N] " r; [[ "$r" =~ ^[oOyY] ]]; }
+
 confirm() {  # confirm "question" → 0 si oui
   [ "$YES" = 1 ] && return 0
   [ -t 0 ] || die "$1 — relancer avec --yes pour une exécution non interactive"
@@ -106,6 +126,17 @@ env_set() {  # remplace ou ajoute KEY=VALUE (valeur validée en amont, sans reto
   mv "$tmp" "$ENV_FILE"
 }
 rand_secret() { openssl rand -hex 24; }
+
+# Composants : option > choix mémorisé dans .env > défaut (activé). Monitoring sans logs impossible (Grafana lit
+# les logs dans Elasticsearch avec les comptes créés par logs-setup.sh).
+choice() { local opt=$1 key=$2 def=$3 v; v=${opt:-$(env_get "$key")}; printf '%s' "${v:-$def}"; }
+WITH_LOGS=$(choice "$OPT_LOGS" MAM_INSTALL_LOGS 1)
+WITH_MON=$(choice "$OPT_MON" MAM_INSTALL_MONITORING 1)
+WITH_SWAGGER=$(choice "$OPT_SWAGGER" MAM_INSTALL_SWAGGER 1)
+GPU_MODE=$(choice "$OPT_GPU" MAM_INSTALL_GPU auto)
+for v in WITH_LOGS WITH_MON WITH_SWAGGER; do [[ "${!v}" =~ ^[01]$ ]] || die "valeur MAM_INSTALL_* invalide dans .env pour $v : 0 ou 1 attendu."; done
+[[ "$GPU_MODE" =~ ^(auto|off)$ ]] || die "MAM_INSTALL_GPU invalide dans .env : auto ou off attendu."
+[ "$WITH_MON" = 1 ] && [ "$WITH_LOGS" = 0 ] && { [ "$OPT_MON" = 1 ] && WITH_LOGS=1 || WITH_MON=0; }
 
 # =========================================================================================================
 step "Prérequis"
@@ -151,6 +182,102 @@ OWN=$(docker compose ps -q 2>/dev/null | wc -l || echo 0)
 P=${API_PORT:-$(env_get MAM_API_PORT)}; P=${P:-8000}
 if command -v ss >/dev/null && port_busy "$P" && [ "$OWN" -eq 0 ]; then die "port $P déjà utilisé par un autre programme : choisir --api-port."; fi
 ok "port de l'interface : $P"
+
+# =========================================================================================================
+step "GPU NVIDIA (encodage NVENC des proxys)"
+# Résultat : GPU_STATE = off | none | nodriver | ready | unconfigured. « ready » = pilote fonctionnel et toolkit
+# configuré dans Docker ; l'encodage réel est vérifié après le démarrage (conteneur de job + h264_nvenc).
+GPU_STATE=none
+PCI=${MAM_INSTALL_SYSFS_PCI:-/sys/bus/pci/devices}       # variables réservées aux tests du script
+OS_RELEASE=${MAM_INSTALL_OS_RELEASE:-/etc/os-release}
+NVSMI=${MAM_INSTALL_NVIDIA_SMI:-nvidia-smi}; NVCTK=${MAM_INSTALL_NVIDIA_CTK:-nvidia-ctk}
+pci_nvidia() { local d; for d in "$PCI"/*; do
+  [ "$(cat "$d/vendor" 2>/dev/null)" = 0x10de ] && [[ "$(cat "$d/class" 2>/dev/null)" == 0x03* ]] && return 0; done; return 1; }
+runtime_ready() { command -v "$NVCTK" >/dev/null && docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"nvidia"'; }
+os_family() { local id like; id=$( . "$OS_RELEASE" 2>/dev/null; echo "${ID:-}" ); like=$( . "$OS_RELEASE" 2>/dev/null; echo "${ID_LIKE:-}" )
+  case " $id $like " in
+    *" debian "*|*" ubuntu "*) echo apt ;;
+    *" rhel "*|*" fedora "*|*" centos "*|*" rocky "*|*" almalinux "*|*" amzn "*) command -v dnf >/dev/null && echo dnf || echo yum ;;
+    *" suse "*|*" opensuse "*|*" sles "*|*" opensuse-leap "*|*" opensuse-tumbleweed "*) echo zypper ;;
+    *" arch "*) echo pacman ;;
+    *) echo unsupported ;;
+  esac; }
+NV_REPO=https://nvidia.github.io/libnvidia-container
+install_toolkit() {  # install_toolkit FAMILLE — dépôt officiel NVIDIA (Arch : paquet de la distribution)
+  local fam=$1 key=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+  case "$fam" in
+    apt)
+      curl -fsSL "$NV_REPO/gpgkey" | $SUDO gpg --batch --yes --dearmor -o "$key" &&
+      curl -fsSL "$NV_REPO/stable/deb/nvidia-container-toolkit.list" \
+        | sed "s#deb https://#deb [signed-by=$key] https://#g" \
+        | $SUDO tee /etc/apt/sources.list.d/nvidia-container-toolkit.list >/dev/null &&
+      $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nvidia-container-toolkit ;;
+    dnf|yum)
+      curl -fsSL "$NV_REPO/stable/rpm/nvidia-container-toolkit.repo" | $SUDO tee /etc/yum.repos.d/nvidia-container-toolkit.repo >/dev/null &&
+      $SUDO "$fam" install -y -q nvidia-container-toolkit ;;
+    zypper)
+      { zypper lr 2>/dev/null | grep -q nvidia-container-toolkit || $SUDO zypper -q ar "$NV_REPO/stable/rpm/nvidia-container-toolkit.repo"; } &&
+      $SUDO zypper -q --gpg-auto-import-keys install -y nvidia-container-toolkit ;;
+    pacman) $SUDO pacman -S --needed --noconfirm nvidia-container-toolkit ;;
+    *) return 1 ;;
+  esac
+}
+gpu_manual() {  # marche à suivre (affichée tout de suite et rappelée à la fin) quand le GPU n'est pas configuré
+  info "$1 Prérequis : pilote fonctionnel (nvidia-smi), nvidia-container-toolkit, sudo nvidia-ctk runtime configure --runtime=docker, sudo systemctl restart docker, puis relancer ce script."
+  MANUAL+=("GPU NVIDIA : $1 Prérequis : pilote NVIDIA fonctionnel (nvidia-smi), puis nvidia-container-toolkit, « sudo nvidia-ctk runtime configure --runtime=docker », « sudo systemctl restart docker », et relancer scripts/install.sh (https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).")
+}
+
+if [ "$GPU_MODE" = off ]; then
+  GPU_STATE=off; ok "détection désactivée (--no-gpu) : transcodage CPU, FFMPEG_NVENC=off"
+elif ! command -v "$NVSMI" >/dev/null; then
+  if pci_nvidia; then
+    GPU_STATE=nodriver
+    warn "carte NVIDIA présente mais nvidia-smi absent (pilote non installé) : poursuite en mode CPU."
+    gpu_manual "installer le pilote propriétaire de la distribution (non fait par le script)."
+  else ok "aucun GPU NVIDIA détecté : transcodage CPU (libx264)"; fi
+elif ! NV_OUT=$(timeout 20 "$NVSMI" --query-gpu=name,driver_version --format=csv,noheader 2>&1) || [ -z "$NV_OUT" ]; then
+  GPU_STATE=nodriver
+  warn "nvidia-smi en erreur (pilote indisponible ou non chargé : $(printf '%s' "$NV_OUT" | head -n1 | cut -c1-160)) : poursuite en mode CPU."
+  gpu_manual "réparer le pilote (nvidia-smi doit lister la carte ; redémarrage souvent nécessaire après une mise à jour du noyau)."
+else
+  ok "GPU : $(printf '%s' "$NV_OUT" | head -n1 | sed 's/, / — pilote /')"
+  if runtime_ready; then
+    GPU_STATE=ready; ok "NVIDIA Container Toolkit déjà configuré dans Docker (rien à faire)"
+  else
+    GPU_STATE=unconfigured
+    FAM=$(os_family)
+    if [ "$(id -u)" -eq 0 ]; then SUDO=; elif command -v sudo >/dev/null; then SUDO=sudo; else SUDO=NONE; fi
+    STACK_UP=$(docker compose ps -q 2>/dev/null | wc -l || echo 0)
+    if [ "$FAM" = unsupported ]; then
+      warn "distribution non prise en charge pour l'installation automatique du toolkit : configuration GPU inchangée, mode CPU."
+      gpu_manual "installer le toolkit selon la documentation NVIDIA pour cette distribution."
+    elif [ "$SUDO" = NONE ]; then
+      warn "sudo absent (et script non lancé en root) : toolkit non installé, mode CPU."
+      gpu_manual "relancer le script avec un compte sudo, ou installer à la main."
+    elif [ "$CHECK_ONLY" = 1 ]; then
+      info "toolkit absent ou non configuré : il sera installé ($FAM) lors de l'installation."
+    elif ! confirm_soft "installer/configurer NVIDIA Container Toolkit ($FAM, sudo) puis redémarrer Docker$([ "$STACK_UP" -gt 0 ] && echo ' (les conteneurs de cette machine redémarrent)') ?"; then
+      warn "configuration GPU refusée ou non interactive sans --yes : mode CPU."
+      gpu_manual "relancer scripts/install.sh --yes, ou suivre la procédure manuelle."
+    else
+      if command -v "$NVCTK" >/dev/null; then ok "nvidia-container-toolkit déjà installé"
+      elif install_toolkit "$FAM" && command -v "$NVCTK" >/dev/null; then ok "nvidia-container-toolkit installé ($FAM)"
+      else FAILED_TK=1; fi
+      if [ -n "${FAILED_TK:-}" ]; then
+        warn "installation de nvidia-container-toolkit échouée : mode CPU (voir la sortie ci-dessus)."
+        gpu_manual "installer le toolkit à la main."
+      elif $SUDO "$NVCTK" runtime configure --runtime=docker >/dev/null && $SUDO systemctl restart docker; then
+        for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
+        if runtime_ready; then GPU_STATE=ready; ok "runtime NVIDIA configuré dans Docker, Docker redémarré"
+        else warn "runtime NVIDIA absent de « docker info » après configuration : mode CPU."; gpu_manual "vérifier /etc/docker/daemon.json."; fi
+      else
+        warn "nvidia-ctk runtime configure / redémarrage de Docker en échec : mode CPU."
+        gpu_manual "configurer le runtime à la main."
+      fi
+    fi
+  fi
+fi
+
 
 if [ "$CHECK_ONLY" = 1 ]; then
   printf '\nPrérequis vérifiés (%d avertissement(s)). Aucune modification faite.\n' "${#WARNINGS[@]}"; exit 0
@@ -204,18 +331,32 @@ set_opt MAM_ENV "$MAM_ENV_OPT" production
 set_opt FFMPEG_MAX_CONTAINERS "$FFMPEG_MAX" 2
 set_opt INGEST_BIND "$INGEST_BIND_OPT" 127.0.0.1
 [ -z "$INGEST_PORTS" ] || { env_set INGEST_PORT_MIN "$IP_MIN"; env_set INGEST_PORT_MAX "$IP_MAX"; }
-set_opt INGEST_PUBLIC_HOST "$PUBLIC_HOST" "$HOST_IP"
+# Adresse annoncée aux émetteurs SRT : jamais figée sur l'IP détectée (elle deviendrait fausse si l'IP change
+# ou si ce .env est copié sur une autre machine). Vide = détection à chaque requête par l'API.
+set_opt INGEST_PUBLIC_HOST "$PUBLIC_HOST" ""
+CUR_PUB=$(env_get INGEST_PUBLIC_HOST)
+if [[ "$CUR_PUB" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && ! ip -4 -o addr show 2>/dev/null | grep -qw "inet $CUR_PUB"; then
+  warn "INGEST_PUBLIC_HOST=$CUR_PUB n'est pas une adresse de cette machine : l'adresse SRT affichée sera fausse." \
+       "Videz-la (détection automatique) ou relancez avec --public-host <IP de ce serveur>."
+fi
 env_set DOCKER_GID "$SOCK_GID"
-# Production : documentation interactive de l'API retirée par défaut (réactivable dans .env).
-[ "$NEW_ENV" = 1 ] && [ "$(env_get MAM_ENV)" = production ] && env_set API_DOCS_ENABLED false
+# Composants (choix mémorisés pour les exécutions suivantes).
+env_set MAM_INSTALL_LOGS "$WITH_LOGS"; env_set MAM_INSTALL_MONITORING "$WITH_MON"
+env_set MAM_INSTALL_SWAGGER "$WITH_SWAGGER"; env_set MAM_INSTALL_GPU "$GPU_MODE"
+# Swagger UI /docs et /openapi.json : documentation seule, chaque appel reste authentifié.
+[ "$WITH_SWAGGER" = 1 ] && env_set API_DOCS_ENABLED true || env_set API_DOCS_ENABLED false
+# --no-gpu : jamais de NVENC ; sinon détection réelle par job (FFMPEG_NVENC=auto, défaut).
+if [ "$GPU_MODE" = off ]; then env_set FFMPEG_NVENC off
+elif [ -n "$OPT_GPU" ] || ! env_has FFMPEG_NVENC; then env_set FFMPEG_NVENC auto; fi
 FILES=docker-compose.yml
-[ "$WITH_LOGS" = 1 ] || [[ "$(env_get COMPOSE_FILE)" == *docker-compose.logs.yml* ]] && { WITH_LOGS=1; FILES+=:docker-compose.logs.yml; }
-[ "$WITH_MON" = 1 ] || [[ "$(env_get COMPOSE_FILE)" == *docker-compose.monitoring.yml* ]] && { WITH_MON=1; FILES+=:docker-compose.monitoring.yml; }
+[ "$WITH_LOGS" = 1 ] && FILES+=:docker-compose.logs.yml
+[ "$WITH_MON" = 1 ] && FILES+=:docker-compose.monitoring.yml
 FILES+=:docker-compose.override.yml
 env_set COMPOSE_FILE "$FILES"
 [ "$WITH_LOGS" = 1 ] && set_opt KIBANA_PUBLIC_URL "" "http://$HOST_IP:5601"
 ok "projet mam ; interface sur $(env_get MAM_API_BIND):$(env_get MAM_API_PORT) ; environnement $(env_get MAM_ENV) ; FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS) conteneurs"
 ok "fichiers Compose : $FILES"
+ok "logs $([ "$WITH_LOGS" = 1 ] && echo oui || echo non) ; supervision $([ "$WITH_MON" = 1 ] && echo oui || echo non) ; Swagger $([ "$WITH_SWAGGER" = 1 ] && echo oui || echo non) ; GPU $GPU_MODE"
 
 # =========================================================================================================
 step "Ports publiés (docker-compose.override.yml)"
@@ -296,6 +437,22 @@ docker compose up -d --quiet-pull || die "démarrage incomplet (docker compose p
 wait_healthy api 300 || die "l'api ne devient pas saine : docker compose logs api (migrations, base, MinIO)."
 ok "api saine"
 for s in storage-mounter ffmpeg-launcher; do wait_healthy "$s" 180 && ok "$s sain" || warn "$s pas encore sain (docker compose logs $s)."; done
+# Transcodage GPU : même vérification que les jobs (le lanceur crée un conteneur de job muni du GPU et encode en
+# h264_nvenc). Le jeton du lanceur est lu dans le conteneur, jamais passé en argument ni affiché.
+NVENC_RESULT=
+if [ "$GPU_MODE" != off ]; then
+  NVENC_RESULT=$(docker compose exec -T ffmpeg-launcher python -c '
+import json, os, urllib.request
+req = urllib.request.Request("http://127.0.0.1:8090/nvenc?refresh=true",
+                             headers={"Authorization": "Bearer " + os.environ["LAUNCHER_TOKEN"]})
+s = json.load(urllib.request.urlopen(req, timeout=120))
+print(("OUI " if s.get("available") else "NON ") + str(s.get("reason") or ""))' 2>/dev/null || echo "NON vérification impossible (docker compose logs ffmpeg-launcher)")
+  case "$NVENC_RESULT" in
+    OUI*) ok "transcodage GPU vérifié : encodage d'essai h264_nvenc réussi dans un conteneur de job — jobs proxy en « NVENC (NVIDIA) »" ;;
+    *) if [ "$GPU_STATE" = ready ]; then warn "GPU configuré mais NVENC inutilisable dans les conteneurs de job : ${NVENC_RESULT#NON } — transcodage CPU."
+       else ok "transcodage CPU (« mode actuel (sans NVIDIA) ») : ${NVENC_RESULT#NON }"; fi ;;
+  esac
+fi
 if [ "$WITH_LOGS" = 1 ]; then
   wait_healthy kibana 300 && scripts/logs-setup.sh --dashboard >/dev/null && ok "Kibana : tableau de bord « Theia — logs » importé" \
     || warn "tableau de bord Kibana non importé : relancer scripts/logs-setup.sh --dashboard quand Kibana répond."
@@ -319,12 +476,28 @@ if [[ "$SETUP" == *'"needs_setup":true'* ]]; then
   printf '  → Premier démarrage : ouvrir http://%s:%s/#/setup pour créer le compte administrateur.\n' "$PUB" "$PORT"
   printf "    (page disponible uniquement tant qu'aucun administrateur n'existe ; aucun mot de passe par défaut)\n"
 fi
+DOCS_OK=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/docs" || true)
+printf '\nAccès :\n'
+printf '  - Interface        http://%s:%s/\n' "$PUB" "$PORT"
+if [ "$WITH_SWAGGER" = 1 ]; then
+  printf '  - Swagger (API)    http://%s:%s/docs   (schéma : /openapi.json ; chaque appel exige une connexion)%s\n' "$PUB" "$PORT" \
+    "$([ "$DOCS_OK" = 200 ] || echo " — ATTENTION : /docs répond $DOCS_OK")"
+fi
+if [ "$WITH_LOGS" = 1 ] || [ "$WITH_MON" = 1 ]; then
+  T=""; [ "$WITH_LOGS" = 1 ] && T+=" -L 5601:127.0.0.1:5601"; [ "$WITH_MON" = 1 ] && T+=" -L 3000:127.0.0.1:3000"
+  [ "$WITH_LOGS" = 1 ] && printf '  - Kibana (logs)    http://127.0.0.1:5601  compte %s, mot de passe KIBANA_USER_PASSWORD de .env ; tableau de bord « Theia — logs »\n' "$(env_get KIBANA_USER)"
+  [ "$WITH_MON" = 1 ] && printf '  - Grafana          http://127.0.0.1:3000  compte admin, mot de passe GRAFANA_ADMIN_PASSWORD de .env ; tableaux de bord et alertes provisionnés\n'
+  printf '    Consoles sur la boucle locale du serveur (non exposées) ; depuis un poste : ssh%s %s@%s\n' "$T" "$(id -un)" "$PUB"
+fi
+case "$GPU_STATE:$NVENC_RESULT" in
+  off:*) printf '  - Transcodage      CPU (--no-gpu)\n' ;;
+  *:OUI*) printf '  - Transcodage      GPU NVIDIA (NVENC) vérifié\n' ;;
+  *) printf '  - Transcodage      CPU (aucun GPU NVIDIA utilisable)\n' ;;
+esac
 printf '\nÀ faire à la main :\n'
 [ "$(env_get MAM_API_BIND)" = 0.0.0.0 ] && MANUAL+=("Pare-feu : autoriser $PORT/tcp depuis le réseau local seulement (non fait par le script). Pas de TLS : ne pas exposer à Internet.")
 [ "$(env_get INGEST_BIND)" = 0.0.0.0 ] && MANUAL+=("Ingest SRT : ouvrir $(env_get INGEST_PORT_MIN)-$(env_get INGEST_PORT_MAX)/udp au pare-feu pour les émetteurs.")
 MANUAL+=("Sauvegardes : planifier scripts/backup.sh (cron) et copier ~/mam-backups hors du serveur.")
 MANUAL+=("Copier .env en lieu sûr (gestionnaire de secrets) : sans lui, la base et les médias sont inaccessibles.")
-[ "$WITH_LOGS" = 1 ] && MANUAL+=("Kibana : http://127.0.0.1:5601 (compte $(env_get KIBANA_USER), mot de passe KIBANA_USER_PASSWORD de .env).")
-[ "$WITH_MON" = 1 ] && MANUAL+=("Grafana : http://127.0.0.1:3000 (compte admin, mot de passe GRAFANA_ADMIN_PASSWORD de .env).")
 for m in "${MANUAL[@]}"; do printf '  - %s\n' "$m"; done
 if [ "${#WARNINGS[@]}" -gt 0 ]; then printf '\nAvertissements :\n'; for w in "${WARNINGS[@]}"; do printf '  - %s\n' "$w"; done; fi

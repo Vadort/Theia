@@ -18,6 +18,9 @@ FILES = ["scripts/install.sh", "scripts/logs-setup.sh", "docker-compose.yml", "d
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
+case "$*" in
+  *Runtimes*) if [ -f "$FAKE_STATE/runtime" ]; then echo '{"nvidia":{},"runc":{}}'; else echo '{"runc":{}}'; fi; exit 0 ;;
+esac
 case "$1 $2" in
   "info "*|"info") [ "$1" = info ] && { [ "${2:-}" = --format ] && echo /var/lib/docker; exit 0; } ;;
 esac
@@ -48,13 +51,19 @@ def repo(tmp_path):
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
     sock = tmp_path / "docker.sock"
     sock.write_text("")
+    (tmp_path / "pci").mkdir()
+    (tmp_path / "state").mkdir()
     return root, bin_dir, sock, tmp_path / "docker.log"
 
 
 def run(repo, *args, **env_extra):
     root, bin_dir, sock, log = repo
+    tmp = bin_dir.parent
+    # Indépendant de la machine de test : ni vrai nvidia-smi, ni vrai bus PCI, ni vrai /etc/os-release.
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "MAM_INSTALL_DOCKER_SOCK": str(sock),
-           "FAKE_LOG": str(log), "REAL_DOCKER": REAL_DOCKER or "", **env_extra}
+           "FAKE_LOG": str(log), "REAL_DOCKER": REAL_DOCKER or "", "FAKE_STATE": str(tmp / "state"),
+           "MAM_INSTALL_NVIDIA_SMI": "fake-nvidia-smi", "MAM_INSTALL_NVIDIA_CTK": "fake-nvidia-ctk",
+           "MAM_INSTALL_SYSFS_PCI": str(tmp / "pci"), "MAM_INSTALL_OS_RELEASE": str(tmp / "os-release"), **env_extra}
     return subprocess.run(["bash", str(root / "scripts/install.sh"), *args], cwd=root, env=env,
                           capture_output=True, text=True, timeout=120)
 
@@ -84,8 +93,13 @@ def test_fresh_install_generates_secrets_and_override(repo, tmp_path):
     assert env["DATABASE_URL"] == f"postgresql+psycopg://mam:{env['POSTGRES_PASSWORD']}@postgres:5432/mam"
     assert env["COMPOSE_PROJECT_NAME"] == "mam" and env["MAM_API_PORT"] == "8080" and env["FFMPEG_MAX_CONTAINERS"] == "4"
     assert env["STORAGE_HOST_ROOT"] == str(tmp_path / "st") and (tmp_path / "st").is_dir()
-    assert env["MAM_ENV"] == "production" and env["API_DOCS_ENABLED"] == "false" and env["INGEST_BIND"] == "127.0.0.1"
-    assert env["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.override.yml"
+    assert env["MAM_ENV"] == "production" and env["INGEST_BIND"] == "127.0.0.1"
+    # Par défaut : logs, supervision, Swagger et détection GPU activés (choix mémorisés).
+    assert env["API_DOCS_ENABLED"] == "true" and env["FFMPEG_NVENC"] == "auto"
+    assert env["COMPOSE_FILE"] == ("docker-compose.yml:docker-compose.logs.yml:docker-compose.monitoring.yml:"
+                                   "docker-compose.override.yml")
+    assert (env["MAM_INSTALL_LOGS"], env["MAM_INSTALL_MONITORING"], env["MAM_INSTALL_SWAGGER"],
+            env["MAM_INSTALL_GPU"]) == ("1", "1", "1", "auto")
     override = (root / "docker-compose.override.yml").read_text()
     assert override.startswith("# Généré par scripts/install.sh") and '"127.0.0.1:9001:9001"' in override
     # Aucun secret dans la sortie du script.
@@ -137,7 +151,8 @@ def test_invalid_options_refused(repo, args, msg):
 
 def test_with_monitoring_implies_logs_and_keeps_consoles_local(repo, tmp_path):
     root = repo[0]
-    r = run(repo, "--no-start", "--with-monitoring", "--storage-root", str(tmp_path / "st"))
+    assert run(repo, "--no-start", "--no-logs", "--storage-root", str(tmp_path / "st")).returncode == 0
+    r = run(repo, "--no-start", "--with-monitoring")
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(root)
     assert env["COMPOSE_FILE"] == ("docker-compose.yml:docker-compose.logs.yml:docker-compose.monitoring.yml:"
@@ -158,3 +173,162 @@ def test_generated_configuration_publishes_only_the_api(repo, tmp_path):
                  for p in svc.get("ports", [])}
     assert ("api", "0.0.0.0", "8080") in published
     assert all(ip == "127.0.0.1" for s, ip, _ in published if s != "api"), published
+
+
+# --- Composants activés par défaut, désactivables, choix mémorisés ---------------------------------------
+
+def test_disabled_components_are_remembered_and_can_be_reenabled(repo, tmp_path):
+    root = repo[0]
+    r = run(repo, "--no-start", "--no-logs", "--no-swagger", "--no-gpu", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(root)
+    assert env["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.override.yml"   # --no-logs ⇒ sans supervision
+    assert env["API_DOCS_ENABLED"] == "false" and env["FFMPEG_NVENC"] == "off" and env["MAM_INSTALL_GPU"] == "off"
+    assert "kibana" not in (root / "docker-compose.override.yml").read_text()
+    assert run(repo, "--no-start").returncode == 0
+    assert env_of(root) == env, "réexécution sans option : choix précédents conservés"
+    assert run(repo, "--no-start", "--with-logs", "--with-swagger", "--with-gpu").returncode == 0
+    env = env_of(root)
+    assert env["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.logs.yml:docker-compose.override.yml"
+    assert env["API_DOCS_ENABLED"] == "true" and env["FFMPEG_NVENC"] == "auto"
+
+
+def test_no_monitoring_keeps_logs(repo, tmp_path):
+    assert run(repo, "--no-start", "--no-monitoring", "--storage-root", str(tmp_path / "st")).returncode == 0
+    assert env_of(repo[0])["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.logs.yml:docker-compose.override.yml"
+
+
+def test_invalid_remembered_choice_refused(repo, tmp_path):
+    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st")).returncode == 0
+    env_file = repo[0] / ".env"
+    env_file.write_text(env_file.read_text().replace("MAM_INSTALL_GPU=auto", "MAM_INSTALL_GPU=$(reboot)"))
+    r = run(repo, "--no-start")
+    assert r.returncode != 0 and "MAM_INSTALL_GPU invalide" in r.stderr
+
+
+# --- GPU NVIDIA ---------------------------------------------------------------------------------------------
+
+def tool(bin_dir, name, body):
+    f = bin_dir / name
+    f.write_text("#!/usr/bin/env bash\n" + body + "\n")
+    f.chmod(0o755)
+
+
+def gpu_env(repo, *, smi="ok", ctk=False, runtime=False, distro="debian", pci=True):
+    """Machine simulée : nvidia-smi (ok | error | absent), toolkit, runtime Docker, distribution, carte PCI."""
+    root, bin_dir, _, _ = repo
+    tmp = bin_dir.parent
+    calls = tmp / "sudo.log"
+    if smi == "ok":
+        tool(bin_dir, "fake-nvidia-smi", 'echo "NVIDIA RTX A2000, 550.120"')
+    elif smi == "error":
+        tool(bin_dir, "fake-nvidia-smi", 'echo "NVIDIA-SMI has failed because it couldn\'t communicate with the NVIDIA driver"; exit 9')
+    ctk_body = 'echo "nvidia-ctk $*" >> "$FAKE_STATE/../sudo.log"; [ "$1 $2" = "runtime configure" ] && touch "$FAKE_STATE/runtime"; exit 0'
+    if ctk:
+        tool(bin_dir, "fake-nvidia-ctk", ctk_body)
+    if runtime:
+        (tmp / "state" / "runtime").touch()
+    # sudo simulé : journalise ; « apt-get install » installe le faux nvidia-ctk ; n'exécute rien de réel.
+    tool(bin_dir, "sudo", f"""echo "sudo $*" >> "{calls}"; cat >/dev/null 2>&1 || true
+case "$*" in
+  *"install"*nvidia-container-toolkit*|*"pacman -S"*nvidia-container-toolkit*) printf '%s\\n' '#!/usr/bin/env bash' '{ctk_body}' > "{bin_dir}/fake-nvidia-ctk"; chmod +x "{bin_dir}/fake-nvidia-ctk" ;;
+  *fake-nvidia-ctk*) shift 0; exec "$@" ;;
+esac
+exit 0""")
+    tool(bin_dir, "curl", f'echo "curl $*" >> "{calls}"; echo "deb https://nvidia.github.io/libnvidia-container/stable/deb/\\$(ARCH) /"')
+    (tmp / "os-release").write_text({"debian": 'ID=debian\n', "ubuntu": 'ID=ubuntu\nID_LIKE=debian\n',
+                                     "arch": 'ID=cachyos\nID_LIKE=arch\n', "other": 'ID=gentoo\n'}[distro])
+    if pci:
+        dev = tmp / "pci" / "0000:01:00.0"
+        dev.mkdir(exist_ok=True)
+        (dev / "vendor").write_text("0x10de\n")
+        (dev / "class").write_text("0x030000\n")
+    return calls
+
+
+def sudo_calls(calls):
+    return calls.read_text() if calls.exists() else ""
+
+
+def test_gpu_absent_cpu_mode(repo, tmp_path):
+    calls = gpu_env(repo, smi="absent", pci=False)
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "aucun GPU NVIDIA détecté" in r.stdout and "ATTENTION" not in r.stdout.split("GPU NVIDIA")[1].split("[")[0]
+    assert "sudo" not in sudo_calls(calls) and env_of(repo[0])["FFMPEG_NVENC"] == "auto"
+
+
+def test_nvidia_card_without_driver_continues_in_cpu_mode(repo, tmp_path):
+    calls = gpu_env(repo, smi="absent", pci=True)
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "nvidia-smi absent (pilote non installé)" in r.stdout and "mode CPU" in r.stdout
+    assert "sudo" not in sudo_calls(calls), "le pilote n'est jamais installé par le script"
+
+
+def test_nvidia_smi_error_continues_in_cpu_mode(repo, tmp_path):
+    calls = gpu_env(repo, smi="error")
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "nvidia-smi en erreur" in r.stdout and "communicate with the NVIDIA driver" in r.stdout
+    assert "sudo" not in sudo_calls(calls)
+
+
+def test_gpu_already_configured_changes_nothing(repo, tmp_path):
+    calls = gpu_env(repo, ctk=True, runtime=True)
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "NVIDIA RTX A2000 — pilote 550.120" in r.stdout and "déjà configuré dans Docker" in r.stdout
+    assert sudo_calls(calls) == "", "idempotent : aucune installation ni redémarrage de Docker"
+
+
+@pytest.mark.parametrize("distro, installer", [("ubuntu", "apt-get install"), ("arch", "pacman -S --needed")])
+def test_gpu_detected_installs_and_configures_toolkit_once(repo, tmp_path, distro, installer):
+    calls = gpu_env(repo, distro=distro)
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    log = sudo_calls(calls)
+    assert installer in log and "nvidia-container-toolkit" in log
+    assert "nvidia-ctk runtime configure --runtime=docker" in log and "systemctl restart docker" in log
+    assert "runtime NVIDIA configuré dans Docker" in r.stdout
+    calls.unlink()
+    r = run(repo, "--no-start", "--yes")
+    assert r.returncode == 0 and sudo_calls(calls) == "" and "déjà configuré" in r.stdout
+
+
+def test_toolkit_installed_but_runtime_not_configured_only_configures(repo, tmp_path):
+    calls = gpu_env(repo, ctk=True)
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    log = sudo_calls(calls)
+    assert "install" not in log and "runtime configure" in log and "systemctl restart docker" in log
+
+
+def test_unsupported_distribution_leaves_gpu_config_untouched(repo, tmp_path):
+    calls = gpu_env(repo, distro="other")
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "distribution non prise en charge" in r.stdout and "nvidia-ctk runtime configure" in r.stdout  # marche à suivre
+    assert sudo_calls(calls) == ""
+
+
+def test_non_interactive_without_yes_does_not_touch_system(repo, tmp_path):
+    calls = gpu_env(repo)
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "non interactive sans --yes : mode CPU" in r.stdout and sudo_calls(calls) == ""
+
+
+def test_no_gpu_skips_detection(repo, tmp_path):
+    calls = gpu_env(repo)
+    r = run(repo, "--no-start", "--yes", "--no-gpu", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0 and "--no-gpu" in r.stdout and sudo_calls(calls) == ""
+    assert env_of(repo[0])["FFMPEG_NVENC"] == "off"
+
+
+def test_check_reports_gpu_without_changes(repo):
+    calls = gpu_env(repo)
+    r = run(repo, "--check", "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "NVIDIA RTX A2000" in r.stdout and "sera installé" in r.stdout
+    assert sudo_calls(calls) == "" and not (repo[0] / ".env").exists()
