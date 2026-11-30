@@ -295,7 +295,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
           h('p', {}, h('strong', {}, r.ok ? 'Configuration valide.' : 'Configuration à corriger avant de recevoir un flux.')),
           h('ul', {}, r.checks.map((c) => h('li', { class: `check-${c.status}` }, icon(CHECK_ICONS[c.status][0], { size: 15 }), ' ',
             h('strong', {}, `${c.label} : `), c.message))),
-          r.address ? h('p', {}, 'Adresse pour l’émetteur : ', h('code', {}, r.address)) : null));
+          r.address ? h('p', {}, 'Adresse pour l’émetteur : ', h('code', {}, r.address)) : null,
+          r.address_note ? h('p', { class: 'notice notice-warn', role: 'note' }, r.address_note) : null));
         announce(r.ok ? 'Configuration valide.' : 'Configuration à corriger.');
       } catch (err) {
         if (err.fields) showErrors(err.fields, 'Configuration refusée');
@@ -443,7 +444,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
       const addr = h('input', { type: 'text', readonly: true, value: s.address, id: `addr-${s.id}`, class: 'mono', 'aria-describedby': `addr-${s.id}-help` });
       details = [h('div', { class: 'field' }, h('label', { for: addr.id }, 'Adresse à saisir dans l’émetteur (mode caller)'),
         h('div', { class: 'input-row' }, addr, copyButton(addr)),
-        h('p', { class: 'help', id: `addr-${s.id}-help` }, `Phrase secrète ${s.secret_set ? 'définie (masquée, à demander à un administrateur)' : 'absente'}.`)),
+        h('p', { class: 'help', id: `addr-${s.id}-help` }, `Phrase secrète ${s.secret_set ? 'définie (masquée, à demander à un administrateur)' : 'absente'}.`,
+          s.address_note ? [' ', h('strong', {}, s.address_note)] : null)),
       h('dl', { class: 'meta compact' },
         h('dt', {}, 'Port'), h('dd', {}, `${s.listen_port}/${(s.transport || 'udp').toUpperCase()}`),
         h('dt', {}, 'Latence'), h('dd', {}, `${s.config.latency_ms} ms`),

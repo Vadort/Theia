@@ -23,6 +23,7 @@ from mam.api.deps import audit_event, get_db, require_admin, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
 from mam.ingest import HEARTBEAT_KEY
+from mam.ingest.announce import announce_host, announce_note
 from mam.ingest.connectors import ConfigError, get_connector, port_range, protocols
 from mam.models import Asset, Folder, IngestRecording, IngestSource, Storage
 from mam.storages.spec import SpecError, validate_subdir
@@ -99,6 +100,7 @@ class SourceTestOut(BaseModel):
     ok: bool = Field(description="aucune vérification en erreur")
     checks: list[TestCheck]
     address: str | None = Field(None, description="adresse à saisir dans l'émetteur (sans la phrase secrète)")
+    address_note: str | None = Field(None, description="avertissement si l'adresse risque de ne pas être joignable")
 
 
 class SourceOut(BaseModel):
@@ -117,6 +119,7 @@ class SourceOut(BaseModel):
     config: dict | None = None
     secret_set: bool | None = None
     address: str | None = Field(None, description="adresse à saisir dans l'émetteur (sans la phrase secrète)")
+    address_note: str | None = Field(None, description="avertissement si l'adresse risque de ne pas être joignable")
     max_duration_seconds: int | None = None
     max_bytes: int | None = None
     storage_id: uuid.UUID | None = None
@@ -188,11 +191,14 @@ def _rights(db: Session, principal: Principal):
     return lambda folder_id: rights.get(folder_id, frozenset())
 
 
-def _host(request: Request) -> str:
-    return get_settings().ingest_public_host or (request.url.hostname or "IP_DU_SERVEUR")
+def _host(request: Request) -> tuple[str, str | None]:
+    """(hôte annoncé aux émetteurs, avertissement éventuel) — recalculé à chaque requête."""
+    settings = get_settings()
+    host, origin = announce_host(settings.ingest_public_host, settings.ingest_bind, request.url.hostname)
+    return host, announce_note(settings.ingest_bind, origin)
 
 
-def _source_out(db: Session, s: IngestSource, rights: frozenset, admin: bool, online: bool, host: str) -> SourceOut:
+def _source_out(db: Session, s: IngestSource, rights: frozenset, admin: bool, online: bool, host: tuple[str, str | None]) -> SourceOut:
     connector = get_connector(s.protocol)
     out = SourceOut(id=s.id, name=s.name, protocol=s.protocol, protocol_label=connector.label, enabled=s.enabled,
                     folder_id=s.folder_id, state=s.state if (online or not s.enabled) else "offline",
@@ -204,7 +210,8 @@ def _source_out(db: Session, s: IngestSource, rights: frozenset, admin: bool, on
     if admin or Right.UPLOAD in rights:
         out.listen_port, out.transport, out.config = s.listen_port, connector.transport, dict(s.config or {})
         out.secret_set = bool(s.secret)
-        out.address = connector.address_hint(host, s.listen_port, s.config or {})
+        out.address = connector.address_hint(host[0], s.listen_port, s.config or {})
+        out.address_note = host[1]
         out.max_duration_seconds, out.max_bytes = s.max_duration_seconds, s.max_bytes
         out.storage_id, out.storage_subdir = s.storage_id, s.storage_subdir
     out.current_recording_id = db.scalar(select(IngestRecording.id).where(
@@ -427,8 +434,9 @@ def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Dep
         checks.append(TestCheck(key="listen", label="Écoute actuelle", status="warning",
                                 message=source.state_message or "erreur d'écoute : enregistrer ou redémarrer l'écoute"))
     connector = get_connector(body.protocol)
+    host, note = _host(request)
     return SourceTestOut(ok=all(c.status != "error" for c in checks), checks=checks,
-                         address=connector.address_hint(_host(request), cfg.listen_port, cfg.config))
+                         address=connector.address_hint(host, cfg.listen_port, cfg.config), address_note=note)
 
 
 @router.post("/sources/{source_id}/restart", response_model=SourceOut)

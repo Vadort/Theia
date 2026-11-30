@@ -116,8 +116,10 @@ class Settings:
     ingest_max_bytes: int = field(default_factory=lambda: int(_env("INGEST_MAX_BYTES", "0")))
     ingest_min_free_bytes: int = field(default_factory=lambda: int(_env("INGEST_MIN_FREE_BYTES", str(2 * 1024 ** 3))))
     ingest_poll_seconds: float = field(default_factory=lambda: float(_env("INGEST_POLL_SECONDS", "3")))
-    # Adresse donnée aux émetteurs dans l'interface (IP ou nom du serveur) ; vide : nom de l'hôte de la page
+    # Adresse donnée aux émetteurs dans l'interface (IP ou nom du serveur) ; vide : détection automatique
+    # (IP de INGEST_BIND si précise, sinon hôte de la page) — voir mam/ingest/announce.py
     ingest_public_host: str = field(default_factory=lambda: _env("INGEST_PUBLIC_HOST"))
+    ingest_bind: str = field(default_factory=lambda: _env("INGEST_BIND"))
 
 
 def get_settings() -> Settings:
