@@ -1,7 +1,6 @@
 """MXL (bêta) : débit mesuré, état des flux, aperçu image, enregistrement depuis la page MXL (démarrage, arrêt,
 états, doubles clics et demandes concurrentes, droits), page Ingest réservée à SRT ; puis un essai réel complet
 (écrivain MXL → démarrage par l'API → enregistrement → arrêt → média vérifié)."""
-import base64
 import json
 import os
 import shutil
@@ -94,46 +93,6 @@ def test_flows_state_and_measured_exposed(ctx, root, admin):
 
 # --- Aperçu ------------------------------------------------------------------------------------------------------
 
-def test_preview_requested_then_served(ctx, root, admin):
-    client, _, _, queue = ctx
-    h, _ = admin
-    vid = str(uuid.uuid4())
-    r = client.get(f"/mxl/flows/{vid}/preview", headers=h)
-    assert r.status_code == 404 and "préparation" in r.json()["detail"] and queue.r.exists(mxl.PREVIEW_WANT + vid)
-    queue.r.set(mxl.PREVIEW_IMG + vid, json.dumps({"at": "t", "error": "aperçu indisponible : SDK absent"}))
-    assert "SDK absent" in client.get(f"/mxl/flows/{vid}/preview", headers=h).json()["detail"]
-    queue.r.set(mxl.PREVIEW_IMG + vid, json.dumps({"at": "t", "jpeg": base64.b64encode(b"\xff\xd8jpeg").decode()}))
-    r = client.get(f"/mxl/flows/{vid}/preview", headers=h)
-    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content == b"\xff\xd8jpeg"
-    assert r.headers["cache-control"] == "no-store"
-    assert client.get("/mxl/flows/pas-un-uuid/preview", headers=h).status_code == 404
-
-
-def test_recorder_preview_only_when_wanted(ctx, root, monkeypatch):
-    _, storage, Session, queue = ctx
-    monkeypatch.setenv("INGEST_WORK_ROOT", str(root.parent / "work"))
-    os.makedirs(root.parent / "work")
-    vid = make_flow(str(root), "Cam")
-    rec = Recorder(Session, storage, queue, get_settings(), free_bytes=lambda: 10 ** 12, require_mount=False)
-    calls = []
-    monkeypatch.setattr(mxl, "capabilities", lambda *a, **k: {"available": True, "reason": None})
-
-    def fake_run(args, **kw):
-        calls.append(args)
-        with open(args[-1].split("=", 1)[1], "wb") as f:
-            f.write(b"\xff\xd8image")
-        return subprocess.CompletedProcess(args, 0, "", "")
-    import mam.ingest.recorder as recmod
-    monkeypatch.setattr(recmod.subprocess, "run", fake_run)
-    rec._mxl_previews(mxl, {str(root): {"flows": {vid: {}}}})
-    assert calls == []                                                               # aucun écran : rien capturé
-    queue.r.set(mxl.PREVIEW_WANT + vid, "1", ex=20)
-    rec._mxl_previews(mxl, {str(root): {"flows": {vid: {}}}})
-    assert len(calls) == 1 and "mxlsrc" in calls[0] and f"video-flow-id={vid}" in calls[0]
-    assert base64.b64decode(json.loads(queue.r.get(mxl.PREVIEW_IMG + vid))["jpeg"]) == b"\xff\xd8image"
-    assert not [f for f in os.listdir(root.parent / "work") if f.startswith(".apercu")]   # fichier temporaire retiré
-
-
 # --- Enregistrement depuis la page MXL -----------------------------------------------------------------------------
 
 def test_start_stop_restart_states_and_conflicts(ctx, root, admin):
@@ -216,7 +175,7 @@ def test_recording_admin_only(ctx, root, admin):
     h = {"Authorization": f"Bearer {tok}"}
     vid = make_flow(str(root), "Cam")
     for method, path, kw in (("get", "/mxl/recordings", {}), ("post", "/mxl/recordings", {"json": {"video_flow_id": vid, "folder_id": folder}}),
-                             ("post", f"/mxl/recordings/{uuid.uuid4()}/stop", {}), ("get", f"/mxl/flows/{vid}/preview", {})):
+                             ("post", f"/mxl/recordings/{uuid.uuid4()}/stop", {}), ("post", f"/mxl/flows/{vid}/live", {})):
         assert getattr(client, method)(path, headers=h, **kw).status_code == 403, path
         assert getattr(client, method)(path, **kw).status_code == 401, path
 
@@ -305,11 +264,13 @@ def test_real_record_from_mxl_page(ctx, admin, tmp_path, monkeypatch):
     finally:
         subprocess.run([script, "stop"], capture_output=True)
         subprocess.run(["docker", "rm", "-f", reader], capture_output=True)
+        subprocess.run(["docker", "run", "--rm", "--user", "0", "--entrypoint", "sh", "-v", f"{dom}:/d", MXL_IMAGE, "-c",
+                        "rm -rf /d/*"], capture_output=True)                # flux écrits en root par le conteneur
 
 
-def test_flows_of_other_domain_measured_and_previewable(ctx, root, admin, monkeypatch):
+def test_flows_of_other_domain_measured_not_recordable(ctx, root, admin, monkeypatch):
     """Domaine `test` (scripts/mxl-test-source.sh --domain test) alors que Theia utilise la racine : ses flux sont
-    mesurés (débit, dernière écriture) et ont un aperçu ; seul l'enregistrement est réservé au domaine utilisé."""
+    mesurés (débit, dernière écriture) ; seul l'enregistrement est réservé au domaine utilisé."""
     client, storage, Session, queue = ctx
     h, folder = admin
     (root / "test").mkdir()
@@ -330,20 +291,5 @@ def test_flows_of_other_domain_measured_and_previewable(ctx, root, admin, monkey
     flows = client.get("/mxl/flows", headers=h, params={"domain": "test"}).json()
     assert flows["live_at"] and flows["flows"][0]["measured"]["last_write"]      # mesures d'un autre domaine
     assert flows["flows"][0]["measured"]["grain_rate"] is not None
-    queue.r.set(mxl.PREVIEW_WANT + vid, "1", ex=20)
-    shots = []
-    monkeypatch.setattr(mxl, "capabilities", lambda *a, **k: {"available": True, "reason": None})
-    import mam.ingest.recorder as recmod
-
-    def fake_run(args, **kw):
-        shots.append(args)
-        with open(args[-1].split("=", 1)[1], "wb") as f:
-            f.write(b"\xff\xd8x")
-        return subprocess.CompletedProcess(args, 0, "", "")
-    monkeypatch.setattr(recmod.subprocess, "run", fake_run)
-    os.makedirs(get_settings().ingest_work_root, exist_ok=True)
-    rec._mxl_info_at = 0
-    rec.sync_workers()
-    assert shots and f"domain={root / 'test'}" in shots[0]                      # aperçu dans le bon domaine
     r = client.post("/mxl/recordings", headers=h, json={"video_flow_id": vid, "folder_id": folder})
     assert r.status_code == 422 and "domaine actif" in r.json()["detail"][0]["msg"]   # pas enregistrable ici

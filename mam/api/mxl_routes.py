@@ -5,22 +5,28 @@ enregistre la demande (app_settings « mxl »), l'ingest l'applique à sa boucle
 le domaine réellement utilisé (Redis, mam.ingest.mxl.STATE_KEY). Aucun écrit dans les domaines : la racine est
 montée en lecture seule ; Theia ne crée ni ne modifie de domaine ou de flux."""
 import json
+import re
 import uuid
+from urllib.parse import quote
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 import redis
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.api.deps import audit_event, get_db, require_admin
+from mam import live
 from mam.api.ingest_routes import field_error, ingest_capabilities, service_online
+from mam.api.media_routes import _stream, media_principal
 from mam.auth import Principal
 from mam.ingest import mxl
 from mam.models import AppSetting, IngestRecording, IngestSource
 from mam.queue import TaskQueue, get_queue
+from mam.storage import S3Storage, get_storage
 
 router = APIRouter(prefix="/mxl", tags=["MXL (bêta)"])
 
@@ -174,25 +180,142 @@ def get_flows(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, D
     return FlowsOut(domain=rel, readable=found["readable"], error=found["error"], live_at=live_at, flows=flows)
 
 
-@router.get("/flows/{flow_id}/preview", responses={200: {"content": {"image/jpeg": {}}}, 404: {}})
-def flow_preview(flow_id: str, db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-                 _: Annotated[Principal, Depends(require_admin)]):
-    """Aperçu image (JPEG 480 px) d'un flux vidéo (tout domaine de la racine), capturé par le service d'ingest toutes les 5 s
-    tant qu'un écran le demande. 404 avec la raison tant qu'aucune image n'est disponible (en préparation, flux
-    inactif, SDK absent). Ce n'est pas une vidéo : aperçu vidéo pendant un enregistrement (proxy en direct)."""
-    if mxl._uuid(flow_id) != flow_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "flux inconnu")
+class LiveOut(BaseModel):
+    session_id: str
+    flow_id: str
+    state: Literal["starting", "live", "ended", "error"] = Field(
+        description="starting : démarrage (premiers segments dans quelques secondes) ; live ; ended : arrêtée (plus de "
+                    "spectateur, durée maximale) ; error : raison dans error")
+    error: str | None = None
+    segments: int = 0
+
+
+def _live_state(q: TaskQueue, sid: str) -> dict:
+    if not re.fullmatch(r"[0-9a-f]{32}", sid):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "lecture inconnue")
     try:
-        q.r.set(mxl.PREVIEW_WANT + flow_id, "1", ex=20)
-        raw = q.r.get(mxl.PREVIEW_IMG + flow_id)
+        raw = q.r.get(mxl.LIVE_STATE + sid)
     except redis.RedisError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "file de tâches (Redis) injoignable") from exc
-    value = json.loads(raw) if raw else {}
-    if not value.get("jpeg"):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, value.get("error") or "aperçu en préparation (quelques secondes)")
-    import base64
-    return Response(base64.b64decode(value["jpeg"]), media_type="image/jpeg",
-                    headers={"Cache-Control": "no-store", "X-Preview-At": value.get("at", "")})
+    if not raw:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "lecture inconnue ou expirée")
+    return json.loads(raw)
+
+
+def _live_out(sid: str, st: dict) -> LiveOut:
+    return LiveOut(session_id=sid, flow_id=st.get("flow_id", ""), state=st.get("state", "starting"), error=st.get("error"),
+                   segments=len(st.get("durations") or []))
+
+
+def _keepalive(q: TaskQueue, sid: str, st: dict) -> None:
+    """Un lecteur regarde encore : la session reste demandée (sinon arrêtée LIVE_KEEPALIVE s après)."""
+    if st.get("state") in ("starting", "live"):
+        try:
+            raw = q.r.get(mxl.LIVE_WANT + st.get("flow_id", ""))
+            if raw and json.loads(raw).get("session") == sid:
+                q.r.expire(mxl.LIVE_WANT + st["flow_id"], mxl.LIVE_KEEPALIVE)
+        except redis.RedisError:
+            pass
+
+
+@router.post("/flows/{flow_id}/live", response_model=LiveOut, status_code=status.HTTP_201_CREATED)
+def start_live(flow_id: str, db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
+               admin: Annotated[Principal, Depends(require_admin)],
+               domain: Annotated[str | None, Query(max_length=130, description="domaine (relatif, « / » : racine) ; défaut : domaine demandé")] = None) -> LiveOut:
+    """« Regarder en direct » : vraie vidéo du flux (H.264 360 lignes, sans son, quelques secondes de retard),
+    produite par le service d'ingest tant qu'un lecteur la regarde (10 min au plus, 2 lectures simultanées au plus).
+    Plusieurs écrans sur le même flux partagent la même lecture. 409 si le flux n'a pas d'écrivain."""
+    if mxl._uuid(flow_id) != flow_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "flux inconnu")
+    rel = mxl.requested(db)["domain"] if domain is None else domain.strip().strip("/")
+    try:
+        path = mxl.domain_path(rel)
+    except ValueError as exc:
+        raise field_error(["domain"], str(exc)) from exc
+    flow = next((f for f in mxl.discover(path)["flows"] if f["id"] == flow_id), None)
+    if flow is None or flow["kind"] != "video":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "flux vidéo introuvable dans ce domaine")
+    if not flow["active"]:
+        raise HTTPException(status.HTTP_409_CONFLICT, "flux arrêté : aucun écrivain, rien à regarder")
+    try:
+        raw = q.r.get(mxl.LIVE_WANT + flow_id)
+        current = json.loads(raw) if raw else None
+        if current and current.get("path") == path:          # déjà regardé : même lecture (pas de second encodage)
+            st = json.loads(q.r.get(mxl.LIVE_STATE + current["session"]) or "{}")
+            if st.get("state") in ("starting", "live", None):
+                q.r.expire(mxl.LIVE_WANT + flow_id, mxl.LIVE_KEEPALIVE)
+                return _live_out(current["session"], st or {"flow_id": flow_id, "state": "starting"})
+        others = sum(1 for _ in q.r.scan_iter(f"{mxl.LIVE_WANT}*", count=50))
+        if others >= mxl.LIVE_MAX_SESSIONS and not current:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{mxl.LIVE_MAX_SESSIONS} lectures en direct au plus en même temps : "
+                                                          "en fermer une (elles s'arrêtent seules 30 s après la fermeture du lecteur)")
+        sid = uuid.uuid4().hex
+        st = {"flow_id": flow_id, "state": "starting", "error": None, "durations": []}
+        q.r.set(mxl.LIVE_STATE + sid, json.dumps(st), ex=3600)
+        q.r.set(mxl.LIVE_WANT + flow_id, json.dumps({"session": sid, "path": path, "by": str(admin.user.id)}), ex=mxl.LIVE_KEEPALIVE)
+    except redis.RedisError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "file de tâches (Redis) injoignable") from exc
+    return _live_out(sid, st)
+
+
+@router.get("/live/{session_id}", response_model=LiveOut)
+def live_status(session_id: str, q: Annotated[TaskQueue, Depends(get_queue)],
+                _: Annotated[Principal, Depends(require_admin)]) -> LiveOut:
+    """État d'une lecture en direct (et maintien tant qu'un écran la consulte)."""
+    st = _live_state(q, session_id)
+    _keepalive(q, session_id, st)
+    return _live_out(session_id, st)
+
+
+@router.delete("/live/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+def stop_live(session_id: str, q: Annotated[TaskQueue, Depends(get_queue)],
+              _: Annotated[Principal, Depends(require_admin)]) -> Response:
+    """Ferme le lecteur : la lecture s'arrête (le service d'ingest libère l'encodage et supprime les segments)."""
+    st = _live_state(q, session_id)
+    try:
+        raw = q.r.get(mxl.LIVE_WANT + st.get("flow_id", ""))
+        if raw and json.loads(raw).get("session") == session_id:
+            q.r.delete(mxl.LIVE_WANT + st["flow_id"])
+    except redis.RedisError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "file de tâches (Redis) injoignable") from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _media_admin(principal: Principal) -> None:
+    if not principal.user.is_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "réservé aux administrateurs")
+
+
+@router.get("/live/{session_id}/index.m3u8")
+def live_playlist(session_id: str, q: Annotated[TaskQueue, Depends(get_queue)],
+                  principal: Annotated[Principal, Depends(media_principal)],
+                  access: Annotated[str | None, Query(max_length=128)] = None) -> Response:
+    """Liste HLS (fMP4) de la lecture en direct : segments publiés ; ENDLIST quand elle est arrêtée. Jamais en cache."""
+    _media_admin(principal)
+    st = _live_state(q, session_id)
+    _keepalive(q, session_id, st)
+    text = live.build_playlist(list(st.get("durations") or []), ended=st.get("state") in ("ended", "error"))
+    if access:
+        suffix = "?access=" + quote(access, safe="")
+        text = re.sub(r"^(seg_\d{5}\.m4s)$", lambda m: m.group(1) + suffix, text, flags=re.M)
+        text = text.replace(f'URI="{live.INIT}"', f'URI="{live.INIT}{suffix}"')
+    return Response(text, media_type="application/vnd.apple.mpegurl",
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/live/{session_id}/{name}", response_class=StreamingResponse)
+def live_segment(session_id: str, name: str, request: Request, q: Annotated[TaskQueue, Depends(get_queue)],
+                 storage: Annotated[S3Storage, Depends(get_storage)],
+                 principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
+    """Segment d'initialisation ou segment publié de la lecture en direct."""
+    _media_admin(principal)
+    st = _live_state(q, session_id)
+    if name == live.INIT and st.get("durations"):
+        return _stream(request, storage, mxl.live_key(session_id, live.INIT), "video/mp4")
+    m = live.SEGMENT_RE.match(name)
+    if m is None or int(m.group(1)) >= len(st.get("durations") or []):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "segment inconnu")
+    return _stream(request, storage, mxl.live_key(session_id, name), "video/iso.segment")
 
 
 def _change(db: Session, q: TaskQueue, admin: Principal, rel: str, action: str) -> MxlStatusOut:

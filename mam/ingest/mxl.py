@@ -416,9 +416,6 @@ def flow_live_info(path: str, flow_ids: list[str], run=subprocess.run) -> dict:
     return out
 
 
-PREVIEW_WANT = "mam:mxl:preview:want:"      # + id du flux : aperçu demandé par un écran ouvert (TTL court)
-PREVIEW_IMG = "mam:mxl:preview:img:"        # + id du flux : dernière image JPEG (base64) ou erreur
-PREVIEW_EVERY = 5.0                         # secondes entre deux images d'un même flux
 STALE_SECONDS = 3.0                         # écrivain présent mais plus aucune écriture : interruption
 
 
@@ -447,12 +444,40 @@ def measure(prev: dict | None, head: int | None, at: float, size: int | None, hi
     return out
 
 
-def snapshot_args(path: str, flow_id: str, out: str) -> list[str]:
-    """Une image JPEG 480 px du flux vidéo (GStreamer, arguments séparés, sans shell)."""
+# --- Lecture vidéo en direct d'un flux (aperçu, sans enregistrement) ----------------------------------------------
+# Session à la demande : le service d'ingest (SDK) lit le flux vidéo avec GStreamer, l'encode en H.264 basse
+# définition (360 lignes, sans son) et FFmpeg le découpe en HLS fMP4 (segments de 2 s, comme le proxy en direct) ;
+# les segments vont dans le stockage objet (live/mxl-<session>/) et l'API les sert au lecteur du proxy en direct.
+# Arrêt : lecteur fermé, plus de spectateur depuis LIVE_KEEPALIVE s, ou LIVE_MAX_SECONDS atteint ; 2 au plus.
+LIVE_WANT = "mam:mxl:live:want:"            # + id du flux : {session, path} tant qu'un lecteur le regarde
+LIVE_STATE = "mam:mxl:live:state:"          # + session : {flow_id, state, durations, error, started_at}
+LIVE_KEEPALIVE = 30
+LIVE_MAX_SECONDS = 600
+LIVE_MAX_SESSIONS = 2
+LIVE_CODECS = "avc1.42E01F"                 # H.264 Constrained Baseline (x264 ultrafast), vidéo seule
+
+
+def live_key(session: str, name: str) -> str:
+    return f"live/mxl-{session}/{name}"
+
+
+def live_feeder_args(path: str, flow_id: str) -> list[str]:
+    """GStreamer (arguments séparés, sans shell) : flux vidéo MXL → H.264 360 lignes temps réel → MPEG-TS."""
     s = get_settings()
-    return [s.mxl_gst_launch, "-q", "mxlsrc", f"video-flow-id={flow_id}", f"domain={path}", "num-buffers=1", "!",
-            "videoconvert", "!", "videoscale", "!", "video/x-raw,width=480,pixel-aspect-ratio=1/1", "!",
-            "jpegenc", "quality=75", "!", "filesink", f"location={out}"]
+    return [s.mxl_gst_launch, "-q", "mxlsrc", f"video-flow-id={flow_id}", f"domain={path}", "!", "queue", "!",
+            "videoconvert", "!", "videoscale", "!", "video/x-raw,height=360,pixel-aspect-ratio=1/1", "!",
+            "x264enc", "speed-preset=ultrafast", "tune=zerolatency", "key-int-max=50", "bitrate=800", "!",
+            "h264parse", "config-interval=-1", "!", "mpegtsmux", "!", "fdsink", "fd=1", "sync=false"]
+
+
+def live_hls_args(out_dir: str) -> list[str]:
+    """FFmpeg : MPEG-TS sur l'entrée standard → HLS fMP4 (init.mp4 + segments de 2 s, liste « EVENT »)."""
+    from mam import live
+    return ["ffmpeg", "-nostdin", "-v", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0", "-c", "copy",
+            "-f", "hls", "-hls_time", str(live.SEGMENT_SECONDS), "-hls_playlist_type", "event",
+            "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", live.INIT,
+            "-hls_flags", "independent_segments+temp_file",
+            "-hls_segment_filename", f"{out_dir}/seg_%05d.m4s", f"{out_dir}/{live.PLAYLIST}"]
 
 
 register(MxlConnector())

@@ -47,9 +47,9 @@ export function startIndex(playlist, { atLiveEdge = true } = {}) {
 }
 
 /** API Media Source disponible dans ce navigateur pour ce format, ou null (lecture impossible). */
-export function mediaSourceFor(win = globalThis) {
+export function mediaSourceFor(win = globalThis, type = LIVE_TYPE) {
   const MS = win.ManagedMediaSource || win.MediaSource;
-  if (!MS || typeof MS.isTypeSupported !== 'function' || !MS.isTypeSupported(LIVE_TYPE)) return null;
+  if (!MS || typeof MS.isTypeSupported !== 'function' || !MS.isTypeSupported(type)) return null;
   return { MS, managed: Boolean(win.ManagedMediaSource && MS === win.ManagedMediaSource) };
 }
 
@@ -58,8 +58,9 @@ export function mediaSourceFor(win = globalThis) {
  * `onStatus({ state, latency, segments, message })` : state = loading | live | ended | replaced | waiting | error | unsupported.
  * Renvoie { destroy(), goLive() }.
  */
-export function createLivePlayer({ video, playlistUrl, onStatus = () => {}, atLiveEdge = true, fetchImpl = globalThis.fetch.bind(globalThis) }) {
-  const support = mediaSourceFor();
+export function createLivePlayer({ video, playlistUrl, onStatus = () => {}, atLiveEdge = true, fetchImpl = globalThis.fetch.bind(globalThis),
+  type = LIVE_TYPE }) {
+  const support = mediaSourceFor(globalThis, type);         // type : vidéo + audio (proxy en direct) ou vidéo seule (MXL)
   const abort = new AbortController();
   let stopped = false;
   let timer = null;
@@ -187,7 +188,7 @@ export function createLivePlayer({ video, playlistUrl, onStatus = () => {}, atLi
   ms.addEventListener('sourceopen', () => {
     if (stopped || sb) return;
     try {
-      sb = ms.addSourceBuffer(LIVE_TYPE);
+      sb = ms.addSourceBuffer(type);
       sb.mode = 'segments';
     } catch (err) {
       onStatus({ state: 'unsupported', message: `Lecture impossible dans ce navigateur : ${err.message}` });

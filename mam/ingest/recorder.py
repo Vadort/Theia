@@ -668,7 +668,8 @@ class Recorder:
             self._mxl_prev = {fid: m for d in domains.values() for fid, m in d.pop("_keep").items()}
             info = {"at": utcnow().isoformat(), "domains": domains,
                     "path": path, "flows": domains.get(path, {}).get("flows", {})}       # compatibilité
-            self._mxl_previews(mxl, domains)
+        if status == "ok":
+            self._mxl_live_tick(mxl)
         try:
             self.queue.r.set(mxl.STATE_KEY, json.dumps(state), ex=60)
             if info is not None:
@@ -704,43 +705,138 @@ class Recorder:
             out[fid] = {**f, "measured": m} if m is not None else f
         return {"path": path, "at": utcnow().isoformat(), "flows": out, "_keep": keep}
 
-    def _mxl_previews(self, mxl, domains: dict) -> None:
-        """Aperçu image des flux vidéo affichés à l'écran (demandés par l'API, 2 au plus), toutes les 5 s : une image
-        JPEG capturée avec le SDK (GStreamer mxlsrc). Rien n'est capturé sans écran ouvert."""
+    # --- Lecture vidéo en direct d'un flux MXL (aperçu sans enregistrement, mam.ingest.mxl.LIVE_*) -------------
+    def _mxl_live_tick(self, mxl) -> None:
+        """Démarre les lectures demandées (2 au plus), publie leurs segments, arrête celles sans spectateur, trop
+        longues ou en erreur. Rien ne tourne sans lecteur ouvert."""
+        sessions = self.__dict__.setdefault("_mxl_live", {})
         try:
-            wanted = [k[len(mxl.PREVIEW_WANT):] for k in self.queue.r.scan_iter(f"{mxl.PREVIEW_WANT}*", count=50)][:2]
+            wanted = {}
+            for key in self.queue.r.scan_iter(f"{mxl.LIVE_WANT}*", count=50):
+                raw = self.queue.r.get(key)
+                if raw:
+                    wanted[key[len(mxl.LIVE_WANT):]] = json.loads(raw)
         except Exception:
             return
-        for fid in wanted:
-            path = next((p for p, d in domains.items() if fid in d["flows"]), None)   # domaine qui contient le flux
-            if path is None or mxl._uuid(fid) != fid:
-                continue
-            ok, why = mxl.capabilities()["available"], mxl.capabilities()["reason"]
-            out = os.path.join(self.settings.ingest_work_root, f".apercu-{fid}.jpg")
-            value = {"at": utcnow().isoformat()}
-            if not ok:
-                value["error"] = f"aperçu indisponible : {why}"
+        now = time.monotonic()
+        for sid, sess in list(sessions.items()):
+            w = wanted.get(sess["fid"])
+            code = sess["feeder"].poll(), sess["ff"].poll()
+            if not w or w.get("session") != sid:
+                self._mxl_live_stop(mxl, sid, "ended", None)                    # plus de spectateur
+            elif now - sess["started"] > mxl.LIVE_MAX_SECONDS:
+                self._mxl_live_stop(mxl, sid, "ended", f"durée maximale atteinte ({mxl.LIVE_MAX_SECONDS // 60} min) : relancer la lecture")
+                self.queue.r.delete(mxl.LIVE_WANT + sess["fid"])
+            elif code[0] is not None or code[1] is not None:
+                self._mxl_live_publish(mxl, sid)                                 # derniers segments éventuels
+                self._mxl_live_stop(mxl, sid, "error", self._mxl_live_error(sess) or "lecture du flux interrompue (écrivain arrêté ?)")
             else:
-                try:
-                    r = subprocess.run(mxl.snapshot_args(path, fid, out), capture_output=True, text=True, timeout=10)
-                    if r.returncode == 0 and os.path.getsize(out) > 0:
-                        with open(out, "rb") as f:
-                            value["jpeg"] = base64.b64encode(f.read()).decode()
-                    else:
-                        value["error"] = "aperçu impossible : " + (" ".join(r.stderr.split())[:200] or f"code {r.returncode}")
-                except (OSError, subprocess.TimeoutExpired) as exc:
-                    value["error"] = f"aperçu impossible : {type(exc).__name__}"
-                finally:
-                    try:
-                        os.remove(out)
-                    except OSError:
-                        pass
+                self._mxl_live_publish(mxl, sid)
+        for fid, w in wanted.items():
+            sid = w.get("session")
+            if not sid or sid in sessions or mxl._uuid(fid) != fid or not re.fullmatch(r"[0-9a-f]{32}", sid):
+                continue
             try:
-                self.queue.r.set(mxl.PREVIEW_IMG + fid, json.dumps(value), ex=30)
+                st = json.loads(self.queue.r.get(mxl.LIVE_STATE + sid) or "{}")
+            except Exception:
+                continue
+            if st.get("state") in ("ended", "error"):
+                continue                                                         # session terminée : pas relancée
+            path, base = str(w.get("path") or ""), mxl.root()
+            if not base or not (path == base or path.startswith(base + "/")) or ".." in path.split("/"):
+                self._mxl_live_state(mxl, sid, fid, "error", "domaine invalide")
+                continue
+            if len(sessions) >= mxl.LIVE_MAX_SESSIONS:
+                self._mxl_live_state(mxl, sid, fid, "error", f"{mxl.LIVE_MAX_SESSIONS} lectures en direct au plus en même temps : en fermer une")
+                continue
+            caps = mxl.capabilities()
+            if not caps["available"]:
+                self._mxl_live_state(mxl, sid, fid, "error", f"lecture en direct indisponible : {caps['reason']}")
+                continue
+            work = os.path.join(self.settings.ingest_work_root, f".mxl-live-{sid}")
+            try:
+                os.makedirs(work, exist_ok=True)
+                ferr, herr = open(os.path.join(work, "gst.err"), "wb"), open(os.path.join(work, "ffmpeg.err"), "wb")
+                spawn = getattr(self, "_mxl_live_spawn", subprocess.Popen)
+                feeder = spawn(mxl.live_feeder_args(path, fid), stdout=subprocess.PIPE, stderr=ferr)
+                ff = spawn(mxl.live_hls_args(work), stdin=feeder.stdout, stderr=herr)
+                if feeder.stdout:
+                    feeder.stdout.close()
+            except OSError as exc:
+                self._mxl_live_state(mxl, sid, fid, "error", f"lecture impossible : {type(exc).__name__}")
+                continue
+            sessions[sid] = {"fid": fid, "work": work, "feeder": feeder, "ff": ff, "started": now, "durations": [], "init": False}
+            self._mxl_live_state(mxl, sid, fid, "starting", None)
+            log.info("MXL : lecture en direct démarrée", extra={"event": "mxl_live_started", "flow_id": fid})
+
+    def _mxl_live_publish(self, mxl, sid: str) -> None:
+        sess = self._mxl_live[sid]
+        try:
+            with open(os.path.join(sess["work"], live.PLAYLIST), encoding="utf-8") as f:
+                ready = live.parse_ffmpeg_playlist(f.read())
+        except OSError:
+            return
+        try:
+            if ready and not sess["init"]:
+                with open(os.path.join(sess["work"], live.INIT), "rb") as f:
+                    self.storage.put(mxl.live_key(sid, live.INIT), f, "video/mp4")
+                sess["init"] = True
+            for index, duration in ready[len(sess["durations"]):]:
+                seg = os.path.join(sess["work"], f"seg_{index:05d}.m4s")
+                with open(seg, "rb") as f:
+                    self.storage.put(mxl.live_key(sid, f"seg_{index:05d}.m4s"), f, "video/iso.segment")
+                os.remove(seg)                                       # publié : plus besoin du fichier local
+                sess["durations"].append(duration)
+        except Exception:
+            log.warning("MXL : segments de lecture en direct non publiés (stockage objet injoignable) : nouvel essai", extra={"event": "mxl_live_publish_failed"})
+            return
+        self._mxl_live_state(mxl, sid, sess["fid"], "live" if sess["durations"] else "starting", None, sess["durations"])
+
+    def _mxl_live_error(self, sess: dict) -> str | None:
+        for name in ("gst.err", "ffmpeg.err"):
+            try:
+                with open(os.path.join(sess["work"], name), encoding="utf-8", errors="replace") as f:
+                    text = " ".join(f.read().split())[-240:]
+                if text:
+                    return f"lecture interrompue : {text}"
+            except OSError:
+                pass
+        return None
+
+    def _mxl_live_stop(self, mxl, sid: str, state: str, error: str | None) -> None:
+        sess = self._mxl_live.pop(sid, None)
+        if sess is None:
+            return
+        for proc in (sess["feeder"], sess["ff"]):
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
             except Exception:
                 pass
+        for name in [live.INIT, *[f"seg_{i:05d}.m4s" for i in range(len(sess["durations"]))]]:
+            try:
+                self.storage.delete(mxl.live_key(sid, name))
+            except Exception:
+                pass
+        shutil.rmtree(sess["work"], ignore_errors=True)
+        self._mxl_live_state(mxl, sid, sess["fid"], state, error)
+        log.info("MXL : lecture en direct arrêtée", extra={"event": "mxl_live_stopped", "flow_id": sess["fid"], "reason": error or state})
+
+    def _mxl_live_state(self, mxl, sid: str, fid: str, state: str, error: str | None, durations: list | None = None) -> None:
+        try:
+            self.queue.r.set(mxl.LIVE_STATE + sid, json.dumps({"flow_id": fid, "state": state, "error": error,
+                                                               "durations": durations or []}), ex=3600)
+        except Exception:
+            pass
 
     def stop_all(self, reason: str = "service_restart") -> None:
+        from mam.ingest import mxl as _mxl
+        for sid in list(self.__dict__.get("_mxl_live", {})):
+            self._mxl_live_stop(_mxl, sid, "ended", "service d'enregistrement arrêté")
         for worker in self.workers.values():
             worker.stop(reason)
         for worker in self.workers.values():

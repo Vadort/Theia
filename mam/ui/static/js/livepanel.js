@@ -18,8 +18,13 @@ export function liveStatusText(st) {
   }
 }
 
-export function livePanel({ api, recordingId, title, atLiveEdge = true, onClose = null }) {
-  const video = h('video', { controls: true, playsinline: true, muted: true, 'aria-label': `Proxy en direct de « ${title} »` });
+/**
+ * `playlistPath(token)` : URL de la liste (défaut : proxy en direct de l'enregistrement `recordingId`) ; `type` :
+ * type MSE (vidéo seule pour l'aperçu MXL) ; `statusText(st)` : textes d'état propres à l'usage.
+ */
+export function livePanel({ api, recordingId, title, atLiveEdge = true, onClose = null, playlistPath = null, type = undefined,
+  statusText = liveStatusText, label = 'Proxy en direct' }) {
+  const video = h('video', { controls: true, playsinline: true, muted: true, 'aria-label': `${label} de « ${title} »` });
   video.muted = true;                    // lecture automatique autorisée par les navigateurs si muette
   const status = h('p', { class: 'help live-status', role: 'status', 'aria-live': 'polite' }, 'Préparation du lecteur…');
   const goLive = h('button', { type: 'button', class: 'btn btn-small', hidden: true }, 'Revenir au direct');
@@ -31,9 +36,10 @@ export function livePanel({ api, recordingId, title, atLiveEdge = true, onClose 
   let lastState = null;
   mediaToken(api).then((token) => {
     if (destroyed) return;
-    const url = `/ingest/recordings/${encodeURIComponent(recordingId)}/live/index.m3u8?access=${encodeURIComponent(token)}`;
-    player = createLivePlayer({ video, playlistUrl: url, atLiveEdge, onStatus: (st) => {
-      status.textContent = liveStatusText(st);
+    const url = playlistPath ? playlistPath(token)
+      : `/ingest/recordings/${encodeURIComponent(recordingId)}/live/index.m3u8?access=${encodeURIComponent(token)}`;
+    player = createLivePlayer({ video, playlistUrl: url, atLiveEdge, type, onStatus: (st) => {
+      status.textContent = statusText(st);
       status.dataset.state = st.state;
       goLive.hidden = !(st.state === 'live' && st.latency != null && st.latency > 12);
       if (st.state !== lastState) { node.dataset.state = st.state; lastState = st.state; }

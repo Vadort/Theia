@@ -521,7 +521,7 @@ un autre domaine **sans redémarrage** (quelques secondes), « Revenir à … »
 **racine** reste une opération d'installation (`--mxl-domain`, puis recréation de api et ingest).
 
 Ensuite, tout se fait sur la page **MXL** (la page Ingest ne concerne que SRT) : choisir un flux (état, débit
-mesuré, aperçu image toutes les 5 s), puis « Démarrer l'enregistrement » (flux audio, dossier, durée maximale) et
+mesuré, « Regarder en direct » : vraie vidéo H.264 360 lignes sans son, à la demande), puis « Démarrer l'enregistrement » (flux audio, dossier, durée maximale) et
 « Arrêter » : le média est créé une fois le fichier finalisé et vérifié ; vidéo en direct pendant l'enregistrement
 (proxy en direct). Sans SDK dans l'image d'ingest : débit, aperçu et enregistrement indisponibles, avec la raison ;
 rien n'est simulé. Droits : administrateurs (contrôlés par l'API).
@@ -537,8 +537,8 @@ scripts/mxl-test-source.sh status                  # identifiants des flux
 scripts/mxl-test-source.sh stop
 ```
 
-Le script indique ensuite si Theia utilise ce domaine. Sinon, les flux de `test` sont visibles et mesurés (débit,
-aperçu) mais pas enregistrables : page MXL → domaine `test` → « Utiliser ce domaine… » (ou lancer le script sans
+Le script indique ensuite si Theia utilise ce domaine. Sinon, les flux de `test` sont visibles, mesurés et peuvent être regardés
+en direct, mais pas enregistrables : page MXL → domaine `test` → « Utiliser ce domaine… » (ou lancer le script sans
 `--domain` pour écrire dans la racine, utilisée par défaut). Puis choisir le flux vidéo et « Démarrer
 l'enregistrement ». Après `--duration` (1 h par défaut), les flux passent « arrêtés ». Le générateur écrit dans le domaine réel du serveur : à réserver aux essais.
 
@@ -548,7 +548,7 @@ qui écrit dans la racine) : le générateur de test CBCRC, source vérifiée av
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.mxl.yml -f docker-compose.mxl-demo.yml up -d mxl-demo-generator
 ssh -L 9600:127.0.0.1:9600 SERVEUR      # puis http://localhost:9600 : domaine, résolution, « Start »
-# Theia : page MXL (flux actifs, débit, aperçu), « Démarrer l'enregistrement » puis « Arrêter » → média dans la médiathèque
+# Theia : page MXL (flux actifs, débit, « Regarder en direct »), « Démarrer l'enregistrement » puis « Arrêter » → média
 docker compose -f docker-compose.yml -f docker-compose.mxl.yml -f docker-compose.mxl-demo.yml rm -sf mxl-demo-generator
 ```
 

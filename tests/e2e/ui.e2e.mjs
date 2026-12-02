@@ -1370,7 +1370,10 @@ await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, dom
   await waitFor('document.querySelector("#h-mxl-flow")?.textContent.includes("Caméra 2") && document.querySelector("#mxl-flow-state")', 'fiche du flux');
   assert((await js('document.querySelector("#mxl-flow-state").textContent')) === 'Arrêté', 'état du flux sans écrivain');
   assert((await js('document.querySelector("#mxl-rate").innerText')).includes('inconnu'), 'débit inconnu affiché');
-  assert((await text()).includes('Aperçu image (pas une vidéo)') && (await text()).includes('flux continu'), 'aperçu et durée expliqués');
+  // Lecture en direct : pas proposée sans écrivain (rien de simulé) ; plus d'aperçu image.
+  assert(await js('!document.querySelector("#mxl-watch") && document.querySelector("main").innerText.includes("rien à regarder")'), 'lecture proposée sur un flux sans écrivain');
+  assert(!(await text()).includes('Aperçu image'), 'ancien aperçu image encore présent');
+  assert((await text()).includes('flux continu'), 'durée expliquée');
   assert(await js('document.querySelector("#mxl-rec-start")?.disabled === true'), 'enregistrement proposé sur un flux sans écrivain');
   // Domaine visible mais pas utilisé par Theia : expliqué, avec l'action pour l'utiliser (pas un faux « enregistrable »).
   assert((await js('document.querySelector("#mxl-rec-why")?.innerText || ""')).includes('pas celui utilisé par Theia'), 'raison du refus d’enregistrer');

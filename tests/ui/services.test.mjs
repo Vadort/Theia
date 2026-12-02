@@ -1117,3 +1117,17 @@ test('annuaire AD/LDAP : base DN proposée, type détecté, étapes, conseils ap
   assert.equal(nextAction(cfg, { ...cfg }, { passwordChanged: true }).kind, 'sync');
   assert.equal(nextAction(cfg, { ...cfg, interval_minutes: 60 }).kind, 'none');   // fréquence : rien à refaire
 });
+
+test('MXL (bêta) : textes du lecteur en direct, type vidéo seule, lecteur paramétrable', async () => {
+  const { liveText, MXL_LIVE_TYPE } = await import('../../mam/ui/static/js/views/mxl.js');
+  assert.equal(MXL_LIVE_TYPE, 'video/mp4; codecs="avc1.42E01F"');           // pas de piste audio annoncée
+  assert.match(liveText({ state: 'live', latency: 6.4 }), /En direct · retard d’environ 6 s · H\.264 360 lignes, sans son/);
+  assert.match(liveText({ state: 'waiting' }), /premiers segments/);
+  assert.equal(liveText({ state: 'ended' }), 'Lecture arrêtée.');
+  assert.match(liveText({ state: 'error', message: 'x' }), /interrompue : x/);
+  const { mediaSourceFor, LIVE_TYPE } = await import('../../mam/ui/static/js/liveplayer.js');
+  const asked = [];
+  const win = { MediaSource: { isTypeSupported: (t) => { asked.push(t); return true; } } };
+  assert.ok(mediaSourceFor(win, MXL_LIVE_TYPE) && mediaSourceFor(win));
+  assert.deepEqual(asked, [MXL_LIVE_TYPE, LIVE_TYPE]);                        // proxy en direct : inchangé
+});
