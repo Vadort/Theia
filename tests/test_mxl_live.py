@@ -279,7 +279,7 @@ def test_real_live_preview_is_h264_video(ctx, tmp_path, monkeypatch):
             time.sleep(1)
         assert st.get("state") == "live" and len(st["durations"]) >= 4, st
         print(f"premier segment publié {first:.1f} s après la demande")
-        assert first is not None and first <= 8, first             # premières images en quelques secondes
+        assert first is not None and first <= 5, first             # premières images en quelques secondes
         whole = tmp_path / "whole.mp4"
         whole.write_bytes(storage.objects[mxl.live_key(sid, live.INIT)][0]
                           + b"".join(storage.objects[mxl.live_key(sid, f"seg_{i:05d}.m4s")][0] for i in range(len(st["durations"]))))

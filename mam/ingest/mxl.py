@@ -525,7 +525,10 @@ def live_feeder_args(path: str, flow_id: str) -> list[str]:
 def live_hls_args(out_dir: str) -> list[str]:
     """FFmpeg : MPEG-TS sur l'entrée standard → HLS fMP4 (init.mp4 + segments de 2 s, liste « EVENT »)."""
     from mam import live
-    return ["ffmpeg", "-nostdin", "-v", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0", "-c", "copy",
+    # Analyse d'entrée réduite (défaut : ~5 s de flux lues avant de commencer) : l'entrée est connue (H.264 seul,
+    # SPS répété à chaque image clé), les premiers segments sortent ainsi ~1 s après les premières images.
+    return ["ffmpeg", "-nostdin", "-v", "error", "-fflags", "nobuffer", "-probesize", "65536", "-analyzeduration", "500000",
+            "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0", "-c", "copy",
             "-f", "hls", "-hls_time", str(LIVE_SEGMENT_SECONDS), "-hls_playlist_type", "event",
             "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", live.INIT,
             "-hls_flags", "independent_segments+temp_file",
