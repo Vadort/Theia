@@ -1159,3 +1159,27 @@ test('Ingest SRT : lecture proposée selon l’état de l’enregistrement (mêm
   assert.ok(previewSettles({ mode: 'live' }) && previewSettles({ mode: 'pending' }) && previewSettles({ mode: 'image', proxy: 'pending' }));
   assert.ok(!previewSettles({ mode: 'video' }) && !previewSettles({ mode: 'failed' }) && !previewSettles({ mode: 'image', proxy: 'failed' }));
 });
+
+test('Groupes : recherche, filtres, actions et conséquences d’une suppression (comme la page Utilisateurs)', async () => {
+  const { filterGroups, countGroups, groupActions, deleteConsequences } = await import('../../mam/ui/static/js/views/groups.js');
+  const groups = [
+    { id: '1', name: 'Rédaction', description: 'Journalistes', members: 3, grants: 2 },
+    { id: '2', name: 'Régie B', description: null, members: 0, grants: 0 },
+    { id: '3', name: 'régie A', description: 'Plateau', members: 1, grants: 0 },
+  ];
+  assert.deepEqual(filterGroups(groups, { query: 'REGIE' }).map((g) => g.id), ['3', '2']);        // sans casse ni accents, trié
+  assert.deepEqual(filterGroups(groups, { query: 'plateau' }).map((g) => g.id), ['3']);            // description
+  assert.deepEqual(filterGroups(groups, { filter: 'empty' }).map((g) => g.id), ['2']);
+  assert.deepEqual(filterGroups(groups, { filter: 'nogrants', query: 'régie a' }).map((g) => g.id), ['3']);
+  assert.deepEqual(countGroups(groups), { all: 3, members: 2, empty: 1, grants: 1, nogrants: 2 });
+  assert.deepEqual(groupActions().map((a) => a.key), ['manage', 'rename', 'delete']);
+  assert.ok(groupActions().find((a) => a.key === 'delete').danger);
+  const one = deleteConsequences([groups[0]]);
+  assert.equal(one[0], 'Groupe : « Rédaction ».');
+  assert.match(one[1], /^3 appartenances supprimées : les membres perdent aussitôt les accès que ce groupe leur donnait \(2 accès par dossier\)\.$/);
+  const many = deleteConsequences([groups[1], groups[2]]);
+  assert.match(many[0], /^2 groupes : « Régie B », « régie A »\.$/);
+  assert.match(many[1], /1 appartenance supprimée : .* ces groupes leur donnaient\.$/);
+  assert.match(deleteConsequences([groups[1]])[1], /^Aucun membre : personne ne perd d’accès\.$/);
+  assert.ok(many.includes('Cette action ne peut pas être annulée.'));
+});

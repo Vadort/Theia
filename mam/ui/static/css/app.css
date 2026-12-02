@@ -681,6 +681,21 @@ details.decision.is-convert > summary strong { color: var(--warn); }
 .plain-list li + li { margin-top: .15rem; }
 .access-table th[scope=row] { font-weight: 600; }
 .group-detail h3 { margin-top: 1.4rem; }
+/* Groupes : même liste que les comptes ; groupe ouvert repéré, actions sur une ligne, fiche avec bouton Fermer. */
+.groups-table tr[aria-current="true"] { background: var(--primary-soft); }
+.groups-table .row-actions { white-space: nowrap; }
+.groups-table .group-meta { display: none; }
+.group-detail { margin-top: 1rem; }
+.group-detail-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+.group-detail-head h2 { margin: 0; }
+@media (max-width: 40rem) {
+  /* Écran étroit : « Modifié le » masqué, nom coupé entre les mots, actions empilées : le tableau tient dans l'écran. */
+  .groups-table th:nth-child(n+3):nth-child(-n+5), .groups-table td:nth-child(n+3):nth-child(-n+5) { display: none; }
+  .groups-table .group-meta { display: block; }
+  .groups-table th[scope="row"] { word-break: normal; overflow-wrap: anywhere; min-width: 6.5rem; }
+  .groups-table .row-actions { white-space: normal; display: flex; flex-direction: column; gap: .3rem; align-items: stretch; }
+  .groups-table th, .groups-table td { padding-left: .45rem; padding-right: .45rem; }
+}
 details.rules > summary { cursor: pointer; font-weight: 600; }
 
 /* --- Sélection multiple et actions groupées (médiathèque, dossiers, utilisateurs) ------------------------- */

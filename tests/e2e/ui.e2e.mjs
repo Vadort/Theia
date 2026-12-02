@@ -1095,16 +1095,18 @@ await step('Groupes : création, membre, accès hérité ; Interdit direct prior
   const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}';
   const actu = await js(`fetch("/folders", ${auth}).then(r => r.json()).then(f => f.find(x => x.name === "Actualités").id)`);
   await go('#/admin/groups');
-  await waitFor('document.querySelector("#grp-name")', 'page Groupes');
-  await js('document.querySelector("#grp-name").closest("form").requestSubmit(); true');
+  // Même présentation que la page Utilisateurs : état vide avec action, « Nouveau groupe » en boîte de dialogue
+  await waitFor('document.querySelector("#grp-new") && document.querySelector("main").innerText.includes("Aucun groupe") && document.querySelector("#group-search")', 'page Groupes (état vide)');
+  await shot('11b-groupes-vide');
+  await js('document.querySelector("#grp-new").click(); true');
+  await waitFor('document.querySelector("dialog[open] #grp-name") && document.activeElement?.id === "grp-name"', 'boîte « Nouveau groupe », focus sur le nom');
+  await js('document.querySelector("#grp-form").requestSubmit(); true');
   await waitFor('document.querySelector("#grp-name")?.getAttribute("aria-invalid") === "true"', 'nom obligatoire signalé');
   await fill('#grp-name', 'Rédaction');
   await fill('#grp-desc', 'Journalistes');
-  await js('document.querySelector("#grp-name").closest("form").requestSubmit(); true');
-  await waitFor('document.querySelector("main").innerText.includes("Groupe « Rédaction » créé")', 'groupe créé');
-  await waitFor('document.querySelector("[data-group]")', 'groupe listé');
-  await js('document.querySelector("[data-group]").click(); true');
-  await waitFor('document.querySelector("#grp-add-member")', 'détail du groupe');
+  await js('document.querySelector("#grp-form").requestSubmit(); true');
+  await waitFor('!document.querySelector("dialog[open]") && document.querySelector("main").innerText.includes("Groupe « Rédaction » créé")', 'groupe créé');
+  await waitFor('document.querySelector("[data-group]") && document.querySelector("#grp-add-member")', 'groupe listé et ouvert');
   await js(`(() => { const s = document.querySelector('#grp-add-member'); s.value = [...s.options].find(o => o.textContent.startsWith('lecteur@demo.local')).value; s.closest('form').requestSubmit(); return true; })()`);
   await waitFor('document.querySelector("main").innerText.includes("lecteur@demo.local ajouté au groupe")', 'membre ajouté');
   await waitFor('document.querySelector("#grp-grant-folder")', 'formulaire d’accès');
@@ -1141,10 +1143,54 @@ await step('Groupes : création, membre, accès hérité ; Interdit direct prior
   // Suppression confirmée : les droits du groupe disparaissent
   await go('#/admin/groups');
   await waitFor('document.querySelector("[data-group]")', 'liste des groupes');
+  // Recherche, filtres et sélection multiple : deux groupes de plus, sans membre
+  for (const n of ['Régie A', 'Régie B']) await js(`fetch('/groups', {method: 'POST', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session'), 'Content-Type': 'application/json'}, body: JSON.stringify({name: ${JSON.stringify(n)}})}).then(r => r.status)`);
+  await go('#/admin/users');
+  await go('#/admin/groups');
+  await waitFor('document.querySelectorAll("#groups-table tbody tr").length === 3', 'trois groupes listés');
+  assert(await js('document.querySelector("#groups-table caption").textContent === "3 groupes" && document.querySelector("[data-filter=empty] strong").textContent === "2"'), 'compteurs des filtres');
+  await fill('#group-search', 'regie');
+  await waitFor('document.querySelectorAll("#groups-table tbody tr").length === 2 && document.querySelector("#groups-table caption").textContent === "2 groupes sur 3"', 'recherche sans accents');
+  await fill('#group-search', 'zzz');
+  await waitFor('document.querySelector("main").innerText.includes("Aucun groupe ne correspond")', 'aucun résultat expliqué');
+  await click('Tout afficher');
+  await waitFor('document.querySelectorAll("#groups-table tbody tr").length === 3', 'liste complète');
+  // Menu « Actions » (clic droit) : mêmes conventions que les comptes
+  await js(`(() => { const r = [...document.querySelectorAll("#groups-table tbody tr")].find(t => t.innerText.includes("Régie A")); const b = r.getBoundingClientRect();
+    r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.left + 80, clientY: b.top + 10 })); return true; })()`);
+  await waitFor('[...document.querySelectorAll(".context-menu [role=menuitem]")].map(b => b.textContent).join("|") === "Gérer les membres et les accès|Renommer…|Supprimer le groupe…"', 'menu des actions du groupe');
+  await click('Renommer…', '[role=menuitem]');
+  await waitFor('document.querySelector("dialog[open] #grp-name")?.value === "Régie A"', 'renommage prérempli');
+  await fill('#grp-name', 'Régie 1');
+  await js('document.querySelector("#grp-form").requestSubmit(); true');
+  await waitFor('document.querySelector("main").innerText.includes("Groupe « Régie 1 » enregistré")', 'groupe renommé');
+  // Sélection des deux régies → suppression groupée, mot de confirmation exigé
+  await js(`[...document.querySelectorAll("#groups-table tbody tr")].filter(t => t.innerText.includes("Régie")).forEach(t => t.querySelector(".row-check").click()); true`);
+  await waitFor('document.querySelector("#groups-bulk-delete")?.textContent === "Supprimer (2)…"', 'barre d’actions groupées');
+  await shot('11f-groupes-selection');
+  await js('document.querySelector("#groups-bulk-delete").click(); true');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("« Régie 1 », « Régie B »") && document.querySelector("dialog[open]").innerText.includes("Aucun membre : personne ne perd d’accès")', 'confirmation nommant les groupes et les conséquences');
+  assert(await js('[...document.querySelectorAll("dialog[open] button")].find(b => b.textContent === "Supprimer 2 groupes").disabled'), 'suppression possible sans saisie');
+  await fill('dialog[open] input[type=text]', 'SUPPRIMER');
+  await click('Supprimer 2 groupes', 'dialog button');
+  await waitFor('document.querySelector("main").innerText.includes("2 groupes supprimés") && document.querySelectorAll("#groups-table tbody tr").length === 1', 'suppression groupée');
+  // Affichage sur différentes tailles d'écran : aucun débordement horizontal de la page
   await js('document.querySelector("[data-group]").click(); true');
+  await waitFor('document.querySelector("#grp-add-member")', 'fiche du groupe ouverte');
+  for (const [w, hgt, name] of [[390, 844, '11g-groupes-390'], [1024, 768, '11g-groupes-1024'], [1920, 1080, '11g-groupes-1920']]) {
+    await send('browsingContext.setViewport', { context, viewport: { width: w, height: hgt } });
+    await new Promise((r) => setTimeout(r, 400));
+    const overflow = await js('document.documentElement.scrollWidth - document.documentElement.clientWidth');
+    assert(overflow <= 1, `${w} px : débordement horizontal de la page Groupes (${overflow} px)`);
+    const wrap = await js('(t => t.scrollWidth - t.clientWidth)(document.querySelector("#groups-table").closest(".table-wrap"))');
+    assert(wrap <= 1, `${w} px : tableau des groupes plus large que l'écran (${wrap} px à faire défiler)`);
+    await shot(name);
+  }
+  await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
+  // Suppression d'un groupe depuis sa fiche : les droits du groupe disparaissent
   await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Supprimer le groupe")', 'bouton de suppression');
   await click('Supprimer le groupe');
-  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("1 membre(s) perdent aussitôt")', 'conséquences annoncées');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("1 appartenance supprimée : les membres perdent aussitôt les accès que ce groupe leur donnait (1 accès par dossier)")', 'conséquences annoncées');
   await click('Supprimer le groupe', 'dialog button');
   await waitFor('document.querySelector("main").innerText.includes("Groupe « Rédaction » supprimé") && document.querySelector("main").innerText.includes("Aucun groupe")', 'groupe supprimé');
 });
