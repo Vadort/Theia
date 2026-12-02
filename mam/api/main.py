@@ -25,6 +25,7 @@ from mam.api.settings_routes import router as settings_router
 from mam.api.metadata_field_routes import router as metadata_field_router
 from mam.api.group_routes import router as group_router
 from mam.api.ldap_routes import router as ldap_router
+from mam.api.mxl_routes import router as mxl_router
 from mam.api.storage_routes import router as storage_router
 from mam.api.send_routes import router as send_router
 from mam.api.token_routes import router as token_router
@@ -63,6 +64,7 @@ app.include_router(settings_router)
 app.include_router(metadata_field_router)
 app.include_router(group_router)
 app.include_router(ldap_router)
+app.include_router(mxl_router)
 
 # Interface web : fichiers statiques servis par l'API (même origine, aucun service supplémentaire).
 UI_DIR = Path(__file__).resolve().parent.parent / "ui" / "static"

@@ -12,7 +12,7 @@ Sommaire : [Prérequis](#1-prérequis) · [Architecture](#2-architecture-et-serv
 [Annuaire AD/LDAP](#51-annuaire-adldap-facultatif) ·
 [Commandes](#6-lancement-arrêt-et-commandes-utiles) · [Stockages](#7-stockages-smb--nfs-et-stockages-ply) ·
 [Indexation et watch folders](#8-indexation-recherche-et-watch-folders) · [Jobs et transcodage](#9-jobs-et-transcodage) ·
-[Ingest SRT](#10-ingest-srt) · [Ingest MXL](#10-bis-ingest-mxl-activé-par-défaut) · [Send to](#11-envoi-vers-une-destination-send-to) ·
+[Ingest SRT](#10-ingest-srt) · [Ingest MXL](#10-bis-ingest-mxl-activé-par-défaut-bêta) · [Send to](#11-envoi-vers-une-destination-send-to) ·
 [Logs et supervision](#12-logs-et-supervision-installés-par-défaut) · [Mises à jour](#13-mises-à-jour-et-retour-arrière) ·
 [Sauvegardes](#14-sauvegarde-et-restauration) · [Secrets](#15-secrets) · [Dépannage](#16-dépannage) ·
 [Points manuels](#17-récapitulatif-des-points-à-configurer-à-la-main)
@@ -480,39 +480,64 @@ Limites par enregistrement :
 
 Détails : [README, « Ingest de flux SRT »](../README.md#ingest-de-flux-srt).
 
-### 10 bis. Ingest MXL (activé par défaut)
+### 10 bis. Ingest MXL (activé par défaut, bêta)
 
 MXL (Media eXchange Layer) partage des flux non compressés **en mémoire, sur le même serveur** : une application
 de production (encodeur, mélangeur, carte d'acquisition) écrit dans un « domaine » MXL ; Theia le lit et enregistre
-les flux choisis comme médias. Détails, vérifications et limites : README, « Ingest MXL ».
+les flux choisis comme médias. Fonction **bêta** : elle ne remplace ni l'ingest SRT ni les dépôts. Détails, sources
+vérifiées et limites : README, « Ingest MXL ».
 
 Prérequis :
 
-- une application MXL sur **ce** serveur, qui écrit dans un domaine sur un tmpfs (ex. `/dev/shm/mxl`) ;
+- une application MXL sur **ce** serveur, qui écrit dans la racine des domaines (`/dev/shm/mxl`) ou dans un
+  domaine en dessous (sous-dossier avec un `domain_def.json`) ;
 - fichiers du domaine lisibles par l'utilisateur **10001** (droits du dossier, groupe ou `umask` de l'écrivain) ;
-- 20 à 40 min et ~6 Go de disque pour la première construction (SDK MXL, Rust, vcpkg), ~1,1 Go pour l'image ;
+- 20 à 40 min et ~6 Go de disque pour la première construction (SDK MXL, Rust, vcpkg), ~1,4 Go pour l'image ;
 - plusieurs cœurs pour l'encodage H.264 temps réel (`INGEST_CPUS`, 4 par défaut avec MXL ; Full HD 50p : 4 à 8).
 
 ```bash
-scripts/install.sh                                # MXL activé par défaut, domaine /dev/shm/mxl
-scripts/install.sh --mxl-domain /srv/mxl-domaine  # autre domaine (mémorisé)
+scripts/install.sh                                # MXL activé par défaut, racine /dev/shm/mxl
+scripts/install.sh --mxl-domain /srv/mxl-racine   # autre racine (mémorisée)
 scripts/install.sh --no-mxl                       # retirer MXL (mémorisé)
 ```
 
 Sans application MXL sur le serveur, l'activation est sans effet visible (aucun flux proposé) mais coûte la
 construction de l'image (temps, disque). Si l'espace disque est insuffisant (`MXL_MIN_FREE_GB`, 10 Go par défaut)
 et que l'image n'existe pas encore, le script n'active pas MXL pour cette exécution et le signale ; il l'activera à
-une exécution ultérieure, une fois l'espace libéré. Le domaine `/dev/shm/mxl` est créé vide par le script, puis
-recréé par Docker au démarrage s'il a disparu (tmpfs vidé au redémarrage du serveur) : l'application MXL doit
-pouvoir y écrire.
+une exécution ultérieure, une fois l'espace libéré.
 
-Le domaine de l'hôte est monté sur `/mxl` dans l'api (découverte) et l'ingest (enregistrement), en lecture seule.
-Ensuite : page **Ingest** → panneau « Flux MXL du serveur » (flux actifs) → « Créer une source » ou « Nouvelle
+**La racine n'est pas créée par le script** : Docker la crée au démarrage des conteneurs, au nom de root, et la
+recrée après un redémarrage (tmpfs vidé). Un dossier sous `/dev/shm` appartenant à un utilisateur ordinaire
+(uid ≥ 1000) est **effacé par systemd** à la fin de sa dernière session (`RemoveIPC=yes`, réglage par défaut) :
+les conteneurs garderaient alors un dossier fantôme, invisible des applications MXL. Le script l'avertit ; la page
+MXL et l'ingest l'affichent (« supprimé sur l'hôte »). Correction : `sudo chown root: /dev/shm/mxl` (ou supprimer
+le dossier), puis `docker compose up -d --no-deps --force-recreate api ingest`.
+
+**Domaine actif** : page **MXL (bêta)** (administrateurs). Elle montre le domaine réellement utilisé par le service
+d'ingest, les domaines et leurs flux (mesures en direct pour le domaine actif) ; « Changer de domaine… » applique
+un autre domaine **sans redémarrage** (quelques secondes), « Revenir à … » rétablit le précédent. Changer de
+**racine** reste une opération d'installation (`--mxl-domain`, puis recréation de api et ingest).
+
+Ensuite : page **Ingest** → panneau « Flux MXL du serveur » (domaine actif) → « Créer une source » ou « Nouvelle
 source MXL » → « Vérifier ». Sans SDK dans l'image d'ingest, le protocole est affiché indisponible avec la raison ;
 rien n'est simulé.
 
 Vérifier l'image : `docker compose exec ingest gst-inspect-1.0 --exists mxlsrc && echo ok` ; lister les flux du
 domaine : `docker compose exec ingest mxl-info -d /mxl -l`.
+
+**Démonstration en environnement de test** (jamais en production : application sans authentification, en root,
+qui écrit dans la racine) : le générateur de test CBCRC, source vérifiée avec Theia.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.mxl.yml -f docker-compose.mxl-demo.yml up -d mxl-demo-generator
+ssh -L 9600:127.0.0.1:9600 SERVEUR      # puis http://localhost:9600 : domaine, résolution, « Start »
+# Theia : page MXL (flux actifs, mesures), puis « Enregistrer… » → source MXL → enregistrement dans la médiathèque
+docker compose -f docker-compose.yml -f docker-compose.mxl.yml -f docker-compose.mxl-demo.yml rm -sf mxl-demo-generator
+```
+
+Port : `MXL_DEMO_PORT` (9600/tcp, sur `MXL_DEMO_BIND`, 127.0.0.1 par défaut), distinct des ports SRT
+(`INGEST_PORT_MIN`–`MAX`, UDP). La gateway HLS de CBCRC n'est pas proposée : ses flux ne sont pas lisibles par le
+lecteur MXL standard (README).
 
 ## 11. Envoi vers une destination (Send to)
 
@@ -701,7 +726,9 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
 | Synchronisation « Terminée avec des erreurs » | identifiant déjà pris par un compte local, attribut absent, seuil de protection atteint | détail par compte sur l'écran Annuaire ; corriger dans l'annuaire, le filtre, ou relever le seuil |
 | « MXL non activé pour cette exécution » à l'installation | moins de `MXL_MIN_FREE_GB` (10) Go libres | libérer de l'espace (ou agrandir `/`, § 1), relancer `scripts/install.sh` |
 | MXL « indisponible » sur la page Ingest | image d'ingest sans SDK, ou `MXL_DOMAIN` vide | `docker compose exec ingest gst-inspect-1.0 --exists mxlsrc` ; relancer `scripts/install.sh` (sans `--no-mxl`) |
-| aucun flux MXL listé | aucune application MXL sur ce serveur, autre domaine, ou fichiers illisibles par l'UID 10001 | vérifier le domaine de l'application (`MXL_DOMAIN`) et les droits de ses fichiers |
+| aucun flux MXL listé | aucune application MXL sur ce serveur, autre domaine, ou fichiers illisibles par l'UID 10001 | page MXL : domaines trouvés et domaine actif ; droits des fichiers de l'application |
+| page MXL : « supprimé sur l'hôte » | racine `/dev/shm/mxl` effacée (systemd RemoveIPC d'un dossier d'utilisateur, ou suppression manuelle) après le démarrage | `sudo chown root: /dev/shm/mxl` si le dossier existe, puis `docker compose up -d --no-deps --force-recreate api ingest` |
+| page MXL : changement « En attente » qui dure | service d'ingest arrêté ou injoignable | `docker compose ps ingest` ; le domaine sera appliqué à son redémarrage |
 
 Diagnostic général :
 

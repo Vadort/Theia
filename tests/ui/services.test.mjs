@@ -149,7 +149,7 @@ test('navigation selon le rôle', () => {
   assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'folders', 'activity']);
   assert.deepEqual(ids({ is_admin: false }, FOLDERS.slice(0, 2)), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
   assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
-  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'ingest', 'storages', 'folders', 'activity']);
+  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'ingest', 'mxl', 'storages', 'folders', 'activity']);
   assert.deepEqual(navFor({ is_admin: false }, []).map((i) => i.label), ['Accueil', 'Médias', 'Jobs', 'Dossiers', 'Activité']);
 });
 
@@ -1061,4 +1061,27 @@ test('annuaire AD/LDAP : validation du formulaire, résumé d’exécution, fré
   const pw = (u) => userActions(u, { meId: 'moi', activeAdmins: 2 }).find((a) => a.key === 'password');
   assert.ok(pw({ id: 'x', auth_source: 'ldap' }).disabled && pw({ id: 'x', auth_source: 'ldap' }).hint.includes('annuaire'));
   assert.ok(!pw({ id: 'x', auth_source: 'local' }).disabled);
+});
+
+test('MXL (bêta) : saisie du domaine, mesures en direct, étapes du changement, navigation administrateur', async () => {
+  const { domainInputError, liveSummary, changeSteps, domainName } = await import('../../mam/ui/static/js/views/mxl.js');
+  assert.equal(domainInputError(''), null);                         // la racine
+  assert.equal(domainInputError('domain_1'), null);
+  assert.equal(domainInputError('/regie/cam_1/'), null);
+  assert.ok(domainInputError('../etc'));
+  assert.ok(domainInputError('a/b/c'));
+  assert.ok(domainInputError('régie'));
+  assert.ok(domainInputError('x.mxl-flow'));
+  assert.equal(domainName(''), 'racine');
+  assert.equal(liveSummary({ 'Latency (grains, ms)': '2, [37 .. 77]', 'Head index': '42', 'Grain/sample rate': '25/1' }),
+    'latence 2, [37 .. 77] · index 42 · 25/1');
+  assert.equal(liveSummary(null), null);
+  assert.deepEqual(changeSteps({ requested: 'd2', status: 'pending' }, 'd2').map((s) => s.state), ['ok', 'wait']);
+  assert.deepEqual(changeSteps({ requested: 'd2', status: 'applied' }, 'd2').map((s) => s.state), ['ok', 'ok']);
+  assert.equal(changeSteps({ requested: 'd2', status: 'failed', apply_error: 'introuvable' }, 'd2')[1].label.includes('introuvable'), true);
+  assert.equal(changeSteps({ requested: 'd2', status: 'unknown' }, 'd2')[1].state, 'warn');
+  assert.equal(changeSteps({ requested: 'd3', status: 'applied' }, 'd2')[1].state, 'error');   // remplacée par une autre
+  const { navFor } = await import('../../mam/ui/static/js/perm.js');
+  assert.ok(navFor({ is_admin: true }, []).some((i) => i.id === 'mxl'));
+  assert.ok(!navFor({ is_admin: false }, []).some((i) => i.id === 'mxl'));
 });

@@ -560,9 +560,10 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await waitFor('document.querySelector("#new-source")', 'page Ingest');
   await waitFor('document.querySelector("main").innerText.includes("Aucune source") && document.querySelector("#h-dest")', 'état vide des sources et destinations');
   assert(await countLabel('Nouvelle source SRT') === 1, '« Nouvelle source SRT » en double (en-tête et état vide)');
-  // MXL non configuré (MXL_DOMAINS vide) : expliqué aux administrateurs, aucune source MXL proposée (rien de simulé).
-  await waitFor('document.querySelector("#h-mxl") && document.querySelector("main").innerText.includes("MXL non configuré sur ce serveur")', 'MXL non configuré expliqué');
-  assert(!(await js('Boolean(document.querySelector("#new-mxl-source"))')), '« Nouvelle source MXL » proposée sans MXL configuré');
+  // MXL configuré (bêta) : panneau du domaine actif, lien vers la page MXL ; enregistrement indisponible sans SDK
+  // (signalé, rien de simulé).
+  await waitFor('document.querySelector("#h-mxl") && document.querySelector("main").innerText.includes("Domaine actif") && document.querySelector("#h-mxl").innerText.includes("Bêta")', 'panneau MXL (bêta)');
+  assert(await js('Boolean(document.querySelector("a[href=\'#/mxl\']"))'), 'lien vers la page MXL');
   await js('document.querySelector("#new-source").click(); true');
   await waitFor('document.activeElement?.id === "src-name"', 'formulaire de source');
   const PASS = 'phrase-secrete-e2e-42';
@@ -1352,6 +1353,37 @@ await step('Sélection multiple : médias (tout sélectionner, Ctrl/Maj + clic, 
   await shot('18-selection-multiple-mobile');
   await click('Tout désélectionner');
   await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
+});
+await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, domaines et flux, changement de domaine confirmé puis retour arrière', async () => {
+  await go('#/mxl');
+  await waitFor('document.querySelector("#h-mxl-active") && document.querySelector("#mxl-status")', 'page MXL');
+  assert((await text()).includes('Bêta'), 'mention bêta');
+  assert(await js('[...document.querySelectorAll("#app-sidebar a")].some(a => a.textContent.includes("MXL"))'), 'entrée de navigation MXL');
+  await waitFor('document.querySelector("#mxl-status").textContent === "Appliqué"', 'domaine initial appliqué par l’ingest', 20000);
+  await waitFor('document.querySelector("main").innerText.includes("Régie démo 1") && document.querySelector("main").innerText.includes("Régie démo 2")', 'domaines listés');
+  // Voir les flux d'un domaine
+  await js(`[...document.querySelectorAll("#h-mxl-domains ~ * tr")].find(r => r.innerText.includes("Régie démo 2")).querySelector("button").click(); true`);
+  await waitFor('document.querySelector("#h-mxl-flows")?.textContent.includes("Régie démo 2") && document.querySelector("main").innerText.includes("Son 2")', 'flux du domaine');
+  // Changement : choix, validation, confirmation, étapes, appliqué
+  await js('document.querySelector("#mxl-change").click(); true');
+  await waitFor('document.querySelector("#mxl-change-form")', 'formulaire de changement');
+  await fill('#mxl-domain-input', '../etc');
+  await js('document.querySelector("#mxl-change-form").requestSubmit(); true');
+  await waitFor('document.querySelector("#mxl-domain-input[aria-invalid=true]")', 'saisie refusée (hors de la racine)');
+  await fill('#mxl-domain-input', '');
+  await js('document.querySelector("#mxl-t-regie_2").click(); true');
+  await js('document.querySelector("#mxl-change-form").requestSubmit(); true');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Régie démo 2") && document.querySelector("dialog[open]").innerText.includes("enregistrements MXL en cours")', 'confirmation avec les conséquences');
+  await shot('22-mxl-confirmation');
+  await click('Changer de domaine', 'dialog button');
+  await waitFor('document.querySelector("#mxl-steps")', 'étapes affichées');
+  await waitFor('document.querySelector("main").innerText.includes("appliqué par le service d’ingest") && document.querySelector("#mxl-status")?.textContent === "Appliqué"', 'nouveau domaine appliqué', 30000);
+  assert((await js('document.querySelector("#mxl-applied").innerText')).includes('Régie démo 2'), 'domaine utilisé affiché');
+  await shot('23-mxl-applique');
+  await js('document.querySelector("#mxl-revert").click(); true');
+  await waitFor('document.querySelector("dialog[open]")', 'confirmation du retour');
+  await click('Revenir', 'dialog button');
+  await waitFor('document.querySelector("#mxl-status")?.textContent === "Appliqué" && !document.querySelector("#mxl-applied").innerText.includes("Régie démo 2")', 'retour au domaine précédent appliqué', 30000);
 });
 await step('Annuaire AD/LDAP : page, erreurs de saisie et de connexion expliquées ; avec un vrai OpenLDAP : test, enregistrement, synchronisation manuelle, compte de l’annuaire connecté', async () => {
   const auth = '{headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session"), "Content-Type": "application/json"}}';

@@ -46,7 +46,23 @@ os.environ.update({"INGEST_PORT_MIN": "19600", "INGEST_PORT_MAX": "19603", "INGE
                    "INGEST_POLL_SECONDS": "1", "INGEST_MIN_FREE_BYTES": str(1024 ** 2), "INGEST_PUBLIC_HOST": "127.0.0.1",
                    "STORAGE_MOUNT_ROOT": str(HERE / "storages"), "STORAGE_STABLE_SECONDS": "5",
                    # Annuaire AD/LDAP : clé de chiffrement d'essai (jamais en production), vérifications rapprochées.
-                   "MAM_SECRET_KEY": "cle-de-demonstration-e2e-0123456789abcdef", "LDAP_POLL_SECONDS": "5"})
+                   "MAM_SECRET_KEY": "cle-de-demonstration-e2e-0123456789abcdef", "LDAP_POLL_SECONDS": "5",
+                   # MXL (bêta) : racine avec deux domaines et des flux sans écrivain (page MXL, changement de domaine
+                   # appliqué par le vrai service d'ingest ci-dessous).
+                   "MXL_DOMAINS": str(HERE / "mxl")})
+import json as _json  # noqa: E402
+for _dom, _label, _flows in (("regie_1", "Régie démo 1", ["Caméra plateau"]), ("regie_2", "Régie démo 2", ["Caméra 2", "Son 2"])):
+    for _i, _fl in enumerate(_flows):
+        _fid = f"{_i:08d}-0000-4000-8000-{abs(hash(_dom)) % 10 ** 12:012d}"
+        _fd = HERE / "mxl" / _dom / f"{_fid}.mxl-flow"
+        _fd.mkdir(parents=True, exist_ok=True)
+        _kind = "audio" if _fl.startswith("Son") else "video"
+        (_fd / "flow_def.json").write_text(_json.dumps({"id": _fid, "label": _fl, "format": f"urn:x-nmos:format:{_kind}",
+                                                        "media_type": "audio/float32" if _kind == "audio" else "video/v210",
+                                                        "frame_width": 1920, "frame_height": 1080,
+                                                        "grain_rate": {"numerator": 25, "denominator": 1}}))
+        (_fd / "data").write_bytes(b"")
+    (HERE / "mxl" / _dom / "domain_def.json").write_text(_json.dumps({"id": _dom, "label": _label}))
 (HERE / "demo.db").unlink(missing_ok=True)
 # Une connexion par session (comme PostgreSQL en production) ; SQLite sérialise les écritures.
 engine = create_engine(f"sqlite:///{HERE / 'demo.db'}", connect_args={"check_same_thread": False, "timeout": 30})

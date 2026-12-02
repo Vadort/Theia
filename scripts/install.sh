@@ -411,11 +411,20 @@ if [ -n "$MXL_DOMAIN_CHOICE" ]; then
   [[ "$MXL_DOMAIN_CHOICE" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "MAM_INSTALL_MXL invalide dans .env : chemin absolu attendu."
   FILES+=:docker-compose.mxl.yml
   env_set MXL_DOMAIN "$MXL_DOMAIN_CHOICE"
+  # Le dossier n'est PAS créé ici : sous /dev/shm, un dossier appartenant à un utilisateur ordinaire (uid ≥ 1000)
+  # est effacé par systemd-logind à la fin de sa dernière session (RemoveIPC=yes par défaut), constaté en
+  # production. Docker le crée au démarrage des conteneurs, au nom de root (jamais nettoyé), et le recrée après un
+  # redémarrage du serveur.
   if [ ! -d "$MXL_DOMAIN_CHOICE" ]; then
-    # Dossier vide, lisible par l'utilisateur des services (10001) ; recréé par Docker au démarrage s'il disparaît
-    # (tmpfs vidé au redémarrage). L'application MXL qui écrit les flux doit pouvoir y écrire.
-    if mkdir -p -m 755 "$MXL_DOMAIN_CHOICE" 2>/dev/null; then ok "domaine MXL $MXL_DOMAIN_CHOICE créé (vide)"
-    else warn "domaine MXL $MXL_DOMAIN_CHOICE non créé (droits) : Docker le créera au démarrage."; fi
+    ok "domaine MXL $MXL_DOMAIN_CHOICE : créé par Docker au démarrage (propriétaire root)"
+  else
+    owner=$(stat -c %u "$MXL_DOMAIN_CHOICE" 2>/dev/null || echo 0)
+    case "$MXL_DOMAIN_CHOICE" in
+      /dev/shm/*) if [ "$owner" -ge 1000 ] 2>/dev/null; then
+          warn "domaine MXL $MXL_DOMAIN_CHOICE appartenant à l'utilisateur $owner : systemd l'efface à la fin de sa dernière session (RemoveIPC). Le donner à root : sudo chown root: $MXL_DOMAIN_CHOICE (ou le supprimer : Docker le recréera), puis docker compose up -d --no-deps --force-recreate api ingest."
+          MANUAL+=("MXL : $MXL_DOMAIN_CHOICE appartient à l'utilisateur $owner et sera effacé à la fin de sa session : sudo chown root: $MXL_DOMAIN_CHOICE")
+        fi ;;
+    esac
   fi
   if [ -d "$MXL_DOMAIN_CHOICE" ] && [ "$(stat -f -c %T "$MXL_DOMAIN_CHOICE" 2>/dev/null)" != tmpfs ]; then
     warn "domaine MXL $MXL_DOMAIN_CHOICE hors d'un tmpfs : MXL attend un dossier en mémoire (ex. /dev/shm/mxl)."

@@ -288,10 +288,14 @@ def _validate_config(db: Session, protocol: str, data: dict, source: IngestSourc
         raise field_error(["config", exc.field], str(exc)) from None
 
 
-def _mxl_checks(config: dict, queue: TaskQueue) -> list["TestCheck"]:
+def _mxl_checks(config: dict, queue: TaskQueue, db: Session) -> list["TestCheck"]:
     """Flux présents et actifs dans le domaine (vu depuis l'API), enregistrement possible dans le service d'ingest."""
     out = []
-    found = mxl.discover(config["domain"])
+    try:                                  # domaine actif (page MXL), comme l'enregistrement
+        path = mxl.domain_path(mxl.requested(db)["domain"])
+    except ValueError as exc:
+        return [TestCheck(key="mxl_domain", label="Domaine MXL", status="error", message=str(exc))]
+    found = mxl.discover(path)
     if not found["readable"]:
         out.append(TestCheck(key="mxl_domain", label="Domaine MXL", status="error", message=found["error"]))
         return out
@@ -386,15 +390,21 @@ def list_protocols(queue: Annotated[TaskQueue, Depends(get_queue)],
 
 
 @router.get("/mxl/flows", response_model=MxlFlowsOut)
-def list_mxl_flows(queue: Annotated[TaskQueue, Depends(get_queue)],
+def list_mxl_flows(queue: Annotated[TaskQueue, Depends(get_queue)], db: Annotated[Session, Depends(get_db)],
                    principal: Annotated[Principal, Depends(require_admin)]) -> MxlFlowsOut:
     """Découverte des flux MXL des domaines configurés (MXL_DOMAINS, montés en lecture dans l'API) : identifiant,
     libellé, type, format, cadence, dimensions, flux actif (écrivain présent). Lecture des descriptions NMOS
     `flow_def.json` seulement : aucun accès aux images, aucun SDK requis côté API."""
     domains = get_settings().mxl_domains
     caps = ingest_capabilities(queue).get("mxl") if service_online(queue) else None
-    return MxlFlowsOut(configured=bool(domains), capture=caps,
-                       domains=[MxlDomainOut(**mxl.discover(d)) for d in domains])
+    if not domains:
+        return MxlFlowsOut(configured=False, capture=caps, domains=[])
+    try:                                  # domaine actif (page MXL)
+        path = mxl.domain_path(mxl.requested(db)["domain"])
+    except ValueError as exc:
+        return MxlFlowsOut(configured=True, capture=caps,
+                           domains=[MxlDomainOut(path=mxl.requested(db)["domain"] or "/", readable=False, error=str(exc), flows=[])])
+    return MxlFlowsOut(configured=True, capture=caps, domains=[MxlDomainOut(**mxl.discover(path))])
 
 
 @router.get("/sources", response_model=SourceListOut)
@@ -505,7 +515,7 @@ def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Dep
         checks.append(TestCheck(key="config", label=f"Paramètres {connector.protocol.upper()}", status="ok",
                                 message=connector.describe(cfg.config)))
     if body.protocol == "mxl":
-        checks += _mxl_checks(cfg.config, queue)
+        checks += _mxl_checks(cfg.config, queue, db)
     online = service_online(queue)
     checks.append(TestCheck(key="service", label="Service d'enregistrement", status="ok" if online else "error",
                             message="joignable : l'écoute démarre quelques secondes après l'enregistrement" if online

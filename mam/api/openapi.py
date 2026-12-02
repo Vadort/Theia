@@ -88,6 +88,9 @@ TAGS = [
                                             "modification, suppression définitive."},
     {"name": "groupes", "description": "Groupes d'utilisateurs : membres, accès par dossier hérités par les membres, droits "
                                        "effectifs et leur origine (règles : voir « Autorisations »)."},
+    {"name": "MXL (bêta)", "description": "Domaines MXL (mémoire partagée, même serveur) : domaine actif demandé et "
+                                          "réellement appliqué par le service d'ingest, flux, mesures en direct. "
+                                          "Administrateurs connectés."},
     {"name": "annuaire AD/LDAP", "description": "Synchronisation des comptes depuis Active Directory / LDAP : configuration "
                                                 "(secret chiffré, jamais renvoyé), test de connexion, synchronisation, "
                                                 "historique, comptes absents. Administrateurs connectés."},

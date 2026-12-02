@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import uuid
 from dataclasses import asdict, dataclass
 
@@ -134,9 +135,26 @@ def discover(domain: str) -> dict:
     return out
 
 
+_SDK_CACHE: list = []          # [instant, configuration, résultat] : présence du SDK et de GStreamer (stable), relue toutes les 5 min
+
+
 def capabilities(gst_inspect: str | None = None, run=subprocess.run) -> dict:
-    """Enregistrement MXL possible dans ce conteneur ? {available, reason, missing} — sans rien simuler."""
+    """Enregistrement MXL possible dans ce conteneur ? {available, reason, missing} — sans rien simuler. La présence
+    du SDK est relue au plus toutes les 5 min ; l'état du domaine (supprimé sur l'hôte…) à chaque appel."""
     s = get_settings()
+    if s.mxl_domains and mount_deleted(s.mxl_domains[0]):
+        return {"available": False, "missing": [], "reason": DELETED_REASON}
+    default = gst_inspect is None and run is subprocess.run
+    key = (tuple(s.mxl_domains), s.mxl_gst_inspect, s.mxl_gst_launch)
+    if default and _SDK_CACHE and _SDK_CACHE[1] == key and time.monotonic() - _SDK_CACHE[0] < 300:
+        return _SDK_CACHE[2]
+    caps = _sdk_capabilities(s, gst_inspect, run)
+    if default:
+        _SDK_CACHE[:] = [time.monotonic(), key, caps]
+    return caps
+
+
+def _sdk_capabilities(s, gst_inspect, run) -> dict:
     inspect = gst_inspect or s.mxl_gst_inspect
     if not s.mxl_domains:
         return {"available": False, "reason": "MXL non configuré sur ce serveur (MXL_DOMAINS vide)", "missing": []}
@@ -187,6 +205,10 @@ class MxlConnector(StreamConnector):
         if not domains:
             raise ConfigError("domain", "MXL non configuré sur ce serveur : renseigner MXL_DOMAINS (docs/installation.md, « MXL »)")
         domain = str(data.get("domain") or (domains[0] if len(domains) == 1 else "")).rstrip("/") or "/"
+        # Un domaine sous la racine (domaine actif affiché par l'interface) : la source enregistre la racine et suit le
+        # domaine actif choisi sur la page MXL (appliqué par le service d'ingest).
+        under = next((d for d in domains if domain.startswith(d + "/") and ".." not in domain.split("/")), None)
+        domain = under or domain
         if domain not in domains or not DOMAIN_RE.match(domain):
             raise ConfigError("domain", f"domaine MXL non autorisé ; domaines configurés : {', '.join(domains)}")
         video = _uuid(data.get("video_flow_id"))
@@ -202,6 +224,8 @@ class MxlConnector(StreamConnector):
         return ValidatedConfig(listen_port=None, config={"domain": domain, "video_flow_id": video, "audio_flow_id": audio})
 
     def capture_args(self, listen_port, config, secret, output_path, max_seconds, max_bytes):
+        # Domaine actif appliqué par ce service (choisi dans l'interface, page MXL), sinon celui de la source.
+        config = {**config, "domain": ACTIVE[0] if ACTIVE else config["domain"]}
         args = ["-f", "mpegts", "-analyzeduration", "1000000", "-probesize", "5000000", "-i", "pipe:0",
                 "-map", "0", "-c", "copy", "-t", str(int(max_seconds)),
                 *(["-fs", str(int(max_bytes))] if max_bytes else []),
@@ -224,7 +248,172 @@ class MxlConnector(StreamConnector):
 
     def describe(self, config: dict) -> str:
         audio = f", audio {config['audio_flow_id']}" if config.get("audio_flow_id") else ", sans audio"
-        return f"domaine {config['domain']}, vidéo {config['video_flow_id']}{audio}"
+        return f"domaine MXL actif, vidéo {config['video_flow_id']}{audio}"
+
+
+
+# --- Domaines : racine montée, domaine actif choisi dans l'interface, état appliqué par l'ingest ---------------------
+# La racine (MXL_DOMAINS, /mxl dans les conteneurs) est montée une fois pour toutes, en lecture seule. Elle est un
+# domaine, ou contient des domaines : sous-dossiers avec un domain_def.json (identifiant, libellé), comme le font les
+# applications MXL (exercice 4 de cbcrc/mxl-hands-on). Le domaine actif est enregistré en base (app_settings « mxl »)
+# par l'API ; le service d'ingest l'applique à sa boucle suivante, sans redémarrage, et publie ce qu'il utilise
+# réellement (STATE_KEY). L'interface n'affiche « appliqué » qu'à ce moment-là.
+
+SETTINGS_KEY = "mxl"
+STATE_KEY = "mam:ingest:mxl"                 # état appliqué, publié par l'ingest
+FLOWINFO_KEY = "mam:ingest:mxl:flowinfo"     # mesures en direct des flux du domaine actif (mxl-info du SDK)
+REL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$")
+DELETED_REASON = ("le dossier du domaine MXL a été supprimé sur l'hôte après le démarrage des services (tmpfs vidé, ou "
+                  "nettoyage systemd RemoveIPC d'un dossier appartenant à un utilisateur) : recréer les conteneurs api et "
+                  "ingest (docker compose up -d --no-deps --force-recreate api ingest)")
+ACTIVE: list[str] = []                       # [chemin] appliqué dans ce processus (service d'ingest)
+
+
+def root() -> str | None:
+    d = allowed_domains()
+    return d[0] if d else None
+
+
+def mount_deleted(path: str, mountinfo: str = "/proc/self/mountinfo") -> bool:
+    """Point de montage dont la source a été supprimée sur l'hôte : le conteneur voit un dossier fantôme, qu'aucune
+    application de l'hôte ne peut plus atteindre (« //deleted » dans mountinfo)."""
+    try:
+        with open(mountinfo, encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) > 4 and parts[4] == path and parts[3].endswith("//deleted"):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def root_state(path: str | None) -> tuple[str, str | None]:
+    """ok | absent | deleted | unreadable | not_configured, et l'explication."""
+    if not path:
+        return "not_configured", "MXL non configuré sur ce serveur (MXL_DOMAINS vide)"
+    if mount_deleted(path):
+        return "deleted", DELETED_REASON
+    if not os.path.isdir(path):
+        return "absent", "racine des domaines MXL absente sur ce serveur (dossier inexistant ou non monté)"
+    if not os.access(path, os.R_OK | os.X_OK):
+        return "unreadable", "racine des domaines MXL illisible par l'utilisateur des services (10001)"
+    return "ok", None
+
+
+def domain_path(rel: str) -> str:
+    """Chemin d'un domaine (« » = la racine) ; lève ValueError (message affichable) s'il est invalide ou absent."""
+    base = root()
+    if not base:
+        raise ValueError("MXL non configuré sur ce serveur")
+    rel = (rel or "").strip().strip("/")
+    if rel and (not REL_RE.match(rel) or ".." in rel.split("/")):
+        raise ValueError("chemin relatif à la racine attendu : 1 ou 2 niveaux, lettres sans accent, chiffres, . _ - "
+                         "(ex. domain_1)")
+    path = os.path.join(base, rel) if rel else base
+    real = os.path.realpath(path)
+    if real != os.path.realpath(base) and not real.startswith(os.path.realpath(base) + os.sep):
+        raise ValueError("le domaine doit se trouver sous la racine MXL")
+    if rel.endswith(FLOW_SUFFIX):
+        raise ValueError("c'est un flux, pas un domaine")
+    if not os.path.isdir(path):
+        raise ValueError(f"domaine « {rel or '(racine)'} » introuvable sous la racine MXL")
+    if not os.access(path, os.R_OK | os.X_OK):
+        raise ValueError(f"domaine « {rel or '(racine)'} » illisible par l'utilisateur des services (10001)")
+    return path
+
+
+def domain_def(path: str) -> dict:
+    try:
+        with open(os.path.join(path, "domain_def.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _flow_counts(path: str) -> tuple[int, int]:
+    try:
+        flows = [e[: -len(FLOW_SUFFIX)] for e in os.listdir(path) if e.endswith(FLOW_SUFFIX)][:500]
+    except OSError:
+        return 0, 0
+    return len(flows), sum(1 for f in flows if flow_active(path, f))
+
+
+def list_domains() -> list[dict]:
+    """Domaines sous la racine : la racine elle-même si elle contient des flux ou un domain_def.json, puis les
+    sous-dossiers (2 niveaux au plus) qui en contiennent. {domain (relatif), path, id, label, description, flows,
+    active_flows}."""
+    base = root()
+    if not base or root_state(base)[0] != "ok":
+        return []
+    found = []
+
+    def add(rel: str, path: str) -> None:
+        d = domain_def(path)
+        flows, active = _flow_counts(path)
+        if not d and not flows and rel:
+            return
+        found.append({"domain": rel, "path": path, "id": str(d.get("id") or "") or None,
+                      "label": str(d.get("label") or "") or (rel or "racine"), "description": d.get("description"),
+                      "flows": flows, "active_flows": active, "has_definition": bool(d)})
+    add("", base)
+    try:
+        level1 = sorted(e for e in os.listdir(base) if not e.endswith(FLOW_SUFFIX) and REL_RE.match(e))[:200]
+    except OSError:
+        level1 = []
+    for e in level1:
+        p = os.path.join(base, e)
+        if not os.path.isdir(p):
+            continue
+        add(e, p)
+        try:
+            level2 = sorted(x for x in os.listdir(p) if not x.endswith(FLOW_SUFFIX) and REL_RE.match(x))[:200]
+        except OSError:
+            level2 = []
+        for x in level2:
+            if os.path.isdir(os.path.join(p, x)):
+                add(f"{e}/{x}", os.path.join(p, x))
+    if found and found[0]["domain"] == "" and not found[0]["flows"] and not found[0]["has_definition"] and len(found) > 1:
+        found = found[1:]                       # racine vide qui ne sert que de conteneur à des domaines
+    return found
+
+
+def requested(db) -> dict:
+    """Domaine demandé (enregistré par l'API) : {domain, previous, requested_by, requested_at} ; défaut : la racine."""
+    from mam.models import AppSetting
+    row = db.get(AppSetting, SETTINGS_KEY)
+    v = dict(row.value or {}) if row else {}
+    return {"domain": v.get("domain", ""), "previous": v.get("previous"), "requested_by": v.get("requested_by"),
+            "requested_at": v.get("requested_at")}
+
+
+def parse_mxl_info(text: str) -> dict:
+    """Sortie « clé : valeur » de mxl-info -f (format, cadence, index de tête, latence, actif…)."""
+    out = {}
+    for line in text.splitlines():
+        if ":" in line:
+            k, _, v = line.partition(":")
+            k, v = k.strip(), v.strip()
+            if k and v and len(out) < 40:
+                out[k] = v[:200]
+    return out
+
+
+def flow_live_info(path: str, flow_ids: list[str], run=subprocess.run) -> dict:
+    """Mesures en direct par flux, avec l'outil mxl-info du SDK (présent dans l'image d'ingest MXL)."""
+    tool = shutil.which("mxl-info")
+    if not tool:
+        return {}
+    out = {}
+    for fid in flow_ids[:32]:
+        try:
+            r = run([tool, "-d", path, "-f", fid], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0:
+            out[fid] = parse_mxl_info(r.stdout)
+    return out
 
 
 register(MxlConnector())

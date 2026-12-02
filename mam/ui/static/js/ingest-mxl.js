@@ -48,8 +48,9 @@ export function validateMxl(v, { maxMinutes } = {}) {
 // --- Panneau des flux découverts -----------------------------------------------------------------------------
 
 /** Flux MXL des domaines configurés (administrateurs) ; `onUse(flow)` : créer une source à partir d'un flux vidéo. */
-export async function renderMxlPanel(host, { api, protocol, onUse }) {
-  const head = (extra) => h('div', { class: 'section-head' }, h('h2', { id: 'h-mxl' }, 'Flux MXL du serveur'), extra);
+export async function renderMxlPanel(host, { api, protocol, onUse, presetFlowId = null }) {
+  const head = (extra) => h('div', { class: 'section-head' }, h('h2', { id: 'h-mxl' }, 'Flux MXL du serveur ',
+    h('span', { class: 'badge badge-warn' }, 'Bêta')), extra);
   const refresh = h('button', { type: 'button', class: 'btn btn-small', onclick: () => renderMxlPanel(host, { api, protocol, onUse }) }, icon('retry', { size: 14 }), 'Actualiser');
   replace(host, h('section', { 'aria-labelledby': 'h-mxl' }, head(), loadingState('Lecture des domaines MXL…')));
   let data;
@@ -72,7 +73,7 @@ export async function renderMxlPanel(host, { api, protocol, onUse }) {
     : capture === null ? h('p', { class: 'help' }, 'Service d’ingest injoignable : disponibilité de l’enregistrement inconnue.') : null;
   replace(host, h('section', { 'aria-labelledby': 'h-mxl' }, head(refresh), notice,
     data.domains.map((d) => h('div', { class: 'card' },
-      h('p', {}, h('strong', {}, 'Domaine '), h('code', {}, d.path)),
+      h('p', {}, h('strong', {}, 'Domaine actif '), h('code', {}, d.path), ' — ', h('a', { href: '#/mxl' }, 'changer de domaine, détails et mesures en direct (page MXL)')),
       !d.readable ? h('p', { class: 'field-error', role: 'alert' }, d.error)
         : !d.flows.length ? h('p', { class: 'help' }, 'Aucun flux dans ce domaine : aucune application n’y écrit pour l’instant.')
           : h('div', { class: 'table-wrap' }, h('table', {},
@@ -88,6 +89,9 @@ export async function renderMxlPanel(host, { api, protocol, onUse }) {
               h('td', {}, f.kind === 'video' && protocol ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => onUse({ ...f, domain: d.path }) },
                 'Créer une source') : null)))))))),
     h('p', { class: 'help' }, 'Flux « actif » : une application l’écrit en ce moment. Vidéo v210 et audio float32 non compressés : ils sont encodés en H.264 / AAC à la réception (plusieurs cœurs CPU en Full HD).')));
+  // Arrivée depuis la page MXL (« Enregistrer… ») : formulaire de source prérempli avec ce flux.
+  const preset = presetFlowId && data.domains.flatMap((d) => d.flows).find((f) => f.id === presetFlowId);
+  if (preset && onUse) onUse(preset);
 }
 
 // --- Formulaire d'une source MXL -----------------------------------------------------------------------------

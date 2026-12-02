@@ -547,7 +547,8 @@ def test_mxl_enabled_by_default_with_shm_domain_created(repo, tmp_path):
     env = env_of(root)
     assert env["COMPOSE_FILE"].split(":")[-2:] == ["docker-compose.mxl.yml", "docker-compose.override.yml"]
     assert env["MXL_DOMAIN"] == str(default) and env["MAM_INSTALL_MXL"] == ""      # défaut, non figé dans .env
-    assert default.is_dir() and "domaine MXL" in r.stdout and "20 à 40 min" in r.stdout
+    # Jamais créé par le script (au nom de l'utilisateur, systemd RemoveIPC l'effacerait) : Docker le crée (root).
+    assert not default.exists() and "créé par Docker au démarrage" in r.stdout and "20 à 40 min" in r.stdout
     assert run(repo, "--no-start", "--no-mxl").returncode == 0                       # désactivé : mémorisé
     env = env_of(root)
     assert "docker-compose.mxl.yml" not in env["COMPOSE_FILE"] and env["MAM_INSTALL_MXL"] == "off"
@@ -557,7 +558,9 @@ def test_mxl_enabled_by_default_with_shm_domain_created(repo, tmp_path):
     r = run(repo, "--no-start", "--mxl-domain", str(dom))                            # autre domaine : mémorisé
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(root)
-    assert env["MXL_DOMAIN"] == env["MAM_INSTALL_MXL"] == str(dom) and dom.is_dir()
+    assert env["MXL_DOMAIN"] == env["MAM_INSTALL_MXL"] == str(dom) and not dom.exists()
+    dom.mkdir()                                                                       # dossier existant
+    r = run(repo, "--no-start")
     fs = subprocess.run(["stat", "-f", "-c", "%T", str(dom)], capture_output=True, text=True).stdout.strip()
     assert ("hors d'un tmpfs" in r.stdout) == (fs != "tmpfs")                         # pas en mémoire : averti
     assert run(repo, "--no-start").returncode == 0 and env_of(root)["MXL_DOMAIN"] == str(dom)
@@ -600,3 +603,19 @@ def test_mxl_overlay_renders(repo, tmp_path):
         mount = next(v for v in svc[name]["volumes"] if v.get("target") == "/mxl")
         assert mount["source"] == str(dom) and mount["read_only"] is True, name
     assert "ports" not in {k for k in svc["ingest"] if k == "ports" and str(dom) in str(svc["ingest"]["ports"])}
+
+
+def test_mxl_domain_owned_by_user_in_dev_shm_warned(repo, tmp_path):
+    """Sous /dev/shm, un domaine appartenant à un utilisateur ordinaire est effacé par systemd (RemoveIPC) à la fin
+    de sa dernière session : averti, avec la correction (constaté en production)."""
+    import uuid as _uuid
+    if os.getuid() < 1000 or not os.path.isdir("/dev/shm"):
+        pytest.skip("test à lancer par un utilisateur ordinaire, avec /dev/shm")
+    dom = f"/dev/shm/mam-test-{_uuid.uuid4().hex[:8]}"
+    os.mkdir(dom)
+    try:
+        r = run(repo, "--no-start", "--mxl-domain", dom, "--storage-root", str(tmp_path / "st"))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "RemoveIPC" in r.stdout and f"sudo chown root: {dom}" in r.stdout
+    finally:
+        os.rmdir(dom)

@@ -25,6 +25,7 @@ import * as upload from './views/upload.js';
 import * as users from './views/users.js';
 import * as groupsView from './views/groups.js';
 import * as directoryView from './views/directory.js';
+import * as mxlView from './views/mxl.js';
 
 function safeSessionStorage() {
   try { const s = window.sessionStorage; s.setItem('mam.t', '1'); s.removeItem('mam.t'); return s; } catch { return null; }
@@ -40,6 +41,7 @@ const routes = [
   { path: '/upload', view: upload, nav: 'upload' },
   { path: '/jobs', view: jobs, nav: 'jobs' },
   { path: '/ingest', view: ingest, nav: 'ingest' },
+  { path: '/mxl', view: mxlView, nav: 'mxl', admin: true },
   { path: '/storages', view: storages, nav: 'storages', admin: true },
   { path: '/activity', view: activity, nav: 'activity' },
   { path: '/account', view: account, nav: 'account' },
@@ -67,7 +69,7 @@ function sessionExpired() {
 
 export function navigate(path, params) { location.hash = buildHash(path, params); }
 
-const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: 'ingest', storages: 'storage', folders: 'folder',
+const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: 'ingest', mxl: 'activity', storages: 'storage', folders: 'folder',
   activity: 'activity', users: 'users', groups: 'users', directory: 'lock', settings: 'settings', account: 'user' };
 const sidebar = document.getElementById('app-sidebar');
 let badgeTimer = null;

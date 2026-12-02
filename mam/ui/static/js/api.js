@@ -235,6 +235,11 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     pivotSettings: (signal) => request('GET', '/settings/pivot', { signal }),
     savePivotSettings: (profile, auto) => request('PUT', '/settings/pivot', { json: { profile, auto } }),
     ldapStatus: (signal) => request('GET', '/admin/ldap', { signal }),
+    mxlStatus: (signal) => request('GET', '/mxl', { signal }),
+    // Racine : « / » (une valeur vide n'est pas transmise et désignerait le domaine demandé).
+    mxlDomainFlows: (domain, signal) => request('GET', '/mxl/flows', { query: { domain: domain === '' ? '/' : domain }, signal }),
+    mxlSetDomain: (domain) => request('PUT', '/mxl/domain', { json: { domain } }),
+    mxlRevertDomain: () => request('POST', '/mxl/domain/revert'),
     saveLdap: (body) => request('PUT', '/admin/ldap', { json: body }),
     ldapTest: (body) => request('POST', '/admin/ldap/test', { json: body }),
     ldapSyncNow: () => request('POST', '/admin/ldap/sync'),

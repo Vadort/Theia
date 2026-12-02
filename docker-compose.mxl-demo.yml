@@ -1,0 +1,37 @@
+# Démonstration MXL (bêta) — ENVIRONNEMENT DE TEST UNIQUEMENT, jamais ajouté par scripts/install.sh.
+#
+# Source de flux MXL vérifiée avec Theia : le générateur de test de CBCRC (exercice 4 de cbcrc/mxl-hands-on, SDK MXL
+# release/v1.1, compatible avec le SDK 1.2 de Theia : essai réel 1.1 → 1.2 et 1.2 → 1.1). Il écrit une vidéo
+# 1080p (mire, timecode) et un audio stéréo dans un domaine sous la racine MXL de Theia, à l'heure courante.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.mxl.yml -f docker-compose.mxl-demo.yml up -d mxl-demo-generator
+#   ssh -L 9600:127.0.0.1:9600 serveur   puis http://localhost:9600 : choisir le domaine, « Start »
+#   Theia : page MXL (domaine actif, flux), puis Ingest → « Créer une source » à partir du flux vidéo.
+#
+# Gateway HLS de CBCRC (hls2mxl) : NON retenue — ses grains sont horodatés depuis le flux HLS (décalage de plusieurs
+# heures avec l'heure courante, constaté avec le flux de référence de l'exercice) ; le lecteur GStreamer mxlsrc
+# (celui de Theia, et celui de CBCRC 1.1) ne les lit pas. Elle télécharge aussi des paquets à chaque démarrage.
+#
+# Sécurité : application sans authentification, exécutée en root par son image : publiée sur 127.0.0.1 seulement
+# (MXL_DEMO_BIND), port TCP distinct des ports SRT (UDP INGEST_PORT_MIN–MAX). Elle ÉCRIT dans la racine MXL.
+services:
+  mxl-demo-generator:
+    image: ghcr.io/cbcrc/test-generator:hands-on-d72446f-mxl-8f3f1096   # étiquette figée (SDK MXL 8f3f1096)
+    platform: linux/amd64
+    ports:
+      - "${MXL_DEMO_BIND:-127.0.0.1}:${MXL_DEMO_PORT:-9600}:9600/tcp"
+    environment:
+      MXL_DOMAIN: /mxl-domain
+    volumes:
+      - type: bind
+        source: ${MXL_DOMAIN:?MXL_DOMAIN (racine des domaines MXL, voir docker-compose.mxl.yml)}
+        target: /mxl-domain
+        bind: {create_host_path: true}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9600/pipeline/status', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+    cpus: ${MXL_DEMO_CPUS:-2}
+    mem_limit: ${MXL_DEMO_MEMORY:-1g}
+    restart: "no"

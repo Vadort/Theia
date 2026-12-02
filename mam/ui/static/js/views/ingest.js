@@ -612,7 +612,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
     h('p', { class: 'help' }, 'Réception de vidéos en direct : SRT (flux reçu sur le réseau, enregistré tel quel) et MXL (flux en mémoire partagée sur ce serveur, encodé à la réception). Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
       admin ? '' : ' Seuls les administrateurs configurent les sources.'),
     msg, formHost, viewer, live, admin && mxlProtocol ? mxlHost : null);
-  if (admin && mxlProtocol) renderMxlPanel(mxlHost, { api, protocol: mxlConfigured ? mxlProtocol : null, onUse: (flow) => openMxl(null, flow) });
+  if (admin && mxlProtocol) renderMxlPanel(mxlHost, { api, protocol: mxlConfigured ? mxlProtocol : null, onUse: (flow) => openMxl(null, flow),
+    presetFlowId: mxlConfigured ? params?.mxl_flow || null : null });
   await load();
   return () => { clearTimeout(timer); watching?.panel.destroy(); };
 }

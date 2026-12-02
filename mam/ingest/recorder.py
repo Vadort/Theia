@@ -596,6 +596,7 @@ class Recorder:
                     worker = SourceWorker(self, source)
                 self.workers[sid] = worker
                 worker.start()
+        self.apply_mxl_domain()
         try:
             self.queue.r.set(HEARTBEAT_KEY, str(time.time()), ex=120)
             self.queue.r.set(CAPABILITIES_KEY, json.dumps(self.capabilities()), ex=300)
@@ -608,15 +609,64 @@ class Recorder:
             db.commit()
 
     def capabilities(self) -> dict:
-        """Disponibilité de chaque protocole dans ce service (relue au plus toutes les 5 min)."""
+        """Disponibilité de chaque protocole dans ce service (contrôles coûteux mis en cache par chaque connecteur)."""
+        caps = {}
+        for c in protocols():
+            ok, why = c.availability()
+            caps[c.protocol] = {"available": ok, "reason": why}
+        return caps
+
+    def apply_mxl_domain(self) -> None:
+        """Applique le domaine MXL demandé dans l'interface (sans redémarrage) et publie l'état réellement utilisé.
+        Les enregistrements en cours gardent leur domaine ; les suivants utilisent le nouveau."""
+        from mam.ingest import mxl
+        base = mxl.root()
+        if not base:
+            return
+        with self.session() as db:
+            req = mxl.requested(db)
+        rel = req["domain"]
+        state = {"domain": rel, "requested_at": req["requested_at"], "at": utcnow().isoformat()}
+        status, why = mxl.root_state(base)
+        if status == "ok":
+            try:
+                path = mxl.domain_path(rel)
+            except ValueError as exc:
+                path, why = None, str(exc)
+        else:
+            path = None
+        if path:
+            flows, active = mxl._flow_counts(path)
+            mxl.ACTIVE[:] = [path]
+            state.update(status="applied", path=path, flows=flows, active_flows=active, error=None)
+        else:
+            state.update(status="failed", path=None, error=why)
+        key = (rel, state["status"], req["requested_at"])
+        if key != getattr(self, "_mxl_applied", None):
+            self._mxl_applied = key
+            action = "mxl_domain_applied" if path else "mxl_domain_apply_failed"
+            (log.info if path else log.warning)(f"MXL : domaine « {rel or '(racine)'} » {'appliqué' if path else 'non appliqué'}",
+                                                extra={"event": action, "domain": rel, "reason": why})
+            try:
+                with self.session() as db:
+                    from mam.models import AuditEvent
+                    db.add(AuditEvent(action=action, outcome="success" if path else "denied", target_type="mxl_domain",
+                                      target_id=(rel or "racine")[:64], details={"error": why} if why else None))
+                    db.commit()
+            except Exception:
+                log.warning("MXL : audit de l'application du domaine non écrit", extra={"event": "mxl_audit_failed"})
         now = time.monotonic()
-        if self._caps is None or now - self._caps[0] > 300:
-            caps = {}
-            for c in protocols():
-                ok, why = c.availability()
-                caps[c.protocol] = {"available": ok, "reason": why}
-            self._caps = (now, caps)
-        return self._caps[1]
+        info = None
+        if path and now - getattr(self, "_mxl_info_at", 0) >= 5:
+            self._mxl_info_at = now
+            ids = [e[: -len(mxl.FLOW_SUFFIX)] for e in sorted(os.listdir(path)) if e.endswith(mxl.FLOW_SUFFIX)]
+            info = {"path": path, "at": utcnow().isoformat(), "flows": mxl.flow_live_info(path, ids)}
+        try:
+            self.queue.r.set(mxl.STATE_KEY, json.dumps(state), ex=60)
+            if info is not None:
+                self.queue.r.set(mxl.FLOWINFO_KEY, json.dumps(info), ex=30)
+        except Exception:
+            log.warning("MXL : état du domaine non publié (Redis injoignable)", extra={"event": "mxl_state_failed"})
 
     def stop_all(self, reason: str = "service_restart") -> None:
         for worker in self.workers.values():
