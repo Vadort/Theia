@@ -619,3 +619,51 @@ def test_mxl_domain_owned_by_user_in_dev_shm_warned(repo, tmp_path):
         assert "RemoveIPC" in r.stdout and f"sudo chown root: {dom}" in r.stdout
     finally:
         os.rmdir(dom)
+
+
+# --- Capacité : profil et options (processus de l'API, conteneurs FFmpeg, mémoire des services) -------------------
+
+def test_default_capacity_unchanged(repo, tmp_path):
+    root = repo[0]
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(root)
+    assert (env["API_WORKERS"], env["API_MEMORY"], env["FFMPEG_MAX_CONTAINERS"]) == ("2", "1g", "4")
+    assert (env["POSTGRES_MEMORY"], env["MINIO_MEMORY"], env["REDIS_MEMORY"]) == ("512m", "768m", "384m")
+    assert "POSTGRES_SHARED_BUFFERS" not in env                       # PostgreSQL : ses valeurs par défaut
+    assert "capacité : API 2 processus, FFmpeg ≤ 4" in r.stdout or "limites mémoire cumulées" in r.stdout
+
+
+def test_station_profile_and_explicit_options_win(repo, tmp_path):
+    root = repo[0]
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--profile", "station", "--minio-memory", "3g")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(root)
+    assert (env["API_WORKERS"], env["API_MEMORY"], env["FFMPEG_MAX_CONTAINERS"]) == ("4", "2g", "6")
+    assert env["ES_JAVA_OPTS"] == "-Xms4096m -Xmx4096m" and env["ES_MEMORY"] == "8192m"
+    assert (env["POSTGRES_MEMORY"], env["POSTGRES_SHARED_BUFFERS"], env["POSTGRES_EFFECTIVE_CACHE_SIZE"]) == ("4096m", "1024MB", "3072MB")
+    assert env["MINIO_MEMORY"] == "3g"                                   # l'option l'emporte sur le profil
+    # nouvelle exécution sans option : réglages conservés
+    assert run(repo, "--no-start").returncode == 0
+    again = env_of(root)
+    assert all(again[k] == env[k] for k in ("API_WORKERS", "API_MEMORY", "FFMPEG_MAX_CONTAINERS", "ES_JAVA_OPTS", "POSTGRES_MEMORY", "MINIO_MEMORY"))
+
+
+def test_api_workers_alone_scales_api_memory(repo, tmp_path):
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--api-workers", "6")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(repo[0])
+    assert env["API_WORKERS"] == "6" and env["API_MEMORY"] == "3072m"   # 512 Mo par processus
+
+
+@pytest.mark.parametrize("args,why", [(["--profile", "z800"], "standard ou station"), (["--api-workers", "0"], "1 à 16"),
+                                      (["--es-heap", "64g"], "--es-heap"), (["--pg-memory", "4 Go"], "taille attendue"),
+                                      (["--minio-memory", "100m"], "--minio-memory")])
+def test_capacity_options_validated(repo, tmp_path, args, why):
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), *args)
+    assert r.returncode != 0 and why in (r.stdout + r.stderr) and not (repo[0] / ".env").exists()
+
+
+def test_memory_overcommit_warned(repo, tmp_path):
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--es-heap", "31g", "--pg-memory", "128g", "--minio-memory", "64g", "--api-memory", "64g")
+    assert r.returncode == 0 and "limites mémoire cumulées" in r.stdout and "réduisez" in r.stdout

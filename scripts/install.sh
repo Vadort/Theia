@@ -12,6 +12,15 @@
 #   --storage-root CHEMIN    dossier de l'hôte où les stockages SMB/NFS sont montés (défaut /srv/mam/storages)
 #   --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
 #   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 8 (défaut 4)
+#   --profile NOM            réglages de capacité : standard (défauts) ou station (poste puissant, ex. 12 cœurs et
+#                            32 Go ou plus : API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g,
+#                            MinIO 2g, API 2g). Les options ci-dessous l'emportent sur le profil.
+#   --api-workers N          processus de l'API, 1 à 16 (défaut 2)
+#   --api-memory TAILLE      limite mémoire de l'API, ex. 2g (défaut : 1g, ou 512m par processus si plus)
+#   --es-heap TAILLE         mémoire (tas Java) d'Elasticsearch, ex. 4g (défaut 512m) ; limite du conteneur : le double
+#   --pg-memory TAILLE       limite mémoire de PostgreSQL, ex. 4g (défaut 512m) ; cache réglé en conséquence
+#                            (shared_buffers = 1/4, effective_cache_size = 3/4)
+#   --minio-memory TAILLE    limite mémoire de MinIO, ex. 2g (défaut 768m)
 #   --ingest-bind ADRESSE    adresse d'écoute des ports SRT (défaut 127.0.0.1 ; 0.0.0.0 pour recevoir du réseau)
 #   --ingest-ports MIN-MAX   plage de ports UDP SRT (défaut 9000-9003)
 #   --public-host HÔTE       IP ou nom du serveur affiché aux émetteurs SRT (défaut : détection automatique)
@@ -69,6 +78,7 @@ MANUAL=()
 # --- Options -----------------------------------------------------------------------------------------------
 API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
+PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT=
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
@@ -84,6 +94,12 @@ while [ $# -gt 0 ]; do
     --storage-root) need_arg "$@"; STORAGE_ROOT=$2; shift ;;
     --env) need_arg "$@"; MAM_ENV_OPT=$2; shift ;;
     --ffmpeg-max) need_arg "$@"; FFMPEG_MAX=$2; shift ;;
+    --profile) need_arg "$@"; PROFILE=$2; shift ;;
+    --api-workers) need_arg "$@"; API_WORKERS_OPT=$2; shift ;;
+    --api-memory) need_arg "$@"; API_MEMORY_OPT=$2; shift ;;
+    --es-heap) need_arg "$@"; ES_HEAP_OPT=$2; shift ;;
+    --pg-memory) need_arg "$@"; PG_MEMORY_OPT=$2; shift ;;
+    --minio-memory) need_arg "$@"; MINIO_MEMORY_OPT=$2; shift ;;
     --ingest-bind) need_arg "$@"; INGEST_BIND_OPT=$2; shift ;;
     --ingest-ports) need_arg "$@"; INGEST_PORTS=$2; shift ;;
     --public-host) need_arg "$@"; PUBLIC_HOST=$2; shift ;;
@@ -125,6 +141,26 @@ if [ -n "$INGEST_PORTS" ]; then
   is_port "$IP_MIN" && is_port "$IP_MAX" && [ "$IP_MIN" -le "$IP_MAX" ] && [ $((IP_MAX - IP_MIN)) -lt 64 ] \
     || die "--ingest-ports : plage invalide (1-65535, MIN ≤ MAX, 64 ports au plus)"
 fi
+# Profil de capacité : valeurs de départ, chaque option explicite l'emporte.
+case "$PROFILE" in
+  "") ;;
+  standard) : "${FFMPEG_MAX:=4}" "${API_WORKERS_OPT:=2}" "${API_MEMORY_OPT:=1g}" "${ES_HEAP_OPT:=512m}" "${PG_MEMORY_OPT:=512m}" "${MINIO_MEMORY_OPT:=768m}" ;;
+  station)  : "${FFMPEG_MAX:=6}" "${API_WORKERS_OPT:=4}" "${API_MEMORY_OPT:=2g}" "${ES_HEAP_OPT:=4g}" "${PG_MEMORY_OPT:=4g}" "${MINIO_MEMORY_OPT:=2g}" ;;
+  *) die "--profile : standard ou station" ;;
+esac
+# Tailles mémoire : nombre suivi de m ou g ; converties en Mo pour les contrôles.
+size_mb() { local v=${1,,}; [[ "$v" =~ ^([0-9]{1,6})([mg])$ ]] || return 1
+  if [ "${BASH_REMATCH[2]}" = g ]; then echo $((BASH_REMATCH[1] * 1024)); else echo "${BASH_REMATCH[1]}"; fi; }
+check_size() {   # check_size OPTION VALEUR MIN_MO MAX_MO
+  [ -z "$2" ] && return 0
+  local mb; mb=$(size_mb "$2") || die "$1 : taille attendue, ex. 512m ou 4g"
+  [ "$mb" -ge "$3" ] && [ "$mb" -le "$4" ] || die "$1 : entre $3 Mo et $(($4 / 1024)) Go"; }
+check_size --api-memory "$API_MEMORY_OPT" 256 65536
+check_size --es-heap "$ES_HEAP_OPT" 256 31744           # au-delà de ~31 Go, la JVM perd la compression des pointeurs
+check_size --pg-memory "$PG_MEMORY_OPT" 256 131072
+check_size --minio-memory "$MINIO_MEMORY_OPT" 256 65536
+[ -z "$API_WORKERS_OPT" ] || { [[ "$API_WORKERS_OPT" =~ ^[0-9]{1,2}$ ]] && [ "$API_WORKERS_OPT" -ge 1 ] && [ "$API_WORKERS_OPT" -le 16 ]; } \
+  || die "--api-workers : 1 à 16"
 [ -z "$FFMPEG_MAX" ] || { [[ "$FFMPEG_MAX" =~ ^[1-8]$ ]] || die "--ffmpeg-max : 1 à 8 (limite absolue : 8 conteneurs)"; }
 [ -z "$MAM_ENV_OPT" ] || [[ "$MAM_ENV_OPT" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "--env : nom simple attendu (ex. production)"
 [ -z "$STORAGE_ROOT" ] || [[ "$STORAGE_ROOT" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--storage-root : chemin absolu sans espace ni caractère spécial"
@@ -365,6 +401,37 @@ is_ip "$(env_get CONSOLES_BIND)" || die "CONSOLES_BIND invalide dans .env : adre
 set_opt STORAGE_HOST_ROOT "$STORAGE_ROOT" /srv/mam/storages
 set_opt MAM_ENV "$MAM_ENV_OPT" production
 set_opt FFMPEG_MAX_CONTAINERS "$FFMPEG_MAX" 4
+# Capacité : processus de l'API et mémoire des services (profil --profile ou options ; sinon valeurs déjà en place).
+set_opt API_WORKERS "$API_WORKERS_OPT" 2
+if [ -n "$API_MEMORY_OPT" ]; then env_set API_MEMORY "${API_MEMORY_OPT,,}"
+elif [ -n "$API_WORKERS_OPT" ]; then mb=$(( API_WORKERS_OPT * 512 > 1024 ? API_WORKERS_OPT * 512 : 1024 )); env_set API_MEMORY "${mb}m"
+else set_opt API_MEMORY "" 1g; fi
+if [ -n "$ES_HEAP_OPT" ]; then
+  h=$(size_mb "$ES_HEAP_OPT")
+  env_set ES_JAVA_OPTS "-Xms${h}m -Xmx${h}m"
+  env_set ES_MEMORY "$((h * 2 > h + 512 ? h * 2 : h + 512))m"          # tas + mémoire hors tas (cache du système)
+fi
+if [ -n "$PG_MEMORY_OPT" ]; then
+  pm=$(size_mb "$PG_MEMORY_OPT")
+  env_set POSTGRES_MEMORY "${pm}m"
+  env_set POSTGRES_SHARED_BUFFERS "$((pm / 4))MB"
+  env_set POSTGRES_EFFECTIVE_CACHE_SIZE "$((pm * 3 / 4))MB"
+else
+  set_opt POSTGRES_MEMORY "" 512m
+fi
+if [ -n "$MINIO_MEMORY_OPT" ]; then env_set MINIO_MEMORY "${MINIO_MEMORY_OPT,,}"; else set_opt MINIO_MEMORY "" 768m; fi
+set_opt REDIS_MEMORY "" 384m
+# Somme des limites (services principaux + conteneurs FFmpeg) comparée à la mémoire de la machine.
+mem_of() { size_mb "$(env_get "$1")" 2>/dev/null || echo "$2"; }
+es_mb=$(env_get ES_MEMORY); es_mb=$(size_mb "${es_mb:-1536m}" 2>/dev/null || echo 1536)
+ff_mb=$(size_mb "$(env_get FFMPEG_CONTAINER_MEMORY | tr -d ' ')" 2>/dev/null || echo 768)
+TOTAL_MB=$(( $(mem_of API_MEMORY 1024) + $(mem_of POSTGRES_MEMORY 512) + $(mem_of MINIO_MEMORY 768) + $(mem_of REDIS_MEMORY 384) \
+  + es_mb + $(env_get FFMPEG_MAX_CONTAINERS) * ff_mb + 2000 ))            # + services secondaires, supervision, système
+if [ "$TOTAL_MB" -gt $(( MEM_MB * 9 / 10 )) ]; then
+  warn "limites mémoire cumulées ≈ $TOTAL_MB Mo pour $MEM_MB Mo sur cette machine : réduisez --es-heap, --pg-memory, --minio-memory ou --ffmpeg-max."
+else
+  ok "capacité : API $(env_get API_WORKERS) processus, FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS), limites mémoire cumulées ≈ $TOTAL_MB Mo / $MEM_MB Mo"
+fi
 set_opt INGEST_BIND "$INGEST_BIND_OPT" 127.0.0.1
 [ -z "$INGEST_PORTS" ] || { env_set INGEST_PORT_MIN "$IP_MIN"; env_set INGEST_PORT_MAX "$IP_MAX"; }
 # Adresse annoncée aux émetteurs SRT : jamais figée sur l'IP détectée (elle deviendrait fausse si l'IP change

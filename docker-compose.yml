@@ -2,6 +2,9 @@ services:
   postgres:
     image: postgres:16-alpine
     env_file: .env
+    # Cache : valeurs par défaut de PostgreSQL, ajustées par scripts/install.sh --pg-memory (1/4 et 3/4 de la limite).
+    command: ["postgres", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}",
+              "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]

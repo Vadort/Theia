@@ -114,6 +114,12 @@ Options (validées ; aucune n'accepte de secret) :
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
 | `--ffmpeg-max N` | `4` | conteneurs FFmpeg simultanés, 1 à 8 (`FFMPEG_MAX_CONTAINERS`) |
+| `--profile NOM` | — | réglages de capacité : `standard` (défauts ci-dessous) ou `station` (poste puissant, ex. 12 cœurs / 32 Go ou plus : API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g, MinIO 2g, API 2g) ; chaque option explicite l'emporte |
+| `--api-workers N` | `2` | processus de l'API, 1 à 16 (`API_WORKERS`) ; sans `--api-memory`, limite mémoire de l'API = 512 Mo par processus (1 Go au moins) |
+| `--api-memory TAILLE` | `1g` | limite mémoire de l'API (`API_MEMORY`), ex. `2g` |
+| `--es-heap TAILLE` | `512m` | tas Java d'Elasticsearch (`ES_JAVA_OPTS`), ex. `4g` (31 Go au plus) ; limite du conteneur : le double (`ES_MEMORY`) |
+| `--pg-memory TAILLE` | `512m` | limite mémoire de PostgreSQL (`POSTGRES_MEMORY`) ; cache réglé en conséquence : `shared_buffers` = 1/4, `effective_cache_size` = 3/4 |
+| `--minio-memory TAILLE` | `768m` | limite mémoire de MinIO (`MINIO_MEMORY`) |
 | `--ingest-bind ADRESSE` | `127.0.0.1` | écoute SRT (`INGEST_BIND`) ; `0.0.0.0` pour recevoir du réseau |
 | `--ingest-ports MIN-MAX` | `9000-9003` | plage UDP SRT (`INGEST_PORT_MIN`/`MAX`) |
 | `--public-host HÔTE` | vide (détection automatique) | adresse affichée aux émetteurs SRT (`INGEST_PUBLIC_HOST`) ; avertissement si l'IP renseignée n'est pas celle de la machine |
@@ -456,6 +462,10 @@ Détails : [README, « Surveillance (watch folder) »](../README.md#surveillance
   distinct du format des proxys.
 - **GPU NVIDIA** : le script d'installation configure `nvidia-container-toolkit` si le pilote fonctionne (voir
   §3). La détection est faite à chaque job ; le mode utilisé est affiché dans le job.
+- **Poste puissant** (ex. HP Z800, 12 cœurs, 48 Go, Quadro P4000) : `scripts/install.sh --profile station`
+  (API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g, MinIO 2g), à ajuster par option
+  (ex. `--profile station --ffmpeg-max 8`). Le script compare la somme des limites à la mémoire de la machine et
+  prévient en cas de dépassement. Valider ensuite avec le test de charge (`scripts/loadtest/`).
 - **Plus de débit** : augmenter `FFMPEG_MAX_CONTAINERS` (≤ 8) et `FFMPEG_CONTAINER_CPUS`, dans la limite du
   serveur. `docker compose up -d --scale transcoder=N` ne dépasse jamais la limite globale.
 
