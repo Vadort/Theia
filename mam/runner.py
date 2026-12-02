@@ -52,11 +52,13 @@ def _keep_visible(queue: TaskQueue, task: Task):
 
 
 def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], concurrency: int = 1,
-                stop: threading.Event | None = None, slots=None) -> None:
+                stop: threading.Event | None = None, slots=None, live_queue: str | None = None) -> None:
     """Bloque jusqu'à SIGTERM/SIGINT. Chaque fil traite une tâche à la fois : au plus
     `concurrency` traitements simultanés dans ce processus. `stop` permet un arrêt programmé (tests).
     `slots` (mam.ffmpeg_slots.SlotPool) : limite globale partagée ; un fil ne prend une tâche qu'après
-    avoir obtenu une place, sinon la tâche reste en attente dans la file."""
+    avoir obtenu une place, sinon la tâche reste en attente dans la file.
+    `live_queue` : file des proxys en direct (jobs longs, le direct n'attend pas) : servie en premier tant que le
+    quota des places « live » le permet (SlotPool.live_limit, jamais toutes les places) ; sinon la file `name`."""
     stop = stop or threading.Event()
 
     def on_signal(*_):
@@ -72,23 +74,32 @@ def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], con
             try:
                 if recover and time.monotonic() - last_recover > RECOVER_EVERY_SECONDS:
                     queue.recover_stale(name)
+                    if live_queue:
+                        queue.recover_stale(live_queue)
                     last_recover = time.monotonic()
-                token = None
+                token, qname = None, name
                 if slots is not None:
                     # Un fil inoccupé ne garde jamais de place : sinon les places FFmpeg seraient prises en permanence
                     # par des fils qui attendent une tâche, au détriment des autres demandeurs (envois « Send to »).
-                    if queue.waiting(name) == 0:
-                        stop.wait(1)
-                        continue
-                    token = slots.try_acquire()
-                    if token is None:      # limite globale atteinte : la tâche attend dans la file
-                        stop.wait(1)
-                        continue
+                    if live_queue and queue.waiting(live_queue) > 0:
+                        token = slots.try_acquire("live")          # refusée si le quota « live » est atteint
+                        if token is not None:
+                            qname = live_queue
+                    if token is None:
+                        if queue.waiting(name) == 0:
+                            stop.wait(1)
+                            continue
+                        token = slots.try_acquire()
+                        if token is None:      # limite globale atteinte : la tâche attend dans la file
+                            stop.wait(1)
+                            continue
+                elif live_queue and queue.waiting(live_queue) > 0:
+                    qname = live_queue
                 try:
-                    task = queue.reserve(name, timeout=1 if token is not None else 5)
+                    task = queue.reserve(qname, timeout=1 if token is not None else 5)
                     if task is not None:
-                        with log_context(queue=name, task=task.type, asset_id=task.asset_id, attempt=task.attempts + 1), \
-                                _keep_visible(queue, task), _measured(name, task):
+                        with log_context(queue=qname, task=task.type, asset_id=task.asset_id, attempt=task.attempts + 1), \
+                                _keep_visible(queue, task), _measured(qname, task):
                             if token is not None:
                                 with slots.hold(token):
                                     handle(task)

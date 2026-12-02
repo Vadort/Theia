@@ -11,7 +11,7 @@
 #                            (défaut 0.0.0.0 : réseau local, http://IP:PORT ; 127.0.0.1 : tunnel SSH)
 #   --storage-root CHEMIN    dossier de l'hôte où les stockages SMB/NFS sont montés (défaut /srv/mam/storages)
 #   --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
-#   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 8 (défaut 2)
+#   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 8 (défaut 4)
 #   --ingest-bind ADRESSE    adresse d'écoute des ports SRT (défaut 127.0.0.1 ; 0.0.0.0 pour recevoir du réseau)
 #   --ingest-ports MIN-MAX   plage de ports UDP SRT (défaut 9000-9003)
 #   --public-host HÔTE       IP ou nom du serveur affiché aux émetteurs SRT (défaut : détection automatique)
@@ -364,7 +364,7 @@ set_opt CONSOLES_BIND "$CONSOLES_BIND_OPT" 0.0.0.0
 is_ip "$(env_get CONSOLES_BIND)" || die "CONSOLES_BIND invalide dans .env : adresse IPv4 attendue."
 set_opt STORAGE_HOST_ROOT "$STORAGE_ROOT" /srv/mam/storages
 set_opt MAM_ENV "$MAM_ENV_OPT" production
-set_opt FFMPEG_MAX_CONTAINERS "$FFMPEG_MAX" 2
+set_opt FFMPEG_MAX_CONTAINERS "$FFMPEG_MAX" 4
 set_opt INGEST_BIND "$INGEST_BIND_OPT" 127.0.0.1
 [ -z "$INGEST_PORTS" ] || { env_set INGEST_PORT_MIN "$IP_MIN"; env_set INGEST_PORT_MAX "$IP_MAX"; }
 # Adresse annoncée aux émetteurs SRT : jamais figée sur l'IP détectée (elle deviendrait fausse si l'IP change

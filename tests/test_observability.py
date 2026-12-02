@@ -268,3 +268,29 @@ def test_known_series_published_at_zero_before_any_event():
     assert 'mam_tasks_total{outcome="abandoned",queue="derive",type="pivot"}' in text
     assert 'mam_storage_scans_total{outcome="completed"}' in text and 'mam_storage_scan_files_total{result="pending"}' in text
     assert 'mam_ingest_finalize_total{outcome="failed"}' in text
+
+
+def test_api_metrics_aggregated_across_worker_processes(tmp_path):
+    """API lancée avec plusieurs processus (PROMETHEUS_MULTIPROC_DIR) : un seul sert /metrics (le port ne se partage
+    pas), avec les compteurs de TOUS les processus additionnés ; les autres ne plantent pas sur le port pris."""
+    import socket
+    import subprocess
+    import sys
+    import urllib.request
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        port = so.getsockname()[1]
+    env = {**__import__("os").environ, "PROMETHEUS_MULTIPROC_DIR": str(tmp_path), "METRICS_ADDR": "127.0.0.1"}
+    code = ("import sys, time; from mam import metrics; "
+            "metrics.HTTP_REQUESTS.labels('GET', '/assets', '200').inc(int(sys.argv[1])); "
+            f"print(metrics.start_metrics_server('api', {port})); sys.stdout.flush(); time.sleep(float(sys.argv[2]))")
+    first = subprocess.Popen([sys.executable, "-c", code, "3", "20"], env=env, stdout=subprocess.PIPE, text=True)
+    try:
+        assert first.stdout.readline().strip() == str(port)                    # sert /metrics
+        second = subprocess.run([sys.executable, "-c", code, "4", "0"], env=env, capture_output=True, text=True, timeout=30)
+        assert second.returncode == 0 and second.stdout.strip() == "None"       # port pris : rien à servir, pas d'erreur
+        body = urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5).read().decode()
+        line = next(l for l in body.splitlines() if l.startswith("mam_http_requests_total{") and 'route="/assets"' in l)
+        assert float(line.rsplit(" ", 1)[1]) == 7.0                              # 3 + 4 : les deux processus
+    finally:
+        first.kill()

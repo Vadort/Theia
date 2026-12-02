@@ -156,3 +156,106 @@ def test_idle_workers_hold_no_slot_so_other_requesters_get_one():
         stop.set()
         t.join(timeout=5)
         _signal.signal = orig
+
+
+# --- Quota des proxys en direct (test de charge : 2 ingest prenaient les 2 places et bloquaient tout le reste) ------
+
+def test_live_quota_keeps_one_slot_for_other_jobs():
+    from mam.ffmpeg_slots import LIVE_KEY, live_quota
+    assert [live_quota(n) for n in (1, 2, 4, 8)] == [1, 1, 3, 7]
+    assert live_quota(4, 2) == 2 and live_quota(4, 9) == 3 and live_quota(4, 0) == 3     # FFMPEG_LIVE_MAX : réduit seulement
+    r = fakeredis.FakeRedis()
+    pool = SlotPool(r, 4)
+    live = [pool.try_acquire("live") for _ in range(4)]
+    assert all(live[:3]) and live[3] is None                            # 3 proxys en direct au plus sur 4 places
+    other = pool.try_acquire()
+    assert other is not None and pool.try_acquire() is None             # la 4e place reste aux autres traitements
+    assert r.zcard(LIVE_KEY) == 3 and pool.active() == 4
+    pool.release(live[0])
+    assert r.zcard(LIVE_KEY) == 2 and pool.try_acquire("live") is not None
+    assert pool.renew(live[1]) and pool.renew(other)
+
+
+def test_live_lease_expiry_frees_quota():
+    from mam.ffmpeg_slots import LIVE_KEY
+    r = fakeredis.FakeRedis()
+    pool = SlotPool(r, 2, lease_seconds=1)
+    assert pool.try_acquire("live") and pool.try_acquire("live") is None
+    time.sleep(1.2)
+    assert pool.try_acquire("live") is not None and r.zcard(LIVE_KEY) == 1
+
+
+def test_short_jobs_never_starved_by_long_live_jobs():
+    """Deux proxys en direct longs (toute la réception) et des vignettes en file, 2 places : les vignettes sont
+    traitées pendant que les proxys en direct tournent, au lieu d'attendre la fin de la réception."""
+    from mam.queue import TaskQueue
+    from mam.runner import run_workers
+    r = fakeredis.FakeRedis(decode_responses=True)
+    queue = TaskQueue(r, 3, 60, 3600)
+    pool = SlotPool(r, 2)
+    stop, release_live = threading.Event(), threading.Event()
+    done, running_live = [], []
+
+    def handle(task):
+        if task.type == "live":
+            running_live.append(task.asset_id)
+            release_live.wait(10)                                   # job long : toute la réception
+        done.append((task.type, task.asset_id))
+    queue.enqueue("derive-live", "live", "rec-1")
+    queue.enqueue("derive-live", "live", "rec-2")
+    for i in range(3):
+        queue.enqueue("derive", "thumbnail", f"a-{i}")
+    import signal as _signal
+    orig = _signal.signal
+    _signal.signal = lambda *a, **k: None
+    t = threading.Thread(target=run_workers, args=(queue, "derive", handle),
+                         kwargs={"concurrency": 2, "stop": stop, "slots": pool, "live_queue": "derive-live"}, daemon=True)
+    try:
+        t.start()
+        for _ in range(80):
+            if sum(1 for k, _ in done if k == "thumbnail") == 3:
+                break
+            time.sleep(0.1)
+        thumbs = [a for k, a in done if k == "thumbnail"]
+        assert len(running_live) == 1 and sorted(thumbs) == ["a-0", "a-1", "a-2"]   # 1 live (quota), vignettes servies
+        assert queue.waiting("derive-live") == 1                                     # le 2e live attend son tour
+        release_live.set()
+        for _ in range(80):
+            if len(running_live) == 2 and sum(1 for k, _ in done if k == "live") == 2:
+                break
+            time.sleep(0.1)
+        assert sorted(running_live) == ["rec-1", "rec-2"]                            # puis le 2e live démarre
+    finally:
+        release_live.set()
+        stop.set()
+        t.join(timeout=5)
+        _signal.signal = orig
+
+
+def test_live_queue_served_first_within_quota():
+    """Le direct n'attend pas : un proxy en direct passe devant une file chargée tant que son quota le permet."""
+    from mam.queue import TaskQueue
+    from mam.runner import run_workers
+    r = fakeredis.FakeRedis(decode_responses=True)
+    queue = TaskQueue(r, 3, 60, 3600)
+    pool = SlotPool(r, 4)
+    for i in range(10):
+        queue.enqueue("derive", "proxy", f"p-{i}")
+    queue.enqueue("derive-live", "live", "rec")
+    order, stop = [], threading.Event()
+    import signal as _signal
+    orig = _signal.signal
+    _signal.signal = lambda *a, **k: None
+    t = threading.Thread(target=run_workers, args=(queue, "derive", lambda task: order.append(task.asset_id)),
+                         kwargs={"concurrency": 1, "stop": stop, "slots": pool, "live_queue": "derive-live"}, daemon=True)
+    try:
+        t.start()
+        for _ in range(80):
+            if len(order) == 11:
+                break
+            time.sleep(0.05)
+        assert order[0] == "rec" and len(order) == 11
+    finally:
+        stop.set()
+        t.join(timeout=5)
+        _signal.signal = orig

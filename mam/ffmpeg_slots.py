@@ -8,6 +8,10 @@
   brutalement, sa place se libère d'elle-même à l'expiration du bail (pas de place perdue).
 - Un worker ne prend une tâche dans la file qu'après avoir obtenu une place : les jobs excédentaires
   restent en attente dans la file et démarrent dès qu'une place se libère.
+- **Quota des proxys en direct** : un job de proxy en direct occupe sa place pendant toute la réception (plusieurs
+  minutes à plusieurs heures). Ils ne peuvent prendre que `limite − 1` places (1 si la limite vaut 1) : il reste
+  toujours une place pour les vignettes, proxys et formats pivot (constaté au test de charge : 2 ingest prenaient
+  les 2 places et bloquaient tous les autres traitements pendant toute la réception).
 """
 import logging
 import math
@@ -19,24 +23,31 @@ log = logging.getLogger("mam.ffmpeg_slots")
 
 ABSOLUTE_MAX = 8
 KEY = "mam:ffmpeg:slots"
+LIVE_KEY = "mam:ffmpeg:slots:live"        # sous-ensemble des baux : jobs de proxy en direct (quota)
 MEMORY_SHARE = 0.8
 
-# ZSET : membre = bail, score = expiration (horloge Redis, commune à tous les workers).
+# ZSET : membre = bail, score = expiration (horloge Redis, commune à tous les workers). KEYS[2] : baux des jobs de
+# proxy en direct (aussi présents dans KEYS[1]). ARGV : limite, bail, jeton, quota live (-1 : job ordinaire).
 _ACQUIRE = """
 local t = redis.call('TIME')
 local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[1]) then
-  redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[3])
-  return 1
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
+local live = tonumber(ARGV[4])
+if live >= 0 then
+  if redis.call('ZCARD', KEYS[2]) >= live then return 0 end
+  redis.call('ZADD', KEYS[2], now + tonumber(ARGV[2]), ARGV[3])
 end
-return 0
+redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[3])
+return 1
 """
 _RENEW = """
 local t = redis.call('TIME')
 local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
 if redis.call('ZSCORE', KEYS[1], ARGV[2]) then
   redis.call('ZADD', KEYS[1], now + tonumber(ARGV[1]), ARGV[2])
+  if redis.call('ZSCORE', KEYS[2], ARGV[2]) then redis.call('ZADD', KEYS[2], now + tonumber(ARGV[1]), ARGV[2]) end
   return 1
 end
 return 0
@@ -69,26 +80,40 @@ def effective_limit(configured: int, container_memory: int | None = None, contai
     return limit
 
 
+def live_quota(limit: int, configured: int | None = None) -> int:
+    """Places au plus pour les proxys en direct : `limite − 1` (au moins 1), éventuellement réduit par
+    FFMPEG_LIVE_MAX ; jamais toutes les places quand il y en a plusieurs."""
+    cap = max(1, limit - 1)
+    return cap if not configured or configured <= 0 else max(1, min(cap, int(configured)))
+
+
 class SlotPool:
-    def __init__(self, redis_client, limit: int, lease_seconds: int = 60):
+    def __init__(self, redis_client, limit: int, lease_seconds: int = 60, live_limit: int | None = None):
         if not 1 <= limit <= ABSOLUTE_MAX:
             raise ValueError(f"limite hors bornes (1 à {ABSOLUTE_MAX}) : {limit}")
         self.r = redis_client
         self.limit = limit
+        self.live_limit = live_quota(limit, live_limit)
         self.lease = lease_seconds
         self._acquire = self.r.register_script(_ACQUIRE)
         self._renew = self.r.register_script(_RENEW)
         self._active = self.r.register_script(_ACTIVE)
 
-    def try_acquire(self) -> str | None:
+    def try_acquire(self, kind: str = "default") -> str | None:
+        """Une place, ou None si la limite globale est atteinte ; `kind="live"` : aussi refusée si le quota des
+        proxys en direct est atteint."""
         token = uuid.uuid4().hex
-        return token if self._acquire(keys=[KEY], args=[self.limit, self.lease, token]) == 1 else None
+        quota = self.live_limit if kind == "live" else -1
+        return token if self._acquire(keys=[KEY, LIVE_KEY], args=[self.limit, self.lease, token, quota]) == 1 else None
 
     def renew(self, token: str) -> bool:
-        return self._renew(keys=[KEY], args=[self.lease, token]) == 1
+        return self._renew(keys=[KEY, LIVE_KEY], args=[self.lease, token]) == 1
 
     def release(self, token: str) -> None:
-        self.r.zrem(KEY, token)
+        pipe = self.r.pipeline()
+        pipe.zrem(KEY, token)
+        pipe.zrem(LIVE_KEY, token)
+        pipe.execute()
 
     def active(self) -> int:
         return int(self._active(keys=[KEY]))

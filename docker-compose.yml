@@ -7,6 +7,7 @@ services:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       retries: 10
+    mem_limit: ${POSTGRES_MEMORY:-512m}   # test de charge : 70 Mio au plus (scripts/loadtest/RESULTS.md)
 
   redis:
     image: redis:7-alpine
@@ -18,6 +19,7 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       retries: 10
+    mem_limit: ${REDIS_MEMORY:-384m}      # REDIS_MAXMEMORY (256 Mo) + réécriture de l'AOF
 
   minio:
     # minio/minio a été retiré de Docker Hub et de quay.io : image Chainguard (non root, uid 65532), épinglée par digest
@@ -28,6 +30,7 @@ services:
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
     volumes: [miniodata:/data]
     ports: ["9001:9001"]
+    mem_limit: ${MINIO_MEMORY:-768m}      # test de charge : 373 Mio au plus
 
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
@@ -49,8 +52,15 @@ services:
   api:
     build: {context: ., target: runtime}
     env_file: .env
-    command: sh -c "alembic upgrade head && uvicorn mam.api.main:app --host 0.0.0.0 --port 8000"
+    # Plusieurs processus (API_WORKERS) : au test de charge, un seul processus montait à 100 % d'un cœur.
+    # Métriques Prometheus agrégées entre processus (PROMETHEUS_MULTIPROC_DIR, en mémoire, vidé à chaque démarrage).
+    command: sh -c "alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --workers $${API_WORKERS:-2}"
+    environment:
+      API_WORKERS: ${API_WORKERS:-2}
+      PROMETHEUS_MULTIPROC_DIR: /run/mam-metrics
+    tmpfs: [/run/mam-metrics]
     ports: ["8000:8000"]
+    mem_limit: ${API_MEMORY:-1g}          # ~400 Mio par processus au plus (test de charge)
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=5)"]
       interval: 10s
@@ -132,7 +142,7 @@ services:
       LAUNCHER_TOKEN: ${LAUNCHER_TOKEN:?LAUNCHER_TOKEN manquant dans .env}
       FFMPEG_JOB_IMAGE: ${FFMPEG_JOB_IMAGE:-mam-transcoder:latest}   # image construite pour le service transcoder
       FFMPEG_WORK_VOLUME: mam-ffmpeg-work
-      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-2}             # jamais plus de 8, quoi qu'on indique
+      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-4}             # jamais plus de 8, quoi qu'on indique
       FFMPEG_CONTAINER_CPUS: ${FFMPEG_CONTAINER_CPUS:-1}
       FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}
       FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}

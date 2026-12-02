@@ -196,3 +196,21 @@ SSH_ASKPASS=<script qui fournit le mot de passe SSH> scripts/loadtest/prod.sh --
 scripts/loadtest/run.sh
 python3 scripts/loadtest/report.py <dossier de résultats>      # synthèse chiffrée
 ```
+
+## Suites données (commit suivant, non déployé)
+
+| Recommandation | Appliqué | Détail |
+|---|---|---|
+| 1. Les proxys en direct ne prennent plus toutes les places | **oui** | file dédiée `derive-live` ; quota `limite − 1` dans le pool Redis (`FFMPEG_LIVE_MAX` pour le réduire) ; servie en premier dans ce quota |
+| 2. `FFMPEG_MAX_CONTAINERS` 2 → 4 | **oui** (défaut) | Compose, Swarm, `.env.example`, `install.sh` ; un `.env` existant (serveur : 2) garde sa valeur : à changer au déploiement |
+| 3. Priorité aux tâches courtes | **oui** | vignettes et proxy réutilisé d'un ingest en tête de la file `derive` |
+| 4. Plusieurs processus API | **oui** | `API_WORKERS` (2), métriques Prometheus agrégées entre processus |
+| 5. Limites mémoire | **oui** | api 1 Go, postgres 512 Mo, minio 768 Mo, redis 384 Mo (réglables) ; Swarm : api 1 Go / 2 CPU, minio 768 Mo |
+| 6. Espace disque | **oui** | alerte `MamHostDiskFullSoon` : disque plein dans moins de 4 h au rythme des 30 dernières minutes |
+| 7. Journal d'accès de l'API | non | hypothèse non mesurée : à mesurer (A/B) avant d'y toucher |
+| Profil SQL de `/assets` | non | p95 127 ms côté serveur ; à profiler (`scripts/bench/sql_profile.py`) avant tout changement |
+
+Vérifié : tests unitaires et d'intégration (quota, priorités, vignettes servies pendant deux proxys en direct longs,
+agrégation des métriques entre deux processus, fichiers de déploiement), configuration Compose valide.
+**Non mesuré** : l'effet réel sur le serveur. Il faut déployer puis relancer `prod.sh` dans les mêmes conditions
+pour obtenir les chiffres avant/après ; aucune amélioration n'est annoncée comme mesurée d'ici là.

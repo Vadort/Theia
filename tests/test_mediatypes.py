@@ -152,3 +152,27 @@ def test_reprobe_requeues_only_unanalysed_media_once(env):
         assert cli.reprobe(s, queue) == []                                         # idempotent
     asset = index(Session, queue, mov, lambda p, t: MOV_PROBE)
     assert asset.mime_type == "video/quicktime" and asset.media_metadata["detected_kind"] == "video"
+
+
+def test_short_derivative_jobs_queued_first(env):
+    """Priorités de la file « derive » : la vignette passe devant les traitements longs déjà en file ; le proxy d'un
+    ingest qui réutilisera le proxy en direct aussi (réassemblage de quelques secondes) ; un proxy ordinaire non."""
+    import json
+    from mam.models import IngestRecording
+    Session, queue = env
+    queue.enqueue("derive", "proxy", "deja-en-file")                       # proxy long déjà en attente
+    plain = add(Session, "a.MOV", "application/octet-stream")
+    index(Session, queue, plain, lambda p, t: MOV_PROBE)
+    order = [(json.loads(x)["type"], json.loads(x)["asset_id"]) for x in reversed(queue.r.lrange("mam:q:derive", 0, -1))]
+    assert order[0] == ("thumbnail", plain)                                # prise en premier
+    assert order.index(("proxy", "deja-en-file")) < order.index(("proxy", plain))   # proxy ordinaire : ordre d'arrivée
+    queue.r.delete("mam:q:derive")
+    queue.r.delete(*queue.r.keys("mam:dedup:*"))
+    live = add(Session, "b.MOV", "application/octet-stream")
+    with Session() as s:
+        s.add(IngestRecording(source_name="SRT", protocol="srt", status="completed", asset_id=uuid.UUID(live), live_status="complete"))
+        s.commit()
+    queue.enqueue("derive", "proxy", "deja-en-file")
+    index(Session, queue, live, lambda p, t: MOV_PROBE)
+    order = [(json.loads(x)["type"], json.loads(x)["asset_id"]) for x in reversed(queue.r.lrange("mam:q:derive", 0, -1))]
+    assert set(order[:2]) == {("thumbnail", live), ("proxy", live)}         # vignette et réutilisation devant

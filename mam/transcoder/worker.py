@@ -722,7 +722,7 @@ def main() -> None:
     else:
         transcoder, slots, threads = _local_mode(s, queue, profile)
     _start_senders(s, queue, slots)
-    run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots)
+    run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots, live_queue=live.LIVE_QUEUE)
 
 
 def _start_senders(s, queue, slots) -> None:
@@ -762,7 +762,7 @@ def _local_mode(s, queue, profile, storage=None, session_factory=None):
     nvenc = NvencDetector(detect_local, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc)
     transcoder = Transcoder(session_factory or get_session, storage or get_storage(), queue, profile,
                             timeout=s.ffmpeg_timeout_seconds, nvenc=nvenc, **_pivot_kwargs(s))
-    return transcoder, SlotPool(queue.r, effective_limit(s.ffmpeg_max_jobs)), s.ffmpeg_concurrency
+    return transcoder, SlotPool(queue.r, effective_limit(s.ffmpeg_max_jobs), live_limit=s.ffmpeg_live_max), s.ffmpeg_concurrency
 
 
 def _docker_mode(s, queue, profile):
@@ -786,7 +786,7 @@ def _docker_mode(s, queue, profile):
                             ffmpeg=runner, workspace=runner.workspace, work_root=s.ffmpeg_work_root, nvenc=nvenc,
                             **_pivot_kwargs(s))
     # Autant de fils que de places : chacun attend une place avant de prendre une tâche.
-    return transcoder, SlotPool(queue.r, limit), limit
+    return transcoder, SlotPool(queue.r, limit, live_limit=s.ffmpeg_live_max), limit
 
 
 if __name__ == "__main__":

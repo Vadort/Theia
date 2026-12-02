@@ -25,6 +25,8 @@ class Settings:
     ffmpeg_concurrency: int = field(default_factory=lambda: int(_env("FFMPEG_CONCURRENCY", "1")))
     # Limite GLOBALE des traitements FFmpeg simultanés (tous workers et réplicas, Redis) : 8 au plus, toujours.
     ffmpeg_max_jobs: int = field(default_factory=lambda: int(_env("FFMPEG_MAX_CONTAINERS", "8")))
+    # Places FFmpeg au plus pour les proxys en direct (0 : limite − 1, jamais toutes les places)
+    ffmpeg_live_max: int = field(default_factory=lambda: int(_env("FFMPEG_LIVE_MAX", "0") or 0))
     ffmpeg_threads: int = field(default_factory=lambda: int(_env("FFMPEG_THREADS", "2")))
     ffmpeg_timeout_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_TIMEOUT_SECONDS", "600")))
     # local : FFmpeg dans le processus du worker ; docker : un conteneur dédié par job (service ffmpeg-launcher)

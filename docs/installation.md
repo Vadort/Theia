@@ -113,7 +113,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--consoles-bind ADRESSE` | `0.0.0.0` | écoute de Grafana (3000 : métriques, logs, traces), console authentifiée (`CONSOLES_BIND`) ; `127.0.0.1` = tunnel SSH |
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
-| `--ffmpeg-max N` | `2` | conteneurs FFmpeg simultanés, 1 à 8 (`FFMPEG_MAX_CONTAINERS`) |
+| `--ffmpeg-max N` | `4` | conteneurs FFmpeg simultanés, 1 à 8 (`FFMPEG_MAX_CONTAINERS`) |
 | `--ingest-bind ADRESSE` | `127.0.0.1` | écoute SRT (`INGEST_BIND`) ; `0.0.0.0` pour recevoir du réseau |
 | `--ingest-ports MIN-MAX` | `9000-9003` | plage UDP SRT (`INGEST_PORT_MIN`/`MAX`) |
 | `--public-host HÔTE` | vide (détection automatique) | adresse affichée aux émetteurs SRT (`INGEST_PUBLIC_HOST`) ; avertissement si l'IP renseignée n'est pas celle de la machine |
@@ -267,7 +267,10 @@ La liste complète, commentée, est dans `.env.example`.
 | `MAX_UPLOAD_BYTES` | 500 Mo | taille maximale d'un import par l'interface |
 | `SESSION_TTL_SECONDS`, `SESSION_IDLE_SECONDS` | 12 h, 1 h | sessions |
 | `PASSWORD_MIN_LENGTH` | 12 | mots de passe |
-| `FFMPEG_MAX_CONTAINERS` | 2 | conteneurs FFmpeg simultanés (**8 au maximum**, une valeur supérieure est ramenée à 8) |
+| `FFMPEG_MAX_CONTAINERS` | 4 | conteneurs FFmpeg simultanés (**8 au maximum**, une valeur supérieure est ramenée à 8) |
+| `FFMPEG_LIVE_MAX` | 0 | places au plus pour les proxys en direct des ingests (0 : limite − 1 ; jamais toutes les places, il en reste toujours une pour les vignettes et proxys) |
+| `API_WORKERS` | 2 | processus de l'API (uvicorn) ; métriques Prometheus agrégées entre processus. 3 sur un serveur à 6 vCPU très sollicité |
+| `API_MEMORY` / `POSTGRES_MEMORY` / `MINIO_MEMORY` / `REDIS_MEMORY` | 1g / 512m / 768m / 384m | limites mémoire (test de charge : 401, 70, 373 et 4 Mio au plus) ; `API_MEMORY` à augmenter avec `API_WORKERS` (~400 Mio par processus) |
 | `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | 1 / 768m | ressources par conteneur de job |
 | `FFMPEG_NVENC` | auto | NVENC si un GPU NVIDIA est réellement utilisable, sinon libx264 |
 | `PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET` | 576 (SD), 28, veryfast | proxys (toujours H.264 / MP4) en **définition standard** : 576 lignes au plus, largeur selon les proportions en pixels carrés (1024×576 pour du 16:9), jamais agrandis ; le proxy en direct suit la même hauteur. Installations antérieures : `.env` garde sa valeur (720) jusqu'à modification |

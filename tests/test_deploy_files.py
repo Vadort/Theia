@@ -128,7 +128,7 @@ def test_docker_socket_writable_only_by_the_ffmpeg_launcher():
 def test_ffmpeg_limit_never_above_8_and_shared_volumes_named():
     stack = load("stack.yml")
     launcher = stack["services"]["ffmpeg-launcher"]["environment"]
-    assert launcher["FFMPEG_MAX_CONTAINERS"] == "${FFMPEG_MAX_CONTAINERS:-2}"
+    assert launcher["FFMPEG_MAX_CONTAINERS"] == "${FFMPEG_MAX_CONTAINERS:-4}"
     for env in ("local.env", "production.env.example"):
         value = int(re.search(r"^FFMPEG_MAX_CONTAINERS=(\d+)", (SWARM / env).read_text(), re.M).group(1))
         assert 1 <= value <= 8, env
@@ -250,3 +250,19 @@ def test_no_kubernetes_deployment_left():
             and f.endswith((".py", ".md", ".yml", ".yaml", ".sh", ".toml", ".example", ".js", ".mjs", ".json", ".txt", "Dockerfile"))
             and pattern.search((ROOT / f).read_text(encoding="utf-8", errors="ignore"))]
     assert not hits, hits
+
+
+def test_api_multiple_workers_with_shared_metrics_and_memory_limits():
+    """Test de charge : l'API à un seul processus saturait un cœur ; plusieurs processus (API_WORKERS) avec des
+    métriques agrégées (dossier partagé en mémoire), et des limites mémoire pour les services qui n'en avaient pas."""
+    import yaml
+    root = SWARM.parents[1]
+    compose = yaml.safe_load((root / "docker-compose.yml").read_text())["services"]
+    api = compose["api"]
+    assert "--workers $${API_WORKERS:-2}" in api["command"] and api["environment"]["PROMETHEUS_MULTIPROC_DIR"] in api["tmpfs"]
+    for svc, var in (("api", "API_MEMORY"), ("postgres", "POSTGRES_MEMORY"), ("minio", "MINIO_MEMORY"), ("redis", "REDIS_MEMORY")):
+        assert compose[svc]["mem_limit"].startswith("${" + var + ":-"), svc
+    stack = load("stack.yml")["services"]["api"]
+    assert "--workers $${API_WORKERS:-2}" in stack["command"]
+    assert stack["environment"]["PROMETHEUS_MULTIPROC_DIR"] in stack["tmpfs"]
+    assert len(stack["environment"]) > 2                                  # environnement commun (*app-env) conservé

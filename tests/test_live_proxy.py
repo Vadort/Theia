@@ -93,7 +93,9 @@ def test_recorder_writes_per_recording_dir_and_requests_priority_live_proxy(env)
     root = rec.settings.ingest_work_root
     assert procs[0].output == os.path.join(root, str(r.id), "stream.ts")             # dossier propre (monté seul)
     assert r.live_status == "pending"
-    assert json.loads(queue.r.lindex("mam:q:derive", -1)) == {"type": "live", "asset_id": str(r.id), "attempts": 0}
+    # file dédiée aux proxys en direct (quota de places : ils ne bloquent jamais les autres traitements)
+    assert json.loads(queue.r.lindex("mam:q:derive-live", -1)) == {"type": "live", "asset_id": str(r.id), "attempts": 0}
+    assert queue.r.llen("mam:q:derive") == 1                                           # la tâche ordinaire reste seule
     rec.finalize_pending()
     assert not os.listdir(root)                                                       # fichier et dossier supprimés
 

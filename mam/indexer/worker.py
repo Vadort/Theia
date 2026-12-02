@@ -69,14 +69,31 @@ class Indexer:
                 db.execute(_update(Derivative).where(Derivative.asset_id == uuid.UUID(asset_id), Derivative.removed_at.is_not(None))
                            .values(removed_at=None).execution_options(synchronize_session=False))
                 db.commit()
+        reusable = "proxy" in DERIVATIVES_BY_KIND.get(kind, ()) and self._live_proxy_reusable(asset_id)
         for task_type in DERIVATIVES_BY_KIND.get(kind, ()):
-            self.queue.enqueue(DERIVE_QUEUE, task_type, asset_id)
+            # Tâches courtes en tête de file : la vignette (< 1 s, aperçu immédiat dans la médiathèque) et le proxy d'un
+            # ingest qui réutilise le proxy en direct (réassemblage de quelques secondes, sans réencodage). Les proxys
+            # complets et les formats pivot (dizaines de secondes à heures) suivent dans l'ordre d'arrivée.
+            self.queue.enqueue(DERIVE_QUEUE, task_type, asset_id, priority=task_type == "thumbnail" or reusable)
         if kind == "video":                          # format pivot, si la génération automatique est active
             with self.session_factory() as db:
                 settings = get_pivot_settings(db)
                 prof = pivot_profile(settings["profile"])
                 if settings["auto"] and prof is not None:
                     request_pivot(db, self.queue, uuid.UUID(asset_id), prof)
+
+    def _live_proxy_reusable(self, asset_id: str) -> bool:
+        """Média d'un ingest dont le proxy en direct est (ou sera) réutilisable comme proxy définitif."""
+        from sqlalchemy import select
+        from mam import live
+        from mam.models import IngestRecording
+        try:
+            with self.session_factory() as db:
+                return db.scalar(select(IngestRecording.id).where(
+                    IngestRecording.asset_id == uuid.UUID(asset_id),
+                    IngestRecording.live_status.in_(live.ACTIVE + ("complete",))).limit(1)) is not None
+        except Exception:
+            return False                                 # ordre normal : jamais bloquant
 
     def _probe_in_place(self, key: str) -> dict | None:
         """ffprobe directement sur l'original (fichier du stockage réseau monté, ou URL signée du stockage

@@ -34,6 +34,9 @@ CODECS = 'avc1.640028,mp4a.40.2'   # H.264 High + AAC-LC (annoncé au lecteur)
 # (réception terminée avant le démarrage), replaced (proxy définitif prêt, segments supprimés).
 ACTIVE = ("pending", "live")
 PLAYABLE = ("live", "complete", "failed")
+# File des jobs de proxy en direct (longs : toute la réception) : séparée de « derive » pour qu'ils ne prennent jamais
+# toutes les places FFmpeg (quota : mam.ffmpeg_slots.live_quota) ; servie en premier dans la limite de ce quota.
+LIVE_QUEUE = "derive-live"
 
 
 def recording_file(root: str, recording_id) -> str:

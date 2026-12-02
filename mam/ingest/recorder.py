@@ -396,7 +396,7 @@ class Recorder:
             # Proxy en direct : tâche prioritaire, traitée dès qu'une place FFmpeg est libre. Jamais bloquant
             # pour la réception (Redis indisponible : pas de proxy en direct, le proxy final suivra).
             try:
-                self.queue.enqueue("derive", "live", str(recording_id), priority=True)
+                self.queue.enqueue(live.LIVE_QUEUE, "live", str(recording_id))
             except Exception:
                 log.warning("ingest : proxy en direct non lancé (file Redis indisponible) ; l'enregistrement continue", exc_info=True, extra={"event": "ingest_live_proxy_not_queued", "action": "si le message se répète : vérifier le service Redis"})
                 self._live_unavailable(recording_id)

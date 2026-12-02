@@ -27,24 +27,27 @@ from prometheus_client.core import GaugeMetricFamily
 
 log = logging.getLogger("mam.metrics")
 
-QUEUES = ("index", "derive", "search")
+QUEUES = ("index", "derive", "derive-live", "search")
 DURATION_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400)
 HTTP_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30)
 
-BUILD_INFO = Gauge("mam_build_info", "Service Theia démarré (1), avec son nom", ["service"])
+# multiprocess_mode : sans effet en processus unique ; avec plusieurs processus (API : PROMETHEUS_MULTIPROC_DIR),
+# valeurs des processus vivants additionnées (« livesum ») ou leur maximum (« max »).
+BUILD_INFO = Gauge("mam_build_info", "Service Theia démarré (1), avec son nom", ["service"], multiprocess_mode="max")
 
 # --- Files de tâches et workers --------------------------------------------------------------------
 TASKS = Counter("mam_tasks_total", "Tâches terminées par file, type et issue (done, retry, abandoned)",
                 ["queue", "type", "outcome"])
 TASK_DURATION = Histogram("mam_task_duration_seconds", "Durée de traitement d'une tâche", ["queue", "type"],
                           buckets=DURATION_BUCKETS)
-TASKS_IN_PROGRESS = Gauge("mam_tasks_in_progress", "Tâches en cours de traitement dans ce processus", ["queue"])
+TASKS_IN_PROGRESS = Gauge("mam_tasks_in_progress", "Tâches en cours de traitement dans ce processus", ["queue"],
+                          multiprocess_mode="livesum")
 
 # --- FFmpeg et dérivés -----------------------------------------------------------------------------
 FFMPEG_JOBS = Counter("mam_ffmpeg_jobs_total", "Jobs FFmpeg terminés par type de dérivé et issue "
                       "(success, failed, timeout, error)", ["kind", "outcome"])
 FFMPEG_DURATION = Histogram("mam_ffmpeg_job_duration_seconds", "Durée d'un job FFmpeg", ["kind"], buckets=DURATION_BUCKETS)
-FFMPEG_RUNNING = Gauge("mam_ffmpeg_jobs_running", "Jobs FFmpeg en cours dans ce processus", ["kind"])
+FFMPEG_RUNNING = Gauge("mam_ffmpeg_jobs_running", "Jobs FFmpeg en cours dans ce processus", ["kind"], multiprocess_mode="livesum")
 DERIVATIVE_BYTES = Counter("mam_derivative_output_bytes_total", "Octets de dérivés produits (prêts)", ["kind"])
 LIVE_SEGMENTS = Counter("mam_live_segments_published_total", "Segments du proxy en direct publiés")
 FFPROBE_DURATION = Histogram("mam_ffprobe_duration_seconds", "Durée d'une lecture ffprobe (indexation)",
@@ -60,7 +63,7 @@ SCAN_FILES = Counter("mam_storage_scan_files_total", "Fichiers vus par les scans
 INGEST_RECORDINGS = Counter("mam_ingest_recordings_total", "Réceptions terminées par protocole et raison de fin",
                             ["protocol", "end_reason"])
 INGEST_BYTES = Counter("mam_ingest_received_bytes_total", "Octets reçus par les ingests", ["protocol"])
-INGEST_RECEIVING = Gauge("mam_ingest_receiving", "Réceptions en cours dans le service d'ingest")
+INGEST_RECEIVING = Gauge("mam_ingest_receiving", "Réceptions en cours dans le service d'ingest", multiprocess_mode="livesum")
 INGEST_FINALIZE = Counter("mam_ingest_finalize_total", "Finalisations (completed, retry, failed)", ["outcome"])
 
 # --- API HTTP --------------------------------------------------------------------------------------
@@ -68,7 +71,7 @@ HTTP_REQUESTS = Counter("mam_http_requests_total", "Requêtes HTTP par méthode,
                         ["method", "route", "status"])
 HTTP_DURATION = Histogram("mam_http_request_duration_seconds", "Durée des requêtes HTTP", ["method", "route"],
                           buckets=HTTP_BUCKETS)
-HTTP_IN_FLIGHT = Gauge("mam_http_requests_in_flight", "Requêtes HTTP en cours")
+HTTP_IN_FLIGHT = Gauge("mam_http_requests_in_flight", "Requêtes HTTP en cours", multiprocess_mode="livesum")
 
 _server_started = False
 _lock = threading.Lock()
@@ -76,8 +79,8 @@ _lock = threading.Lock()
 # Combinaisons d'étiquettes connues, publiées à 0 dès le démarrage de chaque service : un compteur à étiquettes
 # n'existe sinon qu'après son premier événement, et les tableaux de bord affichaient « No data » (lu comme une panne)
 # au lieu de 0 tant que rien ne s'était produit.
-TASK_TYPES = {"index": ("index",), "derive": ("thumbnail", "proxy", "pivot", "live"), "search": ("sync",)}
-SERVICE_QUEUES = {"indexer": ("index",), "transcoder": ("derive",), "search-sync": ("search",)}
+TASK_TYPES = {"index": ("index",), "derive": ("thumbnail", "proxy", "pivot", "live"), "derive-live": ("live",), "search": ("sync",)}
+SERVICE_QUEUES = {"indexer": ("index",), "transcoder": ("derive", "derive-live"), "search-sync": ("search",)}
 FFMPEG_KINDS = ("thumbnail", "proxy", "pivot", "live", "proxy_reuse")
 
 
@@ -106,7 +109,11 @@ def prime(service: str) -> None:
 
 
 def start_metrics_server(service: str, port: int | None = None) -> int | None:
-    """Démarre le serveur /metrics de ce processus sur METRICS_PORT (0 ou absent : désactivé). Une fois."""
+    """Démarre le serveur /metrics de ce processus sur METRICS_PORT (0 ou absent : désactivé). Une fois.
+
+    Plusieurs processus (API lancée avec plusieurs workers : PROMETHEUS_MULTIPROC_DIR défini) : chaque processus
+    écrit ses valeurs dans ce dossier partagé ; le premier qui obtient le port sert /metrics pour tous (agrégation
+    MultiProcessCollector, état partagé compris), les autres ne servent rien (port déjà pris)."""
     global _server_started
     port = int(os.environ.get("METRICS_PORT", "0") or 0) if port is None else port
     BUILD_INFO.labels(service).set(1)
@@ -114,7 +121,20 @@ def start_metrics_server(service: str, port: int | None = None) -> int | None:
     with _lock:
         if _server_started or port <= 0:
             return None
-        start_http_server(port, addr=os.environ.get("METRICS_ADDR", "0.0.0.0"))
+        addr = os.environ.get("METRICS_ADDR", "0.0.0.0")
+        if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
+            from prometheus_client import CollectorRegistry, multiprocess
+            registry = CollectorRegistry()
+            multiprocess.MultiProcessCollector(registry)
+            if _state_collector is not None:
+                registry.register(_state_collector)
+            try:
+                start_http_server(port, addr=addr, registry=registry)
+            except OSError:                    # un autre processus de ce service sert déjà /metrics pour tous
+                _server_started = True
+                return None
+        else:
+            start_http_server(port, addr=addr)
         _server_started = True
     log.info("métriques Prometheus exposées", extra={"port": port})
     return port
@@ -293,11 +313,15 @@ class StateCollector:
 
 
 _state_registered = False
+_state_collector = None
 
 
 def register_state_collector(session_factory, redis_client, visibility_timeout: int) -> None:
-    global _state_registered
+    """État partagé (files, statuts) : dans le registre servi (celui de l'agrégation multiprocessus le cas échéant)."""
+    global _state_registered, _state_collector
     with _lock:
         if not _state_registered:
-            REGISTRY.register(StateCollector(session_factory, redis_client, visibility_timeout=visibility_timeout))
+            _state_collector = StateCollector(session_factory, redis_client, visibility_timeout=visibility_timeout)
+            if not os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
+                REGISTRY.register(_state_collector)
             _state_registered = True
