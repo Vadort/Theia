@@ -57,7 +57,8 @@ def active_flow(domain, label="Cam", kind="video"):
 def test_args_without_shell():
     a = mxl.live_feeder_args("/mxl/test", "5b0b5b0b-0000-4000-8000-000000000000")
     assert a[0].endswith("gst-launch-1.0") and "mxlsrc" in a and "domain=/mxl/test" in a and "x264enc" in a
-    assert "video/x-raw,height=288,pixel-aspect-ratio=1/1" in a and all(" " not in x for x in a)
+    assert "video/x-raw,format=I420,height=288,pixel-aspect-ratio=1/1" in a and all(" " not in x for x in a)
+    assert "video/x-h264,profile=constrained-baseline" in a          # lisible par les navigateurs (jamais High 4:2:2)
     assert "video/x-raw,framerate=25/2" in a and "leaky=downstream" in a and "key-int-max=13" in a   # aperçu léger
     assert a.index("videorate") < a.index("videoconvert")             # images abandonnées avant la conversion coûteuse
     h = mxl.live_hls_args("/w/s")
@@ -282,10 +283,11 @@ def test_real_live_preview_is_h264_video(ctx, tmp_path, monkeypatch):
         whole = tmp_path / "whole.mp4"
         whole.write_bytes(storage.objects[mxl.live_key(sid, live.INIT)][0]
                           + b"".join(storage.objects[mxl.live_key(sid, f"seg_{i:05d}.m4s")][0] for i in range(len(st["durations"]))))
-        info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,height,r_frame_rate:format=duration",
+        info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,profile,pix_fmt,height,r_frame_rate:format=duration",
                                           "-of", "json", str(whole)], capture_output=True, text=True).stdout)
         v = info["streams"][0]
         assert (v["codec_name"], v["height"], v["r_frame_rate"]) == ("h264", 288, "25/2") and float(info["format"]["duration"]) >= 3.5
+        assert (v["profile"], v["pix_fmt"]) == ("Constrained Baseline", "yuv420p"), v      # décodable par les navigateurs (MSE)
         queue.r.delete(mxl.LIVE_WANT + vid)
         rec._mxl_live_tick(mxl)
         assert json.loads(queue.r.get(mxl.LIVE_STATE + sid))["state"] == "ended"
@@ -296,3 +298,29 @@ def test_real_live_preview_is_h264_video(ctx, tmp_path, monkeypatch):
         # flux écrits par le conteneur (root) : supprimés par Docker, sinon pytest ne peut pas nettoyer tmp_path
         subprocess.run(["docker", "run", "--rm", "--user", "0", "--entrypoint", "sh", "-v", f"{dom}:/d", MXL_IMAGE, "-c",
                         "rm -rf /d/*"], capture_output=True)
+
+
+def test_live_sessions_handled_every_half_second_between_supervisions(monkeypatch):
+    """Entre deux supervisions (3 s), les lectures en direct sont traitées toutes les 0,5 s (premières images plus tôt),
+    seulement si la racine MXL est utilisable ; une erreur n'arrête pas l'attente."""
+    import threading
+    r = Recorder.__new__(Recorder)
+    calls = []
+
+    def tick(m):
+        calls.append(time.monotonic())
+        if len(calls) == 2:
+            raise RuntimeError("Redis coupé")
+    r._mxl_live_tick = tick
+    monkeypatch.setattr(Recorder, "LIVE_TICK_SECONDS", 0.05)
+    r._mxl_root_ok = True
+    t = time.monotonic()
+    r._wait_with_live(threading.Event(), 0.5)
+    assert 0.45 <= time.monotonic() - t < 0.8 and len(calls) >= 6
+    calls.clear()
+    r._mxl_root_ok = False                                              # MXL indisponible : rien n'est lancé
+    r._wait_with_live(threading.Event(), 0.2)
+    assert calls == []
+    stop = threading.Event(); stop.set()                                # arrêt du service : retour immédiat
+    t = time.monotonic(); r._wait_with_live(stop, 5)
+    assert time.monotonic() - t < 0.1

@@ -668,6 +668,7 @@ class Recorder:
             self._mxl_prev = {fid: m for d in domains.values() for fid, m in d.pop("_keep").items()}
             info = {"at": utcnow().isoformat(), "domains": domains,
                     "path": path, "flows": domains.get(path, {}).get("flows", {})}       # compatibilité
+        self._mxl_root_ok = status == "ok"
         if status == "ok":
             self._mxl_live_tick(mxl)
         try:
@@ -855,9 +856,29 @@ class Recorder:
                 self.sync_workers()
             except Exception:
                 log.exception("ingest : supervision des sources impossible (PostgreSQL injoignable ?) ; nouvel essai", extra={"event": "ingest_supervision_failed", "action": "si le message se répète : vérifier le service PostgreSQL"})
-            stop.wait(self.settings.ingest_poll_seconds)
+            self._wait_with_live(stop, self.settings.ingest_poll_seconds)
         self.stop_all()
         self.finalize_pending()
+
+    LIVE_TICK_SECONDS = 0.5
+
+    def _wait_with_live(self, stop: threading.Event, seconds: float) -> None:
+        """Attente entre deux supervisions ; les lectures en direct MXL (démarrage, publication des segments) sont
+        traitées toutes les 0,5 s dans ce même fil, sans attendre la supervision complète (3 s) : premières images
+        plus tôt. Seulement Redis et les fichiers de la lecture : aucune requête PostgreSQL."""
+        end = time.monotonic() + seconds
+        while not stop.is_set():
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            stop.wait(min(left, self.LIVE_TICK_SECONDS))
+            if stop.is_set() or not getattr(self, "_mxl_root_ok", False):
+                continue
+            try:
+                from mam.ingest import mxl
+                self._mxl_live_tick(mxl)
+            except Exception:
+                log.warning("MXL : lecture en direct non traitée ; nouvel essai", exc_info=True, extra={"event": "mxl_live_tick_failed"})
 
     def sweep_empty_dirs(self, min_age: float = 60.0) -> int:
         """Supprime les dossiers d'enregistrement vides restés après la finalisation (le job du proxy en direct

@@ -513,8 +513,12 @@ def live_feeder_args(path: str, flow_id: str) -> list[str]:
     return [s.mxl_gst_launch, "-q", "mxlsrc", f"video-flow-id={flow_id}", f"domain={path}", "!",
             "queue", "leaky=downstream", "max-size-buffers=3", "!",
             "videorate", "drop-only=true", "!", f"video/x-raw,framerate={LIVE_FRAMERATE}", "!",
-            "videoconvert", "!", "videoscale", "!", f"video/x-raw,height={LIVE_HEIGHT},pixel-aspect-ratio=1/1", "!",
+            "videoconvert", "!", "videoscale", "!",
+            # 4:2:0 8 bits imposé : une source MXL est en 4:2:2 10 bits (v210) et x264 la garderait (profil High 4:2:2),
+            # que les navigateurs ne décodent pas ; le profil annoncé au lecteur est Constrained Baseline (LIVE_CODECS).
+            f"video/x-raw,format=I420,height={LIVE_HEIGHT},pixel-aspect-ratio=1/1", "!",
             "x264enc", "speed-preset=ultrafast", "tune=zerolatency", f"key-int-max={LIVE_KEYINT}", f"bitrate={LIVE_BITRATE_KBPS}", "!",
+            "video/x-h264,profile=constrained-baseline", "!",
             "h264parse", "config-interval=-1", "!", "mpegtsmux", "!", "fdsink", "fd=1", "sync=false"]
 
 
