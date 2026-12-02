@@ -58,5 +58,6 @@ def test_start_runs_writer_without_ports_and_stable_ids(env):
     assert run(e, "start", "--root", "/dev/shm/mxl").returncode != 0          # déjà en cours
     os.remove(tmp / "running")
     r2 = run(e, "start", "--root", "/dev/shm/mxl", "--domain", "test", "--duration", "60")
-    ids2 = [w.split("=")[1] for w in (tmp / "log").read_text().splitlines()[-1].split() if w.startswith("flow-id=")]
+    last_run = [line for line in (tmp / "log").read_text().splitlines() if line.startswith("run -d")][-1]
+    ids2 = [w.split("=")[1] for w in last_run.split() if w.startswith("flow-id=")]
     assert r2.returncode == 0 and ids2 == ids                                  # même nom, même domaine : mêmes flux
