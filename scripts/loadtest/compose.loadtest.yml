@@ -1,0 +1,38 @@
+# Pile de TEST DE CHARGE jetable (projet Compose « mamload ») : surcouche de docker-compose.yml.
+# Isolée de toute autre pile Theia du poste : fichier d'environnement jetable (jamais le .env du dépôt), volumes,
+# images et réseau au nom du projet, ports publiés sur 127.0.0.1 seulement, pas de service de montage SMB/NFS
+# (privilégié). Lancée et supprimée par scripts/loadtest/run.sh ; ne jamais l'utiliser sur un serveur en service.
+x-env: &env
+  env_file: !override [ "${LOADTEST_ENV_FILE:?LOADTEST_ENV_FILE}" ]
+services:
+  postgres:
+    <<: *env
+    # Statistiques des requêtes (pg_stat_statements) et du temps d'E/S, pour le rapport.
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "track_io_timing=on",
+              "-c", "pg_stat_statements.track=top"]
+  minio:
+    ports: !reset []
+  api:
+    <<: *env
+    ports: !override [ "127.0.0.1:${LOADTEST_API_PORT:-18000}:8000" ]
+  indexer:
+    <<: *env
+  search-sync:
+    <<: *env
+  transcoder:
+    <<: *env
+  ffmpeg-launcher:
+    environment:
+      FFMPEG_JOB_IMAGE: mamload-transcoder:latest
+      FFMPEG_WORK_VOLUME: mamload-ffmpeg-work
+      FFMPEG_INPUT_VOLUME: mamload_ingestwork
+  ingest:
+    <<: *env
+    ports: !override [ "127.0.0.1:${INGEST_PORT_MIN}-${INGEST_PORT_MAX}:${INGEST_PORT_MIN}-${INGEST_PORT_MAX}/udp" ]
+  storage-mounter:
+    profiles: [ "jamais" ]      # aucun stockage réseau dans ce test : service privilégié non démarré
+volumes:
+  ingestwork:
+    name: mamload_ingestwork
+  ffmpegwork:
+    name: mamload-ffmpeg-work
