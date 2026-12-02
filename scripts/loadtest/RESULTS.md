@@ -214,3 +214,42 @@ Vérifié : tests unitaires et d'intégration (quota, priorités, vignettes serv
 agrégation des métriques entre deux processus, fichiers de déploiement), configuration Compose valide.
 **Non mesuré** : l'effet réel sur le serveur. Il faut déployer puis relancer `prod.sh` dans les mêmes conditions
 pour obtenir les chiffres avant/après ; aucune amélioration n'est annoncée comme mesurée d'ici là.
+
+## Après optimisation — mesure du 2026-12-02, mêmes conditions (commit `4b195d4` déployé)
+
+Même scénario (50 utilisateurs, 20 médias, 2 ingest SRT, montée 120 s, palier 360 s, arrêt 60 s), même serveur,
+même générateur. Configuration déployée : `FFMPEG_MAX_CONTAINERS=4`, quota des proxys en direct, priorités, API à
+2 processus, limites mémoire. **Valeurs mesurées.**
+
+| Mesure | Avant | Après |
+|---|---:|---:|
+| Actions/s (palier) | 27,6 | **30,3** |
+| Erreurs (palier) | 19,5 % (1 936, toutes « non disponible ») | **0,02 %** (2) |
+| Latence p50 / p95 / p99 (palier, client) | 20,2 / 108,0 / 197,2 ms | **19,8 / 75,2 / 128,0 ms** |
+| Latence max (palier) | 382 ms | **237 ms** |
+| Vignette prête après le dépôt (p50 / max) | 498 s / 510 s | **3,5 s / 4,9 s** |
+| Proxy prêt après le dépôt (p50 / max) | 513 s / 522 s | **13,2 s / 15,1 s** |
+| Fin de réception SRT → proxy final prêt | 162 / 168 s | **31 / 31 s** |
+| Proxy final des ingest | réutilisé (`live`) | réutilisé (`live`), sans réencodage |
+| Jobs FFmpeg simultanés (max relevé) | 2 | 4 |
+| CPU de l'API (moyen / max, 100 % = un cœur) | 30,6 % / 99,8 % (1 processus) | 40,7 % / 86,6 % (2 processus) |
+| Charge de l'hôte (moyenne / max, 6 vCPU) | 3,0 / 5,9 | 3,9 / 8,8 |
+| Mémoire max (limite) : api / minio / postgres / redis | 401 Mio / 373 Mio / 70 Mio / 4 Mio (aucune) | 489 Mio (1 Go) / **530 Mio (768 Mo)** / 83 Mio (512 Mo) / 8 Mio (384 Mo) |
+| PostgreSQL : transactions/s, actives max | 31,6 / 2 | 38,5 / 2 |
+
+Toutes les lectures du palier trouvent désormais leur proxy (1 018 « sauts » dans le proxy contre 50 avant), d'où
+plus d'actions et plus de trafic MinIO. Erreurs restantes : 2 lectures d'un média déposé quelques secondes plus tôt
+(proxy encore en calcul), comportement attendu. Aucun avertissement ni erreur dans les journaux.
+
+Points à surveiller (mesurés) :
+- **MinIO** atteint 530 Mio sur 768 Mo (69 %) sous cette charge de lecture : marge correcte, à relever (1 Go) si la
+  lecture augmente.
+- **Charge de l'hôte** : pointe à 8,8 pour 6 vCPU quand 4 jobs FFmpeg tournent ensemble (moyenne 3,9) ; ne pas
+  dépasser 4 conteneurs FFmpeg sur ce serveur sans plus de vCPU.
+- **Espace disque** : 11,35 Go libres au début de ce test contre 14,07 Go au précédent — le déploiement (nouvelles
+  images, images de retour arrière `mam-*:avant-*` conservées) a consommé ~2,7 Go. À libérer une fois la version
+  validée (suppression des anciennes images, avec accord).
+
+Nettoyage vérifié comme au premier test : 22 médias, 2 sources, 2 enregistrements, 11 comptes et le dossier
+supprimés ; médias et fichiers préexistants identiques ; stockage objet 6 414 194 430 → 6 414 194 430 octets
+(l'espace des objets supprimés est rendu par la purge différée de MinIO).
