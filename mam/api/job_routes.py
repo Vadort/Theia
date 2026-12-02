@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, load_only
 
 from mam.api.asset_routes import DERIVE_QUEUE, _asset_for
 from mam.api.deps import audit_event, get_db, require_scope
-from mam.auth import Principal
+from mam.auth import Principal, utcnow
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus
 from mam.permissions import ALL_RIGHTS, Right, folder_rights_map
 from mam.queue import TaskQueue, get_queue
@@ -49,6 +49,7 @@ class JobOut(BaseModel):
     encoder: dict | None = Field(None, description="mode d'encodage utilisé : « NVENC (NVIDIA) » ou « mode actuel (sans "
                                                       "NVIDIA) », raison, bascule éventuelle après un échec de NVENC")
     can_retry: bool = Field(description="job en échec et droit edit sur le dossier de l'asset")
+    can_delete: bool = Field(False, description="job qui n'est pas en cours d'exécution et droit delete sur le dossier de l'asset")
 
 
 class JobListOut(BaseModel):
@@ -72,7 +73,8 @@ def _job_out(d: Derivative, a: Asset, rights) -> JobOut:
     return JobOut(id=d.id, kind=d.kind, status=d.status, progress=d.progress, attempts=d.attempts, error=d.error,
                   format=d.format, created_at=d.created_at, updated_at=d.updated_at, decision=d.decision, encoder=d.encoder,
                   asset=JobAsset(id=a.id, title=a.title, mime_type=a.mime_type, folder_id=a.folder_id),
-                  can_retry=d.status is DerivativeStatus.FAILED and Right.EDIT in rights(a.folder_id))
+                  can_retry=d.status is DerivativeStatus.FAILED and Right.EDIT in rights(a.folder_id),
+                  can_delete=d.status is not DerivativeStatus.PROCESSING and Right.DELETE in rights(a.folder_id))
 
 
 @router.get("/jobs", response_model=JobListOut)
@@ -85,7 +87,7 @@ def list_jobs(db: Annotated[Session, Depends(get_db)],
               offset: Annotated[int, Query(ge=0, le=10_000)] = 0) -> JobListOut:
     """Jobs visibles, du plus actif au plus ancien : en cours, en attente, en échec, terminés."""
     readable, rights = _rights_lookup(db, principal)
-    visible = [] if readable is None else [Asset.folder_id.in_(readable)]
+    visible = [Derivative.removed_at.is_(None)] + ([] if readable is None else [Asset.folder_id.in_(readable)])
     filters = [*visible]
     if status_:
         filters.append(Derivative.status == status_)
@@ -133,7 +135,7 @@ def retry_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     if asset.status is not AssetStatus.INDEXED:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "l'indexation du média doit d'abord réussir (relancer depuis sa fiche)")
-    deriv.status, deriv.error, deriv.progress = DerivativeStatus.PENDING, None, None
+    deriv.status, deriv.error, deriv.progress, deriv.removed_at = DerivativeStatus.PENDING, None, None, None
     db.commit()  # état `pending` d'abord : si la file est indisponible, le rattrapage relancera
     try:
         queue.enqueue(DERIVE_QUEUE, deriv.kind.value, str(asset.id))
@@ -146,6 +148,43 @@ def retry_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                 token_id=str(principal.token.id) if principal.token else None)
     _, rights = _rights_lookup(db, principal)
     return _job_out(deriv, asset, rights)
+
+
+@router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT,
+               responses={409: {"description": "job en cours d'exécution : attendre sa fin"}})
+def delete_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+               principal: Annotated[Principal, Depends(require_scope("delete"))]) -> Response:
+    """« Supprimer le job » (page Jobs) : le retire de la liste. Droit `delete` sur le dossier de l'asset.
+
+    Rien n'est détruit : une vignette, un proxy ou un format pivot déjà produits restent sur la fiche du média.
+    Job en attente : annulé (marqué en échec « annulé », la tâche encore en file est ignorée par le worker).
+    Job en cours d'exécution : refusé (409), pour ne pas laisser un conteneur FFmpeg produire un résultat orphelin.
+    Une nouvelle demande (relance, régénération, réindexation) fait réapparaître le job."""
+    deriv = db.get(Derivative, job_id, with_for_update=True)
+    if deriv is None or deriv.removed_at is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "job introuvable")
+    asset = _asset_for(db, principal, deriv.asset_id, Right.DELETE)  # 404 si illisible, 403 (audité) sans droit
+    if deriv.status is DerivativeStatus.PROCESSING:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "job en cours d'exécution : attendre sa fin (ou son échec) pour le supprimer")
+    cancelled = deriv.status is DerivativeStatus.PENDING
+    # Passage conditionnel : un worker qui vient de démarrer le job (processing) l'emporte, quelle que soit la base.
+    values = {"removed_at": utcnow()}
+    if cancelled:
+        values.update(status=DerivativeStatus.FAILED, progress=None, error="annulé : job supprimé de la page Jobs avant son démarrage")
+    won = db.execute(update(Derivative).where(Derivative.id == deriv.id, Derivative.status == deriv.status,
+                                              Derivative.removed_at.is_(None))
+                     .values(**values).execution_options(synchronize_session=False)).rowcount
+    if won != 1:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "le job vient de changer d'état : actualiser la liste")
+    db.commit()
+    audit_event(db, "job_deleted", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                job_id=str(deriv.id), kind=deriv.kind.value, previous_status=deriv.status.value, cancelled=cancelled,
+                token_id=str(principal.token.id) if principal.token else None)
+    log.info("job retiré de la page Jobs%s", " (annulé avant démarrage)" if cancelled else "",
+             extra={"event": "job_deleted", "asset_id": str(asset.id), "kind": deriv.kind.value, "cancelled": cancelled})
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # Dérivés régénérables à la demande, avec les types de média détectés qui les acceptent (comme le worker,
@@ -199,7 +238,7 @@ def regenerate_derivative(asset_id: uuid.UUID, kind: DerivativeKind, db: Annotat
         # Passage conditionnel à `pending` (en plus du verrou) : deux demandes simultanées, une seule l'emporte,
         # quelle que soit la base.
         won = db.execute(update(Derivative).where(Derivative.id == deriv.id, Derivative.status == deriv.status)
-                         .values(status=DerivativeStatus.PENDING, error=None, progress=None)
+                         .values(status=DerivativeStatus.PENDING, error=None, progress=None, removed_at=None)
                          .execution_options(synchronize_session=False)).rowcount
         if won != 1:
             db.rollback()

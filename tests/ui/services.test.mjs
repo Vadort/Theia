@@ -1131,3 +1131,15 @@ test('MXL (bêta) : textes du lecteur en direct, type vidéo seule, lecteur para
   assert.ok(mediaSourceFor(win, MXL_LIVE_TYPE) && mediaSourceFor(win));
   assert.deepEqual(asked, [MXL_LIVE_TYPE, LIVE_TYPE]);                        // proxy en direct : inchangé
 });
+
+test('Jobs : « Supprimer le job » selon l’état et les droits', async () => {
+  const { deleteInfo } = await import('../../mam/ui/static/js/views/jobs.js');
+  const job = (status, can_delete = true) => ({ kind: 'proxy', status, can_delete, asset: { title: 'Sujet' } });
+  const running = deleteInfo(job('processing'));
+  assert.ok(running.disabled && /en cours d’exécution/.test(running.hint));               // jamais supprimé en silence
+  assert.ok(deleteInfo(job('failed', false)).disabled && /Droit de suppression/.test(deleteInfo(job('failed', false)).hint));
+  const pending = deleteInfo(job('pending'));
+  assert.ok(!pending.disabled && /annulé/.test(pending.consequences[0]));
+  assert.match(deleteInfo(job('ready')).consequences.join(' '), /fichier produit est conservé/);
+  assert.match(deleteInfo(job('failed')).what, /proxy vidéo de « Sujet »/i);
+});

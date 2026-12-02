@@ -137,6 +137,9 @@ class Transcoder:
                 return
 
             deriv = self._get_or_create(db, asset.id, kind, fmt)
+            if deriv.removed_at is not None:             # job supprimé (annulé) depuis la page Jobs : tâche ignorée
+                log.info("tâche de dérivé ignorée : job supprimé de la page Jobs", extra={"event": "derivative_task_skipped", "asset_id": asset_id, "kind": kind.value})
+                return
             deriv.status = DerivativeStatus.PROCESSING
             deriv.attempts += 1
             deriv.error = None
@@ -194,6 +197,9 @@ class Transcoder:
                 log.info("pivot non pris en charge pour %s (pas une vidéo), tâche ignorée", asset_id)
                 return
             deriv = self._get_or_create(db, asset.id, DerivativeKind.PIVOT, prof.extension)
+            if deriv.removed_at is not None:             # job supprimé (annulé) depuis la page Jobs
+                log.info("pivot ignoré : job supprimé de la page Jobs", extra={"event": "derivative_task_skipped", "asset_id": asset_id, "kind": "pivot"})
+                return
             old_key, old_uses_original = deriv.storage_key, deriv.uses_original
             deriv.storage_key = derivative_key(asset.id, DerivativeKind.PIVOT, prof.extension)
             deriv.format, deriv.profile, deriv.uses_original = prof.extension, prof.id, False

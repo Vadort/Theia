@@ -219,13 +219,13 @@ export const isContextMenuOpen = () => openMenu !== null;
  * Menu contextuel accessible (clic droit, touche Menu ou Maj+F10) : role="menu", flèches haut/bas,
  * Début/Fin, Entrée, Échap ou Tab pour fermer. Les actions restent aussi disponibles sans clic droit
  * dans la page (boutons) : le menu n'est jamais le seul moyen d'agir.
- * items : [{ label, action, disabled, hint }]
+ * items : [{ label, action, disabled, hint, danger }] (danger : action destructrice, séparée et en rouge)
  */
 export function openContextMenu({ x, y, label, items, returnFocus }) {
   closeContextMenu({ restoreFocus: false });
   const menu = h('div', { class: 'context-menu', role: 'menu', 'aria-label': label });
   const buttons = items.map((item) => {
-    const b = h('button', { type: 'button', role: 'menuitem', class: 'context-item', tabindex: '-1',
+    const b = h('button', { type: 'button', role: 'menuitem', class: `context-item${item.danger ? ' is-danger' : ''}`, tabindex: '-1',
       'aria-disabled': item.disabled ? 'true' : null, title: item.disabled ? item.hint || null : null }, item.label);
     b.addEventListener('click', () => {
       if (item.disabled) return;

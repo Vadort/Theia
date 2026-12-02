@@ -1,7 +1,9 @@
 // Jobs : générations de vignettes et transcodages des proxys vidéo, avec état, avancement, média
 // associé et erreurs ; envois « Send to » vers le playout (type de job distinct : étape, avancement, conformité,
 // destination exacte, erreur, relance). Relance d'un job en échec : bouton « Relancer » (sans clic droit), ou menu
-// contextuel (clic droit, touche Menu, Maj+F10). Les droits sont revérifiés par l'API à chaque relance.
+// contextuel (clic droit, touche Menu, Maj+F10). « Supprimer le job » (menu contextuel) : le retire de la liste
+// sans détruire le fichier produit ; un job en attente est annulé, un job en cours ne peut pas être supprimé.
+// Les droits sont revérifiés par l'API à chaque action.
 import { announce, busy, closeContextMenu, confirmDialog, errorState, formMessage, h, isContextMenuOpen, loadingState, menuAnchor,
   openContextMenu, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatRelative, pageInfo, statusLabel } from '../format.js';
@@ -85,6 +87,20 @@ export function jobsBadge(counts) {
 /** Jobs relançables d'une page (échec + droit de modification). Fonction pure (testée). */
 export const retryable = (items) => items.filter((j) => j.status === 'failed' && j.can_retry);
 
+/** « Supprimer le job » : disponibilité, raison si indisponible, et conséquences selon l'état (fonction pure, testée). */
+export function deleteInfo(job) {
+  const what = `${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`;
+  if (job.status === 'processing') return { disabled: true, what, hint: 'Job en cours d’exécution : attendre sa fin (ou son échec) pour le supprimer.' };
+  if (!job.can_delete) return { disabled: true, what, hint: 'Droit de suppression requis sur le dossier du média.' };
+  const consequences = {
+    pending: ['Le job est annulé : il ne démarrera pas.', 'Le média reste sans ce dérivé tant qu’il n’est pas relancé depuis sa fiche.'],
+    failed: ['L’erreur n’apparaît plus dans la page Jobs ; elle reste visible sur la fiche du média.'],
+    ready: ['Le fichier produit est conservé : la fiche du média n’est pas modifiée.'],
+  }[job.status] || [];
+  return { disabled: false, what, consequences: [...consequences,
+    'Le média n’est pas supprimé. Une relance ou une régénération fait réapparaître le job.'] };
+}
+
 /** Délai avant la prochaine actualisation : rapide tant qu'un job visible est actif. */
 export function refreshDelay(items) {
   return items.some((j) => ACTIVE.has(j.status)) ? 3000 : 15000;
@@ -93,7 +109,7 @@ export function refreshDelay(items) {
 export async function render({ api, params, main, signal, navigate }) {
   let page = Math.max(1, Number(params.page) || 1);
   const filters = { status: params.status || '', kind: params.kind || '', asset_id: params.asset || '' };
-  const msg = h('div', { 'aria-live': 'polite' });
+  const msg = h('div', { 'aria-live': 'polite', tabindex: '-1' });
   const results = h('section', { 'aria-labelledby': 'h-jobs-list' });
   let timer = null;
   let focusedId = null;
@@ -111,13 +127,35 @@ export async function render({ api, params, main, signal, navigate }) {
     await load();
   };
 
+  const removeJob = async (job) => {
+    const info = deleteInfo(job);
+    if (info.disabled) { formMessage(msg, 'error', info.hint); return; }
+    const ok = await confirmDialog({ title: `Supprimer le job : ${info.what} ?`, danger: true,
+      confirmLabel: job.status === 'pending' ? 'Annuler et supprimer le job' : 'Supprimer le job',
+      message: `Job ${statusLabel(job.status).toLowerCase()} : ${info.what}.`, consequences: info.consequences });
+    if (!ok) return;
+    try {
+      await api.deleteJob(job.id);
+      const text = `Job supprimé : ${info.what}${job.status === 'pending' ? ' (annulé avant son démarrage)' : ''}.`;
+      formMessage(msg, 'ok', text);
+      announce(text);
+      focusedId = null;
+    } catch (err) {
+      formMessage(msg, 'error', `Suppression du job impossible : ${err.message}`);
+    }
+    await load({ quiet: true });
+    msg.focus?.();
+  };
+
   const showMenu = (job, x, y, row) => {
+    const del = deleteInfo(job);
     openContextMenu({ x, y, returnFocus: row, label: `Actions pour ${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`,
       items: [
         { label: 'Relancer le job', disabled: !job.can_retry, action: () => retry(job, null),
           hint: job.status !== 'failed' ? 'Seul un job en échec peut être relancé.' : 'Droit de modification requis sur le dossier.' },
         { label: 'Ouvrir le média', action: () => navigate(`/assets/${job.asset.id}`) },
         { label: 'Voir tous les jobs de ce média', action: () => navigate('/jobs', { asset: job.asset.id }) },
+        { label: 'Supprimer le job', danger: true, disabled: del.disabled, hint: del.hint, action: () => removeJob(job) },
       ] });
   };
 

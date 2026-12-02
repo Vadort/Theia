@@ -225,3 +225,97 @@ def test_regenerate_rights_and_media_checks(world):
     assert _regen(client, img_id, "thumbnail", editor).status_code == 202
     assert _regen(client, ids["a1"], "pivot", editor).status_code == 422
     assert queue.stats("derive")["pending"] == 1
+
+
+# --- « Supprimer le job » (menu contextuel de la page Jobs) : retiré de la liste, rien n'est détruit -------------
+
+def _manager(Session):
+    with Session() as s:
+        _user(s, "manager@example.org", FolderRole.MANAGER, default_folder(s))
+        s.commit()
+
+
+def test_delete_ready_and_failed_jobs_hidden_not_destroyed(world, caplog):
+    client, Session, queue, ids = world
+    _manager(Session)
+    h = login(client, "manager@example.org")
+    items = {i["id"]: i for i in client.get("/jobs", headers=h).json()["items"]}
+    assert items[str(ids["thumb"])]["can_delete"] is True
+    with caplog.at_level(logging.INFO, logger="mam.audit"):
+        assert client.delete(f"/jobs/{ids['thumb']}", headers=h).status_code == 204     # terminé
+        assert client.delete(f"/jobs/{ids['proxy']}", headers=h).status_code == 204     # en échec
+    assert "job_deleted" in [rec.action for rec in caplog.records if getattr(rec, "event", None) == "audit"]
+    body = client.get("/jobs", headers=h).json()
+    assert {i["id"] for i in body["items"]}.isdisjoint({str(ids["thumb"]), str(ids["proxy"])})
+    assert body["counts"]["ready"] == 0 and body["total"] == 1                            # compteurs à jour
+    with Session() as s:                                                                  # rien de détruit
+        t, p = s.get(Derivative, ids["thumb"]), s.get(Derivative, ids["proxy"])
+        assert t.status is DerivativeStatus.READY and p.status is DerivativeStatus.FAILED and t.removed_at
+    assert client.delete(f"/jobs/{ids['thumb']}", headers=h).status_code == 404           # déjà supprimé
+    assert queue.stats("derive")["pending"] == 0
+
+
+def test_delete_pending_cancels_and_worker_skips(world):
+    client, Session, queue, ids = world
+    _manager(Session)
+    h = login(client, "manager@example.org")
+    assert client.post(f"/jobs/{ids['proxy']}/retry", headers=h).status_code == 202      # en attente, tâche en file
+    assert client.delete(f"/jobs/{ids['proxy']}", headers=h).status_code == 204
+    with Session() as s:
+        d = s.get(Derivative, ids["proxy"])
+        assert d.status is DerivativeStatus.FAILED and "annulé" in d.error and d.removed_at is not None
+    # la tâche restée en file est ignorée par le worker : pas de traitement, pas de réapparition
+    from mam.transcoder.worker import Profile, Transcoder
+    called = []
+    tr = Transcoder(Session, None, queue, Profile(), timeout=10)
+    tr._render = lambda *a, **k: called.append(a)
+    task = queue.reserve("derive", timeout=1)
+    tr.handle(task)
+    assert not called and queue.stats("derive") == {"pending": 0, "processing": 0, "failed": 0}
+    with Session() as s:
+        assert s.get(Derivative, ids["proxy"]).status is DerivativeStatus.FAILED
+    assert str(ids["proxy"]) not in {i["id"] for i in client.get("/jobs", headers=h).json()["items"]}
+    # relance depuis la fiche du média (régénération) : le job réapparaît
+    r = client.post(f"/assets/{ids['a1']}/derivatives/proxy/regenerate", headers=h)
+    assert r.status_code == 202
+    assert str(ids["proxy"]) in {i["id"] for i in client.get("/jobs", headers=h).json()["items"]}
+
+
+def test_delete_processing_refused(world):
+    client, Session, _, ids = world
+    _manager(Session)
+    with Session() as s:
+        s.get(Derivative, ids["proxy"]).status = DerivativeStatus.PROCESSING
+        s.commit()
+    h = login(client, "manager@example.org")
+    item = next(i for i in client.get("/jobs", headers=h).json()["items"] if i["id"] == str(ids["proxy"]))
+    assert item["can_delete"] is False
+    r = client.delete(f"/jobs/{ids['proxy']}", headers=h)
+    assert r.status_code == 409 and "en cours" in r.json()["detail"]
+    with Session() as s:
+        assert s.get(Derivative, ids["proxy"]).removed_at is None
+
+
+def test_delete_rights_enforced_by_api(world):
+    client, Session, _, ids = world
+    for email in ("editor@example.org", "reader@example.org"):                           # sans droit « supprimer »
+        h = login(client, email)
+        assert not any(i["can_delete"] for i in client.get("/jobs", headers=h).json()["items"])
+        assert client.delete(f"/jobs/{ids['thumb']}", headers=h).status_code == 403
+    assert client.delete(f"/jobs/{ids['hidden']}", headers=login(client, "editor@example.org")).status_code == 404   # illisible
+    assert client.delete(f"/jobs/{ids['thumb']}").status_code == 401
+    assert client.delete(f"/jobs/{ids['hidden']}", headers=login(client, "admin@example.org")).status_code == 204
+
+
+def test_reconcile_ignores_cancelled_job(world):
+    from datetime import timedelta
+
+    from mam.auth import utcnow
+    from mam.reconcile import reconcile
+    _, Session, queue, ids = world
+    with Session() as s:
+        d = s.get(Derivative, ids["proxy"])
+        d.status, d.removed_at = DerivativeStatus.PENDING, utcnow()
+        d.updated_at = utcnow() - timedelta(hours=2)
+        s.commit()
+        assert reconcile(s, queue, stale_seconds=60).derive == 0

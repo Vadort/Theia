@@ -53,7 +53,7 @@ def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileRep
     # 2. Dérivés bloqués en attente ou en cours.
     rows = db.execute(select(Derivative.asset_id, Derivative.kind).where(
         Derivative.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)),
-        Derivative.updated_at < cutoff).limit(BATCH))
+        Derivative.removed_at.is_(None), Derivative.updated_at < cutoff).limit(BATCH))
     for asset_id, kind in rows:
         report.derive += queue.enqueue(DERIVE_QUEUE, kind.value, str(asset_id))
 

@@ -223,7 +223,7 @@ def request_pivot(db: Session, queue, asset_id, prof: PivotProfile) -> bool:
         db.add(d)
     else:                                   # la clé et le format sont fixés au traitement (ancien fichier conservé d'ici là)
         d.attempts, d.error, d.progress = 0, None, None
-    d.status = DerivativeStatus.PENDING
+    d.status, d.removed_at = DerivativeStatus.PENDING, None
     db.commit()
     queue.enqueue("derive", DerivativeKind.PIVOT.value, str(asset_id))
     return True

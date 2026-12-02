@@ -344,6 +344,19 @@ await step('Clic droit sur un asset : relancer proxy et vignette (confirmation, 
   await waitFor('[...document.querySelectorAll("tr.job-row")].filter(r => r.innerText.includes("Reportage à retraiter")).length >= 2', 'jobs de l’asset listés');
   await waitFor('[...document.querySelectorAll("tr.job-row")].find(r => r.innerText.includes("Vignette"))?.querySelector(".badge-ready")', 'vignette prête dans Jobs', 40000);
 });
+await step('Jobs : « Supprimer le job » refusé sans droit de suppression (rôle Modification)', async () => {
+  const thumbRow = '[...document.querySelectorAll("tr.job-row")].find(r => r.innerText.includes("Reportage à retraiter") && r.innerText.includes("Vignette"))';
+  await waitFor(thumbRow, 'job de la vignette listé');
+  await js(`(() => { const r = ${thumbRow}; const b = r.getBoundingClientRect();
+    r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.left + 40, clientY: b.top + 10 })); return true; })()`);
+  await waitFor('[...document.querySelectorAll(".context-menu button")].some(b => b.textContent === "Supprimer le job" && b.getAttribute("aria-disabled") === "true" && /Droit de suppression/.test(b.title))', 'action grisée, raison donnée');
+  assert(await js('[...document.querySelectorAll(".context-menu button")].map(b => b.textContent).join("|") === "Relancer le job|Ouvrir le média|Voir tous les jobs de ce média|Supprimer le job"'), 'autres actions du menu conservées');
+  await js('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true');
+  await waitFor('!document.querySelector(".context-menu")', 'menu fermé');
+  const id = await js(`${thumbRow}.dataset.job`);
+  const code = await js(`fetch('/jobs/${id}', {method: 'DELETE', headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
+  assert(code === 403, `suppression sans droit par l'API : ${code}`);
+});
 await step('Glisser-déposer : cible autorisée et refusée visibles, classement, puis « Déplacer » au clavier', async () => {
   await go('#/library?view=list');
   const row = `document.querySelector('tr[data-asset="${goodId}"]')`;
@@ -554,6 +567,32 @@ await step('Administrateur : utilisateurs, droits par dossier, audit, suppressio
   await waitFor('location.hash.startsWith("#/library")', 'retour bibliothèque');
   const status = await js(`fetch('/assets/${goodId}', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.status)`);
   assert(status === 404, `asset toujours présent (${status})`);
+});
+await step('Jobs : « Supprimer le job » par clic droit (administrateur : confirmation nommant le job, annulation, retrait)', async () => {
+  const retId = await js('fetch("/assets?q=Reportage%20%C3%A0%20retraiter", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(d => d.items[0].id)');
+  await go(`#/jobs?asset=${retId}`);
+  const thumbRow = '[...document.querySelectorAll("tr.job-row")].find(r => r.innerText.includes("Reportage à retraiter") && r.innerText.includes("Vignette"))';
+  const menuOn = () => js(`(() => { const r = ${thumbRow}; const b = r.getBoundingClientRect();
+    r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.left + 40, clientY: b.top + 10 })); return true; })()`);
+  await waitFor(thumbRow, 'job de la vignette listé');
+  await menuOn();
+  await waitFor('[...document.querySelectorAll(".context-menu button")].some(b => b.textContent === "Supprimer le job" && b.classList.contains("is-danger") && b.getAttribute("aria-disabled") !== "true")', 'action « Supprimer le job » proposée');
+  assert(await js('[...document.querySelectorAll(".context-menu button")].map(b => b.textContent).join("|").startsWith("Relancer le job|Ouvrir le média")'), 'autres actions du menu conservées');
+  await click('Supprimer le job', '.context-menu button');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("vignette de « Reportage à retraiter »") && document.querySelector("dialog[open]").innerText.includes("Le fichier produit est conservé")', 'confirmation nommant le job et ses conséquences');
+  await shot('07f-jobs-supprimer-confirmation');
+  await click('Annuler', 'dialog button');
+  await waitFor(`!document.querySelector("dialog[open]") && !!(${thumbRow})`, 'annulé : job toujours listé');
+  await menuOn();
+  await click('Supprimer le job', '.context-menu button');
+  await waitFor('document.querySelector("dialog[open]")', 'confirmation');
+  await click('Supprimer le job', 'dialog button');
+  await waitFor(`document.querySelector("main").innerText.includes("Job supprimé : vignette de « Reportage à retraiter »") && !(${thumbRow})`, 'job retiré de la liste, succès affiché');
+  assert(await js('[...document.querySelectorAll("tr.job-row")].some(r => r.innerText.includes("Reportage à retraiter") && r.innerText.includes("Proxy vidéo"))'), 'autre job du média conservé');
+  // la vignette elle-même n'est pas détruite : toujours prête sur la fiche du média
+  const st = await js('fetch(location.hash.split("asset=")[1] ? "/assets/" + location.hash.split("asset=")[1].split("&")[0] : "", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(a => (a.derivatives || []).find(d => d.kind === "thumbnail")?.status)');
+  assert(st === 'ready', `vignette après suppression du job : ${st}`);
+  await shot('07g-jobs-supprime');
 });
 await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, enregistré puis indexé dans la médiathèque', async () => {
   await go('#/ingest');

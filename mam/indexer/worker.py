@@ -62,6 +62,13 @@ class Indexer:
             self.queue.ack(task)
 
     def _enqueue_derivatives(self, asset_id: str, kind: str | None) -> None:
+        if DERIVATIVES_BY_KIND.get(kind):               # (ré)indexation : nouvelle demande, jobs retirés réaffichés
+            from sqlalchemy import update as _update
+            from mam.models import Derivative
+            with self.session_factory() as db:
+                db.execute(_update(Derivative).where(Derivative.asset_id == uuid.UUID(asset_id), Derivative.removed_at.is_not(None))
+                           .values(removed_at=None).execution_options(synchronize_session=False))
+                db.commit()
         for task_type in DERIVATIVES_BY_KIND.get(kind, ()):
             self.queue.enqueue(DERIVE_QUEUE, task_type, asset_id)
         if kind == "video":                          # format pivot, si la génération automatique est active

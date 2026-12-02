@@ -222,7 +222,7 @@ def retry_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     elif asset.status is AssetStatus.INDEXED:
         for d in asset.derivatives:
             if d.status is DerivativeStatus.FAILED:
-                d.status, d.error = DerivativeStatus.PENDING, None
+                d.status, d.error, d.removed_at = DerivativeStatus.PENDING, None, None
                 tasks.append((DERIVE_QUEUE, d.kind.value))
     if not tasks:
         raise HTTPException(status.HTTP_409_CONFLICT, "rien à relancer (aucun échec, ou traitement en cours)")

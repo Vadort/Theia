@@ -446,6 +446,9 @@ Détails : [README, « Surveillance (watch folder) »](../README.md#surveillance
   progression et l'erreur restent visibles dans la page **Jobs**.
 - **Relance** : depuis la page Jobs (clic droit, bouton ou clavier), ou depuis la fiche du média (« Relancer la
   création du proxy / de la vignette »). Une relance ne crée jamais de doublon.
+- **Supprimer un job** : menu contextuel de la page Jobs (droit « supprimer » sur le dossier). Le job disparaît
+  de la liste mais le fichier produit est conservé ; un job en attente est annulé ; un job en cours ne peut pas
+  être supprimé. Migration `0028` (colonne `derivatives.removed_at`) appliquée par `scripts/install.sh`.
 - **Format pivot** : il n'y a pas de transcodage si l'original est déjà conforme au profil. Le format pivot est
   distinct du format des proxys.
 - **GPU NVIDIA** : le script d'installation configure `nvidia-container-toolkit` si le pilote fonctionne (voir
