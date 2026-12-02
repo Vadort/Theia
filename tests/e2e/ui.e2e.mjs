@@ -686,12 +686,15 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await waitFor('document.querySelector(".page-header .badge")?.textContent === "Indexé"', 'média indexé', 40000);
   await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".player[data-source=proxy] video"))', 'lecture sur la fiche du média SRT', 30000);
   assert(await js('!!document.querySelector(".player[data-source=proxy] .player-bar") && !document.querySelector(".live-panel")'), 'fiche du média SRT : lecteur commun, pas de lecteur spécifique');
+  assert(await js(`(v => { const b = v.closest(".preview").getBoundingClientRect(), r = v.getBoundingClientRect(); return r.bottom <= b.bottom + 1 && r.top >= b.top - 1 && r.height > 50; })(document.querySelector('.player[data-source=proxy] video'))`), 'fiche : vidéo SRT 4:3 coupée par son cadre (contrôles masqués)');
   // Menu Média : le même lecteur commun dans le panneau d'aperçu du média SRT
   const srtId = await js('location.hash.split("/assets/")[1].split("?")[0]');
   await go('#/library?view=list');
   await waitFor(`document.querySelector('tr[data-asset="${srtId}"]')`, 'média SRT dans la liste');
   await js(`document.querySelector('tr[data-asset="${srtId}"] td:nth-child(2)').click(); true`);
   await waitFor('(v => v && v.readyState >= 1 && !v.error)(document.querySelector(".preview-pane .player[data-source=proxy] video")) && document.querySelector(".preview-pane .player-bar")', 'panneau Média : lecteur commun du média SRT', 20000);
+  // Vidéo 4:3 (320×240) : entièrement dans son cadre, donc contrôles du navigateur (pause, barre de temps) visibles
+  assert(await js(`(v => { const b = v.closest(".preview").getBoundingClientRect(), r = v.getBoundingClientRect(); return r.bottom <= b.bottom + 1 && r.top >= b.top - 1 && r.height > 50; })(document.querySelector('.preview-pane .player video'))`), 'panneau Média : vidéo SRT coupée par son cadre (contrôles masqués)');
   await shot('14f-media-srt-lecteur-commun');
   await shot('14e-ingest-media');
   // API : la source est listée, sa phrase secrète n'est jamais renvoyée (seulement « définie »)
@@ -1505,7 +1508,9 @@ await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, dom
   await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Régie démo 2") && document.querySelector("dialog[open]").innerText.includes("enregistrements MXL en cours")', 'confirmation avec les conséquences');
   await shot('22-mxl-confirmation');
   await click('Changer de domaine', 'dialog button');
-  await waitFor('document.querySelector("#mxl-steps")', 'étapes affichées');
+  // Étapes affichées pendant le changement ; s'il est appliqué en moins d'un cycle d'actualisation, elles sont déjà
+  // remplacées par le message final (vérifié juste après).
+  await waitFor('document.querySelector("#mxl-steps") || document.querySelector("main").innerText.includes("appliqué par le service d’ingest")', 'étapes affichées');
   await waitFor('document.querySelector("main").innerText.includes("appliqué par le service d’ingest") && document.querySelector("#mxl-status")?.textContent === "Appliqué"', 'nouveau domaine appliqué', 30000);
   assert((await js('document.querySelector("#mxl-applied").innerText')).includes('Régie démo 2'), 'domaine utilisé affiché');
   await shot('23-mxl-applique');

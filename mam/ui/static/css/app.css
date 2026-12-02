@@ -363,8 +363,12 @@ dl.meta dd.meta-value { white-space: pre-wrap; }
 .two-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 @media (max-width: 860px) { .two-cols { grid-template-columns: 1fr; } }
 .preview { aspect-ratio: 16 / 9; display: grid; place-items: center; background: var(--surface-2); border-radius: var(--radius-lg); padding: 1rem; text-align: center; color: var(--muted); }
-.preview.has-media { padding: 0; background: #000; overflow: hidden; }
+.preview.has-media { padding: 0; background: #000; overflow: hidden; position: relative; }
 .preview video, .preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
+/* La vidéo remplit exactement le cadre 16:9, quel que soit son format : sans cela, une vidéo plus haute que le 16:9
+   (proxy SRT 720×556, 4:3…) gardait sa hauteur naturelle et le cadre coupait le bas, donc les contrôles du
+   navigateur (lecture/pause, barre de temps). */
+.preview.has-media > video, .preview.has-media > img { position: absolute; inset: 0; }
 .player-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .9rem; padding: .45rem .1rem; }
 .tc { font: 650 1.15rem/1 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .04em; color: var(--text); background: var(--surface-2);
   border: 1px solid var(--border); border-radius: var(--radius); padding: .3rem .55rem; }
