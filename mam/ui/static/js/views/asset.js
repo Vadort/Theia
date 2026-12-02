@@ -96,12 +96,15 @@ export function previewNode(asset, token, tokenError, canEdit, reload, api, opts
         h('button', { type: 'button', class: 'btn', onclick: reload }, 'Recharger l’aperçu'));
     });
     container.append(player);
-    const wrap = h('div', { class: 'player' }, container, ctl.bar);
+    const wrap = h('div', { class: 'player', 'data-source': 'proxy' }, container, ctl.bar);
     wrap.destroy = ctl.destroy;
     return wrap;
   }
   if (st.mode === 'live') {
-    const panel = livePanel({ api, recordingId: st.recording, title: asset.title, atLiveEdge: st.growing });
+    // Proxy provisoire d'un ingest en direct (SRT, MXL) : même lecteur (barre, raccourcis), source HLS par MSE.
+    const panel = livePanel({ api, recordingId: st.recording, title: asset.title, atLiveEdge: st.growing,
+      fps: parseFps(asset.media_metadata), duration: st.growing ? null : asset.duration_seconds,
+      scope: opts.scope || 'page', container: opts.container || null });
     const node = h('div', {}, panel.node,
       h('p', { class: 'help' }, st.growing ? 'Ce média est en cours de réception : vous regardez le proxy provisoire, créé au fil du direct.'
         : 'Proxy définitif en préparation : en attendant, le proxy provisoire créé pendant la réception est lisible.'));

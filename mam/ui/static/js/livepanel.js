@@ -3,6 +3,7 @@
 // (liste et segments servis seulement à qui peut lire le dossier).
 import { h } from './dom.js';
 import { createLivePlayer } from './liveplayer.js';
+import { attachPlayer } from './player.js';
 import { mediaToken } from './store.js';
 
 /** Texte d'état affiché sous le lecteur (exporté pour les tests). */
@@ -23,14 +24,18 @@ export function liveStatusText(st) {
  * type MSE (vidéo seule pour l'aperçu MXL) ; `statusText(st)` : textes d'état propres à l'usage.
  */
 export function livePanel({ api, recordingId, title, atLiveEdge = true, onClose = null, playlistPath = null, type = undefined,
-  statusText = liveStatusText, label = 'Proxy en direct' }) {
+  statusText = liveStatusText, label = 'Proxy en direct', fps = null, duration = null, scope = 'container', container = null }) {
   const video = h('video', { controls: true, playsinline: true, muted: true, 'aria-label': `${label} de « ${title} »` });
   video.muted = true;                    // lecture automatique autorisée par les navigateurs si muette
   const status = h('p', { class: 'help live-status', role: 'status', 'aria-live': 'polite' }, 'Préparation du lecteur…');
   const goLive = h('button', { type: 'button', class: 'btn btn-small', hidden: true }, 'Revenir au direct');
   const close = onClose ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => onClose() }, 'Fermer le lecteur') : null;
-  const node = h('div', { class: 'live-panel', 'data-live': recordingId },
-    h('div', { class: 'preview has-media' }, video), status, h('div', { class: 'actions' }, goLive, close));
+  // Lecteur commun de Theia (barre de timecode, raccourcis J/K/L, image par image) : seule la source diffère
+  // (segments HLS fMP4 chargés par MSE au lieu d'un fichier MP4).
+  const node = h('div', { class: 'live-panel', 'data-live': recordingId });
+  const ctl = attachPlayer(video, { fps, duration, scope, container: container || node });
+  node.append(h('div', { class: 'player', 'data-source': 'live' }, h('div', { class: 'preview has-media' }, video), ctl.bar),
+    status, h('div', { class: 'actions' }, goLive, close));
   let player = null;
   let destroyed = false;
   let lastState = null;
@@ -46,5 +51,5 @@ export function livePanel({ api, recordingId, title, atLiveEdge = true, onClose 
     } });
     goLive.onclick = () => player.goLive();
   }, (err) => { status.textContent = `Lecture impossible : ${err.message}`; node.dataset.state = 'error'; });
-  return { node, destroy() { destroyed = true; player?.destroy(); } };
+  return { node, destroy() { destroyed = true; player?.destroy(); ctl.destroy(); } };
 }

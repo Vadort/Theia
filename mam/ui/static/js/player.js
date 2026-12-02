@@ -67,10 +67,9 @@ export function attachPlayer(video, { fps = null, container = null, scope = 'con
   const update = () => { tc.textContent = formatTimecode(video.currentTime, rate); };
   video.addEventListener('timeupdate', update);
   video.addEventListener('seeked', update);
-  video.addEventListener('loadedmetadata', () => {
-    if (Number.isFinite(video.duration)) dur.textContent = formatTimecode(video.duration, rate);
-    update();
-  });
+  const showDuration = () => { if (Number.isFinite(video.duration)) dur.textContent = formatTimecode(video.duration, rate); };
+  video.addEventListener('loadedmetadata', () => { showDuration(); update(); });
+  video.addEventListener('durationchange', showDuration);    // proxy en cours de création (MSE) : la durée grandit
   const onKey = (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || !video.isConnected) return;
     const t = e.target;

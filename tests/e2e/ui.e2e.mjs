@@ -241,6 +241,7 @@ await step('Opérateur : aperçu sans quitter la liste (clavier), timecode et im
   await waitFor('document.querySelectorAll("tbody tr")[1].getAttribute("aria-selected") === "true" && document.activeElement === document.querySelectorAll("tbody tr")[1]', 'sélection au clavier');
   await waitFor('document.querySelector("#pane-title")?.textContent === "Mire de test" && document.querySelector(".preview-pane video")', 'aperçu vidéo dans le panneau');
   await waitFor('(v => v.readyState >= 1 && !v.error)(document.querySelector(".preview-pane video"))', 'proxy lisible dans le panneau', 20000);
+  assert(await js('!!document.querySelector(".preview-pane .player[data-source=proxy] .player-bar")'), 'panneau Média : lecteur commun (barre de timecode)');
   assert((await text()).includes('Ouvrir la fiche') && (await text()).includes('640×360'), 'informations du panneau');
   await shot('04b-bibliotheque-apercu');
   await key('Escape');
@@ -645,6 +646,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Regarder en direct")', 'proxy en direct disponible', 20000);
   await js('[...document.querySelectorAll("button")].find(b => b.textContent === "Regarder en direct").click(); true');
   await waitFor('document.querySelector(".ingest-viewer video")', 'lecteur du direct');
+  assert(await js('!!document.querySelector(".ingest-viewer .player[data-source=live] .player-bar")'), 'proxy en direct : barre du lecteur commun (timecode, raccourcis)');
   await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".ingest-viewer video"))', 'images du direct décodées', 20000);
   const t0 = await js('document.querySelector(".ingest-viewer video").currentTime');
   await waitFor(`document.querySelector(".ingest-viewer video").currentTime > ${t0} + 1`, 'lecture qui avance', 15000);
@@ -663,7 +665,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await waitFor('[...document.querySelectorAll("tr[data-recording] button")].some(b => b.textContent === "Lire")', 'action « Lire » de l’enregistrement terminé');
   await js('[...document.querySelectorAll("tr[data-recording] button")].find(b => b.textContent === "Lire").click(); true');
   await waitFor('document.querySelector(".ingest-viewer h2")?.textContent.startsWith("Lecture — Plateau test")', 'lecteur du média ouvert');
-  await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".ingest-viewer .player video"))', 'proxy définitif lu avec le lecteur de Theia', 60000);
+  await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".ingest-viewer .player[data-source=proxy] video"))', 'proxy définitif lu avec le lecteur de Theia', 60000);
   assert(await js('!!document.querySelector(".ingest-viewer .player .player-bar")'), 'barre du lecteur de Theia (timecode, raccourcis)');
   const recAsset = await js('fetch("/ingest/recordings", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(d => d.items.find(x => x.asset_id).asset_id)');
   const proxyMode = await js(`fetch('/assets/${recAsset}', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.json()).then(a => a.derivatives.find(d => d.kind === 'proxy')?.encoder?.mode)`);
@@ -682,7 +684,15 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await js('[...document.querySelectorAll("tr[data-recording] a")].find(a => a.textContent === "Ouvrir le média").click(); true');
   await waitFor('document.querySelector("h1")?.textContent.startsWith("Plateau test — ")', 'fiche du média reçu');
   await waitFor('document.querySelector(".page-header .badge")?.textContent === "Indexé"', 'média indexé', 40000);
-  await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".player video"))', 'lecture sur la fiche du média SRT', 30000);
+  await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".player[data-source=proxy] video"))', 'lecture sur la fiche du média SRT', 30000);
+  assert(await js('!!document.querySelector(".player[data-source=proxy] .player-bar") && !document.querySelector(".live-panel")'), 'fiche du média SRT : lecteur commun, pas de lecteur spécifique');
+  // Menu Média : le même lecteur commun dans le panneau d'aperçu du média SRT
+  const srtId = await js('location.hash.split("/assets/")[1].split("?")[0]');
+  await go('#/library?view=list');
+  await waitFor(`document.querySelector('tr[data-asset="${srtId}"]')`, 'média SRT dans la liste');
+  await js(`document.querySelector('tr[data-asset="${srtId}"] td:nth-child(2)').click(); true`);
+  await waitFor('(v => v && v.readyState >= 1 && !v.error)(document.querySelector(".preview-pane .player[data-source=proxy] video")) && document.querySelector(".preview-pane .player-bar")', 'panneau Média : lecteur commun du média SRT', 20000);
+  await shot('14f-media-srt-lecteur-commun');
   await shot('14e-ingest-media');
   // API : la source est listée, sa phrase secrète n'est jamais renvoyée (seulement « définie »)
   const auth = 'sessionStorage.getItem("mam.session")';

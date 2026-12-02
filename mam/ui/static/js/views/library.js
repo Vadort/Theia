@@ -9,10 +9,9 @@ import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection,
 import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, mediaTypeLabel, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
-import { attachPlayer, parseFps } from '../player.js';
+import { parseFps } from '../player.js';
 import { folderById, mediaToken } from '../store.js';
-import { previewState } from './asset.js';
-import { livePanel } from '../livepanel.js';
+import { previewNode as assetPreview, previewState } from './asset.js';
 import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
 
 const PAGE_SIZE = 24;
@@ -285,20 +284,10 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const meta = a.media_metadata || {};
     const video = (meta.streams || []).find((s) => s.codec_type === 'video');
     let previewNode;
-    if (st.mode === 'video' && token) {
-      const player = h('video', { controls: true, preload: 'metadata', playsinline: true, src: mediaUrl(a.id, 'proxy', token),
-        poster: st.poster ? mediaUrl(a.id, 'thumbnail', token) : null, 'aria-label': `Aperçu de « ${a.title} »` });
-      const box = h('div', { class: 'preview has-media' }, player);
-      const fps = parseFps(meta);
-      const ctl = attachPlayer(player, { fps, container: pane, scope: 'container', duration: a.duration_seconds });
-      paneCleanup = ctl.destroy;
-      previewNode = h('div', {}, box, ctl.bar);
-    } else if (st.mode === 'live') {
-      // Ingest en direct (SRT, MXL) : proxy provisoire lu par le même lecteur que la fiche, avant le proxy définitif.
-      const panel = livePanel({ api, recordingId: st.recording, title: a.title, atLiveEdge: st.growing });
-      paneCleanup = panel.destroy;
-      previewNode = h('div', {}, panel.node, h('p', { class: 'help' }, st.growing ? 'Réception en cours : proxy provisoire, créé au fil du direct.'
-        : 'Proxy définitif en préparation : proxy provisoire de la réception.'));
+    if ((st.mode === 'video' && token) || st.mode === 'live') {
+      // Lecteur commun de Theia (celui de la fiche) : proxy définitif, ou proxy provisoire d'un ingest en direct.
+      previewNode = assetPreview(a, token, null, false, () => showPane(a), api, { scope: 'container', container: pane });
+      paneCleanup = previewNode.destroy || null;
     } else if ((st.mode === 'image' || st.mode === 'video') && token) {
       previewNode = h('div', { class: 'preview has-media' }, h('img', { src: mediaUrl(a.id, 'thumbnail', token), alt: `Vignette de « ${a.title} »` }));
     } else {
