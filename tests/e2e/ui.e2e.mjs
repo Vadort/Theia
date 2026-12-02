@@ -659,6 +659,18 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await waitFor('["ended", "replaced"].includes(document.querySelector(".ingest-viewer .live-status")?.dataset.state)', 'fin du direct signalée', 30000);
   await js('[...document.querySelectorAll(".ingest-viewer button")].find(b => b.textContent === "Fermer le lecteur")?.click(); true');
   await shot('14d-ingest-termine');
+  // Média créé : « Lire » ouvre le lecteur de la fiche (proxy définitif dès qu'il est prêt), sans quitter la page Ingest
+  await waitFor('[...document.querySelectorAll("tr[data-recording] button")].some(b => b.textContent === "Lire")', 'action « Lire » de l’enregistrement terminé');
+  await js('[...document.querySelectorAll("tr[data-recording] button")].find(b => b.textContent === "Lire").click(); true');
+  await waitFor('document.querySelector(".ingest-viewer h2")?.textContent.startsWith("Lecture — Plateau test")', 'lecteur du média ouvert');
+  await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".ingest-viewer .player video"))', 'proxy définitif lu avec le lecteur de Theia', 60000);
+  assert(await js('!!document.querySelector(".ingest-viewer .player .player-bar")'), 'barre du lecteur de Theia (timecode, raccourcis)');
+  const recAsset = await js('fetch("/ingest/recordings", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(d => d.items.find(x => x.asset_id).asset_id)');
+  const proxyMode = await js(`fetch('/assets/${recAsset}', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.json()).then(a => a.derivatives.find(d => d.kind === 'proxy')?.encoder?.mode)`);
+  assert(proxyMode === 'live', `proxy définitif réutilisé depuis le proxy en direct (sans réencodage) : ${proxyMode}`);
+  await shot('14d2-ingest-lecture-media');
+  await js('[...document.querySelectorAll(".ingest-viewer button")].find(b => b.textContent === "Fermer le lecteur").click(); true');
+  await waitFor('!document.querySelector(".ingest-viewer video") && document.activeElement?.dataset.key?.startsWith("play-")', 'lecteur fermé, focus rendu');
   // Arrêter puis démarrer l'écoute (sans réception : pas de confirmation), redémarrer
   await click('Arrêter l’écoute');
   await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "Arrêtée") && [...document.querySelectorAll("button")].some(b => b.textContent === "Démarrer l’écoute")', 'écoute arrêtée', 20000);
@@ -670,6 +682,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await js('[...document.querySelectorAll("tr[data-recording] a")].find(a => a.textContent === "Ouvrir le média").click(); true');
   await waitFor('document.querySelector("h1")?.textContent.startsWith("Plateau test — ")', 'fiche du média reçu');
   await waitFor('document.querySelector(".page-header .badge")?.textContent === "Indexé"', 'média indexé', 40000);
+  await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".player video"))', 'lecture sur la fiche du média SRT', 30000);
   await shot('14e-ingest-media');
   // API : la source est listée, sa phrase secrète n'est jamais renvoyée (seulement « définie »)
   const auth = 'sessionStorage.getItem("mam.session")';

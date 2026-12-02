@@ -12,6 +12,7 @@ import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
 import { attachPlayer, parseFps } from '../player.js';
 import { folderById, mediaToken } from '../store.js';
 import { previewState } from './asset.js';
+import { livePanel } from '../livepanel.js';
 import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
 
 const PAGE_SIZE = 24;
@@ -292,11 +293,16 @@ export async function render({ api, state, params, main, signal, navigate }) {
       const ctl = attachPlayer(player, { fps, container: pane, scope: 'container', duration: a.duration_seconds });
       paneCleanup = ctl.destroy;
       previewNode = h('div', {}, box, ctl.bar);
+    } else if (st.mode === 'live') {
+      // Ingest en direct (SRT, MXL) : proxy provisoire lu par le même lecteur que la fiche, avant le proxy définitif.
+      const panel = livePanel({ api, recordingId: st.recording, title: a.title, atLiveEdge: st.growing });
+      paneCleanup = panel.destroy;
+      previewNode = h('div', {}, panel.node, h('p', { class: 'help' }, st.growing ? 'Réception en cours : proxy provisoire, créé au fil du direct.'
+        : 'Proxy définitif en préparation : proxy provisoire de la réception.'));
     } else if ((st.mode === 'image' || st.mode === 'video') && token) {
       previewNode = h('div', { class: 'preview has-media' }, h('img', { src: mediaUrl(a.id, 'thumbnail', token), alt: `Vignette de « ${a.title} »` }));
     } else {
-      const text = st.mode === 'live' ? 'Proxy en direct disponible : ouvrez la fiche pour le regarder.'
-        : st.mode === 'pending' ? 'Aperçu en préparation.' : st.mode === 'failed' ? 'Aperçu indisponible : le traitement a échoué.'
+      const text = st.mode === 'pending' ? 'Aperçu en préparation.' : st.mode === 'failed' ? 'Aperçu indisponible : le traitement a échoué.'
           : 'Pas d’aperçu pour ce type de média.';
       previewNode = h('div', { class: 'preview' }, h('p', {}, text));
     }

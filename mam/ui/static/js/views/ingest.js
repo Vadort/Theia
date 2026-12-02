@@ -7,6 +7,8 @@ import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState
 import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { icon } from '../icons.js';
 import { livePanel } from '../livepanel.js';
+import { mediaToken } from '../store.js';
+import { previewNode, previewSettles, previewState } from './asset.js';
 import { folderPath } from '../perm.js';
 
 const PAGE_SIZE = 25;
@@ -44,6 +46,17 @@ export function liveInfo(r) {
     case 'skipped': return { text: r.live_error || 'Pas de proxy en direct (aucune place FFmpeg pendant la réception)', watch: false };
     default: return { text: null, watch: false };     // désactivé, ou remplacé par le proxy définitif
   }
+}
+
+/** Lecture proposée pour un enregistrement : `play` (média créé : même lecteur que la fiche), `live` (proxy en direct
+ *  pendant la réception, avant la création du média) ou rien, avec l'explication. Fonction pure, testée. */
+export function recordingPlayback(r) {
+  if (r.asset_id) return { play: true, live: false, text: null };
+  const li = liveInfo(r);
+  if (r.status === 'finalizing') return { play: false, live: li.watch, text: 'Envoi dans la médiathèque : lecture du média dès sa création.' };
+  if (r.status === 'failed') return { play: false, live: li.watch, text: `Lecture indisponible : l’envoi dans la médiathèque a échoué${r.can_retry ? ' (« Relancer l’envoi »)' : ''}.` };
+  if (r.status === 'completed') return { play: false, live: false, text: null };      // média supprimé depuis
+  return { play: false, live: li.watch, text: li.text };
 }
 
 /** Débit moyen lisible (Mbit/s) d'un enregistrement. */
@@ -484,8 +497,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
     } }, 'Relancer l’envoi') : null;
     const media = r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, 'Ouvrir le média')
       : r.status === 'completed' ? h('span', { class: 'help' }, 'Média supprimé') : '—';
-    const li = liveInfo(r);
-    const liveCell = li.text || li.watch ? h('div', { class: 'help' }, li.text, li.watch ? [' ', watchButton(r)] : null) : null;
+    const pb = recordingPlayback(r);
+    const liveCell = pb.play ? h('div', {}, playButton(r))
+      : pb.text || pb.live ? h('div', { class: 'help' }, pb.text, pb.live ? [' ', watchButton(r)] : null) : null;
     return h('tr', { 'data-recording': r.id },
       h('td', {}, r.source_name), h('td', {}, badge(RECORDING_STATES, r.status)),
       h('td', {}, formatDate(r.started_at)), h('td', {}, formatDuration(r.duration_seconds)),
@@ -499,6 +513,48 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const watchButton = (r) => h('button', { type: 'button', class: 'btn btn-small', 'data-key': `watch-${r.id}`,
     'aria-pressed': watching?.id === r.id ? 'true' : 'false', onclick: () => openViewer(r) },
   r.live_status === 'live' ? 'Regarder en direct' : 'Revoir le direct');
+  // Média créé : le lecteur de la fiche (proxy définitif dès qu'il est prêt, sinon proxy provisoire ou état expliqué).
+  const playButton = (r) => h('button', { type: 'button', class: 'btn btn-small', 'data-key': `play-${r.id}`,
+    'aria-pressed': watching?.id === r.id ? 'true' : 'false', onclick: () => openPlayer(r) }, icon('play', { size: 14 }), 'Lire');
+  const openPlayer = async (r) => {
+    closeViewer();
+    const host = h('div', { 'aria-live': 'polite' }, loadingState('Chargement du média…'));
+    const close = h('button', { type: 'button', class: 'btn btn-small', onclick: () => { closeViewer(); live.querySelector(`[data-key="play-${r.id}"]`)?.focus(); } }, 'Fermer le lecteur');
+    const section = h('section', { class: 'card', 'aria-labelledby': 'h-viewer' },
+      h('h2', { id: 'h-viewer' }, `Lecture — ${r.source_name}`), host,
+      h('div', { class: 'actions' }, h('a', { class: 'btn btn-small', href: `#/assets/${r.asset_id}` }, 'Ouvrir le média'), close));
+    let node = null;
+    let key = null;
+    let poll = null;
+    const panel = { destroy: () => { clearTimeout(poll); node?.destroy?.(); } };
+    watching = { id: r.id, panel };
+    replace(viewer, section);
+    const draw = async () => {
+      if (watching?.panel !== panel) return;
+      let asset, token = null, tokenError = null;
+      try {
+        asset = await api.asset(r.asset_id, signal);
+        try { token = await mediaToken(api); } catch (err) { tokenError = err; }
+      } catch (err) {
+        if (err.name === 'AbortError' || signal.aborted) return;
+        node?.destroy?.(); node = null; key = null;
+        replace(host, errorState(err, { onRetry: draw, what: 'le média' }));
+        return;
+      }
+      if (watching?.panel !== panel) return;
+      const st = previewState(asset);
+      const k = JSON.stringify([st, Boolean(tokenError)]);
+      if (k !== key) {                    // même état : lecteur conservé (la vidéo n'est pas relancée)
+        node?.destroy?.();
+        key = k;
+        node = previewNode(asset, token, tokenError, false, () => { key = null; draw(); }, api, { scope: 'container', container: section });
+        replace(host, node);
+      }
+      if (previewSettles(st)) poll = setTimeout(draw, 5000);   // proxy définitif en préparation : relu jusqu'à prêt
+    };
+    await draw();
+    section.querySelector('video, button')?.focus();
+  };
   const closeViewer = () => { watching?.panel.destroy(); watching = null; replace(viewer); };
   const openViewer = (r) => {
     closeViewer();

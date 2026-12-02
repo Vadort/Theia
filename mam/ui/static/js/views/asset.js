@@ -65,7 +65,14 @@ export function previewState(asset) {
   return { mode: failed.length ? 'failed' : 'pending' };
 }
 
-function previewNode(asset, token, tokenError, canEdit, reload, api) {
+/** L'aperçu peut-il encore changer (traitement ou proxy définitif en cours) ? Fonction pure, testée : sert à
+ *  actualiser un lecteur ouvert hors de la fiche (page Ingest) jusqu'à la lecture du proxy définitif. */
+export const previewSettles = (st) => st.mode === 'pending' || st.mode === 'live' || (st.mode === 'image' && st.proxy === 'pending');
+
+/** Aperçu d'un média — le même partout (fiche, page Ingest, panneau de la médiathèque) : proxy définitif lu avec le
+ *  lecteur de Theia (timecode, raccourcis), proxy provisoire d'un ingest en direct, vignette, ou état expliqué
+ *  (en préparation, échec). `opts.scope` / `opts.container` : portée des raccourcis du lecteur. */
+export function previewNode(asset, token, tokenError, canEdit, reload, api, opts = {}) {
   const box = (cls, ...children) => h('div', { class: `preview ${cls}` }, ...children);
   if (tokenError) {
     return box('', h('p', {}, `Aperçu momentanément indisponible : ${tokenError.message}`),
@@ -80,7 +87,8 @@ function previewNode(asset, token, tokenError, canEdit, reload, api) {
     const player = h('video', { controls: true, preload: 'metadata', playsinline: true, src: mediaUrl(asset.id, 'proxy', token),
       poster: st.poster ? mediaUrl(asset.id, 'thumbnail', token) : null, 'aria-label': `Aperçu vidéo de « ${asset.title} »` },
       'Votre navigateur ne peut pas lire cette vidéo ; téléchargez l’original.');
-    const ctl = attachPlayer(player, { fps: parseFps(asset.media_metadata), scope: 'page', duration: asset.duration_seconds });
+    const ctl = attachPlayer(player, { fps: parseFps(asset.media_metadata), scope: opts.scope || 'page', container: opts.container || null,
+      duration: asset.duration_seconds });
     player.addEventListener('error', () => {
       container.classList.remove('has-media');
       ctl.bar.remove();

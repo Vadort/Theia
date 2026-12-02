@@ -1143,3 +1143,19 @@ test('Jobs : « Supprimer le job » selon l’état et les droits', async () => 
   assert.match(deleteInfo(job('ready')).consequences.join(' '), /fichier produit est conservé/);
   assert.match(deleteInfo(job('failed')).what, /proxy vidéo de « Sujet »/i);
 });
+
+test('Ingest SRT : lecture proposée selon l’état de l’enregistrement (même lecteur que la fiche)', async () => {
+  const { recordingPlayback } = await import('../../mam/ui/static/js/views/ingest.js');
+  const { previewSettles } = await import('../../mam/ui/static/js/views/asset.js');
+  assert.deepEqual(recordingPlayback({ status: 'completed', asset_id: 'a1', live_status: null }), { play: true, live: false, text: null });
+  const rx = recordingPlayback({ status: 'receiving', live_status: 'live', live_segments: 3, live_duration_seconds: 6 });
+  assert.ok(!rx.play && rx.live && /lisibles/.test(rx.text));                               // direct pendant la réception
+  const fin = recordingPlayback({ status: 'finalizing', live_status: 'complete', live_segments: 3 });
+  assert.ok(!fin.play && fin.live && /dès sa création/.test(fin.text));
+  const ko = recordingPlayback({ status: 'failed', can_retry: true, live_status: null });
+  assert.ok(!ko.play && !ko.live && /a échoué \(« Relancer l’envoi »\)/.test(ko.text));
+  assert.deepEqual(recordingPlayback({ status: 'completed', asset_id: null }), { play: false, live: false, text: null });
+  // lecteur ouvert hors de la fiche : relu tant que le proxy définitif n'est pas prêt, puis plus d'appel
+  assert.ok(previewSettles({ mode: 'live' }) && previewSettles({ mode: 'pending' }) && previewSettles({ mode: 'image', proxy: 'pending' }));
+  assert.ok(!previewSettles({ mode: 'video' }) && !previewSettles({ mode: 'failed' }) && !previewSettles({ mode: 'image', proxy: 'failed' }));
+});
