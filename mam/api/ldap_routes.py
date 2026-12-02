@@ -40,6 +40,8 @@ class GroupMapping(BaseModel):
 
 
 class LdapConfigIn(BaseModel):
+    directory_type: Literal["", "ad", "openldap", "custom"] = Field("", description="type d'annuaire choisi dans "
+                                                                               "l'interface (ad, openldap, custom)")
     enabled: bool = False
     host: str = Field(max_length=253, description="nom DNS ou adresse IP du contrôleur de domaine / serveur LDAP")
     port: int = Field(636, description="636 (LDAPS) ou 389 (StartTLS)")

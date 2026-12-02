@@ -424,3 +424,15 @@ def test_directory_password_change_refused(ctx, monkeypatch):
                     json={"current_password": "x", "new_password": "nouveau mot de passe 12"})
     assert r.status_code == 400 and "annuaire" in r.json()["detail"]
     assert DirectoryError("bind", "x").step == "bind"
+
+
+def test_directory_type_saved_and_validated(ctx, admin):
+    client, _, _, _ = ctx
+    r = client.put("/admin/ldap", headers=admin, json=_body(enabled=False, directory_type="openldap"))
+    assert r.status_code == 200 and r.json()["config"]["directory_type"] == "openldap"
+    assert client.get("/admin/ldap", headers=admin).json()["config"]["directory_type"] == "openldap"
+    assert client.put("/admin/ldap", headers=admin, json=_body(enabled=False, directory_type="novell")).status_code == 422
+    with pytest.raises(ConfigError) as e:
+        validate({**BASE_CFG, "directory_type": "x"})
+    assert e.value.field == "directory_type"
+    assert validate(BASE_CFG)["directory_type"] == ""          # configurations antérieures : type à choisir

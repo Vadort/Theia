@@ -61,6 +61,72 @@ export function validateLdapForm(v) {
   return errors;
 }
 
+// --- Aide au paramétrage (logique sans DOM, testée dans tests/ui) ---------------------------------------------------
+
+export const DEFAULT_PORT = { ldaps: 636, starttls: 389 };
+
+/** Base DN proposée à partir du nom du serveur : dc1.exemple.local → DC=exemple,DC=local (null si impossible). */
+export function baseDnFromHost(host) {
+  const parts = String(host || '').trim().toLowerCase().split('.').filter(Boolean);
+  if (parts.length < 3 || parts.some((p) => !/^[a-z0-9-]+$/.test(p)) || /^\d+$/.test(parts[parts.length - 1])) return null;
+  return parts.slice(1).map((p) => `DC=${p}`).join(',');
+}
+
+/** Type d'annuaire : celui enregistré, sinon déduit des attributs (configurations antérieures), sinon « » (à choisir). */
+export function detectType(cfg) {
+  if (cfg.directory_type) return cfg.directory_type;
+  const id = (cfg.attributes?.id || '').toLowerCase();
+  if (!cfg.host) return '';
+  if (id === 'objectguid') return 'ad';
+  if (id === 'entryuuid') return 'openldap';
+  return 'custom';
+}
+
+/** Étapes de paramétrage et leur état (ok, todo). */
+export function setupSteps(v, { hasPassword, tested }) {
+  return [
+    { key: 'server', label: 'Connexion au serveur', ok: Boolean(v.host) },
+    { key: 'auth', label: 'Authentification', ok: Boolean(v.bind_dn) && hasPassword },
+    { key: 'search', label: 'Recherche des utilisateurs', ok: Boolean(v.directory_type && v.base_dn && v.user_filter && v.attributes.id && v.attributes.username) },
+    { key: 'test', label: 'Test de connexion réussi', ok: Boolean(tested) },
+    { key: 'enable', label: 'Synchronisation activée', ok: Boolean(v.enabled) },
+  ];
+}
+
+/** Que faire après l'échec d'une étape du test (texte du serveur dans `detail`). */
+export function testAdvice(step, detail = '') {
+  const d = detail.toLowerCase();
+  switch (step) {
+    case 'secret': return 'Saisissez le mot de passe du compte de service (section 2).';
+    case 'connect':
+      if (d.includes('dns') || d.includes('introuvable')) return 'Vérifiez l’orthographe du nom du serveur, ou utilisez son adresse IP (si elle figure dans le certificat).';
+      return 'Vérifiez l’adresse et le port, et que le pare-feu laisse le serveur Theia joindre le contrôleur de domaine (636 pour LDAPS, 389 pour StartTLS).';
+    case 'tls':
+      if (d.includes('ne correspond pas au nom')) return 'Saisissez le nom DNS exact figurant dans le certificat du serveur (souvent dc1.exemple.local), plutôt que son adresse IP.';
+      if (d.includes('certificat')) return 'Collez le certificat de l’autorité interne (section 1, « Options avancées ») ; votre équipe système peut l’exporter depuis l’autorité AD CS.';
+      return 'Vérifiez le couple chiffrement / port : LDAPS sur 636, StartTLS sur 389.';
+    case 'bind': return 'Vérifiez le compte de service (nom principal svc-theia@exemple.local, ou DN complet) et son mot de passe ; il ne doit être ni verrouillé ni expiré.';
+    case 'search':
+      if (d.includes('introuvable')) return 'Vérifiez la base DN (section 3) : par exemple DC=exemple,DC=local pour le domaine exemple.local.';
+      if (d.includes('aucun compte')) return 'Élargissez la base DN (le domaine entier, ex. DC=exemple,DC=local), ou vérifiez le type d’annuaire et le filtre (options avancées).';
+      if (d.includes('filtre')) return 'Corrigez le filtre (section 3, « Options avancées »), ou rechoisissez le type d’annuaire pour retrouver le filtre conseillé.';
+      return 'Vérifiez la base DN et les droits de lecture du compte de service.';
+    case 'attributes': return 'Le type d’annuaire choisi ne correspond peut-être pas : essayez l’autre type, ou ajustez les attributs (section 3, « Options avancées »).';
+    default: return null;
+  }
+}
+
+const SYNC_FIELDS = ['host', 'port', 'encryption', 'ca_cert', 'base_dn', 'bind_dn', 'user_filter', 'attributes', 'group_mappings', 'missing_rule', 'missing_max_percent'];
+
+/** Ce qu'il reste à faire après un enregistrement : rien, activer, ou synchroniser pour appliquer les changements. */
+export function nextAction(before, after, { passwordChanged = false } = {}) {
+  if (!after.enabled) return { kind: 'enable', text: 'Synchronisation désactivée : cochez « Activer la synchronisation » (section 5) puis enregistrez pour importer les comptes.' };
+  if (!before.enabled) return { kind: 'wait', text: 'Synchronisation activée : la première démarre dans la minute (ou « Synchroniser maintenant »).' };
+  const changed = passwordChanged || SYNC_FIELDS.some((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+  if (changed) return { kind: 'sync', text: 'Ces changements s’appliqueront à la prochaine synchronisation : « Synchroniser maintenant » pour les appliquer tout de suite.' };
+  return { kind: 'none', text: 'Aucune action supplémentaire nécessaire.' };
+}
+
 export async function render({ api, main, signal }) {
   const title = 'Annuaire AD/LDAP';
   replace(main, pageHeader(title), loadingState('Chargement de la configuration de l’annuaire…'));
@@ -123,45 +189,69 @@ export async function render({ api, main, signal }) {
     drawStatus();
   });
 
-  // --- Configuration -----------------------------------------------------------------------------------------------
+  // --- Configuration : 5 thèmes, champs obligatoires marqués, options avancées repliées --------------------------
+  const isNew = !data.configured;
+  let dtype = detectType(cfg);
+  // Nouvelle configuration : filtre et attributs vides tant que le type d'annuaire n'est pas choisi (pas de valeurs
+  // Active Directory appliquées par erreur à un autre annuaire) ; port vide = port par défaut du chiffrement.
+  const start = isNew && !cfg.directory_type ? { ...cfg, user_filter: '', attributes: { id: '', username: '', email: '', groups: '' } } : cfg;
   const input = (id, value, attrs = {}) => h('input', { id, value: value ?? '', autocomplete: 'off', spellcheck: 'false', ...attrs });
   const i = {
-    host: input('ldap-host', cfg.host, { placeholder: 'dc1.exemple.local' }),
-    port: input('ldap-port', String(cfg.port), { type: 'number', min: '1', max: '65535', inputmode: 'numeric' }),
-    base_dn: input('ldap-base', cfg.base_dn, { placeholder: 'OU=Utilisateurs,DC=exemple,DC=local' }),
-    bind_dn: input('ldap-bind', cfg.bind_dn, { placeholder: 'CN=svc-theia,OU=Services,DC=exemple,DC=local' }),
+    host: input('ldap-host', start.host, { placeholder: 'dc1.exemple.local', required: true }),
+    port: input('ldap-port', isNew ? '' : String(start.port), { type: 'number', min: '1', max: '65535', inputmode: 'numeric',
+      placeholder: String(DEFAULT_PORT[start.encryption] || 636) }),
+    base_dn: input('ldap-base', start.base_dn, { placeholder: 'DC=exemple,DC=local', required: true }),
+    bind_dn: input('ldap-bind', start.bind_dn, { placeholder: 'svc-theia@exemple.local', required: true }),
     bind_password: input('ldap-password', '', { type: 'password', autocomplete: 'new-password',
       placeholder: data.secret_set ? 'Enregistré — laisser vide pour le conserver' : 'Mot de passe du compte de service' }),
-    ca_cert: h('textarea', { id: 'ldap-ca', rows: '5', spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----' }, cfg.ca_cert || ''),
-    user_filter: h('textarea', { id: 'ldap-filter', rows: '2', spellcheck: 'false' }, cfg.user_filter),
-    id: input('ldap-attr-id', cfg.attributes.id), username: input('ldap-attr-username', cfg.attributes.username),
-    email: input('ldap-attr-email', cfg.attributes.email), groups: input('ldap-attr-groups', cfg.attributes.groups),
-    enabled: h('input', { type: 'checkbox', id: 'ldap-enabled', checked: cfg.enabled }),
-    interval: h('select', { id: 'ldap-interval' }, INTERVALS.map(([m, l]) => h('option', { value: String(m), selected: m === cfg.interval_minutes }, l)),
-      INTERVALS.some(([m]) => m === cfg.interval_minutes) ? null : h('option', { value: String(cfg.interval_minutes), selected: true }, intervalLabel(cfg.interval_minutes))),
-    missing_max_percent: input('ldap-threshold', String(cfg.missing_max_percent), { type: 'number', min: '1', max: '100', inputmode: 'numeric' }),
+    ca_cert: h('textarea', { id: 'ldap-ca', rows: '5', spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----' }),
+    user_filter: h('textarea', { id: 'ldap-filter', rows: '2', spellcheck: 'false' }),
+    id: input('ldap-attr-id', start.attributes.id), username: input('ldap-attr-username', start.attributes.username),
+    email: input('ldap-attr-email', start.attributes.email), groups: input('ldap-attr-groups', start.attributes.groups),
+    enabled: h('input', { type: 'checkbox', id: 'ldap-enabled', checked: start.enabled }),
+    interval: h('select', { id: 'ldap-interval' }, INTERVALS.map(([m, l]) => h('option', { value: String(m), selected: m === start.interval_minutes }, l)),
+      INTERVALS.some(([m]) => m === start.interval_minutes) ? null : h('option', { value: String(start.interval_minutes), selected: true }, intervalLabel(start.interval_minutes))),
+    missing_max_percent: input('ldap-threshold', String(start.missing_max_percent), { type: 'number', min: '1', max: '100', inputmode: 'numeric' }),
   };
-  i.ca_cert.value = cfg.ca_cert || '';
-  i.user_filter.value = cfg.user_filter;
-  const enc = (value, label, help) => h('div', { class: 'radio-card' },
-    h('input', { type: 'radio', name: 'ldap-encryption', id: `ldap-enc-${value}`, value, checked: cfg.encryption === value }),
-    h('label', { for: `ldap-enc-${value}` }, h('strong', {}, label)), h('p', { class: 'help' }, help));
-  const rule = (value, label, help) => h('div', { class: 'radio-card' },
-    h('input', { type: 'radio', name: 'ldap-missing', id: `ldap-missing-${value}`, value, checked: cfg.missing_rule === value }),
-    h('label', { for: `ldap-missing-${value}` }, h('strong', {}, label)), h('p', { class: 'help' }, help));
-  const preset = h('select', { id: 'ldap-preset' }, Object.entries(data.presets).map(([k, p]) => h('option', { value: k }, p.label)));
-  const applyPreset = h('button', { type: 'button', class: 'btn btn-small' }, 'Appliquer le modèle');
-  applyPreset.addEventListener('click', () => {
-    const p = data.presets[preset.value];
-    i.user_filter.value = p.user_filter;
-    Object.entries(p.attributes).forEach(([k, v]) => { i[k].value = v; });
-    const encryption = form.querySelector('input[name=ldap-encryption]:checked').value;
-    i.port.value = String(encryption === 'ldaps' ? p.port_ldaps : p.port_starttls);
-    announce(`Modèle ${p.label} appliqué : filtre, attributs et port. Vérifiez puis enregistrez.`);
-    formMessage(formMsg, 'ok', `Modèle ${p.label} appliqué (filtre, attributs, port) : vérifiez puis enregistrez.`);
+  i.ca_cert.value = start.ca_cert || '';
+  i.user_filter.value = start.user_filter || '';
+  const radio = (name, value, checked, label, help) => {
+    const id = `${name === 'ldap-encryption' ? 'ldap-enc' : name}-${value}`;     // identifiants stables (tests, liens)
+    return h('div', { class: 'radio-card' }, h('input', { type: 'radio', name, id, value, checked }),
+      h('label', { for: id }, h('strong', {}, label)), help ? h('p', { class: 'help' }, help) : null);
+  };
+  const req = () => [h('span', { class: 'req', 'aria-hidden': 'true' }, ' *'), h('span', { class: 'visually-hidden' }, ' (obligatoire)')];
+  const fld = (label, el, help, { required = false, extra = null } = {}) => {
+    const helpEl = help ? h('p', { class: 'help', id: `${el.id}-help` }, help) : null;
+    if (helpEl) el.setAttribute('aria-describedby', `${el.id}-help`);
+    if (required) el.setAttribute('aria-required', 'true');
+    return h('div', { class: 'field' }, h('label', { for: el.id }, label, required ? req() : null), el, extra, helpEl);
+  };
+  const typeSel = h('select', { id: 'ldap-preset', 'aria-required': 'true', 'aria-describedby': 'ldap-preset-help' },
+    h('option', { value: '', selected: !dtype, disabled: true }, 'Choisir…'),
+    Object.entries(data.presets).map(([k, p]) => h('option', { value: k, selected: dtype === k }, p.label)),
+    h('option', { value: 'custom', selected: dtype === 'custom' }, 'Autre annuaire LDAP (réglages manuels)'));
+  const advSearch = h('details', { class: 'advanced', open: dtype === 'custom' }, h('summary', {}, 'Options avancées : filtre et attributs'));
+  typeSel.addEventListener('change', () => {
+    dtype = typeSel.value;
+    const p = data.presets[dtype];
+    if (p) {                                         // valeurs conseillées pour ce type (modifiables ensuite)
+      i.user_filter.value = p.user_filter;
+      Object.entries(p.attributes).forEach(([k, v]) => { i[k].value = v; });
+      announce(`${p.label} : filtre et attributs conseillés appliqués.`);
+    } else { advSearch.open = true; }
+    markDirty();
+  });
+  const encValue = () => form.querySelector('input[name=ldap-encryption]:checked').value;
+  const baseBtn = h('button', { type: 'button', class: 'btn btn-quiet btn-small', id: 'ldap-base-guess' }, 'Proposer à partir du nom du serveur');
+  baseBtn.addEventListener('click', () => {
+    const guess = baseDnFromHost(i.host.value);
+    if (!guess) { formMessage(formMsg, 'error', 'Saisissez d’abord le nom complet du serveur (ex. dc1.exemple.local).'); i.host.focus(); return; }
+    i.base_dn.value = guess; markDirty(); i.base_dn.focus();
+    announce(`Base DN proposée : ${guess}. Vérifiez-la.`);
   });
 
-  // Correspondances de groupes
+  // Groupes
   const mapHost = h('div', { id: 'ldap-maps' });
   let maps = cfg.group_mappings.map((m) => ({ ...m }));
   function drawMaps() {
@@ -170,74 +260,97 @@ export async function render({ api, main, signal }) {
       h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Groupe de l’annuaire (DN)'), h('th', { scope: 'col' }, 'Groupe Theia'), h('th', { scope: 'col' }, h('span', { class: 'visually-hidden' }, 'Actions')))),
       h('tbody', {}, maps.map((m, n) => {
         const dn = input(`map-dn-${n}`, m.ldap_dn, { 'aria-label': `DN du groupe de l’annuaire, ligne ${n + 1}`, placeholder: 'CN=Régie,OU=Groupes,DC=exemple,DC=local' });
-        dn.addEventListener('input', () => { m.ldap_dn = dn.value.trim(); });
+        dn.addEventListener('input', () => { m.ldap_dn = dn.value.trim(); markDirty(); });
         const sel = h('select', { id: `map-group-${n}`, 'aria-label': `Groupe Theia, ligne ${n + 1}` }, h('option', { value: '' }, 'Choisir…'),
           groups.map((g) => h('option', { value: g.id, selected: g.id === m.group_id }, g.name)));
-        sel.addEventListener('change', () => { m.group_id = sel.value; });
+        sel.addEventListener('change', () => { m.group_id = sel.value; markDirty(); });
         return h('tr', {}, h('td', {}, dn), h('td', {}, sel), h('td', {}, h('button', { type: 'button', class: 'btn btn-quiet btn-small',
-          'aria-label': `Retirer la correspondance ${n + 1}`, onclick: () => { maps.splice(n, 1); drawMaps(); } }, 'Retirer')));
-      }))) : h('p', { class: 'help' }, groups.length ? 'Aucune correspondance : les groupes des comptes synchronisés se gèrent à la main.'
+          'aria-label': `Retirer la correspondance ${n + 1}`, onclick: () => { maps.splice(n, 1); drawMaps(); markDirty(); } }, 'Retirer')));
+      }))) : h('p', { class: 'help' }, groups.length ? 'Aucune correspondance (facultatif) : les groupes des comptes synchronisés se gèrent alors à la main dans Theia.'
       : 'Aucun groupe Theia : créez d’abord des groupes (Administration → Groupes) pour leur associer des groupes de l’annuaire.'),
     groups.length ? h('button', { type: 'button', class: 'btn btn-small', id: 'ldap-add-map', onclick: () => { maps.push({ ldap_dn: '', group_id: '' }); drawMaps(); mapHost.querySelector(`#map-dn-${maps.length - 1}`)?.focus(); } }, 'Ajouter une correspondance') : null);
   }
   drawMaps();
 
   const formMsg = h('div', { 'aria-live': 'polite' });
+  const nextHost = h('div', { 'aria-live': 'polite', id: 'ldap-next' });
   const testResult = h('div', { 'aria-live': 'polite', id: 'ldap-test-result' });
+  const stepsHost = h('ol', { class: 'steps', id: 'ldap-steps', 'aria-label': 'Étapes du paramétrage' });
+  const dirtyNote = h('span', { class: 'help', id: 'ldap-dirty', hidden: true, role: 'status' }, 'Modifications non enregistrées');
   const testBtn = h('button', { type: 'button', class: 'btn requires-online', id: 'ldap-test' }, 'Tester la connexion');
   const saveBtn = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, 'Enregistrer');
   const forgetBtn = data.secret_set ? h('button', { type: 'button', class: 'btn btn-quiet btn-small', id: 'ldap-forget' }, 'Effacer le mot de passe enregistré') : null;
-  const fld = (label, el, help) => {
-    const helpEl = help ? h('p', { class: 'help', id: `${el.id}-help` }, help) : null;
-    if (helpEl) el.setAttribute('aria-describedby', `${el.id}-help`);
-    return h('div', { class: 'field' }, h('label', { for: el.id }, label), el, helpEl);
-  };
+  let testedWith = null;                              // valeurs du dernier test réussi
+  const section = (n, title, intro, ...children) => h('fieldset', { class: 'ldap-section' },
+    h('legend', {}, h('span', { class: 'step-num', 'aria-hidden': 'true' }, `${n}`), ` ${title}`), intro ? h('p', { class: 'help' }, intro) : null, ...children);
   const form = h('form', { class: 'card', 'aria-labelledby': 'h-ldap-config', novalidate: true },
     h('h2', { id: 'h-ldap-config' }, 'Configuration'),
-    h('fieldset', {}, h('legend', {}, 'Serveur'),
-      h('div', { class: 'field field-inline' }, h('label', { for: preset.id }, 'Modèle'), preset, applyPreset),
-      fld('Adresse du serveur', i.host, 'Nom DNS présent dans le certificat du serveur (ex. dc1.exemple.local), ou adresse IP si le certificat la contient.'),
-      fld('Port', i.port),
+    h('p', { class: 'help' }, 'Renseignez les sections dans l’ordre, testez la connexion, puis activez la synchronisation. ',
+      h('span', { class: 'req', 'aria-hidden': 'true' }, '*'), ' champ obligatoire. Les mots de passe ne sont jamais réaffichés ni journalisés.'),
+    stepsHost,
+    section(1, 'Connexion au serveur', 'Le contrôleur de domaine (ou serveur LDAP) que Theia interroge. La connexion est toujours chiffrée et le certificat vérifié.',
+      fld('Nom du serveur', i.host, 'Nom DNS complet, tel qu’il figure dans le certificat du serveur. Exemple : dc1.exemple.local.', { required: true }),
       h('div', { role: 'radiogroup', 'aria-label': 'Chiffrement' },
-        enc('ldaps', 'LDAPS', 'Connexion chiffrée dès l’ouverture (port 636).'),
-        enc('starttls', 'StartTLS', 'Connexion sur le port LDAP (389) puis passage en chiffré avant toute authentification.')),
-      h('p', { class: 'help' }, 'Aucune connexion en clair n’est possible ; le certificat du serveur est toujours vérifié.'),
-      h('details', {}, h('summary', {}, 'Certificat de l’autorité (facultatif)'),
-        fld('Certificat de l’autorité de certification (PEM)', i.ca_cert, 'À fournir si l’autorité qui a signé le certificat du serveur (souvent une autorité interne AD CS) n’est pas reconnue par le système.'))),
-    h('fieldset', {}, h('legend', {}, 'Compte de service'),
-      fld('Base DN', i.base_dn, 'Branche de l’annuaire où chercher les comptes.'),
-      fld('Compte de service', i.bind_dn, 'Compte en lecture seule : DN ou nom principal (svc-theia@exemple.local).'),
-      fld('Mot de passe', i.bind_password, data.secret_set ? 'Enregistré et chiffré ; jamais réaffiché. Saisir un nouveau mot de passe pour le remplacer.' : 'Enregistré chiffré ; jamais réaffiché.'),
+        radio('ldap-encryption', 'ldaps', start.encryption === 'ldaps', 'LDAPS (conseillé)', 'Chiffré dès l’ouverture de la connexion. Port par défaut : 636.'),
+        radio('ldap-encryption', 'starttls', start.encryption === 'starttls', 'StartTLS', 'Connexion sur le port LDAP puis passage en chiffré. Port par défaut : 389.')),
+      fld('Port', i.port, 'Laisser vide pour le port par défaut du chiffrement choisi.'),
+      h('details', { class: 'advanced' }, h('summary', {}, 'Options avancées : certificat de l’autorité'),
+        fld('Certificat de l’autorité (PEM)', i.ca_cert, 'Seulement si le test signale un certificat refusé : collez le certificat de l’autorité interne (AD CS) qui a signé celui du serveur.'))),
+    section(2, 'Authentification', 'Un compte de service en lecture seule, dédié à Theia, qui lit les comptes de l’annuaire.',
+      fld('Compte de service', i.bind_dn, 'Nom principal (svc-theia@exemple.local) ou DN complet (CN=svc-theia,OU=Services,DC=exemple,DC=local).', { required: true }),
+      fld('Mot de passe', i.bind_password, data.secret_set ? 'Enregistré et chiffré, jamais réaffiché. Saisir un nouveau mot de passe seulement pour le remplacer.'
+        : 'Enregistré chiffré sur le serveur, jamais réaffiché ni journalisé.', { required: !data.secret_set }),
       forgetBtn),
-    h('fieldset', {}, h('legend', {}, 'Comptes et attributs'),
-      fld('Filtre de recherche', i.user_filter, 'Comptes à synchroniser. Modèle AD : personnes actives seulement (comptes désactivés dans AD exclus).'),
-      h('div', { class: 'grid-2' },
-        fld('Identifiant stable', i.id, 'Clé de correspondance : objectGUID (AD), entryUUID (OpenLDAP).'),
-        fld('Identifiant de connexion', i.username, 'sAMAccountName (AD), uid (OpenLDAP) ; enregistré en minuscules.'),
-        fld('E-mail', i.email, 'mail ; facultatif.'),
-        fld('Groupes', i.groups, 'memberOf : nécessaire aux correspondances de groupes (appartenance directe).'))),
-    h('fieldset', {}, h('legend', {}, 'Correspondance des groupes'),
-      h('p', { class: 'help' }, 'Les membres d’un groupe de l’annuaire rejoignent le groupe Theia associé (et ses droits par dossier). Les ajouts faits à la main dans Theia ne sont jamais retirés.'),
+    section(3, 'Recherche des utilisateurs', 'Où et comment trouver les comptes à importer.',
+      fld('Type d’annuaire', typeSel, 'Applique le filtre et les attributs conseillés (modifiables dans les options avancées).', { required: true }),
+      fld('Base DN', i.base_dn, 'Branche de l’annuaire contenant les comptes. Le domaine entier : DC=exemple,DC=local ; une unité : OU=Utilisateurs,DC=exemple,DC=local.',
+        { required: true, extra: baseBtn }),
+      (() => {
+        advSearch.append(
+          fld('Filtre de recherche', i.user_filter, 'Comptes à importer. Active Directory : personnes actives seulement (comptes désactivés exclus).', { required: true }),
+          h('div', { class: 'grid-2' },
+            fld('Identifiant stable', i.id, 'Ne change jamais, même si le compte est renommé : objectGUID (AD), entryUUID (OpenLDAP).', { required: true }),
+            fld('Identifiant de connexion', i.username, 'sAMAccountName (AD), uid (OpenLDAP) ; enregistré en minuscules.', { required: true }),
+            fld('E-mail', i.email, 'mail ; facultatif.'),
+            fld('Groupes', i.groups, 'memberOf ; nécessaire aux correspondances de groupes (section 4).')));
+        return advSearch;
+      })()),
+    section(4, 'Groupes (facultatif)', 'Les membres d’un groupe de l’annuaire rejoignent le groupe Theia associé, et donc ses droits par dossier. Les ajouts faits à la main dans Theia ne sont jamais retirés.',
       mapHost),
-    h('fieldset', {}, h('legend', {}, 'Planification et comptes absents'),
+    section(5, 'Synchronisation', 'Quand importer les comptes, et que faire de ceux qui ont disparu de l’annuaire. Aucun compte n’est jamais supprimé ; les comptes locaux (dont les administrateurs locaux) ne sont jamais modifiés.',
       h('div', { class: 'field field-check' }, i.enabled, h('label', { for: i.enabled.id }, 'Activer la synchronisation et la connexion des comptes de l’annuaire')),
-      fld('Fréquence', i.interval),
+      fld('Fréquence', i.interval, 'Par défaut : une fois par jour. « Synchroniser maintenant » reste possible à tout moment.'),
       h('div', { role: 'radiogroup', 'aria-label': 'Comptes absents de l’annuaire' },
-        rule('flag', 'Signaler (par défaut)', 'Le compte reste actif ; il est marqué « absent de l’annuaire » ici et dans Utilisateurs.'),
-        rule('disable', 'Désactiver', 'Le compte est désactivé et ses sessions fermées ; il est réactivé s’il réapparaît. Jamais supprimé.')),
-      fld('Seuil de protection (%)', i.missing_max_percent, 'Si plus de ce pourcentage de comptes disparaît d’un coup (base DN ou filtre modifiés par erreur), aucun n’est désactivé.'),
-      h('p', { class: 'help' }, 'Les comptes locaux (dont les administrateurs locaux) ne sont jamais modifiés ni désactivés par la synchronisation.')),
-    formMsg, testResult,
-    h('div', { class: 'actions' }, testBtn, saveBtn));
+        radio('ldap-missing', 'flag', start.missing_rule === 'flag', 'Signaler (par défaut)', 'Le compte reste actif ; il est marqué « absent de l’annuaire » ici et dans Utilisateurs.'),
+        radio('ldap-missing', 'disable', start.missing_rule === 'disable', 'Désactiver', 'Le compte est désactivé et ses sessions fermées ; il est réactivé s’il réapparaît.')),
+      h('details', { class: 'advanced' }, h('summary', {}, 'Options avancées : seuil de protection'),
+        fld('Seuil de protection (%)', i.missing_max_percent, 'Par défaut : 20 %. Si plus de comptes disparaissent d’un coup (base DN ou filtre modifiés par erreur), aucun n’est désactivé.'))),
+    formMsg, nextHost, testResult,
+    h('div', { class: 'actions' }, testBtn, saveBtn, dirtyNote));
 
   const values = () => ({
-    enabled: i.enabled.checked, host: i.host.value.trim(), port: Number(i.port.value),
-    encryption: form.querySelector('input[name=ldap-encryption]:checked').value, ca_cert: i.ca_cert.value.trim(),
+    directory_type: dtype || '', enabled: i.enabled.checked, host: i.host.value.trim(),
+    port: Number(i.port.value) || DEFAULT_PORT[encValue()], encryption: encValue(), ca_cert: i.ca_cert.value.trim(),
     base_dn: i.base_dn.value.trim(), bind_dn: i.bind_dn.value.trim(), user_filter: i.user_filter.value.trim(),
     attributes: { id: i.id.value.trim(), username: i.username.value.trim(), email: i.email.value.trim(), groups: i.groups.value.trim() },
     interval_minutes: Number(i.interval.value), missing_rule: form.querySelector('input[name=ldap-missing]:checked').value,
     missing_max_percent: Number(i.missing_max_percent.value), group_mappings: maps.map((m) => ({ ldap_dn: m.ldap_dn.trim(), group_id: m.group_id })),
   });
+  const connKey = (v) => JSON.stringify([v.host, v.port, v.encryption, v.ca_cert, v.base_dn, v.bind_dn, v.user_filter, v.attributes]);
+  function drawSteps() {
+    const v = values();
+    const steps = setupSteps(v, { hasPassword: data.secret_set || Boolean(i.bind_password.value), tested: testedWith === connKey(v) });
+    replace(stepsHost, steps.map((st_) => h('li', { class: st_.ok ? 'ok' : '' }, h('span', { 'aria-hidden': 'true' }, st_.ok ? '✓ ' : '○ '),
+      h('span', { class: 'visually-hidden' }, st_.ok ? 'Fait : ' : 'À faire : '), st_.label)));
+  }
+  function markDirty() { dirtyNote.hidden = false; drawSteps(); }
+  form.addEventListener('input', markDirty);
+  form.addEventListener('change', (e) => {
+    if (e.target.name === 'ldap-encryption') i.port.placeholder = String(DEFAULT_PORT[encValue()]);
+    markDirty();
+  });
+  drawSteps();
+
   const clearErrors = () => {
     form.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
     form.querySelectorAll('.field-error').forEach((el) => el.remove());
@@ -245,11 +358,21 @@ export async function render({ api, main, signal }) {
   const showErrors = (errors) => {
     let first = null;
     for (const [k, msg] of Object.entries(errors)) {
-      const el = i[k] || form.querySelector(`#${k}`) || (k === 'encryption' ? form.querySelector('#ldap-enc-ldaps') : null);
-      if (el) { markInvalid(el, msg); first = first || el; }
+      const el = i[k] || form.querySelector(`#${k}`) || (k === 'encryption' ? form.querySelector('#ldap-enc-ldaps') : null)
+        || (k === 'directory_type' ? typeSel : null);
+      if (el) {
+        markInvalid(el, msg);
+        el.closest('details')?.setAttribute('open', '');       // erreur dans les options avancées : section ouverte
+        first = first || el;
+      }
     }
     first?.focus();
     return first;
+  };
+  const check = (v, opts) => {
+    const errors = validateLdapForm({ ...v, ...opts });
+    if (!v.directory_type) errors.directory_type = 'Choisissez le type d’annuaire (Active Directory, OpenLDAP ou autre).';
+    return errors;
   };
   const payload = (v) => {
     const body = { ...v };
@@ -259,44 +382,54 @@ export async function render({ api, main, signal }) {
   testBtn.addEventListener('click', async () => {
     clearErrors();
     const v = values();
-    const errors = validateLdapForm({ ...v, enabled: false, has_password: true });
+    const errors = check(v, { enabled: false, has_password: true });
     if (Object.keys(errors).length) { showErrors(errors); formMessage(formMsg, 'error', 'Corrigez les champs signalés avant le test.'); return; }
     busy(testBtn, true, 'Test en cours…');
-    replace(testResult, h('p', { class: 'help' }, 'Connexion à l’annuaire, vérification du certificat, du compte de service et de la recherche…'));
+    replace(testResult, h('p', { class: 'help' }, 'Connexion au serveur, vérification du certificat, du compte de service et de la recherche…'));
     try {
       const r = await api.ldapTest(payload(v));
+      const failed = r.steps.find((st_) => !st_.ok);
+      const advice = failed ? testAdvice(failed.step, failed.detail) : null;
+      testedWith = r.ok ? connKey(v) : null;
       replace(testResult, h('div', { class: `form-msg form-msg-${r.ok ? 'ok' : 'error'}`, role: r.ok ? 'status' : 'alert' },
-        h('p', {}, h('strong', {}, r.ok ? 'Connexion réussie.' : 'La connexion a échoué.')),
-        h('ul', { class: 'check-list' }, r.steps.map((s) => h('li', { class: s.ok ? 'ok' : 'ko' }, h('span', { 'aria-hidden': 'true' }, s.ok ? '✓ ' : '✗ '), h('span', { class: 'visually-hidden' }, s.ok ? 'Réussi : ' : 'Échec : '), s.detail))),
+        h('p', {}, h('strong', {}, r.ok ? 'Connexion réussie : vous pouvez enregistrer et activer la synchronisation.' : 'La connexion a échoué.')),
+        h('ul', { class: 'check-list' }, r.steps.map((st_) => h('li', { class: st_.ok ? 'ok' : 'ko' }, h('span', { 'aria-hidden': 'true' }, st_.ok ? '✓ ' : '✗ '), h('span', { class: 'visually-hidden' }, st_.ok ? 'Réussi : ' : 'Échec : '), st_.detail))),
+        advice ? h('p', { id: 'ldap-test-advice' }, h('strong', {}, 'Que faire ? '), advice) : null,
         r.sample.length ? [h('p', {}, 'Aperçu des comptes trouvés :'), h('ul', {}, r.sample.map((u) => h('li', {}, u.username || '(sans identifiant)', u.email ? ` — ${u.email}` : '', ` — ${plural(u.groups, 'groupe', 'groupes')}`)))] : null));
-      announce(r.ok ? 'Test de connexion réussi.' : `Test de connexion en échec : ${r.steps.find((s) => !s.ok)?.detail || ''}`);
+      announce(r.ok ? 'Test de connexion réussi.' : `Test de connexion en échec : ${failed?.detail || ''}`);
     } catch (err) {
       if (err.fields) showErrors(err.fields);
       replace(testResult, h('p', { class: 'form-msg form-msg-error', role: 'alert' }, `Test impossible : ${err.message}`));
     }
     busy(testBtn, false);
+    drawSteps();
   });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     clearErrors();
     const v = values();
-    const errors = validateLdapForm({ ...v, has_password: data.secret_set || Boolean(i.bind_password.value) });
+    const errors = check(v, { has_password: data.secret_set || Boolean(i.bind_password.value) });
     if (Object.keys(errors).length) { showErrors(errors); formMessage(formMsg, 'error', 'Configuration non enregistrée : corrigez les champs signalés.'); return; }
     busy(saveBtn, true, 'Enregistrement…');
+    const before = { ...data.config };
+    const passwordChanged = Boolean(i.bind_password.value);
     try {
       data = await api.saveLdap(payload(v));
       i.bind_password.value = '';
       i.bind_password.placeholder = data.secret_set ? 'Enregistré — laisser vide pour le conserver' : 'Mot de passe du compte de service';
-      const text = data.config.enabled ? `Configuration enregistrée. Synchronisation activée (${intervalLabel(data.config.interval_minutes).toLowerCase()}).`
-        : 'Configuration enregistrée. Synchronisation désactivée.';
-      formMessage(formMsg, 'ok', text);
-      announce(text);
+      dirtyNote.hidden = true;
+      const next = nextAction(before, data.config, { passwordChanged });
+      formMessage(formMsg, 'ok', 'Configuration enregistrée.');
+      replace(nextHost, h('p', { class: `notice ${next.kind === 'none' ? '' : 'notice-warn'}` }, h('strong', {}, 'Suite : '), next.text,
+        next.kind === 'sync' && !data.running && !data.requested ? [' ', h('button', { type: 'button', class: 'btn btn-small', onclick: () => syncBtn.click() }, 'Synchroniser maintenant')] : null));
+      announce(`Configuration enregistrée. ${next.text}`);
       drawStatus();
     } catch (err) {
       if (err.fields) showErrors(err.fields);
       formMessage(formMsg, 'error', `Configuration non enregistrée : ${err.message}`);
     }
     busy(saveBtn, false);
+    drawSteps();
   });
   forgetBtn?.addEventListener('click', async () => {
     const ok = await confirmDialog({ title: 'Effacer le mot de passe du compte de service ?', confirmLabel: 'Effacer et désactiver',

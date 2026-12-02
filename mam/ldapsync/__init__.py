@@ -32,8 +32,9 @@ PRESETS = {
     "openldap": {"label": "OpenLDAP", "port_ldaps": 636, "port_starttls": 389, "user_filter": "(objectClass=inetOrgPerson)",
                  "attributes": {"id": "entryUUID", "username": "uid", "email": "mail", "groups": "memberOf"}},
 }
+DIRECTORY_TYPES = ("", "ad", "openldap", "custom")      # « » : pas encore choisi (interface)
 DEFAULTS = {
-    "enabled": False, "host": "", "port": 636, "encryption": "ldaps", "ca_cert": "", "base_dn": "", "bind_dn": "",
+    "directory_type": "", "enabled": False, "host": "", "port": 636, "encryption": "ldaps", "ca_cert": "", "base_dn": "", "bind_dn": "",
     "user_filter": AD_FILTER, "attributes": dict(PRESETS["ad"]["attributes"]), "interval_minutes": 1440,
     "missing_rule": "flag", "missing_max_percent": 20, "group_mappings": [],
 }
@@ -85,6 +86,8 @@ def validate(raw: dict) -> dict:
         raise ConfigError("host", "adresse du serveur invalide (nom DNS ou adresse IP, sans « ldap:// » ni port)")
     if not isinstance(cfg["port"], int) or not 1 <= cfg["port"] <= 65535:
         raise ConfigError("port", "port entre 1 et 65535 (636 pour LDAPS, 389 pour StartTLS)")
+    if cfg["directory_type"] not in DIRECTORY_TYPES:
+        raise ConfigError("directory_type", "type d'annuaire : Active Directory, OpenLDAP ou autre")
     if cfg["encryption"] not in ENCRYPTIONS:
         raise ConfigError("encryption", "chiffrement : « ldaps » ou « starttls » (aucune connexion en clair)")
     if cfg["ca_cert"]:

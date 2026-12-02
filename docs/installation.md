@@ -322,8 +322,10 @@ Prérequis :
 
 Mise en service :
 
-1. Modèle « Active Directory », serveur, port, chiffrement, base DN, compte de service et mot de passe ;
-   correspondances *groupe de l'annuaire → groupe Theia* (créer d'abord les groupes Theia et leurs droits).
+1. Remplir les sections dans l'ordre : **1** nom du serveur et chiffrement (port vide = 636 ou 389), **2** compte
+   de service et mot de passe, **3** type d'annuaire « Active Directory » et base DN (« Proposer à partir du nom du
+   serveur »), **4** correspondances *groupe de l'annuaire → groupe Theia*, facultatives (créer d'abord les groupes
+   Theia et leurs droits). Les étapes faites s'affichent en tête du formulaire.
 2. **Tester la connexion** : chaque étape (connexion, chiffrement et certificat, compte de service, recherche,
    attributs) est vérifiée, avec un aperçu de 5 comptes.
 3. Cocher l'activation, **Enregistrer** : la première synchronisation démarre dans la minute (worker indexer),

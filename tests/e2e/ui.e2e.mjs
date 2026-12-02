@@ -1401,6 +1401,12 @@ await step('Annuaire AD/LDAP : page, erreurs de saisie et de connexion expliqué
   assert((await text()).includes('Désactivée'), 'état initial');
   assert(await js('document.querySelector("#ldap-interval").value === "1440"'), 'fréquence par défaut : une fois par jour');
   assert(await js('document.querySelector("#ldap-missing-flag").checked'), 'règle par défaut : signaler');
+  // Nouvelle configuration : rien de prérempli qui pourrait être appliqué par erreur ; type d'annuaire à choisir ;
+  // étapes du paramétrage affichées ; champs obligatoires marqués.
+  assert(await js('document.querySelector("#ldap-filter").value === "" && document.querySelector("#ldap-attr-id").value === "" && document.querySelector("#ldap-port").value === ""'), 'valeurs préremplies');
+  assert(await js('document.querySelector("#ldap-preset").value === ""'), 'type d’annuaire choisi d’avance');
+  assert(await js('document.querySelectorAll("#ldap-steps li").length === 5 && !document.querySelector("#ldap-steps li.ok")'), 'étapes du paramétrage');
+  assert(await js('document.querySelector("label[for=ldap-host] .req") && document.querySelector("label[for=ldap-base] .req")'), 'champs obligatoires marqués');
   assert(await js('document.querySelector("#ldap-sync-now").disabled'), 'synchronisation proposée alors que désactivée');
   assert(await js('[...document.querySelectorAll("#app-sidebar a")].some(a => a.textContent.includes("Annuaire AD/LDAP"))'), 'entrée de navigation');
   // Saisie invalide : erreurs sur les champs, rien n'est envoyé.
@@ -1415,8 +1421,11 @@ await step('Annuaire AD/LDAP : page, erreurs de saisie et de connexion expliqué
   await fill('#ldap-base', 'DC=exemple,DC=local');
   await fill('#ldap-bind', 'svc@exemple.local');
   await fill('#ldap-password', 'mot-de-passe-essai');
+  await js('(() => { const s = document.querySelector("#ldap-preset"); s.value = "ad"; s.dispatchEvent(new Event("change", {bubbles: true})); return true; })()');
+  assert(await js('document.querySelector("#ldap-attr-id").value === "objectGUID"'), 'type Active Directory : attributs conseillés');
   await js('document.querySelector("#ldap-test").click(); true');
   await waitFor('document.querySelector("#ldap-test-result")?.innerText.includes("La connexion a échoué") && document.querySelector("#ldap-test-result").innerText.includes("refusée")', 'connexion refusée expliquée', 30000);
+  assert((await js('document.querySelector("#ldap-test-advice")?.innerText || ""')).includes('pare-feu'), 'conseil après l’échec');
   await shot('19-annuaire-erreur');
   const file = process.env.MAM_E2E_LDAP_JSON;
   if (!file || !existsSync(file)) { console.log('  (annuaire OpenLDAP réel absent : parcours de synchronisation ignoré)'); return; }
@@ -1425,8 +1434,7 @@ await step('Annuaire AD/LDAP : page, erreurs de saisie et de connexion expliqué
   await go('#/admin/users');                       // recharge la page Annuaire avec le nouveau groupe
   await go('#/admin/directory');
   await waitFor('document.querySelector("#ldap-preset")', 'page Annuaire (rechargée)');
-  await js('document.querySelector("#ldap-preset").value = "openldap"; true');
-  await click('Appliquer le modèle');
+  await js('(() => { const s = document.querySelector("#ldap-preset"); s.value = "openldap"; s.dispatchEvent(new Event("change", {bubbles: true})); return true; })()');
   await js('document.querySelector("#ldap-enc-starttls").click(); true');
   await fill('#ldap-host', 'localhost');
   await js(`(() => { document.querySelector('#ldap-port').value = '${L.plain}'; const ca = document.querySelector('#ldap-ca'); ca.value = ${JSON.stringify(L.ca)}; return true; })()`);
@@ -1441,7 +1449,8 @@ await step('Annuaire AD/LDAP : page, erreurs de saisie et de connexion expliqué
   await shot('20-annuaire-test-ok');
   await js('document.querySelector("#ldap-enabled").click(); true');
   await js('document.querySelector("#ldap-host").closest("form").requestSubmit(); true');
-  await waitFor('document.querySelector("main").innerText.includes("Configuration enregistrée. Synchronisation activée")', 'configuration enregistrée');
+  await waitFor('document.querySelector("main").innerText.includes("Configuration enregistrée.") && document.querySelector("#ldap-next")?.innerText.includes("première démarre")', 'configuration enregistrée, suite indiquée');
+  assert(await js('document.querySelectorAll("#ldap-steps li.ok").length === 5'), 'toutes les étapes faites (test réussi, activée)');
   assert(await js(`document.querySelector('#ldap-password').value === '' && !document.body.innerText.includes(${JSON.stringify(L.bind_password)})`), 'mot de passe réaffiché');
   await waitFor('!document.querySelector("#ldap-sync-now").disabled || document.querySelector("main").innerText.includes("Réussie") || document.querySelector("main").innerText.includes("Terminée avec des erreurs")', 'synchronisation possible');
   if (!(await js('document.querySelector("#ldap-sync-now").disabled'))) await js('document.querySelector("#ldap-sync-now").click(); true');

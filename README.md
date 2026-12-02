@@ -458,7 +458,18 @@ Déplacer un dossier n'est pas encore possible : il faudrait recalculer les chem
 ### Annuaire AD/LDAP (synchronisation des comptes)
 
 Écran **Administration → Annuaire AD/LDAP** (administrateurs connectés ; API `/admin/ldap`). Tout se configure
-dans l'interface, sans fichier à modifier ; seule la clé de chiffrement `MAM_SECRET_KEY` vient de l'environnement
+dans l'interface, sans fichier à modifier, en **cinq sections numérotées** — 1. Connexion au serveur, 2. Authentification,
+3. Recherche des utilisateurs, 4. Groupes (facultatif), 5. Synchronisation — avec les **étapes du paramétrage** en tête
+(faite / à faire, jusqu'au test réussi et à l'activation), les champs **obligatoires marqués**, une aide et un exemple
+par champ, les réglages rarement utiles **repliés** (« Options avancées » : certificat de l'autorité, filtre et attributs,
+seuil de protection). Rien n'est prérempli qui pourrait être appliqué par erreur : le **type d'annuaire** (Active
+Directory, OpenLDAP, autre) est à choisir et applique le filtre et les attributs conseillés ; le port vide prend la
+valeur par défaut du chiffrement (636 / 389) ; « Proposer à partir du nom du serveur » suggère la base DN
+(dc1.exemple.local → DC=exemple,DC=local). Un échec de « Tester la connexion » est suivi d'un **« Que faire ? »**
+(pare-feu, nom du certificat, autorité, couple chiffrement / port, compte, base DN, type d'annuaire). Après
+l'enregistrement, la **suite** est indiquée : activer, attendre la première synchronisation, ou « Synchroniser
+maintenant » si les changements portent sur la connexion, la recherche, les groupes ou la règle des absents
+(« Modifications non enregistrées » tant que le formulaire diffère de la configuration enregistrée) ; seule la clé de chiffrement `MAM_SECRET_KEY` vient de l'environnement
 (générée par `scripts/install.sh`, secret Swarm `mam_secret_key`).
 
 | Réglage | Comportement |

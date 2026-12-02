@@ -1082,3 +1082,38 @@ test('MXL (bêta) : débit lisible (inconnu ≠ zéro), format en clair, courbe,
   assert.deepEqual(Object.keys(FLOW_STATE), ['active', 'interrupted', 'stopped']);
   assert.deepEqual(Object.keys(REC_STATE), ['starting', 'recording', 'finalizing', 'done', 'error', 'stopped']);
 });
+
+test('annuaire AD/LDAP : base DN proposée, type détecté, étapes, conseils après échec, action après enregistrement', async () => {
+  const { baseDnFromHost, detectType, setupSteps, testAdvice, nextAction, DEFAULT_PORT } = await import('../../mam/ui/static/js/views/directory.js');
+  assert.equal(baseDnFromHost('dc1.exemple.local'), 'DC=exemple,DC=local');
+  assert.equal(baseDnFromHost('DC01.Paris.Groupe.FR'), 'DC=paris,DC=groupe,DC=fr');
+  assert.equal(baseDnFromHost('192.168.1.10'), null);
+  assert.equal(baseDnFromHost('exemple.local'), null);                     // pas de nom de serveur à retirer
+  assert.equal(baseDnFromHost(''), null);
+  assert.equal(detectType({ directory_type: 'openldap' }), 'openldap');
+  assert.equal(detectType({ host: '', attributes: { id: 'objectGUID' } }), '');   // nouvelle configuration : à choisir
+  assert.equal(detectType({ host: 'dc1', attributes: { id: 'objectGUID' } }), 'ad');
+  assert.equal(detectType({ host: 'ldap', attributes: { id: 'entryUUID' } }), 'openldap');
+  assert.equal(detectType({ host: 'ldap', attributes: { id: 'uidNumber' } }), 'custom');
+  assert.deepEqual(DEFAULT_PORT, { ldaps: 636, starttls: 389 });
+  const v = { host: 'dc1', bind_dn: 'svc@x', directory_type: 'ad', base_dn: 'DC=x', user_filter: '(a=b)', attributes: { id: 'objectGUID', username: 'sAMAccountName' }, enabled: false };
+  assert.deepEqual(setupSteps(v, { hasPassword: true, tested: false }).map((s) => s.ok), [true, true, true, false, false]);
+  assert.deepEqual(setupSteps({ ...v, enabled: true }, { hasPassword: false, tested: true }).map((s) => s.ok), [true, false, true, true, true]);
+  assert.match(testAdvice('connect', 'connexion refusée par dc1:636'), /pare-feu/);
+  assert.match(testAdvice('connect', 'nom « dc9 » introuvable (DNS)'), /orthographe/);
+  assert.match(testAdvice('tls', 'certificat du serveur refusé (autorité inconnue)'), /certificat de l’autorité/);
+  assert.match(testAdvice('tls', 'le certificat de 10.0.0.1:636 ne correspond pas au nom'), /nom DNS exact/);
+  assert.match(testAdvice('tls', 'échec de la négociation TLS'), /636.*389/);
+  assert.match(testAdvice('bind', 'refusé'), /verrouillé/);
+  assert.match(testAdvice('search', 'base DN « x » introuvable'), /base DN/);
+  assert.match(testAdvice('search', 'aucun compte trouvé'), /Élargissez/);
+  assert.match(testAdvice('attributes', ''), /type d’annuaire/);
+  assert.equal(testAdvice('inconnu'), null);
+  const cfg = { enabled: true, host: 'dc1', base_dn: 'DC=x', attributes: { id: 'objectGUID' }, interval_minutes: 1440 };
+  assert.equal(nextAction(cfg, { ...cfg, enabled: false }).kind, 'enable');
+  assert.equal(nextAction({ ...cfg, enabled: false }, cfg).kind, 'wait');
+  assert.equal(nextAction(cfg, { ...cfg, base_dn: 'DC=y' }).kind, 'sync');
+  assert.equal(nextAction(cfg, { ...cfg, attributes: { id: 'entryUUID' } }).kind, 'sync');
+  assert.equal(nextAction(cfg, { ...cfg }, { passwordChanged: true }).kind, 'sync');
+  assert.equal(nextAction(cfg, { ...cfg, interval_minutes: 60 }).kind, 'none');   // fréquence : rien à refaire
+});

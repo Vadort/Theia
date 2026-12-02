@@ -724,3 +724,15 @@ tr.is-checked > td, tr.is-checked > th, .media-table tr:has(.row-check:checked) 
   border-radius: var(--radius); background: var(--surface-2); color: var(--muted); }
 #mxl-detail ul.notice { list-style: none; }
 @media (max-width: 760px) { .mxl-detail-grid { grid-template-columns: 1fr; } }
+
+/* Annuaire AD/LDAP : étapes du paramétrage, sections numérotées, options avancées. */
+ol.steps { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; list-style: none; padding: 0; margin: .5rem 0 1rem; }
+ol.steps li { color: var(--muted); }
+ol.steps li.ok { color: var(--ok, inherit); font-weight: 600; }
+.ldap-section { margin-top: 1rem; }
+.ldap-section > legend { font-weight: 600; font-size: 1.05rem; }
+.step-num { display: inline-grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%;
+  background: var(--primary-soft); color: var(--text); font-size: .85rem; margin-right: .2rem; }
+details.advanced { margin: .5rem 0; padding: .4rem .7rem; border-left: 3px solid var(--border, var(--faint)); }
+details.advanced > summary { cursor: pointer; color: var(--muted); }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0 1rem; }
