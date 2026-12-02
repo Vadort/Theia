@@ -293,3 +293,134 @@ def test_flows_of_other_domain_measured_not_recordable(ctx, root, admin, monkeyp
     assert flows["flows"][0]["measured"]["grain_rate"] is not None
     r = client.post("/mxl/recordings", headers=h, json={"video_flow_id": vid, "folder_id": folder})
     assert r.status_code == 422 and "domaine actif" in r.json()["detail"][0]["msg"]   # pas enregistrable ici
+
+
+# --- Destination : stockage SMB/NFS (comme un ingest SRT) ----------------------------------------------------------
+
+def _nas(Session, folder, access="rw", **kw):
+    from mam.models import Storage
+    with Session() as s:
+        st = Storage(name=kw.pop("name", "NAS régie"), protocol="smb", host="nas", share=kw.pop("share", "video"),
+                     options={"version": "3.1.1"}, read_only=kw.pop("read_only", False), folder_id=uuid.UUID(folder),
+                     state="mounted", access=access, **kw)
+        s.add(st)
+        s.commit()
+        return str(st.id)
+
+
+def test_storage_target_validated_like_srt_and_default_kept(ctx, root, admin):
+    client, _, Session, _ = ctx
+    h, folder = admin
+    vid = make_flow(str(root), "Cam")
+    body = {"video_flow_id": vid, "folder_id": folder}
+    unconfirmed = _nas(Session, folder, access=None, name="NAS non vérifié", share="a")
+    ro = _nas(Session, folder, name="NAS ro", share="b", read_only=True)
+    from mam.models import PLAYOUT_TAG
+    ply = _nas(Session, folder, name="Playout", share="c", tags=[PLAYOUT_TAG])
+    for sid, why in ((unconfirmed, "droits non confirmés"), (ro, "lecture seule"), (ply, "playout"), (str(uuid.uuid4()), "introuvable")):
+        r = client.post("/mxl/recordings", headers=h, json={**body, "storage_id": sid})
+        assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "storage_id" and why in r.text, r.text
+    rw = _nas(Session, folder)
+    r = client.post("/mxl/recordings", headers=h, json={**body, "storage_id": rw, "storage_subdir": "../x"})
+    assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "storage_subdir"
+    r = client.post("/mxl/recordings", headers=h, json={**body, "storage_subdir": "Direct"})          # sans stockage
+    assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "storage_subdir"
+    r = client.post("/mxl/recordings", headers=h, json={**body, "storage_id": rw, "storage_subdir": "Direct/MXL"})
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert out["storage_id"] == rw and out["storage_name"] == "NAS régie" and out["storage_subdir"] == "Direct/MXL"
+    assert "password" not in r.text and "secret" not in r.text                         # identifiants jamais renvoyés
+    with Session() as s:
+        src = s.get(IngestSource, uuid.UUID(out["source_id"]))
+        assert (str(src.storage_id), src.storage_subdir) == (rw, "Direct/MXL")
+        ev = s.scalar(select(AuditEvent).where(AuditEvent.action == "mxl_recording_started"))
+        assert ev.details["storage_id"] == rw and ev.details["storage_subdir"] == "Direct/MXL"
+    client.post(f"/mxl/recordings/{out['source_id']}/stop", headers=h)
+    r = client.post("/mxl/recordings", headers=h, json=body)                             # redémarrage sans stockage
+    assert r.status_code == 201 and r.json()["storage_id"] is None                       # défaut : stockage objet
+    with Session() as s:
+        assert s.get(IngestSource, uuid.UUID(out["source_id"])).storage_id is None
+
+
+def test_recording_finalized_on_storage_only_when_file_complete(ctx, root, admin, tmp_path, monkeypatch):
+    """Enregistrement MXL vers un partage SMB : finalisation par le service d'ingest (mécanisme de l'ingest SRT).
+    Partage non monté puis écriture refusée : reports visibles dans l'état (« finalizing » + raison), aucun média ;
+    le fichier reçu est conservé ; une fois le partage disponible : fichier complet, média indexé en place."""
+    client, storage, Session, queue = ctx
+    h, folder = admin
+    monkeypatch.setenv("STORAGE_MOUNT_ROOT", str(tmp_path / "storages"))
+    vid = make_flow(str(root), "Cam")
+    sid = _nas(Session, folder)
+    src_id = client.post("/mxl/recordings", headers=h, json={"video_flow_id": vid, "folder_id": folder, "storage_id": sid,
+                                                              "storage_subdir": "Direct/MXL"}).json()["source_id"]
+    client.post(f"/mxl/recordings/{src_id}/stop", headers=h)
+    part = tmp_path / "mxl.part"
+    part.write_bytes(b"\x47" * 188 * 50)
+    with Session() as s:                                    # enregistrement terminé par le service, à finaliser
+        r = IngestRecording(source_id=uuid.UUID(src_id), source_name="MXL Cam", protocol="mxl", folder_id=uuid.UUID(folder),
+                            status="finalizing", local_path=str(part), asset_id=uuid.uuid4(), storage_id=uuid.UUID(sid),
+                            storage_subdir="Direct/MXL")
+        s.add(r)
+        s.commit()
+        rid, aid = r.id, r.asset_id
+    rec = Recorder(Session, storage, queue, get_settings(), free_bytes=lambda: 10 ** 12, require_mount=False)
+
+    def again():                                            # ignore le délai entre deux tentatives
+        with Session() as s:
+            from datetime import timedelta
+
+            from mam.auth import utcnow
+            s.get(IngestRecording, rid).updated_at = utcnow() - timedelta(hours=1)
+            s.commit()
+        return rec.finalize(rid)
+
+    assert rec.finalize(rid) is False                       # 1. partage non monté
+    out = client.get("/mxl/recordings", headers=h).json()[0]
+    assert out["state"] == "finalizing" and "stockage réseau non monté (tentative 1/5)" in out["message"]
+    assert out["storage_name"] == "NAS régie" and out["asset_id"] is None
+    mount = tmp_path / "storages" / sid
+    mount.mkdir(parents=True)
+    mount.chmod(0o555)                                      # 2. écriture refusée par le partage
+    try:
+        assert again() is False
+    finally:
+        mount.chmod(0o755)
+    out = client.get("/mxl/recordings", headers=h).json()[0]
+    assert out["state"] == "finalizing" and "écriture sur le stockage réseau impossible" in out["message"] and "2/5" in out["message"]
+    with Session() as s:
+        assert s.get(Asset, aid) is None                    # jamais « réussi » avant le fichier complet
+    assert part.exists() and not list(mount.rglob("*.ts"))
+    assert again() is True                                  # 3. partage disponible
+    with Session() as s:
+        a = s.get(Asset, aid)
+        assert a.storage_id == uuid.UUID(sid) and a.location_path.startswith("Direct/MXL/mxl-cam-") and a.location_path.endswith(".ts")
+        written = mount / a.location_path
+    assert written.read_bytes() == b"\x47" * 188 * 50 and not part.exists() and storage.objects == {}
+    assert not [p for p in written.parent.iterdir() if p.name.startswith(".")]          # pas de fichier partiel
+    done = client.get("/mxl/recordings", headers=h).json()[0]
+    assert done["state"] == "done" and done["asset_id"] == str(aid) and done["message"] is None
+    assert str(aid) in queue.r.lindex("mam:q:index", 0)
+
+
+def test_recording_storage_attempts_exhausted_is_error(ctx, root, admin, tmp_path, monkeypatch):
+    client, storage, Session, queue = ctx
+    h, folder = admin
+    monkeypatch.setenv("STORAGE_MOUNT_ROOT", str(tmp_path / "storages"))
+    vid = make_flow(str(root), "Cam")
+    sid = _nas(Session, folder)
+    src_id = client.post("/mxl/recordings", headers=h, json={"video_flow_id": vid, "folder_id": folder, "storage_id": sid}).json()["source_id"]
+    client.post(f"/mxl/recordings/{src_id}/stop", headers=h)
+    part = tmp_path / "mxl.part"
+    part.write_bytes(b"\x47" * 188)
+    with Session() as s:
+        s.add(IngestRecording(source_id=uuid.UUID(src_id), source_name="MXL Cam", protocol="mxl", folder_id=uuid.UUID(folder),
+                              status="finalizing", local_path=str(part), asset_id=uuid.uuid4(), storage_id=uuid.UUID(sid), attempts=4))
+        s.commit()
+        rid = s.scalar(select(IngestRecording.id))
+        s.get(IngestRecording, rid).updated_at = s.get(IngestRecording, rid).started_at.replace(year=2000)
+        s.commit()
+    rec = Recorder(Session, storage, queue, get_settings(), free_bytes=lambda: 10 ** 12, require_mount=False)
+    assert rec.finalize(rid) is False
+    out = client.get("/mxl/recordings", headers=h).json()[0]
+    assert out["state"] == "error" and "non monté (tentative 5/5)" in out["message"] and out["asset_id"] is None
+    assert part.exists()                                    # fichier reçu conservé pour une reprise

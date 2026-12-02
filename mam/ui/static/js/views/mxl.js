@@ -6,6 +6,7 @@ import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState
   stateBox } from '../dom.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { livePanel } from '../livepanel.js';
+import { ingestTargets } from './ingest.js';
 import { folderPath, uploadableFolders } from '../perm.js';
 
 // --- Logique sans DOM (testée dans tests/ui) ---------------------------------------------------------------
@@ -90,6 +91,12 @@ export function liveText(st) {
   }
 }
 
+/** Destination d'un enregistrement MXL, en clair (fonction pure, testée). */
+export function destText(r) {
+  if (!r.storage_id) return 'Stockage objet de Theia';
+  return `Stockage « ${r.storage_name || 'supprimé'} »${r.storage_subdir ? `, dossier « ${r.storage_subdir} »` : ''}`;
+}
+
 /** Format en clair (codec) d'après le type MIME MXL. */
 export function formatText(mediaType) {
   return { 'video/v210': 'vidéo non compressée 10 bits 4:2:2 (v210)', 'audio/float32': 'audio PCM non compressé, flottant 32 bits',
@@ -133,6 +140,8 @@ export async function render({ api, main, signal, state: appState, params = {} }
   let changing = null;                                 // { target, started, host }
   let selected = params.flow || null;                  // flux choisi (fiche détaillée)
   let recordings = [];
+  let storages = [];                                   // destinations possibles (mêmes règles que l'ingest SRT)
+  api.storages(signal).then((d) => { storages = d.items || []; if (!detailHost.contains(document.activeElement)) drawDetail(); }).catch(() => {});
   let watching = null;                                 // lecteur ouvert : { flow, panel, session? }
   const detailHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-flow', id: 'mxl-detail' });
   const recHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-recs' });
@@ -391,6 +400,8 @@ export async function render({ api, main, signal, state: appState, params = {} }
       replace(box, title, h('p', {}, h('span', { class: `badge ${cls}`, id: 'mxl-rec-state' }, t), ' ',
         rec.state === 'starting' ? (rec.message || 'en attente des premières images du flux…')
           : `${formatDuration(rec.duration_seconds || 0)} · ${formatBytes(rec.bytes_received)}`),
+      h('p', { class: 'help', id: 'mxl-rec-dest' }, `Destination : ${destText(rec)}`),
+      rec.state === 'finalizing' && rec.message ? h('p', { class: 'form-msg form-msg-error', role: 'alert' }, `Écriture reportée : ${rec.message}. Nouvel essai automatique ; le média n’est créé qu’une fois le fichier complet.`) : null,
       h('div', { class: 'actions' }, stop), formMsg);
       return box;
     }
@@ -402,13 +413,26 @@ export async function render({ api, main, signal, state: appState, params = {} }
     const folderSel = h('select', { id: 'mxl-rec-folder' }, folders.map((x) => h('option', { value: x.id },
       folderPath(all, x.id).map((p) => p.name).join(' › ') || x.name)));
     const minutes = h('input', { id: 'mxl-rec-minutes', type: 'number', min: '1', max: '720', value: '60', inputmode: 'numeric' });
+    // Destination du fichier : stockage objet (défaut) ou stockage réseau SMB/NFS, comme un ingest SRT.
+    const writable = ingestTargets(storages);
+    const storageSel = h('select', { id: 'mxl-rec-storage' }, h('option', { value: '' }, 'Stockage objet de Theia'),
+      writable.map((x) => h('option', { value: x.id, selected: rec?.storage_id === x.id }, `${x.name} (${x.protocol.toUpperCase()})`)));
+    const subdir = h('input', { id: 'mxl-rec-subdir', type: 'text', maxlength: '200', placeholder: 'Direct/MXL', value: rec?.storage_id ? rec.storage_subdir || '' : '' });
+    const subdirField = h('div', { class: 'field' }, h('label', { for: subdir.id }, 'Sous-dossier (facultatif)'), subdir);
+    const syncStorage = () => { subdirField.hidden = !storageSel.value; };
+    storageSel.addEventListener('change', syncStorage);
+    syncStorage();
     const start = h('button', { type: 'submit', class: 'btn btn-primary requires-online', id: 'mxl-rec-start', disabled: !isActive || f.state === 'stopped' },
       'Démarrer l’enregistrement');
     const form = h('form', { novalidate: true },
       h('div', { class: 'grid-2' },
         h('div', { class: 'field' }, h('label', { for: audioSel.id }, 'Flux audio'), audioSel),
         h('div', { class: 'field' }, h('label', { for: folderSel.id }, 'Dossier de destination'), folderSel),
-        h('div', { class: 'field' }, h('label', { for: minutes.id }, 'Durée maximale (minutes)'), minutes)),
+        h('div', { class: 'field' }, h('label', { for: minutes.id }, 'Durée maximale (minutes)'), minutes),
+        h('div', { class: 'field' }, h('label', { for: storageSel.id }, 'Écrire le fichier sur'), storageSel,
+          h('p', { class: 'help' }, writable.length ? 'Sur un stockage réseau, le fichier y est écrit puis indexé sur place (média créé seulement une fois le fichier complet). Seuls les stockages en lecture et écriture confirmées sont proposés.'
+            : 'Aucun stockage réseau en lecture et écriture : le fichier va dans le stockage objet de Theia (menu Stockage pour en connecter un).')),
+        subdirField),
       !isActive ? h('p', { class: 'help', id: 'mxl-rec-why' }, 'Enregistrement impossible : ce domaine n’est pas celui utilisé par Theia (domaine utilisé : ',
         h('strong', {}, label(st.applied ?? st.requested)), '). ', h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: () => openChange(viewed) }, 'Utiliser ce domaine…'))
         : h('p', { class: 'help' }, f.state === 'stopped' ? 'Flux arrêté : aucun écrivain.' : 'Encodé en H.264 / AAC à la réception, puis déposé dans la médiathèque à l’arrêt (vignette et proxy comme pour un dépôt). Aperçu vidéo pendant l’enregistrement.'),
@@ -421,11 +445,14 @@ export async function render({ api, main, signal, state: appState, params = {} }
       if (!folderSel.value) { markInvalid(folderSel, 'Choisissez un dossier.'); return; }
       busy(start, true, 'Démarrage…');                         // empêche les doubles clics ; l'API refuse aussi (409)
       try {
-        await api.mxlStartRecording({ video_flow_id: f.id, audio_flow_id: audioSel.value || null, folder_id: folderSel.value, max_duration_seconds: n * 60 });
+        await api.mxlStartRecording({ video_flow_id: f.id, audio_flow_id: audioSel.value || null, folder_id: folderSel.value, max_duration_seconds: n * 60,
+          storage_id: storageSel.value || null, storage_subdir: storageSel.value ? subdir.value.trim() || null : null });
         formMessage(formMsg, 'ok', 'Enregistrement demandé : il démarre dans quelques secondes.');
         announce('Enregistrement MXL demandé.');
         await tick(true);
       } catch (err) {
+        if (err.fields?.storage_id) markInvalid(storageSel, err.fields.storage_id);
+        if (err.fields?.storage_subdir) markInvalid(subdir, err.fields.storage_subdir);
         formMessage(formMsg, 'error', `Enregistrement non démarré : ${err.message}`);
         busy(start, false);
       }
@@ -489,10 +516,11 @@ export async function render({ api, main, signal, state: appState, params = {} }
   function drawRecordings() {
     replace(recHost, h('h2', { id: 'h-mxl-recs' }, 'Enregistrements MXL'),
       recordings.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-        h('thead', {}, h('tr', {}, ['Flux', 'État', 'Début', 'Durée', 'Taille', 'Média', ''].map((c) => h('th', { scope: 'col' }, c)))),
+        h('thead', {}, h('tr', {}, ['Flux', 'État', 'Destination', 'Début', 'Durée', 'Taille', 'Média', ''].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, recordings.map((r) => {
           const [t, cls] = REC_STATE[r.state] || [r.state, 'badge-plain'];
-          return h('tr', {}, h('td', {}, r.name), h('td', {}, h('span', { class: `badge ${cls}` }, t), r.message && r.state === 'error' ? h('div', { class: 'help' }, r.message) : null),
+          return h('tr', {}, h('td', {}, r.name), h('td', {}, h('span', { class: `badge ${cls}` }, t), r.message && ['error', 'finalizing'].includes(r.state) ? h('div', { class: r.state === 'error' ? 'help field-error' : 'help' }, r.message) : null),
+            h('td', {}, destText(r)),
             h('td', {}, r.started_at ? formatDate(r.started_at) : '—'), h('td', {}, r.duration_seconds ? formatDuration(r.duration_seconds) : '—'),
             h('td', {}, r.bytes_received ? formatBytes(r.bytes_received) : '—'),
             h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, 'Ouvrir') : '—'),

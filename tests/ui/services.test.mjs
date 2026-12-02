@@ -1183,3 +1183,10 @@ test('Groupes : recherche, filtres, actions et conséquences d’une suppression
   assert.match(deleteConsequences([groups[1]])[1], /^Aucun membre : personne ne perd d’accès\.$/);
   assert.ok(many.includes('Cette action ne peut pas être annulée.'));
 });
+
+test('MXL : destination d’un enregistrement (stockage objet par défaut, ou stockage réseau)', async () => {
+  const { destText } = await import('../../mam/ui/static/js/views/mxl.js');
+  assert.equal(destText({ storage_id: null }), 'Stockage objet de Theia');
+  assert.equal(destText({ storage_id: 's', storage_name: 'NAS régie', storage_subdir: 'Direct/MXL' }), 'Stockage « NAS régie », dossier « Direct/MXL »');
+  assert.equal(destText({ storage_id: 's', storage_name: null }), 'Stockage « supprimé »');
+});

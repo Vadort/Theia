@@ -1473,6 +1473,12 @@ await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, dom
   assert(!(await text()).includes('Aperçu image'), 'ancien aperçu image encore présent');
   assert((await text()).includes('flux continu'), 'durée expliquée');
   assert(await js('document.querySelector("#mxl-rec-start")?.disabled === true'), 'enregistrement proposé sur un flux sans écrivain');
+  // Destination du fichier : stockage objet par défaut, stockage réseau SMB/NFS proposé comme pour l'ingest SRT
+  assert(await js('(s => s && s.value === "" && s.options[0].textContent === "Stockage objet de Theia" && document.querySelector("#mxl-rec-subdir").closest(".field").hidden)(document.querySelector("#mxl-rec-storage"))'), 'choix de la destination (défaut : stockage objet)');
+  if (await js('document.querySelector("#mxl-rec-storage").options.length > 1')) {
+    await js('(s => { s.value = s.options[1].value; s.dispatchEvent(new Event("change")); })(document.querySelector("#mxl-rec-storage")); true');
+    assert(await js('!document.querySelector("#mxl-rec-subdir").closest(".field").hidden'), 'sous-dossier proposé pour un stockage réseau');
+  }
   // Domaine visible mais pas utilisé par Theia : expliqué, avec l'action pour l'utiliser (pas un faux « enregistrable »).
   assert((await js('document.querySelector("#mxl-rec-why")?.innerText || ""')).includes('pas celui utilisé par Theia'), 'raison du refus d’enregistrer');
   assert(await js('Boolean(document.querySelector("#mxl-not-used button"))'), '« Utiliser ce domaine… » proposé');

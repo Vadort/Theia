@@ -24,7 +24,7 @@ from mam.api.ingest_routes import field_error, ingest_capabilities, service_onli
 from mam.api.media_routes import _stream, media_principal
 from mam.auth import Principal
 from mam.ingest import mxl
-from mam.models import AppSetting, IngestRecording, IngestSource
+from mam.models import AppSetting, IngestRecording, IngestSource, Storage
 from mam.queue import TaskQueue, get_queue
 from mam.storage import S3Storage, get_storage
 
@@ -369,6 +369,10 @@ class RecordingIn(BaseModel):
     audio_flow_id: str | None = Field(None, max_length=40)
     folder_id: uuid.UUID
     max_duration_seconds: int | None = Field(None, description="défaut et maximum : INGEST_MAX_DURATION_SECONDS")
+    storage_id: uuid.UUID | None = Field(None, description="écrire le fichier sur ce stockage SMB/NFS (lecture et écriture "
+                                                           "confirmées, jamais un stockage de playout), comme un ingest SRT ; "
+                                                           "absent : stockage objet de Theia (défaut)")
+    storage_subdir: str | None = Field(None, max_length=200, description="sous-dossier du stockage (créé au besoin)")
 
 
 class MxlRecordingOut(BaseModel):
@@ -387,6 +391,9 @@ class MxlRecordingOut(BaseModel):
     duration_seconds: float | None
     asset_id: uuid.UUID | None
     live_status: str | None = Field(description="aperçu vidéo (proxy en direct) pendant l'enregistrement")
+    storage_id: uuid.UUID | None = Field(None, description="destination : stockage SMB/NFS ; null : stockage objet de Theia")
+    storage_name: str | None = None
+    storage_subdir: str | None = None
 
 
 def _rec_out(db: Session, src: IngestSource) -> MxlRecordingOut:
@@ -397,6 +404,7 @@ def _rec_out(db: Session, src: IngestSource) -> MxlRecordingOut:
         state = "recording"
     elif rec is not None and rec.status == "finalizing":
         state = "finalizing"
+        message = rec.error                                # écriture reportée (stockage non monté…) : nouvel essai
     elif src.enabled:
         state = "error" if src.state == "error" else "starting"   # en attente du flux (ou erreur de la source)
         message = src.state_message
@@ -408,12 +416,17 @@ def _rec_out(db: Session, src: IngestSource) -> MxlRecordingOut:
     else:
         state = "stopped"
     cfg = src.config or {}
-    return MxlRecordingOut(source_id=src.id, name=src.name, video_flow_id=cfg.get("video_flow_id", ""),
+    sid = rec.storage_id if rec is not None else src.storage_id     # destination de cet enregistrement (ou prévue)
+    sub = rec.storage_subdir if rec is not None else src.storage_subdir
+    sto = db.get(Storage, sid) if sid else None
+    return MxlRecordingOut(storage_id=sid, storage_name=sto.name if sto else None, storage_subdir=sub,source_id=src.id, name=src.name, video_flow_id=cfg.get("video_flow_id", ""),
                            audio_flow_id=cfg.get("audio_flow_id"), folder_id=src.folder_id, state=state, message=message,
                            recording_id=rec.id if rec else None, started_at=rec.started_at if rec else None,
                            bytes_received=rec.bytes_received if rec else 0,
                            duration_seconds=rec.duration_seconds if rec else None,
-                           asset_id=rec.asset_id if rec else None, live_status=rec.live_status if rec else None)
+                           # identifiant réservé dès le début : exposé seulement une fois le média créé (fichier complet)
+                           asset_id=rec.asset_id if rec is not None and rec.status == "completed" else None,
+                           live_status=rec.live_status if rec else None)
 
 
 @router.get("/recordings", response_model=list[MxlRecordingOut])
@@ -428,7 +441,7 @@ def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], 
                     admin: Annotated[Principal, Depends(require_admin)]) -> MxlRecordingOut:
     """Démarre l'enregistrement d'un flux vidéo (et d'un flux audio facultatif) du domaine actif vers un dossier.
     Une seule demande à la fois par flux (409 si déjà en cours ou demandée : doubles clics, deux écrans)."""
-    from mam.api.ingest_routes import _commit_unique, _limits, _target_folder, _validate_config
+    from mam.api.ingest_routes import _commit_unique, _limits, _target_folder, _target_storage, _validate_config
     base = mxl.root()
     if not base:
         raise HTTPException(status.HTTP_409_CONFLICT, "MXL non configuré sur ce serveur")
@@ -449,6 +462,7 @@ def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], 
         raise field_error(["audio_flow_id"], "flux audio introuvable dans le domaine actif")
     folder = _target_folder(db, body.folder_id)
     duration, _ = _limits(body.max_duration_seconds, None)
+    storage_id, subdir = _target_storage(db, body.storage_id, body.storage_subdir)   # mêmes règles qu'un ingest SRT
     lock = f"mam:mxl:rec:lock:{video}"
     try:
         if not q.r.set(lock, "1", nx=True, ex=15):
@@ -464,13 +478,14 @@ def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], 
         if existing:                                   # même flux déjà enregistré auparavant : source réutilisée
             src = existing[0]
             src.config, src.folder_id, src.max_duration_seconds = cfg.config, folder.id, duration
+            src.storage_id, src.storage_subdir = storage_id, subdir    # destination choisie à chaque démarrage
             src.enabled, src.state, src.state_message = True, "starting", None
             src.revision = IngestSource.revision + 1
         else:
             label = "".join(c for c in flows[video]["label"] if c.isalnum() or c in " -_")[:60].strip() or "flux"
             src = IngestSource(name=f"MXL {label} {video[:8]}", protocol="mxl", folder_id=folder.id, enabled=True,
                                listen_port=None, config=cfg.config, max_duration_seconds=duration,
-                               created_by=admin.user.id)
+                               storage_id=storage_id, storage_subdir=subdir, created_by=admin.user.id)
             db.add(src)
         _commit_unique(db)
         db.refresh(src)
@@ -480,7 +495,8 @@ def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], 
         except redis.RedisError:
             pass
     audit_event(db, "mxl_recording_started", user_id=str(admin.user.id), target_type="ingest_source",
-                target_id=str(src.id), video_flow_id=video, audio_flow_id=audio, folder_id=str(folder.id))
+                target_id=str(src.id), video_flow_id=video, audio_flow_id=audio, folder_id=str(folder.id),
+                storage_id=str(storage_id) if storage_id else None, storage_subdir=subdir)
     return _rec_out(db, src)
 
 
