@@ -355,9 +355,17 @@ class Transcoder:
             return recompute("proxy en direct sans segment")
         joined = os.path.join(work, "live.mp4")
         try:
-            with open(joined, "wb") as f:                      # init + segments = MP4 fragmenté
+            # init + segments = MP4 fragmenté. Chaque objet est téléchargé dans son propre fichier puis ajouté :
+            # le téléchargement S3 (s3transfer) écrit à la position de chaque morceau DANS L'OBJET (seek), il ne
+            # peut donc pas écrire plusieurs objets à la suite dans un même fichier (constaté en production).
+            part = os.path.join(work, "live.part")
+            with open(joined, "wb") as f:
                 for key in [live.init_key(rid), *[live.segment_key(rid, i) for i in range(len(segments))]]:
-                    self.storage.download(key, f)
+                    with open(part, "wb") as p:
+                        self.storage.download(key, p)
+                    with open(part, "rb") as p:
+                        shutil.copyfileobj(p, f)
+            os.remove(part)
             self._ff("proxy_reuse", ["-i", joined, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
                                      "-movflags", "+faststart", "-write_tmcd", "0", "-f", "mp4", dst], self.timeout)
             if not _non_empty(dst):

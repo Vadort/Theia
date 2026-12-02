@@ -25,6 +25,16 @@ class RealStore(Store):
         f.write(self.objects[key][0])
 
 
+class SeekingStore(RealStore):
+    """Comme le téléchargement S3 (s3transfer) : chaque morceau est écrit à sa position DANS L'OBJET (seek absolu)."""
+
+    def download(self, key, f):
+        data = self.objects[key][0]
+        for off in range(0, len(data), 3):
+            f.seek(off)
+            f.write(data[off:off + 3])
+
+
 def setup_asset(Session, store, live_status="complete", segments=(2.0, 2.0), duration=4.0, recording=True):
     if recording:
         rid, aid = add_recording(Session, status="completed", live_status=live_status)
@@ -233,3 +243,24 @@ def test_real_growing_proxy_reused_end_to_end(tx, tmp_path):  # noqa: F811
     assert (v["codec_name"], v["profile"], v["height"]) == ("h264", "High", 360) and (d.width, d.height) == (v["width"], 360)
     assert abs(float(info["format"]["duration"]) - duration) <= max(1.0, duration * 0.02)
     assert get(Session, rid).live_status == "replaced" and not [k for k in store.objects if k.startswith("live/")]
+
+
+def test_segments_joined_correctly_with_s3_like_download(tx):  # noqa: F811
+    """Régression (production) : les segments étaient téléchargés à la suite dans un même fichier ; le téléchargement
+    S3 se repositionne au début de chaque objet et les écrasait (« trun track id unknown, no tfhd »)."""
+    Session, queue, _ = tx
+    store = SeekingStore()
+    rid, aid = setup_asset(Session, store)
+    store.objects[live.init_key(rid)] = (b"INIT-0123456789", "video/mp4")
+    store.objects[live.segment_key(rid, 0)] = (b"SEG0-abcdefgh", "video/mp4")
+    store.objects[live.segment_key(rid, 1)] = (b"SEG1-ijklmnop", "video/mp4")
+    joined = {}
+
+    def ffmpeg(args, timeout, **kw):
+        if "-c" in args and args[args.index("-c") + 1] == "copy":
+            joined["data"] = open(args[args.index("-i") + 1], "rb").read()
+        with open(args[-1], "wb") as f:
+            f.write(WEB_MP4)
+    Transcoder(Session, store, queue, Profile(), timeout=5, ffmpeg=ffmpeg, probe=web_probe).process(str(aid), DerivativeKind.PROXY)
+    assert joined["data"] == b"INIT-0123456789SEG0-abcdefghSEG1-ijklmnop"
+    assert proxy(Session, aid).encoder["mode"] == "live"
