@@ -525,6 +525,17 @@ rien n'est simulé.
 Vérifier l'image : `docker compose exec ingest gst-inspect-1.0 --exists mxlsrc && echo ok` ; lister les flux du
 domaine : `docker compose exec ingest mxl-info -d /mxl -l`.
 
+**Flux MXL de test en une commande** (sans image supplémentaire) :
+
+```bash
+scripts/mxl-test-source.sh start --domain test     # vidéo 1080p25 + audio, 1 h ; options : --size --fps --pattern --duration --name
+scripts/mxl-test-source.sh status                  # identifiants des flux
+scripts/mxl-test-source.sh stop
+```
+
+Dans Theia : page MXL → « Changer de domaine… » → `test` (ou sans `--domain` : la racine), puis « Enregistrer… »
+sur le flux vidéo. Le générateur écrit dans le domaine réel du serveur : à réserver aux essais.
+
 **Démonstration en environnement de test** (jamais en production : application sans authentification, en root,
 qui écrit dans la racine) : le générateur de test CBCRC, source vérifiée avec Theia.
 

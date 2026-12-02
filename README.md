@@ -783,6 +783,14 @@ API (droit read du dossier) : /ingest/recordings/<enr>/live/index.m3u8, init.mp4
 | Gateway HLS CBCRC (`hls2mxl`) | **non compatible** : flux découverts, mais ses grains sont horodatés depuis le flux HLS (décalage de plusieurs heures avec l'heure courante, flux de référence de l'exercice) et le lecteur GStreamer `mxlsrc` — celui de Theia comme celui de CBCRC 1.1 — ne les lit pas ; elle télécharge aussi des paquets à chaque démarrage. Non intégrée. |
 | SRT, RTSP vers MXL (gateway CBCRC) | non vérifiés (même gateway) |
 
+**Générer un flux MXL de test** (le plus rapide) : `scripts/mxl-test-source.sh start [--domain test] [--size
+1280x720] [--fps 25] [--pattern smpte|ball] [--duration 3600] [--name Test]`, puis `status` / `stop`. Il écrit une
+vidéo v210 et un audio stéréo à l'heure courante avec l'écrivain `mxlsink` de l'image d'ingest MXL (aucune image ni
+aucun service en plus, aucun port), dans la racine ou dans un domaine créé avec son `domain_def.json` ; identifiants
+stables (même nom, mêmes flux : une source d'ingest reste valable d'un essai à l'autre) ; arrêt automatique après
+`--duration`. Vérifié : flux découverts et actifs, enregistrés par Theia (H.264 1280×720 25 i/s + AAC), inactifs
+après `stop` (`tests/test_mxl_test_source.py` pour les options). Il écrit dans le domaine réel : pour les essais.
+
 **Démonstration (environnement de test uniquement)** : `docker-compose.mxl-demo.yml` ajoute le générateur CBCRC
 (étiquette figée, `127.0.0.1:${MXL_DEMO_PORT:-9600}`, port TCP distinct des ports SRT UDP, sans authentification,
 écrit dans la racine) ; jamais ajouté par `scripts/install.sh`. Procédure : docs/installation.md, § 10 bis.
