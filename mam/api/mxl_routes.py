@@ -148,7 +148,8 @@ def get_mxl(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Dep
 def get_flows(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
               _: Annotated[Principal, Depends(require_admin)],
               domain: Annotated[str | None, Query(max_length=130, description="domaine (relatif) ; défaut : domaine demandé")] = None) -> FlowsOut:
-    """Flux d'un domaine (définition NMOS, actif ou non) et, pour le domaine appliqué, mesures en direct."""
+    """Flux d'un domaine (définition NMOS, actif ou non) et mesures en direct publiées par le service d'ingest (tous
+    les domaines de la racine, 8 au plus). Enregistrement : domaine utilisé par Theia seulement."""
     rel = mxl.requested(db)["domain"] if domain is None else domain.strip().strip("/")   # « / » : la racine
     try:
         path = mxl.domain_path(rel)
@@ -161,8 +162,9 @@ def get_flows(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, D
         info = json.loads(raw) if raw else None
     except (redis.RedisError, ValueError):
         info = None
-    if info and info.get("path") == path:
-        live, live_at = info.get("flows") or {}, info.get("at")
+    dom = (info or {}).get("domains", {}).get(path) or (info if info and info.get("path") == path else None)
+    if dom:                                    # mesures publiées par le service d'ingest pour ce domaine
+        live, live_at = dom.get("flows") or {}, dom.get("at") or info.get("at")
     flows = []
     for f in found["flows"]:
         info = dict(live.get(f["id"]) or {})
@@ -175,7 +177,7 @@ def get_flows(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, D
 @router.get("/flows/{flow_id}/preview", responses={200: {"content": {"image/jpeg": {}}}, 404: {}})
 def flow_preview(flow_id: str, db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
                  _: Annotated[Principal, Depends(require_admin)]):
-    """Aperçu image (JPEG 480 px) d'un flux vidéo du domaine actif, capturé par le service d'ingest toutes les 5 s
+    """Aperçu image (JPEG 480 px) d'un flux vidéo (tout domaine de la racine), capturé par le service d'ingest toutes les 5 s
     tant qu'un écran le demande. 404 avec la raison tant qu'aucune image n'est disponible (en préparation, flux
     inactif, SDK absent). Ce n'est pas une vidéo : aperçu vidéo pendant un enregistrement (proxy en direct)."""
     if mxl._uuid(flow_id) != flow_id:

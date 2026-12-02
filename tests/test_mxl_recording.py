@@ -73,7 +73,8 @@ def test_recorder_measures_rate_between_snapshots(ctx, root, monkeypatch):
     snaps = iter([{vid: {"Head index": "1000", "Last write time": str(int(now * 1e9))}},
                   {vid: {"Head index": "1050", "Last write time": str(int((now + 2) * 1e9))}}])
     monkeypatch.setattr(mxl, "flow_live_info", lambda path, ids, run=None: next(snaps))
-    rec._mxl_flow_info(mxl, str(root))
+    first = rec._mxl_flow_info(mxl, str(root))
+    rec._mxl_prev = first.pop("_keep")                      # relevé précédent (conservé par la boucle du service)
     info = rec._mxl_flow_info(mxl, str(root))
     m = info["flows"][vid]["measured"]
     assert m["grain_rate"] == 25.0 and m["bytes_per_second"] == 25 * 40 * 128 * 1080 and not m["stale"]
@@ -124,10 +125,10 @@ def test_recorder_preview_only_when_wanted(ctx, root, monkeypatch):
         return subprocess.CompletedProcess(args, 0, "", "")
     import mam.ingest.recorder as recmod
     monkeypatch.setattr(recmod.subprocess, "run", fake_run)
-    rec._mxl_previews(mxl, str(root), {"flows": {vid: {}}})
+    rec._mxl_previews(mxl, {str(root): {"flows": {vid: {}}}})
     assert calls == []                                                               # aucun écran : rien capturé
     queue.r.set(mxl.PREVIEW_WANT + vid, "1", ex=20)
-    rec._mxl_previews(mxl, str(root), {"flows": {vid: {}}})
+    rec._mxl_previews(mxl, {str(root): {"flows": {vid: {}}}})
     assert len(calls) == 1 and "mxlsrc" in calls[0] and f"video-flow-id={vid}" in calls[0]
     assert base64.b64decode(json.loads(queue.r.get(mxl.PREVIEW_IMG + vid))["jpeg"]) == b"\xff\xd8image"
     assert not [f for f in os.listdir(root.parent / "work") if f.startswith(".apercu")]   # fichier temporaire retiré
@@ -304,3 +305,45 @@ def test_real_record_from_mxl_page(ctx, admin, tmp_path, monkeypatch):
     finally:
         subprocess.run([script, "stop"], capture_output=True)
         subprocess.run(["docker", "rm", "-f", reader], capture_output=True)
+
+
+def test_flows_of_other_domain_measured_and_previewable(ctx, root, admin, monkeypatch):
+    """Domaine `test` (scripts/mxl-test-source.sh --domain test) alors que Theia utilise la racine : ses flux sont
+    mesurés (débit, dernière écriture) et ont un aperçu ; seul l'enregistrement est réservé au domaine utilisé."""
+    client, storage, Session, queue = ctx
+    h, folder = admin
+    (root / "test").mkdir()
+    (root / "test" / "domain_def.json").write_text('{"label": "test"}')
+    vid = make_flow(str(root / "test"), "Test-video")
+    monkeypatch.setenv("INGEST_WORK_ROOT", str(root.parent / "work"))
+    rec = Recorder(Session, storage, queue, get_settings(), free_bytes=lambda: 10 ** 12, require_mount=False)
+    import itertools
+    heads = itertools.count(1000, 50)                       # l'écrivain avance à chaque relevé
+    monkeypatch.setattr(mxl, "flow_live_info", lambda path, ids, run=None: {
+        i: {"Head index": str(next(heads)) if path.endswith("test") else "0", "Last write time": str(int(time.time() * 1e9))} for i in ids})
+    rec.sync_workers()
+    rec._mxl_info_at = 0
+    time.sleep(0.05)
+    rec.sync_workers()
+    st = client.get("/mxl", headers=h).json()
+    assert st["applied"] == "" and st["status"] == "applied"                     # Theia utilise la racine
+    flows = client.get("/mxl/flows", headers=h, params={"domain": "test"}).json()
+    assert flows["live_at"] and flows["flows"][0]["measured"]["last_write"]      # mesures d'un autre domaine
+    assert flows["flows"][0]["measured"]["grain_rate"] is not None
+    queue.r.set(mxl.PREVIEW_WANT + vid, "1", ex=20)
+    shots = []
+    monkeypatch.setattr(mxl, "capabilities", lambda *a, **k: {"available": True, "reason": None})
+    import mam.ingest.recorder as recmod
+
+    def fake_run(args, **kw):
+        shots.append(args)
+        with open(args[-1].split("=", 1)[1], "wb") as f:
+            f.write(b"\xff\xd8x")
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(recmod.subprocess, "run", fake_run)
+    os.makedirs(get_settings().ingest_work_root, exist_ok=True)
+    rec._mxl_info_at = 0
+    rec.sync_workers()
+    assert shots and f"domain={root / 'test'}" in shots[0]                      # aperçu dans le bon domaine
+    r = client.post("/mxl/recordings", headers=h, json={"video_flow_id": vid, "folder_id": folder})
+    assert r.status_code == 422 and "domaine actif" in r.json()["detail"][0]["msg"]   # pas enregistrable ici

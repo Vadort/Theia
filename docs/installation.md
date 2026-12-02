@@ -537,8 +537,10 @@ scripts/mxl-test-source.sh status                  # identifiants des flux
 scripts/mxl-test-source.sh stop
 ```
 
-Dans Theia : page MXL → « Changer de domaine… » → `test` (ou sans `--domain` : la racine), puis choisir le flux vidéo
-et « Démarrer l'enregistrement ». Le générateur écrit dans le domaine réel du serveur : à réserver aux essais.
+Le script indique ensuite si Theia utilise ce domaine. Sinon, les flux de `test` sont visibles et mesurés (débit,
+aperçu) mais pas enregistrables : page MXL → domaine `test` → « Utiliser ce domaine… » (ou lancer le script sans
+`--domain` pour écrire dans la racine, utilisée par défaut). Puis choisir le flux vidéo et « Démarrer
+l'enregistrement ». Après `--duration` (1 h par défaut), les flux passent « arrêtés ». Le générateur écrit dans le domaine réel du serveur : à réserver aux essais.
 
 **Démonstration en environnement de test** (jamais en production : application sans authentification, en root,
 qui écrit dans la racine) : le générateur de test CBCRC, source vérifiée avec Theia.

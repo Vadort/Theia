@@ -14,6 +14,7 @@ case "$1 $2" in
   "image inspect") exit 0 ;;
   "inspect -f") [ -f "$FAKE_RUNNING" ] && echo true || exit 1 ;;
   "run -d") touch "$FAKE_RUNNING"; exit 0 ;;
+  "compose exec") [ -n "${FAKE_USED:-}" ] && echo "$FAKE_USED" || exit 1; exit 0 ;;
 esac
 exit 0
 """
@@ -61,3 +62,18 @@ def test_start_runs_writer_without_ports_and_stable_ids(env):
     last_run = [line for line in (tmp / "log").read_text().splitlines() if line.startswith("run -d")][-1]
     ids2 = [w.split("=")[1] for w in last_run.split() if w.startswith("flow-id=")]
     assert r2.returncode == 0 and ids2 == ids                                  # même nom, même domaine : mêmes flux
+
+
+@pytest.mark.parametrize("used,expected", [
+    ('{"domain": "", "status": "applied"}', "Theia utilise le domaine « racine »"),
+    ('{"domain": "test", "status": "applied"}', "Theia utilise ce domaine : flux enregistrables"),
+    (None, "Theia doit utiliser le domaine « test »"),                     # état illisible : consigne générale
+])
+def test_start_tells_which_domain_theia_uses(env, used, expected):
+    """« Actif » (flux) ≠ « utilisé par Theia » (domaine) : le script le dit après le démarrage."""
+    e, tmp = env
+    if used:
+        e = {**e, "FAKE_USED": used}
+    r = run(e, "start", "--root", "/dev/shm/mxl", "--domain", "test", "--duration", "60")
+    assert r.returncode == 0 and expected in r.stdout, r.stdout
+    assert "fin prévue" in r.stdout

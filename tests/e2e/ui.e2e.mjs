@@ -1372,6 +1372,9 @@ await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, dom
   assert((await js('document.querySelector("#mxl-rate").innerText')).includes('inconnu'), 'débit inconnu affiché');
   assert((await text()).includes('Aperçu image (pas une vidéo)') && (await text()).includes('flux continu'), 'aperçu et durée expliqués');
   assert(await js('document.querySelector("#mxl-rec-start")?.disabled === true'), 'enregistrement proposé sur un flux sans écrivain');
+  // Domaine visible mais pas utilisé par Theia : expliqué, avec l'action pour l'utiliser (pas un faux « enregistrable »).
+  assert((await js('document.querySelector("#mxl-rec-why")?.innerText || ""')).includes('pas celui utilisé par Theia'), 'raison du refus d’enregistrer');
+  assert(await js('Boolean(document.querySelector("#mxl-not-used button"))'), '« Utiliser ce domaine… » proposé');
   await shot('24-mxl-fiche-flux');
   // Changement : choix, validation, confirmation, étapes, appliqué
   await js('document.querySelector("#mxl-change").click(); true');

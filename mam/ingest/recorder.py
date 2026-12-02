@@ -658,10 +658,17 @@ class Recorder:
                 log.warning("MXL : audit de l'application du domaine non écrit", extra={"event": "mxl_audit_failed"})
         now = time.monotonic()
         info = None
-        if path and now - getattr(self, "_mxl_info_at", 0) >= 5:
+        if status == "ok" and now - getattr(self, "_mxl_info_at", 0) >= 5:
+            # Mesures de TOUS les domaines de la racine (8 au plus), pas seulement du domaine utilisé : un flux actif
+            # d'un autre domaine a lui aussi son débit, sa dernière écriture et son aperçu. L'enregistrement reste,
+            # lui, limité au domaine utilisé par Theia.
             self._mxl_info_at = now
-            info = self._mxl_flow_info(mxl, path)
-            self._mxl_previews(mxl, path, info)
+            paths = list(dict.fromkeys(([path] if path else []) + [d["path"] for d in mxl.list_domains()]))[:8]
+            domains = {p: self._mxl_flow_info(mxl, p) for p in paths}
+            self._mxl_prev = {fid: m for d in domains.values() for fid, m in d.pop("_keep").items()}
+            info = {"at": utcnow().isoformat(), "domains": domains,
+                    "path": path, "flows": domains.get(path, {}).get("flows", {})}       # compatibilité
+            self._mxl_previews(mxl, domains)
         try:
             self.queue.r.set(mxl.STATE_KEY, json.dumps(state), ex=60)
             if info is not None:
@@ -674,7 +681,7 @@ class Recorder:
         relevés × taille d'un grain), historique de 2 min, écriture interrompue."""
         flows = {f["id"]: f for f in mxl.discover(path)["flows"]}
         fields = mxl.flow_live_info(path, list(flows))
-        prev_all = getattr(self, "_mxl_prev", {}) if getattr(self, "_mxl_prev_path", None) == path else {}
+        prev_all = getattr(self, "_mxl_prev", {})
         now_wall = time.time()
         out, keep = {}, {}
         for fid, f in fields.items():
@@ -695,10 +702,9 @@ class Recorder:
                 m["last_write"] = datetime.fromtimestamp(written, timezone.utc).isoformat() if written else None
                 m["stale"] = bool(written and now_wall - written > mxl.STALE_SECONDS)
             out[fid] = {**f, "measured": m} if m is not None else f
-        self._mxl_prev, self._mxl_prev_path = keep, path
-        return {"path": path, "at": utcnow().isoformat(), "flows": out}
+        return {"path": path, "at": utcnow().isoformat(), "flows": out, "_keep": keep}
 
-    def _mxl_previews(self, mxl, path: str, info: dict) -> None:
+    def _mxl_previews(self, mxl, domains: dict) -> None:
         """Aperçu image des flux vidéo affichés à l'écran (demandés par l'API, 2 au plus), toutes les 5 s : une image
         JPEG capturée avec le SDK (GStreamer mxlsrc). Rien n'est capturé sans écran ouvert."""
         try:
@@ -706,7 +712,8 @@ class Recorder:
         except Exception:
             return
         for fid in wanted:
-            if fid not in info["flows"] or mxl._uuid(fid) != fid:
+            path = next((p for p, d in domains.items() if fid in d["flows"]), None)   # domaine qui contient le flux
+            if path is None or mxl._uuid(fid) != fid:
                 continue
             ok, why = mxl.capabilities()["available"], mxl.capabilities()["reason"]
             out = os.path.join(self.settings.ingest_work_root, f".apercu-{fid}.jpg")
