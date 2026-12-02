@@ -483,8 +483,9 @@ def measure(prev: dict | None, head: int | None, at: float, size: int | None, hi
 
 
 # --- Lecture vidéo en direct d'un flux (aperçu, sans enregistrement) ----------------------------------------------
-# Session à la demande : le service d'ingest (SDK) lit le flux vidéo avec GStreamer, l'encode en H.264 basse
-# définition (360 lignes, sans son) et FFmpeg le découpe en HLS fMP4 (segments de 2 s, comme le proxy en direct) ;
+# Session à la demande : le service d'ingest (SDK) lit le flux vidéo avec GStreamer, l'encode en H.264 d'aperçu
+# volontairement léger (288 lignes, 12,5 i/s, sans son : démarrage rapide, peu de CPU) et FFmpeg le découpe en HLS
+# fMP4 (segments de 1 s, image clé chaque seconde : premiers segments ~2 s après l'ouverture du lecteur) ;
 # les segments vont dans le stockage objet (live/mxl-<session>/) et l'API les sert au lecteur du proxy en direct.
 # Arrêt : lecteur fermé, plus de spectateur depuis LIVE_KEEPALIVE s, ou LIVE_MAX_SECONDS atteint ; 2 au plus.
 LIVE_WANT = "mam:mxl:live:want:"            # + id du flux : {session, path} tant qu'un lecteur le regarde
@@ -493,6 +494,11 @@ LIVE_KEEPALIVE = 30
 LIVE_MAX_SECONDS = 600
 LIVE_MAX_SESSIONS = 2
 LIVE_CODECS = "avc1.42E01F"                 # H.264 Constrained Baseline (x264 ultrafast), vidéo seule
+LIVE_HEIGHT = 288                           # lignes de l'aperçu (largeur selon le rapport d'image de la source)
+LIVE_FRAMERATE = "25/2"                     # 12,5 i/s : images en trop abandonnées avant la conversion (moins de CPU)
+LIVE_KEYINT = 13                            # une image clé par seconde à 12,5 i/s : segments de 1 s
+LIVE_SEGMENT_SECONDS = 1
+LIVE_BITRATE_KBPS = 400
 
 
 def live_key(session: str, name: str) -> str:
@@ -500,11 +506,15 @@ def live_key(session: str, name: str) -> str:
 
 
 def live_feeder_args(path: str, flow_id: str) -> list[str]:
-    """GStreamer (arguments séparés, sans shell) : flux vidéo MXL → H.264 360 lignes temps réel → MPEG-TS."""
+    """GStreamer (arguments séparés, sans shell) : flux vidéo MXL → aperçu H.264 léger temps réel → MPEG-TS. La file
+    abandonne les images en retard (jamais de retard cumulé si le CPU manque) ; la cadence est réduite avant la
+    conversion de couleur et la mise à l'échelle, qui sont les étapes coûteuses sur une source non compressée."""
     s = get_settings()
-    return [s.mxl_gst_launch, "-q", "mxlsrc", f"video-flow-id={flow_id}", f"domain={path}", "!", "queue", "!",
-            "videoconvert", "!", "videoscale", "!", "video/x-raw,height=360,pixel-aspect-ratio=1/1", "!",
-            "x264enc", "speed-preset=ultrafast", "tune=zerolatency", "key-int-max=50", "bitrate=800", "!",
+    return [s.mxl_gst_launch, "-q", "mxlsrc", f"video-flow-id={flow_id}", f"domain={path}", "!",
+            "queue", "leaky=downstream", "max-size-buffers=3", "!",
+            "videorate", "drop-only=true", "!", f"video/x-raw,framerate={LIVE_FRAMERATE}", "!",
+            "videoconvert", "!", "videoscale", "!", f"video/x-raw,height={LIVE_HEIGHT},pixel-aspect-ratio=1/1", "!",
+            "x264enc", "speed-preset=ultrafast", "tune=zerolatency", f"key-int-max={LIVE_KEYINT}", f"bitrate={LIVE_BITRATE_KBPS}", "!",
             "h264parse", "config-interval=-1", "!", "mpegtsmux", "!", "fdsink", "fd=1", "sync=false"]
 
 
@@ -512,7 +522,7 @@ def live_hls_args(out_dir: str) -> list[str]:
     """FFmpeg : MPEG-TS sur l'entrée standard → HLS fMP4 (init.mp4 + segments de 2 s, liste « EVENT »)."""
     from mam import live
     return ["ffmpeg", "-nostdin", "-v", "error", "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0", "-c", "copy",
-            "-f", "hls", "-hls_time", str(live.SEGMENT_SECONDS), "-hls_playlist_type", "event",
+            "-f", "hls", "-hls_time", str(LIVE_SEGMENT_SECONDS), "-hls_playlist_type", "event",
             "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", live.INIT,
             "-hls_flags", "independent_segments+temp_file",
             "-hls_segment_filename", f"{out_dir}/seg_%05d.m4s", f"{out_dir}/{live.PLAYLIST}"]

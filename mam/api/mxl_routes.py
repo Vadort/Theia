@@ -231,7 +231,7 @@ def _keepalive(q: TaskQueue, sid: str, st: dict) -> None:
 def start_live(flow_id: str, db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
                admin: Annotated[Principal, Depends(require_admin)],
                domain: Annotated[str | None, Query(max_length=130, description="domaine (relatif, « / » : racine) ; défaut : domaine demandé")] = None) -> LiveOut:
-    """« Regarder en direct » : vraie vidéo du flux (H.264 360 lignes, sans son, quelques secondes de retard),
+    """« Regarder en direct » : vraie vidéo du flux, sans enregistrement (aperçu H.264 léger : 288 lignes, 12,5 i/s, sans son, quelques secondes de retard),
     produite par le service d'ingest tant qu'un lecteur la regarde (10 min au plus, 2 lectures simultanées au plus).
     Plusieurs écrans sur le même flux partagent la même lecture. 409 si le flux n'a pas d'écrivain."""
     if mxl._uuid(flow_id) != flow_id:

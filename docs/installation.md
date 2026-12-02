@@ -541,7 +541,7 @@ un autre domaine **sans redémarrage** (quelques secondes), « Revenir à … »
 **racine** reste une opération d'installation (`--mxl-domain`, puis recréation de api et ingest).
 
 Ensuite, tout se fait sur la page **MXL** (la page Ingest ne concerne que SRT) : choisir un flux (état, débit
-mesuré, « Regarder en direct » : vraie vidéo H.264 360 lignes sans son, à la demande), puis « Démarrer l'enregistrement » (flux audio, dossier, durée maximale, destination : stockage objet par défaut ou stockage SMB/NFS en lecture et écriture, comme l'ingest SRT) et
+mesuré, « Regarder en direct » : vraie vidéo H.264 288 lignes à 12,5 i/s sans son, à la demande), puis « Démarrer l'enregistrement » (flux audio, dossier, durée maximale, destination : stockage objet par défaut ou stockage SMB/NFS en lecture et écriture, comme l'ingest SRT) et
 « Arrêter » : le média est créé une fois le fichier finalisé et vérifié ; vidéo en direct pendant l'enregistrement
 (proxy en direct). Sans SDK dans l'image d'ingest : débit, aperçu et enregistrement indisponibles, avec la raison ;
 rien n'est simulé. Droits : administrateurs (contrôlés par l'API).

@@ -83,7 +83,7 @@ export const MXL_LIVE_TYPE = 'video/mp4; codecs="avc1.42E01F"';    // vidéo seu
 export function liveText(st) {
   switch (st.state) {
     case 'loading': return 'Démarrage de la lecture…';
-    case 'live': return `En direct${st.latency != null ? ` · retard d’environ ${Math.max(1, Math.round(st.latency))} s` : ''} · H.264 360 lignes, sans son`;
+    case 'live': return `En direct${st.latency != null ? ` · retard d’environ ${Math.max(1, Math.round(st.latency))} s` : ''} · aperçu léger (288 lignes, 12,5 i/s), sans son`;
     case 'waiting': return 'Démarrage : premiers segments dans quelques secondes…';
     case 'ended': return 'Lecture arrêtée.';
     case 'unsupported': return st.message || 'Ce navigateur ne sait pas lire cette vidéo en direct.';
@@ -625,7 +625,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
             : h('button', { type: 'button', class: 'btn btn-primary requires-online', id: 'mxl-watch', onclick: () => (recLive ? openLive(recLive) : watchFlow(f)) },
               'Regarder en direct')),
         h('p', { class: 'help' }, recLive ? 'Pendant l’enregistrement : vidéo du proxy en direct de l’enregistrement (H.264, avec le son).'
-          : 'Vraie vidéo du flux, encodée à la demande en H.264 360 lignes, sans son, avec quelques secondes de retard ; arrêtée à la fermeture du lecteur (10 min au plus).'));
+          : 'Vraie vidéo du flux, sans enregistrement : aperçu léger encodé à la demande (H.264 288 lignes, 12,5 i/s, sans son), premières images en quelques secondes ; arrêté à la fermeture du lecteur (10 min au plus).'));
 
     replace(detailHost,
       h('header', { class: 'mxl-detail-head' },

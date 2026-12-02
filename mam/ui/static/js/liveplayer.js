@@ -9,6 +9,7 @@ export const LIVE_TYPE = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
 const AHEAD_SECONDS = 30;
 const KEEP_BEHIND_SECONDS = 60;
 const POLL_MS = 2000;
+export const FIRST_WAIT_MS = 60000;   // attente maximale des premiers segments
 
 /** Liste HLS → { init, segments: [{ uri, duration, start }], ended, total }. URI résolues par l'appelant. */
 export function parsePlaylist(text) {
@@ -59,7 +60,7 @@ export function mediaSourceFor(win = globalThis, type = LIVE_TYPE) {
  * Renvoie { destroy(), goLive() }.
  */
 export function createLivePlayer({ video, playlistUrl, onStatus = () => {}, atLiveEdge = true, fetchImpl = globalThis.fetch.bind(globalThis),
-  type = LIVE_TYPE }) {
+  type = LIVE_TYPE, pollMs = POLL_MS, firstWaitMs = FIRST_WAIT_MS }) {
   const support = mediaSourceFor(globalThis, type);         // type : vidéo + audio (proxy en direct) ou vidéo seule (MXL)
   const abort = new AbortController();
   let stopped = false;
@@ -161,13 +162,13 @@ export function createLivePlayer({ video, playlistUrl, onStatus = () => {}, atLi
       onStatus({ state: 'waiting', message: err.message });
     }).finally(() => {
       if (stopped || replaced) return;
-      if (!playlist.ended) timer = setTimeout(loop, POLL_MS); else watchEnded();
+      if (!playlist.ended) timer = setTimeout(loop, pollMs); else watchEnded();
     });
   }
   // Après la fin de la liste : seuls les segments autour de la position de lecture sont chargés.
   function watchEnded() {
     if (stopped || ms.readyState !== 'open') return;
-    run(() => pump()).finally(() => { if (!stopped) timer = setTimeout(watchEnded, POLL_MS); });
+    run(() => pump()).finally(() => { if (!stopped) timer = setTimeout(watchEnded, pollMs); });
   }
 
   video.addEventListener('seeking', () => {
@@ -195,14 +196,23 @@ export function createLivePlayer({ video, playlistUrl, onStatus = () => {}, atLi
       return;
     }
     onStatus({ state: 'loading' });
-    run(() => refresh(true)).then(() => {
+    // Premiers segments : relus toutes les 2 s jusqu'à leur arrivée (une lecture à la demande met quelques secondes
+    // à les produire) ; abandon seulement après FIRST_WAIT_MS. Auparavant, deux essais seulement : le lecteur
+    // restait « en attente » pour toujours quand les segments arrivaient après 2 s.
+    const since = Date.now();
+    const first = () => run(() => refresh(true)).then(() => {
       video.play?.().catch(() => {});            // lecture automatique refusée : l'utilisateur lance la lecture
       loop();
     }, (err) => {
       if (stopped || err.name === 'AbortError') return;
-      onStatus({ state: err.status === 404 ? 'waiting' : 'error', message: err.message });
-      timer = setTimeout(() => { if (!stopped) run(() => refresh(true)).then(loop, () => {}); }, POLL_MS);
+      if (Date.now() - since >= firstWaitMs) {
+        onStatus({ state: 'error', message: `aucune image reçue après ${Math.round(firstWaitMs / 1000)} s (${err.message})` });
+        return;
+      }
+      onStatus({ state: err.status && err.status !== 404 ? 'error' : 'waiting', message: err.message });
+      timer = setTimeout(() => { if (!stopped) first(); }, pollMs);
     });
+    first();
   }, { once: true });
 
   return {

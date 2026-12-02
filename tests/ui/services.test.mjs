@@ -1121,7 +1121,7 @@ test('annuaire AD/LDAP : base DN proposée, type détecté, étapes, conseils ap
 test('MXL (bêta) : textes du lecteur en direct, type vidéo seule, lecteur paramétrable', async () => {
   const { liveText, MXL_LIVE_TYPE } = await import('../../mam/ui/static/js/views/mxl.js');
   assert.equal(MXL_LIVE_TYPE, 'video/mp4; codecs="avc1.42E01F"');           // pas de piste audio annoncée
-  assert.match(liveText({ state: 'live', latency: 6.4 }), /En direct · retard d’environ 6 s · H\.264 360 lignes, sans son/);
+  assert.match(liveText({ state: 'live', latency: 6.4 }), /En direct · retard d’environ 6 s · aperçu léger \(288 lignes, 12,5 i\/s\), sans son/);
   assert.match(liveText({ state: 'waiting' }), /premiers segments/);
   assert.equal(liveText({ state: 'ended' }), 'Lecture arrêtée.');
   assert.match(liveText({ state: 'error', message: 'x' }), /interrompue : x/);
@@ -1236,4 +1236,62 @@ test('MXL : informations des flux (cadence, latence, signal, tampon, filtres, gr
   assert.deepEqual(rows.map((r) => r[0]), ['Index de tête', 'Emplacement des données', 'Actif (SDK)', 'Champ inconnu']);
   assert.equal(rows[2][1], 'oui');
   assert.equal(rows[3][2], 'Champ inconnu');
+});
+
+// Faux navigateur minimal pour le lecteur du proxy en direct (Media Source Extensions).
+function fakeMse() {
+  const appended = [];
+  class FakeSb extends EventTarget { constructor() { super(); this.updating = false; this.mode = ''; }
+    appendBuffer(d) { appended.push(d); } remove() {} abort() {} }
+  class FakeMs extends EventTarget { constructor() { super(); this.readyState = 'open'; setTimeout(() => this.dispatchEvent(new Event('sourceopen')), 0); }
+    static isTypeSupported() { return true; } addSourceBuffer() { return new FakeSb(); } endOfStream() {} }
+  const video = Object.assign(new EventTarget(), { buffered: { length: 0 }, currentTime: 0, play: () => Promise.resolve(),
+    removeAttribute() {}, load() {} });
+  return { FakeMs, video, appended };
+}
+
+test('lecteur en direct : attend les premiers segments au-delà de deux essais (aperçu MXL à la demande)', async () => {
+  const { createLivePlayer } = await import('../../mam/ui/static/js/liveplayer.js');
+  const { FakeMs, video, appended } = fakeMse();
+  const saved = { MediaSource: globalThis.MediaSource, URL_c: URL.createObjectURL, URL_r: URL.revokeObjectURL, location: globalThis.location };
+  globalThis.MediaSource = FakeMs; URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => {};
+  globalThis.location = { href: 'http://theia.test/' };
+  let calls = 0;
+  const empty = '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n';
+  const ready = `${empty}#EXTINF:1.000,\nseg_00000.m4s\n`;
+  const fetchImpl = async (url) => {
+    if (url.includes('index.m3u8')) { calls += 1; return { ok: true, status: 200, text: async () => (calls >= 4 ? ready : empty) }; }
+    return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) };
+  };
+  const states = [];
+  const p = createLivePlayer({ video, playlistUrl: '/mxl/live/s/index.m3u8', fetchImpl, type: 'video/mp4', pollMs: 5, firstWaitMs: 5000,
+    onStatus: (st) => states.push(st.state) });
+  try {
+    for (let i = 0; i < 200 && !states.includes('live'); i += 1) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(calls >= 4, `liste relue ${calls} fois`);
+    assert.ok(states.includes('waiting') && states.includes('live'), states.join(','));   // attente puis direct
+    assert.equal(appended.length, 2);                                                    // init + premier segment
+  } finally {
+    p.destroy();
+    globalThis.MediaSource = saved.MediaSource; URL.createObjectURL = saved.URL_c; URL.revokeObjectURL = saved.URL_r; globalThis.location = saved.location;
+  }
+});
+
+test('lecteur en direct : abandon clair si aucune image après l’attente maximale', async () => {
+  const { createLivePlayer } = await import('../../mam/ui/static/js/liveplayer.js');
+  const { FakeMs, video } = fakeMse();
+  const saved = { MediaSource: globalThis.MediaSource, URL_c: URL.createObjectURL, URL_r: URL.revokeObjectURL, location: globalThis.location };
+  globalThis.MediaSource = FakeMs; URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => {};
+  globalThis.location = { href: 'http://theia.test/' };
+  const fetchImpl = async () => ({ ok: true, status: 200, text: async () => '#EXTM3U\n' });
+  let last = null;
+  const p = createLivePlayer({ video, playlistUrl: '/l/index.m3u8', fetchImpl, type: 'video/mp4', pollMs: 5, firstWaitMs: 60, onStatus: (st) => { last = st; } });
+  try {
+    for (let i = 0; i < 100 && last?.state !== 'error'; i += 1) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(last.state, 'error');
+    assert.match(last.message, /aucune image reçue après/);
+  } finally {
+    p.destroy();
+    globalThis.MediaSource = saved.MediaSource; URL.createObjectURL = saved.URL_c; URL.revokeObjectURL = saved.URL_r; globalThis.location = saved.location;
+  }
 });

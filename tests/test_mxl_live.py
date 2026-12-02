@@ -1,5 +1,5 @@
 """MXL (bêta) : « Regarder en direct » — vraie vidéo d'un flux produite à la demande par le service d'ingest
-(GStreamer mxlsrc → H.264 360 lignes → HLS fMP4), servie au lecteur du proxy en direct. Démarrage, partage, arrêt
+(GStreamer mxlsrc → aperçu H.264 288 lignes 12,5 i/s → HLS fMP4), servie au lecteur du proxy en direct. Démarrage, partage, arrêt
 (lecteur fermé, plus de spectateur, durée maximale), erreurs (SDK absent, écrivain arrêté), limite de 2 lectures,
 droits ; puis un essai réel avec le SDK."""
 import json
@@ -57,9 +57,12 @@ def active_flow(domain, label="Cam", kind="video"):
 def test_args_without_shell():
     a = mxl.live_feeder_args("/mxl/test", "5b0b5b0b-0000-4000-8000-000000000000")
     assert a[0].endswith("gst-launch-1.0") and "mxlsrc" in a and "domain=/mxl/test" in a and "x264enc" in a
-    assert "video/x-raw,height=360,pixel-aspect-ratio=1/1" in a and all(" " not in x for x in a)
+    assert "video/x-raw,height=288,pixel-aspect-ratio=1/1" in a and all(" " not in x for x in a)
+    assert "video/x-raw,framerate=25/2" in a and "leaky=downstream" in a and "key-int-max=13" in a   # aperçu léger
+    assert a.index("videorate") < a.index("videoconvert")             # images abandonnées avant la conversion coûteuse
     h = mxl.live_hls_args("/w/s")
     assert h[h.index("-hls_segment_type") + 1] == "fmp4" and h[-1] == "/w/s/live.m3u8" and "-an" not in h
+    assert h[h.index("-hls_time") + 1] == "1"                          # segments de 1 s : premières images plus tôt
 
 
 # --- API ---------------------------------------------------------------------------------------------------------------
@@ -238,7 +241,7 @@ def _real_ok() -> bool:
 @pytest.mark.skipif(not _real_ok(), reason=f"image {MXL_IMAGE}, Docker ou FFmpeg absents")
 def test_real_live_preview_is_h264_video(ctx, tmp_path, monkeypatch):
     """Écrivain réel (mxl-test-source, 1080p25) → lecture en direct (GStreamer mxlsrc dans l'image MXL, FFmpeg) →
-    segments publiés : vidéo H.264 360 lignes, ~25 i/s, plusieurs secondes continues."""
+    segments publiés : vidéo H.264 288 lignes, 12,5 i/s, plusieurs secondes continues, premiers segments rapides."""
     client, storage, Session, queue = ctx
     dom = tempfile.mkdtemp(prefix="mam-mxl-live-", dir=str(tmp_path))
     os.chmod(dom, 0o777)
@@ -262,22 +265,27 @@ def test_real_live_preview_is_h264_video(ctx, tmp_path, monkeypatch):
         monkeypatch.setattr(mxl, "capabilities", lambda *a, **k: {"available": True, "reason": None})
         sid = uuid.uuid4().hex
         queue.r.set(mxl.LIVE_WANT + vid, json.dumps({"session": sid, "path": dom}), ex=60)
-        deadline = time.time() + 40
-        st = {}
+        t0 = time.time()
+        deadline = t0 + 40
+        st, first = {}, None
         while time.time() < deadline:
             rec._mxl_live_tick(mxl)
             st = json.loads(queue.r.get(mxl.LIVE_STATE + sid) or "{}")
+            if first is None and st.get("durations"):
+                first = time.time() - t0
             if len(st.get("durations") or []) >= 4:
                 break
             time.sleep(1)
         assert st.get("state") == "live" and len(st["durations"]) >= 4, st
+        print(f"premier segment publié {first:.1f} s après la demande")
+        assert first is not None and first <= 8, first             # premières images en quelques secondes
         whole = tmp_path / "whole.mp4"
         whole.write_bytes(storage.objects[mxl.live_key(sid, live.INIT)][0]
                           + b"".join(storage.objects[mxl.live_key(sid, f"seg_{i:05d}.m4s")][0] for i in range(len(st["durations"]))))
         info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,height,r_frame_rate:format=duration",
                                           "-of", "json", str(whole)], capture_output=True, text=True).stdout)
         v = info["streams"][0]
-        assert (v["codec_name"], v["height"], v["r_frame_rate"]) == ("h264", 360, "25/1") and float(info["format"]["duration"]) >= 7
+        assert (v["codec_name"], v["height"], v["r_frame_rate"]) == ("h264", 288, "25/2") and float(info["format"]["duration"]) >= 3.5
         queue.r.delete(mxl.LIVE_WANT + vid)
         rec._mxl_live_tick(mxl)
         assert json.loads(queue.r.get(mxl.LIVE_STATE + sid))["state"] == "ended"
