@@ -231,6 +231,13 @@ docker info >/dev/null 2>&1 || die "Docker ne répond pas : démon arrêté, ou 
 DV=$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo 0)
 [ "${DV%%.*}" -ge 26 ] 2>/dev/null || die "Docker Engine ≥ 26 requis : montage d'un sous-dossier de volume dans les conteneurs FFmpeg (trouvé : $DV)."
 ok "Docker Engine $DV"
+# Après un reboot, les services (restart: unless-stopped) ne repartent que si le démon Docker démarre au boot.
+SYSTEMCTL=${MAM_INSTALL_SYSTEMCTL:-systemctl}   # variable réservée aux tests du script
+if command -v "$SYSTEMCTL" >/dev/null && [ -d /run/systemd/system ] || [ -n "${MAM_INSTALL_SYSTEMCTL:-}" ]; then
+  if [ "$("$SYSTEMCTL" is-enabled docker 2>/dev/null)" = enabled ]; then ok "Docker démarré au boot (le MAM repart après un redémarrage du serveur)"
+  else warn "Docker n'est pas activé au démarrage : le MAM ne repartira pas après un redémarrage du serveur (sudo systemctl enable docker)."
+       MANUAL+=("Démarrage automatique : « sudo systemctl enable docker » pour que le MAM reparte après un redémarrage du serveur (README, « Redémarrage du serveur »)."); fi
+fi
 CV=$(docker compose version --short 2>/dev/null || true)
 [ -n "$CV" ] || die "Docker Compose v2 absent (paquet docker-compose-plugin)."
 ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }

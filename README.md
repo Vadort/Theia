@@ -120,6 +120,14 @@ docker compose logs -f indexer transcoder
 
 Capacité FFmpeg totale = nombre de conteneurs × `FFMPEG_CONCURRENCY`. Prévoir environ `FFMPEG_CONCURRENCY × FFMPEG_THREADS` CPU par conteneur. Les tâches en cours au moment d'un arrêt sont reprises par la file après `TASK_VISIBILITY_TIMEOUT`.
 
+### Redémarrage du serveur
+
+Aucun script de reboot n'est nécessaire : tous les services ont `restart: unless-stopped` (Swarm : `restart_policy`), et Docker les relance au démarrage s'il est lui-même activé au boot (`sudo systemctl enable docker`, vérifié par `scripts/install.sh`). Un service arrêté volontairement (`docker compose stop`) reste arrêté.
+
+Au redémarrage, les services lancés avant PostgreSQL/Redis échouent puis sont relancés par Docker jusqu'à ce que leurs dépendances répondent (1 à 2 min) ; le lanceur FFmpeg supprime les conteneurs de jobs restants et les jobs interrompus sont repris par la file ; `storage-mounter` remonte les stockages SMB/NFS, puis ils sont réconciliés. Le domaine MXL (`/dev/shm/mxl`, en mémoire) est vidé à chaque reboot et recréé par Docker.
+
+Vérification après un reboot : `docker compose ps` (tous `running`, `healthy` pour ceux qui ont un healthcheck) et `curl -fsS http://IP_DU_SERVEUR:8000/ready`.
+
 ## API
 
 ### Documentation de l'API (Swagger UI / OpenAPI)

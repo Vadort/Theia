@@ -1,5 +1,6 @@
 services:
   postgres:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     image: postgres:16-alpine
     env_file: .env
     # Cache : valeurs par défaut de PostgreSQL, ajustées par scripts/install.sh --pg-memory (1/4 et 3/4 de la limite).
@@ -13,6 +14,7 @@ services:
     mem_limit: ${POSTGRES_MEMORY:-512m}   # test de charge : 70 Mio au plus (scripts/loadtest/RESULTS.md)
 
   redis:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     image: redis:7-alpine
     # Files de tâches persistantes (AOF) ; pas d'éviction silencieuse.
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
@@ -25,6 +27,7 @@ services:
     mem_limit: ${REDIS_MEMORY:-384m}      # REDIS_MAXMEMORY (256 Mo) + réécriture de l'AOF
 
   minio:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     # minio/minio a été retiré de Docker Hub et de quay.io : image Chainguard (non root, uid 65532), épinglée par digest
     image: cgr.dev/chainguard/minio@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059  # MinIO RELEASE.2026-11-23T00-10-37Z
     command: server /data --console-address ":9001"
@@ -36,6 +39,7 @@ services:
     mem_limit: ${MINIO_MEMORY:-768m}      # test de charge : 373 Mio au plus
 
   elasticsearch:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
     environment:
       discovery.type: single-node
@@ -53,6 +57,7 @@ services:
       retries: 30
 
   api:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     build: {context: ., target: runtime}
     env_file: .env
     # Plusieurs processus (API_WORKERS) : au test de charge, un seul processus montait à 100 % d'un cœur.
@@ -81,6 +86,7 @@ services:
       minio: {condition: service_started}
 
   indexer:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     build: {context: ., target: media}
     env_file: .env
     command: python -m mam.indexer.worker
@@ -98,6 +104,7 @@ services:
 
   # Synchronisation PostgreSQL (outbox) → Elasticsearch.
   search-sync:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     build: {context: ., target: runtime}
     env_file: .env
     command: python -m mam.search.worker
@@ -111,6 +118,7 @@ services:
   # Worker FFmpeg (vignettes, proxys). Sans port ni état local : se met à l'échelle avec
   #   docker compose up -d --scale transcoder=N
   transcoder:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     build: {context: ., target: media}
     env_file: .env
     command: python -m mam.transcoder.worker
@@ -138,6 +146,7 @@ services:
   # FFmpeg »), protégée par LAUNCHER_TOKEN, non publiée hors du réseau Compose. Il construit lui-même
   # des conteneurs restreints : image fixe, sans réseau, non root, lecture seule, sans capacités, limites.
   ffmpeg-launcher:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     build: {context: ., target: runtime}
     command: uvicorn mam.launcher.main:app --host 0.0.0.0 --port 8090 --no-access-log
     environment:
@@ -184,6 +193,7 @@ services:
   # Ports publiés sur 127.0.0.1 par défaut : les ouvrir au réseau (INGEST_BIND=0.0.0.0) est une décision
   # d'exploitation (pare-feu), à prendre explicitement.
   ingest:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     build: {context: ., target: media}
     env_file: .env
     command: python -m mam.ingest.recorder
@@ -210,6 +220,7 @@ services:
   # interne réduite au dépôt des identifiants SMB (MOUNTER_TOKEN), gardés dans son volume privé.
   # Les montages sont créés sous STORAGE_HOST_ROOT (propagation rshared) et vus par les autres services.
   storage-mounter:
+    restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (README « Redémarrage »)
     build: {context: ., target: mounter}
     env_file: .env
     environment:

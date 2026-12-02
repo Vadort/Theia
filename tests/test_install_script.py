@@ -737,3 +737,25 @@ def test_swarm_guards(repo, tmp_path, extra, args, why):
 def test_compose_option_skips_swarm_question(repo, tmp_path):
     r = run_swarm(repo, tmp_path, "--compose", "--no-start", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0 and "installation Compose demandée (--compose)" in r.stdout
+
+
+def fake_systemctl(tmp_path, state):
+    f = tmp_path / "fake-systemctl"
+    f.write_text(f"#!/usr/bin/env bash\n[ \"$1 $2\" = 'is-enabled docker' ] && echo {state}\n")
+    f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    return str(f)
+
+
+@pytest.mark.parametrize("state, enabled", [("enabled", True), ("disabled", False)])
+def test_docker_boot_start_checked(repo, tmp_path, state, enabled):
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"),
+            MAM_INSTALL_SYSTEMCTL=fake_systemctl(tmp_path, state))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert ("Docker démarré au boot" in r.stdout) is enabled
+    assert ("ne repartira pas après un redémarrage" in r.stdout) is not enabled
+
+
+def test_core_services_restart_after_reboot():
+    import yaml
+    services = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]
+    assert {n for n, s in services.items() if s.get("restart") != "unless-stopped"} == set()
