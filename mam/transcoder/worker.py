@@ -88,6 +88,9 @@ class Transcoder:
         self.live_idle_seconds = live_idle_seconds
         self.live_poll_seconds = live_poll_seconds
         self.live_start_timeout = max(60, 3 * live_idle_seconds)   # attente des premières données reçues
+        # Fin d'ingest : le job du proxy en direct s'arrête après live_idle_seconds sans donnée ; le proxy définitif
+        # l'attend au plus ce délai pour pouvoir le réutiliser (sinon : calcul habituel).
+        self.live_reuse_wait = 2 * live_idle_seconds + 30
 
     def handle(self, task: Task) -> None:
         """Traite une tâche et la confirme ou la signale en échec. Ne lève pas d'exception métier."""
@@ -144,9 +147,13 @@ class Transcoder:
                 with self.workspace() as work:
                     src = os.path.join(work, "source")
                     dst = os.path.join(work, f"{kind.value}.{ext}")
-                    with open(src, "wb") as f:
-                        self.storage.download(asset.storage_key, f)
-                    self._render(kind, src, dst, media_kind, asset.duration_seconds, deriv.id)
+                    # Ingest en direct : le proxy produit pendant la réception (mêmes réglages H.264 / AAC) est
+                    # réassemblé sans réencodage et validé ; sinon (ou s'il est invalide), calcul habituel.
+                    reused = kind is DerivativeKind.PROXY and self._reuse_live_proxy(asset, deriv.id, dst, work)
+                    if not reused:
+                        with open(src, "wb") as f:
+                            self.storage.download(asset.storage_key, f)
+                        self._render(kind, src, dst, media_kind, asset.duration_seconds, deriv.id)
                     size = os.path.getsize(dst)
                     width, height = (self._proxy_dimensions(dst, asset.duration_seconds) if kind is DerivativeKind.PROXY
                                      else self._dimensions(dst))
@@ -307,6 +314,72 @@ class Transcoder:
             metrics.FFMPEG_RUNNING.labels(kind).dec()
             metrics.FFMPEG_JOBS.labels(kind, outcome).inc()
             metrics.FFMPEG_DURATION.labels(kind).observe(time.monotonic() - started)
+
+    def _reuse_live_proxy(self, asset: Asset, deriv_id: uuid.UUID, dst: str, work: str) -> bool:
+        """Réutilise le proxy en cours de création d'un ingest en direct comme proxy définitif, sans réencodage.
+
+        Le proxy en direct est produit avec les réglages du proxy définitif (H.264 High 4:2:0, CRF, preset,
+        hauteur, AAC stéréo : mam.live.live_args) ; seul le conteneur diffère (HLS à segments fMP4). Ses segments
+        publiés sont réassemblés en un MP4 « faststart » (FFmpeg, copie des flux, conteneur dédié comme tout job),
+        puis validés comme un proxy calculé (lisible dans un navigateur, durée de la source). Renvoie False — et
+        le calcul habituel a lieu — s'il n'y a pas de proxy en direct terminé, ou s'il est invalide. Rien n'est
+        supprimé ici : les segments ne le sont qu'une fois le proxy définitif enregistré (prêt)."""
+        with self.session_factory() as db:
+            rec = db.scalars(select(IngestRecording).where(IngestRecording.asset_id == asset.id)
+                             .order_by(IngestRecording.started_at.desc()).limit(1)).first()
+        if rec is None or rec.live_status is None:
+            return False                                       # pas un ingest avec proxy en direct
+        rid = rec.id
+        deadline = time.monotonic() + self.live_reuse_wait
+        while rec.live_status in live.ACTIVE and time.monotonic() < deadline:   # job live en train de finir
+            time.sleep(min(1.0, self.live_poll_seconds))
+            with self.session_factory() as db:
+                rec = db.get(IngestRecording, rid)
+            if rec is None:
+                return False
+
+        def recompute(reason: str) -> bool:
+            log.info("proxy recalculé depuis le média final : %s", reason,
+                     extra={"event": "proxy_recomputed", "asset_id": str(asset.id), "recording_id": str(rid), "reason": reason})
+            for path in (dst, os.path.join(work, "live.mp4")):
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+            return False
+
+        segments = list(rec.live_segments or [])
+        if rec.live_status != "complete":
+            return recompute(f"proxy en direct {rec.live_status or 'absent'}" + (f" ({rec.live_error})" if rec.live_error else ""))
+        if not segments:
+            return recompute("proxy en direct sans segment")
+        joined = os.path.join(work, "live.mp4")
+        try:
+            with open(joined, "wb") as f:                      # init + segments = MP4 fragmenté
+                for key in [live.init_key(rid), *[live.segment_key(rid, i) for i in range(len(segments))]]:
+                    self.storage.download(key, f)
+            self._ff("proxy_reuse", ["-i", joined, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+                                     "-movflags", "+faststart", "-write_tmcd", "0", "-f", "mp4", dst], self.timeout)
+            if not _non_empty(dst):
+                raise PermanentError("réassemblage vide")
+            self._proxy_dimensions(dst, asset.duration_seconds)       # lisible, complet (durée de la source)
+        except (PermanentError, FFmpegError, FFmpegTimeout, LauncherError, OSError) as exc:
+            return recompute(f"proxy en direct inutilisable : {' '.join(str(exc).split())[:300]}")
+        except Exception as exc:                               # stockage objet injoignable…
+            return recompute(f"segments du proxy en direct illisibles : {type(exc).__name__}")
+        finally:
+            try:
+                os.remove(joined)
+            except FileNotFoundError:
+                pass
+        total = sum(segments)
+        self._set_encoder(deriv_id, {"mode": "live", "label": "proxy en direct réutilisé (sans réencodage)",
+                                     "reason": f"{len(segments)} segments, {total:.1f} s, validés (lisible, durée de la source)"})
+        log.info("proxy en direct réutilisé : aucun second encodage",
+                 extra={"event": "proxy_reused_from_live", "asset_id": str(asset.id), "recording_id": str(rid),
+                        "segments": len(segments), "duration_seconds": round(total, 1)})
+        metrics.FFMPEG_JOBS.labels("proxy_reuse", "reused").inc()
+        return True
 
     # --- Proxy en cours de création (ingest en direct) -----------------------------------------------
     def process_live(self, recording_id: str) -> None:

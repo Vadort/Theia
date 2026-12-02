@@ -14,8 +14,10 @@ fois stables).
 
 Limites : retard d'environ 6 à 10 s sur le direct (segments de 2 s + envoi + interrogation) ; lecture par
 Media Source Extensions (Chrome, Edge, Firefox, Safari macOS, Safari iOS ≥ 17.1 via ManagedMediaSource).
-Le proxy en direct est provisoire : le proxy MP4 définitif est produit après l'enregistrement, puis les
-segments sont supprimés.
+À la fin de l'enregistrement, le proxy en direct devient le proxy définitif sans second encodage : ses segments
+sont réassemblés en MP4 « faststart » (copie des flux) et validés (lisible dans un navigateur, durée de la
+source) par le transcoder (Transcoder._reuse_live_proxy) ; s'il est absent, interrompu, incomplet ou invalide, le
+proxy est calculé comme pour un dépôt. Les segments ne sont supprimés qu'une fois le proxy définitif prêt.
 """
 import math
 import re

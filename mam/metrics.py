@@ -78,7 +78,7 @@ _lock = threading.Lock()
 # au lieu de 0 tant que rien ne s'était produit.
 TASK_TYPES = {"index": ("index",), "derive": ("thumbnail", "proxy", "pivot", "live"), "search": ("sync",)}
 SERVICE_QUEUES = {"indexer": ("index",), "transcoder": ("derive",), "search-sync": ("search",)}
-FFMPEG_KINDS = ("thumbnail", "proxy", "pivot", "live")
+FFMPEG_KINDS = ("thumbnail", "proxy", "pivot", "live", "proxy_reuse")
 
 
 def prime(service: str) -> None:
