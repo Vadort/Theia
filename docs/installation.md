@@ -120,6 +120,10 @@ Options (validées ; aucune n'accepte de secret) :
 | `--es-heap TAILLE` | `512m` | tas Java d'Elasticsearch (`ES_JAVA_OPTS`), ex. `4g` (31 Go au plus) ; limite du conteneur : le double (`ES_MEMORY`) |
 | `--pg-memory TAILLE` | `512m` | limite mémoire de PostgreSQL (`POSTGRES_MEMORY`) ; cache réglé en conséquence : `shared_buffers` = 1/4, `effective_cache_size` = 3/4 |
 | `--minio-memory TAILLE` | `768m` | limite mémoire de MinIO (`MINIO_MEMORY`) |
+| `--swarm` | proposé si un cluster Swarm est détecté | installe Theia en **mode Docker Swarm avec réplicas** (nœud manager) : étiquettes de placement (nœud unique : automatiques), `deploy/swarm/mam.env`, réglages du cluster dans `deploy/swarm/local.override.env` (non versionné), images, secrets Swarm (repris du `.env` d'une installation Compose existante), déploiement, montage SMB/NFS, vérification. Sans `--swarm` : question en interactif ; avec `--yes`, reste en Compose (jamais de bascule silencieuse). Refusé si la pile Compose tourne encore (migration : docs/deployment.md, chapitre 6). Ingest MXL non pris en charge en Swarm |
+| `--compose` | — | reste en Compose même si un cluster Swarm est détecté |
+| `--replicas N` | `2` | Swarm : réplicas de l'API (1 à 8), répartis par le maillage de routage ; chacun avec `--api-workers` processus |
+| `--worker-replicas N` | `1` | Swarm : réplicas de l'indexer et du transcoder (1 à 4) ; la limite des conteneurs FFmpeg reste globale |
 | `--ingest-bind ADRESSE` | `127.0.0.1` | écoute SRT (`INGEST_BIND`) ; `0.0.0.0` pour recevoir du réseau |
 | `--ingest-ports MIN-MAX` | `9000-9003` | plage UDP SRT (`INGEST_PORT_MIN`/`MAX`) |
 | `--public-host HÔTE` | vide (détection automatique) | adresse affichée aux émetteurs SRT (`INGEST_PUBLIC_HOST`) ; avertissement si l'IP renseignée n'est pas celle de la machine |

@@ -18,3 +18,4 @@ CLAUDE.md
 # Résultats des tests de charge (CSV/JSON locaux, jamais versionnés)
 loadtest-results/
 loadtest-results-prod/
+deploy/swarm/*.override.env

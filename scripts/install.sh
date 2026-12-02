@@ -41,6 +41,13 @@
 #   --no-mxl                 désactive l'ingest MXL (choix mémorisé)
 #   --with-logs, --with-monitoring, --with-swagger, --with-gpu
 #                            réactivent un composant désactivé lors d'une exécution précédente
+#   --swarm                  cluster Docker Swarm détecté (nœud manager) : installe Theia en mode Swarm, avec réplicas
+#                            (scripts/swarm.sh : images, secrets, pile « mam », montage, vérification). Sans cette
+#                            option, le script le propose en interactif ; avec --yes, il reste en Compose.
+#   --compose                reste en Docker Compose même si un cluster Swarm est détecté (sans question)
+#   --replicas N             Swarm : réplicas de l'API, 1 à 8 (défaut 2 ; répartis par le maillage de routage)
+#   --worker-replicas N      Swarm : réplicas de l'indexer et du transcoder, 1 à 4 (défaut 1 ; la limite FFmpeg
+#                            reste globale)
 #   --no-build               ne reconstruit pas les images (relance seule)
 #   --no-start               prépare la configuration sans démarrer la pile
 #   -y, --yes                pas de question (exécution automatisée)
@@ -79,6 +86,7 @@ MANUAL=()
 API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT=
+MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT=
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
@@ -95,6 +103,10 @@ while [ $# -gt 0 ]; do
     --env) need_arg "$@"; MAM_ENV_OPT=$2; shift ;;
     --ffmpeg-max) need_arg "$@"; FFMPEG_MAX=$2; shift ;;
     --profile) need_arg "$@"; PROFILE=$2; shift ;;
+    --swarm) MODE_OPT=swarm ;;
+    --compose) MODE_OPT=compose ;;
+    --replicas) need_arg "$@"; REPLICAS_OPT=$2; shift ;;
+    --worker-replicas) need_arg "$@"; WORKER_REPLICAS_OPT=$2; shift ;;
     --api-workers) need_arg "$@"; API_WORKERS_OPT=$2; shift ;;
     --api-memory) need_arg "$@"; API_MEMORY_OPT=$2; shift ;;
     --es-heap) need_arg "$@"; ES_HEAP_OPT=$2; shift ;;
@@ -162,6 +174,8 @@ check_size --minio-memory "$MINIO_MEMORY_OPT" 256 65536
 [ -z "$API_WORKERS_OPT" ] || { [[ "$API_WORKERS_OPT" =~ ^[0-9]{1,2}$ ]] && [ "$API_WORKERS_OPT" -ge 1 ] && [ "$API_WORKERS_OPT" -le 16 ]; } \
   || die "--api-workers : 1 à 16"
 [ -z "$FFMPEG_MAX" ] || { [[ "$FFMPEG_MAX" =~ ^[1-8]$ ]] || die "--ffmpeg-max : 1 à 8 (limite absolue : 8 conteneurs)"; }
+[ -z "$REPLICAS_OPT" ] || [[ "$REPLICAS_OPT" =~ ^[1-8]$ ]] || die "--replicas : 1 à 8"
+[ -z "$WORKER_REPLICAS_OPT" ] || [[ "$WORKER_REPLICAS_OPT" =~ ^[1-4]$ ]] || die "--worker-replicas : 1 à 4"
 [ -z "$MAM_ENV_OPT" ] || [[ "$MAM_ENV_OPT" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "--env : nom simple attendu (ex. production)"
 [ -z "$STORAGE_ROOT" ] || [[ "$STORAGE_ROOT" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--storage-root : chemin absolu sans espace ni caractère spécial"
 [ -z "$PUBLIC_HOST" ] || [[ "$PUBLIC_HOST" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || die "--public-host : IP ou nom d'hôte attendu"
@@ -347,9 +361,102 @@ else
 fi
 
 
+# --- Docker Swarm : détection et proposition du mode réplicas ----------------------------------------------
+# Jamais de bascule silencieuse : --swarm, ou accord en interactif. Avec --yes sans --swarm : Compose.
+read -r SW_STATE SW_MANAGER SW_NODES <<< "$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{.Swarm.Nodes}}' 2>/dev/null || echo "inactive false 0")"
+MODE=compose
+if [ "$SW_STATE" = active ]; then
+  if [ "$SW_MANAGER" != true ]; then
+    [ "$MODE_OPT" = swarm ] && die "ce nœud Swarm n'est pas un manager : lancer l'installation sur un nœud manager."
+    info "nœud worker d'un cluster Swarm : installation Compose (le mode Swarm se lance depuis un nœud manager)."
+  elif [ "$MODE_OPT" = swarm ]; then MODE=swarm
+  elif [ "$MODE_OPT" = compose ]; then info "cluster Swarm détecté ($SW_NODES nœud(s)) : installation Compose demandée (--compose)."
+  elif docker stack ls --format '{{.Name}}' 2>/dev/null | grep -qx mam; then
+    die "la pile Swarm « mam » est déjà déployée : relancer avec --swarm pour la mettre à jour (ou --compose après scripts/swarm.sh rm)."
+  elif [ "$CHECK_ONLY" = 1 ]; then
+    info "cluster Swarm détecté ($SW_NODES nœud(s), manager) : --swarm pour installer Theia en mode Swarm avec réplicas."
+  elif [ "$YES" = 1 ] || [ ! -t 0 ]; then
+    warn "cluster Swarm détecté ($SW_NODES nœud(s)) : installation Compose. Pour des réplicas (API répartie par le maillage de routage), relancer avec --swarm."
+  else
+    printf '\n  Cluster Docker Swarm détecté (%s nœud(s), ce nœud est manager).\n' "$SW_NODES"
+    printf '  Mode Swarm : API en %s réplicas répartis par le maillage de routage, mises à jour sans coupure,\n' "${REPLICAS_OPT:-2}"
+    printf '  secrets Swarm. Mode Compose : une instance de chaque service sur ce serveur.\n'
+    r=""; read -r -p "  ?     Installer Theia en mode Swarm avec réplicas ? [o/N] " r
+    [[ "$r" =~ ^[oOyY] ]] && MODE=swarm
+  fi
+elif [ "$MODE_OPT" = swarm ]; then
+  die "--swarm : aucun cluster Swarm actif sur ce nœud (docker swarm init, puis docs/deployment.md)."
+fi
+
 if [ "$CHECK_ONLY" = 1 ]; then
   printf '\nPrérequis vérifiés (%d avertissement(s)). Aucune modification faite.\n' "${#WARNINGS[@]}"; exit 0
 fi
+
+swarm_install() {
+  local env_file=deploy/swarm/local.override.env sw="scripts/swarm.sh"
+  step "Installation en mode Docker Swarm (pile « mam », réplicas)"
+  # Données Compose en service : la migration (sauvegarde, arrêt) est une décision explicite, jamais automatique.
+  if docker ps -q --filter label=com.docker.compose.project=mam | grep -q .; then
+    die "la pile Compose « mam » tourne encore. Migration (docs/deployment.md, chapitre 6) : scripts/backup.sh --with-media, \
+puis docker compose down (sans -v : volumes conservés), puis relancer scripts/install.sh --swarm (secrets repris du .env)."
+  fi
+  # Placement : nœud « data » (PostgreSQL, MinIO…) et nœud « média » (API, workers, ingest).
+  local data media
+  data=$(docker node ls -q --filter node.label=mam.data=true 2>/dev/null | grep -c . || true)
+  media=$(docker node ls -q --filter node.label=mam.media=true 2>/dev/null | grep -c . || true)
+  if [ "${data:-0}" = 0 ] || [ "${media:-0}" = 0 ]; then
+    if [ "${SW_NODES:-0}" -le 1 ]; then
+      "$sw" label "$(docker node inspect self --format '{{.Description.Hostname}}')" data media
+      ok "nœud unique étiqueté data et média"
+    else
+      die "cluster de $SW_NODES nœuds : choisir le nœud des données et le nœud média, puis relancer :
+  scripts/swarm.sh label <NŒUD_DATA> data ; scripts/swarm.sh label <NŒUD_MÉDIA> media
+  (nœuds : $(docker node ls --format '{{.Hostname}}' | tr '\n' ' '))"
+    fi
+  else ok "étiquettes de placement présentes (data : $data, média : $media)"; fi
+  [ -f deploy/swarm/mam.env ] || { cp deploy/swarm/mam.env.example deploy/swarm/mam.env; ok "deploy/swarm/mam.env créé (réglages non secrets)"; }
+  # Réglages du cluster : réplicas, capacité, port (lus par scripts/swarm.sh après local.env).
+  local workers=${API_WORKERS_OPT:-2} amem
+  amem=${API_MEMORY_OPT:-$(( workers * 512 > 1024 ? workers * 512 : 1024 ))m}
+  {
+    echo "# Écrit par scripts/install.sh --swarm ($(date -u +%F)) ; relancer le script pour modifier."
+    echo "MAM_ENV=${MAM_ENV_OPT:-production}"
+    echo "MAM_HTTP_PORT=${API_PORT:-8000}"
+    echo "MAM_STORAGE_ROOT=${STORAGE_ROOT:-/srv/mam/storages}"
+    echo "DOCKER_GID=$SOCK_GID"
+    echo "API_REPLICAS=${REPLICAS_OPT:-2}"
+    echo "INDEXER_REPLICAS=${WORKER_REPLICAS_OPT:-1}"
+    echo "TRANSCODER_REPLICAS=${WORKER_REPLICAS_OPT:-1}"
+    echo "API_WORKERS=$workers"
+    echo "API_MEMORY=${amem,,}"
+    echo "FFMPEG_MAX_CONTAINERS=${FFMPEG_MAX:-4}"
+    if [ -n "$ES_HEAP_OPT" ]; then local h; h=$(size_mb "$ES_HEAP_OPT")
+      echo "ES_JAVA_OPTS=\"-Xms${h}m -Xmx${h}m\""; echo "ES_MEMORY=$((h * 2 > h + 512 ? h * 2 : h + 512))m"; fi
+    if [ -n "$PG_MEMORY_OPT" ]; then local pm; pm=$(size_mb "$PG_MEMORY_OPT")
+      echo "POSTGRES_MEMORY=${pm}m"; echo "POSTGRES_SHARED_BUFFERS=$((pm / 4))MB"; echo "POSTGRES_EFFECTIVE_CACHE_SIZE=$((pm * 3 / 4))MB"; fi
+    [ -z "$MINIO_MEMORY_OPT" ] || echo "MINIO_MEMORY=${MINIO_MEMORY_OPT,,}"
+  } > "$env_file"
+  ok "réglages du cluster : $env_file (API ${REPLICAS_OPT:-2} réplica(s) × $workers processus, workers ${WORKER_REPLICAS_OPT:-1}, FFmpeg ≤ ${FFMPEG_MAX:-4})"
+  [ "$MXL_OPT" = off ] || info "ingest MXL : non pris en charge par la pile Swarm (l'ingest SRT l'est) ; MXL : installation Compose."
+  if [ "$BUILD" = 1 ]; then step "Images (scripts/swarm.sh build)"; "$sw" build || die "construction des images en échec"; fi
+  step "Secrets Swarm"
+  # Installation Compose antérieure : mêmes secrets que ses données (volumes mam_* repris tels quels).
+  if [ -f "$ENV_FILE" ]; then "$sw" secrets --from-env "$ENV_FILE"; else "$sw" secrets; fi \
+    || die "création des secrets en échec (droits : sudo -E scripts/install.sh --swarm)"
+  if [ "$START" = 0 ]; then printf '\nConfiguration Swarm prête (--no-start) : scripts/swarm.sh deploy local\n'; exit 0; fi
+  local args=(); [ "$WITH_LOGS" = 0 ] && args+=(--no-logs); [ "$WITH_MON" = 0 ] && args+=(--no-monitoring)
+  step "Déploiement de la pile « mam »"
+  "$sw" deploy local "${args[@]}" || die "déploiement en échec : scripts/swarm.sh status"
+  "$sw" mounter || warn "montage SMB/NFS non démarré : sudo -E scripts/swarm.sh secrets, puis scripts/swarm.sh mounter (nœud média)."
+  if [ "$WITH_MON" = 1 ] || [ "$WITH_LOGS" = 1 ]; then "$sw" setup || warn "comptes de supervision non créés : scripts/swarm.sh setup"; fi
+  step "Vérification"
+  "$sw" verify "http://127.0.0.1:${API_PORT:-8000}" || warn "vérification incomplète : scripts/swarm.sh status"
+  printf '\nTheia en mode Swarm : http://<IP d'\''un nœud>:%s (maillage de routage, %s réplica(s) de l'\''API).\n' "${API_PORT:-8000}" "${REPLICAS_OPT:-2}"
+  printf 'Réplicas : docker service scale mam_api=N (ou relancer avec --replicas N). Retour à Compose : scripts/swarm.sh rm, puis scripts/install.sh --compose.\n'
+  [ "${#WARNINGS[@]}" = 0 ] || printf '%d avertissement(s) ci-dessus.\n' "${#WARNINGS[@]}"
+  exit 0
+}
+[ "$MODE" = swarm ] && swarm_install
 
 # =========================================================================================================
 step "Configuration (.env, secrets)"

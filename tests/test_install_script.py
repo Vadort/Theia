@@ -14,13 +14,18 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 REAL_DOCKER = shutil.which("docker")
-FILES = ["scripts/install.sh", "docker-compose.yml", "docker-compose.logs.yml",
+FILES = ["scripts/install.sh", "scripts/swarm.sh", "docker-compose.yml", "docker-compose.logs.yml",
          "docker-compose.monitoring.yml", "docker-compose.mxl.yml", ".env.example", "Dockerfile"]
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
   *Runtimes*) if [ -f "$FAKE_STATE/runtime" ]; then echo '{"nvidia":{},"runc":{}}'; else echo '{"runc":{}}'; fi; exit 0 ;;
+  *Swarm.LocalNodeState*) echo "${FAKE_SWARM:-inactive false 0}"; exit 0 ;;
+  "stack ls"*) [ -n "${FAKE_STACK:-}" ] && echo mam; exit 0 ;;
+  "node inspect self"*) echo node1; exit 0 ;;
+  "service ps "*) echo "Complete 1 second ago"; exit 0 ;;
+  "ps -q --filter label=com.docker.compose.project=mam") [ -n "${FAKE_COMPOSE_UP:-}" ] && echo abc123; exit 0 ;;
 esac
 case "$1 $2" in
   "info "*|"info") [ "$1" = info ] && { [ "${2:-}" = --format ] && echo /var/lib/docker; exit 0; } ;;
@@ -45,7 +50,7 @@ def repo(tmp_path):
     for f in FILES:
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / f, root / f)
-    for d in ("deploy/logs", "deploy/monitoring"):
+    for d in ("deploy/logs", "deploy/monitoring", "deploy/swarm"):
         shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns("__pycache__"))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -667,3 +672,68 @@ def test_capacity_options_validated(repo, tmp_path, args, why):
 def test_memory_overcommit_warned(repo, tmp_path):
     r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--es-heap", "31g", "--pg-memory", "128g", "--minio-memory", "64g", "--api-memory", "64g")
     assert r.returncode == 0 and "limites mémoire cumulées" in r.stdout and "réduisez" in r.stdout
+
+
+# --- Cluster Docker Swarm détecté : proposition du mode réplicas -----------------------------------------------------
+
+def swarm_env(tmp_path, state="active true 1", **extra):
+    fake_curl = tmp_path / "curlbin"
+    fake_curl.mkdir(exist_ok=True)
+    (fake_curl / "curl").write_text("#!/bin/sh\nexit 7\n")
+    (fake_curl / "curl").chmod(0o755)
+    return {"FAKE_SWARM": state, "MAM_NODE_SECRETS": str(tmp_path / "node-secrets"),
+            "PATH": f"{fake_curl}:{os.environ['PATH']}", **extra}
+
+
+def run_swarm(repo, tmp_path, *args, **extra):
+    env = swarm_env(tmp_path, **extra)
+    path = env.pop("PATH")
+    root, bin_dir, sock, log = repo
+    return run(repo, *args, PATH=f"{bin_dir}:{path}", **env)
+
+
+def test_swarm_detected_with_yes_stays_compose_and_suggests(repo, tmp_path):
+    r = run_swarm(repo, tmp_path, "--yes", "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "cluster Swarm détecté" in r.stdout and "--swarm" in r.stdout              # proposé, jamais imposé
+    assert (repo[0] / ".env").exists() and not (repo[0] / "deploy/swarm/local.override.env").exists()
+
+
+def test_swarm_install_with_replicas_and_capacity(repo, tmp_path):
+    root, _, _, log = repo
+    r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--replicas", "3", "--worker-replicas", "2", "--profile", "station",
+                  "--api-port", "8080", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    ov = dict(l.split("=", 1) for l in (root / "deploy/swarm/local.override.env").read_text().splitlines() if "=" in l and not l.startswith("#"))
+    assert (ov["API_REPLICAS"], ov["INDEXER_REPLICAS"], ov["TRANSCODER_REPLICAS"]) == ("3", "2", "2")
+    assert (ov["API_WORKERS"], ov["API_MEMORY"], ov["FFMPEG_MAX_CONTAINERS"], ov["MAM_HTTP_PORT"]) == ("4", "2g", "6", "8080")
+    assert ov["ES_JAVA_OPTS"] == '"-Xms4096m -Xmx4096m"' and ov["POSTGRES_SHARED_BUFFERS"] == "1024MB"
+    assert (root / "deploy/swarm/mam.env").exists()
+    calls = log.read_text()
+    assert "node update --label-add mam.data=true node1" in calls and "node update --label-add mam.media=true node1" in calls
+    assert "build --target runtime" in calls and "secret inspect mam_postgres_password" in calls
+    assert "stack deploy" in calls and "-c deploy/swarm/stack.local.yml" in calls
+    assert not (root / ".env").exists()                                              # rien de Compose
+    # swarm.sh lit bien les réglages du cluster après local.env
+    out = subprocess.run(["bash", "-c", "source <(sed -n '/^load_env()/,/^}/p' scripts/swarm.sh); images() { :; }; "
+                          "die() { echo \"$*\"; exit 1; }; SWARM_DIR=deploy/swarm; load_env local; echo $API_REPLICAS $FFMPEG_MAX_CONTAINERS"],
+                         cwd=root, capture_output=True, text=True)
+    assert out.stdout.strip() == "3 6", out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("extra,args,why", [
+    ({"FAKE_SWARM": "inactive false 0"}, ["--swarm"], "aucun cluster Swarm actif"),
+    ({"FAKE_SWARM": "active false 3"}, ["--swarm"], "pas un manager"),
+    ({"FAKE_STACK": "1"}, ["--yes"], "déjà déployée"),
+    ({"FAKE_COMPOSE_UP": "1"}, ["--swarm", "--yes"], "pile Compose « mam » tourne encore"),
+    ({"FAKE_SWARM": "active true 3"}, ["--swarm", "--yes"], "choisir le nœud des données"),
+    ({}, ["--swarm", "--replicas", "9"], "--replicas : 1 à 8"),
+])
+def test_swarm_guards(repo, tmp_path, extra, args, why):
+    r = run_swarm(repo, tmp_path, *args, "--storage-root", str(tmp_path / "st"), **extra)
+    assert r.returncode != 0 and why in (r.stdout + r.stderr), r.stdout + r.stderr
+
+
+def test_compose_option_skips_swarm_question(repo, tmp_path):
+    r = run_swarm(repo, tmp_path, "--compose", "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0 and "installation Compose demandée (--compose)" in r.stdout

@@ -123,6 +123,13 @@ pousse les images), car les images ne sont pas construites sur place.
 
 ## 5. Premier déploiement
 
+**Le plus simple** : sur un nœud manager, `scripts/install.sh --swarm` (options `--replicas N`,
+`--worker-replicas N`, `--profile station`, `--api-port`…) enchaîne les étapes ci-dessous pour un déploiement
+`local` (sans TLS) : étiquettes (nœud unique), `mam.env`, réglages du cluster dans `deploy/swarm/local.override.env`,
+`build`, `secrets` (repris du `.env` d'une installation Compose existante), `deploy local`, `mounter`, `setup`,
+`verify`. Le script le propose aussi de lui-même quand il détecte un cluster Swarm. Production (HTTPS) : étapes
+manuelles ci-dessous.
+
 ```bash
 cp deploy/swarm/mam.env.example deploy/swarm/mam.env           # réglages non secrets de l'application
 cp deploy/swarm/production.env.example deploy/swarm/production.env   # prod : hôtes, réplicas, ressources

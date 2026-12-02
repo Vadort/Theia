@@ -13,7 +13,8 @@
 #   scripts/swarm.sh backup [--with-media]         = scripts/backup.sh (à lancer sur le nœud data)
 #   scripts/swarm.sh rm                            retire la pile (volumes et secrets conservés)
 #
-# Variables de déploiement : deploy/swarm/local.env ou deploy/swarm/production.env (non secrètes) ;
+# Variables de déploiement : deploy/swarm/local.env ou deploy/swarm/production.env (non secrètes), complétées par
+# deploy/swarm/<env>.override.env s'il existe (réglages du cluster écrits par scripts/install.sh --swarm) ;
 # réglages de l'application : deploy/swarm/mam.env ; TAG des images : MAM_TAG (défaut : commit git court).
 # Aucun secret n'est affiché ni passé en argument de commande (entrée standard de `docker secret create`).
 set -euo pipefail
@@ -43,6 +44,8 @@ load_env() {   # $1 : local | prod
   [ -f "$file" ] || die "$file absent (copier $file.example)"
   [ -f "$SWARM_DIR/mam.env" ] || die "$SWARM_DIR/mam.env absent (copier mam.env.example)"
   set -a; . "$file"; set +a
+  # Réglages propres à ce cluster (réplicas, capacité, port), écrits par scripts/install.sh --swarm ; non versionné.
+  if [ -f "$SWARM_DIR/$1.override.env" ]; then set -a; . "$SWARM_DIR/$1.override.env"; set +a; fi
   images
 }
 
