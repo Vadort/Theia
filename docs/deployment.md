@@ -17,6 +17,8 @@ d'exploitation `scripts/swarm.sh`.
 | Lecture des secrets par fichier (`*_FILE`) | testée | `tests/test_secretfiles.py` |
 | HTTPS (Traefik, `stack.prod.yml`) | rendu validé ; certificat réel non testé | dépend de votre DNS et de votre certificat |
 | Multi-nœuds (overlay chiffré, registre) | **non testé** (un seul serveur disponible) | procédure standard Docker, chapitre 4 |
+| Annuaire AD/LDAP (secret `mam_secret_key`) | rendu validé ; synchronisation testée hors Swarm | OpenLDAP réel en LDAPS/StartTLS (`tests/test_ldap_real.py`, e2e) ; sous Swarm, seule la lecture du secret par fichier est testée |
+| Ingest MXL | **non pris en charge** par les piles Swarm | voir chapitre 10 |
 
 ## 1. Architecture
 
@@ -162,6 +164,7 @@ générés : `secrets --from-env` permet de les fournir depuis un fichier sûr ;
 
 ```bash
 git pull && scripts/swarm.sh build                  # nouveau tag = commit
+scripts/swarm.sh secrets                            # crée les secrets apparus depuis (ex. mam_secret_key), sans toucher aux autres
 scripts/swarm.sh migrate                            # migrations Alembic (job ponctuel) AVANT la mise à jour
 scripts/swarm.sh deploy prod                        # mise à jour progressive (une tâche à la fois)
 docker service rollback mam_api                     # retour à la version précédente d'un service
@@ -185,6 +188,7 @@ MAM_TAG=<ancien_commit> scripts/swarm.sh deploy prod   # ou redéploiement compl
 | `mam_s3_access_key`, `mam_s3_secret_key` | MinIO ; application |
 | `mam_es_password` | Elasticsearch (`elastic`) ; application, setup |
 | `mam_launcher_token`, `mam_mounter_token` | transcoder ↔ lanceur ; API ↔ storage-mounter |
+| `mam_secret_key` | API, indexer : chiffrement des secrets saisis dans l'interface (mot de passe du compte de service AD/LDAP, conservé chiffré en base) |
 | `mam_grafana_admin_password`, `mam_es_monitor_password`, `mam_pg_monitor_password` | Grafana, exporters, setup |
 | `mam_tls_cert`, `mam_tls_key` | Traefik (prod) |
 
@@ -202,6 +206,11 @@ Pour un mot de passe de base (PostgreSQL, Elasticsearch, MinIO), changer **d'abo
 service (`ALTER ROLE mam PASSWORD …`, API de sécurité Elasticsearch, `mc admin`), puis faire tourner le secret
 (et `mam_database_url`, et `/etc/mam/secrets/database_url` du nœud média). Certificat TLS : `scripts/swarm.sh tls
 cert key _2026`, puis `MAM_SECRET_TLS_CERT=mam_tls_cert_2026`, `MAM_SECRET_TLS_KEY=mam_tls_key_2026`, `deploy`.
+
+`mam_secret_key` : après une rotation (`MAM_SECRET_SECRET_KEY=mam_secret_key_v2`, `deploy`), le mot de passe du
+compte de service AD/LDAP chiffré avec l'ancienne clé devient illisible ; l'écran Annuaire AD/LDAP le signale :
+le ressaisir. Une migration depuis Compose (`scripts/swarm.sh secrets --from-env .env`) reprend `MAM_SECRET_KEY`
+du `.env` : le mot de passe enregistré reste lisible.
 
 ## 9. Sauvegarde et restauration
 
@@ -242,6 +251,14 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
   préfixe `mam_`, label `node` = nœud. Consultation : Grafana, tableau de bord « Theia — Logs ». Aucun secret.
   Anciens secrets Kibana/Filebeat (`mam_kibana_*`, `mam_filebeat_password`, `mam_grafana_es_password`) : inutilisés,
   à retirer avec `docker secret rm` une fois la pile mise à jour.
+- **Annuaire AD/LDAP** : configuré dans l'interface (aucun fichier de pile à modifier) ; les tâches `mam_api`
+  (connexion des comptes de l'annuaire) et `mam_indexer` (synchronisation, une seule à la fois quel que soit le
+  nombre de réplicas : verrou Redis) doivent joindre les contrôleurs de domaine en **636/tcp (LDAPS)** ou
+  **389/tcp (StartTLS)** depuis le nœud média.
+- **Ingest MXL** : non couvert par les piles Swarm (le service `ingest` y utilise l'image `media`, sans SDK MXL ni
+  domaine). MXL partage des flux en mémoire sur **un** serveur ; sous Swarm, il faudrait construire l'image
+  `media-mxl`, monter le domaine du nœud média sur `/mxl` et y contraindre l'ingest. Installation actuelle :
+  Compose (`scripts/install.sh`, MXL activé par défaut). Le protocole est affiché « indisponible » sans SDK.
 - **Routage** : local, maillage de routage Swarm (port publié sur tous les nœuds) ; production, **Traefik** (seul
   point d'entrée, HTTP → HTTPS, TLS ≥ 1.2, délais de 1 h pour les dépôts volumineux, en-têtes transmis à l'API
   `--proxy-headers`). Let's Encrypt n'est pas configuré : certificat fourni (`scripts/swarm.sh tls`).
@@ -278,7 +295,9 @@ puis `docker swarm leave --force`.
 | Symptôme | Cause probable | Action |
 |---|---|---|
 | tâche `Pending`, « no suitable node » | étiquette `mam.data` / `mam.media` absente | `scripts/swarm.sh label …` |
-| `secret not found` au déploiement | secrets non créés | `scripts/swarm.sh secrets` |
+| `secret not found` au déploiement | secrets non créés (dont `mam_secret_key` après une mise à jour) | `scripts/swarm.sh secrets` |
+| écran Annuaire : « MAM_SECRET_KEY absente » | secret `mam_secret_key` non monté (pile antérieure) | `scripts/swarm.sh secrets`, puis `deploy` |
+| comptes de l'annuaire : « annuaire injoignable » | flux 636/389 bloqué depuis le nœud média | pare-feu ; « Tester la connexion » sur l'écran Annuaire |
 | `No such image` sur un autre nœud | pas de registre | `MAM_REGISTRY`, `build` (push) |
 | api redémarre en boucle au premier démarrage | base pas encore prête | normal quelques secondes ; sinon `docker service logs mam_api` |
 | stockage SMB/NFS en erreur | storage-mounter absent ou hors du réseau | `scripts/swarm.sh mounter` sur le nœud média ; `docker logs mam-storage-mounter-1` |

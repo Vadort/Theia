@@ -34,7 +34,9 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
       ▼
   ffmpeg-launcher ──socket Docker──▶ conteneurs FFmpeg (un par job, 8 au plus, supprimés à la fin)
   search-sync ── outbox PostgreSQL → file « search » ──▶ Elasticsearch
-  ingest ◀── SRT/UDP 9000-9003 ── émetteurs ; dépose les enregistrements, puis file « index »
+  ingest ◀── SRT/UDP 9000-9003 ── émetteurs ; ◀── domaine MXL (/dev/shm/mxl, même serveur) ── applications MXL
+         dépose les enregistrements, puis file « index »
+  api, indexer ──LDAPS/StartTLS──▶ annuaire AD/LDAP (facultatif : connexion et synchronisation des comptes)
 ```
 
 | Service | Type | Image (cible Dockerfile) | Port publié | Mise à l'échelle |
@@ -45,7 +47,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
 | `ffmpeg-launcher` | service interne | `runtime` | — | **un par hôte Docker** |
 | conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 8 au plus |
 | `search-sync` | worker | `runtime` | — | plusieurs possibles |
-| `ingest` | service réseau | `media` | 9000-9003/udp | **une seule instance** (ports d'écoute) |
+| `ingest` | service réseau | `media-mxl` avec MXL (défaut du script), sinon `media` | 9000-9003/udp | **une seule instance** (ports d'écoute) |
 | `storage-mounter` | service privilégié | `mounter` | — | **un par hôte** qui porte les montages |
 | `postgres`, `redis`, `minio`, `elasticsearch` | infrastructure | images officielles | — (console MinIO 9001 en local) | une instance |
 
@@ -73,13 +75,13 @@ les règles d'accès.
 | Responsabilité | Détail |
 |---|---|
 | Interface web | fichiers statiques sous `/ui` (JavaScript sans framework, CSP stricte) |
-| Authentification | sessions révocables (expiration, inactivité), tokens d'API (hachés, expiration, permissions), limitation des échecs de connexion, page de première configuration (`/setup`) tant qu'aucun administrateur n'existe |
+| Authentification | sessions révocables (expiration, inactivité), tokens d'API (hachés, expiration, permissions), limitation des échecs de connexion, page de première configuration (`/setup`) tant qu'aucun administrateur n'existe ; comptes de l'annuaire AD/LDAP : mot de passe vérifié par l'annuaire (bind chiffré), jamais stocké ; annuaire injoignable → 503, comptes locaux toujours utilisables |
 | Autorisations | droits par dossier (Interdit / Lecture seule / Modification, hérités, avec exceptions), groupes, rôles ; contrôlés **côté serveur** à chaque requête |
 | Import | réception des fichiers (`POST /assets`), dépôt dans MinIO, création de l'asset et de la tâche d'indexation |
 | Consultation | fiches, métadonnées personnalisées, versions, dossiers, glisser-déposer, jobs, activité |
 | Médias | vignettes, proxys, pivots et originaux servis **par l'API seulement**, après contrôle des droits ; jeton média court pour les balises `<video>` et `<img>` ; lecture par plages (`Range`) |
 | Recherche | requêtes Elasticsearch filtrées par les dossiers lisibles ; **repli automatique en SQL** si Elasticsearch est indisponible |
-| Pilotage | déclaration des stockages (transmis à storage-mounter), sources d'ingest, Paramètres (format pivot), relances de jobs, envois Send to |
+| Pilotage | déclaration des stockages (transmis à storage-mounter), sources d'ingest (SRT, MXL : découverte des flux du domaine, lecture seule), Paramètres (format pivot), relances de jobs, envois Send to, annuaire AD/LDAP (configuration, mot de passe du compte de service chiffré avec `MAM_SECRET_KEY`, test de connexion, demande de synchronisation) |
 | Audit | connexions, changements de droits, dépôts, suppressions, accès refusés, téléchargements |
 | Santé | `/health` (processus vivant), `/ready` (PostgreSQL, Redis et MinIO joignables, sinon 503 avec le détail) |
 
@@ -88,8 +90,10 @@ saine avant de démarrer, ce qui garantit que les tables existent.
 
 **Échanges** : PostgreSQL (lecture et écriture), Redis (mise en file, jetons média, limitation des connexions),
 MinIO (dépôt, lecture des médias), Elasticsearch (recherche), storage-mounter (identifiants SMB et tests de
-connexion, par HTTP interne avec `MOUNTER_TOKEN`). Il lit aussi les stockages montés, en **lecture seule**, pour
-l'aperçu et le téléchargement des médias indexés en place.
+connexion, par HTTP interne avec `MOUNTER_TOKEN`), annuaire AD/LDAP (si configuré : test de connexion, vérification
+du mot de passe des comptes de l'annuaire). Il lit aussi les stockages montés, en **lecture seule**, pour
+l'aperçu et le téléchargement des médias indexés en place, et le domaine MXL (`/mxl`, lecture seule) pour la
+découverte des flux.
 
 **Ne fait pas** : aucun traitement lourd (ffprobe, FFmpeg). Il délègue tout aux workers par les files.
 
@@ -114,8 +118,9 @@ les workers.
 délai maximal (`FFPROBE_TIMEOUT_SECONDS`). Les stockages sont montés **en lecture seule** pour l'indexer : il ne
 modifie, ne déplace ni ne renomme jamais un fichier source.
 
-**Échanges** : PostgreSQL, Redis (files `index` → `derive`), MinIO (fichiers importés), montages
-`/storages` (lecture).
+**Échanges** : PostgreSQL, Redis (files `index` → `derive`, verrous du rattrapage et de la synchronisation
+AD/LDAP), MinIO (fichiers importés), montages `/storages` (lecture), annuaire AD/LDAP (si activé : lecture des
+comptes avec le compte de service, LDAPS ou StartTLS ; mot de passe déchiffré avec `MAM_SECRET_KEY`).
 
 **Ne fait pas** : aucune production de fichier (vignettes, proxys) ; c'est le travail du transcoder. Il ne
 scanne jamais les stockages de playout (`ply`), ni un stockage non monté (une coupure ne passe pas pour une
@@ -231,17 +236,22 @@ fichiers.
 | Proxy en direct | pendant la réception, proxy HLS H.264 lisible dans le navigateur (6 à 10 s de retard) : job confié au **transcoder**, qui suit le fichier en cours d'écriture dans un conteneur FFmpeg prioritaire (dans la limite des 8) et envoie les segments dans MinIO (`live/…`) |
 | Fin d'enregistrement | émetteur déconnecté, durée maximale (`INGEST_MAX_DURATION_SECONDS`, 12 h), taille maximale si elle est fixée, ou espace disque sous `INGEST_MIN_FREE_BYTES` (arrêt propre) |
 | Finalisation | fichier déposé dans MinIO ou sur un stockage SMB/NFS en écriture (non `ply`, droits `rw` constatés) sous un nom caché puis renommé ; asset créé dans le dossier cible, puis file `index`. Identifiant réservé dès le début : une finalisation relancée ne crée pas de doublon |
-| MXL (facultatif) | lecture de flux MXL en mémoire partagée du même serveur (domaine monté sur `/mxl`, lecture seule) : GStreamer `mxlsrc` → H.264/AAC → FFmpeg, mêmes limites et finalisation que SRT ; fin aussi quand le flux ne produit plus rien (`MXL_STALL_SECONDS`). Image `media-mxl` (SDK MXL), `docker-compose.mxl.yml` |
+| MXL (activé par défaut par le script) | lecture de flux MXL en mémoire partagée du même serveur (domaine monté sur `/mxl`, lecture seule) : GStreamer `mxlsrc` → H.264/AAC → FFmpeg, mêmes limites et finalisation que SRT ; fin aussi quand le flux ne produit plus rien (`MXL_STALL_SECONDS`). Image `media-mxl` (SDK MXL), `docker-compose.mxl.yml` |
 | Suivi | battement de cœur Redis (`mam:ingest:heartbeat`) ; l'interface affiche « Service d'enregistrement injoignable » s'il s'arrête ; capacités par protocole (`mam:ingest:capabilities` : MXL disponible ou raison) |
 
 **Indépendance** : l'enregistrement n'utilise **pas** de place FFmpeg de transcodage. Une file de transcodage
 saturée n'interrompt donc ni la réception ni l'enregistrement.
 
-**Architecture** : couche à connecteurs (`mam/ingest/connectors.py`). SRT est le premier connecteur ; un
+**Architecture** : couche à connecteurs (`mam/ingest/connectors.py`) : SRT (`srt.py`) et MXL (`mxl.py`) ; un
 nouveau protocole s'ajoute sans toucher au cœur.
 
+**Ressources** : au repos, aucun processus en plus avec MXL ; pendant un enregistrement MXL, l'encodage temps réel
+H.264 demande plusieurs cœurs (`INGEST_CPUS` 4 et `INGEST_MEMORY` 2g par défaut avec MXL ; Full HD 50p : 4 à 8
+cœurs). Domaine absent au démarrage (tmpfs vidé au redémarrage) : recréé vide, le service démarre quand même.
+
 **Ne fait pas** : il ne transcode pas les enregistrements (le transcoder s'en charge ensuite, comme pour un
-import).
+import) ; il n'écrit jamais dans le domaine MXL ; il ne lit pas de flux MXL d'un autre serveur (API « Fabrics » du
+SDK non intégrée).
 
 ---
 

@@ -9,10 +9,11 @@ lieu de le recopier.
 
 Sommaire : [Prérequis](#1-prérequis) · [Architecture](#2-architecture-et-services) ·
 [Installation](#3-installation) · [Configuration](#4-configuration) · [Premier démarrage](#5-premier-démarrage) ·
+[Annuaire AD/LDAP](#51-annuaire-adldap-facultatif) ·
 [Commandes](#6-lancement-arrêt-et-commandes-utiles) · [Stockages](#7-stockages-smb--nfs-et-stockages-ply) ·
 [Indexation et watch folders](#8-indexation-recherche-et-watch-folders) · [Jobs et transcodage](#9-jobs-et-transcodage) ·
-[Ingest SRT](#10-ingest-srt) · [Ingest MXL](#10-bis-ingest-mxl-facultatif) · [Send to](#11-envoi-vers-une-destination-send-to) ·
-[Logs et supervision](#12-logs-et-supervision-facultatif) · [Mises à jour](#13-mises-à-jour-et-retour-arrière) ·
+[Ingest SRT](#10-ingest-srt) · [Ingest MXL](#10-bis-ingest-mxl-activé-par-défaut) · [Send to](#11-envoi-vers-une-destination-send-to) ·
+[Logs et supervision](#12-logs-et-supervision-installés-par-défaut) · [Mises à jour](#13-mises-à-jour-et-retour-arrière) ·
 [Sauvegardes](#14-sauvegarde-et-restauration) · [Secrets](#15-secrets) · [Dépannage](#16-dépannage) ·
 [Points manuels](#17-récapitulatif-des-points-à-configurer-à-la-main)
 
@@ -28,8 +29,8 @@ Sommaire : [Prérequis](#1-prérequis) · [Architecture](#2-architecture-et-serv
 | Outils hôte | `openssl`, `curl`, `awk`, `ss`, `findmnt` (paquets de base) | script d'installation |
 | Modules noyau | `cifs` et `nfs` (Ubuntu : `linux-modules-extra-$(uname -r)` si absents) | stockages SMB / NFS |
 | Montages | point de montage contenant `STORAGE_HOST_ROOT` en propagation **shared** (défaut systemd) | les montages faits par storage-mounter sont vus par les autres services |
-| Ressources | 4 CPU, 8 Go de RAM, disque 30 Go **plus** les médias (minimum testé : 4 vCPU / 7,6 Go / 25 Go, tendu) | Elasticsearch, FFmpeg |
-| Réseau | port TCP de l'interface (défaut 8000) ouvert sur le réseau local ; UDP SRT seulement si l'ingest réseau est voulu | — |
+| Ressources | 4 CPU, 8 Go de RAM, disque 30 Go **plus** les médias (minimum testé : 4 vCPU / 7,6 Go / 25 Go, tendu) ; avec MXL (par défaut) : 10 Go libres pour la première construction | Elasticsearch, FFmpeg, image MXL |
+| Réseau | port TCP de l'interface (défaut 8000) ouvert sur le réseau local ; UDP SRT seulement si l'ingest réseau est voulu ; sortant vers les contrôleurs de domaine (636 LDAPS ou 389 StartTLS) si l'annuaire AD/LDAP est utilisé | — |
 
 Le script lance au démarrage ces vérifications (`scripts/install.sh --check`, sans rien modifier). Il contrôle
 aussi l'espace libre, Elasticsearch posant deux seuils sur le remplissage du disque :
@@ -37,7 +38,11 @@ aussi l'espace libre, Elasticsearch posant deux seuils sur le remplissage du dis
 - **90 %** : il n'alloue plus de nouveaux index (les logs du lendemain, par exemple) ;
 - **95 %** : il passe ses index **en lecture seule** (recherche et logs bloqués).
 
-La construction de l'image du transcoder demande environ 1 Go temporaire. Prévoir de la marge.
+La construction de l'image du transcoder demande environ 1 Go temporaire. Celle de l'image d'ingest MXL (activée
+par défaut) demande ~6 Go temporaires et 20 à 40 min la première fois : sous 10 Go libres (`MXL_MIN_FREE_GB`), le
+script n'active pas MXL pour cette exécution (§ 10 bis). Prévoir de la marge. Sur une VM Ubuntu installée avec LVM,
+vérifier que `/` utilise tout le disque (`sudo vgs` : colonne VFree ; sinon `sudo lvextend -r -l +100%FREE
+/dev/ubuntu-vg/ubuntu-lv`, sans arrêt).
 
 Ubuntu, installation de Docker (manuelle, hors script) : https://docs.docker.com/engine/install/ubuntu/, puis
 `sudo usermod -aG docker $USER` et reconnexion.
@@ -54,8 +59,9 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
                              ▲            ▲             ▲                  ▲
    indexer (ffprobe, scans des stockages, surveillance)  search-sync (PostgreSQL → ES)
    transcoder (vignettes, proxys H.264, pivots, envois Send to) ──▶ ffmpeg-launcher ──socket──▶ conteneurs FFmpeg
-   ingest (réception SRT, UDP)                                         (un par job, 8 au plus, supprimés à la fin)
+   ingest (réception SRT en UDP ; flux MXL en mémoire partagée)        (un par job, 8 au plus, supprimés à la fin)
    storage-mounter (montages SMB/NFS sous STORAGE_HOST_ROOT, seul service privilégié)
+   api et indexer ──LDAPS/StartTLS──▶ annuaire AD/LDAP (facultatif : connexion et synchronisation des comptes)
 ```
 
 | Service | Image (cible du Dockerfile) | Rôle | Port publié | Données |
@@ -64,12 +70,12 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
 | `redis` | redis:7-alpine | files de tâches (AOF), places FFmpeg, cache | aucun | `mam_redisdata` |
 | `minio` | Chainguard MinIO | stockage objet S3 : originaux importés et dérivés | console 9001 (127.0.0.1) | `mam_miniodata` |
 | `elasticsearch` | elasticsearch 8.15.3 | recherche (index reconstructible) | aucun | `mam_esdata` |
-| `api` | `runtime` | API, interface web, `alembic upgrade head` au démarrage | **8000** | — |
-| `indexer` | `media` | ffprobe, scans et surveillance des stockages, rattrapage | aucun | — |
+| `api` | `runtime` | API, interface web, `alembic upgrade head` au démarrage ; vérifie le mot de passe des comptes de l'annuaire | **8000** | — |
+| `indexer` | `media` | ffprobe, scans et surveillance des stockages, rattrapage, synchronisation AD/LDAP | aucun | — |
 | `search-sync` | `runtime` | outbox PostgreSQL → Elasticsearch | aucun | — |
 | `transcoder` | `media` | jobs vignette / proxy / pivot, envois Send to | aucun | `mam-ffmpeg-work` |
 | `ffmpeg-launcher` | `runtime` | seul accès au socket Docker ; crée les conteneurs FFmpeg | aucun | — |
-| `ingest` | `media` | réception SRT | UDP 9000-9003 (127.0.0.1 par défaut) | `mam_ingestwork` |
+| `ingest` | `media-mxl` avec MXL (défaut), sinon `media` | réception SRT, enregistrement des flux MXL | UDP 9000-9003 (127.0.0.1 par défaut) | `mam_ingestwork` |
 | `storage-mounter` | `mounter` | montages SMB/NFS (CAP_SYS_ADMIN) | aucun | `mountercreds` (identifiants SMB) |
 | `loki`, `alloy` | par défaut (`docker-compose.logs.yml`) | logs : collecte (Alloy) et stockage (Loki), consultés dans Grafana | aucun | `lokidata`, `alloydata` |
 | Grafana, Prometheus, exporters, Jaeger | par défaut (`docker-compose.monitoring.yml`) | supervision, logs, traces | 3000 (`CONSOLES_BIND`) | `prometheusdata`, `grafanadata`… |
@@ -115,11 +121,15 @@ Options (validées ; aucune n'accepte de secret) :
 | `--no-monitoring` | supervision **installée** | sans Grafana, Prometheus, Alertmanager, Jaeger, exporters |
 | `--no-swagger` | Swagger **activé** | sans `/docs` ni `/openapi.json` (`API_DOCS_ENABLED=false`) |
 | `--no-gpu` | détection **activée** | ni détection ni configuration NVIDIA ; transcodage CPU (`FFMPEG_NVENC=off`) |
+| `--mxl-domain CHEMIN` | MXL **activé**, `/dev/shm/mxl` | domaine MXL de l'hôte (`MXL_DOMAIN`), ajoute `docker-compose.mxl.yml` et l'image d'ingest MXL (§ 10 bis) |
+| `--no-mxl` | — | sans ingest MXL (image d'ingest standard) |
 | `--with-logs` / `--with-monitoring` / `--with-swagger` / `--with-gpu` | — | réactivent un composant désactivé auparavant |
 | `--no-build` / `--no-start` | — | sans reconstruction / configuration seule |
 
 Les choix de composants sont mémorisés dans `.env` (`MAM_INSTALL_LOGS`, `MAM_INSTALL_MONITORING`,
-`MAM_INSTALL_SWAGGER`, `MAM_INSTALL_GPU`) : une réexécution sans option garde la configuration en place. Une
+`MAM_INSTALL_SWAGGER`, `MAM_INSTALL_GPU`, `MAM_INSTALL_MXL` : chemin du domaine, `off`, ou vide pour le défaut) :
+une réexécution sans option garde la configuration en place. Exception : MXL n'est pas activé, pour une
+exécution seulement, s'il manque de l'espace disque pour construire son image (choix non mémorisé). Une
 installation antérieure qui n'avait pas ces variables reçoit les nouveaux défauts (tout activé) : passer
 `--no-…` une fois pour garder un composant retiré.
 
@@ -148,7 +158,8 @@ vérifié » ou la raison du mode CPU. Chaque job refait ce choix (`FFMPEG_NVENC
    `CONSOLES_BIND`) ; la console MinIO, Prometheus, Alertmanager, Jaeger et les exporters, sans authentification
    ou réservés à l'administration, restent sur 127.0.0.1 ; Loki n'est publié sur aucun port.
 4. **Dossier des stockages**, avec contrôle de la propagation.
-5. **Construction des images** : 10 à 20 min au premier passage, bmx compris.
+5. **Construction des images** : 10 à 20 min au premier passage, bmx compris ; 20 à 40 min de plus pour l'image
+   d'ingest MXL (SDK MXL, Rust, vcpkg) la première fois. Le domaine MXL (`/dev/shm/mxl`) est créé vide avant.
 6. **Démarrage** : les migrations sont appliquées par l'API. Les conteneurs de services retirés de la pile
    (ex. Kibana, Filebeat) sont supprimés (`--remove-orphans`), leurs volumes conservés. Avec les logs, le script
    vérifie que Loki est sain et que Grafana reçoit les logs de l'API.
@@ -196,6 +207,7 @@ Restreindre la console MinIO dans un override, comme le fait le script.
 | `.env.example` | oui | référence commentée de chaque variable, valeurs de développement |
 | `docker-compose.yml` | oui | pile de base |
 | `docker-compose.logs.yml` / `docker-compose.monitoring.yml` | oui | logs (Loki, Alloy) / supervision (Grafana), installés par défaut |
+| `docker-compose.mxl.yml` | oui | ingest MXL (image `media-mxl`, domaine monté sur `/mxl`), installé par défaut |
 | `docker-compose.override.yml` | **non** | spécifique au serveur : ports publiés |
 | `secrets/grafana_admin_password` | **non** (dossier 700) | mot de passe administrateur Grafana (saisi à l'installation), lu par Grafana via `GF_SECURITY_ADMIN_PASSWORD__FILE` |
 | `COMPOSE_FILE` (dans `.env`) | — | liste des fichiers chargés par chaque `docker compose …`, séparés par `:` |
@@ -224,7 +236,8 @@ L'exposition sur Internet demande TLS : voir le routage Traefik de [deployment.m
 |---|---|---|
 | `STORAGE_HOST_ROOT` (`/srv/mam/storages`) | hôte | un sous-dossier par stockage monté (`<id>`) ; vu en `/storages` par les services |
 | volume `mam-ffmpeg-work` → `/work` | transcoder, conteneurs FFmpeg | dossiers temporaires des jobs (supprimés à la fin) |
-| volume `mam_ingestwork` → `/ingest` | ingest | enregistrements SRT en cours |
+| volume `mam_ingestwork` → `/ingest` | ingest | enregistrements SRT et MXL en cours |
+| `MXL_DOMAIN` (`/dev/shm/mxl`) → `/mxl` | hôte ; api, ingest (lecture seule) | domaine MXL où les applications de production écrivent leurs flux (tmpfs ; recréé vide par Docker au démarrage s'il a disparu) |
 | `~/mam-backups` (`BACKUP_DIR`) | hôte | sauvegardes (`scripts/backup.sh`) |
 | `/var/run/docker.sock` | ffmpeg-launcher ; Alloy (lecture seule) | création des conteneurs FFmpeg ; lecture des logs |
 
@@ -241,6 +254,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `ES_PASSWORD` | compte `elastic` |
 | `LAUNCHER_TOKEN` | transcoder ↔ ffmpeg-launcher (obligatoire) |
 | `MOUNTER_TOKEN` | api ↔ storage-mounter (obligatoire) |
+| `MAM_SECRET_KEY` | chiffrement des secrets saisis dans l'interface (mot de passe du compte de service AD/LDAP) ; jamais en base ; la perdre impose de ressaisir ces secrets |
 | `LOGS_RETENTION_DAYS`, `LOKI_MEMORY`, `ALLOY_MEMORY` | logs (sauf `--no-logs`) : rétention (7 j), mémoire ; aucun secret |
 | `GRAFANA_ADMIN_USER` (le mot de passe est dans `secrets/grafana_admin_password`, pas dans `.env`), `ES_MONITOR_PASSWORD`, `PG_MONITOR_PASSWORD` | supervision |
 
@@ -261,7 +275,10 @@ La liste complète, commentée, est dans `.env.example`.
 | `SEND_CONCURRENCY`, `PAD_QC_FPS` | 2, 1 | envois Send to |
 | `STORAGE_STABLE_SECONDS` | 60 | délai de stabilité avant d'indexer un fichier (copie terminée) |
 | `STORAGE_MEDIA_EXTENSIONS`, `STORAGE_SCAN_MAX_FILES`, `STORAGE_MAX_STORAGES` | voir `.env.example` | indexation des stockages |
-| `INGEST_*` | voir § 10 | ingest SRT |
+| `INGEST_*` | voir § 10 | ingest SRT et MXL (`INGEST_CPUS` / `_MEMORY` : 4 / 2g avec MXL, pour l'encodage temps réel) |
+| `MXL_DOMAIN` | `/dev/shm/mxl` (script) | domaine MXL de l'hôte ; vide = MXL désactivé |
+| `MXL_X264_PRESET`, `MXL_X264_QUANTIZER`, `MXL_STALL_SECONDS` | veryfast, 20, 15 | encodage à la réception d'un flux MXL ; fin d'enregistrement quand le flux ne produit plus rien |
+| `LDAP_TIMEOUT_SECONDS`, `LDAP_POLL_SECONDS` | 10, 30 | délai réseau LDAP ; vérification par l'indexer des synchronisations à lancer (le reste de la configuration AD/LDAP se fait dans l'interface) |
 | `SEARCH_BACKEND` | elasticsearch | `postgres` = recherche SQL seule |
 | `ES_JAVA_OPTS`, `ES_MEMORY` | 512 Mo, 1,5 Go | mémoire Elasticsearch |
 | `INDEXER_*`, `TRANSCODER_*`, `SEARCH_SYNC_*` (CPUS / MEMORY) | voir `.env.example` | limites des conteneurs |
@@ -279,16 +296,43 @@ Le détail de chaque variable se trouve dans le [README, « Variables d'environn
    - Hors navigateur : `docker compose exec api python -m mam.cli create-user <identifiant> --admin [--email <e-mail>]`. Le mot de passe
      est demandé de façon interactive.
 2. **Utilisateurs, groupes** (Administration) : créer les comptes nominatifs.
-   - Avec Active Directory / LDAP : **Administration → Annuaire AD/LDAP** (modèle « Active Directory »), saisir le
-     serveur (LDAPS 636 ou StartTLS 389), la base DN, un compte de service en lecture seule et son mot de passe,
-     le certificat de l'autorité interne si besoin, puis **Tester la connexion**, activer et enregistrer : la
-     première synchronisation démarre dans la minute, puis une fois par jour. Prévoir l'ouverture du port 636 ou
-     389 du serveur Theia vers les contrôleurs de domaine. Garder un administrateur **local** (accès si l'annuaire
-     est injoignable). Détails : README, « Annuaire AD/LDAP ».
+   Avec Active Directory / LDAP, les comptes peuvent aussi être synchronisés depuis l'annuaire (§ 5.1).
 3. **Dossiers** : créer l'arborescence et définir les droits (Interdit / Lecture seule / Modification, hérités par
    les sous-dossiers).
 4. **Paramètres** : choisir le format pivot (défaut MXF XDCAM HD422, voir § 9).
 5. **Stockage** : déclarer les partages SMB/NFS (§ 7).
+
+### 5.1 Annuaire AD/LDAP (facultatif)
+
+Les comptes peuvent être créés et mis à jour depuis Active Directory ou un annuaire LDAP ; ils se connectent alors
+avec leur mot de passe de l'annuaire. Tout se configure dans **Administration → Annuaire AD/LDAP** : aucun fichier à
+modifier. Détails fonctionnels : [README, « Annuaire AD/LDAP »](../README.md#annuaire-adldap-synchronisation-des-comptes).
+
+Prérequis :
+
+- `MAM_SECRET_KEY` dans `.env` (générée par le script ; ajoutée aussi aux installations existantes à la
+  réexécution) : elle chiffre le mot de passe du compte de service en base. Sans elle, l'écran le signale et
+  refuse d'enregistrer le mot de passe ;
+- flux réseau sortant du serveur Theia vers un contrôleur de domaine : **636/tcp (LDAPS)** ou **389/tcp
+  (StartTLS)** ; aucune connexion LDAP en clair n'est possible ;
+- le **nom DNS du contrôleur tel qu'il figure dans son certificat** (le certificat et le nom sont toujours
+  vérifiés), et le certificat PEM de l'autorité interne (AD CS) si le système ne la reconnaît pas ;
+- un **compte de service en lecture seule** (lecture des comptes et de `memberOf` sous la base DN) ;
+- au moins un **administrateur local** dans Theia : il reste utilisable si l'annuaire est injoignable.
+
+Mise en service :
+
+1. Modèle « Active Directory », serveur, port, chiffrement, base DN, compte de service et mot de passe ;
+   correspondances *groupe de l'annuaire → groupe Theia* (créer d'abord les groupes Theia et leurs droits).
+2. **Tester la connexion** : chaque étape (connexion, chiffrement et certificat, compte de service, recherche,
+   attributs) est vérifiée, avec un aperçu de 5 comptes.
+3. Cocher l'activation, **Enregistrer** : la première synchronisation démarre dans la minute (worker indexer),
+   puis selon la fréquence (**une fois par jour par défaut**) ; « Synchroniser maintenant » à tout moment.
+4. Suivre le résultat sur le même écran (comptes créés, mis à jour, absents, erreurs) et dans Utilisateurs (badge
+   « Annuaire »).
+
+Comptes absents de l'annuaire : **signalés** par défaut, ou désactivés (règle configurable, seuil de protection) ;
+jamais supprimés. Les comptes locaux ne sont jamais modifiés.
 
 ## 6. Lancement, arrêt et commandes utiles
 
@@ -530,12 +574,21 @@ dépôt (`ALERTMANAGER_CONFIG`). Détails : [README, « Logs »](../README.md#lo
 ```bash
 cd /opt/mam
 scripts/backup.sh                                  # 1. sauvegarde de la base (toujours avant une mise à jour)
-for s in api indexer transcoder ingest storage-mounter; do docker tag mam-$s:latest mam-$s:pre-maj; done   # 2. images de retour
+for s in api indexer transcoder ingest ingest-mxl storage-mounter; do docker tag mam-$s:latest mam-$s:pre-maj 2>/dev/null; done   # 2. images de retour
 git pull                                           # 3. nouvelle version (ou copie de l'archive)
 scripts/install.sh --yes                           # 4. ajoute les variables nouvelles, reconstruit, redémarre
 ```
 
-L'API applique les migrations à son démarrage (`alembic upgrade head`). Pendant une mise à jour :
+L'API applique les migrations à son démarrage (`alembic upgrade head`). Points d'attention des versions
+récentes :
+
+- **MXL activé par défaut** : la première réexécution du script construit l'image d'ingest MXL (20 à 40 min,
+  ~10 Go libres requis ; sinon MXL est simplement reporté). `--no-mxl` pour ne pas l'activer ;
+- **`MAM_SECRET_KEY`** est ajoutée au `.env` (nouvelle variable) : toute modification de `.env` recrée aussi
+  PostgreSQL au `docker compose up -d` (une dizaine de secondes de coupure) ;
+- l'ingest avec MXL utilise l'image `mam-ingest-mxl` : l'inclure dans les images de retour (étape 2).
+
+Pendant une mise à jour :
 
 - les jobs en cours sont repris par la file après `TASK_VISIBILITY_TIMEOUT` ;
 - un envoi Send to interrompu recommence depuis le début.
@@ -562,7 +615,7 @@ Ce qu'il faut sauvegarder :
 |---|---|
 | PostgreSQL (source de vérité) | `scripts/backup.sh` : dump vérifié, rotation `BACKUP_RETENTION_DAYS` (7) |
 | Médias MinIO (originaux importés, dérivés) | `scripts/backup.sh --with-media` (archive du volume `mam_miniodata`) |
-| `.env` | **à copier à part** (gestionnaire de secrets) : sans lui, la base et MinIO sont inaccessibles |
+| `.env` | **à copier à part** (gestionnaire de secrets) : sans lui, la base et MinIO sont inaccessibles, et sans sa `MAM_SECRET_KEY` le mot de passe du compte de service AD/LDAP (chiffré en base) est à ressaisir |
 | Fichiers des stockages SMB/NFS | ceux du NAS (Theia ne les modifie jamais) |
 | Elasticsearch, Redis | non : reconstruits ou rattrapés depuis PostgreSQL |
 
@@ -640,6 +693,15 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
 | Send to « droits d'écriture refusés » | stockage `ply` monté en lecture seule, ou partage | monter en écriture ; vérifier les droits constatés |
 | port 8000 déjà utilisé | autre service sur l'hôte | `scripts/install.sh --api-port 8080` |
 | interface injoignable depuis le réseau | pare-feu, ou `MAM_API_BIND=127.0.0.1` | ouvrir le port TCP au réseau local ; vérifier l'override |
+| Annuaire : « MAM_SECRET_KEY absente » | variable absente de `.env` (installation ancienne non mise à jour) | `scripts/install.sh` (l'ajoute), ou l'ajouter (`openssl rand -hex 24`) puis `docker compose up -d --no-deps api indexer` |
+| Annuaire : « secret illisible avec la MAM_SECRET_KEY actuelle » | clé changée ou `.env` restauré d'une autre machine | ressaisir le mot de passe du compte de service et enregistrer |
+| Annuaire : test « connexion refusée » / « ne répond pas » / « nom introuvable » | port, pare-feu, DNS | ouvrir 636 ou 389 vers le contrôleur ; vérifier le nom depuis le serveur (`getent hosts NOM`) |
+| Annuaire : « certificat du serveur refusé » / « ne correspond pas au nom » | autorité interne inconnue, certificat incomplet, adresse IP au lieu du nom | coller le certificat PEM de l'autorité ; saisir le nom DNS du certificat |
+| Comptes de l'annuaire : connexion « annuaire injoignable » (503) | contrôleur injoignable depuis l'api | se connecter avec un administrateur local ; `docker compose logs api` ; tester depuis l'écran Annuaire |
+| Synchronisation « Terminée avec des erreurs » | identifiant déjà pris par un compte local, attribut absent, seuil de protection atteint | détail par compte sur l'écran Annuaire ; corriger dans l'annuaire, le filtre, ou relever le seuil |
+| « MXL non activé pour cette exécution » à l'installation | moins de `MXL_MIN_FREE_GB` (10) Go libres | libérer de l'espace (ou agrandir `/`, § 1), relancer `scripts/install.sh` |
+| MXL « indisponible » sur la page Ingest | image d'ingest sans SDK, ou `MXL_DOMAIN` vide | `docker compose exec ingest gst-inspect-1.0 --exists mxlsrc` ; relancer `scripts/install.sh` (sans `--no-mxl`) |
+| aucun flux MXL listé | aucune application MXL sur ce serveur, autre domaine, ou fichiers illisibles par l'UID 10001 | vérifier le domaine de l'application (`MXL_DOMAIN`) et les droits de ses fichiers |
 
 Diagnostic général :
 
@@ -662,6 +724,8 @@ Diagnostic général :
 | Exports NFS / droits SMB pour l'UID 10001 | côté serveur de fichiers |
 | Watch folder sur un dossier local | non pris en charge : partager le dossier en SMB/NFS |
 | GPU NVIDIA (NVENC) | `nvidia-container-toolkit` sur l'hôte |
+| Annuaire AD/LDAP : compte de service, flux 636/389 vers les contrôleurs, certificat de l'autorité | côté annuaire et pare-feu ; configuration dans l'écran Annuaire AD/LDAP |
+| Application MXL écrivant dans le domaine (`/dev/shm/mxl`), droits de lecture pour l'UID 10001 | logiciel de production tiers, hors Theia |
 | Planification des sauvegardes et copie hors site | crontab, destination externe |
 | Conservation de `.env` | gestionnaire de secrets de l'exploitant |
 | Notifications d'alertes | récepteurs Alertmanager (secrets hors dépôt) |
