@@ -76,6 +76,15 @@ class FlowOut(BaseModel):
     height: int | None = None
     channels: int | None = None
     error: str | None = None
+    description: str | None = None
+    group: str | None = Field(None, description="fonction média qui produit le flux (group hint NMOS)")
+    group_role: str | None = None
+    interlace: str | None = None
+    colorspace: str | None = None
+    transfer: str | None = None
+    component_range: str | None = None
+    bit_depth: int | None = None
+    sampling: str | None = Field(None, description="sous-échantillonnage chroma déduit des composantes (4:2:2…)")
     live: dict | None = Field(None, description="mesures en direct (mxl-info du SDK, publiées par le service d'ingest) : "
                                                 "index de tête, latence, dernière écriture…")
     measured: dict | None = Field(None, description="débit mesuré par le service d'ingest : grain_rate (grains ou "

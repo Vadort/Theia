@@ -199,3 +199,38 @@ def test_demo_overlay_safe_defaults():
     assert svc["ports"] == ["${MXL_DEMO_BIND:-127.0.0.1}:${MXL_DEMO_PORT:-9600}:9600/tcp"]
     assert svc["restart"] == "no" and "healthcheck" in svc
     assert "mxl-demo" not in (root_dir / "scripts/install.sh").read_text()
+
+
+# --- Caractéristiques du signal (flow_def.json réel, écrit par mxlsink du SDK MXL) --------------------------------
+
+REAL_VIDEO_DEF = {"id": "11111111-1111-5111-8111-111111111111", "description": "MXL Video Flow, 360p25",
+                  "tags": {"urn:x-nmos:tag:grouphint/v1.0": ["Media Function 7 pipeline0:Video rsmxlsink0"]},
+                  "label": "Probe-video", "parents": [], "media_type": "video/v210", "format": "urn:x-nmos:format:video",
+                  "grain_rate": {"numerator": 25, "denominator": 1}, "frame_width": 640, "frame_height": 360,
+                  "interlace_mode": "progressive", "colorspace": "BT601", "transfer_characteristic": "SDR",
+                  "component_range": "NARROW", "components": [{"name": "Y", "width": 640, "height": 360, "bit_depth": 10},
+                                                              {"name": "Cb", "width": 320, "height": 360, "bit_depth": 10},
+                                                              {"name": "Cr", "width": 320, "height": 360, "bit_depth": 10}]}
+
+
+def test_signal_fields_from_real_flow_def():
+    s = mxl.signal_fields(REAL_VIDEO_DEF)
+    assert s == {"description": "MXL Video Flow, 360p25", "group": "Media Function 7 pipeline0", "group_role": "Video rsmxlsink0",
+                 "interlace": "progressive", "colorspace": "BT601", "transfer": "SDR", "component_range": "NARROW",
+                 "bit_depth": 10, "sampling": "4:2:2"}
+    audio = mxl.signal_fields({"description": "MXL Audio Flow, 2 ch, 48 kHz", "bit_depth": 32, "channel_count": 2,
+                               "tags": {"urn:x-nmos:tag:grouphint/v1.0": ["Media Function 7 pipeline0:Audio rsmxlsink1"]}})
+    assert audio["bit_depth"] == 32 and audio["group"] == "Media Function 7 pipeline0" and audio["sampling"] is None
+    assert mxl.signal_fields({"tags": "x", "components": "y"}) == {k: None for k in s}            # rien de deviné
+    assert mxl.signal_fields({"tags": {"urn:x-nmos:tag:grouphint/v1.0": ["sans-role"]}})["group"] == "sans-role"
+
+
+def test_flows_api_exposes_signal_fields(ctx, root, admin):
+    client = ctx[0]
+    d = os.path.join(str(root), f"{REAL_VIDEO_DEF['id']}.mxl-flow")
+    os.makedirs(d)
+    with open(os.path.join(d, "flow_def.json"), "w") as f:
+        json.dump(REAL_VIDEO_DEF, f)
+    open(os.path.join(d, "data"), "w").close()
+    f = client.get("/mxl/flows", headers=admin, params={"domain": "/"}).json()["flows"][0]
+    assert (f["group"], f["colorspace"], f["sampling"], f["bit_depth"], f["interlace"]) == ("Media Function 7 pipeline0", "BT601", "4:2:2", 10, "progressive")

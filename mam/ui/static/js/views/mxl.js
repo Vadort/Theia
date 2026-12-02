@@ -112,6 +112,138 @@ export function sparkline(history, width = 220, height = 40) {
   return coords.join(' ');
 }
 const rateText = (f) => (f.rate ? (f.kind === 'audio' ? f.rate : `${f.rate} i/s`) : '');
+const nf = (v, d = 2) => v.toLocaleString('fr-FR', { maximumFractionDigits: d });
+
+/** Cadence nominale en nombre : « 25 », « 30000/1001 », « 48000 Hz » → 25, 29.97…, 48000 ; null si illisible. */
+export function rateValue(rate) {
+  const m = String(rate ?? '').match(/^\s*(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+))?/);
+  if (!m) return null;
+  const den = Number(m[2] || 1);
+  return den ? Number(m[1]) / den : null;
+}
+
+/** Cadence mesurée comparée à la nominale : null si l'une manque ; ok si l'écart est d'au plus 2 %. */
+export function cadenceCheck(f) {
+  const nominal = rateValue(f?.rate);
+  const measured = f?.measured?.grain_rate;
+  if (!nominal || measured === null || measured === undefined) return null;
+  const deviation = (measured - nominal) / nominal;
+  return { nominal, measured, deviation, ok: Math.abs(deviation) <= 0.02 };
+}
+
+/** Latence de mxl-info « 2, [55.53 .. 95.53] » → { grains: 2, min: 55.53, max: 95.53 } ; null si illisible. */
+export function parseLatency(text) {
+  const m = String(text ?? '').match(/^\s*(\d+)\s*(?:,\s*\[\s*([\d.]+)\s*\.\.\s*([\d.]+)\s*\])?/);
+  if (!m) return null;
+  return { grains: Number(m[1]), min: m[2] !== undefined ? Number(m[2]) : null, max: m[3] !== undefined ? Number(m[3]) : null };
+}
+
+export function latencyText(text, kind) {
+  const l = parseLatency(text);
+  if (!l) return null;
+  const unit = kind === 'audio' ? (l.grains > 1 ? 'échantillons' : 'échantillon') : (l.grains > 1 ? 'grains' : 'grain');
+  const lo = l.min === null ? null : nf(l.min, 1); const hi = l.max === null ? lo : nf(l.max, 1);
+  const ms = lo === null ? '' : lo === hi ? ` · ${lo} ms` : ` · ${lo} à ${hi} ms`;
+  return `${l.grains.toLocaleString('fr-FR')} ${unit}${ms}`;
+}
+
+/** Durée écoulée lisible (secondes) : « 0,04 s », « 12 s », « 3 min », « 2 h » ; null si inconnue. */
+export function ageText(seconds) {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return null;
+  const s = Math.max(0, seconds);
+  if (s < 10) return `${nf(s, s < 1 ? 2 : 1)} s`;
+  if (s < 120) return `${Math.round(s)} s`;
+  if (s < 7200) return `${Math.round(s / 60)} min`;
+  return `${Math.round(s / 3600)} h`;
+}
+
+/** Âge de la dernière écriture au moment du relevé (pas « maintenant » : les mesures datent de quelques secondes). */
+export function writeAge(lastWriteIso, measuredAtIso) {
+  const w = Date.parse(lastWriteIso || ''); const at = Date.parse(measuredAtIso || '');
+  return Number.isNaN(w) || Number.isNaN(at) ? null : (at - w) / 1000;
+}
+
+/** Signal en une ligne : « 1920×1080p25 · 10 bits 4:2:2 » ou « 2 voies · 48 kHz · 32 bits ». */
+export function signalSummary(f) {
+  if (f.kind === 'video') {
+    const fps = rateValue(f.rate);
+    const scan = f.interlace === 'progressive' ? 'p' : f.interlace ? 'i' : f.width ? ' @ ' : '';
+    const size = f.width && f.height ? `${f.width}×${f.height}${fps ? `${scan}${nf(fps)}` : ''}` : fps ? `${nf(fps)} i/s` : null;
+    return [size, f.bit_depth ? `${f.bit_depth} bits` : null, f.sampling].filter(Boolean).join(' · ') || null;
+  }
+  if (f.kind === 'audio') {
+    const hz = rateValue(f.rate);
+    return [f.channels ? `${f.channels} voie${f.channels > 1 ? 's' : ''}` : null, hz ? `${nf(hz / 1000, 1)} kHz` : null,
+      f.bit_depth ? `${f.bit_depth} bits` : null].filter(Boolean).join(' · ') || null;
+  }
+  return formatText(f.media_type);
+}
+
+/** Profondeur du tampon MXL en durée : grains (vidéo) ou longueur en échantillons (audio) ÷ cadence nominale. */
+export function bufferText(f) {
+  const rate = rateValue(f.rate);
+  const n = Number(f.live?.[f.kind === 'audio' ? 'Buffer length' : 'Grain count']);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const unit = f.kind === 'audio' ? 'échantillons' : (n > 1 ? 'grains' : 'grain');
+  return `${n.toLocaleString('fr-FR')} ${unit}${rate ? ` (${nf((n / rate) * 1000, 0)} ms)` : ''}`;
+}
+
+const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+/** Filtre de la liste : texte (libellé, identifiant, groupe, description ; casse et accents ignorés), état, type. */
+export function filterFlows(flows, { q = '', state = '', kind = '' } = {}) {
+  const words = fold(q).split(/\s+/).filter(Boolean);
+  return (flows || []).filter((f) => (!state || f.state === state) && (!kind || f.kind === kind)
+    && words.every((w) => fold(`${f.label} ${f.id} ${f.group || ''} ${f.description || ''}`).includes(w)));
+}
+
+/** Flux regroupés par fonction média (group hint NMOS), dans l'ordre de la liste ; sans groupe : à la fin. */
+export function groupFlows(flows) {
+  const groups = new Map();
+  for (const f of flows || []) {
+    const k = f.group || '';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(f);
+  }
+  return [...groups].sort((a, b) => (a[0] === '') - (b[0] === '')).map(([name, items]) => ({ name: name || null, flows: items }));
+}
+
+/** Compteurs de l'en-tête : flux par état et débit total des flux actifs (null si aucun débit connu). */
+export function flowCounts(flows) {
+  const c = { total: 0, active: 0, interrupted: 0, stopped: 0, bytes: null };
+  for (const f of flows || []) {
+    c.total += 1;
+    if (c[f.state] !== undefined) c[f.state] += 1;
+    const b = f.measured?.bytes_per_second;
+    if (f.state === 'active' && Number.isFinite(b)) c.bytes = (c.bytes || 0) + b;
+  }
+  return c;
+}
+
+// Champs de mxl-info (SDK MXL), traduits ; les horodatages (ns depuis l'époque Unix) sont convertis en dates.
+const INFO_LABELS = {
+  Version: 'Version du flux', 'Struct size': 'Taille de la structure (octets)', Format: 'Type (SDK)',
+  'Grain/sample rate': 'Cadence (SDK)', 'Commit batch size': 'Lot de validation', 'Sync batch size': 'Lot de synchronisation',
+  'Payload Location': 'Emplacement des données', 'Device Index': 'Périphérique', Flags: 'Indicateurs', 'Grain count': 'Grains du tampon',
+  'Channel count': 'Voies', 'Buffer length': 'Longueur du tampon (échantillons)', 'Head index': 'Index de tête',
+  'Last write time': 'Dernière écriture', 'Last read time': 'Dernière lecture', 'Latency (grains, ms)': 'Latence (grains, ms)', Active: 'Actif (SDK)',
+};
+export function nsToIso(value) {
+  if (!/^\d{16,20}$/.test(String(value ?? ''))) return null;
+  const ms = Number(BigInt(value) / 1000000n);
+  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+}
+/** Lignes de la table « Toutes les informations » : [libellé, valeur affichée, clé brute]. */
+export function infoRows(live) {
+  return Object.entries(live || {}).map(([k, v]) => {
+    let shown = v;
+    if (/time$/i.test(k)) { const iso = nsToIso(v); shown = iso ? formatDate(iso) : v; }
+    else if (k === 'Payload Location' && v === 'Host') shown = 'mémoire de l’hôte (Host)';
+    else if (k === 'Device Index' && v === '-1') shown = 'aucun (-1, mémoire hôte)';
+    else if (k === 'Active') shown = v === 'true' ? 'oui' : v === 'false' ? 'non' : v;
+    return [INFO_LABELS[k] || k, shown, k];
+  });
+}
 
 // --- Page -------------------------------------------------------------------------------------------------
 
@@ -143,7 +275,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
   let storages = [];                                   // destinations possibles (mêmes règles que l'ingest SRT)
   api.storages(signal).then((d) => { storages = d.items || []; if (!detailHost.contains(document.activeElement)) drawDetail(); }).catch(() => {});
   let watching = null;                                 // lecteur ouvert : { flow, panel, session? }
-  const detailHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-flow', id: 'mxl-detail' });
+  const detailHost = h('section', { class: 'mxl-detail', 'aria-labelledby': 'h-mxl-flow', id: 'mxl-detail' });
   const recHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-recs' });
   const liveHost = h('div', { 'aria-live': 'polite' });                // lecteur vidéo : hors de la fiche actualisée
   const msg = h('div', { 'aria-live': 'polite' });
@@ -159,18 +291,18 @@ export async function render({ api, main, signal, state: appState, params = {} }
     replace(activeHost,
       h('h2', { id: 'h-mxl-active' }, 'Domaine utilisé par Theia'),
       st.root_state !== 'ok' ? stateBox({ kind: 'error', title: 'Racine des domaines MXL indisponible', message: st.root_message }) : null,
-      h('dl', { class: 'meta-list' },
+      h('dl', { class: 'meta compact mxl-active-meta' },
         h('dt', {}, 'Utilisé par le service d’ingest'), h('dd', { id: 'mxl-applied' }, shown !== null && shown !== undefined
           ? [h('strong', {}, label(shown)), ' ', h('span', { class: 'mono help' }, `/${shown}`)] : h('span', { class: 'help' }, 'inconnu')),
         h('dt', {}, 'Domaine demandé'), h('dd', {}, h('strong', {}, label(st.requested)), ' ', h('span', { class: `badge ${cls}`, id: 'mxl-status' }, txt),
           h('div', { class: 'help' }, help, st.apply_error ? ` ${st.apply_error}` : '')),
         st.requested_at ? [h('dt', {}, 'Changé le'), h('dd', {}, formatDate(st.requested_at))] : null),
-      h('h3', {}, 'Services concernés'),
+      h('details', { class: 'mxl-services', open: st.services.some((s) => s.state !== 'ok') }, h('summary', {}, `Services concernés : ${st.services.every((s) => s.state === 'ok') ? 'tous OK' : 'attention requise'}`),
       h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
         h('thead', {}, h('tr', {}, ['Service', 'Rôle', 'État'].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, st.services.map((s) => h('tr', {}, h('td', { class: 'mono' }, s.name), h('td', {}, s.role),
           h('td', {}, h('span', { class: `badge badge-${{ ok: 'ok', warning: 'warn', error: 'error', unknown: 'warn' }[s.state]}` },
-            { ok: 'OK', warning: 'Attention', error: 'Erreur', unknown: 'Inconnu' }[s.state]), ' ', s.message)))))),
+            { ok: 'OK', warning: 'Attention', error: 'Erreur', unknown: 'Inconnu' }[s.state]), ' ', s.message))))))),
       h('p', { class: 'help' }, 'Applications MXL (écrivains des flux) : hors de Theia ; leur activité se voit dans la liste des flux (« actif »).'),
       h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'btn btn-primary requires-online', id: 'mxl-change', onclick: () => openChange() }, 'Changer de domaine…'),
@@ -282,38 +414,120 @@ export async function render({ api, main, signal, state: appState, params = {} }
           h('td', {}, `${d.flows} (${d.active_flows} actif${d.active_flows > 1 ? 's' : ''})`),
           h('td', { class: 'mono help' }, d.id || '—'),
           h('td', {}, h('button', { type: 'button', class: 'btn btn-small', 'aria-pressed': String(d.domain === viewed),
-            onclick: () => { viewed = d.domain; flows = null; drawDomains(); tick(false); } }, 'Voir les flux'),
+            onclick: () => { viewed = d.domain; flows = null; selected = null; drawDomains(); drawFlows(); tick(false); flowsHost.scrollIntoView({ block: 'start' }); } }, 'Voir les flux'),
           d.domain !== st.requested ? h('button', { type: 'button', class: 'btn btn-quiet btn-small requires-online', onclick: () => openChange(d.domain) }, 'Utiliser…') : null))))))
         : stateBox({ kind: 'empty', title: 'Aucun domaine', message: 'Aucun flux ni domain_def.json sous la racine : aucune application MXL n’écrit encore sur ce serveur.' }));
   }
 
-  // Flux ----------------------------------------------------------------------------------------------------
+  // Flux : navigateur (liste groupée par fonction média + fiche d'informations) ----------------------------------
+  // Structure créée une fois : la barre de filtres garde le focus et la saisie pendant les actualisations (5 s).
+  const filter = { q: params.q || '', state: '', kind: '' };
+  let rawOpen = false;                                  // « Toutes les informations » restée ouverte entre deux relevés
+  const flowsTitle = h('h2', { id: 'h-mxl-flows' }, 'Flux');
+  const domainSel = h('select', { id: 'mxl-view-domain', 'aria-label': 'Domaine affiché' });
+  domainSel.addEventListener('change', () => { viewed = domainSel.value; flows = null; selected = null; drawFlows(); drawDomains(); tick(false); });
+  const search = h('input', { type: 'search', id: 'mxl-flow-q', placeholder: 'Rechercher un flux (nom, identifiant, groupe)…',
+    'aria-label': 'Rechercher un flux', value: filter.q, autocomplete: 'off' });
+  search.addEventListener('input', () => { filter.q = search.value; drawFlows(); });
+  const stateSel = h('select', { id: 'mxl-flow-state-filter', 'aria-label': 'Filtrer par état' },
+    h('option', { value: '' }, 'Tous les états'), Object.entries(FLOW_STATE).map(([k, [t]]) => h('option', { value: k }, t)));
+  stateSel.addEventListener('change', () => { filter.state = stateSel.value; drawFlows(); });
+  const kindSel = h('select', { id: 'mxl-flow-kind-filter', 'aria-label': 'Filtrer par type' },
+    h('option', { value: '' }, 'Tous les types'), Object.entries(KIND).map(([k, t]) => h('option', { value: k }, t)));
+  kindSel.addEventListener('change', () => { filter.kind = kindSel.value; drawFlows(); });
+  const summaryEl = h('p', { class: 'mxl-summary', id: 'mxl-summary', 'aria-live': 'off' });
+  const noticeHost = h('div');
+  const listHost = h('div', { class: 'mxl-flow-list', id: 'mxl-flow-list' });
+  const footHost = h('div');
+  listHost.addEventListener('keydown', (e) => {                       // ↑ ↓ Début Fin : flux précédent / suivant
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const items = [...listHost.querySelectorAll('button.mxl-flow')];
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : Math.min(items.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)));
+    e.preventDefault();
+    choose(items[next].dataset.flow, true);
+  });
+  const browser = h('div', { class: 'mxl-browser' }, h('nav', { class: 'mxl-browser-list', 'aria-label': 'Flux du domaine' }, listHost), detailHost);
+  replace(flowsHost, h('div', { class: 'mxl-flows-head' }, flowsTitle, summaryEl),
+    h('div', { class: 'toolbar mxl-toolbar' }, h('label', { for: domainSel.id, class: 'mxl-toolbar-label' }, 'Domaine'), domainSel,
+      h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }), search, stateSel, kindSel),
+    noticeHost, browser, footHost);
+
+  function choose(id, focus) {
+    selected = id;
+    drawFlows(); drawDetail();
+    if (focus) listHost.querySelector(`button[data-flow="${CSS.escape(id)}"]`)?.focus();
+  }
+
+  function drawDomainSelect() {
+    if (document.activeElement === domainSel) return;
+    const opts = st.domains.some((d) => d.domain === viewed) ? st.domains : [...st.domains, { domain: viewed, label: domainName(viewed), flows: 0, active_flows: 0 }];
+    replace(domainSel, opts.map((d) => h('option', { value: d.domain, selected: d.domain === viewed },
+      `${d.label}${d.domain === st.applied ? ' — utilisé par Theia' : ''} (${d.active_flows}/${d.flows} actifs)`)));
+  }
+
+  function spark(points, w, hgt, label) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', `0 0 ${w} ${hgt}`); svg.setAttribute('width', String(w)); svg.setAttribute('height', String(hgt));
+    svg.setAttribute('class', 'mxl-spark');
+    if (label) { svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', label); } else svg.setAttribute('aria-hidden', 'true');
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    line.setAttribute('points', points); line.setAttribute('fill', 'none'); line.setAttribute('stroke', 'currentColor');
+    line.setAttribute('stroke-width', '1.6'); line.setAttribute('vector-effect', 'non-scaling-stroke');
+    svg.append(line);
+    return svg;
+  }
+
+  function flowItem(f) {
+    const [stTxt] = FLOW_STATE[f.state] || [f.state];
+    const rate = bitrateText(f.measured?.bytes_per_second);
+    const pts = f.state === 'active' ? sparkline(f.measured?.history, 64, 18) : null;
+    const rec = recordings.find((r) => r.video_flow_id === f.id && ['starting', 'recording', 'finalizing'].includes(r.state));
+    return h('li', {}, h('button', { type: 'button', class: `mxl-flow state-${f.state}`, 'data-flow': f.id, 'aria-pressed': String(selected === f.id),
+      tabindex: selected === f.id || (!selected) ? '0' : '-1', onclick: () => choose(f.id, false) },
+      h('span', { class: `mxl-dot dot-${f.state}`, title: stTxt, 'aria-hidden': 'true' }),
+      h('span', { class: `mxl-kind kind-${f.kind}`, 'aria-hidden': 'true' }, { video: 'VID', audio: 'AUD', data: 'ANC' }[f.kind] || '—'),
+      h('span', { class: 'mxl-flow-main' }, h('span', { class: 'mxl-flow-label' }, f.label, rec ? h('span', { class: 'badge badge-live mxl-rec-badge' }, 'REC') : null),
+        h('span', { class: 'mxl-flow-sig' }, signalSummary(f) || KIND[f.kind] || '—')),
+      h('span', { class: 'mxl-flow-rate' }, pts ? spark(pts, 64, 18) : null,
+        h('span', { class: 'num' }, f.state === 'stopped' ? '—' : rate ?? '?')),
+      h('span', { class: 'visually-hidden' }, `, ${KIND[f.kind] || f.kind}, ${stTxt}${rate ? `, ${rate}` : ''}${rec ? ', enregistrement en cours' : ''}`)));
+  }
+
   function drawFlows() {
-    const head = h('h2', { id: 'h-mxl-flows' }, `Flux — ${label(viewed)}`);
-    if (!flows) { replace(flowsHost, head, loadingState('Lecture des flux…')); return; }
-    if (!flows.readable) { replace(flowsHost, head, stateBox({ kind: 'error', title: 'Domaine illisible', message: flows.error })); return; }
-    const rows = flows.flows.map((f) => {
-      const [stTxt, stCls] = FLOW_STATE[f.state] || [f.state, 'badge-plain'];
-      const rate = bitrateText(f.measured?.bytes_per_second);
-      const choose = h('button', { type: 'button', class: 'btn btn-small', 'aria-pressed': String(selected === f.id),
-        onclick: () => { selected = f.id; drawFlows(); drawDetail(); detailHost.scrollIntoView({ block: 'nearest' }); } }, 'Choisir');
-      return h('tr', { class: selected === f.id ? 'is-checked' : null, 'data-flow': f.id },
-        h('td', {}, h('span', { class: `badge ${stCls}` }, stTxt)),
-        h('td', {}, h('strong', {}, f.label), h('div', { class: 'mono help' }, f.id)),
-        h('td', {}, KIND[f.kind] || f.kind),
-        h('td', {}, [f.width && f.height ? `${f.width}×${f.height}` : null, rateText(f), f.channels ? `${f.channels} canaux` : null].filter(Boolean).join(', ') || '—'),
-        h('td', {}, rate ?? h('span', { class: 'help', title: 'Débit non mesuré (flux arrêté, SDK absent, domaine non actif, ou format inconnu)' }, 'inconnu')),
-        h('td', {}, f.measured?.last_write ? formatDate(f.measured.last_write) : h('span', { class: 'help' }, 'inconnue')),
-        h('td', {}, choose));
-    });
-    replace(flowsHost, head,
-      flows.flows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-        h('thead', {}, h('tr', {}, ['État', 'Flux', 'Type', 'Caractéristiques', 'Débit mesuré', 'Dernière écriture', ''].map((c) => h('th', { scope: 'col' }, c)))),
-        h('tbody', {}, rows)))
-        : stateBox({ kind: 'empty', title: 'Aucun flux', message: 'Aucune application n’écrit dans ce domaine pour l’instant (pour un essai : scripts/mxl-test-source.sh start).' }),
-      viewed !== st.applied ? notUsedNotice() : null,
-      h('p', { class: 'help' }, flows.live_at ? `Mesures du service d’ingest (outil mxl-info du SDK), actualisées toutes les 5 s : ${formatDate(flows.live_at)}. Débit = rythme mesuré des grains × taille d’un grain non compressé.`
-        : 'Mesures en direct indisponibles (SDK MXL absent du service d’ingest, ou service injoignable) : débit inconnu.'));
+    drawDomainSelect();
+    flowsTitle.textContent = `Flux — ${label(viewed)}`;
+    if (!flows) { replace(summaryEl); replace(listHost, loadingState('Lecture des flux…')); replace(noticeHost); replace(footHost); return; }
+    if (!flows.readable) { replace(summaryEl); replace(listHost, stateBox({ kind: 'error', title: 'Domaine illisible', message: flows.error })); replace(footHost); return; }
+    const c = flowCounts(flows.flows);
+    const total = bitrateText(c.bytes);
+    replace(summaryEl, h('span', {}, h('strong', { class: 'num' }, String(c.total)), ` flux`),
+      h('span', { class: 'sum-active' }, h('strong', { class: 'num' }, String(c.active)), ` actif${c.active > 1 ? 's' : ''}`),
+      c.interrupted ? h('span', { class: 'sum-interrupted' }, h('strong', { class: 'num' }, String(c.interrupted)), ` interrompu${c.interrupted > 1 ? 's' : ''}`) : null,
+      h('span', { class: 'sum-stopped' }, h('strong', { class: 'num' }, String(c.stopped)), ` arrêté${c.stopped > 1 ? 's' : ''}`),
+      total ? h('span', {}, 'débit total ', h('strong', { class: 'num' }, total)) : null);
+    replace(noticeHost, viewed !== st.applied ? notUsedNotice() : null);
+    const shown = filterFlows(flows.flows, filter);
+    if (!flows.flows.length) {
+      replace(listHost, stateBox({ kind: 'empty', title: 'Aucun flux', message: 'Aucune application n’écrit dans ce domaine pour l’instant (pour un essai : scripts/mxl-test-source.sh start).' }));
+    } else if (!shown.length) {
+      replace(listHost, stateBox({ kind: 'empty', title: 'Aucun flux ne correspond', message: 'Modifiez la recherche ou les filtres.',
+        actions: [h('button', { type: 'button', class: 'btn btn-small', onclick: () => { filter.q = ''; filter.state = ''; filter.kind = ''; search.value = ''; stateSel.value = ''; kindSel.value = ''; drawFlows(); } }, 'Effacer les filtres')] }));
+    } else {
+      if (!shown.some((f) => f.id === selected)) {                  // flux choisi absent : le premier, pour toujours montrer une fiche
+        const had = selected;
+        selected = (shown.find((f) => f.kind === 'video' && f.state === 'active') || shown[0]).id;
+        if (had !== selected && !detailHost.contains(document.activeElement)) queueMicrotask(drawDetail);
+      }
+      const focusedId = listHost.contains(document.activeElement) ? document.activeElement.dataset.flow : null;
+      replace(listHost, groupFlows(shown).map((g) => h('section', { class: 'mxl-group', 'aria-label': g.name || 'Sans fonction média' },
+        h('h3', { class: 'mxl-group-title' }, h('span', {}, g.name || 'Sans fonction média'), h('span', { class: 'num' }, String(g.flows.length))),
+        h('ul', { class: 'mxl-flow-ul', role: 'list' }, g.flows.map(flowItem)))));
+      if (focusedId) listHost.querySelector(`button[data-flow="${CSS.escape(focusedId)}"]`)?.focus();
+    }
+    replace(footHost, h('p', { class: 'help' }, flows.live_at ? `Mesures du service d’ingest (outil mxl-info du SDK), actualisées toutes les 5 s — dernier relevé : ${formatDate(flows.live_at)}. Débit = rythme mesuré des grains × taille d’un grain non compressé. Flèches ↑ ↓ : flux précédent ou suivant.`
+      : 'Mesures en direct indisponibles (SDK MXL absent du service d’ingest, ou service injoignable) : débit, latence et tampon inconnus.'));
   }
 
   // « Actif » qualifie un flux (un écrivain l'alimente) ; le domaine « utilisé par Theia » est celui que le service
@@ -324,26 +538,87 @@ export async function render({ api, main, signal, state: appState, params = {} }
       h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: () => openChange(viewed) }, 'Utiliser ce domaine…'));
   }
 
-  // Fiche du flux choisi : aperçu, débit, informations, enregistrement ------------------------------------------
+  const unknown = (t = 'inconnu') => h('span', { class: 'help' }, t);
+  const row = (dt, dd, attrs = {}) => (dd === null || dd === undefined || dd === '' ? null : [h('dt', {}, dt), h('dd', attrs, dd)]);
+  function tile(name, value, sub, cls = '', id = null) {
+    return h('div', { class: `mxl-tile ${cls}`, id }, h('span', { class: 'mxl-tile-label' }, name),
+      h('span', { class: 'mxl-tile-value num' }, value ?? unknown()), sub ? h('span', { class: 'mxl-tile-sub' }, sub) : null);
+  }
+
+  async function copyId(id, btn) {
+    try { await navigator.clipboard.writeText(id); btn.textContent = 'Copié'; announce('Identifiant du flux copié.'); }
+    catch { btn.textContent = 'Copie impossible'; }
+    setTimeout(() => { btn.textContent = 'Copier l’identifiant'; }, 1500);
+  }
+
+  // Fiche du flux choisi : indicateurs en direct, signal, identité, informations du SDK, aperçu, enregistrement -----
   function drawDetail() {
     const f = flows?.flows?.find((x) => x.id === selected);
-    if (!f) { replace(detailHost, h('h2', { id: 'h-mxl-flow' }, 'Flux choisi'), h('p', { class: 'help' }, 'Choisissez un flux dans la liste pour voir son aperçu, son débit et l’enregistrer.')); return; }
+    if (!f) {
+      replace(detailHost, h('h2', { id: 'h-mxl-flow', class: 'visually-hidden' }, 'Flux choisi'),
+        h('div', { class: 'mxl-detail-empty' }, flows?.flows?.length ? 'Choisissez un flux dans la liste pour voir ses informations.' : 'Aucun flux à afficher.'));
+      return;
+    }
     const [stTxt, stCls, stHelp] = FLOW_STATE[f.state] || [f.state, 'badge-plain', ''];
     const m = f.measured;
-    const points = sparkline(m?.history);
+    const live = f.live || {};
+    const points = sparkline(m?.history, 320, 56);
     const rate = bitrateText(m?.bytes_per_second);
-    const unit = f.kind === 'audio' ? 'échantillons/s' : 'images/s';
+    const unit = f.kind === 'audio' ? 'éch./s' : 'i/s';
+    const cad = cadenceCheck(f);
+    const age = writeAge(m?.last_write, flows.live_at);
     const isActive = viewed === st.applied;
     const rec = recordings.find((r) => r.video_flow_id === f.id && ['starting', 'recording', 'finalizing'].includes(r.state))
       || recordings.find((r) => r.video_flow_id === f.id);
     const diag = [];
     if (f.state === 'stopped') diag.push('Aucun écrivain : démarrez l’application MXL qui produit ce flux.');
-    if (f.state === 'interrupted') diag.push(`Écrivain présent mais aucune écriture depuis ${m?.last_write ? formatDate(m.last_write) : 'plus de 3 s'}.`);
+    if (f.state === 'interrupted') diag.push(`Écrivain présent mais aucune écriture depuis ${ageText(age) || 'plus de 3 s'} : l’application MXL est bloquée ou sa source est coupée.`);
+    if (cad && !cad.ok && f.state === 'active') diag.push(`Cadence mesurée (${nf(cad.measured)} ${unit}) différente de la nominale (${nf(cad.nominal)} ${unit}) : écart de ${nf(cad.deviation * 100, 1)} %. Écrivain en retard, ou horloge de la source décalée.`);
     if (!m && f.state !== 'stopped') diag.push('Mesures en direct indisponibles (SDK MXL absent du service d’ingest, ou service injoignable).');
-    if (m && m.bytes_per_second === null) diag.push('Format non reconnu : rythme mesuré, débit en octets inconnu.');
+    if (m && m.bytes_per_second === null && f.state === 'active') diag.push('Format non reconnu par Theia : rythme mesuré, débit en octets inconnu.');
     if (f.error) diag.push(`Définition du flux : ${f.error}`);
+
+    // Indicateurs en direct
+    const rateTile = tile('Débit', rate ? rate : f.state === 'stopped' ? '—' : null,
+      points ? spark(points, 320, 56, `Évolution du débit sur 2 minutes, maximum ${bitrateText(Math.max(...m.history.map((p) => p[1])))}`) : null, '', 'mxl-rate');
+    const cadTile = tile('Cadence mesurée', m?.grain_rate !== null && m?.grain_rate !== undefined ? `${nf(m.grain_rate)} ${unit}` : f.state === 'stopped' ? '—' : null,
+      cad ? h('span', { class: cad.ok ? 'tone-ok' : 'tone-warn' }, cad.ok ? `✓ conforme (${nf(cad.nominal)} nominal)` : `! écart ${nf(cad.deviation * 100, 1)} % (${nf(cad.nominal)} nominal)`)
+        : f.rate ? `nominale ${rateText(f)}` : null, cad && !cad.ok && f.state === 'active' ? 'is-warn' : '');
+    const lat = parseLatency(live['Latency (grains, ms)']);
+    const latTile = tile('Latence', lat?.min !== null && lat?.min !== undefined ? `${nf(lat.max ?? lat.min, 1)} ms` : (f.state === 'stopped' ? '—' : null),
+      lat ? `${latencyText(live['Latency (grains, ms)'], f.kind)} · écriture → lecture possible` : null);
+    const writeTile = tile('Dernière écriture', age !== null ? `il y a ${ageText(age)}` : f.state === 'stopped' ? '—' : null,
+      m?.last_write ? `au relevé · ${formatDate(m.last_write)}` : f.kind === 'audio' && m ? 'non fournie par le SDK pour l’audio' : null,
+      f.state === 'interrupted' ? 'is-warn' : '');
+    const buf = bufferText(f);
+    const bufMs = buf?.match(/\(([^)]+)\)$/)?.[1];
+    const bufTile = tile('Tampon', bufMs || buf || (f.state === 'stopped' ? '—' : null),
+      [bufMs ? buf.replace(/\s*\([^)]+\)$/, '') : null, live['Head index'] ? `index de tête ${Number(live['Head index']).toLocaleString('fr-FR')}` : null].filter(Boolean).join(' · ') || null);
+
+    // Signal (définition NMOS) et identité
+    const signal = f.kind === 'video' ? [
+      row('Résolution', f.width && f.height ? `${f.width} × ${f.height}` : null),
+      row('Cadence nominale', f.rate ? `${rateText(f)}${rateValue(f.rate) && String(f.rate).includes('/') ? ` (${nf(rateValue(f.rate), 3)})` : ''}` : null),
+      row('Balayage', f.interlace ? ({ progressive: 'progressif', interlaced_tff: 'entrelacé (trame haute d’abord)', interlaced_bff: 'entrelacé (trame basse d’abord)', interlaced_psf: 'PsF (segmenté)' }[f.interlace] || f.interlace) : null),
+      row('Format', formatText(f.media_type)),
+      row('Échantillonnage', [f.sampling, f.bit_depth ? `${f.bit_depth} bits` : null].filter(Boolean).join(' · ') || null),
+      row('Colorimétrie', f.colorspace), row('Transfert', f.transfer),
+      row('Plage', f.component_range ? ({ NARROW: 'réduite (narrow, 64–940)', FULL: 'complète (full)' }[f.component_range] || f.component_range) : null),
+    ] : f.kind === 'audio' ? [
+      row('Voies', f.channels ? String(f.channels) : null), row('Échantillonnage', rateValue(f.rate) ? `${nf(rateValue(f.rate) / 1000, 3)} kHz` : f.rate),
+      row('Format', formatText(f.media_type)), row('Profondeur', f.bit_depth ? `${f.bit_depth} bits` : null),
+    ] : [row('Format', formatText(f.media_type))];
+    const copyBtn = h('button', { type: 'button', class: 'btn btn-small btn-quiet', id: 'mxl-copy-id', onclick: (e) => copyId(f.id, e.currentTarget) }, 'Copier l’identifiant');
+    const raw = infoRows(live);
+    const rawBox = h('details', { class: 'mxl-raw', open: rawOpen }, h('summary', {}, `Toutes les informations du SDK (mxl-info, ${raw.length} champ${raw.length > 1 ? 's' : ''})`),
+      raw.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
+        h('thead', {}, h('tr', {}, ['Information', 'Valeur', 'Champ mxl-info'].map((c) => h('th', { scope: 'col' }, c)))),
+        h('tbody', {}, raw.map(([k, v, key]) => h('tr', {}, h('td', {}, k), h('td', { class: 'mono' }, v), h('td', { class: 'mono help' }, key))))))
+        : h('p', { class: 'help' }, f.state === 'stopped' ? 'Flux arrêté : le SDK ne publie pas de mesures.' : 'Aucune information publiée par le service d’ingest pour ce flux.'));
+    rawBox.addEventListener('toggle', () => { rawOpen = rawBox.open; });
+
     const recLive = rec?.state === 'recording' && rec.recording_id && ['live', 'complete'].includes(rec.live_status) ? rec : null;
-    const preview = f.kind !== 'video' ? h('p', { class: 'help' }, 'Flux audio : pas de lecture vidéo.')
+    const preview = f.kind !== 'video' ? null
       : h('div', { class: 'mxl-preview' },
         watching?.flow === f.id ? h('p', { class: 'help', role: 'status' }, 'Lecture en cours ci-dessous.')
           : h('div', { class: 'mxl-preview-empty', role: 'status' }, f.state === 'stopped' ? 'Flux arrêté : aucun écrivain, rien à regarder.'
@@ -351,35 +626,26 @@ export async function render({ api, main, signal, state: appState, params = {} }
               'Regarder en direct')),
         h('p', { class: 'help' }, recLive ? 'Pendant l’enregistrement : vidéo du proxy en direct de l’enregistrement (H.264, avec le son).'
           : 'Vraie vidéo du flux, encodée à la demande en H.264 360 lignes, sans son, avec quelques secondes de retard ; arrêtée à la fermeture du lecteur (10 min au plus).'));
+
     replace(detailHost,
-      h('h2', { id: 'h-mxl-flow' }, `Flux — ${f.label} `, h('span', { class: `badge ${stCls}`, id: 'mxl-flow-state' }, stTxt)),
-      h('p', { class: 'help' }, stHelp),
-      h('div', { class: 'mxl-detail-grid' },
-        preview,
-        h('div', {},
-          h('dl', { class: 'meta-list' },
-            h('dt', {}, 'Débit'), h('dd', { id: 'mxl-rate' }, rate ? h('strong', {}, rate) : h('span', { class: 'help' }, 'inconnu'),
-              m?.grain_rate !== null && m?.grain_rate !== undefined ? ` (${m.grain_rate.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${unit} mesurés)` : ''),
-            points ? [h('dt', {}, 'Évolution (2 min)'), h('dd', {}, (() => {
-              const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-              svg.setAttribute('viewBox', '0 0 220 40'); svg.setAttribute('width', '220'); svg.setAttribute('height', '40');
-              svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Évolution du débit sur 2 minutes');
-              const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-              line.setAttribute('points', points); line.setAttribute('fill', 'none'); line.setAttribute('stroke', 'currentColor'); line.setAttribute('stroke-width', '2');
-              svg.append(line); return svg;
-            })())] : null,
-            h('dt', {}, 'Dernière écriture'), h('dd', {}, m?.last_write ? formatDate(m.last_write)
-              : h('span', { class: 'help' }, f.kind === 'audio' && m ? 'non fournie par le SDK pour l’audio' : 'inconnue')),
-            h('dt', {}, 'Format'), h('dd', {}, formatText(f.media_type) || h('span', { class: 'help' }, 'inconnu')),
-            f.width ? [h('dt', {}, 'Résolution'), h('dd', {}, `${f.width}×${f.height}`)] : null,
-            f.rate ? [h('dt', {}, f.kind === 'audio' ? 'Échantillonnage' : 'Cadence nominale'), h('dd', {}, rateText(f))] : null,
-            f.channels ? [h('dt', {}, 'Voies'), h('dd', {}, String(f.channels))] : null,
-            h('dt', {}, 'Durée'), h('dd', {}, 'flux continu (pas de durée)'),
-            f.live?.['Latency (grains, ms)'] ? [h('dt', {}, 'Latence (grains, ms)'), h('dd', { class: 'mono' }, f.live['Latency (grains, ms)'])] : null,
-            h('dt', {}, 'Identifiant'), h('dd', { class: 'mono' }, f.id),
-            h('dt', {}, 'Domaine'), h('dd', {}, label(viewed))),
-          diag.length ? h('ul', { class: 'notice notice-warn', role: 'status' }, diag.map((d) => h('li', {}, d))) : null)),
-      f.kind === 'video' ? recordingForm(f, rec, isActive) : null);
+      h('header', { class: 'mxl-detail-head' },
+        h('div', {}, h('h2', { id: 'h-mxl-flow' }, h('span', { class: `mxl-kind kind-${f.kind}`, 'aria-hidden': 'true' }, { video: 'VID', audio: 'AUD', data: 'ANC' }[f.kind] || '—'), ' ',
+          f.label, ' ', h('span', { class: `badge ${stCls}`, id: 'mxl-flow-state', title: stHelp }, stTxt)),
+          h('p', { class: 'help' }, [signalSummary(f), f.group ? `${f.group}${f.group_role ? ` › ${f.group_role}` : ''}` : null].filter(Boolean).join(' — '))),
+        h('div', { class: 'actions' }, copyBtn)),
+      diag.length ? h('ul', { class: 'notice notice-warn mxl-diag', role: 'status' }, diag.map((d) => h('li', {}, d))) : null,
+      h('div', { class: 'mxl-tiles', 'aria-label': 'Mesures en direct' }, rateTile, cadTile, latTile, writeTile, bufTile),
+      h('div', { class: 'mxl-info-grid' },
+        h('section', { 'aria-labelledby': 'h-mxl-signal' }, h('h3', { id: 'h-mxl-signal' }, 'Signal'),
+          h('dl', { class: 'meta compact' }, signal)),
+        h('section', { 'aria-labelledby': 'h-mxl-ident' }, h('h3', { id: 'h-mxl-ident' }, 'Identité'),
+          h('dl', { class: 'meta compact' },
+            row('Identifiant', f.id, { class: 'mono' }), row('Description', f.description),
+            row('Fonction média', f.group), row('Rôle', f.group_role, { class: 'mono' }),
+            row('Domaine', label(viewed)), row('Type MIME', f.media_type, { class: 'mono' }),
+            row('Écrivain', f.state === 'stopped' ? 'aucun' : 'présent (verrou tenu sur le flux)')))),
+      rawBox,
+      f.kind === 'video' ? h('div', { class: 'mxl-act-grid' }, preview, recordingForm(f, rec, isActive)) : null);
   }
 
   function recordingForm(f, rec, isActive) {
@@ -555,7 +821,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     timer = setTimeout(() => tick(false), changing || fast ? 1500 : 5000);
   }
 
-  replace(main, header(), intro, activeHost, domainsHost, flowsHost, detailHost, liveHost, recHost);
+  replace(main, header(), intro, activeHost, flowsHost, liveHost, recHost, domainsHost);
   drawActive(); drawDomains(); drawFlows(); drawDetail(); drawRecordings();
   tick(false);
   return () => { clearTimeout(timer); if (watching) { if (watching.session) api.mxlStopLive(watching.session).catch(() => {}); clearTimeout(watching.poll); watching.panel.destroy(); } };

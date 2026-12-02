@@ -47,6 +47,16 @@ class FlowInfo:
     height: int | None = None
     channels: int | None = None
     error: str | None = None
+    # Définition NMOS du flux (flow_def.json), affichée telle quelle dans la page MXL (aucune valeur supposée).
+    description: str | None = None
+    group: str | None = None        # « group hint » NMOS : fonction média qui produit le flux (ex. pipeline de l'application)
+    group_role: str | None = None   # rôle du flux dans ce groupe (ex. « Video rsmxlsink0 »)
+    interlace: str | None = None    # progressive, interlaced_tff…
+    colorspace: str | None = None   # BT601, BT709, BT2020…
+    transfer: str | None = None     # SDR, HLG, PQ
+    component_range: str | None = None   # NARROW, FULL
+    bit_depth: int | None = None
+    sampling: str | None = None     # sous-échantillonnage chroma déduit des composantes (4:2:2…)
 
 
 def allowed_domains() -> list[str]:
@@ -90,6 +100,33 @@ def _rate(d: dict) -> str | None:
     return str(num) if den in (None, 1) else f"{num}/{den}"
 
 
+def _text(v, n: int = 120) -> str | None:
+    return str(v)[:n] if isinstance(v, (str, int, float)) and str(v).strip() else None
+
+
+def signal_fields(d: dict) -> dict:
+    """Caractéristiques du signal lues dans flow_def.json (NMOS IS-04) ; absentes : None, jamais devinées."""
+    hint = ((d.get("tags") or {}).get("urn:x-nmos:tag:grouphint/v1.0") or [None]) if isinstance(d.get("tags"), dict) else [None]
+    hint = hint[0] if isinstance(hint, list) and hint else None
+    group, _, role = (str(hint).rpartition(":") if hint else ("", "", ""))
+    comps = [c for c in d.get("components") or [] if isinstance(c, dict)] if isinstance(d.get("components"), list) else []
+    depth = d.get("bit_depth") if isinstance(d.get("bit_depth"), int) else None
+    if depth is None and comps and isinstance(comps[0].get("bit_depth"), int):
+        depth = comps[0]["bit_depth"]
+    sampling = None
+    names = {str(c.get("name")): c for c in comps}
+    if {"Y", "Cb", "Cr"} <= names.keys() and all(isinstance(names[k].get("width"), int) and isinstance(names[k].get("height"), int) for k in ("Y", "Cb", "Cr")):
+        y, cb = names["Y"], names["Cb"]
+        if cb["width"] * 2 == y["width"]:
+            sampling = "4:2:0" if cb["height"] * 2 == y["height"] else "4:2:2"
+        elif cb["width"] == y["width"] and cb["height"] == y["height"]:
+            sampling = "4:4:4"
+    return {"description": _text(d.get("description"), 200), "group": _text(group or hint), "group_role": _text(role) if group else None,
+            "interlace": _text(d.get("interlace_mode"), 40), "colorspace": _text(d.get("colorspace"), 40),
+            "transfer": _text(d.get("transfer_characteristic"), 40), "component_range": _text(d.get("component_range"), 40),
+            "bit_depth": depth, "sampling": sampling}
+
+
 def read_flow(domain: str, entry: str) -> FlowInfo | None:
     if not entry.endswith(FLOW_SUFFIX):
         return None
@@ -114,7 +151,8 @@ def read_flow(domain: str, entry: str) -> FlowInfo | None:
                     active=flow_active(domain, flow_id), rate=_rate(d),
                     width=d.get("frame_width") if isinstance(d.get("frame_width"), int) else None,
                     height=d.get("frame_height") if isinstance(d.get("frame_height"), int) else None,
-                    channels=d.get("channel_count") if isinstance(d.get("channel_count"), int) else None)
+                    channels=d.get("channel_count") if isinstance(d.get("channel_count"), int) else None,
+                    **signal_fields(d))
 
 
 def discover(domain: str) -> dict:

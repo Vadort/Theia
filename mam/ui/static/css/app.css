@@ -746,6 +746,73 @@ tr.is-checked > td, tr.is-checked > th, .media-table tr:has(.row-check:checked) 
 #mxl-detail ul.notice { list-style: none; }
 @media (max-width: 760px) { .mxl-detail-grid { grid-template-columns: 1fr; } }
 
+/* MXL : navigateur des flux — liste groupée par fonction média à gauche, fiche d'informations à droite. */
+.mxl-flows-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem 1rem; margin-bottom: .55rem; }
+.mxl-flows-head h2 { margin: 0; }
+.mxl-summary { display: flex; flex-wrap: wrap; gap: .2rem 1rem; margin: 0; color: var(--muted); font-size: .88rem; }
+.mxl-summary strong { color: var(--text); }
+.mxl-summary .sum-active strong { color: var(--ok); }
+.mxl-summary .sum-interrupted strong { color: var(--warn); }
+.mxl-toolbar { margin-bottom: .6rem; }
+.mxl-toolbar-label { color: var(--muted); }
+.mxl-toolbar input[type="search"] { flex: 1 1 16rem; min-width: 10rem; }
+.mxl-browser { display: grid; grid-template-columns: minmax(17rem, 23rem) minmax(0, 1fr); gap: .9rem; align-items: start; }
+.mxl-browser-list { position: sticky; top: calc(var(--topbar-h) + .5rem); max-height: calc(100vh - var(--topbar-h) - 1.5rem); overflow-y: auto;
+  border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-2); scrollbar-width: thin; }
+.mxl-group + .mxl-group { border-top: 1px solid var(--border); }
+.mxl-group-title { display: flex; justify-content: space-between; gap: .5rem; margin: 0; padding: .45rem .65rem .25rem; font-size: .7rem;
+  letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 650; }
+.mxl-flow-ul { list-style: none; margin: 0; padding: 0 .3rem .35rem; }
+.mxl-flow { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: .5rem; width: 100%;
+  padding: .4rem .45rem; border: 1px solid transparent; border-radius: var(--radius); background: none; color: var(--text);
+  font: inherit; text-align: left; cursor: pointer; }
+.mxl-flow:hover { background: var(--surface-3); }
+.mxl-flow[aria-pressed="true"] { background: var(--primary-soft); border-color: var(--primary); }
+.mxl-flow.state-stopped .mxl-flow-main { opacity: .7; }
+.mxl-dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--faint); }
+.mxl-dot.dot-active { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
+.mxl-dot.dot-interrupted { background: var(--warn); animation: pulse 1.2s ease-in-out infinite; }
+.mxl-kind { display: inline-block; min-width: 2.3rem; padding: .05rem .25rem; border-radius: 3px; font: 650 .66rem/1.4 var(--font-mono);
+  letter-spacing: .04em; text-align: center; border: 1px solid var(--border-strong); color: var(--muted); }
+.mxl-kind.kind-video { color: var(--info); border-color: color-mix(in srgb, var(--info) 45%, transparent); }
+.mxl-kind.kind-audio { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.mxl-flow-main { display: flex; flex-direction: column; min-width: 0; }
+.mxl-flow-label { display: flex; align-items: center; gap: .35rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mxl-flow-sig { color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mxl-flow-rate { display: flex; flex-direction: column; align-items: flex-end; gap: .1rem; font-size: .78rem; color: var(--muted); white-space: nowrap; }
+.mxl-flow[aria-pressed="true"] .mxl-flow-rate, .mxl-flow.state-active .mxl-flow-rate { color: var(--text); }
+.mxl-spark { color: var(--primary); display: block; }
+.mxl-rec-badge { padding: 0 .3rem; font-size: .62rem; }
+.mxl-detail { min-width: 0; display: flex; flex-direction: column; gap: .8rem; }
+.mxl-detail-empty { display: grid; place-items: center; min-height: 12rem; border: 1px dashed var(--border-strong); border-radius: var(--radius-lg); color: var(--muted); }
+.mxl-detail-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: .5rem; }
+.mxl-detail-head h2 { margin: 0 0 .15rem; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.mxl-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: .55rem; }
+.mxl-tile { display: flex; flex-direction: column; gap: .12rem; padding: .6rem .75rem; border: 1px solid var(--border); border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius); background: var(--surface-2); min-width: 0; }
+.mxl-tile.is-warn { border-left-color: var(--warn); }
+.mxl-tile-label { color: var(--muted); font-size: .72rem; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; }
+.mxl-tile-value { font-size: 1.15rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+.mxl-tile-sub { color: var(--muted); font-size: .78rem; }
+.mxl-tile .mxl-spark { width: 100%; height: 34px; margin-top: .15rem; }
+.tone-ok { color: var(--ok); } .tone-warn { color: var(--warn); }
+.mxl-info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: .5rem 1.25rem; }
+.mxl-info-grid h3 { margin: 0 0 .35rem; font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.mxl-raw > summary { cursor: pointer; color: var(--muted); font-weight: 600; padding: .2rem 0; }
+.mxl-raw[open] > summary { margin-bottom: .4rem; }
+.mxl-diag { margin: 0; padding-left: .8rem; }
+.mxl-act-grid { display: grid; grid-template-columns: minmax(0, 22rem) minmax(0, 1fr); gap: .9rem; align-items: start; }
+.mxl-act-grid .mxl-preview-empty { max-width: none; }
+.mxl-act-grid .card.inset { margin: 0; }
+.mxl-services { margin-top: .5rem; }
+.mxl-services > summary { cursor: pointer; color: var(--muted); font-weight: 600; margin-bottom: .35rem; }
+.mxl-active-meta { grid-template-columns: minmax(12rem, max-content) 1fr; }
+@media (max-width: 1200px) { .mxl-act-grid { grid-template-columns: 1fr; } .mxl-act-grid .mxl-preview-empty { max-width: 32rem; } }
+@media (max-width: 1000px) {
+  .mxl-browser { grid-template-columns: 1fr; }
+  .mxl-browser-list { position: static; max-height: 22rem; }
+}
+
 /* Annuaire AD/LDAP : étapes du paramétrage, sections numérotées, options avancées. */
 ol.steps { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; list-style: none; padding: 0; margin: .5rem 0 1rem; }
 ol.steps li { color: var(--muted); }

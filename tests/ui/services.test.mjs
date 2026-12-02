@@ -1190,3 +1190,50 @@ test('MXL : destination d’un enregistrement (stockage objet par défaut, ou st
   assert.equal(destText({ storage_id: 's', storage_name: 'NAS régie', storage_subdir: 'Direct/MXL' }), 'Stockage « NAS régie », dossier « Direct/MXL »');
   assert.equal(destText({ storage_id: 's', storage_name: null }), 'Stockage « supprimé »');
 });
+
+test('MXL : informations des flux (cadence, latence, signal, tampon, filtres, groupes, champs du SDK)', async () => {
+  const m = await import('../../mam/ui/static/js/views/mxl.js');
+  assert.equal(m.rateValue('25'), 25);
+  assert.ok(Math.abs(m.rateValue('30000/1001') - 29.97) < 0.01);
+  assert.equal(m.rateValue('48000 Hz'), 48000);
+  assert.equal(m.rateValue(null), null);
+  const ok = m.cadenceCheck({ rate: '25', measured: { grain_rate: 25.2 } });
+  assert.ok(ok.ok && Math.abs(ok.deviation - 0.008) < 1e-9);
+  assert.equal(m.cadenceCheck({ rate: '25', measured: { grain_rate: 20 } }).ok, false);
+  assert.equal(m.cadenceCheck({ rate: '25', measured: null }), null);                     // pas de mesure : rien d'affirmé
+  assert.deepEqual(m.parseLatency('2, [55.53 .. 95.53]'), { grains: 2, min: 55.53, max: 95.53 });   // sortie réelle de mxl-info
+  assert.equal(m.parseLatency('n/a'), null);
+  assert.equal(m.latencyText('2, [55.53 .. 95.53]', 'video'), '2 grains · 55,5 à 95,5 ms');
+  assert.equal(m.latencyText('2016, [41.98 .. 42.01]', 'audio'), '2 016 échantillons · 42 ms');
+  assert.equal(m.ageText(0.04), '0,04 s');
+  assert.equal(m.ageText(42), '42 s');
+  assert.equal(m.ageText(600), '10 min');
+  assert.equal(m.ageText(null), null);
+  assert.equal(m.writeAge('2026-12-02T10:00:04.5Z', '2026-12-02T10:00:05Z'), 0.5);
+  assert.equal(m.writeAge(null, '2026-12-02T10:00:05Z'), null);
+  const vid = { kind: 'video', width: 1920, height: 1080, rate: '25', interlace: 'progressive', bit_depth: 10, sampling: '4:2:2' };
+  assert.equal(m.signalSummary(vid), '1920×1080p25 · 10 bits · 4:2:2');
+  assert.equal(m.signalSummary({ ...vid, interlace: 'interlaced_tff' }), '1920×1080i25 · 10 bits · 4:2:2');
+  assert.equal(m.signalSummary({ kind: 'audio', channels: 2, rate: '48000 Hz', bit_depth: 32 }), '2 voies · 48 kHz · 32 bits');
+  assert.equal(m.bufferText({ kind: 'video', rate: '25', live: { 'Grain count': '5' } }), '5 grains (200 ms)');
+  assert.equal(m.bufferText({ kind: 'audio', rate: '48000 Hz', live: { 'Buffer length': '19456' } }), '19 456 échantillons (405 ms)');
+  assert.equal(m.bufferText({ kind: 'video', rate: '25', live: null }), null);
+  const flows = [
+    { id: 'f1', label: 'Caméra 1', kind: 'video', state: 'active', group: 'Régie A', measured: { bytes_per_second: 1000 } },
+    { id: 'f2', label: 'Son plateau', kind: 'audio', state: 'active', group: 'Régie A', measured: { bytes_per_second: 500 } },
+    { id: 'f3', label: 'Caméra 2', kind: 'video', state: 'stopped', group: null, measured: { bytes_per_second: 9999 } },
+    { id: 'f4', label: 'Titrage', kind: 'video', state: 'interrupted', group: 'Régie B' },
+  ];
+  assert.deepEqual(m.filterFlows(flows, { q: 'camera' }).map((f) => f.id), ['f1', 'f3']);        // accents et casse ignorés
+  assert.deepEqual(m.filterFlows(flows, { q: 'régie   B' }).map((f) => f.id), ['f4']);               // groupe, espaces, casse
+  assert.deepEqual(m.filterFlows(flows, { state: 'active', kind: 'audio' }).map((f) => f.id), ['f2']);
+  assert.deepEqual(m.groupFlows(flows).map((g) => [g.name, g.flows.length]), [['Régie A', 2], ['Régie B', 1], [null, 1]]);   // sans groupe : à la fin
+  assert.deepEqual(m.flowCounts(flows), { total: 4, active: 2, interrupted: 1, stopped: 1, bytes: 1500 });     // flux arrêté exclu du débit
+  assert.equal(m.flowCounts([]).bytes, null);
+  assert.equal(m.nsToIso('1796246554591743228'), '2026-12-02T21:22:34.591Z');
+  assert.equal(m.nsToIso('abc'), null);
+  const rows = m.infoRows({ 'Head index': '42', 'Payload Location': 'Host', Active: 'true', 'Champ inconnu': 'x' });
+  assert.deepEqual(rows.map((r) => r[0]), ['Index de tête', 'Emplacement des données', 'Actif (SDK)', 'Champ inconnu']);
+  assert.equal(rows[2][1], 'oui');
+  assert.equal(rows[3][2], 'Champ inconnu');
+});
