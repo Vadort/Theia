@@ -518,9 +518,11 @@ d'ingest, les domaines et leurs flux (mesures en direct pour le domaine actif) ;
 un autre domaine **sans redémarrage** (quelques secondes), « Revenir à … » rétablit le précédent. Changer de
 **racine** reste une opération d'installation (`--mxl-domain`, puis recréation de api et ingest).
 
-Ensuite : page **Ingest** → panneau « Flux MXL du serveur » (domaine actif) → « Créer une source » ou « Nouvelle
-source MXL » → « Vérifier ». Sans SDK dans l'image d'ingest, le protocole est affiché indisponible avec la raison ;
-rien n'est simulé.
+Ensuite, tout se fait sur la page **MXL** (la page Ingest ne concerne que SRT) : choisir un flux (état, débit
+mesuré, aperçu image toutes les 5 s), puis « Démarrer l'enregistrement » (flux audio, dossier, durée maximale) et
+« Arrêter » : le média est créé une fois le fichier finalisé et vérifié ; vidéo en direct pendant l'enregistrement
+(proxy en direct). Sans SDK dans l'image d'ingest : débit, aperçu et enregistrement indisponibles, avec la raison ;
+rien n'est simulé. Droits : administrateurs (contrôlés par l'API).
 
 Vérifier l'image : `docker compose exec ingest gst-inspect-1.0 --exists mxlsrc && echo ok` ; lister les flux du
 domaine : `docker compose exec ingest mxl-info -d /mxl -l`.
@@ -533,8 +535,8 @@ scripts/mxl-test-source.sh status                  # identifiants des flux
 scripts/mxl-test-source.sh stop
 ```
 
-Dans Theia : page MXL → « Changer de domaine… » → `test` (ou sans `--domain` : la racine), puis « Enregistrer… »
-sur le flux vidéo. Le générateur écrit dans le domaine réel du serveur : à réserver aux essais.
+Dans Theia : page MXL → « Changer de domaine… » → `test` (ou sans `--domain` : la racine), puis choisir le flux vidéo
+et « Démarrer l'enregistrement ». Le générateur écrit dans le domaine réel du serveur : à réserver aux essais.
 
 **Démonstration en environnement de test** (jamais en production : application sans authentification, en root,
 qui écrit dans la racine) : le générateur de test CBCRC, source vérifiée avec Theia.
@@ -542,7 +544,7 @@ qui écrit dans la racine) : le générateur de test CBCRC, source vérifiée av
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.mxl.yml -f docker-compose.mxl-demo.yml up -d mxl-demo-generator
 ssh -L 9600:127.0.0.1:9600 SERVEUR      # puis http://localhost:9600 : domaine, résolution, « Start »
-# Theia : page MXL (flux actifs, mesures), puis « Enregistrer… » → source MXL → enregistrement dans la médiathèque
+# Theia : page MXL (flux actifs, débit, aperçu), « Démarrer l'enregistrement » puis « Arrêter » → média dans la médiathèque
 docker compose -f docker-compose.yml -f docker-compose.mxl.yml -f docker-compose.mxl-demo.yml rm -sf mxl-demo-generator
 ```
 

@@ -416,4 +416,43 @@ def flow_live_info(path: str, flow_ids: list[str], run=subprocess.run) -> dict:
     return out
 
 
+PREVIEW_WANT = "mam:mxl:preview:want:"      # + id du flux : aperçu demandé par un écran ouvert (TTL court)
+PREVIEW_IMG = "mam:mxl:preview:img:"        # + id du flux : dernière image JPEG (base64) ou erreur
+PREVIEW_EVERY = 5.0                         # secondes entre deux images d'un même flux
+STALE_SECONDS = 3.0                         # écrivain présent mais plus aucune écriture : interruption
+
+
+def grain_bytes(flow: dict) -> int | None:
+    """Taille d'un grain (vidéo : une image) ou d'un échantillon (audio, toutes voies), d'après la définition du
+    flux ; None si le format n'est pas connu (le débit est alors affiché inconnu, jamais estimé)."""
+    mt = (flow.get("media_type") or "").lower()
+    if mt == "video/v210" and flow.get("width") and flow.get("height"):
+        return -(-int(flow["width"]) // 48) * 128 * int(flow["height"])     # v210 : 128 octets par groupe de 48 pixels
+    if mt == "audio/float32" and flow.get("channels"):
+        return 4 * int(flow["channels"])
+    return None
+
+
+def measure(prev: dict | None, head: int | None, at: float, size: int | None, history: list) -> dict | None:
+    """Débit mesuré entre deux relevés de l'index de tête : {grain_rate, bytes_per_second, history}."""
+    if head is None:
+        return None
+    out = {"head": head, "at": at, "grain_rate": None, "bytes_per_second": None, "history": history[-24:]}
+    if prev and prev.get("head") is not None and at > prev["at"] and head >= prev["head"]:
+        rate = (head - prev["head"]) / (at - prev["at"])
+        out["grain_rate"] = round(rate, 3)
+        if size:
+            out["bytes_per_second"] = round(rate * size)
+            out["history"] = (history + [[round(at, 1), out["bytes_per_second"]]])[-24:]
+    return out
+
+
+def snapshot_args(path: str, flow_id: str, out: str) -> list[str]:
+    """Une image JPEG 480 px du flux vidéo (GStreamer, arguments séparés, sans shell)."""
+    s = get_settings()
+    return [s.mxl_gst_launch, "-q", "mxlsrc", f"video-flow-id={flow_id}", f"domain={path}", "num-buffers=1", "!",
+            "videoconvert", "!", "videoscale", "!", "video/x-raw,width=480,pixel-aspect-ratio=1/1", "!",
+            "jpegenc", "quality=75", "!", "filesink", f"location={out}"]
+
+
 register(MxlConnector())

@@ -560,10 +560,9 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await waitFor('document.querySelector("#new-source")', 'page Ingest');
   await waitFor('document.querySelector("main").innerText.includes("Aucune source") && document.querySelector("#h-dest")', 'état vide des sources et destinations');
   assert(await countLabel('Nouvelle source SRT') === 1, '« Nouvelle source SRT » en double (en-tête et état vide)');
-  // MXL configuré (bêta) : panneau du domaine actif, lien vers la page MXL ; enregistrement indisponible sans SDK
-  // (signalé, rien de simulé).
-  await waitFor('document.querySelector("#h-mxl") && document.querySelector("main").innerText.includes("Domaine actif") && document.querySelector("#h-mxl").innerText.includes("Bêta")', 'panneau MXL (bêta)');
-  assert(await js('Boolean(document.querySelector("a[href=\'#/mxl\']"))'), 'lien vers la page MXL');
+  // MXL : un seul parcours, la page MXL ; la page Ingest ne propose que SRT.
+  assert(!(await js('Boolean(document.querySelector("#h-mxl") || document.querySelector("#new-mxl-source"))')), 'MXL encore présent sur la page Ingest');
+  assert(!(await text()).includes('MXL'), 'mention de MXL sur la page Ingest');
   await js('document.querySelector("#new-source").click(); true');
   await waitFor('document.activeElement?.id === "src-name"', 'formulaire de source');
   const PASS = 'phrase-secrete-e2e-42';
@@ -1364,6 +1363,16 @@ await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, dom
   // Voir les flux d'un domaine
   await js(`[...document.querySelectorAll("#h-mxl-domains ~ * tr")].find(r => r.innerText.includes("Régie démo 2")).querySelector("button").click(); true`);
   await waitFor('document.querySelector("#h-mxl-flows")?.textContent.includes("Régie démo 2") && document.querySelector("main").innerText.includes("Son 2")', 'flux du domaine');
+  // Fiche d'un flux : état, débit inconnu (non mesuré, distinct de zéro), aperçu indisponible expliqué, enregistrement
+  // impossible sur un flux sans écrivain.
+  assert((await text()).toLowerCase().includes('débit mesuré') && (await text()).includes('inconnu'), 'colonne débit (inconnu)');
+  await js(`[...document.querySelectorAll("#h-mxl-flows ~ * tr[data-flow]")].find(r => r.innerText.includes("Caméra 2")).querySelector("button").click(); true`);
+  await waitFor('document.querySelector("#h-mxl-flow")?.textContent.includes("Caméra 2") && document.querySelector("#mxl-flow-state")', 'fiche du flux');
+  assert((await js('document.querySelector("#mxl-flow-state").textContent')) === 'Arrêté', 'état du flux sans écrivain');
+  assert((await js('document.querySelector("#mxl-rate").innerText')).includes('inconnu'), 'débit inconnu affiché');
+  assert((await text()).includes('Aperçu image (pas une vidéo)') && (await text()).includes('flux continu'), 'aperçu et durée expliqués');
+  assert(await js('document.querySelector("#mxl-rec-start")?.disabled === true'), 'enregistrement proposé sur un flux sans écrivain');
+  await shot('24-mxl-fiche-flux');
   // Changement : choix, validation, confirmation, étapes, appliqué
   await js('document.querySelector("#mxl-change").click(); true');
   await waitFor('document.querySelector("#mxl-change-form")', 'formulaire de changement');

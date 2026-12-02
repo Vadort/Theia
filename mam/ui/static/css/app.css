@@ -715,3 +715,12 @@ tr.is-checked > td, tr.is-checked > th, .media-table tr:has(.row-check:checked) 
   .check-cell { width: 2.8rem; }
   main:has(.bulk-bar:not([hidden])) { padding-bottom: 9rem; }
 }
+
+/* MXL (bêta) : fiche d'un flux — aperçu image et informations côte à côte, empilés sur petit écran. */
+.mxl-detail-grid { display: grid; grid-template-columns: minmax(0, 480px) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.mxl-preview { margin: 0; }
+.mxl-preview img { display: block; width: 100%; max-width: 480px; height: auto; border-radius: var(--radius); background: #000; }
+.mxl-preview-empty { display: grid; place-items: center; aspect-ratio: 16 / 9; max-width: 480px; padding: 1rem; text-align: center;
+  border-radius: var(--radius); background: var(--surface-2); color: var(--muted); }
+#mxl-detail ul.notice { list-style: none; }
+@media (max-width: 760px) { .mxl-detail-grid { grid-template-columns: 1fr; } }

@@ -12,6 +12,7 @@
 
 Une seule instance de ce service (les ports d'écoute ne se partagent pas).
 """
+import base64
 import json
 import logging
 import os
@@ -659,14 +660,78 @@ class Recorder:
         info = None
         if path and now - getattr(self, "_mxl_info_at", 0) >= 5:
             self._mxl_info_at = now
-            ids = [e[: -len(mxl.FLOW_SUFFIX)] for e in sorted(os.listdir(path)) if e.endswith(mxl.FLOW_SUFFIX)]
-            info = {"path": path, "at": utcnow().isoformat(), "flows": mxl.flow_live_info(path, ids)}
+            info = self._mxl_flow_info(mxl, path)
+            self._mxl_previews(mxl, path, info)
         try:
             self.queue.r.set(mxl.STATE_KEY, json.dumps(state), ex=60)
             if info is not None:
                 self.queue.r.set(mxl.FLOWINFO_KEY, json.dumps(info), ex=30)
         except Exception:
             log.warning("MXL : état du domaine non publié (Redis injoignable)", extra={"event": "mxl_state_failed"})
+
+    def _mxl_flow_info(self, mxl, path: str) -> dict:
+        """Mesures en direct des flux du domaine actif : champs de mxl-info, débit mesuré (index de tête entre deux
+        relevés × taille d'un grain), historique de 2 min, écriture interrompue."""
+        flows = {f["id"]: f for f in mxl.discover(path)["flows"]}
+        fields = mxl.flow_live_info(path, list(flows))
+        prev_all = getattr(self, "_mxl_prev", {}) if getattr(self, "_mxl_prev_path", None) == path else {}
+        now_wall = time.time()
+        out, keep = {}, {}
+        for fid, f in fields.items():
+            try:
+                head = int(f.get("Head index", ""))
+            except ValueError:
+                head = None
+            try:                                                  # date de dernière écriture (vidéo), horloge Unix
+                written = int(f.get("Last write time", "")) / 1e9
+            except ValueError:
+                written = None
+            at = written or now_wall
+            prev = prev_all.get(fid)
+            m = mxl.measure(prev, head, at, mxl.grain_bytes(flows.get(fid, {})), (prev or {}).get("history", []))
+            if m is not None:
+                keep[fid] = m
+                m = {k: v for k, v in m.items() if k not in ("head", "at")}
+                m["last_write"] = datetime.fromtimestamp(written, timezone.utc).isoformat() if written else None
+                m["stale"] = bool(written and now_wall - written > mxl.STALE_SECONDS)
+            out[fid] = {**f, "measured": m} if m is not None else f
+        self._mxl_prev, self._mxl_prev_path = keep, path
+        return {"path": path, "at": utcnow().isoformat(), "flows": out}
+
+    def _mxl_previews(self, mxl, path: str, info: dict) -> None:
+        """Aperçu image des flux vidéo affichés à l'écran (demandés par l'API, 2 au plus), toutes les 5 s : une image
+        JPEG capturée avec le SDK (GStreamer mxlsrc). Rien n'est capturé sans écran ouvert."""
+        try:
+            wanted = [k[len(mxl.PREVIEW_WANT):] for k in self.queue.r.scan_iter(f"{mxl.PREVIEW_WANT}*", count=50)][:2]
+        except Exception:
+            return
+        for fid in wanted:
+            if fid not in info["flows"] or mxl._uuid(fid) != fid:
+                continue
+            ok, why = mxl.capabilities()["available"], mxl.capabilities()["reason"]
+            out = os.path.join(self.settings.ingest_work_root, f".apercu-{fid}.jpg")
+            value = {"at": utcnow().isoformat()}
+            if not ok:
+                value["error"] = f"aperçu indisponible : {why}"
+            else:
+                try:
+                    r = subprocess.run(mxl.snapshot_args(path, fid, out), capture_output=True, text=True, timeout=10)
+                    if r.returncode == 0 and os.path.getsize(out) > 0:
+                        with open(out, "rb") as f:
+                            value["jpeg"] = base64.b64encode(f.read()).decode()
+                    else:
+                        value["error"] = "aperçu impossible : " + (" ".join(r.stderr.split())[:200] or f"code {r.returncode}")
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    value["error"] = f"aperçu impossible : {type(exc).__name__}"
+                finally:
+                    try:
+                        os.remove(out)
+                    except OSError:
+                        pass
+            try:
+                self.queue.r.set(mxl.PREVIEW_IMG + fid, json.dumps(value), ex=30)
+            except Exception:
+                pass
 
     def stop_all(self, reason: str = "service_restart") -> None:
         for worker in self.workers.values():

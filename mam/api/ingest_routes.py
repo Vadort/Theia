@@ -410,7 +410,8 @@ def list_mxl_flows(queue: Annotated[TaskQueue, Depends(get_queue)], db: Annotate
 @router.get("/sources", response_model=SourceListOut)
 def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
                  queue: Annotated[TaskQueue, Depends(get_queue)],
-                 principal: Annotated[Principal, Depends(require_scope("read"))]) -> SourceListOut:
+                 principal: Annotated[Principal, Depends(require_scope("read"))],
+                 protocol: Annotated[str | None, Query(pattern="^[a-z0-9]{1,32}$", description="ex. srt")] = None) -> SourceListOut:
     """Sources d'ingest et leur état (réception, erreurs) ; paramètres complets pour les administrateurs."""
     rights = _rights(db, principal)
     admin = principal.user.is_admin and not principal.is_token
@@ -418,7 +419,7 @@ def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
     host = _host(request)
     items = [_source_out(db, s, rights(s.folder_id), admin, online, host)
              for s in db.scalars(select(IngestSource).order_by(IngestSource.name))
-             if admin or Right.READ in rights(s.folder_id)]
+             if (admin or Right.READ in rights(s.folder_id)) and (not protocol or s.protocol == protocol)]
     return SourceListOut(items=items, service_online=online)
 
 
@@ -588,6 +589,7 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
                     principal: Annotated[Principal, Depends(require_scope("read"))],
                     source_id: Annotated[uuid.UUID | None, Query()] = None,
                     status_: Annotated[str | None, Query(alias="status", pattern="^(receiving|finalizing|completed|failed)$")] = None,
+                    protocol: Annotated[str | None, Query(pattern="^[a-z0-9]{1,32}$", description="ex. srt (la page Ingest) ou mxl (la page MXL)")] = None,
                     limit: Annotated[int, Query(ge=1, le=100)] = 25,
                     offset: Annotated[int, Query(ge=0, le=10_000)] = 0) -> RecordingListOut:
     """Enregistrements des ingests (en réception, en finalisation, terminés, en échec), paginés, filtrables par
@@ -597,6 +599,8 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
     if not admin:
         readable = [fid for fid, r in folder_rights_map(db, principal).items() if Right.READ in r]
         visible.append(IngestRecording.folder_id.in_(readable))
+    if protocol:
+        visible.append(IngestRecording.protocol == protocol)
     counts = dict(db.execute(select(IngestRecording.status, func.count()).where(*visible)
                              .group_by(IngestRecording.status)).all())
     filters = list(visible)

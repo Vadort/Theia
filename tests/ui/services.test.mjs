@@ -979,28 +979,6 @@ test('suppression groupée : un seul appel POST avec les identifiants', async ()
   assert.deepEqual(calls.map((c) => [c.init.method, JSON.parse(c.init.body)]), [['POST', { ids: ['a', 'b'] }], ['POST', { ids: ['u'] }]]);
 });
 
-test('ingest MXL : flux proposés par type, résumé, validation identique à l’API', async () => {
-  const { flowChoices, flowSummary, validateMxl } = await import('../../mam/ui/static/js/ingest-mxl.js');
-  const V = '11111111-2222-4333-8444-555555555555';
-  const A = '66666666-7777-4888-9999-aaaaaaaaaaaa';
-  const data = { domains: [{ path: '/dev/shm/mxl', flows: [
-    { id: V, label: 'Caméra 1', kind: 'video', media_type: 'video/v210', width: 1920, height: 1080, rate: '50', active: true },
-    { id: A, label: A, kind: 'audio', media_type: 'audio/float32', rate: '48000 Hz', channels: 8, active: false },
-    { id: 'x', label: 'anc', kind: 'data', active: true }] }] };
-  const c = flowChoices(data);
-  assert.deepEqual(c.domains, ['/dev/shm/mxl']);
-  assert.deepEqual([c.video.map((f) => f.id), c.audio.map((f) => f.id)], [[V], [A]]);
-  assert.equal(c.video[0].domain, '/dev/shm/mxl');
-  assert.equal(flowSummary(c.video[0]), 'Caméra 1 (11111111…) — 1920×1080, 50 i/s, video/v210, actif');
-  assert.equal(flowSummary(c.audio[0]), `${A} — 48000 Hz, 8 canaux, audio/float32, inactif`);
-  const ok = { name: 'Régie', folder_id: 'f', video_flow_id: V, audio_flow_id: A, max_minutes: '60' };
-  assert.deepEqual(validateMxl(ok, { maxMinutes: 720 }), {});
-  assert.ok(validateMxl({ ...ok, video_flow_id: 'abc' }, { maxMinutes: 720 }).video_flow_id);
-  assert.ok(validateMxl({ ...ok, audio_flow_id: V }, { maxMinutes: 720 }).audio_flow_id);
-  assert.ok(validateMxl({ ...ok, max_minutes: '9999' }, { maxMinutes: 720 }).max_minutes);
-  assert.deepEqual(Object.keys(validateMxl({}, { maxMinutes: 720 })).sort(), ['folder_id', 'max_minutes', 'name', 'video_flow_id']);
-});
-
 test('sélection multiple : Ctrl/Cmd + clic, Maj + clic (plage, ordre affiché), Ctrl/Cmd + A hors champs de saisie', async () => {
   const { applySelection, clickMode, isSelectAll, rangeIds } = await import('../../mam/ui/static/js/bulk.js');
   const ids = ['a', 'b', 'c', 'd', 'e'];
@@ -1084,4 +1062,23 @@ test('MXL (bêta) : saisie du domaine, mesures en direct, étapes du changement,
   const { navFor } = await import('../../mam/ui/static/js/perm.js');
   assert.ok(navFor({ is_admin: true }, []).some((i) => i.id === 'mxl'));
   assert.ok(!navFor({ is_admin: false }, []).some((i) => i.id === 'mxl'));
+});
+
+test('MXL (bêta) : débit lisible (inconnu ≠ zéro), format en clair, courbe, états', async () => {
+  const { bitrateText, formatText, sparkline, FLOW_STATE, REC_STATE } = await import('../../mam/ui/static/js/views/mxl.js');
+  assert.equal(bitrateText(null), null);                                  // inconnu
+  assert.equal(bitrateText(undefined), null);
+  assert.equal(bitrateText(0), '0 bit/s');                                // zéro mesuré
+  assert.equal(bitrateText(62_208_000), '497,7 Mbit/s');                  // 1280×720 v210 à 25 i/s
+  assert.equal(bitrateText(384_000), '3,1 Mbit/s');
+  assert.equal(bitrateText(200), '1,6 kbit/s');
+  assert.equal(bitrateText(260_000_000), '2,1 Gbit/s');
+  assert.match(formatText('video/v210'), /non compressée 10 bits 4:2:2/);
+  assert.match(formatText('audio/float32'), /flottant 32 bits/);
+  assert.equal(formatText('video/autre'), 'video/autre');
+  assert.equal(formatText(null), null);
+  assert.equal(sparkline([[1, 10]]), null);                               // un seul point : pas de courbe
+  assert.equal(sparkline([[1, 10], [2, 20]], 100, 40), '0.0,20.0 100.0,2.0');
+  assert.deepEqual(Object.keys(FLOW_STATE), ['active', 'interrupted', 'stopped']);
+  assert.deepEqual(Object.keys(REC_STATE), ['starting', 'recording', 'finalizing', 'done', 'error', 'stopped']);
 });

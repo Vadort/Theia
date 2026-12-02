@@ -4,7 +4,9 @@
 // et journalisation sont faits par l'API.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace,
   stateBox } from '../dom.js';
-import { formatDate } from '../format.js';
+import { formatBytes, formatDate, formatDuration } from '../format.js';
+import { livePanel } from '../livepanel.js';
+import { folderPath, uploadableFolders } from '../perm.js';
 
 // --- Logique sans DOM (testée dans tests/ui) ---------------------------------------------------------------
 
@@ -52,11 +54,47 @@ export function changeSteps(st, target) {
 }
 
 const KIND = { video: 'Vidéo', audio: 'Audio', data: 'Données', other: 'Autre' };
+
+export const FLOW_STATE = {
+  active: ['Actif', 'badge-ok', 'Un écrivain écrit ce flux.'],
+  interrupted: ['Interruption', 'badge-warn', 'Écrivain présent, mais plus aucune écriture depuis plus de 3 s.'],
+  stopped: ['Arrêté', 'badge-plain', 'Aucun écrivain : l’application MXL n’écrit pas ce flux.'],
+};
+export const REC_STATE = {
+  starting: ['Démarrage', 'badge-info'], recording: ['En cours', 'badge-error'], finalizing: ['Finalisation', 'badge-warn'],
+  done: ['Terminé', 'badge-ok'], error: ['Erreur', 'badge-error'], stopped: ['Arrêté', 'badge-plain'],
+};
+
+/** Débit lisible : « 497,7 Mbit/s » ; null (inconnu) reste distinct de 0 (« 0 bit/s »). */
+export function bitrateText(bytesPerSecond) {
+  if (bytesPerSecond === null || bytesPerSecond === undefined) return null;
+  const bits = bytesPerSecond * 8;
+  const fmt = (v, u) => `${v.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ${u}`;
+  if (bits >= 1e9) return fmt(bits / 1e9, 'Gbit/s');
+  if (bits >= 1e6) return fmt(bits / 1e6, 'Mbit/s');
+  if (bits >= 1e3) return fmt(bits / 1e3, 'kbit/s');
+  return fmt(bits, 'bit/s');
+}
+
+/** Format en clair (codec) d'après le type MIME MXL. */
+export function formatText(mediaType) {
+  return { 'video/v210': 'vidéo non compressée 10 bits 4:2:2 (v210)', 'audio/float32': 'audio PCM non compressé, flottant 32 bits',
+    'video/smpte291': 'données auxiliaires SMPTE 291' }[mediaType] || mediaType || null;
+}
+
+/** Courbe du débit (SVG, valeurs mesurées seulement ; rien s'il y a moins de 2 points). */
+export function sparkline(history, width = 220, height = 40) {
+  const pts = (history || []).filter((p) => Array.isArray(p) && Number.isFinite(p[1]));
+  if (pts.length < 2) return null;
+  const max = Math.max(...pts.map((p) => p[1])) || 1;
+  const coords = pts.map((p, i) => `${(i * width / (pts.length - 1)).toFixed(1)},${(height - (p[1] / max) * (height - 4) - 2).toFixed(1)}`);
+  return coords.join(' ');
+}
 const rateText = (f) => (f.rate ? (f.kind === 'audio' ? f.rate : `${f.rate} i/s`) : '');
 
 // --- Page -------------------------------------------------------------------------------------------------
 
-export async function render({ api, main, signal, params = {} }) {
+export async function render({ api, main, signal, state: appState, params = {} }) {
   const title = 'MXL';
   const beta = h('span', { class: 'badge badge-warn', title: 'Fonction expérimentale, potentiellement limitée' }, 'Bêta');
   const header = () => pageHeader(title, beta);
@@ -68,7 +106,7 @@ export async function render({ api, main, signal, params = {} }) {
     return undefined;
   }
   const intro = h('p', { class: 'help' }, 'MXL (Media eXchange Layer) échange des flux non compressés en mémoire partagée, ',
-    h('strong', {}, 'sur ce serveur uniquement'), '. Theia lit les flux du domaine actif et les enregistre comme médias (page Ingest). ',
+    h('strong', {}, 'sur ce serveur uniquement'), '. Theia lit les flux du domaine actif, en montre l’aperçu et le débit, et les enregistre comme médias depuis cette page. ',
     'Fonction ', h('strong', {}, 'bêta'), ' : elle ne remplace pas l’ingest SRT ni les dépôts.');
   if (!st.configured) {
     replace(main, header(), intro, stateBox({ kind: 'info', title: 'MXL n’est pas activé sur ce serveur',
@@ -79,6 +117,14 @@ export async function render({ api, main, signal, params = {} }) {
   let flows = null;
   let timer = null;
   let changing = null;                                 // { target, started, host }
+  let selected = params.flow || null;                  // flux choisi (fiche détaillée)
+  let recordings = [];
+  let previewUrl = null;
+  let previewMsg = null;
+  let watching = null;                                 // lecteur du proxy en direct (enregistrement)
+  const detailHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-flow', id: 'mxl-detail' });
+  const recHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-recs' });
+  const liveHost = h('div', { 'aria-live': 'polite' });                // lecteur vidéo : hors de la fiche actualisée
   const msg = h('div', { 'aria-live': 'polite' });
   const activeHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-active' });
   const domainsHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-domains' });
@@ -226,38 +272,199 @@ export async function render({ api, main, signal, params = {} }) {
     if (!flows) { replace(flowsHost, head, loadingState('Lecture des flux…')); return; }
     if (!flows.readable) { replace(flowsHost, head, stateBox({ kind: 'error', title: 'Domaine illisible', message: flows.error })); return; }
     const rows = flows.flows.map((f) => {
-      const live = liveSummary(f.live);
-      const detail = h('details', {}, h('summary', {}, 'Détails'), h('dl', { class: 'meta-list compact' },
-        h('dt', {}, 'Identifiant'), h('dd', { class: 'mono' }, f.id),
-        f.media_type ? [h('dt', {}, 'Format'), h('dd', {}, f.media_type)] : null,
-        f.error ? [h('dt', {}, 'Erreur'), h('dd', {}, f.error)] : null,
-        Object.entries(f.live || {}).map(([k, v]) => [h('dt', {}, k), h('dd', { class: 'mono' }, v)])));
-      return h('tr', {},
-        h('td', {}, h('span', { class: `badge ${f.active ? 'badge-ok' : 'badge-plain'}` }, f.active ? 'Actif' : 'Inactif')),
-        h('td', {}, h('strong', {}, f.label), detail),
+      const [stTxt, stCls] = FLOW_STATE[f.state] || [f.state, 'badge-plain'];
+      const rate = bitrateText(f.measured?.bytes_per_second);
+      const choose = h('button', { type: 'button', class: 'btn btn-small', 'aria-pressed': String(selected === f.id),
+        onclick: () => { selected = f.id; previewUrl = null; previewMsg = null; drawFlows(); drawDetail(); refreshPreview(); detailHost.scrollIntoView({ block: 'nearest' }); } }, 'Choisir');
+      return h('tr', { class: selected === f.id ? 'is-checked' : null, 'data-flow': f.id },
+        h('td', {}, h('span', { class: `badge ${stCls}` }, stTxt)),
+        h('td', {}, h('strong', {}, f.label), h('div', { class: 'mono help' }, f.id)),
         h('td', {}, KIND[f.kind] || f.kind),
         h('td', {}, [f.width && f.height ? `${f.width}×${f.height}` : null, rateText(f), f.channels ? `${f.channels} canaux` : null].filter(Boolean).join(', ') || '—'),
-        h('td', {}, live || h('span', { class: 'help' }, f.active ? '—' : 'aucun écrivain')),
-        h('td', {}, f.kind === 'video' && viewed === st.applied ? h('a', { class: 'btn btn-small', href: `#/ingest?mxl_flow=${encodeURIComponent(f.id)}` }, 'Enregistrer…') : null));
+        h('td', {}, rate ?? h('span', { class: 'help', title: 'Débit non mesuré (flux arrêté, SDK absent, domaine non actif, ou format inconnu)' }, 'inconnu')),
+        h('td', {}, f.measured?.last_write ? formatDate(f.measured.last_write) : h('span', { class: 'help' }, 'inconnue')),
+        h('td', {}, choose));
     });
     replace(flowsHost, head,
       flows.flows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-        h('thead', {}, h('tr', {}, ['État', 'Flux', 'Type', 'Caractéristiques', 'En direct', ''].map((c) => h('th', { scope: 'col' }, c)))),
+        h('thead', {}, h('tr', {}, ['État', 'Flux', 'Type', 'Caractéristiques', 'Débit mesuré', 'Dernière écriture', ''].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, rows)))
-        : stateBox({ kind: 'empty', title: 'Aucun flux', message: 'Aucune application n’écrit dans ce domaine pour l’instant.' }),
-      h('p', { class: 'help' }, flows.live_at ? `Mesures en direct (outil mxl-info du SDK, service d’ingest) : ${formatDate(flows.live_at)}.`
-        : viewed === st.applied ? 'Mesures en direct indisponibles (SDK MXL absent du service d’ingest, ou service injoignable).'
-          : 'Mesures en direct : seulement pour le domaine actif.'));
+        : stateBox({ kind: 'empty', title: 'Aucun flux', message: 'Aucune application n’écrit dans ce domaine pour l’instant (pour un essai : scripts/mxl-test-source.sh start).' }),
+      h('p', { class: 'help' }, flows.live_at ? `Mesures du service d’ingest (outil mxl-info du SDK), actualisées toutes les 5 s : ${formatDate(flows.live_at)}. Débit = rythme mesuré des grains × taille d’un grain non compressé.`
+        : viewed === st.applied ? 'Mesures en direct indisponibles (SDK MXL absent du service d’ingest, ou service injoignable) : débit inconnu.'
+          : 'Mesures en direct et enregistrement : seulement pour le domaine actif.'));
+  }
+
+  // Fiche du flux choisi : aperçu, débit, informations, enregistrement ------------------------------------------
+  function drawDetail() {
+    const f = flows?.flows?.find((x) => x.id === selected);
+    if (!f) { replace(detailHost, h('h2', { id: 'h-mxl-flow' }, 'Flux choisi'), h('p', { class: 'help' }, 'Choisissez un flux dans la liste pour voir son aperçu, son débit et l’enregistrer.')); return; }
+    const [stTxt, stCls, stHelp] = FLOW_STATE[f.state] || [f.state, 'badge-plain', ''];
+    const m = f.measured;
+    const points = sparkline(m?.history);
+    const rate = bitrateText(m?.bytes_per_second);
+    const unit = f.kind === 'audio' ? 'échantillons/s' : 'images/s';
+    const isActive = viewed === st.applied;
+    const rec = recordings.find((r) => r.video_flow_id === f.id && ['starting', 'recording', 'finalizing'].includes(r.state))
+      || recordings.find((r) => r.video_flow_id === f.id);
+    const diag = [];
+    if (f.state === 'stopped') diag.push('Aucun écrivain : démarrez l’application MXL qui produit ce flux.');
+    if (f.state === 'interrupted') diag.push(`Écrivain présent mais aucune écriture depuis ${m?.last_write ? formatDate(m.last_write) : 'plus de 3 s'}.`);
+    if (!m && f.state !== 'stopped') diag.push(isActive ? 'Mesures en direct indisponibles (SDK MXL absent du service d’ingest, ou service injoignable).' : 'Domaine non actif : mesures et enregistrement indisponibles (changez de domaine).');
+    if (m && m.bytes_per_second === null) diag.push('Format non reconnu : rythme mesuré, débit en octets inconnu.');
+    if (f.error) diag.push(`Définition du flux : ${f.error}`);
+    const preview = f.kind !== 'video' ? h('p', { class: 'help' }, 'Flux audio : pas d’aperçu image.')
+      : h('figure', { class: 'mxl-preview' },
+        previewUrl ? h('img', { src: previewUrl, alt: `Aperçu du flux ${f.label}`, width: '480', id: 'mxl-preview-img' })
+          : h('div', { class: 'mxl-preview-empty', role: 'status' }, previewMsg || (isActive ? 'Aperçu en préparation…' : 'Aperçu : domaine actif seulement.')),
+        h('figcaption', { class: 'help' }, 'Aperçu image (pas une vidéo), actualisé toutes les 5 s tant que cette page est ouverte.',
+          rec?.state === 'recording' && rec.recording_id && ['live', 'complete'].includes(rec.live_status) ? [' ', h('button', { type: 'button', class: 'btn btn-small', id: 'mxl-watch',
+            onclick: () => openLive(rec) }, 'Regarder en direct (vidéo de l’enregistrement)')] : null));
+    replace(detailHost,
+      h('h2', { id: 'h-mxl-flow' }, `Flux — ${f.label} `, h('span', { class: `badge ${stCls}`, id: 'mxl-flow-state' }, stTxt)),
+      h('p', { class: 'help' }, stHelp),
+      h('div', { class: 'mxl-detail-grid' },
+        preview,
+        h('div', {},
+          h('dl', { class: 'meta-list' },
+            h('dt', {}, 'Débit'), h('dd', { id: 'mxl-rate' }, rate ? h('strong', {}, rate) : h('span', { class: 'help' }, 'inconnu'),
+              m?.grain_rate !== null && m?.grain_rate !== undefined ? ` (${m.grain_rate.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${unit} mesurés)` : ''),
+            points ? [h('dt', {}, 'Évolution (2 min)'), h('dd', {}, (() => {
+              const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+              svg.setAttribute('viewBox', '0 0 220 40'); svg.setAttribute('width', '220'); svg.setAttribute('height', '40');
+              svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Évolution du débit sur 2 minutes');
+              const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+              line.setAttribute('points', points); line.setAttribute('fill', 'none'); line.setAttribute('stroke', 'currentColor'); line.setAttribute('stroke-width', '2');
+              svg.append(line); return svg;
+            })())] : null,
+            h('dt', {}, 'Dernière écriture'), h('dd', {}, m?.last_write ? formatDate(m.last_write) : h('span', { class: 'help' }, 'inconnue')),
+            h('dt', {}, 'Format'), h('dd', {}, formatText(f.media_type) || h('span', { class: 'help' }, 'inconnu')),
+            f.width ? [h('dt', {}, 'Résolution'), h('dd', {}, `${f.width}×${f.height}`)] : null,
+            f.rate ? [h('dt', {}, f.kind === 'audio' ? 'Échantillonnage' : 'Cadence nominale'), h('dd', {}, rateText(f))] : null,
+            f.channels ? [h('dt', {}, 'Voies'), h('dd', {}, String(f.channels))] : null,
+            h('dt', {}, 'Durée'), h('dd', {}, 'flux continu (pas de durée)'),
+            f.live?.['Latency (grains, ms)'] ? [h('dt', {}, 'Latence (grains, ms)'), h('dd', { class: 'mono' }, f.live['Latency (grains, ms)'])] : null,
+            h('dt', {}, 'Identifiant'), h('dd', { class: 'mono' }, f.id),
+            h('dt', {}, 'Domaine'), h('dd', {}, label(viewed))),
+          diag.length ? h('ul', { class: 'notice notice-warn', role: 'status' }, diag.map((d) => h('li', {}, d))) : null)),
+      f.kind === 'video' ? recordingForm(f, rec, isActive) : null);
+  }
+
+  function recordingForm(f, rec, isActive) {
+    const box = h('div', { class: 'card inset', 'aria-labelledby': 'h-mxl-rec' });
+    const formMsg = h('div', { 'aria-live': 'polite' });
+    const title = h('h3', { id: 'h-mxl-rec' }, 'Enregistrement');
+    if (rec && ['starting', 'recording', 'finalizing'].includes(rec.state)) {
+      const [t, cls] = REC_STATE[rec.state];
+      const stop = h('button', { type: 'button', class: 'btn btn-danger requires-online', id: 'mxl-rec-stop', disabled: rec.state === 'finalizing' }, 'Arrêter l’enregistrement');
+      stop.addEventListener('click', async () => {
+        const ok = await confirmDialog({ title: 'Arrêter l’enregistrement ?', confirmLabel: 'Arrêter', danger: false,
+          message: 'Le fichier est terminé, vérifié puis déposé dans la médiathèque (quelques secondes).',
+          consequences: ['Le flux MXL continue d’être écrit par son application : seul l’enregistrement s’arrête.'] });
+        if (!ok) return;
+        busy(stop, true, 'Arrêt…');
+        try { await api.mxlStopRecording(rec.source_id); formMessage(formMsg, 'ok', 'Arrêt demandé : finalisation du média…'); announce('Arrêt de l’enregistrement demandé.'); await tick(true); } catch (err) { formMessage(formMsg, 'error', `Arrêt impossible : ${err.message}`); busy(stop, false); }
+      });
+      replace(box, title, h('p', {}, h('span', { class: `badge ${cls}`, id: 'mxl-rec-state' }, t), ' ',
+        rec.state === 'starting' ? (rec.message || 'en attente des premières images du flux…')
+          : `${formatDuration(rec.duration_seconds || 0)} · ${formatBytes(rec.bytes_received)}`),
+      h('div', { class: 'actions' }, stop), formMsg);
+      return box;
+    }
+    const audios = (flows?.flows || []).filter((x) => x.kind === 'audio');
+    const audioSel = h('select', { id: 'mxl-rec-audio' }, h('option', { value: '' }, 'Sans audio'),
+      audios.map((a, i) => h('option', { value: a.id, selected: i === audios.findIndex((x) => x.state === 'active') || (i === 0 && !audios.some((x) => x.state === 'active')) }, `${a.label}${a.state === 'active' ? '' : ' (arrêté)'}`)));
+    const all = appState?.folders || [];
+    const folders = uploadableFolders(all);
+    const folderSel = h('select', { id: 'mxl-rec-folder' }, folders.map((x) => h('option', { value: x.id },
+      folderPath(all, x.id).map((p) => p.name).join(' › ') || x.name)));
+    const minutes = h('input', { id: 'mxl-rec-minutes', type: 'number', min: '1', max: '720', value: '60', inputmode: 'numeric' });
+    const start = h('button', { type: 'submit', class: 'btn btn-primary requires-online', id: 'mxl-rec-start', disabled: !isActive || f.state === 'stopped' },
+      'Démarrer l’enregistrement');
+    const form = h('form', { novalidate: true },
+      h('div', { class: 'grid-2' },
+        h('div', { class: 'field' }, h('label', { for: audioSel.id }, 'Flux audio'), audioSel),
+        h('div', { class: 'field' }, h('label', { for: folderSel.id }, 'Dossier de destination'), folderSel),
+        h('div', { class: 'field' }, h('label', { for: minutes.id }, 'Durée maximale (minutes)'), minutes)),
+      h('p', { class: 'help' }, !isActive ? 'Enregistrement possible seulement dans le domaine actif.'
+        : f.state === 'stopped' ? 'Flux arrêté : aucun écrivain.' : 'Encodé en H.264 / AAC à la réception, puis déposé dans la médiathèque à l’arrêt (vignette et proxy comme pour un dépôt). Aperçu vidéo pendant l’enregistrement.'),
+      h('div', { class: 'actions' }, start), formMsg);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (start.disabled) return;
+      const n = Number(minutes.value);
+      if (!Number.isInteger(n) || n < 1 || n > 720) { markInvalid(minutes, 'Entre 1 et 720 minutes.'); minutes.focus(); return; }
+      if (!folderSel.value) { markInvalid(folderSel, 'Choisissez un dossier.'); return; }
+      busy(start, true, 'Démarrage…');                         // empêche les doubles clics ; l'API refuse aussi (409)
+      try {
+        await api.mxlStartRecording({ video_flow_id: f.id, audio_flow_id: audioSel.value || null, folder_id: folderSel.value, max_duration_seconds: n * 60 });
+        formMessage(formMsg, 'ok', 'Enregistrement demandé : il démarre dans quelques secondes.');
+        announce('Enregistrement MXL demandé.');
+        await tick(true);
+      } catch (err) {
+        formMessage(formMsg, 'error', `Enregistrement non démarré : ${err.message}`);
+        busy(start, false);
+      }
+    });
+    replace(box, title, rec?.state === 'done' && rec.asset_id ? h('p', { class: 'form-msg form-msg-ok' }, 'Dernier enregistrement terminé : ', h('a', { href: `#/assets/${rec.asset_id}` }, 'ouvrir le média'), '.')
+      : rec?.state === 'error' ? h('p', { class: 'form-msg form-msg-error' }, `Dernier enregistrement en erreur : ${rec.message || 'voir la page Jobs'}`) : null, form);
+    return box;
+  }
+
+  function openLive(rec) {
+    watching?.panel.destroy();
+    const close = () => { watching?.panel.destroy(); watching = null; replace(liveHost); document.querySelector('#mxl-watch')?.focus(); };
+    const panel = livePanel({ api, recordingId: rec.recording_id, title: rec.name, atLiveEdge: rec.live_status === 'live', onClose: close });
+    watching = { id: rec.recording_id, panel };
+    replace(liveHost, h('section', { class: 'card', 'aria-labelledby': 'h-mxl-live' },
+      h('h2', { id: 'h-mxl-live' }, `Vidéo en direct — ${rec.name}`), panel.node,
+      h('p', { class: 'help' }, 'Proxy H.264 produit pendant l’enregistrement (quelques secondes de retard) ; il devient le proxy du média à l’arrêt.')));
+    liveHost.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function refreshPreview() {
+    const f = flows?.flows?.find((x) => x.id === selected);
+    if (!f || f.kind !== 'video' || viewed !== st.applied) return;
+    try {
+      const blob = await api.mxlPreview(f.id, signal);
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = URL.createObjectURL(blob);
+      previewMsg = null;
+    } catch (err) {
+      if (signal.aborted) return;
+      previewMsg = err.message;
+    }
+    const img = detailHost.querySelector('#mxl-preview-img');
+    if (img && previewUrl) img.src = previewUrl; else drawDetail();
+  }
+
+  // Enregistrements MXL ----------------------------------------------------------------------------------------
+  function drawRecordings() {
+    replace(recHost, h('h2', { id: 'h-mxl-recs' }, 'Enregistrements MXL'),
+      recordings.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+        h('thead', {}, h('tr', {}, ['Flux', 'État', 'Début', 'Durée', 'Taille', 'Média', ''].map((c) => h('th', { scope: 'col' }, c)))),
+        h('tbody', {}, recordings.map((r) => {
+          const [t, cls] = REC_STATE[r.state] || [r.state, 'badge-plain'];
+          return h('tr', {}, h('td', {}, r.name), h('td', {}, h('span', { class: `badge ${cls}` }, t), r.message && r.state === 'error' ? h('div', { class: 'help' }, r.message) : null),
+            h('td', {}, r.started_at ? formatDate(r.started_at) : '—'), h('td', {}, r.duration_seconds ? formatDuration(r.duration_seconds) : '—'),
+            h('td', {}, r.bytes_received ? formatBytes(r.bytes_received) : '—'),
+            h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, 'Ouvrir') : '—'),
+            h('td', {}, ['starting', 'recording'].includes(r.state) ? h('button', { type: 'button', class: 'btn btn-small requires-online',
+              onclick: async (e) => { busy(e.currentTarget, true, 'Arrêt…'); try { await api.mxlStopRecording(r.source_id); await tick(true); } catch (err) { formMessage(msg, 'error', `Arrêt impossible : ${err.message}`); } } }, 'Arrêter') : null));
+        }))))
+        : h('p', { class: 'help' }, 'Aucun enregistrement MXL pour l’instant : choisissez un flux vidéo, puis « Démarrer l’enregistrement ».'));
   }
 
   // Actualisation -----------------------------------------------------------------------------------------
   async function tick(fast) {
     clearTimeout(timer);
     try {
-      [st, flows] = await Promise.all([api.mxlStatus(signal), api.mxlDomainFlows(viewed, signal)]);
+      [st, flows, recordings] = await Promise.all([api.mxlStatus(signal), api.mxlDomainFlows(viewed, signal), api.mxlRecordings(signal)]);
     } catch (err) { if (!signal.aborted) formMessage(msg, 'error', `Actualisation impossible : ${err.message}`); }
     if (signal.aborted) return;
-    drawActive(); drawDomains(); drawFlows(); drawSteps();
+    drawActive(); drawDomains(); drawFlows(); drawSteps(); drawRecordings();
+    if (!detailHost.contains(document.activeElement) || !detailHost.querySelector('form')) drawDetail();   // ne pas effacer une saisie
+    refreshPreview();
     if (changing) {
       const done = st.status === 'applied' || st.status === 'failed' || st.requested !== changing.target;
       const late = Date.now() - changing.started > 45000;
@@ -274,8 +481,8 @@ export async function render({ api, main, signal, params = {} }) {
     timer = setTimeout(() => tick(false), changing || fast ? 1500 : 5000);
   }
 
-  replace(main, header(), intro, activeHost, domainsHost, flowsHost);
-  drawActive(); drawDomains(); drawFlows();
+  replace(main, header(), intro, activeHost, domainsHost, flowsHost, detailHost, liveHost, recHost);
+  drawActive(); drawDomains(); drawFlows(); drawDetail(); drawRecordings();
   tick(false);
-  return () => clearTimeout(timer);
+  return () => { clearTimeout(timer); watching?.panel.destroy(); if (previewUrl) URL.revokeObjectURL(previewUrl); };
 }
