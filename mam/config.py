@@ -57,7 +57,9 @@ class Settings:
     # Dossier des outils bmx (raw2bmx, mxf2raw) en exécution locale ; vide : cherchés dans le PATH.
     bmx_bin_dir: str = field(default_factory=lambda: _env("BMX_BIN_DIR"))
     thumbnail_width: int = field(default_factory=lambda: int(_env("THUMBNAIL_WIDTH", "320")))
-    proxy_max_height: int = field(default_factory=lambda: int(_env("PROXY_MAX_HEIGHT", "720")))
+    # Proxys en définition standard (SD, 576 lignes comme la SD européenne ; largeur selon les proportions, pixels
+    # carrés : 1024×576 pour du 16:9) ; jamais agrandis. Le proxy en direct utilise la même hauteur (réutilisable).
+    proxy_max_height: int = field(default_factory=lambda: int(_env("PROXY_MAX_HEIGHT", "576")))
     proxy_video_codec: str = field(default_factory=lambda: _env("PROXY_VIDEO_CODEC", "libx264"))
     proxy_crf: int = field(default_factory=lambda: int(_env("PROXY_CRF", "28")))
     proxy_preset: str = field(default_factory=lambda: _env("PROXY_PRESET", "veryfast"))

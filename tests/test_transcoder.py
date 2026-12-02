@@ -442,3 +442,41 @@ def test_real_proxy_is_browser_playable_from_pro_sources(env, tmp_path, source, 
     assert {s["codec_type"] for s in info["streams"]} <= {"video", "audio"}     # pas de piste timecode « tmcd »
     audio = [s for s in info["streams"] if s["codec_type"] == "audio"]
     assert all((a["codec_name"], a["channels"], a["sample_rate"]) == ("aac", 2, "48000") for a in audio)
+
+
+def test_default_proxy_profile_is_sd():
+    """Proxys en définition standard : 576 lignes au plus (réglage par défaut et profil par défaut), le proxy en direct
+    aussi (réutilisable) ; ni la vignette ni le format pivot ne changent."""
+    from mam import live
+    from mam.config import Settings
+    assert Settings().proxy_max_height == 576 and Profile().proxy_max_height == 576
+    vf = proxy_args("/w/s", "/w/p.mp4", Profile())
+    assert "min(576,ih)" in vf[vf.index("-vf") + 1]
+    lv = live.live_args("/i/stream.ts", "/w/j", Profile(), 20)
+    assert "min(576,ih)" in lv[lv.index("-vf") + 1]
+    assert Profile().thumbnail_width == 320
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg absent")
+@pytest.mark.parametrize("size,expect", [("1920x1080", (1024, 576)),     # HD 16:9 → SD 16:9 (pixels carrés)
+                                         ("1280x720", (1024, 576)),
+                                         ("640x480", (640, 480))])       # déjà SD : jamais agrandi
+def test_real_proxy_is_sd_and_original_untouched(env, tmp_path, size, expect):
+    from mam.indexer.probe import run_ffprobe
+    src = tmp_path / f"src-{size}.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=duration=2:size={size}:rate=25",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)], check=True, timeout=60)
+    Session, queue = env
+    asset_id = add_asset(Session, duration=2.0)
+    original = src.read_bytes()
+    storage = FakeStorage(source=original)
+    t = Transcoder(Session, storage, queue, Profile(threads=1), timeout=60, probe=run_ffprobe)   # profil par défaut
+    run_one(t, queue, "proxy", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.READY, d.error
+    out = tmp_path / "proxy.mp4"
+    out.write_bytes(storage.objects[derivative_key(uuid.UUID(asset_id), DerivativeKind.PROXY)][0])
+    v = next(s for s in run_ffprobe(str(out), 30)["streams"] if s["codec_type"] == "video")
+    assert (v["width"], v["height"]) == expect and (d.width, d.height) == expect
+    assert storage.source == original                                  # l'original n'est jamais modifié
+    assert all(k.startswith("derivatives/") for k in storage.objects)  # seules des clés de dérivés sont écrites

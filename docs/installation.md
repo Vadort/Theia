@@ -270,7 +270,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `FFMPEG_MAX_CONTAINERS` | 2 | conteneurs FFmpeg simultanés (**8 au maximum**, une valeur supérieure est ramenée à 8) |
 | `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | 1 / 768m | ressources par conteneur de job |
 | `FFMPEG_NVENC` | auto | NVENC si un GPU NVIDIA est réellement utilisable, sinon libx264 |
-| `PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET` | 720, 28, veryfast | proxys (toujours H.264 / MP4) |
+| `PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET` | 576 (SD), 28, veryfast | proxys (toujours H.264 / MP4) en **définition standard** : 576 lignes au plus, largeur selon les proportions en pixels carrés (1024×576 pour du 16:9), jamais agrandis ; le proxy en direct suit la même hauteur. Installations antérieures : `.env` garde sa valeur (720) jusqu'à modification |
 | `PIVOT_MAX_BYTES`, `PIVOT_MIN_FREE_BYTES` | 20 Gio, 5 Gio | format pivot |
 | `SEND_CONCURRENCY`, `PAD_QC_FPS` | 2, 1 | envois Send to |
 | `STORAGE_STABLE_SECONDS` | 60 | délai de stabilité avant d'indexer un fichier (copie terminée) |
@@ -433,7 +433,7 @@ Détails : [README, « Surveillance (watch folder) »](../README.md#surveillance
 |---|---|---|
 | Indexation | après import / scan | métadonnées techniques (ffprobe) |
 | Vignette | après indexation | JPEG (`THUMBNAIL_WIDTH`) |
-| Proxy vidéo | après indexation | **toujours H.264 dans un MP4** (≤ `PROXY_MAX_HEIGHT`), lisible dans le navigateur ; NVENC si disponible |
+| Proxy vidéo | après indexation | **toujours H.264 dans un MP4**, en **SD** (≤ `PROXY_MAX_HEIGHT`, 576 lignes), lisible dans le navigateur ; NVENC si disponible |
 | Format pivot | automatique (option) ou « Générer le pivot » | profil de **Paramètres** : `mxf_xdcam_hd422` (défaut), `mxf_dnxhr_hq`, `mov_prores_422`, `none` |
 | Send to | fiche du média | voir § 11 |
 

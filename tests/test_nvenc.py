@@ -186,7 +186,7 @@ def test_real_nvenc_proxy_has_the_same_output_parameters_as_the_current_mode(env
                       "rate": v["r_frame_rate"], "audio": (a["codec_name"], a["sample_rate"], a["channels"]),
                       "duration": round(float(info["format"]["duration"]))}
     assert outs["nvenc"] == outs["cpu"] == {**outs["cpu"], "codec": "h264", "profile": "High", "pix": "yuv420p",
-                                            "size": (1280, 720), "rate": "25/1", "audio": ("aac", "48000", 2)}
+                                            "size": (1024, 576), "rate": "25/1", "audio": ("aac", "48000", 2)}
 
 
 # --- 2. Absence de GPU NVIDIA ---------------------------------------------------------------------------

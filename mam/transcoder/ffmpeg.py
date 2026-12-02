@@ -32,7 +32,7 @@ WEB_H264_PROFILES = {"Constrained Baseline", "Baseline", "Main", "High"}
 class Profile:
     threads: int = 2
     thumbnail_width: int = 320
-    proxy_max_height: int = 720
+    proxy_max_height: int = 576                     # SD (PROXY_MAX_HEIGHT) : 1024×576 pour une source 16:9
     proxy_video_codec: str = "libx264"
     proxy_crf: int = 28
     proxy_preset: str = "veryfast"
