@@ -14,7 +14,7 @@
 #   --name NOM              libellé des flux, défaut « Test » (identifiants stables : même nom = mêmes flux)
 #
 # « Actif » qualifie un flux (l'écrivain l'alimente) ; le domaine « utilisé par Theia » est celui que l'ingest
-# enregistre (page MXL). Un flux d'un autre domaine est visible et mesuré (débit, aperçu) mais pas enregistrable :
+# enregistre (page MXL). Un flux d'un autre domaine est visible, mesuré et regardable en direct, mais pas enregistrable :
 # le script indique le domaine utilisé après le démarrage. Après --duration, les flux passent « arrêtés ».
 #
 # La racine est MXL_DOMAIN (.env) ou --root CHEMIN. Le conteneur écrit en root (la racine appartient à root).
