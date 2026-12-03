@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from mam.api.deps import audit_event, get_db, get_session_principal, has_capability, require_capability, require_user_admin
 from mam.api.ingest_routes import field_error
 from mam.auth import Principal
-from mam.models import Folder, FolderRole, Group, GroupCapability, GroupFolderGrant, GroupMember, User
+from mam.models import Folder, FolderRole, Group, GroupCapability, GroupFolderGrant, GroupMember, GroupSendTarget, User
 from mam.permissions import AccessLevel, Right, explain_access, folder_rights_map, role_level
 
 router = APIRouter(tags=["groupes"])
@@ -67,6 +67,8 @@ class GroupDetailOut(GroupOut):
     grant_list: list[GroupGrantOut]
     capabilities: list[str] = Field(default_factory=list, description="droits du groupe sur les outils et les actions "
                                     "(mam.capabilities), donnés à tous ses membres")
+    send_storages: list[uuid.UUID] = Field(default_factory=list, description="stockages de playout autorisés pour "
+                                           "« Send to » aux membres (avec le droit assets.send)")
 
 
 class AccessSourceOut(BaseModel):
@@ -141,7 +143,9 @@ def _detail(db: Session, g: Group) -> GroupDetailOut:
               for gr, name in db.execute(select(GroupFolderGrant, Folder.name).join(Folder, Folder.id == GroupFolderGrant.folder_id)
                                          .where(GroupFolderGrant.group_id == g.id).order_by(Folder.path))]
     caps = sorted(db.scalars(select(GroupCapability.capability).where(GroupCapability.group_id == g.id)))
-    return GroupDetailOut(**_out(db, g).model_dump(), member_list=members, grant_list=grants, capabilities=caps)
+    storages = sorted(db.scalars(select(GroupSendTarget.storage_id).where(GroupSendTarget.group_id == g.id)), key=str)
+    return GroupDetailOut(**_out(db, g).model_dump(), member_list=members, grant_list=grants, capabilities=caps,
+                          send_storages=storages)
 
 
 def require_group_reader(principal: Annotated[Principal, Depends(get_session_principal)],

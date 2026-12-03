@@ -16,11 +16,35 @@ export const editableCaps = (me, catalog) => (me.is_admin ? null : catalog.map((
 /** Droits retirés par rapport à la sélection initiale (confirmation avant d'enregistrer). */
 export const removedCaps = (before, after) => before.filter((k) => !after.includes(k));
 
-/** Éditeur : une ligne par outil (cases Voir / Gérer…), puis les actions sur les médias.
- *  Renvoie { element, value() } ; value() : droits cochés et modifiables (hors droits venant d'un groupe). */
-export function capabilityEditor(catalog, { selected = [], inherited = {}, editable = null, idPrefix = 'cap' } = {}) {
+/** Stockages de playout proposés sous « Send to » : choisis, hérités d'un groupe (grisés), désactivés signalés. */
+export function sendStorageRows(storages, { selected = [], inherited = {} } = {}) {
+  return storages.map((st) => ({ id: st.id, name: st.name, enabled: st.enabled !== false,
+    checked: selected.includes(st.id), via: inherited[st.id] || null }));
+}
+
+/** Éditeur : une ligne par outil (cases Voir / Gérer…), puis les actions sur les médias, avec sous « Send to » le
+ *  choix des stockages de playout autorisés (storages : GET /capabilities/send-storages).
+ *  Renvoie { element, value(), storages() } : droits cochés et modifiables (hors droits venant d'un groupe), et
+ *  stockages choisis. */
+export function capabilityEditor(catalog, { selected = [], inherited = {}, editable = null, idPrefix = 'cap',
+  storages = [], selectedStorages = [], inheritedStorages = {} } = {}) {
   const rows = capabilityRows(catalog, { selected, inherited, editable });
   const boxes = [];
+  const storageBoxes = [];
+  const storagePicker = () => {
+    const list = sendStorageRows(storages, { selected: selectedStorages, inherited: inheritedStorages });
+    const legend = h('legend', {}, 'Stockages de playout autorisés pour « Send to »');
+    if (!list.length) return h('fieldset', { class: 'cap-storages' }, legend, h('p', { class: 'help' }, 'Aucun stockage de playout (étiquette ply) n’est configuré.'));
+    return h('fieldset', { class: 'cap-storages' }, legend,
+      h('p', { class: 'help' }, 'En plus de ceux dont le dossier permet le dépôt. Ne donne aucun accès au dossier du stockage.'),
+      list.map((st) => {
+        const id = `${idPrefix}-st-${st.id}`;
+        const box = h('input', { type: 'checkbox', id, value: st.id, checked: st.checked || Boolean(st.via), disabled: Boolean(st.via) });
+        if (!st.via) storageBoxes.push(box);
+        return h('div', { class: `cap-item${st.via ? ' is-disabled' : ''}` }, box, h('label', { for: id }, st.name),
+          h('span', { class: 'help' }, [st.enabled ? '' : 'désactivé', st.via ? `déjà donné par ${st.via}` : ''].filter(Boolean).join(' — ')));
+      }));
+  };
   const line = (row) => h('tr', {},
     h('th', { scope: 'row' }, row.category),
     h('td', {}, h('div', { class: 'cap-items' }, row.items.map((it) => {
@@ -31,7 +55,8 @@ export function capabilityEditor(catalog, { selected = [], inherited = {}, edita
       const note = it.via ? `déjà donné par ${it.via}` : it.reason;
       return h('div', { class: `cap-item${box.disabled ? ' is-disabled' : ''}` },
         box, h('label', { for: id }, it.label),
-        h('span', { class: 'help', id: `${id}-d` }, it.description, note ? ` — ${note}` : ''));
+        h('span', { class: 'help', id: `${id}-d` }, it.description, note ? ` — ${note}` : ''),
+        it.key === 'assets.send' ? storagePicker() : null);
     }))));
   const table = (kind, caption) => {
     const list = rows.filter((r) => r.kind === kind);
@@ -49,7 +74,8 @@ export function capabilityEditor(catalog, { selected = [], inherited = {}, edita
       if (view && !view.disabled) view.checked = true;
     }
   });
-  return { element, value: () => boxes.filter((b) => b.checked).map((b) => b.value) };
+  return { element, value: () => boxes.filter((b) => b.checked).map((b) => b.value),
+    storages: () => storageBoxes.filter((b) => b.checked).map((b) => b.value) };
 }
 
 /** Liste des droits effectifs et de leur origine (Mon compte, droits effectifs d'un compte). */

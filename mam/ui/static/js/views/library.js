@@ -99,7 +99,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const markTargets = () => {
     treeNav.classList.add('drag-active');
     for (const b of targets()) {
-      const ok = canMoveTo(dragged, folderById(b.dataset.folder), state.folders);
+      const ok = canMoveTo(dragged, folderById(b.dataset.folder), state.folders, state.me);
       b.classList.toggle('drop-ok', ok);
       b.classList.toggle('drop-no', !ok);
       b.title = ok ? `Déposer ici pour classer « ${dragged.title} » dans ce dossier` : 'Impossible : droit « Modification » requis (ou dossier actuel)';
@@ -122,7 +122,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const dropTarget = (btn, folderNode) => {
     btn.addEventListener('dragover', (e) => {
       if (!dragged) return;
-      if (canMoveTo(dragged, folderById(folderNode.id), state.folders)) {
+      if (canMoveTo(dragged, folderById(folderNode.id), state.folders, state.me)) {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
         btn.classList.add('drop-hover');
@@ -405,7 +405,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   function drawBulk() {
     const chosen = items.filter((a) => checked.has(a.id));
     const deletable = hasCap(state.me, 'assets.delete') ? chosen.filter((a) => can(folderById(a.folder_id)?.rights, 'delete')) : [];
-    const targets = state.folders.filter((f) => chosen.length && chosen.every((a) => canMoveTo(a, f, state.folders)))
+    const targets = state.folders.filter((f) => chosen.length && chosen.every((a) => canMoveTo(a, f, state.folders, state.me)))
       .map((f) => ({ f, label: folderPath(state.folders, f.id).map((x) => x.name).join(' › ') })).sort((x, y) => x.label.localeCompare(y.label, 'fr'));
     const target = h('select', { id: 'bulk-move-target', 'aria-label': 'Dossier de destination', disabled: !targets.length },
       targets.length ? targets.map(({ f, label }) => h('option', { value: f.id }, label)) : h('option', {}, 'Aucun dossier possible'));

@@ -29,15 +29,17 @@ export function folderPath(folders, id) {
 export const uploadableFolders = (folders) => folders.filter((f) => can(f.rights, 'upload'));
 export const managedFolders = (folders) => folders.filter((f) => can(f.rights, 'admin'));
 
-/** Peut-on classer cet asset dans ce dossier ? Droit « modifier » sur l'origine et sur la cible, cible différente.
+/** Peut-on classer cet asset dans ce dossier ? Droit « modifier » sur l'origine ; sur la cible, « modifier », ou
+ *  « lecture » avec le droit « Classer en lecture seule » (assets.classify) ; cible différente.
  *  Sert à l'affichage (cibles acceptées ou refusées) ; l'API refait le contrôle. */
-export function canMoveTo(asset, target, folders) {
+export function canMoveTo(asset, target, folders, me = null) {
   if (!asset || !target || asset.folder_id === target.id) return false;
   const source = folders.find((f) => f.id === asset.folder_id);
-  return Boolean(source) && can(source.rights, 'edit') && can(target.rights, 'edit');
+  if (!source || !can(source.rights, 'edit')) return false;
+  return can(target.rights, 'edit') || (hasCap(me, 'assets.classify') && can(target.rights, 'read'));
 }
 
-export const movableTargets = (asset, folders) => folders.filter((f) => canMoveTo(asset, f, folders));
+export const movableTargets = (asset, folders, me = null) => folders.filter((f) => canMoveTo(asset, f, folders, me));
 
 /** Droit sur un outil ou une action (GET /auth/me → capabilities ; administrateur : tous). L'API refait le contrôle. */
 export const hasCap = (me, cap) => Boolean(me) && (me.is_admin || (Array.isArray(me.capabilities) && me.capabilities.includes(cap)));
@@ -49,7 +51,7 @@ export const CAP_LABELS = {
   'settings.manage': 'Paramètres : gérer', 'users.manage': 'Utilisateurs : gérer les comptes',
   'groups.manage': 'Utilisateurs : gérer les groupes', 'directory.manage': 'Annuaire : gérer', 'activity.view': 'Activité : voir',
   'audit.view': 'Audit : consulter', 'assets.download': 'Télécharger l’original', 'assets.send': 'Send to',
-  'jobs.retry': 'Relancer les traitements', 'jobs.remove': 'Retirer des jobs', 'assets.delete': 'Supprimer des médias',
+  'assets.classify': 'Classer en lecture seule', 'jobs.retry': 'Relancer les traitements', 'jobs.remove': 'Retirer des jobs', 'assets.delete': 'Supprimer des médias',
 };
 export const capLabel = (cap) => CAP_LABELS[cap] || cap;
 

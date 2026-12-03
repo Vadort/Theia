@@ -285,6 +285,23 @@ def explain_capabilities(db: Session, user) -> dict[str, list[dict]]:
     return out
 
 
+def explain_send_targets(db: Session, user) -> dict:
+    """Stockages de playout choisis pour « Send to » : id → origines (direct, groupe). Administrateur : {}."""
+    from mam.models import GroupSendTarget, UserSendTarget
+    out: dict = {}
+    if user.is_admin:
+        return out
+    for (sid,) in db.execute(select(UserSendTarget.storage_id).where(UserSendTarget.user_id == user.id)):
+        out.setdefault(sid, []).append({"type": "direct"})
+    rows = db.execute(select(GroupSendTarget.storage_id, Group.id, Group.name)
+                      .join(Group, Group.id == GroupSendTarget.group_id)
+                      .join(GroupMember, GroupMember.group_id == Group.id)
+                      .where(GroupMember.user_id == user.id).order_by(Group.name))
+    for sid, gid, name in rows:
+        out.setdefault(sid, []).append({"type": "group", "id": str(gid), "name": name})
+    return out
+
+
 def effective_capabilities(db: Session, user) -> frozenset[str]:
     """Droits effectifs d'un compte : directs ∪ groupes ; tous pour un administrateur. Clés inconnues ignorées."""
     from mam.capabilities import KEYS

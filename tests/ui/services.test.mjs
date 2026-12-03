@@ -1385,3 +1385,18 @@ test('menu contextuel : relance refusée sans le droit « Relancer les traitemen
   assert.equal(regenAvailability(video, edit, 'proxy', { is_admin: false, capabilities: ['jobs.retry'] }).disabled, false);
   assert.match(regenAvailability(video, edit, 'proxy', { is_admin: false, capabilities: [] }).hint, /Relancer les traitements/);
 });
+
+test('classer en lecture seule et stockages Send to dans l’éditeur', async () => {
+  const { canMoveTo } = await import('../../mam/ui/static/js/perm.js');
+  const { sendStorageRows } = await import('../../mam/ui/static/js/capabilities.js');
+  const folders = [{ id: 'ing', rights: ['read', 'edit'] }, { id: 'arch', rights: ['read'] }, { id: 'x', rights: [] }];
+  const asset = { id: 'a', folder_id: 'ing' };
+  assert.equal(canMoveTo(asset, folders[1], folders, { is_admin: false, capabilities: [] }), false);
+  assert.equal(canMoveTo(asset, folders[1], folders, { is_admin: false, capabilities: ['assets.classify'] }), true);
+  assert.equal(canMoveTo(asset, folders[2], folders, { is_admin: false, capabilities: ['assets.classify'] }), false);
+  assert.equal(canMoveTo({ id: 'b', folder_id: 'arch' }, folders[0], folders, { is_admin: false, capabilities: ['assets.classify'] }), false);
+  const rows = sendStorageRows([{ id: 's1', name: 'NAS DIFF', enabled: true }, { id: 's2', name: 'PLAY 2', enabled: false }],
+    { selected: ['s1'], inherited: { s2: 'le groupe « Exploit »' } });
+  assert.deepEqual(rows.map((r) => [r.name, r.checked, r.via, r.enabled]),
+    [['NAS DIFF', true, null, true], ['PLAY 2', false, 'le groupe « Exploit »', false]]);
+});

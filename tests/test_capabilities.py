@@ -275,3 +275,94 @@ def test_group_joins_guarded(world, manager):
     assert client.put(f"/groups/{weak}/members/{ids['op2']}", headers=manager).status_code == 200
     assert client.put(f"/groups/{strong}/capabilities", headers=manager,
                       json={"capabilities": []}).status_code == 403                                 # retirer : idem
+
+
+# --- Send to : stockages de playout choisis par compte ou par groupe -------------------------------------------
+
+@pytest.fixture
+def playout(world):
+    """NAS DIFF : stockage de playout rattaché au dossier DIFF, où op n'a aucun droit (cas réel du serveur)."""
+    from mam.models import Storage
+    client, Session, login, ids, asset_id, _ = world
+    with Session() as s:
+        diff = create_folder(s, "DIFF", None)
+        s.flush()
+        st = Storage(name="NAS DIFF", protocol="smb", host="nas", share="diff", folder_id=diff.id, tags=["ply"],
+                     enabled=True, read_only=False)
+        s.add(st)
+        s.commit()
+        return st.id
+
+
+def targets(client, h, asset_id):
+    return [t["name"] for t in client.get(f"/assets/{asset_id}/send-options", headers=h).json()["targets"]]
+
+
+def test_send_to_storage_chosen_for_user_without_folder_right(world, playout):
+    client, Session, login, ids, asset_id, _ = world
+    admin = login("admin")
+    assert targets(client, login("op"), asset_id) == []                 # ni dépôt sur DIFF, ni choix : rien
+    assert client.get("/capabilities/send-storages", headers=admin).json()[0]["name"] == "NAS DIFF"
+    r = client.put(f"/users/{ids['op']}/capabilities", headers=admin,
+                   json={"capabilities": sorted(DEFAULT_CAPABILITIES), "send_storages": [str(playout)]})
+    assert r.status_code == 200 and r.json()["send_storages_effective"][0]["sources"] == [{"type": "direct", "id": None, "name": None}]
+    assert targets(client, login("op"), asset_id) == ["NAS DIFF"]
+    assert client.get("/folders", headers=login("op")).json() and all(  # DIFF reste invisible
+        f["name"] != "DIFF" for f in client.get("/folders", headers=login("op")).json())
+    set_caps(client, admin, ids["op"], DEFAULT_CAPABILITIES - {"assets.send"})   # choix gardé, droit retiré
+    assert targets(client, login("op"), asset_id) == []
+
+
+def test_send_to_storage_chosen_for_group(world, playout):
+    client, _, login, ids, asset_id, _ = world
+    admin = login("admin")
+    gid = client.post("/groups", headers=admin, json={"name": "Exploit"}).json()["id"]
+    r = client.put(f"/groups/{gid}/capabilities", headers=admin, json={"capabilities": [], "send_storages": [str(playout)]})
+    assert r.status_code == 200 and client.get(f"/groups/{gid}", headers=admin).json()["send_storages"] == [str(playout)]
+    client.put(f"/groups/{gid}/members/{ids['op']}", headers=admin)
+    assert targets(client, login("op"), asset_id) == ["NAS DIFF"]
+    # capabilities seules (send_storages absent) : choix des stockages inchangé
+    client.put(f"/groups/{gid}/capabilities", headers=admin, json={"capabilities": ["audit.view"]})
+    assert client.get(f"/groups/{gid}", headers=admin).json()["send_storages"] == [str(playout)]
+
+
+def test_send_storages_validated_and_not_escalated(world, playout, manager):
+    client, Session, login, ids, *_ = world
+    bad = client.put(f"/users/{ids['op2']}/capabilities", headers=login("admin"),
+                     json={"capabilities": [], "send_storages": [str(uuid.uuid4())]})
+    assert bad.status_code == 422
+    r = client.put(f"/users/{ids['op2']}/capabilities", headers=manager,
+                   json={"capabilities": sorted(DEFAULT_CAPABILITIES), "send_storages": [str(playout)]})
+    assert r.status_code == 403 and denied(Session, "storage_not_held")
+
+
+# --- Classer dans un dossier en lecture seule ----------------------------------------------------------------
+
+def test_classify_into_read_only_folder(world):
+    client, Session, login, ids, asset_id, _ = world
+    with Session() as s:
+        arch = create_folder(s, "ARCH", None)
+        s.flush()
+        s.add(FolderGrant(folder_id=arch.id, user_id=ids["op"], role=FolderRole.READER))
+        s.commit()
+        arch_id = str(arch.id)
+    move = lambda: client.post(f"/assets/{asset_id}/move", headers=login("op"), json={"folder_id": arch_id})  # noqa: E731
+    assert move().status_code == 403                                   # Lecture seule, sans le droit : refusé
+    set_caps(client, login("admin"), ids["op"], DEFAULT_CAPABILITIES | {"assets.classify"})
+    r = move()
+    assert r.status_code == 200 and r.json()["folder_id"] == arch_id
+    # ressortir de ARCH : il faut Modification sur l'origine, le droit « Classer » ne suffit pas
+    with Session() as s:
+        back = str(s.scalars(select(FolderGrant.folder_id).where(FolderGrant.user_id == ids["op"],
+                                                                FolderGrant.role == FolderRole.MANAGER)).first())
+    assert client.post(f"/assets/{asset_id}/move", headers=login("op"), json={"folder_id": back}).status_code == 403
+
+
+def test_classify_does_not_open_forbidden_folder(world):
+    client, Session, login, ids, asset_id, _ = world
+    with Session() as s:
+        hidden = create_folder(s, "Secret", None)
+        s.commit()
+        hidden_id = str(hidden.id)
+    set_caps(client, login("admin"), ids["op"], DEFAULT_CAPABILITIES | {"assets.classify"})
+    assert client.post(f"/assets/{asset_id}/move", headers=login("op"), json={"folder_id": hidden_id}).status_code == 404

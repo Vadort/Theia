@@ -389,6 +389,27 @@ class GroupCapability(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class UserSendTarget(Base):
+    """Stockage de playout vers lequel un compte peut faire « Send to » (avec le droit assets.send), sans droit sur
+    le dossier du stockage."""
+
+    __tablename__ = "user_send_targets"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    storage_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("storages.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class GroupSendTarget(Base):
+    """Stockage de playout autorisé pour « Send to » aux membres d'un groupe."""
+
+    __tablename__ = "group_send_targets"
+
+    group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True)
+    storage_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("storages.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class GroupFolderGrant(Base):
     """Accès d'un groupe à un dossier et, par héritage, à ses sous-dossiers (mêmes rôles que folder_grants)."""
 

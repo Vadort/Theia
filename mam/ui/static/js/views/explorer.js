@@ -107,7 +107,7 @@ export async function render(ctx) {
   });
 
   // --- Glisser-déposer -------------------------------------------------------------------------------
-  const allowed = (targetId) => dragged && dragged.every((a) => canMoveTo(a, folderById(targetId), state.folders));
+  const allowed = (targetId) => dragged && dragged.every((a) => canMoveTo(a, folderById(targetId), state.folders, state.me));
   const targets = () => [...main.querySelectorAll('[data-drop]')];
   const startDrag = () => {
     main.classList.add('drag-active');
@@ -145,7 +145,7 @@ export async function render(ctx) {
       e.preventDefault();
       const moving = dragged;
       endDrag();
-      if (moving && moving.every((a) => canMoveTo(a, folderById(folderId), state.folders))) move(moving, folderId);
+      if (moving && moving.every((a) => canMoveTo(a, folderById(folderId), state.folders, state.me))) move(moving, folderId);
     });
     return el;
   }
@@ -318,7 +318,7 @@ export async function render(ctx) {
       for (const tr of contents.querySelectorAll('tbody tr[data-asset]')) tr.classList.toggle('is-checked', selected.has(tr.dataset.asset));
       if (!editable || !items.length) { replace(selectionBar); return; }
       const chosen = items.filter((x) => selected.has(x.id));
-      const targetsOk = state.folders.filter((f) => chosen.length && chosen.every((a) => canMoveTo(a, f, state.folders)))
+      const targetsOk = state.folders.filter((f) => chosen.length && chosen.every((a) => canMoveTo(a, f, state.folders, state.me)))
         .map((f) => ({ f, label: pathLabel(f.id) })).sort((x, y) => x.label.localeCompare(y.label, 'fr'));
       const sel = h('select', { id: 'move-select', disabled: !targetsOk.length }, targetsOk.map(({ f, label }) => h('option', { value: f.id }, label)));
       const all = contents.querySelector('.row-check[data-all]');

@@ -214,7 +214,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     }
 
     // Classement : alternative au glisser-déposer de la bibliothèque (clavier, lecteur d'écran, tactile).
-    const targets = can(rights, 'edit') ? movableTargets(asset, state.folders) : [];
+    const targets = can(rights, 'edit') ? movableTargets(asset, state.folders, state.me) : [];
     let moveForm = null;
     if (targets.length) {
       const select = h('select', { id: 'move-target' }, targets.map((f) => h('option', { value: f.id },

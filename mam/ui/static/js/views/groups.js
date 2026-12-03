@@ -353,8 +353,9 @@ export async function render({ api, state, main, params = {} }) {
     // Droits sur les outils et les actions, donnés à tous les membres
     const capHost = h('div', {}, loadingState('Chargement des droits…'));
     const capSave = h('button', { type: 'button', class: 'btn btn-primary requires-online', disabled: true }, 'Enregistrer les droits');
-    api.capabilities().then((catalog) => {
-      const editor = capabilityEditor(catalog, { selected: g.capabilities || [], editable: editableCaps(state.me, catalog), idPrefix: 'gcap' });
+    Promise.all([api.capabilities(), api.sendStorages()]).then(([catalog, storages]) => {
+      const editor = capabilityEditor(catalog, { selected: g.capabilities || [], editable: editableCaps(state.me, catalog), idPrefix: 'gcap',
+        storages, selectedStorages: g.send_storages || [] });
       replace(capHost, editor.element);
       capSave.disabled = false;
       capSave.onclick = async () => {
@@ -363,7 +364,7 @@ export async function render({ api, state, main, params = {} }) {
         if (removed.length && !await confirmDialog({ title: `Retirer ${removed.length} droit${removed.length > 1 ? 's' : ''} au groupe « ${g.name} » ?`,
           confirmLabel: 'Retirer', consequences: [`Les ${g.members} membre(s) les perdent, sauf s’ils les ont directement ou par un autre groupe.`] })) return;
         busy(capSave, true);
-        try { await api.setGroupCapabilities(id, after); await refresh(`Droits du groupe « ${g.name} » enregistrés.`); }
+        try { await api.setGroupCapabilities(id, after, editor.storages()); await refresh(`Droits du groupe « ${g.name} » enregistrés.`); }
         catch (err) { busy(capSave, false); fail(err); }
       };
     }).catch((err) => replace(capHost, errorState(err, { what: 'les droits' })));

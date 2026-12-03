@@ -205,13 +205,23 @@ Catalogue : `mam/capabilities.py` (servi par `GET /capabilities`).
 | Action sur les médias | Droit | Droit du dossier aussi requis |
 |---|---|---|
 | Télécharger l'original, ses versions et le format pivot | `assets.download` | lecture |
-| Send to | `assets.send` | dépôt (dossier du stockage de playout) |
+| Send to | `assets.send` | lecture du média ; destination : stockage de playout **choisi** pour le compte ou un de ses groupes, ou dont le dossier permet le dépôt |
+| Classer en lecture seule | `assets.classify` | modification sur le dossier d'origine ; **lecture** suffit sur le dossier cible (sinon modification) |
 | Relancer indexation, vignette, proxy, pivot | `jobs.retry` | modification |
 | Retirer un job de la page Jobs | `jobs.remove` | suppression |
 | Supprimer des médias | `assets.delete` | suppression |
 
 Un droit d'action **n'ouvre jamais** un dossier : il s'ajoute au droit du dossier, ne le remplace pas. L'aperçu
 (vignette, proxy) ne demande que la lecture.
+
+**Stockages de playout pour « Send to »** : dans l'éditeur des droits (compte ou groupe), sous « Send to », on coche
+les stockages de playout (étiquette `ply`) autorisés. Ils s'ajoutent à ceux dont le dossier permet le dépôt (règle
+d'avant, conservée) et ne donnent **aucun accès** au dossier du stockage ni à ses fichiers. Il faut toujours le droit
+`assets.send`. Tables `user_send_targets`, `group_send_targets` (migration 0031, ajout seulement).
+
+**Classer en lecture seule** (`assets.classify`, non attribué par défaut) : déposer un média dans un dossier où l'on
+n'a que la lecture, depuis un dossier où l'on a la modification. On ne peut pas l'en ressortir sans la modification
+sur ce dossier ; un dossier Interdit reste invisible (404).
 
 **Comptes existants et nouveaux comptes** : la migration 0030 donne à chaque compte non administrateur
 `ingest.view`, `activity.view` et toutes les actions sur les médias, c'est-à-dire exactement son accès d'avant
@@ -225,18 +235,20 @@ de token `users` demande `users.manage`.
 **Pas d'élévation de privilège** (`mam/api/capability_routes.py`) : une personne qui n'est pas administrateur
 - n'attribue ni ne retire que des droits qu'elle a elle-même, et ne modifie pas ses propres droits ;
 - ne modifie ni ne supprime un administrateur, ni un compte qui a des droits qu'elle n'a pas ;
-- n'ajoute un membre qu'à un groupe dont les droits sont inclus dans les siens, et ne s'ajoute à aucun groupe
+- ne choisit ou ne retire que des stockages « Send to » vers lesquels elle peut elle-même envoyer ;
+- n'ajoute un membre qu'à un groupe dont les droits (et stockages « Send to ») sont inclus dans les siens, et ne s'ajoute à aucun groupe
   (un groupe peut aussi donner des accès aux dossiers) ;
 - ne nomme personne administrateur (seul un administrateur le fait).
 Refus : 403, audité `access_denied` (raisons `capability_missing`, `capability_not_held`, `target_is_admin`,
-`target_more_privileged`, `self_capabilities`, `self_group_join`, `group_more_privileged`, `admin_required`).
+`target_more_privileged`, `storage_not_held`, `self_capabilities`, `self_group_join`, `group_more_privileged`, `admin_required`).
 
 | Route | Accès |
 |---|---|
 | `GET /capabilities` | connecté : catalogue |
 | `GET /auth/me` | `capabilities` : mes droits effectifs |
-| `GET`/`PUT /users/{id}/capabilities` | `users.manage` : droits directs (liste complète) et droits effectifs avec leur origine |
-| `PUT /groups/{id}/capabilities` | `groups.manage` (session) ; `GET /groups/{id}` renvoie `capabilities` |
+| `GET`/`PUT /users/{id}/capabilities` | `users.manage` : droits directs (liste complète), `send_storages` (stockages choisis ; absent : inchangés) ; réponse : droits et stockages effectifs avec leur origine |
+| `GET /capabilities/send-storages` | `users.manage` ou `groups.manage` : stockages de playout proposables |
+| `PUT /groups/{id}/capabilities` | `groups.manage` (session), avec `send_storages` ; `GET /groups/{id}` renvoie `capabilities` et `send_storages` |
 | `GET /users/{id}/access`, `GET /auth/me/access` | ajout de `capabilities` : `[{key, sources: [{type: admin\|direct\|group, id, name}]}]` |
 
 Changements audités `capabilities_changed` (`added`, `removed`). Données : tables `user_capabilities`,

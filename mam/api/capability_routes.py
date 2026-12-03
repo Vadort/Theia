@@ -19,8 +19,8 @@ from sqlalchemy.orm import Session
 from mam.api.deps import audit_event, get_db, get_principal, require_capability, require_user_admin
 from mam.auth import Principal
 from mam.capabilities import CATALOG, KEYS
-from mam.models import Group, GroupCapability, User, UserCapability
-from mam.permissions import effective_capabilities, explain_capabilities
+from mam.models import Group, GroupCapability, GroupSendTarget, Storage, User, UserCapability, UserSendTarget
+from mam.permissions import effective_capabilities, explain_capabilities, explain_send_targets
 
 router = APIRouter(tags=["utilisateurs"])
 
@@ -35,6 +35,8 @@ class CapabilityOut(BaseModel):
 
 class CapabilitiesIn(BaseModel):
     capabilities: list[str] = Field(max_length=len(CATALOG), description="liste complète des droits attribués")
+    send_storages: list[uuid.UUID] | None = Field(None, max_length=200, description="stockages de playout choisis "
+                                                  "pour « Send to » (liste complète) ; absent : inchangés")
 
 
 class CapabilitySourceOut(BaseModel):
@@ -48,8 +50,18 @@ class EffectiveCapabilityOut(BaseModel):
     sources: list[CapabilitySourceOut]
 
 
+class SendStorageOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    sources: list[CapabilitySourceOut] = Field(default_factory=list, description="compte : origine du choix")
+
+
 class CapabilitiesOut(BaseModel):
     direct: list[str] = Field(description="droits attribués directement (compte) ou au groupe")
+    send_storages: list[uuid.UUID] = Field(default_factory=list, description="stockages de playout choisis "
+                                           "directement (compte) ou pour le groupe")
+    send_storages_effective: list[SendStorageOut] = Field(default_factory=list, description="compte : stockages "
+                                                          "choisis pour lui ou ses groupes, avec l'origine")
     effective: list[EffectiveCapabilityOut] = Field(default_factory=list,
                                                     description="compte : droits effectifs et leur origine")
 
@@ -73,6 +85,7 @@ def guard_target(db: Session, principal: Principal, target: User) -> None:
         raise _deny(db, principal, "target_is_admin", "compte administrateur : réservé aux administrateurs",
                     target_id=str(target.id))
     extra = effective_capabilities(db, target) - effective_capabilities(db, principal.user)
+    extra |= {f"send:{x}" for x in _storages_not_held(db, principal, set(explain_send_targets(db, target)))}
     if extra:
         raise _deny(db, principal, "target_more_privileged",
                     "ce compte a des droits que vous n'avez pas : réservé aux administrateurs",
@@ -98,10 +111,58 @@ def guard_group_join(db: Session, principal: Principal, group: Group, user_id: u
                     target_id=str(group.id))
     caps = set(db.scalars(select(GroupCapability.capability).where(GroupCapability.group_id == group.id)))
     extra = caps - effective_capabilities(db, principal.user)
+    group_storages = set(db.scalars(select(GroupSendTarget.storage_id).where(GroupSendTarget.group_id == group.id)))
+    extra |= {f"send:{x}" for x in _storages_not_held(db, principal, group_storages)}
     if extra:
         raise _deny(db, principal, "group_more_privileged",
                     "ce groupe donne des droits que vous n'avez pas : réservé aux administrateurs",
                     target_id=str(group.id), capabilities=sorted(extra))
+
+
+def _storages_not_held(db: Session, principal: Principal, storages: set) -> set:
+    """Stockages de playout de la liste vers lesquels la personne ne peut pas envoyer elle-même."""
+    if principal.user.is_admin or not storages:
+        return set()
+    from mam.api.send_routes import allowed_send_storages
+    mine = allowed_send_storages(db, principal) if "assets.send" in effective_capabilities(db, principal.user) else set()
+    return storages - mine
+
+
+def _clean_storages(db: Session, ids: list[uuid.UUID] | None) -> set[uuid.UUID] | None:
+    if ids is None:
+        return None
+    found = {st.id: st for st in db.scalars(select(Storage).where(Storage.id.in_(set(ids))))}
+    bad = [str(i) for i in ids if i not in found or not found[i].is_playout]
+    if bad:
+        raise HTTPException(422, [{"loc": ["body", "send_storages"], "type": "value_error",
+                                   "msg": f"stockage(s) de playout introuvable(s) : {', '.join(bad)}"}])
+    return set(ids)
+
+
+def guard_storages(db: Session, principal: Principal, changed: set[uuid.UUID], target_id: str) -> None:
+    """Un non-administrateur ne choisit ou ne retire que des stockages vers lesquels il peut lui-même envoyer."""
+    if principal.user.is_admin or not changed:
+        return
+    extra = _storages_not_held(db, principal, changed)
+    if extra:
+        raise _deny(db, principal, "storage_not_held", "vous ne pouvez choisir que des stockages vers lesquels vous "
+                    "pouvez vous-même envoyer", target_id=target_id, storages=sorted(str(x) for x in extra))
+
+
+def _apply_storages(db: Session, model, owner_col, owner_id, wanted: set[uuid.UUID] | None) -> tuple[set, set, set]:
+    current = set(db.scalars(select(model.storage_id).where(owner_col == owner_id)))
+    if wanted is None:
+        return current, set(), set()
+    added, removed = wanted - current, current - wanted
+    if removed:
+        db.execute(delete(model).where(owner_col == owner_id, model.storage_id.in_(removed)))
+    return wanted, added, removed
+
+
+def user_send_out(db: Session, user: User) -> list[SendStorageOut]:
+    names = {st.id: st.name for st in db.scalars(select(Storage))}
+    return [SendStorageOut(id=sid, name=names.get(sid, "?"), sources=[CapabilitySourceOut(**x) for x in src])
+            for sid, src in sorted(explain_send_targets(db, user).items(), key=lambda kv: names.get(kv[0], ""))]
 
 
 def _clean(keys: list[str]) -> set[str]:
@@ -119,6 +180,25 @@ def list_capabilities(_: Annotated[Principal, Depends(get_principal)]) -> list[C
             for c in CATALOG]
 
 
+class PlayoutStorageOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    enabled: bool
+
+
+@router.get("/capabilities/send-storages", response_model=list[PlayoutStorageOut])
+def list_send_storages(principal: Annotated[Principal, Depends(get_principal)],
+                       db: Annotated[Session, Depends(get_db)]) -> list[PlayoutStorageOut]:
+    """Stockages de playout (étiquette ply) que l'on peut choisir pour « Send to » dans les droits d'un compte ou
+    d'un groupe. Droit de gérer les comptes ou les groupes."""
+    caps = effective_capabilities(db, principal.user) if not principal.is_token else frozenset()
+    if not caps & {"users.manage", "groups.manage"}:
+        raise _deny(db, principal, "capability_missing", "droit de gérer les comptes ou les groupes requis",
+                    capability="users.manage")
+    return [PlayoutStorageOut(id=st.id, name=st.name, enabled=st.enabled)
+            for st in db.scalars(select(Storage).order_by(Storage.name)) if st.is_playout]
+
+
 @router.get("/users/{user_id}/capabilities", response_model=CapabilitiesOut)
 def get_user_capabilities(user_id: uuid.UUID, _: Annotated[Principal, Depends(require_user_admin)],
                           db: Annotated[Session, Depends(get_db)]) -> CapabilitiesOut:
@@ -127,7 +207,9 @@ def get_user_capabilities(user_id: uuid.UUID, _: Annotated[Principal, Depends(re
     if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "utilisateur introuvable")
     direct = sorted(db.scalars(select(UserCapability.capability).where(UserCapability.user_id == user.id)))
-    return CapabilitiesOut(direct=direct, effective=effective_out(db, user))
+    storages = sorted(db.scalars(select(UserSendTarget.storage_id).where(UserSendTarget.user_id == user.id)), key=str)
+    return CapabilitiesOut(direct=direct, effective=effective_out(db, user), send_storages=storages,
+                           send_storages_effective=user_send_out(db, user))
 
 
 @router.put("/users/{user_id}/capabilities", response_model=CapabilitiesOut)
@@ -147,18 +229,28 @@ def set_user_capabilities(user_id: uuid.UUID, body: CapabilitiesIn,
         raise _deny(db, principal, "self_capabilities", "on ne peut pas modifier ses propres droits",
                     target_id=str(user.id))
     guard_target(db, principal, user)
+    storages = _clean_storages(db, body.send_storages)
     current = set(db.scalars(select(UserCapability.capability).where(UserCapability.user_id == user.id)))
     added, removed = wanted - current, current - wanted
     guard_grant(db, principal, added | removed, str(user.id))
+    current_st = set(db.scalars(select(UserSendTarget.storage_id).where(UserSendTarget.user_id == user.id)))
+    if storages is not None:
+        guard_storages(db, principal, storages ^ current_st, str(user.id))
     if added or removed:
         db.execute(delete(UserCapability).where(UserCapability.user_id == user.id,
                                                 UserCapability.capability.in_(removed)))
         db.add_all(UserCapability(user_id=user.id, capability=c) for c in sorted(added))
+    final_st, st_added, st_removed = _apply_storages(db, UserSendTarget, UserSendTarget.user_id, user.id, storages)
+    db.add_all(UserSendTarget(user_id=user.id, storage_id=x) for x in sorted(st_added, key=str))
+    if added or removed or st_added or st_removed:
         db.commit()
         audit_event(db, "capabilities_changed", user_id=str(principal.user.id), target_type="user",
                     target_id=str(user.id), added=sorted(added) or None, removed=sorted(removed) or None,
+                    send_storages_added=sorted(str(x) for x in st_added) or None,
+                    send_storages_removed=sorted(str(x) for x in st_removed) or None,
                     token_id=str(principal.token.id) if principal.is_token else None)
-    return CapabilitiesOut(direct=sorted(wanted), effective=effective_out(db, user))
+    return CapabilitiesOut(direct=sorted(wanted), effective=effective_out(db, user),
+                           send_storages=sorted(final_st, key=str), send_storages_effective=user_send_out(db, user))
 
 
 @router.put("/groups/{group_id}/capabilities", response_model=CapabilitiesOut)
@@ -171,14 +263,23 @@ def set_group_capabilities(group_id: uuid.UUID, body: CapabilitiesIn,
     if group is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "groupe introuvable")
     wanted = _clean(body.capabilities)
+    storages = _clean_storages(db, body.send_storages)
     current = set(db.scalars(select(GroupCapability.capability).where(GroupCapability.group_id == group.id)))
     added, removed = wanted - current, current - wanted
     guard_grant(db, principal, added | removed, str(group.id))
+    current_st = set(db.scalars(select(GroupSendTarget.storage_id).where(GroupSendTarget.group_id == group.id)))
+    if storages is not None:
+        guard_storages(db, principal, storages ^ current_st, str(group.id))
     if added or removed:
         db.execute(delete(GroupCapability).where(GroupCapability.group_id == group.id,
                                                  GroupCapability.capability.in_(removed)))
         db.add_all(GroupCapability(group_id=group.id, capability=c) for c in sorted(added))
+    final_st, st_added, st_removed = _apply_storages(db, GroupSendTarget, GroupSendTarget.group_id, group.id, storages)
+    db.add_all(GroupSendTarget(group_id=group.id, storage_id=x) for x in sorted(st_added, key=str))
+    if added or removed or st_added or st_removed:
         db.commit()
         audit_event(db, "capabilities_changed", user_id=str(principal.user.id), target_type="group",
-                    target_id=str(group.id), added=sorted(added) or None, removed=sorted(removed) or None)
-    return CapabilitiesOut(direct=sorted(wanted))
+                    target_id=str(group.id), added=sorted(added) or None, removed=sorted(removed) or None,
+                    send_storages_added=sorted(str(x) for x in st_added) or None,
+                    send_storages_removed=sorted(str(x) for x in st_removed) or None)
+    return CapabilitiesOut(direct=sorted(wanted), send_storages=sorted(final_st, key=str))

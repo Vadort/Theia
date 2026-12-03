@@ -410,20 +410,26 @@ async function editCapabilities(api, me, user, notify) {
       confirmLabel: 'Retirer', consequences: ['Les pages et actions correspondantes lui sont refusées dès sa prochaine requête.',
         'Les droits donnés par ses groupes restent.'] })) return;
     busy(save, true);
-    try { await api.setUserCapabilities(user.id, after); dialog.close(); notify('ok', `Droits de ${user.username} enregistrés.`); }
+    try { await api.setUserCapabilities(user.id, after, editor.storages()); dialog.close(); notify('ok', `Droits de ${user.username} enregistrés.`); }
     catch (err) { busy(save, false); formMessage(local, 'error', err.message); }
   } }, 'Enregistrer');
   dialog = openDialog({ title: `Droits de ${user.username} sur les outils et actions`, body: h('div', {}, local, body),
     actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Annuler'), save] });
   try {
-    const [catalog, caps] = await Promise.all([api.capabilities(), api.userCapabilities(user.id)]);
+    const [catalog, caps, storages] = await Promise.all([api.capabilities(), api.userCapabilities(user.id), api.sendStorages()]);
+    const inheritedStorages = {};
+    for (const st of caps.send_storages_effective || []) {
+      const groups = st.sources.filter((x) => x.type === 'group').map((x) => `le groupe « ${x.name} »`);
+      if (groups.length && !caps.send_storages.includes(st.id)) inheritedStorages[st.id] = groups.join(', ');
+    }
     const inherited = {};
     for (const e of caps.effective) {
       const groups = e.sources.filter((s) => s.type === 'group').map((s) => `le groupe « ${s.name} »`);
       if (groups.length && !caps.direct.includes(e.key)) inherited[e.key] = groups.join(', ');
     }
     before = caps.direct;
-    editor = capabilityEditor(catalog, { selected: caps.direct, inherited, editable: editableCaps(me, catalog), idPrefix: 'ucap' });
+    editor = capabilityEditor(catalog, { selected: caps.direct, inherited, editable: editableCaps(me, catalog), idPrefix: 'ucap',
+      storages, selectedStorages: caps.send_storages || [], inheritedStorages });
     replace(body, h('p', { class: 'help' }, 'Ces droits s’ajoutent aux accès par dossier : une action sur un média demande aussi le droit correspondant sur son dossier.'),
       editor.element);
     save.disabled = false;

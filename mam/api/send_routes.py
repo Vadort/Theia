@@ -139,16 +139,22 @@ def _out(db: Session, job: SendJob) -> SendOut:
                    can_retry=job.status == "failed")
 
 
+def allowed_send_storages(db: Session, principal: Principal) -> set[uuid.UUID]:
+    """Stockages de playout autorisés pour « Send to » (hors droit « Send to » lui-même) : ceux choisis pour la
+    personne ou ses groupes (Utilisateurs, Groupes), et ceux dont elle a le droit de dépôt sur le dossier."""
+    from mam.permissions import explain_send_targets
+    chosen = set(explain_send_targets(db, principal.user))
+    return {s.id for s in db.scalars(select(Storage))
+            if s.is_playout and (s.id in chosen or Right.UPLOAD in _folder_rights(db, principal, s.folder_id))}
+
+
 def _targets(db: Session, principal: Principal) -> list[Storage]:
-    """Stockages de playout vers lesquels la personne peut envoyer (droit « Send to » et dépôt dans le dossier du
-    stockage) ; aucun sans le droit « Send to »."""
+    """Stockages de playout vers lesquels la personne peut envoyer ; aucun sans le droit « Send to »."""
     if not has_capability(db, principal, "assets.send"):
         return []
-    out = []
-    for s in db.scalars(select(Storage).where(Storage.enabled.is_(True), Storage.read_only.is_(False)).order_by(Storage.name)):
-        if s.is_playout and Right.UPLOAD in _folder_rights(db, principal, s.folder_id):
-            out.append(s)
-    return out
+    allowed = allowed_send_storages(db, principal)
+    return [s for s in db.scalars(select(Storage).where(Storage.enabled.is_(True), Storage.read_only.is_(False))
+                                  .order_by(Storage.name)) if s.id in allowed]
 
 
 def _target(db: Session, principal: Principal, storage_id: uuid.UUID) -> Storage:
@@ -157,7 +163,7 @@ def _target(db: Session, principal: Principal, storage_id: uuid.UUID) -> Storage
         raise field_error(["storage_id"], "destination inconnue : choisissez un stockage de playout (étiquette ply)")
     if not s.enabled or s.read_only:
         raise field_error(["storage_id"], f"« {s.name} » est désactivé ou en lecture seule")
-    if Right.UPLOAD not in _folder_rights(db, principal, s.folder_id):
+    if s.id not in allowed_send_storages(db, principal):
         raise _deny(db, principal, "storage", s.id, Right.UPLOAD)
     return s
 

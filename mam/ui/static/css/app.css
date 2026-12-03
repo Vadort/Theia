@@ -847,3 +847,6 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .cap-item label { font-weight: 600; }
 .cap-item .help { grid-column: 2; margin: 0; }
 .cap-item.is-disabled label { opacity: .65; }
+.cap-storages { grid-column: 2; margin: .4rem 0 0; padding: .4rem .6rem; border: 1px solid var(--border); border-radius: 6px; }
+.cap-storages legend { font-size: .9em; font-weight: 600; }
+.cap-storages .cap-item { margin: .2rem 0; }

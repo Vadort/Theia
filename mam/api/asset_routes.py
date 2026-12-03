@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
-from mam.api.deps import audit_event, check_capability, get_db, require_scope
+from mam.api.deps import audit_event, check_capability, get_db, has_capability, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
 from mam import live
@@ -249,14 +249,15 @@ class MoveIn(BaseModel):
 def move_asset(asset_id: uuid.UUID, body: MoveIn, db: Annotated[Session, Depends(get_db)],
                principal: Annotated[Principal, Depends(require_scope("edit"))]) -> Asset:
     """Classe l'asset dans un autre dossier (glisser-déposer de l'interface). Droit `edit` exigé sur le
-    dossier d'origine **et** sur le dossier cible ; cible invisible : 404, droit absent : 403 audité.
+    dossier d'origine et, sur le dossier cible, `edit` ou le droit « Classer en lecture seule » (`assets.classify`,
+    lecture de la cible suffisante) ; cible invisible : 404, droit absent : 403 audité.
     L'index de recherche suit (nouvelle version de l'asset, synchronisation asynchrone)."""
     asset = _asset_for(db, principal, asset_id, Right.EDIT)
     target = db.get(Folder, body.folder_id)
     rights = effective_rights(db, principal, target) if target else frozenset()
     if Right.READ not in rights:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "dossier cible introuvable")
-    if Right.EDIT not in rights:
+    if Right.EDIT not in rights and not has_capability(db, principal, "assets.classify"):
         raise _deny(db, principal, "folder", target.id, Right.EDIT)
     if asset.folder_id == target.id:
         return asset  # déjà dans ce dossier : rien à faire

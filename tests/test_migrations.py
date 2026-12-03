@@ -156,3 +156,13 @@ def test_0030_existing_accounts_keep_their_access(alembic_cfg):
     command.downgrade(alembic_cfg, "0029")
     assert not {"user_capabilities", "group_capabilities"} & set(inspect(engine).get_table_names())
     engine.dispose()
+
+
+def test_0031_send_targets_tables(alembic_cfg):
+    """Tables des stockages choisis pour « Send to » créées vides, supprimées au retour arrière."""
+    command.upgrade(alembic_cfg, "0031")
+    engine = create_engine(URL)
+    assert {"user_send_targets", "group_send_targets"} <= set(inspect(engine).get_table_names())
+    command.downgrade(alembic_cfg, "0030")
+    assert not {"user_send_targets", "group_send_targets"} & set(inspect(engine).get_table_names())
+    engine.dispose()

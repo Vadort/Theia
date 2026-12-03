@@ -39,8 +39,10 @@ CATALOG: tuple[Capability, ...] = (
     Capability("audit.view", "Consulter", "journal d'audit (connexions, droits, dépôts, suppressions…)", "Audit", "tool"),
     Capability("assets.download", "Télécharger l'original", "original, versions précédentes et format pivot (droit de "
                "lecture du dossier aussi requis)", "Actions sur les médias", "action"),
-    Capability("assets.send", "Send to", "envoyer un média vers une destination (droit de dépôt du dossier aussi requis)",
-               "Actions sur les médias", "action"),
+    Capability("assets.send", "Send to", "envoyer un média lisible vers les stockages de playout choisis ci-dessous, ou "
+               "vers ceux dont on a le droit de dépôt sur le dossier", "Actions sur les médias", "action"),
+    Capability("assets.classify", "Classer en lecture seule", "déplacer un média dans un dossier où l'on n'a que la "
+               "lecture (droit de modification du dossier d'origine toujours requis)", "Actions sur les médias", "action"),
     Capability("jobs.retry", "Relancer les traitements", "indexation, vignette, proxy, format pivot (droit de "
                "modification du dossier aussi requis)", "Actions sur les médias", "action"),
     Capability("jobs.remove", "Retirer des jobs", "retirer un job de la page Jobs (droit de suppression du dossier aussi "
