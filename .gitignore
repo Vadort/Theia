@@ -19,3 +19,6 @@ CLAUDE.md
 loadtest-results/
 loadtest-results-prod/
 deploy/swarm/*.override.env
+
+# Adresses des serveurs de production (garde-fou des tests de charge), propres à chaque poste
+scripts/loadtest/prod-hosts.local

@@ -398,7 +398,7 @@ Fonctionnement :
 Exemple d'export NFS côté serveur de fichiers (`/etc/exports`), en remplaçant l'IP par celle du serveur Theia :
 
 ```
-/export/videos  192.168.1.3(ro,sync,no_subtree_check,all_squash,anonuid=10001,anongid=10001)
+/export/videos  192.0.2.30(ro,sync,no_subtree_check,all_squash,anonuid=10001,anongid=10001)
 ```
 
 - **Tester avant d'enregistrer** : le bouton « Tester » monte le partage dans un dossier temporaire, vérifie la

@@ -1129,3 +1129,8 @@ deploy/swarm/
   - `assets.version` est incrémentée en SQL (`version = version + 1`) à chaque modification de l'asset ou d'un de ses dérivés. Elle servira de version externe dans l'index.
   - Mécanisme : hook SQLAlchemy `before_flush` dans `mam/models.py`. Un `UPDATE`/`DELETE` SQL direct le contourne et doit ajouter lui-même sa ligne d'outbox.
   - La migration remplit l'outbox avec les assets existants, pour leur première indexation.
+
+## Licence
+
+Theia est distribué sous licence [Apache 2.0](LICENSE) (voir aussi [NOTICE](NOTICE)).
+Contributions : [CONTRIBUTING.md](CONTRIBUTING.md). Signalement de failles : [SECURITY.md](SECURITY.md).

@@ -1,0 +1,9 @@
+Theia — Media Asset Management
+Copyright 2026 les contributeurs de Theia
+
+Ce produit est distribué sous licence Apache 2.0 (voir le fichier LICENSE).
+
+Les images de conteneurs construites à partir de ce dépôt peuvent inclure
+FFmpeg (https://ffmpeg.org), distribué sous licence LGPL ou GPL selon les
+options de compilation (GPL si libx264 est inclus). Les dépendances Python
+restent sous leurs licences respectives.

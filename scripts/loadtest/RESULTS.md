@@ -1,6 +1,6 @@
 # Test de charge — 50 utilisateurs, 20 médias, 2 ingest SRT (2026-12-02)
 
-Test exécuté **contre le serveur de production 192.168.1.82** (décision explicite de l'exploitant, données de test
+Test exécuté **contre le serveur de production 192.0.2.10** (décision explicite de l'exploitant, données de test
 isolées puis supprimées), avec `scripts/loadtest/prod.sh`. La charge est générée depuis un poste du réseau local :
 le serveur ne porte que la charge réelle. Rien n'a été déployé ni modifié dans la configuration du serveur.
 
@@ -9,7 +9,7 @@ signalées comme telles et ne sont pas des résultats mesurés.
 
 ## Configuration
 
-| | Serveur testé (192.168.1.82) | Générateur de charge (poste local) |
+| | Serveur testé (192.0.2.10) | Générateur de charge (poste local) |
 |---|---|---|
 | Machine | VM Hyper-V, **6 vCPU** (hôte Intel i7-8700), **9,6 Go** de RAM, disque virtuel 65 Go (14 Go libres au départ) | Intel i7-9700F 8 cœurs, 31 Go, NVMe |
 | Système | Ubuntu 24.04.4, Docker 29.1.3 | CachyOS, Python 3.14, FFmpeg 9.1 (SRT) |
@@ -191,7 +191,7 @@ Aucune optimisation n'a été appliquée : ce rapport sert à décider.
 
 ```bash
 # Sur un serveur en service (décision explicite) : données isolées, supprimées et vérifiées à la fin
-SSH_ASKPASS=<script qui fournit le mot de passe SSH> scripts/loadtest/prod.sh --host 192.168.1.82 --confirm-production 192.168.1.82
+SSH_ASKPASS=<script qui fournit le mot de passe SSH> scripts/loadtest/prod.sh --host 192.0.2.10 --confirm-production 192.0.2.10
 # Pile jetable sur un poste local isolé (refuse si une pile Theia y tourne)
 scripts/loadtest/run.sh
 python3 scripts/loadtest/report.py <dossier de résultats>      # synthèse chiffrée

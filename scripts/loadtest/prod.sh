@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test de charge contre un Theia EN SERVICE, données de test isolées puis supprimées (décision explicite d'exploitation).
 #
-#   SSH_ASKPASS=… scripts/loadtest/prod.sh --host 192.168.1.82 --confirm-production 192.168.1.82 \
+#   SSH_ASKPASS=… scripts/loadtest/prod.sh --host 192.0.2.10 --confirm-production 192.0.2.10 \
 #       [--users 50] [--media 20] [--ingests 2] [--ramp 120] [--steady 360] [--down 60] [--budget-gb 3] [--min-free-gb 8] [--out DOSSIER]
 #
 # La charge (utilisateurs virtuels, émetteurs SRT, médias de test) est générée depuis CE poste : le serveur ne porte

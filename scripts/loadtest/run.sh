@@ -20,7 +20,9 @@ PROJECT=mamload
 USERS=50 MEDIA=20 INGESTS=2 RAMP=120 STEADY=360 DOWN=60 BUDGET_GB=5 MIN_FREE_GB=20
 OUT=${LOADTEST_OUT:-$REPO/loadtest-results} WORK=${LOADTEST_WORK:-}
 API_PORT=18000 INGEST_MIN=19000 INGEST_MAX=19003
-PROD_HOSTS=${LOADTEST_PROD_HOSTS:-192.168.1.82}      # adresses des serveurs en service : refus si c'est ce poste
+# Adresses des serveurs en service (refus si c'est ce poste) : LOADTEST_PROD_HOSTS, sinon le fichier local non
+# versionné scripts/loadtest/prod-hosts.local (une ou plusieurs adresses séparées par des espaces).
+PROD_HOSTS=${LOADTEST_PROD_HOSTS:-$(cat scripts/loadtest/prod-hosts.local 2>/dev/null || true)}
 while [ $# -gt 0 ]; do
   case "$1" in
     --users) USERS=$2; shift ;; --media) MEDIA=$2; shift ;; --ingests) INGESTS=$2; shift ;;

@@ -16,7 +16,7 @@ WORKDIR /src
 # Versions épinglées : une nouvelle version majeure d'une dépendance ne doit pas entrer sans test.
 COPY requirements.lock ./
 RUN pip install -r requirements.lock
-COPY pyproject.toml ./
+COPY pyproject.toml LICENSE NOTICE ./
 COPY mam ./mam
 RUN pip install --no-deps . \
     # Exécution : pas d'installateur dans l'image finale (surface d'attaque réduite).
