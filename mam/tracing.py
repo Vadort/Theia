@@ -54,13 +54,13 @@ def setup_tracing(service: str, app=None, engine=None) -> bool:
         if conflict is None:
             instrumentor.instrument(engine=engine)
         else:
-            # Version de SQLAlchemy non prise en charge par l'instrumentation : un avertissement explicite au lieu de
-            # l'erreur générique de la bibliothèque à chaque démarrage. Les traces HTTP et des tâches restent actives.
-            log.warning("traces des requêtes SQL désactivées : version de SQLAlchemy non prise en charge par "
-                        "l'instrumentation OpenTelemetry (traces HTTP et des tâches conservées)",
-                        extra={"event": "tracing_sql_disabled", "detail": str(conflict)[:200],
-                               "action": "aucune ; mettre à jour opentelemetry-instrumentation-sqlalchemy quand une "
-                                         "version compatible sera disponible"})
+            # Version de SQLAlchemy non prise en charge par l'instrumentation : une information explicite au lieu de
+            # l'erreur générique de la bibliothèque. Niveau info et sans « action » : rien à faire en exploitation
+            # (sinon action_required vaudrait vrai et le message remonterait comme une anomalie à chaque démarrage).
+            # Les traces HTTP et des tâches restent actives ; se règle en mettant à jour la dépendance.
+            log.info("traces des requêtes SQL désactivées : version de SQLAlchemy non prise en charge par "
+                     "l'instrumentation OpenTelemetry (traces HTTP et des tâches conservées)",
+                     extra={"event": "tracing_sql_disabled", "detail": str(conflict)[:200]})
     _enabled = True
     log.info("traces OpenTelemetry activées", extra={"otel_service": resource.attributes.get("service.name")})
     return True
