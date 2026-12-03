@@ -1464,7 +1464,7 @@ await step('Sélection multiple : médias (tout sélectionner, Ctrl/Maj + clic, 
   await click('Tout désélectionner');
   await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
 });
-await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, domaines et flux, changement de domaine confirmé puis retour arrière', async () => {
+await step('MXL (bêta) : domaine par défaut appliqué, domaines et flux (navigateur et fiche), enregistrement depuis tout domaine, changement du domaine par défaut confirmé puis retour arrière', async () => {
   await go('#/mxl');
   await waitFor('document.querySelector("#h-mxl-active") && document.querySelector("#mxl-status")', 'page MXL');
   assert((await text()).includes('Bêta'), 'mention bêta');
@@ -1474,17 +1474,20 @@ await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, dom
   // Voir les flux d'un domaine
   await js(`[...document.querySelectorAll("#h-mxl-domains ~ * tr")].find(r => r.innerText.includes("Régie démo 2")).querySelector("button").click(); true`);
   await waitFor('document.querySelector("#h-mxl-flows")?.textContent.includes("Régie démo 2") && document.querySelector("main").innerText.includes("Son 2")', 'flux du domaine');
-  // Fiche d'un flux : état, débit inconnu (non mesuré, distinct de zéro), aperçu indisponible expliqué, enregistrement
-  // impossible sur un flux sans écrivain.
-  assert((await text()).toLowerCase().includes('débit mesuré') && (await text()).includes('inconnu'), 'colonne débit (inconnu)');
-  await js(`[...document.querySelectorAll("#h-mxl-flows ~ * tr[data-flow]")].find(r => r.innerText.includes("Caméra 2")).querySelector("button").click(); true`);
+  // Navigateur des flux : liste groupée, recherche (casse et accents ignorés) ; fiche : état, signal, aucun débit pour
+  // un flux sans écrivain, aperçu indisponible expliqué, enregistrement impossible sur un flux sans écrivain.
+  assert(await js('document.querySelectorAll("#mxl-flow-list button.mxl-flow").length >= 2'), 'liste des flux');
+  await fill('#mxl-flow-q', 'camera 2');
+  await waitFor('[...document.querySelectorAll("#mxl-flow-list button.mxl-flow")].every(b => b.innerText.includes("Caméra 2"))', 'recherche de flux');
+  await js(`[...document.querySelectorAll("#mxl-flow-list button.mxl-flow")].find(b => b.innerText.includes("Caméra 2")).click(); true`);
   await waitFor('document.querySelector("#h-mxl-flow")?.textContent.includes("Caméra 2") && document.querySelector("#mxl-flow-state")', 'fiche du flux');
+  await fill('#mxl-flow-q', '');
   assert((await js('document.querySelector("#mxl-flow-state").textContent')) === 'Arrêté', 'état du flux sans écrivain');
-  assert((await js('document.querySelector("#mxl-rate").innerText')).includes('inconnu'), 'débit inconnu affiché');
+  assert((await js('document.querySelector("#mxl-rate").innerText')).includes('—'), 'aucun débit pour un flux sans écrivain');
+  assert(await js('document.querySelector("#h-mxl-signal")?.textContent === "Signal" && document.querySelector("#h-mxl-ident")?.textContent === "Identité"'), 'sections de la fiche');
   // Lecture en direct : pas proposée sans écrivain (rien de simulé) ; plus d'aperçu image.
   assert(await js('!document.querySelector("#mxl-watch") && document.querySelector("main").innerText.includes("rien à regarder")'), 'lecture proposée sur un flux sans écrivain');
   assert(!(await text()).includes('Aperçu image'), 'ancien aperçu image encore présent');
-  assert((await text()).includes('flux continu'), 'durée expliquée');
   assert(await js('document.querySelector("#mxl-rec-start")?.disabled === true'), 'enregistrement proposé sur un flux sans écrivain');
   // Destination du fichier : stockage objet par défaut, stockage réseau SMB/NFS proposé comme pour l'ingest SRT
   assert(await js('(s => s && s.value === "" && s.options[0].textContent === "Stockage objet de Theia" && document.querySelector("#mxl-rec-subdir").closest(".field").hidden)(document.querySelector("#mxl-rec-storage"))'), 'choix de la destination (défaut : stockage objet)');
@@ -1492,9 +1495,9 @@ await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, dom
     await js('(s => { s.value = s.options[1].value; s.dispatchEvent(new Event("change")); })(document.querySelector("#mxl-rec-storage")); true');
     assert(await js('!document.querySelector("#mxl-rec-subdir").closest(".field").hidden'), 'sous-dossier proposé pour un stockage réseau');
   }
-  // Domaine visible mais pas utilisé par Theia : expliqué, avec l'action pour l'utiliser (pas un faux « enregistrable »).
-  assert((await js('document.querySelector("#mxl-rec-why")?.innerText || ""')).includes('pas celui utilisé par Theia'), 'raison du refus d’enregistrer');
-  assert(await js('Boolean(document.querySelector("#mxl-not-used button"))'), '« Utiliser ce domaine… » proposé');
+  // Domaine autre que le domaine par défaut : enregistrable depuis ce domaine (indiqué), aucun basculement demandé.
+  assert((await js('document.querySelector("#mxl-rec-domain")?.innerText || ""')).includes('Flux arrêté') || (await js('document.querySelector("#mxl-rec-domain").innerText')).includes('Régie démo 2'), 'domaine de l’enregistrement');
+  assert(await js('!document.querySelector("#mxl-not-used") && !document.querySelector("#mxl-rec-why")'), 'ancien refus d’enregistrer encore présent');
   await shot('24-mxl-fiche-flux');
   // Changement : choix, validation, confirmation, étapes, appliqué
   await js('document.querySelector("#mxl-change").click(); true');
@@ -1505,9 +1508,9 @@ await step('MXL (bêta) : domaine actif appliqué par le service d’ingest, dom
   await fill('#mxl-domain-input', '');
   await js('document.querySelector("#mxl-t-regie_2").click(); true');
   await js('document.querySelector("#mxl-change-form").requestSubmit(); true');
-  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Régie démo 2") && document.querySelector("dialog[open]").innerText.includes("enregistrements MXL en cours")', 'confirmation avec les conséquences');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Régie démo 2") && document.querySelector("dialog[open]").innerText.includes("enregistrements en cours")', 'confirmation avec les conséquences');
   await shot('22-mxl-confirmation');
-  await click('Changer de domaine', 'dialog button');
+  await click('Changer le domaine par défaut', 'dialog button');
   // Étapes affichées pendant le changement ; s'il est appliqué en moins d'un cycle d'actualisation, elles sont déjà
   // remplacées par le message final (vérifié juste après).
   await waitFor('document.querySelector("#mxl-steps") || document.querySelector("main").innerText.includes("appliqué par le service d’ingest")', 'étapes affichées');

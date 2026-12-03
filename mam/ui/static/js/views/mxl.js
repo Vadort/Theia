@@ -13,10 +13,10 @@ import { folderPath, uploadableFolders } from '../perm.js';
 // --- Logique sans DOM (testée dans tests/ui) ---------------------------------------------------------------
 
 export const STATUS = {
-  applied: ['Appliqué', 'badge-ok', 'Le service d’ingest utilise ce domaine.'],
-  pending: ['En attente', 'badge-warn', 'Changement enregistré ; le service d’ingest ne l’a pas encore appliqué.'],
-  failed: ['Échec', 'badge-error', 'Le service d’ingest n’a pas pu appliquer ce domaine.'],
-  unknown: ['Non confirmé', 'badge-warn', 'Service d’ingest injoignable : impossible de confirmer le domaine utilisé.'],
+  applied: ['Appliqué', 'badge-ok', 'Pris en compte par le service d’ingest.'],
+  pending: ['En attente', 'badge-warn', 'Changement enregistré ; le service d’ingest le prend en compte dans quelques secondes.'],
+  failed: ['Échec', 'badge-error', 'Le service d’ingest n’a pas pu prendre ce domaine en compte.'],
+  unknown: ['Non confirmé', 'badge-warn', 'Service d’ingest injoignable : prise en compte non confirmée (elle aura lieu à son redémarrage).'],
   not_configured: ['Non configuré', 'badge-plain', 'MXL n’est pas activé sur ce serveur.'],
 };
 
@@ -173,13 +173,14 @@ export function writeAge(lastWriteIso, measuredAtIso) {
 export function signalSummary(f) {
   if (f.kind === 'video') {
     const fps = rateValue(f.rate);
-    const scan = f.interlace === 'progressive' ? 'p' : f.interlace ? 'i' : f.width ? ' @ ' : '';
-    const size = f.width && f.height ? `${f.width}×${f.height}${fps ? `${scan}${nf(fps)}` : ''}` : fps ? `${nf(fps)} i/s` : null;
+    const scan = f.interlace === 'progressive' ? 'p' : f.interlace ? 'i' : null;      // balayage inconnu : cadence à part
+    const size = f.width && f.height ? `${f.width}×${f.height}${fps && scan ? `${scan}${nf(fps)}` : fps ? ` · ${nf(fps)} i/s` : ''}`
+      : fps ? `${nf(fps)} i/s` : null;
     return [size, f.bit_depth ? `${f.bit_depth} bits` : null, f.sampling].filter(Boolean).join(' · ') || null;
   }
   if (f.kind === 'audio') {
     const hz = rateValue(f.rate);
-    return [f.channels ? `${f.channels} voie${f.channels > 1 ? 's' : ''}` : null, hz ? `${nf(hz / 1000, 1)} kHz` : null,
+    return [f.channels ? `${f.channels} voie${f.channels > 1 ? 's' : ''}` : null, hz ? (hz >= 1000 ? `${nf(hz / 1000, 1)} kHz` : `${nf(hz)} Hz`) : null,
       f.bit_depth ? `${f.bit_depth} bits` : null].filter(Boolean).join(' · ') || null;
   }
   return formatText(f.media_type);
@@ -293,29 +294,34 @@ export async function render({ api, main, signal, state: appState, params = {} }
   // Domaine actif et services --------------------------------------------------------------------------------
   function drawActive() {
     const [txt, cls, help] = STATUS[st.status] || [st.status, 'badge-plain', ''];
-    const shown = st.status === 'applied' ? st.applied : st.applied;
+    const ok = st.services.every((x) => x.state === 'ok');
+    // Le domaine par défaut ne limite rien : seulement affiché à l'ouverture et proposé pour les enregistrements. Une
+    // seule ligne quand tout va bien ; le détail (domaine encore utilisé, erreur) seulement s'il n'est pas appliqué.
     replace(activeHost,
-      h('h2', { id: 'h-mxl-active' }, 'Domaine par défaut'),
+      h('div', { class: 'mxl-default' },
+        h('h2', { id: 'h-mxl-active' }, 'Domaine par défaut'),
+        h('span', { id: 'mxl-applied', class: 'mxl-default-name' }, h('strong', {}, label(st.requested)), ' ',
+          h('span', { class: 'mono help' }, `/${st.requested}`)),
+        h('span', { class: `badge ${cls}`, id: 'mxl-status', title: help }, txt),
+        h('span', { class: 'mxl-default-actions' },
+          h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'mxl-change', onclick: () => openChange() }, 'Changer…'),
+          st.previous !== null && st.previous !== undefined && st.previous !== st.requested
+            ? h('button', { type: 'button', class: 'btn btn-small btn-quiet requires-online', id: 'mxl-revert', onclick: () => revert() }, `Revenir à « ${label(st.previous)} »`) : null)),
       st.root_state !== 'ok' ? stateBox({ kind: 'error', title: 'Racine des domaines MXL indisponible', message: st.root_message }) : null,
-      h('dl', { class: 'meta compact mxl-active-meta' },
-        h('dt', {}, 'Utilisé par le service d’ingest'), h('dd', { id: 'mxl-applied' }, shown !== null && shown !== undefined
-          ? [h('strong', {}, label(shown)), ' ', h('span', { class: 'mono help' }, `/${shown}`)] : h('span', { class: 'help' }, 'inconnu')),
-        h('dt', {}, 'Domaine demandé'), h('dd', {}, h('strong', {}, label(st.requested)), ' ', h('span', { class: `badge ${cls}`, id: 'mxl-status' }, txt),
-          h('div', { class: 'help' }, help, st.apply_error ? ` ${st.apply_error}` : '')),
-        st.requested_at ? [h('dt', {}, 'Changé le'), h('dd', {}, formatDate(st.requested_at))] : null),
-      h('details', { class: 'mxl-services', open: st.services.some((s) => s.state !== 'ok') }, h('summary', {}, `Services concernés : ${st.services.every((s) => s.state === 'ok') ? 'tous OK' : 'attention requise'}`),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
-        h('thead', {}, h('tr', {}, ['Service', 'Rôle', 'État'].map((c) => h('th', { scope: 'col' }, c)))),
-        h('tbody', {}, st.services.map((s) => h('tr', {}, h('td', { class: 'mono' }, s.name), h('td', {}, s.role),
-          h('td', {}, h('span', { class: `badge badge-${{ ok: 'ok', warning: 'warn', error: 'error', unknown: 'warn' }[s.state]}` },
-            { ok: 'OK', warning: 'Attention', error: 'Erreur', unknown: 'Inconnu' }[s.state]), ' ', s.message))))))),
-      h('p', { class: 'help' }, 'Domaine affiché à l’ouverture de la page et proposé par défaut. Chaque enregistrement utilise le domaine de son flux : on peut enregistrer depuis n’importe quel domaine, plusieurs à la fois, sans changer celui-ci. Applications MXL (écrivains des flux) : hors de Theia ; leur activité se voit dans la liste des flux (« actif »).'),
-      h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'btn btn-primary requires-online', id: 'mxl-change', onclick: () => openChange() }, 'Changer de domaine…'),
-        st.previous !== null && st.previous !== undefined && st.previous !== st.requested
-          ? h('button', { type: 'button', class: 'btn requires-online', id: 'mxl-revert', onclick: () => revert() }, `Revenir à « ${label(st.previous)} »`) : null),
+      st.status !== 'applied' ? h('p', { class: `notice ${st.status === 'failed' ? 'notice-error' : 'notice-warn'}`, id: 'mxl-status-why' }, help,
+        st.apply_error ? ` ${st.apply_error}` : '',
+        st.applied !== null && st.applied !== undefined && st.applied !== st.requested ? [' Domaine encore pris en compte : ', h('strong', {}, label(st.applied)), '.'] : '') : null,
+      h('p', { class: 'help' }, 'Domaine affiché à l’ouverture de la page et proposé pour les enregistrements. Il ne limite rien : chaque enregistrement lit le domaine de son flux, et plusieurs domaines peuvent être enregistrés en même temps.'),
+      h('details', { class: 'mxl-services', open: !ok }, h('summary', {}, ok ? 'Services MXL : tous OK' : 'Services MXL : attention requise'),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
+          h('thead', {}, h('tr', {}, ['Service', 'Rôle', 'État'].map((c) => h('th', { scope: 'col' }, c)))),
+          h('tbody', {}, st.services.map((x) => h('tr', {}, h('td', { class: 'mono' }, x.name), h('td', {}, x.role),
+            h('td', {}, h('span', { class: `badge badge-${{ ok: 'ok', warning: 'warn', error: 'error', unknown: 'warn' }[x.state]}` },
+              { ok: 'OK', warning: 'Attention', error: 'Erreur', unknown: 'Inconnu' }[x.state]), ' ', x.message)))))),
+        h('p', { class: 'help' }, 'Les applications MXL qui écrivent les flux sont hors de Theia : leur activité se voit dans la liste des flux (« actif »).')),
       changing ? changing.host : null, msg);
   }
+
 
   // Changement de domaine -----------------------------------------------------------------------------------
   function openChange(preset) {
@@ -329,7 +335,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     const formMsg = h('div', { 'aria-live': 'polite' });
     const preview = h('div', { 'aria-live': 'polite' });
     const verify = h('button', { type: 'button', class: 'btn' }, 'Vérifier');
-    const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, 'Changer de domaine');
+    const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, 'Enregistrer');
     const cancel = h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => { form.remove(); document.querySelector('#mxl-change')?.focus(); } }, 'Annuler');
     const target = () => {
       const r = form.querySelector('input[name=mxl-target]:checked');
@@ -353,7 +359,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     }
     verify.addEventListener('click', check);
     const form = h('form', { class: 'card inset', id: 'mxl-change-form', 'aria-labelledby': 'h-mxl-change', novalidate: true },
-      h('h3', { id: 'h-mxl-change' }, 'Changer de domaine'),
+      h('h3', { id: 'h-mxl-change' }, 'Changer le domaine par défaut'),
       radios.length ? h('fieldset', {}, h('legend', {}, 'Domaines trouvés sous la racine'), radios)
         : h('p', { class: 'help' }, 'Aucun autre domaine trouvé sous la racine (un domaine est un dossier avec un domain_def.json ou des flux).'),
       h('div', { class: 'field' }, h('label', { for: custom.id }, 'Ou saisir un domaine (chemin sous la racine)'), custom,
@@ -366,10 +372,10 @@ export async function render({ api, main, signal, state: appState, params = {} }
       e.preventDefault();
       const ok = await check();
       if (!ok) return;
-      const sure = await confirmDialog({ title: `Utiliser le domaine « ${label(ok.t)} » ?`, confirmLabel: 'Changer de domaine', danger: false,
-        message: 'Le service d’ingest appliquera ce domaine dans les secondes qui suivent, sans redémarrage.',
-        consequences: ['Les enregistrements MXL en cours continuent sur l’ancien domaine ; les suivants utiliseront le nouveau.',
-          'Les enregistrements gardent le domaine de leur flux : ce changement ne les concerne pas (seuls ceux créés avant les domaines par enregistrement suivent ce domaine).',
+      const sure = await confirmDialog({ title: `Domaine par défaut : « ${label(ok.t)} » ?`, confirmLabel: 'Changer le domaine par défaut', danger: false,
+        message: 'Ce domaine sera affiché à l’ouverture de la page et proposé pour les enregistrements. Pris en compte en quelques secondes, sans redémarrage.',
+        consequences: ['Les enregistrements en cours ne sont pas modifiés.',
+          'Les nouveaux enregistrements utilisent toujours le domaine de leur flux, quel que soit ce choix.',
           'Les applications MXL (écrivains) ne sont pas modifiées.', 'Retour possible au domaine précédent depuis cette page.'] });
       if (!sure) return;
       busy(submit, true, 'Enregistrement…');
@@ -388,7 +394,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     if (!changing) return;
     const steps = changeSteps(st, changing.target);
     const icons = { ok: '✓', error: '✗', warn: '!', wait: '…' };
-    replace(changing.host, h('h3', {}, `Changement vers « ${label(changing.target)} »`),
+    replace(changing.host, h('h3', {}, `Domaine par défaut : « ${label(changing.target)} »`),
       h('ol', { class: 'check-list', id: 'mxl-steps' }, steps.map((s) => h('li', { class: s.state === 'ok' ? 'ok' : s.state === 'error' ? 'ko' : '' },
         h('span', { 'aria-hidden': 'true' }, `${icons[s.state]} `), s.label))));
   }
@@ -400,9 +406,9 @@ export async function render({ api, main, signal, state: appState, params = {} }
   }
 
   async function revert() {
-    const sure = await confirmDialog({ title: `Revenir au domaine « ${label(st.previous)} » ?`, confirmLabel: 'Revenir', danger: false,
-      message: 'Le service d’ingest appliquera le domaine précédent dans les secondes qui suivent.',
-      consequences: ['Les enregistrements MXL en cours continuent ; les suivants utiliseront ce domaine.'] });
+    const sure = await confirmDialog({ title: `Revenir au domaine par défaut « ${label(st.previous)} » ?`, confirmLabel: 'Revenir', danger: false,
+      message: 'Pris en compte en quelques secondes, sans redémarrage.',
+      consequences: ['Les enregistrements en cours ne sont pas modifiés.'] });
     if (!sure) return;
     const t = st.previous;
     try { st = await api.mxlRevertDomain(); follow(t); } catch (err) { formMessage(msg, 'error', `Retour impossible : ${err.message}`); }
@@ -600,7 +606,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
       row('Colorimétrie', f.colorspace), row('Transfert', f.transfer),
       row('Plage', f.component_range ? ({ NARROW: 'réduite (narrow, 64–940)', FULL: 'complète (full)' }[f.component_range] || f.component_range) : null),
     ] : f.kind === 'audio' ? [
-      row('Voies', f.channels ? String(f.channels) : null), row('Échantillonnage', rateValue(f.rate) ? `${nf(rateValue(f.rate) / 1000, 3)} kHz` : f.rate),
+      row('Voies', f.channels ? String(f.channels) : null), row('Échantillonnage', rateValue(f.rate) >= 1000 ? `${nf(rateValue(f.rate) / 1000, 3)} kHz` : rateValue(f.rate) ? `${nf(rateValue(f.rate))} Hz` : f.rate),
       row('Format', formatText(f.media_type)), row('Profondeur', f.bit_depth ? `${f.bit_depth} bits` : null),
     ] : [row('Format', formatText(f.media_type))];
     const copyBtn = h('button', { type: 'button', class: 'btn btn-small btn-quiet', id: 'mxl-copy-id', onclick: (e) => copyId(f.id, e.currentTarget) }, 'Copier l’identifiant');
@@ -803,7 +809,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
       const done = st.status === 'applied' || st.status === 'failed' || st.requested !== changing.target;
       const late = Date.now() - changing.started > 45000;
       if (done || late) {
-        const text = st.status === 'applied' && st.requested === changing.target ? `Domaine « ${label(changing.target)} » appliqué par le service d’ingest.`
+        const text = st.status === 'applied' && st.requested === changing.target ? `Domaine par défaut « ${label(changing.target)} » appliqué par le service d’ingest.`
           : st.status === 'failed' ? `Domaine non appliqué : ${st.apply_error || 'refusé par le service d’ingest'}.`
             : 'Changement enregistré mais pas encore confirmé par le service d’ingest (injoignable ou arrêté) : il sera appliqué à son redémarrage.';
         formMessage(msg, st.status === 'applied' ? 'ok' : 'error', text);

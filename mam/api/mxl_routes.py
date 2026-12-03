@@ -136,7 +136,7 @@ def _status(db: Session, q: TaskQueue) -> MxlStatusOut:
     services = [
         ServiceOut(name="api", role="découverte des domaines et des flux (lecture seule)",
                    state="ok" if rstate == "ok" else "error", message="racine lisible" if rstate == "ok" else (rmsg or rstate)),
-        ServiceOut(name="ingest", role="enregistrement des flux du domaine actif",
+        ServiceOut(name="ingest", role="enregistrement des flux (domaine de chaque flux), mesures et lectures en direct",
                    state="unknown" if not online else ("error" if status_ == "failed" else
                                                        ("ok" if status_ == "applied" and cap.get("available") else "warning")),
                    message=("service d'ingest injoignable : changement de domaine non confirmé" if not online else

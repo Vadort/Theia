@@ -152,6 +152,7 @@ body.is-offline .requires-online { opacity: .5; pointer-events: none; }
 .notice { padding: .6rem .8rem; border-radius: var(--radius); background: var(--info-bg); color: var(--text); border-left: 3px solid var(--info); margin: .5rem 0; }
 .notice-missing { background: var(--surface-2); border-left-color: var(--faint); color: var(--muted); }
 .notice-warn { background: var(--warn-bg); border-left-color: var(--warn); }
+.notice-error { background: var(--err-bg); border-left-color: var(--err); }
 .state { display: flex; gap: .85rem; align-items: flex-start; padding: 1rem 1.1rem; margin: .8rem 0; border-radius: var(--radius-lg);
   background: var(--surface); border: 1px solid var(--border); }
 .state-icon { display: grid; place-items: center; width: 2.2rem; height: 2.2rem; border-radius: 50%; background: var(--surface-2); color: var(--muted); flex: none; }
@@ -806,7 +807,11 @@ tr.is-checked > td, tr.is-checked > th, .media-table tr:has(.row-check:checked) 
 .mxl-act-grid .card.inset { margin: 0; }
 .mxl-services { margin-top: .5rem; }
 .mxl-services > summary { cursor: pointer; color: var(--muted); font-weight: 600; margin-bottom: .35rem; }
-.mxl-active-meta { grid-template-columns: minmax(12rem, max-content) 1fr; }
+/* Domaine par défaut : une ligne (titre, domaine, état, actions), détails seulement en cas de problème. */
+.mxl-default { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; margin-bottom: .35rem; }
+.mxl-default h2 { margin: 0; font-size: 1rem; }
+.mxl-default-name { font-size: 1.05rem; }
+.mxl-default-actions { display: inline-flex; flex-wrap: wrap; gap: .4rem; margin-left: auto; }
 @media (max-width: 1200px) { .mxl-act-grid { grid-template-columns: 1fr; } .mxl-act-grid .mxl-preview-empty { max-width: 32rem; } }
 @media (max-width: 1000px) {
   .mxl-browser { grid-template-columns: 1fr; }

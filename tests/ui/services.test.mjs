@@ -1215,6 +1215,8 @@ test('MXL : informations des flux (cadence, latence, signal, tampon, filtres, gr
   assert.equal(m.signalSummary(vid), '1920×1080p25 · 10 bits · 4:2:2');
   assert.equal(m.signalSummary({ ...vid, interlace: 'interlaced_tff' }), '1920×1080i25 · 10 bits · 4:2:2');
   assert.equal(m.signalSummary({ kind: 'audio', channels: 2, rate: '48000 Hz', bit_depth: 32 }), '2 voies · 48 kHz · 32 bits');
+  assert.equal(m.signalSummary({ kind: 'audio', channels: 1, rate: '25' }), '1 voie · 25 Hz');                     // jamais « 0 kHz »
+  assert.equal(m.signalSummary({ kind: 'video', width: 1920, height: 1080, rate: '25' }), '1920×1080 · 25 i/s');    // balayage inconnu
   assert.equal(m.bufferText({ kind: 'video', rate: '25', live: { 'Grain count': '5' } }), '5 grains (200 ms)');
   assert.equal(m.bufferText({ kind: 'audio', rate: '48000 Hz', live: { 'Buffer length': '19456' } }), '19 456 échantillons (405 ms)');
   assert.equal(m.bufferText({ kind: 'video', rate: '25', live: null }), null);
