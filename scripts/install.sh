@@ -27,7 +27,11 @@
 #   --no-logs                sans Loki + Alloy (logs dans Grafana, installés par défaut ; implique --no-monitoring)
 #   --no-monitoring          sans Grafana, Prometheus, Alertmanager, Jaeger, exporters (installés par défaut)
 #   --no-swagger             sans documentation interactive de l'API /docs (activée par défaut)
-#   --no-gpu                 sans détection ni configuration NVIDIA : transcodage CPU (FFMPEG_NVENC=off)
+#   --ffmpeg-cpus N|auto     CPU attribués à chaque conteneur FFmpeg (transcodages, contrôle PAD), par pas de 0,5,
+#                            de 0.5 à 16. auto (défaut, mémorisé) : CPU du serveur ÷ places FFmpeg, entre 1 et 8 ;
+#                            les places effectives ne dépassent jamais CPU du serveur ÷ cette valeur
+#   --no-gpu                 sans détection ni configuration NVIDIA : transcodage et contrôle PAD sur CPU
+#                            (FFMPEG_NVENC=off, FFMPEG_OPENCL=off)
 #   --grafana-user NOM       administrateur Grafana (défaut : valeur de .env, sinon « admin » ; demandé en interactif)
 #   --grafana-password-file FICHIER
 #                            mot de passe administrateur Grafana lu dans ce fichier (1re ligne) : exécution sans
@@ -56,7 +60,8 @@
 # Ce que fait le script, dans l'ordre : prérequis → .env (secrets aléatoires, jamais affichés) → override des
 # ports → dossier des stockages → GPU NVIDIA (pilote vérifié, NVIDIA Container Toolkit installé si absent) →
 # construction des images → démarrage (migrations appliquées par l'api) → comptes des logs/supervision →
-# vérification (/health, /ready, encodage d'essai NVENC dans un conteneur de job, page de première configuration).
+# vérification (/health, /ready, encodage d'essai NVENC et analyse d'essai OpenCL dans un conteneur de job, page de
+# première configuration).
 #
 # Choix mémorisés dans .env (MAM_INSTALL_LOGS, MAM_INSTALL_MONITORING, MAM_INSTALL_SWAGGER, MAM_INSTALL_GPU) :
 # option fournie > choix d'une exécution précédente > défaut (tout activé).
@@ -83,7 +88,7 @@ WARNINGS=()
 MANUAL=()
 
 # --- Options -----------------------------------------------------------------------------------------------
-API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
+API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FFMPEG_CPUS_OPT= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT=
 MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT=
@@ -102,6 +107,7 @@ while [ $# -gt 0 ]; do
     --storage-root) need_arg "$@"; STORAGE_ROOT=$2; shift ;;
     --env) need_arg "$@"; MAM_ENV_OPT=$2; shift ;;
     --ffmpeg-max) need_arg "$@"; FFMPEG_MAX=$2; shift ;;
+    --ffmpeg-cpus) need_arg "$@"; FFMPEG_CPUS_OPT=$2; shift ;;
     --profile) need_arg "$@"; PROFILE=$2; shift ;;
     --swarm) MODE_OPT=swarm ;;
     --compose) MODE_OPT=compose ;;
@@ -174,6 +180,11 @@ check_size --minio-memory "$MINIO_MEMORY_OPT" 256 65536
 [ -z "$API_WORKERS_OPT" ] || { [[ "$API_WORKERS_OPT" =~ ^[0-9]{1,2}$ ]] && [ "$API_WORKERS_OPT" -ge 1 ] && [ "$API_WORKERS_OPT" -le 16 ]; } \
   || die "--api-workers : 1 à 16"
 [ -z "$FFMPEG_MAX" ] || { [[ "$FFMPEG_MAX" =~ ^[1-8]$ ]] || die "--ffmpeg-max : 1 à 8 (limite absolue : 8 conteneurs)"; }
+# CPU par conteneur FFmpeg : auto, ou 0.5 à 16 par pas de 0,5.
+valid_cpus() { [ "$1" = auto ] || { [[ "$1" =~ ^([0-9]{1,2})(\.[05])?$ ]] && awk -v v="$1" 'BEGIN{exit !(v >= 0.5 && v <= 16)}'; }; }
+[ -z "$FFMPEG_CPUS_OPT" ] || valid_cpus "$FFMPEG_CPUS_OPT" || die "--ffmpeg-cpus : auto, ou 0.5 à 16 par pas de 0,5 (ex. 1.5)"
+# auto : CPU du serveur ($CPUS, lu plus bas) ÷ places FFmpeg ($1), par pas de 0,5, entre 1 et 8.
+ffmpeg_cpus_auto() { awk -v c="$CPUS" -v n="$1" 'BEGIN{v=int(c/n*2)/2; if(v<1)v=1; if(v>8)v=8; print v}'; }
 [ -z "$REPLICAS_OPT" ] || [[ "$REPLICAS_OPT" =~ ^[1-8]$ ]] || die "--replicas : 1 à 8"
 [ -z "$WORKER_REPLICAS_OPT" ] || [[ "$WORKER_REPLICAS_OPT" =~ ^[1-4]$ ]] || die "--worker-replicas : 1 à 4"
 [ -z "$MAM_ENV_OPT" ] || [[ "$MAM_ENV_OPT" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "--env : nom simple attendu (ex. production)"
@@ -249,7 +260,7 @@ SOCK_GID=$(stat -c %g "$SOCK" 2>/dev/null || true)
 [ -n "$SOCK_GID" ] || die "$SOCK introuvable : le lanceur FFmpeg en a besoin."
 ok "socket Docker (groupe $SOCK_GID)"
 
-CPUS=$(nproc); MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+CPUS=${MAM_INSTALL_NPROC:-$(nproc)}; MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
 MIN_MEM=6000; [ "$WITH_LOGS" = 1 ] && MIN_MEM=6500; [ "$WITH_MON" = 1 ] && MIN_MEM=7000
 [ "$CPUS" -ge 4 ] && ok "$CPUS CPU" || warn "$CPUS CPU : 4 au minimum conseillés (transcodages lents ou en attente)."
 [ "$MEM_MB" -ge "$MIN_MEM" ] && ok "$MEM_MB Mo de mémoire" || warn "$MEM_MB Mo de mémoire : environ $MIN_MEM Mo conseillés pour cette configuration."
@@ -437,6 +448,11 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     echo "API_WORKERS=$workers"
     echo "API_MEMORY=${amem,,}"
     echo "FFMPEG_MAX_CONTAINERS=${FFMPEG_MAX:-4}"
+    # CPU par conteneur FFmpeg : calculés sur ce nœud (le nœud média doit en avoir autant ; sinon --ffmpeg-cpus N).
+    local fmode; fmode=$(choice "$FFMPEG_CPUS_OPT" MAM_INSTALL_FFMPEG_CPUS auto)
+    if [ "$fmode" = auto ]; then echo "FFMPEG_CONTAINER_CPUS=$(ffmpeg_cpus_auto "${FFMPEG_MAX:-4}")"
+    else echo "FFMPEG_CONTAINER_CPUS=$fmode"; fi
+    [ "$GPU_MODE" = off ] && { echo "FFMPEG_NVENC=off"; echo "FFMPEG_OPENCL=off"; }
     if [ -n "$ES_HEAP_OPT" ]; then local h; h=$(size_mb "$ES_HEAP_OPT")
       echo "ES_JAVA_OPTS=\"-Xms${h}m -Xmx${h}m\""; echo "ES_MEMORY=$((h * 2 > h + 512 ? h * 2 : h + 512))m"; fi
     if [ -n "$PG_MEMORY_OPT" ]; then local pm; pm=$(size_mb "$PG_MEMORY_OPT")
@@ -515,6 +531,16 @@ is_ip "$(env_get CONSOLES_BIND)" || die "CONSOLES_BIND invalide dans .env : adre
 set_opt STORAGE_HOST_ROOT "$STORAGE_ROOT" /srv/mam/storages
 set_opt MAM_ENV "$MAM_ENV_OPT" production
 set_opt FFMPEG_MAX_CONTAINERS "$FFMPEG_MAX" 4
+# CPU par conteneur FFmpeg : option > choix mémorisé > auto. Auto : CPU du serveur ÷ places, par pas de 0,5, entre 1
+# et 8 — toutes les places restent utilisables (places effectives = min(places, CPU ÷ cette valeur)), et chaque
+# transcodage ou contrôle PAD va plus vite quand le serveur a plus de CPU que de places.
+FFMPEG_CPUS_MODE=$(choice "$FFMPEG_CPUS_OPT" MAM_INSTALL_FFMPEG_CPUS auto)
+valid_cpus "$FFMPEG_CPUS_MODE" || die "MAM_INSTALL_FFMPEG_CPUS invalide dans .env : auto ou 0.5 à 16 attendu."
+if [ "$FFMPEG_CPUS_MODE" = auto ]; then FFMPEG_CPUS=$(ffmpeg_cpus_auto "$(env_get FFMPEG_MAX_CONTAINERS)"); else FFMPEG_CPUS=$FFMPEG_CPUS_MODE; fi
+env_set FFMPEG_CONTAINER_CPUS "$FFMPEG_CPUS"; env_set MAM_INSTALL_FFMPEG_CPUS "$FFMPEG_CPUS_MODE"
+FF_PLACES=$(awk -v c="$CPUS" -v x="$FFMPEG_CPUS" -v n="$(env_get FFMPEG_MAX_CONTAINERS)" 'BEGIN{p=int(c/x); if(p<1)p=1; if(p>n)p=n; print p}')
+ok "FFmpeg : $FFMPEG_CPUS CPU par conteneur ($FFMPEG_CPUS_MODE), $FF_PLACES place(s) utilisable(s) selon les CPU sur $(env_get FFMPEG_MAX_CONTAINERS) configurée(s), $CPUS CPU sur ce serveur"
+[ "$FF_PLACES" -ge "$(env_get FFMPEG_MAX_CONTAINERS)" ] || warn "--ffmpeg-cpus $FFMPEG_CPUS : seulement $FF_PLACES conteneur(s) FFmpeg simultané(s) sur $CPUS CPU (--ffmpeg-cpus auto pour garder toutes les places)."
 # Capacité : processus de l'API et mémoire des services (profil --profile ou options ; sinon valeurs déjà en place).
 set_opt API_WORKERS "$API_WORKERS_OPT" 2
 if [ -n "$API_MEMORY_OPT" ]; then env_set API_MEMORY "${API_MEMORY_OPT,,}"
@@ -562,9 +588,11 @@ env_set MAM_INSTALL_LOGS "$WITH_LOGS"; env_set MAM_INSTALL_MONITORING "$WITH_MON
 env_set MAM_INSTALL_SWAGGER "$WITH_SWAGGER"; env_set MAM_INSTALL_GPU "$GPU_MODE"
 # Swagger UI /docs et /openapi.json : documentation seule, chaque appel reste authentifié.
 [ "$WITH_SWAGGER" = 1 ] && env_set API_DOCS_ENABLED true || env_set API_DOCS_ENABLED false
-# --no-gpu : jamais de NVENC ; sinon détection réelle par job (FFMPEG_NVENC=auto, défaut).
-if [ "$GPU_MODE" = off ]; then env_set FFMPEG_NVENC off
-elif [ -n "$OPT_GPU" ] || ! env_has FFMPEG_NVENC; then env_set FFMPEG_NVENC auto; fi
+# --no-gpu : jamais de NVENC ni d'analyse OpenCL ; sinon détection réelle par job (auto, défaut).
+for k in FFMPEG_NVENC FFMPEG_OPENCL; do
+  if [ "$GPU_MODE" = off ]; then env_set "$k" off
+  elif [ -n "$OPT_GPU" ] || ! env_has "$k"; then env_set "$k" auto; fi
+done
 FILES=docker-compose.yml
 [ "$WITH_LOGS" = 1 ] && FILES+=:docker-compose.logs.yml
 [ "$WITH_MON" = 1 ] && FILES+=:docker-compose.monitoring.yml
@@ -838,6 +866,21 @@ print(("OUI " if s.get("available") else "NON ") + str(s.get("reason") or ""))' 
        else ok "transcodage CPU (« mode actuel (sans NVIDIA) ») : ${NVENC_RESULT#NON }"; fi ;;
   esac
 fi
+# Contrôle PAD « Send to » : analyse EBU R 103 d'essai sur GPU (OpenCL) dans un conteneur de job, résultat vérifié.
+OPENCL_RESULT=
+if [ "$GPU_MODE" != off ]; then
+  OPENCL_RESULT=$(docker compose exec -T ffmpeg-launcher python -c '
+import json, os, urllib.request
+req = urllib.request.Request("http://127.0.0.1:8090/opencl?refresh=true",
+                             headers={"Authorization": "Bearer " + os.environ["LAUNCHER_TOKEN"]})
+s = json.load(urllib.request.urlopen(req, timeout=120))
+print(("OUI " if s.get("available") else "NON ") + str(s.get("reason") or ""))' 2>/dev/null || echo "NON vérification impossible (docker compose logs ffmpeg-launcher)")
+  case "$OPENCL_RESULT" in
+    OUI*) ok "contrôle PAD sur GPU vérifié : analyse EBU R 103 d'essai OpenCL réussie dans un conteneur de job (résultat contrôlé)" ;;
+    *) if [ "$GPU_STATE" = ready ]; then warn "GPU configuré mais OpenCL inutilisable dans les conteneurs de job : ${OPENCL_RESULT#NON } — contrôle PAD sur CPU."
+       else ok "contrôle PAD (EBU R 103) sur CPU : ${OPENCL_RESULT#NON }"; fi ;;
+  esac
+fi
 if [ "$WITH_LOGS" = 1 ]; then
   wait_healthy loki 180 && ok "Loki sain (rétention $(env_get LOGS_RETENTION_DAYS) j)" || warn "Loki pas encore sain (docker compose logs loki)."
   # Logs reçus : services connus de Loki ; avec la supervision, la même requête passe par Grafana (source mam-loki),
@@ -906,6 +949,13 @@ case "$GPU_STATE:$NVENC_RESULT" in
   *:OUI*) printf '  - Transcodage      GPU NVIDIA (NVENC) vérifié\n' ;;
   *) printf '  - Transcodage      CPU (aucun GPU NVIDIA utilisable)\n' ;;
 esac
+case "$GPU_STATE:$OPENCL_RESULT" in
+  off:*) printf '  - Contrôle PAD     EBU R 103 sur CPU (--no-gpu)\n' ;;
+  *:OUI*) printf '  - Contrôle PAD     EBU R 103 sur GPU NVIDIA (OpenCL) vérifié, retour au CPU automatique\n' ;;
+  *) printf '  - Contrôle PAD     EBU R 103 sur CPU (aucun GPU OpenCL utilisable)\n' ;;
+esac
+printf '  - FFmpeg           %s CPU par conteneur, %s place(s) (réglable : --ffmpeg-cpus ; Paramètres → Contrôle PAD)\n' \
+  "$(env_get FFMPEG_CONTAINER_CPUS)" "$FF_PLACES"
 printf '\nÀ faire à la main :\n'
 [ "$(env_get MAM_API_BIND)" = 0.0.0.0 ] && MANUAL+=("Pare-feu : autoriser $PORT/tcp depuis le réseau local seulement (non fait par le script). Pas de TLS : ne pas exposer à Internet.")
 [ "$(env_get INGEST_BIND)" = 0.0.0.0 ] && MANUAL+=("Ingest SRT : ouvrir $(env_get INGEST_PORT_MIN)-$(env_get INGEST_PORT_MAX)/udp au pare-feu pour les émetteurs.")

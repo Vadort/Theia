@@ -1400,3 +1400,46 @@ test('classer en lecture seule et stockages Send to dans l’éditeur', async ()
   assert.deepEqual(rows.map((r) => [r.name, r.checked, r.via, r.enabled]),
     [['NAS DIFF', true, null, true], ['PLAY 2', false, 'le groupe « Exploit »', false]]);
 });
+
+test('contrôle PAD : état des accélérations, moteur des prochains envois, échantillonnage, rapport', async () => {
+  const { accelStatus, nextEngineText, resourcesText, samplingText } = await import('../../mam/ui/static/js/pad-qc.js');
+  const { analysisText } = await import('../../mam/ui/static/js/send.js');
+  // État jamais vérifié : signalé, jamais présenté comme disponible.
+  assert.equal(accelStatus(null).tone, 'muted');
+  assert.match(accelStatus(null).text, /Pas encore vérifiée/);
+  assert.equal(accelStatus({ available: true, reason: 'essai réussi' }).tone, 'ok');
+  const no = accelStatus({ available: false, reason: 'aucun GPU NVIDIA accessible' });
+  assert.equal(no.tone, 'warn');
+  assert.match(no.text, /CPU utilisé : aucun GPU NVIDIA accessible/);
+  assert.match(accelStatus({ available: true, reason: 'x' }, { enabled: false, offText: 'FFMPEG_OPENCL=off' }).text, /Non utilisée : FFMPEG_OPENCL=off/);
+  // Moteur annoncé : CPU imposé, GPU désactivé, GPU disponible, GPU absent.
+  assert.match(nextEngineText('cpu', { opencl_enabled: true, opencl: { available: true } }), /CPU \(imposé\)/);
+  assert.match(nextEngineText('auto', { opencl_enabled: false }), /désactivé à l’installation/);
+  assert.match(nextEngineText('auto', { opencl_enabled: true, opencl: { available: true } }), /GPU OpenCL.*retour automatique au CPU/);
+  assert.match(nextEngineText('auto', { opencl_enabled: true, opencl: null }), /analyse sur CPU/);
+  // Ressources : nombres en français, transcoder pas encore démarré.
+  assert.equal(resourcesText({ runner: 'docker', container_cpus: 1.5, qc_threads: 2, effective_limit: 4, host_cpus: 6 }),
+    '1,5 CPU par conteneur FFmpeg · contrôle PAD sur 2 fils · 4 conteneurs simultanés au plus · 6 CPU sur le serveur.');
+  assert.match(resourcesText(null), /pas encore démarré/);
+  assert.equal(samplingText(0, true), 'toutes les images');
+  assert.equal(samplingText(1, false), 'images clés, 1 par seconde au plus');
+  assert.match(samplingText(0.5, true), /0,5 par seconde.*2 min ou moins/);
+  // Rapport d'envoi : moteur utilisé, bascule sur CPU après un échec du GPU.
+  assert.equal(analysisText(null), null);
+  assert.equal(analysisText({ engine: 'opencl', label: 'GPU OpenCL (NVIDIA)', reason: 'essai réussi' }), 'Analyse EBU R 103 : GPU OpenCL (NVIDIA).');
+  assert.equal(analysisText({ engine: 'cpu', label: 'CPU', reason: 'aucun GPU' }), 'Analyse EBU R 103 : CPU (aucun GPU).');
+  assert.match(analysisText({ engine: 'cpu', label: 'CPU', reason: 'r', fallback: 'analyse GPU OpenCL en échec (x) : refaite entièrement sur CPU' }),
+    /^Analyse EBU R 103 : CPU — analyse GPU OpenCL en échec/);
+});
+
+test('contrôle PAD : réglage lu et enregistré par l’API', async () => {
+  const { impl, calls } = fakeFetch({
+    'GET /settings/pad-qc': () => ({ body: { engine: 'auto', fps: 1, short_all: false, default_fps: 1, state: { opencl_enabled: true } } }),
+    'PUT /settings/pad-qc': (url, init) => ({ body: { ...JSON.parse(init.body), default_fps: 1, state: {} } }),
+  });
+  const api = createApi({ fetchImpl: impl, storage: memoryStorage(), onUnauthorized: () => {} });
+  assert.equal((await api.padQcSettings()).engine, 'auto');
+  const saved = await api.savePadQcSettings({ engine: 'cpu', fps: 0, short_all: true });
+  assert.equal(saved.engine, 'cpu');
+  assert.deepEqual(JSON.parse(calls[1].init.body), { engine: 'cpu', fps: 0, short_all: true });
+});

@@ -42,6 +42,12 @@ export function qcSummary(qc) {
 export const targetLabel = (t) => `${t.name} — ${t.protocol.toUpperCase()}${t.state === 'mounted'
   ? (t.free_bytes != null ? ` · ${formatBytes(t.free_bytes)} libres` : '') : ' · non monté (l’envoi attendra la connexion)'}`;
 
+/** Moteur de l'analyse EBU R 103 d'un envoi (GPU OpenCL ou CPU), et retour au CPU après un échec du GPU. */
+export function analysisText(a) {
+  if (!a) return null;
+  return `Analyse EBU R 103 : ${a.label}${a.fallback ? ` — ${a.fallback}` : ''}${!a.fallback && a.engine === 'cpu' && a.reason ? ` (${a.reason})` : ''}.`;
+}
+
 export function sendSection({ api, asset, signal, onMessage }) {
   let current = asset;
   let sends = [];
@@ -105,6 +111,7 @@ export function sendSection({ api, asset, signal, onMessage }) {
     h('summary', {}, h('span', { class: `badge badge-${qc.conform ? 'ready' : 'failed'}` }, qc.conform ? 'Conforme' : 'Non conforme'),
       ` ${qcSummary(qc)}`),
     h('p', { class: 'help' }, qc.profile_label),
+    qc.analysis ? h('p', { class: 'help qc-engine' }, analysisText(qc.analysis)) : null,
     h('div', { class: 'table-wrap' }, h('table', { class: 'qc-table' },
       h('caption', { class: 'visually-hidden' }, 'Contrôles de conformité'),
       h('thead', {}, h('tr', {}, ['Contrôle', 'Attendu', 'Mesuré', 'Résultat', 'Référence'].map((c) => h('th', { scope: 'col' }, c)))),

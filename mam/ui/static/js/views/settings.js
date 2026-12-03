@@ -1,8 +1,9 @@
 // Paramètres (administrateurs) : format pivot de Theia — profil (MXF XDCAM HD422 par défaut) et génération
-// automatique pour les nouvelles vidéos (changer de profil ne retraite pas les médias existants) ; champs de
-// métadonnées descriptives (fields-admin.js).
+// automatique pour les nouvelles vidéos (changer de profil ne retraite pas les médias existants) ; contrôle PAD des
+// envois « Send to » (pad-qc.js : analyse EBU R 103 sur GPU ou CPU) ; champs de métadonnées descriptives (fields-admin.js).
 import { announce, busy, errorState, formMessage, h, loadingState, pageHeader, replace } from '../dom.js';
 import { fieldsAdmin } from '../fields-admin.js';
+import { padQcCard } from '../pad-qc.js';
 
 /** Texte d'estimation d'espace pour un profil. */
 export function sizeHint(mbPerMinute) {
@@ -56,6 +57,6 @@ export async function render({ api, main, signal }) {
     } catch (err) { formMessage(msg, 'error', `Paramètres non enregistrés : ${err.message}`); }
     busy(submit, false);
   });
-  replace(main, pageHeader('Paramètres'), form, fieldsAdmin({ api, signal }));
+  replace(main, pageHeader('Paramètres'), form, padQcCard({ api, signal }), fieldsAdmin({ api, signal }));
   return undefined;
 }

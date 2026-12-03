@@ -131,7 +131,8 @@ Options (validées ; aucune n'accepte de secret) :
 | `--no-logs` | logs **installés** | sans Loki + Alloy (implique `--no-monitoring`) |
 | `--no-monitoring` | supervision **installée** | sans Grafana, Prometheus, Alertmanager, Jaeger, exporters |
 | `--no-swagger` | Swagger **activé** | sans `/docs` ni `/openapi.json` (`API_DOCS_ENABLED=false`) |
-| `--no-gpu` | détection **activée** | ni détection ni configuration NVIDIA ; transcodage CPU (`FFMPEG_NVENC=off`) |
+| `--ffmpeg-cpus N\|auto` | `auto` (mémorisé) | CPU par conteneur FFmpeg (`FFMPEG_CONTAINER_CPUS`), 0.5 à 16 par pas de 0,5. `auto` : CPU du serveur ÷ places (`--ffmpeg-max`), par pas de 0,5, entre 1 et 8 — toutes les places restent utilisables et chaque transcodage ou contrôle PAD va plus vite (6 vCPU, 4 places : 1,5). Une valeur plus grande réduit les places (avertissement) |
+| `--no-gpu` | détection **activée** | ni détection ni configuration NVIDIA ; transcodage et contrôle PAD sur CPU (`FFMPEG_NVENC=off`, `FFMPEG_OPENCL=off`) |
 | `--mxl-domain CHEMIN` | MXL **activé**, `/dev/shm/mxl` | domaine MXL de l'hôte (`MXL_DOMAIN`), ajoute `docker-compose.mxl.yml` et l'image d'ingest MXL (§ 10 bis) |
 | `--no-mxl` | — | sans ingest MXL (image d'ingest standard) |
 | `--with-logs` / `--with-monitoring` / `--with-swagger` / `--with-gpu` | — | réactivent un composant désactivé auparavant |
@@ -157,7 +158,9 @@ installation antérieure qui n'avait pas ces variables reçoit les nouveaux déf
 
 Après le démarrage, le script demande au lanceur FFmpeg un **encodage d'essai `h264_nvenc` dans un conteneur de
 job muni du GPU** (le même contrôle que pour les jobs) et affiche le résultat : « Transcodage GPU NVIDIA (NVENC)
-vérifié » ou la raison du mode CPU. Chaque job refait ce choix (`FFMPEG_NVENC=auto`).
+vérifié » ou la raison du mode CPU. Chaque job refait ce choix (`FFMPEG_NVENC=auto`). De même, une **analyse EBU R 103
+d'essai en OpenCL** (contrôle PAD des envois Send to, résultat vérifié) : « Contrôle PAD EBU R 103 sur GPU NVIDIA
+(OpenCL) vérifié » ou la raison du CPU (`FFMPEG_OPENCL=auto` ; réglable aussi dans Paramètres → Contrôle PAD).
 
 Étapes affichées par le script :
 
@@ -284,11 +287,12 @@ La liste complète, commentée, est dans `.env.example`.
 | `FFMPEG_LIVE_MAX` | 0 | places au plus pour les proxys en direct des ingests (0 : limite − 1 ; jamais toutes les places, il en reste toujours une pour les vignettes et proxys) |
 | `API_WORKERS` | 2 | processus de l'API (uvicorn) ; métriques Prometheus agrégées entre processus. 3 sur un serveur à 6 vCPU très sollicité |
 | `API_MEMORY` / `POSTGRES_MEMORY` / `MINIO_MEMORY` / `REDIS_MEMORY` | 1g / 512m / 768m / 384m | limites mémoire (test de charge : 401, 70, 373 et 4 Mio au plus) ; `API_MEMORY` à augmenter avec `API_WORKERS` (~400 Mio par processus) |
-| `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | 1 / 768m | ressources par conteneur de job |
+| `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | calculé (`--ffmpeg-cpus`) / 768m | ressources par conteneur de job |
 | `FFMPEG_NVENC` | auto | NVENC si un GPU NVIDIA est réellement utilisable, sinon libx264 |
+| `FFMPEG_OPENCL` | auto | contrôle PAD : analyse EBU R 103 sur GPU NVIDIA (OpenCL) si réellement utilisable, sinon CPU |
 | `PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET` | 576 (SD), 28, veryfast | proxys (toujours H.264 / MP4) en **définition standard** : 576 lignes au plus, largeur selon les proportions en pixels carrés (1024×576 pour du 16:9), jamais agrandis ; le proxy en direct suit la même hauteur. Installations antérieures : `.env` garde sa valeur (720) jusqu'à modification |
 | `PIVOT_MAX_BYTES`, `PIVOT_MIN_FREE_BYTES` | 20 Gio, 5 Gio | format pivot |
-| `SEND_CONCURRENCY`, `PAD_QC_FPS` | 2, 1 | envois Send to |
+| `SEND_CONCURRENCY`, `PAD_QC_FPS` | 2, 1 | envois Send to ; `PAD_QC_FPS` : valeur par défaut de Paramètres → Contrôle PAD |
 | `STORAGE_STABLE_SECONDS` | 60 | délai de stabilité avant d'indexer un fichier (copie terminée) |
 | `STORAGE_MEDIA_EXTENSIONS`, `STORAGE_SCAN_MAX_FILES`, `STORAGE_MAX_STORAGES` | voir `.env.example` | indexation des stockages |
 | `INGEST_*` | voir § 10 | ingest SRT et MXL (`INGEST_CPUS` / `_MEMORY` : 4 / 2g avec MXL, pour l'encodage temps réel) |

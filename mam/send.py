@@ -177,7 +177,7 @@ class LocalTools:
         return work_dir
 
     def run(self, tool: str, args: list[str], work_dir: str, timeout: int, on_progress=None, duration=None,
-            idle_timeout=None) -> None:
+            idle_timeout=None, gpu: str | None = None) -> None:
         if tool == "ffmpeg":
             from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout, run_ffmpeg
             try:
@@ -211,14 +211,14 @@ class LauncherTools:
         return "/output"
 
     def run(self, tool: str, args: list[str], work_dir: str, timeout: int, on_progress=None, duration=None,
-            idle_timeout=None) -> None:
+            idle_timeout=None, gpu: str | None = None) -> None:
         from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout
         rel = os.path.relpath(os.path.realpath(work_dir), self.mount_root)
         storage_id, _, path = rel.partition("/")
         from mam.transcoder.remote import LauncherError
         try:
             self.runner.run_tool(tool, args, timeout, output_dir={"storage_id": storage_id, "path": path},
-                                 on_progress=on_progress, duration=duration, idle_timeout=idle_timeout)
+                                 on_progress=on_progress, duration=duration, idle_timeout=idle_timeout, gpu=gpu)
         except (FFmpegError, FFmpegTimeout) as exc:
             raise ToolError(_tool_message(tool, None, str(exc), work_dir)) from exc
         except LauncherError as exc:                 # lanceur injoignable ou saturé : passager
@@ -262,7 +262,8 @@ def _read(work: str, name: str) -> str:
 class Sender:
     def __init__(self, session_factory, storage, queue, mount_root: str, require_mount: bool = True,
                  free_bytes=None, clock=time.monotonic, tools=None, slots=None, probe=None, qc_fps: float = 1.0,
-                 timeout: int = 86400, idle_timeout: int = 300, pivot_threads: int = 2, pivot_max_bytes: int = 20 * 1024 ** 3):
+                 timeout: int = 86400, idle_timeout: int = 300, pivot_threads: int = 2, pivot_max_bytes: int = 20 * 1024 ** 3,
+                 opencl=None, qc_threads: int | None = None):
         self.session = session_factory
         self.storage = storage
         self.queue = queue
@@ -278,6 +279,10 @@ class Sender:
         self.idle_timeout = idle_timeout
         self.pivot_threads = pivot_threads
         self.pivot_max_bytes = pivot_max_bytes
+        # Analyse EBU R 103 : GPU OpenCL si réellement utilisable (NvencDetector de mam.transcoder.opencl), sinon CPU ;
+        # fils de décodage et de filtrage du contrôle (CPU attribués à un conteneur FFmpeg).
+        self.opencl = opencl
+        self.qc_threads = qc_threads
 
     # Boucle -----------------------------------------------------------------------------------------
     def run_forever(self, stop: threading.Event, idle: float = 3.0) -> None:
@@ -361,7 +366,7 @@ class Sender:
         with self.slots.hold(token):
             yield
 
-    def _run(self, job_id, tool, args, work, label, lo=None, hi=None, duration=None) -> None:
+    def _run(self, job_id, tool, args, work, label, lo=None, hi=None, duration=None, gpu: str | None = None) -> None:
         on_progress = None
         if lo is not None and hi is not None and duration:
             last = [0.0]
@@ -372,8 +377,9 @@ class Sender:
                     self._step(job_id, progress=lo + (hi - lo) * frac)
         with self._slot(job_id, label):
             self._step(job_id, label, lo)
+            kwargs = {"gpu": gpu} if gpu else {}             # outils de test sans ce paramètre : inchangés
             self.tools.run(tool, args, work, self.timeout, on_progress=on_progress, duration=duration,
-                           idle_timeout=self.idle_timeout if tool == "ffmpeg" and duration else None)
+                           idle_timeout=self.idle_timeout if tool == "ffmpeg" and duration else None, **kwargs)
 
     # Traitement d'un envoi ---------------------------------------------------------------------------
     def process(self, job_id: uuid.UUID) -> None:
@@ -656,15 +662,17 @@ class Sender:
         corrections: list[str] = []
         if structural and gain == 0:
             # Source déjà au profil : contrôle complet de la source elle-même ; conforme → publiée sans transcodage.
-            checks = self._qc(job_id, work, out, src, src_in, duration, 20, 90)
+            checks, analysis = self._qc(job_id, work, out, src, src_in, duration, 20, 90)
             levels = next((c for c in checks if c["key"] == "levels"), None)
             if all(c["ok"] for c in checks):
-                self._save_report(job_id, pad.report(checks, "copie", ["source déjà conforme : copiée sans transcodage"], []),
+                self._save_report(job_id, pad.report(checks, "copie", ["source déjà conforme : copiée sans transcodage"], [],
+                                                     analysis),
                                   mode="copy")
                 return src
             if levels is not None and not levels["ok"]:
                 self._save_report(job_id, pad.report(checks, "refus", ["niveaux vidéo hors tolérance : Theia ne corrige pas "
-                                                                        "l'image (EBU R 103 déconseille les correcteurs automatiques)"], []))
+                                                                        "l'image (EBU R 103 déconseille les correcteurs automatiques)"], [],
+                                                     analysis))
                 raise Fail("non conforme : niveaux vidéo hors tolérance EBU R 103 (voir le rapport)")
             notes.append("source proche du profil : réencapsulée (" + ", ".join(c["label"] for c in checks if not c["ok"]) + ")")
         # 4. Transcodage direct dans le dossier temporaire du stockage ply, puis encapsulation AS-10.
@@ -699,17 +707,18 @@ class Sender:
             except FileNotFoundError:
                 pass
         # 5. Contrôle complet du fichier final.
-        checks = self._qc(job_id, work, out, target, f"{out}/pad.mxf", duration, 75, 97)
+        checks, analysis = self._qc(job_id, work, out, target, f"{out}/pad.mxf", duration, 75, 97)
         conform = all(c["ok"] for c in checks)
-        self._save_report(job_id, pad.report(checks, "transcodage" if conform else "refus", notes, corrections),
+        self._save_report(job_id, pad.report(checks, "transcodage" if conform else "refus", notes, corrections, analysis),
                           mode="transcode")
         if not conform:
             failed = ", ".join(c["label"] for c in checks if not c["ok"])
             raise Fail(f"non conforme après transcodage : {failed} (voir le rapport ; fichier non publié)")
         return target
 
-    def _qc(self, job_id, work, out, path, path_in, duration, lo, hi) -> list[dict]:
-        """Structure, AS-10, intégrité, timecodes (mxf2raw), propriétés (ffprobe), niveaux et sonie (FFmpeg)."""
+    def _qc(self, job_id, work, out, path, path_in, duration, lo, hi) -> tuple[list[dict], dict]:
+        """Structure, AS-10, intégrité, timecodes (mxf2raw), propriétés (ffprobe), niveaux et sonie (FFmpeg).
+        Renvoie les contrôles et le moteur de l'analyse R 103 (pad.analysis_info)."""
         mxf_error = None
         try:
             self._run(job_id, "mxf2raw", pad.inspect_args(out, path_in), work, "contrôle de la structure MXF / AS-10", lo, lo + 2)
@@ -724,18 +733,57 @@ class Sender:
             probe = self.probe(path)
         except Exception as exc:
             raise Fail(f"fichier produit illisible : {exc}") from None
-        sample = 0 if duration <= pad.SHORT_MAX_SECONDS else self.qc_fps      # programme court : toutes les images
+        with self.session() as db:
+            settings = pad.get_qc_settings(db, self.qc_fps)
+        sample = pad.sample_rate(settings, duration)
+        engine, reason = self._engine(settings)
+        fallback = None
         try:
-            self._run(job_id, "ffmpeg", pad.qc_args(path_in, out, probe, sample), work,
-                      "contrôle des niveaux vidéo (EBU R 103) et du niveau sonore (EBU R 128)", lo + 2, hi, duration)
-        except ToolError as exc:
-            raise Fail(f"contrôle de conformité impossible : {exc}") from None
+            self._levels_and_loudness(job_id, work, out, path_in, probe, sample, engine, lo, hi, duration)
+        except (ToolError, Retry) as exc:
+            if engine != "opencl":
+                if isinstance(exc, Retry):
+                    raise
+                raise Fail(f"contrôle de conformité impossible : {exc}") from None
+            # Échec du GPU (démarrage, noyau, mémoire, GPU retiré) : mesures seulement, aucun fichier livré → analyse
+            # refaite entièrement sur CPU ; OpenCL écarté jusqu'à la prochaine vérification.
+            message = str(exc)[:300]
+            log.warning("analyse EBU R 103 sur GPU (OpenCL) en échec : refaite sur CPU",
+                        extra={"event": "opencl_fallback", "send_id": str(job_id), "error": message})
+            if self.opencl is not None:
+                self.opencl.invalidate(message)
+            fallback = f"analyse GPU OpenCL en échec ({message[:200]}) : refaite entièrement sur CPU"
+            engine = "cpu"
+            for name in ("qc_gamut.txt", "qc_r128.txt"):
+                try:
+                    os.remove(os.path.join(work, name))
+                except FileNotFoundError:
+                    pass
+            try:
+                self._levels_and_loudness(job_id, work, out, path_in, probe, sample, engine, lo, hi, duration)
+            except ToolError as exc2:
+                raise Fail(f"contrôle de conformité impossible : {exc2}") from None
         gamut = pad.parse_gamut(_read(work, "qc_gamut.txt"), sample)
         loud = pad.parse_r128(_read(work, "qc_r128.txt"))
         checks = pad.evaluate(probe, mxf, system_tc, gamut, loud, duration)
         if mxf_error:
             checks.insert(0, pad._check("integrity", "Intégrité MXF", "fichier complet et lisible", mxf_error[:200], False, "mxf2raw"))
-        return checks
+        return checks, pad.analysis_info(engine, reason, fallback)
+
+    def _engine(self, settings: dict) -> tuple[str, str]:
+        """Moteur de l'analyse R 103 de cet envoi, et la raison du choix (affichée dans le rapport)."""
+        if settings["engine"] == "cpu":
+            return "cpu", "CPU imposé dans les Paramètres (Contrôle PAD)"
+        if self.opencl is None:
+            return "cpu", "accélération GPU non configurée pour ce service"
+        status = self.opencl.status()
+        return ("opencl" if status.available else "cpu"), status.reason
+
+    def _levels_and_loudness(self, job_id, work, out, path_in, probe, sample, engine, lo, hi, duration) -> None:
+        args = pad.qc_args(path_in, out, probe, sample, engine, self.qc_threads)
+        self._run(job_id, "ffmpeg", args, work,
+                  f"contrôle des niveaux vidéo (EBU R 103, {pad.ENGINE_LABELS[engine]}) et du niveau sonore (EBU R 128)",
+                  lo + 2, hi, duration, gpu="opencl" if engine == "opencl" else None)
 
     def _save_report(self, job_id: uuid.UUID, rep: dict, mode: str | None = None) -> None:
         values = {"qc": rep}

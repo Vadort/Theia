@@ -67,7 +67,7 @@ def test_parsers():
                        "lavfi.r128.I=-23.1\nlavfi.r128.LRA=6.5\nlavfi.r128.true_peak=0.25\n")
     assert r["integrated"] == -23.1 and r["lra"] == 6.5 and r["short_term_max"] == -21 and round(r["true_peak"], 1) == -6.0
     g = pad.parse_gamut("frame:0 pts:0 pts_time:0\nlavfi.signalstats.YAVG=0\nframe:1 pts:1 pts_time:2.5\n"
-                        "lavfi.signalstats.YAVG=1310.7\n", 1)
+                        "lavfi.signalstats.YAVG=81.92\n", 1)
     assert g["fields"] == 2 and g["over"] == 1 and g["worst_time"] == 2.5 and round(g["max_ratio"], 3) == 0.02
     info = pad.parse_mxf_info("op_label : OP1A (x)\nframe_wrapped : true\nmaterial : 10:00:00:00\nfile_source : 10:00:00:00\n"
                               "essence_kind : Picture\n" + "essence_kind : Sound\n" * 8 + "essence_kind : Data\nshim_name : HIGH_HD_2014\n")
@@ -160,7 +160,7 @@ def world(ctx, tmp_path):
         sid, fid = st.id, folder.id
     (root / str(sid)).mkdir(parents=True)
 
-    def send(path, filename, kind="pad"):
+    def send(path, filename, kind="pad", opencl=None):
         from mam.send import LocalTools, Sender
         size = os.path.getsize(path)
         with Session() as s:
@@ -174,7 +174,7 @@ def world(ctx, tmp_path):
             s.commit()
             jid = j.id
         sender = Sender(Session, FileStore({f"originals/{filename}": str(path)}), queue, str(root), require_mount=False,
-                        tools=LocalTools(BMX_DIR), probe=_probe, timeout=600, idle_timeout=120)
+                        tools=LocalTools(BMX_DIR), probe=_probe, timeout=600, idle_timeout=120, opencl=opencl)
         assert sender.run_once() is True
         with Session() as s:
             return s.get(SendJob, jid), root / str(sid) / filename
@@ -224,6 +224,23 @@ def test_out_of_gamut_detected_and_never_published(world, media):
     levels = next(c for c in job.qc["checks"] if c["key"] == "levels")
     assert levels["ok"] is False and "trame(s) hors tolérance" in levels["actual"]
     assert not dest.exists() and _leftovers(ply) == []
+
+
+@needs_tools
+def test_gpu_analysis_gives_the_same_report_as_cpu(world, media):
+    """Analyse EBU R 103 sur GPU (OpenCL) de bout en bout : même verdict et mêmes mesures que sur CPU, moteur indiqué
+    dans le rapport. Ignoré sans GPU OpenCL réellement utilisable."""
+    from mam.transcoder import opencl
+    from mam.transcoder.nvenc import NvencDetector
+    gpu = NvencDetector(opencl.detect_local, name="OpenCL")
+    if not gpu.status().available:
+        pytest.skip("pas de GPU NVIDIA avec OpenCL utilisable sur cette machine")
+    send, _ = world
+    on_gpu, _ = send(media / "hot.mp4", "hot-gpu.mxf", opencl=gpu)
+    on_cpu, _ = send(media / "hot.mp4", "hot-cpu.mxf")
+    assert on_gpu.qc["analysis"]["engine"] == "opencl" and on_cpu.qc["analysis"]["engine"] == "cpu"
+    level = lambda job: next(c for c in job.qc["checks"] if c["key"] == "levels")  # noqa: E731
+    assert level(on_gpu) == level(on_cpu) and level(on_gpu)["ok"] is False
 
 
 # --- Contrat avec le lanceur de conteneurs (production : FFMPEG_RUNNER=docker) -----------------------------

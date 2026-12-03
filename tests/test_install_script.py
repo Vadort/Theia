@@ -349,7 +349,51 @@ def test_no_gpu_skips_detection(repo, tmp_path):
     calls = gpu_env(repo)
     r = run(repo, "--no-start", "--yes", "--no-gpu", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0 and "--no-gpu" in r.stdout and sudo_calls(calls) == ""
-    assert env_of(repo[0])["FFMPEG_NVENC"] == "off"
+    assert env_of(repo[0])["FFMPEG_NVENC"] == "off" and env_of(repo[0])["FFMPEG_OPENCL"] == "off"
+    assert run(repo, "--no-start", "--with-gpu").returncode == 0
+    assert env_of(repo[0])["FFMPEG_NVENC"] == "auto" and env_of(repo[0])["FFMPEG_OPENCL"] == "auto"
+
+
+# --- CPU par conteneur FFmpeg (--ffmpeg-cpus) ---------------------------------------------------------------
+
+@pytest.mark.parametrize("cpus, places, expect", [("6", "4", "1.5"), ("8", "4", "2"), ("2", "4", "1"), ("64", "4", "8"),
+                                                   ("12", "8", "1.5")])
+def test_ffmpeg_cpus_auto_keeps_every_place(repo, tmp_path, cpus, places, expect):
+    """Auto : CPU du serveur ÷ places, par pas de 0,5, entre 1 et 8 — jamais moins de places qu'avant (sauf serveur
+    plus petit que le nombre de places, comme avant)."""
+    r = run(repo, "--no-start", "--ffmpeg-max", places, "--storage-root", str(tmp_path / "st"), MAM_INSTALL_NPROC=cpus)
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(repo[0])
+    assert env["FFMPEG_CONTAINER_CPUS"] == expect and env["MAM_INSTALL_FFMPEG_CPUS"] == "auto"
+    assert f"{expect} CPU par conteneur" in r.stdout
+
+
+def test_ffmpeg_cpus_explicit_is_remembered_and_auto_recomputed(repo, tmp_path):
+    root = repo[0]
+    r = run(repo, "--no-start", "--ffmpeg-cpus", "3", "--storage-root", str(tmp_path / "st"), MAM_INSTALL_NPROC="6")
+    assert r.returncode == 0 and env_of(root)["FFMPEG_CONTAINER_CPUS"] == "3"
+    assert "seulement 2 conteneur(s) FFmpeg" in r.stderr + r.stdout          # 6 CPU ÷ 3 < 4 places : signalé
+    assert run(repo, "--no-start", MAM_INSTALL_NPROC="6").returncode == 0
+    assert env_of(root)["FFMPEG_CONTAINER_CPUS"] == "3", "choix explicite mémorisé"
+    assert run(repo, "--no-start", "--ffmpeg-cpus", "auto", MAM_INSTALL_NPROC="6").returncode == 0
+    assert env_of(root)["FFMPEG_CONTAINER_CPUS"] == "1.5" and env_of(root)["MAM_INSTALL_FFMPEG_CPUS"] == "auto"
+
+
+def test_ffmpeg_cpus_upgrades_old_default(repo, tmp_path):
+    """Installation existante (FFMPEG_CONTAINER_CPUS=1 venu de .env.example, sans choix mémorisé) : recalculée."""
+    root = repo[0]
+    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), MAM_INSTALL_NPROC="6").returncode == 0
+    env_file = root / ".env"
+    text = env_file.read_text().replace("FFMPEG_CONTAINER_CPUS=1.5", "FFMPEG_CONTAINER_CPUS=1")
+    env_file.write_text("\n".join(l for l in text.splitlines() if not l.startswith("MAM_INSTALL_FFMPEG_CPUS=")) + "\n")
+    assert run(repo, "--no-start", MAM_INSTALL_NPROC="6").returncode == 0
+    assert env_of(root)["FFMPEG_CONTAINER_CPUS"] == "1.5"
+
+
+@pytest.mark.parametrize("bad", ["0", "0.3", "17", "1.25", "2;reboot", "abc"])
+def test_ffmpeg_cpus_validated(repo, bad):
+    r = run(repo, "--no-start", "--ffmpeg-cpus", bad)
+    assert r.returncode != 0 and "--ffmpeg-cpus" in r.stderr and not (repo[0] / ".env").exists()
 
 
 def test_check_reports_gpu_without_changes(repo):

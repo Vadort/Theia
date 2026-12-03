@@ -1,6 +1,7 @@
 """Worker FFmpeg : lit la file « derive » et produit vignette JPEG, proxy vidéo, format pivot et proxy en
 direct des ingests (tâche « live », voir mam.live)."""
 import logging
+import math
 import os
 import shutil
 import tempfile
@@ -24,6 +25,7 @@ from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
 from mam.runner import run_workers
 from mam.storage import S3Storage, get_storage
+from mam.transcoder import accel
 from mam.transcoder.nvenc import NvencDetector, NvencStatus, detect_local, encoder_info
 from mam.transcoder.remote import LauncherError
 from mam.transcoder.ffmpeg import (FFmpegError, FFmpegTimeout, Profile, proxy_args, run_ffmpeg, thumbnail_args,
@@ -730,17 +732,41 @@ def _start_senders(s, queue, slots) -> None:
     FFmpeg/bmx d'un envoi prend une place de la même limite globale (8 au plus) ; la copie de la source n'en prend pas.
     Conteneurs dédiés (FFMPEG_RUNNER=docker) : le dossier temporaire de l'envoi sur le stockage est monté sur /output."""
     from mam.send import LauncherTools, LocalTools, Sender
+    from mam.transcoder import opencl
+    off = "analyse GPU désactivée (FFMPEG_OPENCL=off) : CPU"
     if s.ffmpeg_runner == "docker":
         from mam.transcoder.remote import LauncherRunner
-        tools = LauncherTools(LauncherRunner(s.launcher_url, s.launcher_token, s.ffmpeg_work_root), s.storage_mount_root)
+        runner = LauncherRunner(s.launcher_url, s.launcher_token, s.ffmpeg_work_root)
+        tools = LauncherTools(runner, s.storage_mount_root)
+        # Essai OpenCL réel dans un conteneur de job muni du GPU (le transcoder n'y a pas accès).
+        gpu = NvencDetector(runner.opencl_status, ttl=s.ffmpeg_opencl_check_seconds, mode=s.ffmpeg_opencl,
+                            name="OpenCL", off_reason=off, on_status=accel.publisher(queue.r, "opencl"))
+        try:
+            threads = qc_threads(runner.capacity().get("container_cpus"), s.ffmpeg_threads)
+        except Exception:
+            threads = s.ffmpeg_threads
     else:
         tools = LocalTools(s.bmx_bin_dir)
+        gpu = NvencDetector(opencl.detect_local, ttl=s.ffmpeg_opencl_check_seconds, mode=s.ffmpeg_opencl,
+                            name="OpenCL", off_reason=off, on_status=accel.publisher(queue.r, "opencl"))
+        threads = s.ffmpeg_threads
+    # Première vérification au démarrage (affichée dans l'interface), sans retarder le service.
+    threading.Thread(target=gpu.status, name="opencl-check", daemon=True).start()
     stop = threading.Event()
     for i in range(max(1, s.send_concurrency)):
         sender = Sender(get_session, get_storage(), queue, s.storage_mount_root, tools=tools, slots=slots,
                         qc_fps=s.pad_qc_fps, timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds,
-                        pivot_threads=s.ffmpeg_threads, pivot_max_bytes=s.pivot_max_bytes)
+                        pivot_threads=s.ffmpeg_threads, pivot_max_bytes=s.pivot_max_bytes, opencl=gpu, qc_threads=threads)
         threading.Thread(target=sender.run_forever, args=(stop,), name=f"send-{i}", daemon=True).start()
+
+
+def qc_threads(container_cpus, default: int) -> int:
+    """Fils de décodage et de filtrage du contrôle PAD : CPU attribués à un conteneur FFmpeg (arrondis au-dessus),
+    sinon FFMPEG_THREADS."""
+    try:
+        return max(1, math.ceil(float(container_cpus))) if container_cpus else max(1, int(default))
+    except (TypeError, ValueError):
+        return max(1, int(default))
 
 
 def _engine():
@@ -759,9 +785,12 @@ def _local_mode(s, queue, profile, storage=None, session_factory=None):
     """FFmpeg dans ce processus (FFMPEG_RUNNER=local) : même limite globale qu'en conteneurs dédiés, partagée par tous les
     réplicas via Redis — réplicas × FFMPEG_CONCURRENCY ne dépasse jamais FFMPEG_MAX_CONTAINERS (8 au plus)."""
     from mam.ffmpeg_slots import SlotPool, effective_limit
-    nvenc = NvencDetector(detect_local, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc)
+    nvenc = NvencDetector(detect_local, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc,
+                          on_status=accel.publisher(queue.r, "nvenc"))
     transcoder = Transcoder(session_factory or get_session, storage or get_storage(), queue, profile,
                             timeout=s.ffmpeg_timeout_seconds, nvenc=nvenc, **_pivot_kwargs(s))
+    accel.publish_resources(queue.r, runner="local", container_cpus=None, qc_threads=s.ffmpeg_threads,
+                            effective_limit=effective_limit(s.ffmpeg_max_jobs), host_cpus=os.cpu_count())
     return transcoder, SlotPool(queue.r, effective_limit(s.ffmpeg_max_jobs), live_limit=s.ffmpeg_live_max), s.ffmpeg_concurrency
 
 
@@ -781,10 +810,14 @@ def _docker_mode(s, queue, profile):
     log.info("jobs FFmpeg en conteneurs dédiés", extra={"event": "ffmpeg_runner_docker", "effective_limit": limit,
                                                         "capacity": capacity})
     # NVENC vérifié par le lanceur, dans un vrai conteneur de job muni du GPU (le transcoder n'y a pas accès).
-    nvenc = NvencDetector(runner.nvenc_status, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc)
+    nvenc = NvencDetector(runner.nvenc_status, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc,
+                          on_status=accel.publisher(queue.r, "nvenc"))
     transcoder = Transcoder(get_session, get_storage(), queue, profile, timeout=s.ffmpeg_timeout_seconds,
                             ffmpeg=runner, workspace=runner.workspace, work_root=s.ffmpeg_work_root, nvenc=nvenc,
                             **_pivot_kwargs(s))
+    accel.publish_resources(queue.r, runner="docker", container_cpus=capacity.get("container_cpus"),
+                            qc_threads=qc_threads(capacity.get("container_cpus"), s.ffmpeg_threads),
+                            effective_limit=limit, host_cpus=capacity.get("host_cpus"))
     # Autant de fils que de places : chacun attend une place avant de prendre une tâche.
     return transcoder, SlotPool(queue.r, limit, live_limit=s.ffmpeg_live_max), limit
 

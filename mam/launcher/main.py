@@ -28,7 +28,10 @@ API (jeton `LAUNCHER_TOKEN` exigé, sauf /health) :
 - `DELETE /jobs/{job_id}` : arrête et supprime le conteneur d'un job ;
 - `GET /nvenc` : NVENC réellement utilisable dans un conteneur de job (conteneur d'essai muni du GPU NVIDIA, encodage
   de quelques images ; résultat mis en cache FFMPEG_NVENC_CHECK_SECONDS). Un job `{"gpu": true}` reçoit le GPU
-  (`device_requests` NVIDIA, capacités video/compute/utility) ; sans GPU disponible, il est refusé (409).
+  (`device_requests` NVIDIA, capacités video/compute/utility) ; sans GPU disponible, il est refusé (409) ;
+- `GET /opencl` : analyse EBU R 103 sur GPU (OpenCL, contrôle PAD « Send to ») réellement utilisable : conteneur
+  d'essai muni du GPU qui exécute le noyau mam/pad_r103.cl sur une image connue et vérifie le résultat (cache
+  FFMPEG_OPENCL_CHECK_SECONDS). Un job `{"gpu": true, "gpu_api": "opencl"}` n'est lancé que si cet essai a réussi.
 """
 import hmac
 import json
@@ -39,7 +42,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -83,6 +86,8 @@ class Settings:
         self.work_root = _env("FFMPEG_WORK_ROOT", WORK_ROOT).rstrip("/")
         self.nvenc_mode = _env("FFMPEG_NVENC", "auto").strip().lower()          # auto | off
         self.nvenc_check_seconds = int(_env("FFMPEG_NVENC_CHECK_SECONDS", "300"))
+        self.opencl_mode = _env("FFMPEG_OPENCL", "auto").strip().lower()        # auto | off
+        self.opencl_check_seconds = int(_env("FFMPEG_OPENCL_CHECK_SECONDS", "300"))
         # Dossier hôte des stockages SMB/NFS (montages du service storage-mounter). Vide : lu sur le montage /storages
         # du lanceur lui-même (Compose et Swarm), jamais fourni par l'appelant.
         self.storage_host_root = _env("FFMPEG_STORAGE_HOST_ROOT").rstrip("/")
@@ -144,6 +149,9 @@ class DockerBackend:
     def stderr_tail(self, container_id: str) -> str:
         return self.api.logs(container_id, stdout=False, stderr=True, tail=40).decode(errors="replace")
 
+    def stdout_tail(self, container_id: str) -> str:
+        return self.api.logs(container_id, stdout=True, stderr=False, tail=200).decode(errors="replace")
+
     def kill(self, container_id: str) -> None:
         self.api.kill(container_id)
 
@@ -160,7 +168,8 @@ class JobIn(BaseModel):
     idle_timeout_s: int | None = Field(None, ge=1, le=86_400, description="arrêt si FFmpeg ne progresse plus pendant ce délai")
     # Proxy en direct : dossier d'un enregistrement (identifiant), monté en lecture seule sur /input.
     input_dir: uuid.UUID | None = None
-    gpu: bool = Field(False, description="conteneur muni du GPU NVIDIA (encodage NVENC)")
+    gpu: bool = Field(False, description="conteneur muni du GPU NVIDIA (encodage NVENC, ou analyse OpenCL)")
+    gpu_api: Literal["nvenc", "opencl"] = Field("nvenc", description="usage du GPU, vérifié par un essai avant le job")
     tool: str = Field("ffmpeg", description="ffmpeg | raw2bmx | mxf2raw")
     # Envoi PAD : dossier temporaire de l'envoi sur le stockage de playout, monté en écriture sur /output.
     output_dir: "OutputDir | None" = None
@@ -181,7 +190,7 @@ class Launcher:
         self.lock = threading.Lock()
         self.active: dict[str, str] = {}   # job → conteneur, jobs suivis par un flux en cours
         self.tick = 1.0                     # période de la surveillance (inactivité, plafond)
-        self._nvenc: dict | None = None     # dernier statut NVENC vérifié (cache)
+        self._gpu: dict[str, dict] = {}     # derniers statuts NVENC / OpenCL vérifiés (cache)
         ncpu, mem = backend.info()
         self.host_cpus, self.host_memory = ncpu, mem
         self.limit = effective_limit(settings.max_containers, settings.memory, settings.cpus, mem, ncpu)
@@ -260,56 +269,75 @@ class Launcher:
         }
 
     # --- Exécution ------------------------------------------------------------------------------
-    # --- NVENC -----------------------------------------------------------------------------------
+    # --- GPU : NVENC (proxys), OpenCL (analyse EBU R 103) -----------------------------------------------
     def nvenc_status(self, refresh: bool = False) -> dict:
-        """NVENC utilisable dans un conteneur de job ? Vérifié par un conteneur d'essai muni du GPU (même image,
-        mêmes restrictions) qui encode quelques images ; compté dans la limite des conteneurs, jamais lancé si elle
-        est atteinte. Résultat mis en cache."""
-        from mam.transcoder.nvenc import TEST_ARGS, explain_failure
-        if self.s.nvenc_mode == "off":
-            return {"available": False, "reason": "NVENC désactivé (FFMPEG_NVENC=off)"}
+        return self.gpu_status("nvenc", refresh)
+
+    def opencl_status(self, refresh: bool = False) -> dict:
+        return self.gpu_status("opencl", refresh)
+
+    def gpu_status(self, api: str, refresh: bool = False) -> dict:
+        """NVENC ou OpenCL utilisable dans un conteneur de job ? Vérifié par un conteneur d'essai muni du GPU (même
+        image, mêmes restrictions, aucun montage) : encodage de quelques images (NVENC), ou analyse R 103 d'une image
+        connue dont le résultat est contrôlé (OpenCL). Compté dans la limite des conteneurs, jamais lancé si elle est
+        atteinte. Résultat mis en cache."""
+        from mam import pad
+        from mam.transcoder import nvenc, opencl
+        name = "NVENC" if api == "nvenc" else "OpenCL"
+        mode, ttl = ((self.s.nvenc_mode, self.s.nvenc_check_seconds) if api == "nvenc"
+                     else (self.s.opencl_mode, self.s.opencl_check_seconds))
+        if mode == "off":
+            return {"available": False, "reason": f"{name} désactivé (FFMPEG_{name.upper()}=off)"}
         now = time.time()
-        cached = self._nvenc
-        if cached and not refresh and now - cached["checked_at"] < self.s.nvenc_check_seconds:
+        cached = self._gpu.get(api)
+        if cached and not refresh and now - cached["checked_at"] < ttl:
             return {k: cached[k] for k in ("available", "reason")}
+        args = (nvenc.TEST_ARGS if api == "nvenc"
+                else opencl.test_args(pad.kernel_path(), "'pipe\\:1'"))       # mesures sur la sortie standard
         with self.lock:
             running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
             if len(running) >= self.limit:
                 return {k: cached[k] for k in ("available", "reason")} if cached else \
-                    {"available": False, "reason": "NVENC non vérifié : tous les conteneurs FFmpeg sont occupés"}
-            job = JobIn(job_id=uuid.uuid4(), args=TEST_ARGS, timeout_s=120)
-            spec = self._with_gpu(self._spec(job, ["-nostdin", "-hide_banner", "-v", "error", "-y", *TEST_ARGS]))
+                    {"available": False, "reason": f"{name} non vérifié : tous les conteneurs FFmpeg sont occupés"}
+            job = JobIn(job_id=uuid.uuid4(), args=args, timeout_s=120)
+            spec = self._with_gpu(self._spec(job, ["-nostdin", "-hide_banner", "-v", "error", "-y", *args]))
             spec["host_config"]["mounts"] = []                       # aucun montage pour l'essai
-            name = f"mam-ffmpeg-nvenc-test-{uuid.uuid4().hex[:6]}"
+            cname = f"mam-ffmpeg-{api}-test-{uuid.uuid4().hex[:6]}"
             try:
-                cid = self.backend.run(name, spec)
+                cid = self.backend.run(cname, spec)
             except Exception as exc:
                 text = str(exc)
                 reason = ("aucun GPU NVIDIA attribuable aux conteneurs (runtime NVIDIA / nvidia-container-toolkit absent "
                           "sur l'hôte)") if "nvidia" in text.lower() or "device driver" in text.lower() else \
-                    f"conteneur d'essai NVENC impossible : {text[:200]}"
-                self._nvenc = {"available": False, "reason": reason, "checked_at": now}
+                    f"conteneur d'essai {name} impossible : {text[:200]}"
+                self._gpu[api] = {"available": False, "reason": reason, "checked_at": now}
                 return {"available": False, "reason": reason}
         try:
             code = self.backend.wait(cid)
-            if code == 0:
-                result = {"available": True, "reason": "encodage d'essai NVENC réussi dans un conteneur de job"}
+            if code != 0:
+                explain = nvenc.explain_failure if api == "nvenc" else opencl.explain_failure
+                result = {"available": False, "reason": f"GPU NVIDIA attribué mais {name} indisponible dans le conteneur : "
+                                                         + explain(self.backend.stderr_tail(cid))}
+            elif api == "opencl" and (problem := opencl.check_result(self.backend.stdout_tail(cid))):
+                result = {"available": False, "reason": f"GPU NVIDIA attribué mais {problem}"}
             else:
-                result = {"available": False, "reason": "GPU NVIDIA attribué mais NVENC indisponible dans le conteneur : "
-                                                         + explain_failure(self.backend.stderr_tail(cid))}
+                result = {"available": True, "reason": "encodage d'essai NVENC réussi dans un conteneur de job" if api == "nvenc"
+                          else "analyse d'essai OpenCL réussie dans un conteneur de job (résultat vérifié)"}
         finally:
             try:
                 self.backend.remove(cid)
             except Exception:
-                log.warning("conteneur d'essai NVENC non supprimé : le nettoyage périodique s'en chargera", exc_info=True, extra={"event": "nvenc_test_container_not_removed"})
-        self._nvenc = {**result, "checked_at": now}
-        log.info("disponibilité de NVENC (conteneurs de jobs)", extra={"event": "nvenc_check", **result})
+                log.warning(f"conteneur d'essai {name} non supprimé : le nettoyage périodique s'en chargera", exc_info=True,
+                            extra={"event": "gpu_test_container_not_removed", "api": api})
+        self._gpu[api] = {**result, "checked_at": now}
+        log.info(f"disponibilité de {name} (conteneurs de jobs)", extra={"event": f"{api}_check", **result})
         return result
 
     def start(self, job: JobIn) -> str:
         command = self.validate(job)
-        if job.gpu and not self.nvenc_status()["available"]:
-            raise HTTPException(status.HTTP_409_CONFLICT, "NVENC indisponible : job à lancer sans GPU")
+        if job.gpu and not self.gpu_status(job.gpu_api)["available"]:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"{'NVENC' if job.gpu_api == 'nvenc' else 'OpenCL'} indisponible : job à lancer sans GPU")
         with self.lock:
             running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
             if len(running) >= self.limit:
@@ -454,6 +482,11 @@ def capacity(launcher: Annotated[Launcher, Depends(get_launcher)]) -> dict:
 @app.get("/nvenc", dependencies=[Depends(authorized)])
 def nvenc(launcher: Annotated[Launcher, Depends(get_launcher)], refresh: bool = False) -> dict:
     return launcher.nvenc_status(refresh)
+
+
+@app.get("/opencl", dependencies=[Depends(authorized)])
+def opencl(launcher: Annotated[Launcher, Depends(get_launcher)], refresh: bool = False) -> dict:
+    return launcher.opencl_status(refresh)
 
 
 @app.post("/jobs", dependencies=[Depends(authorized)])

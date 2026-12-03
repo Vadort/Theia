@@ -22,7 +22,7 @@ transcoder (worker) ──HTTP + jeton──▶ ffmpeg-launcher ──socket Doc
 | Priorités | Vignettes (< 1 s) et proxy d'un ingest réutilisant le proxy en direct (quelques secondes) en tête de la file `derive` ; proxys complets et formats pivot dans l'ordre d'arrivée. |
 | API | `API_WORKERS` processus uvicorn (défaut 2) : un seul processus saturait un cœur au test de charge. Métriques Prometheus agrégées entre processus (`PROMETHEUS_MULTIPROC_DIR`, dossier en mémoire : le premier processus sert `/metrics` pour tous). Sessions, jetons et limiteur de connexion dans Redis/PostgreSQL : rien de propre à un processus. Limites mémoire : `API_MEMORY`, `POSTGRES_MEMORY`, `MINIO_MEMORY`, `REDIS_MEMORY`. |
 | Protection contre la surcharge | Limite effective = min(configurée, 8, ⌊80 % de la mémoire du serveur / mémoire par conteneur⌋, ⌊CPU du serveur / CPU par conteneur⌋), journalisée au démarrage (`launcher_ready`). Exemple : serveur 4 vCPU / 7,6 Go, conteneurs 1 vCPU / 768 Mo, `FFMPEG_MAX_CONTAINERS=8` → 4. |
-| Ressources par conteneur | `FFMPEG_CONTAINER_CPUS` (défaut 1), `FFMPEG_CONTAINER_MEMORY` (768m, sans swap), `FFMPEG_CONTAINER_PIDS` (128). Durée : vignettes `FFMPEG_TIMEOUT_SECONDS` ; proxys et pivot **sans durée fixe**, conteneur arrêté seulement si FFmpeg ne progresse plus (`FFMPEG_IDLE_TIMEOUT_SECONDS`) ou au plafond `FFMPEG_MAX_JOB_SECONDS` ; conteneur toujours supprimé à la fin (succès, échec, inactivité, déconnexion) ; échec : statut, message de FFmpeg et relance (page Jobs, fiche). |
+| Ressources par conteneur | `FFMPEG_CONTAINER_CPUS` (défaut 1 ; `scripts/install.sh` le calcule : CPU du serveur ÷ places, par pas de 0,5, entre 1 et 8 — 1,5 pour 6 vCPU et 4 places — ou `--ffmpeg-cpus N`), `FFMPEG_CONTAINER_MEMORY` (768m, sans swap), `FFMPEG_CONTAINER_PIDS` (128). Durée : vignettes `FFMPEG_TIMEOUT_SECONDS` ; proxys et pivot **sans durée fixe**, conteneur arrêté seulement si FFmpeg ne progresse plus (`FFMPEG_IDLE_TIMEOUT_SECONDS`) ou au plafond `FFMPEG_MAX_JOB_SECONDS` ; conteneur toujours supprimé à la fin (succès, échec, inactivité, déconnexion) ; échec : statut, message de FFmpeg et relance (page Jobs, fiche). |
 | File d'attente | Un fil du worker **prend une tâche seulement après avoir obtenu une place** : les jobs excédentaires restent `pending` dans la file (page Jobs) et démarrent dès qu'une place se libère. Le worker a autant de fils que de places. |
 | Fin du job | Le conteneur est **toujours supprimé** : succès, échec FFmpeg (fin de stderr conservée dans l'erreur du job), délai dépassé (conteneur tué, job retenté puis en échec), appelant déconnecté. Le dossier du job est supprimé. Statut, avancement et erreur restent en base (page Jobs) ; le cycle de vie est journalisé (`ffmpeg_container_started`, `ffmpeg_container_removed` avec code de sortie et durée → logs dans Grafana). |
 | Arrêt ou plantage d'un worker | Ses places reviennent seules à l'expiration du bail (60 s, renouvelé toutes les 20 s pendant le job). Le flux HTTP coupé, le lanceur supprime le conteneur ; la tâche est reprise par la file après `TASK_VISIBILITY_TIMEOUT`. |
@@ -58,6 +58,44 @@ Pour activer NVENC sur un serveur avec une carte NVIDIA : `scripts/install.sh` l
 Aucune autre configuration n'est nécessaire. Sous Swarm, le lanceur crée les conteneurs de jobs sur son propre nœud : il faut y placer le lanceur, sur un nœud avec un GPU (contrainte de placement). En mode `FFMPEG_RUNNER=local`, le conteneur transcoder doit lui-même recevoir le GPU (`deploy.resources.reservations.devices`).
 
 ⚠ Le lanceur accède au socket Docker (équivalent root sur l'hôte) : il est seul à le faire, sans port publié, avec une API qui ne permet que des conteneurs FFmpeg restreints. **Docker Swarm** : même mécanisme, le lanceur et le transcoder étant épinglés sur le nœud média (docs/deployment.md, « Jobs FFmpeg dans Swarm »).
+
+#### Contrôle PAD : analyse EBU R 103 sur GPU (OpenCL)
+
+Le contrôle de conformité d'un envoi « Send to » au profil PAD (docs/ingest.md) mesure les niveaux vidéo selon
+**EBU R 103** : chaque trame est filtrée (1/16·[1 2 3 4 3 2 1] puis 1/4·[1 2 1]), convertie en RGB, et la part de pixels
+hors 20–984 (10 bits) est comptée. C'était l'étape la plus longue d'un envoi (mesuré sur le serveur : 5 min pour un
+clip de 14 s, 78 % du temps de l'envoi). Elle a été accélérée sans changer le verdict :
+
+| Changement | Effet |
+|---|---|
+| Comptage | Masque des pixels hors tolérance à **4096** (au lieu de 65535, que `lutrgb` ramenait en fait à **65280** : part sous-estimée de 0,4 % relatifs, ex. 1,004 % réel lu 1,000 %), réduit par blocs de 4×2 avant `signalstats` (moyenne **exacte**, 8 fois moins de pixels ; `signalstats` convertissait l'image entière en YUV 4:4:4 16 bits). Résultat identique au comptage pixel par pixel (tests). |
+| Fils | Décodage et filtres sur autant de fils que de CPU attribués au conteneur (`FFMPEG_CONTAINER_CPUS`, arrondi au-dessus). |
+| Échantillonnage | **Paramètres → Contrôle PAD** : images analysées par seconde (défaut `PAD_QC_FPS` = 1 ; 0 = toutes). Échantillonné, seules les **images clés** sont décodées (`-skip_frame nokey`) et une par seconde au plus est analysée (`select`, jamais d'image dupliquée). Case « Analyser toutes les images des programmes de 2 min ou moins » pour les messages courts. La sonie (EBU R 128) reste mesurée sur tout le programme. |
+| GPU | **OpenCL** sur GPU NVIDIA (noyau `mam/pad_r103.cl`, filtre FFmpeg `program_opencl`) : même calcul, **même résultat au pixel près** que le CPU (vérifié par les tests sur des images aux bornes de tolérance, une vidéo 1080i et un vrai fichier AS-10). |
+
+Le choix du GPU suit le modèle de NVENC : la présence d'une carte ne suffit pas.
+
+| Étape | Vérification |
+|---|---|
+| 1. Filtre | FFmpeg de l'image des jobs compilé avec OpenCL (`program_opencl` ; FFmpeg 7.1 de Debian 13 : oui, vérifié à la construction de l'image). |
+| 2. GPU attribué | Conteneur d'essai du lanceur muni du GPU (`device_requests` NVIDIA, capacité `compute`, qui fournit la bibliothèque OpenCL du pilote ; l'image déclare `libnvidia-opencl.so.1` dans `/etc/OpenCL/vendors`). |
+| 3. Analyse d'essai | Le noyau est compilé et exécuté sur une image connue ; le résultat doit valoir exactement celui du CPU (25/56 des pixels hors tolérance). Un GPU qui calculerait faux n'est jamais utilisé. |
+
+Résultat mis en cache `FFMPEG_OPENCL_CHECK_SECONDS` (300 s), vérifié aussi au démarrage du transcoder et publié pour
+l'interface (Paramètres → Contrôle PAD, Activité). Ensuite, pour chaque envoi :
+
+- **Automatique** (défaut) : GPU si l'essai a réussi, sinon CPU. **CPU uniquement** : réglage des Paramètres.
+- **Échec du GPU en cours d'analyse** (noyau refusé, mémoire, GPU retiré, lanceur qui refuse le job) : erreur journalisée
+  (`opencl_fallback`), mesures partielles jetées, **analyse refaite entièrement sur CPU** ; le GPU n'est pas réessayé avant
+  la prochaine vérification. Sans risque : l'analyse n'écrit que des mesures, jamais le fichier livré.
+- **Rapport de l'envoi** : « Analyse EBU R 103 : GPU OpenCL (NVIDIA) » ou « CPU » avec la raison, et la bascule éventuelle.
+
+Limites : seul le calcul des niveaux passe sur le GPU. Le décodage du MPEG-2 4:2:2 et l'encodage XDCAM HD422 restent sur
+le CPU (NVDEC/NVENC ne traitent pas le MPEG-2 4:2:2), comme la sonie (calcul léger). GPU NVIDIA seulement (même
+mécanisme d'attribution que NVENC). La limite de 8 conteneurs et les limites CPU/RAM par conteneur ne changent pas : un
+envoi analysé sur GPU occupe une place comme sur CPU. `scripts/install.sh` vérifie l'analyse d'essai après le démarrage
+(« Contrôle PAD : EBU R 103 sur GPU NVIDIA (OpenCL) vérifié » ou la raison du CPU) ; `--no-gpu` impose le CPU
+(`FFMPEG_OPENCL=off`).
 
 ## Format pivot
 

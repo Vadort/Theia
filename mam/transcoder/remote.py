@@ -47,6 +47,16 @@ class LauncherRunner:
         data = json.loads(r.data)
         return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time())
 
+    def opencl_status(self) -> "NvencStatus":
+        """Analyse EBU R 103 sur GPU (OpenCL) réellement utilisable dans un conteneur de job (essai vérifié par le
+        lanceur)."""
+        from mam.transcoder.nvenc import NvencStatus
+        r = self.http.request("GET", f"{self.url}/opencl", headers=self._headers(), timeout=urllib3.Timeout(5, 120))
+        if r.status != 200:
+            raise LauncherError(f"lanceur : statut OpenCL indisponible (HTTP {r.status})")
+        data = json.loads(r.data)
+        return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time())
+
     def capacity(self) -> dict:
         r = self.http.request("GET", f"{self.url}/capacity", headers=self._headers(), timeout=urllib3.Timeout(5, 10))
         if r.status != 200:
@@ -119,7 +129,7 @@ class LauncherRunner:
 
     def run_tool(self, tool: str, args: list[str], timeout: int, output_dir: dict | None = None,
                  on_progress: Callable[[float], None] | None = None, duration: float | None = None,
-                 idle_timeout: int | None = None) -> None:
+                 idle_timeout: int | None = None, gpu: str | None = None) -> None:
         """Envoi PAD : exécute `tool` (ffmpeg, raw2bmx, mxf2raw) dans un conteneur dédié dont le seul montage en
         écriture, en plus du dossier du job, est le dossier temporaire de l'envoi sur le stockage de playout (/output)."""
         with self.workspace():
@@ -129,6 +139,8 @@ class LauncherRunner:
                 payload["idle_timeout_s"] = int(idle_timeout)
             if output_dir:
                 payload["output_dir"] = output_dir
+            if gpu:                                # conteneur muni du GPU NVIDIA (« opencl » : analyse R 103)
+                payload["gpu"], payload["gpu_api"] = True, gpu
             self._post(job_id, payload, timeout, idle_timeout, on_progress, duration)
 
     def _post(self, job_id: str, payload: dict, timeout: int, idle_timeout, on_progress, duration) -> None:

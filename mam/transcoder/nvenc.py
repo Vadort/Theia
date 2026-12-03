@@ -108,26 +108,46 @@ def detect_local(run: Callable = subprocess.run, devices: Callable[[], list[str]
 
 
 class NvencDetector:
-    """Statut NVENC mis en cache (`ttl` secondes), recalculé à la demande ; invalidé après un échec en cours de job."""
+    """Statut d'une accélération GPU (NVENC ; OpenCL de l'analyse R 103 : mam.transcoder.opencl) mis en cache (`ttl`
+    secondes), recalculé à la demande ; invalidé après un échec en cours de job. `on_status` reçoit chaque nouveau
+    statut (publication pour l'interface : mam.transcoder.accel)."""
 
-    def __init__(self, probe: Callable[[], NvencStatus], ttl: float = 300, mode: str = "auto", clock=time.time):
+    def __init__(self, probe: Callable[[], NvencStatus], ttl: float = 300, mode: str = "auto", clock=time.time,
+                 name: str = "NVENC", off_reason: str = "NVENC désactivé (FFMPEG_NVENC=off)",
+                 on_status: Callable[[NvencStatus], None] | None = None):
         self.probe, self.ttl, self.mode, self.clock = probe, ttl, mode, clock
+        self.name, self.off_reason, self.on_status = name, off_reason, on_status
         self._status: NvencStatus | None = None
         self._lock = threading.Lock()
 
     def status(self) -> NvencStatus:
         if self.mode == "off":
-            return NvencStatus(False, "NVENC désactivé (FFMPEG_NVENC=off)", self.clock())
+            return NvencStatus(False, self.off_reason, self.clock())
         with self._lock:
-            if self._status is None or self.clock() - self._status.checked_at >= self.ttl:
+            fresh = self._status is None or self.clock() - self._status.checked_at >= self.ttl
+            if fresh:
                 try:
                     self._status = self.probe()
                 except Exception as exc:                      # la détection ne doit jamais bloquer un job
-                    self._status = NvencStatus(False, f"détection NVENC impossible : {exc}", self.clock())
-                log.info("disponibilité de NVENC", extra={"nvenc": self._status.available, "reason": self._status.reason[:200]})
-            return self._status
+                    self._status = NvencStatus(False, f"détection {self.name} impossible : {exc}", self.clock())
+                log.info(f"disponibilité de {self.name}", extra={"accel": self.name, "available": self._status.available,
+                                                                  "reason": self._status.reason[:200]})
+            status = self._status
+        if fresh:
+            self._publish(status)
+        return status
 
     def invalidate(self, reason: str) -> None:
-        """Après un échec de NVENC : mode actuel jusqu'à la prochaine vérification (TTL)."""
+        """Après un échec : mode CPU jusqu'à la prochaine vérification (TTL)."""
         with self._lock:
-            self._status = NvencStatus(False, f"NVENC en échec lors d'un job récent : {reason[:200]}", self.clock())
+            self._status = NvencStatus(False, f"{self.name} en échec lors d'un job récent : {reason[:200]}", self.clock())
+            status = self._status
+        self._publish(status)
+
+    def _publish(self, status: NvencStatus) -> None:
+        if self.on_status:
+            try:
+                self.on_status(status)
+            except Exception:                                 # affichage seulement : jamais bloquant
+                log.warning(f"statut {self.name} non publié pour l'interface", exc_info=True,
+                            extra={"event": "accel_status_not_published"})

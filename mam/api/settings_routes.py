@@ -2,8 +2,12 @@
 
 Lecture : toute personne connectée (l'interface affiche le format attendu). Modification : administrateurs
 connectés par session ; auditée. Changer de profil ne retraite pas les médias existants (charge et espace
-disque) : leur pivot reste dans l'ancien format jusqu'à une régénération demandée depuis la fiche."""
-from typing import Annotated
+disque) : leur pivot reste dans l'ancien format jusqu'à une régénération demandée depuis la fiche.
+
+Contrôle PAD (« Send to ») : moteur de l'analyse EBU R 103 (automatique : GPU OpenCL si réellement utilisable, sinon
+CPU ; ou CPU imposé) et images analysées. Lecture et modification : droit « Paramètres → Gérer » ; modification
+auditée. L'état des accélérations est celui publié par le transcoder (mam.transcoder.accel), sans donnée sensible."""
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -12,8 +16,12 @@ from sqlalchemy.orm import Session
 from mam.api.deps import audit_event, get_db, require_capability, require_scope
 from mam.api.ingest_routes import field_error
 from mam.auth import Principal
+from mam import pad
+from mam.config import get_settings
 from mam.models import AppSetting
 from mam.pivot import NONE, PROFILES, SETTINGS_KEY, get_pivot_settings
+from mam.queue import TaskQueue, get_queue
+from mam.transcoder import accel
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -73,3 +81,80 @@ def put_pivot(body: PivotIn, db: Annotated[Session, Depends(get_db)],
         audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=SETTINGS_KEY,
                     before=before, after=value)
     return _out(db)
+
+
+# --- Contrôle PAD (« Send to ») : analyse EBU R 103 ------------------------------------------------------------
+
+class AccelOut(BaseModel):
+    available: bool = Field(description="accélération réellement utilisable à la dernière vérification (essai réel)")
+    reason: str = Field(description="résultat de la vérification, lisible")
+    checked_at: float | None = Field(None, description="date de la vérification (secondes depuis 1970)")
+
+
+class ResourcesOut(BaseModel):
+    runner: str | None = Field(None, description="docker (conteneurs dédiés) ou local")
+    container_cpus: float | None = Field(None, description="CPU attribués à chaque conteneur FFmpeg (FFMPEG_CONTAINER_CPUS)")
+    qc_threads: int | None = Field(None, description="fils de décodage et de filtrage du contrôle PAD")
+    effective_limit: int | None = Field(None, description="places FFmpeg effectives (8 au plus)")
+    host_cpus: int | None = Field(None, description="CPU du serveur des conteneurs FFmpeg")
+
+
+class AccelStateOut(BaseModel):
+    opencl: AccelOut | None = Field(None, description="analyse EBU R 103 sur GPU NVIDIA (OpenCL) ; None : jamais vérifiée")
+    nvenc: AccelOut | None = Field(None, description="encodage NVIDIA des proxys (NVENC) ; None : jamais vérifié")
+    resources: ResourcesOut | None = Field(None, description="ressources FFmpeg ; None : transcoder pas encore démarré")
+    opencl_enabled: bool = Field(description="FFMPEG_OPENCL n'est pas « off » (installation sans GPU : off)")
+
+
+class PadQcOut(BaseModel):
+    engine: Literal["auto", "cpu"] = Field(description="auto : GPU OpenCL si réellement utilisable, sinon CPU ; cpu : CPU imposé")
+    fps: float = Field(description="images analysées par seconde (0 : toutes ; sinon images clés seulement)")
+    short_all: bool = Field(description="analyser toutes les images des programmes courts (≤ 2 min)")
+    default_fps: float = Field(description="valeur par défaut (PAD_QC_FPS)")
+    state: AccelStateOut
+
+
+class PadQcIn(BaseModel):
+    engine: Literal["auto", "cpu"]
+    fps: float = Field(ge=0, le=pad.QC_FPS_MAX)
+    short_all: bool = False
+
+
+def _accel_state(queue: TaskQueue) -> AccelStateOut:
+    try:
+        data = accel.read(queue.r)
+    except Exception:
+        data = {}
+    return AccelStateOut(opencl=data.get("opencl"), nvenc=data.get("nvenc"), resources=data.get("resources"),
+                         opencl_enabled=get_settings().ffmpeg_opencl != "off")
+
+
+def _pad_out(db: Session, queue: TaskQueue) -> PadQcOut:
+    default = get_settings().pad_qc_fps
+    return PadQcOut(**pad.get_qc_settings(db, default), default_fps=default, state=_accel_state(queue))
+
+
+@router.get("/pad-qc", response_model=PadQcOut)
+def get_pad_qc(db: Annotated[Session, Depends(get_db)], queue: Annotated[TaskQueue, Depends(get_queue)],
+               _: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> PadQcOut:
+    """Réglage de l'analyse EBU R 103 du contrôle PAD et état des accélérations (GPU OpenCL, NVENC, CPU par conteneur)."""
+    return _pad_out(db, queue)
+
+
+@router.put("/pad-qc", response_model=PadQcOut)
+def put_pad_qc(body: PadQcIn, db: Annotated[Session, Depends(get_db)], queue: Annotated[TaskQueue, Depends(get_queue)],
+               principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> PadQcOut:
+    """Change le moteur et l'échantillonnage de l'analyse EBU R 103 (envois suivants seulement)."""
+    default = get_settings().pad_qc_fps
+    before = pad.get_qc_settings(db, default)
+    value = pad.qc_settings(body.model_dump(), default)
+    row = db.get(AppSetting, pad.QC_SETTINGS_KEY)
+    if row is None:
+        db.add(AppSetting(key=pad.QC_SETTINGS_KEY, value=value, updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = value, principal.user.id
+    db.commit()
+    if before != value:
+        audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings",
+                    target_id=pad.QC_SETTINGS_KEY, before=before, after=value)
+    return _pad_out(db, queue)

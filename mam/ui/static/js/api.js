@@ -239,6 +239,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     storages: (signal) => request('GET', '/storages', { signal }),
     pivotSettings: (signal) => request('GET', '/settings/pivot', { signal }),
     savePivotSettings: (profile, auto) => request('PUT', '/settings/pivot', { json: { profile, auto } }),
+    padQcSettings: (signal) => request('GET', '/settings/pad-qc', { signal }),
+    savePadQcSettings: (body) => request('PUT', '/settings/pad-qc', { json: body }),
     ldapStatus: (signal) => request('GET', '/admin/ldap', { signal }),
     mxlStatus: (signal) => request('GET', '/mxl', { signal }),
     // Racine : « / » (une valeur vide n'est pas transmise et désignerait le domaine demandé).

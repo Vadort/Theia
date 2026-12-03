@@ -88,7 +88,7 @@ jamais directement** : ils échangent par les files Redis et par l'outbox Postgr
 | De | Vers | Port | Routes | Authentification |
 |---|---|---|---|---|
 | `api` | `storage-mounter` | 8091 (`MOUNTER_URL`) | `POST /test`, `PUT /credentials/{id}`, `DELETE /credentials/{id}`, `GET /health` | jeton `MOUNTER_TOKEN` |
-| `transcoder` | `ffmpeg-launcher` | 8090 (`LAUNCHER_URL`) | `POST /jobs` (réponse NDJSON : `started`, `progress`, `done`), `DELETE /jobs/{id}`, `GET /capacity`, `GET /nvenc`, `GET /health` | jeton `LAUNCHER_TOKEN` |
+| `transcoder` | `ffmpeg-launcher` | 8090 (`LAUNCHER_URL`) | `POST /jobs` (réponse NDJSON : `started`, `progress`, `done`), `DELETE /jobs/{id}`, `GET /capacity`, `GET /nvenc`, `GET /opencl`, `GET /health` | jeton `LAUNCHER_TOKEN` |
 | `ffmpeg-launcher` | Docker Engine | socket `/var/run/docker.sock` | création, suivi et suppression des conteneurs FFmpeg | accès au socket (seul service à le monter) |
 
 **Données** (réseau interne, aucun port publié)
@@ -236,9 +236,9 @@ transcoder, dans un conteneur jetable et restreint.
 
 | Point | Détail |
 |---|---|
-| API interne | `POST /jobs` (exécuter un job, progression en flux), `GET /capacity` (places), `GET /nvenc` (GPU utilisable ?), `GET /health` ; jeton `LAUNCHER_TOKEN` comparé à temps constant ; **aucun port publié** |
+| API interne | `POST /jobs` (exécuter un job, progression en flux), `GET /capacity` (places), `GET /nvenc` et `GET /opencl` (GPU utilisable pour NVENC / pour l'analyse EBU R 103 ? essai réel), `GET /health` ; jeton `LAUNCHER_TOKEN` comparé à temps constant ; **aucun port publié** |
 | Validation | outils autorisés : `ffmpeg`, `raw2bmx`, `mxf2raw` ; nombre et taille des arguments bornés ; chemins limités à `/work/<job>/` (et `/output` pour un envoi) ; montages choisis **par le lanceur**, jamais fournis par l'appelant |
-| Conteneur créé | image fixe (`FFMPEG_JOB_IMAGE`), **aucun réseau**, système de fichiers en lecture seule, UID 10001, toutes capacités retirées, `no-new-privileges`, limites `FFMPEG_CONTAINER_CPUS` / `_MEMORY` / `_PIDS` ; GPU attribué si NVENC est utilisable |
+| Conteneur créé | image fixe (`FFMPEG_JOB_IMAGE`), **aucun réseau**, système de fichiers en lecture seule, UID 10001, toutes capacités retirées, `no-new-privileges`, limites `FFMPEG_CONTAINER_CPUS` / `_MEMORY` / `_PIDS` ; GPU attribué si NVENC (proxy) ou OpenCL (contrôle PAD) est utilisable |
 | Limite | 8 conteneurs au maximum, ramenée selon le CPU et la mémoire de l'hôte (valeur journalisée `launcher_ready`) ; refus (429) au-delà, en seconde barrière après les places Redis |
 | Nettoyage | conteneur **toujours supprimé** à la fin (succès, échec, délai, appelant déconnecté) ; au démarrage, suppression des conteneurs de jobs restants ; toutes les 30 s, suppression des orphelins |
 

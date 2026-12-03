@@ -2,6 +2,7 @@
 // Seules des informations non sensibles sont affichées (aucun hôte, aucune configuration).
 import { errorState, field, h, loadingState, pageHeader, replace, stateBox } from '../dom.js';
 import { AUDIT_LABELS, formatDate, mediaTypeLabel } from '../format.js';
+import { accelList } from '../pad-qc.js';
 import { hasCap } from '../perm.js';
 
 const SERVICE_LABELS = { postgres: 'Base de données', redis: 'File de tâches', storage: 'Stockage des médias' };
@@ -99,7 +100,8 @@ function ffmpegMeter(f) {
   return h('div', { class: 'ffmpeg-meter' },
     h('label', { for: 'ffmpeg-slots' }, h('strong', {}, 'Conteneurs FFmpeg : '), `${f.active} / ${f.limit} en cours`,
       h('span', { class: 'muted' }, ` (limite configurée ; ${f.absolute_max} au maximum)`)),
-    h('progress', { id: 'ffmpeg-slots', max: String(f.limit), value: String(Math.min(f.active, f.limit)) }));
+    h('progress', { id: 'ffmpeg-slots', max: String(f.limit), value: String(Math.min(f.active, f.limit)) }),
+    f.accel ? h('details', { class: 'accel-details' }, h('summary', {}, 'Accélérations GPU et CPU par conteneur'), accelList(f.accel)) : null);
 }
 
 export async function render({ api, state, main, signal }) {

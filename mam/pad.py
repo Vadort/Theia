@@ -45,6 +45,16 @@ GAMUT_MAX_RATIO = 0.01
 K = 876 / 1024
 LO16, HI16 = 1280, 62976
 H_TAPS, V_TAPS = "1 2 3 4 3 2 1", "1 2 1"
+# Masque des pixels hors tolérance : MASK (puissance de 2, sous le maximum de lutrgb) ou 0. Sa moyenne par trame est
+# la part de pixels hors tolérance ; réduite d'abord par blocs de 4×2 (moyenne exacte : multiples de 512) pour que
+# signalstats n'ait que 1/8 des pixels à traiter. (L'ancien masque « 65535 » valait en fait 65280 après lutrgb :
+# part sous-estimée de 0,4 % relatifs.)
+MASK = 4096
+# Moteurs de l'analyse EBU R 103 : CPU (filtres FFmpeg), ou GPU par OpenCL (noyau mam/pad_r103.cl, même résultat au
+# pixel près, vérifié par les tests) quand un GPU NVIDIA est réellement utilisable (mam.transcoder.opencl).
+ENGINE_LABELS = {"opencl": "GPU OpenCL (NVIDIA)", "cpu": "CPU"}
+KERNEL_FILE = "pad_r103.cl"
+OPENCL_DEVICE = "opencl=r103:,device_type=gpu"
 LIMITS = [
     "plage des dialogues en sonie court terme (−30 à −16 LUFS, CST §2.2.2.3) : non mesurable sans détection de la parole",
     "qualité subjective de l'image et du son, compatibilité du downmix et phase (CST §2.1.4, §2.2.3) : contrôle humain",
@@ -244,26 +254,74 @@ def loudness_args(src: str, out: str, info: dict, name: str = "r128") -> list[st
     return ["-i", src, "-filter_complex", graph, "-vn", "-f", "null", "-"]
 
 
-def gamut_filter(out_file: str, sample_fps: float) -> str:
-    """EBU R 103 : filtrage par trame, conversion exacte en RGB (zimg), part des pixels hors 20–984 par trame."""
-    out16 = f"if(lt(val,{LO16})+gt(val,{HI16}),65535,0)"
+def kernel_path() -> str:
+    """Noyau OpenCL de l'analyse R 103, installé avec le paquet (même chemin dans l'image du transcoder et dans les
+    conteneurs de jobs, qui utilisent la même image)."""
+    from importlib.resources import files
+    path = str(files("mam").joinpath(KERNEL_FILE))
+    if re.search(r"[:,;\[\]'\\=]", path):                 # caractères spéciaux d'un graphe de filtres FFmpeg
+        raise ValueError(f"chemin du noyau OpenCL inutilisable dans un graphe FFmpeg : {path}")
+    return path
+
+
+def _sampler(sample_fps: float) -> str:
+    """Au plus `sample_fps` images par seconde, sans jamais dupliquer une image (contrairement à fps=) : avec le
+    décodage des seules images clés, deux images clés peuvent être plus espacées que 1/sample_fps."""
+    if not sample_fps or sample_fps <= 0:
+        return ""
+    return f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{1 / sample_fps:.6g})',"
+
+
+def _reduce(size: tuple[int, int] | None) -> str:
+    """Réduction exacte du masque par blocs de 4×2 (moyenne par surface) si la trame recadrée s'y prête (1080i :
+    1912×538 → 478×269) ; sinon aucune (résultat identique, calcul plus long)."""
+    if not size:
+        return ""
+    w, h = size[0] - 8, size[1] // 2 - 2
+    return "scale=iw/4:ih/2:flags=area," if w > 0 and h > 0 and w % 4 == 0 and h % 2 == 0 else ""
+
+
+def gamut_filter(out_file: str, sample_fps: float, engine: str = "cpu", kernel: str | None = None,
+                 size: tuple[int, int] | None = None) -> str:
+    """EBU R 103 : filtrage par trame, conversion RGB exacte, part des pixels hors 20–984 par trame.
+    Moteur « cpu » : filtres FFmpeg (zimg pour la conversion) ; « opencl » : noyau mam/pad_r103.cl sur le GPU (même
+    calcul, même résultat au pixel près). Bords exclus (effet du filtre), hors image active au sens de R 103."""
+    sample = _sampler(sample_fps)
+    tail = f"crop=iw-8:ih-2:4:1,{_reduce(size)}" if engine == "opencl" else ""
+    stats = f"signalstats,metadata=print:key=lavfi.signalstats.YAVG:file={out_file}"
+    if engine == "opencl":
+        return (f"[0:v:0]{sample}format=yuv422p10le,separatefields,format=yuv422p16le,extractplanes=y+u+v[r103y][r103u][r103v];"
+                "[r103y]hwupload[r103gy];[r103u]hwupload[r103gu];[r103v]hwupload[r103gv];"
+                f"[r103gy][r103gu][r103gv]program_opencl=source={kernel or kernel_path()}:kernel=r103:inputs=3,"
+                # plage complète déclarée (comme zscale sur CPU) : aucune conversion de plage avant signalstats
+                f"hwdownload,format=gray16le,setparams=range=pc,{tail}{stats}")
+    out16 = f"if(lt(val,{LO16})+gt(val,{HI16}),{MASK},0)"
     conv = lambda mode: ":".join(f"{p}m='{H_TAPS if mode == 'row' else V_TAPS}':{p}rdiv=1/{16 if mode == 'row' else 4}:{p}mode={mode}" for p in range(3))
-    sample = f"fps={sample_fps:g}," if sample_fps and sample_fps > 0 else ""
     return (f"[0:v:0]{sample}format=yuv422p10le,separatefields,convolution={conv('row')},convolution={conv('column')},"
-            # bords exclus (effet du filtre), hors image active au sens de R 103
             f"crop=iw-8:ih-2:4:1,lutyuv=y='64+val*{K}':u='512+(val-512)*{K}':v='512+(val-512)*{K}',"
             "zscale=matrixin=709:rangein=limited:range=full:filter=bilinear,format=gbrp16le,"
             f"lutrgb=r='{out16}':g='{out16}':b='{out16}',extractplanes=r+g+b[gr][gg][gb];"
-            "[gr][gg]blend=all_mode=lighten[grg];[grg][gb]blend=all_mode=lighten,signalstats,"
-            f"metadata=print:key=lavfi.signalstats.YAVG:file={out_file}")
+            f"[gr][gg]blend=all_mode=lighten[grg];[grg][gb]blend=all_mode=lighten,{_reduce(size)}{stats}")
 
 
-def qc_args(target: str, out: str, info: dict, sample_fps: float) -> list[str]:
-    """Une passe FFmpeg sur le fichier final : niveaux vidéo (échantillonnés) et sonie (tout le programme)."""
+def qc_args(target: str, out: str, info: dict, sample_fps: float, engine: str = "cpu", threads: int | None = None,
+            kernel: str | None = None) -> list[str]:
+    """Une passe FFmpeg sur le fichier final : niveaux vidéo et sonie (tout le programme).
+    Échantillonnage (sample_fps > 0) : seules les images clés sont décodées, une par seconde au plus analysée.
+    `threads` : fils de décodage et de filtrage (CPU du conteneur) ; moteur « opencl » : GPU (voir gamut_filter)."""
     plan = audio_plan(info, measure_only=True)
-    graph = (gamut_filter(f"{out}/qc_gamut.txt", sample_fps) + ";" + plan.graph
+    v = video_stream(info) or {}
+    size = (int(v["width"]), int(v["height"])) if v.get("width") and v.get("height") else None
+    graph = (gamut_filter(f"{out}/qc_gamut.txt", sample_fps, engine, kernel, size) + ";" + plan.graph
              + f";[main]ebur128=peak=true:metadata=1,ametadata=print:file={out}/qc_r128.txt")
-    return ["-i", target, "-filter_complex", graph, "-f", "null", "-"]
+    pre: list[str] = []
+    if threads:
+        pre += ["-filter_complex_threads", str(threads), "-threads", str(threads)]
+    if engine == "opencl":
+        pre += ["-init_hw_device", OPENCL_DEVICE, "-filter_hw_device", "r103"]
+    if sample_fps and sample_fps > 0:
+        pre += ["-skip_frame:v", "nokey"]
+    return [*pre, "-i", target, "-filter_complex", graph, "-f", "null", "-"]
 
 
 # --- Lecture des mesures -----------------------------------------------------------------------------
@@ -301,7 +359,7 @@ def parse_gamut(text: str, sample_fps: float) -> dict:
             m = re.search(r"pts_time:([0-9.]+)", line)
             pts = float(m.group(1)) if m else pts
         elif line.startswith("lavfi.signalstats.YAVG="):
-            ratios.append((float(line.split("=", 1)[1]) / 65535.0, pts))
+            ratios.append((float(line.split("=", 1)[1]) / MASK, pts))
     if not ratios:
         return {"fields": 0, "max_ratio": None, "over": 0, "worst_time": None}
     worst = max(ratios)
@@ -398,7 +456,7 @@ def evaluate(probe: dict, mxf: dict | None, system_tc: str | None, gamut: dict |
     if gamut is not None:
         r = gamut.get("max_ratio")
         sample = gamut.get("sample_fps")
-        how = "toutes les images" if not sample else f"{sample:g} image(s)/s"
+        how = "toutes les images" if not sample else f"images clés, {sample:g} par seconde au plus"
         checks.append(_check("levels", "Niveaux vidéo (EBU R 103)",
                              f"R, G, B dans 20–984 (10 bits) ; ≤ 1 % de pixels hors tolérance par trame",
                              "non mesuré" if r is None else (f"{r * 100:.2f} % au pire" + (f" à {gamut['worst_time']:.1f} s" if gamut.get('worst_time') is not None else "")
@@ -424,11 +482,58 @@ def evaluate(probe: dict, mxf: dict | None, system_tc: str | None, gamut: dict |
     return checks
 
 
-def report(checks: list[dict], mode: str, notes: list[str], corrections: list[str]) -> dict:
-    return {"profile": PROFILE_ID, "profile_label": PROFILE_LABEL, "conform": all(c["ok"] for c in checks), "mode": mode,
-            "checks": checks, "notes": notes, "corrections": corrections, "limits": LIMITS}
+def analysis_info(engine: str, reason: str | None = None, fallback: str | None = None) -> dict:
+    """Moteur de l'analyse EBU R 103 d'un envoi, affiché dans son rapport : « GPU OpenCL (NVIDIA) » ou « CPU »."""
+    info = {"engine": engine, "label": ENGINE_LABELS.get(engine, engine)}
+    if reason:
+        info["reason"] = reason
+    if fallback:
+        info["fallback"] = fallback
+    return info
+
+
+def report(checks: list[dict], mode: str, notes: list[str], corrections: list[str], analysis: dict | None = None) -> dict:
+    rep = {"profile": PROFILE_ID, "profile_label": PROFILE_LABEL, "conform": all(c["ok"] for c in checks), "mode": mode,
+           "checks": checks, "notes": notes, "corrections": corrections, "limits": LIMITS}
+    if analysis:
+        rep["analysis"] = analysis
+    return rep
 
 
 def estimate_final_bytes(duration: float) -> int:
     """Taille du fichier PAD : vidéo 50 Mbit/s + 8 pistes PCM 24 bits 48 kHz (+2 % d'encapsulation)."""
     return int(max(duration, 1) * (VIDEO_BITRATE / 8 + TRACKS * RATE * 3) * 1.02)
+
+
+# --- Réglage de l'analyse (Paramètres → Contrôle PAD) ------------------------------------------------------
+
+QC_SETTINGS_KEY = "pad_qc"
+QC_ENGINES = ("auto", "cpu")      # auto : GPU OpenCL si réellement utilisable, sinon CPU ; cpu : CPU imposé
+QC_FPS_MAX = 25.0
+
+
+def qc_settings(value: dict | None, default_fps: float) -> dict:
+    """Réglage effectif : {"engine": auto | cpu, "fps": images analysées par seconde (0 : toutes), "short_all":
+    toutes les images des programmes courts (≤ 2 min)}. Valeurs invalides ramenées aux valeurs par défaut."""
+    value = value if isinstance(value, dict) else {}
+    engine = value.get("engine") if value.get("engine") in QC_ENGINES else "auto"
+    try:
+        fps = float(value.get("fps", default_fps))
+    except (TypeError, ValueError):
+        fps = default_fps
+    if not 0 <= fps <= QC_FPS_MAX:
+        fps = max(0.0, min(QC_FPS_MAX, default_fps))
+    return {"engine": engine, "fps": fps, "short_all": bool(value.get("short_all", False))}
+
+
+def get_qc_settings(db, default_fps: float) -> dict:
+    from mam.models import AppSetting
+    row = db.get(AppSetting, QC_SETTINGS_KEY)
+    return qc_settings(row.value if row else None, default_fps)
+
+
+def sample_rate(settings: dict, duration: float) -> float:
+    """Images analysées par seconde pour ce programme (0 : toutes)."""
+    if settings["short_all"] and duration <= SHORT_MAX_SECONDS:
+        return 0.0
+    return settings["fps"]

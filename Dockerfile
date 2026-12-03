@@ -76,19 +76,25 @@ RUN curl -fsSL "https://github.com/ebu/bmx/archive/refs/tags/${BMX_VERSION}.tar.
 
 # --- FFmpeg (paquet Debian : libx264, SRT, MXF, ProRes, DNxHR…). Les pilotes OpenGL/Mesa et LLVM tirés par le
 # paquet (~200 Mo) ne sont liés ni par ffmpeg ni par ffprobe : chargés à la demande pour l'accélération
-# matérielle, que Theia n'utilise pas. Ils sont retirés (vérification : ldd ci-dessous, puis tests FFmpeg
+# matérielle Mesa, que Theia n'utilise pas (NVENC et OpenCL passent par les bibliothèques du pilote NVIDIA, fournies
+# par le runtime NVIDIA). Ils sont retirés (vérification : ldd ci-dessous, puis tests FFmpeg
 # réels — proxy H.264, vignette, pivots MXF/ProRes, SRT, HLS — dans scripts/bench/ffmpeg_smoke.sh).
 FROM runtime AS media
 USER root
 COPY --from=bmx /opt/bmx-run/bin/ /usr/local/bin/
 COPY --from=bmx /opt/bmx-run/lib/ /usr/local/lib/
+# OpenCL (analyse EBU R 103 du contrôle PAD sur GPU, mam/pad_r103.cl) : chargeur ocl-icd, déjà tiré par FFmpeg ;
+# déclaration de la bibliothèque OpenCL du pilote NVIDIA, fournie au conteneur par le runtime NVIDIA (capacité
+# « compute ») seulement quand un GPU lui est attribué. Sans GPU : aucune plateforme, analyse sur CPU.
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburiparser1 \
+    && mkdir -p /etc/OpenCL/vendors && echo "libnvidia-opencl.so.1" > /etc/OpenCL/vendors/nvidia.icd \
     && ldconfig \
     && { dpkg --purge --force-depends libllvm19 libz3-4 mesa-libgallium libgl1-mesa-dri 2>/dev/null || true; } \
     && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/info \
     && ! (ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep -q "not found") \
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264 \
     && ffmpeg -hide_banner -protocols 2>/dev/null | grep -q srt \
+    && ffmpeg -hide_banner -filters 2>/dev/null | grep -q program_opencl \
     && ! (ldd /usr/local/bin/raw2bmx /usr/local/bin/mxf2raw | grep -q "not found") \
     && raw2bmx -v >/dev/null 2>&1 && mxf2raw -v >/dev/null 2>&1
 USER 10001:10001

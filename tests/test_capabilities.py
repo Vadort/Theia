@@ -113,6 +113,7 @@ TOOLS = [
     ("mxl.view", "get", "/mxl", None),
     ("storages.manage", "post", "/storages", {}),
     ("settings.manage", "put", "/settings/pivot", {"profile": "?"}),
+    ("settings.manage", "get", "/settings/pad-qc", None),
     ("directory.manage", "get", "/admin/ldap", None),
     ("audit.view", "get", "/audit", None),
     ("users.manage", "get", "/users", None),
