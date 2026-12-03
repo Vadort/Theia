@@ -152,6 +152,31 @@ def test_state_collector_reports_queues_backlog_and_delays(state):
     assert got[("mam_search_outbox_pending", ())] >= 1 and got[("mam_search_outbox_oldest_seconds", ())] >= 2390
 
 
+def test_derivative_metrics_drop_to_zero_when_failed_jobs_are_removed(state):
+    """Supprimer un job en échec (page Jobs : removed_at) fait baisser mam_derivatives ; le dernier supprimé ramène
+    la série à 0 au lieu de la faire disparaître (Grafana resterait figé sur la dernière valeur)."""
+    Session, r = state
+    with Session() as s:
+        assets = [Asset(title=f"a{i}", filename=f"a{i}", mime_type="video/mp4", size_bytes=1, storage_key=f"k{i}",
+                        status=AssetStatus.INDEXED) for i in range(2)]
+        s.add_all(assets)
+        s.flush()
+        s.add_all([Derivative(asset_id=a.id, kind=DerivativeKind.PROXY, status=DerivativeStatus.FAILED, format="mp4",
+                              storage_key=f"p{i}", attempts=1) for i, a in enumerate(assets)])
+        s.commit()
+        ids = [d.id for d in s.query(Derivative).all()]
+    key = ("mam_derivatives", (("kind", "proxy"), ("status", "failed")))
+    collector = metrics.StateCollector(Session, r, ttl=0, visibility_timeout=900)
+    got = samples(collector)
+    assert got[key] == 2
+    assert got[("mam_derivatives", (("kind", "thumbnail"), ("status", "failed")))] == 0
+    for remaining, job_id in zip((1, 0), ids):
+        with Session() as s:
+            s.get(Derivative, job_id).removed_at = datetime.now(timezone.utc)
+            s.commit()
+        assert samples(collector)[key] == remaining
+
+
 def test_state_collector_survives_unreachable_sources_and_caches(state):
     Session, r = state
 

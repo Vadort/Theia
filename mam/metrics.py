@@ -269,16 +269,24 @@ class StateCollector:
             oldest_asset = db.scalar(select(func.min(Asset.updated_at)).where(Asset.status.in_((AssetStatus.PENDING, AssetStatus.PROCESSING))))
             waiting.add_metric([], _age(oldest_asset, now))
 
-            derivs = GaugeMetricFamily("mam_derivatives", "Dérivés par type et statut", labels=["kind", "status"])
+            # Jobs retirés de la page Jobs (removed_at) exclus, et 0 publié pour chaque type × statut : supprimer le
+            # dernier job en échec fait retomber la série à 0 au lieu de la figer (ou de la faire disparaître).
+            from mam.models import DerivativeKind
+            derivs = GaugeMetricFamily("mam_derivatives", "Dérivés par type et statut (hors jobs retirés de la page "
+                                       "Jobs)", labels=["kind", "status"])
+            dcounts = {(k.value, st.value): 0 for k in DerivativeKind for st in DerivativeStatus}
             for kind, status, n in db.execute(select(Derivative.kind, Derivative.status, func.count())
+                                              .where(Derivative.removed_at.is_(None))
                                               .group_by(Derivative.kind, Derivative.status)):
-                derivs.add_metric([kind.value, status.value], n)
+                dcounts[(kind.value, status.value)] = n
+            for (kind, status), n in dcounts.items():
+                derivs.add_metric([kind, status], n)
             dwait = GaugeMetricFamily("mam_derivative_oldest_pending_seconds", "Âge du plus ancien dérivé en attente ou en "
                                       "cours, par type", labels=["kind"])
-            from mam.models import DerivativeKind
             ages = {k.value: 0.0 for k in DerivativeKind}                 # 0 : rien en attente pour ce type
             for kind, oldest in db.execute(select(Derivative.kind, func.min(Derivative.updated_at))
-                                           .where(Derivative.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)))
+                                           .where(Derivative.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)),
+                                                  Derivative.removed_at.is_(None))
                                            .group_by(Derivative.kind)):
                 ages[kind.value] = _age(oldest, now)
             for kind, age in ages.items():

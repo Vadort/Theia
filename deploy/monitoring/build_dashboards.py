@@ -245,7 +245,7 @@ class Board:
                  "current": {"text": "mam", "value": "mam"}, "hide": 0},
                 *self.variables,
             ]},
-            "annotations": {"list": [{"name": "Alertes Theia", "datasource": PROM, "enable": True, "iconColor": "red",
+            "annotations": {"list": [{"name": "Alertes Theia", "datasource": PROM, "enable": False, "iconColor": "red",
                                       "expr": 'ALERTS{component="mam", alertstate="firing"}', "step": "60s",
                                       "titleFormat": "{{alertname}}", "textFormat": "{{summary}}", "useValueForTime": False}]},
         }

@@ -1646,7 +1646,7 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "enable": true,
+        "enable": false,
         "iconColor": "red",
         "expr": "ALERTS{component=\"mam\", alertstate=\"firing\"}",
         "step": "60s",
