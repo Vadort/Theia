@@ -46,7 +46,7 @@ export function capabilityEditor(catalog, { selected = [], inherited = {}, edita
       }));
   };
   const line = (row) => h('tr', {},
-    h('th', { scope: 'row' }, row.category),
+    h('th', { scope: 'row' }, row.kind === 'action' ? 'Médias' : row.category),   // légende : « Actions sur les médias »
     h('td', {}, h('div', { class: 'cap-items' }, row.items.map((it) => {
       const id = `${idPrefix}-${it.key.replace('.', '-')}`;
       const box = h('input', { type: 'checkbox', id, value: it.key, checked: it.checked || Boolean(it.via),

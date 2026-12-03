@@ -839,14 +839,24 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .ffmpeg-meter { display: grid; gap: .3rem; max-width: 32rem; margin: .75rem 0; }
 .ffmpeg-meter progress { height: .55rem; }
 
-/* Droits sur les outils et actions (fiches Utilisateur et Groupe) */
+/* Droits sur les outils et actions (fiches Utilisateur et Groupe) : grille à colonnes fixes, alignées d'une ligne et
+   d'un tableau à l'autre ; chaque case garde sa description collée sous son libellé. */
+.cap-table { width: 100%; table-layout: fixed; }
 .cap-table caption { text-align: left; font-weight: 600; padding: .5rem 0; }
-.cap-table th[scope="row"] { width: 9rem; vertical-align: top; }
-.cap-items { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
-.cap-item { display: grid; grid-template-columns: auto 1fr; column-gap: .4rem; align-items: start; max-width: 24rem; }
+.cap-table th[scope="row"] { width: 11rem; vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+.cap-table td { vertical-align: top; }
+.cap-items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem 1.5rem; align-items: start; }
+.cap-item { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; row-gap: .15rem;
+  align-items: start; align-content: start; }
+.cap-item input[type="checkbox"] { margin: .2rem 0 0; }
 .cap-item label { font-weight: 600; }
 .cap-item .help { grid-column: 2; margin: 0; }
 .cap-item.is-disabled label { opacity: .65; }
-.cap-storages { grid-column: 2; margin: .4rem 0 0; padding: .4rem .6rem; border: 1px solid var(--border); border-radius: 6px; }
-.cap-storages legend { font-size: .9em; font-weight: 600; }
+.cap-storages { grid-column: 2; margin: .4rem 0 0; padding: .4rem .6rem; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.cap-storages legend { font-size: .9em; font-weight: 600; padding: 0 .25rem; }
+.cap-storages > .help { margin: 0 0 .3rem; }
 .cap-storages .cap-item { margin: .2rem 0; }
+@media (max-width: 720px) {
+  .cap-items { grid-template-columns: minmax(0, 1fr); }
+  .cap-table th[scope="row"] { width: 7rem; }
+}
