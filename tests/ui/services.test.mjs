@@ -7,6 +7,7 @@ import { formatBytes, formatDuration, pageInfo, titleFromFilename } from '../../
 import { buildTree, can, folderPath, navFor, uploadableFolders } from '../../mam/ui/static/js/perm.js';
 import { buildHash, matchRoute, parseHash } from '../../mam/ui/static/js/router.js';
 import { canRetry, isProcessing, previewState, showAssetRetry } from '../../mam/ui/static/js/views/asset.js';
+import { formatAgo, queueTotals, workerState, workerSummary } from '../../mam/ui/static/js/views/activity.js';
 
 function memoryStorage() {
   const m = new Map();
@@ -1304,4 +1305,43 @@ test('MXL : domaine d’un enregistrement (le sien, ou le domaine par défaut po
   assert.equal(recDomainText({ domain: '' }), 'racine');
   assert.equal(recDomainText({ domain: null }), 'domaine par défaut');
   assert.equal(recDomainText({ domain: 'studio' }, (d) => `Studio (${d})`), 'Studio (studio)');
+});
+
+// --- Page Activité : workers ---------------------------------------------------------------------------------
+const W = (service, state, extra = {}) => ({ service, state, instances: state === 'down' ? 0 : 1, threads: 2, busy: 0,
+  last_seen_seconds: state === 'down' ? null : (state === 'late' ? 120 : 4),
+  queues: [{ name: 'q', pending: 0, processing: 0, failed: 0, stale: 0, oldest_processing_seconds: 0 }], ...extra });
+
+test('activité : dernier signal lisible', () => {
+  assert.equal(formatAgo(null), 'jamais');
+  assert.equal(formatAgo(4.2), 'il y a 4 s');
+  assert.equal(formatAgo(180), 'il y a 3 min');
+  assert.equal(formatAgo(7200), 'il y a 2 h');
+});
+
+test('activité : libellés et couleurs des états de worker', () => {
+  assert.deepEqual(workerState({ state: 'ok' }), { label: 'Actif', badge: 'ok' });
+  assert.deepEqual(workerState({ state: 'late' }), { label: 'Sans nouvelles', badge: 'warn' });
+  assert.deepEqual(workerState({ state: 'down' }), { label: 'Arrêté', badge: 'error' });
+  assert.deepEqual(workerState({ state: 'inconnu' }), { label: 'Arrêté', badge: 'error' });
+});
+
+test('activité : totaux des files (transcodage = derive + derive-live)', () => {
+  assert.deepEqual(queueTotals([{ pending: 3, processing: 1, failed: 0, stale: 0 }, { pending: 1, processing: 1, failed: 2, stale: 1 }]),
+    { pending: 4, processing: 2, failed: 2, stale: 1 });
+});
+
+test('activité : synthèse, worker arrêté, en retard, tâches bloquées', () => {
+  const allOk = workerSummary({ workers: [W('indexer', 'ok'), W('transcoder', 'ok'), W('search-sync', 'ok')] });
+  assert.equal(allOk.ok, true);
+  assert.equal(allOk.title, 'Tous les workers sont actifs.');
+  assert.deepEqual(allOk.alerts, []);
+  const bad = workerSummary({ workers: [W('indexer', 'ok', { queues: [{ pending: 0, processing: 1, failed: 0, stale: 1 }] }),
+    W('transcoder', 'down'), W('search-sync', 'late')] });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.title, 'Au moins un worker ne répond pas.');
+  assert.equal(bad.alerts.length, 3);
+  assert.match(bad.alerts[0], /^Transcodage : aucun worker en marche.*« transcoder »/);
+  assert.match(bad.alerts[1], /^Synchronisation de la recherche : pas de signal depuis 2 min/);
+  assert.match(bad.alerts[2], /^Indexation : 1 tâche\(s\) en cours sans nouvelles/);
 });

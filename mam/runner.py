@@ -1,5 +1,7 @@
 """Boucle commune des workers : N fils de traitement, reprise des tâches abandonnées, arrêt propre."""
+import json
 import logging
+import secrets
 import signal
 import threading
 import time
@@ -12,6 +14,62 @@ from mam.queue import Task, TaskQueue
 
 log = logging.getLogger("mam.runner")
 RECOVER_EVERY_SECONDS = 30
+# Battement de cœur des workers (page Activité, GET /system/workers) : une clé par instance, rafraîchie toutes les
+# HEARTBEAT_EVERY_SECONDS et expirant seule après HEARTBEAT_TTL_SECONDS (instance arrêtée brutalement).
+WORKER_KEY_PREFIX = "mam:worker:"
+HEARTBEAT_EVERY_SECONDS = 15
+HEARTBEAT_TTL_SECONDS = 60
+
+
+def service_for_queue(name: str) -> str:
+    """Service propriétaire d'une file (index → indexer, derive → transcoder, search → search-sync)."""
+    return next((service for service, queues in metrics.SERVICE_QUEUES.items() if name in queues), name)
+
+
+class _Heartbeat:
+    """Publie l'état de cette instance dans Redis : aucun nom d'hôte ni adresse, un identifiant aléatoire."""
+
+    def __init__(self, queue: TaskQueue, service: str, threads: int):
+        self.queue, self.service, self.threads = queue, service, threads
+        self.key = f"{WORKER_KEY_PREFIX}{service}:{secrets.token_hex(4)}"
+        self.started_at = time.time()
+        self._busy, self._lock = 0, threading.Lock()
+
+    @contextmanager
+    def busy(self):
+        with self._lock:
+            self._busy += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._busy -= 1
+
+    def beat(self) -> None:
+        with self._lock:
+            busy = self._busy
+        payload = {"service": self.service, "started_at": self.started_at, "beat_at": time.time(),
+                   "threads": self.threads, "busy": busy}
+        self.queue.r.set(self.key, json.dumps(payload), ex=HEARTBEAT_TTL_SECONDS)
+
+    def safe_beat(self) -> None:
+        try:
+            self.beat()
+        except Exception:
+            log.warning("état du worker non publié (Redis injoignable) : la page Activité peut le montrer arrêté",
+                        exc_info=True, extra={"event": "worker_heartbeat_failed",
+                                              "action": "si le message se répète : vérifier le service Redis"})
+
+    def run(self, stop: threading.Event) -> None:
+        """Battements suivants (le premier est publié avant le démarrage des fils de traitement)."""
+        while not stop.wait(HEARTBEAT_EVERY_SECONDS):
+            self.safe_beat()
+
+    def clear(self) -> None:
+        try:
+            self.queue.r.delete(self.key)
+        except Exception:
+            pass   # la clé expirera seule
 
 
 @contextmanager
@@ -52,14 +110,17 @@ def _keep_visible(queue: TaskQueue, task: Task):
 
 
 def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], concurrency: int = 1,
-                stop: threading.Event | None = None, slots=None, live_queue: str | None = None) -> None:
+                stop: threading.Event | None = None, slots=None, live_queue: str | None = None,
+                service: str | None = None) -> None:
     """Bloque jusqu'à SIGTERM/SIGINT. Chaque fil traite une tâche à la fois : au plus
     `concurrency` traitements simultanés dans ce processus. `stop` permet un arrêt programmé (tests).
     `slots` (mam.ffmpeg_slots.SlotPool) : limite globale partagée ; un fil ne prend une tâche qu'après
     avoir obtenu une place, sinon la tâche reste en attente dans la file.
     `live_queue` : file des proxys en direct (jobs longs, le direct n'attend pas) : servie en premier tant que le
-    quota des places « live » le permet (SlotPool.live_limit, jamais toutes les places) ; sinon la file `name`."""
+    quota des places « live » le permet (SlotPool.live_limit, jamais toutes les places) ; sinon la file `name`.
+    `service` : nom publié par le battement de cœur (défaut : déduit de la file)."""
     stop = stop or threading.Event()
+    heartbeat = _Heartbeat(queue, service or service_for_queue(name), max(1, concurrency))
 
     def on_signal(*_):
         log.info("arrêt demandé, fin après les tâches en cours")
@@ -99,7 +160,7 @@ def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], con
                     task = queue.reserve(qname, timeout=1 if token is not None else 5)
                     if task is not None:
                         with log_context(queue=qname, task=task.type, asset_id=task.asset_id, attempt=task.attempts + 1), \
-                                _keep_visible(queue, task), _measured(qname, task):
+                                _keep_visible(queue, task), _measured(qname, task), heartbeat.busy():
                             if token is not None:
                                 with slots.hold(token):
                                     handle(task)
@@ -114,10 +175,15 @@ def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], con
 
     threads = [threading.Thread(target=loop, args=(i == 0,), name=f"{name}-{i}", daemon=True)
                for i in range(max(1, concurrency))]
+    heartbeat.safe_beat()
     for t in threads:
         t.start()
+    beat = threading.Thread(target=heartbeat.run, args=(stop,), name=f"{name}-heartbeat", daemon=True)
+    beat.start()
     log.info("worker démarré : file « %s », %d fil(s) de traitement", name, len(threads),
              extra={"event": "worker_started", "queue": name, "threads": len(threads)})
     while any(t.is_alive() for t in threads):
         for t in threads:
             t.join(timeout=1)
+    beat.join(5)
+    heartbeat.clear()

@@ -1,9 +1,22 @@
-// Activité et observabilité : services, moteur de recherche, traitements en échec, journal d'audit (admin).
+// Activité et observabilité : services, workers et files de tâches, traitements, journal d'audit (admin).
 // Seules des informations non sensibles sont affichées (aucun hôte, aucune configuration).
-import { errorState, field, h, loadingState, missingApi, pageHeader, replace, stateBox } from '../dom.js';
+import { errorState, field, h, loadingState, pageHeader, replace, stateBox } from '../dom.js';
 import { AUDIT_LABELS, formatDate, mediaTypeLabel } from '../format.js';
 
 const SERVICE_LABELS = { postgres: 'Base de données', redis: 'File de tâches', storage: 'Stockage des médias' };
+const REFRESH_MS = 15000;
+
+export const WORKER_LABELS = {
+  indexer: { name: 'Indexation', role: 'analyse ffprobe, scans des stockages' },
+  transcoder: { name: 'Transcodage', role: 'vignettes, proxys H.264, formats pivot' },
+  'search-sync': { name: 'Synchronisation de la recherche', role: 'mise à jour de l’index Elasticsearch' },
+};
+export const AUX_LABELS = { ingest: 'Ingest (SRT, MXL)', 'storage-mounter': 'Montage des stockages SMB/NFS' };
+const WORKER_STATES = {
+  ok: { label: 'Actif', badge: 'ok' },
+  late: { label: 'Sans nouvelles', badge: 'warn' },
+  down: { label: 'Arrêté', badge: 'error' },
+};
 
 export function serviceRows(ready, searchDegraded) {
   const rows = Object.entries(ready.checks || {}).map(([name, value]) => [SERVICE_LABELS[name] || name, value === 'ok']);
@@ -15,43 +28,151 @@ export function serviceRows(ready, searchDegraded) {
       h('td', {}, h('span', { class: `badge badge-${ok ? 'ok' : 'error'}` }, ok ? 'Disponible' : (label === 'Moteur de recherche' ? 'Mode dégradé' : 'Indisponible'))))))));
 }
 
+/** « il y a 8 s », « il y a 3 min », « jamais » (secondes écoulées, ou null). */
+export function formatAgo(seconds) {
+  if (seconds === null || seconds === undefined) return 'jamais';
+  if (seconds < 60) return `il y a ${Math.round(seconds)} s`;
+  if (seconds < 3600) return `il y a ${Math.round(seconds / 60)} min`;
+  return `il y a ${Math.round(seconds / 3600)} h`;
+}
+
+/** Libellé et couleur de l'état d'un worker. */
+export const workerState = (w) => WORKER_STATES[w.state] || WORKER_STATES.down;
+
+/** Totaux des files d'un worker (transcoder : derive + derive-live). */
+export function queueTotals(queues) {
+  return queues.reduce((t, q) => ({ pending: t.pending + q.pending, processing: t.processing + q.processing,
+    failed: t.failed + q.failed, stale: t.stale + q.stale }), { pending: 0, processing: 0, failed: 0, stale: 0 });
+}
+
+/** Phrase de synthèse et alertes à afficher sous le tableau (fonction pure, testée). */
+export function workerSummary(data) {
+  const down = data.workers.filter((w) => w.state === 'down');
+  const late = data.workers.filter((w) => w.state === 'late');
+  const stale = data.workers.filter((w) => queueTotals(w.queues).stale > 0);
+  const alerts = [
+    ...down.map((w) => `${WORKER_LABELS[w.service].name} : aucun worker en marche. Les tâches de sa file attendent ; vérifiez le service « ${w.service} ».`),
+    ...late.map((w) => `${WORKER_LABELS[w.service].name} : pas de signal depuis ${formatAgo(w.last_seen_seconds).replace('il y a ', '')}. Le service est peut-être bloqué ou en cours de redémarrage.`),
+    ...stale.map((w) => `${WORKER_LABELS[w.service].name} : ${queueTotals(w.queues).stale} tâche(s) en cours sans nouvelles ; elles seront reprises automatiquement.`),
+  ];
+  const ok = !down.length && !late.length;
+  return { ok, title: ok ? 'Tous les workers sont actifs.' : 'Au moins un worker ne répond pas.', alerts };
+}
+
+function queueCell(queues) {
+  const t = queueTotals(queues);
+  return h('td', {},
+    h('span', { class: 'queue-counts' }, `${t.pending} en attente · ${t.processing} en cours`),
+    t.failed ? h('span', { class: 'badge badge-error', title: 'tâches abandonnées après plusieurs tentatives' }, `${t.failed} en échec`) : null,
+    t.stale ? h('span', { class: 'badge badge-warn', title: 'tâches en cours dont le worker ne donne plus signe de vie' }, `${t.stale} bloquée(s)`) : null);
+}
+
+export function workerTable(data) {
+  const summary = workerSummary(data);
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'workers-table' },
+    h('caption', {}, summary.title),
+    h('thead', {}, h('tr', {}, ['Worker', 'État', 'Instances', 'Occupation', 'Dernier signal', 'File de tâches']
+      .map((c) => h('th', { scope: 'col' }, c)))),
+    h('tbody', {}, data.workers.map((w) => {
+      const st = workerState(w);
+      const label = WORKER_LABELS[w.service];
+      return h('tr', { 'data-worker': w.service },
+        h('th', { scope: 'row' }, label.name, h('div', { class: 'muted' }, label.role)),
+        h('td', {}, h('span', { class: `badge badge-${st.badge}` }, st.label)),
+        h('td', { class: 'num' }, String(w.instances)),
+        h('td', { class: 'num' }, w.instances ? `${w.busy} / ${w.threads} occupé${w.busy > 1 ? 's' : ''}` : '—'),
+        h('td', {}, formatAgo(w.last_seen_seconds)),
+        queueCell(w.queues));
+    }))));
+}
+
+export function auxTable(services) {
+  return h('div', { class: 'table-wrap' }, h('table', {},
+    h('caption', { class: 'visually-hidden' }, 'Services d’ingest et de stockage'),
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Service'), h('th', { scope: 'col' }, 'État'))),
+    h('tbody', {}, services.map((s) => h('tr', {}, h('th', { scope: 'row' }, AUX_LABELS[s.service] || s.service),
+      h('td', {}, h('span', { class: `badge badge-${s.online ? 'ok' : 'warn'}` }, s.online ? 'En ligne' : 'Hors ligne')))))));
+}
+
+function ffmpegMeter(f) {
+  return h('div', { class: 'ffmpeg-meter' },
+    h('label', { for: 'ffmpeg-slots' }, h('strong', {}, 'Conteneurs FFmpeg : '), `${f.active} / ${f.limit} en cours`,
+      h('span', { class: 'muted' }, ` (limite configurée ; ${f.absolute_max} au maximum)`)),
+    h('progress', { id: 'ffmpeg-slots', max: String(f.limit), value: String(Math.min(f.active, f.limit)) }));
+}
+
 export async function render({ api, state, main, signal }) {
   const refresh = h('button', { type: 'button', class: 'btn', onclick: () => load() }, 'Actualiser');
-  const services = h('section', {}, h('h2', {}, 'Services'), loadingState());
-  const processing = h('section', {}, h('h2', {}, 'Traitements'), loadingState());
+  const checked = h('p', { class: 'help', 'aria-live': 'polite' });
+  const services = h('section', { 'aria-labelledby': 'h-services' }, h('h2', { id: 'h-services' }, 'Services'), loadingState());
+  const workers = h('section', { 'aria-labelledby': 'h-workers' }, h('h2', { id: 'h-workers' }, 'Workers'), loadingState());
+  const processing = h('section', { 'aria-labelledby': 'h-processing' }, h('h2', { id: 'h-processing' }, 'Traitements'), loadingState());
   const audit = state.me.is_admin ? h('section', { 'aria-labelledby': 'h-audit' }) : null;
-  replace(main, pageHeader('Activité', refresh), services, processing, audit);
+  replace(main, pageHeader('Activité', refresh), checked, services, workers, processing, audit);
+  let timer = null;
 
   async function load() {
-    const [ready, counts, failed] = await Promise.allSettled([
+    clearTimeout(timer);
+    const [ready, counts, failed, system, jobs] = await Promise.allSettled([
       api.ready(),
       Promise.all(['pending', 'processing', 'failed'].map((status) => api.searchAssets({ status, limit: 1 }, signal))),
       api.searchAssets({ status: 'failed', limit: 10, sort: 'newest' }, signal),
+      api.systemWorkers(signal),
+      api.jobs({ limit: 1 }, signal),
     ]);
     if (signal.aborted) return;
+    checked.textContent = `Vérifié le ${formatDate(new Date().toISOString())} · actualisation automatique toutes les ${REFRESH_MS / 1000} s.`;
     const degraded = counts.status === 'fulfilled' ? counts.value.some((r) => r.degraded) : undefined;
-    replace(services, h('h2', {}, 'Services'),
-      ready.status === 'fulfilled' ? serviceRows(ready.value, degraded) : errorState(ready.reason, { onRetry: load }),
-      h('p', { class: 'help' }, `Vérifié le ${formatDate(new Date().toISOString())}.`),
-      missingApi('Workers', 'l’état des workers (indexation, transcodage, synchronisation) n’est pas exposé par l’API.'));
+    replace(services, h('h2', { id: 'h-services' }, 'Services'),
+      ready.status === 'fulfilled' ? serviceRows(ready.value, degraded) : errorState(ready.reason, { onRetry: load, what: 'l’état des services' }));
 
-    const title = h('h2', {}, 'Traitements');
+    const wTitle = h('h2', { id: 'h-workers' }, 'Workers');
+    if (system.status === 'rejected') {
+      replace(workers, wTitle, errorState(system.reason, { onRetry: load, what: 'l’état des workers' }));
+    } else {
+      const summary = workerSummary(system.value);
+      replace(workers, wTitle,
+        workerTable(system.value),
+        summary.alerts.length ? h('ul', { class: 'notice-list', role: 'status' }, summary.alerts.map((a) => h('li', { class: 'notice notice-warn' }, a))) : null,
+        ffmpegMeter(system.value.ffmpeg),
+        h('h3', {}, 'Ingest et stockages'),
+        auxTable(system.value.services),
+        h('p', { class: 'help' }, 'Un worker envoie un signal toutes les 15 s. Les tâches en attente démarrent dès qu’un worker est libre ; une tâche abandonnée par un worker arrêté est reprise automatiquement.'));
+    }
+
+    const title = h('h2', { id: 'h-processing' }, 'Traitements');
     if (counts.status === 'rejected') { replace(processing, title, errorState(counts.reason, { onRetry: load })); }
     else {
       const [p, r, f] = counts.value.map((x) => x.total);
+      const jobCards = jobs.status === 'fulfilled'
+        ? h('div', { class: 'cards' },
+          card('Jobs en attente', jobs.value.counts.pending || 0, '#/jobs?status=pending'),
+          card('Jobs en cours', jobs.value.counts.processing || 0, '#/jobs?status=processing'),
+          card('Jobs en échec', jobs.value.counts.failed || 0, '#/jobs?status=failed'))
+        : errorState(jobs.reason, { onRetry: load, what: 'les jobs' });
       replace(processing, title,
+        h('h3', {}, 'Médias (indexation)'),
         h('div', { class: 'cards' },
           card('En attente', p, '#/library?status=pending'), card('En cours', r, '#/library?status=processing'),
           card('En échec', f, '#/library?status=failed')),
+        h('h3', {}, 'Jobs (vignettes, proxys, formats pivot)'),
+        jobCards,
         h('h3', {}, 'Derniers médias en échec'),
         failed.status === 'rejected' ? errorState(failed.reason, { onRetry: load })
           : failed.value.items.length ? h('ul', {}, failed.value.items.map((a) => h('li', {},
             h('a', { href: `#/assets/${a.id}` }, a.title), ` — ${mediaTypeLabel(a.mime_type)}, ${formatDate(a.created_at)}`)))
             : stateBox({ kind: 'empty', title: 'Aucun média en échec' }),
-        h('p', { class: 'help' }, 'Ouvrez la fiche d’un média en échec pour voir l’erreur et le relancer si vous en avez le droit.'),
-        missingApi('Dérivés en échec et files de tâches', 'la recherche ne filtre pas encore sur l’état des vignettes et proxys, et la taille des files n’est pas exposée.'));
+        h('p', { class: 'help' }, 'Ouvrez la fiche d’un média en échec pour voir l’erreur et le relancer ; un job en échec se relance depuis la page Jobs, si vous en avez le droit.'));
+    }
+    if (!signal.aborted) {
+      timer = setTimeout(function tick() {
+        if (signal.aborted) return;
+        if (document.hidden) { timer = setTimeout(tick, REFRESH_MS); return; }
+        load();
+      }, REFRESH_MS);
     }
   }
+  signal.addEventListener('abort', () => clearTimeout(timer));
 
   if (audit) renderAudit(api, audit, signal);
   await load();

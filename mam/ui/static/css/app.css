@@ -829,3 +829,12 @@ ol.steps li.ok { color: var(--ok, inherit); font-weight: 600; }
 details.advanced { margin: .5rem 0; padding: .4rem .7rem; border-left: 3px solid var(--border, var(--faint)); }
 details.advanced > summary { cursor: pointer; color: var(--muted); }
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 0 1rem; }
+
+/* Page Activité : workers, files de tâches, places FFmpeg */
+.notice-list { list-style: none; padding: 0; margin: .5rem 0; }
+.workers-table th[scope="row"] { font-weight: 600; }
+.workers-table th[scope="row"] .muted { font-weight: 400; font-size: .82rem; }
+.workers-table td .badge + .badge, .queue-counts + .badge { margin-left: .4rem; }
+.queue-counts { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ffmpeg-meter { display: grid; gap: .3rem; max-width: 32rem; margin: .75rem 0; }
+.ffmpeg-meter progress { height: .55rem; }

@@ -105,7 +105,7 @@ TAGS = [
     {"name": "storages", "description": "Stockages SMB/NFS : connexion, parcours, indexation en place, surveillance."},
     {"name": "send", "description": "« Send to » : envoi d'un média (format pivot) vers un stockage de playout (étiquette ply)."},
     {"name": "settings", "description": "Paramètres de l'application (format pivot)."},
-    {"name": "santé", "description": "Sondes de vivacité et de disponibilité."},
+    {"name": "santé", "description": "Sondes de vivacité et de disponibilité ; état des workers, des files de tâches et des places FFmpeg (page Activité)."},
 ]
 
 ROLE_TEXT = {"read": "permission `read`", "upload": "permission `upload`", "edit": "permission `edit`",

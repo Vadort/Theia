@@ -360,6 +360,7 @@ partage.
 | `mam:media:*` | jetons média (courts, hachés) |
 | `mam:login:*` | compteurs d'échecs de connexion |
 | `mam:*:heartbeat` | battements de cœur d'ingest et de storage-mounter |
+| `mam:worker:{service}:{instance}` | battement de cœur de chaque instance d'indexer, de transcoder et de search-sync (toutes les 15 s, expire après 60 s, retiré à l'arrêt propre) : fils, fils occupés, heure de démarrage ; identifiant aléatoire, sans nom d'hôte. Lu par `GET /system/workers` (page Activité) |
 
 - Persistance AOF (`appendonly yes`), sans éviction silencieuse (`noeviction`, `REDIS_MAXMEMORY`).
 - Pas de sauvegarde nécessaire : en cas de perte, le rattrapage depuis PostgreSQL remet en file ce qui était en

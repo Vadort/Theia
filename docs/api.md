@@ -48,6 +48,8 @@ curl -H "Authorization: Bearer $TOKEN" -F title="Mon clip" -F file=@clip.mp4 [-F
 
 `GET /health` : vivacité, 200 tant que le processus répond (aucune dépendance vérifiée).
 
+`GET /system/workers` (session ou token avec `read`) : état des traitements, affiché par la page Activité. Pour chaque worker (`indexer`, `transcoder`, `search-sync`) : `state` (`ok` : signal de moins de 45 s ; `late` : plus ancien ; `down` : aucune instance), `instances`, `threads`, `busy`, `last_seen_seconds` et ses files Redis (`pending`, `processing`, `failed`, `stale` = tâches en cours dont l'échéance est dépassée, `oldest_processing_seconds`) ; `services` : ingest et storage-mounter en ligne ou non ; `ffmpeg` : conteneurs en cours, limite configurée et maximum absolu (8). Lu dans Redis seulement, sans nom d'hôte ni configuration ; 503 si Redis ne répond pas. Tests : `tests/test_workers_status.py`.
+
 `GET /ready` : disponibilité. Vérifie PostgreSQL (`SELECT 1`), Redis (`PING`) et le stockage objet (accès au bucket ; un bucket absent est accepté, il est créé au premier import). Renvoie 200 `{"status": "ready", "checks": {...}}` ou 503 `not_ready` avec `"error"` pour chaque dépendance en échec. Le détail de l'erreur n'est que dans les logs. Délai de connexion : 5 s par dépendance.
 
 `GET /assets` : recherche limitée aux dossiers où l'on a le droit `read` (tout pour un administrateur connecté par session). Les filtres se combinent (ET).

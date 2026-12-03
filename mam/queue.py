@@ -197,6 +197,23 @@ class TaskQueue:
         pending, processing, _, failed = self._keys(name)
         return {"pending": self.r.llen(pending), "processing": self.r.llen(processing), "failed": self.r.llen(failed)}
 
+    def overview(self, name: str, now: float | None = None) -> dict:
+        """État d'une file pour la page Activité : tâches en attente, en cours, abandonnées, en cours dont l'échéance
+        de visibilité est dépassée (worker arrêté ou bloqué) et ancienneté de la plus vieille tâche en cours (s).
+        Même calcul que le collecteur Prometheus (mam.metrics), en une seule aller-retour Redis."""
+        now = time.time() if now is None else now
+        pending, processing, deadlines, failed = self._keys(name)
+        pipe = self.r.pipeline()
+        pipe.llen(pending)
+        pipe.llen(processing)
+        pipe.llen(failed)
+        pipe.hvals(deadlines)
+        n_pending, n_processing, n_failed, values = pipe.execute()
+        values = [float(d) for d in values]
+        return {"pending": int(n_pending), "processing": int(n_processing), "failed": int(n_failed),
+                "stale": sum(1 for d in values if d < now),
+                "oldest_processing_seconds": round(max([now - (d - self.visibility_timeout) for d in values] or [0.0]), 1)}
+
 
 @lru_cache
 def get_queue() -> TaskQueue:
