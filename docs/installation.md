@@ -435,6 +435,9 @@ Détails : [README, « Stockages SMB/NFS »](../README.md#stockages-smbnfs).
 - **Point à configurer à la main** : il n'existe **pas de watch folder sur un simple dossier local** de l'hôte.
   Pour en obtenir un, partager ce dossier en SMB ou NFS et le déclarer comme stockage. En production, aucun disque
   local partagé n'est supposé.
+- **ID des assets** : chaque média reçoit à sa création un ID de 6 caractères (A-Z, 0-9, ex. `K8M3QZ`), unique,
+  affiché « ID » dans la fiche, la bibliothèque et la page Jobs ; le taper dans la recherche (casse indifférente)
+  retrouve le média. Après une mise à jour qui l'introduit (migration 0029), lancer `python -m mam.cli reindex`.
 - **Recherche** : par l'API uniquement (Elasticsearch, analyse française, préfixe, accents et casse ignorés),
   avec repli automatique en SQL si Elasticsearch est indisponible. Pour reconstruire l'index :
   `python -m mam.cli reindex` (§ 6). Une réparation nocturne `--repair` est conseillée (§ 14).

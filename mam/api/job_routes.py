@@ -28,7 +28,7 @@ router = APIRouter(tags=["jobs"])
 
 class JobAsset(BaseModel):
     id: uuid.UUID
-    code: str
+    code: str = Field(description="ID court de l'asset : 6 caractères A-Z et 0-9")
     title: str
     mime_type: str
     folder_id: uuid.UUID | None

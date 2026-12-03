@@ -134,10 +134,10 @@ les règles d'accès.
 | Interface web | fichiers statiques sous `/ui` (JavaScript sans framework, CSP stricte) |
 | Authentification | sessions révocables (expiration, inactivité), tokens d'API (hachés, expiration, permissions), limitation des échecs de connexion, page de première configuration (`/setup`) tant qu'aucun administrateur n'existe ; comptes de l'annuaire AD/LDAP : mot de passe vérifié par l'annuaire (bind chiffré), jamais stocké ; annuaire injoignable → 503, comptes locaux toujours utilisables |
 | Autorisations | droits par dossier (Interdit / Lecture seule / Modification, hérités, avec exceptions), groupes, rôles ; contrôlés **côté serveur** à chaque requête |
-| Import | réception des fichiers (`POST /assets`), dépôt dans MinIO, création de l'asset et de la tâche d'indexation |
+| Import | réception des fichiers (`POST /assets`), dépôt dans MinIO, création de l'asset (avec son ID court de 6 caractères) et de la tâche d'indexation |
 | Consultation | fiches, métadonnées personnalisées, versions, dossiers, glisser-déposer, jobs, activité |
 | Médias | vignettes, proxys, pivots et originaux servis **par l'API seulement**, après contrôle des droits ; jeton média court pour les balises `<video>` et `<img>` ; lecture par plages (`Range`) |
-| Recherche | requêtes Elasticsearch filtrées par les dossiers lisibles ; **repli automatique en SQL** si Elasticsearch est indisponible |
+| Recherche | requêtes Elasticsearch filtrées par les dossiers lisibles (titre, nom de fichier, métadonnées, ID de l'asset) ; **repli automatique en SQL** si Elasticsearch est indisponible |
 | Pilotage | déclaration des stockages (transmis à storage-mounter), sources d'ingest (SRT, MXL : domaines et flux, lecture seule ; domaine par défaut et domaine de chaque enregistrement, page MXL bêta), Paramètres (format pivot), relances de jobs, envois Send to, annuaire AD/LDAP (configuration, mot de passe du compte de service chiffré avec `MAM_SECRET_KEY`, test de connexion, demande de synchronisation) |
 | Audit | connexions, changements de droits, dépôts, suppressions, accès refusés, téléchargements |
 | Santé | `/health` (processus vivant), `/ready` (PostgreSQL, Redis et MinIO joignables, sinon 503 avec le détail) |
@@ -271,7 +271,7 @@ petit service à l'API très étroite, plutôt que donné au transcoder, qui man
 | Étape | Détail |
 |---|---|
 | Relais (outbox) | chaque modification d'un asset écrit, dans la même transaction, une ligne dans une table outbox de PostgreSQL ; le relais la lit par lots (`SYNC_BATCH_SIZE`, toutes les `SYNC_POLL_INTERVAL_SECONDS`) et la place dans la file `search`. Aucun changement ne se perd, même si Redis ou Elasticsearch sont arrêtés |
-| Synchronisation | chaque tâche **relit l'asset** dans PostgreSQL : présent → document indexé (nom, titre, description, type, tags, dates, durée, dimensions, dossier) ; absent → document supprimé. Rejouer une tâche est sans risque |
+| Synchronisation | chaque tâche **relit l'asset** dans PostgreSQL : présent → document indexé (ID, nom, titre, description, type, tags, dates, durée, dimensions, dossier) ; absent → document supprimé. Rejouer une tâche est sans risque |
 | Démarrage | crée l'index et ses mappings (analyse française, préfixes) s'ils n'existent pas ; redémarre si Elasticsearch est injoignable |
 
 **Principe** : PostgreSQL est la source de vérité, et Elasticsearch n'est qu'un **index reconstructible**. En cas
@@ -381,7 +381,7 @@ partage.
 **Rôle** : **moteur de recherche** des médias (les logs sont dans Loki).
 
 - Index des assets derrière l'alias `ES_INDEX_ALIAS`, avec mappings et analyseurs explicites (français, préfixe
-  sur le titre et le nom de fichier, accents et casse ignorés).
+  sur le titre et le nom de fichier, accents et casse ignorés ; ID de l'asset en égalité exacte).
 - Alimenté uniquement par search-sync, interrogé uniquement par l'API, jamais directement par le navigateur.
 - Reconstructible depuis PostgreSQL : pas de sauvegarde.
 - ⚠ Seuils de disque : à 90 %, il n'alloue plus de nouveaux index ; à 95 %, il passe ses index **en lecture
