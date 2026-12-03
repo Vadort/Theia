@@ -146,7 +146,7 @@ function renderHeader(activeNav) {
     navigate('/login', { bye: '1' });
   }, title: 'Se déconnecter' }, icon('logout'), h('span', { class: 'account-label' }, 'Se déconnecter'));
   // Recherche disponible sur toutes les pages (touche « / ») : ouvre les résultats dans « Médias ».
-  const query = h('input', { type: 'search', name: 'q', id: 'global-search', placeholder: 'Rechercher un média (titre, nom de fichier)…',
+  const query = h('input', { type: 'search', name: 'q', id: 'global-search', placeholder: 'Rechercher un média (titre, nom de fichier, ID)…',
     'aria-label': 'Rechercher un média (raccourci : /)', autocomplete: 'off' });
   const search = h('form', { role: 'search', class: 'global-search', 'aria-label': 'Recherche' }, icon('search'), query,
     h('kbd', { 'aria-hidden': 'true' }, '/'), h('button', { type: 'submit', class: 'btn' }, 'Rechercher'));

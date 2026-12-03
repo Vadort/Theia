@@ -177,7 +177,7 @@ curl -H "Authorization: Bearer $TOKEN" -F title="Mon clip" -F file=@clip.mp4 [-F
 
 | Paramètre | Effet |
 |---|---|
-| `q` | texte libre sur le titre (poids ×3) et le nom de fichier : début de mot, voir ci-dessous |
+| `q` | texte libre sur le titre (poids ×3) et le nom de fichier : début de mot, voir ci-dessous ; aussi l'**ID** de l'asset (6 caractères, voir « ID des assets ») |
 | `title` / `filename` | même recherche, limitée au titre / au nom de fichier |
 | `type` | type MIME exact (`video/mp4`) ou famille (`video`) |
 | `status` | `pending`, `processing`, `indexed` ou `failed` |
@@ -197,7 +197,9 @@ curl -H "Authorization: Bearer $TOKEN" -F title="Mon clip" -F file=@clip.mp4 [-F
 | Tous les mots sont requis ; un mot peut être dans le titre, le suivant dans le nom de fichier | `ordre comité` ; `réunion xyz` ne trouve rien |
 | Les mots entiers gardent la racinisation française | `vidéo` trouve « Les vidéos de l'été » |
 
-Index Elasticsearch : sous-champs `title.prefix` / `filename.prefix` (n-grammes de début de mot, 1 à 30 caractères, à l'indexation seulement) et `title.sort` / `filename.sort` (nom normalisé, pour le bonus « commence par »). `MAPPING_VERSION = 3` (métadonnées descriptives ; 2 : recherche par préfixe) : **après la mise à jour, lancer `python -m mam.cli reindex`** (reconstruction sans interruption ; d'ici là, l'ancien index sert les recherches avec l'ancien comportement et search-sync journalise `search_index_outdated`). Correctif inclus : les noms de fichiers accentués n'étaient pas découpés correctement (`réunion` donnait `r` + `union`).
+**ID des assets** (testé : `tests/test_asset_code.py`, contre Elasticsearch et PostgreSQL réels) : chaque asset reçoit à sa création un ID de **6 caractères, lettres majuscules A-Z et chiffres 0-9** (ex. `K8M3QZ`), unique, tiré au hasard (36⁶ ≈ 2,2 milliards de valeurs, ne révèle ni l'ordre ni le nombre d'assets) et jamais modifié ensuite, quel que soit le chemin de création (dépôt, watchfolder, stockage SMB/NFS, ingest SRT/MXL). Colonne `assets.code` (contrainte d'unicité, migration 0029 : les assets existants reçoivent un ID), champ `code` des réponses de l'API, affiché « ID » dans la fiche, la bibliothèque, l'explorateur et la page Jobs. Recherche : quand `q` a exactement la forme d'un ID (`k8m3qz`, `K8M3QZ`, espaces autour ignorés), l'asset portant cet ID est trouvé et **classé en tête**, en plus des noms correspondants ; un ID partiel ne trouve pas l'asset par son ID. Repli SQL : même résultat, sans classement en tête. Les droits s'appliquent : connaître l'ID d'un asset d'un dossier **Interdit** ne permet ni de le trouver ni de l'ouvrir.
+
+Index Elasticsearch : sous-champs `title.prefix` / `filename.prefix` (n-grammes de début de mot, 1 à 30 caractères, à l'indexation seulement) et `title.sort` / `filename.sort` (nom normalisé, pour le bonus « commence par »). `MAPPING_VERSION = 4` (ID des assets ; 3 : métadonnées descriptives ; 2 : recherche par préfixe) : **après la mise à jour, lancer `python -m mam.cli reindex`** (reconstruction sans interruption ; d'ici là, l'ancien index sert les recherches avec l'ancien comportement et search-sync journalise `search_index_outdated`). Correctif inclus : les noms de fichiers accentués n'étaient pas découpés correctement (`réunion` donnait `r` + `union`). Passage à la v4 : au démarrage, le champ `code` est ajouté à l'ancien index (ajout seulement) pour que les mises à jour ne soient pas refusées ; la recherche par ID des assets existants n'est complète qu'après `reindex`.
 
 En mode dégradé (repli SQL), chaque mot est cherché n'importe où dans le titre ou le nom de fichier (sous-chaîne), casse et accents indifférents sous PostgreSQL, sans racinisation ni classement par pertinence. Une saisie sans aucun mot (`%`, `_`) est cherchée littéralement.
 

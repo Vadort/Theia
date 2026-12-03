@@ -21,7 +21,8 @@ log = logging.getLogger("mam.search.index")
 
 # 2 : recherche par début de mot (sous-champs *.prefix, *.sort) ; découpage Unicode des noms de fichiers.
 # 3 : métadonnées descriptives (champs TV standards, champs ajoutés dans meta_text / meta_kv).
-MAPPING_VERSION = 3
+# 4 : ID court de l'asset (code), recherché en égalité exacte casse indifférente.
+MAPPING_VERSION = 4
 
 # Analyse adaptée au français : élisions (l', d'…), minuscules, accents, mots vides, racinisation légère.
 SETTINGS = {
@@ -58,6 +59,7 @@ MAPPINGS = {
     "dynamic": "strict",  # tout champ non déclaré est refusé
     "properties": {
         "id": {"type": "keyword"},
+        "code": {"type": "keyword", "normalizer": "lower_ascii"},   # ID court : « ab12cd » trouve « AB12CD »
         "title": {"type": "text", "analyzer": "fr_text",
                   "fields": {"sort": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256},
                              "prefix": {"type": "text", "analyzer": "name_prefix", "search_analyzer": "name_prefix_search"}}},
@@ -112,6 +114,7 @@ def build_document(asset: Asset, folder: Folder | None, defs: list[FieldDef] | N
     video = next((s for s in meta.get("streams", []) if s.get("codec_type") == "video"), {})
     return {
         "id": str(asset.id),
+        "code": asset.code,
         "title": asset.title,
         "filename": asset.filename,
         "mime_type": asset.mime_type,
@@ -165,6 +168,11 @@ class SearchIndex:
             outdated = [n for n in self.client.indices.get_alias(name=self.alias)
                         if not n.startswith(f"{self.alias}-v{MAPPING_VERSION}")]
             if outdated:
+                # Champs ajoutés depuis (ex. « code » en v4) : déclarés sur l'ancien index pour que les mises à jour
+                # ne soient pas refusées par le mapping strict avant la reconstruction. Refusé (400) si un champ
+                # existant a changé : seule la reconstruction corrige alors.
+                self.client.options(ignore_status=400).indices.put_mapping(
+                    index=self.alias, properties=MAPPINGS["properties"])
                 log.warning("index de recherche d'une version antérieure : la recherche fonctionne avec l'ancien comportement",
                             extra={"event": "search_index_outdated", "action": "lancer « python -m mam.cli reindex »", "event": "search_index_outdated", "indices": outdated, "mapping_version": MAPPING_VERSION})
             return

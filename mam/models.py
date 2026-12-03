@@ -1,14 +1,27 @@
 """Modèle de données Asset."""
 import enum
+import re
+import secrets
+import string
 import uuid
 from datetime import datetime
 
 from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Integer, SmallInteger, String, Text,
                         Index, UniqueConstraint, event, func)
-from sqlalchemy import event, text
+from sqlalchemy import event, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from mam.db import Base
+
+
+ASSET_CODE_ALPHABET = string.ascii_uppercase + string.digits   # 36 caractères : 36⁶ ≈ 2,2 milliards d'ID
+ASSET_CODE_LENGTH = 6
+ASSET_CODE_RE = re.compile(rf"[A-Z0-9]{{{ASSET_CODE_LENGTH}}}")
+
+
+def new_asset_code() -> str:
+    """ID court aléatoire (secrets : imprévisible, ne révèle ni l'ordre ni le nombre d'assets)."""
+    return "".join(secrets.choice(ASSET_CODE_ALPHABET) for _ in range(ASSET_CODE_LENGTH))
 
 
 class AssetStatus(str, enum.Enum):
@@ -22,6 +35,9 @@ class Asset(Base):
     __tablename__ = "assets"
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    # Identifiant court lisible (« ID » dans l'interface) : 6 caractères A-Z et 0-9, unique, attribué à la création
+    # (voir _assign_asset_code) et jamais modifié. Recherchable par `q` (casse indifférente).
+    code: Mapped[str] = mapped_column(String(ASSET_CODE_LENGTH), unique=True)
     title: Mapped[str] = mapped_column(String(255), index=True)
     filename: Mapped[str] = mapped_column(String(255), index=True)
     mime_type: Mapped[str] = mapped_column(String(127), index=True)
@@ -88,6 +104,22 @@ class DerivativeKind(str, enum.Enum):
     THUMBNAIL = "thumbnail"
     PROXY = "proxy"
     PIVOT = "pivot"           # format pivot (mezzanine) choisi dans les paramètres
+
+
+@event.listens_for(Asset, "before_insert")
+def _assign_asset_code(mapper, connection, asset: Asset) -> None:  # noqa: ARG001
+    """Attribue un ID court libre à tout nouvel asset, quel que soit le chemin de création (dépôt, watchfolder,
+    stockage, ingest). Tirage vérifié dans la base (collision très improbable : 36⁶ possibilités) ; la contrainte
+    d'unicité reste la garantie finale entre deux créations simultanées."""
+    if asset.code:
+        return
+    table = mapper.local_table
+    for _ in range(20):
+        candidate = new_asset_code()
+        if connection.execute(select(table.c.id).where(table.c.code == candidate).limit(1)).first() is None:
+            asset.code = candidate
+            return
+    raise RuntimeError("aucun ID d'asset libre après 20 tirages")
 
 
 class DerivativeStatus(str, enum.Enum):

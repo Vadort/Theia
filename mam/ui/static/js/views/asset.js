@@ -321,6 +321,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     const audio = (meta.streams || []).find((s) => s.codec_type === 'audio') || {};
 
     const techInfo = h('dl', { class: 'meta' },
+      ...pair('ID', h('span', { class: 'mono asset-code' }, asset.code)),
       ...pair('Nom du fichier', h('span', { class: 'mono' }, asset.filename)),
       ...pair('Type MIME', asset.mime_type),
       ...pair('Type détecté', meta.detected_kind ? `${meta.detected_kind}${meta.type_mismatch ? ' (différent du type déclaré)' : ''}` : '—'),

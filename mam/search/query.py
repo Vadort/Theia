@@ -14,6 +14,11 @@ Comportement de la recherche texte (`q`, `title`, `filename`), identique pour le
   séparent les mots ;
 - `q` cherche dans le titre et le nom de fichier (un mot peut être dans l'un, le suivant dans l'autre).
 
+ID court de l'asset (`code`, 6 caractères A-Z et 0-9) : quand `q` a exactement cette forme (« ab12cd », « AB12CD »,
+espaces autour ignorés), l'asset portant cet ID est trouvé et classé en tête, en plus des noms correspondants ;
+égalité exacte (un ID partiel ne trouve pas l'asset par son ID). Repli SQL : même résultat, sans classement en tête ;
+droits inchangés.
+
 Métadonnées descriptives (mam.metadata_fields) : `q` cherche aussi, en mots entiers racinisés, dans la description,
 les mots-clés, l'émission, l'auteur, le lieu, les droits et le texte des champs ajoutés (classement moindre que
 le titre). Filtres exacts, casse et accents indifférents : `tag` (un mot-clé), `programme`, `author`, `location`,
@@ -33,10 +38,10 @@ from typing import Literal
 
 from datetime import date
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
-from mam.models import Asset, AssetStatus
+from mam.models import ASSET_CODE_RE, Asset, AssetStatus
 from mam.search.index import SearchIndex
 
 log = logging.getLogger("mam.search.query")
@@ -95,6 +100,13 @@ def words(text: str | None) -> list[str]:
     return re.findall(r"[^\W_]+", fold(text or ""))
 
 
+def as_asset_code(text: str | None) -> str | None:
+    """Saisie ayant la forme d'un ID court d'asset (6 lettres ou chiffres, casse et espaces autour indifférents) :
+    l'ID en majuscules, sinon None."""
+    candidate = (text or "").strip().upper()
+    return candidate if ASSET_CODE_RE.fullmatch(candidate) else None
+
+
 # --- Elasticsearch ------------------------------------------------------------------------------
 
 def _text_query(text: str, prefix_fields: list[str], word_fields: list[str], sort_fields: list[tuple[str, float]]) -> tuple[dict, list[dict]]:
@@ -138,12 +150,15 @@ def _meta_filters(p: SearchParams) -> list[dict]:
 def build_es_query(p: SearchParams, readable: set[uuid.UUID] | None) -> dict:
     """Corps de requête. `readable` = dossiers lisibles ; None = aucun filtre (admin en session)."""
     must, filters, should = [], [], []
-    for text, prefix_fields, word_fields, sort_fields in (
-            (p.q, ["title.prefix^3", "filename.prefix"], ["title^3", "filename", *META_WORD_FIELDS], [("title.sort", 10.0), ("filename.sort", 4.0)]),
-            (p.title, ["title.prefix"], ["title"], [("title.sort", 10.0)]),
-            (p.filename, ["filename.prefix"], ["filename"], [("filename.sort", 10.0)])):
+    for text, prefix_fields, word_fields, sort_fields, with_code in (
+            (p.q, ["title.prefix^3", "filename.prefix"], ["title^3", "filename", *META_WORD_FIELDS], [("title.sort", 10.0), ("filename.sort", 4.0)], True),
+            (p.title, ["title.prefix"], ["title"], [("title.sort", 10.0)], False),
+            (p.filename, ["filename.prefix"], ["filename"], [("filename.sort", 10.0)], False)):
         if text and text.strip():
             required, boosts = _text_query(text.strip(), prefix_fields, word_fields, sort_fields)
+            code = as_asset_code(text) if with_code else None
+            if code:   # ID court saisi : l'asset portant cet ID, classé en tête, en plus des noms correspondants
+                required["bool"]["should"].append({"term": {"code": {"value": code, "boost": 100.0}}})
             must.append(required)
             should += boosts
     if p.type:
@@ -191,13 +206,14 @@ def _sql_filters(p: SearchParams, readable: set[uuid.UUID] | None, dialect: str 
         conds.append(Asset.folder_id == p.folder_id)
     title, filename = _folded(Asset.title, dialect), _folded(Asset.filename, dialect)
     meta = tuple(_folded(Asset.fields[k].as_string(), dialect) for k in p.text_keys)
-    for raw, columns in ((p.q, (title, filename, *meta)), (p.title, (title,)), (p.filename, (filename,))):
+    for raw, columns, with_code in ((p.q, (title, filename, *meta), True), (p.title, (title,), False), (p.filename, (filename,), False)):
         if not raw or not raw.strip():
             continue
         # Chaque mot doit figurer dans l'une des colonnes. Saisie sans aucun mot (« % », « _ ») : recherche
         # littérale échappée, jamais un joker qui renverrait tout.
-        for term in words(raw) or [fold(raw)]:
-            conds.append(or_(*(c.contains(term, autoescape=True) for c in columns)))
+        by_words = and_(*(or_(*(c.contains(term, autoescape=True) for c in columns)) for term in words(raw) or [fold(raw)]))
+        code = as_asset_code(raw) if with_code else None
+        conds.append(or_(Asset.code == code, by_words) if code else by_words)
     if p.type:
         t = p.type.lower()
         conds.append(Asset.mime_type == t if "/" in t else Asset.mime_type.startswith(f"{t}/", autoescape=True))

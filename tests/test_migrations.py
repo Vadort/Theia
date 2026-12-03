@@ -1,5 +1,6 @@
 """Tests de migration sur un vrai PostgreSQL (ignorés si TEST_DATABASE_URL absent)."""
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -110,4 +111,28 @@ def test_0026_existing_accounts_keep_their_identifier(alembic_cfg):
     command.downgrade(alembic_cfg, "0025")
     with engine.connect() as conn:
         assert sorted(conn.execute(text("SELECT email FROM users")).scalars()) == ["Chef@Example.org", "regie"]
+    engine.dispose()
+
+
+def test_0029_existing_assets_get_a_unique_code(alembic_cfg):
+    """Les assets existants reçoivent un ID de 6 caractères A-Z/0-9, distincts ; une insertion SQL directe en reçoit
+    un aussi (valeur par défaut PostgreSQL) ; un doublon est refusé ; le retour arrière retire la colonne."""
+    command.upgrade(alembic_cfg, "0028")
+    engine = create_engine(URL)
+    with engine.begin() as conn:
+        for i in range(50):
+            conn.execute(text("INSERT INTO assets (id, title, filename, mime_type, size_bytes, storage_key) "
+                              "VALUES (gen_random_uuid(), 't', 'f.mp4', 'video/mp4', 1, :k)"), {"k": f"k{i}"})
+    command.upgrade(alembic_cfg, "0029")
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO assets (id, title, filename, mime_type, size_bytes, storage_key) "
+                          "VALUES (gen_random_uuid(), 't', 'f.mp4', 'video/mp4', 1, 'direct')"))
+        codes = list(conn.execute(text("SELECT code FROM assets")).scalars())
+        assert len(codes) == 51 == len(set(codes)) and all(re.fullmatch(r"[A-Z0-9]{6}", c) for c in codes)
+        with pytest.raises(Exception):
+            with conn.begin_nested():
+                conn.execute(text("INSERT INTO assets (id, code, title, filename, mime_type, size_bytes, storage_key) "
+                                  "VALUES (gen_random_uuid(), :c, 't', 'f.mp4', 'video/mp4', 1, 'dup')"), {"c": codes[0]})
+    command.downgrade(alembic_cfg, "0028")
+    assert "code" not in {c["name"] for c in inspect(engine).get_columns("assets")}
     engine.dispose()

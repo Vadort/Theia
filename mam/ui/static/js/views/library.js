@@ -164,7 +164,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     buildTree(state.folders).map(node)));
 
   // --- Recherche et filtres (une ligne) ---
-  const q = h('input', { type: 'search', name: 'q', id: 'flt-q', value: params.q || '', placeholder: 'Titre, nom de fichier, premiers mots…',
+  const q = h('input', { type: 'search', name: 'q', id: 'flt-q', value: params.q || '', placeholder: 'Titre, nom de fichier, premiers mots, ID…',
     'aria-describedby': 'flt-help', autocomplete: 'off' });
   const fieldDefs = await api.metadataFields(signal).catch(() => []);    // filtre « autre champ » (repli : aucun)
   const custom = fieldDefs.filter((f) => !f.builtin);
@@ -302,6 +302,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         h('a', { class: 'btn btn-primary', href: `#/assets/${a.id}` }, icon('open'), 'Ouvrir la fiche'),
         token ? h('a', { class: 'btn', href: mediaUrl(a.id, 'original', token), download: a.filename }, icon('download'), 'Original') : null),
       h('dl', { class: 'meta' },
+        ...pair('ID', h('span', { class: 'mono asset-code' }, a.code)),
         ...pair('Statut', statusBadge(a.status)),
         ...pair('Type', mediaTypeLabel(a.mime_type)),
         ...pair('Durée', formatDuration(a.duration_seconds)),
@@ -537,7 +538,7 @@ function listView(items, decorate = (el) => el, token = null, sel = null) {
     h('tbody', {}, items.map((a, i) => decorate(h('tr', { 'data-asset': a.id, 'aria-label': `${a.title}, ${statusLabel(a.status)}` },
       checkCell(sel, a),
       h('td', {}, h('div', { class: 'media-title' }, thumbFor(a, token),
-        h('div', { class: 'truncate' }, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono truncate' }, a.filename)))),
+        h('div', { class: 'truncate' }, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono truncate' }, a.code ? `${a.code} · ${a.filename}` : a.filename)))),
       h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status)),
       h('td', { class: 'num' }, formatClock(a.duration_seconds)), h('td', { class: 'num' }, formatBytes(a.size_bytes)),
       h('td', { class: 'num' }, formatDate(a.created_at))), a, i)))));
@@ -560,7 +561,7 @@ function gridView(items, token = null, decorate = (el) => el, sel = null) {
       sel ? h('span', { class: 'tile-check' }, checkCell(sel, a, 'span')) : null,
       thumb,
       h('a', { class: 'tile-title', href: `#/assets/${a.id}` }, a.title),
-      h('span', { class: 'tile-meta' }, h('span', {}, `${type} · ${formatBytes(a.size_bytes)}`), statusBadge(a.status)))), a, i);
+      h('span', { class: 'tile-meta' }, h('span', {}, `${a.code ? `${a.code} · ` : ''}${type} · ${formatBytes(a.size_bytes)}`), statusBadge(a.status)))), a, i);
   }));
 }
 

@@ -11,6 +11,7 @@ class AssetOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    code: str = Field(description="ID court de l'asset : 6 caractères A-Z et 0-9, unique, recherchable par `q`")
     title: str
     filename: str
     mime_type: str

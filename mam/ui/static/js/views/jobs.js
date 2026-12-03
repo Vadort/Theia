@@ -174,7 +174,7 @@ export async function render({ api, params, main, signal, navigate }) {
       ? errorNode(job.error) : h('span', { class: 'job-error' }, job.error);
     const tr = h('tr', { class: `job-row is-${job.status}`, tabindex: '0', 'data-job': job.id,
       'aria-label': `${KIND_LABELS[job.kind]} de « ${job.asset.title} », ${statusLabel(job.status)}. Touche Menu ou Maj+F10 pour les actions.` },
-      h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title)),
+      h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title), job.asset.code ? h('div', { class: 'muted mono' }, job.asset.code) : null),
       h('td', {}, KIND_LABELS[job.kind], job.decision ? h('div', { class: `decision-chip ${job.decision.outcome === 'conform' ? 'is-conform' : 'is-convert'}`, title: decisionLabel(job.decision) }, decisionNode(job.decision)) : null, encoderNode(job.encoder)),
       h('td', {}, statusBadge(job.status)),
       h('td', {}, progress),

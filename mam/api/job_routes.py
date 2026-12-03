@@ -28,6 +28,7 @@ router = APIRouter(tags=["jobs"])
 
 class JobAsset(BaseModel):
     id: uuid.UUID
+    code: str
     title: str
     mime_type: str
     folder_id: uuid.UUID | None
@@ -72,7 +73,7 @@ def _rights_lookup(db: Session, principal: Principal):
 def _job_out(d: Derivative, a: Asset, rights) -> JobOut:
     return JobOut(id=d.id, kind=d.kind, status=d.status, progress=d.progress, attempts=d.attempts, error=d.error,
                   format=d.format, created_at=d.created_at, updated_at=d.updated_at, decision=d.decision, encoder=d.encoder,
-                  asset=JobAsset(id=a.id, title=a.title, mime_type=a.mime_type, folder_id=a.folder_id),
+                  asset=JobAsset(id=a.id, code=a.code, title=a.title, mime_type=a.mime_type, folder_id=a.folder_id),
                   can_retry=d.status is DerivativeStatus.FAILED and Right.EDIT in rights(a.folder_id),
                   can_delete=d.status is not DerivativeStatus.PROCESSING and Right.DELETE in rights(a.folder_id))
 

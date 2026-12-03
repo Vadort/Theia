@@ -135,7 +135,7 @@ def search_assets(
     db: Annotated[Session, Depends(get_db)],
     principal: Annotated[Principal, Depends(require_scope("read"))],
     index: Annotated[SearchIndex | None, Depends(get_search_backend)],
-    q: Annotated[str | None, Query(max_length=255, description="texte libre (titre, nom de fichier et métadonnées descriptives)")] = None,
+    q: Annotated[str | None, Query(max_length=255, description="texte libre (titre, nom de fichier, métadonnées descriptives ; ID court de 6 caractères en égalité exacte)")] = None,
     title: Annotated[str | None, Query(max_length=255, description="mots du titre")] = None,
     filename: Annotated[str | None, Query(max_length=255, description="mots du nom de fichier")] = None,
     type: Annotated[str | None, Query(max_length=127, description="type MIME exact (video/mp4) ou famille (video)")] = None,
