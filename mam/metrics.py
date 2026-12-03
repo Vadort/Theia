@@ -184,6 +184,12 @@ class StateCollector:
             log.warning("métriques d'état incomplètes : Redis injoignable (files et places FFmpeg non mesurées)", exc_info=True, extra={"event": "metrics_redis_unreachable", "action": "si le message se répète : vérifier le service Redis"})
             up.add_metric(["redis"], 0)
         try:
+            from mam import mxl_metrics
+            out += mxl_metrics.collect(self.r, now)
+        except Exception:
+            log.warning("indicateurs MXL non calculés (domaines illisibles ou Redis injoignable)", exc_info=True,
+                        extra={"event": "metrics_mxl_failed", "action": "si le message se répète : vérifier la page MXL et Redis"})
+        try:
             out += self._postgres(now)
             up.add_metric(["postgres"], 1)
         except Exception:

@@ -153,7 +153,17 @@ DESCRIPTIONS = {
     "Réceptions en cours": "Flux SRT en cours de réception par le service d'ingest.",
     "Réceptions terminées par raison": "Fins de réception sur la dernière heure, par raison (fin du flux, limite de durée ou de taille, arrêt…).",
     "Finalisations par issue": "Envois des enregistrements vers la médiathèque sur la dernière heure (completed, retry, failed).",
-    "Logs de l'ingest": "Avertissements et erreurs du service d'ingest (réception, finalisation, espace disque).",
+    "Logs de l'ingest": "Avertissements et erreurs du service d'ingest (réception SRT et MXL, finalisation, espace disque, lectures en direct MXL).",
+    "Flux MXL actifs": "Flux MXL dont l'écrivain (application MXL) écrit normalement.",
+    "Flux MXL interrompus": "Flux dont l'écrivain est présent mais n'écrit plus depuis plus de 3 s (application bloquée ou source coupée) ; 0 attendu.",
+    "Flux MXL arrêtés": "Flux présents dans les domaines sans écrivain (application MXL arrêtée) ; normal hors exploitation.",
+    "Aperçus MXL en direct": "Lectures « Regarder en direct » ouvertes (2 au plus en même temps) ; chacune encode un aperçu léger.",
+    "Âge des mesures MXL": "Ancienneté des dernières mesures publiées par le service d'ingest (toutes les 5 s) ; au-delà de 30 s, le service d'ingest ne mesure plus.",
+    "Flux MXL par état": "Évolution du nombre de flux MXL actifs, interrompus et arrêtés.",
+    "Débit des flux MXL": "Débit non compressé mesuré de chaque flux qui a un écrivain (rythme des grains × taille d'un grain).",
+    "Écart de cadence MXL": "Écart entre la cadence mesurée et la cadence nominale du flux ; au-delà de ±2 %, écrivain en retard ou horloge de la source décalée.",
+    "Latence des flux MXL": "Délai entre l'écriture d'un grain et le moment où il peut être lu (borne haute donnée par mxl-info).",
+    "Âge de la dernière écriture MXL": "Temps écoulé depuis la dernière écriture d'un flux vidéo au moment du relevé ; au-delà de 3 s, le flux est interrompu.",
     # Files
     "En attente": "Tâches en attente d'un worker, par file.",
     "En cours": "Tâches prises par un worker, par file.",
@@ -741,10 +751,12 @@ def indexing() -> dict:
 
 
 def ingest() -> dict:
-    b = Board("mam-ingest", "Theia — Ingest", "Enregistrements des flux SRT, proxys en direct, service d'enregistrement.")
-    b.text("**Watchfolder** : non implémenté dans Theia (aucune métrique). **Service d'ingest SRT** : une instance sur le "
-           "nœud média ; les panneaux du service (réceptions en cours, octets reçus, finalisations) se remplissent à chaque "
-           "réception, ceux issus de la base (enregistrements, proxys en direct) reflètent l'historique.", h=3)
+    b = Board("mam-ingest", "Theia — Ingest", "Enregistrements des flux SRT et MXL, proxys en direct, flux MXL du serveur, "
+              "service d'enregistrement.")
+    b.text("**Service d'ingest** : une instance sur le nœud média ; les panneaux du service (réceptions en cours, octets "
+           "reçus, finalisations) se remplissent à chaque réception, ceux issus de la base (enregistrements, proxys en direct) "
+           "reflètent l'historique. **MXL** : flux en mémoire partagée de ce serveur, mesurés toutes les 5 s par le service "
+           "d'ingest (section vide si MXL n'est pas activé). Les stockages SMB/NFS surveillés sont dans « Indexation ».", h=3)
     b.row("Enregistrements (base de données)")
     b.add(ts("Enregistrements par statut", [target(f'max by (status) (mam_ingest_recordings{{{NS}}})', "{{status}}")], "short"), 12, 7)
     b.add(ts("Proxys en direct par état", [target(f'max by (status) (mam_live_proxies{{{NS}}})', "{{status}}")], "short"), 12, 7)
@@ -759,8 +771,41 @@ def ingest() -> dict:
              "short", zero=True), 12, 7)
     b.add(ts("Finalisations par issue", [target(f'sum by (outcome) (increase(mam_ingest_finalize_total{{{NS}}}[1h]))', "{{outcome}}")], "short",
              zero=True), 12, 7)
+    mxl_flow(b)
     b.add(logs_panel("Logs de l'ingest", problems("ingest")), 24, 8)
     return b.build()
+
+
+MXL = 'domain=~"$mxl_domain"'
+FLOW = "{{name}} ({{domain}})"
+
+
+def mxl_flow(b: "Board") -> None:
+    """Section MXL du tableau Ingest : état des flux du serveur, débit, cadence, latence, aperçus en direct."""
+    b.variables.append(prom_var("mxl_domain", "Domaine MXL", f'label_values(mam_mxl_flows{{{NS}}}, domain)'))
+    b.row("MXL : flux en mémoire partagée")
+    b.add(stat("Flux MXL actifs", [target(f'sum(mam_mxl_flows{{{NS}, {MXL}, state="active"}}) or vector(0)', "actifs")],
+               color="value"), 5, 4)
+    b.add(stat("Flux MXL interrompus", [target(f'sum(mam_mxl_flows{{{NS}, {MXL}, state="interrupted"}}) or vector(0)', "interrompus")],
+               steps=[{"color": "green", "value": None}, {"color": "red", "value": 1}], color="background"), 5, 4)
+    b.add(stat("Flux MXL arrêtés", [target(f'sum(mam_mxl_flows{{{NS}, {MXL}, state="stopped"}}) or vector(0)', "arrêtés")],
+               color="none"), 5, 4)
+    b.add(stat("Aperçus MXL en direct", [target(f'max(mam_mxl_live_previews{{{NS}}}) or vector(0)', "ouverts")], color="none"), 4, 4)
+    b.add(stat("Âge des mesures MXL", [target(f'max(mam_mxl_measurements_age_seconds{{{NS}}})', "âge")], unit="s",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 15}, {"color": "red", "value": 30}],
+               color="value", mappings=[{"type": "special", "options": {"match": "null", "result": {"text": "aucune mesure"}}}]), 5, 4)
+    b.add(ts("Flux MXL par état", [target(f'sum by (state) (mam_mxl_flows{{{NS}, {MXL}}})', "{{state}}")], "short", stack=True), 8, 8)
+    b.add(ts("Débit des flux MXL", [target(f'max by (domain, name) (mam_mxl_flow_bytes_per_second{{{NS}, {MXL}}}) * 8', FLOW)],
+             "bps", stack=True), 16, 8)
+    b.add(ts("Écart de cadence MXL", [target(f'100 * (max by (domain, name) (mam_mxl_flow_grain_rate{{{NS}, {MXL}}}) / '
+                                             f'max by (domain, name) (mam_mxl_flow_nominal_rate{{{NS}, {MXL}}}) - 1)', FLOW)],
+             "percent", min0=False, thresholds=[{"color": "red", "value": None}, {"color": "orange", "value": -5},
+                                                 {"color": "transparent", "value": -2}, {"color": "orange", "value": 2},
+                                                 {"color": "red", "value": 5}]), 8, 8)
+    b.add(ts("Latence des flux MXL", [target(f'max by (domain, name) (mam_mxl_flow_latency_milliseconds{{{NS}, {MXL}}})', FLOW)], "ms",
+             thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 200}, {"color": "red", "value": 500}]), 8, 8)
+    b.add(ts("Âge de la dernière écriture MXL", [target(f'max by (domain, name) (mam_mxl_flow_write_age_seconds{{{NS}, {MXL}}})', FLOW)], "s",
+             thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 3}]), 8, 8)
 
 
 def dependencies() -> dict:
@@ -870,7 +915,8 @@ def queries() -> list[dict]:
                 if "expr" in t and t.get("datasource") == PROM:
                     expr = (t["expr"].replace("$namespace", "mam").replace("$__rate_interval", "5m")
                             .replace("$__interval", "1m").replace("$__range", "6h")
-                            .replace("$pod", ".*").replace("$kind", ".*"))
+                            .replace("$pod", ".*").replace("$kind", ".*")
+                            .replace("$mxl_domain", ".*"))
                     out.append({"board": board["title"], "panel": panel.get("title", ""), "expr": expr})
     return out
 

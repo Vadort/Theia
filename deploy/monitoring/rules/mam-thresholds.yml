@@ -39,3 +39,5 @@ groups:
     expr: vector(0.85)
   - record: mam:threshold:es_heap_ratio
     expr: vector(0.9)
+  - record: mam:threshold:mxl_cadence_deviation_ratio
+    expr: vector(0.05)

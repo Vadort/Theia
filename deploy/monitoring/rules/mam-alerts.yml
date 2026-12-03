@@ -331,3 +331,32 @@ groups:
       dashboard: mam-dependencies
       logs: '{service="elasticsearch"}'
       runbook: README.md#supervision-alertes
+- name: mam-mxl
+  rules:
+  - alert: MamMxlFlowInterrupted
+    expr: max by (domain, name) (mam_mxl_flow_interrupted{namespace="mam"}) == 1
+    for: 1m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Flux MXL « {{ $labels.name }} » interrompu (domaine {{ $labels.domain }})
+      description: L'écrivain est présent mais n'écrit plus depuis plus d'une minute (application MXL bloquée ou source coupée) ; un enregistrement en cours ne reçoit plus d'images.
+      dashboard: mam-ingest
+      logs: '{service="ingest"} |= "MXL"'
+      runbook: README.md#supervision-alertes
+  - alert: MamMxlCadenceDeviation
+    expr: |
+      abs(max by (domain, name) (mam_mxl_flow_grain_rate{namespace="mam"})
+          / max by (domain, name) (mam_mxl_flow_nominal_rate{namespace="mam"}) - 1)
+        > scalar(mam:threshold:mxl_cadence_deviation_ratio)
+    for: 2m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Cadence anormale du flux MXL « {{ $labels.name }} » ({{ $value | humanizePercentage }} d'écart)
+      description: La cadence mesurée s'écarte de la cadence nominale du flux (écrivain en retard, horloge de la source décalée ou serveur saturé) ; images perdues ou dupliquées possibles dans les enregistrements.
+      dashboard: mam-ingest
+      logs: '{service="ingest"} |= "MXL"'
+      runbook: README.md#supervision-alertes
