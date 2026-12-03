@@ -151,4 +151,5 @@ sécurité, suivez [SECURITY.md](SECURITY.md) plutôt que d'ouvrir une issue pub
 
 ## Licence
 
-Theia est distribué sous licence [Apache 2.0](LICENSE). Voir aussi [NOTICE](NOTICE).
+Theia est distribué sous licence [Apache 2.0](LICENSE). Voir aussi [NOTICE](NOTICE) et la liste des
+[composants tiers et de leurs licences](THIRD_PARTY.md).
