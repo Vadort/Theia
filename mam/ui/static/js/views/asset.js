@@ -7,7 +7,7 @@ import { attachPlayer, formatTimecode, parseFps } from '../player.js';
 import { livePanel } from '../livepanel.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
-import { can, folderPath, movableTargets } from '../perm.js';
+import { can, folderPath, hasCap, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
 import { customMetadataSection } from '../metadata.js';
 import { productionSection } from '../fields.js';
@@ -80,7 +80,7 @@ export function previewNode(asset, token, tokenError, canEdit, reload, api, opts
   }
   const st = previewState(asset);
   // La commande de relance est là où l'échec est affiché : barre d'actions (indexation) ou ligne « Traitements ».
-  const retryHint = !canEdit ? 'Une personne ayant le droit de modification peut relancer le traitement.'
+  const retryHint = !canEdit ? 'Une personne ayant le droit de modification du dossier et le droit « Relancer les traitements » peut le relancer.'
     : asset.status === 'failed' ? 'Utilisez « Relancer le traitement » ci-dessus.' : 'Utilisez « Relancer le proxy » dans « Traitements ».';
   if (st.mode === 'video') {
     const container = box('has-media');
@@ -178,7 +178,9 @@ export async function render({ api, state, args, main, signal, navigate }) {
     const meta = asset.media_metadata || {};
 
     const actions = [];
-    if (can(rights, 'edit') && showAssetRetry(asset)) {
+    const mayRetry = can(rights, 'edit') && hasCap(state.me, 'jobs.retry');      // l'API exige les deux
+    const mayDownload = hasCap(state.me, 'assets.download');
+    if (mayRetry && showAssetRetry(asset)) {
       const retry = h('button', { type: 'button', class: 'btn requires-online', onclick: async () => {
         busy(retry, true, 'Relance…');
         try {
@@ -191,7 +193,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       } }, icon('retry'), 'Relancer le traitement');
       actions.push(retry);
     }
-    if (can(rights, 'delete')) {
+    if (can(rights, 'delete') && hasCap(state.me, 'assets.delete')) {
       const del = h('button', { type: 'button', class: 'btn btn-danger requires-online', onclick: async () => {
         const ok = await confirmDialog({
           title: `Supprimer « ${asset.title} » ?`,
@@ -237,7 +239,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     const derivRows = expected.map((kind) => {
       const d = asset.derivatives.find((x) => x.kind === kind);
       // Relance de ce seul job (vignette ou proxy) ; l'API vérifie le droit de modification.
-      const retryOne = d && d.status === 'failed' && can(rights, 'edit')
+      const retryOne = d && d.status === 'failed' && mayRetry
         ? h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: async (e) => {
           const btn = e.currentTarget;          // null après le premier await : conservé ici
           busy(btn, true, 'Relance…');
@@ -259,7 +261,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     // Format pivot (vidéos) : état, format, téléchargement, génération à la demande ou relance.
     let pivotRow = null;
     if (meta.detected_kind === 'video') {
-      const pv = pivotState(asset, pivotSettings, can(rights, 'edit'));
+      const pv = pivotState(asset, pivotSettings, mayRetry);
       const d = pv.derivative;
       const act = async (e, fn, ok) => {
         const btn = e.currentTarget;            // null après le premier await : conservé ici
@@ -280,16 +282,16 @@ export async function render({ api, state, args, main, signal, navigate }) {
           d?.decision ? decisionNode(d.decision) : '',
           encoderNode(d?.encoder),
           d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '',
-          pv.download && token && !tokenError ? [' ', h('a', { href: mediaUrl(asset.id, 'pivot', token), download: '' }, 'Télécharger')] : null,
+          pv.download && mayDownload && token && !tokenError ? [' ', h('a', { href: mediaUrl(asset.id, 'pivot', token), download: '' }, 'Télécharger')] : null,
           button ? ' ' : '', button));
     }
     const key = JSON.stringify([previewState(asset), Boolean(tokenError)]);
     if (key !== preview.key) {
       const reload = async () => { preview.key = null; state.media = null; await loadToken(); draw(await api.asset(asset.id, signal)); };
       preview.node?.destroy?.();                  // lecteur du proxy en direct : arrêt des chargements
-      preview = { key, node: previewNode(asset, token, tokenError, can(rights, 'edit'), reload, api) };
+      preview = { key, node: previewNode(asset, token, tokenError, mayRetry, reload, api) };
     }
-    const download = token && !tokenError ? h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename,
+    const download = mayDownload && token && !tokenError ? h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename,
       title: `Fichier original tel que déposé (${formatBytes(asset.size_bytes)})` }, icon('download'), 'Télécharger l’original') : null;
     const canEditMeta = can(rights, 'edit');
     const customKey = JSON.stringify([asset.custom_metadata || [], canEditMeta]);
@@ -315,7 +317,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     }
     if (!sends) sends = sendSection({ api, asset, signal, onMessage: (kind, text) => formMessage(msg, kind, text) });
     else sends.update(asset);
-    if (!versions) versions = versionsSection({ api, asset, token: tokenError ? null : token, onChanged: refresh });
+    if (!versions) versions = versionsSection({ api, asset, token: tokenError || !mayDownload ? null : token, onChanged: refresh });
     else versions.update(asset, tokenError ? null : token);
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
     const audio = (meta.streams || []).find((s) => s.codec_type === 'audio') || {};

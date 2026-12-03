@@ -838,3 +838,12 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .queue-counts { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ffmpeg-meter { display: grid; gap: .3rem; max-width: 32rem; margin: .75rem 0; }
 .ffmpeg-meter progress { height: .55rem; }
+
+/* Droits sur les outils et actions (fiches Utilisateur et Groupe) */
+.cap-table caption { text-align: left; font-weight: 600; padding: .5rem 0; }
+.cap-table th[scope="row"] { width: 9rem; vertical-align: top; }
+.cap-items { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
+.cap-item { display: grid; grid-template-columns: auto 1fr; column-gap: .4rem; align-items: start; max-width: 24rem; }
+.cap-item label { font-weight: 600; }
+.cap-item .help { grid-column: 2; margin: 0; }
+.cap-item.is-disabled label { opacity: .65; }

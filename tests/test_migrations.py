@@ -136,3 +136,23 @@ def test_0029_existing_assets_get_a_unique_code(alembic_cfg):
     command.downgrade(alembic_cfg, "0028")
     assert "code" not in {c["name"] for c in inspect(engine).get_columns("assets")}
     engine.dispose()
+
+
+def test_0030_existing_accounts_keep_their_access(alembic_cfg):
+    """Comptes ordinaires existants : droits équivalents à leur accès d'avant ; administrateurs : aucune ligne (ils ont
+    tout). Retour arrière : tables supprimées."""
+    from mam.capabilities import DEFAULT_CAPABILITIES
+    command.upgrade(alembic_cfg, "0029")
+    engine = create_engine(URL)
+    with engine.begin() as conn:
+        for name, admin in (("ops", False), ("chef", True)):
+            conn.execute(text("INSERT INTO users (id, username, password_hash, is_active, is_admin) "
+                              "VALUES (gen_random_uuid(), :n, 'x', true, :a)"), {"n": name, "a": admin})
+    command.upgrade(alembic_cfg, "0030")
+    with engine.begin() as conn:
+        rows = conn.execute(text("SELECT u.username, c.capability FROM user_capabilities c "
+                                 "JOIN users u ON u.id = c.user_id")).all()
+    assert {r[0] for r in rows} == {"ops"} and {r[1] for r in rows} == DEFAULT_CAPABILITIES
+    command.downgrade(alembic_cfg, "0029")
+    assert not {"user_capabilities", "group_capabilities"} & set(inspect(engine).get_table_names())
+    engine.dispose()

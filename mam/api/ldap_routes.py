@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from mam import secretbox
-from mam.api.deps import audit_event, get_db, require_admin
+from mam.api.deps import audit_event, get_db, require_capability
 from mam.api.ingest_routes import field_error
 from mam.auth import Principal
 from mam.ldapsync import (DEFAULTS, LOCK_KEY, PRESETS, REQUEST_KEY, SECRET_KEY, SETTINGS_KEY, ConfigError, configured,
@@ -170,14 +170,14 @@ def _validated(db: Session, body: LdapConfigIn) -> dict:
 
 @router.get("", response_model=LdapStatusOut)
 def get_ldap(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-             _: Annotated[Principal, Depends(require_admin)]) -> LdapStatusOut:
+             _: Annotated[Principal, Depends(require_capability("directory.manage"))]) -> LdapStatusOut:
     """Configuration (sans secret), état de la synchronisation, dernière exécution, comptes synchronisés et absents."""
     return _status(db, q)
 
 
 @router.put("", response_model=LdapStatusOut)
 def put_ldap(body: LdapConfigIn, db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-             admin: Annotated[Principal, Depends(require_admin)]) -> LdapStatusOut:
+             admin: Annotated[Principal, Depends(require_capability("directory.manage"))]) -> LdapStatusOut:
     """Enregistre la configuration (validée) et, s'il est fourni, le mot de passe du compte de service (chiffré).
     Activation refusée sans mot de passe enregistré."""
     cfg = _validated(db, body)
@@ -214,7 +214,7 @@ def put_ldap(body: LdapConfigIn, db: Annotated[Session, Depends(get_db)], q: Ann
 
 @router.post("/test", response_model=TestOut)
 def test_ldap(body: LdapConfigIn, db: Annotated[Session, Depends(get_db)],
-              admin: Annotated[Principal, Depends(require_admin)]) -> TestOut:
+              admin: Annotated[Principal, Depends(require_capability("directory.manage"))]) -> TestOut:
     """Teste la configuration saisie (sans l'enregistrer) : connexion chiffrée, certificat, compte de service, base DN,
     filtre et attributs. Sans `bind_password`, utilise le mot de passe enregistré. Rien n'est modifié."""
     cfg = _validated(db, body)
@@ -275,7 +275,7 @@ def test_ldap(body: LdapConfigIn, db: Annotated[Session, Depends(get_db)],
 
 @router.post("/sync", status_code=status.HTTP_202_ACCEPTED, response_model=LdapStatusOut)
 def sync_now(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-             admin: Annotated[Principal, Depends(require_admin)]) -> LdapStatusOut:
+             admin: Annotated[Principal, Depends(require_capability("directory.manage"))]) -> LdapStatusOut:
     """Demande une synchronisation immédiate (exécutée par le worker indexer dans les secondes qui suivent). Refusée
     (409) si une synchronisation est déjà en cours ou demandée : jamais de relances multiples."""
     cfg = load_config(db)
@@ -295,14 +295,14 @@ def sync_now(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, De
 
 
 @router.get("/runs", response_model=list[RunOut])
-def list_runs(db: Annotated[Session, Depends(get_db)], _: Annotated[Principal, Depends(require_admin)],
+def list_runs(db: Annotated[Session, Depends(get_db)], _: Annotated[Principal, Depends(require_capability("directory.manage"))],
               limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[RunOut]:
     """Dernières exécutions (plus récente d'abord)."""
     return [_run_out(r) for r in db.scalars(select(LdapSyncRun).order_by(LdapSyncRun.started_at.desc()).limit(limit))]
 
 
 @router.get("/missing", response_model=list[MissingOut])
-def list_missing(db: Annotated[Session, Depends(get_db)], _: Annotated[Principal, Depends(require_admin)]) -> list[MissingOut]:
+def list_missing(db: Annotated[Session, Depends(get_db)], _: Annotated[Principal, Depends(require_capability("directory.manage"))]) -> list[MissingOut]:
     """Comptes synchronisés absents de l'annuaire lors de la dernière synchronisation complète."""
     rows = db.scalars(select(User).where(User.auth_source == "ldap", User.ldap_missing_since.is_not(None))
                       .order_by(User.username).limit(1000))
@@ -311,7 +311,7 @@ def list_missing(db: Annotated[Session, Depends(get_db)], _: Annotated[Principal
 
 
 @router.delete("/secret", status_code=status.HTTP_204_NO_CONTENT)
-def delete_secret(db: Annotated[Session, Depends(get_db)], admin: Annotated[Principal, Depends(require_admin)]) -> Response:
+def delete_secret(db: Annotated[Session, Depends(get_db)], admin: Annotated[Principal, Depends(require_capability("directory.manage"))]) -> Response:
     """Efface le mot de passe du compte de service (et désactive la synchronisation)."""
     row = db.get(AppSetting, SECRET_KEY)
     if row is not None:

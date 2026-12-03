@@ -4,7 +4,8 @@
   démarrage : il ne peut pas diverger du code. Ce module l'enrichit sans rien saisir à la main par route :
   - schémas d'authentification déclarés par les dépendances elles-mêmes (`bearerAuth` dans `get_principal`,
     `mediaAccess` dans `media_principal`), avec les **rôles exigés** portés par les dépendances d'autorisation
-    (`require_scope` → read/upload/edit/delete, `get_session_principal` → session, `require_admin` → admin) ;
+    (`require_scope` → read/upload/edit/delete, `get_session_principal` → session, `require_admin` → admin,
+    `require_capability` → droit sur un outil ou une action, ex. `ingest.manage`) ;
   - texte « Accès » ajouté à chaque opération d'après ces rôles, réponses d'erreur communes (401, 403, 404),
     résumé tiré de la première phrase de la docstring ;
   - exemples de requêtes et de réponses pour les appels les plus courants (validés par les tests contre le schéma).
@@ -110,7 +111,15 @@ TAGS = [
 
 ROLE_TEXT = {"read": "permission `read`", "upload": "permission `upload`", "edit": "permission `edit`",
              "delete": "permission `delete`",
-             "users": "administrateur (session, ou token d'API muni de la permission `users`)", "session": "session (token d'API refusé)", "admin": "administrateur"}
+             "users": "droit `users.manage` (session, ou token d'API muni de la permission `users`)",
+             "session": "session (token d'API refusé)", "admin": "administrateur"}
+
+
+def _role_text(role: str) -> str:
+    """Droits sur les outils et les actions (mam.capabilities) : « droit `ingest.manage` »."""
+    if role in ROLE_TEXT:
+        return ROLE_TEXT[role]
+    return f"droit `{role}`" if "." in role else role
 
 ERROR_SCHEMA = {
     "title": "Erreur", "type": "object", "required": ["detail"],
@@ -171,8 +180,8 @@ def _access_text(security: list[dict]) -> str:
         if "mediaAccess" in requirement:
             parts.append("jeton média `access` (URL)")
             continue
-        roles = [ROLE_TEXT.get(r, r) for r in dict.fromkeys(requirement.get("bearerAuth", []))]
-        if "administrateur" in roles:
+        roles = [_role_text(r) for r in dict.fromkeys(requirement.get("bearerAuth", []))]
+        if "administrateur" in roles or any(r.startswith("droit `") for r in roles):
             roles = [r for r in roles if not r.startswith("session")]
         parts.append(" + ".join(roles) if roles else "authentifié (session ou token d'API)")
     return " ou ".join(parts)

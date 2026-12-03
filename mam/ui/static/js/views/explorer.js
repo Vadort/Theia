@@ -5,7 +5,7 @@
 // Confirmation seulement pour les déplacements sensibles (plusieurs médias, ou accès différents).
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { accessLabel, formatBytes, formatDate, mediaTypeLabel } from '../format.js';
-import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
+import { buildTree, can, canMoveTo, folderPath, hasCap } from '../perm.js';
 import { folderById, refreshFolders } from '../store.js';
 import { icon } from '../icons.js';
 import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
@@ -274,7 +274,7 @@ export async function render(ctx) {
         h('span', { class: 'folder-icon big', 'aria-hidden': 'true' }, icon('folder', { size: 34 })), h('span', {}, f.name),
         !can(f.rights, 'edit') ? h('span', { class: 'help' }, accessLabel(f)) : null), f.id)))) : null;
     const editable = can(current.rights, 'edit') || can(current.rights, 'delete');
-    const canDelete = can(current.rights, 'delete');
+    const canDelete = can(current.rights, 'delete') && hasCap(state.me, 'assets.delete');
     const rows = items.map((a) => {
       const box = editable ? h('input', { type: 'checkbox', class: 'row-check', 'data-id': a.id, 'aria-label': `Sélectionner « ${a.title} »`, checked: selected.has(a.id),
         onclick: (e) => {                     // Maj + clic sur la case : plage depuis l'ancre
@@ -284,7 +284,7 @@ export async function render(ctx) {
       const tr = h('tr', { 'data-asset': a.id, tabindex: '0', class: selected.has(a.id) ? 'is-checked' : null, 'aria-label': `« ${a.title} ». Clic droit, touche Menu ou Maj+F10 pour les actions.` },
         h('td', {}, box), h('td', {}, h('span', { 'aria-hidden': 'true' }, icon('media', { size: 15 }), ' '), h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono' }, a.code ? `${a.code} · ${a.filename}` : a.filename)),
         h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status)), h('td', { class: 'num' }, formatBytes(a.size_bytes)), h('td', {}, formatDate(a.created_at)));
-      attachAssetMenu(tr, () => assetMenuItems({ api, asset: a, folder: current, host: msg, navigate }), a);
+      attachAssetMenu(tr, () => assetMenuItems({ api, asset: a, folder: current, host: msg, navigate, me: state.me }), a);
       if (editable) {
         tr.addEventListener('mousedown', (e) => { if (e.shiftKey) e.preventDefault(); });   // pas de sélection de texte
         tr.addEventListener('click', (e) => {   // Ctrl/Cmd + clic : cocher / décocher ; Maj + clic : plage

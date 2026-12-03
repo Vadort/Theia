@@ -120,17 +120,56 @@ def require_scope(scope: str):
 
 def require_user_admin(principal: Annotated[Principal, Security(get_principal, scopes=["users"])],
                        db: Annotated[Session, Depends(get_db)]) -> Principal:
-    """Gestion des comptes : session d'un administrateur, ou token d'API muni de la permission « users » appartenant
-    à un administrateur (vérifié à chaque appel : un administrateur rétrogradé perd ce pouvoir)."""
+    """Gestion des comptes : droit « Utilisateurs : gérer les comptes » (administrateurs : toujours), avec une session
+    ou un token d'API muni de la permission « users » (droit vérifié à chaque appel : un compte qui le perd perd ce
+    pouvoir). Les garde-fous contre l'élévation de privilège sont dans mam.api.capability_routes.guard_target."""
     if principal.is_token and not principal.has_scope("users"):
         audit_event(db, "access_denied", user_id=str(principal.user.id), token_id=str(principal.token.id),
                     reason="scope_missing", scope="users")
         raise HTTPException(status.HTTP_403_FORBIDDEN, "permission « users » absente du token")
-    if not principal.user.is_admin:
-        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="admin_required",
-                    token_id=str(principal.token.id) if principal.is_token else None)
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "droits administrateur requis")
+    from mam.permissions import effective_capabilities
+    if "users.manage" not in effective_capabilities(db, principal.user):
+        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="capability_missing",
+                    capability="users.manage", token_id=str(principal.token.id) if principal.is_token else None)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"droit « {_capability_label('users.manage')} » requis")
     return principal
+
+
+def has_capability(db: Session, principal: Principal, capability: str) -> bool:
+    """Le compte a-t-il ce droit (mam.capabilities) ? Avec un token, seuls les droits d'action passent (outils :
+    session requise), toujours dans la limite des permissions du token, vérifiées à part (require_scope)."""
+    from mam.capabilities import TOKEN_KEYS
+    from mam.permissions import effective_capabilities
+    if principal.is_token and capability not in TOKEN_KEYS:
+        return False
+    return capability in effective_capabilities(db, principal.user)
+
+
+def check_capability(db: Session, principal: Principal, capability: str) -> None:
+    """403 audité si le droit manque (contrôles combinés au droit du dossier, dans le corps des routes)."""
+    if not has_capability(db, principal, capability):
+        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="capability_missing",
+                    capability=capability, token_id=str(principal.token.id) if principal.is_token else None)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"droit « {_capability_label(capability)} » requis")
+
+
+def _capability_label(key: str) -> str:
+    from mam.capabilities import CATALOG
+    c = next((c for c in CATALOG if c.key == key), None)
+    return f"{c.category} : {c.label}" if c else key
+
+
+def require_capability(capability: str):
+    """Dépendance : le compte doit avoir ce droit. Outils : session requise (comme require_admin) ; actions sur les
+    médias : session ou token. Administrateur global : toujours accepté (avec une session)."""
+    from mam.capabilities import TOKEN_KEYS
+    getter = get_principal if capability in TOKEN_KEYS else get_session_principal
+
+    def dependency(principal: Annotated[Principal, Security(getter, scopes=[capability])],
+                   db: Annotated[Session, Depends(get_db)]) -> Principal:
+        check_capability(db, principal, capability)
+        return principal
+    return dependency
 
 
 def require_admin(principal: Annotated[Principal, Security(get_session_principal, scopes=["admin"])],

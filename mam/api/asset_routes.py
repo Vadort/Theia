@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
-from mam.api.deps import audit_event, get_db, require_scope
+from mam.api.deps import audit_event, check_capability, get_db, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
 from mam import live
@@ -214,6 +214,7 @@ def retry_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                 principal: Annotated[Principal, Depends(require_scope("edit"))]) -> RetryOut:
     """Relance ce qui a échoué : l'indexation si l'asset est `failed`, sinon les dérivés `failed`.
     Les traitements en cours ne sont pas relancés (le rattrapage s'en charge s'ils sont bloqués)."""
+    check_capability(db, principal, "jobs.retry")
     asset = _asset_for(db, principal, asset_id, Right.EDIT)
     tasks: list[tuple[str, str]] = []
     if asset.status is AssetStatus.FAILED:
@@ -279,6 +280,7 @@ def request_asset_pivot(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_
                         principal: Annotated[Principal, Depends(require_scope("edit"))]) -> PivotRequestOut:
     """Génère (ou régénère, par exemple après un changement de format) le pivot d'une vidéo. Droit `edit`.
     409 : aucun format pivot configuré, média non vidéo ou non indexé, pivot déjà en cours."""
+    check_capability(db, principal, "jobs.retry")
     asset = _asset_for(db, principal, asset_id, Right.EDIT)
     prof = pivot_profile(get_pivot_settings(db)["profile"])
     if prof is None:
@@ -402,6 +404,7 @@ def delete_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                  principal: Annotated[Principal, Depends(require_scope("delete"))]) -> Response:
     """Supprime l'asset, ses dérivés (base) puis ses fichiers (stockage, au mieux).
     Base d'abord : un échec de suppression S3 laisse au pire un fichier orphelin, jamais un asset sans fichier."""
+    check_capability(db, principal, "assets.delete")
     _delete_asset(db, storage, principal, asset_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -414,4 +417,5 @@ def delete_assets(body: BulkIdsIn, db: Annotated[Session, Depends(get_db)],
     indépendamment des autres. Réponse 200 avec les réussites et, pour chaque échec, le code et la raison
     (404 introuvable ou non visible, 403 sans droit de suppression) : une réussite partielle n'est jamais présentée
     comme totale."""
+    check_capability(db, principal, "assets.delete")
     return run_bulk(db, body.ids, lambda item: _delete_asset(db, storage, principal, item))

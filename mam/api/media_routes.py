@@ -31,7 +31,7 @@ from starlette.background import BackgroundTask
 from mam import live
 from mam.api.openapi import bearer_scheme, media_scheme
 from mam.api.asset_routes import _asset_for, _folder_rights
-from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_scope
+from mam.api.deps import audit_event, check_capability, get_db, get_principal, get_session_principal, require_scope
 from mam.auth import Principal, as_utc, hash_token, utcnow
 from mam.config import get_settings
 from mam.models import Asset, DerivativeKind, DerivativeStatus, IngestRecording, UserSession
@@ -146,7 +146,9 @@ def get_proxy(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depe
 def get_pivot(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
               storage: Annotated[S3Storage, Depends(get_storage)],
               principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
-    """Fichier au format pivot, en téléchargement. Si la source était déjà au format pivot : l'original."""
+    """Fichier au format pivot, en téléchargement. Si la source était déjà au format pivot : l'original. Droit
+    « Télécharger l'original » requis (copie pleine qualité)."""
+    check_capability(db, principal, "assets.download")
     asset: Asset = _asset_for(db, principal, asset_id, Right.READ)
     d = next((x for x in asset.derivatives if x.kind is DerivativeKind.PIVOT), None)
     if d is None or d.status is not DerivativeStatus.READY:
@@ -167,6 +169,7 @@ def get_original(asset_id: uuid.UUID, request: Request, db: Annotated[Session, D
                  storage: Annotated[S3Storage, Depends(get_storage)],
                  principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
     """Fichier original, tel que déposé, en téléchargement (jamais affiché comme une page)."""
+    check_capability(db, principal, "assets.download")
     asset: Asset = _asset_for(db, principal, asset_id, Right.READ)
     media_type = asset.mime_type if asset.mime_type.startswith(INLINE_FAMILIES) else "application/octet-stream"
     byte_range = request.headers.get("range") or ""
@@ -181,6 +184,7 @@ def get_version_original(asset_id: uuid.UUID, number: int, request: Request, db:
                          storage: Annotated[S3Storage, Depends(get_storage)],
                          principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
     """Fichier d'une version (courante ou précédente) de l'original, en téléchargement. Droit read."""
+    check_capability(db, principal, "assets.download")
     asset: Asset = _asset_for(db, principal, asset_id, Right.READ)
     if number == asset.file_version:
         key, filename, mime = asset.storage_key, asset.filename, asset.mime_type

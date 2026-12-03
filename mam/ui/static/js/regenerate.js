@@ -4,7 +4,7 @@
 // de remplacement ; la limite de 8 transcodages simultanés est appliquée par les workers (file d'attente).
 import { confirmDialog, h, menuAnchor, openContextMenu, replace } from './dom.js';
 import { statusLabel } from './format.js';
-import { can } from './perm.js';
+import { can, hasCap } from './perm.js';
 
 export const REGEN = {
   proxy: { label: 'Relancer la création du proxy', name: 'proxy vidéo', the: 'le proxy vidéo', The: 'Le proxy vidéo',
@@ -20,8 +20,9 @@ const FOLLOW_MAX = 30 * 60 * 1000;
 export const mediaKind = (mime) => (mime === 'application/mxf' ? 'video' : (mime || '').split('/')[0]);
 
 /** État de l'action dans le menu, d'après la ligne de résultat et les droits du dossier (sans requête). */
-export function regenAvailability(asset, folder, kind) {
+export function regenAvailability(asset, folder, kind, me = null) {
   if (!can(folder && folder.rights, 'edit')) return { disabled: true, hint: 'Droit « Modification » requis sur le dossier.' };
+  if (me && !hasCap(me, 'jobs.retry')) return { disabled: true, hint: 'Droit « Relancer les traitements » requis.' };
   if (!REGEN[kind].accepts.includes(mediaKind(asset.mime_type))) return { disabled: true, hint: REGEN[kind].none };
   if (asset.status !== 'indexed') return { disabled: true, hint: 'L’indexation du média doit d’abord réussir.' };
   return { disabled: false, hint: null };
@@ -105,9 +106,9 @@ export async function regenerate({ api, asset, kind, host }) {
 }
 
 /** Entrées du menu contextuel d'un asset. */
-export function assetMenuItems({ api, asset, folder, host, navigate }) {
+export function assetMenuItems({ api, asset, folder, host, navigate, me = null }) {
   const item = (kind) => {
-    const a = regenAvailability(asset, folder, kind);
+    const a = regenAvailability(asset, folder, kind, me);
     return { label: REGEN[kind].label, disabled: a.disabled, hint: a.hint, action: () => regenerate({ api, asset, kind, host }) };
   };
   return [

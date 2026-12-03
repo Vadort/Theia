@@ -2,6 +2,7 @@
 // Seules des informations non sensibles sont affichées (aucun hôte, aucune configuration).
 import { errorState, field, h, loadingState, pageHeader, replace, stateBox } from '../dom.js';
 import { AUDIT_LABELS, formatDate, mediaTypeLabel } from '../format.js';
+import { hasCap } from '../perm.js';
 
 const SERVICE_LABELS = { postgres: 'Base de données', redis: 'File de tâches', storage: 'Stockage des médias' };
 const REFRESH_MS = 15000;
@@ -107,7 +108,7 @@ export async function render({ api, state, main, signal }) {
   const services = h('section', { 'aria-labelledby': 'h-services' }, h('h2', { id: 'h-services' }, 'Services'), loadingState());
   const workers = h('section', { 'aria-labelledby': 'h-workers' }, h('h2', { id: 'h-workers' }, 'Workers'), loadingState());
   const processing = h('section', { 'aria-labelledby': 'h-processing' }, h('h2', { id: 'h-processing' }, 'Traitements'), loadingState());
-  const audit = state.me.is_admin ? h('section', { 'aria-labelledby': 'h-audit' }) : null;
+  const audit = hasCap(state.me, 'audit.view') ? h('section', { 'aria-labelledby': 'h-audit' }) : null;
   replace(main, pageHeader('Activité', refresh), checked, services, workers, processing, audit);
   let timer = null;
 

@@ -15,7 +15,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_admin
+from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_capability
 from mam.auth import Principal
 from mam.models import (Asset, AuditEvent, Folder, FolderGrant, FolderRole, Group, GroupFolderGrant, GroupMember, IngestSource,
                         Storage, User)
@@ -388,7 +388,7 @@ def remove_group_grant(folder_id: uuid.UUID, group_id: uuid.UUID,
 # --- Audit -----------------------------------------------------------------------------------
 
 @router.get("/audit", response_model=list[AuditOut])
-def list_audit(_: Annotated[Principal, Depends(require_admin)], db: Annotated[Session, Depends(get_db)],
+def list_audit(_: Annotated[Principal, Depends(require_capability("audit.view"))], db: Annotated[Session, Depends(get_db)],
                action: str | None = None, outcome: str | None = None, actor_user_id: uuid.UUID | None = None,
                target_id: str | None = None, before_id: int | None = None,
                limit: Annotated[int, Query(ge=1, le=500)] = 100) -> list[AuditEvent]:

@@ -170,15 +170,82 @@ Exemple : *Rédaction* a Modification sur Actualités et Interdit sur Actualité
 
 | Route | Accès |
 |---|---|
-| `GET /groups` | administrateur, ou responsable (« Gestion ») d'au moins un dossier (session) |
-| `POST /groups`, `GET`/`PATCH`/`DELETE /groups/{id}` | administrateur (session) ; nom unique (409) ; supprimer retire appartenances et accès du groupe |
-| `PUT`/`DELETE /groups/{id}/members/{user_id}` | administrateur (session) ; ajout idempotent |
-| `GET /users/{id}/access` | administrateur : droits effectifs du compte par dossier, avec leur **origine** (direct, groupe, hérité de quel dossier) et la **règle** appliquée (`single`, `union`, `direct_forbidden`, `admin`) |
+| `GET /groups` | `groups.manage`, `users.manage`, ou responsable (« Gestion ») d'au moins un dossier (session) |
+| `POST /groups`, `GET`/`PATCH`/`DELETE /groups/{id}` | `groups.manage` (session) ; nom unique (409) ; supprimer retire appartenances et accès du groupe |
+| `PUT`/`DELETE /groups/{id}/members/{user_id}` | `groups.manage` (session) ; ajout idempotent ; garde-fous ci-dessous |
+| `GET /users/{id}/access` | `users.manage` : droits effectifs du compte par dossier, avec leur **origine** (direct, groupe, hérité de quel dossier) et la **règle** appliquée (`single`, `union`, `direct_forbidden`, `admin`) |
 | `GET /auth/me/access` | soi-même (session) : mes groupes et mes droits effectifs |
 
 `GET /users` et `GET /auth/me` renvoient les groupes du compte. Toutes les opérations sont auditées (`group_created`, `group_updated`, `group_deleted`, `group_member_added/removed`, `group_grant_set/removed`, refus `access_denied`). Données : tables `groups`, `group_members`, `group_folder_grants` (migration 0020, ajouts seulement : les droits existants sont inchangés).
 
-**Interface** : menu **Groupes** (administrateurs), présenté comme **Utilisateurs** : « Nouveau groupe » (boîte de dialogue), recherche (nom, description, sans casse ni accents), filtres avec compteurs (avec / sans membre, avec / sans accès), liste (membres, accès par dossier, date de modification) avec « Gérer » et un menu **Actions** (bouton, clic droit, touche Menu ou Maj+F10 : gérer, renommer, supprimer) ; **sélection multiple** (cases, Maj + clic, Ctrl/Cmd + clic, Ctrl/Cmd + A, Échap) et **suppression groupée** (confirmation nommant les groupes, membres concernés, mot « SUPPRIMER » à saisir, compte-rendu des échecs) ; fiche du groupe : nom, membres et accès par dossier ; états de chargement, liste vide, aucun résultat et erreur avec « Réessayer » ; tableau adapté aux écrans étroits ; **Dossiers et droits** affiche et modifie aussi les accès des groupes sur un dossier ; **Utilisateurs** montre les groupes de chaque compte et un bouton **Droits effectifs** (dossier, accès effectif, origine, règle) ; **Mon compte** affiche « Mes groupes et mes droits ». Tests : `tests/test_groups.py`, parcours e2e « Groupes ».
+**Interface** : menu **Groupes** (`groups.manage`), présenté comme **Utilisateurs** : « Nouveau groupe » (boîte de dialogue), recherche (nom, description, sans casse ni accents), filtres avec compteurs (avec / sans membre, avec / sans accès), liste (membres, accès par dossier, date de modification) avec « Gérer » et un menu **Actions** (bouton, clic droit, touche Menu ou Maj+F10 : gérer, renommer, supprimer) ; **sélection multiple** (cases, Maj + clic, Ctrl/Cmd + clic, Ctrl/Cmd + A, Échap) et **suppression groupée** (confirmation nommant les groupes, membres concernés, mot « SUPPRIMER » à saisir, compte-rendu des échecs) ; fiche du groupe : nom, membres et accès par dossier ; états de chargement, liste vide, aucun résultat et erreur avec « Réessayer » ; tableau adapté aux écrans étroits ; **Dossiers et droits** affiche et modifie aussi les accès des groupes sur un dossier ; **Utilisateurs** montre les groupes de chaque compte et un bouton **Droits effectifs** (dossier, accès effectif, origine, règle) ; **Mon compte** affiche « Mes groupes et mes droits ». Tests : `tests/test_groups.py`, parcours e2e « Groupes ».
+
+### Droits sur les outils et les actions
+
+En plus des accès aux dossiers, chaque compte a des **droits sur les outils** (« voir » / « gérer » une page et ses
+actions) et des **droits d'action sur les médias**. Ils s'attribuent **directement à un compte** ou **à un groupe**
+(ses membres les ont aussi) ; les droits effectifs sont l'**union** des deux. Un administrateur global les a tous.
+Catalogue : `mam/capabilities.py` (servi par `GET /capabilities`).
+
+| Outil | Droit | Ouvre |
+|---|---|---|
+| Ingest | `ingest.view` | page Ingest : sources visibles (dossiers lisibles), adresse de connexion, enregistrements |
+| | `ingest.manage` | créer, modifier, tester, démarrer/arrêter, supprimer une source (dossier cible : droit de dépôt requis), relancer un enregistrement, flux MXL de l'ingest |
+| MXL | `mxl.view` / `mxl.manage` | page MXL, aperçu en direct / domaine, enregistrements MXL |
+| Stockage | `storages.view` | page Stockage (tous les stockages, parcours, historique des scans) |
+| | `storages.scan` | « Indexer maintenant » |
+| | `storages.manage` | ajouter, modifier, tester, connecter, supprimer ; paramètres de connexion |
+| Paramètres | `settings.manage` | format pivot, champs de métadonnées |
+| Utilisateurs | `users.manage` | comptes (création, activation, mot de passe, suppression) et leurs droits |
+| | `groups.manage` | groupes, membres et droits des groupes ; liste des comptes |
+| Annuaire | `directory.manage` | configuration et synchronisation AD/LDAP |
+| Activité | `activity.view` | page Activité (services, workers, files, FFmpeg) |
+| Audit | `audit.view` | journal d'audit |
+
+| Action sur les médias | Droit | Droit du dossier aussi requis |
+|---|---|---|
+| Télécharger l'original, ses versions et le format pivot | `assets.download` | lecture |
+| Send to | `assets.send` | dépôt (dossier du stockage de playout) |
+| Relancer indexation, vignette, proxy, pivot | `jobs.retry` | modification |
+| Retirer un job de la page Jobs | `jobs.remove` | suppression |
+| Supprimer des médias | `assets.delete` | suppression |
+
+Un droit d'action **n'ouvre jamais** un dossier : il s'ajoute au droit du dossier, ne le remplace pas. L'aperçu
+(vignette, proxy) ne demande que la lecture.
+
+**Comptes existants et nouveaux comptes** : la migration 0030 donne à chaque compte non administrateur
+`ingest.view`, `activity.view` et toutes les actions sur les médias, c'est-à-dire exactement son accès d'avant
+(les outils de gestion étaient réservés aux administrateurs). Tout compte créé ensuite (interface, API,
+synchronisation AD) reçoit le même jeu, modifiable ; un administrateur rétrogradé aussi.
+
+**Tokens d'API** : les droits d'action et les consultations `ingest.view` / `activity.view` passent par un token,
+toujours dans la limite de ses permissions (`read`, `edit`…) ; les autres outils exigent une session. La permission
+de token `users` demande `users.manage`.
+
+**Pas d'élévation de privilège** (`mam/api/capability_routes.py`) : une personne qui n'est pas administrateur
+- n'attribue ni ne retire que des droits qu'elle a elle-même, et ne modifie pas ses propres droits ;
+- ne modifie ni ne supprime un administrateur, ni un compte qui a des droits qu'elle n'a pas ;
+- n'ajoute un membre qu'à un groupe dont les droits sont inclus dans les siens, et ne s'ajoute à aucun groupe
+  (un groupe peut aussi donner des accès aux dossiers) ;
+- ne nomme personne administrateur (seul un administrateur le fait).
+Refus : 403, audité `access_denied` (raisons `capability_missing`, `capability_not_held`, `target_is_admin`,
+`target_more_privileged`, `self_capabilities`, `self_group_join`, `group_more_privileged`, `admin_required`).
+
+| Route | Accès |
+|---|---|
+| `GET /capabilities` | connecté : catalogue |
+| `GET /auth/me` | `capabilities` : mes droits effectifs |
+| `GET`/`PUT /users/{id}/capabilities` | `users.manage` : droits directs (liste complète) et droits effectifs avec leur origine |
+| `PUT /groups/{id}/capabilities` | `groups.manage` (session) ; `GET /groups/{id}` renvoie `capabilities` |
+| `GET /users/{id}/access`, `GET /auth/me/access` | ajout de `capabilities` : `[{key, sources: [{type: admin\|direct\|group, id, name}]}]` |
+
+Changements audités `capabilities_changed` (`added`, `removed`). Données : tables `user_capabilities`,
+`group_capabilities` (migration 0030 ; retour arrière : tables supprimées). **Interface** : « Droits sur les outils
+et actions… » dans le menu d'un compte (Utilisateurs) et section du même nom dans la fiche d'un groupe ; une ligne par
+outil, cases Voir / Gérer… ; droits venant d'un groupe cochés et grisés (« déjà donné par le groupe X ») ; droits que
+l'on n'a pas grisés ; confirmation avant d'en retirer. La navigation, les pages et les boutons (télécharger, relancer,
+supprimer, Send to, menus contextuels, actions groupées) suivent ces droits ; l'API refait toujours le contrôle.
+Tests : `tests/test_capabilities.py`, `tests/test_migrations.py::test_0030…`, `tests/ui/services.test.mjs`.
 
 ### Audit
 
@@ -190,6 +257,7 @@ Actions enregistrées :
 - tokens : `token_created`, `token_revoked` ;
 - dossiers et droits : `folder_created`, `folder_renamed`, `folder_deleted`, `grant_set`, `grant_removed` ;
 - médias : `asset_uploaded` ;
+- droits sur les outils : `capabilities_changed` ;
 - refus : `access_denied`.
 
 `outcome` vaut `denied` pour les refus. Aucune rétention automatique pour l'instant.

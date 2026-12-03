@@ -20,7 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from mam.api.deps import audit_event, get_db, require_admin, require_scope
+from mam.api.deps import audit_event, check_capability, get_db, has_capability, require_capability, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
 from mam.ingest import CAPABILITIES_KEY, HEARTBEAT_KEY, mxl
@@ -352,10 +352,14 @@ def _target_storage(db: Session, storage_id: uuid.UUID | None, subdir: str | Non
         raise field_error(["storage_subdir"], str(exc)) from None
 
 
-def _target_folder(db: Session, folder_id: uuid.UUID) -> Folder:
+def _target_folder(db: Session, folder_id: uuid.UUID, principal: Principal) -> Folder:
+    """Dossier cible d'une source. Un gestionnaire de l'Ingest non administrateur doit pouvoir y déposer : une source
+    ne sert pas à écrire dans un dossier qui lui est fermé."""
     folder = db.get(Folder, folder_id)
     if folder is None:
         raise field_error(["folder_id"], "dossier introuvable")
+    if Right.UPLOAD not in _rights(db, principal)(folder.id):
+        raise field_error(["folder_id"], "droit de dépôt requis sur ce dossier", 403)
     return folder
 
 
@@ -391,7 +395,7 @@ def list_protocols(queue: Annotated[TaskQueue, Depends(get_queue)],
 
 @router.get("/mxl/flows", response_model=MxlFlowsOut)
 def list_mxl_flows(queue: Annotated[TaskQueue, Depends(get_queue)], db: Annotated[Session, Depends(get_db)],
-                   principal: Annotated[Principal, Depends(require_admin)]) -> MxlFlowsOut:
+                   principal: Annotated[Principal, Depends(require_capability("ingest.manage"))]) -> MxlFlowsOut:
     """Découverte des flux MXL des domaines configurés (MXL_DOMAINS, montés en lecture dans l'API) : identifiant,
     libellé, type, format, cadence, dimensions, flux actif (écrivain présent). Lecture des descriptions NMOS
     `flow_def.json` seulement : aucun accès aux images, aucun SDK requis côté API."""
@@ -412,9 +416,11 @@ def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
                  queue: Annotated[TaskQueue, Depends(get_queue)],
                  principal: Annotated[Principal, Depends(require_scope("read"))],
                  protocol: Annotated[str | None, Query(pattern="^[a-z0-9]{1,32}$", description="ex. srt")] = None) -> SourceListOut:
-    """Sources d'ingest et leur état (réception, erreurs) ; paramètres complets pour les administrateurs."""
+    """Sources d'ingest et leur état (réception, erreurs) ; toutes les sources et leurs paramètres complets avec le
+    droit « Ingest : gérer ». Droit « Ingest : voir » requis."""
+    check_capability(db, principal, "ingest.view")
     rights = _rights(db, principal)
-    admin = principal.user.is_admin and not principal.is_token
+    admin = has_capability(db, principal, "ingest.manage")
     online = service_online(queue)
     host = _host(request)
     items = [_source_out(db, s, rights(s.folder_id), admin, online, host)
@@ -426,11 +432,11 @@ def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
 @router.post("/sources", response_model=SourceOut, status_code=status.HTTP_201_CREATED)
 def create_source(body: SourceIn, request: Request, db: Annotated[Session, Depends(get_db)],
                   queue: Annotated[TaskQueue, Depends(get_queue)],
-                  principal: Annotated[Principal, Depends(require_admin)]) -> SourceOut:
+                  principal: Annotated[Principal, Depends(require_capability("ingest.manage"))]) -> SourceOut:
     """Crée une source d'ingest (connecteur, port, paramètres, dossier ou stockage cible). Entrées validées ;
     erreurs rattachées aux champs (422)."""
     name = _clean_name(body.name)
-    folder = _target_folder(db, body.folder_id)
+    folder = _target_folder(db, body.folder_id, principal)
     duration, size = _limits(body.max_duration_seconds, body.max_bytes)
     cfg = _validate_config(db, body.protocol, body.config, None)
     storage_id, subdir = _target_storage(db, body.storage_id, body.storage_subdir)
@@ -448,7 +454,7 @@ def create_source(body: SourceIn, request: Request, db: Annotated[Session, Depen
 @router.patch("/sources/{source_id}", response_model=SourceOut)
 def update_source(source_id: uuid.UUID, body: SourcePatch, request: Request, db: Annotated[Session, Depends(get_db)],
                   queue: Annotated[TaskQueue, Depends(get_queue)],
-                  principal: Annotated[Principal, Depends(require_admin)]) -> SourceOut:
+                  principal: Annotated[Principal, Depends(require_capability("ingest.manage"))]) -> SourceOut:
     """Modifie une source d'ingest (configuration, activation). Source inconnue : 404."""
     source = db.get(IngestSource, source_id)
     if source is None:
@@ -458,7 +464,7 @@ def update_source(source_id: uuid.UUID, body: SourcePatch, request: Request, db:
         source.name = _clean_name(body.name)
         changed.append("name")
     if body.folder_id is not None and body.folder_id != source.folder_id:
-        source.folder_id = _target_folder(db, body.folder_id).id
+        source.folder_id = _target_folder(db, body.folder_id, principal).id
         changed.append("folder_id")
     if body.enabled is not None and body.enabled != source.enabled:
         source.enabled = body.enabled
@@ -499,7 +505,7 @@ def update_source(source_id: uuid.UUID, body: SourcePatch, request: Request, db:
 @router.post("/sources/test", response_model=SourceTestOut)
 def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Depends(get_db)],
                 queue: Annotated[TaskQueue, Depends(get_queue)],
-                principal: Annotated[Principal, Depends(require_admin)]) -> SourceTestOut:
+                principal: Annotated[Principal, Depends(require_capability("ingest.manage"))]) -> SourceTestOut:
     """Vérifie une configuration de source sans l'enregistrer : paramètres du protocole (erreurs par champ, 422),
     port libre dans la plage ouverte, service d'enregistrement joignable, dossier et stockage de destination."""
     source = db.get(IngestSource, body.source_id) if body.source_id else None
@@ -551,7 +557,7 @@ def test_source(body: SourceTestIn, request: Request, db: Annotated[Session, Dep
 @router.post("/sources/{source_id}/restart", response_model=SourceOut)
 def restart_source(source_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
                    queue: Annotated[TaskQueue, Depends(get_queue)],
-                   principal: Annotated[Principal, Depends(require_admin)]) -> SourceOut:
+                   principal: Annotated[Principal, Depends(require_capability("ingest.manage"))]) -> SourceOut:
     """Redémarre l'écoute (après une erreur, un émetteur bloqué…). Une réception en cours est arrêtée et ce qui a
     été reçu est enregistré ; l'émetteur peut ensuite se reconnecter."""
     source = db.get(IngestSource, source_id)
@@ -570,7 +576,7 @@ def restart_source(source_id: uuid.UUID, request: Request, db: Annotated[Session
 
 @router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_source(source_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
-                  principal: Annotated[Principal, Depends(require_admin)]) -> Response:
+                  principal: Annotated[Principal, Depends(require_capability("ingest.manage"))]) -> Response:
     """Supprime la source ; une réception en cours est arrêtée et ce qui a été reçu est enregistré.
     L'historique des enregistrements est conservé."""
     source = db.get(IngestSource, source_id)
@@ -593,8 +599,11 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
                     limit: Annotated[int, Query(ge=1, le=100)] = 25,
                     offset: Annotated[int, Query(ge=0, le=10_000)] = 0) -> RecordingListOut:
     """Enregistrements des ingests (en réception, en finalisation, terminés, en échec), paginés, filtrables par
-    source et statut."""
+    source et statut. Droit « Ingest : voir » (ou « MXL : voir » pour les enregistrements MXL) requis."""
+    if not (has_capability(db, principal, "ingest.view") or (protocol == "mxl" and has_capability(db, principal, "mxl.view"))):
+        check_capability(db, principal, "ingest.view")
     admin = principal.user.is_admin and not principal.is_token
+    manager = has_capability(db, principal, "ingest.manage")
     visible = []
     if not admin:
         readable = [fid for fid, r in folder_rights_map(db, principal).items() if Right.READ in r]
@@ -617,7 +626,7 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
                           bytes_received=r.bytes_received, duration_seconds=r.duration_seconds,
                           end_reason=r.end_reason, error=r.error, attempts=r.attempts,
                           asset_id=r.asset_id if r.asset_id in existing else None,
-                          can_retry=admin and r.status == "failed" and bool(r.local_path),
+                          can_retry=manager and r.status == "failed" and bool(r.local_path),
                           live_status=r.live_status, live_error=r.live_error, live_segments=len(r.live_segments or []),
                           live_duration_seconds=round(sum(r.live_segments or []), 3))
              for r in rows]
@@ -627,7 +636,7 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
 
 @router.post("/recordings/{recording_id}/retry", status_code=status.HTTP_202_ACCEPTED)
 def retry_recording(recording_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
-                    principal: Annotated[Principal, Depends(require_admin)]) -> dict:
+                    principal: Annotated[Principal, Depends(require_capability("ingest.manage"))]) -> dict:
     """Relance la finalisation d'un enregistrement en échec dont le fichier est encore sur le serveur
     d'ingest (stockage revenu, dossier cible recréé…). Même identifiant d'asset : aucun doublon."""
     r = db.get(IngestRecording, recording_id)

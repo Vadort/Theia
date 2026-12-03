@@ -3,6 +3,7 @@
 import { announce, busy, closeContextMenu, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid,
   menuAnchor, openContextMenu, openDialog, pageHeader, replace, stateBox, typedConfirmDialog } from '../dom.js';
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
+import { capabilityEditor, capabilityList, editableCaps, removedCaps } from '../capabilities.js';
 import { USERNAME_HELP, formatDate, isEmail, usernameError } from '../format.js';
 import { icon } from '../icons.js';
 import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox,
@@ -33,18 +34,24 @@ export function filterUsers(users, { query = '', filter = 'all' } = {}) {
 export const countUsers = (users) => Object.fromEntries(USER_FILTERS.map((f) => [f.key, users.filter(f.test).length]));
 
 /** Actions proposées pour un compte ; désactivées (avec la raison) quand l'API les refuserait. */
-export function userActions(user, { meId, activeAdmins }) {
+export function userActions(user, { meId, activeAdmins, meAdmin = true }) {
   const self = user.id === meId;
   const lastAdmin = user.is_admin && user.is_active && activeAdmins <= 1;
   const selfHint = 'Impossible sur votre propre compte.';
+  const adminOnly = 'Réservé aux administrateurs.';
+  const protectedAdmin = !meAdmin && user.is_admin;   // un non-administrateur ne modifie pas un administrateur (API : 403)
   return [
     { key: 'access', label: 'Voir les droits effectifs' },
-    { key: 'password', label: 'Réinitialiser le mot de passe…', disabled: self || user.auth_source === 'ldap',
-      hint: user.auth_source === 'ldap' ? 'Compte de l’annuaire : mot de passe géré dans l’annuaire (AD/LDAP).' : 'Changez votre mot de passe depuis « Mon compte ».' },
-    { key: 'toggle-active', label: user.is_active ? 'Désactiver le compte…' : 'Réactiver le compte', disabled: self, hint: selfHint },
-    { key: 'toggle-admin', label: user.is_admin ? 'Retirer les droits administrateur…' : 'Nommer administrateur…', disabled: self, hint: selfHint },
-    { key: 'delete', label: 'Supprimer le compte…', disabled: self || lastAdmin,
-      hint: self ? selfHint : 'Dernier administrateur actif : nommez-en un autre avant de supprimer ce compte.' },
+    { key: 'capabilities', label: 'Droits sur les outils et actions…', disabled: self || user.is_admin,
+      hint: user.is_admin ? 'Administrateur : il a déjà tous les droits.' : 'Vos propres droits sont modifiés par un administrateur.' },
+    { key: 'password', label: 'Réinitialiser le mot de passe…', disabled: self || user.auth_source === 'ldap' || protectedAdmin,
+      hint: protectedAdmin ? adminOnly : user.auth_source === 'ldap' ? 'Compte de l’annuaire : mot de passe géré dans l’annuaire (AD/LDAP).' : 'Changez votre mot de passe depuis « Mon compte ».' },
+    { key: 'toggle-active', label: user.is_active ? 'Désactiver le compte…' : 'Réactiver le compte', disabled: self || protectedAdmin,
+      hint: protectedAdmin ? adminOnly : selfHint },
+    { key: 'toggle-admin', label: user.is_admin ? 'Retirer les droits administrateur…' : 'Nommer administrateur…', disabled: self || !meAdmin,
+      hint: meAdmin ? selfHint : adminOnly },
+    { key: 'delete', label: 'Supprimer le compte…', disabled: self || lastAdmin || protectedAdmin,
+      hint: protectedAdmin ? adminOnly : self ? selfHint : 'Dernier administrateur actif : nommez-en un autre avant de supprimer ce compte.' },
   ];
 }
 
@@ -98,7 +105,7 @@ export async function render({ api, state, main, params = {} }) {
   function notify(kind, text) { formMessage(msg, kind, text); announce(text); }
 
   const newBtn = h('button', { type: 'button', class: 'btn btn-primary requires-online', id: 'user-new',
-    onclick: () => createDialog(api, async (user) => { view.highlight = user.id; await load(); }, notify) },
+    onclick: () => createDialog(api, state.me, async (user) => { view.highlight = user.id; await load(); }, notify) },
   icon('user', { size: 16 }), 'Nouveau compte');
 
   replace(main, pageHeader('Utilisateurs', newBtn,
@@ -160,7 +167,7 @@ export async function render({ api, state, main, params = {} }) {
 
   function row(u, activeAdmins) {
     const self = u.id === state.me.id;
-    const items = userActions(u, { meId: state.me.id, activeAdmins });
+    const items = userActions(u, { meId: state.me.id, activeAdmins, meAdmin: state.me.is_admin });
     const openMenu = (pos, returnFocus) => openContextMenu({ ...pos, label: `Actions pour ${u.username}`, returnFocus,
       items: items.map((it) => ({ label: it.label, disabled: it.disabled, hint: it.hint, action: () => run(it.key, u) })) });
     const menuBtn = h('button', { type: 'button', class: 'btn btn-small', 'aria-haspopup': 'menu', 'data-actions': u.id,
@@ -252,6 +259,7 @@ export async function render({ api, state, main, params = {} }) {
   async function run(key, u) {
     closeContextMenu({ restoreFocus: false });
     if (key === 'access') { showAccess(api, u); return; }
+    if (key === 'capabilities') { editCapabilities(api, state.me, u, notify); return; }
     if (key === 'password') { resetPassword(api, u, notify); return; }
     if (key === 'toggle-active') {
       if (u.is_active && !await confirmDialog({ title: `Désactiver ${u.username} ?`, confirmLabel: 'Désactiver',
@@ -288,7 +296,7 @@ export async function render({ api, state, main, params = {} }) {
 
 // --- Création -----------------------------------------------------------------------------------------------
 
-function createDialog(api, onCreated, notify) {
+function createDialog(api, me, onCreated, notify) {
   const username = h('input', { type: 'text', id: 'new-user-username', required: true, autocomplete: 'off', autocapitalize: 'none',
     spellcheck: 'false', maxlength: '64' });
   const email = h('input', { type: 'email', id: 'new-user-email', autocomplete: 'off', maxlength: '254' });
@@ -321,7 +329,8 @@ function createDialog(api, onCreated, notify) {
       h('div', { class: 'input-row' }, password, reveal, generate),
       h('p', { class: 'help', id: 'new-user-pw-help' }, `${MIN_PASSWORD} caractères minimum. À transmettre par un canal sûr : la personne devra le changer à sa première connexion.`)),
     h('fieldset', {}, h('legend', {}, 'Groupes (accès hérités)'), groupsHost),
-    h('div', { class: 'checks' }, h('label', { for: admin.id }, admin, 'Administrateur (tous les droits)')),
+    me.is_admin ? h('div', { class: 'checks' }, h('label', { for: admin.id }, admin, 'Administrateur (tous les droits)')) : null,
+    h('p', { class: 'help' }, 'Le compte reçoit les droits d’un compte ordinaire (vue Ingest et Activité, actions sur les médias selon les dossiers), modifiables ensuite par « Droits sur les outils et actions ».'),
     local);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -380,7 +389,43 @@ async function showAccess(api, user) {
     actions: [h('button', { type: 'button', class: 'btn', 'data-autofocus': true, onclick: () => dialog.close() }, 'Fermer')] });
   try {
     const data = await api.userAccess(user.id);
-    replace(body, h('p', {}, 'Groupes : ', groupChips(data.groups)), accessTable(data),
+    const catalog = await api.capabilities();
+    replace(body, h('p', {}, 'Groupes : ', groupChips(data.groups)), accessTable(data), capabilityList(catalog, data.capabilities || []),
       h('details', {}, h('summary', {}, 'Règles appliquées'), h('ul', {}, RULES_HELP.map((t) => h('li', {}, t)))));
   } catch (err) { replace(body, errorState(err, { onRetry: () => { dialog.close(); showAccess(api, user); }, what: 'les droits' })); }
+}
+
+/** Droits sur les outils et les actions attribués directement au compte ; ceux de ses groupes sont affichés grisés.
+ *  Seuls les droits que la personne connectée a elle-même sont modifiables (l'API applique la même règle). */
+async function editCapabilities(api, me, user, notify) {
+  const body = h('div', {}, loadingState('Chargement des droits…'));
+  const local = h('div', { 'aria-live': 'polite' });
+  let dialog;
+  let editor = null;
+  let before = [];
+  const save = h('button', { type: 'button', class: 'btn btn-primary requires-online', disabled: true, onclick: async () => {
+    const after = editor.value();
+    const removed = removedCaps(before, after);
+    if (removed.length && !await confirmDialog({ title: `Retirer ${removed.length} droit${removed.length > 1 ? 's' : ''} à ${user.username} ?`,
+      confirmLabel: 'Retirer', consequences: ['Les pages et actions correspondantes lui sont refusées dès sa prochaine requête.',
+        'Les droits donnés par ses groupes restent.'] })) return;
+    busy(save, true);
+    try { await api.setUserCapabilities(user.id, after); dialog.close(); notify('ok', `Droits de ${user.username} enregistrés.`); }
+    catch (err) { busy(save, false); formMessage(local, 'error', err.message); }
+  } }, 'Enregistrer');
+  dialog = openDialog({ title: `Droits de ${user.username} sur les outils et actions`, body: h('div', {}, local, body),
+    actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Annuler'), save] });
+  try {
+    const [catalog, caps] = await Promise.all([api.capabilities(), api.userCapabilities(user.id)]);
+    const inherited = {};
+    for (const e of caps.effective) {
+      const groups = e.sources.filter((s) => s.type === 'group').map((s) => `le groupe « ${s.name} »`);
+      if (groups.length && !caps.direct.includes(e.key)) inherited[e.key] = groups.join(', ');
+    }
+    before = caps.direct;
+    editor = capabilityEditor(catalog, { selected: caps.direct, inherited, editable: editableCaps(me, catalog), idPrefix: 'ucap' });
+    replace(body, h('p', { class: 'help' }, 'Ces droits s’ajoutent aux accès par dossier : une action sur un média demande aussi le droit correspondant sur son dossier.'),
+      editor.element);
+    save.disabled = false;
+  } catch (err) { replace(body, errorState(err, { onRetry: () => { dialog.close(); editCapabilities(api, me, user, notify); }, what: 'les droits' })); }
 }

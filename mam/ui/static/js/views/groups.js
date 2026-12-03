@@ -10,6 +10,7 @@ import { RULES_HELP } from '../access.js';
 import { icon } from '../icons.js';
 import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox,
   selectionState, summarizeBulk } from '../bulk.js';
+import { capabilityEditor, editableCaps, removedCaps } from '../capabilities.js';
 
 // --- Logique sans DOM (testée dans tests/ui) ---------------------------------------------------------------
 
@@ -349,6 +350,24 @@ export async function render({ api, state, main, params = {} }) {
       catch (err) { fail(err); }
     });
 
+    // Droits sur les outils et les actions, donnés à tous les membres
+    const capHost = h('div', {}, loadingState('Chargement des droits…'));
+    const capSave = h('button', { type: 'button', class: 'btn btn-primary requires-online', disabled: true }, 'Enregistrer les droits');
+    api.capabilities().then((catalog) => {
+      const editor = capabilityEditor(catalog, { selected: g.capabilities || [], editable: editableCaps(state.me, catalog), idPrefix: 'gcap' });
+      replace(capHost, editor.element);
+      capSave.disabled = false;
+      capSave.onclick = async () => {
+        const after = editor.value();
+        const removed = removedCaps(g.capabilities || [], after);
+        if (removed.length && !await confirmDialog({ title: `Retirer ${removed.length} droit${removed.length > 1 ? 's' : ''} au groupe « ${g.name} » ?`,
+          confirmLabel: 'Retirer', consequences: [`Les ${g.members} membre(s) les perdent, sauf s’ils les ont directement ou par un autre groupe.`] })) return;
+        busy(capSave, true);
+        try { await api.setGroupCapabilities(id, after); await refresh(`Droits du groupe « ${g.name} » enregistrés.`); }
+        catch (err) { busy(capSave, false); fail(err); }
+      };
+    }).catch((err) => replace(capHost, errorState(err, { what: 'les droits' })));
+
     const close = h('button', { type: 'button', class: 'btn btn-small', onclick: () => {
       view.open = null;
       replace(detailHost);
@@ -367,7 +386,11 @@ export async function render({ api, state, main, params = {} }) {
       grantRows.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('caption', { class: 'visually-hidden' }, 'Accès du groupe'),
         h('thead', {}, h('tr', {}, ['Dossier', 'Accès', 'Modifié le', 'Actions'].map((c) => h('th', { scope: 'col' }, c)))), h('tbody', {}, grantRows)))
         : stateBox({ kind: 'empty', title: 'Aucun accès', message: 'Ce groupe ne donne encore aucun droit.' }),
-      addGrant, h('div', { class: 'actions' }, del)));
+      addGrant,
+      h('h3', {}, 'Droits sur les outils et actions'),
+      h('p', { class: 'help' }, 'Donnés à tous les membres, en plus de leurs propres droits. Une action sur un média demande aussi le droit correspondant sur son dossier.'),
+      capHost, h('div', { class: 'actions' }, capSave),
+      h('div', { class: 'actions' }, del)));
     if (focus) detailHost.querySelector('#h-grp-detail')?.focus();
   }
 

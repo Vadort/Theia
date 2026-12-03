@@ -528,7 +528,9 @@ export async function render({ api, state, params, main, signal }) {
           scan?.ended_at && istate !== 'running' ? ` (${formatDate(scan.ended_at)})` : ''),
         scan?.errors?.length ? h('details', {}, h('summary', {}, `${scan.errors.length} fichier(s) ignoré(s) ou en erreur`),
           h('ul', {}, scan.errors.map((x) => h('li', { class: 'mono' }, x)))) : null,
-        st.can_manage ? h('div', { class: 'actions' }, indexActions(st).map((a) => indexAction(st, a))) : null),
+        st.can_manage || st.can_scan ? h('div', { class: 'actions' }, indexActions(st)
+          .filter((a) => st.can_manage || a.id === 'scan')        // droit « lancer un scan » seul : pas de pause
+          .map((a) => indexAction(st, a))) : null),
       st.playout ? null : watchBlock(st),
       st.can_manage ? h('div', { class: 'actions' },
         act('Tester la connexion', 'test', (e) => testExisting(st, e.currentTarget), 'btn btn-small requires-online'),

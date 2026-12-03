@@ -3,7 +3,7 @@ import { createApi } from './api.js';
 import { announce, append, clear, deniedState, errorState, h, loadingState, openDialog, stateBox } from './dom.js';
 import { icon, logo } from './icons.js';
 import { THEMES, applyTheme, setTheme, storedTheme } from './theme.js';
-import { accountLinks, canUpload, navFor } from './perm.js';
+import { accountLinks, canUpload, capLabel, hasCap, navFor } from './perm.js';
 import { buildHash, matchRoute, parseHash } from './router.js';
 import { loadSession, resetState, state } from './store.js';
 import * as account from './views/account.js';
@@ -40,17 +40,17 @@ const routes = [
   { path: '/assets/:id', view: assetView, nav: 'library' },
   { path: '/upload', view: upload, nav: 'upload' },
   { path: '/jobs', view: jobs, nav: 'jobs' },
-  { path: '/ingest', view: ingest, nav: 'ingest' },
-  { path: '/mxl', view: mxlView, nav: 'mxl', admin: true },
-  { path: '/storages', view: storages, nav: 'storages', admin: true },
-  { path: '/activity', view: activity, nav: 'activity' },
+  { path: '/ingest', view: ingest, nav: 'ingest', cap: 'ingest.view' },
+  { path: '/mxl', view: mxlView, nav: 'mxl', cap: 'mxl.view' },
+  { path: '/storages', view: storages, nav: 'storages', cap: 'storages.view' },
+  { path: '/activity', view: activity, nav: 'activity', cap: 'activity.view' },
   { path: '/account', view: account, nav: 'account' },
   { path: '/folders', view: explorer, nav: 'folders' },
   { path: '/admin/folders', view: folders, nav: 'folders' },
-  { path: '/admin/users', view: users, nav: 'users', admin: true },
-  { path: '/admin/groups', view: groupsView, nav: 'groups', admin: true },
-  { path: '/admin/directory', view: directoryView, nav: 'directory', admin: true },
-  { path: '/admin/settings', view: settingsView, nav: 'settings', admin: true },
+  { path: '/admin/users', view: users, nav: 'users', cap: 'users.manage' },
+  { path: '/admin/groups', view: groupsView, nav: 'groups', cap: 'groups.manage' },
+  { path: '/admin/directory', view: directoryView, nav: 'directory', cap: 'directory.manage' },
+  { path: '/admin/settings', view: settingsView, nav: 'settings', cap: 'settings.manage' },
 ];
 
 const main = document.getElementById('main');
@@ -216,8 +216,8 @@ async function render() {
   }
   if (!route.public && state.me.must_change_password && path !== '/change-password') { navigate('/change-password'); return; }
   renderHeader(route.public ? null : route.nav);
-  if (route.admin && !state.me.is_admin) {
-    clear(main).append(deniedState('Cette page est réservée aux administrateurs.'));
+  if (route.cap && !hasCap(state.me, route.cap)) {
+    clear(main).append(deniedState(`Cette page demande le droit « ${capLabel(route.cap)} ». Demandez-le à un administrateur.`));
     focusTitle();
     return;
   }

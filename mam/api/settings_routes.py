@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from mam.api.deps import audit_event, get_db, require_admin, require_scope
+from mam.api.deps import audit_event, get_db, require_capability, require_scope
 from mam.api.ingest_routes import field_error
 from mam.auth import Principal
 from mam.models import AppSetting
@@ -57,7 +57,7 @@ def get_pivot(db: Annotated[Session, Depends(get_db)],
 
 @router.put("/pivot", response_model=PivotOut)
 def put_pivot(body: PivotIn, db: Annotated[Session, Depends(get_db)],
-              principal: Annotated[Principal, Depends(require_admin)]) -> PivotOut:
+              principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> PivotOut:
     """Change le format pivot et la génération automatique (les médias existants ne sont pas retraités)."""
     if body.profile != NONE and body.profile not in PROFILES:
         raise field_error(["profile"], f"profil inconnu ; valeurs : {', '.join([*PROFILES, NONE])}")

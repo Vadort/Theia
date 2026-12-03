@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from mam.api.deps import audit_event, get_db, require_admin
+from mam.api.deps import audit_event, get_db, has_capability, require_capability
 from mam import live
 from mam.api.ingest_routes import field_error, ingest_capabilities, service_online
 from mam.api.media_routes import _stream, media_principal
@@ -154,14 +154,14 @@ def _status(db: Session, q: TaskQueue) -> MxlStatusOut:
 
 @router.get("", response_model=MxlStatusOut)
 def get_mxl(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-            _: Annotated[Principal, Depends(require_admin)]) -> MxlStatusOut:
+            _: Annotated[Principal, Depends(require_capability("mxl.view"))]) -> MxlStatusOut:
     """Racine, domaines, domaine demandé et domaine réellement appliqué par le service d'ingest, état des services."""
     return _status(db, q)
 
 
 @router.get("/flows", response_model=FlowsOut)
 def get_flows(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-              _: Annotated[Principal, Depends(require_admin)],
+              _: Annotated[Principal, Depends(require_capability("mxl.view"))],
               domain: Annotated[str | None, Query(max_length=130, description="domaine (relatif) ; défaut : domaine demandé")] = None) -> FlowsOut:
     """Flux d'un domaine (définition NMOS, actif ou non) et mesures en direct publiées par le service d'ingest (tous
     les domaines de la racine, 8 au plus). Enregistrement : domaine utilisé par Theia seulement."""
@@ -229,7 +229,7 @@ def _keepalive(q: TaskQueue, sid: str, st: dict) -> None:
 
 @router.post("/flows/{flow_id}/live", response_model=LiveOut, status_code=status.HTTP_201_CREATED)
 def start_live(flow_id: str, db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-               admin: Annotated[Principal, Depends(require_admin)],
+               admin: Annotated[Principal, Depends(require_capability("mxl.view"))],
                domain: Annotated[str | None, Query(max_length=130, description="domaine (relatif, « / » : racine) ; défaut : domaine demandé")] = None) -> LiveOut:
     """« Regarder en direct » : vraie vidéo du flux, sans enregistrement (aperçu H.264 léger : 288 lignes, 12,5 i/s, sans son, quelques secondes de retard),
     produite par le service d'ingest tant qu'un lecteur la regarde (10 min au plus, 2 lectures simultanées au plus).
@@ -269,7 +269,7 @@ def start_live(flow_id: str, db: Annotated[Session, Depends(get_db)], q: Annotat
 
 @router.get("/live/{session_id}", response_model=LiveOut)
 def live_status(session_id: str, q: Annotated[TaskQueue, Depends(get_queue)],
-                _: Annotated[Principal, Depends(require_admin)]) -> LiveOut:
+                _: Annotated[Principal, Depends(require_capability("mxl.view"))]) -> LiveOut:
     """État d'une lecture en direct (et maintien tant qu'un écran la consulte)."""
     st = _live_state(q, session_id)
     _keepalive(q, session_id, st)
@@ -278,7 +278,7 @@ def live_status(session_id: str, q: Annotated[TaskQueue, Depends(get_queue)],
 
 @router.delete("/live/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 def stop_live(session_id: str, q: Annotated[TaskQueue, Depends(get_queue)],
-              _: Annotated[Principal, Depends(require_admin)]) -> Response:
+              _: Annotated[Principal, Depends(require_capability("mxl.view"))]) -> Response:
     """Ferme le lecteur : la lecture s'arrête (le service d'ingest libère l'encodage et supprime les segments)."""
     st = _live_state(q, session_id)
     try:
@@ -290,17 +290,19 @@ def stop_live(session_id: str, q: Annotated[TaskQueue, Depends(get_queue)],
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def _media_admin(principal: Principal) -> None:
-    if not principal.user.is_admin:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "réservé aux administrateurs")
+def _media_admin(db: Session, principal: Principal) -> None:
+    """Aperçu MXL en direct (jeton média des balises <video>) : droit « MXL : voir »."""
+    if not has_capability(db, principal, "mxl.view"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "droit « MXL : voir » requis")
 
 
 @router.get("/live/{session_id}/index.m3u8")
 def live_playlist(session_id: str, q: Annotated[TaskQueue, Depends(get_queue)],
+                  db: Annotated[Session, Depends(get_db)],
                   principal: Annotated[Principal, Depends(media_principal)],
                   access: Annotated[str | None, Query(max_length=128)] = None) -> Response:
     """Liste HLS (fMP4) de la lecture en direct : segments publiés ; ENDLIST quand elle est arrêtée. Jamais en cache."""
-    _media_admin(principal)
+    _media_admin(db, principal)
     st = _live_state(q, session_id)
     _keepalive(q, session_id, st)
     text = live.build_playlist(list(st.get("durations") or []), ended=st.get("state") in ("ended", "error"))
@@ -314,10 +316,11 @@ def live_playlist(session_id: str, q: Annotated[TaskQueue, Depends(get_queue)],
 
 @router.get("/live/{session_id}/{name}", response_class=StreamingResponse)
 def live_segment(session_id: str, name: str, request: Request, q: Annotated[TaskQueue, Depends(get_queue)],
+                  db: Annotated[Session, Depends(get_db)],
                  storage: Annotated[S3Storage, Depends(get_storage)],
                  principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
     """Segment d'initialisation ou segment publié de la lecture en direct."""
-    _media_admin(principal)
+    _media_admin(db, principal)
     st = _live_state(q, session_id)
     if name == live.INIT and st.get("durations"):
         return _stream(request, storage, mxl.live_key(session_id, live.INIT), "video/mp4")
@@ -353,7 +356,7 @@ def _change(db: Session, q: TaskQueue, admin: Principal, rel: str, action: str) 
 
 @router.put("/domain", response_model=MxlStatusOut)
 def change_domain(body: DomainIn, db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-                  admin: Annotated[Principal, Depends(require_admin)]) -> MxlStatusOut:
+                  admin: Annotated[Principal, Depends(require_capability("mxl.manage"))]) -> MxlStatusOut:
     """Change le domaine actif (validé : sous la racine, existant, lisible). Statut « pending » jusqu'à ce que le
     service d'ingest l'applique (quelques secondes, sans redémarrage). Les enregistrements en cours gardent leur domaine."""
     return _change(db, q, admin, body.domain, "mxl_domain_change_requested")
@@ -361,7 +364,7 @@ def change_domain(body: DomainIn, db: Annotated[Session, Depends(get_db)], q: An
 
 @router.post("/domain/revert", response_model=MxlStatusOut)
 def revert_domain(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-                  admin: Annotated[Principal, Depends(require_admin)]) -> MxlStatusOut:
+                  admin: Annotated[Principal, Depends(require_capability("mxl.manage"))]) -> MxlStatusOut:
     """Revient au domaine précédent (409 s'il n'y en a pas)."""
     prev = mxl.requested(db)["previous"]
     if prev is None:
@@ -447,7 +450,7 @@ def _rec_out(db: Session, src: IngestSource) -> MxlRecordingOut:
 
 
 @router.get("/recordings", response_model=list[MxlRecordingOut])
-def list_recordings(db: Annotated[Session, Depends(get_db)], _: Annotated[Principal, Depends(require_admin)]) -> list[MxlRecordingOut]:
+def list_recordings(db: Annotated[Session, Depends(get_db)], _: Annotated[Principal, Depends(require_capability("mxl.view"))]) -> list[MxlRecordingOut]:
     """Enregistrements MXL (une entrée par flux enregistré) : état, octets, durée, média créé, aperçu en direct."""
     sources = db.scalars(select(IngestSource).where(IngestSource.protocol == "mxl").order_by(IngestSource.updated_at.desc()))
     return [_rec_out(db, s) for s in sources]
@@ -455,7 +458,7 @@ def list_recordings(db: Annotated[Session, Depends(get_db)], _: Annotated[Princi
 
 @router.post("/recordings", response_model=MxlRecordingOut, status_code=status.HTTP_201_CREATED)
 def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
-                    admin: Annotated[Principal, Depends(require_admin)]) -> MxlRecordingOut:
+                    admin: Annotated[Principal, Depends(require_capability("mxl.manage"))]) -> MxlRecordingOut:
     """Démarre l'enregistrement d'un flux vidéo (et d'un flux audio facultatif, du même domaine) vers un dossier, depuis
     le domaine indiqué (défaut : celui choisi sur la page MXL) ; plusieurs domaines peuvent être enregistrés en même
     temps. Une seule demande à la fois par flux (409 si déjà en cours ou demandée : doubles clics, deux écrans)."""
@@ -480,7 +483,7 @@ def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], 
         raise field_error(["video_flow_id"], f"flux vidéo introuvable dans {where}")
     if audio and flows.get(audio, {}).get("kind") != "audio":
         raise field_error(["audio_flow_id"], f"flux audio introuvable dans {where} (vidéo et audio d'un même domaine)")
-    folder = _target_folder(db, body.folder_id)
+    folder = _target_folder(db, body.folder_id, admin)
     duration, _ = _limits(body.max_duration_seconds, None)
     storage_id, subdir = _target_storage(db, body.storage_id, body.storage_subdir)   # mêmes règles qu'un ingest SRT
     lock = f"mam:mxl:rec:lock:{video}"
@@ -522,7 +525,7 @@ def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], 
 
 @router.post("/recordings/{source_id}/stop", response_model=MxlRecordingOut)
 def stop_recording(source_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
-                   admin: Annotated[Principal, Depends(require_admin)]) -> MxlRecordingOut:
+                   admin: Annotated[Principal, Depends(require_capability("mxl.manage"))]) -> MxlRecordingOut:
     """Arrête l'enregistrement : le service d'ingest termine le fichier, le vérifie puis crée le média (quelques
     secondes). 409 s'il n'est pas en cours."""
     src = db.get(IngestSource, source_id)

@@ -1,7 +1,7 @@
 """Stockages réseau SMB/NFS : déclaration, état du montage, parcours, indexation en place.
 
-- Création, modification, suppression, parcours des fichiers et lancement d'un scan : administrateurs
-  connectés par session. Le montage lui-même est fait par le service `storage-mounter`.
+- Droits (mam.capabilities, session requise) : « Stockage : voir » (page, parcours, scans), « lancer un scan »,
+  « gérer » (création, modification, test, suppression) ; administrateurs : tout. Le montage lui-même est fait par le service `storage-mounter`.
 - Mot de passe SMB : transmis une seule fois au service de montage, jamais enregistré en base, jamais
   renvoyé (`credentials_set: true`), jamais journalisé.
 - Consultation de l'état : stockages dont le dossier de destination est lisible.
@@ -22,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from mam.api.deps import audit_event, get_db, require_admin, require_scope
+from mam.api.deps import audit_event, get_db, has_capability, require_capability, require_scope
 from mam.api.ingest_routes import field_error, _clean_name
 from mam.auth import Principal
 from mam.config import get_settings
@@ -166,6 +166,7 @@ class StorageOut(BaseModel):
     options: dict | None = None
     credentials_set: bool | None = None
     can_manage: bool = False
+    can_scan: bool = Field(False, description="droit « Stockage : lancer un scan » (ou gérer)")
 
 
 class StorageListOut(BaseModel):
@@ -234,7 +235,7 @@ def _watch(db: Session, s: Storage, state: str, last: StorageScan | None) -> Wat
                        next_scan_at=last_at + timedelta(seconds=interval) if last_at else None, **base)
 
 
-def _out(db: Session, s: Storage, admin: bool, online: bool) -> StorageOut:
+def _out(db: Session, s: Storage, admin: bool, online: bool, can_scan: bool = False) -> StorageOut:
     counts = db.execute(select(func.count(), func.count(Asset.missing_since)).where(Asset.storage_id == s.id)).one()
     last = db.scalar(select(StorageScan).where(StorageScan.storage_id == s.id).order_by(StorageScan.created_at.desc()).limit(1))
     state, message = s.state, s.state_message
@@ -250,7 +251,7 @@ def _out(db: Session, s: Storage, admin: bool, online: bool) -> StorageOut:
                      watch=_watch(db, s, state, last), tags=list(s.tags or []), playout=s.is_playout,
                      access=s.access, access_checked_at=s.access_checked_at, ingest_target=s.ingest_target and s.enabled,
                      assets=counts[0], missing=counts[1],
-                     last_scan=_scan_out(last), can_manage=admin)
+                     last_scan=_scan_out(last), can_manage=admin, can_scan=admin or can_scan)
     if admin:
         out.host, out.share, out.options, out.credentials_set = s.host, s.share, dict(s.options or {}), s.credentials_set
     return out
@@ -321,20 +322,23 @@ def _check_password(password: str | None) -> None:
 @router.get("", response_model=StorageListOut)
 def list_storages(db: Annotated[Session, Depends(get_db)], queue: Annotated[TaskQueue, Depends(get_queue)],
                   principal: Annotated[Principal, Depends(require_scope("read"))]) -> StorageListOut:
-    """Stockages SMB/NFS : état de connexion, espace, indexation et surveillance. Paramètres de connexion :
-    administrateurs seulement."""
-    admin = principal.user.is_admin and not principal.is_token
-    rights = None if admin else folder_rights_map(db, principal)
+    """Stockages SMB/NFS : état de connexion, espace, indexation et surveillance. Tous les stockages avec le droit
+    « Stockage : voir » (sinon ceux des dossiers lisibles, pour les listes de choix) ; paramètres de connexion avec
+    « Stockage : gérer »."""
+    manage = has_capability(db, principal, "storages.manage")
+    view = manage or has_capability(db, principal, "storages.view")
+    scan = has_capability(db, principal, "storages.scan")
+    rights = None if view else folder_rights_map(db, principal)
     online = service_online(queue)
-    items = [_out(db, s, admin, online) for s in db.scalars(select(Storage).order_by(Storage.name))
-             if admin or Right.READ in rights.get(s.folder_id, frozenset())]
+    items = [_out(db, s, manage, online, scan) for s in db.scalars(select(Storage).order_by(Storage.name))
+             if view or Right.READ in rights.get(s.folder_id, frozenset())]
     return StorageListOut(items=items, service_online=online)
 
 
 @router.post("", response_model=StorageOut, status_code=status.HTTP_201_CREATED)
 def create_storage(body: StorageIn, db: Annotated[Session, Depends(get_db)], queue: Annotated[TaskQueue, Depends(get_queue)],
                    mounter: Annotated[MounterClient, Depends(get_mounter_client)],
-                   principal: Annotated[Principal, Depends(require_admin)]) -> StorageOut:
+                   principal: Annotated[Principal, Depends(require_capability("storages.manage"))]) -> StorageOut:
     """Ajoute un stockage SMB/NFS. Le mot de passe SMB est transmis au service de montage, jamais enregistré en base
     ni renvoyé."""
     name = _clean_name(body.name)
@@ -388,7 +392,7 @@ def _forget(mounter: MounterClient, storage_id) -> None:
 def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Session, Depends(get_db)],
                    queue: Annotated[TaskQueue, Depends(get_queue)],
                    mounter: Annotated[MounterClient, Depends(get_mounter_client)],
-                   principal: Annotated[Principal, Depends(require_admin)]) -> StorageOut:
+                   principal: Annotated[Principal, Depends(require_capability("storages.manage"))]) -> StorageOut:
     """Modifie un stockage : connexion, dossier cible, indexation (pause), surveillance (watch folder)."""
     s = _get(db, storage_id)
     changed: list[str] = []
@@ -484,7 +488,7 @@ CONFIRM_WORD = "Supprimer"
 def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                    mounter: Annotated[MounterClient, Depends(get_mounter_client)],
                    objects: Annotated[S3Storage, Depends(get_storage)],
-                   principal: Annotated[Principal, Depends(require_admin)],
+                   principal: Annotated[Principal, Depends(require_capability("storages.manage"))],
                    confirm: Annotated[str, Query(description="mot de confirmation, saisi par l'utilisateur : « Supprimer »")] = "") -> Response:
     """Supprime un stockage **déconnecté** et sa configuration. Les médias indexés depuis ce stockage sont retirés de
     Theia (fiches, vignettes, proxys, pivots, métadonnées) ; aucun fichier n'est jamais supprimé sur le partage SMB/NFS.
@@ -529,7 +533,7 @@ def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
 
 @router.post("/{storage_id}/scan", response_model=ScanOut, status_code=status.HTTP_202_ACCEPTED)
 def request_scan(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
-                 principal: Annotated[Principal, Depends(require_admin)]) -> ScanOut:
+                 principal: Annotated[Principal, Depends(require_capability("storages.scan"))]) -> ScanOut:
     """Indexe les médias déjà présents et réconcilie (ajouts, modifications, suppressions hors de Theia)."""
     s = _get(db, storage_id)
     if s.is_playout:
@@ -551,7 +555,7 @@ def request_scan(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
 @router.post("/test", response_model=StorageTestOut)
 def test_storage(body: StorageTestIn, db: Annotated[Session, Depends(get_db)],
                  mounter: Annotated[MounterClient, Depends(get_mounter_client)],
-                 principal: Annotated[Principal, Depends(require_admin)]) -> StorageTestOut:
+                 principal: Annotated[Principal, Depends(require_capability("storages.manage"))]) -> StorageTestOut:
     """Teste la connexion avec les paramètres saisis, AVANT d'enregistrer : montage temporaire par le service
     de montage, lecture (et écriture si demandée), démontage. Le mot de passe éventuel n'est conservé nulle part."""
     spec = _spec(body.protocol, body.host, body.share, body.options, body.read_only)   # erreurs par champ (422)
@@ -581,7 +585,7 @@ def list_scans(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                limit: Annotated[int, Query(ge=1, le=50)] = 10) -> list[ScanOut]:
     """Derniers scans d'indexation d'un stockage (fichiers vus, ajoutés, modifiés, absents, en attente, erreurs)."""
     s = _get(db, storage_id)
-    if not (principal.user.is_admin and not principal.is_token) and \
+    if not has_capability(db, principal, "storages.view") and \
             Right.READ not in folder_rights_map(db, principal).get(s.folder_id, frozenset()):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "stockage introuvable")
     return [_scan_out(x) for x in db.scalars(select(StorageScan).where(StorageScan.storage_id == s.id)
@@ -590,7 +594,7 @@ def list_scans(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
 
 @router.get("/{storage_id}/browse", response_model=BrowseOut)
 def browse(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
-           principal: Annotated[Principal, Depends(require_admin)],
+           principal: Annotated[Principal, Depends(require_capability("storages.view"))],
            must_mount: Annotated[bool, Depends(require_mount)],
            path: Annotated[str, Query(max_length=400)] = "") -> BrowseOut:
     """Contenu d'un dossier du stockage (administrateurs) : sous-dossiers, fichiers, médias déjà indexés."""

@@ -9,7 +9,7 @@ import { icon } from '../icons.js';
 import { livePanel } from '../livepanel.js';
 import { mediaToken } from '../store.js';
 import { previewNode, previewSettles, previewState } from './asset.js';
-import { folderPath } from '../perm.js';
+import { folderPath, hasCap } from '../perm.js';
 
 const PAGE_SIZE = 25;
 export const SOURCE_STATES = {
@@ -139,7 +139,7 @@ export function ingestTargets(storages, currentId = null) {
 const ADVANCED_FIELDS = new Set(['latency_ms', 'key_length', 'max_duration_seconds', 'max_bytes', 'max_minutes', 'max_gb']);
 
 export async function render({ api, state, params, main, signal, navigate }) {
-  const admin = state.me.is_admin;
+  const admin = hasCap(state.me, 'ingest.manage');   // configuration des sources (l'API refait le contrôle)
   const page = Math.max(1, Number(params.page) || 1);
   const statusFilter = params.status || '';
   const msg = h('div', { 'aria-live': 'polite' });
@@ -265,7 +265,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
           : 'Aucun stockage réseau en lecture et écriture confirmées (les stockages de playout « ply » sont exclus) : voir le menu Stockage.'),
         subdirField),
       h('div', { class: 'format-info' }, h('p', {}, h('strong', {}, 'Fichier enregistré : '), 'flux SRT tel que reçu (MPEG-TS, sans réencodage).'),
-        h('p', {}, h('strong', {}, 'Format pivot : '), pivotText(pivot), ' ', admin ? h('a', { href: '#/settings' }, 'Changer dans Paramètres') : null),
+        h('p', {}, h('strong', {}, 'Format pivot : '), pivotText(pivot), ' ', hasCap(state.me, 'settings.manage') ? h('a', { href: '#/admin/settings' }, 'Changer dans Paramètres') : null),
         h('p', { class: 'help' }, 'Vignette et proxy H.264 sont ensuite produits comme pour un dépôt ; un proxy provisoire permet de regarder pendant la réception.'))),
       step(3, 'Vérifier et enregistrer', advanced, h('div', { class: 'actions' }, testBtn), testResult),
       h('div', { class: 'actions' }, submit, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(source ? `edit-${source.id}` : 'new-source') }, 'Annuler')));
@@ -645,7 +645,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const newBtn = admin && protocol ? h('button', { type: 'button', class: 'btn btn-primary', id: 'new-source', onclick: () => openForm() }, icon('ingest'), 'Nouvelle source SRT') : null;
   replace(main, pageHeader('Ingest', newBtn),
     h('p', { class: 'help' }, 'Réception de vidéos en direct par SRT (flux reçu sur le réseau, enregistré tel quel). Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
-      admin ? '' : ' Seuls les administrateurs configurent les sources.'),
+      admin ? '' : ' La configuration des sources demande le droit « Ingest : gérer ».'),
     msg, formHost, viewer, live);
   await load();
   return () => { clearTimeout(timer); watching?.panel.destroy(); };

@@ -379,7 +379,7 @@ les données** : base, médias MinIO, index. C'est irréversible.
 
 ## 7. Stockages SMB / NFS et stockages `ply`
 
-Les stockages se déclarent **dans l'interface**, menu **Stockage** (administrateurs). Aucun fichier de
+Les stockages se déclarent **dans l'interface**, menu **Stockage** (droit `storages.manage`). Aucun fichier de
 configuration n'est à écrire, et les identifiants SMB ne doivent jamais être placés dans un fichier.
 
 Fonctionnement :
@@ -541,7 +541,7 @@ les conteneurs garderaient alors un dossier fantôme, invisible des applications
 MXL et l'ingest l'affichent (« supprimé sur l'hôte »). Correction : `sudo chown root: /dev/shm/mxl` (ou supprimer
 le dossier), puis `docker compose up -d --no-deps --force-recreate api ingest`.
 
-**Domaine par défaut** : page **MXL (bêta)** (administrateurs). Elle montre les domaines et leurs flux (mesures en
+**Domaine par défaut** : page **MXL (bêta)** (droit `mxl.manage`). Elle montre les domaines et leurs flux (mesures en
 direct pour tous les domaines) ; chaque enregistrement lit le domaine de son flux, plusieurs domaines à la fois. Le
 domaine par défaut (affiché à l'ouverture) se change avec « Changer de domaine… », **sans redémarrage** (quelques secondes), « Revenir à … » rétablit le précédent. Changer de
 **racine** reste une opération d'installation (`--mxl-domain`, puis recréation de api et ingest).

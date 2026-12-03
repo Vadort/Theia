@@ -14,7 +14,7 @@ l'index de recherche. Documentation interactive : `/docs` (Swagger UI) sur l'ins
 | **Swagger UI** (documentation et essai des appels) | `http://IP_DU_SERVEUR:8000/docs` (local : http://localhost:8000/docs) |
 | Schéma OpenAPI 3.1 (JSON) | `http://IP_DU_SERVEUR:8000/openapi.json` |
 
-- **Toujours à jour** : le schéma est généré par FastAPI à partir du code (routes, paramètres, modèles Pydantic, docstrings) ; `mam/api/openapi.py` l'enrichit automatiquement. Les schémas d'authentification et l'**accès** de chaque opération (public, permission `read`/`upload`/`edit`/`delete`, session, administrateur, jeton média) viennent des dépendances d'autorisation elles-mêmes. Les erreurs communes (401, 403, 404, format `{"detail": …}`) et des exemples de requêtes et réponses sont ajoutés ; les tests vérifient que les exemples respectent le schéma.
+- **Toujours à jour** : le schéma est généré par FastAPI à partir du code (routes, paramètres, modèles Pydantic, docstrings) ; `mam/api/openapi.py` l'enrichit automatiquement. Les schémas d'authentification et l'**accès** de chaque opération (public, permission `read`/`upload`/`edit`/`delete`, session, administrateur, droit sur un outil ou une action comme `ingest.manage`, jeton média) viennent des dépendances d'autorisation elles-mêmes. Les erreurs communes (401, 403, 404, format `{"detail": …}`) et des exemples de requêtes et réponses sont ajoutés ; les tests vérifient que les exemples respectent le schéma.
 - **Essayer un appel** : `POST /auth/login` (bouton *Try it out*), copier `access_token`, bouton **Authorize** → `bearerAuth`, coller le jeton. Pour un script, un token d'API `mam_pat_…` (`POST /tokens`, permissions minimales). Le jeton ne reste que dans l'onglet (`persistAuthorization` désactivé, rien dans le stockage du navigateur) ; `POST /auth/logout` le révoque. Les appels passent par la même origine que l'API : aucune règle CORS ajoutée, droits et audit identiques à l'interface.
 - **Sécurité** : fichiers Swagger UI (swagger-ui-dist 5.17.14, Apache-2.0, `mam/api/swagger/`) servis par l'API, **sans CDN** ni script en ligne, sans appel au validateur en ligne ; même politique de sécurité (CSP) que l'interface, styles en ligne permis pour Swagger UI seulement. Le schéma ne contient aucun secret. ReDoc (chargé depuis un CDN par FastAPI) n'est pas proposé. `API_DOCS_ENABLED=false` retire `/docs` et `/openapi.json` (404) si la structure de l'API ne doit pas être exposée sur un réseau.
 - **Exporter le schéma** (fichier JSON, sans base ni réseau) :
@@ -139,7 +139,7 @@ Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
 
 ## Métadonnées descriptives (champs TV standards et schéma configurable)
 
-Chaque média a une section **Informations de production** sur sa fiche : saisie avec le droit **Modification**, lecture avec **Lecture seule**, rien sur un dossier **Interdit** (contrôles faits par l'API). Les champs sont définis dans **Paramètres → Champs de métadonnées** (administrateurs). Les métadonnées libres clé/valeur restent disponibles à côté (« Métadonnées personnalisées »).
+Chaque média a une section **Informations de production** sur sa fiche : saisie avec le droit **Modification**, lecture avec **Lecture seule**, rien sur un dossier **Interdit** (contrôles faits par l'API). Les champs sont définis dans **Paramètres → Champs de métadonnées** (droit `settings.manage`). Les métadonnées libres clé/valeur restent disponibles à côté (« Métadonnées personnalisées »).
 
 | Point | Comportement |
 |---|---|

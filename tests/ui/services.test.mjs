@@ -147,11 +147,16 @@ test('navigation selon le rôle', () => {
   const ids = (me, folders) => navFor(me, folders).map((i) => i.id);
   // Navigation principale : Accueil, Médias, Jobs, Ingest (administrateurs et droit de dépôt), Dossiers (gestion),
   // Activité ; Déposer et le compte sont à part.
-  assert.deepEqual(ids({ is_admin: false }, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'folders', 'activity']);
-  assert.deepEqual(ids({ is_admin: false }, FOLDERS.slice(0, 2)), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
-  assert.deepEqual(ids({ is_admin: false }, FOLDERS), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
+  const user = { is_admin: false, capabilities: ['ingest.view', 'activity.view', 'assets.download'] };   // compte ordinaire
+  assert.deepEqual(ids(user, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'folders', 'activity']);
+  assert.deepEqual(ids(user, FOLDERS.slice(0, 2)), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
+  assert.deepEqual(ids(user, FOLDERS), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
   assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'ingest', 'mxl', 'storages', 'folders', 'activity']);
-  assert.deepEqual(navFor({ is_admin: false }, []).map((i) => i.label), ['Accueil', 'Médias', 'Jobs', 'Dossiers', 'Activité']);
+  assert.deepEqual(navFor(user, []).map((i) => i.label), ['Accueil', 'Médias', 'Jobs', 'Dossiers', 'Activité']);
+  // Droits sur les outils : sans « voir », l'entrée disparaît ; « gérer » l'Ingest suffit, même sans dossier de dépôt.
+  assert.deepEqual(ids({ is_admin: false, capabilities: [] }, FOLDERS), ['dashboard', 'library', 'jobs', 'folders']);
+  assert.deepEqual(ids({ is_admin: false, capabilities: ['ingest.manage', 'storages.view', 'mxl.view'] }, []),
+    ['dashboard', 'library', 'jobs', 'ingest', 'mxl', 'storages', 'folders']);
 });
 
 test('routeur', () => {
@@ -1344,4 +1349,39 @@ test('activité : synthèse, worker arrêté, en retard, tâches bloquées', () 
   assert.match(bad.alerts[0], /^Transcodage : aucun worker en marche.*« transcoder »/);
   assert.match(bad.alerts[1], /^Synchronisation de la recherche : pas de signal depuis 2 min/);
   assert.match(bad.alerts[2], /^Indexation : 1 tâche\(s\) en cours sans nouvelles/);
+});
+
+test('droits sur les outils et actions : hasCap, liens du compte, cases de l’éditeur', async () => {
+  const { accountLinks, capabilityRows, hasCap } = await import('../../mam/ui/static/js/perm.js');
+  const { editableCaps, removedCaps, capSourceText } = await import('../../mam/ui/static/js/capabilities.js');
+  const ops = { is_admin: false, capabilities: ['users.manage', 'ingest.view'] };
+  assert.equal(hasCap(ops, 'users.manage'), true);
+  assert.equal(hasCap(ops, 'storages.manage'), false);
+  assert.equal(hasCap({ is_admin: true }, 'storages.manage'), true);
+  assert.equal(hasCap(null, 'ingest.view'), false);
+  assert.deepEqual(accountLinks(ops).map((l) => l.id), ['account', 'users']);
+  const catalog = [
+    { key: 'ingest.view', label: 'Voir', description: 'd', category: 'Ingest', kind: 'tool' },
+    { key: 'ingest.manage', label: 'Gérer', description: 'd', category: 'Ingest', kind: 'tool' },
+    { key: 'assets.send', label: 'Send to', description: 'd', category: 'Actions sur les médias', kind: 'action' },
+  ];
+  const rows = capabilityRows(catalog, { selected: ['ingest.view'], inherited: { 'assets.send': 'le groupe « Régie »' },
+    editable: editableCaps(ops, catalog) });
+  assert.deepEqual(rows.map((r) => [r.category, r.items.length]), [['Ingest', 2], ['Actions sur les médias', 1]]);
+  const [view, manage] = rows[0].items;
+  assert.equal(view.checked && !view.disabled, true);
+  assert.equal(manage.disabled, true);                         // droit non détenu par la personne qui édite
+  assert.match(manage.reason, /administrateur/);
+  assert.equal(rows[1].items[0].via, 'le groupe « Régie »');   // hérité : affiché coché et grisé
+  assert.equal(editableCaps({ is_admin: true }, catalog), null);
+  assert.deepEqual(removedCaps(['a', 'b'], ['b', 'c']), ['a']);
+  assert.equal(capSourceText({ type: 'group', name: 'Régie' }), 'groupe « Régie »');
+});
+
+test('menu contextuel : relance refusée sans le droit « Relancer les traitements »', async () => {
+  const { regenAvailability } = await import('../../mam/ui/static/js/regenerate.js');
+  const video = { mime_type: 'video/mp4', status: 'indexed' };
+  const edit = { rights: ['read', 'edit'] };
+  assert.equal(regenAvailability(video, edit, 'proxy', { is_admin: false, capabilities: ['jobs.retry'] }).disabled, false);
+  assert.match(regenAvailability(video, edit, 'proxy', { is_admin: false, capabilities: [] }).hint, /Relancer les traitements/);
 });

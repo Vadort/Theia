@@ -1,7 +1,8 @@
 // Mon compte : profil, mot de passe, sessions actives, tokens d'API (valeur affichée une seule fois).
 import { busy, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace, stateBox } from '../dom.js';
 import { ADMIN_SCOPES, SCOPE_LABELS, formatDate } from '../format.js';
-import { folderPath } from '../perm.js';
+import { folderPath, hasCap } from '../perm.js';
+import { capabilityList } from '../capabilities.js';
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
 
 export async function render({ api, state, main, navigate }) {
@@ -22,9 +23,10 @@ export async function render({ api, state, main, navigate }) {
 async function loadAccess(api, section) {
   const title = h('h2', { id: 'h-access' }, 'Mes groupes et mes droits');
   try {
-    const data = await api.myAccess();
+    const [data, catalog] = await Promise.all([api.myAccess(), api.capabilities()]);
     replace(section, title, h('div', { class: 'card' }, h('p', {}, 'Groupes : ', groupChips(data.groups)),
       accessTable(data, { caption: 'Mes droits effectifs par dossier' }),
+      capabilityList(catalog, data.capabilities || []),
       h('details', {}, h('summary', {}, 'Comment ces droits sont calculés'), h('ul', {}, RULES_HELP.map((t) => h('li', {}, t))))));
   } catch (err) { replace(section, title, errorState(err, { onRetry: () => loadAccess(api, section), what: 'vos droits' })); }
 }
@@ -119,7 +121,7 @@ async function loadTokens(api, state, section) {
 function createTokenForm(api, state, reload) {
   const name = h('input', { type: 'text', required: true, maxlength: '100' });
   const days = h('input', { type: 'number', min: '1', max: '90', value: '30', required: true });
-  const scopes = Object.entries(SCOPE_LABELS).filter(([v]) => state.me.is_admin || !ADMIN_SCOPES.includes(v))
+  const scopes = Object.entries(SCOPE_LABELS).filter(([v]) => hasCap(state.me, 'users.manage') || !ADMIN_SCOPES.includes(v))
     .map(([v, l]) => h('label', { title: v === 'users' ? 'Lister et créer des comptes (non administrateurs) par l’API ; aucun droit sur les dossiers.' : null },
       h('input', { type: 'checkbox', value: v, checked: v === 'read' }), l));
   const root = h('select', {}, h('option', { value: '' }, 'Tous mes dossiers'),

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from mam.api import ingest_routes, storage_routes
-from mam.api.deps import require_scope
+from mam.api.deps import require_capability
 from mam.auth import Principal
 from mam.config import get_settings
 from mam.ffmpeg_slots import ABSOLUTE_MAX, KEY as SLOTS_KEY   # places occupées, score = échéance
@@ -86,7 +86,7 @@ def worker_state(last_seen: float | None) -> str:
 
 @router.get("/workers", response_model=WorkersOut, responses={503: {"description": "file de tâches (Redis) injoignable"}})
 def workers_status(queue: Annotated[TaskQueue, Depends(get_queue)],
-                   _: Annotated[Principal, Depends(require_scope("read"))]) -> WorkersOut:
+                   _: Annotated[Principal, Depends(require_capability("activity.view"))]) -> WorkersOut:
     """État des workers d'indexation, de transcodage et de synchronisation de la recherche, de leurs files, des places
     FFmpeg et des services d'ingest et de montage."""
     now = time.time()

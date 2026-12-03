@@ -243,6 +243,17 @@ def _default_username(mapper, connection, user: User) -> None:  # noqa: ARG001
         user.email = user.email.strip().lower()
 
 
+@event.listens_for(User, "after_insert")
+def _default_capabilities(mapper, connection, user: User) -> None:  # noqa: ARG001
+    """Tout compte créé (interface, API, CLI, synchronisation AD) reçoit les droits d'un compte ordinaire
+    (mam.capabilities.DEFAULT_CAPABILITIES), modifiables ensuite. Un administrateur a déjà tous les droits."""
+    if user.is_admin:
+        return
+    from mam.capabilities import DEFAULT_CAPABILITIES
+    connection.execute(UserCapability.__table__.insert(),
+                       [{"user_id": user.id, "capability": c} for c in sorted(DEFAULT_CAPABILITIES)])
+
+
 class UserSession(Base):
     """Session de connexion. Seul le SHA-256 du jeton est stocké."""
 
@@ -355,6 +366,26 @@ class GroupMember(Base):
     # synchronisation ne retire que les appartenances qu'elle a créées.
     source: Mapped[str] = mapped_column(String(16), default="manual", server_default="manual")
     created_by: Mapped[uuid.UUID | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class UserCapability(Base):
+    """Droit sur un outil ou une action (mam.capabilities) donné directement à un compte."""
+
+    __tablename__ = "user_capabilities"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    capability: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class GroupCapability(Base):
+    """Droit sur un outil ou une action donné à un groupe : ses membres l'ont aussi."""
+
+    __tablename__ = "group_capabilities"
+
+    group_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True)
+    capability: Mapped[str] = mapped_column(String(64), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

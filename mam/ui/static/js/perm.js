@@ -39,31 +39,65 @@ export function canMoveTo(asset, target, folders) {
 
 export const movableTargets = (asset, folders) => folders.filter((f) => canMoveTo(asset, f, folders));
 
+/** Droit sur un outil ou une action (GET /auth/me → capabilities ; administrateur : tous). L'API refait le contrôle. */
+export const hasCap = (me, cap) => Boolean(me) && (me.is_admin || (Array.isArray(me.capabilities) && me.capabilities.includes(cap)));
+
+/** Libellés courts (messages « droit requis ») ; le catalogue complet vient de GET /capabilities. */
+export const CAP_LABELS = {
+  'ingest.view': 'Ingest : voir', 'ingest.manage': 'Ingest : gérer', 'mxl.view': 'MXL : voir', 'mxl.manage': 'MXL : gérer',
+  'storages.view': 'Stockage : voir', 'storages.scan': 'Stockage : lancer un scan', 'storages.manage': 'Stockage : gérer',
+  'settings.manage': 'Paramètres : gérer', 'users.manage': 'Utilisateurs : gérer les comptes',
+  'groups.manage': 'Utilisateurs : gérer les groupes', 'directory.manage': 'Annuaire : gérer', 'activity.view': 'Activité : voir',
+  'audit.view': 'Audit : consulter', 'assets.download': 'Télécharger l’original', 'assets.send': 'Send to',
+  'jobs.retry': 'Relancer les traitements', 'jobs.remove': 'Retirer des jobs', 'assets.delete': 'Supprimer des médias',
+};
+export const capLabel = (cap) => CAP_LABELS[cap] || cap;
+
 /** Navigation principale, organisée autour des médias, des dossiers et des jobs (la recherche est dans
- *  l'en-tête, sur toutes les pages). « Dossiers » : explorateur pour tous (actions selon les droits). */
+ *  l'en-tête, sur toutes les pages). « Dossiers » : explorateur pour tous (actions selon les droits).
+ *  Outils (Ingest, MXL, Stockage, Activité) : selon les droits sur les outils. */
 export function navFor(me, folders) {
   const items = [
     { href: '#/', label: 'Accueil', id: 'dashboard' },
     { href: '#/library', label: 'Médias', id: 'library' },
     { href: '#/jobs', label: 'Jobs', id: 'jobs' },
   ];
-  // Ingest : administrateurs (configuration) et personnes pouvant déposer (adresse de connexion, suivi).
-  if (me.is_admin || uploadableFolders(folders).length) items.push({ href: '#/ingest', label: 'Ingest', id: 'ingest' });
-  if (me.is_admin) items.push({ href: '#/mxl', label: 'MXL (bêta)', id: 'mxl' });
-  if (me.is_admin) items.push({ href: '#/storages', label: 'Stockage', id: 'storages' });
+  // Ingest : gestionnaires (configuration), ou droit de voir + un dossier où déposer (adresse de connexion, suivi).
+  if (hasCap(me, 'ingest.manage') || (hasCap(me, 'ingest.view') && uploadableFolders(folders).length)) {
+    items.push({ href: '#/ingest', label: 'Ingest', id: 'ingest' });
+  }
+  if (hasCap(me, 'mxl.view')) items.push({ href: '#/mxl', label: 'MXL (bêta)', id: 'mxl' });
+  if (hasCap(me, 'storages.view')) items.push({ href: '#/storages', label: 'Stockage', id: 'storages' });
   items.push({ href: '#/folders', label: 'Dossiers', id: 'folders' });   // explorateur, pour tous (actions selon les droits)
-  items.push({ href: '#/activity', label: 'Activité', id: 'activity' });
+  if (hasCap(me, 'activity.view')) items.push({ href: '#/activity', label: 'Activité', id: 'activity' });
   return items;
 }
 
-/** Liens du compte, regroupés avec la déconnexion (hors navigation principale). */
+/** Liens du compte, regroupés avec la déconnexion (hors navigation principale), selon les droits sur les outils. */
 export function accountLinks(me) {
   const links = [{ href: '#/account', label: 'Mon compte', id: 'account' }];
-  if (me.is_admin) links.push({ href: '#/admin/users', label: 'Utilisateurs', id: 'users' });
-  if (me.is_admin) links.push({ href: '#/admin/groups', label: 'Groupes', id: 'groups' });
-  if (me.is_admin) links.push({ href: '#/admin/directory', label: 'Annuaire AD/LDAP', id: 'directory' });
-  if (me.is_admin) links.push({ href: '#/admin/settings', label: 'Paramètres', id: 'settings' });
+  if (hasCap(me, 'users.manage')) links.push({ href: '#/admin/users', label: 'Utilisateurs', id: 'users' });
+  if (hasCap(me, 'groups.manage')) links.push({ href: '#/admin/groups', label: 'Groupes', id: 'groups' });
+  if (hasCap(me, 'directory.manage')) links.push({ href: '#/admin/directory', label: 'Annuaire AD/LDAP', id: 'directory' });
+  if (hasCap(me, 'settings.manage')) links.push({ href: '#/admin/settings', label: 'Paramètres', id: 'settings' });
   return links;
+}
+
+/** Bloc de cases « Droits sur les outils et actions » : une ligne par outil, une case par droit.
+ *  catalog : GET /capabilities ; selected : droits attribués ; inherited : clé → libellé d'origine (« via le groupe X »),
+ *  affichés cochés et grisés ; editable : droits que la personne qui édite peut attribuer (null : tous).
+ *  Renvoie des lignes de données, rendues par la vue (fonction pure, testée). */
+export function capabilityRows(catalog, { selected = [], inherited = {}, editable = null } = {}) {
+  const rows = [];
+  for (const c of catalog) {
+    let row = rows.find((r) => r.category === c.category);
+    if (!row) { row = { category: c.category, kind: c.kind, items: [] }; rows.push(row); }
+    const via = inherited[c.key] || null;
+    const allowed = editable === null || editable.includes(c.key);
+    row.items.push({ key: c.key, label: c.label, description: c.description, checked: selected.includes(c.key),
+      via, disabled: !allowed, reason: allowed ? null : 'vous n’avez pas ce droit : seul un administrateur peut l’attribuer' });
+  }
+  return rows;
 }
 
 export const canUpload = (folders) => uploadableFolders(folders).length > 0;

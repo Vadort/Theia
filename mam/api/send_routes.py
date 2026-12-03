@@ -25,7 +25,7 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from mam.api.asset_routes import _asset_for, _deny, _folder_rights
-from mam.api.deps import audit_event, get_db, require_scope
+from mam.api.deps import audit_event, check_capability, get_db, has_capability, require_scope
 from mam.api.ingest_routes import field_error
 from mam.api.storage_routes import require_mount
 from mam.auth import Principal
@@ -140,7 +140,10 @@ def _out(db: Session, job: SendJob) -> SendOut:
 
 
 def _targets(db: Session, principal: Principal) -> list[Storage]:
-    """Stockages de playout vers lesquels la personne peut envoyer (dépôt dans le dossier du stockage)."""
+    """Stockages de playout vers lesquels la personne peut envoyer (droit « Send to » et dépôt dans le dossier du
+    stockage) ; aucun sans le droit « Send to »."""
+    if not has_capability(db, principal, "assets.send"):
+        return []
     out = []
     for s in db.scalars(select(Storage).where(Storage.enabled.is_(True), Storage.read_only.is_(False)).order_by(Storage.name)):
         if s.is_playout and Right.UPLOAD in _folder_rights(db, principal, s.folder_id):
@@ -207,6 +210,7 @@ def create_send(asset_id: uuid.UUID, body: SendIn, db: Annotated[Session, Depend
                 must_mount: Annotated[bool, Depends(require_mount)]) -> SendOut:
     """Livre le média à un stockage de playout au profil PAD CST-RT-040 : copie s'il est déjà conforme, sinon
     transcodage direct vers le stockage ; publié seulement après contrôle complet de conformité."""
+    check_capability(db, principal, "assets.send")
     asset = _asset_for(db, principal, asset_id, Right.READ)
     storage = _target(db, principal, body.storage_id)
     try:
@@ -332,6 +336,7 @@ def force_pivot(send_id: uuid.UUID, body: ForcePivotIn, db: Annotated[Session, D
     """« Envoyer quand même (format pivot) » : nouvel envoi qui livre le média au format pivot des Paramètres vers la même
     destination — pivot déjà prêt copié, sinon produit pendant l'envoi (original conforme : livré tel quel) — sans le
     blocage du profil PAD. L'envoi en échec est conservé ; « Relancer » reste distinct."""
+    check_capability(db, principal, "assets.send")
     job = db.get(SendJob, send_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "envoi introuvable")
@@ -365,6 +370,7 @@ def retry_send(send_id: uuid.UUID, body: RetryIn, db: Annotated[Session, Depends
                principal: Annotated[Principal, Depends(require_scope("upload"))],
                must_mount: Annotated[bool, Depends(require_mount)]) -> SendOut:
     """Relance un envoi en échec (éventuellement sous un autre nom, ou en confirmant le remplacement)."""
+    check_capability(db, principal, "assets.send")
     job = db.get(SendJob, send_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "envoi introuvable")

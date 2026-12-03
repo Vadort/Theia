@@ -262,3 +262,32 @@ def move_impact(db: Session, source: Folder, target: Folder) -> dict[str, int | 
     changed = sum(1 for u in after if u in before and after[u] != before[u])
     return {"same_access": not (gained or lost or changed), "newly_visible": gained, "no_longer_visible": lost,
             "level_changed": changed}
+
+
+# --- Droits sur les outils et les actions (mam.capabilities) ------------------------------------------------
+
+def explain_capabilities(db: Session, user) -> dict[str, list[dict]]:
+    """Droit → origines ([{"type": "direct"}, {"type": "group", "id", "name"}…]). Administrateur : tous, origine
+    « admin »."""
+    from mam.capabilities import CATALOG
+    from mam.models import GroupCapability, UserCapability
+    if user.is_admin:
+        return {c.key: [{"type": "admin"}] for c in CATALOG}
+    out: dict[str, list[dict]] = {}
+    for (cap,) in db.execute(select(UserCapability.capability).where(UserCapability.user_id == user.id)):
+        out.setdefault(cap, []).append({"type": "direct"})
+    rows = db.execute(select(GroupCapability.capability, Group.id, Group.name)
+                      .join(Group, Group.id == GroupCapability.group_id)
+                      .join(GroupMember, GroupMember.group_id == Group.id)
+                      .where(GroupMember.user_id == user.id).order_by(Group.name))
+    for cap, gid, name in rows:
+        out.setdefault(cap, []).append({"type": "group", "id": str(gid), "name": name})
+    return out
+
+
+def effective_capabilities(db: Session, user) -> frozenset[str]:
+    """Droits effectifs d'un compte : directs ∪ groupes ; tous pour un administrateur. Clés inconnues ignorées."""
+    from mam.capabilities import KEYS
+    if user.is_admin:
+        return KEYS
+    return frozenset(explain_capabilities(db, user)) & KEYS

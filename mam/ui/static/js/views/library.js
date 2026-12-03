@@ -8,7 +8,7 @@ import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection,
   selectionState, summarizeBulk } from '../bulk.js';
 import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, mediaTypeLabel, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
-import { buildTree, can, canMoveTo, folderPath } from '../perm.js';
+import { buildTree, can, canMoveTo, folderPath, hasCap } from '../perm.js';
 import { parseFps } from '../player.js';
 import { folderById, mediaToken } from '../store.js';
 import { previewNode as assetPreview, previewState } from './asset.js';
@@ -300,7 +300,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     return [previewNode,
       h('div', { class: 'actions' },
         h('a', { class: 'btn btn-primary', href: `#/assets/${a.id}` }, icon('open'), 'Ouvrir la fiche'),
-        token ? h('a', { class: 'btn', href: mediaUrl(a.id, 'original', token), download: a.filename }, icon('download'), 'Original') : null),
+        token && hasCap(state.me, 'assets.download') ? h('a', { class: 'btn', href: mediaUrl(a.id, 'original', token), download: a.filename }, icon('download'), 'Original') : null),
       h('dl', { class: 'meta' },
         ...pair('ID', h('span', { class: 'mono asset-code' }, a.code)),
         ...pair('Statut', statusBadge(a.status)),
@@ -404,7 +404,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   }
   function drawBulk() {
     const chosen = items.filter((a) => checked.has(a.id));
-    const deletable = chosen.filter((a) => can(folderById(a.folder_id)?.rights, 'delete'));
+    const deletable = hasCap(state.me, 'assets.delete') ? chosen.filter((a) => can(folderById(a.folder_id)?.rights, 'delete')) : [];
     const targets = state.folders.filter((f) => chosen.length && chosen.every((a) => canMoveTo(a, f, state.folders)))
       .map((f) => ({ f, label: folderPath(state.folders, f.id).map((x) => x.name).join(' › ') })).sort((x, y) => x.label.localeCompare(y.label, 'fr'));
     const target = h('select', { id: 'bulk-move-target', 'aria-label': 'Dossier de destination', disabled: !targets.length },
@@ -484,7 +484,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       });
       el.addEventListener('dblclick', (e) => { if (!e.target.closest('a')) navigate(`/assets/${a.id}`); });
       el.addEventListener('focus', () => { if (selected !== i && document.activeElement === el) select(i); });
-      attachAssetMenu(el, () => assetMenuItems({ api, asset: a, folder: folderById(a.folder_id), host: moveMsg, navigate }), a);
+      attachAssetMenu(el, () => assetMenuItems({ api, asset: a, folder: folderById(a.folder_id), host: moveMsg, navigate, me: state.me }), a);
       return el;
     };
     if (view === 'grid') {

@@ -12,7 +12,7 @@ from mam.api.deps import audit_event, get_db, get_session_principal
 from mam.auth import Principal, create_api_token, utcnow
 from mam.config import get_settings
 from mam.models import ApiToken, Folder
-from mam.permissions import effective_rights
+from mam.permissions import effective_capabilities, effective_rights
 
 router = APIRouter(prefix="/tokens", tags=["tokens"])
 Scope = Literal["read", "upload", "edit", "delete", "users"]  # = mam.auth.SCOPES ; « users » : administrateurs
@@ -53,9 +53,10 @@ def create_token(body: TokenCreateIn, principal: Annotated[Principal, Depends(ge
     """Crée un token d'API : sa valeur n'est renvoyée **qu'une seule fois**. Expiration obligatoire, permissions
     limitées, sous-arbre de dossiers facultatif."""
     settings = get_settings()
-    if "users" in body.scopes and not principal.user.is_admin:
-        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="admin_required", scope="users")
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "permission « users » réservée aux administrateurs")
+    if "users" in body.scopes and "users.manage" not in effective_capabilities(db, principal.user):
+        audit_event(db, "access_denied", user_id=str(principal.user.id), reason="capability_missing", scope="users")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "permission « users » : droit « Utilisateurs : gérer les "
+                                                       "comptes » requis")
     if body.expires_in_days > settings.api_token_max_days:
         raise HTTPException(422, f"expiration maximale : {settings.api_token_max_days} jours")
     active = db.scalar(select(func.count()).select_from(ApiToken).where(

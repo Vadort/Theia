@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated
 
 import redis
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import delete, exists, func, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
 from mam.api.deps import (audit_event, client_ip, get_db, get_login_limiter, get_principal,
-                          get_session_principal, require_admin, require_user_admin)
+                          get_session_principal, has_capability, require_capability, require_user_admin)
 from mam.auth import (LoginLimiter, Principal, TooManyAttempts, authenticate, check_password_policy,
                       create_session, find_user, hash_password, revoke_sessions, utcnow, validate_email,
                       validate_username, verify_password)
@@ -197,10 +197,18 @@ def logout(principal: Annotated[Principal, Depends(get_session_principal)], db: 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get("/auth/me", response_model=UserOut)
-def me(principal: Annotated[Principal, Depends(get_principal)]) -> User:
-    """Compte connecté : identité, rôle administrateur, changement de mot de passe exigé."""
-    return principal.user
+class MeOut(UserOut):
+    capabilities: list[str] = Field(default_factory=list, description="droits effectifs sur les outils et les actions "
+                                    "(mam.capabilities : directs et hérités des groupes ; tous pour un administrateur)")
+
+
+@router.get("/auth/me", response_model=MeOut)
+def me(principal: Annotated[Principal, Depends(get_principal)], db: Annotated[Session, Depends(get_db)]) -> MeOut:
+    """Compte connecté : identité, rôle administrateur, changement de mot de passe exigé, droits sur les outils et
+    les actions."""
+    from mam.permissions import effective_capabilities
+    return MeOut.model_validate(principal.user).model_copy(
+        update={"capabilities": sorted(effective_capabilities(db, principal.user))})
 
 
 @router.get("/auth/sessions", response_model=list[SessionOut])
@@ -294,9 +302,18 @@ def setup(body: SetupIn, request: Request, db: Annotated[Session, Depends(get_db
 
 # --- /users (administrateurs) ------------------------------------------------------------------
 
+def _user_lister(principal: Annotated[Principal, Security(get_principal, scopes=["users"])],
+                 db: Annotated[Session, Depends(get_db)]) -> Principal:
+    """Liste des comptes : droit de gérer les comptes (require_user_admin), ou de gérer les groupes avec une session
+    (choisir les membres d'un groupe)."""
+    if not principal.is_token and has_capability(db, principal, "groups.manage"):
+        return principal
+    return require_user_admin(principal, db)
+
+
 @users_router.get("/users", response_model=list[UserOut])
-def list_users(_: Annotated[Principal, Depends(require_user_admin)], db: Annotated[Session, Depends(get_db)]) -> list[User]:
-    """Liste des utilisateurs, triés par identifiant."""
+def list_users(_: Annotated[Principal, Depends(_user_lister)], db: Annotated[Session, Depends(get_db)]) -> list[User]:
+    """Liste des utilisateurs, triés par identifiant (droit de gérer les comptes ou les groupes)."""
     return list(db.scalars(select(User).order_by(User.username)))
 
 
@@ -306,6 +323,10 @@ def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_
     """Crée un compte actif, éventuellement membre de groupes ; le changement de mot de passe est imposé à la première
     connexion. Utilisable depuis un script avec un token d'API muni de la permission `users` (comptes non
     administrateurs uniquement). E-mail déjà utilisé : 409 ; groupe inconnu : 422."""
+    if body.is_admin and not admin.user.is_admin:
+        audit_event(db, "access_denied", user_id=str(admin.user.id), reason="admin_required",
+                    action_requested="create_admin")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "seul un administrateur peut créer un administrateur")
     if body.is_admin and admin.is_token:
         audit_event(db, "access_denied", user_id=str(admin.user.id), token_id=str(admin.token.id),
                     reason="session_required", action_requested="create_admin")
@@ -315,11 +336,14 @@ def create_user(body: UserCreateIn, admin: Annotated[Principal, Depends(require_
     _identity_conflict(db, body.username, body.email)
     group_ids = list(dict.fromkeys(body.group_ids))
     if group_ids:
-        found = set(db.scalars(select(Group.id).where(Group.id.in_(group_ids))))
+        found = {g.id: g for g in db.scalars(select(Group).where(Group.id.in_(group_ids)))}
         missing = [str(g) for g in group_ids if g not in found]
         if missing:
             raise HTTPException(422, [{"loc": ["body", "group_ids"], "msg": f"groupe(s) introuvable(s) : {', '.join(missing)}",
                                        "type": "value_error"}])
+        from mam.api.capability_routes import guard_group_join
+        for g in found.values():
+            guard_group_join(db, admin, g, uuid.uuid4())   # nouveau compte : jamais soi-même
     # Mot de passe transmis par l'administrateur : la personne doit le changer à sa première connexion.
     user = User(username=body.username, email=body.email, password_hash=hash_password(body.password),
                 is_admin=body.is_admin, is_active=True, must_change_password=True)
@@ -346,6 +370,8 @@ def _delete_user(db: Session, admin: Principal, user_id: uuid.UUID) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "utilisateur introuvable")
     if user.id == admin.user.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "impossible de supprimer son propre compte")
+    from mam.api.capability_routes import guard_target
+    guard_target(db, admin, user)
     if user.is_admin and user.is_active:
         others = db.scalar(select(func.count()).select_from(User).where(
             User.is_admin.is_(True), User.is_active.is_(True), User.id != user.id)) or 0
@@ -364,7 +390,7 @@ def _delete_user(db: Session, admin: Principal, user_id: uuid.UUID) -> None:
 
 
 @users_router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_user(user_id: uuid.UUID, admin: Annotated[Principal, Depends(require_admin)],
+def delete_user(user_id: uuid.UUID, admin: Annotated[Principal, Depends(require_capability("users.manage"))],
                 db: Annotated[Session, Depends(get_db)]) -> Response:
     """Supprime définitivement un compte : ses sessions, tokens d'API, accès directs aux dossiers et appartenances aux
     groupes sont supprimés ; les médias qu'il a importés sont conservés (sans auteur) ; le journal d'audit garde la
@@ -374,7 +400,7 @@ def delete_user(user_id: uuid.UUID, admin: Annotated[Principal, Depends(require_
 
 
 @users_router.post("/users/delete", response_model=BulkResultOut)
-def delete_users(body: BulkIdsIn, admin: Annotated[Principal, Depends(require_admin)],
+def delete_users(body: BulkIdsIn, admin: Annotated[Principal, Depends(require_capability("users.manage"))],
                  db: Annotated[Session, Depends(get_db)]) -> BulkResultOut:
     """Suppression groupée : chaque compte est traité comme par `DELETE /users/{id}`, l'un après l'autre (le
     dernier administrateur actif reste protégé même s'il fait partie de la sélection, son propre compte est refusé).
@@ -383,7 +409,7 @@ def delete_users(body: BulkIdsIn, admin: Annotated[Principal, Depends(require_ad
 
 
 @users_router.patch("/users/{user_id}", response_model=UserOut)
-def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Principal, Depends(require_admin)],
+def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Principal, Depends(require_capability("users.manage"))],
                 db: Annotated[Session, Depends(get_db)]) -> User:
     """Modifie un compte (activation, rôle administrateur, mot de passe). On ne peut ni se désactiver ni se retirer
     ses propres droits (400)."""
@@ -392,12 +418,25 @@ def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Princip
         raise HTTPException(status.HTTP_404_NOT_FOUND, "utilisateur introuvable")
     if user.id == admin.user.id and (body.is_active is False or body.is_admin is False):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "impossible de se désactiver ou de se retirer les droits")
+    if body.is_admin is not None and not admin.user.is_admin:
+        audit_event(db, "access_denied", user_id=str(admin.user.id), reason="admin_required",
+                    action_requested="set_admin", target_id=str(user.id))
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "seul un administrateur peut changer le rôle administrateur")
+    if user.id != admin.user.id:
+        from mam.api.capability_routes import guard_target
+        guard_target(db, admin, user)
     if body.password is not None and user.auth_source == "ldap":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "compte de l'annuaire (AD/LDAP) : mot de passe géré par "
                                                          "l'annuaire, pas par Theia")
     changes = body.model_dump(exclude_none=True, exclude={"password"})
+    demoted = user.is_admin and body.is_admin is False
     for field, value in changes.items():
         setattr(user, field, value)
+    if demoted:   # administrateur rétrogradé : droits d'un compte ordinaire, comme à la création
+        from mam.capabilities import DEFAULT_CAPABILITIES
+        from mam.models import UserCapability
+        have = set(db.scalars(select(UserCapability.capability).where(UserCapability.user_id == user.id)))
+        db.add_all(UserCapability(user_id=user.id, capability=c) for c in sorted(DEFAULT_CAPABILITIES - have))
     if body.is_active is not None:
         user.ldap_disabled = False     # décision d'un administrateur : plus « désactivé par la synchronisation »
     if body.password is not None:

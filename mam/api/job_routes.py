@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
 from mam.api.asset_routes import DERIVE_QUEUE, _asset_for
-from mam.api.deps import audit_event, get_db, require_scope
+from mam.api.deps import audit_event, check_capability, get_db, has_capability, require_scope
 from mam.auth import Principal, utcnow
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus
 from mam.permissions import ALL_RIGHTS, Right, folder_rights_map
@@ -62,12 +62,16 @@ class JobListOut(BaseModel):
 
 
 def _rights_lookup(db: Session, principal: Principal):
-    """Fonction dossier → droits ; None si tout est visible (administrateur connecté par session)."""
+    """Fonction dossier → droits utiles aux actions sur les jobs ; None si tout est visible (administrateur connecté
+    par session). Relancer exige aussi le droit « jobs.retry », retirer « jobs.remove » (mam.capabilities) : sans
+    eux, edit / delete sont retirés des droits renvoyés (can_retry / can_delete à false)."""
     if principal.user.is_admin and not principal.is_token:
         return None, lambda folder_id: ALL_RIGHTS
     rights = folder_rights_map(db, principal)
+    hidden = frozenset(r for cap, r in (("jobs.retry", Right.EDIT), ("jobs.remove", Right.DELETE))
+                       if not has_capability(db, principal, cap))
     return ({fid for fid, r in rights.items() if Right.READ in r},
-            lambda folder_id: rights.get(folder_id, frozenset()) if folder_id else frozenset())
+            lambda folder_id: (rights.get(folder_id, frozenset()) - hidden) if folder_id else frozenset())
 
 
 def _job_out(d: Derivative, a: Asset, rights) -> JobOut:
@@ -126,6 +130,7 @@ def retry_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
               principal: Annotated[Principal, Depends(require_scope("edit"))]) -> JobOut:
     """Relance un job en échec. Ligne verrouillée : deux relances simultanées n'en produisent qu'une
     (la seconde reçoit 409) ; la file refuse aussi une tâche déjà en attente."""
+    check_capability(db, principal, "jobs.retry")
     deriv = db.get(Derivative, job_id, with_for_update=True)
     if deriv is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "job introuvable")
@@ -161,6 +166,7 @@ def delete_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     Job en attente : annulé (marqué en échec « annulé », la tâche encore en file est ignorée par le worker).
     Job en cours d'exécution : refusé (409), pour ne pas laisser un conteneur FFmpeg produire un résultat orphelin.
     Une nouvelle demande (relance, régénération, réindexation) fait réapparaître le job."""
+    check_capability(db, principal, "jobs.remove")
     deriv = db.get(Derivative, job_id, with_for_update=True)
     if deriv is None or deriv.removed_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "job introuvable")
@@ -214,6 +220,7 @@ def regenerate_derivative(asset_id: uuid.UUID, kind: DerivativeKind, db: Annotat
     équivalent est déjà en attente ou en cours, et la file refuse une tâche identique déjà présente. Un dérivé
     déjà prêt n'est remplacé qu'avec `replace: true` (409 sinon). Le job passe par la file `derive` : la limite
     globale de conteneurs FFmpeg (8 au plus) est appliquée par les workers, l'excédent attend en file."""
+    check_capability(db, principal, "jobs.retry")
     if kind not in REGENERABLE:
         raise HTTPException(422, "seuls la vignette et le proxy se relancent ici")
     fmt, ext, accepted = REGENERABLE[kind]
