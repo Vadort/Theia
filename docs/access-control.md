@@ -1,0 +1,222 @@
+# Utilisateurs, authentification et droits
+
+[← Retour au README](../README.md)
+
+Comptes, sessions, droits par dossier (Interdit / Lecture seule / Modification), annuaire AD/LDAP, groupes,
+audit et tokens d'API.
+
+## Authentification
+
+> Toutes les routes exigent une session ou un token, sauf `/health`, `/ready`, `/auth/login` et la configuration initiale (`/setup`, fermée dès qu'un administrateur existe) ; les accès aux assets sont contrôlés par dossier (voir « Dossiers et permissions »).
+
+### Comptes
+
+- **Premier administrateur** : au premier démarrage, ouvrir l'interface (`/ui/`). Tant qu'aucun administrateur n'existe, elle affiche la page **Configuration initiale** : la personne choisit son **identifiant** (« @ » non obligatoire), une adresse e-mail facultative et son mot de passe. Dès qu'un administrateur existe, **même désactivé**, la page est fermée et `POST /setup` répond 409. Deux configurations simultanées : une seule réussit (verrou PostgreSQL).
+- **Aucun compte par défaut**, dans aucun environnement : Theia ne crée jamais de compte au mot de passe connu. Les mots de passe connus (dont `adminadminadmin`) sont refusés partout (création, réinitialisation, changement, configuration initiale). Un identifiant `admin` n'est pas une adresse e-mail valide.
+- **Autres comptes** : créés par un administrateur depuis l'écran « Utilisateurs » (`POST /users`). Le mot de passe initial, et tout mot de passe réinitialisé par un administrateur, **doit être changé à la première connexion** : jusque-là, l'API refuse toute route sauf `/auth/me`, `/auth/password` et `/auth/logout` (403, y compris avec un token d'API), et l'interface n'affiche que l'écran de changement. Le nouveau mot de passe doit être différent de l'ancien.
+- Mots de passe stockés uniquement en hash scrypt salé ; jamais dans les logs ni l'audit. Audit : `initial_admin_created`, `user_created`, `user_updated`, `password_changed`, `access_denied` (`reason=setup_already_done`, `password_change_required`…).
+- **Identifiant et e-mail** : chaque compte a un **identifiant de connexion** (2 à 64 caractères : lettres sans accent, chiffres, `.` `_` `-` `@`, commençant par une lettre ou un chiffre ; enregistré en minuscules, unique) et une **adresse e-mail facultative** (contact, unique si renseignée, vérifiée seulement si elle est saisie). « @ » est accepté mais jamais exigé. On se connecte avec l'identifiant ou avec l'e-mail du compte ; un identifiant ne peut pas être l'e-mail d'un autre compte (aucune ambiguïté). Les comptes créés avant cette séparation ont gardé leur e-mail comme identifiant (migration 0026) : rien ne change pour eux.
+- **Recours en ligne de commande** (perte de tous les accès administrateur uniquement) : `python -m mam.cli create-user <identifiant> --admin [--email <e-mail>]`, mot de passe demandé de façon interactive. Ne pas l'utiliser pour la gestion courante.
+
+```bash
+TOKEN=$(curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"…"}' | python -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+curl -H "Authorization: Bearer $TOKEN" localhost:8000/auth/me
+```
+
+| Route | Rôle |
+|---|---|
+| `GET /setup/status` / `POST /setup` | public : `needs_setup` ; création du premier administrateur, 409 dès qu'un administrateur existe |
+| `POST /auth/login` | identifiant (`username`, ou l'adresse e-mail du compte ; l'ancien champ `email` reste accepté) + mot de passe ; renvoie `access_token` (`mam_sess_…`) et `expires_at` |
+| `POST /auth/logout` | révoque la session courante |
+| `GET /auth/me` | utilisateur connecté, dont `must_change_password` |
+| `GET /auth/sessions` / `DELETE /auth/sessions/{id}` | sessions actives de l'utilisateur ; révocation |
+| `POST /auth/password` | changement de mot de passe ; révoque les autres sessions et lève l'obligation de changement |
+| `POST /tokens` / `GET /tokens` / `DELETE /tokens/{id}` | tokens d'API : création (valeur affichée une seule fois), liste, révocation (propriétaire, ou administrateur pour tout token) |
+| `GET /users`, `POST /users` | administrateurs (session) **ou token d'API muni de la permission `users`** (créé par un administrateur, effectif tant qu'il le reste) : liste et création ; `group_ids` facultatif ; un token ne peut pas créer d'administrateur (403) ; création imposant un changement de mot de passe à la connexion suivante |
+| `PATCH /users/{id}`, `DELETE /users/{id}` | administrateurs (session) : activation, droits admin, réinitialisation du mot de passe ; suppression définitive (sessions, tokens, accès directs, groupes supprimés ; médias conservés sans auteur ; audit conservé) — 400 sur soi-même, 409 sur le dernier administrateur actif |
+| `POST /users/delete` | administrateurs (session) : suppression groupée `{"ids": [...]}`, chaque compte comme par `DELETE /users/{id}` (son propre compte refusé, dernier administrateur actif protégé) ; même réponse détaillée que `POST /assets/delete` |
+
+| Code | Cause |
+|---|---|
+| 401 | jeton absent, inconnu, révoqué, expiré ou inactif trop longtemps ; compte désactivé ; identifiants invalides (même réponse que le compte existe ou non) |
+| 403 | droits administrateur requis ; mot de passe actuel incorrect ; permission absente du token ; token utilisé sur une route qui exige une session |
+| 409 | identifiant ou e-mail déjà utilisé ; limite de tokens actifs atteinte |
+| 422 | identifiant ou e-mail invalide, mot de passe trop court |
+| 429 | trop d'échecs de connexion (en-tête `Retry-After`) |
+| 503 | Redis indisponible : connexion refusée faute de pouvoir compter les tentatives |
+
+### Dossiers et permissions
+
+Chaque asset appartient à un dossier, choisi à l'import (`folder_id`, par défaut `Médias`, créé par la migration 0006). Les droits du dossier s'appliquent à toutes les routes : dossiers, recherche, fiche, fichiers des médias, jobs, dépôt, relances, suppression. Un nouvel utilisateur n'a aucun accès tant qu'un administrateur ou un responsable de dossier ne lui en a pas attribué.
+
+**Trois niveaux d'accès par dossier**, appliqués par l'API (testés : `tests/test_folder_levels.py`) :
+
+| Niveau (`level`) | Rôle | Droits | Effet |
+|---|---|---|---|
+| **Interdit** (`forbidden`) | `none` | aucun | dossier et médias invisibles, y compris en recherche, dans les jobs et pour les fichiers (404, existence non révélée). Sur un sous-dossier : exception aux droits hérités |
+| **Lecture seule** (`read_only`) | `reader` | read | consulter, rechercher, lire les médias, télécharger les originaux ; dépôt, modification et relance refusés (403, audité) |
+| **Modification** (`modify`) | `editor` | read, upload, edit | en plus : déposer, modifier, relancer les traitements ; **pas** de suppression |
+
+Rôles avancés, en plus des trois niveaux : `contributor` (read, upload : dépôt sans modification) et `manager` (tous les droits : supprimer, gérer le dossier et ses accès).
+
+**Organisation des dossiers** (explorateur, contrôlée par l'API, testée : `tests/test_folders.py`) :
+
+| Action | Droit exigé |
+|---|---|
+| Créer un sous-dossier | **Modification** (ou Gestion) sur le dossier parent ; dossier racine : administrateurs |
+| Renommer, supprimer | Gestion du dossier, ou **Modification sur le dossier et sur son parent** (un sous-dossier en exception « Lecture seule » reste protégé) ; suppression d'un dossier **vide** seulement (contenu compté en entier, y compris ce que la personne ne voit pas ; message « 2 sous-dossier(s) et 3 média(s) »), et pas d'un dossier de destination d'une source d'ingest ou d'un stockage |
+| Gérer les accès | Gestion du dossier (inchangé) |
+| Déplacer un média | Modification sur le dossier d'origine et sur la destination (`POST /assets/{id}/move`) |
+
+Noms : 1 à 255 caractères, espaces réduits, sans `/`, `\`, `.`, `..` ni caractère de contrôle ; un nom déjà pris à cet endroit est refusé **sans distinction de casse** (409). `GET /folders` renvoie pour chaque dossier `can_create_child` et `can_rename`. Un déplacement ne change que le classement dans Theia : le fichier physique (stockage objet ou SMB/NFS) n'est ni déplacé ni modifié ; métadonnées, dérivés, historique (audit `asset_moved`) et emplacement physique sont conservés. `GET /folders/{id}/move-impact?source_id=…` (Modification sur les deux dossiers) indique combien de personnes verraient, ne verraient plus le média ou changeraient de niveau — des nombres, jamais de noms ; l'interface demande confirmation si l'accès change ou si plusieurs médias sont déplacés.
+
+- `PUT /folders/{id}/grants/{user_id}` accepte `{"level": "forbidden" | "read_only" | "modify"}` ou `{"role": ...}` (exactement l'un des deux, sinon 422). Les grants renvoient `role` et `level` (null pour un rôle avancé) ; chaque dossier renvoie votre accès effectif `access` (`read_only` ou `modify` ; un dossier interdit n'est pas listé).
+- Sans aucun accès attribué sur le dossier ou ses parents : Interdit.
+- Héritage : le grant le plus proche du dossier (lui-même, puis ses ancêtres) s'applique.
+- `is_admin` : tous les droits partout, avec une session.
+- Token : ses droits sont limités à ses permissions et à son dossier racine, et ne comprennent jamais `admin`.
+- Dossier sans aucun droit : 404, sans révéler son existence. Droit insuffisant sur un dossier visible : 403, et la tentative est auditée.
+
+| Route | Droit requis |
+|---|---|
+| `GET /folders`, `GET /folders/{id}` | au moins un droit (session ou token) ; réponse avec les droits effectifs |
+| `POST /folders` | racine : `is_admin` ; sous-dossier : `admin` sur le parent (session) |
+| `PATCH /folders/{id}` (renommer), `DELETE /folders/{id}` (vide seulement, sinon 409) | `admin` (session) |
+| `GET /folders/{id}/grants`, `PUT`/`DELETE /folders/{id}/grants/{user_id}` | `admin` (session) |
+| `GET /folders/{id}/group-grants`, `PUT`/`DELETE /folders/{id}/group-grants/{group_id}` | `admin` sur le dossier (session) ; même corps que les grants (`level` ou `role`) |
+| `GET /audit?action=&outcome=&actor_user_id=&target_id=&before_id=&limit=` | administrateur (session) |
+
+Déplacer un dossier n'est pas encore possible : il faudrait recalculer les chemins de tout le sous-arbre.
+
+### Annuaire AD/LDAP (synchronisation des comptes)
+
+Écran **Administration → Annuaire AD/LDAP** (administrateurs connectés ; API `/admin/ldap`). Tout se configure
+dans l'interface, sans fichier à modifier, en **cinq sections numérotées** — 1. Connexion au serveur, 2. Authentification,
+3. Recherche des utilisateurs, 4. Groupes (facultatif), 5. Synchronisation — avec les **étapes du paramétrage** en tête
+(faite / à faire, jusqu'au test réussi et à l'activation), les champs **obligatoires marqués**, une aide et un exemple
+par champ, les réglages rarement utiles **repliés** (« Options avancées » : certificat de l'autorité, filtre et attributs,
+seuil de protection). Rien n'est prérempli qui pourrait être appliqué par erreur : le **type d'annuaire** (Active
+Directory, OpenLDAP, autre) est à choisir et applique le filtre et les attributs conseillés ; le port vide prend la
+valeur par défaut du chiffrement (636 / 389) ; « Proposer à partir du nom du serveur » suggère la base DN
+(dc1.exemple.local → DC=exemple,DC=local). Un échec de « Tester la connexion » est suivi d'un **« Que faire ? »**
+(pare-feu, nom du certificat, autorité, couple chiffrement / port, compte, base DN, type d'annuaire). Après
+l'enregistrement, la **suite** est indiquée : activer, attendre la première synchronisation, ou « Synchroniser
+maintenant » si les changements portent sur la connexion, la recherche, les groupes ou la règle des absents
+(« Modifications non enregistrées » tant que le formulaire diffère de la configuration enregistrée) ; seule la clé de chiffrement `MAM_SECRET_KEY` vient de l'environnement
+(générée par `scripts/install.sh`, secret Swarm `mam_secret_key`).
+
+| Réglage | Comportement |
+|---|---|
+| Serveur | adresse (nom DNS présent dans le certificat), port, **LDAPS** (636) ou **StartTLS** (389) — jamais de connexion en clair ; certificat du serveur et nom toujours vérifiés (autorité du système, ou certificat d'autorité PEM fourni) |
+| Compte de service | DN ou nom principal (`svc-theia@exemple.local`), en lecture seule ; mot de passe **chiffré en base** (Fernet, clé `MAM_SECRET_KEY` hors base), **jamais réaffiché** ni journalisé ; « Effacer le mot de passe enregistré » désactive la synchronisation |
+| Comptes | base DN, filtre (modèle AD : personnes actives, comptes désactivés dans AD exclus), attributs : identifiant stable (`objectGUID` / `entryUUID`), identifiant de connexion (`sAMAccountName` / `uid`), e-mail (`mail`), groupes (`memberOf`). Modèles « Active Directory » et « OpenLDAP » |
+| Groupes | correspondance *groupe de l'annuaire (DN)* → *groupe Theia* (et donc ses droits par dossier) ; appartenance directe ; les ajouts manuels dans Theia ne sont jamais retirés |
+| Fréquence | **une fois par jour par défaut** ; de 15 min à 7 jours ; « Synchroniser maintenant » à tout moment |
+| Comptes absents | **Signaler** (par défaut : marqués « Absent de l'annuaire ») ou **Désactiver** (sessions fermées ; réactivés s'ils réapparaissent). Jamais supprimés. Seuil de protection (20 % par défaut) : si plus de comptes disparaissent d'un coup (base DN ou filtre modifiés par erreur), aucun n'est désactivé |
+
+Validation à la saisie (champs signalés) puis **« Tester la connexion »** : connexion, chiffrement et certificat,
+compte de service, recherche et attributs, avec un aperçu de 5 comptes ; chaque erreur est expliquée (port fermé,
+nom introuvable, autorité inconnue ou certificat incomplet, nom absent du certificat, mauvais port pour LDAPS,
+identifiants refusés, base DN introuvable, filtre refusé).
+
+**Synchronisation** (worker indexer, fil `ldap-sync` ; verrou Redis : une seule à la fois, même à plusieurs) :
+
+- correspondance par **identifiant stable** : relancer ne crée aucun doublon ; un renommage ou un déplacement
+  dans l'annuaire met à jour le compte existant ;
+- chaque compte est validé dans sa propre transaction : une **interruption** (service arrêté) laisse un état
+  cohérent, l'exécution est marquée « Interrompue » et la suivante complète le reste (nouvel essai au plus tard
+  une heure après un échec) ;
+- les absences ne sont traitées qu'après une lecture **complète et sans erreur** de l'annuaire (jamais si elle
+  échoue ou ne renvoie aucun compte) ;
+- les **comptes locaux** (dont les administrateurs locaux) ne sont **jamais modifiés ni désactivés** ; un compte de
+  l'annuaire dont l'identifiant ou l'e-mail est déjà pris par un compte local est signalé et ignoré ; un compte de
+  l'annuaire nommé administrateur dans Theia est seulement signalé, jamais désactivé automatiquement ;
+- « Synchroniser maintenant » est refusé (409) si une synchronisation est déjà en cours ou demandée.
+
+Suivi : dernière exécution (date, déclenchement, résultat, comptes lus / créés / mis à jour / absents / désactivés,
+groupes modifiés, erreurs par compte), historique et liste des comptes absents. Page Utilisateurs : badges
+« Annuaire » et « Absent de l'annuaire », filtres correspondants. Audit : `ldap_config_updated` (noms des champs
+changés, jamais de valeur secrète), `ldap_test`, `ldap_sync_requested`, `ldap_sync`, `ldap_user_created`,
+`ldap_user_updated`, `ldap_user_disabled`, `login_directory_unavailable`.
+
+**Connexion des comptes de l'annuaire** : avec leur mot de passe de l'annuaire, vérifié à chaque connexion par un
+bind LDAP chiffré avec leur DN, puis relecture de leur propre entrée avec le filtre (compte sorti du périmètre ou
+désactivé dans AD : refusé) ; aucun mot de passe de l'annuaire n'est stocké. Leur mot de passe ne se change ni ne se
+réinitialise dans Theia. Annuaire injoignable : 503 « annuaire injoignable », les **comptes locaux restent
+utilisables** (garder au moins un administrateur local). Synchronisation désactivée : connexion des comptes de
+l'annuaire refusée.
+
+Limites : appartenance aux groupes **directe** (groupes imbriqués d'AD non suivis) ; un seul annuaire ; essais
+réels sur OpenLDAP (LDAPS et StartTLS, `tests/test_ldap_real.py`, e2e), Active Directory simulé (objectGUID binaire,
+filtre `userAccountControl`) : à valider sur votre domaine avec « Tester la connexion ».
+
+### Groupes et droits hérités
+
+Un **groupe** réunit des comptes qui ont besoin des mêmes accès : on lui attribue des accès sur des dossiers (mêmes niveaux et rôles que pour une personne : Interdit, Lecture seule, Modification, Dépôt, Gestion du dossier) et ses membres en héritent, **en plus de leurs accès directs**. Un compte peut appartenir à plusieurs groupes.
+
+**Règles d'héritage** (appliquées par l'API, `mam/permissions.py`, dans cet ordre) :
+
+| # | Règle |
+|---|---|
+| 1 | **Sources** : les accès attribués directement à la personne, et ceux de chacun de ses groupes. |
+| 2 | **Par source**, l'accès attribué le plus proche du dossier s'applique (sur le dossier, sinon sur le parent le plus proche). Un « Interdit » attribué à un **groupe** sur un sous-dossier annule seulement ce que **ce groupe** donnait par héritage ; il n'affecte ni les autres groupes ni les accès directs. |
+| 3 | **Cumul** : les droits des sources s'additionnent. Les rôles étant emboîtés (Lecture seule ⊂ Dépôt ⊂ Modification ⊂ Gestion), le résultat est **le rôle le plus permissif** parmi les sources — jamais un droit qu'aucune source ne donne seule. |
+| 4 | **Conflit avec un Interdit direct** : si l'accès direct le plus proche de la personne est « Interdit », elle n'a **aucun accès** à ce sous-arbre, quels que soient ses groupes (exclusion individuelle explicite). Un accès direct autre qu'Interdit ne réduit pas ce qu'un groupe donne : pour restreindre un membre, lui attribuer « Interdit » ou le retirer du groupe. |
+| 5 | Un groupe ne donne **jamais** le rôle d'administrateur global (attribut du compte). Les tokens d'API restent limités à leurs permissions et à leur sous-arbre, quels que soient les groupes. |
+| 6 | Les droits sont recalculés à chaque requête : ajouter, retirer un membre ou supprimer un groupe prend effet immédiatement. |
+
+Exemple : *Rédaction* a Modification sur Actualités et Interdit sur Actualités/Confidentiel ; *Direction* a Lecture seule sur Actualités. Un membre des deux lit Confidentiel (Direction) ; un membre de Rédaction seule ne le voit pas. Si une personne a un Interdit direct sur Confidentiel, elle ne le voit pas, même membre de Direction.
+
+| Route | Accès |
+|---|---|
+| `GET /groups` | administrateur, ou responsable (« Gestion ») d'au moins un dossier (session) |
+| `POST /groups`, `GET`/`PATCH`/`DELETE /groups/{id}` | administrateur (session) ; nom unique (409) ; supprimer retire appartenances et accès du groupe |
+| `PUT`/`DELETE /groups/{id}/members/{user_id}` | administrateur (session) ; ajout idempotent |
+| `GET /users/{id}/access` | administrateur : droits effectifs du compte par dossier, avec leur **origine** (direct, groupe, hérité de quel dossier) et la **règle** appliquée (`single`, `union`, `direct_forbidden`, `admin`) |
+| `GET /auth/me/access` | soi-même (session) : mes groupes et mes droits effectifs |
+
+`GET /users` et `GET /auth/me` renvoient les groupes du compte. Toutes les opérations sont auditées (`group_created`, `group_updated`, `group_deleted`, `group_member_added/removed`, `group_grant_set/removed`, refus `access_denied`). Données : tables `groups`, `group_members`, `group_folder_grants` (migration 0020, ajouts seulement : les droits existants sont inchangés).
+
+**Interface** : menu **Groupes** (administrateurs), présenté comme **Utilisateurs** : « Nouveau groupe » (boîte de dialogue), recherche (nom, description, sans casse ni accents), filtres avec compteurs (avec / sans membre, avec / sans accès), liste (membres, accès par dossier, date de modification) avec « Gérer » et un menu **Actions** (bouton, clic droit, touche Menu ou Maj+F10 : gérer, renommer, supprimer) ; **sélection multiple** (cases, Maj + clic, Ctrl/Cmd + clic, Ctrl/Cmd + A, Échap) et **suppression groupée** (confirmation nommant les groupes, membres concernés, mot « SUPPRIMER » à saisir, compte-rendu des échecs) ; fiche du groupe : nom, membres et accès par dossier ; états de chargement, liste vide, aucun résultat et erreur avec « Réessayer » ; tableau adapté aux écrans étroits ; **Dossiers et droits** affiche et modifie aussi les accès des groupes sur un dossier ; **Utilisateurs** montre les groupes de chaque compte et un bouton **Droits effectifs** (dossier, accès effectif, origine, règle) ; **Mon compte** affiche « Mes groupes et mes droits ». Tests : `tests/test_groups.py`, parcours e2e « Groupes ».
+
+### Audit
+
+Table `audit_events` (sans clé étrangère, pour survivre aux suppressions) et ligne de log `event=audit` pour chaque événement. Chaque événement est validé dans sa propre transaction. Si l'écriture en base échoue, la requête continue et la ligne de log reste.
+
+Actions enregistrées :
+- connexion : `login`, `login_failed`, `login_blocked`, `logout`, `session_revoked`, `password_changed`, `password_change_failed` ;
+- utilisateurs : `user_created`, `user_updated`, `user_deleted` (identifiant seulement, jamais l'e-mail) ;
+- tokens : `token_created`, `token_revoked` ;
+- dossiers et droits : `folder_created`, `folder_renamed`, `folder_deleted`, `grant_set`, `grant_removed` ;
+- médias : `asset_uploaded` ;
+- refus : `access_denied`.
+
+`outcome` vaut `denied` pour les refus. Aucune rétention automatique pour l'instant.
+
+### Tokens d'API
+
+Pour les scripts et intégrations. Création depuis une session de connexion :
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' localhost:8000/tokens \
+  -d '{"name":"import nocturne","scopes":["upload"],"expires_in_days":30}'
+# → {"token":"mam_pat_…", "prefix":"mam_pat_AbCd", ...}   la valeur n'est plus jamais affichée
+curl -H "Authorization: Bearer mam_pat_…" -F title=… -F file=@… localhost:8000/assets
+```
+
+- Permissions : `read` (consulter, rechercher), `upload` (déposer), `edit`, `delete`. `edit` et `delete` serviront aux routes de modification et de suppression.
+- Les droits effectifs sont ceux du token, limités à ceux de son propriétaire. Aucune permission ne donne les droits d'administration.
+- Un token ne peut pas gérer le compte : `/tokens`, `/auth/sessions`, `/auth/password`, `/auth/logout` et `/users` exigent une session (403 avec un token). Seul `/auth/me` est accepté.
+- Expiration obligatoire (au plus `API_TOKEN_MAX_DAYS`). Révocation immédiate. Un token est aussi refusé dès que son propriétaire est désactivé.
+- Changer son mot de passe ne révoque **pas** ses tokens : en cas de compromission, les révoquer avec `DELETE /tokens/{id}`.
+- Stockage : seul le SHA-256 est conservé. `prefix` (12 premiers caractères) sert seulement à reconnaître un token.
+- Audit : `token_created`, `token_revoked`, `access_denied` (`scope_missing`, `session_required`), avec `token_id`, jamais la valeur.
+- `root_folder_id` (optionnel) limite le token à un sous-arbre. Le dossier doit être visible par le créateur. Supprimer ce dossier supprime le token.
+
+Sécurité :
+- Mots de passe hachés avec scrypt, sel aléatoire. Jetons de session aléatoires, dont seul le SHA-256 est stocké.
+- Désactiver un compte ou réinitialiser son mot de passe révoque toutes ses sessions.
+- Un administrateur ne peut pas se désactiver ni se retirer les droits.
+- Limitation des tentatives par compte (identifiant du compte haché dans Redis : un seul compteur, que l'on saisisse l'identifiant ou l'e-mail) et par IP. L'IP est celle de la connexion : derrière un proxy, lancer uvicorn avec `--proxy-headers --forwarded-allow-ips=…`. Redis indisponible : la connexion est refusée (503).
+- Audit : lignes de log `event=audit` (`login`, `login_failed`, `login_blocked`, `logout`, `session_revoked`, `password_changed`, `user_created`, `user_updated`, `access_denied`), avec identifiants d'utilisateur et de session, jamais de mot de passe, de jeton ni d'e-mail. Une table d'audit est prévue à l'étape 15.

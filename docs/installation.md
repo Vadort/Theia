@@ -4,8 +4,9 @@ Ce guide décrit l'installation et l'exploitation de Theia **sur un serveur uniq
 le mode utilisé en production aujourd'hui, et celui que prend en charge `scripts/install.sh`. Pour un cluster
 Docker Swarm (plusieurs nœuds, secrets Swarm, Traefik), voir [deployment.md](deployment.md). Rôle détaillé de chaque service :
 [services.md](services.md). Le détail fonctionnel
-de chaque domaine (API, droits, recherche, Send to…) est dans le [README](../README.md) : ce guide y renvoie au
-lieu de le recopier.
+de chaque domaine est dans les guides thématiques ([API et recherche](api.md), [droits](access-control.md),
+[traitement des médias](media-processing.md), [ingest et stockages](ingest.md), [logs et supervision](observability.md),
+[configuration](configuration.md)) : ce guide y renvoie au lieu de le recopier.
 
 Sommaire : [Prérequis](#1-prérequis) · [Architecture](#2-architecture-et-services) ·
 [Installation](#3-installation) · [Configuration](#4-configuration) · [Premier démarrage](#5-premier-démarrage) ·
@@ -298,7 +299,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `ES_JAVA_OPTS`, `ES_MEMORY` | 512 Mo, 1,5 Go | mémoire Elasticsearch |
 | `INDEXER_*`, `TRANSCODER_*`, `SEARCH_SYNC_*` (CPUS / MEMORY) | voir `.env.example` | limites des conteneurs |
 
-Le détail de chaque variable se trouve dans le [README, « Variables d'environnement »](../README.md#variables-denvironnement).
+Le détail de chaque variable se trouve dans le [« Variables d'environnement »](configuration.md#variables-denvironnement).
 
 ## 5. Premier démarrage
 
@@ -321,7 +322,7 @@ Le détail de chaque variable se trouve dans le [README, « Variables d'environn
 
 Les comptes peuvent être créés et mis à jour depuis Active Directory ou un annuaire LDAP ; ils se connectent alors
 avec leur mot de passe de l'annuaire. Tout se configure dans **Administration → Annuaire AD/LDAP** : aucun fichier à
-modifier. Détails fonctionnels : [README, « Annuaire AD/LDAP »](../README.md#annuaire-adldap-synchronisation-des-comptes).
+modifier. Détails fonctionnels : [« Annuaire AD/LDAP »](access-control.md#annuaire-adldap-synchronisation-des-comptes).
 
 Prérequis :
 
@@ -412,9 +413,9 @@ Exemple d'export NFS côté serveur de fichiers (`/etc/exports`), en remplaçant
   doit être monté **en écriture**, et ne peut pas recevoir d'ingest.
 - **Suppression** : possible seulement une fois le stockage **déconnecté**, en tapant le mot `Supprimer`. Les
   médias indexés depuis ce stockage sont retirés de Theia, mais **aucun fichier n'est supprimé sur le partage**.
-- Serveurs de **test** SMB/NFS, jamais en production : `docker-compose.storage-test.yml`. Voir le README.
+- Serveurs de **test** SMB/NFS, jamais en production : `docker-compose.storage-test.yml`. Voir [ingest.md](ingest.md#stockages-smbnfs).
 
-Détails : [README, « Stockages SMB/NFS »](../README.md#stockages-smbnfs).
+Détails : [« Stockages SMB/NFS »](ingest.md#stockages-smbnfs).
 
 ## 8. Indexation, recherche et watch folders
 
@@ -442,8 +443,8 @@ Détails : [README, « Stockages SMB/NFS »](../README.md#stockages-smbnfs).
   avec repli automatique en SQL si Elasticsearch est indisponible. Pour reconstruire l'index :
   `python -m mam.cli reindex` (§ 6). Une réparation nocturne `--repair` est conseillée (§ 14).
 
-Détails : [README, « Surveillance (watch folder) »](../README.md#surveillance-watch-folder) et
-[« Recherche »](../README.md#recherche--synchronisation-vers-elasticsearch).
+Détails : [« Surveillance (watch folder) »](ingest.md#surveillance-watch-folder) et
+[« Recherche »](api.md#recherche--synchronisation-vers-elasticsearch).
 
 ## 9. Jobs et transcodage
 
@@ -478,8 +479,8 @@ Détails : [README, « Surveillance (watch folder) »](../README.md#surveillance
 - **Plus de débit** : augmenter `FFMPEG_MAX_CONTAINERS` (≤ 8) et `FFMPEG_CONTAINER_CPUS`, dans la limite du
   serveur. `docker compose up -d --scale transcoder=N` ne dépasse jamais la limite globale.
 
-Détails : [README, « Jobs FFmpeg en conteneurs dédiés »](../README.md#jobs-ffmpeg-en-conteneurs-dédiés) et
-[« Format pivot »](../README.md#format-pivot).
+Détails : [« Jobs FFmpeg en conteneurs dédiés »](media-processing.md#jobs-ffmpeg-en-conteneurs-dédiés) et
+[« Format pivot »](media-processing.md#format-pivot).
 
 ## 10. Ingest SRT
 
@@ -505,14 +506,14 @@ Limites par enregistrement :
 - taille `INGEST_MAX_BYTES` : 0, soit aucune limite ;
 - arrêt propre sous `INGEST_MIN_FREE_BYTES` d'espace libre.
 
-Détails : [README, « Ingest de flux SRT »](../README.md#ingest-de-flux-srt).
+Détails : [« Ingest de flux SRT »](ingest.md#ingest-de-flux-srt).
 
 ### 10 bis. Ingest MXL (activé par défaut, bêta)
 
 MXL (Media eXchange Layer) partage des flux non compressés **en mémoire, sur le même serveur** : une application
 de production (encodeur, mélangeur, carte d'acquisition) écrit dans un « domaine » MXL ; Theia le lit et enregistre
 les flux choisis comme médias. Fonction **bêta** : elle ne remplace ni l'ingest SRT ni les dépôts. Détails, sources
-vérifiées et limites : README, « Ingest MXL ».
+vérifiées et limites : [ingest.md, « Ingest MXL »](ingest.md#ingest-mxl-media-exchange-layer--bêta).
 
 Prérequis :
 
@@ -577,7 +578,7 @@ docker compose -f docker-compose.yml -f docker-compose.mxl.yml -f docker-compose
 
 Port : `MXL_DEMO_PORT` (9600/tcp, sur `MXL_DEMO_BIND`, 127.0.0.1 par défaut), distinct des ports SRT
 (`INGEST_PORT_MIN`–`MAX`, UDP). La gateway HLS de CBCRC n'est pas proposée : ses flux ne sont pas lisibles par le
-lecteur MXL standard (README).
+lecteur MXL standard ([ingest.md](ingest.md#ingest-mxl-media-exchange-layer--bêta)).
 
 ## 11. Envoi vers une destination (Send to)
 
@@ -607,7 +608,7 @@ Prérequis manuels :
 
 Un nom déjà présent n'est jamais écrasé sans confirmation.
 
-Détails : [README, « Send to »](../README.md#send-to-envoi-vers-le-playout).
+Détails : [« Send to »](ingest.md#send-to-envoi-vers-le-playout).
 
 ## 12. Logs et supervision (installés par défaut)
 
@@ -643,8 +644,8 @@ lecture de Filebeat, quelques Ko) se supprime avec `docker volume rm mam_filebea
   redémarrage) ; un navigateur déjà ouvert doit recharger la page.
 
 Les notifications d'alerte (e-mail, webhook) se configurent à la main, par un fichier Alertmanager hors du
-dépôt (`ALERTMANAGER_CONFIG`). Détails : [README, « Logs »](../README.md#logs) et
-[« Supervision »](../README.md#supervision-grafana).
+dépôt (`ALERTMANAGER_CONFIG`). Détails : [« Logs »](observability.md#logs) et
+[« Supervision »](observability.md#supervision-grafana).
 
 ## 13. Mises à jour et retour arrière
 

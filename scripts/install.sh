@@ -236,7 +236,7 @@ SYSTEMCTL=${MAM_INSTALL_SYSTEMCTL:-systemctl}   # variable réservée aux tests 
 if command -v "$SYSTEMCTL" >/dev/null && [ -d /run/systemd/system ] || [ -n "${MAM_INSTALL_SYSTEMCTL:-}" ]; then
   if [ "$("$SYSTEMCTL" is-enabled docker 2>/dev/null)" = enabled ]; then ok "Docker démarré au boot (Theia repart après un redémarrage du serveur)"
   else warn "Docker n'est pas activé au démarrage : Theia ne repartira pas après un redémarrage du serveur (sudo systemctl enable docker)."
-       MANUAL+=("Démarrage automatique : « sudo systemctl enable docker » pour que Theia reparte après un redémarrage du serveur (README, « Redémarrage du serveur »)."); fi
+       MANUAL+=("Démarrage automatique : « sudo systemctl enable docker » pour que Theia reparte après un redémarrage du serveur (docs/configuration.md, « Redémarrage du serveur »)."); fi
 fi
 CV=$(docker compose version --short 2>/dev/null || true)
 [ -n "$CV" ] || die "Docker Compose v2 absent (paquet docker-compose-plugin)."

@@ -1,5 +1,5 @@
 """scripts/mxl-test-source.sh : source MXL de test (validation des options, identifiants stables, conteneur lancé
-sans port ni privilège supplémentaire). Faux Docker : rien n'est lancé. Essai réel : voir README, « Ingest MXL »."""
+sans port ni privilège supplémentaire). Faux Docker : rien n'est lancé. Essai réel : voir docs/ingest.md, « Ingest MXL »."""
 import os
 import stat
 import subprocess

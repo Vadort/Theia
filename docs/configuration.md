@@ -1,0 +1,115 @@
+# Configuration et exploitation
+
+[← Retour au README](../README.md)
+
+Variables d'environnement, lancement local avec Docker Compose, redémarrage du serveur et performances.
+Installation pas à pas sur un serveur : [installation.md](installation.md).
+
+## Variables d'environnement
+
+| Variable | Rôle |
+|---|---|
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | initialisation du conteneur PostgreSQL |
+| `DATABASE_URL` | URL SQLAlchemy (`postgresql+psycopg://…`) |
+| `REDIS_URL` | cache et file de tâches |
+| `S3_ENDPOINT_URL` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `S3_BUCKET` / `S3_REGION` | stockage objet (MinIO) ; le bucket est créé au premier import s'il n'existe pas |
+| `MAX_UPLOAD_BYTES` | taille maximale d'un import (défaut 524288000 = 500 Mo) |
+| `TASK_MAX_RETRIES` | tentatives par tâche avant abandon (défaut 3) |
+| `TASK_VISIBILITY_TIMEOUT` | secondes avant qu'une tâche prise par un worker muet soit reprise (défaut 900). Un worker actif repousse l'échéance de ses tâches tous les tiers de ce délai : un traitement plus long (pivot, proxy en direct) n'est pas repris en double |
+| `FFPROBE_TIMEOUT_SECONDS` | durée maximale d'un appel ffprobe (défaut 60) ; au-delà la tâche est retentée |
+| `FFMPEG_CONCURRENCY` | traitements FFmpeg simultanés par worker transcoder (défaut 1) |
+| `FFMPEG_THREADS` | threads par processus FFmpeg (défaut 2) |
+| `FFMPEG_TIMEOUT_SECONDS` | durée maximale d'un job FFmpeg **court** (vignette ; défaut 600) ; au-delà la tâche est retentée. Ne s'applique plus aux proxys ni au format pivot |
+| `MAX_DERIVATIVE_BYTES` | taille maximale d'une vignette (défaut 209715200 = 200 Mo) ; au-delà, échec définitif. Ne s'applique pas aux proxys |
+| `SEND_CONCURRENCY` | envois « Send to » simultanés par réplica du transcoder (défaut 2) ; chaque job FFmpeg/bmx d'un envoi prend une place de la limite globale (8 au plus) |
+| `PAD_QC_FPS` | contrôle PAD des niveaux vidéo (EBU R 103) des programmes de plus de 2 min : images analysées par seconde (défaut 1 ; 0 = toutes). Programmes courts et sonie : toujours tout le programme |
+| `BMX_BIN_DIR` | dossier de `raw2bmx` / `mxf2raw` en exécution locale (développement) ; vide : PATH. Inutile dans les images Docker (bmx inclus) |
+| `PROXY_MIN_FREE_BYTES` | espace disque toujours gardé libre dans le dossier de travail FFmpeg (défaut 1073741824 = 1 Go). Un proxy n'a pas de taille fixe : il peut utiliser l'espace libre restant. Moins que cette réserve au départ, ou proxy arrêté faute d'espace : échec clair (« espace disque »), aucun fichier partiel publié ; libérer de l'espace puis relancer le job |
+| `THUMBNAIL_WIDTH` | largeur maximale de la vignette JPEG (défaut 320) |
+| `PROXY_MAX_HEIGHT` / `PROXY_VIDEO_CODEC` / `PROXY_CRF` / `PROXY_PRESET` / `PROXY_AUDIO_BITRATE` | profil du proxy MP4 H.264 (défauts **576 (SD)**, libx264, 28, veryfast, 128k). `PROXY_VIDEO_CODEC` n'accepte que `libx264` (proxys toujours en H.264) et `PROXY_MAX_HEIGHT` est compris entre 144 et 1080 ; une autre valeur empêche le transcoder de démarrer |
+| `INDEXER_CPUS` / `INDEXER_MEMORY` | limites Compose du conteneur indexer (défauts 0.5, 256m) |
+| `TRANSCODER_CPUS` / `TRANSCODER_MEMORY` | limites Compose de chaque conteneur transcoder (défauts 2, 1g) |
+| `FFMPEG_RUNNER` / `LAUNCHER_TOKEN` / `FFMPEG_MAX_CONTAINERS` / `FFMPEG_CONTAINER_CPUS` / `FFMPEG_CONTAINER_MEMORY` / `FFMPEG_CONTAINER_PIDS` / `DOCKER_GID` | jobs FFmpeg en conteneurs dédiés, voir « Jobs FFmpeg en conteneurs dédiés » |
+| `PIVOT_MAX_BYTES` (20 Gio) / `PIVOT_MIN_FREE_BYTES` (5 Gio) | format pivot : taille maximale d'un fichier pivot, espace disque à préserver ; voir « Format pivot ». `PIVOT_TIMEOUT_SECONDS` n'est plus utilisé (remplacé par les deux variables ci-dessous) |
+| `FFMPEG_IDLE_TIMEOUT_SECONDS` (300) / `FFMPEG_MAX_JOB_SECONDS` (86400) | jobs longs (proxy, format pivot) : **aucune durée fixe** ; arrêtés seulement si FFmpeg ne progresse plus (position, images ou taille de sortie) pendant `FFMPEG_IDLE_TIMEOUT_SECONDS`, ou au plafond de sécurité `FFMPEG_MAX_JOB_SECONDS` (24 h). Appliqués par le worker et par le lanceur ; garder l'inactivité au-dessus de la latence de l'encodeur (x264 : ~40 images) |
+| `FFMPEG_NVENC` (auto) / `FFMPEG_NVENC_CHECK_SECONDS` (300) | encodage NVIDIA des proxys H.264 : `auto` = NVENC seulement si un encodage d'essai réussit dans un conteneur de job muni du GPU (résultat mis en cache), sinon mode actuel (libx264) ; `off` = toujours le mode actuel. Voir « Accélération NVIDIA (NVENC) » |
+| `MOUNTER_TOKEN` / `STORAGE_HOST_ROOT` (./storages) / `STORAGE_STABLE_SECONDS` (60) / `STORAGE_MEDIA_EXTENSIONS` / `STORAGE_SCAN_MAX_FILES` (100000) / `STORAGE_MAX_STORAGES` (20) | stockages SMB/NFS : jeton API ↔ service de montage, dossier de l'hôte des montages, stabilité exigée avant indexation (même taille et même date entre deux observations espacées de N s), extensions indexées, limites ; voir « Stockages SMB/NFS » |
+| `INGEST_PORT_MIN` / `INGEST_PORT_MAX` (9000–9003) / `INGEST_BIND` (127.0.0.1) / `INGEST_PUBLIC_HOST` / `INGEST_MAX_DURATION_SECONDS` (43200 = 12 h) / `INGEST_MAX_BYTES` (0 = aucune limite de taille) / `INGEST_MIN_FREE_BYTES` (2 Gio) / `INGEST_WORK_ROOT` (/ingest) | ingest SRT : plage de ports UDP d'écoute, adresse publiée, adresse affichée aux émetteurs, limites par enregistrement et espace disque à préserver ; voir « Ingest de flux SRT » |
+| `LIVE_PROXY_ENABLED` (true) / `LIVE_PROXY_IDLE_SECONDS` (20) | proxy en cours de création pendant la réception SRT (HLS fMP4 H.264) ; fin du job après ce nombre de secondes sans nouvelle donnée ; voir « Proxy en cours de création » |
+| `MAM_ENV` | environnement inscrit dans le champ `environment` de chaque log JSON (défaut `development` ; mettre `production` en production) |
+| `LOG_FORMAT` | `json` (défaut, une ligne JSON par événement sur stdout) ou `text` |
+| `LOG_LEVEL` | niveau de log (défaut `INFO`) |
+| `API_DOCS_ENABLED` | documentation de l'API : Swagger UI (`/docs`) et schéma OpenAPI (`/openapi.json`) ; défaut `true`, `false` les retire (404). Voir « Documentation de l'API » |
+| `SESSION_TTL_SECONDS` | durée de vie maximale d'une session (défaut 43200 = 12 h) |
+| `SESSION_IDLE_SECONDS` | inactivité au-delà de laquelle la session expire (défaut 3600) |
+| `MEDIA_TOKEN_TTL_SECONDS` | durée de validité d'un jeton média (lecture des vignettes, proxys et originaux dans le navigateur ; défaut 3600). L'expiration d'inactivité de la session ne s'applique pas pendant la lecture d'une vidéo |
+| `PASSWORD_MIN_LENGTH` | longueur minimale des mots de passe (défaut 12) |
+| `LOGIN_MAX_FAILURES_ACCOUNT` / `LOGIN_MAX_FAILURES_IP` | échecs de connexion tolérés par compte / par IP avant blocage (défauts 5 / 20) |
+| `API_TOKEN_MAX_DAYS` | durée de validité maximale d'un token d'API, en jours (défaut 90) |
+| `API_TOKEN_MAX_PER_USER` | nombre maximal de tokens actifs par utilisateur (défaut 20) |
+| `LOGIN_WINDOW_SECONDS` | durée de la fenêtre de comptage et du blocage (défaut 900) |
+| `MAM_NEW_USER_PASSWORD` | uniquement pour `python -m mam.cli create-user` en mode non interactif ; ne pas laisser dans `.env` |
+| `ES_URL` / `ES_USERNAME` / `ES_PASSWORD` | Elasticsearch ; `ES_PASSWORD` est aussi le mot de passe du compte `elastic` du conteneur |
+| `ES_INDEX_ALIAS` | alias de l'index des assets (défaut `mam-assets`) ; l'index réel est `<alias>-v<version du mapping>` |
+| `ES_TIMEOUT_SECONDS` | délai des requêtes Elasticsearch (défaut 5) |
+| `ES_SHARDS` / `ES_REPLICAS` | à la création de l'index (défauts 1 / 0 ; 1 réplica ou plus en production multi-nœuds) |
+| `ES_JAVA_OPTS` / `ES_MEMORY` | tas Java et limite mémoire d'Elasticsearch (Compose : `.env` ; Swarm : `deploy/swarm/<env>.env`) ; tas ≤ 50 % de la limite |
+| `SEARCH_BACKEND` | `elasticsearch` (défaut, repli SQL automatique) ou `postgres` |
+| `ES_SEARCH_TIMEOUT_MS` | délai d'une recherche Elasticsearch (défaut 2000) |
+| `SEARCH_ES_RETRY_AFTER_SECONDS` | après une panne, durée pendant laquelle la recherche passe directement par SQL (défaut 30) |
+| `SYNC_BATCH_SIZE` / `SYNC_POLL_INTERVAL_SECONDS` | lecture de l'outbox par search-sync (défauts 200 / 2 s) |
+| `SEARCH_SYNC_CPUS` / `SEARCH_SYNC_MEMORY` | limites Compose de search-sync |
+| `TASK_DEDUP_TTL` | durée de vie du verrou anti-doublon, en secondes (défaut 86400) ; doit dépasser `TASK_VISIBILITY_TIMEOUT` |
+| `RECONCILE_INTERVAL_SECONDS` | intervalle du rattrapage depuis PostgreSQL, exécuté dans l'indexer (défaut 300) |
+| `RECONCILE_STALE_SECONDS` | ancienneté au-delà de laquelle un asset ou dérivé `pending`/`processing` est remis en file (défaut 1800) ; doit dépasser la durée maximale d'un traitement |
+| `REDIS_MAXMEMORY` | mémoire maximale de Redis (défaut 256mb ; Swarm : `deploy/swarm/<env>.env`) |
+
+Les secrets ne sont jamais versionnés : copier `.env.example` en `.env` et changer les mots de passe.
+
+## Lancement local (Docker Compose)
+
+Installation sur un serveur (prérequis, script `scripts/install.sh`, configuration, stockages, sauvegardes, dépannage) : **[docs/installation.md](installation.md)**. Rôle détaillé de chaque service : **[docs/services.md](services.md)**.
+
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+API sur http://localhost:8000/docs, console MinIO sur http://localhost:9001.
+
+Services : `postgres`, `redis`, `minio`, `api` (applique les migrations au démarrage), `indexer` (ffprobe), `transcoder` (FFmpeg : vignettes et proxys).
+
+Plus de workers ou de ressources :
+
+```bash
+docker compose up -d --scale transcoder=3          # 3 conteneurs FFmpeg
+# après avoir modifié FFMPEG_CONCURRENCY, TRANSCODER_CPUS, TRANSCODER_MEMORY… dans .env :
+docker compose up -d transcoder
+docker compose logs -f indexer transcoder
+```
+
+Capacité FFmpeg totale = nombre de conteneurs × `FFMPEG_CONCURRENCY`. Prévoir environ `FFMPEG_CONCURRENCY × FFMPEG_THREADS` CPU par conteneur. Les tâches en cours au moment d'un arrêt sont reprises par la file après `TASK_VISIBILITY_TIMEOUT`.
+
+### Redémarrage du serveur
+
+Aucun script de reboot n'est nécessaire : tous les services ont `restart: unless-stopped` (Swarm : `restart_policy`), et Docker les relance au démarrage s'il est lui-même activé au boot (`sudo systemctl enable docker`, vérifié par `scripts/install.sh`). Un service arrêté volontairement (`docker compose stop`) reste arrêté.
+
+Au redémarrage, les services lancés avant PostgreSQL/Redis échouent puis sont relancés par Docker jusqu'à ce que leurs dépendances répondent (1 à 2 min) ; le lanceur FFmpeg supprime les conteneurs de jobs restants et les jobs interrompus sont repris par la file ; `storage-mounter` remonte les stockages SMB/NFS, puis ils sont réconciliés. Le domaine MXL (`/dev/shm/mxl`, en mémoire) est vidé à chaque reboot et recréé par Docker.
+
+Vérification après un reboot : `docker compose ps` (tous `running`, `healthy` pour ceux qui ont un healthcheck) et `curl -fsS http://IP_DU_SERVEUR:8000/ready`.
+
+## Performances et images
+
+Mesures avant/après sur 10 000 médias (pile jetable, détails et méthode : [scripts/bench/RESULTS.md](../scripts/bench/RESULTS.md)) :
+
+| | Avant | Après |
+|---|---|---|
+| Liste des jobs (8 clients) | 17,9 req/s, p99 1,3 s | 58,0 req/s, p99 0,27 s |
+| Indexation d'un fichier de 1 Go | 11,25 s + copie de 1 Go | 0,12 s, sans copie (ffprobe lit l'original en place) |
+| Image de l'API | 721 Mo (FFmpeg inclus) | 278 Mo (cible `runtime`, sans FFmpeg) |
+| Image des traitements FFmpeg | 721 Mo | 516 Mo (cible `media`, pilotes GPU non liés retirés) |
+
+Images (Dockerfile multi-étapes, utilisateur 10001, sans pip) : `runtime` (API, search-sync, lanceur), `media`
+(indexer, transcoder, ingest, jobs FFmpeg), `mounter` (storage-mounter). Compose choisit la cible de chaque
+service ; Swarm utilise les mêmes cibles (`scripts/swarm.sh build` : `mam-runtime`, `mam-media`, `mam-mounter`).
+Outils de mesure : `scripts/bench/`.

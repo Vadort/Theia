@@ -259,7 +259,7 @@ services:
       FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-600}
       FFMPEG_IDLE_TIMEOUT_SECONDS: ${FFMPEG_IDLE_TIMEOUT_SECONDS:-300}
       FFMPEG_MAX_JOB_SECONDS: ${FFMPEG_MAX_JOB_SECONDS:-86400}
-      # GPU NVIDIA attribué aux conteneurs de jobs si nvidia-container-toolkit est installé sur l'hôte (README).
+      # GPU NVIDIA attribué aux conteneurs de jobs si nvidia-container-toolkit est installé sur l'hôte (docs/media-processing.md).
       FFMPEG_NVENC: ${FFMPEG_NVENC:-auto}
       FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
       INGEST_MAX_DURATION_SECONDS: ${INGEST_MAX_DURATION_SECONDS:-43200}

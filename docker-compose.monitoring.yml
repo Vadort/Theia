@@ -10,7 +10,7 @@
 #
 # Aucun port publié hors de la boucle locale par défaut ; Prometheus, Alertmanager et Jaeger restent internes
 # (consultés depuis Grafana). Ressources modestes, ajustables par variables (*_MEMORY, *_CPUS).
-# Détails : README, « Supervision (Grafana) ».
+# Détails : docs/observability.md, « Supervision (Grafana) ».
 
 x-otel: &otel
   METRICS_PORT: "9100"                           # /metrics de chaque service, lu par Prometheus (non publié)
@@ -96,7 +96,7 @@ services:
     mem_limit: ${CADVISOR_MEMORY:-192m}
     restart: unless-stopped
 
-  # Hôte : CPU, mémoire, disques (réseau : celui du conteneur, voir README).
+  # Hôte : CPU, mémoire, disques (réseau : celui du conteneur, voir docs/observability.md).
   node-exporter:
     image: prom/node-exporter:v1.10.2
     command: [--path.rootfs=/host, "--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)"]

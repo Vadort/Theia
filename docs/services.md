@@ -2,7 +2,7 @@
 
 Ce document décrit, service par service, ce que fait chaque conteneur de la pile, comment il travaille, avec qui
 il échange, et ce qu'il ne fait pas. Installation et exploitation : [installation.md](installation.md). Détail
-fonctionnel et API : [README](../README.md).
+fonctionnel et API : [api.md](api.md) et les autres guides listés dans le [README](../README.md#documentation).
 
 Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · [indexer](#indexer) ·
 [transcoder](#transcoder) · [ffmpeg-launcher](#ffmpeg-launcher) · [conteneurs de jobs FFmpeg](#conteneurs-de-jobs-ffmpeg) ·

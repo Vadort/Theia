@@ -60,6 +60,19 @@ par service) ; Prometheus découvre chaque réplica par `tasks.mam_<service>`. *
 et `container_name`** : les images sont construites à l'avance et les services réessaient seuls (politique de
 redémarrage `any`) tant que leurs dépendances ne répondent pas.
 
+**Fichiers de la pile** :
+
+```
+deploy/swarm/
+  stack.yml                    commun : données (nœud mam.data), application (nœud mam.media), secrets, réseau overlay
+  stack.logs.yml               Loki (nœud fixe), Grafana Alloy (global)
+  stack.monitoring.yml         Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter (global), exporters
+  stack.local*.yml             ports publiés directement (8000, 3000), sans TLS
+  stack.prod*.yml              Traefik (80 → 443), overlay chiffré, hôtes MAM_HOST / GRAFANA_HOST
+  node/storage-mounter.yml     montage SMB/NFS (Compose, nœud média : CAP_SYS_ADMIN refusé aux services Swarm)
+  mam.env.example, local.env, production.env.example
+```
+
 ## 2. Stockage et affinité de nœud (à lire avant tout déploiement)
 
 | Donnée | Où | Exigence |
@@ -249,8 +262,7 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
 
 ## 10. Supervision, logs, routage
 
-- **Grafana** (`stack.monitoring.yml`) : 10 tableaux de bord et 28 alertes communs à Compose (README,
-  « Supervision ») ; annotations « Alertes Theia » désactivées par défaut sur les graphiques (bouton en haut de
+- **Grafana** (`stack.monitoring.yml`) : 10 tableaux de bord et 28 alertes communs à Compose ([observability.md](observability.md#supervision-grafana)) ; annotations « Alertes Theia » désactivées par défaut sur les graphiques (bouton en haut de
   chaque tableau) ; Prometheus découvre chaque réplica ; cAdvisor et node-exporter sur chaque nœud ; liens vers
   les logs (Loki) et les traces (Jaeger, consultées dans Grafana). Notifications : `MAM_ALERTMANAGER_CONFIG`
   (fichier hors dépôt) ; seuils : `MAM_RULES_THRESHOLDS`.
