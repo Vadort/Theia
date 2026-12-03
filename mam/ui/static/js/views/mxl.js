@@ -1,4 +1,5 @@
-// MXL (bêta, administrateurs) : domaines MXL du serveur, domaine actif et changement de domaine, flux et mesures
+// MXL (bêta, administrateurs) : domaines MXL du serveur, domaine par défaut et son changement, flux et mesures de
+// tous les domaines, enregistrement d'un flux depuis son propre domaine (plusieurs domaines en même temps) ;
 // en direct. Inspirée de MXL Info GUI (cbcrc/mxl-hands-on), adaptée à Theia. Le domaine n'est présenté comme actif
 // que lorsque le service d'ingest l'utilise réellement (statut « applied » renvoyé par l'API) ; droits, validation
 // et journalisation sont faits par l'API.
@@ -89,6 +90,11 @@ export function liveText(st) {
     case 'unsupported': return st.message || 'Ce navigateur ne sait pas lire cette vidéo en direct.';
     default: return `Lecture interrompue : ${st.message || 'erreur inconnue'}.`;
   }
+}
+
+/** Domaine d'un enregistrement MXL : le sien, ou (anciens enregistrements) celui choisi par défaut sur la page. */
+export function recDomainText(r, label = domainName) {
+  return r.domain === null || r.domain === undefined ? 'domaine par défaut' : label(r.domain);
 }
 
 /** Destination d'un enregistrement MXL, en clair (fonction pure, testée). */
@@ -259,7 +265,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     return undefined;
   }
   const intro = h('p', { class: 'help' }, 'MXL (Media eXchange Layer) échange des flux non compressés en mémoire partagée, ',
-    h('strong', {}, 'sur ce serveur uniquement'), '. Theia lit les flux du domaine actif, en montre l’aperçu et le débit, et les enregistre comme médias depuis cette page. ',
+    h('strong', {}, 'sur ce serveur uniquement'), '. Theia lit les flux de tous les domaines, en montre l’aperçu et le débit, et les enregistre comme médias depuis cette page (chaque enregistrement depuis le domaine de son flux). ',
     'Fonction ', h('strong', {}, 'bêta'), ' : elle ne remplace pas l’ingest SRT ni les dépôts.');
   if (!st.configured) {
     replace(main, header(), intro, stateBox({ kind: 'info', title: 'MXL n’est pas activé sur ce serveur',
@@ -289,7 +295,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     const [txt, cls, help] = STATUS[st.status] || [st.status, 'badge-plain', ''];
     const shown = st.status === 'applied' ? st.applied : st.applied;
     replace(activeHost,
-      h('h2', { id: 'h-mxl-active' }, 'Domaine utilisé par Theia'),
+      h('h2', { id: 'h-mxl-active' }, 'Domaine par défaut'),
       st.root_state !== 'ok' ? stateBox({ kind: 'error', title: 'Racine des domaines MXL indisponible', message: st.root_message }) : null,
       h('dl', { class: 'meta compact mxl-active-meta' },
         h('dt', {}, 'Utilisé par le service d’ingest'), h('dd', { id: 'mxl-applied' }, shown !== null && shown !== undefined
@@ -303,7 +309,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
         h('tbody', {}, st.services.map((s) => h('tr', {}, h('td', { class: 'mono' }, s.name), h('td', {}, s.role),
           h('td', {}, h('span', { class: `badge badge-${{ ok: 'ok', warning: 'warn', error: 'error', unknown: 'warn' }[s.state]}` },
             { ok: 'OK', warning: 'Attention', error: 'Erreur', unknown: 'Inconnu' }[s.state]), ' ', s.message))))))),
-      h('p', { class: 'help' }, 'Applications MXL (écrivains des flux) : hors de Theia ; leur activité se voit dans la liste des flux (« actif »).'),
+      h('p', { class: 'help' }, 'Domaine affiché à l’ouverture de la page et proposé par défaut. Chaque enregistrement utilise le domaine de son flux : on peut enregistrer depuis n’importe quel domaine, plusieurs à la fois, sans changer celui-ci. Applications MXL (écrivains des flux) : hors de Theia ; leur activité se voit dans la liste des flux (« actif »).'),
       h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'btn btn-primary requires-online', id: 'mxl-change', onclick: () => openChange() }, 'Changer de domaine…'),
         st.previous !== null && st.previous !== undefined && st.previous !== st.requested
@@ -363,7 +369,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
       const sure = await confirmDialog({ title: `Utiliser le domaine « ${label(ok.t)} » ?`, confirmLabel: 'Changer de domaine', danger: false,
         message: 'Le service d’ingest appliquera ce domaine dans les secondes qui suivent, sans redémarrage.',
         consequences: ['Les enregistrements MXL en cours continuent sur l’ancien domaine ; les suivants utiliseront le nouveau.',
-          'Les sources MXL dont les flux n’existent pas dans ce domaine passeront en erreur « flux introuvable ».',
+          'Les enregistrements gardent le domaine de leur flux : ce changement ne les concerne pas (seuls ceux créés avant les domaines par enregistrement suivent ce domaine).',
           'Les applications MXL (écrivains) ne sont pas modifiées.', 'Retour possible au domaine précédent depuis cette page.'] });
       if (!sure) return;
       busy(submit, true, 'Enregistrement…');
@@ -408,7 +414,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
       st.domains.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
         h('thead', {}, h('tr', {}, ['Domaine', 'Chemin', 'Flux', 'Identifiant', ''].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, st.domains.map((d) => h('tr', { class: d.domain === viewed ? 'is-checked' : null },
-          h('td', {}, h('strong', {}, d.label), d.domain === st.applied ? [' ', h('span', { class: 'badge badge-ok' }, 'Utilisé par Theia')] : null,
+          h('td', {}, h('strong', {}, d.label), d.domain === st.applied ? [' ', h('span', { class: 'badge badge-ok' }, 'Par défaut')] : null,
             d.description ? h('div', { class: 'help' }, d.description) : null),
           h('td', { class: 'mono' }, `/${d.domain}`),
           h('td', {}, `${d.flows} (${d.active_flows} actif${d.active_flows > 1 ? 's' : ''})`),
@@ -436,7 +442,6 @@ export async function render({ api, main, signal, state: appState, params = {} }
     h('option', { value: '' }, 'Tous les types'), Object.entries(KIND).map(([k, t]) => h('option', { value: k }, t)));
   kindSel.addEventListener('change', () => { filter.kind = kindSel.value; drawFlows(); });
   const summaryEl = h('p', { class: 'mxl-summary', id: 'mxl-summary', 'aria-live': 'off' });
-  const noticeHost = h('div');
   const listHost = h('div', { class: 'mxl-flow-list', id: 'mxl-flow-list' });
   const footHost = h('div');
   listHost.addEventListener('keydown', (e) => {                       // ↑ ↓ Début Fin : flux précédent / suivant
@@ -452,7 +457,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
   replace(flowsHost, h('div', { class: 'mxl-flows-head' }, flowsTitle, summaryEl),
     h('div', { class: 'toolbar mxl-toolbar' }, h('label', { for: domainSel.id, class: 'mxl-toolbar-label' }, 'Domaine'), domainSel,
       h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }), search, stateSel, kindSel),
-    noticeHost, browser, footHost);
+    browser, footHost);
 
   function choose(id, focus) {
     selected = id;
@@ -464,7 +469,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     if (document.activeElement === domainSel) return;
     const opts = st.domains.some((d) => d.domain === viewed) ? st.domains : [...st.domains, { domain: viewed, label: domainName(viewed), flows: 0, active_flows: 0 }];
     replace(domainSel, opts.map((d) => h('option', { value: d.domain, selected: d.domain === viewed },
-      `${d.label}${d.domain === st.applied ? ' — utilisé par Theia' : ''} (${d.active_flows}/${d.flows} actifs)`)));
+      `${d.label}${d.domain === st.applied ? ' — par défaut' : ''} (${d.active_flows}/${d.flows} actifs)`)));
   }
 
   function spark(points, w, hgt, label) {
@@ -498,7 +503,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
   function drawFlows() {
     drawDomainSelect();
     flowsTitle.textContent = `Flux — ${label(viewed)}`;
-    if (!flows) { replace(summaryEl); replace(listHost, loadingState('Lecture des flux…')); replace(noticeHost); replace(footHost); return; }
+    if (!flows) { replace(summaryEl); replace(listHost, loadingState('Lecture des flux…')); replace(footHost); return; }
     if (!flows.readable) { replace(summaryEl); replace(listHost, stateBox({ kind: 'error', title: 'Domaine illisible', message: flows.error })); replace(footHost); return; }
     const c = flowCounts(flows.flows);
     const total = bitrateText(c.bytes);
@@ -507,7 +512,6 @@ export async function render({ api, main, signal, state: appState, params = {} }
       c.interrupted ? h('span', { class: 'sum-interrupted' }, h('strong', { class: 'num' }, String(c.interrupted)), ` interrompu${c.interrupted > 1 ? 's' : ''}`) : null,
       h('span', { class: 'sum-stopped' }, h('strong', { class: 'num' }, String(c.stopped)), ` arrêté${c.stopped > 1 ? 's' : ''}`),
       total ? h('span', {}, 'débit total ', h('strong', { class: 'num' }, total)) : null);
-    replace(noticeHost, viewed !== st.applied ? notUsedNotice() : null);
     const shown = filterFlows(flows.flows, filter);
     if (!flows.flows.length) {
       replace(listHost, stateBox({ kind: 'empty', title: 'Aucun flux', message: 'Aucune application n’écrit dans ce domaine pour l’instant (pour un essai : scripts/mxl-test-source.sh start).' }));
@@ -528,14 +532,6 @@ export async function render({ api, main, signal, state: appState, params = {} }
     }
     replace(footHost, h('p', { class: 'help' }, flows.live_at ? `Mesures du service d’ingest (outil mxl-info du SDK), actualisées toutes les 5 s — dernier relevé : ${formatDate(flows.live_at)}. Débit = rythme mesuré des grains × taille d’un grain non compressé. Flèches ↑ ↓ : flux précédent ou suivant.`
       : 'Mesures en direct indisponibles (SDK MXL absent du service d’ingest, ou service injoignable) : débit, latence et tampon inconnus.'));
-  }
-
-  // « Actif » qualifie un flux (un écrivain l'alimente) ; le domaine « utilisé par Theia » est celui que le service
-  // d'ingest enregistre. Un domaine non utilisé reste visible et mesuré, mais pas enregistrable.
-  function notUsedNotice() {
-    return h('p', { class: 'notice notice-warn', id: 'mxl-not-used' }, 'Ce domaine n’est pas celui utilisé par Theia (domaine utilisé : ',
-      h('strong', {}, label(st.applied ?? st.requested)), '). Ses flux sont visibles, mesurés et ont un aperçu, mais ne sont enregistrables qu’une fois ce domaine utilisé. ',
-      h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: () => openChange(viewed) }, 'Utiliser ce domaine…'));
   }
 
   const unknown = (t = 'inconnu') => h('span', { class: 'help' }, t);
@@ -567,7 +563,6 @@ export async function render({ api, main, signal, state: appState, params = {} }
     const unit = f.kind === 'audio' ? 'éch./s' : 'i/s';
     const cad = cadenceCheck(f);
     const age = writeAge(m?.last_write, flows.live_at);
-    const isActive = viewed === st.applied;
     const rec = recordings.find((r) => r.video_flow_id === f.id && ['starting', 'recording', 'finalizing'].includes(r.state))
       || recordings.find((r) => r.video_flow_id === f.id);
     const diag = [];
@@ -645,10 +640,10 @@ export async function render({ api, main, signal, state: appState, params = {} }
             row('Domaine', label(viewed)), row('Type MIME', f.media_type, { class: 'mono' }),
             row('Écrivain', f.state === 'stopped' ? 'aucun' : 'présent (verrou tenu sur le flux)')))),
       rawBox,
-      f.kind === 'video' ? h('div', { class: 'mxl-act-grid' }, preview, recordingForm(f, rec, isActive)) : null);
+      f.kind === 'video' ? h('div', { class: 'mxl-act-grid' }, preview, recordingForm(f, rec)) : null);
   }
 
-  function recordingForm(f, rec, isActive) {
+  function recordingForm(f, rec) {
     const box = h('div', { class: 'card inset', 'aria-labelledby': 'h-mxl-rec' });
     const formMsg = h('div', { 'aria-live': 'polite' });
     const title = h('h3', { id: 'h-mxl-rec' }, 'Enregistrement');
@@ -688,7 +683,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     const syncStorage = () => { subdirField.hidden = !storageSel.value; };
     storageSel.addEventListener('change', syncStorage);
     syncStorage();
-    const start = h('button', { type: 'submit', class: 'btn btn-primary requires-online', id: 'mxl-rec-start', disabled: !isActive || f.state === 'stopped' },
+    const start = h('button', { type: 'submit', class: 'btn btn-primary requires-online', id: 'mxl-rec-start', disabled: f.state === 'stopped' },
       'Démarrer l’enregistrement');
     const form = h('form', { novalidate: true },
       h('div', { class: 'grid-2' },
@@ -699,9 +694,8 @@ export async function render({ api, main, signal, state: appState, params = {} }
           h('p', { class: 'help' }, writable.length ? 'Sur un stockage réseau, le fichier y est écrit puis indexé sur place (média créé seulement une fois le fichier complet). Seuls les stockages en lecture et écriture confirmées sont proposés.'
             : 'Aucun stockage réseau en lecture et écriture : le fichier va dans le stockage objet de Theia (menu Stockage pour en connecter un).')),
         subdirField),
-      !isActive ? h('p', { class: 'help', id: 'mxl-rec-why' }, 'Enregistrement impossible : ce domaine n’est pas celui utilisé par Theia (domaine utilisé : ',
-        h('strong', {}, label(st.applied ?? st.requested)), '). ', h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: () => openChange(viewed) }, 'Utiliser ce domaine…'))
-        : h('p', { class: 'help' }, f.state === 'stopped' ? 'Flux arrêté : aucun écrivain.' : 'Encodé en H.264 / AAC à la réception, puis déposé dans la médiathèque à l’arrêt (vignette et proxy comme pour un dépôt). Aperçu vidéo pendant l’enregistrement.'),
+      h('p', { class: 'help', id: 'mxl-rec-domain' }, f.state === 'stopped' ? 'Flux arrêté : aucun écrivain.'
+        : `Enregistré depuis le domaine « ${label(viewed)} » (vidéo et audio de ce domaine). Encodé en H.264 / AAC à la réception, puis déposé dans la médiathèque à l’arrêt (vignette et proxy comme pour un dépôt). Aperçu vidéo pendant l’enregistrement.`),
       h('div', { class: 'actions' }, start), formMsg);
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -711,7 +705,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
       if (!folderSel.value) { markInvalid(folderSel, 'Choisissez un dossier.'); return; }
       busy(start, true, 'Démarrage…');                         // empêche les doubles clics ; l'API refuse aussi (409)
       try {
-        await api.mxlStartRecording({ video_flow_id: f.id, audio_flow_id: audioSel.value || null, folder_id: folderSel.value, max_duration_seconds: n * 60,
+        await api.mxlStartRecording({ domain: viewed === '' ? '/' : viewed, video_flow_id: f.id, audio_flow_id: audioSel.value || null, folder_id: folderSel.value, max_duration_seconds: n * 60,
           storage_id: storageSel.value || null, storage_subdir: storageSel.value ? subdir.value.trim() || null : null });
         formMessage(formMsg, 'ok', 'Enregistrement demandé : il démarre dans quelques secondes.');
         announce('Enregistrement MXL demandé.');
@@ -782,10 +776,10 @@ export async function render({ api, main, signal, state: appState, params = {} }
   function drawRecordings() {
     replace(recHost, h('h2', { id: 'h-mxl-recs' }, 'Enregistrements MXL'),
       recordings.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-        h('thead', {}, h('tr', {}, ['Flux', 'État', 'Destination', 'Début', 'Durée', 'Taille', 'Média', ''].map((c) => h('th', { scope: 'col' }, c)))),
+        h('thead', {}, h('tr', {}, ['Flux', 'Domaine', 'État', 'Destination', 'Début', 'Durée', 'Taille', 'Média', ''].map((c) => h('th', { scope: 'col' }, c)))),
         h('tbody', {}, recordings.map((r) => {
           const [t, cls] = REC_STATE[r.state] || [r.state, 'badge-plain'];
-          return h('tr', {}, h('td', {}, r.name), h('td', {}, h('span', { class: `badge ${cls}` }, t), r.message && ['error', 'finalizing'].includes(r.state) ? h('div', { class: r.state === 'error' ? 'help field-error' : 'help' }, r.message) : null),
+          return h('tr', {}, h('td', {}, r.name), h('td', {}, recDomainText(r, label)), h('td', {}, h('span', { class: `badge ${cls}` }, t), r.message && ['error', 'finalizing'].includes(r.state) ? h('div', { class: r.state === 'error' ? 'help field-error' : 'help' }, r.message) : null),
             h('td', {}, destText(r)),
             h('td', {}, r.started_at ? formatDate(r.started_at) : '—'), h('td', {}, r.duration_seconds ? formatDuration(r.duration_seconds) : '—'),
             h('td', {}, r.bytes_received ? formatBytes(r.bytes_received) : '—'),

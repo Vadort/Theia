@@ -11,7 +11,7 @@ from prometheus_client import CollectorRegistry, generate_latest
 
 from mam import mxl_metrics
 from mam.ingest import mxl
-from tests.test_mxl_domains import make_flow
+from test_mxl_domains import make_flow
 
 
 def samples(fams) -> dict:

@@ -535,9 +535,9 @@ les conteneurs garderaient alors un dossier fantôme, invisible des applications
 MXL et l'ingest l'affichent (« supprimé sur l'hôte »). Correction : `sudo chown root: /dev/shm/mxl` (ou supprimer
 le dossier), puis `docker compose up -d --no-deps --force-recreate api ingest`.
 
-**Domaine actif** : page **MXL (bêta)** (administrateurs). Elle montre le domaine réellement utilisé par le service
-d'ingest, les domaines et leurs flux (mesures en direct pour le domaine actif) ; « Changer de domaine… » applique
-un autre domaine **sans redémarrage** (quelques secondes), « Revenir à … » rétablit le précédent. Changer de
+**Domaine par défaut** : page **MXL (bêta)** (administrateurs). Elle montre les domaines et leurs flux (mesures en
+direct pour tous les domaines) ; chaque enregistrement lit le domaine de son flux, plusieurs domaines à la fois. Le
+domaine par défaut (affiché à l'ouverture) se change avec « Changer de domaine… », **sans redémarrage** (quelques secondes), « Revenir à … » rétablit le précédent. Changer de
 **racine** reste une opération d'installation (`--mxl-domain`, puis recréation de api et ingest).
 
 Ensuite, tout se fait sur la page **MXL** (la page Ingest ne concerne que SRT) : choisir un flux (état, débit
@@ -557,10 +557,8 @@ scripts/mxl-test-source.sh status                  # identifiants des flux
 scripts/mxl-test-source.sh stop
 ```
 
-Le script indique ensuite si Theia utilise ce domaine. Sinon, les flux de `test` sont visibles, mesurés et peuvent être regardés
-en direct, mais pas enregistrables : page MXL → domaine `test` → « Utiliser ce domaine… » (ou lancer le script sans
-`--domain` pour écrire dans la racine, utilisée par défaut). Puis choisir le flux vidéo et « Démarrer
-l'enregistrement ». Après `--duration` (1 h par défaut), les flux passent « arrêtés ». Le générateur écrit dans le domaine réel du serveur : à réserver aux essais.
+Page MXL → sélecteur « Domaine » → `test` : les flux sont visibles, mesurés, regardables en direct et enregistrables
+depuis ce domaine, sans changer le domaine par défaut. Choisir le flux vidéo, puis « Démarrer l'enregistrement ». Après `--duration` (1 h par défaut), les flux passent « arrêtés ». Le générateur écrit dans le domaine réel du serveur : à réserver aux essais.
 
 **Démonstration en environnement de test** (jamais en production : application sans authentification, en root,
 qui écrit dans la racine) : le générateur de test CBCRC, source vérifiée avec Theia.

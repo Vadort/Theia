@@ -243,11 +243,14 @@ class MxlConnector(StreamConnector):
         if not domains:
             raise ConfigError("domain", "MXL non configuré sur ce serveur : renseigner MXL_DOMAINS (docs/installation.md, « MXL »)")
         domain = str(data.get("domain") or (domains[0] if len(domains) == 1 else "")).rstrip("/") or "/"
-        # Un domaine sous la racine (domaine actif affiché par l'interface) : la source enregistre la racine et suit le
-        # domaine actif choisi sur la page MXL (appliqué par le service d'ingest).
+        # Domaine propre à la source (« pinned », page MXL) : la racine ou un domaine sous la racine, enregistré tel quel ;
+        # plusieurs domaines peuvent être enregistrés en même temps. Sans « pinned » (anciennes sources) : la source
+        # enregistre la racine et suit le domaine actif appliqué par le service d'ingest, comme auparavant.
+        pinned = bool(data.get("pinned"))
         under = next((d for d in domains if domain.startswith(d + "/") and ".." not in domain.split("/")), None)
-        domain = under or domain
-        if domain not in domains or not DOMAIN_RE.match(domain):
+        if not pinned:
+            domain = under or domain
+        if (domain not in domains and not under) or not DOMAIN_RE.match(domain):
             raise ConfigError("domain", f"domaine MXL non autorisé ; domaines configurés : {', '.join(domains)}")
         video = _uuid(data.get("video_flow_id"))
         if video is None:
@@ -259,11 +262,16 @@ class MxlConnector(StreamConnector):
                 raise ConfigError("audio_flow_id", "identifiant (UUID) du flux audio MXL attendu")
             if audio == video:
                 raise ConfigError("audio_flow_id", "le flux audio doit être différent du flux vidéo")
-        return ValidatedConfig(listen_port=None, config={"domain": domain, "video_flow_id": video, "audio_flow_id": audio})
+        config = {"domain": domain, "video_flow_id": video, "audio_flow_id": audio}
+        if pinned:
+            config["pinned"] = True
+        return ValidatedConfig(listen_port=None, config=config)
 
     def capture_args(self, listen_port, config, secret, output_path, max_seconds, max_bytes):
-        # Domaine actif appliqué par ce service (choisi dans l'interface, page MXL), sinon celui de la source.
-        config = {**config, "domain": ACTIVE[0] if ACTIVE else config["domain"]}
+        # Domaine de la source s'il lui est propre (« pinned ») ; sinon (anciennes sources) domaine actif appliqué par ce
+        # service (page MXL), à défaut celui de la source.
+        if not config.get("pinned"):
+            config = {**config, "domain": ACTIVE[0] if ACTIVE else config["domain"]}
         args = ["-f", "mpegts", "-analyzeduration", "1000000", "-probesize", "5000000", "-i", "pipe:0",
                 "-map", "0", "-c", "copy", "-t", str(int(max_seconds)),
                 *(["-fs", str(int(max_bytes))] if max_bytes else []),
@@ -286,7 +294,8 @@ class MxlConnector(StreamConnector):
 
     def describe(self, config: dict) -> str:
         audio = f", audio {config['audio_flow_id']}" if config.get("audio_flow_id") else ", sans audio"
-        return f"domaine MXL actif, vidéo {config['video_flow_id']}{audio}"
+        where = f"domaine MXL {config['domain']}" if config.get("pinned") else "domaine MXL actif"
+        return f"{where}, vidéo {config['video_flow_id']}{audio}"
 
 
 

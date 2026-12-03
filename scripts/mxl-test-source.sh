@@ -13,9 +13,8 @@
 #   --pattern smpte|ball    défaut smpte          --duration SECONDES   défaut 3600 (0 : jusqu'à stop)
 #   --name NOM              libellé des flux, défaut « Test » (identifiants stables : même nom = mêmes flux)
 #
-# « Actif » qualifie un flux (l'écrivain l'alimente) ; le domaine « utilisé par Theia » est celui que l'ingest
-# enregistre (page MXL). Un flux d'un autre domaine est visible, mesuré et regardable en direct, mais pas enregistrable :
-# le script indique le domaine utilisé après le démarrage. Après --duration, les flux passent « arrêtés ».
+# « Actif » qualifie un flux (l'écrivain l'alimente). Les flux de tout domaine sont visibles, mesurés, regardables en
+# direct et enregistrables depuis la page MXL (sélecteur « Domaine », puis « Démarrer l'enregistrement »). Après --duration, les flux passent « arrêtés ».
 #
 # La racine est MXL_DOMAIN (.env) ou --root CHEMIN. Le conteneur écrit en root (la racine appartient à root).
 # Il n'est jamais lancé par l'installation ; il écrit dans le domaine réel : ne pas l'utiliser en exploitation.
@@ -25,10 +24,6 @@ NAME_C=mam-mxl-test-source
 IMAGE=${MAM_MXL_IMAGE:-mam-ingest-mxl}
 die() { printf 'erreur : %s\n' "$*" >&2; exit 1; }
 env_get() { [ -f .env ] && grep -E "^$1=" .env | tail -n1 | cut -d= -f2- || true; }
-used_domain() {   # domaine utilisé par Theia (publié par le service d'ingest), « ? » si illisible ; lecture seule
-  local raw; raw=$(docker compose exec -T redis redis-cli GET mam:ingest:mxl 2>/dev/null || true)
-  if [[ "$raw" =~ \"domain\":\ \"([^\"]*)\" ]]; then printf '%s' "${BASH_REMATCH[1]}"; else printf '?'; fi
-}
 uuid_of() {   # identifiant stable (forme UUID v5) à partir d'un texte
   local h; h=$(printf '%s' "$1" | sha1sum | cut -c1-32)
   printf '%s-%s-5%s-%x%s-%s\n' "${h:0:8}" "${h:8:4}" "${h:13:3}" $(( (0x${h:16:1} & 0x3) | 0x8 )) "${h:17:3}" "${h:20:12}"
@@ -63,9 +58,7 @@ case "$CMD" in
       docker inspect -f 'en cours depuis {{.State.StartedAt}} ; fin prévue : {{index .Config.Labels "mam.mxl.end"}}' "$NAME_C"
       docker inspect -f '{{index .Config.Labels "mam.mxl.info"}}' "$NAME_C"
       sub=$(docker inspect -f '{{index .Config.Labels "mam.mxl.domain"}}' "$NAME_C")
-      used=$(used_domain)
-      [ "$used" = "?" ] || { [ "$used" = "$sub" ] && echo "Theia utilise ce domaine : flux enregistrables depuis la page MXL" \
-        || echo "Theia utilise le domaine « ${used:-racine} » : ces flux sont visibles et mesurés, pas enregistrables (page MXL → « Utiliser ce domaine… »)"; }
+      echo "page MXL : domaine « ${sub:-racine} » (sélecteur « Domaine »), flux enregistrables depuis ce domaine"
     else echo "aucune source MXL de test en cours"; fi
     exit 0 ;;
   start) ;;
@@ -106,13 +99,5 @@ sleep 3
   || { docker logs --tail 20 "$NAME_C" >&2 || true; docker rm -f "$NAME_C" >/dev/null 2>&1; die "le générateur s'est arrêté (journal ci-dessus)"; }
 echo "source MXL de test démarrée : $INFO"
 echo "durée : $([ "$DURATION" -gt 0 ] && echo "${DURATION} s (fin prévue : $END ; les flux deviennent alors « arrêtés »)" || echo "jusqu'à « $0 stop »")"
-USED=$(used_domain)
-if [ "$USED" = "?" ]; then
-  [ -z "$SUB" ] || echo "pour enregistrer ces flux, Theia doit utiliser le domaine « $SUB » : page MXL → « Utiliser ce domaine… »"
-elif [ "$USED" = "$SUB" ]; then
-  echo "Theia utilise ce domaine : flux enregistrables depuis la page MXL (choisir le flux vidéo, « Démarrer l'enregistrement »)"
-else
-  echo "attention : Theia utilise le domaine « ${USED:-racine} » ; ces flux sont visibles et mesurés mais pas enregistrables"
-  echo "            tant que la page MXL n'utilise pas « ${SUB:-racine} » (« Utiliser ce domaine… »)"
-fi
+echo "page MXL : sélecteur « Domaine » → « ${SUB:-racine} », puis choisir le flux vidéo et « Démarrer l'enregistrement »"
 echo "arrêt : $0 stop"

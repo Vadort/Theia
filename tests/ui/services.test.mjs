@@ -1295,3 +1295,11 @@ test('lecteur en direct : abandon clair si aucune image après l’attente maxim
     globalThis.MediaSource = saved.MediaSource; URL.createObjectURL = saved.URL_c; URL.revokeObjectURL = saved.URL_r; globalThis.location = saved.location;
   }
 });
+
+test('MXL : domaine d’un enregistrement (le sien, ou le domaine par défaut pour les anciens)', async () => {
+  const { recDomainText } = await import('../../mam/ui/static/js/views/mxl.js');
+  assert.equal(recDomainText({ domain: 'studio' }), 'studio');
+  assert.equal(recDomainText({ domain: '' }), 'racine');
+  assert.equal(recDomainText({ domain: null }), 'domaine par défaut');
+  assert.equal(recDomainText({ domain: 'studio' }, (d) => `Studio (${d})`), 'Studio (studio)');
+});

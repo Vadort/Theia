@@ -64,16 +64,10 @@ def test_start_runs_writer_without_ports_and_stable_ids(env):
     assert r2.returncode == 0 and ids2 == ids                                  # même nom, même domaine : mêmes flux
 
 
-@pytest.mark.parametrize("used,expected", [
-    ('{"domain": "", "status": "applied"}', "Theia utilise le domaine « racine »"),
-    ('{"domain": "test", "status": "applied"}', "Theia utilise ce domaine : flux enregistrables"),
-    (None, "Theia doit utiliser le domaine « test »"),                     # état illisible : consigne générale
-])
-def test_start_tells_which_domain_theia_uses(env, used, expected):
-    """« Actif » (flux) ≠ « utilisé par Theia » (domaine) : le script le dit après le démarrage."""
+def test_start_tells_how_to_record_from_its_domain(env):
+    """Les flux de tout domaine sont enregistrables depuis leur domaine : le script indique où les trouver."""
     e, tmp = env
-    if used:
-        e = {**e, "FAKE_USED": used}
     r = run(e, "start", "--root", "/dev/shm/mxl", "--domain", "test", "--duration", "60")
-    assert r.returncode == 0 and expected in r.stdout, r.stdout
+    assert r.returncode == 0 and "sélecteur « Domaine » → « test »" in r.stdout, r.stdout
+    assert "pas enregistrables" not in r.stdout
     assert "fin prévue" in r.stdout

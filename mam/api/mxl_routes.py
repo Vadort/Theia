@@ -374,6 +374,9 @@ def revert_domain(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueu
 # désactiver ; le service d'ingest enregistre, finalise et crée le média (vérifié) comme pour toute source.
 
 class RecordingIn(BaseModel):
+    domain: str | None = Field(None, max_length=130, description="domaine du flux (relatif à la racine, « / » : racine) ; "
+                                                                "défaut : domaine choisi sur la page MXL. Plusieurs domaines "
+                                                                "peuvent être enregistrés en même temps")
     video_flow_id: str = Field(max_length=40)
     audio_flow_id: str | None = Field(None, max_length=40)
     folder_id: uuid.UUID
@@ -387,6 +390,8 @@ class RecordingIn(BaseModel):
 class MxlRecordingOut(BaseModel):
     source_id: uuid.UUID
     name: str
+    domain: str | None = Field(None, description="domaine enregistré (relatif, « » : racine) ; null : suit le domaine choisi "
+                                                 "sur la page MXL (enregistrements créés avant les domaines par enregistrement)")
     video_flow_id: str
     audio_flow_id: str | None
     folder_id: uuid.UUID
@@ -428,7 +433,10 @@ def _rec_out(db: Session, src: IngestSource) -> MxlRecordingOut:
     sid = rec.storage_id if rec is not None else src.storage_id     # destination de cet enregistrement (ou prévue)
     sub = rec.storage_subdir if rec is not None else src.storage_subdir
     sto = db.get(Storage, sid) if sid else None
-    return MxlRecordingOut(storage_id=sid, storage_name=sto.name if sto else None, storage_subdir=sub,source_id=src.id, name=src.name, video_flow_id=cfg.get("video_flow_id", ""),
+    base = mxl.root() or ""
+    dom = cfg.get("domain") or ""
+    rel = (dom[len(base):].strip("/") if dom == base or dom.startswith(base + "/") else dom) if cfg.get("pinned") else None
+    return MxlRecordingOut(domain=rel, storage_id=sid, storage_name=sto.name if sto else None, storage_subdir=sub,source_id=src.id, name=src.name, video_flow_id=cfg.get("video_flow_id", ""),
                            audio_flow_id=cfg.get("audio_flow_id"), folder_id=src.folder_id, state=state, message=message,
                            recording_id=rec.id if rec else None, started_at=rec.started_at if rec else None,
                            bytes_received=rec.bytes_received if rec else 0,
@@ -448,8 +456,9 @@ def list_recordings(db: Annotated[Session, Depends(get_db)], _: Annotated[Princi
 @router.post("/recordings", response_model=MxlRecordingOut, status_code=status.HTTP_201_CREATED)
 def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
                     admin: Annotated[Principal, Depends(require_admin)]) -> MxlRecordingOut:
-    """Démarre l'enregistrement d'un flux vidéo (et d'un flux audio facultatif) du domaine actif vers un dossier.
-    Une seule demande à la fois par flux (409 si déjà en cours ou demandée : doubles clics, deux écrans)."""
+    """Démarre l'enregistrement d'un flux vidéo (et d'un flux audio facultatif, du même domaine) vers un dossier, depuis
+    le domaine indiqué (défaut : celui choisi sur la page MXL) ; plusieurs domaines peuvent être enregistrés en même
+    temps. Une seule demande à la fois par flux (409 si déjà en cours ou demandée : doubles clics, deux écrans)."""
     from mam.api.ingest_routes import _commit_unique, _limits, _target_folder, _target_storage, _validate_config
     base = mxl.root()
     if not base:
@@ -460,15 +469,17 @@ def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], 
         raise field_error(["video_flow_id"], "identifiant (UUID) du flux vidéo attendu")
     if body.audio_flow_id and audio is None:
         raise field_error(["audio_flow_id"], "identifiant (UUID) du flux audio attendu")
+    rel = mxl.requested(db)["domain"] if body.domain is None else body.domain.strip().strip("/")   # « / » : la racine
     try:
-        path = mxl.domain_path(mxl.requested(db)["domain"])
+        path = mxl.domain_path(rel)
     except ValueError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"domaine actif indisponible : {exc}") from exc
+        raise field_error(["domain"], str(exc)) from exc
+    where = f"le domaine « {rel or 'racine'} »"
     flows = {f["id"]: f for f in mxl.discover(path)["flows"]}
     if flows.get(video, {}).get("kind") != "video":
-        raise field_error(["video_flow_id"], "flux vidéo introuvable dans le domaine actif")
+        raise field_error(["video_flow_id"], f"flux vidéo introuvable dans {where}")
     if audio and flows.get(audio, {}).get("kind") != "audio":
-        raise field_error(["audio_flow_id"], "flux audio introuvable dans le domaine actif")
+        raise field_error(["audio_flow_id"], f"flux audio introuvable dans {where} (vidéo et audio d'un même domaine)")
     folder = _target_folder(db, body.folder_id)
     duration, _ = _limits(body.max_duration_seconds, None)
     storage_id, subdir = _target_storage(db, body.storage_id, body.storage_subdir)   # mêmes règles qu'un ingest SRT
@@ -483,7 +494,7 @@ def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], 
                     if (s_.config or {}).get("video_flow_id") == video]
         if any(s_.enabled for s_ in existing):
             raise HTTPException(status.HTTP_409_CONFLICT, "ce flux est déjà en cours d'enregistrement")
-        cfg = _validate_config(db, "mxl", {"domain": base, "video_flow_id": video, "audio_flow_id": audio}, None)
+        cfg = _validate_config(db, "mxl", {"domain": path, "pinned": True, "video_flow_id": video, "audio_flow_id": audio}, None)
         if existing:                                   # même flux déjà enregistré auparavant : source réutilisée
             src = existing[0]
             src.config, src.folder_id, src.max_duration_seconds = cfg.config, folder.id, duration
@@ -504,7 +515,7 @@ def start_recording(body: RecordingIn, db: Annotated[Session, Depends(get_db)], 
         except redis.RedisError:
             pass
     audit_event(db, "mxl_recording_started", user_id=str(admin.user.id), target_type="ingest_source",
-                target_id=str(src.id), video_flow_id=video, audio_flow_id=audio, folder_id=str(folder.id),
+                target_id=str(src.id), domain=rel or "racine", video_flow_id=video, audio_flow_id=audio, folder_id=str(folder.id),
                 storage_id=str(storage_id) if storage_id else None, storage_subdir=subdir)
     return _rec_out(db, src)
 

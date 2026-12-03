@@ -81,7 +81,7 @@ les règles d'accès.
 | Consultation | fiches, métadonnées personnalisées, versions, dossiers, glisser-déposer, jobs, activité |
 | Médias | vignettes, proxys, pivots et originaux servis **par l'API seulement**, après contrôle des droits ; jeton média court pour les balises `<video>` et `<img>` ; lecture par plages (`Range`) |
 | Recherche | requêtes Elasticsearch filtrées par les dossiers lisibles ; **repli automatique en SQL** si Elasticsearch est indisponible |
-| Pilotage | déclaration des stockages (transmis à storage-mounter), sources d'ingest (SRT, MXL : domaines et flux, lecture seule ; domaine actif demandé, page MXL bêta), Paramètres (format pivot), relances de jobs, envois Send to, annuaire AD/LDAP (configuration, mot de passe du compte de service chiffré avec `MAM_SECRET_KEY`, test de connexion, demande de synchronisation) |
+| Pilotage | déclaration des stockages (transmis à storage-mounter), sources d'ingest (SRT, MXL : domaines et flux, lecture seule ; domaine par défaut et domaine de chaque enregistrement, page MXL bêta), Paramètres (format pivot), relances de jobs, envois Send to, annuaire AD/LDAP (configuration, mot de passe du compte de service chiffré avec `MAM_SECRET_KEY`, test de connexion, demande de synchronisation) |
 | Audit | connexions, changements de droits, dépôts, suppressions, accès refusés, téléchargements |
 | Santé | `/health` (processus vivant), `/ready` (PostgreSQL, Redis et MinIO joignables, sinon 503 avec le détail) |
 

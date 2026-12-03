@@ -15,6 +15,7 @@ from sqlalchemy import select
 from mam.auth import hash_password
 from mam.config import get_settings
 from mam.ingest import HEARTBEAT_KEY, mxl
+from mam.ingest.connectors import get_connector
 from mam.ingest.recorder import Recorder
 from mam.models import Asset, AuditEvent, IngestRecording, IngestSource, User
 from mam.permissions import create_folder
@@ -206,8 +207,9 @@ def _real_ok() -> bool:
 
 @pytest.mark.skipif(not _real_ok(), reason=f"image {MXL_IMAGE}, Docker ou FFmpeg absents")
 def test_real_record_from_mxl_page(ctx, admin, tmp_path, monkeypatch):
-    """Écrivain MXL réel (scripts/mxl-test-source.sh) → « Démarrer l'enregistrement » (API MXL) → service
-    d'enregistrement réel (GStreamer mxlsrc dans l'image MXL, FFmpeg) → « Arrêter » → média H.264/AAC vérifié."""
+    """Écrivain MXL réel (scripts/mxl-test-source.sh) dans le domaine « studio » alors que le domaine par défaut reste
+    la racine → « Démarrer l'enregistrement » depuis « studio » (API MXL) → service d'enregistrement réel (GStreamer
+    mxlsrc dans l'image MXL, FFmpeg) → « Arrêter » → média H.264/AAC vérifié."""
     client, storage, Session, queue = ctx
     h, folder = admin
     dom = tempfile.mkdtemp(prefix="mam-mxl-rec-", dir=str(tmp_path))
@@ -219,17 +221,19 @@ def test_real_record_from_mxl_page(ctx, admin, tmp_path, monkeypatch):
     reader = f"mam-mxl-rec-r-{uuid.uuid4().hex[:6]}"
     subprocess.run([script, "stop"], capture_output=True)
     try:
-        r = subprocess.run([script, "start", "--root", dom, "--size", "1280x720", "--fps", "25", "--duration", "120"],
-                           capture_output=True, text=True)
+        r = subprocess.run([script, "start", "--root", dom, "--domain", "studio", "--size", "1280x720", "--fps", "25",
+                            "--duration", "120"], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+        studio = os.path.join(dom, "studio")
         deadline = time.time() + 20
-        while time.time() < deadline and sum(f["active"] for f in mxl.discover(dom)["flows"]) < 2:
+        while time.time() < deadline and (not os.path.isdir(studio) or sum(f["active"] for f in mxl.discover(studio)["flows"]) < 2):
             time.sleep(0.5)
-        flows = {f["kind"]: f["id"] for f in mxl.discover(dom)["flows"]}
+        flows = {f["kind"]: f["id"] for f in mxl.discover(studio)["flows"]}
         queue.r.set(HEARTBEAT_KEY, str(time.time()))
-        r = client.post("/mxl/recordings", headers=h, json={"video_flow_id": flows["video"], "audio_flow_id": flows["audio"],
-                                                            "folder_id": folder, "max_duration_seconds": 60})
-        assert r.status_code == 201, r.text
+        r = client.post("/mxl/recordings", headers=h, json={"domain": "studio", "video_flow_id": flows["video"],
+                                                            "audio_flow_id": flows["audio"], "folder_id": folder,
+                                                            "max_duration_seconds": 60})
+        assert r.status_code == 201 and r.json()["domain"] == "studio", r.text
         sid = r.json()["source_id"]
         from mam.ingest.recorder import Process
 
@@ -240,6 +244,7 @@ def test_real_record_from_mxl_page(ctx, admin, tmp_path, monkeypatch):
         rec = Recorder(Session, storage, queue, get_settings(), process_factory=factory, free_bytes=lambda: 10 ** 12,
                        require_mount=False)
         rec.sync_workers()                                  # le service démarre l'enregistrement
+        assert mxl.ACTIVE == [dom]                          # domaine par défaut appliqué : la racine, pas « studio »
         deadline = time.time() + 40
         while time.time() < deadline:
             st = client.get("/mxl/recordings", headers=h).json()[0]
@@ -268,9 +273,9 @@ def test_real_record_from_mxl_page(ctx, admin, tmp_path, monkeypatch):
                         "rm -rf /d/*"], capture_output=True)                # flux écrits en root par le conteneur
 
 
-def test_flows_of_other_domain_measured_not_recordable(ctx, root, admin, monkeypatch):
+def test_flows_of_other_domain_measured_and_recordable(ctx, root, admin, monkeypatch):
     """Domaine `test` (scripts/mxl-test-source.sh --domain test) alors que Theia utilise la racine : ses flux sont
-    mesurés (débit, dernière écriture) ; seul l'enregistrement est réservé au domaine utilisé."""
+    mesurés (débit, dernière écriture) et enregistrables depuis leur domaine, sans changer le domaine par défaut."""
     client, storage, Session, queue = ctx
     h, folder = admin
     (root / "test").mkdir()
@@ -292,7 +297,51 @@ def test_flows_of_other_domain_measured_not_recordable(ctx, root, admin, monkeyp
     assert flows["live_at"] and flows["flows"][0]["measured"]["last_write"]      # mesures d'un autre domaine
     assert flows["flows"][0]["measured"]["grain_rate"] is not None
     r = client.post("/mxl/recordings", headers=h, json={"video_flow_id": vid, "folder_id": folder})
-    assert r.status_code == 422 and "domaine actif" in r.json()["detail"][0]["msg"]   # pas enregistrable ici
+    assert r.status_code == 422 and "« racine »" in r.json()["detail"][0]["msg"]       # domaine par défaut : pas ce flux
+    r = client.post("/mxl/recordings", headers=h, json={"domain": "test", "video_flow_id": vid, "folder_id": folder})
+    assert r.status_code == 201 and r.json()["domain"] == "test", r.text
+    assert client.get("/mxl", headers=h).json()["requested"] == ""                   # domaine par défaut inchangé
+
+
+def test_record_two_domains_at_once_each_with_its_own_domain(ctx, root, admin):
+    """Chaque enregistrement lit son propre domaine (GStreamer domain=…), même si le service d'ingest a appliqué un
+    autre domaine par défaut ; plusieurs domaines en même temps. Les anciennes sources (sans domaine propre) suivent
+    toujours le domaine par défaut ; un domaine hors de la racine est refusé."""
+    client, _, Session, _ = ctx
+    h, folder = admin
+    for d in ("regie_a", "regie_b"):
+        (root / d).mkdir()
+    va, vb = make_flow(str(root / "regie_a"), "Cam A"), make_flow(str(root / "regie_b"), "Cam B")
+    son_b = make_flow(str(root / "regie_b"), "Son B", kind="audio")
+    ra = client.post("/mxl/recordings", headers=h, json={"domain": "regie_a", "video_flow_id": va, "folder_id": folder})
+    rb = client.post("/mxl/recordings", headers=h, json={"domain": "regie_b", "video_flow_id": vb, "audio_flow_id": son_b, "folder_id": folder})
+    assert ra.status_code == rb.status_code == 201, ra.text + rb.text
+    assert {r["domain"] for r in client.get("/mxl/recordings", headers=h).json()} == {"regie_a", "regie_b"}
+    conn = get_connector("mxl")
+    mxl.ACTIVE[:] = [str(root)]                                                        # domaine par défaut appliqué : racine
+    with Session() as s:
+        cfgs = {c["video_flow_id"]: c for c in (src.config for src in s.scalars(select(IngestSource)))}
+    feed_a = conn.capture_args(None, cfgs[va], None, "/tmp/a.ts", 10, None).feeder
+    feed_b = conn.capture_args(None, cfgs[vb], None, "/tmp/b.ts", 10, None).feeder
+    assert f"domain={root / 'regie_a'}" in feed_a and f"domain={root}" not in feed_a
+    assert feed_b.count(f"domain={root / 'regie_b'}") == 2                             # vidéo et audio du même domaine
+    legacy = conn.validate({"domain": str(root / "regie_a"), "video_flow_id": va}, current=None, has_secret=False, ports_in_use=set()).config
+    assert legacy == {"domain": str(root), "video_flow_id": va, "audio_flow_id": None}  # ancienne forme : suit le défaut
+    assert f"domain={root}" in conn.capture_args(None, legacy, None, "/tmp/c.ts", 10, None).feeder
+    # audio d'un autre domaine, domaine invalide ou hors racine : refusés
+    r = client.post("/mxl/recordings", headers=h, json={"domain": "regie_a", "video_flow_id": make_flow(str(root / "regie_a"), "Cam A2"),
+                                                       "audio_flow_id": son_b, "folder_id": folder})
+    assert r.status_code == 422 and "même domaine" in r.json()["detail"][0]["msg"]
+    for bad in ("../etc", "absent", "regie_a/../../x"):
+        r = client.post("/mxl/recordings", headers=h, json={"domain": bad, "video_flow_id": va, "folder_id": folder})
+        assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "domain", (bad, r.text)
+    try:
+        conn.validate({"domain": "/etc", "pinned": True, "video_flow_id": va}, current=None, has_secret=False, ports_in_use=set())
+        raise AssertionError("domaine hors racine accepté")
+    except Exception as exc:
+        assert "non autorisé" in str(exc)
+
+
 
 
 # --- Destination : stockage SMB/NFS (comme un ingest SRT) ----------------------------------------------------------
