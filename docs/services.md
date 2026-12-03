@@ -9,7 +9,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
 [search-sync](#search-sync) · [ingest](#ingest) · [storage-mounter](#storage-mounter) · **Infrastructure** :
 [postgres](#postgres) · [redis](#redis) · [minio](#minio) · [elasticsearch](#elasticsearch) · **Facultatifs** :
 [logs](#logs--loki-et-grafana-alloy) · [supervision](#supervision--grafana-prometheus-et-compagnie) ·
-[Parcours d'un média](#parcours-dun-média-de-bout-en-bout)
+[Liaisons entre services](#liaisons-entre-services) · [Parcours d'un média](#parcours-dun-média-de-bout-en-bout)
 
 ---
 
@@ -62,6 +62,63 @@ Principes communs aux services de Theia :
 - **Utilisateur non privilégié** (UID 10001), sauf `storage-mounter`, et limites CPU et mémoire par conteneur.
 - Métriques Prometheus sur un port interne (`METRICS_PORT=9100`, jamais publié) quand la supervision est
   active.
+
+---
+
+## Liaisons entre services
+
+Qui parle à qui, par quel protocole, et avec quelle authentification (relevé dans `docker-compose*.yml`,
+`mam/config.py` et le code). **En dehors des deux appels HTTP internes ci-dessous, les services ne s'appellent
+jamais directement** : ils échangent par les files Redis et par l'outbox PostgreSQL.
+
+**Entrées et sorties externes**
+
+| De | Vers | Protocole, port | Objet | Authentification |
+|---|---|---|---|---|
+| navigateur, clients API | `api` | HTTP 8000/tcp (publié) | interface `/ui`, API REST, médias (vignettes, proxys, originaux) | cookie de session `mam_sess_…` ou `Authorization: Bearer mam_pat_…` |
+| émetteurs SRT | `ingest` | SRT, UDP 9000-9003 (publié, `INGEST_BIND`) | réception des flux en direct | passphrase SRT par source (facultative) |
+| applications MXL | `ingest` | mémoire partagée (`/dev/shm/mxl`, même serveur) | lecture des flux MXL | aucune (accès local au domaine) |
+| `storage-mounter` | NAS | SMB 445/tcp, NFS 2049/tcp | montage des stockages sous `STORAGE_HOST_ROOT` | identifiants SMB (fichier 0600 du volume `mountercreds`) |
+| `api`, `indexer` | annuaire AD/LDAP | LDAPS 636/tcp ou StartTLS 389/tcp | connexion des comptes de l'annuaire (`api`), synchronisation (`indexer`) | compte de service, mot de passe chiffré par `MAM_SECRET_KEY` |
+| `transcoder` | stockage de playout | écriture via le montage `/storages` | envoi « Send to » | droits du partage |
+| opérateurs | Grafana | HTTP 3000/tcp (publié, `CONSOLES_BIND`) | supervision, logs, traces | compte Grafana |
+
+**Appels HTTP internes** (réseau Compose, jamais publiés)
+
+| De | Vers | Port | Routes | Authentification |
+|---|---|---|---|---|
+| `api` | `storage-mounter` | 8091 (`MOUNTER_URL`) | `POST /test`, `PUT /credentials/{id}`, `DELETE /credentials/{id}`, `GET /health` | jeton `MOUNTER_TOKEN` |
+| `transcoder` | `ffmpeg-launcher` | 8090 (`LAUNCHER_URL`) | `POST /jobs` (réponse NDJSON : `started`, `progress`, `done`), `DELETE /jobs/{id}`, `GET /capacity`, `GET /nvenc`, `GET /health` | jeton `LAUNCHER_TOKEN` |
+| `ffmpeg-launcher` | Docker Engine | socket `/var/run/docker.sock` | création, suivi et suppression des conteneurs FFmpeg | accès au socket (seul service à le monter) |
+
+**Données** (réseau interne, aucun port publié)
+
+| Brique | Port | Utilisée par |
+|---|---|---|
+| PostgreSQL | 5432 (`DATABASE_URL`) | tous les services applicatifs (états, droits, jobs, outbox) |
+| Redis | 6379 (`REDIS_URL`) | files `index`, `derive`, `derive-live`, `search` ; places FFmpeg (`mam:ffmpeg:slots`) ; verrous, limitation des connexions |
+| MinIO (S3) | 9000 (`S3_ENDPOINT_URL`) | `api` (dépôt, lecture des médias), `indexer`, `transcoder` (dérivés), `ingest` (enregistrements finalisés) |
+| Elasticsearch | 9200 (`ES_URL`) | `api` (recherche, repli SQL si indisponible), `search-sync` (écriture) |
+
+**Files Redis entre services**
+
+| File | Producteurs | Consommateur |
+|---|---|---|
+| `index` | `api` (dépôt, relance, nouvelle version), `ingest` (finalisation), `indexer` (scans des stockages, rattrapage) | `indexer` |
+| `derive` | `indexer` (après indexation, rattrapage), `api` (relance d'un job, régénération, pivot) | `transcoder` |
+| `derive-live` | `ingest` (proxy en direct pendant la réception, prioritaire) | `transcoder` |
+| `search` | relais de l'outbox PostgreSQL (`search-sync`) | `search-sync` |
+
+**Supervision** (si installée)
+
+| De | Vers | Port | Objet |
+|---|---|---|---|
+| Prometheus | `api`, `indexer`, `transcoder`, `search-sync`, `ingest` | 9100 (`/metrics`) | métriques `mam_*` |
+| Prometheus | exporters Redis (9121), Elasticsearch (9114), PostgreSQL (9187), MinIO (9000), cAdvisor (8080), node-exporter (9100) | — | dépendances, conteneurs, hôte |
+| Alloy | Docker Engine, puis Loki | socket Docker (lecture seule), Loki 3100 (`/loki/api/v1/push`) | logs des conteneurs |
+| services | Jaeger | OTLP HTTP 4318 | traces OpenTelemetry |
+| Prometheus | Alertmanager | 9093 | alertes |
+| Grafana | Prometheus, Loki, Jaeger, Alertmanager | réseau interne | consultation |
 
 ---
 
@@ -358,7 +415,7 @@ Fichier `docker-compose.monitoring.yml`.
 | node-exporter | CPU, mémoire et disques de l'hôte |
 | exporters Redis, Elasticsearch, PostgreSQL | état des dépendances (comptes de lecture seule) |
 | Jaeger | traces OpenTelemetry (échantillonnage `OTEL_SAMPLE_RATIO`) |
-| Grafana | tableaux de bord provisionnés (vue d'ensemble, FFmpeg, files, indexation, ingest, stockages…), liens vers les logs et les traces ; port 3000 en local |
+| Grafana | 10 tableaux de bord provisionnés (vue d'ensemble, FFmpeg, files, indexation, ingest, stockages, médiathèque, logs…), liens vers les logs et les traces ; annotations « Alertes Theia » désactivées par défaut (bouton en haut de chaque tableau) ; port 3000 |
 | observability-setup | job ponctuel : crée les comptes de supervision dans Elasticsearch et PostgreSQL |
 
 ---

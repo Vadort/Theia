@@ -249,8 +249,9 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
 
 ## 10. Supervision, logs, routage
 
-- **Grafana** (`stack.monitoring.yml`) : 8 tableaux de bord et 23 alertes communs à Compose (README,
-  « Supervision ») ; Prometheus découvre chaque réplica ; cAdvisor et node-exporter sur chaque nœud ; liens vers
+- **Grafana** (`stack.monitoring.yml`) : 10 tableaux de bord et 28 alertes communs à Compose (README,
+  « Supervision ») ; annotations « Alertes Theia » désactivées par défaut sur les graphiques (bouton en haut de
+  chaque tableau) ; Prometheus découvre chaque réplica ; cAdvisor et node-exporter sur chaque nœud ; liens vers
   les logs (Loki) et les traces (Jaeger, consultées dans Grafana). Notifications : `MAM_ALERTMANAGER_CONFIG`
   (fichier hors dépôt) ; seuils : `MAM_RULES_THRESHOLDS`.
 - **Logs** (`stack.logs.yml`) : Alloy sur chaque nœud → Loki (rétention `LOGS_RETENTION_DAYS`, volume local du

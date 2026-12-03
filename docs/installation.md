@@ -239,6 +239,8 @@ Aucun port de données (PostgreSQL, Redis, S3, Elasticsearch, Loki) n'est publi�
 pour une autre exposition, modifier l'override et retirer sa ligne de marque pour que le script ne le régénère
 plus, et **ne jamais rediriger ces ports vers Internet**.
 L'exposition sur Internet demande TLS : voir le routage Traefik de [deployment.md](deployment.md).
+Ports internes (8090 lanceur FFmpeg, 8091 montage des stockages, 9100 métriques, 5432, 6379, 9000, 9200, 3100,
+4318…) et liaisons entre services : [services.md, « Liaisons entre services »](services.md#liaisons-entre-services).
 
 ### 4.3 Chemins
 
@@ -624,6 +626,18 @@ réserver au réseau local, jamais redirigé depuis Internet. Pour le garder sur
 l'inventaire (taille récupérable), `--apply` supprime les anciens logs (`logs-mam-*`) et les index `.kibana*`
 après confirmation, sans toucher à l'index de recherche des médias ; le volume `mam_filebeatdata` (positions de
 lecture de Filebeat, quelques Ko) se supprime avec `docker volume rm mam_filebeatdata`.
+
+**Tableaux de bord** (10, dossier Theia) :
+
+- Les annotations rouges « Alertes Theia » (alertes en cours sur les graphiques) sont **désactivées par défaut**
+  sur tous les tableaux de bord : le bouton « Alertes Theia » en haut de chaque tableau les affiche. La liste des
+  alertes reste dans Grafana → Alertes (`component=mam`).
+- Les panneaux « Dérivés en échec » (vue d'ensemble, FFmpeg) suivent la page Jobs : un job retiré par
+  « Supprimer le job » n'est plus compté (métrique `mam_derivatives`, hors jobs retirés). Le compteur baisse dans la
+  minute qui suit (collecte toutes les 30 s, état relu au plus toutes les `METRICS_STATE_TTL` = 15 s) et retombe
+  à 0 quand le dernier job en échec est retiré.
+- Après une mise à jour, Grafana relit les fichiers des tableaux de bord seul, en 60 s au plus (aucun
+  redémarrage) ; un navigateur déjà ouvert doit recharger la page.
 
 Les notifications d'alerte (e-mail, webhook) se configurent à la main, par un fichier Alertmanager hors du
 dépôt (`ALERTMANAGER_CONFIG`). Détails : [README, « Logs »](../README.md#logs) et
