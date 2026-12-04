@@ -235,7 +235,10 @@ if [ ${#WORKERS[@]} -gt 0 ]; then
   WORKER_OPT=${WORKERS[0]}          # premier worker : ingest SRT (ports publiés, adresse annoncée), FFmpeg
 fi
 SSH_BIN=${MAM_SSH:-ssh}
-wsh_to() { local t=$1; shift; "$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=10 "$t" "$@"; }   # commande sur un worker
+# Lancé par sudo : ssh avec le compte appelant (sa clé ~/.ssh et ses known_hosts), pas avec ceux de root.
+SSH_AS=(); [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -z "${MAM_SSH:-}" ] \
+  && SSH_AS=(sudo -u "$SUDO_USER" -H --)
+wsh_to() { local t=$1; shift; "${SSH_AS[@]}" "$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=10 "$t" "$@"; }   # commande sur un worker
 wsh() { wsh_to "$WORKER_OPT" "$@"; }                                                         # … sur le premier
 [ -z "$MAM_ENV_OPT" ] || [[ "$MAM_ENV_OPT" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "--env : nom simple attendu (ex. production)"
 [ -z "$STORAGE_ROOT" ] || [[ "$STORAGE_ROOT" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--storage-root : chemin absolu sans espace ni caractère spécial"
@@ -595,7 +598,7 @@ read -r SW_STATE SW_MANAGER SW_NODES <<< "$(docker info --format '{{.Swarm.Local
 # --worker : deux nœuds. SSH vérifié d'abord (clé, sans mot de passe) ; cluster créé sur ce serveur s'il n'en a pas.
 if [ -n "$WORKER_OPT" ]; then
   for _w in "${WORKERS[@]}"; do
-    wsh_to "$_w" true 2>/dev/null || die "--worker : SSH vers $_w impossible sans mot de passe. Installer une clé : ssh-copy-id $_w"
+    wsh_to "$_w" true 2>/dev/null || die "--worker : SSH vers $_w impossible sans mot de passe (compte ${SUDO_USER:-$(id -un)}). Installer une clé : ssh-copy-id $_w ; tester : ssh -o BatchMode=yes $_w true"
     ok "worker $_w joignable par SSH (clé)"
   done
   if [ "$SW_STATE" != active ] && [ "$CHECK_ONLY" != 1 ]; then

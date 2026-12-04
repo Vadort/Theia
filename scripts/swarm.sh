@@ -48,7 +48,10 @@ PEER_SECRET=mounter_peer_token
 # le démarrage du nouveau (Compose ne retire les orphelins qu'après avoir créé les conteneurs).
 LEGACY_MOUNTER='docker ps -aq --filter label=com.docker.compose.project=mam --filter label=com.docker.compose.service=storage-mounter | xargs -r docker rm -f >/dev/null'
 SSH=${MAM_SSH:-ssh}
-rsh() { "$SSH" -o BatchMode=yes -o ConnectTimeout=10 "$@"; }
+# Lancé par sudo : ssh avec le compte appelant (sa clé ~/.ssh et ses known_hosts), pas avec ceux de root.
+SSH_AS=(); [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -z "${MAM_SSH:-}" ] \
+  && SSH_AS=(sudo -u "$SUDO_USER" -H --)
+rsh() { "${SSH_AS[@]}" "$SSH" -o BatchMode=yes -o ConnectTimeout=10 "$@"; }
 valid_target() { [[ "$1" =~ ^([A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}$ ]]; }
 valid_node() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,63}$ ]]; }
 workers() {   # liste des workers (USER@HÔTE), variable ou fichier de réglages du cluster

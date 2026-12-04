@@ -4,6 +4,7 @@ Exécuté dans une copie du dépôt avec un faux « docker » (aucun démon requ
 est validée par le vrai `docker compose config` quand le binaire est disponible.
 """
 import os
+import pathlib
 import shutil
 import stat
 import subprocess
@@ -863,6 +864,22 @@ def test_worker_guards(repo, tmp_path, extra, why):
     r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--storage-root", "/srv/mam/storages",
                   **worker_env(tmp_path, **extra))
     assert r.returncode != 0 and why in (r.stdout + r.stderr), r.stdout + r.stderr
+
+
+def test_worker_ssh_runs_as_sudo_caller(repo, tmp_path):
+    """Lancé par sudo : ssh vers le worker avec le compte appelant (sa clé), jamais avec celui de root."""
+    root, bin_dir, _, log = repo
+    env = worker_env(tmp_path, FAKE_SSH_DENIED="1", SUDO_USER="alice")
+    (bin_dir / "ssh").write_text(pathlib.Path(env.pop("MAM_SSH")).read_text())
+    (bin_dir / "id").write_text('#!/usr/bin/env bash\n[ "$*" = -u ] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"\n')
+    (bin_dir / "sudo").write_text('#!/usr/bin/env bash\necho "sudo $*" >> "$FAKE_LOG"\n'
+                                  'while [ "$1" != -- ]; do shift; done; shift; exec "$@"\n')
+    for f in ("ssh", "id", "sudo"):
+        (bin_dir / f).chmod(0o755)
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--storage-root", "/srv/mam/storages",
+                  **env)
+    assert r.returncode != 0 and "compte alice" in (r.stdout + r.stderr), r.stdout + r.stderr
+    assert "sudo -u alice -H -- ssh -o BatchMode=yes" in log.read_text()
 
 
 @pytest.mark.parametrize("args,why", [
