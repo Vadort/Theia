@@ -716,7 +716,7 @@
     {
       "type": "stat",
       "title": "Places FFmpeg réservées (Docker)",
-      "description": "Limite globale des conteneurs FFmpeg dédiés (8 au plus, tous workers et nœuds). Chaque fil du transcoder réserve sa place avant de prendre une tâche : les fils en attente de tâche sont comptés.",
+      "description": "Limite globale des conteneurs FFmpeg dédiés (12 au plus, tous workers et nœuds). Chaque fil du transcoder réserve sa place avant de prendre une tâche : les fils en attente de tâche sont comptés.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

@@ -95,7 +95,7 @@ class ResourcesOut(BaseModel):
     runner: str | None = Field(None, description="docker (conteneurs dédiés) ou local")
     container_cpus: float | None = Field(None, description="CPU attribués à chaque conteneur FFmpeg (FFMPEG_CONTAINER_CPUS)")
     qc_threads: int | None = Field(None, description="fils de décodage et de filtrage du contrôle PAD")
-    effective_limit: int | None = Field(None, description="places FFmpeg effectives (8 au plus)")
+    effective_limit: int | None = Field(None, description="places FFmpeg effectives (12 au plus)")
     host_cpus: int | None = Field(None, description="CPU du serveur des conteneurs FFmpeg")
 
 

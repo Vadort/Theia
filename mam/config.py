@@ -23,7 +23,7 @@ class Settings:
     ffprobe_timeout_seconds: int = field(default_factory=lambda: int(_env("FFPROBE_TIMEOUT_SECONDS", "60")))
     # Worker FFmpeg (dérivés)
     ffmpeg_concurrency: int = field(default_factory=lambda: int(_env("FFMPEG_CONCURRENCY", "1")))
-    # Limite GLOBALE des traitements FFmpeg simultanés (tous workers et réplicas, Redis) : 8 au plus, toujours.
+    # Limite GLOBALE des traitements FFmpeg simultanés (tous workers et réplicas, Redis) : 12 au plus, toujours.
     ffmpeg_max_jobs: int = field(default_factory=lambda: int(_env("FFMPEG_MAX_CONTAINERS", "8")))
     # Places FFmpeg au plus pour les proxys en direct (0 : limite − 1, jamais toutes les places)
     ffmpeg_live_max: int = field(default_factory=lambda: int(_env("FFMPEG_LIVE_MAX", "0") or 0))

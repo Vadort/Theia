@@ -26,7 +26,7 @@ leur propre procédure de rotation.
 | `FFMPEG_THREADS` | threads par processus FFmpeg (défaut 2) |
 | `FFMPEG_TIMEOUT_SECONDS` | durée maximale d'un job FFmpeg **court** (vignette ; défaut 600) ; au-delà la tâche est retentée. Ne s'applique plus aux proxys ni au format pivot |
 | `MAX_DERIVATIVE_BYTES` | taille maximale d'une vignette (défaut 209715200 = 200 Mo) ; au-delà, échec définitif. Ne s'applique pas aux proxys |
-| `SEND_CONCURRENCY` | envois « Send to » simultanés par réplica du transcoder (défaut 2) ; chaque job FFmpeg/bmx d'un envoi prend une place de la limite globale (8 au plus) |
+| `SEND_CONCURRENCY` | envois « Send to » simultanés par réplica du transcoder (défaut 2) ; chaque job FFmpeg/bmx d'un envoi prend une place de la limite globale (12 au plus) |
 | `PAD_QC_FPS` | contrôle PAD des niveaux vidéo (EBU R 103) : images analysées par seconde (défaut 1 ; 0 = toutes ; sinon seules les **images clés** sont décodées). Valeur par défaut du réglage **Paramètres → Contrôle PAD**, qui la remplace une fois enregistré (programmes courts : toutes les images si coché). La sonie est toujours mesurée sur tout le programme |
 | `BMX_BIN_DIR` | dossier de `raw2bmx` / `mxf2raw` en exécution locale (développement) ; vide : PATH. Inutile dans les images Docker (bmx inclus) |
 | `PROXY_MIN_FREE_BYTES` | espace disque toujours gardé libre dans le dossier de travail FFmpeg (défaut 1073741824 = 1 Go). Un proxy n'a pas de taille fixe : il peut utiliser l'espace libre restant. Moins que cette réserve au départ, ou proxy arrêté faute d'espace : échec clair (« espace disque »), aucun fichier partiel publié ; libérer de l'espace puis relancer le job |

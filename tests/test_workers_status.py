@@ -142,10 +142,10 @@ def test_ffmpeg_slots_and_aux_services(api, monkeypatch):
     now = time.time()
     queue.r.zadd("mam:ffmpeg:slots", {"t1": now + 60, "t2": now + 60, "expired": now - 10})
     queue.r.set("mam:ingest:heartbeat", str(now))
-    monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", "12")
+    monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", "20")
     body = client.get("/system/workers").json()
     accel = body["ffmpeg"].pop("accel")
-    assert body["ffmpeg"] == {"active": 2, "limit": 8, "absolute_max": 8}     # jamais plus de 8
+    assert body["ffmpeg"] == {"active": 2, "limit": 12, "absolute_max": 12}   # 20 configuré : jamais plus de 12
     assert accel == {"nvenc": None, "opencl": None, "resources": None, "opencl_enabled": True}  # rien d'inventé
     assert {s["service"]: s["online"] for s in body["services"]} == {"ingest": True, "storage-mounter": False}
 

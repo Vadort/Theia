@@ -168,7 +168,7 @@ def test_existing_database_without_env_is_refused(repo):
 
 
 @pytest.mark.parametrize("args, msg", [
-    (["--ffmpeg-max", "9"], "1 à 8"), (["--consoles-bind", "0.0.0.0;x"], "--consoles-bind"), (["--api-port", "70000"], "port"), (["--api-bind", "a;b"], "IPv4"),
+    (["--ffmpeg-max", "13"], "1 à 12"), (["--ffmpeg-max", "0"], "1 à 12"), (["--consoles-bind", "0.0.0.0;x"], "--consoles-bind"), (["--api-port", "70000"], "port"), (["--api-bind", "a;b"], "IPv4"),
     (["--ingest-ports", "9000-9200"], "plage"), (["--storage-root", "rel/path"], "chemin absolu"),
     (["--env", "prod; rm -rf /"], "nom simple"), (["--bogus"], "option inconnue"),
 ])
@@ -833,7 +833,7 @@ def test_worker_moving_ffmpeg_off_the_manager_asks_first(repo, tmp_path):
 
 def test_several_workers_share_ffmpeg_and_first_takes_ingest(repo, tmp_path):
     """Plusieurs workers : chacun rejoint le cluster, étiqueté media ; le premier seul porte l'ingest ; images et
-    service de montage sur chacun ; limite du cluster 8 par défaut, CPU par conteneur calculés sur la part d'un
+    service de montage sur chacun ; limite du cluster 12 par défaut, CPU par conteneur calculés sur la part d'un
     worker ; adresse SRT = premier worker."""
     root, _, _, log = repo
     r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--worker", "mam@192.168.1.84", "--yes",
@@ -848,9 +848,9 @@ def test_several_workers_share_ffmpeg_and_first_takes_ingest(repo, tmp_path):
     assert calls.count("worker: docker compose -f storage-mounter.yml up -d") == 2
     ov = dict(l.split("=", 1) for l in (root / "deploy/swarm/local.override.env").read_text().splitlines()
               if "=" in l and not l.startswith("#"))
-    assert ov["MAM_WORKERS"] == '"mam@192.168.1.83 mam@192.168.1.84"' and ov["FFMPEG_MAX_CONTAINERS"] == "8"
+    assert ov["MAM_WORKERS"] == '"mam@192.168.1.83 mam@192.168.1.84"' and ov["FFMPEG_MAX_CONTAINERS"] == "12"
     cpus = os.cpu_count()                                                    # nproc des « workers » simulés
-    assert float(ov["FFMPEG_CONTAINER_CPUS"]) == max(1, min(8, int(cpus / 4 * 2) / 2))   # 8 places / 2 workers = 4
+    assert float(ov["FFMPEG_CONTAINER_CPUS"]) == max(1, min(8, int(cpus / 6 * 2) / 2))   # 12 places / 2 workers = 6
     assert "INGEST_PUBLIC_HOST=192.168.1.83" in (root / "deploy/swarm/mam.env").read_text()
     assert (tmp_path / "worker-home2" / ".mam-node" / "secrets" / "mounter_peer_token").exists()
 
@@ -1004,7 +1004,7 @@ def test_settings_listing(repo):
 def test_settings_asked_at_launch(repo, tmp_path):
     root = repo[0]
     keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", "20"), ("API_WORKERS —", "4"), ("API_MEMORY —", ""),
-            ("FFMPEG_MAX_CONTAINERS —", "9"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
+            ("FFMPEG_MAX_CONTAINERS —", "13"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
             ("AUDIT_RETENTION_DAYS —", ""), ("JOBS_RETENTION_DAYS —", "60"), ("PROMETHEUS_RETENTION —", "4w"),
             ("PROXY_MAX_HEIGHT —", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
             ("Confirmer", PW)]
@@ -1054,3 +1054,9 @@ def test_swarm_settings_go_to_mam_env_and_reach_stack_files(repo, tmp_path):
                          cwd=root, capture_output=True, text=True)
     assert out.stdout.strip() == "120 absent 2", out.stdout + out.stderr
     assert not (root / "pwned").exists()
+
+
+def test_ffmpeg_max_accepts_twelve(repo, tmp_path):
+    r = run(repo, "--no-start", "--ffmpeg-max", "12", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert env_of(repo[0])["FFMPEG_MAX_CONTAINERS"] == "12"

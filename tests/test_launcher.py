@@ -163,12 +163,12 @@ def test_capacity_limit_enforced(setup):
     r = client.post("/jobs", json=job(), headers=AUTH)
     assert r.status_code == 429 and len(backend.specs) == 0
     cap = client.get("/capacity", headers=AUTH).json()
-    assert cap["effective_limit"] == 2 and cap["absolute_max"] == 8 and cap["running"] == 2
+    assert cap["effective_limit"] == 2 and cap["absolute_max"] == 12 and cap["running"] == 2
 
 
-def test_configured_limit_above_8_is_capped(monkeypatch):
+def test_configured_limit_above_12_is_capped(monkeypatch):
     monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", "50")
-    assert Launcher(FakeBackend(ncpu=64, mem=256 * 1024 ** 3), Settings()).limit == 8
+    assert Launcher(FakeBackend(ncpu=64, mem=256 * 1024 ** 3), Settings()).limit == 12
 
 
 def test_limit_reduced_on_small_server(monkeypatch):

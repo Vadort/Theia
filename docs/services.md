@@ -32,7 +32,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
   transcoder ◀── file « derive » ── vignettes, proxys, pivots ; envois Send to
       │ HTTP + jeton
       ▼
-  ffmpeg-launcher ──socket Docker──▶ conteneurs FFmpeg (un par job, 8 au plus, supprimés à la fin)
+  ffmpeg-launcher ──socket Docker──▶ conteneurs FFmpeg (un par job, 12 au plus, supprimés à la fin)
   search-sync ── outbox PostgreSQL → file « search » ──▶ Elasticsearch
   ingest ◀── SRT/UDP 9000-9003 ── émetteurs ; ◀── domaine MXL (/dev/shm/mxl, même serveur) ── applications MXL
          dépose les enregistrements, puis file « index »
@@ -43,10 +43,10 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
 |---|---|---|---|---|
 | `api` | application | `runtime` | 8000/tcp | plusieurs réplicas possibles (sans état) |
 | `indexer` | worker | `media` | — | plusieurs possibles (verrous Redis) |
-| `transcoder` | worker | `media` | — | `--scale transcoder=N` (limite globale de 8 jobs FFmpeg conservée) |
+| `transcoder` | worker | `media` | — | `--scale transcoder=N` (limite globale de 12 jobs FFmpeg conservée) |
 | `transcoder-extra` (Swarm) | worker | `media` | — | **un par worker FFmpeg sans ingest** (workers 2 à 4) ; même code que `transcoder`, sans les proxys en direct |
 | `ffmpeg-launcher` | service interne | `runtime` | — | **un par hôte Docker** |
-| conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 8 au plus |
+| conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 12 au plus |
 | `search-sync` | worker | `runtime` | — | plusieurs possibles |
 | `ingest` | service réseau | `media-mxl` avec MXL (défaut du script), sinon `media` | 9000-9003/udp | **une seule instance** (ports d'écoute) |
 | `storage-mounter` | service privilégié | `mounter` | — | **un par hôte** qui porte les montages (Swarm avec workers : manager principal + un secondaire par worker, même configuration) |
@@ -205,7 +205,7 @@ l'exécution de FFmpeg à des conteneurs dédiés.
 ```
 file Redis ──▶ transcoder ──(HTTP + LAUNCHER_TOKEN)──▶ ffmpeg-launcher ──▶ conteneur FFmpeg du job
                    │
-                   ├─ 1. réserve une place FFmpeg (Redis, 8 au plus, tous workers confondus)
+                   ├─ 1. réserve une place FFmpeg (Redis, 12 au plus, tous workers confondus)
                    ├─ 2. prépare /work/<job> (volume mam-ffmpeg-work) et y copie la source
                    ├─ 3. demande l'exécution au lanceur ; suit la progression (page Jobs)
                    ├─ 4. vérifie le fichier produit, l'envoie dans MinIO
@@ -216,7 +216,7 @@ file Redis ──▶ transcoder ──(HTTP + LAUNCHER_TOKEN)──▶ ffmpeg-la
   restent `pending` et démarrent dès qu'une place se libère.
 - **Plusieurs workers (Swarm)** : chaque nœud FFmpeg a son transcoder (`transcoder` sur le nœud d'ingest,
   `transcoder-extra` sur les autres) et son lanceur, joint par un socket Unix local (`LAUNCHER_URL=unix://…`).
-  Une place est prise à la fois dans la limite du cluster (8 au plus) et dans celle du nœud (`MAM_NODE`) ; seul
+  Une place est prise à la fois dans la limite du cluster (12 au plus) et dans celle du nœud (`MAM_NODE`) ; seul
   le transcoder du nœud d'ingest suit les proxys en direct (`TRANSCODER_LIVE`).
 - **Limites** : vignettes, durée maximale `FFMPEG_TIMEOUT_SECONDS`. Proxys et pivots n'ont pas de durée fixe :
   arrêt si FFmpeg ne progresse plus (`FFMPEG_IDLE_TIMEOUT_SECONDS`) ou au plafond `FFMPEG_MAX_JOB_SECONDS`.
@@ -245,7 +245,7 @@ transcoder, dans un conteneur jetable et restreint.
 | API interne | `POST /jobs` (exécuter un job, progression en flux), `GET /capacity` (places), `GET /nvenc` et `GET /opencl` (GPU utilisable pour NVENC / pour l'analyse EBU R 103 ? essai réel), `GET /health` ; jeton `LAUNCHER_TOKEN` comparé à temps constant ; **aucun port publié** |
 | Validation | outils autorisés : `ffmpeg`, `raw2bmx`, `mxf2raw` ; nombre et taille des arguments bornés ; chemins limités à `/work/<job>/` (et `/output` pour un envoi) ; montages choisis **par le lanceur**, jamais fournis par l'appelant |
 | Conteneur créé | image fixe (`FFMPEG_JOB_IMAGE`), **aucun réseau**, système de fichiers en lecture seule, UID 10001, toutes capacités retirées, `no-new-privileges`, limites `FFMPEG_CONTAINER_CPUS` / `_MEMORY` / `_PIDS` ; GPU attribué si NVENC (proxy) ou OpenCL (contrôle PAD) est utilisable |
-| Limite | 8 conteneurs au maximum, ramenée selon le CPU et la mémoire de l'hôte (valeur journalisée `launcher_ready`) ; refus (429) au-delà, en seconde barrière après les places Redis |
+| Limite | 12 conteneurs au maximum, ramenée selon le CPU et la mémoire de l'hôte (valeur journalisée `launcher_ready`) ; refus (429) au-delà, en seconde barrière après les places Redis |
 | Nettoyage | conteneur **toujours supprimé** à la fin (succès, échec, délai, appelant déconnecté) ; au démarrage, suppression des conteneurs de jobs restants ; toutes les 30 s, suppression des orphelins |
 
 **Pourquoi un service séparé** : le socket Docker équivaut à un accès root sur l'hôte. Il est isolé dans un
@@ -296,7 +296,7 @@ fichiers.
 | Point | Détail |
 |---|---|
 | Réception | un fil par source active : FFmpeg en mode *listener* sur un port de la plage `INGEST_PORT_MIN`–`INGEST_PORT_MAX` ; chiffrement obligatoire (phrase secrète) ; flux MPEG-TS enregistré **sans réencodage** dans `/ingest` (volume `mam_ingestwork`) |
-| Proxy en direct | pendant la réception, proxy HLS H.264 lisible dans le navigateur (6 à 10 s de retard) : job confié au **transcoder**, qui suit le fichier en cours d'écriture dans un conteneur FFmpeg prioritaire (dans la limite des 8) et envoie les segments dans MinIO (`live/…`) |
+| Proxy en direct | pendant la réception, proxy HLS H.264 lisible dans le navigateur (6 à 10 s de retard) : job confié au **transcoder**, qui suit le fichier en cours d'écriture dans un conteneur FFmpeg prioritaire (dans la limite des 12) et envoie les segments dans MinIO (`live/…`) |
 | Fin d'enregistrement | émetteur déconnecté, durée maximale (`INGEST_MAX_DURATION_SECONDS`, 12 h), taille maximale si elle est fixée, ou espace disque sous `INGEST_MIN_FREE_BYTES` (arrêt propre) |
 | Finalisation | fichier déposé dans MinIO ou sur un stockage SMB/NFS en écriture (non `ply`, droits `rw` constatés) sous un nom caché puis renommé ; asset créé dans le dossier cible, puis file `index`. Identifiant réservé dès le début : une finalisation relancée ne crée pas de doublon |
 | MXL (bêta, activé par défaut par le script) | lecture de flux MXL en mémoire partagée du même serveur (racine des domaines montée sur `/mxl`, lecture seule) : GStreamer `mxlsrc` → H.264/AAC → FFmpeg, mêmes limites et finalisation que SRT ; fin aussi quand le flux ne produit plus rien (`MXL_STALL_SECONDS`). **Domaine actif** demandé par l'API (page MXL) et appliqué à chaque boucle, sans redémarrage ; domaine utilisé publié dans Redis (`mam:ingest:mxl`) avec les mesures en direct des flux (`mxl-info`, toutes les 5 s, `mam:ingest:mxl:flowinfo`) ; application auditée. Montage dont la source a disparu sur l'hôte : MXL signalé indisponible. Débit mesuré (index de tête entre deux relevés × taille d'un grain) et historique de 2 min ; lecture vidéo en direct d'un flux à la demande (« Regarder en direct » : GStreamer → H.264 288 lignes 12,5 i/s → HLS fMP4 dans `live/mxl-<session>/`, 2 au plus, arrêtée 30 s après le dernier spectateur ou au bout de 10 min ; `mam:mxl:live:*`). Enregistrements démarrés et arrêtés depuis la page MXL (source activée / désactivée). Image `media-mxl`, `docker-compose.mxl.yml` |
@@ -361,7 +361,7 @@ partage.
 |---|---|
 | `mam:q:*` | files de tâches `index`, `derive`, `search` : tentatives limitées, reprise des tâches abandonnées, liste des échecs |
 | `mam:dedup:*` | anti-doublon : une même tâche n'est pas mise deux fois en file |
-| `mam:ffmpeg:slots` | places FFmpeg (8 au plus, tous workers confondus), avec bail renouvelé |
+| `mam:ffmpeg:slots` | places FFmpeg (12 au plus, tous workers confondus), avec bail renouvelé |
 | `mam:lock:*` | verrous (rattrapage, reconstruction de l'index) |
 | `mam:media:*` | jetons média (courts, hachés) |
 | `mam:login:*` | compteurs d'échecs de connexion |

@@ -687,7 +687,7 @@ test('menu contextuel : relance proxy/vignette selon droits, type et état ; pla
   assert.equal(regenPlan({ status: 'ready' }), 'confirm');
   assert.equal(regenPlan({ status: 'pending' }), 'busy');
   assert.equal(regenPlan({ status: 'processing' }), 'busy');
-  assert.match(jobStatusText({ kind: 'proxy', status: 'pending' }, 'X'), /en attente.*8 au maximum/);
+  assert.match(jobStatusText({ kind: 'proxy', status: 'pending' }, 'X'), /en attente d’un emplacement de transcodage \(tous les emplacements sont occupés\)/);
   assert.equal(jobStatusText({ kind: 'proxy', status: 'processing', progress: 40 }, 'X'), 'Le proxy vidéo de « X » : en cours (40 %)…');
   assert.equal(jobStatusText({ kind: 'thumbnail', status: 'ready' }, 'X'), 'La vignette de « X » est prête.');
   assert.equal(jobStatusText({ kind: 'proxy', status: 'failed', error: 'délai' }, 'X'), 'Le proxy vidéo de « X » : échec — délai.');

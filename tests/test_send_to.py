@@ -397,7 +397,7 @@ def test_ffmpeg_slot_awaited_before_each_container(env, monkeypatch):
             return nullcontext()
     sender(Session, queue, root, slots=Slots()).run_once()
     assert job(Session, r.json()["id"]).status == "done"
-    assert seen and all("en attente d'une place FFmpeg (8 au plus)" in d for d in seen)   # chaque conteneur a attendu
+    assert seen and all("en attente d'une place FFmpeg (12 au plus)" in d for d in seen)   # chaque conteneur a attendu
 
 
 def test_rights_checked_by_api(env):

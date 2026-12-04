@@ -431,7 +431,7 @@ cmd_verify() {
     if [ $healthy = 1 ]; then log "OK service de montage du worker $w"
     else log "KO service de montage du worker $w (scripts/swarm.sh worker-mounter $w)"; ok=0; fi
   done
-  [ "$jobs" -le 8 ] && log "OK conteneurs FFmpeg actifs (tous nœuds) : $jobs (8 au plus)" || { log "KO $jobs conteneurs FFmpeg"; ok=0; }
+  [ "$jobs" -le 12 ] && log "OK conteneurs FFmpeg actifs (tous nœuds) : $jobs (12 au plus)" || { log "KO $jobs conteneurs FFmpeg"; ok=0; }
   [ $ok = 1 ] || die "vérification en échec"
 }
 

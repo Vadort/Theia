@@ -16,6 +16,7 @@ from contextlib import contextmanager
 
 import urllib3
 
+from mam.ffmpeg_slots import ABSOLUTE_MAX
 from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout
 
 log = logging.getLogger("mam.transcoder.remote")
@@ -53,7 +54,7 @@ class _UnixPool(urllib3.HTTPConnectionPool):
 class UnixPoolManager:
     """Même interface que `PoolManager.request` pour les URL du lanceur, transportées par un socket Unix."""
 
-    def __init__(self, socket_path: str, maxsize: int = 8):
+    def __init__(self, socket_path: str, maxsize: int = ABSOLUTE_MAX):
         self.pool = _UnixPool(socket_path, maxsize=maxsize, retries=False)
 
     def request(self, method: str, url: str, **kwargs):
@@ -77,9 +78,9 @@ class LauncherRunner:
             self.http = http or UnixPoolManager(url[len("unix://"):])
             return
         self.url = url.rstrip("/")
-        # Une connexion par job FFmpeg simultané (8 au plus) : avec la taille par défaut (1), urllib3 jetait les
+        # Une connexion par job FFmpeg simultané (12 au plus) : avec la taille par défaut (1), urllib3 jetait les
         # connexions en trop (« Connection pool is full ») à chaque job parallèle.
-        self.http = http or urllib3.PoolManager(retries=False, maxsize=8)
+        self.http = http or urllib3.PoolManager(retries=False, maxsize=ABSOLUTE_MAX)
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
@@ -199,7 +200,7 @@ class LauncherRunner:
         done = None
         try:
             if resp.status == 429:
-                raise LauncherError("lanceur : capacité atteinte (8 conteneurs au plus), nouvel essai")
+                raise LauncherError("lanceur : capacité atteinte (12 conteneurs au plus), nouvel essai")
             if resp.status != 200:
                 raise FFmpegError(f"lanceur : HTTP {resp.status} {resp.data[:300].decode(errors='replace')}")
             for raw in resp:

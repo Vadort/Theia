@@ -732,7 +732,7 @@ def main() -> None:
 
 def _start_senders(s, queue, slots) -> None:
     """Envois « Send to » au profil PAD vers les stockages de playout : fils dédiés (SEND_CONCURRENCY). Chaque job
-    FFmpeg/bmx d'un envoi prend une place de la même limite globale (8 au plus) ; la copie de la source n'en prend pas.
+    FFmpeg/bmx d'un envoi prend une place de la même limite globale (12 au plus) ; la copie de la source n'en prend pas.
     Conteneurs dédiés (FFMPEG_RUNNER=docker) : le dossier temporaire de l'envoi sur le stockage est monté sur /output."""
     from mam.send import LauncherTools, LocalTools, Sender
     from mam.transcoder import opencl
@@ -786,7 +786,7 @@ def _pivot_kwargs(s) -> dict:
 
 def _local_mode(s, queue, profile, storage=None, session_factory=None):
     """FFmpeg dans ce processus (FFMPEG_RUNNER=local) : même limite globale qu'en conteneurs dédiés, partagée par tous les
-    réplicas via Redis — réplicas × FFMPEG_CONCURRENCY ne dépasse jamais FFMPEG_MAX_CONTAINERS (8 au plus)."""
+    réplicas via Redis — réplicas × FFMPEG_CONCURRENCY ne dépasse jamais FFMPEG_MAX_CONTAINERS (12 au plus)."""
     from mam.ffmpeg_slots import SlotPool, effective_limit
     nvenc = NvencDetector(detect_local, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc,
                           on_status=accel.publisher(queue.r, "nvenc"))
@@ -802,7 +802,7 @@ def _docker_mode(s, queue, profile):
     from mam.ffmpeg_slots import ABSOLUTE_MAX, SlotPool
     from mam.transcoder.remote import LauncherRunner
     runner = LauncherRunner(s.launcher_url, s.launcher_token, s.ffmpeg_work_root)
-    while True:  # le lanceur calcule la limite effective (configuration, 8 au plus, ressources du serveur)
+    while True:  # le lanceur calcule la limite effective (configuration, 12 au plus, ressources du serveur)
         try:
             capacity = runner.capacity()
             break
@@ -823,7 +823,7 @@ def _docker_mode(s, queue, profile):
                             effective_limit=limit, host_cpus=capacity.get("host_cpus"))
     # Autant de fils que de places : chacun attend une place avant de prendre une tâche.
     if s.mam_node:
-        # Plusieurs nœuds FFmpeg : FFMPEG_MAX_CONTAINERS (8 au plus) vaut pour tout le cluster ; la limite effective
+        # Plusieurs nœuds FFmpeg : FFMPEG_MAX_CONTAINERS (12 au plus) vaut pour tout le cluster ; la limite effective
         # calculée par le lanceur de CE nœud (ses ressources) devient la limite du nœud.
         cluster = max(1, min(ABSOLUTE_MAX, int(capacity.get("configured") or limit)))
         log.info("limite FFmpeg : %d pour le cluster, %d sur le nœud %s", cluster, limit, s.mam_node,

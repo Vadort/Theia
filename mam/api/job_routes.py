@@ -219,7 +219,7 @@ def regenerate_derivative(asset_id: uuid.UUID, kind: DerivativeKind, db: Annotat
     Droit `edit` sur le dossier de l'asset. Anti-doublon : ligne du dérivé verrouillée, refus (409) si un job
     équivalent est déjà en attente ou en cours, et la file refuse une tâche identique déjà présente. Un dérivé
     déjà prêt n'est remplacé qu'avec `replace: true` (409 sinon). Le job passe par la file `derive` : la limite
-    globale de conteneurs FFmpeg (8 au plus) est appliquée par les workers, l'excédent attend en file."""
+    globale de conteneurs FFmpeg (12 au plus) est appliquée par les workers, l'excédent attend en file."""
     check_capability(db, principal, "jobs.retry")
     if kind not in REGENERABLE:
         raise HTTPException(422, "seuls la vignette et le proxy se relancent ici")

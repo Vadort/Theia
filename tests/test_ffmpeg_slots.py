@@ -1,4 +1,4 @@
-"""Limite globale des conteneurs FFmpeg (Redis) : 8 au maximum, réductible, protection contre la
+"""Limite globale des conteneurs FFmpeg (Redis) : 12 au maximum, réductible, protection contre la
 surcharge, baux qui expirent (arrêt brutal d'un worker), concurrence réelle entre fils."""
 import threading
 import time
@@ -15,8 +15,8 @@ def test_parse_memory():
     assert parse_memory("768m") == 768 * 1024 ** 2 and parse_memory("1g") == GB and parse_memory("2048") == 2048
 
 
-@pytest.mark.parametrize("configured,expected", [(2, 2), (8, 8), (9, 8), (100, 8), (0, 1), (-3, 1)])
-def test_limit_never_above_8(configured, expected):
+@pytest.mark.parametrize("configured,expected", [(2, 2), (8, 8), (12, 12), (13, 12), (100, 12), (0, 1), (-3, 1)])
+def test_limit_never_above_12(configured, expected):
     assert effective_limit(configured) == expected
 
 
@@ -25,12 +25,14 @@ def test_limit_reduced_by_server_resources():
     assert effective_limit(8, 768 * 1024 ** 2, 1.0, int(7.6 * GB), 4) == 4      # borné par les CPU
     assert effective_limit(8, 2 * GB, 0.5, 4 * GB, 16) == 1                      # borné par la mémoire (80 %)
     assert effective_limit(2, 768 * 1024 ** 2, 1.0, int(7.6 * GB), 4) == 2      # la configuration reste plus basse
-    assert effective_limit(8, 512 * 1024 ** 2, 0.5, 64 * GB, 64) == ABSOLUTE_MAX  # gros serveur : jamais plus de 8
+    assert effective_limit(8, 512 * 1024 ** 2, 0.5, 64 * GB, 64) == 8             # gros serveur : la configuration
+    assert effective_limit(20, 512 * 1024 ** 2, 0.5, 64 * GB, 64) == 12 == ABSOLUTE_MAX
 
 
-def test_pool_rejects_limit_above_8():
+def test_pool_rejects_limit_above_12():
     with pytest.raises(ValueError):
-        SlotPool(fakeredis.FakeRedis(), 9)
+        SlotPool(fakeredis.FakeRedis(), 13)
+    assert SlotPool(fakeredis.FakeRedis(), 12).limit == 12
 
 
 def test_acquire_until_limit_then_release():
@@ -105,22 +107,22 @@ def test_concurrency_never_exceeds_limit_under_contention():
 
 
 def test_local_runner_also_uses_global_slot_limit(monkeypatch):
-    """FFmpeg dans le worker (FFMPEG_RUNNER=local) : limite globale Redis, jamais plus de 8, même configurée plus haut."""
+    """FFmpeg dans le worker (FFMPEG_RUNNER=local) : limite globale Redis, jamais plus de 12, même configurée plus haut."""
     import fakeredis
     from mam.config import Settings
     from mam.queue import TaskQueue
     from mam.transcoder.ffmpeg import Profile
     from mam.transcoder.worker import _local_mode
     q = TaskQueue(fakeredis.FakeRedis(decode_responses=True), 2, 60, 3600)
-    for configured, expected in (("3", 3), ("20", 8)):
+    for configured, expected in (("3", 3), ("20", 12)):
         monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", configured)
         monkeypatch.setenv("FFMPEG_CONCURRENCY", "4")
         _, slots, threads = _local_mode(Settings(), q, Profile(), storage=object(), session_factory=lambda: None)
         assert slots.limit == expected and threads == 4
-    # deux « réplicas » (deux pools sur le même Redis) : 8 places au total, pas 16
+    # deux « réplicas » (deux pools sur le même Redis) : 12 places au total, pas 24
     a, b = (_local_mode(Settings(), q, Profile(), storage=object(), session_factory=lambda: None)[1] for _ in range(2))
-    tokens = [t for t in (a.try_acquire() if i % 2 else b.try_acquire() for i in range(12)) if t]
-    assert len(tokens) == 8
+    tokens = [t for t in (a.try_acquire() if i % 2 else b.try_acquire() for i in range(20)) if t]
+    assert len(tokens) == 12
 
 
 def test_idle_workers_hold_no_slot_so_other_requesters_get_one():
@@ -276,11 +278,11 @@ def test_several_nodes_share_the_global_limit_and_each_keeps_its_own():
     assert b.try_acquire()                                         # la place libérée revient à wrk2
 
 
-def test_global_limit_never_above_8_whatever_the_number_of_nodes():
+def test_global_limit_never_above_12_whatever_the_number_of_nodes():
     r = fakeredis.FakeRedis()
-    pools = [SlotPool(r, 8, node=f"wrk{i}", node_limit=8) for i in range(4)]
-    tokens = [t for p in pools for t in (p.try_acquire() for _ in range(8)) if t]
-    assert len(tokens) == 8 and r.zcard(KEY) == 8
+    pools = [SlotPool(r, 12, node=f"wrk{i}", node_limit=12) for i in range(4)]
+    tokens = [t for p in pools for t in (p.try_acquire() for _ in range(12)) if t]
+    assert len(tokens) == 12 and r.zcard(KEY) == 12
 
 
 def test_node_lease_expires_with_the_global_one():
@@ -293,6 +295,6 @@ def test_node_lease_expires_with_the_global_one():
 
 def test_node_limit_validated_and_bounded_by_global():
     with pytest.raises(ValueError):
-        SlotPool(fakeredis.FakeRedis(), 8, node="wrk1", node_limit=9)
+        SlotPool(fakeredis.FakeRedis(), 8, node="wrk1", node_limit=13)
     assert SlotPool(fakeredis.FakeRedis(), 2, node="wrk1", node_limit=6).node_limit == 2
     assert SlotPool(fakeredis.FakeRedis(), 8, node="wrk1", node_limit=3).live_limit == 2   # quota sur le nœud

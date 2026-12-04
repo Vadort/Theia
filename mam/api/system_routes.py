@@ -55,7 +55,7 @@ class AuxServiceOut(BaseModel):
 
 class FfmpegOut(BaseModel):
     active: int = Field(description="conteneurs FFmpeg en cours (places occupées)")
-    limit: int = Field(description="limite configurée (FFMPEG_MAX_CONTAINERS, ramenée entre 1 et 8)")
+    limit: int = Field(description="limite configurée (FFMPEG_MAX_CONTAINERS, ramenée entre 1 et 12)")
     absolute_max: int = Field(ABSOLUTE_MAX, description="maximum absolu, jamais dépassé")
     accel: "AccelStateOut | None" = Field(None, description="accélérations GPU (OpenCL, NVENC) et CPU par conteneur, "
                                                              "publiés par le transcoder")

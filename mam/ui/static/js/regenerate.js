@@ -1,7 +1,7 @@
 // Relance de la création du proxy ou de la vignette d'un asset, depuis le menu contextuel (clic droit,
 // touche Menu ou Maj+F10) des listes de médias. Les règles sont revérifiées par l'API
 // (POST /assets/{id}/derivatives/{kind}/regenerate) : droit « Modification », anti-doublon, confirmation
-// de remplacement ; la limite de 8 transcodages simultanés est appliquée par les workers (file d'attente).
+// de remplacement ; la limite de 12 transcodages simultanés est appliquée par les workers (file d'attente).
 import { confirmDialog, h, menuAnchor, openContextMenu, replace } from './dom.js';
 import { statusLabel } from './format.js';
 import { can, hasCap } from './perm.js';
@@ -42,7 +42,7 @@ export function jobStatusText(job, title) {
   if (job.status === 'ready') return `${head} est ${r.ready}.`;
   if (job.status === 'failed') return `${head} : échec${job.error ? ` — ${job.error}` : ''}.`;
   if (job.status === 'processing') return `${head} : en cours${job.progress != null ? ` (${job.progress} %)` : ''}…`;
-  return `${head} : en attente d’un emplacement de transcodage (8 au maximum en parallèle)…`;
+  return `${head} : en attente d’un emplacement de transcodage (tous les emplacements sont occupés)…`;
 }
 
 function message(host, kind, text, asset) {
@@ -93,7 +93,7 @@ export async function regenerate({ api, asset, kind, host }) {
       message: `« ${asset.title} » a déjà ${r.existing}.`,
       consequences: [`Le fichier actuel sera ${r.replaced} par une nouvelle version.`,
         `${r.The} restera indisponible jusqu’à la fin du nouveau job.`,
-        'Le job attend son tour si 8 transcodages sont déjà en cours.'],
+        'Le job attend son tour si tous les emplacements de transcodage sont occupés.'],
       confirmLabel: 'Remplacer', danger: true });
     if (!ok) { message(host, 'info', 'Relance annulée : rien n’a été modifié.'); return null; }
   }

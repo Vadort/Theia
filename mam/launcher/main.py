@@ -11,7 +11,7 @@ montages, ni les privilèges. Un worker compromis ne peut donc que lancer FFmpeg
   proxy en direct, en plus, le dossier d'un enregistrement d'ingest en **lecture seule** (`/input`,
   `input_dir` = identifiant de l'enregistrement, sous-dossier du volume d'ingest) ; rien d'autre ;
 - limites CPU, mémoire, nombre de processus et durée ;
-- au plus `effective_limit` conteneurs à la fois (jamais plus de 8), en plus de la limite globale Redis ;
+- au plus `effective_limit` conteneurs à la fois (jamais plus de 12), en plus de la limite globale Redis ;
 - conteneur **toujours supprimé** à la fin (succès, échec, délai dépassé, appelant déconnecté) ; au
   démarrage et périodiquement, les conteneurs orphelins (étiquette `mam.ffmpeg-job`) sont supprimés.
 

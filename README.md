@@ -29,7 +29,7 @@ et des traitements FFmpeg isolés.
 | **Recherche rapide** | Elasticsearch avec analyse française : début de mot, plusieurs mots, casse et accents indifférents, filtres, tri, pagination. Bascule automatique sur PostgreSQL si Elasticsearch est indisponible. |
 | **Dossiers et droits** | Explorateur avec glisser-déposer. Trois niveaux par dossier, **Interdit**, **Lecture seule** et **Modification**, hérités par les sous-dossiers avec exceptions. Contrôle côté API. |
 | **Traitements** | Analyse ffprobe, vignettes JPEG, proxys **H.264/MP4** lisibles dans le navigateur (y compris pendant leur création), format pivot configurable (MXF par défaut), accélération **NVENC** si un GPU NVIDIA est utilisable. |
-| **Jobs isolés** | Chaque transcodage tourne dans un conteneur FFmpeg dédié, limité en CPU et mémoire, supprimé à la fin. **8 au plus** en même temps, limite appliquée de façon centrale. Relance d'un job en échec depuis la page Jobs ou la fiche. |
+| **Jobs isolés** | Chaque transcodage tourne dans un conteneur FFmpeg dédié, limité en CPU et mémoire, supprimé à la fin. **12 au plus** en même temps, limite appliquée de façon centrale. Relance d'un job en échec depuis la page Jobs ou la fiche. |
 | **Ingest** | Réception de flux **SRT**, sources **MXL** (bêta), stockages **SMB/NFS** indexés en place et surveillés comme des watch folders, sans doublon. |
 | **Send to** | Envoi vers le playout au format pivot, avec rapport de conformité. |
 | **Subclips** | Extraits virtuels IN/OUT d'une vidéo sur sa fiche ; un Send to du subclip livre le segment en fichier physique. |
@@ -76,7 +76,7 @@ sudo -E scripts/install.sh --swarm --worker mam@IP_WORKER   # API et données ic
 sudo -E scripts/install.sh --swarm --worker mam@IP_W1 --worker mam@IP_W2   # FFmpeg réparti sur deux workers
 ```
 
-Avec des workers, chaque conteneur FFmpeg est créé sur un worker (8 au plus pour tout le cluster), l'ingest SRT tourne
+Avec des workers, chaque conteneur FFmpeg est créé sur un worker (12 au plus pour tout le cluster), l'ingest SRT tourne
 sur le premier, et un stockage SMB/NFS ajouté dans l'interface est monté sur tous les nœuds. Prérequis : accès SSH par
 clé aux workers, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre les nœuds. Testé sur un cluster de test (manager + 2 workers, logs, supervision, SMB, NFS, SRT), pas
 encore sur des serveurs de production. Voir le
@@ -97,7 +97,7 @@ encore sur des serveurs de production. Voir le
        ▲            ▲             ▲               ▲
        │            │             │               │
    indexer ─── ffprobe, scans des stockages ──────┤
-   transcoder ── ffmpeg-launcher ── conteneurs FFmpeg (8 au plus)
+   transcoder ── ffmpeg-launcher ── conteneurs FFmpeg (12 au plus)
    search-sync ── PostgreSQL → Elasticsearch ─────┘
    ingest ◀── flux SRT / MXL        storage-mounter ──▶ NAS SMB/NFS
 ```

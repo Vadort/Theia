@@ -414,7 +414,7 @@ def overview() -> dict:
     b.add(stat("Conteneurs en marche", [
         target(f'count(container_start_time_seconds{{{NS}, pod!="", pod!="ffmpeg-job"}})', "services", "A"),
         target(f'count(container_start_time_seconds{{{NS}, pod="ffmpeg-job"}}) or vector(0)', "jobs FFmpeg", "B")], color="none",
-        desc="Conteneurs de la pile vus par cAdvisor ; jobs FFmpeg : conteneurs de transcodage dédiés (8 au plus)."), 6, 4)
+        desc="Conteneurs de la pile vus par cAdvisor ; jobs FFmpeg : conteneurs de transcodage dédiés (12 au plus)."), 6, 4)
     b.add(stat("Démarrés depuis moins d'1 h", [target(f'count((time() - container_start_time_seconds{{{NS}, pod!="", pod!="ffmpeg-job"}}) < 3600) or vector(0)', "conteneurs")],
                desc="Conteneurs (re)démarrés récemment : mise à jour, arrêt inattendu ou redémarrage en boucle (orange dès 1, rouge dès 5).",
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}], unit="none"), 6, 4)
@@ -674,7 +674,7 @@ def queues() -> dict:
     b.add(stat("Conteneurs des workers", [target(f'count by (pod) (container_start_time_seconds{{{NS}, pod=~"indexer|transcoder|transcoder-extra|search-sync|ingest"}})',
                                                 "{{pod}}")], steps=RED_GREEN, color="value"), 12, 4)
     b.add(stat("Places FFmpeg réservées (Docker)", [target(f'max(mam_ffmpeg_slots_active{{{NS}}})', "places")], color="value",
-               desc="Limite globale des conteneurs FFmpeg dédiés (8 au plus, tous workers et nœuds). Chaque fil du transcoder "
+               desc="Limite globale des conteneurs FFmpeg dédiés (12 au plus, tous workers et nœuds). Chaque fil du transcoder "
                     "réserve sa place avant de prendre une tâche : les fils en attente de tâche sont comptés."), 12, 4)
     return b.build()
 
@@ -694,7 +694,7 @@ def video() -> dict:
         target(f'histogram_quantile(0.95, sum by (le, kind) (rate(mam_ffmpeg_job_duration_seconds_bucket{{{NS}}}[30m])))', "p95 {{kind}}", "B")], "s"), 12, 8)
     b.add(ts("Jobs en cours", [target(f'sum by (kind) (mam_ffmpeg_jobs_running{{{NS}}})', "{{kind}}")], "short", stack=True,
              links=service_links()), 12, 8)
-    b.add(ts("Conteneurs FFmpeg dédiés actifs (8 au plus)", [
+    b.add(ts("Conteneurs FFmpeg dédiés actifs (12 au plus)", [
         target(f'count(container_start_time_seconds{{{NS}, pod="ffmpeg-job"}}) or vector(0)', "actifs", "A"),
         target(f'max(mam_ffmpeg_slots_active{{{NS}}})', "places réservées", "B")], "short",
         desc="Conteneurs de transcodage vus par cAdvisor, et places de la limite globale réservées par les workers "

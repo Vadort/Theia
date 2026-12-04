@@ -328,7 +328,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Conteneurs FFmpeg dédiés actifs (8 au plus)",
+      "title": "Conteneurs FFmpeg dédiés actifs (12 au plus)",
       "description": "Conteneurs de transcodage vus par cAdvisor, et places de la limite globale réservées par les workers (y compris les fils en attente de tâche).",
       "datasource": {
         "type": "prometheus",

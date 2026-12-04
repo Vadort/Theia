@@ -11,7 +11,7 @@
 #                            (défaut 0.0.0.0 : réseau local, http://IP:PORT ; 127.0.0.1 : tunnel SSH)
 #   --storage-root CHEMIN    dossier de l'hôte où les stockages SMB/NFS sont montés (défaut /srv/mam/storages)
 #   --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
-#   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 8 (défaut 4 ; 8 avec plusieurs --worker),
+#   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 12 (défaut 4 ; 12 avec plusieurs --worker),
 #                            pour tout le cluster en Swarm
 #   --profile NOM            réglages de capacité : standard (défauts) ou station (poste puissant, ex. 12 cœurs et
 #                            32 Go ou plus : API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g,
@@ -51,7 +51,7 @@
 #                            option, le script le propose en interactif ; avec --yes, il reste en Compose.
 #   --worker [USER@]HÔTE     Swarm avec workers (implique --swarm ; répétable, ou liste A,B : 4 au plus) : ce serveur
 #                            devient le manager (PostgreSQL, Redis, MinIO, Elasticsearch, supervision, API, indexer),
-#                            chaque HÔTE un worker FFmpeg (ses conteneurs FFmpeg y sont créés ; 8 au plus pour tout le
+#                            chaque HÔTE un worker FFmpeg (ses conteneurs FFmpeg y sont créés ; 12 au plus pour tout le
 #                            cluster), le PREMIER porte aussi l'ingest SRT (ports UDP publiés sur lui). Le script
 #                            initialise le cluster si besoin (après accord), fait rejoindre les workers par SSH (clé
 #                            requise : ssh-copy-id), pose les étiquettes, copie les images (docker save | ssh docker
@@ -212,7 +212,7 @@ check_size --pg-memory "$PG_MEMORY_OPT" 256 131072
 check_size --minio-memory "$MINIO_MEMORY_OPT" 256 65536
 [ -z "$API_WORKERS_OPT" ] || { [[ "$API_WORKERS_OPT" =~ ^[0-9]{1,2}$ ]] && [ "$API_WORKERS_OPT" -ge 1 ] && [ "$API_WORKERS_OPT" -le 16 ]; } \
   || die "--api-workers : 1 à 16"
-[ -z "$FFMPEG_MAX" ] || { [[ "$FFMPEG_MAX" =~ ^[1-8]$ ]] || die "--ffmpeg-max : 1 à 8 (limite absolue : 8 conteneurs)"; }
+[ -z "$FFMPEG_MAX" ] || { [[ "$FFMPEG_MAX" =~ ^([1-9]|1[0-2])$ ]] || die "--ffmpeg-max : 1 à 12 (limite absolue : 12 conteneurs)"; }
 # CPU par conteneur FFmpeg : auto, ou 0.5 à 16 par pas de 0,5.
 valid_cpus() { [ "$1" = auto ] || { [[ "$1" =~ ^([0-9]{1,2})(\.[05])?$ ]] && awk -v v="$1" 'BEGIN{exit !(v >= 0.5 && v <= 16)}'; }; }
 [ -z "$FFMPEG_CPUS_OPT" ] || valid_cpus "$FFMPEG_CPUS_OPT" || die "--ffmpeg-cpus : auto, ou 0.5 à 16 par pas de 0,5 (ex. 1.5)"
@@ -221,17 +221,17 @@ ffmpeg_cpus_auto() { awk -v c="$CPUS" -v n="$1" 'BEGIN{v=int(c/n*2)/2; if(v<1)v=
 [ -z "$REPLICAS_OPT" ] || [[ "$REPLICAS_OPT" =~ ^[1-8]$ ]] || die "--replicas : 1 à 8"
 [ -z "$WORKER_REPLICAS_OPT" ] || [[ "$WORKER_REPLICAS_OPT" =~ ^[1-4]$ ]] || die "--worker-replicas : 1 à 4"
 if [ ${#WORKERS[@]} -gt 0 ]; then
-  # Plusieurs workers FFmpeg : la limite de 8 conteneurs vaut pour tout le cluster ; au-delà de 4 workers, chacun
-  # n'aurait plus que 2 places au mieux (non testé, refusé).
-  [ ${#WORKERS[@]} -le 4 ] || die "--worker : 4 workers au plus (limite de 8 conteneurs FFmpeg pour tout le cluster)"
+  # Plusieurs workers FFmpeg : la limite de 12 conteneurs vaut pour tout le cluster ; au-delà de 4 workers, chacun
+  # n'aurait plus que 3 places au mieux (non testé, refusé).
+  [ ${#WORKERS[@]} -le 4 ] || die "--worker : 4 workers au plus (limite de 12 conteneurs FFmpeg pour tout le cluster)"
   for _w in "${WORKERS[@]}"; do
     [[ "$_w" =~ ^([A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}$ ]] || die "--worker : USER@HÔTE ou HÔTE attendu (ex. mam@192.168.1.83), reçu « $_w »"
   done
   [ "$(printf '%s\n' "${WORKERS[@]}" | sort -u | wc -l)" = ${#WORKERS[@]} ] || die "--worker : même worker indiqué deux fois"
   [ "$MODE_OPT" != compose ] || die "--worker exige le mode Swarm : incompatible avec --compose"
   MODE_OPT=swarm
-  # Plusieurs workers : but = plus de transcodages en parallèle → limite du cluster à 8 sauf --ffmpeg-max.
-  [ ${#WORKERS[@]} -lt 2 ] || FFMPEG_MAX=${FFMPEG_MAX:-8}
+  # Plusieurs workers : but = plus de transcodages en parallèle → limite du cluster à 12 sauf --ffmpeg-max.
+  [ ${#WORKERS[@]} -lt 2 ] || FFMPEG_MAX=${FFMPEG_MAX:-12}
   WORKER_OPT=${WORKERS[0]}          # premier worker : ingest SRT (ports publiés, adresse annoncée), FFmpeg
 fi
 SSH_BIN=${MAM_SSH:-ssh}
@@ -308,7 +308,7 @@ file_set() {   # file_set FICHIER CLÉ VALEUR : remplace ou ajoute (valeur valid
 CAPACITY=(
   "API_WORKERS|API_WORKERS_OPT|processus de l'API, 1 à 16 (~400 Mo chacun)|2"
   "API_MEMORY|API_MEMORY_OPT|limite mémoire de l'API, ex. 1g ou 2g (auto : 512 Mo par processus, 1 Go au moins)|auto"
-  "FFMPEG_MAX_CONTAINERS|FFMPEG_MAX|conteneurs FFmpeg simultanés, 1 à 8 (8 : limite absolue)|4"
+  "FFMPEG_MAX_CONTAINERS|FFMPEG_MAX|conteneurs FFmpeg simultanés, 1 à 12 (12 : limite absolue)|4"
 )
 capacity_current() {   # valeur en place : .env (Compose), sinon réglages du cluster (Swarm), sinon défaut
   local f v
@@ -321,7 +321,7 @@ capacity_ok() {   # capacity_ok CLÉ VALEUR
   case $1 in
     API_WORKERS) [[ "$2" =~ ^([1-9]|1[0-6])$ ]] ;;
     API_MEMORY) [ "$2" = auto ] || { local mb; mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 65536 ]; } ;;
-    FFMPEG_MAX_CONTAINERS) [[ "$2" =~ ^[1-8]$ ]] ;;
+    FFMPEG_MAX_CONTAINERS) [[ "$2" =~ ^([1-9]|1[0-2])$ ]] ;;
   esac
 }
 # Au lancement (terminal, sans --yes ni --check) : réglages courants affichés, modification proposée (Entrée : inchangé).

@@ -12,7 +12,7 @@
 #                   jamais en concurrence de CPU avec FFmpeg quand ils sont sur un autre nœud que « media ».
 #   mam.media=true  transcoder + lanceur FFmpeg (et les conteneurs FFmpeg de ses jobs) : un couple PAR nœud media,
 #                   joint par un socket Unix local (volume de travail local au nœud). Plusieurs nœuds media possibles :
-#                   limite de 8 conteneurs pour tout le cluster (Redis), plus celle des ressources de chaque nœud.
+#                   limite de 12 conteneurs pour tout le cluster (Redis), plus celle des ressources de chaque nœud.
 #   mam.ingest=true ingest SRT (ports publiés sur ce nœud, enregistrements en cours) et proxys en direct : UN nœud,
 #                   qui porte aussi mam.media.
 # Les montages SMB/NFS sont faits sur chaque nœud app et media par un service de montage propre au nœud
@@ -232,7 +232,7 @@ services:
 
   # Worker FFmpeg : chaque job (vignette, proxy, pivot, proxy en direct) s'exécute dans un conteneur dédié créé par
   # le ffmpeg-launcher du MÊME nœud, joint par son socket Unix (volume local `launchersock`) : jamais celui d'un autre
-  # nœud. Limite : 8 conteneurs pour tout le cluster, et sur chaque nœud ce que ses ressources permettent (Redis).
+  # nœud. Limite : 12 conteneurs pour tout le cluster, et sur chaque nœud ce que ses ressources permettent (Redis).
   # « transcoder » tourne sur le nœud de l'ingest (seul à lire les proxys en direct : l'enregistrement en cours n'existe
   # que là) ; « transcoder-extra », un par autre nœud media, traite vignettes, proxys, pivots et envois.
   transcoder: &transcoder
@@ -293,7 +293,7 @@ services:
       FFMPEG_JOB_IMAGE: ${MAM_IMAGE_MEDIA}
       FFMPEG_WORK_VOLUME: mam-ffmpeg-work
       FFMPEG_INPUT_VOLUME: mam_ingestwork
-      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-4}             # jamais plus de 8, quoi qu'on indique
+      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-4}             # jamais plus de 12, quoi qu'on indique
       FFMPEG_CONTAINER_CPUS: ${FFMPEG_CONTAINER_CPUS:-1}
       FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}
       FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}

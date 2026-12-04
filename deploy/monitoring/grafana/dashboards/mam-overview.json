@@ -279,7 +279,7 @@
     {
       "type": "stat",
       "title": "Conteneurs en marche",
-      "description": "Conteneurs de la pile vus par cAdvisor ; jobs FFmpeg : conteneurs de transcodage dédiés (8 au plus).",
+      "description": "Conteneurs de la pile vus par cAdvisor ; jobs FFmpeg : conteneurs de transcodage dédiés (12 au plus).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

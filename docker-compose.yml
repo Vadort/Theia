@@ -156,7 +156,7 @@ services:
       LAUNCHER_TOKEN: ${LAUNCHER_TOKEN:?LAUNCHER_TOKEN manquant dans .env}
       FFMPEG_JOB_IMAGE: ${FFMPEG_JOB_IMAGE:-mam-transcoder:latest}   # image construite pour le service transcoder
       FFMPEG_WORK_VOLUME: mam-ffmpeg-work
-      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-4}             # jamais plus de 8, quoi qu'on indique
+      FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-4}             # jamais plus de 12, quoi qu'on indique
       FFMPEG_CONTAINER_CPUS: ${FFMPEG_CONTAINER_CPUS:-1}
       FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}
       FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}

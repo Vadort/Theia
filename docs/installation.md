@@ -60,7 +60,7 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
                              ▲            ▲             ▲                  ▲
    indexer (ffprobe, scans des stockages, surveillance)  search-sync (PostgreSQL → ES)
    transcoder (vignettes, proxys H.264, pivots, envois Send to) ──▶ ffmpeg-launcher ──socket──▶ conteneurs FFmpeg
-   ingest (réception SRT en UDP ; flux MXL en mémoire partagée)        (un par job, 8 au plus, supprimés à la fin)
+   ingest (réception SRT en UDP ; flux MXL en mémoire partagée)        (un par job, 12 au plus, supprimés à la fin)
    storage-mounter (montages SMB/NFS sous STORAGE_HOST_ROOT, seul service privilégié)
    api et indexer ──LDAPS/StartTLS──▶ annuaire AD/LDAP (facultatif : connexion et synchronisation des comptes)
 ```
@@ -114,7 +114,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--consoles-bind ADRESSE` | `0.0.0.0` | écoute de Grafana (3000 : métriques, logs, traces), console authentifiée (`CONSOLES_BIND`) ; `127.0.0.1` = tunnel SSH |
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
-| `--ffmpeg-max N` | `4` (`8` avec plusieurs `--worker`) | conteneurs FFmpeg simultanés, 1 à 8 (`FFMPEG_MAX_CONTAINERS`) ; en Swarm, pour tout le cluster |
+| `--ffmpeg-max N` | `4` (`12` avec plusieurs `--worker`) | conteneurs FFmpeg simultanés, 1 à 12 (`FFMPEG_MAX_CONTAINERS`) ; en Swarm, pour tout le cluster |
 | `--profile NOM` | — | réglages de capacité : `standard` (défauts ci-dessous) ou `station` (poste puissant, ex. 12 cœurs / 32 Go ou plus : API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g, MinIO 2g, API 2g) ; chaque option explicite l'emporte |
 | `--api-workers N` | `2` | processus de l'API, 1 à 16 (`API_WORKERS`) ; sans `--api-memory`, limite mémoire de l'API = 512 Mo par processus (1 Go au moins) |
 | `--api-memory TAILLE` | `1g` | limite mémoire de l'API (`API_MEMORY`), ex. `2g` |
@@ -122,7 +122,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--pg-memory TAILLE` | `512m` | limite mémoire de PostgreSQL (`POSTGRES_MEMORY`) ; cache réglé en conséquence : `shared_buffers` = 1/4, `effective_cache_size` = 3/4 |
 | `--minio-memory TAILLE` | `768m` | limite mémoire de MinIO (`MINIO_MEMORY`) |
 | `--swarm` | proposé si un cluster Swarm est détecté | installe Theia en **mode Docker Swarm avec réplicas** (nœud manager) : étiquettes de placement (nœud unique : automatiques), `deploy/swarm/mam.env`, réglages du cluster dans `deploy/swarm/local.override.env` (non versionné), images, secrets Swarm (repris du `.env` d'une installation Compose existante), déploiement, montage SMB/NFS, vérification. Sans `--swarm` : question en interactif ; avec `--yes`, reste en Compose (jamais de bascule silencieuse). Refusé si la pile Compose tourne encore (migration : docs/deployment.md, chapitre 6). Ingest MXL non pris en charge en Swarm |
-| `--worker [USER@]HÔTE` | — | **Swarm avec workers** (implique `--swarm` ; répétable ou liste `A,B`, 4 au plus) : ce serveur devient le manager (PostgreSQL, Redis, MinIO, Elasticsearch, supervision, **API, indexation**), chaque HÔTE un worker FFmpeg (**chaque conteneur FFmpeg est créé sur un worker** ; 8 au plus pour tout le cluster, et par worker selon ses ressources), le **premier** porte aussi l'ingest SRT. Le script crée le cluster s'il n'existe pas (après accord), fait rejoindre chaque worker par SSH (**clé requise** : `ssh-copy-id USER@HÔTE` ; jeton d'adhésion transmis par l'entrée standard puis renouvelé), pose les étiquettes (`data`,`app` / `media` / `ingest`), règle la capacité FFmpeg (limite du cluster 8 par défaut avec plusieurs workers ; CPU par conteneur sur le plus petit worker), copie les images (`docker save \| ssh docker load`, sans registre), crée le dossier des montages sur chaque nœud, déploie, puis démarre **un service de montage SMB/NFS sur chaque nœud** (un stockage ajouté dans l'interface est monté sur tous). Adresse SRT annoncée : celle du premier worker. Pare-feu jamais modifié : **2377/tcp, 7946/tcp+udp, 4789/udp** entre les nœuds. Détails : [deployment.md](deployment.md#manager-et-workers) |
+| `--worker [USER@]HÔTE` | — | **Swarm avec workers** (implique `--swarm` ; répétable ou liste `A,B`, 4 au plus) : ce serveur devient le manager (PostgreSQL, Redis, MinIO, Elasticsearch, supervision, **API, indexation**), chaque HÔTE un worker FFmpeg (**chaque conteneur FFmpeg est créé sur un worker** ; 12 au plus pour tout le cluster, et par worker selon ses ressources), le **premier** porte aussi l'ingest SRT. Le script crée le cluster s'il n'existe pas (après accord), fait rejoindre chaque worker par SSH (**clé requise** : `ssh-copy-id USER@HÔTE` ; jeton d'adhésion transmis par l'entrée standard puis renouvelé), pose les étiquettes (`data`,`app` / `media` / `ingest`), règle la capacité FFmpeg (limite du cluster 8 par défaut avec plusieurs workers ; CPU par conteneur sur le plus petit worker), copie les images (`docker save \| ssh docker load`, sans registre), crée le dossier des montages sur chaque nœud, déploie, puis démarre **un service de montage SMB/NFS sur chaque nœud** (un stockage ajouté dans l'interface est monté sur tous). Adresse SRT annoncée : celle du premier worker. Pare-feu jamais modifié : **2377/tcp, 7946/tcp+udp, 4789/udp** entre les nœuds. Détails : [deployment.md](deployment.md#manager-et-workers) |
 | `--compose` | — | reste en Compose même si un cluster Swarm est détecté |
 | `--replicas N` | `2` | Swarm : réplicas de l'API (1 à 8), répartis par le maillage de routage ; chacun avec `--api-workers` processus |
 | `--worker-replicas N` | `1` | Swarm : réplicas de l'indexer et du transcoder (1 à 4) ; la limite des conteneurs FFmpeg reste globale |
@@ -154,7 +154,7 @@ Le script écrit lui-même les réglages : **aucune édition à la main** de `.e
 - **Au lancement** (terminal, sans `--yes` ni `--check`) : un avertissement demande d'abord de confirmer que la
   configuration est correcte (un `.env` existant est conservé et appliqué tel quel) ; « non » arrête le script sans
   rien modifier. Il affiche ensuite les réglages courants — capacité (`API_WORKERS`, `API_MEMORY` : `auto` = 512 Mo
-  par processus, 1 Go au moins ; `FFMPEG_MAX_CONTAINERS`, 8 au plus), rétention des logs, du journal d'audit, des
+  par processus, 1 Go au moins ; `FFMPEG_MAX_CONTAINERS`, 12 au plus), rétention des logs, du journal d'audit, des
   jobs et des métriques, hauteur des proxys — et propose de les modifier, question par question (Entrée : valeur
   inchangée ; valeur vérifiée, redemandée si invalide). Une capacité déjà donnée par option (`--api-workers`,
   `--api-memory`, `--ffmpeg-max`, `--profile`) est affichée « (option) » et n'est pas redemandée.
@@ -321,7 +321,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `MAX_UPLOAD_BYTES` | 500 Mo | taille maximale d'un import par l'interface |
 | `SESSION_TTL_SECONDS`, `SESSION_IDLE_SECONDS` | 12 h, 1 h | sessions |
 | `PASSWORD_MIN_LENGTH` | 12 | mots de passe |
-| `FFMPEG_MAX_CONTAINERS` | 4 | conteneurs FFmpeg simultanés (**8 au maximum**, une valeur supérieure est ramenée à 8) |
+| `FFMPEG_MAX_CONTAINERS` | 4 | conteneurs FFmpeg simultanés (**12 au maximum**, une valeur supérieure est ramenée à 12) |
 | `FFMPEG_LIVE_MAX` | 0 | places au plus pour les proxys en direct des ingests (0 : limite − 1 ; jamais toutes les places, il en reste toujours une pour les vignettes et proxys) |
 | `API_WORKERS` | 2 | processus de l'API (uvicorn) ; métriques Prometheus agrégées entre processus. 3 sur un serveur à 6 vCPU très sollicité |
 | `API_MEMORY` / `POSTGRES_MEMORY` / `MINIO_MEMORY` / `REDIS_MEMORY` | 1g / 512m / 768m / 384m | limites mémoire (test de charge : 401, 70, 373 et 4 Mio au plus) ; `API_MEMORY` à augmenter avec `API_WORKERS` (~400 Mio par processus) |
@@ -406,7 +406,7 @@ docker compose ps                          # état et santé
 docker compose logs -f api transcoder      # logs (JSON) d'un ou plusieurs services
 curl -s http://127.0.0.1:8000/health       # vivant
 curl -s http://127.0.0.1:8000/ready        # dépendances prêtes (base, Redis, stockage objet)
-docker ps --filter label=mam.ffmpeg-job    # conteneurs FFmpeg de jobs en cours (8 au plus)
+docker ps --filter label=mam.ffmpeg-job    # conteneurs FFmpeg de jobs en cours (12 au plus)
 
 docker compose exec api python -m mam.cli reconcile             # remettre en file les éléments bloqués
 docker compose exec api python -m mam.cli reindex               # reconstruire l'index de recherche
@@ -498,7 +498,7 @@ Détails : [« Surveillance (watch folder) »](ingest.md#surveillance-watch-fold
 | Format pivot | automatique (option) ou « Générer le pivot » | profil de **Paramètres** : `mxf_xdcam_hd422` (défaut), `mxf_dnxhr_hq`, `mov_prores_422`, `none` |
 | Send to | fiche du média | voir § 11 |
 
-- **Limite globale : 8 conteneurs FFmpeg actifs au maximum**, tous workers confondus (places dans Redis).
+- **Limite globale : 12 conteneurs FFmpeg actifs au maximum**, tous workers confondus (places dans Redis).
   - `FFMPEG_MAX_CONTAINERS` la réduit.
   - Le lanceur la plafonne aussi selon le CPU et la mémoire du serveur. La valeur retenue est journalisée au
     démarrage (`launcher_ready`).
@@ -518,7 +518,7 @@ Détails : [« Surveillance (watch folder) »](ingest.md#surveillance-watch-fold
   (API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g, MinIO 2g), à ajuster par option
   (ex. `--profile station --ffmpeg-max 8`). Le script compare la somme des limites à la mémoire de la machine et
   prévient en cas de dépassement. Valider ensuite avec le test de charge (`scripts/loadtest/`).
-- **Plus de débit** : augmenter `FFMPEG_MAX_CONTAINERS` (≤ 8) et `FFMPEG_CONTAINER_CPUS`, dans la limite du
+- **Plus de débit** : augmenter `FFMPEG_MAX_CONTAINERS` (≤ 12) et `FFMPEG_CONTAINER_CPUS`, dans la limite du
   serveur. `docker compose up -d --scale transcoder=N` ne dépasse jamais la limite globale.
 
 Détails : [« Jobs FFmpeg en conteneurs dédiés »](media-processing.md#jobs-ffmpeg-en-conteneurs-dédiés) et

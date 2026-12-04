@@ -39,7 +39,7 @@ d'exploitation `scripts/swarm.sh`.
                       │ transcoder-extra  ffmpeg-launcher        (socket Unix local)│
                       │ conteneurs FFmpeg dédiés · storage-mounter SECONDAIRE       │
                       └────────────────────────────────────────────────────────────┘
-   conteneurs FFmpeg : 8 au plus pour TOUT le cluster (Redis), et par nœud selon ses ressources
+   conteneurs FFmpeg : 12 au plus pour TOUT le cluster (Redis), et par nœud selon ses ressources
    tous les nœuds : cadvisor, node-exporter, alloy (mode global)
    placement libre : jaeger, exporters ; loki : nœud fixe (MAM_LOKI_NODE, défaut un manager)
 ```
@@ -48,10 +48,10 @@ Configurations prises en charge : **un seul serveur** portant les quatre étique
 ou **un manager** (`data`, `app`) **et 1 à 4 workers** (`media` ; le premier aussi `ingest`) (`scripts/install.sh
 --swarm --worker A [--worker B…]`, chapitre « Manager et workers » ci-dessous). Pourquoi cette répartition : l'API et l'indexer sont
 interactifs ou légers et interrogent PostgreSQL et Elasticsearch à chaque requête — sur le manager, ils n'entrent
-jamais en concurrence de CPU avec les transcodages (l'interface reste fluide avec 8 conteneurs FFmpeg actifs) et
+jamais en concurrence de CPU avec les transcodages (l'interface reste fluide avec 12 conteneurs FFmpeg actifs) et
 leurs échanges avec la base restent locaux ; les workers ne font que le travail lourd (FFmpeg) et la réception des
 flux, et peuvent être saturés sans effet sur l'interface. Plusieurs workers : plus de transcodages en parallèle
-(jusqu'à 8 dans le cluster, contre ce que permet un seul worker), sans stockage partagé ni passage par S3.
+(jusqu'à 12 dans le cluster, contre ce que permet un seul worker), sans stockage partagé ni passage par S3.
 
 | Service | Image | Placement | Volumes | Exposition | Réplicas |
 |---|---|---|---|---|---|
@@ -126,10 +126,10 @@ Conséquences :
   et `FFMPEG_CONTAINER_PIDS`, seul le sous-dossier du job monté.
 - **Supprimé à la fin** du job (succès, échec ou délai dépassé), au redémarrage du lanceur et par un nettoyeur
   périodique ; le statut et les logs du job restent dans PostgreSQL et Elasticsearch.
-- **8 au maximum, toujours** : limite globale dans Redis (baux renouvelés), partagée par tous les workers, nœuds et
+- **12 au maximum, toujours** : limite globale dans Redis (baux renouvelés), partagée par tous les workers, nœuds et
   réplicas ; `FFMPEG_MAX_CONTAINERS` peut la réduire, jamais la dépasser. Les jobs en trop attendent dans la file.
 - **Limite par nœud** (plusieurs workers) : chaque transcoder connaît son nœud (`MAM_NODE={{.Node.Hostname}}`) ; une
-  place n'est accordée que si le cluster (≤ 8) **et** le nœud (limite effective calculée par son lanceur : 80 % de sa
+  place n'est accordée que si le cluster (≤ 12) **et** le nœud (limite effective calculée par son lanceur : 80 % de sa
   mémoire, ses CPU) le permettent, dans le même script Redis. Un petit worker ne prend donc jamais plus que ce qu'il
   peut porter ; un worker arrêté rend ses places à l'expiration de ses baux (60 s).
 - Pourquoi pas un service Swarm par job : la création d'un service par job (mode `replicated-job`) ajoute
@@ -138,7 +138,7 @@ Conséquences :
 - Dimensionnement : `FFMPEG_MAX_CONTAINERS × FFMPEG_CONTAINER_CPUS/MEMORY` doit tenir sur le nœud media en plus
   du transcoder et de l'ingest (le lanceur borne aussi la limite effective à 80 % de la mémoire et 100 % des CPU
   du nœud). Avec `--worker`, `FFMPEG_CONTAINER_CPUS` (auto) est calculé sur le plus petit worker et sur sa part
-  des places (2 workers, limite 8 : 4 places chacun) ; plusieurs workers : `FFMPEG_MAX_CONTAINERS=8` par défaut.
+  des places (2 workers, limite 12 : 6 places chacun) ; plusieurs workers : `FFMPEG_MAX_CONTAINERS=12` par défaut.
 
 ## 4. Prérequis et initialisation du cluster
 
@@ -175,11 +175,11 @@ sudo -E scripts/install.sh --swarm --worker mam@192.168.1.83 --worker mam@192.16
 | Prérequis | SSH par clé vers chaque worker (`BatchMode` : jamais de mot de passe demandé), Docker et `docker compose` utilisables par cet utilisateur sur chaque worker, même architecture CPU que le manager ; 4 workers au plus |
 | Cluster | `docker swarm init` sur ce serveur s'il n'est dans aucun cluster (**après accord**, ou `--yes`) ; vérifie que chaque worker joint `IP_MANAGER:2377` ; le fait rejoindre (`docker swarm join`, jeton passé par l'entrée standard de ssh, puis **renouvelé** : `join-token --rotate`) ; refuse un worker membre d'un autre cluster |
 | Placement | manager : `mam.data`, `mam.app` ; chaque worker : `mam.media` ; **le premier** aussi `mam.ingest`. Si le manager portait `mam.media`/`mam.ingest` (installation à un nœud existante), confirmation avant d'y retirer FFmpeg et l'ingest : un enregistrement SRT en cours serait interrompu, les jobs FFmpeg en cours sont repris par la file. Installation antérieure sans `mam.ingest` : ajoutée seule à l'unique nœud media (placement inchangé) |
-| Capacité | `FFMPEG_MAX_CONTAINERS` : limite du **cluster** (8 par défaut avec plusieurs workers, 4 sinon, `--ffmpeg-max`) ; `FFMPEG_CONTAINER_CPUS` (auto) : CPU du plus petit worker ÷ sa part des places ; `MAM_WORKERS` mémorisé dans `deploy/swarm/local.override.env` |
+| Capacité | `FFMPEG_MAX_CONTAINERS` : limite du **cluster** (12 par défaut avec plusieurs workers, 4 sinon, `--ffmpeg-max`) ; `FFMPEG_CONTAINER_CPUS` (auto) : CPU du plus petit worker ÷ sa part des places ; `MAM_WORKERS` mémorisé dans `deploy/swarm/local.override.env` |
 | Images | `build` sur le manager, copie sur chaque worker (3 images) |
 | Montages | dossier `MAM_STORAGE_ROOT` créé sur chaque nœud avant le déploiement (Swarm refuse un service dont la source d'un montage n'existe pas) ; après le déploiement, storage-mounter **principal** sur le manager et **secondaire** sur chaque worker (`scripts/swarm.sh worker-mounter`, rôle d'après ses étiquettes : `media` ou `media,ingest`) : fichier Compose et secrets copiés dans `~/.mam-node/` du worker (dossier 0700, fichiers 0600, contenu par l'entrée standard de ssh) |
 | SRT | ports publiés sur le premier worker ; `INGEST_PUBLIC_HOST` de `mam.env` = son adresse (sauf valeur déjà renseignée ou `--public-host`) |
-| Vérification | `scripts/swarm.sh verify` : réplicas (services globaux compris), `/ready`, conteneurs FFmpeg ≤ 8 **sur l'ensemble des nœuds**, service de montage de chaque worker sain |
+| Vérification | `scripts/swarm.sh verify` : réplicas (services globaux compris), `/ready`, conteneurs FFmpeg ≤ 12 **sur l'ensemble des nœuds**, service de montage de chaque worker sain |
 
 **Pare-feu** (jamais modifié par le script) : entre tous les nœuds, **2377/tcp, 7946/tcp+udp, 4789/udp** ; le
 script s'arrête avec ce message si 2377 n'est pas joignable. Accès des utilisateurs : `http://IP_D_UN_NŒUD:8000`
@@ -228,7 +228,7 @@ sudo -E scripts/swarm.sh mounter                                # sur le manager
 sudo -E scripts/swarm.sh worker-mounter mam@192.168.1.83        # avec workers : montage SMB/NFS sur chacun
 scripts/swarm.sh setup                                          # compte de supervision Elasticsearch, rôle PostgreSQL
                                                                 # pg_monitor ; retire les anciens comptes Kibana/Filebeat
-scripts/swarm.sh verify http://<IP_DU_NŒUD>:8000                # réplicas, /ready, conteneurs FFmpeg ≤ 8
+scripts/swarm.sh verify http://<IP_DU_NŒUD>:8000                # réplicas, /ready, conteneurs FFmpeg ≤ 12
 ```
 
 Puis ouvrir `http://<IP_DU_NŒUD>:8000/` (local) ou `https://MAM_HOST/` (prod) et **créer immédiatement le premier
@@ -366,9 +366,9 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
 docker service scale mam_api=3 mam_indexer=2 mam_transcoder=3     # api/indexer : nœud app ; transcoder : nœud d'ingest
 ```
 
-- Transcoder : plus de réplicas = plus de fils demandeurs, mais **jamais plus de 8** conteneurs FFmpeg au total ;
-  augmenter `FFMPEG_MAX_CONTAINERS` (≤ 8 pour tout le cluster) et les ressources des workers, ou **ajouter un worker**
-  (« Manager et workers ») : les 8 places se répartissent alors entre plusieurs machines.
+- Transcoder : plus de réplicas = plus de fils demandeurs, mais **jamais plus de 12** conteneurs FFmpeg au total ;
+  augmenter `FFMPEG_MAX_CONTAINERS` (≤ 12 pour tout le cluster) et les ressources des workers, ou **ajouter un worker**
+  (« Manager et workers ») : les 12 places se répartissent alors entre plusieurs machines.
 - Ressources : variables `*_CPUS` / `*_MEMORY` de `deploy/swarm/<env>.env` (limites `deploy.resources`).
 - Pas de mise à l'échelle automatique dans Swarm : mise à l'échelle manuelle ou par script.
 
@@ -404,7 +404,7 @@ puis `docker swarm leave --force`.
 | transcoder : « lanceur de conteneurs FFmpeg injoignable » | lanceur absent du nœud, ou socket `launchersock` non partagé | `docker service ps mam_ffmpeg-launcher` (un par nœud media) ; `docker volume inspect mam_launchersock` sur le nœud |
 | api redémarre en boucle au premier démarrage | base pas encore prête | normal quelques secondes ; sinon `docker service logs mam_api` |
 | stockage SMB/NFS en erreur | storage-mounter absent ou hors du réseau | `scripts/swarm.sh mounter` (manager), `worker-mounter` (worker) ; `docker logs mam-storage-mounter-1` sur le nœud |
-| jobs FFmpeg en attente | 8 conteneurs actifs ou ressources du nœud | tableau « FFmpeg » de Grafana ; `docker ps --filter label=mam.ffmpeg-job` |
+| jobs FFmpeg en attente | 12 conteneurs actifs ou ressources du nœud | tableau « FFmpeg » de Grafana ; `docker ps --filter label=mam.ffmpeg-job` |
 | Grafana sans métriques Elasticsearch / PostgreSQL | `setup` non lancé | `scripts/swarm.sh setup` |
 | Grafana sans logs | Alloy absent d'un nœud, ou Loki arrêté | `docker service ps mam_alloy mam_loki` |
 
@@ -439,7 +439,7 @@ overlay multi-nœuds, reprise des volumes Compose). Premier essai recommandé su
 | Compétences requises | Docker | Nomad + Consul (+ Vault) |
 
 **Recommandation : Docker Swarm.** Theia tient sur un à trois nœuds, dont les services à fichiers sont de toute
-façon liés au nœud média ; la limite de 8 transcodages est déjà appliquée par Redis et le lanceur, sans
+façon liés au nœud média ; la limite de 12 transcodages est déjà appliquée par Redis et le lanceur, sans
 ordonnanceur de batch. Swarm réutilise les fichiers Compose, les images et les compétences existantes et ajoute
 ce qui manquait (secrets, configs immuables, mises à jour progressives avec retour arrière, placement, redémarrage)
 pour une complexité opérationnelle minimale. Nomad deviendrait pertinent si le transcodage devait s'étaler sur

@@ -2,7 +2,7 @@
 
 Pendant la réception d'un flux SRT, l'enregistreur écrit le flux tel quel (MPEG-TS) dans
 `INGEST_WORK_ROOT/<enregistrement>/stream.ts`. Une tâche « live » prioritaire lance un job FFmpeg (conteneur
-dédié, une des 8 places au plus) qui suit ce fichier pendant qu'il grossit (`-follow 1`) et produit un HLS
+dédié, une des 12 places au plus) qui suit ce fichier pendant qu'il grossit (`-follow 1`) et produit un HLS
 à segments fMP4 de 2 s en **H.264 / AAC**, lisible dans le navigateur. Le transcoder envoie chaque segment
 terminé au stockage objet (`live/<enregistrement>/…`) et enregistre sa durée en base ; l'API sert la liste
 de lecture et les segments avec le contrôle des droits du dossier.
