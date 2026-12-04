@@ -74,8 +74,9 @@
 #                            écrit par le script dans .env (Compose) ou deploy/swarm/mam.env (Swarm), sans édition
 #                            à la main. Refusé pour un secret, une variable inconnue ou une variable qui a son option.
 #   --settings               affiche les réglages proposés (valeurs actuelles) et les variables acceptées par --set
-#                            Sans --yes, dans un terminal, le script affiche ces réglages au lancement et propose de
-#                            les modifier (Entrée : valeur inchangée).
+#                            Sans --yes, dans un terminal, le script demande d'abord de confirmer que la configuration
+#                            (.env existant) est correcte, puis affiche ces réglages et API_WORKERS, API_MEMORY,
+#                            FFMPEG_MAX_CONTAINERS, et propose de les modifier (Entrée : valeur inchangée).
 #   -y, --yes                pas de question (exécution automatisée)
 #   --check                  prérequis seulement
 #
@@ -116,6 +117,7 @@ PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMO
 MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 SETS=() SHOW_SETTINGS=0
+ENV_FILE=.env
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -301,15 +303,52 @@ file_set() {   # file_set FICHIER CLÉ VALEUR : remplace ou ajoute (valeur valid
   else cat "$f" >"$tmp"; printf '%s=%s\n' "$k" "$v" >>"$tmp"; fi
   mv "$tmp" "$f"
 }
-# Au lancement (terminal, sans --yes) : réglages courants affichés, modification proposée (Entrée : inchangé).
-ask_settings() {   # ask_settings FICHIER
-  local f=$1 s k re desc cur v
-  { [ "$YES" = 0 ] && [ -t 0 ]; } || return 0
-  info "réglages de l'application (modifiables ici, par --set CLÉ=VALEUR ou les options --*-retention, --proxy-height) :"
+# Capacité proposée au lancement : CLÉ|variable de l'option|description|défaut. Les réponses passent par les options
+# --api-workers, --api-memory et --ffmpeg-max (mêmes contrôles et calculs) ; une option déjà donnée n'est pas redemandée.
+CAPACITY=(
+  "API_WORKERS|API_WORKERS_OPT|processus de l'API, 1 à 16 (~400 Mo chacun)|2"
+  "API_MEMORY|API_MEMORY_OPT|limite mémoire de l'API, ex. 1g ou 2g (auto : 512 Mo par processus, 1 Go au moins)|auto"
+  "FFMPEG_MAX_CONTAINERS|FFMPEG_MAX|conteneurs FFmpeg simultanés, 1 à 8 (8 : limite absolue)|4"
+)
+capacity_current() {   # valeur en place : .env (Compose), sinon réglages du cluster (Swarm), sinon défaut
+  local f v
+  for f in "$ENV_FILE" deploy/swarm/local.override.env deploy/swarm/production.override.env; do
+    v=$(grep -m1 "^$1=" "$f" 2>/dev/null | cut -d= -f2- | tr -d '"') && [ -n "$v" ] && { printf '%s' "${v,,}"; return; }
+  done
+  printf '%s' "$2"
+}
+capacity_ok() {   # capacity_ok CLÉ VALEUR
+  case $1 in
+    API_WORKERS) [[ "$2" =~ ^([1-9]|1[0-6])$ ]] ;;
+    API_MEMORY) [ "$2" = auto ] || { local mb; mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 65536 ]; } ;;
+    FFMPEG_MAX_CONTAINERS) [[ "$2" =~ ^[1-8]$ ]] ;;
+  esac
+}
+# Au lancement (terminal, sans --yes ni --check) : réglages courants affichés, modification proposée (Entrée : inchangé).
+ask_settings() {
+  local f s k var desc def cur v re
+  { [ "$YES" = 0 ] && [ "$CHECK_ONLY" = 0 ] && [ -t 0 ]; } || return 0
+  f=$ENV_FILE; [ -f "$f" ] || [ ! -f deploy/swarm/mam.env ] || f=deploy/swarm/mam.env
+  printf '\n\033[1mRéglages\033[0m (modifiables ici, ou par options : --help, --settings)\n'
+  for s in "${CAPACITY[@]}"; do
+    IFS='|' read -r k var desc def <<< "$s"
+    if [ -n "${!var}" ]; then cur="${!var} (option)"; else cur=$(capacity_current "$k" "$def"); fi
+    printf '  ..      %-22s %-8s %s\n' "$k" "$cur" "$desc"
+  done
   for s in "${SETTINGS[@]}"; do
     k=${s%%|*}; printf '  ..      %-22s %-8s %s\n' "$k" "$(setting_value "$f" "$k")" "$(setting_field "$k" 3)"
   done
   confirm_soft "Modifier ces réglages ?" || return 0
+  for s in "${CAPACITY[@]}"; do
+    IFS='|' read -r k var desc def <<< "$s"
+    [ -z "${!var}" ] || continue
+    cur=$(capacity_current "$k" "$def")
+    while :; do
+      read -r -p "  ?     $k — $desc [$cur] : " v; v=${v:-$cur}; v=${v,,}
+      capacity_ok "$k" "$v" && break; printf '  ..    valeur invalide, recommencer (Entrée : %s)\n' "$cur"
+    done
+    [ "$v" = "$cur" ] || [ "$v" = auto ] || printf -v "$var" '%s' "$v"
+  done
   for s in "${SETTINGS[@]}"; do
     k=${s%%|*}; re=$(setting_field "$k" 2); desc=$(setting_field "$k" 3); cur=$(setting_value "$f" "$k")
     while :; do
@@ -338,6 +377,7 @@ if [ "$SHOW_SETTINGS" = 1 ]; then
   exit 0
 fi
 
+
 # Confirmation qui n'arrête pas l'installation : non interactif sans --yes → « non ».
 confirm_soft() { [ "$YES" = 1 ] && return 0; [ -t 0 ] || return 1; local r; read -r -p "  ?     $1 [o/N] " r; [[ "$r" =~ ^[oOyY] ]]; }
 
@@ -347,8 +387,26 @@ confirm() {  # confirm "question" → 0 si oui
   local r; read -r -p "  ?     $1 [o/N] " r; [[ "$r" =~ ^[oOyY] ]]
 }
 
+# Avertissement au lancement (terminal, sans --yes ni --check) : configuration à vérifier avant de continuer.
+if [ "$YES" = 0 ] && [ "$CHECK_ONLY" = 0 ] && [ -t 0 ]; then
+  printf '\n\033[33mATTENTION\033[0m  Vérifiez la configuration avant d'"'"'installer :\n'
+  if [ -f "$ENV_FILE" ]; then
+    printf '  - %s existe : ses valeurs (ports, ressources, rétentions, secrets…) sont conservées et appliquées ;\n' "$ENV_FILE"
+    printf '    le relire si besoin (scripts/install.sh --settings affiche les réglages principaux).\n'
+  else
+    printf '  - aucun %s : il sera créé depuis .env.example, avec des secrets aléatoires ;\n' "$ENV_FILE"
+  fi
+  printf '  - réglages proposés juste après, et options du script (scripts/install.sh --help) ;\n'
+  printf '  - secrets : jamais en option ; rotation décrite dans docs/installation.md, « Secrets ».\n'
+  if ! confirm_soft "La configuration est-elle correcte ? Continuer l'installation ?"; then
+    printf '\nInstallation annulée : rien n'"'"'a été modifié. Relancer après vérification.\n'; exit 0
+  fi
+fi
+ask_settings
+# Réponses de capacité : mêmes contrôles que les options.
+check_size --api-memory "$API_MEMORY_OPT" 256 65536
+
 # --- .env : lecture et écriture sans l'interpréter (valeurs avec espaces, ex. ES_JAVA_OPTS) ------------------
-ENV_FILE=.env
 env_get() { [ -f "$ENV_FILE" ] || return 0; grep -m1 "^$1=" "$ENV_FILE" | cut -d= -f2- || true; }
 env_has() { [ -f "$ENV_FILE" ] && grep -q "^$1=" "$ENV_FILE"; }
 env_del() {  # retire KEY de .env (migration)
@@ -640,7 +698,6 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   fi
   [ "${ingest:-0}" = 1 ] || die "$ingest nœuds étiquetés ingest : un seul attendu, porteur aussi de media (scripts/swarm.sh unlabel <NŒUD> ingest)"
   [ -f deploy/swarm/mam.env ] || { cp deploy/swarm/mam.env.example deploy/swarm/mam.env; ok "deploy/swarm/mam.env créé (réglages non secrets)"; }
-  ask_settings deploy/swarm/mam.env
   apply_settings deploy/swarm/mam.env
   # Workers : les ports SRT sont publiés sur le premier worker ; adresse affichée aux émetteurs = la sienne
   # (--public-host l'emporte ; une valeur déjà renseignée dans mam.env est conservée).
@@ -869,7 +926,6 @@ FILES+=:docker-compose.override.yml
 env_set COMPOSE_FILE "$FILES"
 ok "projet mam ; interface sur $(env_get MAM_API_BIND):$(env_get MAM_API_PORT) ; environnement $(env_get MAM_ENV) ; FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS) conteneurs"
 ok "fichiers Compose : $FILES"
-ask_settings "$ENV_FILE"
 apply_settings "$ENV_FILE"
 if [ -n "$MXL_SKIPPED" ]; then
   warn "MXL non activé pour cette exécution : $MXL_SKIPPED. Libérer de l'espace puis relancer le script (MXL sera activé), ou --no-mxl pour ne plus le proposer."

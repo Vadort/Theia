@@ -151,9 +151,13 @@ Options (validées ; aucune n'accepte de secret) :
 Le script écrit lui-même les réglages : **aucune édition à la main** de `.env` (Compose) ni de
 `deploy/swarm/mam.env` (Swarm) n'est nécessaire.
 
-- **Au lancement** (terminal, sans `--yes`) : il affiche les réglages courants (rétention des logs, du journal
-  d'audit, des jobs et des métriques ; hauteur des proxys) et propose de les modifier, question par question
-  (Entrée : valeur inchangée ; valeur vérifiée, redemandée si invalide).
+- **Au lancement** (terminal, sans `--yes` ni `--check`) : un avertissement demande d'abord de confirmer que la
+  configuration est correcte (un `.env` existant est conservé et appliqué tel quel) ; « non » arrête le script sans
+  rien modifier. Il affiche ensuite les réglages courants — capacité (`API_WORKERS`, `API_MEMORY` : `auto` = 512 Mo
+  par processus, 1 Go au moins ; `FFMPEG_MAX_CONTAINERS`, 8 au plus), rétention des logs, du journal d'audit, des
+  jobs et des métriques, hauteur des proxys — et propose de les modifier, question par question (Entrée : valeur
+  inchangée ; valeur vérifiée, redemandée si invalide). Une capacité déjà donnée par option (`--api-workers`,
+  `--api-memory`, `--ffmpeg-max`, `--profile`) est affichée « (option) » et n'est pas redemandée.
 - **Par option**, pour une exécution automatisée : `--logs-retention`, `--audit-retention`, `--jobs-retention`,
   `--metrics-retention`, `--proxy-height`, et `--set CLÉ=VALEUR` pour toute autre variable non secrète de
   `.env.example` (`scripts/install.sh --settings` en donne la liste et les valeurs actuelles) :

@@ -447,6 +447,8 @@ def run_tty(repo, answers, *args, **env_extra):
     out, pending, seen = b"", list(answers), 0
     # Question des réglages au lancement : « non » (Entrée) si le test ne la prévoit pas.
     auto_settings = not any(q.startswith("Modifier ces réglages") for q, _ in answers)
+    # Avertissement de début : « oui » si le test ne le prévoit pas.
+    auto_warning = not any(q.startswith("La configuration est-elle correcte") for q, _ in answers)
     deadline = __import__("time").time() + 120
     while __import__("time").time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.2)
@@ -459,6 +461,9 @@ def run_tty(repo, answers, *args, **env_extra):
                 break
             out += chunk
         text = out.decode("utf-8", "replace")
+        if auto_warning and "Continuer l'installation ?" in text:
+            auto_warning = False
+            os.write(fd, b"o\n")
         if auto_settings and "Modifier ces réglages ?" in text:
             auto_settings = False
             os.write(fd, b"\n")
@@ -995,7 +1000,8 @@ def test_settings_listing(repo):
 
 def test_settings_asked_at_launch(repo, tmp_path):
     root = repo[0]
-    keys = [("Modifier ces réglages", "o"), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
+    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", "20"), ("API_WORKERS —", "4"), ("API_MEMORY —", ""),
+            ("FFMPEG_MAX_CONTAINERS —", "9"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
             ("AUDIT_RETENTION_DAYS —", ""), ("JOBS_RETENTION_DAYS —", "60"), ("PROMETHEUS_RETENTION —", "4w"),
             ("PROXY_MAX_HEIGHT —", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
             ("Confirmer", PW)]
@@ -1005,6 +1011,27 @@ def test_settings_asked_at_launch(repo, tmp_path):
     env = env_of(root)
     assert (env["LOGS_RETENTION_DAYS"], env["JOBS_RETENTION_DAYS"], env["PROMETHEUS_RETENTION"]) == ("21", "60", "4w")
     assert (env["AUDIT_RETENTION_DAYS"], env["PROXY_MAX_HEIGHT"]) == ("90", "576")      # Entrée : valeur inchangée
+    # Capacité : comme --api-workers 4 --ffmpeg-max 6 ; mémoire de l'API laissée en auto → 4 × 512 Mo.
+    assert (env["API_WORKERS"], env["API_MEMORY"], env["FFMPEG_MAX_CONTAINERS"]) == ("4", "2048m", "6")
+    assert "ATTENTION" in r.stdout and "aucun .env" in r.stdout
+
+
+def test_capacity_option_not_asked_again(repo, tmp_path):
+    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", "")] + \
+           [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
+                                     "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
+           [("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
+    r = run_tty(repo, keys, "--no-start", "--ffmpeg-max", "3", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout
+    assert "3 (option)" in r.stdout and "FFMPEG_MAX_CONTAINERS —" not in r.stdout
+    assert env_of(repo[0])["FFMPEG_MAX_CONTAINERS"] == "3"
+
+
+def test_start_warning_declined_changes_nothing(repo, tmp_path):
+    r = run_tty(repo, [("La configuration est-elle correcte", "n")], "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout
+    assert "Installation annulée" in r.stdout and "Modifier ces réglages" not in r.stdout
+    assert not (repo[0] / ".env").exists() and not repo[3].exists()                      # ni fichier, ni appel docker
 
 
 def test_swarm_settings_go_to_mam_env_and_reach_stack_files(repo, tmp_path):
