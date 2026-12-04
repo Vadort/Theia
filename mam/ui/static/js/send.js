@@ -2,9 +2,11 @@
 // Bouton « Send to » (dialogue : destination, sous-dossier, nom du fichier, ce qui sera envoyé), puis suivi des envois
 // (en attente, en cours, terminé, en échec) avec détails et relance. Droits et anti-écrasement vérifiés par l'API ;
 // l'interface explique et propose : remplacer explicitement, ou utiliser le nom libre suggéré.
+// Subclip : le même dialogue (`open(subclip)`) envoie le segment IN/OUT ; l'envoi produit alors un fichier physique.
 import { announce, busy, formMessage, h, markInvalid, openDialog, replace, stateBox } from './dom.js';
 import { icon } from './icons.js';
 import { formatBytes, formatDate } from './format.js';
+import { formatTimecode } from './player.js';
 
 const BADGE = { pending: 'pending', processing: 'processing', done: 'ready', failed: 'failed' };
 const ACTIVE = new Set(['pending', 'processing']);
@@ -48,7 +50,13 @@ export function analysisText(a) {
   return `Analyse EBU R 103 : ${a.label}${a.fallback ? ` — ${a.fallback}` : ''}${!a.fallback && a.engine === 'cpu' && a.reason ? ` (${a.reason})` : ''}.`;
 }
 
-export function sendSection({ api, asset, signal, onMessage }) {
+/** Segment livré par un envoi de subclip (fonction pure, testée), ou null pour le média entier. */
+export function clipText(s, fps = 25) {
+  if (s?.clip_in == null || s?.clip_out == null) return null;
+  return `subclip${s.clip_title ? ` « ${s.clip_title} »` : ''} : ${formatTimecode(s.clip_in, fps)} → ${formatTimecode(s.clip_out, fps)}`;
+}
+
+export function sendSection({ api, asset, signal, onMessage, fps = 25 }) {
   let current = asset;
   let sends = [];
   let timer = null;
@@ -58,7 +66,7 @@ export function sendSection({ api, asset, signal, onMessage }) {
 
   const button = h('button', { type: 'button', class: 'btn requires-online', id: 'send-to-open', 'aria-haspopup': 'dialog',
     title: 'Envoyer ce média vers un stockage de playout' }, icon('send'), 'Send to');
-  button.addEventListener('click', () => openSendDialog());
+  button.addEventListener('click', () => openSendDialog(null));
 
   const load = async () => {
     clearTimeout(timer);
@@ -97,7 +105,7 @@ export function sendSection({ api, asset, signal, onMessage }) {
       s.status === 'processing' && s.progress != null
         ? h('div', { class: 'send-progress' }, h('progress', { max: '100', value: String(s.progress), 'aria-label': `Avancement de l’envoi de ${s.filename}` }),
           h('span', { class: 'num' }, `${s.progress} %`), h('span', {}, s.detail || '')) : null,
-      h('p', { class: 'help' }, [s.status === 'pending' ? s.detail : null, s.mode ? MODE_LABELS[s.mode] : null,
+      h('p', { class: 'help' }, [clipText(s, fps), s.status === 'pending' ? s.detail : null, s.mode ? MODE_LABELS[s.mode] : null,
         s.overwrite ? 'remplacement confirmé' : null,
         s.finished_at ? `${s.status === 'done' ? 'terminé' : 'arrêté'} le ${formatDate(s.finished_at)}` : `demandé le ${formatDate(s.created_at)}`]
         .filter(Boolean).join(' · ')),
@@ -151,16 +159,17 @@ export function sendSection({ api, asset, signal, onMessage }) {
     }
   };
 
-  async function openSendDialog() {
+  async function openSendDialog(subclip) {
     let dialog;
     const body = h('div', { class: 'send-dialog' }, h('div', { class: 'state state-loading', role: 'status' },
       h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', {}, 'Chargement des destinations…')));
     const cancel = h('button', { type: 'button', class: 'btn', onclick: () => dialog.close('cancel') }, 'Annuler');
     const submit = h('button', { type: 'button', class: 'btn btn-primary requires-online', disabled: true }, 'Envoyer');
-    dialog = openDialog({ title: `Send to — « ${current.title} »`, body, actions: [cancel, submit] });
+    dialog = openDialog({ title: subclip ? `Send to — subclip « ${subclip.title} »` : `Send to — « ${current.title} »`,
+      body, actions: [cancel, submit] });
     let options;
     try {
-      options = await api.sendOptions(current.id, signal);
+      options = await api.sendOptions(current.id, signal, subclip?.id || null);
     } catch (err) {
       replace(body, stateBox({ kind: err.kind === 'forbidden' ? 'denied' : 'error', title: 'Envoi impossible', message: err.message }));
       cancel.focus();
@@ -183,6 +192,9 @@ export function sendSection({ api, asset, signal, onMessage }) {
     subdir.setAttribute('aria-describedby', `${subdir.id}-help`);
     filename.setAttribute('aria-describedby', `${filename.id}-help`);
     replace(body,
+      subclip ? h('p', { class: 'notice' }, `Seul le segment ${formatTimecode(subclip.tc_in, fps)} → `
+        + `${formatTimecode(subclip.tc_out, fps)} de « ${current.title} » est livré : il est extrait pendant l’envoi, `
+        + 'en fichier physique sur le stockage de playout (le subclip reste virtuel dans Theia).') : null,
       h('p', { class: 'notice' }, sourceText(options.source)),
       fld('Destination (stockage de playout)', target),
       fld('Sous-dossier (facultatif)', subdir, 'Créé s’il n’existe pas. Lettres, chiffres, espaces, _ . - @ ( ) +, séparés par /.'),
@@ -201,7 +213,7 @@ export function sendSection({ api, asset, signal, onMessage }) {
       busy(submit, true, 'Envoi…');
       try {
         const job = await api.sendAsset(current.id, { storage_id: target.value, storage_subdir: subdir.value.trim() || null,
-          filename: filename.value.trim(), overwrite });
+          filename: filename.value.trim(), overwrite, ...(subclip ? { subclip_id: subclip.id } : {}) });
         dialog.close('sent');
         const text = job.status === 'pending' && job.detail?.startsWith('en attente :')
           ? `Envoi de « ${job.filename} » programmé : ${job.detail.replace('en attente : ', '')}.`
@@ -234,6 +246,9 @@ export function sendSection({ api, asset, signal, onMessage }) {
   return {
     node,
     button,
+    /** Ouvre le dialogue « Send to » pour un subclip de ce média (même fonction que le bouton). */
+    open: (subclip) => openSendDialog(subclip),
+    reload: () => load(),
     update(fresh) { current = fresh; },
     destroy() { clearTimeout(timer); },
   };

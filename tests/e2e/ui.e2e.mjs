@@ -935,6 +935,37 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/Mire PAD (2).mxf") && i.querySelector(".badge-ready"))', 'second envoi sous le nom libre', 180000);
   const files2 = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name).sort().join('|'))`);
   assert(files2 === 'Mire PAD (2).mxf|Mire PAD.mxf', `fichiers après le second envoi : ${files2}`);
+  // Subclip virtuel : points posés au lecteur (touches I / O), puis « Send to » du subclip (même dialogue, même route) :
+  // seul le segment est livré, en fichier physique, sur le stockage de playout.
+  await waitFor('document.querySelector("#subclip-in") && document.querySelector(".player video")?.readyState >= 1', 'section Subclips et lecteur');
+  const seek = (t) => js(`new Promise((ok) => { const v = document.querySelector('.player video'); v.pause();
+    v.addEventListener('seeked', () => ok(true), {once: true}); v.currentTime = ${t}; })`);
+  await js('document.activeElement?.blur(); true');
+  await seek(1);
+  await realKey('i');
+  await seek(3);
+  await realKey('o');
+  const marks = await js('document.querySelector("#subclip-in").value + "|" + document.querySelector("#subclip-out").value');
+  assert(marks === '00:00:01:00|00:00:03:00', `points posés au lecteur : ${marks}`);
+  await fill('#subclip-title', 'Mire extrait');
+  await js('document.querySelector(".subclip-form").requestSubmit(); true');
+  await waitFor('[...document.querySelectorAll(".subclip-item")].some(i => i.innerText.includes("Mire extrait") && i.innerText.includes("00:00:01:00 → 00:00:03:00"))', 'subclip créé');
+  const clipsBefore = await js(`fetch('/assets?q=Mire', ${auth}).then(r => r.json()).then(d => d.total)`);
+  assert(clipsBefore === 1, `le subclip ne crée aucun média : ${clipsBefore}`);
+  await js('document.querySelector("#h-subclips").scrollIntoView(); true');
+  await shot('18e2-subclip-cree');
+  await js('[...document.querySelectorAll(".subclip-item button")].find(b => b.textContent === "Send to").click(); true');
+  await waitFor('document.activeElement?.id === "send-target"', 'dialogue Send to (subclip)');
+  assert(await js('document.querySelector("dialog .notice").innerText.startsWith("Seul le segment 00:00:01:00 → 00:00:03:00")'), 'segment annoncé dans le dialogue');
+  const clipName = await js('document.querySelector("#send-filename").value');
+  assert(clipName === 'Mire extrait.mxf', `nom proposé (subclip) : ${clipName}`);
+  await fill('#send-subdir', 'Antenne');
+  await shot('18e3-subclip-send-to');
+  await js('[...document.querySelectorAll("dialog button")].find(b => b.textContent === "Envoyer").click(); true');
+  await waitFor('[...document.querySelectorAll(".send-item")].some(i => i.innerText.includes("Antenne/Mire extrait.mxf") && i.querySelector(".badge-ready") && i.innerText.includes("subclip « Mire extrait » : 00:00:01:00 → 00:00:03:00"))', 'envoi du subclip terminé', 180000);
+  const sizes = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => JSON.stringify(Object.fromEntries(d.entries.map(e => [e.name, e.size]))))`);
+  const sz = JSON.parse(sizes);
+  assert(sz['Mire extrait.mxf'] > 0 && sz['Mire extrait.mxf'] < sz['Mire PAD.mxf'] * 0.7, `segment de 2 s livré (plus petit que le média de 4 s) : ${sizes}`);
   // Page Jobs : « Send to » est un type de job distinct, avec étapes, conformité, destination exacte et erreurs
   await go('#/jobs?kind=send');
   await waitFor('document.querySelector("#h-sends-jobs") && document.querySelectorAll("tr.send-row").length >= 3', 'envois dans la page Jobs');

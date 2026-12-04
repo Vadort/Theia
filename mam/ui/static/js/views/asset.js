@@ -14,6 +14,7 @@ import { productionSection } from '../fields.js';
 import { renameControl, versionsSection } from '../versions.js';
 import { decisionNode, encoderNode } from '../decision.js';
 import { sendSection } from '../send.js';
+import { subclipSection } from '../subclips.js';
 
 const EXPECTED = { video: ['thumbnail', 'proxy'], image: ['thumbnail'] };
 const ACTIVE = new Set(['pending', 'processing']);
@@ -142,6 +143,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let rename = { key: null, control: null };   // renommage en cours : conservé lui aussi
   let versions = null;                         // historique des versions, rechargé quand la version change
   let sends = null;                            // envois « Send to » (suivi autonome, actualisé tant qu'un envoi est actif)
+  let subclips = { key: null, section: null }; // subclips (vidéos) : conservés tant que les droits ne changent pas
   const pivotSettings = await api.pivotSettings(signal).catch(() => null);   // libellés et format attendu
   let fieldDefs = null;                                                       // schéma des métadonnées descriptives
   let fieldDefsError = null;
@@ -156,7 +158,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     if (!isProcessing(asset) || signal.aborted) return;
     timer = setTimeout(async () => {
       if (document.hidden) { schedule(asset); return; }  // pas d'appel inutile si l'onglet est masqué
-      if (custom.section?.editing() || production.section?.editing() || rename.control?.editing() || versions?.busy()) { schedule(asset); return; }  // saisie en cours : pas de rafraîchissement (focus)
+      if (custom.section?.editing() || production.section?.editing() || subclips.section?.editing() || rename.control?.editing() || versions?.busy()) { schedule(asset); return; }  // saisie en cours : pas de rafraîchissement (focus)
       try {
         const fresh = await api.asset(args.id, signal);
         await loadToken();
@@ -315,8 +317,16 @@ export async function render({ api, state, args, main, signal, navigate }) {
         main.querySelector('#rename-open')?.focus();
       } }) : null };
     }
-    if (!sends) sends = sendSection({ api, asset, signal, onMessage: (kind, text) => formMessage(msg, kind, text) });
+    if (!sends) sends = sendSection({ api, asset, signal, fps: parseFps(meta) || 25, onMessage: (kind, text) => formMessage(msg, kind, text) });
     else sends.update(asset);
+    // Subclips (vidéos) : virtuels ; leur « Send to » est celui du média (même dialogue, segment en plus).
+    const subKey = JSON.stringify([meta.detected_kind === 'video', can(rights, 'edit'), hasCap(state.me, 'assets.send'), asset.duration_seconds]);
+    if (meta.detected_kind === 'video' && subKey !== subclips.key && !subclips.section?.editing()) {
+      subclips.section?.destroy();
+      subclips = { key: subKey, section: subclipSection({ api, asset, signal, fps: parseFps(meta) || 25, canEdit: can(rights, 'edit'),
+        canSend: hasCap(state.me, 'assets.send'), getVideo: () => main.querySelector('.player video'),
+        onSend: (clip) => sends.open(clip) }) };
+    }
     if (!versions) versions = versionsSection({ api, asset, token: tokenError || !mayDownload ? null : token, onChanged: refresh });
     else versions.update(asset, tokenError ? null : token);
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
@@ -370,6 +380,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
             h('p', { class: 'help' }, `Dernière mise à jour : ${formatDate(asset.updated_at)}. `,
               asset.derivatives.length ? h('a', { href: `#/jobs?asset=${asset.id}` }, 'Voir ses jobs') : null)),
           h('section', { class: 'card', 'aria-labelledby': 'h-tech' }, h('h2', { id: 'h-tech' }, 'Informations techniques'), techInfo))),
+      subclips.section ? h('section', { 'aria-labelledby': 'h-subclips' }, h('h2', { id: 'h-subclips' }, 'Subclips'),
+        h('div', { class: 'card' }, subclips.section.node)) : null,
       h('section', { 'aria-labelledby': 'h-meta' }, h('h2', { id: 'h-meta' }, 'Métadonnées'),
         h('div', { class: 'card' }, production.section ? production.section.node
           : h('p', { class: 'field-error', role: 'alert' }, `Informations de production indisponibles : ${fieldDefsError?.message || 'schéma des champs non chargé'}.`)),
@@ -387,7 +399,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   draw(first);
   const onVisible = () => { if (!document.hidden) delay = 4000; };
   document.addEventListener('visibilitychange', onVisible);
-  return () => { clearTimeout(timer); preview.node?.destroy?.(); sends?.destroy(); document.removeEventListener('visibilitychange', onVisible); };
+  return () => { clearTimeout(timer); preview.node?.destroy?.(); sends?.destroy(); subclips.section?.destroy(); document.removeEventListener('visibilitychange', onVisible); };
 }
 
 const pair = (label, value) => [h('dt', {}, label), h('dd', {}, value ?? '—')];

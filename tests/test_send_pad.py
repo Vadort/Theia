@@ -160,7 +160,7 @@ def world(ctx, tmp_path):
         sid, fid = st.id, folder.id
     (root / str(sid)).mkdir(parents=True)
 
-    def send(path, filename, kind="pad", opencl=None):
+    def send(path, filename, kind="pad", opencl=None, clip=None):
         from mam.send import LocalTools, Sender
         size = os.path.getsize(path)
         with Session() as s:
@@ -169,7 +169,8 @@ def world(ctx, tmp_path):
                       duration_seconds=pad.duration_of(_probe(str(path))))
             s.add(a)
             s.flush()
-            j = SendJob(asset_id=a.id, storage_id=sid, filename=filename, status="pending", kind=kind)
+            j = SendJob(asset_id=a.id, storage_id=sid, filename=filename, status="pending", kind=kind,
+                        clip_in=clip[0] if clip else None, clip_out=clip[1] if clip else None)
             s.add(j)
             s.commit()
             jid = j.id
@@ -213,6 +214,20 @@ def test_already_conform_media_copied_byte_for_byte(world, media):
     assert again.status == "done", (again.error, again.qc)
     assert again.mode == "copy" and again.qc["conform"] is True
     assert hashlib.sha256(dest.read_bytes()).hexdigest() == digest                # copie à l'identique, sans transcodage
+    assert _leftovers(ply) == []
+
+
+@needs_tools
+@needs_tools
+def test_subclip_send_delivers_only_the_segment_as_pad_file(world, media):
+    """Subclip [1 s ; 3 s[ d'une source de 4 s : seul le segment est livré, au profil PAD (AS-10 vérifié), 2 s."""
+    send, ply = world
+    job, dest = send(media / "low.mp4", "seg.mxf", clip=(1.0, 3.0))
+    assert job.status == "done", (job.error, job.qc)
+    assert job.qc["conform"] is True and job.mode == "transcode"
+    probe = _probe(str(dest))
+    assert abs(float(probe["format"]["duration"]) - 2.0) < 0.1
+    assert [s["codec_name"] for s in probe["streams"]] == ["mpeg2video"] + ["pcm_s24le"] * 8
     assert _leftovers(ply) == []
 
 

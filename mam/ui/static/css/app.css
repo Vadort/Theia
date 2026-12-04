@@ -860,3 +860,14 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
   .cap-items { grid-template-columns: minmax(0, 1fr); }
   .cap-table th[scope="row"] { width: 7rem; }
 }
+
+/* Subclips (fiche média) */
+.subclip-form .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .6rem; align-items: end; }
+.tc-field { display: flex; gap: .35rem; align-items: center; }
+.tc-field .tc-input { width: 9.5rem; }
+.tc-field kbd { margin-left: .3rem; }
+.subclip-list { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .4rem; }
+.subclip-item { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem .8rem; align-items: center;
+  padding: .45rem .65rem; border: 1px solid var(--border); border-left: 3px solid var(--primary); border-radius: var(--radius); }
+.subclip-head { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; }
+.subclip-actions { margin: 0; }

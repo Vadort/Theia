@@ -529,6 +529,8 @@ test('proxy en direct : états affichés, jamais « lisible » sans segment publ
 // --- Refonte UI : thème, lecteur (timecode, raccourcis), médias (filtres, sélection), jobs, formats --------
 import { resolveTheme } from '../../mam/ui/static/js/theme.js';
 import { formatTimecode, parseFps, playerKeyAction } from '../../mam/ui/static/js/player.js';
+import { parseTimecode, rangeProblem } from '../../mam/ui/static/js/subclips.js';
+import { clipText } from '../../mam/ui/static/js/send.js';
 import { activeFilters, moveSelection } from '../../mam/ui/static/js/views/library.js';
 import { jobsBadge, retryable } from '../../mam/ui/static/js/views/jobs.js';
 import { formatClock, formatRelative } from '../../mam/ui/static/js/format.js';
@@ -564,6 +566,27 @@ test('lecteur : raccourcis de montage', () => {
   assert.deepEqual(playerKeyAction('Home'), { type: 'start' });
   assert.deepEqual(playerKeyAction('m'), { type: 'mute' });
   assert.equal(playerKeyAction('x'), null);
+  assert.deepEqual(playerKeyAction('i'), { type: 'mark', value: 'in' });
+  assert.deepEqual(playerKeyAction('O'), { type: 'mark', value: 'out' });
+});
+
+test('subclips : timecode saisi ↔ secondes (même image à l’affichage), segment validé comme par l’API', () => {
+  assert.equal(parseTimecode('00:00:01:06', 25), 1.24);
+  assert.equal(parseTimecode(' 01:02:03:24 ', 25), 3723.96);
+  assert.equal(parseTimecode('00:00:01:25', 25), null);               // image hors cadence
+  assert.equal(parseTimecode('1:2:3', 25), null);
+  assert.equal(parseTimecode('', 25), null);
+  for (const fps of [25, 29.97, 50, 23.976]) {                          // aller-retour image par image
+    for (const tc of ['00:00:00:01', '00:00:10:07', '00:59:59:12']) assert.equal(formatTimecode(parseTimecode(tc, fps), fps), tc);
+  }
+  assert.equal(rangeProblem(1, 2, 60), null);
+  assert.equal(rangeProblem(null, 2, 60).field, 'in');
+  assert.equal(rangeProblem(2, 2.02, 60, 25).field, 'out');             // moins d'une image
+  assert.equal(rangeProblem(2, 2.04, 60, 25), null);
+  assert.match(rangeProblem(10, 61, 60).text, /durée/);
+  assert.equal(rangeProblem(10, 61, null), null);                       // durée inconnue : l'API tranche
+  assert.equal(clipText({ clip_in: null }), null);
+  assert.equal(clipText({ clip_in: 1.24, clip_out: 2.48, clip_title: 'Lancement' }, 25), 'subclip « Lancement » : 00:00:01:06 → 00:00:02:12');
 });
 
 test('médias : filtres actifs retirables, sélection au clavier bornée', () => {

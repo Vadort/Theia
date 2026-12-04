@@ -18,6 +18,11 @@ Déroulement d'un envoi (fils dédiés du service transcoder) :
 6. conforme seulement : renommage atomique vers le nom final (même dossier, même système de fichiers). Le dossier
    temporaire est toujours supprimé ; un fichier partiel ou non conforme n'apparaît jamais sous le nom final.
 
+Subclip (envoi avec `clip_in`/`clip_out`) : après l'étape 2, le segment est extrait de la source copiée par un
+conteneur FFmpeg dédié (une place des 8), à l'image près et sans perte (vidéo FFV1 intra, audio PCM 24 bits), puis
+les étapes 3 à 6 s'appliquent à ce segment comme à un média entier. Le subclip reste virtuel dans Theia : seul
+l'envoi produit un fichier physique, sur le stockage de playout.
+
 File en base (comme les scans de stockage) : un envoi « pending » est réclamé par mise à jour conditionnelle ; un envoi
 interrompu (arrêt du service) est repris depuis le début d'après son signe de vie. Chaque conteneur FFmpeg/bmx prend une
 place de la limite globale (8 au plus) avant de démarrer ; la copie de la source n'en prend pas.
@@ -51,6 +56,17 @@ NAME_RE = re.compile(r"[\w .,()+@&'-]+")
 MAX_NAME = 200
 TMP_PREFIX = ".theia-send-"
 SPACE_MARGIN = 512 * 1024 ** 2
+CLIP_BYTES_PER_SECOND = 25 * 1024 ** 2   # segment intermédiaire FFV1 + PCM (estimation large, HD 4:2:2)
+
+
+def clip_args(src_in: str, dst_in: str, tc_in: float, tc_out: float, threads: int = 2) -> list[str]:
+    """Extraction d'un segment [tc_in, tc_out[ à l'image près et sans perte : recherche avant l'entrée (décodage depuis
+    l'image clé précédente, images antérieures écartées), première vidéo en FFV1 intra, toutes les pistes audio en PCM
+    24 bits, Matroska. Les points sont des débuts d'image arrondis à la milliseconde supérieure (interface) : la
+    recherche commence 1 ms plus tôt pour garder l'image d'entrée (29,97 i/s). Arguments séparés, jamais de shell."""
+    return ["-ss", f"{max(0.0, tc_in - 0.001):.3f}", "-i", src_in, "-t", f"{tc_out - tc_in:.3f}", "-map", "0:v:0", "-map", "0:a?",
+            "-c:v", "ffv1", "-level", "3", "-g", "1", "-slicecrc", "1", "-c:a", "pcm_s24le", "-threads", str(threads),
+            "-f", "matroska", dst_in]
 
 
 def utcnow() -> datetime:
@@ -75,11 +91,12 @@ def available_pivot(db: Session, asset: Asset) -> dict | None:
     return {"key": d.storage_key, "size": d.size_bytes, "extension": d.format or "mxf", "label": label, "current": current}
 
 
-def pivot_plan(db: Session, asset: Asset) -> dict:
+def pivot_plan(db: Session, asset: Asset, clip: bool = False) -> dict:
     """« Envoyer quand même » : ce que livrera l'envoi « format pivot ».
     - copy : pivot du format courant (Paramètres) déjà prêt, copié tel quel ;
     - produce : pivot à produire pendant l'envoi (original conforme : livré tel quel, sinon transcodage) ;
-    - original : aucun format pivot configuré, ou média qui n'est pas une vidéo : original tel quel."""
+    - original : aucun format pivot configuré, ou média qui n'est pas une vidéo : original tel quel.
+    Subclip (`clip`) : le pivot entier ne convient pas, le segment est toujours produit pendant l'envoi."""
     from mam.pivot import get_pivot_settings, profile as pivot_profile
     prof = pivot_profile(get_pivot_settings(db)["profile"])
     ext = asset.filename.rsplit(".", 1)[1].lower() if "." in asset.filename else "bin"
@@ -87,7 +104,7 @@ def pivot_plan(db: Session, asset: Asset) -> dict:
         why = "aucun format pivot configuré" if prof is None else "le format pivot ne concerne que les vidéos"
         return {"mode": "original", "key": asset.storage_key, "size": asset.size_bytes, "extension": ext,
                 "label": f"original tel quel ({why})", "profile": None}
-    ready = available_pivot(db, asset)
+    ready = None if clip else available_pivot(db, asset)
     if ready and ready["current"]:
         return {"mode": "copy", **ready, "label": f"format pivot {ready['label']} (déjà produit)", "profile": prof.id}
     return {"mode": "produce", "key": asset.storage_key, "size": asset.size_bytes, "extension": prof.extension,
@@ -450,9 +467,13 @@ class Sender:
             name, overwrite, subdir, filename = storage.name, job.overwrite, job.storage_subdir, job.filename
             key, size, src_name, duration = asset.storage_key, asset.size_bytes, asset.filename, asset.duration_seconds or 0
             storage_id, kind = storage.id, job.kind or "pad"
-            pivot = pivot_plan(db, asset) if kind == "pivot" else None
+            clip = (job.clip_in, job.clip_out) if job.clip_in is not None and job.clip_out is not None else None
+            pivot = pivot_plan(db, asset, clip=clip is not None) if kind == "pivot" else None
             if pivot is not None and pivot["mode"] == "copy":
                 key, size = pivot["key"], pivot["size"]
+            if clip and pivot is not None and pivot["mode"] == "original":
+                raise Fail("subclip : aucun format pivot configuré (ou média non vidéo), le segment ne peut être livré "
+                           "qu'au profil PAD (jamais l'original entier)")
         try:
             dest = destination(self.mount_root, storage_id, subdir, filename, self.require_mount)
         except FileNotFoundError:
@@ -489,14 +510,16 @@ class Sender:
                 need = size + pivot_profile(pivot["profile"]).estimate_bytes(duration) + SPACE_MARGIN
             else:
                 need = size + SPACE_MARGIN
+            if clip:
+                need += int((clip[1] - clip[0]) * CLIP_BYTES_PER_SECOND)
             if free < need:
                 raise Fail(f"espace insuffisant sur « {name} » : environ {need / 1024 ** 3:.1f} Go nécessaires pendant "
                            f"l'envoi (source, flux intermédiaires et fichier final), {free / 1024 ** 3:.1f} Go libres")
             try:
                 if kind != "pivot":
-                    candidate = self._produce(job_id, work, key, size, src_name)
+                    candidate = self._produce(job_id, work, key, size, src_name, clip)
                 elif pivot["mode"] == "produce":
-                    candidate = self._produce_pivot(job_id, work, key, size, src_name, pivot)
+                    candidate = self._produce_pivot(job_id, work, key, size, src_name, pivot, clip)
                 else:
                     candidate = self._copy_pivot(job_id, work, key, size, pivot)
                 # 6. Publication : nom revérifié (jamais d'écrasement non confirmé), renommage atomique.
@@ -548,7 +571,34 @@ class Sender:
         self._step(job_id, bytes_done=os.path.getsize(target))
         return target
 
-    def _produce_pivot(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str, pivot: dict) -> str:
+    def _cut(self, job_id: uuid.UUID, work: str, src: str, clip: tuple[float, float] | None) -> str:
+        """Subclip : extrait le segment de la source copiée (conteneur FFmpeg dédié), vérifie qu'il est lisible, supprime
+        la source entière (place libérée). Sans subclip : la source telle quelle."""
+        if clip is None:
+            return src
+        out = self.tools.prefix(work)
+        target = os.path.join(work, "clip.mkv")
+        tc_in, tc_out = clip
+        try:
+            self._run(job_id, "ffmpeg", clip_args(f"{out}/{os.path.basename(src)}", f"{out}/clip.mkv", tc_in, tc_out,
+                                                  self.pivot_threads),
+                      work, f"extraction du subclip ({tc_in:.3f} s → {tc_out:.3f} s)", 15, 15, tc_out - tc_in)
+        except ToolError as exc:
+            raise Fail(f"extraction du subclip impossible : {exc}") from None
+        if not os.path.exists(target) or os.path.getsize(target) == 0:
+            raise Fail("extraction du subclip : aucun fichier produit (segment hors du média ?)")
+        try:
+            info = self.probe(target)
+        except Exception as exc:
+            raise Fail(f"segment extrait illisible : {exc}") from None
+        got = pad.duration_of(info)
+        if got and got < (tc_out - tc_in) - 0.5:
+            raise Fail(f"segment extrait incomplet : {got:.2f} s au lieu de {tc_out - tc_in:.2f} s (média plus court ?)")
+        os.remove(src)
+        return target
+
+    def _produce_pivot(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str, pivot: dict,
+                       clip: tuple[float, float] | None = None) -> str:
         """« Envoyer quand même » sans pivot prêt : le format pivot des Paramètres est produit dans le dossier temporaire
         du stockage (conteneur FFmpeg dédié, une place des 8), puis livré. Original déjà conforme : livré tel quel."""
         from mam.pivot import profile as pivot_profile
@@ -575,6 +625,7 @@ class Sender:
             raise Retry(f"lecture de l'original impossible : {exc}") from None
         if os.path.getsize(src) != size:
             raise Retry(f"copie incomplète : {os.path.getsize(src)} octets sur {size}")
+        src = self._cut(job_id, work, src, clip)
         self._step(job_id, "analyse de la source", 15, bytes_done=size)
         try:
             info = self.probe(src)
@@ -605,13 +656,13 @@ class Sender:
         os.remove(src)
         return target
 
-    def _produce(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str) -> str:
+    def _produce(self, job_id: uuid.UUID, work: str, key: str, size: int, src_name: str,
+                 clip: tuple[float, float] | None = None) -> str:
         """Copie la source, analyse, transcode si nécessaire, contrôle le fichier final. Retourne le fichier conforme
         (dans le dossier temporaire) ; Fail avec le rapport enregistré s'il n'est pas conforme."""
         out = self.tools.prefix(work)
         ext = re.sub(r"[^a-z0-9]", "", src_name.rsplit(".", 1)[1].lower())[:8] if "." in src_name else ""
         src = os.path.join(work, f"source.{ext or 'bin'}")
-        src_in = f"{out}/{os.path.basename(src)}"
         # 2. Copie de l'original dans le dossier temporaire du stockage ply.
         self._step(job_id, "copie de la source vers le stockage de playout", 1, bytes_total=size)
         last = [self.clock()]
@@ -631,6 +682,8 @@ class Sender:
             raise Retry(f"lecture de l'original impossible : {exc}") from None
         if os.path.getsize(src) != size:
             raise Retry(f"copie incomplète : {os.path.getsize(src)} octets sur {size}")
+        src = self._cut(job_id, work, src, clip)            # subclip : la suite porte sur le segment extrait
+        src_in = f"{out}/{os.path.basename(src)}"
         self._step(job_id, "analyse de la source", 15, bytes_done=size)
         try:
             info = self.probe(src)

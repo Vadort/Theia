@@ -668,6 +668,12 @@ class SendJob(Base):
     # pad : livraison au profil PAD (contrôle complet) ; pivot : « Envoyer quand même », copie du format pivot déjà
     # produit par Theia (ou de l'original qui en tient lieu), sans transcodage ni contrôle PAD.
     kind: Mapped[str] = mapped_column(String(8), default="pad", server_default="pad")
+    # Envoi d'un subclip : segment [clip_in, clip_out[ (secondes) de l'original, copié à la création de l'envoi
+    # (un subclip modifié ou supprimé ensuite ne change pas l'envoi). Seul l'envoi produit un fichier physique.
+    subclip_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("subclips.id", ondelete="SET NULL"))
+    clip_in: Mapped[float | None] = mapped_column(Float)
+    clip_out: Mapped[float | None] = mapped_column(Float)
+    clip_title: Mapped[str | None] = mapped_column(String(255))
     forced_from: Mapped[uuid.UUID | None] = mapped_column()        # envoi en échec à l'origine d'un envoi « pivot »
     mode: Mapped[str | None] = mapped_column(String(16))           # copy (déjà conforme) | transcode | pivot
     qc: Mapped[dict | None] = mapped_column(JSON)                  # rapport de conformité (mam.pad.report)
@@ -679,6 +685,25 @@ class SendJob(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class Subclip(Base):
+    """Subclip virtuel : extrait [tc_in, tc_out[ (secondes) d'un asset vidéo, sans fichier. Aucun réencodage à la
+    création ; l'aperçu lit le proxy du parent entre les deux points. Seul un « Send to » du subclip produit un fichier
+    physique du segment (mam.send). Droits : ceux du dossier de l'asset parent. Supprimé avec le parent."""
+
+    __tablename__ = "subclips"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    tc_in: Mapped[float] = mapped_column(Float)
+    tc_out: Mapped[float] = mapped_column(Float)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (UniqueConstraint("asset_id", "tc_in", "tc_out", name="uq_subclips_asset_range"),)
 
 
 class StorageScan(Base):

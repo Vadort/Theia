@@ -105,6 +105,8 @@ TAGS = [
     {"name": "ingest", "description": "Sources d'ingest (connecteurs, SRT), enregistrements, proxy en direct."},
     {"name": "storages", "description": "Stockages SMB/NFS : connexion, parcours, indexation en place, surveillance."},
     {"name": "send", "description": "« Send to » : envoi d'un média (format pivot) vers un stockage de playout (étiquette ply)."},
+    {"name": "subclips", "description": "Subclips : extraits virtuels IN/OUT d'un vidéo (sans fichier) ; un « Send to » "
+                                        "avec `subclip_id` livre le segment comme un fichier physique."},
     {"name": "settings", "description": "Paramètres de l'application (format pivot)."},
     {"name": "santé", "description": "Sondes de vivacité et de disponibilité ; état des workers, des files de tâches et des places FFmpeg (page Activité)."},
 ]

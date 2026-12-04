@@ -78,7 +78,7 @@ def test_schema_endpoint_valid_and_generated_from_code(ctx, spec):
     from fastapi.routing import APIRoute
     documented = {p for p in spec["paths"]}
     for router_mod in ("auth", "token", "folder", "asset", "version", "media", "job", "ingest", "storage", "settings",
-                       "metadata_field", "group", "send"):
+                       "metadata_field", "group", "send", "subclip"):
         mod = __import__(f"mam.api.{router_mod}_routes", fromlist=["router"])
         for route in mod.router.routes:
             if isinstance(route, APIRoute) and route.include_in_schema:

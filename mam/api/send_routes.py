@@ -7,6 +7,10 @@ Droits, vérifiés ici (jamais seulement dans l'interface) :
   vers ce stockage. Les administrateurs peuvent tout envoyer.
 Un token d'API doit avoir la permission `upload`.
 
+Subclip : la même fonction (POST /assets/{id}/sends) avec `subclip_id` livre seulement le segment [IN, OUT[ du
+subclip, sous forme de fichier physique produit pendant l'envoi (le subclip lui-même reste virtuel). Le segment est
+copié dans l'envoi à sa création.
+
 Anti-écrasement : un nom déjà présent sur la destination est refusé (409, code `exists`) avec un nom libre proposé,
 sauf confirmation explicite (`overwrite: true`). Un envoi identique déjà en attente ou en cours n'est pas dupliqué
 (409, code `duplicate`)."""
@@ -30,7 +34,7 @@ from mam.api.ingest_routes import field_error
 from mam.api.storage_routes import require_mount
 from mam.auth import Principal
 from mam.config import get_settings
-from mam.models import Asset, SendJob, Storage
+from mam.models import Asset, SendJob, Storage, Subclip
 from mam.permissions import Right, readable_folder_ids
 from mam.queue import TaskQueue, get_queue
 from mam.send import ACTIVE, default_filename, pivot_plan, describe_delivery, destination, suggest_name, validate_filename
@@ -69,6 +73,7 @@ class SendIn(BaseModel):
     storage_subdir: str | None = Field(None, max_length=200, description="sous-dossier du stockage (créé si besoin)")
     filename: str | None = Field(None, max_length=200, description="nom du fichier ; défaut : titre du média + extension")
     overwrite: bool = Field(False, description="true : remplacer un fichier existant de même nom (confirmation explicite)")
+    subclip_id: uuid.UUID | None = Field(None, description="subclip du média à livrer (segment IN/OUT) ; absent : média entier")
 
 
 class SendListOut(BaseModel):
@@ -114,6 +119,10 @@ class SendOut(BaseModel):
     can_force_pivot: bool = Field(False, description="« Envoyer quand même (format pivot) » possible (envoi PAD en échec)")
     force_pivot_info: str | None = Field(None, description="ce que livrera « Envoyer quand même » (pivot prêt, produit pendant "
                                                             "l'envoi, ou original)")
+    subclip_id: uuid.UUID | None = Field(None, description="subclip à l'origine de l'envoi (NULL si supprimé depuis)")
+    clip_in: float | None = Field(None, description="début du segment livré (s) ; absent : média entier")
+    clip_out: float | None = Field(None, description="fin du segment livré (s)")
+    clip_title: str | None = None
 
 
 STATUS_LABELS = {"pending": "En attente", "processing": "En cours", "done": "Terminé", "failed": "En échec"}
@@ -125,9 +134,12 @@ def _out(db: Session, job: SendJob) -> SendOut:
     asset = db.get(Asset, job.asset_id)
     can_force, force_info = False, None
     if job.status == "failed" and (job.kind or "pad") == "pad" and asset is not None:
-        can_force = storage is not None and storage.is_playout
-        force_info = pivot_plan(db, asset)["label"]
-    return SendOut(kind=job.kind or "pad", forced_from=job.forced_from, can_force_pivot=can_force, force_pivot_info=force_info,
+        plan = pivot_plan(db, asset, clip=job.clip_in is not None)
+        # subclip sans format pivot configuré : rien à livrer « quand même » (jamais l'original entier)
+        can_force = storage is not None and storage.is_playout and not (job.clip_in is not None and plan["mode"] == "original")
+        force_info = plan["label"]
+    return SendOut(subclip_id=job.subclip_id, clip_in=job.clip_in, clip_out=job.clip_out, clip_title=job.clip_title,
+                   kind=job.kind or "pad", forced_from=job.forced_from, can_force_pivot=can_force, force_pivot_info=force_info,
                    id=job.id, asset_id=job.asset_id, asset_title=asset.title if asset else None, storage_id=job.storage_id,
                    storage_name=storage.name if storage else None,
                    storage_subdir=job.storage_subdir, filename=job.filename,
@@ -175,13 +187,26 @@ def _plan_out(asset: Asset) -> SourceOut:
 
 @router.get("/assets/{asset_id}/send-options", response_model=SendOptionsOut)
 def send_options(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
-                 principal: Annotated[Principal, Depends(require_scope("upload"))]) -> SendOptionsOut:
-    """Destinations de playout possibles, profil de livraison PAD appliqué et nom proposé."""
+                 principal: Annotated[Principal, Depends(require_scope("upload"))],
+                 subclip_id: Annotated[uuid.UUID | None, Query(description="subclip à livrer (nom proposé : son titre)")] = None
+                 ) -> SendOptionsOut:
+    """Destinations de playout possibles, profil de livraison PAD appliqué et nom proposé (média ou subclip)."""
     asset = _asset_for(db, principal, asset_id, Right.READ)
+    clip = _subclip_of(db, asset, subclip_id)
     source = _plan_out(asset)
     return SendOptionsOut(targets=[TargetOut(id=s.id, name=s.name, protocol=s.protocol, state=s.state, free_bytes=s.free_bytes,
                                              total_bytes=s.total_bytes) for s in _targets(db, principal)],
-                          source=source, default_filename=default_filename(asset.title, source.extension))
+                          source=source, default_filename=default_filename(clip.title if clip else asset.title, source.extension))
+
+
+def _subclip_of(db: Session, asset: Asset, subclip_id: uuid.UUID | None) -> Subclip | None:
+    """Subclip de CE média (droits déjà vérifiés sur le média), ou None ; 422 s'il n'existe pas ou appartient à un autre."""
+    if subclip_id is None:
+        return None
+    clip = db.get(Subclip, subclip_id)
+    if clip is None or clip.asset_id != asset.id:
+        raise field_error(["subclip_id"], "subclip introuvable pour ce média")
+    return clip
 
 
 def _check_name(db: Session, storage: Storage, subdir: str | None, filename: str, overwrite: bool, must_mount: bool,
@@ -218,22 +243,26 @@ def create_send(asset_id: uuid.UUID, body: SendIn, db: Annotated[Session, Depend
     transcodage direct vers le stockage ; publié seulement après contrôle complet de conformité."""
     check_capability(db, principal, "assets.send")
     asset = _asset_for(db, principal, asset_id, Right.READ)
+    clip = _subclip_of(db, asset, body.subclip_id)
     storage = _target(db, principal, body.storage_id)
     try:
         subdir = validate_subdir(body.storage_subdir, "storage_subdir")
     except SpecError as exc:
         raise field_error(["storage_subdir"], str(exc)) from None
     try:
-        filename = validate_filename(body.filename or default_filename(asset.title, describe_delivery()["extension"]))
+        filename = validate_filename(body.filename or default_filename(clip.title if clip else asset.title,
+                                                                        describe_delivery()["extension"]))
     except ValueError as exc:
         raise field_error(["filename"], str(exc)) from None
     _check_name(db, storage, subdir, filename, body.overwrite, must_mount)
     job = SendJob(asset_id=asset.id, storage_id=storage.id, storage_subdir=subdir, filename=filename,
-                  overwrite=body.overwrite, status="pending", created_by=principal.user.id, detail="en attente")
+                  overwrite=body.overwrite, status="pending", created_by=principal.user.id, detail="en attente",
+                  **(dict(subclip_id=clip.id, clip_in=clip.tc_in, clip_out=clip.tc_out, clip_title=clip.title) if clip else {}))
     db.add(job)
     db.commit()
     audit_event(db, "asset_send_requested", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                 send_id=str(job.id), storage_id=str(storage.id), overwrite=body.overwrite,
+                subclip_id=str(clip.id) if clip else None,
                 token_id=str(principal.token.id) if principal.token else None)
     return _out(db, job)
 
@@ -281,6 +310,7 @@ def report_text(db: Session, job: SendJob) -> str:
     lines = ["Theia — rapport de conformité « Send to »", "=" * 44, "",
              f"Média          : {asset.title if asset else '(supprimé)'}",
              f"Fichier source : {asset.filename if asset else '—'}",
+             *([f"Subclip        : {job.clip_title or '—'} ({job.clip_in:.3f} s → {job.clip_out:.3f} s)"] if job.clip_in is not None else []),
              f"Destination    : {storage.name if storage else '(stockage supprimé)'} › {path}",
              f"Profil         : {qc.get('profile_label', '—')}",
              f"Mode           : {qc.get('mode', job.mode or '—')}",
@@ -351,7 +381,10 @@ def force_pivot(send_id: uuid.UUID, body: ForcePivotIn, db: Annotated[Session, D
     if job.status != "failed" or (job.kind or "pad") != "pad":
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "not_failed",
                             "message": "« Envoyer quand même » s'applique à un envoi PAD en échec"})
-    pivot = pivot_plan(db, asset)
+    pivot = pivot_plan(db, asset, clip=job.clip_in is not None)
+    if job.clip_in is not None and pivot["mode"] == "original":
+        raise HTTPException(status.HTTP_409_CONFLICT, {"code": "no_pivot", "message": "aucun format pivot configuré : un "
+                            "subclip ne peut être livré qu'au profil PAD (jamais l'original entier)"})
     stem = job.filename.rsplit(".", 1)[0] if "." in job.filename else job.filename
     try:
         filename = validate_filename(body.filename or f"{stem}.{pivot['extension']}")
@@ -360,7 +393,8 @@ def force_pivot(send_id: uuid.UUID, body: ForcePivotIn, db: Annotated[Session, D
     _check_name(db, storage, job.storage_subdir, filename, body.overwrite, must_mount)
     forced = SendJob(asset_id=asset.id, storage_id=storage.id, storage_subdir=job.storage_subdir, filename=filename,
                      overwrite=body.overwrite, status="pending", kind="pivot", forced_from=job.id, created_by=principal.user.id,
-                     detail=f"en attente : {pivot['label']}")
+                     detail=f"en attente : {pivot['label']}", subclip_id=job.subclip_id, clip_in=job.clip_in,
+                     clip_out=job.clip_out, clip_title=job.clip_title)
     db.add(forced)
     db.commit()
     audit_event(db, "asset_send_forced_pivot", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),

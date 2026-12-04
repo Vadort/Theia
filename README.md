@@ -32,6 +32,7 @@ et des traitements FFmpeg isolés.
 | **Jobs isolés** | Chaque transcodage tourne dans un conteneur FFmpeg dédié, limité en CPU et mémoire, supprimé à la fin. **8 au plus** en même temps, limite appliquée de façon centrale. Relance d'un job en échec depuis la page Jobs ou la fiche. |
 | **Ingest** | Réception de flux **SRT**, sources **MXL** (bêta), stockages **SMB/NFS** indexés en place et surveillés comme des watch folders, sans doublon. |
 | **Send to** | Envoi vers le playout au format pivot, avec rapport de conformité. |
+| **Subclips** | Extraits virtuels IN/OUT d'une vidéo sur sa fiche ; un Send to du subclip livre le segment en fichier physique. |
 | **Sécurité** | Sessions révocables, tokens d'API à droits limités, annuaire **AD/LDAP**, audit des actions sensibles, médias servis uniquement par l'API après contrôle des droits. Aucun compte par défaut. |
 | **Observabilité** | Logs JSON dans **Loki**, métriques **Prometheus**, traces **Jaeger**, tableaux de bord et alertes **Grafana** fournis. |
 

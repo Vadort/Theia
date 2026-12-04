@@ -220,6 +220,22 @@ citée par les diffuseurs), les niveaux vidéo **EBU R 103 v3.0** (2020) et la s
 | Non vérifié automatiquement | Plage des dialogues en court terme (−30 à −16 LUFS), qualité subjective, downmix et phase, suppression verticale propre au cadrage, **fiche XML** de l'éditeur et sous-titres STL (formats propres à chaque chaîne, non produits). Ces limites figurent dans chaque rapport. |
 | Outils | FFmpeg (paquet Debian) et **bmx v1.7** (EBU, BSD-3, compilé dans l'image depuis l'archive publiée, empreinte vérifiée). Hors image (développement) : `BMX_BIN_DIR`. |
 
+### Subclips : envoi d'un segment
+
+Un **subclip** est un extrait virtuel d'une vidéo : un titre et deux points, **IN** (inclus) et **OUT** (exclu), en
+secondes depuis le début du média. Il n'a **pas de fichier** et n'est pas réencodé à sa création ; il est enregistré
+dans la table `subclips`, rattaché à son média, et supprimé avec lui.
+
+| Point | Comportement |
+|---|---|
+| Fiche média | Section **Subclips** (vidéos) : touches **I** / **O** dans le lecteur (ou boutons IN / OUT) pour poser les points à l'image affichée, ou saisie en timecode `HH:MM:SS:II` ; **Lire** joue le segment dans le lecteur du proxy et s'arrête à OUT ; **Modifier**, **Supprimer** (confirmation), **Send to**. |
+| Send to | **La même fonction** que pour le média entier : même dialogue, même route `POST /assets/{id}/sends`, avec `subclip_id` en plus (nom proposé : titre du subclip, `GET /assets/{id}/send-options?subclip_id=`). Le segment est **copié dans l'envoi** à sa création (`clip_in`, `clip_out`, `clip_title`) : modifier ou supprimer le subclip ensuite ne change pas un envoi demandé ; Relancer et « Envoyer quand même » gardent le segment. |
+| Fichier physique | Seul l'envoi produit un fichier. Après la copie de l'original dans le dossier temporaire du stockage `ply`, un **conteneur FFmpeg dédié** (une place des 8) extrait le segment **à l'image près et sans perte** (vidéo FFV1 intra, toutes les pistes audio en PCM 24 bits, Matroska) ; l'original entier est alors supprimé du dossier temporaire et les étapes 3 à 6 s'appliquent au segment (transcodage PAD, contrôle complet, publication atomique). « Envoyer quand même » produit le format pivot **du segment** (jamais la copie du pivot entier) ; sans format pivot configuré, il est refusé pour un subclip (409 `no_pivot` : l'original entier n'est jamais livré à sa place). |
+| Validation | Vidéos indexées seulement ; IN ≥ 0 ; OUT − IN ≥ 0,04 s (une image à 25 i/s) ; OUT ≤ durée du média ; points arrondis à la milliseconde ; 500 subclips au plus par média. Un même segment n'existe qu'une fois par média (409 `duplicate`). |
+| Droits | Ceux du **dossier du média** : lecture pour voir et lire les subclips, **modification** pour les créer, modifier ou supprimer (403 audité) ; média non lisible : 404. Send to : mêmes droits que pour le média entier. Actions journalisées (`subclip_created`, `subclip_updated`, `subclip_deleted` ; `asset_send_requested` avec `subclip_id`). |
+| API | `GET/POST /assets/{id}/subclips`, `PATCH/DELETE /subclips/{id}`. |
+| Limites | Un subclip n'apparaît pas dans la recherche ni dans la médiathèque : on le retrouve sur la fiche de son média. Un segment ne peut pas être livré « copié sans transcodage » : même extrait d'un média déjà au profil PAD, il est réencapsulé et contrôlé. Espace temporaire supplémentaire réservé : environ 25 Mo par seconde de segment. |
+
 **Stockage de playout (`ply`)** : jamais indexé ni surveillé, ni par l'interface, ni par l'API (scan refusé : 409 ;
 surveillance ou indexation automatique refusées : 422), ni par le planificateur, les scans ou la revérification des
 fichiers en attente du service indexer. Il doit être en écriture et ne peut pas recevoir un ingest (les fichiers reçus

@@ -1,6 +1,7 @@
 // Lecteur vidéo pour opérateurs : timecode SMPTE (HH:MM:SS:II) et raccourcis de montage usuels.
 //   Espace / K : lecture-pause · J / L : −5 s / +5 s · ← / → : image précédente / suivante (pause)
-//   Maj + ← / → : −1 s / +1 s · Début / Fin · M : son
+//   Maj + ← / → : −1 s / +1 s · Début / Fin · M : son · I / O : point d'entrée / de sortie (événement
+//   « player-mark » sur la vidéo, utilisé par les subclips de la fiche média)
 // La cadence vient des métadonnées ffprobe (r_frame_rate) ; absente (média indexé avant cette version) :
 // 25 i/s, signalé comme supposé. Fonctions pures exportées pour les tests.
 import { h } from './dom.js';
@@ -33,7 +34,7 @@ export function formatTimecode(seconds, fps = 25) {
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}:${pad(frames)}`;
 }
 
-/** Action d'une touche : { type: 'toggle' | 'seek' | 'frame' | 'start' | 'end' | 'mute', value } ou null. */
+/** Action d'une touche : { type: 'toggle' | 'seek' | 'frame' | 'start' | 'end' | 'mute' | 'mark', value } ou null. */
 export function playerKeyAction(key, shift = false) {
   switch (key) {
     case ' ': case 'k': case 'K': return { type: 'toggle' };
@@ -44,6 +45,8 @@ export function playerKeyAction(key, shift = false) {
     case 'Home': return { type: 'start' };
     case 'End': return { type: 'end' };
     case 'm': case 'M': return { type: 'mute' };
+    case 'i': case 'I': return { type: 'mark', value: 'in' };
+    case 'o': case 'O': return { type: 'mark', value: 'out' };
     default: return null;
   }
 }
@@ -88,6 +91,7 @@ export function attachPlayer(video, { fps = null, container = null, scope = 'con
       case 'start': video.currentTime = 0; break;
       case 'end': if (Number.isFinite(end)) video.currentTime = end; break;
       case 'mute': video.muted = !video.muted; break;
+      case 'mark': video.dispatchEvent(new CustomEvent('player-mark', { bubbles: true, detail: { which: action.value, time: video.currentTime } })); break;
       default: break;
     }
     update();
