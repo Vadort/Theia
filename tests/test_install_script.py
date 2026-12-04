@@ -40,6 +40,7 @@ case "${FAKE_REMOTE:+r}:$*" in
   ":save "*) echo IMAGE; exit 0 ;;
 esac
 case "$*" in
+  "secret inspect mam_grafana_admin_password") [ -z "${FAKE_NO_GF_SECRET:-}" ]; exit ;;
   *Runtimes*) if [ -f "$FAKE_STATE/runtime" ]; then echo '{"nvidia":{},"runc":{}}'; else echo '{"runc":{}}'; fi; exit 0 ;;
   *Swarm.LocalNodeState*) echo "${FAKE_SWARM:-inactive false 0}"; exit 0 ;;
   "stack ls"*) [ -n "${FAKE_STACK:-}" ] && echo mam; exit 0 ;;
@@ -932,6 +933,26 @@ def test_swarm_install_with_replicas_and_capacity(repo, tmp_path):
                           "die() { echo \"$*\"; exit 1; }; SWARM_DIR=deploy/swarm; load_env local; echo $API_REPLICAS $FFMPEG_MAX_CONTAINERS"],
                          cwd=root, capture_output=True, text=True)
     assert out.stdout.strip() == "3 6", out.stdout + out.stderr
+
+
+def test_swarm_install_asks_grafana_admin_first_time(repo, tmp_path):
+    """--swarm : le compte Grafana est demandé (ici par fichier) avant les secrets, comme en Compose ; repris par
+    « swarm.sh secrets » (jamais un mot de passe aléatoire à la place), jamais affiché ; rien si le secret existe."""
+    root, _, _, log = repo
+    pw = tmp_path / "gf-pass"
+    pw.write_text("mot-de-passe-grafana-12\n")
+    base = ("--swarm", "--yes", "--storage-root", str(tmp_path / "st"), "--grafana-user", "vadort")
+    r = run_swarm(repo, tmp_path, *base, "--grafana-password-file", str(pw), FAKE_NO_GF_SECRET="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Administrateur Grafana" in r.stdout and "mot-de-passe-grafana-12" not in r.stdout + r.stderr
+    assert (root / "secrets/grafana_admin_password").read_text() == "mot-de-passe-grafana-12"
+    assert "repris de secrets/grafana_admin_password : mam_grafana_admin_password" in r.stdout + r.stderr
+    assert "GRAFANA_ADMIN_USER=vadort" in (root / "deploy/swarm/local.override.env").read_text()
+    # Relance, secret déjà créé : rien n'est redemandé, l'utilisateur est conservé.
+    r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Administrateur Grafana" not in r.stdout
+    assert "GRAFANA_ADMIN_USER=vadort" in (root / "deploy/swarm/local.override.env").read_text()
 
 
 @pytest.mark.parametrize("extra,args,why", [

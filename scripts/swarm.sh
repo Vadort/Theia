@@ -271,13 +271,11 @@ cmd_secrets() {
   for pair in "${SECRETS[@]}"; do
     local name=${pair%%:*} var=${pair#*:} value=""
     if secret_exists "$name"; then log "existe : ${STACK}_$name"; continue; fi
-    if [ -n "$from" ]; then
+    if [ "$name" = grafana_admin_password ] && [ -s secrets/grafana_admin_password ]; then
+      # Mot de passe saisi par scripts/install.sh (Compose ou Swarm) : fichier secrets/, jamais le .env.
+      value=$(cat secrets/grafana_admin_password); log "repris de secrets/grafana_admin_password : ${STACK}_$name"
+    elif [ -n "$from" ]; then
       value=$(grep -E "^${var}=" "$from" | tail -n1 | cut -d= -f2- || true)
-      # Compose range le mot de passe Grafana dans secrets/ (à côté du .env), pas dans le .env.
-      local gf_file; gf_file="$(dirname "$from")/secrets/grafana_admin_password"
-      if [ -z "$value" ] && [ "$name" = grafana_admin_password ] && [ -s "$gf_file" ]; then
-        value=$(cat "$gf_file"); log "repris de $gf_file : ${STACK}_$name"
-      fi
       if [ -z "$value" ]; then
         # Secrets de supervision : sans lien avec les données (comptes recréés par « setup », Grafana garde le mot de
         # passe de son volume s'il existe) → générés. Les autres protègent des données existantes : jamais inventés.

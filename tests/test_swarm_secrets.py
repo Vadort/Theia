@@ -81,3 +81,14 @@ def test_data_secret_missing_from_env_is_never_invented(repo):
     r = run(repo, "--from-env", str(root / ".env"))
     assert r.returncode != 0 and "POSTGRES_PASSWORD absent de" in r.stderr
     assert not (secrets / "mam_postgres_password").exists()
+
+
+def test_grafana_password_file_used_without_compose_env(repo):
+    """Installation Swarm neuve (sans .env) : mot de passe saisi par install.sh, jamais remplacé par un aléatoire."""
+    root, secrets, _ = repo
+    (root / "secrets").mkdir()
+    (root / "secrets/grafana_admin_password").write_text("saisi-par-install")
+    r = run(repo)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (secrets / "mam_grafana_admin_password").read_text() == "saisi-par-install"
+    assert len((secrets / "mam_postgres_password").read_text()) == 48

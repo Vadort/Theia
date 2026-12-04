@@ -646,6 +646,50 @@ if [ "$CHECK_ONLY" = 1 ]; then
   printf '\nPrérequis vérifiés (%d avertissement(s)). Aucune modification faite.\n' "${#WARNINGS[@]}"; exit 0
 fi
 
+# Administrateur Grafana. Mot de passe : fichier secrets/grafana_admin_password (dossier 0700 non versionné, fichier
+# 0644 lisible par l'uid 472 de Grafana dans le conteneur), lu par Grafana via GF_SECURITY_ADMIN_PASSWORD__FILE ;
+# jamais dans .env, en argument de commande, dans la sortie du script ni dans l'environnement des conteneurs.
+# Grafana n'applique ce compte qu'à sa PREMIÈRE initialisation : sur une installation existante, le changement
+# passe par son API (anciens identifiants), après confirmation, et seulement avec --reset-grafana-credentials ou
+# une réponse explicite.
+GF_SECRET=secrets/grafana_admin_password
+GF_APPLY=0 GF_OLD_USER= GF_OLD_PASS= GF_NEW_PASS=
+gf_pass_ok() {  # 12 à 128 caractères, sans caractère de contrôle (retour à la ligne, tabulation…)
+  [ ${#1} -ge 12 ] && [ ${#1} -le 128 ] && ! [[ "$1" =~ [[:cntrl:]] ]]
+}
+gf_write_secret() {  # gf_write_secret MOT_DE_PASSE : écriture atomique, droits restreints
+  local tmp
+  (umask 077; mkdir -p secrets); chmod 700 secrets
+  tmp=$(mktemp secrets/.grafana.XXXXXX)
+  printf '%s' "$1" >"$tmp"; chmod 644 "$tmp"; mv "$tmp" "$GF_SECRET"
+}
+gf_ask() {  # demande nom et mot de passe (GF_NEW_USER, GF_NEW_PASS) ; renvoie 1 sans saisie possible
+  local def=$1 u="${GF_USER_OPT:-}" p1 p2 i
+  if [ -n "$GF_PASS_FILE" ]; then
+    IFS= read -r GF_NEW_PASS <"$GF_PASS_FILE" || true
+    gf_pass_ok "$GF_NEW_PASS" || die "--grafana-password-file : mot de passe de 12 à 128 caractères attendu, sans caractère de contrôle."
+    GF_NEW_USER=${u:-$def}; return 0
+  fi
+  [ -t 0 ] || return 1
+  if [ -z "$u" ]; then
+    for i in 1 2 3; do
+      read -r -p "  ?     Nom de l'administrateur Grafana [$def] : " u; u=${u:-$def}
+      gf_user_ok "$u" && break
+      printf '        1 à 64 caractères : lettres, chiffres, . _ @ -\n'; u=
+    done
+    [ -n "$u" ] || die "nom d'administrateur Grafana invalide."
+  fi
+  GF_NEW_USER=$u
+  for i in 1 2 3; do
+    read -r -s -p "  ?     Mot de passe de $u (12 caractères min., saisie masquée) : " p1; printf '\n'
+    if ! gf_pass_ok "$p1"; then printf '        12 à 128 caractères, sans caractère de contrôle.\n'; continue; fi
+    read -r -s -p "  ?     Confirmer le mot de passe : " p2; printf '\n'
+    [ "$p1" = "$p2" ] && { GF_NEW_PASS=$p1; p1= p2=; return 0; }
+    printf '        Les deux saisies diffèrent.\n'
+  done
+  p1= p2=
+  die "mot de passe Grafana non confirmé après 3 essais : rien n'a été modifié."
+}
 swarm_install() {
   local env_file=deploy/swarm/local.override.env sw="scripts/swarm.sh"
   step "Installation en mode Docker Swarm (pile « mam », réplicas)"
@@ -719,6 +763,22 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     if [ -n "$pub" ]; then sed -i "s|^INGEST_PUBLIC_HOST=$|INGEST_PUBLIC_HOST=$pub|" deploy/swarm/mam.env
       ok "ingest SRT : adresse annoncée aux émetteurs $pub (worker)"; fi
   fi
+  # Administrateur Grafana (supervision) : demandé à la première installation, comme en Compose ; le mot de passe va
+  # dans $GF_SECRET (repris par « swarm.sh secrets »), jamais en argument ni dans la sortie. Secret déjà créé :
+  # Grafana garde son compte (changement : docs/observability.md), rien n'est demandé.
+  local gf_user; gf_user=$(grep -h '^GRAFANA_ADMIN_USER=' "$env_file" 2>/dev/null | cut -d= -f2- || true)
+  if [ "$WITH_MON" = 1 ] && ! docker secret inspect mam_grafana_admin_password >/dev/null 2>&1; then
+    step "Administrateur Grafana"
+    if [ -s "$GF_SECRET" ] && [ -z "$GF_PASS_FILE" ]; then
+      ok "mot de passe Grafana repris de $GF_SECRET (installation précédente)"
+    elif gf_ask "${GF_USER_OPT:-${gf_user:-admin}}"; then
+      gf_user=$GF_NEW_USER; gf_write_secret "$GF_NEW_PASS"; GF_NEW_PASS=
+      ok "administrateur Grafana : $gf_user (mot de passe saisi, non affiché)"
+    else
+      gf_user=${GF_USER_OPT:-${gf_user:-admin}}; gf_write_secret "$(rand_secret)"
+      ok "administrateur Grafana : $gf_user, mot de passe aléatoire (sans terminal ; lisible dans $GF_SECRET)"
+    fi
+  fi
   # Réglages du cluster : réplicas, capacité, port (lus par scripts/swarm.sh après local.env).
   local workers=${API_WORKERS_OPT:-2} amem
   amem=${API_MEMORY_OPT:-$(( workers * 512 > 1024 ? workers * 512 : 1024 ))m}
@@ -729,6 +789,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     echo "MAM_STORAGE_ROOT=${STORAGE_ROOT:-/srv/mam/storages}"
     echo "DOCKER_GID=$SOCK_GID"
     [ -z "$wlist" ] || echo "MAM_WORKERS=\"$wlist\""
+    [ -z "$gf_user" ] || echo "GRAFANA_ADMIN_USER=$gf_user"
     echo "API_REPLICAS=${REPLICAS_OPT:-2}"
     echo "INDEXER_REPLICAS=${WORKER_REPLICAS_OPT:-1}"
     echo "TRANSCODER_REPLICAS=${WORKER_REPLICAS_OPT:-1}"
@@ -974,50 +1035,7 @@ docker compose config -q || die "configuration Compose invalide (docker compose 
 ok "configuration Compose valide"
 
 # =========================================================================================================
-# Administrateur Grafana. Mot de passe : fichier secrets/grafana_admin_password (dossier 0700 non versionné, fichier
-# 0644 lisible par l'uid 472 de Grafana dans le conteneur), lu par Grafana via GF_SECURITY_ADMIN_PASSWORD__FILE ;
-# jamais dans .env, en argument de commande, dans la sortie du script ni dans l'environnement des conteneurs.
-# Grafana n'applique ce compte qu'à sa PREMIÈRE initialisation : sur une installation existante, le changement
-# passe par son API (anciens identifiants), après confirmation, et seulement avec --reset-grafana-credentials ou
-# une réponse explicite.
-GF_SECRET=secrets/grafana_admin_password
-GF_APPLY=0 GF_OLD_USER= GF_OLD_PASS= GF_NEW_PASS=
-gf_pass_ok() {  # 12 à 128 caractères, sans caractère de contrôle (retour à la ligne, tabulation…)
-  [ ${#1} -ge 12 ] && [ ${#1} -le 128 ] && ! [[ "$1" =~ [[:cntrl:]] ]]
-}
-gf_write_secret() {  # gf_write_secret MOT_DE_PASSE : écriture atomique, droits restreints
-  local tmp
-  (umask 077; mkdir -p secrets); chmod 700 secrets
-  tmp=$(mktemp secrets/.grafana.XXXXXX)
-  printf '%s' "$1" >"$tmp"; chmod 644 "$tmp"; mv "$tmp" "$GF_SECRET"
-}
-gf_ask() {  # demande nom et mot de passe (GF_NEW_USER, GF_NEW_PASS) ; renvoie 1 sans saisie possible
-  local def=$1 u="${GF_USER_OPT:-}" p1 p2 i
-  if [ -n "$GF_PASS_FILE" ]; then
-    IFS= read -r GF_NEW_PASS <"$GF_PASS_FILE" || true
-    gf_pass_ok "$GF_NEW_PASS" || die "--grafana-password-file : mot de passe de 12 à 128 caractères attendu, sans caractère de contrôle."
-    GF_NEW_USER=${u:-$def}; return 0
-  fi
-  [ -t 0 ] || return 1
-  if [ -z "$u" ]; then
-    for i in 1 2 3; do
-      read -r -p "  ?     Nom de l'administrateur Grafana [$def] : " u; u=${u:-$def}
-      gf_user_ok "$u" && break
-      printf '        1 à 64 caractères : lettres, chiffres, . _ @ -\n'; u=
-    done
-    [ -n "$u" ] || die "nom d'administrateur Grafana invalide."
-  fi
-  GF_NEW_USER=$u
-  for i in 1 2 3; do
-    read -r -s -p "  ?     Mot de passe de $u (12 caractères min., saisie masquée) : " p1; printf '\n'
-    if ! gf_pass_ok "$p1"; then printf '        12 à 128 caractères, sans caractère de contrôle.\n'; continue; fi
-    read -r -s -p "  ?     Confirmer le mot de passe : " p2; printf '\n'
-    [ "$p1" = "$p2" ] && { GF_NEW_PASS=$p1; p1= p2=; return 0; }
-    printf '        Les deux saisies diffèrent.\n'
-  done
-  p1= p2=
-  die "mot de passe Grafana non confirmé après 3 essais : rien n'a été modifié."
-}
+# (fonctions Grafana : définies avant swarm_install, qui les utilise aussi)
 if [ "$WITH_MON" = 1 ]; then
   step "Administrateur Grafana"
   GF_EXISTS=0; docker volume inspect mam_grafanadata >/dev/null 2>&1 && GF_EXISTS=1
