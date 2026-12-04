@@ -706,7 +706,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   [ -z "$WORKER_OPT" ] || wlist="${WORKERS[*]}"
   local wcpus="" wmem=""
   if [ -n "$WORKER_OPT" ]; then
-    local w wnode wnodes=() c first=1
+    local w wnode wnodes=() c g wgid="" first=1
     for w in "${WORKERS[@]}"; do
       if [ $first = 1 ]; then step "Worker $w (transcodage FFmpeg, ingest SRT)"; else step "Worker $w (transcodage FFmpeg)"; fi
       wnode=$("$sw" join "$w" | tail -n1) || die "rattachement du worker $w en échec (voir ci-dessus)"
@@ -717,8 +717,18 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
       c=$(wsh_to "$w" nproc 2>/dev/null || true)
       if [[ "$c" =~ ^[0-9]+$ ]]; then { [ -z "$wcpus" ] || [ "$c" -lt "$wcpus" ]; } && wcpus=$c; fi
       [ $first = 1 ] && wmem=$(wsh "awk '/MemTotal/ {print int(\$2/1024)}' /proc/meminfo" 2>/dev/null || true)
+      # Groupe du socket Docker du worker : le lanceur FFmpeg (seul service à l'utiliser) tourne sur les workers,
+      # jamais sur le manager, dont le groupe « docker » peut porter un autre numéro (Permission denied sinon).
+      g=$(wsh_to "$w" "stat -c %g /var/run/docker.sock" 2>/dev/null || true)
+      [[ "$g" =~ ^[0-9]+$ ]] || die "$w : groupe du socket Docker illisible (stat -c %g /var/run/docker.sock)"
+      if [ -z "$wgid" ]; then wgid=$g
+      elif [ "$g" != "$wgid" ]; then
+        die "groupe du socket Docker différent selon les workers ($wgid, $g sur $w) : le lanceur FFmpeg n'a qu'un groupe. Aligner (sur $w : sudo groupmod -g $wgid docker && sudo systemctl restart docker), puis relancer."
+      fi
       first=0
     done
+    if [ "$wgid" != "$SOCK_GID" ]; then ok "lanceur FFmpeg : groupe du socket Docker des workers ($wgid ; manager : $SOCK_GID)"; fi
+    SOCK_GID=$wgid
     "$sw" label "$self" data app >/dev/null
     if docker node inspect self --format '{{json .Spec.Labels}}' | grep -qE '"mam\.(media|ingest)":"true"'; then
       # FFmpeg et l'ingest quittent le manager : leurs volumes locaux (travail FFmpeg, enregistrements d'ingest en

@@ -78,6 +78,9 @@ def repo(tmp_path):
     fake = bin_dir / "docker"
     fake.write_text(FAKE_DOCKER)
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    # Ports de la machine de test ignorés (ex. 8000 publié par une pile Swarm locale) : aucun port à l'écoute.
+    (bin_dir / "ss").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "ss").chmod(0o755)
     sock = tmp_path / "docker.sock"
     sock.write_text("")
     (tmp_path / "pci").mkdir()
@@ -776,6 +779,9 @@ case "$*" in "timeout 5 bash -c"*) exit "${FAKE_PORT_RC:-0}" ;; esac
 grep -qxF "$host" "$FAKE_STATE/hosts" 2>/dev/null || echo "$host" >> "$FAKE_STATE/hosts"
 w=$(grep -nxF "$host" "$FAKE_STATE/hosts" | cut -d: -f1)
 home=$FAKE_REMOTE_HOME; [ "$w" = 1 ] || home=$FAKE_REMOTE_HOME$w
+# Groupe du socket Docker du worker (FAKE_WORKER_GID, ou FAKE_WORKER_GID2 pour le 2e) ; 999 par défaut.
+if [ "$*" = "stat -c %g /var/run/docker.sock" ]; then v=FAKE_WORKER_GID; [ "$w" = 1 ] || v=FAKE_WORKER_GID$w
+  echo "${!v:-${FAKE_WORKER_GID:-999}}"; exit 0; fi
 mkdir -p "$home"
 FAKE_REMOTE=1 FAKE_W=$w HOME="$home" exec bash -c "$*"
 """
@@ -859,6 +865,23 @@ def test_several_workers_share_ffmpeg_and_first_takes_ingest(repo, tmp_path):
     assert float(ov["FFMPEG_CONTAINER_CPUS"]) == max(1, min(8, int(cpus / 6 * 2) / 2))   # 12 places / 2 workers = 6
     assert "INGEST_PUBLIC_HOST=192.168.1.83" in (root / "deploy/swarm/mam.env").read_text()
     assert (tmp_path / "worker-home2" / ".mam-node" / "secrets" / "mounter_peer_token").exists()
+
+
+def test_launcher_uses_docker_group_of_workers(repo, tmp_path):
+    """Le lanceur FFmpeg tourne sur les workers : DOCKER_GID = groupe du socket des workers, pas du manager."""
+    root, _, sock, _ = repo
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--storage-root", "/srv/mam/storages",
+                  **worker_env(tmp_path, FAKE_WORKER_GID="956"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    ov = (root / "deploy/swarm/local.override.env").read_text()
+    assert "DOCKER_GID=956\n" in ov and f"manager : {sock.stat().st_gid}" in r.stdout
+
+
+def test_workers_with_different_docker_groups_refused(repo, tmp_path):
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--worker", "mam@192.168.1.84", "--yes",
+                  "--storage-root", "/srv/mam/storages",
+                  **worker_env(tmp_path, FAKE_WORKER_GID="956", FAKE_WORKER_GID2="968"))
+    assert r.returncode != 0 and "groupmod -g 956 docker" in r.stdout + r.stderr, r.stdout + r.stderr
 
 
 @pytest.mark.parametrize("extra,why", [
