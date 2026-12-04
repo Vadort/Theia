@@ -138,8 +138,23 @@ const ACCESS_LABELS = { rw: 'lecture et écriture', ro: 'lecture seule', wo: 'é
 export function accessText(st) {
   if (!st.access) return 'non confirmés (stockage non monté ou vérification en attente)';
   const when = st.access_checked_at ? ` · vérifiés le ${formatDate(st.access_checked_at)}` : '';
-  const ingest = st.ingest_target ? ' · peut recevoir un ingest' : '';
+  const ingest = st.ingest_target ? ' · peut recevoir un ingest'
+    : (st.ingest_problem && !st.read_only && !st.playout ? ` · ingest impossible : ${st.ingest_problem}` : '');
   return `${ACCESS_LABELS[st.access] || st.access}${when}${ingest}`;
+}
+
+const NODE_ROLES = { app: 'API, indexation', media: 'FFmpeg, ingest' };
+const NODE_STATES = { mounted: 'monté', error: 'erreur', unmounted: 'non monté', offline: 'sans nouvelles' };
+
+/** État par nœud (Swarm à plusieurs nœuds) : une ligne par service de montage (fonction pure, testée). */
+export function nodeLines(st) {
+  return (st.nodes || []).map((n) => {
+    const roles = (n.role || '').split(',').map((r) => NODE_ROLES[r]).filter(Boolean).join(', ');
+    const rights = n.state === 'mounted' ? ` · ${ACCESS_LABELS[n.access] || 'droits non confirmés'}` : '';
+    const why = n.state !== 'mounted' && n.state_message ? ` — ${n.state_message}` : '';
+    return { node: n.node, ok: n.state === 'mounted',
+      text: `${n.node}${roles ? ` (${roles})` : ''} : ${NODE_STATES[n.state] || n.state}${rights}${why}` };
+  });
 }
 
 /** Conséquences affichées avant de supprimer un stockage (fonction pure, testée). */
@@ -513,6 +528,8 @@ export async function render({ api, state, params, main, signal }) {
           : 'Invité') : 'Selon l’adresse du serveur Theia', ` · version ${st.options?.version ?? '—'}`),
         h('dt', {}, 'Espace'), h('dd', {}, space),
         h('dt', {}, 'Droits constatés'), h('dd', {}, accessText(st)),
+        st.nodes?.length ? [h('dt', {}, 'Par nœud'), h('dd', {}, h('ul', { class: 'node-states' },
+          nodeLines(st).map((l) => h('li', { class: l.ok ? null : 'field-error', 'data-node': l.node }, l.text))))] : null,
         st.playout ? [h('dt', {}, 'Droits d’envoi'), h('dd', {}, `dépôt dans « ${folderLabel(st.folder_id)} »`)]
           : [h('dt', {}, 'Médiathèque'), h('dd', {}, h('a', { href: `#/library?folder=${st.folder_id}` }, folderLabel(st.folder_id)), ` · ${plural(st.assets, 'média indexé', 'médias indexés')}`,
             st.missing ? h('strong', { class: 'field-error' }, ` · ${st.missing} absent${st.missing > 1 ? 's' : ''} du stockage`) : '')]),

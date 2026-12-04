@@ -48,7 +48,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
 | conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 8 au plus |
 | `search-sync` | worker | `runtime` | — | plusieurs possibles |
 | `ingest` | service réseau | `media-mxl` avec MXL (défaut du script), sinon `media` | 9000-9003/udp | **une seule instance** (ports d'écoute) |
-| `storage-mounter` | service privilégié | `mounter` | — | **un par hôte** qui porte les montages |
+| `storage-mounter` | service privilégié | `mounter` | — | **un par hôte** qui porte les montages (Swarm à deux nœuds : manager principal + worker secondaire, même configuration) |
 | `postgres`, `redis`, `minio`, `elasticsearch` | infrastructure | images officielles | — (console MinIO 9001 en local) | une instance |
 
 Principes communs aux services de Theia :

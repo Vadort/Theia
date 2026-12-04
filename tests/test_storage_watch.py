@@ -443,3 +443,28 @@ def test_api_only_admins_toggle_watch(api):  # noqa: F811
         assert s.get(Storage, sid).watch_enabled is False
     items = client.get("/storages", headers=login("lecteur")).json()["items"]
     assert items and items[0]["watch"]["state"] == "off" and items[0]["can_manage"] is False
+
+
+def test_scanner_thread_survives_database_down_at_startup(monkeypatch):
+    """Swarm démarre les services sans ordre : PostgreSQL injoignable au lancement de l'indexer ne doit pas tuer le
+    fil des scans (constaté sur un Swarm réel à deux nœuds : scans restés « pending »)."""
+    import threading
+    calls = {"recover": 0, "loop": 0}
+    stop = threading.Event()
+    sc = Scanner.__new__(Scanner)
+
+    def recover():
+        calls["recover"] += 1
+        if calls["recover"] == 1:
+            raise OSError("failed to resolve host 'postgres'")
+
+    def schedule_due():
+        calls["loop"] += 1
+        if calls["loop"] >= 2:
+            stop.set()
+    monkeypatch.setattr(sc, "recover", recover, raising=False)
+    monkeypatch.setattr(sc, "schedule_due", schedule_due, raising=False)
+    monkeypatch.setattr(sc, "run_pending", lambda: None, raising=False)
+    monkeypatch.setattr(sc, "confirm_pending", lambda: None, raising=False)
+    sc.run_forever(stop, interval=0)
+    assert calls == {"recover": 2, "loop": 2}           # reprise refaite une fois la base revenue, puis boucle normale

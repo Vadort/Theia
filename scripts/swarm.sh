@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Exploitation de Theia sur Docker Swarm (pile « mam »). Procédure complète : docs/deployment.md.
 #
-#   scripts/swarm.sh label NŒUD [data] [media]     étiquettes de placement (mam.data / mam.media)
-#   scripts/swarm.sh build [TAG]                   images runtime / media / mounter (+ push si MAM_REGISTRY)
+#   scripts/swarm.sh label NŒUD [data] [app] [media]   étiquettes de placement (mam.data / mam.app / mam.media)
+#   scripts/swarm.sh unlabel NŒUD [data] [app] [media] retire des étiquettes de placement
+#   scripts/swarm.sh build [TAG]                   images runtime / media / mounter (+ push si MAM_REGISTRY, sinon
+#                                                  copie par SSH vers le worker de MAM_WORKERS)
 #   scripts/swarm.sh secrets [--from-env FICHIER]  secrets Swarm manquants (aléatoires, ou repris d'un .env Compose)
 #   scripts/swarm.sh tls CERT.pem CLE.pem          certificat HTTPS de production (secrets mam_tls_cert / mam_tls_key)
 #   scripts/swarm.sh deploy local|prod [--no-logs] [--no-monitoring]
-#   scripts/swarm.sh mounter                       storage-mounter (Compose) sur le nœud média
+#   scripts/swarm.sh mounter                       storage-mounter principal (Compose) sur ce nœud (manager, nœud app)
+#   scripts/swarm.sh join USER@HÔTE                rattache un worker au cluster (SSH par clé), étiquette media
+#   scripts/swarm.sh push-images USER@HÔTE         copie les images sur le worker (docker save | ssh docker load)
+#   scripts/swarm.sh worker-mounter USER@HÔTE      storage-mounter secondaire sur le worker (par SSH)
 #   scripts/swarm.sh migrate | setup               jobs ponctuels (migrations, comptes de supervision ES/PG)
 #   scripts/swarm.sh reindex [--repair]            index de recherche : reconstruction, ou réparation (cron nocturne)
 #   scripts/swarm.sh status | verify [URL]         état des services ; contrôles (santé, réplicas, conteneurs FFmpeg)
@@ -16,7 +21,9 @@
 # Variables de déploiement : deploy/swarm/local.env ou deploy/swarm/production.env (non secrètes), complétées par
 # deploy/swarm/<env>.override.env s'il existe (réglages du cluster écrits par scripts/install.sh --swarm) ;
 # réglages de l'application : deploy/swarm/mam.env ; TAG des images : MAM_TAG (défaut : commit git court).
-# Aucun secret n'est affiché ni passé en argument de commande (entrée standard de `docker secret create`).
+# Aucun secret n'est affiché ni passé en argument de commande (entrée standard de `docker secret create`, de ssh).
+# Worker (deux nœuds) : MAM_WORKERS=USER@HÔTE dans deploy/swarm/<env>.override.env (écrit par scripts/install.sh
+# --swarm --worker) ; accès SSH par clé (BatchMode), Docker utilisable par cet utilisateur sur le worker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -33,6 +40,21 @@ SECRETS=(postgres_password:POSTGRES_PASSWORD database_url:DATABASE_URL s3_access
          grafana_admin_password:GRAFANA_ADMIN_PASSWORD
          es_monitor_password:ES_MONITOR_PASSWORD pg_monitor_password:PG_MONITOR_PASSWORD)
 NODE_FILE_SECRETS=(database_url mounter_token)   # aussi écrits en fichiers 0600 pour storage-mounter (Compose)
+# Jeton commun aux services de montage (identifiants SMB transmis du principal aux workers) : fichier de nœud
+# seulement, jamais un secret Swarm (aucun service de la pile, ni l'API, ne le reçoit).
+PEER_SECRET=mounter_peer_token
+# Ancien service Compose « storage-mounter » (avant le renommage en « mounter ») : même nom de conteneur, retiré avant
+# le démarrage du nouveau (Compose ne retire les orphelins qu'après avoir créé les conteneurs).
+LEGACY_MOUNTER='docker ps -aq --filter label=com.docker.compose.project=mam --filter label=com.docker.compose.service=storage-mounter | xargs -r docker rm -f >/dev/null'
+SSH=${MAM_SSH:-ssh}
+rsh() { "$SSH" -o BatchMode=yes -o ConnectTimeout=10 "$@"; }
+valid_target() { [[ "$1" =~ ^([A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}$ ]]; }
+valid_node() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,63}$ ]]; }
+workers() {   # liste des workers (USER@HÔTE), variable ou fichier de réglages du cluster
+  local w=${MAM_WORKERS:-}
+  [ -n "$w" ] || w=$(grep -h '^MAM_WORKERS=' "$SWARM_DIR"/*.override.env 2>/dev/null | tail -n1 | cut -d= -f2- || true)
+  printf '%s\n' $w
+}
 
 load_env() {   # $1 : local | prod
   local file
@@ -71,12 +93,140 @@ secret_exists() { docker secret inspect "${STACK}_$1" >/dev/null 2>&1; }
 
 cmd_label() {
   local node=${1:?nœud}; shift
-  [ $# -gt 0 ] || die "rôle attendu : data et/ou media"
+  [ $# -gt 0 ] || die "rôle attendu : data, app et/ou media"
   for role in "$@"; do
-    case "$role" in data|media) docker node update --label-add "mam.$role=true" "$node" >/dev/null ;;
+    case "$role" in data|app|media) docker node update --label-add "mam.$role=true" "$node" >/dev/null ;;
                     *) die "rôle inconnu : $role" ;; esac
     log "OK $node : mam.$role=true"
   done
+}
+
+cmd_unlabel() {
+  local node=${1:?nœud}; shift
+  for role in "$@"; do
+    case "$role" in data|app|media) docker node update --label-rm "mam.$role" "$node" >/dev/null 2>&1 || true ;;
+                    *) die "rôle inconnu : $role" ;; esac
+    log "OK $node : mam.$role retiré"
+  done
+}
+
+# --- Worker (deux nœuds : manager data + app, worker media) -----------------------------------------------
+cmd_join() {   # rattache le worker au cluster de ce manager ; affiche le nom du nœud sur la dernière ligne
+  local target=${1:?USER@HÔTE du worker}
+  valid_target "$target" || die "worker invalide : $target (USER@HÔTE ou HÔTE)"
+  rsh "$target" true 2>/dev/null || die "SSH vers $target impossible sans mot de passe : ssh-copy-id $target, puis relancer"
+  rsh "$target" docker info --format '{{.ServerVersion}}' >/dev/null 2>&1 \
+    || die "$target : Docker absent ou inaccessible à cet utilisateur (groupe docker, ou utilisateur root)"
+  rsh "$target" docker compose version >/dev/null 2>&1 || die "$target : extension « docker compose » absente"
+  local march warch; march=$(uname -m); warch=$(rsh "$target" uname -m)
+  [ "$march" = "$warch" ] || die "$target : architecture $warch, manager $march (images différentes : non pris en charge)"
+  local addr; addr=$(docker info --format '{{.Swarm.NodeAddr}}')
+  [ -n "$addr" ] || die "ce nœud n'est pas manager d'un cluster Swarm actif"
+  local state nid; read -r state nid <<< "$(rsh "$target" docker info --format "'{{.Swarm.LocalNodeState}} {{.Swarm.NodeID}}'")"
+  if [ "$state" = active ]; then
+    docker node inspect "$nid" >/dev/null 2>&1 || die "$target appartient déjà à un AUTRE cluster Swarm (docker swarm leave sur ce worker)"
+    log "OK $target déjà membre de ce cluster"
+  else
+    # Ports du cluster ouverts entre les nœuds (le script ne touche jamais au pare-feu).
+    rsh "$target" "timeout 5 bash -c '</dev/tcp/$addr/2377'" 2>/dev/null \
+      || die "$target ne joint pas $addr:2377/tcp : ouvrir 2377/tcp, 7946/tcp+udp et 4789/udp entre les nœuds (docs/deployment.md)"
+    # Jeton passé par l'entrée standard de ssh (jamais dans la ligne de commande locale), puis renouvelé.
+    docker swarm join-token -q worker | rsh "$target" 'read -r t; docker swarm join --token "$t" '"$addr"':2377' >/dev/null \
+      || die "$target : docker swarm join en échec"
+    docker swarm join-token --rotate -q worker >/dev/null
+    nid=$(rsh "$target" docker info --format "'{{.Swarm.NodeID}}'")
+    log "OK $target a rejoint le cluster (jeton d'adhésion renouvelé)"
+  fi
+  local name; name=$(docker node inspect "$nid" --format '{{.Description.Hostname}}')
+  valid_node "$name" || die "nom de nœud inattendu : $name"
+  cmd_label "$name" media >/dev/null
+  log "OK $name : mam.media=true"
+  echo "$name"
+}
+
+cmd_push_images() {   # copie les images sur le worker (sans registre) ; rien si elles y sont déjà, identiques
+  local target=${1:?USER@HÔTE du worker}
+  valid_target "$target" || die "worker invalide : $target"
+  images
+  local img lid rid
+  for img in "$MAM_IMAGE_RUNTIME" "$MAM_IMAGE_MEDIA" "$MAM_IMAGE_MOUNTER"; do
+    lid=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) || die "image $img absente : scripts/swarm.sh build"
+    rid=$(rsh "$target" docker image inspect -f "'{{.Id}}'" "$img" 2>/dev/null || true)
+    if [ "$lid" = "$rid" ]; then log "OK $img déjà présente sur $target"; continue; fi
+    log "copie de $img vers $target…"
+    docker save "$img" | gzip -1 | rsh "$target" docker load >/dev/null || die "copie de $img vers $target en échec"
+    log "OK $img copiée sur $target"
+  done
+}
+
+# Dossier des montages SMB/NFS : Swarm refuse de démarrer un service dont la source d'un montage « bind » n'existe pas
+# sur son nœud (la pile resterait en attente). Créé avant le déploiement sur ce nœud et sur chaque worker : par
+# l'utilisateur s'il le peut, sinon par Docker (conteneur éphémère de l'image du service de montage, déjà présente).
+storage_root_ok() {   # $1 : chemin ; $2 : worker (USER@HÔTE) ou vide pour ce nœud
+  local root=$1 target=${2:-}
+  [[ "$root" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "MAM_STORAGE_ROOT invalide : $root"
+  local mk="test -d '$root' || mkdir -p '$root' 2>/dev/null"
+  local dk="docker run --rm --user 0 --network none --entrypoint mkdir -v /:/host '$MAM_IMAGE_MOUNTER' -p '/host$root' >/dev/null"
+  if [ -z "$target" ]; then sh -c "$mk" || sh -c "$dk"
+  else rsh "$target" "$mk" || rsh "$target" "$dk"; fi
+}
+
+ensure_storage_roots() {
+  local root=${MAM_STORAGE_ROOT:-/srv/mam/storages} w
+  storage_root_ok "$root" || die "$root impossible à créer sur ce nœud"
+  for w in $(workers); do
+    storage_root_ok "$root" "$w" || die "$root impossible à créer sur le worker $w"
+  done
+  log "OK dossier des montages $root présent sur chaque nœud"
+}
+
+push_workers() {
+  [ -z "${MAM_REGISTRY:-}" ] || return 0
+  local w; for w in $(workers); do cmd_push_images "$w"; done
+}
+
+ensure_peer_token() {   # jeton commun aux services de montage (fichier de nœud du manager)
+  [ -r "$NODE_SECRETS/$PEER_SECRET" ] && return 0
+  [ -w "$NODE_SECRETS" ] || die "$NODE_SECRETS non inscriptible : sudo -E scripts/swarm.sh mounter"
+  (umask 077; openssl rand -hex 24 | tr -d '\n' >"$NODE_SECRETS/$PEER_SECRET")
+  log "créé : $NODE_SECRETS/$PEER_SECRET (jeton des services de montage)"
+}
+
+self_role() {   # rôles app/media du nœud courant (manager), d'après ses étiquettes
+  local labels roles=()
+  labels=$(docker node inspect self --format '{{json .Spec.Labels}}' 2>/dev/null || echo '{}')
+  [[ "$labels" == *'"mam.app":"true"'* ]] && roles+=(app)
+  [[ "$labels" == *'"mam.media":"true"'* ]] && roles+=(media)
+  [ ${#roles[@]} -gt 0 ] || roles=(app media)
+  local IFS=,; echo "${roles[*]}"
+}
+
+cmd_worker_mounter() {   # service de montage secondaire du worker, par SSH (fichier Compose et secrets 0600)
+  local target=${1:?USER@HÔTE du worker}
+  valid_target "$target" || die "worker invalide : $target"
+  images
+  ensure_peer_token
+  local name; name=$(rsh "$target" docker info --format "'{{.Name}}'")
+  valid_node "$name" || die "nom du worker inattendu : $name"
+  local root=${MAM_STORAGE_ROOT:-/srv/mam/storages}
+  [[ "$root" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "MAM_STORAGE_ROOT invalide : $root"
+  local s
+  for s in database_url mounter_token "$PEER_SECRET"; do
+    [ -r "$NODE_SECRETS/$s" ] || die "$NODE_SECRETS/$s illisible : sudo -E scripts/swarm.sh worker-mounter $target"
+  done
+  rsh "$target" 'umask 077; mkdir -p ~/.mam-node/secrets && chmod 700 ~/.mam-node ~/.mam-node/secrets'
+  for s in database_url mounter_token "$PEER_SECRET"; do     # contenu par l'entrée standard, jamais en argument
+    rsh "$target" "umask 077; cat > ~/.mam-node/secrets/$s" <"$NODE_SECRETS/$s"
+  done
+  rsh "$target" 'cat > ~/.mam-node/storage-mounter.yml' <"$SWARM_DIR/node/storage-mounter.yml"
+  # Le réseau overlay de la pile n'existe sur le worker qu'une fois une tâche de la pile planifiée dessus.
+  local i
+  for i in $(seq 1 30); do rsh "$target" docker network inspect mam-backend >/dev/null 2>&1 && break; sleep 4; done
+  rsh "$target" "$LEGACY_MOUNTER" || true
+  rsh "$target" "cd ~/.mam-node && MAM_IMAGE_MOUNTER='$MAM_IMAGE_MOUNTER' MAM_STORAGE_ROOT='$root' MAM_NODE_SECRETS=\$HOME/.mam-node/secrets \
+    MOUNTER_PRIMARY=0 MOUNTER_ROLE=media MOUNTER_NODE='$name' MOUNTER_ALIAS='storage-mounter-$name' MAM_ENV='${MAM_ENV:-production}' \
+    docker compose -f storage-mounter.yml up -d --remove-orphans" || die "service de montage non démarré sur $target"
+  log "OK service de montage secondaire sur $name ($target)"
 }
 
 cmd_build() {
@@ -86,8 +236,10 @@ cmd_build() {
   docker build --target mounter -t "$MAM_IMAGE_MOUNTER" .
   if [ -n "${MAM_REGISTRY:-}" ]; then
     for i in "$MAM_IMAGE_RUNTIME" "$MAM_IMAGE_MEDIA" "$MAM_IMAGE_MOUNTER"; do docker push "$i"; done
+  elif [ -n "$(workers)" ]; then
+    push_workers
   else
-    log "pas de MAM_REGISTRY : images locales (un seul nœud, ou les charger sur chaque nœud qui les exécute)"
+    log "pas de MAM_REGISTRY : images locales (un seul nœud, ou MAM_WORKERS pour les copier sur le worker)"
   fi
   log "OK images $MAM_IMAGE_RUNTIME $MAM_IMAGE_MEDIA $MAM_IMAGE_MOUNTER"
 }
@@ -153,7 +305,8 @@ cmd_deploy() {
   load_env "$env"
   MAM_CONFIG_VERSION=$(config_version); export MAM_CONFIG_VERSION
   mapfile -t files < <(stack_files "$env" "$@")
-  [ -d "$MAM_STORAGE_ROOT" ] || log "ATTENTION $MAM_STORAGE_ROOT absent sur ce nœud : le créer sur le nœud média (mkdir -p, propagation)"
+  push_workers                       # images du worker à jour (rien si déjà identiques)
+  ensure_storage_roots
   log "déploiement $env (images $MAM_TAG, configs $MAM_CONFIG_VERSION)"
   docker stack deploy --with-registry-auth --prune --detach=false "${files[@]}" "$STACK"
   log "OK pile déployée : scripts/swarm.sh status"
@@ -193,7 +346,7 @@ cmd_migrate() {
   images
   mapfile -t sec < <(app_secret_args database_url)
   run_job migrate "${sec[@]}" -e DATABASE_URL_FILE=/run/secrets/database_url \
-    --constraint node.labels.mam.media==true "$MAM_IMAGE_RUNTIME" alembic upgrade head
+    --constraint node.labels.mam.app==true "$MAM_IMAGE_RUNTIME" alembic upgrade head
 }
 
 cmd_setup() {
@@ -218,14 +371,25 @@ cmd_reindex() {
     --env-file "$SWARM_DIR/mam.env" "$MAM_IMAGE_RUNTIME" python -m mam.cli reindex "$@"
 }
 
-cmd_mounter() {
+cmd_mounter() {   # service de montage PRINCIPAL, sur ce nœud (manager, nœud app : celui que l'API joint)
   images
   [ -r "$NODE_SECRETS/database_url" ] && [ -r "$NODE_SECRETS/mounter_token" ] \
     || die "$NODE_SECRETS/database_url et mounter_token requis (scripts/swarm.sh secrets sur ce nœud, ou copie 0600)"
-  docker compose -f "$SWARM_DIR/node/storage-mounter.yml" up -d
+  ensure_peer_token
+  local name; name=$(docker info --format '{{.Name}}')
+  # Nom de nœud seulement s'il y a des workers (état par nœud) ; un seul nœud : inchangé.
+  [ -n "$(workers)" ] && valid_node "$name" || name=""
+  sh -c "$LEGACY_MOUNTER" || true
+  MOUNTER_PRIMARY=1 MOUNTER_NODE=$name MOUNTER_ROLE=$(self_role) MOUNTER_ALIAS=storage-mounter \
+    docker compose -f "$SWARM_DIR/node/storage-mounter.yml" up -d --remove-orphans
 }
 
 cmd_status() {
+  echo "Nœuds (étiquettes de placement) :"
+  local n; for n in $(docker node ls -q); do
+    docker node inspect "$n" --format '  {{.Description.Hostname}} {{.Spec.Role}} {{.Status.State}} {{range $k, $v := .Spec.Labels}}{{$k}} {{end}}'
+  done
+  echo
   docker stack services "$STACK" --format 'table {{.Name}}\t{{.Mode}}\t{{.Replicas}}\t{{.Image}}'
   local bad
   bad=$(docker stack ps "$STACK" --filter desired-state=running --format '{{.Name}} {{.CurrentState}} {{.Error}}' | grep -v ' Running' || true)
@@ -239,13 +403,29 @@ cmd_verify() {
     if [ "$cur" != "$want" ]; then log "KO $name $replicas"; ok=0; else log "OK $name $replicas"; fi
   done < <(docker stack services "$STACK" --format '{{.Name}} {{.Replicas}}')
   if curl -fsS -m 10 "$url/ready" >/dev/null; then log "OK $url/ready"; else log "KO $url/ready"; ok=0; fi
-  local jobs; jobs=$(docker ps -q --filter label=mam.ffmpeg-job | wc -l)
-  [ "$jobs" -le 8 ] && log "OK conteneurs FFmpeg actifs sur ce nœud : $jobs (8 au plus)" || { log "KO $jobs conteneurs FFmpeg"; ok=0; }
+  local jobs w n; jobs=$(docker ps -q --filter label=mam.ffmpeg-job | wc -l)
+  for w in $(workers); do                       # deux nœuds : les conteneurs FFmpeg tournent sur le worker
+    n=$(rsh "$w" docker ps -q --filter label=mam.ffmpeg-job 2>/dev/null | wc -l) || n=0
+    jobs=$((jobs + n))
+    local healthy=0 i                           # contrôle de santé : jusqu'à 90 s après un (re)démarrage
+    for i in $(seq 1 18); do
+      if rsh "$w" docker ps --filter name=storage-mounter --filter health=healthy -q 2>/dev/null | grep -q .; then healthy=1; break; fi
+      rsh "$w" docker ps --filter name=storage-mounter --filter health=starting -q 2>/dev/null | grep -q . || break
+      sleep 5
+    done
+    if [ $healthy = 1 ]; then log "OK service de montage du worker $w"
+    else log "KO service de montage du worker $w (scripts/swarm.sh worker-mounter $w)"; ok=0; fi
+  done
+  [ "$jobs" -le 8 ] && log "OK conteneurs FFmpeg actifs (tous nœuds) : $jobs (8 au plus)" || { log "KO $jobs conteneurs FFmpeg"; ok=0; }
   [ $ok = 1 ] || die "vérification en échec"
 }
 
 case "${1:-}" in
   label) shift; cmd_label "$@" ;;
+  unlabel) shift; cmd_unlabel "$@" ;;
+  join) shift; cmd_join "$@" ;;
+  push-images) shift; cmd_push_images "$@" ;;
+  worker-mounter) shift; cmd_worker_mounter "$@" ;;
   build) shift; cmd_build "$@" ;;
   secrets) shift; cmd_secrets "$@" ;;
   tls) shift; cmd_tls "$@" ;;
@@ -258,6 +438,7 @@ case "${1:-}" in
   status) cmd_status ;;
   verify) shift; cmd_verify "$@" ;;
   backup) shift; exec scripts/backup.sh "$@" ;;
-  rm) docker stack rm "$STACK"; docker compose -f "$SWARM_DIR/node/storage-mounter.yml" down 2>/dev/null || true ;;
+  rm) docker stack rm "$STACK"; docker compose -f "$SWARM_DIR/node/storage-mounter.yml" down 2>/dev/null || true
+      for w in $(workers); do rsh "$w" 'cd ~/.mam-node 2>/dev/null && docker compose -f storage-mounter.yml down' 2>/dev/null || true; done ;;
   *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

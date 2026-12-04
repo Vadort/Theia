@@ -962,3 +962,6 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .subclip-delete:hover { color: var(--danger-text, var(--danger)); }
 @media (max-width: 640px) { .subclip-card { flex-wrap: wrap; } .subclip-actions { width: 100%; justify-content: flex-start; } }
 @media (prefers-reduced-motion: reduce) { .tl-flag.is-new, .mark-card .tc-input.is-set, .subclip-card.is-new { animation: none; } }
+
+/* Stockages : état par nœud (Swarm à plusieurs nœuds) */
+.node-states { margin: 0; padding-left: 1.1rem; display: grid; gap: .15rem; }

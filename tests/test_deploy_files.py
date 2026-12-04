@@ -17,7 +17,8 @@ SWARM = ROOT / "deploy/swarm"
 STACK_FILES = ["stack.yml", "stack.logs.yml", "stack.monitoring.yml", "stack.local.yml", "stack.local.observability.yml",
                "stack.prod.yml", "stack.prod.observability.yml"]
 STATEFUL = {"postgres", "redis", "minio", "elasticsearch", "prometheus", "alertmanager", "grafana"}
-MEDIA_NODE = {"api", "indexer", "transcoder", "ffmpeg-launcher", "ingest"}
+MEDIA_NODE = ("transcoder", "ffmpeg-launcher", "ingest")       # FFmpeg et ingest : worker à deux nœuds
+APP_NODE = ("api", "indexer", "search-sync")                   # interactif et léger : manager à deux nœuds
 SECRET_KEY = re.compile(r"PASS|SECRET|TOKEN|ENCRYPTION|DATABASE_URL|ACCESS_KEY", re.I)
 
 
@@ -84,6 +85,8 @@ def test_local_volumes_are_pinned_and_stateful_services_never_overlap():
         assert services[svc]["deploy"]["update_config"]["order"] == "start-first", svc
     for svc in MEDIA_NODE:
         assert services[svc]["deploy"]["placement"]["constraints"] == ["node.labels.mam.media == true"], svc
+    for svc in APP_NODE:
+        assert services[svc]["deploy"]["placement"]["constraints"] == ["node.labels.mam.app == true"], svc
     for svc in ("postgres", "redis", "minio", "elasticsearch"):
         assert services[svc]["deploy"]["placement"]["constraints"] == ["node.labels.mam.data == true"], svc
 
@@ -97,9 +100,11 @@ def test_secrets_never_in_clear_and_all_external():
             if SECRET_KEY.search(key) and not key.endswith("_FILE") and key != "DATA_SOURCE_PASS_FILE":
                 pytest.fail(f"{svc} : {key} en clair dans la pile")
             if key.endswith("_FILE") and str(value).startswith("/run/secrets/"):
-                assert str(value).rsplit("/", 1)[1] in spec.get("secrets", []), f"{svc} : {key} sans secret monté"
+                mounted = [x if isinstance(x, str) else x.get("target", x["source"]) for x in spec.get("secrets", [])]
+                assert str(value).rsplit("/", 1)[1] in mounted, f"{svc} : {key} sans secret monté"
         for s in spec.get("secrets", []):
-            assert s in secrets, f"{svc} : secret {s} non déclaré"
+            name = s if isinstance(s, str) else s["source"]
+            assert name in secrets, f"{svc} : secret {name} non déclaré"
     secret_vars = set(re.findall(r"\w+:([A-Z0-9_]+)", (ROOT / "scripts/swarm.sh").read_text().split("SECRETS=(", 1)[1].split(")", 1)[0]))
     assert {"DATABASE_URL", "S3_SECRET_KEY", "ES_PASSWORD", "LAUNCHER_TOKEN"} <= secret_vars
     for env in ("mam.env.example", "local.env", "production.env.example"):
@@ -164,12 +169,26 @@ def test_configs_point_to_existing_files():
             assert "${MAM_CONFIG_VERSION" in cfg["name"], f"{name} : config {key} sans version (immuable)"
 
 
-def test_storage_mounter_runs_outside_swarm_on_the_media_node():
+def test_storage_mounter_runs_outside_swarm_on_each_node():
+    """Un service de montage par nœud (Compose) : principal (alias storage-mounter, joint par l'API) sur le manager,
+    secondaire (alias propre, identifiants obtenus du principal avec le jeton commun) sur le worker."""
     node = yaml.safe_load((SWARM / "node/storage-mounter.yml").read_text())
-    m = node["services"]["storage-mounter"]
+    # Nom de service ≠ alias : Compose ajoute le nom du service comme alias réseau ; « storage-mounter » sur chaque nœud
+    # répartissait les identifiants de l'API entre principal et worker (constaté sur un Swarm réel à deux nœuds).
+    assert list(node["services"]) == ["mounter"]
+    m = node["services"]["mounter"]
+    assert m["container_name"] == "mam-storage-mounter-1"
     assert set(m["cap_add"]) == {"SYS_ADMIN", "DAC_READ_SEARCH"} and m["security_opt"] == ["apparmor:unconfined"]
     assert node["networks"]["backend"] == {"name": "mam-backend", "external": True}
-    assert m["networks"]["backend"]["aliases"] == ["storage-mounter"]
+    assert m["networks"]["backend"]["aliases"] == ["${MOUNTER_ALIAS:-storage-mounter}"]
+    assert m["environment"]["MOUNTER_PRIMARY"] == "${MOUNTER_PRIMARY:-1}"                 # un seul nœud : principal
+    assert m["environment"]["MOUNTER_PEER_URL"] == "http://storage-mounter:8091"
+    assert "mounter_peer_token" in m["secrets"] and "MOUNTER_PEER_TOKEN" not in m["environment"]
+    # Jeton commun aux services de montage : jamais un secret Swarm, jamais transmis à l'API ni aux workers de la pile.
+    assert "mounter_peer_token" not in (load("stack.yml").get("secrets") or {})
+    script = (ROOT / "scripts/swarm.sh").read_text()
+    assert "MOUNTER_PRIMARY=0 MOUNTER_ROLE=media" in script and "MOUNTER_PRIMARY=1" in script
+    assert script.count("up -d --remove-orphans") >= 2                     # ancien service « storage-mounter » retiré
     assert load("stack.yml")["networks"]["backend"]["attachable"] is True
     assert any(v.get("bind", {}).get("propagation") == "rshared" for v in m["volumes"] if isinstance(v, dict))
     for svc in ("api", "indexer", "transcoder", "ingest"):
@@ -264,5 +283,9 @@ def test_api_multiple_workers_with_shared_metrics_and_memory_limits():
         assert compose[svc]["mem_limit"].startswith("${" + var + ":-"), svc
     stack = load("stack.yml")["services"]["api"]
     assert "--workers $${API_WORKERS:-2}" in stack["command"]
-    assert stack["environment"]["PROMETHEUS_MULTIPROC_DIR"] in stack["tmpfs"]
+    # Swarm ignore l'option `tmpfs:` de Compose : volume tmpfs (constaté au déploiement réel : l'API plantait).
+    assert "tmpfs" not in stack
+    assert {"type": "tmpfs", "target": stack["environment"]["PROMETHEUS_MULTIPROC_DIR"]} in stack["volumes"]
+    es = load("stack.yml")["services"]["elasticsearch"]["secrets"]
+    assert es == [{"source": "es_password", "target": "es_password", "uid": "1000", "gid": "0", "mode": 0o400}]
     assert len(stack["environment"]) > 2                                  # environnement commun (*app-env) conservé

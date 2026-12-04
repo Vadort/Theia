@@ -11,8 +11,20 @@ Seul composant privilégié de Theia (CAP_SYS_ADMIN, root dans son conteneur). R
   par la base, ni par les journaux, ni par la ligne de commande (`credentials=<fichier>`).
 Les options de montage sont construites par mam.storages.spec à partir de champs validés (nosuid, nodev,
 noexec, lecture seule par défaut) : l'API de Theia ne transmet jamais d'option libre.
+
+Plusieurs nœuds (Docker Swarm, ex. manager « app » + worker « media ») : un service de montage par nœud, tous lisant
+la même table `storages` → un stockage ajouté dans l'interface est monté automatiquement sur chaque nœud.
+- Le service **principal** (MOUNTER_PRIMARY=1, nœud de l'API, alias réseau `storage-mounter`) reçoit les
+  identifiants de l'API (seul à les recevoir) et écrit l'état global de `storages` (inchangé à un seul nœud).
+- Les **autres** (MOUNTER_PRIMARY=0) obtiennent les identifiants SMB du principal à chaque montage
+  (`GET /peer/credentials/{id}`), chiffrés (Fernet) avec MOUNTER_PEER_TOKEN, secret propre aux services de
+  montage : l'API ne le connaît pas et ne peut donc pas relire un mot de passe. Un nœud éteint au moment de la
+  saisie, redémarré ou ajouté plus tard les récupère seul.
+- Chaque service (MOUNTER_NODE défini) écrit l'état vu de son nœud dans `storage_node_states` (monté, erreur,
+  droits constatés, espace libre) et un battement de cœur par nœud dans Redis : l'interface affiche l'état par nœud.
 """
 import hmac
+import json
 import logging
 import os
 import shutil
@@ -20,6 +32,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -30,9 +44,10 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from mam import secretbox
 from mam.config import get_settings
-from mam.models import Storage
-from mam.storages import MOUNTER_HEARTBEAT_KEY
+from mam.models import Storage, StorageNodeState
+from mam.storages import MOUNTER_HEARTBEAT_KEY, node_heartbeat_key
 from mam.storages.spec import MOUNT_GID, MOUNT_UID, SpecError, credentials_file_content, mount_command, validate
 
 log = logging.getLogger("mam.storages.mounter")
@@ -167,10 +182,50 @@ class TestIn(BaseModel):
     storage_id: uuid.UUID | None = None
 
 
+class PeerError(Exception):
+    """Identifiants SMB non obtenus du service de montage principal (message compréhensible, sans secret)."""
+
+
+NODE_STATE_FIELDS = ("state", "state_message", "state_at", "mounted_revision", "total_bytes", "free_bytes", "access",
+                     "access_checked_at")
+
+
+def peer_credentials(url: str, token: str, timeout: float = 10.0) -> Callable[[uuid.UUID], str]:
+    """Client du service principal : contenu du fichier d'identifiants d'un stockage, déchiffré avec le jeton
+    commun aux services de montage."""
+    def fetch(storage_id: uuid.UUID) -> str:
+        if not token:
+            raise PeerError("MOUNTER_PEER_TOKEN absent sur ce nœud : identifiants SMB impossibles à obtenir du service "
+                            "de montage principal (scripts/install.sh --swarm --worker)")
+        req = urllib.request.Request(f"{url.rstrip('/')}/peer/credentials/{storage_id}",
+                                     headers={"Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:   # noqa: S310 (URL de configuration)
+                sealed = json.loads(resp.read(64 * 1024))["sealed"]
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise PeerError("identifiants SMB absents du service de montage principal : les saisir à nouveau dans "
+                                "Theia") from None
+            if exc.code in (401, 403):
+                raise PeerError("jeton MOUNTER_PEER_TOKEN refusé par le service de montage principal (différent "
+                                "entre les nœuds)") from None
+            raise PeerError(f"service de montage principal en erreur (HTTP {exc.code})") from None
+        except (OSError, ValueError, KeyError) as exc:
+            raise PeerError(f"service de montage principal injoignable ({type(exc).__name__}) ; nouvel essai "
+                            "automatique") from None
+        try:
+            return secretbox.decrypt(sealed, key=token)
+        except (secretbox.SecretUnreadable, secretbox.SecretKeyMissing):
+            raise PeerError("identifiants SMB illisibles : MOUNTER_PEER_TOKEN différent entre les nœuds") from None
+    return fetch
+
+
 class Mounter:
     def __init__(self, session_factory, root: str, credentials_dir: str, runner: Callable = run_command,
                  is_mount: Callable[[str], bool] = in_mount_table, stat: Callable = statvfs_with_timeout,
-                 redis=None, access_probe: Callable[[str, bool], str | None] = probe_access, clock=time.time):
+                 redis=None, access_probe: Callable[[str, bool], str | None] = probe_access, clock=time.time,
+                 node: str | None = None, role: str = "all", primary: bool = True,
+                 peer_fetch: Callable[[uuid.UUID], str] | None = None):
         self.session = session_factory
         self.root = root
         self.credentials_dir = credentials_dir
@@ -180,6 +235,10 @@ class Mounter:
         self.redis = redis
         self.access_probe = access_probe
         self.clock = clock
+        self.node = (node or "").strip()[:128] or None   # None : un seul nœud, pas d'état par nœud
+        self.role = (role or "all")[:32]
+        self.primary = primary
+        self.peer_fetch = peer_fetch
         # Un montage CIFS/NFS reste lié à l'espace de noms réseau du conteneur qui l'a créé : après un redémarrage de ce
         # service, les montages de l'instance précédente ne répondent plus. Au premier passage, tout est remonté.
         self.remount_inherited = True
@@ -192,7 +251,16 @@ class Mounter:
 
     # Identifiants -----------------------------------------------------------------------------------
     def save_credentials(self, storage_id: uuid.UUID, username: str, password: str, domain: str | None) -> None:
-        content = credentials_file_content(username, password, domain)
+        self._write_credentials(storage_id, credentials_file_content(username, password, domain))
+
+    def read_credentials(self, storage_id: uuid.UUID) -> str | None:
+        try:
+            with open(self.credentials_path(storage_id), encoding="utf-8") as fh:
+                return fh.read(8192)
+        except FileNotFoundError:
+            return None
+
+    def _write_credentials(self, storage_id: uuid.UUID, content: str) -> None:
         os.makedirs(self.credentials_dir, mode=0o700, exist_ok=True)
         path = self.credentials_path(storage_id)
         tmp = f"{path}.tmp"
@@ -200,6 +268,17 @@ class Mounter:
         with os.fdopen(fd, "w") as fh:
             fh.write(content)
         os.replace(tmp, path)
+
+    def _fetch_credentials(self, storage_id: uuid.UUID) -> str | None:
+        """Nœud secondaire : identifiants à jour obtenus du principal avant chaque montage. None, ou le problème."""
+        if self.peer_fetch is None:
+            return "identifiants SMB indisponibles sur ce nœud (service de montage principal non configuré)"
+        try:
+            content = self.peer_fetch(storage_id)
+        except PeerError as exc:
+            return str(exc)
+        self._write_credentials(storage_id, content)
+        return None
 
     def delete_credentials(self, storage_id: uuid.UUID) -> bool:
         try:
@@ -210,14 +289,29 @@ class Mounter:
 
     # Montages ---------------------------------------------------------------------------------------
     def _set(self, storage_id, **values) -> None:
+        """État écrit : global (`storages`) par le service principal, et par nœud (`storage_node_states`)."""
         with self.session() as db:
             s = db.get(Storage, storage_id)
             if s is None:
                 return
-            if "state" in values and (values["state"] != s.state or values.get("state_message") != s.state_message):
-                values["state_at"] = utcnow()
-            for k, v in values.items():
-                setattr(s, k, v)
+            if self.primary:
+                glob = dict(values)
+                if "state" in glob and (glob["state"] != s.state or glob.get("state_message") != s.state_message):
+                    glob["state_at"] = utcnow()
+                for k, v in glob.items():
+                    setattr(s, k, v)
+            if self.node:
+                row = db.get(StorageNodeState, (storage_id, self.node))
+                if row is None:
+                    row = StorageNodeState(storage_id=storage_id, node=self.node, state="unmounted")
+                    db.add(row)
+                row.role, row.primary = self.role, self.primary
+                if "state" in values and (values["state"] != row.state or values.get("state_message") != row.state_message):
+                    row.state_at = utcnow()
+                for k, v in values.items():
+                    if k in NODE_STATE_FIELDS:
+                        setattr(row, k, v)
+                row.updated_at = utcnow()
             db.commit()
 
     def unmount(self, path: str) -> bool:
@@ -239,6 +333,12 @@ class Mounter:
         creds = None
         if s.protocol == "smb" and s.options.get("username"):
             creds = self.credentials_path(s.id)
+            if not self.primary:                      # nœud secondaire : identifiants à jour, obtenus du principal
+                problem = self._fetch_credentials(s.id)
+                if problem:
+                    self._set(s.id, state="error", state_message=problem, mounted_revision=None)
+                    log.error("identifiants SMB non obtenus du service de montage principal : stockage non monté sur ce nœud", extra={"event": "storage_peer_credentials_failed", "action": "vérifier le service de montage du nœud principal et MOUNTER_PEER_TOKEN", "storage_id": str(s.id), "node": self.node})
+                    return
             if not os.path.exists(creds):
                 self._set(s.id, state="error", state_message="identifiants SMB absents : les saisir à nouveau dans Theia",
                           mounted_revision=None)
@@ -343,8 +443,19 @@ class Mounter:
         os.makedirs(self.root, exist_ok=True)
         with self.session() as db:
             storages = {s.id: s for s in db.scalars(select(Storage))}
+            mine = {r.storage_id: r for r in db.scalars(select(StorageNodeState).where(StorageNodeState.node == self.node))} \
+                if self.node and not self.primary else {}
             for s in storages.values():
                 db.expunge(s)
+        if self.node and not self.primary:
+            # Nœud secondaire : l'état global appartient au principal ; décisions prises sur l'état de CE nœud.
+            for s in storages.values():
+                row = mine.get(s.id)
+                s.state = row.state if row else "unmounted"
+                s.state_message = row.state_message if row else None
+                s.mounted_revision = row.mounted_revision if row else None
+                s.access = row.access if row else None
+                s.access_checked_at = row.access_checked_at if row else None
         for s in storages.values():
             path = self.target(s.id)
             mounted = self.is_mount(path)
@@ -386,7 +497,11 @@ class Mounter:
                     continue
         if self.redis is not None:
             try:
-                self.redis.set(MOUNTER_HEARTBEAT_KEY, str(time.time()), ex=120)
+                now = str(time.time())
+                if self.primary:
+                    self.redis.set(MOUNTER_HEARTBEAT_KEY, now, ex=120)
+                if self.node:
+                    self.redis.set(node_heartbeat_key(self.node), now, ex=120)
             except Exception:
                 log.warning("service de montage : battement de cœur non écrit (Redis injoignable) ; l'interface peut le signaler injoignable", extra={"event": "mounter_heartbeat_failed", "action": "si le message se répète : vérifier le service Redis"})
 
@@ -414,8 +529,19 @@ def get_mounter() -> Mounter:
     if "mounter" not in _state:
         from mam.db import get_session
         s = get_settings()
-        _state["mounter"] = Mounter(get_session, s.storage_mount_root, s.mounter_credentials_dir)
+        peer = None if s.mounter_primary else peer_credentials(s.mounter_peer_url, s.mounter_peer_token)
+        _state["mounter"] = Mounter(get_session, s.storage_mount_root, s.mounter_credentials_dir, node=s.mounter_node,
+                                    role=s.mounter_role, primary=s.mounter_primary, peer_fetch=peer)
     return _state["mounter"]
+
+
+def require_peer_token(authorization: Annotated[str | None, Header()] = None) -> str:
+    """Jeton commun aux services de montage (jamais celui de l'API)."""
+    expected = get_settings().mounter_peer_token
+    given = (authorization or "").removeprefix("Bearer ").strip()
+    if not expected or not given or not hmac.compare_digest(given, expected):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "jeton des services de montage requis")
+    return expected
 
 
 def require_token(authorization: Annotated[str | None, Header()] = None) -> None:
@@ -464,6 +590,24 @@ def put_credentials(storage_id: uuid.UUID, body: CredentialsIn, mounter: Annotat
     except SpecError as exc:
         raise HTTPException(422, str(exc)) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.get("/peer/credentials/{storage_id}")
+def peer_get_credentials(storage_id: uuid.UUID, token: Annotated[str, Depends(require_peer_token)],
+                         mounter: Annotated[Mounter, Depends(get_mounter)]) -> dict:
+    """Service principal seulement : identifiants d'un stockage pour le service de montage d'un autre nœud, chiffrés
+    avec le jeton commun (jamais en clair sur le réseau, jamais journalisés)."""
+    if not mounter.primary:
+        raise HTTPException(404, "service de montage secondaire : les identifiants sont détenus par le principal")
+    content = mounter.read_credentials(storage_id)
+    if content is None:
+        raise HTTPException(404, "identifiants absents")
+    try:
+        sealed = secretbox.encrypt(content, key=token)
+    except secretbox.SecretKeyMissing:
+        raise HTTPException(503, "MOUNTER_PEER_TOKEN trop court (32 caractères au moins)") from None
+    log.info("identifiants SMB transmis au service de montage d'un autre nœud", extra={"event": "storage_peer_credentials_sent", "storage_id": str(storage_id)})
+    return {"sealed": sealed}
 
 
 @app.delete("/credentials/{storage_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_token)])

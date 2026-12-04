@@ -6,12 +6,16 @@
 # stack.local.yml (ports publiés directement, ressources modestes) ou stack.prod.yml (HTTPS par Traefik).
 # Le nom de la pile est « mam » (services mam_<nom>) : la supervision et les scripts le supposent.
 #
-# Placement (étiquettes de nœud, posées par scripts/swarm.sh label) :
+# Placement (étiquettes de nœud, posées par scripts/swarm.sh label ou scripts/install.sh --swarm [--worker]) :
 #   mam.data=true   PostgreSQL, Redis, MinIO, Elasticsearch : volumes LOCAUX, le service suit son nœud.
-#   mam.media=true  API, indexer, transcoder, lanceur FFmpeg, ingest : partagent des volumes locaux (travail
-#                   FFmpeg, enregistrements d'ingest) et les montages SMB/NFS de l'hôte (storage-mounter,
-#                   deploy/swarm/node/storage-mounter.yml) → tous sur ce nœud.
-# Un seul nœud peut porter les deux étiquettes. Secrets : `docker secret` (scripts/swarm.sh secrets), lus par
+#   mam.app=true    API, indexer, search-sync : interactifs ou légers, proches de PostgreSQL et d'Elasticsearch ;
+#                   jamais en concurrence de CPU avec FFmpeg quand ils sont sur un autre nœud que « media ».
+#   mam.media=true  transcoder, lanceur FFmpeg (et les conteneurs FFmpeg de chaque job), ingest : partagent des
+#                   volumes locaux (travail FFmpeg, enregistrements d'ingest) → tous sur ce nœud (un seul nœud media).
+# Les montages SMB/NFS sont faits sur chaque nœud app et media par un service de montage propre au nœud
+# (deploy/swarm/node/storage-mounter.yml), à partir de la même configuration (menu Stockage).
+# Un nœud : les trois étiquettes. Deux nœuds (scripts/install.sh --swarm --worker) : manager data + app, worker media.
+# Secrets : `docker secret` (scripts/swarm.sh secrets), lus par
 # fichier (/run/secrets/…, variables *_FILE) ; réglages non secrets : deploy/swarm/mam.env.
 # Swarm ignore `build`, `depends_on` et `container_name` : images construites à l'avance (scripts/swarm.sh
 # build), services qui réessaient seuls tant que leurs dépendances ne répondent pas (politique de redémarrage).
@@ -57,6 +61,9 @@ x-media-node: &media-node
 
 x-data-node: &data-node
   constraints: [node.labels.mam.data == true]
+
+x-app-node: &app-node
+  constraints: [node.labels.mam.app == true]
 
 services:
   # --- Données ---------------------------------------------------------------------------------------------
@@ -131,7 +138,9 @@ services:
       ELASTIC_PASSWORD_FILE: /run/secrets/es_password
       ES_JAVA_OPTS: ${ES_JAVA_OPTS:--Xms512m -Xmx512m}
       node.store.allow_mmap: "false"            # n'exige pas vm.max_map_count sur l'hôte
-    secrets: [es_password]
+    # Elasticsearch refuse un fichier de mot de passe lisible par tous (Swarm monte les secrets en 0444) :
+    # propriétaire elasticsearch (1000), droits 0400 (vérifié par un déploiement réel).
+    secrets: [{source: es_password, target: es_password, uid: "1000", gid: "0", mode: 0400}]
     volumes: [esdata:/usr/share/elasticsearch/data]
     networks: [backend]
     healthcheck:
@@ -156,12 +165,12 @@ services:
       <<: *app-env
       API_WORKERS: ${API_WORKERS:-2}                 # processus uvicorn (test de charge : un seul saturait un cœur)
       PROMETHEUS_MULTIPROC_DIR: /run/mam-metrics     # métriques agrégées entre processus
-    tmpfs: [/run/mam-metrics]
     secrets: *app-secrets
     # Migrations : déjà appliquées par `scripts/swarm.sh migrate` (job) avant chaque déploiement ; refaites ici
     # sans effet (idempotentes) pour un démarrage autonome.
     command: sh -c "alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --workers $${API_WORKERS:-2} --proxy-headers --forwarded-allow-ips='*'"
-    volumes: [*storages]
+    # Métriques multi-processus en mémoire : volume tmpfs (Swarm ignore l'option `tmpfs:` de Compose).
+    volumes: [*storages, {type: tmpfs, target: /run/mam-metrics}]
     networks: [backend]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=5)"]
@@ -172,13 +181,14 @@ services:
     stop_grace_period: 30s
     deploy:
       replicas: ${API_REPLICAS:-1}
-      placement: *media-node
+      placement: *app-node
       restart_policy: *restart
       update_config: *update-app
       rollback_config: {parallelism: 1, order: start-first}
       resources:
         limits: {cpus: "${API_CPUS:-2}", memory: "${API_MEMORY:-1G}"}
-        reservations: {memory: 128M}
+        # CPU réservé : l'interface garde sa part même si d'autres services chargent le nœud (un seul nœud).
+        reservations: {cpus: "${API_CPU_RESERVATION:-0.25}", memory: 128M}
 
   indexer:
     image: ${MAM_IMAGE_MEDIA:?MAM_IMAGE_MEDIA (scripts/swarm.sh build)}
@@ -191,13 +201,13 @@ services:
     stop_grace_period: 90s
     deploy:
       replicas: ${INDEXER_REPLICAS:-1}
-      placement: *media-node
+      placement: *app-node
       restart_policy: *restart
       update_config: *update-app
       resources:
         limits: {cpus: "${INDEXER_CPUS:-0.5}", memory: "${INDEXER_MEMORY:-256M}"}
 
-  # Synchronisation PostgreSQL (outbox) → Elasticsearch. Sans volume : placement libre.
+  # Synchronisation PostgreSQL (outbox) → Elasticsearch. Sans volume ; nœud app (proche d'Elasticsearch).
   search-sync:
     image: ${MAM_IMAGE_RUNTIME}
     env_file: mam.env
@@ -207,6 +217,7 @@ services:
     networks: [backend]
     stop_grace_period: 30s
     deploy:
+      placement: *app-node
       restart_policy: *restart
       update_config: *update-app
       resources:
@@ -322,7 +333,7 @@ networks:
   backend:
     name: mam-backend
     driver: overlay
-    attachable: true                # storage-mounter (Compose, nœud média) et jobs ponctuels s'y rattachent
+    attachable: true                # storage-mounter (Compose, un par nœud app/media) et jobs ponctuels s'y rattachent
 
 volumes:
   pgdata:

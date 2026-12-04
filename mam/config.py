@@ -103,6 +103,14 @@ class Settings:
     mounter_url: str = field(default_factory=lambda: _env("MOUNTER_URL", "http://storage-mounter:8091"))
     mounter_token: str = field(default_factory=lambda: _env("MOUNTER_TOKEN"))
     mounter_credentials_dir: str = field(default_factory=lambda: _env("MOUNTER_CREDENTIALS_DIR", "/var/lib/mam-mounter/credentials"))
+    # Swarm à plusieurs nœuds : un service de montage par nœud. Le principal (MOUNTER_PRIMARY=1, défaut ; nœud de l'API)
+    # reçoit les identifiants SMB de l'API ; les autres (MOUNTER_PRIMARY=0) les obtiennent de lui (MOUNTER_PEER_URL),
+    # chiffrés avec MOUNTER_PEER_TOKEN (secret propre aux services de montage, inconnu de l'API).
+    mounter_node: str = field(default_factory=lambda: _env("MOUNTER_NODE"))
+    mounter_role: str = field(default_factory=lambda: _env("MOUNTER_ROLE", "all"))
+    mounter_primary: bool = field(default_factory=lambda: _env("MOUNTER_PRIMARY", "1").lower() not in ("0", "false", "no"))
+    mounter_peer_url: str = field(default_factory=lambda: _env("MOUNTER_PEER_URL", "http://storage-mounter:8091"))
+    mounter_peer_token: str = field(default_factory=lambda: _env("MOUNTER_PEER_TOKEN"))
     storage_poll_seconds: float = field(default_factory=lambda: float(_env("STORAGE_POLL_SECONDS", "10")))
     storage_max_storages: int = field(default_factory=lambda: int(_env("STORAGE_MAX_STORAGES", "20")))
     # Indexation : extensions retenues, fichier « stable » (non modifié depuis N s), limite par scan

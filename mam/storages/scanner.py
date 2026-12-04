@@ -388,9 +388,14 @@ class Scanner:
             db.commit()
 
     def run_forever(self, stop: threading.Event, interval: float = 5.0) -> None:
-        self.recover()
+        # Reprise des scans interrompus dans la boucle : en Swarm (pas d'ordre de démarrage), PostgreSQL peut être
+        # injoignable au lancement ; hors de la boucle, l'exception tuait ce fil et plus aucun scan ne partait.
+        recovered = False
         while not stop.is_set():
             try:
+                if not recovered:
+                    self.recover()
+                    recovered = True
                 self.schedule_due()
                 self.run_pending()
                 self.confirm_pending()

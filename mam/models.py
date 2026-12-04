@@ -638,6 +638,31 @@ class Storage(Base):
         return not self.is_playout and not self.read_only and self.access == "rw"
 
 
+class StorageNodeState(Base):
+    """État d'un stockage SMB/NFS vu par le service de montage d'UN nœud (Swarm à plusieurs nœuds : le stockage est
+    monté sur chaque nœud qui en a besoin — API et indexer sur le manager, FFmpeg et ingest sur le worker). Le service
+    principal (`primary`) écrit aussi l'état global de `storages`, inchangé pour une installation à un seul nœud.
+    `role` : rôle des services du nœud (« app », « media », « app,media »…), affiché et utilisé pour les règles
+    (un ingest exige des droits rw sur les nœuds « media »)."""
+    __tablename__ = "storage_node_states"
+
+    storage_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("storages.id", ondelete="CASCADE"), primary_key=True)
+    node: Mapped[str] = mapped_column(String(128), primary_key=True)
+    role: Mapped[str] = mapped_column(String(32), default="all", server_default="all")
+    primary: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    state: Mapped[str] = mapped_column(String(16), default="unmounted", server_default="unmounted")
+    state_message: Mapped[str | None] = mapped_column(Text)
+    state_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mounted_revision: Mapped[int | None] = mapped_column(Integer)
+    total_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    free_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    access: Mapped[str | None] = mapped_column(String(8))
+    access_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 PLAYOUT_TAG = "ply"
 
 

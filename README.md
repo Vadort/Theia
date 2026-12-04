@@ -70,14 +70,13 @@ docker compose up --build
 ### Sur un cluster Docker Swarm
 
 ```bash
-docker swarm init --advertise-addr <IP>
-scripts/swarm.sh label <NŒUD> data media
-cp deploy/swarm/mam.env.example deploy/swarm/mam.env
-scripts/swarm.sh build && sudo -E scripts/swarm.sh secrets
-scripts/swarm.sh deploy local          # ou prod : Traefik et HTTPS
+sudo -E scripts/install.sh --swarm                          # un seul serveur
+sudo -E scripts/install.sh --swarm --worker mam@IP_WORKER   # deux nœuds : API et données ici, FFmpeg et ingest sur le worker
 ```
 
-Les fichiers de pile sont validés, mais aucun déploiement réel sur Swarm n'a encore été fait. Voir le
+À deux nœuds, chaque conteneur FFmpeg est créé sur le worker, et un stockage SMB/NFS ajouté dans l'interface est monté
+sur les deux nœuds. Prérequis : accès SSH par clé au worker, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre
+les nœuds. Testé sur un cluster de test à deux nœuds, pas encore sur des serveurs de production. Voir le
 **[guide Swarm](docs/deployment.md)**.
 
 ## Architecture

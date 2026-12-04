@@ -31,6 +31,8 @@ from mam.models import PLAYOUT_TAG, Asset, Folder, IngestSource, SendJob, Storag
 from mam.permissions import Right, folder_rights_map
 from mam.queue import TaskQueue, get_queue
 from mam.storages import MOUNTER_HEARTBEAT_KEY
+from mam.storages.nodes import is_fresh as node_is_fresh
+from mam.storages.nodes import media_problem, states_by_storage
 from mam.storages.client import MounterClient, MounterUnavailable, get_mounter_client
 from mam.storages.files import is_mounted, mount_dir
 from mam.storages.spec import SpecError, validate
@@ -132,6 +134,19 @@ class WatchStatus(BaseModel):
     unreadable: list[str] = Field(default_factory=list, description="fichiers en attente que le partage refuse de lire (5 au plus)")
 
 
+class NodeStateOut(BaseModel):
+    """État du stockage vu par le service de montage d'un nœud (Swarm à plusieurs nœuds)."""
+    node: str
+    role: str = Field(description="services du nœud : app (API, indexer), media (FFmpeg, ingest), ou les deux")
+    primary: bool = Field(description="service de montage principal (nœud de l'API)")
+    state: str = Field(description="unmounted | mounted | error | offline (service de montage du nœud sans nouvelles)")
+    state_message: str | None = None
+    state_at: datetime | None = None
+    access: str | None = None
+    free_bytes: int | None = None
+    updated_at: datetime | None = None
+
+
 class StorageOut(BaseModel):
     id: uuid.UUID
     name: str
@@ -156,7 +171,10 @@ class StorageOut(BaseModel):
                                                  "null : non confirmés")
     access_checked_at: datetime | None = None
     ingest_target: bool = Field(False, description="utilisable comme destination d'un ingest (pas ply, lecture et "
-                                                   "écriture confirmées)")
+                                                   "écriture confirmées, sur chaque nœud de l'ingest)")
+    ingest_problem: str | None = Field(None, description="Swarm à plusieurs nœuds : pourquoi un nœud media empêche l'ingest")
+    nodes: list[NodeStateOut] = Field(default_factory=list, description="état par nœud (Swarm à plusieurs nœuds) ; "
+                                                                        "vide à un seul nœud")
     assets: int = Field(description="médias indexés depuis ce stockage")
     missing: int = Field(description="médias dont le fichier est absent au dernier scan")
     last_scan: ScanOut | None = None
@@ -235,9 +253,27 @@ def _watch(db: Session, s: Storage, state: str, last: StorageScan | None) -> Wat
                        next_scan_at=last_at + timedelta(seconds=interval) if last_at else None, **base)
 
 
-def _out(db: Session, s: Storage, admin: bool, online: bool, can_scan: bool = False) -> StorageOut:
+def _nodes(rows) -> list[NodeStateOut]:
+    """États par nœud, affichés seulement s'il y a plus d'un nœud (sinon l'état global suffit)."""
+    if not any(not r.primary for r in rows):
+        return []
+    out = []
+    for r in rows:
+        fresh = node_is_fresh(r)
+        out.append(NodeStateOut(node=r.node, role=r.role, primary=r.primary, state=r.state if fresh else "offline",
+                                state_message=r.state_message if fresh else "service de montage de ce nœud sans nouvelles : "
+                                "état inconnu (service arrêté, nœud éteint ou injoignable)",
+                                state_at=r.state_at, access=r.access if fresh else None, free_bytes=r.free_bytes,
+                                updated_at=r.updated_at))
+    return out
+
+
+def _out(db: Session, s: Storage, admin: bool, online: bool, can_scan: bool = False, rows=None) -> StorageOut:
     counts = db.execute(select(func.count(), func.count(Asset.missing_since)).where(Asset.storage_id == s.id)).one()
     last = db.scalar(select(StorageScan).where(StorageScan.storage_id == s.id).order_by(StorageScan.created_at.desc()).limit(1))
+    if rows is None:
+        rows = states_by_storage(db, [s.id]).get(s.id, [])
+    problem = media_problem(rows) if s.enabled else None
     state, message = s.state, s.state_message
     if s.enabled and not online:
         state, message = "offline", "Le service de montage ne répond pas : état du stockage inconnu."
@@ -249,7 +285,8 @@ def _out(db: Session, s: Storage, admin: bool, online: bool, can_scan: bool = Fa
                      scan_interval_minutes=s.scan_interval_minutes, scan_paused=bool(s.scan_paused),
                      watch_enabled=bool(s.watch_enabled), watch_interval_seconds=s.watch_interval_seconds or 120,
                      watch=_watch(db, s, state, last), tags=list(s.tags or []), playout=s.is_playout,
-                     access=s.access, access_checked_at=s.access_checked_at, ingest_target=s.ingest_target and s.enabled,
+                     access=s.access, access_checked_at=s.access_checked_at, ingest_target=s.ingest_target and s.enabled and problem is None,
+                     ingest_problem=problem, nodes=_nodes(rows) if s.enabled else [],
                      assets=counts[0], missing=counts[1],
                      last_scan=_scan_out(last), can_manage=admin, can_scan=admin or can_scan)
     if admin:
@@ -330,7 +367,8 @@ def list_storages(db: Annotated[Session, Depends(get_db)], queue: Annotated[Task
     scan = has_capability(db, principal, "storages.scan")
     rights = None if view else folder_rights_map(db, principal)
     online = service_online(queue)
-    items = [_out(db, s, manage, online, scan) for s in db.scalars(select(Storage).order_by(Storage.name))
+    by_node = states_by_storage(db)
+    items = [_out(db, s, manage, online, scan, by_node.get(s.id, [])) for s in db.scalars(select(Storage).order_by(Storage.name))
              if view or Right.READ in rights.get(s.folder_id, frozenset())]
     return StorageListOut(items=items, service_online=online)
 

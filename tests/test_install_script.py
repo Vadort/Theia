@@ -18,7 +18,26 @@ FILES = ["scripts/install.sh", "scripts/swarm.sh", "docker-compose.yml", "docker
          "docker-compose.monitoring.yml", "docker-compose.mxl.yml", ".env.example", "Dockerfile"]
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
-echo "$*" >> "$FAKE_LOG"
+if [ -n "${FAKE_REMOTE:-}" ]; then echo "worker: docker $*" >> "$FAKE_LOG"; else echo "$*" >> "$FAKE_LOG"; fi
+# Deux nœuds (--worker) : réponses du worker (FAKE_REMOTE) et du manager propres au rattachement.
+case "${FAKE_REMOTE:+r}:$*" in
+  "r:info --format '{{.Swarm.LocalNodeState}} {{.Swarm.NodeID}}'"|"r:info --format {{.Swarm.LocalNodeState}} {{.Swarm.NodeID}}")
+    if [ -f "$FAKE_STATE/joined" ]; then echo "active wid1"; else echo "inactive "; fi; exit 0 ;;
+  r:*"{{.Swarm.NodeID}}"*) echo wid1; exit 0 ;;
+  r:*"{{.Name}}"*) echo worker1; exit 0 ;;
+  "r:swarm join --token"*) [ "$(cat)" = "" ] || true; touch "$FAKE_STATE/joined"; exit 0 ;;
+  "r:image inspect"*) [ "$(cat "$FAKE_STATE/loads" 2>/dev/null)" = 3 ] && { echo sha256:local; exit 0; }; exit 1 ;;
+  r:load) cat >/dev/null; echo $(( $(cat "$FAKE_STATE/loads" 2>/dev/null || echo 0) + 1 )) > "$FAKE_STATE/loads"; exit 0 ;;
+  r:*) exit 0 ;;
+  ":swarm join-token -q worker") echo SWMTKN-secret-token; exit 0 ;;
+  ":info --format {{.Swarm.NodeAddr}}") echo 10.0.0.1; exit 0 ;;
+  ":info --format {{.Name}}") echo node1; exit 0 ;;
+  ":node inspect wid1 --format {{.Description.Hostname}}") echo worker1; exit 0 ;;
+  ":node inspect self --format {{json .Spec.Labels}}") echo "${FAKE_SELF_LABELS:-{\}}"; exit 0 ;;
+  ":node ls -q --filter node.label="*) [ -n "${FAKE_LABELED:-}" ] && echo id1; exit 0 ;;
+  ":image inspect -f {{.Id}} "*) echo sha256:local; exit 0 ;;
+  ":save "*) echo IMAGE; exit 0 ;;
+esac
 case "$*" in
   *Runtimes*) if [ -f "$FAKE_STATE/runtime" ]; then echo '{"nvidia":{},"runc":{}}'; else echo '{"runc":{}}'; fi; exit 0 ;;
   *Swarm.LocalNodeState*) echo "${FAKE_SWARM:-inactive false 0}"; exit 0 ;;
@@ -729,6 +748,91 @@ def swarm_env(tmp_path, state="active true 1", **extra):
             "PATH": f"{fake_curl}:{os.environ['PATH']}", **extra}
 
 
+FAKE_SSH = r"""#!/usr/bin/env bash
+# Faux ssh : la commande distante est exécutée localement avec le faux docker en mode « worker ».
+echo "ssh $*" >> "$FAKE_LOG"
+while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
+host=$1; shift
+[ -z "${FAKE_SSH_DENIED:-}" ] || exit 255
+case "$*" in "timeout 5 bash -c"*) exit "${FAKE_PORT_RC:-0}" ;; esac
+mkdir -p "$FAKE_REMOTE_HOME"
+FAKE_REMOTE=1 HOME="$FAKE_REMOTE_HOME" exec bash -c "$*"
+"""
+
+
+def worker_env(tmp_path, **extra):
+    ssh = tmp_path / "fake-ssh"
+    ssh.write_text(FAKE_SSH)
+    ssh.chmod(0o755)
+    secrets = tmp_path / "node-secrets"
+    secrets.mkdir(exist_ok=True)
+    for name in ("database_url", "mounter_token"):           # écrits par « swarm.sh secrets » sur le manager
+        (secrets / name).write_text(f"valeur-{name}")
+    return {"MAM_SSH": str(ssh), "FAKE_REMOTE_HOME": str(tmp_path / "worker-home"), "FAKE_LABELED": "1", **extra}
+
+
+def test_two_nodes_manager_and_worker(repo, tmp_path):
+    """--worker : le worker rejoint le cluster (jeton par l'entrée standard, puis renouvelé), étiquettes manager data +
+    app / worker media, images copiées par SSH, capacité FFmpeg calculée sur le worker, service de montage
+    secondaire démarré sur le worker avec ses secrets 0600 ; adresse SRT annoncée = worker."""
+    root, _, _, log = repo
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--storage-root", "/srv/mam/storages",
+                  MAM_INSTALL_NPROC="4", **worker_env(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = log.read_text()
+    assert "worker: docker swarm join --token" in calls
+    assert not [l for l in calls.splitlines() if l.startswith("ssh ") and "SWMTKN" in l]   # jamais en argument local
+    assert "swarm join-token --rotate -q worker" in calls
+    assert "node update --label-add mam.media=true worker1" in calls
+    assert "node update --label-add mam.data=true node1" in calls and "node update --label-add mam.app=true node1" in calls
+    assert "mam.media=true node1" not in calls                                           # FFmpeg jamais sur le manager
+    assert calls.count("worker: docker load") == 3              # runtime, media, mounter ; pas recopiées au déploiement
+    ov = dict(l.split("=", 1) for l in (root / "deploy/swarm/local.override.env").read_text().splitlines()
+              if "=" in l and not l.startswith("#"))
+    assert ov["MAM_WORKERS"] == "mam@192.168.1.83"
+    cpus = os.cpu_count()                                                                # nproc du « worker » simulé
+    assert float(ov["FFMPEG_CONTAINER_CPUS"]) == max(1, min(8, int(cpus / 4 * 2) / 2))
+    home = tmp_path / "worker-home" / ".mam-node"
+    assert (home / "storage-mounter.yml").read_text() == (root / "deploy/swarm/node/storage-mounter.yml").read_text()
+    for name in ("database_url", "mounter_token", "mounter_peer_token"):
+        f = home / "secrets" / name
+        assert f.read_text() == (tmp_path / "node-secrets" / name).read_text()
+        assert oct(f.stat().st_mode & 0o777) == "0o600"
+    assert oct((home / "secrets").stat().st_mode & 0o777) == "0o700"
+    assert len((tmp_path / "node-secrets" / "mounter_peer_token").read_text()) == 48
+    assert "worker: docker compose -f storage-mounter.yml up -d" in calls
+    assert "INGEST_PUBLIC_HOST=192.168.1.83" in (root / "deploy/swarm/mam.env").read_text()
+    assert "Deux nœuds : API et données sur node1" in r.stdout
+
+
+def test_worker_moving_ffmpeg_off_the_manager_asks_first(repo, tmp_path):
+    env = worker_env(tmp_path, FAKE_SELF_LABELS='{"mam.data":"true","mam.media":"true"}')
+    root, _, _, log = repo
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--no-start", "--no-build",
+                  "--storage-root", "/srv/mam/storages", **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "vont passer de ce serveur au worker" in r.stdout and "node update --label-rm mam.media node1" in log.read_text()
+
+
+@pytest.mark.parametrize("extra,why", [
+    ({"FAKE_SSH_DENIED": "1"}, "ssh-copy-id"),
+    ({"FAKE_PORT_RC": "1"}, "ouvrir 2377/tcp"),
+])
+def test_worker_guards(repo, tmp_path, extra, why):
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--storage-root", "/srv/mam/storages",
+                  **worker_env(tmp_path, **extra))
+    assert r.returncode != 0 and why in (r.stdout + r.stderr), r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("args,why", [
+    (["--worker", "mam@host;rm -rf /"], "USER@HÔTE"),
+    (["--worker", "mam@h", "--compose"], "incompatible avec --compose"),
+])
+def test_worker_option_validated(repo, tmp_path, args, why):
+    r = run_swarm(repo, tmp_path, *args, "--storage-root", str(tmp_path / "st"), **worker_env(tmp_path))
+    assert r.returncode != 0 and why in (r.stdout + r.stderr)
+
+
 def run_swarm(repo, tmp_path, *args, **extra):
     env = swarm_env(tmp_path, **extra)
     path = env.pop("PATH")
@@ -755,6 +859,7 @@ def test_swarm_install_with_replicas_and_capacity(repo, tmp_path):
     assert (root / "deploy/swarm/mam.env").exists()
     calls = log.read_text()
     assert "node update --label-add mam.data=true node1" in calls and "node update --label-add mam.media=true node1" in calls
+    assert "node update --label-add mam.app=true node1" in calls                     # un nœud : les trois rôles
     assert "build --target runtime" in calls and "secret inspect mam_postgres_password" in calls
     assert "stack deploy" in calls and "-c deploy/swarm/stack.local.yml" in calls
     assert not (root / ".env").exists()                                              # rien de Compose
@@ -770,7 +875,7 @@ def test_swarm_install_with_replicas_and_capacity(repo, tmp_path):
     ({"FAKE_SWARM": "active false 3"}, ["--swarm"], "pas un manager"),
     ({"FAKE_STACK": "1"}, ["--yes"], "déjà déployée"),
     ({"FAKE_COMPOSE_UP": "1"}, ["--swarm", "--yes"], "pile Compose « mam » tourne encore"),
-    ({"FAKE_SWARM": "active true 3"}, ["--swarm", "--yes"], "choisir le nœud des données"),
+    ({"FAKE_SWARM": "active true 3"}, ["--swarm", "--yes"], "sans étiquettes complètes"),
     ({}, ["--swarm", "--replicas", "9"], "--replicas : 1 à 8"),
 ])
 def test_swarm_guards(repo, tmp_path, extra, args, why):

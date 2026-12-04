@@ -346,6 +346,13 @@ def _target_storage(db: Session, storage_id: uuid.UUID | None, subdir: str | Non
                "(stockage non monté ou pas encore vérifié)")
         raise field_error(["storage_id"], f"« {storage.name} » : {why} ; un ingest exige la lecture et l'écriture confirmées "
                                           "(voir le menu Stockage)")
+    if storage.id != current:
+        # Swarm à plusieurs nœuds : l'ingest écrit depuis le nœud « media », qui doit lui aussi avoir les droits rw.
+        from mam.storages.nodes import storage_media_problem
+        problem = storage_media_problem(db, storage)
+        if problem:
+            raise field_error(["storage_id"], f"« {storage.name} » : {problem} ; un ingest exige la lecture et l'écriture "
+                                              "confirmées sur le nœud de l'ingest (voir le menu Stockage)")
     try:
         return storage.id, validate_subdir(subdir, "storage_subdir")
     except SpecError as exc:

@@ -891,6 +891,22 @@ test('stockages : droits constatés affichés', async () => {
   assert.match(accessText({ access: null }), /^non confirmés/);
   assert.match(accessText({ access: 'rw', ingest_target: true }), /^lecture et écriture · peut recevoir un ingest$/);
   assert.match(accessText({ access: 'wo' }), /^écriture sans lecture/);
+  assert.match(accessText({ access: 'rw', ingest_target: false, ingest_problem: 'non monté sur le nœud worker (accès refusé)' }),
+    /· ingest impossible : non monté sur le nœud worker/);
+});
+
+test('stockages : état par nœud (Swarm à deux nœuds)', async () => {
+  const { nodeLines } = await import('../../mam/ui/static/js/views/storages.js');
+  assert.deepEqual(nodeLines({ nodes: [] }), []);
+  const lines = nodeLines({ nodes: [
+    { node: 'manager', role: 'app', primary: true, state: 'mounted', access: 'rw' },
+    { node: 'worker', role: 'media', primary: false, state: 'error', state_message: 'accès refusé', access: null },
+    { node: 'w2', role: 'app,media', primary: false, state: 'offline', state_message: 'sans nouvelles' },
+  ] });
+  assert.deepEqual(lines.map((l) => l.ok), [true, false, false]);
+  assert.equal(lines[0].text, 'manager (API, indexation) : monté · lecture et écriture');
+  assert.equal(lines[1].text, 'worker (FFmpeg, ingest) : erreur — accès refusé');
+  assert.match(lines[2].text, /^w2 \(API, indexation, FFmpeg, ingest\) : sans nouvelles/);
 });
 
 test('jobs : envois Send to filtrés comme un type de job distinct', async () => {
