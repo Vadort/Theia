@@ -51,7 +51,12 @@ SSH=${MAM_SSH:-ssh}
 # Lancé par sudo : ssh avec le compte appelant (sa clé ~/.ssh et ses known_hosts), pas avec ceux de root.
 SSH_AS=(); [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -z "${MAM_SSH:-}" ] \
   && SSH_AS=(sudo -u "$SUDO_USER" -H --)
-rsh() { "${SSH_AS[@]}" "$SSH" -o BatchMode=yes -o ConnectTimeout=10 "$@"; }
+# Commande distante exécutée par sh, quel que soit le shell de connexion du compte (fish, zsh…) : encodée en
+# base64 (caractères sûrs pour tout shell), décodée et évaluée par sh ; l'entrée standard reste celle de ssh.
+rsh() {
+  local t=$1; shift; local b; b=$(printf '%s' "$*" | base64 -w0)
+  "${SSH_AS[@]}" "$SSH" -o BatchMode=yes -o ConnectTimeout=10 "$t" "sh -c 'eval \"\$(echo $b | base64 -d)\"'"
+}
 valid_target() { [[ "$1" =~ ^([A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}$ ]]; }
 valid_node() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,63}$ ]]; }
 workers() {   # liste des workers (USER@HÔTE), variable ou fichier de réglages du cluster

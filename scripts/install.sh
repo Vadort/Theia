@@ -238,7 +238,11 @@ SSH_BIN=${MAM_SSH:-ssh}
 # Lancé par sudo : ssh avec le compte appelant (sa clé ~/.ssh et ses known_hosts), pas avec ceux de root.
 SSH_AS=(); [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -z "${MAM_SSH:-}" ] \
   && SSH_AS=(sudo -u "$SUDO_USER" -H --)
-wsh_to() { local t=$1; shift; "${SSH_AS[@]}" "$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=10 "$t" "$@"; }   # commande sur un worker
+# Commande sur un worker, exécutée par sh quel que soit son shell de connexion (fish…) : voir rsh dans swarm.sh.
+wsh_to() {
+  local t=$1; shift; local b; b=$(printf '%s' "$*" | base64 -w0)
+  "${SSH_AS[@]}" "$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=10 "$t" "sh -c 'eval \"\$(echo $b | base64 -d)\"'"
+}
 wsh() { wsh_to "$WORKER_OPT" "$@"; }                                                         # … sur le premier
 [ -z "$MAM_ENV_OPT" ] || [[ "$MAM_ENV_OPT" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "--env : nom simple attendu (ex. production)"
 [ -z "$STORAGE_ROOT" ] || [[ "$STORAGE_ROOT" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--storage-root : chemin absolu sans espace ni caractère spécial"

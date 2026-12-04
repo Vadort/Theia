@@ -765,6 +765,10 @@ echo "ssh $*" >> "$FAKE_LOG"
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
 host=$1; shift
 [ -z "${FAKE_SSH_DENIED:-}" ] || exit 255
+# Commande encodée par rsh/wsh_to (sh -c 'eval "$(echo B64 | base64 -d)"') : journalisée et exécutée en clair.
+if [[ "$*" =~ ^sh\ -c\ \'eval\ \"\$\(echo\ ([A-Za-z0-9+/=]*)\ \|\ base64\ -d\)\"\'$ ]]; then
+  set -- "$(echo "${BASH_REMATCH[1]}" | base64 -d)"; echo "ssh-cmd $host $*" >> "$FAKE_LOG"
+else echo "commande distante non encodée : $*" >&2; exit 97; fi
 case "$*" in "timeout 5 bash -c"*) exit "${FAKE_PORT_RC:-0}" ;; esac
 # Un worker simulé par hôte, numéroté dans l'ordre d'apparition : wid1/worker1 (dossier worker-home), wid2/worker2
 # (worker-home2)…
