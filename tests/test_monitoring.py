@@ -17,6 +17,7 @@ MON = ROOT / "deploy/monitoring"
 COMPOSE = ROOT / "docker-compose.monitoring.yml"
 FIXTURE = Path(__file__).resolve().parent / "fixtures/compose_exporter_metrics.txt"
 MAM_SERVICES = {"api", "indexer", "transcoder", "search-sync", "ingest"}
+SWARM_SERVICES = MAM_SERVICES | {"transcoder-extra"}       # Swarm : transcodeurs des workers sans ingest
 PROMQL_WORDS = {"sum", "max", "min", "avg", "count", "rate", "increase", "irate", "histogram_quantile", "topk", "bottomk",
                 "by", "without", "on", "ignoring", "group_left", "group_right", "and", "or", "unless", "bool", "clamp_min",
                 "clamp_max", "scalar", "vector", "label_values", "abs", "offset", "time", "absent"}
@@ -162,14 +163,14 @@ def test_swarm_prometheus_discovers_every_replica_with_the_same_labels():
     jobs = {j["job_name"]: j for j in prom["scrape_configs"]}
     assert set(jobs) == compose_jobs
     names = jobs["mam/mam-services"]["dns_sd_configs"][0]["names"]
-    assert {n.removeprefix("tasks.mam_") for n in names} == MAM_SERVICES
+    assert {n.removeprefix("tasks.mam_") for n in names} == SWARM_SERVICES
     relabel = {r["target_label"]: r for r in jobs["mam/mam-services"]["relabel_configs"]}
     assert relabel["namespace"]["replacement"] == "mam" and relabel["app"]["regex"] == r"tasks\.mam_(.+)"
     cadvisor = jobs["cadvisor"]["metric_relabel_configs"]
     assert any(r.get("source_labels") == ["container_label_com_docker_stack_namespace"] for r in cadvisor)
     assert any(r.get("source_labels") == ["container_label_mam_ffmpeg_job"] and r.get("replacement") == "ffmpeg-job" for r in cadvisor)
     stack = yaml.safe_load((ROOT / "deploy/swarm/stack.monitoring.yml").read_text())["services"]
-    for svc in MAM_SERVICES:
+    for svc in SWARM_SERVICES:
         assert stack[svc]["environment"]["METRICS_PORT"] == "9100", svc
     flags = " ".join(stack["cadvisor"]["command"])
     assert "com.docker.swarm.service.name" in flags and "mam.ffmpeg-job" in flags

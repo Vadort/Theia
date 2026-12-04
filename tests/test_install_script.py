@@ -22,17 +22,17 @@ if [ -n "${FAKE_REMOTE:-}" ]; then echo "worker: docker $*" >> "$FAKE_LOG"; else
 # Deux nœuds (--worker) : réponses du worker (FAKE_REMOTE) et du manager propres au rattachement.
 case "${FAKE_REMOTE:+r}:$*" in
   "r:info --format '{{.Swarm.LocalNodeState}} {{.Swarm.NodeID}}'"|"r:info --format {{.Swarm.LocalNodeState}} {{.Swarm.NodeID}}")
-    if [ -f "$FAKE_STATE/joined" ]; then echo "active wid1"; else echo "inactive "; fi; exit 0 ;;
-  r:*"{{.Swarm.NodeID}}"*) echo wid1; exit 0 ;;
-  r:*"{{.Name}}"*) echo worker1; exit 0 ;;
-  "r:swarm join --token"*) [ "$(cat)" = "" ] || true; touch "$FAKE_STATE/joined"; exit 0 ;;
-  "r:image inspect"*) [ "$(cat "$FAKE_STATE/loads" 2>/dev/null)" = 3 ] && { echo sha256:local; exit 0; }; exit 1 ;;
-  r:load) cat >/dev/null; echo $(( $(cat "$FAKE_STATE/loads" 2>/dev/null || echo 0) + 1 )) > "$FAKE_STATE/loads"; exit 0 ;;
+    if [ -f "$FAKE_STATE/joined$FAKE_W" ]; then echo "active wid$FAKE_W"; else echo "inactive "; fi; exit 0 ;;
+  r:*"{{.Swarm.NodeID}}"*) echo "wid$FAKE_W"; exit 0 ;;
+  r:*"{{.Name}}"*) echo "worker$FAKE_W"; exit 0 ;;
+  "r:swarm join --token"*) [ "$(cat)" = "" ] || true; touch "$FAKE_STATE/joined$FAKE_W"; exit 0 ;;
+  "r:image inspect"*) [ "$(cat "$FAKE_STATE/loads$FAKE_W" 2>/dev/null)" = 3 ] && { echo sha256:local; exit 0; }; exit 1 ;;
+  r:load) cat >/dev/null; echo $(( $(cat "$FAKE_STATE/loads$FAKE_W" 2>/dev/null || echo 0) + 1 )) > "$FAKE_STATE/loads$FAKE_W"; exit 0 ;;
   r:*) exit 0 ;;
   ":swarm join-token -q worker") echo SWMTKN-secret-token; exit 0 ;;
   ":info --format {{.Swarm.NodeAddr}}") echo 10.0.0.1; exit 0 ;;
   ":info --format {{.Name}}") echo node1; exit 0 ;;
-  ":node inspect wid1 --format {{.Description.Hostname}}") echo worker1; exit 0 ;;
+  ":node inspect wid"*" --format {{.Description.Hostname}}") w=${3#wid}; echo "worker$w"; exit 0 ;;
   ":node inspect self --format {{json .Spec.Labels}}") echo "${FAKE_SELF_LABELS:-{\}}"; exit 0 ;;
   ":node ls -q --filter node.label="*) [ -n "${FAKE_LABELED:-}" ] && echo id1; exit 0 ;;
   ":image inspect -f {{.Id}} "*) echo sha256:local; exit 0 ;;
@@ -755,8 +755,13 @@ while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac
 host=$1; shift
 [ -z "${FAKE_SSH_DENIED:-}" ] || exit 255
 case "$*" in "timeout 5 bash -c"*) exit "${FAKE_PORT_RC:-0}" ;; esac
-mkdir -p "$FAKE_REMOTE_HOME"
-FAKE_REMOTE=1 HOME="$FAKE_REMOTE_HOME" exec bash -c "$*"
+# Un worker simulé par hôte, numéroté dans l'ordre d'apparition : wid1/worker1 (dossier worker-home), wid2/worker2
+# (worker-home2)…
+grep -qxF "$host" "$FAKE_STATE/hosts" 2>/dev/null || echo "$host" >> "$FAKE_STATE/hosts"
+w=$(grep -nxF "$host" "$FAKE_STATE/hosts" | cut -d: -f1)
+home=$FAKE_REMOTE_HOME; [ "$w" = 1 ] || home=$FAKE_REMOTE_HOME$w
+mkdir -p "$home"
+FAKE_REMOTE=1 FAKE_W=$w HOME="$home" exec bash -c "$*"
 """
 
 
@@ -789,7 +794,7 @@ def test_two_nodes_manager_and_worker(repo, tmp_path):
     assert calls.count("worker: docker load") == 3              # runtime, media, mounter ; pas recopiées au déploiement
     ov = dict(l.split("=", 1) for l in (root / "deploy/swarm/local.override.env").read_text().splitlines()
               if "=" in l and not l.startswith("#"))
-    assert ov["MAM_WORKERS"] == "mam@192.168.1.83"
+    assert ov["MAM_WORKERS"] == '"mam@192.168.1.83"'
     cpus = os.cpu_count()                                                                # nproc du « worker » simulé
     assert float(ov["FFMPEG_CONTAINER_CPUS"]) == max(1, min(8, int(cpus / 4 * 2) / 2))
     home = tmp_path / "worker-home" / ".mam-node"
@@ -802,7 +807,8 @@ def test_two_nodes_manager_and_worker(repo, tmp_path):
     assert len((tmp_path / "node-secrets" / "mounter_peer_token").read_text()) == 48
     assert "worker: docker compose -f storage-mounter.yml up -d" in calls
     assert "INGEST_PUBLIC_HOST=192.168.1.83" in (root / "deploy/swarm/mam.env").read_text()
-    assert "Deux nœuds : API et données sur node1" in r.stdout
+    assert "node update --label-add mam.ingest=true worker1" in calls                    # un seul worker : il a l'ingest
+    assert "API et données sur node1 ; FFmpeg sur mam@192.168.1.83 ; ingest SRT sur mam@192.168.1.83" in r.stdout
 
 
 def test_worker_moving_ffmpeg_off_the_manager_asks_first(repo, tmp_path):
@@ -811,7 +817,32 @@ def test_worker_moving_ffmpeg_off_the_manager_asks_first(repo, tmp_path):
     r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--no-start", "--no-build",
                   "--storage-root", "/srv/mam/storages", **env)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "vont passer de ce serveur au worker" in r.stdout and "node update --label-rm mam.media node1" in log.read_text()
+    assert "vont passer de ce serveur au(x) worker(s)" in r.stdout
+    assert "node update --label-rm mam.media node1" in log.read_text() and "node update --label-rm mam.ingest node1" in log.read_text()
+
+
+def test_several_workers_share_ffmpeg_and_first_takes_ingest(repo, tmp_path):
+    """Plusieurs workers : chacun rejoint le cluster, étiqueté media ; le premier seul porte l'ingest ; images et
+    service de montage sur chacun ; limite du cluster 8 par défaut, CPU par conteneur calculés sur la part d'un
+    worker ; adresse SRT = premier worker."""
+    root, _, _, log = repo
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--worker", "mam@192.168.1.84", "--yes",
+                  "--storage-root", "/srv/mam/storages", MAM_INSTALL_NPROC="4", **worker_env(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = log.read_text()
+    for n in (1, 2):
+        assert f"node update --label-add mam.media=true worker{n}" in calls
+    assert "node update --label-add mam.ingest=true worker1" in calls
+    assert "node update --label-rm mam.ingest worker2" in calls and "mam.ingest=true worker2" not in calls
+    assert calls.count("worker: docker load") == 6                         # 3 images sur chacun des deux workers
+    assert calls.count("worker: docker compose -f storage-mounter.yml up -d") == 2
+    ov = dict(l.split("=", 1) for l in (root / "deploy/swarm/local.override.env").read_text().splitlines()
+              if "=" in l and not l.startswith("#"))
+    assert ov["MAM_WORKERS"] == '"mam@192.168.1.83 mam@192.168.1.84"' and ov["FFMPEG_MAX_CONTAINERS"] == "8"
+    cpus = os.cpu_count()                                                    # nproc des « workers » simulés
+    assert float(ov["FFMPEG_CONTAINER_CPUS"]) == max(1, min(8, int(cpus / 4 * 2) / 2))   # 8 places / 2 workers = 4
+    assert "INGEST_PUBLIC_HOST=192.168.1.83" in (root / "deploy/swarm/mam.env").read_text()
+    assert (tmp_path / "worker-home2" / ".mam-node" / "secrets" / "mounter_peer_token").exists()
 
 
 @pytest.mark.parametrize("extra,why", [
@@ -827,6 +858,8 @@ def test_worker_guards(repo, tmp_path, extra, why):
 @pytest.mark.parametrize("args,why", [
     (["--worker", "mam@host;rm -rf /"], "USER@HÔTE"),
     (["--worker", "mam@h", "--compose"], "incompatible avec --compose"),
+    (["--worker", "a,b,c,d,e"], "4 workers au plus"),
+    (["--worker", "mam@h", "--worker", "mam@h"], "deux fois"),
 ])
 def test_worker_option_validated(repo, tmp_path, args, why):
     r = run_swarm(repo, tmp_path, *args, "--storage-root", str(tmp_path / "st"), **worker_env(tmp_path))

@@ -11,7 +11,8 @@
 #                            (défaut 0.0.0.0 : réseau local, http://IP:PORT ; 127.0.0.1 : tunnel SSH)
 #   --storage-root CHEMIN    dossier de l'hôte où les stockages SMB/NFS sont montés (défaut /srv/mam/storages)
 #   --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
-#   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 8 (défaut 4)
+#   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 8 (défaut 4 ; 8 avec plusieurs --worker),
+#                            pour tout le cluster en Swarm
 #   --profile NOM            réglages de capacité : standard (défauts) ou station (poste puissant, ex. 12 cœurs et
 #                            32 Go ou plus : API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g,
 #                            MinIO 2g, API 2g). Les options ci-dessous l'emportent sur le profil.
@@ -48,13 +49,14 @@
 #   --swarm                  cluster Docker Swarm détecté (nœud manager) : installe Theia en mode Swarm, avec réplicas
 #                            (scripts/swarm.sh : images, secrets, pile « mam », montage, vérification). Sans cette
 #                            option, le script le propose en interactif ; avec --yes, il reste en Compose.
-#   --worker [USER@]HÔTE     Swarm à DEUX nœuds (implique --swarm) : ce serveur devient le manager (PostgreSQL, Redis,
-#                            MinIO, Elasticsearch, supervision, API, indexer) et HÔTE le worker (transcodage : chaque
-#                            conteneur FFmpeg y est créé ; ingest SRT, dont les ports UDP y sont publiés). Le script
-#                            initialise le cluster si besoin (après accord), fait rejoindre le worker par SSH (clé
+#   --worker [USER@]HÔTE     Swarm avec workers (implique --swarm ; répétable, ou liste A,B : 4 au plus) : ce serveur
+#                            devient le manager (PostgreSQL, Redis, MinIO, Elasticsearch, supervision, API, indexer),
+#                            chaque HÔTE un worker FFmpeg (ses conteneurs FFmpeg y sont créés ; 8 au plus pour tout le
+#                            cluster), le PREMIER porte aussi l'ingest SRT (ports UDP publiés sur lui). Le script
+#                            initialise le cluster si besoin (après accord), fait rejoindre les workers par SSH (clé
 #                            requise : ssh-copy-id), pose les étiquettes, copie les images (docker save | ssh docker
 #                            load) et démarre un service de montage SMB/NFS sur chaque nœud : un stockage ajouté dans
-#                            l'interface est monté automatiquement sur les deux. Un seul worker. Pare-feu jamais
+#                            l'interface est monté automatiquement sur tous. Pare-feu jamais
 #                            modifié : 2377/tcp, 7946/tcp+udp et 4789/udp doivent être ouverts entre les nœuds.
 #   --compose                reste en Docker Compose même si un cluster Swarm est détecté (sans question)
 #   --replicas N             Swarm : réplicas de l'API, 1 à 8 (défaut 2 ; répartis par le maillage de routage)
@@ -99,7 +101,7 @@ MANUAL=()
 API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FFMPEG_CPUS_OPT= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT=
-MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT=
+MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
@@ -121,7 +123,7 @@ while [ $# -gt 0 ]; do
     --compose) MODE_OPT=compose ;;
     --replicas) need_arg "$@"; REPLICAS_OPT=$2; shift ;;
     --worker-replicas) need_arg "$@"; WORKER_REPLICAS_OPT=$2; shift ;;
-    --worker) need_arg "$@"; WORKER_OPT=$2; shift ;;
+    --worker) need_arg "$@"; IFS=', ' read -r -a _w <<< "$2"; WORKERS+=("${_w[@]}"); shift ;;
     --api-workers) need_arg "$@"; API_WORKERS_OPT=$2; shift ;;
     --api-memory) need_arg "$@"; API_MEMORY_OPT=$2; shift ;;
     --es-heap) need_arg "$@"; ES_HEAP_OPT=$2; shift ;;
@@ -196,13 +198,23 @@ valid_cpus() { [ "$1" = auto ] || { [[ "$1" =~ ^([0-9]{1,2})(\.[05])?$ ]] && awk
 ffmpeg_cpus_auto() { awk -v c="$CPUS" -v n="$1" 'BEGIN{v=int(c/n*2)/2; if(v<1)v=1; if(v>8)v=8; print v}'; }
 [ -z "$REPLICAS_OPT" ] || [[ "$REPLICAS_OPT" =~ ^[1-8]$ ]] || die "--replicas : 1 à 8"
 [ -z "$WORKER_REPLICAS_OPT" ] || [[ "$WORKER_REPLICAS_OPT" =~ ^[1-4]$ ]] || die "--worker-replicas : 1 à 4"
-if [ -n "$WORKER_OPT" ]; then
-  [[ "$WORKER_OPT" =~ ^([A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}$ ]] || die "--worker : USER@HÔTE ou HÔTE attendu (ex. mam@192.168.1.83)"
+if [ ${#WORKERS[@]} -gt 0 ]; then
+  # Plusieurs workers FFmpeg : la limite de 8 conteneurs vaut pour tout le cluster ; au-delà de 4 workers, chacun
+  # n'aurait plus que 2 places au mieux (non testé, refusé).
+  [ ${#WORKERS[@]} -le 4 ] || die "--worker : 4 workers au plus (limite de 8 conteneurs FFmpeg pour tout le cluster)"
+  for _w in "${WORKERS[@]}"; do
+    [[ "$_w" =~ ^([A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}$ ]] || die "--worker : USER@HÔTE ou HÔTE attendu (ex. mam@192.168.1.83), reçu « $_w »"
+  done
+  [ "$(printf '%s\n' "${WORKERS[@]}" | sort -u | wc -l)" = ${#WORKERS[@]} ] || die "--worker : même worker indiqué deux fois"
   [ "$MODE_OPT" != compose ] || die "--worker exige le mode Swarm : incompatible avec --compose"
   MODE_OPT=swarm
+  # Plusieurs workers : but = plus de transcodages en parallèle → limite du cluster à 8 sauf --ffmpeg-max.
+  [ ${#WORKERS[@]} -lt 2 ] || FFMPEG_MAX=${FFMPEG_MAX:-8}
+  WORKER_OPT=${WORKERS[0]}          # premier worker : ingest SRT (ports publiés, adresse annoncée), FFmpeg
 fi
 SSH_BIN=${MAM_SSH:-ssh}
-wsh() { "$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=10 "$WORKER_OPT" "$@"; }   # commande sur le worker
+wsh_to() { local t=$1; shift; "$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=10 "$t" "$@"; }   # commande sur un worker
+wsh() { wsh_to "$WORKER_OPT" "$@"; }                                                         # … sur le premier
 [ -z "$MAM_ENV_OPT" ] || [[ "$MAM_ENV_OPT" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "--env : nom simple attendu (ex. production)"
 [ -z "$STORAGE_ROOT" ] || [[ "$STORAGE_ROOT" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--storage-root : chemin absolu sans espace ni caractère spécial"
 [ -z "$PUBLIC_HOST" ] || [[ "$PUBLIC_HOST" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || die "--public-host : IP ou nom d'hôte attendu"
@@ -400,8 +412,10 @@ fi
 read -r SW_STATE SW_MANAGER SW_NODES <<< "$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{.Swarm.Nodes}}' 2>/dev/null || echo "inactive false 0")"
 # --worker : deux nœuds. SSH vérifié d'abord (clé, sans mot de passe) ; cluster créé sur ce serveur s'il n'en a pas.
 if [ -n "$WORKER_OPT" ]; then
-  wsh true 2>/dev/null || die "--worker : SSH vers $WORKER_OPT impossible sans mot de passe. Installer une clé : ssh-copy-id $WORKER_OPT"
-  ok "worker $WORKER_OPT joignable par SSH (clé)"
+  for _w in "${WORKERS[@]}"; do
+    wsh_to "$_w" true 2>/dev/null || die "--worker : SSH vers $_w impossible sans mot de passe. Installer une clé : ssh-copy-id $_w"
+    ok "worker $_w joignable par SSH (clé)"
+  done
   if [ "$SW_STATE" != active ] && [ "$CHECK_ONLY" != 1 ]; then
     whost=${WORKER_OPT#*@}
     wip=$(getent ahostsv4 "$whost" 2>/dev/null | awk 'NR==1 {print $1}'); wip=${wip:-$whost}
@@ -451,48 +465,63 @@ swarm_install() {
     die "la pile Compose « mam » tourne encore. Migration (docs/deployment.md, chapitre 6) : scripts/backup.sh --with-media, \
 puis docker compose down (sans -v : volumes conservés), puis relancer scripts/install.sh --swarm (secrets repris du .env)."
   fi
-  # Placement : « data » (PostgreSQL, MinIO…), « app » (API, indexer, search-sync), « media » (FFmpeg, ingest).
-  local data app media self wlist
+  # Placement : « data » (PostgreSQL, MinIO…), « app » (API, indexer, search-sync), « media » (FFmpeg : un ou plusieurs
+  # nœuds), « ingest » (ingest SRT et proxys en direct : un nœud media).
+  local data app media ingest self wlist
   self=$(docker node inspect self --format '{{.Description.Hostname}}')
-  wlist=$(grep -h '^MAM_WORKERS=' "$env_file" 2>/dev/null | cut -d= -f2- || true)
-  [ -z "$WORKER_OPT" ] || wlist=$WORKER_OPT
+  wlist=$(grep -h '^MAM_WORKERS=' "$env_file" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)
+  [ -z "$WORKER_OPT" ] || wlist="${WORKERS[*]}"
   local wcpus="" wmem=""
   if [ -n "$WORKER_OPT" ]; then
-    step "Worker $WORKER_OPT (transcodage FFmpeg, ingest)"
-    local wnode
-    wnode=$("$sw" join "$WORKER_OPT" | tail -n1) || die "rattachement du worker en échec (voir ci-dessus)"
-    ok "worker « $wnode » dans le cluster, étiqueté media"
+    local w wnode wnodes=() c first=1
+    for w in "${WORKERS[@]}"; do
+      if [ $first = 1 ]; then step "Worker $w (transcodage FFmpeg, ingest SRT)"; else step "Worker $w (transcodage FFmpeg)"; fi
+      wnode=$("$sw" join "$w" | tail -n1) || die "rattachement du worker $w en échec (voir ci-dessus)"
+      if [ $first = 1 ]; then "$sw" label "$wnode" ingest >/dev/null; ok "worker « $wnode » dans le cluster : FFmpeg et ingest (media, ingest)"
+      else "$sw" unlabel "$wnode" ingest >/dev/null; ok "worker « $wnode » dans le cluster : FFmpeg (media)"; fi
+      wnodes+=("$wnode")
+      # CPU par conteneur FFmpeg : un seul réglage pour tous les workers → calculé sur le plus petit.
+      c=$(wsh_to "$w" nproc 2>/dev/null || true)
+      if [[ "$c" =~ ^[0-9]+$ ]]; then { [ -z "$wcpus" ] || [ "$c" -lt "$wcpus" ]; } && wcpus=$c; fi
+      [ $first = 1 ] && wmem=$(wsh "awk '/MemTotal/ {print int(\$2/1024)}' /proc/meminfo" 2>/dev/null || true)
+      first=0
+    done
     "$sw" label "$self" data app >/dev/null
-    if docker node inspect self --format '{{json .Spec.Labels}}' | grep -q '"mam.media":"true"'; then
+    if docker node inspect self --format '{{json .Spec.Labels}}' | grep -qE '"mam\.(media|ingest)":"true"'; then
       # FFmpeg et l'ingest quittent le manager : leurs volumes locaux (travail FFmpeg, enregistrements d'ingest en
       # attente d'envoi) restent sur le manager. Les jobs sont repris par la file ; un enregistrement en cours est perdu.
-      printf '\n  Le transcodage (conteneurs FFmpeg) et l'\''ingest SRT vont passer de ce serveur au worker « %s ».\n' "$wnode"
+      printf '\n  Le transcodage (conteneurs FFmpeg) et l'\''ingest SRT vont passer de ce serveur au(x) worker(s) %s.\n' "${wnodes[*]}"
       printf '  Un enregistrement SRT en cours serait interrompu ; les jobs FFmpeg en cours sont repris par la file.\n'
-      confirm "Déplacer le transcodage et l'ingest sur le worker ?" || die "worker rattaché mais rien déplacé (refus) : relancer plus tard."
-      "$sw" unlabel "$self" media >/dev/null
+      confirm "Déplacer le transcodage et l'ingest sur le(s) worker(s) ?" || die "worker(s) rattaché(s) mais rien déplacé (refus) : relancer plus tard."
+      "$sw" unlabel "$self" media ingest >/dev/null
     fi
-    ok "manager « $self » : données, API et indexation (data, app) · worker « $wnode » : FFmpeg et ingest (media)"
-    wcpus=$(wsh nproc 2>/dev/null || true); wmem=$(wsh "awk '/MemTotal/ {print int(\$2/1024)}' /proc/meminfo" 2>/dev/null || true)
-    [[ "$wcpus" =~ ^[0-9]+$ ]] || wcpus=""
-    [ -z "$wcpus" ] || info "worker : $wcpus CPU, ${wmem:-?} Mo de mémoire (capacité FFmpeg calculée sur le worker)"
+    ok "manager « $self » : données, API et indexation (data, app) · FFmpeg sur ${wnodes[*]} · ingest SRT sur ${wnodes[0]}"
+    [ -z "$wcpus" ] || info "workers : $wcpus CPU au moins (capacité FFmpeg calculée sur le plus petit worker)"
   fi
   data=$(docker node ls -q --filter node.label=mam.data=true 2>/dev/null | grep -c . || true)
   app=$(docker node ls -q --filter node.label=mam.app=true 2>/dev/null | grep -c . || true)
   media=$(docker node ls -q --filter node.label=mam.media=true 2>/dev/null | grep -c . || true)
+  ingest=$(docker node ls -q --filter node.label=mam.ingest=true 2>/dev/null | grep -c . || true)
   if [ "${data:-0}" = 0 ] || [ "${app:-0}" = 0 ] || [ "${media:-0}" = 0 ]; then
     if [ "${SW_NODES:-0}" -le 1 ]; then
-      "$sw" label "$self" data app media
-      ok "nœud unique étiqueté data, app et media"
+      "$sw" label "$self" data app media ingest
+      ok "nœud unique étiqueté data, app, media et ingest"; ingest=1
     else
-      die "cluster de $SW_NODES nœuds sans étiquettes complètes : pour un manager + un worker, relancer avec --worker USER@HÔTE ;
+      die "cluster de $SW_NODES nœuds sans étiquettes complètes : relancer avec --worker USER@HÔTE (un --worker par worker) ;
   sinon étiqueter à la main puis relancer :
-  scripts/swarm.sh label <NŒUD_DONNÉES> data app ; scripts/swarm.sh label <NŒUD_FFMPEG> media
+  scripts/swarm.sh label <NŒUD_DONNÉES> data app ; scripts/swarm.sh label <NŒUD_FFMPEG> media [ingest]
   (nœuds : $(docker node ls --format '{{.Hostname}}' | tr '\n' ' '))"
     fi
-  else ok "étiquettes de placement présentes (data : $data, app : $app, media : $media)"; fi
-  [ "${media:-0}" -le 1 ] || die "$media nœuds étiquetés media : un seul est pris en charge (volumes de travail FFmpeg locaux)"
+  else ok "étiquettes de placement présentes (data : $data, app : $app, media : $media, ingest : $ingest)"; fi
+  if [ "${ingest:-0}" = 0 ] && [ "${media:-0}" = 1 ]; then
+    # Installation antérieure à l'étiquette « ingest » : l'ingest restait sur l'unique nœud media.
+    local m; m=$(docker node ls --filter node.label=mam.media=true --format '{{.Hostname}}')
+    "$sw" label "$m" ingest >/dev/null; ingest=1
+    ok "ingest SRT : nœud « $m » (étiquette mam.ingest ajoutée, placement inchangé)"
+  fi
+  [ "${ingest:-0}" = 1 ] || die "$ingest nœuds étiquetés ingest : un seul attendu, porteur aussi de media (scripts/swarm.sh unlabel <NŒUD> ingest)"
   [ -f deploy/swarm/mam.env ] || { cp deploy/swarm/mam.env.example deploy/swarm/mam.env; ok "deploy/swarm/mam.env créé (réglages non secrets)"; }
-  # Deux nœuds : les ports SRT sont publiés sur le worker ; adresse affichée aux émetteurs = celle du worker
+  # Workers : les ports SRT sont publiés sur le premier worker ; adresse affichée aux émetteurs = la sienne
   # (--public-host l'emporte ; une valeur déjà renseignée dans mam.env est conservée).
   if [ -n "$WORKER_OPT" ] && grep -q '^INGEST_PUBLIC_HOST=$' deploy/swarm/mam.env; then
     local pub=${PUBLIC_HOST:-${WORKER_OPT#*@}}
@@ -509,16 +538,18 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     echo "MAM_HTTP_PORT=${API_PORT:-8000}"
     echo "MAM_STORAGE_ROOT=${STORAGE_ROOT:-/srv/mam/storages}"
     echo "DOCKER_GID=$SOCK_GID"
-    [ -z "$wlist" ] || echo "MAM_WORKERS=$wlist"
+    [ -z "$wlist" ] || echo "MAM_WORKERS=\"$wlist\""
     echo "API_REPLICAS=${REPLICAS_OPT:-2}"
     echo "INDEXER_REPLICAS=${WORKER_REPLICAS_OPT:-1}"
     echo "TRANSCODER_REPLICAS=${WORKER_REPLICAS_OPT:-1}"
     echo "API_WORKERS=$workers"
     echo "API_MEMORY=${amem,,}"
     echo "FFMPEG_MAX_CONTAINERS=${FFMPEG_MAX:-4}"
-    # CPU par conteneur FFmpeg : calculés sur le nœud media (le worker s'il y en a un ; sinon --ffmpeg-cpus N).
+    # CPU par conteneur FFmpeg : calculés sur le nœud media (le plus petit worker s'il y en a ; sinon --ffmpeg-cpus N).
     local fmode; fmode=$(choice "$FFMPEG_CPUS_OPT" MAM_INSTALL_FFMPEG_CPUS auto)
-    if [ "$fmode" = auto ]; then echo "FFMPEG_CONTAINER_CPUS=$(CPUS=${wcpus:-$CPUS} ffmpeg_cpus_auto "${FFMPEG_MAX:-4}")"
+    # Plusieurs workers : chacun porte sa part des places du cluster (arrondie au-dessus).
+    local nw=${#WORKERS[@]}; [ "$nw" -ge 1 ] || nw=1
+    if [ "$fmode" = auto ]; then echo "FFMPEG_CONTAINER_CPUS=$(CPUS=${wcpus:-$CPUS} ffmpeg_cpus_auto $(( (${FFMPEG_MAX:-4} + nw - 1) / nw )))"
     else echo "FFMPEG_CONTAINER_CPUS=$fmode"; fi
     [ "$GPU_MODE" = off ] && { echo "FFMPEG_NVENC=off"; echo "FFMPEG_OPENCL=off"; }
     if [ -n "$ES_HEAP_OPT" ]; then local h; h=$(size_mb "$ES_HEAP_OPT")
@@ -547,7 +578,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   step "Vérification"
   "$sw" verify "http://127.0.0.1:${API_PORT:-8000}" || warn "vérification incomplète : scripts/swarm.sh status"
   printf '\nTheia en mode Swarm : http://<IP d'\''un nœud>:%s (maillage de routage, %s réplica(s) de l'\''API).\n' "${API_PORT:-8000}" "${REPLICAS_OPT:-2}"
-  [ -z "$wlist" ] || printf 'Deux nœuds : API et données sur %s, FFmpeg et ingest SRT sur %s (ports SRT sur l'\''IP du worker).\n' "$self" "$wlist"
+  [ -z "$wlist" ] || printf 'API et données sur %s ; FFmpeg sur %s ; ingest SRT sur %s (ports SRT sur son IP). Limite FFmpeg du cluster : %s.\n' "$self" "$wlist" "${wlist%% *}" "${FFMPEG_MAX:-4}"
   printf 'Réplicas : docker service scale mam_api=N (ou relancer avec --replicas N). Retour à Compose : scripts/swarm.sh rm, puis scripts/install.sh --compose.\n'
   [ "${#WARNINGS[@]}" = 0 ] || printf '%d avertissement(s) ci-dessus.\n' "${#WARNINGS[@]}"
   exit 0

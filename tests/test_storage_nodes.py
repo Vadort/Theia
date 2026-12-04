@@ -210,3 +210,21 @@ def test_silent_worker_mounter_shown_offline_and_blocks_new_ingest(api):  # noqa
     worker = [n for n in out["nodes"] if n["node"] == "worker"][0]
     assert worker["state"] == "offline" and worker["access"] is None and "sans nouvelles" in worker["state_message"]
     assert out["ingest_target"] is False
+
+
+def test_ingest_rule_applies_to_the_ingest_node_only(api):  # noqa: F811
+    """Trois nœuds : un worker FFmpeg en lecture seule ne bloque pas un ingest, le nœud de l'ingest si."""
+    client, Session, _, _, folders, login, _ = api
+    sid = make(Session, folders, "Rédaction", read_only=False, access="rw")
+    node_row(Session, sid, "manager", True, "app", state="mounted", access="rw")
+    node_row(Session, sid, "wrk1", False, "media,ingest", state="mounted", access="rw")
+    node_row(Session, sid, "wrk2", False, "media", state="mounted", access="ro")
+    h = login("admin")
+    out = {s["name"]: s for s in client.get("/storages", headers=h).json()["items"]}["Rédaction"]
+    assert out["ingest_target"] is True and out["ingest_problem"] is None
+    with Session() as s:
+        w = s.get(StorageNodeState, (sid, "wrk1"))
+        w.access = "ro"
+        s.commit()
+    out = {s["name"]: s for s in client.get("/storages", headers=h).json()["items"]}["Rédaction"]
+    assert out["ingest_target"] is False and "nœud wrk1" in out["ingest_problem"]

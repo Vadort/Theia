@@ -20,6 +20,7 @@ services:
   indexer: {environment: *otel}
   search-sync: {environment: *otel}
   transcoder: {environment: *otel}
+  transcoder-extra: {environment: *otel}           # transcodeurs des workers sans ingest (nœuds 2 à 4)
   ingest: {environment: *otel}
 
   # --- Collecte -------------------------------------------------------------------------------------------

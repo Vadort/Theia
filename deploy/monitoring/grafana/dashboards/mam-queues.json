@@ -664,7 +664,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "count by (pod) (container_start_time_seconds{namespace=\"$namespace\", pod=~\"indexer|transcoder|search-sync|ingest\"})",
+          "expr": "count by (pod) (container_start_time_seconds{namespace=\"$namespace\", pod=~\"indexer|transcoder|transcoder-extra|search-sync|ingest\"})",
           "legendFormat": "{{pod}}",
           "refId": "A"
         }

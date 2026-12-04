@@ -143,7 +143,7 @@ export function accessText(st) {
   return `${ACCESS_LABELS[st.access] || st.access}${when}${ingest}`;
 }
 
-const NODE_ROLES = { app: 'API, indexation', media: 'FFmpeg, ingest' };
+const NODE_ROLES = { app: 'API, indexation', media: 'FFmpeg', ingest: 'ingest' };
 const NODE_STATES = { mounted: 'monté', error: 'erreur', unmounted: 'non monté', offline: 'sans nouvelles' };
 
 /** État par nœud (Swarm à plusieurs nœuds) : une ligne par service de montage (fonction pure, testée). */

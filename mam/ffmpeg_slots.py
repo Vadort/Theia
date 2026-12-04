@@ -12,6 +12,9 @@
   minutes à plusieurs heures). Ils ne peuvent prendre que `limite − 1` places (1 si la limite vaut 1) : il reste
   toujours une place pour les vignettes, proxys et formats pivot (constaté au test de charge : 2 ingest prenaient
   les 2 places et bloquaient tous les autres traitements pendant toute la réception).
+- **Plusieurs nœuds FFmpeg** (Swarm, `MAM_NODE`) : la limite globale (8 au plus, `FFMPEG_MAX_CONTAINERS`) vaut pour
+  tout le cluster, et chaque nœud a en plus sa propre limite (`node_limit` : ressources de ce nœud, calculées par son
+  lanceur). Une place n'est accordée que si les deux le permettent, dans le même script Redis (atomique).
 """
 import logging
 import math
@@ -24,16 +27,22 @@ log = logging.getLogger("mam.ffmpeg_slots")
 ABSOLUTE_MAX = 8
 KEY = "mam:ffmpeg:slots"
 LIVE_KEY = "mam:ffmpeg:slots:live"        # sous-ensemble des baux : jobs de proxy en direct (quota)
+NODE_KEY = "mam:ffmpeg:slots:node:"       # + nom du nœud : sous-ensemble des baux de ce nœud (limite par nœud)
 MEMORY_SHARE = 0.8
 
 # ZSET : membre = bail, score = expiration (horloge Redis, commune à tous les workers). KEYS[2] : baux des jobs de
-# proxy en direct (aussi présents dans KEYS[1]). ARGV : limite, bail, jeton, quota live (-1 : job ordinaire).
+# proxy en direct (aussi présents dans KEYS[1]) ; KEYS[3] : baux du nœud. ARGV : limite, bail, jeton, quota live
+# (-1 : job ordinaire), limite du nœud (-1 : pas de limite par nœud, un seul nœud FFmpeg).
 _ACQUIRE = """
 local t = redis.call('TIME')
 local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now)
 if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
+local node = tonumber(ARGV[5])
+if node >= 0 and redis.call('ZCARD', KEYS[3]) >= node then return 0 end
+if node >= 0 then redis.call('ZADD', KEYS[3], now + tonumber(ARGV[2]), ARGV[3]) end
 local live = tonumber(ARGV[4])
 if live >= 0 then
   if redis.call('ZCARD', KEYS[2]) >= live then return 0 end
@@ -48,6 +57,7 @@ local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
 if redis.call('ZSCORE', KEYS[1], ARGV[2]) then
   redis.call('ZADD', KEYS[1], now + tonumber(ARGV[1]), ARGV[2])
   if redis.call('ZSCORE', KEYS[2], ARGV[2]) then redis.call('ZADD', KEYS[2], now + tonumber(ARGV[1]), ARGV[2]) end
+  if redis.call('ZSCORE', KEYS[3], ARGV[2]) then redis.call('ZADD', KEYS[3], now + tonumber(ARGV[1]), ARGV[2]) end
   return 1
 end
 return 0
@@ -88,12 +98,19 @@ def live_quota(limit: int, configured: int | None = None) -> int:
 
 
 class SlotPool:
-    def __init__(self, redis_client, limit: int, lease_seconds: int = 60, live_limit: int | None = None):
+    def __init__(self, redis_client, limit: int, lease_seconds: int = 60, live_limit: int | None = None,
+                 node: str | None = None, node_limit: int | None = None):
         if not 1 <= limit <= ABSOLUTE_MAX:
             raise ValueError(f"limite hors bornes (1 à {ABSOLUTE_MAX}) : {limit}")
+        if node and not 1 <= (node_limit or 0) <= ABSOLUTE_MAX:
+            raise ValueError(f"limite du nœud hors bornes (1 à {ABSOLUTE_MAX}) : {node_limit}")
         self.r = redis_client
         self.limit = limit
-        self.live_limit = live_quota(limit, live_limit)
+        self.node = node or None
+        self.node_limit = min(int(node_limit), limit) if self.node else None
+        self.node_key = NODE_KEY + self.node if self.node else NODE_KEY + "-"
+        # Quota des proxys en direct : sur les places que ce nœud peut réellement obtenir.
+        self.live_limit = live_quota(self.node_limit or limit, live_limit)
         self.lease = lease_seconds
         self._acquire = self.r.register_script(_ACQUIRE)
         self._renew = self.r.register_script(_RENEW)
@@ -104,15 +121,18 @@ class SlotPool:
         proxys en direct est atteint."""
         token = uuid.uuid4().hex
         quota = self.live_limit if kind == "live" else -1
-        return token if self._acquire(keys=[KEY, LIVE_KEY], args=[self.limit, self.lease, token, quota]) == 1 else None
+        node = self.node_limit if self.node else -1
+        ok = self._acquire(keys=[KEY, LIVE_KEY, self.node_key], args=[self.limit, self.lease, token, quota, node])
+        return token if ok == 1 else None
 
     def renew(self, token: str) -> bool:
-        return self._renew(keys=[KEY, LIVE_KEY], args=[self.lease, token]) == 1
+        return self._renew(keys=[KEY, LIVE_KEY, self.node_key], args=[self.lease, token]) == 1
 
     def release(self, token: str) -> None:
         pipe = self.r.pipeline()
         pipe.zrem(KEY, token)
         pipe.zrem(LIVE_KEY, token)
+        pipe.zrem(self.node_key, token)
         pipe.execute()
 
     def active(self) -> int:

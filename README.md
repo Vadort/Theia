@@ -71,12 +71,14 @@ docker compose up --build
 
 ```bash
 sudo -E scripts/install.sh --swarm                          # un seul serveur
-sudo -E scripts/install.sh --swarm --worker mam@IP_WORKER   # deux nœuds : API et données ici, FFmpeg et ingest sur le worker
+sudo -E scripts/install.sh --swarm --worker mam@IP_WORKER   # API et données ici, FFmpeg et ingest sur le worker
+sudo -E scripts/install.sh --swarm --worker mam@IP_W1 --worker mam@IP_W2   # FFmpeg réparti sur deux workers
 ```
 
-À deux nœuds, chaque conteneur FFmpeg est créé sur le worker, et un stockage SMB/NFS ajouté dans l'interface est monté
-sur les deux nœuds. Prérequis : accès SSH par clé au worker, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre
-les nœuds. Testé sur un cluster de test à deux nœuds, pas encore sur des serveurs de production. Voir le
+Avec des workers, chaque conteneur FFmpeg est créé sur un worker (8 au plus pour tout le cluster), l'ingest SRT tourne
+sur le premier, et un stockage SMB/NFS ajouté dans l'interface est monté sur tous les nœuds. Prérequis : accès SSH par
+clé aux workers, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre les nœuds. Testé sur un cluster de test (manager + 2 workers, logs, supervision, SMB, NFS, SRT), pas
+encore sur des serveurs de production. Voir le
 **[guide Swarm](docs/deployment.md)**.
 
 ## Architecture

@@ -724,7 +724,10 @@ def main() -> None:
     else:
         transcoder, slots, threads = _local_mode(s, queue, profile)
     _start_senders(s, queue, slots)
-    run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots, live_queue=live.LIVE_QUEUE)
+    # Proxys en direct : seulement là où l'enregistrement en cours est lisible (nœud de l'ingest) ; ailleurs, la file
+    # « derive-live » n'est jamais lue (sinon un job prendrait un enregistrement absent de ce nœud).
+    run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots,
+                live_queue=live.LIVE_QUEUE if s.transcoder_live else None)
 
 
 def _start_senders(s, queue, slots) -> None:
@@ -796,7 +799,7 @@ def _local_mode(s, queue, profile, storage=None, session_factory=None):
 
 def _docker_mode(s, queue, profile):
     """Un conteneur FFmpeg dédié par job, via le lanceur ; limite globale partagée dans Redis."""
-    from mam.ffmpeg_slots import SlotPool
+    from mam.ffmpeg_slots import ABSOLUTE_MAX, SlotPool
     from mam.transcoder.remote import LauncherRunner
     runner = LauncherRunner(s.launcher_url, s.launcher_token, s.ffmpeg_work_root)
     while True:  # le lanceur calcule la limite effective (configuration, 8 au plus, ressources du serveur)
@@ -819,6 +822,14 @@ def _docker_mode(s, queue, profile):
                             qc_threads=qc_threads(capacity.get("container_cpus"), s.ffmpeg_threads),
                             effective_limit=limit, host_cpus=capacity.get("host_cpus"))
     # Autant de fils que de places : chacun attend une place avant de prendre une tâche.
+    if s.mam_node:
+        # Plusieurs nœuds FFmpeg : FFMPEG_MAX_CONTAINERS (8 au plus) vaut pour tout le cluster ; la limite effective
+        # calculée par le lanceur de CE nœud (ses ressources) devient la limite du nœud.
+        cluster = max(1, min(ABSOLUTE_MAX, int(capacity.get("configured") or limit)))
+        log.info("limite FFmpeg : %d pour le cluster, %d sur le nœud %s", cluster, limit, s.mam_node,
+                 extra={"event": "ffmpeg_node_limit", "node": s.mam_node, "cluster_limit": cluster, "node_limit": limit})
+        return transcoder, SlotPool(queue.r, cluster, live_limit=s.ffmpeg_live_max, node=s.mam_node,
+                                    node_limit=limit), min(limit, cluster)
     return transcoder, SlotPool(queue.r, limit, live_limit=s.ffmpeg_live_max), limit
 
 

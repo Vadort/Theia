@@ -17,7 +17,7 @@ SWARM = ROOT / "deploy/swarm"
 STACK_FILES = ["stack.yml", "stack.logs.yml", "stack.monitoring.yml", "stack.local.yml", "stack.local.observability.yml",
                "stack.prod.yml", "stack.prod.observability.yml"]
 STATEFUL = {"postgres", "redis", "minio", "elasticsearch", "prometheus", "alertmanager", "grafana"}
-MEDIA_NODE = ("transcoder", "ffmpeg-launcher", "ingest")       # FFmpeg et ingest : worker à deux nœuds
+INGEST_NODE = ("transcoder", "ingest")                         # ingest SRT et proxys en direct : un nœud (premier worker)
 APP_NODE = ("api", "indexer", "search-sync")                   # interactif et léger : manager à deux nœuds
 SECRET_KEY = re.compile(r"PASS|SECRET|TOKEN|ENCRYPTION|DATABASE_URL|ACCESS_KEY", re.I)
 
@@ -83,8 +83,21 @@ def test_local_volumes_are_pinned_and_stateful_services_never_overlap():
     services = merged_services()
     for svc in ("api", "indexer", "search-sync", "transcoder"):
         assert services[svc]["deploy"]["update_config"]["order"] == "start-first", svc
-    for svc in MEDIA_NODE:
-        assert services[svc]["deploy"]["placement"]["constraints"] == ["node.labels.mam.media == true"], svc
+    for svc in INGEST_NODE:
+        assert services[svc]["deploy"]["placement"]["constraints"] == ["node.labels.mam.ingest == true"], svc
+    # Un couple lanceur + transcoder sur chaque nœud media ; transcoder-extra : nœuds media sans ingest.
+    assert services["ffmpeg-launcher"]["deploy"]["mode"] == "global"
+    assert services["ffmpeg-launcher"]["deploy"]["placement"]["constraints"] == ["node.labels.mam.media == true"]
+    extra = services["transcoder-extra"]
+    assert extra["deploy"]["mode"] == "global" and extra["deploy"]["placement"]["constraints"] == [
+        "node.labels.mam.media == true", "node.labels.mam.ingest != true"]
+    assert extra["environment"]["TRANSCODER_LIVE"] == "0" and services["transcoder"]["environment"]["TRANSCODER_LIVE"] == "1"
+    for svc in ("transcoder", "transcoder-extra"):                       # le lanceur de SON nœud, jamais un autre
+        env = services[svc]["environment"]
+        assert env["LAUNCHER_URL"] == "unix:///run/mam-launcher/launcher.sock" and env["MAM_NODE"] == "{{.Node.Hostname}}"
+        assert "launchersock:/run/mam-launcher" in services[svc]["volumes"]
+    assert services["ffmpeg-launcher"]["environment"]["LAUNCHER_SOCKET"] == "/run/mam-launcher/launcher.sock"
+    assert "launchersock:/run/mam-launcher" in services["ffmpeg-launcher"]["volumes"]
     for svc in APP_NODE:
         assert services[svc]["deploy"]["placement"]["constraints"] == ["node.labels.mam.app == true"], svc
     for svc in ("postgres", "redis", "minio", "elasticsearch"):
@@ -127,7 +140,7 @@ def test_docker_socket_writable_only_by_the_ffmpeg_launcher():
             if isinstance(v, str) and v.startswith(("/var/run/docker.sock", "/var/run:")):
                 assert svc == "ffmpeg-launcher" or v.endswith(":ro"), f"{svc} : socket Docker en écriture"
     launcher = merged_services()["ffmpeg-launcher"]
-    assert launcher["deploy"]["replicas"] == 1 and launcher["user"].startswith("10001:")
+    assert launcher["deploy"]["mode"] == "global" and launcher["user"].startswith("10001:")   # un par nœud media
 
 
 def test_ffmpeg_limit_never_above_8_and_shared_volumes_named():
@@ -187,7 +200,7 @@ def test_storage_mounter_runs_outside_swarm_on_each_node():
     # Jeton commun aux services de montage : jamais un secret Swarm, jamais transmis à l'API ni aux workers de la pile.
     assert "mounter_peer_token" not in (load("stack.yml").get("secrets") or {})
     script = (ROOT / "scripts/swarm.sh").read_text()
-    assert "MOUNTER_PRIMARY=0 MOUNTER_ROLE=media" in script and "MOUNTER_PRIMARY=1" in script
+    assert 'MOUNTER_PRIMARY=0 MOUNTER_ROLE=$(node_role "$name")' in script and "MOUNTER_PRIMARY=1" in script
     assert script.count("up -d --remove-orphans") >= 2                     # ancien service « storage-mounter » retiré
     assert load("stack.yml")["networks"]["backend"]["attachable"] is True
     assert any(v.get("bind", {}).get("propagation") == "rshared" for v in m["volumes"] if isinstance(v, dict))
@@ -240,7 +253,7 @@ def test_dockerfile_targets_used_by_compose_and_swarm():
     for target in ("runtime", "media", "mounter"):
         assert f"--target {target}" in script
     stack = load("stack.yml")["services"]
-    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_MEDIA")} == {"indexer", "transcoder", "ingest"}
+    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_MEDIA")} == {"indexer", "transcoder", "transcoder-extra", "ingest"}
     assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher"}
 
 

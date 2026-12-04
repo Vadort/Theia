@@ -671,7 +671,7 @@ def queues() -> dict:
                                                "{{queue}}/{{type}}")], "s"), 12, 8)
     b.add(ts("Tâches en cours par pod", [target(f'sum by (pod, queue) (mam_tasks_in_progress{{{NS}}})', "{{pod}} {{queue}}")], "short",
              links=service_links()), 12, 8)
-    b.add(stat("Conteneurs des workers", [target(f'count by (pod) (container_start_time_seconds{{{NS}, pod=~"indexer|transcoder|search-sync|ingest"}})',
+    b.add(stat("Conteneurs des workers", [target(f'count by (pod) (container_start_time_seconds{{{NS}, pod=~"indexer|transcoder|transcoder-extra|search-sync|ingest"}})',
                                                 "{{pod}}")], steps=RED_GREEN, color="value"), 12, 4)
     b.add(stat("Places FFmpeg réservées (Docker)", [target(f'max(mam_ffmpeg_slots_active{{{NS}}})', "places")], color="value",
                desc="Limite globale des conteneurs FFmpeg dédiés (8 au plus, tous workers et nœuds). Chaque fil du transcoder "

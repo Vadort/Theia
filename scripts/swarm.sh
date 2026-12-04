@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Exploitation de Theia sur Docker Swarm (pile « mam »). Procédure complète : docs/deployment.md.
 #
-#   scripts/swarm.sh label NŒUD [data] [app] [media]   étiquettes de placement (mam.data / mam.app / mam.media)
+#   scripts/swarm.sh label NŒUD [data] [app] [media] [ingest]   étiquettes de placement (mam.data / mam.app /
+#                                                mam.media : FFmpeg, plusieurs nœuds possibles / mam.ingest : un nœud media)
 #   scripts/swarm.sh unlabel NŒUD [data] [app] [media] retire des étiquettes de placement
 #   scripts/swarm.sh build [TAG]                   images runtime / media / mounter (+ push si MAM_REGISTRY, sinon
 #                                                  copie par SSH vers le worker de MAM_WORKERS)
@@ -52,7 +53,7 @@ valid_target() { [[ "$1" =~ ^([A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}$ ]]; }
 valid_node() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,63}$ ]]; }
 workers() {   # liste des workers (USER@HÔTE), variable ou fichier de réglages du cluster
   local w=${MAM_WORKERS:-}
-  [ -n "$w" ] || w=$(grep -h '^MAM_WORKERS=' "$SWARM_DIR"/*.override.env 2>/dev/null | tail -n1 | cut -d= -f2- || true)
+  [ -n "$w" ] || w=$(grep -h '^MAM_WORKERS=' "$SWARM_DIR"/*.override.env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '"' || true)
   printf '%s\n' $w
 }
 
@@ -93,9 +94,9 @@ secret_exists() { docker secret inspect "${STACK}_$1" >/dev/null 2>&1; }
 
 cmd_label() {
   local node=${1:?nœud}; shift
-  [ $# -gt 0 ] || die "rôle attendu : data, app et/ou media"
+  [ $# -gt 0 ] || die "rôle attendu : data, app, media et/ou ingest"
   for role in "$@"; do
-    case "$role" in data|app|media) docker node update --label-add "mam.$role=true" "$node" >/dev/null ;;
+    case "$role" in data|app|media|ingest) docker node update --label-add "mam.$role=true" "$node" >/dev/null ;;
                     *) die "rôle inconnu : $role" ;; esac
     log "OK $node : mam.$role=true"
   done
@@ -104,7 +105,7 @@ cmd_label() {
 cmd_unlabel() {
   local node=${1:?nœud}; shift
   for role in "$@"; do
-    case "$role" in data|app|media) docker node update --label-rm "mam.$role" "$node" >/dev/null 2>&1 || true ;;
+    case "$role" in data|app|media|ingest) docker node update --label-rm "mam.$role" "$node" >/dev/null 2>&1 || true ;;
                     *) die "rôle inconnu : $role" ;; esac
     log "OK $node : mam.$role retiré"
   done
@@ -192,14 +193,16 @@ ensure_peer_token() {   # jeton commun aux services de montage (fichier de nœud
   log "créé : $NODE_SECRETS/$PEER_SECRET (jeton des services de montage)"
 }
 
-self_role() {   # rôles app/media du nœud courant (manager), d'après ses étiquettes
+node_role() {   # rôles app/media/ingest d'un nœud (self : le nœud courant), d'après ses étiquettes
   local labels roles=()
-  labels=$(docker node inspect self --format '{{json .Spec.Labels}}' 2>/dev/null || echo '{}')
+  labels=$(docker node inspect "${1:-self}" --format '{{json .Spec.Labels}}' 2>/dev/null || echo '{}')
   [[ "$labels" == *'"mam.app":"true"'* ]] && roles+=(app)
   [[ "$labels" == *'"mam.media":"true"'* ]] && roles+=(media)
-  [ ${#roles[@]} -gt 0 ] || roles=(app media)
+  [[ "$labels" == *'"mam.ingest":"true"'* ]] && roles+=(ingest)
+  [ ${#roles[@]} -gt 0 ] || roles=(app media ingest)
   local IFS=,; echo "${roles[*]}"
 }
+self_role() { node_role self; }
 
 cmd_worker_mounter() {   # service de montage secondaire du worker, par SSH (fichier Compose et secrets 0600)
   local target=${1:?USER@HÔTE du worker}
@@ -224,7 +227,7 @@ cmd_worker_mounter() {   # service de montage secondaire du worker, par SSH (fic
   for i in $(seq 1 30); do rsh "$target" docker network inspect mam-backend >/dev/null 2>&1 && break; sleep 4; done
   rsh "$target" "$LEGACY_MOUNTER" || true
   rsh "$target" "cd ~/.mam-node && MAM_IMAGE_MOUNTER='$MAM_IMAGE_MOUNTER' MAM_STORAGE_ROOT='$root' MAM_NODE_SECRETS=\$HOME/.mam-node/secrets \
-    MOUNTER_PRIMARY=0 MOUNTER_ROLE=media MOUNTER_NODE='$name' MOUNTER_ALIAS='storage-mounter-$name' MAM_ENV='${MAM_ENV:-production}' \
+    MOUNTER_PRIMARY=0 MOUNTER_ROLE=$(node_role "$name") MOUNTER_NODE='$name' MOUNTER_ALIAS='storage-mounter-$name' MAM_ENV='${MAM_ENV:-production}' \
     docker compose -f storage-mounter.yml up -d --remove-orphans" || die "service de montage non démarré sur $target"
   log "OK service de montage secondaire sur $name ($target)"
 }
@@ -307,6 +310,12 @@ cmd_deploy() {
   mapfile -t files < <(stack_files "$env" "$@")
   push_workers                       # images du worker à jour (rien si déjà identiques)
   ensure_storage_roots
+  # Lanceur FFmpeg passé en mode global (un par nœud media) : Swarm refuse de changer le mode d'un service existant.
+  # L'ancien est retiré juste avant (jobs FFmpeg en cours interrompus puis repris par la file ; aucune donnée perdue).
+  if [ "$(docker service inspect "${STACK}_ffmpeg-launcher" --format '{{if .Spec.Mode.Replicated}}r{{end}}' 2>/dev/null)" = r ]; then
+    log "lanceur FFmpeg : passage en un lanceur par nœud media (ancien service retiré, jobs en cours repris par la file)"
+    docker service rm "${STACK}_ffmpeg-launcher" >/dev/null
+  fi
   log "déploiement $env (images $MAM_TAG, configs $MAM_CONFIG_VERSION)"
   docker stack deploy --with-registry-auth --prune --detach=false "${files[@]}" "$STACK"
   log "OK pile déployée : scripts/swarm.sh status"
@@ -404,7 +413,7 @@ cmd_verify() {
   done < <(docker stack services "$STACK" --format '{{.Name}} {{.Replicas}}')
   if curl -fsS -m 10 "$url/ready" >/dev/null; then log "OK $url/ready"; else log "KO $url/ready"; ok=0; fi
   local jobs w n; jobs=$(docker ps -q --filter label=mam.ffmpeg-job | wc -l)
-  for w in $(workers); do                       # deux nœuds : les conteneurs FFmpeg tournent sur le worker
+  for w in $(workers); do                       # workers : les conteneurs FFmpeg tournent sur eux
     n=$(rsh "$w" docker ps -q --filter label=mam.ffmpeg-job 2>/dev/null | wc -l) || n=0
     jobs=$((jobs + n))
     local healthy=0 i                           # contrôle de santé : jusqu'à 90 s après un (re)démarrage

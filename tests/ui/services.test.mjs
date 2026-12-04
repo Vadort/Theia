@@ -900,13 +900,15 @@ test('stockages : état par nœud (Swarm à deux nœuds)', async () => {
   assert.deepEqual(nodeLines({ nodes: [] }), []);
   const lines = nodeLines({ nodes: [
     { node: 'manager', role: 'app', primary: true, state: 'mounted', access: 'rw' },
-    { node: 'worker', role: 'media', primary: false, state: 'error', state_message: 'accès refusé', access: null },
-    { node: 'w2', role: 'app,media', primary: false, state: 'offline', state_message: 'sans nouvelles' },
+    { node: 'worker', role: 'media,ingest', primary: false, state: 'error', state_message: 'accès refusé', access: null },
+    { node: 'w2', role: 'media', primary: false, state: 'offline', state_message: 'sans nouvelles' },
+    { node: 'w3', role: 'media', primary: false, state: 'mounted', access: 'ro' },
   ] });
-  assert.deepEqual(lines.map((l) => l.ok), [true, false, false]);
+  assert.deepEqual(lines.map((l) => l.ok), [true, false, false, true]);
   assert.equal(lines[0].text, 'manager (API, indexation) : monté · lecture et écriture');
   assert.equal(lines[1].text, 'worker (FFmpeg, ingest) : erreur — accès refusé');
-  assert.match(lines[2].text, /^w2 \(API, indexation, FFmpeg, ingest\) : sans nouvelles/);
+  assert.match(lines[2].text, /^w2 \(FFmpeg\) : sans nouvelles/);
+  assert.match(lines[3].text, /^w3 \(FFmpeg\) : monté · lecture seule/);
 });
 
 test('jobs : envois Send to filtrés comme un type de job distinct', async () => {

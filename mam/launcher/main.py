@@ -502,3 +502,36 @@ def delete_job(job_id: uuid.UUID, launcher: Annotated[Launcher, Depends(get_laun
 
 
 configure_logging("ffmpeg-launcher")
+
+
+def serve(host: str = "0.0.0.0", port: int = 8090) -> None:
+    """Écoute TCP (santé, Compose) et, si LAUNCHER_SOCKET est défini, sur un socket Unix : en Swarm à plusieurs nœuds
+    FFmpeg, ce socket est posé dans un volume local au nœud, partagé avec le transcoder du même nœud. Le transcoder
+    joint ainsi toujours le lanceur de SA machine (dont les conteneurs voient son volume de travail), jamais celui
+    d'un autre nœud que le DNS du réseau overlay aurait pu lui donner."""
+    import socket
+
+    import uvicorn
+    sockets = []
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    tcp.bind((host, port))
+    sockets.append(tcp)
+    path = os.environ.get("LAUNCHER_SOCKET", "").strip()
+    if path:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path):                     # socket laissé par un arrêt brutal
+            os.unlink(path)
+        uds = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o117)                        # 0660 : même utilisateur (10001) que le transcoder
+        try:
+            uds.bind(path)
+        finally:
+            os.umask(old)
+        sockets.append(uds)
+        log.info("lanceur joignable par le socket local %s", path, extra={"event": "launcher_socket", "path": path})
+    uvicorn.Server(uvicorn.Config(app, access_log=False, log_config=None)).run(sockets=sockets)
+
+
+if __name__ == "__main__":
+    serve()

@@ -33,7 +33,7 @@ RUN groupadd --system --gid 10001 mam \
     && rm -rf /usr/local/lib/python3.12/site-packages/pip /usr/local/bin/pip* \
     # Dossier de travail des jobs FFmpeg (volume partagé worker ↔ conteneurs de jobs) et des enregistrements
     # d'ingest, propriété de l'utilisateur 10001.
-    && mkdir -p /work /ingest && chown 10001:10001 /work /ingest
+    && mkdir -p /work /ingest /run/mam-launcher && chown 10001:10001 /work /ingest /run/mam-launcher
 COPY --from=deps /opt/venv /opt/venv
 WORKDIR /app
 COPY alembic.ini ./

@@ -10,11 +10,15 @@
 #   mam.data=true   PostgreSQL, Redis, MinIO, Elasticsearch : volumes LOCAUX, le service suit son nœud.
 #   mam.app=true    API, indexer, search-sync : interactifs ou légers, proches de PostgreSQL et d'Elasticsearch ;
 #                   jamais en concurrence de CPU avec FFmpeg quand ils sont sur un autre nœud que « media ».
-#   mam.media=true  transcoder, lanceur FFmpeg (et les conteneurs FFmpeg de chaque job), ingest : partagent des
-#                   volumes locaux (travail FFmpeg, enregistrements d'ingest) → tous sur ce nœud (un seul nœud media).
+#   mam.media=true  transcoder + lanceur FFmpeg (et les conteneurs FFmpeg de ses jobs) : un couple PAR nœud media,
+#                   joint par un socket Unix local (volume de travail local au nœud). Plusieurs nœuds media possibles :
+#                   limite de 8 conteneurs pour tout le cluster (Redis), plus celle des ressources de chaque nœud.
+#   mam.ingest=true ingest SRT (ports publiés sur ce nœud, enregistrements en cours) et proxys en direct : UN nœud,
+#                   qui porte aussi mam.media.
 # Les montages SMB/NFS sont faits sur chaque nœud app et media par un service de montage propre au nœud
 # (deploy/swarm/node/storage-mounter.yml), à partir de la même configuration (menu Stockage).
-# Un nœud : les trois étiquettes. Deux nœuds (scripts/install.sh --swarm --worker) : manager data + app, worker media.
+# Un nœud : les quatre étiquettes. Avec workers (scripts/install.sh --swarm --worker A [--worker B…]) : manager
+# data + app ; chaque worker media ; le premier worker aussi ingest.
 # Secrets : `docker secret` (scripts/swarm.sh secrets), lus par
 # fichier (/run/secrets/…, variables *_FILE) ; réglages non secrets : deploy/swarm/mam.env.
 # Swarm ignore `build`, `depends_on` et `container_name` : images construites à l'avance (scripts/swarm.sh
@@ -64,6 +68,9 @@ x-data-node: &data-node
 
 x-app-node: &app-node
   constraints: [node.labels.mam.app == true]
+
+x-ingest-node: &ingest-node
+  constraints: [node.labels.mam.ingest == true]
 
 services:
   # --- Données ---------------------------------------------------------------------------------------------
@@ -223,15 +230,20 @@ services:
       resources:
         limits: {cpus: "${SEARCH_SYNC_CPUS:-0.5}", memory: "${SEARCH_SYNC_MEMORY:-256M}"}
 
-  # Worker FFmpeg : chaque job (vignette, proxy, pivot, proxy en direct) s'exécute dans un conteneur dédié
-  # créé par ffmpeg-launcher sur le MÊME nœud (volume de travail partagé). Limite globale : 8 au plus (Redis).
-  transcoder:
+  # Worker FFmpeg : chaque job (vignette, proxy, pivot, proxy en direct) s'exécute dans un conteneur dédié créé par
+  # le ffmpeg-launcher du MÊME nœud, joint par son socket Unix (volume local `launchersock`) : jamais celui d'un autre
+  # nœud. Limite : 8 conteneurs pour tout le cluster, et sur chaque nœud ce que ses ressources permettent (Redis).
+  # « transcoder » tourne sur le nœud de l'ingest (seul à lire les proxys en direct : l'enregistrement en cours n'existe
+  # que là) ; « transcoder-extra », un par autre nœud media, traite vignettes, proxys, pivots et envois.
+  transcoder: &transcoder
     image: ${MAM_IMAGE_MEDIA}
     env_file: mam.env
-    environment:
+    environment: &transcoder-env
       <<: *app-env
       FFMPEG_RUNNER: docker
-      LAUNCHER_URL: http://ffmpeg-launcher:8090
+      LAUNCHER_URL: unix:///run/mam-launcher/launcher.sock
+      MAM_NODE: "{{.Node.Hostname}}"                                  # limite de conteneurs FFmpeg par nœud
+      TRANSCODER_LIVE: "1"
       FFMPEG_NVENC: ${FFMPEG_NVENC:-auto}                             # NVENC si réellement utilisable, sinon mode actuel
       FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
       FFMPEG_OPENCL: ${FFMPEG_OPENCL:-auto}                           # analyse EBU R 103 sur GPU si l'essai réussit, sinon CPU
@@ -240,13 +252,28 @@ services:
     command: python -m mam.transcoder.worker
     volumes:
       - ffmpegwork:/work            # sous-dossier par job, monté aussi dans le conteneur FFmpeg du job
+      - launchersock:/run/mam-launcher   # socket du lanceur de ce nœud
       # Écriture : envois « Send to » vers les stockages de playout (ply) ; les sources indexées ne sont jamais écrites.
       - {type: bind, source: "${MAM_STORAGE_ROOT:-/srv/mam/storages}", target: /storages, bind: {propagation: rslave}}
     networks: [backend]
     stop_grace_period: 120s         # laisse finir la tâche en cours ; sinon elle est reprise par la file
     deploy:
       replicas: ${TRANSCODER_REPLICAS:-1}
-      placement: *media-node
+      placement: *ingest-node
+      restart_policy: *restart
+      update_config: *update-app
+      resources:
+        limits: {cpus: "${TRANSCODER_CPUS:-1}", memory: "${TRANSCODER_MEMORY:-512M}"}
+
+  transcoder-extra:
+    <<: *transcoder
+    environment:
+      <<: *transcoder-env
+      TRANSCODER_LIVE: "0"          # pas d'enregistrement en cours sur ce nœud : jamais de proxy en direct
+    deploy:
+      mode: global                  # un par nœud media sans ingest ; aucun à un seul nœud media
+      placement:
+        constraints: [node.labels.mam.media == true, node.labels.mam.ingest != true]
       restart_policy: *restart
       update_config: *update-app
       resources:
@@ -257,10 +284,11 @@ services:
   # supprimés à la fin, au redémarrage du lanceur et par un nettoyeur périodique). API protégée par jeton.
   ffmpeg-launcher:
     image: ${MAM_IMAGE_RUNTIME}
-    command: uvicorn mam.launcher.main:app --host 0.0.0.0 --port 8090 --no-access-log
+    command: python -m mam.launcher.main   # TCP 8090 (santé) + socket Unix pour le transcoder du nœud
     user: "10001:${DOCKER_GID:-999}"   # groupe propriétaire du socket sur l'hôte : accès sans être root
     environment:
       LAUNCHER_EAGER: "1"
+      LAUNCHER_SOCKET: /run/mam-launcher/launcher.sock
       LAUNCHER_TOKEN_FILE: /run/secrets/launcher_token
       FFMPEG_JOB_IMAGE: ${MAM_IMAGE_MEDIA}
       FFMPEG_WORK_VOLUME: mam-ffmpeg-work
@@ -283,6 +311,7 @@ services:
     secrets: [launcher_token]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - launchersock:/run/mam-launcher
       # Envois PAD : chemin hôte des stockages, pour monter le seul dossier temporaire d'un envoi sur /output.
       - *storages
     networks: [backend]
@@ -292,7 +321,7 @@ services:
       timeout: 5s
       retries: 12
     deploy:
-      replicas: 1                   # un lanceur par nœud média (la limite globale reste dans Redis)
+      mode: global                  # un lanceur par nœud media (limites dans Redis : cluster et nœud)
       placement: *media-node
       restart_policy: *restart
       update_config: *update-stateful
@@ -300,7 +329,7 @@ services:
         limits: {cpus: "0.25", memory: 192M}
 
   # Ingest SRT : ports UDP publiés en mode « host » (pas de maillage de routage : adresse source conservée,
-  # latence minimale) sur le nœud média. Une seule instance (ports d'écoute). Un port par entrée.
+  # latence minimale) sur le nœud de l'ingest (mam.ingest). Une seule instance (ports d'écoute). Un port par entrée.
   ingest:
     image: ${MAM_IMAGE_MEDIA}
     env_file: mam.env
@@ -323,7 +352,7 @@ services:
     stop_grace_period: 120s
     deploy:
       replicas: 1
-      placement: *media-node
+      placement: *ingest-node
       restart_policy: *restart
       update_config: *update-stateful
       resources:
@@ -344,6 +373,7 @@ volumes:
     name: mam-ffmpeg-work           # nom fixe : le lanceur le monte dans les conteneurs des jobs
   ingestwork:
     name: mam_ingestwork            # nom fixe : monté en lecture seule dans les jobs de proxy en direct
+  launchersock:                     # local à chaque nœud : socket du lanceur, partagé avec le transcoder du nœud
 
 secrets:                            # créés par scripts/swarm.sh secrets ; rotation : docs/deployment.md
   postgres_password: {external: true, name: "${MAM_SECRET_POSTGRES_PASSWORD:-mam_postgres_password}"}

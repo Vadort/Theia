@@ -21,19 +21,65 @@ from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout
 log = logging.getLogger("mam.transcoder.remote")
 
 
+class _UnixConnection(urllib3.connection.HTTPConnection):
+    """Connexion HTTP sur un socket Unix (lanceur du même nœud)."""
+
+    def __init__(self, socket_path: str, *args, **kwargs):
+        super().__init__("localhost", *args, **kwargs)
+        self.socket_path = socket_path
+
+    def connect(self) -> None:
+        import socket
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        if isinstance(self.timeout, (int, float)):
+            sock.settimeout(self.timeout)
+        try:
+            sock.connect(self.socket_path)
+        except OSError as exc:
+            sock.close()
+            raise urllib3.exceptions.NewConnectionError(self, f"socket du lanceur {self.socket_path} : {exc}") from exc
+        self.sock = sock
+
+
+class _UnixPool(urllib3.HTTPConnectionPool):
+    def __init__(self, socket_path: str, **kwargs):
+        super().__init__("localhost", **kwargs)
+        self.socket_path = socket_path
+
+    def _new_conn(self):
+        return _UnixConnection(self.socket_path, timeout=self.timeout.connect_timeout)
+
+
+class UnixPoolManager:
+    """Même interface que `PoolManager.request` pour les URL du lanceur, transportées par un socket Unix."""
+
+    def __init__(self, socket_path: str, maxsize: int = 8):
+        self.pool = _UnixPool(socket_path, maxsize=maxsize, retries=False)
+
+    def request(self, method: str, url: str, **kwargs):
+        path = "/" + url.split("://", 1)[-1].split("/", 1)[-1] if "/" in url.split("://", 1)[-1] else "/"
+        return self.pool.request(method, path, **kwargs)
+
+
 class LauncherError(Exception):
     """Lanceur injoignable ou réponse inattendue : erreur transitoire (la tâche sera retentée)."""
 
 
 class LauncherRunner:
     def __init__(self, url: str, token: str, work_root: str = "/work", http: urllib3.PoolManager | None = None):
-        self.url = url.rstrip("/")
         self.token = token
         self.work_root = work_root
+        self._local = threading.local()
+        if url.startswith("unix://"):
+            # LAUNCHER_URL=unix:///run/mam-launcher/launcher.sock : lanceur du même nœud (Swarm à plusieurs nœuds
+            # FFmpeg ; son socket est dans un volume local au nœud).
+            self.url = "http://launcher"
+            self.http = http or UnixPoolManager(url[len("unix://"):])
+            return
+        self.url = url.rstrip("/")
         # Une connexion par job FFmpeg simultané (8 au plus) : avec la taille par défaut (1), urllib3 jetait les
         # connexions en trop (« Connection pool is full ») à chaque job parallèle.
         self.http = http or urllib3.PoolManager(retries=False, maxsize=8)
-        self._local = threading.local()
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}

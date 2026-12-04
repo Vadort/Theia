@@ -1,0 +1,91 @@
+"""Plusieurs nœuds FFmpeg (Swarm, `scripts/install.sh --worker A --worker B`) : chaque transcoder applique la limite
+du cluster (8 au plus) et celle de son nœud ; seul le transcoder du nœud de l'ingest lit les proxys en direct."""
+import signal as _signal
+import threading
+import time
+
+import fakeredis
+
+from mam.ffmpeg_slots import KEY, SlotPool
+from mam.queue import TaskQueue
+from mam.runner import run_workers
+from mam.transcoder import worker as tw
+
+
+def _run(queue, pool, live_queue, handled, stop):
+    return threading.Thread(target=run_workers, args=(queue, "derive", lambda t: handled.append((t.type, t.asset_id))),
+                            kwargs={"concurrency": 2, "stop": stop, "slots": pool, "live_queue": live_queue}, daemon=True)
+
+
+def test_only_the_ingest_node_transcoder_takes_live_proxies():
+    r = fakeredis.FakeRedis(decode_responses=True)
+    queue = TaskQueue(r, 3, 60, 3600)
+    queue.enqueue("derive-live", "live", "rec-1")
+    for i in range(6):
+        queue.enqueue("derive", "proxy", f"a-{i}")
+    on_ingest, elsewhere, stop = [], [], threading.Event()
+    orig = _signal.signal
+    _signal.signal = lambda *a, **k: None                       # run_workers hors du fil principal (test)
+    threads = [_run(queue, SlotPool(r, 8, node="wrk1", node_limit=4), "derive-live", on_ingest, stop),
+               _run(queue, SlotPool(r, 8, node="wrk2", node_limit=4), None, elsewhere, stop)]
+    try:
+        threads[1].start()                                       # le nœud sans ingest démarre en premier…
+        time.sleep(0.5)
+        threads[0].start()
+        for _ in range(100):
+            if len(on_ingest) + len(elsewhere) == 7:
+                break
+            time.sleep(0.05)
+    finally:
+        stop.set()
+        for t in threads:
+            t.join(timeout=5)
+        _signal.signal = orig
+    assert ("live", "rec-1") in on_ingest                        # … mais ne prend jamais le direct
+    assert all(kind == "proxy" for kind, _ in elsewhere) and elsewhere
+    assert len(on_ingest) + len(elsewhere) == 7 and r.zcard(KEY) == 0   # toutes les places rendues
+
+
+class _Runner:
+    def __init__(self, *a, **k):
+        pass
+
+    def capacity(self):
+        return {"effective_limit": 3, "configured": 8, "container_cpus": 1.5, "host_cpus": 6}
+
+    def workspace(self):
+        raise AssertionError
+
+    nvenc_status = opencl_status = workspace
+
+
+def _docker_mode(monkeypatch, **env):
+    from mam import config
+    for k, v in {"LAUNCHER_TOKEN": "t" * 40, **env}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr("mam.transcoder.remote.LauncherRunner", _Runner)
+    monkeypatch.setattr(tw, "Transcoder", lambda *a, **k: object())
+    monkeypatch.setattr(tw, "get_storage", lambda: None)
+    monkeypatch.setattr(tw.accel, "publish_resources", lambda *a, **k: None)
+    monkeypatch.setattr(tw.accel, "publisher", lambda *a, **k: None)
+    queue = TaskQueue(fakeredis.FakeRedis(decode_responses=True), 3, 60, 3600)
+    return tw._docker_mode(config.get_settings(), queue, None)
+
+
+def test_transcoder_on_a_named_node_uses_cluster_and_node_limits(monkeypatch):
+    _, pool, threads = _docker_mode(monkeypatch, MAM_NODE="wrk2")
+    assert (pool.limit, pool.node, pool.node_limit, threads) == (8, "wrk2", 3, 3)
+
+
+def test_single_ffmpeg_node_unchanged(monkeypatch):
+    monkeypatch.delenv("MAM_NODE", raising=False)
+    _, pool, threads = _docker_mode(monkeypatch)
+    assert (pool.limit, pool.node, threads) == (3, None, 3)     # Compose et Swarm à un nœud FFmpeg : comme avant
+
+
+def test_live_proxies_disabled_by_setting(monkeypatch):
+    from mam import config
+    monkeypatch.setenv("TRANSCODER_LIVE", "0")
+    assert config.get_settings().transcoder_live is False
+    monkeypatch.delenv("TRANSCODER_LIVE")
+    assert config.get_settings().transcoder_live is True

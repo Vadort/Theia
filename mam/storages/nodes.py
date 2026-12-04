@@ -35,10 +35,13 @@ def states_by_storage(db: Session, storage_ids: list[uuid.UUID] | None = None) -
 
 
 def media_problem(rows: list[StorageNodeState], now: datetime | None = None) -> str | None:
-    """Ingest vers ce stockage : l'ingest (et FFmpeg) tournent sur les nœuds « media ». Hors nœud principal (déjà
-    contrôlé par l'état global), chaque nœud media doit répondre et avoir la lecture ET l'écriture constatées."""
-    for row in rows:
-        if row.primary or "media" not in (row.role or "").split(","):
+    """Ingest vers ce stockage : il écrit depuis le nœud de l'ingest (rôle « ingest » ; ancien Swarm à deux nœuds :
+    « media » seul). Hors nœud principal (déjà contrôlé par l'état global), ce nœud doit répondre et avoir la lecture ET
+    l'écriture constatées. Les autres nœuds FFmpeg ne font que lire : ils ne bloquent pas un ingest."""
+    roles = [set((r.role or "").split(",")) for r in rows]
+    wanted = "ingest" if any("ingest" in x for x in roles) else "media"
+    for row, role in zip(rows, roles):
+        if row.primary or wanted not in role:
             continue
         if not is_fresh(row, now):
             return f"service de montage du nœud {row.node} sans nouvelles : droits non confirmés sur ce nœud"

@@ -1,0 +1,86 @@
+"""Swarm à plusieurs nœuds FFmpeg : le transcoder joint le lanceur de SON nœud par un socket Unix (volume local au
+nœud), jamais celui d'un autre nœud. Transport réel : uvicorn sur le socket, client urllib3 du transcoder."""
+import json
+import os
+import threading
+import time
+
+import pytest
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
+
+import mam.launcher.main as launcher_main
+from mam.transcoder.remote import LauncherError, LauncherRunner
+
+
+@pytest.fixture
+def unix_launcher(tmp_path, monkeypatch):
+    sock = str(tmp_path / "run" / "launcher.sock")
+    monkeypatch.setenv("LAUNCHER_SOCKET", sock)
+    seen = []
+    app = FastAPI()
+
+    @app.get("/capacity")
+    def capacity():
+        return {"effective_limit": 3, "configured": 8}
+
+    @app.post("/jobs")
+    def jobs(body: dict):
+        seen.append(body)
+
+        def stream():
+            yield json.dumps({"event": "progress", "out_time_us": 5_000_000}) + "\n"
+            yield json.dumps({"event": "done", "exit_code": 0}) + "\n"
+        return StreamingResponse(stream(), media_type="application/x-ndjson")
+    monkeypatch.setattr(launcher_main, "app", app)
+    threading.Thread(target=launcher_main.serve, kwargs={"host": "127.0.0.1", "port": 0}, daemon=True).start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            LauncherRunner("unix://" + sock, "t", str(tmp_path)).capacity()
+            break
+        except Exception:
+            time.sleep(0.05)
+    return sock, seen, tmp_path
+
+
+def test_transcoder_reaches_its_node_launcher_over_unix_socket(unix_launcher):
+    sock, seen, work = unix_launcher
+    assert oct(os.stat(sock).st_mode & 0o777) == "0o660"               # même utilisateur que le transcoder
+    runner = LauncherRunner("unix://" + sock, "t", str(work))
+    assert runner.capacity()["effective_limit"] == 3
+    progress = []
+    with runner.workspace():
+        runner(["-i", "in.mp4", "out.mp4"], 30, on_progress=progress.append, duration=10)
+    assert seen[0]["args"] == ["-i", "in.mp4", "out.mp4"] and progress == [0.5]   # avancement lu en flux
+
+
+def test_missing_socket_is_a_transient_launcher_error(tmp_path):
+    runner = LauncherRunner(f"unix://{tmp_path}/absent.sock", "t", str(tmp_path))
+    with pytest.raises(Exception):
+        runner.capacity()
+    with runner.workspace(), pytest.raises(LauncherError, match="lanceur injoignable"):
+        runner(["-version"], 5)
+
+
+def test_stale_socket_replaced_at_restart(tmp_path, monkeypatch):
+    """Arrêt brutal : le fichier du socket reste ; le lanceur suivant le remplace au lieu d'échouer."""
+    import socket
+    sock = tmp_path / "launcher.sock"
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(sock))
+    s.close()
+    monkeypatch.setenv("LAUNCHER_SOCKET", str(sock))
+    app = FastAPI()
+    app.get("/capacity")(lambda: {"effective_limit": 1})
+    monkeypatch.setattr(launcher_main, "app", app)
+    threading.Thread(target=launcher_main.serve, kwargs={"host": "127.0.0.1", "port": 0}, daemon=True).start()
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            assert LauncherRunner(f"unix://{sock}", "t", str(tmp_path)).capacity() == {"effective_limit": 1}
+            break
+        except Exception:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)

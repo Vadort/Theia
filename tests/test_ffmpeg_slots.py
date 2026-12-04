@@ -259,3 +259,40 @@ def test_live_queue_served_first_within_quota():
         stop.set()
         t.join(timeout=5)
         _signal.signal = orig
+
+
+# --- Plusieurs nœuds FFmpeg (Swarm) : limite globale + limite par nœud -------------------------------------------
+
+def test_several_nodes_share_the_global_limit_and_each_keeps_its_own():
+    r = fakeredis.FakeRedis()
+    a = SlotPool(r, 8, node="wrk1", node_limit=3)                  # petit worker : 3 places au plus
+    b = SlotPool(r, 8, node="wrk2", node_limit=6)
+    got_a = [t for t in (a.try_acquire() for _ in range(5)) if t]
+    got_b = [t for t in (b.try_acquire() for _ in range(8)) if t]
+    assert len(got_a) == 3 and len(got_b) == 5                     # wrk1 borné à 3 ; total borné à 8
+    assert a.active() == 8 and b.try_acquire() is None and a.try_acquire() is None
+    b.release(got_b[0])
+    assert a.try_acquire() is None                                 # wrk1 déjà à sa limite de nœud
+    assert b.try_acquire()                                         # la place libérée revient à wrk2
+
+
+def test_global_limit_never_above_8_whatever_the_number_of_nodes():
+    r = fakeredis.FakeRedis()
+    pools = [SlotPool(r, 8, node=f"wrk{i}", node_limit=8) for i in range(4)]
+    tokens = [t for p in pools for t in (p.try_acquire() for _ in range(8)) if t]
+    assert len(tokens) == 8 and r.zcard(KEY) == 8
+
+
+def test_node_lease_expires_with_the_global_one():
+    r = fakeredis.FakeRedis()
+    a = SlotPool(r, 8, node="wrk1", node_limit=1, lease_seconds=1)
+    assert a.try_acquire() and a.try_acquire() is None
+    time.sleep(1.2)                                                # worker arrêté brutalement : bail expiré
+    assert a.try_acquire()
+
+
+def test_node_limit_validated_and_bounded_by_global():
+    with pytest.raises(ValueError):
+        SlotPool(fakeredis.FakeRedis(), 8, node="wrk1", node_limit=9)
+    assert SlotPool(fakeredis.FakeRedis(), 2, node="wrk1", node_limit=6).node_limit == 2
+    assert SlotPool(fakeredis.FakeRedis(), 8, node="wrk1", node_limit=3).live_limit == 2   # quota sur le nœud

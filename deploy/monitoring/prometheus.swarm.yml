@@ -19,7 +19,7 @@ scrape_configs:
   # Services de Theia : port METRICS_PORT (9100) de chaque réplica, jamais publié hors du réseau overlay.
   - job_name: mam/mam-services
     dns_sd_configs:
-      - names: [tasks.mam_api, tasks.mam_indexer, tasks.mam_transcoder, tasks.mam_search-sync, tasks.mam_ingest]
+      - names: [tasks.mam_api, tasks.mam_indexer, tasks.mam_transcoder, tasks.mam_transcoder-extra, tasks.mam_search-sync, tasks.mam_ingest]
         type: A
         port: 9100
     relabel_configs: &service-labels
