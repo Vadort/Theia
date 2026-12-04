@@ -57,6 +57,11 @@ def test_compose_env_without_monitoring_secrets(repo):
     for n in MONITORING:
         v = (secrets / f"mam_{n}").read_text()
         assert len(v) == 48 and v not in r.stdout + r.stderr          # aléatoire, jamais affiché
+    # Grafana aléatoire : copie lisible par l'administrateur (un secret Swarm ne se relit pas), 0600
+    gf = root / "secrets/grafana_admin_password"
+    assert gf.read_text() == (secrets / "mam_grafana_admin_password").read_text()
+    assert oct(gf.stat().st_mode & 0o777) == "0o600" and oct((root / "secrets").stat().st_mode & 0o777) == "0o700"
+    assert "ERREUR" not in r.stdout + r.stderr and "pas une erreur" in r.stdout
     assert all((secrets / f"mam_{n}").read_text() == "ancien" for n in DATA)   # existants intacts
 
 

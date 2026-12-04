@@ -281,7 +281,7 @@ cmd_secrets() {
         # passe de son volume s'il existe) → générés. Les autres protègent des données existantes : jamais inventés.
         case "$name" in
           grafana_admin_password|es_monitor_password|pg_monitor_password)
-            value=$(openssl rand -hex 24); log "$var absent de $from : ${STACK}_$name généré aléatoirement" ;;
+            value=$(openssl rand -hex 24); log "info (pas une erreur) : $var non défini dans $from, valeur aléatoire" ;;
           *) die "$var absent de $from (secret lié aux données existantes : le renseigner dans $from)" ;;
         esac
       fi
@@ -296,6 +296,12 @@ cmd_secrets() {
     values[$name]=$value
     printf '%s' "$value" | docker secret create --label mam=true "${STACK}_$name" - >/dev/null
     log "créé : ${STACK}_$name"
+    # Mot de passe Grafana aléatoire : un secret Swarm ne se relit pas → copie lisible par l'administrateur seulement.
+    if [ "$name" = grafana_admin_password ] && [ ! -s secrets/grafana_admin_password ]; then
+      mkdir -p secrets && chmod 700 secrets && printf '%s' "$value" >secrets/grafana_admin_password
+      chmod 600 secrets/grafana_admin_password
+      log "mot de passe Grafana aléatoire : lisible dans $PWD/secrets/grafana_admin_password (sudo cat)"
+    fi
     if [[ " ${NODE_FILE_SECRETS[*]} " == *" $name "* ]]; then
       if [ "$node_dir_ok" = 1 ]; then printf '%s' "$value" >"$NODE_SECRETS/$name"; chmod 600 "$NODE_SECRETS/$name"
       else log "ATTENTION $NODE_SECRETS non inscriptible : créer $NODE_SECRETS/$name (0600) sur le nœud média pour storage-mounter"; fi
