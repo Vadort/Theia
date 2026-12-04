@@ -180,10 +180,14 @@ class Scanner:
         finally:
             metrics.SCAN_DURATION.observe(time.monotonic() - started)
 
-    def _walk(self, root: str, stats: dict, errors: list, skip_dirs: frozenset | set = frozenset()):
+    def _walk(self, root: str, stats: dict, errors: list, skip_dirs: frozenset | set = frozenset(),
+              unreadable: set | None = None):
         """Fichiers candidats (chemin relatif, taille, mtime) de tous les sous-dossiers, sans suivre les liens, sans
-        fichiers ni dossiers cachés, et sans entrer dans les dossiers créés par Theia (`skip_dirs`, relatifs)."""
+        fichiers ni dossiers cachés, et sans entrer dans les dossiers créés par Theia (`skip_dirs`, relatifs).
+        `unreadable` reçoit les chemins relatifs (dossiers ou fichiers) illisibles pendant ce parcours."""
         def onerror(exc):
+            if unreadable is not None:
+                unreadable.add(os.path.relpath(getattr(exc, "filename", None) or root, root))
             stats["skipped"] += 1
             if len(errors) < MAX_ERRORS_KEPT:
                 errors.append(f"{os.path.relpath(getattr(exc, 'filename', root) or root, root)} : {exc.strerror}")
@@ -222,7 +226,10 @@ class Scanner:
             known = {a.location_path: a for a in db.scalars(select(Asset).where(Asset.storage_id == sid))}
             pending = {p.path: p for p in db.scalars(select(StoragePendingFile).where(StoragePendingFile.storage_id == sid))}
             skip = theia_dirs(db, sid)
-            for rel, size, mtime in self._walk(root, stats, errors, skip):
+            # Dossiers ou fichiers illisibles pendant ce scan (partage qui se reconnecte : « Host is down ») : leur
+            # contenu n'a pas été vu, il n'est donc jamais marqué absent (constaté en production après un remontage).
+            unreadable: set[str] = set()
+            for rel, size, mtime in self._walk(root, stats, errors, skip, unreadable):
                 if stats["files_seen"] >= self.settings.storage_scan_max_files:
                     errors.append(f"limite de {self.settings.storage_scan_max_files} fichiers atteinte : scan partiel")
                     break
@@ -257,11 +264,12 @@ class Scanner:
             partial = cancelled or any("scan partiel" in e for e in errors)
             if not partial and is_mounted(self.settings.storage_mount_root, sid, self.require_mount):
                 for rel, asset in known.items():
-                    if rel not in seen and asset.missing_since is None and not excluded(rel, skip):
+                    if (rel not in seen and asset.missing_since is None and not excluded(rel, skip)
+                            and "." not in unreadable and not excluded(rel, unreadable)):
                         asset.missing_since = utcnow()
                         stats["missing"] += 1
                 for rel, p in pending.items():               # disparu avant la fin de sa copie (ou dossier exclu)
-                    if rel not in seen:
+                    if rel not in seen and "." not in unreadable and not excluded(rel, unreadable):
                         db.delete(p)
             db.commit()
         for asset_id in to_index:

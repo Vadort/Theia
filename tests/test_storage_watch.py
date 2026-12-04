@@ -468,3 +468,36 @@ def test_scanner_thread_survives_database_down_at_startup(monkeypatch):
     monkeypatch.setattr(sc, "confirm_pending", lambda: None, raising=False)
     sc.run_forever(stop, interval=0)
     assert calls == {"recover": 2, "loop": 2}           # reprise refaite une fois la base revenue, puis boucle normale
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lit un dossier 000")
+def test_folder_unreadable_during_scan_never_marks_its_files_missing(scan_env):
+    """Production : partage remonté pendant un scan, « live : Host is down » sur un sous-dossier, et ses 6 fichiers
+    marqués absents alors qu'ils étaient là. Un dossier illisible n'a pas été vu : rien n'y est conclu."""
+    Session, queue, sid, _, d, put, scan, sc = scan_env
+    put("live/a.mp4")
+    put("b.mp4")
+    put("c.mp4")
+    watch(Session, sid)
+    run_due(sc)
+    sc.advance(STABLE + 1)
+    run_due(sc)
+    assert set(assets(Session, sid)) == {"live/a.mp4", "b.mp4", "c.mp4"}
+    os.remove(d / "c.mp4")                                # vraie suppression, à côté du dossier illisible
+    os.chmod(d / "live", 0)
+    try:
+        sc.advance(121)
+        run_due(sc)
+    finally:
+        os.chmod(d / "live", 0o755)
+    found = assets(Session, sid)
+    assert found["live/a.mp4"].missing_since is None      # illisible : non vu, donc pas absent
+    assert found["c.mp4"].missing_since is not None       # réellement supprimé : absent
+    assert "live" in (last_scan(Session, sid).errors or [""])[0]
+    os.chmod(d, 0)                                        # racine illisible : aucune conclusion
+    try:
+        sc.advance(121)
+        run_due(sc)
+    finally:
+        os.chmod(d, 0o755)
+    assert assets(Session, sid)["b.mp4"].missing_since is None

@@ -130,7 +130,7 @@ def test_paused_storage_not_scheduled_and_running_scan_stops_with_progress(scan_
     seen = []
     real_walk = sc._walk
 
-    def walk(root, stats, errors, skip=frozenset()):                                   # pause demandée pendant le parcours
+    def walk(root, stats, errors, skip=frozenset(), unreadable=None):                                   # pause demandée pendant le parcours
         for i, item in enumerate(real_walk(root, stats, errors, skip)):
             if i == 3:
                 with Session() as s:
