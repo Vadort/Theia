@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import func, select
 
-from mam.models import Asset, AssetStatus, IngestRecording, Storage, StoragePendingFile, StorageScan
+from mam.models import Asset, AssetStatus, IngestRecording, IngestSource, Storage, StoragePendingFile, StorageScan
 from mam.permissions import create_folder
 from mam.storages.scanner import Scanner
 from test_storages import FakeMounterClient, api, scan_env  # noqa: F401  (fixtures)
@@ -263,6 +263,48 @@ def test_file_written_by_ingest_not_duplicated(scan_env, tmp_path):
         scan()
     found = assets(Session, sid)
     assert len(found) == 1 and next(iter(found.values())).id == aid and index_tasks(queue) == 1
+    with Session() as s:
+        assert s.scalar(select(func.count()).select_from(StoragePendingFile)) == 0
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_all_folders_and_subfolders_watched_in_ro_and_rw(scan_env, read_only):
+    """Lecture seule comme lecture/écriture : tous les dossiers et sous-dossiers du partage, à toute profondeur."""
+    Session, queue, sid, fid, d, put, scan, sc = scan_env
+    watch(Session, sid, read_only=read_only)
+    for rel in ("racine.mp4", "A/a.mov", "A/B/b.mxf", "A/B/C/D/E/profond.mp4", "Été 2026/Plateau (1)/p.mp4"):
+        put(rel)
+    run_due(sc)
+    sc.advance(STABLE + 1)
+    run_due(sc)
+    assert set(assets(Session, sid)) == {"racine.mp4", "A/a.mov", "A/B/b.mxf", "A/B/C/D/E/profond.mp4",
+                                         "Été 2026/Plateau (1)/p.mp4"}
+
+
+def test_folders_created_by_theia_are_not_watched(scan_env):
+    """Dossiers créés par Theia exclus : destinations des ingests (source actuelle, ancien enregistrement, sous-dossier
+    imbriqué) et dossiers cachés de travail. Un dossier au nom voisin (SRT2 / SRT) reste surveillé ; les assets créés
+    par l'ingest dans un dossier exclu ne sont jamais marqués absents."""
+    Session, queue, sid, fid, d, put, scan, sc = scan_env
+    with Session() as s:
+        s.get(Storage, sid).read_only = False
+        s.add(IngestSource(name="Plateau A", protocol="srt", folder_id=fid, listen_port=9000, config={},
+                           max_duration_seconds=3600, storage_id=sid, storage_subdir="SRT"))
+        s.add(IngestRecording(source_name="ancien", protocol="mxl", folder_id=fid, status="completed",
+                              storage_id=sid, storage_subdir="Prod/MXL"))
+        s.add(Asset(title="ingest", filename="rec.mxf", mime_type="application/mxf", size_bytes=4, folder_id=fid,
+                    storage_key=f"storages/{sid}/SRT/rec.mxf", storage_id=sid, location_path="SRT/rec.mxf"))
+        s.commit()
+    watch(Session, sid)
+    for rel in ("SRT/a_la_main.mp4", "SRT/sous/x.mp4", "Prod/MXL/y.mxf", "Prod/MXL/z/w.mp4", ".theia-send-1/clip.mkv",
+                "SRT2/garde.mp4", "Prod/garde.mp4", "Prod/MXL2/garde.mp4", "SRTx.mp4"):
+        put(rel)
+    for _ in range(2):
+        run_due(sc)
+        sc.advance(STABLE + 1)
+    found = assets(Session, sid)
+    assert set(found) == {"SRT/rec.mxf", "SRT2/garde.mp4", "Prod/garde.mp4", "Prod/MXL2/garde.mp4", "SRTx.mp4"}
+    assert found["SRT/rec.mxf"].missing_since is None     # fichier de l'ingest jamais vu par le scan : pas « absent »
     with Session() as s:
         assert s.scalar(select(func.count()).select_from(StoragePendingFile)) == 0
 

@@ -10,6 +10,13 @@ Un scan parcourt le montage et compare à PostgreSQL (clé unique stockage + che
 - fichier disparu → asset marqué « absent du stockage » (jamais supprimé automatiquement) ;
 - fichier réapparu → marque retirée ;
 - chemin trop long, lien symbolique, fichier caché (dont les `.xxx.partial` de l'ingest) → ignoré.
+Tous les dossiers et sous-dossiers du partage sont parcourus (stockage en lecture seule ou en lecture/écriture),
+**sauf les dossiers créés par Theia** :
+- dossiers cachés de travail (`.theia-send-*`, fichiers témoins `.theia-access-*`, et tout dossier `.`, `#`, `@`) ;
+- dossiers de destination des ingests (SRT, MXL…) sur ce stockage : `storage_subdir` des sources et des enregistrements,
+  anciens compris. L'ingest y crée lui-même ses assets (indexés en place) : le scanner n'y entre pas, et les assets
+  qui s'y trouvent ne sont jamais marqués absents par un scan. Un ingest écrit à la racine du partage (sans sous-dossier)
+  n'exclut rien : ses fichiers, déjà connus (même chemin), ne créent pas de doublon.
 Un stockage non monté n'est jamais scanné : un montage perdu ne passe pas pour « tout a été supprimé ».
 Les scans automatiques (STORAGE.scan_interval_minutes) détectent les changements faits hors de Theia.
 
@@ -31,7 +38,8 @@ from sqlalchemy.exc import IntegrityError
 
 from mam import metrics, tracing
 from mam.config import Settings, get_settings
-from mam.models import PLAYOUT_TAG, Asset, AssetStatus, Storage, StoragePendingFile, StorageScan
+from mam.models import (PLAYOUT_TAG, Asset, AssetStatus, IngestRecording, IngestSource, Storage, StoragePendingFile,
+                        StorageScan)
 from mam.mediatypes import mime_for
 from mam.storages.files import external_key, is_mounted, mount_dir
 
@@ -59,6 +67,18 @@ def readable(path: str) -> str | None:
         return None
     except OSError as exc:
         return f"lecture impossible : {exc.strerror or type(exc).__name__}"
+
+
+def theia_dirs(db, storage_id) -> set[str]:
+    """Dossiers (chemins relatifs) créés par Theia sur ce stockage pour ses ingests : exclus du scan."""
+    dirs = set(db.scalars(select(IngestSource.storage_subdir).where(IngestSource.storage_id == storage_id)))
+    dirs |= set(db.scalars(select(IngestRecording.storage_subdir).where(IngestRecording.storage_id == storage_id)))
+    return {d.strip("/") for d in dirs if d and d.strip("/")}
+
+
+def excluded(rel: str, dirs: set[str]) -> bool:
+    """Vrai si le chemin relatif est dans (ou est) un dossier exclu."""
+    return any(rel == d or rel.startswith(d + "/") for d in dirs)
 
 
 def title_for(name: str) -> str:
@@ -160,14 +180,17 @@ class Scanner:
         finally:
             metrics.SCAN_DURATION.observe(time.monotonic() - started)
 
-    def _walk(self, root: str, stats: dict, errors: list):
-        """Fichiers candidats (chemin relatif, taille, mtime), sans suivre les liens ni les fichiers cachés."""
+    def _walk(self, root: str, stats: dict, errors: list, skip_dirs: frozenset | set = frozenset()):
+        """Fichiers candidats (chemin relatif, taille, mtime) de tous les sous-dossiers, sans suivre les liens, sans
+        fichiers ni dossiers cachés, et sans entrer dans les dossiers créés par Theia (`skip_dirs`, relatifs)."""
         def onerror(exc):
             stats["skipped"] += 1
             if len(errors) < MAX_ERRORS_KEPT:
                 errors.append(f"{os.path.relpath(getattr(exc, 'filename', root) or root, root)} : {exc.strerror}")
         for dirpath, dirnames, filenames in os.walk(root, onerror=onerror, followlinks=False):
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith((".", "#", "@")))
+            base = os.path.relpath(dirpath, root)
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith((".", "#", "@"))
+                                 and not excluded(d if base == "." else f"{base}/{d}", skip_dirs))
             for name in sorted(filenames):
                 if name.startswith(".") or name.rsplit(".", 1)[-1].lower() not in self.extensions or "." not in name:
                     continue
@@ -198,7 +221,8 @@ class Scanner:
         with self.session() as db:
             known = {a.location_path: a for a in db.scalars(select(Asset).where(Asset.storage_id == sid))}
             pending = {p.path: p for p in db.scalars(select(StoragePendingFile).where(StoragePendingFile.storage_id == sid))}
-            for rel, size, mtime in self._walk(root, stats, errors):
+            skip = theia_dirs(db, sid)
+            for rel, size, mtime in self._walk(root, stats, errors, skip):
                 if stats["files_seen"] >= self.settings.storage_scan_max_files:
                     errors.append(f"limite de {self.settings.storage_scan_max_files} fichiers atteinte : scan partiel")
                     break
@@ -233,10 +257,10 @@ class Scanner:
             partial = cancelled or any("scan partiel" in e for e in errors)
             if not partial and is_mounted(self.settings.storage_mount_root, sid, self.require_mount):
                 for rel, asset in known.items():
-                    if rel not in seen and asset.missing_since is None:
+                    if rel not in seen and asset.missing_since is None and not excluded(rel, skip):
                         asset.missing_since = utcnow()
                         stats["missing"] += 1
-                for rel, p in pending.items():               # disparu avant la fin de sa copie
+                for rel, p in pending.items():               # disparu avant la fin de sa copie (ou dossier exclu)
                     if rel not in seen:
                         db.delete(p)
             db.commit()
