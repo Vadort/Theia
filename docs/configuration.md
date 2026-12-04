@@ -64,6 +64,7 @@ Installation pas à pas sur un serveur : [installation.md](installation.md).
 | `SEARCH_SYNC_CPUS` / `SEARCH_SYNC_MEMORY` | limites Compose de search-sync |
 | `TASK_DEDUP_TTL` | durée de vie du verrou anti-doublon, en secondes (défaut 86400) ; doit dépasser `TASK_VISIBILITY_TIMEOUT` |
 | `RECONCILE_INTERVAL_SECONDS` | intervalle du rattrapage depuis PostgreSQL, exécuté dans l'indexer (défaut 300) |
+| `JOBS_RETENTION_DAYS` | durée de conservation, en jours, des envois Send to et des scans de stockage **terminés** (défaut 30 ; 0 : jamais supprimés). Purge **définitive**, une fois par heure dans l'indexer ; le dernier scan de chaque stockage, les jobs en attente ou en cours, les jobs de vignette/proxy/pivot (la ligne est le dérivé lui-même, une par média et par type) et le journal d'audit ne sont jamais purgés. Les fichiers livrés par Send to restent sur leur stockage |
 | `RECONCILE_STALE_SECONDS` | ancienneté au-delà de laquelle un asset ou dérivé `pending`/`processing` est remis en file (défaut 1800) ; doit dépasser la durée maximale d'un traitement |
 | `REDIS_MAXMEMORY` | mémoire maximale de Redis (défaut 256mb ; Swarm : `deploy/swarm/<env>.env`) |
 

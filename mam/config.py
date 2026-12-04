@@ -76,6 +76,8 @@ class Settings:
     proxy_audio_bitrate: str = field(default_factory=lambda: _env("PROXY_AUDIO_BITRATE", "128k"))
     # Rattrapage depuis PostgreSQL (tâches perdues dans Redis)
     reconcile_interval_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_INTERVAL_SECONDS", "300")))
+    # Envois Send to et scans de stockage terminés supprimés au-delà de ce délai (0 : jamais) ; voir mam.retention.
+    jobs_retention_days: int = field(default_factory=lambda: max(0, int(_env("JOBS_RETENTION_DAYS", "30"))))
     reconcile_stale_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_STALE_SECONDS", "1800")))
     # Elasticsearch (index de recherche) et synchronisation
     es_url: str = field(default_factory=lambda: _env("ES_URL", "http://localhost:9200"))

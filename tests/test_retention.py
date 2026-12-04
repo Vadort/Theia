@@ -1,0 +1,123 @@
+"""Purge des historiques de jobs (mam.retention) : envois Send to et scans de stockage terminés de plus de N jours."""
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import fakeredis
+import pytest
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from mam import retention
+from mam.db import Base
+from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus, Folder, SendJob, Storage, StorageScan
+
+NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+OLD = NOW - timedelta(days=45)
+RECENT = NOW - timedelta(days=5)
+
+
+@pytest.fixture
+def Session():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+def _setup(s):
+    f = Folder(name="Médias", path="/Médias")
+    s.add(f)
+    s.flush()
+    st = Storage(name="NAS", protocol="nfs", host="nas", share="/v", options={}, folder_id=f.id)
+    other = Storage(name="NAS2", protocol="nfs", host="nas2", share="/v", options={}, folder_id=f.id)
+    a = Asset(code="AB12CD", title="Reportage", filename="r.mp4", mime_type="video/mp4", size_bytes=1,
+              storage_key=f"originals/{uuid.uuid4()}", folder_id=f.id)
+    s.add_all([st, other, a])
+    s.flush()
+    return st, other, a
+
+
+def _send(s, a, st, status, at):
+    j = SendJob(asset_id=a.id, storage_id=st.id, filename=f"{uuid.uuid4().hex}.mxf", status=status,
+                created_at=at, updated_at=at, finished_at=at if status in ("done", "failed") else None)
+    s.add(j)
+    return j
+
+
+def _scan(s, st, status, at):
+    sc = StorageScan(storage_id=st.id, status=status, trigger="watch", created_at=at,
+                     ended_at=at if status in ("completed", "failed", "cancelled") else None)
+    s.add(sc)
+    return sc
+
+
+def test_old_finished_jobs_are_deleted_recent_and_active_kept(Session):
+    with Session() as s:
+        st, other, a = _setup(s)
+        old_done, old_failed = _send(s, a, st, "done", OLD), _send(s, a, st, "failed", OLD)
+        old_pending, old_running = _send(s, a, st, "pending", OLD), _send(s, a, st, "processing", OLD)
+        recent_done = _send(s, a, st, "done", RECENT)
+        old_scans = [_scan(s, st, "completed", OLD - timedelta(hours=i)) for i in range(1, 4)]
+        old_running_scan = _scan(s, st, "running", OLD - timedelta(hours=10))
+        recent_scan = _scan(s, st, "completed", RECENT)
+        s.commit()
+        keep = {old_pending.id, old_running.id, recent_done.id}
+        keep_scans = {old_running_scan.id, recent_scan.id}
+
+    with Session() as s:
+        assert retention.purge(s, 30, now=NOW) == {"send_jobs": 2, "storage_scans": 3}
+        assert {j.id for j in s.scalars(select(SendJob))} == keep
+        assert {x.id for x in s.scalars(select(StorageScan))} == keep_scans
+    del old_done, old_failed, old_scans
+
+
+def test_last_scan_of_each_storage_is_kept_even_if_old(Session):
+    with Session() as s:
+        st, other, a = _setup(s)
+        _scan(s, st, "completed", OLD - timedelta(days=1))
+        last_st = _scan(s, st, "failed", OLD)
+        last_other = _scan(s, other, "completed", OLD)                 # stockage sans scan récent
+        s.commit()
+        expected = {last_st.id, last_other.id}
+
+    with Session() as s:
+        assert retention.purge(s, 30, now=NOW)["storage_scans"] == 1
+        assert {x.id for x in s.scalars(select(StorageScan))} == expected
+
+
+def test_derivatives_are_never_purged_and_zero_disables(Session):
+    with Session() as s:
+        st, other, a = _setup(s)
+        s.add(Derivative(asset_id=a.id, kind=DerivativeKind.PROXY, status=DerivativeStatus.READY, format="mp4",
+                         storage_key=f"proxies/{a.id}.mp4", created_at=OLD, updated_at=OLD))
+        _send(s, a, st, "done", OLD)
+        s.commit()
+
+    with Session() as s:
+        assert retention.purge(s, 0, now=NOW) == {"send_jobs": 0, "storage_scans": 0}     # 0 : désactivée
+        assert s.scalar(select(func.count()).select_from(SendJob)) == 1
+        retention.purge(s, 30, now=NOW)
+        assert s.scalar(select(func.count()).select_from(SendJob)) == 0
+        assert s.scalar(select(func.count()).select_from(Derivative)) == 1              # le proxy reste
+
+
+def test_periodic_purge_runs_once_across_replicas(Session, monkeypatch):
+    calls = []
+    monkeypatch.setattr(retention, "purge", lambda db, days: calls.append(days) or {"send_jobs": 0, "storage_scans": 0})
+    r = fakeredis.FakeRedis()
+    stop = threading.Event()
+    waits = []
+
+    class FastStop(threading.Event):                                   # premier tour immédiat, puis arrêt
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            return len(waits) > 1
+
+    t1 = retention.run_periodically(Session, r, 30, FastStop())
+    t1.join(2)
+    waits.clear()
+    t2 = retention.run_periodically(Session, r, 30, FastStop())        # second réplica : verrou pris
+    t2.join(2)
+    assert calls == [30]
+    assert retention.run_periodically(Session, r, 0, stop) is None     # désactivée : aucun fil

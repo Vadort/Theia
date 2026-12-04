@@ -1,0 +1,76 @@
+"""Purge des historiques de jobs au-delà de JOBS_RETENTION_DAYS (30 jours par défaut ; 0 : désactivée).
+
+Supprimé définitivement, une fois terminé et plus ancien que la durée de rétention :
+- les envois « Send to » (send_jobs) : le fichier livré sur le stockage de destination n'est pas touché ;
+- les scans de stockage (storage_scans), sauf le dernier de chaque stockage (affiché sur sa carte).
+
+Jamais supprimé : un job en attente ou en cours ; les jobs de vignette, de proxy et de pivot (table derivatives),
+dont la ligne EST le dérivé (clé du fichier dans le stockage objet) : une ligne par média et par type, qui ne
+grossit pas avec le temps et disparaît avec le média ; le journal d'audit (sécurité).
+
+Tâche de fond de l'indexer, une fois par heure ; un verrou Redis évite que plusieurs réplicas purgent en même temps.
+"""
+import logging
+import threading
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from mam.models import SendJob, StorageScan
+
+log = logging.getLogger("mam.retention")
+
+LOCK_KEY = "mam:retention:lock"
+ACTIVE_SEND = ("pending", "processing")
+ACTIVE_SCAN = ("pending", "running")
+
+
+def purge(db: Session, days: int, now: datetime | None = None) -> dict[str, int]:
+    """Supprime les jobs terminés plus anciens que `days` jours ; renvoie le nombre de lignes par table."""
+    if days <= 0:
+        return {"send_jobs": 0, "storage_scans": 0}
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    sends = db.execute(delete(SendJob).where(
+        SendJob.status.not_in(ACTIVE_SEND),
+        func.coalesce(SendJob.finished_at, SendJob.updated_at, SendJob.created_at) < cutoff,
+    ).execution_options(synchronize_session=False)).rowcount
+    # Le dernier scan de chaque stockage est gardé : la carte du stockage l'affiche.
+    keep = select(StorageScan.storage_id, func.max(StorageScan.created_at).label("last")).group_by(StorageScan.storage_id).subquery()
+    kept_ids = select(StorageScan.id).join(keep, (StorageScan.storage_id == keep.c.storage_id) & (StorageScan.created_at == keep.c.last))
+    scans = db.execute(delete(StorageScan).where(
+        StorageScan.status.not_in(ACTIVE_SCAN),
+        func.coalesce(StorageScan.ended_at, StorageScan.created_at) < cutoff,
+        StorageScan.id.not_in(kept_ids),
+    ).execution_options(synchronize_session=False)).rowcount
+    db.commit()
+    return {"send_jobs": sends or 0, "storage_scans": scans or 0}
+
+
+def run_periodically(session_factory: Callable[[], Session], redis, days: int, stop: threading.Event,
+                     interval: int = 3600) -> threading.Thread | None:
+    """Purge au démarrage puis toutes les `interval` secondes (une instance à la fois grâce au verrou Redis)."""
+    if days <= 0:
+        log.info("purge des jobs désactivée (JOBS_RETENTION_DAYS=0)", extra={"event": "jobs_retention_disabled"})
+        return None
+
+    def loop() -> None:
+        wait = 60                                                   # laisse PostgreSQL démarrer
+        while not stop.wait(wait):
+            wait = interval
+            try:
+                if not redis.set(LOCK_KEY, "1", nx=True, ex=max(1, interval - 60)):
+                    continue
+                with session_factory() as db:
+                    done = purge(db, days)
+                if any(done.values()):
+                    log.info(f"jobs de plus de {days} jours supprimés", extra={"event": "jobs_purged", **done})
+            except Exception:
+                wait = 300
+                log.exception("purge des anciens jobs impossible (PostgreSQL ou Redis injoignable ?) : nouvel essai dans 5 min",
+                              extra={"event": "jobs_purge_failed", "action": "si le message se répète : vérifier PostgreSQL et Redis"})
+
+    thread = threading.Thread(target=loop, name="jobs-retention", daemon=True)
+    thread.start()
+    return thread

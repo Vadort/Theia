@@ -171,6 +171,7 @@ les workers.
 | Surveillance (watch folder) | scans périodiques par stockage surveillé (60 s minimum) ; fichier indexé seulement si sa taille et sa date sont **stables** entre deux observations (`STORAGE_STABLE_SECONDS`) ; scan de réconciliation après une reconnexion |
 | Annuaire AD/LDAP | fil `ldap-sync` : synchronisation des comptes depuis AD/LDAP si elle est activée dans l'interface (une fois par jour par défaut, ou à la demande) ; verrou Redis : une seule à la fois ; exécutions interrompues reprises sans doublon (README, « Annuaire AD/LDAP ») |
 | Rattrapage (reconcile) | toutes les `RECONCILE_INTERVAL_SECONDS` : remet en file les assets et dérivés restés `pending` ou `processing` trop longtemps (worker arrêté, tâche perdue). Verrou Redis : une seule exécution à la fois |
+| Purge des anciens jobs | une fois par heure : supprime les envois Send to et les scans de stockage **terminés** depuis plus de `JOBS_RETENTION_DAYS` jours (30 par défaut ; le dernier scan de chaque stockage est gardé). Jamais : jobs en cours, dérivés (vignette, proxy, pivot), journal d'audit. Verrou Redis : un seul réplica à la fois |
 
 **Sécurité** : ffprobe est lancé avec une liste d'arguments (sans shell), une liste blanche de protocoles et un
 délai maximal (`FFPROBE_TIMEOUT_SECONDS`). Les stockages sont montés **en lecture seule** pour l'indexer : il ne
