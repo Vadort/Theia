@@ -97,7 +97,8 @@ def run(repo, *args, **env_extra):
            "MAM_INSTALL_NVIDIA_SMI": "fake-nvidia-smi", "MAM_INSTALL_NVIDIA_CTK": "fake-nvidia-ctk",
            "MAM_INSTALL_SYSFS_PCI": str(tmp / "pci"), "MAM_INSTALL_OS_RELEASE": str(tmp / "os-release"),
            # MXL activé par défaut : domaine de test (jamais /dev/shm/mxl de la machine), espace disque suffisant.
-           "MAM_INSTALL_MXL_DEFAULT": str(tmp / "shm" / "mxl"), "MXL_MIN_FREE_GB": "0", **env_extra}
+           "MAM_INSTALL_MXL_DEFAULT": str(tmp / "shm" / "mxl"), "MXL_MIN_FREE_GB": "0", "MAM_DEPLOY_POLL": "0",
+           **env_extra}
     return subprocess.run(["bash", str(root / "scripts/install.sh"), *args], cwd=root, env=env,
                           capture_output=True, text=True, timeout=120)
 

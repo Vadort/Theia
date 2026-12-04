@@ -461,6 +461,8 @@ puis `docker swarm leave --force`.
 |---|---|---|
 | tâche `Pending`, « no suitable node » | étiquette `mam.data` / `mam.app` / `mam.media` / `mam.ingest` absente | `scripts/swarm.sh label …` ; `scripts/swarm.sh status` |
 | tâche rejetée « bind source path does not exist » | dossier des montages absent sur le nœud | `scripts/swarm.sh deploy …` (le crée sur chaque nœud) |
+| `deploy` affiche « démarrage : N service(s) en attente » puis « déploiement incomplet » | un service ne démarre pas dans le délai (`MAM_DEPLOY_TIMEOUT`, 900 s) ; son erreur est affichée | `docker service ps NOM --no-trunc`, `docker service logs NOM` ; un service global sans nœud éligible (`transcoder-extra` avec un seul worker, `0/0`) n'est jamais attendu |
+| `ffmpeg-launcher` en échec, « Permission denied » sur le socket Docker | groupe `docker` de numéro différent entre manager et worker | relancer `scripts/install.sh --swarm --worker …` (lit le groupe sur les workers) ou `DOCKER_GID=<stat -c %g /var/run/docker.sock du worker>` dans `local.override.env`, puis `deploy` |
 | worker : « ne joint pas IP:2377/tcp » à l'installation | pare-feu entre les nœuds | ouvrir 2377/tcp, 7946/tcp+udp, 4789/udp entre les nœuds |
 | stockage « worker : erreur — principal injoignable » ou « MOUNTER_PEER_TOKEN refusé » | storage-mounter du manager arrêté, ou jeton différent | `sudo -E scripts/swarm.sh mounter`, puis `sudo -E scripts/swarm.sh worker-mounter USER@HÔTE` (recopie le jeton) |
 | stockage monté sur le manager seulement | export NFS / pare-feu du NAS limité au manager | autoriser l'adresse du worker sur le NAS ; l'état se met à jour seul |

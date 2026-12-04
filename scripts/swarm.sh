@@ -348,8 +348,33 @@ cmd_deploy() {
     docker service rm "${STACK}_ffmpeg-launcher" >/dev/null
   fi
   log "déploiement $env (images $MAM_TAG, configs $MAM_CONFIG_VERSION)"
-  docker stack deploy --with-registry-auth --prune --detach=false "${files[@]}" "$STACK"
+  # Sans --detach=false : Docker attendrait sans fin (« waiting for new tasks ») un service global sans nœud éligible,
+  # tel transcoder-extra avec un seul worker media. L'attente est faite ici, service par service, avec un délai.
+  docker stack deploy --with-registry-auth --prune --detach=true "${files[@]}" "$STACK"
+  wait_converged || die "déploiement incomplet : services ci-dessus (docker service ps NOM --no-trunc ; scripts/swarm.sh status)"
   log "OK pile déployée : scripts/swarm.sh status"
+}
+
+pending_services() {   # « NOM ACTUEL/VOULU » des services pas encore à leur nombre de tâches (global sans nœud : 0/0)
+  docker stack services "$STACK" --format '{{.Name}} {{.Replicas}}' \
+    | awk '{split($2, r, "/"); if (r[1] != r[2]) print $1, $2}'
+}
+
+wait_converged() {   # attend que tous les services tournent ; MAM_DEPLOY_TIMEOUT secondes au plus (défaut 900)
+  local timeout=${MAM_DEPLOY_TIMEOUT:-900} start=$SECONDS pending s
+  sleep "${MAM_DEPLOY_POLL:-10}"
+  while pending=$(pending_services); [ -n "$pending" ]; do
+    if (( SECONDS - start >= timeout )); then
+      log "services non démarrés après ${timeout} s :"
+      while read -r s _; do
+        log "  $s : $(docker service ps "$s" --no-trunc --format '{{.CurrentState}} {{.Error}}' 2>/dev/null | head -n1)"
+      done <<<"$pending"
+      return 1
+    fi
+    log "démarrage : $(wc -l <<<"$pending") service(s) en attente ($(awk '{printf "%s%s", (NR>1?", ":""), $1}' <<<"$pending"))"
+    sleep "${MAM_DEPLOY_POLL:-10}"
+  done
+  log "OK tous les services ont démarré"
 }
 
 cmd_render() {   # rendu complet de la pile (contrôle hors déploiement)
