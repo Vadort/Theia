@@ -190,6 +190,26 @@ ssh -o BatchMode=yes vadort@192.168.1.173 hostname     # doit répondre sans dem
 | `ssh-copy-id: ERROR: No identities found` | aucune clé sur le manager | `ssh-keygen` (ci-dessus) |
 | `Connection refused` sur le port 22 | serveur SSH arrêté sur la cible | `sudo systemctl enable --now sshd` |
 | `ssh` ou `ssh-copy-id` attend sans fin | pare-feu de la cible qui ignore les paquets (ufw par défaut) | règle `ufw allow` ci-dessus |
+| `A valid join token is necessary to join this cluster` | jeton d'adhésion non transmis au worker | rejoindre le cluster à la main (ci-dessous) |
+
+**Rejoindre le cluster à la main** (si `install.sh` échoue à l'étape « docker swarm join ») :
+
+```bash
+docker swarm join-token worker                         # sur le manager : affiche la commande d'adhésion
+docker swarm join --token SWMTKN-1-… 192.168.1.73:2377 # sur le worker : coller la commande affichée
+docker node ls                                         # sur le manager : le worker doit être « Ready »
+sudo -E scripts/install.sh --swarm --worker vadort@192.168.1.173   # sur le manager : reprend la suite
+```
+
+`install.sh` voit que le worker est déjà membre de ce cluster, saute l'adhésion et poursuit (étiquettes, images,
+montages, déploiement). Le jeton donne accès au cluster : ne pas le conserver ni le publier ; après l'adhésion,
+le renouveler sur le manager (`docker swarm join-token --rotate worker`). Diagnostic, sur le manager :
+
+```bash
+git log --oneline -1                                   # version à jour du dépôt
+docker swarm join-token -q worker | sudo -u vadort -H -- ssh vadort@192.168.1.173 \
+  "sh -c 'read -r t; echo recu=\$(echo \$t | cut -c1-12)'"   # « recu=SWMTKN-1-… » attendu ; « recu= » : jeton perdu
+```
 
 **Pare-feu avec ufw** — le plus simple : `scripts/firewall.sh` sur **chaque** nœud. Il demande l'IP du manager,
 celles des workers (le premier reçoit l'ingest SRT) et le sous-réseau des utilisateurs, déduit le rôle du nœud de ses
