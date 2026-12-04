@@ -273,7 +273,20 @@ cmd_secrets() {
     if secret_exists "$name"; then log "existe : ${STACK}_$name"; continue; fi
     if [ -n "$from" ]; then
       value=$(grep -E "^${var}=" "$from" | tail -n1 | cut -d= -f2- || true)
-      [ -n "$value" ] || die "$var absent de $from"
+      # Compose range le mot de passe Grafana dans secrets/ (à côté du .env), pas dans le .env.
+      local gf_file; gf_file="$(dirname "$from")/secrets/grafana_admin_password"
+      if [ -z "$value" ] && [ "$name" = grafana_admin_password ] && [ -s "$gf_file" ]; then
+        value=$(cat "$gf_file"); log "repris de $gf_file : ${STACK}_$name"
+      fi
+      if [ -z "$value" ]; then
+        # Secrets de supervision : sans lien avec les données (comptes recréés par « setup », Grafana garde le mot de
+        # passe de son volume s'il existe) → générés. Les autres protègent des données existantes : jamais inventés.
+        case "$name" in
+          grafana_admin_password|es_monitor_password|pg_monitor_password)
+            value=$(openssl rand -hex 24); log "$var absent de $from : ${STACK}_$name généré aléatoirement" ;;
+          *) die "$var absent de $from (secret lié aux données existantes : le renseigner dans $from)" ;;
+        esac
+      fi
     elif [ "$name" = database_url ]; then
       [ -n "${values[postgres_password]:-}" ] || die "mam_database_url manquant alors que mam_postgres_password existe : le recréer avec --from-env"
       value="postgresql+psycopg://mam:${values[postgres_password]}@postgres:5432/mam"
