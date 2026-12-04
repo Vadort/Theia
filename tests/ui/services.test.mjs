@@ -528,9 +528,9 @@ test('proxy en direct : états affichés, jamais « lisible » sans segment publ
 
 // --- Refonte UI : thème, lecteur (timecode, raccourcis), médias (filtres, sélection), jobs, formats --------
 import { resolveTheme } from '../../mam/ui/static/js/theme.js';
-import { formatTimecode, parseFps, playerKeyAction } from '../../mam/ui/static/js/player.js';
+import { formatTimecode, parseFps, playerKeyAction, stepVolume, volumeIcon } from '../../mam/ui/static/js/player.js';
 import { parseTimecode, rangeDuration, rangeProblem } from '../../mam/ui/static/js/subclips.js';
-import { percent, snapToFrame } from '../../mam/ui/static/js/markers.js';
+import { bufferedEnd, percent, snapToFrame } from '../../mam/ui/static/js/markers.js';
 import { clipText } from '../../mam/ui/static/js/send.js';
 import { activeFilters, moveSelection } from '../../mam/ui/static/js/views/library.js';
 import { jobsBadge, retryable } from '../../mam/ui/static/js/views/jobs.js';
@@ -573,6 +573,25 @@ test('lecteur : raccourcis de montage', () => {
   assert.deepEqual(playerKeyAction('I', true), { type: 'goto', value: 'in' });
   assert.deepEqual(playerKeyAction('f'), { type: 'fullscreen' });
   assert.deepEqual(playerKeyAction('O', true), { type: 'goto', value: 'out' });
+});
+
+test('lecteur : volume au clavier (↑ / ↓ par pas de 5 %), icône du son, partie chargée de la barre', () => {
+  assert.deepEqual(playerKeyAction('ArrowUp'), { type: 'volume', value: 0.05 });
+  assert.deepEqual(playerKeyAction('ArrowDown'), { type: 'volume', value: -0.05 });
+  assert.equal(stepVolume(0.5, 0.05), 0.55);
+  assert.equal(stepVolume(0.98, 0.05), 1);                         // borné à 100 %
+  assert.equal(stepVolume(0.02, -0.05), 0);                        // borné à 0
+  assert.equal(stepVolume(0.333, 0.05), 0.4);                      // recalé sur le pas de 5 %
+  assert.equal(volumeIcon(0.8, false), 'volume');
+  assert.equal(volumeIcon(0.3, false), 'volume-low');
+  assert.equal(volumeIcon(0.8, true), 'muted');
+  assert.equal(volumeIcon(0, false), 'muted');
+  assert.equal(bufferedEnd([[0, 12], [30, 45]], 5), 12);           // plage qui contient la position
+  assert.equal(bufferedEnd([[0, 12], [30, 45]], 31), 45);
+  assert.equal(bufferedEnd([[0, 12]], 20), 20);                    // hors plage chargée : rien devant
+  assert.equal(bufferedEnd(null, 3), 3);
+  const ranges = { length: 1, start: () => 2, end: () => 9 };      // TimeRanges du navigateur
+  assert.equal(bufferedEnd(ranges, 4), 9);
 });
 
 test('subclips : timecode saisi ↔ secondes (même image à l’affichage), segment validé comme par l’API', () => {

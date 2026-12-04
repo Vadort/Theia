@@ -68,6 +68,14 @@ async function realClick(selector, mods = []) {
       { type: 'pointerMove', x: p.x, y: p.y }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
   await send('input.releaseActions', { context });
 }
+async function realHover(selector, fx = 0.5) {
+  const raw = await js(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null;
+    const r = el.getBoundingClientRect(); return JSON.stringify({x: Math.round(r.left + r.width * ${fx}), y: Math.round(r.top + r.height / 2)}); })()`);
+  const p = raw && JSON.parse(raw);
+  if (!p) throw new Error(`élément introuvable : ${selector}`);
+  await send('input.performActions', { context, actions: [{ type: 'pointer', id: 'souris', parameters: { pointerType: 'mouse' },
+    actions: [{ type: 'pointerMove', x: p.x, y: p.y, duration: 100 }] }] });
+}
 async function realKey(key, mods = []) {
   await send('input.performActions', { context, actions: [{ type: 'key', id: 'kbd', actions: [
     ...mods.map((m) => ({ type: 'keyDown', value: MOD[m] })), { type: 'keyDown', value: key }, { type: 'keyUp', value: key },
@@ -949,6 +957,21 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   await waitFor('!document.querySelector(".player video").paused && document.querySelector(".player-controls .pc-btn").getAttribute("aria-label").startsWith("Pause")', 'bouton lecture de la barre intégrée');
   await realClick('.player-controls .pc-btn');
   await waitFor('document.querySelector(".player video").paused', 'bouton pause de la barre intégrée');
+  // Barre de lecture : survol → barre épaissie, pastille agrandie, bulle du timecode visé (milieu de la barre)
+  await realHover('.player .tl-track', 0.5);
+  await waitFor(`(() => { const tip = document.querySelector('.tl-tip'); const d = document.querySelector('.player video').duration;
+    return tip && !tip.hidden && /^\\d\\d:\\d\\d:\\d\\d:\\d\\d$/.test(tip.textContent) && !document.querySelector('.tl-hoverfill').hidden
+      && document.querySelector('.tl-track').getBoundingClientRect().height > 5 && Number.isFinite(d); })()`, 'bulle du timecode au survol de la barre');
+  await shot('lecteur-barre-survol');
+  // Son : curseur déplié au survol, niveau affiché ; ↓ (pointeur sur le lecteur) baisse le volume de 5 %
+  await realHover('.player-controls .pc-sound .pc-btn', 0.5);
+  await waitFor('document.querySelector(".pc-volume-wrap").getBoundingClientRect().width > 40 && /%$/.test(document.querySelector(".pc-level").textContent)', 'curseur de volume déplié au survol');
+  const vol0 = await js('document.querySelector(".player video").volume');
+  await realKey('\uE015');                                       // flèche bas
+  await waitFor(`Math.abs(document.querySelector(".player video").volume - ${Number(vol0)} + 0.05) < 0.001`, 'flèche bas : volume −5 %');
+  assert(await js('document.querySelector(".pc-volume").style.getPropertyValue("--fill") === Math.round(document.querySelector(".player video").volume * 100) + "%"'), 'remplissage du curseur = volume');
+  await shot('lecteur-son');
+  await realKey('\uE013');                                       // flèche haut : volume rétabli
   // Plein écran demandé pour le lecteur entier (vidéo + barre à marqueurs). Firefox sans affichage refuse le vrai plein
   // écran : on vérifie l'élément visé par la demande (le rendu plein écran se vérifie dans un navigateur affiché).
   await js(`(() => { window.__fsTarget = null; const orig = Element.prototype.requestFullscreen;

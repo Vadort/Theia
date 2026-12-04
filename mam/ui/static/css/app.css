@@ -879,8 +879,25 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .pc-time { flex: none; display: inline-flex; align-items: center; gap: .3rem; }
 .pc-time .tc { font-size: .95rem; padding: .15rem .35rem; }
 .pc-sep { color: var(--faint); }
-.pc-sound { flex: none; display: inline-flex; align-items: center; gap: .1rem; margin-left: auto; }
-.pc-volume { width: 5rem; accent-color: var(--primary); }
+.pc-sound { flex: none; display: inline-flex; align-items: center; margin-left: auto; }
+/* Volume : curseur replié, déplié au survol, au focus ou un instant après ↑ / ↓ ; remplissage = volume (--fill) */
+.pc-volume-wrap, .pc-level { display: inline-flex; align-items: center; width: 0; overflow: hidden; transition: width .18s ease; }
+.pc-sound:hover .pc-volume-wrap, .pc-sound:focus-within .pc-volume-wrap, .pc-sound.is-open .pc-volume-wrap { width: 5.6rem; }
+.pc-sound:hover .pc-level, .pc-sound:focus-within .pc-level, .pc-sound.is-open .pc-level { width: 2.6rem; }
+.pc-level { font: 600 .74rem/1 var(--font-mono); color: var(--muted); white-space: nowrap; }
+.pc-volume { -webkit-appearance: none; appearance: none; width: 5rem; height: 1.25rem; min-height: 0; margin: 0 .3rem; padding: 0;
+  border: 0; box-shadow: none; background: transparent; cursor: pointer; }
+.pc-volume::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--text) var(--fill, 100%), color-mix(in srgb, var(--text) 24%, transparent) var(--fill, 100%)); }
+.pc-volume::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border: 0; border-radius: 50%;
+  background: var(--text); transition: transform .1s; }
+.pc-volume:active::-webkit-slider-thumb { transform: scale(1.2); }
+.pc-volume::-moz-range-track { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--text) 24%, transparent); }
+.pc-volume::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--text); }
+.pc-volume::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--text); }
+.pc-volume:focus { box-shadow: none; }
+.pc-volume:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 4px; }
+@media (hover: none) { .pc-volume-wrap { width: 5.6rem; } }
 .player-under { display: flex; flex-wrap: wrap; gap: .3rem .9rem; padding: 0 .1rem; }
 .player.has-controls video, .player .preview.has-media video:not([controls]) { cursor: pointer; }
 .player:fullscreen { display: flex; flex-direction: column; background: #000; }
@@ -891,22 +908,30 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 @media (max-width: 640px) { .pc-volume, .pc-sep, .pc-time .tc-dur { display: none; } .player-controls { gap: .3rem; padding-inline: .3rem; } }
 
 .timeline { position: relative; padding: 1.15rem 0 .35rem; user-select: none; touch-action: none; }
-.tl-track { position: relative; height: 10px; border-radius: 5px; background: var(--surface-3); border: 1px solid var(--border);
-  cursor: pointer; }
-.tl-track:hover { height: 12px; margin-top: -1px; }
-.tl-played { position: absolute; inset: 0 auto 0 0; border-radius: 5px 0 0 5px; background: color-mix(in srgb, var(--text) 22%, transparent); pointer-events: none; }
-.tl-range { position: absolute; top: -2px; bottom: -2px; background: color-mix(in srgb, var(--primary) 38%, transparent);
+/* Barre de lecture fine qui s'épaissit au survol, pastille ronde, partie chargée et bulle du timecode visé.
+   Hauteur totale constante (barre + marges = 16 px) : rien ne bouge autour quand elle s'épaissit. */
+.tl-track { position: relative; height: 4px; margin: 6px 0; border-radius: 2px; background: color-mix(in srgb, var(--text) 16%, transparent);
+  cursor: pointer; transition: height .12s ease, margin .12s ease; }
+.tl-track::before { content: ""; position: absolute; inset: -9px 0; }          /* zone de clic plus haute que la barre */
+.timeline:hover .tl-track, .timeline.is-scrubbing .tl-track { height: 7px; margin: 4.5px 0; }
+.tl-buffered, .tl-hoverfill, .tl-played { position: absolute; inset: 0 auto 0 0; border-radius: inherit; pointer-events: none; }
+.tl-buffered { background: color-mix(in srgb, var(--text) 22%, transparent); }
+.tl-hoverfill { background: color-mix(in srgb, var(--text) 30%, transparent); }
+.tl-played { background: var(--brand-ember); }
+.tl-range { position: absolute; top: -2px; bottom: -2px; z-index: 1; background: color-mix(in srgb, var(--brand-gold) 30%, transparent);
   border-left: 2px solid var(--brand-gold); border-right: 2px solid var(--brand-gold); pointer-events: none; }
 .tl-range.is-invalid { background: color-mix(in srgb, var(--danger) 35%, transparent); border-color: var(--danger); }
-.tl-head { position: absolute; top: -6px; bottom: -6px; width: 2px; margin-left: -1px; background: var(--brand-ember);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, .35); pointer-events: none; }
-.tl-head::before { content: ""; position: absolute; top: -5px; left: -5px; border: 6px solid transparent; border-top-color: var(--brand-ember); }
+.tl-head { position: absolute; top: 50%; z-index: 2; width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px; border-radius: 50%;
+  background: var(--brand-ember); box-shadow: 0 1px 3px rgba(0, 0, 0, .45); pointer-events: none; transform: scale(.6); transition: transform .12s ease; }
+.timeline:hover .tl-head, .timeline.is-scrubbing .tl-head { transform: scale(1); }
+.tl-tip { position: absolute; bottom: calc(100% + 9px); z-index: 3; transform: translateX(-50%); padding: .2rem .45rem; border-radius: 4px;
+  background: rgba(12, 14, 18, .92); color: #fff; font: 600 .76rem/1.2 var(--font-mono); letter-spacing: .03em; white-space: nowrap; pointer-events: none; }
 .tl-flags { position: absolute; inset: 0 0 auto 0; height: 1.15rem; }
 .tl-flag { position: absolute; top: 0; height: 1.15rem; padding: 0 .3rem 0 .15rem; display: inline-flex; align-items: center; gap: .15rem;
   font: 700 .62rem/1 var(--font-sans); letter-spacing: .04em; color: #1b1405; background: var(--brand-gold);
   border: 0; border-radius: 3px 3px 3px 0; cursor: ew-resize; transform: translateX(0); z-index: 2; }
 .tl-flag-out { border-radius: 3px 3px 0 3px; transform: translateX(-100%); padding: 0 .15rem 0 .3rem; flex-direction: row-reverse; }
-.tl-flag::after { content: ""; position: absolute; top: 100%; width: 2px; height: 1.05rem; background: var(--brand-gold); }
+.tl-flag::after { content: ""; position: absolute; top: 100%; width: 2px; height: 13px; background: var(--brand-gold); }
 .tl-flag-in::after { left: 0; }
 .tl-flag-out::after { right: 0; }
 .tl-flag:hover, .tl-flag.is-dragging { filter: brightness(1.12); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-gold) 45%, transparent); }
@@ -961,7 +986,7 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .subclip-actions { display: flex; flex-wrap: wrap; gap: .3rem; justify-content: flex-end; }
 .subclip-delete:hover { color: var(--danger-text, var(--danger)); }
 @media (max-width: 640px) { .subclip-card { flex-wrap: wrap; } .subclip-actions { width: 100%; justify-content: flex-start; } }
-@media (prefers-reduced-motion: reduce) { .tl-flag.is-new, .mark-card .tc-input.is-set, .subclip-card.is-new { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .tl-track, .tl-head, .pc-volume-wrap, .pc-level { transition: none; } .tl-flag.is-new, .mark-card .tc-input.is-set, .subclip-card.is-new { animation: none; } }
 
 /* Stockages : état par nœud (Swarm à plusieurs nœuds) */
 .node-states { margin: 0; padding-left: 1.1rem; display: grid; gap: .15rem; }

@@ -1,6 +1,6 @@
 // Lecteur vidéo pour opérateurs : timecode SMPTE (HH:MM:SS:II) et raccourcis de montage usuels.
 //   Espace / K : lecture-pause · J / L : −5 s / +5 s · ← / → : image précédente / suivante (pause)
-//   Maj + ← / → : −1 s / +1 s · Début / Fin · M : son
+//   Maj + ← / → : −1 s / +1 s · Début / Fin · M : son · ↑ / ↓ : volume ±5 %
 //   Avec une timeline à marqueurs (fiche média, mam/ui/static/js/markers.js) : I / O : point d'entrée / de sortie,
 //   en lecture comme à l'arrêt ; Maj + I / Maj + O : aller au point ; F : plein écran. Le lecteur a alors sa propre
 //   barre de contrôle (lecture, timeline à marqueurs, timecode, son, plein écran) à la place des contrôles natifs.
@@ -37,7 +37,7 @@ export function formatTimecode(seconds, fps = 25) {
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}:${pad(frames)}`;
 }
 
-/** Action d'une touche : { type: 'toggle' | 'seek' | 'frame' | 'start' | 'end' | 'mute' | 'mark' | 'goto' | 'fullscreen', value }
+/** Action d'une touche : { type: 'toggle' | 'seek' | 'frame' | 'start' | 'end' | 'mute' | 'volume' | 'mark' | 'goto' | 'fullscreen', value }
  *  ou null. */
 export function playerKeyAction(key, shift = false) {
   switch (key) {
@@ -49,12 +49,30 @@ export function playerKeyAction(key, shift = false) {
     case 'Home': return { type: 'start' };
     case 'End': return { type: 'end' };
     case 'm': case 'M': return { type: 'mute' };
+    case 'ArrowUp': return { type: 'volume', value: 0.05 };
+    case 'ArrowDown': return { type: 'volume', value: -0.05 };
     case 'f': case 'F': return { type: 'fullscreen' };
     case 'i': case 'I': return shift ? { type: 'goto', value: 'in' } : { type: 'mark', value: 'in' };
     case 'o': case 'O': return shift ? { type: 'goto', value: 'out' } : { type: 'mark', value: 'out' };
     default: return null;
   }
 }
+
+/** Volume après un pas (borné 0–1, arrondi au pas de 5 %). */
+export function stepVolume(volume, delta) {
+  return Math.min(1, Math.max(0, Math.round(((Number(volume) || 0) + delta) * 20) / 20));
+}
+
+/** Icône du son : coupé, faible (< 50 %) ou normal. */
+export function volumeIcon(volume, muted) {
+  if (muted || !(volume > 0)) return 'muted';
+  return volume < 0.5 ? 'volume-low' : 'volume';
+}
+
+const VOLUME_KEY = 'mam.player.volume';
+const savedVolume = () => {
+  try { const v = Number(localStorage.getItem(VOLUME_KEY)); return localStorage.getItem(VOLUME_KEY) != null && v >= 0 && v <= 1 ? v : null; } catch { return null; }
+};
 
 const TYPING = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 const ACTIVATING = new Set(['BUTTON', 'A', 'SUMMARY']);
@@ -95,6 +113,10 @@ export function attachPlayer(video, { fps = null, container = null, scope = 'con
     if (scope === 'container' && !(container && container.contains(t))) return;
     if (document.querySelector('dialog[open]')) return;
     if (action.type === 'toggle' && t && ACTIVATING.has(t.tagName) && t !== video) return;   // Espace active le bouton
+    if (action.type === 'volume') {                  // ↑ / ↓ : la page défile, sauf pointeur ou focus sur le lecteur
+      const box = video.closest('.player') || video.parentElement;
+      if (!box || !(box.matches(':hover') || box.contains(t))) return;
+    }
     e.preventDefault();
     const end = Number.isFinite(video.duration) ? video.duration : Infinity;
     switch (action.type) {
@@ -104,6 +126,13 @@ export function attachPlayer(video, { fps = null, container = null, scope = 'con
       case 'start': video.currentTime = 0; break;
       case 'end': if (Number.isFinite(end)) video.currentTime = end; break;
       case 'mute': video.muted = !video.muted; break;
+      case 'volume': {
+        const from = video.muted ? 0 : video.volume;
+        video.volume = stepVolume(from, action.value);
+        video.muted = video.volume === 0;
+        ctl?.showVolume();
+        break;
+      }
       case 'mark': markers.mark(action.value); break;
       case 'goto': markers.goto(action.value); break;
       case 'fullscreen': ctl?.fullscreen(); break;
@@ -128,15 +157,37 @@ function playerControls(video, markers, tc, dur) {
   const btn = (label, name, onclick) => h('button', { type: 'button', class: 'pc-btn', 'aria-label': label, title: label, onclick }, icon(name, { size: 18 }));
   const setIcon = (b, name, label) => { b.textContent = ''; b.append(icon(name, { size: 18 })); b.setAttribute('aria-label', label); b.title = label; };
   const play = btn('Lecture (K)', 'play', () => { if (video.paused) video.play().catch(() => {}); else video.pause(); });
-  const mute = btn('Couper le son (M)', 'volume', () => { video.muted = !video.muted; });
+  // Son : bouton couper/rétablir et curseur de volume qui se déplie au survol ou au focus (comme les lecteurs web
+  // usuels) ; le remplissage du curseur suit le volume, la valeur est retenue d'une fiche à l'autre (localStorage).
+  const mute = btn('Couper le son (M)', 'volume', () => {
+    if (video.muted && video.volume === 0) video.volume = lastVolume || 1;
+    video.muted = !video.muted;
+  });
+  const saved = savedVolume();
+  if (saved != null) { video.volume = saved; video.muted = saved === 0; }
+  let lastVolume = video.volume || 1;
   const volume = h('input', { type: 'range', class: 'pc-volume', min: '0', max: '1', step: '0.05', value: String(video.volume ?? 1),
     'aria-label': 'Volume' });
   volume.addEventListener('input', () => { video.volume = Number(volume.value); video.muted = video.volume === 0; });
+  const level = h('span', { class: 'pc-level', 'aria-hidden': 'true' });
+  const sound = h('span', { class: 'pc-sound' }, mute, h('span', { class: 'pc-volume-wrap' }, volume), level);
+  let flash = null;
+  const showVolume = () => {                          // ↑ / ↓ : déplie le curseur un instant
+    sound.classList.add('is-open');
+    clearTimeout(flash);
+    flash = setTimeout(() => sound.classList.remove('is-open'), 1200);
+  };
   const full = btn('Plein écran (F)', 'fullscreen', () => toggleFullscreen(video));
   const syncPlay = () => setIcon(play, video.paused ? 'play' : 'pause', video.paused ? 'Lecture (K)' : 'Pause (K)');
   const syncSound = () => {
-    setIcon(mute, video.muted || video.volume === 0 ? 'muted' : 'volume', video.muted ? 'Rétablir le son (M)' : 'Couper le son (M)');
-    volume.value = String(video.muted ? 0 : video.volume);
+    const v = video.muted ? 0 : video.volume;
+    setIcon(mute, volumeIcon(video.volume, video.muted), v === 0 ? 'Rétablir le son (M)' : 'Couper le son (M)');
+    volume.value = String(v);
+    volume.style.setProperty('--fill', `${Math.round(v * 100)}%`);
+    volume.setAttribute('aria-valuetext', `${Math.round(v * 100)} %`);
+    level.textContent = `${Math.round(v * 100)} %`;
+    if (video.volume > 0) lastVolume = video.volume;
+    try { localStorage.setItem(VOLUME_KEY, String(v)); } catch { /* stockage indisponible */ }
   };
   const syncFull = () => {
     const on = Boolean(document.fullscreenElement && document.fullscreenElement.contains(video));
@@ -154,10 +205,11 @@ function playerControls(video, markers, tc, dur) {
   syncSound();
   const node = h('div', { class: 'player-controls', role: 'group', 'aria-label': 'Contrôles du lecteur' },
     play, h('div', { class: 'pc-timeline' }, markers.node), h('span', { class: 'pc-time' }, tc, h('span', { class: 'pc-sep', 'aria-hidden': 'true' }, '/'), dur),
-    h('span', { class: 'pc-sound' }, mute, volume), full);
+    sound, full);
   return {
     node,
     fullscreen: () => toggleFullscreen(video),
-    destroy() { document.removeEventListener('fullscreenchange', syncFull); },
+    showVolume,
+    destroy() { clearTimeout(flash); document.removeEventListener('fullscreenchange', syncFull); },
   };
 }

@@ -180,7 +180,7 @@ function shortcutsHelp() {
     ['Échap', 'Fermer l’aperçu, un menu ou une fenêtre'],
     ['Espace / K', 'Lecteur : lecture / pause'], ['J / L', 'Lecteur : reculer / avancer de 5 s'],
     ['← →', 'Lecteur : image précédente / suivante'], ['Maj + ← →', 'Lecteur : reculer / avancer d’1 s'],
-    ['Début / Fin', 'Lecteur : début / fin du média'], ['M', 'Lecteur : couper / rétablir le son'],
+    ['Début / Fin', 'Lecteur : début / fin du média'], ['M', 'Lecteur : couper / rétablir le son'], ['↑ / ↓', 'Lecteur (survolé) : volume ±5 %'],
     ['I / O', 'Fiche média : point d’entrée / de sortie (en lecture ou à l’arrêt)'], ['Maj + I / O', 'Fiche média : aller au point d’entrée / de sortie'],
     ['Menu, Maj+F10', 'Jobs : actions de la ligne (comme le clic droit)']];
   let dialog;

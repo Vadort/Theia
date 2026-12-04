@@ -1,5 +1,5 @@
 // Timeline à marqueurs du lecteur (fiche média), dans l'esprit des moniteurs source des logiciels de montage :
-// tête de lecture, drapeaux IN et OUT déplaçables, plage IN→OUT surlignée, subclips existants affichés sous la barre.
+// barre fine (épaissie au survol), pastille de position, partie chargée, bulle du timecode visé, drapeaux IN et OUT déplaçables, plage IN→OUT surlignée, subclips existants affichés sous la barre.
 // Les points sont des débuts d'image (calés sur la cadence). Chaque changement émet « player-marks » sur la vidéo
 // (bubbles) : { tcIn, tcOut } en secondes, ou null. Fonctions pures exportées pour les tests.
 import { h } from './dom.js';
@@ -14,6 +14,16 @@ export function snapToFrame(t, fps = 25, end = Infinity) {
 
 /** Position en % d'un instant sur une durée (bornée 0–100). */
 export const percent = (t, duration) => (duration > 0 ? Math.min(100, Math.max(0, (t / duration) * 100)) : 0);
+
+/** Fin de la plage déjà chargée qui contient `t` (TimeRanges ou liste de [début, fin]), sinon `t`. */
+export function bufferedEnd(ranges, t) {
+  const n = ranges ? (typeof ranges.length === 'number' ? ranges.length : 0) : 0;
+  for (let i = 0; i < n; i += 1) {
+    const [a, b] = Array.isArray(ranges[i]) ? ranges[i] : [ranges.start(i), ranges.end(i)];
+    if (t >= a - 0.25 && t <= b) return b;
+  }
+  return t;
+}
 
 /** Place un élément sur une barre (left/width en %) par le CSSOM : la CSP (style-src 'self') refuse l'attribut style. */
 export function placeSpan(el, startPct, widthPct) {
@@ -33,7 +43,10 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
   let stopAt = null;
   const total = () => (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration || 0);
 
+  const buffered = h('div', { class: 'tl-buffered' });
+  const hoverFill = h('div', { class: 'tl-hoverfill', hidden: true });
   const played = h('div', { class: 'tl-played' });
+  const tip = h('div', { class: 'tl-tip', hidden: true, 'aria-hidden': 'true' });
   const range = h('div', { class: 'tl-range', hidden: true });
   const head = h('div', { class: 'tl-head', 'aria-hidden': 'true' });
   const flag = (which) => h('button', { type: 'button', class: `tl-flag tl-flag-${which}`, hidden: true, tabindex: '-1',
@@ -42,7 +55,7 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
   const flagIn = flag('in');
   const flagOut = flag('out');
   const track = h('div', { class: 'tl-track', role: 'slider', tabindex: '-1', 'aria-label': 'Position de lecture',
-    'aria-valuemin': '0', 'aria-valuenow': '0', 'aria-valuetext': formatTimecode(0, rate) }, range, played, head);
+    'aria-valuemin': '0', 'aria-valuenow': '0', 'aria-valuetext': formatTimecode(0, rate) }, buffered, hoverFill, range, played, head, tip);
   const lane = h('div', { class: 'tl-clips', 'aria-hidden': 'true' });
   const node = h('div', { class: 'timeline' }, h('div', { class: 'tl-flags' }, flagIn, flagOut), track, lane);
 
@@ -52,6 +65,7 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
     const d = total();
     const now = video.currentTime || 0;
     played.style.width = `${percent(now, d)}%`;
+    buffered.style.width = `${percent(bufferedEnd(video.buffered, now), d)}%`;
     head.style.left = `${percent(now, d)}%`;
     track.setAttribute('aria-valuemax', String(Math.round(d)));
     track.setAttribute('aria-valuenow', String(Math.round(now)));
@@ -82,14 +96,37 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
     return snapToFrame(((clientX - r.left) / Math.max(1, r.width)) * total(), rate, total());
   };
 
+  // Survol : bulle du timecode visé et remplissage clair jusqu'au pointeur (comme les lecteurs web usuels).
+  const hover = (clientX) => {
+    const d = total();
+    if (!(d > 0)) return;
+    const t = timeAt(clientX);
+    const r = track.getBoundingClientRect();
+    tip.textContent = formatTimecode(t, rate);
+    tip.hidden = false;
+    hoverFill.hidden = false;
+    hoverFill.style.width = `${percent(t, d)}%`;
+    // Bulle gardée dans la barre : centrée sur le pointeur, bornée aux deux extrémités.
+    const half = (tip.offsetWidth || 80) / 2;
+    tip.style.left = `${Math.min(Math.max(clientX - r.left, half), Math.max(half, r.width - half))}px`;
+  };
+  const unhover = () => { if (!node.classList.contains('is-scrubbing')) { tip.hidden = true; hoverFill.hidden = true; } };
+  track.addEventListener('pointermove', (e) => hover(e.clientX));
+  track.addEventListener('pointerleave', unhover);
+
   // Clic ou glissé sur la barre : déplacement de la tête de lecture (image par image).
   track.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
     track.setPointerCapture(e.pointerId);
+    node.classList.add('is-scrubbing');
     video.currentTime = timeAt(e.clientX);
     const move = (ev) => { video.currentTime = timeAt(ev.clientX); };
-    const up = () => { track.removeEventListener('pointermove', move); track.removeEventListener('pointerup', up); track.removeEventListener('pointercancel', up); };
+    const up = () => {
+      node.classList.remove('is-scrubbing');
+      track.removeEventListener('pointermove', move); track.removeEventListener('pointerup', up); track.removeEventListener('pointercancel', up);
+      if (!track.matches(':hover')) unhover();
+    };
     track.addEventListener('pointermove', move);
     track.addEventListener('pointerup', up);
     track.addEventListener('pointercancel', up);
@@ -137,7 +174,7 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
   const onPause = () => { stopAt = null; draw(); };
   video.addEventListener('play', onPlay);
   video.addEventListener('pause', onPause);
-  for (const ev of ['timeupdate', 'seeked', 'loadedmetadata', 'durationchange']) video.addEventListener(ev, draw);
+  for (const ev of ['timeupdate', 'seeked', 'loadedmetadata', 'durationchange', 'progress']) video.addEventListener(ev, draw);
   video.addEventListener('loadedmetadata', drawClips);
   video.addEventListener('durationchange', drawClips);
 
