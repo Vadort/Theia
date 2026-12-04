@@ -47,7 +47,7 @@ def test_index_has_no_inline_code_or_external_resources():
 def test_js_has_no_dangerous_sinks_or_logging(path):
     code = path.read_text()
     for pattern in (r"\.innerHTML\b", r"\.outerHTML\b", r"insertAdjacentHTML", r"document\.write",
-                    r"\beval\(", r"new Function\(", r"console\.", r"\w\.replaceChildren\(", r"localStorage\.setItem\([^)]*[Tt]oken"):
+                    r"\beval\(", r"new Function\(", r"console\.", r"\w\.replaceChildren\(", r"\bstyle:\s*[`'\"]", r"setAttribute\(\s*'style'", r"localStorage\.setItem\([^)]*[Tt]oken"):
         assert not re.search(pattern, code), f"{pattern} interdit dans {path.name}"
 
 

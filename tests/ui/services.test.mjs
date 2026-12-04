@@ -529,7 +529,8 @@ test('proxy en direct : états affichés, jamais « lisible » sans segment publ
 // --- Refonte UI : thème, lecteur (timecode, raccourcis), médias (filtres, sélection), jobs, formats --------
 import { resolveTheme } from '../../mam/ui/static/js/theme.js';
 import { formatTimecode, parseFps, playerKeyAction } from '../../mam/ui/static/js/player.js';
-import { parseTimecode, rangeProblem } from '../../mam/ui/static/js/subclips.js';
+import { parseTimecode, rangeDuration, rangeProblem } from '../../mam/ui/static/js/subclips.js';
+import { percent, snapToFrame } from '../../mam/ui/static/js/markers.js';
 import { clipText } from '../../mam/ui/static/js/send.js';
 import { activeFilters, moveSelection } from '../../mam/ui/static/js/views/library.js';
 import { jobsBadge, retryable } from '../../mam/ui/static/js/views/jobs.js';
@@ -567,7 +568,10 @@ test('lecteur : raccourcis de montage', () => {
   assert.deepEqual(playerKeyAction('m'), { type: 'mute' });
   assert.equal(playerKeyAction('x'), null);
   assert.deepEqual(playerKeyAction('i'), { type: 'mark', value: 'in' });
-  assert.deepEqual(playerKeyAction('O'), { type: 'mark', value: 'out' });
+  assert.deepEqual(playerKeyAction('o'), { type: 'mark', value: 'out' });
+  assert.deepEqual(playerKeyAction('O'), { type: 'mark', value: 'out' });          // verrouillage majuscules
+  assert.deepEqual(playerKeyAction('I', true), { type: 'goto', value: 'in' });
+  assert.deepEqual(playerKeyAction('O', true), { type: 'goto', value: 'out' });
 });
 
 test('subclips : timecode saisi ↔ secondes (même image à l’affichage), segment validé comme par l’API', () => {
@@ -585,6 +589,18 @@ test('subclips : timecode saisi ↔ secondes (même image à l’affichage), seg
   assert.equal(rangeProblem(2, 2.04, 60, 25), null);
   assert.match(rangeProblem(10, 61, 60).text, /durée/);
   assert.equal(rangeProblem(10, 61, null), null);                       // durée inconnue : l'API tranche
+  assert.equal(rangeDuration(1, 3, 25), '00:00:02:00');
+  assert.equal(rangeDuration(1.24, 2.48, 25), '00:00:01:06');
+  assert.equal(rangeDuration(3, 1, 25), '—');
+  assert.equal(rangeDuration(null, 1, 25), '—');
+  assert.equal(snapToFrame(1.239, 25), 1.2);                        // début de l'image affichée
+  assert.equal(snapToFrame(1.24, 25), 1.24);
+  assert.equal(formatTimecode(snapToFrame(10.0101, 29.97), 29.97), formatTimecode(10.0101, 29.97));
+  assert.equal(snapToFrame(-3, 25), 0);
+  assert.equal(snapToFrame(99, 25, 60), 60);
+  assert.equal(percent(15, 60), 25);
+  assert.equal(percent(90, 60), 100);
+  assert.equal(percent(5, 0), 0);
   assert.equal(clipText({ clip_in: null }), null);
   assert.equal(clipText({ clip_in: 1.24, clip_out: 2.48, clip_title: 'Lancement' }, 25), 'subclip « Lancement » : 00:00:01:06 → 00:00:02:12');
 });

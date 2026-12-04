@@ -4,6 +4,7 @@
 import { mediaUrl } from '../api.js';
 import { icon } from '../icons.js';
 import { attachPlayer, formatTimecode, parseFps } from '../player.js';
+import { markerTimeline } from '../markers.js';
 import { livePanel } from '../livepanel.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
@@ -72,7 +73,8 @@ export const previewSettles = (st) => st.mode === 'pending' || st.mode === 'live
 
 /** Aperçu d'un média — le même partout (fiche, page Ingest, panneau de la médiathèque) : proxy définitif lu avec le
  *  lecteur de Theia (timecode, raccourcis), proxy provisoire d'un ingest en direct, vignette, ou état expliqué
- *  (en préparation, échec). `opts.scope` / `opts.container` : portée des raccourcis du lecteur. */
+ *  (en préparation, échec). `opts.scope` / `opts.container` : portée des raccourcis du lecteur ; `opts.markers` : timeline à
+ *  marqueurs IN/OUT (fiche média, subclips), exposée sur le nœud renvoyé (`node.markers`). */
 export function previewNode(asset, token, tokenError, canEdit, reload, api, opts = {}) {
   const box = (cls, ...children) => h('div', { class: `preview ${cls}` }, ...children);
   if (tokenError) {
@@ -88,8 +90,10 @@ export function previewNode(asset, token, tokenError, canEdit, reload, api, opts
     const player = h('video', { controls: true, preload: 'metadata', playsinline: true, src: mediaUrl(asset.id, 'proxy', token),
       poster: st.poster ? mediaUrl(asset.id, 'thumbnail', token) : null, 'aria-label': `Aperçu vidéo de « ${asset.title} »` },
       'Votre navigateur ne peut pas lire cette vidéo ; téléchargez l’original.');
-    const ctl = attachPlayer(player, { fps: parseFps(asset.media_metadata), scope: opts.scope || 'page', container: opts.container || null,
-      duration: asset.duration_seconds });
+    const fps = parseFps(asset.media_metadata);
+    const markers = opts.markers ? markerTimeline(player, { fps: fps || 25, duration: asset.duration_seconds }) : null;
+    const ctl = attachPlayer(player, { fps, scope: opts.scope || 'page', container: opts.container || null,
+      duration: asset.duration_seconds, markers });
     player.addEventListener('error', () => {
       container.classList.remove('has-media');
       ctl.bar.remove();
@@ -99,6 +103,7 @@ export function previewNode(asset, token, tokenError, canEdit, reload, api, opts
     container.append(player);
     const wrap = h('div', { class: 'player', 'data-source': 'proxy' }, container, ctl.bar);
     wrap.destroy = ctl.destroy;
+    wrap.markers = markers;
     return wrap;
   }
   if (st.mode === 'live') {
@@ -291,7 +296,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
     if (key !== preview.key) {
       const reload = async () => { preview.key = null; state.media = null; await loadToken(); draw(await api.asset(asset.id, signal)); };
       preview.node?.destroy?.();                  // lecteur du proxy en direct : arrêt des chargements
-      preview = { key, node: previewNode(asset, token, tokenError, mayRetry, reload, api) };
+      preview = { key, node: previewNode(asset, token, tokenError, mayRetry, reload, api, { markers: meta.detected_kind === 'video' }) };
+      subclips.section?.sync();                   // nouveau lecteur : points et subclips reportés sur sa timeline
     }
     const download = mayDownload && token && !tokenError ? h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename,
       title: `Fichier original tel que déposé (${formatBytes(asset.size_bytes)})` }, icon('download'), 'Télécharger l’original') : null;
@@ -324,7 +330,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     if (meta.detected_kind === 'video' && subKey !== subclips.key && !subclips.section?.editing()) {
       subclips.section?.destroy();
       subclips = { key: subKey, section: subclipSection({ api, asset, signal, fps: parseFps(meta) || 25, canEdit: can(rights, 'edit'),
-        canSend: hasCap(state.me, 'assets.send'), getVideo: () => main.querySelector('.player video'),
+        canSend: hasCap(state.me, 'assets.send'), getMarkers: () => preview.node?.markers || null,
         onSend: (clip) => sends.open(clip) }) };
     }
     if (!versions) versions = versionsSection({ api, asset, token: tokenError || !mayDownload ? null : token, onChanged: refresh });

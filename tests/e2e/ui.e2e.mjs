@@ -941,20 +941,41 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   const seek = (t) => js(`new Promise((ok) => { const v = document.querySelector('.player video'); v.pause();
     v.addEventListener('seeked', () => ok(true), {once: true}); v.currentTime = ${t}; })`);
   await js('document.activeElement?.blur(); true');
+  assert(await js('!!document.querySelector(".player .timeline .tl-track") && document.querySelector(".tl-flag-in").hidden'), 'timeline à marqueurs, sans point au départ');
+  // À l'arrêt (vidéo en pause) : I pose le point d'entrée
   await seek(1);
   await realKey('i');
+  // Focus dans le champ OUT (cas d'un clic dans le champ) : O pose quand même le point, sans taper de lettre
   await seek(3);
+  await js('document.querySelector("#subclip-out").focus(); true');
   await realKey('o');
-  const marks = await js('document.querySelector("#subclip-in").value + "|" + document.querySelector("#subclip-out").value');
-  assert(marks === '00:00:01:00|00:00:03:00', `points posés au lecteur : ${marks}`);
+  const marks = await js('document.querySelector("#subclip-in").value + "|" + document.querySelector("#subclip-out").value + "|" + document.querySelector("#subclip-dur").textContent');
+  assert(marks === '00:00:01:00|00:00:03:00|00:00:02:00', `points posés au lecteur : ${marks}`);
+  // Drapeaux IN et OUT sur la timeline, plage surlignée entre les deux (proportions : 1 s et 3 s sur 4 s)
+  const flags = await js(`(() => { const t = document.querySelector('.tl-track').getBoundingClientRect();
+    const x = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return s.endsWith('in') ? r.left : r.right; };
+    const f = (s) => Math.round(((x(s) - t.left) / t.width) * 100);
+    return [!document.querySelector('.tl-flag-in').hidden, !document.querySelector('.tl-flag-out').hidden, !document.querySelector('.tl-range').hidden,
+      f('.tl-flag-in'), f('.tl-flag-out')].join('|'); })()`);
+  assert(/^true\|true\|true\|(24|25|26)\|(74|75|76)$/.test(flags), `drapeaux IN/OUT sur la timeline : ${flags}`);
+  // Maj + I : retour au point d'entrée
+  await js('document.activeElement?.blur(); true');
+  await realKey('I', ['shift']);
+  await waitFor('Math.abs(document.querySelector(".player video").currentTime - 1) < 0.05', 'Maj + I : retour au point d’entrée');
+  await js('document.querySelector(".player").scrollIntoView({block: "start"}); window.scrollBy(0, -60); true');
+  await shot('18e1-subclip-marqueurs');
+  // Lecture IN → OUT : arrêt sur la dernière image du segment
+  await js('[...document.querySelectorAll(".subclip-editor button")].find(b => b.textContent.includes("Lire IN → OUT")).click(); true');
+  await waitFor('(v => v.paused && v.currentTime > 2.9 && v.currentTime < 3.0)(document.querySelector(".player video"))', 'lecture IN → OUT arrêtée à OUT', 15000);
   await fill('#subclip-title', 'Mire extrait');
-  await js('document.querySelector(".subclip-form").requestSubmit(); true');
-  await waitFor('[...document.querySelectorAll(".subclip-item")].some(i => i.innerText.includes("Mire extrait") && i.innerText.includes("00:00:01:00 → 00:00:03:00"))', 'subclip créé');
+  await js('document.querySelector(".subclip-editor").requestSubmit(); true');
+  await waitFor('[...document.querySelectorAll(".subclip-card")].some(i => i.innerText.includes("Mire extrait") && /00:00:01:00\\s*→\\s*00:00:03:00/.test(i.innerText))', 'subclip créé');
+  assert(await js('document.querySelectorAll(".tl-clips .tl-clip").length === 1'), 'subclip tracé sur la timeline');
   const clipsBefore = await js(`fetch('/assets?q=Mire', ${auth}).then(r => r.json()).then(d => d.total)`);
   assert(clipsBefore === 1, `le subclip ne crée aucun média : ${clipsBefore}`);
   await js('document.querySelector("#h-subclips").scrollIntoView(); true');
   await shot('18e2-subclip-cree');
-  await js('[...document.querySelectorAll(".subclip-item button")].find(b => b.textContent === "Send to").click(); true');
+  await js('[...document.querySelectorAll(".subclip-card button")].find(b => b.textContent === "Send to").click(); true');
   await waitFor('document.activeElement?.id === "send-target"', 'dialogue Send to (subclip)');
   assert(await js('document.querySelector("dialog .notice").innerText.startsWith("Seul le segment 00:00:01:00 → 00:00:03:00")'), 'segment annoncé dans le dialogue');
   const clipName = await js('document.querySelector("#send-filename").value');
