@@ -445,6 +445,8 @@ def run_tty(repo, answers, *args, **env_extra):
         os.chdir(root)
         os.execvpe("bash", ["bash", str(root / "scripts/install.sh"), *args], env)
     out, pending, seen = b"", list(answers), 0
+    # Question des réglages au lancement : « non » (Entrée) si le test ne la prévoit pas.
+    auto_settings = not any(q.startswith("Modifier ces réglages") for q, _ in answers)
     deadline = __import__("time").time() + 120
     while __import__("time").time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.2)
@@ -457,6 +459,9 @@ def run_tty(repo, answers, *args, **env_extra):
                 break
             out += chunk
         text = out.decode("utf-8", "replace")
+        if auto_settings and "Modifier ces réglages ?" in text:
+            auto_settings = False
+            os.write(fd, b"\n")
         if pending and pending[0][0] in text[seen:]:
             seen = text.index(pending[0][0], seen) + len(pending[0][0])
             os.write(fd, (pending.pop(0)[1] + "\n").encode())
@@ -941,3 +946,81 @@ def test_core_services_restart_after_reboot():
     import yaml
     services = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]
     assert {n for n, s in services.items() if s.get("restart") != "unless-stopped"} == set()
+
+
+# --- Réglages de l'application sans éditer .env : options, --set, questions au lancement ---------------------------
+
+def test_settings_options_written_to_env_and_kept(repo, tmp_path):
+    root = repo[0]
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--logs-retention", "14", "--audit-retention", "180",
+            "--jobs-retention", "0", "--metrics-retention", "4w", "--proxy-height", "720", "--set", "PROXY_CRF=26")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(root)
+    assert (env["LOGS_RETENTION_DAYS"], env["AUDIT_RETENTION_DAYS"], env["JOBS_RETENTION_DAYS"]) == ("14", "180", "0")
+    assert (env["PROMETHEUS_RETENTION"], env["PROXY_MAX_HEIGHT"], env["PROXY_CRF"]) == ("4w", "720", "26")
+    assert "réglage AUDIT_RETENTION_DAYS=180 (.env)" in r.stdout
+    again = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"))           # relance : valeurs conservées
+    assert again.returncode == 0 and "réglage " not in again.stdout
+    assert env_of(root)["AUDIT_RETENTION_DAYS"] == "180" and env_of(root)["PROXY_CRF"] == "26"
+
+
+@pytest.mark.parametrize("args,why", [
+    (["--set", "S3_SECRET_KEY=x"], "secret, jamais en argument"),
+    (["--set", "POSTGRES_USER=x"], "valeur interne de l'installation"),
+    (["--set", "FFMPEG_MAX_CONTAINERS=6"], "utiliser l'option --ffmpeg-max"),
+    (["--set", "MAM_INSTALL_LOGS=0"], "choix mémorisé par le script"),
+    (["--set", "NIMPORTE_QUOI=1"], "variable inconnue"),
+    (["--set", "PROXY_CRF=26;rm -rf /"], "valeur limitée"),
+    (["--set", "PROXY_CRF"], "CLÉ=VALEUR attendu"),
+    (["--logs-retention", "0"], "valeur invalide"),
+    (["--audit-retention", "dix"], "valeur invalide"),
+    (["--metrics-retention", "15"], "valeur invalide"),
+])
+def test_settings_refused(repo, args, why):
+    r = run(repo, "--no-start", *args)
+    assert r.returncode != 0 and why in r.stdout + r.stderr, r.stdout + r.stderr
+    assert not (repo[0] / ".env").exists()                                              # refusé avant toute écriture
+
+
+def test_settings_listing(repo):
+    r = run(repo, "--settings")
+    assert r.returncode == 0, r.stdout + r.stderr
+    for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS", "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT",
+              "PROXY_CRF", "SESSION_TTL_SECONDS"):
+        assert k in r.stdout, k
+    for k in ("POSTGRES_PASSWORD", "S3_SECRET_KEY", "MAM_SECRET_KEY", "LAUNCHER_TOKEN", "POSTGRES_USER", "FFMPEG_MAX_CONTAINERS"):
+        assert k not in r.stdout, k
+    assert not (repo[0] / ".env").exists()
+
+
+def test_settings_asked_at_launch(repo, tmp_path):
+    root = repo[0]
+    keys = [("Modifier ces réglages", "o"), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
+            ("AUDIT_RETENTION_DAYS —", ""), ("JOBS_RETENTION_DAYS —", "60"), ("PROMETHEUS_RETENTION —", "4w"),
+            ("PROXY_MAX_HEIGHT —", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
+            ("Confirmer", PW)]
+    r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout
+    assert "valeur invalide" in r.stdout
+    env = env_of(root)
+    assert (env["LOGS_RETENTION_DAYS"], env["JOBS_RETENTION_DAYS"], env["PROMETHEUS_RETENTION"]) == ("21", "60", "4w")
+    assert (env["AUDIT_RETENTION_DAYS"], env["PROXY_MAX_HEIGHT"]) == ("90", "576")      # Entrée : valeur inchangée
+
+
+def test_swarm_settings_go_to_mam_env_and_reach_stack_files(repo, tmp_path):
+    root = repo[0]
+    r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--audit-retention", "120", "--set", "PROXY_CRF=26",
+                  "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    mam_env = (root / "deploy/swarm/mam.env").read_text()
+    assert "\nAUDIT_RETENTION_DAYS=120\n" in mam_env and "\nPROXY_CRF=26\n" in mam_env
+    assert not (root / ".env").exists()
+    # swarm.sh : les lignes simples de mam.env servent aussi aux fichiers de pile (Loki) ; jamais interprétées.
+    with open(root / "deploy/swarm/mam.env", "a") as f:
+        f.write("EVIL=$(touch pwned)\n")
+    out = subprocess.run(["bash", "-c", "source <(sed -n '/^load_env()/,/^}/p' scripts/swarm.sh); images() { :; }; "
+                          "die() { echo \"$*\"; exit 1; }; SWARM_DIR=deploy/swarm; load_env local; "
+                          "echo \"$AUDIT_RETENTION_DAYS ${EVIL:-absent} $API_REPLICAS\""],
+                         cwd=root, capture_output=True, text=True)
+    assert out.stdout.strip() == "120 absent 2", out.stdout + out.stderr
+    assert not (root / "pwned").exists()

@@ -7,6 +7,11 @@ Installation pas à pas sur un serveur : [installation.md](installation.md).
 
 ## Variables d'environnement
 
+**Pour changer une valeur, ne pas éditer `.env`** : relancer `scripts/install.sh` (il propose les réglages courants
+au lancement), ou `scripts/install.sh --set CLÉ=VALEUR` ; liste et valeurs actuelles : `scripts/install.sh
+--settings` ([installation.md](installation.md), « Modifier un réglage sans éditer `.env` »). Les secrets suivent
+leur propre procédure de rotation.
+
 | Variable | Rôle |
 |---|---|
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | initialisation du conteneur PostgreSQL |
@@ -88,8 +93,7 @@ Plus de workers ou de ressources :
 
 ```bash
 docker compose up -d --scale transcoder=3          # 3 conteneurs FFmpeg
-# après avoir modifié FFMPEG_CONCURRENCY, TRANSCODER_CPUS, TRANSCODER_MEMORY… dans .env :
-docker compose up -d transcoder
+# ressources du transcoder : scripts/install.sh --set FFMPEG_CONCURRENCY=2 --set TRANSCODER_CPUS=2 (recrée les services)
 docker compose logs -f indexer transcoder
 ```
 

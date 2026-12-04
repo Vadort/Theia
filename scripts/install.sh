@@ -64,6 +64,18 @@
 #                            reste globale)
 #   --no-build               ne reconstruit pas les images (relance seule)
 #   --no-start               prépare la configuration sans démarrer la pile
+#   --logs-retention JOURS   logs dans Grafana / Loki (défaut 7)
+#   --audit-retention JOURS  journal d'audit, page Activité et Loki (défaut 90 ; 0 : sans limite)
+#   --jobs-retention JOURS   envois Send to et scans de stockage terminés (défaut 30 ; 0 : conservés)
+#   --metrics-retention DURÉE
+#                            métriques Prometheus, ex. 15d ou 4w (défaut 15d)
+#   --proxy-height LIGNES    hauteur maximale des proxys H.264 (défaut 576 : SD ; 720, 1080…)
+#   --set CLÉ=VALEUR         tout autre réglage non secret de .env.example (répétable), ex. --set PROXY_CRF=26 :
+#                            écrit par le script dans .env (Compose) ou deploy/swarm/mam.env (Swarm), sans édition
+#                            à la main. Refusé pour un secret, une variable inconnue ou une variable qui a son option.
+#   --settings               affiche les réglages proposés (valeurs actuelles) et les variables acceptées par --set
+#                            Sans --yes, dans un terminal, le script affiche ces réglages au lancement et propose de
+#                            les modifier (Entrée : valeur inchangée).
 #   -y, --yes                pas de question (exécution automatisée)
 #   --check                  prérequis seulement
 #
@@ -103,6 +115,7 @@ GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT=
 MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
+SETS=() SHOW_SETTINGS=0
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -142,6 +155,13 @@ while [ $# -gt 0 ]; do
     --no-gpu) OPT_GPU=off ;;
     --no-build) BUILD=0 ;;
     --no-start) START=0 ;;
+    --set) need_arg "$@"; SETS+=("$2"); shift ;;
+    --logs-retention) need_arg "$@"; SETS+=("LOGS_RETENTION_DAYS=$2"); shift ;;
+    --audit-retention) need_arg "$@"; SETS+=("AUDIT_RETENTION_DAYS=$2"); shift ;;
+    --jobs-retention) need_arg "$@"; SETS+=("JOBS_RETENTION_DAYS=$2"); shift ;;
+    --metrics-retention) need_arg "$@"; SETS+=("PROMETHEUS_RETENTION=$2"); shift ;;
+    --proxy-height) need_arg "$@"; SETS+=("PROXY_MAX_HEIGHT=$2"); shift ;;
+    --settings) SHOW_SETTINGS=1 ;;
     -y|--yes) YES=1 ;;
     --check) CHECK_ONLY=1 ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -218,6 +238,105 @@ wsh() { wsh_to "$WORKER_OPT" "$@"; }                                            
 [ -z "$MAM_ENV_OPT" ] || [[ "$MAM_ENV_OPT" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || die "--env : nom simple attendu (ex. production)"
 [ -z "$STORAGE_ROOT" ] || [[ "$STORAGE_ROOT" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--storage-root : chemin absolu sans espace ni caractère spécial"
 [ -z "$PUBLIC_HOST" ] || [[ "$PUBLIC_HOST" =~ ^[A-Za-z0-9.-]{1,253}$ ]] || die "--public-host : IP ou nom d'hôte attendu"
+
+# --- Réglages de l'application : options ci-dessus, --set CLÉ=VALEUR, ou questions au lancement ---------------
+# Pour ne pas avoir à éditer .env (Compose) ni deploy/swarm/mam.env (Swarm) : le script y écrit lui-même les valeurs.
+# Catalogue des réglages proposés au lancement : CLÉ|motif accepté|description.
+SETTINGS=(
+  "LOGS_RETENTION_DAYS|^[1-9][0-9]{0,3}$|logs dans Grafana / Loki, en jours"
+  "AUDIT_RETENTION_DAYS|^[0-9]{1,4}$|journal d'audit (page Activité et Loki), en jours ; 0 = sans limite"
+  "JOBS_RETENTION_DAYS|^[0-9]{1,4}$|envois Send to et scans de stockage terminés, en jours ; 0 = conservés"
+  "PROMETHEUS_RETENTION|^[1-9][0-9]{0,4}[dhw]$|métriques Prometheus (ex. 15d, 4w)"
+  "PROXY_MAX_HEIGHT|^[1-9][0-9]{2,3}$|hauteur maximale des proxys en lignes (576 = SD, 720, 1080)"
+)
+# Variables calculées par le script ou réglées par une option dédiée : --set les refuse (la valeur serait écrasée).
+declare -A MANAGED=(
+  [COMPOSE_FILE]=- [COMPOSE_PROJECT_NAME]=- [DATABASE_URL]=- [DOCKER_GID]=- [MAM_HTTP_PORT]=--api-port
+  [MAM_API_BIND]=--api-bind [MAM_API_PORT]=--api-port [CONSOLES_BIND]=--consoles-bind [STORAGE_HOST_ROOT]=--storage-root
+  [MAM_STORAGE_ROOT]=--storage-root [MAM_ENV]=--env [FFMPEG_MAX_CONTAINERS]=--ffmpeg-max [FFMPEG_CONTAINER_CPUS]=--ffmpeg-cpus
+  [FFMPEG_NVENC]=--no-gpu [FFMPEG_OPENCL]=--no-gpu [API_WORKERS]=--api-workers [API_MEMORY]=--api-memory
+  [ES_JAVA_OPTS]=--es-heap [ES_MEMORY]=--es-heap [POSTGRES_MEMORY]=--pg-memory [POSTGRES_SHARED_BUFFERS]=--pg-memory
+  [POSTGRES_EFFECTIVE_CACHE_SIZE]=--pg-memory [MINIO_MEMORY]=--minio-memory [INGEST_BIND]=--ingest-bind
+  [INGEST_PORT_MIN]=--ingest-ports [INGEST_PORT_MAX]=--ingest-ports [INGEST_PUBLIC_HOST]=--public-host
+  [API_DOCS_ENABLED]=--no-swagger [MXL_DOMAIN]=--mxl-domain [GRAFANA_ADMIN_USER]=--grafana-user
+  [API_REPLICAS]=--replicas [INDEXER_REPLICAS]=--worker-replicas [TRANSCODER_REPLICAS]=--worker-replicas [MAM_WORKERS]=--worker
+  # Valeurs internes : les changer après l'installation couperait l'accès aux données (base, médias, index).
+  [POSTGRES_DB]=- [POSTGRES_USER]=- [REDIS_URL]=- [ES_URL]=- [ES_USERNAME]=- [ES_INDEX_ALIAS]=- [S3_ENDPOINT_URL]=-
+  [S3_BUCKET]=- [S3_REGION]=- [FFMPEG_RUNNER]=-
+)
+setting_field() { local s; for s in "${SETTINGS[@]}"; do [ "${s%%|*}" = "$1" ] && { cut -d'|' -f"$2" <<< "$s"; return 0; }; done; return 0; }
+setting_known() { grep -qE "^$1=" .env.example deploy/swarm/mam.env.example 2>/dev/null; }
+setting_secret() { [[ "$1" =~ (PASSWORD|SECRET|TOKEN|_KEY$|ACCESS_KEY) ]] || grep -qE "^$1=change-me" .env.example; }
+check_setting() {   # check_setting CLÉ VALEUR : refuse ce qui ne peut pas être réglé ainsi (message explicite)
+  local k=$1 v=$2 re
+  [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "--set : CLÉ=VALEUR attendu (ex. --set LOGS_RETENTION_DAYS=14), reçu « $k »"
+  [[ "$k" != MAM_INSTALL_* ]] || die "--set $k : choix mémorisé par le script, utiliser l'option correspondante (--help)"
+  if [ -n "${MANAGED[$k]:-}" ]; then
+    [ "${MANAGED[$k]}" = - ] && die "--set $k : valeur interne de l'installation, non modifiable par --set"
+    die "--set $k : utiliser l'option ${MANAGED[$k]}"
+  fi
+  ! setting_secret "$k" || die "--set $k : secret, jamais en argument de commande (docs/installation.md, « Secrets »)"
+  setting_known "$k" || die "--set $k : variable inconnue (réglages proposés et variables acceptées : scripts/install.sh --settings)"
+  [[ "$v" =~ ^[A-Za-z0-9._:/@,+%-]*$ ]] || die "--set $k : valeur limitée aux lettres, chiffres et . _ : / @ , + % -"
+  re=$(setting_field "$k" 2)
+  [ -z "$re" ] || [[ "$v" =~ $re ]] || die "--set $k=$v : valeur invalide ($(setting_field "$k" 3))"
+}
+declare -A SET_VALUES=(); SET_KEYS=()
+for _s in "${SETS[@]}"; do
+  [[ "$_s" == *=* ]] || die "--set : CLÉ=VALEUR attendu, reçu « $_s »"
+  check_setting "${_s%%=*}" "${_s#*=}"
+  [ -n "${SET_VALUES[${_s%%=*}]+x}" ] || SET_KEYS+=("${_s%%=*}")
+  SET_VALUES[${_s%%=*}]=${_s#*=}
+done
+# Valeur actuelle d'un réglage : --set/réponse > fichier de réglages > défaut de .env.example.
+setting_value() {   # setting_value FICHIER CLÉ
+  if [ -n "${SET_VALUES[$2]+x}" ]; then printf '%s' "${SET_VALUES[$2]}"; return; fi
+  local v; v=$( { [ -f "$1" ] && grep -m1 "^$2=" "$1"; } || grep -m1 "^$2=" .env.example || true); printf '%s' "${v#*=}"
+}
+file_set() {   # file_set FICHIER CLÉ VALEUR : remplace ou ajoute (valeur validée en amont)
+  local f=$1 k=$2 v=$3 tmp
+  tmp=$(mktemp "$(dirname "$f")/.set.XXXXXX"); chmod --reference="$f" "$tmp" 2>/dev/null || chmod 600 "$tmp"
+  if grep -q "^$k=" "$f"; then
+    awk -v k="$k" -v v="$v" 'BEGIN{FS=OFS="="} $1==k && !d {print k "=" v; d=1; next} {print}' "$f" >"$tmp"
+  else cat "$f" >"$tmp"; printf '%s=%s\n' "$k" "$v" >>"$tmp"; fi
+  mv "$tmp" "$f"
+}
+# Au lancement (terminal, sans --yes) : réglages courants affichés, modification proposée (Entrée : inchangé).
+ask_settings() {   # ask_settings FICHIER
+  local f=$1 s k re desc cur v
+  { [ "$YES" = 0 ] && [ -t 0 ]; } || return 0
+  info "réglages de l'application (modifiables ici, par --set CLÉ=VALEUR ou les options --*-retention, --proxy-height) :"
+  for s in "${SETTINGS[@]}"; do
+    k=${s%%|*}; printf '  ..      %-22s %-8s %s\n' "$k" "$(setting_value "$f" "$k")" "$(setting_field "$k" 3)"
+  done
+  confirm_soft "Modifier ces réglages ?" || return 0
+  for s in "${SETTINGS[@]}"; do
+    k=${s%%|*}; re=$(setting_field "$k" 2); desc=$(setting_field "$k" 3); cur=$(setting_value "$f" "$k")
+    while :; do
+      read -r -p "  ?     $k — $desc [$cur] : " v; v=${v:-$cur}
+      [[ "$v" =~ $re ]] && break; printf '  ..    valeur invalide, recommencer (Entrée : %s)\n' "$cur"
+    done
+    if [ "$v" != "$cur" ]; then [ -n "${SET_VALUES[$k]+x}" ] || SET_KEYS+=("$k"); SET_VALUES[$k]=$v; fi
+  done
+}
+apply_settings() {   # apply_settings FICHIER : écrit les réglages choisis (--set, options, réponses)
+  local f=$1 k
+  for k in "${SET_KEYS[@]}"; do
+    [ "$(grep -m1 "^$k=" "$f" 2>/dev/null | cut -d= -f2-)" = "${SET_VALUES[$k]}" ] && continue
+    file_set "$f" "$k" "${SET_VALUES[$k]}"; ok "réglage $k=${SET_VALUES[$k]} ($f)"
+  done
+}
+if [ "$SHOW_SETTINGS" = 1 ]; then
+  _f=.env; [ -f "$_f" ] || _f=deploy/swarm/mam.env
+  printf 'Réglages proposés au lancement (valeur actuelle : %s, sinon défaut) :\n' "$([ -f "$_f" ] && echo "$_f" || echo "défauts")"
+  for _s in "${SETTINGS[@]}"; do printf '  %-24s %-8s %s\n' "${_s%%|*}" "$(setting_value "$_f" "${_s%%|*}")" "$(cut -d'|' -f3 <<< "$_s")"; done
+  printf '\nAutres variables acceptées par --set CLÉ=VALEUR (non secrètes, sans option dédiée) :\n'
+  grep -hoE '^[A-Z][A-Z0-9_]*=' .env.example deploy/swarm/mam.env.example | tr -d = | sort -u | while read -r _k; do
+    [ -n "${MANAGED[$_k]:-}" ] || [[ "$_k" == MAM_INSTALL_* ]] || setting_secret "$_k" || [ -n "$(setting_field "$_k" 1)" ] || printf '%s\n' "$_k"
+  done | paste -sd' ' | fold -s -w 110 | sed 's/^/  /'
+  printf '\nSecrets : jamais par argument (docs/installation.md, « Secrets »).\n'
+  exit 0
+fi
 
 # Confirmation qui n'arrête pas l'installation : non interactif sans --yes → « non ».
 confirm_soft() { [ "$YES" = 1 ] && return 0; [ -t 0 ] || return 1; local r; read -r -p "  ?     $1 [o/N] " r; [[ "$r" =~ ^[oOyY] ]]; }
@@ -521,6 +640,8 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   fi
   [ "${ingest:-0}" = 1 ] || die "$ingest nœuds étiquetés ingest : un seul attendu, porteur aussi de media (scripts/swarm.sh unlabel <NŒUD> ingest)"
   [ -f deploy/swarm/mam.env ] || { cp deploy/swarm/mam.env.example deploy/swarm/mam.env; ok "deploy/swarm/mam.env créé (réglages non secrets)"; }
+  ask_settings deploy/swarm/mam.env
+  apply_settings deploy/swarm/mam.env
   # Workers : les ports SRT sont publiés sur le premier worker ; adresse affichée aux émetteurs = la sienne
   # (--public-host l'emporte ; une valeur déjà renseignée dans mam.env est conservée).
   if [ -n "$WORKER_OPT" ] && grep -q '^INGEST_PUBLIC_HOST=$' deploy/swarm/mam.env; then
@@ -748,6 +869,8 @@ FILES+=:docker-compose.override.yml
 env_set COMPOSE_FILE "$FILES"
 ok "projet mam ; interface sur $(env_get MAM_API_BIND):$(env_get MAM_API_PORT) ; environnement $(env_get MAM_ENV) ; FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS) conteneurs"
 ok "fichiers Compose : $FILES"
+ask_settings "$ENV_FILE"
+apply_settings "$ENV_FILE"
 if [ -n "$MXL_SKIPPED" ]; then
   warn "MXL non activé pour cette exécution : $MXL_SKIPPED. Libérer de l'espace puis relancer le script (MXL sera activé), ou --no-mxl pour ne plus le proposer."
   MANUAL+=("MXL : non activé faute d'espace disque ($MXL_SKIPPED).")

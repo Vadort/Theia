@@ -137,7 +137,37 @@ Options (validées ; aucune n'accepte de secret) :
 | `--mxl-domain CHEMIN` | MXL **activé**, `/dev/shm/mxl` | domaine MXL de l'hôte (`MXL_DOMAIN`), ajoute `docker-compose.mxl.yml` et l'image d'ingest MXL (§ 10 bis) |
 | `--no-mxl` | — | sans ingest MXL (image d'ingest standard) |
 | `--with-logs` / `--with-monitoring` / `--with-swagger` / `--with-gpu` | — | réactivent un composant désactivé auparavant |
+| `--logs-retention JOURS` | `7` | logs dans Grafana / Loki (`LOGS_RETENTION_DAYS`) |
+| `--audit-retention JOURS` | `90` | journal d'audit, page Activité et Loki (`AUDIT_RETENTION_DAYS` ; 0 : sans limite) |
+| `--jobs-retention JOURS` | `30` | envois Send to et scans de stockage terminés (`JOBS_RETENTION_DAYS` ; 0 : conservés) |
+| `--metrics-retention DURÉE` | `15d` | métriques Prometheus (`PROMETHEUS_RETENTION`, ex. `4w`) |
+| `--proxy-height LIGNES` | `576` | hauteur maximale des proxys H.264 (`PROXY_MAX_HEIGHT` : 576 SD, 720, 1080) |
+| `--set CLÉ=VALEUR` | — | tout autre réglage non secret (répétable), ex. `--set PROXY_CRF=26` ; liste : `--settings` |
+| `--settings` | — | affiche les réglages proposés (valeurs actuelles) et les variables acceptées par `--set`, sans rien modifier |
 | `--no-build` / `--no-start` | — | sans reconstruction / configuration seule |
+
+### Modifier un réglage sans éditer `.env`
+
+Le script écrit lui-même les réglages : **aucune édition à la main** de `.env` (Compose) ni de
+`deploy/swarm/mam.env` (Swarm) n'est nécessaire.
+
+- **Au lancement** (terminal, sans `--yes`) : il affiche les réglages courants (rétention des logs, du journal
+  d'audit, des jobs et des métriques ; hauteur des proxys) et propose de les modifier, question par question
+  (Entrée : valeur inchangée ; valeur vérifiée, redemandée si invalide).
+- **Par option**, pour une exécution automatisée : `--logs-retention`, `--audit-retention`, `--jobs-retention`,
+  `--metrics-retention`, `--proxy-height`, et `--set CLÉ=VALEUR` pour toute autre variable non secrète de
+  `.env.example` (`scripts/install.sh --settings` en donne la liste et les valeurs actuelles) :
+
+```bash
+scripts/install.sh --yes --no-build --audit-retention 180 --set PROXY_CRF=26
+```
+
+`--set` refuse : un **secret** (mot de passe, clé, jeton : jamais en argument de commande, voir « Secrets ») ; une
+variable qui a **sa propre option** (ex. `FFMPEG_MAX_CONTAINERS` → `--ffmpeg-max`) ; une **valeur interne**
+(`POSTGRES_USER`, `S3_BUCKET`, adresses des services…) dont le changement couperait l'accès aux données ; une
+variable inconnue ; une valeur contenant autre chose que lettres, chiffres et `. _ : / @ , + % -`. Les valeurs
+choisies sont conservées aux exécutions suivantes ; les services concernés sont recréés par le démarrage
+(`docker compose up -d`, ou `docker stack deploy` en Swarm).
 
 Les choix de composants sont mémorisés dans `.env` (`MAM_INSTALL_LOGS`, `MAM_INSTALL_MONITORING`,
 `MAM_INSTALL_SWAGGER`, `MAM_INSTALL_GPU`, `MAM_INSTALL_MXL` : chemin du domaine, `off`, ou vide pour le défaut) :

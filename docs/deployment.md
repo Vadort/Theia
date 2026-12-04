@@ -208,7 +208,9 @@ tous les workers : `scripts/swarm.sh label <MANAGER> media ingest`, `scripts/swa
 
 **Le plus simple** : sur un nœud manager, `scripts/install.sh --swarm` (options `--replicas N`,
 `--worker-replicas N`, `--profile station`, `--api-port`…) enchaîne les étapes ci-dessous pour un déploiement
-`local` (sans TLS) : étiquettes (nœud unique), `mam.env`, réglages du cluster dans `deploy/swarm/local.override.env`,
+`local` (sans TLS) : étiquettes (nœud unique), `mam.env` (réglages de l'application : proposés au lancement, ou
+`--set CLÉ=VALEUR`, `--audit-retention`… ; aussi lus pour les fichiers de pile, ex. rétention de Loki), réglages du
+cluster dans `deploy/swarm/local.override.env`,
 `build`, `secrets` (repris du `.env` d'une installation Compose existante), `deploy local`, `mounter`, `setup`,
 `verify` ; avec `--worker USER@HÔTE`, en plus : cluster, rattachement du worker, copie des images, montage sur le
 worker (« Manager et workers » ci-dessus). Le script le propose aussi de lui-même quand il détecte un cluster Swarm. Production (HTTPS) : étapes

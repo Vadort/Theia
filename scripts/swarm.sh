@@ -66,6 +66,12 @@ load_env() {   # $1 : local | prod
   esac
   [ -f "$file" ] || die "$file absent (copier $file.example)"
   [ -f "$SWARM_DIR/mam.env" ] || die "$SWARM_DIR/mam.env absent (copier mam.env.example)"
+  # Réglages de l'application (mam.env, écrits par scripts/install.sh --set ou ses questions) : aussi disponibles pour
+  # les fichiers de pile (ex. LOGS_RETENTION_DAYS, AUDIT_RETENTION_DAYS pour Loki). Lignes CLÉ=valeur simples
+  # seulement, jamais interprétées ; local.env / production.env et l'override l'emportent.
+  local k v
+  while IFS='=' read -r k v; do export "$k=$v"; done \
+    < <(grep -E '^[A-Z][A-Z0-9_]*=[A-Za-z0-9._:/@,+%-]*$' "$SWARM_DIR/mam.env" || true)
   set -a; . "$file"; set +a
   # Réglages propres à ce cluster (réplicas, capacité, port), écrits par scripts/install.sh --swarm ; non versionné.
   if [ -f "$SWARM_DIR/$1.override.env" ]; then set -a; . "$SWARM_DIR/$1.override.env"; set +a; fi
