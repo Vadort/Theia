@@ -44,6 +44,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
 | `api` | application | `runtime` | 8000/tcp | plusieurs réplicas possibles (sans état) |
 | `indexer` | worker | `media` | — | plusieurs possibles (verrous Redis) |
 | `transcoder` | worker | `media` | — | `--scale transcoder=N` (limite globale de 8 jobs FFmpeg conservée) |
+| `transcoder-extra` (Swarm) | worker | `media` | — | **un par worker FFmpeg sans ingest** (workers 2 à 4) ; même code que `transcoder`, sans les proxys en direct |
 | `ffmpeg-launcher` | service interne | `runtime` | — | **un par hôte Docker** |
 | conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 8 au plus |
 | `search-sync` | worker | `runtime` | — | plusieurs possibles |
@@ -212,6 +213,10 @@ file Redis ──▶ transcoder ──(HTTP + LAUNCHER_TOKEN)──▶ ffmpeg-la
 
 - **File d'attente** : un fil ne prend une tâche **qu'après avoir obtenu une place**. Les jobs excédentaires
   restent `pending` et démarrent dès qu'une place se libère.
+- **Plusieurs workers (Swarm)** : chaque nœud FFmpeg a son transcoder (`transcoder` sur le nœud d'ingest,
+  `transcoder-extra` sur les autres) et son lanceur, joint par un socket Unix local (`LAUNCHER_URL=unix://…`).
+  Une place est prise à la fois dans la limite du cluster (8 au plus) et dans celle du nœud (`MAM_NODE`) ; seul
+  le transcoder du nœud d'ingest suit les proxys en direct (`TRANSCODER_LIVE`).
 - **Limites** : vignettes, durée maximale `FFMPEG_TIMEOUT_SECONDS`. Proxys et pivots n'ont pas de durée fixe :
   arrêt si FFmpeg ne progresse plus (`FFMPEG_IDLE_TIMEOUT_SECONDS`) ou au plafond `FFMPEG_MAX_JOB_SECONDS`.
   Espace disque contrôlé avant de lancer (`PROXY_MIN_FREE_BYTES`, `PIVOT_MIN_FREE_BYTES`).
