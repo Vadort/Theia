@@ -1,7 +1,7 @@
 # Logs consultables dans Grafana (surcouche de stack.yml, avec stack.monitoring.yml) : Grafana Alloy sur CHAQUE nœud
 # (mode global) collecte les logs des conteneurs de la pile « mam » et des conteneurs FFmpeg dédiés, et les envoie à
 # Loki ; Grafana les affiche (source « Logs Theia (Loki) », tableau de bord « Theia — Logs »).
-# Aucun secret ; Loki n'est publié sur aucun port (réseau backend seulement). Rétention : LOGS_RETENTION_DAYS (7).
+# Aucun secret ; Loki n'est publié sur aucun port (réseau backend seulement). Rétention : LOGS_RETENTION_DAYS (7) ; audit : AUDIT_RETENTION_DAYS (90).
 # Loki stocke sur un volume local : contrainte de placement sur un nœud fixe (MAM_LOKI_NODE, défaut : un manager).
 
 services:
@@ -10,6 +10,7 @@ services:
     command: [-config.file=/etc/loki/loki.yml, -config.expand-env=true]
     environment:
       LOGS_RETENTION_DAYS: ${LOGS_RETENTION_DAYS:-7}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-90}
     configs:
       - {source: loki, target: /etc/loki/loki.yml, mode: 0444}
     volumes: [lokidata:/loki]

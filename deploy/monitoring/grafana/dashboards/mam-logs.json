@@ -285,6 +285,44 @@
         "w": 24,
         "h": 18
       }
+    },
+    {
+      "type": "logs",
+      "title": "Journal d'audit",
+      "description": "Connexions, changements de droits, dépôts, suppressions et refus d'accès (label category=\"audit\"), conservés AUDIT_RETENTION_DAYS jours (90 par défaut) au lieu de LOGS_RETENTION_DAYS ; filtres service, environnement et texte appliqué. Même journal que la page Activité de Theia. Ex. dans Explore : {category=\"audit\"} | json | outcome=\"denied\".",
+      "datasource": {
+        "type": "loki",
+        "uid": "mam-loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "mam-loki"
+          },
+          "expr": "{category=\"audit\", service=~\"$service\", environment=~\"$environment\"} |~ \"(?i)$search\"",
+          "queryType": "range",
+          "legendFormat": ""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "prettifyLogMessage": false
+      },
+      "id": 5,
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 24,
+        "h": 10
+      }
     }
   ],
   "templating": {

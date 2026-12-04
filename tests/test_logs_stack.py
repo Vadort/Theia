@@ -60,6 +60,11 @@ def test_loki_retention_and_storage():
     cfg = yaml.safe_load(LOKI.read_text())
     assert cfg["auth_enabled"] is False                       # réseau interne seulement (aucun port publié)
     assert cfg["limits_config"]["retention_period"] == "${LOGS_RETENTION_DAYS:-7}d"
+    # Journal d'audit : rétention propre (label category="audit" posé par Alloy), même durée qu'en base.
+    assert cfg["limits_config"]["retention_stream"] == [
+        {"selector": '{category="audit"}', "priority": 1, "period": "${AUDIT_RETENTION_DAYS:-90}d"}]
+    for f in ("docker-compose.logs.yml", "deploy/swarm/stack.logs.yml"):
+        assert _compose(f)["services"]["loki"]["environment"]["AUDIT_RETENTION_DAYS"] == "${AUDIT_RETENTION_DAYS:-90}"
     assert cfg["compactor"]["retention_enabled"] is True and cfg["limits_config"]["allow_structured_metadata"] is True
     assert cfg["schema_config"]["configs"][0]["schema"] == "v13" and cfg["analytics"]["reporting_enabled"] is False
     logs = _compose("docker-compose.logs.yml")["services"]["loki"]
@@ -76,6 +81,7 @@ def test_alloy_scope_labels_and_target():
     # Aucune donnée à forte cardinalité en label (identifiants en métadonnées structurées).
     labels = set(re.findall(r'target_label\s*=\s*"([a-z_]+)"', text))
     assert labels == {"service", "stream"}, labels
+    assert re.search(r'stage\.static_labels\s*\{\s*values\s*=\s*\{category = "audit"\}', text)   # une seule valeur
 
 
 def test_alloy_matches_theia_json_log_lines():
@@ -89,7 +95,7 @@ def test_alloy_matches_theia_json_log_lines():
 
 def test_env_example_lists_logs_variables():
     text = (ROOT / ".env.example").read_text()
-    for var in ("LOGS_RETENTION_DAYS", "LOKI_MEMORY", "ALLOY_MEMORY"):
+    for var in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "LOKI_MEMORY", "ALLOY_MEMORY"):
         assert f"\n{var}=" in text
     for gone in ("KIBANA_SYSTEM_PASSWORD", "FILEBEAT_PASSWORD", "KIBANA_USER_PASSWORD", "GRAFANA_ES_PASSWORD", "KIBANA_PUBLIC_URL"):
         assert gone not in text
@@ -146,8 +152,11 @@ def test_pipeline_end_to_end_with_real_loki_and_alloy():
         time.sleep(12)
         api_line = json.dumps({"ts": "2026-11-30T20:00:00.000+00:00", "level": "error", "service": "api", "message": "boom",
                                "trace_id": f"trace{tag}", "request_id": "r1", "event": "test_event"})
+        audit_line = json.dumps({"ts": "2026-11-30T20:00:01.000+00:00", "level": "info", "service": "api", "message": "login",
+                                 "event": "audit", "action": "login", "outcome": "success"})
         start(f"lt-api-{tag}", "--label", "com.docker.compose.project=mam", "--label", "com.docker.compose.service=api",
-              "alpine:latest", "sh", "-c", f"echo '{api_line}'; echo '{{\"ts\": \"x\", \"level\": \"info\", \"message\": \"ok\"}}'; sleep 40")
+              "alpine:latest", "sh", "-c", f"echo '{api_line}'; echo '{{\"ts\": \"x\", \"level\": \"info\", \"message\": \"ok\"}}'; "
+              f"echo '{audit_line}'; sleep 40")
         start(f"lt-job-{tag}", "--label", "com.docker.compose.project=mam", "--label", "com.docker.compose.service=transcoder",
               "--label", "mam.ffmpeg-job=job42", "alpine:latest", "sh", "-c", "echo frame=1; echo out_time_ms=2; echo 'Error opening input' >&2; sleep 40")
         start(f"lt-prom-{tag}", "--label", "com.docker.stack.namespace=mam", "--label", "com.docker.swarm.service.name=mam_prometheus",
@@ -160,7 +169,9 @@ def test_pipeline_end_to_end_with_real_loki_and_alloy():
         errors = query('{service="api", level="error"}')
         assert len(errors) == 1 and errors[0]["stream"]["environment"] == "test" and errors[0]["stream"]["stream"] == "stdout"
         assert query(f'{{service="api"}} | trace_id="trace{tag}"'), "trace_id non filtrable (métadonnée structurée)"
-        assert sum(len(r["values"]) for r in query('{service="api", level="info"}')) == 1
+        assert sum(len(r["values"]) for r in query('{service="api", level="info"}')) == 2
+        audit = query('{category="audit"}')                                         # rétention propre dans Loki
+        assert [json.loads(v[1])["action"] for r in audit for v in r["values"]] == ["login"] and audit[0]["stream"]["service"] == "api"
         job = query('{service="ffmpeg-job"}')
         assert [v[1] for r in job for v in r["values"]] == ["Error opening input"] and job[0]["stream"]["level"] == "error"
         prom = query('{service="prometheus"}')

@@ -1,7 +1,8 @@
 # Loki : stockage et requêtes des logs de Theia (un seul processus, stockage sur volume). Même fichier pour Docker
 # Compose et Docker Swarm. Consultation dans Grafana (source « Logs Theia », uid mam-loki) ; Loki n'est publié sur
 # aucun port de l'hôte : seuls Alloy (écriture) et Grafana (lecture) le joignent par le réseau interne.
-# Variables développées au démarrage (-config.expand-env=true) : LOGS_RETENTION_DAYS (défaut 7).
+# Variables développées au démarrage (-config.expand-env=true) : LOGS_RETENTION_DAYS (défaut 7), AUDIT_RETENTION_DAYS
+# (journal d'audit, label category="audit" posé par Alloy ; défaut 90).
 auth_enabled: false            # un seul locataire, réseau interne uniquement (aucun port publié)
 
 server:
@@ -31,6 +32,10 @@ schema_config:
 
 limits_config:
   retention_period: ${LOGS_RETENTION_DAYS:-7}d    # supprimés par le compacteur au-delà
+  retention_stream:                                # journal d'audit : rétention propre (sécurité, page Activité)
+    - selector: '{category="audit"}'
+      priority: 1
+      period: ${AUDIT_RETENTION_DAYS:-90}d
   allow_structured_metadata: true                  # trace_id, request_id, logger, event (hors labels)
   volume_enabled: true
   reject_old_samples: true

@@ -220,8 +220,13 @@ function renderAudit(api, section, signal) {
   action.addEventListener('change', () => load(true));
   outcome.addEventListener('change', () => load(true));
   more.addEventListener('click', () => load(false));
+  const kept = h('span', {});
+  api.auditRetention().then((r) => {
+    kept.textContent = r.days > 0 ? ` Conservé ${r.days} jours (ici et dans les logs Grafana / Loki), puis supprimé automatiquement.`
+      : ' Conservé sans limite de durée.';
+  }).catch(() => {});
   replace(section, h('h2', { id: 'h-audit' }, 'Journal d’audit'),
-    h('p', { class: 'help' }, 'Réservé aux administrateurs. Les identifiants sont abrégés ; aucun secret n’est jamais enregistré.'),
+    h('p', { class: 'help' }, 'Réservé aux administrateurs. Les identifiants sont abrégés ; aucun secret n’est jamais enregistré.', kept),
     h('div', { class: 'inline-form' }, field({ label: 'Action', input: action }), field({ label: 'Résultat', input: outcome })),
     body, h('div', { class: 'actions' }, more));
   load(true);

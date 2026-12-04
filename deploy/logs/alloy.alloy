@@ -92,6 +92,16 @@ loki.process "theia" {
     }
   }
 
+  // Journal d'audit (lignes JSON event=audit : connexions, droits, dépôts, suppressions, refus) : label
+  // category="audit" (une seule valeur), pour lui donner sa propre rétention dans Loki (AUDIT_RETENTION_DAYS, 90 j).
+  // Grafana : {category="audit"} | json.
+  stage.match {
+    selector = "{service=~\".+\"} |= \"\\\"event\\\": \\\"audit\\\"\""
+    stage.static_labels {
+      values = {category = "audit"}
+    }
+  }
+
   // Niveau des logs d'infrastructure (la dernière forme reconnue l'emporte) : PostgreSQL (ERROR:, FATAL:…), cAdvisor
   // (glog I/W/E/F), alembic et uvicorn (INFO:), logfmt (Prometheus, Alertmanager, exporters, Loki : level=…), JSON
   // (Elasticsearch, Grafana, Jaeger : "level": …). Valeurs limitées à une liste fermée (peu de séries).

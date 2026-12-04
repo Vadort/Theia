@@ -648,11 +648,15 @@ class Recorder:
             action = "mxl_domain_applied" if path else "mxl_domain_apply_failed"
             (log.info if path else log.warning)(f"MXL : domaine « {rel or '(racine)'} » {'appliqué' if path else 'non appliqué'}",
                                                 extra={"event": action, "domain": rel, "reason": why})
+            # Journal d'audit : ligne de log event=audit (Loki, label category="audit") + ligne audit_events en base.
+            outcome, target = ("success" if path else "denied"), (rel or "racine")[:64]
+            log.info(action, extra={"event": "audit", "action": action, "outcome": outcome, "target_type": "mxl_domain",
+                                    "target_id": target, **({"reason": why} if why else {})})
             try:
                 with self.session() as db:
                     from mam.models import AuditEvent
-                    db.add(AuditEvent(action=action, outcome="success" if path else "denied", target_type="mxl_domain",
-                                      target_id=(rel or "racine")[:64], details={"error": why} if why else None))
+                    db.add(AuditEvent(action=action, outcome=outcome, target_type="mxl_domain",
+                                      target_id=target, details={"error": why} if why else None))
                     db.commit()
             except Exception:
                 log.warning("MXL : audit de l'application du domaine non écrit", extra={"event": "mxl_audit_failed"})

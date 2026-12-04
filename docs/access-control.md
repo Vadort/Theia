@@ -86,6 +86,13 @@ Noms : 1 à 255 caractères, espaces réduits, sans `/`, `\`, `.`, `..` ni carac
 | `GET /folders/{id}/grants`, `PUT`/`DELETE /folders/{id}/grants/{user_id}` | `admin` (session) |
 | `GET /folders/{id}/group-grants`, `PUT`/`DELETE /folders/{id}/group-grants/{group_id}` | `admin` sur le dossier (session) ; même corps que les grants (`level` ou `role`) |
 | `GET /audit?action=&outcome=&actor_user_id=&target_id=&before_id=&limit=` | administrateur (session) |
+| `GET /audit/retention` → `{"days": 90}` | droit `audit.view` ; durée de conservation du journal (`AUDIT_RETENTION_DAYS`, 0 : sans limite) |
+
+**Conservation du journal d'audit** : chaque événement est écrit **en base** (page Activité, `GET /audit`) et **en log**
+JSON (`event=audit`), collecté par Alloy dans **Loki** avec le label `category="audit"` (Grafana : tableau de bord
+« Theia — Logs », panneau « Journal d'audit », ou `{category="audit"} | json`). Les deux copies sont conservées
+`AUDIT_RETENTION_DAYS` jours (**90** par défaut ; les autres logs : `LOGS_RETENTION_DAYS`, 7) puis supprimées
+automatiquement : en base par l'indexer (une fois par heure), dans Loki par son compacteur.
 
 Déplacer un dossier n'est pas encore possible : il faudrait recalculer les chemins de tout le sous-arbre.
 

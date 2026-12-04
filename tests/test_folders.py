@@ -257,6 +257,8 @@ def test_audit_persisted_and_admin_only(ctx, tree):
     page = client.get("/audit", headers=admin, params={"limit": 2}).json()
     older = client.get("/audit", headers=admin, params={"before_id": page[-1]["id"]}).json()
     assert all(e["id"] < page[-1]["id"] for e in older)
+    assert client.get("/audit/retention", headers=alice).status_code == 403
+    assert client.get("/audit/retention", headers=admin).json() == {"days": 90}     # AUDIT_RETENTION_DAYS par défaut
     with Session() as s:
         dump = json.dumps([e.details for e in s.scalars(select(AuditEvent))]) + str(
             [(e.action, e.ip) for e in s.scalars(select(AuditEvent))])

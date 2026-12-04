@@ -272,7 +272,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `LAUNCHER_TOKEN` | transcoder ↔ ffmpeg-launcher (obligatoire) |
 | `MOUNTER_TOKEN` | api ↔ storage-mounter (obligatoire) |
 | `MAM_SECRET_KEY` | chiffrement des secrets saisis dans l'interface (mot de passe du compte de service AD/LDAP) ; jamais en base ; la perdre impose de ressaisir ces secrets |
-| `LOGS_RETENTION_DAYS`, `LOKI_MEMORY`, `ALLOY_MEMORY` | logs (sauf `--no-logs`) : rétention (7 j), mémoire ; aucun secret |
+| `LOGS_RETENTION_DAYS`, `AUDIT_RETENTION_DAYS`, `LOKI_MEMORY`, `ALLOY_MEMORY` | logs (sauf `--no-logs`) : rétention (7 j ; journal d'audit 90 j, aussi en base), mémoire ; aucun secret |
 | `GRAFANA_ADMIN_USER` (le mot de passe est dans `secrets/grafana_admin_password`, pas dans `.env`), `ES_MONITOR_PASSWORD`, `PG_MONITOR_PASSWORD` | supervision |
 
 **Réglages courants** :

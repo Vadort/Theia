@@ -210,6 +210,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     setGrant: (folderId, userId, role) => request('PUT', `/folders/${folderId}/grants/${userId}`, { json: { role } }),
     removeGrant: (folderId, userId) => request('DELETE', `/folders/${folderId}/grants/${userId}`),
     audit: (query) => request('GET', '/audit', { query }),
+    auditRetention: () => request('GET', '/audit/retention'),
     searchAssets: (query, signal) => request('GET', '/assets', { query, signal }),
     asset: (id, signal) => request('GET', `/assets/${id}`, { signal }),
     retryAsset: (id) => request('POST', `/assets/${id}/retry`),

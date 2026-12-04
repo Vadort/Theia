@@ -341,7 +341,7 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
   chaque tableau) ; Prometheus découvre chaque réplica ; cAdvisor et node-exporter sur chaque nœud ; liens vers
   les logs (Loki) et les traces (Jaeger, consultées dans Grafana). Notifications : `MAM_ALERTMANAGER_CONFIG`
   (fichier hors dépôt) ; seuils : `MAM_RULES_THRESHOLDS`.
-- **Logs** (`stack.logs.yml`) : Alloy sur chaque nœud → Loki (rétention `LOGS_RETENTION_DAYS`, volume local du
+- **Logs** (`stack.logs.yml`) : Alloy sur chaque nœud → Loki (rétention `LOGS_RETENTION_DAYS`, audit `AUDIT_RETENTION_DAYS`, volume local du
   nœud `MAM_LOKI_NODE`) ; conteneurs de la pile et conteneurs FFmpeg ; label `service` = nom du service sans le
   préfixe `mam_`, label `node` = nœud. Consultation : Grafana, tableau de bord « Theia — Logs ». Aucun secret.
   Anciens secrets Kibana/Filebeat (`mam_kibana_*`, `mam_filebeat_password`, `mam_grafana_es_password`) : inutilisés,

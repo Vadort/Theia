@@ -387,6 +387,13 @@ def remove_group_grant(folder_id: uuid.UUID, group_id: uuid.UUID,
 
 # --- Audit -----------------------------------------------------------------------------------
 
+@router.get("/audit/retention")
+def audit_retention(_: Annotated[Principal, Depends(require_capability("audit.view"))]) -> dict:
+    """Durée de conservation du journal d'audit (AUDIT_RETENTION_DAYS ; 0 : sans limite), en base et dans Loki."""
+    from mam.config import get_settings
+    return {"days": get_settings().audit_retention_days}
+
+
 @router.get("/audit", response_model=list[AuditOut])
 def list_audit(_: Annotated[Principal, Depends(require_capability("audit.view"))], db: Annotated[Session, Depends(get_db)],
                action: str | None = None, outcome: str | None = None, actor_user_id: uuid.UUID | None = None,

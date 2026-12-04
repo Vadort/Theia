@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from mam import retention
 from mam.db import Base
-from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus, Folder, SendJob, Storage, StorageScan
+from mam.models import AuditEvent, Asset, Derivative, DerivativeKind, DerivativeStatus, Folder, SendJob, Storage, StorageScan
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 OLD = NOW - timedelta(days=45)
@@ -66,7 +66,7 @@ def test_old_finished_jobs_are_deleted_recent_and_active_kept(Session):
         keep_scans = {old_running_scan.id, recent_scan.id}
 
     with Session() as s:
-        assert retention.purge(s, 30, now=NOW) == {"send_jobs": 2, "storage_scans": 3}
+        assert retention.purge(s, 30, now=NOW) == {"send_jobs": 2, "storage_scans": 3, "audit_events": 0}
         assert {j.id for j in s.scalars(select(SendJob))} == keep
         assert {x.id for x in s.scalars(select(StorageScan))} == keep_scans
     del old_done, old_failed, old_scans
@@ -95,7 +95,7 @@ def test_derivatives_are_never_purged_and_zero_disables(Session):
         s.commit()
 
     with Session() as s:
-        assert retention.purge(s, 0, now=NOW) == {"send_jobs": 0, "storage_scans": 0}     # 0 : désactivée
+        assert retention.purge(s, 0, now=NOW) == {"send_jobs": 0, "storage_scans": 0, "audit_events": 0}  # 0 : désactivée
         assert s.scalar(select(func.count()).select_from(SendJob)) == 1
         retention.purge(s, 30, now=NOW)
         assert s.scalar(select(func.count()).select_from(SendJob)) == 0
@@ -104,7 +104,7 @@ def test_derivatives_are_never_purged_and_zero_disables(Session):
 
 def test_periodic_purge_runs_once_across_replicas(Session, monkeypatch):
     calls = []
-    monkeypatch.setattr(retention, "purge", lambda db, days: calls.append(days) or {"send_jobs": 0, "storage_scans": 0})
+    monkeypatch.setattr(retention, "purge", lambda db, days, audit_days=0: calls.append((days, audit_days)) or {})
     r = fakeredis.FakeRedis()
     stop = threading.Event()
     waits = []
@@ -114,10 +114,23 @@ def test_periodic_purge_runs_once_across_replicas(Session, monkeypatch):
             waits.append(timeout)
             return len(waits) > 1
 
-    t1 = retention.run_periodically(Session, r, 30, FastStop())
+    t1 = retention.run_periodically(Session, r, 30, FastStop(), audit_days=90)
     t1.join(2)
     waits.clear()
-    t2 = retention.run_periodically(Session, r, 30, FastStop())        # second réplica : verrou pris
+    t2 = retention.run_periodically(Session, r, 30, FastStop(), audit_days=90)   # second réplica : verrou pris
     t2.join(2)
-    assert calls == [30]
-    assert retention.run_periodically(Session, r, 0, stop) is None     # désactivée : aucun fil
+    assert calls == [(30, 90)]
+    assert retention.run_periodically(Session, r, 0, stop) is None     # tout désactivé : aucun fil
+    assert retention.run_periodically(Session, fakeredis.FakeRedis(), 0, FastStop(), audit_days=90) is not None
+
+
+def test_audit_events_older_than_retention_are_deleted(Session):
+    with Session() as s:
+        s.add_all([AuditEvent(action="login", outcome="success", created_at=NOW - timedelta(days=120)),
+                   AuditEvent(action="login_failed", outcome="denied", created_at=NOW - timedelta(days=91)),
+                   AuditEvent(action="grant_set", outcome="success", created_at=NOW - timedelta(days=89))])
+        s.commit()
+    with Session() as s:
+        assert retention.purge(s, 0, now=NOW, audit_days=0)["audit_events"] == 0       # 0 : audit conservé
+        assert retention.purge(s, 30, now=NOW, audit_days=90)["audit_events"] == 2
+        assert [e.action for e in s.scalars(select(AuditEvent))] == ["grant_set"]

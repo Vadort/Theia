@@ -171,7 +171,7 @@ les workers.
 | Surveillance (watch folder) | scans périodiques par stockage surveillé (60 s minimum) ; fichier indexé seulement si sa taille et sa date sont **stables** entre deux observations (`STORAGE_STABLE_SECONDS`) ; scan de réconciliation après une reconnexion |
 | Annuaire AD/LDAP | fil `ldap-sync` : synchronisation des comptes depuis AD/LDAP si elle est activée dans l'interface (une fois par jour par défaut, ou à la demande) ; verrou Redis : une seule à la fois ; exécutions interrompues reprises sans doublon (README, « Annuaire AD/LDAP ») |
 | Rattrapage (reconcile) | toutes les `RECONCILE_INTERVAL_SECONDS` : remet en file les assets et dérivés restés `pending` ou `processing` trop longtemps (worker arrêté, tâche perdue). Verrou Redis : une seule exécution à la fois |
-| Purge des anciens jobs | une fois par heure : supprime les envois Send to et les scans de stockage **terminés** depuis plus de `JOBS_RETENTION_DAYS` jours (30 par défaut ; le dernier scan de chaque stockage est gardé). Jamais : jobs en cours, dérivés (vignette, proxy, pivot), journal d'audit. Verrou Redis : un seul réplica à la fois |
+| Purge des anciens jobs | une fois par heure : supprime les envois Send to et les scans de stockage **terminés** depuis plus de `JOBS_RETENTION_DAYS` jours (30 par défaut ; le dernier scan de chaque stockage est gardé). Journal d'audit : au-delà de `AUDIT_RETENTION_DAYS` jours (90). Jamais : jobs en cours, dérivés (vignette, proxy, pivot). Verrou Redis : un seul réplica à la fois |
 
 **Sécurité** : ffprobe est lancé avec une liste d'arguments (sans shell), une liste blanche de protocoles et un
 délai maximal (`FFPROBE_TIMEOUT_SECONDS`). Les stockages sont montés **en lecture seule** pour l'indexer : il ne
@@ -405,7 +405,7 @@ Fichier `docker-compose.logs.yml` (installé par défaut).
 - **Alloy** : collecte les logs des conteneurs du projet (et d'eux seuls) par l'API Docker, en déduit les labels
   `service`, `level`, `stream`, `environment` (niveaux uniformes) et les métadonnées `trace_id`, `request_id`,
   `logger`, `event`, puis les envoie à Loki. Il tourne en root et lit le socket Docker en lecture seule.
-- **Loki** : stocke les logs (volume `lokidata`), les supprime après `LOGS_RETENTION_DAYS` jours (compacteur).
+- **Loki** : stocke les logs (volume `lokidata`), les supprime après `LOGS_RETENTION_DAYS` jours (compacteur) ; journal d'audit (`category="audit"`) après `AUDIT_RETENTION_DAYS` jours (90).
   Publié sur aucun port, sans compte ni secret : seuls Alloy et Grafana le joignent par le réseau interne.
 - **Consultation** : dans Grafana (connexion obligatoire), tableau de bord « Theia — Logs » (filtres service,
   niveau, environnement, texte et période ; volume par niveau ; erreurs par service) et menu Explore (LogQL).

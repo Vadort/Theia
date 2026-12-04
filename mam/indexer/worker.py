@@ -202,9 +202,9 @@ def main() -> None:
     stop = threading.Event()
     # Rattrapage depuis PostgreSQL : l'indexer est toujours déployé, il porte cette tâche de fond.
     run_periodically(get_session, queue, settings.reconcile_interval_seconds, settings.reconcile_stale_seconds, stop)
-    # Purge des envois Send to et scans de stockage terminés de plus de JOBS_RETENTION_DAYS jours.
+    # Purge des envois Send to et scans terminés (JOBS_RETENTION_DAYS) et du journal d'audit (AUDIT_RETENTION_DAYS).
     from mam.retention import run_periodically as purge_periodically
-    purge_periodically(get_session, queue.r, settings.jobs_retention_days, stop)
+    purge_periodically(get_session, queue.r, settings.jobs_retention_days, stop, audit_days=settings.audit_retention_days)
     # Indexation en place et réconciliation des stockages SMB/NFS (scans manuels et périodiques).
     from mam.storages.scanner import Scanner
     threading.Thread(target=Scanner(get_session, queue).run_forever, args=(stop,), name="storage-scanner", daemon=True).start()

@@ -879,6 +879,11 @@ def logs() -> dict:
                        "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False}}}, 8, 8)
     b.add(logs_panel("Logs", sel, "Lignes correspondant aux filtres, les plus récentes en premier (1 000 au plus ; "
                      "réduire la période ou préciser les filtres pour remonter plus loin)."), 24, 18)
+    b.add(logs_panel("Journal d'audit", '{category="audit", service=~"$service", environment=~"$environment"} |~ "(?i)$search"',
+                     "Connexions, changements de droits, dépôts, suppressions et refus d'accès (label category=\"audit\"), "
+                     "conservés AUDIT_RETENTION_DAYS jours (90 par défaut) au lieu de LOGS_RETENTION_DAYS ; filtres service, environnement et texte "
+                     "appliqué. Même journal que la page Activité de Theia. Ex. dans Explore : "
+                     "{category=\"audit\"} | json | outcome=\"denied\"."), 24, 10)
     board = b.build()
     loki_var = lambda name, label, all_value: {                                          # noqa: E731
         "name": name, "label": label, "type": "query", "datasource": LOGS, "refresh": 2, "sort": 1,
