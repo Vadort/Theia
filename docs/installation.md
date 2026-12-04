@@ -257,8 +257,10 @@ Restreindre la console MinIO dans un override, comme le fait le script.
 | `secrets/grafana_admin_password` | **non** (dossier 700) | mot de passe administrateur Grafana (saisi à l'installation), lu par Grafana via `GF_SECURITY_ADMIN_PASSWORD__FILE` |
 | `COMPOSE_FILE` (dans `.env`) | — | liste des fichiers chargés par chaque `docker compose …`, séparés par `:` |
 
-Après une modification de `.env`, recréer les services concernés : `docker compose up -d <service>`. Un simple
-`restart` ne relit pas `.env`.
+Pour changer un réglage, passer par le script plutôt qu'éditer `.env` : `scripts/install.sh --set CLÉ=VALEUR` (ou les
+questions au lancement, voir « Modifier un réglage sans éditer `.env` ») ; il recrée lui-même les services. Si `.env` a
+malgré tout été modifié à la main (secrets, par exemple), recréer les services concernés : `docker compose up -d
+<service>`. Un simple `restart` ne relit pas `.env`.
 
 ### 4.2 Ports
 
@@ -305,7 +307,8 @@ La liste complète, commentée, est dans `.env.example`.
 | `LOGS_RETENTION_DAYS`, `AUDIT_RETENTION_DAYS`, `LOKI_MEMORY`, `ALLOY_MEMORY` | logs (sauf `--no-logs`) : rétention (7 j ; journal d'audit 90 j, aussi en base), mémoire ; aucun secret |
 | `GRAFANA_ADMIN_USER` (le mot de passe est dans `secrets/grafana_admin_password`, pas dans `.env`), `ES_MONITOR_PASSWORD`, `PG_MONITOR_PASSWORD` | supervision |
 
-**Réglages courants** :
+**Réglages courants** (à changer par `scripts/install.sh --set CLÉ=VALEUR` ou l'option indiquée ; valeurs actuelles :
+`scripts/install.sh --settings`) :
 
 | Variable | Défaut | Rôle |
 |---|---|---|

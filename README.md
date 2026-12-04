@@ -45,7 +45,8 @@ et des traitements FFmpeg isolés.
 ```bash
 git clone https://github.com/Vadort/Theia.git /opt/mam && cd /opt/mam
 scripts/install.sh --check     # vérifie les prérequis, ne modifie rien
-scripts/install.sh             # installe et démarre la pile complète
+scripts/install.sh             # installe et démarre la pile complète (propose les réglages au lancement)
+scripts/install.sh --settings  # réglages actuels ; les changer : --set CLÉ=VALEUR, --audit-retention 180…
 ```
 
 Ouvrez ensuite `http://IP_DU_SERVEUR:8000/`. Au premier démarrage, une page de configuration permet de créer le
