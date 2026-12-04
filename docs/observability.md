@@ -47,7 +47,7 @@ En local, `LOG_FORMAT=text` donne un format lisible. Aucun secret ni URL signée
 |---|---|
 | **Prometheus** | métriques `mam_*` de l'API, de l'indexer, du transcoder, de search-sync et de l'ingest (`METRICS_PORT=9100`, jamais publié) ; règles d'alerte ; rétention `PROMETHEUS_RETENTION` (15 j) et `PROMETHEUS_RETENTION_SIZE` (2 Go) |
 | **cAdvisor** (≥ 0.54, nécessaire avec le stockage containerd de Docker 29) | CPU, mémoire, limites, réseau, E/S et OOM de chaque conteneur du projet `mam` et des conteneurs FFmpeg dédiés (`pod="ffmpeg-job"`) |
-| **node-exporter** | CPU, mémoire et disques de l'hôte |
+| **node-exporter** | CPU, mémoire et disques de chaque hôte ; séries et alertes de disque nommées par nœud (`nodename` : nom d'hôte du nœud en Swarm, `hote-mam` en Compose), jamais par l'adresse interne de l'exporter (`10.0.x.y:9100` en Swarm) |
 | exporters **Redis**, **Elasticsearch**, **PostgreSQL** ; métriques **MinIO** | dépendances, avec des comptes en lecture ou supervision seule (`mam-es-monitor`, `mam_monitor` membre de `pg_monitor`) |
 | **Alertmanager** | aucune notification par défaut : les alertes s'affichent dans Grafana |
 | **Jaeger** | traces OpenTelemetry (`OTEL_SAMPLE_RATIO`, 20 % par défaut), consultées dans Grafana |

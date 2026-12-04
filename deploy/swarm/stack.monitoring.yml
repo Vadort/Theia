@@ -82,6 +82,7 @@ services:
 
   node-exporter:
     image: prom/node-exporter:v1.10.2
+    hostname: "{{.Node.Hostname}}"   # node_uname_info{nodename} = nom du nœud : séries nommées par nœud dans Grafana
     command: [--path.rootfs=/host, "--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)"]
     volumes: ["/:/host:ro,rslave"]
     networks: [backend]

@@ -280,28 +280,28 @@ groups:
       logs: '{service="{{ $labels.pod }}"}'
       runbook: docs/observability.md#supervision-alertes
   - alert: MamHostDiskFilling
-    expr: "node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}\n  / node_filesystem_size_bytes{fstype!~\"\
-      tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}\n  < scalar(mam:threshold:volume_free_ratio)"
+    expr: "(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}\n  / node_filesystem_size_bytes{fstype!~\"\
+      tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}\n  < scalar(mam:threshold:volume_free_ratio))\n  * on (instance) group_left (nodename) node_uname_info"
     for: 10m
     labels:
       severity: warning
       component: mam
     annotations:
-      summary: Disque {{ $labels.mountpoint }} de l'hôte presque plein ({{ $value | humanizePercentage }} libre)
+      summary: Disque {{ $labels.mountpoint }} du nœud {{ $labels.nodename }} presque plein ({{ $value | humanizePercentage }} libre)
       description: 'Les volumes Docker (PostgreSQL, MinIO, Redis, Elasticsearch) et les images sont sur ce disque : risque d''écritures impossibles.'
       dashboard: mam-containers
       logs: '{service=~".+", level=~"error|critical"}'
       runbook: docs/observability.md#supervision-alertes
   - alert: MamHostDiskFullSoon
-    expr: "predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}[30m],\
+    expr: "(predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}[30m],\
       \ 4 * 3600) < 0\n  and node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}\
-      \ < 50 * 1024 * 1024 * 1024"
+      \ < 50 * 1024 * 1024 * 1024)\n  * on (instance) group_left (nodename) node_uname_info"
     for: 15m
     labels:
       severity: warning
       component: mam
     annotations:
-      summary: Disque {{ $labels.mountpoint }} plein dans moins de 4 h au rythme actuel
+      summary: Disque {{ $labels.mountpoint }} du nœud {{ $labels.nodename }} plein dans moins de 4 h au rythme actuel
       description: 'Écritures soutenues (ingest SRT/MXL : ~1,5 Go/h par flux à 3 Mbit/s, puis copie dans le stockage objet) : arrêter ou déplacer des ingests, libérer de l''espace ou agrandir le disque avant l''arrêt des écritures.'
       dashboard: mam-containers
       logs: '{service=~"ingest|minio", level=~"warning|error|critical"}'

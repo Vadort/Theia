@@ -251,6 +251,12 @@ class Board:
         }
 
 
+def by_node(expr: str) -> str:
+    """Série par nœud nommée par son hôte (étiquette nodename de node_uname_info), pas par l'adresse de l'exporter :
+    en Swarm, instance = adresse interne de la tâche node-exporter (10.0.x.y:9100), illisible et changeante."""
+    return f"({expr}) * on (instance) group_left (nodename) node_uname_info"
+
+
 def target(expr: str, legend: str = "", ref: str = "A", instant: bool = False) -> dict:
     t = {"datasource": PROM, "expr": expr, "legendFormat": legend or "__auto", "refId": ref}
     if instant:
@@ -443,12 +449,12 @@ def overview() -> dict:
         target(f'max(mam_search_outbox_oldest_seconds{{{NS}}})', "synchro recherche", "C")], "s",
         thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 900}, {"color": "red", "value": 3600}]), 8, 7)
     b.row("Ressources")
-    b.add(ts("CPU des nœuds", [target('1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))', "{{instance}}")],
+    b.add(ts("CPU des nœuds", [target(by_node('1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))'), "{{nodename}}")],
              "percentunit", thresholds=HIGH_USAGE), 6, 7)
-    b.add(ts("Mémoire disponible des nœuds", [target('node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes', "{{instance}}")],
+    b.add(ts("Mémoire disponible des nœuds", [target(by_node('node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes'), "{{nodename}}")],
              "percentunit", thresholds=LOW_FREE), 6, 7)
-    b.add(ts("Disque libre des nœuds", [target('min by (instance) (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"} / '
-                                               'node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"})', "{{instance}}")],
+    b.add(ts("Disque libre des nœuds", [target(by_node('min by (instance) (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"} / '
+                                               'node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"})'), "{{nodename}}")],
              "percentunit", thresholds=LOW_FREE), 6, 7)
     b.add(stat("Conteneurs proches de leur limite mémoire", [target(
         f'count((sum by (pod, container) (container_memory_working_set_bytes{{{C}}}) / sum by (pod, container) ({limit("memory")})) > 0.8) or vector(0)',
@@ -541,15 +547,15 @@ def containers() -> dict:
     b.add(stat("Charge (1 min / cœur)", [target('max(node_load1 / on (instance) count by (instance) (node_cpu_seconds_total{mode="idle"}))', "charge")],
                "percentunit", desc="Charge moyenne sur 1 minute rapportée au nombre de cœurs du nœud le plus chargé ; au-delà de 100 %, des "
                "processus attendent le CPU.", steps=[{"color": "green", "value": None}, {"color": "orange", "value": 0.8}, {"color": "red", "value": 1.2}]), 4, 6)
-    b.add(ts("CPU des nœuds", [target('1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))', "{{instance}}")], "percentunit",
+    b.add(ts("CPU des nœuds", [target(by_node('1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))'), "{{nodename}}")], "percentunit",
              desc="Part du CPU utilisée par nœud ; orange 85 %, rouge 95 %.", thresholds=HIGH_USAGE), 8, 6)
-    b.add(ts("Mémoire disponible des nœuds", [target('node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes', "{{instance}}")], "percentunit",
+    b.add(ts("Mémoire disponible des nœuds", [target(by_node('node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes'), "{{nodename}}")], "percentunit",
              desc="Part de la mémoire disponible ; orange sous 20 %, rouge sous 10 %.", thresholds=LOW_FREE), 8, 6)
-    b.add(ts("Disque libre des nœuds", [target('min by (instance) (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"} / '
-                                               'node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"})', "{{instance}}")],
+    b.add(ts("Disque libre des nœuds", [target(by_node('min by (instance) (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"} / '
+                                               'node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"})'), "{{nodename}}")],
              "percentunit", desc="Part du disque racine libre ; orange sous 20 %, rouge sous 10 % (alerte MamHostDiskFilling). Elasticsearch "
              "passe en lecture seule à 95 % d'occupation.", thresholds=LOW_FREE), 12, 7)
-    b.add(ts("Disque : prévision à 24 h", [target('min by (instance) (predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"}[6h], 86400))', "{{instance}}")],
+    b.add(ts("Disque : prévision à 24 h", [target(by_node('min by (instance) (predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"}[6h], 86400))'), "{{nodename}}")],
              "bytes", desc="Espace libre prévu dans 24 h d'après la tendance des 6 dernières heures ; sous 0, le disque sera plein.",
              min0=False, thresholds=[{"color": "red", "value": None}, {"color": "transparent", "value": 0}]), 12, 7)
     return b.build()

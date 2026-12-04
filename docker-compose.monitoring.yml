@@ -99,6 +99,7 @@ services:
   # Hôte : CPU, mémoire, disques (réseau : celui du conteneur, voir docs/observability.md).
   node-exporter:
     image: prom/node-exporter:v1.10.2
+    hostname: hote-mam   # node_uname_info{nodename} : même nom que l'étiquette instance (tableaux de bord communs)
     command: [--path.rootfs=/host, "--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)"]
     pid: host
     volumes: ["/:/host:ro,rslave"]

@@ -1629,8 +1629,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "1 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m]))",
-          "legendFormat": "{{instance}}",
+          "expr": "(1 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m]))) * on (instance) group_left (nodename) node_uname_info",
+          "legendFormat": "{{nodename}}",
           "refId": "A"
         }
       ],
@@ -1707,8 +1707,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes",
-          "legendFormat": "{{instance}}",
+          "expr": "(node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * on (instance) group_left (nodename) node_uname_info",
+          "legendFormat": "{{nodename}}",
           "refId": "A"
         }
       ],
@@ -1785,8 +1785,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "min by (instance) (node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\", mountpoint=\"/\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs\", mountpoint=\"/\"})",
-          "legendFormat": "{{instance}}",
+          "expr": "(min by (instance) (node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\", mountpoint=\"/\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs\", mountpoint=\"/\"})) * on (instance) group_left (nodename) node_uname_info",
+          "legendFormat": "{{nodename}}",
           "refId": "A"
         }
       ],
@@ -1863,8 +1863,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "min by (instance) (predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\", mountpoint=\"/\"}[6h], 86400))",
-          "legendFormat": "{{instance}}",
+          "expr": "(min by (instance) (predict_linear(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs\", mountpoint=\"/\"}[6h], 86400))) * on (instance) group_left (nodename) node_uname_info",
+          "legendFormat": "{{nodename}}",
           "refId": "A"
         }
       ],
