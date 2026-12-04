@@ -690,6 +690,41 @@ gf_ask() {  # demande nom et mot de passe (GF_NEW_USER, GF_NEW_PASS) ; renvoie 1
   p1= p2=
   die "mot de passe Grafana non confirmé après 3 essais : rien n'a été modifié."
 }
+gf_swarm_apply() {  # gf_swarm_apply NOM : compte de $GF_SECRET appliqué au Grafana déployé (Swarm, nœud data = ici)
+  local new=$1 pass cid i url u login="" email esc
+  url="http://127.0.0.1:$(grep -h '^GRAFANA_PORT=' deploy/swarm/local.override.env deploy/swarm/local.env 2>/dev/null | head -n1 | cut -d= -f2)"
+  [ "$url" != "http://127.0.0.1:" ] || url=http://127.0.0.1:3000
+  pass=$(cat "$GF_SECRET")
+  for i in $(seq 1 "${MAM_GRAFANA_WAIT:-30}"); do
+    cid=$(docker ps -q --filter name=mam_grafana --filter status=running | head -n1)
+    [ -n "$cid" ] && curl -fsS -m 5 "$url/api/health" >/dev/null 2>&1 && break
+    cid=; sleep "${MAM_DEPLOY_POLL:-4}"
+  done
+  if [ -z "$cid" ]; then
+    warn "Grafana non joignable : compte non appliqué. Plus tard : scripts/install.sh --swarm --reset-grafana-credentials --no-build"
+    pass=; return 0
+  fi
+  if ! printf '%s\n' "$pass" | docker exec -i "$cid" grafana cli admin reset-admin-password --password-from-stdin >/dev/null 2>&1; then
+    warn "mot de passe Grafana non appliqué (grafana cli) : docker exec -i $cid grafana cli admin reset-admin-password --password-from-stdin"
+    pass=; return 0
+  fi
+  ok "mot de passe de l'administrateur Grafana appliqué"
+  # Nom : identifiant actuel retrouvé avec le nouveau mot de passe (identifiants passés à curl par l'entrée standard).
+  esc=${pass//\\/\\\\}; esc=${esc//\"/\\\"}
+  for u in "$new" "$GF_SWARM_OLD_USER" admin; do
+    login=$(printf 'user = "%s:%s"\n' "${u//\"/\\\"}" "$esc" | curl -fsS -m 5 -K - "$url/api/user" 2>/dev/null \
+      | sed -n 's/.*"login":"\([^"]*\)".*/\1/p') && [ -n "$login" ] && break
+  done
+  if [ -z "$login" ]; then warn "connexion Grafana impossible après changement du mot de passe : vérifier dans l'interface."
+  elif [ "$login" != "$new" ]; then
+    email=$(printf 'user = "%s:%s"\n' "$login" "$esc" | curl -fsS -m 5 -K - "$url/api/user" 2>/dev/null | sed -n 's/.*"email":"\([^"]*\)".*/\1/p' || true)
+    if printf 'user = "%s:%s"\n' "$login" "$esc" | curl -fsS -m 5 -K - -X PUT -H 'Content-Type: application/json' \
+         --data "{\"login\":\"$new\",\"name\":\"$new\",\"email\":\"${email:-$new@localhost}\"}" "$url/api/user" >/dev/null 2>&1
+    then ok "administrateur Grafana renommé : $login → $new"
+    else warn "nom Grafana inchangé ($login) : le renommer dans Grafana (Profil)."; fi
+  fi
+  pass= esc=
+}
 swarm_install() {
   local env_file=deploy/swarm/local.override.env sw="scripts/swarm.sh"
   step "Installation en mode Docker Swarm (pile « mam », réplicas)"
@@ -697,6 +732,35 @@ swarm_install() {
   if docker ps -q --filter label=com.docker.compose.project=mam | grep -q .; then
     die "la pile Compose « mam » tourne encore. Migration (docs/deployment.md, chapitre 6) : scripts/backup.sh --with-media, \
 puis docker compose down (sans -v : volumes conservés), puis relancer scripts/install.sh --swarm (secrets repris du .env)."
+  fi
+  # Administrateur Grafana : demandé AVANT tout le reste (adhésion, images, déploiement), comme en Compose. Mot de passe
+  # dans $GF_SECRET (repris par « swarm.sh secrets »), jamais en argument ni dans la sortie. Grafana n'applique le
+  # compte qu'à sa première initialisation : un changement sur une installation existante est appliqué après le
+  # déploiement (mot de passe par « grafana cli », nom par son API).
+  local gf_user gf_change=0; gf_user=$(grep -h '^GRAFANA_ADMIN_USER=' "$env_file" 2>/dev/null | cut -d= -f2- || true)
+  GF_SWARM_APPLY=0 GF_SWARM_OLD_USER=${gf_user:-admin}
+  if [ "$WITH_MON" = 1 ]; then
+    step "Administrateur Grafana"
+    if ! docker secret inspect mam_grafana_admin_password >/dev/null 2>&1 && [ ! -s "$GF_SECRET" ]; then
+      gf_change=1                                                      # première installation
+    elif [ "$GF_RESET" = 1 ] || [ -n "$GF_PASS_FILE" ] || [ -n "$GF_USER_OPT" ]; then
+      gf_change=1; GF_SWARM_APPLY=1
+    elif [ -t 0 ] && [ "$YES" = 0 ]; then
+      info "Grafana : administrateur « ${gf_user:-admin} » déjà défini."
+      if confirm_soft "définir un nouveau nom ou mot de passe pour l'administrateur Grafana ?"; then gf_change=1; GF_SWARM_APPLY=1; fi
+    fi
+    if [ "$gf_change" = 1 ]; then
+      if gf_ask "${GF_USER_OPT:-${gf_user:-admin}}"; then
+        gf_user=$GF_NEW_USER; gf_write_secret "$GF_NEW_PASS"; GF_NEW_PASS=
+        ok "administrateur Grafana : $gf_user (mot de passe saisi, non affiché)"
+      else
+        gf_user=${GF_USER_OPT:-${gf_user:-admin}}; gf_write_secret "$(rand_secret)"
+        ok "administrateur Grafana : $gf_user, mot de passe aléatoire (sans terminal ; lisible dans $GF_SECRET)"
+      fi
+      [ "$GF_SWARM_APPLY" = 0 ] || info "appliqué à Grafana après le déploiement."
+    else
+      ok "administrateur Grafana « ${gf_user:-admin} » conservé (changer : --reset-grafana-credentials)"
+    fi
   fi
   # Placement : « data » (PostgreSQL, MinIO…), « app » (API, indexer, search-sync), « media » (FFmpeg : un ou plusieurs
   # nœuds), « ingest » (ingest SRT et proxys en direct : un nœud media).
@@ -773,22 +837,6 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     if [ -n "$pub" ]; then sed -i "s|^INGEST_PUBLIC_HOST=$|INGEST_PUBLIC_HOST=$pub|" deploy/swarm/mam.env
       ok "ingest SRT : adresse annoncée aux émetteurs $pub (worker)"; fi
   fi
-  # Administrateur Grafana (supervision) : demandé à la première installation, comme en Compose ; le mot de passe va
-  # dans $GF_SECRET (repris par « swarm.sh secrets »), jamais en argument ni dans la sortie. Secret déjà créé :
-  # Grafana garde son compte (changement : docs/observability.md), rien n'est demandé.
-  local gf_user; gf_user=$(grep -h '^GRAFANA_ADMIN_USER=' "$env_file" 2>/dev/null | cut -d= -f2- || true)
-  if [ "$WITH_MON" = 1 ] && ! docker secret inspect mam_grafana_admin_password >/dev/null 2>&1; then
-    step "Administrateur Grafana"
-    if [ -s "$GF_SECRET" ] && [ -z "$GF_PASS_FILE" ]; then
-      ok "mot de passe Grafana repris de $GF_SECRET (installation précédente)"
-    elif gf_ask "${GF_USER_OPT:-${gf_user:-admin}}"; then
-      gf_user=$GF_NEW_USER; gf_write_secret "$GF_NEW_PASS"; GF_NEW_PASS=
-      ok "administrateur Grafana : $gf_user (mot de passe saisi, non affiché)"
-    else
-      gf_user=${GF_USER_OPT:-${gf_user:-admin}}; gf_write_secret "$(rand_secret)"
-      ok "administrateur Grafana : $gf_user, mot de passe aléatoire (sans terminal ; lisible dans $GF_SECRET)"
-    fi
-  fi
   # Réglages du cluster : réplicas, capacité, port (lus par scripts/swarm.sh après local.env).
   local workers=${API_WORKERS_OPT:-2} amem
   amem=${API_MEMORY_OPT:-$(( workers * 512 > 1024 ? workers * 512 : 1024 ))m}
@@ -830,6 +878,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   local args=(); [ "$WITH_LOGS" = 0 ] && args+=(--no-logs); [ "$WITH_MON" = 0 ] && args+=(--no-monitoring)
   step "Déploiement de la pile « mam »"
   "$sw" deploy local "${args[@]}" || die "déploiement en échec : scripts/swarm.sh status"
+  [ "$GF_SWARM_APPLY" = 0 ] || gf_swarm_apply "$gf_user"
   "$sw" mounter || warn "montage SMB/NFS non démarré : sudo -E scripts/swarm.sh secrets, puis sudo -E scripts/swarm.sh mounter."
   local w
   for w in $wlist; do
@@ -839,6 +888,10 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   step "Vérification"
   "$sw" verify "http://127.0.0.1:${API_PORT:-8000}" || warn "vérification incomplète : scripts/swarm.sh status"
   printf '\nTheia en mode Swarm : http://<IP d'\''un nœud>:%s (maillage de routage, %s réplica(s) de l'\''API).\n' "${API_PORT:-8000}" "${REPLICAS_OPT:-2}"
+  if [ "$WITH_MON" = 1 ]; then
+    if [ -s "$GF_SECRET" ]; then printf 'Grafana : http://<IP du manager>:3000, administrateur « %s » ; mot de passe : sudo cat %s/%s\n' "${gf_user:-admin}" "$PWD" "$GF_SECRET"
+    else printf 'Grafana : http://<IP du manager>:3000, administrateur « %s » ; mot de passe inconnu : relancer avec --reset-grafana-credentials\n' "${gf_user:-admin}"; fi
+  fi
   [ -z "$wlist" ] || printf 'API et données sur %s ; FFmpeg sur %s ; ingest SRT sur %s (ports SRT sur son IP). Limite FFmpeg du cluster : %s.\n' "$self" "$wlist" "${wlist%% *}" "${FFMPEG_MAX:-4}"
   printf 'Réplicas : docker service scale mam_api=N (ou relancer avec --replicas N). Retour à Compose : scripts/swarm.sh rm, puis scripts/install.sh --compose.\n'
   [ "${#WARNINGS[@]}" = 0 ] || printf '%d avertissement(s) ci-dessus.\n' "${#WARNINGS[@]}"

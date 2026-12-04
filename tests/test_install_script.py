@@ -41,6 +41,8 @@ case "${FAKE_REMOTE:+r}:$*" in
 esac
 case "$*" in
   "secret inspect mam_grafana_admin_password") [ -z "${FAKE_NO_GF_SECRET:-}" ]; exit ;;
+  "ps -q --filter name=mam_grafana --filter status=running") echo "${FAKE_GRAFANA_CID:-}"; exit 0 ;;
+  "exec -i "*" grafana cli admin reset-admin-password --password-from-stdin") cat > "$FAKE_STATE/gf-stdin"; exit 0 ;;
   *Runtimes*) if [ -f "$FAKE_STATE/runtime" ]; then echo '{"nvidia":{},"runc":{}}'; else echo '{"runc":{}}'; fi; exit 0 ;;
   *Swarm.LocalNodeState*) echo "${FAKE_SWARM:-inactive false 0}"; exit 0 ;;
   "stack ls"*) [ -n "${FAKE_STACK:-}" ] && echo mam; exit 0 ;;
@@ -975,8 +977,40 @@ def test_swarm_install_asks_grafana_admin_first_time(repo, tmp_path):
     # Relance, secret déjà créé : rien n'est redemandé, l'utilisateur est conservé.
     r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "Administrateur Grafana" not in r.stdout
+    assert "administrateur Grafana « vadort » conservé" in r.stdout and "mot de passe saisi" not in r.stdout
     assert "GRAFANA_ADMIN_USER=vadort" in (root / "deploy/swarm/local.override.env").read_text()
+
+
+FAKE_GRAFANA_CURL = r"""#!/usr/bin/env bash
+cfg=""; [[ " $* " == *" -K - "* ]] && cfg=$(cat)
+case "$*" in
+  *api/health*) exit 0 ;;
+  *"-X PUT"*) echo "PUT $*" >> "$FAKE_LOG"; exit 0 ;;
+  *api/user*) [[ "$cfg" == 'user = "admin:'* ]] || exit 22
+              echo "AUTH-OK" >> "$FAKE_LOG"; echo '{"id":1,"login":"admin","email":"admin@localhost"}' ;;
+esac
+"""
+
+
+def test_swarm_existing_grafana_credentials_changed_after_deploy(repo, tmp_path):
+    """Grafana déjà installé (secret existant) + --reset-grafana-credentials : nouveau compte demandé AVANT le reste,
+    puis appliqué après le déploiement (grafana cli pour le mot de passe, API pour le nom), sans l'afficher."""
+    root, bin_dir, _, log = repo
+    (bin_dir / "curl").write_text(FAKE_GRAFANA_CURL)
+    (bin_dir / "curl").chmod(0o755)
+    pw = tmp_path / "gf-pass"
+    pw.write_text("nouveau-mot-de-passe-12\n")
+    r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--storage-root", str(tmp_path / "st"), "--reset-grafana-credentials",
+                  "--grafana-user", "vadort", "--grafana-password-file", str(pw), FAKE_GRAFANA_CID="gf1",
+                  MAM_GRAFANA_WAIT="2")
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert out.index("Administrateur Grafana") < out.index("Images")             # demandé avant le reste
+    calls = log.read_text()
+    assert "exec -i gf1 grafana cli admin reset-admin-password --password-from-stdin" in calls
+    assert (tmp_path / "state" / "gf-stdin").read_text() == "nouveau-mot-de-passe-12\n"
+    assert "AUTH-OK" in calls and '"login":"vadort"' in calls and "renommé : admin → vadort" in out
+    assert "nouveau-mot-de-passe-12" not in out and "nouveau-mot-de-passe-12" not in calls
 
 
 @pytest.mark.parametrize("extra,args,why", [

@@ -275,7 +275,10 @@ tous les workers : `scripts/swarm.sh label <MANAGER> media ingest`, `scripts/swa
 
 **Le plus simple** : sur un nœud manager, `scripts/install.sh --swarm` (options `--replicas N`,
 `--worker-replicas N`, `--profile station`, `--api-port`…) enchaîne les étapes ci-dessous pour un déploiement
-`local` (sans TLS) : étiquettes (nœud unique), `mam.env` (réglages de l'application : proposés au lancement, ou
+`local` (sans TLS) : **administrateur Grafana en premier** (nom et mot de passe demandés à la première installation ;
+ensuite, proposition de les changer, ou `--reset-grafana-credentials` [`--grafana-user NOM`
+`--grafana-password-file FICHIER`] : appliqués après le déploiement par `grafana cli` et l'API de Grafana ; mot de passe
+dans `secrets/grafana_admin_password`, lisible avec `sudo cat`), étiquettes (nœud unique), `mam.env` (réglages de l'application : proposés au lancement, ou
 `--set CLÉ=VALEUR`, `--audit-retention`… ; aussi lus pour les fichiers de pile, ex. rétention de Loki), réglages du
 cluster dans `deploy/swarm/local.override.env`,
 `build`, `secrets` (repris du `.env` d'une installation Compose existante), `deploy local`, `mounter`, `setup`,
