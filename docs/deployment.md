@@ -170,6 +170,53 @@ sudo -E scripts/install.sh --swarm --worker mam@192.168.1.83     # un worker (FF
 sudo -E scripts/install.sh --swarm --worker mam@192.168.1.83 --worker mam@192.168.1.84   # deux workers FFmpeg
 ```
 
+**Préparer SSH** (avant `install.sh`). Le script, lancé sur le manager, se connecte à chaque worker par SSH, par clé
+et sans mot de passe. Exemple : manager `192.168.1.73`, worker `192.168.1.173`, utilisateur `vadort`. Le nom
+d'utilisateur est sensible à la casse.
+
+```bash
+# sur chaque worker : serveur SSH actif (sshd sur Arch/CachyOS/Fedora, ssh sur Debian/Ubuntu)
+sudo systemctl enable --now sshd
+# sur chaque worker dont ufw est actif : SSH autorisé depuis le manager seulement
+sudo ufw allow from 192.168.1.73 to any port 22 proto tcp
+# sur le manager : clé SSH (sans phrase de passe, ou chargée dans ssh-agent), puis copie sur chaque worker
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519      # « No identities found » : cette étape manque
+ssh-copy-id vadort@192.168.1.173                       # demande une fois le mot de passe du worker
+ssh -o BatchMode=yes vadort@192.168.1.173 hostname     # doit répondre sans demander de mot de passe
+```
+
+| Symptôme | Cause | Correction |
+|---|---|---|
+| `ssh-copy-id: ERROR: No identities found` | aucune clé sur le manager | `ssh-keygen` (ci-dessus) |
+| `Connection refused` sur le port 22 | serveur SSH arrêté sur la cible | `sudo systemctl enable --now sshd` |
+| `ssh` ou `ssh-copy-id` attend sans fin | pare-feu de la cible qui ignore les paquets (ufw par défaut) | règle `ufw allow` ci-dessus |
+
+**Pare-feu avec ufw** — le plus simple : `scripts/firewall.sh` sur **chaque** nœud. Il demande l'IP du manager,
+celles des workers (le premier reçoit l'ingest SRT) et le sous-réseau des utilisateurs, déduit le rôle du nœud de ses
+adresses, affiche les règles puis attend « oui » avant de les ajouter (`--dry-run` : affichage seul ; options
+`--manager IP --worker IP… --lan CIDR --node IP --yes` pour un usage sans questions). Il n'active pas ufw et ne retire
+aucune règle. À la main (sur **chaque** nœud, en remplaçant `PAIR` par l'IP de l'autre nœud, ou en
+répétant pour chaque autre nœud). Les ports du Swarm ne sont ouverts qu'aux autres nœuds, jamais à tout le réseau :
+
+```bash
+PAIR=192.168.1.173                                       # sur le manager ; sur le worker : PAIR=192.168.1.73
+sudo ufw allow from $PAIR to any port 22   proto tcp     # SSH (utile surtout sur les workers)
+sudo ufw allow from $PAIR to any port 2377 proto tcp     # gestion du cluster
+sudo ufw allow from $PAIR to any port 7946 proto tcp     # découverte des nœuds
+sudo ufw allow from $PAIR to any port 7946 proto udp
+sudo ufw allow from $PAIR to any port 4789 proto udp     # réseau overlay (VXLAN)
+# accès des utilisateurs, limité au réseau local (adapter le sous-réseau)
+sudo ufw allow from 192.168.1.0/24 to any port 8000 proto tcp        # interface et API (MAM_HTTP_PORT)
+sudo ufw allow from 192.168.1.0/24 to any port 3000 proto tcp        # Grafana (GRAFANA_PORT)
+sudo ufw allow from 192.168.1.0/24 to any port 9000:9003 proto udp   # SRT, sur le nœud d'ingest seulement
+sudo ufw status numbered                                 # vérification
+```
+
+Retour arrière : `sudo ufw status numbered` puis `sudo ufw delete <NUMÉRO>` (ou `sudo ufw delete allow from …`
+avec la même règle). Les ports publiés par Docker (8000, 3000, 9000-9003) passent par les règles iptables de Docker
+et peuvent rester joignables même sans règle ufw : ces règles documentent l'intention et servent si Docker ne gère
+pas iptables. Ne jamais ouvrir 2377, 7946 ni 4789 sur Internet.
+
 | Étape | Ce que fait le script |
 |---|---|
 | Prérequis | SSH par clé vers chaque worker (`BatchMode` : jamais de mot de passe demandé), Docker et `docker compose` utilisables par cet utilisateur sur chaque worker, même architecture CPU que le manager ; 4 workers au plus |
