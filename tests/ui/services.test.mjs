@@ -571,6 +571,7 @@ test('lecteur : raccourcis de montage', () => {
   assert.deepEqual(playerKeyAction('o'), { type: 'mark', value: 'out' });
   assert.deepEqual(playerKeyAction('O'), { type: 'mark', value: 'out' });          // verrouillage majuscules
   assert.deepEqual(playerKeyAction('I', true), { type: 'goto', value: 'in' });
+  assert.deepEqual(playerKeyAction('f'), { type: 'fullscreen' });
   assert.deepEqual(playerKeyAction('O', true), { type: 'goto', value: 'out' });
 });
 

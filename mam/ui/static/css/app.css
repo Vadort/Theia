@@ -866,8 +866,31 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .btn-ghost:hover { background: var(--primary-soft); border-color: var(--border); }
 .btn kbd { margin-left: .35rem; font-size: .68rem; padding: .05rem .3rem; opacity: .85; }
 
-.player-bar.has-markers { padding-top: .25rem; }
-.timeline { flex: 1 0 100%; position: relative; padding: 1.15rem 0 .35rem; user-select: none; touch-action: none; }
+/* Barre de contrôle intégrée (fiche média) : une seule barre, la timeline à marqueurs sert de barre de lecture */
+.player-bar.has-controls { display: grid; gap: .3rem; padding: 0; }
+.player-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .55rem; padding: .15rem .6rem .3rem; background: var(--surface-2);
+  border: 1px solid var(--border); border-top: 0; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.player .preview.has-media:has(+ .player-bar.has-controls) { border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.pc-btn { flex: none; display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border: 0; border-radius: 50%;
+  background: transparent; color: var(--text); cursor: pointer; }
+.pc-btn:hover { background: var(--primary-soft); }
+.pc-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.pc-timeline { order: -1; flex: 1 0 100%; }                 /* barre de lecture pleine largeur, boutons dessous */
+.pc-time { flex: none; display: inline-flex; align-items: center; gap: .3rem; }
+.pc-time .tc { font-size: .95rem; padding: .15rem .35rem; }
+.pc-sep { color: var(--faint); }
+.pc-sound { flex: none; display: inline-flex; align-items: center; gap: .1rem; margin-left: auto; }
+.pc-volume { width: 5rem; accent-color: var(--primary); }
+.player-under { display: flex; flex-wrap: wrap; gap: .3rem .9rem; padding: 0 .1rem; }
+.player.has-controls video, .player .preview.has-media video:not([controls]) { cursor: pointer; }
+.player:fullscreen { display: flex; flex-direction: column; background: #000; }
+.player:fullscreen .preview { flex: 1; aspect-ratio: auto; border-radius: 0; }
+.player:fullscreen .preview video { width: 100%; height: 100%; object-fit: contain; }
+.player:fullscreen .player-controls { border-radius: 0; border-left: 0; border-right: 0; }
+.player:fullscreen .player-under { display: none; }
+@media (max-width: 640px) { .pc-volume, .pc-sep, .pc-time .tc-dur { display: none; } .player-controls { gap: .3rem; padding-inline: .3rem; } }
+
+.timeline { position: relative; padding: 1.15rem 0 .35rem; user-select: none; touch-action: none; }
 .tl-track { position: relative; height: 10px; border-radius: 5px; background: var(--surface-3); border: 1px solid var(--border);
   cursor: pointer; }
 .tl-track:hover { height: 12px; margin-top: -1px; }

@@ -87,7 +87,8 @@ export function previewNode(asset, token, tokenError, canEdit, reload, api, opts
     : asset.status === 'failed' ? 'Utilisez « Relancer le traitement » ci-dessus.' : 'Utilisez « Relancer le proxy » dans « Traitements ».';
   if (st.mode === 'video') {
     const container = box('has-media');
-    const player = h('video', { controls: true, preload: 'metadata', playsinline: true, src: mediaUrl(asset.id, 'proxy', token),
+    // Fiche (opts.markers) : barre de contrôle intégrée au lecteur (timeline à marqueurs), sans contrôles natifs.
+    const player = h('video', { controls: !opts.markers, preload: 'metadata', playsinline: true, src: mediaUrl(asset.id, 'proxy', token),
       poster: st.poster ? mediaUrl(asset.id, 'thumbnail', token) : null, 'aria-label': `Aperçu vidéo de « ${asset.title} »` },
       'Votre navigateur ne peut pas lire cette vidéo ; téléchargez l’original.');
     const fps = parseFps(asset.media_metadata);

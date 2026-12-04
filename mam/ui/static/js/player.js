@@ -2,10 +2,12 @@
 //   Espace / K : lecture-pause · J / L : −5 s / +5 s · ← / → : image précédente / suivante (pause)
 //   Maj + ← / → : −1 s / +1 s · Début / Fin · M : son
 //   Avec une timeline à marqueurs (fiche média, mam/ui/static/js/markers.js) : I / O : point d'entrée / de sortie,
-//   en lecture comme à l'arrêt ; Maj + I / Maj + O : aller au point
+//   en lecture comme à l'arrêt ; Maj + I / Maj + O : aller au point ; F : plein écran. Le lecteur a alors sa propre
+//   barre de contrôle (lecture, timeline à marqueurs, timecode, son, plein écran) à la place des contrôles natifs.
 // La cadence vient des métadonnées ffprobe (r_frame_rate) ; absente (média indexé avant cette version) :
 // 25 i/s, signalé comme supposé. Fonctions pures exportées pour les tests.
 import { h } from './dom.js';
+import { icon } from './icons.js';
 
 const BROADCAST = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60];
 
@@ -35,7 +37,8 @@ export function formatTimecode(seconds, fps = 25) {
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}:${pad(frames)}`;
 }
 
-/** Action d'une touche : { type: 'toggle' | 'seek' | 'frame' | 'start' | 'end' | 'mute' | 'mark' | 'goto', value } ou null. */
+/** Action d'une touche : { type: 'toggle' | 'seek' | 'frame' | 'start' | 'end' | 'mute' | 'mark' | 'goto' | 'fullscreen', value }
+ *  ou null. */
 export function playerKeyAction(key, shift = false) {
   switch (key) {
     case ' ': case 'k': case 'K': return { type: 'toggle' };
@@ -46,6 +49,7 @@ export function playerKeyAction(key, shift = false) {
     case 'Home': return { type: 'start' };
     case 'End': return { type: 'end' };
     case 'm': case 'M': return { type: 'mute' };
+    case 'f': case 'F': return { type: 'fullscreen' };
     case 'i': case 'I': return shift ? { type: 'goto', value: 'in' } : { type: 'mark', value: 'in' };
     case 'o': case 'O': return shift ? { type: 'goto', value: 'out' } : { type: 'mark', value: 'out' };
     default: return null;
@@ -58,18 +62,21 @@ const ACTIVATING = new Set(['BUTTON', 'A', 'SUMMARY']);
 /**
  * Ajoute au lecteur un affichage du timecode et les raccourcis clavier. `scope` : 'page' (touches actives
  * partout hors saisie : fiche média) ou 'container' (seulement quand le focus est dans `container`).
- * `markers` : timeline à marqueurs (markerTimeline) affichée dans la barre ; active I / O et Maj + I / O.
+ * `markers` : timeline à marqueurs (markerTimeline) : le lecteur prend sa propre barre de contrôle (la vidéo doit être
+ * sans `controls`), dont la barre de lecture est la timeline ; active I / O, Maj + I / O et F (plein écran).
  * Renvoie { bar, destroy }.
  */
 export function attachPlayer(video, { fps = null, container = null, scope = 'container', duration = null, markers = null } = {}) {
   const rate = fps || 25;
   const tc = h('span', { class: 'tc', title: fps ? `Timecode (${String(fps).replace('.', ',')} i/s)` : 'Timecode (25 i/s supposé)' }, formatTimecode(0, rate));
   const dur = h('span', { class: 'tc tc-dur', title: 'Durée' }, formatTimecode(duration || 0, rate));
-  const bar = h('div', { class: `player-bar${markers ? ' has-markers' : ''}` }, markers ? markers.node : null, tc, dur,
-    h('span', { class: 'player-help' }, h('kbd', {}, 'K'), ' lecture', h('kbd', {}, 'J'), h('kbd', {}, 'L'), ' ±5 s',
-      h('kbd', {}, '←'), h('kbd', {}, '→'), ' image', markers ? [h('kbd', {}, 'I'), h('kbd', {}, 'O'), ' points'] : null,
-      h('kbd', {}, '?'), ' tous les raccourcis'),
-    fps ? null : h('span', { class: 'help' }, 'cadence inconnue : 25 i/s supposé'));
+  const help = h('span', { class: 'player-help' }, h('kbd', {}, 'K'), ' lecture', h('kbd', {}, 'J'), h('kbd', {}, 'L'), ' ±5 s',
+    h('kbd', {}, '←'), h('kbd', {}, '→'), ' image', markers ? [h('kbd', {}, 'I'), h('kbd', {}, 'O'), ' points', h('kbd', {}, 'F'), ' plein écran'] : null,
+    h('kbd', {}, '?'), ' tous les raccourcis');
+  const assumed = fps ? null : h('span', { class: 'help' }, 'cadence inconnue : 25 i/s supposé');
+  const ctl = markers ? playerControls(video, markers, tc, dur) : null;
+  const bar = ctl ? h('div', { class: 'player-bar has-controls' }, ctl.node, h('div', { class: 'player-under' }, help, assumed))
+    : h('div', { class: 'player-bar' }, tc, dur, help, assumed);
   const update = () => { tc.textContent = formatTimecode(video.currentTime, rate); };
   video.addEventListener('timeupdate', update);
   video.addEventListener('seeked', update);
@@ -81,7 +88,7 @@ export function attachPlayer(video, { fps = null, container = null, scope = 'con
     const t = e.target;
     const action = playerKeyAction(e.key, e.shiftKey);
     const marking = action && (action.type === 'mark' || action.type === 'goto');
-    if (!action || (marking && !markers)) return;
+    if (!action || ((marking || action.type === 'fullscreen') && !markers)) return;
     // Champs de saisie : ignorés, sauf I / O dans un champ timecode des points (data-mark-keys) — un timecode ne
     // contient pas de lettre, la touche pose donc le point au lieu d'être tapée.
     if (t && (TYPING.has(t.tagName) || t.isContentEditable) && !(marking && t.dataset?.markKeys !== undefined)) return;
@@ -99,10 +106,58 @@ export function attachPlayer(video, { fps = null, container = null, scope = 'con
       case 'mute': video.muted = !video.muted; break;
       case 'mark': markers.mark(action.value); break;
       case 'goto': markers.goto(action.value); break;
+      case 'fullscreen': ctl?.fullscreen(); break;
       default: break;
     }
     update();
   };
   document.addEventListener('keydown', onKey);
-  return { bar, markers, destroy: () => { document.removeEventListener('keydown', onKey); markers?.destroy(); } };
+  return { bar, markers, destroy: () => { document.removeEventListener('keydown', onKey); markers?.destroy(); ctl?.destroy(); } };
+}
+
+/** Plein écran du lecteur entier (vidéo + barre : les drapeaux restent visibles), ou sortie. */
+function toggleFullscreen(video) {
+  const target = video.closest('.player') || video.parentElement;
+  if (document.fullscreenElement) return document.exitFullscreen?.();
+  return target?.requestFullscreen?.().catch(() => {});
+}
+
+/** Barre de contrôle intégrée : lecture/pause, timeline à marqueurs (barre de lecture), timecode / durée, son, plein
+ *  écran. Clic sur l'image : lecture/pause ; double clic : plein écran. */
+function playerControls(video, markers, tc, dur) {
+  const btn = (label, name, onclick) => h('button', { type: 'button', class: 'pc-btn', 'aria-label': label, title: label, onclick }, icon(name, { size: 18 }));
+  const setIcon = (b, name, label) => { b.textContent = ''; b.append(icon(name, { size: 18 })); b.setAttribute('aria-label', label); b.title = label; };
+  const play = btn('Lecture (K)', 'play', () => { if (video.paused) video.play().catch(() => {}); else video.pause(); });
+  const mute = btn('Couper le son (M)', 'volume', () => { video.muted = !video.muted; });
+  const volume = h('input', { type: 'range', class: 'pc-volume', min: '0', max: '1', step: '0.05', value: String(video.volume ?? 1),
+    'aria-label': 'Volume' });
+  volume.addEventListener('input', () => { video.volume = Number(volume.value); video.muted = video.volume === 0; });
+  const full = btn('Plein écran (F)', 'fullscreen', () => toggleFullscreen(video));
+  const syncPlay = () => setIcon(play, video.paused ? 'play' : 'pause', video.paused ? 'Lecture (K)' : 'Pause (K)');
+  const syncSound = () => {
+    setIcon(mute, video.muted || video.volume === 0 ? 'muted' : 'volume', video.muted ? 'Rétablir le son (M)' : 'Couper le son (M)');
+    volume.value = String(video.muted ? 0 : video.volume);
+  };
+  const syncFull = () => {
+    const on = Boolean(document.fullscreenElement && document.fullscreenElement.contains(video));
+    setIcon(full, on ? 'fullscreen-exit' : 'fullscreen', on ? 'Quitter le plein écran (F)' : 'Plein écran (F)');
+  };
+  video.addEventListener('play', syncPlay);
+  video.addEventListener('pause', syncPlay);
+  video.addEventListener('volumechange', syncSound);
+  document.addEventListener('fullscreenchange', syncFull);
+  const onClick = () => { if (video.paused) video.play().catch(() => {}); else video.pause(); };
+  const onDbl = (e) => { e.preventDefault(); toggleFullscreen(video); };
+  video.addEventListener('click', onClick);
+  video.addEventListener('dblclick', onDbl);
+  syncPlay();
+  syncSound();
+  const node = h('div', { class: 'player-controls', role: 'group', 'aria-label': 'Contrôles du lecteur' },
+    play, h('div', { class: 'pc-timeline' }, markers.node), h('span', { class: 'pc-time' }, tc, h('span', { class: 'pc-sep', 'aria-hidden': 'true' }, '/'), dur),
+    h('span', { class: 'pc-sound' }, mute, volume), full);
+  return {
+    node,
+    fullscreen: () => toggleFullscreen(video),
+    destroy() { document.removeEventListener('fullscreenchange', syncFull); },
+  };
 }

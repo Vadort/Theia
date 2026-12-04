@@ -942,6 +942,20 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
     v.addEventListener('seeked', () => ok(true), {once: true}); v.currentTime = ${t}; })`);
   await js('document.activeElement?.blur(); true');
   assert(await js('!!document.querySelector(".player .timeline .tl-track") && document.querySelector(".tl-flag-in").hidden'), 'timeline à marqueurs, sans point au départ');
+  // Un seul lecteur : pas de contrôles natifs, la barre intégrée porte la timeline (barre de lecture)
+  assert(await js(`(() => { const v = document.querySelector('.player video'); const bars = document.querySelectorAll('.player .player-controls');
+    return !v.controls && bars.length === 1 && !!bars[0].querySelector('.timeline') && !!bars[0].querySelector('.pc-volume'); })()`), 'lecteur unique avec barre intégrée');
+  await realClick('.player-controls .pc-btn');
+  await waitFor('!document.querySelector(".player video").paused && document.querySelector(".player-controls .pc-btn").getAttribute("aria-label").startsWith("Pause")', 'bouton lecture de la barre intégrée');
+  await realClick('.player-controls .pc-btn');
+  await waitFor('document.querySelector(".player video").paused', 'bouton pause de la barre intégrée');
+  // Plein écran demandé pour le lecteur entier (vidéo + barre à marqueurs). Firefox sans affichage refuse le vrai plein
+  // écran : on vérifie l'élément visé par la demande (le rendu plein écran se vérifie dans un navigateur affiché).
+  await js(`(() => { window.__fsTarget = null; const orig = Element.prototype.requestFullscreen;
+    Element.prototype.requestFullscreen = function () { window.__fsTarget = this; Element.prototype.requestFullscreen = orig; return Promise.resolve(); };
+    return true; })()`);
+  await realClick('.player-controls .pc-btn[aria-label^="Plein écran"]');
+  await waitFor('window.__fsTarget?.classList.contains("player") && !!window.__fsTarget.querySelector("video") && !!window.__fsTarget.querySelector(".timeline")', 'plein écran demandé pour le lecteur et sa timeline');
   // À l'arrêt (vidéo en pause) : I pose le point d'entrée
   await seek(1);
   await realKey('i');
