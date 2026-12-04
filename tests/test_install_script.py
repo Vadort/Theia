@@ -990,11 +990,14 @@ def test_settings_refused(repo, args, why):
 def test_settings_listing(repo):
     r = run(repo, "--settings")
     assert r.returncode == 0, r.stdout + r.stderr
-    for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS", "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT",
+    for k in ("API_WORKERS", "API_MEMORY", "FFMPEG_MAX_CONTAINERS", "LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS", "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT",
               "PROXY_CRF", "SESSION_TTL_SECONDS"):
         assert k in r.stdout, k
-    for k in ("POSTGRES_PASSWORD", "S3_SECRET_KEY", "MAM_SECRET_KEY", "LAUNCHER_TOKEN", "POSTGRES_USER", "FFMPEG_MAX_CONTAINERS"):
+    for k in ("POSTGRES_PASSWORD", "S3_SECRET_KEY", "MAM_SECRET_KEY", "LAUNCHER_TOKEN", "POSTGRES_USER"):
         assert k not in r.stdout, k
+    head, others = r.stdout.split("Autres variables acceptées", 1)
+    assert all(k in head for k in ("API_WORKERS", "API_MEMORY", "FFMPEG_MAX_CONTAINERS"))   # capacité : en tête
+    assert "FFMPEG_MAX_CONTAINERS" not in others and "API_WORKERS" not in others            # pas par --set
     assert not (repo[0] / ".env").exists()
 
 

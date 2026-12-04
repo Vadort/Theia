@@ -368,7 +368,12 @@ apply_settings() {   # apply_settings FICHIER : écrit les réglages choisis (--
 if [ "$SHOW_SETTINGS" = 1 ]; then
   _f=.env; [ -f "$_f" ] || _f=deploy/swarm/mam.env
   printf 'Réglages proposés au lancement (valeur actuelle : %s, sinon défaut) :\n' "$([ -f "$_f" ] && echo "$_f" || echo "défauts")"
+  for _s in "${CAPACITY[@]}"; do
+    IFS='|' read -r _k _v _d _def <<< "$_s"
+    printf '  %-24s %-8s %s\n' "$_k" "$(capacity_current "$_k" "$_def")" "$_d"
+  done
   for _s in "${SETTINGS[@]}"; do printf '  %-24s %-8s %s\n' "${_s%%|*}" "$(setting_value "$_f" "${_s%%|*}")" "$(cut -d'|' -f3 <<< "$_s")"; done
+  printf '\nCapacité : --api-workers, --api-memory, --ffmpeg-max ; autres : options --*-retention, --proxy-height ou --set.\n'
   printf '\nAutres variables acceptées par --set CLÉ=VALEUR (non secrètes, sans option dédiée) :\n'
   grep -hoE '^[A-Z][A-Z0-9_]*=' .env.example deploy/swarm/mam.env.example | tr -d = | sort -u | while read -r _k; do
     [ -n "${MANAGED[$_k]:-}" ] || [[ "$_k" == MAM_INSTALL_* ]] || setting_secret "$_k" || [ -n "$(setting_field "$_k" 1)" ] || printf '%s\n' "$_k"
