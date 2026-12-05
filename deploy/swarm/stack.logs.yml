@@ -48,7 +48,7 @@ services:
       restart_policy: {condition: any, delay: 10s}
       update_config: {parallelism: 1, order: stop-first, failure_action: rollback}
       resources:
-        limits: {cpus: "0.5", memory: "${ALLOY_MEMORY:-256M}"}
+        limits: {cpus: "0.5", memory: "${ALLOY_MEMORY:-512M}"}
 
 volumes:
   lokidata:
