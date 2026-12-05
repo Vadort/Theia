@@ -442,8 +442,12 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     preview.node.querySelector('video')?.removeAttribute('src');
     preview.node.remove();
     preview = null;
+    for (const stray of document.querySelectorAll('.itl-preview')) stray.remove();   // jamais deux aperçus
     if (pendingDraw) { pendingDraw = false; draw(); }   // rattrape le défilement suspendu pendant l'aperçu
   };
+  // Bloc actuel d'un enregistrement (la grille a pu être redessinée depuis le survol : l'ancien élément n'est plus
+  // dans la page et sa position vaudrait 0, d'où un aperçu en haut à gauche).
+  const blockFor = (id, el) => (el?.isConnected ? el : grid.querySelector(`[data-recording-block="${id}"]`));
   const placePreview = (node, el) => {
     const b = el.getBoundingClientRect();
     const pw = node.getBoundingClientRect().width, ph = node.getBoundingClientRect().height;
@@ -469,9 +473,14 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     }
     preview = { id: r.id, node, player };
   };
-  const openPreview = (r, el) => {
-    if (preview?.id === r.id) return;
-    closePreview();
+  let opening = false;
+  const openPreview = (r, el0) => {
+    if (preview?.id === r.id || opening) return;
+    opening = true;                    // la fermeture peut redessiner la grille (et rendre le focus) : pas de réentrée
+    try { closePreview(); } finally { opening = false; }
+    const el = blockFor(r.id, el0);
+    const box = el?.getBoundingClientRect();
+    if (!box || (box.width === 0 && box.height === 0)) return;     // bloc hors de la plage affichée : pas d'aperçu
     if (r.status === 'receiving') { openLivePreview(r, el); return; }
     const thumb = thumbUrl(r);
     const video = previewUrl(r);
@@ -507,6 +516,9 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
   });
   grid.addEventListener('pointerleave', () => { hoveredId = null; clearTimeout(hoverTimer); closePreview(); });
   grid.addEventListener('focusin', (e) => {
+    if (opening) return;
+    // Aperçu au focus seulement pour la navigation au clavier (un clic donne aussi le focus au bloc).
+    if (!e.target.matches?.(':focus-visible')) return;
     const el = e.target.closest?.('[data-recording-block]');
     const r = el && recordings.find((x) => x.id === el.dataset.recordingBlock);
     if (r) openPreview(r, el); else closePreview();

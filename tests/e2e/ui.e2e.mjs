@@ -747,6 +747,19 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await realHover('.itl-legend', 0.95);
   await waitFor('!document.querySelector(".itl-preview")', 'aperçu fermé en quittant le bloc');
   await waitFor('!document.querySelector(".itl-block.itl-completed")?.dataset.probe', 'timeline redessinée après la fermeture de l’aperçu');
+  // Clic sur le bloc (focus) puis nouveau survol après redessin : un seul aperçu, placé contre le bloc (jamais en haut à gauche)
+  await realClick('.itl-block.itl-completed');
+  await realHover('.itl-legend', 0.95);
+  await new Promise((r) => setTimeout(r, 5500));            // au moins un redessin de la grille
+  for (let i = 0; i < 2; i += 1) {
+    await realHover('.itl-block.itl-completed', 0.5);
+    await waitFor('document.querySelector(".itl-preview")', 'aperçu rouvert');
+    const place = JSON.parse(await js(`(() => { const p = document.querySelectorAll(".itl-preview"), b = document.querySelector(".itl-block.itl-completed").getBoundingClientRect(), r = p[0].getBoundingClientRect();
+      return JSON.stringify({ n: p.length, dy: Math.min(Math.abs(r.bottom - b.top), Math.abs(r.top - b.bottom)), dx: Math.abs((r.left + r.right) / 2 - (b.left + b.right) / 2), top: r.top }); })()`));
+    assert(place.n === 1 && place.dy < 20 && (place.dx < 20 || place.top > 50), `aperçu mal placé : ${JSON.stringify(place)}`);
+    await realHover('.itl-legend', 0.95);
+    await waitFor('!document.querySelector(".itl-preview")', 'aperçu fermé');
+  }
   await js('[...document.querySelectorAll(".ingest-viewer button")].find(b => b.textContent === "Fermer le lecteur").click(); true');
   await waitFor('!document.querySelector(".ingest-viewer video") && document.activeElement?.dataset.key?.startsWith("play-")', 'lecteur fermé, focus rendu');
   // Arrêter puis démarrer l'écoute (sans réception : pas de confirmation), redémarrer
