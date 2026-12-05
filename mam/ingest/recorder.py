@@ -36,8 +36,9 @@ from mam import live, metrics
 from mam.config import Settings, get_settings
 from mam.ingest import CAPABILITIES_KEY, HEARTBEAT_KEY
 from mam.ingest.connectors import get_connector, protocols
+from mam.ingest import schedule as sched
 from mam.ingest.gate import RecordingGate
-from mam.models import Asset, Folder, IngestRecording, IngestSource
+from mam.models import Asset, Folder, IngestRecording, IngestSchedule, IngestSource
 from mam.storages.files import external_key, is_mounted, mount_dir
 
 log = logging.getLogger("mam.ingest")
@@ -382,15 +383,16 @@ class SourceWorker(threading.Thread):
         current: dict | None = None     # enregistrement en cours : {id, at}
         disk_blocked = False
 
-        def begin() -> None:
+        def begin(want: dict) -> None:
             nonlocal current
             recording_id = uuid.uuid4()
             path = live.recording_file(s.ingest_work_root, recording_id)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             gate.start(path)
-            rec.start_recording(recording_id, self.source_id, name, protocol, folder_id, path, target)
+            rec.start_recording(recording_id, self.source_id, name, protocol, want.get("folder_id") or folder_id, path, target,
+                                schedule=want)
             rec.set_state(self.source_id, "receiving", None)
-            current = {"id": recording_id, "at": 0.0}
+            current = {"id": recording_id, "at": 0.0, "key": want["key"]}
 
         def finish(reason: str, error: str | None = None) -> None:
             nonlocal current
@@ -408,9 +410,17 @@ class SourceWorker(threading.Thread):
                 rec.set_state(self.source_id, "connected", None)
             if not connected or self.stopping.is_set():
                 continue
-            armed = rec.rec_armed(self.source_id)
+            want = rec.wanted(self.source_id)       # REC manuel ou créneau planifié en cours (None : rien)
+            if current is not None and (want is None or want["key"] != current["key"]):
+                # STOP, fin du créneau, ou passage d'un enregistrement à un autre (créneau qui commence pendant un
+                # REC manuel, ou REC manuel encore armé à la fin d'un créneau) : un fichier par enregistrement.
+                planned_end = current["key"][0] == "s" and not rec.skipped_now(self.source_id, current["key"])
+                finish("schedule_end" if planned_end else "rec_stopped")
+                if want is None:
+                    rec.set_state(self.source_id, "connected", None)
+                    continue
             if current is None:
-                if not armed:
+                if want is None:
                     continue
                 if rec.free_bytes() < s.ingest_min_free_bytes:
                     if not disk_blocked:
@@ -418,11 +428,7 @@ class SourceWorker(threading.Thread):
                         rec.set_state(self.source_id, "connected", f"REC impossible : espace disque insuffisant ({rec.free_bytes() // 1024 ** 2} Mo libres)")
                     continue
                 disk_blocked = False
-                begin()
-                continue
-            if not armed:
-                finish("rec_stopped")
-                rec.set_state(self.source_id, "connected", None)
+                begin(want)
                 continue
             size, duration = gate.stats()
             now = time.monotonic()
@@ -453,6 +459,13 @@ class SourceWorker(threading.Thread):
             return ERROR_BACKOFF_SECONDS
         rec.set_state(self.source_id, "listening", None)
         return 0
+
+
+def _asset_title(r: IngestRecording, started: datetime) -> str:
+    """Titre du média : celui de la planification (avec la date : une série reste lisible), sinon source et heure."""
+    if r.title:
+        return f"{r.title} — {started:%Y-%m-%d}"[:200]
+    return f"{r.source_name} — {started:%Y-%m-%d %H:%M} UTC"
 
 
 def _remove_recording_file(path: str) -> None:
@@ -525,14 +538,51 @@ class Recorder:
         with self.session() as db:
             return bool(db.scalar(select(IngestSource.rec_requested).where(IngestSource.id == source_id)))
 
+    def load_schedules(self) -> None:
+        """Planifications en mémoire (relues à chaque supervision) : le fil d'une source les consulte à chaque tour
+        sans requête ; une modification est prise en compte en quelques secondes (INGEST_POLL_SECONDS)."""
+        cache: dict[uuid.UUID, list[tuple]] = {}
+        with self.session() as db:
+            for x in db.scalars(select(IngestSchedule)):
+                try:
+                    cache.setdefault(x.source_id, []).append((x.id, sched.Rule.of(x), x.title, x.folder_id, x.custom_metadata))
+                except ValueError:          # fuseau devenu inconnu : planification ignorée (signalée par l'API)
+                    log.warning("ingest : planification ignorée (fuseau horaire inconnu)", extra={"event": "ingest_schedule_invalid", "schedule_id": str(x.id)})
+        self._schedules = cache
+
+    def active_schedule(self, source_id: uuid.UUID, now: datetime | None = None) -> dict | None:
+        now = now or utcnow()
+        for sid, rule, title, folder, meta in getattr(self, "_schedules", {}).get(source_id, ()):
+            occ = sched.active(rule, now)
+            if occ:
+                return {"key": ("s", sid, sched.iso(occ[0])), "schedule_id": sid, "occurrence_start": occ[0],
+                        "title": title, "folder_id": folder, "custom_metadata": meta}
+        return None
+
+    def wanted(self, source_id: uuid.UUID) -> dict | None:
+        """Ce que la source doit enregistrer maintenant : le créneau planifié en cours, sinon REC manuel, sinon rien."""
+        return self.active_schedule(source_id) or ({"key": ("m",)} if self.rec_armed(source_id) else None)
+
+    def skipped_now(self, source_id: uuid.UUID, key: tuple) -> bool:
+        """Créneau annulé en cours de route (STOP pendant le créneau) : l'enregistrement finit en « STOP »."""
+        if key[0] != "s":
+            return False
+        with self.session() as db:
+            x = db.get(IngestSchedule, key[1])
+            return x is None or key[2] in (x.skipped or [])
+
     # Enregistrements ------------------------------------------------------------------------------
-    def start_recording(self, recording_id, source_id, name, protocol, folder_id, path, target=(None, None)) -> None:
+    def start_recording(self, recording_id, source_id, name, protocol, folder_id, path, target=(None, None),
+                        schedule: dict | None = None) -> None:
         live_on = self.settings.live_proxy_enabled
+        schedule = schedule or {}
         with self.session() as db:
             db.add(IngestRecording(id=recording_id, source_id=source_id, source_name=name, protocol=protocol,
                                    folder_id=folder_id, status="receiving", local_path=path, asset_id=uuid.uuid4(),
                                    started_at=utcnow(), storage_id=target[0], storage_subdir=target[1],
-                                   live_status="pending" if live_on else None))
+                                   live_status="pending" if live_on else None,
+                                   schedule_id=schedule.get("schedule_id"), occurrence_start=schedule.get("occurrence_start"),
+                                   title=schedule.get("title"), custom_metadata=schedule.get("custom_metadata")))
             db.commit()
         log.info("ingest : réception commencée", extra={"source_id": str(source_id), "recording_id": str(recording_id)})
         metrics.INGEST_RECEIVING.inc()
@@ -639,8 +689,8 @@ class Recorder:
                 metrics.INGEST_FINALIZE.labels("failed" if r.status == "failed" else "retry").inc()
                 log.warning("ingest : envoi du fichier reçu vers le stockage objet impossible ; nouvel essai automatique", extra={"event": "ingest_upload_failed", "action": "si les tentatives s'épuisent : vérifier le stockage objet (MinIO)", "recording_id": str(r.id), "attempts": r.attempts})
                 return False
-            asset = Asset(id=r.asset_id, title=f"{r.source_name} — {started:%Y-%m-%d %H:%M} UTC",
-                          filename=filename, mime_type=mime,
+            asset = Asset(id=r.asset_id, title=_asset_title(r, started),
+                          filename=filename, mime_type=mime, custom_metadata=r.custom_metadata or None,
                           size_bytes=size, storage_key=key, folder_id=folder.id)
             db.add(asset)
             return self._complete(db, r, path)
@@ -671,7 +721,7 @@ class Recorder:
                 pass
             return self._retry_later(db, r, f"écriture sur le stockage réseau impossible : {exc.strerror}")
         started = _aware(r.started_at)
-        db.add(Asset(id=r.asset_id, title=f"{r.source_name} — {started:%Y-%m-%d %H:%M} UTC", filename=filename,
+        db.add(Asset(id=r.asset_id, title=_asset_title(r, started), custom_metadata=r.custom_metadata or None, filename=filename,
                      mime_type=mime, size_bytes=size, storage_key=external_key(r.storage_id, rel), folder_id=folder.id,
                      storage_id=r.storage_id, location_path=rel, location_mtime=mtime))
         try:
@@ -724,6 +774,7 @@ class Recorder:
         """Démarre, arrête ou relance les fils selon la configuration en base ; battement de cœur."""
         with self.session() as db:
             sources = {s.id: (s.enabled, s.revision) for s in db.scalars(select(IngestSource))}
+        self.load_schedules()
         for sid, worker in list(self.workers.items()):
             enabled, revision = sources.get(sid, (False, None))
             if not enabled or revision != worker.revision or not worker.is_alive():

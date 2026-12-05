@@ -11,7 +11,7 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -133,6 +133,8 @@ class SourceOut(BaseModel):
     rec_armed: bool = Field(False, description="REC armé : le flux reçu est enregistré (dès la connexion de l'émetteur)")
     rec_armed_at: datetime | None = None
     can_record: bool = Field(False, description="REC / STOP permis : droit « Ingest : enregistrer » et dépôt sur le dossier")
+    scheduled_title: str | None = Field(None, description="créneau planifié en cours (marges comprises) : son titre")
+    scheduled_until: datetime | None = Field(None, description="fin du créneau planifié en cours, marge après comprise")
 
 
 class SourceListOut(BaseModel):
@@ -263,6 +265,12 @@ def _source_out(db: Session, s: IngestSource, rights: frozenset, admin: bool, on
         out.address_note = host[1]
         out.max_duration_seconds, out.max_bytes = s.max_duration_seconds, s.max_bytes
         out.storage_id, out.storage_subdir = s.storage_id, s.storage_subdir
+    if connector.gated and s.enabled:
+        from mam.api.ingest_schedule_routes import active_schedule
+        hit = active_schedule(db, s.id)
+        if hit:
+            out.scheduled_title = hit[0].title
+            out.scheduled_until = hit[2] + timedelta(seconds=hit[0].post_roll_seconds or 0)
     out.current_recording_id = db.scalar(select(IngestRecording.id).where(
         IngestRecording.source_id == s.id, IngestRecording.status == "receiving").limit(1))
     return out
@@ -612,6 +620,13 @@ def _rec_toggle(db: Session, principal: Principal, source_id: uuid.UUID, on: boo
               "rec_requested_by": principal.user.id if on else None}
     won = db.execute(update(IngestSource).where(IngestSource.id == source.id, IngestSource.rec_requested.is_(not on))
                      .values(**values).execution_options(synchronize_session=False)).rowcount
+    skipped = None
+    if not on:                      # STOP pendant un créneau planifié : cette occurrence est annulée (les suivantes restent)
+        from mam.api.ingest_schedule_routes import active_schedule, skip_occurrence
+        hit = active_schedule(db, source.id)
+        if hit and skip_occurrence(db, hit[0], hit[1]):
+            skipped = hit
+            won = 1
     if won != 1:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "enregistrement déjà en cours (REC déjà armé)" if on
@@ -620,7 +635,8 @@ def _rec_toggle(db: Session, principal: Principal, source_id: uuid.UUID, on: boo
     db.refresh(source)
     audit_event(db, "ingest_rec_started" if on else "ingest_rec_stopped", user_id=str(principal.user.id),
                 target_type="ingest_source", target_id=str(source.id), source_name=source.name,
-                receiving=source.state == "receiving")
+                receiving=source.state == "receiving",
+                **({"schedule_id": str(skipped[0].id), "occurrence_start": skipped[1].isoformat()} if skipped else {}))
     log.info("ingest : REC armé" if on else "ingest : STOP demandé", extra={"event": "ingest_rec" if on else "ingest_stop",
                                                                           "source_id": str(source.id)})
     return source

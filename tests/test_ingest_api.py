@@ -317,3 +317,103 @@ def test_rec_stop_rights_double_click_and_audit(world):
         actions = [e.action for e in s.scalars(sel(AuditEvent).where(AuditEvent.target_id == sid))]
     assert actions.count("ingest_rec_started") == 2 and actions.count("ingest_rec_stopped") == 1
     assert "access_denied" in actions
+
+
+def _grant_record(Session, *names):
+    from sqlalchemy import select as sel
+
+    from mam.models import UserCapability
+    with Session() as s:
+        for name in names:
+            uid = s.scalar(sel(User.id).where(User.email == f"{name}@example.org"))
+            s.add(UserCapability(user_id=uid, capability="ingest.record"))
+        s.commit()
+
+
+def _slot(sid, start, minutes=30, **kw):
+    from datetime import timedelta
+    return {"source_id": sid, "title": kw.pop("title", "JT 13h"), "starts_at": start.isoformat(),
+            "ends_at": (start + timedelta(minutes=minutes)).isoformat(), "timezone": "Europe/Paris", **kw}
+
+
+def test_schedules_create_conflicts_rights_and_occurrences(world):
+    """Planification : création (titre, marges, répétition, métadonnées), conflits sur la même source (marges
+    comprises), droits (ingest.record + dépôt sur le dossier), créneaux d'une plage avec leur état, annulation d'une
+    occurrence, suppression ; audit."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import select as sel
+
+    from mam.models import AuditEvent
+    client, Session, _, folders, login = world
+    admin = login("admin")
+    sid = client.post("/ingest/sources", headers=admin, json=body(folders["direct"])).json()["id"]
+    _grant_record(Session, "contrib", "lecteur")
+    contrib = login("contrib")
+    t0 = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
+    daily = _slot(sid, t0, repeat="daily", pre_roll_seconds=60, post_roll_seconds=120,
+                  custom_metadata=[{"key": "Émission", "value": "JT"}])
+    r = client.post("/ingest/schedules", headers=contrib, json=daily)
+    assert r.status_code == 201, r.text
+    x = r.json()
+    assert x["repeat"] == "daily" and x["custom_metadata"] == [{"key": "Émission", "value": "JT"}] and x["can_edit"]
+    # conflits : même heure le surlendemain (série), ou bout à bout mais marge après de la série
+    clash = client.post("/ingest/schedules", headers=contrib, json=_slot(sid, t0 + timedelta(days=2, minutes=10)))
+    assert clash.status_code == 409 and "JT 13h" in clash.json()["detail"][0]["msg"]
+    assert client.post("/ingest/schedules", headers=contrib, json=_slot(sid, t0 + timedelta(minutes=31))).status_code == 409
+    ok = client.post("/ingest/schedules", headers=contrib, json=_slot(sid, t0 + timedelta(minutes=35), title="Météo"))
+    assert ok.status_code == 201
+    # saisie invalide, droits
+    bad = client.post("/ingest/schedules", headers=contrib, json=_slot(sid, t0 + timedelta(hours=5), repeat="weekly"))
+    assert bad.status_code == 422 and bad.json()["detail"][0]["loc"][-1] == "repeat_days"
+    naive = _slot(sid, t0 + timedelta(hours=5))
+    naive["starts_at"] = naive["starts_at"][:19]
+    assert client.post("/ingest/schedules", headers=contrib, json=naive).status_code == 422
+    assert client.post("/ingest/schedules", headers=login("lecteur"), json=_slot(sid, t0 + timedelta(hours=6))).status_code == 403
+    assert client.post("/ingest/schedules", headers=login("autre"), json=_slot(sid, t0 + timedelta(hours=6))).status_code == 403
+    # créneaux sur 3 jours : la série (3) + la météo (1), états « planned »
+    plage = {"since": (t0 - timedelta(hours=1)).isoformat(), "until": (t0 + timedelta(days=2, hours=1)).isoformat()}
+    got = client.get("/ingest/schedules", headers=login("lecteur"), params=plage).json()
+    assert len(got["items"]) == 2 and not any(i["can_edit"] for i in got["items"])
+    occ = [o for o in got["occurrences"] if o["schedule_id"] == x["id"]]
+    assert len(occ) == 3 and {o["state"] for o in got["occurrences"]} == {"planned"}
+    assert occ[0]["record_from"] < occ[0]["start"] < occ[0]["end"] < occ[0]["record_until"]
+    # annuler la 2e occurrence ; supprimer la météo
+    second = occ[1]["start"]
+    r = client.post(f"/ingest/schedules/{x['id']}/skip", headers=contrib, json={"occurrence_start": second})
+    assert r.status_code == 200
+    bogus = client.post(f"/ingest/schedules/{x['id']}/skip", headers=contrib,
+                        json={"occurrence_start": (t0 + timedelta(minutes=7)).isoformat()})
+    assert bogus.status_code == 422
+    assert client.delete(f"/ingest/schedules/{ok.json()['id']}", headers=login("lecteur")).status_code == 403
+    assert client.delete(f"/ingest/schedules/{ok.json()['id']}", headers=contrib).status_code == 204
+    got = client.get("/ingest/schedules", headers=contrib, params=plage).json()
+    assert [o["state"] for o in got["occurrences"]] == ["planned", "skipped", "planned"]
+    assert client.get("/ingest/schedules", headers=contrib,
+                      params={"since": plage["until"], "until": plage["since"]}).status_code == 422
+    with Session() as s:
+        actions = [e.action for e in s.scalars(sel(AuditEvent).where(AuditEvent.action.like("ingest_schedule%")))]
+    assert sorted(actions) == ["ingest_schedule_created", "ingest_schedule_created", "ingest_schedule_deleted",
+                               "ingest_schedule_skipped"]
+
+
+def test_stop_during_scheduled_slot_skips_only_this_occurrence(world):
+    from datetime import datetime, timedelta, timezone
+
+    from mam.models import IngestSchedule
+    client, Session, _, folders, login = world
+    admin = login("admin")
+    sid = client.post("/ingest/sources", headers=admin, json=body(folders["direct"])).json()["id"]
+    start = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5)
+    with Session() as s:                    # créneau en cours, répété chaque jour (saisi hier par exemple)
+        s.add(IngestSchedule(source_id=uuid.UUID(sid), title="Direct", starts_at=start, ends_at=start + timedelta(hours=1),
+                             timezone="Europe/Paris", repeat="daily", repeat_days=[], skipped=[]))
+        s.commit()
+    src = next(x for x in client.get("/ingest/sources", headers=admin).json()["items"] if x["id"] == sid)
+    assert src["scheduled_title"] == "Direct" and src["scheduled_until"]
+    r = client.post(f"/ingest/sources/{sid}/stop", headers=admin)     # REC non armé, mais créneau en cours
+    assert r.status_code == 200 and r.json()["scheduled_title"] is None
+    with Session() as s:
+        [x] = s.query(IngestSchedule).all()
+        assert len(x.skipped) == 1
+    assert client.post(f"/ingest/sources/{sid}/stop", headers=admin).status_code == 409

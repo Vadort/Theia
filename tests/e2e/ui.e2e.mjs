@@ -716,6 +716,31 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await click('Redémarrer l’écoute');
   await waitFor('document.querySelector("main").innerText.includes("Écoute de « Plateau test » redémarrée")', 'redémarrage demandé');
   await waitFor('[...document.querySelectorAll(".ingest-source .badge")].some(b => b.textContent === "En écoute")', 'de nouveau en écoute', 20000);
+  // Planification : glisser sur la ligne de la source (après « maintenant ») → formulaire prérempli → créneau planifié ;
+  // clic sur le créneau → modification / suppression avec confirmation.
+  const drag = JSON.parse(await js(`(() => { const t = document.querySelector('.itl-row[data-tl-source] .itl-track'); t.scrollIntoView({block: 'center'});
+    const r = t.getBoundingClientRect(); return JSON.stringify({ y: Math.round(r.top + r.height / 2), x0: Math.round(r.left + r.width * 0.78), x1: Math.round(r.left + r.width * 0.9) }); })()`));
+  await send('input.performActions', { context, actions: [{ type: 'pointer', id: 'souris', parameters: { pointerType: 'mouse' }, actions: [
+    { type: 'pointerMove', x: drag.x0, y: drag.y }, { type: 'pointerDown', button: 0 },
+    { type: 'pointerMove', x: Math.round((drag.x0 + drag.x1) / 2), y: drag.y, duration: 150 }, { type: 'pointerMove', x: drag.x1, y: drag.y, duration: 150 },
+    { type: 'pointerUp', button: 0 }] }] });
+  await send('input.releaseActions', { context });
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Planifier un enregistrement") && document.activeElement?.id === "sch-title"', 'formulaire de planification ouvert par glisser');
+  assert(await js('(d => d.querySelector("#sch-source_id").value && /^\\d\\d:\\d[05]$/.test(d.querySelector("#sch-start").value) && d.querySelector("#sch-start").value !== d.querySelector("#sch-end").value)(document.querySelector("dialog[open]"))'), 'source et heures préremplies (arrondies à 5 min)');
+  await click('Planifier', 'dialog button');
+  await waitFor('document.querySelector("#sch-title")?.getAttribute("aria-invalid") === "true"', 'titre obligatoire signalé');
+  await js('(i => { i.value = "Journal du soir"; i.dispatchEvent(new Event("input")); })(document.querySelector("#sch-title")); document.querySelector("#sch-pre_roll").value = "1"; true');
+  await click('Planifier', 'dialog button');
+  await waitFor('!document.querySelector("dialog[open]") && [...document.querySelectorAll(".itl-slot.itl-slot-planned")].some(b => b.innerText.includes("Journal du soir"))', 'créneau planifié affiché sur la timeline', 15000);
+  assert((await text()).includes('Enregistrement planifié : « Journal du soir »'), 'message de planification');
+  await js('document.querySelector(".ingest-timeline").scrollIntoView({block: "start"}); true');
+  await shot('14c3-ingest-planifie');
+  await js('[...document.querySelectorAll(".itl-slot")].find(b => b.innerText.includes("Journal du soir")).click(); true');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Modifier la planification") && document.querySelector("#sch-pre_roll").value === "1"', 'planification rouverte');
+  await click('Supprimer…', 'dialog button');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Supprimer la planification « Journal du soir »")', 'confirmation de suppression');
+  await click('Supprimer la planification', 'dialog button');
+  await waitFor('!document.querySelector("dialog[open]") && !document.querySelector(".itl-slot") && document.querySelector("main").innerText.includes("Planification supprimée")', 'planification supprimée', 15000);
   await js('[...document.querySelectorAll("tr[data-recording] a")].find(a => a.textContent === "Ouvrir le média").click(); true');
   await waitFor('document.querySelector("h1")?.textContent.startsWith("Plateau test — ")', 'fiche du média reçu');
   await waitFor('document.querySelector(".page-header .badge")?.textContent === "Indexé"', 'média indexé', 40000);

@@ -13,6 +13,7 @@ import { mediaToken } from '../store.js';
 import { previewNode, previewSettles, previewState } from './asset.js';
 import { folderPath, hasCap } from '../perm.js';
 import { ingestTimeline } from '../ingest-timeline.js';
+import { scheduleDialog } from '../ingest-schedule.js';
 
 const PAGE_SIZE = 25;
 /** Libellés des blocs de la timeline. */
@@ -39,7 +40,7 @@ export const RECORDING_STATES = {
 export const END_REASONS = {
   sender_closed: 'Fin du flux (émetteur déconnecté)', max_duration: 'Durée maximale atteinte',
   max_bytes: 'Taille maximale atteinte', disk_low: 'Arrêté : espace disque insuffisant',
-  stopped: 'Arrêté (source modifiée, arrêtée, redémarrée ou supprimée)', rec_stopped: 'Arrêté (STOP)', service_restart: 'Interrompu par un redémarrage du service',
+  stopped: 'Arrêté (source modifiée, arrêtée, redémarrée ou supprimée)', rec_stopped: 'Arrêté (STOP)', schedule_end: 'Fin du créneau planifié', service_restart: 'Interrompu par un redémarrage du service',
   error: 'Erreur de réception',
 };
 const CHECK_ICONS = { ok: ['check', 'ok'], warning: ['alert', 'warn'], error: ['alert', 'failed'] };
@@ -168,6 +169,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
   // actualisation et dès que la plage affichée sort de la plage lue.
   let tlRange = null;
   let tlRecs = [];
+  let tlSlots = [];
+  let tlSchedules = [];
   let tlSeq = 0;
   let selectedRec = null;
   let configOpen = sessionStorage.getItem('mam.ingest.config') === 'open';
@@ -175,17 +178,26 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const fetchTimeline = async (win) => {
     const range = timelineRange(win);
     const seq = ++tlSeq;
-    const data = await api.ingestRecordings({ protocol: 'srt', since: new Date(range.start).toISOString(),
-      until: new Date(range.end).toISOString(), limit: 500 }, signal);
-    return seq === tlSeq ? { range, items: data.items } : null;
+    const since = new Date(range.start).toISOString(), until = new Date(range.end).toISOString();
+    const [data, plan] = await Promise.all([api.ingestRecordings({ protocol: 'srt', since, until, limit: 500 }, signal),
+      api.ingestSchedules({ since, until }, signal)]);
+    return seq === tlSeq ? { range, items: data.items, slots: plan.occurrences, schedules: plan.items } : null;
   };
+  const planBtn = h('button', { type: 'button', class: 'btn btn-small btn-primary', 'data-key': 'plan-new', hidden: true, onclick: () => planDialog() }, '＋ Planifier un enregistrement');
+  const takeTimeline = (got) => { tlRange = got.range; tlRecs = got.items; tlSlots = got.slots; tlSchedules = got.schedules; };
+  // Planification : formulaire (glisser sur une ligne, bouton « Planifier », clic sur un créneau). Données relues ensuite.
+  const planDialog = (initial = {}) => scheduleDialog({ api, sources: lastSources, initial,
+    folders: [...state.folders].map((f) => ({ id: f.id, label: folderLabel(f.id) })).sort((a, b) => a.label.localeCompare(b.label, 'fr')),
+    onDone: async (text, error = false) => { formMessage(msg, error ? 'error' : 'ok', text); tlRange = null; await load({ quiet: true }); } });
   // REC / STOP : l'API revérifie droits et état ; le focus passe sur le bouton inverse (celui-ci devient inactif).
   const recAction = async (s, on) => {
     if (!on) {
       const ok = await confirmDialog({ title: `Arrêter l’enregistrement de « ${s.name} » ?`, confirmLabel: 'Arrêter (STOP)',
-        message: s.state === 'receiving' ? 'Un enregistrement est en cours sur cette source.' : 'REC est armé : aucun flux n’est encore enregistré.',
+        message: s.state === 'receiving' ? 'Un enregistrement est en cours sur cette source.' : s.rec_armed ? 'REC est armé : aucun flux n’est encore enregistré.'
+          : `Créneau planifié « ${s.scheduled_title} » en cours : aucun flux n’est encore enregistré.`,
         consequences: [s.state === 'receiving' ? 'Le fichier est fermé puis envoyé dans la médiathèque, où il est indexé comme un dépôt.' : 'L’enregistrement ne démarrera pas à la connexion de l’émetteur.',
-          'L’émetteur reste connecté : REC relance un nouvel enregistrement.'] });
+          s.scheduled_title ? `Le créneau planifié « ${s.scheduled_title} » est annulé ; ses répétitions suivantes restent prévues.` : null,
+          'L’émetteur reste connecté : REC relance un nouvel enregistrement.'].filter(Boolean) });
       if (!ok) { timeline.node.querySelector(`[data-key="stop-${s.id}"]`)?.focus(); return; }
     }
     try {
@@ -200,14 +212,20 @@ export async function render({ api, state, params, main, signal, navigate }) {
   };
   const timeline = ingestTimeline({ stateLabels: SOURCE_STATES, recordingLabels: TIMELINE_LABELS,
     onRec: (s) => recAction(s, true), onStop: (s) => recAction(s, false),
+    onPlan: (range) => planDialog(range),
+    onSlot: (o) => {
+      const x = tlSchedules.find((y) => y.id === o.schedule_id);
+      if (x) planDialog({ schedule: x, occurrence: o });
+      if (o.recording_ids.length) { selectedRec = o.recording_ids[o.recording_ids.length - 1]; drawDetail(); }
+    },
     onSelect: (r) => { selectedRec = r.id; drawDetail(); detail.querySelector('h3')?.scrollIntoView({ block: 'nearest' }); },
     onWindow: async (win) => {
       if (tlRange && win.start >= tlRange.start && win.end <= tlRange.end) return;
       try {
         const got = await fetchTimeline(win);
         if (!got || signal.aborted) return;
-        tlRange = got.range; tlRecs = got.items;
-        timeline.setData(lastSources, tlRecs);
+        takeTimeline(got);
+        timeline.setData(lastSources, tlRecs, tlSlots);
         drawDetail();
       } catch (err) {
         if (err.name !== 'AbortError' && !signal.aborted) formMessage(msg, 'error', `Timeline : lecture impossible (${err.message}).`);
@@ -706,8 +724,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
     }
     if (signal.aborted) return;
     lastSources = src.items;
-    if (tl) { tlRange = tl.range; tlRecs = tl.items; }
-    timeline.setData(src.items, tlRecs);
+    planBtn.hidden = !lastSources.some((x) => x.can_record);
+    if (tl) takeTimeline(tl);
+    timeline.setData(src.items, tlRecs, tlSlots);
     drawDetail();
     const receiving = new Map(active.items.map((r) => [r.id, r]));
     const children = [];
@@ -764,12 +783,14 @@ export async function render({ api, state, params, main, signal, navigate }) {
     api.storages(signal).then((d) => d.items).catch(() => [])]);
   const newBtn = admin && protocol ? h('button', { type: 'button', class: 'btn btn-primary', id: 'new-source', onclick: () => openForm() }, icon('ingest'), 'Nouvelle source SRT') : null;
   replace(main, pageHeader('Ingest', newBtn),
-    h('p', { class: 'help' }, 'Réception de vidéos en direct par SRT : chaque source écoute en permanence (signal visible) et n’enregistre qu’entre ● REC et ■ STOP, tel quel, sans réencodage. Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
+    h('p', { class: 'help' }, 'Réception de vidéos en direct par SRT : chaque source écoute en permanence (signal visible) et n’enregistre qu’entre ● REC et ■ STOP ou pendant un créneau planifié (glissez sur une ligne de la timeline pour planifier), tel quel, sans réencodage. Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
       admin ? '' : ' La configuration des sources demande le droit « Ingest : gérer ».'),
     msg, formHost,
     h('section', { 'aria-labelledby': 'h-timeline' },
       h('div', { class: 'section-head' }, h('h2', { id: 'h-timeline' }, 'Timeline des sources'),
-        h('button', { type: 'button', class: 'btn btn-small', 'data-key': 'open-config', onclick: openConfig }, 'Configurer les sources et destinations')),
+        h('div', { class: 'actions' },
+          planBtn,
+          h('button', { type: 'button', class: 'btn btn-small', 'data-key': 'open-config', onclick: openConfig }, 'Configurer les sources et destinations'))),
       timeline.node, detail),
     viewer, live);
   await load();

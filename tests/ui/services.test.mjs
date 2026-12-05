@@ -1591,3 +1591,33 @@ test('Ingest, timeline : boutons REC / STOP selon les droits et l’état de la 
   assert.ok(c.rec.disabled && c.stop.disabled && /Droit « Ingest : enregistrer »/.test(c.rec.hint));
   assert.match(recControls(src({ enabled: false })).rec.hint, /Écoute arrêtée/);
 });
+
+test('planification : glisser arrondi à 5 min, texte de répétition, corps envoyé à l’API (heure locale, nuit)', async () => {
+  const { snapRange, repeatText, scheduleBody, localParts } = await import('../../mam/ui/static/js/ingest-schedule.js');
+  const { recControls, slotLayout, timeAt } = await import('../../mam/ui/static/js/ingest-timeline.js');
+  const M = 60_000;
+  const t = Date.UTC(2026, 11, 7, 12, 0);
+  assert.deepEqual(snapRange(t + 37 * M, t + 2 * M), { start: t, end: t + 35 * M });            // à l'envers, arrondi
+  assert.deepEqual(snapRange(t + 1 * M, t + 2 * M), { start: t, end: t + 5 * M });              // 5 min au moins
+  assert.equal(timeAt(50, 100, { start: 0, end: 1000 }), 500);
+  assert.equal(timeAt(-20, 100, { start: 0, end: 1000 }), 0);
+  assert.equal(repeatText({ repeat: 'weekly', repeat_days: [1, 4], repeat_until: '2026-12-31' }), 'Mar., Ven. jusqu’au 31/12/2026');
+  assert.equal(repeatText({ repeat: 'daily' }), 'Chaque jour');
+  const base = { title: '  JT   13h ', source_id: 's1', date: '2026-12-07', start: '23:30', end: '00:15', repeat: 'none', pre_roll: '1', post_roll: '2', metadata: [{ key: 'Émission', value: 'JT' }, { key: '', value: '' }] };
+  const { body } = scheduleBody(base, 'Europe/Paris');
+  assert.equal(body.title, 'JT 13h');
+  assert.equal(Date.parse(body.ends_at) - Date.parse(body.starts_at), 45 * M);                  // fin le lendemain
+  assert.equal(localParts(Date.parse(body.starts_at)).time, '23:30');
+  assert.deepEqual([body.pre_roll_seconds, body.post_roll_seconds, body.repeat_until], [60, 120, null]);
+  assert.deepEqual(body.custom_metadata, [{ key: 'Émission', value: 'JT' }]);
+  const bad = scheduleBody({ ...base, title: ' ', repeat: 'weekly', repeat_days: [], pre_roll: '30' });
+  assert.deepEqual(Object.keys(bad.errors).sort(), ['pre_roll', 'repeat_days', 'title']);
+  assert.ok(scheduleBody({ ...base, repeat: 'daily', repeat_until: '2026-12-01' }).errors.repeat_until);
+  // créneau planifié en cours : STOP actif sans REC armé ; position du créneau marges comprises
+  const c = recControls({ rec_supported: true, can_record: true, enabled: true, rec_armed: false, scheduled_title: 'JT', state: 'listening' });
+  assert.equal(c.stop.disabled, false);
+  assert.equal(c.waiting, true);
+  assert.equal(c.scheduled, 'JT');
+  const pos = slotLayout({ record_from: '2026-12-07T12:00:00Z', record_until: '2026-12-07T13:00:00Z' }, { start: Date.UTC(2026, 11, 7, 11), end: Date.UTC(2026, 11, 7, 15) });
+  assert.deepEqual([pos.left, pos.width], [25, 25]);
+});

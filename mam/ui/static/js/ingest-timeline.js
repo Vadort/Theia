@@ -3,6 +3,7 @@
 // cliquer un bloc le sélectionne (détail affiché par la page). Les fonctions pures sont exportées et testées.
 import { h, replace } from './dom.js';
 import { formatClock, parseApiDate } from './format.js';
+import { SLOT_STATES, snapRange } from './ingest-schedule.js';
 
 /** Instant (ms) d'une date de l'API (sans fuseau : UTC, comme partout dans l'interface). */
 const ms = (iso) => parseApiDate(iso).getTime();
@@ -93,19 +94,31 @@ export function recControls(s) {
     rec: { disabled: !s.can_record || !s.enabled || s.rec_armed,
       hint: !s.can_record ? noRight : !s.enabled ? 'Écoute arrêtée : démarrez l’écoute de la source (configuration).'
         : s.rec_armed ? 'Enregistrement déjà demandé.' : null },
-    stop: { disabled: !s.can_record || !s.rec_armed, hint: !s.can_record ? noRight : !s.rec_armed ? 'Aucun enregistrement en cours.' : null },
-    waiting: Boolean(s.rec_armed && s.state !== 'receiving'),
+    stop: { disabled: !s.can_record || !(s.rec_armed || s.scheduled_title), hint: !s.can_record ? noRight
+      : !(s.rec_armed || s.scheduled_title) ? 'Aucun enregistrement en cours.' : null },
+    waiting: Boolean((s.rec_armed || s.scheduled_title) && s.state !== 'receiving'),
+    scheduled: s.scheduled_title || null,
   };
 }
 
-export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, now = () => Date.now() }) {
+/** Position d'un créneau planifié (marges comprises) en % de la plage, ou null. */
+export function slotLayout(o, win) {
+  return blockLayout({ started_at: o.record_from, ended_at: o.record_until }, win, 0);
+}
+
+/** Instant correspondant à une abscisse (px) dans une piste de largeur `width`. */
+export const timeAt = (x, width, win) => win.start + (Math.min(Math.max(x, 0), width) / width) * (win.end - win.start);
+
+export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, onSlot, onPlan, now = () => Date.now() }) {
   let span = Number(sessionStorage.getItem('mam.ingest.span')) || 240;
   if (!SPANS.some((s) => s.minutes === span)) span = 240;
   let follow = true;
   let start = null;
   let sources = [];
   let recordings = [];
+  let slots = [];
   let selected = null;
+  let dragging = null;          // glisser en cours sur une piste vide : la grille n'est pas redessinée
   const clock = h('span', { class: 'itl-clock mono', 'aria-hidden': 'true' });
   const dayLabel = h('span', { class: 'itl-day' });
   const grid = h('div', { class: 'itl-grid' });
@@ -131,10 +144,46 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     h('span', { class: 'help' }, 'Zoom'), ...zoomBtns,
     h('span', { class: 'itl-spacer' }), followBtn, clock);
   const legend = h('ul', { class: 'itl-legend', 'aria-label': 'Légende' },
-    ['receiving', 'finalizing', 'completed', 'failed'].map((k) => h('li', {}, h('span', { class: `itl-swatch itl-${k}`, 'aria-hidden': 'true' }), recordingLabels[k])));
+    ['receiving', 'finalizing', 'completed', 'failed'].map((k) => h('li', {}, h('span', { class: `itl-swatch itl-${k}`, 'aria-hidden': 'true' }), recordingLabels[k])),
+    h('li', {}, h('span', { class: 'itl-swatch itl-slot-legend', 'aria-hidden': 'true' }), 'Créneau planifié'));
   const node = h('div', { class: 'ingest-timeline' }, toolbar, h('div', { class: 'itl-scroll' }, grid), legend);
 
+  // Glisser sur une ligne vide : choisit un créneau (arrondi à 5 min) puis ouvre le formulaire de planification.
+  const startDrag = (e, s, track) => {
+    if (e.button !== 0 || e.target.closest('button') || !s?.can_record || !onPlan) return;
+    const rect = track.getBoundingClientRect();
+    const w = win();
+    const t0 = timeAt(e.clientX - rect.left, rect.width, w);
+    const ghost = h('span', { class: 'itl-ghost', 'aria-hidden': 'true' }, h('span', { class: 'itl-block-time' }));
+    track.append(ghost);
+    dragging = { moved: false };
+    track.setPointerCapture?.(e.pointerId);
+    const move = (ev) => {
+      const t1 = timeAt(ev.clientX - rect.left, rect.width, w);
+      if (Math.abs(ev.clientX - e.clientX) > 4) dragging.moved = true;
+      const r = snapRange(t0, t1);
+      at(ghost, { left: `${((r.start - w.start) / (w.end - w.start)) * 100}%`, width: `${((r.end - r.start) / (w.end - w.start)) * 100}%` });
+      ghost.firstChild.textContent = `${hhmm(r.start)} → ${hhmm(r.end)}`;
+    };
+    const up = (ev) => {
+      track.removeEventListener('pointermove', move);
+      track.removeEventListener('pointerup', up);
+      track.removeEventListener('pointercancel', up);
+      const moved = dragging?.moved && ev.type === 'pointerup';
+      dragging = null;
+      ghost.remove();
+      if (moved) onPlan({ source_id: s.id, ...snapRange(t0, timeAt(ev.clientX - rect.left, rect.width, w)) });
+      draw();
+    };
+    track.addEventListener('pointermove', move);
+    track.addEventListener('pointerup', up);
+    track.addEventListener('pointercancel', up);
+    move(e);
+    e.preventDefault();
+  };
+
   function draw() {
+    if (dragging) return;
     const t = now();
     const w = win();
     const ticks = timelineTicks(w, span);
@@ -164,8 +213,20 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
           'aria-label': `${row.name}, ${recordingLabels[r.status]}, ${time}`, onclick: () => { selected = r.id; draw(); onSelect?.(r); } },
         h('span', { class: 'itl-block-title' }, recordingLabels[r.status]), h('span', { class: 'itl-block-time' }, time)), { right: `${100 - pos.left - pos.width}%`, width: `${pos.width}%` });   // ancré à droite : un bloc étroit (padding) déborde vers la gauche, jamais au-delà de sa fin
       });
+      const slotEls = slots.filter((o) => o.source_id === row.key).map((o) => {
+        const pos = slotLayout(o, w);
+        if (!pos) return null;
+        const time = `${hhmm(ms(o.start))} → ${hhmm(ms(o.end))}`;
+        const label = `${o.title}, ${SLOT_STATES[o.state] || o.state}, ${time}${o.repeat !== 'none' ? ', répété' : ''}`;
+        return at(h('button', { type: 'button', class: `itl-slot itl-slot-${o.state}${pos.width < 2.5 ? ' is-narrow' : ''}`,
+          'data-key': `tl-slot-${o.schedule_id}-${o.start}`, 'data-slot': o.schedule_id, title: label, 'aria-label': `Planifié : ${label}`,
+          onclick: () => onSlot?.(o) },
+        h('span', { class: 'itl-block-title' }, o.repeat !== 'none' ? `↻ ${o.title}` : o.title),
+        h('span', { class: 'itl-block-time' }, `${time} · ${SLOT_STATES[o.state] || o.state}`)), { left: `${pos.left}%`, width: `${pos.width}%` });
+      });
       const ctl = recControls(s);
-      const stateText = !s ? 'Source supprimée' : ctl?.waiting ? 'REC armé · en attente du flux' : stateLabels[s.state]?.[0] || s.state;
+      const stateText = !s ? 'Source supprimée' : ctl?.waiting ? (ctl.scheduled ? `Planifié « ${ctl.scheduled} » · en attente du flux` : 'REC armé · en attente du flux')
+        : ctl?.scheduled && s.state === 'receiving' ? `Planifié « ${ctl.scheduled} »` : stateLabels[s.state]?.[0] || s.state;
       const timer = current ? h('span', { class: 'itl-timer mono' }, `● ${formatClock((t - ms(current.started_at)) / 1000)}`) : null;
       const recBtn = (kind, label, c, action) => h('button', { type: 'button', class: `itl-btn itl-btn-${kind}`, 'data-key': `${kind}-${s.id}`,
         disabled: c.disabled, title: c.hint || null, 'aria-label': `${label} — ${s.name}${c.hint ? ` (${c.hint})` : ''}`, onclick: () => action?.(s) }, label);
@@ -175,7 +236,13 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
             h('strong', {}, row.name), h('span', { class: 'itl-sub' }, stateText)),
           ctl ? h('div', { class: 'itl-rec' }, recBtn('rec', '● REC', ctl.rec, onRec), recBtn('stop', '■ STOP', ctl.stop, onStop), timer)
             : timer ? h('div', { class: 'itl-rec' }, timer) : null),
-        h('div', { class: 'itl-track' }, lines, nowVisible ? at(h('span', { class: 'itl-past' }), { width: `${nowPct}%` }) : null, blocks, nowLine));
+        (() => {
+          const planning = Boolean(s?.can_record && onPlan);
+          const track = h('div', { class: `itl-track${planning ? ' can-plan' : ''}`, title: planning ? 'Glissez sur la ligne pour planifier un enregistrement' : null },
+            lines, nowVisible ? at(h('span', { class: 'itl-past' }), { width: `${nowPct}%` }) : null, slotEls, blocks, nowLine);
+          track.addEventListener('pointerdown', (e) => startDrag(e, s, track));
+          return track;
+        })());
     });
     const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     replace(grid, head, rows.length ? rows : h('p', { class: 'itl-empty help' }, 'Aucune source SRT.'));
@@ -195,7 +262,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
 
   return {
     node,
-    setData(nextSources, nextRecordings) { sources = nextSources; recordings = nextRecordings; draw(); },
+    setData(nextSources, nextRecordings, nextSlots = slots) { sources = nextSources; recordings = nextRecordings; slots = nextSlots; draw(); },
     select(id) { selected = id; draw(); },
     window: win,
     destroy() { clearInterval(timer); },

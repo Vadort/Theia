@@ -19,6 +19,7 @@ from mam.api.openapi import DESCRIPTION, SWAGGER_DIR, TAGS, setup_openapi, swagg
 from mam.config import get_settings
 from mam.api.folder_routes import router as folder_router
 from mam.api.ingest_routes import router as ingest_router
+from mam.api.ingest_schedule_routes import router as ingest_schedule_router
 from mam.api.job_routes import router as job_router
 from mam.api.media_routes import router as media_router
 from mam.api.settings_routes import router as settings_router
@@ -61,6 +62,7 @@ app.include_router(version_router)
 app.include_router(media_router)
 app.include_router(job_router)
 app.include_router(ingest_router)
+app.include_router(ingest_schedule_router)
 app.include_router(storage_router)
 app.include_router(send_router)
 app.include_router(subclip_router)

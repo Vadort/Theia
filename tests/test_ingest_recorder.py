@@ -593,3 +593,62 @@ def test_real_srt_stream_rec_then_stop_keeps_sender_connected(env):
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", r.local_path],
                            capture_output=True, text=True)
     assert probe.stdout.strip() == "h264"
+
+
+# --- Planification ---------------------------------------------------------------------------------------
+
+def _schedule(Session, ids, start, seconds, **kw):
+    from datetime import timedelta
+
+    from mam.models import IngestSchedule
+    with Session() as s:
+        x = IngestSchedule(source_id=ids["source"], title=kw.pop("title", "JT 13h"), starts_at=start,
+                           ends_at=start + timedelta(seconds=seconds), timezone="Europe/Paris", **kw)
+        s.add(x)
+        s.commit()
+        return x.id
+
+
+def test_scheduled_slot_recorded_with_title_metadata_then_ends(env):
+    """Créneau planifié (REC manuel non armé) : l'enregistrement commence au début du créneau, porte son titre et
+    ses métadonnées, et finit à la fin du créneau (« schedule_end ») alors que l'émetteur reste connecté."""
+    from datetime import datetime, timedelta, timezone
+    rec, Session, storage, _, ids, _, behaviour, _ = env
+    _arm(Session, ids, False)
+    start = datetime.now(timezone.utc) + timedelta(seconds=0.6)
+    sid = _schedule(Session, ids, start, 1, custom_metadata=[{"key": "Émission", "value": "Le 13h"}])
+    rec.load_schedules()
+    behaviour.update(chunks=150, gap=0.02, lead=0.05)                 # ~3 s de flux
+    worker(rec, Session, ids["source"]).listen_once()
+    [r] = recordings(Session)
+    assert r.schedule_id == sid and r.end_reason == "schedule_end" and r.title == "JT 13h"
+    assert r.started_at.replace(tzinfo=timezone.utc) >= start - timedelta(seconds=0.1)
+    assert 0.5 <= r.duration_seconds <= 1.6 and r.bytes_received % 188 == 0
+    assert rec.finalize_pending() == 1
+    with Session() as s:
+        asset = s.get(Asset, recordings(Session)[0].asset_id)
+        assert asset.title.startswith("JT 13h — ") and asset.custom_metadata == [{"key": "Émission", "value": "Le 13h"}]
+
+
+def test_stop_during_slot_skips_occurrence(env):
+    from datetime import datetime, timedelta, timezone
+
+    from mam.ingest.schedule import iso
+    from mam.models import IngestSchedule
+    rec, Session, _, _, ids, _, behaviour, _ = env
+    _arm(Session, ids, False)
+    start = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=1)
+    sid = _schedule(Session, ids, start, 60)
+    rec.load_schedules()
+    behaviour.update(chunks=200, gap=0.02, lead=0.05)
+    w = worker(rec, Session, ids["source"])
+    t = threading.Thread(target=w.listen_once)
+    t.start()
+    _wait(lambda: _state(Session, ids) == "receiving")
+    with Session() as s:                                               # STOP (API) : occurrence annulée
+        s.get(IngestSchedule, sid).skipped = [iso(start)]
+        s.commit()
+    rec.load_schedules()
+    _wait(lambda: recordings(Session)[0].status == "finalizing")
+    t.join(10)
+    assert [r.end_reason for r in recordings(Session)] == ["rec_stopped"]

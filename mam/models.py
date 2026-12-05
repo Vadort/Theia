@@ -4,9 +4,9 @@ import re
 import secrets
 import string
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Enum, Float, ForeignKey, Integer, SmallInteger, String, Text,
+from sqlalchemy import (JSON, BigInteger, Boolean, Date, DateTime, Enum, Float, ForeignKey, Integer, SmallInteger, String, Text,
                         Index, UniqueConstraint, event, func)
 from sqlalchemy import event, select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
@@ -545,6 +545,32 @@ class IngestSource(Base):
     folder: Mapped["Folder"] = relationship()
 
 
+class IngestSchedule(Base):
+    """Enregistrement planifié d'une source SRT (mam.ingest.schedule) : premier créneau, fuseau de saisie, répétition,
+    marges, titre, dossier et métadonnées du média créé. Le service d'enregistrement enregistre pendant chaque
+    créneau (marges comprises) ; `skipped` : occurrences annulées une à une (ISO UTC de leur début)."""
+
+    __tablename__ = "ingest_schedules"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ingest_sources.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", server_default="UTC")
+    repeat: Mapped[str] = mapped_column(String(16), default="none", server_default="none")
+    repeat_days: Mapped[list | None] = mapped_column(JSON, default=list)
+    repeat_until: Mapped[date | None] = mapped_column(Date)
+    pre_roll_seconds: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    post_roll_seconds: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    folder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("folders.id", ondelete="SET NULL"))  # None : celui de la source
+    custom_metadata: Mapped[list | None] = mapped_column(JSON)
+    skipped: Mapped[list | None] = mapped_column(JSON, default=list)
+    created_by: Mapped[uuid.UUID | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class IngestRecording(Base):
     """Un flux reçu par une source : réception → finalisation (envoi au stockage, création de l'asset) →
     terminé ou en échec. `asset_id` est réservé avant l'envoi : une reprise après panne réutilise le même
@@ -572,6 +598,11 @@ class IngestRecording(Base):
     storage_subdir: Mapped[str | None] = mapped_column(String(200))
     asset_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # finalisations tentées
+    # Enregistrement planifié (migration 0035) : planification et début de l'occurrence, titre et métadonnées du média.
+    schedule_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    occurrence_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    title: Mapped[str | None] = mapped_column(String(200))
+    custom_metadata: Mapped[list | None] = mapped_column(JSON)
     # Proxy en cours de création (HLS fMP4 H.264, voir mam.live) : null (aucun) | pending | live | complete |
     # failed | skipped | replaced. `live_segments` : durées (s) des segments publiés, dans l'ordre.
     live_status: Mapped[str | None] = mapped_column(String(16))
