@@ -251,6 +251,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
     },
     // Vignette dans le bloc et aperçu vidéo (proxy) au survol, pour un enregistrement dont le média existe.
     thumbUrl: (r) => (r.asset_id && mediaTok ? mediaUrl(r.asset_id, 'thumbnail', mediaTok) : null),
+    liveUrl: (r) => (r.status === 'receiving' && mediaTok && ['pending', 'live'].includes(r.live_status)
+      ? `/ingest/recordings/${encodeURIComponent(r.id)}/live/index.m3u8?access=${encodeURIComponent(mediaTok)}` : null),
     previewUrl: (r) => (r.asset_id && mediaTok && r.status === 'completed' ? mediaUrl(r.asset_id, 'proxy', mediaTok) : null),
     canResize: (o) => Boolean(tlSchedules.find((y) => y.id === o.schedule_id)?.can_edit),
     // Bord d'un créneau glissé : la planification est décalée d'autant (une série : toutes ses occurrences).
@@ -738,7 +740,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         pb.play ? playButton(r) : null, pb.live ? watchButton(r) : null,
         r.asset_id ? h('a', { class: 'btn btn-small', href: `#/assets/${r.asset_id}`, 'data-key': `tl-open-${r.id}` }, 'Ouvrir le média') : null,
         retryButton(r, `tl-retry-${r.id}`))));
-    if (focused) detail.querySelector(`[data-key="${focused}"]`)?.focus();
+    if (focused) detail.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
   }
 
   const openConfig = () => {
@@ -823,7 +825,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const active_ = document.activeElement;
     const keep = focusKey || (live.contains(active_) ? active_?.dataset?.key : null);
     replace(live, ...children);
-    if (keep) { live.querySelector(`[data-key="${keep}"]`)?.focus(); focusKey = null; }
+    if (keep) { live.querySelector(`[data-key="${keep}"]`)?.focus({ preventScroll: true }); focusKey = null; }
     schedule(src.items, recs.items);
   }
 

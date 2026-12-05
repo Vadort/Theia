@@ -4,12 +4,19 @@
 import { h, replace } from './dom.js';
 import { formatClock, parseApiDate } from './format.js';
 import { SLOT_STATES, snapRange } from './ingest-schedule.js';
+import { createLivePlayer } from './liveplayer.js';
+import { liveStatusText } from './livepanel.js';
 
 /** Instant (ms) d'une date de l'API (sans fuseau : UTC, comme partout dans l'interface). */
 const ms = (iso) => parseApiDate(iso).getTime();
 
 const MIN = 60_000;
-export const SPANS = [{ minutes: 120, label: '2 h' }, { minutes: 240, label: '4 h' }, { minutes: 480, label: '8 h' }, { minutes: 1440, label: '24 h' }];
+export const SPANS = [{ minutes: 30, label: '30 min' }, { minutes: 60, label: '1 h' }, { minutes: 120, label: '2 h' }, { minutes: 240, label: '4 h' },
+  { minutes: 480, label: '8 h' }, { minutes: 1440, label: '24 h' }, { minutes: 4320, label: '3 j' }];
+/** Zoom libre (molette avec Ctrl, boutons − / +, touches - / +) entre ZOOM_MIN et ZOOM_MAX minutes. */
+export const ZOOM_MIN = 10;
+export const ZOOM_MAX = 7 * 24 * 60;
+export const ZOOM_STEP = 1.5;
 export const FOLLOW_AT = 0.7;
 export const MIN_WIDTH = 0.6;                // largeur minimale d'un bloc, en % de la plage                 // en suivi du direct, « maintenant » à 70 % de la largeur
 
@@ -20,7 +27,16 @@ export function timelineWindow({ now, span, follow, start }) {
 }
 
 /** Pas des graduations selon le zoom (minutes). */
-export const tickStep = (span) => (span <= 120 ? 15 : span <= 240 ? 30 : span <= 480 ? 60 : 120);
+export const tickStep = (span) => (span <= 20 ? 2 : span <= 30 ? 5 : span <= 60 ? 10 : span <= 120 ? 15 : span <= 240 ? 30
+  : span <= 480 ? 60 : span <= 1440 ? 120 : span <= 2880 ? 240 : span <= 5760 ? 360 : 720);
+
+/** Zoom autour d'un instant (pointeur de la souris) : cet instant reste sous le pointeur. Retour : { span, start }. */
+export function zoomAt(win, factor, anchor = (win.start + win.end) / 2) {
+  const span = (win.end - win.start) / MIN;
+  const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(span * factor)));
+  const frac = (anchor - win.start) / (win.end - win.start);
+  return { span: next, start: anchor - frac * next * MIN };
+}
 
 /** Graduations alignées sur l'heure locale : [{ t, pct, label }]. */
 export function timelineTicks(win, span) {
@@ -31,8 +47,10 @@ export function timelineTicks(win, span) {
   const out = [];
   for (let t = base + Math.ceil((win.start - base) / step) * step; t < win.end; t += step) {
     const d = new Date(t);
-    out.push({ t, pct: ((t - win.start) / (win.end - win.start)) * 100,
-      label: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` });
+    const midnight = d.getHours() === 0 && d.getMinutes() === 0;
+    out.push({ t, pct: ((t - win.start) / (win.end - win.start)) * 100, day: midnight,
+      label: midnight && span > 240 ? d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' })
+        : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` });
   }
   return out;
 }
@@ -77,6 +95,14 @@ export function timelineRows(sources, recordings) {
 
 /** Positionne un élément (CSSOM : pas d'attribut style, compatible avec la CSP). */
 const at = (el, props) => { Object.assign(el.style, props); return el; };
+
+/** Durée affichée par le zoom : « 45 min », « 2 h 30 », « 3 j ». */
+export function spanText(span) {
+  if (span < 60) return `${span} min`;
+  if (span < 2 * 1440) { const hr = Math.floor(span / 60), m = span % 60; return m ? `${hr} h ${String(m).padStart(2, '0')}` : `${hr} h`; }
+  const d = span / 1440;
+  return `${Number.isInteger(d) ? d : d.toFixed(1).replace('.', ',')} j`;
+}
 
 const hhmm = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 export const fullDay = (t) => new Date(t).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -137,9 +163,9 @@ export function moveSlot(o, delta, sourceId, step = 5) {
 }
 
 export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, onSlot, onPlan, onResize,
-  canResize = () => false, onMove, canMove = () => false, onSlotMenu, thumbUrl = () => null, previewUrl = () => null, now = () => Date.now() }) {
+  canResize = () => false, onMove, canMove = () => false, onSlotMenu, thumbUrl = () => null, previewUrl = () => null, liveUrl = () => null, now = () => Date.now() }) {
   let span = Number(sessionStorage.getItem('mam.ingest.span')) || 240;
-  if (!SPANS.some((s) => s.minutes === span)) span = 240;
+  if (!(span >= ZOOM_MIN && span <= ZOOM_MAX)) span = 240;
   let follow = true;
   let start = null;
   let sources = [];
@@ -160,8 +186,18 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
   };
   const shift = (dir) => { const w = win(); setWindow({ follow: false, start: w.start + dir * (span * MIN) / 2 }); };
   const toolBtn = (label, attrs) => h('button', { type: 'button', class: 'btn btn-small', ...attrs }, label);
+  // Zoom : autour de « maintenant » en suivi du direct, sinon autour du centre (ou du pointeur pour la molette).
+  const zoomTo = (factorOrSpan, anchor, { quiet = false } = {}) => {
+    const w = win();
+    const factor = typeof factorOrSpan === 'object' ? factorOrSpan.span / span : factorOrSpan;
+    const z = zoomAt(w, factor, follow ? now() : anchor ?? (w.start + w.end) / 2);
+    setWindow({ span: z.span, start: z.start }, { quiet });
+  };
   const zoomBtns = SPANS.map((s) => toolBtn(s.label, { 'data-key': `tl-zoom-${s.minutes}`, 'aria-label': `Afficher ${s.label}`,
-    onclick: () => { const w = win(); const center = (w.start + w.end) / 2; setWindow({ span: s.minutes, start: center - (s.minutes * MIN) / 2 }); } }));
+    onclick: () => zoomTo({ span: s.minutes }) }));
+  const zoomOut = toolBtn('−', { 'data-key': 'tl-zoom-out', 'aria-label': 'Dézoomer (plage plus large)', title: 'Dézoomer (−, ou Ctrl + molette)', onclick: () => zoomTo(ZOOM_STEP) });
+  const zoomIn = toolBtn('+', { 'data-key': 'tl-zoom-in', 'aria-label': 'Zoomer (plage plus courte)', title: 'Zoomer (+, ou Ctrl + molette)', onclick: () => zoomTo(1 / ZOOM_STEP) });
+  const zoomLabel = h('span', { class: 'itl-zoom-label mono', 'aria-live': 'polite' });
   const followBtn = toolBtn('Suivre le direct', { class: 'btn btn-small itl-follow', 'data-key': 'itl-follow',
     onclick: () => setWindow({ follow: !follow, start: win().start }) });
   const toolbar = h('div', { class: 'itl-toolbar', role: 'toolbar', 'aria-label': 'Affichage de la timeline' },
@@ -169,7 +205,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     dayLabel,
     toolBtn('›', { 'aria-label': 'Plage suivante', 'data-key': 'tl-next', onclick: () => shift(1) }),
     h('span', { class: 'itl-sep', 'aria-hidden': 'true' }),
-    h('span', { class: 'help' }, 'Zoom'), ...zoomBtns,
+    h('span', { class: 'help' }, 'Zoom'), zoomOut, zoomLabel, zoomIn, ...zoomBtns,
     h('span', { class: 'itl-spacer' }), followBtn, clock);
   const legend = h('ul', { class: 'itl-legend', 'aria-label': 'Légende' },
     ['receiving', 'finalizing', 'completed', 'failed'].map((k) => h('li', {}, h('span', { class: `itl-swatch itl-${k}`, 'aria-hidden': 'true' }), recordingLabels[k])),
@@ -215,6 +251,16 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
   });
   let wheelTimer = null;
   grid.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) {                 // Ctrl + molette : zoom autour de l'instant sous le pointeur
+      e.preventDefault();
+      const track = grid.querySelector('.itl-track:not(.itl-ruler)') || grid.querySelector('.itl-track');
+      const r = track?.getBoundingClientRect();
+      const anchor = r ? timeAt(e.clientX - r.left, r.width, win()) : undefined;
+      zoomTo(e.deltaY > 0 ? 1.15 : 1 / 1.15, anchor, { quiet: true });
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(() => onWindow?.(win()), 250);
+      return;
+    }
     const dx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0;
     if (!dx) return;
     e.preventDefault();
@@ -239,6 +285,11 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     replace(hdays, days, nowMark);
   };
   const node = h('div', { class: 'ingest-timeline' }, toolbar, h('div', { class: 'itl-scroll' }, grid), hbar, legend);
+  node.addEventListener('keydown', (e) => {
+    if (e.target.closest('input, select, textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomTo(1 / ZOOM_STEP); }
+    else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomTo(ZOOM_STEP); }
+  });
 
   // Glisser sur une ligne vide : choisit un créneau (arrondi à 5 min) puis ouvre le formulaire de planification.
   const startDrag = (e, s, track) => {
@@ -381,10 +432,42 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
 
   // Aperçu d'un enregistrement (survol ou focus d'un bloc) : proxy lu en boucle sans son, sinon vignette.
   let preview = null;
-  const closePreview = () => { if (!preview) return; preview.node.querySelector('video')?.removeAttribute('src'); preview.node.remove(); preview = null; };
+  const closePreview = () => {
+    if (!preview) return;
+    preview.player?.destroy();
+    preview.node.querySelector('video')?.removeAttribute('src');
+    preview.node.remove();
+    preview = null;
+  };
+  const placePreview = (node, el) => {
+    const b = el.getBoundingClientRect();
+    const pw = node.getBoundingClientRect().width, ph = node.getBoundingClientRect().height;
+    at(node, { left: `${Math.max(8, Math.min(b.left + b.width / 2 - pw / 2, window.innerWidth - pw - 8)) + window.scrollX}px`,
+      top: `${(b.top - ph - 8 > 8 ? b.top - ph - 8 : b.bottom + 8) + window.scrollY}px` });
+  };
+  // Enregistrement en cours : le proxy en direct (HLS fMP4, lecteur MSE commun) près du direct, sans son.
+  const openLivePreview = (r, el) => {
+    const url = liveUrl(r);
+    const status = h('p', { class: 'itl-preview-status' }, url ? 'Proxy en direct : chargement…'
+      : r.live_status === 'failed' ? 'Aperçu indisponible : le proxy en direct a échoué.' : 'Aperçu indisponible : proxy en direct désactivé ou pas encore prêt.');
+    const video = url ? h('video', { muted: true, autoplay: true, playsinline: true }) : null;
+    const node = h('div', { class: 'itl-preview is-live', role: 'tooltip' },
+      video || h('div', { class: 'itl-preview-empty' }, '●'),
+      h('p', {}, h('strong', { class: 'itl-live-tag' }, '● EN DIRECT'), ` ${r.title || r.source_name} — depuis ${hhmm(ms(r.started_at))}`), status);
+    document.body.append(node);
+    placePreview(node, el);
+    let player = null;
+    if (video) {
+      video.muted = true;
+      player = createLivePlayer({ video, playlistUrl: url, atLiveEdge: true, onStatus: (st) => { status.textContent = liveStatusText(st); } });
+      video.play?.().catch(() => {});
+    }
+    preview = { id: r.id, node, player };
+  };
   const openPreview = (r, el) => {
     if (preview?.id === r.id) return;
     closePreview();
+    if (r.status === 'receiving') { openLivePreview(r, el); return; }
     const thumb = thumbUrl(r);
     const video = previewUrl(r);
     if (!thumb && !video) return;
@@ -398,10 +481,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     const node = h('div', { class: 'itl-preview', role: 'tooltip' }, media,
       h('p', {}, `${r.title || r.source_name} — ${hhmm(ms(r.started_at))}${r.duration_seconds ? ` · ${formatClock(r.duration_seconds)}` : ''}`));
     document.body.append(node);
-    const b = el.getBoundingClientRect();
-    const pw = node.getBoundingClientRect().width, ph = node.getBoundingClientRect().height;
-    at(node, { left: `${Math.max(8, Math.min(b.left + b.width / 2 - pw / 2, window.innerWidth - pw - 8)) + window.scrollX}px`,
-      top: `${(b.top - ph - 8 > 8 ? b.top - ph - 8 : b.bottom + 8) + window.scrollY}px` });
+    placePreview(node, el);
     preview = { id: r.id, node };
   };
   // Le bloc survolé est suivi par son identifiant : la grille redessinée toutes les 5 s remplace l'élément sous la
@@ -454,13 +534,16 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     clock.textContent = new Date(t).toLocaleTimeString('fr-FR');
     dayLabel.textContent = fullDay((w.start + w.end) / 2);
     for (const b of zoomBtns) b.setAttribute('aria-pressed', String(b.dataset.key === `tl-zoom-${span}`));
+    zoomLabel.textContent = spanText(span);
+    zoomIn.disabled = span <= ZOOM_MIN;
+    zoomOut.disabled = span >= ZOOM_MAX;
     followBtn.setAttribute('aria-pressed', String(follow));
     const lines = ticks.map((k) => at(h('span', { class: 'itl-gridline' }), { left: `${k.pct}%` }));
     // Ligne « maintenant » unique, sur toute la hauteur de la grille (toutes les sources), au-dessus des pistes.
     const nowLine = nowVisible ? at(h('span', { class: 'itl-now', 'aria-hidden': 'true' }),
       { left: `calc(var(--itl-label) + (100% - var(--itl-label)) * ${nowPct / 100})` }) : null;
     const head = h('div', { class: 'itl-row itl-head' }, h('div', { class: 'itl-label' }, 'Sources SRT'),
-      h('div', { class: 'itl-track itl-ruler', 'aria-hidden': 'true' }, ticks.map((k) => at(h('span', { class: 'itl-tick' }, k.label), { left: `${k.pct}%` })),
+      h('div', { class: 'itl-track itl-ruler', 'aria-hidden': 'true' }, ticks.map((k) => at(h('span', { class: `itl-tick${k.day ? ' is-day' : ''}` }, k.label), { left: `${k.pct}%` })),
         nowVisible ? at(h('span', { class: 'itl-now-tag' }, hhmm(t)), { left: `${nowPct}%` }) : null));
     const rows = timelineRows(sources, recordings).map((row) => {
       const s = row.source;
@@ -523,7 +606,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     replace(grid, head, rows.length ? rows : h('p', { class: 'itl-empty help' }, 'Aucune source SRT.'), nowLine);
     drawScroll(w, t);
-    if (focused) grid.querySelector(`[data-key="${focused}"]`)?.focus();
+    if (focused) grid.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
   }
 
   // Défilement : l'horloge chaque seconde, la grille toutes les 5 s (assez pour une ligne « maintenant » fluide).

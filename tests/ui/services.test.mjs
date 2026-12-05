@@ -1545,6 +1545,7 @@ test('Ingest, timeline : plage, graduations, position des blocs, lignes par sour
   assert.deepEqual(timelineWindow({ now, span: 120, follow: false, start: 1000 }), { start: 1000, end: 1000 + 120 * MIN });
   // Graduations alignées sur l'heure locale, pas selon le zoom
   assert.deepEqual([120, 240, 480, 1440].map(tickStep), [15, 30, 60, 120]);
+  assert.deepEqual([15, 30, 60, 2880, 4320, 10080].map(tickStep), [2, 5, 10, 240, 360, 720]);
   const ticks = timelineTicks(w, 240);
   assert.ok(ticks.every((t) => new Date(t.t).getMinutes() % 30 === 0 && new Date(t.t).getSeconds() === 0));
   assert.ok(ticks.every((t) => t.pct >= 0 && t.pct < 100) && ticks.length === 8);
@@ -1654,4 +1655,16 @@ test('timeline : déplacer un créneau (arrondi 5 min, autre source)', async () 
   const t = Date.parse(o.start);
   assert.deepEqual(moveSlot(o, 22 * M), { start: t + 20 * M, end: t + 50 * M, source_id: 'a' });
   assert.deepEqual(moveSlot(o, -8 * M, 'b'), { start: t - 10 * M, end: t + 20 * M, source_id: 'b' });
+});
+
+test('timeline : zoom libre autour du pointeur, bornes, texte de la plage', async () => {
+  const { zoomAt, spanText, ZOOM_MIN, ZOOM_MAX } = await import('../../mam/ui/static/js/ingest-timeline.js');
+  const M = 60_000;
+  const win = { start: 0, end: 240 * M };
+  const z = zoomAt(win, 0.5, 60 * M);                     // zoom avant, pointeur au quart de la plage
+  assert.equal(z.span, 120);
+  assert.equal((60 * M - z.start) / (z.span * M), 0.25);   // l'instant pointé reste au même endroit
+  assert.equal(zoomAt(win, 1e-6).span, ZOOM_MIN);
+  assert.equal(zoomAt(win, 1e6).span, ZOOM_MAX);
+  assert.deepEqual([45, 60, 150, 1440, 4320, 3600].map(spanText), ['45 min', '1 h', '2 h 30', '24 h', '3 j', '2,5 j']);
 });

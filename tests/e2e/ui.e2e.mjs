@@ -677,6 +677,25 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await shot('14c1-ingest-timeline');
   // Proxy en cours de création : lisible dans le navigateur pendant la réception (HLS fMP4 H.264, lecteur MSE)
   await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Regarder en direct")', 'proxy en direct disponible', 20000);
+  // Survol du bloc en cours d'enregistrement : aperçu du direct (proxy en cours de création) qui avance
+  await js('document.querySelector(".ingest-timeline").scrollIntoView({block: "start"}); true');
+  await realHover('.itl-block.itl-receiving', 0.5);
+  await waitFor('(v => v && v.readyState >= 2 && v.videoWidth > 0)(document.querySelector(".itl-preview.is-live video"))', 'aperçu en direct au survol du bloc en cours', 20000);
+  const lt0 = await js('document.querySelector(".itl-preview.is-live video").currentTime');
+  await waitFor(`document.querySelector(".itl-preview.is-live video")?.currentTime > ${lt0} + 1`, 'aperçu en direct qui avance', 10000);
+  await shot('14c1b-ingest-apercu-direct');
+  await realHover('.itl-legend', 0.95);
+  await waitFor('!document.querySelector(".itl-preview")', 'aperçu en direct fermé (lecteur arrêté)');
+  // Zoom : boutons − / + (texte de la plage) et Ctrl + molette sur la grille
+  const z0 = await js('document.querySelector(".itl-zoom-label").textContent');
+  await js('document.querySelector("[data-key=tl-zoom-in]").click(); true');
+  await waitFor(`document.querySelector(".itl-zoom-label").textContent !== ${JSON.stringify(z0)}`, 'zoom avant (bouton +)');
+  const z1 = await js('document.querySelector(".itl-zoom-label").textContent');
+  await js(`(() => { const t = document.querySelector('.itl-row[data-tl-source] .itl-track'), r = t.getBoundingClientRect();
+    for (let i = 0; i < 4; i += 1) t.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, ctrlKey: true, bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + 10 })); return true; })()`);
+  await waitFor(`document.querySelector(".itl-zoom-label").textContent !== ${JSON.stringify(z1)}`, 'dézoom à la molette (Ctrl)');
+  await js('document.querySelector("[data-key=tl-zoom-240]").click(); true');
+  await waitFor('document.querySelector(".itl-zoom-label").textContent === "4 h"', 'retour au zoom 4 h');
   await js('[...document.querySelectorAll("button")].find(b => b.textContent === "Regarder en direct").click(); true');
   await waitFor('document.querySelector(".ingest-viewer video")', 'lecteur du direct');
   assert(await js('!!document.querySelector(".ingest-viewer .player[data-source=live] .player-bar")'), 'proxy en direct : barre du lecteur commun (timecode, raccourcis)');
@@ -806,6 +825,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await js('document.querySelector(".itl-hthumb").focus(); true');
   await realKey('\uE011');               // Début (Home)
   await waitFor('document.querySelector("[data-key=itl-follow]").getAttribute("aria-pressed") === "true"', 'retour au direct au clavier (Début)');
+  await waitFor('[...document.querySelectorAll(".itl-slot")].some(b => b.innerText.includes("Journal du soir"))', 'créneau de nouveau affiché après le retour au direct (données relues)');
   await js('[...document.querySelectorAll(".itl-slot")].find(b => b.innerText.includes("Journal du soir")).click(); true');
   await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Modifier la planification") && document.querySelector("#sch-pre_roll").value === "1"', 'planification rouverte');
   await click('Supprimer…', 'dialog button');
