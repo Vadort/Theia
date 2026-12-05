@@ -188,6 +188,7 @@ export function markInvalid(input, message) {
 }
 
 export function busy(button, isBusy, busyLabel = 'Patientez…') {
+  if (!button) return;              // action lancée depuis un menu contextuel : pas de bouton à occuper
   if (isBusy) {
     button.dataset.label = button.textContent;
     button.textContent = busyLabel;

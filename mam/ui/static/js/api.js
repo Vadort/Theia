@@ -282,6 +282,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     sendReport: (sendId, format = 'txt') => request('GET', `/sends/${sendId}/report`, { query: { format }, raw: true }),
     retryJob: (id) => request('POST', `/jobs/${id}/retry`),
     deleteJob: (id) => request('DELETE', `/jobs/${id}`),
+    deleteSend: (id) => request('DELETE', `/sends/${id}`),
     regenerateDerivative: (id, kind, replace = false) =>
       request('POST', `/assets/${id}/derivatives/${kind}/regenerate`, { json: { replace } }),
     deleteAsset: (id) => request('DELETE', `/assets/${id}`),

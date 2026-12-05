@@ -568,7 +568,10 @@ function gridView(items, token = null, decorate = (el) => el, sel = null) {
       sel ? h('span', { class: 'tile-check' }, checkCell(sel, a, 'span')) : null,
       thumb,
       h('a', { class: 'tile-title', href: `#/assets/${a.id}` }, a.title),
-      h('span', { class: 'tile-meta' }, h('span', {}, `${a.code ? `${a.code} · ` : ''}${type} · ${formatBytes(a.size_bytes)}`), statusBadge(a.status), missingDot(a)))), a, i);
+      h('span', { class: 'tile-meta' }, (() => {
+        const meta = `${a.code ? `${a.code} · ` : ''}${type} · ${formatBytes(a.size_bytes)}`;
+        return h('span', { title: meta }, meta);              // texte complet au survol s'il est tronqué
+      })(), statusBadge(a.status), missingDot(a)))), a, i);
   }));
 }
 

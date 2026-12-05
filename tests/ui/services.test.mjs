@@ -1227,6 +1227,18 @@ test('Jobs : « Supprimer le job » selon l’état et les droits', async () => 
   assert.match(deleteInfo(job('failed')).what, /proxy vidéo de « Sujet »/i);
 });
 
+test('Jobs : « Supprimer l’envoi » (Send to) selon l’état et les droits', async () => {
+  const { sendDeleteInfo } = await import('../../mam/ui/static/js/views/jobs.js');
+  const send = (status, can_delete = true) => ({ status, can_delete, asset_title: 'Sujet', storage_name: 'Playout A', path: 'Antenne/sujet.mxf' });
+  const running = sendDeleteInfo(send('processing'));
+  assert.ok(running.disabled && /en cours d’exécution/.test(running.hint));               // jamais de fichier partiel
+  assert.ok(sendDeleteInfo(send('failed', false)).disabled && /Droit de suppression/.test(sendDeleteInfo(send('failed', false)).hint));
+  assert.ok(/annulé/.test(sendDeleteInfo(send('pending')).consequences[0]));
+  assert.match(sendDeleteInfo(send('done')).consequences.join(' '), /reste sur le stockage de playout/);   // fichier livré conservé
+  assert.match(sendDeleteInfo(send('done')).what, /envoi de « Sujet » vers Playout A › Antenne\/sujet\.mxf/);
+  assert.match(sendDeleteInfo({ ...send('failed'), asset_title: null, storage_name: null }).what, /média supprimé.*stockage supprimé/);
+});
+
 test('Ingest SRT : lecture proposée selon l’état de l’enregistrement (même lecteur que la fiche)', async () => {
   const { recordingPlayback } = await import('../../mam/ui/static/js/views/ingest.js');
   const { previewSettles } = await import('../../mam/ui/static/js/views/asset.js');

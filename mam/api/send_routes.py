@@ -25,12 +25,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.orm import Session
 
 from mam.api.asset_routes import _asset_for, _deny, _folder_rights
 from mam.api.deps import audit_event, check_capability, get_db, has_capability, require_scope
 from mam.api.ingest_routes import field_error
+from mam.api.job_routes import _rights_lookup
 from mam.api.storage_routes import require_mount
 from mam.auth import Principal
 from mam.config import get_settings
@@ -113,6 +114,8 @@ class SendOut(BaseModel):
     started_at: datetime | None
     finished_at: datetime | None
     can_retry: bool
+    can_delete: bool = Field(False, description="« Supprimer l'envoi » possible : envoi pas en cours d'exécution, droit delete "
+                                                "sur le dossier du média et droit « jobs.remove »")
     kind: str = Field("pad", description="pad (livraison au profil PAD, contrôlée) | pivot (« Envoyer quand même » : format "
                                          "pivot tel quel, sans transcodage ni contrôle PAD)")
     forced_from: uuid.UUID | None = Field(None, description="envoi en échec à l'origine de cet envoi « pivot »")
@@ -128,7 +131,8 @@ class SendOut(BaseModel):
 STATUS_LABELS = {"pending": "En attente", "processing": "En cours", "done": "Terminé", "failed": "En échec"}
 
 
-def _out(db: Session, job: SendJob) -> SendOut:
+def _out(db: Session, job: SendJob, rights=None) -> SendOut:
+    """`rights` : fonction dossier → droits (job_routes._rights_lookup) ; sans elle, can_delete reste faux."""
     storage = db.get(Storage, job.storage_id)
     progress = 100 if job.status == "done" else job.progress
     asset = db.get(Asset, job.asset_id)
@@ -148,7 +152,9 @@ def _out(db: Session, job: SendJob) -> SendOut:
                    detail=job.detail, source=job.source, source_label=job.source_label, bytes_total=job.bytes_total,
                    bytes_done=job.bytes_done or 0, progress=progress, mode=job.mode, qc=job.qc, error=job.error, attempts=job.attempts,
                    created_at=job.created_at, started_at=job.started_at, finished_at=job.finished_at,
-                   can_retry=job.status == "failed")
+                   can_retry=job.status == "failed",
+                   can_delete=(rights is not None and asset is not None and job.status != "processing"
+                               and Right.DELETE in rights(asset.folder_id)))
 
 
 def allowed_send_storages(db: Session, principal: Principal) -> set[uuid.UUID]:
@@ -272,7 +278,8 @@ def list_sends(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                principal: Annotated[Principal, Depends(require_scope("read"))]) -> list[SendOut]:
     """Envois du média (les 50 plus récents) : état, progression, erreur."""
     asset = _asset_for(db, principal, asset_id, Right.READ)
-    return [_out(db, j) for j in db.scalars(select(SendJob).where(SendJob.asset_id == asset.id)
+    _, rights = _rights_lookup(db, principal)
+    return [_out(db, j, rights) for j in db.scalars(select(SendJob).where(SendJob.asset_id == asset.id)
                                               .order_by(SendJob.created_at.desc()).limit(50))]
 
 
@@ -297,7 +304,42 @@ def list_all_sends(db: Annotated[Session, Depends(get_db)], principal: Annotated
     # Échecs et envois actifs d'abord (ce qui demande une action), puis les plus récents.
     order = case((SendJob.status == "failed", 0), (SendJob.status == "processing", 1), (SendJob.status == "pending", 2), else_=3)
     jobs = db.scalars(base.order_by(order, SendJob.created_at.desc()).limit(limit).offset(offset))
-    return SendListOut(items=[_out(db, j) for j in jobs], total=total or 0, counts=counts)
+    _, rights = _rights_lookup(db, principal)
+    return SendListOut(items=[_out(db, j, rights) for j in jobs], total=total or 0, counts=counts)
+
+
+@router.delete("/sends/{send_id}", status_code=status.HTTP_204_NO_CONTENT,
+               responses={409: {"description": "envoi en cours d'exécution : attendre sa fin"}})
+def delete_send(send_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                principal: Annotated[Principal, Depends(require_scope("delete"))]) -> Response:
+    """« Supprimer l'envoi » (page Jobs, clic droit) : retire l'envoi de l'historique (page Jobs et fiche du média).
+    Mêmes droits que « Supprimer le job » : droit `delete` sur le dossier du média et droit « jobs.remove ».
+
+    Le fichier déjà livré sur le stockage de playout n'est jamais supprimé. Envoi en attente : annulé (il ne démarre
+    pas). Envoi en cours d'exécution : refusé (409), pour ne pas laisser un fichier partiel sur le stockage.
+    La suppression reste tracée dans le journal d'audit."""
+    check_capability(db, principal, "jobs.remove")
+    job = db.get(SendJob, send_id, with_for_update=True)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "envoi introuvable")
+    asset = _asset_for(db, principal, job.asset_id, Right.DELETE)   # 404 si illisible, 403 (audité) sans droit
+    if job.status == "processing":
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "envoi en cours d'exécution : attendre sa fin (ou son échec) pour le supprimer")
+    previous = job.status
+    # Suppression conditionnelle : un transcoder qui vient de réclamer l'envoi (processing) l'emporte.
+    won = db.execute(delete(SendJob).where(SendJob.id == job.id, SendJob.status == previous)
+                     .execution_options(synchronize_session=False)).rowcount
+    if won != 1:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "l'envoi vient de changer d'état : actualiser la liste")
+    db.commit()
+    audit_event(db, "send_deleted", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                send_id=str(job.id), storage_id=str(job.storage_id), send_filename=job.filename, previous_status=previous,
+                token_id=str(principal.token.id) if principal.token else None)
+    log.info("envoi retiré de la page Jobs%s", " (annulé avant démarrage)" if previous == "pending" else "",
+             extra={"event": "send_deleted", "asset_id": str(asset.id), "send_id": str(job.id), "previous_status": previous})
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def report_text(db: Session, job: SendJob) -> str:

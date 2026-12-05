@@ -110,3 +110,11 @@ def test_library_failed_badge_stays_red():
     """La règle commune des pastilles de Médias (:is, spécificité 0,3,0) ne doit pas écraser le rouge de l'échec."""
     css = (STATIC / "css" / "app.css").read_text()
     assert ".library .badge.badge-failed { color: var(--err);" in css
+
+
+def test_library_tiles_keep_status_aligned():
+    """Vignettes de Médias : ligne du bas calée en bas de la carte, sur une ligne, statut jamais comprimé."""
+    css = (STATIC / "css" / "app.css").read_text()
+    assert ".grid .tile-meta { margin-top: auto;" in css
+    assert re.search(r"\.grid \.tile-meta > span:first-child \{[^}]*white-space: nowrap;", css)
+    assert ".grid .tile-meta > .badge, .grid .tile-meta > .missing-dot { flex: none; }" in css

@@ -1094,6 +1094,22 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
     await shot(name);
   }
   await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 900 } });
+  // 3 bis. « Supprimer l'envoi » par clic droit (comme les jobs de vignette, proxy, pivot) : confirmation, puis retrait ;
+  // l'envoi en échec disparaît, le fichier déjà livré par l'autre envoi reste sur le stockage de playout
+  await go('#/jobs');
+  await waitFor(`${failedRow}`, 'envoi en échec listé');
+  const sendMenu = () => js(`(() => { const r = ${failedRow}; const b = r.getBoundingClientRect();
+    r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.left + 60, clientY: b.top + 10 })); return true; })()`);
+  await sendMenu();
+  await waitFor('[...document.querySelectorAll(".context-menu button")].some(b => b.textContent === "Supprimer l’envoi" && b.classList.contains("is-danger") && b.getAttribute("aria-disabled") !== "true")', 'action « Supprimer l’envoi » proposée');
+  assert(await js('[...document.querySelectorAll(".context-menu button")].map(b => b.textContent).join("|").startsWith("Relancer l’envoi|Envoyer quand même (format pivot)")'), 'actions de l’envoi dans le menu');
+  await click('Supprimer l’envoi', '.context-menu button');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("demo plateau") && document.querySelector("dialog[open]").innerText.includes("journal d’audit")', 'confirmation nommant l’envoi et ses conséquences');
+  await shot('18j-jobs-supprimer-envoi');
+  await click('Supprimer l’envoi', 'dialog button');
+  await waitFor(`document.querySelector("main").innerText.includes("Envoi supprimé") && !(${failedRow})`, 'envoi retiré de la liste, succès affiché');
+  const kept = await js(`fetch('/storages/${plyId}/browse?path=Antenne', ${auth}).then(r => r.json()).then(d => d.entries.map(e => e.name).join('|'))`);
+  assert(kept.includes('demo plateau.mxf'), `fichier livré conservé sur le playout : ${kept}`);
   // 4. Suppression du stockage de playout : bouton seulement une fois déconnecté, mot « Supprimer » à saisir
   await go('#/storages');
   await waitFor(`${card}`, 'carte Playout A');

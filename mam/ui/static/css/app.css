@@ -339,6 +339,11 @@ dl.meta dd.meta-value { white-space: pre-wrap; }
   color: #fff; font-size: .72rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .tile-title { font-weight: 650; overflow-wrap: anywhere; line-height: 1.3; }
 .tile-meta { display: flex; justify-content: space-between; align-items: center; gap: .4rem; color: var(--muted); font-size: .8rem; }
+/* Ligne du bas toujours au même niveau d'une vignette à l'autre (titres d'une ou deux lignes) : calée en bas, sur une
+   seule ligne ; le texte de gauche se tronque (…), le statut ne se comprime ni ne passe à la ligne. */
+.grid .tile-meta { margin-top: auto; min-height: 1.4rem; }
+.grid .tile-meta > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grid .tile-meta > .badge, .grid .tile-meta > .missing-dot { flex: none; }
 .pager { display: flex; gap: .5rem; align-items: center; justify-content: center; margin: 1rem 0; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
 .segmented { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; margin: 0; padding: 0; }
 .segmented label { display: inline-flex; align-items: center; gap: .35rem; font-weight: 550; padding: .3rem .65rem; cursor: pointer; color: var(--muted); font-size: .85rem; position: relative; }

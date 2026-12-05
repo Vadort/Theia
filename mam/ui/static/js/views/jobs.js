@@ -101,6 +101,20 @@ export function deleteInfo(job) {
     'Le média n’est pas supprimé. Une relance ou une régénération fait réapparaître le job.'] };
 }
 
+/** « Supprimer l'envoi » (Send to) : disponibilité, raison si indisponible, conséquences (fonction pure, testée). */
+export function sendDeleteInfo(send) {
+  const what = `envoi de « ${send.asset_title || 'média supprimé'} » vers ${send.storage_name || 'un stockage supprimé'} › ${send.path}`;
+  if (send.status === 'processing') return { disabled: true, what, hint: 'Envoi en cours d’exécution : attendre sa fin (ou son échec) pour le supprimer.' };
+  if (!send.can_delete) return { disabled: true, what, hint: 'Droit de suppression requis sur le dossier du média.' };
+  const consequences = {
+    pending: ['L’envoi est annulé : il ne démarrera pas.'],
+    failed: ['Son erreur ne sera plus affichée.'],
+    done: ['Le fichier déjà livré reste sur le stockage de playout : il n’est pas supprimé.'],
+  }[send.status] || [];
+  return { disabled: false, what, consequences: [...consequences,
+    'L’envoi disparaît de la page Jobs et de la fiche du média ; le journal d’audit garde la trace de la suppression.', 'Le média n’est pas supprimé.'] };
+}
+
 /** Délai avant la prochaine actualisation : rapide tant qu'un job visible est actif. */
 export function refreshDelay(items) {
   return items.some((j) => ACTIVE.has(j.status)) ? 3000 : 15000;
@@ -363,8 +377,56 @@ export async function render({ api, params, main, signal, navigate }) {
     await load({ quiet: true });
   };
 
-  const sendRow = (s) => h('tr', { class: `job-row send-row is-${SEND_STATUS[s.status]}`, tabindex: '0', 'data-send': s.id,
-    'aria-label': `Send to de « ${s.asset_title} » vers ${s.storage_name}, ${s.status_label}`, onfocus: () => { focusedId = s.id; } },
+  const removeSend = async (s) => {
+    const info = sendDeleteInfo(s);
+    if (info.disabled) { formMessage(msg, 'error', info.hint); return; }
+    const ok = await confirmDialog({ title: `Supprimer l’envoi : ${info.what} ?`, danger: true,
+      confirmLabel: s.status === 'pending' ? 'Annuler et supprimer l’envoi' : 'Supprimer l’envoi',
+      message: `Envoi ${s.status_label.toLowerCase()} : ${info.what}.`, consequences: info.consequences });
+    if (!ok) return;
+    try {
+      await api.deleteSend(s.id);
+      const text = `Envoi supprimé : ${info.what}${s.status === 'pending' ? ' (annulé avant son démarrage)' : ''}.`;
+      formMessage(msg, 'ok', text);
+      announce(text);
+      focusedId = null;
+    } catch (err) {
+      formMessage(msg, 'error', `Suppression de l’envoi impossible : ${err.message}`);
+    }
+    await load({ quiet: true });
+    msg.focus?.();
+  };
+
+  // Menu contextuel d'un envoi (clic droit, touche Menu, Maj+F10), comme pour les jobs de vignette, proxy et pivot.
+  const showSendMenu = (s, x, y, row) => {
+    const del = sendDeleteInfo(s);
+    openContextMenu({ x, y, returnFocus: row, label: `Actions pour l’envoi de « ${s.asset_title || 'média supprimé'} »`,
+      items: [
+        { label: 'Relancer l’envoi', disabled: !s.can_retry, action: () => retrySend(s, null),
+          hint: 'Seul un envoi en échec peut être relancé.' },
+        ...(s.can_force_pivot ? [{ label: 'Envoyer quand même (format pivot)', action: () => forcePivot(s, null) }] : []),
+        ...(s.qc ? [{ label: 'Télécharger le rapport de conformité', action: () => downloadReport(s, null) }] : []),
+        { label: 'Ouvrir le média', disabled: !s.asset_title, hint: 'Média supprimé.', action: () => navigate(`/assets/${s.asset_id}`) },
+        { label: 'Supprimer l’envoi', danger: true, disabled: del.disabled, hint: del.hint, action: () => removeSend(s) },
+      ] });
+  };
+
+  const sendRow = (s) => {
+    const tr = sendRowNode(s);
+    tr.addEventListener('contextmenu', (e) => { e.preventDefault(); showSendMenu(s, e.clientX, e.clientY, tr); });
+    tr.addEventListener('keydown', (e) => {
+      if (e.target !== tr) return;
+      if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+        e.preventDefault();
+        const { x, y } = menuAnchor(tr);
+        showSendMenu(s, x, y, tr);
+      }
+    });
+    return tr;
+  };
+
+  const sendRowNode = (s) => h('tr', { class: `job-row send-row is-${SEND_STATUS[s.status]}`, tabindex: '0', 'data-send': s.id,
+    'aria-label': `Send to de « ${s.asset_title} » vers ${s.storage_name}, ${s.status_label}. Touche Menu ou Maj+F10 pour les actions.`, onfocus: () => { focusedId = s.id; } },
     h('td', {}, h('a', { href: `#/assets/${s.asset_id}` }, s.asset_title || 'Média supprimé')),
     h('td', {}, h('strong', {}, s.kind === 'pivot' ? 'Send to · format pivot' : 'Send to'),
       s.mode || s.kind === 'pivot' ? h('div', { class: 'help' }, MODE_LABELS[s.mode || 'pivot']) : null,

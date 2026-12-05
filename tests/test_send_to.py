@@ -638,3 +638,51 @@ def test_conformity_report_download_with_rights(env):
     assert client.get(f"/sends/{ok['id']}/report", headers=h, params={"format": "pdf"}).status_code == 422
     pending = client.post(f"/assets/{ids['asset']}/sends", headers=h, json={"storage_id": str(ids["ply"]), "filename": "b.mxf"}).json()
     assert client.get(f"/sends/{pending['id']}/report", headers=h).status_code == 404               # pas encore de rapport
+
+
+# --- « Supprimer l'envoi » (page Jobs, clic droit) -------------------------------------------------------
+
+def test_delete_send_rights_states_and_file_kept(env):
+    """Mêmes droits que « Supprimer le job » ; le fichier livré reste sur le playout ; en cours : refusé ; audité."""
+    from mam.models import AuditEvent
+    client, Session, queue, folders, login, login_op, root, ids = env
+    h = login_op()
+    done = client.post(f"/assets/{ids['asset']}/sends", headers=h, json={"storage_id": str(ids["ply"]), "filename": "ok.mxf"}).json()
+    sender(Session, queue, root).run_once()
+    assert job(Session, done["id"]).status == "done" and ply_file(root, ids, "ok.mxf").exists()
+    # opérateur : lecture seule sur le dossier du média → ni bouton ni suppression
+    listed = client.get("/sends", headers=h).json()["items"]
+    assert [x["can_delete"] for x in listed] == [False]
+    assert client.delete(f"/sends/{done['id']}", headers=h).status_code == 403
+    assert client.delete(f"/sends/{done['id']}", headers=login("autre")).status_code == 404   # média non lisible
+    # administrateur : supprimé de la liste et de la fiche, fichier livré conservé, trace dans l'audit
+    assert client.get("/sends", headers=login("admin")).json()["items"][0]["can_delete"] is True
+    assert client.delete(f"/sends/{done['id']}", headers=login("admin")).status_code == 204
+    assert client.get("/sends", headers=login("admin")).json()["total"] == 0
+    assert client.get(f"/assets/{ids['asset']}/sends", headers=login("admin")).json() == []
+    assert ply_file(root, ids, "ok.mxf").exists()
+    with Session() as s:
+        ev = s.scalars(select(AuditEvent).where(AuditEvent.action == "send_deleted")).all()
+        assert len(ev) == 1 and ev[0].details["previous_status"] == "done" and ev[0].details["send_filename"] == "ok.mxf"
+    assert client.delete(f"/sends/{done['id']}", headers=login("admin")).status_code == 404   # déjà supprimé
+
+
+def test_delete_send_processing_refused_pending_cancelled(env):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    admin = login("admin")
+    running = client.post(f"/assets/{ids['asset']}/sends", headers=admin, json={"storage_id": str(ids["ply"]), "filename": "run.mxf"}).json()
+    with Session() as s:
+        s.get(SendJob, uuid.UUID(running["id"])).status = "processing"
+        s.commit()
+    assert client.get("/sends", headers=admin).json()["items"][0]["can_delete"] is False
+    r = client.delete(f"/sends/{running['id']}", headers=admin)
+    assert r.status_code == 409 and "en cours" in r.json()["detail"]
+    assert job(Session, running["id"]) is not None
+    with Session() as s:                              # fin de l'envoi (échec), puis un nouvel envoi en attente
+        s.get(SendJob, uuid.UUID(running["id"])).status = "failed"
+        s.commit()
+    waiting = client.post(f"/assets/{ids['asset']}/sends", headers=admin, json={"storage_id": str(ids["ply"]), "filename": "wait.mxf"}).json()
+    assert client.delete(f"/sends/{waiting['id']}", headers=admin).status_code == 204
+    sender(Session, queue, root).run_once()           # annulé : rien ne démarre, rien n'est écrit
+    assert job(Session, waiting["id"]) is None and not ply_file(root, ids, "wait.mxf").exists()
+    assert client.delete(f"/sends/{running['id']}", headers=admin).status_code == 204   # échec : supprimable
