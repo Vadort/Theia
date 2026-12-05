@@ -104,3 +104,9 @@ def test_library_status_badges_are_plain_dots():
     assert re.search(r"\.library \.badge:is\([^)]*badge-indexed[^)]*\) \{[^}]*padding: 0; background: none;", css)
     assert re.search(r"\.library \.badge:is\([^)]*\)::before \{ flex: none; width: 7px; height: 7px;", css)
     assert re.search(r"\.missing-dot \{[^}]*flex: none;[^}]*width: 7px; height: 7px;", css)
+
+
+def test_library_failed_badge_stays_red():
+    """La règle commune des pastilles de Médias (:is, spécificité 0,3,0) ne doit pas écraser le rouge de l'échec."""
+    css = (STATIC / "css" / "app.css").read_text()
+    assert ".library .badge.badge-failed { color: var(--err);" in css

@@ -997,7 +997,7 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .library .badge:is(.badge-pending, .badge-processing, .badge-indexed, .badge-ready, .badge-failed) { gap: .4rem; padding: 0; background: none;
   font-size: .8rem; font-weight: 500; color: var(--text); }
 .library .badge:is(.badge-pending, .badge-processing, .badge-indexed, .badge-ready, .badge-failed)::before { flex: none; width: 7px; height: 7px; opacity: 1; }
-.library .badge-pending { color: var(--muted); } .library .badge-pending::before { background: var(--faint); }
+.library .badge.badge-pending { color: var(--muted); } .library .badge-pending::before { background: var(--faint); }
 .library .badge-processing::before { background: var(--info); }
 .library .badge-indexed::before, .library .badge-ready::before { background: var(--ok); }
-.library .badge-failed { color: var(--err); font-weight: 600; } .library .badge-failed::before { background: var(--err); }
+.library .badge.badge-failed { color: var(--err); font-weight: 600; } .library .badge-failed::before { background: var(--err); }
