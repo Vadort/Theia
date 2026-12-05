@@ -166,3 +166,55 @@ def test_0031_send_targets_tables(alembic_cfg):
     command.downgrade(alembic_cfg, "0030")
     assert not {"user_send_targets", "group_send_targets"} & set(inspect(engine).get_table_names())
     engine.dispose()
+
+
+def _upgrade_process():
+    """« alembic upgrade head » dans un processus séparé, comme une copie de l'API qui démarre."""
+    import subprocess
+    import sys
+    return subprocess.Popen([sys.executable, "-m", "alembic", "-c", str(ROOT / "alembic.ini"), "upgrade", "head"],
+                            cwd=ROOT, env={**os.environ, "DATABASE_URL": URL}, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+
+
+def _head(engine):
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+
+
+def test_concurrent_upgrades_from_several_api_copies(alembic_cfg):
+    """Plusieurs copies de l'API démarrées ensemble (Swarm --replicas) : une seule migre, toutes réussissent."""
+    from alembic.script import ScriptDirectory
+    procs = [_upgrade_process() for _ in range(3)]
+    outs = [p.communicate(timeout=180)[0] for p in procs]
+    assert all(p.returncode == 0 for p in procs), "\n---\n".join(outs)
+    engine = create_engine(URL)
+    assert _head(engine) == ScriptDirectory.from_config(alembic_cfg).get_current_head()
+    engine.dispose()
+
+
+def test_upgrade_waits_for_lock_held_by_another_copy(alembic_cfg):
+    """Verrou tenu (migration en cours ailleurs) : l'upgrade attend, sans rien modifier, puis migre une fois libéré."""
+    import time
+    # Clé lue dans migrations/env.py sans l'exécuter (le module lance la migration à l'import).
+    key = int(re.search(r"MIGRATION_LOCK_KEY = ([0-9_]+)", (ROOT / "migrations/env.py").read_text()).group(1))
+    holder = create_engine(URL).connect()
+    holder.execute(text("SELECT pg_advisory_lock(:k)"), {"k": key})
+    holder.commit()
+    proc = _upgrade_process()
+    try:
+        time.sleep(3)
+        assert proc.poll() is None                                   # bloqué sur le verrou
+        engine = create_engine(URL)
+        assert _head(engine) is None                                 # rien de migré pendant l'attente
+    finally:
+        holder.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+        holder.commit()
+        holder.close()
+    out = proc.communicate(timeout=180)[0]
+    assert proc.returncode == 0, out
+    assert "attente de sa fin" in out
+    assert _head(engine) is not None
+    with engine.connect() as conn:                                   # verrou rendu après la migration
+        assert conn.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")).scalar() == 0
+    engine.dispose()

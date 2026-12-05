@@ -76,7 +76,9 @@ services:
   # --- Données ---------------------------------------------------------------------------------------------
   postgres:
     image: postgres:16-alpine
+    # max_connections : processus × (DB_POOL_SIZE + DB_MAX_OVERFLOW) doit y tenir (docs/configuration.md).
     command: ["postgres", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}",
+              "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}",
               "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}"]
     environment:
       POSTGRES_USER: mam

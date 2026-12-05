@@ -1013,6 +1013,17 @@ def test_swarm_existing_grafana_credentials_changed_after_deploy(repo, tmp_path)
     assert "nouveau-mot-de-passe-12" not in out and "nouveau-mot-de-passe-12" not in calls
 
 
+def test_swarm_warns_when_postgres_connections_may_run_out(repo, tmp_path):
+    """Pire cas processus × (DB_POOL_SIZE + DB_MAX_OVERFLOW) au-delà de max_connections : avertissement explicite."""
+    base = ("--swarm", "--yes", "--storage-root", str(tmp_path / "st"), "--no-build")
+    r = run_swarm(repo, tmp_path, *base)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "connexions en pointe" not in r.stdout + r.stderr                # défaut : 2 × 2 + 7 processus × 15 ≤ 200
+    r = run_swarm(repo, tmp_path, *base, "--replicas", "8", "--api-workers", "4")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "PostgreSQL : jusqu'à" in r.stdout + r.stderr and "max_connections=200" in r.stdout + r.stderr
+
+
 @pytest.mark.parametrize("extra,args,why", [
     ({"FAKE_SWARM": "inactive false 0"}, ["--swarm"], "aucun cluster Swarm actif"),
     ({"FAKE_SWARM": "active false 3"}, ["--swarm"], "pas un manager"),

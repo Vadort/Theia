@@ -10,6 +10,10 @@ def _env(name: str, default: str = "") -> str:
 @dataclass(frozen=True)
 class Settings:
     database_url: str = field(default_factory=lambda: _env("DATABASE_URL", "postgresql+psycopg://mam:mam@localhost:5432/mam"))
+    # Connexions PostgreSQL par processus (pool SQLAlchemy) : DB_POOL_SIZE gardées ouvertes + DB_MAX_OVERFLOW en pointe.
+    # Total possible = processus × (taille + débordement) ≤ POSTGRES_MAX_CONNECTIONS (docs/configuration.md).
+    db_pool_size: int = field(default_factory=lambda: int(_env("DB_POOL_SIZE", "5")))
+    db_max_overflow: int = field(default_factory=lambda: int(_env("DB_MAX_OVERFLOW", "10")))
     redis_url: str = field(default_factory=lambda: _env("REDIS_URL", "redis://localhost:6379/0"))
     s3_endpoint_url: str = field(default_factory=lambda: _env("S3_ENDPOINT_URL", "http://localhost:9000"))
     s3_access_key: str = field(default_factory=lambda: _env("S3_ACCESS_KEY"))

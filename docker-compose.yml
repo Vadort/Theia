@@ -4,7 +4,9 @@ services:
     image: postgres:16-alpine
     env_file: .env
     # Cache : valeurs par défaut de PostgreSQL, ajustées par scripts/install.sh --pg-memory (1/4 et 3/4 de la limite).
+    # max_connections : processus × (DB_POOL_SIZE + DB_MAX_OVERFLOW) doit y tenir (docs/configuration.md).
     command: ["postgres", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}",
+              "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}",
               "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:

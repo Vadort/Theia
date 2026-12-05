@@ -16,8 +16,12 @@ class Base(DeclarativeBase):
 def get_engine() -> Engine:
     """Engine unique par processus, créé à la première utilisation (DATABASE_URL)."""
     # JSON en UTF-8 lisible (« é » plutôt que « \u00e9 ») : la recherche de repli SQL compare le texte des valeurs.
-    return create_engine(get_settings().database_url, pool_pre_ping=True, connect_args={"connect_timeout": 5},
-                         json_serializer=lambda obj: json.dumps(obj, ensure_ascii=False))
+    settings = get_settings()
+    pool = {}
+    if settings.database_url.startswith("postgresql"):   # pool réglable (DB_POOL_SIZE / DB_MAX_OVERFLOW)
+        pool = {"pool_size": settings.db_pool_size, "max_overflow": settings.db_max_overflow}
+    return create_engine(settings.database_url, pool_pre_ping=True, connect_args={"connect_timeout": 5},
+                         json_serializer=lambda obj: json.dumps(obj, ensure_ascii=False), **pool)
 
 
 def get_session() -> Session:

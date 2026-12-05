@@ -868,6 +868,14 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     [ -z "$MINIO_MEMORY_OPT" ] || echo "MINIO_MEMORY=${MINIO_MEMORY_OPT,,}"
   } > "$env_file"
   ok "réglages du cluster : $env_file (API ${REPLICAS_OPT:-2} réplica(s) × $workers processus, workers ${WORKER_REPLICAS_OPT:-1}, FFmpeg ≤ ${FFMPEG_MAX:-4})"
+  # Connexions PostgreSQL au pire (chaque processus à DB_POOL_SIZE + DB_MAX_OVERFLOW) face à max_connections.
+  local pp maxc procs
+  mamenv_num() { grep -h "^$1=" deploy/swarm/mam.env 2>/dev/null | tail -n1 | cut -d= -f2- | grep -E '^[0-9]+$' || echo "$2"; }
+  pp=$(( $(mamenv_num DB_POOL_SIZE 5) + $(mamenv_num DB_MAX_OVERFLOW 10) )); maxc=$(mamenv_num POSTGRES_MAX_CONNECTIONS 200)
+  procs=$(( ${REPLICAS_OPT:-2} * workers + 2 * ${WORKER_REPLICAS_OPT:-1} + ${#WORKERS[@]} + 4 ))
+  if [ $(( procs * pp )) -gt "$maxc" ]; then
+    warn "PostgreSQL : jusqu'à $(( procs * pp )) connexions en pointe ($procs processus × $pp) pour max_connections=$maxc. Augmenter POSTGRES_MAX_CONNECTIONS ou réduire DB_MAX_OVERFLOW dans deploy/swarm/mam.env (docs/configuration.md)."
+  fi
   [ "$MXL_OPT" = off ] || info "ingest MXL : non pris en charge par la pile Swarm (l'ingest SRT l'est) ; MXL : installation Compose."
   if [ "$BUILD" = 1 ]; then step "Images (scripts/swarm.sh build)"; "$sw" build || die "construction des images en échec"; fi
   step "Secrets Swarm"
