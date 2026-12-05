@@ -11,6 +11,7 @@ from test_tokens import PASSWORD, add_user, bearer, new_token, session_headers
 
 PROXY = bytes(range(256)) * 40          # 10 240 octets
 THUMB = b"\xff\xd8\xff" + b"j" * 500     # « JPEG »
+WAVE = b'{"v":1,"bucket":0.1,"duration":0.2,"channels":2,"floor_db":-90,"peaks":[[-6,-12],[-20,-90]]}'
 ORIGINAL = b"original-" * 100
 
 
@@ -28,11 +29,14 @@ def media(ctx):
         s.add_all([Derivative(asset_id=asset.id, kind=DerivativeKind.THUMBNAIL, status=DerivativeStatus.READY,
                               format="jpeg", storage_key="derivatives/a1/thumb.jpg"),
                    Derivative(asset_id=asset.id, kind=DerivativeKind.PROXY, status=DerivativeStatus.READY,
-                              format="mp4", storage_key="derivatives/a1/proxy.mp4")])
+                              format="mp4", storage_key="derivatives/a1/proxy.mp4"),
+                   Derivative(asset_id=asset.id, kind=DerivativeKind.WAVEFORM, status=DerivativeStatus.READY,
+                              format="json", storage_key="derivatives/a1/waveform.json")])
         s.commit()
         asset_id = asset.id
     storage.objects.update({"originals/a1": (ORIGINAL, "video/mp4"), "derivatives/a1/thumb.jpg": (THUMB, "image/jpeg"),
-                            "derivatives/a1/proxy.mp4": (PROXY, "video/mp4")})
+                            "derivatives/a1/proxy.mp4": (PROXY, "video/mp4"),
+                            "derivatives/a1/waveform.json": (WAVE, "application/json")})
     return client, Session, storage, asset_id
 
 
@@ -44,7 +48,7 @@ def media_token(client, headers):
 
 # --- Authentification et droits ----------------------------------------------------------------
 
-@pytest.mark.parametrize("kind", ["thumbnail", "proxy", "original"])
+@pytest.mark.parametrize("kind", ["thumbnail", "proxy", "original", "waveform"])
 def test_media_requires_authentication(media, kind):
     client, _, _, asset_id = media
     assert client.get(f"/assets/{asset_id}/{kind}").status_code == 401
@@ -61,6 +65,20 @@ def test_thumbnail_and_proxy_with_session(media):
     r = client.get(f"/assets/{asset_id}/proxy", headers=h)
     assert r.status_code == 200 and r.content == PROXY and r.headers["content-type"] == "video/mp4"
     assert r.headers["accept-ranges"] == "bytes"
+
+
+def test_waveform_with_session_and_media_token(media):
+    """Forme d'onde du lecteur : JSON servi avec les mêmes contrôles que la vignette et le proxy."""
+    client, Session, _, asset_id = media
+    h = session_headers(client)
+    r = client.get(f"/assets/{asset_id}/waveform", params={"access": media_token(client, h)})
+    assert r.status_code == 200 and r.content == WAVE and r.headers["content-type"] == "application/json"
+    assert r.json()["peaks"][0] == [-6, -12]
+    with Session() as s:
+        next(d for d in s.get(Asset, asset_id).derivatives if d.kind is DerivativeKind.WAVEFORM).status = DerivativeStatus.PROCESSING
+        s.commit()
+    r = client.get(f"/assets/{asset_id}/waveform", headers=h)
+    assert r.status_code == 404 and "processing" in r.json()["detail"]
 
 
 def test_proxy_range_requests(media):
@@ -88,7 +106,7 @@ def test_no_access_to_media_outside_readable_folders(media):
         s.commit()
     h = session_headers(client)
     token = media_token(client, h)
-    for kind in ("thumbnail", "proxy", "original"):
+    for kind in ("thumbnail", "proxy", "original", "waveform"):
         assert client.get(f"/assets/{asset_id}/{kind}", headers=h).status_code == 404
         assert client.get(f"/assets/{asset_id}/{kind}", params={"access": token}).status_code == 404
     assert client.get(f"/assets/{uuid.uuid4()}/proxy", headers=h).status_code == 404

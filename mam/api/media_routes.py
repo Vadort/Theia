@@ -44,7 +44,7 @@ router = APIRouter(tags=["media"])
 MEDIA_TOKEN_PREFIX = "mam_media_"
 REDIS_PREFIX = "mam:media:"
 RANGE_RE = re.compile(r"bytes=(\d+-\d*|-\d+)")  # une seule plage ; sinon l'en-tête est ignoré (réponse entière)
-FORMAT_TYPES = {"jpeg": "image/jpeg", "jpg": "image/jpeg", "png": "image/png", "mp4": "video/mp4", "webm": "video/webm"}
+FORMAT_TYPES = {"json": "application/json", "jpeg": "image/jpeg", "jpg": "image/jpeg", "png": "image/png", "mp4": "video/mp4", "webm": "video/webm"}
 INLINE_FAMILIES = ("video/", "image/", "audio/")
 _UNAUTHORIZED = HTTPException(status.HTTP_401_UNAUTHORIZED, "authentification requise",
                               headers={"WWW-Authenticate": "Bearer"})
@@ -140,6 +140,15 @@ def get_proxy(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depe
               principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
     """Proxy vidéo MP4, avec lecture partielle (`Range`)."""
     return _derivative(request, db, storage, principal, asset_id, DerivativeKind.PROXY, "proxy vidéo")
+
+
+@router.get("/assets/{asset_id}/waveform", response_class=StreamingResponse)
+def get_waveform(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
+                 storage: Annotated[S3Storage, Depends(get_storage)],
+                 principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
+    """Forme d'onde du lecteur (JSON : crêtes audio en dBFS par canal et par tranche de `bucket` secondes, calculées
+    sur le son du proxy). 404 si elle n'est pas prête ou si l'asset n'est pas lisible."""
+    return _derivative(request, db, storage, principal, asset_id, DerivativeKind.WAVEFORM, "forme d'onde")
 
 
 @router.get("/assets/{asset_id}/pivot", response_class=StreamingResponse)

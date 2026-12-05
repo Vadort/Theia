@@ -480,3 +480,103 @@ def test_real_proxy_is_sd_and_original_untouched(env, tmp_path, size, expect):
     assert (v["width"], v["height"]) == expect and (d.width, d.height) == expect
     assert storage.source == original                                  # l'original n'est jamais modifié
     assert all(k.startswith("derivatives/") for k in storage.objects)  # seules des clés de dérivés sont écrites
+
+
+# --- Forme d'onde (crêtes audio du lecteur) ------------------------------------------------------------------------
+
+def _set_streams(Session, asset_id, streams):
+    with Session() as s:
+        a = s.get(Asset, uuid.UUID(asset_id))
+        a.media_metadata = {**a.media_metadata, "streams": streams}
+        s.commit()
+
+
+def test_waveform_waits_for_ready_proxy(env):
+    """Sans proxy prêt : aucune ligne créée (pas de job fantôme), la fin du proxy la relancera."""
+    Session, queue = env
+    asset_id = add_asset(Session)
+    calls = []
+    run_one(make(env, ffmpeg=fake_ffmpeg(calls=calls)), queue, "waveform", asset_id)
+    assert derivatives(Session) == [] and calls == []
+
+
+def test_proxy_ready_requests_waveform_once(env):
+    Session, queue = env
+    asset_id = add_asset(Session)
+    t = make(env)
+    run_one(t, queue, "proxy", asset_id)
+    assert queue.stats("derive")["pending"] == 1
+    task = queue.reserve("derive", 0.1)
+    assert (task.type, task.asset_id) == ("waveform", asset_id)
+    queue.enqueue("derive", "waveform", asset_id)          # anti-doublon : tâche identique déjà prise
+    t.handle(task)
+    kinds = {d.kind: d.status for d in derivatives(Session)}
+    assert kinds[DerivativeKind.WAVEFORM] is DerivativeStatus.READY
+
+
+def test_waveform_without_audio_is_empty_and_ready(env):
+    """Vidéo muette : forme d'onde vide (0 canal), prête, sans FFmpeg ni nouvel essai."""
+    import json
+    Session, queue = env
+    asset_id = add_asset(Session)
+    _set_streams(Session, asset_id, [{"codec_type": "video"}])
+    storage = FakeStorage()
+    run_one(make(env, storage), queue, "proxy", asset_id)
+    calls = []
+    t = make(env, storage, fake_ffmpeg(calls=calls))
+    t.handle(queue.reserve("derive", 0.1))
+    [w] = [d for d in derivatives(Session) if d.kind is DerivativeKind.WAVEFORM]
+    assert w.status is DerivativeStatus.READY and w.format == "json" and calls == []
+    body, ctype = storage.objects[f"derivatives/{asset_id}/waveform.json"]
+    assert ctype == "application/json" and json.loads(body)["channels"] == 0
+
+
+def test_parse_waveform_handles_silence_and_channels():
+    from mam.transcoder.ffmpeg import parse_waveform
+    text = ("frame:0    pts:0       pts_time:0\nlavfi.astats.1.Peak_level=-6.4\nlavfi.astats.2.Peak_level=-inf\n"
+            "frame:1    pts:4800    pts_time:0.1\nlavfi.astats.1.Peak_level=0.2\nlavfi.astats.2.Peak_level=-120\n"
+            "lavfi.astats.Overall.Peak_level=0\n")
+    w = parse_waveform(text, 0.1, 0.2)
+    assert (w["channels"], w["peaks"], w["bucket"]) == (2, [[-6, 0], [-90, -90]], 0.1)
+    assert parse_waveform("", 0.1, None)["channels"] == 0
+
+
+def test_waveform_bucket_bounded_for_long_media():
+    from mam.transcoder.ffmpeg import WAVEFORM_MAX_POINTS, waveform_bucket
+    assert waveform_bucket(60) == 0.1 and waveform_bucket(None) == 0.1
+    assert 10 * 3600 / waveform_bucket(10 * 3600) == WAVEFORM_MAX_POINTS
+
+
+def test_waveform_args_are_separate_arguments():
+    from mam.transcoder.ffmpeg import waveform_args
+    args = waveform_args("/work/j/proxy.mp4", "/work/j/peaks.txt", 0.1)
+    assert args[:4] == ["-i", "/work/j/proxy.mp4", "-map", "0:a:0"] and args[-3:] == ["-f", "null", "-"]
+    assert "asetnsamples=n=4800" in args[args.index("-af") + 1] and "file=/work/j/peaks.txt" in args[args.index("-af") + 1]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg absent")
+def test_real_ffmpeg_waveform(env, tmp_path):
+    """Proxy réel (stéréo : gauche fort, droite faible, puis silence) → crêtes par canal, 10 par seconde."""
+    import json
+    from mam.indexer.probe import run_ffprobe
+    src = tmp_path / "src.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=10",
+                    "-f", "lavfi", "-i", "sine=f=440:d=2,volume=0.5,apad=whole_dur=3",
+                    "-f", "lavfi", "-i", "sine=f=220:d=2,volume=0.05,apad=whole_dur=3",
+                    "-filter_complex", "[1][2]amerge=inputs=2[a]", "-map", "0:v", "-map", "[a]",
+                    "-pix_fmt", "yuv420p", "-t", "3", str(src)], check=True, timeout=60)
+    Session, queue = env
+    asset_id = add_asset(Session, duration=3.0)
+    _set_streams(Session, asset_id, [{"codec_type": "video"}, {"codec_type": "audio", "channels": 2}])
+    storage = FakeStorage(source=src.read_bytes())
+    t = Transcoder(Session, storage, queue, Profile(threads=1, proxy_max_height=240), timeout=60, probe=run_ffprobe)
+    run_one(t, queue, "proxy", asset_id)
+    t.handle(queue.reserve("derive", 0.1))                   # forme d'onde demandée par la fin du proxy
+    w = json.loads(storage.objects[f"derivatives/{asset_id}/waveform.json"][0])
+    assert w["channels"] == 2 and w["bucket"] == 0.1
+    left, right = w["peaks"]
+    assert 28 <= len(left) <= 31 and len(left) == len(right)
+    # Sinus de lavfi à 1/8 de pleine échelle (-18 dBFS) : × 0,5 ≈ -24 dBFS ; × 0,05 ≈ -44 dBFS.
+    assert -27 <= max(left[2:18]) <= -21
+    assert -47 <= max(right[2:18]) <= -41
+    assert max(left[23:]) <= -60                             # silence final

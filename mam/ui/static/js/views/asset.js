@@ -5,6 +5,7 @@ import { mediaUrl } from '../api.js';
 import { icon } from '../icons.js';
 import { attachPlayer, formatTimecode, parseFps } from '../player.js';
 import { markerTimeline } from '../markers.js';
+import { waveformLane } from '../waveform.js';
 import { livePanel } from '../livepanel.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
@@ -27,6 +28,9 @@ export function isProcessing(asset) {
   if (asset.status !== 'indexed') return false;
   const expected = EXPECTED[asset.media_metadata?.detected_kind] || [];
   if (asset.derivatives.some((d) => d.kind === 'pivot' && ACTIVE.has(d.status))) return true;   // pivot en cours
+  // Forme d'onde : en cours, ou attendue (proxy prêt, calcul pas encore commencé) : elle s'affiche sans recharger.
+  const wave = asset.derivatives.find((d) => d.kind === 'waveform');
+  if (wave ? ACTIVE.has(wave.status) : asset.derivatives.some((d) => d.kind === 'proxy' && d.status === 'ready')) return true;
   return expected.some((k) => { const d = asset.derivatives.find((x) => x.kind === k); return !d || ACTIVE.has(d.status); });
 }
 
@@ -95,6 +99,9 @@ export function previewNode(asset, token, tokenError, canEdit, reload, api, opts
     const markers = opts.markers ? markerTimeline(player, { fps: fps || 25, duration: asset.duration_seconds }) : null;
     const ctl = attachPlayer(player, { fps, scope: opts.scope || 'page', container: opts.container || null,
       duration: asset.duration_seconds, markers });
+    // Fiche : forme d'onde (crêtes audio du proxy) juste au-dessus de la barre de lecture, cliquable.
+    const waveform = markers ? waveformLane(player, { fps: fps || 25, duration: asset.duration_seconds }) : null;
+    if (waveform) markers.node.insertBefore(waveform.node, markers.node.querySelector('.tl-track'));
     player.addEventListener('error', () => {
       container.classList.remove('has-media');
       ctl.bar.remove();
@@ -103,8 +110,9 @@ export function previewNode(asset, token, tokenError, canEdit, reload, api, opts
     });
     container.append(player);
     const wrap = h('div', { class: 'player', 'data-source': 'proxy' }, container, ctl.bar);
-    wrap.destroy = ctl.destroy;
+    wrap.destroy = () => { waveform?.destroy(); ctl.destroy(); };
     wrap.markers = markers;
+    wrap.waveform = waveform;
     return wrap;
   }
   if (st.mode === 'live') {
@@ -244,7 +252,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     }
 
     const expected = EXPECTED[meta.detected_kind] || [];
-    const derivRows = expected.map((kind) => {
+    const derivRows = [...expected, ...(meta.detected_kind === 'video' ? ['waveform'] : [])].map((kind) => {
       const d = asset.derivatives.find((x) => x.kind === kind);
       // Relance de ce seul job (vignette ou proxy) ; l'API vérifie le droit de modification.
       const retryOne = d && d.status === 'failed' && mayRetry
@@ -257,12 +265,13 @@ export async function render({ api, state, args, main, signal, navigate }) {
             delay = 4000;
             draw(await api.asset(asset.id, signal));
           } catch (err) { busy(btn, false); formMessage(msg, 'error', err.message); }
-        } }, `Relancer ${kind === 'proxy' ? 'le proxy' : 'la vignette'}`) : null;
+        } }, `Relancer ${{ proxy: 'le proxy', waveform: 'la forme d’onde' }[kind] || 'la vignette'}`) : null;
       const progress = d && d.status === 'processing' && d.progress !== null && d.progress !== undefined
         ? h('span', { class: 'job-progress' }, h('progress', { max: '100', value: String(d.progress), 'aria-label': `Avancement : ${d.progress} %` }), ` ${d.progress} %`) : null;
       return h('li', {}, h('span', {}, h('strong', {}, KIND_LABELS[kind])),
         h('span', {}, d ? statusBadge(d.status) : statusBadge('pending'), progress,
-          d && d.status === 'ready' ? ` ${d.format.toUpperCase()} · ${d.width ?? '?'}×${d.height ?? '?'} · ${formatBytes(d.size_bytes)}` : '',
+          d && d.status === 'ready' ? ` ${d.format.toUpperCase()}${kind === 'waveform' ? '' : ` · ${d.width ?? '?'}×${d.height ?? '?'}`} · ${formatBytes(d.size_bytes)}` : '',
+          !d && kind === 'waveform' ? h('span', { class: 'help' }, ' calculée une fois le proxy prêt') : '',
           d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '', retryOne ? ' ' : '', retryOne,
           kind === 'proxy' ? encoderNode(d?.encoder) : null));
     });
@@ -300,6 +309,9 @@ export async function render({ api, state, args, main, signal, navigate }) {
       preview = { key, node: previewNode(asset, token, tokenError, mayRetry, reload, api, { markers: meta.detected_kind === 'video' }) };
       subclips.section?.sync();                   // nouveau lecteur : points et subclips reportés sur sa timeline
     }
+    // Forme d'onde : chargée dès qu'elle est prête (la fiche est relue tant qu'un traitement est en cours).
+    preview.node?.waveform?.update(asset.derivatives.find((d) => d.kind === 'waveform'),
+      token && !tokenError ? mediaUrl(asset.id, 'waveform', token) : null);
     const download = mayDownload && token && !tokenError ? h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename,
       title: `Fichier original tel que déposé (${formatBytes(asset.size_bytes)})` }, icon('download'), 'Télécharger l’original') : null;
     const canEditMeta = can(rights, 'edit');

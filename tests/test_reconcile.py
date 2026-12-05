@@ -64,13 +64,18 @@ def test_requeues_stuck_and_missing_derivatives(env):
         (DerivativeKind.THUMBNAIL, DerivativeStatus.READY), (DerivativeKind.PROXY, DerivativeStatus.PROCESSING)])
     image_done = add(Session, AssetStatus.INDEXED, kind="image", derivatives=[
         (DerivativeKind.THUMBNAIL, DerivativeStatus.READY)])
-    add(Session, AssetStatus.INDEXED, kind="video", derivatives=[
+    video_proxy_ready = add(Session, AssetStatus.INDEXED, kind="video", derivatives=[
         (DerivativeKind.THUMBNAIL, DerivativeStatus.FAILED), (DerivativeKind.PROXY, DerivativeStatus.READY)])
+    add(Session, AssetStatus.INDEXED, kind="video", derivatives=[          # forme d'onde déjà là : rien à faire
+        (DerivativeKind.THUMBNAIL, DerivativeStatus.READY), (DerivativeKind.PROXY, DerivativeStatus.READY),
+        (DerivativeKind.WAVEFORM, DerivativeStatus.FAILED)])
     with Session() as s:
         report = reconcile(s, queue, stale_seconds=1800)
-    assert (report.derive, report.missing_derivatives) == (1, 2)
+    assert (report.derive, report.missing_derivatives) == (1, 3)
+    # Forme d'onde : seulement pour une vidéo dont le proxy est prêt (pas pour video_missing_both ni le proxy bloqué).
     assert queued(queue, "derive") == sorted([
-        ("thumbnail", video_missing_both), ("proxy", video_missing_both), ("proxy", video_proxy_stuck)])
+        ("thumbnail", video_missing_both), ("proxy", video_missing_both), ("proxy", video_proxy_stuck),
+        ("waveform", video_proxy_ready)])
     assert image_done not in str(queued(queue, "derive"))
 
 

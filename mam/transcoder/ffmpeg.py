@@ -5,6 +5,7 @@ navigateurs ; indépendant du format pivot choisi dans les paramètres. La sorti
 ordre des boîtes MP4) avant que le proxy soit déclaré prêt.
 """
 import logging
+import math
 import struct
 import subprocess
 import threading
@@ -69,6 +70,51 @@ def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False) -> lis
             "-movflags", "+faststart", "-write_tmcd", "0", "-threads", str(profile.threads),
             *(["-fs", str(profile.proxy_max_bytes)] if profile.proxy_max_bytes else []),
             "-f", "mp4", dst]
+
+
+# Forme d'onde (crêtes audio) : une mesure par tranche, 10 par seconde, au plus WAVEFORM_MAX_POINTS par canal.
+WAVEFORM_RATE = 10
+WAVEFORM_MAX_POINTS = 30000
+WAVEFORM_FLOOR_DB = -90
+
+
+def waveform_bucket(duration: float | None) -> float:
+    """Durée d'une tranche (s) : 1/WAVEFORM_RATE, allongée pour un média long (fichier borné)."""
+    return max(1 / WAVEFORM_RATE, (duration or 0) / WAVEFORM_MAX_POINTS)
+
+
+def waveform_args(src: str, out: str, bucket: float) -> list[str]:
+    """Crête (dBFS) de chaque canal par tranche de `bucket` secondes, sur la piste son du proxy (stéréo 48 kHz,
+    le son entendu dans le lecteur), écrite dans le fichier `out` (dossier du job). Aucune valeur fournie par
+    l'utilisateur dans le graphe : chemin du dossier du job et nombre seulement."""
+    n = max(1, round(48000 * bucket))
+    graph = (f"aresample=48000,aformat=sample_fmts=flt:channel_layouts=stereo,asetnsamples=n={n}:p=0,"
+             "astats=metadata=1:reset=1:measure_perchannel=Peak_level:measure_overall=none,"
+             f"ametadata=mode=print:file={out}")
+    return ["-i", src, "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", graph, "-f", "null", "-"]
+
+
+def parse_waveform(text: str, bucket: float, duration: float | None) -> dict:
+    """Sortie d'ametadata → {v, bucket, duration, channels, peaks: [[dBFS entiers par tranche] par canal]}."""
+    frames: list[dict[int, int]] = []
+    for line in text.splitlines():
+        if line.startswith("frame:"):
+            frames.append({})
+        elif line.startswith("lavfi.astats.") and frames:
+            name, _, value = line[len("lavfi.astats."):].partition("=")
+            ch, _, measure = name.partition(".")
+            if measure != "Peak_level" or not ch.isdigit():
+                continue
+            try:
+                db = float(value)
+            except ValueError:
+                continue
+            db = WAVEFORM_FLOOR_DB if math.isnan(db) or db < WAVEFORM_FLOOR_DB else min(0.0, db)   # -inf : silence
+            frames[-1][int(ch)] = round(db)
+    channels = max((max(f) for f in frames if f), default=0)
+    peaks = [[f.get(c, WAVEFORM_FLOOR_DB) for f in frames] for c in range(1, channels + 1)]
+    return {"v": 1, "bucket": round(bucket, 6), "duration": duration, "channels": channels,
+            "floor_db": WAVEFORM_FLOOR_DB, "peaks": peaks}
 
 
 def moov_before_mdat(path: str) -> bool:

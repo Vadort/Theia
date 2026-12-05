@@ -79,9 +79,9 @@ _lock = threading.Lock()
 # Combinaisons d'étiquettes connues, publiées à 0 dès le démarrage de chaque service : un compteur à étiquettes
 # n'existe sinon qu'après son premier événement, et les tableaux de bord affichaient « No data » (lu comme une panne)
 # au lieu de 0 tant que rien ne s'était produit.
-TASK_TYPES = {"index": ("index",), "derive": ("thumbnail", "proxy", "pivot", "live"), "derive-live": ("live",), "search": ("sync",)}
+TASK_TYPES = {"index": ("index",), "derive": ("thumbnail", "proxy", "pivot", "live", "waveform"), "derive-live": ("live",), "search": ("sync",)}
 SERVICE_QUEUES = {"indexer": ("index",), "transcoder": ("derive", "derive-live"), "search-sync": ("search",)}
-FFMPEG_KINDS = ("thumbnail", "proxy", "pivot", "live", "proxy_reuse")
+FFMPEG_KINDS = ("thumbnail", "proxy", "pivot", "live", "proxy_reuse", "waveform")
 
 
 def prime(service: str) -> None:

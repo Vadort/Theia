@@ -17,7 +17,7 @@ from mam.db import Base
 from mam.ffmpeg_slots import SlotPool
 from mam.launcher import main as launcher_main
 from mam.launcher.main import Launcher, Settings
-from mam.models import Asset, Derivative, DerivativeStatus
+from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus
 from mam.queue import TaskQueue
 from mam.runner import run_workers
 from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout, Profile
@@ -162,7 +162,7 @@ def test_transcoder_respects_global_limit_and_queues_extra_jobs(tmp_path):
         worker.start()
         for _ in range(200):
             with Session() as s:
-                if s.query(Derivative).filter(Derivative.status == DerivativeStatus.READY).count() == 6:
+                if s.query(Derivative).filter(Derivative.kind == DerivativeKind.PROXY, Derivative.status == DerivativeStatus.READY).count() == 6:
                     break
             time.sleep(0.05)
     finally:
@@ -170,7 +170,7 @@ def test_transcoder_respects_global_limit_and_queues_extra_jobs(tmp_path):
         worker.join(10)
         signal.signal = original
     with Session() as s:
-        assert s.query(Derivative).filter(Derivative.status == DerivativeStatus.READY).count() == 6
+        assert s.query(Derivative).filter(Derivative.kind == DerivativeKind.PROXY, Derivative.status == DerivativeStatus.READY).count() == 6
     assert peak[0] == 2                             # 5 fils, mais jamais plus de 2 jobs simultanés
     assert max(waiting_seen) >= 1                   # des jobs attendaient leur tour dans la file
     assert pool.active() == 0                       # toutes les places rendues

@@ -40,7 +40,7 @@ export const STATUS_LABELS = {
 };
 export const statusLabel = (s) => STATUS_LABELS[s] || s || '—';
 
-export const KIND_LABELS = { thumbnail: 'Vignette', proxy: 'Proxy vidéo', pivot: 'Format pivot' };
+export const KIND_LABELS = { thumbnail: 'Vignette', proxy: 'Proxy vidéo', pivot: 'Format pivot', waveform: 'Forme d’onde' };
 export const MEDIA_TYPE_LABELS = { video: 'Vidéo', audio: 'Audio', image: 'Image', application: 'Document', text: 'Texte' };
 export const mediaTypeLabel = (mime) => MEDIA_TYPE_LABELS[(mime || '').split('/')[0]] || 'Autre';
 

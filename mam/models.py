@@ -104,6 +104,7 @@ class DerivativeKind(str, enum.Enum):
     THUMBNAIL = "thumbnail"
     PROXY = "proxy"
     PIVOT = "pivot"           # format pivot (mezzanine) choisi dans les paramètres
+    WAVEFORM = "waveform"     # crêtes audio (forme d'onde du lecteur), calculées depuis le proxy
 
 
 @event.listens_for(Asset, "before_insert")

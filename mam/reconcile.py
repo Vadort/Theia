@@ -17,7 +17,7 @@ from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import Session
 
 from mam.auth import utcnow
-from mam.models import Asset, AssetStatus, Derivative, DerivativeStatus
+from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus
 from mam.queue import TaskQueue
 
 log = logging.getLogger("mam.reconcile")
@@ -67,6 +67,14 @@ def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileRep
             ).limit(BATCH)
             for asset_id in db.scalars(missing):
                 report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, kind, str(asset_id))
+
+    # 4. Forme d'onde absente d'une vidéo dont le proxy est prêt (médias antérieurs à la forme d'onde, tâche perdue).
+    proxy_ready = exists().where(and_(Derivative.asset_id == Asset.id, Derivative.kind == DerivativeKind.PROXY,
+                                      Derivative.status == DerivativeStatus.READY, Derivative.updated_at < cutoff))
+    no_waveform = ~exists().where(and_(Derivative.asset_id == Asset.id, Derivative.kind == DerivativeKind.WAVEFORM))
+    for asset_id in db.scalars(select(Asset.id).where(Asset.status == AssetStatus.INDEXED, detected == "video",
+                                                      proxy_ready, no_waveform).limit(BATCH)):
+        report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, DerivativeKind.WAVEFORM.value, str(asset_id))
 
     if report.total:
         log.warning("rattrapage : tâches bloquées ou perdues remises en file (traitement repris automatiquement)", extra={"event": "reconcile_requeued", 

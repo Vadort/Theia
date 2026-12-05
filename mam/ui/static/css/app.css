@@ -1128,3 +1128,10 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .itl-live-tag { color: var(--live); font-weight: 700; }
 .itl-preview-status { font-size: .72rem; white-space: normal !important; }
 .itl-preview-empty { display: grid; place-items: center; aspect-ratio: 16 / 9; background: #000; color: var(--live); border-radius: var(--radius); font-size: 1.5rem; }
+
+/* Forme d'onde (crêtes audio du proxy) au-dessus de la barre de lecture de la fiche : partie lue en couleur. */
+.wf { --wf-played: var(--brand-ember); --wf-rest: color-mix(in srgb, var(--text) 38%, transparent);
+  --wf-axis: color-mix(in srgb, var(--text) 18%, transparent); position: relative; margin: 0 0 .2rem; }
+.wf-canvas { display: block; width: 100%; height: 44px; cursor: pointer; touch-action: none; }
+.wf-note { display: block; font-size: .76rem; color: var(--faint); }
+.wf:not(.has-data) { margin-bottom: 0; }

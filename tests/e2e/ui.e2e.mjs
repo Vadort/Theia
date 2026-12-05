@@ -1115,6 +1115,24 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   // Un seul lecteur : pas de contrôles natifs, la barre intégrée porte la timeline (barre de lecture)
   assert(await js(`(() => { const v = document.querySelector('.player video'); const bars = document.querySelectorAll('.player .player-controls');
     return !v.controls && bars.length === 1 && !!bars[0].querySelector('.timeline') && !!bars[0].querySelector('.pc-volume'); })()`), 'lecteur unique avec barre intégrée');
+  // Forme d'onde (crêtes audio du proxy, FFmpeg réel) au-dessus de la barre de lecture : sinus 1 kHz à -8 dB → pics
+  // dessinés ; clic à 75 % → lecture déplacée aux trois quarts.
+  await waitFor('document.querySelector(".player .wf.has-data .wf-canvas")?.clientWidth > 100', 'forme d’onde affichée sous la vidéo', 90000);
+  const wfPeak = await js(`(() => { const c = document.querySelector('.wf-canvas'), x = c.getContext('2d'), d = x.getImageData(0, 0, c.width, c.height).data;
+    let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n += 1; return n / (c.width * c.height); })()`);
+  assert(wfPeak > 0.3, `forme d'onde trop plate (${wfPeak})`);
+  await js('document.querySelector(".wf-canvas").scrollIntoView({block: "center"}); true');
+  await realHover('.wf-canvas', 0.75);
+  await send('input.performActions', { context, actions: [{ type: 'pointer', id: 'souris', parameters: { pointerType: 'mouse' },
+    actions: [{ type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
+  await send('input.releaseActions', { context });
+  await waitFor(`(() => { const v = document.querySelector('.player video'); return !v.seeking && Math.abs(v.currentTime / v.duration - 0.75) < 0.05
+    && document.querySelector('.pc-time').textContent.startsWith('00:00:03'); })()`, 'clic sur la forme d’onde : lecture déplacée');
+  // Partie lue (avant la tête de lecture) en couleur, reste en gris
+  await waitFor(`(() => { const c = document.querySelector('.wf-canvas'), x = c.getContext('2d'), y = Math.round(c.height / 2) - 3;
+    const [r1, g1, b1] = x.getImageData(Math.round(c.width * 0.5), y, 1, 1).data, [r2, g2, b2] = x.getImageData(Math.round(c.width * 0.9), y, 1, 1).data;
+    return r1 > g1 + 40 && Math.abs(r2 - g2) < 30; })()`, 'partie lue de la forme d’onde en couleur');
+  await shot('lecteur-forme-onde');
   await realClick('.player-controls .pc-btn');
   await waitFor('!document.querySelector(".player video").paused && document.querySelector(".player-controls .pc-btn").getAttribute("aria-label").startsWith("Pause")', 'bouton lecture de la barre intégrée');
   await realClick('.player-controls .pc-btn');

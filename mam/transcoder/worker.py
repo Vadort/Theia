@@ -1,5 +1,6 @@
 """Worker FFmpeg : lit la file « derive » et produit vignette JPEG, proxy vidéo, format pivot et proxy en
 direct des ingests (tâche « live », voir mam.live)."""
+import json
 import logging
 import math
 import os
@@ -28,8 +29,8 @@ from mam.storage import S3Storage, get_storage
 from mam.transcoder import accel
 from mam.transcoder.nvenc import NvencDetector, NvencStatus, detect_local, encoder_info
 from mam.transcoder.remote import LauncherError
-from mam.transcoder.ffmpeg import (FFmpegError, FFmpegTimeout, Profile, proxy_args, run_ffmpeg, thumbnail_args,
-                                   web_playback_problem)
+from mam.transcoder.ffmpeg import (WAVEFORM_FLOOR_DB, FFmpegError, FFmpegTimeout, Profile, parse_waveform, proxy_args,
+                                   run_ffmpeg, thumbnail_args, waveform_args, waveform_bucket, web_playback_problem)
 
 log = logging.getLogger("mam.transcoder")
 QUEUE = "derive"
@@ -38,6 +39,8 @@ QUEUE = "derive"
 SPECS = {
     DerivativeKind.THUMBNAIL: ("jpeg", "jpg", "image/jpeg", ("video", "image")),
     DerivativeKind.PROXY: ("mp4", "mp4", "video/mp4", ("video",)),
+    # Forme d'onde du lecteur : calculée depuis le proxy prêt (le son entendu), relancée après chaque proxy.
+    DerivativeKind.WAVEFORM: ("json", "json", "application/json", ("video",)),
 }
 # Le format pivot dépend du profil choisi dans les paramètres (mam.pivot) : voir Transcoder.process_pivot.
 
@@ -137,6 +140,13 @@ class Transcoder:
                 # Ne bloque pas la file : rien à produire pour ce type de média.
                 log.info("%s non pris en charge pour %s (type %s), tâche ignorée", kind.value, asset_id, media_kind)
                 return
+            proxy = None
+            if kind is DerivativeKind.WAVEFORM:
+                proxy = db.scalar(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.kind == DerivativeKind.PROXY))
+                if proxy is None or proxy.status is not DerivativeStatus.READY:
+                    # Pas de ligne créée : la fin du proxy relancera la forme d'onde (et la réconciliation aussi).
+                    log.info("forme d'onde différée : proxy pas encore prêt", extra={"event": "derivative_task_skipped", "asset_id": asset_id, "kind": kind.value})
+                    return
 
             deriv = self._get_or_create(db, asset.id, kind, fmt)
             if deriv.removed_at is not None:             # job supprimé (annulé) depuis la page Jobs : tâche ignorée
@@ -155,13 +165,15 @@ class Transcoder:
                     # Ingest en direct : le proxy produit pendant la réception (mêmes réglages H.264 / AAC) est
                     # réassemblé sans réencodage et validé ; sinon (ou s'il est invalide), calcul habituel.
                     reused = kind is DerivativeKind.PROXY and self._reuse_live_proxy(asset, deriv.id, dst, work)
-                    if not reused:
+                    if proxy is not None:
+                        self._render_waveform(asset, proxy.storage_key, work, dst)
+                    elif not reused:
                         with open(src, "wb") as f:
                             self.storage.download(asset.storage_key, f)
                         self._render(kind, src, dst, media_kind, asset.duration_seconds, deriv.id)
                     size = os.path.getsize(dst)
                     width, height = (self._proxy_dimensions(dst, asset.duration_seconds) if kind is DerivativeKind.PROXY
-                                     else self._dimensions(dst))
+                                     else (None, None) if kind is DerivativeKind.WAVEFORM else self._dimensions(dst))
                     with open(dst, "rb") as f:
                         self.storage.put(deriv.storage_key, f, content_type)
             except (PermanentError, FFmpegError) as exc:
@@ -182,6 +194,12 @@ class Transcoder:
                      extra={"event": "derivative_ready", "asset_id": asset_id, "kind": kind.value, "size_bytes": size})
             if kind is DerivativeKind.PROXY:
                 self._drop_live_proxy(db, asset.id)
+                # Nouveau proxy : forme d'onde (re)calculée sur ce son (même clé : remplacée, sans doublon).
+                try:
+                    self.queue.enqueue(QUEUE, DerivativeKind.WAVEFORM.value, asset_id)
+                except Exception:
+                    log.warning("forme d'onde non demandée (file injoignable) : la réconciliation la relancera",
+                                exc_info=True, extra={"event": "waveform_enqueue_failed", "asset_id": asset_id})
 
     def process_pivot(self, asset_id: str) -> None:
         """Format pivot choisi dans les paramètres. Original conservé. Les caractéristiques réelles de la source
@@ -565,6 +583,25 @@ class Transcoder:
             raise PermanentError("FFmpeg n'a produit aucune sortie")
         if kind is not DerivativeKind.PROXY and os.path.getsize(dst) >= self.profile.max_output_bytes:
             raise PermanentError(f"vignette tronquée : limite MAX_DERIVATIVE_BYTES ({self.profile.max_output_bytes}) atteinte")
+
+    def _render_waveform(self, asset: Asset, proxy_key: str, work: str, dst: str) -> None:
+        """Crêtes audio du proxy (JSON). Sans piste son : forme d'onde vide (0 canal), prête, jamais réessayée."""
+        streams = (asset.media_metadata or {}).get("streams") or []
+        duration = asset.duration_seconds
+        bucket = waveform_bucket(duration)
+        data = {"v": 1, "bucket": bucket, "duration": duration, "channels": 0, "floor_db": WAVEFORM_FLOOR_DB, "peaks": []}
+        if any(st.get("codec_type") == "audio" for st in streams):
+            src = os.path.join(work, "proxy.mp4")
+            with open(src, "wb") as f:
+                self.storage.download(proxy_key, f)
+            out = os.path.join(work, "peaks.txt")
+            self._ff("waveform", waveform_args(src, out, bucket), self.long_timeout, idle_timeout=self.idle_timeout)
+            if not _non_empty(out):
+                raise PermanentError("FFmpeg n'a mesuré aucune crête audio")
+            with open(out, encoding="utf-8", errors="replace") as f:
+                data = parse_waveform(f.read(), bucket, duration)
+        with open(dst, "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
 
     def _proxy_profile(self, dst: str) -> Profile:
         """Pas de taille fixe pour un proxy (une vidéo longue donne un gros proxy) : seul plafond, l'espace libre du

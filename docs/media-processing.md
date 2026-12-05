@@ -2,7 +2,7 @@
 
 [← Retour au README](../README.md)
 
-Jobs FFmpeg en conteneurs dédiés (12 au plus), vignettes, proxys H.264, NVENC et format pivot.
+Jobs FFmpeg en conteneurs dédiés (12 au plus), vignettes, proxys H.264, NVENC, forme d'onde et format pivot.
 
 ## Jobs FFmpeg en conteneurs dédiés
 
@@ -97,6 +97,27 @@ mécanisme d'attribution que NVENC). La limite de 12 conteneurs et les limites C
 envoi analysé sur GPU occupe une place comme sur CPU. `scripts/install.sh` vérifie l'analyse d'essai après le démarrage
 (« Contrôle PAD : EBU R 103 sur GPU NVIDIA (OpenCL) vérifié » ou la raison du CPU) ; `--no-gpu` impose le CPU
 (`FFMPEG_OPENCL=off`).
+
+## Forme d'onde (crêtes audio du lecteur)
+
+Dérivé `waveform` (JSON) de chaque vidéo, affiché au-dessus de la barre de lecture de la fiche média.
+
+- **Source** : le proxy prêt (le son entendu dans le lecteur : 1re piste, stéréo 48 kHz), jamais l'original ; calcul
+  demandé automatiquement à la fin de chaque proxy (première création ou relance) et remplacé au même emplacement
+  (`derivatives/{asset}/waveform.json` : pas de doublon). Avant que le proxy soit prêt, la tâche ne fait rien et ne crée
+  pas de job. La réconciliation demande la forme d'onde des vidéos dont le proxy est prêt mais qui n'en ont pas
+  (médias antérieurs à cette fonction : rattrapage progressif, 500 par passe).
+- **Calcul** : un job FFmpeg (conteneur dédié, compté dans la limite de 12) — filtres `astats` (crête par canal) et
+  `ametadata` écrits dans le dossier du job, arguments séparés, aucune valeur fournie par l'utilisateur. Une mesure
+  par 0,1 s, au plus 30 000 par canal (tranches allongées pour un média de plus de 50 min) : quelques centaines de Ko
+  au plus.
+- **Format** : `{v, bucket, duration, channels, floor_db, peaks}` — `peaks` : un tableau par canal de crêtes en dBFS
+  entières (plancher -90, silence compris). Vidéo sans piste son : `channels: 0`, prête, affichée « Pas de piste son ».
+- **Affichage** : échelle en dB de -60 dBFS (axe) à 0 dBFS (bord), gauche au-dessus de l'axe, droite dessous ; chaque
+  colonne garde la crête la plus forte de sa durée (aucun pic perdu) ; partie lue en couleur. Clic ou glisser :
+  déplacement de la lecture. États : en préparation, indisponible (échec, relance sur la ligne « Forme d'onde » de
+  « Traitements » ou depuis la page Jobs).
+- **Accès** : `GET /assets/{id}/waveform`, mêmes droits que la vignette et le proxy (lecture du dossier).
 
 ## Format pivot
 
