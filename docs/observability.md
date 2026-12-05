@@ -20,7 +20,7 @@ Chaque service écrit une ligne JSON par événement sur stdout : `ts` (UTC), `l
 | `event` | Code stable (`storage_mount_failed`, `derivative_abandoned`, `search_degraded`, `http_request`…) pour les recherches et les alertes ; métadonnée `event` dans Loki (`| event="…"`). |
 | `action` | Ce qu'une personne doit faire, quand il faut agir (« relancer le job depuis la page Jobs après avoir corrigé la cause »). `action_required` vaut vrai si une action est indiquée ou si le niveau est `error`/`critical`. |
 
-Bruit retiré : les bibliothèques Elasticsearch et urllib3 ne journalisent plus chaque requête (avertissements et erreurs conservés) ; plus de « Connection pool is full » (pool de connexions vers le lanceur FFmpeg dimensionné à 8) ; un seul avertissement explicite au lieu d'une erreur à chaque démarrage pour l'instrumentation SQL des traces.
+Bruit retiré : les bibliothèques Elasticsearch et urllib3 ne journalisent plus chaque requête (avertissements et erreurs conservés) ; plus de « Connection pool is full » (pool de connexions vers le lanceur FFmpeg dimensionné à 12, la limite absolue) ; un seul avertissement explicite au lieu d'une erreur à chaque démarrage pour l'instrumentation SQL des traces.
 
 En local, `LOG_FORMAT=text` donne un format lisible. Aucun secret ni URL signée n'est journalisé.
 
