@@ -64,6 +64,8 @@ curl -H "Authorization: Bearer $TOKEN" -F title="Mon clip" -F file=@clip.mp4 [-F
 | `sort` | `relevance` (défaut avec du texte), `newest` (défaut sinon), `oldest`, `title` |
 | `limit` / `offset` | pagination : `limit` de 1 à 100 (défaut 50) ; `offset + limit` ≤ 10 000, sinon 422 |
 
+Chaque résultat porte aussi `thumbnail_ready` (vignette disponible) et `missing_since` : date du scan de stockage où le fichier source n'a pas été trouvé (**haute résolution manquante**), `null` sinon ou pour un média sans emplacement sur un stockage SMB/NFS.
+
 **Comportement de la recherche texte** (testé : `tests/test_search_prefix.py`, contre Elasticsearch et PostgreSQL réels) :
 
 | Règle | Exemples (titre « Réunion équipe déploiement », fichier `réunion_comité-2026.mp4`) |
@@ -107,7 +109,7 @@ Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
 
 | Route | Droit sur le dossier de l'asset | Effet |
 |---|---|---|
-| `GET /assets/{id}` | `read` | détail : métadonnées, erreur, dérivés (type, statut, format, dimensions, taille, erreur) |
+| `GET /assets/{id}` | `read` | détail : métadonnées, erreur, dérivés (type, statut, format, dimensions, taille, erreur) ; `location` pour un média indexé en place sur un stockage SMB/NFS (stockage, protocole, chemin, `missing_since` si le fichier était absent au dernier scan) |
 | `GET /jobs` | `read` (jobs des seuls assets lisibles) | jobs de vignette et de proxy : `status`, `kind`, `asset_id`, `limit` (≤ 100), `offset` ; tri en cours → en attente → en échec → terminés. Chaque job : état, `progress` (0-100, proxy), tentatives, dernière erreur, asset, `can_retry`. `counts` : nombre de jobs visibles par état |
 | `POST /jobs/{id}/retry` | `edit` | relance un job **en échec** (202). Ligne verrouillée : deux relances simultanées → une seule, la seconde reçoit 409 ; la file refuse aussi un doublon. 409 si le job n'est pas en échec ou si l'indexation du média a échoué ; 404 si l'asset n'est pas lisible ; 403 sans droit `edit`. Audit `job_retried` |
 | `DELETE /jobs/{id}` | `delete` | « Supprimer le job » : **retire le job de la page Jobs, sans rien détruire** (vignette, proxy ou format pivot produits conservés sur la fiche du média) (204). Job **en attente** : annulé (marqué en échec « annulé », la tâche encore en file est ignorée par le worker et le rattrapage ne le relance pas). Job **en cours d'exécution** : refusé (409, attendre sa fin). Une relance, une régénération ou une réindexation fait réapparaître le job. 404 si inconnu, déjà supprimé ou asset illisible ; 403 sans droit `delete` sur le dossier (rôle gestionnaire ou administrateur ; le rôle Modification ne l'a pas). Audit `job_deleted` |
