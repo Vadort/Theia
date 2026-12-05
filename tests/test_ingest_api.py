@@ -192,6 +192,29 @@ def test_recordings_filtered_by_rights(world):
     assert client.get("/ingest/recordings?status=bidon", headers=login("admin")).status_code == 422
 
 
+def test_recordings_overlapping_time_window_for_timeline(world):
+    """Timeline de la page Ingest : enregistrements qui chevauchent [since, until[, en cours compris ; droits inchangés."""
+    from datetime import datetime, timedelta, timezone
+    client, Session, _, folders, login = world
+    t0 = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+    at = lambda m: t0 + timedelta(minutes=m)                                     # noqa: E731
+    before, _ = _recording(Session, folders["direct"], started_at=at(0), ended_at=at(30))       # fini avant la plage
+    over, _ = _recording(Session, folders["direct"], started_at=at(50), ended_at=at(70))        # chevauche le début
+    inside, _ = _recording(Session, folders["direct"], started_at=at(80), ended_at=at(90))
+    running, _ = _recording(Session, folders["direct"], status="receiving", started_at=at(20))  # en cours, sans fin
+    after, _ = _recording(Session, folders["direct"], started_at=at(130), ended_at=at(140))     # commence après
+    hidden, _ = _recording(Session, folders["prive"], started_at=at(80), ended_at=at(90))       # dossier illisible
+    q = {"since": at(60).isoformat(), "until": at(120).isoformat(), "limit": 500}
+    ids = {i["id"] for i in client.get("/ingest/recordings", headers=login("admin"), params=q).json()["items"]}
+    assert ids == {str(over), str(inside), str(running), str(hidden)}
+    ids = {i["id"] for i in client.get("/ingest/recordings", headers=login("contrib"), params=q).json()["items"]}
+    assert ids == {str(over), str(inside), str(running)}
+    assert str(before) not in ids and str(after) not in ids
+    bad = client.get("/ingest/recordings", headers=login("admin"), params={"since": at(60).isoformat(), "until": at(60).isoformat()})
+    assert bad.status_code == 422
+    assert client.get("/ingest/recordings", headers=login("admin"), params={"limit": 501}).status_code == 422
+
+
 def test_retry_failed_recording(world, tmp_path):
     client, Session, _, folders, login = world
     part = tmp_path / "x.part"

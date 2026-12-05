@@ -1532,3 +1532,47 @@ test('contrôle PAD : réglage lu et enregistré par l’API', async () => {
   assert.equal(saved.engine, 'cpu');
   assert.deepEqual(JSON.parse(calls[1].init.body), { engine: 'cpu', fps: 0, short_all: true });
 });
+
+test('Ingest, timeline : plage, graduations, position des blocs, lignes par source', async () => {
+  const { timelineWindow, timelineTicks, tickStep, recordingEnd, blockLayout, timelineRows, FOLLOW_AT, MIN_WIDTH } = await import('../../mam/ui/static/js/ingest-timeline.js');
+  const { timelineRange, TIMELINE_LABELS } = await import('../../mam/ui/static/js/views/ingest.js');
+  const MIN = 60_000;
+  const now = new Date(2026, 11, 5, 14, 12, 30).getTime();               // heure locale
+  // Suivi du direct : « maintenant » à 70 % ; plage figée sinon
+  const w = timelineWindow({ now, span: 240, follow: true, start: null });
+  assert.equal(w.end - w.start, 240 * MIN);
+  assert.equal((now - w.start) / (w.end - w.start), FOLLOW_AT);
+  assert.deepEqual(timelineWindow({ now, span: 120, follow: false, start: 1000 }), { start: 1000, end: 1000 + 120 * MIN });
+  // Graduations alignées sur l'heure locale, pas selon le zoom
+  assert.deepEqual([120, 240, 480, 1440].map(tickStep), [15, 30, 60, 120]);
+  const ticks = timelineTicks(w, 240);
+  assert.ok(ticks.every((t) => new Date(t.t).getMinutes() % 30 === 0 && new Date(t.t).getSeconds() === 0));
+  assert.ok(ticks.every((t) => t.pct >= 0 && t.pct < 100) && ticks.length === 8);
+  assert.match(ticks[0].label, /^\d\d:\d\d$/);
+  // Blocs : terminé, en cours (jusqu'à maintenant), hors plage, coupé au bord
+  const at = (m) => new Date(now + m * MIN).toISOString();
+  const done = { status: 'completed', started_at: at(-60), ended_at: at(-30) };
+  const rec = { status: 'receiving', started_at: at(-10), ended_at: null };
+  assert.equal(recordingEnd(rec, now), now);
+  const b = blockLayout(rec, w, now);
+  assert.ok(Math.abs(b.left + b.width - FOLLOW_AT * 100) < 1e-9 && !b.cutEnd);
+  assert.ok(Math.abs(blockLayout(done, w, now).width - 12.5) < 1e-9);  // 30 min sur 4 h
+  assert.equal(blockLayout({ status: 'completed', started_at: at(-400), ended_at: at(-300) }, w, now), null);
+  const cut = blockLayout({ status: 'completed', started_at: at(-200), ended_at: at(-150) }, w, now);
+  assert.ok(cut.cutStart && cut.left === 0);
+  // Bloc très court (enregistrement qui commence) : largeur minimale vers la gauche, fin sur « maintenant »
+  const tiny = blockLayout({ status: 'receiving', started_at: new Date(now - 2000).toISOString(), ended_at: null }, w, now);
+  assert.ok(Math.abs(tiny.left + tiny.width - FOLLOW_AT * 100) < 1e-9 && tiny.width === MIN_WIDTH);
+  // Échec sans fin : début + durée (au moins une minute visible)
+  assert.equal(recordingEnd({ status: 'failed', started_at: at(-5), duration_seconds: 0 }, now), now - 4 * MIN);
+  // Dates de l'API sans fuseau : UTC (pas l'heure locale du navigateur)
+  assert.equal(recordingEnd({ status: 'completed', started_at: '2026-12-05T10:00:00', ended_at: '2026-12-05T10:30:00' }, now), Date.UTC(2026, 11, 5, 10, 30));
+  // Lignes : une par source dans l'ordre ; source supprimée regroupée par nom
+  const rows = timelineRows([{ id: 'a', name: 'Plateau A' }, { id: 'b', name: 'Car régie' }],
+    [{ id: 1, source_id: 'b' }, { id: 2, source_id: null, source_name: 'Ancienne' }, { id: 3, source_id: 'x', source_name: 'Ancienne' }]);
+  assert.deepEqual(rows.map((r) => [r.name, r.recordings.map((x) => x.id)]), [['Plateau A', []], ['Car régie', [1]], ['Ancienne', [2, 3]]]);
+  assert.equal(rows[2].source, null);
+  // Plage lue : élargie d'une demi-largeur de chaque côté
+  assert.deepEqual(timelineRange({ start: 1000, end: 3000 }), { start: 0, end: 4000 });
+  assert.equal(TIMELINE_LABELS.receiving, 'En enregistrement');
+});

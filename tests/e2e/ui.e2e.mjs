@@ -607,6 +607,8 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await go('#/ingest');
   await waitFor('document.querySelector("#new-source")', 'page Ingest');
   await waitFor('document.querySelector("main").innerText.includes("Aucune source") && document.querySelector("#h-dest")', 'état vide des sources et destinations');
+  // Timeline des sources (remplace la vue des sources) : vide, configuration ouverte tant qu'il n'y a aucune source
+  assert(await js('document.querySelector(".ingest-timeline .itl-empty")?.textContent === "Aucune source SRT." && document.querySelector("#ingest-config").open'), 'timeline vide et configuration ouverte');
   assert(await countLabel('Nouvelle source SRT') === 1, '« Nouvelle source SRT » en double (en-tête et état vide)');
   // MXL : un seul parcours, la page MXL ; la page Ingest ne propose que SRT.
   assert(!(await js('Boolean(document.querySelector("#h-mxl") || document.querySelector("#new-mxl-source"))')), 'MXL encore présent sur la page Ingest');
@@ -639,6 +641,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   assert(await js('[...document.querySelectorAll("#h-dest ~ .table-wrap tbody tr")].some(r => r.innerText.includes("Plateau test") && r.innerText.includes("Actualités") && r.innerText.includes("MPEG-TS"))'), 'destination non affichée');
   assert(await countLabel('Changer') === 0 && await countLabel('Modifier') === 1, 'modification de la source en double (carte et tableau des destinations)');
   await shot('14b-ingest-en-ecoute');
+  assert(await js('!!document.querySelector(".itl-row[data-tl-source] .itl-dot.is-listening") && document.querySelector(".itl-row[data-tl-source]").innerText.includes("Plateau test")'), 'source en écoute sur la timeline');
   const sender = spawn('ffmpeg', ['-nostdin', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=duration=30:size=320x240:rate=25',
     '-f', 'lavfi', '-i', 'sine=duration=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-f', 'mpegts', '-passphrase', PASS, '-pbkeylen', '16', 'srt://127.0.0.1:19600?mode=caller'], { stdio: 'ignore' });
@@ -650,6 +653,19 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await click('Annuler', 'dialog button');
   await waitFor('!document.querySelector("dialog[open]") && document.querySelector(".ingest-live")', 'réception non interrompue');
   await shot('14c-ingest-reception');
+  // Timeline : bloc « En enregistrement » qui finit sur la ligne « maintenant » ; clic → détail de l'enregistrement
+  await waitFor('document.querySelector(".itl-block.itl-receiving")', 'enregistrement en cours sur la timeline', 15000);
+  assert(await js('(b => { const n = b.closest(".itl-track").querySelector(".itl-now").getBoundingClientRect(), r = b.getBoundingClientRect(); return Math.abs(r.right - n.left) < 12; })(document.querySelector(".itl-block.itl-receiving"))'), 'bloc en cours aligné sur « maintenant »');
+  await js('document.querySelector(".itl-block.itl-receiving").click(); true');
+  await waitFor('document.querySelector("[data-tl-detail] h3")?.textContent.startsWith("Plateau test") && document.querySelector(".itl-block.itl-receiving[aria-pressed=true]")', 'détail de l’enregistrement sélectionné');
+  // Zoom et navigation : « Suivre le direct » se désactive en reculant, se réactive au clic
+  await js('document.querySelector("[data-key=tl-zoom-120]").click(); true');
+  await waitFor('document.querySelector("[data-key=tl-zoom-120]").getAttribute("aria-pressed") === "true" && document.querySelectorAll(".itl-head .itl-tick").length === 8', 'zoom 2 h (graduations de 15 min)');
+  await js('document.querySelector("[data-key=tl-prev]").click(); true');
+  await waitFor('document.querySelector("[data-key=itl-follow]").getAttribute("aria-pressed") === "false"', 'suivi du direct désactivé en reculant');
+  await js('document.querySelector("[data-key=itl-follow]").click(); true');
+  await waitFor('document.querySelector("[data-key=itl-follow]").getAttribute("aria-pressed") === "true" && document.querySelector(".itl-now")', 'retour au direct');
+  await shot('14c1-ingest-timeline');
   // Proxy en cours de création : lisible dans le navigateur pendant la réception (HLS fMP4 H.264, lecteur MSE)
   await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Regarder en direct")', 'proxy en direct disponible', 20000);
   await js('[...document.querySelectorAll("button")].find(b => b.textContent === "Regarder en direct").click(); true');
@@ -668,6 +684,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   assert((await text()).includes('Fin du flux (émetteur déconnecté)'), 'raison de fin absente');
   await waitFor('["ended", "replaced"].includes(document.querySelector(".ingest-viewer .live-status")?.dataset.state)', 'fin du direct signalée', 30000);
   await js('[...document.querySelectorAll(".ingest-viewer button")].find(b => b.textContent === "Fermer le lecteur")?.click(); true');
+  await waitFor('document.querySelector(".itl-block.itl-completed[aria-pressed=true]") && [...document.querySelectorAll("[data-tl-detail] a")].some(a => a.textContent === "Ouvrir le média")', 'bloc terminé sur la timeline, média accessible depuis le détail', 20000);
   await shot('14d-ingest-termine');
   // Média créé : « Lire » ouvre le lecteur de la fiche (proxy définitif dès qu'il est prêt), sans quitter la page Ingest
   await waitFor('[...document.querySelectorAll("tr[data-recording] button")].some(b => b.textContent === "Lire")', 'action « Lire » de l’enregistrement terminé');

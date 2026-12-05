@@ -16,7 +16,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -603,10 +603,15 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
                     source_id: Annotated[uuid.UUID | None, Query()] = None,
                     status_: Annotated[str | None, Query(alias="status", pattern="^(receiving|finalizing|completed|failed)$")] = None,
                     protocol: Annotated[str | None, Query(pattern="^[a-z0-9]{1,32}$", description="ex. srt (la page Ingest) ou mxl (la page MXL)")] = None,
-                    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+                    since: Annotated[datetime | None, Query(description="timeline : enregistrements encore en cours ou terminés après cet instant")] = None,
+                    until: Annotated[datetime | None, Query(description="timeline : enregistrements commencés avant cet instant")] = None,
+                    limit: Annotated[int, Query(ge=1, le=500)] = 25,
                     offset: Annotated[int, Query(ge=0, le=10_000)] = 0) -> RecordingListOut:
     """Enregistrements des ingests (en réception, en finalisation, terminés, en échec), paginés, filtrables par
-    source et statut. Droit « Ingest : voir » (ou « MXL : voir » pour les enregistrements MXL) requis."""
+    source et statut ; `since`/`until` : ceux qui chevauchent une plage horaire (timeline de la page Ingest).
+    Droit « Ingest : voir » (ou « MXL : voir » pour les enregistrements MXL) requis."""
+    if since and until and until <= since:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "« until » doit être postérieur à « since ».")
     if not (has_capability(db, principal, "ingest.view") or (protocol == "mxl" and has_capability(db, principal, "mxl.view"))):
         check_capability(db, principal, "ingest.view")
     admin = principal.user.is_admin and not principal.is_token
@@ -624,6 +629,10 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
         filters.append(IngestRecording.source_id == source_id)
     if status_:
         filters.append(IngestRecording.status == status_)
+    if until:
+        filters.append(IngestRecording.started_at < until)
+    if since:   # encore en cours (sans fin) ou terminé après le début de la plage
+        filters.append(or_(IngestRecording.ended_at.is_(None), IngestRecording.ended_at > since))
     q = select(IngestRecording).where(*filters)
     total = db.scalar(select(func.count()).select_from(IngestRecording).where(*filters))
     rows = list(db.scalars(q.order_by(IngestRecording.started_at.desc()).limit(limit).offset(offset)))

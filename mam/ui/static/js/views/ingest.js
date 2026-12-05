@@ -1,4 +1,6 @@
-// Ingest SRT : réception de vidéos en direct. Sources (état du flux, adresse pour l'émetteur, réception en cours
+// Ingest SRT : réception de vidéos en direct. Timeline des sources (une ligne par source, enregistrements sur un axe
+// du temps qui défile, détail de l'enregistrement sélectionné). Configuration à part, dans un panneau repliable :
+// sources (état du flux, adresse pour l'émetteur, réception en cours
 // avec durée, volume, débit et limites), destinations (dossier de la médiathèque, stockage, format enregistré et
 // format pivot), historique des enregistrements. Administrateurs : création guidée (essentiel d'abord, options SRT
 // techniques en mode avancé), test de configuration avant d'enregistrer, démarrage / arrêt / redémarrage de
@@ -10,8 +12,16 @@ import { livePanel } from '../livepanel.js';
 import { mediaToken } from '../store.js';
 import { previewNode, previewSettles, previewState } from './asset.js';
 import { folderPath, hasCap } from '../perm.js';
+import { ingestTimeline } from '../ingest-timeline.js';
 
 const PAGE_SIZE = 25;
+/** Libellés des blocs de la timeline. */
+export const TIMELINE_LABELS = { receiving: 'En enregistrement', finalizing: 'Envoi dans la médiathèque', completed: 'Terminé', failed: 'En échec' };
+/** Plage lue pour la timeline : la plage affichée, élargie d'une demi-largeur de chaque côté (navigation sans attente). */
+export function timelineRange(win) {
+  const pad = (win.end - win.start) / 2;
+  return { start: win.start - pad, end: win.end + pad };
+}
 export const SOURCE_STATES = {
   listening: ['En écoute', 'ok'], receiving: ['Réception en cours', 'processing'], stopped: ['Arrêtée', 'pending'],
   error: ['Erreur', 'failed'], offline: ['Service injoignable', 'warn'],
@@ -153,6 +163,35 @@ export async function render({ api, state, params, main, signal, navigate }) {
   let pivot = null;
   let storages = [];
   let lastSources = [];
+  // Timeline : persistante (hors de la zone actualisée), elle défile seule ; ses données sont relues à chaque
+  // actualisation et dès que la plage affichée sort de la plage lue.
+  let tlRange = null;
+  let tlRecs = [];
+  let tlSeq = 0;
+  let selectedRec = null;
+  let configOpen = sessionStorage.getItem('mam.ingest.config') === 'open';
+  const detail = h('div', { class: 'itl-detail-host' });
+  const fetchTimeline = async (win) => {
+    const range = timelineRange(win);
+    const seq = ++tlSeq;
+    const data = await api.ingestRecordings({ protocol: 'srt', since: new Date(range.start).toISOString(),
+      until: new Date(range.end).toISOString(), limit: 500 }, signal);
+    return seq === tlSeq ? { range, items: data.items } : null;
+  };
+  const timeline = ingestTimeline({ stateLabels: SOURCE_STATES, recordingLabels: TIMELINE_LABELS,
+    onSelect: (r) => { selectedRec = r.id; drawDetail(); detail.querySelector('h3')?.scrollIntoView({ block: 'nearest' }); },
+    onWindow: async (win) => {
+      if (tlRange && win.start >= tlRange.start && win.end <= tlRange.end) return;
+      try {
+        const got = await fetchTimeline(win);
+        if (!got || signal.aborted) return;
+        tlRange = got.range; tlRecs = got.items;
+        timeline.setData(lastSources, tlRecs);
+        drawDetail();
+      } catch (err) {
+        if (err.name !== 'AbortError' && !signal.aborted) formMessage(msg, 'error', `Timeline : lecture impossible (${err.message}).`);
+      }
+    } });
   const folderLabel = (id) => folderPath(state.folders, id).map((f) => f.name).join(' › ') || 'Dossier inaccessible';
   const storageLabel = (s) => {
     if (!s.storage_id) return 'Stockage objet de Theia';
@@ -352,6 +391,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
         formMessage(msg, 'ok', `${text}${saved.enabled ? ' Le service d’enregistrement se met à l’écoute dans quelques secondes.' : ''}`);
         announce(text);
         focusKey = `src-${saved.id}`;
+        configOpen = true;
+        sessionStorage.setItem('mam.ingest.config', 'open');
         await load();
       } catch (err) {
         busy(submit, false);
@@ -486,15 +527,16 @@ export async function render({ api, state, params, main, signal, navigate }) {
       h('p', { class: 'help' }, 'Pour changer la destination d’une source : « Modifier » sur sa carte ci-dessus.'))
       : h('p', { class: 'help' }, 'Les destinations apparaîtront ici une fois une source créée.'));
 
-  const recordingRow = (r) => {
-    const retry = r.can_retry ? h('button', { type: 'button', class: 'btn btn-small requires-online', 'data-key': `retry-${r.id}`, onclick: async (e) => {
+  const retryButton = (r, key = `retry-${r.id}`) => (r.can_retry ? h('button', { type: 'button', class: 'btn btn-small requires-online', 'data-key': key, onclick: async (e) => {
       busy(e.currentTarget, true, 'Relance…');
       try {
         await api.retryIngestRecording(r.id);
         formMessage(msg, 'ok', `Nouvel envoi demandé pour l’enregistrement de « ${r.source_name} ».`);
       } catch (err) { formMessage(msg, 'error', err.message); }
       await load({ quiet: true });
-    } }, 'Relancer l’envoi') : null;
+    } }, 'Relancer l’envoi') : null);
+  const recordingRow = (r) => {
+    const retry = retryButton(r);
     const media = r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, 'Ouvrir le média')
       : r.status === 'completed' ? h('span', { class: 'help' }, 'Média supprimé') : '—';
     const pb = recordingPlayback(r);
@@ -519,7 +561,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const openPlayer = async (r) => {
     closeViewer();
     const host = h('div', { 'aria-live': 'polite' }, loadingState('Chargement du média…'));
-    const close = h('button', { type: 'button', class: 'btn btn-small', onclick: () => { closeViewer(); live.querySelector(`[data-key="play-${r.id}"]`)?.focus(); } }, 'Fermer le lecteur');
+    const close = h('button', { type: 'button', class: 'btn btn-small', onclick: () => { closeViewer(); main.querySelector(`[data-key="play-${r.id}"]`)?.focus(); } }, 'Fermer le lecteur');
     const section = h('section', { class: 'card', 'aria-labelledby': 'h-viewer' },
       h('h2', { id: 'h-viewer' }, `Lecture — ${r.source_name}`), host,
       h('div', { class: 'actions' }, h('a', { class: 'btn btn-small', href: `#/assets/${r.asset_id}` }, 'Ouvrir le média'), close));
@@ -559,12 +601,53 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const openViewer = (r) => {
     closeViewer();
     const panel = livePanel({ api, recordingId: r.id, title: r.source_name, atLiveEdge: r.live_status === 'live',
-      onClose: () => { closeViewer(); live.querySelector(`[data-key="watch-${r.id}"]`)?.focus(); } });
+      onClose: () => { closeViewer(); main.querySelector(`[data-key="watch-${r.id}"]`)?.focus(); } });
     watching = { id: r.id, panel };
     replace(viewer, h('section', { class: 'card', 'aria-labelledby': 'h-viewer' },
       h('h2', { id: 'h-viewer' }, `Proxy en direct — ${r.source_name}`), panel.node,
       h('p', { class: 'help' }, 'Aperçu provisoire en H.264 créé pendant la réception (quelques secondes de retard). Le fichier reçu est enregistré tel quel ; vignette et proxy définitif suivent dans la médiathèque.')));
     viewer.querySelector('video')?.focus();
+  };
+
+  // Détail de l'enregistrement sélectionné sur la timeline (relu à chaque actualisation).
+  function drawDetail() {
+    const r = tlRecs.find((x) => x.id === selectedRec);
+    const focused = detail.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    if (!r) {
+      replace(detail, h('p', { class: 'help' }, selectedRec ? 'Cet enregistrement n’est plus dans la plage affichée.'
+        : 'Cliquez un enregistrement sur la timeline pour afficher son détail, le regarder ou ouvrir le média.'));
+      return;
+    }
+    const pb = recordingPlayback(r);
+    const ended = r.ended_at ? formatDate(r.ended_at) : r.status === 'receiving' ? 'En cours' : '—';
+    replace(detail, h('section', { class: 'card itl-detail', 'aria-labelledby': 'h-tl-detail', 'data-tl-detail': r.id },
+      h('div', { class: 'itl-detail-head' }, h('h3', { id: 'h-tl-detail' }, `${r.source_name} — ${formatDate(r.started_at)}`),
+        badge(RECORDING_STATES, r.status)),
+      h('dl', { class: 'meta compact' },
+        h('dt', {}, 'Début'), h('dd', {}, formatDate(r.started_at)),
+        h('dt', {}, 'Fin'), h('dd', {}, ended),
+        h('dt', {}, 'Durée'), h('dd', {}, formatDuration(r.duration_seconds)),
+        h('dt', {}, 'Volume'), h('dd', {}, formatBytes(r.bytes_received)),
+        h('dt', {}, 'Débit moyen'), h('dd', {}, bitrate(r)),
+        r.end_reason ? [h('dt', {}, 'Raison de fin'), h('dd', {}, END_REASONS[r.end_reason] || r.end_reason)] : null,
+        h('dt', {}, 'Dossier'), h('dd', {}, r.folder_id ? folderLabel(r.folder_id) : '—')),
+      r.error ? h('p', { class: 'field-error' }, r.error) : null,
+      pb.text && !pb.play ? h('p', { class: 'help' }, pb.text) : null,
+      h('div', { class: 'actions' },
+        pb.play ? playButton(r) : null, pb.live ? watchButton(r) : null,
+        r.asset_id ? h('a', { class: 'btn btn-small', href: `#/assets/${r.asset_id}`, 'data-key': `tl-open-${r.id}` }, 'Ouvrir le média') : null,
+        retryButton(r, `tl-retry-${r.id}`))));
+    if (focused) detail.querySelector(`[data-key="${focused}"]`)?.focus();
+  }
+
+  const openConfig = () => {
+    configOpen = true;
+    sessionStorage.setItem('mam.ingest.config', 'open');
+    const d = document.getElementById('ingest-config');
+    if (!d) return;
+    d.open = true;
+    d.scrollIntoView({ block: 'start' });
+    d.querySelector('summary')?.focus();
   };
 
   const chips = (counts) => h('ul', { class: 'chips', 'aria-label': 'Enregistrements par état' },
@@ -582,12 +665,13 @@ export async function render({ api, state, params, main, signal, navigate }) {
 
   async function load({ quiet = false } = {}) {
     if (!quiet) replace(live, loadingState('Chargement des ingests…'));
-    let src, recs, active;
+    let src, recs, active, tl;
     try {
       // Page Ingest : SRT (MXL : page MXL, un seul parcours par protocole).
-      [src, recs, active] = await Promise.all([api.ingestSources(signal, 'srt'),
+      [src, recs, active, tl] = await Promise.all([api.ingestSources(signal, 'srt'),
         api.ingestRecordings({ status: statusFilter || undefined, protocol: 'srt', limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal),
-        api.ingestRecordings({ status: 'receiving', protocol: 'srt', limit: 100 }, signal)]);
+        api.ingestRecordings({ status: 'receiving', protocol: 'srt', limit: 100 }, signal),
+        fetchTimeline(timeline.window())]);
     } catch (err) {
       if (err.name === 'AbortError' || signal.aborted) return;
       if (quiet) { formMessage(msg, 'error', `Actualisation interrompue : ${err.message}`); schedule([], []); return; }
@@ -596,6 +680,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
     }
     if (signal.aborted) return;
     lastSources = src.items;
+    if (tl) { tlRange = tl.range; tlRecs = tl.items; }
+    timeline.setData(src.items, tlRecs);
+    drawDetail();
     const receiving = new Map(active.items.map((r) => [r.id, r]));
     const children = [];
     if (!src.service_online) {
@@ -603,7 +690,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
         message: 'Aucun flux ne peut être reçu pour l’instant. Les enregistrements déjà terminés restent disponibles ; un administrateur doit vérifier le service « ingest ».' }));
     }
     const counts = { listening: src.items.filter((s) => s.state === 'listening').length, receiving: src.items.filter((s) => s.state === 'receiving').length };
-    children.push(h('section', { 'aria-labelledby': 'h-sources' },
+    const config = [];
+    config.push(h('section', { 'aria-labelledby': 'h-sources' },
       h('div', { class: 'section-head' }, h('h2', { id: 'h-sources' }, 'Sources'),
         src.items.length ? h('p', { class: 'help', role: 'status' }, `${src.items.length} source${src.items.length > 1 ? 's' : ''} · ${counts.listening} en écoute · `,
           counts.receiving ? h('strong', {}, `${counts.receiving} en réception`) : '0 en réception') : null),
@@ -611,7 +699,12 @@ export async function render({ api, state, params, main, signal, navigate }) {
         : stateBox({ kind: 'empty', title: 'Aucune source',
           message: admin ? 'Créez une source en haut de la page : « Nouvelle source SRT » (flux reçu sur un port UDP).'
             : 'Aucune source ne dépose dans les dossiers auxquels vous avez accès. Un administrateur peut en créer une.' })));
-    children.push(destinations(src.items));
+    config.push(destinations(src.items));
+    // Configuration à part : repliée par défaut (la timeline remplace la vue des sources), ouverte s'il n'y a
+    // encore aucune source ; état mémorisé pour la session.
+    children.push(h('details', { class: 'ingest-config', id: 'ingest-config', open: configOpen || !src.items.length,
+      ontoggle: (e) => { configOpen = e.currentTarget.open; sessionStorage.setItem('mam.ingest.config', configOpen ? 'open' : 'closed'); } },
+    h('summary', { 'data-key': 'config-summary' }, `Configuration des sources et destinations (${src.items.length} source${src.items.length > 1 ? 's' : ''})`), config));
     const info = { pages: Math.max(1, Math.ceil(recs.total / PAGE_SIZE)) };
     children.push(h('section', { 'aria-labelledby': 'h-recs' }, h('h2', { id: 'h-recs' }, 'Enregistrements'), chips(recs.counts),
       recs.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
@@ -636,6 +729,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const protos = await api.ingestProtocols(signal);
     protocol = protos.find((p) => p.protocol === 'srt');
   } catch (err) {
+    timeline.destroy();
     if (signal.aborted) return undefined;
     replace(main, pageHeader('Ingest'), errorState(err, { onRetry: () => navigate('/ingest', params), what: 'les protocoles d’ingest' }));
     return undefined;
@@ -646,7 +740,12 @@ export async function render({ api, state, params, main, signal, navigate }) {
   replace(main, pageHeader('Ingest', newBtn),
     h('p', { class: 'help' }, 'Réception de vidéos en direct par SRT (flux reçu sur le réseau, enregistré tel quel). Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
       admin ? '' : ' La configuration des sources demande le droit « Ingest : gérer ».'),
-    msg, formHost, viewer, live);
+    msg, formHost,
+    h('section', { 'aria-labelledby': 'h-timeline' },
+      h('div', { class: 'section-head' }, h('h2', { id: 'h-timeline' }, 'Timeline des sources'),
+        h('button', { type: 'button', class: 'btn btn-small', 'data-key': 'open-config', onclick: openConfig }, 'Configurer les sources et destinations')),
+      timeline.node, detail),
+    viewer, live);
   await load();
-  return () => { clearTimeout(timer); watching?.panel.destroy(); };
+  return () => { clearTimeout(timer); timeline.destroy(); watching?.panel.destroy(); };
 }
