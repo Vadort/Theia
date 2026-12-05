@@ -276,3 +276,44 @@ def test_recording_limits_no_size_limit_by_default_and_12_hours(world, monkeypat
     monkeypatch.setenv("INGEST_MAX_BYTES", str(4 * 1024 ** 3))
     r = client.patch(f"/ingest/sources/{src['id']}", headers=h, json={"max_bytes": 5 * 1024 ** 3})
     assert r.status_code == 422 and "max_bytes" in r.json()["detail"][0]["loc"]
+
+
+def test_rec_stop_rights_double_click_and_audit(world):
+    """REC / STOP : droit « Ingest : enregistrer » + dépôt sur le dossier de destination ; un seul REC accepté
+    (double clic, deux écrans) ; écoute arrêtée → REC refusé et désarmé ; audit."""
+    from sqlalchemy import select as sel
+
+    from mam.models import AuditEvent, UserCapability
+    client, Session, _, folders, login = world
+    admin = login("admin")
+    sid = client.post("/ingest/sources", headers=admin, json=body(folders["direct"])).json()["id"]
+    with Session() as s:
+        for name in ("contrib", "lecteur"):
+            uid = s.scalar(sel(User.id).where(User.email == f"{name}@example.org"))
+            s.add(UserCapability(user_id=uid, capability="ingest.record"))
+        s.commit()
+    listed = lambda who: next(x for x in client.get("/ingest/sources", headers=login(who)).json()["items"] if x["id"] == sid)  # noqa: E731
+    src = listed("contrib")
+    assert src["rec_supported"] and src["can_record"] and not src["rec_armed"]
+    assert not listed("lecteur")["can_record"]                                        # lecture seule sur le dossier
+    assert client.post(f"/ingest/sources/{sid}/rec", headers=login("lecteur")).status_code == 403
+    assert client.post(f"/ingest/sources/{sid}/rec", headers=login("autre")).status_code == 403   # sans le droit
+    contrib = login("contrib")
+    r = client.post(f"/ingest/sources/{sid}/rec", headers=contrib)
+    assert r.status_code == 200 and r.json()["rec_armed"] and r.json()["rec_armed_at"]
+    again = client.post(f"/ingest/sources/{sid}/rec", headers=contrib)
+    assert again.status_code == 409 and "déjà" in again.json()["detail"]
+    assert client.post(f"/ingest/sources/{sid}/stop", headers=contrib).json()["rec_armed"] is False
+    assert client.post(f"/ingest/sources/{sid}/stop", headers=contrib).status_code == 409
+    # écoute arrêtée : REC refusé ; arrêter l'écoute désarme REC
+    assert client.post(f"/ingest/sources/{sid}/rec", headers=contrib).status_code == 200
+    client.patch(f"/ingest/sources/{sid}", headers=admin, json={"enabled": False})
+    with Session() as s:
+        assert s.get(IngestSource, uuid.UUID(sid)).rec_requested is False
+    refused = client.post(f"/ingest/sources/{sid}/rec", headers=contrib)
+    assert refused.status_code == 409 and "écoute arrêtée" in refused.json()["detail"]
+    assert client.post(f"/ingest/sources/{uuid.uuid4()}/rec", headers=admin).status_code == 404
+    with Session() as s:
+        actions = [e.action for e in s.scalars(sel(AuditEvent).where(AuditEvent.target_id == sid))]
+    assert actions.count("ingest_rec_started") == 2 and actions.count("ingest_rec_stopped") == 1
+    assert "access_denied" in actions

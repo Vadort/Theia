@@ -2,6 +2,7 @@
 
 - Un fil par source active : lance la commande d'écoute du connecteur (FFmpeg), attend l'émetteur,
   enregistre le flux tel quel dans INGEST_WORK_ROOT, publie l'avancement, puis se remet à l'écoute.
+  SRT (REC / STOP, `listen_gated`) : l'émetteur reste connecté ; le flux n'est écrit qu'entre REC et STOP.
 - La finalisation est séparée de la réception : envoi du fichier au stockage objet, création de l'asset
   dans le dossier cible, tâche d'indexation (les dérivés suivent comme pour un dépôt). Une saturation des
   workers FFmpeg ou du stockage ne bloque donc jamais la réception.
@@ -35,6 +36,7 @@ from mam import live, metrics
 from mam.config import Settings, get_settings
 from mam.ingest import CAPABILITIES_KEY, HEARTBEAT_KEY
 from mam.ingest.connectors import get_connector, protocols
+from mam.ingest.gate import RecordingGate
 from mam.models import Asset, Folder, IngestRecording, IngestSource
 from mam.storages.files import external_key, is_mounted, mount_dir
 
@@ -42,6 +44,7 @@ log = logging.getLogger("mam.ingest")
 
 FINALIZE_MAX_ATTEMPTS = 5
 PROGRESS_WRITE_SECONDS = 2.0
+REC_POLL_SECONDS = 0.5                 # REC / STOP : délai de prise en compte d'une demande
 ERROR_BACKOFF_SECONDS = 10.0
 UNAVAILABLE_BACKOFF_SECONDS = 60.0     # protocole indisponible (outil absent, non configuré) : nouvel essai
 
@@ -93,7 +96,9 @@ class Process:
     """Processus FFmpeg : sortie `-progress` (stdout) et messages (stderr) lus ligne à ligne. Avec `feeder` (source
     locale, ex. MXL), une commande dont la sortie standard alimente FFmpeg ; ses messages s'ajoutent aux erreurs."""
 
-    def __init__(self, args: list[str], feeder: list[str] | None = None):
+    def __init__(self, args: list[str], feeder: list[str] | None = None, output_fd: int | None = None):
+        """`output_fd` : extrémité d'écriture d'un tube transmise à FFmpeg (sortie « pipe:N ») ; le processus en
+        devient propriétaire (fermée ici après le lancement : FFmpeg seul l'a encore, sa fin signale la fin du flux)."""
         self.feeder = None
         stdin = subprocess.DEVNULL
         if feeder:
@@ -103,7 +108,9 @@ class Process:
         self.p = subprocess.Popen(
             ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", "-progress", "pipe:1", "-nostats", *args],
             stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
-            preexec_fn=_die_with_parent)
+            preexec_fn=_die_with_parent, pass_fds=(output_fd,) if output_fd is not None else ())
+        if output_fd is not None:
+            os.close(output_fd)
         if self.feeder:
             self.feeder.stdout.close()          # FFmpeg seul lit la sortie de la source (fin de flux transmise)
 
@@ -195,6 +202,8 @@ class SourceWorker(threading.Thread):
             if source is None or not source.enabled:
                 return 0
             connector = get_connector(source.protocol)
+            if connector.gated:
+                return self.listen_gated(connector, source)
             name, folder_id, protocol = source.name, source.folder_id, source.protocol
             target = (source.storage_id, source.storage_subdir)
             max_seconds, max_bytes = source.max_duration_seconds, source.max_bytes
@@ -316,6 +325,136 @@ class SourceWorker(threading.Thread):
         return 0
 
 
+    def listen_gated(self, connector, source: IngestSource) -> float:
+        """Écoute permanente avec REC / STOP (SRT) : l'émetteur reste connecté (signal présent) ; le flux n'est écrit
+        dans un fichier qu'entre REC et STOP (robinet, mam.ingest.gate). Pendant une même connexion, plusieurs
+        enregistrements peuvent se succéder ; une limite de durée ou de taille termine l'enregistrement, qui
+        repart aussitôt dans un nouveau fichier si REC est toujours armé. Retour : pause avant l'écoute suivante."""
+        rec, s = self.recorder, self.recorder.settings
+        name, folder_id, protocol = source.name, source.folder_id, source.protocol
+        target = (source.storage_id, source.storage_subdir)
+        max_seconds, max_bytes = source.max_duration_seconds, source.max_bytes
+        port, config, secret = source.listen_port, dict(source.config or {}), source.secret
+        available, why = connector.availability()
+        if not available:
+            rec.set_state(self.source_id, "error", f"{connector.label} indisponible : {why}")
+            return UNAVAILABLE_BACKOFF_SECONDS
+        read_fd, write_fd = os.pipe()
+        spec = connector.listen_args(port, config, secret, f"pipe:{write_fd}")
+        rec.set_state(self.source_id, "listening", None)
+        with self._lock:
+            if self.stopping.is_set():
+                os.close(read_fd)
+                os.close(write_fd)
+                return 0
+            self.proc = proc = rec.process_factory(spec.args, output_fd=write_fd)
+        gate = RecordingGate()
+        errors: deque[str] = deque(maxlen=8)
+
+        def pump():                     # flux reçu → robinet ; fin du tube = fin du flux (FFmpeg terminé)
+            with os.fdopen(read_fd, "rb", buffering=0) as fh:
+                while True:
+                    data = fh.read(1 << 16)
+                    if not data:
+                        return
+                    gate.feed(data)
+
+        def read_stderr():
+            for line in proc.stderr_lines():
+                line = mask(line.strip(), spec.secrets)
+                if not line:
+                    continue
+                errors.append(line)
+                hint = connector.diagnose(line)
+                if hint:
+                    rec.set_state(self.source_id, None, f"{hint} ({utcnow():%H:%M:%S} UTC)")
+
+        def drain_stdout():             # avancement de FFmpeg : lu pour ne jamais bloquer le processus
+            for _ in proc.stdout_lines():
+                pass
+        pumper = threading.Thread(target=pump, name=f"ingest-pump-{name}", daemon=True)
+        pumper.start()
+        reader = threading.Thread(target=read_stderr, daemon=True)
+        reader.start()
+        threading.Thread(target=drain_stdout, daemon=True).start()
+
+        connected = False
+        current: dict | None = None     # enregistrement en cours : {id, at}
+        disk_blocked = False
+
+        def begin() -> None:
+            nonlocal current
+            recording_id = uuid.uuid4()
+            path = live.recording_file(s.ingest_work_root, recording_id)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            gate.start(path)
+            rec.start_recording(recording_id, self.source_id, name, protocol, folder_id, path, target)
+            rec.set_state(self.source_id, "receiving", None)
+            current = {"id": recording_id, "at": 0.0}
+
+        def finish(reason: str, error: str | None = None) -> None:
+            nonlocal current
+            size, duration = gate.stop()
+            rec.end_recording(current["id"], size, duration, reason, error)
+            rec.wake_finalizer()
+            current = None
+
+        while pumper.is_alive():
+            pumper.join(REC_POLL_SECONDS)
+            if not pumper.is_alive():
+                break
+            if not connected and gate.received:
+                connected = True                   # un émetteur envoie : signal présent
+                rec.set_state(self.source_id, "connected", None)
+            if not connected or self.stopping.is_set():
+                continue
+            armed = rec.rec_armed(self.source_id)
+            if current is None:
+                if not armed:
+                    continue
+                if rec.free_bytes() < s.ingest_min_free_bytes:
+                    if not disk_blocked:
+                        disk_blocked = True
+                        rec.set_state(self.source_id, "connected", f"REC impossible : espace disque insuffisant ({rec.free_bytes() // 1024 ** 2} Mo libres)")
+                    continue
+                disk_blocked = False
+                begin()
+                continue
+            if not armed:
+                finish("rec_stopped")
+                rec.set_state(self.source_id, "connected", None)
+                continue
+            size, duration = gate.stats()
+            now = time.monotonic()
+            if now - current["at"] >= PROGRESS_WRITE_SECONDS:
+                current["at"] = now
+                rec.update_progress(current["id"], size, duration)
+            if duration is not None and duration >= max_seconds:
+                finish("max_duration")             # REC toujours armé : un nouveau fichier commence au tour suivant
+            elif max_bytes and size >= max_bytes:
+                finish("max_bytes")
+            elif rec.free_bytes() < s.ingest_min_free_bytes:
+                log.warning("ingest : enregistrement arrêté, espace disque insuffisant sur le serveur d'ingest (la partie reçue est conservée)",
+                            extra={"event": "ingest_disk_full", "action": "libérer de l'espace disque sur le nœud d'ingest", "source_id": str(self.source_id)})
+                finish("disk_low")
+        code = proc.wait()
+        reader.join(5)
+        with self._lock:
+            self.proc = None
+        if current is not None:
+            reason = self.stop_reason if self.stopping.is_set() else ("error" if code != 0 and errors else "sender_closed")
+            error = mask(errors[-1], spec.secrets)[:500] if reason == "error" else None
+            finish(reason, error)
+        if self.stopping.is_set():
+            return 0
+        if not connected and code != 0:
+            detail = mask(errors[-1], spec.secrets) if errors else f"code {code}"
+            rec.set_state(self.source_id, "error", f"écoute interrompue : {detail[:300]}")
+            return ERROR_BACKOFF_SECONDS
+        rec.set_state(self.source_id, "listening", None)
+        return 0
+
+
 def _remove_recording_file(path: str) -> None:
     """Supprime le fichier reçu et son dossier d'enregistrement (s'il est vide). Un job de proxy en direct
     qui lit encore le fichier le garde ouvert : la suppression ne l'interrompt pas."""
@@ -380,6 +519,11 @@ class Recorder:
                 source.state_message = message
             source.heartbeat_at = utcnow()
             db.commit()
+
+    def rec_armed(self, source_id: uuid.UUID) -> bool:
+        """REC armé pour cette source (lu en base à chaque tour : REC / STOP pris en compte en moins d'une seconde)."""
+        with self.session() as db:
+            return bool(db.scalar(select(IngestSource.rec_requested).where(IngestSource.id == source_id)))
 
     # Enregistrements ------------------------------------------------------------------------------
     def start_recording(self, recording_id, source_id, name, protocol, folder_id, path, target=(None, None)) -> None:

@@ -12,6 +12,8 @@ from sqlalchemy import select
 
 from mam.config import get_settings
 from mam.ingest.connectors import get_connector
+from mam.ingest import recorder as recorder_mod
+from mam.ingest.gate import PAT_WAIT_SECONDS, RecordingGate, is_pat
 from mam.ingest.recorder import Process, Recorder, SourceWorker
 from mam.models import Asset, IngestRecording, IngestSource
 from mam.permissions import create_folder
@@ -19,15 +21,48 @@ from mam.permissions import create_folder
 SECRET = "phrase-secrete-srt-42"
 
 
-class FakeProcess:
-    """Simule FFmpeg : écrit le fichier de sortie et émet des blocs `-progress`."""
+def ts_chunk(packets=5):
+    """Bloc MPEG-TS : un paquet PAT (point d'entrée d'un enregistrement) puis des paquets nuls."""
+    pat = bytes([0x47, 0x40, 0x00, 0x10]) + b"\xff" * 184
+    null = bytes([0x47, 0x1F, 0xFF, 0x10]) + b"\x00" * 184
+    return pat + null * (packets - 1)
 
-    def __init__(self, args, *, chunks=3, chunk=b"x" * 1000, code=0, stderr=(), connect=True, hold=None):
+
+CHUNK = ts_chunk()          # 940 octets
+
+
+class FakeProcess:
+    """Simule FFmpeg. Écoute SRT (REC / STOP) : écrit le flux sur le tube `output_fd` — un premier bloc (connexion de
+    l'émetteur), une pause `lead` (le temps que REC soit pris en compte), puis `chunks` blocs espacés de `gap`.
+    Autres connecteurs : écrit le fichier de sortie et émet des blocs `-progress`."""
+
+    def __init__(self, args, *, chunks=3, chunk=CHUNK, code=0, stderr=(), connect=True, hold=None, output_fd=None,
+                 lead=0.3, gap=0.03):
         self.args, self.output = args, args[-1]
         self.chunks, self.chunk, self.code, self._stderr, self.connect, self.hold = chunks, chunk, code, stderr, connect, hold
+        self.output_fd, self.lead, self.gap = output_fd, lead, gap
         self.terminated = threading.Event()
 
+    def _stream(self):
+        with os.fdopen(self.output_fd, "wb", buffering=0) as fh:
+            if not self.connect:
+                return
+            fh.write(self.chunk)                     # connexion : signal présent
+            self.terminated.wait(self.lead)
+            for i in range(self.chunks):
+                if self.terminated.is_set():
+                    break
+                fh.write(self.chunk)
+                yield f"progress=continue {i}\n"
+                self.terminated.wait(self.gap)
+            if self.hold is not None:                 # émetteur toujours connecté jusqu'à l'arrêt
+                self.terminated.wait(self.hold)
+        yield "progress=end\n"
+
     def stdout_lines(self):
+        if self.output_fd is not None:
+            yield from self._stream()
+            return
         if not self.connect:
             return
         size = 0
@@ -65,14 +100,16 @@ def env(ctx, tmp_path, monkeypatch):
         source = IngestSource(name="Plateau A", protocol="srt", folder_id=folder.id, listen_port=9000,
                               config={"latency_ms": 120, "key_length": 16}, secret=SECRET,
                               max_duration_seconds=3600, max_bytes=10 ** 9)
+        source.rec_requested = True                 # REC armé : chaque flux reçu est enregistré
         s.add(source)
         s.commit()
         ids = {"folder": folder.id, "source": source.id}
+    monkeypatch.setattr(recorder_mod, "REC_POLL_SECONDS", 0.05)
     procs = []
     behaviour = {}
 
-    def factory(args):
-        p = FakeProcess(args, **behaviour)
+    def factory(args, **kw):
+        p = FakeProcess(args, **{**behaviour, **kw})
         procs.append(p)
         return p
     free = {"bytes": 10 ** 12}
@@ -87,19 +124,40 @@ def worker(rec, Session, sid):
 
 def recordings(Session):
     with Session() as s:
-        return list(s.scalars(select(IngestRecording)))
+        return list(s.scalars(select(IngestRecording).order_by(IngestRecording.started_at)))
+
+
+def _wait(cond, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    raise AssertionError("condition non atteinte")
+
+
+def _arm(Session, ids, on: bool):
+    with Session() as s:
+        s.get(IngestSource, ids["source"]).rec_requested = on
+        s.commit()
+
+
+def _state(Session, ids):
+    with Session() as s:
+        return s.get(IngestSource, ids["source"]).state
 
 
 def test_stream_recorded_then_published_as_asset(env):
     rec, Session, storage, queue, ids, procs, _, _ = env
     assert worker(rec, Session, ids["source"]).listen_once() == 0
     [r] = recordings(Session)
-    assert r.status == "finalizing" and r.end_reason == "sender_closed" and r.bytes_received == 3000
-    assert r.duration_seconds == 3.0 and r.folder_id == ids["folder"]
-    # la commande transmise : options SRT séparées de l'URL, copie sans réencodage, limites
+    assert r.status == "finalizing" and r.end_reason == "sender_closed" and r.bytes_received == 3 * len(CHUNK)
+    assert r.duration_seconds > 0 and r.folder_id == ids["folder"]
+    # la commande transmise : options SRT séparées de l'URL, copie sans réencodage vers le robinet (tube), sans
+    # limite de durée (les limites s'appliquent à chaque enregistrement)
     args = procs[0].args
     assert args[args.index("-passphrase") + 1] == SECRET and "srt://0.0.0.0:9000" in args
-    assert args[args.index("-c") + 1] == "copy" and args[args.index("-t") + 1] == "3600"
+    assert args[args.index("-c") + 1] == "copy" and "-t" not in args and args[-1].startswith("pipe:")
     assert args.index("-analyzeduration") < args.index("-i")                        # réception signalée vite
     assert args[args.index("-flush_packets") + 1] == "1"                              # fichier suivi en direct
     assert rec.finalize_pending() == 1
@@ -107,9 +165,9 @@ def test_stream_recorded_then_published_as_asset(env):
     assert r.status == "completed" and r.local_path is None
     with Session() as s:
         asset = s.get(Asset, r.asset_id)
-        assert asset.folder_id == ids["folder"] and asset.mime_type == "video/mp2t" and asset.size_bytes == 3000
+        assert asset.folder_id == ids["folder"] and asset.mime_type == "video/mp2t" and asset.size_bytes == 3 * len(CHUNK)
         assert asset.title.startswith("Plateau A — ") and asset.filename.startswith("plateau-a-") and asset.filename.endswith(".ts")
-    assert storage.objects[f"originals/{r.asset_id}"][0] == b"x" * 3000
+    assert storage.objects[f"originals/{r.asset_id}"][0] == CHUNK * 3
     assert str(r.asset_id) in queue.r.lindex("mam:q:index", 0)                          # indexation demandée
     assert not os.listdir(get_settings().ingest_work_root)                             # fichier local supprimé
     with Session() as s:
@@ -174,9 +232,19 @@ def test_srt_diagnostics():
 
 
 def test_empty_stream_fails_without_asset(env):
+    """Connexion sans donnée : ni signal, ni enregistrement. REC puis STOP avant le premier paquet PAT : enregistrement
+    vide signalé en échec, sans média."""
     rec, Session, _, _, ids, _, behaviour, _ = env
     behaviour.update(chunk=b"", chunks=1)
     worker(rec, Session, ids["source"]).listen_once()
+    assert recordings(Session) == []
+    behaviour.update(chunk=bytes([0x47, 0x1F, 0xFF, 0x10]) + b"\x00" * 184, chunks=3, gap=0.2)   # aucun PAT
+    w = worker(rec, Session, ids["source"])
+    t = threading.Thread(target=w.listen_once)
+    t.start()
+    _wait(lambda: recordings(Session))
+    _arm(Session, ids, False)                                # STOP avant le moindre paquet enregistré
+    t.join(5)
     rec.finalize_pending()
     [r] = recordings(Session)
     assert r.status == "failed" and r.error == "aucune donnée reçue"
@@ -186,17 +254,25 @@ def test_empty_stream_fails_without_asset(env):
 
 def test_limits_reported(env):
     rec, Session, _, _, ids, _, _, _ = env
+    """Limite atteinte : l'enregistrement se termine ; REC toujours armé : un nouveau fichier commence aussitôt."""
+    rec, Session, _, _, ids, _, behaviour, _ = env
     with Session() as s:
-        s.get(IngestSource, ids["source"]).max_duration_seconds = 3
+        s.get(IngestSource, ids["source"]).max_duration_seconds = 1
         s.commit()
+    behaviour.update(chunks=50, gap=0.03)                     # ~1,5 s de flux
     worker(rec, Session, ids["source"]).listen_once()
-    assert recordings(Session)[0].end_reason == "max_duration"
+    reasons = [r.end_reason for r in recordings(Session)]
+    assert reasons[0] == "max_duration" and reasons[-1] == "sender_closed" and len(reasons) == 2
     with Session() as s:
+        for r in s.scalars(select(IngestRecording)):
+            s.delete(r)
         src = s.get(IngestSource, ids["source"])
         src.max_duration_seconds, src.max_bytes = 3600, 3000
         s.commit()
+    behaviour.update(chunks=5, gap=0.05)
     worker(rec, Session, ids["source"]).listen_once()
-    assert sorted(r.end_reason for r in recordings(Session)) == ["max_bytes", "max_duration"]
+    first = recordings(Session)[0]
+    assert first.end_reason == "max_bytes" and first.bytes_received >= 3000
 
 
 def test_srt_capture_without_size_limit():
@@ -210,20 +286,29 @@ def test_srt_capture_without_size_limit():
 
 
 def test_low_disk_space(env):
-    rec, Session, _, _, ids, procs, _, free = env
-    free["bytes"] = 10                                    # avant l'écoute : refus, pas de processus lancé
-    assert worker(rec, Session, ids["source"]).listen_once() == 30.0
-    with Session() as s:
-        assert "espace disque insuffisant" in s.get(IngestSource, ids["source"]).state_message
-    assert procs == []
+    rec, Session, _, _, ids, procs, behaviour, free = env
+    free["bytes"] = 10                                    # REC armé mais disque plein : écoute, aucun enregistrement
+    behaviour.update(hold=0.5)
+    w = worker(rec, Session, ids["source"])
+    t = threading.Thread(target=w.listen_once)
+    t.start()
+    _wait(lambda: "espace disque insuffisant" in (_message(Session, ids) or ""))
+    assert _state(Session, ids) == "connected"
+    t.join(5)
+    assert recordings(Session) == []
     calls = {"n": 0}
 
-    def shrinking():                                       # pendant la réception : arrêt propre, fichier gardé
+    def shrinking():                                       # pendant l'enregistrement : arrêt propre, fichier gardé
         calls["n"] += 1
         return 10 ** 12 if calls["n"] == 1 else 10
     rec._free_bytes = shrinking
     worker(rec, Session, ids["source"]).listen_once()
-    assert recordings(Session)[0].end_reason == "disk_low" and procs[-1].terminated.wait(2)
+    assert recordings(Session)[0].end_reason == "disk_low"
+
+
+def _message(Session, ids):
+    with Session() as s:
+        return s.get(IngestSource, ids["source"]).state_message
 
 
 def test_stop_during_reception_keeps_what_was_received(env):
@@ -239,7 +324,7 @@ def test_stop_during_reception_keeps_what_was_received(env):
     w.stop("stopped")
     t.join(5)
     [r] = recordings(Session)
-    assert r.status == "finalizing" and r.end_reason == "stopped" and r.bytes_received == 3000
+    assert r.status == "finalizing" and r.end_reason == "stopped" and r.bytes_received == 3 * len(CHUNK)
 
 
 def test_recover_after_restart(env):
@@ -387,3 +472,124 @@ def test_listener_stops_even_if_spawning_thread_blocked_signals(tmp_path):
     started = time.monotonic()
     p.terminate()
     assert p.p.poll() is not None and time.monotonic() - started < 5          # arrêt par SIGTERM, sans SIGKILL
+
+
+# --- REC / STOP ------------------------------------------------------------------------------------------
+
+def test_signal_without_rec_records_nothing(env):
+    """Écoute permanente : un émetteur connecté sans REC est signalé (« connected »), rien n'est écrit."""
+    rec, Session, _, _, ids, _, behaviour, _ = env
+    _arm(Session, ids, False)
+    behaviour.update(hold=0.4)
+    w = worker(rec, Session, ids["source"])
+    t = threading.Thread(target=w.listen_once)
+    t.start()
+    _wait(lambda: _state(Session, ids) == "connected")
+    t.join(5)
+    assert recordings(Session) == [] and _state(Session, ids) == "listening"
+    assert not [f for _, _, files in os.walk(get_settings().ingest_work_root) for f in files]
+
+
+def test_rec_stop_rec_during_one_connection(env):
+    """REC en cours de flux → enregistrement ; STOP → terminé (« rec_stopped »), l'émetteur reste connecté ;
+    nouveau REC → second enregistrement ; fin du flux → « sender_closed ». Chaque fichier commence sur un PAT."""
+    rec, Session, _, _, ids, _, behaviour, _ = env
+    _arm(Session, ids, False)
+    behaviour.update(chunks=400, gap=0.01, lead=0.05)
+    w = worker(rec, Session, ids["source"])
+    t = threading.Thread(target=w.listen_once)
+    t.start()
+    _wait(lambda: _state(Session, ids) == "connected")
+    time.sleep(0.2)
+    assert recordings(Session) == []
+    _arm(Session, ids, True)
+    _wait(lambda: recordings(Session) and _state(Session, ids) == "receiving")
+    time.sleep(0.4)
+    _arm(Session, ids, False)
+    _wait(lambda: recordings(Session)[0].status == "finalizing")
+    _wait(lambda: _state(Session, ids) == "connected")
+    first = recordings(Session)[0]
+    assert first.end_reason == "rec_stopped" and first.bytes_received > 0 and first.bytes_received % 188 == 0
+    _arm(Session, ids, True)
+    _wait(lambda: len(recordings(Session)) == 2)
+    t.join(10)
+    first, second = recordings(Session)
+    assert second.end_reason == "sender_closed" and second.bytes_received % 188 == 0
+    for r in (first, second):
+        with open(r.local_path, "rb") as fh:
+            assert is_pat(fh.read(4))                          # fichier lisible dès son début
+    assert rec.finalize_pending() == 2
+
+
+def test_gate_cuts_on_ts_packets():
+    clock = {"t": 0.0}
+    gate = RecordingGate(clock=lambda: clock["t"])
+    data = CHUNK * 3
+    gate.feed(data[:100])                                       # hors enregistrement : rien n'est gardé
+    assert gate.received == 100 and not gate.recording
+
+
+def test_gate_starts_on_pat_and_ends_on_packet_boundary(tmp_path):
+    clock = {"t": 0.0}
+    gate = RecordingGate(clock=lambda: clock["t"])
+    stream = CHUNK * 4
+    gate.feed(stream[:300])                                     # connexion : flux déjà en cours, bloc non aligné
+    gate.start(str(tmp_path / "a.ts"))
+    gate.feed(stream[300:1000])                                 # PAT suivant à 940 : début de l'enregistrement
+    clock["t"] = 1.5
+    gate.feed(stream[1000:2000])                                # 1000 octets → fin coupée au milieu d'un paquet
+    size, duration = gate.stop()
+    data = (tmp_path / "a.ts").read_bytes()
+    assert size == len(data) and size % 188 == 0 and data == stream[940:940 + size] and is_pat(data)
+    assert duration == 1.5
+
+
+def test_gate_without_pat_starts_on_packet_boundary(tmp_path):
+    clock = {"t": 0.0}
+    gate = RecordingGate(clock=lambda: clock["t"])
+    null = bytes([0x47, 0x1F, 0xFF, 0x10]) + b"\x00" * 184
+    gate.feed(null[:50])
+    gate.start(str(tmp_path / "b.ts"))
+    gate.feed(null[50:] + null)                                 # pas de PAT : on attend…
+    assert gate.stats() == (0, None)
+    clock["t"] = PAT_WAIT_SECONDS
+    gate.feed(null * 2)                                         # … puis frontière de paquet
+    size, _ = gate.stop()
+    assert size == 2 * 188 and (tmp_path / "b.ts").read_bytes() == null * 2
+
+
+@pytest.mark.skipif(not _has_srt(), reason="FFmpeg avec SRT requis")
+def test_real_srt_stream_rec_then_stop_keeps_sender_connected(env):
+    """Vrai flux SRT : sans REC, signal présent et rien d'écrit ; REC en cours de flux → enregistrement MPEG-TS
+    lisible ; STOP → terminé, l'émetteur reste connecté (pas de reconnexion)."""
+    rec, Session, storage, _, ids, _, _, _ = env
+    rec.process_factory = Process
+    _arm(Session, ids, False)
+    port = 19556
+    with Session() as s:
+        s.get(IngestSource, ids["source"]).listen_port = port
+        s.commit()
+    w = worker(rec, Session, ids["source"])
+    t = threading.Thread(target=w.listen_once)
+    t.start()
+    time.sleep(1)
+    sender = subprocess.Popen(
+        ["ffmpeg", "-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc=duration=6:size=320x240:rate=25",
+         "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-f", "mpegts", "-passphrase", SECRET, "-pbkeylen", "16",
+         f"srt://127.0.0.1:{port}?mode=caller"])
+    _wait(lambda: _state(Session, ids) == "connected", 10)
+    time.sleep(1)
+    assert recordings(Session) == []
+    _arm(Session, ids, True)
+    _wait(lambda: _state(Session, ids) == "receiving", 5)
+    time.sleep(2)
+    _arm(Session, ids, False)
+    _wait(lambda: recordings(Session)[0].status == "finalizing", 5)
+    assert sender.poll() is None                                  # émetteur toujours connecté après STOP
+    sender.wait(15)
+    t.join(10)
+    [r] = recordings(Session)
+    assert r.end_reason == "rec_stopped" and 1.0 <= r.duration_seconds <= 3.5 and r.bytes_received > 10_000
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", r.local_path],
+                           capture_output=True, text=True)
+    assert probe.stdout.strip() == "h264"

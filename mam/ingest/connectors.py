@@ -49,6 +49,9 @@ class StreamConnector(ABC):
     transport: str = ""                   # « udp » ou « tcp » : port à ouvrir sur le serveur
     output_extension: str = ""            # fichier enregistré (sans réencodage)
     output_mime: str = ""
+    # REC / STOP : l'écoute reste active et le flux reçu passe par un robinet (mam.ingest.gate) qui n'écrit qu'entre
+    # REC et STOP ; `listen_args` remplace alors `capture_args` (sortie MPEG-TS sur un tube, sans limite de durée).
+    gated: bool = False
 
     @abstractmethod
     def validate(self, data: dict, *, current: dict | None, has_secret: bool, ports_in_use: set[int]) -> ValidatedConfig:
@@ -58,6 +61,10 @@ class StreamConnector(ABC):
     def capture_args(self, listen_port: int | None, config: dict, secret: str | None,
                      output_path: str, max_seconds: int, max_bytes: int | None) -> CaptureSpec:
         """Commande d'enregistrement : écoute, attend l'émetteur, enregistre jusqu'à sa déconnexion."""
+
+    def listen_args(self, listen_port: int | None, config: dict, secret: str | None, output: str) -> CaptureSpec:
+        """Connecteur à REC / STOP (`gated`) : écoute et copie du flux reçu vers `output` (tube), sans limite."""
+        raise NotImplementedError
 
     def diagnose(self, stderr_line: str) -> str | None:
         """Message compréhensible pour une ligne d'erreur du protocole (None : ligne sans intérêt)."""

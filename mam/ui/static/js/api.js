@@ -235,6 +235,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     deleteIngestSource: (id) => request('DELETE', `/ingest/sources/${id}`),
     ingestRecordings: (query, signal) => request('GET', '/ingest/recordings', { query, signal }),
     retryIngestRecording: (id) => request('POST', `/ingest/recordings/${id}/retry`),
+    recIngestSource: (id) => request('POST', `/ingest/sources/${id}/rec`),
+    stopIngestSource: (id) => request('POST', `/ingest/sources/${id}/stop`),
     testIngestSource: (body) => request('POST', '/ingest/sources/test', { json: body }),
     restartIngestSource: (id) => request('POST', `/ingest/sources/${id}/restart`),
     storages: (signal) => request('GET', '/storages', { signal }),

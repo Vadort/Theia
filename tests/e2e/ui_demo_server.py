@@ -195,6 +195,9 @@ threading.Thread(target=worker, args=("index", indexer.handle), daemon=True).sta
 # Deux fils « derive » : un proxy en direct occupe le sien pendant toute la réception (comme une place FFmpeg).
 for _ in range(2):
     threading.Thread(target=worker, args=("derive", transcoder.handle), daemon=True).start()
+# File des proxys en direct (comme le transcoder en production) : sans elle, « Regarder en direct » n'apparaît jamais.
+from mam.live import LIVE_QUEUE  # noqa: E402
+threading.Thread(target=worker, args=(LIVE_QUEUE, transcoder.handle), daemon=True).start()
 # Montage SIMULÉ des stockages SMB/NFS (le vrai service storage-mounter exige root et le noyau) : chaque
 # stockage actif devient un dossier local contenant une vidéo de démonstration, puis l'état « monté ».
 def demo_mounter():

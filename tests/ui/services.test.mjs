@@ -1576,3 +1576,18 @@ test('Ingest, timeline : plage, graduations, position des blocs, lignes par sour
   assert.deepEqual(timelineRange({ start: 1000, end: 3000 }), { start: 0, end: 4000 });
   assert.equal(TIMELINE_LABELS.receiving, 'En enregistrement');
 });
+
+test('Ingest, timeline : boutons REC / STOP selon les droits et l’état de la source', async () => {
+  const { recControls } = await import('../../mam/ui/static/js/ingest-timeline.js');
+  const src = (over) => ({ rec_supported: true, can_record: true, enabled: true, rec_armed: false, state: 'connected', ...over });
+  assert.equal(recControls({ rec_supported: false }), null);                       // protocole sans REC / STOP
+  let c = recControls(src());
+  assert.ok(!c.rec.disabled && c.stop.disabled && /Aucun enregistrement/.test(c.stop.hint) && !c.waiting);
+  c = recControls(src({ rec_armed: true, state: 'receiving' }));
+  assert.ok(c.rec.disabled && !c.stop.disabled && !c.waiting);
+  c = recControls(src({ rec_armed: true, state: 'listening' }));                   // armé, émetteur absent
+  assert.ok(c.waiting && !c.stop.disabled);
+  c = recControls(src({ can_record: false, rec_armed: true }));
+  assert.ok(c.rec.disabled && c.stop.disabled && /Droit « Ingest : enregistrer »/.test(c.rec.hint));
+  assert.match(recControls(src({ enabled: false })).rec.hint, /Écoute arrêtée/);
+});

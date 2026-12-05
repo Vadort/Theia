@@ -565,9 +565,17 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .itl-name { display: flex; align-items: center; gap: .45rem; min-width: 0; font-size: .85rem; }
 .itl-name strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .itl-sub { font-size: .72rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.itl-rec { display: flex; align-items: center; gap: .3rem; }
+.itl-btn { padding: 0 .45rem; font: inherit; font-size: .7rem; font-weight: 600; line-height: 1.15rem; border-radius: var(--radius); border: 1px solid var(--border-strong); background: transparent; color: var(--muted); cursor: pointer; }
+.itl-btn:disabled { opacity: .45; cursor: not-allowed; }
+.itl-btn-rec:not(:disabled) { color: var(--live); border-color: var(--live); }
+.itl-btn-rec:not(:disabled):hover { background: var(--err-bg); }
+.itl-btn-stop:not(:disabled) { color: var(--text); border-color: var(--text); }
+.itl-btn-stop:not(:disabled):hover { background: var(--surface-3); }
 .itl-timer { color: var(--live); font-size: .72rem; }
 .itl-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
-.itl-dot.is-listening { background: var(--ok); } .itl-dot.is-receiving { background: var(--live); }
+.itl-dot.is-listening { background: var(--faint); } .itl-dot.is-connected { background: var(--ok); } .itl-dot.is-receiving { background: var(--live); }
+.itl-dot.is-armed { box-shadow: 0 0 0 2px var(--live); }
 .itl-dot.is-error { background: var(--err); } .itl-dot.is-offline { background: var(--warn); }
 .itl-track { flex: 1; position: relative; overflow: hidden; }
 .itl-gridline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); }

@@ -23,11 +23,12 @@ export function timelineRange(win) {
   return { start: win.start - pad, end: win.end + pad };
 }
 export const SOURCE_STATES = {
-  listening: ['En écoute', 'ok'], receiving: ['Réception en cours', 'processing'], stopped: ['Arrêtée', 'pending'],
+  listening: ['En écoute', 'ok'], connected: ['Signal présent', 'ok'], receiving: ['Réception en cours', 'processing'], stopped: ['Arrêtée', 'pending'],
   error: ['Erreur', 'failed'], offline: ['Service injoignable', 'warn'],
 };
 export const SOURCE_HINTS = {
-  listening: 'En attente d’un flux : l’émetteur peut se connecter.', receiving: 'Flux reçu et enregistré.',
+  listening: 'En attente d’un flux : l’émetteur peut se connecter.', connected: 'Flux reçu, non enregistré : REC pour l’enregistrer.',
+  receiving: 'Flux reçu et enregistré.',
   stopped: 'L’écoute est arrêtée : aucun flux ne peut être reçu.', error: 'L’écoute a échoué : voir le message ci-dessous.',
   offline: 'Le service d’enregistrement ne répond pas.',
 };
@@ -38,7 +39,7 @@ export const RECORDING_STATES = {
 export const END_REASONS = {
   sender_closed: 'Fin du flux (émetteur déconnecté)', max_duration: 'Durée maximale atteinte',
   max_bytes: 'Taille maximale atteinte', disk_low: 'Arrêté : espace disque insuffisant',
-  stopped: 'Arrêté (source modifiée, arrêtée, redémarrée ou supprimée)', service_restart: 'Interrompu par un redémarrage du service',
+  stopped: 'Arrêté (source modifiée, arrêtée, redémarrée ou supprimée)', rec_stopped: 'Arrêté (STOP)', service_restart: 'Interrompu par un redémarrage du service',
   error: 'Erreur de réception',
 };
 const CHECK_ICONS = { ok: ['check', 'ok'], warning: ['alert', 'warn'], error: ['alert', 'failed'] };
@@ -178,7 +179,27 @@ export async function render({ api, state, params, main, signal, navigate }) {
       until: new Date(range.end).toISOString(), limit: 500 }, signal);
     return seq === tlSeq ? { range, items: data.items } : null;
   };
+  // REC / STOP : l'API revérifie droits et état ; le focus passe sur le bouton inverse (celui-ci devient inactif).
+  const recAction = async (s, on) => {
+    if (!on) {
+      const ok = await confirmDialog({ title: `Arrêter l’enregistrement de « ${s.name} » ?`, confirmLabel: 'Arrêter (STOP)',
+        message: s.state === 'receiving' ? 'Un enregistrement est en cours sur cette source.' : 'REC est armé : aucun flux n’est encore enregistré.',
+        consequences: [s.state === 'receiving' ? 'Le fichier est fermé puis envoyé dans la médiathèque, où il est indexé comme un dépôt.' : 'L’enregistrement ne démarrera pas à la connexion de l’émetteur.',
+          'L’émetteur reste connecté : REC relance un nouvel enregistrement.'] });
+      if (!ok) { timeline.node.querySelector(`[data-key="stop-${s.id}"]`)?.focus(); return; }
+    }
+    try {
+      await (on ? api.recIngestSource(s.id) : api.stopIngestSource(s.id));
+      const text = on ? `REC sur « ${s.name} »${s.state === 'connected' || s.state === 'receiving' ? ' : enregistrement en cours.' : ' : l’enregistrement commencera à la connexion de l’émetteur.'}`
+        : `STOP sur « ${s.name} » : enregistrement terminé, envoi dans la médiathèque.`;
+      formMessage(msg, 'ok', text);
+      announce(text);
+    } catch (err) { formMessage(msg, 'error', `${on ? 'REC' : 'STOP'} impossible sur « ${s.name} » : ${err.message}`); }
+    await load({ quiet: true });
+    timeline.node.querySelector(`[data-key="${on ? 'stop' : 'rec'}-${s.id}"]`)?.focus();
+  };
   const timeline = ingestTimeline({ stateLabels: SOURCE_STATES, recordingLabels: TIMELINE_LABELS,
+    onRec: (s) => recAction(s, true), onStop: (s) => recAction(s, false),
     onSelect: (r) => { selectedRec = r.id; drawDetail(); detail.querySelector('h3')?.scrollIntoView({ block: 'nearest' }); },
     onWindow: async (win) => {
       if (tlRange && win.start >= tlRange.start && win.end <= tlRange.end) return;
@@ -634,6 +655,11 @@ export async function render({ api, state, params, main, signal, navigate }) {
       r.error ? h('p', { class: 'field-error' }, r.error) : null,
       pb.text && !pb.play ? h('p', { class: 'help' }, pb.text) : null,
       h('div', { class: 'actions' },
+        (() => {                         // STOP depuis le détail d'un enregistrement en cours
+          const src = lastSources.find((x) => x.id === r.source_id);
+          return r.status === 'receiving' && src?.can_record && src.rec_armed
+            ? h('button', { type: 'button', class: 'btn btn-small btn-danger', 'data-key': `tl-stop-${r.id}`, onclick: () => recAction(src, false) }, '■ Arrêter l’enregistrement (STOP)') : null;
+        })(),
         pb.play ? playButton(r) : null, pb.live ? watchButton(r) : null,
         r.asset_id ? h('a', { class: 'btn btn-small', href: `#/assets/${r.asset_id}`, 'data-key': `tl-open-${r.id}` }, 'Ouvrir le média') : null,
         retryButton(r, `tl-retry-${r.id}`))));
@@ -738,7 +764,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     api.storages(signal).then((d) => d.items).catch(() => [])]);
   const newBtn = admin && protocol ? h('button', { type: 'button', class: 'btn btn-primary', id: 'new-source', onclick: () => openForm() }, icon('ingest'), 'Nouvelle source SRT') : null;
   replace(main, pageHeader('Ingest', newBtn),
-    h('p', { class: 'help' }, 'Réception de vidéos en direct par SRT (flux reçu sur le réseau, enregistré tel quel). Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
+    h('p', { class: 'help' }, 'Réception de vidéos en direct par SRT : chaque source écoute en permanence (signal visible) et n’enregistre qu’entre ● REC et ■ STOP, tel quel, sans réencodage. Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
       admin ? '' : ' La configuration des sources demande le droit « Ingest : gérer ».'),
     msg, formHost,
     h('section', { 'aria-labelledby': 'h-timeline' },

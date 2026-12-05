@@ -642,6 +642,10 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   assert(await countLabel('Changer') === 0 && await countLabel('Modifier') === 1, 'modification de la source en double (carte et tableau des destinations)');
   await shot('14b-ingest-en-ecoute');
   assert(await js('!!document.querySelector(".itl-row[data-tl-source] .itl-dot.is-listening") && document.querySelector(".itl-row[data-tl-source]").innerText.includes("Plateau test")'), 'source en écoute sur la timeline');
+  // REC / STOP : sans REC rien n'est enregistré ; REC armé avant l'émetteur → « en attente du flux »
+  assert(await js('(r => r.querySelector(".itl-btn-rec:not(:disabled)") && r.querySelector(".itl-btn-stop:disabled"))(document.querySelector(".itl-row[data-tl-source]"))'), 'REC actif, STOP inactif');
+  await js('document.querySelector(".itl-btn-rec").click(); true');
+  await waitFor('document.querySelector(".itl-row[data-tl-source]").innerText.includes("REC armé · en attente du flux") && document.activeElement?.classList.contains("itl-btn-stop")', 'REC armé, focus sur STOP');
   const sender = spawn('ffmpeg', ['-nostdin', '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc=duration=30:size=320x240:rate=25',
     '-f', 'lavfi', '-i', 'sine=duration=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-f', 'mpegts', '-passphrase', PASS, '-pbkeylen', '16', 'srt://127.0.0.1:19600?mode=caller'], { stdio: 'ignore' });
@@ -680,6 +684,12 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   assert(/^En direct/.test(liveState) && liveState.endsWith('|true'), `lecture pendant la réception : ${liveState}`);
   await shot('14c2-ingest-proxy-en-direct');
   await new Promise((r) => sender.on('exit', r));
+  // Émetteur parti : REC reste armé (prochaine connexion enregistrée) ; STOP avec confirmation le désarme
+  await waitFor('document.querySelector(".itl-row[data-tl-source]").innerText.includes("REC armé · en attente du flux")', 'REC toujours armé après la fin du flux', 20000);
+  await js('document.querySelector(".itl-btn-stop").click(); true');
+  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("L’enregistrement ne démarrera pas")', 'confirmation de STOP');
+  await click('Arrêter (STOP)', 'dialog button');
+  await waitFor('document.querySelector(".itl-btn-rec:not(:disabled)") && document.querySelector(".itl-btn-stop:disabled") && document.querySelector("main").innerText.includes("STOP sur « Plateau test »")', 'STOP : REC désarmé');
   await waitFor('[...document.querySelectorAll("tr[data-recording] .badge")].some(b => b.textContent === "Terminé") && [...document.querySelectorAll("tr[data-recording] a")].some(a => a.textContent === "Ouvrir le média")', 'enregistrement terminé', 40000);
   assert((await text()).includes('Fin du flux (émetteur déconnecté)'), 'raison de fin absente');
   await waitFor('["ended", "replaced"].includes(document.querySelector(".ingest-viewer .live-status")?.dataset.state)', 'fin du direct signalée', 30000);

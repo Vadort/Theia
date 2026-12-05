@@ -91,7 +91,7 @@ def test_recorder_writes_per_recording_dir_and_requests_priority_live_proxy(env)
     worker(rec, Session, ids["source"]).listen_once()
     [r] = recordings(Session)
     root = rec.settings.ingest_work_root
-    assert procs[0].output == os.path.join(root, str(r.id), "stream.ts")             # dossier propre (monté seul)
+    assert r.local_path == os.path.join(root, str(r.id), "stream.ts")                # dossier propre (monté seul)
     assert r.live_status == "pending"
     # file dédiée aux proxys en direct (quota de places : ils ne bloquent jamais les autres traitements)
     assert json.loads(queue.r.lindex("mam:q:derive-live", -1)) == {"type": "live", "asset_id": str(r.id), "attempts": 0}

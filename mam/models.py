@@ -528,6 +528,11 @@ class IngestSource(Base):
     revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # État écrit par le service d'enregistrement : stopped | listening | receiving | error
     state: Mapped[str] = mapped_column(String(16), default="stopped", server_default="stopped")
+    # REC / STOP (SRT) : l'écoute reste active ; le flux reçu n'est écrit sur disque que lorsque REC est armé
+    # (migration 0034). Armé sans émetteur : l'enregistrement commence dès la connexion.
+    rec_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    rec_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    rec_requested_by: Mapped[uuid.UUID | None] = mapped_column()
     state_message: Mapped[str | None] = mapped_column(Text)
     state_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

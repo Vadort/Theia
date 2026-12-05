@@ -85,7 +85,20 @@ export const fullDay = (t) => new Date(t).toLocaleDateString('fr-FR', { weekday:
  * onSelect(rec), onWindow(win) (la page recharge les enregistrements si la plage sort de ce qu'elle a lu).
  * Retourne { node, setData(sources, recordings), select(id), window(), destroy() }.
  */
-export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, now = () => Date.now() }) {
+/** Boutons REC / STOP d'une source : état et raison s'ils sont indisponibles (fonction pure, testée). */
+export function recControls(s) {
+  if (!s?.rec_supported) return null;
+  const noRight = 'Droit « Ingest : enregistrer » et droit de dépôt sur le dossier de destination requis.';
+  return {
+    rec: { disabled: !s.can_record || !s.enabled || s.rec_armed,
+      hint: !s.can_record ? noRight : !s.enabled ? 'Écoute arrêtée : démarrez l’écoute de la source (configuration).'
+        : s.rec_armed ? 'Enregistrement déjà demandé.' : null },
+    stop: { disabled: !s.can_record || !s.rec_armed, hint: !s.can_record ? noRight : !s.rec_armed ? 'Aucun enregistrement en cours.' : null },
+    waiting: Boolean(s.rec_armed && s.state !== 'receiving'),
+  };
+}
+
+export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, now = () => Date.now() }) {
   let span = Number(sessionStorage.getItem('mam.ingest.span')) || 240;
   if (!SPANS.some((s) => s.minutes === span)) span = 240;
   let follow = true;
@@ -151,11 +164,17 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
           'aria-label': `${row.name}, ${recordingLabels[r.status]}, ${time}`, onclick: () => { selected = r.id; draw(); onSelect?.(r); } },
         h('span', { class: 'itl-block-title' }, recordingLabels[r.status]), h('span', { class: 'itl-block-time' }, time)), { right: `${100 - pos.left - pos.width}%`, width: `${pos.width}%` });   // ancré à droite : un bloc étroit (padding) déborde vers la gauche, jamais au-delà de sa fin
       });
-      const stateText = s ? stateLabels[s.state]?.[0] || s.state : 'Source supprimée';
+      const ctl = recControls(s);
+      const stateText = !s ? 'Source supprimée' : ctl?.waiting ? 'REC armé · en attente du flux' : stateLabels[s.state]?.[0] || s.state;
+      const timer = current ? h('span', { class: 'itl-timer mono' }, `● ${formatClock((t - ms(current.started_at)) / 1000)}`) : null;
+      const recBtn = (kind, label, c, action) => h('button', { type: 'button', class: `itl-btn itl-btn-${kind}`, 'data-key': `${kind}-${s.id}`,
+        disabled: c.disabled, title: c.hint || null, 'aria-label': `${label} — ${s.name}${c.hint ? ` (${c.hint})` : ''}`, onclick: () => action?.(s) }, label);
       return h('div', { class: 'itl-row', 'data-tl-source': row.key },
         h('div', { class: 'itl-label' },
-          h('div', { class: 'itl-name' }, h('span', { class: `itl-dot is-${s ? s.state : 'deleted'}`, 'aria-hidden': 'true' }), h('strong', {}, row.name)),
-          h('div', { class: 'itl-sub' }, stateText, current ? h('span', { class: 'itl-timer mono' }, ` · ● ${formatClock((t - ms(current.started_at)) / 1000)}`) : null)),
+          h('div', { class: 'itl-name' }, h('span', { class: `itl-dot is-${s ? s.state : 'deleted'}${ctl?.waiting ? ' is-armed' : ''}`, 'aria-hidden': 'true' }),
+            h('strong', {}, row.name), h('span', { class: 'itl-sub' }, stateText)),
+          ctl ? h('div', { class: 'itl-rec' }, recBtn('rec', '● REC', ctl.rec, onRec), recBtn('stop', '■ STOP', ctl.stop, onStop), timer)
+            : timer ? h('div', { class: 'itl-rec' }, timer) : null),
         h('div', { class: 'itl-track' }, lines, nowVisible ? at(h('span', { class: 'itl-past' }), { width: `${nowPct}%` }) : null, blocks, nowLine));
     });
     const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.key : null;

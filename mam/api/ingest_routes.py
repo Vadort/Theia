@@ -16,7 +16,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -111,7 +111,9 @@ class SourceOut(BaseModel):
     protocol_label: str
     enabled: bool
     folder_id: uuid.UUID
-    state: str = Field(description="stopped | listening | receiving | error | offline (service d'ingest injoignable)")
+    state: str = Field(description="stopped | listening (en attente d'un émetteur) | connected (signal présent, pas "
+                                   "d'enregistrement) | receiving (enregistrement en cours) | error | offline (service "
+                                   "d'ingest injoignable)")
     state_message: str | None
     state_at: datetime | None
     # Visibles des administrateurs et des personnes pouvant déposer dans le dossier cible
@@ -127,6 +129,10 @@ class SourceOut(BaseModel):
     storage_subdir: str | None = None
     current_recording_id: uuid.UUID | None = None
     can_manage: bool = False
+    rec_supported: bool = Field(False, description="REC / STOP disponible pour ce protocole (SRT)")
+    rec_armed: bool = Field(False, description="REC armé : le flux reçu est enregistré (dès la connexion de l'émetteur)")
+    rec_armed_at: datetime | None = None
+    can_record: bool = Field(False, description="REC / STOP permis : droit « Ingest : enregistrer » et dépôt sur le dossier")
 
 
 class SourceListOut(BaseModel):
@@ -238,13 +244,16 @@ def _host(request: Request) -> tuple[str, str | None]:
     return host, announce_note(settings.ingest_bind, origin)
 
 
-def _source_out(db: Session, s: IngestSource, rights: frozenset, admin: bool, online: bool, host: tuple[str, str | None]) -> SourceOut:
+def _source_out(db: Session, s: IngestSource, rights: frozenset, admin: bool, online: bool, host: tuple[str, str | None],
+                record: bool = False) -> SourceOut:
     connector = get_connector(s.protocol)
     out = SourceOut(id=s.id, name=s.name, protocol=s.protocol, protocol_label=connector.label, enabled=s.enabled,
                     folder_id=s.folder_id, state=s.state if (online or not s.enabled) else "offline",
                     state_message=s.state_message if online or not s.enabled else
                     "Le service d'enregistrement ne répond pas : aucune réception possible pour l'instant.",
-                    state_at=s.state_at, can_manage=admin)
+                    state_at=s.state_at, can_manage=admin, rec_supported=connector.gated,
+                    rec_armed=bool(s.rec_requested) and s.enabled, rec_armed_at=s.rec_requested_at if s.rec_requested else None,
+                    can_record=connector.gated and record and Right.UPLOAD in rights)
     if not s.enabled:
         out.state = "stopped"
     if admin or Right.UPLOAD in rights:
@@ -428,9 +437,10 @@ def list_sources(request: Request, db: Annotated[Session, Depends(get_db)],
     check_capability(db, principal, "ingest.view")
     rights = _rights(db, principal)
     admin = has_capability(db, principal, "ingest.manage")
+    record = has_capability(db, principal, "ingest.record")
     online = service_online(queue)
     host = _host(request)
-    items = [_source_out(db, s, rights(s.folder_id), admin, online, host)
+    items = [_source_out(db, s, rights(s.folder_id), admin, online, host, record)
              for s in db.scalars(select(IngestSource).order_by(IngestSource.name))
              if (admin or Right.READ in rights(s.folder_id)) and (not protocol or s.protocol == protocol)]
     return SourceListOut(items=items, service_online=online)
@@ -475,6 +485,8 @@ def update_source(source_id: uuid.UUID, body: SourcePatch, request: Request, db:
         changed.append("folder_id")
     if body.enabled is not None and body.enabled != source.enabled:
         source.enabled = body.enabled
+        if not body.enabled:
+            source.rec_requested = False         # écoute arrêtée : REC désarmé (pas de reprise surprise au redémarrage)
         changed.append("enabled")
     if body.max_duration_seconds is not None or body.max_bytes is not None:
         duration, size = _limits(body.max_duration_seconds if body.max_duration_seconds is not None else source.max_duration_seconds,
@@ -579,6 +591,63 @@ def restart_source(source_id: uuid.UUID, request: Request, db: Annotated[Session
     audit_event(db, "ingest_source_restarted", user_id=str(principal.user.id), target_type="ingest_source",
                 target_id=str(source.id), interrupted_reception=receiving)
     return _source_out(db, source, ALL_RIGHTS, True, service_online(queue), _host(request))
+
+
+def _rec_toggle(db: Session, principal: Principal, source_id: uuid.UUID, on: bool) -> IngestSource:
+    """REC / STOP : droit « Ingest : enregistrer » (dépendance), source visible (lecture), dépôt sur son dossier ;
+    passage conditionnel (deux demandes simultanées ou un double clic : une seule acceptée, l'autre en 409)."""
+    source = db.get(IngestSource, source_id)
+    rights = _rights(db, principal)
+    if source is None or not (has_capability(db, principal, "ingest.manage") or Right.READ in rights(source.folder_id)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "source introuvable")
+    if Right.UPLOAD not in rights(source.folder_id):
+        audit_event(db, "access_denied", user_id=str(principal.user.id), target_type="ingest_source",
+                    target_id=str(source.id), reason="ingest_rec_without_upload")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "droit de dépôt requis sur le dossier de destination de la source")
+    if not get_connector(source.protocol).gated:
+        raise HTTPException(status.HTTP_409_CONFLICT, "REC / STOP non disponible pour ce protocole")
+    if on and not source.enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT, "écoute arrêtée : démarrez l'écoute de la source avant REC")
+    values = {"rec_requested": on, "rec_requested_at": func.now() if on else None,
+              "rec_requested_by": principal.user.id if on else None}
+    won = db.execute(update(IngestSource).where(IngestSource.id == source.id, IngestSource.rec_requested.is_(not on))
+                     .values(**values).execution_options(synchronize_session=False)).rowcount
+    if won != 1:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "enregistrement déjà en cours (REC déjà armé)" if on
+                            else "aucun enregistrement à arrêter (REC non armé)")
+    db.commit()
+    db.refresh(source)
+    audit_event(db, "ingest_rec_started" if on else "ingest_rec_stopped", user_id=str(principal.user.id),
+                target_type="ingest_source", target_id=str(source.id), source_name=source.name,
+                receiving=source.state == "receiving")
+    log.info("ingest : REC armé" if on else "ingest : STOP demandé", extra={"event": "ingest_rec" if on else "ingest_stop",
+                                                                          "source_id": str(source.id)})
+    return source
+
+
+@router.post("/sources/{source_id}/rec", response_model=SourceOut, summary="Démarrer l'enregistrement d'une source (REC)")
+def rec_source(source_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
+               queue: Annotated[TaskQueue, Depends(get_queue)],
+               principal: Annotated[Principal, Depends(require_capability("ingest.record"))]) -> SourceOut:
+    """REC : le flux reçu sur cette source est enregistré, tout de suite si un émetteur est connecté, sinon dès sa
+    connexion (prise en compte en moins d'une seconde par le service d'enregistrement). 409 si REC est déjà armé ou
+    si l'écoute est arrêtée ; 403 sans droit de dépôt sur le dossier de destination. Audit `ingest_rec_started`."""
+    source = _rec_toggle(db, principal, source_id, True)
+    return _source_out(db, source, _rights(db, principal)(source.folder_id), has_capability(db, principal, "ingest.manage"),
+                       service_online(queue), _host(request), True)
+
+
+@router.post("/sources/{source_id}/stop", response_model=SourceOut, summary="Arrêter l'enregistrement d'une source (STOP)")
+def stop_source_recording(source_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
+                          queue: Annotated[TaskQueue, Depends(get_queue)],
+                          principal: Annotated[Principal, Depends(require_capability("ingest.record"))]) -> SourceOut:
+    """STOP : l'enregistrement en cours se termine (fichier fermé sur une frontière de paquet, puis envoyé dans la
+    médiathèque) ; l'émetteur reste connecté et l'écoute continue. 409 si REC n'est pas armé. Audit
+    `ingest_rec_stopped`."""
+    source = _rec_toggle(db, principal, source_id, False)
+    return _source_out(db, source, _rights(db, principal)(source.folder_id), has_capability(db, principal, "ingest.manage"),
+                       service_online(queue), _host(request), True)
 
 
 @router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
