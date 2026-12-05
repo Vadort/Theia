@@ -3,7 +3,7 @@
 // navigation au clavier (↑ ↓ sélection, Entrée ouvre la fiche, Échap ferme l'aperçu), glisser-déposer
 // vers un dossier. Pagination, filtres et tri côté serveur (API) ; droits revérifiés par l'API.
 import { mediaUrl } from '../api.js';
-import { announce, confirmDialog, errorState, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { announce, confirmDialog, errorState, formMessage, h, hint, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox,
   selectionState, summarizeBulk } from '../bulk.js';
 import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, mediaTypeLabel, pageInfo, statusLabel } from '../format.js';
@@ -80,6 +80,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
 
   const canUploadHere = folder ? can(folder.rights, 'upload') : state.folders.some((f) => can(f.rights, 'upload'));
   const header = pageHeader(folder ? `Médias — ${folder.name}` : 'Médias',
+    state.folders.some((f) => can(f.rights, 'edit')) ? hint('Classer : glissez un média sur un dossier de l’arborescence (droit Modification sur les deux dossiers). '
+      + 'Au clavier : « Déplacer vers » sur la fiche du média. Filtres avancés : valeurs exactes, casse et accents indifférents.') : null,
     folder && folder.access ? h('span', { class: `badge badge-access badge-${folder.access}`, title: 'Votre accès à ce dossier' },
       `Votre accès : ${accessLabel(folder)}`) : null,
     // Dépôt dans le dossier affiché seulement : sans dossier, c'est le bouton « Déposer » de l'en-tête.
@@ -181,8 +183,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       custom.length ? h('div', { class: 'field' }, h('label', { for: 'flt-fk' }, 'Autre champ'),
         h('select', { name: 'fk', id: 'flt-fk' }, h('option', { value: '' }, '— Choisir un champ —'),
           custom.map((f) => h('option', { value: f.key, selected: f.key === fieldKey }, f.label)))) : null,
-      custom.length ? metaInput('fv', 'Valeur exacte', { type: 'text', value: fieldRest.join('=') }) : null),
-    h('p', { class: 'help' }, 'Valeurs exactes (majuscules et accents indifférents). La recherche texte ci-dessus cherche aussi dans la description, les mots-clés et les autres informations de production.'));
+      custom.length ? metaInput('fv', 'Valeur exacte', { type: 'text', value: fieldRest.join('=') }) : null));
   const form = h('form', { role: 'search', class: 'card filter-bar', 'aria-label': 'Rechercher des médias' },
     h('div', { class: 'filters' },
       h('div', { class: 'search-field' }, h('label', { for: 'flt-q', class: 'visually-hidden' }, 'Rechercher'), icon('search'), q),
@@ -191,7 +192,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       compactSelect('sort', SORTS, params.sort, 'Tri'),
       h('button', { type: 'submit', class: 'btn' }, icon('search', { size: 15 }), 'Rechercher')),
     metaBlock,
-    h('p', { class: 'help filter-help', id: 'flt-help' }, 'Début du nom ou premiers mots (« reu », « réunion éq ») ; majuscules et accents indifférents.'),
+    h('p', { class: 'help filter-help', id: 'flt-help' }, 'Début du nom ou premiers mots · casse et accents indifférents'),
     filters.length ? h('ul', { class: 'active-filters', 'aria-label': 'Filtres actifs' },
       filters.map((f) => h('li', { class: 'filter-chip' }, f.label,
         h('button', { type: 'button', 'aria-label': `Retirer le filtre ${f.label}`, title: 'Retirer ce filtre',
@@ -497,9 +498,6 @@ export async function render({ api, state, params, main, signal, navigate }) {
         h('button', { type: 'button', class: 'btn', disabled: !info.hasPrev, onclick: () => navigate('/library', { ...params, page: page - 1 }) }, '← Précédente'),
         h('span', {}, `Page ${info.page} sur ${info.pages}`),
         h('button', { type: 'button', class: 'btn', disabled: !info.hasNext, onclick: () => navigate('/library', { ...params, page: page + 1 }) }, 'Suivante →')));
-    }
-    if (state.folders.some((f) => can(f.rights, 'edit'))) {
-      children.push(h('p', { class: 'help' }, 'Classer : glissez un média sur un dossier de l’arborescence (droit « Modification » sur les deux dossiers). Sans souris : « Déplacer vers » sur la fiche du média.'));
     }
     replace(results, ...children);
     sel.refresh();

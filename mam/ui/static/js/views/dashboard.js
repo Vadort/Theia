@@ -17,7 +17,7 @@ const section = (id, title, ...content) => h('section', { 'aria-labelledby': id 
 
 export async function render({ api, state, main, signal, navigate }) {
   const uploadAllowed = canUpload(state.folders);
-  const header = pageHeader('Accueil', h('p', { class: 'page-sub' }, 'Vue d’ensemble de vos médias et des traitements en cours. Pour rechercher : champ en haut de la page, ou touche « / ».'));
+  const header = pageHeader('Accueil');
   if (!state.folders.length) {
     replace(main, header, stateBox({ kind: 'info', title: 'Aucun dossier accessible',
       message: 'Vous n’avez encore accès à aucun dossier. Demandez un accès (Lecture seule ou Modification) à un administrateur ou au responsable d’un dossier.' }));

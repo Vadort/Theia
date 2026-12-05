@@ -832,7 +832,9 @@ test('identité Theia : contrastes WCAG AA des couleurs du thème (sombre et cla
   const pairs = [['text', 'bg', 4.5], ['text', 'surface', 4.5], ['muted', 'surface', 4.5], ['muted', 'surface-2', 4.5],
     ['faint', 'surface', 4.5], ['primary', 'bg', 4.5], ['primary', 'surface', 4.5], ['primary-text', 'primary-strong', 4.5],
     ['text', 'primary-soft', 4.5], ['info', 'info-bg', 4.5], ['ok', 'ok-bg', 4.5], ['warn', 'warn-bg', 4.5], ['err', 'err-bg', 4.5],
-    ['danger-text', 'danger-strong', 4.5], ['danger', 'surface', 4.5], ['brand-ember', 'hero-bg', 3], ['brand-ember', 'surface', 3],
+    ['danger-text', 'danger-strong', 4.5], ['danger', 'surface', 4.5], ['brand-ember', 'bg', 3], ['brand-ember', 'surface', 3],
+    // états sans fond teinté : texte d'anomalie directement sur les panneaux
+    ['err', 'surface', 4.5], ['err', 'surface-2', 4.5], ['warn', 'surface', 4.5], ['faint', 'bg', 4.5],
     ['brand-silver', 'surface', 3], ['field-border', 'bg', 3], ['field-border', 'surface', 3], ['focus', 'bg', 3], ['focus', 'surface', 3]];
   for (const [name, theme] of [['sombre', dark], ['clair', light]]) {
     for (const [fg, bg, min] of pairs) {
@@ -849,10 +851,10 @@ test('identité Theia : contrastes WCAG AA des couleurs du thème (sombre et cla
 });
 
 test('identité Theia : nom et accroche de l’écran de connexion', async () => {
-  const { PRODUCT_NAME, TAGLINE, HIGHLIGHTS } = await import('../../mam/ui/static/js/auth-layout.js');
+  const { PRODUCT_NAME, TAGLINE } = await import('../../mam/ui/static/js/auth-layout.js');
   const { LOGO_SHAPES } = await import('../../mam/ui/static/js/icons.js');
   assert.equal(PRODUCT_NAME, 'Theia');
-  assert.ok(TAGLINE.length > 10 && HIGHLIGHTS.length === 3);
+  assert.equal(TAGLINE, 'Media Asset Management');   // écran sobre : nom et fonction, sans argumentaire
   // planète Theia, croissant éclairé, Lune plus petite que la planète
   assert.ok(LOGO_SHAPES.crescent.startsWith('M') && LOGO_SHAPES.planet.r > LOGO_SHAPES.moon.r);
 });

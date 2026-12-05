@@ -92,8 +92,7 @@ export function customMetadataSection({ asset, canEdit, save, onSaved }) {
         h('caption', { class: 'visually-hidden' }, 'Paires clé/valeur à enregistrer'),
         h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Clé'), h('th', { scope: 'col' }, 'Valeur'), h('th', { scope: 'col' }, h('span', { class: 'visually-hidden' }, 'Action')))),
         tbody)),
-      h('p', { class: 'help' }, `Clé : ${LIMITS.key} caractères au plus, unique (majuscules et minuscules non distinguées). `,
-        `Valeur : ${LIMITS.value.toLocaleString('fr-FR')} caractères au plus. ${LIMITS.items} paires au maximum. Les lignes laissées vides sont ignorées.`),
+      h('p', { class: 'help' }, `Clé unique, ${LIMITS.key} car. max · valeur ${LIMITS.value.toLocaleString('fr-FR')} car. max · ${LIMITS.items} paires max · lignes vides ignorées`),
       h('div', { class: 'actions' }, addBtn, submit, cancel));
     f.addEventListener('submit', async (e) => {
       e.preventDefault();

@@ -1,6 +1,6 @@
 // Administration des utilisateurs (administrateurs uniquement ; l'API l'exige aussi) : recherche et filtres, création
 // (groupes compris), activation, rôle, mot de passe, droits effectifs et suppression définitive confirmée.
-import { announce, busy, closeContextMenu, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid,
+import { announce, busy, closeContextMenu, confirmDialog, errorState, field, formMessage, h, hint, loadingState, markInvalid,
   menuAnchor, openContextMenu, openDialog, pageHeader, replace, stateBox, typedConfirmDialog } from '../dom.js';
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
 import { capabilityEditor, capabilityList, editableCaps, removedCaps } from '../capabilities.js';
@@ -109,16 +109,14 @@ export async function render({ api, state, main, params = {} }) {
   icon('user', { size: 16 }), 'Nouveau compte');
 
   replace(main, pageHeader('Utilisateurs', newBtn,
-    h('p', { class: 'page-sub' }, 'Comptes de connexion, rôle global et état. Les accès aux dossiers se gèrent dans « Dossiers et droits » et dans ',
-      h('a', { href: '#/admin/groups' }, 'Groupes'), '.')),
+    hint('Comptes de connexion, rôle global et état. Les accès aux dossiers se gèrent dans Dossiers et droits et dans Groupes. '
+      + 'Désactiver un compte ferme ses sessions et bloque ses tokens. Clic droit sur une ligne (ou touche Menu, Maj+F10) : actions de la ligne.')),
   msg,
   h('div', { class: 'toolbar', role: 'search' }, h('label', { for: search.id }, icon('search', { size: 16 }), 'Rechercher'), search),
   chipsHost, bulkMsg, bulkHost, listHost,
-  h('p', { class: 'help' }, 'Clic droit sur une ligne, ou touche Menu / Maj+F10 quand elle a le focus, pour ses actions ; elles sont aussi dans le bouton « Actions ».'),
   h('details', { class: 'card rules' }, h('summary', {}, 'Désactiver ou supprimer ?'), h('ul', {},
     h('li', {}, 'Désactiver : la personne ne peut plus se connecter, ses sessions sont fermées et ses tokens refusés ; tout est conservé et revient à la réactivation.'),
-    h('li', {}, 'Supprimer : définitif. Sessions, tokens, accès directs et appartenances aux groupes sont effacés ; les médias importés restent, sans auteur ; le journal d’audit garde la trace des actions.'))),
-  h('p', { class: 'help' }, 'Sessions et tokens des autres comptes : l’API ne permet pas de les lister ; désactiver un compte ferme ses sessions et bloque ses tokens.'));
+    h('li', {}, 'Supprimer : définitif. Sessions, tokens, accès directs et appartenances aux groupes sont effacés ; les médias importés restent, sans auteur ; le journal d’audit garde la trace des actions.'))));
 
   async function load() {
     try { view.users = await api.users(); } catch (err) {
@@ -430,7 +428,7 @@ async function editCapabilities(api, me, user, notify) {
     before = caps.direct;
     editor = capabilityEditor(catalog, { selected: caps.direct, inherited, editable: editableCaps(me, catalog), idPrefix: 'ucap',
       storages, selectedStorages: caps.send_storages || [], inheritedStorages });
-    replace(body, h('p', { class: 'help' }, 'Ces droits s’ajoutent aux accès par dossier : une action sur un média demande aussi le droit correspondant sur son dossier.'),
+    replace(body, h('p', { class: 'help' }, 'S’ajoutent aux accès par dossier : une action sur un média demande aussi le droit sur son dossier.'),
       editor.element);
     save.disabled = false;
   } catch (err) { replace(body, errorState(err, { onRetry: () => { dialog.close(); editCapabilities(api, me, user, notify); }, what: 'les droits' })); }

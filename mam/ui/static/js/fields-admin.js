@@ -1,7 +1,7 @@
 // Paramètres → « Champs de métadonnées » (administrateurs) : champs TV standards et champs ajoutés (texte, texte long,
 // nombre, date, liste de choix, mots-clés), obligatoires ou non, ordre d'affichage, archivage (valeurs conservées),
 // suppression d'un champ jamais renseigné. L'API refait tous les contrôles.
-import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, replace } from './dom.js';
+import { announce, busy, confirmDialog, errorState, formMessage, h, hint, loadingState, markInvalid, replace } from './dom.js';
 import { FIELD_TYPES } from './fields.js';
 
 const typeLabel = (t) => (FIELD_TYPES.find(([k]) => k === t) || [t, t])[1];
@@ -22,10 +22,8 @@ export function fieldsAdmin({ api, signal }) {
   const host = h('div');
   const formHost = h('div');
   const node = h('section', { class: 'card', 'aria-labelledby': 'h-fields' },
-    h('h2', { id: 'h-fields' }, 'Champs de métadonnées'),
-    h('p', { class: 'help' }, 'Informations de production saisies sur la fiche de chaque média et utilisées par la recherche. '
-      + 'Les champs standards ne peuvent pas être supprimés (archivez-les s’ils ne servent pas). Un champ archivé est masqué : '
-      + 'ses valeurs sont conservées et réapparaissent si vous le réactivez.'),
+    h('h2', { id: 'h-fields' }, 'Champs de métadonnées', hint('Informations de production saisies sur la fiche de chaque média et utilisées par la recherche. '
+      + 'Les champs standards ne se suppriment pas : archivez-les. Un champ archivé est masqué, ses valeurs sont conservées.')),
     msg, h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn btn-primary requires-online', id: 'field-new', onclick: () => openForm() }, 'Ajouter un champ')),
     formHost, host);
   let fields = [];

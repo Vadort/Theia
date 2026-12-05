@@ -3,7 +3,8 @@
 // format pivot), historique des enregistrements. Administrateurs : création guidée (essentiel d'abord, options SRT
 // techniques en mode avancé), test de configuration avant d'enregistrer, démarrage / arrêt / redémarrage de
 // l'écoute avec confirmation dès qu'une réception peut être interrompue. L'API revérifie droits et paramètres.
-import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox } from '../dom.js';
+import { announce, busy, confirmDialog, errorState, formMessage, h, hint, loadingState, markInvalid, pageHeader, replace,
+  stateBox } from '../dom.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { icon } from '../icons.js';
 import { livePanel } from '../livepanel.js';
@@ -200,7 +201,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
         pass.setAttribute('aria-required', 'true');
         replace(passSlot, h('div', { class: 'field' }, h('label', { for: pass.id }, ...req('Phrase secrète (chiffrement)')),
           h('div', { class: 'input-row' }, pass, generate, reveal),
-          h('p', { class: 'help', id: `${pass.id}-help` }, '10 à 79 caractères ASCII. À saisir aussi dans l’émetteur : notez-la, elle ne sera plus affichée après l’enregistrement.')));
+          h('p', { class: 'help', id: `${pass.id}-help` }, '10 à 79 caractères ASCII, à reporter dans l’émetteur. Plus affichée après l’enregistrement.')));
       } else {
         replace(passSlot, h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Phrase secrète (chiffrement)'),
           h('p', { class: 'secret-set' }, icon('lock', { size: 15 }), ' Enregistrée — masquée ',
@@ -250,23 +251,22 @@ export async function render({ api, state, params, main, signal, navigate }) {
     const step = (n, title, ...content) => h('section', { class: 'wizard-step', 'aria-labelledby': `src-step-${n}` },
       h('h3', { id: `src-step-${n}` }, h('span', { class: 'step-num', 'aria-hidden': 'true' }, String(n)), title), ...content);
     const form = h('form', { class: 'card ingest-form wizard', novalidate: true, 'aria-labelledby': 'h-src-form' },
-      h('h2', { id: 'h-src-form' }, creating ? 'Nouvelle source SRT' : `Modifier « ${source.name} »`),
-      h('p', { class: 'help' }, 'Theia écoute sur un port UDP ; l’émetteur (encodeur, régie, vMix, OBS…) s’y connecte en mode « caller ». Champs ',
-        h('span', { class: 'req' }, '*'), ' obligatoires.'),
+      h('h2', { id: 'h-src-form' }, creating ? 'Nouvelle source SRT' : `Modifier « ${source.name} »`,
+        hint('Theia écoute sur un port UDP (mode listener) ; l’émetteur — encodeur, régie, vMix, OBS… — s’y connecte en mode caller.')),
+      h('p', { class: 'help' }, h('span', { class: 'req' }, '*'), ' obligatoire'),
       formMsg,
       step(1, 'Source', h('div', { class: 'form-grid' },
-        fld('Nom de la source', name, 'Ex. « Plateau A » ou « Car régie » : sert aussi au titre des médias reçus.', { required: true }),
-        fld(`Port UDP (${protocol.port_min}–${protocol.port_max})`, port, 'Un port par source, dans la plage ouverte sur le serveur. Premier port libre proposé.', { required: true })),
+        fld('Nom de la source', name, 'Sert aussi au titre des médias reçus.', { required: true }),
+        fld(`Port UDP (${protocol.port_min}–${protocol.port_max})`, port, 'Un port par source. Premier port libre proposé.', { required: true })),
       passSlot,
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Démarrer l’écoute dès l’enregistrement'))),
       step(2, 'Destination de l’enregistrement', h('div', { class: 'form-grid' },
-        fld('Dossier de la médiathèque', folder, 'Les vidéos reçues y apparaissent comme médias ; les droits de ce dossier s’appliquent.', { required: true }),
-        fld('Écrire les fichiers reçus sur', storageSel, writable.length ? 'Sur un stockage réseau, le fichier y est écrit puis indexé sur place. Seuls les stockages en lecture et écriture confirmées sont proposés (jamais un stockage de playout).'
-          : 'Aucun stockage réseau en lecture et écriture confirmées (les stockages de playout « ply » sont exclus) : voir le menu Stockage.'),
+        fld('Dossier de la médiathèque', folder, 'Droits de ce dossier appliqués aux médias reçus.', { required: true }),
+        fld('Écrire les fichiers reçus sur', storageSel, writable.length ? 'Fichier écrit puis indexé sur place. Stockages en lecture/écriture uniquement, hors playout.'
+          : 'Aucun stockage réseau en lecture/écriture (hors playout) : voir Stockage.'),
         subdirField),
       h('div', { class: 'format-info' }, h('p', {}, h('strong', {}, 'Fichier enregistré : '), 'flux SRT tel que reçu (MPEG-TS, sans réencodage).'),
-        h('p', {}, h('strong', {}, 'Format pivot : '), pivotText(pivot), ' ', hasCap(state.me, 'settings.manage') ? h('a', { href: '#/admin/settings' }, 'Changer dans Paramètres') : null),
-        h('p', { class: 'help' }, 'Vignette et proxy H.264 sont ensuite produits comme pour un dépôt ; un proxy provisoire permet de regarder pendant la réception.'))),
+        h('p', {}, h('strong', {}, 'Format pivot : '), pivotText(pivot), ' ', hasCap(state.me, 'settings.manage') ? h('a', { href: '#/admin/settings' }, 'Changer dans Paramètres') : null))),
       step(3, 'Vérifier et enregistrer', advanced, h('div', { class: 'actions' }, testBtn), testResult),
       h('div', { class: 'actions' }, submit, h('button', { type: 'button', class: 'btn', onclick: () => closeForm(source ? `edit-${source.id}` : 'new-source') }, 'Annuler')));
     const inputs = { name, folder_id: folder, port, latency_ms: latency, key_length: key, passphrase: pass,
@@ -481,9 +481,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       h('tbody', {}, sources.map((s) => h('tr', {},
         h('td', {}, s.name), h('td', {}, h('a', { href: `#/library?folder=${s.folder_id}` }, folderLabel(s.folder_id))),
         h('td', {}, s.can_manage || s.address ? storageLabel(s) : '—'), h('td', {}, 'MPEG-TS tel que reçu'),
-        h('td', {}, pivotText(pivot)))))),
-      // Modification : bouton « Modifier » de la carte de la source (une seule commande par action).
-      h('p', { class: 'help' }, 'Pour changer la destination d’une source : « Modifier » sur sa carte ci-dessus.'))
+        h('td', {}, pivotText(pivot)))))))
       : h('p', { class: 'help' }, 'Les destinations apparaîtront ici une fois une source créée.'));
 
   const recordingRow = (r) => {
@@ -562,8 +560,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
       onClose: () => { closeViewer(); live.querySelector(`[data-key="watch-${r.id}"]`)?.focus(); } });
     watching = { id: r.id, panel };
     replace(viewer, h('section', { class: 'card', 'aria-labelledby': 'h-viewer' },
-      h('h2', { id: 'h-viewer' }, `Proxy en direct — ${r.source_name}`), panel.node,
-      h('p', { class: 'help' }, 'Aperçu provisoire en H.264 créé pendant la réception (quelques secondes de retard). Le fichier reçu est enregistré tel quel ; vignette et proxy définitif suivent dans la médiathèque.')));
+      h('h2', { id: 'h-viewer' }, `Proxy en direct — ${r.source_name}`,
+        hint('Aperçu H.264 provisoire, quelques secondes de retard. Le fichier reçu est enregistré tel quel ; vignette et proxy définitif suivent dans la médiathèque.')),
+      panel.node));
     viewer.querySelector('video')?.focus();
   };
 
@@ -643,9 +642,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
   [pivot, storages] = await Promise.all([api.pivotSettings(signal).catch(() => null),
     api.storages(signal).then((d) => d.items).catch(() => [])]);
   const newBtn = admin && protocol ? h('button', { type: 'button', class: 'btn btn-primary', id: 'new-source', onclick: () => openForm() }, icon('ingest'), 'Nouvelle source SRT') : null;
-  replace(main, pageHeader('Ingest', newBtn),
-    h('p', { class: 'help' }, 'Réception de vidéos en direct par SRT (flux reçu sur le réseau, enregistré tel quel). Chaque enregistrement est déposé dans la médiathèque où vignette et proxy sont générés comme pour un dépôt.',
-      admin ? '' : ' La configuration des sources demande le droit « Ingest : gérer ».'),
+  replace(main, pageHeader('Ingest', newBtn,
+    hint('Réception SRT en direct : le flux est enregistré tel quel puis déposé dans la médiathèque (vignette et proxy comme pour un dépôt).',
+      admin ? '' : ' Configurer les sources demande le droit « Ingest : gérer ».')),
     msg, formHost, viewer, live);
   await load();
   return () => { clearTimeout(timer); watching?.panel.destroy(); };

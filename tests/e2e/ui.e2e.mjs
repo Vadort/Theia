@@ -121,14 +121,14 @@ await step('Accès sans session → page de connexion, focus sur l’identifiant
   await waitFor('document.activeElement?.name === "username"', 'focus identifiant');
   // Identité Theia : titre de l'onglet, volet de présentation, titre et champs étiquetés, aucune ancienne appellation
   assert(await js('document.title') === 'Connexion — Theia', `titre de l’onglet : ${await js('document.title')}`);
-  assert(await js('document.querySelector(".auth-hero .auth-name")?.textContent === "Theia" && Boolean(document.querySelector(".auth-hero svg.logo"))'), 'identité Theia absente');
+  assert(await js('document.querySelector(".auth-brand .auth-name")?.textContent === "Theia" && Boolean(document.querySelector(".auth-brand svg.logo"))'), 'identité Theia absente');
   assert(await js('document.querySelector("h1#page-title")?.textContent === "Connexion" && document.querySelector(".auth-panel")?.getAttribute("aria-labelledby") === "page-title"'), 'titre de la connexion');
   assert(await js('[...document.querySelectorAll(".auth-card input")].every(i => i.labels && i.labels.length === 1)'), 'champ sans étiquette');
   assert(await js('!/\\bMAM\\b/.test(document.body.innerText) && !/\\bMAM\\b/.test(document.title)'), 'ancienne appellation visible');
   await shot('01-connexion');
-  // Mobile : volets empilés (présentation compacte puis formulaire), sans défilement horizontal
+  // Mobile : logo puis formulaire, sans défilement horizontal
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
-  await waitFor('document.querySelector(".auth-hero").getBoundingClientRect().bottom <= document.querySelector(".auth-panel").getBoundingClientRect().top + 1', 'volets empilés sur mobile');
+  await waitFor('document.querySelector(".auth-brand").getBoundingClientRect().bottom <= document.querySelector(".auth-card").getBoundingClientRect().top + 1', 'logo au-dessus du formulaire sur mobile');
   assert(await js('document.documentElement.scrollWidth <= window.innerWidth'), 'défilement horizontal (connexion mobile)');
   assert(await js('document.querySelector(".auth-card input[name=username]").getBoundingClientRect().top < window.innerHeight'), 'formulaire hors de l’écran sur mobile');
   await shot('01b-connexion-mobile');
@@ -295,6 +295,14 @@ await step('Jobs : liste, relance par clic droit, menu au clavier, bouton sans c
   const rowSel = (kind) => `[...document.querySelectorAll("tr.job-row")].find(r => r.innerText.includes("Reportage à retraiter") && r.innerText.includes(${JSON.stringify(kind)}))`;
   await waitFor(`${rowSel('Proxy vidéo')}?.querySelector(".badge-failed") && ${rowSel('Vignette')}?.querySelector(".badge-failed")`, 'deux jobs en échec');
   assert((await text()).includes('échec simulé'), 'erreur du job non affichée');
+  // Aide « ? » : fermée par défaut, ouverte au clic (écrans tactiles), décrit le bouton, fermée par Échap
+  assert(await js('getComputedStyle(document.querySelector(".hint-wrap .hint-tip")).display === "none"'), 'aide ouverte par défaut');
+  await realClick('.results-bar .hint');
+  await waitFor('getComputedStyle(document.querySelector(".results-bar .hint-tip")).display === "block"', 'aide ouverte au clic');
+  assert(await js('document.getElementById(document.querySelector(".results-bar .hint").getAttribute("aria-describedby")).textContent.includes("Clic droit")'), 'aide sans description accessible');
+  await realKey('\uE00C');   // Échap (code WebDriver)
+  await waitFor('getComputedStyle(document.querySelector(".results-bar .hint-tip")).display === "none"', 'aide fermée par Échap');
+  await shot('05b-jobs');
   // 1. clic droit sur le job du proxy → menu contextuel → « Relancer le job »
   await js(`(() => { const r = ${rowSel('Proxy vidéo')}; const b = r.getBoundingClientRect();
     r.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.left + 40, clientY: b.top + 10 })); return true; })()`);
@@ -1074,11 +1082,15 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   await js('window.scrollTo(0, 0); document.querySelector("#h-jobs-list").scrollIntoView({block: "start"}); true');
   await new Promise((r) => setTimeout(r, 300));
   const before = await js('Math.round(window.scrollY)');
+  const titleBefore = await js('Math.round(document.querySelector("#h-jobs-list").getBoundingClientRect().top)');
   assert(before > 100, `page défilée avant le filtre : ${before}`);
   await js('document.querySelector(\'#h-jobs-list ~ .chips a[data-status="ready"]\').click(); true');
   await waitFor('document.querySelector(\'.chips a[data-status="ready"]\')?.getAttribute("aria-current") === "page" && location.hash === "#/jobs?status=ready"', 'filtre « Terminés » appliqué sur place');
   const after = await js('Math.round(window.scrollY)');
-  assert(Math.abs(after - before) <= 40, `position de défilement perdue : ${before} → ${after}`);
+  // Sur place : le titre de la liste reste au même endroit de l'écran, même si la section des envois, au-dessus, change
+  // de hauteur avec le filtre (la position de défilement brute peut alors varier).
+  const titleAfter = await js('Math.round(document.querySelector("#h-jobs-list").getBoundingClientRect().top)');
+  assert(Math.abs(titleAfter - titleBefore) <= 40, `liste déplacée à l’écran : ${titleBefore} → ${titleAfter} px (défilement ${before} → ${after})`);
   assert(await js('document.activeElement?.dataset.status === "ready"'), 'focus conservé sur le filtre');
   assert(await js('[...document.querySelectorAll("tr.job-row:not(.send-row)")].every(r => r.querySelector(".badge-ready"))'), 'jobs filtrés (terminés seulement)');
   await js('document.querySelector(\'.chips a[data-status="all"]\').click(); true');

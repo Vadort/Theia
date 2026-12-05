@@ -42,7 +42,29 @@ export function setPageTitle(text) { document.title = `${text} — Theia`; }
 /** Titre de page focalisé après navigation (annonce la nouvelle page au lecteur d'écran). */
 export function pageHeader(title, ...extra) {
   setPageTitle(title);
-  return h('div', { class: 'page-header' }, h('h1', { tabindex: '-1', id: 'page-title' }, title), ...extra);
+  // États (badges) et aides « ? » restent collés au titre ; le reste (boutons, sous-titre) suit à droite.
+  const flat = extra.flat(Infinity);
+  const hints = flat.filter((x) => x instanceof Node && (x.classList?.contains('hint-wrap') || x.classList?.contains('badge')));
+  return h('div', { class: 'page-header' },
+    h('div', { class: 'page-title' }, h('h1', { tabindex: '-1', id: 'page-title' }, title), hints),
+    flat.filter((x) => !hints.includes(x)));
+}
+
+let hintSeq = 0;
+/** Aide discrète : bouton « ? » dont le texte s'affiche au survol ou au focus clavier (description accessible du
+ * bouton). Remplace les paragraphes d'explication permanents : l'écran reste dense, l'aide reste à un geste. */
+export function hint(...content) {
+  const id = `hint-${(hintSeq += 1)}`;
+  const toggle = (btn, open) => btn.setAttribute('aria-expanded', String(open));
+  // Clic ou toucher : ouvre/ferme (écrans tactiles sans survol) ; Échap ou perte du focus : ferme.
+  return h('span', { class: 'hint-wrap', onmouseleave: (e) => e.currentTarget.firstChild?.removeAttribute('data-dismissed') },
+    h('button', { type: 'button', class: 'hint', 'aria-label': 'Aide', 'aria-describedby': id, 'aria-expanded': 'false',
+      onclick: (e) => { e.preventDefault(); e.stopPropagation(); e.currentTarget.removeAttribute('data-dismissed');
+        toggle(e.currentTarget, e.currentTarget.getAttribute('aria-expanded') !== 'true'); },
+      // Échap ferme l'aide même sous le pointeur (WCAG 1.4.13) ; elle se rouvre au prochain survol.
+      onkeydown: (e) => { if (e.key === 'Escape') { toggle(e.currentTarget, false); e.currentTarget.setAttribute('data-dismissed', ''); e.stopPropagation(); } },
+      onblur: (e) => toggle(e.currentTarget, false) }, '?'),
+    h('span', { class: 'hint-tip', role: 'tooltip', id }, ...content));
 }
 
 /** Bouton ou lien avec pictogramme (le texte reste le nom accessible ; l'icône est décorative). */

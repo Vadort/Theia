@@ -1,7 +1,7 @@
 // Paramètres (administrateurs) : format pivot de Theia — profil (MXF XDCAM HD422 par défaut) et génération
 // automatique pour les nouvelles vidéos (changer de profil ne retraite pas les médias existants) ; contrôle PAD des
 // envois « Send to » (pad-qc.js : analyse EBU R 103 sur GPU ou CPU) ; champs de métadonnées descriptives (fields-admin.js).
-import { announce, busy, errorState, formMessage, h, loadingState, pageHeader, replace } from '../dom.js';
+import { announce, busy, errorState, formMessage, h, hint, loadingState, pageHeader, replace } from '../dom.js';
 import { fieldsAdmin } from '../fields-admin.js';
 import { padQcCard } from '../pad-qc.js';
 
@@ -30,19 +30,15 @@ export async function render({ api, main, signal }) {
   const auto = h('input', { type: 'checkbox', id: 'pv-auto', checked: data.auto, 'aria-describedby': 'pv-auto-help' });
   const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, 'Enregistrer');
   const form = h('form', { class: 'card', 'aria-labelledby': 'h-pivot' },
-    h('h2', { id: 'h-pivot' }, 'Format pivot'),
-    h('p', { class: 'help' }, 'Version normalisée produite pour chaque vidéo, à côté de l’original (toujours conservé tel quel) : '
+    h('h2', { id: 'h-pivot' }, 'Format pivot', hint('Version normalisée produite pour chaque vidéo, à côté de l’original (toujours conservé) : '
       + '1920×1080, cadence de diffusion conservée (sinon 25 i/s), audio PCM 24 bits 48 kHz. Une vidéo déjà au format pivot n’est pas '
-      + 'transcodée : l’original sert de pivot. Le transcodage passe par les conteneurs FFmpeg (nombre limité en parallèle) et n’est lancé que si '
-      + 'l’espace disque le permet.'),
-    h('p', { class: 'help', id: 'pv-proxy-note' }, 'Ce réglage ne change pas les proxys de visionnage : ils sont toujours en H.264 '
-      + 'dans un fichier MP4, lisible dans le navigateur, quel que soit le format pivot.'),
+      + 'transcodée. Transcodage dans les conteneurs FFmpeg, seulement si l’espace disque le permet.')),
+    h('p', { class: 'help', id: 'pv-proxy-note' }, 'Sans effet sur les proxys de visionnage : toujours en H.264, fichier MP4.'),
     h('fieldset', {}, h('legend', {}, 'Profil'),
       data.profiles.map((p) => option(p.id, p.label, p.description, sizeHint(p.mb_per_minute))),
       option('none', 'Aucun format pivot', 'Seuls la vignette et le proxy de visionnage sont produits.')),
     h('div', { class: 'field field-check' }, auto, h('label', { for: auto.id }, 'Générer automatiquement le pivot des nouvelles vidéos')),
-    h('p', { class: 'help', id: 'pv-auto-help' }, 'Sinon, le pivot se demande média par média depuis sa fiche. Les vidéos existantes ne sont pas '
-      + 'retraitées lors d’un changement de profil : régénérez leur pivot depuis leur fiche si nécessaire.'),
+    h('p', { class: 'help', id: 'pv-auto-help' }, 'Sinon, à la demande depuis la fiche. Un changement de profil ne retraite pas les vidéos existantes.'),
     msg, h('div', { class: 'actions' }, submit));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();

@@ -12,12 +12,13 @@ L'application s'appelle **Theia** (titanide grecque de la vue et de la lumière)
 
 | Élément | Choix |
 |---|---|
-| Logo | Un œil, son iris et un point de lumière doré (`logo()` dans `js/icons.js`, mêmes tracés que `favicon.svg`), toujours accompagné du nom écrit. |
-| Couleurs | Thème « régie » sombre par défaut, thème clair au choix. **Indigo** pour les actions et la navigation active ; **or** réservé au logo ; couleurs d'état distinctes de l'indigo (succès vert, alerte ambre, erreur rouge, information cyan). Jetons CSS dans `css/app.css` (`--primary`, `--brand-gold`, `--space-*`, `--font-sans`…). |
-| Accessibilité | Contraste WCAG AA (4,5:1) de tous les couples texte/fond des deux thèmes, et 3:1 pour le logo, **vérifié par un test** qui lit les jetons dans la feuille de style (`tests/ui/services.test.mjs`). Contour de focus ambre, inchangé. |
-| Typographie | Police système (aucune police téléchargée : politique de sécurité `'self'`), chiffres tabulaires pour les durées, tailles et timecodes. |
-| Écrans hors session | Connexion, configuration initiale et changement de mot de passe imposé : volet de présentation Theia (logo, accroche, trois fonctions réelles) et volet du formulaire ; empilés sur mobile (présentation compacte puis formulaire, sans défilement horizontal). Formulaire et authentification inchangés. |
-| Sobriété | Pas d'animation décorative ni d'image ; un seul halo statique derrière le logo de l'écran de connexion. |
+| Direction | Outil de production : écrans denses et sobres, **panneaux et séparateurs** plutôt que cartes décoratives, aucun liseré coloré, aucune illustration. Thème **sombre** de référence (régie), thème clair au choix. |
+| Logo | Planète Theia et sa Lune (`logo()` dans `js/icons.js`, mêmes tracés que `favicon.svg`), toujours accompagné du nom écrit. La braise du logo n'est jamais utilisée pour un état. |
+| Couleurs | Un seul bleu pour les actions et la navigation active. **États discrets** : pastille de couleur + texte neutre ; la couleur du texte est réservée aux anomalies (échec, manquant, attention, direct). Jetons CSS dans `css/app.css`. |
+| Aides | Les explications ne sont plus des paragraphes permanents : bouton **« ? »** à côté du titre de la page ou de la section (`hint()` dans `js/dom.js`), texte au survol, au focus clavier ou au toucher, fermé par Échap ; c'est la description accessible du bouton. Les aides de champ (format attendu) restent sous le champ, en une ligne. |
+| Accessibilité | Contraste WCAG AA (4,5:1) des couples texte/fond des deux thèmes, y compris le texte d'anomalie posé directement sur les panneaux, et 3:1 pour le logo, **vérifié par un test** qui lit les jetons dans la feuille de style (`tests/ui/services.test.mjs`). Contour de focus ambre. |
+| Typographie | **Inter** (police variable, sous-ensemble latin woff2, 68 Ko, SIL OFL 1.1) servie par l'API (`/ui/fonts/`, aucun CDN) : même rendu sur tous les postes. Corps 13,5 px, titres de section en petites capitales espacées, chiffres tabulaires pour durées, tailles et timecodes. |
+| Écrans hors session | Connexion, configuration initiale et mot de passe imposé : un panneau centré sur fond uni (logo, nom, formulaire), sans décor. |
 
 L'API sert l'interface sur **`/ui/`** (la racine `/` y redirige). Il n'y a ni service, ni dépendance, ni étape de build supplémentaires : HTML, CSS et modules JavaScript natifs.
 

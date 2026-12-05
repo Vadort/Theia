@@ -3,7 +3,8 @@
 // (type, connexion avec test avant d'enregistrer, utilisation), indexation lancée / mise en pause / reprise,
 // parcours des fichiers, surveillance (watch folder) activable par stockage avec son état. Le mot de passe SMB
 // n'est jamais réaffiché. L'API revérifie tout.
-import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox, typedConfirmDialog } from '../dom.js';
+import { announce, busy, confirmDialog, errorState, formMessage, h, hint, loadingState, markInvalid, pageHeader, replace,
+  stateBox, typedConfirmDialog } from '../dom.js';
 import { formatBytes, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
 import { icon } from '../icons.js';
@@ -289,8 +290,8 @@ export async function render({ api, state, params, main, signal }) {
       'Les personnes autorisées à déposer dans le dossier choisi peuvent envoyer vers ce stockage.');
     const watchFields = h('div', {},
       h('div', { class: 'field field-check' }, watch, h('label', { for: watch.id }, 'Surveiller ce stockage (watch folder)')),
-      h('p', { class: 'help', id: id('watch-help') }, 'Indexe les médias déjà présents, puis chaque nouveau fichier ou fichier modifié, une fois sa copie terminée. Les fichiers du partage ne sont jamais modifiés.'),
-      h('div', { class: 'form-grid' }, fld('Fréquence de surveillance', watchInterval, 'Un scan léger du partage ; un intervalle court augmente la charge sur le serveur de fichiers.')));
+      h('p', { class: 'help', id: id('watch-help') }, 'Médias existants, puis nouveaux et modifiés une fois copiés. Fichiers jamais modifiés.'),
+      h('div', { class: 'form-grid' }, fld('Fréquence de surveillance', watchInterval, 'Un intervalle court charge davantage le serveur de fichiers.')));
     const syncMode = () => {
       const ply = form.querySelector('input[name="sto-mode"]:checked')?.value === 'ply';
       plyHelp.hidden = !ply;
@@ -621,8 +622,8 @@ export async function render({ api, state, params, main, signal }) {
     schedule(data.items);
   }
 
-  replace(main, pageHeader('Stockage', h('button', { type: 'button', class: 'btn btn-primary', id: 'new-storage', onclick: () => openForm() }, icon('storage'), 'Ajouter un stockage')),
-    h('p', { class: 'help' }, 'Partages SMB et exports NFS connectés à Theia. Les vidéos présentes sont indexées sur place : l’original reste sur le stockage, vignette et proxy sont produits par Theia. Supprimer un média de Theia ne supprime jamais le fichier du stockage.'),
+  replace(main, pageHeader('Stockage', h('button', { type: 'button', class: 'btn btn-primary', id: 'new-storage', onclick: () => openForm() }, icon('storage'), 'Ajouter un stockage'),
+    hint('Partages SMB et exports NFS. Les vidéos sont indexées sur place : l’original reste sur le stockage, vignette et proxy sont produits par Theia. Supprimer un média de Theia ne supprime jamais le fichier du stockage.')),
     msg, formHost, live);
   await load();
   if (params.browse && !formOpen) {
