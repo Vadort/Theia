@@ -3,7 +3,7 @@
 // en direct. Inspirée de MXL Info GUI (cbcrc/mxl-hands-on), adaptée à Theia. Le domaine n'est présenté comme actif
 // que lorsque le service d'ingest l'utilise réellement (statut « applied » renvoyé par l'API) ; droits, validation
 // et journalisation sont faits par l'API.
-import { announce, busy, confirmDialog, errorState, formMessage, h, hint, loadingState, markInvalid, pageHeader, replace,
+import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace,
   stateBox } from '../dom.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { livePanel } from '../livepanel.js';
@@ -257,8 +257,7 @@ export function infoRows(live) {
 export async function render({ api, main, signal, state: appState, params = {} }) {
   const title = 'MXL';
   const beta = h('span', { class: 'badge badge-warn', title: 'Fonction expérimentale, potentiellement limitée' }, 'Bêta');
-  const header = () => pageHeader(title, beta, hint('MXL (Media eXchange Layer) : flux non compressés en mémoire partagée, sur ce serveur uniquement. '
-    + 'Theia lit les flux de tous les domaines, en montre l’aperçu et le débit, et les enregistre comme médias. Fonction bêta : ne remplace ni l’ingest SRT ni les dépôts.'));
+  const header = () => pageHeader(title, beta);
   replace(main, header(), loadingState('Lecture des domaines MXL…'));
   let st;
   try { st = await api.mxlStatus(signal); } catch (err) {
@@ -266,8 +265,11 @@ export async function render({ api, main, signal, state: appState, params = {} }
     replace(main, header(), errorState(err, { onRetry: () => render({ api, main, signal, params }), what: 'l’état MXL' }));
     return undefined;
   }
+  const intro = h('p', { class: 'help' }, 'MXL (Media eXchange Layer) échange des flux non compressés en mémoire partagée, ',
+    h('strong', {}, 'sur ce serveur uniquement'), '. Theia lit les flux de tous les domaines, en montre l’aperçu et le débit, et les enregistre comme médias depuis cette page (chaque enregistrement depuis le domaine de son flux). ',
+    'Fonction ', h('strong', {}, 'bêta'), ' : elle ne remplace pas l’ingest SRT ni les dépôts.');
   if (!st.configured) {
-    replace(main, header(), stateBox({ kind: 'info', title: 'MXL n’est pas activé sur ce serveur',
+    replace(main, header(), intro, stateBox({ kind: 'info', title: 'MXL n’est pas activé sur ce serveur',
       message: 'Activez-le avec scripts/install.sh (activé par défaut ; --mxl-domain pour choisir la racine des domaines). Voir docs/installation.md, « Ingest MXL ».' }));
     return undefined;
   }
@@ -309,13 +311,14 @@ export async function render({ api, main, signal, state: appState, params = {} }
       st.status !== 'applied' ? h('p', { class: `notice ${st.status === 'failed' ? 'notice-error' : 'notice-warn'}`, id: 'mxl-status-why' }, help,
         st.apply_error ? ` ${st.apply_error}` : '',
         st.applied !== null && st.applied !== undefined && st.applied !== st.requested ? [' Domaine encore pris en compte : ', h('strong', {}, label(st.applied)), '.'] : '') : null,
-      h('p', { class: 'help' }, 'Domaine ouvert par défaut. Chaque enregistrement lit le domaine de son flux.'),
+      h('p', { class: 'help' }, 'Domaine affiché à l’ouverture de la page et proposé pour les enregistrements. Il ne limite rien : chaque enregistrement lit le domaine de son flux, et plusieurs domaines peuvent être enregistrés en même temps.'),
       h('details', { class: 'mxl-services', open: !ok }, h('summary', {}, ok ? 'Services MXL : tous OK' : 'Services MXL : attention requise'),
         h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
           h('thead', {}, h('tr', {}, ['Service', 'Rôle', 'État'].map((c) => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, st.services.map((x) => h('tr', {}, h('td', { class: 'mono' }, x.name), h('td', {}, x.role),
             h('td', {}, h('span', { class: `badge badge-${{ ok: 'ok', warning: 'warn', error: 'error', unknown: 'warn' }[x.state]}` },
-              { ok: 'OK', warning: 'Attention', error: 'Erreur', unknown: 'Inconnu' }[x.state]), ' ', x.message))))))),
+              { ok: 'OK', warning: 'Attention', error: 'Erreur', unknown: 'Inconnu' }[x.state]), ' ', x.message)))))),
+        h('p', { class: 'help' }, 'Les applications MXL qui écrivent les flux sont hors de Theia : leur activité se voit dans la liste des flux (« actif »).')),
       changing ? changing.host : null, msg);
   }
 
@@ -390,10 +393,10 @@ export async function render({ api, main, signal, state: appState, params = {} }
   function drawSteps() {
     if (!changing) return;
     const steps = changeSteps(st, changing.target);
-    const dots = { ok: 'dot-ok', error: 'dot-ko', warn: 'dot-warn', wait: 'dot-todo' };
+    const icons = { ok: '✓', error: '✗', warn: '!', wait: '…' };
     replace(changing.host, h('h3', {}, `Domaine par défaut : « ${label(changing.target)} »`),
       h('ol', { class: 'check-list', id: 'mxl-steps' }, steps.map((s) => h('li', { class: s.state === 'ok' ? 'ok' : s.state === 'error' ? 'ko' : '' },
-        h('span', { class: `dot ${dots[s.state]}`, 'aria-hidden': 'true' }), s.label))));
+        h('span', { 'aria-hidden': 'true' }, `${icons[s.state]} `), s.label))));
   }
 
   function follow(t) {
@@ -580,7 +583,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     const rateTile = tile('Débit', rate ? rate : f.state === 'stopped' ? '—' : null,
       points ? spark(points, 320, 56, `Évolution du débit sur 2 minutes, maximum ${bitrateText(Math.max(...m.history.map((p) => p[1])))}`) : null, '', 'mxl-rate');
     const cadTile = tile('Cadence mesurée', m?.grain_rate !== null && m?.grain_rate !== undefined ? `${nf(m.grain_rate)} ${unit}` : f.state === 'stopped' ? '—' : null,
-      cad ? h('span', { class: cad.ok ? 'tone-ok' : 'tone-warn' }, cad.ok ? `conforme (${nf(cad.nominal)} nominal)` : `écart ${nf(cad.deviation * 100, 1)} % (${nf(cad.nominal)} nominal)`)
+      cad ? h('span', { class: cad.ok ? 'tone-ok' : 'tone-warn' }, cad.ok ? `✓ conforme (${nf(cad.nominal)} nominal)` : `! écart ${nf(cad.deviation * 100, 1)} % (${nf(cad.nominal)} nominal)`)
         : f.rate ? `nominale ${rateText(f)}` : null, cad && !cad.ok && f.state === 'active' ? 'is-warn' : '');
     const lat = parseLatency(live['Latency (grains, ms)']);
     const latTile = tile('Latence', lat?.min !== null && lat?.min !== undefined ? `${nf(lat.max ?? lat.min, 1)} ms` : (f.state === 'stopped' ? '—' : null),
@@ -818,7 +821,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     timer = setTimeout(() => tick(false), changing || fast ? 1500 : 5000);
   }
 
-  replace(main, header(), activeHost, flowsHost, liveHost, recHost, domainsHost);
+  replace(main, header(), intro, activeHost, flowsHost, liveHost, recHost, domainsHost);
   drawActive(); drawDomains(); drawFlows(); drawDetail(); drawRecordings();
   tick(false);
   return () => { clearTimeout(timer); if (watching) { if (watching.session) api.mxlStopLive(watching.session).catch(() => {}); clearTimeout(watching.poll); watching.panel.destroy(); } };

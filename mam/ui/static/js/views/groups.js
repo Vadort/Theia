@@ -2,7 +2,7 @@
 // recherche et filtres, liste avec sélection multiple (suppression groupée confirmée), menu « Actions » (bouton,
 // clic droit, touche Menu ou Maj+F10), création dans une boîte de dialogue. « Gérer » ouvre la fiche du groupe :
 // nom, membres et accès par dossier (les membres héritent des accès du groupe ; règles : access.js / API).
-import { announce, busy, closeContextMenu, confirmDialog, errorState, field, formMessage, h, hint, loadingState, markInvalid,
+import { announce, busy, closeContextMenu, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid,
   menuAnchor, openContextMenu, openDialog, pageHeader, replace, stateBox, typedConfirmDialog } from '../dom.js';
 import { ADVANCED_ROLES, LEVEL_ROLES, ROLE_HELP, ROLE_LABELS, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
@@ -108,11 +108,12 @@ export async function render({ api, state, main, params = {} }) {
     }) }, icon('users', { size: 16 }), 'Nouveau groupe');
 
   replace(main, pageHeader('Groupes', newBtn,
-    hint('Un groupe réunit les personnes qui ont besoin des mêmes accès ; ces accès s’attribuent au groupe sur les dossiers. '
-      + 'Les comptes se gèrent dans Utilisateurs. Clic droit sur une ligne (ou touche Menu, Maj+F10) : actions de la ligne.')),
+    h('p', { class: 'page-sub' }, 'Regroupez les personnes qui ont besoin des mêmes accès, puis attribuez ces accès au groupe sur les dossiers. Les comptes se gèrent dans ',
+      h('a', { href: '#/admin/users' }, 'Utilisateurs'), '.')),
   msg,
   h('div', { class: 'toolbar', role: 'search' }, h('label', { for: search.id }, icon('search', { size: 16 }), 'Rechercher'), search),
   chipsHost, bulkMsg, bulkHost, listHost,
+  h('p', { class: 'help' }, 'Clic droit sur une ligne, ou touche Menu / Maj+F10 quand elle a le focus, pour ses actions ; elles sont aussi dans le bouton « Actions ».'),
   detailHost,
   h('details', { class: 'card rules' }, h('summary', {}, 'Règles d’héritage des droits'), h('ul', {}, RULES_HELP.map((t) => h('li', {}, t)))));
 
@@ -381,12 +382,14 @@ export async function render({ api, state, main, params = {} }) {
       h('p', { class: 'help' }, `${g.members} membre${g.members > 1 ? 's' : ''} · ${g.grants} accès par dossier · créé le ${formatDate(g.created_at)}`),
       local, editForm,
       h('h3', {}, `Membres (${g.members})`), members, addMember,
-      h('h3', {}, `Accès par dossier (${g.grants})`, hint('Un accès s’applique au dossier et à ses sous-dossiers ; les membres le cumulent avec leurs autres accès (le plus permissif l’emporte). « Interdit » pour un groupe n’annule que ce que ce groupe donnait.')),
+      h('h3', {}, `Accès par dossier (${g.grants})`),
+      h('p', { class: 'help' }, 'Un accès s’applique au dossier et à ses sous-dossiers ; les membres le cumulent avec leurs autres accès (le plus permissif l’emporte). « Interdit » pour un groupe n’annule que ce que ce groupe donnait.'),
       grantRows.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('caption', { class: 'visually-hidden' }, 'Accès du groupe'),
         h('thead', {}, h('tr', {}, ['Dossier', 'Accès', 'Modifié le', 'Actions'].map((c) => h('th', { scope: 'col' }, c)))), h('tbody', {}, grantRows)))
         : stateBox({ kind: 'empty', title: 'Aucun accès', message: 'Ce groupe ne donne encore aucun droit.' }),
       addGrant,
-      h('h3', {}, 'Droits sur les outils et actions', hint('Donnés à tous les membres, en plus de leurs propres droits. Une action sur un média demande aussi le droit correspondant sur son dossier.')),
+      h('h3', {}, 'Droits sur les outils et actions'),
+      h('p', { class: 'help' }, 'Donnés à tous les membres, en plus de leurs propres droits. Une action sur un média demande aussi le droit correspondant sur son dossier.'),
       capHost, h('div', { class: 'actions' }, capSave),
       h('div', { class: 'actions' }, del)));
     if (focus) detailHost.querySelector('#h-grp-detail')?.focus();

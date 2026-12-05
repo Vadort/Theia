@@ -2,7 +2,7 @@
 // utilisable, sinon CPU ; ou CPU imposé), images analysées, et état des accélérations publié par le transcoder
 // (GPU OpenCL, NVENC des proxys, CPU par conteneur FFmpeg). Aussi affiché sur la page Activité (accelList).
 // L'API refait tous les contrôles ; rien n'est simulé : un état jamais vérifié est signalé comme tel.
-import { announce, busy, errorState, formMessage, h, hint, loadingState, replace } from './dom.js';
+import { announce, busy, errorState, formMessage, h, loadingState, replace } from './dom.js';
 import { formatDate } from './format.js';
 
 const num = (n) => Number(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
@@ -88,7 +88,7 @@ export function padQcCard({ api, signal }) {
         h('p', { class: 'help', id: 'pq-fps-help' }, `0 : toutes les images (le plus sûr, le plus long). Sinon, seules les images clés sont décodées, `
           + `${num(data.default_fps)} par seconde au plus par défaut. La sonie (EBU R 128) est toujours mesurée sur tout le programme.`)),
       h('div', { class: 'field field-check' }, shortAll, h('label', { for: shortAll.id }, 'Analyser toutes les images des programmes de 2 min ou moins')),
-      h('p', { class: 'help', id: 'pq-short-help' }, 'Recommandé pour les publicités et bandes-annonces.'),
+      h('p', { class: 'help', id: 'pq-short-help' }, 'Recommandé pour les messages courts (publicités, bandes-annonces) : une image hors tolérance isolée y pèse plus.'),
       msg, h('div', { class: 'actions' }, submit));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -107,12 +107,14 @@ export function padQcCard({ api, signal }) {
       } catch (err) { formMessage(msg, 'error', `Réglage non enregistré : ${err.message}`); }
       busy(submit, false);
     });
-    replace(host, h('h2', { id: 'h-padqc' }, 'Contrôle PAD (Send to)', hint('Conformité de chaque envoi vers un stockage de playout : niveaux vidéo (EBU R 103), '
-        + 'sonie (EBU R 128), structure MXF AS-10. Les réglages s’appliquent aux envois suivants.')),
+    replace(host, h('h2', { id: 'h-padqc' }, 'Contrôle PAD (Send to)'),
+      h('p', { class: 'help' }, 'Contrôle de conformité de chaque envoi vers un stockage de playout : niveaux vidéo (EBU R 103), '
+        + 'sonie (EBU R 128), structure MXF AS-10. Les réglages s’appliquent aux envois suivants.'),
       form,
-      h('h3', {}, 'Accélérations et ressources', hint('CPU par conteneur FFmpeg et détection du GPU : réglés à l’installation '
-        + '(scripts/install.sh --ffmpeg-cpus, --with-gpu ou --no-gpu).')),
-      accelList(data.state));
+      h('h3', {}, 'Accélérations et ressources'),
+      accelList(data.state),
+      h('p', { class: 'help' }, 'Le nombre de CPU par conteneur FFmpeg et la détection du GPU se règlent à l’installation '
+        + '(scripts/install.sh --ffmpeg-cpus, --with-gpu ou --no-gpu).'));
   };
   load();
   return host;

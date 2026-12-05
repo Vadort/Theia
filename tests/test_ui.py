@@ -96,3 +96,11 @@ def test_library_shows_red_dot_for_missing_high_resolution():
     assert re.search(r"function missingDot\(a\) \{\s*if \(!a\.missing_since\) return null;", code)
     assert "'aria-label': 'Haute résolution manquante'" in code
     assert ".missing-dot {" in (STATIC / "css" / "app.css").read_text()
+
+
+def test_library_status_badges_are_plain_dots():
+    """Médias : statut en pastille + texte (sans fond), pastille en pixels entiers non compressible (cercle parfait)."""
+    css = (STATIC / "css" / "app.css").read_text()
+    assert re.search(r"\.library \.badge:is\([^)]*badge-indexed[^)]*\) \{[^}]*padding: 0; background: none;", css)
+    assert re.search(r"\.library \.badge:is\([^)]*\)::before \{ flex: none; width: 7px; height: 7px;", css)
+    assert re.search(r"\.missing-dot \{[^}]*flex: none;[^}]*width: 7px; height: 7px;", css)

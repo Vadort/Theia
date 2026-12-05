@@ -1,6 +1,5 @@
 // Mon compte : profil, mot de passe, sessions actives, tokens d'API (valeur affichée une seule fois).
-import { busy, confirmDialog, errorState, field, formMessage, h, hint, loadingState, markInvalid, openDialog, pageHeader,
-  replace, stateBox } from '../dom.js';
+import { busy, confirmDialog, errorState, field, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace, stateBox } from '../dom.js';
 import { ADMIN_SCOPES, SCOPE_LABELS, formatDate } from '../format.js';
 import { folderPath, hasCap } from '../perm.js';
 import { capabilityList } from '../capabilities.js';
@@ -88,7 +87,7 @@ async function loadSessions(api, section, navigate) {
 }
 
 async function loadTokens(api, state, section) {
-  const title = h('h2', { id: 'h-tokens' }, 'Tokens d’API', hint('Pour les scripts et intégrations. Un token n’a jamais plus de droits que vous, ne peut pas administrer, et sa valeur n’est affichée qu’une seule fois.'));
+  const title = h('h2', { id: 'h-tokens' }, 'Tokens d’API');
   let list;
   try { list = await api.tokens(); } catch (err) {
     replace(section, title, errorState(err, { onRetry: () => loadTokens(api, state, section), what: 'vos tokens' }));
@@ -98,6 +97,7 @@ async function loadTokens(api, state, section) {
   const active = list.filter((t) => !t.revoked_at && new Date(t.expires_at) > new Date());
   const reload = () => loadTokens(api, state, section);
   replace(section, title,
+    h('p', { class: 'help' }, 'Pour les scripts et intégrations. Un token n’a jamais plus de droits que vous, ne peut pas administrer, et sa valeur n’est affichée qu’une seule fois.'),
     createTokenForm(api, state, reload),
     list.length ? h('div', { class: 'table-wrap' }, h('table', {},
       h('caption', {}, `${active.length} token${active.length > 1 ? 's' : ''} actif${active.length > 1 ? 's' : ''}`),

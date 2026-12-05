@@ -1,6 +1,6 @@
 // Activité et observabilité : services, workers et files de tâches, traitements, journal d'audit (admin).
 // Seules des informations non sensibles sont affichées (aucun hôte, aucune configuration).
-import { errorState, field, h, hint, loadingState, pageHeader, replace, stateBox } from '../dom.js';
+import { errorState, field, h, loadingState, pageHeader, replace, stateBox } from '../dom.js';
 import { AUDIT_LABELS, formatDate, mediaTypeLabel } from '../format.js';
 import { accelList } from '../pad-qc.js';
 import { hasCap } from '../perm.js';
@@ -129,7 +129,7 @@ export async function render({ api, state, main, signal }) {
     replace(services, h('h2', { id: 'h-services' }, 'Services'),
       ready.status === 'fulfilled' ? serviceRows(ready.value, degraded) : errorState(ready.reason, { onRetry: load, what: 'l’état des services' }));
 
-    const wTitle = h('h2', { id: 'h-workers' }, 'Workers', hint('Chaque worker envoie un signal toutes les 15 s. Une tâche en attente démarre dès qu’un worker est libre ; une tâche abandonnée par un worker arrêté est reprise automatiquement.'));
+    const wTitle = h('h2', { id: 'h-workers' }, 'Workers');
     if (system.status === 'rejected') {
       replace(workers, wTitle, errorState(system.reason, { onRetry: load, what: 'l’état des workers' }));
     } else {
@@ -139,7 +139,8 @@ export async function render({ api, state, main, signal }) {
         summary.alerts.length ? h('ul', { class: 'notice-list', role: 'status' }, summary.alerts.map((a) => h('li', { class: 'notice notice-warn' }, a))) : null,
         ffmpegMeter(system.value.ffmpeg),
         h('h3', {}, 'Ingest et stockages'),
-        auxTable(system.value.services));
+        auxTable(system.value.services),
+        h('p', { class: 'help' }, 'Un worker envoie un signal toutes les 15 s. Les tâches en attente démarrent dès qu’un worker est libre ; une tâche abandonnée par un worker arrêté est reprise automatiquement.'));
     }
 
     const title = h('h2', { id: 'h-processing' }, 'Traitements');
@@ -159,11 +160,12 @@ export async function render({ api, state, main, signal }) {
           card('En échec', f, '#/library?status=failed')),
         h('h3', {}, 'Jobs (vignettes, proxys, formats pivot)'),
         jobCards,
-        h('h3', {}, 'Derniers médias en échec', hint('L’erreur et la relance sont sur la fiche du média ; un job en échec se relance depuis la page Jobs.')),
+        h('h3', {}, 'Derniers médias en échec'),
         failed.status === 'rejected' ? errorState(failed.reason, { onRetry: load })
           : failed.value.items.length ? h('ul', {}, failed.value.items.map((a) => h('li', {},
             h('a', { href: `#/assets/${a.id}` }, a.title), ` — ${mediaTypeLabel(a.mime_type)}, ${formatDate(a.created_at)}`)))
-            : stateBox({ kind: 'empty', title: 'Aucun média en échec' }));
+            : stateBox({ kind: 'empty', title: 'Aucun média en échec' }),
+        h('p', { class: 'help' }, 'Ouvrez la fiche d’un média en échec pour voir l’erreur et le relancer ; un job en échec se relance depuis la page Jobs, si vous en avez le droit.'));
     }
     if (!signal.aborted) {
       timer = setTimeout(function tick() {
@@ -223,7 +225,8 @@ function renderAudit(api, section, signal) {
     kept.textContent = r.days > 0 ? ` Conservé ${r.days} jours (ici et dans les logs Grafana / Loki), puis supprimé automatiquement.`
       : ' Conservé sans limite de durée.';
   }).catch(() => {});
-  replace(section, h('h2', { id: 'h-audit' }, 'Journal d’audit', hint('Réservé aux administrateurs. Identifiants abrégés, aucun secret enregistré.', kept)),
+  replace(section, h('h2', { id: 'h-audit' }, 'Journal d’audit'),
+    h('p', { class: 'help' }, 'Réservé aux administrateurs. Les identifiants sont abrégés ; aucun secret n’est jamais enregistré.', kept),
     h('div', { class: 'inline-form' }, field({ label: 'Action', input: action }), field({ label: 'Résultat', input: outcome })),
     body, h('div', { class: 'actions' }, more));
   load(true);

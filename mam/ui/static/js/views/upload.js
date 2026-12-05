@@ -1,6 +1,6 @@
 // Dépôt : choix du dossier (droit « déposer »), fichiers multiples, progression, annulation,
 // reprise en cas d'erreur, puis suivi du traitement jusqu'à l'indexation.
-import { announce, deniedState, field, formMessage, h, hint, pageHeader, replace, statusBadge } from '../dom.js';
+import { announce, deniedState, field, formMessage, h, pageHeader, replace, statusBadge } from '../dom.js';
 import { formatBytes, statusLabel, titleFromFilename } from '../format.js';
 import { folderPath, uploadableFolders } from '../perm.js';
 import { isProcessing } from './asset.js';
@@ -116,7 +116,8 @@ export async function render({ api, state, params, main, signal }) {
   }
 
   replace(main, header, form,
-    h('section', { 'aria-labelledby': 'h-queue' }, h('h2', { id: 'h-queue' }, 'Suivi des dépôts', hint('Après l’envoi : indexation, puis vignette et proxy, automatiquement.')),
+    h('section', { 'aria-labelledby': 'h-queue' }, h('h2', { id: 'h-queue' }, 'Suivi des dépôts'),
+      h('p', { class: 'help' }, 'Les dépôts de cette page apparaissent ici. Après l’envoi, l’indexation puis la vignette et le proxy sont produits automatiquement.'),
       list));
 
   return () => { clearTimeout(pollTimer); window.removeEventListener('beforeunload', beforeUnload); };

@@ -1,7 +1,6 @@
 // Dossiers et droits : arborescence, création, renommage, suppression, rôles par utilisateur.
 // Visible des administrateurs et des responsables (droit « administrer ») ; l'API revérifie tout.
-import { busy, confirmDialog, deniedState, errorState, field, formMessage, h, hint, loadingState, missingApi, pageHeader,
-  replace, stateBox } from '../dom.js';
+import { busy, confirmDialog, deniedState, errorState, field, formMessage, h, loadingState, missingApi, pageHeader, replace, stateBox } from '../dom.js';
 import { ADVANCED_ROLES, LEVEL_ROLES, ROLE_HELP, ROLE_LABELS, accessLabel, formatDate, rightsText } from '../format.js';
 import { buildTree, can, folderPath, managedFolders } from '../perm.js';
 import { folderById, refreshFolders } from '../store.js';
@@ -108,7 +107,7 @@ function folderActions(ctx, folder) {
 
 async function loadGrants(ctx, folder, section) {
   const { api, state } = ctx;
-  const title = h('h3', { id: 'h-grants' }, 'Droits attribués sur ce dossier', hint('Un accès s’applique à ce dossier et à ses sous-dossiers. Sur un sous-dossier, il remplace l’accès hérité : « Interdit » crée une exception. Sans accès attribué, ici ou sur un dossier parent, une personne n’a aucun accès. Les administrateurs ont toujours tous les droits.'));
+  const title = h('h3', { id: 'h-grants' }, 'Droits attribués sur ce dossier');
   let grants;
   let users = null;
   let groupGrants = [];
@@ -190,9 +189,11 @@ async function loadGrants(ctx, folder, section) {
     catch (err) { formMessage(msg, 'error', err.message); }
   });
   replace(section, title,
+    h('p', { class: 'help' }, 'Un accès s’applique à ce dossier et à ses sous-dossiers. Sur un sous-dossier, il remplace l’accès hérité : « Interdit » crée une exception. Sans accès attribué, ici ou sur un dossier parent, une personne n’a aucun accès. Les administrateurs ont toujours tous les droits.'),
     h('dl', { class: 'meta levels' }, [...LEVEL_ROLES, ...ADVANCED_ROLES].flatMap((r) => [h('dt', {}, ROLE_LABELS[r]), h('dd', {}, ROLE_HELP[r])])),
     msg, table, h('h3', {}, 'Attribuer un accès'), add,
-    h('h3', {}, 'Accès des groupes', hint('Les membres cumulent l’accès du groupe et leurs accès personnels : le plus permissif l’emporte. Un « Interdit » attribué à une personne prime sur ses groupes ; « Interdit » pour un groupe n’annule que ce que ce groupe donnait.')),
+    h('h3', {}, 'Accès des groupes'),
+    h('p', { class: 'help' }, 'Les membres d’un groupe cumulent l’accès du groupe et leurs accès personnels : le plus permissif l’emporte. Un « Interdit » attribué à une personne prime sur ses groupes ; « Interdit » pour un groupe n’annule que ce que ce groupe donnait.'),
     groupTable, groups.length ? addGroup : h('p', { class: 'help' }, state.me.is_admin ? h('a', { href: '#/admin/groups' }, 'Créer un groupe') : 'Aucun groupe n’existe.'),
     users ? null : missingApi('Annuaire des utilisateurs', 'seuls les administrateurs peuvent lister les comptes ; demandez l’identifiant de la personne à un administrateur.'));
 }

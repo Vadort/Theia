@@ -2,7 +2,7 @@
 // enregistré chiffré, jamais réaffiché), filtre et attributs, fréquence (une fois par jour par défaut), règle des
 // comptes absents, correspondance groupes de l'annuaire → groupes Theia ; test de connexion, synchronisation
 // manuelle, résultat de la dernière exécution, historique et comptes absents. Contrôles faits aussi par l'API.
-import { announce, busy, confirmDialog, errorState, formMessage, h, hint, loadingState, markInvalid, pageHeader, replace,
+import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace,
   stateBox } from '../dom.js';
 import { formatDate } from '../format.js';
 
@@ -284,8 +284,9 @@ export async function render({ api, main, signal }) {
   const section = (n, title, intro, ...children) => h('fieldset', { class: 'ldap-section' },
     h('legend', {}, h('span', { class: 'step-num', 'aria-hidden': 'true' }, `${n}`), ` ${title}`), intro ? h('p', { class: 'help' }, intro) : null, ...children);
   const form = h('form', { class: 'card', 'aria-labelledby': 'h-ldap-config', novalidate: true },
-    h('h2', { id: 'h-ldap-config' }, 'Configuration', hint('Renseignez les sections dans l’ordre, testez la connexion, puis activez la synchronisation. Les mots de passe ne sont jamais réaffichés ni journalisés.')),
-    h('p', { class: 'help' }, h('span', { class: 'req', 'aria-hidden': 'true' }, '*'), ' obligatoire'),
+    h('h2', { id: 'h-ldap-config' }, 'Configuration'),
+    h('p', { class: 'help' }, 'Renseignez les sections dans l’ordre, testez la connexion, puis activez la synchronisation. ',
+      h('span', { class: 'req', 'aria-hidden': 'true' }, '*'), ' champ obligatoire. Les mots de passe ne sont jamais réaffichés ni journalisés.'),
     stepsHost,
     section(1, 'Connexion au serveur', 'Le contrôleur de domaine (ou serveur LDAP) que Theia interroge. La connexion est toujours chiffrée et le certificat vérifié.',
       fld('Nom du serveur', i.host, 'Nom DNS complet, tel qu’il figure dans le certificat du serveur. Exemple : dc1.exemple.local.', { required: true }),
@@ -339,7 +340,7 @@ export async function render({ api, main, signal }) {
   function drawSteps() {
     const v = values();
     const steps = setupSteps(v, { hasPassword: data.secret_set || Boolean(i.bind_password.value), tested: testedWith === connKey(v) });
-    replace(stepsHost, steps.map((st_) => h('li', { class: st_.ok ? 'ok' : '' }, h('span', { class: `dot ${st_.ok ? 'dot-ok' : 'dot-todo'}`, 'aria-hidden': 'true' }),
+    replace(stepsHost, steps.map((st_) => h('li', { class: st_.ok ? 'ok' : '' }, h('span', { 'aria-hidden': 'true' }, st_.ok ? '✓ ' : '○ '),
       h('span', { class: 'visually-hidden' }, st_.ok ? 'Fait : ' : 'À faire : '), st_.label)));
   }
   function markDirty() { dirtyNote.hidden = false; drawSteps(); }
@@ -392,7 +393,7 @@ export async function render({ api, main, signal }) {
       testedWith = r.ok ? connKey(v) : null;
       replace(testResult, h('div', { class: `form-msg form-msg-${r.ok ? 'ok' : 'error'}`, role: r.ok ? 'status' : 'alert' },
         h('p', {}, h('strong', {}, r.ok ? 'Connexion réussie : vous pouvez enregistrer et activer la synchronisation.' : 'La connexion a échoué.')),
-        h('ul', { class: 'check-list' }, r.steps.map((st_) => h('li', { class: st_.ok ? 'ok' : 'ko' }, h('span', { class: `dot ${st_.ok ? 'dot-ok' : 'dot-ko'}`, 'aria-hidden': 'true' }), h('span', { class: 'visually-hidden' }, st_.ok ? 'Réussi : ' : 'Échec : '), st_.detail))),
+        h('ul', { class: 'check-list' }, r.steps.map((st_) => h('li', { class: st_.ok ? 'ok' : 'ko' }, h('span', { 'aria-hidden': 'true' }, st_.ok ? '✓ ' : '✗ '), h('span', { class: 'visually-hidden' }, st_.ok ? 'Réussi : ' : 'Échec : '), st_.detail))),
         advice ? h('p', { id: 'ldap-test-advice' }, h('strong', {}, 'Que faire ? '), advice) : null,
         r.sample.length ? [h('p', {}, 'Aperçu des comptes trouvés :'), h('ul', {}, r.sample.map((u) => h('li', {}, u.username || '(sans identifiant)', u.email ? ` — ${u.email}` : '', ` — ${plural(u.groups, 'groupe', 'groupes')}`)))] : null));
       announce(r.ok ? 'Test de connexion réussi.' : `Test de connexion en échec : ${failed?.detail || ''}`);
@@ -465,7 +466,7 @@ export async function render({ api, main, signal }) {
         : h('p', { class: 'help' }, 'Aucun : tous les comptes synchronisés étaient présents lors de la dernière synchronisation complète.'));
   }
   drawStatus(); drawRuns(); drawMissing();
-  replace(main, pageHeader(title, hint('Comptes créés et mis à jour depuis Active Directory ou un annuaire LDAP ; connexion avec le mot de passe de l’annuaire. Aucun compte n’est supprimé automatiquement.')),
+  replace(main, pageHeader(title), h('p', { class: 'help' }, 'Comptes créés et mis à jour depuis Active Directory ou un annuaire LDAP ; ils se connectent avec leur mot de passe de l’annuaire. Aucun compte n’est supprimé automatiquement.'),
     statusHost, form, missingHost, runsHost);
   return () => clearTimeout(timer);
 }

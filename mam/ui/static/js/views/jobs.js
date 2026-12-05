@@ -4,8 +4,8 @@
 // contextuel (clic droit, touche Menu, Maj+F10). « Supprimer le job » (menu contextuel) : le retire de la liste
 // sans détruire le fichier produit ; un job en attente est annulé, un job en cours ne peut pas être supprimé.
 // Les droits sont revérifiés par l'API à chaque action.
-import { announce, busy, closeContextMenu, confirmDialog, errorState, formMessage, h, hint, isContextMenuOpen, loadingState,
-  menuAnchor, openContextMenu, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { announce, busy, closeContextMenu, confirmDialog, errorState, formMessage, h, isContextMenuOpen, loadingState, menuAnchor,
+  openContextMenu, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatRelative, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { decisionLabel, decisionNode, encoderNode } from '../decision.js';
@@ -110,7 +110,7 @@ export async function render({ api, params, main, signal, navigate }) {
   let page = Math.max(1, Number(params.page) || 1);
   const filters = { status: params.status || '', kind: params.kind || '', asset_id: params.asset || '' };
   const msg = h('div', { 'aria-live': 'polite', tabindex: '-1' });
-  const results = h('section', { class: 'jobs-results', 'aria-labelledby': 'h-jobs-list' });
+  const results = h('section', { 'aria-labelledby': 'h-jobs-list' });
   let timer = null;
   let focusedId = null;
 
@@ -281,7 +281,7 @@ export async function render({ api, params, main, signal, navigate }) {
           await load();
         } }, icon('retry', { size: 15 }), `Relancer les échecs affichés (${failed.length})`) : null;
       children.push(h('div', { class: 'results-bar' },
-        hint('Clic droit sur une ligne (ou touche Menu, Maj+F10) : actions de la ligne.'),
+        h('p', { class: 'help' }, 'Clic droit sur une ligne, ou touche Menu / Maj+F10 quand elle a le focus, pour ses actions.'),
         h('span', { class: 'actions' }, h('span', { class: 'refresh-note' }, 'Actualisation automatique'), bulk)),
         h('div', { class: 'table-wrap' }, h('table', {},
           h('caption', {}, `${data.total} job${data.total > 1 ? 's' : ''}${data.total > PAGE_SIZE ? ` — page ${info.page} sur ${info.pages}` : ''}`),
@@ -296,16 +296,9 @@ export async function render({ api, params, main, signal, navigate }) {
       }
     }
     // Envois « Send to » en tête : sinon ils restaient sous la liste des jobs (50 lignes), invisibles sans défiler.
-    // Liste des jobs au moins haute comme l'écran : un filtre qui réduit la liste ne bute pas sur le bas de page.
-    if (filters.kind !== 'send' && children.length) children.splice(0, children.length, h('div', { class: 'jobs-list-part' }, ...children));
     if (showSends(filters.kind)) children.unshift(sendsSection(sends, sendsError));
     const hadFocus = focusedId && results.contains(document.activeElement);
-    // Filtre appliqué sur place : le titre de la liste garde sa position à l'écran, même si la section des envois,
-    // au-dessus, change de hauteur.
-    const anchorTop = focusStatus ? document.getElementById('h-jobs-list')?.getBoundingClientRect().top : undefined;
     replace(results, ...children);
-    const anchorNow = anchorTop === undefined ? undefined : document.getElementById('h-jobs-list')?.getBoundingClientRect().top;
-    if (anchorNow !== undefined) window.scrollBy(0, anchorNow - anchorTop);
     if (focusStatus) results.querySelector(`.chips a[data-status="${focusStatus}"]`)?.focus({ preventScroll: true });
     else if (hadFocus) results.querySelector(`[data-job="${focusedId}"], [data-send="${focusedId}"]`)?.focus({ preventScroll: true });
     if (focusStatus) announce(`${data.total} job${data.total > 1 ? 's' : ''} ${filters.status ? `: ${STATUS_CHIPS[filters.status].toLowerCase()}` : 'au total'}.`);
@@ -405,7 +398,7 @@ export async function render({ api, params, main, signal, navigate }) {
   const sendsSection = (sends, err) => h('section', { class: 'sends-jobs', 'aria-labelledby': 'h-sends-jobs' },
     h('h2', { id: 'h-sends-jobs' }, 'Envois vers le playout (Send to)'),
     err ? errorState(err, { onRetry: () => load(), what: 'les envois' })
-      : !sends.items.length ? h('p', { class: 'empty-line' }, 'Aucun envoi. Les envois « Send to » lancés depuis la fiche d’un média apparaissent ici.')
+      : !sends.items.length ? stateBox({ kind: 'empty', title: 'Aucun envoi', message: 'Les envois « Send to » lancés depuis la fiche d’un média apparaissent ici, avec leurs étapes, leur conformité et leurs erreurs.' })
         : [h('ul', { class: 'chips', 'aria-label': 'Envois par état' }, ['processing', 'pending', 'failed', 'done'].map((k) =>
           h('li', {}, h('span', { class: `chip chip-${SEND_STATUS[k]}` }, { processing: 'En cours', pending: 'En attente', failed: 'En échec', done: 'Terminés' }[k],
             h('strong', {}, String(sends.counts[k] || 0)))))),
@@ -430,8 +423,7 @@ export async function render({ api, params, main, signal, navigate }) {
   });
 
   replace(main, pageHeader('Jobs',
-    filters.asset_id ? h('p', { class: 'page-sub' }, 'Jobs d’un seul média.')
-      : hint('Vignettes, proxys H.264, formats pivot et envois « Send to » des médias que vous pouvez consulter.')),
+    h('p', { class: 'page-sub' }, filters.asset_id ? 'Jobs d’un seul média.' : 'Vignettes, proxys vidéo H.264, formats pivot et envois « Send to » des médias que vous pouvez consulter.')),
     form, msg, results);
   await load();
   return () => { clearTimeout(timer); closeContextMenu({ restoreFocus: false }); };

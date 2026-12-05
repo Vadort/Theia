@@ -17,10 +17,8 @@ Trois cas sont à distinguer :
 | Composant | Version | Licence | Emplacement |
 |---|---|---|---|
 | [Swagger UI](https://github.com/swagger-api/swagger-ui) (`swagger-ui-dist`) | 5.17.14 | Apache-2.0 | `mam/api/swagger/` (avec `LICENSE` et `NOTICE` d'origine, non modifiés) |
-| [Inter](https://github.com/rsms/inter) (police variable, sous-ensemble latin en woff2) | 4.1 | SIL OFL 1.1 | `mam/ui/static/fonts/` (avec `OFL.txt` d'origine) |
 
-L'interface web de Theia n'utilise aucune bibliothèque ni image tierce ; sa seule ressource tierce est la police Inter,
-servie par l'API elle-même (aucun CDN).
+L'interface web de Theia n'utilise aucune bibliothèque, police ni image tierce.
 
 ## 2. Dépendances Python
 
