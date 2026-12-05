@@ -1621,3 +1621,28 @@ test('planification : glisser arrondi à 5 min, texte de répétition, corps env
   const pos = slotLayout({ record_from: '2026-12-07T12:00:00Z', record_until: '2026-12-07T13:00:00Z' }, { start: Date.UTC(2026, 11, 7, 11), end: Date.UTC(2026, 11, 7, 15) });
   assert.deepEqual([pos.left, pos.width], [25, 25]);
 });
+
+test('timeline : bords d’un créneau (rallonger / raccourcir), barre de défilement, décalage d’une planification', async () => {
+  const { resizeSlot, scrollMetrics, SCROLL_DAYS } = await import('../../mam/ui/static/js/ingest-timeline.js');
+  const { scheduleFromRule } = await import('../../mam/ui/static/js/ingest-schedule.js');
+  const M = 60_000;
+  const o = { start: '2026-12-07T12:00:00Z', end: '2026-12-07T12:30:00Z' };
+  const t = Date.parse(o.start);
+  assert.deepEqual(resizeSlot(o, 'end', 13 * M), { start: t, end: t + 45 * M });           // à droite : rallonge (arrondi 5 min)
+  assert.deepEqual(resizeSlot(o, 'end', -11 * M), { start: t, end: t + 20 * M });          // à gauche : raccourcit
+  assert.deepEqual(resizeSlot(o, 'end', -60 * M), { start: t, end: t + 5 * M });           // 5 min au moins
+  assert.deepEqual(resizeSlot(o, 'start', -10 * M), { start: t - 10 * M, end: t + 30 * M });   // bord gauche vers la gauche : rallonge
+  assert.deepEqual(resizeSlot(o, 'start', 40 * M), { start: t + 25 * M, end: t + 30 * M });
+  const now = Date.UTC(2026, 11, 7, 12);
+  const m = scrollMetrics({ start: now - 168 * M, end: now + 72 * M }, now);
+  assert.equal(m.max - m.min, 2 * SCROLL_DAYS * 24 * 60 * M);
+  assert.ok(Math.abs(m.left + m.width / 2 - 50) < 1);                                       // direct au milieu de la barre
+  const far = scrollMetrics({ start: now + 10 * 24 * 60 * M, end: now + 10 * 24 * 60 * M + 240 * M }, now);
+  assert.ok(far.left + far.width <= 100.0001 && far.max >= now + 10 * 24 * 60 * M);          // au-delà : la barre s'élargit
+  const x = { source_id: 's', title: 'JT', timezone: 'Europe/Paris', starts_at: '2026-12-07T12:00:00Z', ends_at: '2026-12-07T12:30:00Z',
+    repeat: 'daily', repeat_days: [], repeat_until: null, pre_roll_seconds: 60, post_roll_seconds: 0, folder_id: null, custom_metadata: [{ key: 'a', value: 'b' }] };
+  const b = scheduleFromRule(x, 0, 15 * M);
+  assert.equal(b.ends_at, '2026-12-07T12:45:00.000Z');
+  assert.equal(b.starts_at, '2026-12-07T12:00:00.000Z');
+  assert.deepEqual([b.repeat, b.pre_roll_seconds, b.custom_metadata.length], ['daily', 60, 1]);
+});

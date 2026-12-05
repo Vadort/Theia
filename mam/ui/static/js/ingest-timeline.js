@@ -109,7 +109,27 @@ export function slotLayout(o, win) {
 /** Instant correspondant à une abscisse (px) dans une piste de largeur `width`. */
 export const timeAt = (x, width, win) => win.start + (Math.min(Math.max(x, 0), width) / width) * (win.end - win.start);
 
-export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, onSlot, onPlan, now = () => Date.now() }) {
+/** Barre de défilement dans le temps : plage parcourable de SCROLL_DAYS jours avant et après « maintenant ». */
+export const SCROLL_DAYS = 7;
+const DAY = 24 * 60 * MIN;
+/** Curseur de la barre (en %) pour la plage affichée ; la plage parcourable s'élargit si l'on va au-delà. */
+export function scrollMetrics(win, t, days = SCROLL_DAYS) {
+  const min = Math.min(t - days * DAY, win.start);
+  const max = Math.max(t + days * DAY, win.end);
+  return { min, max, left: ((win.start - min) / (max - min)) * 100, width: ((win.end - win.start) / (max - min)) * 100 };
+}
+
+/** Redimensionner un créneau par un bord : nouvelles bornes (ms), décalage arrondi à 5 min, 5 min au moins. */
+export function resizeSlot(o, edge, delta, step = 5) {
+  const q = step * MIN;
+  const d = Math.round(delta / q) * q;
+  let start = ms(o.start), end = ms(o.end);
+  if (edge === 'start') start = Math.min(start + d, end - q);
+  else end = Math.max(end + d, start + q);
+  return { start, end };
+}
+
+export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, onSlot, onPlan, onResize, canResize = () => false, now = () => Date.now() }) {
   let span = Number(sessionStorage.getItem('mam.ingest.span')) || 240;
   if (!SPANS.some((s) => s.minutes === span)) span = 240;
   let follow = true;
@@ -124,11 +144,11 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
   const grid = h('div', { class: 'itl-grid' });
   const win = () => timelineWindow({ now: now(), span, follow, start });
 
-  const setWindow = (changes) => {
+  const setWindow = (changes, { quiet = false } = {}) => {
     ({ span = span, follow = follow, start = start } = { span, follow, start, ...changes });
     sessionStorage.setItem('mam.ingest.span', String(span));
     draw();
-    onWindow?.(win());
+    if (!quiet) onWindow?.(win());
   };
   const shift = (dir) => { const w = win(); setWindow({ follow: false, start: w.start + dir * (span * MIN) / 2 }); };
   const toolBtn = (label, attrs) => h('button', { type: 'button', class: 'btn btn-small', ...attrs }, label);
@@ -146,7 +166,71 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
   const legend = h('ul', { class: 'itl-legend', 'aria-label': 'Légende' },
     ['receiving', 'finalizing', 'completed', 'failed'].map((k) => h('li', {}, h('span', { class: `itl-swatch itl-${k}`, 'aria-hidden': 'true' }), recordingLabels[k])),
     h('li', {}, h('span', { class: 'itl-swatch itl-slot-legend', 'aria-hidden': 'true' }), 'Créneau planifié'));
-  const node = h('div', { class: 'ingest-timeline' }, toolbar, h('div', { class: 'itl-scroll' }, grid), legend);
+  // Barre de défilement dans le temps (souris : glisser le curseur ou cliquer la barre ; clavier : flèches, Page
+  // précédente / suivante, Début = retour au direct) ; molette horizontale ou Maj + molette sur la grille.
+  const thumb = h('div', { class: 'itl-hthumb', role: 'slider', tabindex: '0', 'aria-label': 'Défiler dans le temps', 'data-key': 'itl-hthumb' });
+  const hdays = h('div', { class: 'itl-hdays', 'aria-hidden': 'true' });
+  const hbar = h('div', { class: 'itl-hscroll', title: 'Glissez pour défiler dans le temps' }, hdays, thumb);
+  const scrollTo = (startMs, quiet) => setWindow({ follow: false, start: startMs }, { quiet });
+  hbar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const rect = hbar.getBoundingClientRect();
+    const m = scrollMetrics(win(), now());
+    const range = m.max - m.min;
+    const onThumb = e.target === thumb;
+    const grab = onThumb ? e.clientX - thumb.getBoundingClientRect().left : thumb.getBoundingClientRect().width / 2;
+    const toStart = (x) => m.min + ((x - rect.left - grab) / rect.width) * range;
+    hbar.setPointerCapture?.(e.pointerId);
+    hbar.classList.add('is-dragging');
+    scrollTo(toStart(e.clientX), true);
+    const move = (ev) => scrollTo(toStart(ev.clientX), true);
+    const up = () => {
+      hbar.removeEventListener('pointermove', move);
+      hbar.removeEventListener('pointerup', up);
+      hbar.removeEventListener('pointercancel', up);
+      hbar.classList.remove('is-dragging');
+      onWindow?.(win());
+      thumb.focus();
+    };
+    hbar.addEventListener('pointermove', move);
+    hbar.addEventListener('pointerup', up);
+    hbar.addEventListener('pointercancel', up);
+    e.preventDefault();
+  });
+  thumb.addEventListener('keydown', (e) => {
+    const w = win();
+    const steps = { ArrowLeft: -span * MIN / 4, ArrowRight: span * MIN / 4, PageUp: -span * MIN, PageDown: span * MIN };
+    if (e.key === 'Home') { e.preventDefault(); setWindow({ follow: true, start: w.start }); return; }
+    if (!(e.key in steps)) return;
+    e.preventDefault();
+    scrollTo(w.start + steps[e.key], false);
+  });
+  let wheelTimer = null;
+  grid.addEventListener('wheel', (e) => {
+    const dx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0;
+    if (!dx) return;
+    e.preventDefault();
+    const width = grid.querySelector('.itl-track')?.getBoundingClientRect().width || 600;
+    scrollTo(win().start + (dx / width) * span * MIN, true);
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => onWindow?.(win()), 250);
+  });
+  const drawScroll = (w, t) => {
+    const m = scrollMetrics(w, t);
+    at(thumb, { left: `${m.left}%`, width: `${Math.max(m.width, 1.5)}%` });
+    thumb.setAttribute('aria-valuemin', String(Math.round(m.min / MIN)));
+    thumb.setAttribute('aria-valuemax', String(Math.round(m.max / MIN)));
+    thumb.setAttribute('aria-valuenow', String(Math.round(w.start / MIN)));
+    thumb.setAttribute('aria-valuetext', `${fullDay(w.start)}, ${hhmm(w.start)} → ${hhmm(w.end)}`);
+    const days = [];
+    for (let d = new Date(m.min).setHours(24, 0, 0, 0); d < m.max; d = new Date(d).setDate(new Date(d).getDate() + 1)) {
+      days.push(at(h('span', { class: `itl-hday${new Date(d).toDateString() === new Date(t).toDateString() ? ' is-today' : ''}` },
+        new Date(d).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' })), { left: `${((d - m.min) / (m.max - m.min)) * 100}%` }));
+    }
+    const nowMark = at(h('span', { class: 'itl-hnow' }), { left: `${((t - m.min) / (m.max - m.min)) * 100}%` });
+    replace(hdays, days, nowMark);
+  };
+  const node = h('div', { class: 'ingest-timeline' }, toolbar, h('div', { class: 'itl-scroll' }, grid), hbar, legend);
 
   // Glisser sur une ligne vide : choisit un créneau (arrondi à 5 min) puis ouvre le formulaire de planification.
   const startDrag = (e, s, track) => {
@@ -182,6 +266,54 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     e.preventDefault();
   };
 
+  // Bords d'un créneau modifiable : glisser à droite rallonge, à gauche raccourcit (bord droit ; inversement pour le
+  // bord gauche). Début modifiable seulement avant le créneau ; fin modifiable tant qu'il n'est pas terminé.
+  let swallowClick = false;
+  const resizeHandles = (o) => {
+    if (!onResize || !canResize(o)) return [];
+    const edges = [o.state === 'planned' ? 'start' : null, ['planned', 'waiting', 'recording'].includes(o.state) ? 'end' : null].filter(Boolean);
+    return edges.map((edge) => {
+      const handle = h('span', { class: `itl-handle is-${edge}`, 'aria-hidden': 'true', title: edge === 'end' ? 'Glisser : modifier la fin' : 'Glisser : modifier le début' });
+      handle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+        const slot = handle.parentElement;
+        const track = slot.parentElement;
+        const rect = track.getBoundingClientRect();
+        const w = win();
+        const perPx = (w.end - w.start) / rect.width;
+        const pre = ms(o.start) - ms(o.record_from), post = ms(o.record_until) - ms(o.end);
+        let next = { start: ms(o.start), end: ms(o.end) };
+        dragging = { moved: false };
+        handle.setPointerCapture?.(e.pointerId);
+        slot.classList.add('is-resizing');
+        const move = (ev) => {
+          if (Math.abs(ev.clientX - e.clientX) > 3) dragging.moved = true;
+          next = resizeSlot(o, edge, (ev.clientX - e.clientX) * perPx);
+          const from = next.start - pre, until = next.end + post;
+          at(slot, { left: `${((from - w.start) / (w.end - w.start)) * 100}%`, width: `${((until - from) / (w.end - w.start)) * 100}%`, right: '' });
+          slot.querySelector('.itl-block-time').textContent = `${hhmm(next.start)} → ${hhmm(next.end)}`;
+        };
+        const up = () => {
+          handle.removeEventListener('pointermove', move);
+          handle.removeEventListener('pointerup', up);
+          handle.removeEventListener('pointercancel', up);
+          const changed = dragging?.moved && (next.start !== ms(o.start) || next.end !== ms(o.end));
+          dragging = null;
+          swallowClick = true;                 // le clic qui suit le relâchement n'ouvre pas le formulaire
+          setTimeout(() => { swallowClick = false; }, 0);
+          if (changed) onResize(o, next);
+          else draw();
+        };
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', up);
+        handle.addEventListener('pointercancel', up);
+      });
+      return handle;
+    });
+  };
+
   function draw() {
     if (dragging) return;
     const t = now();
@@ -194,7 +326,9 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     for (const b of zoomBtns) b.setAttribute('aria-pressed', String(b.dataset.key === `tl-zoom-${span}`));
     followBtn.setAttribute('aria-pressed', String(follow));
     const lines = ticks.map((k) => at(h('span', { class: 'itl-gridline' }), { left: `${k.pct}%` }));
-    const nowLine = nowVisible ? at(h('span', { class: 'itl-now', 'aria-hidden': 'true' }), { left: `${nowPct}%` }) : null;
+    // Ligne « maintenant » unique, sur toute la hauteur de la grille (toutes les sources), au-dessus des pistes.
+    const nowLine = nowVisible ? at(h('span', { class: 'itl-now', 'aria-hidden': 'true' }),
+      { left: `calc(var(--itl-label) + (100% - var(--itl-label)) * ${nowPct / 100})` }) : null;
     const head = h('div', { class: 'itl-row itl-head' }, h('div', { class: 'itl-label' }, 'Sources SRT'),
       h('div', { class: 'itl-track itl-ruler', 'aria-hidden': 'true' }, ticks.map((k) => at(h('span', { class: 'itl-tick' }, k.label), { left: `${k.pct}%` })),
         nowVisible ? at(h('span', { class: 'itl-now-tag' }, hhmm(t)), { left: `${nowPct}%` }) : null));
@@ -220,9 +354,10 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
         const label = `${o.title}, ${SLOT_STATES[o.state] || o.state}, ${time}${o.repeat !== 'none' ? ', répété' : ''}`;
         return at(h('button', { type: 'button', class: `itl-slot itl-slot-${o.state}${pos.width < 2.5 ? ' is-narrow' : ''}`,
           'data-key': `tl-slot-${o.schedule_id}-${o.start}`, 'data-slot': o.schedule_id, title: label, 'aria-label': `Planifié : ${label}`,
-          onclick: () => onSlot?.(o) },
+          onclick: () => { if (!swallowClick) onSlot?.(o); } },
         h('span', { class: 'itl-block-title' }, o.repeat !== 'none' ? `↻ ${o.title}` : o.title),
-        h('span', { class: 'itl-block-time' }, `${time} · ${SLOT_STATES[o.state] || o.state}`)), { left: `${pos.left}%`, width: `${pos.width}%` });
+        h('span', { class: 'itl-block-time' }, `${time} · ${SLOT_STATES[o.state] || o.state}`),
+        ...resizeHandles(o)), { left: `${pos.left}%`, width: `${pos.width}%` });
       });
       const ctl = recControls(s);
       const stateText = !s ? 'Source supprimée' : ctl?.waiting ? (ctl.scheduled ? `Planifié « ${ctl.scheduled} » · en attente du flux` : 'REC armé · en attente du flux')
@@ -239,13 +374,14 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
         (() => {
           const planning = Boolean(s?.can_record && onPlan);
           const track = h('div', { class: `itl-track${planning ? ' can-plan' : ''}`, title: planning ? 'Glissez sur la ligne pour planifier un enregistrement' : null },
-            lines, nowVisible ? at(h('span', { class: 'itl-past' }), { width: `${nowPct}%` }) : null, slotEls, blocks, nowLine);
+            lines, nowVisible ? at(h('span', { class: 'itl-past' }), { width: `${nowPct}%` }) : null, slotEls, blocks);
           track.addEventListener('pointerdown', (e) => startDrag(e, s, track));
           return track;
         })());
     });
     const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-    replace(grid, head, rows.length ? rows : h('p', { class: 'itl-empty help' }, 'Aucune source SRT.'));
+    replace(grid, head, rows.length ? rows : h('p', { class: 'itl-empty help' }, 'Aucune source SRT.'), nowLine);
+    drawScroll(w, t);
     if (focused) grid.querySelector(`[data-key="${focused}"]`)?.focus();
   }
 
@@ -265,6 +401,6 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     setData(nextSources, nextRecordings, nextSlots = slots) { sources = nextSources; recordings = nextRecordings; slots = nextSlots; draw(); },
     select(id) { selected = id; draw(); },
     window: win,
-    destroy() { clearInterval(timer); },
+    destroy() { clearInterval(timer); clearTimeout(wheelTimer); },
   };
 }

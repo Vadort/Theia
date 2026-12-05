@@ -659,7 +659,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await shot('14c-ingest-reception');
   // Timeline : bloc « En enregistrement » qui finit sur la ligne « maintenant » ; clic → détail de l'enregistrement
   await waitFor('document.querySelector(".itl-block.itl-receiving")', 'enregistrement en cours sur la timeline', 15000);
-  assert(await js('(b => { const n = b.closest(".itl-track").querySelector(".itl-now").getBoundingClientRect(), r = b.getBoundingClientRect(); return Math.abs(r.right - n.left) < 12; })(document.querySelector(".itl-block.itl-receiving"))'), 'bloc en cours aligné sur « maintenant »');
+  assert(await js('(b => { const n = document.querySelector(".itl-now").getBoundingClientRect(), r = b.getBoundingClientRect(); return Math.abs(r.right - n.left) < 12; })(document.querySelector(".itl-block.itl-receiving"))'), 'bloc en cours aligné sur « maintenant »');
   await js('document.querySelector(".itl-block.itl-receiving").click(); true');
   await waitFor('document.querySelector("[data-tl-detail] h3")?.textContent.startsWith("Plateau test") && document.querySelector(".itl-block.itl-receiving[aria-pressed=true]")', 'détail de l’enregistrement sélectionné');
   // Zoom et navigation : « Suivre le direct » se désactive en reculant, se réactive au clic
@@ -727,6 +727,8 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await send('input.releaseActions', { context });
   await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Planifier un enregistrement") && document.activeElement?.id === "sch-title"', 'formulaire de planification ouvert par glisser');
   assert(await js('(d => d.querySelector("#sch-source_id").value && /^\\d\\d:\\d[05]$/.test(d.querySelector("#sch-start").value) && d.querySelector("#sch-start").value !== d.querySelector("#sch-end").value)(document.querySelector("dialog[open]"))'), 'source et heures préremplies (arrondies à 5 min)');
+  assert(await js('(d => d.scrollHeight <= d.clientHeight + 1 && d.scrollWidth <= d.clientWidth + 1)(document.querySelector("dialog[open]"))'), 'formulaire de planification entier, sans barre de défilement');
+  await shot('14c3a-ingest-formulaire-planification');
   await click('Planifier', 'dialog button');
   await waitFor('document.querySelector("#sch-title")?.getAttribute("aria-invalid") === "true"', 'titre obligatoire signalé');
   await js('(i => { i.value = "Journal du soir"; i.dispatchEvent(new Event("input")); })(document.querySelector("#sch-title")); document.querySelector("#sch-pre_roll").value = "1"; true');
@@ -735,6 +737,33 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   assert((await text()).includes('Enregistrement planifié : « Journal du soir »'), 'message de planification');
   await js('document.querySelector(".ingest-timeline").scrollIntoView({block: "start"}); true');
   await shot('14c3-ingest-planifie');
+  // Ligne « maintenant » unique, sur toute la hauteur des sources
+  assert(await js('(n => { const g = document.querySelector(".itl-grid").getBoundingClientRect(), r = n.getBoundingClientRect(); return document.querySelectorAll(".itl-now").length === 1 && r.top <= g.top + 1 && r.bottom >= g.bottom - 1; })(document.querySelector(".itl-now"))'), 'ligne « maintenant » sur toute la hauteur');
+  // Bord droit du créneau : glisser vers la droite rallonge (enregistré par l'API)
+  const edge = JSON.parse(await js(`(() => { const hd = [...document.querySelectorAll('.itl-slot')].find(b => b.innerText.includes('Journal du soir')).querySelector('.itl-handle.is-end'); hd.closest('.itl-row').scrollIntoView({block: 'center'});
+    const r = hd.getBoundingClientRect(), t = hd.closest('.itl-track').getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: t.width }); })()`));
+  const before = await js(`fetch('/ingest/schedules?since=' + new Date(Date.now() - 864e5).toISOString() + '&until=' + new Date(Date.now() + 864e5).toISOString(), {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.json()).then(d => d.items[0].ends_at)`);
+  const px = Math.round(edge.w * 20 / 240);                // ~20 min à l'échelle 4 h
+  await send('input.performActions', { context, actions: [{ type: 'pointer', id: 'souris', parameters: { pointerType: 'mouse' }, actions: [
+    { type: 'pointerMove', x: edge.x, y: edge.y }, { type: 'pointerDown', button: 0 },
+    { type: 'pointerMove', x: edge.x + Math.round(px / 2), y: edge.y, duration: 120 }, { type: 'pointerMove', x: edge.x + px, y: edge.y, duration: 120 },
+    { type: 'pointerUp', button: 0 }] }] });
+  await send('input.releaseActions', { context });
+  await waitFor('document.querySelector("main").innerText.includes("« Journal du soir » :") && !document.querySelector("dialog[open]")', 'créneau rallongé par son bord', 15000);
+  const after = await js(`fetch('/ingest/schedules?since=' + new Date(Date.now() - 864e5).toISOString() + '&until=' + new Date(Date.now() + 864e5).toISOString(), {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.json()).then(d => d.items[0].ends_at)`);
+  const grown = (Date.parse(after) - Date.parse(before)) / 60000;
+  assert(grown >= 10 && grown <= 30 && grown % 5 === 0, `fin rallongée de ${grown} min (attendu ~20, multiple de 5)`);
+  // Barre de défilement : glisser le curseur vers la gauche recule dans le temps (suivi du direct désactivé)
+  const th = JSON.parse(await js(`(() => { document.querySelector('.itl-hthumb').scrollIntoView({block: 'center'}); const r = document.querySelector('.itl-hthumb').getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }); })()`));
+  const day0 = await js('document.querySelector(".itl-day").textContent');
+  await send('input.performActions', { context, actions: [{ type: 'pointer', id: 'souris', parameters: { pointerType: 'mouse' }, actions: [
+    { type: 'pointerMove', x: th.x, y: th.y }, { type: 'pointerDown', button: 0 }, { type: 'pointerMove', x: th.x - 150, y: th.y, duration: 200 }, { type: 'pointerUp', button: 0 }] }] });
+  await send('input.releaseActions', { context });
+  await waitFor(`document.querySelector("[data-key=itl-follow]").getAttribute("aria-pressed") === "false" && document.querySelector(".itl-day").textContent !== ${JSON.stringify(day0)}`, 'défilement dans le temps par la barre');
+  await shot('14c4-ingest-defilement');
+  await js('document.querySelector(".itl-hthumb").focus(); true');
+  await realKey('\uE011');               // Début (Home)
+  await waitFor('document.querySelector("[data-key=itl-follow]").getAttribute("aria-pressed") === "true"', 'retour au direct au clavier (Début)');
   await js('[...document.querySelectorAll(".itl-slot")].find(b => b.innerText.includes("Journal du soir")).click(); true');
   await waitFor('document.querySelector("dialog[open]")?.innerText.includes("Modifier la planification") && document.querySelector("#sch-pre_roll").value === "1"', 'planification rouverte');
   await click('Supprimer…', 'dialog button');

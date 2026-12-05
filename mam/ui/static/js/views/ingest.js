@@ -13,7 +13,7 @@ import { mediaToken } from '../store.js';
 import { previewNode, previewSettles, previewState } from './asset.js';
 import { folderPath, hasCap } from '../perm.js';
 import { ingestTimeline } from '../ingest-timeline.js';
-import { scheduleDialog } from '../ingest-schedule.js';
+import { scheduleDialog, scheduleFromRule } from '../ingest-schedule.js';
 
 const PAGE_SIZE = 25;
 /** Libellés des blocs de la timeline. */
@@ -213,6 +213,24 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const timeline = ingestTimeline({ stateLabels: SOURCE_STATES, recordingLabels: TIMELINE_LABELS,
     onRec: (s) => recAction(s, true), onStop: (s) => recAction(s, false),
     onPlan: (range) => planDialog(range),
+    canResize: (o) => Boolean(tlSchedules.find((y) => y.id === o.schedule_id)?.can_edit),
+    // Bord d'un créneau glissé : la planification est décalée d'autant (une série : toutes ses occurrences).
+    onResize: async (o, next) => {
+      const x = tlSchedules.find((y) => y.id === o.schedule_id);
+      if (!x) return;
+      const body = scheduleFromRule(x, next.start - Date.parse(o.start), next.end - Date.parse(o.end));
+      const when = `${new Date(next.start).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} → ${new Date(next.end).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+      try {
+        await api.updateIngestSchedule(x.id, body);
+        const text = `« ${x.title} » : ${when}${x.repeat !== 'none' ? ' (toutes les répétitions)' : ''}.`;
+        formMessage(msg, 'ok', text);
+        announce(text);
+      } catch (err) {
+        formMessage(msg, 'error', `Créneau « ${x.title} » non modifié : ${err.fields ? Object.values(err.fields)[0] : err.message}`);
+      }
+      tlRange = null;
+      await load({ quiet: true });
+    },
     onSlot: (o) => {
       const x = tlSchedules.find((y) => y.id === o.schedule_id);
       if (x) planDialog({ schedule: x, occurrence: o });

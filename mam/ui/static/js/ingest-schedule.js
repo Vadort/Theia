@@ -72,6 +72,17 @@ export function scheduleBody(v, timezone = Intl.DateTimeFormat().resolvedOptions
   } };
 }
 
+/** Corps de l'API pour une planification existante dont le créneau est décalé (dStart, dEnd en ms). */
+export function scheduleFromRule(x, dStart = 0, dEnd = 0) {
+  return {
+    source_id: x.source_id, title: x.title, timezone: x.timezone,
+    starts_at: new Date(Date.parse(x.starts_at) + dStart).toISOString(), ends_at: new Date(Date.parse(x.ends_at) + dEnd).toISOString(),
+    repeat: x.repeat, repeat_days: x.repeat_days || [], repeat_until: x.repeat_until || null,
+    pre_roll_seconds: x.pre_roll_seconds, post_roll_seconds: x.post_roll_seconds, folder_id: x.folder_id || null,
+    custom_metadata: x.custom_metadata || [],
+  };
+}
+
 /**
  * Dialogue de création / modification. initial : { source_id, start, end } (glisser sur la timeline) ou
  * { schedule, occurrence } (créneau cliqué). sources : sources SRT (seules celles où can_record est vrai sont
@@ -100,7 +111,7 @@ export function scheduleDialog({ api, sources, folders, initial = {}, onDone }) 
     h('input', { type: 'checkbox', value: String(i), checked: (x?.repeat_days ?? [new Date(from).getDay() === 0 ? 6 : new Date(from).getDay() - 1]).includes(i), ...ro }), label.slice(0, 3)));
   const days = h('fieldset', { class: 'sch-days', id: id('repeat_days') }, h('legend', {}, 'Jours'), dayBoxes);
   const until = h('input', { id: id('repeat_until'), type: 'date', value: x?.repeat_until ?? '', ...ro });
-  const untilField = fld('Jusqu’au (inclus, facultatif)', until, 'Sans date : la répétition continue jusqu’à suppression.');
+  const untilField = fld('Jusqu’au (inclus, vide : sans fin)', until);
   const pre = h('input', { id: id('pre_roll'), type: 'number', min: '0', max: '10', step: '1', inputmode: 'numeric', value: String((x?.pre_roll_seconds ?? 0) / 60), ...ro });
   const post = h('input', { id: id('post_roll'), type: 'number', min: '0', max: '10', step: '1', inputmode: 'numeric', value: String((x?.post_roll_seconds ?? 0) / 60), ...ro });
   const folder = h('select', { id: id('folder_id'), ...ro }, h('option', { value: '' }, 'Dossier de destination de la source'),
@@ -124,12 +135,13 @@ export function scheduleDialog({ api, sources, folders, initial = {}, onDone }) 
   repeat.addEventListener('change', sync);
   sync();
   const inputs = { title, source_id: source, date, start, end, repeat, repeat_days: days, repeat_until: until, pre_roll: pre, post_roll: post,
-    pre_roll_seconds: pre, post_roll_seconds: post, folder_id: folder, metadata: metaRows, starts_at: start, ends_at: end, timezone: start };
+    pre_roll_seconds: pre, post_roll_seconds: post, folder_id: folder, metadata: metaRows, custom_metadata: metaRows, starts_at: start, ends_at: end, timezone: start };
   const showErrors = (errors) => {
     for (const el of dialog.querySelectorAll('[aria-invalid]')) el.removeAttribute('aria-invalid');
     for (const el of dialog.querySelectorAll('.field-error')) el.remove();
     let first = null;
     for (const [k, message] of Object.entries(errors)) {
+      if (k === 'metadata' || k === 'custom_metadata') metaSet.open = true;
       const el = inputs[k] || title;
       markInvalid(el, message);
       first ||= el;
@@ -178,20 +190,24 @@ export function scheduleDialog({ api, sources, folders, initial = {}, onDone }) 
     } }, 'Supprimer…'));
   }
   const cancel = h('button', { type: 'button', class: 'btn', onclick: () => dialog.close('cancel') }, editable ? 'Annuler' : 'Fermer');
+  // Tout le formulaire tient dans le dialogue, sans barre de défilement : champs groupés par ligne, aides réunies
+  // en une ligne, métadonnées repliées (ouvertes si la planification en a).
+  const metaCount = () => metaRows.children.length;
+  const metaSet = h('details', { class: 'sch-meta-set', open: metaCount() > 0 },
+    h('summary', {}, 'Métadonnées du média (facultatif)'), metaRows,
+    editable ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => addMeta().querySelector('input').focus() }, '+ Ajouter une métadonnée') : null);
   const body = h('div', { class: 'sch-form' },
     !editable ? h('p', { class: 'help' }, 'Lecture seule : droit « Ingest : enregistrer » et droit de dépôt sur le dossier requis pour modifier.') : null,
     !usable.length && !x ? h('p', { class: 'field-error' }, 'Aucune source SRT où vous pouvez enregistrer.') : null,
-    fld('Titre', title, 'Titre du média enregistré (la date y est ajoutée).'), fld('Source', source),
-    h('div', { class: 'sch-when' }, fld('Date', date), fld('Début', start), fld('Fin', end, 'Fin avant le début : le lendemain.')),
-    h('div', { class: 'sch-when' }, fld('Marge avant (min)', pre), fld('Marge après (min)', post)),
-    fld('Répéter', repeat), days, untilField,
-    fld('Dossier du média', folder),
-    h('fieldset', { class: 'sch-meta-set' }, h('legend', {}, 'Métadonnées du média (facultatif)'), metaRows,
-      editable ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => addMeta().querySelector('input').focus() }, '+ Ajouter une métadonnée') : null),
-    h('p', { class: 'help' }, `Heures locales (${Intl.DateTimeFormat().resolvedOptions().timeZone}) ; une répétition garde la même heure locale, changement d’heure compris.`),
+    h('div', { class: 'sch-line sch-main' }, fld('Titre du média', title), fld('Source', source), fld('Dossier du média', folder)),
+    h('div', { class: 'sch-line' }, fld('Date', date), fld('Début', start), fld('Fin', end), fld('Marge avant (min)', pre), fld('Marge après (min)', post)),
+    h('div', { class: 'sch-line sch-repeat' }, fld('Répéter', repeat), days, untilField),
+    metaSet,
+    h('p', { class: 'help' }, `Heures locales (${Intl.DateTimeFormat().resolvedOptions().timeZone}) : une répétition garde la même heure, changement d’heure compris. Fin avant le début : le lendemain. La date est ajoutée au titre du média. Sur la timeline, glissez un bord du créneau pour le rallonger ou le raccourcir.`),
     msg);
   const dialog = openDialog({ title: x ? (editable ? 'Modifier la planification' : 'Planification') : 'Planifier un enregistrement',
     body, actions: [...extra, cancel, editable && (usable.length || x) ? save : null].filter(Boolean) });
+  dialog.classList.add('dialog-wide');
   (editable ? title : cancel).focus();
   return dialog;
 }
