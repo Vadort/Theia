@@ -365,6 +365,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
         folder ? folderPath(state.folders, folder.id).map((f) => h('li', {}, h('a', { href: `#/library?folder=${f.id}` }, f.name))) : null,
         h('li', {}, h('span', { 'aria-current': 'page' }, asset.title)))),
       pageHeader(asset.title, statusBadge(asset.status),
+        asset.location?.missing_since ? h('span', { class: 'badge badge-error', title: `Fichier absent de « ${asset.location.storage_name} » depuis le scan du ${formatDate(asset.location.missing_since)}` }, 'Haute résolution manquante') : null,
         h('p', { class: 'page-sub' }, [mediaTypeLabel(asset.mime_type), asset.duration_seconds ? formatDuration(asset.duration_seconds) : null,
           video.width ? `${video.width}×${video.height}` : null, formatBytes(asset.size_bytes)].filter(Boolean).join(' · '),
         !can(rights, 'edit') && !can(rights, 'delete') ? ' · lecture seule' : ''),

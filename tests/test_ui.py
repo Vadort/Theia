@@ -79,3 +79,11 @@ def test_static_files_are_packaged():
 def test_javascript_unit_tests():
     proc = subprocess.run(["node", "--test", str(ROOT / "tests" / "ui")], capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-2000:]
+
+
+def test_asset_header_flags_missing_high_resolution():
+    """Fichier source absent du stockage : badge rouge « Haute résolution manquante » à côté du statut, dans l'en-tête."""
+    code = (STATIC / "js" / "views" / "asset.js").read_text()
+    m = re.search(r"pageHeader\(asset\.title, statusBadge\(asset\.status\),\s*\n\s*(.+)\n", code)
+    assert m and "asset.location?.missing_since" in m.group(1)
+    assert "badge badge-error" in m.group(1) and "Haute résolution manquante" in m.group(1)
