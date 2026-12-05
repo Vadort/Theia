@@ -4,8 +4,8 @@
 #   scripts/swarm.sh label NŒUD [data] [app] [media] [ingest]   étiquettes de placement (mam.data / mam.app /
 #                                                mam.media : FFmpeg, plusieurs nœuds possibles / mam.ingest : un nœud media)
 #   scripts/swarm.sh unlabel NŒUD [data] [app] [media] retire des étiquettes de placement
-#   scripts/swarm.sh build [TAG]                   images runtime / media / mounter (+ push si MAM_REGISTRY, sinon
-#                                                  copie par SSH vers le worker de MAM_WORKERS)
+#   scripts/swarm.sh build [TAG]                   images runtime / media / mounter, et media-mxl si MXL_DOMAIN (+ push
+#                                                  si MAM_REGISTRY, sinon copie par SSH vers le worker de MAM_WORKERS)
 #   scripts/swarm.sh secrets [--from-env FICHIER]  secrets Swarm manquants (aléatoires, ou repris d'un .env Compose)
 #   scripts/swarm.sh tls CERT.pem CLE.pem          certificat HTTPS de production (secrets mam_tls_cert / mam_tls_key)
 #   scripts/swarm.sh deploy local|prod [--no-logs] [--no-monitoring]
@@ -23,6 +23,8 @@
 # deploy/swarm/<env>.override.env s'il existe (réglages du cluster écrits par scripts/install.sh --swarm) ;
 # réglages de l'application : deploy/swarm/mam.env ; TAG des images : MAM_TAG (défaut : commit git court).
 # Aucun secret n'est affiché ni passé en argument de commande (entrée standard de `docker secret create`, de ssh).
+# Ingest MXL : MXL_DOMAIN=CHEMIN (domaine de l'hôte, ex. /dev/shm/mxl) dans deploy/swarm/<env>.override.env ajoute
+# stack.mxl.yml (api et ingest sur le nœud app + ingest, qui doit être celui où s'exécute ce script).
 # Worker (deux nœuds) : MAM_WORKERS=USER@HÔTE dans deploy/swarm/<env>.override.env (écrit par scripts/install.sh
 # --swarm --worker) ; accès SSH par clé (BatchMode), Docker utilisable par cet utilisateur sur le worker.
 set -euo pipefail
@@ -92,6 +94,14 @@ images() {
   export MAM_IMAGE_RUNTIME=${MAM_IMAGE_RUNTIME:-${MAM_REGISTRY:-}mam-runtime:$MAM_TAG}
   export MAM_IMAGE_MEDIA=${MAM_IMAGE_MEDIA:-${MAM_REGISTRY:-}mam-media:$MAM_TAG}
   export MAM_IMAGE_MOUNTER=${MAM_IMAGE_MOUNTER:-${MAM_REGISTRY:-}mam-mounter:$MAM_TAG}
+  export MAM_IMAGE_MEDIA_MXL=${MAM_IMAGE_MEDIA_MXL:-${MAM_REGISTRY:-}mam-media-mxl:$MAM_TAG}
+}
+
+mxl_domain() {   # domaine MXL de l'hôte (vide : MXL désactivé), variable ou fichier de réglages du cluster
+  local d=${MXL_DOMAIN:-}
+  [ -n "$d" ] || d=$(grep -h '^MXL_DOMAIN=' "$SWARM_DIR"/*.override.env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '"' || true)
+  [ -z "$d" ] || [[ "$d" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "MXL_DOMAIN invalide : $d (chemin absolu attendu)"
+  printf '%s' "$d"
 }
 
 config_version() {   # empreinte des fichiers montés en configs Swarm (immuables : nouveau nom à chaque changement)
@@ -195,6 +205,32 @@ ensure_storage_roots() {
   log "OK dossier des montages $root présent sur chaque nœud"
 }
 
+# Domaine MXL : Swarm refuse une tâche dont la source d'un montage n'existe pas, et /dev/shm est vidé à chaque
+# démarrage du serveur. Le dossier est créé maintenant et une règle systemd-tmpfiles le recrée au démarrage, avant
+# Docker, au nom de root : sous /dev/shm, un dossier d'un utilisateur ordinaire est effacé par systemd-logind à la
+# fin de sa dernière session (RemoveIPC). Par l'utilisateur s'il le peut, sinon par Docker (conteneur éphémère).
+ensure_mxl_domain() {   # $1 : domaine
+  local dom=$1 dir=${MAM_TMPFILES_DIR:-/etc/tmpfiles.d}
+  local rule="d $dom 0755 root root -" mk dk
+  local roles; roles=$(self_role)
+  [[ ",$roles," == *,app,* && ",$roles," == *,ingest,* ]] \
+    || die "MXL : l'api et l'ingest doivent tourner sur le nœud où écrivent les applications MXL (mémoire partagée d'un seul serveur) : étiqueter ce nœud app et ingest (scripts/swarm.sh label NŒUD app ingest), ou retirer MXL_DOMAIN (scripts/install.sh --swarm --no-mxl)"
+  mk="test -d '$dom' || mkdir -p '$dom' 2>/dev/null"
+  dk="docker run --rm --user 0 --network none --entrypoint mkdir -v /:/host '$MAM_IMAGE_MOUNTER' -p '/host$dom'"
+  sh -c "$mk" || sh -c "$dk >/dev/null" || die "domaine MXL $dom impossible à créer"
+  if [ -d "$dir" ] || [ -n "${MAM_TMPFILES_DIR:-}" ]; then
+    if [ "$(cat "$dir/mam-mxl.conf" 2>/dev/null)" != "$rule" ]; then
+      { printf '%s\n' "$rule" >"$dir/mam-mxl.conf"; } 2>/dev/null \
+        || printf '%s\n' "$rule" | docker run --rm -i --user 0 --network none --entrypoint sh -v "$dir:/t" "$MAM_IMAGE_MOUNTER" \
+             -c 'cat > /t/mam-mxl.conf' \
+        || die "règle $dir/mam-mxl.conf impossible à écrire (sudo -E scripts/swarm.sh deploy …)"
+    fi
+    log "OK domaine MXL $dom (recréé à chaque démarrage : $dir/mam-mxl.conf)"
+  else
+    log "ATTENTION domaine MXL $dom : pas de systemd-tmpfiles ; le recréer après chaque redémarrage (mkdir -p $dom), sinon l'api et l'ingest ne démarrent pas"
+  fi
+}
+
 push_workers() {
   [ -z "${MAM_REGISTRY:-}" ] || return 0
   local w; for w in $(workers); do cmd_push_images "$w"; done
@@ -251,14 +287,17 @@ cmd_build() {
   docker build --target runtime -t "$MAM_IMAGE_RUNTIME" .
   docker build --target media -t "$MAM_IMAGE_MEDIA" .
   docker build --target mounter -t "$MAM_IMAGE_MOUNTER" .
+  # Ingest MXL : image avec le SDK MXL (20 à 40 min la première fois, cache partagé avec l'image Compose
+  # mam-ingest-mxl). Utilisée sur le nœud app + ingest seulement (ce nœud) : jamais copiée vers les workers.
+  local mxl=(); if [ -n "$(mxl_domain)" ]; then docker build --target media-mxl -t "$MAM_IMAGE_MEDIA_MXL" .; mxl=("$MAM_IMAGE_MEDIA_MXL"); fi
   if [ -n "${MAM_REGISTRY:-}" ]; then
-    for i in "$MAM_IMAGE_RUNTIME" "$MAM_IMAGE_MEDIA" "$MAM_IMAGE_MOUNTER"; do docker push "$i"; done
+    for i in "$MAM_IMAGE_RUNTIME" "$MAM_IMAGE_MEDIA" "$MAM_IMAGE_MOUNTER" "${mxl[@]}"; do docker push "$i"; done
   elif [ -n "$(workers)" ]; then
     push_workers
   else
     log "pas de MAM_REGISTRY : images locales (un seul nœud, ou MAM_WORKERS pour les copier sur le worker)"
   fi
-  log "OK images $MAM_IMAGE_RUNTIME $MAM_IMAGE_MEDIA $MAM_IMAGE_MOUNTER"
+  log "OK images $MAM_IMAGE_RUNTIME $MAM_IMAGE_MEDIA $MAM_IMAGE_MOUNTER ${mxl[*]}"
 }
 
 cmd_secrets() {
@@ -331,6 +370,7 @@ stack_files() {   # $1 : local | prod ; puis options
   [ $mon = 1 ] && files+=(-c "$SWARM_DIR/stack.monitoring.yml")
   files+=(-c "$SWARM_DIR/stack.$env.yml")
   [ $mon = 1 ] && files+=(-c "$SWARM_DIR/stack.$env.observability.yml")
+  [ -z "$(mxl_domain)" ] || files+=(-c "$SWARM_DIR/stack.mxl.yml")
   printf '%s\n' "${files[@]}"
 }
 
@@ -341,6 +381,7 @@ cmd_deploy() {
   mapfile -t files < <(stack_files "$env" "$@")
   push_workers                       # images du worker à jour (rien si déjà identiques)
   ensure_storage_roots
+  local dom; dom=$(mxl_domain); [ -z "$dom" ] || ensure_mxl_domain "$dom"
   # Lanceur FFmpeg passé en mode global (un par nœud media) : Swarm refuse de changer le mode d'un service existant.
   # L'ancien est retiré juste avant (jobs FFmpeg en cours interrompus puis repris par la file ; aucune donnée perdue).
   if [ "$(docker service inspect "${STACK}_ffmpeg-launcher" --format '{{if .Spec.Mode.Replicated}}r{{end}}' 2>/dev/null)" = r ]; then

@@ -100,6 +100,8 @@ def run(repo, *args, **env_extra):
            "MAM_INSTALL_SYSFS_PCI": str(tmp / "pci"), "MAM_INSTALL_OS_RELEASE": str(tmp / "os-release"),
            # MXL activé par défaut : domaine de test (jamais /dev/shm/mxl de la machine), espace disque suffisant.
            "MAM_INSTALL_MXL_DEFAULT": str(tmp / "shm" / "mxl"), "MXL_MIN_FREE_GB": "0", "MAM_DEPLOY_POLL": "0",
+           # Swarm + MXL : règle systemd-tmpfiles écrite ici, jamais dans /etc/tmpfiles.d de la machine de test.
+           "MAM_TMPFILES_DIR": str(tmp / "tmpfiles.d"),
            **env_extra}
     return subprocess.run(["bash", str(root / "scripts/install.sh"), *args], cwd=root, env=env,
                           capture_output=True, text=True, timeout=120)
@@ -1171,3 +1173,76 @@ def test_ffmpeg_max_accepts_twelve(repo, tmp_path):
     r = run(repo, "--no-start", "--ffmpeg-max", "12", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout + r.stderr
     assert env_of(repo[0])["FFMPEG_MAX_CONTAINERS"] == "12"
+
+
+# --- Ingest MXL sous Swarm ------------------------------------------------------------------------------------------
+
+def override_of(root):
+    return dict(l.split("=", 1) for l in (root / "deploy/swarm/local.override.env").read_text().splitlines()
+                if "=" in l and not l.startswith("#"))
+
+
+def test_swarm_mxl_enabled_by_default_on_a_single_node(repo, tmp_path):
+    """Un nœud : MXL activé comme en Compose (domaine par défaut), image media-mxl construite, surcouche
+    stack.mxl.yml déployée, domaine créé et recréé à chaque démarrage (règle systemd-tmpfiles au nom de root)."""
+    root, _, _, log = repo
+    (tmp_path / "tmpfiles.d").mkdir()
+    dom = tmp_path / "shm" / "mxl"
+    r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    ov = override_of(root)
+    assert ov["MXL_DOMAIN"] == str(dom) and ov["MAM_INSTALL_MXL"] == ""          # défaut, non figé
+    calls = log.read_text()
+    assert "build --target media-mxl -t mam-media-mxl:" in calls
+    assert "-c deploy/swarm/stack.mxl.yml" in calls
+    assert dom.is_dir()
+    assert (tmp_path / "tmpfiles.d" / "mam-mxl.conf").read_text() == f"d {dom} 0755 root root -\n"
+    assert "MXL oui" in r.stdout
+
+
+def test_swarm_no_mxl_is_remembered(repo, tmp_path):
+    root, _, _, log = repo
+    r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--no-mxl", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    ov = override_of(root)
+    assert "MXL_DOMAIN" not in ov and ov["MAM_INSTALL_MXL"] == "off"
+    assert "media-mxl" not in log.read_text() and "stack.mxl.yml" not in log.read_text()
+    log.write_text("")
+    r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--storage-root", str(tmp_path / "st"))   # relance : mémorisé
+    assert r.returncode == 0 and "MXL_DOMAIN" not in override_of(root) and "stack.mxl.yml" not in log.read_text()
+
+
+def test_swarm_mxl_choice_taken_from_compose_env_when_migrating(repo, tmp_path):
+    """Migration depuis Compose : un domaine MXL choisi dans le .env Compose est repris par la pile Swarm."""
+    root, _, _, _ = repo
+    dom = tmp_path / "autre-mxl"
+    (root / ".env").write_text(f"MAM_INSTALL_MXL={dom}\n")
+    r = run_swarm(repo, tmp_path, "--swarm", "--yes", "--no-start", "--no-build", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert override_of(root)["MXL_DOMAIN"] == str(dom)
+
+
+def test_swarm_mxl_not_with_ingest_on_a_worker(repo, tmp_path):
+    """MXL = mémoire partagée d'un serveur : avec l'ingest sur un worker (api sur le manager), MXL n'est pas activé ;
+    demandé explicitement, l'installation est refusée."""
+    root, _, _, log = repo
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--no-start", "--no-build",
+                  "--storage-root", "/srv/mam/storages", **worker_env(tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "MXL_DOMAIN" not in override_of(root) and "MXL non activé : ingest sur un worker" in r.stdout
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--no-start", "--no-build",
+                  "--mxl-domain", "/dev/shm/mxl", "--storage-root", "/srv/mam/storages", **worker_env(tmp_path))
+    assert r.returncode != 0 and "--mxl-domain : MXL partage la mémoire d'un seul serveur" in r.stdout + r.stderr
+
+
+def test_swarm_deploy_refuses_mxl_when_this_node_is_not_app_and_ingest(repo, tmp_path):
+    """swarm.sh deploy avec MXL_DOMAIN alors que ce nœud ne porte pas app et ingest : refus explicite (l'api et
+    l'ingest ne verraient pas le même domaine)."""
+    root, bin_dir, _, log = repo
+    (root / "deploy/swarm/mam.env").write_text("")
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_STATE": str(tmp_path / "state"),
+           "MAM_TAG": "t", "MXL_DOMAIN": str(tmp_path / "shm" / "mxl"), "MAM_TMPFILES_DIR": str(tmp_path / "tmpfiles.d"),
+           "FAKE_SELF_LABELS": '{"mam.data":"true","mam.app":"true"}', "MAM_STORAGE_ROOT": str(tmp_path / "st")}
+    r = subprocess.run(["bash", "scripts/swarm.sh", "deploy", "local"], cwd=root, env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and "étiqueter ce nœud app et ingest" in r.stderr
+    assert "stack deploy" not in log.read_text()

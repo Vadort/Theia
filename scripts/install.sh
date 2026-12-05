@@ -42,8 +42,9 @@
 #   --mxl-domain CHEMIN      ingest MXL (Media eXchange Layer, mémoire partagée) : domaine MXL de l'hôte. ACTIVÉ PAR
 #                            DÉFAUT avec /dev/shm/mxl ; construit l'image d'ingest avec le SDK MXL (20 à 40 min la
 #                            première fois, MXL_MIN_FREE_GB Go libres requis, 10 par défaut ; sinon MXL n'est pas
-#                            activé pour cette exécution, sans être mémorisé)
-#   --no-mxl                 désactive l'ingest MXL (choix mémorisé)
+#                            activé pour cette exécution, sans être mémorisé). Compose et --swarm ; en Swarm, api et
+#                            ingest sur le même nœud (pas avec l'ingest sur un --worker)
+#   --no-mxl                désactive l'ingest MXL (choix mémorisé)
 #   --with-logs, --with-monitoring, --with-swagger, --with-gpu
 #                            réactivent un composant désactivé lors d'une exécution précédente
 #   --swarm                  cluster Docker Swarm détecté (nœud manager) : installe Theia en mode Swarm, avec réplicas
@@ -837,6 +838,26 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     if [ -n "$pub" ]; then sed -i "s|^INGEST_PUBLIC_HOST=$|INGEST_PUBLIC_HOST=$pub|" deploy/swarm/mam.env
       ok "ingest SRT : adresse annoncée aux émetteurs $pub (worker)"; fi
   fi
+  # Ingest MXL, comme en Compose : option > choix mémorisé (réglages du cluster, sinon .env d'une installation Compose
+  # migrée) > défaut : activé avec /dev/shm/mxl. MXL = mémoire partagée d'UN serveur : l'api et l'ingest doivent
+  # tourner sur ce nœud (app et ingest) ; avec l'ingest sur un worker, MXL n'est pas activé (refusé si demandé).
+  local mxl_mem mxl_dom mxl_skip="" mxl_min=${MXL_MIN_FREE_GB:-10} slabels
+  [[ "$mxl_min" =~ ^[0-9]+$ ]] || die "MXL_MIN_FREE_GB : nombre de Go attendu."
+  mxl_mem=$(grep -h '^MAM_INSTALL_MXL=' "$env_file" 2>/dev/null | tail -n1 | cut -d= -f2- || true)
+  [ -n "$mxl_mem" ] || mxl_mem=$(env_get MAM_INSTALL_MXL)
+  mxl_dom=${MXL_OPT:-${mxl_mem:-${MAM_INSTALL_MXL_DEFAULT:-/dev/shm/mxl}}}
+  slabels=$(docker node inspect self --format '{{json .Spec.Labels}}' 2>/dev/null || echo '{}')
+  # Workers : l'ingest est toujours sur le premier (voir plus haut) ; sinon, d'après les étiquettes de ce nœud.
+  if [ "$mxl_dom" != off ] && { [ -n "$wlist" ] || { [[ "$slabels" == *'"mam.'* ]] \
+     && ! { [[ "$slabels" == *'"mam.app":"true"'* ]] && [[ "$slabels" == *'"mam.ingest":"true"'* ]]; }; }; }; then
+    [ -z "$MXL_OPT" ] || die "--mxl-domain : MXL partage la mémoire d'un seul serveur ; l'ingest est sur un worker, l'api sur ce nœud. Installer MXL sur un seul nœud, ou --no-mxl."
+    mxl_skip="ingest sur un worker (MXL : api et ingest sur le même serveur)"; mxl_dom=off
+  fi
+  if [ "$mxl_dom" != off ] && [ "${FREE_GB:-0}" -lt "$mxl_min" ] && ! docker image inspect mam-ingest-mxl:latest >/dev/null 2>&1 \
+     && [ -z "$(docker images -q mam-media-mxl 2>/dev/null)" ]; then
+    mxl_skip="${FREE_GB:-?} Go libres sous $DOCKER_ROOT, $mxl_min Go nécessaires pour construire l'image MXL"; mxl_dom=off
+  fi
+  [ "$mxl_dom" = off ] || [[ "$mxl_dom" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "MAM_INSTALL_MXL invalide : chemin absolu attendu."
   # Réglages du cluster : réplicas, capacité, port (lus par scripts/swarm.sh après local.env).
   local workers=${API_WORKERS_OPT:-2} amem
   amem=${API_MEMORY_OPT:-$(( workers * 512 > 1024 ? workers * 512 : 1024 ))m}
@@ -866,6 +887,9 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     if [ -n "$PG_MEMORY_OPT" ]; then local pm; pm=$(size_mb "$PG_MEMORY_OPT")
       echo "POSTGRES_MEMORY=${pm}m"; echo "POSTGRES_SHARED_BUFFERS=$((pm / 4))MB"; echo "POSTGRES_EFFECTIVE_CACHE_SIZE=$((pm * 3 / 4))MB"; fi
     [ -z "$MINIO_MEMORY_OPT" ] || echo "MINIO_MEMORY=${MINIO_MEMORY_OPT,,}"
+    # Choix MXL mémorisé (--no-mxl : off ; --mxl-domain : chemin ; vide : défaut) ; domaine actif lu par swarm.sh.
+    echo "MAM_INSTALL_MXL=${MXL_OPT:-$mxl_mem}"
+    [ "$mxl_dom" = off ] || echo "MXL_DOMAIN=$mxl_dom"
   } > "$env_file"
   ok "réglages du cluster : $env_file (API ${REPLICAS_OPT:-2} réplica(s) × $workers processus, workers ${WORKER_REPLICAS_OPT:-1}, FFmpeg ≤ ${FFMPEG_MAX:-4})"
   # Connexions PostgreSQL au pire (chaque processus à DB_POOL_SIZE + DB_MAX_OVERFLOW) face à max_connections.
@@ -876,7 +900,11 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   if [ $(( procs * pp )) -gt "$maxc" ]; then
     warn "PostgreSQL : jusqu'à $(( procs * pp )) connexions en pointe ($procs processus × $pp) pour max_connections=$maxc. Augmenter POSTGRES_MAX_CONNECTIONS ou réduire DB_MAX_OVERFLOW dans deploy/swarm/mam.env (docs/configuration.md)."
   fi
-  [ "$MXL_OPT" = off ] || info "ingest MXL : non pris en charge par la pile Swarm (l'ingest SRT l'est) ; MXL : installation Compose."
+  if [ -n "$mxl_skip" ]; then warn "MXL non activé : $mxl_skip."
+  elif [ "$mxl_dom" = off ]; then ok "MXL non (--no-mxl)"
+  else ok "MXL oui (domaine $mxl_dom, api et ingest sur ce nœud ; première construction de l'image : 20 à 40 min)"
+    info "MXL : fichiers du domaine lisibles par l'utilisateur 10001 (droits, groupe ou umask de l'application qui écrit les flux) ; encodage à la réception : INGEST_CPUS 4 par défaut."
+  fi
   if [ "$BUILD" = 1 ]; then step "Images (scripts/swarm.sh build)"; "$sw" build || die "construction des images en échec"; fi
   step "Secrets Swarm"
   # Installation Compose antérieure : mêmes secrets que ses données (volumes mam_* repris tels quels).

@@ -18,7 +18,7 @@ d'exploitation `scripts/swarm.sh`.
 | HTTPS (Traefik, `stack.prod.yml`) | rendu validé ; certificat réel non testé | dépend de votre DNS et de votre certificat |
 | Plus de trois nœuds, registre d'images | **non testé** | procédure standard Docker, chapitre 4 ; le script accepte 4 workers |
 | Annuaire AD/LDAP (secret `mam_secret_key`) | rendu validé ; synchronisation testée hors Swarm | OpenLDAP réel en LDAPS/StartTLS (`tests/test_ldap_real.py`, e2e) ; sous Swarm, seule la lecture du secret par fichier est testée |
-| Ingest MXL | **non pris en charge** par les piles Swarm | voir chapitre 10 |
+| Ingest MXL (`stack.mxl.yml`) | rendu validé par Docker ; installation et refus testés (`tests/test_install_script.py`, faux Docker) ; **réception d'un flux MXL réel sous Swarm non testée** | un nœud portant app et ingest (nœud unique) ; voir chapitre 10 |
 
 ## 1. Architecture
 
@@ -84,6 +84,7 @@ deploy/swarm/
   stack.monitoring.yml         Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter (global), exporters
   stack.local*.yml             ports publiés directement (8000, 3000), sans TLS
   stack.prod*.yml              Traefik (80 → 443), overlay chiffré, hôtes MAM_HOST / GRAFANA_HOST
+  stack.mxl.yml                ingest MXL (si MXL_DOMAIN) : image media-mxl, domaine monté sur /mxl, api + ingest sur un même nœud
   node/storage-mounter.yml     montage SMB/NFS (Compose, un par nœud : CAP_SYS_ADMIN refusé aux services Swarm)
   mam.env.example, local.env, production.env.example
 ```
@@ -325,6 +326,9 @@ générés : `secrets --from-env` permet de les fournir depuis un fichier sûr ;
    supervision.
 5. Retour arrière : `scripts/swarm.sh rm`, puis `docker compose up -d` (mêmes volumes) ; `docker swarm leave --force`.
 
+Ingest MXL : `scripts/install.sh --swarm` reprend le choix MXL du `.env` Compose (`MAM_INSTALL_MXL` ; domaine par
+défaut `/dev/shm/mxl`) sur un nœud unique ; les sources MXL enregistrées en base restent utilisables (chapitre 10).
+
 ## 7. Mises à jour et retour arrière
 
 ```bash
@@ -422,10 +426,23 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
   (connexion des comptes de l'annuaire) et `mam_indexer` (synchronisation, une seule à la fois quel que soit le
   nombre de réplicas : verrou Redis) doivent joindre les contrôleurs de domaine en **636/tcp (LDAPS)** ou
   **389/tcp (StartTLS)** depuis le nœud app (le manager quand il y a des workers).
-- **Ingest MXL** : non couvert par les piles Swarm (le service `ingest` y utilise l'image `media`, sans SDK MXL ni
-  domaine). MXL partage des flux en mémoire sur **un** serveur ; sous Swarm, il faudrait construire l'image
-  `media-mxl`, monter le domaine du nœud média sur `/mxl` et y contraindre l'ingest. Installation actuelle :
-  Compose (`scripts/install.sh`, MXL activé par défaut). Le protocole est affiché « indisponible » sans SDK.
+- **Ingest MXL** (`deploy/swarm/stack.mxl.yml`, ajouté par `scripts/swarm.sh` quand `MXL_DOMAIN` est renseigné dans
+  `deploy/swarm/<env>.override.env`) : comme en Compose, **activé par défaut** par `scripts/install.sh --swarm`
+  (domaine `/dev/shm/mxl` ; `--mxl-domain CHEMIN`, `--no-mxl`, choix mémorisé dans l'override ; une installation
+  Compose migrée garde son choix). `scripts/swarm.sh build` construit alors l'image `mam-media-mxl:<tag>` (SDK MXL,
+  20 à 40 min la première fois, cache partagé avec l'image Compose `mam-ingest-mxl`). L'ingest prend cette image,
+  l'api et l'ingest montent le domaine **en lecture seule** sur `/mxl` (`MXL_DOMAINS=/mxl`), ingest limité à
+  `INGEST_CPUS` 4 / `INGEST_MEMORY` 2 Go par défaut (encodage d'un flux non compressé).
+  - **Un seul serveur** : MXL partage les flux en mémoire ; l'api (découverte, aperçu) et l'ingest (enregistrement)
+    doivent tourner sur le nœud où écrivent les applications MXL. Ils sont contraints à un nœud **app et ingest**,
+    et `swarm.sh deploy` refuse si le nœud courant ne porte pas ces deux étiquettes. Avec `--worker` (ingest sur un
+    worker), MXL n'est pas activé ; `--mxl-domain` avec `--worker` est refusé.
+  - **Domaine après un redémarrage** : Swarm refuse de démarrer une tâche dont la source d'un montage n'existe pas,
+    et `/dev/shm` est vidé à chaque démarrage. Au déploiement, `swarm.sh` crée le dossier et écrit la règle
+    `/etc/tmpfiles.d/mam-mxl.conf` (`d /dev/shm/mxl 0755 root root -`) : systemd le recrée au démarrage, avant Docker,
+    au nom de root (un dossier d'utilisateur sous `/dev/shm` serait effacé par `RemoveIPC`). Sans systemd-tmpfiles :
+    avertissement, recréer le dossier à la main après chaque redémarrage, sinon l'api et l'ingest ne démarrent pas.
+  - Fichiers du domaine lisibles par l'utilisateur 10001, comme en Compose (docs/ingest.md, « MXL »).
 - **Routage** : local, maillage de routage Swarm (port publié sur tous les nœuds) ; production, **Traefik** (seul
   point d'entrée, HTTP → HTTPS, TLS ≥ 1.2, délais de 1 h pour les dépôts volumineux, en-têtes transmis à l'API
   `--proxy-headers`). Let's Encrypt n'est pas configuré : certificat fourni (`scripts/swarm.sh tls`).

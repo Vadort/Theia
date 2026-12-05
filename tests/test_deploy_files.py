@@ -50,7 +50,7 @@ def all_declared(kind: str) -> dict:
 # --- Swarm ------------------------------------------------------------------------------------------------
 
 def test_no_compose_only_keys_and_images_pinned():
-    for name in STACK_FILES:
+    for name in [*STACK_FILES, "stack.mxl.yml"]:
         for svc, spec in (load(name).get("services") or {}).items():
             for key in ("build", "depends_on", "container_name", "privileged", "cap_add", "security_opt", "devices",
                         "mem_limit", "cpus", "restart", "pid", "group_add"):
@@ -222,6 +222,39 @@ def test_stack_renders_with_docker(tmp_path):
         if "absent (copier" in r.stderr or "Cannot connect to the Docker daemon" in r.stderr:
             pytest.skip("mam.env / production.env non créés")
         assert r.returncode == 0, r.stderr
+
+
+def test_mxl_overlay_puts_api_and_ingest_on_the_same_node_with_the_domain_read_only():
+    """Ingest MXL sous Swarm (stack.mxl.yml, ajouté si MXL_DOMAIN) : image media-mxl pour l'ingest, domaine de l'hôte
+    monté en lecture seule sur /mxl dans l'api et l'ingest, tous deux sur un nœud app + ingest (mémoire partagée d'un
+    seul serveur ; les contraintes s'ajoutent à celles de stack.yml)."""
+    mxl = load("stack.mxl.yml")["services"]
+    assert set(mxl) == {"api", "ingest"}
+    assert mxl["ingest"]["image"].startswith("${MAM_IMAGE_MEDIA_MXL")
+    base = load("stack.yml")["services"]
+    for svc in ("api", "ingest"):
+        assert mxl[svc]["environment"]["MXL_DOMAINS"] == "/mxl"
+        (vol,) = mxl[svc]["volumes"]
+        assert vol["type"] == "bind" and vol["target"] == "/mxl" and vol["read_only"] is True
+        assert vol["source"].startswith("${MXL_DOMAIN")
+        constraints = base[svc]["deploy"]["placement"]["constraints"] + mxl[svc]["deploy"]["placement"]["constraints"]
+        assert set(constraints) == {"node.labels.mam.app == true", "node.labels.mam.ingest == true"}, svc
+    script = (ROOT / "scripts/swarm.sh").read_text()
+    assert "--target media-mxl" in script and 'files+=(-c "$SWARM_DIR/stack.mxl.yml")' in script
+    assert "mam-mxl.conf" in script                                     # domaine recréé à chaque démarrage
+
+
+@pytest.mark.skipif(not shutil.which("docker"), reason="CLI docker absente (rendu vérifié sur l'hôte Docker)")
+def test_stack_renders_with_mxl(tmp_path):
+    r = subprocess.run(["bash", str(ROOT / "scripts/swarm.sh"), "render", "local"], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "MAM_TAG": "test", "HOME": str(tmp_path), "MXL_DOMAIN": "/dev/shm/mxl"})
+    if "absent (copier" in r.stderr or "Cannot connect to the Docker daemon" in r.stderr:
+        pytest.skip("mam.env non créé")
+    assert r.returncode == 0, r.stderr
+    services = yaml.safe_load(r.stdout)["services"]
+    assert services["ingest"]["image"] == "mam-media-mxl:test"
+    for svc in ("api", "ingest"):
+        assert any(v.get("source") == "/dev/shm/mxl" and v["target"] == "/mxl" for v in services[svc]["volumes"]), svc
 
 
 # --- Compose (développement local) --------------------------------------------------------------------------
