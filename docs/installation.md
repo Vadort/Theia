@@ -134,7 +134,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--no-swagger` | Swagger **activé** | sans `/docs` ni `/openapi.json` (`API_DOCS_ENABLED=false`) |
 | `--ffmpeg-cpus N\|auto` | `auto` (mémorisé) | CPU par conteneur FFmpeg (`FFMPEG_CONTAINER_CPUS`), 0.5 à 16 par pas de 0,5. `auto` : CPU du serveur ÷ places (`--ffmpeg-max`), par pas de 0,5, entre 1 et 8 — toutes les places restent utilisables et chaque transcodage ou contrôle PAD va plus vite (6 vCPU, 4 places : 1,5). Une valeur plus grande réduit les places (avertissement) |
 | `--no-gpu` | détection **activée** | ni détection ni configuration NVIDIA ; transcodage et contrôle PAD sur CPU (`FFMPEG_NVENC=off`, `FFMPEG_OPENCL=off`) |
-| `--mxl-domain CHEMIN` | MXL **activé**, `/dev/shm/mxl` | domaine MXL de l'hôte (`MXL_DOMAIN`), ajoute `docker-compose.mxl.yml` et l'image d'ingest MXL (§ 10 bis) ; avec `--swarm` : `deploy/swarm/stack.mxl.yml` et l'image `mam-media-mxl`, sur un nœud unique (refusé avec `--worker` ; docs/deployment.md, chapitre 10) |
+| `--mxl-domain CHEMIN` | MXL **activé**, `/dev/shm/mxl` | domaine MXL de l'hôte (`MXL_DOMAIN`), ajoute `docker-compose.mxl.yml` et l'image d'ingest MXL (§ 10 bis) ; avec `--swarm` : `deploy/swarm/stack.mxl.yml` et l'image `mam-media-mxl`, domaine du nœud de l'ingest (premier `--worker` s'il y en a ; docs/deployment.md, chapitre 10) |
 | `--no-mxl` | — | sans ingest MXL (image d'ingest standard) |
 | `--with-logs` / `--with-monitoring` / `--with-swagger` / `--with-gpu` | — | réactivent un composant désactivé auparavant |
 | `--logs-retention JOURS` | `7` | logs dans Grafana / Loki (`LOGS_RETENTION_DAYS`) |

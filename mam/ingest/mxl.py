@@ -157,6 +157,12 @@ def read_flow(domain: str, entry: str) -> FlowInfo | None:
 
 def discover(domain: str) -> dict:
     """Flux d'un domaine autorisé : {path, readable, error, flows: [FlowInfo…]} (flux actifs d'abord)."""
+    if catalog_mode():
+        return _catalog_discover(domain)
+    return _local_discover(domain)
+
+
+def _local_discover(domain: str) -> dict:
     out = {"path": domain, "readable": False, "error": None, "flows": []}
     try:
         entries = sorted(os.listdir(domain))
@@ -336,7 +342,14 @@ def mount_deleted(path: str, mountinfo: str = "/proc/self/mountinfo") -> bool:
 
 
 def root_state(path: str | None) -> tuple[str, str | None]:
-    """ok | absent | deleted | unreadable | not_configured, et l'explication."""
+    """ok | absent | deleted | unreadable | not_configured | unavailable (catalogue de l'ingest absent ou périmé),
+    et l'explication."""
+    if path and catalog_mode():
+        return _catalog_root_state()
+    return _local_root_state(path)
+
+
+def _local_root_state(path: str | None) -> tuple[str, str | None]:
     if not path:
         return "not_configured", "MXL non configuré sur ce serveur (MXL_DOMAINS vide)"
     if mount_deleted(path):
@@ -350,6 +363,22 @@ def root_state(path: str | None) -> tuple[str, str | None]:
 
 def domain_path(rel: str) -> str:
     """Chemin d'un domaine (« » = la racine) ; lève ValueError (message affichable) s'il est invalide ou absent."""
+    if catalog_mode():
+        return _catalog_domain_path(rel)
+    return _local_domain_path(rel)
+
+
+def _check_rel(rel: str) -> str:
+    rel = (rel or "").strip().strip("/")
+    if rel and (not REL_RE.match(rel) or ".." in rel.split("/")):
+        raise ValueError("chemin relatif à la racine attendu : 1 ou 2 niveaux, lettres sans accent, chiffres, . _ - "
+                         "(ex. domain_1)")
+    if rel.endswith(FLOW_SUFFIX):
+        raise ValueError("c'est un flux, pas un domaine")
+    return rel
+
+
+def _local_domain_path(rel: str) -> str:
     base = root()
     if not base:
         raise ValueError("MXL non configuré sur ce serveur")
@@ -391,6 +420,13 @@ def list_domains() -> list[dict]:
     """Domaines sous la racine : la racine elle-même si elle contient des flux ou un domain_def.json, puis les
     sous-dossiers (2 niveaux au plus) qui en contiennent. {domain (relatif), path, id, label, description, flows,
     active_flows}."""
+    if catalog_mode():
+        snap, _ = catalog()
+        return list((snap or {}).get("domains") or []) if snap and snap.get("root_state") == "ok" else []
+    return _local_list_domains()
+
+
+def _local_list_domains() -> list[dict]:
     base = root()
     if not base or root_state(base)[0] != "ok":
         return []
@@ -489,6 +525,98 @@ def measure(prev: dict | None, head: int | None, at: float, size: int | None, hi
             out["bytes_per_second"] = round(rate * size)
             out["history"] = (history + [[round(at, 1), out["bytes_per_second"]]])[-24:]
     return out
+
+
+# --- Catalogue publié par le service d'ingest (api sur un autre nœud, Swarm) ----------------------------------------
+# MXL est une mémoire partagée d'UN serveur : sous Swarm, l'ingest tourne sur le nœud des applications MXL (worker),
+# l'api ailleurs, sans accès au domaine. L'ingest publie alors toutes les CATALOG_INTERVAL s l'état de la racine, les
+# domaines et leurs flux (CATALOG_KEY) ; l'api (MXL_CATALOG=1) les lit au lieu du disque. Un catalogue absent ou plus
+# vieux que CATALOG_MAX_AGE s n'est jamais présenté comme à jour : racine « unavailable », aucun flux proposé.
+# Limite : seuls les domaines listés (avec des flux ou un domain_def.json) et la racine sont sélectionnables.
+CATALOG_KEY = "mam:ingest:mxl:catalog"
+CATALOG_INTERVAL = 3.0
+CATALOG_MAX_AGE = 20.0
+CATALOG_MAX_DOMAINS = 32
+_CATALOG_CACHE: list = []                   # [instant, (catalogue, âge)] : relu au plus une fois par seconde
+_REDIS: list = []
+
+
+def catalog_mode() -> bool:
+    return bool(get_settings().mxl_catalog)
+
+
+def build_catalog() -> dict:
+    """Instantané publié par l'ingest : racine, domaines (comme list_domains) et flux de chacun (comme discover)."""
+    base = root()
+    state, msg = _local_root_state(base)
+    domains = _local_list_domains() if state == "ok" else []
+    paths = list(dict.fromkeys([base] + [d["path"] for d in domains]))[:CATALOG_MAX_DOMAINS + 1] if state == "ok" else []
+    return {"ts": time.time(), "root": base, "root_state": state, "root_message": msg,
+            "domains": domains[:CATALOG_MAX_DOMAINS], "discover": {p: _local_discover(p) for p in paths}}
+
+
+def _redis():
+    if not _REDIS:
+        import redis
+        _REDIS.append(redis.Redis.from_url(get_settings().redis_url, decode_responses=True,
+                                           socket_connect_timeout=2, socket_timeout=2))
+    return _REDIS[0]
+
+
+def catalog(now: float | None = None) -> tuple[dict | None, str | None]:
+    """(catalogue à jour, None) ou (None, raison) : absent, périmé ou Redis injoignable."""
+    mono = time.monotonic()
+    if _CATALOG_CACHE and mono - _CATALOG_CACHE[0] < 1.0:
+        return _CATALOG_CACHE[1]
+    try:
+        raw = _redis().get(CATALOG_KEY)
+        snap = json.loads(raw) if raw else None
+    except Exception:                           # redis.RedisError, JSON invalide
+        result = (None, "catalogue MXL illisible : file de tâches (Redis) injoignable")
+    else:
+        age = (now or time.time()) - float((snap or {}).get("ts") or 0)
+        if not snap:
+            result = (None, "service d'ingest MXL hors ligne : aucun catalogue des domaines publié")
+        elif age > CATALOG_MAX_AGE:
+            result = (None, f"service d'ingest MXL hors ligne : catalogue des domaines non mis à jour depuis {int(age)} s")
+        else:
+            result = (snap, None)
+    _CATALOG_CACHE[:] = [mono, result]
+    return result
+
+
+def _catalog_root_state() -> tuple[str, str | None]:
+    snap, why = catalog()
+    if snap is None:
+        return "unavailable", why
+    return snap.get("root_state") or "unavailable", snap.get("root_message")
+
+
+def _catalog_domain_path(rel: str) -> str:
+    base = root()
+    if not base:
+        raise ValueError("MXL non configuré sur ce serveur")
+    rel = _check_rel(rel)
+    snap, why = catalog()
+    if snap is None:
+        raise ValueError(why)
+    if snap.get("root_state") != "ok":
+        raise ValueError(snap.get("root_message") or "racine des domaines MXL indisponible")
+    path = os.path.join(base, rel) if rel else base          # même forme que _local_list_domains
+    if path not in (snap.get("discover") or {}):
+        raise ValueError(f"domaine « {rel or '(racine)'} » introuvable sous la racine MXL (domaines publiés par le "
+                         "service d'ingest : ceux qui contiennent des flux ou un domain_def.json)")
+    return path
+
+
+def _catalog_discover(path: str) -> dict:
+    snap, why = catalog()
+    if snap is None:
+        return {"path": path, "readable": False, "error": why, "flows": []}
+    found = (snap.get("discover") or {}).get(path)
+    if found is None:
+        return {"path": path, "readable": False, "error": "domaine non publié par le service d'ingest MXL", "flows": []}
+    return found
 
 
 # --- Lecture vidéo en direct d'un flux (aperçu, sans enregistrement) ----------------------------------------------

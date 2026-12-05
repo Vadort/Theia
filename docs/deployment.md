@@ -18,7 +18,7 @@ d'exploitation `scripts/swarm.sh`.
 | HTTPS (Traefik, `stack.prod.yml`) | rendu validé ; certificat réel non testé | dépend de votre DNS et de votre certificat |
 | Plus de trois nœuds, registre d'images | **non testé** | procédure standard Docker, chapitre 4 ; le script accepte 4 workers |
 | Annuaire AD/LDAP (secret `mam_secret_key`) | rendu validé ; synchronisation testée hors Swarm | OpenLDAP réel en LDAPS/StartTLS (`tests/test_ldap_real.py`, e2e) ; sous Swarm, seule la lecture du secret par fichier est testée |
-| Ingest MXL (`stack.mxl.yml`) | rendu validé par Docker ; installation et refus testés (`tests/test_install_script.py`, faux Docker) ; **réception d'un flux MXL réel sous Swarm non testée** | un nœud portant app et ingest (nœud unique) ; voir chapitre 10 |
+| Ingest MXL (`stack.mxl.yml`) | rendu validé par Docker ; installation testée avec faux Docker (nœud unique et worker d'ingest, `tests/test_install_script.py`) ; catalogue publié par l'ingest et lu par l'api testé (`tests/test_mxl_catalog.py`) ; **réception d'un flux MXL réel sous Swarm non testée** | ingest MXL sur le nœud de l'ingest (premier worker ou nœud unique) ; voir chapitre 10 |
 
 ## 1. Architecture
 
@@ -84,7 +84,7 @@ deploy/swarm/
   stack.monitoring.yml         Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter (global), exporters
   stack.local*.yml             ports publiés directement (8000, 3000), sans TLS
   stack.prod*.yml              Traefik (80 → 443), overlay chiffré, hôtes MAM_HOST / GRAFANA_HOST
-  stack.mxl.yml                ingest MXL (si MXL_DOMAIN) : image media-mxl, domaine monté sur /mxl, api + ingest sur un même nœud
+  stack.mxl.yml                ingest MXL (si MXL_DOMAIN) : image media-mxl, domaine du nœud de l'ingest sur /mxl ; api : catalogue
   node/storage-mounter.yml     montage SMB/NFS (Compose, un par nœud : CAP_SYS_ADMIN refusé aux services Swarm)
   mam.env.example, local.env, production.env.example
 ```
@@ -327,7 +327,8 @@ générés : `secrets --from-env` permet de les fournir depuis un fichier sûr ;
 5. Retour arrière : `scripts/swarm.sh rm`, puis `docker compose up -d` (mêmes volumes) ; `docker swarm leave --force`.
 
 Ingest MXL : `scripts/install.sh --swarm` reprend le choix MXL du `.env` Compose (`MAM_INSTALL_MXL` ; domaine par
-défaut `/dev/shm/mxl`) sur un nœud unique ; les sources MXL enregistrées en base restent utilisables (chapitre 10).
+défaut `/dev/shm/mxl`) ; avec `--worker`, l'ingest MXL passe sur le premier worker, où doivent alors tourner les
+applications MXL. Les sources MXL enregistrées en base restent utilisables (chapitre 10).
 
 ## 7. Mises à jour et retour arrière
 
@@ -430,18 +431,23 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
   `deploy/swarm/<env>.override.env`) : comme en Compose, **activé par défaut** par `scripts/install.sh --swarm`
   (domaine `/dev/shm/mxl` ; `--mxl-domain CHEMIN`, `--no-mxl`, choix mémorisé dans l'override ; une installation
   Compose migrée garde son choix). `scripts/swarm.sh build` construit alors l'image `mam-media-mxl:<tag>` (SDK MXL,
-  20 à 40 min la première fois, cache partagé avec l'image Compose `mam-ingest-mxl`). L'ingest prend cette image,
-  l'api et l'ingest montent le domaine **en lecture seule** sur `/mxl` (`MXL_DOMAINS=/mxl`), ingest limité à
-  `INGEST_CPUS` 4 / `INGEST_MEMORY` 2 Go par défaut (encodage d'un flux non compressé).
-  - **Un seul serveur** : MXL partage les flux en mémoire ; l'api (découverte, aperçu) et l'ingest (enregistrement)
-    doivent tourner sur le nœud où écrivent les applications MXL. Ils sont contraints à un nœud **app et ingest**,
-    et `swarm.sh deploy` refuse si le nœud courant ne porte pas ces deux étiquettes. Avec `--worker` (ingest sur un
-    worker), MXL n'est pas activé ; `--mxl-domain` avec `--worker` est refusé.
+  20 à 40 min la première fois, cache partagé avec l'image Compose `mam-ingest-mxl`), copiée sur le seul worker de
+  l'ingest. L'ingest prend cette image et monte le domaine **de son nœud** en lecture seule sur `/mxl`
+  (`INGEST_CPUS` 4 / `INGEST_MEMORY` 2 Go par défaut : encodage d'un flux non compressé).
+  - **Nœud de l'ingest** : MXL partage les flux en mémoire d'un seul serveur ; les applications MXL doivent tourner
+    sur le nœud étiqueté `ingest` (nœud unique, ou **premier worker** avec `--worker`).
+  - **L'api n'a pas besoin du domaine** : elle peut être sur un autre nœud (le manager). Le service d'ingest publie
+    toutes les 3 s dans Redis le **catalogue** des domaines et des flux (`mam:ingest:mxl:catalog`) ; l'api
+    (`MXL_CATALOG=1`, `MXL_DOMAINS=/mxl`) le lit au lieu du disque. Catalogue absent ou de plus de 20 s : page MXL
+    « racine indisponible — service d'ingest MXL hors ligne », aucun flux proposé (jamais une liste périmée
+    présentée comme à jour). Limite : seuls la racine et les domaines contenant des flux ou un `domain_def.json` sont
+    sélectionnables (un dossier vide n'est pas publié).
   - **Domaine après un redémarrage** : Swarm refuse de démarrer une tâche dont la source d'un montage n'existe pas,
-    et `/dev/shm` est vidé à chaque démarrage. Au déploiement, `swarm.sh` crée le dossier et écrit la règle
-    `/etc/tmpfiles.d/mam-mxl.conf` (`d /dev/shm/mxl 0755 root root -`) : systemd le recrée au démarrage, avant Docker,
-    au nom de root (un dossier d'utilisateur sous `/dev/shm` serait effacé par `RemoveIPC`). Sans systemd-tmpfiles :
-    avertissement, recréer le dossier à la main après chaque redémarrage, sinon l'api et l'ingest ne démarrent pas.
+    et `/dev/shm` est vidé à chaque démarrage. Au déploiement, `swarm.sh` crée le dossier **sur le nœud de l'ingest**
+    (par SSH si c'est un worker) et y écrit la règle `/etc/tmpfiles.d/mam-mxl.conf` (`d /dev/shm/mxl 0755 root root -`) :
+    systemd le recrée au démarrage, avant Docker, au nom de root (un dossier d'utilisateur sous `/dev/shm` serait
+    effacé par `RemoveIPC`). Sans systemd-tmpfiles : avertissement, recréer le dossier à la main après chaque
+    redémarrage, sinon l'ingest ne démarre pas. Nœud de l'ingest hors de `MAM_WORKERS` : déploiement refusé.
   - Fichiers du domaine lisibles par l'utilisateur 10001, comme en Compose (docs/ingest.md, « MXL »).
 - **Routage** : local, maillage de routage Swarm (port publié sur tous les nœuds) ; production, **Traefik** (seul
   point d'entrée, HTTP → HTTPS, TLS ≥ 1.2, délais de 1 h pour les dépôts volumineux, en-têtes transmis à l'API

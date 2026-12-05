@@ -42,8 +42,8 @@
 #   --mxl-domain CHEMIN      ingest MXL (Media eXchange Layer, mémoire partagée) : domaine MXL de l'hôte. ACTIVÉ PAR
 #                            DÉFAUT avec /dev/shm/mxl ; construit l'image d'ingest avec le SDK MXL (20 à 40 min la
 #                            première fois, MXL_MIN_FREE_GB Go libres requis, 10 par défaut ; sinon MXL n'est pas
-#                            activé pour cette exécution, sans être mémorisé). Compose et --swarm ; en Swarm, api et
-#                            ingest sur le même nœud (pas avec l'ingest sur un --worker)
+#                            activé pour cette exécution, sans être mémorisé). Compose et --swarm ; en Swarm, domaine
+#                            du nœud de l'ingest (premier --worker s'il y en a) : les applications MXL y tournent
 #   --no-mxl                désactive l'ingest MXL (choix mémorisé)
 #   --with-logs, --with-monitoring, --with-swagger, --with-gpu
 #                            réactivent un composant désactivé lors d'une exécution précédente
@@ -839,20 +839,13 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
       ok "ingest SRT : adresse annoncée aux émetteurs $pub (worker)"; fi
   fi
   # Ingest MXL, comme en Compose : option > choix mémorisé (réglages du cluster, sinon .env d'une installation Compose
-  # migrée) > défaut : activé avec /dev/shm/mxl. MXL = mémoire partagée d'UN serveur : l'api et l'ingest doivent
-  # tourner sur ce nœud (app et ingest) ; avec l'ingest sur un worker, MXL n'est pas activé (refusé si demandé).
-  local mxl_mem mxl_dom mxl_skip="" mxl_min=${MXL_MIN_FREE_GB:-10} slabels
+  # migrée) > défaut : activé avec /dev/shm/mxl. L'ingest MXL lit le domaine du nœud de l'ingest (ce nœud, ou le
+  # premier worker) ; l'api, où qu'elle soit, lit le catalogue publié par l'ingest (deploy/swarm/stack.mxl.yml).
+  local mxl_mem mxl_dom mxl_skip="" mxl_min=${MXL_MIN_FREE_GB:-10}
   [[ "$mxl_min" =~ ^[0-9]+$ ]] || die "MXL_MIN_FREE_GB : nombre de Go attendu."
   mxl_mem=$(grep -h '^MAM_INSTALL_MXL=' "$env_file" 2>/dev/null | tail -n1 | cut -d= -f2- || true)
   [ -n "$mxl_mem" ] || mxl_mem=$(env_get MAM_INSTALL_MXL)
   mxl_dom=${MXL_OPT:-${mxl_mem:-${MAM_INSTALL_MXL_DEFAULT:-/dev/shm/mxl}}}
-  slabels=$(docker node inspect self --format '{{json .Spec.Labels}}' 2>/dev/null || echo '{}')
-  # Workers : l'ingest est toujours sur le premier (voir plus haut) ; sinon, d'après les étiquettes de ce nœud.
-  if [ "$mxl_dom" != off ] && { [ -n "$wlist" ] || { [[ "$slabels" == *'"mam.'* ]] \
-     && ! { [[ "$slabels" == *'"mam.app":"true"'* ]] && [[ "$slabels" == *'"mam.ingest":"true"'* ]]; }; }; }; then
-    [ -z "$MXL_OPT" ] || die "--mxl-domain : MXL partage la mémoire d'un seul serveur ; l'ingest est sur un worker, l'api sur ce nœud. Installer MXL sur un seul nœud, ou --no-mxl."
-    mxl_skip="ingest sur un worker (MXL : api et ingest sur le même serveur)"; mxl_dom=off
-  fi
   if [ "$mxl_dom" != off ] && [ "${FREE_GB:-0}" -lt "$mxl_min" ] && ! docker image inspect mam-ingest-mxl:latest >/dev/null 2>&1 \
      && [ -z "$(docker images -q mam-media-mxl 2>/dev/null)" ]; then
     mxl_skip="${FREE_GB:-?} Go libres sous $DOCKER_ROOT, $mxl_min Go nécessaires pour construire l'image MXL"; mxl_dom=off
@@ -902,7 +895,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   fi
   if [ -n "$mxl_skip" ]; then warn "MXL non activé : $mxl_skip."
   elif [ "$mxl_dom" = off ]; then ok "MXL non (--no-mxl)"
-  else ok "MXL oui (domaine $mxl_dom, api et ingest sur ce nœud ; première construction de l'image : 20 à 40 min)"
+  else ok "MXL oui (domaine $mxl_dom sur le nœud de l'ingest$([ -n "$wlist" ] && echo " : ${wlist%% *}, où doivent tourner les applications MXL") ; première construction de l'image : 20 à 40 min)"
     info "MXL : fichiers du domaine lisibles par l'utilisateur 10001 (droits, groupe ou umask de l'application qui écrit les flux) ; encodage à la réception : INGEST_CPUS 4 par défaut."
   fi
   if [ "$BUILD" = 1 ]; then step "Images (scripts/swarm.sh build)"; "$sw" build || die "construction des images en échec"; fi

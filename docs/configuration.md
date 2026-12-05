@@ -77,6 +77,8 @@ leur propre procédure de rotation.
 | `RECONCILE_STALE_SECONDS` | ancienneté au-delà de laquelle un asset ou dérivé `pending`/`processing` est remis en file (défaut 1800) ; doit dépasser la durée maximale d'un traitement |
 | `METRICS_ADDR` | adresse d'écoute des métriques Prometheus quand `METRICS_PORT` est défini (défaut `0.0.0.0` ; port jamais publié, voir docs/observability.md) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_SERVICE_NAME` | traces OpenTelemetry (variables standard) : actives seulement si l'une des deux adresses OTLP/HTTP est définie (posée à `http://jaeger:4318` par `docker-compose.monitoring.yml` et `deploy/swarm/stack.monitoring.yml`) ; nom du service dans les traces (défaut `mam-<service>`) |
+| `MXL_DOMAINS` | racine des domaines MXL vue dans les conteneurs (`/mxl`, posée par `docker-compose.mxl.yml` et `deploy/swarm/stack.mxl.yml`) ; vide : MXL désactivé. Domaine de l'hôte : `MXL_DOMAIN` (`scripts/install.sh --mxl-domain`) ; voir docs/ingest.md, « MXL » |
+| `MXL_CATALOG` | `1` : l'api lit les domaines et les flux MXL dans le catalogue publié par le service d'ingest (Redis) au lieu du disque ; posé par `deploy/swarm/stack.mxl.yml` (api sur un autre nœud que l'ingest MXL). Vide par défaut : lecture directe (Compose) |
 | `LAUNCHER_EAGER` / `MOUNTER_EAGER` | interne, posé à `1` par les fichiers Compose et Swarm : le lanceur FFmpeg se connecte à Docker et nettoie les conteneurs orphelins dès son démarrage ; le service de montage démarre aussitôt sa boucle. Ne pas modifier |
 | `REDIS_MAXMEMORY` | mémoire maximale de Redis (défaut 256mb ; Swarm : `deploy/swarm/<env>.env`) |
 

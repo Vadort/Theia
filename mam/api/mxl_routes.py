@@ -134,7 +134,8 @@ def _status(db: Session, q: TaskQueue) -> MxlStatusOut:
         status_, applied = "pending", (st.get("domain") if st.get("status") == "applied" else None)
     cap = ingest_capabilities(q).get("mxl") or {}
     services = [
-        ServiceOut(name="api", role="découverte des domaines et des flux (lecture seule)",
+        ServiceOut(name="api", role=("découverte des domaines et des flux (catalogue publié par le service d'ingest)"
+                                     if mxl.catalog_mode() else "découverte des domaines et des flux (lecture seule)"),
                    state="ok" if rstate == "ok" else "error", message="racine lisible" if rstate == "ok" else (rmsg or rstate)),
         ServiceOut(name="ingest", role="enregistrement des flux (domaine de chaque flux), mesures et lectures en direct",
                    state="unknown" if not online else ("error" if status_ == "failed" else

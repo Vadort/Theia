@@ -867,6 +867,12 @@ class Recorder:
             self._mxl_prev = {fid: m for d in domains.values() for fid, m in d.pop("_keep").items()}
             info = {"at": utcnow().isoformat(), "domains": domains,
                     "path": path, "flows": domains.get(path, {}).get("flows", {})}       # compatibilité
+        # Catalogue des domaines et des flux pour une api sans accès au domaine (Swarm : MXL_CATALOG=1), même si la
+        # racine est indisponible (l'api affiche alors la raison au lieu d'un catalogue périmé).
+        catalog = None
+        if now - getattr(self, "_mxl_catalog_at", 0) >= mxl.CATALOG_INTERVAL:
+            self._mxl_catalog_at = now
+            catalog = mxl.build_catalog()
         self._mxl_root_ok = status == "ok"
         if status == "ok":
             self._mxl_live_tick(mxl)
@@ -874,6 +880,8 @@ class Recorder:
             self.queue.r.set(mxl.STATE_KEY, json.dumps(state), ex=60)
             if info is not None:
                 self.queue.r.set(mxl.FLOWINFO_KEY, json.dumps(info), ex=30)
+            if catalog is not None:
+                self.queue.r.set(mxl.CATALOG_KEY, json.dumps(catalog), ex=int(mxl.CATALOG_MAX_AGE * 3))
         except Exception:
             log.warning("MXL : état du domaine non publié (Redis injoignable)", extra={"event": "mxl_state_failed"})
 

@@ -24,7 +24,7 @@
 # réglages de l'application : deploy/swarm/mam.env ; TAG des images : MAM_TAG (défaut : commit git court).
 # Aucun secret n'est affiché ni passé en argument de commande (entrée standard de `docker secret create`, de ssh).
 # Ingest MXL : MXL_DOMAIN=CHEMIN (domaine de l'hôte, ex. /dev/shm/mxl) dans deploy/swarm/<env>.override.env ajoute
-# stack.mxl.yml (api et ingest sur le nœud app + ingest, qui doit être celui où s'exécute ce script).
+# stack.mxl.yml (ingest MXL sur le nœud « ingest », domaine créé sur ce nœud ; api : catalogue publié par l'ingest).
 # Worker (deux nœuds) : MAM_WORKERS=USER@HÔTE dans deploy/swarm/<env>.override.env (écrit par scripts/install.sh
 # --swarm --worker) ; accès SSH par clé (BatchMode), Docker utilisable par cet utilisateur sur le worker.
 set -euo pipefail
@@ -170,11 +170,11 @@ cmd_join() {   # rattache le worker au cluster de ce manager ; affiche le nom du
 }
 
 cmd_push_images() {   # copie les images sur le worker (sans registre) ; rien si elles y sont déjà, identiques
-  local target=${1:?USER@HÔTE du worker}
+  local target=${1:?USER@HÔTE du worker}; shift          # puis images en plus (ingest MXL : media-mxl)
   valid_target "$target" || die "worker invalide : $target"
   images
   local img lid rid
-  for img in "$MAM_IMAGE_RUNTIME" "$MAM_IMAGE_MEDIA" "$MAM_IMAGE_MOUNTER"; do
+  for img in "$MAM_IMAGE_RUNTIME" "$MAM_IMAGE_MEDIA" "$MAM_IMAGE_MOUNTER" "$@"; do
     lid=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null) || die "image $img absente : scripts/swarm.sh build"
     rid=$(rsh "$target" docker image inspect -f "'{{.Id}}'" "$img" 2>/dev/null || true)
     if [ "$lid" = "$rid" ]; then log "OK $img déjà présente sur $target"; continue; fi
@@ -209,31 +209,47 @@ ensure_storage_roots() {
 # démarrage du serveur. Le dossier est créé maintenant et une règle systemd-tmpfiles le recrée au démarrage, avant
 # Docker, au nom de root : sous /dev/shm, un dossier d'un utilisateur ordinaire est effacé par systemd-logind à la
 # fin de sa dernière session (RemoveIPC). Par l'utilisateur s'il le peut, sinon par Docker (conteneur éphémère).
-ensure_mxl_domain() {   # $1 : domaine
-  local dom=$1 dir=${MAM_TMPFILES_DIR:-/etc/tmpfiles.d}
-  local rule="d $dom 0755 root root -" mk dk
-  local roles; roles=$(self_role)
-  [[ ",$roles," == *,app,* && ",$roles," == *,ingest,* ]] \
-    || die "MXL : l'api et l'ingest doivent tourner sur le nœud où écrivent les applications MXL (mémoire partagée d'un seul serveur) : étiqueter ce nœud app et ingest (scripts/swarm.sh label NŒUD app ingest), ou retirer MXL_DOMAIN (scripts/install.sh --swarm --no-mxl)"
-  mk="test -d '$dom' || mkdir -p '$dom' 2>/dev/null"
-  dk="docker run --rm --user 0 --network none --entrypoint mkdir -v /:/host '$MAM_IMAGE_MOUNTER' -p '/host$dom'"
-  sh -c "$mk" || sh -c "$dk >/dev/null" || die "domaine MXL $dom impossible à créer"
-  if [ -d "$dir" ] || [ -n "${MAM_TMPFILES_DIR:-}" ]; then
-    if [ "$(cat "$dir/mam-mxl.conf" 2>/dev/null)" != "$rule" ]; then
-      { printf '%s\n' "$rule" >"$dir/mam-mxl.conf"; } 2>/dev/null \
-        || printf '%s\n' "$rule" | docker run --rm -i --user 0 --network none --entrypoint sh -v "$dir:/t" "$MAM_IMAGE_MOUNTER" \
-             -c 'cat > /t/mam-mxl.conf' \
-        || die "règle $dir/mam-mxl.conf impossible à écrire (sudo -E scripts/swarm.sh deploy …)"
-    fi
-    log "OK domaine MXL $dom (recréé à chaque démarrage : $dir/mam-mxl.conf)"
+run_on() {   # $1 : worker (USER@HÔTE) ou vide pour ce nœud ; puis commande (sh)
+  local target=$1; shift
+  if [ -z "$target" ]; then sh -c "$*"; else rsh "$target" "$*"; fi
+}
+
+ingest_target() {   # nœud de l'ingest : vide pour ce nœud, sinon USER@HÔTE du worker qui le porte
+  local node self w
+  node=$(docker node ls --filter node.label=mam.ingest=true --format '{{.Hostname}}' 2>/dev/null | head -n1)
+  self=$(docker node inspect self --format '{{.Description.Hostname}}' 2>/dev/null || true)
+  if [ -z "$node" ] || [ "$node" = "$self" ]; then return 0; fi
+  for w in $(workers); do
+    if [ "$(rsh "$w" "docker info --format '{{.Name}}'" 2>/dev/null)" = "$node" ]; then echo "$w"; return 0; fi
+  done
+  die "MXL : nœud de l'ingest « $node » absent de MAM_WORKERS (accès SSH nécessaire pour y créer le domaine MXL)"
+}
+
+ensure_mxl_domain() {   # $1 : domaine ; sur le nœud de l'ingest (ce nœud ou un worker, par SSH)
+  local dom=$1 dir=${MAM_TMPFILES_DIR:-/etc/tmpfiles.d} target
+  target=$(ingest_target) || exit 1
+  local rule="d $dom 0755 root root -" where=${target:-ce nœud}
+  local mk="test -d '$dom' || mkdir -p '$dom' 2>/dev/null"
+  local dk="docker run --rm --user 0 --network none --entrypoint mkdir -v /:/host '$MAM_IMAGE_MOUNTER' -p '/host$dom' >/dev/null"
+  local rk="test \"\$(cat '$dir/mam-mxl.conf' 2>/dev/null)\" = '$rule' || printf '%s\\n' '$rule' 2>/dev/null > '$dir/mam-mxl.conf' \
+    || printf '%s\\n' '$rule' | docker run --rm -i --user 0 --network none --entrypoint sh -v '$dir:/t' '$MAM_IMAGE_MOUNTER' -c 'cat > /t/mam-mxl.conf'"
+  run_on "$target" "$mk" || run_on "$target" "$dk" || die "domaine MXL $dom impossible à créer sur $where"
+  if [ -n "${MAM_TMPFILES_DIR:-}" ] || run_on "$target" "test -d '$dir'"; then
+    run_on "$target" "$rk" || die "règle $dir/mam-mxl.conf impossible à écrire sur $where"
+    log "OK domaine MXL $dom sur $where (recréé à chaque démarrage : $dir/mam-mxl.conf)"
   else
-    log "ATTENTION domaine MXL $dom : pas de systemd-tmpfiles ; le recréer après chaque redémarrage (mkdir -p $dom), sinon l'api et l'ingest ne démarrent pas"
+    log "ATTENTION domaine MXL $dom sur $where : pas de systemd-tmpfiles ; le recréer après chaque redémarrage (mkdir -p $dom), sinon l'ingest ne démarre pas"
   fi
 }
 
 push_workers() {
   [ -z "${MAM_REGISTRY:-}" ] || return 0
-  local w; for w in $(workers); do cmd_push_images "$w"; done
+  local w mxl_target="" extra
+  if [ -n "$(workers)" ] && [ -n "$(mxl_domain)" ]; then mxl_target=$(ingest_target) || exit 1; fi
+  for w in $(workers); do
+    extra=(); [ -z "$mxl_target" ] || [ "$w" != "$mxl_target" ] || extra=("$MAM_IMAGE_MEDIA_MXL")   # ingest MXL : ce worker seul
+    cmd_push_images "$w" "${extra[@]}"
+  done
 }
 
 ensure_peer_token() {   # jeton commun aux services de montage (fichier de nœud du manager)
@@ -288,7 +304,7 @@ cmd_build() {
   docker build --target media -t "$MAM_IMAGE_MEDIA" .
   docker build --target mounter -t "$MAM_IMAGE_MOUNTER" .
   # Ingest MXL : image avec le SDK MXL (20 à 40 min la première fois, cache partagé avec l'image Compose
-  # mam-ingest-mxl). Utilisée sur le nœud app + ingest seulement (ce nœud) : jamais copiée vers les workers.
+  # mam-ingest-mxl). Copiée sur le seul worker de l'ingest (push_workers), s'il n'est pas sur ce nœud.
   local mxl=(); if [ -n "$(mxl_domain)" ]; then docker build --target media-mxl -t "$MAM_IMAGE_MEDIA_MXL" .; mxl=("$MAM_IMAGE_MEDIA_MXL"); fi
   if [ -n "${MAM_REGISTRY:-}" ]; then
     for i in "$MAM_IMAGE_RUNTIME" "$MAM_IMAGE_MEDIA" "$MAM_IMAGE_MOUNTER" "${mxl[@]}"; do docker push "$i"; done

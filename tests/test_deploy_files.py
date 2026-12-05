@@ -224,21 +224,19 @@ def test_stack_renders_with_docker(tmp_path):
         assert r.returncode == 0, r.stderr
 
 
-def test_mxl_overlay_puts_api_and_ingest_on_the_same_node_with_the_domain_read_only():
-    """Ingest MXL sous Swarm (stack.mxl.yml, ajouté si MXL_DOMAIN) : image media-mxl pour l'ingest, domaine de l'hôte
-    monté en lecture seule sur /mxl dans l'api et l'ingest, tous deux sur un nœud app + ingest (mémoire partagée d'un
-    seul serveur ; les contraintes s'ajoutent à celles de stack.yml)."""
+def test_mxl_overlay_ingest_reads_the_domain_api_reads_the_catalog():
+    """Ingest MXL sous Swarm (stack.mxl.yml, ajouté si MXL_DOMAIN) : l'ingest (image media-mxl) monte le domaine de son
+    nœud en lecture seule sur /mxl ; l'api ne le monte pas et lit le catalogue publié par l'ingest (MXL_CATALOG=1),
+    sans contrainte de placement en plus (MXL possible avec l'ingest sur un worker)."""
     mxl = load("stack.mxl.yml")["services"]
     assert set(mxl) == {"api", "ingest"}
     assert mxl["ingest"]["image"].startswith("${MAM_IMAGE_MEDIA_MXL")
-    base = load("stack.yml")["services"]
+    (vol,) = mxl["ingest"]["volumes"]
+    assert vol["type"] == "bind" and vol["target"] == "/mxl" and vol["read_only"] is True and vol["source"].startswith("${MXL_DOMAIN")
+    assert mxl["ingest"]["environment"]["MXL_DOMAINS"] == "/mxl"
+    assert mxl["api"]["environment"] == {"MXL_DOMAINS": "/mxl", "MXL_CATALOG": "1"} and "volumes" not in mxl["api"]
     for svc in ("api", "ingest"):
-        assert mxl[svc]["environment"]["MXL_DOMAINS"] == "/mxl"
-        (vol,) = mxl[svc]["volumes"]
-        assert vol["type"] == "bind" and vol["target"] == "/mxl" and vol["read_only"] is True
-        assert vol["source"].startswith("${MXL_DOMAIN")
-        constraints = base[svc]["deploy"]["placement"]["constraints"] + mxl[svc]["deploy"]["placement"]["constraints"]
-        assert set(constraints) == {"node.labels.mam.app == true", "node.labels.mam.ingest == true"}, svc
+        assert "placement" not in mxl[svc].get("deploy", {}), svc
     script = (ROOT / "scripts/swarm.sh").read_text()
     assert "--target media-mxl" in script and 'files+=(-c "$SWARM_DIR/stack.mxl.yml")' in script
     assert "mam-mxl.conf" in script                                     # domaine recréé à chaque démarrage
@@ -253,8 +251,10 @@ def test_stack_renders_with_mxl(tmp_path):
     assert r.returncode == 0, r.stderr
     services = yaml.safe_load(r.stdout)["services"]
     assert services["ingest"]["image"] == "mam-media-mxl:test"
-    for svc in ("api", "ingest"):
-        assert any(v.get("source") == "/dev/shm/mxl" and v["target"] == "/mxl" for v in services[svc]["volumes"]), svc
+    assert any(v.get("source") == "/dev/shm/mxl" and v["target"] == "/mxl" for v in services["ingest"]["volumes"])
+    assert not any(v.get("target") == "/mxl" for v in services["api"]["volumes"])
+    assert services["api"]["environment"]["MXL_CATALOG"] == "1"
+    assert services["api"]["deploy"]["placement"]["constraints"] == ["node.labels.mam.app == true"]
 
 
 # --- Compose (développement local) --------------------------------------------------------------------------

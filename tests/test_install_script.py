@@ -35,6 +35,7 @@ case "${FAKE_REMOTE:+r}:$*" in
   ":info --format {{.Name}}") echo node1; exit 0 ;;
   ":node inspect wid"*" --format {{.Description.Hostname}}") w=${3#wid}; echo "worker$w"; exit 0 ;;
   ":node inspect self --format {{json .Spec.Labels}}") echo "${FAKE_SELF_LABELS:-{\}}"; exit 0 ;;
+  ":node ls --filter node.label=mam.ingest=true --format {{.Hostname}}") echo "${FAKE_INGEST_NODE:-}"; exit 0 ;;
   ":node ls -q --filter node.label="*) [ -n "${FAKE_LABELED:-}" ] && echo id1; exit 0 ;;
   ":image inspect -f {{.Id}} "*) echo sha256:local; exit 0 ;;
   ":save "*) echo IMAGE; exit 0 ;;
@@ -1222,27 +1223,33 @@ def test_swarm_mxl_choice_taken_from_compose_env_when_migrating(repo, tmp_path):
     assert override_of(root)["MXL_DOMAIN"] == str(dom)
 
 
-def test_swarm_mxl_not_with_ingest_on_a_worker(repo, tmp_path):
-    """MXL = mémoire partagée d'un serveur : avec l'ingest sur un worker (api sur le manager), MXL n'est pas activé ;
-    demandé explicitement, l'installation est refusée."""
+def test_swarm_mxl_on_the_ingest_worker(repo, tmp_path):
+    """Ingest sur un worker : MXL activé ; domaine et règle de redémarrage créés sur ce worker (par SSH), image MXL
+    copiée sur lui seul ; l'api lit le catalogue publié par l'ingest."""
     root, _, _, log = repo
-    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--no-start", "--no-build",
-                  "--storage-root", "/srv/mam/storages", **worker_env(tmp_path))
+    (tmp_path / "tmpfiles.d").mkdir()
+    dom = tmp_path / "shm" / "mxl"
+    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--worker", "mam@192.168.1.84", "--yes",
+                  "--storage-root", "/srv/mam/storages", FAKE_INGEST_NODE="worker1", **worker_env(tmp_path))
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "MXL_DOMAIN" not in override_of(root) and "MXL non activé : ingest sur un worker" in r.stdout
-    r = run_swarm(repo, tmp_path, "--worker", "mam@192.168.1.83", "--yes", "--no-start", "--no-build",
-                  "--mxl-domain", "/dev/shm/mxl", "--storage-root", "/srv/mam/storages", **worker_env(tmp_path))
-    assert r.returncode != 0 and "--mxl-domain : MXL partage la mémoire d'un seul serveur" in r.stdout + r.stderr
+    assert override_of(root)["MXL_DOMAIN"] == str(dom)
+    assert "MXL oui" in r.stdout and "mam@192.168.1.83, où doivent tourner les applications MXL" in r.stdout
+    calls = log.read_text()
+    assert "ssh-cmd mam@192.168.1.83 test -d" in calls and f"mkdir -p '{dom}'" in calls      # sur le worker de l'ingest
+    assert f"ssh-cmd mam@192.168.1.84 test -d '{dom}'" not in calls
+    assert (tmp_path / "tmpfiles.d" / "mam-mxl.conf").read_text() == f"d {dom} 0755 root root -\n"
+    mxl_checks = [l for l in calls.splitlines() if l.startswith("ssh-cmd") and "image inspect" in l and "mam-media-mxl" in l]
+    assert mxl_checks and all(l.startswith("ssh-cmd mam@192.168.1.83 ") for l in mxl_checks)   # worker de l'ingest seul
+    assert "-c deploy/swarm/stack.mxl.yml" in calls
 
 
-def test_swarm_deploy_refuses_mxl_when_this_node_is_not_app_and_ingest(repo, tmp_path):
-    """swarm.sh deploy avec MXL_DOMAIN alors que ce nœud ne porte pas app et ingest : refus explicite (l'api et
-    l'ingest ne verraient pas le même domaine)."""
+def test_swarm_deploy_refuses_mxl_when_ingest_node_is_unreachable(repo, tmp_path):
+    """Nœud de l'ingest hors de MAM_WORKERS (aucun accès SSH) : refus explicite, rien n'est déployé."""
     root, bin_dir, _, log = repo
     (root / "deploy/swarm/mam.env").write_text("")
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LOG": str(log), "FAKE_STATE": str(tmp_path / "state"),
            "MAM_TAG": "t", "MXL_DOMAIN": str(tmp_path / "shm" / "mxl"), "MAM_TMPFILES_DIR": str(tmp_path / "tmpfiles.d"),
-           "FAKE_SELF_LABELS": '{"mam.data":"true","mam.app":"true"}', "MAM_STORAGE_ROOT": str(tmp_path / "st")}
+           "FAKE_INGEST_NODE": "autre-noeud", "MAM_STORAGE_ROOT": str(tmp_path / "st")}
     r = subprocess.run(["bash", "scripts/swarm.sh", "deploy", "local"], cwd=root, env=env, capture_output=True, text=True)
-    assert r.returncode != 0 and "étiqueter ce nœud app et ingest" in r.stderr
+    assert r.returncode != 0 and "« autre-noeud » absent de MAM_WORKERS" in r.stderr
     assert "stack deploy" not in log.read_text()

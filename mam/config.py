@@ -151,6 +151,9 @@ class Settings:
     # MXL (Media eXchange Layer, mémoire partagée sur le même hôte) : domaines autorisés (chemins absolus séparés par
     # des virgules, montés dans l'api en lecture et dans l'ingest) ; vide = MXL désactivé. Voir mam/ingest/mxl.py.
     mxl_domains: list = field(default_factory=lambda: [d.strip().rstrip("/") or "/" for d in _env("MXL_DOMAINS").split(",") if d.strip()])
+    # Domaines lus dans le catalogue publié par le service d'ingest (Redis) au lieu du disque : api sur un autre nœud
+    # que l'ingest MXL (Swarm, deploy/swarm/stack.mxl.yml). MXL_DOMAINS garde alors le chemin vu par l'ingest (/mxl).
+    mxl_catalog: bool = field(default_factory=lambda: _env("MXL_CATALOG").lower() in ("1", "true", "yes"))
     mxl_gst_launch: str = field(default_factory=lambda: _env("MXL_GST_LAUNCH", "gst-launch-1.0"))
     mxl_gst_inspect: str = field(default_factory=lambda: _env("MXL_GST_INSPECT", "gst-inspect-1.0"))
     # Encodage à la réception (le flux MXL est non compressé) : H.264 x264 à qualité constante, AAC.
