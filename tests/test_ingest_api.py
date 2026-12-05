@@ -417,3 +417,20 @@ def test_stop_during_scheduled_slot_skips_only_this_occurrence(world):
         [x] = s.query(IngestSchedule).all()
         assert len(x.skipped) == 1
     assert client.post(f"/ingest/sources/{sid}/stop", headers=admin).status_code == 409
+
+
+def test_schedule_moved_to_another_source_and_conflict(world):
+    """Créneau déplacé (glisser sur la timeline) vers une autre source : PUT avec source_id ; refusé (409) si la
+    source de destination a déjà un créneau à cette heure ; titre et marges conservés."""
+    from datetime import datetime, timedelta, timezone
+    client, Session, _, folders, login = world
+    admin = login("admin")
+    a = client.post("/ingest/sources", headers=admin, json=body(folders["direct"])).json()["id"]
+    b = client.post("/ingest/sources", headers=admin, json=body(folders["direct"], name="Plateau B", config={**body(folders["direct"])["config"], "port": 9001})).json()["id"]
+    t0 = (datetime.now(timezone.utc) + timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
+    x = client.post("/ingest/schedules", headers=admin, json=_slot(a, t0, pre_roll_seconds=60)).json()
+    client.post("/ingest/schedules", headers=admin, json=_slot(b, t0 + timedelta(hours=2), title="Occupé"))
+    moved = client.put(f"/ingest/schedules/{x['id']}", headers=admin, json=_slot(b, t0 + timedelta(minutes=15), pre_roll_seconds=60))
+    assert moved.status_code == 200 and moved.json()["source_id"] == b and moved.json()["pre_roll_seconds"] == 60
+    clash = client.put(f"/ingest/schedules/{x['id']}", headers=admin, json=_slot(b, t0 + timedelta(hours=2, minutes=10)))
+    assert clash.status_code == 409 and "Occupé" in clash.json()["detail"][0]["msg"]

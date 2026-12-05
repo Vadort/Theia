@@ -203,6 +203,8 @@ class RecordingOut(BaseModel):
     live_error: str | None = None
     live_segments: int = Field(0, description="segments HLS publiés (lisibles)")
     live_duration_seconds: float = 0
+    title: str | None = Field(None, description="titre de la planification (enregistrement planifié)")
+    schedule_id: uuid.UUID | None = None
 
 
 class RecordingListOut(BaseModel):
@@ -729,7 +731,7 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
                           asset_id=r.asset_id if r.asset_id in existing else None,
                           can_retry=manager and r.status == "failed" and bool(r.local_path),
                           live_status=r.live_status, live_error=r.live_error, live_segments=len(r.live_segments or []),
-                          live_duration_seconds=round(sum(r.live_segments or []), 3))
+                          live_duration_seconds=round(sum(r.live_segments or []), 3), title=r.title, schedule_id=r.schedule_id)
              for r in rows]
     return RecordingListOut(items=items, total=total, limit=limit, offset=offset,
                             counts={k: counts.get(k, 0) for k in ("receiving", "finalizing", "completed", "failed")})

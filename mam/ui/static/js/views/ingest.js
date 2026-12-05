@@ -5,7 +5,8 @@
 // format pivot), historique des enregistrements. Administrateurs : création guidée (essentiel d'abord, options SRT
 // techniques en mode avancé), test de configuration avant d'enregistrer, démarrage / arrêt / redémarrage de
 // l'écoute avec confirmation dès qu'une réception peut être interrompue. L'API revérifie droits et paramètres.
-import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, pageHeader, replace, stateBox } from '../dom.js';
+import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openContextMenu, pageHeader, replace, stateBox } from '../dom.js';
+import { mediaUrl } from '../api.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { icon } from '../icons.js';
 import { livePanel } from '../livepanel.js';
@@ -13,7 +14,7 @@ import { mediaToken } from '../store.js';
 import { previewNode, previewSettles, previewState } from './asset.js';
 import { folderPath, hasCap } from '../perm.js';
 import { ingestTimeline } from '../ingest-timeline.js';
-import { scheduleDialog, scheduleFromRule } from '../ingest-schedule.js';
+import { canSkip, deleteSchedule, scheduleDialog, scheduleFromRule, skipOccurrence } from '../ingest-schedule.js';
 
 const PAGE_SIZE = 25;
 /** Libellés des blocs de la timeline. */
@@ -171,6 +172,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
   let tlRecs = [];
   let tlSlots = [];
   let tlSchedules = [];
+  let mediaTok = null;          // jeton média (vignettes et proxys des enregistrements sur la timeline)
   let tlSeq = 0;
   let selectedRec = null;
   let configOpen = sessionStorage.getItem('mam.ingest.config') === 'open';
@@ -213,6 +215,43 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const timeline = ingestTimeline({ stateLabels: SOURCE_STATES, recordingLabels: TIMELINE_LABELS,
     onRec: (s) => recAction(s, true), onStop: (s) => recAction(s, false),
     onPlan: (range) => planDialog(range),
+    // Clic droit (ou touche Menu / Maj+F10) sur un créneau : modifier, annuler ce créneau, supprimer.
+    onSlotMenu: (o, pos, el) => {
+      const x = tlSchedules.find((y) => y.id === o.schedule_id);
+      if (!x) return;
+      const done = (text, error = false) => { formMessage(msg, error ? 'error' : 'ok', text); tlRange = null; load({ quiet: true }); };
+      const noRight = 'Droit « Ingest : enregistrer » et dépôt sur le dossier requis.';
+      openContextMenu({ ...pos, label: `Actions pour « ${x.title} »`, returnFocus: el, items: [
+        { label: x.can_edit ? 'Modifier la planification…' : 'Voir la planification…', action: () => planDialog({ schedule: x, occurrence: o }) },
+        ...(x.repeat !== 'none' ? [{ label: 'Annuler ce créneau…', disabled: !x.can_edit || !canSkip(x, o), hint: !x.can_edit ? noRight : 'Créneau déjà passé ou annulé.',
+          action: () => skipOccurrence({ api, x, occ: o, onDone: done }) }] : []),
+        { label: x.repeat !== 'none' ? 'Supprimer la planification (toutes les répétitions)…' : 'Supprimer la planification…', danger: true,
+          disabled: !x.can_edit, hint: noRight, action: () => deleteSchedule({ api, x, onDone: done }) },
+      ] });
+    },
+    // Créneau attrapé et déplacé : décalé dans le temps et/ou vers une autre source (une série : toutes les répétitions).
+    canMove: (o) => o.state === 'planned' && Boolean(tlSchedules.find((y) => y.id === o.schedule_id)?.can_edit),
+    onMove: async (o, next) => {
+      const x = tlSchedules.find((y) => y.id === o.schedule_id);
+      if (!x) return;
+      const d = next.start - Date.parse(o.start);
+      const body = { ...scheduleFromRule(x, d, d), source_id: next.source_id };
+      const hm = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+      const dest = lastSources.find((y) => y.id === next.source_id)?.name;
+      try {
+        await api.updateIngestSchedule(x.id, body);
+        const text = `« ${x.title} » déplacé : ${hm(next.start)} → ${hm(next.end)}${next.source_id !== o.source_id ? ` sur « ${dest} »` : ''}${x.repeat !== 'none' ? ' (toutes les répétitions)' : ''}.`;
+        formMessage(msg, 'ok', text);
+        announce(text);
+      } catch (err) {
+        formMessage(msg, 'error', `« ${x.title} » non déplacé : ${err.fields ? Object.values(err.fields)[0] : err.message}`);
+      }
+      tlRange = null;
+      await load({ quiet: true });
+    },
+    // Vignette dans le bloc et aperçu vidéo (proxy) au survol, pour un enregistrement dont le média existe.
+    thumbUrl: (r) => (r.asset_id && mediaTok ? mediaUrl(r.asset_id, 'thumbnail', mediaTok) : null),
+    previewUrl: (r) => (r.asset_id && mediaTok && r.status === 'completed' ? mediaUrl(r.asset_id, 'proxy', mediaTok) : null),
     canResize: (o) => Boolean(tlSchedules.find((y) => y.id === o.schedule_id)?.can_edit),
     // Bord d'un créneau glissé : la planification est décalée d'autant (une série : toutes ses occurrences).
     onResize: async (o, next) => {
@@ -743,6 +782,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     if (signal.aborted) return;
     lastSources = src.items;
     planBtn.hidden = !lastSources.some((x) => x.can_record);
+    try { mediaTok = await mediaToken(api); } catch { mediaTok = null; }      // sans jeton : blocs sans vignette
     if (tl) takeTimeline(tl);
     timeline.setData(src.items, tlRecs, tlSlots);
     drawDetail();

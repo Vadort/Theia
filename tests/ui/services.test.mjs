@@ -1646,3 +1646,12 @@ test('timeline : bords d’un créneau (rallonger / raccourcir), barre de défil
   assert.equal(b.starts_at, '2026-12-07T12:00:00.000Z');
   assert.deepEqual([b.repeat, b.pre_roll_seconds, b.custom_metadata.length], ['daily', 60, 1]);
 });
+
+test('timeline : déplacer un créneau (arrondi 5 min, autre source)', async () => {
+  const { moveSlot } = await import('../../mam/ui/static/js/ingest-timeline.js');
+  const M = 60_000;
+  const o = { start: '2026-12-07T12:00:00Z', end: '2026-12-07T12:30:00Z', source_id: 'a' };
+  const t = Date.parse(o.start);
+  assert.deepEqual(moveSlot(o, 22 * M), { start: t + 20 * M, end: t + 50 * M, source_id: 'a' });
+  assert.deepEqual(moveSlot(o, -8 * M, 'b'), { start: t - 10 * M, end: t + 20 * M, source_id: 'b' });
+});

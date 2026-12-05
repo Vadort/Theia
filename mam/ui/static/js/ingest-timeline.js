@@ -129,7 +129,15 @@ export function resizeSlot(o, edge, delta, step = 5) {
   return { start, end };
 }
 
-export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, onSlot, onPlan, onResize, canResize = () => false, now = () => Date.now() }) {
+/** Déplacer un créneau : décalage arrondi à 5 min (début et fin), source éventuellement changée. */
+export function moveSlot(o, delta, sourceId, step = 5) {
+  const q = step * MIN;
+  const d = Math.round(delta / q) * q;
+  return { start: ms(o.start) + d, end: ms(o.end) + d, source_id: sourceId || o.source_id };
+}
+
+export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindow, onRec, onStop, onSlot, onPlan, onResize,
+  canResize = () => false, onMove, canMove = () => false, onSlotMenu, thumbUrl = () => null, previewUrl = () => null, now = () => Date.now() }) {
   let span = Number(sessionStorage.getItem('mam.ingest.span')) || 240;
   if (!SPANS.some((s) => s.minutes === span)) span = 240;
   let follow = true;
@@ -314,8 +322,130 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     });
   };
 
+  // Attraper un créneau (clic gauche maintenu) : le déplacer dans le temps ou vers une autre source. Un fantôme
+  // montre la destination (heure, ligne) ; relâcher enregistre (l'API refuse un conflit), Échap annule.
+  const startMove = (e, o) => {
+    if (e.button !== 0 || e.target.closest('.itl-handle') || !onMove || !canMove(o)) return;
+    const slot = e.currentTarget;
+    const track = slot.parentElement;
+    const rect = track.getBoundingClientRect();
+    const w = win();
+    const perPx = (w.end - w.start) / rect.width;
+    const pre = ms(o.start) - ms(o.record_from), post = ms(o.record_until) - ms(o.end);
+    let next = moveSlot(o, 0);
+    let ghost = null;
+    let target = null;
+    let cancelled = false;
+    dragging = { moved: false };
+    slot.setPointerCapture?.(e.pointerId);
+    const rowAt = (y) => [...grid.querySelectorAll('.itl-row[data-tl-source]')].find((r) => { const b = r.getBoundingClientRect(); return y >= b.top && y < b.bottom; });
+    const place = (ev) => {
+      if (!dragging.moved && Math.abs(ev.clientX - e.clientX) < 5 && Math.abs(ev.clientY - e.clientY) < 5) return;
+      dragging.moved = true;
+      slot.classList.add('is-moving');
+      const row = rowAt(ev.clientY);
+      const src = row && sources.find((x) => x.id === row.dataset.tlSource);
+      const ok = Boolean(src?.can_record);
+      next = moveSlot(o, (ev.clientX - e.clientX) * perPx, ok ? src.id : o.source_id);
+      const dest = grid.querySelector(`.itl-row[data-tl-source="${next.source_id}"] .itl-track`);
+      if (target !== dest) { target?.classList.remove('is-drop-target'); target = dest; target?.classList.add('is-drop-target'); }
+      if (!ghost) ghost = h('span', { class: 'itl-ghost', 'aria-hidden': 'true' }, h('span', { class: 'itl-block-time' }));
+      if (ghost.parentElement !== dest) dest.append(ghost);
+      const from = next.start - pre, until = next.end + post;
+      at(ghost, { left: `${((from - w.start) / (w.end - w.start)) * 100}%`, width: `${((until - from) / (w.end - w.start)) * 100}%` });
+      const name = sources.find((x) => x.id === next.source_id)?.name || '';
+      ghost.firstChild.textContent = `${hhmm(next.start)} → ${hhmm(next.end)}${next.source_id !== o.source_id ? ` · ${name}` : ''}${ok || !row ? '' : ' (source non permise)'}`;
+    };
+    const esc = (ev) => { if (ev.key === 'Escape') { cancelled = true; finish(); } };
+    const finish = () => {
+      slot.removeEventListener('pointermove', place);
+      slot.removeEventListener('pointerup', finish);
+      slot.removeEventListener('pointercancel', finish);
+      document.removeEventListener('keydown', esc, true);
+      const moved = dragging?.moved;
+      dragging = null;
+      ghost?.remove();
+      target?.classList.remove('is-drop-target');
+      slot.classList.remove('is-moving');
+      if (!moved) return;                         // simple clic : le formulaire s'ouvre (click)
+      swallowClick = true;
+      setTimeout(() => { swallowClick = false; }, 0);
+      if (!cancelled && (next.start !== ms(o.start) || next.source_id !== o.source_id)) onMove(o, next);
+      else draw();
+    };
+    slot.addEventListener('pointermove', place);
+    slot.addEventListener('pointerup', finish);
+    slot.addEventListener('pointercancel', finish);
+    document.addEventListener('keydown', esc, true);
+  };
+
+  // Aperçu d'un enregistrement (survol ou focus d'un bloc) : proxy lu en boucle sans son, sinon vignette.
+  let preview = null;
+  const closePreview = () => { if (!preview) return; preview.node.querySelector('video')?.removeAttribute('src'); preview.node.remove(); preview = null; };
+  const openPreview = (r, el) => {
+    if (preview?.id === r.id) return;
+    closePreview();
+    const thumb = thumbUrl(r);
+    const video = previewUrl(r);
+    if (!thumb && !video) return;
+    const media = video
+      ? h('video', { src: video, poster: thumb || null, muted: true, autoplay: true, loop: true, playsinline: true, preload: 'metadata' })
+      : h('img', { src: thumb, alt: '' });
+    if (video) {
+      media.muted = true;
+      media.addEventListener('error', () => { if (thumb) media.replaceWith(h('img', { src: thumb, alt: '' })); else closePreview(); });
+    } else media.addEventListener('error', closePreview);
+    const node = h('div', { class: 'itl-preview', role: 'tooltip' }, media,
+      h('p', {}, `${r.title || r.source_name} — ${hhmm(ms(r.started_at))}${r.duration_seconds ? ` · ${formatClock(r.duration_seconds)}` : ''}`));
+    document.body.append(node);
+    const b = el.getBoundingClientRect();
+    const pw = node.getBoundingClientRect().width, ph = node.getBoundingClientRect().height;
+    at(node, { left: `${Math.max(8, Math.min(b.left + b.width / 2 - pw / 2, window.innerWidth - pw - 8)) + window.scrollX}px`,
+      top: `${(b.top - ph - 8 > 8 ? b.top - ph - 8 : b.bottom + 8) + window.scrollY}px` });
+    preview = { id: r.id, node };
+  };
+  // Le bloc survolé est suivi par son identifiant : la grille redessinée toutes les 5 s remplace l'élément sous la
+  // souris sans nouvel événement de survol.
+  let hoverTimer = null;
+  let hoveredId = null;
+  grid.addEventListener('pointerover', (e) => {
+    const id = e.target.closest?.('[data-recording-block]')?.dataset.recordingBlock || null;
+    if (id === hoveredId) return;
+    hoveredId = id;
+    clearTimeout(hoverTimer);
+    if (!id) { closePreview(); return; }
+    hoverTimer = setTimeout(() => {
+      const el = grid.querySelector(`[data-recording-block="${id}"]`);
+      const r = recordings.find((x) => x.id === id);
+      if (el && r && hoveredId === id) openPreview(r, el);
+    }, 350);
+  });
+  grid.addEventListener('pointerleave', () => { hoveredId = null; clearTimeout(hoverTimer); closePreview(); });
+  grid.addEventListener('focusin', (e) => {
+    const el = e.target.closest?.('[data-recording-block]');
+    const r = el && recordings.find((x) => x.id === el.dataset.recordingBlock);
+    if (r) openPreview(r, el); else closePreview();
+  });
+  grid.addEventListener('focusout', (e) => { if (!grid.contains(e.relatedTarget)) closePreview(); });
+
+  // Vignette dans le bloc (média créé) ; une vignette absente n'est redemandée qu'après une minute.
+  const missingThumbs = new Map();
+  const thumbImg = (r, pos) => {
+    if (px(pos.width) < 90) return null;          // place pour la vignette et un peu de texte
+    const url = thumbUrl(r);
+    if (!url || Date.now() - (missingThumbs.get(r.asset_id) || 0) < 60_000) return null;
+    const img = h('img', { class: 'itl-thumb', src: url, alt: '', loading: 'lazy', decoding: 'async', draggable: 'false' });
+    img.addEventListener('error', () => { missingThumbs.set(r.asset_id, Date.now()); img.remove(); });
+    return img;
+  };
+
+  // Largeur en pixels d'un bloc (pour choisir texte, vignette ou bloc étroit) : piste mesurée au dessin précédent.
+  let trackPx = 0;
+  const px = (pct) => (pct / 100) * (trackPx || 600);
+
   function draw() {
     if (dragging) return;
+    trackPx = grid.querySelector('.itl-track')?.getBoundingClientRect().width || trackPx;
     const t = now();
     const w = win();
     const ticks = timelineTicks(w, span);
@@ -341,20 +471,31 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
         const end = recordingEnd(r, t);
         const time = r.status === 'receiving' ? `depuis ${hhmm(ms(r.started_at))} · ${formatClock((t - ms(r.started_at)) / 1000)}`
           : `${hhmm(ms(r.started_at))} → ${hhmm(end)}`;
-        return at(h('button', { type: 'button', class: `itl-block itl-${r.status}${pos.width < 2.5 ? ' is-narrow' : ''}${pos.cutStart ? ' cut-start' : ''}${pos.cutEnd ? ' cut-end' : ''}`,
+        return at(h('button', { type: 'button', class: `itl-block itl-${r.status}${px(pos.width) < 24 ? ' is-narrow' : ''}${pos.cutStart ? ' cut-start' : ''}${pos.cutEnd ? ' cut-end' : ''}`,
           'data-key': `tl-rec-${r.id}`, 'data-recording-block': r.id,
           'aria-pressed': String(selected === r.id), title: `${row.name} — ${recordingLabels[r.status]} — ${time}`,
           'aria-label': `${row.name}, ${recordingLabels[r.status]}, ${time}`, onclick: () => { selected = r.id; draw(); onSelect?.(r); } },
-        h('span', { class: 'itl-block-title' }, recordingLabels[r.status]), h('span', { class: 'itl-block-time' }, time)), { right: `${100 - pos.left - pos.width}%`, width: `${pos.width}%` });   // ancré à droite : un bloc étroit (padding) déborde vers la gauche, jamais au-delà de sa fin
+        thumbImg(r, pos), h('span', { class: 'itl-block-text' },
+          h('span', { class: 'itl-block-title' }, r.title || recordingLabels[r.status]), h('span', { class: 'itl-block-time' }, r.title ? `${recordingLabels[r.status]} · ${time}` : time))),
+        { right: `${100 - pos.left - pos.width}%`, width: `${pos.width}%` });   // ancré à droite : un bloc étroit (padding) déborde vers la gauche, jamais au-delà de sa fin
       });
       const slotEls = slots.filter((o) => o.source_id === row.key).map((o) => {
         const pos = slotLayout(o, w);
         if (!pos) return null;
         const time = `${hhmm(ms(o.start))} → ${hhmm(ms(o.end))}`;
         const label = `${o.title}, ${SLOT_STATES[o.state] || o.state}, ${time}${o.repeat !== 'none' ? ', répété' : ''}`;
-        return at(h('button', { type: 'button', class: `itl-slot itl-slot-${o.state}${pos.width < 2.5 ? ' is-narrow' : ''}`,
+        return at(h('button', { type: 'button', class: `itl-slot itl-slot-${o.state}${px(pos.width) < 24 ? ' is-narrow' : ''}`,
           'data-key': `tl-slot-${o.schedule_id}-${o.start}`, 'data-slot': o.schedule_id, title: label, 'aria-label': `Planifié : ${label}`,
-          onclick: () => { if (!swallowClick) onSlot?.(o); } },
+          onclick: () => { if (!swallowClick) onSlot?.(o); },
+          oncontextmenu: (e) => { e.preventDefault(); onSlotMenu?.(o, { x: e.clientX, y: e.clientY }, e.currentTarget); },
+          onkeydown: (e) => {
+            if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+              e.preventDefault();
+              const r = e.currentTarget.getBoundingClientRect();
+              onSlotMenu?.(o, { x: r.left + 12, y: r.bottom }, e.currentTarget);
+            }
+          },
+          onpointerdown: (e) => startMove(e, o) },
         h('span', { class: 'itl-block-title' }, o.repeat !== 'none' ? `↻ ${o.title}` : o.title),
         h('span', { class: 'itl-block-time' }, `${time} · ${SLOT_STATES[o.state] || o.state}`),
         ...resizeHandles(o)), { left: `${pos.left}%`, width: `${pos.width}%` });
@@ -401,6 +542,6 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     setData(nextSources, nextRecordings, nextSlots = slots) { sources = nextSources; recordings = nextRecordings; slots = nextSlots; draw(); },
     select(id) { selected = id; draw(); },
     window: win,
-    destroy() { clearInterval(timer); clearTimeout(wheelTimer); },
+    destroy() { clearInterval(timer); clearTimeout(wheelTimer); clearTimeout(hoverTimer); closePreview(); },
   };
 }

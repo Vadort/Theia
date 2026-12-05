@@ -84,8 +84,13 @@ async function realKey(key, mods = []) {
 }
 async function login(email, password = 'demo-mot-de-passe') {
   await waitFor('document.querySelector("input[name=username]")', 'formulaire de connexion');
-  await fill('input[name=username]', email);
-  await fill('input[name=password]', password);
+  // Le formulaire peut être redessiné juste après son affichage (retour de déconnexion) : saisie revérifiée avant l'envoi.
+  for (let i = 0; i < 5; i += 1) {
+    await fill('input[name=username]', email);
+    await fill('input[name=password]', password);
+    await new Promise((r) => setTimeout(r, 150));
+    if (await js(`document.querySelector("input[name=username]")?.value === ${JSON.stringify(email)} && document.querySelector("input[name=password]")?.value !== ""`)) break;
+  }
   await js('document.querySelector("main form").requestSubmit(); true');
 }
 const navLabels = () => js('[...document.querySelectorAll("#nav-list a")].map(a => a.textContent).join("|")');
@@ -706,6 +711,17 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   const proxyMode = await js(`fetch('/assets/${recAsset}', {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.json()).then(a => a.derivatives.find(d => d.kind === 'proxy')?.encoder?.mode)`);
   assert(proxyMode === 'live', `proxy définitif réutilisé depuis le proxy en direct (sans réencodage) : ${proxyMode}`);
   await shot('14d2-ingest-lecture-media');
+  // Vignette dans le bloc terminé ; survol : aperçu vidéo (proxy) en boucle
+  await js('document.querySelector(".ingest-timeline").scrollIntoView({block: "start"}); true');
+  // (bloc de 29 s : trop étroit pour une vignette à l'échelle 2 h ; vérifiée sur un bloc élargi par le zoom du navigateur)
+  await js('document.querySelector(".itl-grid").style.minWidth = "40000px"; document.querySelector("[data-key=tl-zoom-120]").click(); true');
+  await waitFor('(i => i && i.complete && i.naturalWidth > 0)(document.querySelector(".itl-block.itl-completed .itl-thumb"))', 'vignette dans le bloc de la timeline', 30000);
+  await js('document.querySelector(".itl-grid").style.minWidth = ""; document.querySelector(".itl-scroll").scrollLeft = 0; document.querySelector("[data-key=tl-zoom-120]").click(); document.querySelector(".itl-block.itl-completed").scrollIntoView({block: "center"}); true');
+  await realHover('.itl-block.itl-completed', 0.5);
+  await waitFor('(v => v && v.readyState >= 2 && v.videoWidth > 0)(document.querySelector(".itl-preview video"))', 'aperçu vidéo du proxy au survol', 15000);
+  await shot('14d3-ingest-apercu-bloc');
+  await realHover('.itl-legend', 0.95);
+  await waitFor('!document.querySelector(".itl-preview")', 'aperçu fermé en quittant le bloc');
   await js('[...document.querySelectorAll(".ingest-viewer button")].find(b => b.textContent === "Fermer le lecteur").click(); true');
   await waitFor('!document.querySelector(".ingest-viewer video") && document.activeElement?.dataset.key?.startsWith("play-")', 'lecteur fermé, focus rendu');
   // Arrêter puis démarrer l'écoute (sans réception : pas de confirmation), redémarrer
@@ -753,6 +769,32 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   const after = await js(`fetch('/ingest/schedules?since=' + new Date(Date.now() - 864e5).toISOString() + '&until=' + new Date(Date.now() + 864e5).toISOString(), {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.json()).then(d => d.items[0].ends_at)`);
   const grown = (Date.parse(after) - Date.parse(before)) / 60000;
   assert(grown >= 10 && grown <= 30 && grown % 5 === 0, `fin rallongée de ${grown} min (attendu ~20, multiple de 5)`);
+  // Attraper le créneau (clic gauche maintenu) et le déplacer de ~15 min vers la droite
+  const body0 = JSON.parse(await js(`(() => { const sl = [...document.querySelectorAll('.itl-slot')].find(b => b.innerText.includes('Journal du soir')); sl.closest('.itl-row').scrollIntoView({block: 'center'});
+    const r = sl.getBoundingClientRect(), t = sl.closest('.itl-track').getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: t.width }); })()`));
+  const startBefore = await js(`fetch('/ingest/schedules?since=' + new Date(Date.now() - 864e5).toISOString() + '&until=' + new Date(Date.now() + 864e5).toISOString(), {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.json()).then(d => d.items[0].starts_at)`);
+  const mv = Math.round(body0.w * 15 / 240);
+  await send('input.performActions', { context, actions: [{ type: 'pointer', id: 'souris', parameters: { pointerType: 'mouse' }, actions: [
+    { type: 'pointerMove', x: body0.x, y: body0.y }, { type: 'pointerDown', button: 0 },
+    { type: 'pointerMove', x: body0.x + Math.round(mv / 2), y: body0.y, duration: 120 }, { type: 'pointerMove', x: body0.x + mv, y: body0.y, duration: 120 },
+    { type: 'pointerUp', button: 0 }] }] });
+  await send('input.releaseActions', { context });
+  try {
+    await waitFor('document.querySelector("main").innerText.includes("« Journal du soir » déplacé :") && !document.querySelector("dialog[open]")', 'créneau déplacé dans le temps', 15000);
+  } catch (err) {
+    const why = await js('[document.querySelector("main [aria-live] .form-msg")?.textContent, document.querySelector(".itl-slot")?.className, JSON.stringify(document.querySelector(".itl-slot")?.getBoundingClientRect()), document.querySelector("dialog[open]")?.innerText?.slice(0, 80)].join(" | ")');
+    throw new Error(`${err.message} — ${why} — pointeur ${JSON.stringify(body0)} + ${mv}`);
+  }
+  const startAfter = await js(`fetch('/ingest/schedules?since=' + new Date(Date.now() - 864e5).toISOString() + '&until=' + new Date(Date.now() + 864e5).toISOString(), {headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}).then(r => r.json()).then(d => d.items[0].starts_at)`);
+  const moved = (Date.parse(startAfter) - Date.parse(startBefore)) / 60000;
+  assert(moved >= 10 && moved <= 20 && moved % 5 === 0, `créneau décalé de ${moved} min (attendu ~15)`);
+  // Clic droit sur le créneau : menu Modifier / Supprimer
+  await js(`(() => { const sl = [...document.querySelectorAll('.itl-slot')].find(b => b.innerText.includes('Journal du soir')); const b = sl.getBoundingClientRect();
+    sl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.left + 20, clientY: b.top + 10 })); return true; })()`);
+  await waitFor('(m => m && m.innerText.includes("Modifier la planification") && m.innerText.includes("Supprimer la planification") && document.activeElement?.closest(".context-menu"))(document.querySelector(".context-menu"))', 'menu contextuel du créneau');
+  await shot('14c3b-ingest-menu-creneau');
+  await realKey('\uE00C');                 // Échap
+  await waitFor('!document.querySelector(".context-menu")', 'menu fermé');
   // Barre de défilement : glisser le curseur vers la gauche recule dans le temps (suivi du direct désactivé)
   const th = JSON.parse(await js(`(() => { document.querySelector('.itl-hthumb').scrollIntoView({block: 'center'}); const r = document.querySelector('.itl-hthumb').getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }); })()`));
   const day0 = await js('document.querySelector(".itl-day").textContent');

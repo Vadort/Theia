@@ -83,6 +83,27 @@ export function scheduleFromRule(x, dStart = 0, dEnd = 0) {
   };
 }
 
+/** « Annuler ce créneau » possible : série, occurrence pas encore terminée. */
+export const canSkip = (x, occ) => Boolean(occ && x.repeat !== 'none' && ['planned', 'waiting', 'recording'].includes(occ.state));
+
+/** Annule une occurrence (confirmation). Utilisé par le formulaire et le menu contextuel de la timeline. */
+export async function skipOccurrence({ api, x, occ, onDone }) {
+  const ok = await confirmDialog({ title: `Annuler le créneau du ${new Date(occ.start).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })} ?`,
+    confirmLabel: 'Annuler ce créneau', message: `« ${x.title} » : seul ce créneau est annulé, les suivants restent prévus.`,
+    consequences: occ.state === 'recording' ? ['L’enregistrement en cours se termine et part dans la médiathèque.'] : [] });
+  if (!ok) return;
+  try { await api.skipIngestOccurrence(x.id, occ.start); onDone?.(`Créneau annulé : « ${x.title} ».`); } catch (err) { onDone?.(`Annulation impossible : ${err.message}`, true); }
+}
+
+/** Supprime une planification (confirmation). */
+export async function deleteSchedule({ api, x, onDone }) {
+  const ok = await confirmDialog({ title: `Supprimer la planification « ${x.title} » ?`, confirmLabel: 'Supprimer la planification',
+    consequences: [x.repeat === 'none' ? 'Le créneau ne sera pas enregistré.' : 'Tous les créneaux à venir sont supprimés.',
+      'Un enregistrement en cours se termine et part dans la médiathèque ; les médias déjà enregistrés sont conservés.'] });
+  if (!ok) return;
+  try { await api.deleteIngestSchedule(x.id); onDone?.(`Planification supprimée : « ${x.title} ».`); } catch (err) { onDone?.(`Suppression impossible : ${err.message}`, true); }
+}
+
 /**
  * Dialogue de création / modification. initial : { source_id, start, end } (glisser sur la timeline) ou
  * { schedule, occurrence } (créneau cliqué). sources : sources SRT (seules celles où can_record est vrai sont
@@ -170,24 +191,10 @@ export function scheduleDialog({ api, sources, folders, initial = {}, onDone }) 
   } }, x ? 'Enregistrer les modifications' : 'Planifier');
   const extra = [];
   if (x && editable) {
-    if (occ && x.repeat !== 'none' && ['planned', 'waiting', 'recording'].includes(occ.state)) {
-      extra.push(h('button', { type: 'button', class: 'btn', 'data-key': 'sch-skip', onclick: async () => {
-        dialog.close('skip');
-        const ok = await confirmDialog({ title: `Annuler le créneau du ${new Date(occ.start).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })} ?`,
-          confirmLabel: 'Annuler ce créneau', message: `« ${x.title} » : seul ce créneau est annulé, les suivants restent prévus.`,
-          consequences: occ.state === 'recording' ? ['L’enregistrement en cours se termine et part dans la médiathèque.'] : [] });
-        if (!ok) return;
-        try { await api.skipIngestOccurrence(x.id, occ.start); onDone?.(`Créneau annulé : « ${x.title} ».`); } catch (err) { onDone?.(`Annulation impossible : ${err.message}`, true); }
-      } }, 'Annuler ce créneau'));
+    if (canSkip(x, occ)) {
+      extra.push(h('button', { type: 'button', class: 'btn', 'data-key': 'sch-skip', onclick: () => { dialog.close('skip'); skipOccurrence({ api, x, occ, onDone }); } }, 'Annuler ce créneau'));
     }
-    extra.push(h('button', { type: 'button', class: 'btn btn-danger', 'data-key': 'sch-delete', onclick: async () => {
-      dialog.close('delete');
-      const ok = await confirmDialog({ title: `Supprimer la planification « ${x.title} » ?`, confirmLabel: 'Supprimer la planification',
-        consequences: [x.repeat === 'none' ? 'Le créneau ne sera pas enregistré.' : 'Tous les créneaux à venir sont supprimés.',
-          'Un enregistrement en cours se termine et part dans la médiathèque ; les médias déjà enregistrés sont conservés.'] });
-      if (!ok) return;
-      try { await api.deleteIngestSchedule(x.id); onDone?.(`Planification supprimée : « ${x.title} ».`); } catch (err) { onDone?.(`Suppression impossible : ${err.message}`, true); }
-    } }, 'Supprimer…'));
+    extra.push(h('button', { type: 'button', class: 'btn btn-danger', 'data-key': 'sch-delete', onclick: () => { dialog.close('delete'); deleteSchedule({ api, x, onDone }); } }, 'Supprimer…'));
   }
   const cancel = h('button', { type: 'button', class: 'btn', onclick: () => dialog.close('cancel') }, editable ? 'Annuler' : 'Fermer');
   // Tout le formulaire tient dans le dialogue, sans barre de défilement : champs groupés par ligne, aides réunies
