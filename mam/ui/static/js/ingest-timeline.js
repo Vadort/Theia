@@ -181,6 +181,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
   const setWindow = (changes, { quiet = false } = {}) => {
     ({ span = span, follow = follow, start = start } = { span, follow, start, ...changes });
     sessionStorage.setItem('mam.ingest.span', String(span));
+    closePreview();                               // action de l'utilisateur sur la plage : la grille change, l'aperçu se ferme
     draw();
     if (!quiet) onWindow?.(win());
   };
@@ -431,13 +432,17 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
   };
 
   // Aperçu d'un enregistrement (survol ou focus d'un bloc) : proxy lu en boucle sans son, sinon vignette.
+  // Pendant un aperçu (survol ou focus d'un bloc), la grille n'est pas redessinée : le bloc sous la souris reste en
+  // place et la vidéo n'est pas relancée. Le défilement et les données reçues entre-temps s'affichent à la fermeture.
   let preview = null;
+  let pendingDraw = false;
   const closePreview = () => {
     if (!preview) return;
     preview.player?.destroy();
     preview.node.querySelector('video')?.removeAttribute('src');
     preview.node.remove();
     preview = null;
+    if (pendingDraw) { pendingDraw = false; draw(); }   // rattrape le défilement suspendu pendant l'aperçu
   };
   const placePreview = (node, el) => {
     const b = el.getBoundingClientRect();
@@ -525,6 +530,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
 
   function draw() {
     if (dragging) return;
+    if (preview) { pendingDraw = true; clock.textContent = new Date(now()).toLocaleTimeString('fr-FR'); return; }
     trackPx = grid.querySelector('.itl-track')?.getBoundingClientRect().width || trackPx;
     const t = now();
     const w = win();
@@ -557,7 +563,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
         return at(h('button', { type: 'button', class: `itl-block itl-${r.status}${px(pos.width) < 24 ? ' is-narrow' : ''}${pos.cutStart ? ' cut-start' : ''}${pos.cutEnd ? ' cut-end' : ''}`,
           'data-key': `tl-rec-${r.id}`, 'data-recording-block': r.id,
           'aria-pressed': String(selected === r.id), title: `${row.name} — ${recordingLabels[r.status]} — ${time}`,
-          'aria-label': `${row.name}, ${recordingLabels[r.status]}, ${time}`, onclick: () => { selected = r.id; draw(); onSelect?.(r); } },
+          'aria-label': `${row.name}, ${recordingLabels[r.status]}, ${time}`, onclick: () => { closePreview(); selected = r.id; draw(); onSelect?.(r); } },
         thumbImg(r, pos), h('span', { class: 'itl-block-text' },
           h('span', { class: 'itl-block-title' }, r.title || recordingLabels[r.status]), h('span', { class: 'itl-block-time' }, r.title ? `${recordingLabels[r.status]} · ${time}` : time))),
         { right: `${100 - pos.left - pos.width}%`, width: `${pos.width}%` });   // ancré à droite : un bloc étroit (padding) déborde vers la gauche, jamais au-delà de sa fin

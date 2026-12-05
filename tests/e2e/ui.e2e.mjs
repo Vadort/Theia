@@ -739,8 +739,14 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   await realHover('.itl-block.itl-completed', 0.5);
   await waitFor('(v => v && v.readyState >= 2 && v.videoWidth > 0)(document.querySelector(".itl-preview video"))', 'aperçu vidéo du proxy au survol', 15000);
   await shot('14d3-ingest-apercu-bloc');
+  // Pendant l'aperçu, la timeline ne se redessine pas (bloc et vidéo stables), puis rattrape le défilement à la fermeture
+  await js('document.querySelector(".itl-block.itl-completed").dataset.probe = "1"; window.__pv = document.querySelector(".itl-preview video"); true');
+  const pv0 = await js('window.__pv.currentTime');
+  await new Promise((r) => setTimeout(r, 6500));
+  assert(await js(`document.querySelector(".itl-block.itl-completed")?.dataset.probe === "1" && document.querySelector(".itl-preview video") === window.__pv && window.__pv.currentTime > ${pv0} + 2`), 'aperçu stable pendant le défilement (bloc non remplacé, vidéo non relancée)');
   await realHover('.itl-legend', 0.95);
   await waitFor('!document.querySelector(".itl-preview")', 'aperçu fermé en quittant le bloc');
+  await waitFor('!document.querySelector(".itl-block.itl-completed")?.dataset.probe', 'timeline redessinée après la fermeture de l’aperçu');
   await js('[...document.querySelectorAll(".ingest-viewer button")].find(b => b.textContent === "Fermer le lecteur").click(); true');
   await waitFor('!document.querySelector(".ingest-viewer video") && document.activeElement?.dataset.key?.startsWith("play-")', 'lecteur fermé, focus rendu');
   // Arrêter puis démarrer l'écoute (sans réception : pas de confirmation), redémarrer
