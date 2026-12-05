@@ -87,3 +87,12 @@ def test_asset_header_flags_missing_high_resolution():
     m = re.search(r"pageHeader\(asset\.title, statusBadge\(asset\.status\),\s*\n\s*(.+)\n", code)
     assert m and "asset.location?.missing_since" in m.group(1)
     assert "badge badge-error" in m.group(1) and "Haute résolution manquante" in m.group(1)
+
+
+def test_library_shows_red_dot_for_missing_high_resolution():
+    """Liste des médias (vues liste et vignettes) : bille rouge à côté du statut si la haute résolution manque."""
+    code = (STATIC / "js" / "views" / "library.js").read_text()
+    assert code.count("statusBadge(a.status), missingDot(a)") == 2
+    assert re.search(r"function missingDot\(a\) \{\s*if \(!a\.missing_since\) return null;", code)
+    assert "'aria-label': 'Haute résolution manquante'" in code
+    assert ".missing-dot {" in (STATIC / "css" / "app.css").read_text()

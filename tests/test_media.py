@@ -1,6 +1,7 @@
 """Accès contrôlé aux médias : vignette, proxy (lecture partielle), original ; jeton média du navigateur."""
 import logging
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 
@@ -208,3 +209,16 @@ def test_search_items_report_thumbnail_ready(media):
     item = next(i for i in client.get("/assets", headers=h).json()["items"] if i["id"] == str(asset_id))
     assert item["thumbnail_ready"] is False
     assert PASSWORD  # même utilisateur que test_tokens
+
+
+def test_search_items_report_missing_source(media):
+    """Liste des médias : missing_since signale une haute résolution absente du stockage (bille rouge dans l'UI)."""
+    client, Session, _, asset_id = media
+    h = session_headers(client)
+    item = next(i for i in client.get("/assets", headers=h).json()["items"] if i["id"] == str(asset_id))
+    assert item["missing_since"] is None
+    with Session() as s:
+        s.get(Asset, asset_id).missing_since = datetime(2026, 12, 5, 14, 0, tzinfo=timezone.utc)
+        s.commit()
+    item = next(i for i in client.get("/assets", headers=h).json()["items"] if i["id"] == str(asset_id))
+    assert item["missing_since"].startswith("2026-12-05T14:00")

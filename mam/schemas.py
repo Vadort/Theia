@@ -46,6 +46,8 @@ class DerivativeOut(BaseModel):
 
 class SearchItemOut(AssetOut):
     thumbnail_ready: bool = Field(False, description="vignette disponible (GET /assets/{id}/thumbnail)")
+    missing_since: datetime | None = Field(None, description="fichier source absent de son stockage au dernier scan "
+                                                              "(haute résolution manquante)")
 
 
 class MetadataItem(BaseModel):

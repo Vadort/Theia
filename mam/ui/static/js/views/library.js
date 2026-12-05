@@ -539,9 +539,16 @@ function listView(items, decorate = (el) => el, token = null, sel = null) {
       checkCell(sel, a),
       h('td', {}, h('div', { class: 'media-title' }, thumbFor(a, token),
         h('div', { class: 'truncate' }, h('a', { href: `#/assets/${a.id}` }, a.title), h('div', { class: 'muted mono truncate' }, a.code ? `${a.code} · ${a.filename}` : a.filename)))),
-      h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status)),
+      h('td', {}, mediaTypeLabel(a.mime_type)), h('td', {}, statusBadge(a.status), missingDot(a)),
       h('td', { class: 'num' }, formatClock(a.duration_seconds)), h('td', { class: 'num' }, formatBytes(a.size_bytes)),
       h('td', { class: 'num' }, formatDate(a.created_at))), a, i)))));
+}
+
+/** Bille rouge à côté du statut : fichier source (haute résolution) absent de son stockage au dernier scan. */
+function missingDot(a) {
+  if (!a.missing_since) return null;
+  const text = `Haute résolution manquante (absente du stockage depuis le scan du ${formatDate(a.missing_since)})`;
+  return h('span', { class: 'missing-dot', role: 'img', 'aria-label': 'Haute résolution manquante', title: text });
 }
 
 function gridView(items, token = null, decorate = (el) => el, sel = null) {
@@ -561,7 +568,7 @@ function gridView(items, token = null, decorate = (el) => el, sel = null) {
       sel ? h('span', { class: 'tile-check' }, checkCell(sel, a, 'span')) : null,
       thumb,
       h('a', { class: 'tile-title', href: `#/assets/${a.id}` }, a.title),
-      h('span', { class: 'tile-meta' }, h('span', {}, `${a.code ? `${a.code} · ` : ''}${type} · ${formatBytes(a.size_bytes)}`), statusBadge(a.status)))), a, i);
+      h('span', { class: 'tile-meta' }, h('span', {}, `${a.code ? `${a.code} · ` : ''}${type} · ${formatBytes(a.size_bytes)}`), statusBadge(a.status), missingDot(a)))), a, i);
   }));
 }
 

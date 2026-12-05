@@ -990,3 +990,5 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 
 /* Stockages : état par nœud (Swarm à plusieurs nœuds) */
 .node-states { margin: 0; padding-left: 1.1rem; display: grid; gap: .15rem; }
+/* Haute résolution absente du stockage : bille rouge à côté du badge de statut (liste des médias). */
+.missing-dot { display: inline-block; width: .6rem; height: .6rem; margin-left: .4rem; border-radius: 50%; background: var(--err); vertical-align: middle; }
