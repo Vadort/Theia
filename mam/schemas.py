@@ -42,6 +42,8 @@ class DerivativeOut(BaseModel):
     size_bytes: int | None
     error: str | None
     updated_at: datetime
+    removed_at: datetime | None = Field(None, description="job retiré de la page Jobs (« Supprimer le job ») : un échec "
+                                                           "retiré n'est plus proposé à la relance sur la fiche")
 
 
 class SearchItemOut(AssetOut):

@@ -20,6 +20,7 @@ from mam.api.deps import audit_event, check_capability, get_db, has_capability, 
 from mam.auth import Principal, utcnow
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus
 from mam.permissions import ALL_RIGHTS, Right, folder_rights_map
+from mam.pivot import NONE as PIVOT_NONE, get_pivot_settings
 from mam.queue import TaskQueue, get_queue
 
 log = logging.getLogger("mam.api.jobs")
@@ -74,11 +75,13 @@ def _rights_lookup(db: Session, principal: Principal):
             lambda folder_id: (rights.get(folder_id, frozenset()) - hidden) if folder_id else frozenset())
 
 
-def _job_out(d: Derivative, a: Asset, rights) -> JobOut:
+def _job_out(d: Derivative, a: Asset, rights, pivot_on: bool = True) -> JobOut:
+    """pivot_on : un format pivot est configuré (sinon un pivot en échec ne se relance pas : rien à produire)."""
     return JobOut(id=d.id, kind=d.kind, status=d.status, progress=d.progress, attempts=d.attempts, error=d.error,
                   format=d.format, created_at=d.created_at, updated_at=d.updated_at, decision=d.decision, encoder=d.encoder,
                   asset=JobAsset(id=a.id, code=a.code, title=a.title, mime_type=a.mime_type, folder_id=a.folder_id),
-                  can_retry=d.status is DerivativeStatus.FAILED and Right.EDIT in rights(a.folder_id),
+                  can_retry=d.status is DerivativeStatus.FAILED and Right.EDIT in rights(a.folder_id)
+                  and (pivot_on or d.kind is not DerivativeKind.PIVOT),
                   can_delete=d.status is not DerivativeStatus.PROCESSING and Right.DELETE in rights(a.folder_id))
 
 
@@ -120,7 +123,8 @@ def list_jobs(db: Annotated[Session, Depends(get_db)],
         total = db.scalar(select(func.count()).select_from(Derivative).join(Asset, Asset.id == Derivative.asset_id).where(*filters))
     else:                                      # compteurs des jobs visibles = total, pour un état ou tous
         total = counts[status_.value] if status_ else sum(counts.values())
-    return JobListOut(items=[_job_out(d, a, rights) for d, a in rows], total=total, limit=limit, offset=offset,
+    pivot_on = get_pivot_settings(db)["profile"] != PIVOT_NONE
+    return JobListOut(items=[_job_out(d, a, rights, pivot_on) for d, a in rows], total=total, limit=limit, offset=offset,
                       counts=counts)
 
 
@@ -141,6 +145,10 @@ def retry_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     if asset.status is not AssetStatus.INDEXED:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "l'indexation du média doit d'abord réussir (relancer depuis sa fiche)")
+    if deriv.kind is DerivativeKind.PIVOT and get_pivot_settings(db)["profile"] == PIVOT_NONE:
+        # Le transcoder ignorerait la tâche : le job resterait « en attente » sans fin.
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "aucun format pivot configuré dans Paramètres : rien à relancer")
     deriv.status, deriv.error, deriv.progress, deriv.removed_at = DerivativeStatus.PENDING, None, None, None
     db.commit()  # état `pending` d'abord : si la file est indisponible, le rattrapage relancera
     try:

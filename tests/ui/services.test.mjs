@@ -448,6 +448,29 @@ test('pivot : générer, relancer, régénérer après un changement de format, 
   assert.match(same.text, /l’original est déjà au format pivot/);
 });
 
+test('pivot : la fiche suit les Paramètres actuels (échecs sans objet masqués, ancien format signalé)', () => {
+  const NONE = { ...PV, profile: 'none' };
+  const failedOld = { kind: 'pivot', status: 'failed', profile: 'mxf_xdcam_hd422', error: 'espace disque insuffisant' };
+  // Pivot désactivé : l'ancien échec n'est plus montré ni relancé.
+  const off = pivotState(vid([failedOld]), NONE, true);
+  assert.deepEqual([off.derivative, off.status, off.action, off.text], [undefined, null, null, 'Aucun format pivot configuré']);
+  // Échec retiré de la page Jobs : idem, et proposition de générer au format actuel.
+  const removed = pivotState(vid([{ ...failedOld, removed_at: '2026-12-03T10:00:00Z' }]), PV, true);
+  assert.deepEqual([removed.status, removed.action, removed.target], [null, 'generate', 'MXF XDCAM']);
+  // Échec dans un autre format que l'actuel : générer au format actuel, pas relancer l'ancien.
+  const other = pivotState(vid([{ ...failedOld, profile: 'mov_prores_422' }]), PV, true);
+  assert.deepEqual([other.status, other.action], [null, 'generate']);
+  // Échec au format actuel, non retiré : relance.
+  assert.equal(pivotState(vid([failedOld]), PV, true).action, 'retry');
+  // Pivot prêt dans l'ancien format, pivot désactivé : toujours téléchargeable, signalé, pas de régénération.
+  const kept = pivotState(vid([{ kind: 'pivot', status: 'ready', profile: 'mxf_xdcam_hd422' }]), NONE, true);
+  assert.ok(kept.download && !kept.outdated && kept.action === null);
+  assert.equal(kept.note, 'ancien format ; aucun format pivot configuré actuellement');
+  const changed = pivotState(vid([{ kind: 'pivot', status: 'ready', profile: 'mov_prores_422' }]), PV, true);
+  assert.equal(changed.note, 'ancien format ; format actuel : MXF XDCAM');
+  assert.equal(pivotState(vid([{ kind: 'pivot', status: 'ready', profile: 'mxf_xdcam_hd422' }]), PV, true).note, null);
+});
+
 test('pivot : estimation d’espace lisible', () => {
   assert.equal(sizeHint(375), '≈ 375 Mo par minute de vidéo (22,5 Go par heure)');
 });

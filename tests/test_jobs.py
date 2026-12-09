@@ -319,3 +319,39 @@ def test_reconcile_ignores_cancelled_job(world):
         d.updated_at = utcnow() - timedelta(hours=2)
         s.commit()
         assert reconcile(s, queue, stale_seconds=60).derive == 0
+
+
+def test_failed_pivot_not_retried_without_pivot_format(world):
+    """Aucun format pivot configuré (défaut) : un ancien pivot en échec ne se relance pas — le transcoder ignorerait
+    la tâche et le job resterait « en attente » sans fin. Avec un format configuré, la relance redevient possible."""
+    from mam.models import AppSetting
+    client, Session, queue, ids = world
+    with Session() as s:
+        a = s.get(Asset, ids["a1"])
+        d = _deriv(s, a, DerivativeKind.PIVOT, DerivativeStatus.FAILED, "espace disque insuffisant")
+        d.profile = "mxf_xdcam_hd422"
+        s.commit()
+        pid = d.id
+    h = login(client, "editor@example.org")
+    item = next(i for i in client.get("/jobs", headers=h).json()["items"] if i["id"] == str(pid))
+    assert item["can_retry"] is False
+    r = client.post(f"/jobs/{pid}/retry", headers=h)
+    assert r.status_code == 409 and "aucun format pivot" in r.json()["detail"]
+    assert queue.stats("derive")["pending"] == 0
+    with Session() as s:
+        assert s.get(Derivative, pid).status is DerivativeStatus.FAILED                    # rien de modifié
+        s.add(AppSetting(key="pivot", value={"profile": "mxf_xdcam_hd422", "auto": False}))
+        s.commit()
+    item = next(i for i in client.get("/jobs", headers=h).json()["items"] if i["id"] == str(pid))
+    assert item["can_retry"] is True
+    assert client.post(f"/jobs/{pid}/retry", headers=h).status_code == 202
+
+
+def test_asset_detail_tells_removed_jobs(world):
+    """La fiche reçoit removed_at : un échec retiré de la page Jobs n'y est plus proposé à la relance."""
+    client, Session, queue, ids = world
+    _manager(Session)
+    h = login(client, "manager@example.org")
+    assert client.delete(f"/jobs/{ids['proxy']}", headers=h).status_code == 204
+    ds = {d["kind"]: d for d in client.get(f"/assets/{ids['a1']}", headers=h).json()["derivatives"]}
+    assert ds["proxy"]["removed_at"] and ds["thumbnail"]["removed_at"] is None

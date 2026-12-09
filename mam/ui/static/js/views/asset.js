@@ -34,20 +34,27 @@ export function isProcessing(asset) {
   return expected.some((k) => { const d = asset.derivatives.find((x) => x.kind === k); return !d || ACTIVE.has(d.status); });
 }
 
-/** Ligne « Format pivot » : état et actions possibles (sans DOM, testable). */
+/** Ligne « Format pivot » : état et actions possibles (sans DOM, testable). Toujours d'après les Paramètres ACTUELS :
+ *  un échec devenu sans objet (job retiré de la page Jobs, pivot désactivé ou format changé depuis) n'est plus montré
+ *  ni relancé dans l'ancien format ; un pivot prêt dans un ancien format reste téléchargeable, signalé comme tel. */
 export function pivotState(asset, settings, canEdit) {
-  const d = asset.derivatives.find((x) => x.kind === 'pivot');
-  const configured = settings && settings.profile !== 'none';
+  const found = asset.derivatives.find((x) => x.kind === 'pivot');
+  const configured = Boolean(settings) && settings.profile !== 'none';
   const label = (id) => settings?.profiles?.find((p) => p.id === id)?.label || id;
+  const target = configured ? label(settings.profile) : null;
+  const obsoleteFailure = found && found.status === 'failed' && settings
+    && (Boolean(found.removed_at) || !configured || (found.profile && found.profile !== settings.profile));
+  const d = obsoleteFailure ? null : found;
   if (!d) {
     return { status: null, text: configured ? 'Pas encore généré' : 'Aucun format pivot configuré',
-      action: canEdit && configured && asset.status === 'indexed' ? 'generate' : null, target: configured ? label(settings.profile) : null };
+      action: canEdit && configured && asset.status === 'indexed' ? 'generate' : null, target };
   }
-  const outdated = configured && d.status === 'ready' && d.profile && d.profile !== settings.profile;
+  const old = d.status === 'ready' && settings && d.profile && d.profile !== settings.profile;   // y compris « aucun »
+  const outdated = Boolean(old) && configured;
   return { status: d.status, derivative: d, download: d.status === 'ready',
     text: d.status === 'ready' ? (d.uses_original ? `${label(d.profile)} — l’original est déjà au format pivot` : label(d.profile)) : null,
-    outdated, action: !canEdit ? null : d.status === 'failed' ? 'retry' : outdated ? 'regenerate' : null,
-    target: configured ? label(settings.profile) : null };
+    outdated, note: old ? (configured ? `ancien format ; format actuel : ${target}` : 'ancien format ; aucun format pivot configuré actuellement') : null,
+    action: !canEdit ? null : d.status === 'failed' ? 'retry' : outdated ? 'regenerate' : null, target };
 }
 
 /** Ce que l'aperçu peut montrer : video (proxy prêt), image (vignette prête), pending, failed ou none. */
@@ -295,7 +302,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       pivotRow = h('li', {}, h('span', {}, h('strong', {}, KIND_LABELS.pivot)),
         h('span', {}, d ? statusBadge(d.status) : h('span', { class: 'help' }, pv.text), progress,
           d && d.status === 'ready' ? ` ${pv.text}${d.uses_original ? '' : ` · ${formatBytes(d.size_bytes)}`}` : '',
-          pv.outdated ? h('span', { class: 'help' }, ` (format actuel : ${pv.target})`) : '',
+          pv.note ? h('span', { class: 'help' }, ` (${pv.note})`) : '',
           d?.decision ? decisionNode(d.decision) : '',
           encoderNode(d?.encoder),
           d && d.error ? h('span', { class: 'field-error' }, ` ${d.error}`) : '',
