@@ -6,6 +6,7 @@ import { formatClock, parseApiDate } from './format.js';
 import { SLOT_STATES, snapRange } from './ingest-schedule.js';
 import { createLivePlayer } from './liveplayer.js';
 import { liveStatusText } from './livepanel.js';
+import { LOCALE } from './i18n.js';
 
 /** Instant (ms) d'une date de l'API (sans fuseau : UTC, comme partout dans l'interface). */
 const ms = (iso) => parseApiDate(iso).getTime();
@@ -49,7 +50,7 @@ export function timelineTicks(win, span) {
     const d = new Date(t);
     const midnight = d.getHours() === 0 && d.getMinutes() === 0;
     out.push({ t, pct: ((t - win.start) / (win.end - win.start)) * 100, day: midnight,
-      label: midnight && span > 240 ? d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' })
+      label: midnight && span > 240 ? d.toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric' })
         : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` });
   }
   return out;
@@ -104,8 +105,8 @@ export function spanText(span) {
   return `${Number.isInteger(d) ? d : d.toFixed(1).replace('.', ',')} j`;
 }
 
-const hhmm = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-export const fullDay = (t) => new Date(t).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const hhmm = (t) => new Date(t).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
+export const fullDay = (t) => new Date(t).toLocaleDateString(LOCALE, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
 /**
  * Composant. options : stateLabels (états des sources), recordingLabels (états des enregistrements),
@@ -280,7 +281,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     const days = [];
     for (let d = new Date(m.min).setHours(24, 0, 0, 0); d < m.max; d = new Date(d).setDate(new Date(d).getDate() + 1)) {
       days.push(at(h('span', { class: `itl-hday${new Date(d).toDateString() === new Date(t).toDateString() ? ' is-today' : ''}` },
-        new Date(d).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' })), { left: `${((d - m.min) / (m.max - m.min)) * 100}%` }));
+        new Date(d).toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric' })), { left: `${((d - m.min) / (m.max - m.min)) * 100}%` }));
     }
     const nowMark = at(h('span', { class: 'itl-hnow' }), { left: `${((t - m.min) / (m.max - m.min)) * 100}%` });
     replace(hdays, days, nowMark);
@@ -542,14 +543,14 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
 
   function draw() {
     if (dragging) return;
-    if (preview) { pendingDraw = true; clock.textContent = new Date(now()).toLocaleTimeString('fr-FR'); return; }
+    if (preview) { pendingDraw = true; clock.textContent = new Date(now()).toLocaleTimeString(LOCALE); return; }
     trackPx = grid.querySelector('.itl-track')?.getBoundingClientRect().width || trackPx;
     const t = now();
     const w = win();
     const ticks = timelineTicks(w, span);
     const nowPct = ((t - w.start) / (w.end - w.start)) * 100;
     const nowVisible = nowPct >= 0 && nowPct <= 100;
-    clock.textContent = new Date(t).toLocaleTimeString('fr-FR');
+    clock.textContent = new Date(t).toLocaleTimeString(LOCALE);
     dayLabel.textContent = fullDay((w.start + w.end) / 2);
     for (const b of zoomBtns) b.setAttribute('aria-pressed', String(b.dataset.key === `tl-zoom-${span}`));
     zoomLabel.textContent = spanText(span);
@@ -635,7 +636,7 @@ export function ingestTimeline({ stateLabels, recordingLabels, onSelect, onWindo
     if (n % 5 === 0) {
       draw();
       if (follow) onWindow?.(win());
-    } else clock.textContent = new Date(now()).toLocaleTimeString('fr-FR');
+    } else clock.textContent = new Date(now()).toLocaleTimeString(LOCALE);
   }, 1000);
 
   return {

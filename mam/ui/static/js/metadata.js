@@ -1,6 +1,7 @@
 // Métadonnées personnalisées d'un asset : paires clé/valeur affichées à tous les lecteurs,
 // créées et modifiées par les personnes ayant le droit de modification (contrôle refait par l'API).
 import { announce, busy, formMessage, h, markInvalid, replace } from './dom.js';
+import { LOCALE } from './i18n.js';
 
 export const LIMITS = { items: 50, key: 64, value: 2000 };
 const CONTROL_KEY = /[\u0000-\u001f\u007f]/;
@@ -26,7 +27,7 @@ export function validateMetadata(rows) {
     else if (seen.has(key.toLowerCase())) fail('key', `Clé déjà utilisée (ligne ${seen.get(key.toLowerCase()) + 1}) ; majuscules et minuscules ne sont pas distinguées.`);
     if (CONTROL_VALUE.test(rawValue)) fail('value', 'La valeur contient un caractère de contrôle.');
     else if (!value) fail('value', 'Saisissez une valeur.');
-    else if (value.length > LIMITS.value) fail('value', `La valeur dépasse ${LIMITS.value.toLocaleString('fr-FR')} caractères.`);
+    else if (value.length > LIMITS.value) fail('value', `La valeur dépasse ${LIMITS.value.toLocaleString(LOCALE)} caractères.`);
     if (key && !seen.has(key.toLowerCase())) seen.set(key.toLowerCase(), index);
     if (ok) items.push({ key, value });
   });
@@ -93,7 +94,7 @@ export function customMetadataSection({ asset, canEdit, save, onSaved }) {
         h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Clé'), h('th', { scope: 'col' }, 'Valeur'), h('th', { scope: 'col' }, h('span', { class: 'visually-hidden' }, 'Action')))),
         tbody)),
       h('p', { class: 'help' }, `Clé : ${LIMITS.key} caractères au plus, unique (majuscules et minuscules non distinguées). `,
-        `Valeur : ${LIMITS.value.toLocaleString('fr-FR')} caractères au plus. ${LIMITS.items} paires au maximum. Les lignes laissées vides sont ignorées.`),
+        `Valeur : ${LIMITS.value.toLocaleString(LOCALE)} caractères au plus. ${LIMITS.items} paires au maximum. Les lignes laissées vides sont ignorées.`),
       h('div', { class: 'actions' }, addBtn, submit, cancel));
     f.addEventListener('submit', async (e) => {
       e.preventDefault();

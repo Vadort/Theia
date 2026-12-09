@@ -7,6 +7,7 @@ import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState
 import { formatBytes, formatDate } from '../format.js';
 import { folderPath } from '../perm.js';
 import { icon } from '../icons.js';
+import { LOCALE } from '../i18n.js';
 
 // État de la connexion (montage) tel que vu par l'utilisateur.
 export const STORAGE_STATES = {
@@ -33,7 +34,7 @@ export const WATCH_STATES = {
 const WATCH_INTERVALS = [[60, 'Toutes les minutes'], [120, 'Toutes les 2 minutes (recommandé)'], [300, 'Toutes les 5 minutes'],
   [900, 'Toutes les 15 minutes'], [1800, 'Toutes les 30 minutes']];
 const badge = (map, key) => { const [label, cls] = map[key] || [key, 'pending']; return h('span', { class: `badge badge-${cls}` }, label); };
-const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('fr-FR')} ${n > 1 ? many : one}`;
+const plural = (n, one, many = `${one}s`) => `${n.toLocaleString(LOCALE)} ${n > 1 ? many : one}`;
 
 /** Adresse lisible d'un stockage : //serveur/partage (SMB) ou serveur:/export (NFS). */
 export function storageAddress(protocol, host, share) {

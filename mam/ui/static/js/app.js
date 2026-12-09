@@ -3,6 +3,7 @@ import { createApi } from './api.js';
 import { announce, append, clear, deniedState, errorState, h, loadingState, openDialog, stateBox } from './dom.js';
 import { icon, logo } from './icons.js';
 import { THEMES, applyTheme, setTheme, storedTheme } from './theme.js';
+import { startTranslation } from './i18n.js';
 import { accountLinks, canUpload, capLabel, hasCap, navFor } from './perm.js';
 import { buildHash, matchRoute, parseHash } from './router.js';
 import { loadSession, resetState, state } from './store.js';
@@ -258,6 +259,7 @@ document.addEventListener('keydown', (e) => {
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.me) refreshJobsBadge(); });
 applyTheme();
+startTranslation();   // langue de l'interface : traduit le document puis tout ce qui y est ajouté (i18n.js)
 window.addEventListener('hashchange', render);
 window.addEventListener('offline', updateOnline);
 window.addEventListener('online', () => { updateOnline(); render(); });

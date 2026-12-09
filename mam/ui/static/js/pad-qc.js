@@ -4,8 +4,9 @@
 // L'API refait tous les contrôles ; rien n'est simulé : un état jamais vérifié est signalé comme tel.
 import { announce, busy, errorState, formMessage, h, loadingState, replace } from './dom.js';
 import { formatDate } from './format.js';
+import { LOCALE } from './i18n.js';
 
-const num = (n) => Number(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
+const num = (n) => Number(n).toLocaleString(LOCALE, { maximumFractionDigits: 2 });
 const when = (t) => (t ? ` (vérifié le ${formatDate(new Date(t * 1000).toISOString())})` : '');
 
 /** Une accélération vérifiée par un essai réel : {tone: ok|warn|muted, text}. Fonction pure (testée). */

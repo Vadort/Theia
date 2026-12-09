@@ -1,11 +1,12 @@
-// Formats et libellés uniformes (français). Fonctions pures.
+// Formats et libellés uniformes (langue de l'interface : i18n.js). Fonctions pures.
+import { LANG, LOCALE } from './i18n.js';
 
-const nf = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
-const dtf = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+const nf = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1 });
+const dtf = new Intl.DateTimeFormat(LOCALE, { dateStyle: 'short', timeStyle: 'short' });
 
 export function formatBytes(n) {
   if (n === null || n === undefined) return '—';
-  const units = ['o', 'Ko', 'Mo', 'Go', 'To'];
+  const units = LANG === 'en' ? ['B', 'KB', 'MB', 'GB', 'TB'] : ['o', 'Ko', 'Mo', 'Go', 'To'];
   let v = n;
   let i = 0;
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
@@ -112,7 +113,7 @@ export function formatClock(seconds) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
 
-const rtf = new Intl.RelativeTimeFormat('fr-FR', { numeric: 'auto' });
+const rtf = new Intl.RelativeTimeFormat(LOCALE, { numeric: 'auto' });
 /** Date relative (« il y a 3 minutes »), pour le suivi en direct ; la date exacte reste en infobulle. */
 export function formatRelative(iso, now = Date.now()) {
   if (!iso) return '—';

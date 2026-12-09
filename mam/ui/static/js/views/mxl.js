@@ -9,6 +9,7 @@ import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { livePanel } from '../livepanel.js';
 import { ingestTargets } from './ingest.js';
 import { folderPath, uploadableFolders } from '../perm.js';
+import { LOCALE } from '../i18n.js';
 
 // --- Logique sans DOM (testée dans tests/ui) ---------------------------------------------------------------
 
@@ -71,7 +72,7 @@ export const REC_STATE = {
 export function bitrateText(bytesPerSecond) {
   if (bytesPerSecond === null || bytesPerSecond === undefined) return null;
   const bits = bytesPerSecond * 8;
-  const fmt = (v, u) => `${v.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ${u}`;
+  const fmt = (v, u) => `${v.toLocaleString(LOCALE, { maximumFractionDigits: 1 })} ${u}`;
   if (bits >= 1e9) return fmt(bits / 1e9, 'Gbit/s');
   if (bits >= 1e6) return fmt(bits / 1e6, 'Mbit/s');
   if (bits >= 1e3) return fmt(bits / 1e3, 'kbit/s');
@@ -118,7 +119,7 @@ export function sparkline(history, width = 220, height = 40) {
   return coords.join(' ');
 }
 const rateText = (f) => (f.rate ? (f.kind === 'audio' ? f.rate : `${f.rate} i/s`) : '');
-const nf = (v, d = 2) => v.toLocaleString('fr-FR', { maximumFractionDigits: d });
+const nf = (v, d = 2) => v.toLocaleString(LOCALE, { maximumFractionDigits: d });
 
 /** Cadence nominale en nombre : « 25 », « 30000/1001 », « 48000 Hz » → 25, 29.97…, 48000 ; null si illisible. */
 export function rateValue(rate) {
@@ -150,7 +151,7 @@ export function latencyText(text, kind) {
   const unit = kind === 'audio' ? (l.grains > 1 ? 'échantillons' : 'échantillon') : (l.grains > 1 ? 'grains' : 'grain');
   const lo = l.min === null ? null : nf(l.min, 1); const hi = l.max === null ? lo : nf(l.max, 1);
   const ms = lo === null ? '' : lo === hi ? ` · ${lo} ms` : ` · ${lo} à ${hi} ms`;
-  return `${l.grains.toLocaleString('fr-FR')} ${unit}${ms}`;
+  return `${l.grains.toLocaleString(LOCALE)} ${unit}${ms}`;
 }
 
 /** Durée écoulée lisible (secondes) : « 0,04 s », « 12 s », « 3 min », « 2 h » ; null si inconnue. */
@@ -192,7 +193,7 @@ export function bufferText(f) {
   const n = Number(f.live?.[f.kind === 'audio' ? 'Buffer length' : 'Grain count']);
   if (!Number.isFinite(n) || n <= 0) return null;
   const unit = f.kind === 'audio' ? 'échantillons' : (n > 1 ? 'grains' : 'grain');
-  return `${n.toLocaleString('fr-FR')} ${unit}${rate ? ` (${nf((n / rate) * 1000, 0)} ms)` : ''}`;
+  return `${n.toLocaleString(LOCALE)} ${unit}${rate ? ` (${nf((n / rate) * 1000, 0)} ms)` : ''}`;
 }
 
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -598,7 +599,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     const buf = bufferText(f);
     const bufMs = buf?.match(/\(([^)]+)\)$/)?.[1];
     const bufTile = tile('Tampon', bufMs || buf || (f.state === 'stopped' ? '—' : null),
-      [bufMs ? buf.replace(/\s*\([^)]+\)$/, '') : null, live['Head index'] ? `index de tête ${Number(live['Head index']).toLocaleString('fr-FR')}` : null].filter(Boolean).join(' · ') || null);
+      [bufMs ? buf.replace(/\s*\([^)]+\)$/, '') : null, live['Head index'] ? `index de tête ${Number(live['Head index']).toLocaleString(LOCALE)}` : null].filter(Boolean).join(' · ') || null);
 
     // Signal (définition NMOS) et identité
     const signal = f.kind === 'video' ? [

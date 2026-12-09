@@ -2,6 +2,7 @@
 // les administrateurs dans Paramètres (schéma : GET /metadata-fields). Lecture pour tous les lecteurs ; saisie avec
 // le droit de modification (contrôle refait par l'API, erreurs rattachées à chaque champ).
 import { announce, busy, formMessage, h, markInvalid, replace } from './dom.js';
+import { LOCALE } from './i18n.js';
 
 export const FIELD_TYPES = [['text', 'Texte court'], ['textarea', 'Texte long'], ['number', 'Nombre'], ['date', 'Date'],
   ['choice', 'Liste de choix'], ['tags', 'Mots-clés']];
@@ -14,9 +15,9 @@ export function formatFieldValue(field, value) {
   if (isEmpty(value)) return '—';
   if (field.type === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
     const [y, m, d] = value.split('-').map(Number);
-    return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
   }
-  if (field.type === 'number') return Number(value).toLocaleString('fr-FR');
+  if (field.type === 'number') return Number(value).toLocaleString(LOCALE);
   if (field.type === 'tags') return (Array.isArray(value) ? value : [value]).join(', ');
   return String(value);
 }
@@ -40,7 +41,7 @@ export function validateFields(defs, raw) {
     if (f.type === 'tags') v = parseTags(v);
     else if (typeof v === 'string') v = f.type === 'textarea' ? v.trim() : v.split(/\s+/).filter(Boolean).join(' ');
     if (isEmpty(v)) { if (f.required) errors[f.key] = 'Champ obligatoire.'; continue; }
-    if ((f.type === 'text' || f.type === 'textarea') && v.length > LIMITS[f.type]) errors[f.key] = `${LIMITS[f.type].toLocaleString('fr-FR')} caractères au plus.`;
+    if ((f.type === 'text' || f.type === 'textarea') && v.length > LIMITS[f.type]) errors[f.key] = `${LIMITS[f.type].toLocaleString(LOCALE)} caractères au plus.`;
     else if (f.type === 'number' && !Number.isFinite(Number(String(v).replace(',', '.').replace(/[\s ]/g, '')))) errors[f.key] = 'Nombre attendu (ex. 12 ou 3,5).';
     else if (f.type === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(v)) errors[f.key] = 'Date attendue (jj/mm/aaaa).';
     else if (f.type === 'choice' && !(f.choices || []).includes(v)) errors[f.key] = 'Choisissez une valeur de la liste.';

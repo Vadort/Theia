@@ -2,6 +2,7 @@
 // L'API refait tous les contrôles (droits, conflits, dates) ; ici, saisie guidée et messages par champ.
 import { announce, busy, confirmDialog, formMessage, h, markInvalid, openDialog } from './dom.js';
 import { validateMetadata } from './metadata.js';
+import { LOCALE } from './i18n.js';
 
 const MIN = 60_000;
 export const SNAP_MINUTES = 5;
@@ -88,7 +89,7 @@ export const canSkip = (x, occ) => Boolean(occ && x.repeat !== 'none' && ['plann
 
 /** Annule une occurrence (confirmation). Utilisé par le formulaire et le menu contextuel de la timeline. */
 export async function skipOccurrence({ api, x, occ, onDone }) {
-  const ok = await confirmDialog({ title: `Annuler le créneau du ${new Date(occ.start).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })} ?`,
+  const ok = await confirmDialog({ title: `Annuler le créneau du ${new Date(occ.start).toLocaleString(LOCALE, { dateStyle: 'short', timeStyle: 'short' })} ?`,
     confirmLabel: 'Annuler ce créneau', message: `« ${x.title} » : seul ce créneau est annulé, les suivants restent prévus.`,
     consequences: occ.state === 'recording' ? ['L’enregistrement en cours se termine et part dans la médiathèque.'] : [] });
   if (!ok) return;

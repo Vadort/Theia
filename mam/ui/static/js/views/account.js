@@ -4,6 +4,8 @@ import { ADMIN_SCOPES, SCOPE_LABELS, formatDate } from '../format.js';
 import { folderPath, hasCap } from '../perm.js';
 import { capabilityList } from '../capabilities.js';
 import { RULES_HELP, accessTable, groupChips } from '../access.js';
+import { LOCALE } from '../i18n.js';
+import { languageCard } from '../language.js';
 
 export async function render({ api, state, main, navigate }) {
   const sessions = h('section', { 'aria-labelledby': 'h-sessions' }, h('h2', { id: 'h-sessions' }, 'Sessions actives'), loadingState());
@@ -16,7 +18,7 @@ export async function render({ api, state, main, navigate }) {
         h('dt', {}, 'Adresse e-mail'), h('dd', {}, state.me.email || 'non renseignée'),
         h('dt', {}, 'Rôle global'), h('dd', {}, state.me.is_admin ? 'Administrateur (tous les droits)' : 'Utilisateur (droits attribués par dossier)'),
         h('dt', {}, 'Dernière connexion'), h('dd', {}, formatDate(state.me.last_login_at))))),
-    access, passwordSection(api), sessions, tokens);
+    languageCard(), access, passwordSection(api), sessions, tokens);
   await Promise.all([loadAccess(api, access), loadSessions(api, sessions, navigate), loadTokens(api, state, tokens)]);
 }
 
@@ -184,7 +186,7 @@ function createTokenForm(api, state, reload, policy, activeCount) {
   const until = h('span', {});
   const showUntil = () => {
     const d = new Date(Date.now() + Number(days.value) * DAY_MS);
-    until.textContent = `Expirera le ${d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' })}.`;
+    until.textContent = `Expirera le ${d.toLocaleDateString(LOCALE, { day: '2-digit', month: '2-digit', year: 'numeric' })}.`;
   };
   days.addEventListener('change', showUntil);
   showUntil();

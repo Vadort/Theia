@@ -1,14 +1,16 @@
-// Paramètres (administrateurs) : format pivot de Theia — profil (aucun par défaut) et génération
+// Paramètres (administrateurs) : langue de l'interface (préférence personnelle, language.js), format pivot de Theia — profil (aucun par défaut) et génération
 // automatique pour les nouvelles vidéos (changer de profil ne retraite pas les médias existants) ; contrôle PAD des
 // envois « Send to » (pad-qc.js : analyse EBU R 103 sur GPU ou CPU) ; champs de métadonnées descriptives (fields-admin.js).
 import { announce, busy, errorState, formMessage, h, loadingState, pageHeader, replace } from '../dom.js';
 import { fieldsAdmin } from '../fields-admin.js';
 import { padQcCard } from '../pad-qc.js';
+import { languageCard } from '../language.js';
+import { LOCALE } from '../i18n.js';
 
 /** Texte d'estimation d'espace pour un profil. */
 export function sizeHint(mbPerMinute) {
   const perHour = (mbPerMinute * 60) / 1000;
-  return `≈ ${mbPerMinute.toLocaleString('fr-FR')} Mo par minute de vidéo (${perHour.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Go par heure)`;
+  return `≈ ${mbPerMinute.toLocaleString(LOCALE)} Mo par minute de vidéo (${perHour.toLocaleString(LOCALE, { maximumFractionDigits: 1 })} Go par heure)`;
 }
 
 export async function render({ api, main, signal }) {
@@ -57,6 +59,6 @@ export async function render({ api, main, signal }) {
     } catch (err) { formMessage(msg, 'error', `Paramètres non enregistrés : ${err.message}`); }
     busy(submit, false);
   });
-  replace(main, pageHeader('Paramètres'), form, padQcCard({ api, signal }), fieldsAdmin({ api, signal }));
+  replace(main, pageHeader('Paramètres'), languageCard(), form, padQcCard({ api, signal }), fieldsAdmin({ api, signal }));
   return undefined;
 }

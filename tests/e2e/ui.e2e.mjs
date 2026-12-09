@@ -1885,6 +1885,41 @@ await step('Annuaire AD/LDAP : page, erreurs de saisie et de connexion expliqué
   await js(`(async () => { const st = await fetch('/admin/ldap', ${auth}).then(r => r.json());
     return fetch('/admin/ldap', {method: 'PUT', ...${auth}, body: JSON.stringify({...st.config, enabled: false})}).then(r => r.status); })()`);
 });
+await step('Langue : anglais choisi dans Mon compte, pages traduites, retour au français', async () => {
+  await go('#/account');
+  await waitFor('document.querySelector("#ui-language")', 'choix de la langue');
+  await js(`(() => { const s = document.querySelector('#ui-language'); s.value = 'en'; s.dispatchEvent(new Event('change')); return true; })()`);
+  await sleep(1000);
+  await waitFor('document.documentElement.lang === "en" && document.querySelector("h1")?.textContent === "My account"', 'page rechargée en anglais');
+  assert(await js('document.querySelector("#ui-language option[value=fr]").textContent === "Français"'), 'nom de langue traduit à tort');
+  await shot('17-anglais-mon-compte');
+  const nav = await navLabels();
+  assert(nav.includes('Media') && nav.includes('Jobs') && !nav.includes('Médias'), `navigation non traduite : ${nav}`);
+  // Textes encore en français sur chaque page (hors données de démonstration connues : titres, dossiers, noms).
+  const DATA = /“reu”|À trier|Rushes caméra|rédaction|Rédaction|_title :|Réunion|Actualités|Régie|réseau|équipe|Démo|démo|Plateau|Reportage|Caméra|Son 2|Mire|Médias$|clip|Interview|Archives/;
+  const residue = {};
+  for (const hash of ['#/', '#/library', '#/upload', '#/jobs', '#/ingest', '#/mxl', '#/storages', '#/activity', '#/account',
+    '#/folders', '#/admin/folders', '#/admin/users', '#/admin/groups', '#/admin/directory', '#/admin/settings']) {
+    await go(hash);
+    await sleep(1500);
+    const found = JSON.parse(await js(`(() => { const out = new Set(); const fr = /[éèêàùçâîôû«»]|\\b(le|la|les|des|du|une|aucun|aucune|est|pas|et|dans|sur|pour|voir|administrateur|raccourcis|lecture|modifier|supprimer|enregistrer|consulter|recherche|groupe|compte|erreur|aucun)\\b/i;
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) { const t = n.nodeValue.trim(); const el = n.parentElement;
+        if (!t || !el || el.closest('[translate="no"],script,style,textarea,code,pre') || (!el.offsetParent && el.tagName !== 'OPTION')) continue;
+        if (fr.test(t)) out.add(t.slice(0, 120)); }
+      for (const el of document.querySelectorAll('[title],[aria-label],[placeholder]')) for (const a of ['title', 'aria-label', 'placeholder']) {
+        const v = el.getAttribute(a); if (v && fr.test(v)) out.add('@' + a + ' ' + v.slice(0, 120)); }
+      return JSON.stringify([...out]); })()`)).filter((t) => !DATA.test(t));
+    if (found.length) residue[hash] = found;
+  }
+  writeFileSync(`${OUT}/i18n-residue.json`, JSON.stringify(residue, null, 1));
+  const count = Object.values(residue).flat().length;
+  console.log(`Textes restés en français (anglais) : ${count}`);
+  await js("localStorage.setItem('mam.lang', 'fr'); location.reload(); true");
+  await sleep(1000);
+  await waitFor('document.documentElement.lang === "fr" && document.querySelector("h1")', 'retour au français');
+  assert(count === 0, `${count} texte(s) restés en français : ${JSON.stringify(residue).slice(0, 600)}`);
+});
 await step('Mobile (390 px) : menu repliable accessible', async () => {
   await send('browsingContext.setViewport', { context, viewport: { width: 390, height: 844 } });
   await go('#/');

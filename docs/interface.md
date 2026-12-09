@@ -48,6 +48,22 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 | Utilisateurs | `users.manage` (non-administrateur : ni administrateur, ni compte plus puissant, ni ses propres droits) | **droits sur les outils et actions** (boîte de dialogue à cases, droits des groupes grisés) ; recherche (identifiant, e-mail ou groupe) et filtres (actifs, désactivés, administrateurs, mot de passe à changer, jamais connectés) ; création dans une boîte de dialogue (mot de passe généré, groupes, administrateur confirmé) ; menu « Actions » par ligne (bouton, clic droit, touche Menu) : droits effectifs, réinitialisation du mot de passe, activation, droits administrateur, **suppression définitive** avec confirmation saisie (« SUPPRIMER ») ; impossible sur son propre compte ou le dernier administrateur actif ; **sélection multiple** (son propre compte exclu, raccourcis ci-dessous) : désactiver, réactiver, supprimer (confirmation saisie avec le nombre de comptes) |
 | Mon compte | connectés | mot de passe, sessions actives, **tokens d'API** : formulaire « Nouveau token » (nom, **validité** au choix 7 jours, 30 jours, 90 jours (défaut), 6 mois ou **1 an au plus**, avec la date d'expiration affichée ; dossier limite ; permissions décrites), liste « Mes tokens » (identifiant abrégé, permissions, dossier, expiration avec délai restant — alerte à 7 jours —, dernier usage, Révoquer avec confirmation), tokens révoqués ou expirés repliés ; valeur affichée une seule fois |
 
+### Langue de l'interface
+
+L'interface existe en **français** (par défaut) et en **anglais**. Le choix se fait dans **Mon compte** (toute personne
+connectée) et dans **Paramètres** (carte « Langue de l'interface ») ; c'est une **préférence personnelle mémorisée dans le
+navigateur** (`localStorage`, clé `mam.lang`), comme le thème : elle ne change rien pour les autres comptes ni pour le
+serveur. La page se recharge pour l'appliquer. Dates, heures et nombres suivent la langue (`fr-FR` ou `en-GB`), unités de
+taille comprises (Go / GB).
+
+| Point | Comportement |
+|---|---|
+| Ce qui est traduit | textes de l'interface, infobulles et libellés accessibles (`title`, `placeholder`, `aria-label`, `alt`), messages d'erreur de l'API, libellés fournis par le serveur (droits sur les outils, profils pivot, critères et rapports de conformité, raisons NVENC/OpenCL…) |
+| Ce qui ne l'est pas | **contenus saisis** : titres, noms de fichiers, métadonnées, noms de dossiers, groupes et stockages ; journaux techniques (logs, détails bruts de l'audit) ; documentation de l'API (Swagger) |
+| Fonctionnement | `js/i18n.js` traduit le DOM après rendu (observateur de mutations) à partir du catalogue `js/locales/en.js` : correspondances exactes, puis gabarits à valeurs insérées (`{0}`), valeurs elles-mêmes traduites si connues. Les vues restent écrites en français ; un texte absent du catalogue reste en français (jamais d'erreur). Les éléments `translate="no"` sont ignorés. |
+| Ajouter un texte | `python scripts/i18n_extract.py --missing` liste les textes de l'interface sans traduction ; `--add fichier.tsv` les ajoute (lignes `str`/`tpl`/`ignore` TAB français TAB anglais). Le test `tests/test_i18n_catalog.py` échoue tant qu'un texte manque. |
+| Tests | `tests/ui/i18n.test.mjs` (traduction, gabarits, messages d'API, données utilisateur inchangées) ; parcours navigateur `tests/e2e/ui.e2e.mjs` : passage en anglais depuis Mon compte, 15 pages parcourues sans texte resté en français, retour au français |
+
 ### Sélection multiple : raccourcis
 
 Médiathèque (liste et mosaïque), contenu d'un dossier (explorateur) et Utilisateurs se comportent de la même façon.

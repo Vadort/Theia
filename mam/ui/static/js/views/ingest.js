@@ -15,6 +15,7 @@ import { previewNode, previewSettles, previewState } from './asset.js';
 import { folderPath, hasCap } from '../perm.js';
 import { ingestTimeline } from '../ingest-timeline.js';
 import { canSkip, deleteSchedule, scheduleDialog, scheduleFromRule, skipOccurrence } from '../ingest-schedule.js';
+import { LOCALE } from '../i18n.js';
 
 const PAGE_SIZE = 25;
 /** Libellés des blocs de la timeline. */
@@ -75,7 +76,7 @@ export function recordingPlayback(r) {
 /** Débit moyen lisible (Mbit/s) d'un enregistrement. */
 export function bitrate(rec) {
   if (!rec.duration_seconds || !rec.bytes_received) return '—';
-  return `${((rec.bytes_received * 8) / rec.duration_seconds / 1e6).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mbit/s`;
+  return `${((rec.bytes_received * 8) / rec.duration_seconds / 1e6).toLocaleString(LOCALE, { maximumFractionDigits: 1 })} Mbit/s`;
 }
 
 /** Part (0–1) d'une limite déjà consommée, bornée. */
@@ -135,7 +136,7 @@ export function validateSource(v, { creating, protocol }) {
   if (gbText || maxGb) {
     const gb = Number(gbText);
     if (!gbText || !Number.isFinite(gb) || gb < 0.01 || (maxGb && gb > maxGb)) {
-      errors.max_bytes = maxGb ? `Taille entre 0,01 et ${maxGb.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} Gio.`
+      errors.max_bytes = maxGb ? `Taille entre 0,01 et ${maxGb.toLocaleString(LOCALE, { maximumFractionDigits: 2 })} Gio.`
         : 'Taille d’au moins 0,01 Gio, ou champ vide pour ne pas limiter la taille.';
     }
   }
@@ -236,7 +237,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       if (!x) return;
       const d = next.start - Date.parse(o.start);
       const body = { ...scheduleFromRule(x, d, d), source_id: next.source_id };
-      const hm = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+      const hm = (t) => new Date(t).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
       const dest = lastSources.find((y) => y.id === next.source_id)?.name;
       try {
         await api.updateIngestSchedule(x.id, body);
@@ -260,7 +261,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       const x = tlSchedules.find((y) => y.id === o.schedule_id);
       if (!x) return;
       const body = scheduleFromRule(x, next.start - Date.parse(o.start), next.end - Date.parse(o.end));
-      const when = `${new Date(next.start).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} → ${new Date(next.end).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+      const when = `${new Date(next.start).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })} → ${new Date(next.end).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })}`;
       try {
         await api.updateIngestSchedule(x.id, body);
         const text = `« ${x.title} » : ${when}${x.repeat !== 'none' ? ' (toutes les répétitions)' : ''}.`;
