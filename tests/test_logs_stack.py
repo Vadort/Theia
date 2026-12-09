@@ -76,6 +76,8 @@ def test_alloy_scope_labels_and_target():
     assert "com_docker_compose_project" in text and "com_docker_stack_namespace" in text and "mam_ffmpeg_job" in text
     assert 'url = "http://loki:3100/loki/api/v1/push"' in text
     assert 'drop_counter_reason = "ffmpeg_progress"' in text
+    assert text.count('drop_counter_reason = "loki_query_canceled"') == 2           # requêtes annulées par Grafana
+    assert re.search(r'stage\.drop \{\s*older_than\s*= "167h"', text)                  # < reject_old_samples_max_age (168h)
     assert re.search(r"stage\.labels\s*\{\s*values\s*=\s*\{level = \"\"\}", text)
     assert "stage.structured_metadata" in text and "trace_id" in text
     # Aucune donnée à forte cardinalité en label (identifiants en métadonnées structurées).
@@ -162,9 +164,17 @@ def test_pipeline_end_to_end_with_real_loki_and_alloy():
         start(f"lt-prom-{tag}", "--label", "com.docker.stack.namespace=mam", "--label", "com.docker.swarm.service.name=mam_prometheus",
               "alpine:latest", "sh", "-c", "echo 'ts=1 caller=x level=warn msg=\"disque lent\"'; sleep 40")
         start(f"lt-foreign-{tag}", "alpine:latest", "sh", "-c", f"echo 'etranger {tag}'; sleep 40")
+        # Loki : requêtes annulées par Grafana (sans conséquence) ignorées, une vraie erreur conservée.
+        canceled = ('{"addr":"127.0.0.1:9096","caller":"scheduler_processor.go:111","component":"querier","err":"rpc error: code = '
+                    'Canceled desc = context canceled","level":"error","msg":"error processing requests from scheduler","ts":"x"}')
+        eof = ('{"addr":"127.0.0.1:9096","caller":"scheduler_processor.go:175","component":"querier","err":"EOF","level":"error",'
+               '"msg":"error notifying scheduler about finished query","org_id":"fake","ts":"x"}')
+        real = '{"caller":"x.go:1","level":"error","msg":"error querying store","err":"disk full","ts":"x"}'
+        start(f"lt-lokilogs-{tag}", "--label", "com.docker.compose.project=mam", "--label", "com.docker.compose.service=loki",
+              "alpine:latest", "sh", "-c", f"echo '{canceled}'; echo '{eof}'; echo '{real}'; sleep 40")
 
         deadline = time.time() + 60
-        while time.time() < deadline and len({r["stream"]["service"] for r in query('{service=~".+"}')}) < 3:
+        while time.time() < deadline and len({r["stream"]["service"] for r in query('{service=~".+"}')}) < 4:
             time.sleep(3)
         errors = query('{service="api", level="error"}')
         assert len(errors) == 1 and errors[0]["stream"]["environment"] == "test" and errors[0]["stream"]["stream"] == "stdout"
@@ -178,6 +188,8 @@ def test_pipeline_end_to_end_with_real_loki_and_alloy():
         assert prom and prom[0]["stream"]["level"] == "warning"                      # Swarm : préfixe « mam_ » retiré
         assert not query(f'{{service=~".+"}} |= "etranger {tag}"'), "conteneur étranger à Theia collecté"
         assert not query('{service="alloy"}'), "Alloy collecte ses propres logs"
+        loki_lines = [json.loads(v[1])["msg"] for r in query('{service="loki"}') for v in r["values"]]
+        assert loki_lines == ["error querying store"], loki_lines                    # requêtes annulées : ignorées
     finally:
         for n in names:
             run("rm", "-f", n, check=False)

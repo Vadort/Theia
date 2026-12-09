@@ -66,6 +66,30 @@ loki.source.docker "theia" {
 loki.process "theia" {
   forward_to = [loki.write.loki.receiver]
 
+  // Lignes plus vieilles que ce que Loki accepte (reject_old_samples_max_age : 168h, deploy/logs/loki.yml) : relues
+  // d'un conteneur après un redémarrage, elles seraient refusées et Loki journaliserait « write operation failed …
+  // timestamp too old » pour chacune.
+  stage.drop {
+    older_than          = "167h"
+    drop_counter_reason = "too_old_for_loki"
+  }
+
+  // Loki lui-même : quand Grafana annule une requête en cours (rafraîchissement, changement de période, tableau
+  // fermé), le querier écrit « error processing requests from scheduler … context canceled » puis « error notifying
+  // scheduler about finished query … EOF » pour chaque morceau de la requête, au niveau error, sans aucune
+  // conséquence (rien n'est perdu). Ignorées pour ne pas noyer les vraies erreurs ; comptées dans les métriques
+  // d'Alloy (loki_process_dropped_lines_total{reason="loki_query_canceled"}).
+  stage.match {
+    selector            = "{service=\"loki\"} |= \"error processing requests from scheduler\" |= \"context canceled\""
+    action              = "drop"
+    drop_counter_reason = "loki_query_canceled"
+  }
+  stage.match {
+    selector            = "{service=\"loki\"} |= \"error notifying scheduler about finished query\" |= \"\\\"err\\\":\\\"EOF\\\"\""
+    action              = "drop"
+    drop_counter_reason = "loki_query_canceled"
+  }
+
   // Jobs FFmpeg : la sortie standard est le flux d'avancement (-progress pipe:1) lu par le lanceur, pas un log
   // (plus de 160 000 lignes par jour) ; la sortie d'erreur (ffmpeg -v error) ne contient que des erreurs.
   stage.match {
