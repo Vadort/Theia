@@ -129,6 +129,7 @@ def pivot(Session, aid):
 
 def test_pivot_generated_in_default_format(env):
     Session, _ = env
+    set_pivot(Session, DEFAULT_PROFILE)                   # aucun format pivot par défaut : MXF choisi
     aid, store, calls = asset(Session), Store(), []
     transcoder(env, store, calls).process(str(aid), DerivativeKind.PIVOT)
     d = pivot(Session, aid)
@@ -140,6 +141,7 @@ def test_pivot_generated_in_default_format(env):
 
 def test_source_already_in_pivot_format_reuses_original(env):
     Session, _ = env
+    set_pivot(Session, DEFAULT_PROFILE)                   # aucun format pivot par défaut : MXF choisi
     aid, store, calls = asset(Session), Store(), []
     transcoder(env, store, calls, probe=lambda p, t: XDCAM_PROBE).process(str(aid), DerivativeKind.PIVOT)
     d = pivot(Session, aid)
@@ -148,6 +150,7 @@ def test_source_already_in_pivot_format_reuses_original(env):
 
 def test_disk_guard_refuses_before_transcoding(env):
     Session, _ = env
+    set_pivot(Session, DEFAULT_PROFILE)                   # aucun format pivot par défaut : MXF choisi
     aid, store, calls = asset(Session, duration=3600), Store(), []            # 1 h ≈ 22 Go en XDCAM
     transcoder(env, store, calls, free=10 * GB).process(str(aid), DerivativeKind.PIVOT)
     d = pivot(Session, aid)
@@ -185,6 +188,10 @@ def test_indexer_requests_pivot_only_when_automatic(env):
     from mam.indexer.worker import Indexer
     Session, queue = env
     idx = Indexer(Session, Store(), queue)
+    z = asset(Session)
+    idx._enqueue_derivatives(str(z), "video")
+    assert pivot(Session, z) is None                                                # par défaut : aucun format pivot
+    set_pivot(Session, DEFAULT_PROFILE)
     a = asset(Session)
     idx._enqueue_derivatives(str(a), "video")
     assert pivot(Session, a).status is DerivativeStatus.PENDING                     # rattrapable depuis PostgreSQL
@@ -214,10 +221,10 @@ def test_request_pivot_not_while_processing(env):
 def test_settings_default(env):
     Session, _ = env
     with Session() as s:
-        assert get_pivot_settings(s) == {"profile": DEFAULT_PROFILE, "auto": True}
+        assert get_pivot_settings(s) == {"profile": "none", "auto": True}        # par défaut : aucun format pivot
         s.add(AppSetting(key="pivot", value={"profile": "inconnu", "auto": False}))
         s.commit()
-        assert get_pivot_settings(s) == {"profile": DEFAULT_PROFILE, "auto": False}   # valeur invalide ignorée
+        assert get_pivot_settings(s) == {"profile": "none", "auto": False}       # valeur invalide ignorée
 
 
 # --- API ---------------------------------------------------------------------------------------------
@@ -256,7 +263,8 @@ def api(ctx):
 def test_settings_api_rights_validation_audit(api, caplog):
     client, _, _, _, login, _ = api
     r = client.get("/settings/pivot", headers=login("lecteur")).json()
-    assert r["profile"] == "mxf_xdcam_hd422" and r["auto"] is True and {p["id"] for p in r["profiles"]} == set(PROFILES)
+    assert r["profile"] == "none" and r["default_profile"] == "none" and r["auto"] is True
+    assert {p["id"] for p in r["profiles"]} == set(PROFILES)
     assert next(p for p in r["profiles"] if p["id"] == "mxf_xdcam_hd422")["mb_per_minute"] in range(370, 400)
     assert client.put("/settings/pivot", headers=login("editeur"), json={"profile": "none"}).status_code == 403
     assert client.put("/settings/pivot", json={"profile": "none"}).status_code == 401
@@ -275,6 +283,8 @@ def test_settings_api_rights_validation_audit(api, caplog):
 def test_request_pivot_api(api):
     client, Session, queue, _, login, video = api
     aid = video()
+    assert client.post(f"/assets/{aid}/pivot", headers=login("editeur")).status_code == 409   # aucun format pivot par défaut
+    set_pivot(Session, DEFAULT_PROFILE)
     assert client.post(f"/assets/{aid}/pivot", headers=login("lecteur")).status_code == 403
     r = client.post(f"/assets/{aid}/pivot", headers=login("editeur"))
     assert r.status_code == 202 and r.json()["profile"] == "mxf_xdcam_hd422"
@@ -320,6 +330,7 @@ def test_real_xdcam_pivot(env, tmp_path):
                     "-f", "lavfi", "-i", "sine=duration=2:sample_rate=44100", "-shortest", "-pix_fmt", "yuv420p", str(src)],
                    check=True, timeout=60)
     Session, queue = env
+    set_pivot(Session, DEFAULT_PROFILE)                   # aucun format pivot par défaut : MXF choisi
     aid = asset(Session, duration=2.0)
     store = Store(src.read_bytes())
     seen = []

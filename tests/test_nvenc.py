@@ -228,8 +228,10 @@ def test_launcher_without_nvidia_runtime(monkeypatch):
 
 
 def test_pivot_codecs_stay_in_current_mode_with_reason(env):
-    from test_pivot import Store as PivotStore, XDCAM_PROBE  # noqa: F401
+    from test_pivot import Store as PivotStore, XDCAM_PROBE, set_pivot  # noqa: F401
+    from mam.pivot import DEFAULT_PROFILE
     Session, queue = env
+    set_pivot(Session, DEFAULT_PROFILE)                   # aucun format pivot par défaut : MXF choisi
     aid, calls = add_asset(Session, duration=2.0), []
     h264 = json.loads(json.dumps(XDCAM_PROBE))
     h264["streams"][0]["codec_name"] = "h264"

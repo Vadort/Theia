@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import select
 
 from mam.auth import hash_password
-from mam.models import (Asset, AssetStatus, FolderGrant, FolderRole, IngestSource, SendJob, Storage,
+from mam.models import (AppSetting, Asset, AssetStatus, FolderGrant, FolderRole, IngestSource, SendJob, Storage,
                         StoragePendingFile, StorageScan, User)
 from mam.permissions import create_folder
 from mam.send import Sender, ToolError, default_filename, suggest_name, validate_filename
@@ -115,7 +115,7 @@ def env(api):
         asset = Asset(title="JT 13h — ouverture", filename="jt.mxf", mime_type="application/mxf", size_bytes=len(ORIGINAL),
                       storage_key="originals/jt", folder_id=folders["nas"], status=AssetStatus.INDEXED,
                       media_metadata={"detected_kind": "video"}, duration_seconds=60.0)
-        s.add_all([ply, nas, asset])
+        s.add_all([ply, nas, asset, AppSetting(key="pivot", value={"profile": "mxf_xdcam_hd422", "auto": True})])   # MXF choisi
         s.commit()
         ids = {"ply": ply.id, "nas": nas.id, "asset": asset.id, "ply_folder": ply_folder.id}
     (root / str(ids["ply"])).mkdir(parents=True)

@@ -1,5 +1,6 @@
 """Format pivot (mezzanine) de Theia : version normalisée de chaque vidéo, dans un format professionnel unique,
-produite à côté de l'original (conservé tel quel). Choisi dans « Paramètres » ; MXF par défaut.
+produite à côté de l'original (conservé tel quel). Choisi dans « Paramètres » ; aucun format pivot par défaut
+(MXF XDCAM HD422 est le profil recommandé quand on en active un).
 
 Chaque profil fixe le conteneur, le codec, la résolution (1920×1080, image entière conservée et complétée
 par des bandes), la cadence (conservée si c'est une cadence de diffusion, sinon 25 i/s) et l'audio (PCM
@@ -14,8 +15,9 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
 
-DEFAULT_PROFILE = "mxf_xdcam_hd422"
+DEFAULT_PROFILE = "mxf_xdcam_hd422"          # profil recommandé quand on active un format pivot
 NONE = "none"
+DEFAULT_SETTING = NONE                       # réglage par défaut : aucun format pivot tant qu'un admin n'en choisit pas
 SETTINGS_KEY = "pivot"
 BROADCAST_RATES = {"25/1": "25", "50/1": "50", "24/1": "24", "24000/1001": "24000/1001",
                    "30000/1001": "30000/1001", "60000/1001": "60000/1001"}
@@ -197,13 +199,14 @@ def profile(profile_id: str | None) -> PivotProfile | None:
 
 
 def get_pivot_settings(db: Session) -> dict:
-    """Réglage courant : {"profile": id | "none", "auto": bool}. Défaut : MXF XDCAM HD422, automatique."""
+    """Réglage courant : {"profile": id | "none", "auto": bool}. Défaut : aucun format pivot (génération automatique
+    cochée, sans effet tant qu'aucun profil n'est choisi) ; valeur enregistrée inconnue : aucun format pivot."""
     from mam.models import AppSetting
     row = db.get(AppSetting, SETTINGS_KEY)
     value = dict(row.value) if row and isinstance(row.value, dict) else {}
-    pid = value.get("profile", DEFAULT_PROFILE)
+    pid = value.get("profile", DEFAULT_SETTING)
     if pid != NONE and pid not in PROFILES:
-        pid = DEFAULT_PROFILE
+        pid = DEFAULT_SETTING
     return {"profile": pid, "auto": bool(value.get("auto", True))}
 
 

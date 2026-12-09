@@ -495,7 +495,7 @@ Détails : [« Surveillance (watch folder) »](ingest.md#surveillance-watch-fold
 | Indexation | après import / scan | métadonnées techniques (ffprobe) |
 | Vignette | après indexation | JPEG (`THUMBNAIL_WIDTH`) |
 | Proxy vidéo | après indexation | **toujours H.264 dans un MP4**, en **SD** (≤ `PROXY_MAX_HEIGHT`, 576 lignes), lisible dans le navigateur ; NVENC si disponible |
-| Format pivot | automatique (option) ou « Générer le pivot » | profil de **Paramètres** : `mxf_xdcam_hd422` (défaut), `mxf_dnxhr_hq`, `mov_prores_422`, `none` |
+| Format pivot | automatique (option) ou « Générer le pivot » | profil de **Paramètres** : `none` (défaut), `mxf_xdcam_hd422` (recommandé), `mxf_dnxhr_hq`, `mov_prores_422` |
 | Send to | fiche du média | voir § 11 |
 
 - **Limite globale : 12 conteneurs FFmpeg actifs au maximum**, tous workers confondus (places dans Redis).

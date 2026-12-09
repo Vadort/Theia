@@ -28,7 +28,7 @@ et des traitements FFmpeg isolés.
 | **ID des assets** | Chaque média reçoit un ID court unique de 6 caractères (`K8M3QZ`), affiché partout et recherchable. |
 | **Recherche rapide** | Elasticsearch avec analyse française : début de mot, plusieurs mots, casse et accents indifférents, filtres, tri, pagination. Bascule automatique sur PostgreSQL si Elasticsearch est indisponible. |
 | **Dossiers et droits** | Explorateur avec glisser-déposer. Trois niveaux par dossier, **Interdit**, **Lecture seule** et **Modification**, hérités par les sous-dossiers avec exceptions. Contrôle côté API. |
-| **Traitements** | Analyse ffprobe, vignettes JPEG, proxys **H.264/MP4** lisibles dans le navigateur (y compris pendant leur création), format pivot configurable (MXF par défaut), accélération **NVENC** si un GPU NVIDIA est utilisable. |
+| **Traitements** | Analyse ffprobe, vignettes JPEG, proxys **H.264/MP4** lisibles dans le navigateur (y compris pendant leur création), format pivot configurable (aucun par défaut, MXF recommandé), accélération **NVENC** si un GPU NVIDIA est utilisable. |
 | **Jobs isolés** | Chaque transcodage tourne dans un conteneur FFmpeg dédié, limité en CPU et mémoire, supprimé à la fin. **12 au plus** en même temps, limite appliquée de façon centrale. Relance d'un job en échec depuis la page Jobs ou la fiche. |
 | **Ingest** | Réception de flux **SRT**, sources **MXL** (bêta), stockages **SMB/NFS** indexés en place et surveillés comme des watch folders, sans doublon. |
 | **Send to** | Envoi vers le playout au format pivot, avec rapport de conformité. |

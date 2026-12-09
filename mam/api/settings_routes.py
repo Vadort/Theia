@@ -19,7 +19,7 @@ from mam.auth import Principal
 from mam import pad
 from mam.config import get_settings
 from mam.models import AppSetting
-from mam.pivot import NONE, PROFILES, SETTINGS_KEY, get_pivot_settings
+from mam.pivot import DEFAULT_SETTING, NONE, PROFILES, SETTINGS_KEY, get_pivot_settings
 from mam.queue import TaskQueue, get_queue
 from mam.transcoder import accel
 
@@ -38,7 +38,7 @@ class ProfileOut(BaseModel):
 class PivotOut(BaseModel):
     profile: str = Field(description="identifiant du profil, ou « none » (pas de format pivot)")
     auto: bool = Field(description="générer automatiquement le pivot des nouvelles vidéos")
-    default_profile: str
+    default_profile: str = Field(description="réglage par défaut : « none » (aucun format pivot)")
     profiles: list[ProfileOut]
 
 
@@ -49,7 +49,7 @@ class PivotIn(BaseModel):
 
 def _out(db: Session) -> PivotOut:
     current = get_pivot_settings(db)
-    return PivotOut(profile=current["profile"], auto=current["auto"], default_profile="mxf_xdcam_hd422",
+    return PivotOut(profile=current["profile"], auto=current["auto"], default_profile=DEFAULT_SETTING,
                     profiles=[ProfileOut(id=p.id, label=p.label, description=p.description, container=p.container,
                                          extension=p.extension, mb_per_minute=round(p.bytes_per_second() * 60 / 1e6))
                               for p in PROFILES.values()])
@@ -58,7 +58,7 @@ def _out(db: Session) -> PivotOut:
 @router.get("/pivot", response_model=PivotOut)
 def get_pivot(db: Annotated[Session, Depends(get_db)],
               principal: Annotated[Principal, Depends(require_scope("read"))]) -> PivotOut:
-    """Format pivot de Theia : profil choisi (MXF XDCAM HD422 par défaut), génération automatique, profils
+    """Format pivot de Theia : profil choisi (aucun par défaut), génération automatique, profils
     disponibles."""
     return _out(db)
 

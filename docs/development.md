@@ -27,7 +27,7 @@ mam/
   ingest/connectors.py # interface commune des connecteurs d'ingest et registre
   ingest/srt.py      # connecteur SRT (écoute, chiffrement, diagnostic)
   ingest/recorder.py # service ingest : réception, enregistrement, finalisation sans doublon
-  pivot.py           # format pivot : profils (MXF XDCAM HD422 par défaut, DNxHR, ProRes), réglage, demande
+  pivot.py           # format pivot : profils (MXF XDCAM HD422 recommandé, DNxHR, ProRes ; aucun par défaut), réglage, demande
   storages/          # stockages SMB/NFS : validation et montage (spec, mounter), fichiers en place (files), scans (scanner)
 migrations/          # Alembic
 tests/               # pytest

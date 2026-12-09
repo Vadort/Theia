@@ -29,7 +29,7 @@ from mam.queue import TaskQueue
 from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout, Profile, Watchdog, run_ffmpeg
 from mam.transcoder.worker import Transcoder
 from test_launcher import FakeBackend
-from test_pivot import XDCAM_PROBE
+from test_pivot import XDCAM_PROBE, set_pivot
 
 GB = 1024 ** 3
 HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
@@ -62,6 +62,7 @@ def env():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
+    set_pivot(Session, DEFAULT_PROFILE)                   # aucun format pivot par défaut : MXF choisi pour ces tests
     return Session, TaskQueue(fakeredis.FakeRedis(decode_responses=True), 2, 60, 3600)
 
 
@@ -322,6 +323,7 @@ def test_real_ffmpeg_long_job_with_progress_completes(tmp_path):
 @pytest.fixture
 def api(ctx):
     client, storage, Session, queue = ctx
+    set_pivot(Session, DEFAULT_PROFILE)
     with Session() as s:
         s.add(User(email="admin@example.org", password_hash=hash_password("mot de passe solide"), is_active=True, is_admin=True))
         folder = default_folder(s)

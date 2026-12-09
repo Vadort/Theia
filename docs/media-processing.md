@@ -121,11 +121,11 @@ Dérivé `waveform` (JSON) de chaque vidéo, affiché au-dessus de la barre de l
 
 ## Format pivot
 
-Version normalisée (mezzanine) de chaque vidéo, produite **à côté de l'original, toujours conservé tel quel**. Choix dans **Paramètres** (administrateurs, audité) ; **MXF par défaut**. Ce réglage ne concerne pas les proxys de lecture, qui restent **toujours en H.264 dans un MP4** (voir « Traitement vidéo »). Tests : `tests/test_pivot.py` (dont un vrai transcodage MXF XDCAM HD422), parcours e2e « Format pivot ».
+Version normalisée (mezzanine) de chaque vidéo, produite **à côté de l'original, toujours conservé tel quel**. Choix dans **Paramètres** (administrateurs, audité) ; **aucun format pivot par défaut** (MXF XDCAM HD422 recommandé quand on en active un : une installation neuve ne produit que la vignette et le proxy tant qu'un administrateur n'a pas choisi de profil ; un choix déjà enregistré est conservé). Ce réglage ne concerne pas les proxys de lecture, qui restent **toujours en H.264 dans un MP4** (voir « Traitement vidéo »). Tests : `tests/test_pivot.py` (dont un vrai transcodage MXF XDCAM HD422), parcours e2e « Format pivot ».
 
 | Profil | Conteneur / codec | Taille indicative |
 |---|---|---|
-| `mxf_xdcam_hd422` (**défaut**) | MXF OP1a, MPEG-2 4:2:2 50 Mbit/s (XDCAM HD422) | ~375 Mo/min |
+| `mxf_xdcam_hd422` (recommandé) | MXF OP1a, MPEG-2 4:2:2 50 Mbit/s (XDCAM HD422) | ~375 Mo/min |
 | `mxf_dnxhr_hq` | MXF OP1a, Avid DNxHR HQ 8 bits 4:2:2 | ~1,4 Go/min |
 | `mov_prores_422` | QuickTime MOV, Apple ProRes 422 10 bits | ~1,1 Go/min |
 | `none` | pas de format pivot | — |
