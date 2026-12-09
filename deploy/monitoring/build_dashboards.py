@@ -1039,10 +1039,14 @@ def queries() -> list[dict]:
     return out
 
 
+# Métriques d'exporter créées au premier événement seulement : « non émise » tant qu'il n'y en a pas eu (pas une erreur).
+LAZY_METRICS = {"traces_service_graph_request_failed_total"}       # Alloy : premier échec entre deux services
+
+
 def live_check(url: str) -> int:
     """Exécute chaque requête sur Prometheus. Échec si une requête est refusée, ou utilise une métrique d'exporter que
     Prometheus n'a jamais vue (métrique inexistante). Seulement signalé : une requête sans série (aucun événement
-    récent), ou une métrique de Theia (mam_*) pas encore émise (ex. aucun stockage configuré)."""
+    récent), ou une métrique de Theia (mam_*) ou de LAZY_METRICS pas encore émise (ex. aucun stockage configuré)."""
     import re
     import urllib.parse
     import urllib.request
@@ -1057,8 +1061,9 @@ def live_check(url: str) -> int:
         names = {n for n in re.findall(r"\b([a-z_][a-z0-9_]*)\s*(?:\{|\[)", q["expr"])
                  if n not in ("by", "without", "on", "ignoring", "group_left", "group_right", "sum", "max", "min", "count",
                               "avg", "rate", "increase", "topk", "histogram_quantile", "clamp_min", "vector", "time")}
-        unknown = sorted(n for n in names if n not in known and not n.startswith("mam_"))
-        pending = sorted(n for n in names if n not in known and n.startswith("mam_"))
+        lazy = lambda n: n.startswith("mam_") or n in LAZY_METRICS                           # noqa: E731
+        unknown = sorted(n for n in names if n not in known and not lazy(n))
+        pending = sorted(n for n in names if n not in known and lazy(n))
         try:
             res = get("/api/v1/query", {"query": q["expr"]})
             series = len(res["data"]["result"]) if res.get("status") == "success" else -1

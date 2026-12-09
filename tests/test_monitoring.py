@@ -293,13 +293,15 @@ def test_live_check_reports_unknown_and_failed_queries(monkeypatch, capsys):
         {"board": "B", "panel": "ok", "expr": 'max(up{namespace="mam"})'},
         {"board": "B", "panel": "idle", "expr": 'sum(rate(mam_http_requests_total{namespace="mam"}[5m]))'},
         {"board": "B", "panel": "pending", "expr": 'max(mam_storage_scans{namespace="mam"})'},
+        {"board": "B", "panel": "lazy", "expr": 'sum(traces_service_graph_request_failed_total{namespace="mam"})'},
         {"board": "B", "panel": "missing", "expr": 'sum(rate(minio_s3_requests_errors_total{namespace="mam"}[5m]))'},
         {"board": "B", "panel": "refused", "expr": 'bad(up)'}])
     assert mod.live_check("http://prom") == 1
     out = capsys.readouterr().out
     assert "vide   B | idle" in out and "non émise B | pending" in out
+    assert "non émise B | lazy | traces_service_graph_request_failed_total" in out       # premier échec pas encore eu
     assert "ERREUR B | missing | minio_s3_requests_errors_total" in out and "ERREUR B | refused" in out
-    assert "5 requêtes vérifiées, 2 en erreur" in out
+    assert "6 requêtes vérifiées, 2 en erreur" in out
 
 
 def test_catalog_dashboard_covers_business_indicators():
