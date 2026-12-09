@@ -21,7 +21,7 @@ Scope = Literal["read", "upload", "edit", "delete", "users"]  # = mam.auth.SCOPE
 class TokenCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     scopes: list[Scope] = Field(min_length=1)
-    expires_in_days: int = Field(ge=1, description="obligatoire ; maximum API_TOKEN_MAX_DAYS")
+    expires_in_days: int = Field(ge=1, description="obligatoire ; maximum API_TOKEN_MAX_DAYS (365 jours au plus)")
     root_folder_id: uuid.UUID | None = Field(default=None, description="limite le token à ce sous-arbre")
 
 
@@ -37,6 +37,11 @@ class TokenOut(BaseModel):
     root_folder_id: uuid.UUID | None
 
 
+class TokenPolicyOut(BaseModel):
+    max_days: int = Field(description="validité maximale d'un token, en jours (API_TOKEN_MAX_DAYS ; 365 au plus)")
+    max_active: int = Field(description="tokens actifs au plus par utilisateur (API_TOKEN_MAX_PER_USER)")
+
+
 class TokenCreatedOut(TokenOut):
     token: str = Field(description="valeur du token : affichée une seule fois, non récupérable ensuite")
 
@@ -45,6 +50,13 @@ def _out(t: ApiToken) -> dict:
     return dict(id=t.id, name=t.name, prefix=t.token_prefix, scopes=t.scopes, created_at=t.created_at,
                 expires_at=t.expires_at, last_used_at=t.last_used_at, revoked_at=t.revoked_at,
                 root_folder_id=t.root_folder_id)
+
+
+@router.get("/policy", response_model=TokenPolicyOut)
+def token_policy(principal: Annotated[Principal, Depends(get_session_principal)]) -> TokenPolicyOut:
+    """Limites appliquées à la création des tokens (affichées dans « Mon compte »)."""
+    s = get_settings()
+    return TokenPolicyOut(max_days=s.api_token_max_days, max_active=s.api_token_max_per_user)
 
 
 @router.post("", response_model=TokenCreatedOut, status_code=status.HTTP_201_CREATED)

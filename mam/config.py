@@ -7,6 +7,9 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
 
 
+
+API_TOKEN_ABSOLUTE_MAX_DAYS = 365   # un token d'API n'est jamais valable plus d'un an, quel que soit API_TOKEN_MAX_DAYS
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = field(default_factory=lambda: _env("DATABASE_URL", "postgresql+psycopg://mam:mam@localhost:5432/mam"))
@@ -105,7 +108,9 @@ class Settings:
     password_min_length: int = field(default_factory=lambda: int(_env("PASSWORD_MIN_LENGTH", "12")))
     login_max_failures_account: int = field(default_factory=lambda: int(_env("LOGIN_MAX_FAILURES_ACCOUNT", "5")))
     login_max_failures_ip: int = field(default_factory=lambda: int(_env("LOGIN_MAX_FAILURES_IP", "20")))
-    api_token_max_days: int = field(default_factory=lambda: int(_env("API_TOKEN_MAX_DAYS", "90")))
+    # Validité maximale d'un token d'API : 365 jours (1 an) par défaut et au plus, réglable à la baisse.
+    api_token_max_days: int = field(default_factory=lambda: max(1, min(API_TOKEN_ABSOLUTE_MAX_DAYS,
+                                                                      int(_env("API_TOKEN_MAX_DAYS", "365")))))
     api_token_max_per_user: int = field(default_factory=lambda: int(_env("API_TOKEN_MAX_PER_USER", "20")))
     login_window_seconds: int = field(default_factory=lambda: int(_env("LOGIN_WINDOW_SECONDS", "900")))
     # Accès aux médias depuis le navigateur (<video>, <img>) : jeton court lié à la session

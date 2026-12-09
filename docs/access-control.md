@@ -296,7 +296,7 @@ curl -H "Authorization: Bearer mam_pat_…" -F title=… -F file=@… localhost:
 - Permissions : `read` (consulter, rechercher), `upload` (déposer), `edit`, `delete`. `edit` et `delete` serviront aux routes de modification et de suppression.
 - Les droits effectifs sont ceux du token, limités à ceux de son propriétaire. Aucune permission ne donne les droits d'administration.
 - Un token ne peut pas gérer le compte : `/tokens`, `/auth/sessions`, `/auth/password`, `/auth/logout` et `/users` exigent une session (403 avec un token). Seul `/auth/me` est accepté.
-- Expiration obligatoire (au plus `API_TOKEN_MAX_DAYS`). Révocation immédiate. Un token est aussi refusé dès que son propriétaire est désactivé.
+- Expiration obligatoire : **1 an au plus** (`API_TOKEN_MAX_DAYS`, 365 par défaut, réglable à la baisse ; limites lues par `GET /tokens/policy`). Révocation immédiate. Un token est aussi refusé dès que son propriétaire est désactivé.
 - Changer son mot de passe ne révoque **pas** ses tokens : en cas de compromission, les révoquer avec `DELETE /tokens/{id}`.
 - Stockage : seul le SHA-256 est conservé. `prefix` (12 premiers caractères) sert seulement à reconnaître un token.
 - Audit : `token_created`, `token_revoked`, `access_denied` (`scope_missing`, `session_required`), avec `token_id`, jamais la valeur.

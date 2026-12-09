@@ -19,6 +19,7 @@ import redis
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from mam.config import API_TOKEN_ABSOLUTE_MAX_DAYS
 from mam.models import ApiToken, User, UserSession
 
 SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN = 2**14, 8, 1, 32
@@ -203,6 +204,8 @@ def create_api_token(db: Session, user: User, name: str, scopes: list[str],
     unknown = set(scopes) - set(SCOPES)
     if not scopes or unknown:
         raise ValueError(f"permissions invalides : {sorted(unknown) or 'aucune'}")
+    if not 1 <= days <= API_TOKEN_ABSOLUTE_MAX_DAYS:
+        raise ValueError(f"validité invalide : de 1 à {API_TOKEN_ABSOLUTE_MAX_DAYS} jours")
     token = API_TOKEN_PREFIX + secrets.token_urlsafe(32)
     record = ApiToken(user_id=user.id, name=name, token_prefix=token[:12], token_hash=hash_token(token),
                       scopes=sorted(set(scopes)), expires_at=utcnow() + timedelta(days=days),

@@ -95,11 +95,47 @@ def test_token_cannot_manage_account_or_admin(ctx):
     {"name": "x", "scopes": ["admin"], "expires_in_days": 10},
     {"name": "x", "scopes": ["read"]},                       # expiration obligatoire
     {"name": "x", "scopes": ["read"], "expires_in_days": 0},
-    {"name": "x", "scopes": ["read"], "expires_in_days": 91},
+    {"name": "x", "scopes": ["read"], "expires_in_days": 366},   # 1 an au plus
     {"name": "", "scopes": ["read"], "expires_in_days": 10},
 ])
 def test_invalid_creation(ctx, alice, payload):
     assert ctx[0].post("/tokens", headers=alice, json=payload).status_code == 422
+
+
+def test_token_valid_one_year_at_most(ctx, alice, monkeypatch):
+    client = ctx[0]
+    r = new_token(client, alice, days=365)
+    assert r.status_code == 201
+    assert timedelta(days=364) < _parse(r.json()["expires_at"]) - utcnow() <= timedelta(days=365)
+    assert client.get("/tokens/policy", headers=alice).json() == {"max_days": 365, "max_active": 20}
+    monkeypatch.setenv("API_TOKEN_MAX_DAYS", "3650")                 # réglage au-delà d'un an : ramené à 365
+    assert client.get("/tokens/policy", headers=alice).json()["max_days"] == 365
+    assert new_token(client, alice, days=366).status_code == 422
+    monkeypatch.setenv("API_TOKEN_MAX_DAYS", "30")                   # réglable à la baisse
+    assert client.get("/tokens/policy", headers=alice).json()["max_days"] == 30
+    r = new_token(client, alice, days=31)
+    assert r.status_code == 422 and "30 jours" in r.text
+
+
+def test_token_policy_requires_a_session(ctx, alice):
+    client = ctx[0]
+    assert client.get("/tokens/policy").status_code == 401
+    token = new_token(client, alice).json()["token"]
+    assert client.get("/tokens/policy", headers=bearer(token)).status_code == 403   # gestion des tokens : session seule
+
+
+def test_create_api_token_refuses_more_than_one_year(ctx, alice):
+    from mam.auth import create_api_token
+    with ctx[2]() as s:
+        user = s.query(User).filter_by(email="alice@example.org").one()
+        with pytest.raises(ValueError, match="365"):
+            create_api_token(s, user, "x", ["read"], 366)
+
+
+def _parse(value):
+    from datetime import datetime, timezone
+    d = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
 def test_max_active_tokens(ctx, alice, monkeypatch):

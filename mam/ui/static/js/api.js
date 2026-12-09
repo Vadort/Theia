@@ -200,6 +200,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     deleteUser: (id) => request('DELETE', `/users/${id}`),
     deleteUsers: (ids) => request('POST', '/users/delete', { json: { ids } }),
     tokens: () => request('GET', '/tokens'),
+    tokenPolicy: () => request('GET', '/tokens/policy'),
     createToken: (body) => request('POST', '/tokens', { json: body }),
     revokeToken: (id) => request('DELETE', `/tokens/${id}`),
     folders: () => request('GET', '/folders'),

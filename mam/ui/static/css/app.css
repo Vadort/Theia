@@ -1135,3 +1135,22 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .wf-canvas { display: block; width: 100%; height: 44px; cursor: pointer; touch-action: none; }
 .wf-note { display: block; font-size: .76rem; color: var(--faint); }
 .wf:not(.has-data) { margin-bottom: 0; }
+
+/* Mon compte : tokens d'API */
+.token-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .75rem 1.25rem; align-items: start; }
+.token-form-grid .field { margin-bottom: 0; }
+.token-form-grid input, .token-form-grid select { width: 100%; }
+.token-scopes-field { margin-top: 1rem; }
+.token-scope-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .4rem 1.25rem; }
+.token-scope { display: grid; grid-template-columns: auto 1fr; gap: 0 .5rem; align-items: start; }
+.token-scope input { margin: .2rem 0 0; }
+.token-scope label { font-weight: 600; }
+.token-scope .help { grid-column: 2; margin: 0; }
+.token-form .actions { margin-top: 1rem; }
+.tokens-list-title { margin-top: 1.5rem; }
+.token-scopes { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
+.tokens-table td .help { margin: .1rem 0 0; }
+.tokens-table .token-name { font-weight: 600; }
+.tokens-table .actions-cell { text-align: right; }
+.tokens-history { margin-top: .75rem; }
+.tokens-history summary { cursor: pointer; color: var(--muted); }

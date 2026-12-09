@@ -1673,3 +1673,19 @@ test('timeline : zoom libre autour du pointeur, bornes, texte de la plage', asyn
   assert.equal(zoomAt(win, 1e6).span, ZOOM_MAX);
   assert.deepEqual([45, 60, 150, 1440, 4320, 3600].map(spanText), ['45 min', '1 h', '2 h 30', '24 h', '3 j', '2,5 j']);
 });
+
+test('mon compte : durées des tokens jusqu’à 1 an, permissions ordonnées, expiration lisible', async () => {
+  const { validityChoices, orderScopes, expiryInfo } = await import('../../mam/ui/static/js/views/account.js');
+  assert.deepEqual(validityChoices(365).map((c) => c.days), [7, 30, 90, 182, 365]);
+  assert.equal(validityChoices(365).at(-1).label, '1 an (maximum)');
+  assert.deepEqual(validityChoices(90).map((c) => c.label), ['7 jours', '30 jours', '90 jours (maximum)']);
+  assert.deepEqual(validityChoices(45).map((c) => c.days), [7, 30, 45]);                   // maximum réglé à la baisse
+  assert.equal(validityChoices(45).at(-1).label, '45 jours (maximum)');
+  assert.deepEqual(orderScopes(['delete', 'edit', 'read']), ['read', 'edit', 'delete']);    // l'API trie par ordre alphabétique
+  const now = Date.parse('2026-12-09T10:00:00Z');
+  assert.deepEqual(expiryInfo('2026-12-09T20:00:00Z', now), { text: 'aujourd’hui', soon: true });
+  assert.deepEqual(expiryInfo('2026-12-14T11:00:00Z', now), { text: 'dans 5 jours', soon: true });
+  assert.deepEqual(expiryInfo('2027-01-08T11:00:00Z', now), { text: 'dans 30 jours', soon: false });
+  assert.deepEqual(expiryInfo('2027-03-09T11:00:00Z', now), { text: 'dans 3 mois', soon: false });
+  assert.deepEqual(expiryInfo('2027-12-09T09:00:00Z', now), { text: 'dans 1 an', soon: false });
+});
