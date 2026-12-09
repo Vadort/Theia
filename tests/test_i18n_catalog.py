@@ -30,3 +30,16 @@ def test_catalog_round_trip(tmp_path):
     copy = tmp_path / "en.js"
     i18n.save_catalog(header, cat, copy)
     assert i18n.load_catalog(copy)[1] == cat
+
+
+def test_ui_files_are_packaged():
+    """Chaque fichier de l'interface est couvert par package-data (sinon absent de l'image Docker : 404)."""
+    import fnmatch
+    import tomllib
+    root = pathlib.Path(__file__).resolve().parent.parent
+    globs = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]["mam"]
+    static = root / "mam" / "ui" / "static"
+    missing = [str(p.relative_to(root / "mam")) for p in static.rglob("*") if p.is_file()
+               and not any(fnmatch.fnmatch(str(p.relative_to(root / "mam")), g) and
+                           p.relative_to(root / "mam").parent == pathlib.Path(g).parent for g in globs)]
+    assert not missing, f"fichiers de l'interface absents de package-data : {missing}"
