@@ -99,15 +99,20 @@ Ensemble du palier : 197 req/s, p50 358 ms, p95 964 ms, p99 1,3 s ; 0 5xx, 0 dé
 - **Mémoire de l'API : pas de fuite.** Les deux processus montent à ~480 et ~565 Mio dans les 4 premières minutes,
   puis restent plats jusqu'à la fin (± 5 Mio sur 40 min). Le conteneur reste à ~1 000 Mio sur 1 024 : sans marge.
   PostgreSQL, Redis, indexer, transcoder : stables. Elasticsearch et MinIO montent puis se stabilisent (cache).
-- **Débit en baisse de ~20 % sur 30 min**, latence p95 ×2,4. Toutes les requêtes ralentissent de la même valeur
-  (+350 ms environ, de la fiche aux lectures de proxy) : c'est de l'attente dans l'API, pas une requête qui se
-  dégrade. Le CPU de l'API reste constant (~200 % : deux processus saturés) pendant que le débit baisse, donc le
-  coût CPU par requête augmente d'environ 25 %. PostgreSQL n'y est pour rien : moyenne < 0,2 ms par requête SQL,
-  4 requêtes actives au plus. **Cause non identifiée.** Pistes : le pool de connexions du client S3 de l'API
-  (10 connexions, journal « Connection pool is full, discarding connection: minio » pendant tout le test : des
-  connexions sont recréées pour les lectures de vignettes et de proxys) ; une structure qui grossit dans le
-  processus. À noter : la suite de tests du projet a tourné sur la même machine pendant les ~3 dernières minutes.
-  Prochaine étape : profiler l'API (py-spy) en début puis en fin d'un test d'endurance.
+- **Débit en baisse sur 30 min (−20 %), expliquée par une seconde endurance instrumentée** (mêmes conditions, palier
+  de 25 min, relevés machine toutes les 10 s, redémarrage à chaud des processus de l'API à la 22ᵉ minute) :
+  - **pas la machine** : fréquence CPU constante (4,5 GHz), 61–66 °C, calcul de référence stable (~170 ms) ;
+  - **pas l'état interne de l'API** : après le redémarrage (mémoire des processus revenue de ~500 à ~200 Mio), le
+    débit ne remonte pas (191 req/s avant, 191–197 après) ;
+  - **le catalogue de test grossit pendant le test** : les 30 dépôts sont étalés de 0 à 22 min, donc les réponses
+    de liste, de recherche, de filtre et de jobs grossissent (liste : 1,9 Ko à 2 min → 8,8 Ko à 17 min, puis
+    stable ; jobs : 10,8 → 25,7 Ko). Le coût CPU de l'API passe de 9,7 à ~10,5 ms par requête (+8 %), puis
+    reste plat une fois le catalogue complet. Débit de la seconde endurance : 208 → ~191 req/s, stable sur les 10
+    dernières minutes.
+  - L'écart plus fort de la première endurance (jusqu'à 177 req/s) vient en partie d'une autre activité sur la
+    même machine (suite de tests du projet et ses conteneurs Grafana pendant les dernières minutes).
+  - Conclusion : aucune dégradation dans la durée. Le coût d'une page suit le nombre d'éléments affichés,
+    plafonné par la pagination (`limit` ≤ 100, 50 par défaut).
 
 ## Analyse
 
@@ -142,8 +147,8 @@ Tests : `tests/test_api_saturation.py`.
 1. **`API_WORKERS` 2 → 4 et `API_MEMORY` 1g → 2g** sur le serveur (6 vCPU) : le correctif lève le blocage qui rendait
    ce réglage inutile ; gain à mesurer par `run.sh --profile stress` avec `LOADTEST_ENV_EXTRA`. Connexions
    PostgreSQL au pire : 4 × 15 = 60 pour l'API, compatible avec `POSTGRES_MAX_CONNECTIONS=200`.
-2. Profiler l'API pendant une endurance pour expliquer la baisse de débit de ~20 % en 30 min ; essayer un pool S3
-   plus grand (`max_pool_connections` du client) et mesurer.
+2. Pool de connexions S3 de l'API (10, saturé sous charge : « Connection pool is full ») : essayer un pool plus
+   grand (`max_pool_connections` du client) et mesurer le gain sur les lectures de vignettes et de proxys.
 3. Alerte Grafana sur les 503 « service momentanément saturé » et sur `mam_http_in_flight` proche de la limite.
 
 ## Relancer
