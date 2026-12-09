@@ -5,9 +5,12 @@ sinon tout reste sans effet (aucun export, coût négligeable). Variables standa
 `OTEL_TRACES_SAMPLER` (défaut parentbased_always_on ; Swarm/Compose : parentbased_traceidratio
 avec `OTEL_TRACES_SAMPLER_ARG`), `OTEL_SERVICE_NAME` (défaut mam-<service>).
 
-Ce qui est tracé : requêtes HTTP de l'API (hors /health, /ready, /ui), requêtes SQL, chaque tâche des
-files Redis (le contexte voyage dans la tâche : requête → indexation → dérivés FFmpeg forment une même
-trace), chaque job FFmpeg. Les logs JSON portent `trace_id` et `span_id` pour passer d'un log à sa trace.
+Ce qui est tracé : requêtes HTTP de l'API (hors /health, /ready, /ui), requêtes SQL, chaque mise en file
+(span PRODUCER) et chaque tâche des files Redis (span CONSUMER, enfant du précédent : le contexte voyage dans
+la tâche ; requête → indexation → dérivés FFmpeg forment une même trace, et le graphe des services relie
+l'API et les workers), chaque job FFmpeg. Envoi à Alloy (OTLP), qui calcule le graphe des services et les
+métriques des spans pour Prometheus, puis transmet les traces à Jaeger. Les logs JSON portent `trace_id` et
+`span_id` pour passer d'un log à sa trace.
 Aucune donnée personnelle ni secret en attribut (identifiants internes, types, issues seulement).
 """
 import logging
@@ -73,6 +76,21 @@ def inject() -> dict | None:
     carrier: dict = {}
     propagate.inject(carrier)
     return carrier or None
+
+
+@contextmanager
+def producer_span(queue: str, task_type: str, asset_id: str):
+    """Span de mise en file (PRODUCER) : parent du span CONSUMER du worker qui traitera la tâche. Sans lui, le
+    consommateur serait rattaché au span HTTP de l'API et le lien API → worker n'apparaîtrait pas dans le graphe des
+    services (Alloy, connecteur servicegraph : couples client/serveur et producteur/consommateur)."""
+    if not _enabled:
+        yield None
+        return
+    with tracer.start_as_current_span(f"{queue} publish", kind=trace.SpanKind.PRODUCER,
+                                      attributes={"messaging.system": "redis", "messaging.destination.name": queue,
+                                                  "messaging.operation": "publish", "mam.task.type": task_type,
+                                                  "mam.asset_id": asset_id}) as s:
+        yield s
 
 
 @contextmanager

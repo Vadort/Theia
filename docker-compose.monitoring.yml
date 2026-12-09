@@ -14,7 +14,7 @@
 
 x-otel: &otel
   METRICS_PORT: "9100"                           # /metrics de chaque service, lu par Prometheus (non publié)
-  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318         # Alloy (pile des logs) : graphe des services, puis Jaeger
   OTEL_TRACES_SAMPLER: parentbased_traceidratio
   OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-0.2}
 
@@ -54,6 +54,8 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
       - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-2GB}
+      - --web.enable-remote-write-receiver         # métriques des traces écrites par Alloy (réseau interne seulement)
+      - --enable-feature=exemplar-storage          # exemplaires : identifiants de traces attachés aux durées (Alloy)
       - --web.enable-lifecycle                     # rechargement : docker compose kill -s HUP prometheus
     volumes:
       - ./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro

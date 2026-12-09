@@ -1,6 +1,7 @@
 # Métriques (hors mam_*) relevées sur la pile Docker Compose déployée (Prometheus, 2026-11-26) :
 # cAdvisor 0.56.2, node-exporter, redis/elasticsearch/postgres exporters, MinIO, Jaeger, Prometheus, Grafana.
 # Utilisé par tests/test_monitoring_compose.py. Relever à nouveau après un changement de version d'exporter.
+# Métriques des traces calculées par Alloy v1.10.2 (servicegraph, spanmetrics), relevées sur un banc Alloy + Prometheus 3.7.3 (2026-12-09).
 ALERTS
 ALERTS_FOR_STATE
 alertmanager_alerts
@@ -1858,4 +1859,10 @@ scrape_samples_scraped
 scrape_series_added
 target_info
 tempo_buffer_pool_miss_bytes_total
+traces_service_graph_request_client_seconds_bucket
+traces_service_graph_request_failed_total
+traces_service_graph_request_server_seconds_bucket
+traces_service_graph_request_total
+traces_span_metrics_calls_total
+traces_span_metrics_duration_milliseconds_bucket
 up

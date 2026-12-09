@@ -118,9 +118,15 @@ class TaskQueue:
         les tâches déjà en attente (sans dépasser la limite des conteneurs FFmpeg, appliquée par les workers)."""
         pending = self._keys(name)[0]
         dedup = self._dedup_key(name, f"{task_type}:{asset_id}")
-        return bool(self._enqueue(keys=[dedup, pending],
-                                  args=[self.dedup_ttl, self._encode(task_type, asset_id, 0, tracing.inject()),
-                                        "1" if priority else "0"]))
+        # Span « producteur » : le contexte joint à la tâche en fait le parent du span « consommateur » du worker,
+        # ce qui relie les deux services (graphe des services calculé par Alloy).
+        with tracing.producer_span(name, task_type, asset_id) as span:
+            added = bool(self._enqueue(keys=[dedup, pending],
+                                       args=[self.dedup_ttl, self._encode(task_type, asset_id, 0, tracing.inject()),
+                                             "1" if priority else "0"]))
+            if span is not None:
+                span.set_attribute("mam.task.enqueued", added)      # False : déjà en file ou en cours (anti-doublon)
+            return added
 
     def touch(self, task: Task) -> bool:
         """Repousse l'échéance de visibilité d'une tâche en cours (job long : proxy en direct, pivot). Sans

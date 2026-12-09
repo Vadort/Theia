@@ -87,7 +87,8 @@ def queries() -> list[tuple[str, str]]:
     out = []
     for uid, b in boards().items():
         for p in b["panels"]:
-            out += [(f"tableau {uid}", t["expr"]) for t in p.get("targets", []) if "expr" in t]
+            out += [(f"tableau {uid}", t["expr"]) for t in p.get("targets", [])
+                    if "expr" in t and (t.get("datasource") or {}).get("type") != "loki"]          # LogQL : pas de métrique
         out += [(f"tableau {uid}", a["expr"]) for a in b.get("annotations", {}).get("list", []) if "expr" in a]
     out += [(f"règle {r.get('alert') or r.get('record')}", r["expr"]) for r in rules()]
     return out
@@ -97,7 +98,7 @@ def test_generated_files_are_up_to_date():
     r = subprocess.run([sys.executable, str(MON / "build_dashboards.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert set(boards()) == {"mam-overview", "mam-containers", "mam-api", "mam-queues", "mam-video", "mam-indexing",
-                             "mam-ingest", "mam-dependencies", "mam-logs", "mam-catalog"}
+                             "mam-ingest", "mam-dependencies", "mam-logs", "mam-catalog", "mam-traces"}
 
 
 def test_no_kubernetes_metric_and_mam_metrics_exist():
@@ -340,3 +341,49 @@ def test_swarm_provisions_every_dashboard():
     text = (ROOT / "deploy/swarm/stack.monitoring.yml").read_text()
     for uid in _boards():
         assert f"/etc/mam-dashboards/{uid}.json" in text and f"grafana/dashboards/{uid}.json" in text, uid
+
+
+def test_traces_dashboard_graph_metrics_and_trace_links():
+    """« Theia — Traces » : graphe des services (Node graph construit par PromQL sur les métriques servicegraph d'Alloy :
+    cadre des nœuds id/title/mainstat, cadre des liens id/source/target/mainstat/secondarystat), métriques des spans,
+    exemplaires reliés à Jaeger, logs d'une trace et lien vers la trace dans Explore."""
+    b = _boards()["mam-traces"]
+    panels = {p.get("title"): p for p in b["panels"]}
+    graph = panels["Graphe des services"]
+    assert graph["type"] == "nodeGraph" and [t["refId"] for t in graph["targets"]] == ["nodes", "edges", "edges_failed"]
+    assert all(t.get("instant") and t.get("format") == "table" for t in graph["targets"])
+    nodes, edges = graph["targets"][0]["expr"], graph["targets"][1]["expr"]
+    assert '"title"' in nodes and '"id"' in nodes and "traces_service_graph_request_total" in nodes
+    assert all(f'"{f}"' in edges for f in ("source", "target", "id"))
+    # Le panneau lit les champs par leur nom : créés par calculateField (organize ne change que le nom affiché).
+    made = {t["options"]["alias"] for t in graph["transformations"] if t["id"] == "calculateField"}
+    assert made == {"mainstat", "secondarystat"}
+    assert graph["transformations"][0] == {"id": "merge", "options": {}, "filter": {"id": "byRefId", "options": "/^edges/"}}
+    ex = panels["Traces d'exemple (cliquer sur un point)"]
+    assert ex["targets"][0]["exemplar"] is True and "traces_span_metrics_duration_milliseconds_bucket" in ex["targets"][0]["expr"]
+    logs = panels["Logs de la trace saisie"]
+    assert '$trace_id' in logs["targets"][0]["expr"] and "jaeger" in logs["links"][0]["url"]
+    assert not any(p["type"] == "traces" for p in b["panels"])     # variable non appliquée par la source Jaeger (Grafana 12)
+    assert {v["name"] for v in b["templating"]["list"]} >= {"namespace", "trace_id"}
+    ds = yaml.safe_load((MON / "grafana/provisioning/datasources/datasources.yml").read_text())["datasources"]
+    prom = next(d for d in ds if d["uid"] == "prometheus")
+    assert prom["jsonData"]["exemplarTraceIdDestinations"] == [{"name": "trace_id", "datasourceUid": "jaeger"}]
+
+
+def test_traces_go_through_alloy_to_jaeger_and_prometheus():
+    """Les services envoient leurs traces à Alloy (Compose et Swarm) ; Prometheus accepte l'écriture distante d'Alloy et
+    garde les exemplaires ; sous Swarm, chaque Alloy route les traces par identifiant vers ses pairs (tasks.alloy)."""
+    alloy = (ROOT / "deploy/logs/alloy.alloy").read_text()
+    for needle in ('otelcol.receiver.otlp "apps"', '"0.0.0.0:4318"', 'otelcol.exporter.loadbalancing "by_trace"',
+                   'routing_key = "traceID"', 'otelcol.connector.servicegraph "theia"', 'otelcol.connector.spanmetrics "theia"',
+                   "send_exemplars = true", '"http://prometheus:9090/api/v1/write"', '"http://jaeger:4318"',
+                   'sys.env("ALLOY_TRACE_PEERS")'):
+        assert needle in alloy, needle
+    for f in ("docker-compose.monitoring.yml", "deploy/swarm/stack.monitoring.yml"):
+        doc = yaml.safe_load((ROOT / f).read_text())
+        assert doc["x-otel"]["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://alloy:4318", f
+        cmd = doc["services"]["prometheus"]["command"]
+        assert "--web.enable-remote-write-receiver" in cmd and "--enable-feature=exemplar-storage" in cmd, f
+        assert "ports" not in doc["services"].get("alloy", {}), f                       # OTLP non publié
+    logs = yaml.safe_load((ROOT / "deploy/swarm/stack.logs.yml").read_text())
+    assert logs["services"]["alloy"]["environment"]["ALLOY_TRACE_PEERS"] == "tasks.alloy"

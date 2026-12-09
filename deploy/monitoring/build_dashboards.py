@@ -48,6 +48,13 @@ def explore_traces(service: str) -> str:
     return "/explore?orgId=1&left=" + quote(json.dumps(left, separators=(",", ":")), safe="${}_.")
 
 
+def explore_trace(trace_id: str) -> str:
+    """URL Grafana Explore affichant une trace Jaeger par son identifiant."""
+    left = {"datasource": "jaeger", "queries": [{"refId": "A", "datasource": {"type": "jaeger", "uid": "jaeger"}, "query": trace_id}],
+            "range": {"from": "${__from}", "to": "${__to}"}}
+    return "/explore?orgId=1&left=" + quote(json.dumps(left, separators=(",", ":")), safe="${}_.")
+
+
 def traces_link(title: str, service: str | None) -> dict:
     """Lien vers les traces dans Grafana Explore (source Jaeger ; l'interface Jaeger n'est pas publiée)."""
     return {"title": title, "url": explore_traces(service or "")}
@@ -79,6 +86,14 @@ def dash_links() -> list:
 # description (les descriptions écrites sur place restent prioritaires) ; tests/test_monitoring.py exige qu'aucun
 # panneau ne reste sans description.
 DESCRIPTIONS = {
+    # Theia — Traces et relations entre services
+    "Graphe des services": "Qui appelle qui, d'après les traces : requêtes reçues (user → API), appels à Elasticsearch, tâches confiées aux workers par les files Redis (API → indexer → transcoder). Nœud : appels reçus sur la période ; survol d'un lien : appels et échecs.",
+    "Liens entre services": "Chaque couple appelant → appelé sur la période : appels, échecs et durée p95 côté appelé. Un lien absent signale un service qui ne reçoit plus de travail (file bloquée, worker arrêté).",
+    "Spans reçus par seconde, par service": "Requêtes HTTP et tâches reçues par service (traces échantillonnées) ; le lien ouvre les traces du service.",
+    "Part de spans en erreur, par service": "Part des requêtes et tâches terminées en erreur, par service (traces échantillonnées) ; détail dans les logs ou en ouvrant une trace d'exemple.",
+    "Opérations les plus lentes (p95 sur la période)": "Routes HTTP, tâches et jobs classés par durée p95 sur la période, avec leur nombre de spans échantillonnés.",
+    "Traces d'exemple (cliquer sur un point)": "Durée p95 des requêtes et tâches par service (transcodages : plusieurs minutes normalement) ; chaque point est une trace réelle (exemplaire) : cliquer dessus puis sur le lien Jaeger l'ouvre dans Explore, avec ses spans et ses logs.",
+    "Logs de la trace saisie": "Logs de tous les services portant l'identifiant saisi en haut (« Trace ») ; le lien du panneau ouvre la trace dans Explore.",
     # Vue d'ensemble
     "Dépendances": "Redis (file de tâches), PostgreSQL (données), Elasticsearch (recherche, rouge = indisponible), MinIO (fichiers), Jaeger (traces). INJOIGNABLE : le service dépendant est dégradé.",
     "Alertes Theia en cours": "Alertes Prometheus de Theia déclenchées en ce moment ; le lien ouvre leur détail.",
@@ -907,9 +922,101 @@ def logs() -> dict:
     return board
 
 
+JAEGER = {"type": "jaeger", "uid": "jaeger"}
+GRAPH = 'traces_service_graph_request_total{namespace="$namespace"}'
+SPANS = 'traces_span_metrics_calls_total{namespace="$namespace"}'
+ENTRY = 'span_kind=~"SPAN_KIND_SERVER|SPAN_KIND_CONSUMER"'      # travail reçu : requêtes HTTP et tâches des files
+
+
+def node_graph_targets() -> list:
+    """Nœuds et liens du graphe pour le panneau Node graph (champs id / title / mainstat, et id / source / target),
+    construits par PromQL depuis les métriques du connecteur servicegraph d'Alloy, sur la période affichée."""
+    req = f"round(sum by (client, server) (increase({GRAPH}[$__range])))"
+    failed = ('round(sum by (client, server) (increase(traces_service_graph_request_failed_total{namespace="$namespace"}[$__range])))'
+              " or (" + req + " * 0)")
+    edge = lambda expr: ('label_join(label_replace(label_replace(' + expr + ', "source", "$1", "client", "(.*)"), '  # noqa: E731
+                         '"target", "$1", "server", "(.*)"), "id", " → ", "client", "server")')
+    nodes = ('round(sum by (id) (label_replace(sum by (server) (increase(' + GRAPH + '[$__range])), "id", "$1", "server", "(.*)"))) '
+             'or sum by (id) (label_replace(sum by (client) (increase(' + GRAPH + '[$__range])), "id", "$1", "client", "(.*)") * 0)')
+    nodes = 'label_replace(' + nodes + ', "title", "$1", "id", "(.*)")'
+    return [{**target(nodes, ref="nodes", instant=True)},
+            {**target(edge(req), ref="edges", instant=True)},
+            {**target(edge(failed), ref="edges_failed", instant=True)}]
+
+
+def traces() -> dict:
+    """Traces et relations entre services : graphe calculé par Alloy (servicegraph), débit, erreurs et durées par
+    service et par opération (spanmetrics), traces récentes et trace choisie (Jaeger), logs de la trace (Loki)."""
+    b = Board("mam-traces", "Theia — Traces et relations entre services",
+              "Relations entre les services de Theia (graphe calculé par Alloy à partir des traces OpenTelemetry), débit, "
+              "erreurs et durées par service et par opération, traces récentes (Jaeger) et logs d'une trace (Loki).")
+    b.variables.append({"name": "trace_id", "label": "Trace", "type": "textbox", "query": "",
+                        "current": {"text": "", "value": ""}, "hide": 0})
+    b.text("**Échantillonnage** : seule une partie des requêtes est tracée (`OTEL_SAMPLE_RATIO`, 20 % par défaut) ; les "
+           "nombres de ce tableau de bord portent sur les traces échantillonnées, pas sur tout le trafic (trafic réel : "
+           "« Theia — API »). **Graphe** : un lien par couple de services ; `user` = requêtes reçues de l'extérieur. "
+           "**Ouvrir une trace** : cliquer sur un point de « Traces d'exemple » (trace réelle), ou coller son identifiant dans « Trace » en haut (champ trace_id des logs) : ses logs s'affichent en bas, et le lien du panneau ouvre la trace.", h=3)
+    b.row("Relations entre services")
+    # Deux requêtes de liens (appels, échecs) fusionnées en un seul cadre de liens ; le cadre des nœuds reste à part.
+    # Le panneau cherche les champs par leur NOM (mainstat, secondarystat) : organize ne change que le nom affiché,
+    # d'où calculateField, qui crée de vrais champs nommés.
+    stat_field = lambda alias, src, refs: {"id": "calculateField", "filter": {"id": "byRefId", "options": refs},  # noqa: E731
+                                           "options": {"mode": "reduceRow", "alias": alias, "replaceFields": False,
+                                                       "reduce": {"reducer": "sum", "include": [src]}}}
+    graph = {"type": "nodeGraph", "title": "Graphe des services", "datasource": PROM, "targets": node_graph_targets(),
+             "transformations": [
+                 {"id": "merge", "options": {}, "filter": {"id": "byRefId", "options": "/^edges/"}},
+                 stat_field("mainstat", "Value #nodes", "nodes"),
+                 stat_field("mainstat", "Value #edges", "/^edges/"),
+                 stat_field("secondarystat", "Value #edges_failed", "/^edges/"),
+                 {"id": "organize", "options": {"excludeByName": {"Time": True, "client": True, "server": True}}}],
+             "fieldConfig": {"defaults": {"decimals": 0}, "overrides": [
+                 {"matcher": {"id": "byName", "options": "mainstat"}, "properties": [{"id": "displayName", "value": "Appels"}]},
+                 {"matcher": {"id": "byName", "options": "secondarystat"}, "properties": [{"id": "displayName", "value": "Échecs"}]}]},
+             "options": {}}
+    b.add(graph, 16, 14)
+    b.add(table("Liens entre services", [
+        target(f"round(sum by (client, server) (increase({GRAPH}[$__range])))", ref="A", instant=True),
+        target('round(sum by (client, server) (increase(traces_service_graph_request_failed_total{namespace="$namespace"}[$__range])))',
+               ref="B", instant=True),
+        target('histogram_quantile(0.95, sum by (le, client, server) (rate(traces_service_graph_request_server_seconds_bucket'
+               '{namespace="$namespace"}[$__range])))', ref="C", instant=True)],
+        rename={"client": "Appelant", "server": "Appelé", "Value #A": "Appels", "Value #B": "Échecs", "Value #C": "Durée p95"},
+        units={"Durée p95": "s"}), 8, 14)
+    b.row("Débit, erreurs et durées (traces échantillonnées)")
+    b.add(ts("Spans reçus par seconde, par service", [
+        target(f"sum by (service_name) (rate({SPANS[:-1]}, {ENTRY}}}[$__rate_interval]))", "{{service_name}}")],
+        "reqps", links=[{"title": "Traces de ${__field.labels.service_name}",
+                         "url": explore_traces("${__field.labels.service_name}")}]), 12, 8)
+    b.add(ts("Part de spans en erreur, par service", [
+        target(pct(f'sum by (service_name) (rate({SPANS[:-1]}, {ENTRY}, status_code="STATUS_CODE_ERROR"}}[$__rate_interval]))',
+                   f"sum by (service_name) (rate({SPANS[:-1]}, {ENTRY}}}[$__rate_interval]))"), "{{service_name}}")],
+        "percentunit"), 12, 8)
+    b.add(table("Opérations les plus lentes (p95 sur la période)", [
+        target("topk(15, histogram_quantile(0.95, sum by (le, service_name, span_name) (rate("
+               f'traces_span_metrics_duration_milliseconds_bucket{{namespace="$namespace"}}[$__range]))))',
+               ref="A", instant=True),
+        target(f"round(sum by (service_name, span_name) (increase({SPANS}[$__range])))", ref="B", instant=True)],
+        rename={"service_name": "Service", "span_name": "Opération", "Value #A": "Durée p95", "Value #B": "Spans"},
+        units={"Durée p95": "ms"}), 24, 9)
+    b.row("Traces")
+    # Recherche de traces impossible depuis Grafana avec Jaeger 2.x (anciennes routes /api/traces et /api/services
+    # supprimées ; Grafana 12 les utilise encore pour la recherche) : les traces s'ouvrent par les exemplaires.
+    ex = target("histogram_quantile(0.95, sum by (le, service_name) (rate(traces_span_metrics_duration_milliseconds_bucket"
+                f'{{namespace="$namespace", {ENTRY}}}[$__rate_interval])))', "{{service_name}} p95")
+    ex["exemplar"] = True
+    b.add(ts("Traces d'exemple (cliquer sur un point)", [ex], "ms"), 24, 9)
+    # Panneau « traces » non utilisé : la source Jaeger de Grafana 12 n'applique pas les variables à l'identifiant de
+    # trace (« $trace_id » envoyé tel quel) ; la trace s'ouvre dans Explore (exemplaires, lien ci-dessous).
+    trace_logs = logs_panel("Logs de la trace saisie", '{service=~".+"} | trace_id="$trace_id"')
+    trace_logs["links"] = [{"title": "Ouvrir la trace saisie (Explore, Jaeger)", "url": explore_trace("${trace_id}")}]
+    b.add(trace_logs, 24, 10)
+    return b.build()
+
+
 BOARDS = {"mam-overview": overview, "mam-containers": containers, "mam-api": api, "mam-queues": queues,
           "mam-video": video, "mam-indexing": indexing, "mam-ingest": ingest, "mam-dependencies": dependencies,
-          "mam-logs": logs, "mam-catalog": catalog}
+          "mam-logs": logs, "mam-catalog": catalog, "mam-traces": traces}
 
 
 def render() -> dict[str, str]:

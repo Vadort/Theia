@@ -18,6 +18,10 @@ datasources:
       timeInterval: 30s
       manageAlerts: true
       alertmanagerUid: alertmanager
+      # Exemplaires (métriques des traces calculées par Alloy) : le point ouvre la trace dans Jaeger.
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: jaeger
   - name: Alertmanager
     uid: alertmanager
     type: alertmanager

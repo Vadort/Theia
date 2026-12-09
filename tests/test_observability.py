@@ -270,6 +270,29 @@ def test_trace_follows_task_from_request_to_worker_and_logs(spans, caplog):
     assert q.reserve("index", 0.1).trace == task.trace
 
 
+def test_enqueue_creates_producer_parent_of_worker_consumer(spans):
+    """Graphe des services (Alloy, servicegraph) : le span CONSUMER du worker a pour parent le span PRODUCER de la
+    mise en file (même trace que la requête) ; une tâche refusée par l'anti-doublon est marquée."""
+    from opentelemetry.trace import SpanKind
+    exporter, provider = spans
+    q = TaskQueue(fakeredis.FakeRedis(decode_responses=True), 2, 60, 3600)
+    with provider.get_tracer("test").start_as_current_span("POST /assets", kind=SpanKind.SERVER) as http:
+        assert q.enqueue("index", "index", "asset-1") is True
+        assert q.enqueue("index", "index", "asset-1") is False                      # déjà en file
+    task = q.reserve("index", 0.1)
+    with tracing.task_span("index", task.type, task.asset_id, 1, task.trace):
+        pass
+    done = exporter.get_finished_spans()
+    producers = [x for x in done if x.kind is SpanKind.PRODUCER]
+    consumer = next(x for x in done if x.kind is SpanKind.CONSUMER)
+    assert [p.name for p in producers] == ["index publish", "index publish"]
+    assert [p.attributes["mam.task.enqueued"] for p in producers] == [True, False]
+    assert all(p.parent.span_id == http.get_span_context().span_id for p in producers)
+    assert consumer.parent.span_id == producers[0].context.span_id                   # producteur → consommateur
+    assert consumer.context.trace_id == http.get_span_context().trace_id
+    assert producers[0].attributes["messaging.destination.name"] == "index"
+
+
 def test_tracing_disabled_without_collector(monkeypatch):
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)

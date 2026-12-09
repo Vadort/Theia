@@ -167,3 +167,127 @@ loki.write "loki" {
     node        = coalesce(sys.env("MAM_NODE"), "local"),
   }
 }
+
+// =============================================================================================================
+// Traces OpenTelemetry de Theia : reçues des services (OTLP/HTTP, alloy:4318), graphe des services et métriques
+// des spans calculés ici (→ Prometheus, tableau de bord « Theia — Traces »), puis transmises à Jaeger (stockage,
+// affichage d'une trace dans Grafana). Aucun port publié : réseau interne de la pile.
+//
+// Tous les spans d'une même trace doivent être vus par le MÊME Alloy pour former les liens du graphe. Sous Swarm
+// (un Alloy par nœud), chaque Alloy route donc les traces par identifiant vers l'Alloy chargé de cet identifiant
+// (otelcol.exporter.loadbalancing, résolution DNS de ALLOY_TRACE_PEERS : « tasks.alloy » sous Swarm) ; en Compose,
+// un seul Alloy (« alloy ») : il se les renvoie à lui-même.
+// =============================================================================================================
+
+otelcol.receiver.otlp "apps" {
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces = [otelcol.exporter.loadbalancing.by_trace.input]
+  }
+}
+
+otelcol.exporter.loadbalancing "by_trace" {
+  routing_key = "traceID"
+  resolver {
+    dns {
+      hostname = coalesce(sys.env("ALLOY_TRACE_PEERS"), "alloy")
+      port     = "4319"
+    }
+  }
+  protocol {
+    otlp {
+      client {
+        tls {
+          insecure = true
+        }
+      }
+    }
+  }
+}
+
+otelcol.receiver.otlp "peers" {
+  grpc {
+    endpoint = "0.0.0.0:4319"
+  }
+  output {
+    traces = [otelcol.processor.transform.peers.input]
+  }
+}
+
+// Appels à Elasticsearch : le client les enregistre en spans INTERNAL ; ils deviennent CLIENT avec
+// peer.service="elasticsearch", pour qu'Elasticsearch apparaisse comme un nœud du graphe (nœud « virtuel » : il
+// n'émet pas de traces lui-même).
+otelcol.processor.transform "peers" {
+  error_mode = "ignore"
+  trace_statements {
+    context    = "span"
+    statements = [
+      `set(span.attributes["peer.service"], "elasticsearch") where span.attributes["db.system"] == "elasticsearch"`,
+      `set(span.kind, 3) where span.attributes["db.system"] == "elasticsearch" and span.kind == 1`,
+    ]
+  }
+  output {
+    traces = [otelcol.connector.servicegraph.theia.input, otelcol.connector.spanmetrics.theia.input, otelcol.processor.batch.jaeger.input]
+  }
+}
+
+// Graphe des services : couples client/serveur et producteur/consommateur (API → file Redis → workers), nœuds
+// virtuels (« user » pour les requêtes entrantes ; Elasticsearch, nommé par peer.service). Attente des deux moitiés d'un lien : 2 min (une
+// tâche qui attend plus longtemps en file n'est pas comptée comme lien ; sa trace reste complète dans Jaeger).
+otelcol.connector.servicegraph "theia" {
+  dimensions = ["messaging.destination.name"]
+  store {
+    ttl       = "2m"
+    max_items = 20000
+  }
+  output {
+    metrics = [otelcol.exporter.prometheus.traces.input]
+  }
+}
+
+// Débit, erreurs et durées par service et par opération (noms de spans : routes HTTP gabarits, tâches, jobs). Les
+// exemplaires (identifiant d'une trace réelle attaché aux durées) permettent d'ouvrir une trace depuis un graphique.
+otelcol.connector.spanmetrics "theia" {
+  exemplars {
+    enabled = true
+  }
+  histogram {
+    explicit {
+      buckets = ["10ms", "50ms", "100ms", "250ms", "500ms", "1s", "2.5s", "5s", "10s", "30s", "60s", "300s"]
+    }
+  }
+  output {
+    metrics = [otelcol.exporter.prometheus.traces.input]
+  }
+}
+
+otelcol.exporter.prometheus "traces" {
+  forward_to = [prometheus.remote_write.traces.receiver]
+}
+
+prometheus.remote_write "traces" {
+  endpoint {
+    url            = "http://prometheus:9090/api/v1/write"
+    send_exemplars = true
+  }
+  external_labels = {
+    namespace = "mam",
+  }
+}
+
+otelcol.processor.batch "jaeger" {
+  output {
+    traces = [otelcol.exporter.otlphttp.jaeger.input]
+  }
+}
+
+otelcol.exporter.otlphttp "jaeger" {
+  client {
+    endpoint = "http://jaeger:4318"
+    tls {
+      insecure = true
+    }
+  }
+}

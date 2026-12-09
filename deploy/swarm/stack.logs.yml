@@ -37,6 +37,7 @@ services:
     environment:
       MAM_ENV: ${MAM_ENV:-production}
       MAM_NODE: "{{.Node.Hostname}}"
+      ALLOY_TRACE_PEERS: tasks.alloy             # tous les Alloy : chaque trace est traitée par un seul (graphe des services)
     configs:
       - {source: alloy, target: /etc/alloy/config.alloy, mode: 0444}
     volumes:

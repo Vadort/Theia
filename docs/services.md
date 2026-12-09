@@ -422,7 +422,7 @@ Fichier `docker-compose.monitoring.yml`.
 | node-exporter | CPU, mémoire et disques de l'hôte |
 | exporters Redis, Elasticsearch, PostgreSQL | état des dépendances (comptes de lecture seule) |
 | Jaeger | traces OpenTelemetry (échantillonnage `OTEL_SAMPLE_RATIO`) |
-| Grafana | 10 tableaux de bord provisionnés (vue d'ensemble, FFmpeg, files, indexation, ingest, stockages, médiathèque, logs…), liens vers les logs et les traces ; annotations « Alertes Theia » désactivées par défaut (bouton en haut de chaque tableau) ; port 3000 |
+| Grafana | 11 tableaux de bord provisionnés (vue d'ensemble, FFmpeg, files, indexation, ingest, stockages, médiathèque, logs, traces et graphe des services…), liens vers les logs et les traces ; annotations « Alertes Theia » désactivées par défaut (bouton en haut de chaque tableau) ; port 3000 |
 | observability-setup | job ponctuel : crée les comptes de supervision dans Elasticsearch et PostgreSQL |
 
 ---
