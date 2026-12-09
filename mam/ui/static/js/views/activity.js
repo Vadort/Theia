@@ -41,10 +41,11 @@ export function formatAgo(seconds) {
 /** Libellé et couleur de l'état d'un worker. */
 export const workerState = (w) => WORKER_STATES[w.state] || WORKER_STATES.down;
 
-/** Totaux des files d'un worker (transcoder : derive + derive-live). */
+/** Totaux des files d'un worker (transcoder : derive + derive-live). `failed` : abandons des dernières 24 h
+ * seulement (failed_recent) ; l'historique plus ancien n'est plus signalé ici. */
 export function queueTotals(queues) {
   return queues.reduce((t, q) => ({ pending: t.pending + q.pending, processing: t.processing + q.processing,
-    failed: t.failed + q.failed, stale: t.stale + q.stale }), { pending: 0, processing: 0, failed: 0, stale: 0 });
+    failed: t.failed + (q.failed_recent ?? q.failed), stale: t.stale + q.stale }), { pending: 0, processing: 0, failed: 0, stale: 0 });
 }
 
 /** Phrase de synthèse et alertes à afficher sous le tableau (fonction pure, testée). */
@@ -65,7 +66,7 @@ function queueCell(queues) {
   const t = queueTotals(queues);
   return h('td', {},
     h('span', { class: 'queue-counts' }, `${t.pending} en attente · ${t.processing} en cours`),
-    t.failed ? h('span', { class: 'badge badge-error', title: 'tâches abandonnées après plusieurs tentatives' }, `${t.failed} en échec`) : null,
+    t.failed ? h('span', { class: 'badge badge-error', title: 'tâches abandonnées après plusieurs tentatives, dans les dernières 24 h' }, `${t.failed} en échec`) : null,
     t.stale ? h('span', { class: 'badge badge-warn', title: 'tâches en cours dont le worker ne donne plus signe de vie' }, `${t.stale} bloquée(s)`) : null);
 }
 

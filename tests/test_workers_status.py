@@ -94,6 +94,20 @@ def test_queue_overview_counts_and_stale_tasks():
     assert late["stale"] == 1 and late["oldest_processing_seconds"] >= 119
     q.fail(task, "erreur")
     assert q.overview("derive")["failed"] == 1
+    assert q.overview("derive")["failed_recent"] == 1
+
+
+def test_old_failures_are_no_longer_reported():
+    """Un abandon de plus de 24 h reste dans la liste (Redis, Grafana) mais n'est plus signalé sur la page Activité."""
+    r = fakeredis.FakeRedis(decode_responses=True)
+    q = TaskQueue(r, 1, 60, 3600)
+    now = time.time()
+    r.rpush("mam:q:derive:failed", json.dumps({"type": "proxy", "asset_id": "old", "failed_at": now - 3 * 86400}))
+    r.lpush("mam:q:derive:failed", json.dumps({"type": "proxy", "asset_id": "new", "failed_at": now - 60}))
+    r.lpush("mam:q:derive:failed", "illisible")
+    o = q.overview("derive", now)
+    assert (o["failed"], o["failed_recent"]) == (3, 1)
+    assert q.overview("derive", now + 2 * 86400)["failed_recent"] == 0
 
 
 # --- API ----------------------------------------------------------------------------------------------------
@@ -124,7 +138,7 @@ def test_states_ok_late_down_and_totals(api):
     body = client.get("/system/workers").json()
     w = {x["service"]: x for x in body["workers"]}
     assert w["indexer"]["state"] == "ok" and w["indexer"]["queues"][0] | {"oldest_processing_seconds": 0} == {
-        "name": "index", "pending": 1, "processing": 0, "failed": 0, "stale": 0, "oldest_processing_seconds": 0}
+        "name": "index", "pending": 1, "processing": 0, "failed": 0, "failed_recent": 0, "stale": 0, "oldest_processing_seconds": 0}
     assert (w["transcoder"]["state"], w["transcoder"]["instances"], w["transcoder"]["threads"], w["transcoder"]["busy"]) == ("ok", 2, 4, 1)
     assert [q["name"] for q in w["transcoder"]["queues"]] == ["derive", "derive-live"]
     assert 2 <= w["transcoder"]["last_seen_seconds"] <= 4

@@ -33,6 +33,8 @@ class QueueOut(BaseModel):
     pending: int = Field(description="tâches en attente")
     processing: int = Field(description="tâches en cours")
     failed: int = Field(description="tâches abandonnées après les tentatives (liste des échecs)")
+    failed_recent: int = Field(description="tâches abandonnées depuis moins de 24 h : seules signalées sur la page "
+                                           "Activité (l'historique plus ancien reste dans Redis et Grafana)")
     stale: int = Field(description="tâches en cours dont l'échéance est dépassée : worker arrêté ou bloqué")
     oldest_processing_seconds: float = Field(description="ancienneté de la plus vieille tâche en cours")
 

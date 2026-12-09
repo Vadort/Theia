@@ -26,6 +26,7 @@ from mam.config import get_settings
 
 
 FAILED_LIST_MAX = 1000  # liste des échecs bornée (mémoire Redis)
+FAILED_RECENT_SECONDS = 24 * 3600  # page Activité : seuls les échecs de moins de 24 h sont signalés
 
 # KEYS: dedup, pending | ARGV: ttl, payload, priority ('1' : côté droit, pris en premier par BLMOVE)
 _ENQUEUE = """
@@ -199,7 +200,8 @@ class TaskQueue:
 
     def overview(self, name: str, now: float | None = None) -> dict:
         """État d'une file pour la page Activité : tâches en attente, en cours, abandonnées, en cours dont l'échéance
-        de visibilité est dépassée (worker arrêté ou bloqué) et ancienneté de la plus vieille tâche en cours (s).
+        de visibilité est dépassée (worker arrêté ou bloqué), abandonnées depuis moins de FAILED_RECENT_SECONDS
+        (failed_recent : l'historique plus ancien n'est plus signalé) et ancienneté de la plus vieille tâche en cours (s).
         Même calcul que le collecteur Prometheus (mam.metrics), en une seule aller-retour Redis."""
         now = time.time() if now is None else now
         pending, processing, deadlines, failed = self._keys(name)
@@ -208,11 +210,27 @@ class TaskQueue:
         pipe.llen(processing)
         pipe.llen(failed)
         pipe.hvals(deadlines)
-        n_pending, n_processing, n_failed, values = pipe.execute()
+        pipe.lrange(failed, 0, FAILED_LIST_MAX - 1)
+        n_pending, n_processing, n_failed, values, entries = pipe.execute()
         values = [float(d) for d in values]
         return {"pending": int(n_pending), "processing": int(n_processing), "failed": int(n_failed),
+                "failed_recent": _count_recent(entries, now - FAILED_RECENT_SECONDS),
                 "stale": sum(1 for d in values if d < now),
                 "oldest_processing_seconds": round(max([now - (d - self.visibility_timeout) for d in values] or [0.0]), 1)}
+
+
+def _count_recent(entries: list[str], since: float) -> int:
+    """Échecs abandonnés après `since` (liste la plus récente en premier ; entrée illisible : ignorée)."""
+    n = 0
+    for raw in entries:
+        try:
+            at = float(json.loads(raw).get("failed_at", 0))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if at < since:
+            break
+        n += 1
+    return n
 
 
 @lru_cache

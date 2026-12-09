@@ -1425,6 +1425,11 @@ test('activité : totaux des files (transcodage = derive + derive-live)', () => 
     { pending: 4, processing: 2, failed: 2, stale: 1 });
 });
 
+test('activité : seuls les échecs des dernières 24 h comptent (failed_recent)', () => {
+  assert.equal(queueTotals([{ pending: 0, processing: 0, failed: 11, failed_recent: 0, stale: 0 },
+    { pending: 0, processing: 0, failed: 2, failed_recent: 1, stale: 0 }]).failed, 1);
+});
+
 test('activité : synthèse, worker arrêté, en retard, tâches bloquées', () => {
   const allOk = workerSummary({ workers: [W('indexer', 'ok'), W('transcoder', 'ok'), W('search-sync', 'ok')] });
   assert.equal(allOk.ok, true);
