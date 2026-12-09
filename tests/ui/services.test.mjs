@@ -210,9 +210,9 @@ test('configuration initiale : statut et création, sans jeton envoyé', async (
   });
   const api = createApi({ storage: memoryStorage(), fetchImpl: impl });
   assert.deepEqual(await api.setupStatus(), { needs_setup: true });
-  await api.setup('regie', 'phrase secrète du premier admin');               // identifiant sans « @ », sans e-mail
+  await api.setup('regie', 'phrase secrète du premier admin', null, 'abcd-ef01');   // identifiant sans « @ », sans e-mail
   assert.equal(calls[1].init.method, 'POST');
-  assert.deepEqual(JSON.parse(calls[1].init.body), { username: 'regie', password: 'phrase secrète du premier admin', email: null });
+  assert.deepEqual(JSON.parse(calls[1].init.body), { username: 'regie', password: 'phrase secrète du premier admin', email: null, setup_code: 'abcd-ef01' });
   assert.ok(calls.every((c) => !c.init.headers.Authorization));
 });
 

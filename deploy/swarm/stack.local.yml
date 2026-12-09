@@ -1,8 +1,10 @@
-# Environnement LOCAL / test (surcouche) : un nœud, accès HTTP direct par l'adresse IP du nœud et le port
-# (maillage de routage Swarm : joignable sur l'IP de n'importe quel nœud), sans TLS. Réseau local uniquement :
+# Environnement LOCAL / test (surcouche) : un nœud, accès HTTP direct par l'adresse IP du nœud et le port, sans TLS.
+# API publiée en mode « host » (sur le nœud qui l'exécute) : elle voit la vraie adresse du client (le maillage de
+# routage la remplace par celle du réseau ingress : tous les clients partageraient la limite de connexion par IP).
+# Réseau local uniquement :
 # ne pas rediriger ces ports vers Internet.
 #   http://IP:${MAM_HTTP_PORT:-8000}/   Theia (API et interface)
 #   http://IP:${GRAFANA_PORT:-3000}/    Grafana   (si stack.monitoring.yml)
 services:
   api:
-    ports: [{target: 8000, published: "${MAM_HTTP_PORT:-8000}", protocol: tcp, mode: ingress}]
+    ports: [{target: 8000, published: "${MAM_HTTP_PORT:-8000}", protocol: tcp, mode: host}]

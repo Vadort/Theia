@@ -122,7 +122,18 @@ def main(argv: list[str] | None = None) -> int:
     oa.add_argument("-o", "--output", default="-", help="fichier de sortie (défaut : sortie standard)")
     rp = sub.add_parser("reprobe", help="réanalyser les médias indexés sans type détecté (type générique, extension média)")
     rp.add_argument("--dry-run", action="store_true", help="lister sans rien modifier")
+    sub.add_parser("setup-code", help="afficher le code d'installation demandé par la page de configuration initiale")
     args = parser.parse_args(argv)
+
+    if args.command == "setup-code":
+        from mam.auth import setup_code
+        from mam.secretbox import key_status
+        code = setup_code()
+        if code is None:
+            print(f"erreur : {key_status()}", file=sys.stderr)
+            return 2
+        print(code)
+        return 0
 
     if args.command == "openapi":
         return _openapi(args.output)

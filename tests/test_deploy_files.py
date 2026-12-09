@@ -169,7 +169,19 @@ def test_published_ports():
     assert {(p["published"]) for p in prod["traefik"]["ports"]} == {80, 443} and "ports" not in prod["api"]
     assert prod["api"]["deploy"]["labels"]["traefik.enable"] == "true"
     net = load("stack.prod.yml")["networks"]["backend"]
-    assert net == {**load("stack.yml")["networks"]["backend"], "driver_opts": {"encrypted": "true"}}
+    subnet = "${MAM_BACKEND_SUBNET:-10.231.0.0/16}"
+    assert net == {**load("stack.yml")["networks"]["backend"], "driver_opts": {"encrypted": "true"},
+                   "ipam": {"config": [{"subnet": subnet}]}}
+
+
+def test_forwarded_headers_trusted_only_from_proxy():
+    """X-Forwarded-For : jamais « * » (IP du client falsifiable : limite de connexion par IP, journal d'audit)."""
+    api = load("stack.yml")["services"]["api"]
+    assert "forwarded-allow-ips='*'" not in api["command"] and "forwarded-allow-ips=*" not in api["command"]
+    assert "--forwarded-allow-ips=$${FORWARDED_ALLOW_IPS:-127.0.0.1}" in api["command"]
+    assert load("stack.prod.yml")["services"]["api"]["environment"]["FORWARDED_ALLOW_IPS"] == "${MAM_BACKEND_SUBNET:-10.231.0.0/16}"
+    # local : sans proxy, l'API doit voir la vraie adresse du client (le maillage de routage la remplace)
+    assert [p["mode"] for p in load("stack.local.yml")["services"]["api"]["ports"]] == ["host"]
 
 
 def test_configs_point_to_existing_files():

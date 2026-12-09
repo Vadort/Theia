@@ -55,7 +55,8 @@ leur propre procédure de rotation.
 | `SESSION_IDLE_SECONDS` | inactivité au-delà de laquelle la session expire (défaut 3600) |
 | `MEDIA_TOKEN_TTL_SECONDS` | durée de validité d'un jeton média (lecture des vignettes, proxys et originaux dans le navigateur ; défaut 3600). L'expiration d'inactivité de la session ne s'applique pas pendant la lecture d'une vidéo |
 | `PASSWORD_MIN_LENGTH` | longueur minimale des mots de passe (défaut 12) |
-| `LOGIN_MAX_FAILURES_ACCOUNT` / `LOGIN_MAX_FAILURES_IP` | échecs de connexion tolérés par compte / par IP avant blocage (défauts 5 / 20) |
+| `LOGIN_MAX_FAILURES_ACCOUNT` / `LOGIN_MAX_FAILURES_IP` | échecs de connexion tolérés par compte depuis une même IP / par IP avant blocage (défauts 5 / 20) ; par compte toutes IP confondues : 10 × `LOGIN_MAX_FAILURES_ACCOUNT` |
+| `FORWARDED_ALLOW_IPS` | (Swarm) adresses dont l'API croit `X-Forwarded-For` ; défaut 127.0.0.1, production : sous-réseau de `mam-backend` (`MAM_BACKEND_SUBNET`) |
 | `API_TOKEN_MAX_DAYS` | durée de validité maximale d'un token d'API, en jours (défaut 365 = 1 an ; réglable à la baisse, jamais plus de 365) |
 | `API_TOKEN_MAX_PER_USER` | nombre maximal de tokens actifs par utilisateur (défaut 20) |
 | `LOGIN_WINDOW_SECONDS` | durée de la fenêtre de comptage et du blocage (défaut 900) |

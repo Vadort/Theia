@@ -43,6 +43,9 @@ services:
         limits: {cpus: "0.5", memory: 128M}
 
   api:
+    environment:
+      # X-Forwarded-For posé par Traefik (qui remplace celui du client) ; accepté seulement depuis le réseau de la pile.
+      FORWARDED_ALLOW_IPS: ${MAM_BACKEND_SUBNET:-10.231.0.0/16}
     deploy:
       labels:
         traefik.enable: "true"
@@ -57,6 +60,11 @@ networks:
     driver: overlay
     attachable: true
     driver_opts: {encrypted: "true"}   # trafic overlay chiffré entre nœuds (IPsec) ; fixé à la création du réseau
+    # Sous-réseau fixe : seule source de confiance pour X-Forwarded-For (FORWARDED_ALLOW_IPS de l'API). Fixé lui aussi à
+    # la création du réseau : réseau déjà créé sans lui → `docker network inspect mam-backend` et reporter son
+    # sous-réseau dans MAM_BACKEND_SUBNET.
+    ipam:
+      config: [{subnet: "${MAM_BACKEND_SUBNET:-10.231.0.0/16}"}]
 
 configs:
   traefik_dynamic:

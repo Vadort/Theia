@@ -449,9 +449,12 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
     effacé par `RemoveIPC`). Sans systemd-tmpfiles : avertissement, recréer le dossier à la main après chaque
     redémarrage, sinon l'ingest ne démarre pas. Nœud de l'ingest hors de `MAM_WORKERS` : déploiement refusé.
   - Fichiers du domaine lisibles par l'utilisateur 10001, comme en Compose (docs/ingest.md, « MXL »).
-- **Routage** : local, maillage de routage Swarm (port publié sur tous les nœuds) ; production, **Traefik** (seul
-  point d'entrée, HTTP → HTTPS, TLS ≥ 1.2, délais de 1 h pour les dépôts volumineux, en-têtes transmis à l'API
-  `--proxy-headers`). Let's Encrypt n'est pas configuré : certificat fourni (`scripts/swarm.sh tls`).
+- **Routage** : local, port de l'API publié en mode `host` sur le nœud qui l'exécute (l'API voit la vraie adresse du
+  client) ; production, **Traefik** (seul point d'entrée, HTTP → HTTPS, TLS ≥ 1.2, délais de 1 h pour les dépôts
+  volumineux). L'API ne croit `X-Forwarded-For` que s'il vient de `FORWARDED_ALLOW_IPS` : personne par défaut, le
+  sous-réseau du réseau `mam-backend` en production (`MAM_BACKEND_SUBNET`, 10.231.0.0/16 par défaut, fixé à la
+  création du réseau). Jamais `*` : tout client choisirait son adresse (limite de connexion par IP contournée, IP du
+  journal d'audit falsifiée). Let's Encrypt n'est pas configuré : certificat fourni (`scripts/swarm.sh tls`).
 
 ## 11. Montée en charge
 

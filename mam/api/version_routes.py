@@ -13,13 +13,15 @@ import uuid
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from mam.api.asset_routes import INDEX_QUEUE, _asset_for, _folder_rights
 from mam.api.deps import audit_event, get_db, require_scope
+from mam.api.uploads import multipart_schema, read_upload_form, upload_body_max
 from mam.auth import Principal
 from mam.config import get_settings
 from mam.mediatypes import resolve
@@ -102,19 +104,31 @@ def list_versions(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     return VersionListOut(items=items, can_add=can_add)
 
 
-@router.post("/assets/{asset_id}/versions", response_model=VersionListOut, status_code=status.HTTP_201_CREATED,
-             responses={409: {"description": "média en cours de traitement, indexé sur un stockage, ou version concurrente"}})
-def add_version(asset_id: uuid.UUID, file: Annotated[UploadFile, File()], db: Annotated[Session, Depends(get_db)],
-                storage: Annotated[S3Storage, Depends(get_storage)], queue: Annotated[TaskQueue, Depends(get_queue)],
-                principal: Annotated[Principal, Depends(require_scope("edit"))],
-                comment: Annotated[str | None, Form(max_length=500)] = None) -> VersionListOut:
-    """Dépose une nouvelle version du fichier : l'original actuel est conservé, le nouveau le remplace."""
-    asset = _asset_for(db, principal, asset_id, Right.EDIT)     # droits vérifiés avant tout envoi
+async def _version_upload(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
+                          principal: Annotated[Principal, Depends(require_scope("edit"))]):
+    """Droits et état de l'asset vérifiés, PUIS formulaire lu (mam.api.uploads) : rien n'est écrit sur disque pour un
+    client non authentifié, sans droit, ou si la version serait refusée."""
+    asset = await run_in_threadpool(_asset_for, db, principal, asset_id, Right.EDIT)
     if asset.storage_id is not None:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "média indexé sur un stockage réseau : déposez la nouvelle version sur le stockage")
     if asset.status in BUSY or any(d.status is DerivativeStatus.PROCESSING for d in asset.derivatives):
         raise HTTPException(status.HTTP_409_CONFLICT, "traitement en cours : réessayez quand il sera terminé")
+    async with read_upload_form(request, ("comment",)) as form:
+        yield principal, asset, form
+
+
+@router.post("/assets/{asset_id}/versions", response_model=VersionListOut, status_code=status.HTTP_201_CREATED,
+             responses={409: {"description": "média en cours de traitement, indexé sur un stockage, ou version concurrente"}},
+             max_body_size=upload_body_max(),
+             openapi_extra=multipart_schema(["file"], {"comment": {"type": "string", "maxLength": 500}}))
+def add_version(asset_id: uuid.UUID, upload: Annotated[tuple, Depends(_version_upload)],
+                db: Annotated[Session, Depends(get_db)],
+                storage: Annotated[S3Storage, Depends(get_storage)],
+                queue: Annotated[TaskQueue, Depends(get_queue)]) -> VersionListOut:
+    """Dépose une nouvelle version du fichier : l'original actuel est conservé, le nouveau le remplace."""
+    principal, asset, form = upload
+    file, comment = form.file, form.text("comment", 500)
     size = file.size or 0
     if size == 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "fichier vide")

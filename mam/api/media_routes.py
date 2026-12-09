@@ -87,7 +87,10 @@ def media_principal(request: Request, db: Annotated[Session, Depends(get_db)],
     if raw is None:
         raise _UNAUTHORIZED
     session = db.get(UserSession, uuid.UUID(json.loads(raw)["session_id"]))
+    # Mêmes règles qu'une session (dont l'expiration pour inactivité) : le jeton média ne survit pas à sa session.
+    idle = timedelta(seconds=get_settings().session_idle_seconds)
     if (session is None or session.revoked_at is not None or as_utc(session.expires_at) <= utcnow()
+            or as_utc(session.last_seen_at) + idle <= utcnow()
             or not session.user.is_active or session.user.must_change_password):
         raise _UNAUTHORIZED
     return Principal(session.user, session=session)

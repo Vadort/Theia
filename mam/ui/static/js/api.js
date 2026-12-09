@@ -172,7 +172,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     mediaToken: () => request('POST', '/auth/media-token'),
     /** Configuration initiale : publique, utilisable seulement tant qu'aucun administrateur n'existe. */
     setupStatus: () => request('GET', '/setup/status'),
-    setup: (username, password, email = null) => request('POST', '/setup', { json: { username, password, email: email || null } }),
+    setup: (username, password, email = null, setupCode = '') => request('POST', '/setup', { json: { username, password, email: email || null, setup_code: setupCode } }),
     sessions: () => request('GET', '/auth/sessions'),
     revokeSession: (id) => request('DELETE', `/auth/sessions/${id}`),
     changePassword: (current_password, new_password) =>

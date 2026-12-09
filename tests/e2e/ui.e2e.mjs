@@ -103,8 +103,10 @@ await send('browsingContext.navigate', { context, url: `${BASE}/`, wait: 'comple
 
 await step('Premier démarrage : configuration initiale → premier administrateur créé depuis l’interface', async () => {
   await waitFor('location.hash.startsWith("#/setup") && document.querySelector("h1")?.textContent === "Configuration initiale de Theia"', 'page de configuration');
-  await waitFor('document.activeElement?.id === "setup-username"', 'focus identifiant');
+  await waitFor('document.activeElement?.id === "setup-code"', 'focus code d’installation');
   await shot('00-configuration-initiale');
+  // code d'installation : `python -m mam.cli setup-code` avec la MAM_SECRET_KEY de démonstration (ui_demo_server.py)
+  await fill('#setup-code', 'c080-1640-20ae-722a-282a');
   await fill('#setup-username', 'admin@demo.local');   // « @ » accepté (identifiant historique), jamais exigé
   await js(`(() => { const [p, c] = document.querySelectorAll('main form input[type=password]');
     for (const el of [p, c]) { el.value = 'adminadminadmin'; el.dispatchEvent(new Event('input', {bubbles: true})); }

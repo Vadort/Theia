@@ -1324,6 +1324,10 @@ printf '\n\033[1mTheia est installé.\033[0m  Interface : http://%s:%s/\n' "$PUB
 if [[ "$SETUP" == *'"needs_setup":true'* ]]; then
   printf '  → Premier démarrage : ouvrir http://%s:%s/#/setup pour créer le compte administrateur.\n' "$PUB" "$PORT"
   printf "    (page disponible uniquement tant qu'aucun administrateur n'existe ; aucun mot de passe par défaut)\n"
+  # Code d'installation : prouve que la personne qui crée le premier administrateur a accès au serveur.
+  CODE=$(docker compose exec -T api python -m mam.cli setup-code 2>/dev/null || true)
+  if [ -n "$CODE" ]; then printf "    Code d'installation à saisir sur cette page : %s\n" "$CODE"
+  else printf "    Code d'installation : docker compose exec api python -m mam.cli setup-code\n"; fi
 fi
 DOCS_OK=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/docs" || true)
 printf '\nAccès :\n'

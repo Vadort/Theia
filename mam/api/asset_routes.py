@@ -9,13 +9,14 @@ import uuid
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
 from mam.api.deps import audit_event, check_capability, get_db, has_capability, require_scope
+from mam.api.uploads import UploadForm, multipart_schema, read_upload_form, upload_body_max
 from mam.auth import Principal
 from mam.config import get_settings
 from mam import live
@@ -60,19 +61,34 @@ def _asset_for(db: Session, principal: Principal, asset_id: uuid.UUID, right: Ri
     return asset
 
 
-@router.post("/assets", response_model=AssetOut, status_code=status.HTTP_201_CREATED)
+async def _asset_upload(request: Request, principal: Annotated[Principal, Depends(require_scope("upload"))]):
+    """Formulaire du dépôt, lu seulement une fois la requête authentifiée (mam.api.uploads)."""
+    async with read_upload_form(request, ("title", "folder_id")) as form:
+        yield principal, form
+
+
+@router.post("/assets", response_model=AssetOut, status_code=status.HTTP_201_CREATED, max_body_size=upload_body_max(),
+             openapi_extra=multipart_schema(["title", "file"], {
+                 "title": {"type": "string", "minLength": 1, "maxLength": 255},
+                 "folder_id": {"type": "string", "format": "uuid", "description": "dossier cible ; défaut : « Médias »"}}))
 def create_asset(
-    title: Annotated[str, Form(min_length=1, max_length=255)],
-    file: Annotated[UploadFile, File()],
+    upload: Annotated[tuple[Principal, UploadForm], Depends(_asset_upload)],
     db: Annotated[Session, Depends(get_db)],
     storage: Annotated[S3Storage, Depends(get_storage)],
     queue: Annotated[TaskQueue, Depends(get_queue)],
-    principal: Annotated[Principal, Depends(require_scope("upload"))],
-    folder_id: Annotated[uuid.UUID | None, Form(description="dossier cible ; défaut : « Médias »")] = None,
 ) -> Asset:
     """Importe un média (multipart : `title`, `file`, `folder_id` facultatif) : fichier stocké tel quel, indexation
-    puis vignette et proxy lancées. Droit de dépôt sur le dossier ; fichier vide 400, trop volumineux 413."""
-    # Droits vérifiés avant tout envoi vers le stockage.
+    puis vignette et proxy lancées. Droit de dépôt sur le dossier ; fichier vide 400, trop volumineux 413.
+    Sans authentification : 401 sans que le corps soit lu (mam.api.uploads)."""
+    principal, form = upload
+    title = form.text("title", 255, required=True)
+    raw_folder = form.text("folder_id", 64)
+    try:
+        folder_id = uuid.UUID(raw_folder) if raw_folder else None
+    except ValueError:
+        raise HTTPException(422, [{"loc": ["body", "folder_id"], "type": "uuid_parsing", "msg": "identifiant de dossier invalide"}]) from None
+    file = form.file
+    # Droits sur le dossier vérifiés avant tout envoi vers le stockage objet.
     folder = db.get(Folder, folder_id) if folder_id else default_folder(db)
     rights = effective_rights(db, principal, folder) if folder else frozenset()
     if not rights:

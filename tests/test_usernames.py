@@ -35,16 +35,16 @@ def test_username_rules(value, expected):
         assert validate_username(value) == expected
 
 
-def test_setup_without_email(ctx):
+def test_setup_without_email(ctx, setup_code):
     client = ctx[0]
-    r = client.post("/setup", json={"username": "Administrateur", "password": PW})
+    r = client.post("/setup", json={"username": "Administrateur", "password": PW, "setup_code": setup_code})
     assert r.status_code == 201, r.text
     assert r.json()["username"] == "administrateur" and r.json()["email"] is None
     assert login(client, "ADMINISTRATEUR").status_code == 200                     # sans tenir compte de la casse
 
 
-def test_setup_still_accepts_old_email_only_payload(ctx):
-    r = ctx[0].post("/setup", json={"email": "Admin@Example.org", "password": PW})
+def test_setup_still_accepts_old_email_only_payload(ctx, setup_code):
+    r = ctx[0].post("/setup", json={"email": "Admin@Example.org", "password": PW, "setup_code": setup_code})
     assert r.status_code == 201 and r.json()["username"] == r.json()["email"] == "admin@example.org"
 
 

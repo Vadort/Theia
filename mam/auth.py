@@ -248,21 +248,29 @@ class TooManyAttempts(Exception):
 
 
 class LoginLimiter:
-    """Compte les échecs par compte et par IP ; bloque au-delà des seuils pendant la fenêtre."""
+    """Compte les échecs par compte depuis une IP, par IP, et par compte toutes IP confondues ; bloque au-delà des
+    seuils pendant la fenêtre.
+
+    Le seuil par compte (max_account) s'applique au couple (compte, IP) : quelqu'un qui connaît un identifiant ne peut
+    plus bloquer son titulaire depuis une autre machine avec quelques mots de passe faux. Contre une attaque répartie
+    sur de nombreuses IP, un seuil global par compte, plus haut (GLOBAL_FACTOR × max_account), reste appliqué."""
+
+    GLOBAL_FACTOR = 10
 
     def __init__(self, client: redis.Redis, max_account: int, max_ip: int, window: int):
         self.r, self.max_account, self.max_ip, self.window = client, max_account, max_ip, window
 
-    def _keys(self, account: str, ip: str) -> tuple[str, str]:
+    def _keys(self, account: str, ip: str) -> tuple[str, str, str]:
         # Identifiant du compte (canonique : le même compte compte une fois, qu'on saisisse identifiant ou e-mail),
         # haché : pas de donnée personnelle en clair dans Redis.
-        return (f"mam:login:fail:acct:{hashlib.sha256(normalize_username(account).encode()).hexdigest()}",
-                f"mam:login:fail:ip:{ip}")
+        acct = hashlib.sha256(normalize_username(account).encode()).hexdigest()
+        return (f"mam:login:fail:acctip:{acct}:{ip}", f"mam:login:fail:ip:{ip}", f"mam:login:fail:acct:{acct}")
 
     def check(self, email: str, ip: str) -> None:
-        acct, ipk = self._keys(email, ip)
-        counts = self.r.mget(acct, ipk)
-        for key, count, limit in ((acct, counts[0], self.max_account), (ipk, counts[1], self.max_ip)):
+        keys = self._keys(email, ip)
+        counts = self.r.mget(*keys)
+        limits = (self.max_account, self.max_ip, self.max_account * self.GLOBAL_FACTOR)
+        for key, count, limit in zip(keys, counts, limits):
             if count is not None and int(count) >= limit:
                 raise TooManyAttempts(max(1, self.r.ttl(key)))
 
@@ -274,4 +282,27 @@ class LoginLimiter:
         pipe.execute()
 
     def success(self, email: str, ip: str) -> None:
-        self.r.delete(self._keys(email, ip)[0])
+        acct_ip, _, acct = self._keys(email, ip)
+        self.r.delete(acct_ip, acct)
+
+
+# --- Code d'installation (/setup) ---------------------------------------------------------------
+# Sans lui, la première personne qui atteint une installation neuve depuis le réseau en devenait administrateur.
+# Dérivé de MAM_SECRET_KEY (déjà générée par scripts/install.sh, secret Swarm mam_secret_key) : rien de plus à
+# stocker ; seul qui accède au serveur peut l'afficher (`python -m mam.cli setup-code`).
+
+def setup_code(key: str | None = None) -> str | None:
+    """Code à saisir sur la page de configuration initiale ; None si MAM_SECRET_KEY est absente ou trop courte."""
+    from mam.secretbox import key_status
+    from mam.config import get_settings
+    key = get_settings().secret_key if key is None else key
+    if key_status(key):
+        return None
+    raw = hmac.new(key.encode(), b"theia-setup-code-v1", hashlib.sha256).hexdigest()[:20]
+    return "-".join(raw[i:i + 4] for i in range(0, 20, 4))
+
+
+def setup_code_matches(given: str, key: str | None = None) -> bool:
+    expected = setup_code(key)
+    normalized = re.sub(r"[\s-]", "", given or "").lower()
+    return expected is not None and hmac.compare_digest(normalized.encode(), expected.replace("-", "").encode())

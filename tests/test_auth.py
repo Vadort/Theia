@@ -226,3 +226,41 @@ def test_login_refused_when_redis_down(ctx, monkeypatch):
 
     monkeypatch.setattr(limiter, "check", down)
     assert login(client).status_code == 503
+
+
+# --- Audit de sécurité : blocage de compte, mot de passe propre ---------------------------------
+
+def test_failures_from_one_ip_do_not_lock_account_elsewhere(ctx):
+    """Quelqu'un qui connaît un identifiant ne bloque plus son titulaire depuis une autre machine."""
+    from mam.api.deps import get_login_limiter
+    from mam.api.main import app
+    from mam.auth import TooManyAttempts
+    limiter = app.dependency_overrides[get_login_limiter]()
+    for _ in range(limiter.max_account):
+        limiter.failure("alice@example.org", "203.0.113.9")
+    with pytest.raises(TooManyAttempts):
+        limiter.check("alice@example.org", "203.0.113.9")       # l'attaquant est bloqué
+    limiter.check("alice@example.org", "198.51.100.7")          # le titulaire, ailleurs, peut se connecter
+
+
+def test_distributed_failures_still_lock_account(ctx):
+    from mam.api.deps import get_login_limiter
+    from mam.api.main import app
+    from mam.auth import TooManyAttempts
+    limiter = app.dependency_overrides[get_login_limiter]()
+    for i in range(limiter.max_account * limiter.GLOBAL_FACTOR):
+        limiter.failure("alice@example.org", f"10.0.{i // 250}.{i % 250}")
+    with pytest.raises(TooManyAttempts):
+        limiter.check("alice@example.org", "198.51.100.7")
+
+
+def test_admin_cannot_reset_own_password_without_current(ctx):
+    """Son propre mot de passe : POST /auth/password (ancien exigé), jamais PATCH /users/{soi}."""
+    client, _, Session, _ = ctx
+    add_user(Session, email="admin@example.org", admin=True)
+    token = login(client, email="admin@example.org").json()["access_token"]
+    me = client.get("/auth/me", headers=bearer(token)).json()["id"]
+    r = client.patch(f"/users/{me}", headers=bearer(token), json={"password": "nouveau mot de passe pirate"})
+    assert r.status_code == 400 and "Mon compte" in r.json()["detail"]
+    assert client.get("/auth/me", headers=bearer(token)).status_code == 200    # session intacte
+    assert login(client, email="admin@example.org").status_code == 200        # ancien mot de passe inchangé

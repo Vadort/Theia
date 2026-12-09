@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
 from mam.api.deps import (audit_event, client_ip, get_db, get_login_limiter, get_principal,
                           get_session_principal, has_capability, require_capability, require_user_admin)
-from mam.auth import (LoginLimiter, Principal, TooManyAttempts, authenticate, check_password_policy,
+from mam.auth import (setup_code, setup_code_matches, LoginLimiter, Principal, TooManyAttempts, authenticate, check_password_policy,
                       create_session, find_user, hash_password, revoke_sessions, utcnow, validate_email,
                       validate_username, verify_password)
 from mam.config import get_settings
@@ -123,6 +123,7 @@ class SetupStatusOut(BaseModel):
 
 class SetupIn(Identity):
     password: str = Field(max_length=1024)
+    setup_code: str = Field("", max_length=64, description="code d'installation : `python -m mam.cli setup-code` sur le serveur")
 
 
 class UserUpdateIn(BaseModel):
@@ -261,7 +262,8 @@ def change_password(body: PasswordChangeIn, principal: Annotated[Principal, Depe
 
 # --- /setup : compte administrateur initial ---------------------------------------------------
 # Public, mais utilisable une seule fois : dès qu'un administrateur existe (même désactivé), la
-# configuration est fermée. Aucun compte ni mot de passe par défaut n'est jamais créé.
+# configuration est fermée. Aucun compte ni mot de passe par défaut n'est jamais créé. Code d'installation exigé
+# (mam.auth.setup_code, affiché sur le serveur) : sinon le premier venu sur le réseau devenait administrateur.
 
 SETUP_LOCK_KEY = 0x4D414D01  # verrou consultatif PostgreSQL : deux configurations simultanées → une seule réussit
 
@@ -286,6 +288,15 @@ def setup(body: SetupIn, request: Request, db: Annotated[Session, Depends(get_db
         db.rollback()
         audit_event(db, "access_denied", ip=client_ip(request), reason="setup_already_done")
         raise HTTPException(status.HTTP_409_CONFLICT, "la configuration initiale est déjà faite")
+    if setup_code() is None:
+        db.rollback()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "MAM_SECRET_KEY absente ou trop courte : la définir (scripts/install.sh la génère) puis redémarrer")
+    if not setup_code_matches(body.setup_code):
+        db.rollback()
+        audit_event(db, "access_denied", ip=client_ip(request), reason="setup_code_invalid")
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "code d'installation incorrect : l'afficher sur le serveur avec « python -m mam.cli setup-code »")
     _policy(body.password)
     _identity_conflict(db, body.username, body.email)
     user = User(username=body.username, email=body.email, password_hash=hash_password(body.password), is_admin=True,
@@ -425,6 +436,11 @@ def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Princip
     if user.id != admin.user.id:
         from mam.api.capability_routes import guard_target
         guard_target(db, admin, user)
+    elif body.password is not None:
+        # Son propre mot de passe : ancien mot de passe exigé (POST /auth/password). Sinon une session volée
+        # suffisait pour changer le mot de passe et exclure durablement le titulaire du compte.
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            "votre propre mot de passe se change dans « Mon compte » (ancien mot de passe requis)")
     if body.password is not None and user.auth_source == "ldap":
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "compte de l'annuaire (AD/LDAP) : mot de passe géré par "
                                                          "l'annuaire, pas par Theia")

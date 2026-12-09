@@ -58,6 +58,17 @@ def open_range(data: bytes, byte_range):
     return StoredObject(iter([data[start:end + 1]]), end - start + 1, f"bytes {start}-{end}/{total}", lambda: None)
 
 
+SETUP_SECRET_KEY = "cle-de-test-du-code-d-installation-0123456789"
+
+
+@pytest.fixture
+def setup_code(monkeypatch):
+    """Clé MAM_SECRET_KEY d'essai et code d'installation correspondant (POST /setup)."""
+    from mam.auth import setup_code as compute
+    monkeypatch.setenv("MAM_SECRET_KEY", SETUP_SECRET_KEY)
+    return compute()
+
+
 @pytest.fixture
 def ctx():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)

@@ -10,8 +10,41 @@ from test_auth import PASSWORD, add_user, bearer, login
 ADMIN_PW = "phrase secrète du premier admin"
 
 
-def setup_admin(client, email="root@example.org", password=ADMIN_PW):
-    return client.post("/setup", json={"email": email, "password": password})
+@pytest.fixture(autouse=True)
+def _code(setup_code):
+    global CODE
+    CODE = setup_code
+
+
+def setup_admin(client, email="root@example.org", password=ADMIN_PW, code=None):
+    return client.post("/setup", json={"email": email, "password": password, "setup_code": CODE if code is None else code})
+
+
+def test_setup_requires_server_code(ctx, monkeypatch):
+    """Sans le code affiché sur le serveur, personne ne prend le premier compte administrateur."""
+    client, _, Session, _ = ctx
+    assert setup_admin(client, code="").status_code == 403
+    assert setup_admin(client, code="0000-0000-0000-0000-0000").status_code == 403
+    assert client.post("/setup", json={"email": "root@example.org", "password": ADMIN_PW}).status_code == 403
+    assert setup_admin(client, code=CODE.replace("-", "").upper()).status_code == 201       # tirets, casse : indifférents
+    with Session() as s:
+        assert s.query(User).count() == 1
+
+
+def test_setup_refused_without_secret_key(ctx, monkeypatch):
+    client, _, Session, _ = ctx
+    monkeypatch.setenv("MAM_SECRET_KEY", "")
+    r = setup_admin(client)
+    assert r.status_code == 503 and "MAM_SECRET_KEY" in r.json()["detail"]
+    assert client.get("/setup/status").json() == {"needs_setup": True}
+
+
+def test_setup_code_cli(setup_code, capsys, monkeypatch):
+    from mam.cli import main
+    assert main(["setup-code"]) == 0 and capsys.readouterr().out.strip() == setup_code
+    assert len(setup_code.replace("-", "")) == 20
+    monkeypatch.setenv("MAM_SECRET_KEY", "")
+    assert main(["setup-code"]) == 2 and "MAM_SECRET_KEY" in capsys.readouterr().err
 
 
 # --- /setup -----------------------------------------------------------------------------------
@@ -56,7 +89,7 @@ def test_setup_ignores_ordinary_users(ctx):
 ])
 def test_setup_validates_input(ctx, payload):
     client, _, _, _ = ctx
-    assert client.post("/setup", json=payload).status_code == 422
+    assert client.post("/setup", json={**payload, "setup_code": CODE}).status_code == 422
     assert client.get("/setup/status").json() == {"needs_setup": True}
 
 

@@ -240,3 +240,18 @@ def test_search_items_report_missing_source(media):
         s.commit()
     item = next(i for i in client.get("/assets", headers=h).json()["items"] if i["id"] == str(asset_id))
     assert item["missing_since"].startswith("2026-12-05T14:00")
+
+
+def test_media_token_refused_after_session_idle_timeout(media, monkeypatch):
+    """Le jeton média ne survit pas à l'expiration de sa session pour inactivité (audit de sécurité)."""
+    from datetime import timedelta
+    client, Session, _, asset_id = media
+    token = media_token(client, session_headers(client))
+    assert client.get(f"/assets/{asset_id}/thumbnail", params={"access": token}).status_code == 200
+    from mam.models import UserSession
+    with Session() as s:
+        for sess in s.query(UserSession).all():
+            sess.last_seen_at = datetime.now(timezone.utc) - timedelta(hours=2)
+        s.commit()
+    monkeypatch.setenv("SESSION_IDLE_SECONDS", "3600")
+    assert client.get(f"/assets/{asset_id}/thumbnail", params={"access": token}).status_code == 401

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from mam.api.auth_routes import router as auth_router, users_router
 from mam.api.asset_routes import router as asset_router
 from mam.api.deps import get_db
+from mam.api.uploads import BODY_MAX
 from mam.api.openapi import DESCRIPTION, SWAGGER_DIR, TAGS, setup_openapi, swagger_page
 from mam.config import get_settings
 from mam.api.folder_routes import router as folder_router
@@ -50,8 +51,9 @@ configure_logging("api")
 # CDN ; ReDoc (chargé depuis un CDN par FastAPI) n'est pas proposé. API_DOCS_ENABLED=false retire les deux (404).
 DOCS_ENABLED = get_settings().api_docs_enabled
 OPENAPI_URL = "/openapi.json"
+# max_body_size : corps de requête bornés avant toute lecture (dépôts : limite propre, mam.api.uploads).
 app = FastAPI(title="Theia API", version="0.1.0", description=DESCRIPTION, openapi_tags=TAGS,
-              openapi_url=OPENAPI_URL if DOCS_ENABLED else None, docs_url=None, redoc_url=None)
+              openapi_url=OPENAPI_URL if DOCS_ENABLED else None, docs_url=None, redoc_url=None, max_body_size=BODY_MAX)
 setup_openapi(app)
 app.include_router(auth_router)
 app.include_router(users_router)
