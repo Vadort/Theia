@@ -286,7 +286,11 @@ export async function render({ api, main, signal, state: appState, params = {} }
   const recHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-recs' });
   const liveHost = h('div', { 'aria-live': 'polite' });                // lecteur vidéo : hors de la fiche actualisée
   const msg = h('div', { 'aria-live': 'polite' });
-  const activeHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-active' });
+  // La carte est redessinée à chaque actualisation (5 s) : le formulaire « Changer le domaine » a son propre
+  // emplacement, hors de la partie redessinée, pour rester ouvert sans perdre la saisie ni le focus.
+  const activeBody = h('div', {});
+  const changeHost = h('div', {});
+  const activeHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-active' }, activeBody, changeHost);
   const domainsHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-domains' });
   const flowsHost = h('section', { class: 'card', 'aria-labelledby': 'h-mxl-flows' });
   const label = (rel) => st.domains.find((d) => d.domain === rel)?.label || domainName(rel);
@@ -297,7 +301,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     const ok = st.services.every((x) => x.state === 'ok');
     // Le domaine par défaut ne limite rien : seulement affiché à l'ouverture et proposé pour les enregistrements. Une
     // seule ligne quand tout va bien ; le détail (domaine encore utilisé, erreur) seulement s'il n'est pas appliqué.
-    replace(activeHost,
+    replace(activeBody,
       h('div', { class: 'mxl-default' },
         h('h2', { id: 'h-mxl-active' }, 'Domaine par défaut'),
         h('span', { id: 'mxl-applied', class: 'mxl-default-name' }, h('strong', {}, label(st.requested)), ' ',
@@ -336,7 +340,7 @@ export async function render({ api, main, signal, state: appState, params = {} }
     const preview = h('div', { 'aria-live': 'polite' });
     const verify = h('button', { type: 'button', class: 'btn' }, 'Vérifier');
     const submit = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, 'Enregistrer');
-    const cancel = h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => { form.remove(); document.querySelector('#mxl-change')?.focus(); } }, 'Annuler');
+    const cancel = h('button', { type: 'button', class: 'btn btn-quiet', onclick: () => { replace(changeHost); document.querySelector('#mxl-change')?.focus(); } }, 'Annuler');
     const target = () => {
       const r = form.querySelector('input[name=mxl-target]:checked');
       return (custom.value.trim() ? custom.value : r ? r.value : '').trim().replace(/^\/+|\/+$/g, '');
@@ -381,12 +385,12 @@ export async function render({ api, main, signal, state: appState, params = {} }
       busy(submit, true, 'Enregistrement…');
       try {
         st = await api.mxlSetDomain(ok.t);
-        form.remove();
+        replace(changeHost);
         follow(ok.t);
       } catch (err) { formMessage(formMsg, 'error', `Domaine non changé : ${err.message}`); if (err.fields?.domain) markInvalid(custom, err.fields.domain); }
       busy(submit, false);
     });
-    activeHost.append(form);
+    replace(changeHost, form);   // un seul formulaire, même après plusieurs clics sur « Changer… »
     (radios.length ? form.querySelector('input[name=mxl-target]') : custom).focus();
   }
 

@@ -118,3 +118,11 @@ def test_library_tiles_keep_status_aligned():
     assert ".grid .tile-meta { margin-top: auto;" in css
     assert re.search(r"\.grid \.tile-meta > span:first-child \{[^}]*white-space: nowrap;", css)
     assert ".grid .tile-meta > .badge, .grid .tile-meta > .missing-dot { flex: none; }" in css
+
+
+def test_mxl_change_domain_form_survives_refresh():
+    """La carte « Domaine par défaut » est redessinée toutes les 5 s : le formulaire de changement de domaine doit
+    vivre hors de la partie redessinée, sinon il se ferme pendant la saisie."""
+    js = (STATIC / "js" / "views" / "mxl.js").read_text()
+    assert "replace(activeBody," in js and "replace(activeHost," not in js
+    assert "replace(changeHost, form)" in js and "activeHost.append(form)" not in js
