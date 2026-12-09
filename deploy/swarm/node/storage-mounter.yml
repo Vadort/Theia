@@ -51,7 +51,7 @@ services:
       timeout: 5s
       retries: 6
     stop_grace_period: 30s
-    cpus: 0.25
+    cpus: 0.5
     mem_limit: 192m
 
 networks:

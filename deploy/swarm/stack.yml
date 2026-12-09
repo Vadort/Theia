@@ -163,7 +163,7 @@ services:
       restart_policy: *restart
       update_config: *update-stateful
       resources:
-        limits: {cpus: "${ES_CPUS:-1}", memory: "${ES_MEMORY:-1536M}"}
+        limits: {cpus: "${ES_CPUS:-1}", memory: "${ES_MEMORY:-2G}"}
         reservations: {memory: 768M}
 
   # --- Application -----------------------------------------------------------------------------------------
@@ -330,7 +330,7 @@ services:
       restart_policy: *restart
       update_config: *update-stateful
       resources:
-        limits: {cpus: "0.25", memory: 192M}
+        limits: {cpus: "0.5", memory: 192M}
 
   # Ingest SRT : ports UDP publiés en mode « host » (pas de maillage de routage : adresse source conservée,
   # latence minimale) sur le nœud de l'ingest (mam.ingest). Une seule instance (ports d'écoute). Un port par entrée.

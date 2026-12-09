@@ -71,7 +71,7 @@ services:
       - ${ALERTMANAGER_CONFIG:-./deploy/monitoring/alertmanager.yml}:/etc/alertmanager/alertmanager.yml:ro
       - alertmanagerdata:/alertmanager
     cpus: 0.2
-    mem_limit: 64m
+    mem_limit: 128m     # cache de ses fichiers compris : 46 Mio sur 64 au plus (7 j, 2026-12-09)
     restart: unless-stopped
 
   # Conteneurs du projet et conteneurs FFmpeg dédiés : CPU, mémoire, réseau, E/S, OOM, limites.
@@ -103,7 +103,7 @@ services:
     command: [--path.rootfs=/host, "--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)"]
     pid: host
     volumes: ["/:/host:ro,rslave"]
-    cpus: 0.2
+    cpus: 0.5           # bridé 44 % du temps à 0.2 (pics courts à chaque collecte)
     mem_limit: 64m
     restart: unless-stopped
 
@@ -112,7 +112,7 @@ services:
     environment:
       REDIS_ADDR: redis://redis:6379
       REDIS_EXPORTER_CHECK_SINGLE_KEYS: mam:q:index,mam:q:derive,mam:q:search   # longueur des files de Theia
-    cpus: 0.1
+    cpus: 0.25          # bridé 75 % du temps à 0.1 : collectes ralenties
     mem_limit: 64m
     restart: unless-stopped
 
@@ -124,7 +124,7 @@ services:
     environment:
       ES_USERNAME: mam-es-monitor                   # statistiques du cluster seulement (observability-setup)
       ES_PASSWORD: ${ES_MONITOR_PASSWORD:?ES_MONITOR_PASSWORD manquant dans .env}
-    cpus: 0.1
+    cpus: 0.25          # bridé 69 % du temps à 0.1
     mem_limit: 96m
     restart: unless-stopped
 
@@ -134,7 +134,7 @@ services:
       DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
       DATA_SOURCE_USER: mam_monitor                 # rôle pg_monitor (observability-setup)
       DATA_SOURCE_PASS: ${PG_MONITOR_PASSWORD:?PG_MONITOR_PASSWORD manquant dans .env}
-    cpus: 0.1
+    cpus: 0.25          # bridé 55 % du temps à 0.1
     mem_limit: 96m
     restart: unless-stopped
 
@@ -176,7 +176,7 @@ services:
     ports: ["127.0.0.1:3000:3000"]
     depends_on: [prometheus]
     cpus: 0.5
-    mem_limit: ${GRAFANA_MEMORY:-384m}
+    mem_limit: ${GRAFANA_MEMORY:-512m}   # 329 Mio sur 384 au plus (86 %, cache de sa base compris)
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3000/api/health || exit 1"]
       interval: 15s

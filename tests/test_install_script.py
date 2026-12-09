@@ -723,6 +723,15 @@ def test_default_capacity_unchanged(repo, tmp_path):
     assert "capacité : API 2 processus, FFmpeg ≤ 4" in r.stdout or "limites mémoire cumulées" in r.stdout
 
 
+def test_es_memory_leaves_room_for_off_heap(repo, tmp_path):
+    """Tas de 512m : Elasticsearch occupe ~1,14 Gio résidents sur le serveur (2026-12-09) ; l'ancienne règle
+    (tas + 512m = 1 Gio) l'aurait fait tuer. Limite = max(2 × tas, tas + 1536m)."""
+    root = repo[0]
+    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--es-heap", "512m").returncode == 0
+    env = env_of(root)
+    assert env["ES_JAVA_OPTS"] == "-Xms512m -Xmx512m" and env["ES_MEMORY"] == "2048m"
+
+
 def test_station_profile_and_explicit_options_win(repo, tmp_path):
     root = repo[0]
     r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--profile", "station", "--minio-memory", "3g")

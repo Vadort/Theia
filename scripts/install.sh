@@ -876,7 +876,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     else echo "FFMPEG_CONTAINER_CPUS=$fmode"; fi
     [ "$GPU_MODE" = off ] && { echo "FFMPEG_NVENC=off"; echo "FFMPEG_OPENCL=off"; }
     if [ -n "$ES_HEAP_OPT" ]; then local h; h=$(size_mb "$ES_HEAP_OPT")
-      echo "ES_JAVA_OPTS=\"-Xms${h}m -Xmx${h}m\""; echo "ES_MEMORY=$((h * 2 > h + 512 ? h * 2 : h + 512))m"; fi
+      echo "ES_JAVA_OPTS=\"-Xms${h}m -Xmx${h}m\""; echo "ES_MEMORY=$((h * 2 > h + 1536 ? h * 2 : h + 1536))m"; fi
     if [ -n "$PG_MEMORY_OPT" ]; then local pm; pm=$(size_mb "$PG_MEMORY_OPT")
       echo "POSTGRES_MEMORY=${pm}m"; echo "POSTGRES_SHARED_BUFFERS=$((pm / 4))MB"; echo "POSTGRES_EFFECTIVE_CACHE_SIZE=$((pm * 3 / 4))MB"; fi
     [ -z "$MINIO_MEMORY_OPT" ] || echo "MINIO_MEMORY=${MINIO_MEMORY_OPT,,}"
@@ -996,7 +996,7 @@ else set_opt API_MEMORY "" 1g; fi
 if [ -n "$ES_HEAP_OPT" ]; then
   h=$(size_mb "$ES_HEAP_OPT")
   env_set ES_JAVA_OPTS "-Xms${h}m -Xmx${h}m"
-  env_set ES_MEMORY "$((h * 2 > h + 512 ? h * 2 : h + 512))m"          # tas + mémoire hors tas (cache du système)
+  env_set ES_MEMORY "$((h * 2 > h + 1536 ? h * 2 : h + 1536))m"          # tas + hors tas (~0,6 Gio mesurés avec un tas de 512m) + marge
 fi
 if [ -n "$PG_MEMORY_OPT" ]; then
   pm=$(size_mb "$PG_MEMORY_OPT")
@@ -1010,7 +1010,7 @@ if [ -n "$MINIO_MEMORY_OPT" ]; then env_set MINIO_MEMORY "${MINIO_MEMORY_OPT,,}"
 set_opt REDIS_MEMORY "" 384m
 # Somme des limites (services principaux + conteneurs FFmpeg) comparée à la mémoire de la machine.
 mem_of() { size_mb "$(env_get "$1")" 2>/dev/null || echo "$2"; }
-es_mb=$(env_get ES_MEMORY); es_mb=$(size_mb "${es_mb:-1536m}" 2>/dev/null || echo 1536)
+es_mb=$(env_get ES_MEMORY); es_mb=$(size_mb "${es_mb:-2048m}" 2>/dev/null || echo 2048)
 ff_mb=$(size_mb "$(env_get FFMPEG_CONTAINER_MEMORY | tr -d ' ')" 2>/dev/null || echo 768)
 TOTAL_MB=$(( $(mem_of API_MEMORY 1024) + $(mem_of POSTGRES_MEMORY 512) + $(mem_of MINIO_MEMORY 768) + $(mem_of REDIS_MEMORY 384) \
   + es_mb + $(env_get FFMPEG_MAX_CONTAINERS) * ff_mb + 2000 ))            # + services secondaires, supervision, système

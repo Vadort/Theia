@@ -55,7 +55,7 @@ services:
       restart_policy: *restart
       update_config: *update
       resources:
-        limits: {cpus: "0.2", memory: 64M}
+        limits: {cpus: "0.2", memory: 128M}
 
   # Conteneurs de chaque nœud (CPU, mémoire, limites, réseau, E/S, OOM). Swarm n'accepte pas `privileged` :
   # lecture seule de l'hôte (cgroups, socket Docker). ≥ 0.54 : compatible stockage containerd de Docker 29.
@@ -90,7 +90,7 @@ services:
       mode: global
       restart_policy: *restart
       resources:
-        limits: {cpus: "0.2", memory: 64M}
+        limits: {cpus: "0.5", memory: 64M}
 
   redis-exporter:
     image: oliver006/redis_exporter:v1.97.0
@@ -101,7 +101,7 @@ services:
     deploy:
       restart_policy: *restart
       resources:
-        limits: {cpus: "0.1", memory: 64M}
+        limits: {cpus: "0.25", memory: 64M}
 
   elasticsearch-exporter:
     image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0
@@ -113,7 +113,7 @@ services:
     deploy:
       restart_policy: *restart
       resources:
-        limits: {cpus: "0.1", memory: 96M}
+        limits: {cpus: "0.25", memory: 96M}
 
   postgres-exporter:
     image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
@@ -126,7 +126,7 @@ services:
     deploy:
       restart_policy: *restart
       resources:
-        limits: {cpus: "0.1", memory: 96M}
+        limits: {cpus: "0.25", memory: 96M}
 
   jaeger:
     image: jaegertracing/jaeger:2.23.0
@@ -184,7 +184,7 @@ services:
       restart_policy: *restart
       update_config: *update
       resources:
-        limits: {cpus: "0.5", memory: "${GRAFANA_MEMORY:-384M}"}
+        limits: {cpus: "0.5", memory: "${GRAFANA_MEMORY:-512M}"}
 
 volumes:
   prometheusdata:

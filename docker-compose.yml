@@ -51,7 +51,7 @@ services:
       ES_JAVA_OPTS: ${ES_JAVA_OPTS:--Xms512m -Xmx512m}
       node.store.allow_mmap: "false"            # évite d'exiger vm.max_map_count sur l'hôte
     volumes: [esdata:/usr/share/elasticsearch/data]
-    mem_limit: ${ES_MEMORY:-1536m}
+    mem_limit: ${ES_MEMORY:-2g}         # tas 512m + hors tas : 1,14 Gio résidents (75 % de 1,5 Gio)
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -u elastic:$$ELASTIC_PASSWORD 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]
       interval: 10s
@@ -193,7 +193,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-    cpus: 0.25
+    cpus: 0.5           # bridé 40 % du temps à 0.25 : démarrage des jobs FFmpeg retardé
     mem_limit: 192m
 
   # Ingest de flux (SRT) : écoute sur une plage de ports UDP, enregistre le flux reçu sans réencodage,
@@ -252,7 +252,7 @@ services:
       timeout: 5s
       retries: 6
     stop_grace_period: 30s
-    cpus: 0.25
+    cpus: 0.5           # bridé 32 % du temps à 0.25 (scans, montages)
     mem_limit: 192m
 
 volumes:

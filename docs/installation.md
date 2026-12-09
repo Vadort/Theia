@@ -118,7 +118,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--profile NOM` | — | réglages de capacité : `standard` (défauts ci-dessous) ou `station` (poste puissant, ex. 12 cœurs / 32 Go ou plus : API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g, MinIO 2g, API 2g) ; chaque option explicite l'emporte |
 | `--api-workers N` | `2` | processus de l'API, 1 à 16 (`API_WORKERS`) ; sans `--api-memory`, limite mémoire de l'API = 512 Mo par processus (1 Go au moins) |
 | `--api-memory TAILLE` | `1g` | limite mémoire de l'API (`API_MEMORY`), ex. `2g` |
-| `--es-heap TAILLE` | `512m` | tas Java d'Elasticsearch (`ES_JAVA_OPTS`), ex. `4g` (31 Go au plus) ; limite du conteneur : le double (`ES_MEMORY`) |
+| `--es-heap TAILLE` | `512m` | tas Java d'Elasticsearch (`ES_JAVA_OPTS`), ex. `4g` (31 Go au plus) ; limite du conteneur : max(2 × tas, tas + 1,5 Go) (`ES_MEMORY`) |
 | `--pg-memory TAILLE` | `512m` | limite mémoire de PostgreSQL (`POSTGRES_MEMORY`) ; cache réglé en conséquence : `shared_buffers` = 1/4, `effective_cache_size` = 3/4 |
 | `--minio-memory TAILLE` | `768m` | limite mémoire de MinIO (`MINIO_MEMORY`) |
 | `--swarm` | proposé si un cluster Swarm est détecté | installe Theia en **mode Docker Swarm avec réplicas** (nœud manager) : étiquettes de placement (nœud unique : automatiques), `deploy/swarm/mam.env`, réglages du cluster dans `deploy/swarm/local.override.env` (non versionné), images, secrets Swarm (repris du `.env` d'une installation Compose existante), déploiement, montage SMB/NFS, vérification. Sans `--swarm` : question en interactif ; avec `--yes`, reste en Compose (jamais de bascule silencieuse). Refusé si la pile Compose tourne encore (migration : docs/deployment.md, chapitre 6). Ingest MXL non pris en charge en Swarm |
@@ -338,7 +338,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `MXL_X264_PRESET`, `MXL_X264_QUANTIZER`, `MXL_STALL_SECONDS` | veryfast, 20, 15 | encodage à la réception d'un flux MXL ; fin d'enregistrement quand le flux ne produit plus rien |
 | `LDAP_TIMEOUT_SECONDS`, `LDAP_POLL_SECONDS` | 10, 30 | délai réseau LDAP ; vérification par l'indexer des synchronisations à lancer (le reste de la configuration AD/LDAP se fait dans l'interface) |
 | `SEARCH_BACKEND` | elasticsearch | `postgres` = recherche SQL seule |
-| `ES_JAVA_OPTS`, `ES_MEMORY` | 512 Mo, 1,5 Go | mémoire Elasticsearch |
+| `ES_JAVA_OPTS`, `ES_MEMORY` | 512 Mo, 2 Go | mémoire Elasticsearch (limite : max(2 × tas, tas + 1,5 Go) ; ~1,1 Go résidents mesurés avec un tas de 512 Mo) |
 | `INDEXER_*`, `TRANSCODER_*`, `SEARCH_SYNC_*` (CPUS / MEMORY) | voir `.env.example` | limites des conteneurs |
 
 Le détail de chaque variable se trouve dans le [« Variables d'environnement »](configuration.md#variables-denvironnement).
