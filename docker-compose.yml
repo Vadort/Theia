@@ -68,7 +68,10 @@ services:
     environment:
       API_WORKERS: ${API_WORKERS:-2}
       PROMETHEUS_MULTIPROC_DIR: /run/mam-metrics
-    tmpfs: [/run/mam-metrics]
+    # Propriétaire et mode explicites : sans eux, Docker crée le tmpfs en 1777 au premier démarrage mais le remonte en
+    # 755 root à chaque redémarrage du conteneur (reboot du serveur, restart: unless-stopped) ; l'API (uid 10001) ne
+    # pouvait plus y écrire et ses processus mouraient en boucle (PermissionError, constaté le 2026-12-06).
+    tmpfs: ["/run/mam-metrics:uid=10001,gid=10001,mode=0700"]
     ports: ["8000:8000"]
     mem_limit: ${API_MEMORY:-1g}          # ~400 Mio par processus au plus (test de charge)
     healthcheck:

@@ -178,7 +178,9 @@ services:
     # Migrations : déjà appliquées par `scripts/swarm.sh migrate` (job) avant chaque déploiement ; refaites ici
     # sans effet (idempotentes) pour un démarrage autonome.
     command: sh -c "alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --workers $${API_WORKERS:-2} --proxy-headers --forwarded-allow-ips='*'"
-    # Métriques multi-processus en mémoire : volume tmpfs (Swarm ignore l'option `tmpfs:` de Compose).
+    # Métriques multi-processus en mémoire : volume tmpfs (Swarm ignore l'option `tmpfs:` de Compose, et `docker stack`
+    # ignore aussi tmpfs.mode). Sans effet ici : chaque redémarrage d'une tâche Swarm crée un conteneur neuf, dont le
+    # tmpfs est en 1777 (le remontage en 755 root ne touche que le redémarrage d'un même conteneur, cas Compose).
     volumes: [*storages, {type: tmpfs, target: /run/mam-metrics}]
     networks: [backend]
     healthcheck:

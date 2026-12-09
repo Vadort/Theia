@@ -324,7 +324,9 @@ def test_api_multiple_workers_with_shared_metrics_and_memory_limits():
     root = SWARM.parents[1]
     compose = yaml.safe_load((root / "docker-compose.yml").read_text())["services"]
     api = compose["api"]
-    assert "--workers $${API_WORKERS:-2}" in api["command"] and api["environment"]["PROMETHEUS_MULTIPROC_DIR"] in api["tmpfs"]
+    assert "--workers $${API_WORKERS:-2}" in api["command"]
+    # Propriétaire et mode explicites : sinon Docker remonte le tmpfs en 755 root au redémarrage du conteneur (reboot).
+    assert api["tmpfs"] == [f'{api["environment"]["PROMETHEUS_MULTIPROC_DIR"]}:uid=10001,gid=10001,mode=0700']
     for svc, var in (("api", "API_MEMORY"), ("postgres", "POSTGRES_MEMORY"), ("minio", "MINIO_MEMORY"), ("redis", "REDIS_MEMORY")):
         assert compose[svc]["mem_limit"].startswith("${" + var + ":-"), svc
     stack = load("stack.yml")["services"]["api"]

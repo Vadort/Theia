@@ -798,6 +798,7 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
 
 | Symptôme | Cause probable | Action |
 |---|---|---|
+| Après un reboot, l'API redémarre en boucle (`Child process … died`, `PermissionError … /run/mam-metrics/counter_….db`) | ancienne version : tmpfs des métriques remonté en 755 root au redémarrage du conteneur | corrigé (`docker-compose.yml` : `uid=10001,gid=10001,mode=0700`) ; mettre à jour puis `docker compose up -d --no-deps api`. Dépannage immédiat : `docker compose up -d --force-recreate --no-deps api` |
 | `LAUNCHER_TOKEN manquant dans .env` | `.env` absent ou incomplet | `scripts/install.sh` (ajoute les variables manquantes) |
 | api redémarre en boucle | base pas prête, migration en échec, MinIO injoignable | `docker compose logs api` ; `curl …/ready` |
 | `/ready` en 503 | une dépendance ne répond pas | le corps de la réponse nomme la dépendance ; `docker compose ps` |
