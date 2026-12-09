@@ -18,6 +18,9 @@ leur propre procédure de rotation.
 | `DATABASE_URL` | URL SQLAlchemy (`postgresql+psycopg://…`) |
 | `DB_POOL_SIZE` | connexions PostgreSQL gardées ouvertes par processus (défaut 5) |
 | `DB_MAX_OVERFLOW` | connexions supplémentaires par processus en pointe, refermées ensuite (défaut 10) |
+| `DB_POOL_TIMEOUT` | attente maximale (s) d'une connexion libre du pool ; au-delà, l'API répond **503** « service momentanément saturé » avec `Retry-After: 2` au lieu de bloquer (défaut 10) |
+| `API_MAX_CONCURRENCY` | requêtes traitées en même temps par processus de l'API (contrôle d'admission) ; `0` (défaut) = `DB_POOL_SIZE + DB_MAX_OVERFLOW`, ce qui garantit une connexion à chaque requête admise et évite l'interblocage pool de threads ↔ pool de connexions constaté sous charge. Non comptés : `/health`, `/metrics`, interface, documentation, dépôts multipart |
+| `API_QUEUE_TIMEOUT` | attente maximale (s) d'une place quand l'API est à `API_MAX_CONCURRENCY` ; au-delà : **503** avec `Retry-After: 2` (défaut 10) |
 | `POSTGRES_MAX_CONNECTIONS` | limite de connexions du serveur PostgreSQL (défaut 200 ; redémarre PostgreSQL au déploiement suivant si elle change). Pire cas : processus × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`), où processus = réplicas de l'API × `API_WORKERS` + indexer + transcoders + search-sync + ingest + services de montage + exporter. Exemple par défaut (2 réplicas × 2 processus + 7) : 11 × 15 = 165 ≤ 200. `scripts/install.sh --swarm` avertit si le pire cas dépasse la limite |
 | `REDIS_URL` | cache et file de tâches |
 | `S3_ENDPOINT_URL` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `S3_BUCKET` / `S3_REGION` | stockage objet (MinIO) ; le bucket est créé au premier import s'il n'existe pas |

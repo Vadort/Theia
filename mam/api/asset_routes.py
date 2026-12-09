@@ -9,6 +9,7 @@ import uuid
 from datetime import date
 from typing import Annotated
 
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
@@ -61,8 +62,11 @@ def _asset_for(db: Session, principal: Principal, asset_id: uuid.UUID, right: Ri
     return asset
 
 
-async def _asset_upload(request: Request, principal: Annotated[Principal, Depends(require_scope("upload"))]):
-    """Formulaire du dépôt, lu seulement une fois la requête authentifiée (mam.api.uploads)."""
+async def _asset_upload(request: Request, principal: Annotated[Principal, Depends(require_scope("upload"))],
+                        db: Annotated[Session, Depends(get_db)]):
+    """Formulaire du dépôt, lu seulement une fois la requête authentifiée (mam.api.uploads). La connexion prise par
+    l'authentification est rendue avant la lecture du fichier (envoi parfois long ; dépôts hors contrôle d'admission)."""
+    await run_in_threadpool(db.commit)
     async with read_upload_form(request, ("title", "folder_id")) as form:
         yield principal, form
 

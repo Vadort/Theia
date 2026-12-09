@@ -114,6 +114,7 @@ async def _version_upload(asset_id: uuid.UUID, request: Request, db: Annotated[S
                             "média indexé sur un stockage réseau : déposez la nouvelle version sur le stockage")
     if asset.status in BUSY or any(d.status is DerivativeStatus.PROCESSING for d in asset.derivatives):
         raise HTTPException(status.HTTP_409_CONFLICT, "traitement en cours : réessayez quand il sera terminé")
+    await run_in_threadpool(db.commit)      # connexion rendue pendant la lecture du fichier (envoi parfois long)
     async with read_upload_form(request, ("comment",)) as form:
         yield principal, asset, form
 

@@ -19,7 +19,8 @@ def get_engine() -> Engine:
     settings = get_settings()
     pool = {}
     if settings.database_url.startswith("postgresql"):   # pool réglable (DB_POOL_SIZE / DB_MAX_OVERFLOW)
-        pool = {"pool_size": settings.db_pool_size, "max_overflow": settings.db_max_overflow}
+        pool = {"pool_size": settings.db_pool_size, "max_overflow": settings.db_max_overflow,
+                "pool_timeout": settings.db_pool_timeout}
     return create_engine(settings.database_url, pool_pre_ping=True, connect_args={"connect_timeout": 5},
                          json_serializer=lambda obj: json.dumps(obj, ensure_ascii=False), **pool)
 

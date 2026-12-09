@@ -17,6 +17,16 @@ class Settings:
     # Total possible = processus × (taille + débordement) ≤ POSTGRES_MAX_CONNECTIONS (docs/configuration.md).
     db_pool_size: int = field(default_factory=lambda: int(_env("DB_POOL_SIZE", "5")))
     db_max_overflow: int = field(default_factory=lambda: int(_env("DB_MAX_OVERFLOW", "10")))
+    # Attente maximale d'une connexion libre du pool (s) ; au-delà : 503 « service saturé » avec Retry-After.
+    db_pool_timeout: float = field(default_factory=lambda: float(_env("DB_POOL_TIMEOUT", "10")))
+    # Requêtes traitées en même temps par processus de l'API (contrôle d'admission, mam.api.admission) : 0 = taille
+    # du pool (DB_POOL_SIZE + DB_MAX_OVERFLOW). Les suivantes attendent au plus API_QUEUE_TIMEOUT s, puis 503.
+    api_max_concurrency: int = field(default_factory=lambda: int(_env("API_MAX_CONCURRENCY", "0")))
+    api_queue_timeout: float = field(default_factory=lambda: float(_env("API_QUEUE_TIMEOUT", "10")))
+
+    @property
+    def api_concurrency(self) -> int:
+        return self.api_max_concurrency or (self.db_pool_size + self.db_max_overflow)
     redis_url: str = field(default_factory=lambda: _env("REDIS_URL", "redis://localhost:6379/0"))
     s3_endpoint_url: str = field(default_factory=lambda: _env("S3_ENDPOINT_URL", "http://localhost:9000"))
     s3_access_key: str = field(default_factory=lambda: _env("S3_ACCESS_KEY"))

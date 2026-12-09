@@ -324,11 +324,11 @@ def live_segment(session_id: str, name: str, request: Request, q: Annotated[Task
     _media_admin(db, principal)
     st = _live_state(q, session_id)
     if name == live.INIT and st.get("durations"):
-        return _stream(request, storage, mxl.live_key(session_id, live.INIT), "video/mp4")
+        return _stream(request, storage, mxl.live_key(session_id, live.INIT), "video/mp4", db=db)
     m = live.SEGMENT_RE.match(name)
     if m is None or int(m.group(1)) >= len(st.get("durations") or []):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "segment inconnu")
-    return _stream(request, storage, mxl.live_key(session_id, name), "video/iso.segment")
+    return _stream(request, storage, mxl.live_key(session_id, name), "video/iso.segment", db=db)
 
 
 def _change(db: Session, q: TaskQueue, admin: Principal, rel: str, action: str) -> MxlStatusOut:

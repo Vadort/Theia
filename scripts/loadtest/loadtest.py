@@ -39,6 +39,27 @@ P.add_argument("--ingest-ports", default="", help="ports SRT à utiliser (ex. 90
 P.add_argument("--srt-host", default="127.0.0.1", help="adresse des sources SRT (le serveur testé)")
 P.add_argument("--preset", default="", help="comptes et dossier déjà préparés (JSON) : pas de configuration initiale")
 P.add_argument("--allow-host", default="127.0.0.1", help="seule cible autorisée (refus pour toute autre adresse)")
+# Profils (voir docs : scripts/loadtest/RESULTS-campagne.md)
+#   load   : montée --ramp jusqu'à --users, palier --steady, arrêt --down (test de charge historique)
+#   stress : paliers de --step-users utilisateurs toutes les --step-seconds, de --start-users à --max-users ; arrêt au
+#            point de rupture (erreurs > --abort-error-pct ou p95 > --abort-p95-ms sur deux fenêtres de suite)
+#   spike  : --spike-base utilisateurs, puis --spike-peak d'un coup pendant --spike-seconds (+ --spike-uploads dépôts
+#            simultanés), puis retour à la base : temps de récupération mesuré
+#   soak   : montée --ramp jusqu'à --users puis charge maintenue --soak-seconds (fuites mémoire, blocages)
+P.add_argument("--profile", choices=["load", "stress", "spike", "soak"], default="load")
+P.add_argument("--think", default="1,3", help="temps de réflexion min,max (s) entre deux actions d'un utilisateur")
+P.add_argument("--start-users", type=int, default=25)
+P.add_argument("--step-users", type=int, default=25)
+P.add_argument("--step-seconds", type=int, default=90)
+P.add_argument("--max-users", type=int, default=1000)
+P.add_argument("--spike-base", type=int, default=20)
+P.add_argument("--spike-peak", type=int, default=300)
+P.add_argument("--spike-seconds", type=int, default=90)
+P.add_argument("--spike-uploads", type=int, default=0)
+P.add_argument("--soak-seconds", type=int, default=1800)
+P.add_argument("--abort-error-pct", type=float, default=5.0)
+P.add_argument("--abort-p95-ms", type=float, default=2000.0)
+P.add_argument("--health-fails", type=int, default=5, help="arrêt d'urgence après N sondes /health en échec d'affilée")
 A = P.parse_args()
 assert urllib.parse.urlsplit(A.base).hostname == A.allow_host, f"cible {A.base} non autorisée (seule : {A.allow_host})"
 HOST, PORT = urllib.parse.urlsplit(A.base).hostname, urllib.parse.urlsplit(A.base).port
@@ -115,7 +136,8 @@ if A.preset:                                     # serveur en service : comptes 
     FOLDER = PRE["folder_id"]
     admin.login("loadtest-admin", ADMIN_PW)
     log(f"comptes de test préparés : loadtest-admin, loadtest-op-01..{OPS:02d} ; dossier « LOADTEST »")
-st, _ = (201, None) if A.preset else admin.json("POST", "/setup", {"username": "loadtest-admin", "password": ADMIN_PW})
+st, _ = (201, None) if A.preset else admin.json("POST", "/setup", {"username": "loadtest-admin", "password": ADMIN_PW,
+                                                                "setup_code": os.environ.get("LOADTEST_SETUP_CODE", "")})
 assert st == 201, f"configuration initiale refusée ({st}) : la base n'est pas vierge, ce n'est pas la pile de test"
 if not A.preset:
     admin.login("loadtest-admin", ADMIN_PW)
@@ -155,12 +177,75 @@ log(f"{len(media_files)} médias de test générés ({sum(os.path.getsize(f) for
 
 T0 = time.monotonic()
 WALL0 = time.time()
-END_STEADY = T0 + A.ramp + A.steady
-END = END_STEADY + A.down
+THINK = tuple(float(x) for x in A.think.split(","))
+HALT = {"reason": None, "breakpoint": None}      # arrêt du scénario : point de rupture ou urgence
+
+
+def halted() -> bool:
+    return HALT["reason"] is not None or stopped()
+
+
+def halt(reason: str, emergency: bool = False) -> None:
+    if HALT["reason"] is None:
+        HALT["reason"] = reason
+        log(f"ARRÊT : {reason}")
+        if emergency:                            # urgence : run.sh arrête aussi relevés et générateurs, puis nettoie
+            open(STOP, "w").close()
+
+
+class Plan:
+    """Nombre d'utilisateurs voulu et nom de la phase à l'instant t (secondes depuis T0)."""
+
+    def __init__(self):
+        if A.profile == "load":
+            self.duration = A.ramp + A.steady + A.down
+        elif A.profile == "stress":
+            steps = max(1, -(-(A.max_users - A.start_users) // A.step_users) + 1)
+            self.duration = steps * A.step_seconds
+        elif A.profile == "spike":
+            self.pre, self.post = 120, 240
+            self.duration = self.pre + A.spike_seconds + self.post
+        else:
+            self.duration = A.ramp + A.soak_seconds
+
+    def at(self, t: float):
+        if A.profile == "load":
+            if t < A.ramp:
+                return int(A.users * t / A.ramp) + 1, "montée"
+            if t < A.ramp + A.steady:
+                return A.users, "palier"
+            if t < self.duration:
+                return int(A.users * (1 - (t - A.ramp - A.steady) / A.down)), "arrêt"
+            return 0, "après"
+        if A.profile == "stress":
+            if t >= self.duration:
+                return 0, "après"
+            k = int(t // A.step_seconds)
+            users = min(A.max_users, A.start_users + k * A.step_users)
+            prev = A.start_users + (k - 1) * A.step_users if k else 0
+            rise = min(10.0, A.step_seconds / 3)                # nouveaux utilisateurs étalés sur 10 s
+            frac = min(1.0, (t - k * A.step_seconds) / rise)
+            return int(prev + (users - prev) * frac), f"palier {users:04d}"
+        if A.profile == "spike":
+            if t < self.pre:
+                return A.spike_base, "1 base"
+            if t < self.pre + A.spike_seconds:
+                return A.spike_peak, "2 pic"
+            if t < self.duration:
+                return A.spike_base, "3 récupération"
+            return 0, "après"
+        if t < A.ramp:
+            return int(A.users * t / A.ramp) + 1, "montée"
+        return (A.users, "endurance") if t < self.duration else (0, "après")
+
+
+PLAN = Plan()
+END = T0 + PLAN.duration
+END_STEADY = END                                  # compatibilité (ingest : durée des sources SRT)
 
 
 def phase(t: float) -> str:
-    return "montée" if t < T0 + A.ramp else "palier" if t < END_STEADY else "arrêt" if t < END else "après"
+    return PLAN.at(t - T0)[1]
 
 
 media_rows, media_lock = [], threading.Lock()
@@ -182,26 +267,52 @@ def uploader():
     """Dépose les médias au fil de la montée (un toutes les RAMP/MEDIA s) avec un compte opérateur."""
     c = Client()
     c.login("loadtest-op-01", OP_PW)
-    gap = max(1.0, A.ramp / max(1, len(media_files)))
-    for i, path in enumerate(media_files, 1):
-        if stopped():
+    span = {"load": A.ramp, "stress": PLAN.duration / 2, "spike": 100, "soak": A.ramp + A.soak_seconds * 0.8}[A.profile]
+    gap = max(1.0, span / max(1, len(media_files)))
+    for i, path in enumerate(media_files[:len(media_files) - A.spike_uploads], 1):
+        if halted():
             break
-        title = f"LOADTEST {WORDS[i % len(WORDS)]} sujet {i:02d}"
-        body, ctype = multipart({"title": title, "folder_id": FOLDER}, "file", path)
-        t = time.monotonic()
-        try:
-            st, payload = c.request("POST", "/assets", body=body, headers={"Content-Type": ctype}, timeout=120)
-        except OSError as exc:
-            st, payload = 0, str(exc).encode()
-        ms = (time.monotonic() - t) * 1000
-        aid = json.loads(payload)["id"] if st == 201 else None
-        if aid:
-            CREATED["assets"].append(aid)
-            save_created()
-        with media_lock:
-            media_rows.append({"n": i, "asset_id": aid, "upload_status": st, "upload_ms": round(ms, 1),
-                               "uploaded_at": round(t - T0, 1), "size": os.path.getsize(path)})
+        upload_one(c, i, path)
         time.sleep(gap)
+
+
+def spike_uploads():
+    """Pic : --spike-uploads dépôts lancés au même instant (un compte opérateur par dépôt)."""
+    while time.monotonic() < T0 + PLAN.pre:
+        if halted():
+            return
+        time.sleep(0.2)
+    files = media_files[len(media_files) - A.spike_uploads:]
+    log(f"pic : {len(files)} dépôts simultanés")
+
+    def one(n, path):
+        c = Client()
+        c.login(f"loadtest-op-{n % OPS + 1:02d}", OP_PW)
+        upload_one(c, len(media_files) - A.spike_uploads + n + 1, path)
+    ts = [threading.Thread(target=one, args=(n, f)) for n, f in enumerate(files)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+
+
+def upload_one(c, i, path):
+    """Un dépôt (multipart) ; résultat dans media.csv, asset noté pour le nettoyage."""
+    title = f"LOADTEST {WORDS[i % len(WORDS)]} sujet {i:02d}"
+    body, ctype = multipart({"title": title, "folder_id": FOLDER}, "file", path)
+    t = time.monotonic()
+    try:
+        st, payload = c.request("POST", "/assets", body=body, headers={"Content-Type": ctype}, timeout=120)
+    except OSError as exc:
+        st, payload = 0, str(exc).encode()
+    ms = (time.monotonic() - t) * 1000
+    aid = json.loads(payload)["id"] if st == 201 else None
+    if aid:
+        CREATED["assets"].append(aid)
+        save_created()
+    with media_lock:
+        media_rows.append({"n": i, "asset_id": aid, "upload_status": st, "upload_ms": round(ms, 1),
+                           "uploaded_at": round(t - T0, 1), "size": os.path.getsize(path)})
 
 
 def media_tracker():
@@ -211,11 +322,14 @@ def media_tracker():
     while True:
         with media_lock:
             pending = [m for m in media_rows if m["asset_id"] and "proxy" not in m]
-            done = len(media_rows) == len(media_files) and not pending
-        if done or time.monotonic() > END + 600 or stopped():         # arrêt demandé (limite de stockage) : immédiat
+            done = (len(media_rows) == len(media_files) or halted()) and not pending
+        if done or time.monotonic() > max(END, VUS_DONE[0]) + 600 or stopped() or (VUS_DONE[0] and time.monotonic() > VUS_DONE[0] + 600):         # arrêt demandé (limite de stockage) : immédiat
             break
         for m in pending:
-            st, a = c.json("GET", f"/assets/{m['asset_id']}")
+            try:
+                st, a = c.json("GET", f"/assets/{m['asset_id']}")
+            except OSError:                                  # serveur saturé : on réessaie au tour suivant
+                continue
             if st != 200:
                 continue
             now = round(time.monotonic() - T0, 1)
@@ -255,7 +369,7 @@ def start_ingests():
             break
         time.sleep(2)
     log(f"sources SRT de test : {[ (s['port'], states.get(s['id'])) for s in sources ]}")
-    duration = int(A.ramp + A.steady)
+    duration = int(PLAN.duration if A.profile != "load" else A.ramp + A.steady)
     for s in sources:
         url = f"srt://{A.srt_host}:{s['port']}?mode=caller&passphrase={s['phrase']}&pbkeylen=16&latency=200000"
         p = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
@@ -310,16 +424,18 @@ def ingest_monitor():
 # --- Utilisateurs virtuels ---------------------------------------------------------------------------------------
 actions, act_lock = [], threading.Lock()
 active = [0]
+VUS_DONE = [0.0]                                  # instant où le dernier utilisateur virtuel s'est arrêté
 ACTIONS = [("liste", 22), ("recherche", 18), ("filtre", 10), ("fiche", 18), ("métadonnées", 4), ("versions", 2), ("lecture", 12),
            ("dossiers", 5), ("jobs", 5), ("ingest", 4)]
 NAMES, WEIGHTS = zip(*ACTIONS)
 
 
-def vu(i: int, start_at: float, stop_at: float):
-    while time.monotonic() < start_at:
-        if stopped():
-            return
-        time.sleep(0.2)
+def wanted(i: int) -> bool:
+    """L'utilisateur i doit-il être actif maintenant ? (les plus grands indices partent en premier)"""
+    return not halted() and i < PLAN.at(time.monotonic() - T0)[0]
+
+
+def vu(i: int):
     c = Client()
     rnd = random.Random(i)
     t = time.monotonic()
@@ -344,7 +460,7 @@ def vu(i: int, start_at: float, stop_at: float):
         return st, payload
 
     try:
-        while time.monotonic() < stop_at and not stopped():
+        while wanted(i):
             name = rnd.choices(NAMES, WEIGHTS)[0]
             if name == "liste":
                 st, p = get(name, f"/assets?folder_id={FOLDER}&sort=newest&limit=24")
@@ -364,7 +480,10 @@ def vu(i: int, start_at: float, stop_at: float):
             elif name == "lecture" and ids:
                 if media_token is None:
                     t0 = time.monotonic()
-                    st, p = c.json("POST", "/auth/media-token")
+                    try:
+                        st, p = c.json("POST", "/auth/media-token")
+                    except OSError as exc:
+                        st, p = 0, None
                     rec(i, "jeton média", st, t0, 0)
                     media_token = p["token"] if st == 200 else None
                 if media_token:
@@ -382,7 +501,9 @@ def vu(i: int, start_at: float, stop_at: float):
                 get(name, "/jobs?limit=50")
             elif name == "ingest":
                 get(name, "/ingest/recordings?limit=25")
-            time.sleep(rnd.uniform(1.0, 3.0))                        # temps de réflexion
+            end_think = time.monotonic() + rnd.uniform(*THINK)       # temps de réflexion, interrompu si l'on doit partir
+            while time.monotonic() < end_think and wanted(i):
+                time.sleep(min(0.25, max(0.0, end_think - time.monotonic())))
     finally:
         with act_lock:
             active[0] -= 1
@@ -395,32 +516,107 @@ def rec(i, name, status, t0, size, err=None):
 
 
 timeline = []
+health_rows = []                                  # (t, statut, ms) : sonde /health indépendante des utilisateurs
 
 
 def sampler():
-    while time.monotonic() < END + 5 and not stopped():
-        timeline.append((round(time.monotonic() - T0, 1), active[0]))
+    """Utilisateurs actifs et CPU du générateur (ce processus) toutes les 2 s."""
+    last = (time.monotonic(), sum(os.times()[:2]))
+    while not (VUS_DONE[0] and time.monotonic() > VUS_DONE[0] + 5) and not stopped():
         time.sleep(2)
+        now, cpu = time.monotonic(), sum(os.times()[:2])
+        gen = 100 * (cpu - last[1]) / max(0.001, now - last[0])
+        last = (now, cpu)
+        timeline.append((round(now - T0, 1), active[0], round(gen, 1)))
 
 
-log(f"départ : montée {A.ramp} s, palier {A.steady} s, arrêt {A.down} s")
-bg = [threading.Thread(target=uploader), threading.Thread(target=media_tracker), threading.Thread(target=sampler)]
-start_ingests()
-bg.append(threading.Thread(target=ingest_monitor))
+def watchdog():
+    """Arrêt d'urgence : le serveur ne répond plus à /health (N sondes d'affilée, délai 5 s chacune)."""
+    fails = 0
+    while not (VUS_DONE[0] and time.monotonic() > VUS_DONE[0] + 5) and not stopped():
+        t0 = time.monotonic()
+        try:
+            conn = http.client.HTTPConnection(HOST, PORT, timeout=5)
+            conn.request("GET", "/health")
+            st = conn.getresponse().status
+            conn.close()
+        except (OSError, http.client.HTTPException):
+            st = 0
+        ms = round((time.monotonic() - t0) * 1000, 1)
+        health_rows.append((round(t0 - T0, 1), st, ms))
+        fails = 0 if st == 200 else fails + 1
+        if fails >= A.health_fails:
+            halt(f"URGENCE : /health sans réponse correcte {fails} fois d'affilée (serveur saturé ou tombé)", emergency=True)
+        time.sleep(max(0.0, 2 - (time.monotonic() - t0)))
+
+
+def breaker():
+    """Point de rupture : fenêtre glissante de 20 s, évaluée toutes les 10 s ; deux dépassements d'affilée."""
+    strikes, first = 0, None
+    while not halted() and time.monotonic() < END:
+        time.sleep(10)
+        now = time.monotonic() - T0
+        with act_lock:                                       # requêtes TERMINÉES dans la fenêtre (début + durée)
+            win = [r for r in actions if now - 20 <= r[0] + r[4] / 1000 < now and r[2] != "connexion"]
+            users_active = active[0]
+        users = PLAN.at(now)[0]
+        # blocage : presque plus de réponses alors que des utilisateurs attendent (débit < 5 % du nominal ~0,5 req/s
+        # par utilisateur) ; sans cette règle, un arrêt net ne produit aucune réponse donc aucun dépassement mesurable
+        stalled = users_active >= 20 and len(win) < 0.025 * users_active * 20
+        if len(win) < 20 and not stalled:
+            continue
+        lat = sorted(r[4] for r in win) or [float("inf")]
+        p95 = lat[int(0.95 * (len(lat) - 1))]
+        err = 100 * sum(1 for r in win if r[3] == 0 or r[3] >= 500) / max(1, len(win))   # 5xx et délais (404 exclus)
+        bad = stalled or err > A.abort_error_pct or p95 > A.abort_p95_ms
+        if A.profile != "stress":                                # autres profils : seulement la protection (erreurs massives)
+            bad = stalled or err > 50
+        strikes = strikes + 1 if bad else 0
+        first = (first or (users, round(p95) if p95 != float("inf") else None, round(err, 1))) if bad else None
+        if strikes >= 2:
+            HALT["breakpoint"] = {"users": first[0], "p95_ms": first[1], "error_pct": first[2], "t": round(now),
+                                  "stalled": stalled}
+            what = "blocage (presque plus de réponses)" if stalled else f"p95 {first[1]} ms, erreurs 5xx/délais {first[2]} %"
+            halt(f"point de rupture à ~{first[0]} utilisateurs ({what})"
+                 if A.profile == "stress" else f"protection : {what}", emergency=stalled)
+
+
+def controller():
+    """Démarre les utilisateurs voulus par le plan ; chaque utilisateur s'arrête seul quand il n'est plus voulu."""
+    threads = {}
+    while not halted() and time.monotonic() < END:
+        target = PLAN.at(time.monotonic() - T0)[0]
+        for i in range(target):
+            th = threads.get(i)
+            if th is None or not th.is_alive():
+                threads[i] = threading.Thread(target=vu, args=(i,), daemon=True)
+                threads[i].start()
+        time.sleep(0.2)
+    for th in list(threads.values()):
+        th.join()
+    VUS_DONE[0] = time.monotonic()
+
+
+log(f"départ : profil {A.profile}, durée prévue {PLAN.duration} s, réflexion {THINK[0]}–{THINK[1]} s")
+bg = [threading.Thread(target=uploader), threading.Thread(target=media_tracker), threading.Thread(target=sampler),
+      threading.Thread(target=watchdog), threading.Thread(target=breaker, daemon=True)]
+if A.profile == "spike" and A.spike_uploads:
+    bg.append(threading.Thread(target=spike_uploads))
+if A.ingests:
+    start_ingests()
+    bg.append(threading.Thread(target=ingest_monitor))
 for t in bg:
     t.start()
-vus = [threading.Thread(target=vu, args=(i, T0 + A.ramp * i / A.users, END_STEADY + A.down * i / A.users)) for i in range(A.users)]
-for t in vus:
-    t.start()
-for t in vus:
-    t.join()
+controller()
 log("utilisateurs virtuels arrêtés ; arrêt des sources SRT et attente des finalisations")
 for p in senders:
     if p.poll() is None:
         p.terminate()
 for t in bg:
-    t.join()
-stop_reason = "limite de stockage" if stopped() else None
+    if not t.daemon:
+        t.join()
+
+stop_reason = HALT["reason"] or ("limite de stockage" if stopped() else None)
 
 # --- Résultats ---------------------------------------------------------------------------------------------------
 with open(os.path.join(A.out, "actions.csv"), "w", newline="") as f:
@@ -450,17 +646,30 @@ def stats(rows, seconds):
             "p99": pct(lat, 99), "max": max(lat) if lat else None, "mean": round(statistics.fmean(lat), 1) if lat else None}
 
 
-steady = [r for r in actions if r[6] == "palier"]
+steady = [r for r in actions if r[6] in ("palier", "endurance")] or actions
 summary = {"params": vars(A) | {"ops_accounts": OPS}, "start_wall": WALL0, "stop_reason": stop_reason,
            "overall": stats(actions, max(1, END - T0)), "steady": stats(steady, A.steady),
            "steady_by_action": {k: stats([r for r in steady if r[2] == k], A.steady) for k in sorted({r[2] for r in steady})},
            "all_by_action": {k: stats([r for r in actions if r[2] == k], max(1, END - T0)) for k in sorted({r[2] for r in actions})},
            "errors_sample": sorted({f"{r[2]} → {r[3]} {r[7] or ''}"[:200] for r in actions if r[3] == 0 or r[3] >= 400})[:30],
-           "timeline": [], "max_active": max((a for _, a in timeline), default=0), "media": media_rows,
-           "ingest_final": {}}
-for s in range(0, int(END - T0) + 10, 10):
+           "timeline": [], "max_active": max((a for _, a, _g in timeline), default=0), "media": media_rows,
+           "ingest_final": {}, "profile": A.profile, "halt": HALT, "phases": [], "health": health_rows,
+           "duration_s": round(min(time.monotonic(), max(END, VUS_DONE[0])) - T0, 1)}
+for name in sorted({r[6] for r in actions}):
+    rows_ = [r for r in actions if r[6] == name]
+    t_in = [r[0] for r in rows_]
+    span_ = max(1.0, max(t_in) - min(t_in))
+    act_ = [a for t, a, *_ in timeline if min(t_in) <= t <= max(t_in)]
+    hl = [h[2] for h in health_rows if min(t_in) <= h[0] <= max(t_in) and h[1] == 200]
+    gen = [g for t, _a, g in timeline if min(t_in) <= t <= max(t_in) and g is not None]
+    summary["phases"].append({"phase": name, "t0": round(min(t_in), 1), "t1": round(max(t_in), 1),
+                              "users": max(act_) if act_ else None, **stats(rows_, span_),
+                              "e5xx": sum(1 for r in rows_ if r[3] >= 500), "net_err": sum(1 for r in rows_ if r[3] == 0),
+                              "health_p95": pct(hl, 95), "health_fail": sum(1 for h in health_rows if min(t_in) <= h[0] <= max(t_in) and h[1] != 200),
+                              "generator_cpu_pct": round(max(gen), 1) if gen else None})
+for s in range(0, int(max(END, VUS_DONE[0] or END) - T0) + 10, 10):
     win = [r for r in actions if s <= r[0] < s + 10]
-    act = [a for t, a in timeline if s <= t < s + 10]
+    act = [a for t, a, _g in timeline if s <= t < s + 10]
     summary["timeline"].append({"t": s, "active": max(act) if act else 0, "per_s": round(len(win) / 10, 2),
                                 "p95": pct([r[4] for r in win], 95), "errors": sum(1 for r in win if r[3] == 0 or r[3] >= 400)})
 for r in ingest_rows:
@@ -468,3 +677,9 @@ for r in ingest_rows:
 with open(os.path.join(A.out, "summary.json"), "w") as f:
     json.dump(summary, f, ensure_ascii=False, indent=1)
 log(f"palier : {summary['steady']}")
+for ph in summary["phases"]:
+    log(f"  {ph['phase']:<16} {ph['users'] or 0:>5} utilisateurs  {ph['per_s'] or 0:>7.1f} req/s  p50 {ph['p50']}  "
+        f"p95 {ph['p95']}  p99 {ph['p99']} ms  erreurs {ph['error_pct']} %  santé p95 {ph['health_p95']} ms  "
+        f"générateur {ph['generator_cpu_pct']} % CPU")
+if HALT["reason"]:
+    log(f"arrêt : {HALT['reason']}")

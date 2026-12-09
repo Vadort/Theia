@@ -10,9 +10,11 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
 from mam.api.auth_routes import router as auth_router, users_router
+from mam.api.admission import AdmissionControl
 from mam.api.asset_routes import router as asset_router
 from mam.api.deps import get_db
 from mam.api.uploads import BODY_MAX
@@ -54,6 +56,7 @@ OPENAPI_URL = "/openapi.json"
 # max_body_size : corps de requête bornés avant toute lecture (dépôts : limite propre, mam.api.uploads).
 app = FastAPI(title="Theia API", version="0.1.0", description=DESCRIPTION, openapi_tags=TAGS,
               openapi_url=OPENAPI_URL if DOCS_ENABLED else None, docs_url=None, redoc_url=None, max_body_size=BODY_MAX)
+app.add_middleware(AdmissionControl, limit=get_settings().api_concurrency, queue_timeout=get_settings().api_queue_timeout)
 setup_openapi(app)
 app.include_router(auth_router)
 app.include_router(users_router)
@@ -171,9 +174,19 @@ async def request_context(request: Request, call_next):
     return response
 
 
+@app.exception_handler(PoolTimeout)
+async def pool_exhausted(request: Request, exc: PoolTimeout) -> JSONResponse:
+    """Pool PostgreSQL épuisé (aucune connexion libre après DB_POOL_TIMEOUT) : 503 immédiat et réessai conseillé,
+    plutôt qu'une erreur 500 après 30 s d'attente qui bloquait les fils de traitement (effondrement sous charge)."""
+    log.warning("pool PostgreSQL épuisé : requête refusée (503)", extra={"path": request.url.path})
+    return JSONResponse({"detail": "service momentanément saturé, réessayer dans quelques secondes"}, status_code=503,
+                        headers={"Retry-After": "2"})
+
+
 @app.get("/health", tags=["santé"])
-def health() -> dict:
-    """Vivacité : le processus répond. Ne vérifie aucune dépendance."""
+async def health() -> dict:
+    """Vivacité : le processus répond. Ne vérifie aucune dépendance. Asynchrone : servie par la boucle d'événements,
+    même quand le pool de threads des routes synchrones est saturé (sinon un pic de charge passait pour une panne)."""
     return {"status": "ok"}
 
 

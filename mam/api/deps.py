@@ -1,7 +1,7 @@
 """Dépendances FastAPI partagées : base de données, authentification."""
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, Security, status
@@ -18,7 +18,10 @@ from mam.queue import get_queue
 audit = logging.getLogger("mam.audit")
 
 
-def get_db() -> Iterator[Session]:
+async def get_db() -> AsyncIterator[Session]:
+    """Session de la requête. Asynchrone : ouverture et fermeture dans la boucle d'événements, sans attendre une place
+    du pool de threads (une fermeture en attente de fil gardait sa connexion PostgreSQL : interblocage sous charge,
+    scripts/loadtest/RESULTS-campagne.md)."""
     session = get_session()
     try:
         yield session

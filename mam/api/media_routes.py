@@ -97,7 +97,10 @@ def media_principal(request: Request, db: Annotated[Session, Depends(get_db)],
 
 
 def _stream(request: Request, storage: S3Storage, key: str, media_type: str,
-            disposition: str | None = None) -> StreamingResponse:
+            disposition: str | None = None, *, db: Session) -> StreamingResponse:
+    # Connexion PostgreSQL rendue au pool AVANT le transfert : la dépendance get_db ne se referme qu'après l'envoi
+    # complet de la réponse, et un streaming lent la gardait (pool épuisé sous charge, scripts/loadtest/RESULTS-campagne.md).
+    db.close()
     byte_range = (request.headers.get("range") or "").strip()
     if not RANGE_RE.fullmatch(byte_range):
         byte_range = None
@@ -126,7 +129,7 @@ def _derivative(request: Request, db: Session, storage: S3Storage, principal: Pr
     if d is None or d.status is not DerivativeStatus.READY:
         state = d.status.value if d else "absent"
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"{label} non disponible (état : {state})")
-    return _stream(request, storage, d.storage_key, FORMAT_TYPES.get((d.format or "").lower(), "application/octet-stream"))
+    return _stream(request, storage, d.storage_key, FORMAT_TYPES.get((d.format or "").lower(), "application/octet-stream"), db=db)
 
 
 @router.get("/assets/{asset_id}/thumbnail", response_class=StreamingResponse)
@@ -168,7 +171,7 @@ def get_pivot(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depe
     key = asset.storage_key if d.uses_original else d.storage_key
     base = asset.filename.rsplit(".", 1)[0] if "." in asset.filename else asset.filename
     name = asset.filename if d.uses_original else f"{base}_pivot.{d.format}"
-    return _stream(request, storage, key, "application/octet-stream", _attachment(name))
+    return _stream(request, storage, key, "application/octet-stream", _attachment(name), db=db)
 
 
 def _attachment(filename: str) -> str:
@@ -188,7 +191,7 @@ def get_original(asset_id: uuid.UUID, request: Request, db: Annotated[Session, D
     if not byte_range or byte_range.strip().startswith("bytes=0-"):  # un téléchargement, pas chaque morceau
         audit_event(db, "asset_downloaded", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                     token_id=str(principal.token.id) if principal.token else None)
-    return _stream(request, storage, asset.storage_key, media_type, _attachment(asset.filename))
+    return _stream(request, storage, asset.storage_key, media_type, _attachment(asset.filename), db=db)
 
 
 @router.get("/assets/{asset_id}/versions/{number}/original", response_class=StreamingResponse)
@@ -210,7 +213,7 @@ def get_version_original(asset_id: uuid.UUID, number: int, request: Request, db:
     if not byte_range or byte_range.strip().startswith("bytes=0-"):
         audit_event(db, "asset_downloaded", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                     version=number, token_id=str(principal.token.id) if principal.token else None)
-    return _stream(request, storage, key, media_type, _attachment(filename))
+    return _stream(request, storage, key, media_type, _attachment(filename), db=db)
 
 
 # --- Proxy en cours de création (ingest en direct, voir mam.live) ------------------------------------
@@ -251,8 +254,8 @@ def get_live_segment(recording_id: uuid.UUID, name: str, request: Request, db: A
     """Segment d'initialisation (`init.mp4`) ou segment `seg_NNNNN.m4s` déjà publié."""
     r = _live_recording(db, principal, recording_id)
     if name == live.INIT:
-        return _stream(request, storage, live.init_key(r.id), "video/mp4")
+        return _stream(request, storage, live.init_key(r.id), "video/mp4", db=db)
     m = live.SEGMENT_RE.match(name)
     if m is None or int(m.group(1)) >= len(r.live_segments):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "segment inconnu")
-    return _stream(request, storage, live.segment_key(r.id, int(m.group(1))), "video/iso.segment")
+    return _stream(request, storage, live.segment_key(r.id, int(m.group(1))), "video/iso.segment", db=db)
