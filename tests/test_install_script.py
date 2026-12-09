@@ -1129,7 +1129,7 @@ def test_settings_asked_at_launch(repo, tmp_path):
     keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", "20"), ("API_WORKERS —", "4"), ("API_MEMORY —", ""),
             ("FFMPEG_MAX_CONTAINERS —", "13"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
             ("AUDIT_RETENTION_DAYS —", ""), ("JOBS_RETENTION_DAYS —", "60"), ("PROMETHEUS_RETENTION —", "4w"),
-            ("PROXY_MAX_HEIGHT —", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
+            ("PROXY_MAX_HEIGHT —", ""), ("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
             ("Confirmer", PW)]
     r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout
@@ -1146,7 +1146,7 @@ def test_capacity_option_not_asked_again(repo, tmp_path):
     keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", "")] + \
            [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
-           [("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
+           [("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
     r = run_tty(repo, keys, "--no-start", "--ffmpeg-max", "3", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout
     assert "3 (option)" in r.stdout and "FFMPEG_MAX_CONTAINERS —" not in r.stdout
@@ -1176,6 +1176,106 @@ def test_swarm_settings_go_to_mam_env_and_reach_stack_files(repo, tmp_path):
                           "echo \"$AUDIT_RETENTION_DAYS ${EVIL:-absent} $API_REPLICAS\""],
                          cwd=root, capture_output=True, text=True)
     assert out.stdout.strip() == "120 absent 2", out.stdout + out.stderr
+    assert not (root / "pwned").exists()
+
+
+# --- Ressources par service (CPU, mémoire) : options dédiées, questions, Compose et Swarm -----------------------------
+
+RESOURCE_KEYS = ("FFMPEG_CONTAINER_MEMORY", "TRANSCODER_CPUS", "TRANSCODER_MEMORY", "INGEST_CPUS", "INGEST_MEMORY",
+                 "INDEXER_CPUS", "INDEXER_MEMORY", "PROMETHEUS_MEMORY", "LOKI_MEMORY")
+
+
+def test_resource_options_written_to_env_and_kept(repo, tmp_path):
+    root = repo[0]
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--ffmpeg-memory", "2g", "--ingest-cpus", "3",
+            "--ingest-memory", "2G", "--indexer-cpus", "1", "--indexer-memory", "512m", "--transcoder-cpus", "1.5",
+            "--prometheus-memory", "1g", "--loki-memory", "1g", "--transcoder-memory", "1g")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(root)
+    assert (env["FFMPEG_CONTAINER_MEMORY"], env["INGEST_CPUS"], env["INGEST_MEMORY"]) == ("2g", "3", "2g")
+    assert (env["INDEXER_CPUS"], env["INDEXER_MEMORY"], env["TRANSCODER_CPUS"]) == ("1", "512m", "1.5")
+    assert (env["PROMETHEUS_MEMORY"], env["LOKI_MEMORY"], env["TRANSCODER_MEMORY"]) == ("1g", "1g", "1g")
+    assert "ressource INGEST_CPUS=3 (.env)" in r.stdout
+    assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st")).returncode == 0          # relance sans option
+    again = env_of(root)
+    assert all(again[k] == env[k] for k in RESOURCE_KEYS)
+
+
+def test_ffmpeg_memory_counted_in_memory_check(repo, tmp_path):
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--ffmpeg-max", "12", "--ffmpeg-memory", "64g")
+    assert r.returncode == 0 and "limites mémoire cumulées" in r.stdout and "réduisez" in r.stdout
+
+
+@pytest.mark.parametrize("args,why", [
+    (["--ingest-cpus", "0.3"], "--ingest-cpus : 0.5 à 16"), (["--indexer-cpus", "17"], "--indexer-cpus : 0.5 à 16"),
+    (["--loki-memory", "64m"], "--loki-memory : taille entre 128m et 64g"), (["--ffmpeg-memory", "2 Go"], "taille entre"),
+    (["--transcoder-memory"], "valeur manquante"), (["--nimporte-memory", "1g"], "option inconnue : --nimporte-memory"),
+    (["--set", "INGEST_CPUS=3"], "utiliser l'option --ingest-cpus"),
+    (["--set", "FFMPEG_CONTAINER_MEMORY=2g"], "utiliser l'option --ffmpeg-memory"),
+    (["--set", "PROMETHEUS_MEMORY=1g"], "utiliser l'option --prometheus-memory"),
+])
+def test_resource_options_validated(repo, args, why):
+    r = run(repo, "--no-start", *args)
+    assert r.returncode != 0 and why in r.stdout + r.stderr, r.stdout + r.stderr
+    assert not (repo[0] / ".env").exists()
+
+
+def test_resources_listed_in_settings(repo):
+    r = run(repo, "--settings")
+    assert r.returncode == 0, r.stdout + r.stderr
+    head, others = r.stdout.split("Autres variables acceptées", 1)
+    for k in RESOURCE_KEYS:
+        assert k in head and k not in others, k
+    assert "--ingest-cpus" in head and "--ffmpeg-memory" in head
+
+
+def test_resources_asked_at_launch(repo, tmp_path):
+    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_CONTAINERS —", "")] + \
+           [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
+                                     "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
+           [("Modifier les ressources", "o"), ("FFMPEG_CONTAINER_MEMORY —", "beaucoup"), ("FFMPEG_CONTAINER_MEMORY —", "2g"),
+            ("TRANSCODER_CPUS —", ""), ("TRANSCODER_MEMORY —", ""), ("INGEST_CPUS —", "3"), ("INGEST_MEMORY —", ""),
+            ("INDEXER_CPUS —", ""), ("INDEXER_MEMORY —", ""), ("PROMETHEUS_MEMORY —", ""),
+            ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
+    r = run_tty(repo, keys, "--no-start", "--loki-memory", "1g", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout
+    assert "valeur invalide (128m à 64g" in r.stdout and "LOKI_MEMORY —" not in r.stdout     # option : pas redemandée
+    env = env_of(repo[0])
+    assert (env["FFMPEG_CONTAINER_MEMORY"], env["INGEST_CPUS"], env["LOKI_MEMORY"]) == ("2g", "3", "1g")
+    assert env["INDEXER_MEMORY"] == "256m" and "INGEST_MEMORY" not in env        # Entrée : inchangé / défaut du service
+
+
+def test_swarm_resources_beat_local_env_and_survive_rerun(repo, tmp_path):
+    """Swarm : ressources et capacité dans les réglages du cluster (lus après local.env, qui fixe
+    FFMPEG_CONTAINER_MEMORY=768m) ; une relance sans option les conserve ; une valeur trafiquée n'est jamais recopiée."""
+    root = repo[0]
+    base = ("--swarm", "--yes", "--storage-root", str(tmp_path / "st"))
+    r = run_swarm(repo, tmp_path, *base, "--api-workers", "6", "--api-memory", "3584m", "--es-heap", "2g", "--pg-memory", "4g",
+                  "--minio-memory", "2g", "--ffmpeg-max", "8", "--ffmpeg-cpus", "1", "--replicas", "1",
+                  "--ffmpeg-memory", "2g", "--ingest-cpus", "3", "--ingest-memory", "2g", "--loki-memory", "1g")
+    assert r.returncode == 0, r.stdout + r.stderr
+    first = override_of(root)
+    assert (first["FFMPEG_CONTAINER_MEMORY"], first["INGEST_CPUS"], first["INGEST_MEMORY"]) == ("2g", "3", "2g")
+    load = ["bash", "-c", "source <(sed -n '/^load_env()/,/^}/p' scripts/swarm.sh); images() { :; }; "
+            "die() { echo \"$*\"; exit 1; }; SWARM_DIR=deploy/swarm; load_env local; "
+            "echo $FFMPEG_CONTAINER_MEMORY $INGEST_CPUS $LOKI_MEMORY $API_WORKERS $FFMPEG_CONTAINER_CPUS"]
+    out = subprocess.run(load, cwd=root, capture_output=True, text=True)
+    assert out.stdout.strip() == "2g 3 1g 6 1", out.stdout + out.stderr
+    # relance sans aucune option de capacité : tout est conservé
+    r = run_swarm(repo, tmp_path, *base)
+    assert r.returncode == 0, r.stdout + r.stderr
+    again = override_of(root)
+    for k in ("API_WORKERS", "API_MEMORY", "API_REPLICAS", "FFMPEG_MAX_CONTAINERS", "FFMPEG_CONTAINER_CPUS", "ES_JAVA_OPTS",
+              "ES_MEMORY", "POSTGRES_MEMORY", "POSTGRES_SHARED_BUFFERS", "MINIO_MEMORY", "FFMPEG_CONTAINER_MEMORY",
+              "INGEST_CPUS", "INGEST_MEMORY", "LOKI_MEMORY"):
+        assert again[k] == first[k], k
+    # une option l'emporte, le reste est conservé ; une valeur trafiquée est ignorée
+    ov = root / "deploy/swarm/local.override.env"
+    ov.write_text(ov.read_text().replace("INGEST_MEMORY=2g", "INGEST_MEMORY=$(touch pwned)"))
+    r = run_swarm(repo, tmp_path, *base, "--ingest-cpus", "4")
+    assert r.returncode == 0, r.stdout + r.stderr
+    last = override_of(root)
+    assert last["INGEST_CPUS"] == "4" and last["API_WORKERS"] == "6" and "INGEST_MEMORY" not in last
     assert not (root / "pwned").exists()
 
 

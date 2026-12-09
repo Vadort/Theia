@@ -68,6 +68,47 @@ Médias déposés pendant le test : 18/18 traités, délai dépôt → proxy p50
 | p95 < 500 ms jusqu'à | 400 utilisateurs | 400 utilisateurs (≈ 450) |
 | p95 < 2 s jusqu'à | 400 utilisateurs (puis chute) | **650 utilisateurs** |
 
+## Mesures — pic (50 → 600 utilisateurs d'un coup pendant 90 s, 10 dépôts simultanés)
+
+| Phase | Utilisateurs | Req/s | p50 | p95 | p99 | Max | 5xx | Délais | /health p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| base | 50 | 29,7 | 12 ms | 27 ms | 322 ms | 538 ms | 0 | 0 | 2 ms |
+| pic | 600 | 181 | 1,3 s | 3,9 s | 4,3 s | 5,4 s | 0 | 0 | 61 ms |
+| récupération | 50 | 30,9 | 11 ms | 21 ms | 510 ms | 1,6 s | 0 | 0 | 2 ms |
+
+- Les ~30 premières secondes du pic (550 connexions dans la même seconde) : p95 ≈ 4–4,5 s, ~110 req/s ; ensuite
+  ≈ 220 req/s à p95 ≈ 1,5 s. Erreurs : 0,16 %, uniquement des 404 attendus du scénario ; aucun 503, aucun 5xx.
+- Récupération : p95 revenu à ~19 ms dans les 10 s qui suivent la fin du pic.
+- Dépôts : 20/20 acceptés. Les 10 envois simultanés pendant le pic ont pris ~4,3 s (≈ 100 ms au calme) ; proxys
+  prêts ~40 s après. Délai dépôt → proxy : p50 17 s, max 45 s.
+
+## Mesures — endurance (400 utilisateurs pendant 30 min, 2 ingests SRT, 30 dépôts)
+
+| Tranche | Req/s | p95 (médiane des fenêtres) | Erreurs |
+|---|---:|---:|---:|
+| 2–6 min | 222 | 418 ms | 46 (montée) |
+| 7–11 min | 211 | 632 ms | 18 |
+| 12–16 min | 190 | 842 ms | 7 |
+| 17–21 min | 194 | 755 ms | 3 |
+| 22–26 min | 189 | 801 ms | 3 |
+| 27–31 min | 177 | 1 008 ms | 0 |
+
+Ensemble du palier : 197 req/s, p50 358 ms, p95 964 ms, p99 1,3 s ; 0 5xx, 0 délai, 0,02 % d'erreurs (404) ;
+/health toujours 200 (p95 44 ms) ; aucun redémarrage, aucun arrêt d'urgence. 30/30 dépôts, proxys en 13–16 s.
+
+- **Mémoire de l'API : pas de fuite.** Les deux processus montent à ~480 et ~565 Mio dans les 4 premières minutes,
+  puis restent plats jusqu'à la fin (± 5 Mio sur 40 min). Le conteneur reste à ~1 000 Mio sur 1 024 : sans marge.
+  PostgreSQL, Redis, indexer, transcoder : stables. Elasticsearch et MinIO montent puis se stabilisent (cache).
+- **Débit en baisse de ~20 % sur 30 min**, latence p95 ×2,4. Toutes les requêtes ralentissent de la même valeur
+  (+350 ms environ, de la fiche aux lectures de proxy) : c'est de l'attente dans l'API, pas une requête qui se
+  dégrade. Le CPU de l'API reste constant (~200 % : deux processus saturés) pendant que le débit baisse, donc le
+  coût CPU par requête augmente d'environ 25 %. PostgreSQL n'y est pour rien : moyenne < 0,2 ms par requête SQL,
+  4 requêtes actives au plus. **Cause non identifiée.** Pistes : le pool de connexions du client S3 de l'API
+  (10 connexions, journal « Connection pool is full, discarding connection: minio » pendant tout le test : des
+  connexions sont recréées pour les lectures de vignettes et de proxys) ; une structure qui grossit dans le
+  processus. À noter : la suite de tests du projet a tourné sur la même machine pendant les ~3 dernières minutes.
+  Prochaine étape : profiler l'API (py-spy) en début puis en fin d'un test d'endurance.
+
 ## Analyse
 
 1. **Goulot n° 1 — interblocage pool de threads ↔ pool de connexions (corrigé).** Les routes synchrones de FastAPI
@@ -79,7 +120,7 @@ Médias déposés pendant le test : 18/18 traités, délai dépôt → proxy p50
    (verrou global de Python + parties en C) : 241 req/s. PostgreSQL, Redis, Elasticsearch et MinIO restent loin de
    leur limite.
 3. **Mémoire de l'API à sa limite.** 1 Gio atteint vers 450 utilisateurs (~510 Mio par processus). Elle croît avec
-   la charge ; le profil `soak` doit dire si elle redescend (cache, fragmentation) ou fuit.
+   la charge ; l'endurance montre qu'elle se stabilise (~480–565 Mio par processus), sans fuite.
 4. **Coût mesuré d'une piste abandonnée** : terminer la transaction juste après l'authentification doublait les
    transactions PostgreSQL (459 contre 193 par seconde au même palier) et dégradait le p95 (≈ 1 s à 250
    utilisateurs) ; retiré.
@@ -101,7 +142,8 @@ Tests : `tests/test_api_saturation.py`.
 1. **`API_WORKERS` 2 → 4 et `API_MEMORY` 1g → 2g** sur le serveur (6 vCPU) : le correctif lève le blocage qui rendait
    ce réglage inutile ; gain à mesurer par `run.sh --profile stress` avec `LOADTEST_ENV_EXTRA`. Connexions
    PostgreSQL au pire : 4 × 15 = 60 pour l'API, compatible avec `POSTGRES_MAX_CONNECTIONS=200`.
-2. Profils `spike` et `soak` (30 min, 2 ingests SRT) : à exécuter pour la récupération après pic et la dérive mémoire.
+2. Profiler l'API pendant une endurance pour expliquer la baisse de débit de ~20 % en 30 min ; essayer un pool S3
+   plus grand (`max_pool_connections` du client) et mesurer.
 3. Alerte Grafana sur les 503 « service momentanément saturé » et sur `mam_http_in_flight` proche de la limite.
 
 ## Relancer

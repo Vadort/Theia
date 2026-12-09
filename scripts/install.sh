@@ -22,6 +22,14 @@
 #   --pg-memory TAILLE       limite mémoire de PostgreSQL, ex. 4g (défaut 512m) ; cache réglé en conséquence
 #                            (shared_buffers = 1/4, effective_cache_size = 3/4)
 #   --minio-memory TAILLE    limite mémoire de MinIO, ex. 2g (défaut 768m)
+#   --ffmpeg-memory TAILLE   mémoire de chaque conteneur FFmpeg (FFMPEG_CONTAINER_MEMORY, défaut 768m)
+#   --transcoder-cpus N / --transcoder-memory TAILLE    transcoder (TRANSCODER_CPUS, TRANSCODER_MEMORY)
+#   --ingest-cpus N / --ingest-memory TAILLE            ingest SRT/MXL (INGEST_CPUS, INGEST_MEMORY)
+#   --indexer-cpus N / --indexer-memory TAILLE          indexer (INDEXER_CPUS, INDEXER_MEMORY)
+#   --prometheus-memory TAILLE / --loki-memory TAILLE   supervision (PROMETHEUS_MEMORY, LOKI_MEMORY)
+#                            CPU : 0.5 à 16 par pas de 0,5 ; mémoire : 128m à 64g. Compose : écrits dans .env ;
+#                            Swarm : dans les réglages du cluster (prioritaires sur local.env). Conservés d'une
+#                            exécution à l'autre ; aussi proposés au lancement (« ressources par service »).
 #   --ingest-bind ADRESSE    adresse d'écoute des ports SRT (défaut 127.0.0.1 ; 0.0.0.0 pour recevoir du réseau)
 #   --ingest-ports MIN-MAX   plage de ports UDP SRT (défaut 9000-9003)
 #   --public-host HÔTE       IP ou nom du serveur affiché aux émetteurs SRT (défaut : détection automatique)
@@ -119,6 +127,28 @@ MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 SETS=() SHOW_SETTINGS=0
 ENV_FILE=.env
+# Ressources par service : CLÉ|option|cpu ou mem|description. Option dédiée ou réponse au lancement ; Compose : .env,
+# Swarm : réglages du cluster (lus après local.env, qui fixe déjà FFMPEG_CONTAINER_MEMORY), conservés à la relance.
+# Sans valeur : défaut du service (fichiers Compose / de pile).
+RESOURCES=(
+  "FFMPEG_CONTAINER_MEMORY|--ffmpeg-memory|mem|mémoire de chaque conteneur FFmpeg (pivots HD : 2g)"
+  "TRANSCODER_CPUS|--transcoder-cpus|cpu|CPU du transcoder (pilotage des jobs, proxys en direct)"
+  "TRANSCODER_MEMORY|--transcoder-memory|mem|mémoire du transcoder"
+  "INGEST_CPUS|--ingest-cpus|cpu|CPU de l'ingest SRT/MXL (4 au moins pour MXL en Full HD)"
+  "INGEST_MEMORY|--ingest-memory|mem|mémoire de l'ingest SRT/MXL"
+  "INDEXER_CPUS|--indexer-cpus|cpu|CPU de l'indexer (métadonnées, scans de stockages)"
+  "INDEXER_MEMORY|--indexer-memory|mem|mémoire de l'indexer"
+  "PROMETHEUS_MEMORY|--prometheus-memory|mem|mémoire de Prometheus (métriques)"
+  "LOKI_MEMORY|--loki-memory|mem|mémoire de Loki (logs)"
+)
+declare -A RES_OPT=()
+res_key() { local s; for s in "${RESOURCES[@]}"; do [ "$(cut -d'|' -f2 <<< "$s")" = "$1" ] && { printf '%s' "${s%%|*}"; return 0; }; done; return 1; }
+res_kind() { local s; for s in "${RESOURCES[@]}"; do [ "${s%%|*}" = "$1" ] && { cut -d'|' -f3 <<< "$s"; return 0; }; done; }
+res_ok() {   # res_ok CLÉ VALEUR : CPU 0.5 à 16 par pas de 0,5 ; mémoire 128m à 64g
+  if [ "$(res_kind "$1")" = cpu ]; then [[ "$2" =~ ^([0-9]{1,2})(\.[05])?$ ]] && awk -v v="$2" 'BEGIN{exit !(v >= 0.5 && v <= 16)}'
+  else local v=${2,,} mb; [[ "$v" =~ ^([0-9]{1,6})([mg])$ ]] || return 1
+    mb=${BASH_REMATCH[1]}; [ "${BASH_REMATCH[2]}" = g ] && mb=$((mb * 1024)); [ "$mb" -ge 128 ] && [ "$mb" -le 65536 ]; fi
+}
 need_arg() { [ -n "${2:-}" ] || die "option $1 : valeur manquante"; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -168,6 +198,9 @@ while [ $# -gt 0 ]; do
     -y|--yes) YES=1 ;;
     --check) CHECK_ONLY=1 ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --*-cpus|--*-memory)          # ressources par service (table RESOURCES, plus bas)
+      _k=$(res_key "$1") || die "option inconnue : $1 (scripts/install.sh --help)"
+      need_arg "$@"; RES_OPT[$_k]=${2,,}; shift ;;
     *) die "option inconnue : $1 (scripts/install.sh --help)" ;;
   esac
   shift
@@ -214,6 +247,11 @@ check_size --minio-memory "$MINIO_MEMORY_OPT" 256 65536
 [ -z "$API_WORKERS_OPT" ] || { [[ "$API_WORKERS_OPT" =~ ^[0-9]{1,2}$ ]] && [ "$API_WORKERS_OPT" -ge 1 ] && [ "$API_WORKERS_OPT" -le 16 ]; } \
   || die "--api-workers : 1 à 16"
 [ -z "$FFMPEG_MAX" ] || { [[ "$FFMPEG_MAX" =~ ^([1-9]|1[0-2])$ ]] || die "--ffmpeg-max : 1 à 12 (limite absolue : 12 conteneurs)"; }
+for _s in "${RESOURCES[@]}"; do
+  IFS='|' read -r _k _o _t _d <<< "$_s"
+  [ -z "${RES_OPT[$_k]+x}" ] || res_ok "$_k" "${RES_OPT[$_k]}" \
+    || die "$_o : $([ "$_t" = cpu ] && echo "0.5 à 16 par pas de 0,5 (ex. 1.5)" || echo "taille entre 128m et 64g (ex. 512m, 2g)")"
+done
 # CPU par conteneur FFmpeg : auto, ou 0.5 à 16 par pas de 0,5.
 valid_cpus() { [ "$1" = auto ] || { [[ "$1" =~ ^([0-9]{1,2})(\.[05])?$ ]] && awk -v v="$1" 'BEGIN{exit !(v >= 0.5 && v <= 16)}'; }; }
 [ -z "$FFMPEG_CPUS_OPT" ] || valid_cpus "$FFMPEG_CPUS_OPT" || die "--ffmpeg-cpus : auto, ou 0.5 à 16 par pas de 0,5 (ex. 1.5)"
@@ -274,6 +312,7 @@ declare -A MANAGED=(
   [POSTGRES_DB]=- [POSTGRES_USER]=- [REDIS_URL]=- [ES_URL]=- [ES_USERNAME]=- [ES_INDEX_ALIAS]=- [S3_ENDPOINT_URL]=-
   [S3_BUCKET]=- [S3_REGION]=- [FFMPEG_RUNNER]=-
 )
+for _s in "${RESOURCES[@]}"; do MANAGED[${_s%%|*}]=$(cut -d'|' -f2 <<< "$_s"); done
 setting_field() { local s; for s in "${SETTINGS[@]}"; do [ "${s%%|*}" = "$1" ] && { cut -d'|' -f"$2" <<< "$s"; return 0; }; done; return 0; }
 setting_known() { grep -qE "^$1=" .env.example deploy/swarm/mam.env.example 2>/dev/null; }
 setting_secret() { [[ "$1" =~ (PASSWORD|SECRET|TOKEN|_KEY$|ACCESS_KEY) ]] || grep -qE "^$1=change-me" .env.example; }
@@ -332,9 +371,18 @@ capacity_ok() {   # capacity_ok CLÉ VALEUR
     FFMPEG_MAX_CONTAINERS) [[ "$2" =~ ^([1-9]|1[0-2])$ ]] ;;
   esac
 }
+res_current() {   # valeur en place d'une ressource : option/réponse > .env > réglages du cluster > local.env > « défaut »
+  local f v; [ -z "${RES_OPT[$1]+x}" ] || { printf '%s' "${RES_OPT[$1]}"; return; }
+  for f in "$ENV_FILE" deploy/swarm/local.override.env deploy/swarm/production.override.env; do
+    v=$(grep -m1 "^$1=" "$f" 2>/dev/null | cut -d= -f2- | tr -d '"') && [ -n "$v" ] && { printf '%s' "${v,,}"; return; }
+  done
+  if [ ! -f "$ENV_FILE" ]; then v=$(grep -m1 "^$1=" deploy/swarm/local.env 2>/dev/null | cut -d= -f2- | tr -d '"') \
+    && [ -n "$v" ] && { printf '%s' "${v,,}"; return; }; fi
+  printf 'défaut'
+}
 # Au lancement (terminal, sans --yes ni --check) : réglages courants affichés, modification proposée (Entrée : inchangé).
 ask_settings() {
-  local f s k var desc def cur v re
+  local f s k var desc def cur v re kind
   { [ "$YES" = 0 ] && [ "$CHECK_ONLY" = 0 ] && [ -t 0 ]; } || return 0
   f=$ENV_FILE; [ -f "$f" ] || [ ! -f deploy/swarm/mam.env ] || f=deploy/swarm/mam.env
   printf '\n\033[1mRéglages\033[0m (modifiables ici, ou par options : --help, --settings)\n'
@@ -345,6 +393,10 @@ ask_settings() {
   done
   for s in "${SETTINGS[@]}"; do
     k=${s%%|*}; printf '  ..      %-22s %-8s %s\n' "$k" "$(setting_value "$f" "$k")" "$(setting_field "$k" 3)"
+  done
+  printf '  Ressources par service :\n'
+  for s in "${RESOURCES[@]}"; do
+    IFS='|' read -r k var kind desc <<< "$s"; printf '  ..      %-24s %-8s %s\n' "$k" "$(res_current "$k")" "$desc"
   done
   confirm_soft "Modifier ces réglages ?" || return 0
   for s in "${CAPACITY[@]}"; do
@@ -365,6 +417,18 @@ ask_settings() {
     done
     if [ "$v" != "$cur" ]; then [ -n "${SET_VALUES[$k]+x}" ] || SET_KEYS+=("$k"); SET_VALUES[$k]=$v; fi
   done
+  confirm_soft "Modifier les ressources par service (CPU, mémoire) ?" || return 0
+  for s in "${RESOURCES[@]}"; do
+    IFS='|' read -r k var kind desc <<< "$s"
+    [ -z "${RES_OPT[$k]+x}" ] || continue                    # option déjà donnée : pas redemandée
+    cur=$(res_current "$k")
+    while :; do
+      read -r -p "  ?     $k — $desc [$cur] : " v; v=${v:-$cur}; v=${v,,}
+      [ "$v" = "$cur" ] && break
+      res_ok "$k" "$v" && { RES_OPT[$k]=$v; break; }
+      printf '  ..    valeur invalide (%s), recommencer (Entrée : %s)\n' "$([ "$kind" = cpu ] && echo "0.5 à 16, ex. 1.5" || echo "128m à 64g, ex. 2g")" "$cur"
+    done
+  done
 }
 apply_settings() {   # apply_settings FICHIER : écrit les réglages choisis (--set, options, réponses)
   local f=$1 k
@@ -381,6 +445,10 @@ if [ "$SHOW_SETTINGS" = 1 ]; then
     printf '  %-24s %-8s %s\n' "$_k" "$(capacity_current "$_k" "$_def")" "$_d"
   done
   for _s in "${SETTINGS[@]}"; do printf '  %-24s %-8s %s\n' "${_s%%|*}" "$(setting_value "$_f" "${_s%%|*}")" "$(cut -d'|' -f3 <<< "$_s")"; done
+  printf '\nRessources par service (option dédiée ; « défaut » : valeur du service) :\n'
+  for _s in "${RESOURCES[@]}"; do
+    IFS='|' read -r _k _o _t _d <<< "$_s"; printf '  %-24s %-8s %-22s %s\n' "$_k" "$(res_current "$_k")" "$_o" "$_d"
+  done
   printf '\nCapacité : --api-workers, --api-memory, --ffmpeg-max ; autres : options --*-retention, --proxy-height ou --set.\n'
   printf '\nAutres variables acceptées par --set CLÉ=VALEUR (non secrètes, sans option dédiée) :\n'
   grep -hoE '^[A-Z][A-Z0-9_]*=' .env.example deploy/swarm/mam.env.example | tr -d = | sort -u | while read -r _k; do
@@ -852,8 +920,19 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   fi
   [ "$mxl_dom" = off ] || [[ "$mxl_dom" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "MAM_INSTALL_MXL invalide : chemin absolu attendu."
   # Réglages du cluster : réplicas, capacité, port (lus par scripts/swarm.sh après local.env).
-  local workers=${API_WORKERS_OPT:-2} amem
-  amem=${API_MEMORY_OPT:-$(( workers * 512 > 1024 ? workers * 512 : 1024 ))m}
+  # Relance : ce qui n'est pas redonné (option ou réponse) reprend la valeur précédente de ce fichier, validée ; il est
+  # sourcé par swarm.sh, donc une valeur inattendue est ignorée (défaut), jamais recopiée.
+  declare -A PREV=(); local k v
+  while IFS='=' read -r k v; do PREV[$k]=$v; done < <(grep -E '^[A-Z][A-Z0-9_]*=' "$env_file" 2>/dev/null || true)
+  prev() { [[ "${PREV[$1]:-}" =~ $2 ]] && printf '%s' "${PREV[$1]}"; return 0; }   # prev CLÉ MOTIF
+  REPLICAS_OPT=${REPLICAS_OPT:-$(prev API_REPLICAS '^[1-8]$')}
+  WORKER_REPLICAS_OPT=${WORKER_REPLICAS_OPT:-$(prev INDEXER_REPLICAS '^[1-4]$')}
+  FFMPEG_MAX=${FFMPEG_MAX:-$(prev FFMPEG_MAX_CONTAINERS '^([1-9]|1[0-2])$')}
+  local workers=${API_WORKERS_OPT:-$(prev API_WORKERS '^([1-9]|1[0-6])$')} amem
+  workers=${workers:-2}
+  if [ -n "$API_MEMORY_OPT" ]; then amem=$API_MEMORY_OPT
+  elif [ -z "$API_WORKERS_OPT" ] && [ -n "$(prev API_MEMORY '^[0-9]{1,6}[mg]$')" ]; then amem=${PREV[API_MEMORY]}
+  else amem=$(( workers * 512 > 1024 ? workers * 512 : 1024 ))m; fi
   {
     echo "# Écrit par scripts/install.sh --swarm ($(date -u +%F)) ; relancer le script pour modifier."
     echo "MAM_ENV=${MAM_ENV_OPT:-production}"
@@ -869,17 +948,29 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     echo "API_MEMORY=${amem,,}"
     echo "FFMPEG_MAX_CONTAINERS=${FFMPEG_MAX:-4}"
     # CPU par conteneur FFmpeg : calculés sur le nœud media (le plus petit worker s'il y en a ; sinon --ffmpeg-cpus N).
-    local fmode; fmode=$(choice "$FFMPEG_CPUS_OPT" MAM_INSTALL_FFMPEG_CPUS auto)
+    local fmode; fmode=$(choice "${FFMPEG_CPUS_OPT:-$(prev MAM_INSTALL_FFMPEG_CPUS '^(auto|[0-9]{1,2}(\.[05])?)$')}" MAM_INSTALL_FFMPEG_CPUS auto)
+    echo "MAM_INSTALL_FFMPEG_CPUS=$fmode"
     # Plusieurs workers : chacun porte sa part des places du cluster (arrondie au-dessus).
     local nw=${#WORKERS[@]}; [ "$nw" -ge 1 ] || nw=1
     if [ "$fmode" = auto ]; then echo "FFMPEG_CONTAINER_CPUS=$(CPUS=${wcpus:-$CPUS} ffmpeg_cpus_auto $(( (${FFMPEG_MAX:-4} + nw - 1) / nw )))"
     else echo "FFMPEG_CONTAINER_CPUS=$fmode"; fi
     [ "$GPU_MODE" = off ] && { echo "FFMPEG_NVENC=off"; echo "FFMPEG_OPENCL=off"; }
     if [ -n "$ES_HEAP_OPT" ]; then local h; h=$(size_mb "$ES_HEAP_OPT")
-      echo "ES_JAVA_OPTS=\"-Xms${h}m -Xmx${h}m\""; echo "ES_MEMORY=$((h * 2 > h + 1536 ? h * 2 : h + 1536))m"; fi
+      echo "ES_JAVA_OPTS=\"-Xms${h}m -Xmx${h}m\""; echo "ES_MEMORY=$((h * 2 > h + 1536 ? h * 2 : h + 1536))m"
+    elif [ -n "$(prev ES_JAVA_OPTS '^"-Xms[0-9]+m -Xmx[0-9]+m"$')" ] && [ -n "$(prev ES_MEMORY '^[0-9]+[mMgG]$')" ]; then
+      echo "ES_JAVA_OPTS=${PREV[ES_JAVA_OPTS]}"; echo "ES_MEMORY=${PREV[ES_MEMORY]}"; fi
     if [ -n "$PG_MEMORY_OPT" ]; then local pm; pm=$(size_mb "$PG_MEMORY_OPT")
-      echo "POSTGRES_MEMORY=${pm}m"; echo "POSTGRES_SHARED_BUFFERS=$((pm / 4))MB"; echo "POSTGRES_EFFECTIVE_CACHE_SIZE=$((pm * 3 / 4))MB"; fi
-    [ -z "$MINIO_MEMORY_OPT" ] || echo "MINIO_MEMORY=${MINIO_MEMORY_OPT,,}"
+      echo "POSTGRES_MEMORY=${pm}m"; echo "POSTGRES_SHARED_BUFFERS=$((pm / 4))MB"; echo "POSTGRES_EFFECTIVE_CACHE_SIZE=$((pm * 3 / 4))MB"
+    else for k in POSTGRES_MEMORY POSTGRES_SHARED_BUFFERS POSTGRES_EFFECTIVE_CACHE_SIZE; do
+        v=$(prev "$k" '^[0-9]+(m|MB)$'); [ -z "$v" ] || echo "$k=$v"; done; fi
+    if [ -n "$MINIO_MEMORY_OPT" ]; then echo "MINIO_MEMORY=${MINIO_MEMORY_OPT,,}"
+    else v=$(prev MINIO_MEMORY '^[0-9]{1,6}[mg]$'); [ -z "$v" ] || echo "MINIO_MEMORY=$v"; fi
+    # Ressources par service : option ou réponse, sinon valeur précédente ; prioritaires sur local.env.
+    local s
+    for s in "${RESOURCES[@]}"; do
+      k=${s%%|*}; v=${RES_OPT[$k]:-${PREV[$k]:-}}
+      if [ -n "$v" ] && res_ok "$k" "$v"; then echo "$k=$v"; fi
+    done
     # Choix MXL mémorisé (--no-mxl : off ; --mxl-domain : chemin ; vide : défaut) ; domaine actif lu par swarm.sh.
     echo "MAM_INSTALL_MXL=${MXL_OPT:-$mxl_mem}"
     [ "$mxl_dom" = off ] || echo "MXL_DOMAIN=$mxl_dom"
@@ -1008,6 +1099,10 @@ else
 fi
 if [ -n "$MINIO_MEMORY_OPT" ]; then env_set MINIO_MEMORY "${MINIO_MEMORY_OPT,,}"; else set_opt MINIO_MEMORY "" 768m; fi
 set_opt REDIS_MEMORY "" 384m
+# Ressources par service (options --*-cpus / --*-memory ou réponses) ; sinon valeurs déjà en place.
+for _s in "${RESOURCES[@]}"; do
+  _k=${_s%%|*}; [ -z "${RES_OPT[$_k]+x}" ] || { env_set "$_k" "${RES_OPT[$_k]}"; ok "ressource $_k=${RES_OPT[$_k]} (.env)"; }
+done
 # Somme des limites (services principaux + conteneurs FFmpeg) comparée à la mémoire de la machine.
 mem_of() { size_mb "$(env_get "$1")" 2>/dev/null || echo "$2"; }
 es_mb=$(env_get ES_MEMORY); es_mb=$(size_mb "${es_mb:-2048m}" 2>/dev/null || echo 2048)
