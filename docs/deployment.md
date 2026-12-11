@@ -165,15 +165,23 @@ Images : construites sur le manager (`scripts/swarm.sh build`) ; avec des worker
 
 ### Manager et workers
 
+Ordre à suivre, de la préparation des workers au déploiement. Exemple : manager `192.168.1.73`, worker
+`192.168.1.173`, utilisateur `vadort` (le nom d'utilisateur est sensible à la casse). Les étapes 1 à 3 se font une
+fois par worker ; l'étape 4 (`install.sh`) enchaîne ensuite tout le reste depuis le manager.
+
 ```bash
-ssh-copy-id mam@192.168.1.83; ssh-copy-id mam@192.168.1.84      # une fois : accès SSH par clé à chaque worker
-sudo -E scripts/install.sh --swarm --worker mam@192.168.1.83     # un worker (FFmpeg + ingest SRT)
-sudo -E scripts/install.sh --swarm --worker mam@192.168.1.83 --worker mam@192.168.1.84   # deux workers FFmpeg
+ssh-copy-id vadort@192.168.1.173                                   # 1. SSH par clé vers chaque worker
+ssh vadort@192.168.1.173 nvidia-smi                                # 2. carte NVIDIA : pilote fonctionnel
+sudo scripts/firewall.sh                                           # 3. pare-feu, sur chaque nœud (si ufw)
+sudo -E scripts/install.sh --swarm --worker vadort@192.168.1.173   # 4. cluster (join), GPU, déploiement
+scripts/swarm.sh verify                                            # 5. vérification
 ```
 
-**Préparer SSH** (avant `install.sh`). Le script, lancé sur le manager, se connecte à chaque worker par SSH, par clé
-et sans mot de passe. Exemple : manager `192.168.1.73`, worker `192.168.1.173`, utilisateur `vadort`. Le nom
-d'utilisateur est sensible à la casse.
+Deux workers FFmpeg : `--worker vadort@192.168.1.173 --worker vadort@192.168.1.174` (le premier reçoit l'ingest SRT).
+
+#### 1. SSH
+
+Le script, lancé sur le manager, se connecte à chaque worker par SSH, **par clé et sans mot de passe**.
 
 ```bash
 # sur chaque worker : serveur SSH actif (sshd sur Arch/CachyOS/Fedora, ssh sur Debian/Ubuntu)
@@ -191,28 +199,43 @@ ssh -o BatchMode=yes vadort@192.168.1.173 hostname     # doit répondre sans dem
 | `ssh-copy-id: ERROR: No identities found` | aucune clé sur le manager | `ssh-keygen` (ci-dessus) |
 | `Connection refused` sur le port 22 | serveur SSH arrêté sur la cible | `sudo systemctl enable --now sshd` |
 | `ssh` ou `ssh-copy-id` attend sans fin | pare-feu de la cible qui ignore les paquets (ufw par défaut) | règle `ufw allow` ci-dessus |
-| `A valid join token is necessary to join this cluster` | jeton d'adhésion non transmis au worker | rejoindre le cluster à la main (ci-dessous) |
 
-**Rejoindre le cluster à la main** (si `install.sh` échoue à l'étape « docker swarm join ») :
 
-```bash
-docker swarm join-token worker                         # sur le manager : affiche la commande d'adhésion
-docker swarm join --token SWMTKN-1-… 192.168.1.73:2377 # sur le worker : coller la commande affichée
-docker node ls                                         # sur le manager : le worker doit être « Ready »
-sudo -E scripts/install.sh --swarm --worker vadort@192.168.1.173   # sur le manager : reprend la suite
-```
+#### 2. Pilote NVIDIA et `nvidia-smi` (worker avec carte graphique)
 
-`install.sh` voit que le worker est déjà membre de ce cluster, saute l'adhésion et poursuit (étiquettes, images,
-montages, déploiement). Le jeton donne accès au cluster : ne pas le conserver ni le publier ; après l'adhésion,
-le renouveler sur le manager (`docker swarm join-token --rotate worker`). Diagnostic, sur le manager :
+Les conteneurs FFmpeg tournent sur les workers : c'est **sur eux** que le GPU sert (encodage NVENC des proxys,
+contrôle PAD en OpenCL), jamais sur le manager. Worker sans carte NVIDIA : passer à l'étape 3 (transcodage CPU).
+
+Le **pilote** n'est jamais installé par le script : l'installer sur le worker, redémarrer, puis vérifier.
 
 ```bash
-git log --oneline -1                                   # version à jour du dépôt
-docker swarm join-token -q worker | sudo -u vadort -H -- ssh vadort@192.168.1.173 \
-  "sh -c 'read -r t; echo recu=\$(echo \$t | cut -c1-12)'"   # « recu=SWMTKN-1-… » attendu ; « recu= » : jeton perdu
+lspci | grep -i nvidia              # la carte est vue par le système
+sudo ubuntu-drivers install         # Ubuntu ; Debian : nvidia-driver ; Fedora : akmod-nvidia (RPM Fusion) ; Arch : nvidia
+sudo reboot
+nvidia-smi                          # doit lister la carte et la version du pilote (sinon : transcodage CPU)
 ```
 
-**Pare-feu avec ufw** — le plus simple : `scripts/firewall.sh` sur **chaque** nœud. Il demande l'IP du manager,
+Le **toolkit** (`nvidia-container-toolkit`, runtime `nvidia` de Docker) est ensuite installé par `install.sh` à
+l'étape « GPU des workers » : détection par SSH, **confirmation**, puis installation (dépôt officiel NVIDIA ;
+Arch : paquet de la distribution), `nvidia-ctk runtime configure --runtime=docker` et **redémarrage de Docker sur
+le worker** (lanceur FFmpeg, ingest et montage du worker redémarrent). Si `sudo` demande un mot de passe sur le
+worker, il est saisi dans une session SSH interactive : lancer `install.sh` depuis un terminal. Sans terminal, ou
+en cas de refus, le worker reste en CPU et la marche à suivre est affichée dans « À faire ». À la main
+(Debian/Ubuntu) :
+
+```bash
+K=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o $K
+curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+  | sed "s#deb https://#deb [signed-by=$K] https://#g" | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
+sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker
+docker info --format '{{json .Runtimes}}' | grep -o nvidia   # runtime présent
+```
+
+#### 3. Pare-feu (ufw)
+
+Avant l'adhésion au cluster : le worker doit joindre `IP_MANAGER:2377`. Le plus simple : `scripts/firewall.sh` sur **chaque** nœud. Il demande l'IP du manager,
 celles des workers (le premier reçoit l'ingest SRT) et le sous-réseau des utilisateurs, déduit le rôle du nœud de ses
 adresses, affiche les règles puis attend « oui » avant de les ajouter (`--dry-run` : affichage seul ; options
 `--manager IP --worker IP… --lan CIDR --node IP --yes` pour un usage sans questions). Il n'active pas ufw et ne retire
@@ -238,12 +261,59 @@ avec la même règle). Les ports publiés par Docker (8000, 3000, 9000-9003) pas
 et peuvent rester joignables même sans règle ufw : ces règles documentent l'intention et servent si Docker ne gère
 pas iptables. Ne jamais ouvrir 2377, 7946 ni 4789 sur Internet.
 
+#### 4. Cluster : `install.sh` et jeton d'adhésion
+
+`sudo -E scripts/install.sh --swarm --worker vadort@192.168.1.173`, sur le manager. Le script crée le cluster
+(`docker swarm init`, après accord) s'il n'existe pas, fait rejoindre chaque worker avec le **jeton d'adhésion**
+(passé par l'entrée standard de ssh, puis renouvelé), traite le GPU de chaque worker (étape 2), puis étiquettes,
+images, secrets, déploiement et montages (tableau ci-dessous).
+
+| Symptôme | Cause | Correction |
+|---|---|---|
+| `A valid join token is necessary to join this cluster` | jeton d'adhésion non transmis au worker | rejoindre le cluster à la main (ci-dessous) |
+| le script s'arrête : 2377 injoignable | pare-feu | étape 3 |
+
+**Rejoindre le cluster à la main** (si `install.sh` échoue à l'étape « docker swarm join ») :
+
+```bash
+docker swarm join-token worker                         # sur le manager : affiche la commande d'adhésion
+docker swarm join --token SWMTKN-1-… 192.168.1.73:2377 # sur le worker : coller la commande affichée
+docker node ls                                         # sur le manager : le worker doit être « Ready »
+sudo -E scripts/install.sh --swarm --worker vadort@192.168.1.173   # sur le manager : reprend la suite
+```
+
+`install.sh` voit que le worker est déjà membre de ce cluster, saute l'adhésion et poursuit (étiquettes, images,
+montages, déploiement). Le jeton donne accès au cluster : ne pas le conserver ni le publier ; après l'adhésion,
+le renouveler sur le manager (`docker swarm join-token --rotate worker`). Diagnostic, sur le manager :
+
+```bash
+git log --oneline -1                                   # version à jour du dépôt
+docker swarm join-token -q worker | sudo -u vadort -H -- ssh vadort@192.168.1.173 \
+  "sh -c 'read -r t; echo recu=\$(echo \$t | cut -c1-12)'"   # « recu=SWMTKN-1-… » attendu ; « recu= » : jeton perdu
+```
+
+#### 5. Vérification
+
+```bash
+docker node ls                      # manager et workers « Ready »
+scripts/swarm.sh status             # étiquettes : manager data app ; workers media (le premier : ingest)
+scripts/swarm.sh verify             # réplicas, /ready, montage de chaque worker, conteneurs FFmpeg ≤ 12
+```
+
+En fin d'installation, `install.sh` affiche pour chaque worker le résultat d'un **encodage d'essai `h264_nvenc`** et
+d'une **analyse OpenCL d'essai** dans un vrai conteneur de job (« transcodage GPU vérifié » ou la raison du mode
+CPU), l'adresse de la page de création du premier administrateur et son **code d'installation**
+(`scripts/swarm.sh setup-code` pour le réafficher).
+
+#### Ce que fait `install.sh --swarm --worker`
+
 | Étape | Ce que fait le script |
 |---|---|
 | Prérequis | SSH par clé vers chaque worker (`BatchMode` : jamais de mot de passe demandé ; sous `sudo`, ssh tourne avec le compte appelant `SUDO_USER` et sa clé `~/.ssh`, pas celle de root ; commandes distantes exécutées par `sh`, quel que soit le shell de connexion du compte : bash, zsh, fish), Docker et `docker compose` utilisables par cet utilisateur sur chaque worker, même architecture CPU que le manager ; 4 workers au plus |
 | Cluster | `docker swarm init` sur ce serveur s'il n'est dans aucun cluster (**après accord**, ou `--yes`) ; vérifie que chaque worker joint `IP_MANAGER:2377` ; le fait rejoindre (`docker swarm join`, jeton passé par l'entrée standard de ssh, puis **renouvelé** : `join-token --rotate`) ; refuse un worker membre d'un autre cluster |
 | Placement | manager : `mam.data`, `mam.app` ; chaque worker : `mam.media` ; **le premier** aussi `mam.ingest`. Si le manager portait `mam.media`/`mam.ingest` (installation à un nœud existante), confirmation avant d'y retirer FFmpeg et l'ingest : un enregistrement SRT en cours serait interrompu, les jobs FFmpeg en cours sont repris par la file. Installation antérieure sans `mam.ingest` : ajoutée seule à l'unique nœud media (placement inchangé) |
 | Capacité | `FFMPEG_MAX_CONTAINERS` : limite du **cluster** (12 par défaut avec plusieurs workers, 4 sinon, `--ffmpeg-max`) ; `FFMPEG_CONTAINER_CPUS` (auto) : CPU du plus petit worker ÷ sa part des places ; `MAM_WORKERS` mémorisé dans `deploy/swarm/local.override.env` |
+| GPU | sur chaque worker : carte et pilote (`nvidia-smi`) détectés par SSH ; toolkit et runtime NVIDIA installés après accord, Docker du worker redémarré ; manager ignoré (FFmpeg n'y tourne pas) ; `--no-gpu` : rien |
 | Images | `build` sur le manager, copie sur chaque worker (3 images) |
 | Montages | dossier `MAM_STORAGE_ROOT` créé sur chaque nœud avant le déploiement (Swarm refuse un service dont la source d'un montage n'existe pas) ; après le déploiement, storage-mounter **principal** sur le manager et **secondaire** sur chaque worker (`scripts/swarm.sh worker-mounter`, rôle d'après ses étiquettes : `media` ou `media,ingest`) : fichier Compose et secrets copiés dans `~/.mam-node/` du worker (dossier 0700, fichiers 0600, contenu par l'entrée standard de ssh) |
 | SRT | ports publiés sur le premier worker ; `INGEST_PUBLIC_HOST` de `mam.env` = son adresse (sauf valeur déjà renseignée ou `--public-host`) |
