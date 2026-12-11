@@ -1108,7 +1108,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
       esac
     done
   fi
-  printf '\nTheia en mode Swarm : http://<IP d'\''un nœud>:%s (maillage de routage, %s réplica(s) de l'\''API).\n' "${API_PORT:-8000}" "${REPLICAS_OPT:-2}"
+  printf '\nTheia en mode Swarm : http://<IP du manager>:%s (port publié sur le(s) nœud(s) mam.app, %s réplica(s) de l'\''API au plus).\n' "${API_PORT:-8000}" "${REPLICAS_OPT:-2}"
   # Premier démarrage : page /setup et code d'installation (même affichage qu'en Compose, conteneur api de ce nœud).
   local setup_st ip code
   setup_st=$(curl -fsS -m 10 "http://127.0.0.1:${API_PORT:-8000}/setup/status" 2>/dev/null || echo '{}')

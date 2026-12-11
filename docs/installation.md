@@ -129,7 +129,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--swarm` | proposé si un cluster Swarm est détecté | installe Theia en **mode Docker Swarm avec réplicas** (nœud manager) : étiquettes de placement (nœud unique : automatiques), `deploy/swarm/mam.env`, réglages du cluster dans `deploy/swarm/local.override.env` (non versionné), images, secrets Swarm (repris du `.env` d'une installation Compose existante), déploiement, montage SMB/NFS, vérification. Sans `--swarm` : question en interactif ; avec `--yes`, reste en Compose (jamais de bascule silencieuse). Refusé si la pile Compose tourne encore (migration : docs/deployment.md, chapitre 6). Ingest MXL non pris en charge en Swarm |
 | `--worker [USER@]HÔTE` | — | **Swarm avec workers** (implique `--swarm` ; répétable ou liste `A,B`, 4 au plus) : ce serveur devient le manager (PostgreSQL, Redis, MinIO, Elasticsearch, supervision, **API, indexation**), chaque HÔTE un worker FFmpeg (**chaque conteneur FFmpeg est créé sur un worker** ; 12 au plus pour tout le cluster, et par worker selon ses ressources), le **premier** porte aussi l'ingest SRT. Le script crée le cluster s'il n'existe pas (après accord), fait rejoindre chaque worker par SSH (**clé requise** : `ssh-copy-id USER@HÔTE` ; jeton d'adhésion transmis par l'entrée standard puis renouvelé), pose les étiquettes (`data`,`app` / `media` / `ingest`), règle la capacité FFmpeg (limite du cluster 12 par défaut avec plusieurs workers ; CPU par conteneur sur le plus petit worker), copie les images (`docker save \| ssh docker load`, sans registre), crée le dossier des montages sur chaque nœud, déploie, puis démarre **un service de montage SMB/NFS sur chaque nœud** (un stockage ajouté dans l'interface est monté sur tous). Adresse SRT annoncée : celle du premier worker. Pare-feu jamais modifié : **2377/tcp, 7946/tcp+udp, 4789/udp** entre les nœuds. Détails : [deployment.md](deployment.md#manager-et-workers) |
 | `--compose` | — | reste en Compose même si un cluster Swarm est détecté |
-| `--replicas N` | `2` | Swarm : réplicas de l'API (1 à 8), répartis par le maillage de routage ; chacun avec `--api-workers` processus |
+| `--replicas N` | `2` | Swarm : réplicas de l'API (1 à 8), chacun avec `--api-workers` processus ; en local (port en mode host), **au plus un par nœud `mam.app`** : `scripts/swarm.sh deploy local` ramène la valeur au nombre de ces nœuds |
 | `--worker-replicas N` | `1` | Swarm : réplicas de l'indexer et du transcoder (1 à 4) ; la limite des conteneurs FFmpeg reste globale |
 | `--ingest-bind ADRESSE` | `127.0.0.1` | écoute SRT (`INGEST_BIND`) ; `0.0.0.0` pour recevoir du réseau |
 | `--ingest-ports MIN-MAX` | `9000-9003` | plage UDP SRT (`INGEST_PORT_MIN`/`MAX`) |
@@ -217,6 +217,12 @@ job muni du GPU** (le même contrôle que pour les jobs) et affiche le résultat
 vérifié » ou la raison du mode CPU. Chaque job refait ce choix (`FFMPEG_NVENC=auto`). De même, une **analyse EBU R 103
 d'essai en OpenCL** (contrôle PAD des envois Send to, résultat vérifié) : « Contrôle PAD EBU R 103 sur GPU NVIDIA
 (OpenCL) vérifié » ou la raison du CPU (`FFMPEG_OPENCL=auto` ; réglable aussi dans Paramètres → Contrôle PAD).
+
+**Swarm avec workers** (`--swarm --worker`) : les conteneurs FFmpeg tournent sur les workers, pas sur le manager. Le
+contrôle ci-dessus est alors fait **sur chaque worker** par SSH (étape « GPU des workers », mêmes cas que le tableau ;
+sudo du worker : sans mot de passe, ou saisi dans une session SSH interactive, terminal requis) et le manager est
+ignoré ; essais NVENC et OpenCL par le lanceur de chaque worker en fin d'installation. Ordre de préparation d'un
+worker (SSH, pilote, pare-feu, adhésion) : [deployment.md](deployment.md), « Manager et workers ».
 
 Étapes affichées par le script :
 
@@ -345,6 +351,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `FFMPEG_MAX_CONTAINERS` | 4 | conteneurs FFmpeg simultanés (**12 au maximum**, une valeur supérieure est ramenée à 12) |
 | `FFMPEG_LIVE_MAX` | 0 | places au plus pour les proxys en direct des ingests (0 : limite − 1 ; jamais toutes les places, il en reste toujours une pour les vignettes et proxys) |
 | `API_WORKERS` | 2 | processus de l'API (uvicorn) ; métriques Prometheus agrégées entre processus. 3 sur un serveur à 6 vCPU très sollicité |
+| `API_CPUS` | 2 | Swarm : limite CPU de chaque réplica de l'API (`deploy/swarm/<env>.env`) |
 | `API_MEMORY` / `POSTGRES_MEMORY` / `MINIO_MEMORY` / `REDIS_MEMORY` | 1g / 512m / 768m / 384m | limites mémoire (test de charge : 401, 70, 373 et 4 Mio au plus) ; `API_MEMORY` à augmenter avec `API_WORKERS` (~400 Mio par processus) |
 | `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | calculé (`--ffmpeg-cpus`) / 768m | ressources par conteneur de job |
 | `FFMPEG_NVENC` | auto | NVENC si un GPU NVIDIA est réellement utilisable, sinon libx264 |
@@ -368,7 +375,7 @@ Le détail de chaque variable se trouve dans le [« Variables d'environnement »
 
 1. Ouvrir `http://IP_DU_SERVEUR:8000/`. Tant qu'aucun administrateur n'existe, l'interface redirige vers la
    **page de configuration** (`#/setup`). Y saisir le **code d'installation** (affiché à la fin de `scripts/install.sh`,
-   ou `docker compose exec api python -m mam.cli setup-code`) et créer le compte administrateur initial : un **identifiant** (2 à 64
+   ou `docker compose exec api python -m mam.cli setup-code` ; Swarm : `scripts/swarm.sh setup-code`) et créer le compte administrateur initial : un **identifiant** (2 à 64
    caractères : lettres sans accent, chiffres, `. _ - @` ; pas besoin d'adresse e-mail), une adresse e-mail
    facultative, un mot de passe de 12 caractères minimum. On se connecte ensuite avec l'identifiant (ou l'e-mail).
    La page se ferme dès qu'un administrateur existe. **Aucun compte par défaut** n'est créé, et aucun mot de passe

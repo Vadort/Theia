@@ -28,9 +28,9 @@ d'exploitation `scripts/swarm.sh`.
    (HTTP/HTTPS)       │ api  indexer  search-sync                                  │
         │             │ prometheus  grafana  alertmanager                          │
         ▼             │ storage-mounter PRINCIPAL (Compose, hors Swarm)            │
- maillage de routage  └────────────────────────────────────────────────────────────┘
+ accès direct (host)  └────────────────────────────────────────────────────────────┘
  (local : :8000 sur                     ▲ réseau overlay mam-backend (attachable)
-  chaque nœud)        ┌──── worker 1 : « media » + « ingest » ──────────────────────┐
+  le nœud mam.app)    ┌──── worker 1 : « media » + « ingest » ──────────────────────┐
  ou Traefik (prod)    │ transcoder  ffmpeg-launcher  ingest      (socket Unix local)│   SRT 9000-9003/udp (host)
                       │ conteneurs FFmpeg dédiés (créés par le lanceur du nœud)     │
                       │ storage-mounter SECONDAIRE (Compose, hors Swarm)            │
@@ -56,7 +56,7 @@ flux, et peuvent être saturés sans effet sur l'interface. Plusieurs workers : 
 | Service | Image | Placement | Volumes | Exposition | Réplicas |
 |---|---|---|---|---|---|
 | postgres, redis, minio, elasticsearch | officielles, épinglées | `mam.data` | locaux | aucune | 1 |
-| api | `mam-runtime` | `mam.app` | montages SMB/NFS (ro), tmpfs des métriques | local : `:8000` (maillage) ; prod : Traefik | `API_REPLICAS` (CPU réservé : `API_CPU_RESERVATION`, 0.25) |
+| api | `mam-runtime` | `mam.app` | montages SMB/NFS (ro), tmpfs des métriques | local : `:8000` publié en mode host (nœuds `mam.app`) ; prod : Traefik | `API_REPLICAS` (local : au plus un par nœud `mam.app`, ramené automatiquement ; CPU réservé : `API_CPU_RESERVATION`, 0.25) |
 | indexer | `mam-media` | `mam.app` | montages SMB/NFS (ro) | — | `INDEXER_REPLICAS` |
 | transcoder | `mam-media` | `mam.ingest` | `mam-ffmpeg-work`, `launchersock`, montages (ro) | — | `TRANSCODER_REPLICAS` |
 | transcoder-extra | `mam-media` | `mam.media` sans `mam.ingest` | idem ; jamais de proxy en direct (`TRANSCODER_LIVE=0`) | — | global (un par worker supplémentaire, aucun sinon) |
@@ -320,8 +320,8 @@ CPU), l'adresse de la page de création du premier administrateur et son **code 
 | Vérification | `scripts/swarm.sh verify` : réplicas (services globaux compris), `/ready`, conteneurs FFmpeg ≤ 12 **sur l'ensemble des nœuds**, service de montage de chaque worker sain |
 
 **Pare-feu** (jamais modifié par le script) : entre tous les nœuds, **2377/tcp, 7946/tcp+udp, 4789/udp** ; le
-script s'arrête avec ce message si 2377 n'est pas joignable. Accès des utilisateurs : `http://IP_D_UN_NŒUD:8000`
-(maillage de routage : l'IP de n'importe quel nœud) ; SRT : `srt://IP_DU_PREMIER_WORKER:9000…9003`.
+script s'arrête avec ce message si 2377 n'est pas joignable. Accès des utilisateurs : `http://IP_DU_MANAGER:8000`
+(nœud `mam.app` : port publié en mode host, l'API voit l'adresse réelle du client) ; SRT : `srt://IP_DU_PREMIER_WORKER:9000…9003`.
 
 **Stockages SMB/NFS** : ajoutés une seule fois dans le menu Stockage, montés automatiquement sur tous les nœuds
 ([ingest.md](ingest.md), « Plusieurs nœuds ») ; la carte du stockage affiche l'état de chaque nœud. Le NAS doit
@@ -361,7 +361,8 @@ manuelles ci-dessous.
 cp deploy/swarm/mam.env.example deploy/swarm/mam.env           # réglages non secrets de l'application
 cp deploy/swarm/production.env.example deploy/swarm/production.env   # prod : hôtes, réplicas, ressources
 scripts/swarm.sh build                                          # images mam-runtime / mam-media / mam-mounter:<commit>
-sudo -E scripts/swarm.sh secrets                                # secrets aléatoires (et /etc/mam/secrets pour storage-mounter)
+sudo -E scripts/swarm.sh secrets                                # secrets aléatoires (et /etc/mam/secrets pour storage-mounter ;
+                                                                # fichiers manquants recopiés des secrets Swarm si la pile tourne)
 scripts/swarm.sh join mam@192.168.1.83                          # avec workers seulement : chacun (puis label manager data app)
 scripts/swarm.sh tls fullchain.pem privkey.pem                  # prod seulement : certificat HTTPS
 scripts/swarm.sh deploy local                                   # ou : deploy prod   (options --no-logs, --no-monitoring)
@@ -377,7 +378,7 @@ administrateur** (page de configuration initiale, ouverte tant qu'aucun administ
 
 | | Local (`stack.local*.yml`) | Production (`stack.prod*.yml`) |
 |---|---|---|
-| Theia | `http://IP:8000` (tous les nœuds, maillage de routage) | `https://MAM_HOST` |
+| Theia | `http://IP:8000` (nœud(s) `mam.app` ; mode host) | `https://MAM_HOST` |
 | Grafana (compte `GRAFANA_ADMIN_USER`, défaut `admin` ; secret `mam_grafana_admin_password`) | `http://IP:3000` | `https://GRAFANA_HOST` |
 | Logs (Grafana, tableau de bord « Theia — Logs ») | `http://IP:3000/d/mam-logs` | `https://GRAFANA_HOST/d/mam-logs` |
 | Ingest SRT | `srt://IP_NŒUD_INGEST:9000…9003` (UDP, mode host ; le premier worker) | idem |
@@ -412,7 +413,9 @@ MAM_TAG=<ancien_commit> scripts/swarm.sh deploy prod   # ou redéploiement compl
 ```
 
 - Services sans état (api, indexer, search-sync, transcoder) : `order: start-first`, retour arrière automatique si
-  la nouvelle tâche n'est pas saine pendant 30 s (`failure_action: rollback`).
+  la nouvelle tâche n'est pas saine pendant 30 s (`failure_action: rollback`). Exception : l'api en **local**
+  (`stack.local.yml`, port en mode host) passe en `stop-first`, le nouveau conteneur ne pouvant pas prendre le port
+  tenu par l'ancien ; avec un seul nœud `mam.app`, une mise à jour coupe l'API quelques secondes.
 - Services à volume (bases, lanceur, ingest) : `order: stop-first` (jamais deux écrivains sur un volume local).
 - Arrêt propre : `stop_grace_period` (transcoder 120 s, ingest 120 s, indexer 90 s) ; une tâche interrompue est
   reprise par la file (`TASK_VISIBILITY_TIMEOUT`) et le rattrapage depuis PostgreSQL.
