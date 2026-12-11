@@ -991,6 +991,18 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   fi
   if [ "$BUILD" = 1 ]; then step "Images (scripts/swarm.sh build)"; "$sw" build || die "construction des images en échec"; fi
   step "Secrets Swarm"
+  # Fichiers de nœud de storage-mounter (database_url, mounter_token, jeton des montages) : sans droit d'écriture sur
+  # leur dossier, les secrets Swarm étaient créés sans eux et le montage SMB/NFS ne démarrait jamais. Le dossier est
+  # donné une fois (sudo) à l'utilisateur qui lance l'installation (membre du groupe docker, donc déjà équivalent root).
+  local nsd=${MAM_NODE_SECRETS:-/etc/mam/secrets}
+  if ! { mkdir -p "$nsd" 2>/dev/null && [ -w "$nsd" ] && [ -x "$nsd" ]; }; then
+    [ "$(id -u)" != 0 ] && command -v sudo >/dev/null || die "$nsd non inscriptible (droits : sudo -E scripts/install.sh --swarm)"
+    info "dossier des secrets de nœud $nsd : création avec sudo (propriétaire $(id -un), 0700)"
+    sudo install -d -m 700 -o "$(id -un)" -g "$(id -gn)" "$nsd" && sudo chown "$(id -un):$(id -gn)" "$nsd" && sudo chmod 700 "$nsd" \
+      && { [ "$(dirname "$nsd")" != /etc/mam ] || sudo chmod 755 /etc/mam; } \
+      || die "$nsd non créé : sudo install -d -m 700 -o $(id -un) $nsd (ou sudo -E scripts/install.sh --swarm)"
+    ok "dossier des secrets de nœud prêt : $nsd"
+  fi
   # Installation Compose antérieure : mêmes secrets que ses données (volumes mam_* repris tels quels).
   if [ -f "$ENV_FILE" ]; then "$sw" secrets --from-env "$ENV_FILE"; else "$sw" secrets; fi \
     || die "création des secrets en échec (droits : sudo -E scripts/install.sh --swarm)"
@@ -1008,6 +1020,17 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   step "Vérification"
   "$sw" verify "http://127.0.0.1:${API_PORT:-8000}" || warn "vérification incomplète : scripts/swarm.sh status"
   printf '\nTheia en mode Swarm : http://<IP d'\''un nœud>:%s (maillage de routage, %s réplica(s) de l'\''API).\n' "${API_PORT:-8000}" "${REPLICAS_OPT:-2}"
+  # Premier démarrage : page /setup et code d'installation (même affichage qu'en Compose, conteneur api de ce nœud).
+  local setup_st ip code
+  setup_st=$(curl -fsS -m 10 "http://127.0.0.1:${API_PORT:-8000}/setup/status" 2>/dev/null || echo '{}')
+  if [[ "$setup_st" == *'"needs_setup":true'* ]]; then
+    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -n1)
+    printf '  → Premier démarrage : ouvrir http://%s:%s/#/setup pour créer le compte administrateur.\n' "${ip:-<IP du manager>}" "${API_PORT:-8000}"
+    printf "    (page disponible uniquement tant qu'aucun administrateur n'existe ; aucun mot de passe par défaut)\n"
+    code=$("$sw" setup-code 2>/dev/null || true)
+    if [ -n "$code" ]; then printf "    Code d'installation à saisir sur cette page : %s\n" "$code"
+    else printf "    Code d'installation : scripts/swarm.sh setup-code (sur un nœud qui exécute mam_api)\n"; fi
+  fi
   if [ "$WITH_MON" = 1 ]; then
     if [ -s "$GF_SECRET" ]; then printf 'Grafana : http://<IP du manager>:3000, administrateur « %s » ; mot de passe : sudo cat %s/%s\n' "${gf_user:-admin}" "$PWD" "$GF_SECRET"
     else printf 'Grafana : http://<IP du manager>:3000, administrateur « %s » ; mot de passe inconnu : relancer avec --reset-grafana-credentials\n' "${gf_user:-admin}"; fi

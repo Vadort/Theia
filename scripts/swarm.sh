@@ -16,6 +16,7 @@
 #   scripts/swarm.sh migrate | setup               jobs ponctuels (migrations, comptes de supervision ES/PG)
 #   scripts/swarm.sh reindex [--repair]            index de recherche : reconstruction, ou réparation (cron nocturne)
 #   scripts/swarm.sh status | verify [URL]         état des services ; contrôles (santé, réplicas, conteneurs FFmpeg)
+#   scripts/swarm.sh setup-code                    code d'installation de la page /setup (sur un nœud qui exécute mam_api)
 #   scripts/swarm.sh backup [--with-media]         = scripts/backup.sh (à lancer sur le nœud data)
 #   scripts/swarm.sh rm                            retire la pile (volumes et secrets conservés)
 #
@@ -252,9 +253,42 @@ push_workers() {
   done
 }
 
+node_dir_hint() {   # commande qui donne le dossier des secrets de nœud à l'utilisateur courant (une fois, avec sudo)
+  local parent; parent=$(dirname "$NODE_SECRETS")
+  printf 'sudo install -d -m 700 -o %s -g %s %s' "$(id -un)" "$(id -gn)" "$NODE_SECRETS"
+  [ "$parent" != /etc/mam ] || printf ' && sudo chmod 755 /etc/mam'
+}
+
+stack_secret_value() {   # valeur d'un secret Swarm EXISTANT (illisible par l'API Docker), relue dans un conteneur
+  # de la pile qui le reçoit sur ce nœud (/run/secrets/NOM, 0444) ; échec si la pile ne tourne pas ici.
+  local name=$1 cid v
+  for cid in $(docker ps -q --filter "label=com.docker.stack.namespace=$STACK" --filter status=running); do
+    v=$(docker exec "$cid" cat "/run/secrets/$name" 2>/dev/null) && [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+  done
+  return 1
+}
+
+ensure_node_secrets() {   # fichiers de nœud de storage-mounter (database_url, mounter_token) manquants ou illisibles :
+  # recopiés depuis les secrets Swarm. Cas d'une installation lancée sans droit d'écriture sur $NODE_SECRETS : les
+  # secrets Swarm existent, « secrets » les sautait et rien ne pouvait plus recréer ces fichiers.
+  local s v missing=0
+  for s in "${NODE_FILE_SECRETS[@]}"; do [ -r "$NODE_SECRETS/$s" ] && [ -s "$NODE_SECRETS/$s" ] || missing=1; done
+  [ "$missing" = 1 ] || return 0
+  (umask 077; mkdir -p "$NODE_SECRETS") 2>/dev/null; [ -w "$NODE_SECRETS" ] && [ -x "$NODE_SECRETS" ] || return 1
+  for s in "${NODE_FILE_SECRETS[@]}"; do
+    [ -r "$NODE_SECRETS/$s" ] && [ -s "$NODE_SECRETS/$s" ] && continue
+    secret_exists "$s" || return 1
+    v=$(stack_secret_value "$s") || { log "ATTENTION $NODE_SECRETS/$s : pile non démarrée sur ce nœud, relancer après « deploy »"; return 1; }
+    rm -f "$NODE_SECRETS/$s"                               # ancien fichier d'un autre propriétaire (sudo) : remplacé
+    (umask 077; printf '%s' "$v" >"$NODE_SECRETS/$s")
+    log "recopié depuis le secret Swarm ${STACK}_$s : $NODE_SECRETS/$s (0600)"
+  done
+}
+
 ensure_peer_token() {   # jeton commun aux services de montage (fichier de nœud du manager)
   [ -r "$NODE_SECRETS/$PEER_SECRET" ] && return 0
-  [ -w "$NODE_SECRETS" ] || die "$NODE_SECRETS non inscriptible : sudo -E scripts/swarm.sh mounter"
+  [ -w "$NODE_SECRETS" ] || die "$NODE_SECRETS non inscriptible : $(node_dir_hint)"
+  rm -f "$NODE_SECRETS/$PEER_SECRET"                       # ancien fichier illisible (créé sous sudo) : remplacé
   (umask 077; openssl rand -hex 24 | tr -d '\n' >"$NODE_SECRETS/$PEER_SECRET")
   log "créé : $NODE_SECRETS/$PEER_SECRET (jeton des services de montage)"
 }
@@ -274,6 +308,7 @@ cmd_worker_mounter() {   # service de montage secondaire du worker, par SSH (fic
   local target=${1:?USER@HÔTE du worker}
   valid_target "$target" || die "worker invalide : $target"
   images
+  ensure_node_secrets || true
   ensure_peer_token
   local name; name=$(rsh "$target" docker info --format "'{{.Name}}'")
   valid_node "$name" || die "nom du worker inattendu : $name"
@@ -281,7 +316,7 @@ cmd_worker_mounter() {   # service de montage secondaire du worker, par SSH (fic
   [[ "$root" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "MAM_STORAGE_ROOT invalide : $root"
   local s
   for s in database_url mounter_token "$PEER_SECRET"; do
-    [ -r "$NODE_SECRETS/$s" ] || die "$NODE_SECRETS/$s illisible : sudo -E scripts/swarm.sh worker-mounter $target"
+    [ -r "$NODE_SECRETS/$s" ] || die "$NODE_SECRETS/$s illisible : $(node_dir_hint), puis scripts/swarm.sh worker-mounter $target"
   done
   rsh "$target" 'umask 077; mkdir -p ~/.mam-node/secrets && chmod 700 ~/.mam-node ~/.mam-node/secrets'
   for s in database_url mounter_token "$PEER_SECRET"; do     # contenu par l'entrée standard, jamais en argument
@@ -362,6 +397,7 @@ cmd_secrets() {
       else log "ATTENTION $NODE_SECRETS non inscriptible : créer $NODE_SECRETS/$name (0600) sur le nœud média pour storage-mounter"; fi
     fi
   done
+  ensure_node_secrets || [ "$node_dir_ok" = 0 ] || log "ATTENTION fichiers de nœud de storage-mounter incomplets : relancer « secrets » une fois la pile déployée"
   log "terminé (valeurs jamais affichées ; un secret Swarm ne se relit pas : conserver la source de --from-env en lieu sûr)"
 }
 
@@ -390,9 +426,20 @@ stack_files() {   # $1 : local | prod ; puis options
   printf '%s\n' "${files[@]}"
 }
 
+cap_api_replicas() {   # local : API publiée en mode « host » (stack.local.yml) → une seule tâche api par nœud mam.app
+  # Au-delà, les tâches en trop restent « Pending » (host-mode port already in use) et le déploiement ne converge jamais.
+  local app want=${API_REPLICAS:-1}
+  app=$(docker node ls -q --filter node.label=mam.app=true 2>/dev/null | grep -c . || true)
+  if [ "${app:-0}" -ge 1 ] && [ "$want" -gt "$app" ] 2>/dev/null; then
+    log "API_REPLICAS=$want ramené à $app : en local, le port de l'API est publié sur le nœud (mode host), un réplica par nœud mam.app ($app)"
+    API_REPLICAS=$app; export API_REPLICAS
+  fi
+}
+
 cmd_deploy() {
   local env=${1:?local ou prod}; shift
   load_env "$env"
+  [ "$env" != local ] || cap_api_replicas
   MAM_CONFIG_VERSION=$(config_version); export MAM_CONFIG_VERSION
   mapfile -t files < <(stack_files "$env" "$@")
   push_workers                       # images du worker à jour (rien si déjà identiques)
@@ -495,8 +542,9 @@ cmd_reindex() {
 
 cmd_mounter() {   # service de montage PRINCIPAL, sur ce nœud (manager, nœud app : celui que l'API joint)
   images
+  ensure_node_secrets || true
   [ -r "$NODE_SECRETS/database_url" ] && [ -r "$NODE_SECRETS/mounter_token" ] \
-    || die "$NODE_SECRETS/database_url et mounter_token requis (scripts/swarm.sh secrets sur ce nœud, ou copie 0600)"
+    || die "$NODE_SECRETS/database_url et mounter_token illisibles : $(node_dir_hint), puis scripts/swarm.sh mounter (pile déployée)"
   ensure_peer_token
   local name; name=$(docker info --format '{{.Name}}')
   # Nom de nœud seulement s'il y a des workers (état par nœud) ; un seul nœud : inchangé.
@@ -542,7 +590,15 @@ cmd_verify() {
   [ $ok = 1 ] || die "vérification en échec"
 }
 
+cmd_setup_code() {   # code d'installation (/setup) : calculé dans un conteneur api de CE nœud (secret mam_secret_key)
+  local cid
+  cid=$(docker ps -q --filter "label=com.docker.swarm.service.name=${STACK}_api" --filter status=running | head -n1)
+  [ -n "$cid" ] || die "aucun conteneur ${STACK}_api sur ce nœud : lancer la commande sur un nœud mam.app (docker service ps ${STACK}_api)"
+  docker exec "$cid" python -m mam.cli setup-code
+}
+
 case "${1:-}" in
+  setup-code) cmd_setup_code ;;
   label) shift; cmd_label "$@" ;;
   unlabel) shift; cmd_unlabel "$@" ;;
   join) shift; cmd_join "$@" ;;

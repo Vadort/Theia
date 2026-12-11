@@ -8,3 +8,8 @@
 services:
   api:
     ports: [{target: 8000, published: "${MAM_HTTP_PORT:-8000}", protocol: tcp, mode: host}]
+    # Port en mode host : une tâche api par nœud (scripts/swarm.sh limite API_REPLICAS au nombre de nœuds mam.app), et
+    # « start-first » resterait bloqué (le nouveau conteneur ne peut pas prendre le port tenu par l'ancien) : stop-first.
+    deploy:
+      update_config: {order: stop-first}
+      rollback_config: {order: stop-first}
