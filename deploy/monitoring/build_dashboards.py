@@ -268,8 +268,9 @@ class Board:
 
 def by_node(expr: str) -> str:
     """Série par nœud nommée par son hôte (étiquette nodename de node_uname_info), pas par l'adresse de l'exporter :
-    en Swarm, instance = adresse interne de la tâche node-exporter (10.0.x.y:9100), illisible et changeante."""
-    return f"({expr}) * on (instance) group_left (nodename) node_uname_info"
+    en Swarm, instance = adresse interne de la tâche node-exporter (10.0.x.y:9100), illisible et changeante. Regroupé
+    par nodename : une tâche recréée (redémarrage de Docker, mise à jour) change d'adresse mais reste la même courbe."""
+    return f"max by (nodename) (({expr}) * on (instance) group_left (nodename) node_uname_info)"
 
 
 def target(expr: str, legend: str = "", ref: str = "A", instant: bool = False) -> dict:
@@ -558,7 +559,7 @@ def containers() -> dict:
              "none", desc="Événements OOM : le conteneur a atteint sa limite mémoire et a été arrêté ; augmenter la limite ou réduire la charge.",
              zero=True), 12, 7)
     b.row("Nœuds")
-    b.add(stat("Nœuds", [target('count(node_uname_info)', "nœuds")], desc="Nœuds supervisés (node-exporter).", color="none"), 4, 6)
+    b.add(stat("Nœuds", [target('count(count by (nodename) (node_uname_info))', "nœuds")], desc="Nœuds supervisés (node-exporter).", color="none"), 4, 6)
     b.add(stat("Charge (1 min / cœur)", [target('max(node_load1 / on (instance) count by (instance) (node_cpu_seconds_total{mode="idle"}))', "charge")],
                "percentunit", desc="Charge moyenne sur 1 minute rapportée au nombre de cœurs du nœud le plus chargé ; au-delà de 100 %, des "
                "processus attendent le CPU.", steps=[{"color": "green", "value": None}, {"color": "orange", "value": 0.8}, {"color": "red", "value": 1.2}]), 4, 6)
