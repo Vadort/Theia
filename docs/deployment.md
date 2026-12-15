@@ -588,6 +588,49 @@ puis `docker swarm leave --force`.
 
 Diagnostic : `scripts/swarm.sh status`, `docker service ps mam_<service> --no-trunc`, `docker service logs -f mam_<service>`.
 
+### Consulter PostgreSQL, Redis et Elasticsearch
+
+Aucun port de données n'est publié : on entre dans le conteneur du service, **sur le nœud data** (celui qui
+l'exécute : `docker service ps mam_postgres`). Fonction d'aide (bash) :
+
+```bash
+c() { docker ps -q -f label=com.docker.swarm.service.name=mam_$1 | head -1; }
+```
+
+**PostgreSQL** (connexion locale du conteneur, sans mot de passe) :
+
+```bash
+docker exec -it $(c postgres) psql -U mam -d mam             # \dt tables, \d assets structure, \q quitter
+docker exec $(c postgres) psql -U mam -d mam -c "SELECT id, title, status FROM assets ORDER BY created_at DESC LIMIT 10;"
+docker exec $(c postgres) psql -U mam -d mam -c "SELECT * FROM alembic_version;"   # version du schéma
+```
+
+**Redis** (files de tâches, états des workers et de l'ingest) :
+
+```bash
+docker exec -it $(c redis) redis-cli          # SCAN 0 MATCH mam:* COUNT 100 ; TYPE <clé> ; INFO memory ; DBSIZE
+```
+
+Lecture selon le type de la clé : `GET`, `HGETALL`, `LRANGE <clé> 0 -1`, `XRANGE <clé> - + COUNT 10` (flux),
+`SMEMBERS`. Clés utiles : `mam:worker:*` (workers actifs), `mam:ingest:*` (ingest, catalogue MXL),
+`mam:media:*` (jetons média). Préférer `SCAN` à `KEYS` sur une base chargée.
+
+**Elasticsearch** (mot de passe lu dans le secret, dans le conteneur : jamais affiché ni passé en argument sur l'hôte) :
+
+```bash
+es() { docker exec $(c elasticsearch) sh -c "curl -s -u \"elastic:\$(cat /run/secrets/es_password)\" 'localhost:9200$1'"; }
+es '/_cat/indices?v'                           # index (alias de recherche : mam-assets)
+es '/_cluster/health?pretty'
+es '/mam-assets/_search?pretty&size=3'         # quelques documents
+es '/mam-assets/_search?pretty&q=title:mire'   # recherche
+```
+
+**Précautions** : ces accès agissent directement sur la production, hors de Theia et de son journal d'audit.
+Lire d'abord ; avant toute correction (`UPDATE` / `DELETE`, `DEL` / `FLUSHALL`, suppression d'index), sauvegarder
+(`scripts/swarm.sh backup`). Index de recherche faux ou incomplet : ne pas le corriger à la main,
+`scripts/swarm.sh reindex --repair` le reconstruit depuis PostgreSQL (source de vérité). Logs de ces services :
+`docker service logs mam_postgres` (`mam_redis`, `mam_elasticsearch`) ou Grafana, tableau « Logs ».
+
 **Sécurité** : secrets Swarm (chiffrés dans le journal Raft, montés en mémoire) ; aucun port de données publié ;
 seul `ffmpeg-launcher` peut écrire sur le socket Docker (équivalent root sur l'hôte : jeton, aucun port publié,
 API restreinte) ; storage-mounter seul avec `CAP_SYS_ADMIN` (hors Swarm) ; cAdvisor, node-exporter, Alloy et
