@@ -71,3 +71,32 @@ def test_start_tells_how_to_record_from_its_domain(env):
     assert r.returncode == 0 and "sélecteur « Domaine » → « test »" in r.stdout, r.stdout
     assert "pas enregistrables" not in r.stdout
     assert "fin prévue" in r.stdout
+
+
+SWARM_FAKE = """#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+case "$*" in
+  "ps -q --filter label=com.docker.swarm.service.name=mam_ingest") echo c0ffee ;;
+  "inspect -f {{.Config.Image}} c0ffee") echo "mam-media-mxl:abc123-mxlv2" ;;
+  *"Destination \\"/mxl\\""*c0ffee) echo /dev/shm/mxl ;;
+  "image inspect mam-media-mxl:abc123-mxlv2") exit 0 ;;
+  "image inspect "*) exit 1 ;;
+  "inspect -f {{.State.Running}} "*) [ -f "$FAKE_RUNNING" ] && echo true || exit 1 ;;
+  "run -d "*) touch "$FAKE_RUNNING" ;;
+esac
+exit 0
+"""
+
+
+def test_swarm_node_uses_ingest_image_and_root_by_default(env):
+    e, tmp = env
+    (tmp / "bin" / "docker").write_text(SWARM_FAKE)
+    r = run(e, "start", "--domain", "test", "--pattern", "ball", "--duration", "120")    # ni .env, ni --root, ni image
+    assert r.returncode == 0, r.stderr
+    runline = next(line for line in (tmp / "log").read_text().splitlines() if line.startswith("run -d"))
+    assert "-v /dev/shm/mxl:/mxl" in runline and "mam-media-mxl:abc123-mxlv2 -c" in runline
+    assert "pattern=ball" in runline
+    # MAM_MXL_IMAGE l'emporte sur l'image de l'ingest
+    (tmp / "log").unlink()
+    r = run({**e, "MAM_MXL_IMAGE": "autre:1"}, "start", "--domain", "test")
+    assert r.returncode != 0 and "image autre:1 absente" in r.stderr

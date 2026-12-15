@@ -17,11 +17,14 @@
 # direct et enregistrables depuis la page MXL (sélecteur « Domaine », puis « Démarrer l'enregistrement »). Après --duration, les flux passent « arrêtés ».
 #
 # La racine est MXL_DOMAIN (.env) ou --root CHEMIN. Le conteneur écrit en root (la racine appartient à root).
+# Swarm (pas de .env sur le worker) : lancé sur le nœud de l'ingest, le script reprend l'image et la racine MXL du
+# conteneur mam_ingest en cours (ex. mam-media-mxl:<tag>, /dev/shm/mxl) ; à défaut, image Compose mam-ingest-mxl,
+# puis la plus récente mam-media-mxl du nœud. MAM_MXL_IMAGE et --root l'emportent toujours.
 # Il n'est jamais lancé par l'installation ; il écrit dans le domaine réel : ne pas l'utiliser en exploitation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NAME_C=mam-mxl-test-source
-IMAGE=${MAM_MXL_IMAGE:-mam-ingest-mxl}
+IMAGE=${MAM_MXL_IMAGE:-}
 die() { printf 'erreur : %s\n' "$*" >&2; exit 1; }
 env_get() { [ -f .env ] && grep -E "^$1=" .env | tail -n1 | cut -d= -f2- || true; }
 uuid_of() {   # identifiant stable (forme UUID v5) à partir d'un texte
@@ -62,8 +65,23 @@ case "$CMD" in
     else echo "aucune source MXL de test en cours"; fi
     exit 0 ;;
   start) ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
+
+# Swarm : image et racine de l'ingest MXL de ce nœud (service mam_ingest), sans .env ni option à retenir.
+INGEST_C=$(docker ps -q --filter label=com.docker.swarm.service.name=mam_ingest 2>/dev/null | head -n1 || true)
+if [ -n "$INGEST_C" ]; then
+  [ -n "$IMAGE" ] || IMAGE=$(docker inspect -f '{{.Config.Image}}' "$INGEST_C" 2>/dev/null | sed 's/@sha256:.*//' || true)
+  [ -n "$ROOT" ] || ROOT=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/mxl"}}{{.Source}}{{end}}{{end}}' \
+    "$INGEST_C" 2>/dev/null || true)
+fi
+if [ -z "$IMAGE" ]; then
+  if docker image inspect mam-ingest-mxl >/dev/null 2>&1; then IMAGE=mam-ingest-mxl     # Compose
+  else IMAGE=$(docker image ls mam-media-mxl --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+         | grep -v ':<none>$' | grep -v ':latest$' | head -n1 || true)              # Swarm, ingest absent : plus récente
+  fi
+  IMAGE=${IMAGE:-mam-ingest-mxl}
+fi
 
 [ -n "$ROOT" ] || die "racine MXL inconnue : MXL_DOMAIN absent de .env (MXL activé ?) ; ou --root CHEMIN"
 [[ "$ROOT" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] || die "racine invalide : $ROOT"
@@ -76,7 +94,8 @@ W=${BASH_REMATCH[1]}; H=${BASH_REMATCH[2]}
 case "$PATTERN" in smpte|ball) ;; *) die "--pattern : smpte ou ball" ;; esac
 [[ "$DURATION" =~ ^[0-9]{1,6}$ ]] || die "--duration : secondes (0 : sans limite)"
 [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]] || die "--name : lettres sans accent, chiffres, _ - (32 au plus)"
-docker image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE absente : activer MXL (scripts/install.sh) pour la construire"
+docker image inspect "$IMAGE" >/dev/null 2>&1 \
+  || die "image $IMAGE absente : activer MXL (scripts/install.sh), ou MAM_MXL_IMAGE=mam-media-mxl:<tag> en Swarm"
 [ "$(docker inspect -f '{{.State.Running}}' "$NAME_C" 2>/dev/null)" = true ] && die "une source de test tourne déjà : $0 stop"
 docker rm -f "$NAME_C" >/dev/null 2>&1 || true
 
@@ -97,7 +116,7 @@ docker run -d --name "$NAME_C" --user 0 --restart no --cpus "${MXL_TEST_CPUS:-1}
 sleep 3
 [ "$(docker inspect -f '{{.State.Running}}' "$NAME_C" 2>/dev/null)" = true ] \
   || { docker logs --tail 20 "$NAME_C" >&2 || true; docker rm -f "$NAME_C" >/dev/null 2>&1; die "le générateur s'est arrêté (journal ci-dessus)"; }
-echo "source MXL de test démarrée : $INFO"
+echo "source MXL de test démarrée : $INFO (image $IMAGE, racine $ROOT)"
 echo "durée : $([ "$DURATION" -gt 0 ] && echo "${DURATION} s (fin prévue : $END ; les flux deviennent alors « arrêtés »)" || echo "jusqu'à « $0 stop »")"
 echo "page MXL : sélecteur « Domaine » → « ${SUB:-racine} », puis choisir le flux vidéo et « Démarrer l'enregistrement »"
 echo "arrêt : $0 stop"
