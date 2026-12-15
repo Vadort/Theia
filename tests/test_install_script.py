@@ -15,7 +15,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 REAL_DOCKER = shutil.which("docker")
-FILES = ["scripts/install.sh", "scripts/swarm.sh", "docker-compose.yml", "docker-compose.logs.yml",
+FILES = ["scripts/install.sh", "scripts/swarm.sh", "scripts/lib/diagnose.sh", "docker-compose.yml", "docker-compose.logs.yml",
          "docker-compose.monitoring.yml", "docker-compose.mxl.yml", ".env.example", "Dockerfile"]
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash

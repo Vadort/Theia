@@ -446,6 +446,11 @@ scripts/swarm.sh deploy prod                        # les services concernés re
 docker secret rm mam_launcher_token                 # une fois plus aucun service ne l'utilise
 ```
 
+**Secrets supprimés puis recréés, volumes conservés** : `scripts/swarm.sh secrets` génère de **nouvelles** valeurs,
+que PostgreSQL ne connaît pas (son mot de passe est celui de la création de `mam_pgdata`). Les recréer avec
+`--from-env` à partir de l'ancien `.env`, ou aligner la base : `scripts/pg-password.sh` (nœud data), puis
+`scripts/swarm.sh setup` pour les comptes de supervision.
+
 Pour un mot de passe de base (PostgreSQL, Elasticsearch, MinIO), changer **d'abord** le mot de passe dans le
 service (`ALTER ROLE mam PASSWORD …`, API de sécurité Elasticsearch, `mc admin`), puis faire tourner le secret
 (et `mam_database_url`, et `/etc/mam/secrets/database_url` du manager, puis `scripts/swarm.sh worker-mounter` pour
@@ -563,7 +568,9 @@ puis `docker swarm leave --force`.
 |---|---|---|
 | tâche `Pending`, « no suitable node » | étiquette `mam.data` / `mam.app` / `mam.media` / `mam.ingest` absente | `scripts/swarm.sh label …` ; `scripts/swarm.sh status` |
 | tâche rejetée « bind source path does not exist » | dossier des montages absent sur le nœud | `scripts/swarm.sh deploy …` (le crée sur chaque nœud) |
-| `deploy` affiche « démarrage : N service(s) en attente » puis « déploiement incomplet » | un service ne démarre pas dans le délai (`MAM_DEPLOY_TIMEOUT`, 900 s) ; son erreur est affichée | `docker service ps NOM --no-trunc`, `docker service logs NOM` ; un service global sans nœud éligible (`transcoder-extra` avec un seul worker, `0/0`) n'est jamais attendu |
+| `deploy` affiche « démarrage : N service(s) en attente » puis « déploiement incomplet » | un service ne démarre pas dans le délai (`MAM_DEPLOY_TIMEOUT`, 900 s) ; son erreur, un extrait de ses logs, la **cause probable** et le **remède** sont affichés | suivre le remède ; sinon `docker service ps NOM --no-trunc`, `docker service logs NOM`. Un service global sans nœud éligible (`transcoder-extra` avec un seul worker, `0/0`) n'est jamais attendu |
+| `deploy` s'arrête avant le délai : « NOM échoue en boucle (3 tâches en échec depuis le déploiement) » | plantage en boucle pour une cause reconnue (mot de passe de la base, image absente, instruction CPU…) : inutile d'attendre 15 min | cause et remède affichés ; `scripts/swarm.sh status` refait le même diagnostic à tout moment |
+| api, ingest, search-sync en échec : « password authentication failed for user "mam" » | secrets régénérés (`scripts/swarm.sh secrets` après leur suppression) alors que le volume `mam_pgdata` garde le mot de passe de sa création | `scripts/pg-password.sh` sur le nœud data (aligne la base sur le secret actuel), puis `docker service update --force mam_api mam_ingest mam_search-sync` et `scripts/swarm.sh setup` ; ou remettre les secrets d'origine (`secrets --from-env`) |
 | `ffmpeg-launcher` en échec, « Permission denied » sur le socket Docker | groupe `docker` de numéro différent entre manager et worker | relancer `scripts/install.sh --swarm --worker …` (lit le groupe sur les workers) ou `DOCKER_GID=<stat -c %g /var/run/docker.sock du worker>` dans `local.override.env`, puis `deploy` |
 | worker : « ne joint pas IP:2377/tcp » à l'installation | pare-feu entre les nœuds | ouvrir 2377/tcp, 7946/tcp+udp, 4789/udp entre les nœuds |
 | stockage « worker : erreur — principal injoignable » ou « MOUNTER_PEER_TOKEN refusé » | storage-mounter du manager arrêté, ou jeton différent | `sudo -E scripts/swarm.sh mounter`, puis `sudo -E scripts/swarm.sh worker-mounter USER@HÔTE` (recopie le jeton) |

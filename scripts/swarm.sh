@@ -36,6 +36,8 @@ SWARM_DIR=deploy/swarm
 NODE_SECRETS=${MAM_NODE_SECRETS:-/etc/mam/secrets}
 log() { printf '%s swarm %s\n' "$(date -u +%FT%TZ)" "$*"; }
 die() { log "ERREUR $*" >&2; exit 1; }
+# shellcheck source=lib/diagnose.sh
+. scripts/lib/diagnose.sh
 
 # Secrets : nom Swarm → variable d'un .env Compose (reprise lors d'une migration depuis Compose)
 SECRETS=(postgres_password:POSTGRES_PASSWORD database_url:DATABASE_URL s3_access_key:S3_ACCESS_KEY
@@ -454,9 +456,34 @@ cmd_deploy() {
   log "déploiement $env (images $MAM_TAG, configs $MAM_CONFIG_VERSION)"
   # Sans --detach=false : Docker attendrait sans fin (« waiting for new tasks ») un service global sans nœud éligible,
   # tel transcoder-extra avec un seul worker media. L'attente est faite ici, service par service, avec un délai.
+  FAILED_BEFORE=$(failed_tasks | tr '\n' ' ')   # échecs antérieurs : ignorés par la détection d'échec en boucle
   docker stack deploy --with-registry-auth --prune --detach=true "${files[@]}" "$STACK"
   wait_converged || die "déploiement incomplet : services ci-dessus (docker service ps NOM --no-trunc ; scripts/swarm.sh status)"
   log "OK pile déployée : scripts/swarm.sh status"
+}
+
+failed_tasks() {   # identifiants des tâches de la pile terminées en échec (historique Swarm)
+  docker stack ps "$STACK" --filter desired-state=shutdown --format '{{.ID}} {{.CurrentState}}' 2>/dev/null \
+    | awk '$2 == "Failed" || $2 == "Rejected" {print $1}' || true
+}
+
+service_diagnosis() {   # service_diagnosis SERVICE : dernière erreur de tâche, extrait des logs, cause probable, remède
+  local s=$1 err logs d task
+  # Dernière tâche en échec (ou en attente) : son erreur Swarm et ses propres logs, plus parlants que ceux du service
+  # entier quand une autre réplique tourne.
+  read -r task err < <(docker service ps "$s" --no-trunc --format '{{.ID}} {{.CurrentState}} : {{.Error}}' 2>/dev/null \
+        | awk '$2 ~ /^(Failed|Rejected|Pending)$/' | head -n1) || true
+  logs=$( { [ -z "${task:-}" ] || docker service logs --tail 80 --raw "$task" 2>&1; } || true)
+  [ -n "$logs" ] || logs=$(docker service logs --tail 80 --no-task-ids --raw "$s" 2>&1 || true)
+  log "  $s${err:+ — $err}"
+  local line; while IFS= read -r line; do [ -n "$line" ] && log "    | $line"; done < <(diagnose_excerpt <<<"$logs")
+  if d=$(printf '%s\n%s\n' "$err" "$logs" | diagnose_cause swarm); then
+    log "    cause probable : $(sed -n 1p <<<"$d")"
+    log "    remède : $(sed -n 2p <<<"$d")"
+    return 0
+  fi
+  log "    cause non reconnue : docker service logs $s ; docker service ps $s --no-trunc"
+  return 1
 }
 
 pending_services() {   # « NOM ACTUEL/VOULU » des services pas encore à leur nombre de tâches (global sans nœud : 0/0)
@@ -465,16 +492,29 @@ pending_services() {   # « NOM ACTUEL/VOULU » des services pas encore à leur 
 }
 
 wait_converged() {   # attend que tous les services tournent ; MAM_DEPLOY_TIMEOUT secondes au plus (défaut 900)
-  local timeout=${MAM_DEPLOY_TIMEOUT:-900} start=$SECONDS pending s
+  # Un service qui échoue en boucle (MAM_DEPLOY_MAX_FAILURES nouvelles tâches en échec, défaut 3) pour une cause
+  # reconnue (mot de passe de la base, image absente…) arrête l'attente tout de suite, avec la cause et le remède.
+  local timeout=${MAM_DEPLOY_TIMEOUT:-900} start=$SECONDS pending s n before=" ${FAILED_BEFORE:-} "
+  local max=${MAM_DEPLOY_MAX_FAILURES:-3}
   sleep "${MAM_DEPLOY_POLL:-10}"
   while pending=$(pending_services); [ -n "$pending" ]; do
     if (( SECONDS - start >= timeout )); then
       log "services non démarrés après ${timeout} s :"
-      while read -r s _; do
-        log "  $s : $(docker service ps "$s" --no-trunc --format '{{.CurrentState}} {{.Error}}' 2>/dev/null | head -n1)"
-      done <<<"$pending"
+      while read -r s _; do service_diagnosis "$s" || true; done <<<"$pending"
       return 1
     fi
+    while read -r s _; do
+      n=0; local id
+      for id in $(docker service ps "$s" --filter desired-state=shutdown --format '{{.ID}} {{.CurrentState}}' 2>/dev/null \
+                  | awk '$2 == "Failed" || $2 == "Rejected" {print $1}'); do
+        [[ "$before" == *" $id "* ]] || n=$((n + 1))
+      done
+      if [ "$n" -ge "$max" ]; then
+        log "$s échoue en boucle ($n tâches en échec depuis le déploiement) :"
+        if service_diagnosis "$s"; then return 1; fi
+        before+=" $(failed_tasks | tr '\n' ' ') "      # cause inconnue : affichée une fois, l'attente continue
+      fi
+    done <<<"$pending"
     log "démarrage : $(wc -l <<<"$pending") service(s) en attente ($(awk '{printf "%s%s", (NR>1?", ":""), $1}' <<<"$pending"))"
     sleep "${MAM_DEPLOY_POLL:-10}"
   done
@@ -564,6 +604,11 @@ cmd_status() {
   local bad
   bad=$(docker stack ps "$STACK" --filter desired-state=running --format '{{.Name}} {{.CurrentState}} {{.Error}}' | grep -v ' Running' || true)
   [ -z "$bad" ] || { echo; echo "Tâches non démarrées :"; echo "$bad"; }
+  local pending; pending=$(pending_services)
+  if [ -n "$pending" ]; then
+    echo; echo "Diagnostic des services incomplets :"
+    while read -r s _; do service_diagnosis "$s" || true; done <<<"$pending"
+  fi
 }
 
 cmd_verify() {

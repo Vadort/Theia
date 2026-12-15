@@ -28,6 +28,8 @@ def repo(tmp_path):
     root = tmp_path / "mam"
     (root / "scripts").mkdir(parents=True)
     shutil.copy2(REPO / "scripts/swarm.sh", root / "scripts/swarm.sh")
+    (root / "scripts/lib").mkdir()
+    shutil.copy2(REPO / "scripts/lib/diagnose.sh", root / "scripts/lib/diagnose.sh")
     (root / "deploy/swarm").mkdir(parents=True)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

@@ -842,6 +842,8 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
 | stockage non proposé comme cible d'ingest | stockage `ply`, en lecture seule, ou droits ≠ `rw` | « Droits constatés » sur la carte ; droits de l'UID 10001 sur le partage |
 | Send to refusé « Niveaux vidéo (EBU R 103) » | image hors gamut (politique : refus) | voir le **Rapport** ; « Envoyer quand même (format pivot) » si la chaîne l'accepte |
 | Send to « droits d'écriture refusés » | stockage `ply` monté en lecture seule, ou partage | monter en écriture ; vérifier les droits constatés |
+| « l'api ne devient pas saine » ou « api redémarre en boucle » à l'installation | affichées par le script : extrait des logs, **cause probable** et **remède** (mot de passe de la base, base ou Redis injoignable, migration, mémoire, port, image…) | suivre le remède affiché ; sinon `docker compose logs api` |
+| api en échec : « password authentication failed for user "mam" » | mot de passe du `.env` différent de celui de la base (fixé à la création du volume `pgdata`) | `scripts/pg-password.sh` (aligne la base sur `DATABASE_URL`), puis `docker compose up -d` ; ou remettre l'ancien `.env` |
 | port 8000 déjà utilisé | autre service sur l'hôte | `scripts/install.sh --api-port 8080` |
 | interface injoignable depuis le réseau | pare-feu, ou `MAM_API_BIND=127.0.0.1` | ouvrir le port TCP au réseau local ; vérifier l'override |
 | Annuaire : « MAM_SECRET_KEY absente » | variable absente de `.env` (installation ancienne non mise à jour) | `scripts/install.sh` (l'ajoute), ou l'ajouter (`openssl rand -hex 24`) puis `docker compose up -d --no-deps api indexer` |

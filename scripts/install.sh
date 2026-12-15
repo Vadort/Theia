@@ -118,6 +118,8 @@ warn() { printf '  \033[33mATTENTION\033[0m %s\n' "$*"; WARNINGS+=("$*"); }
 die()  { printf '\n\033[31mERREUR\033[0m %s\n' "$*" >&2; exit 1; }
 WARNINGS=()
 MANUAL=()
+# shellcheck source=lib/diagnose.sh
+. scripts/lib/diagnose.sh   # cause probable et remède d'un service qui ne démarre pas (logs)
 
 # --- Options -----------------------------------------------------------------------------------------------
 API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FFMPEG_CPUS_OPT= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
@@ -1079,7 +1081,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   if [ "$START" = 0 ]; then printf '\nConfiguration Swarm prête (--no-start) : scripts/swarm.sh deploy local\n'; exit 0; fi
   local args=(); [ "$WITH_LOGS" = 0 ] && args+=(--no-logs); [ "$WITH_MON" = 0 ] && args+=(--no-monitoring)
   step "Déploiement de la pile « mam »"
-  "$sw" deploy local "${args[@]}" || die "déploiement en échec : scripts/swarm.sh status"
+  "$sw" deploy local "${args[@]}" || die "déploiement en échec (cause et remède ci-dessus ; état : scripts/swarm.sh status)"
   [ "$GF_SWARM_APPLY" = 0 ] || gf_swarm_apply "$gf_user"
   "$sw" mounter || warn "montage SMB/NFS non démarré : sudo -E scripts/swarm.sh secrets, puis sudo -E scripts/swarm.sh mounter."
   local w
@@ -1412,25 +1414,42 @@ fi
 
 # =========================================================================================================
 step "Démarrage (migrations de la base appliquées par l'api)"
-wait_healthy() {  # wait_healthy SERVICE SECONDES
-  local s=$1 t=$2 i st
+compose_diagnosis() {  # compose_diagnosis SERVICE : extrait des logs, cause probable et remède (code 1 : inconnue)
+  local s=$1 logs d line
+  logs=$(docker compose logs --tail 80 --no-log-prefix "$s" 2>&1 || true)
+  while IFS= read -r line; do [ -n "$line" ] && printf '        | %s\n' "$line"; done < <(diagnose_excerpt <<<"$logs")
+  if d=$(diagnose_cause compose <<<"$logs"); then
+    printf '  cause probable : %s\n  remède : %s\n' "$(sed -n 1p <<<"$d")" "$(sed -n 2p <<<"$d")"
+    return 0
+  fi
+  printf '  cause non reconnue : docker compose logs %s\n' "$s"; return 1
+}
+wait_healthy() {  # wait_healthy SERVICE SECONDES ; 2 : redémarre en boucle pour une cause reconnue (affichée)
+  local s=$1 t=$2 i st c reported=0
   for ((i = 0; i < t; i += 3)); do
-    st=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' \
-         "$(docker compose ps -q "$s" 2>/dev/null | head -n1)" 2>/dev/null || echo absent)
+    c=$(docker compose ps -q "$s" 2>/dev/null | head -n1)
+    st=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$c" 2>/dev/null || echo absent)
     [ "$st" = healthy ] && return 0
+    # Plantage en boucle (3 redémarrages) : inutile d'attendre la fin du délai si la cause est reconnue.
+    if [ $reported = 0 ] && [ "$(docker inspect -f '{{.RestartCount}}' "$c" 2>/dev/null || echo 0)" -ge 3 ]; then
+      printf '\n  %s redémarre en boucle :\n' "$s"
+      compose_diagnosis "$s" && return 2
+      reported=1
+    fi
     sleep 3
   done
+  [ $reported = 1 ] || { printf '\n  %s pas sain après %s s :\n' "$s" "$t"; compose_diagnosis "$s" || true; }
   return 1
 }
 if [ "$WITH_MON" = 1 ]; then
-  docker compose up -d postgres >/dev/null; wait_healthy postgres 120 || die "PostgreSQL ne devient pas sain."
+  docker compose up -d postgres >/dev/null; wait_healthy postgres 120 || die "PostgreSQL ne devient pas sain (cause et remède ci-dessus)."
   docker compose --profile setup run --rm observability-setup >/dev/null \
     && ok "supervision : comptes de lecture Elasticsearch / PostgreSQL" || die "observability-setup a échoué (docker compose --profile setup run --rm observability-setup)."
 fi
 # --remove-orphans : retire les conteneurs de services qui ne font plus partie de la pile (ex. Kibana et Filebeat,
 # remplacés par Loki et Alloy) ; leurs volumes et données sont conservés.
 docker compose up -d --quiet-pull --remove-orphans || die "démarrage incomplet (docker compose ps ; docker compose logs)." 
-wait_healthy api 300 || die "l'api ne devient pas saine : docker compose logs api (migrations, base, MinIO)."
+wait_healthy api 300 || die "l'api ne devient pas saine (cause et remède ci-dessus ; docker compose logs api)."
 ok "api saine"
 for s in storage-mounter ffmpeg-launcher; do wait_healthy "$s" 180 && ok "$s sain" || warn "$s pas encore sain (docker compose logs $s)."; done
 gf_api() {  # gf_api UTILISATEUR MOT_DE_PASSE MÉTHODE CHEMIN [JSON] : appel de l'API de Grafana DANS son conteneur ;
