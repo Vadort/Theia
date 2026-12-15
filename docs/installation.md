@@ -115,7 +115,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
 | `--ffmpeg-max N` | `4` (`12` avec plusieurs `--worker`) | conteneurs FFmpeg simultanés, 1 à 12 (`FFMPEG_MAX_CONTAINERS`) ; en Swarm, pour tout le cluster |
-| `--profile NOM` | — | réglages de capacité : `standard` (défauts ci-dessous) ou `station` (poste puissant, ex. 12 cœurs / 32 Go ou plus : API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g, MinIO 2g, API 2g) ; chaque option explicite l'emporte |
+| `--profile NOM` | — | réglages de capacité : `standard` (défauts ci-dessous) ou `station` (poste puissant, ex. 12 cœurs / 16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g, MinIO 1g, API 2g) ; chaque option explicite l'emporte |
 | `--api-workers N` | `2` | processus de l'API, 1 à 16 (`API_WORKERS`) ; sans `--api-memory`, limite mémoire de l'API = 512 Mo par processus (1 Go au moins) |
 | `--api-memory TAILLE` | `1g` | limite mémoire de l'API (`API_MEMORY`), ex. `2g` |
 | `--es-heap TAILLE` | `512m` | tas Java d'Elasticsearch (`ES_JAVA_OPTS`), ex. `4g` (31 Go au plus) ; limite du conteneur : max(2 × tas, tas + 1,5 Go) (`ES_MEMORY`) |
@@ -170,14 +170,15 @@ Le script écrit lui-même les réglages : **aucune édition à la main** de `.e
   (`deploy/swarm/local.override.env`), lus après `deploy/swarm/local.env` et donc prioritaires. En Swarm, une
   relance sans option conserve toutes les valeurs de capacité précédentes (processus et mémoire de l'API, réplicas,
   FFmpeg, Elasticsearch, PostgreSQL, MinIO, ressources par service) ; une valeur invalide dans ce fichier est
-  ignorée, jamais recopiée. Exemple, manager d'un cluster à deux machines de 12 cœurs / 48 Go :
+  ignorée, jamais recopiée. Exemple, manager d'un cluster à deux machines de 12 cœurs / 16 Go (limites cumulées
+  sur le manager ≈ 12 Go, le reste pour Grafana, les exporters et le système) :
 
 ```bash
 scripts/install.sh --swarm --worker mam@IP_DU_WORKER \
-  --api-workers 6 --api-memory 3584m --pg-memory 4g --es-heap 2g --minio-memory 2g \
-  --ffmpeg-max 8 --ffmpeg-cpus 1 --ffmpeg-memory 2g \
-  --ingest-cpus 3 --ingest-memory 2g --indexer-cpus 1 --indexer-memory 512m \
-  --transcoder-cpus 1 --transcoder-memory 1g --prometheus-memory 1g --loki-memory 1g
+  --api-workers 4 --api-memory 2g --pg-memory 1g --es-heap 1g --minio-memory 1g \
+  --ffmpeg-max 6 --ffmpeg-cpus 2 --ffmpeg-memory 768m \
+  --ingest-cpus 2 --ingest-memory 1g --indexer-cpus 1 --indexer-memory 512m \
+  --transcoder-cpus 1 --transcoder-memory 768m --prometheus-memory 768m --loki-memory 512m
 ```
 - **Par option**, pour une exécution automatisée : `--logs-retention`, `--audit-retention`, `--jobs-retention`,
   `--metrics-retention`, `--proxy-height`, et `--set CLÉ=VALEUR` pour toute autre variable non secrète de
@@ -543,9 +544,9 @@ Détails : [« Surveillance (watch folder) »](ingest.md#surveillance-watch-fold
   distinct du format des proxys.
 - **GPU NVIDIA** : le script d'installation configure `nvidia-container-toolkit` si le pilote fonctionne (voir
   §3). La détection est faite à chaque job ; le mode utilisé est affiché dans le job.
-- **Poste puissant** (ex. HP Z800, 12 cœurs, 48 Go, Quadro P4000) : `scripts/install.sh --profile station`
-  (API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g, MinIO 2g), à ajuster par option
-  (ex. `--profile station --ffmpeg-max 8`). Le script compare la somme des limites à la mémoire de la machine et
+- **Poste puissant** (ex. HP Z800, 12 cœurs, 16 Go, Quadro P4000) : `scripts/install.sh --profile station`
+  (API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g, MinIO 1g ; limites cumulées ≈ 12,6 Go),
+  à ajuster par option (ex. `--profile station --ffmpeg-max 6` si la mémoire le permet). Le script compare la somme des limites à la mémoire de la machine et
   prévient en cas de dépassement. Valider ensuite avec le test de charge (`scripts/loadtest/`).
 - **Plus de débit** : augmenter `FFMPEG_MAX_CONTAINERS` (≤ 12) et `FFMPEG_CONTAINER_CPUS`, dans la limite du
   serveur. `docker compose up -d --scale transcoder=N` ne dépasse jamais la limite globale.

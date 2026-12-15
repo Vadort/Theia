@@ -14,8 +14,8 @@
 #   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 12 (défaut 4 ; 12 avec plusieurs --worker),
 #                            pour tout le cluster en Swarm
 #   --profile NOM            réglages de capacité : standard (défauts) ou station (poste puissant, ex. 12 cœurs et
-#                            32 Go ou plus : API 4 processus, 6 conteneurs FFmpeg, Elasticsearch 4g, PostgreSQL 4g,
-#                            MinIO 2g, API 2g). Les options ci-dessous l'emportent sur le profil.
+#                            16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g,
+#                            MinIO 1g, API 2g). Les options ci-dessous l'emportent sur le profil.
 #   --api-workers N          processus de l'API, 1 à 16 (défaut 2)
 #   --api-memory TAILLE      limite mémoire de l'API, ex. 2g (défaut : 1g, ou 512m par processus si plus)
 #   --es-heap TAILLE         mémoire (tas Java) d'Elasticsearch, ex. 4g (défaut 512m) ; limite du conteneur : le double
@@ -230,7 +230,7 @@ fi
 case "$PROFILE" in
   "") ;;
   standard) : "${FFMPEG_MAX:=4}" "${API_WORKERS_OPT:=2}" "${API_MEMORY_OPT:=1g}" "${ES_HEAP_OPT:=512m}" "${PG_MEMORY_OPT:=512m}" "${MINIO_MEMORY_OPT:=768m}" ;;
-  station)  : "${FFMPEG_MAX:=6}" "${API_WORKERS_OPT:=4}" "${API_MEMORY_OPT:=2g}" "${ES_HEAP_OPT:=4g}" "${PG_MEMORY_OPT:=4g}" "${MINIO_MEMORY_OPT:=2g}" ;;
+  station)  : "${FFMPEG_MAX:=5}" "${API_WORKERS_OPT:=4}" "${API_MEMORY_OPT:=2g}" "${ES_HEAP_OPT:=1g}" "${PG_MEMORY_OPT:=1g}" "${MINIO_MEMORY_OPT:=1g}" ;;
   *) die "--profile : standard ou station" ;;
 esac
 # Tailles mémoire : nombre suivi de m ou g ; converties en Mo pour les contrôles.

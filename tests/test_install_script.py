@@ -737,9 +737,9 @@ def test_station_profile_and_explicit_options_win(repo, tmp_path):
     r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--profile", "station", "--minio-memory", "3g")
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(root)
-    assert (env["API_WORKERS"], env["API_MEMORY"], env["FFMPEG_MAX_CONTAINERS"]) == ("4", "2g", "6")
-    assert env["ES_JAVA_OPTS"] == "-Xms4096m -Xmx4096m" and env["ES_MEMORY"] == "8192m"
-    assert (env["POSTGRES_MEMORY"], env["POSTGRES_SHARED_BUFFERS"], env["POSTGRES_EFFECTIVE_CACHE_SIZE"]) == ("4096m", "1024MB", "3072MB")
+    assert (env["API_WORKERS"], env["API_MEMORY"], env["FFMPEG_MAX_CONTAINERS"]) == ("4", "2g", "5")
+    assert env["ES_JAVA_OPTS"] == "-Xms1024m -Xmx1024m" and env["ES_MEMORY"] == "2560m"
+    assert (env["POSTGRES_MEMORY"], env["POSTGRES_SHARED_BUFFERS"], env["POSTGRES_EFFECTIVE_CACHE_SIZE"]) == ("1024m", "256MB", "768MB")
     assert env["MINIO_MEMORY"] == "3g"                                   # l'option l'emporte sur le profil
     # nouvelle exécution sans option : réglages conservés
     assert run(repo, "--no-start").returncode == 0
@@ -957,8 +957,8 @@ def test_swarm_install_with_replicas_and_capacity(repo, tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     ov = dict(l.split("=", 1) for l in (root / "deploy/swarm/local.override.env").read_text().splitlines() if "=" in l and not l.startswith("#"))
     assert (ov["API_REPLICAS"], ov["INDEXER_REPLICAS"], ov["TRANSCODER_REPLICAS"]) == ("3", "2", "2")
-    assert (ov["API_WORKERS"], ov["API_MEMORY"], ov["FFMPEG_MAX_CONTAINERS"], ov["MAM_HTTP_PORT"]) == ("4", "2g", "6", "8080")
-    assert ov["ES_JAVA_OPTS"] == '"-Xms4096m -Xmx4096m"' and ov["POSTGRES_SHARED_BUFFERS"] == "1024MB"
+    assert (ov["API_WORKERS"], ov["API_MEMORY"], ov["FFMPEG_MAX_CONTAINERS"], ov["MAM_HTTP_PORT"]) == ("4", "2g", "5", "8080")
+    assert ov["ES_JAVA_OPTS"] == '"-Xms1024m -Xmx1024m"' and ov["POSTGRES_SHARED_BUFFERS"] == "256MB"
     assert (root / "deploy/swarm/mam.env").exists()
     calls = log.read_text()
     assert "node update --label-add mam.data=true node1" in calls and "node update --label-add mam.media=true node1" in calls
@@ -970,7 +970,7 @@ def test_swarm_install_with_replicas_and_capacity(repo, tmp_path):
     out = subprocess.run(["bash", "-c", "source <(sed -n '/^load_env()/,/^}/p' scripts/swarm.sh); images() { :; }; "
                           "die() { echo \"$*\"; exit 1; }; SWARM_DIR=deploy/swarm; load_env local; echo $API_REPLICAS $FFMPEG_MAX_CONTAINERS"],
                          cwd=root, capture_output=True, text=True)
-    assert out.stdout.strip() == "3 6", out.stdout + out.stderr
+    assert out.stdout.strip() == "3 5", out.stdout + out.stderr
 
 
 def test_swarm_install_asks_grafana_admin_first_time(repo, tmp_path):
