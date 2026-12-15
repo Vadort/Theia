@@ -1,7 +1,10 @@
 # Port de Grafana en environnement local (avec stack.monitoring.yml) : métriques, logs (Loki) et traces.
+# Mode host (comme l'API) : port ouvert sur le nœud qui exécute Grafana (nœud data, contrainte de stack.monitoring.yml),
+# sans le maillage de routage « ingress », qui ne laissait passer que localhost sur certains hôtes (pare-feu firewalld).
+# Adresse : http://IP_DU_NŒUD_DATA:GRAFANA_PORT.
 services:
   grafana:
-    ports: [{target: 3000, published: "${GRAFANA_PORT:-3000}", protocol: tcp, mode: ingress}]
+    ports: [{target: 3000, published: "${GRAFANA_PORT:-3000}", protocol: tcp, mode: host}]
   api:   # Paramètres → Outils : lien vers Grafana (port sur l'hôte de l'interface, ou adresse publique si renseignée)
     environment:
       GRAFANA_PORT: "${GRAFANA_PORT:-3000}"

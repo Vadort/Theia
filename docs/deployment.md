@@ -65,7 +65,7 @@ flux, et peuvent être saturés sans effet sur l'interface. Plusieurs workers : 
 | search-sync | `mam-runtime` | `mam.app` | — | — | 1 |
 | storage-mounter | `mam-mounter` | **chaque nœud app et media**, **Compose** | montages (rshared) | — | 1 par nœud |
 | loki, alloy | grafana/loki 3.5.5, grafana/alloy v1.10.2 | `MAM_LOKI_NODE` / global | `lokidata`, `alloydata` | aucun (consultés dans Grafana) | 1 / global |
-| prometheus, alertmanager, grafana | officielles | `mam.data` | locaux | Grafana : local `:3000` ; prod Traefik | 1 |
+| prometheus, alertmanager, grafana | officielles | `mam.data` | locaux | Grafana : local `:3000` en mode host (nœud data) ; prod Traefik | 1 |
 | jaeger, exporters | officielles | libre | — | aucune | 1 |
 | cadvisor, node-exporter | officielles | global | lecture seule de l'hôte | aucune | global |
 | traefik (prod) | `traefik:v3.5.4` | manager | socket (ro) | 80/443, mode host | 1 |
@@ -379,8 +379,8 @@ administrateur** (page de configuration initiale, ouverte tant qu'aucun administ
 | | Local (`stack.local*.yml`) | Production (`stack.prod*.yml`) |
 |---|---|---|
 | Theia | `http://IP:8000` (nœud(s) `mam.app` ; mode host) | `https://MAM_HOST` |
-| Grafana (compte `GRAFANA_ADMIN_USER`, défaut `admin` ; secret `mam_grafana_admin_password`) | `http://IP:3000` | `https://GRAFANA_HOST` |
-| Logs (Grafana, tableau de bord « Theia — Logs ») | `http://IP:3000/d/mam-logs` | `https://GRAFANA_HOST/d/mam-logs` |
+| Grafana (compte `GRAFANA_ADMIN_USER`, défaut `admin` ; secret `mam_grafana_admin_password`) | `http://IP_DU_NŒUD_DATA:3000` (mode host : port ouvert sur ce nœud seulement) | `https://GRAFANA_HOST` |
+| Logs (Grafana, tableau de bord « Theia — Logs ») | `http://IP_DU_NŒUD_DATA:3000/d/mam-logs` | `https://GRAFANA_HOST/d/mam-logs` |
 | Ingest SRT | `srt://IP_NŒUD_INGEST:9000…9003` (UDP, mode host ; le premier worker) | idem |
 
 Aucun tunnel ni port-forward. L'ouverture de ces ports au réseau, et a fortiori à Internet, est une décision

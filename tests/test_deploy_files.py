@@ -81,8 +81,11 @@ def test_local_volumes_are_pinned_and_stateful_services_never_overlap():
         if svc in STATEFUL:
             assert deploy["update_config"]["order"] == "stop-first", svc
     services = merged_services()
-    for svc in ("api", "indexer", "search-sync", "transcoder"):
+    for svc in ("indexer", "search-sync", "transcoder"):
         assert services[svc]["deploy"]["update_config"]["order"] == "start-first", svc
+    # API : sans coupure en commun ; en local, port publié en mode host (un seul conteneur peut l'ouvrir) → stop-first.
+    assert load("stack.yml")["services"]["api"]["deploy"]["update_config"]["order"] == "start-first"
+    assert load("stack.local.yml")["services"]["api"]["deploy"]["update_config"]["order"] == "stop-first"
     for svc in INGEST_NODE:
         assert services[svc]["deploy"]["placement"]["constraints"] == ["node.labels.mam.ingest == true"], svc
     # Un couple lanceur + transcoder sur chaque nœud media ; transcoder-extra : nœuds media sans ingest.
@@ -164,7 +167,9 @@ def test_published_ports():
     ingest = load("stack.yml")["services"]["ingest"]["ports"]
     assert {(p["published"], p["protocol"], p["mode"]) for p in ingest} == {(p, "udp", "host") for p in range(9000, 9004)}
     assert set(load("stack.local.yml")["services"]) == {"api"}
-    assert set(load("stack.local.observability.yml")["services"]) == {"grafana"}
+    obs = load("stack.local.observability.yml")["services"]
+    assert set(obs) == {"grafana", "api"} and "ports" not in obs["api"]          # api : adresse de Grafana (Outils)
+    assert [(p["target"], p["mode"]) for p in obs["grafana"]["ports"]] == [(3000, "host")]
     prod = load("stack.prod.yml")["services"]
     assert {(p["published"]) for p in prod["traefik"]["ports"]} == {80, 443} and "ports" not in prod["api"]
     assert prod["api"]["deploy"]["labels"]["traefik.enable"] == "true"
