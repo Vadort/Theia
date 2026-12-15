@@ -8,6 +8,7 @@ Contrôle PAD (« Send to ») : moteur de l'analyse EBU R 103 (automatique : GPU
 CPU ; ou CPU imposé) et images analysées. Lecture et modification : droit « Paramètres → Gérer » ; modification
 auditée. L'état des accélérations est celui publié par le transcoder (mam.transcoder.accel), sans donnée sensible."""
 from typing import Annotated, Literal
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -158,3 +159,52 @@ def put_pad_qc(body: PadQcIn, db: Annotated[Session, Depends(get_db)], queue: An
         audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings",
                     target_id=pad.QC_SETTINGS_KEY, before=before, after=value)
     return _pad_out(db, queue)
+
+
+class ToolLink(BaseModel):
+    label: str
+    path: str = Field(description="chemin dans l'outil (ex. /d/mam-overview)")
+
+
+class ToolOut(BaseModel):
+    id: str
+    label: str
+    description: str
+    url: str | None = Field(None, description="adresse publique de l'outil ; absente : port sur l'hôte de l'interface, "
+                                              "ou chemin de l'API elle-même")
+    port: int | None = Field(None, description="port publié sur l'hôte de l'interface (si l'adresse n'est pas connue)")
+    path: str = Field("/", description="page d'accueil de l'outil")
+    links: list[ToolLink] = []
+
+
+class ToolsOut(BaseModel):
+    tools: list[ToolOut]
+
+
+GRAFANA_LINKS = [ToolLink(label="Vue d’ensemble", path="/d/mam-overview"), ToolLink(label="Logs", path="/d/mam-logs"),
+                 ToolLink(label="Traces", path="/d/mam-traces"), ToolLink(label="Alertes", path="/alerting/list")]
+
+
+def tools_for(settings) -> list[ToolOut]:
+    """Outils tiers réellement installés : Grafana si la supervision l'a déclaré (adresse publique ou port), Swagger
+    si la documentation de l'API est activée. Aucune adresse inventée : sans réglage, l'outil n'est pas listé."""
+    tools: list[ToolOut] = []
+    url = settings.grafana_public_url.rstrip("/")
+    public = bool(url) and urlparse(url).scheme in ("http", "https") \
+        and urlparse(url).hostname not in (None, "localhost", "127.0.0.1", "::1")
+    port = int(settings.grafana_port) if settings.grafana_port.isdigit() and 0 < int(settings.grafana_port) < 65536 else None
+    if public or port:
+        tools.append(ToolOut(id="grafana", label="Grafana",
+                             description="Supervision : métriques (Prometheus), logs (Loki), traces (Jaeger) et alertes. "
+                                         "Identifiant propre à Grafana.",
+                             url=url if public else None, port=None if public else port, links=GRAFANA_LINKS))
+    if settings.api_docs_enabled:
+        tools.append(ToolOut(id="api-docs", label="Documentation de l’API",
+                             description="Swagger UI : routes de l’API Theia, essais avec votre session.", path="/docs"))
+    return tools
+
+
+@router.get("/tools", response_model=ToolsOut)
+def get_tools(_: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> ToolsOut:
+    """Outils tiers d'administration (Grafana, documentation de l'API) et leurs pages utiles."""
+    return ToolsOut(tools=tools_for(get_settings()))

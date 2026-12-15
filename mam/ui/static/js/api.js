@@ -250,6 +250,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     savePivotSettings: (profile, auto) => request('PUT', '/settings/pivot', { json: { profile, auto } }),
     padQcSettings: (signal) => request('GET', '/settings/pad-qc', { signal }),
     savePadQcSettings: (body) => request('PUT', '/settings/pad-qc', { json: body }),
+    tools: (signal) => request('GET', '/settings/tools', { signal }),
     ldapStatus: (signal) => request('GET', '/admin/ldap', { signal }),
     mxlStatus: (signal) => request('GET', '/mxl', { signal }),
     // Racine : « / » (une valeur vide n'est pas transmise et désignerait le domaine demandé).

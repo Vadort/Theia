@@ -7,3 +7,6 @@ services:
         traefik.http.routers.grafana.rule: Host(`${GRAFANA_HOST:?GRAFANA_HOST}`)
         traefik.http.routers.grafana.entrypoints: websecure
         traefik.http.services.grafana.loadbalancer.server.port: "3000"
+  api:   # Paramètres → Outils : lien vers Grafana
+    environment:
+      GRAFANA_PUBLIC_URL: "https://${GRAFANA_HOST:?GRAFANA_HOST}"

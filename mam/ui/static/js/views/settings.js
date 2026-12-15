@@ -1,9 +1,11 @@
 // Paramètres (administrateurs) : langue de l'interface (préférence personnelle, language.js), format pivot de Theia — profil (aucun par défaut) et génération
 // automatique pour les nouvelles vidéos (changer de profil ne retraite pas les médias existants) ; contrôle PAD des
-// envois « Send to » (pad-qc.js : analyse EBU R 103 sur GPU ou CPU) ; champs de métadonnées descriptives (fields-admin.js).
+// envois « Send to » (pad-qc.js : analyse EBU R 103 sur GPU ou CPU) ; champs de métadonnées descriptives (fields-admin.js) ;
+// en bas, liens vers les outils tiers installés (tools.js : Grafana, documentation de l'API).
 import { announce, busy, errorState, formMessage, h, loadingState, pageHeader, replace } from '../dom.js';
 import { fieldsAdmin } from '../fields-admin.js';
 import { padQcCard } from '../pad-qc.js';
+import { toolsCard } from '../tools.js';
 import { languageCard } from '../language.js';
 import { LOCALE } from '../i18n.js';
 
@@ -59,6 +61,7 @@ export async function render({ api, main, signal }) {
     } catch (err) { formMessage(msg, 'error', `Paramètres non enregistrés : ${err.message}`); }
     busy(submit, false);
   });
-  replace(main, pageHeader('Paramètres'), languageCard(), form, padQcCard({ api, signal }), fieldsAdmin({ api, signal }));
+  replace(main, pageHeader('Paramètres'), languageCard(), form, padQcCard({ api, signal }), fieldsAdmin({ api, signal }),
+    toolsCard({ api, signal }));
   return undefined;
 }

@@ -2,3 +2,7 @@
 services:
   grafana:
     ports: [{target: 3000, published: "${GRAFANA_PORT:-3000}", protocol: tcp, mode: ingress}]
+  api:   # Paramètres → Outils : lien vers Grafana (port sur l'hôte de l'interface, ou adresse publique si renseignée)
+    environment:
+      GRAFANA_PORT: "${GRAFANA_PORT:-3000}"
+      GRAFANA_PUBLIC_URL: "${GRAFANA_PUBLIC_URL:-}"

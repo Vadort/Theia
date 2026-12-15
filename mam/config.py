@@ -64,6 +64,11 @@ class Settings:
     # Encodage NVIDIA des proxys : auto (si NVENC fonctionne réellement) ou off ; vérification mise en cache (s).
     # Documentation de l'API : /docs (Swagger UI) et /openapi.json ; false pour les retirer (404).
     api_docs_enabled: bool = field(default_factory=lambda: _env("API_DOCS_ENABLED", "true").lower() in ("1", "true", "yes"))
+    # Outils tiers listés dans Paramètres → Outils. Grafana : adresse publique (GRAFANA_PUBLIC_URL, ex. https://grafana.
+    # exemple.fr ; ignorée si localhost) ou port publié sur l'hôte de l'interface (GRAFANA_PORT). Posées par les fichiers
+    # de supervision (Compose docker-compose.monitoring.yml, Swarm stack.<env>.observability.yml) : absentes sans Grafana.
+    grafana_public_url: str = field(default_factory=lambda: _env("GRAFANA_PUBLIC_URL").strip())
+    grafana_port: str = field(default_factory=lambda: _env("GRAFANA_PORT").strip())
     ffmpeg_nvenc: str = field(default_factory=lambda: _env("FFMPEG_NVENC", "auto").strip().lower())
     ffmpeg_nvenc_check_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_NVENC_CHECK_SECONDS", "300")))
     # Analyse EBU R 103 du contrôle PAD sur GPU NVIDIA (OpenCL) : auto (si l'essai réel réussit) ou off ; vérification

@@ -21,7 +21,9 @@ x-otel: &otel
 services:
   # --- Services de Theia : métriques et traces activées ---------------------------------------------------
   api:
-    environment: *otel
+    environment:
+      <<: *otel
+      GRAFANA_PORT: "3000"                          # Paramètres → Outils : lien vers Grafana (port de l'hôte)
   indexer:
     environment: *otel
   search-sync:

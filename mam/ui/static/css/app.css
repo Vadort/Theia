@@ -1211,3 +1211,13 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .tokens-table .actions-cell { text-align: right; }
 .tokens-history { margin-top: .75rem; }
 .tokens-history summary { cursor: pointer; color: var(--muted); }
+
+/* --- Paramètres → Outils (liens vers les outils tiers installés) -------------------------------- */
+.tool-list { list-style: none; margin: .5rem 0 0; padding: 0; }
+.tool { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: .7rem 0; }
+.tool + .tool { border-top: 1px solid var(--border); }
+.tool-main { min-width: 0; flex: 1 1 18rem; }
+.tool-name a { display: inline-flex; align-items: center; gap: .35rem; color: var(--text); font-weight: 650; text-decoration: none; }
+.tool-name a:hover { text-decoration: underline; }
+.tool-name .icon { color: var(--muted); }
+.tool-links { display: flex; flex-wrap: wrap; gap: .4rem; }
