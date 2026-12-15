@@ -156,6 +156,25 @@ loki.process "theia" {
   stage.labels {
     values = {level = ""}
   }
+
+  // Prometheus (Swarm) : transcoder-extra est global sur les nœuds mam.media sans mam.ingest ; sans nœud éligible
+  // (un seul worker média), il a 0 tâche, le DNS de Swarm ne résout pas tasks.mam_transcoder-extra et Prometheus
+  // écrit toutes les 30 s « Error refreshing DNS targets » (error) et « DNS resolution failed » (warn). Situation
+  // normale : niveau ramené à info et message explicite. Les autres services du job restent découverts.
+  stage.match {
+    selector = "{service=\"prometheus\"} |= \"tasks.mam_transcoder-extra\" |~ \"Error refreshing DNS targets|DNS resolution failed\""
+    stage.replace {
+      expression = "level=(ERROR|WARN)"
+      replace    = "INFO"
+    }
+    stage.replace {
+      expression = "msg=(\"Error refreshing DNS targets\"|\"DNS resolution failed\")"
+      replace    = "\"transcoder-extra n'a aucune tâche (aucun nœud média sans ingest) : rien à collecter\""
+    }
+    stage.static_labels {
+      values = {level = "info"}
+    }
+  }
 }
 
 loki.write "loki" {
