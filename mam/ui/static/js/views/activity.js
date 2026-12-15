@@ -5,7 +5,7 @@ import { AUDIT_LABELS, formatDate, mediaTypeLabel } from '../format.js';
 import { accelList } from '../pad-qc.js';
 import { hasCap } from '../perm.js';
 
-const SERVICE_LABELS = { postgres: 'Base de données', redis: 'File de tâches', storage: 'Stockage des médias' };
+export const SERVICE_LABELS = { postgres: 'Base de données', redis: 'File de tâches', storage: 'Stockage des médias' };
 const REFRESH_MS = 15000;
 
 export const WORKER_LABELS = {
