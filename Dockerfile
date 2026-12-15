@@ -106,6 +106,10 @@ FROM debian:trixie-slim AS mxl-builder
 ARG MXL_REPO=https://github.com/dmf-mxl/mxl.git
 ARG MXL_REF=ce5ac2bffa5d4cc14e1202d5a1ccca3b68f67ca3
 ARG RUST_VERSION=1.90.0
+# Jeu d'instructions de libmxl : MXL vise x86-64-v3 par défaut (AVX2, FMA, BMI2 : processeurs de 2013 et plus), ce
+# qui fait planter mxlsink/mxlsrc (« Illegal instruction ») sur un CPU plus ancien (ex. Xeon W3550 d'un HP Z400).
+# x86-64-v2 (SSE4.2, POPCNT : processeurs de 2009 et plus) fonctionne partout ; x86-64-v3 si tous les nœuds l'ont.
+ARG MXL_TARGET_ARCH=x86-64-v2
 ENV DEBIAN_FRONTEND=noninteractive HOME=/root
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates build-essential bison flex cmake \
       ninja-build curl zip unzip tar pkg-config git clang-19 libclang-19-dev autoconf automake libtool python3 \
@@ -116,7 +120,7 @@ RUN git clone https://github.com/microsoft/vcpkg.git /root/vcpkg && /root/vcpkg/
 # figé à la compilation (<sources>/build/Linux-Clang-Release/lib) ; ce chemin doit être lisible à l'exécution.
 RUN git clone "$MXL_REPO" /opt/mxl-src && git -C /opt/mxl-src checkout --quiet "$MXL_REF"
 ENV VCPKG_ROOT=/root/vcpkg
-RUN cmake -S /opt/mxl-src --preset Linux-GCC-Release -DCMAKE_INSTALL_PREFIX=/opt/mxl \
+RUN cmake -S /opt/mxl-src --preset Linux-GCC-Release -DCMAKE_INSTALL_PREFIX=/opt/mxl -DMXL_TARGET_ARCH="$MXL_TARGET_ARCH" \
     && ninja -C /opt/mxl-src/build/Linux-GCC-Release && ninja -C /opt/mxl-src/build/Linux-GCC-Release install
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
 ENV PATH=/root/.cargo/bin:$PATH LIBCLANG_PATH=/usr/lib/llvm-19/lib
