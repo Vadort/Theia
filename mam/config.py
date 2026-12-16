@@ -150,6 +150,8 @@ class Settings:
         "STORAGE_MEDIA_EXTENSIONS", "mxf,mov,mp4,m4v,mkv,avi,ts,m2ts,mts,mpg,mpeg,webm,wmv,dv,mp3,wav,aac,m4a,flac,jpg,jpeg,png,tif,tiff"))
     storage_stable_seconds: int = field(default_factory=lambda: int(_env("STORAGE_STABLE_SECONDS", "60")))
     storage_scan_max_files: int = field(default_factory=lambda: int(_env("STORAGE_SCAN_MAX_FILES", "100000")))
+    # Dossiers lus en parallèle pendant un scan (masque la latence SMB/NFS d'un dossier à l'autre)
+    storage_scan_workers: int = field(default_factory=lambda: int(_env("STORAGE_SCAN_WORKERS", "8")))
     # Ingest (service d'enregistrement) : plage de ports ouverte (UDP pour SRT), limites et espace disque
     ingest_port_min: int = field(default_factory=lambda: int(_env("INGEST_PORT_MIN", "9000")))
     ingest_port_max: int = field(default_factory=lambda: int(_env("INGEST_PORT_MAX", "9003")))

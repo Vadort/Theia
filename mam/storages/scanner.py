@@ -31,6 +31,7 @@ import os
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, select, update
@@ -46,7 +47,7 @@ from mam.storages.files import external_key, is_mounted, mount_dir
 log = logging.getLogger("mam.storages.scanner")
 INDEX_QUEUE = "index"
 MAX_ERRORS_KEPT = 20
-PROGRESS_EVERY_FILES = 100      # avancement publié et pause vérifiée tous les N fichiers…
+PROGRESS_EVERY_FILES = 1000     # avancement publié et pause vérifiée tous les N fichiers…
 PROGRESS_EVERY_SECONDS = 2.0    # … ou toutes les N secondes
 WATCH_MIN_INTERVAL_SECONDS = 60
 
@@ -180,39 +181,76 @@ class Scanner:
         finally:
             metrics.SCAN_DURATION.observe(time.monotonic() - started)
 
+    def _list_dir(self, root: str, rel_dir: str, skip_dirs) -> tuple[list[str], list[tuple], list[OSError]]:
+        """Lit un dossier (fil du pool de parcours) : sous-dossiers à parcourir, fichiers candidats (chemin relatif,
+        taille, mtime) et erreurs, triés. Un seul `stat` par média : le type (dossier, fichier, lien) vient de la
+        lecture du dossier elle-même (d_type), sans aller-retour de plus vers le partage."""
+        path = root if rel_dir == "." else os.path.join(root, rel_dir)
+        subdirs: list[str] = []
+        files: list[tuple] = []
+        errs: list[OSError] = []
+        try:
+            with os.scandir(path) as it:
+                entries = list(it)
+        except OSError as exc:
+            return subdirs, files, [exc]
+        for entry in entries:
+            name = entry.name
+            rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if not name.startswith((".", "#", "@")) and not excluded(rel, skip_dirs):
+                        subdirs.append(rel)
+                    continue
+                if not entry.is_file(follow_symlinks=False):      # lien symbolique, socket…
+                    continue
+            except OSError as exc:
+                errs.append(exc)
+                continue
+            if name.startswith(".") or "." not in name or name.rsplit(".", 1)[-1].lower() not in self.extensions:
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                errs.append(exc)
+                continue
+            files.append((rel, st.st_size, st.st_mtime))
+        subdirs.sort()
+        files.sort()
+        return subdirs, files, errs
+
     def _walk(self, root: str, stats: dict, errors: list, skip_dirs: frozenset | set = frozenset(),
               unreadable: set | None = None):
         """Fichiers candidats (chemin relatif, taille, mtime) de tous les sous-dossiers, sans suivre les liens, sans
         fichiers ni dossiers cachés, et sans entrer dans les dossiers créés par Theia (`skip_dirs`, relatifs).
-        `unreadable` reçoit les chemins relatifs (dossiers ou fichiers) illisibles pendant ce parcours."""
+        `unreadable` reçoit les chemins relatifs (dossiers ou fichiers) illisibles pendant ce parcours.
+        Les dossiers sont lus en parallèle (STORAGE_SCAN_WORKERS fils : la latence SMB/NFS se cumule sinon d'un
+        dossier à l'autre), mais rendus dans le même ordre qu'un parcours séquentiel (profondeur d'abord, trié)."""
         def onerror(exc):
             if unreadable is not None:
                 unreadable.add(os.path.relpath(getattr(exc, "filename", None) or root, root))
             stats["skipped"] += 1
             if len(errors) < MAX_ERRORS_KEPT:
                 errors.append(f"{os.path.relpath(getattr(exc, 'filename', root) or root, root)} : {exc.strerror}")
-        for dirpath, dirnames, filenames in os.walk(root, onerror=onerror, followlinks=False):
-            base = os.path.relpath(dirpath, root)
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith((".", "#", "@"))
-                                 and not excluded(d if base == "." else f"{base}/{d}", skip_dirs))
-            for name in sorted(filenames):
-                if name.startswith(".") or name.rsplit(".", 1)[-1].lower() not in self.extensions or "." not in name:
-                    continue
-                full = os.path.join(dirpath, name)
-                rel = os.path.relpath(full, root)
-                try:
-                    st = os.lstat(full)
-                except OSError as exc:
+        pool = ThreadPoolExecutor(max_workers=max(1, self.settings.storage_scan_workers),
+                                  thread_name_prefix="storage-walk")
+        try:
+            stack = [pool.submit(self._list_dir, root, ".", skip_dirs)]
+            while stack:
+                subdirs, files, errs = stack.pop().result()
+                # Sous-dossiers demandés avant de rendre les fichiers : leur lecture avance pendant le traitement.
+                stack.extend(reversed([pool.submit(self._list_dir, root, d, skip_dirs) for d in subdirs]))
+                for exc in errs:
                     onerror(exc)
-                    continue
-                if not os.path.isfile(full) or os.path.islink(full):
-                    continue
-                if len(rel) > 400 or "\x00" in rel:
-                    stats["skipped"] += 1
-                    if len(errors) < MAX_ERRORS_KEPT:
-                        errors.append(f"{rel[:120]}… : chemin trop long (400 caractères au plus)")
-                    continue
-                yield rel, st.st_size, st.st_mtime
+                for rel, size, mtime in files:
+                    if len(rel) > 400 or "\x00" in rel:
+                        stats["skipped"] += 1
+                        if len(errors) < MAX_ERRORS_KEPT:
+                            errors.append(f"{rel[:120]}… : chemin trop long (400 caractères au plus)")
+                        continue
+                    yield rel, size, mtime
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)   # scan arrêté (pause, limite) : lectures restantes annulées
 
     def _scan(self, scan_id, sid, folder_id) -> None:
         root = mount_dir(self.settings.storage_mount_root, sid)
@@ -223,7 +261,14 @@ class Scanner:
         cancelled = False
         checkpoint = time.monotonic()
         with self.session() as db:
-            known = {a.location_path: a for a in db.scalars(select(Asset).where(Asset.storage_id == sid))}
+            # Assets connus : quelques colonnes seulement (pas d'objets ORM complets ni de colonnes JSON pour un
+            # partage de 100 000 fichiers). L'objet complet n'est chargé que pour un fichier ajouté ou modifié
+            # (_accept) ; restaurés et absents sont mis à jour en masse par identifiant.
+            rows = {r.location_path: r for r in db.execute(
+                select(Asset.id, Asset.location_path, Asset.size_bytes, Asset.location_mtime, Asset.missing_since)
+                .where(Asset.storage_id == sid))}
+            known: dict = {}
+            restored: list = []
             pending = {p.path: p for p in db.scalars(select(StoragePendingFile).where(StoragePendingFile.storage_id == sid))}
             skip = theia_dirs(db, sid)
             # Dossiers ou fichiers illisibles pendant ce scan (partage qui se reconnecte : « Host is down ») : leur
@@ -245,11 +290,11 @@ class Scanner:
                         break
                 stats["files_seen"] += 1
                 seen.add(rel)
-                asset = known.get(rel)
-                if asset is not None and asset.missing_since is not None:
-                    asset.missing_since = None
+                row = rows.get(rel)
+                if row is not None and row.missing_since is not None:
+                    restored.append(row.id)
                     stats["restored"] += 1
-                if asset is not None and asset.size_bytes == size and asset.location_mtime == mtime:
+                if row is not None and row.size_bytes == size and row.location_mtime == mtime:
                     if rel in pending:                        # revenu à l'état indexé : plus rien à attendre
                         db.delete(pending.pop(rel))
                     continue
@@ -261,13 +306,15 @@ class Scanner:
                     stats["pending"] += 1
                 if len(to_index) and len(to_index) % 200 == 0:
                     db.commit()
+            db.flush()
+            self._set_missing(db, restored, None)
             partial = cancelled or any("scan partiel" in e for e in errors)
             if not partial and is_mounted(self.settings.storage_mount_root, sid, self.require_mount):
-                for rel, asset in known.items():
-                    if (rel not in seen and asset.missing_since is None and not excluded(rel, skip)
-                            and "." not in unreadable and not excluded(rel, unreadable)):
-                        asset.missing_since = utcnow()
-                        stats["missing"] += 1
+                gone = [row.id for rel, row in rows.items()
+                        if rel not in seen and row.missing_since is None and not excluded(rel, skip)
+                        and "." not in unreadable and not excluded(rel, unreadable)]
+                self._set_missing(db, gone, utcnow())
+                stats["missing"] += len(gone)
                 for rel, p in pending.items():               # disparu avant la fin de sa copie (ou dossier exclu)
                     if rel not in seen and "." not in unreadable and not excluded(rel, unreadable):
                         db.delete(p)
@@ -286,6 +333,13 @@ class Scanner:
         log.info("scan du stockage terminé : %d fichier(s) vu(s), %d ajouté(s), %d modifié(s), %d absent(s)",
                  stats.get("files_seen", 0), stats.get("added", 0), stats.get("updated", 0), stats.get("missing", 0),
                  extra={"event": "storage_scan_completed", "storage_id": str(sid), **stats})
+
+    @staticmethod
+    def _set_missing(db, ids: list, value) -> None:
+        """missing_since en masse (par lots : nombre de paramètres limité côté PostgreSQL)."""
+        for i in range(0, len(ids), 5000):
+            db.execute(update(Asset).where(Asset.id.in_(ids[i:i + 5000])).values(missing_since=value)
+                       .execution_options(synchronize_session=False))
 
     # Stabilité et création des assets ---------------------------------------------------------------
     def _observe(self, db, sid, folder_id, root, rel, size, mtime, pending: dict, known: dict) -> str:

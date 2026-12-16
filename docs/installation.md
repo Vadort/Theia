@@ -361,7 +361,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `PIVOT_MAX_BYTES`, `PIVOT_MIN_FREE_BYTES` | 20 Gio, 5 Gio | format pivot |
 | `SEND_CONCURRENCY`, `PAD_QC_FPS` | 2, 1 | envois Send to ; `PAD_QC_FPS` : valeur par défaut de Paramètres → Contrôle PAD |
 | `STORAGE_STABLE_SECONDS` | 60 | délai de stabilité avant d'indexer un fichier (copie terminée) |
-| `STORAGE_MEDIA_EXTENSIONS`, `STORAGE_SCAN_MAX_FILES`, `STORAGE_MAX_STORAGES` | voir `.env.example` | indexation des stockages |
+| `STORAGE_MEDIA_EXTENSIONS`, `STORAGE_SCAN_MAX_FILES`, `STORAGE_SCAN_WORKERS`, `STORAGE_MAX_STORAGES` | voir `.env.example` | indexation des stockages |
 | `INGEST_*` | voir § 10 | ingest SRT et MXL (`INGEST_CPUS` / `_MEMORY` : 4 / 2g avec MXL, pour l'encodage temps réel) |
 | `MXL_DOMAIN` | `/dev/shm/mxl` (script) | domaine MXL de l'hôte ; vide = MXL désactivé |
 | `MXL_X264_PRESET`, `MXL_X264_QUANTIZER`, `MXL_STALL_SECONDS` | veryfast, 20, 15 | encodage à la réception d'un flux MXL ; fin d'enregistrement quand le flux ne produit plus rien |
