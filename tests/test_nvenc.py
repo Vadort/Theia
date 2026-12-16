@@ -286,6 +286,21 @@ def test_nvenc_failure_falls_back_to_current_mode_and_is_logged(env, caplog):
     assert det.status().available is False and "job récent" in det.status().reason      # pas de nouvel essai immédiat
 
 
+def test_launcher_error_during_nvenc_is_retried_without_disabling_nvenc(env):
+    """Lanceur injoignable pendant un proxy NVENC (« Connection reset by peer ») : passager, sans rapport avec le GPU.
+    Ni bascule en mode actuel ni NVENC désactivé : la tâche est retentée telle quelle par la file."""
+    from mam.transcoder.remote import LauncherError
+    Session, queue = env
+    aid, calls = add_asset(Session), []
+    det = status(True)
+    t = Transcoder(Session, Store(), queue, Profile(), probe=web_probe, nvenc=det,
+                   ffmpeg=recording_ffmpeg(calls, fail_gpu=LauncherError("lanceur injoignable : Connection reset by peer")))
+    with pytest.raises(LauncherError):
+        t.process(str(aid), DerivativeKind.PROXY)
+    assert [c["gpu"] for c in calls] == [True]                                # aucun second encodage sans NVIDIA
+    assert det.status().available is True                                     # NVENC toujours utilisable
+
+
 def test_invalid_nvenc_output_also_triggers_fallback(env):
     Session, queue = env
     aid, calls = add_asset(Session), []

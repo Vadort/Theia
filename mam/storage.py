@@ -125,6 +125,9 @@ def get_s3_storage() -> S3Storage:
         aws_access_key_id=s.s3_access_key,
         aws_secret_access_key=s.s3_secret_key,
         region_name=s.s3_region,
-        config=Config(s3={"addressing_style": "path"}, connect_timeout=5, retries={"max_attempts": 2}),
+        # Pool de 50 connexions : celui par défaut (10) débordait sous la charge (lectures de proxys simultanées dans
+        # les 4 processus de l'API, téléchargements du transcoder : « Connection pool is full, discarding connection »).
+        config=Config(s3={"addressing_style": "path"}, connect_timeout=5, retries={"max_attempts": 2},
+                      max_pool_connections=50),
     )
     return S3Storage(client, s.s3_bucket)

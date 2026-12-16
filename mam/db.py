@@ -20,8 +20,15 @@ def get_engine() -> Engine:
     pool = {}
     if settings.database_url.startswith("postgresql"):   # pool réglable (DB_POOL_SIZE / DB_MAX_OVERFLOW)
         pool = {"pool_size": settings.db_pool_size, "max_overflow": settings.db_max_overflow,
-                "pool_timeout": settings.db_pool_timeout}
-    return create_engine(settings.database_url, pool_pre_ping=True, connect_args={"connect_timeout": 5},
+                "pool_timeout": settings.db_pool_timeout,
+                # Swarm : le réseau overlay (IPVS) oublie une connexion TCP inactive depuis 15 min et la coupe à sa
+                # reprise (« server closed the connection unexpectedly », constaté sur l'ingest du worker). Connexions
+                # renouvelées avant ce délai, et sondes TCP qui les gardent actives et détectent une coupure.
+                "pool_recycle": 600,
+                "connect_args": {"connect_timeout": 5, "keepalives": 1, "keepalives_idle": 60,
+                                 "keepalives_interval": 10, "keepalives_count": 5}}
+    pool.setdefault("connect_args", {"connect_timeout": 5})
+    return create_engine(settings.database_url, pool_pre_ping=True,
                          json_serializer=lambda obj: json.dumps(obj, ensure_ascii=False), **pool)
 
 

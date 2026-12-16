@@ -75,7 +75,8 @@ x-ingest-node: &ingest-node
 services:
   # --- Données ---------------------------------------------------------------------------------------------
   postgres:
-    image: postgres:16-alpine
+    # Version figée par empreinte : une étiquette flottante changeait d'image à chaque déploiement et redémarrait la base.
+    image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
     # max_connections : processus × (DB_POOL_SIZE + DB_MAX_OVERFLOW) doit y tenir (docs/configuration.md).
     command: ["postgres", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}",
               "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}",
@@ -102,7 +103,8 @@ services:
         reservations: {memory: 128M}
 
   redis:
-    image: redis:7-alpine
+    # Version figée par empreinte : une étiquette flottante changeait d'image à chaque déploiement et redémarrait la base.
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     # Files de tâches persistantes (AOF) ; pas d'éviction silencieuse.
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
               "--maxmemory", "${REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "noeviction"]

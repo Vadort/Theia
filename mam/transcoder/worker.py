@@ -633,9 +633,11 @@ class Transcoder:
                 self._check_proxy_room(dst, profile)
                 self._proxy_dimensions(dst, duration)                  # sortie complète et lisible, sinon bascule
                 return info
-            except ProxyDiskFull:
+            except (ProxyDiskFull, LauncherError):
+                # Lanceur injoignable ou saturé : passager, sans rapport avec NVENC (constaté : « Connection reset by
+                # peer » prise pour un échec NVENC, qui désactivait le GPU). La tâche est retentée telle quelle.
                 raise
-            except (FFmpegError, FFmpegTimeout, PermanentError, LauncherError) as exc:
+            except (FFmpegError, FFmpegTimeout, PermanentError) as exc:
                 message = " ".join(str(exc).split())[:400]
                 log.warning("NVENC en échec, bascule vers le mode actuel (sans NVIDIA)",
                             extra={"event": "nvenc_fallback", "error": message})
