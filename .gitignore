@@ -18,6 +18,7 @@ CLAUDE.md
 # Résultats des tests de charge (CSV/JSON locaux, jamais versionnés)
 loadtest-results/
 loadtest-results-prod/
+loadtest-results-swarm*/
 deploy/swarm/*.override.env
 
 # Adresses des serveurs de production (garde-fou des tests de charge), propres à chaque poste

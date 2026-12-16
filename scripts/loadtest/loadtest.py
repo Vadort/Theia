@@ -167,11 +167,11 @@ def make_media(i: int) -> str:
     return path
 
 
-threads = [threading.Thread(target=make_media, args=(i,)) for i in range(1, A.media + 1)]
-for t in threads:
-    t.start()
-for t in threads:
-    t.join()
+# Encodages limités (LOADTEST_MEDIA_JOBS, 3 par défaut) : 20 encodages x264 simultanés épuisent la mémoire d'un poste
+# qui porte aussi la pile testée (OOM constaté sur le manager Swarm).
+from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor(max_workers=max(1, int(os.environ.get("LOADTEST_MEDIA_JOBS", "3")))) as pool:
+    list(pool.map(make_media, range(1, A.media + 1)))
 media_files = sorted(os.path.join(WORK, "media", f) for f in os.listdir(os.path.join(WORK, "media")))
 log(f"{len(media_files)} médias de test générés ({sum(os.path.getsize(f) for f in media_files) // 1024 ** 2} Mio)")
 
@@ -369,6 +369,9 @@ def start_ingests():
             break
         time.sleep(2)
     log(f"sources SRT de test : {[ (s['port'], states.get(s['id'])) for s in sources ]}")
+    for s in sources:                     # une source n'enregistre que REC armé (manuel ou planifié) : armé ici
+        st, _ = admin.json("POST", f"/ingest/sources/{s['id']}/rec")
+        assert st == 200, f"REC de la source de test (port {s['port']}) : {st}"
     duration = int(PLAN.duration if A.profile != "load" else A.ramp + A.steady)
     for s in sources:
         url = f"srt://{A.srt_host}:{s['port']}?mode=caller&passphrase={s['phrase']}&pbkeylen=16&latency=200000"
