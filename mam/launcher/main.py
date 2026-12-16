@@ -305,6 +305,9 @@ class Launcher:
             cname = f"mam-ffmpeg-{api}-test-{uuid.uuid4().hex[:6]}"
             try:
                 cid = self.backend.run(cname, spec)
+                # Suivi comme un job : sinon le nettoyage le prenait pour un orphelin et le supprimait pendant l'essai
+                # (lecture de ses journaux en 409, « Exception in ASGI application », constaté au redémarrage).
+                self.active[str(job.job_id)] = cid
             except Exception as exc:
                 text = str(exc)
                 reason = ("aucun GPU NVIDIA attribuable aux conteneurs (runtime NVIDIA / nvidia-container-toolkit absent "
@@ -323,7 +326,14 @@ class Launcher:
             else:
                 result = {"available": True, "reason": "encodage d'essai NVENC réussi dans un conteneur de job" if api == "nvenc"
                           else "analyse d'essai OpenCL réussie dans un conteneur de job (résultat vérifié)"}
+        except Exception as exc:                                 # conteneur disparu, Docker injoignable : non conclu
+            log.warning(f"vérification de {name} interrompue : nouvel essai à la prochaine demande", exc_info=True,
+                        extra={"event": "gpu_check_interrupted", "api": api})
+            return {k: cached[k] for k in ("available", "reason")} if cached else \
+                {"available": False, "reason": f"{name} non vérifié : essai interrompu ({type(exc).__name__})"}
         finally:
+            with self.lock:
+                self.active.pop(str(job.job_id), None)
             try:
                 self.backend.remove(cid)
             except Exception:
@@ -416,7 +426,9 @@ class Launcher:
         removed = 0
         now = time.time()
         for c in self.backend.jobs():
-            orphan = startup or c["id"] not in tracked or now - c["created"] > self.s.max_timeout + 60
+            # Au démarrage, tous les conteneurs du processus précédent ; jamais un conteneur suivi par celui-ci (essai
+            # GPU lancé pendant ce premier nettoyage).
+            orphan = c["id"] not in tracked or now - c["created"] > self.s.max_timeout + 60
             if orphan:
                 try:
                     self.backend.remove(c["id"])

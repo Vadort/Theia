@@ -186,6 +186,34 @@ def test_orphans_reaped_at_startup_and_periodically(setup):
     assert launcher.reap(startup=True) == 1 and backend.containers == {}
 
 
+def test_gpu_test_container_is_never_reaped_during_the_check(setup):
+    """Essai NVENC/OpenCL en cours pendant un nettoyage (périodique ou au démarrage) : son conteneur est suivi, donc
+    jamais supprimé comme orphelin ; avant, la lecture de ses journaux échouait (409) en pleine vérification."""
+    _, backend, launcher = setup
+    reaped = []
+    real_wait = backend.wait
+
+    def wait_with_reap(cid):
+        reaped.append(launcher.reap() + launcher.reap(startup=True))      # nettoyages pendant l'essai
+        return real_wait(cid)
+    backend.wait = wait_with_reap
+    st = launcher.nvenc_status()
+    assert reaped == [0] and st["available"] is True
+    assert backend.containers == {} and launcher.active == {}             # supprimé à la fin, plus suivi
+
+
+def test_gpu_check_interrupted_is_reported_not_raised(setup):
+    _, backend, launcher = setup
+
+    def gone(cid):
+        raise RuntimeError("conteneur disparu")
+    backend.wait = gone
+    st = launcher.nvenc_status()
+    assert st["available"] is False and "essai interrompu" in st["reason"] and launcher.active == {}
+    backend.wait = lambda cid: 0
+    assert launcher.nvenc_status()["available"] is True                   # non mis en cache : nouvel essai
+
+
 def test_delete_job_stops_container(setup):
     client, backend, _ = setup
     jid = str(uuid.uuid4())
