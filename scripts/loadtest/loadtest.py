@@ -39,6 +39,7 @@ P.add_argument("--ingest-ports", default="", help="ports SRT à utiliser (ex. 90
 P.add_argument("--srt-host", default="127.0.0.1", help="adresse des sources SRT (le serveur testé)")
 P.add_argument("--preset", default="", help="comptes et dossier déjà préparés (JSON) : pas de configuration initiale")
 P.add_argument("--allow-host", default="127.0.0.1", help="seule cible autorisée (refus pour toute autre adresse)")
+P.add_argument("--cacert", default="", help="HTTPS : autorité de confiance (certificat auto-signé de Traefik)")
 # Profils (voir docs : scripts/loadtest/RESULTS-campagne.md)
 #   load   : montée --ramp jusqu'à --users, palier --steady, arrêt --down (test de charge historique)
 #   stress : paliers de --step-users utilisateurs toutes les --step-seconds, de --start-users à --max-users ; arrêt au
@@ -63,6 +64,16 @@ P.add_argument("--health-fails", type=int, default=5, help="arrêt d'urgence apr
 A = P.parse_args()
 assert urllib.parse.urlsplit(A.base).hostname == A.allow_host, f"cible {A.base} non autorisée (seule : {A.allow_host})"
 HOST, PORT = urllib.parse.urlsplit(A.base).hostname, urllib.parse.urlsplit(A.base).port
+HTTPS = urllib.parse.urlsplit(A.base).scheme == "https"
+if HTTPS:                                       # production : par Traefik, certificat vérifié (jamais désactivé)
+    import ssl
+    TLS = ssl.create_default_context(cafile=A.cacert or None)
+
+
+def connect(timeout):
+    if HTTPS:
+        return http.client.HTTPSConnection(HOST, PORT, timeout=timeout, context=TLS)
+    return http.client.HTTPConnection(HOST, PORT, timeout=timeout)
 ADMIN_PW, OP_PW = os.environ["LOADTEST_ADMIN_PW"], os.environ["LOADTEST_OP_PW"]
 STOP, WORK = os.environ["LOADTEST_STOP"], os.environ["LOADTEST_WORK"]
 OPS = 10
@@ -96,7 +107,7 @@ class Client:
         for attempt in (1, 2):
             try:
                 if self.conn is None:
-                    self.conn = http.client.HTTPConnection(HOST, PORT, timeout=timeout)
+                    self.conn = connect(timeout)
                 self.conn.request(method, path, body=data, headers=h)
                 r = self.conn.getresponse()
                 payload = r.read()
@@ -539,7 +550,7 @@ def watchdog():
     while not (VUS_DONE[0] and time.monotonic() > VUS_DONE[0] + 5) and not stopped():
         t0 = time.monotonic()
         try:
-            conn = http.client.HTTPConnection(HOST, PORT, timeout=5)
+            conn = connect(5)
             conn.request("GET", "/health")
             st = conn.getresponse().status
             conn.close()

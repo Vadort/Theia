@@ -208,3 +208,18 @@ def test_dashboard_password_command_user_file_and_keep(repo, tmp_path):
     f.write_text("court\n")
     assert sh(repo, f"load_env() {{ :; }}; cmd_dashboard_password --password-file {f}").stdout.startswith("DIE --password-file")
     assert sh(repo, "load_env() { :; }; cmd_dashboard_password --user 'a b'").stdout.startswith("DIE TRAEFIK_DASHBOARD_USER")
+
+
+def test_certificate_accepted_by_strict_tls_clients(repo):
+    """Identifiants de clé présents : Python 3.13+ (VERIFY_X509_STRICT) refuse un certificat sans Authority Key Identifier."""
+    import ssl
+    root, _, _ = repo
+    r = sh(repo, "tls_self_signed mam.lan 10.0.0.9")
+    assert r.returncode == 0, r.stdout + r.stderr
+    tls = root / "secrets/tls"
+    ext = subprocess.run(["openssl", "x509", "-in", str(tls / "cert.pem"), "-noout", "-ext",
+                          "authorityKeyIdentifier,subjectKeyIdentifier"], capture_output=True, text=True, check=True).stdout
+    assert "Authority Key Identifier" in ext and "Subject Key Identifier" in ext
+    ctx = ssl.create_default_context(cafile=str(tls / "ca.pem"))
+    ctx.verify_flags |= getattr(ssl, "VERIFY_X509_STRICT", 0)
+    ctx.load_verify_locations(cafile=str(tls / "ca.pem"))          # chaîne chargée sans erreur

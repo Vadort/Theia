@@ -4,9 +4,10 @@
 #
 #   scripts/loadtest/swarm.sh --confirm-swarm mam [--profile load|spike] [--users 50] [--media 20] [--ingests 2]
 #       [--ramp 120] [--steady 360] [--down 60] [--spike-base 50] [--spike-peak 600] [--spike-seconds 90]
-#       [--spike-uploads 10] [--budget-gb 5] [--min-free-gb 20] [--out DOSSIER]
+#       [--spike-uploads 10] [--budget-gb 5] [--min-free-gb 20] [--out DOSSIER] [--base URL [--cacert CA]]
 #
-# - API : http://127.0.0.1:8000 (port publié en mode host sur le nœud app = ce manager).
+# - API : http://127.0.0.1:8000 (port publié en mode host sur le nœud app = ce manager) ; production HTTPS :
+#   --base https://NOM (par Traefik ; certificat auto-signé : --cacert secrets/tls/ca.pem).
 # - Ingest SRT : nœud étiqueté mam.ingest (adresse lue dans Swarm), ports 9000-9003 non attribués.
 # - Comptes « loadtest-* » et dossier « LOADTEST » créés dans le conteneur mam_api (remote_admin.py), purgés à la fin,
 #   aussi après un échec ou Ctrl+C, puis vérification : médias, fichiers et comptes préexistants intacts.
@@ -19,7 +20,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 CONFIRM="" PROFILE=load USERS=50 MEDIA=20 INGESTS=2 RAMP=120 STEADY=360 DOWN=60 BUDGET_GB=5 MIN_FREE_GB=20
-SPIKE_BASE=50 SPIKE_PEAK=600 SPIKE_SECONDS=90 SPIKE_UPLOADS=10
+SPIKE_BASE=50 SPIKE_PEAK=600 SPIKE_SECONDS=90 SPIKE_UPLOADS=10 BASE="http://127.0.0.1:8000" CACERT=""
 OUT=${LOADTEST_OUT:-$PWD/loadtest-results-swarm}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -29,6 +30,7 @@ while [ $# -gt 0 ]; do
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
     --spike-seconds) SPIKE_SECONDS=$2; shift ;; --spike-uploads) SPIKE_UPLOADS=$2; shift ;;
     --budget-gb) BUDGET_GB=$2; shift ;; --min-free-gb) MIN_FREE_GB=$2; shift ;; --out) OUT=$2; shift ;;
+    --base) BASE=${2%/}; shift ;; --cacert) CACERT=$2; shift ;;
     *) echo "option inconnue : $1" >&2; exit 2 ;;
   esac
   shift
@@ -58,7 +60,8 @@ rpy() { { printf 'ARGS = %s\n' "$1"; cat scripts/loadtest/remote_admin.py; } | d
 
 WORK=$(mktemp -d /tmp/mamload-swarm.XXXXXX); chmod 755 "$WORK"; mkdir -p "$WORK/media" "$WORK/bin"; chmod 777 "$WORK/media"
 STOP="$WORK/STOP"
-BASE="http://127.0.0.1:8000"
+BASE_HOST=$(python3 -c "import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname or '')" "$BASE")
+CURL_TLS=(); [ -z "$CACERT" ] || CURL_TLS=(--cacert "$CACERT")
 # FFmpeg du générateur : conteneur éphémère de l'image mam-media (le FFmpeg de ce poste n'a pas forcément libx264).
 cat > "$WORK/bin/ffmpeg" <<EOF
 #!/bin/sh
@@ -69,7 +72,7 @@ chmod 755 "$WORK/bin/ffmpeg"
 export PATH="$WORK/bin:$PATH"
 
 # --- 1. Vérifications et état initial (lecture seule) ----------------------------------------------------------
-curl -fs -m 5 "$BASE/health" >/dev/null || die "API $BASE injoignable"
+curl -fs -m 5 "${CURL_TLS[@]}" "$BASE/health" >/dev/null || die "API $BASE injoignable"
 if [ -n "$WORKER" ]; then W true || die "worker $WORKER injoignable par SSH (clé)"; fi
 avail() { df -B1 --output=avail "$1" | tail -1 | tr -d ' '; }
 FREE0=$(avail "$(docker info --format '{{.DockerRootDir}}')")
@@ -187,7 +190,7 @@ SCEN=(--profile "$PROFILE" --users "$USERS" --media "$MEDIA" --ingests "$INGESTS
 [ -n "$PORTS" ] && SCEN+=(--ingest-ports "$PORTS")
 log "scénario : ${SCEN[*]} (durée prévue $DUR s)"
 LOADTEST_ADMIN_PW="$ADMIN_PW" LOADTEST_OP_PW="$OP_PW" LOADTEST_STOP="$STOP" LOADTEST_WORK="$WORK" \
-  python3 scripts/loadtest/loadtest.py --base "$BASE" --allow-host 127.0.0.1 --srt-host "$INGEST_NODE" \
+  python3 scripts/loadtest/loadtest.py --base "$BASE" --allow-host "$BASE_HOST" ${CACERT:+--cacert "$CACERT"} --srt-host "$INGEST_NODE" \
   --preset "$OUT/preset.json" --out "$OUT" "${SCEN[@]}" 2>&1 | tee -a "$OUT/run.log"
 T_END=$(date +%s)
 
@@ -208,6 +211,7 @@ for q in \
   enc=$(python3 -c "import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))" "$expr")
   docker exec "$PROM" wget -qO- "http://localhost:9090/api/v1/query?query=$enc&time=$T_END" > "$OUT/prom_$name.json" 2>/dev/null || true
 done
-for s in api ingest transcoder indexer ffmpeg-launcher search-sync; do docker service logs --raw --since "${RANGE}s" "mam_$s" 2>/dev/null; done \
+# Délai par service : « docker service logs » peut se figer (tâches disparues après un redéploiement).
+for s in api ingest transcoder indexer ffmpeg-launcher search-sync; do timeout 60 docker service logs --raw --since "${RANGE}s" "mam_$s" 2>/dev/null; done \
   | grep -iE '"level": ?"(warning|error|critical)"' | sed -E 's/(passphrase|password|token|secret)([^,]*)/\1=***/gI' | tail -n 400 > "$OUT/warnings.log" || true
 log "scénario terminé ($RANGE s) ; résultats dans $OUT"

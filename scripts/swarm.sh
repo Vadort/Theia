@@ -472,7 +472,8 @@ tls_self_signed() {   # tls_self_signed HÔTE… : autorité locale (créée une
     for h; do if valid_ipv4 "$h"; then san+="IP:$h,"; else san+="DNS:$h,"; fi; done; san=${san%,}
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout privkey.pem.new -out cert.csr \
       -subj "/CN=$1" 2>/dev/null || exit 1
-    printf 'subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' \
+    # Identifiants de clé (sujet, autorité) : exigés par les clients TLS stricts (Python 3.13+, X509_STRICT).
+    printf 'subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n' \
       "$san" >cert.ext
     # Jamais au-delà de l'autorité (un certificat qui lui survit serait refusé) : plafonné à sa fin, moins un jour.
     local ca_end days=$TLS_DAYS
@@ -521,6 +522,11 @@ ensure_tls() {   # deploy prod : certificat présent, couvrant MAM_HOST / GRAFAN
   [ -n "$shosts" ] || { log "certificat HTTPS $cert : créé hors de ce script, non contrôlé"; return 0; }
   for h in "${hosts[@]}"; do [[ ",$shosts," == *",$h,"* ]] || issue="$h absent du certificat ($shosts)"; done
   if [[ "$exp" =~ ^[0-9]+$ ]] && [ "$exp" -lt $(( $(date +%s) + 30 * 86400 )) ]; then issue="expire le $(date -d "@$exp" +%F)"; fi
+  # Auto-signé d'une version précédente sans identifiant d'autorité : refusé par les clients stricts, renouvelé.
+  if [ "$kind" = self-signed ] && [ -s "$TLS_DIR/cert.pem" ] \
+     && ! openssl x509 -in "$TLS_DIR/cert.pem" -noout -ext authorityKeyIdentifier 2>/dev/null | grep -q "Authority Key Identifier"; then
+    issue="sans identifiant d'autorité (refusé par les clients TLS stricts)"
+  fi
   if [ -z "$issue" ]; then log "OK certificat HTTPS $cert ($kind, ${shosts}, jusqu'au $(date -d "@$exp" +%F))"; return 0; fi
   if [ "$kind" = self-signed ]; then
     log "certificat auto-signé renouvelé : $issue"
