@@ -23,6 +23,7 @@ import math
 import re
 
 from mam.transcoder.ffmpeg import Profile
+from mam.transcoder.nvenc import video_encoder_args
 
 SEGMENT_SECONDS = 2
 MIN_START_BYTES = 188 * 1000          # ~1 000 paquets TS reçus avant de lancer FFmpeg (fichier non vide, analysable)
@@ -51,16 +52,18 @@ def segment_key(recording_id, index: int) -> str:
     return f"live/{recording_id}/seg_{index:05d}.m4s"
 
 
-def live_args(src: str, out_dir: str, profile: Profile, idle_seconds: int) -> list[str]:
+def live_args(src: str, out_dir: str, profile: Profile, idle_seconds: int, nvenc: bool = False) -> list[str]:
     """FFmpeg : suit le fichier en cours d'écriture (fin après `idle_seconds` sans nouvelle donnée), proxy
     H.264 High 4:2:0 + AAC stéréo comme le proxy définitif, image clé toutes les 2 s (segments réguliers et
-    indépendants), HLS fMP4 en liste « EVENT » (segments ajoutés, jamais retirés)."""
+    indépendants), HLS fMP4 en liste « EVENT » (segments ajoutés, jamais retirés). `nvenc` : encodage vidéo par le
+    GPU NVIDIA (mêmes réglages que le proxy définitif en NVENC), ce qui laisse le CPU aux autres jobs."""
+    # Images clés aux seuls instants forcés (pas de coupure de scène) : IDR avec NVENC, segments indépendants.
+    gop = ["-forced-idr", "1", "-no-scenecut", "1"] if nvenc else ["-sc_threshold", "0"]
     return ["-follow", "1", "-rw_timeout", str(int(idle_seconds) * 1_000_000), "-i", src,
             "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
             "-vf", f"yadif=deint=interlaced,scale=-2:'trunc(min({profile.proxy_max_height},ih)/2)*2'",
-            "-c:v", profile.proxy_video_codec, "-profile:v", "high", "-pix_fmt", "yuv420p",
-            "-crf", str(profile.proxy_crf), "-preset", profile.proxy_preset,
-            "-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT_SECONDS})", "-sc_threshold", "0",
+            *video_encoder_args(profile.proxy_video_codec, profile.proxy_crf, profile.proxy_preset, nvenc),
+            "-force_key_frames", f"expr:gte(t,n_forced*{SEGMENT_SECONDS})", *gop,
             "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", profile.proxy_audio_bitrate,
             "-threads", str(profile.threads),
             "-f", "hls", "-hls_time", str(SEGMENT_SECONDS), "-hls_playlist_type", "event",

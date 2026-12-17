@@ -44,6 +44,16 @@ def test_live_args_follow_growing_file_and_produce_browser_hls():
     assert all(isinstance(a, str) for a in args) and len(args) <= 64                  # limite du lanceur
 
 
+def test_live_args_nvenc_same_hls_with_gpu_encoder():
+    args = live.live_args("/input/stream.ts", "/work/j", Profile(threads=2, proxy_max_height=720), 20, nvenc=True)
+    assert args[args.index("-c:v") + 1] == "h264_nvenc" and args[args.index("-profile:v") + 1] == "high"
+    assert args[args.index("-pix_fmt") + 1] == "yuv420p" and "-crf" not in args and "-sc_threshold" not in args
+    assert args[args.index("-forced-idr") + 1] == "1" and args[args.index("-no-scenecut") + 1] == "1"
+    assert args[args.index("-force_key_frames") + 1] == "expr:gte(t,n_forced*2)"
+    assert args[args.index("-hls_segment_type") + 1] == "fmp4" and args[-1] == "/work/j/live.m3u8"
+    assert all(isinstance(a, str) for a in args) and len(args) <= 64                  # limite du lanceur
+
+
 def test_parse_ffmpeg_playlist_keeps_only_ordered_known_segments():
     text = ("#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.000000,\nseg_00000.m4s\n#EXTINF:1.960000,\nseg_00001.m4s\n"
             "#EXTINF:2.0,\nseg_00003.m4s\n#EXTINF:2.0,\nseg_00004.m4s\n")
@@ -500,3 +510,56 @@ def test_real_growing_ts_is_followed_and_published_as_h264_hls(tx, tmp_path):
     v = next(s for s in info["streams"] if s["codec_type"] == "video")
     assert (v["codec_name"], v["profile"], v["height"], v.get("field_order", "progressive")) == ("h264", "High", 360, "progressive")
     assert not [f for f in os.listdir(tmp_path) if f.endswith(".m4s")]
+
+
+def _gpu(available=True):
+    from mam.transcoder.nvenc import NvencDetector, NvencStatus
+    return NvencDetector(lambda: NvencStatus(available, "essai", time.time()))
+
+
+def test_live_proxy_uses_nvenc_when_gpu_available(tx):
+    Session, queue, store = tx
+    rid, _ = add_recording(Session)
+    seen = {}
+    t = make(tx, fake_live_ffmpeg(Session, rid, seen, segments=2, end_reception=True))
+    t.nvenc = _gpu()
+    t.process_live(str(rid))
+    assert seen["extra"] == {"gpu": True} and "h264_nvenc" in seen["args"]
+    assert get(Session, rid).live_status == "complete"
+
+
+def test_live_nvenc_refused_at_start_is_rerun_on_cpu(tx):
+    from mam.transcoder.ffmpeg import FFmpegError
+    Session, queue, store = tx
+    rid, _ = add_recording(Session)
+    calls, seen = [], {}
+    ok = fake_live_ffmpeg(Session, rid, seen, segments=2, end_reception=True)
+
+    def ffmpeg(args, timeout, **extra):
+        calls.append((args[args.index("-c:v") + 1], extra))
+        if len(calls) == 1:
+            with open(os.path.join(os.path.dirname(args[-1]), "init.mp4"), "wb") as f:
+                f.write(b"partiel")
+            raise FFmpegError("OpenEncodeSessionEx failed: out of memory")
+        ok(args, timeout, **extra)
+    t = make(tx, ffmpeg)
+    t.nvenc = _gpu()
+    t.process_live(str(rid))
+    assert calls == [("h264_nvenc", {"gpu": True}), ("libx264", {})]
+    r = get(Session, rid)
+    assert r.live_status == "complete" and r.live_segments == [2.0, 2.0]
+    assert store.objects[live.init_key(rid)] == (b"init", "video/mp4")                # rien du premier essai
+    assert not t.nvenc.status().available                                             # NVENC invalidé
+
+
+def test_live_nvenc_failure_after_segments_is_not_restarted(tx):
+    from mam.transcoder.ffmpeg import FFmpegError
+    Session, queue, store = tx
+    rid, _ = add_recording(Session)
+    calls = []
+    run = fake_live_ffmpeg(Session, rid, {}, segments=2, error=FFmpegError("GPU perdu"))
+    t = make(tx, lambda args, timeout, **k: (calls.append(1), run(args, timeout, **k)))
+    t.nvenc = _gpu()
+    t.process_live(str(rid))
+    r = get(Session, rid)
+    assert len(calls) == 1 and r.live_status == "failed" and "GPU perdu" in r.live_error and r.live_segments == [2.0, 2.0]

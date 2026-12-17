@@ -458,7 +458,7 @@ class Transcoder:
             thread = threading.Thread(target=publisher, name=f"live-{rid}", daemon=True)
             thread.start()
             try:
-                self._ff("live", live.live_args(src, work, self.profile, self.live_idle_seconds), self.live_timeout, **extra)
+                self._run_live(rid, src, work, published, extra)
             except Exception as exc:                          # FFmpeg, lanceur, délai : ce qui est publié reste lisible
                 error = str(exc)[:500] or type(exc).__name__
             finally:
@@ -479,6 +479,33 @@ class Transcoder:
         self._live_state(rid, "failed" if error else "complete", error)
         log.info("proxy en direct de %s terminé (%d segments)", rid, len(published["durations"]),
                  extra={"recording_id": str(rid), "error": error})
+
+    def _run_live(self, rid: uuid.UUID, src: str, work: str, published: dict, extra: dict) -> None:
+        """Job FFmpeg du proxy en direct : NVENC si le GPU NVIDIA est réellement utilisable (le CPU du nœud de l'ingest
+        reste aux vignettes, proxys et formes d'onde), sinon mode actuel (libx264). Un échec de NVENC AVANT le premier
+        segment (GPU refusé au démarrage) est consigné et le job relancé aussitôt en mode actuel ; après, les segments
+        publiés restent lisibles et le proxy définitif est calculé à la fin de l'enregistrement, comme d'habitude."""
+        status = self.nvenc.status()
+        if not status.available:
+            self._ff("live", live.live_args(src, work, self.profile, self.live_idle_seconds), self.live_timeout, **extra)
+            return
+        try:
+            self._ff("live", live.live_args(src, work, self.profile, self.live_idle_seconds, nvenc=True),
+                     self.live_timeout, gpu=True, **extra)
+            return
+        except FFmpegError as exc:
+            if published["durations"] or os.path.exists(os.path.join(work, live.PLAYLIST)):
+                raise                                          # segments déjà produits : pas de second départ
+            message = " ".join(str(exc).split())[:400]
+        log.warning("NVENC en échec au démarrage du proxy en direct, relance en mode actuel (sans NVIDIA)",
+                    extra={"event": "nvenc_fallback", "recording_id": str(rid), "error": message})
+        self.nvenc.invalidate(message)
+        metrics.FFMPEG_JOBS.labels("live_nvenc_fallback", "fallback").inc()
+        for name in os.listdir(work):                          # rien de partiel ne reste du premier essai
+            path = os.path.join(work, name)
+            if os.path.isfile(path):
+                os.remove(path)
+        self._ff("live", live.live_args(src, work, self.profile, self.live_idle_seconds), self.live_timeout, **extra)
 
     def _wait_first_bytes(self, rid: uuid.UUID) -> bool:
         deadline = time.monotonic() + self.live_start_timeout
