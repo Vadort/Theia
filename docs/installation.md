@@ -69,7 +69,7 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
 |---|---|---|---|---|
 | `postgres` | postgres:16-alpine | base, **source de vérité** | aucun | volume `mam_pgdata` |
 | `redis` | redis:7-alpine | files de tâches (AOF), places FFmpeg, cache | aucun | `mam_redisdata` |
-| `minio` | Chainguard MinIO | stockage objet S3 : originaux importés et dérivés | console 9001 (127.0.0.1) | `mam_miniodata` |
+| `minio` | Chainguard MinIO | stockage objet S3 : originaux importés et dérivés | console 9001 (127.0.0.1) | `mam_miniodata`, ou le dossier `MINIO_DATA_DIR` (disque séparé) |
 | `elasticsearch` | elasticsearch 8.15.3 | recherche (index reconstructible) | aucun | `mam_esdata` |
 | `api` | `runtime` | API, interface web, `alembic upgrade head` au démarrage ; vérifie le mot de passe des comptes de l'annuaire | **8000** | — |
 | `indexer` | `media` | ffprobe, scans et surveillance des stockages, rattrapage, synchronisation AD/LDAP | aucun | — |
@@ -121,7 +121,8 @@ Options (validées ; aucune n'accepte de secret) :
 | `--es-heap TAILLE` | `512m` | tas Java d'Elasticsearch (`ES_JAVA_OPTS`), ex. `4g` (31 Go au plus) ; limite du conteneur : max(2 × tas, tas + 1,5 Go) (`ES_MEMORY`) |
 | `--pg-memory TAILLE` | `512m` | limite mémoire de PostgreSQL (`POSTGRES_MEMORY`) ; cache réglé en conséquence : `shared_buffers` = 1/4, `effective_cache_size` = 3/4 |
 | `--minio-memory TAILLE` | `768m` | limite mémoire de MinIO (`MINIO_MEMORY`) |
-| `--minio-max-size TAILLE` | `0` | espace maximal des médias dans MinIO, ex. `500g` ou `2t` (`MINIO_MAX_SIZE`, `0` : sans limite). À la limite, les nouveaux dépôts et enregistrements d'ingest sont refusés avec un message clair, et une alerte Grafana se déclenche à 80 %. Réglage mémorisé et proposé au lancement ; voir docs/configuration.md |
+| `--minio-dir CHEMIN` | détection | dossier de l'hôte pour les médias MinIO (`MINIO_DATA_DIR`), sur le nœud data. Sans cette option, le script cherche un **disque séparé** de celui de Docker et du système : un disque local (ext4, xfs, btrfs, f2fs), non amovible, avec au moins 50 Go libres. Il propose ensuite d'y mettre les médias, dans `<point de montage>/theia-minio`. Les médias existants sont copiés, MinIO étant arrêté pendant la copie, et l'ancien volume est conservé. `docker` : retour au volume Docker |
+| `--minio-max-size TAILLE` | demandé | espace maximal des médias dans MinIO, ex. `500g` ou `2t` (`MINIO_MAX_SIZE`, `0` : sans limite). Demandé au lancement, avec comme proposition 90 % de l'espace libre du disque des médias. À la limite, les nouveaux dépôts et enregistrements d'ingest sont refusés avec un message clair, et une alerte Grafana se déclenche à 80 %. Voir docs/configuration.md |
 | `--ffmpeg-memory TAILLE` | `768m` | mémoire de chaque conteneur FFmpeg (`FFMPEG_CONTAINER_MEMORY`) ; comptée dans le contrôle des limites mémoire cumulées |
 | `--transcoder-cpus N` / `--transcoder-memory TAILLE` | défaut du service | transcoder (`TRANSCODER_CPUS`, `TRANSCODER_MEMORY`) |
 | `--ingest-cpus N` / `--ingest-memory TAILLE` | défaut du service (1 CPU / 512m ; 4 CPU / 2g avec MXL) | ingest SRT/MXL (`INGEST_CPUS`, `INGEST_MEMORY`) |
@@ -765,7 +766,7 @@ Ce qu'il faut sauvegarder :
 | Donnée | Sauvegarde |
 |---|---|
 | PostgreSQL (source de vérité) | `scripts/backup.sh` : dump vérifié, rotation `BACKUP_RETENTION_DAYS` (7) |
-| Médias MinIO (originaux importés, dérivés) | `scripts/backup.sh --with-media` (archive du volume `mam_miniodata`) |
+| Médias MinIO (originaux importés, dérivés) | `scripts/backup.sh --with-media` (archive du volume `mam_miniodata`, ou du dossier `MINIO_DATA_DIR`) |
 | `.env` | **à copier à part** (gestionnaire de secrets) : sans lui, la base et MinIO sont inaccessibles, et sans sa `MAM_SECRET_KEY` le mot de passe du compte de service AD/LDAP (chiffré en base) est à ressaisir |
 | Fichiers des stockages SMB/NFS | ceux du NAS (Theia ne les modifie jamais) |
 | Elasticsearch, Redis | non : reconstruits ou rattrapés depuis PostgreSQL |

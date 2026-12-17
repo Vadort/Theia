@@ -22,9 +22,14 @@
 #   --pg-memory TAILLE       limite mémoire de PostgreSQL, ex. 4g (défaut 512m) ; cache réglé en conséquence
 #                            (shared_buffers = 1/4, effective_cache_size = 3/4)
 #   --minio-memory TAILLE    limite mémoire de MinIO, ex. 2g (défaut 768m)
-#   --minio-max-size TAILLE  espace maximal des médias dans MinIO, ex. 500g ou 2t (défaut 0 : sans limite). À la
-#                            limite, nouveaux dépôts et enregistrements d'ingest refusés avec un message clair ;
-#                            alerte Grafana à 80 % (MINIO_MAX_SIZE, mémorisé)
+#   --minio-dir CHEMIN       dossier des médias MinIO sur l'hôte (nœud data), ex. /mnt/medias/theia-minio, au lieu
+#                            du volume Docker ; « docker » : retour au volume Docker. Sans option, le script détecte
+#                            un disque séparé de celui de Docker et propose d'y placer les médias (copie des médias
+#                            existants, volume d'origine conservé). Mémorisé (MINIO_DATA_DIR)
+#   --minio-max-size TAILLE  espace maximal des médias dans MinIO, ex. 500g ou 2t ; 0 : sans limite. Demandé au
+#                            lancement (proposition : 90 % de l'espace libre du disque des médias). À la limite,
+#                            nouveaux dépôts et enregistrements d'ingest refusés avec un message clair ; alerte
+#                            Grafana à 80 % (MINIO_MAX_SIZE, mémorisé)
 #   --ffmpeg-memory TAILLE   mémoire de chaque conteneur FFmpeg (FFMPEG_CONTAINER_MEMORY, défaut 768m)
 #   --transcoder-cpus N / --transcoder-memory TAILLE    transcoder (TRANSCODER_CPUS, TRANSCODER_MEMORY)
 #   --ingest-cpus N / --ingest-memory TAILLE            ingest SRT/MXL (INGEST_CPUS, INGEST_MEMORY)
@@ -127,7 +132,7 @@ MANUAL=()
 # --- Options -----------------------------------------------------------------------------------------------
 API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FFMPEG_CPUS_OPT= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
-PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT=
+PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT= MINIO_DIR_OPT= MINIO_MAX_OPT=
 MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 SETS=() SHOW_SETTINGS=0
@@ -199,7 +204,8 @@ while [ $# -gt 0 ]; do
     --jobs-retention) need_arg "$@"; SETS+=("JOBS_RETENTION_DAYS=$2"); shift ;;
     --metrics-retention) need_arg "$@"; SETS+=("PROMETHEUS_RETENTION=$2"); shift ;;
     --proxy-height) need_arg "$@"; SETS+=("PROXY_MAX_HEIGHT=$2"); shift ;;
-    --minio-max-size) need_arg "$@"; SETS+=("MINIO_MAX_SIZE=${2,,}"); shift ;;
+    --minio-max-size) need_arg "$@"; MINIO_MAX_OPT=${2,,}; shift ;;
+    --minio-dir) need_arg "$@"; MINIO_DIR_OPT=$2; shift ;;
     --settings) SHOW_SETTINGS=1 ;;
     -y|--yes) YES=1 ;;
     --check) CHECK_ONLY=1 ;;
@@ -302,7 +308,6 @@ SETTINGS=(
   "JOBS_RETENTION_DAYS|^[0-9]{1,4}$|envois Send to et scans de stockage terminés, en jours ; 0 = conservés"
   "PROMETHEUS_RETENTION|^[1-9][0-9]{0,4}[dhw]$|métriques Prometheus (ex. 15d, 4w)"
   "PROXY_MAX_HEIGHT|^[1-9][0-9]{2,3}$|hauteur maximale des proxys en lignes (576 = SD, 720, 1080)"
-  "MINIO_MAX_SIZE|^(0|[1-9][0-9]{0,5}[gt])$|espace maximal des médias dans MinIO, ex. 500g ou 2t ; 0 = sans limite"
 )
 # Variables calculées par le script ou réglées par une option dédiée : --set les refuse (la valeur serait écrasée).
 declare -A MANAGED=(
@@ -318,6 +323,7 @@ declare -A MANAGED=(
   # Valeurs internes : les changer après l'installation couperait l'accès aux données (base, médias, index).
   [POSTGRES_DB]=- [POSTGRES_USER]=- [REDIS_URL]=- [ES_URL]=- [ES_USERNAME]=- [ES_INDEX_ALIAS]=- [S3_ENDPOINT_URL]=-
   [S3_BUCKET]=- [S3_REGION]=- [FFMPEG_RUNNER]=-
+  [MINIO_MAX_SIZE]=--minio-max-size [MINIO_DATA_DIR]=--minio-dir
 )
 for _s in "${RESOURCES[@]}"; do MANAGED[${_s%%|*}]=$(cut -d'|' -f2 <<< "$_s"); done
 # CLÉ|motif|description : le motif peut contenir « | » (alternative) ; la description n'en contient jamais.
@@ -451,6 +457,21 @@ apply_settings() {   # apply_settings FICHIER : écrit les réglages choisis (--
     file_set "$f" "$k" "${SET_VALUES[$k]}"; ok "réglage $k=${SET_VALUES[$k]} ($f)"
   done
 }
+# --- Médias MinIO : dossier de l'hôte (disque séparé) ou volume Docker, espace maximal ---------------------------
+MINIO_MAX_RE='^(0|[1-9][0-9]{0,5}[gt])$'
+MINIO_UID=${MAM_INSTALL_MINIO_UID:-65532}   # utilisateur de l'image MinIO (Chainguard, non root) ; variable réservée aux tests
+minio_dir_ok() { [[ "$1" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] && [ "$1" != / ] && [[ "$1" != *..* ]]; }
+minio_current_dir() {   # MINIO_DATA_DIR en place (vide : volume Docker) : .env (Compose), sinon réglages du cluster
+  local f v
+  for f in .env deploy/swarm/local.override.env deploy/swarm/production.override.env; do
+    v=$(grep -m1 '^MINIO_DATA_DIR=' "$f" 2>/dev/null | cut -d= -f2- | tr -d '"') || true
+    [ -z "$v" ] || { printf '%s' "$v"; return; }
+  done
+  printf 'volume Docker'
+}
+[ -z "$MINIO_MAX_OPT" ] || [[ "$MINIO_MAX_OPT" =~ $MINIO_MAX_RE ]] || die "--minio-max-size $MINIO_MAX_OPT : taille attendue, ex. 500g ou 2t (0 : sans limite)"
+[ -z "$MINIO_DIR_OPT" ] || [ "$MINIO_DIR_OPT" = docker ] || minio_dir_ok "$MINIO_DIR_OPT" \
+  || die "--minio-dir : chemin absolu sans espace ni caractère spécial attendu (ou « docker » pour le volume Docker)"
 if [ "$SHOW_SETTINGS" = 1 ]; then
   _f=.env; [ -f "$_f" ] || _f=deploy/swarm/mam.env
   printf 'Réglages proposés au lancement (valeur actuelle : %s, sinon défaut) :\n' "$([ -f "$_f" ] && echo "$_f" || echo "défauts")"
@@ -463,7 +484,9 @@ if [ "$SHOW_SETTINGS" = 1 ]; then
   for _s in "${RESOURCES[@]}"; do
     IFS='|' read -r _k _o _t _d <<< "$_s"; printf '  %-24s %-8s %-22s %s\n' "$_k" "$(res_current "$_k")" "$_o" "$_d"
   done
-  printf '\nCapacité : --api-workers, --api-memory, --ffmpeg-max ; autres : options --*-retention, --proxy-height, --minio-max-size ou --set.\n'
+  printf '\nMédias MinIO (étape « Stockage des médias », --minio-dir, --minio-max-size) : dossier %s, espace maximal %s\n' \
+    "$(minio_current_dir)" "$(setting_value "$_f" MINIO_MAX_SIZE)"
+  printf '\nCapacité : --api-workers, --api-memory, --ffmpeg-max ; autres : options --*-retention, --proxy-height ou --set.\n'
   printf '\nAutres variables acceptées par --set CLÉ=VALEUR (non secrètes, sans option dédiée) :\n'
   grep -hoE '^[A-Z][A-Z0-9_]*=' .env.example deploy/swarm/mam.env.example | tr -d = | sort -u | while read -r _k; do
     [ -n "${MANAGED[$_k]:-}" ] || [[ "$_k" == MAM_INSTALL_* ]] || setting_secret "$_k" || [ -n "$(setting_field "$_k" 1)" ] || printf '%s\n' "$_k"
@@ -795,6 +818,128 @@ if [ "$CHECK_ONLY" = 1 ]; then
   printf '\nPrérequis vérifiés (%d avertissement(s)). Aucune modification faite.\n' "${#WARNINGS[@]}"; exit 0
 fi
 
+# =========================================================================================================
+step "Stockage des médias (MinIO)"
+# Les médias (originaux, proxys, pivots) sont le plus gros volume de Theia. Par défaut dans le volume Docker, donc sur le
+# disque de Docker et du système : un disque séparé est détecté et proposé, puis l'espace maximal demandé (proposition :
+# 90 % de l'espace libre). Swarm : MinIO tourne sur le nœud « data », celui où le script est lancé.
+disk_of() {   # disque physique d'un périphérique (partition → disque ; LVM/LUKS → disque sous-jacent)
+  local dev=${1%%\[*}
+  lsblk -nrso NAME,TYPE "$dev" 2>/dev/null | awk '$2 == "disk" {print $1; exit}'
+}
+minio_disks() {   # disques séparés de celui de Docker : POINT_DE_MONTAGE|OCTETS_LIBRES|DISQUE|TYPE (un par ligne)
+  if [ -n "${MAM_INSTALL_DISKS+x}" ]; then printf '%s' "$MAM_INSTALL_DISKS" | tr ';' '\n'; return 0; fi  # tests
+  local droot target src fs avail d seen=" "
+  droot=$(disk_of "$(findmnt -no SOURCE -T "$DOCKER_ROOT" 2>/dev/null)")
+  while read -r target src fs avail; do
+    case "$target" in /boot*|/efi*|/snap/*|/var/lib/docker*|/run/*|/tmp*) continue ;; esac
+    src=${src%%\[*}; d=$(disk_of "$src")
+    [ -n "$d" ] && [ "$d" != "$droot" ] || continue
+    [ "$(lsblk -dno RM "/dev/$d" 2>/dev/null | tr -d ' ')" != 1 ] || continue          # clé USB, disque amovible
+    [[ "$seen" != *" $src "* ]] || continue; seen+="$src "
+    [ "${avail:-0}" -ge $((50 * 1024 ** 3)) ] || continue                                # 50 Go libres au moins
+    printf '%s|%s|%s|%s\n' "$target" "$avail" "$d" "$fs"
+  done < <(findmnt -rn -b -o TARGET,SOURCE,FSTYPE,AVAIL -t ext4,xfs,btrfs,f2fs 2>/dev/null)
+  return 0
+}
+avail_bytes() { local p=$1; while [ ! -d "$p" ]; do p=$(dirname "$p"); done; df -B1 --output=avail "$p" | tail -n1 | tr -d ' '; }
+gib() { echo $(( $1 / 1024 ** 3 )); }
+root_do() {   # mkdir, chown, cp, find, du : sans sudo si les droits suffisent, sinon par sudo (dossiers de root)
+  "$@" 2>/dev/null && return 0
+  [ "$(id -u)" != 0 ] && command -v sudo >/dev/null || return 1
+  sudo "$@"
+}
+if [ "$MODE" = swarm ]; then MINIO_ENV_FILE=deploy/swarm/local.override.env; MINIO_SET_FILE=deploy/swarm/mam.env
+else MINIO_ENV_FILE=$ENV_FILE; MINIO_SET_FILE=$ENV_FILE; fi
+MINIO_CUR_DIR=$(grep -m1 '^MINIO_DATA_DIR=' "$MINIO_ENV_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)
+MINIO_DIR=$MINIO_CUR_DIR
+INTERACTIVE=0; [ "$YES" = 0 ] && [ -t 0 ] && INTERACTIVE=1
+if [ -n "$MINIO_DIR_OPT" ]; then
+  [ "$MINIO_DIR_OPT" = docker ] && MINIO_DIR= || MINIO_DIR=$MINIO_DIR_OPT
+elif [ -z "$MINIO_CUR_DIR" ]; then
+  mapfile -t DISKS < <(minio_disks)
+  if [ ${#DISKS[@]} -eq 0 ]; then
+    info "aucun disque séparé de celui de Docker ($DOCKER_ROOT) : médias dans le volume Docker"
+  elif [ "$INTERACTIVE" = 1 ]; then
+    printf '\n  Disque(s) séparé(s) de celui de Docker et du système, pour les médias (originaux, proxys, pivots) :\n'
+    for i in "${!DISKS[@]}"; do
+      IFS='|' read -r t a d f <<< "${DISKS[$i]}"
+      printf '    %d) %-32s %6s Go libres  (disque %s, %s)\n' $((i + 1)) "$t" "$(gib "$a")" "$d" "$f"
+    done
+    while :; do
+      r=""; read -r -p "  ?     Mettre les médias MinIO sur l'un d'eux ? numéro, ou Entrée pour le volume Docker : " r
+      [ -z "$r" ] && break
+      if [[ "$r" =~ ^[0-9]+$ ]] && [ "$r" -ge 1 ] && [ "$r" -le ${#DISKS[@]} ]; then
+        t=${DISKS[$((r - 1))]%%|*}; MINIO_DIR="${t%/}/theia-minio"; break
+      fi
+      printf '  ..    choix invalide (1 à %d, ou Entrée)\n' ${#DISKS[@]}
+    done
+  else
+    for x in "${DISKS[@]}"; do IFS='|' read -r t a d f <<< "$x"
+      info "disque séparé détecté : $t ($(gib "$a") Go libres, disque $d) ; --minio-dir ${t%/}/theia-minio pour y placer les médias"
+    done
+  fi
+fi
+[ -z "$MINIO_DIR" ] || minio_dir_ok "$MINIO_DIR" || die "MINIO_DATA_DIR invalide ($MINIO_DIR) : chemin absolu attendu."
+case "$MINIO_DIR/" in "${DOCKER_ROOT%/}"/*) die "--minio-dir : choisir un dossier hors de $DOCKER_ROOT" ;; esac
+
+# Changement de dossier : médias existants copiés (MinIO arrêté), ancien emplacement conservé.
+if [ "$MINIO_DIR" != "$MINIO_CUR_DIR" ]; then
+  if [ -n "$MINIO_CUR_DIR" ]; then OLD_SRC=$MINIO_CUR_DIR
+  else OLD_SRC=$(docker volume inspect mam_miniodata --format '{{.Mountpoint}}' 2>/dev/null || true); fi
+  if [ -n "$MINIO_DIR" ]; then
+    root_do mkdir -p "$MINIO_DIR" || die "impossible de créer $MINIO_DIR"
+    [ -z "$(root_do find "$MINIO_DIR" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)" ] \
+      || [ -z "$OLD_SRC" ] || [ -z "$(root_do find "$OLD_SRC" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)" ] \
+      || die "$MINIO_DIR n'est pas vide et des médias existent déjà ($OLD_SRC) : choisir un dossier vide."
+  fi
+  if [ -n "$OLD_SRC" ] && [ -n "$(root_do find "$OLD_SRC" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)" ]; then
+    DST=${MINIO_DIR:-$(docker volume inspect mam_miniodata --format '{{.Mountpoint}}' 2>/dev/null)}
+    [ -n "$DST" ] || die "volume mam_miniodata introuvable : retour au volume Docker impossible sans lui."
+    USED=$(root_do du -sb "$OLD_SRC" | cut -f1)
+    [ "$(avail_bytes "$DST")" -gt $((USED + 1024 ** 3)) ] || die "pas assez de place dans $DST pour $(gib "$USED") Go de médias."
+    confirm "Copier les médias ($(( USED / 1024 ** 2 )) Mo) de $OLD_SRC vers $DST ? MinIO est arrêté pendant la copie ; l'ancien emplacement est conservé."
+    if [ "$MODE" = swarm ]; then
+      docker service scale -d mam_minio=0 >/dev/null 2>&1 || true
+      for _ in $(seq 60); do docker ps -q -f name='^mam_minio\.' | grep -q . || break; sleep 1; done
+    else docker compose stop minio >/dev/null 2>&1 || true; fi
+    root_do cp -a "$OLD_SRC/." "$DST/" || die "copie des médias échouée : rien n'est changé (MinIO repart sur $OLD_SRC au démarrage)."
+    [ "$(root_do find "$OLD_SRC" | wc -l)" = "$(root_do find "$DST" | wc -l)" ] || die "copie incomplète vers $DST : vérifier puis relancer."
+    ok "médias copiés vers $DST ($(( USED / 1024 ** 2 )) Mo) ; ancien emplacement conservé : $OLD_SRC"
+    [ -n "$MINIO_CUR_DIR" ] || MANUAL+=("Médias MinIO déplacés vers $MINIO_DIR : après vérification, l'ancien volume peut être supprimé (docker volume rm mam_miniodata).")
+  fi
+fi
+if [ -n "$MINIO_DIR" ]; then
+  root_do mkdir -p "$MINIO_DIR" && root_do chown -R "$MINIO_UID:$MINIO_UID" "$MINIO_DIR" \
+    || die "impossible de préparer $MINIO_DIR (propriétaire $MINIO_UID, utilisateur de MinIO)"
+  ok "médias MinIO : $MINIO_DIR ($(gib "$(avail_bytes "$MINIO_DIR")") Go libres)"
+else ok "médias MinIO : volume Docker (sous $DOCKER_ROOT, $(gib "$(avail_bytes "$DOCKER_ROOT")") Go libres)"; fi
+
+# Espace maximal : option > réponse > valeur en place (proposition au premier passage : 90 % de l'espace libre).
+MINIO_FREE=$(avail_bytes "${MINIO_DIR:-$DOCKER_ROOT}")
+MINIO_CUR_MAX=$(grep -m1 '^MINIO_MAX_SIZE=' "$MINIO_SET_FILE" 2>/dev/null | cut -d= -f2- || true)
+MINIO_MAX=${MINIO_MAX_OPT:-$MINIO_CUR_MAX}
+if [ -z "$MINIO_MAX_OPT" ] && [ "$INTERACTIVE" = 1 ]; then
+  sugg=${MINIO_CUR_MAX:-$(( MINIO_FREE * 9 / 10 / 1024 ** 3 ))g}; [ "$sugg" != 0g ] || sugg=0
+  while :; do
+    r=""; read -r -p "  ?     Espace maximal des médias, ex. 500g ou 2t ; 0 = sans limite ($(gib "$MINIO_FREE") Go libres) [$sugg] : " r
+    r=${r:-$sugg}; r=${r,,}
+    [[ "$r" =~ $MINIO_MAX_RE ]] && { MINIO_MAX=$r; break; }
+    printf '  ..    valeur invalide, recommencer (Entrée : %s)\n' "$sugg"
+  done
+fi
+MINIO_MAX=${MINIO_MAX:-0}
+if [ "$MINIO_MAX" != "$MINIO_CUR_MAX" ]; then
+  [ -n "${SET_VALUES[MINIO_MAX_SIZE]+x}" ] || SET_KEYS+=(MINIO_MAX_SIZE); SET_VALUES[MINIO_MAX_SIZE]=$MINIO_MAX
+fi
+if [ "$MINIO_MAX" = 0 ]; then
+  warn "médias MinIO sans limite d'espace : le disque peut se remplir (--minio-max-size 500g, ou relancer le script)."
+else
+  n=${MINIO_MAX%[gt]}; [ "${MINIO_MAX: -1}" = t ] && n=$((n * 1024)); mx=$((n * 1024 ** 3))
+  ok "espace maximal des médias : $MINIO_MAX (alerte Grafana à 80 %)"
+  [ "$mx" -le "$MINIO_FREE" ] || warn "espace maximal ($MINIO_MAX) supérieur à l'espace libre ($(gib "$MINIO_FREE") Go) : le disque se remplira avant la limite."
+fi
+
 # Administrateur Grafana. Mot de passe : fichier secrets/grafana_admin_password (dossier 0700 non versionné, fichier
 # 0644 lisible par l'uid 472 de Grafana dans le conteneur), lu par Grafana via GF_SECURITY_ADMIN_PASSWORD__FILE ;
 # jamais dans .env, en argument de commande, dans la sortie du script ni dans l'environnement des conteneurs.
@@ -1018,6 +1163,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     echo "MAM_ENV=${MAM_ENV_OPT:-production}"
     echo "MAM_HTTP_PORT=${API_PORT:-8000}"
     echo "MAM_STORAGE_ROOT=${STORAGE_ROOT:-/srv/mam/storages}"
+    [ -z "$MINIO_DIR" ] || echo "MINIO_DATA_DIR=$MINIO_DIR"   # médias MinIO sur le nœud data (vide : volume Docker)
     echo "DOCKER_GID=$SOCK_GID"
     [ -z "$wlist" ] || echo "MAM_WORKERS=\"$wlist\""
     [ -z "$gf_user" ] || echo "GRAFANA_ADMIN_USER=$gf_user"
@@ -1194,6 +1340,7 @@ set_opt MAM_API_PORT "$API_PORT" 8000
 set_opt CONSOLES_BIND "$CONSOLES_BIND_OPT" 0.0.0.0
 is_ip "$(env_get CONSOLES_BIND)" || die "CONSOLES_BIND invalide dans .env : adresse IPv4 attendue."
 set_opt STORAGE_HOST_ROOT "$STORAGE_ROOT" /srv/mam/storages
+env_set MINIO_DATA_DIR "$MINIO_DIR"   # vide : volume Docker (étape « Stockage des médias »)
 set_opt MAM_ENV "$MAM_ENV_OPT" production
 set_opt FFMPEG_MAX_CONTAINERS "$FFMPEG_MAX" 4
 # CPU par conteneur FFmpeg : option > choix mémorisé > auto. Auto : CPU du serveur ÷ places, par pas de 0,5, entre 1

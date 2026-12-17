@@ -103,6 +103,8 @@ def run(repo, *args, **env_extra):
            "MAM_INSTALL_MXL_DEFAULT": str(tmp / "shm" / "mxl"), "MXL_MIN_FREE_GB": "0", "MAM_DEPLOY_POLL": "0",
            # Swarm + MXL : règle systemd-tmpfiles écrite ici, jamais dans /etc/tmpfiles.d de la machine de test.
            "MAM_TMPFILES_DIR": str(tmp / "tmpfiles.d"),
+           # Disques séparés : aucun par défaut (jamais ceux de la machine de test) ; dossier des médias à soi.
+           "MAM_INSTALL_DISKS": "", "MAM_INSTALL_MINIO_UID": str(os.getuid()),
            **env_extra}
     return subprocess.run(["bash", str(root / "scripts/install.sh"), *args], cwd=root, env=env,
                           capture_output=True, text=True, timeout=120)
@@ -450,7 +452,8 @@ def run_tty(repo, answers, *args, **env_extra):
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "MAM_INSTALL_DOCKER_SOCK": str(sock),
            "FAKE_LOG": str(log), "REAL_DOCKER": REAL_DOCKER or "", "FAKE_STATE": str(tmp / "state"),
            "MAM_INSTALL_NVIDIA_SMI": "fake-nvidia-smi", "MAM_INSTALL_NVIDIA_CTK": "fake-nvidia-ctk",
-           "MAM_INSTALL_SYSFS_PCI": str(tmp / "pci"), "MAM_INSTALL_OS_RELEASE": str(tmp / "os-release"), **env_extra}
+           "MAM_INSTALL_SYSFS_PCI": str(tmp / "pci"), "MAM_INSTALL_OS_RELEASE": str(tmp / "os-release"),
+           "MAM_INSTALL_DISKS": "", "MAM_INSTALL_MINIO_UID": str(os.getuid()), **env_extra}
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(root)
@@ -460,6 +463,8 @@ def run_tty(repo, answers, *args, **env_extra):
     auto_settings = not any(q.startswith("Modifier ces réglages") for q, _ in answers)
     # Avertissement de début : « oui » si le test ne le prévoit pas.
     auto_warning = not any(q.startswith("La configuration est-elle correcte") for q, _ in answers)
+    # Espace maximal des médias (MinIO) : proposition acceptée (Entrée) si le test ne la prévoit pas.
+    auto_minio = not any(q.startswith("Espace maximal des médias") for q, _ in answers)
     deadline = __import__("time").time() + 120
     while __import__("time").time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.2)
@@ -477,6 +482,9 @@ def run_tty(repo, answers, *args, **env_extra):
             os.write(fd, b"o\n")
         if auto_settings and "Modifier ces réglages ?" in text:
             auto_settings = False
+            os.write(fd, b"\n")
+        if auto_minio and "Espace maximal des médias" in text:
+            auto_minio = False
             os.write(fd, b"\n")
         if pending and pending[0][0] in text[seen:]:
             seen = text.index(pending[0][0], seen) + len(pending[0][0])
@@ -1362,3 +1370,77 @@ def test_swarm_deploy_refuses_mxl_when_ingest_node_is_unreachable(repo, tmp_path
     r = subprocess.run(["bash", "scripts/swarm.sh", "deploy", "local"], cwd=root, env=env, capture_output=True, text=True)
     assert r.returncode != 0 and "« autre-noeud » absent de MAM_WORKERS" in r.stderr
     assert "stack deploy" not in log.read_text()
+
+
+def test_minio_dir_and_max_size_written_and_kept(repo, tmp_path):
+    root = repo[0]
+    media = tmp_path / "disque2" / "theia-minio"
+    r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--minio-dir", str(media), "--minio-max-size", "2T")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(root)
+    assert env["MINIO_DATA_DIR"] == str(media) and env["MINIO_MAX_SIZE"] == "2t" and media.is_dir()
+    assert f"médias MinIO : {media}" in r.stdout and "espace maximal des médias : 2t" in r.stdout
+    again = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"))             # relance : choix conservés
+    assert again.returncode == 0 and env_of(root)["MINIO_DATA_DIR"] == str(media) and env_of(root)["MINIO_MAX_SIZE"] == "2t"
+    if REAL_DOCKER:                                                                     # dossier de l'hôte monté par MinIO
+        cfg = subprocess.run([REAL_DOCKER, "compose", "config"], cwd=root, capture_output=True, text=True)
+        if cfg.returncode == 0:
+            vols = yaml.safe_load(cfg.stdout)["services"]["minio"]["volumes"]
+            assert vols[0]["type"] == "bind" and vols[0]["source"] == str(media)
+    back = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--minio-dir", "docker")
+    assert back.returncode == 0 and env_of(root)["MINIO_DATA_DIR"] == ""
+
+
+def test_separate_disk_detected_and_suggested_without_moving_anything(repo, tmp_path):
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"),
+            MAM_INSTALL_DISKS=f"/mnt/medias|{600 * 1024 ** 3}|sdb|xfs")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "disque séparé détecté : /mnt/medias (600 Go libres, disque sdb)" in r.stdout
+    assert "--minio-dir /mnt/medias/theia-minio" in r.stdout
+    assert env_of(repo[0])["MINIO_DATA_DIR"] == ""                                      # --yes : jamais déplacé d'office
+    assert "sans limite d'espace" in r.stdout
+
+
+@pytest.mark.parametrize("args,why", [(["--minio-max-size", "3x"], "taille attendue"),
+                                      (["--minio-dir", "relatif/x"], "chemin absolu"),
+                                      (["--set", "MINIO_MAX_SIZE=1t"], "utiliser l'option --minio-max-size")])
+def test_minio_options_refused(repo, args, why):
+    r = run(repo, "--no-start", *args)
+    assert r.returncode != 0 and why in r.stdout + r.stderr, r.stdout + r.stderr
+
+
+def test_moving_media_copies_existing_files_and_keeps_the_old_place(repo, tmp_path):
+    root = repo[0]
+    old, new = tmp_path / "a" / "minio", tmp_path / "b" / "minio"
+    assert run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"), "--minio-dir", str(old)).returncode == 0
+    (old / "media" / "originals").mkdir(parents=True)
+    (old / "media" / "originals" / "x").write_bytes(b"video" * 1000)
+    (old / ".minio.sys").mkdir()
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"), "--minio-dir", str(new))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (new / "media" / "originals" / "x").read_bytes() == b"video" * 1000 and (new / ".minio.sys").is_dir()
+    assert (old / "media" / "originals" / "x").exists()                                 # ancien emplacement conservé
+    assert "médias copiés vers" in r.stdout and env_of(root)["MINIO_DATA_DIR"] == str(new)
+    assert "compose stop minio" in repo[3].read_text()                                  # MinIO arrêté pendant la copie
+    (tmp_path / "c").mkdir(); (tmp_path / "c" / "autre").write_text("x")              # destination non vide : refus
+    r = run(repo, "--no-start", "--yes", "--storage-root", str(tmp_path / "st"), "--minio-dir", str(tmp_path / "c"))
+    assert r.returncode != 0 and "n'est pas vide" in r.stdout + r.stderr
+
+
+def test_separate_disk_chosen_and_max_size_asked_in_terminal(repo, tmp_path):
+    """Lancement dans un terminal : disque séparé proposé (numéro), puis espace maximal demandé (proposition : 90 % de
+    l'espace libre) ; réponse invalide redemandée."""
+    root = repo[0]
+    mnt = tmp_path / "disque2"
+    mnt.mkdir()
+    keys = [("numéro, ou Entrée pour le volume Docker", "1"), ("Espace maximal des médias", "beaucoup"),
+            ("Espace maximal des médias", "300G"), ("Nom de l'administrateur Grafana", ""),
+            ("Mot de passe de admin", PW), ("Confirmer", PW)]
+    r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"),
+                MAM_INSTALL_DISKS=f"{mnt}|{800 * 1024 ** 3}|sdb|ext4")
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert f"1) {mnt}" in out and "800 Go libres" in out and "valeur invalide" in out
+    env = env_of(root)
+    assert env["MINIO_DATA_DIR"] == f"{mnt}/theia-minio" and env["MINIO_MAX_SIZE"] == "300g"
+    assert (mnt / "theia-minio").is_dir()

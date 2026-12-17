@@ -8,7 +8,8 @@
 #
 # Variables : BACKUP_DIR (défaut ~/mam-backups), BACKUP_RETENTION_DAYS (dumps, défaut 7),
 #             BACKUP_MEDIA_KEEP (archives médias conservées, défaut 2), COMPOSE_PROJECT (pile/projet, défaut mam).
-# Volume MinIO : <projet>_miniodata dans les deux modes (nœud « data » en Swarm).
+# Médias MinIO : dossier MINIO_DATA_DIR s'il est réglé (.env, ou deploy/swarm/*.override.env : disque séparé choisi par
+# scripts/install.sh), sinon volume <projet>_miniodata, dans les deux modes (nœud « data » en Swarm).
 # ⚠ Une sauvegarde sur le même disque ne protège pas d'une panne du serveur : copier BACKUP_DIR ailleurs.
 # Ne lit aucun secret : pg_dump s'exécute dans le conteneur avec ses propres variables.
 set -euo pipefail
@@ -46,7 +47,10 @@ log "OK postgres $DUMP ($(du -h "$DUMP" | cut -f1), $TABLES tables)"
 if [ "$WITH_MEDIA" = 1 ]; then
   ARCHIVE="mam-media-$TS.tar.gz"
   # Image déjà présente (postgres:16-alpine fournit tar) ; volume monté en lecture seule.
-  docker run --rm --user 0 -v "${PROJECT}_miniodata:/data:ro" -v "$DIR:/backup" postgres:16-alpine \
+  SRC=$(grep -h -m1 '^MINIO_DATA_DIR=' .env deploy/swarm/*.override.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '"' || true)
+  [[ "$SRC" == /* ]] || SRC="${PROJECT}_miniodata"
+  log "médias : $SRC"
+  docker run --rm --user 0 -v "$SRC:/data:ro" -v "$DIR:/backup" postgres:16-alpine \
     tar czf "/backup/$ARCHIVE.part" -C /data .
   docker run --rm --user 0 -v "$DIR:/backup" postgres:16-alpine \
     chown "$(id -u):$(id -g)" "/backup/$ARCHIVE.part"

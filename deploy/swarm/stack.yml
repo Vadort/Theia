@@ -130,7 +130,8 @@ services:
       MINIO_ROOT_PASSWORD_FILE: s3_secret_key
       MINIO_PROMETHEUS_AUTH_TYPE: public           # métriques sur le réseau interne seulement
     secrets: [s3_access_key, s3_secret_key]
-    volumes: [miniodata:/data]
+    # Médias : volume Docker, ou dossier de l'hôte (MINIO_DATA_DIR, disque séparé choisi par scripts/install.sh).
+    volumes: ["${MINIO_DATA_DIR:-miniodata}:/data"]
     networks: [backend]
     stop_grace_period: 30s
     deploy:
