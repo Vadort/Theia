@@ -8,6 +8,12 @@ global:
   scrape_timeout: 10s
   evaluation_interval: 30s
 
+# Données reçues dans le désordre (métriques et exemplaires des traces écrits par Alloy, un par nœud, par lots) :
+# acceptées dans une fenêtre de 5 min au lieu d'être rejetées (« out-of-order exemplars »).
+storage:
+  tsdb:
+    out_of_order_time_window: 5m
+
 rule_files:
   - /etc/prometheus/rules/*.yml
 
