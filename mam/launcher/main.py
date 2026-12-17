@@ -156,7 +156,16 @@ class DockerBackend:
         self.api.kill(container_id)
 
     def remove(self, container_id: str) -> None:
-        self.api.remove_container(container_id, force=True)
+        """Supprime (force). Déjà supprimé, ou suppression déjà en cours (fin de job et nettoyage simultanés) : rien
+        à faire, pas une erreur."""
+        import docker.errors
+        try:
+            self.api.remove_container(container_id, force=True)
+        except docker.errors.NotFound:
+            pass
+        except docker.errors.APIError as exc:
+            if exc.status_code != 409 or "already in progress" not in f"{exc} {exc.explanation or ''}":
+                raise
 
 
 class JobIn(BaseModel):
@@ -401,12 +410,15 @@ class Launcher:
                 "seconds": round(time.monotonic() - started, 1)})
 
     def cleanup(self, job_id: str, container_id: str) -> None:
-        with self.lock:
-            self.active.pop(job_id, None)
+        # Suppression AVANT de cesser de le suivre : le nettoyage périodique ne le prend jamais pour un orphelin
+        # pendant sa suppression (constaté : 404 / 409 « removal already in progress » en avertissement).
         try:
             self.backend.remove(container_id)   # force : arrête aussi un conteneur encore actif
         except Exception:
             log.warning("conteneur FFmpeg terminé non supprimé : le nettoyage périodique s'en chargera", exc_info=True, extra={"event": "ffmpeg_container_not_removed"})
+        finally:
+            with self.lock:
+                self.active.pop(job_id, None)
 
     def stop_job(self, job_id: str) -> bool:
         with self.lock:

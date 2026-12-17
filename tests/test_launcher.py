@@ -271,3 +271,46 @@ def test_pad_job_refused_outside_rules(setup, path, tool, args):
     body, *_ = pad_job(tool=tool, path=path, args=args)
     assert client.post("/jobs", json=body, headers=AUTH).status_code == 422
     assert backend.specs == []
+
+
+def test_finished_job_is_not_reaped_while_being_removed(setup):
+    """Fin de job et nettoyage périodique simultanés : le conteneur reste suivi jusqu'à sa suppression, le nettoyage
+    ne le prend jamais pour un orphelin (constaté : 404 / 409 « removal already in progress » en avertissement)."""
+    client, backend, launcher = setup
+    seen = []
+    real_remove = backend.remove
+
+    def remove_with_reap(cid):
+        seen.append(launcher.reap())                                       # nettoyage pendant la suppression
+        real_remove(cid)
+    backend.remove = remove_with_reap
+    r = client.post("/jobs", json=job(), headers=AUTH)
+    assert r.status_code == 200 and '"exit_code": 0' in r.text
+    assert seen == [0] and backend.containers == {} and launcher.active == {}
+
+
+def test_docker_remove_tolerates_container_already_gone_or_being_removed():
+    import docker.errors
+    calls = []
+
+    class Api:
+        def __init__(self, exc):
+            self.exc = exc
+
+        def remove_container(self, cid, force):
+            calls.append(cid)
+            if self.exc:
+                raise self.exc
+
+    def resp(code):
+        return type("R", (), {"status_code": code, "reason": "", "url": "u"})()
+    backend = launcher_main.DockerBackend.__new__(launcher_main.DockerBackend)
+    for exc in (None, docker.errors.NotFound("x", response=resp(404), explanation="No such container: x"),
+                docker.errors.APIError("x", response=resp(409),
+                                       explanation="removal of container x is already in progress")):
+        backend.api = Api(exc)
+        backend.remove("x")                                                # aucune exception
+    backend.api = Api(docker.errors.APIError("boom", response=resp(500)))
+    with pytest.raises(docker.errors.APIError):
+        backend.remove("x")
+    assert len(calls) == 4
