@@ -75,6 +75,23 @@
 #                            load) et démarre un service de montage SMB/NFS sur chaque nœud : un stockage ajouté dans
 #                            l'interface est monté automatiquement sur tous. Pare-feu jamais
 #                            modifié : 2377/tcp, 7946/tcp+udp et 4789/udp doivent être ouverts entre les nœuds.
+#                            En interactif, PREMIÈRE question du script (sans --https ni --no-https) : mode local
+#                            ou production ; en production, nom DNS et accès par adresse IP. Sans cluster ni
+#                            --worker, la production propose de créer un Swarm à un nœud sur ce serveur.
+#   --https HÔTE             Swarm en PRODUCTION (implique --swarm) : HTTPS par Traefik sur ce nom (MAM_HOST), seul
+#                            point d'entrée (80 → 443) ; overlay chiffré. Grafana sur grafana.HÔTE (--grafana-host).
+#                            Sans --tls-cert : certificat signé par une autorité locale (secrets/tls/ca.pem, à importer
+#                            dans les navigateurs), renouvelé automatiquement. Choix mémorisé (--no-https : retour au
+#                            HTTP sur le port --api-port). Le nom doit pointer vers le manager (DNS ou /etc/hosts)
+#   --grafana-host HÔTE      nom HTTPS de Grafana (défaut : grafana.HÔTE de --https)
+#   --https-ip IP[,IP]|auto|off
+#                            production : accès AUSSI par adresse IP (https://IP pour Theia, https://IP:3000 pour
+#                            Grafana ; adresses ajoutées au certificat auto-signé). auto (défaut) : adresse du
+#                            manager dans le cluster ; off : par le nom seulement. Demandé en interactif ; mémorisé
+#                            (MAM_HOST_IPS de deploy/swarm/production.env)
+#   --tls-cert FICHIER --tls-key FICHIER
+#                            certificat réel (chaîne complète PEM) et sa clé, au lieu du certificat auto-signé
+#   --no-https               Swarm en HTTP direct (port --api-port), sans Traefik
 #   --compose                reste en Docker Compose même si un cluster Swarm est détecté (sans question)
 #   --replicas N             Swarm : réplicas de l'API, 1 à 8 (défaut 2 ; répartis par le maillage de routage)
 #   --worker-replicas N      Swarm : réplicas de l'indexer et du transcoder, 1 à 4 (défaut 1 ; la limite FFmpeg
@@ -134,9 +151,11 @@ API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FF
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT= MINIO_DIR_OPT= MINIO_MAX_OPT=
 MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
+HTTPS_OPT= GRAFANA_HOST_OPT= TLS_CERT_OPT= TLS_KEY_OPT= HTTPS_IP_OPT=
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
 SETS=() SHOW_SETTINGS=0
 ENV_FILE=.env
+APP_CURL=() PROD_GRAFANA_HOST=   # Swarm en production : options curl vers Traefik (ce serveur), nom HTTPS de Grafana
 # Ressources par service : CLÉ|option|cpu ou mem|description. Option dédiée ou réponse au lancement ; Compose : .env,
 # Swarm : réglages du cluster (lus après local.env, qui fixe déjà FFMPEG_CONTAINER_MEMORY), conservés à la relance.
 # Sans valeur : défaut du service (fichiers Compose / de pile).
@@ -177,6 +196,12 @@ while [ $# -gt 0 ]; do
     --profile) need_arg "$@"; PROFILE=$2; shift ;;
     --swarm) MODE_OPT=swarm ;;
     --compose) MODE_OPT=compose ;;
+    --https) need_arg "$@"; HTTPS_OPT=$2; MODE_OPT=swarm; shift ;;
+    --no-https) HTTPS_OPT=off ;;
+    --grafana-host) need_arg "$@"; GRAFANA_HOST_OPT=$2; shift ;;
+    --https-ip) need_arg "$@"; HTTPS_IP_OPT=$2; shift ;;
+    --tls-cert) need_arg "$@"; TLS_CERT_OPT=$2; shift ;;
+    --tls-key) need_arg "$@"; TLS_KEY_OPT=$2; shift ;;
     --replicas) need_arg "$@"; REPLICAS_OPT=$2; shift ;;
     --worker-replicas) need_arg "$@"; WORKER_REPLICAS_OPT=$2; shift ;;
     --worker) need_arg "$@"; IFS=', ' read -r -a _w <<< "$2"; WORKERS+=("${_w[@]}"); shift ;;
@@ -231,6 +256,15 @@ gf_user_ok() { [[ "$1" =~ ^[$GF_CHARS][$GF_CHARS._@-]{0,63}$ ]]; }
 [ -z "$MXL_OPT" ] || [ "$MXL_OPT" = off ] || [[ "$MXL_OPT" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] \
   || die "--mxl-domain : chemin absolu attendu (lettres, chiffres, . _ / -), ex. /dev/shm/mxl"
 [ -z "$API_PORT" ] || is_port "$API_PORT" || die "--api-port : port 1-65535 attendu"
+# Nom DNS (au moins un point : mam.lan, mam.exemple.fr) ; jamais interprété, écrit dans production.env.
+is_host() { [[ "$1" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] && [ ${#1} -le 253 ]; }
+[ -z "$HTTPS_OPT" ] || [ "$HTTPS_OPT" = off ] || is_host "$HTTPS_OPT" || die "--https : nom DNS attendu (ex. mam.lan)"
+[ -z "$GRAFANA_HOST_OPT" ] || is_host "$GRAFANA_HOST_OPT" || die "--grafana-host : nom DNS attendu (ex. grafana.mam.lan)"
+[ -z "$TLS_CERT_OPT$TLS_KEY_OPT" ] || { [ -r "$TLS_CERT_OPT" ] && [ -r "$TLS_KEY_OPT" ]; } \
+  || die "--tls-cert et --tls-key : les deux fichiers PEM, lisibles"
+[ -z "$GRAFANA_HOST_OPT$TLS_CERT_OPT$HTTPS_IP_OPT" ] || [ "$HTTPS_OPT" != off ] || die "--grafana-host / --tls-cert / --https-ip : sans objet avec --no-https"
+ip_list_ok() { local i; [ -n "$1" ] || return 1; for i in ${1//,/ }; do is_ip "$i" || return 1; done; }
+case "$HTTPS_IP_OPT" in ""|auto|off) ;; *) ip_list_ok "$HTTPS_IP_OPT" || die "--https-ip : adresse(s) IPv4 séparées par des virgules, auto ou off" ;; esac
 [ -z "$INGEST_BIND_OPT" ] || is_ip "$INGEST_BIND_OPT" || die "--ingest-bind : adresse IPv4 attendue"
 if [ -n "$INGEST_PORTS" ]; then
   [[ "$INGEST_PORTS" =~ ^([0-9]+)-([0-9]+)$ ]] || die "--ingest-ports : format MIN-MAX attendu (ex. 9000-9003)"
@@ -504,6 +538,40 @@ confirm() {  # confirm "question" → 0 si oui
   [ -t 0 ] || die "$1 — relancer avec --yes pour une exécution non interactive"
   local r; read -r -p "  ?     $1 [o/N] " r; [[ "$r" =~ ^[oOyY] ]]
 }
+
+# --- Mode d'installation : PREMIÈRE question (terminal, sans --yes ni --check) ------------------------------------
+# local : HTTP direct (Compose ou Swarm) ; production : HTTPS par Traefik (Docker Swarm), puis nom DNS et accès par
+# adresse IP. Les réponses valent options (--no-https, --https NOM, --https-ip) ; une option donnée n'est pas demandée.
+if [ "$YES" = 0 ] && [ "$CHECK_ONLY" = 0 ] && [ -t 0 ] && [ -z "$HTTPS_OPT" ] && [ "$MODE_OPT" != compose ] \
+   && [ -z "$GRAFANA_HOST_OPT$TLS_CERT_OPT$HTTPS_IP_OPT" ]; then
+  _prev=$(grep -h '^MAM_INSTALL_DEPLOY=' deploy/swarm/local.override.env 2>/dev/null | tail -n1 | cut -d= -f2- || true)
+  _def=1; [ "$_prev" = prod ] && _def=2
+  printf '\n\033[1mMode d'"'"'installation\033[0m\n'
+  printf '  1) local       HTTP direct : http://IP:%s (Grafana : http://IP:3000) ; réseau de confiance, essais\n' "${API_PORT:-8000}"
+  printf '  2) production  HTTPS par Traefik (Docker Swarm) : nom DNS, certificat, HTTP redirigé, réseau interne chiffré\n'
+  while :; do
+    _r=""; read -r -p "  ?     Choix [1/2] (Entrée : $_def) " _r || _r=""
+    case "${_r:-$_def}" in 1|local) HTTPS_OPT=off; break ;; 2|prod*) HTTPS_OPT=prod; break ;; esac
+    printf '  Réponse attendue : 1 ou 2.\n'
+  done
+  if [ "$HTTPS_OPT" = prod ]; then
+    MODE_OPT=swarm
+    _pe=deploy/swarm/production.env
+    _mh=$(grep -m1 '^MAM_HOST=' "$_pe" 2>/dev/null | cut -d= -f2- || true); [[ "$_mh" != *example.org ]] || _mh=""
+    while :; do
+      _r=""; read -r -p "  ?     Nom DNS de Theia (ex. mam.lan ; doit pointer vers ce serveur)${_mh:+ (Entrée : $_mh)} " _r || _r=""
+      _r=${_r:-$_mh}; is_host "$_r" && { HTTPS_OPT=$_r; break; }
+      printf '  Nom DNS attendu, avec au moins un point (ex. mam.lan, theia.exemple.fr).\n'
+    done
+    # Accès aussi par adresse IP : défaut oui, sauf refus lors d'une exécution précédente (MAM_HOST_IPS vide).
+    _ips=$(grep -m1 '^MAM_HOST_IPS=' "$_pe" 2>/dev/null | cut -d= -f2- || true)
+    _ipdef=o; grep -qs '^MAM_HOST_IPS=$' "$_pe" && _ipdef=n
+    _ip=${_ips:-$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -n1)}
+    _r=""; read -r -p "  ?     Garder aussi l'accès par adresse IP (https://${_ip:-IP}, Grafana https://${_ip:-IP}:3000) ? [o/n] (Entrée : $_ipdef) " _r || _r=""
+    if [[ "${_r:-$_ipdef}" =~ ^[oOyY] ]]; then HTTPS_IP_OPT=${_ips:-auto}; else HTTPS_IP_OPT=off; fi
+  fi
+  unset _prev _def _r _pe _mh _ips _ipdef _ip
+fi
 
 # Avertissement au lancement (terminal, sans --yes ni --check) : configuration à vérifier avant de continuer.
 if [ "$YES" = 0 ] && [ "$CHECK_ONLY" = 0 ] && [ -t 0 ]; then
@@ -810,6 +878,17 @@ if [ "$SW_STATE" = active ]; then
     r=""; read -r -p "  ?     Installer Theia en mode Swarm avec réplicas ? [o/N] " r
     [[ "$r" =~ ^[oOyY] ]] && MODE=swarm
   fi
+elif [ "$MODE_OPT" = swarm ] && [ -n "$HTTPS_OPT" ] && [ "$HTTPS_OPT" != off ] && [ "$CHECK_ONLY" = 0 ]; then
+  # Production (Traefik) sans cluster ni worker : Swarm à un nœud créé sur ce serveur, après accord.
+  adv=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -n1)
+  [ -n "$adv" ] || die "production : adresse de ce serveur introuvable (ip route) ; docker swarm init --advertise-addr IP, puis relancer."
+  printf '\n  Production (HTTPS par Traefik) : Docker Swarm requis, aucun cluster sur ce serveur (nœud unique, adresse %s).\n' "$adv"
+  confirm "Initialiser Docker Swarm sur ce serveur (docker swarm init --advertise-addr $adv) ?" \
+    || die "production : cluster Swarm non créé (refus). Rien n'a été modifié."
+  docker swarm init --advertise-addr "$adv" >/dev/null || die "docker swarm init en échec"
+  ok "cluster Swarm créé (manager $adv)"
+  MODE=swarm
+  read -r SW_STATE SW_MANAGER SW_NODES <<< "$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{.Swarm.Nodes}}' 2>/dev/null || echo "inactive false 0")"
 elif [ "$MODE_OPT" = swarm ]; then
   die "--swarm : aucun cluster Swarm actif sur ce nœud (docker swarm init, puis docs/deployment.md)."
 fi
@@ -988,10 +1067,11 @@ gf_swarm_apply() {  # gf_swarm_apply NOM : compte de $GF_SECRET appliqué au Gra
   local new=$1 pass cid i url u login="" email esc
   url="http://127.0.0.1:$(grep -h '^GRAFANA_PORT=' deploy/swarm/local.override.env deploy/swarm/local.env 2>/dev/null | head -n1 | cut -d= -f2)"
   [ "$url" != "http://127.0.0.1:" ] || url=http://127.0.0.1:3000
+  [ -z "${PROD_GRAFANA_HOST:-}" ] || url=https://$PROD_GRAFANA_HOST   # production : par Traefik (APP_CURL : ce serveur)
   pass=$(cat "$GF_SECRET")
   for i in $(seq 1 "${MAM_GRAFANA_WAIT:-30}"); do
     cid=$(docker ps -q --filter name=mam_grafana --filter status=running | head -n1)
-    [ -n "$cid" ] && curl -fsS -m 5 "$url/api/health" >/dev/null 2>&1 && break
+    [ -n "$cid" ] && curl -fsS -m 5 "${APP_CURL[@]}" "$url/api/health" >/dev/null 2>&1 && break
     cid=; sleep "${MAM_DEPLOY_POLL:-4}"
   done
   if [ -z "$cid" ]; then
@@ -1006,13 +1086,13 @@ gf_swarm_apply() {  # gf_swarm_apply NOM : compte de $GF_SECRET appliqué au Gra
   # Nom : identifiant actuel retrouvé avec le nouveau mot de passe (identifiants passés à curl par l'entrée standard).
   esc=${pass//\\/\\\\}; esc=${esc//\"/\\\"}
   for u in "$new" "$GF_SWARM_OLD_USER" admin; do
-    login=$(printf 'user = "%s:%s"\n' "${u//\"/\\\"}" "$esc" | curl -fsS -m 5 -K - "$url/api/user" 2>/dev/null \
+    login=$(printf 'user = "%s:%s"\n' "${u//\"/\\\"}" "$esc" | curl -fsS -m 5 "${APP_CURL[@]}" -K - "$url/api/user" 2>/dev/null \
       | sed -n 's/.*"login":"\([^"]*\)".*/\1/p') && [ -n "$login" ] && break
   done
   if [ -z "$login" ]; then warn "connexion Grafana impossible après changement du mot de passe : vérifier dans l'interface."
   elif [ "$login" != "$new" ]; then
-    email=$(printf 'user = "%s:%s"\n' "$login" "$esc" | curl -fsS -m 5 -K - "$url/api/user" 2>/dev/null | sed -n 's/.*"email":"\([^"]*\)".*/\1/p' || true)
-    if printf 'user = "%s:%s"\n' "$login" "$esc" | curl -fsS -m 5 -K - -X PUT -H 'Content-Type: application/json' \
+    email=$(printf 'user = "%s:%s"\n' "$login" "$esc" | curl -fsS -m 5 "${APP_CURL[@]}" -K - "$url/api/user" 2>/dev/null | sed -n 's/.*"email":"\([^"]*\)".*/\1/p' || true)
+    if printf 'user = "%s:%s"\n' "$login" "$esc" | curl -fsS -m 5 "${APP_CURL[@]}" -K - -X PUT -H 'Content-Type: application/json' \
          --data "{\"login\":\"$new\",\"name\":\"$new\",\"email\":\"${email:-$new@localhost}\"}" "$url/api/user" >/dev/null 2>&1
     then ok "administrateur Grafana renommé : $login → $new"
     else warn "nom Grafana inchangé ($login) : le renommer dans Grafana (Profil)."; fi
@@ -1022,6 +1102,73 @@ gf_swarm_apply() {  # gf_swarm_apply NOM : compte de $GF_SECRET appliqué au Gra
 swarm_install() {
   local env_file=deploy/swarm/local.override.env sw="scripts/swarm.sh"
   step "Installation en mode Docker Swarm (pile « mam », réplicas)"
+  # Environnement : local (HTTP direct) ou production (HTTPS par Traefik). Option ou réponse à la première question
+  # du script > choix précédent > local.
+  local deploy_env prev_deploy pe=deploy/swarm/production.env
+  prev_deploy=$(grep -h '^MAM_INSTALL_DEPLOY=' "$env_file" 2>/dev/null | tail -n1 | cut -d= -f2- || true)
+  [ "$prev_deploy" = prod ] || prev_deploy=local
+  case "$HTTPS_OPT" in
+    off) deploy_env=local ;;
+    "") deploy_env=""; [ -z "$GRAFANA_HOST_OPT$TLS_CERT_OPT$HTTPS_IP_OPT" ] || deploy_env=prod ;;
+    *) deploy_env=prod ;;
+  esac
+  deploy_env=${deploy_env:-$prev_deploy}
+  local mam_host="" gf_host="" host_ips="" app_url="http://127.0.0.1:${API_PORT:-8000}" verify_urls=()
+  APP_CURL=()
+  if [ "$deploy_env" = prod ]; then
+    step "HTTPS par Traefik (production)"
+    local old_mh old_gh old_ips="" ips_known=0
+    # Choix d'accès par IP connu seulement d'un production.env déjà en place (l'exemple porte MAM_HOST_IPS vide).
+    if [ -f "$pe" ] && grep -q '^MAM_HOST_IPS=' "$pe"; then ips_known=1; old_ips=$(grep -m1 '^MAM_HOST_IPS=' "$pe" | cut -d= -f2-); fi
+    [ -f "$pe" ] || { cp deploy/swarm/production.env.example "$pe"; ok "$pe créé (hôtes, ressources de production)"; }
+    old_mh=$(grep -m1 '^MAM_HOST=' "$pe" | cut -d= -f2- || true); old_gh=$(grep -m1 '^GRAFANA_HOST=' "$pe" | cut -d= -f2- || true)
+    [[ "$old_mh" != *example.org ]] || old_mh=""
+    mam_host=$HTTPS_OPT
+    mam_host=${mam_host:-$old_mh}
+    is_host "$mam_host" || die "nom HTTPS de Theia inconnu : relancer avec --https NOM (ex. --https mam.lan), nom pointant vers ce serveur."
+    # Grafana : option > valeur précédente (sauf exemple ou dérivée de l'ancien nom) > grafana.NOM.
+    gf_host=$GRAFANA_HOST_OPT
+    if [ -z "$gf_host" ]; then
+      if is_host "$old_gh" && [[ "$old_gh" != *example.org ]] && [ "$old_gh" != "grafana.$old_mh" ]; then gf_host=$old_gh
+      else gf_host=grafana.$mam_host; fi
+    fi
+    # Accès aussi par adresse IP : option ou réponse > choix précédent > auto (adresse du manager).
+    local self_ip; self_ip=$(docker info --format '{{.Swarm.NodeAddr}}' 2>/dev/null || true)
+    is_ip "$self_ip" || self_ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -n1)
+    case "$HTTPS_IP_OPT" in
+      off) host_ips="" ;;
+      auto) host_ips=$self_ip ;;
+      ?*) host_ips=$HTTPS_IP_OPT ;;
+      "") if [ "$ips_known" = 1 ]; then host_ips=$old_ips; else host_ips=$self_ip; fi ;;
+    esac
+    [ -z "$host_ips" ] || ip_list_ok "$host_ips" || die "adresse IP du manager introuvable : préciser --https-ip IP (ou --https-ip off)"
+    file_set "$pe" MAM_HOST "$mam_host"; file_set "$pe" GRAFANA_HOST "$gf_host"
+    file_set "$pe" GRAFANA_PUBLIC_URL "https://$gf_host"; file_set "$pe" MAM_HOST_IPS "$host_ips"
+    ok "Theia : https://$mam_host ; Grafana : https://$gf_host (Traefik sur ce manager, ports 80 → 443)"
+    if [ -n "$host_ips" ]; then ok "accès aussi par adresse IP : https://${host_ips//,/, https://} (Grafana : port 3000)"
+    else ok "accès par le nom seulement (adresse IP : --https-ip auto)"; fi
+    if ! docker service ls -q --filter name=mam_traefik 2>/dev/null | grep -q .; then
+      local pt; for pt in 80 443; do
+        ! { command -v ss >/dev/null && port_busy "$pt"; } || die "port $pt déjà utilisé sur ce serveur : Traefik ne pourra pas démarrer (ss -ltnp \"sport = :$pt\")."
+      done
+    fi
+    if [ -n "$host_ips" ] && ! docker service ls -q --filter name=mam_grafana 2>/dev/null | grep -q . \
+       && ! docker service ls -q --filter name=mam_traefik 2>/dev/null | grep -q . && command -v ss >/dev/null && port_busy 3000; then
+      die "port 3000 déjà utilisé sur ce serveur : Grafana par adresse IP impossible (--https-ip off, ou libérer le port)."
+    fi
+    local ip_mh; ip_mh=$(getent ahostsv4 "$mam_host" 2>/dev/null | awk 'NR==1 {print $1}' || true)
+    if [ -z "$ip_mh" ]; then
+      MANUAL+=("DNS : faire pointer $mam_host et $gf_host vers ce serveur (DNS local, ou /etc/hosts des postes : « ${self_ip:-<IP du manager>} $mam_host $gf_host »)${host_ips:+ ; en attendant : https://${host_ips%%,*}}.")
+    elif ! ip -4 -o addr show 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' | grep -qxF "$ip_mh" && [ "$ip_mh" != 127.0.0.1 ]; then
+      warn "$mam_host résout vers $ip_mh, qui n'est pas une adresse de ce serveur (Traefik écoute ici)."
+    fi
+    # Vérifications locales : Traefik interrogé sur ce serveur sous le nom servi. Lien local (127.0.0.1) : le
+    # certificat (auto-signé le plus souvent) n'y est pas vérifié ; scripts/swarm.sh verify le vérifie, lui.
+    app_url=https://$mam_host
+    APP_CURL=(-k --resolve "$mam_host:443:127.0.0.1" --resolve "$gf_host:443:127.0.0.1")
+    PROD_GRAFANA_HOST=$gf_host
+    local hip; for hip in ${host_ips//,/ }; do verify_urls+=("https://$hip"); done
+  fi
   # Données Compose en service : la migration (sauvegarde, arrêt) est une décision explicite, jamais automatique.
   if docker ps -q --filter label=com.docker.compose.project=mam | grep -q .; then
     die "la pile Compose « mam » tourne encore. Migration (docs/deployment.md, chapitre 6) : scripts/backup.sh --with-media, \
@@ -1199,6 +1346,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     done
     # Choix MXL mémorisé (--no-mxl : off ; --mxl-domain : chemin ; vide : défaut) ; domaine actif lu par swarm.sh.
     echo "MAM_INSTALL_MXL=${MXL_OPT:-$mxl_mem}"
+    echo "MAM_INSTALL_DEPLOY=$deploy_env"   # local (HTTP direct) ou prod (HTTPS par Traefik) : choix mémorisé
     [ "$mxl_dom" = off ] || echo "MXL_DOMAIN=$mxl_dom"
   } > "$env_file"
   ok "réglages du cluster : $env_file (API ${REPLICAS_OPT:-2} réplica(s) × $workers processus, workers ${WORKER_REPLICAS_OPT:-1}, FFmpeg ≤ ${FFMPEG_MAX:-4})"
@@ -1236,10 +1384,14 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   # Installation Compose antérieure : mêmes secrets que ses données (volumes mam_* repris tels quels).
   if [ -f "$ENV_FILE" ]; then "$sw" secrets --from-env "$ENV_FILE"; else "$sw" secrets; fi \
     || die "création des secrets en échec (droits : sudo -E scripts/install.sh --swarm)"
-  if [ "$START" = 0 ]; then printf '\nConfiguration Swarm prête (--no-start) : scripts/swarm.sh deploy local\n'; exit 0; fi
+  if [ "$deploy_env" = prod ] && [ -n "$TLS_CERT_OPT" ]; then
+    step "Certificat HTTPS fourni"
+    "$sw" tls "$TLS_CERT_OPT" "$TLS_KEY_OPT" || die "certificat refusé (voir ci-dessus)"
+  fi
+  if [ "$START" = 0 ]; then printf '\nConfiguration Swarm prête (--no-start) : scripts/swarm.sh deploy %s\n' "$deploy_env"; exit 0; fi
   local args=(); [ "$WITH_LOGS" = 0 ] && args+=(--no-logs); [ "$WITH_MON" = 0 ] && args+=(--no-monitoring)
-  step "Déploiement de la pile « mam »"
-  "$sw" deploy local "${args[@]}" || die "déploiement en échec (cause et remède ci-dessus ; état : scripts/swarm.sh status)"
+  step "Déploiement de la pile « mam » ($([ "$deploy_env" = prod ] && echo "production, HTTPS par Traefik" || echo "HTTP direct"))"
+  "$sw" deploy "$deploy_env" "${args[@]}" || die "déploiement en échec (cause et remède ci-dessus ; état : scripts/swarm.sh status)"
   [ "$GF_SWARM_APPLY" = 0 ] || gf_swarm_apply "$gf_user"
   "$sw" mounter || warn "montage SMB/NFS non démarré : sudo -E scripts/swarm.sh secrets, puis sudo -E scripts/swarm.sh mounter."
   local w
@@ -1248,7 +1400,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   done
   if [ "$WITH_MON" = 1 ] || [ "$WITH_LOGS" = 1 ]; then "$sw" setup || warn "comptes de supervision non créés : scripts/swarm.sh setup"; fi
   step "Vérification"
-  "$sw" verify "http://127.0.0.1:${API_PORT:-8000}" || warn "vérification incomplète : scripts/swarm.sh status"
+  "$sw" verify "$app_url" "${verify_urls[@]}" || warn "vérification incomplète : scripts/swarm.sh status"
   # GPU : essai réel par le lanceur FFmpeg de chaque worker (comme en Compose : conteneur de job + h264_nvenc / OpenCL).
   if [ "$GPU_MODE" != off ] && [ -n "$wlist" ]; then
     local r gw
@@ -1268,21 +1420,33 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
       esac
     done
   fi
-  printf '\nTheia en mode Swarm : http://<IP du manager>:%s (port publié sur le(s) nœud(s) mam.app, %s réplica(s) de l'\''API au plus).\n' "${API_PORT:-8000}" "${REPLICAS_OPT:-2}"
+  local setup_st ip code pub_url
+  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -n1)
+  if [ "$deploy_env" = prod ]; then
+    pub_url=https://$mam_host
+    printf '\nTheia en mode Swarm (production) : %s (HTTPS par Traefik sur ce manager ; HTTP redirigé), %s réplica(s) de l'\''API.\n' "$pub_url" "${REPLICAS_OPT:-2}"
+    [ -z "$host_ips" ] || printf '  Aussi par adresse IP : https://%s (Grafana : https://%s:3000).\n' "${host_ips%%,*}" "${host_ips%%,*}"
+    if [ -s secrets/tls/ca.pem ] && docker secret ls --filter label=mam.tls=self-signed -q 2>/dev/null | grep -q .; then
+      printf '  Certificat auto-signé : importer %s/secrets/tls/ca.pem comme autorité de confiance sur les postes (navigateurs).\n' "$PWD"
+    fi
+    printf '  Pare-feu : ouvrir 80/tcp et 443/tcp%s de ce serveur aux utilisateurs (scripts/firewall.sh --https).\n' "${host_ips:+ et 3000/tcp}"
+  else
+    pub_url=http://${ip:-<IP du manager>}:${API_PORT:-8000}
+    printf '\nTheia en mode Swarm : http://<IP du manager>:%s (port publié sur le(s) nœud(s) mam.app, %s réplica(s) de l'\''API au plus).\n' "${API_PORT:-8000}" "${REPLICAS_OPT:-2}"
+  fi
   # Premier démarrage : page /setup et code d'installation (même affichage qu'en Compose, conteneur api de ce nœud).
-  local setup_st ip code
-  setup_st=$(curl -fsS -m 10 "http://127.0.0.1:${API_PORT:-8000}/setup/status" 2>/dev/null || echo '{}')
+  setup_st=$(curl -fsS -m 10 "${APP_CURL[@]}" "$app_url/setup/status" 2>/dev/null || echo '{}')
   if [[ "$setup_st" == *'"needs_setup":true'* ]]; then
-    ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -n1)
-    printf '  → Premier démarrage : ouvrir http://%s:%s/#/setup pour créer le compte administrateur.\n' "${ip:-<IP du manager>}" "${API_PORT:-8000}"
+    printf '  → Premier démarrage : ouvrir %s/#/setup pour créer le compte administrateur.\n' "$pub_url"
     printf "    (page disponible uniquement tant qu'aucun administrateur n'existe ; aucun mot de passe par défaut)\n"
     code=$("$sw" setup-code 2>/dev/null || true)
     if [ -n "$code" ]; then printf "    Code d'installation à saisir sur cette page : %s\n" "$code"
     else printf "    Code d'installation : scripts/swarm.sh setup-code (sur un nœud qui exécute mam_api)\n"; fi
   fi
   if [ "$WITH_MON" = 1 ]; then
-    if [ -s "$GF_SECRET" ]; then printf 'Grafana : http://<IP du manager>:3000, administrateur « %s » ; mot de passe : sudo cat %s/%s\n' "${gf_user:-admin}" "$PWD" "$GF_SECRET"
-    else printf 'Grafana : http://<IP du manager>:3000, administrateur « %s » ; mot de passe inconnu : relancer avec --reset-grafana-credentials\n' "${gf_user:-admin}"; fi
+    local gf_url='http://<IP du manager>:3000'; [ "$deploy_env" != prod ] || gf_url=https://$gf_host
+    if [ -s "$GF_SECRET" ]; then printf 'Grafana : %s, administrateur « %s » ; mot de passe : sudo cat %s/%s\n' "$gf_url" "${gf_user:-admin}" "$PWD" "$GF_SECRET"
+    else printf 'Grafana : %s, administrateur « %s » ; mot de passe inconnu : relancer avec --reset-grafana-credentials\n' "$gf_url" "${gf_user:-admin}"; fi
   fi
   [ -z "$wlist" ] || printf 'API et données sur %s ; FFmpeg sur %s ; ingest SRT sur %s (ports SRT sur son IP). Limite FFmpeg du cluster : %s.\n' "$self" "$wlist" "${wlist%% *}" "${FFMPEG_MAX:-4}"
   printf 'Réplicas : docker service scale mam_api=N (ou relancer avec --replicas N). Retour à Compose : scripts/swarm.sh rm, puis scripts/install.sh --compose.\n'

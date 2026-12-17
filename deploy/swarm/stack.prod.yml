@@ -5,7 +5,7 @@
 # pare-feu restent des décisions d'exploitation, à valider explicitement.
 services:
   traefik:
-    image: traefik:v3.5.4
+    image: traefik:v3.8.3   # ≥ 3.6 : négocie la version d'API de Docker (Docker 29 refuse l'API 1.24 des versions antérieures)
     command:
       - --providers.swarm.endpoint=unix:///var/run/docker.sock
       - --providers.swarm.exposedByDefault=false
@@ -16,6 +16,10 @@ services:
       - --entrypoints.web.http.redirections.entrypoint.scheme=https
       - --entrypoints.websecure.address=:443
       - --entrypoints.websecure.http.tls=true
+      # Grafana par l'adresse IP (MAM_HOST_IPS) : https://IP:3000 (une IP n'a qu'un 443, déjà pris par Theia) ; port
+      # publié par stack.prod.ip.yml seulement si MAM_HOST_IPS est renseigné.
+      - --entrypoints.grafana-ip.address=:3000
+      - --entrypoints.grafana-ip.http.tls=true
       # Dépôts de médias volumineux : pas de coupure à 60 s pendant l'envoi.
       - --entrypoints.websecure.transport.respondingTimeouts.readTimeout=3600s
       - --entrypoints.websecure.transport.respondingTimeouts.writeTimeout=3600s
@@ -49,7 +53,8 @@ services:
     deploy:
       labels:
         traefik.enable: "true"
-        traefik.http.routers.mam.rule: Host(`${MAM_HOST:?MAM_HOST}`)
+        # Host(`MAM_HOST`), plus Host(`IP`) pour chaque adresse de MAM_HOST_IPS : règle calculée par scripts/swarm.sh.
+        traefik.http.routers.mam.rule: ${MAM_ROUTER_RULE:?MAM_ROUTER_RULE (scripts/swarm.sh deploy prod)}
         traefik.http.routers.mam.entrypoints: websecure
         traefik.http.services.mam.loadbalancer.server.port: "8000"
         traefik.http.services.mam.loadbalancer.healthcheck.path: /ready

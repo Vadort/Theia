@@ -15,7 +15,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 SWARM = ROOT / "deploy/swarm"
 STACK_FILES = ["stack.yml", "stack.logs.yml", "stack.monitoring.yml", "stack.local.yml", "stack.local.observability.yml",
-               "stack.prod.yml", "stack.prod.observability.yml"]
+               "stack.prod.yml", "stack.prod.observability.yml", "stack.prod.ip.yml"]
 STATEFUL = {"postgres", "redis", "minio", "elasticsearch", "prometheus", "alertmanager", "grafana"}
 INGEST_NODE = ("transcoder", "ingest")                         # ingest SRT et proxys en direct : un nœud (premier worker)
 APP_NODE = ("api", "indexer", "search-sync")                   # interactif et léger : manager à deux nœuds
@@ -173,6 +173,11 @@ def test_published_ports():
     prod = load("stack.prod.yml")["services"]
     assert {(p["published"]) for p in prod["traefik"]["ports"]} == {80, 443} and "ports" not in prod["api"]
     assert prod["api"]["deploy"]["labels"]["traefik.enable"] == "true"
+    assert prod["api"]["deploy"]["labels"]["traefik.http.routers.mam.rule"].startswith("${MAM_ROUTER_RULE:?")
+    # Grafana par adresse IP : port 3000 publié seulement par la surcouche IP (MAM_HOST_IPS)
+    assert load("stack.prod.ip.yml")["services"] == {"traefik": {"ports": [
+        {"target": 3000, "published": 3000, "protocol": "tcp", "mode": "host"}]}}
+    assert "--entrypoints.grafana-ip.address=:3000" in prod["traefik"]["command"]
     net = load("stack.prod.yml")["networks"]["backend"]
     subnet = "${MAM_BACKEND_SUBNET:-10.231.0.0/16}"
     assert net == {**load("stack.yml")["networks"]["backend"], "driver_opts": {"encrypted": "true"},

@@ -75,7 +75,9 @@ def repo(tmp_path):
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / f, root / f)
     for d in ("deploy/logs", "deploy/monitoring", "deploy/swarm"):
-        shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns("__pycache__"))
+        # Réglages propres au poste (non versionnés : workers réels, hôtes) jamais copiés : aucun accès SSH réel.
+        shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns(
+            "__pycache__", "*.override.env", "production.env", "mam.env"))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "docker"
@@ -465,7 +467,9 @@ def run_tty(repo, answers, *args, **env_extra):
     auto_warning = not any(q.startswith("La configuration est-elle correcte") for q, _ in answers)
     # Espace maximal des médias (MinIO) : proposition acceptée (Entrée) si le test ne la prévoit pas.
     auto_minio = not any(q.startswith("Espace maximal des médias") for q, _ in answers)
-    deadline = __import__("time").time() + 120
+    # Swarm : mode de déploiement (local ou production) : choix proposé (Entrée) si le test ne le prévoit pas.
+    auto_mode = not any(q.startswith("Choix [1/2]") for q, _ in answers)
+    deadline = __import__("time").time() + float(os.environ.get("MAM_TEST_TTY_TIMEOUT", "120"))
     while __import__("time").time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.2)
         if ready:
@@ -486,9 +490,15 @@ def run_tty(repo, answers, *args, **env_extra):
         if auto_minio and "Espace maximal des médias" in text:
             auto_minio = False
             os.write(fd, b"\n")
+        if auto_mode and "Choix [1/2]" in text:
+            auto_mode = False
+            os.write(fd, b"\n")
         if pending and pending[0][0] in text[seen:]:
             seen = text.index(pending[0][0], seen) + len(pending[0][0])
             os.write(fd, (pending.pop(0)[1] + "\n").encode())
+    else:
+        # Délai écoulé (question sans réponse prévue) : le script est arrêté, jamais attendu indéfiniment.
+        os.kill(pid, __import__("signal").SIGKILL)
     _, status = os.waitpid(pid, 0)
     return subprocess.CompletedProcess(args, os.waitstatus_to_exitcode(status), out.decode("utf-8", "replace"), "")
 
@@ -979,6 +989,82 @@ def test_swarm_install_with_replicas_and_capacity(repo, tmp_path):
                           "die() { echo \"$*\"; exit 1; }; SWARM_DIR=deploy/swarm; load_env local; echo $API_REPLICAS $FFMPEG_MAX_CONTAINERS"],
                          cwd=root, capture_output=True, text=True)
     assert out.stdout.strip() == "3 5", out.stdout + out.stderr
+
+
+def test_swarm_https_production_is_remembered(repo, tmp_path):
+    """--https : production.env (noms), pile de production (Traefik), choix mémorisé ; --no-https : HTTP direct."""
+    root, _, _, log = repo
+    base = ("--swarm", "--yes", "--storage-root", str(tmp_path / "st"), "--no-build")
+    r = run_swarm(repo, tmp_path, *base, "--https", "theia.invalid")
+    assert r.returncode == 0, r.stdout + r.stderr
+    pe = (root / "deploy/swarm/production.env").read_text()
+    assert "MAM_HOST=theia.invalid\n" in pe and "GRAFANA_HOST=grafana.theia.invalid\n" in pe
+    assert "GRAFANA_PUBLIC_URL=https://grafana.theia.invalid\n" in pe
+    assert "MAM_INSTALL_DEPLOY=prod" in (root / "deploy/swarm/local.override.env").read_text()
+    calls = log.read_text()
+    assert "-c deploy/swarm/stack.prod.yml" in calls and "stack.local.yml" not in calls
+    assert "https://theia.invalid" in r.stdout and "DNS : faire pointer theia.invalid" in r.stdout
+    log.write_text("")
+    r = run_swarm(repo, tmp_path, *base)                       # relance sans option : production conservée
+    assert r.returncode == 0 and "-c deploy/swarm/stack.prod.yml" in log.read_text(), r.stdout + r.stderr
+    assert "MAM_HOST=theia.invalid" in (root / "deploy/swarm/production.env").read_text()
+    log.write_text("")
+    r = run_swarm(repo, tmp_path, *base, "--no-https")
+    assert r.returncode == 0 and "-c deploy/swarm/stack.local.yml" in log.read_text(), r.stdout + r.stderr
+    assert "MAM_INSTALL_DEPLOY=local" in (root / "deploy/swarm/local.override.env").read_text()
+
+
+@pytest.mark.parametrize("args,msg", [
+    (["--https", "mam"], "--https : nom DNS"),
+    (["--https", "mam.lan;rm"], "--https : nom DNS"),
+    (["--https", "mam.lan", "--tls-cert", "/nonexistent"], "les deux fichiers PEM"),
+    (["--no-https", "--grafana-host", "g.lan"], "sans objet"),
+])
+def test_https_options_validated(repo, args, msg):
+    r = run(repo, *args)
+    assert r.returncode != 0 and msg in r.stdout + r.stderr
+
+
+def test_swarm_https_ip_access(repo, tmp_path):
+    """Production : accès aussi par adresse IP (défaut : adresse du manager), mémorisé ; --https-ip off : par le nom."""
+    root, _, _, log = repo
+    base = ("--swarm", "--yes", "--storage-root", str(tmp_path / "st"), "--no-build", "--https", "theia.invalid")
+    r = run_swarm(repo, tmp_path, *base)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "MAM_HOST_IPS=10.0.0.1\n" in (root / "deploy/swarm/production.env").read_text()
+    assert "-c deploy/swarm/stack.prod.ip.yml" in log.read_text() and "https://10.0.0.1 (Grafana : https://10.0.0.1:3000)" in r.stdout
+    log.write_text("")
+    r = run_swarm(repo, tmp_path, *base, "--https-ip", "off")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "MAM_HOST_IPS=\n" in (root / "deploy/swarm/production.env").read_text()
+    assert "stack.prod.ip.yml" not in log.read_text() and "accès par le nom seulement" in r.stdout
+    r = run_swarm(repo, tmp_path, *base)                       # refus mémorisé
+    assert "MAM_HOST_IPS=\n" in (root / "deploy/swarm/production.env").read_text()
+    r = run_swarm(repo, tmp_path, *base, "--https-ip", "192.168.5.9,10.1.1.1")
+    assert "MAM_HOST_IPS=192.168.5.9,10.1.1.1\n" in (root / "deploy/swarm/production.env").read_text()
+    assert run(repo, "--https", "a.lan", "--https-ip", "300.1.1.1").returncode != 0
+
+
+def test_swarm_mode_asked_in_terminal(repo, tmp_path):
+    """Interactif : mode demandé (local ou production), puis nom DNS et accès par adresse IP."""
+    root, bin_dir, _, log = repo
+    env = swarm_env(tmp_path)
+    path = env.pop("PATH")
+    keys = [("Choix [1/2]", "3"), ("Choix [1/2]", "2"), ("Nom DNS de Theia", "mam"), ("Nom DNS de Theia", "theia.invalid"),
+            ("Garder aussi l'accès par adresse IP", "o"), ("nouveau nom ou mot de passe", "n")]
+    r = run_tty(repo, keys, "--swarm", "--no-build", "--storage-root", str(tmp_path / "st"),
+                PATH=f"{bin_dir}:{path}", **env)
+    assert r.returncode == 0, r.stdout
+    assert "1) local" in r.stdout and "2) production" in r.stdout and "Réponse attendue : 1 ou 2" in r.stdout
+    pe = (root / "deploy/swarm/production.env").read_text()
+    assert "MAM_HOST=theia.invalid\n" in pe and "MAM_HOST_IPS=10.0.0.1\n" in pe
+    assert "-c deploy/swarm/stack.prod.yml" in log.read_text()
+    # Relance : production proposée par défaut (Entrée), puis local choisi.
+    log.write_text("")
+    r = run_tty(repo, [("Choix [1/2] (Entrée : 2)", "1"), ("nouveau nom ou mot de passe", "n")], "--swarm", "--no-build", "--storage-root", str(tmp_path / "st"),
+                PATH=f"{bin_dir}:{path}", **env)
+    assert r.returncode == 0, r.stdout
+    assert "-c deploy/swarm/stack.local.yml" in log.read_text()
 
 
 def test_swarm_install_asks_grafana_admin_first_time(repo, tmp_path):

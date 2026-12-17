@@ -24,7 +24,7 @@ L'API sert l'interface sur **`/ui/`** (la racine `/` y redirige). Il n'y a ni se
 | Environnement | Adresse |
 |---|---|
 | Compose | http://localhost:8000/ |
-| Docker Swarm | local : `http://IP_DU_NŒUD:8000/` ; production : `https://MAM_HOST/` (Traefik) |
+| Docker Swarm | local : `http://IP_DU_NŒUD:8000/` ; production : `https://MAM_HOST/` (Traefik), et `https://IP_DU_MANAGER/` si l'accès par adresse IP est gardé |
 
 Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour créer le premier administrateur (voir « Authentification »). Les autres comptes se créent ensuite depuis l'écran « Utilisateurs », puis on attribue des rôles par dossier depuis « Dossiers et droits ».
 
