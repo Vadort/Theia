@@ -33,6 +33,12 @@ services:
       - --accesslog=true
       - --accesslog.format=json
       - --ping=true
+      # Métriques Prometheus (tableau de bord Grafana « Theia — Traefik ») : point interne « traefik » (:8080, /metrics),
+      # jamais publié ; lu par Prometheus sur le réseau mam-backend (tasks.mam_traefik).
+      - --metrics.prometheus=true
+      - --metrics.prometheus.addRoutersLabels=true
+      - --metrics.prometheus.addServicesLabels=true
+      - --metrics.prometheus.addEntryPointsLabels=true
     ports:
       - {target: 80, published: 80, protocol: tcp, mode: host}
       - {target: 443, published: 443, protocol: tcp, mode: host}

@@ -369,9 +369,12 @@ cluster), `--no-https`.
 **Tableau de bord de Traefik** (production) : `https://traefik.<MAM_HOST>` (`TRAEFIK_HOST` pour un autre nom), et
 `https://IP:8443` avec l'accès par adresse IP ; lien dans Paramètres → Outils (consultée par adresse IP, l'interface
 garde l'IP pour Grafana et Traefik). Lecture seule (routes, services, certificats), jamais en mode « insecure »,
-derrière un mot de passe : utilisateur `admin` (`TRAEFIK_DASHBOARD_USER`), mot de passe aléatoire créé au premier
-`deploy prod` dans `secrets/traefik_dashboard_password` (0600 ; secret Swarm `mam_traefik_users` : empreinte
-seulement). Nouveau mot de passe : `scripts/swarm.sh dashboard-password`, puis `deploy prod`.
+derrière un mot de passe : utilisateur et mot de passe demandés par `scripts/install.sh` en production, comme pour
+Grafana (`--traefik-user`, `--traefik-password-file`, `--reset-traefik-credentials` ; sinon `admin` et mot de passe
+aléatoire), mot de passe dans `secrets/traefik_dashboard_password` (0600 ; secret Swarm `mam_traefik_users` :
+empreinte seulement ; nom mémorisé dans `prod.override.env`). Changer : `scripts/swarm.sh dashboard-password
+[--user NOM] [--password-file FICHIER]` (sans fichier : aléatoire), puis `deploy prod`. Supervision : tableau de bord
+Grafana « Theia — Traefik » (métriques de Traefik lues par Prometheus sur le réseau interne, jamais publiées).
 
 **Durée du certificat auto-signé** : 10 ans (`MAM_TLS_DAYS`, 3650 jours par défaut), jamais au-delà de l'autorité
 locale (créée pour 20 ans ; recréée quand il lui reste moins d'un an, à réimporter alors sur les postes). Appareils

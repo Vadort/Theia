@@ -13,8 +13,11 @@
 #                                                  importer dans les navigateurs) pour MAM_HOST et GRAFANA_HOST.
 #                                                  Automatique au « deploy prod » sans certificat, puis renouvelé s'il
 #                                                  expire sous 30 jours ou ne couvre plus ces noms
-#   scripts/swarm.sh dashboard-password            production : nouveau mot de passe du tableau de bord Traefik
-#                                                  (https://traefik.MAM_HOST ; secrets/traefik_dashboard_password)
+#   scripts/swarm.sh dashboard-password [--user NOM] [--password-file FICHIER | --keep]
+#                                                  production : identifiants du tableau de bord Traefik
+#                                                  (https://traefik.MAM_HOST) ; mot de passe aléatoire, lu dans
+#                                                  FICHIER (1re ligne), ou --keep : celui de
+#                                                  secrets/traefik_dashboard_password ; appliqués au deploy prod
 #   scripts/swarm.sh deploy local|prod [--no-logs] [--no-monitoring]
 #   scripts/swarm.sh mounter                       storage-mounter principal (Compose) sur ce nœud (manager, nœud app)
 #   scripts/swarm.sh join USER@HÔTE                rattache un worker au cluster (SSH par clé), étiquette media
@@ -526,8 +529,9 @@ ensure_tls() {   # deploy prod : certificat présent, couvrant MAM_HOST / GRAFAN
     log "ATTENTION certificat HTTPS $cert : $issue — fournir le nouveau : scripts/swarm.sh tls CERT CLÉ, puis deploy prod"
   fi
 }
-# Tableau de bord Traefik : identifiant (TRAEFIK_DASHBOARD_USER, admin) et mot de passe ; mot de passe lisible par
-# l'administrateur dans secrets/traefik_dashboard_password (0600), secret Swarm « utilisateur:empreinte » (htpasswd).
+# Tableau de bord Traefik : identifiant (TRAEFIK_DASHBOARD_USER, admin ; mémorisé dans prod.override.env) et mot de
+# passe ; mot de passe lisible par l'administrateur dans secrets/traefik_dashboard_password (0600), secret Swarm
+# « utilisateur:empreinte » (htpasswd).
 DASH_PASS_FILE=secrets/traefik_dashboard_password
 dashboard_store() {   # dashboard_store [SUFFIXE] : secret mam_traefik_users$SUFFIXE depuis le mot de passe du fichier
   local suffix=${1:-} user=${TRAEFIK_DASHBOARD_USER:-admin} hash
@@ -536,6 +540,7 @@ dashboard_store() {   # dashboard_store [SUFFIXE] : secret mam_traefik_users$SUF
   printf '%s:%s\n' "$user" "$hash" | docker secret create --label mam=true --label mam.traefik.users=true \
     "mam_traefik_users$suffix" - >/dev/null || die "secret mam_traefik_users$suffix non créé"
   override_set MAM_SECRET_TRAEFIK_USERS "mam_traefik_users$suffix"; export MAM_SECRET_TRAEFIK_USERS=mam_traefik_users$suffix
+  override_set TRAEFIK_DASHBOARD_USER "$user"; export TRAEFIK_DASHBOARD_USER=$user
   log "OK tableau de bord Traefik : utilisateur « $user », mot de passe dans $PWD/$DASH_PASS_FILE"
 }
 new_dashboard_password() { ( umask 077; mkdir -p secrets; openssl rand -base64 18 | tr -d '\n' > "$DASH_PASS_FILE" ); }
@@ -544,9 +549,30 @@ ensure_dashboard() {   # deploy prod : identifiants du tableau de bord présents
   [ -s "$DASH_PASS_FILE" ] || new_dashboard_password
   dashboard_store ""
 }
-cmd_dashboard_password() {   # nouveau mot de passe du tableau de bord (nouveau secret horodaté), appliqué au deploy prod
+dash_pass_ok() { [ ${#1} -ge 12 ] && [ ${#1} -le 128 ] && ! [[ "$1" =~ [[:cntrl:]] ]]; }
+cmd_dashboard_password() {   # nouveaux identifiants du tableau de bord (nouveau secret horodaté), appliqués au deploy prod
+  local user="" file="" keep=0 pass
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --user) [ -n "${2:-}" ] || die "--user : nom manquant"; user=$2; shift ;;
+      --password-file) [ -r "${2:-}" ] || die "--password-file : fichier illisible"; file=$2; shift ;;
+      --keep) keep=1 ;;
+      *) die "dashboard-password : option inconnue $1" ;;
+    esac
+    shift
+  done
   load_env prod
-  new_dashboard_password
+  [ -z "$user" ] || TRAEFIK_DASHBOARD_USER=$user
+  if [ -n "$file" ]; then
+    IFS= read -r pass <"$file" || true
+    dash_pass_ok "$pass" || die "--password-file : mot de passe de 12 à 128 caractères attendu, sans caractère de contrôle"
+    ( umask 077; mkdir -p secrets; printf '%s' "$pass" > "$DASH_PASS_FILE.tmp" ) && mv "$DASH_PASS_FILE.tmp" "$DASH_PASS_FILE"
+    pass=
+  elif [ "$keep" = 1 ]; then
+    [ -s "$DASH_PASS_FILE" ] || die "--keep : $DASH_PASS_FILE absent ou vide"
+  else
+    new_dashboard_password
+  fi
   dashboard_store "_$(date +%Y%m%d%H%M%S)"
   log "pris en compte au prochain : scripts/swarm.sh deploy prod"
 }
@@ -831,7 +857,7 @@ case "${1:-}" in
   build) shift; cmd_build "$@" ;;
   secrets) shift; cmd_secrets "$@" ;;
   tls) shift; cmd_tls "$@" ;;
-  dashboard-password) cmd_dashboard_password ;;
+  dashboard-password) shift; cmd_dashboard_password "$@" ;;
   deploy) shift; cmd_deploy "$@" ;;
   render) shift; cmd_render "$@" ;;
   migrate) cmd_migrate ;;

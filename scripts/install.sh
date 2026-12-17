@@ -55,6 +55,13 @@
 #                            terminal. Sinon, saisie masquée et confirmée ; jamais en argument de commande.
 #   --reset-grafana-credentials
 #                            Grafana déjà installé : remplace son nom et son mot de passe administrateur (confirmation)
+#   --traefik-user NOM       production : utilisateur du tableau de bord Traefik (défaut : précédent, sinon « admin » ;
+#                            demandé en interactif)
+#   --traefik-password-file FICHIER
+#                            production : mot de passe du tableau de bord Traefik lu dans ce fichier (1re ligne).
+#                            Sinon, saisie masquée et confirmée ; sans terminal : aléatoire
+#   --reset-traefik-credentials
+#                            production déjà installée : remplace l'utilisateur et le mot de passe du tableau de bord
 #   --mxl-domain CHEMIN      ingest MXL (Media eXchange Layer, mémoire partagée) : domaine MXL de l'hôte. ACTIVÉ PAR
 #                            DÉFAUT avec /dev/shm/mxl ; construit l'image d'ingest avec le SDK MXL (20 à 40 min la
 #                            première fois, MXL_MIN_FREE_GB Go libres requis, 10 par défaut ; sinon MXL n'est pas
@@ -149,6 +156,7 @@ MANUAL=()
 # --- Options -----------------------------------------------------------------------------------------------
 API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FFMPEG_CPUS_OPT= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
+TF_USER_OPT= TF_PASS_FILE= TF_RESET=0
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT= MINIO_DIR_OPT= MINIO_MAX_OPT=
 MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
 HTTPS_OPT= GRAFANA_HOST_OPT= TLS_CERT_OPT= TLS_KEY_OPT= HTTPS_IP_OPT=
@@ -187,6 +195,9 @@ while [ $# -gt 0 ]; do
     --grafana-user) need_arg "$@"; GF_USER_OPT=$2; shift ;;
     --grafana-password-file) need_arg "$@"; GF_PASS_FILE=$2; shift ;;
     --reset-grafana-credentials) GF_RESET=1 ;;
+    --traefik-user) need_arg "$@"; TF_USER_OPT=$2; shift ;;
+    --traefik-password-file) need_arg "$@"; TF_PASS_FILE=$2; shift ;;
+    --reset-traefik-credentials) TF_RESET=1 ;;
     --mxl-domain) need_arg "$@"; MXL_OPT=$2; shift ;;
     --no-mxl) MXL_OPT=off ;;
     --storage-root) need_arg "$@"; STORAGE_ROOT=$2; shift ;;
@@ -253,6 +264,8 @@ GF_CHARS='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 gf_user_ok() { [[ "$1" =~ ^[$GF_CHARS][$GF_CHARS._@-]{0,63}$ ]]; }
 [ -z "$GF_USER_OPT" ] || gf_user_ok "$GF_USER_OPT" || die "--grafana-user : 1 à 64 caractères (lettres, chiffres, . _ @ -)"
 [ -z "$GF_PASS_FILE" ] || [ -r "$GF_PASS_FILE" ] || die "--grafana-password-file : fichier illisible"
+[ -z "$TF_USER_OPT" ] || gf_user_ok "$TF_USER_OPT" || die "--traefik-user : 1 à 64 caractères (lettres, chiffres, . _ @ -)"
+[ -z "$TF_PASS_FILE" ] || [ -r "$TF_PASS_FILE" ] || die "--traefik-password-file : fichier illisible"
 [ -z "$MXL_OPT" ] || [ "$MXL_OPT" = off ] || [[ "$MXL_OPT" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] \
   || die "--mxl-domain : chemin absolu attendu (lettres, chiffres, . _ / -), ex. /dev/shm/mxl"
 [ -z "$API_PORT" ] || is_port "$API_PORT" || die "--api-port : port 1-65535 attendu"
@@ -1036,32 +1049,47 @@ gf_write_secret() {  # gf_write_secret MOT_DE_PASSE : écriture atomique, droits
   tmp=$(mktemp secrets/.grafana.XXXXXX)
   printf '%s' "$1" >"$tmp"; chmod 644 "$tmp"; mv "$tmp" "$GF_SECRET"
 }
-gf_ask() {  # demande nom et mot de passe (GF_NEW_USER, GF_NEW_PASS) ; renvoie 1 sans saisie possible
-  local def=$1 u="${GF_USER_OPT:-}" p1 p2 i
-  if [ -n "$GF_PASS_FILE" ]; then
-    IFS= read -r GF_NEW_PASS <"$GF_PASS_FILE" || true
-    gf_pass_ok "$GF_NEW_PASS" || die "--grafana-password-file : mot de passe de 12 à 128 caractères attendu, sans caractère de contrôle."
-    GF_NEW_USER=${u:-$def}; return 0
+cred_ask() {  # cred_ask QUI DÉFAUT NOM_OPTION FICHIER_OPTION OPTION_FICHIER : nom et mot de passe (CRED_USER, CRED_PASS) ;
+  # QUI : « de l'administrateur Grafana », « de l'utilisateur du tableau de bord Traefik »… ; renvoie 1 sans saisie possible
+  local who=$1 def=$2 u=$3 file=$4 opt=$5 p1 p2 i
+  if [ -n "$file" ]; then
+    IFS= read -r CRED_PASS <"$file" || true
+    gf_pass_ok "$CRED_PASS" || die "$opt : mot de passe de 12 à 128 caractères attendu, sans caractère de contrôle."
+    CRED_USER=${u:-$def}; return 0
   fi
   [ -t 0 ] || return 1
   if [ -z "$u" ]; then
     for i in 1 2 3; do
-      read -r -p "  ?     Nom de l'administrateur Grafana [$def] : " u; u=${u:-$def}
+      read -r -p "  ?     Nom $who [$def] : " u; u=${u:-$def}
       gf_user_ok "$u" && break
       printf '        1 à 64 caractères : lettres, chiffres, . _ @ -\n'; u=
     done
-    [ -n "$u" ] || die "nom d'administrateur Grafana invalide."
+    [ -n "$u" ] || die "nom $who invalide."
   fi
-  GF_NEW_USER=$u
+  CRED_USER=$u
   for i in 1 2 3; do
     read -r -s -p "  ?     Mot de passe de $u (12 caractères min., saisie masquée) : " p1; printf '\n'
     if ! gf_pass_ok "$p1"; then printf '        12 à 128 caractères, sans caractère de contrôle.\n'; continue; fi
     read -r -s -p "  ?     Confirmer le mot de passe : " p2; printf '\n'
-    [ "$p1" = "$p2" ] && { GF_NEW_PASS=$p1; p1= p2=; return 0; }
+    [ "$p1" = "$p2" ] && { CRED_PASS=$p1; p1= p2=; return 0; }
     printf '        Les deux saisies diffèrent.\n'
   done
   p1= p2=
-  die "mot de passe Grafana non confirmé après 3 essais : rien n'a été modifié."
+  die "mot de passe $who non confirmé après 3 essais : rien n'a été modifié."
+}
+gf_ask() {  # demande nom et mot de passe (GF_NEW_USER, GF_NEW_PASS) ; renvoie 1 sans saisie possible
+  cred_ask "de l'administrateur Grafana" "$1" "${GF_USER_OPT:-}" "$GF_PASS_FILE" --grafana-password-file || return 1
+  GF_NEW_USER=$CRED_USER GF_NEW_PASS=$CRED_PASS CRED_PASS=
+}
+# Tableau de bord Traefik (production) : utilisateur mémorisé par swarm.sh (TRAEFIK_DASHBOARD_USER, prod.override.env),
+# mot de passe dans secrets/traefik_dashboard_password (0600, lisible par l'administrateur seulement ; secret Swarm :
+# empreinte htpasswd). Appliqué juste avant le déploiement (« swarm.sh dashboard-password --keep »).
+TF_SECRET=secrets/traefik_dashboard_password
+tf_write_secret() {  # tf_write_secret MOT_DE_PASSE : écriture atomique, 0600
+  local tmp
+  (umask 077; mkdir -p secrets); chmod 700 secrets
+  tmp=$(umask 077; mktemp secrets/.traefik.XXXXXX)
+  printf '%s' "$1" >"$tmp"; chmod 600 "$tmp"; mv "$tmp" "$TF_SECRET"
 }
 gf_swarm_apply() {  # gf_swarm_apply NOM : compte de $GF_SECRET appliqué au Grafana déployé (Swarm, nœud data = ici)
   local new=$1 pass cid i url u login="" email esc
@@ -1204,6 +1232,34 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
       [ "$GF_SWARM_APPLY" = 0 ] || info "appliqué à Grafana après le déploiement."
     else
       ok "administrateur Grafana « ${gf_user:-admin} » conservé (changer : --reset-grafana-credentials)"
+    fi
+  fi
+  # Tableau de bord Traefik (production) : demandé comme Grafana, appliqué juste avant le déploiement.
+  local tf_user="" tf_change=0 tf_secret=""
+  if [ "$deploy_env" = prod ]; then
+    step "Tableau de bord Traefik"
+    tf_user=$(grep -h '^TRAEFIK_DASHBOARD_USER=' "$pe" deploy/swarm/prod.override.env 2>/dev/null | tail -n1 | cut -d= -f2- || true)
+    tf_secret=$(grep -h '^MAM_SECRET_TRAEFIK_USERS=' deploy/swarm/prod.override.env 2>/dev/null | tail -n1 | cut -d= -f2- || true)
+    if ! docker secret inspect "${tf_secret:-mam_traefik_users}" >/dev/null 2>&1 && [ ! -s "$TF_SECRET" ]; then
+      tf_change=1                                                      # première installation en production
+    elif [ "$TF_RESET" = 1 ] || [ -n "$TF_PASS_FILE" ] || [ -n "$TF_USER_OPT" ]; then
+      tf_change=1
+    elif [ -t 0 ] && [ "$YES" = 0 ]; then
+      info "Traefik : utilisateur « ${tf_user:-admin} » du tableau de bord déjà défini."
+      if confirm_soft "définir un nouveau nom ou mot de passe pour le tableau de bord Traefik ?"; then tf_change=1; fi
+    fi
+    if [ "$tf_change" = 1 ]; then
+      if cred_ask "de l'utilisateur du tableau de bord Traefik" "${TF_USER_OPT:-${tf_user:-admin}}" "$TF_USER_OPT" \
+           "$TF_PASS_FILE" --traefik-password-file; then
+        tf_user=$CRED_USER; tf_write_secret "$CRED_PASS"; CRED_PASS=
+        ok "tableau de bord Traefik : $tf_user (mot de passe saisi, non affiché)"
+      else
+        tf_user=${TF_USER_OPT:-${tf_user:-admin}}; tf_write_secret "$(rand_secret)"
+        ok "tableau de bord Traefik : $tf_user, mot de passe aléatoire (sans terminal ; lisible dans $TF_SECRET)"
+      fi
+      info "appliqué au déploiement."
+    else
+      ok "tableau de bord Traefik « ${tf_user:-admin} » conservé (changer : --reset-traefik-credentials)"
     fi
   fi
   # Placement : « data » (PostgreSQL, MinIO…), « app » (API, indexer, search-sync), « media » (FFmpeg : un ou plusieurs
@@ -1391,6 +1447,9 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     step "Certificat HTTPS fourni"
     "$sw" tls "$TLS_CERT_OPT" "$TLS_KEY_OPT" || die "certificat refusé (voir ci-dessus)"
   fi
+  if [ "$tf_change" = 1 ]; then
+    "$sw" dashboard-password --user "$tf_user" --keep || die "identifiants du tableau de bord Traefik non enregistrés (voir ci-dessus)"
+  fi
   if [ "$START" = 0 ]; then printf '\nConfiguration Swarm prête (--no-start) : scripts/swarm.sh deploy %s\n' "$deploy_env"; exit 0; fi
   local args=(); [ "$WITH_LOGS" = 0 ] && args+=(--no-logs); [ "$WITH_MON" = 0 ] && args+=(--no-monitoring)
   step "Déploiement de la pile « mam » ($([ "$deploy_env" = prod ] && echo "production, HTTPS par Traefik" || echo "HTTP direct"))"
@@ -1429,7 +1488,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     pub_url=https://$mam_host
     printf '\nTheia en mode Swarm (production) : %s (HTTPS par Traefik sur ce manager ; HTTP redirigé), %s réplica(s) de l'\''API.\n' "$pub_url" "${REPLICAS_OPT:-2}"
     [ -z "$host_ips" ] || printf '  Aussi par adresse IP : https://%s (Grafana : https://%s:3000 ; Traefik : https://%s:8443).\n' "${host_ips%%,*}" "${host_ips%%,*}" "${host_ips%%,*}"
-    printf '  Tableau de bord Traefik : https://traefik.%s (Paramètres → Outils), utilisateur « admin » ; mot de passe : cat %s/secrets/traefik_dashboard_password\n' "$mam_host" "$PWD"
+    printf '  Tableau de bord Traefik : https://traefik.%s (Paramètres → Outils), utilisateur « %s » ; mot de passe : cat %s/%s (changer : --reset-traefik-credentials)\n' "$mam_host" "${tf_user:-admin}" "$PWD" "$TF_SECRET"
     if [ -s secrets/tls/ca.pem ] && docker secret ls --filter label=mam.tls=self-signed -q 2>/dev/null | grep -q .; then
       printf '  Certificat auto-signé : importer %s/secrets/tls/ca.pem comme autorité de confiance sur les postes (navigateurs).\n' "$PWD"
     fi

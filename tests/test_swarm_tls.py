@@ -189,3 +189,22 @@ def test_dashboard_credentials_created_once_then_rotated(repo):
     r = sh(repo, "MAM_SECRET_TRAEFIK_USERS=mam_traefik_users; new_dashboard_password; dashboard_store _2")
     assert (root / "secrets/traefik_dashboard_password").read_text() != pw
     assert override(root)["MAM_SECRET_TRAEFIK_USERS"] == "mam_traefik_users_2" and (secrets / "mam_traefik_users_2").exists()
+
+
+def test_dashboard_password_command_user_file_and_keep(repo, tmp_path):
+    """swarm.sh dashboard-password : nom mémorisé, mot de passe lu dans un fichier ou conservé (--keep), validé."""
+    root, secrets, _ = repo
+    f = tmp_path / "pw"
+    f.write_text("Mot-De-Passe-Long\nignoré\n")
+    r = sh(repo, f"load_env() {{ :; }}; cmd_dashboard_password --user ops --password-file {f}")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (root / "secrets/traefik_dashboard_password").read_text() == "Mot-De-Passe-Long"
+    o = override(root)
+    assert o["TRAEFIK_DASHBOARD_USER"] == "ops" and o["MAM_SECRET_TRAEFIK_USERS"].startswith("mam_traefik_users_")
+    assert (secrets / o["MAM_SECRET_TRAEFIK_USERS"]).read_text().startswith("ops:$apr1$")
+    assert "Mot-De-Passe-Long" not in r.stdout + r.stderr
+    r = sh(repo, "load_env() { :; }; sleep 1; cmd_dashboard_password --keep")
+    assert r.returncode == 0 and (root / "secrets/traefik_dashboard_password").read_text() == "Mot-De-Passe-Long"
+    f.write_text("court\n")
+    assert sh(repo, f"load_env() {{ :; }}; cmd_dashboard_password --password-file {f}").stdout.startswith("DIE --password-file")
+    assert sh(repo, "load_env() { :; }; cmd_dashboard_password --user 'a b'").stdout.startswith("DIE TRAEFIK_DASHBOARD_USER")

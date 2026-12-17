@@ -111,6 +111,9 @@ Options (validées ; aucune n'accepte de secret) :
 | `--grafana-user NOM` | `admin` (ou valeur de `.env`) | nom de l'administrateur Grafana ; demandé en interactif (`GRAFANA_ADMIN_USER`) |
 | `--grafana-password-file FICHIER` | — | mot de passe administrateur Grafana lu dans ce fichier (exécution sans terminal) ; sinon saisie masquée et confirmée |
 | `--reset-grafana-credentials` | — | Grafana déjà installé : remplace nom et mot de passe administrateur, après confirmation |
+| `--traefik-user NOM` | `admin` (ou précédent) | production : utilisateur du tableau de bord Traefik ; demandé en interactif |
+| `--traefik-password-file FICHIER` | — | production : mot de passe du tableau de bord Traefik lu dans ce fichier ; sinon saisie masquée et confirmée (sans terminal : aléatoire) |
+| `--reset-traefik-credentials` | — | production déjà installée : remplace utilisateur et mot de passe du tableau de bord Traefik |
 | `--consoles-bind ADRESSE` | `0.0.0.0` | écoute de Grafana (3000 : métriques, logs, traces), console authentifiée (`CONSOLES_BIND`) ; `127.0.0.1` = tunnel SSH |
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
@@ -824,6 +827,10 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
     masqués et confirmés ; sans terminal : `--yes --grafana-password-file FICHIER`). Grafana n'applique le compte de
     `.env` / `secrets/` qu'à sa première initialisation : le script change ensuite les identifiants par l'API de
     Grafana, avec les anciens, puis vérifie la connexion ; en cas d'échec, les anciens sont conservés.
+  - **Tableau de bord Traefik** (production) : `scripts/install.sh --reset-traefik-credentials` (nom et mot de passe
+    saisis, masqués et confirmés ; sans terminal : `--yes --traefik-user NOM --traefik-password-file FICHIER`), ou
+    `scripts/swarm.sh dashboard-password [--user NOM] [--password-file FICHIER]` puis `scripts/swarm.sh deploy prod`.
+    Mot de passe dans `secrets/traefik_dashboard_password` (0600) ; Traefik ne reçoit que son empreinte.
     Mot de passe perdu (anciens identifiants inconnus) : écrire le nouveau dans `secrets/grafana_admin_password`
     puis `docker compose exec -T grafana grafana cli admin reset-admin-password --password-from-stdin
     < secrets/grafana_admin_password`.

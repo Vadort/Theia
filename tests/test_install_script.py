@@ -42,6 +42,8 @@ case "${FAKE_REMOTE:+r}:$*" in
 esac
 case "$*" in
   "secret inspect mam_grafana_admin_password") [ -z "${FAKE_NO_GF_SECRET:-}" ]; exit ;;
+  "secret inspect mam_traefik_users"*) [ -z "${FAKE_NO_TF_SECRET:-}" ] || [ -f "$FAKE_STATE/secret-$3" ]; exit ;;
+  "secret create "*mam_traefik_users*" -") cat >/dev/null; touch "$FAKE_STATE/secret-${@: -2:1}"; exit 0 ;;
   "ps -q --filter name=mam_grafana --filter status=running") echo "${FAKE_GRAFANA_CID:-}"; exit 0 ;;
   "exec -i "*" grafana cli admin reset-admin-password --password-from-stdin") cat > "$FAKE_STATE/gf-stdin"; exit 0 ;;
   *Runtimes*) if [ -f "$FAKE_STATE/runtime" ]; then echo '{"nvidia":{},"runc":{}}'; else echo '{"runc":{}}'; fi; exit 0 ;;
@@ -1052,7 +1054,8 @@ def test_swarm_mode_asked_in_terminal(repo, tmp_path):
     env = swarm_env(tmp_path)
     path = env.pop("PATH")
     keys = [("Choix [1/2]", "3"), ("Choix [1/2]", "2"), ("Nom DNS de Theia", "mam"), ("Nom DNS de Theia", "theia.invalid"),
-            ("Garder aussi l'accès par adresse IP", "o"), ("nouveau nom ou mot de passe", "n")]
+            ("Garder aussi l'accès par adresse IP", "o"), ("nouveau nom ou mot de passe", "n"),
+            ("nouveau nom ou mot de passe pour le tableau de bord Traefik", "n")]
     r = run_tty(repo, keys, "--swarm", "--no-build", "--storage-root", str(tmp_path / "st"),
                 PATH=f"{bin_dir}:{path}", **env)
     assert r.returncode == 0, r.stdout
@@ -1531,3 +1534,53 @@ def test_separate_disk_chosen_and_max_size_asked_in_terminal(repo, tmp_path):
     env = env_of(root)
     assert env["MINIO_DATA_DIR"] == f"{mnt}/theia-minio" and env["MINIO_MAX_SIZE"] == "300g"
     assert (mnt / "theia-minio").is_dir()
+
+
+def test_swarm_traefik_dashboard_credentials(repo, tmp_path):
+    """Production : utilisateur et mot de passe du tableau de bord Traefik choisis à l'installation (comme Grafana),
+    mot de passe jamais affiché ni en argument ; conservés ensuite, remplacés avec --reset-traefik-credentials."""
+    root, bin_dir, _, log = repo
+    pw_file = tmp_path / "tf-pass"
+    pw_file.write_text("Traefik-Secret-42\n")
+    base = ("--swarm", "--yes", "--storage-root", str(tmp_path / "st"), "--no-build", "--https", "theia.invalid")
+    r = run_swarm(repo, tmp_path, *base, "--traefik-user", "ops", "--traefik-password-file", str(pw_file), FAKE_NO_TF_SECRET="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    secret = root / "secrets/traefik_dashboard_password"
+    assert secret.read_text() == "Traefik-Secret-42" and oct(secret.stat().st_mode & 0o777) == "0o600"
+    override = (root / "deploy/swarm/prod.override.env").read_text()
+    assert "TRAEFIK_DASHBOARD_USER=ops\n" in override and "MAM_SECRET_TRAEFIK_USERS=mam_traefik_users_" in override
+    calls = log.read_text()
+    assert "Traefik-Secret-42" not in r.stdout + r.stderr + calls
+    assert "secret create --label mam=true --label mam.traefik.users=true mam_traefik_users_" in calls
+    assert calls.index("mam_traefik_users_") < calls.index("stack deploy")           # avant le déploiement
+    assert "utilisateur « ops »" in r.stdout
+    # Relance : identifiants conservés (pas de nouveau secret).
+    log.write_text("")
+    r = run_swarm(repo, tmp_path, *base)
+    assert r.returncode == 0 and "tableau de bord Traefik « ops » conservé" in r.stdout, r.stdout + r.stderr
+    assert "secret create --label mam=true --label mam.traefik.users" not in log.read_text()
+    assert secret.read_text() == "Traefik-Secret-42"
+    # Remplacement sans terminal : mot de passe aléatoire, nom conservé.
+    r = run_swarm(repo, tmp_path, *base, "--reset-traefik-credentials")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert secret.read_text() != "Traefik-Secret-42" and len(secret.read_text()) >= 24
+    assert "TRAEFIK_DASHBOARD_USER=ops\n" in (root / "deploy/swarm/prod.override.env").read_text()
+    assert run(repo, "--swarm", "--traefik-user", "a b").returncode != 0
+
+
+def test_swarm_traefik_credentials_asked_in_terminal(repo, tmp_path):
+    """Interactif, première production : nom et mot de passe (masqué, confirmé) demandés pour le tableau de bord."""
+    root, bin_dir, _, log = repo
+    env = swarm_env(tmp_path)
+    path = env.pop("PATH")
+    keys = [("Choix [1/2]", "2"), ("Nom DNS de Theia", "theia.invalid"), ("Garder aussi l'accès par adresse IP", "n"),
+            ("nouveau nom ou mot de passe", "n"),
+            ("Nom de l'utilisateur du tableau de bord Traefik [admin]", "supervision"),
+            ("Mot de passe de supervision", "court"), ("Mot de passe de supervision", "Tableau-De-Bord-1"),
+            ("Confirmer le mot de passe", "Tableau-De-Bord-1")]
+    r = run_tty(repo, keys, "--swarm", "--no-build", "--storage-root", str(tmp_path / "st"),
+                PATH=f"{bin_dir}:{path}", FAKE_NO_TF_SECRET="1", **env)
+    assert r.returncode == 0, r.stdout
+    assert (root / "secrets/traefik_dashboard_password").read_text() == "Tableau-De-Bord-1"
+    assert "Tableau-De-Bord-1" not in r.stdout and "12 à 128 caractères" in r.stdout
+    assert "TRAEFIK_DASHBOARD_USER=supervision\n" in (root / "deploy/swarm/prod.override.env").read_text()

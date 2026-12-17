@@ -374,3 +374,30 @@ groups:
       dashboard: mam-ingest
       logs: '{service="ingest"} |= "MXL"'
       runbook: docs/observability.md#supervision-alertes
+# Production (HTTPS par Traefik, deploy/swarm/stack.prod.yml) : sans effet en local (aucune cible traefik).
+- name: mam-https
+  rules:
+  - alert: MamTraefikDown
+    expr: up{namespace="mam", job="traefik"} == 0
+    for: 2m
+    labels:
+      severity: critical
+      component: mam
+    annotations:
+      summary: 'Traefik injoignable (HTTPS de production)'
+      description: 'Prometheus ne lit plus les métriques de Traefik depuis 2 min ; seul point d''entrée en production, Theia et Grafana sont probablement inaccessibles (docker service ps mam_traefik).'
+      dashboard: mam-traefik
+      logs: '{service="traefik"}'
+      runbook: docs/deployment.md
+  - alert: MamTlsCertificateExpiring
+    expr: min(traefik_tls_certs_not_after{namespace="mam", job="traefik"}) - time() < 30 * 86400
+    for: 1h
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: 'Certificat HTTPS expirant dans {{ $value | humanizeDuration }}'
+      description: 'Le certificat servi par Traefik expire dans moins de 30 jours. Auto-signé : scripts/swarm.sh deploy prod le renouvelle ; certificat fourni : scripts/swarm.sh tls CERT CLÉ, puis deploy prod.'
+      dashboard: mam-traefik
+      logs: '{service="traefik"}'
+      runbook: docs/deployment.md
