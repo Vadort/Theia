@@ -279,6 +279,20 @@ groups:
       dashboard: mam-containers
       logs: '{service="{{ $labels.pod }}"}'
       runbook: docs/observability.md#supervision-alertes
+  - alert: MamObjectStorageNearlyFull
+    expr: |
+      max(mam_object_storage_used_bytes{namespace="mam"}) / max(mam_object_storage_limit_bytes{namespace="mam"} > 0)
+        > scalar(mam:threshold:object_storage_used_ratio)
+    for: 10m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Espace des médias (MinIO) rempli à {{ $value | humanizePercentage }} de la limite MINIO_MAX_SIZE
+      description: À la limite, les nouveaux dépôts, versions et enregistrements d'ingest vers MinIO sont refusés (les médias déjà acceptés sont traités). Supprimer des médias ou augmenter la limite (scripts/install.sh --minio-max-size).
+      dashboard: mam-catalog
+      logs: '{service=~"api|ingest"} |= "espace des médias plein"'
+      runbook: docs/observability.md#supervision-alertes
   - alert: MamHostDiskFilling
     expr: "(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}\n  / node_filesystem_size_bytes{fstype!~\"\
       tmpfs|overlay|squashfs|nsfs|fuse.*\", mountpoint!~\"/(run|boot).*\"}\n  < scalar(mam:threshold:volume_free_ratio))\n  * on (instance) group_left (nodename) node_uname_info"

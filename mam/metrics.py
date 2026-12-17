@@ -322,8 +322,17 @@ class StateCollector:
             outbox.add_metric([], db.scalar(select(func.count()).select_from(SearchOutbox)) or 0)
             outbox_age = GaugeMetricFamily("mam_search_outbox_oldest_seconds", "Âge du plus ancien changement non synchronisé")
             outbox_age.add_metric([], _age(db.scalar(select(func.min(SearchOutbox.created_at))), now))
+            from mam import object_quota
+            from mam.config import get_settings
+            obj_used = GaugeMetricFamily("mam_object_storage_used_bytes", "Espace occupé par les médias dans le stockage "
+                                         "objet (originaux, versions, dérivés ; tailles enregistrées en base)")
+            obj_used.add_metric([], object_quota.used_bytes(db))
+            obj_limit = GaugeMetricFamily("mam_object_storage_limit_bytes", "Limite d'espace des médias (MINIO_MAX_SIZE ; "
+                                          "0 : sans limite)")
+            obj_limit.add_metric([], get_settings().minio_max_bytes)
             catalog = self._catalog_metrics(db, now)          # en dernier : un échec n'affecte pas les mesures ci-dessus
-        return [assets, missing, waiting, derivs, dwait, recs, lives, storages, last_scan, scans, outbox, outbox_age, *catalog]
+        return [assets, missing, waiting, derivs, dwait, recs, lives, storages, last_scan, scans, outbox, outbox_age,
+                obj_used, obj_limit, *catalog]
 
 
 _state_registered = False

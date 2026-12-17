@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from mam import object_quota
 from mam.api.asset_routes import INDEX_QUEUE, _asset_for, _folder_rights
 from mam.api.deps import audit_event, get_db, require_scope
 from mam.api.uploads import multipart_schema, read_upload_form, upload_body_max
@@ -135,6 +136,9 @@ def add_version(asset_id: uuid.UUID, upload: Annotated[tuple, Depends(_version_u
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "fichier vide")
     if size > get_settings().max_upload_bytes:
         raise HTTPException(413, "fichier trop volumineux")
+    full = object_quota.refusal(db, size)               # espace des médias (MINIO_MAX_SIZE) : refus clair
+    if full:
+        raise HTTPException(507, full)
     filename = (file.filename or "").strip()[:255]
     if not filename:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "nom de fichier manquant")

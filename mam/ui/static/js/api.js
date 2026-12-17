@@ -23,6 +23,7 @@ const DEFAULT_MESSAGES = {
   conflict: 'L’action est impossible dans l’état actuel.',
   validation: 'Certaines valeurs sont invalides.',
   too_large: 'Le fichier dépasse la taille maximale autorisée par le serveur.',
+  storage_full: 'L’espace des médias est plein : supprimez des médias ou demandez à un administrateur d’augmenter la limite.',
   rate_limited: 'Trop de tentatives. Réessayez plus tard.',
   unavailable: 'Le service est temporairement indisponible. Réessayez dans quelques instants.',
   network: 'Connexion au serveur impossible. Vérifiez votre réseau puis réessayez.',
@@ -35,6 +36,7 @@ export function kindForStatus(status) {
   if (status === 404) return 'not_found';
   if (status === 409) return 'conflict';
   if (status === 413) return 'too_large';
+  if (status === 507) return 'storage_full';               // MINIO_MAX_SIZE atteint : message du serveur affiché
   if (status === 422 || status === 400) return 'validation';
   if (status === 429) return 'rate_limited';
   if (status === 502 || status === 503 || status === 504) return 'unavailable';

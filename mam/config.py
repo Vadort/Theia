@@ -2,6 +2,8 @@
 import os
 from dataclasses import dataclass, field
 
+from mam.object_quota import parse_size
+
 
 def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
@@ -34,6 +36,8 @@ class Settings:
     s3_bucket: str = field(default_factory=lambda: _env("S3_BUCKET", "media"))
     s3_region: str = field(default_factory=lambda: _env("S3_REGION", "us-east-1"))
     max_upload_bytes: int = field(default_factory=lambda: int(_env("MAX_UPLOAD_BYTES", str(500 * 1024 * 1024))))
+    # Espace maximal des médias dans le stockage objet (MinIO), ex. 500g ou 2t ; 0 : sans limite (mam.object_quota).
+    minio_max_bytes: int = field(default_factory=lambda: parse_size(_env("MINIO_MAX_SIZE", "0")))
     task_max_retries: int = field(default_factory=lambda: int(_env("TASK_MAX_RETRIES", "3")))
     task_visibility_timeout: int = field(default_factory=lambda: int(_env("TASK_VISIBILITY_TIMEOUT", "900")))
     task_dedup_ttl: int = field(default_factory=lambda: int(_env("TASK_DEDUP_TTL", "86400")))

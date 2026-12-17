@@ -20,6 +20,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from mam import object_quota
 from mam.api.deps import audit_event, check_capability, get_db, has_capability, require_capability, require_scope
 from mam.auth import Principal
 from mam.config import get_settings
@@ -618,6 +619,10 @@ def _rec_toggle(db: Session, principal: Principal, source_id: uuid.UUID, on: boo
         raise HTTPException(status.HTTP_409_CONFLICT, "REC / STOP non disponible pour ce protocole")
     if on and not source.enabled:
         raise HTTPException(status.HTTP_409_CONFLICT, "écoute arrêtée : démarrez l'écoute de la source avant REC")
+    if on and source.storage_id is None:            # enregistrement versé au stockage objet (MinIO)
+        full = object_quota.refusal(db)
+        if full:
+            raise HTTPException(507, full)
     values = {"rec_requested": on, "rec_requested_at": func.now() if on else None,
               "rec_requested_by": principal.user.id if on else None}
     won = db.execute(update(IngestSource).where(IngestSource.id == source.id, IngestSource.rec_requested.is_(not on))

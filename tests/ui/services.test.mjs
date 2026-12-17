@@ -63,7 +63,8 @@ test('401 sur /auth/login : erreur d’identifiants, pas d’expiration de sessi
 test('erreurs : chaque statut HTTP donne un type et un message compréhensible', async () => {
   const responses = {
     403: { detail: 'droit « delete » requis' }, 404: { detail: 'asset introuvable' }, 409: { detail: 'rien à relancer' },
-    413: { detail: 'fichier trop volumineux' }, 422: { detail: [{ loc: ['query', 'limit'], msg: 'trop grand' }] },
+    413: { detail: 'fichier trop volumineux' },
+    507: { detail: 'espace des médias plein : 1,0 To utilisés sur 1,0 To autorisés (MINIO_MAX_SIZE).' }, 422: { detail: [{ loc: ['query', 'limit'], msg: 'trop grand' }] },
     500: { detail: 'Traceback interne' }, 503: null,
   };
   const impl = async (url) => {
@@ -74,7 +75,8 @@ test('erreurs : chaque statut HTTP donne un type et un message compréhensible',
   const api = createApi({ fetchImpl: impl });
   const expect = {
     403: ['forbidden', 'Droit « delete » requis.'], 404: ['not_found', 'Asset introuvable.'], 409: ['conflict', 'Rien à relancer.'],
-    413: ['too_large', 'Fichier trop volumineux.'], 422: ['validation', 'Valeurs invalides — limit : trop grand.'],
+    413: ['too_large', 'Fichier trop volumineux.'],
+    507: ['storage_full', 'Espace des médias plein : 1,0 To utilisés sur 1,0 To autorisés (MINIO_MAX_SIZE).'], 422: ['validation', 'Valeurs invalides — limit : trop grand.'],
     500: ['server', /Erreur inattendue/], 503: ['unavailable', /temporairement indisponible/],
   };
   for (const [status, [kind, message]] of Object.entries(expect)) {

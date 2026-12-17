@@ -35,6 +35,8 @@ groups:
     expr: vector(900)
   - record: mam:threshold:volume_free_ratio
     expr: vector(0.1)
+  - record: mam:threshold:object_storage_used_ratio
+    expr: vector(0.8)
   - record: mam:threshold:redis_memory_ratio
     expr: vector(0.85)
   - record: mam:threshold:es_heap_ratio

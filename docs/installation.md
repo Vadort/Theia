@@ -121,6 +121,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--es-heap TAILLE` | `512m` | tas Java d'Elasticsearch (`ES_JAVA_OPTS`), ex. `4g` (31 Go au plus) ; limite du conteneur : max(2 × tas, tas + 1,5 Go) (`ES_MEMORY`) |
 | `--pg-memory TAILLE` | `512m` | limite mémoire de PostgreSQL (`POSTGRES_MEMORY`) ; cache réglé en conséquence : `shared_buffers` = 1/4, `effective_cache_size` = 3/4 |
 | `--minio-memory TAILLE` | `768m` | limite mémoire de MinIO (`MINIO_MEMORY`) |
+| `--minio-max-size TAILLE` | `0` | espace maximal des médias dans MinIO, ex. `500g` ou `2t` (`MINIO_MAX_SIZE`, `0` : sans limite). À la limite, les nouveaux dépôts et enregistrements d'ingest sont refusés avec un message clair, et une alerte Grafana se déclenche à 80 %. Réglage mémorisé et proposé au lancement ; voir docs/configuration.md |
 | `--ffmpeg-memory TAILLE` | `768m` | mémoire de chaque conteneur FFmpeg (`FFMPEG_CONTAINER_MEMORY`) ; comptée dans le contrôle des limites mémoire cumulées |
 | `--transcoder-cpus N` / `--transcoder-memory TAILLE` | défaut du service | transcoder (`TRANSCODER_CPUS`, `TRANSCODER_MEMORY`) |
 | `--ingest-cpus N` / `--ingest-memory TAILLE` | défaut du service (1 CPU / 512m ; 4 CPU / 2g avec MXL) | ingest SRT/MXL (`INGEST_CPUS`, `INGEST_MEMORY`) |

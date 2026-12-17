@@ -22,6 +22,9 @@
 #   --pg-memory TAILLE       limite mémoire de PostgreSQL, ex. 4g (défaut 512m) ; cache réglé en conséquence
 #                            (shared_buffers = 1/4, effective_cache_size = 3/4)
 #   --minio-memory TAILLE    limite mémoire de MinIO, ex. 2g (défaut 768m)
+#   --minio-max-size TAILLE  espace maximal des médias dans MinIO, ex. 500g ou 2t (défaut 0 : sans limite). À la
+#                            limite, nouveaux dépôts et enregistrements d'ingest refusés avec un message clair ;
+#                            alerte Grafana à 80 % (MINIO_MAX_SIZE, mémorisé)
 #   --ffmpeg-memory TAILLE   mémoire de chaque conteneur FFmpeg (FFMPEG_CONTAINER_MEMORY, défaut 768m)
 #   --transcoder-cpus N / --transcoder-memory TAILLE    transcoder (TRANSCODER_CPUS, TRANSCODER_MEMORY)
 #   --ingest-cpus N / --ingest-memory TAILLE            ingest SRT/MXL (INGEST_CPUS, INGEST_MEMORY)
@@ -196,6 +199,7 @@ while [ $# -gt 0 ]; do
     --jobs-retention) need_arg "$@"; SETS+=("JOBS_RETENTION_DAYS=$2"); shift ;;
     --metrics-retention) need_arg "$@"; SETS+=("PROMETHEUS_RETENTION=$2"); shift ;;
     --proxy-height) need_arg "$@"; SETS+=("PROXY_MAX_HEIGHT=$2"); shift ;;
+    --minio-max-size) need_arg "$@"; SETS+=("MINIO_MAX_SIZE=${2,,}"); shift ;;
     --settings) SHOW_SETTINGS=1 ;;
     -y|--yes) YES=1 ;;
     --check) CHECK_ONLY=1 ;;
@@ -298,6 +302,7 @@ SETTINGS=(
   "JOBS_RETENTION_DAYS|^[0-9]{1,4}$|envois Send to et scans de stockage terminés, en jours ; 0 = conservés"
   "PROMETHEUS_RETENTION|^[1-9][0-9]{0,4}[dhw]$|métriques Prometheus (ex. 15d, 4w)"
   "PROXY_MAX_HEIGHT|^[1-9][0-9]{2,3}$|hauteur maximale des proxys en lignes (576 = SD, 720, 1080)"
+  "MINIO_MAX_SIZE|^(0|[1-9][0-9]{0,5}[gt])$|espace maximal des médias dans MinIO, ex. 500g ou 2t ; 0 = sans limite"
 )
 # Variables calculées par le script ou réglées par une option dédiée : --set les refuse (la valeur serait écrasée).
 declare -A MANAGED=(
@@ -315,7 +320,14 @@ declare -A MANAGED=(
   [S3_BUCKET]=- [S3_REGION]=- [FFMPEG_RUNNER]=-
 )
 for _s in "${RESOURCES[@]}"; do MANAGED[${_s%%|*}]=$(cut -d'|' -f2 <<< "$_s"); done
-setting_field() { local s; for s in "${SETTINGS[@]}"; do [ "${s%%|*}" = "$1" ] && { cut -d'|' -f"$2" <<< "$s"; return 0; }; done; return 0; }
+# CLÉ|motif|description : le motif peut contenir « | » (alternative) ; la description n'en contient jamais.
+setting_field() {   # setting_field CLÉ 1|2|3
+  local s r; for s in "${SETTINGS[@]}"; do
+    [ "${s%%|*}" = "$1" ] || continue
+    case $2 in 1) printf '%s\n' "${s%%|*}" ;; 3) printf '%s\n' "${s##*|}" ;; *) r=${s#*|}; printf '%s\n' "${r%|*}" ;; esac
+    return 0
+  done; return 0
+}
 setting_known() { grep -qE "^$1=" .env.example deploy/swarm/mam.env.example 2>/dev/null; }
 setting_secret() { [[ "$1" =~ (PASSWORD|SECRET|TOKEN|_KEY$|ACCESS_KEY) ]] || grep -qE "^$1=change-me" .env.example; }
 check_setting() {   # check_setting CLÉ VALEUR : refuse ce qui ne peut pas être réglé ainsi (message explicite)
@@ -446,12 +458,12 @@ if [ "$SHOW_SETTINGS" = 1 ]; then
     IFS='|' read -r _k _v _d _def <<< "$_s"
     printf '  %-24s %-8s %s\n' "$_k" "$(capacity_current "$_k" "$_def")" "$_d"
   done
-  for _s in "${SETTINGS[@]}"; do printf '  %-24s %-8s %s\n' "${_s%%|*}" "$(setting_value "$_f" "${_s%%|*}")" "$(cut -d'|' -f3 <<< "$_s")"; done
+  for _s in "${SETTINGS[@]}"; do printf '  %-24s %-8s %s\n' "${_s%%|*}" "$(setting_value "$_f" "${_s%%|*}")" "$(setting_field "${_s%%|*}" 3)"; done
   printf '\nRessources par service (option dédiée ; « défaut » : valeur du service) :\n'
   for _s in "${RESOURCES[@]}"; do
     IFS='|' read -r _k _o _t _d <<< "$_s"; printf '  %-24s %-8s %-22s %s\n' "$_k" "$(res_current "$_k")" "$_o" "$_d"
   done
-  printf '\nCapacité : --api-workers, --api-memory, --ffmpeg-max ; autres : options --*-retention, --proxy-height ou --set.\n'
+  printf '\nCapacité : --api-workers, --api-memory, --ffmpeg-max ; autres : options --*-retention, --proxy-height, --minio-max-size ou --set.\n'
   printf '\nAutres variables acceptées par --set CLÉ=VALEUR (non secrètes, sans option dédiée) :\n'
   grep -hoE '^[A-Z][A-Z0-9_]*=' .env.example deploy/swarm/mam.env.example | tr -d = | sort -u | while read -r _k; do
     [ -n "${MANAGED[$_k]:-}" ] || [[ "$_k" == MAM_INSTALL_* ]] || setting_secret "$_k" || [ -n "$(setting_field "$_k" 1)" ] || printf '%s\n' "$_k"

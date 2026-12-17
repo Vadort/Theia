@@ -40,6 +40,7 @@ curl -H "Authorization: Bearer $TOKEN" -F title="Mon clip" -F file=@clip.mp4 [-F
 | 201 | asset créé : `id` (UUID, identifiant technique des URL de l'API) et `code` (ID court affiché « ID ») |
 | 400 | fichier vide ou sans nom |
 | 413 | fichier plus grand que `MAX_UPLOAD_BYTES` |
+| 507 | espace des médias plein (`MINIO_MAX_SIZE`) : message avec l'espace utilisé et la limite |
 | 422 | champ `title` ou `file` manquant ou invalide |
 | 401 | session ou token absent ou invalide |
 | 403 | droit `upload` absent sur un dossier visible (refus audité) |

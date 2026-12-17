@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from mam import live, metrics
+from mam import object_quota
 from mam.config import Settings, get_settings
 from mam.ingest import CAPABILITIES_KEY, HEARTBEAT_KEY
 from mam.ingest.connectors import get_connector, protocols
@@ -427,6 +428,15 @@ class SourceWorker(threading.Thread):
                         disk_blocked = True
                         rec.set_state(self.source_id, "connected", f"REC impossible : espace disque insuffisant ({rec.free_bytes() // 1024 ** 2} Mo libres)")
                     continue
+                full = rec.objects_full() if target[0] is None else None   # versé au stockage objet (MinIO)
+                if full:
+                    if disk_blocked != full:
+                        disk_blocked = full
+                        rec.set_state(self.source_id, "connected", f"REC impossible : {full}")
+                        log.warning("ingest : enregistrement non commencé, espace des médias plein", extra={
+                            "event": "ingest_object_storage_full", "source_id": str(self.source_id),
+                            "action": "supprimer des médias ou augmenter MINIO_MAX_SIZE"})
+                    continue
                 disk_blocked = False
                 begin(want)
                 continue
@@ -518,6 +528,19 @@ class Recorder:
         if self._free_bytes:
             return self._free_bytes()
         return shutil.disk_usage(self.settings.ingest_work_root).free
+
+    def objects_full(self) -> str | None:
+        """Raison du refus si l'espace des médias du stockage objet est plein (MINIO_MAX_SIZE), sinon None. Erreur de
+        calcul (base injoignable) : jamais bloquant."""
+        if not self.settings.minio_max_bytes:
+            return None
+        try:
+            with self.session() as db:
+                return object_quota.refusal(db, limit=self.settings.minio_max_bytes)
+        except Exception:
+            log.warning("ingest : espace des médias non vérifié (base injoignable)", exc_info=True,
+                        extra={"event": "ingest_object_quota_unchecked"})
+            return None
 
     def set_state(self, source_id: uuid.UUID, state: str | None, message: str | None) -> None:
         """state None : ne change que le message (diagnostic d'une tentative de connexion)."""
