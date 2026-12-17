@@ -147,3 +147,4 @@ def test_https_with_ip_access_opens_grafana_port(env, tmp_path):
     e = (dict(env[0], MAM_PRODUCTION_ENV=str(prod)), env[1])
     rules = allowed(run(e, "--manager", M, "--worker", W1, "--lan", "10.0.0.0/24", "--node", M, "--https", "--dry-run").stdout)
     assert rule("10.0.0.0/24", 3000, "tcp", "traefik-grafana-ip") in rules
+    assert rule("10.0.0.0/24", 8443, "tcp", "traefik-dashboard-ip") in rules

@@ -134,6 +134,7 @@ def test_script_creates_every_external_secret():
     declared = {s["name"].split(":-")[1].rstrip("}") for s in all_declared("secrets").values()}
     created = {f"mam_{n}" for n in re.findall(r"(\w+):[A-Z_]+", script.split("SECRETS=(", 1)[1].split(")", 1)[0])}
     created |= {"mam_tls_cert", "mam_tls_key"} if "cmd_tls" in script else set()   # fournis par l'exploitant
+    created |= {"mam_traefik_users"} if "ensure_dashboard" in script else set()   # créé par « deploy prod »
     assert declared <= created, declared - created
 
 
@@ -175,9 +176,19 @@ def test_published_ports():
     assert prod["api"]["deploy"]["labels"]["traefik.enable"] == "true"
     assert prod["api"]["deploy"]["labels"]["traefik.http.routers.mam.rule"].startswith("${MAM_ROUTER_RULE:?")
     # Grafana par adresse IP : port 3000 publié seulement par la surcouche IP (MAM_HOST_IPS)
-    assert load("stack.prod.ip.yml")["services"] == {"traefik": {"ports": [
-        {"target": 3000, "published": 3000, "protocol": "tcp", "mode": "host"}]}}
-    assert "--entrypoints.grafana-ip.address=:3000" in prod["traefik"]["command"]
+    ipo = load("stack.prod.ip.yml")["services"]
+    assert ipo["traefik"] == {"ports": [{"target": p, "published": p, "protocol": "tcp", "mode": "host"} for p in (3000, 8443)]}
+    assert ipo["api"]["environment"] == {"GRAFANA_IP_PORT": "3000", "TRAEFIK_IP_PORT": "8443"}
+    cmd = prod["traefik"]["command"]
+    assert "--entrypoints.grafana-ip.address=:3000" in cmd and "--entrypoints.traefik-ip.address=:8443" in cmd
+    # Tableau de bord : jamais « insecure », toujours derrière le mot de passe
+    assert "--api.dashboard=true" in cmd and not any("insecure" in c for c in cmd)
+    labels = prod["traefik"]["deploy"]["labels"]
+    for r in ("dashboard", "dashboard-ip"):
+        assert labels[f"traefik.http.routers.{r}.service"] == "api@internal"
+        assert "dashboard-auth" in labels[f"traefik.http.routers.{r}.middlewares"]
+    assert labels["traefik.http.middlewares.dashboard-auth.basicauth.usersfile"] == "/run/secrets/traefik_users"
+    assert "traefik_users" in prod["traefik"]["secrets"]
     net = load("stack.prod.yml")["networks"]["backend"]
     subnet = "${MAM_BACKEND_SUBNET:-10.231.0.0/16}"
     assert net == {**load("stack.yml")["networks"]["backend"], "driver_opts": {"encrypted": "true"},

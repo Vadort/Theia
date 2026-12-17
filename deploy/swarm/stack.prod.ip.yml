@@ -1,6 +1,12 @@
 # Production avec accès par adresse IP (MAM_HOST_IPS renseigné ; ajouté par scripts/swarm.sh) : Grafana sur
-# https://IP:3000 par Traefik. Theia reste sur 443 (https://IP), par la règle de routage calculée par swarm.sh.
+# https://IP:3000 et tableau de bord de Traefik sur https://IP:8443, par Traefik. Theia reste sur 443 (https://IP), par
+# la règle de routage calculée par swarm.sh.
 services:
   traefik:
     ports:
       - {target: 3000, published: 3000, protocol: tcp, mode: host}
+      - {target: 8443, published: 8443, protocol: tcp, mode: host}
+  api:   # Paramètres → Outils : consulté par adresse IP, les liens restent sur cette adresse (ports ci-dessus)
+    environment:
+      GRAFANA_IP_PORT: "3000"
+      TRAEFIK_IP_PORT: "8443"

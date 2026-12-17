@@ -567,7 +567,7 @@ if [ "$YES" = 0 ] && [ "$CHECK_ONLY" = 0 ] && [ -t 0 ] && [ -z "$HTTPS_OPT" ] &&
     _ips=$(grep -m1 '^MAM_HOST_IPS=' "$_pe" 2>/dev/null | cut -d= -f2- || true)
     _ipdef=o; grep -qs '^MAM_HOST_IPS=$' "$_pe" && _ipdef=n
     _ip=${_ips:-$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -n1)}
-    _r=""; read -r -p "  ?     Garder aussi l'accès par adresse IP (https://${_ip:-IP}, Grafana https://${_ip:-IP}:3000) ? [o/n] (Entrée : $_ipdef) " _r || _r=""
+    _r=""; read -r -p "  ?     Garder aussi l'accès par adresse IP (https://${_ip:-IP}, Grafana https://${_ip:-IP}:3000, Traefik :8443) ? [o/n] (Entrée : $_ipdef) " _r || _r=""
     if [[ "${_r:-$_ipdef}" =~ ^[oOyY] ]]; then HTTPS_IP_OPT=${_ips:-auto}; else HTTPS_IP_OPT=off; fi
   fi
   unset _prev _def _r _pe _mh _ips _ipdef _ip
@@ -1152,13 +1152,16 @@ swarm_install() {
         ! { command -v ss >/dev/null && port_busy "$pt"; } || die "port $pt déjà utilisé sur ce serveur : Traefik ne pourra pas démarrer (ss -ltnp \"sport = :$pt\")."
       done
     fi
-    if [ -n "$host_ips" ] && ! docker service ls -q --filter name=mam_grafana 2>/dev/null | grep -q . \
-       && ! docker service ls -q --filter name=mam_traefik 2>/dev/null | grep -q . && command -v ss >/dev/null && port_busy 3000; then
-      die "port 3000 déjà utilisé sur ce serveur : Grafana par adresse IP impossible (--https-ip off, ou libérer le port)."
+    if [ -n "$host_ips" ] && ! docker service ls -q --filter name=mam_traefik 2>/dev/null | grep -q . && command -v ss >/dev/null; then
+      # 3000 : Grafana local de la pile (libéré par le passage en production) ; 8443 : tableau de bord de Traefik.
+      if ! docker service ls -q --filter name=mam_grafana 2>/dev/null | grep -q . && port_busy 3000; then
+        die "port 3000 déjà utilisé sur ce serveur : Grafana par adresse IP impossible (--https-ip off, ou libérer le port)."
+      fi
+      ! port_busy 8443 || die "port 8443 déjà utilisé sur ce serveur : tableau de bord Traefik par adresse IP impossible (--https-ip off, ou libérer le port)."
     fi
     local ip_mh; ip_mh=$(getent ahostsv4 "$mam_host" 2>/dev/null | awk 'NR==1 {print $1}' || true)
     if [ -z "$ip_mh" ]; then
-      MANUAL+=("DNS : faire pointer $mam_host et $gf_host vers ce serveur (DNS local, ou /etc/hosts des postes : « ${self_ip:-<IP du manager>} $mam_host $gf_host »)${host_ips:+ ; en attendant : https://${host_ips%%,*}}.")
+      MANUAL+=("DNS : faire pointer $mam_host, $gf_host et traefik.$mam_host vers ce serveur (DNS local, ou /etc/hosts des postes : « ${self_ip:-<IP du manager>} $mam_host $gf_host traefik.$mam_host »)${host_ips:+ ; en attendant : https://${host_ips%%,*}}.")
     elif ! ip -4 -o addr show 2>/dev/null | awk '{split($4,a,"/"); print a[1]}' | grep -qxF "$ip_mh" && [ "$ip_mh" != 127.0.0.1 ]; then
       warn "$mam_host résout vers $ip_mh, qui n'est pas une adresse de ce serveur (Traefik écoute ici)."
     fi
@@ -1425,11 +1428,12 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   if [ "$deploy_env" = prod ]; then
     pub_url=https://$mam_host
     printf '\nTheia en mode Swarm (production) : %s (HTTPS par Traefik sur ce manager ; HTTP redirigé), %s réplica(s) de l'\''API.\n' "$pub_url" "${REPLICAS_OPT:-2}"
-    [ -z "$host_ips" ] || printf '  Aussi par adresse IP : https://%s (Grafana : https://%s:3000).\n' "${host_ips%%,*}" "${host_ips%%,*}"
+    [ -z "$host_ips" ] || printf '  Aussi par adresse IP : https://%s (Grafana : https://%s:3000 ; Traefik : https://%s:8443).\n' "${host_ips%%,*}" "${host_ips%%,*}" "${host_ips%%,*}"
+    printf '  Tableau de bord Traefik : https://traefik.%s (Paramètres → Outils), utilisateur « admin » ; mot de passe : cat %s/secrets/traefik_dashboard_password\n' "$mam_host" "$PWD"
     if [ -s secrets/tls/ca.pem ] && docker secret ls --filter label=mam.tls=self-signed -q 2>/dev/null | grep -q .; then
       printf '  Certificat auto-signé : importer %s/secrets/tls/ca.pem comme autorité de confiance sur les postes (navigateurs).\n' "$PWD"
     fi
-    printf '  Pare-feu : ouvrir 80/tcp et 443/tcp%s de ce serveur aux utilisateurs (scripts/firewall.sh --https).\n' "${host_ips:+ et 3000/tcp}"
+    printf '  Pare-feu : ouvrir 80/tcp et 443/tcp%s de ce serveur aux utilisateurs (scripts/firewall.sh --https).\n' "${host_ips:+, 3000/tcp et 8443/tcp}"
   else
     pub_url=http://${ip:-<IP du manager>}:${API_PORT:-8000}
     printf '\nTheia en mode Swarm : http://<IP du manager>:%s (port publié sur le(s) nœud(s) mam.app, %s réplica(s) de l'\''API au plus).\n' "${API_PORT:-8000}" "${REPLICAS_OPT:-2}"

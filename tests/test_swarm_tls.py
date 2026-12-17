@@ -24,7 +24,7 @@ case "$1 $2" in
     shift 2; labels=()
     while [ "$1" = --label ]; do labels+=("$2"); shift 2; done
     [ -f "$FAKE_SECRETS/$1" ] && exit 1
-    cp "$2" "$FAKE_SECRETS/$1"; printf '%s\n' "${labels[@]}" > "$FAKE_SECRETS/$1.labels"; exit 0 ;;
+    if [ "$2" = - ]; then cat > "$FAKE_SECRETS/$1"; else cp "$2" "$FAKE_SECRETS/$1"; fi; printf '%s\n' "${labels[@]}" > "$FAKE_SECRETS/$1.labels"; exit 0 ;;
 esac
 exit 0
 """
@@ -81,7 +81,7 @@ def test_tls_self_signed_command(repo):
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
     tls = root / "secrets/tls"
-    assert sans(tls / "cert.pem") == {"mam.lan", "grafana.mam.lan"}
+    assert sans(tls / "cert.pem") == {"mam.lan", "grafana.mam.lan", "traefik.mam.lan"}   # + tableau de bord Traefik
     subprocess.run(["openssl", "verify", "-CAfile", str(tls / "ca.pem"), str(tls / "cert.pem")], check=True,
                    capture_output=True)
     assert oct((tls / "ca.key").stat().st_mode & 0o777) == "0o600"
@@ -133,15 +133,59 @@ def test_override_set_replaces_and_appends(repo):
 def test_router_rules_and_ip_in_certificate(repo):
     root, _, _ = repo
     r = sh(repo, "MAM_HOST=mam.lan MAM_HOST_IPS=10.0.0.7,192.168.1.2; router_rules; "
-                 'echo "$MAM_ROUTER_RULE"; echo "$GRAFANA_IP_RULE"; GRAFANA_HOST=g.lan; tls_hosts; echo "${TLS_HOSTS[*]}"; '
+                 'echo "$MAM_ROUTER_RULE"; echo "$IP_ROUTER_RULE"; GRAFANA_HOST=g.lan; tls_hosts; echo "${TLS_HOSTS[*]}"; '
                  'tls_self_signed "${TLS_HOSTS[@]}"; cert_hosts secrets/tls/cert.pem')
     assert r.returncode == 0, r.stdout + r.stderr
     lines = r.stdout.splitlines()
     assert lines[0] == "Host(`mam.lan`) || Host(`10.0.0.7`) || Host(`192.168.1.2`)"
     assert lines[1] == "Host(`10.0.0.7`) || Host(`192.168.1.2`)"
-    assert lines[2] == "mam.lan g.lan 10.0.0.7 192.168.1.2"
-    assert lines[-1] == "mam.lan,g.lan,10.0.0.7,192.168.1.2"
-    r = sh(repo, "MAM_HOST=mam.lan MAM_HOST_IPS=; router_rules; echo \"$MAM_ROUTER_RULE|$GRAFANA_IP_RULE\"")
-    assert r.stdout.strip() == "Host(`mam.lan`)|Host(`grafana-ip.invalid`)"
+    assert lines[2] == "mam.lan g.lan traefik.mam.lan 10.0.0.7 192.168.1.2"
+    assert lines[-1] == "mam.lan,g.lan,traefik.mam.lan,10.0.0.7,192.168.1.2"
+    r = sh(repo, "MAM_HOST=mam.lan MAM_HOST_IPS=; router_rules; echo \"$MAM_ROUTER_RULE|$IP_ROUTER_RULE|$TRAEFIK_HOST\"")
+    assert r.stdout.strip() == "Host(`mam.lan`)|Host(`ip-access.invalid`)|traefik.mam.lan"
+    r = sh(repo, "MAM_HOST=mam.lan TRAEFIK_HOST=proxy.lan; router_rules; echo $TRAEFIK_HOST")
+    assert r.stdout.strip() == "proxy.lan"
     r = sh(repo, "MAM_HOST=mam.lan MAM_HOST_IPS=10.0.0.300; router_rules")
     assert "DIE MAM_HOST_IPS" in r.stdout
+
+
+def enddate_days(cert):
+    import datetime
+    out = subprocess.run(["openssl", "x509", "-in", str(cert), "-noout", "-enddate"], capture_output=True, text=True,
+                         check=True).stdout.strip().split("=", 1)[1]
+    end = datetime.datetime.strptime(out, "%b %d %H:%M:%S %Y %Z").replace(tzinfo=datetime.timezone.utc)
+    return (end - datetime.datetime.now(datetime.timezone.utc)).days
+
+
+def test_certificate_lasts_ten_years_but_never_beyond_the_authority(repo):
+    root, _, _ = repo
+    r = sh(repo, "tls_self_signed mam.lan")
+    assert r.returncode == 0, r.stdout + r.stderr
+    tls = root / "secrets/tls"
+    assert 3640 <= enddate_days(tls / "cert.pem") <= 3650 and enddate_days(tls / "ca.pem") >= 7290   # CA : 20 ans
+    r = sh(repo, "MAM_TLS_DAYS=825 tls_self_signed mam.lan")
+    assert 820 <= enddate_days(tls / "cert.pem") <= 825
+    # Autorité plus courte (2 ans) : certificat plafonné à sa fin.
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-keyout", str(tls / "ca.key"), "-out", str(tls / "ca.pem"), "-days", "730", "-subj", "/CN=ca",
+                    "-addext", "basicConstraints=critical,CA:TRUE"], check=True, capture_output=True)
+    r = sh(repo, "tls_self_signed mam.lan")
+    assert r.returncode == 0 and enddate_days(tls / "cert.pem") <= 728, r.stdout + r.stderr
+    assert sh(repo, "MAM_TLS_DAYS=abc tls_self_signed mam.lan").stdout.startswith("DIE MAM_TLS_DAYS")
+
+
+def test_dashboard_credentials_created_once_then_rotated(repo):
+    root, secrets, _ = repo
+    r = sh(repo, "ensure_dashboard; ensure_dashboard")
+    assert r.returncode == 0, r.stdout + r.stderr
+    pw = (root / "secrets/traefik_dashboard_password").read_text()
+    assert len(pw) >= 20 and oct((root / "secrets/traefik_dashboard_password").stat().st_mode & 0o777) == "0o600"
+    users = (secrets / "mam_traefik_users").read_text()
+    assert users.startswith("admin:$apr1$") and pw not in users + r.stdout       # empreinte seulement, jamais affiché
+    check = subprocess.run(["openssl", "passwd", "-apr1", "-salt", users.split("$")[2], pw],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    assert users.strip() == f"admin:{check}"
+    assert override(root)["MAM_SECRET_TRAEFIK_USERS"] == "mam_traefik_users"
+    r = sh(repo, "MAM_SECRET_TRAEFIK_USERS=mam_traefik_users; new_dashboard_password; dashboard_store _2")
+    assert (root / "secrets/traefik_dashboard_password").read_text() != pw
+    assert override(root)["MAM_SECRET_TRAEFIK_USERS"] == "mam_traefik_users_2" and (secrets / "mam_traefik_users_2").exists()

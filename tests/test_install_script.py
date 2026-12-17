@@ -1032,7 +1032,8 @@ def test_swarm_https_ip_access(repo, tmp_path):
     r = run_swarm(repo, tmp_path, *base)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "MAM_HOST_IPS=10.0.0.1\n" in (root / "deploy/swarm/production.env").read_text()
-    assert "-c deploy/swarm/stack.prod.ip.yml" in log.read_text() and "https://10.0.0.1 (Grafana : https://10.0.0.1:3000)" in r.stdout
+    assert "-c deploy/swarm/stack.prod.ip.yml" in log.read_text() and "https://10.0.0.1 (Grafana : https://10.0.0.1:3000 ; Traefik : https://10.0.0.1:8443)" in r.stdout
+    assert "Tableau de bord Traefik : https://traefik.theia.invalid" in r.stdout
     log.write_text("")
     r = run_swarm(repo, tmp_path, *base, "--https-ip", "off")
     assert r.returncode == 0, r.stdout + r.stderr

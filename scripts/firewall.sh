@@ -9,7 +9,7 @@
 # SSH (22/tcp) sur les workers depuis le manager seulement ; interface (MAM_HTTP_PORT, 8000) et Grafana
 # (GRAFANA_PORT, 3000) depuis le sous-réseau des utilisateurs ; SRT (9000-9003/udp) sur le premier worker.
 # --https (production, Traefik ; automatique si scripts/install.sh --https a été choisi) : 80/tcp et 443/tcp sur le
-# manager seulement, à la place de l'interface et de Grafana (plus 3000/tcp si accès par IP : MAM_HOST_IPS).
+# manager seulement, à la place de l'interface et de Grafana (plus 3000 et 8443/tcp si accès par IP : MAM_HOST_IPS).
 # N'active jamais ufw et ne retire aucune règle. Retour arrière : sudo ufw status numbered ; sudo ufw delete N.
 set -euo pipefail
 
@@ -106,7 +106,7 @@ done
 [ "$NODE" != "$MANAGER" ] && RULES+=("$MANAGER 22 tcp ssh-depuis-manager")
 if [ $HTTPS -eq 1 ]; then
   [ "$NODE" != "$MANAGER" ] || RULES+=("$LAN 80 tcp traefik-http" "$LAN 443 tcp traefik-https")
-  [ "$NODE" != "$MANAGER" ] || [ $HTTPS_IP -eq 0 ] || RULES+=("$LAN 3000 tcp traefik-grafana-ip")
+  [ "$NODE" != "$MANAGER" ] || [ $HTTPS_IP -eq 0 ] || RULES+=("$LAN 3000 tcp traefik-grafana-ip" "$LAN 8443 tcp traefik-dashboard-ip")
 else
   RULES+=("$LAN $HTTP_PORT tcp mam-interface" "$LAN $GRAFANA_PORT tcp grafana")
 fi

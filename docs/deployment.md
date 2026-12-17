@@ -84,7 +84,7 @@ deploy/swarm/
   stack.monitoring.yml         Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter (global), exporters
   stack.local*.yml             ports publiés directement (8000, 3000), sans TLS
   stack.prod*.yml              Traefik (80 → 443), overlay chiffré, hôtes MAM_HOST / GRAFANA_HOST
-  stack.prod.ip.yml            accès par adresse IP (si MAM_HOST_IPS) : Grafana sur https://IP:3000 par Traefik
+  stack.prod.ip.yml            accès par adresse IP (si MAM_HOST_IPS) : Grafana https://IP:3000, Traefik https://IP:8443
   stack.mxl.yml                ingest MXL (si MXL_DOMAIN) : image media-mxl, domaine du nœud de l'ingest sur /mxl ; api : catalogue
   node/storage-mounter.yml     montage SMB/NFS (Compose, un par nœud : CAP_SYS_ADMIN refusé aux services Swarm)
   mam.env.example, local.env, production.env.example
@@ -366,6 +366,18 @@ Sans cluster ni `--worker`, la production propose de créer un Swarm à un nœud
 (`--yes`, automatisation) : `--https NOM`, `--https-ip IP[,IP]|auto|off` (défaut `auto` : adresse du manager dans le
 cluster), `--no-https`.
 
+**Tableau de bord de Traefik** (production) : `https://traefik.<MAM_HOST>` (`TRAEFIK_HOST` pour un autre nom), et
+`https://IP:8443` avec l'accès par adresse IP ; lien dans Paramètres → Outils (consultée par adresse IP, l'interface
+garde l'IP pour Grafana et Traefik). Lecture seule (routes, services, certificats), jamais en mode « insecure »,
+derrière un mot de passe : utilisateur `admin` (`TRAEFIK_DASHBOARD_USER`), mot de passe aléatoire créé au premier
+`deploy prod` dans `secrets/traefik_dashboard_password` (0600 ; secret Swarm `mam_traefik_users` : empreinte
+seulement). Nouveau mot de passe : `scripts/swarm.sh dashboard-password`, puis `deploy prod`.
+
+**Durée du certificat auto-signé** : 10 ans (`MAM_TLS_DAYS`, 3650 jours par défaut), jamais au-delà de l'autorité
+locale (créée pour 20 ans ; recréée quand il lui reste moins d'un an, à réimporter alors sur les postes). Appareils
+Apple (Safari, macOS, iOS) : 825 jours au plus, sinon refusé : `MAM_TLS_DAYS=825` dans `production.env`, puis
+`scripts/swarm.sh tls --self-signed` et `deploy prod`. Certificat expiré : mêmes deux commandes.
+
 **Production (HTTPS par Traefik) en une commande** : `scripts/install.sh --https theia.av [--worker USER@HÔTE] --yes`.
 En plus de ce qui précède : `deploy/swarm/production.env` créé ou mis à jour (`MAM_HOST`, `MAM_HOST_IPS`,
 `GRAFANA_HOST` = `grafana.<nom>` sauf `--grafana-host`, `GRAFANA_PUBLIC_URL`), ports 80/443 (et 3000 avec l'accès par
@@ -377,8 +389,8 @@ couvre plus `MAM_HOST` / `GRAFANA_HOST` / `MAM_HOST_IPS` (nouveau secret horodat
 ancien retiré). Un
 certificat fourni n'est jamais remplacé : avertissement seulement. Choix mémorisé (`MAM_INSTALL_DEPLOY=prod`) ;
 `--no-https` revient au HTTP direct. Restent à faire : DNS (ou `/etc/hosts` des postes) vers le manager, pare-feu
-(`scripts/firewall.sh` ouvre alors 80/443 sur le manager au lieu de 8000/3000, et 3000 avec l'accès par IP ; sous
-firewalld : `firewall-cmd --permanent --add-service=http --add-service=https [--add-port=3000/tcp]`). Réglages du cluster
+(`scripts/firewall.sh` ouvre alors 80/443 sur le manager au lieu de 8000/3000, et 3000/8443 avec l'accès par IP ; sous
+firewalld : `firewall-cmd --permanent --add-service=http --add-service=https [--add-port=3000/tcp --add-port=8443/tcp]`). Réglages du cluster
 (`local.override.env`) communs aux deux environnements ; `deploy prod` contrôle aussi un réseau `mam-backend` créé
 par un déploiement local (sous-réseau réel retenu pour `X-Forwarded-For`, avertissement s'il n'est pas chiffré).
 
@@ -409,6 +421,7 @@ administrateur** (page de configuration initiale, ouverte tant qu'aucun administ
 | Theia | `http://IP:8000` (nœud(s) `mam.app` ; mode host) | `https://MAM_HOST` ; aussi `https://IP_MANAGER` si accès par IP (`MAM_HOST_IPS`) |
 | Grafana (compte `GRAFANA_ADMIN_USER`, défaut `admin` ; secret `mam_grafana_admin_password`) | `http://IP_DU_NŒUD_DATA:3000` (mode host : port ouvert sur ce nœud seulement) | `https://GRAFANA_HOST` ; aussi `https://IP_MANAGER:3000` si accès par IP |
 | Logs (Grafana, tableau de bord « Theia — Logs ») | `http://IP_DU_NŒUD_DATA:3000/d/mam-logs` | `https://GRAFANA_HOST/d/mam-logs` |
+| Tableau de bord Traefik (`admin`, `secrets/traefik_dashboard_password`) | — | `https://traefik.MAM_HOST` ; aussi `https://IP_MANAGER:8443` si accès par IP |
 | Ingest SRT | `srt://IP_NŒUD_INGEST:9000…9003` (UDP, mode host ; le premier worker) | idem |
 
 Aucun tunnel ni port-forward. L'ouverture de ces ports au réseau, et a fortiori à Internet, est une décision

@@ -13,6 +13,8 @@
 #                                                  importer dans les navigateurs) pour MAM_HOST et GRAFANA_HOST.
 #                                                  Automatique au « deploy prod » sans certificat, puis renouvelé s'il
 #                                                  expire sous 30 jours ou ne couvre plus ces noms
+#   scripts/swarm.sh dashboard-password            production : nouveau mot de passe du tableau de bord Traefik
+#                                                  (https://traefik.MAM_HOST ; secrets/traefik_dashboard_password)
 #   scripts/swarm.sh deploy local|prod [--no-logs] [--no-monitoring]
 #   scripts/swarm.sh mounter                       storage-mounter principal (Compose) sur ce nœud (manager, nœud app)
 #   scripts/swarm.sh join USER@HÔTE                rattache un worker au cluster (SSH par clé), étiquette media
@@ -107,15 +109,19 @@ load_env() {   # $1 : local | prod
 
 valid_ipv4() { [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] \
   && (( 10#${BASH_REMATCH[1]} <= 255 && 10#${BASH_REMATCH[2]} <= 255 && 10#${BASH_REMATCH[3]} <= 255 && 10#${BASH_REMATCH[4]} <= 255 )); }
-router_rules() {   # production : règles Traefik (nom, plus adresses IP de MAM_HOST_IPS)
-  local ip rule="" grule=""
+router_rules() {   # production : règles Traefik (nom, plus adresses IP de MAM_HOST_IPS), nom du tableau de bord
+  local ip rule="" iprule=""
   [ -z "${MAM_HOST:-}" ] || rule="Host(\`$MAM_HOST\`)"
   for ip in ${MAM_HOST_IPS:+${MAM_HOST_IPS//,/ }}; do
     valid_ipv4 "$ip" || die "MAM_HOST_IPS : adresse IPv4 invalide « $ip »"
-    rule+="${rule:+ || }Host(\`$ip\`)"; grule+="${grule:+ || }Host(\`$ip\`)"
+    rule+="${rule:+ || }Host(\`$ip\`)"; iprule+="${iprule:+ || }Host(\`$ip\`)"
   done
   export MAM_ROUTER_RULE=$rule
-  export GRAFANA_IP_RULE=${grule:-Host(\`grafana-ip.invalid\`)}   # sans IP : routeur qui ne correspond à rien
+  # Grafana (:3000) et tableau de bord Traefik (:8443) par adresse IP ; sans IP : routeurs qui ne correspondent à rien.
+  export IP_ROUTER_RULE=${iprule:-Host(\`ip-access.invalid\`)}
+  # Tableau de bord Traefik : traefik.<MAM_HOST> par défaut.
+  [ -n "${TRAEFIK_HOST:-}" ] || TRAEFIK_HOST=${MAM_HOST:+traefik.$MAM_HOST}
+  export TRAEFIK_HOST
 }
 
 images() {
@@ -443,13 +449,18 @@ cert_hosts() { { openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null ||
 tls_hosts() {   # TLS_HOSTS : noms servis par Traefik (production.env)
   [ -n "${MAM_HOST:-}" ] || die "MAM_HOST absent de $SWARM_DIR/production.env"
   TLS_HOSTS=("$MAM_HOST"); [ -z "${GRAFANA_HOST:-}" ] || TLS_HOSTS+=("$GRAFANA_HOST")
+  [ -z "${TRAEFIK_HOST:-}" ] || TLS_HOSTS+=("$TRAEFIK_HOST")
   local ip; for ip in ${MAM_HOST_IPS:+${MAM_HOST_IPS//,/ }}; do TLS_HOSTS+=("$ip"); done
 }
-tls_self_signed() {   # tls_self_signed HÔTE… : autorité locale (créée une fois, 10 ans) puis certificat (825 jours)
+# Durée du certificat auto-signé (jours) : 10 ans par défaut, jamais au-delà de l'autorité. Appareils Apple (Safari,
+# macOS, iOS) : 825 jours au plus, sinon refusé ; MAM_TLS_DAYS=825 dans production.env pour eux.
+tls_self_signed() {   # tls_self_signed HÔTE… : autorité locale (créée une fois, 20 ans) puis certificat (MAM_TLS_DAYS)
+  local TLS_DAYS=${MAM_TLS_DAYS:-3650}   # lu à l'appel : production.env est chargé après le début du script
+  [[ "$TLS_DAYS" =~ ^[0-9]{1,5}$ ]] && [ "$TLS_DAYS" -ge 30 ] || die "MAM_TLS_DAYS : nombre de jours attendu (30 au moins)"
   ( umask 077; mkdir -p "$TLS_DIR"
     cd "$TLS_DIR"
     if [ ! -s ca.key ] || ! openssl x509 -in ca.pem -noout -checkend $((365 * 86400)) >/dev/null 2>&1; then
-      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.pem -days 3650 \
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.pem -days 7300 \
         -subj "/CN=Theia CA locale ($(hostname -s))" -addext "basicConstraints=critical,CA:TRUE" \
         -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null || exit 1
       log "autorité locale créée : $TLS_DIR/ca.pem (à importer dans les navigateurs et les postes clients)"
@@ -460,7 +471,11 @@ tls_self_signed() {   # tls_self_signed HÔTE… : autorité locale (créée une
       -subj "/CN=$1" 2>/dev/null || exit 1
     printf 'subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' \
       "$san" >cert.ext
-    openssl x509 -req -in cert.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 825 -extfile cert.ext \
+    # Jamais au-delà de l'autorité (un certificat qui lui survit serait refusé) : plafonné à sa fin, moins un jour.
+    local ca_end days=$TLS_DAYS
+    ca_end=$(date -d "$(openssl x509 -in ca.pem -noout -enddate | cut -d= -f2)" +%s)
+    [ $(( (ca_end - $(date +%s)) / 86400 - 1 )) -ge "$days" ] || days=$(( (ca_end - $(date +%s)) / 86400 - 1 ))
+    openssl x509 -req -in cert.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days "$days" -extfile cert.ext \
       -out cert.pem.new 2>/dev/null || exit 1
     mv privkey.pem.new privkey.pem; mv cert.pem.new cert.pem; cat cert.pem ca.pem >fullchain.pem
     rm -f cert.csr cert.ext; chmod 644 ca.pem cert.pem fullchain.pem
@@ -511,11 +526,39 @@ ensure_tls() {   # deploy prod : certificat présent, couvrant MAM_HOST / GRAFAN
     log "ATTENTION certificat HTTPS $cert : $issue — fournir le nouveau : scripts/swarm.sh tls CERT CLÉ, puis deploy prod"
   fi
 }
+# Tableau de bord Traefik : identifiant (TRAEFIK_DASHBOARD_USER, admin) et mot de passe ; mot de passe lisible par
+# l'administrateur dans secrets/traefik_dashboard_password (0600), secret Swarm « utilisateur:empreinte » (htpasswd).
+DASH_PASS_FILE=secrets/traefik_dashboard_password
+dashboard_store() {   # dashboard_store [SUFFIXE] : secret mam_traefik_users$SUFFIXE depuis le mot de passe du fichier
+  local suffix=${1:-} user=${TRAEFIK_DASHBOARD_USER:-admin} hash
+  [[ "$user" =~ ^[A-Za-z0-9._@-]{1,64}$ ]] || die "TRAEFIK_DASHBOARD_USER invalide : $user"
+  hash=$(openssl passwd -apr1 -stdin < "$DASH_PASS_FILE") || die "empreinte du mot de passe du tableau de bord non calculée"
+  printf '%s:%s\n' "$user" "$hash" | docker secret create --label mam=true --label mam.traefik.users=true \
+    "mam_traefik_users$suffix" - >/dev/null || die "secret mam_traefik_users$suffix non créé"
+  override_set MAM_SECRET_TRAEFIK_USERS "mam_traefik_users$suffix"; export MAM_SECRET_TRAEFIK_USERS=mam_traefik_users$suffix
+  log "OK tableau de bord Traefik : utilisateur « $user », mot de passe dans $PWD/$DASH_PASS_FILE"
+}
+new_dashboard_password() { ( umask 077; mkdir -p secrets; openssl rand -base64 18 | tr -d '\n' > "$DASH_PASS_FILE" ); }
+ensure_dashboard() {   # deploy prod : identifiants du tableau de bord présents (créés une fois)
+  docker secret inspect "${MAM_SECRET_TRAEFIK_USERS:-mam_traefik_users}" >/dev/null 2>&1 && return 0
+  [ -s "$DASH_PASS_FILE" ] || new_dashboard_password
+  dashboard_store ""
+}
+cmd_dashboard_password() {   # nouveau mot de passe du tableau de bord (nouveau secret horodaté), appliqué au deploy prod
+  load_env prod
+  new_dashboard_password
+  dashboard_store "_$(date +%Y%m%d%H%M%S)"
+  log "pris en compte au prochain : scripts/swarm.sh deploy prod"
+}
 prune_tls() {   # anciens certificats (étiquette mam.tls) : retirés une fois plus utilisés par Traefik
   local s
   for s in $(docker secret ls --filter label=mam.tls --format '{{.Name}}'); do
     [ "$s" = "${MAM_SECRET_TLS_CERT:-mam_tls_cert}" ] || [ "$s" = "${MAM_SECRET_TLS_KEY:-mam_tls_key}" ] && continue
     docker secret rm "$s" >/dev/null 2>&1 && log "ancien certificat retiré : $s" || true
+  done
+  for s in $(docker secret ls --filter label=mam.traefik.users --format '{{.Name}}'); do
+    [ "$s" = "${MAM_SECRET_TRAEFIK_USERS:-mam_traefik_users}" ] && continue
+    docker secret rm "$s" >/dev/null 2>&1 && log "anciens identifiants du tableau de bord retirés : $s" || true
   done
 }
 check_backend_network() {   # production : réseau mam-backend déjà créé (par un déploiement local, sans ses options)
@@ -564,7 +607,7 @@ cmd_deploy() {
   push_workers                       # images du worker à jour (rien si déjà identiques)
   ensure_storage_roots
   local dom; dom=$(mxl_domain); [ -z "$dom" ] || ensure_mxl_domain "$dom"
-  if [ "$env" = prod ]; then check_backend_network; ensure_tls; fi
+  if [ "$env" = prod ]; then check_backend_network; ensure_tls; ensure_dashboard; fi
   # Lanceur FFmpeg passé en mode global (un par nœud media) : Swarm refuse de changer le mode d'un service existant.
   # L'ancien est retiré juste avant (jobs FFmpeg en cours interrompus puis repris par la file ; aucune donnée perdue).
   if [ "$(docker service inspect "${STACK}_ffmpeg-launcher" --format '{{if .Spec.Mode.Replicated}}r{{end}}' 2>/dev/null)" = r ]; then
@@ -788,6 +831,7 @@ case "${1:-}" in
   build) shift; cmd_build "$@" ;;
   secrets) shift; cmd_secrets "$@" ;;
   tls) shift; cmd_tls "$@" ;;
+  dashboard-password) cmd_dashboard_password ;;
   deploy) shift; cmd_deploy "$@" ;;
   render) shift; cmd_render "$@" ;;
   migrate) cmd_migrate ;;
@@ -799,5 +843,5 @@ case "${1:-}" in
   backup) shift; exec scripts/backup.sh "$@" ;;
   rm) docker stack rm "$STACK"; docker compose -f "$SWARM_DIR/node/storage-mounter.yml" down 2>/dev/null || true
       for w in $(workers); do rsh "$w" 'cd ~/.mam-node 2>/dev/null && docker compose -f storage-mounter.yml down' 2>/dev/null || true; done ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2 ;;
 esac
