@@ -1,0 +1,131 @@
+// Modèle pandoc → Typst pour la documentation Theia
+#let horizontalrule = block(above: 1em, below: 1em, line(length: 100%, stroke: 0.5pt + rgb("#d0d7de")))
+
+#show terms: it => {
+  it.children
+    .map(child => [
+      #strong[#child.term]
+      #block(inset: (left: 1.5em, top: -0.4em))[#child.description]
+      ])
+    .join()
+}
+
+#let accent = rgb("#1a56a6")
+#let muted = rgb("#57606a")
+#let border = rgb("#d0d7de")
+#let codebg = rgb("#f6f8fa")
+
+#set document(title: [$title$$if(subtitle)$ — $subtitle$$endif$])
+#set text(font: ("Noto Sans", "Noto Sans Symbols", "Noto Sans Symbols 2", "Noto Color Emoji", "Noto Sans CJK SC"),
+          size: 10pt, lang: "fr")
+#set par(justify: true, leading: 0.68em, spacing: 1.1em)
+
+#set page(
+  paper: "a4",
+  margin: (x: 2cm, top: 2.4cm, bottom: 2.2cm),
+  header: context {
+    if counter(page).get().first() > 1 {
+      let hs = query(selector(heading.where(level: 1)).before(here()))
+      set text(size: 8pt, fill: muted)
+      grid(columns: (1fr, auto),
+        [$title$$if(subtitle)$ — $subtitle$$endif$],
+        if hs.len() > 0 { hs.last().body })
+      v(-0.5em)
+      line(length: 100%, stroke: 0.4pt + border)
+    }
+  },
+  footer: context {
+    if counter(page).get().first() > 1 {
+      set text(size: 8pt, fill: muted)
+      align(center, counter(page).display("1 / 1", both: true))
+    }
+  },
+)
+
+// Code
+#show raw: set text(font: ("Noto Sans Mono", "DejaVu Sans Mono"), size: 8.3pt)
+#show raw.where(block: true): it => block(
+  fill: codebg, stroke: 0.5pt + border, radius: 4pt, inset: (x: 9pt, y: 8pt),
+  width: 100%, breakable: true, { set par(justify: false); it })
+#show raw.where(block: false): it => box(
+  fill: rgb("#eff1f3"), inset: (x: 2.5pt), outset: (y: 2.5pt), radius: 2pt, it)
+
+// Liens
+#show link: it => text(fill: accent, it)
+
+// Tableaux
+#set table(stroke: 0.5pt + border, inset: (x: 6pt, y: 5pt))
+#show table: set align(left)
+#show table.header: set table.cell(fill: codebg)
+#show table.header: set text(weight: "bold")
+#show table: set text(size: 8.5pt)
+#show table: set par(justify: false)
+#show figure.where(kind: table): set block(breakable: true)
+#show figure: set block(breakable: true)
+
+// Citations
+#show quote.where(block: true): it => block(
+  stroke: (left: 3pt + border), inset: (left: 10pt, y: 4pt),
+  text(fill: muted, it.body))
+
+// Titres
+$if(numbersections)$
+#set heading(numbering: "1.1")
+$endif$
+#show heading: set text(fill: rgb("#1f2328"))
+#show heading: set par(justify: false)
+#show heading.where(level: 1): it => {
+  if it.outlined { pagebreak(weak: true) }
+  v(1.2cm)
+  block(below: 1.2em, {
+    if it.numbering != none {
+      text(size: 11pt, fill: accent, weight: "bold")[Chapitre #counter(heading).display("1")]
+      v(0.2em)
+    }
+    text(size: 22pt, weight: "bold", it.body)
+    v(0.3em)
+    line(length: 100%, stroke: 1.2pt + accent)
+  })
+}
+#show heading.where(level: 2): it => block(above: 1.7em, below: 0.9em, {
+  text(size: 14pt, weight: "bold", it)
+  v(-0.6em)
+  line(length: 100%, stroke: 0.4pt + border)
+})
+#show heading.where(level: 3): it => block(above: 1.4em, below: 0.7em, text(size: 11.5pt, weight: "bold", it))
+#show heading.where(level: 4): it => block(above: 1.2em, below: 0.6em, text(size: 10.5pt, weight: "bold", fill: muted, it))
+
+// Page de titre
+#page(header: none, footer: none, margin: (x: 2.5cm, y: 3cm))[
+  #v(1fr)
+  #line(length: 30%, stroke: 3pt + accent)
+  #v(0.6cm)
+  #text(size: 40pt, weight: "bold")[$title$]
+  $if(subtitle)$
+  #v(0.2cm)
+  #text(size: 18pt, fill: muted)[$subtitle$]
+  $endif$
+  $if(description)$
+  #v(0.8cm)
+  #block(width: 85%, text(size: 11.5pt)[$description$])
+  $endif$
+  #v(2fr)
+  #set text(size: 10pt, fill: muted)
+  $if(version)$Version $version$ \ $endif$
+  $if(date)$$date$ \ $endif$
+  $if(source)$#link("$source$")[$source$]$endif$
+]
+
+$if(toc)$
+#page[
+  #counter(page).update(1)
+  #show outline.entry.where(level: 1): it => { v(0.7em); strong(it) }
+  #outline(title: [Table des matières], depth: $toc-depth$, indent: auto)
+]
+$endif$
+
+$for(header-includes)$
+$header-includes$
+$endfor$
+
+$body$
