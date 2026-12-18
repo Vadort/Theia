@@ -1714,3 +1714,8 @@ test('mon compte : durées des tokens jusqu’à 1 an, permissions ordonnées, e
   assert.deepEqual(expiryInfo('2027-03-09T11:00:00Z', now), { text: 'dans 3 mois', soon: false });
   assert.deepEqual(expiryInfo('2027-12-09T09:00:00Z', now), { text: 'dans 1 an', soon: false });
 });
+
+test('erreurs de validation pydantic : préfixe « Value error, » retiré', () => {
+  const body = { detail: [{ loc: ['body', 'host'], msg: 'Value error, adresse du serveur obligatoire' }] };
+  assert.equal(messageFromBody('validation', body), 'Valeurs invalides — host : adresse du serveur obligatoire.');
+});

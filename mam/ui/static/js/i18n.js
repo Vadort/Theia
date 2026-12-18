@@ -83,13 +83,37 @@ export function translate(text, lang = LANG) {
 function translateCore(text, depth) {
   const core = text.trim();
   if (!core || !/\p{L}/u.test(core)) return text;
-  let out = exact.get(core);
-  if (out === undefined && depth < 3) out = fromPattern(core, depth);
-  if ((out === null || out === undefined) && depth < 3) out = bySegment(core, depth);
-  if (out === null || out === undefined) return text;
+  let out = lookup(core, depth);
+  if (out == null && depth < 3) out = fromServerForm(core, depth);
+  if (out == null && depth < 3) out = bySegment(core, depth);
+  if (out == null) return text;
   return text.replace(core, () => out);
 }
 export const t = translate;
+
+function lookup(core, depth) {
+  const out = exact.get(core);
+  if (out !== undefined) return out;
+  return depth < 3 ? fromPattern(core, depth) : null;
+}
+
+/** Message du serveur tel que l'affiche api.js (messageFromBody : initiale capitalisée, point final ajouté) :
+ *  le catalogue le connaît sous sa forme d'origine (« stockage introuvable »), une seule entrée suffit. */
+function fromServerForm(core, depth) {
+  const dot = core.endsWith('.') && !core.endsWith('..');
+  const bare = dot ? core.slice(0, -1) : core;
+  const lower = bare.charAt(0).toLowerCase() + bare.slice(1);
+  const capital = lower !== bare;
+  for (const candidate of new Set([lower, bare])) {
+    if (candidate === core) continue;
+    let out = lookup(candidate, depth);
+    if (out == null) continue;
+    if (capital) out = out.charAt(0).toUpperCase() + out.slice(1);
+    if (dot && !/[.!?…]$/.test(out)) out += '.';
+    return out;
+  }
+  return null;
+}
 
 /** Repli pour les textes composés « a · b · c » (libellés concaténés) : chaque segment est traduit seul,
  *  les segments inconnus (titres, noms, identifiants) restent tels quels. */
@@ -98,6 +122,17 @@ function bySegment(core, depth) {
   if (status && exact.has(status[2])) return `${status[1]}, ${exact.get(status[2])}`;
   const kind = /^— ([^,]+), (.+)$/.exec(core);   // « — Vidéo, 09/12/2026 » (suite d'un lien : type, date)
   if (kind && exact.has(kind[1])) return `— ${exact.get(kind[1])}, ${kind[2]}`;
+  // Erreurs de validation listées par api.js : « champ : message ; champ : message » (noms de champs inchangés).
+  if (core.includes(' ; ')) {
+    const parts = core.split(' ; ');
+    const out = parts.map((part) => translateCore(part, depth + 1));
+    return out.some((v, i) => v !== parts[i]) ? out.join('; ') : null;
+  }
+  const field = /^([\w.]+) : (.+)$/u.exec(core);
+  if (field) {
+    const msg = translateCore(field[2], depth + 1);
+    return msg !== field[2] ? `${field[1]}: ${msg}` : null;
+  }
   if (!core.includes(' · ')) return null;
   const parts = core.split(' · ');
   const out = parts.map((part) => translateCore(part, depth + 1));
