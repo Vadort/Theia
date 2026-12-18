@@ -471,6 +471,10 @@ def run_tty(repo, answers, *args, **env_extra):
     auto_minio = not any(q.startswith("Espace maximal des médias") for q, _ in answers)
     # Swarm : mode de déploiement (local ou production) : choix proposé (Entrée) si le test ne le prévoit pas.
     auto_mode = not any(q.startswith("Choix [1/2]") for q, _ in answers)
+    # Groupes de questions du lancement (composants, réseau, production) : « non » (Entrée) si le test ne les prévoit pas.
+    auto_groups = [g for g in ("Modifier les composants ?", "Modifier le réseau et l'environnement ?",
+                               "Modifier le nom de Grafana ou le certificat ?")
+                   if not any(g.startswith(q) for q, _ in answers)]
     deadline = __import__("time").time() + float(os.environ.get("MAM_TEST_TTY_TIMEOUT", "120"))
     while __import__("time").time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.2)
@@ -494,6 +498,9 @@ def run_tty(repo, answers, *args, **env_extra):
             os.write(fd, b"\n")
         if auto_mode and "Choix [1/2]" in text:
             auto_mode = False
+            os.write(fd, b"\n")
+        for g in [g for g in auto_groups if g in text]:
+            auto_groups.remove(g)
             os.write(fd, b"\n")
         if pending and pending[0][0] in text[seen:]:
             seen = text.index(pending[0][0], seen) + len(pending[0][0])
@@ -1225,7 +1232,7 @@ def test_settings_listing(repo):
 def test_settings_asked_at_launch(repo, tmp_path):
     root = repo[0]
     keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", "20"), ("API_WORKERS —", "4"), ("API_MEMORY —", ""),
-            ("FFMPEG_MAX_CONTAINERS —", "13"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
+            ("FFMPEG_MAX_CONTAINERS —", "13"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", ""), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
             ("AUDIT_RETENTION_DAYS —", ""), ("JOBS_RETENTION_DAYS —", "60"), ("PROMETHEUS_RETENTION —", "4w"),
             ("PROXY_MAX_HEIGHT —", ""), ("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
             ("Confirmer", PW)]
@@ -1240,8 +1247,25 @@ def test_settings_asked_at_launch(repo, tmp_path):
     assert "ATTENTION" in r.stdout and "aucun .env" in r.stdout
 
 
+def test_components_and_network_asked_at_launch(repo, tmp_path):
+    # Composants et réseau demandés au lancement : les réponses valent les options (--no-logs, --api-port…).
+    keys = [("Modifier les composants", "o"), ("Logs dans Grafana", "n"), ("Documentation interactive", "n"),
+            ("GPU NVIDIA", "n"), ("Ingest MXL", "n"), ("Modifier le réseau", "o"), ("Port de l'interface", "70000"),
+            ("Port de l'interface", "8081"), ("Adresse d'écoute de l'interface", ""), ("Adresse d'écoute de Grafana", ""),
+            ("Adresse d'écoute SRT", ""), ("Ports UDP SRT", "9000-9010"), ("Adresse SRT annoncée", ""),
+            ("Environnement inscrit", "staging")]
+    r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout
+    assert "valeur invalide : port" in r.stdout and "Supervision (Grafana" not in r.stdout   # sans logs : pas de supervision
+    env = env_of(repo[0])
+    assert (env["MAM_INSTALL_LOGS"], env["MAM_INSTALL_MONITORING"], env["MAM_INSTALL_SWAGGER"]) == ("0", "0", "0")
+    assert (env["MAM_INSTALL_GPU"], env["MAM_INSTALL_MXL"], env["FFMPEG_NVENC"]) == ("off", "off", "off")
+    assert (env["MAM_API_PORT"], env["INGEST_PORT_MIN"], env["INGEST_PORT_MAX"], env["MAM_ENV"]) == ("8081", "9000", "9010", "staging")
+    assert env["MAM_API_BIND"] == "0.0.0.0" and env["INGEST_PUBLIC_HOST"] == ""           # Entrée : inchangé
+
+
 def test_capacity_option_not_asked_again(repo, tmp_path):
-    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", "")] + \
+    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
            [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
@@ -1328,7 +1352,7 @@ def test_resources_listed_in_settings(repo):
 
 
 def test_resources_asked_at_launch(repo, tmp_path):
-    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_CONTAINERS —", "")] + \
+    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_CONTAINERS —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
            [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", "o"), ("FFMPEG_CONTAINER_MEMORY —", "beaucoup"), ("FFMPEG_CONTAINER_MEMORY —", "2g"),

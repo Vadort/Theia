@@ -4,6 +4,12 @@
 #   scripts/install.sh [options]          installe ou met à niveau la pile Compose du dossier courant du dépôt
 #   scripts/install.sh --check            vérifie seulement les prérequis (aucune modification)
 #
+# En interactif (terminal, sans --yes), le script pose lui-même les questions : mode local ou production, composants
+# (logs, supervision, Swagger, GPU, MXL), réseau et environnement, nom de Grafana et certificat en production,
+# capacité et mémoire des services, rétentions, ressources par service, médias MinIO, identifiants Grafana et
+# Traefik. Chaque groupe affiche les valeurs en place (Entrée : inchangé) ; une option donnée n'est pas redemandée.
+# Le mode de déploiement (--swarm, --compose, --worker, --replicas, --worker-replicas) se choisit par option.
+#
 # Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déjà présentes dans .env) :
 #   --api-bind ADRESSE       adresse d'écoute de l'interface et de l'API sur l'hôte (défaut 0.0.0.0 : réseau local)
 #   --api-port PORT          port publié de l'interface et de l'API (défaut 8000)
@@ -161,7 +167,7 @@ PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMO
 MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
 HTTPS_OPT= GRAFANA_HOST_OPT= TLS_CERT_OPT= TLS_KEY_OPT= HTTPS_IP_OPT=
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
-SETS=() SHOW_SETTINGS=0
+SETS=() SHOW_SETTINGS=0 PUBLIC_HOST_CLEAR=0
 ENV_FILE=.env
 APP_CURL=() PROD_GRAFANA_HOST=   # Swarm en production : options curl vers Traefik (ce serveur), nom HTTPS de Grafana
 # Ressources par service : CLÉ|option|cpu ou mem|description. Option dédiée ou réponse au lancement ; Compose : .env,
@@ -418,24 +424,37 @@ file_set() {   # file_set FICHIER CLÉ VALEUR : remplace ou ajoute (valeur valid
   mv "$tmp" "$f"
 }
 # Capacité proposée au lancement : CLÉ|variable de l'option|description|défaut. Les réponses passent par les options
-# --api-workers, --api-memory et --ffmpeg-max (mêmes contrôles et calculs) ; une option déjà donnée n'est pas redemandée.
+# --api-workers, --api-memory, --ffmpeg-max, --ffmpeg-cpus, --es-heap, --pg-memory et --minio-memory (mêmes contrôles
+# et calculs) ; une option déjà donnée (ou fixée par --profile) n'est pas redemandée.
 CAPACITY=(
   "API_WORKERS|API_WORKERS_OPT|processus de l'API, 1 à 16 (~400 Mo chacun)|2"
   "API_MEMORY|API_MEMORY_OPT|limite mémoire de l'API, ex. 1g ou 2g (auto : 512 Mo par processus, 1 Go au moins)|auto"
   "FFMPEG_MAX_CONTAINERS|FFMPEG_MAX|conteneurs FFmpeg simultanés, 1 à 12 (12 : limite absolue)|4"
+  "FFMPEG_CPUS|FFMPEG_CPUS_OPT|CPU par conteneur FFmpeg : auto (CPU ÷ places, 1 à 8) ou 0.5 à 16 par pas de 0,5|auto"
+  "ES_HEAP|ES_HEAP_OPT|tas Java d'Elasticsearch, ex. 1g (limite du conteneur : le double)|512m"
+  "POSTGRES_MEMORY|PG_MEMORY_OPT|limite mémoire de PostgreSQL, ex. 1g (cache réglé en conséquence)|512m"
+  "MINIO_MEMORY|MINIO_MEMORY_OPT|limite mémoire de MinIO, ex. 1g|768m"
 )
 capacity_current() {   # valeur en place : .env (Compose), sinon réglages du cluster (Swarm), sinon défaut
-  local f v
+  local f v k=$1
+  case $1 in FFMPEG_CPUS) k=MAM_INSTALL_FFMPEG_CPUS ;; ES_HEAP) k=ES_JAVA_OPTS ;; esac
   for f in "$ENV_FILE" deploy/swarm/local.override.env deploy/swarm/production.override.env; do
-    v=$(grep -m1 "^$1=" "$f" 2>/dev/null | cut -d= -f2- | tr -d '"') && [ -n "$v" ] && { printf '%s' "${v,,}"; return; }
+    v=$(grep -m1 "^$k=" "$f" 2>/dev/null | cut -d= -f2- | tr -d '"') && [ -n "$v" ] || continue
+    if [ "$1" = ES_HEAP ]; then [[ "$v" =~ -Xmx([0-9]+[mMgG]) ]] || continue; v=${BASH_REMATCH[1]}; fi
+    printf '%s' "${v,,}"; return
   done
   printf '%s' "$2"
 }
 capacity_ok() {   # capacity_ok CLÉ VALEUR
+  local mb
   case $1 in
     API_WORKERS) [[ "$2" =~ ^([1-9]|1[0-6])$ ]] ;;
-    API_MEMORY) [ "$2" = auto ] || { local mb; mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 65536 ]; } ;;
+    API_MEMORY) [ "$2" = auto ] || { mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 65536 ]; } ;;
     FFMPEG_MAX_CONTAINERS) [[ "$2" =~ ^([1-9]|1[0-2])$ ]] ;;
+    FFMPEG_CPUS) valid_cpus "$2" ;;
+    ES_HEAP) mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 31744 ] ;;
+    POSTGRES_MEMORY) mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 131072 ] ;;
+    MINIO_MEMORY) mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 65536 ] ;;
   esac
 }
 res_current() {   # valeur en place d'une ressource : option/réponse > .env > réglages du cluster > local.env > « défaut »
@@ -474,7 +493,7 @@ ask_settings() {
       read -r -p "  ?     $k — $desc [$cur] : " v; v=${v:-$cur}; v=${v,,}
       capacity_ok "$k" "$v" && break; printf '  ..    valeur invalide, recommencer (Entrée : %s)\n' "$cur"
     done
-    [ "$v" = "$cur" ] || [ "$v" = auto ] || printf -v "$var" '%s' "$v"
+    [ "$v" = "$cur" ] || { [ "$v" = auto ] && [ "$k" = API_MEMORY ]; } || printf -v "$var" '%s' "$v"
   done
   for s in "${SETTINGS[@]}"; do
     k=${s%%|*}; re=$(setting_field "$k" 2); desc=$(setting_field "$k" 3); cur=$(setting_value "$f" "$k")
@@ -601,6 +620,148 @@ if [ "$YES" = 0 ] && [ "$CHECK_ONLY" = 0 ] && [ -t 0 ]; then
     printf '\nInstallation annulée : rien n'"'"'a été modifié. Relancer après vérification.\n'; exit 0
   fi
 fi
+# --- Questions au lancement : composants, réseau, production ------------------------------------------
+# Terminal, sans --yes ni --check : chaque groupe affiche les valeurs en place puis propose de les modifier (Entrée :
+# valeur inchangée). Une option donnée en ligne de commande n'est pas redemandée ; une réponse vaut l'option (mêmes
+# contrôles, même mémorisation). Les options restent utiles pour une exécution sans terminal (--yes). Le mode de
+# déploiement (--swarm, --compose, --worker, --replicas, --worker-replicas) reste une décision passée en option.
+inst_get() {   # inst_get CLÉ : valeur en place (.env, sinon réglages du cluster, sinon deploy/swarm/mam.env)
+  local f v
+  for f in "$ENV_FILE" deploy/swarm/local.override.env deploy/swarm/mam.env; do
+    v=$(grep -m1 "^$1=" "$f" 2>/dev/null | cut -d= -f2- | tr -d '"') && [ -n "$v" ] && { printf '%s' "$v"; return; }
+  done; return 0
+}
+ask_yn() {   # ask_yn "question" o|n → 0 si oui
+  local r=""; read -r -p "  ?     $1 [o/n] (Entrée : $2) " r || r=""; [[ "${r:-$2}" =~ ^[oOyY] ]]; }
+ask_val() {   # ask_val VARIABLE "question" VALEUR_ACTUELLE CONTRÔLE "valeur attendue" (Entrée : valeur actuelle)
+  local r
+  while :; do
+    r=""; read -r -p "  ?     $2 [$3] : " r || die "saisie interrompue : rien n'a été modifié."; r=${r:-$3}
+    "$4" "$r" && break; printf '  ..    valeur invalide : %s\n' "$5"
+  done
+  printf -v "$1" '%s' "$r"
+}
+on_off() { [ "$1" = 1 ] && echo oui || echo non; }
+yn_def() { [ "$1" = 1 ] && echo o || echo n; }
+ok_ip() { is_ip "$1"; }
+ok_port() { is_port "$1"; }
+ok_ports() { local a b; [[ "$1" =~ ^([0-9]{1,5})-([0-9]{1,5})$ ]] || return 1; a=$((10#${BASH_REMATCH[1]})) b=$((10#${BASH_REMATCH[2]}))
+  is_port "$a" && is_port "$b" && [ "$a" -le "$b" ] && [ $((b - a)) -lt 64 ]; }
+ok_pub() { [ "$1" = auto ] || [[ "$1" =~ ^[A-Za-z0-9.-]{1,253}$ ]]; }
+ok_envname() { [[ "$1" =~ ^[a-z][a-z0-9-]{0,30}$ ]]; }
+ok_dir() { [[ "$1" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] && [ "$1" != / ]; }
+ok_host() { is_host "$1"; }
+ok_file() { [ -n "$1" ] && [ -r "$1" ] && [ -f "$1" ]; }
+ask_options() {
+  { [ "$YES" = 0 ] && [ "$CHECK_ONLY" = 0 ] && [ -t 0 ]; } || return 0
+  local v cur logs mon swag gpu mxl port bind cbind ibind iports pub envn sroot gh pe=deploy/swarm/production.env
+  local compose=1; [ "$MODE_OPT" = swarm ] && compose=0
+  local prod=0; [ -n "$HTTPS_OPT" ] && [ "$HTTPS_OPT" != off ] && prod=1
+
+  # 1. Composants (choix mémorisés)
+  logs=${OPT_LOGS:-$(inst_get MAM_INSTALL_LOGS)}; logs=${logs:-1}
+  mon=${OPT_MON:-$(inst_get MAM_INSTALL_MONITORING)}; mon=${mon:-1}; [ "$logs" = 1 ] || mon=0
+  swag=${OPT_SWAGGER:-$(inst_get MAM_INSTALL_SWAGGER)}; swag=${swag:-1}
+  gpu=${OPT_GPU:-$(inst_get MAM_INSTALL_GPU)}; gpu=${gpu:-auto}
+  mxl=${MXL_OPT:-$(inst_get MAM_INSTALL_MXL)}; mxl=${mxl:-/dev/shm/mxl}
+  printf '\n\033[1mComposants\033[0m\n'
+  printf '  ..      logs (Loki, Alloy) : %s ; supervision (Grafana, Prometheus, Jaeger) : %s ; Swagger /docs : %s\n' \
+    "$(on_off "$logs")" "$(on_off "$mon")" "$(on_off "$swag")"
+  printf '  ..      GPU NVIDIA (NVENC, OpenCL) : %s ; ingest MXL : %s\n' "$([ "$gpu" = off ] && echo non || echo "oui si présent")" \
+    "$([ "$mxl" = off ] && echo non || echo "oui ($mxl)")"
+  if confirm_soft "Modifier les composants ?"; then
+    if [ -z "$OPT_LOGS" ]; then
+      if ask_yn "Logs dans Grafana (Loki, Alloy) ?" "$(yn_def "$logs")"; then OPT_LOGS=1; else OPT_LOGS=0 OPT_MON=0; fi
+    fi
+    if [ -z "$OPT_MON" ] && [ "$OPT_LOGS" != 0 ]; then
+      if ask_yn "Supervision (Grafana, Prometheus, Alertmanager, Jaeger) ?" "$(yn_def "$mon")"; then OPT_MON=1; else OPT_MON=0; fi
+    fi
+    if [ -z "$OPT_SWAGGER" ]; then
+      if ask_yn "Documentation interactive de l'API (/docs) ?" "$(yn_def "$swag")"; then OPT_SWAGGER=1; else OPT_SWAGGER=0; fi
+    fi
+    if [ -z "$OPT_GPU" ]; then
+      if ask_yn "Utiliser un GPU NVIDIA s'il est présent (sinon : CPU seulement) ?" "$([ "$gpu" = off ] && echo n || echo o)"; then OPT_GPU=auto; else OPT_GPU=off; fi
+    fi
+    if [ -z "$MXL_OPT" ]; then
+      if ask_yn "Ingest MXL (1re construction de l'image : 20 à 40 min, 10 Go libres) ?" "$([ "$mxl" = off ] && echo n || echo o)"; then
+        cur=$mxl; [ "$cur" != off ] || cur=/dev/shm/mxl
+        ask_val MXL_OPT "Domaine MXL (dossier en mémoire)" "$cur" ok_dir "chemin absolu, ex. /dev/shm/mxl"
+      else MXL_OPT=off; fi
+    fi
+  fi
+
+  # 2. Réseau, ingest SRT, environnement
+  port=${API_PORT:-$(inst_get MAM_API_PORT)}; port=${port:-$(inst_get MAM_HTTP_PORT)}; port=${port:-8000}
+  bind=${API_BIND:-$(inst_get MAM_API_BIND)}; bind=${bind:-0.0.0.0}
+  cbind=${CONSOLES_BIND_OPT:-$(inst_get CONSOLES_BIND)}; cbind=${cbind:-0.0.0.0}
+  ibind=${INGEST_BIND_OPT:-$(inst_get INGEST_BIND)}; ibind=${ibind:-127.0.0.1}
+  iports=$INGEST_PORTS
+  [ -n "$iports" ] || { v=$(inst_get INGEST_PORT_MIN); cur=$(inst_get INGEST_PORT_MAX); iports=${v:-9000}-${cur:-9003}; }
+  pub=${PUBLIC_HOST:-$(inst_get INGEST_PUBLIC_HOST)}; pub=${pub:-auto}
+  envn=${MAM_ENV_OPT:-$(inst_get MAM_ENV)}; envn=${envn:-production}
+  sroot=${STORAGE_ROOT:-$(inst_get STORAGE_HOST_ROOT)}; sroot=${sroot:-$(inst_get MAM_STORAGE_ROOT)}; sroot=${sroot:-/srv/mam/storages}
+  printf '\n\033[1mRéseau et environnement\033[0m\n'
+  [ "$prod" = 1 ] || printf '  ..      port de l'"'"'interface : %s\n' "$port"
+  [ "$compose" = 0 ] || printf '  ..      écoute (Compose) : interface %s, Grafana %s, SRT %s ports %s\n' "$bind" "$cbind" "$ibind" "$iports"
+  printf '  ..      adresse SRT annoncée aux émetteurs : %s ; environnement des logs : %s ; montages SMB/NFS : %s\n' "$pub" "$envn" "$sroot"
+  if confirm_soft "Modifier le réseau et l'environnement ?"; then
+    if [ "$prod" = 0 ] && [ -z "$API_PORT" ]; then
+      ask_val v "Port de l'interface et de l'API" "$port" ok_port "port 1 à 65535"; [ "$v" = "$port" ] || API_PORT=$v
+    fi
+    if [ "$compose" = 1 ]; then
+      if [ -z "$API_BIND" ]; then
+        ask_val v "Adresse d'écoute de l'interface (0.0.0.0 : réseau local ; 127.0.0.1 : ce serveur seul)" "$bind" ok_ip "adresse IPv4"
+        [ "$v" = "$bind" ] || API_BIND=$v
+      fi
+      if [ -z "$CONSOLES_BIND_OPT" ]; then
+        ask_val v "Adresse d'écoute de Grafana, port 3000 (127.0.0.1 : tunnel SSH)" "$cbind" ok_ip "adresse IPv4"
+        [ "$v" = "$cbind" ] || CONSOLES_BIND_OPT=$v
+      fi
+      if [ -z "$INGEST_BIND_OPT" ]; then
+        ask_val v "Adresse d'écoute SRT (0.0.0.0 pour recevoir du réseau)" "$ibind" ok_ip "adresse IPv4"
+        [ "$v" = "$ibind" ] || INGEST_BIND_OPT=$v
+      fi
+      if [ -z "$INGEST_PORTS" ]; then
+        ask_val v "Ports UDP SRT (MIN-MAX, 64 au plus)" "$iports" ok_ports "MIN-MAX, ex. 9000-9003"
+        if [ "$v" != "$iports" ]; then INGEST_PORTS=$v; IP_MIN=$((10#${v%-*})) IP_MAX=$((10#${v#*-})); fi
+      fi
+    fi
+    if [ -z "$PUBLIC_HOST" ]; then
+      ask_val v "Adresse SRT annoncée aux émetteurs (IP ou nom ; auto : détection)" "$pub" ok_pub "IP, nom d'hôte ou auto"
+      if [ "$v" = auto ]; then [ "$pub" = auto ] || PUBLIC_HOST_CLEAR=1; elif [ "$v" != "$pub" ]; then PUBLIC_HOST=$v; fi
+    fi
+    if [ -z "$MAM_ENV_OPT" ]; then
+      ask_val v "Environnement inscrit dans les logs (production, staging, development…)" "$envn" ok_envname "nom simple en minuscules"
+      [ "$v" = "$envn" ] || MAM_ENV_OPT=$v
+    fi
+    if [ -z "$STORAGE_ROOT" ]; then
+      ask_val v "Dossier de l'hôte où les stockages SMB/NFS sont montés" "$sroot" ok_dir "chemin absolu sans espace"
+      [ "$v" = "$sroot" ] || STORAGE_ROOT=$v
+    fi
+  fi
+
+  # 3. Production (HTTPS par Traefik) : nom de Grafana, certificat
+  if [ "$prod" = 1 ]; then
+    gh=$GRAFANA_HOST_OPT
+    if [ -z "$gh" ]; then
+      gh=$(grep -m1 '^GRAFANA_HOST=' "$pe" 2>/dev/null | cut -d= -f2- || true)
+      { is_host "$gh" && [[ "$gh" != *example.org ]]; } || gh=grafana.$HTTPS_OPT
+    fi
+    printf '\n\033[1mProduction (HTTPS)\033[0m\n'
+    printf '  ..      Grafana : https://%s ; certificat : %s\n' "$gh" "$([ -n "$TLS_CERT_OPT" ] && echo "$TLS_CERT_OPT" || echo "actuel (autorité locale par défaut)")"
+    if confirm_soft "Modifier le nom de Grafana ou le certificat ?"; then
+      if [ -z "$GRAFANA_HOST_OPT" ]; then
+        ask_val v "Nom HTTPS de Grafana (doit pointer vers ce serveur)" "$gh" ok_host "nom DNS, ex. grafana.mam.lan"
+        [ "$v" = "$gh" ] || GRAFANA_HOST_OPT=$v
+      fi
+      if [ -z "$TLS_CERT_OPT" ] && ask_yn "Installer un certificat réel (fichiers PEM) au lieu de l'autorité locale ?" n; then
+        ask_val TLS_CERT_OPT "Certificat (chaîne complète, PEM)" "" ok_file "fichier lisible"
+        ask_val TLS_KEY_OPT "Clé privée du certificat (PEM)" "" ok_file "fichier lisible"
+      fi
+    fi
+  fi
+}
+ask_options
 ask_settings
 # Réponses de capacité : mêmes contrôles que les options.
 check_size --api-memory "$API_MEMORY_OPT" 256 65536
@@ -626,7 +787,9 @@ rand_secret() { openssl rand -hex 24; }
 
 # Composants : option > choix mémorisé dans .env > défaut (activé). Supervision sans logs : non proposée (Grafana
 # affiche les logs de Loki dans ses tableaux de bord, ses liens et ses alertes).
-choice() { local opt=$1 key=$2 def=$3 v; v=${opt:-$(env_get "$key")}; printf '%s' "${v:-$def}"; }
+choice() { local opt=$1 key=$2 def=$3 v; v=${opt:-$(env_get "$key")}
+  [ -n "$v" ] || v=$(grep -h "^$key=" deploy/swarm/local.override.env 2>/dev/null | tail -n1 | cut -d= -f2- || true)   # Swarm
+  printf '%s' "${v:-$def}"; }
 WITH_LOGS=$(choice "$OPT_LOGS" MAM_INSTALL_LOGS 1)
 WITH_MON=$(choice "$OPT_MON" MAM_INSTALL_MONITORING 1)
 WITH_SWAGGER=$(choice "$OPT_SWAGGER" MAM_INSTALL_SWAGGER 1)
@@ -1129,6 +1292,8 @@ gf_swarm_apply() {  # gf_swarm_apply NOM : compte de $GF_SECRET appliqué au Gra
 }
 swarm_install() {
   local env_file=deploy/swarm/local.override.env sw="scripts/swarm.sh"
+  # Port HTTP : option ou réponse > valeur précédente des réglages du cluster (liens et vérifications ci-dessous).
+  [ -n "$API_PORT" ] || API_PORT=$(grep -m1 '^MAM_HTTP_PORT=[0-9]\{1,5\}$' "$env_file" 2>/dev/null | cut -d= -f2- || true)
   step "Installation en mode Docker Swarm (pile « mam », réplicas)"
   # Environnement : local (HTTP direct) ou production (HTTPS par Traefik). Option ou réponse à la première question
   # du script > choix précédent > local.
@@ -1329,6 +1494,10 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   [ "${ingest:-0}" = 1 ] || die "$ingest nœuds étiquetés ingest : un seul attendu, porteur aussi de media (scripts/swarm.sh unlabel <NŒUD> ingest)"
   [ -f deploy/swarm/mam.env ] || { cp deploy/swarm/mam.env.example deploy/swarm/mam.env; ok "deploy/swarm/mam.env créé (réglages non secrets)"; }
   apply_settings deploy/swarm/mam.env
+  # Swagger (/docs) et adresse SRT annoncée : option ou réponse aux questions du lancement.
+  file_set deploy/swarm/mam.env API_DOCS_ENABLED "$([ "$WITH_SWAGGER" = 1 ] && echo true || echo false)"
+  if [ -n "$PUBLIC_HOST" ]; then file_set deploy/swarm/mam.env INGEST_PUBLIC_HOST "$PUBLIC_HOST"
+  elif [ "$PUBLIC_HOST_CLEAR" = 1 ]; then file_set deploy/swarm/mam.env INGEST_PUBLIC_HOST ""; fi
   # Workers : les ports SRT sont publiés sur le premier worker ; adresse affichée aux émetteurs = la sienne
   # (--public-host l'emporte ; une valeur déjà renseignée dans mam.env est conservée).
   if [ -n "$WORKER_OPT" ] && grep -q '^INGEST_PUBLIC_HOST=$' deploy/swarm/mam.env; then
@@ -1366,9 +1535,10 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   else amem=$(( workers * 512 > 1024 ? workers * 512 : 1024 ))m; fi
   {
     echo "# Écrit par scripts/install.sh --swarm ($(date -u +%F)) ; relancer le script pour modifier."
-    echo "MAM_ENV=${MAM_ENV_OPT:-production}"
-    echo "MAM_HTTP_PORT=${API_PORT:-8000}"
-    echo "MAM_STORAGE_ROOT=${STORAGE_ROOT:-/srv/mam/storages}"
+    # Option ou réponse > valeur précédente > défaut.
+    v=${MAM_ENV_OPT:-$(prev MAM_ENV '^[a-z][a-z0-9-]{0,30}$')}; echo "MAM_ENV=${v:-production}"
+    v=${API_PORT:-$(prev MAM_HTTP_PORT '^[0-9]{1,5}$')}; echo "MAM_HTTP_PORT=${v:-8000}"
+    v=${STORAGE_ROOT:-$(prev MAM_STORAGE_ROOT '^/[A-Za-z0-9._/-]+$')}; echo "MAM_STORAGE_ROOT=${v:-/srv/mam/storages}"
     [ -z "$MINIO_DIR" ] || echo "MINIO_DATA_DIR=$MINIO_DIR"   # médias MinIO sur le nœud data (vide : volume Docker)
     echo "DOCKER_GID=$SOCK_GID"
     [ -z "$wlist" ] || echo "MAM_WORKERS=\"$wlist\""
@@ -1405,7 +1575,9 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     done
     # Choix MXL mémorisé (--no-mxl : off ; --mxl-domain : chemin ; vide : défaut) ; domaine actif lu par swarm.sh.
     echo "MAM_INSTALL_MXL=${MXL_OPT:-$mxl_mem}"
-    echo "MAM_INSTALL_DEPLOY=$deploy_env"   # local (HTTP direct) ou prod (HTTPS par Traefik) : choix mémorisé
+    echo "MAM_INSTALL_DEPLOY=$deploy_env"
+    echo "MAM_INSTALL_LOGS=$WITH_LOGS"; echo "MAM_INSTALL_MONITORING=$WITH_MON"   # composants : choix mémorisés
+    echo "MAM_INSTALL_SWAGGER=$WITH_SWAGGER"; echo "MAM_INSTALL_GPU=$GPU_MODE"   # local (HTTP direct) ou prod (HTTPS par Traefik) : choix mémorisé
     [ "$mxl_dom" = off ] || echo "MXL_DOMAIN=$mxl_dom"
   } > "$env_file"
   ok "réglages du cluster : $env_file (API ${REPLICAS_OPT:-2} réplica(s) × $workers processus, workers ${WORKER_REPLICAS_OPT:-1}, FFmpeg ≤ ${FFMPEG_MAX:-4})"
@@ -1620,6 +1792,7 @@ set_opt INGEST_BIND "$INGEST_BIND_OPT" 127.0.0.1
 # Adresse annoncée aux émetteurs SRT : jamais figée sur l'IP détectée (elle deviendrait fausse si l'IP change
 # ou si ce .env est copié sur une autre machine). Vide = détection à chaque requête par l'API.
 set_opt INGEST_PUBLIC_HOST "$PUBLIC_HOST" ""
+[ "$PUBLIC_HOST_CLEAR" = 0 ] || env_set INGEST_PUBLIC_HOST ""   # réponse « auto » : détection à chaque requête
 CUR_PUB=$(env_get INGEST_PUBLIC_HOST)
 if [[ "$CUR_PUB" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && ! ip -4 -o addr show 2>/dev/null | grep -qw "inet $CUR_PUB"; then
   warn "INGEST_PUBLIC_HOST=$CUR_PUB n'est pas une adresse de cette machine : l'adresse SRT affichée sera fausse." \
