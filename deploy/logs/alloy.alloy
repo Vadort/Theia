@@ -291,8 +291,12 @@ prometheus.remote_write "traces" {
     url            = "http://prometheus:9090/api/v1/write"
     send_exemplars = true
   }
+  // alloy_node : sous Swarm, chaque Alloy (un par nœud) calcule les métriques de SES traces ; sans cette étiquette,
+  // les séries des deux nœuds seraient identiques et leurs compteurs mélangés (débits faux, exemplaires rejetés
+  // « out-of-order »). Les tableaux de bord additionnent les séries (sum by …).
   external_labels = {
-    namespace = "mam",
+    namespace  = "mam",
+    alloy_node = coalesce(sys.env("MAM_NODE"), "local"),
   }
 }
 

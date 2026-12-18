@@ -406,3 +406,15 @@ def test_traefik_dashboard_metrics_and_alerts():
     alerts = {r["alert"]: r for r in rules() if "alert" in r}
     assert alerts["MamTraefikDown"]["annotations"]["dashboard"] == "mam-traefik"
     assert "traefik_tls_certs_not_after" in alerts["MamTlsCertificateExpiring"]["expr"]
+
+
+def test_trace_metrics_of_each_alloy_kept_apart():
+    """Swarm : un Alloy par nœud calcule les métriques de ses traces ; séries distinctes par nœud (alloy_node), sinon
+    compteurs mélangés et exemplaires rejetés « out-of-order » ; les tableaux de bord les additionnent."""
+    alloy = (ROOT / "deploy/logs/alloy.alloy").read_text()
+    block = alloy[alloy.index('prometheus.remote_write "traces"'):]
+    block = block[:block.index("\n}\n") + 3]
+    assert 'alloy_node = coalesce(sys.env("MAM_NODE")' in block
+    for where, expr in queries():
+        if "traces_" in expr:
+            assert re.search(r"\b(sum|max|min|count) by \(", expr), f"{where} : séries par nœud non additionnées"
