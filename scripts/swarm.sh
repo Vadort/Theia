@@ -654,7 +654,28 @@ cmd_deploy() {
   docker stack deploy --with-registry-auth --prune --detach=true "${files[@]}" "$STACK"
   wait_converged || die "déploiement incomplet : services ci-dessus (docker service ps NOM --no-trunc ; scripts/swarm.sh status)"
   [ "$env" != prod ] || prune_tls
+  ensure_mounters
   log "OK pile déployée : scripts/swarm.sh status"
+}
+
+ensure_mounters() {   # services de montage SMB/NFS (Compose, hors pile) : démarrés ou mis à l'image du déploiement
+  # Hors de la pile : « swarm.sh rm » les arrête et « docker stack deploy » ne les connaît pas. Sans le principal, l'API
+  # ne monte ni ne lit aucun stockage SMB/NFS. Rien ne change si le conteneur tourne déjà avec la bonne image.
+  local w
+  ( cmd_mounter ) >/dev/null || log "KO service de montage principal non démarré : scripts/swarm.sh mounter"
+  for w in $(workers); do
+    ( cmd_worker_mounter "$w" ) >/dev/null || log "KO service de montage du worker $w : scripts/swarm.sh worker-mounter $w"
+  done
+}
+
+mounter_healthy() {   # mounter_healthy [COMMANDE…] : storage-mounter sain (jusqu'à 90 s après un (re)démarrage)
+  local i
+  for i in $(seq 1 18); do
+    "$@" docker ps --filter name=storage-mounter --filter health=healthy -q 2>/dev/null | grep -q . && return 0
+    "$@" docker ps --filter name=storage-mounter --filter health=starting -q 2>/dev/null | grep -q . || return 1
+    sleep 5
+  done
+  return 1
 }
 
 check_datastores() {   # volumes de données d'une version précédente : migration requise avant le déploiement
@@ -839,17 +860,13 @@ cmd_verify() {   # verify [URL…] : la première pour les contrôles généraux
     if [ "$cur" != "$want" ]; then log "KO $name $replicas"; ok=0; else log "OK $name $replicas"; fi
   done < <(docker stack services "$STACK" --format '{{.Name}} {{.Replicas}}')
   local u; for u in "$url" "${more[@]}"; do check_url "$u" || ok=0; done
+  if mounter_healthy; then log "OK service de montage principal (stockages SMB/NFS)"
+  else log "KO service de montage principal absent ou en échec (scripts/swarm.sh mounter)"; ok=0; fi
   local jobs w n; jobs=$(docker ps -q --filter label=mam.ffmpeg-job | wc -l)
   for w in $(workers); do                       # workers : les conteneurs FFmpeg tournent sur eux
     n=$(rsh "$w" docker ps -q --filter label=mam.ffmpeg-job 2>/dev/null | wc -l) || n=0
     jobs=$((jobs + n))
-    local healthy=0 i                           # contrôle de santé : jusqu'à 90 s après un (re)démarrage
-    for i in $(seq 1 18); do
-      if rsh "$w" docker ps --filter name=storage-mounter --filter health=healthy -q 2>/dev/null | grep -q .; then healthy=1; break; fi
-      rsh "$w" docker ps --filter name=storage-mounter --filter health=starting -q 2>/dev/null | grep -q . || break
-      sleep 5
-    done
-    if [ $healthy = 1 ]; then log "OK service de montage du worker $w"
+    if mounter_healthy rsh "$w"; then log "OK service de montage du worker $w"
     else log "KO service de montage du worker $w (scripts/swarm.sh worker-mounter $w)"; ok=0; fi
   done
   [ "$jobs" -le 12 ] && log "OK conteneurs FFmpeg actifs (tous nœuds) : $jobs (12 au plus)" || { log "KO $jobs conteneurs FFmpeg"; ok=0; }
