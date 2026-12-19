@@ -27,7 +27,7 @@ et des traitements FFmpeg isolés.
 | **Médiathèque** | Import par l'interface ou l'API, liste ou mosaïque, aperçu sans quitter la liste, fiche média avec lecteur et timecode SMPTE, versions de l'original, métadonnées descriptives et personnalisées (clé/valeur). |
 | **ID des assets** | Chaque média reçoit un ID court unique de 6 caractères (`K8M3QZ`), affiché partout et recherchable. |
 | **Recherche rapide** | Elasticsearch avec analyse française : début de mot, plusieurs mots, casse et accents indifférents, filtres, tri, pagination. Bascule automatique sur PostgreSQL si Elasticsearch est indisponible. |
-| **Dossiers et droits** | Explorateur avec glisser-déposer. Trois niveaux par dossier, **Interdit**, **Lecture seule** et **Modification**, hérités par les sous-dossiers avec exceptions. Contrôle côté API. |
+| **Dossiers et droits** | Explorateur avec glisser-déposer. Trois niveaux par dossier, **Interdit**, **Lecture seule** et **Modification**, hérités par les sous-dossiers avec exceptions. Contrôle côté API ; droits calculés une fois puis gardés en cache (Valkey), invalidés dès qu'un dossier, un droit, un groupe ou un compte change. |
 | **Traitements** | Analyse ffprobe, vignettes JPEG, proxys **H.264/MP4** lisibles dans le navigateur (y compris pendant leur création), format pivot configurable (aucun par défaut, MXF recommandé), accélération **NVENC** si un GPU NVIDIA est utilisable. |
 | **Jobs isolés** | Chaque transcodage tourne dans un conteneur FFmpeg dédié, limité en CPU et mémoire, supprimé à la fin. **12 au plus** en même temps, limite appliquée de façon centrale. Relance d'un job en échec depuis la page Jobs ou la fiche. |
 | **Ingest** | Réception de flux **SRT**, sources **MXL** (bêta), stockages **SMB/NFS** indexés en place et surveillés comme des watch folders, sans doublon. |
@@ -92,7 +92,7 @@ encore sur des serveurs de production. Voir le
    │ interface web · API REST · droits · sessions         │
    └───┬────────────┬─────────────┬───────────────┬───────┘
        │            │             │               │
-  PostgreSQL      Redis         MinIO       Elasticsearch
+  PostgreSQL      Valkey        MinIO       Elasticsearch
    (vérité)    (files, verrous) (fichiers)   (recherche)
        ▲            ▲             ▲               ▲
        │            │             │               │
@@ -105,7 +105,7 @@ encore sur des serveurs de production. Voir le
 - **PostgreSQL** est la source de vérité. **Elasticsearch** n'est qu'un index, reconstructible à tout moment.
 - Les workers ne gardent aucun état local durable. Les fichiers vont dans le stockage objet S3 (MinIO), les états
   dans PostgreSQL.
-- Les tâches passent par des **files Redis**, avec un nombre de tentatives limité, une protection anti-doublon et
+- Les tâches passent par des **files Valkey** (protocole Redis), avec un nombre de tentatives limité, une protection anti-doublon et
   la reprise des tâches abandonnées.
 
 Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.

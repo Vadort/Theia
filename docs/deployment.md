@@ -316,7 +316,7 @@ CPU), l'adresse de la page de création du premier administrateur et son **code 
 | Capacité | `FFMPEG_MAX_CONTAINERS` : limite du **cluster** (12 par défaut avec plusieurs workers, 4 sinon, `--ffmpeg-max`) ; `FFMPEG_CONTAINER_CPUS` (auto) : CPU du plus petit worker ÷ sa part des places ; `MAM_WORKERS` mémorisé dans `deploy/swarm/local.override.env` |
 | GPU | sur chaque worker : carte et pilote (`nvidia-smi`) détectés par SSH ; toolkit et runtime NVIDIA installés après accord, Docker du worker redémarré ; manager ignoré (FFmpeg n'y tourne pas) ; `--no-gpu` : rien |
 | Images | `build` sur le manager, copie sur chaque worker (3 images) |
-| Montages | dossier `MAM_STORAGE_ROOT` créé sur chaque nœud avant le déploiement (Swarm refuse un service dont la source d'un montage n'existe pas) ; après le déploiement, storage-mounter **principal** sur le manager et **secondaire** sur chaque worker (`scripts/swarm.sh worker-mounter`, rôle d'après ses étiquettes : `media` ou `media,ingest`) : fichier Compose et secrets copiés dans `~/.mam-node/` du worker (dossier 0700, fichiers 0600, contenu par l'entrée standard de ssh) |
+| Montages | dossier `MAM_STORAGE_ROOT` créé sur chaque nœud avant le déploiement (Swarm refuse un service dont la source d'un montage n'existe pas) ; storage-mounter **principal** sur le manager et **secondaire** sur chaque worker, démarrés ou mis à l'image du déploiement par `scripts/swarm.sh deploy` (hors de la pile : Compose sur chaque nœud ; à la main : `mounter`, `worker-mounter`, rôle d'après ses étiquettes : `media` ou `media,ingest`) : fichier Compose et secrets copiés dans `~/.mam-node/` du worker (dossier 0700, fichiers 0600, contenu par l'entrée standard de ssh) |
 | SRT | ports publiés sur le premier worker ; `INGEST_PUBLIC_HOST` de `mam.env` = son adresse (sauf valeur déjà renseignée ou `--public-host`) |
 | Vérification | `scripts/swarm.sh verify` : réplicas (services globaux compris), `/ready`, conteneurs FFmpeg ≤ 12 **sur l'ensemble des nœuds**, service de montage de chaque worker sain |
 
@@ -409,8 +409,8 @@ scripts/swarm.sh join mam@192.168.1.83                          # avec workers s
 scripts/swarm.sh tls fullchain.pem privkey.pem                  # prod seulement : certificat HTTPS (facultatif :
                                                                 # sans lui, deploy prod crée un certificat auto-signé)
 scripts/swarm.sh deploy local                                   # ou : deploy prod   (options --no-logs, --no-monitoring)
-sudo -E scripts/swarm.sh mounter                                # sur le manager : montage SMB/NFS (principal)
-sudo -E scripts/swarm.sh worker-mounter mam@192.168.1.83        # avec workers : montage SMB/NFS sur chacun
+# montage SMB/NFS : démarré par deploy (principal sur le manager, secondaire sur chaque worker) et contrôlé par
+# verify ; à la main seulement après un changement de secrets : sudo -E scripts/swarm.sh mounter / worker-mounter USER@HÔTE
 scripts/swarm.sh setup                                          # compte de supervision Elasticsearch, rôle PostgreSQL
                                                                 # pg_monitor ; retire les anciens comptes Kibana/Filebeat
 scripts/swarm.sh verify http://<IP_DU_NŒUD>:8000                # réplicas, /ready, conteneurs FFmpeg ≤ 12

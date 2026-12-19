@@ -63,7 +63,7 @@ scripts/verify_stack.sh
 Le script vérifie, dans l'ordre :
 1. les migrations sur un PostgreSQL jetable (aller-retour, et correspondance entre modèle et migrations) ;
 2. la pile Compose : `/ready`, création d'un utilisateur, refus de `/assets` sans session, import d'une vidéo générée, indexation, puis vignette et proxy prêts ;
-3. la persistance de Redis après un redémarrage ;
+3. la persistance de Valkey (files de tâches) après un redémarrage ;
 4. le rendu des piles Docker Swarm (`docker stack config`), si `deploy/swarm/mam.env` existe.
 
 Il s'arrête au premier échec et indique le service à inspecter.

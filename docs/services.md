@@ -25,7 +25,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
    │ interface web, API, droits, sessions, migrations au démarrage  │
    └──┬──────────────┬──────────────┬──────────────┬───────────────┘
       │              │              │              │ (identifiants SMB)
-  PostgreSQL       Redis          MinIO        storage-mounter ──mount──▶ NAS SMB/NFS
+  PostgreSQL       Valkey         MinIO        storage-mounter ──mount──▶ NAS SMB/NFS
   (vérité)      (files, places,  (fichiers)          │
                  verrous)                            ▼ STORAGE_HOST_ROOT/<id>  (vu par api, indexer,
       ▲              ▲              ▲                                         transcoder, ingest)
@@ -351,13 +351,19 @@ partage.
 - Contenu : utilisateurs, sessions, tokens (hachés), groupes, droits, dossiers, assets, versions, métadonnées,
   dérivés et jobs (états, progression, erreurs), stockages, scans, sources d'ingest, envois Send to, journal
   d'audit, outbox de synchronisation.
+- **PostgreSQL 18** (`postgres:18-alpine`, volume monté sur `/var/lib/postgresql`). Passage depuis la 16 :
+  `scripts/upgrade-datastores.sh` ([déploiement](deployment.md)).
 - Schéma géré par **Alembic** (`migrations/`), appliqué par l'API au démarrage.
+- Table `rights_version` : version du cache des droits, incrémentée à chaque changement de droits.
 - Volume `mam_pgdata`. C'est la donnée la plus critique : sauvegardée par `scripts/backup.sh`.
 - Aucun port publié.
 
 ### redis
 
-**Rôle** : **coordination** entre les services. Ce n'est pas une base de données.
+**Rôle** : **coordination** entre les services. Ce n'est pas une base de données. Le service s'appelle `redis`
+(adresse `REDIS_URL`), mais l'image est **Valkey 9** (`valkey/valkey:9-alpine`, licence BSD), qui parle le même
+protocole ; Redis 7.4 (RSALv2/SSPL) a été remplacé. Valkey ne lit pas les données de Redis 7.4 : migration par
+`scripts/upgrade-datastores.sh`.
 
 | Clé | Usage |
 |---|---|
@@ -367,6 +373,7 @@ partage.
 | `mam:lock:*` | verrous (rattrapage, reconstruction de l'index) |
 | `mam:media:*` | jetons média (courts, hachés) |
 | `mam:login:*` | compteurs d'échecs de connexion |
+| `mam:rights:{version}:{compte}` | cache des droits par dossier d'un compte (1 h au plus), valable pour une version de `rights_version` |
 | `mam:*:heartbeat` | battements de cœur d'ingest et de storage-mounter |
 | `mam:worker:{service}:{instance}` | battement de cœur de chaque instance d'indexer, de transcoder et de search-sync (toutes les 15 s, expire après 60 s, retiré à l'arrêt propre) : fils, fils occupés, heure de démarrage ; identifiant aléatoire, sans nom d'hôte. Lu par `GET /system/workers` (page Activité) |
 

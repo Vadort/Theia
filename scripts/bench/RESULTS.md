@@ -97,6 +97,44 @@ rapport à `/auth/me`. Toutes les routes sont au niveau du 26 novembre, sauf la 
 Recherche à deux mots juste après la reconstruction de l'index : 2,9 req/s (cache Elasticsearch froid) ; une fois
 chaud, 28 req/s et 8 ms côté Elasticsearch, comme en novembre. Indexation non mesurée (pas de FFmpeg sur le manager).
 
+## PostgreSQL 18 et Valkey 9 (2026-12-19)
+
+Même banc, même image de Theia, 4 passages en alternance (ancien, nouveau, ancien, nouveau) pour séparer l'écart
+du bruit de mesure. Charge HTTP en req/s, sans erreur sur aucun passage :
+
+| Route | PG 16 + Redis 7.4 | PG 18 + Valkey 9 |
+|---|---|---|
+| Jobs (50) | 14,5 / 14,8 | **16,1 / 16,1** (+10 %) |
+| Jobs en échec | 22,0 / 22,3 | 22,8 / 23,8 |
+| Recherche « reu » | 30,9 / 28,7 | 34,9 / 27,2 |
+| Liste d'un dossier | 35,1 / 34,9 | 37,3 / 34,8 |
+| Fiche média | 55,5 / 55,6 | 55,3 / 56,0 |
+| Session | 75,2 / 74,3 | 74,9 / 72,7 |
+
+File de tâches (`queue_load.py 20 8` : 8 producteurs, 8 consommateurs) : Redis 7.4.12, 1 008 / 1 010 mises en file
+par seconde et 251 / 245 tâches traitées de bout en bout par seconde ; Valkey 9.2.2, 1 014 / 1 008 et 248 / 249.
+Aucune régression ; la liste des jobs (requête SQL la plus lourde) gagne 10 % avec PostgreSQL 18.
+
+## Cache des droits, 200 comptes et jusqu'à 2 000 dossiers (2026-12-19)
+
+`seed_scale.py` ajoute aux données du banc 200 comptes, 20 groupes (chaque compte dans 2 ou 3 groupes, chaque
+groupe avec des accès sur 25 dossiers), des accès directs, et des dossiers jusqu'au nombre demandé. L'opérateur du
+banc est membre de 3 groupes. `rights_cost.py` mesure le calcul des droits sur tous les dossiers.
+
+| | 42 dossiers | 500 dossiers | 2 000 dossiers |
+|---|---|---|---|
+| Droits : calcul direct | 4,5 ms | 12,1 ms | 36,4 ms |
+| Droits : cache Valkey / copie en mémoire | 2,0 / 1,1 ms | 2,2 / 0,8 ms | 3,1 / 0,8 ms |
+| Recherche, sans → avec cache (req/s) | 34,0 → 30,8 | 22,4 → **45,0** | 12,1 → **40,1** |
+| Liste d'un dossier | 41,8 → 39,6 | 22,8 → **54,4** | 13,2 → **58,6** |
+| Arborescence des dossiers | 55,8 → 72,5 | 20,5 → **38,0** | 10,2 → **18,7** |
+| Fiche média (non concernée) | 53,4 → 53,9 | 55,9 → 55,0 | 56,1 → 55,4 |
+
+Sans cache, le calcul (Python surtout : 4 ms de SQL sur 36 à 2 000 dossiers) faisait perdre jusqu'à 82 % du débit
+aux routes qui listent. Avec le cache, son coût ne dépend plus du nombre de dossiers. Un seul compte charge le
+banc : avec 200 comptes, chacun recalcule une fois après chaque changement de droits. L'arborescence reste la plus
+lente à 2 000 dossiers (construction et envoi de l'arbre complet).
+
 ## Reproduire
 
 ```bash
@@ -106,5 +144,8 @@ BENCH_IMAGE=mam-bench:after docker compose up -d
 docker compose exec -T api python /bench/seed.py 10000 && docker compose exec -T api python -m mam.cli reindex
 docker compose exec -T api python /bench/sql_profile.py
 docker compose run --rm --no-deps -T api python /bench/load.py http://api:8000 15 8
+docker compose exec -T api python /bench/seed_scale.py 500      # 200 comptes, 20 groupes, 500 dossiers
+docker compose exec -T api python /bench/rights_cost.py         # coût des droits (direct, Valkey, mémoire)
+docker compose exec -T api python /bench/queue_load.py 20 8     # charge de la file de tâches (vide Valkey)
 docker compose down -v                       # suppression complète
 ```

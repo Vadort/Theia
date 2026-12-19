@@ -132,6 +132,16 @@ Mesures avant/après sur 10 000 médias (pile jetable, détails et méthode : [s
 | Image de l'API | 721 Mo (FFmpeg inclus) | 278 Mo (cible `runtime`, sans FFmpeg) |
 | Image des traitements FFmpeg | 721 Mo | 516 Mo (cible `media`, pilotes GPU non liés retirés) |
 
+Mesures du 2026-12-19 (10 000 médias, 8 clients) :
+
+| | Avant | Après |
+|---|---|---|
+| Liste des jobs (page de 50) | 63 requêtes SQL, 8,4 req/s | 13 requêtes, 14,3 req/s (ID court chargé avec la page) |
+| PostgreSQL 16 + Redis 7.4 → PostgreSQL 18 + Valkey 9 | — | aucune régression ; liste des jobs +10 % ; file de tâches identique (≈ 250 tâches/s) |
+| Droits sur tous les dossiers, 500 dossiers / 2 000 dossiers | 12,2 ms / 36,4 ms | 0,8 ms / 0,8 ms (cache des droits) |
+| Recherche, 2 000 dossiers et 200 comptes | 12,1 req/s | 40,1 req/s |
+| Liste d'un dossier, 2 000 dossiers et 200 comptes | 13,2 req/s | 58,6 req/s |
+
 Images (Dockerfile multi-étapes, utilisateur 10001, sans pip) : `runtime` (API, search-sync, lanceur), `media`
 (indexer, transcoder, ingest, jobs FFmpeg), `mounter` (storage-mounter). Compose choisit la cible de chaque
 service ; Swarm utilise les mêmes cibles (`scripts/swarm.sh build` : `mam-runtime`, `mam-media`, `mam-mounter`).
