@@ -94,7 +94,7 @@ cleanup() {
   python3 - "$OUT/verify.json" "$REMOTE_ROOT" "$free1" <<'EOF' | tee -a "$OUT/run.log"
 import json, sys
 v = json.load(open(sys.argv[1])); before, after = int(sys.argv[2]), int(sys.argv[3])
-problems = [k for k in ("folder", "users", "sources", "recordings", "test_assets_left", "test_s3_keys_left", "preexisting_s3_missing", "sessions_left") if v.get(k)]
+problems = [k for k in ("folder", "folders_left", "users", "sources", "recordings", "test_assets_left", "test_s3_keys_left", "preexisting_s3_missing", "sessions_left") if v.get(k)]
 if not v.get("preexisting_assets_same"):
     problems.append("preexisting_assets_same")
 print("vérification : " + ("aucun reste du test ; médias et fichiers préexistants intacts" if not problems else f"PROBLÈMES : {problems}"))

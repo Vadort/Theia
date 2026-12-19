@@ -135,6 +135,24 @@ aux routes qui listent. Avec le cache, son coût ne dépend plus du nombre de do
 banc : avec 200 comptes, chacun recalcule une fois après chaque changement de droits. L'arborescence reste la plus
 lente à 2 000 dossiers (construction et envoi de l'arbre complet).
 
+## Arborescence : ETag et gzip (2026-12-19)
+
+`GET /folders` porte un ETag (version des droits et compte) : un navigateur qui recharge une arborescence inchangée
+reçoit `304` sans corps, sans lecture des dossiers ni JSON. Réponses JSON de plus de 1 Ko compressées en gzip (jamais
+les médias). Banc à 2 000 dossiers et 200 comptes (`folders_load.py 10 8`, 2 passages, écart < 10 %) :
+
+| | Opérateur (435 dossiers) | Administrateur (2 000 dossiers) |
+|---|---|---|
+| Taille JSON / en gzip | 87 Ko / 14 Ko | 427 Ko / 59 Ko |
+| Chargement complet | 42 req/s, p50 180 ms | 11,6 req/s, p50 670 ms |
+| Chargement complet en gzip | 41 req/s, p50 195 ms | 10 à 11 req/s, p50 700 à 800 ms |
+| Rechargement inchangé (304) | **225 req/s, p50 33 ms**, 0 octet | **210 req/s, p50 35 ms**, 0 octet |
+
+Le 304 rend le rechargement 5 fois (opérateur) à 19 fois (administrateur) plus rapide, quel que soit le nombre de
+dossiers. Le gzip coûte quelques pour cent de CPU sur le banc (réseau interne, transfert gratuit) et divise par 6 à
+7 les octets envoyés, ce qui compte en Wi-Fi ou à distance. Le premier chargement d'un administrateur sur 2 000
+dossiers reste lent (construction de 2 000 entrées avec leurs droits).
+
 ## Reproduire
 
 ```bash
@@ -146,6 +164,7 @@ docker compose exec -T api python /bench/sql_profile.py
 docker compose run --rm --no-deps -T api python /bench/load.py http://api:8000 15 8
 docker compose exec -T api python /bench/seed_scale.py 500      # 200 comptes, 20 groupes, 500 dossiers
 docker compose exec -T api python /bench/rights_cost.py         # coût des droits (direct, Valkey, mémoire)
+docker compose run --rm --no-deps -T api python /bench/folders_load.py http://api:8000 10 8   # arborescence : complet, gzip, 304
 docker compose exec -T api python /bench/queue_load.py 20 8     # charge de la file de tâches (vide Valkey)
 docker compose down -v                       # suppression complète
 ```

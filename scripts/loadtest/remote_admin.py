@@ -12,7 +12,7 @@ from sqlalchemy import delete, select, update
 
 from mam.auth import Principal, hash_password
 from mam.db import get_session
-from mam.models import (ApiToken, Asset, AssetVersion, AuditEvent, Folder, FolderGrant, FolderRole, GroupMember, IngestRecording,
+from mam.models import (ApiToken, Asset, AssetVersion, AuditEvent, Folder, FolderGrant, FolderRole, GroupFolderGrant, GroupMember, IngestRecording,
                         IngestSource, User, UserSession)
 from mam.storage import get_storage
 
@@ -79,7 +79,7 @@ with get_session() as db:
         created = ARGS.get("created") or {}
         folder = db.get(Folder, uuid.UUID(ARGS["folder_id"])) if ARGS.get("folder_id") else None
         admin = db.scalar(select(User).where(User.username == "loadtest-admin"))
-        report = {"sources": 0, "assets": 0, "recordings": 0, "users": 0, "folder": 0, "skipped": []}
+        report = {"sources": 0, "assets": 0, "recordings": 0, "users": 0, "subfolders": 0, "folder": 0, "skipped": []}
         from mam.api.asset_routes import _delete_asset
         from mam.api.auth_routes import _delete_user
         from mam import live
@@ -118,7 +118,22 @@ with get_session() as db:
             if u.created_at >= since and p:
                 _delete_user(db, p, u.id)
                 report["users"] += 1
-        # 5. Dossier de test (vide)
+        # 5. Sous-dossiers créés par les utilisateurs qui travaillent (--workers) : listés par le test, sous le dossier
+        #    de test et créés après le début ; les plus profonds d'abord (un dossier parent ne se supprime que vide).
+        if folder is not None:
+            listed_f = set(created.get("folders", []))
+            subs = list(db.scalars(select(Folder).where(Folder.path.startswith(folder.path), Folder.id != folder.id)))
+            for f in sorted(subs, key=lambda f: -f.path.count("/")):
+                if str(f.id) in listed_f and f.created_at >= since and not db.scalar(select(Asset.id).where(Asset.folder_id == f.id).limit(1)):
+                    db.execute(delete(FolderGrant).where(FolderGrant.folder_id == f.id))
+                    db.execute(delete(GroupFolderGrant).where(GroupFolderGrant.folder_id == f.id))
+                    db.delete(f)
+                    db.flush()
+                    report["subfolders"] += 1
+                else:
+                    report["skipped"].append(f"folder {f.id}")
+            db.commit()
+        # 6. Dossier de test (vide)
         if folder is not None and folder.created_at >= since:
             db.execute(delete(FolderGrant).where(FolderGrant.folder_id == folder.id))
             db.delete(folder)
@@ -145,6 +160,7 @@ with get_session() as db:
         test_keys = [k for k in keys if any(i in k for i in all_ids | set(created.get("recordings", [])))]
         out.update(
             folder=db.scalar(select(Folder).where(Folder.name == "LOADTEST")) is not None,
+            folders_left=[i for i in created.get("folders", []) if db.get(Folder, uuid.UUID(i)) is not None],
             users=[u.username for u in db.scalars(select(User).where(User.username.like("loadtest-%")))],
             sources=[s.name for s in db.scalars(select(IngestSource).where(IngestSource.name.like("LOADTEST%")))],
             recordings=db.query(IngestRecording).filter(IngestRecording.source_name.like("LOADTEST%")).count(),

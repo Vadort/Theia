@@ -141,6 +141,8 @@ Mesures du 2026-12-19 (10 000 médias, 8 clients) :
 | Droits sur tous les dossiers, 500 dossiers / 2 000 dossiers | 12,2 ms / 36,4 ms | 0,8 ms / 0,8 ms (cache des droits) |
 | Recherche, 2 000 dossiers et 200 comptes | 12,1 req/s | 40,1 req/s |
 | Liste d'un dossier, 2 000 dossiers et 200 comptes | 13,2 req/s | 58,6 req/s |
+| Arborescence rechargée sans changement, 2 000 dossiers | 11,6 req/s, 427 Ko | 210 req/s, 0 octet (ETag, réponse 304) |
+| Taille de l'arborescence transférée (2 000 dossiers) | 427 Ko | 59 Ko (gzip) |
 
 Images (Dockerfile multi-étapes, utilisateur 10001, sans pip) : `runtime` (API, search-sync, lanceur), `media`
 (indexer, transcoder, ingest, jobs FFmpeg), `mounter` (storage-mounter). Compose choisit la cible de chaque

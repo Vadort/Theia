@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Annotated
 
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -57,6 +58,11 @@ OPENAPI_URL = "/openapi.json"
 app = FastAPI(title="Theia API", version="0.1.0", description=DESCRIPTION, openapi_tags=TAGS,
               openapi_url=OPENAPI_URL if DOCS_ENABLED else None, docs_url=None, redoc_url=None, max_body_size=BODY_MAX)
 app.add_middleware(AdmissionControl, limit=get_settings().api_concurrency, queue_timeout=get_settings().api_queue_timeout)
+# Compression gzip des réponses de plus de 1 Ko (JSON des listes, arborescence, interface) : ~10 fois moins à
+# transférer. Jamais pour les médias : vidéo, audio, images et réponses partielles (206) exclues par Starlette,
+# téléchargements (application/octet-stream, originaux de plusieurs Go) exclus ici.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5,
+                   exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "application/octet-stream"))
 setup_openapi(app)
 app.include_router(auth_router)
 app.include_router(users_router)

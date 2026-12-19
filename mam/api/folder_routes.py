@@ -9,12 +9,13 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from mam import rights_cache
 from mam.api.deps import audit_event, get_db, get_principal, get_session_principal, require_capability
 from mam.auth import Principal
 from mam.models import (Asset, AuditEvent, Folder, FolderGrant, FolderRole, Group, GroupFolderGrant, GroupMember, IngestSource,
@@ -156,10 +157,24 @@ def _require(db: Session, principal: Principal, folder: Folder, rights, right: R
 
 # --- Dossiers --------------------------------------------------------------------------------
 
-@router.get("/folders", response_model=list[FolderOut])
-def list_folders(principal: Annotated[Principal, Depends(get_principal)],
-                 db: Annotated[Session, Depends(get_db)]) -> list[FolderOut]:
-    """Dossiers sur lesquels le principal a au moins un droit, avec ses droits effectifs."""
+@router.get("/folders", response_model=list[FolderOut],
+            responses={304: {"description": "arborescence inchangée depuis l'ETag envoyé (If-None-Match)"}})
+def list_folders(request: Request, response: Response, principal: Annotated[Principal, Depends(get_principal)],
+                 db: Annotated[Session, Depends(get_db)]) -> list[FolderOut] | Response:
+    """Dossiers sur lesquels le principal a au moins un droit, avec ses droits effectifs.
+
+    ETag : version des droits (mam.rights_cache, incrémentée par toute création, tout renommage, déplacement ou
+    suppression de dossier et tout changement de droit) et identité du demandeur. Le navigateur redemande avec
+    If-None-Match : sans changement, 304 sans corps, sans lire les dossiers ni produire le JSON."""
+    version = rights_cache.current_version(db)
+    etag = None
+    if version is not None:
+        who = f"t{principal.token.id}" if principal.token is not None else f"u{principal.user.id}"
+        etag = f'W/"folders-{version}-{who}"'
+        cache_headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+        if etag in [t.strip() for t in request.headers.get("if-none-match", "").split(",")]:
+            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=cache_headers)
+        response.headers.update(cache_headers)
     rights = folder_rights_map(db, principal)
     if not rights:
         return []

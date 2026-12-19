@@ -143,6 +143,7 @@ les règles d'accès.
 | Recherche | requêtes Elasticsearch filtrées par les dossiers lisibles (titre, nom de fichier, métadonnées, ID de l'asset) ; **repli automatique en SQL** si Elasticsearch est indisponible |
 | Pilotage | déclaration des stockages (transmis à storage-mounter), sources d'ingest (SRT, MXL : domaines et flux, lecture seule ; domaine par défaut et domaine de chaque enregistrement, page MXL bêta), Paramètres (format pivot), relances de jobs, envois Send to, annuaire AD/LDAP (configuration, mot de passe du compte de service chiffré avec `MAM_SECRET_KEY`, test de connexion, demande de synchronisation) |
 | Audit | connexions, changements de droits, dépôts, suppressions, accès refusés, téléchargements |
+| Réponses | JSON de plus de 1 Ko compressé en gzip (jamais les médias, téléchargements ni réponses partielles) ; `GET /folders` avec ETag (version des droits) : `304` sans corps si rien n'a changé |
 | Santé | `/health` (processus vivant), `/ready` (PostgreSQL, Redis et MinIO joignables, sinon 503 avec le détail) |
 
 **Au démarrage** : `alembic upgrade head` (migrations), puis `uvicorn`. Les workers attendent que l'API soit

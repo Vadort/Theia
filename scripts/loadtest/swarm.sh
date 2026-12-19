@@ -2,13 +2,15 @@
 # Test de charge contre la pile Swarm EN SERVICE (pile « mam »), lancé SUR LE MANAGER ; données de test isolées puis
 # supprimées (décision explicite d'exploitation). Équivalent Swarm de prod.sh (serveur Compose par SSH).
 #
-#   scripts/loadtest/swarm.sh --confirm-swarm mam [--profile load|spike] [--users 50] [--media 20] [--ingests 2]
+#   scripts/loadtest/swarm.sh --confirm-swarm mam [--profile load|spike] [--users 50] [--workers 0] [--media 20] [--ingests 2]
 #       [--ramp 120] [--steady 360] [--down 60] [--spike-base 50] [--spike-peak 600] [--spike-seconds 90]
 #       [--spike-uploads 10] [--budget-gb 5] [--min-free-gb 20] [--out DOSSIER] [--base URL [--cacert CA]]
 #
 # - API : http://127.0.0.1:8000 (port publié en mode host sur le nœud app = ce manager) ; production HTTPS :
 #   --base https://NOM (par Traefik ; certificat auto-signé : --cacert secrets/tls/ca.pem).
 # - Ingest SRT : nœud étiqueté mam.ingest (adresse lue dans Swarm), ports 9000-9003 non attribués.
+# - --workers N : N utilisateurs de plus qui travaillent (sous-dossiers, subclips, métadonnées, recherches) dans le
+#   dossier de test ; sous-dossiers et subclips supprimés au nettoyage avec le reste.
 # - Comptes « loadtest-* » et dossier « LOADTEST » créés dans le conteneur mam_api (remote_admin.py), purgés à la fin,
 #   aussi après un échec ou Ctrl+C, puis vérification : médias, fichiers et comptes préexistants intacts.
 # - FFmpeg du générateur (médias de test, émetteurs SRT) : image mam-media de la pile (libx264, SRT), conteneurs
@@ -19,13 +21,13 @@
 # Arrêt d'urgence : Ctrl+C ou `touch <dossier de travail>/STOP` (affiché au départ).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-CONFIRM="" PROFILE=load USERS=50 MEDIA=20 INGESTS=2 RAMP=120 STEADY=360 DOWN=60 BUDGET_GB=5 MIN_FREE_GB=20
+CONFIRM="" PROFILE=load USERS=50 WORKERS=0 MEDIA=20 INGESTS=2 RAMP=120 STEADY=360 DOWN=60 BUDGET_GB=5 MIN_FREE_GB=20
 SPIKE_BASE=50 SPIKE_PEAK=600 SPIKE_SECONDS=90 SPIKE_UPLOADS=10 BASE="http://127.0.0.1:8000" CACERT=""
 OUT=${LOADTEST_OUT:-$PWD/loadtest-results-swarm}
 while [ $# -gt 0 ]; do
   case "$1" in
     --confirm-swarm) CONFIRM=$2; shift ;; --profile) PROFILE=$2; shift ;;
-    --users) USERS=$2; shift ;; --media) MEDIA=$2; shift ;; --ingests) INGESTS=$2; shift ;;
+    --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --media) MEDIA=$2; shift ;; --ingests) INGESTS=$2; shift ;;
     --ramp) RAMP=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
     --spike-seconds) SPIKE_SECONDS=$2; shift ;; --spike-uploads) SPIKE_UPLOADS=$2; shift ;;
@@ -132,7 +134,7 @@ cleanup() {
   python3 - "$OUT/verify.json" <<'EOF' | tee -a "$OUT/run.log"
 import json, sys
 v = json.load(open(sys.argv[1]))
-problems = [k for k in ("folder", "users", "sources", "recordings", "test_assets_left", "test_s3_keys_left", "preexisting_s3_missing", "sessions_left") if v.get(k)]
+problems = [k for k in ("folder", "folders_left", "users", "sources", "recordings", "test_assets_left", "test_s3_keys_left", "preexisting_s3_missing", "sessions_left") if v.get(k)]
 if not v.get("preexisting_assets_same"):
     problems.append("preexisting_assets_same")
 print("vérification : " + ("aucun reste du test ; médias et fichiers préexistants intacts" if not problems else f"PROBLÈMES : {problems}"))
@@ -185,7 +187,7 @@ PIDS+=($!)
 
 # --- 4. Scénario ------------------------------------------------------------------------------------------------
 T_START=$(date +%s)
-SCEN=(--profile "$PROFILE" --users "$USERS" --media "$MEDIA" --ingests "$INGESTS" --ramp "$RAMP" --steady "$STEADY" --down "$DOWN")
+SCEN=(--profile "$PROFILE" --users "$USERS" --workers "$WORKERS" --media "$MEDIA" --ingests "$INGESTS" --ramp "$RAMP" --steady "$STEADY" --down "$DOWN")
 [ "$PROFILE" = spike ] && SCEN+=(--spike-base "$SPIKE_BASE" --spike-peak "$SPIKE_PEAK" --spike-seconds "$SPIKE_SECONDS" --spike-uploads "$SPIKE_UPLOADS")
 [ -n "$PORTS" ] && SCEN+=(--ingest-ports "$PORTS")
 log "scénario : ${SCEN[*]} (durée prévue $DUR s)"

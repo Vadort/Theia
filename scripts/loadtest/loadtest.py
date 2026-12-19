@@ -9,7 +9,13 @@
   montée et le palier, puis arrêtées : finalisation, indexation et proxy (réutilisation du proxy en direct) suivies.
 - 50 utilisateurs virtuels : connexion, puis actions représentatives avec un temps de réflexion de 1 à 3 s
   (liste, recherche, filtres, fiche, métadonnées, lecture : vignette et premiers Mo du proxy, dossiers, jobs, ingest).
-  Démarrage étalé (montée), palier, arrêt étalé. Aucune action destructrice.
+  Démarrage étalé (montée), palier, arrêt étalé.
+- --workers N : N utilisateurs de plus, qui travaillent (écritures, toujours dans le dossier de test et sur les médias
+  de test) : créent des sous-dossiers (jusqu'à 3 niveaux sous « LOADTEST »), créent et suppriment des subclips,
+  écrivent des métadonnées personnalisées, cherchent, ouvrent des fiches et rechargent l'arborescence. Chaque création
+  de dossier fait changer la version des droits : le cache des droits de tous les comptes est recalculé.
+  Éléments créés listés dans created.json, supprimés par le nettoyage (prod.sh, swarm.sh).
+  Aucune autre action destructrice.
 Résultats : actions.csv (une ligne par action), media.csv, ingest.csv, summary.json, summary.md."""
 import argparse
 import csv
@@ -29,6 +35,7 @@ P = argparse.ArgumentParser()
 P.add_argument("--base", required=True)
 P.add_argument("--out", required=True)
 P.add_argument("--users", type=int, default=50)
+P.add_argument("--workers", type=int, default=0, help="utilisateurs supplémentaires qui écrivent (sous-dossiers, subclips, métadonnées)")
 P.add_argument("--media", type=int, default=20)
 P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
@@ -62,6 +69,8 @@ P.add_argument("--abort-error-pct", type=float, default=5.0)
 P.add_argument("--abort-p95-ms", type=float, default=2000.0)
 P.add_argument("--health-fails", type=int, default=5, help="arrêt d'urgence après N sondes /health en échec d'affilée")
 A = P.parse_args()
+READERS = A.users
+A.users += A.workers                    # la montée, le palier et l'arrêt portent sur tous les utilisateurs
 assert urllib.parse.urlsplit(A.base).hostname == A.allow_host, f"cible {A.base} non autorisée (seule : {A.allow_host})"
 HOST, PORT = urllib.parse.urlsplit(A.base).hostname, urllib.parse.urlsplit(A.base).port
 HTTPS = urllib.parse.urlsplit(A.base).scheme == "https"
@@ -134,12 +143,19 @@ class Client:
 
 # --- Comptes et dossier de test ----------------------------------------------------------------------------------
 admin = Client()
-CREATED = {"assets": [], "sources": [], "recordings": [], "recording_assets": []}   # pour le nettoyage (prod.sh)
+CREATED = {"assets": [], "sources": [], "recordings": [], "recording_assets": [], "folders": []}   # pour le nettoyage (prod.sh)
+
+
+_save_lock = threading.Lock()
 
 
 def save_created():
-    with open(os.path.join(A.out, "created.json"), "w") as fh:
-        json.dump(CREATED, fh)
+    """created.json réécrit à chaque création (nettoyage complet même après Ctrl+C), de façon atomique."""
+    path = os.path.join(A.out, "created.json")
+    with _save_lock:
+        with open(path + ".tmp", "w") as fh:
+            json.dump(CREATED, fh)
+        os.replace(path + ".tmp", path)
 
 
 if A.preset:                                     # serveur en service : comptes et dossier préparés par prod.sh
@@ -442,6 +458,16 @@ VUS_DONE = [0.0]                                  # instant où le dernier utili
 ACTIONS = [("liste", 22), ("recherche", 18), ("filtre", 10), ("fiche", 18), ("métadonnées", 4), ("versions", 2), ("lecture", 12),
            ("dossiers", 5), ("jobs", 5), ("ingest", 4)]
 NAMES, WEIGHTS = zip(*ACTIONS)
+# Utilisateurs qui travaillent (--workers) : écritures dans le dossier de test, avec la consultation qui les entoure.
+WORK_ACTIONS = [("liste", 15), ("recherche", 15), ("fiche", 12), ("création sous-dossier", 6), ("subclip : création", 18),
+                ("subclip : suppression", 6), ("métadonnées : écriture", 18), ("dossiers", 10)]
+WNAMES, WWEIGHTS = zip(*WORK_ACTIONS)
+created_lock = threading.Lock()
+
+
+def is_worker(i: int) -> bool:
+    """Utilisateurs qui travaillent répartis parmi tous les indices : présents pendant toute la montée et l'arrêt."""
+    return A.workers > 0 and (i * A.workers) // A.users != ((i + 1) * A.workers) // A.users
 
 
 def wanted(i: int) -> bool:
@@ -465,6 +491,19 @@ def vu(i: int):
     # Comme l'interface : vignette demandée seulement si la liste l'annonce prête (thumbnail_ready), lecture du proxy
     # seulement si la fiche l'a montré prêt (dérivé « proxy » à l'état ready) ; jamais de 404 provoqués par le test.
     thumbs, proxies = set(), set()
+    worker = is_worker(i)
+    durations, my_clips, my_folders, n_folders = {}, [], [], [0]   # médias de test indexés (durée), mes créations
+
+    def send(name, method, path, body, ok=(200, 201, 204)):
+        t0 = time.monotonic()
+        try:
+            st, payload = c.request(method, path, body=json.dumps(body).encode() if body is not None else None,
+                                    headers={"Content-Type": "application/json"})
+        except OSError as exc:
+            rec(i, name, 0, t0, 0, type(exc).__name__)
+            return 0, None
+        rec(i, name, st, t0, len(payload), None if st < 400 else payload[:120].decode(errors="replace"))
+        return st, (json.loads(payload) if st in ok and payload else None)
 
     def get(name, path, headers=None):
         t0 = time.monotonic()
@@ -478,13 +517,43 @@ def vu(i: int):
 
     try:
         while wanted(i):
-            name = rnd.choices(NAMES, WEIGHTS)[0]
+            name = rnd.choices(WNAMES, WWEIGHTS)[0] if worker else rnd.choices(NAMES, WEIGHTS)[0]
             if name == "liste":
                 st, p = get(name, f"/assets?folder_id={FOLDER}&sort=newest&limit=24")
                 if st == 200:
                     items = json.loads(p)["items"]
                     ids = [a["id"] for a in items] or ids
                     thumbs.update(a["id"] for a in items if a.get("thumbnail_ready"))
+            elif name == "création sous-dossier":
+                parents = [FOLDER] + [f for f, depth in my_folders if depth < 3]
+                parent = rnd.choice(parents)
+                depth = 1 if parent == FOLDER else dict(my_folders)[parent] + 1
+                n_folders[0] += 1
+                st, f = send(name, "POST", "/folders", {"name": f"LT {i:03d}-{n_folders[0]:03d} {secrets.token_hex(2)}",
+                                                        "parent_id": parent})
+                if st == 201 and f:
+                    my_folders.append((f["id"], depth))
+                    with created_lock:
+                        CREATED["folders"].append(f["id"])
+                    save_created()
+            elif name == "subclip : création" and durations:
+                aid = rnd.choice(sorted(durations))
+                dur = durations[aid]
+                tc_in = round(rnd.uniform(0, max(0.0, dur - 2.0)), 2)
+                tc_out = round(min(dur, tc_in + rnd.uniform(1.0, 10.0)), 2)
+                st, clip = send(name, "POST", f"/assets/{aid}/subclips",
+                                {"title": f"LOADTEST extrait {rnd.choice(WORDS)}", "tc_in": tc_in, "tc_out": tc_out})
+                if st == 201 and clip:
+                    my_clips.append(clip["id"])
+            elif name == "subclip : suppression" and my_clips:
+                send(name, "DELETE", f"/subclips/{my_clips.pop(rnd.randrange(len(my_clips)))}", None)
+            elif name == "métadonnées : écriture" and durations:
+                aid = rnd.choice(sorted(durations))
+                send(name, "PUT", f"/assets/{aid}/metadata", {"items": [
+                    {"key": "Émission", "value": rnd.choice(WORDS)},
+                    {"key": "Journaliste", "value": f"loadtest-op-{i % OPS + 1:02d}"},
+                    {"key": "Mots-clés", "value": ", ".join(rnd.sample(SEARCHES, min(3, len(SEARCHES))))},
+                    {"key": "Note", "value": f"révision {rnd.randrange(10**6)}"}]})
             elif name == "recherche":
                 get(name, "/assets?" + urllib.parse.urlencode({"q": rnd.choice(SEARCHES), "limit": 24}))
             elif name == "filtre":
@@ -493,9 +562,12 @@ def vu(i: int):
             elif name == "fiche" and ids:                        # détail : métadonnées techniques et personnalisées
                 aid = rnd.choice(ids)
                 st, p = get(name, f"/assets/{aid}")
-                if st == 200 and any(d.get("kind") == "proxy" and d.get("status") == "ready"
-                                     for d in json.loads(p).get("derivatives", [])):
-                    proxies.add(aid)
+                if st == 200:
+                    detail = json.loads(p)
+                    if any(d.get("kind") == "proxy" and d.get("status") == "ready" for d in detail.get("derivatives", [])):
+                        proxies.add(aid)
+                    if detail.get("duration_seconds") or detail.get("duration"):   # indexé : subclips possibles
+                        durations[aid] = float(detail.get("duration_seconds") or detail.get("duration"))
             elif name == "métadonnées":                          # schéma des métadonnées descriptives (fiche)
                 get(name, "/metadata-fields")
             elif name == "versions" and ids:
@@ -620,6 +692,7 @@ def controller():
         time.sleep(0.2)
     for th in list(threads.values()):
         th.join()
+    save_created()
     VUS_DONE[0] = time.monotonic()
 
 
