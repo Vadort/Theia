@@ -1241,11 +1241,9 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   step "Déploiement de la pile « mam »"
   "$sw" deploy local "${args[@]}" || die "déploiement en échec (cause et remède ci-dessus ; état : scripts/swarm.sh status)"
   [ "$GF_SWARM_APPLY" = 0 ] || gf_swarm_apply "$gf_user"
-  "$sw" mounter || warn "montage SMB/NFS non démarré : sudo -E scripts/swarm.sh secrets, puis sudo -E scripts/swarm.sh mounter."
+  # Services de montage SMB/NFS (principal et workers) : démarrés par « swarm.sh deploy » (ensure_mounters), contrôlés
+  # par « swarm.sh verify » ci-dessous.
   local w
-  for w in $wlist; do
-    "$sw" worker-mounter "$w" || warn "montage SMB/NFS non démarré sur le worker $w : sudo -E scripts/swarm.sh worker-mounter $w"
-  done
   if [ "$WITH_MON" = 1 ] || [ "$WITH_LOGS" = 1 ]; then "$sw" setup || warn "comptes de supervision non créés : scripts/swarm.sh setup"; fi
   step "Vérification"
   "$sw" verify "http://127.0.0.1:${API_PORT:-8000}" || warn "vérification incomplète : scripts/swarm.sh status"
