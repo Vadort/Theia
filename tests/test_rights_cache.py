@@ -1,0 +1,160 @@
+"""Cache des droits par dossier (mam.rights_cache) : un droit retiré disparaît à la requête suivante, quel que soit
+le chemin d'écriture ; une requête servie par le cache ne relit pas les droits ; token et Valkey en panne sûrs."""
+import pytest
+import redis
+from sqlalchemy import delete, event, select
+from sqlalchemy.engine import Engine
+
+from mam import rights_cache
+from mam.auth import Principal, hash_password
+from mam.models import (Folder, FolderGrant, FolderRole, Group, GroupFolderGrant, GroupMember, RightsVersion, User)
+from mam.permissions import create_folder, default_folder, folder_rights_map, readable_folder_ids
+
+PASSWORD = "mot de passe solide"
+
+
+@pytest.fixture
+def world(ctx):
+    client, _, Session, queue = ctx
+    with Session() as s:
+        media = default_folder(s)
+        news = create_folder(s, "Info", None)
+        s.flush()
+        sub = create_folder(s, "Info/Archives", news)
+        u = User(email="op@example.org", password_hash=hash_password(PASSWORD), is_active=True)
+        admin = User(email="admin@example.org", password_hash=hash_password(PASSWORD), is_active=True, is_admin=True)
+        s.add_all([u, admin])
+        s.flush()
+        s.add(FolderGrant(folder_id=media.id, user_id=u.id, role=FolderRole.READER))
+        s.add(FolderGrant(folder_id=news.id, user_id=u.id, role=FolderRole.EDITOR))
+        s.commit()
+        ids = {"media": media.id, "news": news.id, "sub": sub.id, "user": u.id}
+    return client, Session, queue, ids
+
+
+def version(Session):
+    with Session() as s:
+        return s.scalar(select(RightsVersion.version))
+
+
+def rights(Session, user_id):
+    with Session() as s:
+        return readable_folder_ids(s, Principal(s.get(User, user_id)))
+
+
+def login(client, email):
+    r = client.post("/auth/login", json={"email": email, "password": PASSWORD})
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def test_cached_call_does_not_read_grants(world):
+    _, Session, _, ids = world
+    first = rights(Session, ids["user"])
+    statements = []
+
+    def count(_c, _cur, statement, *_a):
+        statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", count)
+    try:
+        assert rights(Session, ids["user"]) == first == {ids["media"], ids["news"], ids["sub"]}
+    finally:
+        event.remove(Engine, "before_cursor_execute", count)
+    reads = [s for s in statements if "folder_grants" in s or "FROM folders" in s]
+    assert reads == [], "une requête servie par le cache ne relit ni les dossiers ni les droits"
+
+
+def test_revoked_grant_by_api_is_gone_on_next_request(world):
+    client, Session, _, ids = world
+    h = login(client, "op@example.org")
+    assert {f["id"] for f in client.get("/folders", headers=h).json()} >= {str(ids["news"]), str(ids["sub"])}
+    v = version(Session)
+    admin = login(client, "admin@example.org")
+    assert version(Session) == v, "une connexion (date de dernier login) ne vide pas le cache des droits"
+    assert client.delete(f"/folders/{ids['news']}/grants/{ids['user']}", headers=admin).status_code == 204
+    assert version(Session) == v + 1
+    seen = {f["id"] for f in client.get("/folders", headers=h).json()}
+    assert str(ids["news"]) not in seen and str(ids["sub"]) not in seen
+
+
+def test_bulk_delete_and_group_paths_invalidate(world):
+    _, Session, _, ids = world
+    assert ids["news"] in rights(Session, ids["user"])
+    with Session() as s:                                 # suppression en masse, sans objet ORM chargé
+        s.execute(delete(FolderGrant).where(FolderGrant.user_id == ids["user"], FolderGrant.folder_id == ids["news"]))
+        s.commit()
+    assert ids["news"] not in rights(Session, ids["user"])
+    with Session() as s:                                 # droit par un groupe : ajout puis retrait du membre
+        g = Group(name="Rédaction")
+        s.add(g)
+        s.flush()
+        s.add(GroupFolderGrant(group_id=g.id, folder_id=ids["news"], role=FolderRole.READER))
+        s.add(GroupMember(group_id=g.id, user_id=ids["user"]))
+        s.commit()
+        gid = g.id
+    assert ids["news"] in rights(Session, ids["user"])
+    with Session() as s:
+        s.execute(delete(GroupMember).where(GroupMember.group_id == gid))
+        s.commit()
+    assert ids["news"] not in rights(Session, ids["user"])
+
+
+def test_folder_move_and_rollback(world):
+    _, Session, _, ids = world
+    assert ids["sub"] in rights(Session, ids["user"])     # hérité de « Info »
+    with Session() as s:                                   # changement annulé : version inchangée, droits inchangés
+        v = s.scalar(select(RightsVersion.version))
+        s.execute(delete(FolderGrant).where(FolderGrant.user_id == ids["user"]))
+        s.rollback()
+    assert version(Session) == v and ids["sub"] in rights(Session, ids["user"])
+    with Session() as s:                                   # déplacement hors de « Info » : héritage perdu
+        sub = s.get(Folder, ids["sub"])
+        private = create_folder(s, "Privé", None)
+        s.flush()
+        sub.parent_id, sub.path = private.id, private.path + f"{sub.id}/"
+        s.commit()
+    assert ids["sub"] not in rights(Session, ids["user"])
+
+
+def test_admin_flag_change_invalidates(world):
+    _, Session, _, ids = world
+    with Session() as s:
+        hidden = create_folder(s, "Direction", None)
+        s.commit()
+        hid = hidden.id
+    assert hid not in rights(Session, ids["user"])
+    with Session() as s:
+        s.get(User, ids["user"]).is_admin = True
+        s.commit()
+    assert hid in rights(Session, ids["user"])
+
+
+def test_token_bypasses_cache(world):
+    _, Session, _, ids = world
+    rights(Session, ids["user"])                            # met en cache les droits de la session
+    with Session() as s:
+        user = s.get(User, ids["user"])
+
+        class Token:                                        # token limité à la lecture, sous « Info »
+            root_folder_id = ids["news"]
+            scopes = ["read"]
+
+        got = folder_rights_map(s, Principal(user, token=Token()))
+    assert set(got) == {ids["news"], ids["sub"]}, "les limites du token s'appliquent, jamais le cache de la session"
+
+
+def test_valkey_down_still_correct(world, monkeypatch):
+    _, Session, queue, ids = world
+
+    class Down:
+        def get(self, *a, **k):
+            raise redis.ConnectionError("injoignable")
+        set = get
+
+    rights_cache.set_client(Down())
+    assert rights(Session, ids["user"]) == {ids["media"], ids["news"], ids["sub"]}
+    with Session() as s:
+        s.execute(delete(FolderGrant).where(FolderGrant.user_id == ids["user"], FolderGrant.folder_id == ids["news"]))
+        s.commit()
+    assert ids["news"] not in rights(Session, ids["user"]), "copie en mémoire liée à la version de PostgreSQL"
+    rights_cache.set_client(queue.r)

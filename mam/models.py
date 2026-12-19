@@ -411,6 +411,15 @@ class GroupSendTarget(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class RightsVersion(Base):
+    """Version des droits par dossier (une ligne, id = 1) : incrémentée dans la transaction de tout changement de
+    dossier, de droit, de groupe ou de compte ; le cache des droits (mam.rights_cache) n'est valide que pour elle."""
+    __tablename__ = "rights_version"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    version: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
 class GroupFolderGrant(Base):
     """Accès d'un groupe à un dossier et, par héritage, à ses sous-dossiers (mêmes rôles que folder_grants)."""
 

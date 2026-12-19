@@ -32,5 +32,10 @@ def get_engine() -> Engine:
                          json_serializer=lambda obj: json.dumps(obj, ensure_ascii=False), **pool)
 
 
+# Détection des changements de droits (nouvelle version du cache des droits) : enregistrée dans tout processus qui
+# ouvre la base, y compris les workers et la CLI qui ne chargent pas mam.permissions.
+import mam.rights_cache  # noqa: E402,F401
+
+
 def get_session() -> Session:
     return sessionmaker(bind=get_engine(), expire_on_commit=False)()
