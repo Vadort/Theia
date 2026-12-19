@@ -125,6 +125,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | [Logs et supervision](docs/observability.md) | Loki, Grafana, Prometheus, Jaeger, alertes |
 | [Déploiement Docker Swarm](docs/deployment.md) | cluster, secrets, mises à jour, sauvegarde, comparaison Swarm / Nomad |
 | [Développement](docs/development.md) | arborescence, tests, vérification de bout en bout, décisions techniques |
+| [Mesures de performance](scripts/bench/RESULTS.md) | banc de charge jetable, résultats avant/après, reproduction |
 
 ## Stack technique
 
@@ -145,6 +146,8 @@ python -m pytest                     # tests unitaires et d'API
 ```
 
 Les tests de migration et de recherche réelle s'exécutent si `TEST_DATABASE_URL` et `TEST_ES_URL` sont définis.
+Les tests `test_real_*` lancent le vrai FFmpeg de la machine : il doit inclure **libx264** (l'image `media` l'a ; sous
+Fedora, `ffmpeg-free` ne l'a pas, utiliser le paquet `ffmpeg` de RPM Fusion).
 Commandes complètes et vérification de bout en bout : [docs/development.md](docs/development.md).
 
 ## Contribuer
