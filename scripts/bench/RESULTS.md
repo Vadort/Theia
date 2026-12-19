@@ -83,6 +83,20 @@ suppression et métriques fonctionnent.
 
 - Transcodage : paramètres FFmpeg inchangés (preset `veryfast`, CRF 28) ; non comparé.
 
+## Nouvelle mesure (2026-12-19)
+
+Même banc et mêmes données, sur une autre machine (manager du cluster, CPU à 1,4 GHz, production active) : toutes
+les routes sont environ 3,5× plus lentes en valeur absolue (`/auth/me` : 284 → 71 req/s). Comparaison faite en
+rapport à `/auth/me`. Toutes les routes sont au niveau du 26 novembre, sauf la liste des jobs :
+
+| Constat (mesuré) | Cause | Correction |
+|---|---|---|
+| Jobs (50) : 63 requêtes SQL par appel, 8,4 req/s | ID court de l'asset (`code`, ajouté le 2026-12-03) absent du `load_only` : rechargé asset par asset (N+1) | `Asset.code` dans `load_only` : **13 requêtes, 168 → 72 ms, 14,3 req/s (+70 %)** |
+| Droits du compte lus 2 fois par appel des jobs | `has_capability` relisait les droits à chaque vérification | droits gardés sur le `Principal` pour la durée de la requête |
+
+Recherche à deux mots juste après la reconstruction de l'index : 2,9 req/s (cache Elasticsearch froid) ; une fois
+chaud, 28 req/s et 8 ms côté Elasticsearch, comme en novembre. Indexation non mesurée (pas de FFmpeg sur le manager).
+
 ## Reproduire
 
 ```bash
