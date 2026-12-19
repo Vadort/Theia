@@ -112,7 +112,7 @@ def list_jobs(db: Annotated[Session, Depends(get_db)],
                                .order_by(order, Derivative.updated_at.desc(), Derivative.id).limit(limit).offset(offset)))
     rows = db.execute(select(Derivative, Asset).join(Asset, Asset.id == Derivative.asset_id)
                       .where(Derivative.id.in_(page_ids))
-                      .options(load_only(Asset.id, Asset.title, Asset.mime_type, Asset.folder_id))).all() if page_ids else []
+                      .options(load_only(Asset.id, Asset.code, Asset.title, Asset.mime_type, Asset.folder_id))).all() if page_ids else []
     rank = {jid: n for n, jid in enumerate(page_ids)}
     rows.sort(key=lambda row: rank[row[0].id])
     counts = {s.value: 0 for s in DerivativeStatus}

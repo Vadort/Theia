@@ -355,3 +355,56 @@ def test_asset_detail_tells_removed_jobs(world):
     assert client.delete(f"/jobs/{ids['proxy']}", headers=h).status_code == 204
     ds = {d["kind"]: d for d in client.get(f"/assets/{ids['a1']}", headers=h).json()["derivatives"]}
     assert ds["proxy"]["removed_at"] and ds["thumbnail"]["removed_at"] is None
+
+
+def test_list_query_count_does_not_grow_with_jobs(world):
+    """Pas de requête par ligne (N+1) : un champ de l'asset absent de load_only serait rechargé asset par asset."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    client, Session, _, _ = world
+    h = login(client, "admin@example.org")
+    statements = []
+
+    def count(*_args):
+        statements.append(1)
+
+    def queries():
+        statements.clear()
+        event.listen(Engine, "before_cursor_execute", count)
+        try:
+            body = client.get("/jobs", headers=h).json()
+        finally:
+            event.remove(Engine, "before_cursor_execute", count)
+        assert all(i["asset"]["code"] for i in body["items"])
+        return len(statements), len(body["items"])
+
+    before, n_before = queries()
+    with Session() as s:
+        media = default_folder(s)
+        for n in range(6):
+            _deriv(s, _asset(s, f"lot-{n}", media), DerivativeKind.PROXY, DerivativeStatus.FAILED, "z")
+        s.commit()
+    after, n_after = queries()
+    assert n_after == n_before + 6 and after == before
+
+
+def test_list_reads_capabilities_once_per_request(world):
+    """jobs.retry et jobs.remove : les droits du compte sont lus une seule fois par requête."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    client, _, _, _ = world
+    h = login(client, "editor@example.org")
+    seen = []
+
+    def count(_conn, _cursor, statement, *_args):
+        if "FROM user_capabilities" in statement:
+            seen.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", count)
+    try:
+        assert client.get("/jobs", headers=h).status_code == 200
+    finally:
+        event.remove(Engine, "before_cursor_execute", count)
+    assert len(seen) == 1
