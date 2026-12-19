@@ -145,7 +145,9 @@ def has_capability(db: Session, principal: Principal, capability: str) -> bool:
     from mam.permissions import effective_capabilities
     if principal.is_token and capability not in TOKEN_KEYS:
         return False
-    return capability in effective_capabilities(db, principal.user)
+    if not principal.capabilities_cache:
+        principal.capabilities_cache.append(effective_capabilities(db, principal.user))
+    return capability in principal.capabilities_cache[0]
 
 
 def check_capability(db: Session, principal: Principal, capability: str) -> None:

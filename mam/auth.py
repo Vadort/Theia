@@ -12,7 +12,7 @@ import hmac
 import re
 import secrets
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import redis
@@ -169,6 +169,8 @@ class Principal:
     user: User
     session: UserSession | None = None
     token: ApiToken | None = None
+    # Droits effectifs (mam.capabilities), calculés une fois par requête : un Principal est recréé à chaque appel.
+    capabilities_cache: list = field(default_factory=list, compare=False, repr=False)
 
     @property
     def is_token(self) -> bool:
