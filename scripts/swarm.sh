@@ -633,6 +633,7 @@ cap_api_replicas() {   # local : API publiée en mode « host » (stack.local.ym
 cmd_deploy() {
   local env=${1:?local ou prod}; shift
   load_env "$env"
+  check_datastores                   # avant tout : volumes d'une version précédente à migrer
   [ "$env" != local ] || cap_api_replicas
   MAM_CONFIG_VERSION=$(config_version); export MAM_CONFIG_VERSION
   mapfile -t files < <(stack_files "$env" "$@")
@@ -654,6 +655,15 @@ cmd_deploy() {
   wait_converged || die "déploiement incomplet : services ci-dessus (docker service ps NOM --no-trunc ; scripts/swarm.sh status)"
   [ "$env" != prod ] || prune_tls
   log "OK pile déployée : scripts/swarm.sh status"
+}
+
+check_datastores() {   # volumes de données d'une version précédente : migration requise avant le déploiement
+  if [ "$(docker node inspect self --format '{{index .Spec.Labels "mam.data"}}' 2>/dev/null)" != true ]; then
+    log "volumes de données sur un autre nœud : y lancer scripts/upgrade-datastores.sh --check avant une mise à jour"
+    return 0
+  fi
+  scripts/upgrade-datastores.sh --check >&2 \
+    || die "données à migrer (PostgreSQL 18, Valkey) : scripts/swarm.sh backup, scripts/swarm.sh rm, scripts/upgrade-datastores.sh, puis redéployer"
 }
 
 failed_tasks() {   # identifiants des tâches de la pile terminées en échec (historique Swarm)

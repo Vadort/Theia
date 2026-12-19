@@ -23,7 +23,7 @@ POSTGRES_USER=$(env_get POSTGRES_USER); POSTGRES_DB=$(env_get POSTGRES_DB)
 ES_PASSWORD=$(env_get ES_PASSWORD); ES_INDEX_ALIAS=$(env_get ES_INDEX_ALIAS)
 
 echo "== 1. Migrations sur PostgreSQL réel"
-docker run -d --rm --name "$PG_TEST" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mam_test -p 55432:5432 postgres:16-alpine >/dev/null
+docker run -d --rm --name "$PG_TEST" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mam_test -p 55432:5432 postgres:18-alpine >/dev/null
 for _ in $(seq 60); do docker exec "$PG_TEST" pg_isready -U postgres -d mam_test >/dev/null 2>&1 && break; sleep 1; done
 sleep 1
 TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:55432/mam_test \

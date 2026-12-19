@@ -76,7 +76,7 @@ services:
   # --- Données ---------------------------------------------------------------------------------------------
   postgres:
     # Version figée par empreinte : une étiquette flottante changeait d'image à chaque déploiement et redémarrait la base.
-    image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     # max_connections : processus × (DB_POOL_SIZE + DB_MAX_OVERFLOW) doit y tenir (docs/configuration.md).
     command: ["postgres", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}",
               "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}",
@@ -86,7 +86,7 @@ services:
       POSTGRES_DB: mam
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     secrets: [postgres_password]
-    volumes: [pgdata:/var/lib/postgresql/data]
+    volumes: [pgdata:/var/lib/postgresql]   # PostgreSQL 18 : données dans 18/docker (scripts/upgrade-datastores.sh)
     networks: [backend]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U mam -d mam"]
@@ -104,9 +104,10 @@ services:
 
   redis:
     # Version figée par empreinte : une étiquette flottante changeait d'image à chaque déploiement et redémarrait la base.
-    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
-    # Files de tâches persistantes (AOF) ; pas d'éviction silencieuse.
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+    image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
+    # Valkey (fork BSD de Redis, même protocole ; service gardé sous le nom « redis »). Files de tâches persistantes
+    # (AOF) ; pas d'éviction silencieuse.
+    command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "everysec",
               "--maxmemory", "${REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "noeviction"]
     volumes: [redisdata:/data]
     networks: [backend]

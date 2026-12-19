@@ -123,8 +123,8 @@ revente sous forme de service hébergé.
 
 | Service | Image | Licence | Usage |
 |---|---|---|---|
-| PostgreSQL | `postgres:16-alpine` | PostgreSQL License | base de données |
-| Redis | `redis:7-alpine` (7.4) | **RSALv2 ou SSPLv1** (non OSI) | files de tâches, cache |
+| PostgreSQL | `postgres:18-alpine` | PostgreSQL License | base de données |
+| Valkey (compatible Redis) | `valkey/valkey:9-alpine` | BSD-3-Clause | files de tâches, cache |
 | Elasticsearch | `elasticsearch:8.15.3` | **Elastic License 2.0 ou SSPLv1** (non OSI) | recherche |
 | MinIO (build Chainguard) | `cgr.dev/chainguard/minio` | AGPL-3.0 | stockage objet S3 |
 | Grafana | `grafana/grafana:12.3.0` | AGPL-3.0 | tableaux de bord |
@@ -140,9 +140,9 @@ revente sous forme de service hébergé.
 
 **À retenir pour un usage commercial** :
 
-- **Redis** et **Elasticsearch** : l'usage interne (votre propre installation de Theia) est permis. Proposer Theia **comme service
-  hébergé à des clients** demande de relire leurs licences. Redis 8 et Elasticsearch 8.16 et suivants proposent
-  aussi l'AGPL-3.0, et Valkey (fork BSD de Redis) est une alternative compatible.
+- **Elasticsearch** : l'usage interne (votre propre installation de Theia) est permis. Proposer Theia **comme service
+  hébergé à des clients** demande de relire sa licence ; Elasticsearch 8.16 et suivants proposent aussi l'AGPL-3.0.
+  Les files de tâches utilisent Valkey (BSD), et non plus Redis 7.4 (RSALv2 ou SSPLv1).
 - **AGPL (MinIO, Grafana, Loki)** : utilisés sans modification, ils n'imposent rien. Si vous les modifiez et les
   exposez à des utilisateurs par le réseau, vous devez publier vos modifications.
 

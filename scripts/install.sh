@@ -2000,6 +2000,9 @@ wait_healthy() {  # wait_healthy SERVICE SECONDES ; 2 : redémarre en boucle pou
   [ $reported = 1 ] || { printf '\n  %s pas sain après %s s :\n' "$s" "$t"; compose_diagnosis "$s" || true; }
   return 1
 }
+# Données d'une version précédente (PostgreSQL 16, Redis 7.4) : à migrer avant de démarrer les nouvelles images, sinon
+# PostgreSQL 18 créerait une base vide à côté et Valkey refuserait de démarrer.
+scripts/upgrade-datastores.sh --check >&2 || die "données à migrer avant la mise à jour : sauvegarde (scripts/backup.sh), docker compose down, scripts/upgrade-datastores.sh, puis relancer ce script."
 if [ "$WITH_MON" = 1 ]; then
   docker compose up -d postgres >/dev/null; wait_healthy postgres 120 || die "PostgreSQL ne devient pas sain (cause et remède ci-dessus)."
   docker compose --profile setup run --rm observability-setup >/dev/null \

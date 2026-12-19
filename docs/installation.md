@@ -67,8 +67,8 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
 
 | Service | Image (cible du Dockerfile) | Rôle | Port publié | Données |
 |---|---|---|---|---|
-| `postgres` | postgres:16-alpine | base, **source de vérité** | aucun | volume `mam_pgdata` |
-| `redis` | redis:7-alpine | files de tâches (AOF), places FFmpeg, cache | aucun | `mam_redisdata` |
+| `postgres` | postgres:18-alpine | base, **source de vérité** | aucun | volume `mam_pgdata` |
+| `redis` | valkey/valkey:9-alpine (Valkey, compatible Redis) | files de tâches (AOF), places FFmpeg, cache | aucun | `mam_redisdata` |
 | `minio` | Chainguard MinIO | stockage objet S3 : originaux importés et dérivés | console 9001 (127.0.0.1) | `mam_miniodata`, ou le dossier `MINIO_DATA_DIR` (disque séparé) |
 | `elasticsearch` | elasticsearch 8.15.3 | recherche (index reconstructible) | aucun | `mam_esdata` |
 | `api` | `runtime` | API, interface web, `alembic upgrade head` au démarrage ; vérifie le mot de passe des comptes de l'annuaire | **8000** | — |
@@ -748,6 +748,12 @@ récentes :
   PostgreSQL au `docker compose up -d` (une dizaine de secondes de coupure) ;
 - l'ingest avec MXL utilise l'image `mam-ingest-mxl` : l'inclure dans les images de retour (étape 2).
 
+**Passage à PostgreSQL 18 et Valkey** (une seule fois) : `install.sh` s'arrête si les volumes contiennent encore
+des données PostgreSQL 16 ou Redis 7.4. Après la sauvegarde (étape 1) : `docker compose down`, puis
+`scripts/upgrade-datastores.sh` (dump complet, copie des anciens volumes en `mam_pgdata_pre_upgrade` et
+`mam_redisdata_pre_upgrade`, restauration vérifiée dans PostgreSQL 18), puis l'étape 4. Retour arrière :
+`docker compose down`, `scripts/upgrade-datastores.sh --rollback` et l'ancienne version.
+
 Pendant une mise à jour :
 
 - les jobs en cours sont repris par la file après `TASK_VISIBILITY_TIMEOUT` ;
@@ -800,7 +806,7 @@ docker compose up -d
 docker compose exec api python -m mam.cli reindex
 ```
 
-Tester régulièrement une restauration dans une base jetable (`docker run --rm postgres:16-alpine` puis
+Tester régulièrement une restauration dans une base jetable (`docker run --rm postgres:18-alpine` puis
 `pg_restore`).
 
 ## 15. Secrets

@@ -120,11 +120,11 @@ def test_collector_caches_catalog_and_survives_failure(ctx, monkeypatch):
 def _pg_image():
     if not shutil.which("docker"):
         return None
-    image = "postgres:16-alpine"
+    image = "postgres:18-alpine"
     return image if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode == 0 else None
 
 
-@pytest.mark.skipif(_pg_image() is None, reason="Docker ou image postgres:16-alpine absents (pas de téléchargement en test)")
+@pytest.mark.skipif(_pg_image() is None, reason="Docker ou image postgres:18-alpine absents (pas de téléchargement en test)")
 def test_postgres_sql_path_gives_same_result():
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
