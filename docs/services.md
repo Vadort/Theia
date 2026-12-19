@@ -374,7 +374,7 @@ protocole ; Redis 7.4 (RSALv2/SSPL) a été remplacé. Valkey ne lit pas les don
 | `mam:lock:*` | verrous (rattrapage, reconstruction de l'index) |
 | `mam:media:*` | jetons média (courts, hachés) |
 | `mam:login:*` | compteurs d'échecs de connexion |
-| `mam:rights:{version}:{compte}` | cache des droits par dossier d'un compte (1 h au plus), valable pour une version de `rights_version` |
+| `mam:rights:{compte}` | cache des droits par dossier d'un compte : une seule entrée par compte, réécrite à chaque recalcul (15 min au plus, 1 Mo au plus), valable pour la version de `rights_version` qu'elle porte |
 | `mam:*:heartbeat` | battements de cœur d'ingest et de storage-mounter |
 | `mam:worker:{service}:{instance}` | battement de cœur de chaque instance d'indexer, de transcoder et de search-sync (toutes les 15 s, expire après 60 s, retiré à l'arrêt propre) : fils, fils occupés, heure de démarrage ; identifiant aléatoire, sans nom d'hôte. Lu par `GET /system/workers` (page Activité) |
 

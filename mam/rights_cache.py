@@ -11,8 +11,13 @@ sans fenêtre où d'anciens droits seraient servis. La détection se fait sur la
 instruction INSERT / UPDATE / DELETE sur ces tables, quel que soit le code qui l'envoie (ORM, suppression en masse,
 synchronisation LDAP, CLI) : un chemin d'écriture oublié ne peut pas laisser un droit retiré en cache.
 
-Chaque résultat est rangé sous la version lue AVANT les droits : calculé pendant un changement, il reste sous
-l'ancienne version, que plus personne ne lit. Valkey ne fait que stocker : injoignable, le calcul est refait (la
+Chaque résultat porte la version lue AVANT les droits : calculé pendant un changement, il porte l'ancienne version,
+qu'aucune lecture n'accepte plus.
+
+Mémoire de Valkey bornée : UNE entrée par compte (`mam:rights:{compte}`, la version est dans la valeur), réécrite à
+chaque recalcul, et jamais d'entrée plus grosse que MAX_VALUE_BYTES. Une clé par version (première conception)
+accumulait des entrées mortes à chaque changement : 1 259 dossiers créés en 40 min ont rempli les 256 Mo de Valkey
+(politique noeviction), ce qui bloquait aussi les files de tâches (test de charge du 2026-12-19). Valkey ne fait que stocker : injoignable, le calcul est refait (la
 copie en mémoire, liée elle aussi à la version de PostgreSQL, reste sûre). Seules les sessions utilisent le cache :
 un token d'API a ses propres limites (dossier racine, permissions) et garde le calcul direct.
 """
@@ -29,7 +34,8 @@ from sqlalchemy.orm import Session
 
 log = logging.getLogger("mam.rights_cache")
 
-TTL_SECONDS = 3600
+TTL_SECONDS = 900
+MAX_VALUE_BYTES = 1 << 20     # au-delà (dizaines de milliers de dossiers) : copie en mémoire seulement
 MEMO_MAX_USERS = 2048
 RETRY_AFTER_SECONDS = 30          # Valkey injoignable : ignoré pendant ce délai (pas d'attente à chaque appel)
 RIGHTS_TABLES = frozenset({"folders", "folder_grants", "group_folder_grants", "groups", "group_members", "users"})
@@ -76,7 +82,11 @@ def current_version(db: Session) -> int | None:
     return db.scalar(select(RightsVersion.version).where(RightsVersion.id == 1))
 
 
-def _encode(rights_map: dict) -> str:
+def _key(user_id: uuid.UUID) -> str:
+    return f"mam:rights:{user_id}"
+
+
+def _encode(version: int, rights_map: dict) -> str:
     sets: list[list[str]] = []
     index: dict[frozenset, int] = {}
     entries = {}
@@ -85,12 +95,15 @@ def _encode(rights_map: dict) -> str:
             index[rights] = len(sets)
             sets.append(sorted(r.value for r in rights))
         entries[str(folder_id)] = index[rights]
-    return json.dumps({"s": sets, "f": entries}, separators=(",", ":"))
+    return json.dumps({"v": version, "s": sets, "f": entries}, separators=(",", ":"))
 
 
-def _decode(raw: str) -> dict:
+def _decode(raw: str, version: int) -> dict | None:
+    """Droits de la valeur si elle porte cette version, sinon None (entrée d'une autre version : recalcul)."""
     from mam.permissions import Right
     data = json.loads(raw)
+    if data.get("v") != version:
+        return None
     sets = [frozenset(Right(v) for v in values) for values in data["s"]]
     return {uuid.UUID(folder_id): sets[i] for folder_id, i in data["f"].items()}
 
@@ -104,13 +117,13 @@ def get(user_id: uuid.UUID, version: int) -> dict | None:
     if client is None:
         return None
     try:
-        raw = client.get(f"mam:rights:{version}:{user_id}")
+        raw = client.get(_key(user_id))
     except redis.RedisError as exc:
         _unavailable(exc)
         return None
-    if raw is None:
+    rights_map = _decode(raw, version) if raw is not None else None
+    if rights_map is None:
         return None
-    rights_map = _decode(raw)
     _remember(user_id, version, rights_map)
     return dict(rights_map)
 
@@ -120,8 +133,11 @@ def put(user_id: uuid.UUID, version: int, rights_map: dict) -> None:
     client = _get_client()
     if client is None:
         return
+    value = _encode(version, rights_map)
+    if len(value) > MAX_VALUE_BYTES:
+        return
     try:
-        client.set(f"mam:rights:{version}:{user_id}", _encode(rights_map), ex=TTL_SECONDS)
+        client.set(_key(user_id), value, ex=TTL_SECONDS)
     except redis.RedisError as exc:
         _unavailable(exc)
 

@@ -158,3 +158,34 @@ def test_valkey_down_still_correct(world, monkeypatch):
         s.commit()
     assert ids["news"] not in rights(Session, ids["user"]), "copie en mémoire liée à la version de PostgreSQL"
     rights_cache.set_client(queue.r)
+
+
+def test_valkey_memory_is_bounded_one_entry_per_account(world):
+    """Une clé par compte, réécrite : 50 changements de droits ne laissent pas 50 entrées mortes dans Valkey
+    (1 259 créations de dossiers avaient rempli Valkey au test de charge du 2026-12-19)."""
+    client, Session, queue, ids = world
+    h = login(client, "admin@example.org")
+    for n in range(50):
+        assert client.post("/folders", headers=h, json={"name": f"Lot {n}", "parent_id": None}).status_code == 201
+        rights_cache._memo.clear()                     # comme un autre processus de l'API : relit Valkey
+        rights(Session, ids["user"])
+    keys = list(queue.r.scan_iter("mam:rights:*"))
+    assert len(keys) <= 2, keys                        # l'opérateur (et l'administrateur, via l'API)
+    assert all(k.count(":") == 2 for k in keys)        # mam:rights:{compte}, sans version dans la clé
+
+
+def first_map(Session, user_id):
+    with Session() as s:
+        return folder_rights_map(s, Principal(s.get(User, user_id)))
+
+
+def test_entry_of_another_version_is_ignored(world):
+    _, Session, queue, ids = world
+    first = rights(Session, ids["user"])
+    v = version(Session)
+    raw = queue.r.get(f"mam:rights:{ids['user']}")
+    assert raw is not None and f'"v":{v}' in (raw if isinstance(raw, str) else raw.decode())
+    rights_cache._memo.clear()
+    assert rights_cache.get(ids["user"], v + 1) is None             # Valkey : autre version → recalcul
+    assert rights_cache.get(ids["user"], v) == first_map(Session, ids["user"])
+    assert rights(Session, ids["user"]) == first
