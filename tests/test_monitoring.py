@@ -17,6 +17,7 @@ MON = ROOT / "deploy/monitoring"
 COMPOSE = ROOT / "docker-compose.monitoring.yml"
 FIXTURE = Path(__file__).resolve().parent / "fixtures/compose_exporter_metrics.txt"
 MAM_SERVICES = {"api", "indexer", "transcoder", "search-sync", "ingest"}
+SWARM_ONLY_JOBS = {"traefik"}                                 # Traefik : production Swarm seulement (stack.prod.yml)
 SWARM_SERVICES = MAM_SERVICES | {"transcoder-extra"}       # Swarm : transcodeurs des workers sans ingest
 PROMQL_WORDS = {"sum", "max", "min", "avg", "count", "rate", "increase", "irate", "histogram_quantile", "topk", "bottomk",
                 "by", "without", "on", "ignoring", "group_left", "group_right", "and", "or", "unless", "bool", "clamp_min",
@@ -98,7 +99,7 @@ def test_generated_files_are_up_to_date():
     r = subprocess.run([sys.executable, str(MON / "build_dashboards.py"), "--check"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert set(boards()) == {"mam-overview", "mam-containers", "mam-api", "mam-queues", "mam-video", "mam-indexing",
-                             "mam-ingest", "mam-dependencies", "mam-logs", "mam-catalog", "mam-traces"}
+                             "mam-ingest", "mam-dependencies", "mam-logs", "mam-catalog", "mam-traces", "mam-traefik"}
 
 
 def test_no_kubernetes_metric_and_mam_metrics_exist():
@@ -121,7 +122,7 @@ def test_infrastructure_metrics_really_exposed_by_the_compose_stack():
     # Compteurs créés au premier événement seulement (absents tant qu'il n'y en a pas eu) : requêtes en « or vector(0) ».
     lazy = {"minio_s3_requests_errors_total"}
     missing = [f"{where} : {name}" for where, expr in queries() for name in metric_names(expr)
-               if not name.startswith(("mam_", "mam:")) and name not in seen | lazy | {"up", "ALERTS"}]
+               if not name.startswith(("mam_", "mam:", "traefik_")) and name not in seen | lazy | {"up", "ALERTS"}]
     assert not missing, "métriques absentes :\n" + "\n".join(sorted(set(missing)))
 
 
@@ -154,7 +155,7 @@ def test_prometheus_targets_match_queries_and_services():
     assert keep and keep[0]["source_labels"] == ["namespace"]                  # autres projets de l'hôte ignorés
     for where, expr in queries():
         for job in re.findall(r'job="([^"$]+)"', expr):
-            assert job in jobs, f"{where} : job {job}"
+            assert job in jobs or job in SWARM_ONLY_JOBS, f"{where} : job {job}"
 
 
 def test_swarm_prometheus_discovers_every_replica_with_the_same_labels():
@@ -162,7 +163,8 @@ def test_swarm_prometheus_discovers_every_replica_with_the_same_labels():
     compose_jobs = {j["job_name"] for j in yaml.safe_load((MON / "prometheus.yml").read_text())["scrape_configs"]}
     prom = yaml.safe_load((MON / "prometheus.swarm.yml").read_text())
     jobs = {j["job_name"]: j for j in prom["scrape_configs"]}
-    assert set(jobs) == compose_jobs
+    assert set(jobs) == compose_jobs | SWARM_ONLY_JOBS
+    assert jobs["traefik"]["dns_sd_configs"] == [{"names": ["tasks.mam_traefik"], "type": "A", "port": 8080}]
     names = jobs["mam/mam-services"]["dns_sd_configs"][0]["names"]
     assert {n.removeprefix("tasks.mam_") for n in names} == SWARM_SERVICES
     relabel = {r["target_label"]: r for r in jobs["mam/mam-services"]["relabel_configs"]}
@@ -389,3 +391,30 @@ def test_traces_go_through_alloy_to_jaeger_and_prometheus():
         assert "ports" not in doc["services"].get("alloy", {}), f                       # OTLP non publié
     logs = yaml.safe_load((ROOT / "deploy/swarm/stack.logs.yml").read_text())
     assert logs["services"]["alloy"]["environment"]["ALLOY_TRACE_PEERS"] == "tasks.alloy"
+
+
+def test_traefik_dashboard_metrics_and_alerts():
+    """Production : Traefik expose ses métriques (réseau interne), Grafana les affiche, alertes Traefik et certificat."""
+    prod = (ROOT / "deploy/swarm/stack.prod.yml").read_text()
+    assert "--metrics.prometheus=true" in prod and "--metrics.prometheus.entryPoint" not in prod   # point « traefik » :8080
+    board = _boards()["mam-traefik"]
+    text = json.dumps(board)
+    for metric in ("traefik_entrypoint_requests_total", "traefik_service_requests_total", "traefik_tls_certs_not_after",
+                   "traefik_open_connections", "traefik_service_server_up", "traefik_config_last_reload_success"):
+        assert metric in text, metric
+    assert 'job=\\"traefik\\"' in text
+    alerts = {r["alert"]: r for r in rules() if "alert" in r}
+    assert alerts["MamTraefikDown"]["annotations"]["dashboard"] == "mam-traefik"
+    assert "traefik_tls_certs_not_after" in alerts["MamTlsCertificateExpiring"]["expr"]
+
+
+def test_trace_metrics_of_each_alloy_kept_apart():
+    """Swarm : un Alloy par nœud calcule les métriques de ses traces ; séries distinctes par nœud (alloy_node), sinon
+    compteurs mélangés et exemplaires rejetés « out-of-order » ; les tableaux de bord les additionnent."""
+    alloy = (ROOT / "deploy/logs/alloy.alloy").read_text()
+    block = alloy[alloy.index('prometheus.remote_write "traces"'):]
+    block = block[:block.index("\n}\n") + 3]
+    assert 'alloy_node = coalesce(sys.env("MAM_NODE")' in block
+    for where, expr in queries():
+        if "traces_" in expr:
+            assert re.search(r"\b(sum|max|min|count) by \(", expr), f"{where} : séries par nœud non additionnées"

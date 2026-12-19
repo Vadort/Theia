@@ -1015,9 +1015,76 @@ def traces() -> dict:
     return b.build()
 
 
+# --- Traefik (production : HTTPS, stack.prod.yml) ------------------------------------------------------------
+TF = 'namespace="$namespace", job="traefik"'
+TF_LOGS = '{service="traefik"}'
+
+
+def traefik() -> dict:
+    b = Board("mam-traefik", "Theia — Traefik (HTTPS, production)",
+              "Point d'entrée HTTPS de la production (Docker Swarm, stack.prod.yml) : requêtes, codes, latence, connexions, "
+              "certificat et services joints. Vide en mode local (pas de Traefik).")
+    E = f"traefik_entrypoint_requests_total{{{TF}}}"
+    S = f"traefik_service_requests_total{{{TF}}}"
+    HE = f"traefik_entrypoint_request_duration_seconds_bucket{{{TF}}}"
+    HS = f"traefik_service_request_duration_seconds_bucket{{{TF}}}"
+    tf_logs = {"title": "Logs d'accès de Traefik", "url": explore_logs(TF_LOGS)}
+    b.row("État")
+    b.add(stat("Traefik", [target(f'max(up{{{TF}}}) or vector(0)', "Traefik")], steps=RED_GREEN, mappings=UP_MAP,
+               desc="Prometheus lit les métriques de Traefik (seul point d'entrée en production). INJOIGNABLE : site inaccessible "
+                    "ou Traefik en redémarrage.", links=[tf_logs]), 4, 4)
+    b.add(stat("Certificat : expire dans", [target(f'min(traefik_tls_certs_not_after{{{TF}}}) - time()', "certificat")], "s",
+               desc="Temps restant avant l'expiration du certificat servi. Auto-signé : renouvelé par « scripts/swarm.sh deploy prod » "
+                    "sous 30 jours ; certificat fourni : « scripts/swarm.sh tls CERT CLÉ ».",
+               steps=[{"color": "red", "value": None}, {"color": "orange", "value": 7 * 86400}, {"color": "green", "value": 30 * 86400}],
+               text_mode="value"), 4, 4)
+    b.add(stat("Requêtes par seconde", [target(f'sum(rate({E}[5m]))', "req/s")], "reqps", color="value",
+               desc="Toutes les requêtes reçues par Traefik (HTTP redirigé compris)."), 4, 4)
+    b.add(stat("Part d'erreurs 5xx", [target(pct(f'sum(rate(traefik_entrypoint_requests_total{{{TF}, code=~"5.."}}[5m]))',
+                                                f'sum(rate({E}[5m]))'), "5xx")], "percentunit",
+               desc="Réponses 5xx sur toutes les requêtes (5 min) : 502/504 = service Theia ou Grafana injoignable derrière Traefik.",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 0.01}, {"color": "red", "value": 0.05}],
+               links=[tf_logs]), 4, 4)
+    b.add(stat("Connexions ouvertes", [target(f'sum(traefik_open_connections{{{TF}}})', "connexions")], color="value",
+               desc="Connexions en cours, tous points d'entrée (dépôts volumineux : connexions longues)."), 4, 4)
+    b.add(stat("Configuration", [target(f'max(traefik_config_last_reload_success{{{TF}}})', "configuration")], steps=RED_GREEN,
+               mappings=[{"type": "value", "options": {"0": {"text": "ÉCHEC", "color": "red"}, "1": {"text": "OK", "color": "green"}}}],
+               desc="Dernier chargement de la configuration (étiquettes des services, certificat) : ÉCHEC = règle ou certificat refusé, "
+                    "voir les logs de Traefik."), 4, 4)
+    b.row("Trafic")
+    b.add(ts("Requêtes par seconde, par service", [target(f'sum by (service) (rate({S}[5m]))', "{{service}}")], "reqps",
+             desc="Theia (mam), Grafana, tableau de bord (api@internal) : requêtes transmises par Traefik à chaque service."), 12, 8)
+    b.add(ts("Requêtes par code", [target(f'sum by (code) (rate({E}[5m]))', "{{code}}")], "reqps", stack=True,
+             desc="Codes HTTP renvoyés : 2xx/3xx normaux (308 : HTTP redirigé vers HTTPS), 401 tableau de bord sans mot de passe, "
+                  "404 nom ou adresse sans route, 5xx service injoignable."), 12, 8)
+    b.add(ts("Requêtes par point d'entrée", [target(f'sum by (entrypoint) (rate({E}[5m]))', "{{entrypoint}}")], "reqps",
+             desc="web : HTTP (80, redirigé) ; websecure : HTTPS (443) ; grafana-ip / traefik-ip : accès par adresse IP (3000, 8443)."), 12, 8)
+    b.add(ts("Erreurs par service (4xx et 5xx)", [target(f'sum by (service, code) (rate(traefik_service_requests_total{{{TF}, code=~"[45].."}}[5m]))',
+                                                         "{{service}} {{code}}")], "reqps", zero=True, links=[tf_logs],
+             desc="Erreurs renvoyées par les services derrière Traefik ; 401/403/404 de Theia sont normaux en petite quantité."), 12, 8)
+    b.row("Latence")
+    b.add(ts("Latence globale", [target(f'histogram_quantile({q}, sum by (le) (rate({HE}[5m])))', f"p{int(q*100)}", chr(65 + i))
+                                 for i, q in enumerate((0.5, 0.95, 0.99))], "s", thresholds=LATENCY,
+             desc="Durée des requêtes vue par Traefik, service compris (dépôts et téléchargements de médias : longues par nature)."), 12, 8)
+    b.add(ts("Latence p95 par service", [target(f'histogram_quantile(0.95, sum by (le, service) (rate({HS}[5m])))', "{{service}}")], "s",
+             thresholds=LATENCY, desc="Durée p95 par service derrière Traefik."), 12, 8)
+    b.row("Volume et services joints")
+    b.add(ts("Débit", [target(f'sum(rate(traefik_entrypoint_requests_bytes_total{{{TF}}}[5m]))', "reçu", "A"),
+                       target(f'sum(rate(traefik_entrypoint_responses_bytes_total{{{TF}}}[5m]))', "envoyé", "B")], "Bps",
+             desc="Octets reçus (dépôts de médias) et envoyés (lecture des proxys, téléchargements) par Traefik."), 12, 8)
+    b.add(ts("Connexions ouvertes par point d'entrée", [target(f'sum by (entrypoint) (traefik_open_connections{{{TF}}})', "{{entrypoint}}")],
+             "short", desc="Connexions en cours par point d'entrée."), 12, 8)
+    b.add(table("Serveurs des services (contrôle de santé)", [target(f'max by (service, url) (traefik_service_server_up{{{TF}}})', "", "A", True)],
+                desc="Chaque réplica joint par Traefik : 1 = sain (contrôle /ready de Theia), 0 = écarté du trafic.",
+                rename={"service": "Service", "url": "Adresse", "Value": "Sain"}), 24, 7)
+    b.add(logs_panel("Requêtes en erreur (logs d'accès 5xx)", TF_LOGS + ' | json | DownstreamStatus >= 500',
+                     desc="Logs d'accès de Traefik dont la réponse est une erreur du serveur : route, service, durée, client."), 24, 8)
+    return b.build()
+
+
 BOARDS = {"mam-overview": overview, "mam-containers": containers, "mam-api": api, "mam-queues": queues,
           "mam-video": video, "mam-indexing": indexing, "mam-ingest": ingest, "mam-dependencies": dependencies,
-          "mam-logs": logs, "mam-catalog": catalog, "mam-traces": traces}
+          "mam-logs": logs, "mam-catalog": catalog, "mam-traces": traces, "mam-traefik": traefik}
 
 
 def render() -> dict[str, str]:

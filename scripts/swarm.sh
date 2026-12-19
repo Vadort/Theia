@@ -7,7 +7,17 @@
 #   scripts/swarm.sh build [TAG]                   images runtime / media / mounter, et media-mxl si MXL_DOMAIN (+ push
 #                                                  si MAM_REGISTRY, sinon copie par SSH vers le worker de MAM_WORKERS)
 #   scripts/swarm.sh secrets [--from-env FICHIER]  secrets Swarm manquants (aléatoires, ou repris d'un .env Compose)
-#   scripts/swarm.sh tls CERT.pem CLE.pem          certificat HTTPS de production (secrets mam_tls_cert / mam_tls_key)
+#   scripts/swarm.sh tls CERT.pem CLE.pem          certificat HTTPS de production (secrets mam_tls_cert / mam_tls_key ;
+#                                                  nouveau nom si déjà présents, retenu dans prod.override.env)
+#   scripts/swarm.sh tls --self-signed             certificat signé par une autorité locale (secrets/tls/ca.pem, à
+#                                                  importer dans les navigateurs) pour MAM_HOST et GRAFANA_HOST.
+#                                                  Automatique au « deploy prod » sans certificat, puis renouvelé s'il
+#                                                  expire sous 30 jours ou ne couvre plus ces noms
+#   scripts/swarm.sh dashboard-password [--user NOM] [--password-file FICHIER | --keep]
+#                                                  production : identifiants du tableau de bord Traefik
+#                                                  (https://traefik.MAM_HOST) ; mot de passe aléatoire, lu dans
+#                                                  FICHIER (1re ligne), ou --keep : celui de
+#                                                  secrets/traefik_dashboard_password ; appliqués au deploy prod
 #   scripts/swarm.sh deploy local|prod [--no-logs] [--no-monitoring]
 #   scripts/swarm.sh mounter                       storage-mounter principal (Compose) sur ce nœud (manager, nœud app)
 #   scripts/swarm.sh join USER@HÔTE                rattache un worker au cluster (SSH par clé), étiquette media
@@ -15,13 +25,14 @@
 #   scripts/swarm.sh worker-mounter USER@HÔTE      storage-mounter secondaire sur le worker (par SSH)
 #   scripts/swarm.sh migrate | setup               jobs ponctuels (migrations, comptes de supervision ES/PG)
 #   scripts/swarm.sh reindex [--repair]            index de recherche : reconstruction, ou réparation (cron nocturne)
-#   scripts/swarm.sh status | verify [URL]         état des services ; contrôles (santé, réplicas, conteneurs FFmpeg)
+#   scripts/swarm.sh status | verify [URL…]       état des services ; contrôles (santé, réplicas, conteneurs FFmpeg)
 #   scripts/swarm.sh setup-code                    code d'installation de la page /setup (sur un nœud qui exécute mam_api)
 #   scripts/swarm.sh backup [--with-media]         = scripts/backup.sh (à lancer sur le nœud data)
 #   scripts/swarm.sh rm                            retire la pile (volumes et secrets conservés)
 #
 # Variables de déploiement : deploy/swarm/local.env ou deploy/swarm/production.env (non secrètes), complétées par
-# deploy/swarm/<env>.override.env s'il existe (réglages du cluster écrits par scripts/install.sh --swarm) ;
+# deploy/swarm/local.override.env (réglages du cluster écrits par scripts/install.sh --swarm, pour les deux
+# environnements) puis, en production, deploy/swarm/prod.override.env (certificat, sous-réseau : écrit par ce script) ;
 # réglages de l'application : deploy/swarm/mam.env ; TAG des images : MAM_TAG (défaut : commit git court).
 # Aucun secret n'est affiché ni passé en argument de commande (entrée standard de `docker secret create`, de ssh).
 # Ingest MXL : MXL_DOMAIN=CHEMIN (domaine de l'hôte, ex. /dev/shm/mxl) dans deploy/swarm/<env>.override.env ajoute
@@ -34,6 +45,7 @@ cd "$(dirname "$0")/.."
 STACK=mam
 SWARM_DIR=deploy/swarm
 NODE_SECRETS=${MAM_NODE_SECRETS:-/etc/mam/secrets}
+TLS_DIR=${MAM_TLS_DIR:-secrets/tls}   # autorité et certificat auto-signés (jamais versionnés : secrets/ ignoré par git)
 log() { printf '%s swarm %s\n' "$(date -u +%FT%TZ)" "$*"; }
 die() { log "ERREUR $*" >&2; exit 1; }
 # shellcheck source=lib/diagnose.sh
@@ -86,9 +98,33 @@ load_env() {   # $1 : local | prod
   while IFS='=' read -r k v; do export "$k=$v"; done \
     < <(grep -E '^[A-Z][A-Z0-9_]*=[A-Za-z0-9._:/@,+%-]*$' "$SWARM_DIR/mam.env" || true)
   set -a; . "$file"; set +a
-  # Réglages propres à ce cluster (réplicas, capacité, port), écrits par scripts/install.sh --swarm ; non versionné.
-  if [ -f "$SWARM_DIR/$1.override.env" ]; then set -a; . "$SWARM_DIR/$1.override.env"; set +a; fi
+  # Réglages propres à ce cluster (réplicas, capacité, workers), écrits par scripts/install.sh --swarm dans
+  # local.override.env, communs aux deux environnements ; en production, prod.override.env l'emporte (certificat,
+  # sous-réseau : écrits par ce script). Non versionnés.
+  local o
+  for o in local "$1"; do
+    if [ -f "$SWARM_DIR/$o.override.env" ]; then set -a; . "$SWARM_DIR/$o.override.env"; set +a; fi
+    [ "$1" != local ] || break
+  done
+  [ "$1" != prod ] || router_rules
   images
+}
+
+valid_ipv4() { [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] \
+  && (( 10#${BASH_REMATCH[1]} <= 255 && 10#${BASH_REMATCH[2]} <= 255 && 10#${BASH_REMATCH[3]} <= 255 && 10#${BASH_REMATCH[4]} <= 255 )); }
+router_rules() {   # production : règles Traefik (nom, plus adresses IP de MAM_HOST_IPS), nom du tableau de bord
+  local ip rule="" iprule=""
+  [ -z "${MAM_HOST:-}" ] || rule="Host(\`$MAM_HOST\`)"
+  for ip in ${MAM_HOST_IPS:+${MAM_HOST_IPS//,/ }}; do
+    valid_ipv4 "$ip" || die "MAM_HOST_IPS : adresse IPv4 invalide « $ip »"
+    rule+="${rule:+ || }Host(\`$ip\`)"; iprule+="${iprule:+ || }Host(\`$ip\`)"
+  done
+  export MAM_ROUTER_RULE=$rule
+  # Grafana (:3000) et tableau de bord Traefik (:8443) par adresse IP ; sans IP : routeurs qui ne correspondent à rien.
+  export IP_ROUTER_RULE=${iprule:-Host(\`ip-access.invalid\`)}
+  # Tableau de bord Traefik : traefik.<MAM_HOST> par défaut.
+  [ -n "${TRAEFIK_HOST:-}" ] || TRAEFIK_HOST=${MAM_HOST:+traefik.$MAM_HOST}
+  export TRAEFIK_HOST
 }
 
 images() {
@@ -403,16 +439,171 @@ cmd_secrets() {
   log "terminé (valeurs jamais affichées ; un secret Swarm ne se relit pas : conserver la source de --from-env en lieu sûr)"
 }
 
+# --- HTTPS (Traefik) -------------------------------------------------------------------------------------------------
+override_set() {   # override_set CLÉ VALEUR : réglage de production retenu dans prod.override.env (remplacé ou ajouté)
+  local f=$SWARM_DIR/prod.override.env tmp
+  [ -f "$f" ] || printf '# Écrit par scripts/swarm.sh (production : certificat HTTPS, sous-réseau) ; non versionné.\n' >"$f"
+  tmp=$(mktemp "$SWARM_DIR/.override.XXXXXX")
+  awk -v k="$1" -v v="$2" 'BEGIN{FS=OFS="="} $1==k {if (!d) print k "=" v; d=1; next} {print} END{if (!d) print k "=" v}' "$f" >"$tmp"
+  mv "$tmp" "$f"
+}
+cert_hosts() { { openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null || true; } | tr ',' '\n' \
+  | sed -n -e 's/^ *DNS://p' -e 's/^ *IP Address://p' | paste -sd, -; }
+tls_hosts() {   # TLS_HOSTS : noms servis par Traefik (production.env)
+  [ -n "${MAM_HOST:-}" ] || die "MAM_HOST absent de $SWARM_DIR/production.env"
+  TLS_HOSTS=("$MAM_HOST"); [ -z "${GRAFANA_HOST:-}" ] || TLS_HOSTS+=("$GRAFANA_HOST")
+  [ -z "${TRAEFIK_HOST:-}" ] || TLS_HOSTS+=("$TRAEFIK_HOST")
+  local ip; for ip in ${MAM_HOST_IPS:+${MAM_HOST_IPS//,/ }}; do TLS_HOSTS+=("$ip"); done
+}
+# Durée du certificat auto-signé (jours) : 10 ans par défaut, jamais au-delà de l'autorité. Appareils Apple (Safari,
+# macOS, iOS) : 825 jours au plus, sinon refusé ; MAM_TLS_DAYS=825 dans production.env pour eux.
+tls_self_signed() {   # tls_self_signed HÔTE… : autorité locale (créée une fois, 20 ans) puis certificat (MAM_TLS_DAYS)
+  local TLS_DAYS=${MAM_TLS_DAYS:-3650}   # lu à l'appel : production.env est chargé après le début du script
+  [[ "$TLS_DAYS" =~ ^[0-9]{1,5}$ ]] && [ "$TLS_DAYS" -ge 30 ] || die "MAM_TLS_DAYS : nombre de jours attendu (30 au moins)"
+  ( umask 077; mkdir -p "$TLS_DIR"
+    cd "$TLS_DIR"
+    if [ ! -s ca.key ] || ! openssl x509 -in ca.pem -noout -checkend $((365 * 86400)) >/dev/null 2>&1; then
+      openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ca.key -out ca.pem -days 7300 \
+        -subj "/CN=Theia CA locale ($(hostname -s))" -addext "basicConstraints=critical,CA:TRUE" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null || exit 1
+      log "autorité locale créée : $TLS_DIR/ca.pem (à importer dans les navigateurs et les postes clients)"
+    fi
+    local san="" h
+    for h; do if valid_ipv4 "$h"; then san+="IP:$h,"; else san+="DNS:$h,"; fi; done; san=${san%,}
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout privkey.pem.new -out cert.csr \
+      -subj "/CN=$1" 2>/dev/null || exit 1
+    # Identifiants de clé (sujet, autorité) : exigés par les clients TLS stricts (Python 3.13+, X509_STRICT).
+    printf 'subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n' \
+      "$san" >cert.ext
+    # Jamais au-delà de l'autorité (un certificat qui lui survit serait refusé) : plafonné à sa fin, moins un jour.
+    local ca_end days=$TLS_DAYS
+    ca_end=$(date -d "$(openssl x509 -in ca.pem -noout -enddate | cut -d= -f2)" +%s)
+    [ $(( (ca_end - $(date +%s)) / 86400 - 1 )) -ge "$days" ] || days=$(( (ca_end - $(date +%s)) / 86400 - 1 ))
+    openssl x509 -req -in cert.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days "$days" -extfile cert.ext \
+      -out cert.pem.new 2>/dev/null || exit 1
+    mv privkey.pem.new privkey.pem; mv cert.pem.new cert.pem; cat cert.pem ca.pem >fullchain.pem
+    rm -f cert.csr cert.ext; chmod 644 ca.pem cert.pem fullchain.pem
+  ) || die "certificat auto-signé non créé (openssl, dossier $TLS_DIR)"
+}
+tls_store() {   # tls_store CERT CLÉ TYPE [SUFFIXE] : secrets Swarm étiquetés (type, noms couverts, expiration)
+  local cert=$1 key=$2 kind=$3 suffix=${4:-} hosts exp
+  hosts=$(cert_hosts "$cert"); exp=$(date -d "$(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)" +%s)
+  # Un secret Swarm est immuable : nom horodaté si le nom de base existe déjà (renouvellement sans coupure).
+  if [ -z "$suffix" ] && docker secret inspect mam_tls_cert >/dev/null 2>&1; then suffix=_$(date +%Y%m%d%H%M%S); fi
+  local labels=(--label mam=true --label "mam.tls=$kind" --label "mam.tls.hosts=$hosts" --label "mam.tls.expires=$exp")
+  docker secret create "${labels[@]}" "mam_tls_cert$suffix" "$cert" >/dev/null || die "secret mam_tls_cert$suffix non créé"
+  docker secret create "${labels[@]}" "mam_tls_key$suffix" "$key" >/dev/null || die "secret mam_tls_key$suffix non créé"
+  override_set MAM_SECRET_TLS_CERT "mam_tls_cert$suffix"; override_set MAM_SECRET_TLS_KEY "mam_tls_key$suffix"
+  export MAM_SECRET_TLS_CERT=mam_tls_cert$suffix MAM_SECRET_TLS_KEY=mam_tls_key$suffix
+  log "OK certificat HTTPS ($kind) : secrets mam_tls_cert$suffix / mam_tls_key$suffix, noms ${hosts:-?}, expire le $(date -d "@$exp" +%F)"
+}
 cmd_tls() {
-  local cert=${1:?certificat PEM (chaîne complète)} key=${2:?clé privée PEM}
+  if [ "${1:-}" = --self-signed ]; then
+    load_env prod; tls_hosts
+    tls_self_signed "${TLS_HOSTS[@]}"; tls_store "$TLS_DIR/fullchain.pem" "$TLS_DIR/privkey.pem" self-signed; return
+  fi
+  local cert=${1:?certificat PEM (chaîne complète), ou --self-signed} key=${2:?clé privée PEM}
   openssl x509 -in "$cert" -noout -subject -enddate >&2 || die "certificat illisible : $cert"
   openssl pkey -in "$key" -noout 2>/dev/null || die "clé illisible : $key"
   [ "$(openssl x509 -in "$cert" -noout -pubkey | sha256sum)" = "$(openssl pkey -in "$key" -pubout | sha256sum)" ] \
     || die "la clé ne correspond pas au certificat"
-  local suffix=${3:-}
-  docker secret create --label mam=true "mam_tls_cert$suffix" "$cert" >/dev/null
-  docker secret create --label mam=true "mam_tls_key$suffix" "$key" >/dev/null
-  log "OK secrets mam_tls_cert$suffix / mam_tls_key$suffix (renouvellement : suffixe, puis MAM_SECRET_TLS_CERT/KEY et deploy)"
+  tls_store "$cert" "$key" provided "${3:-}"
+  log "pris en compte au prochain : scripts/swarm.sh deploy prod"
+}
+secret_label() { docker secret inspect "$1" --format "{{index .Spec.Labels \"$2\"}}" 2>/dev/null || true; }
+ensure_tls() {   # deploy prod : certificat présent, couvrant MAM_HOST / GRAFANA_HOST, valable encore 30 jours
+  local cert=${MAM_SECRET_TLS_CERT:-mam_tls_cert} key=${MAM_SECRET_TLS_KEY:-mam_tls_key} hosts h issue="" kind shosts exp
+  tls_hosts; hosts=("${TLS_HOSTS[@]}")
+  if ! docker secret inspect "$cert" >/dev/null 2>&1 || ! docker secret inspect "$key" >/dev/null 2>&1; then
+    log "aucun certificat HTTPS ($cert) : certificat auto-signé pour ${hosts[*]} (certificat réel : scripts/swarm.sh tls CERT CLÉ)"
+    tls_self_signed "${hosts[@]}"; tls_store "$TLS_DIR/fullchain.pem" "$TLS_DIR/privkey.pem" self-signed; return
+  fi
+  kind=$(secret_label "$cert" mam.tls); shosts=$(secret_label "$cert" mam.tls.hosts); exp=$(secret_label "$cert" mam.tls.expires)
+  [ -n "$shosts" ] || { log "certificat HTTPS $cert : créé hors de ce script, non contrôlé"; return 0; }
+  for h in "${hosts[@]}"; do [[ ",$shosts," == *",$h,"* ]] || issue="$h absent du certificat ($shosts)"; done
+  if [[ "$exp" =~ ^[0-9]+$ ]] && [ "$exp" -lt $(( $(date +%s) + 30 * 86400 )) ]; then issue="expire le $(date -d "@$exp" +%F)"; fi
+  # Auto-signé d'une version précédente sans identifiant d'autorité : refusé par les clients stricts, renouvelé.
+  if [ "$kind" = self-signed ] && [ -s "$TLS_DIR/cert.pem" ] \
+     && ! openssl x509 -in "$TLS_DIR/cert.pem" -noout -ext authorityKeyIdentifier 2>/dev/null | grep -q "Authority Key Identifier"; then
+    issue="sans identifiant d'autorité (refusé par les clients TLS stricts)"
+  fi
+  if [ -z "$issue" ]; then log "OK certificat HTTPS $cert ($kind, ${shosts}, jusqu'au $(date -d "@$exp" +%F))"; return 0; fi
+  if [ "$kind" = self-signed ]; then
+    log "certificat auto-signé renouvelé : $issue"
+    tls_self_signed "${hosts[@]}"; tls_store "$TLS_DIR/fullchain.pem" "$TLS_DIR/privkey.pem" self-signed
+  else
+    log "ATTENTION certificat HTTPS $cert : $issue — fournir le nouveau : scripts/swarm.sh tls CERT CLÉ, puis deploy prod"
+  fi
+}
+# Tableau de bord Traefik : identifiant (TRAEFIK_DASHBOARD_USER, admin ; mémorisé dans prod.override.env) et mot de
+# passe ; mot de passe lisible par l'administrateur dans secrets/traefik_dashboard_password (0600), secret Swarm
+# « utilisateur:empreinte » (htpasswd).
+DASH_PASS_FILE=secrets/traefik_dashboard_password
+dashboard_store() {   # dashboard_store [SUFFIXE] : secret mam_traefik_users$SUFFIXE depuis le mot de passe du fichier
+  local suffix=${1:-} user=${TRAEFIK_DASHBOARD_USER:-admin} hash
+  [[ "$user" =~ ^[A-Za-z0-9._@-]{1,64}$ ]] || die "TRAEFIK_DASHBOARD_USER invalide : $user"
+  hash=$(openssl passwd -apr1 -stdin < "$DASH_PASS_FILE") || die "empreinte du mot de passe du tableau de bord non calculée"
+  printf '%s:%s\n' "$user" "$hash" | docker secret create --label mam=true --label mam.traefik.users=true \
+    "mam_traefik_users$suffix" - >/dev/null || die "secret mam_traefik_users$suffix non créé"
+  override_set MAM_SECRET_TRAEFIK_USERS "mam_traefik_users$suffix"; export MAM_SECRET_TRAEFIK_USERS=mam_traefik_users$suffix
+  override_set TRAEFIK_DASHBOARD_USER "$user"; export TRAEFIK_DASHBOARD_USER=$user
+  log "OK tableau de bord Traefik : utilisateur « $user », mot de passe dans $PWD/$DASH_PASS_FILE"
+}
+new_dashboard_password() { ( umask 077; mkdir -p secrets; openssl rand -base64 18 | tr -d '\n' > "$DASH_PASS_FILE" ); }
+ensure_dashboard() {   # deploy prod : identifiants du tableau de bord présents (créés une fois)
+  docker secret inspect "${MAM_SECRET_TRAEFIK_USERS:-mam_traefik_users}" >/dev/null 2>&1 && return 0
+  [ -s "$DASH_PASS_FILE" ] || new_dashboard_password
+  dashboard_store ""
+}
+dash_pass_ok() { [ ${#1} -ge 12 ] && [ ${#1} -le 128 ] && ! [[ "$1" =~ [[:cntrl:]] ]]; }
+cmd_dashboard_password() {   # nouveaux identifiants du tableau de bord (nouveau secret horodaté), appliqués au deploy prod
+  local user="" file="" keep=0 pass
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --user) [ -n "${2:-}" ] || die "--user : nom manquant"; user=$2; shift ;;
+      --password-file) [ -r "${2:-}" ] || die "--password-file : fichier illisible"; file=$2; shift ;;
+      --keep) keep=1 ;;
+      *) die "dashboard-password : option inconnue $1" ;;
+    esac
+    shift
+  done
+  load_env prod
+  [ -z "$user" ] || TRAEFIK_DASHBOARD_USER=$user
+  if [ -n "$file" ]; then
+    IFS= read -r pass <"$file" || true
+    dash_pass_ok "$pass" || die "--password-file : mot de passe de 12 à 128 caractères attendu, sans caractère de contrôle"
+    ( umask 077; mkdir -p secrets; printf '%s' "$pass" > "$DASH_PASS_FILE.tmp" ) && mv "$DASH_PASS_FILE.tmp" "$DASH_PASS_FILE"
+    pass=
+  elif [ "$keep" = 1 ]; then
+    [ -s "$DASH_PASS_FILE" ] || die "--keep : $DASH_PASS_FILE absent ou vide"
+  else
+    new_dashboard_password
+  fi
+  dashboard_store "_$(date +%Y%m%d%H%M%S)"
+  log "pris en compte au prochain : scripts/swarm.sh deploy prod"
+}
+prune_tls() {   # anciens certificats (étiquette mam.tls) : retirés une fois plus utilisés par Traefik
+  local s
+  for s in $(docker secret ls --filter label=mam.tls --format '{{.Name}}'); do
+    [ "$s" = "${MAM_SECRET_TLS_CERT:-mam_tls_cert}" ] || [ "$s" = "${MAM_SECRET_TLS_KEY:-mam_tls_key}" ] && continue
+    docker secret rm "$s" >/dev/null 2>&1 && log "ancien certificat retiré : $s" || true
+  done
+  for s in $(docker secret ls --filter label=mam.traefik.users --format '{{.Name}}'); do
+    [ "$s" = "${MAM_SECRET_TRAEFIK_USERS:-mam_traefik_users}" ] && continue
+    docker secret rm "$s" >/dev/null 2>&1 && log "anciens identifiants du tableau de bord retirés : $s" || true
+  done
+}
+check_backend_network() {   # production : réseau mam-backend déjà créé (par un déploiement local, sans ses options)
+  docker network inspect mam-backend >/dev/null 2>&1 || return 0
+  local sub enc want=${MAM_BACKEND_SUBNET:-10.231.0.0/16}
+  sub=$(docker network inspect mam-backend --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' | awk '{print $1}')
+  enc=$(docker network inspect mam-backend --format '{{index .Options "encrypted"}}' 2>/dev/null || true)
+  if [ -n "$sub" ] && [ "$sub" != "$want" ]; then
+    # Seule source de confiance pour X-Forwarded-For : sinon tous les clients auraient l'IP de Traefik.
+    log "réseau mam-backend existant sur $sub (attendu $want) : MAM_BACKEND_SUBNET=$sub retenu (prod.override.env)"
+    override_set MAM_BACKEND_SUBNET "$sub"; export MAM_BACKEND_SUBNET=$sub
+  fi
+  [ -n "$enc" ] || log "ATTENTION réseau mam-backend non chiffré (créé par un déploiement local) : chiffré seulement à sa recréation (scripts/swarm.sh rm, puis deploy prod, mounter et worker-mounter)"
 }
 
 stack_files() {   # $1 : local | prod ; puis options
@@ -423,6 +614,7 @@ stack_files() {   # $1 : local | prod ; puis options
   [ $logs = 1 ] && files+=(-c "$SWARM_DIR/stack.logs.yml")
   [ $mon = 1 ] && files+=(-c "$SWARM_DIR/stack.monitoring.yml")
   files+=(-c "$SWARM_DIR/stack.$env.yml")
+  [ "$env" != prod ] || [ -z "${MAM_HOST_IPS:-}" ] || files+=(-c "$SWARM_DIR/stack.prod.ip.yml")
   [ $mon = 1 ] && files+=(-c "$SWARM_DIR/stack.$env.observability.yml")
   [ -z "$(mxl_domain)" ] || files+=(-c "$SWARM_DIR/stack.mxl.yml")
   printf '%s\n' "${files[@]}"
@@ -448,6 +640,7 @@ cmd_deploy() {
   push_workers                       # images du worker à jour (rien si déjà identiques)
   ensure_storage_roots
   local dom; dom=$(mxl_domain); [ -z "$dom" ] || ensure_mxl_domain "$dom"
+  if [ "$env" = prod ]; then check_backend_network; ensure_tls; ensure_dashboard; fi
   # Lanceur FFmpeg passé en mode global (un par nœud media) : Swarm refuse de changer le mode d'un service existant.
   # L'ancien est retiré juste avant (jobs FFmpeg en cours interrompus puis repris par la file ; aucune donnée perdue).
   if [ "$(docker service inspect "${STACK}_ffmpeg-launcher" --format '{{if .Spec.Mode.Replicated}}r{{end}}' 2>/dev/null)" = r ]; then
@@ -460,6 +653,7 @@ cmd_deploy() {
   FAILED_BEFORE=$(failed_tasks | tr '\n' ' ')   # échecs antérieurs : ignorés par la détection d'échec en boucle
   docker stack deploy --with-registry-auth --prune --detach=true "${files[@]}" "$STACK"
   wait_converged || die "déploiement incomplet : services ci-dessus (docker service ps NOM --no-trunc ; scripts/swarm.sh status)"
+  [ "$env" != prod ] || prune_tls
   ensure_mounters
   log "OK pile déployée : scripts/swarm.sh status"
 }
@@ -642,13 +836,30 @@ cmd_status() {
   fi
 }
 
-cmd_verify() {
-  local url=${1:-http://127.0.0.1:${MAM_HTTP_PORT:-8000}} ok=1
+check_url() {   # check_url URL : /ready ; en HTTPS, redirection depuis HTTP aussi (code 1 : échec)
+  local url=$1 copts=() res=0
+  if [[ "$url" == https://* ]]; then
+    # Production : Traefik interrogé sur ce nœud (manager) sous le nom servi, même si le DNS ne le résout pas ici.
+    local host=${url#https://}; host=${host%%/*}; host=${host%%:*}
+    valid_ipv4 "$host" || getent hosts "$host" >/dev/null 2>&1 \
+      || copts+=(--resolve "$host:443:127.0.0.1" --resolve "$host:80:127.0.0.1")
+    # Certificat auto-signé : vérifié avec l'autorité locale (jamais sans vérification).
+    if ! curl -fsS -m 10 "${copts[@]}" -o /dev/null "$url/ready" 2>/dev/null && [ -s "$TLS_DIR/ca.pem" ]; then
+      copts+=(--cacert "$TLS_DIR/ca.pem")
+    fi
+    local redir; redir=$(curl -s -m 10 "${copts[@]}" -o /dev/null -w '%{http_code} %{redirect_url}' "http://$host/" || true)
+    if [[ "$redir" =~ ^30[1278]\ https:// ]]; then log "OK http://$host → HTTPS"; else log "KO http://$host : pas de redirection HTTPS ($redir)"; res=1; fi
+  fi
+  if curl -fsS -m 10 "${copts[@]}" "$url/ready" >/dev/null; then log "OK $url/ready"; else log "KO $url/ready"; res=1; fi
+  return $res
+}
+cmd_verify() {   # verify [URL…] : la première pour les contrôles généraux ; chaque URL : /ready (et HTTPS)
+  local url=${1:-http://127.0.0.1:${MAM_HTTP_PORT:-8000}} ok=1 more=("${@:2}")
   while read -r name replicas; do
     local cur=${replicas%%/*} want=${replicas#*/}; want=${want%% *}
     if [ "$cur" != "$want" ]; then log "KO $name $replicas"; ok=0; else log "OK $name $replicas"; fi
   done < <(docker stack services "$STACK" --format '{{.Name}} {{.Replicas}}')
-  if curl -fsS -m 10 "$url/ready" >/dev/null; then log "OK $url/ready"; else log "KO $url/ready"; ok=0; fi
+  local u; for u in "$url" "${more[@]}"; do check_url "$u" || ok=0; done
   if mounter_healthy; then log "OK service de montage principal (stockages SMB/NFS)"
   else log "KO service de montage principal absent ou en échec (scripts/swarm.sh mounter)"; ok=0; fi
   local jobs w n; jobs=$(docker ps -q --filter label=mam.ffmpeg-job | wc -l)
@@ -679,6 +890,7 @@ case "${1:-}" in
   build) shift; cmd_build "$@" ;;
   secrets) shift; cmd_secrets "$@" ;;
   tls) shift; cmd_tls "$@" ;;
+  dashboard-password) shift; cmd_dashboard_password "$@" ;;
   deploy) shift; cmd_deploy "$@" ;;
   render) shift; cmd_render "$@" ;;
   migrate) cmd_migrate ;;
@@ -690,5 +902,5 @@ case "${1:-}" in
   backup) shift; exec scripts/backup.sh "$@" ;;
   rm) docker stack rm "$STACK"; docker compose -f "$SWARM_DIR/node/storage-mounter.yml" down 2>/dev/null || true
       for w in $(workers); do rsh "$w" 'cd ~/.mam-node 2>/dev/null && docker compose -f storage-mounter.yml down' 2>/dev/null || true; done ;;
-  *) sed -n '2,18p' "$0"; exit 2 ;;
+  *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2 ;;
 esac

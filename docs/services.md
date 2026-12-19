@@ -3,6 +3,8 @@
 Ce document décrit, service par service, ce que fait chaque conteneur de la pile, comment il travaille, avec qui
 il échange, et ce qu'il ne fait pas. Installation et exploitation : [installation.md](installation.md). Détail
 fonctionnel et API : [api.md](api.md) et les autres guides listés dans le [README](../README.md#documentation).
+Schémas complets (qui parle à qui, appels exacts, vie d'un média, identifiants, machines à états) :
+[Theia-services-et-cycle-de-vie.pdf](Theia-services-et-cycle-de-vie.pdf).
 
 Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · [indexer](#indexer) ·
 [transcoder](#transcoder) · [ffmpeg-launcher](#ffmpeg-launcher) · [conteneurs de jobs FFmpeg](#conteneurs-de-jobs-ffmpeg) ·

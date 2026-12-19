@@ -111,6 +111,9 @@ Options (validées ; aucune n'accepte de secret) :
 | `--grafana-user NOM` | `admin` (ou valeur de `.env`) | nom de l'administrateur Grafana ; demandé en interactif (`GRAFANA_ADMIN_USER`) |
 | `--grafana-password-file FICHIER` | — | mot de passe administrateur Grafana lu dans ce fichier (exécution sans terminal) ; sinon saisie masquée et confirmée |
 | `--reset-grafana-credentials` | — | Grafana déjà installé : remplace nom et mot de passe administrateur, après confirmation |
+| `--traefik-user NOM` | `admin` (ou précédent) | production : utilisateur du tableau de bord Traefik ; demandé en interactif |
+| `--traefik-password-file FICHIER` | — | production : mot de passe du tableau de bord Traefik lu dans ce fichier ; sinon saisie masquée et confirmée (sans terminal : aléatoire) |
+| `--reset-traefik-credentials` | — | production déjà installée : remplace utilisateur et mot de passe du tableau de bord Traefik |
 | `--consoles-bind ADRESSE` | `0.0.0.0` | écoute de Grafana (3000 : métriques, logs, traces), console authentifiée (`CONSOLES_BIND`) ; `127.0.0.1` = tunnel SSH |
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
@@ -131,6 +134,11 @@ Options (validées ; aucune n'accepte de secret) :
 | `--swarm` | proposé si un cluster Swarm est détecté | installe Theia en **mode Docker Swarm avec réplicas** (nœud manager) : étiquettes de placement (nœud unique : automatiques), `deploy/swarm/mam.env`, réglages du cluster dans `deploy/swarm/local.override.env` (non versionné), images, secrets Swarm (repris du `.env` d'une installation Compose existante), déploiement, montage SMB/NFS, vérification. Sans `--swarm` : question en interactif ; avec `--yes`, reste en Compose (jamais de bascule silencieuse). Refusé si la pile Compose tourne encore (migration : docs/deployment.md, chapitre 6). Ingest MXL non pris en charge en Swarm |
 | `--worker [USER@]HÔTE` | — | **Swarm avec workers** (implique `--swarm` ; répétable ou liste `A,B`, 4 au plus) : ce serveur devient le manager (PostgreSQL, Redis, MinIO, Elasticsearch, supervision, **API, indexation**), chaque HÔTE un worker FFmpeg (**chaque conteneur FFmpeg est créé sur un worker** ; 12 au plus pour tout le cluster, et par worker selon ses ressources), le **premier** porte aussi l'ingest SRT. Le script crée le cluster s'il n'existe pas (après accord), fait rejoindre chaque worker par SSH (**clé requise** : `ssh-copy-id USER@HÔTE` ; jeton d'adhésion transmis par l'entrée standard puis renouvelé), pose les étiquettes (`data`,`app` / `media` / `ingest`), règle la capacité FFmpeg (limite du cluster 12 par défaut avec plusieurs workers ; CPU par conteneur sur le plus petit worker), copie les images (`docker save \| ssh docker load`, sans registre), crée le dossier des montages sur chaque nœud, déploie, puis démarre **un service de montage SMB/NFS sur chaque nœud** (un stockage ajouté dans l'interface est monté sur tous). Adresse SRT annoncée : celle du premier worker. Pare-feu jamais modifié : **2377/tcp, 7946/tcp+udp, 4789/udp** entre les nœuds. Détails : [deployment.md](deployment.md#manager-et-workers) |
 | `--compose` | — | reste en Compose même si un cluster Swarm est détecté |
+| `--https NOM` | demandé (1re question) | **production** : Swarm, HTTPS par Traefik sur ce nom (ex. `theia.av`), certificat auto-signé créé et renouvelé automatiquement (autorité `secrets/tls/ca.pem` à importer dans les navigateurs) sauf `--tls-cert`/`--tls-key`. En terminal, la **première question** du script propose local ou production, puis le nom et l'accès par adresse IP. Détails : [deployment.md](deployment.md) |
+| `--https-ip IP[,IP]\|auto\|off` | `auto` | production : accès aussi par adresse IP (`https://IP`, Grafana `https://IP:3000`) ; `off` : par le nom seulement |
+| `--grafana-host NOM` | `grafana.<nom>` | production : nom HTTPS de Grafana |
+| `--tls-cert F --tls-key F` | — | production : certificat réel (chaîne complète PEM) au lieu de l'auto-signé |
+| `--no-https` | — | mode **local** : HTTP direct (port `--api-port`), sans Traefik |
 | `--replicas N` | `2` | Swarm : réplicas de l'API (1 à 8), chacun avec `--api-workers` processus ; en local (port en mode host), **au plus un par nœud `mam.app`** : `scripts/swarm.sh deploy local` ramène la valeur au nombre de ces nœuds |
 | `--worker-replicas N` | `1` | Swarm : réplicas de l'indexer et du transcoder (1 à 4) ; la limite des conteneurs FFmpeg reste globale |
 | `--ingest-bind ADRESSE` | `127.0.0.1` | écoute SRT (`INGEST_BIND`) ; `0.0.0.0` pour recevoir du réseau |
@@ -825,6 +833,10 @@ Tester régulièrement une restauration dans une base jetable (`docker run --rm 
     masqués et confirmés ; sans terminal : `--yes --grafana-password-file FICHIER`). Grafana n'applique le compte de
     `.env` / `secrets/` qu'à sa première initialisation : le script change ensuite les identifiants par l'API de
     Grafana, avec les anciens, puis vérifie la connexion ; en cas d'échec, les anciens sont conservés.
+  - **Tableau de bord Traefik** (production) : `scripts/install.sh --reset-traefik-credentials` (nom et mot de passe
+    saisis, masqués et confirmés ; sans terminal : `--yes --traefik-user NOM --traefik-password-file FICHIER`), ou
+    `scripts/swarm.sh dashboard-password [--user NOM] [--password-file FICHIER]` puis `scripts/swarm.sh deploy prod`.
+    Mot de passe dans `secrets/traefik_dashboard_password` (0600) ; Traefik ne reçoit que son empreinte.
     Mot de passe perdu (anciens identifiants inconnus) : écrire le nouveau dans `secrets/grafana_admin_password`
     puis `docker compose exec -T grafana grafana cli admin reset-admin-password --password-from-stdin
     < secrets/grafana_admin_password`.
@@ -881,7 +893,7 @@ Diagnostic général :
 | Installer Docker Engine et Compose (≥ 26 / ≥ 2.24.4) | dépend de la distribution ; modification système |
 | Modules noyau `cifs` / `nfs`, propagation shared | modification système (souvent déjà en place) |
 | Pare-feu : port TCP de l'interface, plage UDP SRT éventuelle | décision d'exploitation ; jamais modifié par le script |
-| TLS / exposition Internet | non fourni sous Compose (Traefik : voir Swarm) ; ne pas exposer les ports HTTP en clair |
+| TLS / exposition Internet | non fourni sous Compose ; Swarm en production (`--https`, ou réponse « 2 » à la première question) : Traefik, certificat auto-signé automatique ou fourni ; ne pas exposer les ports HTTP en clair |
 | Compte administrateur initial | page `#/setup` dans le navigateur ; aucun compte par défaut |
 | Stockages SMB/NFS, utilisation `ply`, surveillance | menu Stockage (les identifiants ne vont dans aucun fichier) |
 | Exports NFS / droits SMB pour l'UID 10001 | côté serveur de fichiers |

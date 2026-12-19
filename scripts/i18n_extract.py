@@ -6,8 +6,12 @@ Un lexer JS minimal relève les littéraux affichables des vues (chaînes, gabar
   python scripts/i18n_extract.py --missing          textes absents du catalogue (TSV : type, texte) ; code 1 s'il en manque
   python scripts/i18n_extract.py --add FICHIER.tsv  ajoute au catalogue des lignes « type<TAB>français<TAB>anglais »
                                                     (type : str, tpl ou ignore)
+
+Les messages du serveur affichés par l'interface (erreurs de l'API, états, raisons d'échec, résultats de test) sont
+relevés de même dans le code Python de mam/ : littéraux et f-strings ({x} → {0}, {1}…), hors docstrings, logs,
+descriptions OpenAPI, métriques et ligne de commande (voir extract_server).
 """
-import re, sys, json, pathlib
+import ast, re, sys, json, pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 JS = ROOT / 'mam/ui/static/js'
@@ -175,6 +179,64 @@ def extract(root=JS):
     return res
 
 
+# Code Python dont les textes ne sont jamais affichés par l'interface : aide des métriques Prometheus, ligne de
+# commande, documentation OpenAPI, réglages de la supervision.
+SERVER_SKIP_FILES = {'metrics.py', 'mxl_metrics.py', 'catalog_metrics.py', 'cli.py', 'observability_setup.py', 'openapi.py',
+                     'reindex.py'}
+LOG_METHODS = {'debug', 'info', 'warning', 'error', 'exception', 'critical', 'add_argument'}
+DOC_CALLS = {'Field', 'Query', 'Path', 'Body', 'Form', 'File', 'Header', 'print', 'APIRouter'}
+DOC_KWARGS = {'description', 'summary', 'title', 'help', 'tags', 'responses'}
+SERVER_WORD = re.compile(r"\b(le|la|les|des|du|de|sur|et|par|pour|dans|avec|sans|une|aucun|aucune|est|pas|ne|non|au|aux|"
+                         r"introuvable|indisponible|invalide|requis|obligatoire|actif|libre|injoignable)\b")
+
+
+def _server_texts(tree):
+    """(texte, ligne) des littéraux affichables d'un module : f-strings rendues en gabarits {0}, {1}…"""
+    hidden = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.body \
+                and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant):
+            hidden.add(id(n.body[0].value))
+        if isinstance(n, ast.Call):
+            func = n.func.body if isinstance(n.func, ast.IfExp) else n.func   # (log.info if ok else log.warning)(…)
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, 'id', '')
+            if name in LOG_METHODS and isinstance(func, ast.Attribute) or name in DOC_CALLS:
+                hidden.update(id(a) for a in ast.walk(n))
+            else:
+                for kw in n.keywords:
+                    if kw.arg in DOC_KWARGS:
+                        hidden.update(id(a) for a in ast.walk(kw.value))
+    for n in ast.walk(tree):
+        if id(n) in hidden:
+            continue
+        if isinstance(n, ast.JoinedStr):
+            txt, k = '', 0
+            for v in n.values:
+                hidden.add(id(v))
+                if isinstance(v, ast.Constant):
+                    txt += str(v.value)
+                else:
+                    txt += '{%d}' % k; k += 1
+            yield txt.strip(), n.lineno, 'tpl' if k else 'str'
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+            yield n.value.strip(), n.lineno, 'str'
+
+
+def extract_server(root=ROOT / 'mam'):
+    """{texte du serveur: ('str' | 'tpl', 'fichier:ligne')} pour les messages français susceptibles d'être affichés."""
+    res = {}
+    for f in sorted(root.rglob('*.py')):
+        if f.name in SERVER_SKIP_FILES:
+            continue
+        for txt, line, kind in _server_texts(ast.parse(f.read_text())):
+            if len(txt) < 3 or '\n' in txt or not re.search(r"[A-Za-zÀ-ÿ]{3}", txt):
+                continue
+            if not (ACCENT.search(txt) or ' ' in txt and SERVER_WORD.search(txt)):
+                continue
+            res.setdefault(txt, (kind, f"{f.relative_to(ROOT)}:{line}"))
+    return res
+
+
 SECTIONS = ('EN', 'EN_PATTERNS', 'EN_IGNORE')
 
 
@@ -199,12 +261,28 @@ def missing():
     return {k: v for k, v in extract().items() if k not in known}
 
 
+def _source_forms(text):
+    """Formes sous lesquelles l'interface peut recevoir un message du serveur : tel quel, ou capitalisé avec un point
+    final (messageFromBody de api.js). i18n.js essaie aussi la forme d'origine : une seule entrée au catalogue suffit."""
+    return {text, text[:1].upper() + text[1:], text[:1].upper() + text[1:] + '.', text + '.'}
+
+
+def missing_server():
+    """Messages du serveur absents du catalogue : {texte: (type, fichier:ligne)}."""
+    _, cat = load_catalog()
+    known = set(cat['EN']) | set(cat['EN_PATTERNS']) | set(cat['EN_IGNORE'])
+    return {k: v for k, v in extract_server().items() if not (_source_forms(k) & known)}
+
+
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--missing']:
         todo = missing()
         for k, v in sorted(todo.items()):
             print(f"{v}\t{k}")
-        sys.exit(1 if todo else 0)
+        server = missing_server()
+        for k, (v, where) in sorted(server.items(), key=lambda x: x[1][1]):
+            print(f"{v}\t{k}\t# {where}")
+        sys.exit(1 if todo or server else 0)
     if sys.argv[1:2] == ['--add']:
         header, cat = load_catalog()
         for line in open(sys.argv[2], encoding='utf-8'):

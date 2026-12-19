@@ -28,6 +28,8 @@ def env(tmp_path):
         p.chmod(p.stat().st_mode | stat.S_IEXEC)
     e = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}")
     e.pop("MAM_HTTP_PORT", None)
+    e["MAM_CLUSTER_SETTINGS"] = str(tmp_path / "absent.env")   # réglages du poste ignorés
+    e["MAM_PRODUCTION_ENV"] = str(tmp_path / "absent-prod.env")
     e.pop("GRAFANA_PORT", None)
     return e, log
 
@@ -122,3 +124,27 @@ def test_invalid_input_refused(env, args, msg):
     r = run(env, *args, "--dry-run")
     assert r.returncode != 0
     assert msg in r.stderr
+
+
+def test_https_opens_80_and_443_on_manager_only(env, tmp_path):
+    base = ("--manager", M, "--worker", W1, "--lan", "10.0.0.0/24", "--dry-run")
+    rules = allowed(run(env, *base, "--node", M, "--https").stdout)
+    assert rule("10.0.0.0/24", 80, "tcp", "traefik-http") in rules and rule("10.0.0.0/24", 443, "tcp", "traefik-https") in rules
+    assert not any("mam-interface" in r or "grafana" in r for r in rules)
+    rules = allowed(run(env, *base, "--node", W1, "--https").stdout)
+    assert not any("traefik" in r or "mam-interface" in r for r in rules)
+    # Choix de production mémorisé par scripts/install.sh --https : appliqué sans option, --no-https l'emporte.
+    settings = tmp_path / "local.override.env"
+    settings.write_text("MAM_INSTALL_DEPLOY=prod\n")
+    e = (dict(env[0], MAM_CLUSTER_SETTINGS=str(settings)), env[1])
+    assert rule("10.0.0.0/24", 443, "tcp", "traefik-https") in allowed(run(e, *base, "--node", M).stdout)
+    assert rule("10.0.0.0/24", 8000, "tcp", "mam-interface") in allowed(run(e, *base, "--node", M, "--no-https").stdout)
+
+
+def test_https_with_ip_access_opens_grafana_port(env, tmp_path):
+    prod = tmp_path / "production.env"
+    prod.write_text("MAM_HOST=mam.lan\nMAM_HOST_IPS=10.0.0.7\n")
+    e = (dict(env[0], MAM_PRODUCTION_ENV=str(prod)), env[1])
+    rules = allowed(run(e, "--manager", M, "--worker", W1, "--lan", "10.0.0.0/24", "--node", M, "--https", "--dry-run").stdout)
+    assert rule("10.0.0.0/24", 3000, "tcp", "traefik-grafana-ip") in rules
+    assert rule("10.0.0.0/24", 8443, "tcp", "traefik-dashboard-ip") in rules

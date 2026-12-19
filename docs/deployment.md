@@ -15,7 +15,7 @@ d'exploitation `scripts/swarm.sh`.
 | **Déploiement réel sur un Swarm à trois nœuds** (manager + 2 workers) | **testé sur un cluster de test** (3 nœuds Docker 29 « Docker-in-Docker » sur une même machine, pas sur le serveur de production) | `scripts/install.sh --worker root@W1 --worker root@W2 --no-build`, **logs et supervision compris**, de bout en bout : placement constaté (API, indexer, données sur le manager ; lanceur sur chaque worker ; transcoder + ingest sur le worker 1 ; transcoder-extra sur le worker 2), `verify` vert. **Transcodages parallèles** : 12 vidéos de 60 s déposées sur NFS → 36 jobs (vignette, proxy, pivot) tous `ready`, jusqu'à 4 conteneurs FFmpeg sur **chaque** worker en même temps, **8 au total au maximum**, aucun sur le manager, aucun conteneur restant à la fin. **SMB et NFS** (serveurs de test) ajoutés une fois par l'API : montés `rw` sur les 3 nœuds. **Ingest SRT** reçu sur l'IP du worker 1 (flux chiffré de 45 s) : enregistré, proxy en direct publié (23 segments) puis réutilisé comme proxy final sans réencodage, média indexé ; une source écrivant sur NFS dépose le fichier sur le partage et le scan suivant ne crée pas de doublon. **Logs** : Loki reçoit les 3 nœuds (étiquette `node`), y compris les conteneurs FFmpeg ; **supervision** : sources Grafana Prometheus, Loki et Jaeger OK (Alertmanager : service actif, mais Grafana répond « Plugin unavailable » à son test d’état), 10 tableaux de bord, toutes les cibles Prometheus `up`. Corrigé grâce à cet essai : métriques de `transcoder-extra` non collectées. Essai précédent à 2 nœuds : mot de passe Elasticsearch, tmpfs, dossier des montages, alias réseau des services de montage, scans arrêtés si PostgreSQL démarre après l'indexer. **Non testés** : deux machines physiques distinctes (pare-feu, latence), 3 ou 4 workers, coupure d'un worker pendant un transcodage |
 | Configurations Prometheus / Loki / Alloy / Grafana | testées | `tests/test_monitoring.py`, `tests/test_logs_stack.py` ; tableaux de bord et alertes communs à Compose (déjà en production) |
 | Lecture des secrets par fichier (`*_FILE`) | testée | `tests/test_secretfiles.py` |
-| HTTPS (Traefik, `stack.prod.yml`) | rendu validé ; certificat réel non testé | dépend de votre DNS et de votre certificat |
+| HTTPS (Traefik, `stack.prod.yml`) | rendu validé ; certificat auto-signé (création, renouvellement) testé hors Swarm (`tests/test_swarm_tls.py`) ; certificat réel non testé | dépend de votre DNS et de votre certificat |
 | Plus de trois nœuds, registre d'images | **non testé** | procédure standard Docker, chapitre 4 ; le script accepte 4 workers |
 | Annuaire AD/LDAP (secret `mam_secret_key`) | rendu validé ; synchronisation testée hors Swarm | OpenLDAP réel en LDAPS/StartTLS (`tests/test_ldap_real.py`, e2e) ; sous Swarm, seule la lecture du secret par fichier est testée |
 | Ingest MXL (`stack.mxl.yml`) | rendu validé par Docker ; installation testée avec faux Docker (nœud unique et worker d'ingest, `tests/test_install_script.py`) ; catalogue publié par l'ingest et lu par l'api testé (`tests/test_mxl_catalog.py`) ; **réception d'un flux MXL réel sous Swarm non testée** | ingest MXL sur le nœud de l'ingest (premier worker ou nœud unique) ; voir chapitre 10 |
@@ -68,7 +68,7 @@ flux, et peuvent être saturés sans effet sur l'interface. Plusieurs workers : 
 | prometheus, alertmanager, grafana | officielles | `mam.data` | locaux | Grafana : local `:3000` en mode host (nœud data) ; prod Traefik | 1 |
 | jaeger, exporters | officielles | libre | — | aucune | 1 |
 | cadvisor, node-exporter | officielles | global | lecture seule de l'hôte | aucune | global |
-| traefik (prod) | `traefik:v3.5.4` | manager | socket (ro) | 80/443, mode host | 1 |
+| traefik (prod) | `traefik:v3.8.3` | manager | socket (ro) | 80/443, mode host | 1 |
 
 **Découverte de services** : DNS de Swarm sur l'overlay `mam-backend` (`postgres`, `minio`, `ffmpeg-launcher`…, VIP
 par service) ; Prometheus découvre chaque réplica par `tasks.mam_<service>`. **Swarm ignore `build`, `depends_on`
@@ -84,6 +84,7 @@ deploy/swarm/
   stack.monitoring.yml         Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter (global), exporters
   stack.local*.yml             ports publiés directement (8000, 3000), sans TLS
   stack.prod*.yml              Traefik (80 → 443), overlay chiffré, hôtes MAM_HOST / GRAFANA_HOST
+  stack.prod.ip.yml            accès par adresse IP (si MAM_HOST_IPS) : Grafana https://IP:3000, Traefik https://IP:8443
   stack.mxl.yml                ingest MXL (si MXL_DOMAIN) : image media-mxl, domaine du nœud de l'ingest sur /mxl ; api : catalogue
   node/storage-mounter.yml     montage SMB/NFS (Compose, un par nœud : CAP_SYS_ADMIN refusé aux services Swarm)
   mam.env.example, local.env, production.env.example
@@ -354,8 +355,49 @@ dans `secrets/grafana_admin_password`, lisible avec `sudo cat`), étiquettes (n�
 cluster dans `deploy/swarm/local.override.env`,
 `build`, `secrets` (repris du `.env` d'une installation Compose existante), `deploy local`, `mounter`, `setup`,
 `verify` ; avec `--worker USER@HÔTE`, en plus : cluster, rattachement du worker, copie des images, montage sur le
-worker (« Manager et workers » ci-dessus). Le script le propose aussi de lui-même quand il détecte un cluster Swarm. Production (HTTPS) : étapes
-manuelles ci-dessous.
+worker (« Manager et workers » ci-dessus). Le script le propose aussi de lui-même quand il détecte un cluster Swarm.
+
+**Mode local ou production : première question du script.** Lancé dans un terminal (sans `--yes`), `scripts/install.sh`
+demande d'abord le mode : **1) local**, HTTP direct (`http://IP:8000`, Grafana `http://IP:3000` ; Compose ou Swarm) ;
+**2) production**, HTTPS par Traefik (Docker Swarm). En production, il demande ensuite le **nom DNS** de Theia (ex.
+`theia.av` ; Grafana : `grafana.<nom>`) puis s'il faut **garder l'accès par adresse IP** (oui par défaut : `https://IP`
+pour Theia, `https://IP:3000` pour Grafana, adresse ajoutée au certificat). Défauts : choix de l'exécution précédente.
+Sans cluster ni `--worker`, la production propose de créer un Swarm à un nœud sur ce serveur. Équivalents sans question
+(`--yes`, automatisation) : `--https NOM`, `--https-ip IP[,IP]|auto|off` (défaut `auto` : adresse du manager dans le
+cluster), `--no-https`.
+
+**Tableau de bord de Traefik** (production) : `https://traefik.<MAM_HOST>` (`TRAEFIK_HOST` pour un autre nom), et
+`https://IP:8443` avec l'accès par adresse IP ; lien dans Paramètres → Outils (consultée par adresse IP, l'interface
+garde l'IP pour Grafana et Traefik). Lecture seule (routes, services, certificats), jamais en mode « insecure »,
+derrière un mot de passe : utilisateur et mot de passe demandés par `scripts/install.sh` en production, comme pour
+Grafana (`--traefik-user`, `--traefik-password-file`, `--reset-traefik-credentials` ; sinon `admin` et mot de passe
+aléatoire), mot de passe dans `secrets/traefik_dashboard_password` (0600 ; secret Swarm `mam_traefik_users` :
+empreinte seulement ; nom mémorisé dans `prod.override.env`). Changer : `scripts/swarm.sh dashboard-password
+[--user NOM] [--password-file FICHIER]` (sans fichier : aléatoire), puis `deploy prod`. Supervision : tableau de bord
+Grafana « Theia — Traefik » (métriques de Traefik lues par Prometheus sur le réseau interne, jamais publiées).
+
+**Durée du certificat auto-signé** : 10 ans (`MAM_TLS_DAYS`, 3650 jours par défaut), jamais au-delà de l'autorité
+locale (créée pour 20 ans ; recréée quand il lui reste moins d'un an, à réimporter alors sur les postes). Appareils
+Apple (Safari, macOS, iOS) : 825 jours au plus, sinon refusé : `MAM_TLS_DAYS=825` dans `production.env`, puis
+`scripts/swarm.sh tls --self-signed` et `deploy prod`. Certificat expiré : mêmes deux commandes.
+
+**Production (HTTPS par Traefik) en une commande** : `scripts/install.sh --https theia.av [--worker USER@HÔTE] --yes`.
+En plus de ce qui précède : `deploy/swarm/production.env` créé ou mis à jour (`MAM_HOST`, `MAM_HOST_IPS`,
+`GRAFANA_HOST` = `grafana.<nom>` sauf `--grafana-host`, `GRAFANA_PUBLIC_URL`), ports 80/443 (et 3000 avec l'accès par
+IP) du manager contrôlés, pile `deploy prod`, vérification en HTTPS par le nom et par chaque adresse IP (redirection
+HTTP comprise). Certificat : `--tls-cert fullchain.pem --tls-key privkey.pem`, sinon
+**certificat auto-signé** par une autorité locale (`secrets/tls/ca.pem`, à importer dans les navigateurs des postes),
+créé au premier `deploy prod` et **renouvelé automatiquement** à chaque `deploy prod` s'il expire sous 30 jours ou ne
+couvre plus `MAM_HOST` / `GRAFANA_HOST` / `MAM_HOST_IPS` (nouveau secret horodaté retenu dans `prod.override.env`,
+ancien retiré). Un
+certificat fourni n'est jamais remplacé : avertissement seulement. Choix mémorisé (`MAM_INSTALL_DEPLOY=prod`) ;
+`--no-https` revient au HTTP direct. Restent à faire : DNS (ou `/etc/hosts` des postes) vers le manager, pare-feu
+(`scripts/firewall.sh` ouvre alors 80/443 sur le manager au lieu de 8000/3000, et 3000/8443 avec l'accès par IP ; sous
+firewalld : `firewall-cmd --permanent --add-service=http --add-service=https [--add-port=3000/tcp --add-port=8443/tcp]`). Réglages du cluster
+(`local.override.env`) communs aux deux environnements ; `deploy prod` contrôle aussi un réseau `mam-backend` créé
+par un déploiement local (sous-réseau réel retenu pour `X-Forwarded-For`, avertissement s'il n'est pas chiffré).
+
+Étapes manuelles équivalentes :
 
 ```bash
 cp deploy/swarm/mam.env.example deploy/swarm/mam.env           # réglages non secrets de l'application
@@ -364,7 +406,8 @@ scripts/swarm.sh build                                          # images mam-run
 sudo -E scripts/swarm.sh secrets                                # secrets aléatoires (et /etc/mam/secrets pour storage-mounter ;
                                                                 # fichiers manquants recopiés des secrets Swarm si la pile tourne)
 scripts/swarm.sh join mam@192.168.1.83                          # avec workers seulement : chacun (puis label manager data app)
-scripts/swarm.sh tls fullchain.pem privkey.pem                  # prod seulement : certificat HTTPS
+scripts/swarm.sh tls fullchain.pem privkey.pem                  # prod seulement : certificat HTTPS (facultatif :
+                                                                # sans lui, deploy prod crée un certificat auto-signé)
 scripts/swarm.sh deploy local                                   # ou : deploy prod   (options --no-logs, --no-monitoring)
 sudo -E scripts/swarm.sh mounter                                # sur le manager : montage SMB/NFS (principal)
 sudo -E scripts/swarm.sh worker-mounter mam@192.168.1.83        # avec workers : montage SMB/NFS sur chacun
@@ -378,9 +421,10 @@ administrateur** (page de configuration initiale, ouverte tant qu'aucun administ
 
 | | Local (`stack.local*.yml`) | Production (`stack.prod*.yml`) |
 |---|---|---|
-| Theia | `http://IP:8000` (nœud(s) `mam.app` ; mode host) | `https://MAM_HOST` |
-| Grafana (compte `GRAFANA_ADMIN_USER`, défaut `admin` ; secret `mam_grafana_admin_password`) | `http://IP_DU_NŒUD_DATA:3000` (mode host : port ouvert sur ce nœud seulement) | `https://GRAFANA_HOST` |
+| Theia | `http://IP:8000` (nœud(s) `mam.app` ; mode host) | `https://MAM_HOST` ; aussi `https://IP_MANAGER` si accès par IP (`MAM_HOST_IPS`) |
+| Grafana (compte `GRAFANA_ADMIN_USER`, défaut `admin` ; secret `mam_grafana_admin_password`) | `http://IP_DU_NŒUD_DATA:3000` (mode host : port ouvert sur ce nœud seulement) | `https://GRAFANA_HOST` ; aussi `https://IP_MANAGER:3000` si accès par IP |
 | Logs (Grafana, tableau de bord « Theia — Logs ») | `http://IP_DU_NŒUD_DATA:3000/d/mam-logs` | `https://GRAFANA_HOST/d/mam-logs` |
+| Tableau de bord Traefik (`admin`, `secrets/traefik_dashboard_password`) | — | `https://traefik.MAM_HOST` ; aussi `https://IP_MANAGER:8443` si accès par IP |
 | Ingest SRT | `srt://IP_NŒUD_INGEST:9000…9003` (UDP, mode host ; le premier worker) | idem |
 
 Aucun tunnel ni port-forward. L'ouverture de ces ports au réseau, et a fortiori à Internet, est une décision
@@ -475,8 +519,9 @@ que PostgreSQL ne connaît pas (son mot de passe est celui de la création de `m
 Pour un mot de passe de base (PostgreSQL, Elasticsearch, MinIO), changer **d'abord** le mot de passe dans le
 service (`ALTER ROLE mam PASSWORD …`, API de sécurité Elasticsearch, `mc admin`), puis faire tourner le secret
 (et `mam_database_url`, et `/etc/mam/secrets/database_url` du manager, puis `scripts/swarm.sh worker-mounter` pour
-le recopier sur le worker). Certificat TLS : `scripts/swarm.sh tls
-cert key _2026`, puis `MAM_SECRET_TLS_CERT=mam_tls_cert_2026`, `MAM_SECRET_TLS_KEY=mam_tls_key_2026`, `deploy`.
+le recopier sur le worker). Certificat TLS : `scripts/swarm.sh tls cert key` (nouveau secret horodaté, nom retenu
+dans `deploy/swarm/prod.override.env`), puis `deploy prod` ; auto-signé : renouvelé par `deploy prod`, ou à la demande
+`scripts/swarm.sh tls --self-signed`.
 
 `mam_secret_key` : après une rotation (`MAM_SECRET_SECRET_KEY=mam_secret_key_v2`, `deploy`), le mot de passe du
 compte de service AD/LDAP chiffré avec l'ancienne clé devient illisible ; l'écran Annuaire AD/LDAP le signale :
@@ -553,7 +598,8 @@ Tester la restauration régulièrement dans une base jetable (`docker run --rm p
   volumineux). L'API ne croit `X-Forwarded-For` que s'il vient de `FORWARDED_ALLOW_IPS` : personne par défaut, le
   sous-réseau du réseau `mam-backend` en production (`MAM_BACKEND_SUBNET`, 10.231.0.0/16 par défaut, fixé à la
   création du réseau). Jamais `*` : tout client choisirait son adresse (limite de connexion par IP contournée, IP du
-  journal d'audit falsifiée). Let's Encrypt n'est pas configuré : certificat fourni (`scripts/swarm.sh tls`).
+  journal d'audit falsifiée). Let's Encrypt n'est pas configuré : certificat fourni (`scripts/swarm.sh tls`), sinon
+  auto-signé par une autorité locale (`secrets/tls/ca.pem`), créé et renouvelé par `deploy prod`.
 
 ## 11. Montée en charge
 

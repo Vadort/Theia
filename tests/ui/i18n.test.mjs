@@ -61,3 +61,22 @@ test('texte composé « a · b » : segments traduits un à un, segments inconnu
   assert.equal(translate('lecture seule · vérifiés le 09/12/2026, 18:52', 'en'), 'read only · checked on 09/12/2026, 18:52');
   assert.equal(translate('Réunion · Plateau', 'en'), 'Réunion · Plateau');
 });
+
+test('message du serveur connu sous sa seule forme d’origine : traduit aussi capitalisé avec point final', () => {
+  assert.equal(en('un groupe porte déjà ce nom'), 'a group already has this name');
+  assert.equal(en('Un groupe porte déjà ce nom.'), 'A group already has this name.');
+  assert.equal(en('Ffprobe a dépassé 30 s.'), 'Ffprobe exceeded 30 s.');
+  assert.equal(en('MXL non configuré sur ce serveur (MXL_DOMAINS vide).'), 'MXL not configured on this server (MXL_DOMAINS empty).');
+  assert.equal(en('Plateau A.'), 'Plateau A.');                       // inconnu : inchangé
+});
+
+test('messages composés du serveur : valeurs insérées traduites', () => {
+  assert.equal(en('lecture seule constatée sur le nœud media-1'), 'read-only observed on node media-1');
+  assert.equal(en('domaine MXL actif, vidéo 5fbec3b1, sans audio'), 'active MXL domain, video 5fbec3b1, no audio');
+  assert.equal(en('2 sous-dossier(s) et 3 média(s)'), '2 subfolder(s) and 3 media');
+});
+
+test('erreurs de validation listées « champ : message ; … » : messages traduits, champs conservés', () => {
+  assert.equal(en('Valeurs invalides — host : nom d\'hôte ou adresse IP invalide ; port : port entre 1 et 65535 (636 pour LDAPS, 389 pour StartTLS).'),
+    'Invalid values — host: invalid host name or IP address; port: port between 1 and 65535 (636 for LDAPS, 389 for StartTLS).');
+});

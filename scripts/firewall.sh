@@ -2,16 +2,23 @@
 # Ouverture du pare-feu (ufw) d'un nœud du Swarm Theia. Procédure : docs/deployment.md, « Pare-feu avec ufw ».
 #
 #   scripts/firewall.sh                    demande l'IP du manager et des workers, puis le sous-réseau des utilisateurs
-#   scripts/firewall.sh --manager IP --worker IP [--worker IP…] [--lan CIDR] [--node IP] [--dry-run] [--yes]
+#   scripts/firewall.sh --manager IP --worker IP [--worker IP…] [--lan CIDR] [--node IP] [--https] [--dry-run] [--yes]
 #
 # À lancer sur CHAQUE nœud. Le rôle du nœud (manager, premier worker, worker) est déduit de ses adresses IP
 # (ou de --node). Les ports du Swarm (2377/tcp, 7946/tcp+udp, 4789/udp) ne sont ouverts qu'aux autres nœuds ;
 # SSH (22/tcp) sur les workers depuis le manager seulement ; interface (MAM_HTTP_PORT, 8000) et Grafana
 # (GRAFANA_PORT, 3000) depuis le sous-réseau des utilisateurs ; SRT (9000-9003/udp) sur le premier worker.
+# --https (production, Traefik ; automatique si scripts/install.sh --https a été choisi) : 80/tcp et 443/tcp sur le
+# manager seulement, à la place de l'interface et de Grafana (plus 3000 et 8443/tcp si accès par IP : MAM_HOST_IPS).
 # N'active jamais ufw et ne retire aucune règle. Retour arrière : sudo ufw status numbered ; sudo ufw delete N.
 set -euo pipefail
 
-MANAGER="" LAN="" NODE="" DRY=0 YES=0
+MANAGER="" LAN="" NODE="" DRY=0 YES=0 HTTPS=0
+# Production choisie à l'installation (réglages du cluster) : HTTPS par Traefik.
+grep -qs '^MAM_INSTALL_DEPLOY=prod$' "${MAM_CLUSTER_SETTINGS:-$(dirname "$0")/../deploy/swarm/local.override.env}" && HTTPS=1
+# Accès par adresse IP en production (MAM_HOST_IPS) : Grafana sur https://IP:3000 par Traefik.
+HTTPS_IP=0
+grep -qsE '^MAM_HOST_IPS=.+' "${MAM_PRODUCTION_ENV:-$(dirname "$0")/../deploy/swarm/production.env}" && HTTPS_IP=1
 WORKERS=()
 HTTP_PORT=${MAM_HTTP_PORT:-8000}
 GRAFANA_PORT=${GRAFANA_PORT:-3000}
@@ -34,9 +41,11 @@ while [ $# -gt 0 ]; do
     --worker) WORKERS+=("${2:-}"); shift 2 ;;
     --lan) LAN=${2:-}; shift 2 ;;
     --node) NODE=${2:-}; shift 2 ;;
+    --https) HTTPS=1; shift ;;
+    --no-https) HTTPS=0; shift ;;
     --dry-run) DRY=1; shift ;;
     --yes|-y) YES=1; shift ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "option inconnue : $1 (voir --help)" ;;
   esac
 done
@@ -95,7 +104,12 @@ for peer in "${ALL[@]}"; do
           "$peer 4789 udp swarm-overlay")
 done
 [ "$NODE" != "$MANAGER" ] && RULES+=("$MANAGER 22 tcp ssh-depuis-manager")
-RULES+=("$LAN $HTTP_PORT tcp mam-interface" "$LAN $GRAFANA_PORT tcp grafana")
+if [ $HTTPS -eq 1 ]; then
+  [ "$NODE" != "$MANAGER" ] || RULES+=("$LAN 80 tcp traefik-http" "$LAN 443 tcp traefik-https")
+  [ "$NODE" != "$MANAGER" ] || [ $HTTPS_IP -eq 0 ] || RULES+=("$LAN 3000 tcp traefik-grafana-ip" "$LAN 8443 tcp traefik-dashboard-ip")
+else
+  RULES+=("$LAN $HTTP_PORT tcp mam-interface" "$LAN $GRAFANA_PORT tcp grafana")
+fi
 [ "$NODE" = "${WORKERS[0]}" ] && RULES+=("$LAN 9000:9003 udp srt-ingest")
 
 echo

@@ -77,7 +77,9 @@ def test_static_files_are_packaged():
 
 @pytest.mark.skipif(not shutil.which("node"), reason="node absent")
 def test_javascript_unit_tests():
-    proc = subprocess.run(["node", "--test", str(ROOT / "tests" / "ui")], capture_output=True, text=True, timeout=120)
+    # Fichiers listés : les versions récentes de Node refusent un dossier en argument de --test.
+    files = sorted(str(p) for p in (ROOT / "tests" / "ui").glob("*.test.mjs"))
+    proc = subprocess.run(["node", "--test", *files], capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-2000:]
 
 

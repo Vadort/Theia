@@ -135,7 +135,7 @@ revente sous forme de service hébergé.
 | Exporter Redis | `oliver006/redis_exporter` | MIT | métriques |
 | cAdvisor | `ghcr.io/google/cadvisor` | Apache-2.0 | métriques des conteneurs |
 | Jaeger | `jaegertracing/jaeger:2.23.0` | Apache-2.0 | traces |
-| Traefik (Swarm, production) | `traefik:v3.5.4` | MIT | routage HTTPS |
+| Traefik (Swarm, production) | `traefik:v3.8.3` | MIT | routage HTTPS |
 | Générateur de test MXL (démo seulement) | `ghcr.io/cbcrc/test-generator` | voir [le dépôt d'origine](https://github.com/cbcrc/mxl-hands-on) | `docker-compose.mxl-demo.yml` |
 
 **À retenir pour un usage commercial** :

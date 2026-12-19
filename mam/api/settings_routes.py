@@ -173,6 +173,8 @@ class ToolOut(BaseModel):
     url: str | None = Field(None, description="adresse publique de l'outil ; absente : port sur l'hôte de l'interface, "
                                               "ou chemin de l'API elle-même")
     port: int | None = Field(None, description="port publié sur l'hôte de l'interface (si l'adresse n'est pas connue)")
+    ip_port: int | None = Field(None, description="interface consultée par adresse IP : port de l'outil sur cette adresse "
+                                                  "(prioritaire sur l'adresse publique, qui demande le nom DNS)")
     path: str = Field("/", description="page d'accueil de l'outil")
     links: list[ToolLink] = []
 
@@ -185,19 +187,41 @@ GRAFANA_LINKS = [ToolLink(label="Vue d’ensemble", path="/d/mam-overview"), Too
                  ToolLink(label="Traces", path="/d/mam-traces"), ToolLink(label="Alertes", path="/alerting/list")]
 
 
+TRAEFIK_LINKS = [ToolLink(label="Routeurs", path="/dashboard/#/http/routers"),
+                 ToolLink(label="Services", path="/dashboard/#/http/services")]
+
+
+def _public(url: str) -> bool:
+    """Adresse publique utilisable : http(s), jamais localhost (inaccessible depuis le poste)."""
+    return bool(url) and urlparse(url).scheme in ("http", "https") \
+        and urlparse(url).hostname not in (None, "localhost", "127.0.0.1", "::1")
+
+
+def _port(value: str) -> int | None:
+    return int(value) if value.isdigit() and 0 < int(value) < 65536 else None
+
+
 def tools_for(settings) -> list[ToolOut]:
-    """Outils tiers réellement installés : Grafana si la supervision l'a déclaré (adresse publique ou port), Swagger
-    si la documentation de l'API est activée. Aucune adresse inventée : sans réglage, l'outil n'est pas listé."""
+    """Outils tiers réellement installés : Grafana si la supervision l'a déclaré (adresse publique ou port), tableau de
+    bord de Traefik en production, Swagger si la documentation de l'API est activée. Aucune adresse inventée : sans
+    réglage, l'outil n'est pas listé."""
     tools: list[ToolOut] = []
     url = settings.grafana_public_url.rstrip("/")
-    public = bool(url) and urlparse(url).scheme in ("http", "https") \
-        and urlparse(url).hostname not in (None, "localhost", "127.0.0.1", "::1")
-    port = int(settings.grafana_port) if settings.grafana_port.isdigit() and 0 < int(settings.grafana_port) < 65536 else None
+    public = _public(url)
+    port = _port(settings.grafana_port)
     if public or port:
         tools.append(ToolOut(id="grafana", label="Grafana",
                              description="Supervision : métriques (Prometheus), logs (Loki), traces (Jaeger) et alertes. "
                                          "Identifiant propre à Grafana.",
-                             url=url if public else None, port=None if public else port, links=GRAFANA_LINKS))
+                             url=url if public else None, port=None if public else port,
+                             ip_port=_port(getattr(settings, "grafana_ip_port", "")), links=GRAFANA_LINKS))
+    turl = getattr(settings, "traefik_public_url", "").rstrip("/")
+    if _public(turl):
+        tools.append(ToolOut(id="traefik", label="Traefik",
+                             description="Proxy HTTPS : routes, services et certificats (lecture seule). Identifiant propre "
+                                         "au tableau de bord (secrets/traefik_dashboard_password sur le manager).",
+                             url=turl, ip_port=_port(getattr(settings, "traefik_ip_port", "")), path="/dashboard/",
+                             links=TRAEFIK_LINKS))
     if settings.api_docs_enabled:
         tools.append(ToolOut(id="api-docs", label="Documentation de l’API",
                              description="Swagger UI : routes de l’API Theia, essais avec votre session.", path="/docs"))

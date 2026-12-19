@@ -21,3 +21,11 @@ test('adresse publique prioritaire (barre finale retirée)', () => {
 test('outil servi par l’API elle-même : chemin relatif', () => {
   assert.equal(toolHref({ url: null, port: null, path: '/docs' }, loc), '/docs');
 });
+
+test('interface consultée par adresse IP : outil sur son port de cette adresse (production)', () => {
+  const traefik = { url: 'https://traefik.theia.av', port: null, ip_port: 8443, path: '/dashboard/' };
+  assert.equal(toolHref(traefik, { protocol: 'https:', hostname: '10.0.0.7' }), 'https://10.0.0.7:8443/dashboard/');
+  assert.equal(toolHref(traefik, { protocol: 'https:', hostname: 'theia.av' }), 'https://traefik.theia.av/dashboard/');
+  assert.equal(toolHref(traefik, { protocol: 'https:', hostname: '10.0.0.7' }, '/dashboard/#/http/routers'),
+    'https://10.0.0.7:8443/dashboard/#/http/routers');
+});

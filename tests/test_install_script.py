@@ -42,6 +42,8 @@ case "${FAKE_REMOTE:+r}:$*" in
 esac
 case "$*" in
   "secret inspect mam_grafana_admin_password") [ -z "${FAKE_NO_GF_SECRET:-}" ]; exit ;;
+  "secret inspect mam_traefik_users"*) [ -z "${FAKE_NO_TF_SECRET:-}" ] || [ -f "$FAKE_STATE/secret-$3" ]; exit ;;
+  "secret create "*mam_traefik_users*" -") cat >/dev/null; touch "$FAKE_STATE/secret-${@: -2:1}"; exit 0 ;;
   "ps -q --filter name=mam_grafana --filter status=running") echo "${FAKE_GRAFANA_CID:-}"; exit 0 ;;
   "exec -i "*" grafana cli admin reset-admin-password --password-from-stdin") cat > "$FAKE_STATE/gf-stdin"; exit 0 ;;
   *Runtimes*) if [ -f "$FAKE_STATE/runtime" ]; then echo '{"nvidia":{},"runc":{}}'; else echo '{"runc":{}}'; fi; exit 0 ;;
@@ -75,7 +77,9 @@ def repo(tmp_path):
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / f, root / f)
     for d in ("deploy/logs", "deploy/monitoring", "deploy/swarm"):
-        shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns("__pycache__"))
+        # Réglages propres au poste (non versionnés : workers réels, hôtes) jamais copiés : aucun accès SSH réel.
+        shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns(
+            "__pycache__", "*.override.env", "production.env", "mam.env"))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "docker"
@@ -465,7 +469,13 @@ def run_tty(repo, answers, *args, **env_extra):
     auto_warning = not any(q.startswith("La configuration est-elle correcte") for q, _ in answers)
     # Espace maximal des médias (MinIO) : proposition acceptée (Entrée) si le test ne la prévoit pas.
     auto_minio = not any(q.startswith("Espace maximal des médias") for q, _ in answers)
-    deadline = __import__("time").time() + 120
+    # Swarm : mode de déploiement (local ou production) : choix proposé (Entrée) si le test ne le prévoit pas.
+    auto_mode = not any(q.startswith("Choix [1/2]") for q, _ in answers)
+    # Groupes de questions du lancement (composants, réseau, production) : « non » (Entrée) si le test ne les prévoit pas.
+    auto_groups = [g for g in ("Modifier les composants ?", "Modifier le réseau et l'environnement ?",
+                               "Modifier le nom de Grafana ou le certificat ?")
+                   if not any(g.startswith(q) for q, _ in answers)]
+    deadline = __import__("time").time() + float(os.environ.get("MAM_TEST_TTY_TIMEOUT", "120"))
     while __import__("time").time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.2)
         if ready:
@@ -486,9 +496,18 @@ def run_tty(repo, answers, *args, **env_extra):
         if auto_minio and "Espace maximal des médias" in text:
             auto_minio = False
             os.write(fd, b"\n")
+        if auto_mode and "Choix [1/2]" in text:
+            auto_mode = False
+            os.write(fd, b"\n")
+        for g in [g for g in auto_groups if g in text]:
+            auto_groups.remove(g)
+            os.write(fd, b"\n")
         if pending and pending[0][0] in text[seen:]:
             seen = text.index(pending[0][0], seen) + len(pending[0][0])
             os.write(fd, (pending.pop(0)[1] + "\n").encode())
+    else:
+        # Délai écoulé (question sans réponse prévue) : le script est arrêté, jamais attendu indéfiniment.
+        os.kill(pid, __import__("signal").SIGKILL)
     _, status = os.waitpid(pid, 0)
     return subprocess.CompletedProcess(args, os.waitstatus_to_exitcode(status), out.decode("utf-8", "replace"), "")
 
@@ -981,6 +1000,84 @@ def test_swarm_install_with_replicas_and_capacity(repo, tmp_path):
     assert out.stdout.strip() == "3 5", out.stdout + out.stderr
 
 
+def test_swarm_https_production_is_remembered(repo, tmp_path):
+    """--https : production.env (noms), pile de production (Traefik), choix mémorisé ; --no-https : HTTP direct."""
+    root, _, _, log = repo
+    base = ("--swarm", "--yes", "--storage-root", str(tmp_path / "st"), "--no-build")
+    r = run_swarm(repo, tmp_path, *base, "--https", "theia.invalid")
+    assert r.returncode == 0, r.stdout + r.stderr
+    pe = (root / "deploy/swarm/production.env").read_text()
+    assert "MAM_HOST=theia.invalid\n" in pe and "GRAFANA_HOST=grafana.theia.invalid\n" in pe
+    assert "GRAFANA_PUBLIC_URL=https://grafana.theia.invalid\n" in pe
+    assert "MAM_INSTALL_DEPLOY=prod" in (root / "deploy/swarm/local.override.env").read_text()
+    calls = log.read_text()
+    assert "-c deploy/swarm/stack.prod.yml" in calls and "stack.local.yml" not in calls
+    assert "https://theia.invalid" in r.stdout and "DNS : faire pointer theia.invalid" in r.stdout
+    log.write_text("")
+    r = run_swarm(repo, tmp_path, *base)                       # relance sans option : production conservée
+    assert r.returncode == 0 and "-c deploy/swarm/stack.prod.yml" in log.read_text(), r.stdout + r.stderr
+    assert "MAM_HOST=theia.invalid" in (root / "deploy/swarm/production.env").read_text()
+    log.write_text("")
+    r = run_swarm(repo, tmp_path, *base, "--no-https")
+    assert r.returncode == 0 and "-c deploy/swarm/stack.local.yml" in log.read_text(), r.stdout + r.stderr
+    assert "MAM_INSTALL_DEPLOY=local" in (root / "deploy/swarm/local.override.env").read_text()
+
+
+@pytest.mark.parametrize("args,msg", [
+    (["--https", "mam"], "--https : nom DNS"),
+    (["--https", "mam.lan;rm"], "--https : nom DNS"),
+    (["--https", "mam.lan", "--tls-cert", "/nonexistent"], "les deux fichiers PEM"),
+    (["--no-https", "--grafana-host", "g.lan"], "sans objet"),
+])
+def test_https_options_validated(repo, args, msg):
+    r = run(repo, *args)
+    assert r.returncode != 0 and msg in r.stdout + r.stderr
+
+
+def test_swarm_https_ip_access(repo, tmp_path):
+    """Production : accès aussi par adresse IP (défaut : adresse du manager), mémorisé ; --https-ip off : par le nom."""
+    root, _, _, log = repo
+    base = ("--swarm", "--yes", "--storage-root", str(tmp_path / "st"), "--no-build", "--https", "theia.invalid")
+    r = run_swarm(repo, tmp_path, *base)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "MAM_HOST_IPS=10.0.0.1\n" in (root / "deploy/swarm/production.env").read_text()
+    assert "-c deploy/swarm/stack.prod.ip.yml" in log.read_text() and "https://10.0.0.1 (Grafana : https://10.0.0.1:3000 ; Traefik : https://10.0.0.1:8443)" in r.stdout
+    assert "Tableau de bord Traefik : https://traefik.theia.invalid" in r.stdout
+    log.write_text("")
+    r = run_swarm(repo, tmp_path, *base, "--https-ip", "off")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "MAM_HOST_IPS=\n" in (root / "deploy/swarm/production.env").read_text()
+    assert "stack.prod.ip.yml" not in log.read_text() and "accès par le nom seulement" in r.stdout
+    r = run_swarm(repo, tmp_path, *base)                       # refus mémorisé
+    assert "MAM_HOST_IPS=\n" in (root / "deploy/swarm/production.env").read_text()
+    r = run_swarm(repo, tmp_path, *base, "--https-ip", "192.168.5.9,10.1.1.1")
+    assert "MAM_HOST_IPS=192.168.5.9,10.1.1.1\n" in (root / "deploy/swarm/production.env").read_text()
+    assert run(repo, "--https", "a.lan", "--https-ip", "300.1.1.1").returncode != 0
+
+
+def test_swarm_mode_asked_in_terminal(repo, tmp_path):
+    """Interactif : mode demandé (local ou production), puis nom DNS et accès par adresse IP."""
+    root, bin_dir, _, log = repo
+    env = swarm_env(tmp_path)
+    path = env.pop("PATH")
+    keys = [("Choix [1/2]", "3"), ("Choix [1/2]", "2"), ("Nom DNS de Theia", "mam"), ("Nom DNS de Theia", "theia.invalid"),
+            ("Garder aussi l'accès par adresse IP", "o"), ("nouveau nom ou mot de passe", "n"),
+            ("nouveau nom ou mot de passe pour le tableau de bord Traefik", "n")]
+    r = run_tty(repo, keys, "--swarm", "--no-build", "--storage-root", str(tmp_path / "st"),
+                PATH=f"{bin_dir}:{path}", **env)
+    assert r.returncode == 0, r.stdout
+    assert "1) local" in r.stdout and "2) production" in r.stdout and "Réponse attendue : 1 ou 2" in r.stdout
+    pe = (root / "deploy/swarm/production.env").read_text()
+    assert "MAM_HOST=theia.invalid\n" in pe and "MAM_HOST_IPS=10.0.0.1\n" in pe
+    assert "-c deploy/swarm/stack.prod.yml" in log.read_text()
+    # Relance : production proposée par défaut (Entrée), puis local choisi.
+    log.write_text("")
+    r = run_tty(repo, [("Choix [1/2] (Entrée : 2)", "1"), ("nouveau nom ou mot de passe", "n")], "--swarm", "--no-build", "--storage-root", str(tmp_path / "st"),
+                PATH=f"{bin_dir}:{path}", **env)
+    assert r.returncode == 0, r.stdout
+    assert "-c deploy/swarm/stack.local.yml" in log.read_text()
+
+
 def test_swarm_install_asks_grafana_admin_first_time(repo, tmp_path):
     """--swarm : le compte Grafana est demandé (ici par fichier) avant les secrets, comme en Compose ; repris par
     « swarm.sh secrets » (jamais un mot de passe aléatoire à la place), jamais affiché ; rien si le secret existe."""
@@ -1135,7 +1232,7 @@ def test_settings_listing(repo):
 def test_settings_asked_at_launch(repo, tmp_path):
     root = repo[0]
     keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", "20"), ("API_WORKERS —", "4"), ("API_MEMORY —", ""),
-            ("FFMPEG_MAX_CONTAINERS —", "13"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
+            ("FFMPEG_MAX_CONTAINERS —", "13"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", ""), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
             ("AUDIT_RETENTION_DAYS —", ""), ("JOBS_RETENTION_DAYS —", "60"), ("PROMETHEUS_RETENTION —", "4w"),
             ("PROXY_MAX_HEIGHT —", ""), ("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
             ("Confirmer", PW)]
@@ -1150,8 +1247,25 @@ def test_settings_asked_at_launch(repo, tmp_path):
     assert "ATTENTION" in r.stdout and "aucun .env" in r.stdout
 
 
+def test_components_and_network_asked_at_launch(repo, tmp_path):
+    # Composants et réseau demandés au lancement : les réponses valent les options (--no-logs, --api-port…).
+    keys = [("Modifier les composants", "o"), ("Logs dans Grafana", "n"), ("Documentation interactive", "n"),
+            ("GPU NVIDIA", "n"), ("Ingest MXL", "n"), ("Modifier le réseau", "o"), ("Port de l'interface", "70000"),
+            ("Port de l'interface", "8081"), ("Adresse d'écoute de l'interface", ""), ("Adresse d'écoute de Grafana", ""),
+            ("Adresse d'écoute SRT", ""), ("Ports UDP SRT", "9000-9010"), ("Adresse SRT annoncée", ""),
+            ("Environnement inscrit", "staging")]
+    r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"))
+    assert r.returncode == 0, r.stdout
+    assert "valeur invalide : port" in r.stdout and "Supervision (Grafana" not in r.stdout   # sans logs : pas de supervision
+    env = env_of(repo[0])
+    assert (env["MAM_INSTALL_LOGS"], env["MAM_INSTALL_MONITORING"], env["MAM_INSTALL_SWAGGER"]) == ("0", "0", "0")
+    assert (env["MAM_INSTALL_GPU"], env["MAM_INSTALL_MXL"], env["FFMPEG_NVENC"]) == ("off", "off", "off")
+    assert (env["MAM_API_PORT"], env["INGEST_PORT_MIN"], env["INGEST_PORT_MAX"], env["MAM_ENV"]) == ("8081", "9000", "9010", "staging")
+    assert env["MAM_API_BIND"] == "0.0.0.0" and env["INGEST_PUBLIC_HOST"] == ""           # Entrée : inchangé
+
+
 def test_capacity_option_not_asked_again(repo, tmp_path):
-    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", "")] + \
+    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
            [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
@@ -1238,7 +1352,7 @@ def test_resources_listed_in_settings(repo):
 
 
 def test_resources_asked_at_launch(repo, tmp_path):
-    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_CONTAINERS —", "")] + \
+    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_CONTAINERS —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
            [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", "o"), ("FFMPEG_CONTAINER_MEMORY —", "beaucoup"), ("FFMPEG_CONTAINER_MEMORY —", "2g"),
@@ -1444,3 +1558,53 @@ def test_separate_disk_chosen_and_max_size_asked_in_terminal(repo, tmp_path):
     env = env_of(root)
     assert env["MINIO_DATA_DIR"] == f"{mnt}/theia-minio" and env["MINIO_MAX_SIZE"] == "300g"
     assert (mnt / "theia-minio").is_dir()
+
+
+def test_swarm_traefik_dashboard_credentials(repo, tmp_path):
+    """Production : utilisateur et mot de passe du tableau de bord Traefik choisis à l'installation (comme Grafana),
+    mot de passe jamais affiché ni en argument ; conservés ensuite, remplacés avec --reset-traefik-credentials."""
+    root, bin_dir, _, log = repo
+    pw_file = tmp_path / "tf-pass"
+    pw_file.write_text("Traefik-Secret-42\n")
+    base = ("--swarm", "--yes", "--storage-root", str(tmp_path / "st"), "--no-build", "--https", "theia.invalid")
+    r = run_swarm(repo, tmp_path, *base, "--traefik-user", "ops", "--traefik-password-file", str(pw_file), FAKE_NO_TF_SECRET="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    secret = root / "secrets/traefik_dashboard_password"
+    assert secret.read_text() == "Traefik-Secret-42" and oct(secret.stat().st_mode & 0o777) == "0o600"
+    override = (root / "deploy/swarm/prod.override.env").read_text()
+    assert "TRAEFIK_DASHBOARD_USER=ops\n" in override and "MAM_SECRET_TRAEFIK_USERS=mam_traefik_users_" in override
+    calls = log.read_text()
+    assert "Traefik-Secret-42" not in r.stdout + r.stderr + calls
+    assert "secret create --label mam=true --label mam.traefik.users=true mam_traefik_users_" in calls
+    assert calls.index("mam_traefik_users_") < calls.index("stack deploy")           # avant le déploiement
+    assert "utilisateur « ops »" in r.stdout
+    # Relance : identifiants conservés (pas de nouveau secret).
+    log.write_text("")
+    r = run_swarm(repo, tmp_path, *base)
+    assert r.returncode == 0 and "tableau de bord Traefik « ops » conservé" in r.stdout, r.stdout + r.stderr
+    assert "secret create --label mam=true --label mam.traefik.users" not in log.read_text()
+    assert secret.read_text() == "Traefik-Secret-42"
+    # Remplacement sans terminal : mot de passe aléatoire, nom conservé.
+    r = run_swarm(repo, tmp_path, *base, "--reset-traefik-credentials")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert secret.read_text() != "Traefik-Secret-42" and len(secret.read_text()) >= 24
+    assert "TRAEFIK_DASHBOARD_USER=ops\n" in (root / "deploy/swarm/prod.override.env").read_text()
+    assert run(repo, "--swarm", "--traefik-user", "a b").returncode != 0
+
+
+def test_swarm_traefik_credentials_asked_in_terminal(repo, tmp_path):
+    """Interactif, première production : nom et mot de passe (masqué, confirmé) demandés pour le tableau de bord."""
+    root, bin_dir, _, log = repo
+    env = swarm_env(tmp_path)
+    path = env.pop("PATH")
+    keys = [("Choix [1/2]", "2"), ("Nom DNS de Theia", "theia.invalid"), ("Garder aussi l'accès par adresse IP", "n"),
+            ("nouveau nom ou mot de passe", "n"),
+            ("Nom de l'utilisateur du tableau de bord Traefik [admin]", "supervision"),
+            ("Mot de passe de supervision", "court"), ("Mot de passe de supervision", "Tableau-De-Bord-1"),
+            ("Confirmer le mot de passe", "Tableau-De-Bord-1")]
+    r = run_tty(repo, keys, "--swarm", "--no-build", "--storage-root", str(tmp_path / "st"),
+                PATH=f"{bin_dir}:{path}", FAKE_NO_TF_SECRET="1", **env)
+    assert r.returncode == 0, r.stdout
+    assert (root / "secrets/traefik_dashboard_password").read_text() == "Tableau-De-Bord-1"
+    assert "Tableau-De-Bord-1" not in r.stdout and "12 à 128 caractères" in r.stdout
+    assert "TRAEFIK_DASHBOARD_USER=supervision\n" in (root / "deploy/swarm/prod.override.env").read_text()

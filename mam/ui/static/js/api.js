@@ -43,6 +43,9 @@ export function kindForStatus(status) {
   return 'server';
 }
 
+/** Message d'une erreur de validation pydantic, sans le préfixe technique (« Value error, nom invalide »). */
+export const validationMsg = (msg) => String(msg ?? '').replace(/^(Value error|Assertion failed), /, '');
+
 /** Message lisible depuis le corps d'erreur FastAPI (`detail` texte ou liste de validation). */
 export function messageFromBody(kind, body) {
   const detail = body && body.detail;
@@ -55,7 +58,7 @@ export function messageFromBody(kind, body) {
   if (Array.isArray(detail) && detail.length) {
     const parts = detail.map((d) => {
       const field = Array.isArray(d.loc) ? d.loc.filter((x) => x !== 'body' && x !== 'query').join('.') : '';
-      return field ? `${field} : ${d.msg}` : d.msg;
+      return field ? `${field} : ${validationMsg(d.msg)}` : validationMsg(d.msg);
     });
     return `Valeurs invalides — ${parts.join(' ; ')}.`;
   }
@@ -69,7 +72,7 @@ export function fieldErrors(body) {
   const out = {};
   for (const d of detail) {
     const name = Array.isArray(d.loc) ? d.loc[d.loc.length - 1] : null;
-    if (typeof name === 'string' && !(name in out)) out[name] = d.msg;
+    if (typeof name === 'string' && !(name in out)) out[name] = validationMsg(d.msg);
   }
   return Object.keys(out).length ? out : null;
 }

@@ -6,6 +6,11 @@ services:
         traefik.enable: "true"
         traefik.http.routers.grafana.rule: Host(`${GRAFANA_HOST:?GRAFANA_HOST}`)
         traefik.http.routers.grafana.entrypoints: websecure
+        traefik.http.routers.grafana.service: grafana
+        # https://IP:3000 pour chaque adresse de MAM_HOST_IPS (règle calculée par scripts/swarm.sh ; sans IP : aucune).
+        traefik.http.routers.grafana-ip.rule: ${IP_ROUTER_RULE:?IP_ROUTER_RULE (scripts/swarm.sh deploy prod)}
+        traefik.http.routers.grafana-ip.entrypoints: grafana-ip
+        traefik.http.routers.grafana-ip.service: grafana
         traefik.http.services.grafana.loadbalancer.server.port: "3000"
   api:   # Paramètres → Outils : lien vers Grafana
     environment:

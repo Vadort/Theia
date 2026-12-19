@@ -73,6 +73,11 @@ class Settings:
     # de supervision (Compose docker-compose.monitoring.yml, Swarm stack.<env>.observability.yml) : absentes sans Grafana.
     grafana_public_url: str = field(default_factory=lambda: _env("GRAFANA_PUBLIC_URL").strip())
     grafana_port: str = field(default_factory=lambda: _env("GRAFANA_PORT").strip())
+    # Production (Traefik) : tableau de bord de Traefik (TRAEFIK_PUBLIC_URL) ; accès par adresse IP : ports de Grafana et
+    # du tableau de bord sur l'adresse de l'interface (GRAFANA_IP_PORT, TRAEFIK_IP_PORT ; deploy/swarm/stack.prod*.yml).
+    traefik_public_url: str = field(default_factory=lambda: _env("TRAEFIK_PUBLIC_URL").strip())
+    grafana_ip_port: str = field(default_factory=lambda: _env("GRAFANA_IP_PORT").strip())
+    traefik_ip_port: str = field(default_factory=lambda: _env("TRAEFIK_IP_PORT").strip())
     ffmpeg_nvenc: str = field(default_factory=lambda: _env("FFMPEG_NVENC", "auto").strip().lower())
     ffmpeg_nvenc_check_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_NVENC_CHECK_SECONDS", "300")))
     # Analyse EBU R 103 du contrôle PAD sur GPU NVIDIA (OpenCL) : auto (si l'essai réel réussit) ou off ; vérification

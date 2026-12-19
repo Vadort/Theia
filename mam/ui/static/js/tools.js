@@ -1,16 +1,22 @@
 // Paramètres → Outils : liens vers les outils tiers réellement installés (GET /settings/tools) — Grafana (supervision :
-// métriques, logs, traces, alertes) et la documentation de l'API. Ouverts dans un nouvel onglet, sans référent.
+// métriques, logs, traces, alertes), tableau de bord de Traefik (production) et la documentation de l'API. Ouverts
+// dans un nouvel onglet, sans référent.
 import { errorState, h, loadingState, replace } from './dom.js';
 import { icon } from './icons.js';
 
-/** Adresse d'un outil : adresse publique, sinon port publié sur l'hôte de l'interface, sinon chemin de l'API (même
- *  origine). `path` : page dans l'outil (défaut : sa page d'accueil). Fonction pure, testée. */
+const isIpLiteral = (hostname) => /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':');
+
+/** Adresse d'un outil : interface consultée par adresse IP et port prévu pour cela (production) → même adresse, ce
+ *  port ; sinon adresse publique, sinon port publié sur l'hôte de l'interface, sinon chemin de l'API (même origine).
+ *  `path` : page dans l'outil (défaut : sa page d'accueil). Fonction pure, testée. */
 export function toolHref(tool, loc, path = tool.path || '/') {
-  if (tool.url) return `${tool.url.replace(/\/+$/, '')}${path}`;
-  if (tool.port) {
+  const onHost = (port) => {
     const host = loc.hostname.includes(':') ? `[${loc.hostname}]` : loc.hostname;   // IPv6 entre crochets
-    return `${loc.protocol}//${host}:${tool.port}${path}`;
-  }
+    return `${loc.protocol}//${host}:${port}${path}`;
+  };
+  if (tool.ip_port && isIpLiteral(loc.hostname)) return onHost(tool.ip_port);
+  if (tool.url) return `${tool.url.replace(/\/+$/, '')}${path}`;
+  if (tool.port) return onHost(tool.port);
   return path;
 }
 

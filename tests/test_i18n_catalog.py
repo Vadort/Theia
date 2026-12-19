@@ -43,3 +43,17 @@ def test_ui_files_are_packaged():
                and not any(fnmatch.fnmatch(str(p.relative_to(root / "mam")), g) and
                            p.relative_to(root / "mam").parent == pathlib.Path(g).parent for g in globs)]
     assert not missing, f"fichiers de l'interface absents de package-data : {missing}"
+
+
+def test_every_server_message_is_translated():
+    """Messages du serveur affichés par l'interface (erreurs de l'API, états, raisons d'échec) : au catalogue aussi."""
+    missing = i18n.missing_server()
+    assert not missing, "messages du serveur sans traduction anglaise (scripts/i18n_extract.py --missing) :\n" + "\n".join(
+        f"  {where}  {k}" for k, (_, where) in sorted(missing.items())[:30])
+
+
+def test_server_extractor_skips_logs_docstrings_and_metrics():
+    found = i18n.extract_server()
+    assert "un groupe porte déjà ce nom" in found
+    assert found["ffprobe a dépassé {0} s"][0] == "tpl"
+    assert not any(where.startswith(("mam/metrics.py", "mam/cli.py", "mam/api/openapi.py")) for _, where in found.values())

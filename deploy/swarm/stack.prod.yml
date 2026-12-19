@@ -1,11 +1,11 @@
 # Environnement de PRODUCTION (surcouche) : HTTPS par Traefik (seul point d'entrée, ports 80 → 443), réseau
 # overlay chiffré, ressources plus larges. Certificat et clé : secrets Swarm mam_tls_cert / mam_tls_key
 # (certificat d'entreprise ou Let's Encrypt obtenu à part ; voir docs/deployment.md). Hôtes : MAM_HOST,
-# GRAFANA_HOST (deploy/swarm/production.env). Toute exposition sur Internet et l'ouverture du
+# GRAFANA_HOST, TRAEFIK_HOST (tableau de bord ; deploy/swarm/production.env). Toute exposition sur Internet et l'ouverture du
 # pare-feu restent des décisions d'exploitation, à valider explicitement.
 services:
   traefik:
-    image: traefik:v3.5.4
+    image: traefik:v3.8.3   # ≥ 3.6 : négocie la version d'API de Docker (Docker 29 refuse l'API 1.24 des versions antérieures)
     command:
       - --providers.swarm.endpoint=unix:///var/run/docker.sock
       - --providers.swarm.exposedByDefault=false
@@ -16,6 +16,16 @@ services:
       - --entrypoints.web.http.redirections.entrypoint.scheme=https
       - --entrypoints.websecure.address=:443
       - --entrypoints.websecure.http.tls=true
+      # Grafana par l'adresse IP (MAM_HOST_IPS) : https://IP:3000 (une IP n'a qu'un 443, déjà pris par Theia) ; port
+      # publié par stack.prod.ip.yml seulement si MAM_HOST_IPS est renseigné.
+      - --entrypoints.grafana-ip.address=:3000
+      - --entrypoints.grafana-ip.http.tls=true
+      # Tableau de bord de Traefik (lecture seule : routes, services, certificats), derrière mot de passe :
+      # https://TRAEFIK_HOST, et https://IP:8443 avec l'accès par adresse IP. Jamais en mode « insecure » (:8080).
+      - --api=true
+      - --api.dashboard=true
+      - --entrypoints.traefik-ip.address=:8443
+      - --entrypoints.traefik-ip.http.tls=true
       # Dépôts de médias volumineux : pas de coupure à 60 s pendant l'envoi.
       - --entrypoints.websecure.transport.respondingTimeouts.readTimeout=3600s
       - --entrypoints.websecure.transport.respondingTimeouts.writeTimeout=3600s
@@ -23,11 +33,17 @@ services:
       - --accesslog=true
       - --accesslog.format=json
       - --ping=true
+      # Métriques Prometheus (tableau de bord Grafana « Theia — Traefik ») : point interne « traefik » (:8080, /metrics),
+      # jamais publié ; lu par Prometheus sur le réseau mam-backend (tasks.mam_traefik).
+      - --metrics.prometheus=true
+      - --metrics.prometheus.addRoutersLabels=true
+      - --metrics.prometheus.addServicesLabels=true
+      - --metrics.prometheus.addEntryPointsLabels=true
     ports:
       - {target: 80, published: 80, protocol: tcp, mode: host}
       - {target: 443, published: 443, protocol: tcp, mode: host}
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
-    secrets: [tls_cert, tls_key]
+    secrets: [tls_cert, tls_key, traefik_users]
     configs: [{source: traefik_dynamic, target: /etc/traefik/dynamic.yml}]
     networks: [backend]
     healthcheck:
@@ -41,15 +57,35 @@ services:
       update_config: {parallelism: 1, order: stop-first, failure_action: rollback}
       resources:
         limits: {cpus: "0.5", memory: 128M}
+      labels:
+        traefik.enable: "true"
+        traefik.http.middlewares.dashboard-auth.basicauth.usersfile: /run/secrets/traefik_users
+        traefik.http.middlewares.dashboard-auth.basicauth.realm: Traefik (Theia)
+        # Racine → /dashboard/ ($$ : « $ » littéral pour Traefik)
+        traefik.http.middlewares.dashboard-root.redirectregex.regex: ^(https?://[^/]+)/?$$
+        traefik.http.middlewares.dashboard-root.redirectregex.replacement: $${1}/dashboard/
+        traefik.http.routers.dashboard.rule: Host(`${TRAEFIK_HOST:?TRAEFIK_HOST (scripts/swarm.sh deploy prod)}`)
+        traefik.http.routers.dashboard.entrypoints: websecure
+        traefik.http.routers.dashboard.service: api@internal
+        traefik.http.routers.dashboard.middlewares: dashboard-auth,dashboard-root
+        traefik.http.routers.dashboard-ip.rule: ${IP_ROUTER_RULE:?IP_ROUTER_RULE (scripts/swarm.sh deploy prod)}
+        traefik.http.routers.dashboard-ip.entrypoints: traefik-ip
+        traefik.http.routers.dashboard-ip.service: api@internal
+        traefik.http.routers.dashboard-ip.middlewares: dashboard-auth,dashboard-root
+        # Swarm : un service déclaré exige un port, même inutilisé (le tableau de bord est interne à Traefik).
+        traefik.http.services.dashboard.loadbalancer.server.port: "8080"
 
   api:
     environment:
       # X-Forwarded-For posé par Traefik (qui remplace celui du client) ; accepté seulement depuis le réseau de la pile.
       FORWARDED_ALLOW_IPS: ${MAM_BACKEND_SUBNET:-10.231.0.0/16}
+      # Paramètres → Outils : tableau de bord de Traefik
+      TRAEFIK_PUBLIC_URL: "https://${TRAEFIK_HOST:?TRAEFIK_HOST (scripts/swarm.sh deploy prod)}"
     deploy:
       labels:
         traefik.enable: "true"
-        traefik.http.routers.mam.rule: Host(`${MAM_HOST:?MAM_HOST}`)
+        # Host(`MAM_HOST`), plus Host(`IP`) pour chaque adresse de MAM_HOST_IPS : règle calculée par scripts/swarm.sh.
+        traefik.http.routers.mam.rule: ${MAM_ROUTER_RULE:?MAM_ROUTER_RULE (scripts/swarm.sh deploy prod)}
         traefik.http.routers.mam.entrypoints: websecure
         traefik.http.services.mam.loadbalancer.server.port: "8000"
         traefik.http.services.mam.loadbalancer.healthcheck.path: /ready
@@ -73,4 +109,5 @@ configs:
 
 secrets:
   tls_cert: {external: true, name: "${MAM_SECRET_TLS_CERT:-mam_tls_cert}"}
+  traefik_users: {external: true, name: "${MAM_SECRET_TRAEFIK_USERS:-mam_traefik_users}"}
   tls_key: {external: true, name: "${MAM_SECRET_TLS_KEY:-mam_tls_key}"}

@@ -39,6 +39,7 @@ P.add_argument("--ingest-ports", default="", help="ports SRT à utiliser (ex. 90
 P.add_argument("--srt-host", default="127.0.0.1", help="adresse des sources SRT (le serveur testé)")
 P.add_argument("--preset", default="", help="comptes et dossier déjà préparés (JSON) : pas de configuration initiale")
 P.add_argument("--allow-host", default="127.0.0.1", help="seule cible autorisée (refus pour toute autre adresse)")
+P.add_argument("--cacert", default="", help="HTTPS : autorité de confiance (certificat auto-signé de Traefik)")
 # Profils (voir docs : scripts/loadtest/RESULTS-campagne.md)
 #   load   : montée --ramp jusqu'à --users, palier --steady, arrêt --down (test de charge historique)
 #   stress : paliers de --step-users utilisateurs toutes les --step-seconds, de --start-users à --max-users ; arrêt au
@@ -63,6 +64,16 @@ P.add_argument("--health-fails", type=int, default=5, help="arrêt d'urgence apr
 A = P.parse_args()
 assert urllib.parse.urlsplit(A.base).hostname == A.allow_host, f"cible {A.base} non autorisée (seule : {A.allow_host})"
 HOST, PORT = urllib.parse.urlsplit(A.base).hostname, urllib.parse.urlsplit(A.base).port
+HTTPS = urllib.parse.urlsplit(A.base).scheme == "https"
+if HTTPS:                                       # production : par Traefik, certificat vérifié (jamais désactivé)
+    import ssl
+    TLS = ssl.create_default_context(cafile=A.cacert or None)
+
+
+def connect(timeout):
+    if HTTPS:
+        return http.client.HTTPSConnection(HOST, PORT, timeout=timeout, context=TLS)
+    return http.client.HTTPConnection(HOST, PORT, timeout=timeout)
 ADMIN_PW, OP_PW = os.environ["LOADTEST_ADMIN_PW"], os.environ["LOADTEST_OP_PW"]
 STOP, WORK = os.environ["LOADTEST_STOP"], os.environ["LOADTEST_WORK"]
 OPS = 10
@@ -96,7 +107,7 @@ class Client:
         for attempt in (1, 2):
             try:
                 if self.conn is None:
-                    self.conn = http.client.HTTPConnection(HOST, PORT, timeout=timeout)
+                    self.conn = connect(timeout)
                 self.conn.request(method, path, body=data, headers=h)
                 r = self.conn.getresponse()
                 payload = r.read()
@@ -451,6 +462,9 @@ def vu(i: int):
     with act_lock:
         active[0] += 1
     ids, media_token = [], None
+    # Comme l'interface : vignette demandée seulement si la liste l'annonce prête (thumbnail_ready), lecture du proxy
+    # seulement si la fiche l'a montré prêt (dérivé « proxy » à l'état ready) ; jamais de 404 provoqués par le test.
+    thumbs, proxies = set(), set()
 
     def get(name, path, headers=None):
         t0 = time.monotonic()
@@ -468,19 +482,25 @@ def vu(i: int):
             if name == "liste":
                 st, p = get(name, f"/assets?folder_id={FOLDER}&sort=newest&limit=24")
                 if st == 200:
-                    ids = [a["id"] for a in json.loads(p)["items"]] or ids
+                    items = json.loads(p)["items"]
+                    ids = [a["id"] for a in items] or ids
+                    thumbs.update(a["id"] for a in items if a.get("thumbnail_ready"))
             elif name == "recherche":
                 get(name, "/assets?" + urllib.parse.urlencode({"q": rnd.choice(SEARCHES), "limit": 24}))
             elif name == "filtre":
                 get(name, "/assets?" + urllib.parse.urlencode({"type": "video", "status": rnd.choice(["indexed", "processing"]),
                                                                  "sort": rnd.choice(["title", "newest"]), "limit": 24}))
             elif name == "fiche" and ids:                        # détail : métadonnées techniques et personnalisées
-                get(name, f"/assets/{rnd.choice(ids)}")
+                aid = rnd.choice(ids)
+                st, p = get(name, f"/assets/{aid}")
+                if st == 200 and any(d.get("kind") == "proxy" and d.get("status") == "ready"
+                                     for d in json.loads(p).get("derivatives", [])):
+                    proxies.add(aid)
             elif name == "métadonnées":                          # schéma des métadonnées descriptives (fiche)
                 get(name, "/metadata-fields")
             elif name == "versions" and ids:
                 get(name, f"/assets/{rnd.choice(ids)}/versions")
-            elif name == "lecture" and ids:
+            elif name == "lecture" and (thumbs or proxies):
                 if media_token is None:
                     t0 = time.monotonic()
                     try:
@@ -490,10 +510,13 @@ def vu(i: int):
                     rec(i, "jeton média", st, t0, 0)
                     media_token = p["token"] if st == 200 else None
                 if media_token:
-                    aid = rnd.choice(ids)
+                    aid = rnd.choice(sorted(proxies or thumbs))
                     q = "?access=" + urllib.parse.quote(media_token)
-                    get("lecture : vignette", f"/assets/{aid}/thumbnail{q}")
-                    st, _ = get("lecture : proxy (1er Mo)", f"/assets/{aid}/proxy{q}", {"Range": "bytes=0-1048575"})
+                    if aid in thumbs:
+                        get("lecture : vignette", f"/assets/{aid}/thumbnail{q}")
+                    st = None
+                    if aid in proxies:
+                        st, _ = get("lecture : proxy (1er Mo)", f"/assets/{aid}/proxy{q}", {"Range": "bytes=0-1048575"})
                     if st == 401:
                         media_token = None
                     elif st == 206:
@@ -539,7 +562,7 @@ def watchdog():
     while not (VUS_DONE[0] and time.monotonic() > VUS_DONE[0] + 5) and not stopped():
         t0 = time.monotonic()
         try:
-            conn = http.client.HTTPConnection(HOST, PORT, timeout=5)
+            conn = connect(5)
             conn.request("GET", "/health")
             st = conn.getresponse().status
             conn.close()
