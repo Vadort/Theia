@@ -132,7 +132,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | Couche | Technologies |
 |---|---|
 | Application | Python 3.12, FastAPI, SQLAlchemy 2, Alembic, interface web sans framework (modules JavaScript natifs) |
-| Données | PostgreSQL 16, Redis 7, stockage S3 (MinIO), Elasticsearch 8 |
+| Données | PostgreSQL 18, Valkey 9 (compatible Redis), stockage S3 (MinIO), Elasticsearch 8 |
 | Médias | FFmpeg, ffprobe, GStreamer (MXL), NVENC facultatif |
 | Déploiement | Docker Compose (serveur unique), Docker Swarm (cluster) |
 | Observabilité | Grafana, Loki, Alloy, Prometheus, Alertmanager, Jaeger |

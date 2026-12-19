@@ -423,6 +423,27 @@ MAM_TAG=<ancien_commit> scripts/swarm.sh deploy prod   # ou redéploiement compl
   de contenu (`MAM_CONFIG_VERSION`, empreinte calculée par le script) : un `deploy` suffit.
 - Une migration irréversible (suppression de colonne…) se prépare avec un dump préalable (chapitre 9).
 
+### PostgreSQL 16 → 18 et Redis 7.4 → Valkey 9
+
+Les versions qui passent à PostgreSQL 18 et Valkey demandent une migration des volumes, une seule fois. Les fichiers
+de PostgreSQL ne passent pas d'une version majeure à l'autre, et Valkey ne lit pas les données de Redis 7.4.
+`scripts/swarm.sh deploy` refuse de déployer tant que la migration n'est pas faite (contrôle
+`scripts/upgrade-datastores.sh --check` sur le nœud data).
+
+```bash
+scripts/swarm.sh backup                  # 1. dump de la base, pile encore en marche
+scripts/swarm.sh rm                      # 2. arrêt de la pile (volumes et secrets conservés)
+scripts/upgrade-datastores.sh            # 3. migration, sur le nœud data
+git pull && scripts/swarm.sh build && scripts/swarm.sh deploy prod   # 4. nouvelle version
+```
+
+L'étape 3 fait un dump complet (rôles et mots de passe compris) dans `~/mam-backups`, garde une copie de chaque
+ancien volume (`mam_pgdata_pre_upgrade`, `mam_redisdata_pre_upgrade`), restaure la base dans PostgreSQL 18 et vérifie
+le nombre de lignes de chaque table et les rôles. Les files Valkey repartent vides : le rattrapage depuis PostgreSQL
+remet en file le travail en attente. Retour arrière : `scripts/swarm.sh rm`,
+`scripts/upgrade-datastores.sh --rollback`, puis redéployer le commit précédent. Après quelques jours sans
+incident : `docker volume rm mam_pgdata_pre_upgrade mam_redisdata_pre_upgrade`.
+
 ## 8. Secrets : création et rotation
 
 | Secret Swarm | Utilisé par |
@@ -488,7 +509,7 @@ docker exec -i "$PG" sh -c 'pg_restore -U mam -d mam --clean --if-exists' < ~/ma
 scripts/swarm.sh deploy prod && scripts/swarm.sh reindex
 ```
 
-Tester la restauration régulièrement dans une base jetable (`docker run --rm postgres:16-alpine` + `pg_restore`).
+Tester la restauration régulièrement dans une base jetable (`docker run --rm postgres:18-alpine` + `pg_restore`).
 
 ## 10. Supervision, logs, routage
 

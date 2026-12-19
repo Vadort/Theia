@@ -49,7 +49,7 @@ pytest
 Les tests de migration (`tests/test_migrations.py`) nécessitent un PostgreSQL jetable ; ils sont ignorés sans `TEST_DATABASE_URL` :
 
 ```bash
-docker run -d --rm --name mam-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mam_test -p 55432:5432 postgres:16-alpine
+docker run -d --rm --name mam-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=mam_test -p 55432:5432 postgres:18-alpine
 TEST_DATABASE_URL=postgresql+psycopg://postgres:test@localhost:55432/mam_test pytest
 ```
 

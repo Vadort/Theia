@@ -17,13 +17,13 @@ x-env: &env
   LOGIN_MAX_ATTEMPTS_PER_IP: "100000"
 services:
   pg:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     environment: {POSTGRES_USER: bench, POSTGRES_PASSWORD: "${BENCH_DB_PASSWORD}", POSTGRES_DB: bench}
     healthcheck: {test: ["CMD-SHELL", "pg_isready -U bench -d bench"], interval: 3s, retries: 30}
     cpus: 1
     mem_limit: 768m
   redis:
-    image: redis:7-alpine
+    image: valkey/valkey:9-alpine
     cpus: 0.5
     mem_limit: 128m
   minio:

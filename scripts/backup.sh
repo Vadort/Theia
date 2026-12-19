@@ -46,13 +46,13 @@ log "OK postgres $DUMP ($(du -h "$DUMP" | cut -f1), $TABLES tables)"
 # --- Médias (volume MinIO) ----------------------------------------------------------------------
 if [ "$WITH_MEDIA" = 1 ]; then
   ARCHIVE="mam-media-$TS.tar.gz"
-  # Image déjà présente (postgres:16-alpine fournit tar) ; volume monté en lecture seule.
+  # Image déjà présente (postgres:18-alpine fournit tar) ; volume monté en lecture seule.
   SRC=$(grep -h -m1 '^MINIO_DATA_DIR=' .env deploy/swarm/*.override.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '"' || true)
   [[ "$SRC" == /* ]] || SRC="${PROJECT}_miniodata"
   log "médias : $SRC"
-  docker run --rm --user 0 -v "$SRC:/data:ro" -v "$DIR:/backup" postgres:16-alpine \
+  docker run --rm --user 0 -v "$SRC:/data:ro" -v "$DIR:/backup" postgres:18-alpine \
     tar czf "/backup/$ARCHIVE.part" -C /data .
-  docker run --rm --user 0 -v "$DIR:/backup" postgres:16-alpine \
+  docker run --rm --user 0 -v "$DIR:/backup" postgres:18-alpine \
     chown "$(id -u):$(id -g)" "/backup/$ARCHIVE.part"
   tar tzf "$DIR/$ARCHIVE.part" >/dev/null || { rm -f "$DIR/$ARCHIVE.part"; log "ERREUR archive médias illisible"; exit 1; }
   mv "$DIR/$ARCHIVE.part" "$DIR/$ARCHIVE"
