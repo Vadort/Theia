@@ -29,6 +29,7 @@ from collections.abc import Iterable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from mam import rights_cache
 from mam.auth import Principal
 from mam.models import Folder, FolderGrant, FolderRole, Group, GroupFolderGrant, GroupMember
 
@@ -141,8 +142,22 @@ def effective_rights(db: Session, principal: Principal, folder: Folder) -> froze
 
 
 def folder_rights_map(db: Session, principal: Principal) -> dict[uuid.UUID, frozenset[Right]]:
-    """Droits effectifs sur chaque dossier (dossiers sans aucun droit exclus).
-    MVP : calcul en mémoire sur tous les dossiers ; à mettre en cache (Redis) si le nombre grandit."""
+    """Droits effectifs sur chaque dossier (dossiers sans aucun droit exclus). Sessions : cache par compte
+    (mam.rights_cache), invalidé à chaque changement de dossier, de droit, de groupe ou de compte."""
+    version = None
+    if principal.token is None:
+        version = rights_cache.current_version(db)    # lue AVANT les droits (voir mam.rights_cache)
+        if version is not None:
+            cached = rights_cache.get(principal.user.id, version)
+            if cached is not None:
+                return cached
+    result = _compute_folder_rights_map(db, principal)
+    if version is not None:
+        rights_cache.put(principal.user.id, version, result)
+    return result
+
+
+def _compute_folder_rights_map(db: Session, principal: Principal) -> dict[uuid.UUID, frozenset[Right]]:
     folders = db.execute(select(Folder.id, Folder.path)).all()
     grants = {} if principal.user.is_admin else _user_grants(db, principal.user.id)
     groups = {} if principal.user.is_admin else _group_grants(db, principal.user.id)

@@ -74,6 +74,10 @@ def ctx():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine, expire_on_commit=False)
+    with Session() as s:                # ligne de version des droits (créée par la migration 0037 en production)
+        from mam.models import RightsVersion
+        s.add(RightsVersion(id=1, version=0))
+        s.commit()
     storage = FakeStorage()
 
     def db():
@@ -82,6 +86,8 @@ def ctx():
 
     app.dependency_overrides[get_db] = db
     queue = TaskQueue(fakeredis.FakeRedis(decode_responses=True), 3, 60, 3600)
+    from mam import rights_cache
+    rights_cache.set_client(queue.r)   # cache des droits sur le même faux Valkey (invalidation testée)
     app.dependency_overrides[get_storage] = lambda: storage
     app.dependency_overrides[get_queue] = lambda: queue
     from mam.api.asset_routes import get_search_backend
@@ -90,6 +96,7 @@ def ctx():
     app.dependency_overrides[get_login_limiter] = lambda: limiter
     yield TestClient(app), storage, Session, queue
     app.dependency_overrides.clear()
+    rights_cache.set_client(None)
 
 
 @pytest.fixture
