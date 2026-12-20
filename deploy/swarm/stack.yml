@@ -258,7 +258,7 @@ services:
       restart_policy: *restart
       update_config: *update-app
       resources:
-        limits: {cpus: "${WORKFLOW_CPUS:-0.25}", memory: "${WORKFLOW_MEMORY:-192M}"}
+        limits: {cpus: "${WORKFLOW_CPUS:-0.25}", memory: "${WORKFLOW_MEMORY:-384M}"}
 
   # Proxy des scripts de workflow « avec accès réseau » : seul passage du réseau interne mam-script-egress (sans
   # sortie) vers l'extérieur ; hôtes d'API déclarés ou Internet selon la brique, jamais les services de Theia ;

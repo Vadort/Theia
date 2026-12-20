@@ -327,7 +327,7 @@ Theia.
 | `WORKFLOW_SEARCH_SECONDS` | 30 | intervalle d'évaluation des recherches enregistrées (déclencheur « Recherche enregistrée », 5 s au moins) |
 | `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média (transcodage, QC, copies, dépôt, purge) en parallèle par réplica du **transcoder** |
 | `WORKFLOW_FILES_DAYS` | 7 | conservation des fichiers produits par « Transcoder » après la fin du job |
-| `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 192M | Swarm : réplicas et limites du service |
+| `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 384M | Swarm : réplicas et limites du service |
 | `MAM_PUBLIC_URL` | `https://MAM_HOST` (prod) | adresse publique (adresses de rappel `{hook.<nom>}`) |
 | `FFMPEG_CONTAINER_CPUS_LARGE`, `FFMPEG_CONTAINER_MEMORY_LARGE` | 2, 3g | grand conteneur (transcription) ; compte double dans la limite de conteneurs |
 | `SCRIPT_EGRESS_NETWORK`, `SCRIPT_PROXY_URL` | `mam-script-egress`, `http://script-proxy:3128` | accès réseau des scripts |
