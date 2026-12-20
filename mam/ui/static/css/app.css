@@ -1360,3 +1360,10 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 .wf-live-jobs li { padding: .3rem 0; border-top: 1px solid var(--border); }
 .wf-node-busy .wf-node-live { cursor: pointer; }
 .btn-link { background: none; border: 0; padding: 0; color: var(--primary); text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* Sélection multiple sur le canevas des workflows */
+.wf-band { position: absolute; border: 1px dashed var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); pointer-events: none; z-index: 3; }
+.wf-multi { margin: .25rem 0 .75rem; padding-left: 1.1rem; max-height: 14rem; overflow: auto; }
+.wf-multi-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+.flow-canvas:focus { outline: none; }
+.flow-canvas:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }

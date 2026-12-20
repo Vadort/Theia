@@ -1,8 +1,10 @@
 // Canevas des workflows : briques posées librement, reliées par des liens courbes (courbes de Bézier, comme Node-RED),
 // déplacement à la souris, zoom à la molette, déplacement de la vue en tirant le fond. En direct : nombre de jobs
 // sur chaque brique (en attente, en action, en pause, en échec) et jobs qui glissent le long des liens quand ils
-// passent d'une brique à l'autre. Clavier : Tab pour aller de brique en brique, flèches pour déplacer la brique
-// choisie, Suppr pour la retirer ; les liens se créent aussi depuis le panneau de la brique (sans souris).
+// passent d'une brique à l'autre. Sélection multiple : Maj ou Ctrl + clic, Maj + glisser sur le fond (rectangle),
+// Ctrl+A. Clavier : Tab pour aller de brique en brique, flèches pour déplacer la sélection, Suppr pour la retirer,
+// Ctrl+C / Ctrl+X / Ctrl+V pour copier, couper et coller des briques (avec leurs liens internes, aussi d'un workflow à
+// l'autre dans le même onglet) ; les liens se créent aussi depuis le panneau de la brique (sans souris).
 import { h, replace } from './dom.js';
 import { icon } from './icons.js';
 
@@ -44,12 +46,60 @@ export function canLink(graph, from, port, to, isTrigger) {
   return !reaches(to);
 }
 
+// --- Presse-papiers des briques ---------------------------------------------------------------------------------
+const CLIP_KEY = 'theia.workflows.clipboard';
+const PASTE_STEP = 40;
+
+/** Copie des briques `ids` (sans le déclencheur) et des liens entre elles : objet autonome, réglages copiés. */
+export function copyNodes(graph, ids, isTrigger = () => false) {
+  const keep = new Set(ids.filter((id) => !isTrigger(id)));
+  const nodes = graph.nodes.filter((n) => keep.has(n.id)).map((n) => JSON.parse(JSON.stringify(n)));
+  if (!nodes.length) return null;
+  return { nodes, edges: graph.edges.filter((e) => keep.has(e.from) && keep.has(e.to)).map((e) => ({ ...e })) };
+}
+
+/**
+ * Colle une copie dans `graph` : nouveaux identifiants, briques inconnues ignorées, liens internes recréés.
+ * `at` : position du coin haut-gauche de l'ensemble (sinon décalé de la copie d'origine). Renvoie les nouveaux ids.
+ */
+export function pasteNodes(graph, clip, at = null, offset = PASTE_STEP, known = () => true) {
+  const nodes = (clip?.nodes || []).filter((n) => n && known(n.brick));
+  if (!nodes.length) return [];
+  const minX = Math.min(...nodes.map((n) => n.x));
+  const minY = Math.min(...nodes.map((n) => n.y));
+  const dx = at ? at.x - minX : offset;
+  const dy = at ? at.y - minY : offset;
+  const ids = new Map();
+  for (const n of nodes) {
+    const id = newNodeId(graph);
+    ids.set(n.id, id);
+    graph.nodes.push({ ...JSON.parse(JSON.stringify(n)), id,
+      x: Math.round((n.x + dx) / SNAP) * SNAP, y: Math.round((n.y + dy) / SNAP) * SNAP });
+  }
+  for (const e of clip.edges || []) {
+    if (ids.has(e.from) && ids.has(e.to)) graph.edges.push({ from: ids.get(e.from), port: e.port, to: ids.get(e.to) });
+  }
+  return [...ids.values()];
+}
+
+let clipboard = null;                         // partagé entre canevas (copier dans un workflow, coller dans un autre)
+const readClip = () => {
+  try { return clipboard || JSON.parse(sessionStorage.getItem(CLIP_KEY) || 'null'); } catch { return clipboard; }
+};
+const writeClip = (clip) => {
+  clipboard = clip;
+  try { sessionStorage.setItem(CLIP_KEY, JSON.stringify(clip)); } catch { /* stockage plein : mémoire seule */ }
+};
+
 export function createCanvas({ graph, bricks, editable, summary, onSelect = () => {}, onChange = () => {} }) {
   const outputs = (n) => bricks[n.brick]?.outputs ?? [{ key: 'out', label: '' }];
   const isTrigger = (id) => bricks[graph.nodes.find((n) => n.id === id)?.brick]?.kind === 'trigger';
   let pan = { x: 40, y: 30 };
   let zoom = 1;
-  let selected = null;            // { type: 'node' | 'edge', id }
+  let selected = null;            // { type: 'node' | 'edge', id } ou { type: 'nodes', ids } (plusieurs briques)
+  let picked = new Set();         // briques sélectionnées
+  let pastes = 0;                 // collages successifs de la même copie : décalés à chaque fois
+  let lastPointer = null;         // position de la souris sur le canevas (collage sous la souris)
   let live = null;
   let runSteps = null;
   let errors = {};
@@ -67,8 +117,9 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     zoomLabel,
     h('button', { type: 'button', class: 'btn btn-small', 'aria-label': 'Zoom avant', onclick: () => zoomBy(1.2) }, '+'),
     h('button', { type: 'button', class: 'btn btn-small', onclick: () => fit() }, 'Ajuster'));
-  const el = h('div', { class: `flow-canvas${editable ? ' wf-editable' : ''}`, role: 'application',
-    'aria-label': editable ? 'Canevas du workflow (modification)' : 'Canevas du workflow' }, viewport, tools);
+  const band = h('div', { class: 'wf-band', hidden: true });
+  const el = h('div', { class: `flow-canvas${editable ? ' wf-editable' : ''}`, role: 'application', tabindex: '-1',
+    'aria-label': editable ? 'Canevas du workflow (modification)' : 'Canevas du workflow' }, viewport, band, tools);
 
   const applyView = () => {
     viewport.style.transform = `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`;
@@ -103,7 +154,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     const outs = outputs(n);
     const st = runSteps?.[n.id];
     const err = errors[n.id];
-    const sel = selected?.type === 'node' && selected.id === n.id;
+    const sel = picked.has(n.id);
     const div = h('div', {
       class: `wf-node wf-node-${b ? b.kind : 'action'}${sel ? ' wf-selected' : ''}${err ? ' wf-node-invalid' : ''}${st ? ` wf-st-${st}` : ''}`,
       'data-id': n.id, tabindex: '0', role: 'group',
@@ -163,10 +214,14 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     }
   };
   const draw = () => {
+    // Le focus clavier reste dans le canevas (sur la même brique si elle existe encore) : sinon, après un collage ou
+    // une suppression, Suppr et Ctrl+V n'arrivent plus au canevas.
+    const active = el.contains(document.activeElement) ? document.activeElement.closest?.('.wf-node')?.dataset.id || '' : null;
     nodeEls.clear();
     replace(nodesLayer, ...graph.nodes.map((n) => { const d = nodeEl(n); nodeEls.set(n.id, d); return d; }));
     drawEdges();
     drawLive();
+    if (active !== null && !el.contains(document.activeElement)) ((picked.has(active) && nodeEls.get(active)) || el).focus({ preventScroll: true });
   };
 
   // --- Jobs qui passent d'une brique à l'autre -------------------------------------------------------------------
@@ -201,10 +256,49 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
 
   // --- Interactions ---------------------------------------------------------------------------------------------
   const select = (sel, notify = true) => {
+    if (sel?.type === 'nodes' && sel.ids.length === 1) sel = { type: 'node', id: sel.ids[0] };
+    if (sel?.type === 'nodes' && !sel.ids.length) sel = null;
     selected = sel;
-    for (const [id, div] of nodeEls) div.classList.toggle('wf-selected', sel?.type === 'node' && sel.id === id);
+    picked = new Set(sel?.type === 'node' ? [sel.id] : sel?.type === 'nodes' ? sel.ids : []);
+    for (const [id, div] of nodeEls) div.classList.toggle('wf-selected', picked.has(id));
     drawEdges();
     if (notify) onSelect(sel);
+  };
+  const selectIds = (ids, notify = true) => select({ type: 'nodes', ids: [...new Set(ids)] }, notify);
+  const pickedNodes = () => graph.nodes.filter((n) => picked.has(n.id));
+
+  // --- Copier, couper, coller, supprimer la sélection -------------------------------------------------------------
+  const copy = () => {
+    const clip = copyNodes(graph, [...picked], isTrigger);
+    if (!clip) return 0;
+    writeClip(clip);
+    pastes = 0;
+    return clip.nodes.length;
+  };
+  const removeSelected = () => {
+    const ids = new Set([...picked].filter((id) => !isTrigger(id)));
+    if (!ids.size) return 0;
+    graph.nodes = graph.nodes.filter((n) => !ids.has(n.id));
+    graph.edges = graph.edges.filter((e) => !ids.has(e.from) && !ids.has(e.to));
+    selected = null;
+    picked = new Set();
+    draw();
+    onSelect(null);
+    onChange('remove');
+    return ids.size;
+  };
+  const paste = () => {
+    const clip = readClip();
+    if (!editable || !clip) return 0;
+    pastes += 1;
+    const inside = lastPointer && lastPointer.x >= 0;      // souris sur le canevas : collé dessous
+    const ids = pasteNodes(graph, clip, inside ? { x: lastPointer.cx + (pastes - 1) * PASTE_STEP / 2, y: lastPointer.cy + (pastes - 1) * PASTE_STEP / 2 } : null,
+      pastes * PASTE_STEP, (key) => Boolean(bricks[key]) && bricks[key].kind !== 'trigger');
+    if (!ids.length) return 0;
+    draw();
+    selectIds(ids);
+    onChange('add');
+    return ids.length;
   };
   let drag = null;
   el.addEventListener('pointerdown', (e) => {
@@ -220,25 +314,59 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
       drag = { kind: 'link', from, port: out.dataset.port, temp, idx: outputs(from).findIndex((o) => o.key === out.dataset.port) };
     } else if (nodeDiv) {
       const n = graph.nodes.find((x) => x.id === nodeDiv.dataset.id);
-      select({ type: 'node', id: n.id });
-      if (editable) drag = { kind: 'node', n, dx: p.x - n.x, dy: p.y - n.y, div: nodeEls.get(n.id), moved: false };
+      const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+      if (additive) {                                         // Maj / Ctrl + clic : ajoute ou retire de la sélection
+        const ids = new Set(picked);
+        if (ids.has(n.id)) ids.delete(n.id); else ids.add(n.id);
+        selectIds([...ids]);
+      } else if (!picked.has(n.id)) {
+        select({ type: 'node', id: n.id });
+      }
+      nodeDiv.focus({ preventScroll: true });
+      if (editable && picked.has(n.id)) {
+        drag = { kind: 'node', n, start: p, origin: pickedNodes().map((x) => ({ n: x, x: x.x, y: x.y })), moved: false,
+          single: !additive && picked.size > 1 };          // clic sans glisser dans un groupe : ne garder que celle-ci
+      }
     } else if (editable && e.target.closest('.wf-link-hit')) {
       select({ type: 'edge', id: Number(e.target.closest('.wf-link-hit').dataset.index) });
+      el.focus({ preventScroll: true });
+    } else if (e.shiftKey || e.ctrlKey || e.metaKey) {      // rectangle de sélection
+      drag = { kind: 'band', start: p, base: e.ctrlKey || e.metaKey ? [...picked] : [] };
+      el.focus({ preventScroll: true });
     } else {
       drag = { kind: 'pan', sx: e.clientX - pan.x, sy: e.clientY - pan.y, moved: false };
+      el.focus({ preventScroll: true });
     }
     if (drag) { el.setPointerCapture(e.pointerId); e.preventDefault(); }
   });
   el.addEventListener('pointermove', (e) => {
+    const r = el.getBoundingClientRect();
+    const q = toCanvas(e);
+    lastPointer = { x: e.clientX - r.left, cx: q.x, cy: q.y };
     if (!drag) return;
-    const p = toCanvas(e);
+    const p = q;
     if (drag.kind === 'node') {
-      drag.n.x = Math.round((p.x - drag.dx) / SNAP) * SNAP;
-      drag.n.y = Math.round((p.y - drag.dy) / SNAP) * SNAP;
-      drag.div.style.left = `${drag.n.x}px`;
-      drag.div.style.top = `${drag.n.y}px`;
+      const dx = Math.round((p.x - drag.start.x) / SNAP) * SNAP;
+      const dy = Math.round((p.y - drag.start.y) / SNAP) * SNAP;
+      if (!dx && !dy && !drag.moved) return;
+      for (const o of drag.origin) {                          // toute la sélection bouge ensemble
+        o.n.x = o.x + dx;
+        o.n.y = o.y + dy;
+        const div = nodeEls.get(o.n.id);
+        div.style.left = `${o.n.x}px`;
+        div.style.top = `${o.n.y}px`;
+      }
       drag.moved = true;
       drawEdges();
+    } else if (drag.kind === 'band') {
+      const x1 = Math.min(drag.start.x, p.x); const y1 = Math.min(drag.start.y, p.y);
+      const x2 = Math.max(drag.start.x, p.x); const y2 = Math.max(drag.start.y, p.y);
+      band.hidden = false;
+      band.style.left = `${x1 * zoom + pan.x}px`;
+      band.style.top = `${y1 * zoom + pan.y}px`;
+      band.style.width = `${(x2 - x1) * zoom}px`;
+      band.style.height = `${(y2 - y1) * zoom}px`;
+      drag.rect = [x1, y1, x2, y2];
     } else if (drag.kind === 'link') {
       drag.temp.setAttribute('d', edgePath(portPos(drag.from, 'out', Math.max(0, drag.idx)), p));
     } else {
@@ -247,10 +375,19 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
       applyView();
     }
   });
+  el.addEventListener('pointerleave', () => { if (!drag) lastPointer = null; });
   el.addEventListener('pointerup', (e) => {
     if (!drag) return;
     const d = drag;
     drag = null;
+    if (d.kind === 'band') {
+      band.hidden = true;
+      const [x1, y1, x2, y2] = d.rect || [0, 0, -1, -1];
+      const inside = graph.nodes.filter((n) => n.x < x2 && n.x + NODE_W > x1 && n.y < y2 && n.y + 60 > y1).map((n) => n.id);
+      selectIds([...d.base, ...inside]);
+      return;
+    }
+    if (d.kind === 'node' && !d.moved && d.single) { select({ type: 'node', id: d.n.id }); return; }
     if (d.kind === 'link') {
       d.temp.remove();
       const target = document.elementFromPoint(e.clientX, e.clientY)?.closest('.wf-node');
@@ -273,25 +410,35 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
   }, { passive: false });
   el.addEventListener('focusin', (e) => {
     const div = e.target.closest?.('.wf-node');
-    if (div && !(selected?.type === 'node' && selected.id === div.dataset.id)) select({ type: 'node', id: div.dataset.id });
+    if (div && !picked.has(div.dataset.id)) select({ type: 'node', id: div.dataset.id });   // Tab : brique suivante
   });
   el.addEventListener('keydown', (e) => {
-    if (!editable || !selected || e.target.closest('input, textarea, select')) return;
+    if (e.target.closest('input, textarea, select')) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+    if (mod && key === 'c') { if (copy()) e.preventDefault(); return; }
+    if (mod && key === 'a') { e.preventDefault(); selectIds(graph.nodes.map((n) => n.id)); return; }
+    if (!editable) return;
+    if (mod && key === 'v') { e.preventDefault(); paste(); return; }
+    if (mod && key === 'x') { if (copy()) { e.preventDefault(); removeSelected(); } return; }
+    if (e.key === 'Escape') { select(null); return; }
+    if (!selected) return;
     if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
       if (selected.type === 'edge') removeEdge(selected.id);
-      else removeNode(selected.id);
+      else removeSelected();
       return;
     }
     const step = { ArrowLeft: [-SNAP, 0], ArrowRight: [SNAP, 0], ArrowUp: [0, -SNAP], ArrowDown: [0, SNAP] }[e.key];
-    if (step && selected.type === 'node') {
+    if (step && picked.size) {
       e.preventDefault();
-      const n = graph.nodes.find((x) => x.id === selected.id);
-      n.x += step[0] * (e.shiftKey ? 5 : 1);
-      n.y += step[1] * (e.shiftKey ? 5 : 1);
-      const div = nodeEls.get(n.id);
-      div.style.left = `${n.x}px`;
-      div.style.top = `${n.y}px`;
+      for (const n of pickedNodes()) {
+        n.x += step[0] * (e.shiftKey ? 5 : 1);
+        n.y += step[1] * (e.shiftKey ? 5 : 1);
+        const div = nodeEls.get(n.id);
+        div.style.left = `${n.x}px`;
+        div.style.top = `${n.y}px`;
+      }
       drawEdges();
       onChange('move');
     }
@@ -308,6 +455,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     graph.nodes = graph.nodes.filter((n) => n.id !== id);
     graph.edges = graph.edges.filter((e) => e.from !== id && e.to !== id);
     selected = null;
+    picked = new Set();
     draw();
     onSelect(null);
     onChange('remove');
@@ -323,6 +471,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
       graph.edges.push({ from: prev.id, port: outputs(prev)[0].key, to: n.id });
     }
     selected = { type: 'node', id: n.id };
+    picked = new Set([n.id]);
     draw();
     onSelect(selected);
     onChange('add');
@@ -344,8 +493,13 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     el,
     get graph() { return graph; },
     select: (id) => select(id ? { type: 'node', id } : null, false),
+    get picked() { return [...picked]; },
     addNode,
     removeNode,
+    removeSelected,
+    copy,
+    paste,
+    canPaste: () => editable && Boolean(readClip()),
     removeEdge,
     link: (from, port, to) => {
       if (!canLink(graph, from, port, to, isTrigger)) return false;

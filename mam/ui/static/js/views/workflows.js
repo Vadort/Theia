@@ -214,6 +214,7 @@ export async function render({ api, state, params, main, signal }) {
   let editing = null;                 // { wf (null : nouveau), draft: { name, description, enabled, graph } }
   let canvas = null;
   let selectedNode = null;
+  let selectedMany = null;            // plusieurs briques choisies (Maj/Ctrl + clic, rectangle, Ctrl+A)
   let dirty = false;
   let runFilter = '';
   let openRun = null;
@@ -294,7 +295,7 @@ export async function render({ api, state, params, main, signal }) {
     const graph = editing ? editing.draft.graph : structuredClone(wf.graph);
     shownRunSteps = 'null';
     canvas = createCanvas({ graph, bricks, editable: Boolean(editing), summary,
-      onSelect: (sel) => { selectedNode = sel?.type === 'node' ? sel.id : null; drawInspector(); if (!editing) loadLive().catch(() => {}); },
+      onSelect: (sel) => { selectedNode = sel?.type === 'node' ? sel.id : null; selectedMany = sel?.type === 'nodes' ? sel.ids : null; drawInspector(); if (!editing) loadLive().catch(() => {}); },
       onChange: () => { dirty = true; if (selectedNode) drawInspector(); } });
     replace(stageBody, canvas.el);
     requestAnimationFrame(() => canvas?.fit());
@@ -456,12 +457,29 @@ export async function render({ api, state, params, main, signal }) {
     if (!canvas) { replace(inspector); return; }
     const n = selectedNode && canvas.graph.nodes.find((x) => x.id === selectedNode);
     if (editing && n) { replace(inspector, editNodePanel(n)); return; }
+    if (selectedMany?.length > 1) {
+      const names = selectedMany.map((id) => canvas.graph.nodes.find((x) => x.id === id)).filter(Boolean)
+        .map((x) => bricks[x.brick]?.label || x.brick);
+      const status = h('p', { class: 'help', role: 'status' });
+      replace(inspector, h('h2', {}, `${names.length} briques sélectionnées`),
+        h('ul', { class: 'wf-multi' }, names.map((name) => h('li', {}, name))),
+        h('div', { class: 'wf-multi-actions' },
+          h('button', { type: 'button', class: 'btn btn-small', onclick: () => { const c = canvas.copy(); status.textContent = c ? `${c} brique(s) copiée(s).` : 'Le déclencheur ne se copie pas.'; } }, icon('copy'), 'Copier'),
+          editing ? h('button', { type: 'button', class: 'btn btn-small btn-danger', onclick: () => canvas.removeSelected() }, icon('trash'), 'Supprimer') : null),
+        h('p', { class: 'help' }, editing
+          ? 'Ctrl+C copier, Ctrl+X couper, Ctrl+V coller (sous la souris), Suppr supprimer, flèches pour déplacer, Échap pour désélectionner. Le déclencheur n’est ni copié ni supprimé.'
+          : 'Ctrl+C copie ces briques : collez-les (Ctrl+V) dans un workflow en modification.'),
+        status);
+      return;
+    }
     if (editing) {
       const d = editing.draft;
       const desc = h('textarea', { id: 'wf-desc', rows: '3', maxlength: '2000', oninput: () => { d.description = desc.value; dirty = true; } }, d.description || '');
       replace(inspector, h('h2', {}, 'Workflow'),
         h('div', { class: 'field' }, h('label', { for: 'wf-desc' }, 'Description'), desc),
         h('p', { class: 'help' }, 'Choisissez une brique sur le canevas pour la régler. Tirez la pastille de droite d’une brique vers une autre pour les relier ; un lien se retire en le choisissant puis Suppr.'),
+        h('p', { class: 'help' }, 'Plusieurs briques : Maj ou Ctrl + clic, ou Maj + glisser sur le fond ; Ctrl+A toutes. Ctrl+C / Ctrl+X / Ctrl+V pour copier, couper et coller (aussi d’un workflow à l’autre), Suppr pour supprimer.'),
+        canvas.canPaste() ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => canvas.paste() }, icon('copy'), 'Coller les briques copiées') : null,
         h('p', { class: 'help' }, 'Les briques s’exécutent avec vos droits, revérifiés à chaque exécution. Une étape en échec n’a aucun effet ; elle peut être relancée.'),
         editing.general?.length ? h('div', { class: 'form-msg form-msg-error', role: 'alert' }, editing.general.map((m) => h('p', {}, m))) : null);
       return;

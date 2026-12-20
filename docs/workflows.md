@@ -176,6 +176,13 @@ graphe au lancement). Déplacer seulement des briques sur le canevas ne change p
 peuvent encore l'atteindre y sont arrivées (état « en attente des branches »). Une branche abandonnée n'est pas
 attendue.
 
+
+**Sélection et presse-papiers** : Maj ou Ctrl + clic ajoute ou retire une brique de la sélection, Maj + glisser sur
+le fond trace un rectangle de sélection, Ctrl+A choisit tout. La sélection se déplace d'un bloc (souris ou flèches),
+**Suppr** la supprime, **Ctrl+C** / **Ctrl+X** / **Ctrl+V** copient, coupent et collent les briques avec leurs
+réglages et les liens entre elles (collage sous la souris, aussi d'un workflow à l'autre dans le même onglet ;
+Ctrl+C marche aussi en consultation). Le déclencheur n'est ni copié ni supprimé. Échap désélectionne.
+
 ## Jobs (exécutions)
 
 Chaque déclenchement crée un **job** qui avance de brique en brique. Le canevas du workflow choisi montre en

@@ -42,3 +42,31 @@ test('un choix devenu impossible prend le premier choix permis', () => {
   p = setParam(brick, { ...defaults, container: 'mp3', channels: '6' }, 'audio_codec', 'mp3');
   assert.equal(p.channels, 'keep');
 });
+
+import { copyNodes, pasteNodes } from '../../mam/ui/static/js/workflow-canvas.js';
+
+test('copier-coller de briques : nouveaux ids, liens internes seulement, déclencheur exclu', () => {
+  const graph = {
+    nodes: [{ id: 't', brick: 'trigger.tag', params: {}, x: 0, y: 0 },
+      { id: 'a', brick: 'log', params: { message: 'x' }, x: 100, y: 50 },
+      { id: 'b', brick: 'wait', params: { seconds: 5 }, x: 400, y: 50 },
+      { id: 'c', brick: 'end', params: {}, x: 700, y: 50 }],
+    edges: [{ from: 't', port: 'out', to: 'a' }, { from: 'a', port: 'out', to: 'b' }, { from: 'b', port: 'out', to: 'c' }],
+  };
+  const clip = copyNodes(graph, ['t', 'a', 'b'], (id) => id === 't');
+  assert.deepEqual(clip.nodes.map((n) => n.id), ['a', 'b']);
+  assert.deepEqual(clip.edges, [{ from: 'a', port: 'out', to: 'b' }]);
+  clip.nodes[0].params.message = 'modifié';                     // copie indépendante
+  assert.equal(graph.nodes[1].params.message, 'x');
+  const ids = pasteNodes(graph, clip, null, 40);
+  assert.equal(ids.length, 2);
+  assert.ok(ids.every((id) => !['t', 'a', 'b', 'c'].includes(id)));
+  const pasted = graph.nodes.filter((n) => ids.includes(n.id));
+  assert.deepEqual(pasted.map((n) => [n.x, n.y]), [[140, 90], [440, 90]]);
+  assert.ok(graph.edges.some((e) => e.from === ids[0] && e.to === ids[1]));
+  assert.equal(graph.edges.length, 4);
+  const at = pasteNodes(graph, clip, { x: 1000, y: 300 });       // sous la souris : coin haut-gauche à cette position
+  assert.deepEqual(graph.nodes.filter((n) => at.includes(n.id)).map((n) => [n.x, n.y]), [[1000, 300], [1300, 300]]);
+  assert.deepEqual(pasteNodes(graph, clip, null, 40, () => false), []);   // briques inconnues ignorées
+  assert.equal(copyNodes(graph, ['t'], (id) => id === 't'), null);
+});
