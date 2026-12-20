@@ -57,7 +57,7 @@ LABEL = "mam.ffmpeg-job"
 WORK_ROOT = "/work"
 INPUT_ROOT = "/input"   # enregistrement d'ingest lu par un proxy en direct (lecture seule)
 OUTPUT_ROOT = "/output"  # dossier temporaire d'un envoi PAD sur un stockage de playout (écriture)
-TOOLS = ("ffmpeg", "raw2bmx", "mxf2raw")
+TOOLS = ("ffmpeg", "raw2bmx", "mxf2raw", "python3")   # python3 : brique de workflow « Script », arguments fixés
 SEND_DIR_RE = __import__("re").compile(r"\.theia-send-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SEGMENT_RE = __import__("re").compile(r"[A-Za-z0-9 _.@()+-]{1,200}")
 REAP_EVERY_SECONDS = 30
@@ -179,7 +179,7 @@ class JobIn(BaseModel):
     input_dir: uuid.UUID | None = None
     gpu: bool = Field(False, description="conteneur muni du GPU NVIDIA (encodage NVENC, ou analyse OpenCL)")
     gpu_api: Literal["nvenc", "opencl"] = Field("nvenc", description="usage du GPU, vérifié par un essai avant le job")
-    tool: str = Field("ffmpeg", description="ffmpeg | raw2bmx | mxf2raw")
+    tool: str = Field("ffmpeg", description="ffmpeg | raw2bmx | mxf2raw | python3 (script de workflow)")
     # Envoi PAD : dossier temporaire de l'envoi sur le stockage de playout, monté en écriture sur /output.
     output_dir: "OutputDir | None" = None
 
@@ -211,6 +211,12 @@ class Launcher:
     def validate(self, job: JobIn) -> list[str]:
         if job.tool not in TOOLS:
             raise HTTPException(422, "outil inconnu")
+        if job.tool == "python3":
+            # Script de workflow : uniquement l'enveloppe écrite par Theia dans le dossier du job, ni entrée, ni sortie,
+            # ni GPU ; mêmes restrictions que les jobs FFmpeg (aucun réseau, lecture seule, sans privilège).
+            if job.args != ["-I", "-B", f"{self.s.work_root}/{job.job_id}/wrapper.py"] or job.input_dir or job.output_dir or job.gpu:
+                raise HTTPException(422, "script : arguments refusés")
+            return list(job.args)
         prefixes = [f"{self.s.work_root}/{job.job_id}/"]
         if job.input_dir is not None:
             prefixes.append(f"{self.s.input_root}/")

@@ -255,6 +255,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     deleteSavedSearch: (id) => request('DELETE', `/saved-searches/${id}`),
     namingConventions: (signal) => request('GET', '/settings/naming', { signal }),
     saveNamingConventions: (items) => request('PUT', '/settings/naming', { json: { items } }),
+    apiEndpoints: (signal) => request('GET', '/settings/api-endpoints', { signal }),
+    saveApiEndpoints: (items) => request('PUT', '/settings/api-endpoints', { json: { items } }),
     retryWorkflowRun: (id) => request('POST', `/workflow-runs/${id}/retry`),
     cancelWorkflowRun: (id) => request('POST', `/workflow-runs/${id}/cancel`),
     ingestSources: (signal, protocol) => request('GET', '/ingest/sources', { query: { protocol }, signal }),

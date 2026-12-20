@@ -35,7 +35,7 @@ NODE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 MEDIA_KINDS = {"any": "Tous les médias", "video": "Vidéos", "audio": "Sons", "image": "Images"}
 LOG_LEVELS = {"info": "Information", "warning": "Avertissement", "error": "Erreur"}
 END_OUTCOMES = {"success": "Terminé", "failure": "En échec"}
-CATEGORIES = ["Déclencheurs", "Métadonnées", "Médias", "Traitements", "Contrôle", "Journal"]
+CATEGORIES = ["Déclencheurs", "Métadonnées", "Médias", "Traitements", "Intégrations", "Contrôle", "Journal"]
 CONDITIONS = {"equals": "est égal à", "contains": "contient", "not_empty": "est renseigné", "empty": "est vide"}
 DELETE_MODES = {"asset": "L'asset seulement (l'original reste sur son stockage SMB/NFS)",
                 "media": "L'asset et ses fichiers (purge, y compris sur le stockage SMB/NFS)"}
@@ -73,7 +73,7 @@ class Postpone(Exception):
 @dataclass(frozen=True)
 class Param:
     key: str
-    type: str            # folder | bool | choice | fields | field | storage | saved_search | naming | text | template | number
+    type: str            # folder | bool | choice | fields | field | storage | deposit_storage | api_endpoint | saved_search | naming | text | template | code | number
     label: str
     required: bool = False
     help: str | None = None
@@ -95,6 +95,7 @@ class StepContext:
     workflow_name: str = ""
     run_id: str = ""
     step_id: str = ""
+    linked_ports: frozenset = frozenset()     # sorties de cette brique reliées à une autre brique
     after_commit: list = field(default_factory=list)     # appelés par le moteur une fois l'étape validée
 
 
@@ -178,10 +179,15 @@ def template_errors(text: str) -> list[str]:
     return bad
 
 
-def render_template(text: str, ctx: StepContext) -> str:
+def render_template(text: str, ctx: StepContext, escape=None) -> str:
+    """Variables remplacées par leur valeur ; `escape` (JSON, URL…) appliqué à chaque valeur insérée."""
     asset = ctx.asset
 
     def value(m: re.Match) -> str:
+        out = raw(m)
+        return escape(out) if escape and out != m.group(0) else out
+
+    def raw(m: re.Match) -> str:
         name = m.group(1)
         if name.startswith("asset.") and asset is None:
             return ""
@@ -1077,7 +1083,7 @@ def run_action(brick: str, ctx: StepContext) -> dict:
     return ACTIONS[brick][2](ctx) or {}
 
 
-# Briques « Traitements » (transcodage, contrôle qualité, copies, dépôt) : mam.workflows.media_bricks.
-from mam.workflows.media_bricks import MEDIA_ACTIONS  # noqa: E402
-
-ACTIONS.update(MEDIA_ACTIONS)
+# Briques « Traitements » (mam.workflows.media_bricks) et « Intégrations » (mam.workflows.integrations) : chaque
+# module ajoute ses briques à ACTIONS (import simple : fonctionne quel que soit le module chargé en premier).
+import mam.workflows.integrations  # noqa: E402,F401
+import mam.workflows.media_bricks  # noqa: E402,F401

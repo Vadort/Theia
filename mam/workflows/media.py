@@ -102,6 +102,31 @@ NVENC_ENCODERS = {"h264": "h264_nvenc", "h265": "hevc_nvenc"}
 SOURCES = {"original": "L'original", "proxy": "Le proxy", "last": "Le dernier fichier produit par le workflow"}
 
 
+# Enveloppe des scripts de workflow (brique « Script ») : lit context.json, exécute script.py, écrit result.json
+# et le journal output.log, dans le dossier du job (seul montage du conteneur).
+SCRIPT_WRAPPER = '''import json, os, sys, traceback
+d = os.path.dirname(os.path.abspath(__file__))
+log = open(os.path.join(d, "output.log"), "w", encoding="utf-8")
+sys.stdout = sys.stderr = log
+with open(os.path.join(d, "context.json"), encoding="utf-8") as f:
+    context = json.load(f)
+g = {"__name__": "__main__", "context": context, "result": {}}
+out = {"ok": True}
+try:
+    with open(os.path.join(d, "script.py"), encoding="utf-8") as f:
+        exec(compile(f.read(), "script.py", "exec"), g)
+except SystemExit as e:
+    if e.code not in (0, None):
+        out = {"ok": False, "error": "le script s'est arrêté avec le code %s" % e.code}
+except BaseException:
+    out = {"ok": False, "error": traceback.format_exc(limit=6)[-3000:]}
+out["result"] = g.get("result") if isinstance(g.get("result"), dict) else {}
+log.flush()
+with open(os.path.join(d, "result.json"), "w", encoding="utf-8") as f:
+    json.dump(out, f, default=str)
+'''
+
+
 class OptionError(ValueError):
     def __init__(self, errors: dict[str, str]):
         super().__init__("; ".join(f"{k} : {v}" for k, v in errors.items()))
@@ -532,7 +557,7 @@ class JobFailed(Exception):
 class MediaRunner:
     def __init__(self, session_factory, storage, mount_root: str, ffmpeg=None, workspace=None, probe=None,
                  slots=None, nvenc=None, threads: int = 2, timeout: int = 86400, idle_timeout: int | None = 300,
-                 require_mount: bool = True, clock=time.monotonic):
+                 require_mount: bool = True, clock=time.monotonic, script_runner=None):
         from mam.transcoder.ffmpeg import run_ffmpeg
         self.session = session_factory
         self.storage = storage
@@ -547,6 +572,8 @@ class MediaRunner:
         self.idle_timeout = idle_timeout
         self.require_mount = require_mount
         self.clock = clock
+        # Scripts (brique « Script ») : conteneur jetable du lanceur (sans réseau) ; None : refusés (FFMPEG_RUNNER=local).
+        self.script_runner = script_runner
 
     @staticmethod
     @contextmanager
@@ -673,7 +700,7 @@ class MediaRunner:
             kind, params, attempts = job.kind, dict(job.params or {}), job.attempts
             ctx = {"media_job_id": str(job.id), "kind": kind, "run_id": str(job.run_id) if job.run_id else None}
         handler = {"transcode": self._transcode, "qc": self._qc, "copy": self._copy, "deposit": self._deposit,
-                   "purge": self._purge}.get(kind)
+                   "purge": self._purge, "script": self._script}.get(kind)
         try:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
@@ -877,6 +904,69 @@ class MediaRunner:
         except PermissionError as exc:
             raise JobFailed(f"suppression refusée par « {name} » (droits du partage) : {exc.strerror}") from None
         return {"storage": name, "path": p["path"], "removed": True}
+
+
+    def _script(self, job_id, p: dict) -> dict:
+        """Script Python d'un administrateur : dossier du job (script, contexte, fichier éventuel) exécuté par
+        `script_runner` dans un conteneur jetable ; résultat lu dans result.json, journal dans output.log."""
+        import json
+        if self.script_runner is None:
+            raise JobFailed("scripts indisponibles : il faut les conteneurs dédiés (FFMPEG_RUNNER=docker) pour les isoler")
+        with self.workspace() as work:
+            context = dict(p.get("context") or {})
+            if p.get("source_key"):
+                path = os.path.join(work, f"input.{p.get('source_ext') or 'bin'}")
+                self._fetch(job_id, p["source_key"], path, 0, 20)
+                context["file"] = path
+            for name, content in (("wrapper.py", SCRIPT_WRAPPER), ("script.py", p["code"]),
+                                  ("context.json", json.dumps(context, default=str))):
+                with open(os.path.join(work, name), "w", encoding="utf-8") as f:
+                    f.write(content)
+            os.chmod(work, 0o777)                 # écrit par l'utilisateur du conteneur (result.json, output.log)
+            self._step(job_id, "exécution du script (conteneur sans réseau)", 25)
+            timed_out = False
+            try:
+                with self._slot(job_id):
+                    self.script_runner(work, int(p.get("timeout") or 60))
+            except Exception as exc:
+                from mam.transcoder.ffmpeg import FFmpegTimeout
+                if isinstance(exc, FFmpegTimeout):
+                    timed_out = True
+                elif not os.path.exists(os.path.join(work, "result.json")):
+                    raise JobFailed(f"script non exécuté : {' '.join(str(exc).split())[:400]}") from None
+            logtxt = ""
+            try:
+                with open(os.path.join(work, "output.log"), encoding="utf-8", errors="replace") as f:
+                    logtxt = f.read(64 * 1024)
+            except FileNotFoundError:
+                pass
+            if timed_out:
+                raise JobFailed(f"durée maximale dépassée ({p.get('timeout')} s) : script arrêté. Journal : {logtxt[-500:]}")
+            try:
+                with open(os.path.join(work, "result.json"), encoding="utf-8") as f:
+                    result = json.load(f)
+            except (FileNotFoundError, ValueError):
+                raise JobFailed(f"le script n'a rendu aucun résultat (mémoire épuisée ?). Journal : {logtxt[-500:]}") from None
+        result["log"] = logtxt[-4000:]
+        if not isinstance(result.get("result"), dict):
+            result["result"] = {}
+        try:
+            if len(json.dumps(result["result"], default=str)) > 256 * 1024:
+                raise JobFailed("résultat du script trop volumineux (256 Ko au plus)")
+        except TypeError:
+            raise JobFailed("résultat du script non sérialisable") from None
+        return result
+
+
+def local_script_runner(work: str, timeout: int) -> None:
+    """Tests seulement : exécution locale (aucune isolation). Jamais utilisée par le service en production."""
+    import subprocess
+    from mam.transcoder.ffmpeg import FFmpegTimeout
+    try:
+        subprocess.run(["python3", "-I", "-B", os.path.join(work, "wrapper.py")], cwd=work, timeout=timeout,
+                       capture_output=True, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise FFmpegTimeout("délai dépassé") from exc
 
 
 class _Reader:

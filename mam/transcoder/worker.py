@@ -834,11 +834,14 @@ def _start_workflow_media(s, transcoder, slots) -> None:
     """Travaux média des workflows (mam.workflows.media) : mêmes FFmpeg (conteneurs dédiés ou local), dossier de travail,
     détection NVENC et limite globale que les dérivés ; écriture sur les stockages SMB/NFS montés (dépôt, purge)."""
     from mam.workflows.media import MediaRunner
+    # Scripts : seulement en conteneurs dédiés (lanceur) ; en mode local, aucune isolation possible → refusés.
+    script_runner = getattr(transcoder.ffmpeg, "run_script", None) if s.ffmpeg_runner == "docker" else None
     stop = threading.Event()
     for i in range(s.workflow_media_concurrency):
         runner = MediaRunner(get_session, get_storage(), s.storage_mount_root, ffmpeg=transcoder.ffmpeg,
                              workspace=transcoder.workspace, slots=slots, nvenc=transcoder.nvenc, threads=s.ffmpeg_threads,
-                             timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds)
+                             timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds,
+                             script_runner=script_runner)
         threading.Thread(target=runner.run_forever, args=(stop,), name=f"workflow-media-{i}", daemon=True).start()
 
 

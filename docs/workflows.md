@@ -32,6 +32,7 @@ Sommaire : [Briques](#briques) · [Créer un workflow](#créer-un-workflow) · [
 | **Supprimer** | médias | l'asset seulement, ou l'asset et ses fichiers | voir [Supprimer](#supprimer). Droit « supprimer des médias » et droit de suppression sur le dossier requis |
 | **Attendre** | contrôle | délai (1 s à 24 h) | met le job **en pause** avant la brique suivante (sans occuper de fil) |
 | **Transcoder**, **Contrôle qualité**, **Créer un asset**, **Copie physique**, **Copie virtuelle**, **Déposer sur un stockage** | traitements | voir [Traitements](#traitements-transcodage-contrôle-qualité-copies-dépôt) | exécutés sur le nœud media |
+| **Appel d'API**, **Script** | intégrations | voir [Intégrations](#intégrations-appel-dapi-et-script) | appel d'un hôte autorisé ; script Python des administrateurs, isolé |
 | **Validation par une personne** | contrôle | question (avec variables), délai maximal (0 : sans limite) | met le job **en pause** jusqu'à une décision prise dans **À valider** (page Workflows) : sorties **validé**, **refusé**, **délai dépassé**. La décision (qui, commentaire) est gardée dans l'historique du job |
 | **Fin** | contrôle | issue (terminé ou en échec), message | termine l'exécution ici ; les autres branches encore en cours sont **abandonnées** |
 | **Logs** | journal | niveau (information, avertissement, erreur), message | écrit le message dans les logs (Loki, `event="workflow_log"`) et dans l'historique de l'exécution |
@@ -106,6 +107,42 @@ la fin du job, sauf s'ils sont devenus l'original d'un asset.
 
 Créer un asset, Copie physique et Copie virtuelle proposent **Continuer le job sur le nouvel asset** : les briques
 suivantes agissent alors sur la copie.
+
+### Intégrations (appel d'API et script)
+
+**Appel d'API** : uniquement vers une adresse **sous un hôte autorisé** de **Paramètres → Hôtes d'API** (droit
+« Paramètres → Gérer ») ; aucune adresse libre, donc aucune requête vers le réseau interne ou ailleurs.
+
+- Hôte : nom, adresse de base (`https://api.exemple.org/v1`), authentification (aucune, jeton `Bearer`, jeton dans un
+  en-tête, identifiant et mot de passe), vérification du certificat TLS.
+- **Secret** : en écriture seule. Chiffré en base (Fernet, clé dérivée de `MAM_SECRET_KEY`), jamais renvoyé par
+  l'API ni affiché (seul « secret enregistré »), jamais écrit dans les sorties des étapes ni dans les journaux.
+  Champ vide à l'enregistrement : inchangé ; « Retirer le secret » : supprimé.
+- Brique : méthode, chemin et corps (JSON ou texte) avec variables — insérées **échappées** (JSON, URL), elles ne
+  peuvent ni casser le corps ni changer d'hôte ; l'adresse finale est revérifiée (même schéma, hôte, port, sous le
+  chemin de base, aucun `..`). Pas de redirection suivie, réponse lue jusqu'à 1 Mo, délai de 1 à 30 s.
+- Sorties **succès** (HTTP 2xx) et **échec**. Si « échec » n'est reliée à rien : hôte injoignable ou HTTP 5xx →
+  nouvel essai (3 au plus), puis échec du job ; HTTP 4xx → échec du job. La réponse (statut, extrait, JSON) est
+  gardée dans l'étape ; une valeur (`data.id`…) peut être écrite dans un champ de métadonnées.
+
+**Script** : Python 3.12, **réservé aux comptes administrateurs** (vérifié à l'enregistrement et à chaque exécution).
+Exécuté sur le **nœud media** dans un **conteneur jetable** créé par le lanceur FFmpeg : **aucun réseau**, système de
+fichiers en lecture seule, utilisateur sans privilège (`cap_drop ALL`, `no-new-privileges`), CPU, mémoire et nombre de
+processus limités, durée maximale (1 à 600 s, conteneur arrêté au-delà), avec le seul dossier du job monté. Le
+lanceur n'accepte que l'enveloppe écrite par Theia (`python3 -I -B <dossier du job>/wrapper.py`). Sans conteneurs
+dédiés (`FFMPEG_RUNNER=local`), les scripts sont refusés.
+
+```python
+# context["asset"] : id, code, title, filename, kind, fields, duration_seconds, media…
+# context["steps"] : sorties des briques précédentes (ex. réponse d'un « Appel d'API »)
+# context["file"]  : chemin du fichier demandé (original, proxy ou fichier produit), si demandé
+result["fields"] = {"programme": context["asset"]["title"].upper()}   # écrit comme « Écrire des métadonnées »
+result["message"] = "ok"                                              # affiché dans le job
+result["data"] = {...}                                                # gardé dans l'étape (16 Ko au plus)
+```
+
+`print()` va dans le journal de l'étape. Une exception, un dépassement de durée ou de mémoire fait échouer l'étape
+avec la raison.
 
 ### Validation par une personne
 
@@ -226,7 +263,7 @@ du processus sur le port 9100 (Prometheus, `app="workflow"`).
 ## Ajouter une brique
 
 Une brique est déclarée dans `mam/workflows/bricks.py` : sa description (clé, libellé, icône, paramètres typés :
-`folder`, `bool`, `choice`, `fields`, `field`, `storage`, `deposit_storage`, `saved_search`, `naming`, `text`, `template`, `number` ;
+`folder`, `bool`, `choice`, `fields`, `field`, `storage`, `deposit_storage`, `api_endpoint`, `saved_search`, `naming`, `text`, `template`, `code`, `number` ;
 `when` pour n'afficher un paramètre que selon la valeur d'un autre), sa catégorie de palette et
 ses **sorties** (une par défaut ; plusieurs, par exemple « conforme » / « non conforme », la fonction renvoyant
 `{"_port": "<sortie>"}`), une fonction de **validation** (appelée à
@@ -235,4 +272,4 @@ dans la transaction de l'étape ; `BrickError` pour un échec, `Postpone` pour r
 irréversible — file de tâches, fichiers — dans `ctx.after_commit`, exécuté après la validation). L'interface lit
 le catalogue (`GET /workflows/bricks`) : la nouvelle brique apparaît dans la palette sans autre changement.
 Travail lourd : `await_job` (mam.workflows.media_bricks) le confie au service transcoder (mam.workflows.media).
-Tests : `tests/test_workflows.py`, `tests/test_workflow_media.py`.
+Tests : `tests/test_workflows.py`, `tests/test_workflow_media.py`, `tests/test_workflow_integrations.py`.

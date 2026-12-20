@@ -301,7 +301,9 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
                 run.status, run.started_at = "running", now
             step.started_at = step.started_at or now
             ctx = StepContext(db=db, principal=principal, asset=asset, params=step.params or {}, output=step.output, now=now,
-                              workflow_name=wf.name, run_id=str(run.id), step_id=str(step.id))
+                              workflow_name=wf.name, run_id=str(run.id), step_id=str(step.id),
+                              linked_ports=frozenset(e.get("port") or "out" for e in (run.graph or {}).get("edges") or []
+                                                     if e.get("from") == node_id))
             output = run_action(brick, ctx)
         except Postpone as p:
             step.output, step.next_attempt_at, step.status = p.output, p.until, p.status

@@ -299,3 +299,119 @@ def put_naming_conventions(body: NamingIn, db: Annotated[Session, Depends(get_db
         audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=NAMING_KEY,
                     conventions=len(body.items))
     return _naming_out(db)
+
+
+# --- Hôtes d'API autorisés (brique de workflow « Appel d'API ») -----------------------------------------------------
+
+API_KEY = "api_endpoints"
+API_MAX = 50
+API_AUTH = ("none", "bearer", "header", "basic")
+
+
+class ApiEndpointIn(BaseModel):
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$", description="identifiant stable (utilisé par les workflows)")
+    name: str = Field(min_length=1, max_length=100)
+    base_url: str = Field(min_length=8, max_length=500, description="adresse de base : https://hôte[:port][/chemin] ; "
+                                                                     "les workflows n'appellent que des adresses sous celle-ci")
+    auth: Literal["none", "bearer", "header", "basic"] = "none"
+    header_name: str | None = Field(None, max_length=64, pattern=r"^[A-Za-z0-9-]+$", description="en-tête du secret (auth « header »)")
+    username: str | None = Field(None, max_length=200, description="identifiant (auth « basic »)")
+    secret: str | None = Field(None, max_length=4000, description="jeton ou mot de passe, en écriture seule : absent = inchangé, "
+                                                                  "vide = retiré. Chiffré en base, jamais renvoyé")
+    verify_tls: bool = True
+
+
+class ApiEndpointOut(BaseModel):
+    id: str
+    name: str
+    base_url: str
+    auth: str
+    header_name: str | None = None
+    username: str | None = None
+    secret_set: bool = Field(description="un secret est enregistré (sa valeur n'est jamais renvoyée)")
+    verify_tls: bool = True
+
+
+class ApiEndpointsIn(BaseModel):
+    items: list[ApiEndpointIn] = Field(max_length=API_MAX)
+
+
+class ApiEndpointsOut(BaseModel):
+    items: list[ApiEndpointOut]
+
+
+def get_api_endpoints(db: Session) -> list[dict]:
+    """Hôtes autorisés, secrets chiffrés compris (usage interne : jamais renvoyé tel quel par l'API)."""
+    row = db.get(AppSetting, API_KEY)
+    return list(((row.value or {}) if row else {}).get("items") or [])
+
+
+def check_base_url(url: str) -> str | None:
+    """None si l'adresse de base est acceptable, sinon la raison."""
+    p = urlparse(url)
+    if p.scheme not in ("https", "http") or not p.hostname:
+        return "adresse http(s) complète attendue (https://hôte/…)"
+    if p.username or p.password:
+        return "identifiants interdits dans l'adresse : utilisez l'authentification"
+    if p.query or p.fragment or ".." in p.path.split("/"):
+        return "ni paramètres (?), ni ancre (#), ni « .. » dans l'adresse de base"
+    return None
+
+
+def _api_out(db: Session) -> ApiEndpointsOut:
+    return ApiEndpointsOut(items=[ApiEndpointOut(**{k: v for k, v in e.items() if k != "secret"}, secret_set=bool(e.get("secret")))
+                                  for e in get_api_endpoints(db)])
+
+
+@router.get("/api-endpoints", response_model=ApiEndpointsOut)
+def get_api_endpoint_list(db: Annotated[Session, Depends(get_db)],
+                          principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> ApiEndpointsOut:
+    """Hôtes d'API que les workflows peuvent appeler (brique « Appel d'API »). Les secrets ne sont jamais renvoyés."""
+    return _api_out(db)
+
+
+@router.put("/api-endpoints", response_model=ApiEndpointsOut)
+def put_api_endpoints(body: ApiEndpointsIn, db: Annotated[Session, Depends(get_db)],
+                      principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> ApiEndpointsOut:
+    """Remplace la liste des hôtes autorisés. Secret : absent = conservé, vide = retiré, sinon chiffré (MAM_SECRET_KEY
+    requise). Retirer un hôte utilisé par un workflow fait échouer sa brique (message clair) jusqu'à correction."""
+    from mam import secretbox
+    old = {e["id"]: e for e in get_api_endpoints(db)}
+    items, ids = [], set()
+    for i, e in enumerate(body.items):
+        if e.id in ids:
+            raise field_error(["items", i, "id"], "identifiant en double")
+        ids.add(e.id)
+        bad = check_base_url(e.base_url)
+        if bad:
+            raise field_error(["items", i, "base_url"], bad)
+        if e.auth == "header" and not e.header_name:
+            raise field_error(["items", i, "header_name"], "nom de l'en-tête requis")
+        if e.auth == "basic" and not e.username:
+            raise field_error(["items", i, "username"], "identifiant requis")
+        item = e.model_dump(exclude={"secret"})
+        item["base_url"] = e.base_url.rstrip("/")
+        if e.secret is None:
+            item["secret"] = (old.get(e.id) or {}).get("secret")
+        elif e.secret == "":
+            item["secret"] = None
+        else:
+            try:
+                item["secret"] = secretbox.encrypt(e.secret)
+            except secretbox.SecretKeyMissing as exc:
+                raise field_error(["items", i, "secret"], str(exc)) from None
+        if e.auth != "none" and not item["secret"]:
+            raise field_error(["items", i, "secret"], "secret requis pour cette authentification")
+        if e.auth == "none":
+            item["secret"] = None
+        items.append(item)
+    row = db.get(AppSetting, API_KEY)
+    value = {"items": items}
+    if row is None:
+        db.add(AppSetting(key=API_KEY, value=value, updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = value, principal.user.id
+    db.commit()
+    audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=API_KEY,
+                endpoints=len(items), hosts=sorted({urlparse(x["base_url"]).hostname for x in items}))
+    return _api_out(db)

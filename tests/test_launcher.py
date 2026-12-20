@@ -314,3 +314,21 @@ def test_docker_remove_tolerates_container_already_gone_or_being_removed():
     with pytest.raises(docker.errors.APIError):
         backend.remove("x")
     assert len(calls) == 4
+
+
+def test_script_tool_only_runs_the_wrapper_without_network(setup):
+    """Brique « Script » : python3 avec la seule enveloppe du dossier du job ; mêmes restrictions que FFmpeg."""
+    client, backend, launcher = setup
+    jid = str(uuid.uuid4())
+    ok = {"job_id": jid, "args": ["-I", "-B", f"{launcher.s.work_root}/{jid}/wrapper.py"], "timeout_s": 30, "tool": "python3"}
+    for bad in (["-c", "import os"], ["-I", "-B", f"{launcher.s.work_root}/{uuid.uuid4()}/wrapper.py"],
+                ["-I", "-B", f"{launcher.s.work_root}/{jid}/script.py"]):
+        assert client.post("/jobs", json={**ok, "job_id": jid, "args": bad}, headers=AUTH).status_code == 422
+    assert client.post("/jobs", json={**ok, "gpu": True}, headers=AUTH).status_code == 422
+    assert backend.specs == []
+    assert client.post("/jobs", json=ok, headers=AUTH).status_code == 200
+    spec = backend.specs[-1]
+    assert spec["entrypoint"] == ["python3"] and spec["command"] == ok["args"]
+    hc = spec["host_config"]
+    assert hc["network_mode"] == "none" and hc["read_only"] and hc["cap_drop"] == ["ALL"]
+    assert [m["Target"] for m in hc["mounts"]] == [f"{launcher.s.work_root}/{jid}"]

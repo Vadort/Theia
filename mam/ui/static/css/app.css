@@ -1344,3 +1344,8 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 .wf-qc-mark { display: inline-block; width: 1.2em; font-weight: 700; }
 .wf-qc-ok .wf-qc-mark { color: var(--ok); }
 .wf-qc-fail .wf-qc-mark { color: var(--err); }
+
+/* Script de workflow (brique « Script ») */
+.wf-code { font-family: var(--font-mono); font-size: .8125rem; tab-size: 4; white-space: pre; width: 100%; }
+.api-endpoint { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: .5rem .75rem; margin: 0 0 .75rem; }
+.api-endpoint legend { font-weight: 600; padding: 0 .25rem; }

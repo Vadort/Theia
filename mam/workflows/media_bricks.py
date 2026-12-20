@@ -18,7 +18,7 @@ from mam.auth import Principal
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder, Storage, WorkflowMediaJob, WorkflowStep
 from mam.permissions import Right, effective_rights
 from mam.workflows import media
-from mam.workflows.bricks import (TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext, _check_right,
+from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext, _check_right,
                                   _folder, _require_asset, _text_param, log, render_template)
 
 MEDIA_RECHECK_SECONDS = 5
@@ -481,3 +481,5 @@ MEDIA_ACTIONS = {
                              Param("conflict", "choice", "Si le fichier existe", default="fail", choices=CONFLICTS))),
                       _validate_deposit, _run_deposit),
 }
+
+ACTIONS.update(MEDIA_ACTIONS)

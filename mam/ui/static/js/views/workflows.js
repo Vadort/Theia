@@ -18,7 +18,7 @@ const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['runnin
   ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
 
 /** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
-export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [] } = {}) {
+export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], apiEndpoints = [] } = {}) {
   if (!brick) return '';
   const p = params || {};
   const fieldLabel = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
@@ -80,6 +80,15 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       const name = depositStorages.find((s) => s.id === p.storage_id)?.name || 'stockage';
       return `${choice('source', p.source || 'last')} → ${name}${p.subdir ? ` / ${p.subdir}` : ''}`;
     }
+    case 'http.request': {
+      if (!p.endpoint) return 'hôte à choisir';
+      const e = apiEndpoints.find((x) => x.id === p.endpoint);
+      return `${p.method || 'POST'} ${e ? e.name : p.endpoint}${p.path ? ` /${String(p.path).replace(/^\//, '')}` : ''}`;
+    }
+    case 'script.run': {
+      const first = String(p.code || '').split('\n').find((l) => l.trim() && !l.trim().startsWith('#'));
+      return `${first ? first.trim().slice(0, 60) : 'script'} · ${p.timeout || 60} s max`;
+    }
     case 'wait': return p.seconds ? durationLabel(p.seconds) : '';
     case 'log': return p.message || '';
     case 'end': return (brick.params.find((x) => x.key === 'outcome')?.choices || {})[p.outcome || 'success'] || '';
@@ -135,7 +144,7 @@ export async function render({ api, state, params, main, signal }) {
   const approve = hasCap(state.me, 'workflows.approve');
   let catalog;
   let fieldDefs = [];
-  let options = { storages: [], saved_searches: [], naming: [], deposit_storages: [] };
+  let options = { storages: [], saved_searches: [], naming: [], deposit_storages: [], api_endpoints: [], is_admin: false };
   let workflows = [];
   try {
     [catalog, fieldDefs, options, workflows] = await Promise.all([
@@ -154,7 +163,7 @@ export async function render({ api, state, params, main, signal }) {
   const sortedFolders = () => [...state.folders].map((f) => ({ id: f.id, label: folderLabel(f.id) }))
     .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
   const { storages } = options;
-  const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming, depositStorages: options.deposit_storages || [] };
+  const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming, depositStorages: options.deposit_storages || [], apiEndpoints: options.api_endpoints || [] };
   const summary = (n) => brickSummary(bricks[n.brick], n.params, ctxSummary);
 
   let selectedId = params.id && workflows.some((w) => w.id === params.id) ? params.id : workflows[0]?.id || null;
@@ -180,7 +189,7 @@ export async function render({ api, state, params, main, signal }) {
   const drawSide = () => {
     if (editing) {
       const groups = catalog.categories.filter((c) => c !== 'Déclencheurs')
-        .map((cat) => [cat, catalog.bricks.filter((b) => b.kind === 'action' && b.category === cat)]).filter(([, l]) => l.length);
+        .map((cat) => [cat, catalog.bricks.filter((b) => b.kind === 'action' && b.category === cat && (b.key !== 'script.run' || options.is_admin))]).filter(([, l]) => l.length);
       replace(side, h('h2', { class: 'wf-side-title' }, 'Briques'),
         h('p', { class: 'help' }, 'Glissez une brique sur le canevas, ou cliquez pour l’ajouter après la brique choisie.'),
         groups.map(([cat, list]) => h('div', { class: 'wf-palette-group', role: 'group', 'aria-label': cat },
@@ -296,6 +305,18 @@ export async function render({ api, state, params, main, signal }) {
           h('option', { value: '' }, list.length ? '— Choisir un stockage —' : 'Aucun stockage en écriture autorisé'),
           list.map((s) => h('option', { value: s.id, selected: s.id === value }, `${s.name}${s.playout ? ' (playout)' : ''}`)));
         return sel;
+      }
+      case 'api_endpoint': {
+        const list = options.api_endpoints || [];
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, list.length ? '— Choisir un hôte —' : 'Aucun hôte autorisé (Paramètres → Hôtes d’API)'),
+          list.map((e) => h('option', { value: e.id, selected: e.id === value }, `${e.name} — ${e.base_url}`)));
+        return sel;
+      }
+      case 'code': {
+        const area = h('textarea', { id, rows: '14', maxlength: '20000', spellcheck: 'false', class: 'wf-code',
+          oninput: () => onChange(area.value) }, value ?? param.default ?? '');
+        return area;
       }
       case 'naming': {
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
