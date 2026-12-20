@@ -312,7 +312,7 @@ def test_dockerfile_targets_used_by_compose_and_swarm():
     for target in ("deps", "runtime", "media", "mounter"):
         assert re.search(rf"^FROM \S+ AS {target}$", dockerfile, re.M), target
     services = compose()["services"]
-    for service, target in (("api", "runtime"), ("search-sync", "runtime"), ("ffmpeg-launcher", "runtime"),
+    for service, target in (("api", "runtime"), ("search-sync", "runtime"), ("workflow", "runtime"), ("ffmpeg-launcher", "runtime"),
                             ("indexer", "media"), ("transcoder", "media"), ("ingest", "media"), ("storage-mounter", "mounter")):
         assert services[service]["build"]["target"] == target, service
     script = (ROOT / "scripts/swarm.sh").read_text()
@@ -320,7 +320,7 @@ def test_dockerfile_targets_used_by_compose_and_swarm():
         assert f"--target {target}" in script
     stack = load("stack.yml")["services"]
     assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_MEDIA")} == {"indexer", "transcoder", "transcoder-extra", "ingest"}
-    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher"}
+    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher", "workflow"}
 
 
 def test_swarm_reindex_options_and_nightly_repair_documented():

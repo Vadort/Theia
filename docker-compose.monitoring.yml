@@ -28,6 +28,8 @@ services:
     environment: *otel
   search-sync:
     environment: *otel
+  workflow:
+    environment: *otel
   transcoder:
     environment: *otel
   ingest:

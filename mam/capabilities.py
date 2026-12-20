@@ -31,6 +31,10 @@ CATALOG: tuple[Capability, ...] = (
     Capability("storages.view", "Voir", "page Stockage : stockages, état, historique des scans", "Stockage", "tool"),
     Capability("storages.manage", "Gérer", "ajouter, modifier, tester et supprimer des stockages SMB/NFS", "Stockage", "tool"),
     Capability("storages.scan", "Lancer un scan", "indexer maintenant le contenu d'un stockage", "Stockage", "tool"),
+    Capability("workflows.view", "Voir", "page Workflows : workflows, exécutions et leurs étapes", "Workflows", "tool"),
+    Capability("workflows.manage", "Gérer", "créer, modifier, activer et supprimer des workflows ; les lancer sur un média, "
+               "relancer ou annuler une exécution (les actions s'exécutent avec les droits du compte qui enregistre)",
+               "Workflows", "tool"),
     Capability("settings.manage", "Gérer", "format pivot et champs de métadonnées descriptives", "Paramètres", "tool"),
     Capability("users.manage", "Gérer les comptes", "créer, modifier, désactiver et supprimer des comptes ; leurs droits",
                "Utilisateurs", "tool"),

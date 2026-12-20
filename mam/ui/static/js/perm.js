@@ -52,6 +52,7 @@ export const CAP_LABELS = {
   'groups.manage': 'Utilisateurs : gérer les groupes', 'directory.manage': 'Annuaire : gérer', 'activity.view': 'Activité : voir',
   'audit.view': 'Audit : consulter', 'assets.download': 'Télécharger l’original', 'assets.send': 'Send to',
   'assets.classify': 'Classer en lecture seule', 'jobs.retry': 'Relancer les traitements', 'jobs.remove': 'Retirer des jobs', 'assets.delete': 'Supprimer des médias',
+  'workflows.view': 'Workflows : voir', 'workflows.manage': 'Workflows : gérer',
 };
 export const capLabel = (cap) => CAP_LABELS[cap] || cap;
 
@@ -69,6 +70,7 @@ export function navFor(me, folders) {
     items.push({ href: '#/ingest', label: 'Ingest', id: 'ingest' });
   }
   if (hasCap(me, 'mxl.view')) items.push({ href: '#/mxl', label: 'MXL (bêta)', id: 'mxl' });
+  if (hasCap(me, 'workflows.view')) items.push({ href: '#/workflows', label: 'Workflows', id: 'workflows' });
   if (hasCap(me, 'storages.view')) items.push({ href: '#/storages', label: 'Stockage', id: 'storages' });
   items.push({ href: '#/folders', label: 'Dossiers', id: 'folders' });   // explorateur, pour tous (actions selon les droits)
   if (hasCap(me, 'activity.view')) items.push({ href: '#/activity', label: 'Activité', id: 'activity' });

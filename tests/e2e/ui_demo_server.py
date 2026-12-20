@@ -231,6 +231,9 @@ threading.Thread(target=Recorder(Session, storage, queue).run_forever, args=(thr
 # Synchronisation AD/LDAP (fil du worker indexer en production).
 from mam.ldapsync.scheduler import LdapScheduler  # noqa: E402
 threading.Thread(target=LdapScheduler(Session, queue.r).run_forever, args=(threading.Event(),), daemon=True).start()
+# Moteur de workflows (service « workflow » en production).
+from mam.workflows.engine import run_forever as run_workflows  # noqa: E402
+threading.Thread(target=run_workflows, args=(Session, threading.Event(), 0.5), daemon=True).start()
 
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

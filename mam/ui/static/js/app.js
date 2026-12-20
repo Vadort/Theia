@@ -14,6 +14,7 @@ import * as dashboard from './views/dashboard.js';
 import * as explorer from './views/explorer.js';
 import * as folders from './views/folders.js';
 import * as ingest from './views/ingest.js';
+import * as workflows from './views/workflows.js';
 import * as jobs from './views/jobs.js';
 import { jobsBadge, mergeCounts } from './views/jobs.js';
 import * as library from './views/library.js';
@@ -42,6 +43,7 @@ const routes = [
   { path: '/upload', view: upload, nav: 'upload' },
   { path: '/jobs', view: jobs, nav: 'jobs' },
   { path: '/ingest', view: ingest, nav: 'ingest', cap: 'ingest.view' },
+  { path: '/workflows', view: workflows, nav: 'workflows', cap: 'workflows.view' },
   { path: '/mxl', view: mxlView, nav: 'mxl', cap: 'mxl.view' },
   { path: '/storages', view: storages, nav: 'storages', cap: 'storages.view' },
   { path: '/activity', view: activity, nav: 'activity', cap: 'activity.view' },
@@ -70,7 +72,7 @@ function sessionExpired() {
 
 export function navigate(path, params) { location.hash = buildHash(path, params); }
 
-const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: 'ingest', mxl: 'activity', storages: 'storage', folders: 'folder',
+const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: 'ingest', workflows: 'flow', mxl: 'activity', storages: 'storage', folders: 'folder',
   activity: 'activity', users: 'users', groups: 'users', directory: 'lock', settings: 'settings', account: 'user' };
 const sidebar = document.getElementById('app-sidebar');
 let badgeTimer = null;

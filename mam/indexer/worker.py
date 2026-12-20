@@ -174,6 +174,11 @@ class Indexer:
         asset.media_metadata = metadata
         asset.duration_seconds = duration
         asset.error = error
+        if status is AssetStatus.INDEXED:
+            # Workflows « Média prêt » : exécutions créées dans la même transaction que le statut (ni perdues, ni
+            # en double si l'indexation est rejouée).
+            from mam.workflows.engine import on_asset_ready
+            on_asset_ready(db, asset)
         db.commit()
         log.info("indexation du média terminée : %s", status.value,
                  extra={"event": "asset_indexed" if status.value == "indexed" else "asset_index_failed", "asset_id": str(asset.id),

@@ -4,6 +4,7 @@ AUDIT_RETENTION_DAYS (90 jours par défaut) ; 0 : jamais.
 Supprimé définitivement, une fois terminé et plus ancien que la durée de rétention :
 - les envois « Send to » (send_jobs) : le fichier livré sur le stockage de destination n'est pas touché ;
 - les scans de stockage (storage_scans), sauf le dernier de chaque stockage (affiché sur sa carte) ;
+- les exécutions de workflows terminées (réussies, en échec ou annulées) et leurs étapes ; le workflow reste ;
 - les événements du journal d'audit (audit_events, page Activité). Les mêmes événements sont dans Loki
   (label category="audit"), avec la même durée de conservation (deploy/logs/loki.yml).
 
@@ -21,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from mam.models import AuditEvent, SendJob, StorageScan
+from mam.models import AuditEvent, SendJob, StorageScan, WorkflowRun, WorkflowStep
 
 log = logging.getLogger("mam.retention")
 
@@ -40,7 +41,7 @@ def purge(db: Session, days: int, now: datetime | None = None, audit_days: int =
                            .execution_options(synchronize_session=False)).rowcount or 0
     if days <= 0:
         db.commit()
-        return {"send_jobs": 0, "storage_scans": 0, "audit_events": audit}
+        return {"send_jobs": 0, "storage_scans": 0, "workflow_runs": 0, "audit_events": audit}
     cutoff = now - timedelta(days=days)
     sends = db.execute(delete(SendJob).where(
         SendJob.status.not_in(ACTIVE_SEND),
@@ -54,8 +55,13 @@ def purge(db: Session, days: int, now: datetime | None = None, audit_days: int =
         func.coalesce(StorageScan.ended_at, StorageScan.created_at) < cutoff,
         StorageScan.id.not_in(kept_ids),
     ).execution_options(synchronize_session=False)).rowcount
+    old_runs = select(WorkflowRun.id).where(WorkflowRun.status.in_(("succeeded", "failed", "cancelled")),
+                                            func.coalesce(WorkflowRun.finished_at, WorkflowRun.created_at) < cutoff)
+    db.execute(delete(WorkflowStep).where(WorkflowStep.run_id.in_(old_runs)).execution_options(synchronize_session=False))
+    runs = db.execute(delete(WorkflowRun).where(WorkflowRun.id.in_(old_runs))
+                      .execution_options(synchronize_session=False)).rowcount
     db.commit()
-    return {"send_jobs": sends or 0, "storage_scans": scans or 0, "audit_events": audit}
+    return {"send_jobs": sends or 0, "storage_scans": scans or 0, "workflow_runs": runs or 0, "audit_events": audit}
 
 
 def run_periodically(session_factory: Callable[[], Session], redis, days: int, stop: threading.Event,

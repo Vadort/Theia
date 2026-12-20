@@ -30,6 +30,7 @@ scrape_configs:
       - {targets: ["transcoder:9100"], labels: {namespace: mam, app: transcoder, pod: transcoder}}
       - {targets: ["search-sync:9100"], labels: {namespace: mam, app: search-sync, pod: search-sync}}
       - {targets: ["ingest:9100"], labels: {namespace: mam, app: ingest, pod: ingest}}
+      - {targets: ["workflow:9100"], labels: {namespace: mam, app: workflow, pod: workflow}}
 
   # Exporters des dépendances (comptes en lecture/supervision seulement).
   - job_name: mam/mam-exporters

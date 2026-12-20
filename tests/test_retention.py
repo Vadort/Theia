@@ -66,7 +66,7 @@ def test_old_finished_jobs_are_deleted_recent_and_active_kept(Session):
         keep_scans = {old_running_scan.id, recent_scan.id}
 
     with Session() as s:
-        assert retention.purge(s, 30, now=NOW) == {"send_jobs": 2, "storage_scans": 3, "audit_events": 0}
+        assert retention.purge(s, 30, now=NOW) == {"send_jobs": 2, "storage_scans": 3, "workflow_runs": 0, "audit_events": 0}
         assert {j.id for j in s.scalars(select(SendJob))} == keep
         assert {x.id for x in s.scalars(select(StorageScan))} == keep_scans
     del old_done, old_failed, old_scans
@@ -95,7 +95,7 @@ def test_derivatives_are_never_purged_and_zero_disables(Session):
         s.commit()
 
     with Session() as s:
-        assert retention.purge(s, 0, now=NOW) == {"send_jobs": 0, "storage_scans": 0, "audit_events": 0}  # 0 : désactivée
+        assert retention.purge(s, 0, now=NOW) == {"send_jobs": 0, "storage_scans": 0, "workflow_runs": 0, "audit_events": 0}  # 0 : désactivée
         assert s.scalar(select(func.count()).select_from(SendJob)) == 1
         retention.purge(s, 30, now=NOW)
         assert s.scalar(select(func.count()).select_from(SendJob)) == 0

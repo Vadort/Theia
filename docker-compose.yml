@@ -124,6 +124,18 @@ services:
     cpus: ${SEARCH_SYNC_CPUS:-0.5}
     mem_limit: ${SEARCH_SYNC_MEMORY:-256m}
 
+  # Moteur de workflows (briques) : requêtes courtes en base ; le travail lourd est mis en file pour le transcoder.
+  workflow:
+    restart: unless-stopped
+    build: {context: ., target: runtime}
+    env_file: .env
+    command: python -m mam.workflows.engine
+    depends_on:
+      api: {condition: service_healthy}  # migrations appliquées
+    stop_grace_period: 30s
+    cpus: ${WORKFLOW_CPUS:-0.25}
+    mem_limit: ${WORKFLOW_MEMORY:-192m}
+
   # Worker FFmpeg (vignettes, proxys). Sans port ni état local : se met à l'échelle avec
   #   docker compose up -d --scale transcoder=N
   transcoder:

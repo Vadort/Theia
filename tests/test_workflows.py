@@ -1,0 +1,376 @@
+"""Moteur de workflows : briques validées à l'enregistrement avec les droits de l'auteur, exécutions créées dans la
+transaction de l'indexation (ni perdues ni en double), étapes exécutées une fois avec les droits du propriétaire
+revérifiés, échec sans trace, relance, annulation, purge, et API (droits workflows.view / workflows.manage)."""
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import select
+
+from mam import retention
+from mam.auth import hash_password
+from mam.models import (Asset, AssetStatus, Folder, FolderGrant, FolderRole, UserCapability, User, Workflow,
+                        WorkflowRun, WorkflowStep)
+from mam.permissions import create_folder
+from mam.workflows import bricks, engine
+
+PASSWORD = "mot de passe solide 42"
+
+
+@pytest.fixture
+def world(ctx):
+    """alice : workflows.manage, Modification sur Rushes et Prêts ; bob : workflows.view seulement, Lecture sur Rushes."""
+    client, _, Session, _ = ctx
+    with Session() as s:
+        alice = User(email="alice@example.org", password_hash=hash_password(PASSWORD), is_active=True)
+        bob = User(email="bob@example.org", password_hash=hash_password(PASSWORD), is_active=True)
+        carol = User(email="carol@example.org", password_hash=hash_password(PASSWORD), is_active=True)
+        s.add_all([alice, bob, carol])
+        s.flush()
+        rushes = create_folder(s, "Rushes", None)
+        jour = create_folder(s, "Jour 1", rushes)
+        prets = create_folder(s, "Prêts", None)
+        secret = create_folder(s, "Secret", None)
+        s.add_all([FolderGrant(folder_id=rushes.id, user_id=alice.id, role=FolderRole.EDITOR),
+                   FolderGrant(folder_id=prets.id, user_id=alice.id, role=FolderRole.EDITOR),
+                   FolderGrant(folder_id=rushes.id, user_id=bob.id, role=FolderRole.READER),
+                   UserCapability(user_id=alice.id, capability="workflows.view"),
+                   UserCapability(user_id=alice.id, capability="workflows.manage"),
+                   UserCapability(user_id=bob.id, capability="workflows.view")])
+        s.commit()
+        ids = {"alice": alice.id, "bob": bob.id, "rushes": rushes.id, "jour": jour.id, "prets": prets.id, "secret": secret.id}
+    heads = {}
+    for name in ("alice", "bob", "carol"):
+        r = client.post("/auth/login", json={"email": f"{name}@example.org", "password": PASSWORD})
+        heads[name] = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    return client, Session, heads, ids
+
+
+def add_asset(Session, folder_id, title="rush", mime="video/mp4", status=AssetStatus.PROCESSING):
+    with Session() as s:
+        a = Asset(title=title, filename=f"{title}.mp4", mime_type=mime, size_bytes=1, storage_key=f"o/{uuid.uuid4()}",
+                  folder_id=folder_id, status=status)
+        s.add(a)
+        s.commit()
+        return a.id
+
+
+def body(ids, steps=None, trigger=None, name="Rushes prêts"):
+    return {"name": name, "trigger": trigger or {"brick": "asset.ready", "params": {"folder_id": str(ids["rushes"])}},
+            "steps": steps if steps is not None else [
+                {"brick": "metadata.set", "params": {"fields": {"programme": "Journal", "tags": ["rush"]}}},
+                {"brick": "asset.move", "params": {"folder_id": str(ids["prets"])}}]}
+
+
+def index(Session, asset_id):
+    """Fin d'indexation, comme mam.indexer : statut et déclenchement dans la même transaction."""
+    with Session() as s:
+        a = s.get(Asset, asset_id)
+        a.status = AssetStatus.INDEXED
+        engine.on_asset_ready(s, a)
+        s.commit()
+
+
+def drain(Session, now=None, limit=50):
+    n = 0
+    while n < limit and engine.process_one(Session, max_attempts=3, now=now):
+        n += 1
+    return n
+
+
+def runs(Session):
+    with Session() as s:
+        return list(s.scalars(select(WorkflowRun).order_by(WorkflowRun.created_at)))
+
+
+# --- Catalogue et enregistrement -----------------------------------------------------------------------------------
+
+def test_catalog_lists_triggers_and_actions_with_params(world):
+    client, _, h, _ = world
+    r = client.get("/workflows/bricks", headers=h["bob"])
+    assert r.status_code == 200
+    keys = {b["key"]: b for b in r.json()["bricks"]}
+    assert {"asset.ready", "manual", "metadata.set", "asset.move", "send.to", "wait"} <= set(keys)
+    assert keys["asset.ready"]["kind"] == "trigger" and keys["asset.move"]["kind"] == "action"
+    assert [p["key"] for p in keys["asset.ready"]["params"]] == ["folder_id", "include_subfolders", "media_kind"]
+
+
+def test_view_and_manage_capabilities(world):
+    client, _, h, ids = world
+    assert client.get("/workflows", headers=h["carol"]).status_code == 403
+    assert client.get("/workflows", headers=h["bob"]).status_code == 200
+    assert client.post("/workflows", headers=h["bob"], json=body(ids)).status_code == 403
+    r = client.post("/workflows", headers=h["alice"], json=body(ids))
+    assert r.status_code == 201, r.text
+    wf = r.json()
+    assert wf["owner"] == "alice@example.org" and wf["version"] == 1 and len(wf["steps"]) == 2
+    assert wf["steps"][0]["params"]["fields"] == {"programme": "Journal", "tags": ["rush"]}
+
+
+def test_bricks_validated_with_author_rights(world):
+    client, _, h, ids = world
+    bad = body(ids, steps=[{"brick": "asset.move", "params": {"folder_id": str(ids["secret"])}},
+                           {"brick": "metadata.set", "params": {"fields": {"inconnu": "x"}}},
+                           {"brick": "wait", "params": {"seconds": 0}},
+                           {"brick": "nope", "params": {}}],
+               trigger={"brick": "asset.ready", "params": {"folder_id": str(uuid.uuid4())}})
+    r = client.post("/workflows", headers=h["alice"], json=bad)
+    assert r.status_code == 422
+    locs = {tuple(d["loc"]) for d in r.json()["detail"]}
+    assert ("body", "trigger", "params", "folder_id") in locs
+    assert ("body", "steps", 0, "params", "folder_id") in locs
+    assert ("body", "steps", 1, "params", "fields") in locs
+    assert ("body", "steps", 2, "params", "seconds") in locs
+    assert ("body", "steps", 3, "brick") in locs
+    assert client.post("/workflows", headers=h["alice"], json=body(ids, steps=[])).status_code == 422
+    # Send to : droit « Send to » et stockage de playout autorisé requis
+    send = body(ids, steps=[{"brick": "send.to", "params": {"storage_id": str(uuid.uuid4())}}])
+    r = client.post("/workflows", headers=h["alice"], json=send)
+    assert r.status_code == 422 and r.json()["detail"][0]["loc"] == ["body", "steps", 0, "params", "storage_id"]
+
+
+def test_duplicate_name_conflict_and_update_bumps_version(world):
+    client, _, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids)).json()
+    assert client.post("/workflows", headers=h["alice"], json=body(ids)).status_code == 409
+    r = client.patch(f"/workflows/{wf['id']}", headers=h["alice"], json={"enabled": False})
+    assert r.json()["enabled"] is False and r.json()["version"] == 1
+    r = client.patch(f"/workflows/{wf['id']}", headers=h["alice"],
+                     json={"steps": [{"brick": "wait", "params": {"seconds": 5}}]})
+    assert r.status_code == 200 and r.json()["version"] == 2 and r.json()["steps"] == [{"brick": "wait", "params": {"seconds": 5}}]
+
+
+# --- Déclenchement -------------------------------------------------------------------------------------------------
+
+def test_indexed_asset_triggers_once_per_file_version(world):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids))
+    a = add_asset(Session, ids["jour"])                   # sous-dossier de Rushes
+    index(Session, a)
+    index(Session, a)                                     # indexation rejouée : pas de doublon
+    assert len(runs(Session)) == 1
+    with Session() as s:
+        s.get(Asset, a).file_version = 2
+        s.commit()
+    index(Session, a)                                     # nouvelle version du fichier : nouvelle exécution
+    assert len(runs(Session)) == 2
+
+
+def test_trigger_filters_folder_subfolders_kind_and_disabled(world):
+    client, Session, h, ids = world
+    trig = {"brick": "asset.ready", "params": {"folder_id": str(ids["rushes"]), "include_subfolders": False, "media_kind": "audio"}}
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids, trigger=trig)).json()
+    index(Session, add_asset(Session, ids["jour"], mime="audio/wav"))     # sous-dossier exclu
+    index(Session, add_asset(Session, ids["rushes"], mime="video/mp4"))   # pas un son
+    index(Session, add_asset(Session, ids["prets"], mime="audio/wav"))    # autre dossier
+    assert runs(Session) == []
+    index(Session, add_asset(Session, ids["rushes"], mime="audio/wav"))
+    assert len(runs(Session)) == 1
+    client.patch(f"/workflows/{wf['id']}", headers=h["alice"], json={"enabled": False})
+    index(Session, add_asset(Session, ids["rushes"], mime="audio/wav"))
+    assert len(runs(Session)) == 1
+
+
+def test_indexer_finish_creates_runs_in_same_transaction(world):
+    client, Session, h, ids = world
+    from mam.indexer.worker import Indexer
+    client.post("/workflows", headers=h["alice"], json=body(ids))
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        Indexer._finish(s, s.get(Asset, a), AssetStatus.INDEXED, {}, 10.0, None)
+    assert len(runs(Session)) == 1
+    b = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        Indexer._finish(s, s.get(Asset, b), AssetStatus.FAILED, {}, None, "probe")
+    assert len(runs(Session)) == 1                        # échec d'indexation : pas de déclenchement
+
+
+# --- Exécution -----------------------------------------------------------------------------------------------------
+
+def test_steps_run_in_order_with_owner_rights(world, caplog):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids))
+    a = add_asset(Session, ids["rushes"])
+    index(Session, a)
+    with caplog.at_level(logging.INFO, logger="mam.audit"):
+        assert drain(Session) == 2
+    with Session() as s:
+        asset = s.get(Asset, a)
+        assert asset.folder_id == ids["prets"]
+        assert asset.fields["programme"] == "Journal" and asset.fields["tags"] == ["rush"]
+        run = s.scalars(select(WorkflowRun)).one()
+        assert run.status == "succeeded" and run.finished_at is not None
+        steps = s.scalars(select(WorkflowStep).order_by(WorkflowStep.position)).all()
+        assert [st.status for st in steps] == ["succeeded", "succeeded"]
+        assert steps[1].output["to_folder"] == str(ids["prets"])
+    actions = {r.action for r in caplog.records if getattr(r, "event", None) == "audit"}
+    assert {"asset_fields_updated", "asset_moved"} <= actions
+    moved = next(r for r in caplog.records if getattr(r, "action", None) == "asset_moved")
+    assert moved.workflow_id and moved.user_id == str(ids["alice"])
+    assert drain(Session) == 0                            # rien n'est refait
+
+
+def test_metadata_brick_keeps_other_fields(world):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids, steps=[
+        {"brick": "metadata.set", "params": {"fields": {"programme": "Journal"}}}]))
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        s.get(Asset, a).fields = {"author": "Léa", "description": "plan large"}
+        s.commit()
+    index(Session, a)
+    drain(Session)
+    with Session() as s:
+        assert s.get(Asset, a).fields == {"author": "Léa", "description": "plan large", "programme": "Journal"}
+
+
+def test_lost_right_fails_step_without_trace_then_retry(world):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids))
+    a = add_asset(Session, ids["rushes"])
+    index(Session, a)
+    with Session() as s:                                  # droit retiré sur la cible après l'enregistrement
+        s.query(FolderGrant).filter_by(folder_id=ids["prets"], user_id=ids["alice"]).delete()
+        s.commit()
+    drain(Session)
+    with Session() as s:
+        run = s.scalars(select(WorkflowRun)).one()
+        assert run.status == "failed" and "étape 2 (Déplacer)" in run.error and "droit" in run.error
+        assert s.get(Asset, a).folder_id == ids["rushes"]          # rien de fait par l'étape en échec
+        assert s.get(Asset, a).fields["programme"] == "Journal"    # l'étape 1 reste faite
+        s.add(FolderGrant(folder_id=ids["prets"], user_id=ids["alice"], role=FolderRole.EDITOR))
+        s.commit()
+        run_id = run.id
+    r = client.post(f"/workflow-runs/{run_id}/retry", headers=h["alice"])
+    assert r.status_code == 200 and r.json()["status"] == "running"
+    drain(Session)
+    with Session() as s:
+        assert s.get(WorkflowRun, run_id).status == "succeeded" and s.get(Asset, a).folder_id == ids["prets"]
+        assert [st.attempts for st in s.scalars(select(WorkflowStep).order_by(WorkflowStep.position))] == [1, 1]
+
+
+def test_transient_error_retried_with_backoff_then_failed(world, monkeypatch):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids, steps=[{"brick": "wait", "params": {"seconds": 1}}]))
+    index(Session, add_asset(Session, ids["rushes"]))
+    monkeypatch.setattr(bricks, "_run_wait", lambda ctx: (_ for _ in ()).throw(ConnectionError("PostgreSQL coupé")))
+    monkeypatch.setitem(bricks.ACTIONS, "wait", (*bricks.ACTIONS["wait"][:2], bricks._run_wait))
+    now = datetime.now(timezone.utc)
+    assert drain(Session, now=now) == 1                   # 1er essai, puis délai
+    with Session() as s:
+        st = s.scalars(select(WorkflowStep)).one()
+        assert st.status == "ready" and st.attempts == 1 and "PostgreSQL" in st.error
+    assert drain(Session, now=now) == 0                   # pas avant le délai
+    drain(Session, now=now + timedelta(minutes=5))
+    drain(Session, now=now + timedelta(minutes=10))
+    with Session() as s:
+        assert s.scalars(select(WorkflowStep)).one().status == "failed"
+        assert s.scalars(select(WorkflowRun)).one().status == "failed"
+
+
+def test_wait_brick_postpones_without_failing(world):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids, steps=[
+        {"brick": "wait", "params": {"seconds": 60}}, {"brick": "asset.move", "params": {"folder_id": str(ids["prets"])}}]))
+    a = add_asset(Session, ids["rushes"])
+    index(Session, a)
+    now = datetime.now(timezone.utc)
+    drain(Session, now=now)
+    assert drain(Session, now=now + timedelta(seconds=30)) == 0
+    with Session() as s:
+        assert s.scalars(select(WorkflowRun)).one().status == "running" and s.get(Asset, a).folder_id == ids["rushes"]
+    drain(Session, now=now + timedelta(seconds=61))
+    with Session() as s:
+        assert s.scalars(select(WorkflowRun)).one().status == "succeeded" and s.get(Asset, a).folder_id == ids["prets"]
+
+
+def test_disabled_owner_fails_run(world):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids))
+    index(Session, add_asset(Session, ids["rushes"]))
+    with Session() as s:
+        s.get(User, ids["alice"]).is_active = False
+        s.commit()
+    drain(Session)
+    with Session() as s:
+        run = s.scalars(select(WorkflowRun)).one()
+        assert run.status == "failed" and "désactivé" in run.error
+
+
+def test_cancel_stops_remaining_steps(world):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids, steps=[
+        {"brick": "wait", "params": {"seconds": 600}}, {"brick": "asset.move", "params": {"folder_id": str(ids["prets"])}}]))
+    a = add_asset(Session, ids["rushes"])
+    index(Session, a)
+    drain(Session)
+    run_id = runs(Session)[0].id
+    assert client.post(f"/workflow-runs/{run_id}/cancel", headers=h["bob"]).status_code == 403
+    r = client.post(f"/workflow-runs/{run_id}/cancel", headers=h["alice"])
+    assert r.status_code == 200 and r.json()["status"] == "cancelled"
+    assert drain(Session, now=datetime.now(timezone.utc) + timedelta(hours=1)) == 0
+    with Session() as s:
+        assert s.get(Asset, a).folder_id == ids["rushes"]
+    assert client.post(f"/workflow-runs/{run_id}/cancel", headers=h["alice"]).status_code == 409
+
+
+# --- API des exécutions --------------------------------------------------------------------------------------------
+
+def test_manual_run_by_code_and_run_list_filtered_by_readable_assets(world):
+    client, Session, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids, trigger={"brick": "manual", "params": {}},
+                                                                  steps=[{"brick": "metadata.set", "params": {"fields": {"programme": "Mag"}}}])).json()
+    a = add_asset(Session, ids["prets"], status=AssetStatus.INDEXED)
+    with Session() as s:
+        code = s.get(Asset, a).code
+    assert client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={}).status_code == 422
+    assert client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_code": "ZZZZZZ"}).status_code == 404
+    r = client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_code": code.lower()})
+    assert r.status_code == 201 and r.json()["asset_code"] == code and r.json()["triggered_by"] == "manual"
+    drain(Session)
+    lst = client.get("/workflow-runs", headers=h["alice"]).json()
+    assert lst["total"] == 1 and lst["counts"]["succeeded"] == 1 and lst["items"][0]["workflow_name"] == "Rushes prêts"
+    assert client.get("/workflow-runs", headers=h["bob"]).json()["total"] == 0        # bob ne lit pas Prêts
+    assert client.get(f"/workflow-runs/{r.json()['id']}", headers=h["bob"]).status_code == 404
+    detail = client.get(f"/workflow-runs/{r.json()['id']}", headers=h["alice"]).json()
+    assert detail["steps"][0]["label"] == "Écrire des métadonnées" and detail["steps"][0]["status"] == "succeeded"
+    assert client.get("/workflow-runs?status=failed", headers=h["alice"]).json()["total"] == 0
+
+
+def test_delete_refused_while_running_then_removes_history(world):
+    client, Session, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids)).json()
+    index(Session, add_asset(Session, ids["rushes"]))
+    assert client.delete(f"/workflows/{wf['id']}", headers=h["alice"]).status_code == 409
+    drain(Session)
+    assert client.delete(f"/workflows/{wf['id']}", headers=h["alice"]).status_code == 204
+    with Session() as s:
+        assert s.scalars(select(WorkflowRun)).all() == [] and s.scalars(select(WorkflowStep)).all() == []
+        assert s.scalars(select(Workflow)).all() == []
+
+
+def test_retention_purges_finished_runs_only(world):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids))
+    index(Session, add_asset(Session, ids["rushes"]))
+    drain(Session)                                         # 1re exécution terminée
+    index(Session, add_asset(Session, ids["rushes"], title="b"))   # 2e en attente
+    old = datetime.now(timezone.utc) - timedelta(days=60)
+    with Session() as s:
+        for r in s.scalars(select(WorkflowRun)):
+            r.created_at = old
+            if r.finished_at:
+                r.finished_at = old
+        s.commit()
+        assert retention.purge(s, 30)["workflow_runs"] == 1
+        left = s.scalars(select(WorkflowRun)).all()
+        assert len(left) == 1 and left[0].status in ("pending", "running")
+
+
+def test_asset_kind_uses_detected_kind():
+    a = Asset(mime_type="application/mxf", media_metadata={"detected_kind": "video"})
+    assert bricks.asset_kind(a) == "video"
+    assert bricks.asset_kind(Asset(mime_type="image/png")) == "image"
+    assert bricks.asset_kind(Asset(mime_type="application/pdf")) == "other"
+    assert isinstance(Folder, type)

@@ -10,7 +10,7 @@
 #   mam.data=true   PostgreSQL, Redis, MinIO, Elasticsearch : volumes LOCAUX, le service suit son nœud.
 #   mam.app=true    API, indexer, search-sync : interactifs ou légers, proches de PostgreSQL et d'Elasticsearch ;
 #                   jamais en concurrence de CPU avec FFmpeg quand ils sont sur un autre nœud que « media ».
-#   mam.media=true  transcoder + lanceur FFmpeg (et les conteneurs FFmpeg de ses jobs) : un couple PAR nœud media,
+#   mam.media=true  moteur de workflows (léger) ; transcoder + lanceur FFmpeg (et les conteneurs FFmpeg de ses jobs) : un couple PAR nœud media,
 #                   joint par un socket Unix local (volume de travail local au nœud). Plusieurs nœuds media possibles :
 #                   limite de 12 conteneurs pour tout le cluster (Redis), plus celle des ressources de chaque nœud.
 #   mam.ingest=true ingest SRT (ports publiés sur ce nœud, enregistrements en cours) et proxys en direct : UN nœud,
@@ -240,6 +240,25 @@ services:
       update_config: *update-app
       resources:
         limits: {cpus: "${SEARCH_SYNC_CPUS:-0.5}", memory: "${SEARCH_SYNC_MEMORY:-256M}"}
+
+  # Moteur de workflows (briques : mam.workflows) : requêtes courtes en base, rien de lourd (Send to : mis en file pour
+  # le transcoder). Sur un nœud media : laisse le manager (PostgreSQL, API) tranquille ; plusieurs réplicas possibles
+  # (étapes prises avec SKIP LOCKED : jamais deux fois la même).
+  workflow:
+    image: ${MAM_IMAGE_RUNTIME}
+    env_file: mam.env
+    environment: *app-env
+    secrets: *app-secrets
+    command: python -m mam.workflows.engine
+    networks: [backend]
+    stop_grace_period: 30s
+    deploy:
+      replicas: ${WORKFLOW_REPLICAS:-1}
+      placement: *media-node
+      restart_policy: *restart
+      update_config: *update-app
+      resources:
+        limits: {cpus: "${WORKFLOW_CPUS:-0.25}", memory: "${WORKFLOW_MEMORY:-192M}"}
 
   # Worker FFmpeg : chaque job (vignette, proxy, pivot, proxy en direct) s'exécute dans un conteneur dédié créé par
   # le ffmpeg-launcher du MÊME nœud, joint par son socket Unix (volume local `launchersock`) : jamais celui d'un autre

@@ -205,6 +205,8 @@ Catalogue : `mam/capabilities.py` (servi par `GET /capabilities`).
 | Stockage | `storages.view` | page Stockage (tous les stockages, parcours, historique des scans) |
 | | `storages.scan` | « Indexer maintenant » |
 | | `storages.manage` | ajouter, modifier, tester, connecter, supprimer ; paramètres de connexion |
+| Workflows | `workflows.view` | page Workflows : workflows, exécutions et leurs étapes |
+| | `workflows.manage` | créer, modifier, activer, supprimer des workflows ; les lancer, relancer ou annuler une exécution. Les actions s'exécutent avec les droits du compte qui enregistre, revérifiés à chaque étape ([Workflows](workflows.md#droits)) |
 | Paramètres | `settings.manage` | format pivot, champs de métadonnées |
 | Utilisateurs | `users.manage` | comptes (création, activation, mot de passe, suppression) et leurs droits |
 | | `groups.manage` | groupes, membres et droits des groupes ; liste des comptes |

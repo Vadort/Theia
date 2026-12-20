@@ -153,7 +153,8 @@ test('navigation selon le rôle', () => {
   assert.deepEqual(ids(user, [FOLDERS[0]]), ['dashboard', 'library', 'jobs', 'folders', 'activity']);
   assert.deepEqual(ids(user, FOLDERS.slice(0, 2)), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
   assert.deepEqual(ids(user, FOLDERS), ['dashboard', 'library', 'jobs', 'ingest', 'folders', 'activity']);
-  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'ingest', 'mxl', 'storages', 'folders', 'activity']);
+  assert.deepEqual(ids({ is_admin: true }, []), ['dashboard', 'library', 'jobs', 'ingest', 'mxl', 'workflows', 'storages', 'folders', 'activity']);
+  assert.deepEqual(ids({ is_admin: false, capabilities: ['workflows.view'] }, []), ['dashboard', 'library', 'jobs', 'workflows', 'folders']);
   assert.deepEqual(navFor(user, []).map((i) => i.label), ['Accueil', 'Médias', 'Jobs', 'Dossiers', 'Activité']);
   // Droits sur les outils : sans « voir », l'entrée disparaît ; « gérer » l'Ingest suffit, même sans dossier de dépôt.
   assert.deepEqual(ids({ is_admin: false, capabilities: [] }, FOLDERS), ['dashboard', 'library', 'jobs', 'folders']);

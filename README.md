@@ -35,6 +35,7 @@ et des traitements FFmpeg isolés.
 | **Jobs isolés** | Chaque transcodage tourne dans un conteneur FFmpeg dédié, limité en CPU et mémoire, supprimé à la fin. **12 au plus** en même temps, limite appliquée de façon centrale. Relance d'un job en échec depuis la page Jobs ou la fiche. |
 | **Ingest** | Réception de flux **SRT**, sources **MXL** (bêta), stockages **SMB/NFS** indexés en place et surveillés comme des watch folders, sans doublon. |
 | **Send to** | Envoi vers le playout au format pivot, avec rapport de conformité. |
+| **Workflows** | Automatismes en **briques** sur une page dédiée : un déclencheur (média prêt dans un dossier, ou lancement manuel), puis métadonnées, déplacement, Send to, attente. Droits du propriétaire revérifiés à chaque étape, exécutions suivies étape par étape, relance d'une étape en échec. |
 | **Subclips** | Extraits virtuels IN/OUT d'une vidéo sur sa fiche ; un Send to du subclip livre le segment en fichier physique. |
 | **Sécurité** | **HTTPS** par Traefik en production Swarm (certificat fourni ou auto-signé), sessions révocables (12 h au plus, 1 h d'inactivité), tokens d'API à droits limités, annuaire **AD/LDAP**, audit des actions sensibles, médias servis uniquement par l'API après contrôle des droits. Aucun compte par défaut. |
 | **Performances** | Droits par dossier en cache (Valkey), arborescence avec ETag (réponse 304 sans relecture), réponses compressées en gzip. Testé à 70 utilisateurs simultanés dont 20 qui écrivent, 40 min sur un cluster de deux nœuds : 0,00 % d'erreur ([mesures](scripts/bench/RESULTS.md), [test de charge](scripts/loadtest/RESULTS-ecritures.md)). |
@@ -126,6 +127,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | [Utilisateurs et droits](docs/access-control.md) | comptes, sessions, droits par dossier, AD/LDAP, groupes, audit, tokens d'API |
 | [Traitement des médias](docs/media-processing.md) | jobs FFmpeg en conteneurs, proxys H.264, NVENC, format pivot |
 | [Ingest, stockages et envois](docs/ingest.md) | SRT, MXL, stockages SMB/NFS, watch folders, Send to |
+| [Workflows](docs/workflows.md) | briques, déclencheurs, exécutions, droits, fiabilité |
 | [Logs et supervision](docs/observability.md) | Loki, Grafana, Prometheus, Jaeger, alertes |
 | [Déploiement Docker Swarm](docs/deployment.md) | cluster, secrets, mises à jour, sauvegarde, comparaison Swarm / Nomad |
 | [Développement](docs/development.md) | arborescence, tests, vérification de bout en bout, décisions techniques |

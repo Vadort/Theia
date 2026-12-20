@@ -114,7 +114,9 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
       message = `Trop de tentatives. Réessayez dans ${Math.ceil(retryAfter / 60)} min.`;
     }
     const info = body && body.detail && typeof body.detail === 'object' && !Array.isArray(body.detail) ? body.detail : null;
-    return new ApiError(kind, res.status, message, retryAfter, fieldErrors(body), info);
+    const err = new ApiError(kind, res.status, message, retryAfter, fieldErrors(body), info);
+    if (body && Array.isArray(body.detail)) err.detail = body.detail;   // emplacements complets (ex. briques d'un workflow)
+    return err;
   }
 
   async function request(method, path, { query, json, form, signal, raw = false } = {}) {
@@ -235,6 +237,17 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     jobs: (query, signal) => request('GET', '/jobs', { query, signal }),
     systemWorkers: (signal) => request('GET', '/system/workers', { signal }),
     ingestProtocols: (signal) => request('GET', '/ingest/protocols', { signal }),
+    workflowBricks: (signal) => request('GET', '/workflows/bricks', { signal }),
+    workflowOptions: (signal) => request('GET', '/workflows/options', { signal }),
+    workflows: (signal) => request('GET', '/workflows', { signal }),
+    createWorkflow: (body) => request('POST', '/workflows', { json: body }),
+    updateWorkflow: (id, body) => request('PATCH', `/workflows/${id}`, { json: body }),
+    deleteWorkflow: (id) => request('DELETE', `/workflows/${id}`),
+    startWorkflow: (id, body) => request('POST', `/workflows/${id}/runs`, { json: body }),
+    workflowRuns: (query, signal) => request('GET', '/workflow-runs', { query, signal }),
+    workflowRun: (id, signal) => request('GET', `/workflow-runs/${id}`, { signal }),
+    retryWorkflowRun: (id) => request('POST', `/workflow-runs/${id}/retry`),
+    cancelWorkflowRun: (id) => request('POST', `/workflow-runs/${id}/cancel`),
     ingestSources: (signal, protocol) => request('GET', '/ingest/sources', { query: { protocol }, signal }),
     createIngestSource: (body) => request('POST', '/ingest/sources', { json: body }),
     updateIngestSource: (id, body) => request('PATCH', `/ingest/sources/${id}`, { json: body }),

@@ -2,6 +2,8 @@
 // le texte du bouton ou du lien porte le sens. Tracés simples, 24×24, couleur héritée (currentColor).
 const NS = 'http://www.w3.org/2000/svg';
 const PATHS = {
+  flow: 'M4 5h5v4H4zM15 15h5v4h-5zM9 7h3.5a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 0 15.5 15M15 5h5v4h-5zM9 7h6',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
   home: 'M3 11.5 12 4l9 7.5M5.5 9.5V20h5v-6h3v6h5V9.5',
   media: 'M3 5h18v14H3zM3 9h18M7 5v4M12 5v4M17 5v4',
   folder: 'M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z',

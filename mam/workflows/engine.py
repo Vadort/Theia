@@ -1,0 +1,264 @@
+"""Moteur de workflows : création des exécutions (dans la transaction de l'événement) et exécution des étapes.
+
+Fiabilité (une étape n'est ni perdue ni faite deux fois) :
+- Une exécution est créée DANS la transaction de l'événement déclencheur (indexation terminée : mam.indexer), avec
+  ses étapes ; clé unique par workflow et par événement (`trigger_key`) : pas de doublon si l'indexation est rejouée.
+- Le service workflow prend une étape prête avec `SELECT … FOR UPDATE SKIP LOCKED` (plusieurs fils ou réplicas
+  sans s'attendre ni se marcher dessus), exécute l'action dans la même session, puis marque l'étape terminée et
+  prépare la suivante, et valide le tout en une transaction. Panne au milieu : rien n'est validé, l'étape reste prête
+  et sera reprise.
+- Échec : transaction annulée (l'action ne laisse aucune trace), puis l'échec est noté à part, seulement si l'étape
+  n'a pas changé entre-temps. Échec transitoire : nouvel essai avec délai croissant (WORKFLOW_MAX_ATTEMPTS) ; échec
+  définitif (droit retiré, média supprimé…) : étape et exécution en échec, relance possible depuis la page.
+
+Charge : le moteur ne fait que des requêtes courtes ; le travail lourd (Send to) est mis en file pour le worker.
+WORKFLOW_CONCURRENCY borne le nombre d'étapes exécutées en même temps.
+"""
+import logging
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import or_, select, update
+from sqlalchemy.orm import Session
+
+from mam.auth import Principal
+from mam.models import Asset, User, Workflow, WorkflowRun, WorkflowStep
+from mam.workflows.bricks import ACTIONS, BrickError, Postpone, StepContext, run_action, trigger_matches
+
+log = logging.getLogger("mam.workflows")
+
+ACTIVE_RUN = ("pending", "running")
+FINISHED_RUN = ("succeeded", "failed", "cancelled")
+BACKOFF_SECONDS = 30
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+
+
+# --- Création des exécutions ----------------------------------------------------------------------------------------
+
+def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key: str, triggered_by: str,
+               started_by: uuid.UUID | None = None) -> WorkflowRun:
+    """Exécution et ses étapes (copie des briques de la version actuelle), dans la transaction de l'appelant."""
+    run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version,
+                      asset_id=asset.id if asset else None, trigger_key=trigger_key[:200], triggered_by=triggered_by,
+                      started_by=started_by, status="pending", current_step=0)
+    db.add(run)
+    for i, step in enumerate(workflow.steps or []):
+        db.add(WorkflowStep(run_id=run.id, position=i, brick=step["brick"], params=step.get("params") or {},
+                            status="ready" if i == 0 else "waiting", attempts=0))
+    return run
+
+
+def on_asset_ready(db: Session, asset: Asset) -> int:
+    """Indexation terminée (appelé par l'indexer AVANT sa validation) : une exécution par workflow actif dont le
+    déclencheur « Média prêt » correspond. Une seule par version du fichier : relancer l'indexation ne relance pas
+    le workflow ; une nouvelle version du fichier le relance. Ne lève jamais d'exception (l'indexation passe d'abord)."""
+    created = 0
+    try:
+        workflows = [w for w in db.scalars(select(Workflow).where(Workflow.enabled.is_(True)))
+                     if (w.trigger or {}).get("brick") == "asset.ready" and w.steps]
+        for wf in workflows:
+            if not trigger_matches(db, wf.trigger, asset):
+                continue
+            key = f"asset.ready:{asset.id}:v{asset.file_version or 1}"
+            exists = db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger_key == key))
+            if exists is None:
+                create_run(db, wf, asset, key, "asset.ready")
+                created += 1
+    except Exception:
+        log.exception("workflows non déclenchés pour le média %s", asset.id,
+                      extra={"event": "workflow_trigger_failed", "asset_id": str(asset.id),
+                             "action": "vérifier la base ; relancer le workflow à la main depuis la page Workflows"})
+    if created:
+        log.info("workflows déclenchés : %d", created, extra={"event": "workflow_triggered", "asset_id": str(asset.id), "runs": created})
+    return created
+
+
+# --- Exécution d'une étape ------------------------------------------------------------------------------------------
+
+def _label(brick: str) -> str:
+    return ACTIONS[brick][0].label if brick in ACTIONS else brick
+
+
+def _owner(db: Session, wf: Workflow) -> Principal:
+    user = db.get(User, wf.owner_id) if wf.owner_id else None
+    if user is None or not user.is_active:
+        raise BrickError("le compte propriétaire du workflow est supprimé ou désactivé : réenregistrez le workflow "
+                         "avec un compte actif")
+    return Principal(user=user)
+
+
+def _ready_query(now: datetime):
+    # Exécutions les plus anciennes d'abord (premier arrivé, premier servi) ; verrou sur l'étape seulement.
+    return (select(WorkflowStep).join(WorkflowRun, WorkflowRun.id == WorkflowStep.run_id)
+            .where(WorkflowStep.status == "ready",
+                   or_(WorkflowStep.next_attempt_at.is_(None), WorkflowStep.next_attempt_at <= now))
+            .order_by(WorkflowRun.created_at, WorkflowStep.position, WorkflowStep.id)
+            .limit(1).with_for_update(skip_locked=True, of=WorkflowStep))
+
+
+def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, now: datetime | None = None) -> bool:
+    """Exécute une étape prête, s'il y en a une. Renvoie True si une étape a été traitée."""
+    now = now or utcnow()
+    audit = None
+    with session_factory() as db:
+        step = db.scalar(_ready_query(now))
+        if step is None:
+            return False
+        run = db.get(WorkflowRun, step.run_id)
+        wf = db.get(Workflow, run.workflow_id) if run else None
+        if run is None or wf is None or run.status not in ACTIVE_RUN:
+            step.status, step.finished_at = "cancelled", now
+            db.commit()
+            return True
+        step_id, attempts, brick, position = step.id, step.attempts, step.brick, step.position
+        try:
+            principal = _owner(db, wf)
+            asset = db.get(Asset, run.asset_id) if run.asset_id else None
+            if run.status == "pending":
+                run.status, run.started_at = "running", now
+            step.started_at = step.started_at or now
+            output = run_action(brick, StepContext(db=db, principal=principal, asset=asset, params=step.params or {},
+                                                   output=step.output, now=now))
+        except Postpone as p:
+            step.output, step.next_attempt_at = p.output, p.until
+            if run.status == "pending":
+                run.status, run.started_at = "running", now
+            db.commit()
+            return True
+        except BrickError as exc:
+            db.rollback()
+            _record_failure(session_factory, step_id, attempts, str(exc), exc.permanent, max_attempts, now)
+            return True
+        except Exception as exc:                      # base, réseau… : nouvel essai
+            db.rollback()
+            log.warning("étape de workflow en échec transitoire : %s", exc, extra={"event": "workflow_step_error", "step_id": str(step_id)})
+            _record_failure(session_factory, step_id, attempts, f"{type(exc).__name__}: {exc}"[:500], False, max_attempts, now)
+            return True
+        step.status, step.output, step.error, step.finished_at = "succeeded", output, None, now
+        step.attempts = attempts + 1
+        nxt = db.scalar(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.position == position + 1))
+        if nxt is not None:
+            nxt.status, run.current_step = "ready", position + 1
+        else:
+            run.status, run.finished_at, run.error = "succeeded", now, None
+        db.commit()
+        audit = (wf.id, run.id, run.asset_id, brick, output, principal.user.id)
+        finished = nxt is None
+        log.info("étape de workflow terminée : %s", _label(brick),
+                 extra={"event": "workflow_step_succeeded", "workflow_id": str(wf.id), "run_id": str(run.id),
+                        "brick": brick, "position": position, "run_finished": finished})
+    if audit:
+        _audit(session_factory, *audit)
+    return True
+
+
+def _record_failure(session_factory, step_id, attempts: int, message: str, permanent: bool, max_attempts: int,
+                    now: datetime) -> None:
+    """Échec noté seulement si l'étape est toujours celle qu'on a tentée (même nombre d'essais, toujours prête)."""
+    with session_factory() as db:
+        step = db.get(WorkflowStep, step_id)
+        if step is None or step.status != "ready" or step.attempts != attempts:
+            return
+        run = db.get(WorkflowRun, step.run_id)
+        step.attempts, step.error = attempts + 1, message[:2000]
+        if permanent or step.attempts >= max_attempts:
+            step.status, step.finished_at = "failed", now
+            run.status, run.finished_at = "failed", now
+            run.error = f"étape {step.position + 1} ({_label(step.brick)}) : {message}"[:2000]
+            log.warning("exécution de workflow en échec : %s", run.error,
+                        extra={"event": "workflow_run_failed", "run_id": str(run.id), "brick": step.brick,
+                               "action": "corriger la cause puis « Relancer » sur la page Workflows"})
+        else:
+            step.next_attempt_at = now + timedelta(seconds=BACKOFF_SECONDS * 2 ** (step.attempts - 1))
+            if run.status == "pending":
+                run.status, run.started_at = "running", now
+        db.commit()
+
+
+def _audit(session_factory, workflow_id, run_id, asset_id, brick, output, user_id) -> None:
+    """Journal d'audit des actions qui changent un média (mêmes événements que l'interface, avec le workflow)."""
+    from mam.api.deps import audit_event
+    common = dict(user_id=str(user_id), target_type="asset", target_id=str(asset_id) if asset_id else None,
+                  workflow_id=str(workflow_id), workflow_run_id=str(run_id))
+    try:
+        with session_factory() as db:
+            if brick == "asset.move" and output.get("moved"):
+                audit_event(db, "asset_moved", from_folder=output.get("from_folder"), to_folder=output.get("to_folder"), **common)
+            elif brick == "metadata.set" and output.get("changed"):
+                audit_event(db, "asset_fields_updated", keys=output["changed"], **common)
+            elif brick == "send.to":
+                audit_event(db, "asset_send_requested", send_id=output.get("send_id"), **common)
+    except Exception:
+        log.exception("audit d'une étape de workflow non écrit", extra={"event": "workflow_audit_failed"})
+
+
+# --- Relance et annulation (API) ------------------------------------------------------------------------------------
+
+def retry_run(db: Session, run: WorkflowRun) -> None:
+    """Exécution en échec : l'étape en échec repart (essais remis à zéro), l'exécution reprend où elle s'était arrêtée."""
+    step = db.scalar(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status == "failed")
+                     .order_by(WorkflowStep.position).limit(1))
+    if step is None:
+        raise ValueError("aucune étape en échec à relancer")
+    step.status, step.attempts, step.error, step.next_attempt_at, step.finished_at = "ready", 0, None, None, None
+    run.status, run.error, run.finished_at = "running", None, None
+
+
+def cancel_run(db: Session, run: WorkflowRun, now: datetime | None = None) -> None:
+    now = now or utcnow()
+    db.execute(update(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status.in_(("ready", "waiting")))
+               .values(status="cancelled", finished_at=now))
+    run.status, run.finished_at = "cancelled", now
+
+
+# --- Service --------------------------------------------------------------------------------------------------------
+
+def run_forever(session_factory: Callable[[], Session], stop: threading.Event, poll: float = 1.0, max_attempts: int = 3) -> None:
+    """Boucle d'un fil d'exécution : étape suivante dès qu'il y en a une, sinon attente de `poll` secondes."""
+    while not stop.is_set():
+        try:
+            worked = process_one(session_factory, max_attempts)
+        except Exception:
+            log.exception("moteur de workflows : erreur inattendue (nouvel essai)", extra={"event": "workflow_engine_error",
+                          "action": "si le message se répète : vérifier PostgreSQL"})
+            worked = False
+            stop.wait(5)
+        if not worked:
+            stop.wait(poll)
+
+
+def main() -> None:
+    from mam import metrics
+    from mam.config import get_settings
+    from mam.db import get_session
+    from mam.logs import configure_logging
+    configure_logging("workflow")
+    metrics.start_metrics_server("workflow")
+    settings = get_settings()
+    stop = threading.Event()
+    threads = [threading.Thread(target=run_forever, args=(get_session, stop, settings.workflow_poll_seconds,
+                                                          settings.workflow_max_attempts),
+                                name=f"workflow-{i}", daemon=True) for i in range(settings.workflow_concurrency)]
+    for t in threads:
+        t.start()
+    log.info("moteur de workflows démarré (%d fils)", len(threads), extra={"event": "workflow_engine_started",
+                                                                         "concurrency": len(threads)})
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        stop.set()
+
+
+if __name__ == "__main__":
+    main()

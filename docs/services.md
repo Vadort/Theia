@@ -8,7 +8,7 @@ Schémas complets (qui parle à qui, appels exacts, vie d'un média, identifiant
 
 Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · [indexer](#indexer) ·
 [transcoder](#transcoder) · [ffmpeg-launcher](#ffmpeg-launcher) · [conteneurs de jobs FFmpeg](#conteneurs-de-jobs-ffmpeg) ·
-[search-sync](#search-sync) · [ingest](#ingest) · [storage-mounter](#storage-mounter) · **Infrastructure** :
+[search-sync](#search-sync) · [workflow](#workflow) · [ingest](#ingest) · [storage-mounter](#storage-mounter) · **Infrastructure** :
 [postgres](#postgres) · [redis](#redis) · [minio](#minio) · [elasticsearch](#elasticsearch) · **Facultatifs** :
 [logs](#logs--loki-et-grafana-alloy) · [supervision](#supervision--grafana-prometheus-et-compagnie) ·
 [Liaisons entre services](#liaisons-entre-services) · [Parcours d'un média](#parcours-dun-média-de-bout-en-bout)
@@ -36,6 +36,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
       ▼
   ffmpeg-launcher ──socket Docker──▶ conteneurs FFmpeg (un par job, 12 au plus, supprimés à la fin)
   search-sync ── outbox PostgreSQL → file « search » ──▶ Elasticsearch
+  workflow ── étapes prêtes (PostgreSQL, SKIP LOCKED) ──▶ métadonnées, déplacement, envois Send to (pour le transcoder)
   ingest ◀── SRT/UDP 9000-9003 ── émetteurs ; ◀── domaine MXL (/dev/shm/mxl, même serveur) ── applications MXL
          dépose les enregistrements, puis file « index »
   api, indexer ──LDAPS/StartTLS──▶ annuaire AD/LDAP (facultatif : connexion et synchronisation des comptes)
@@ -50,6 +51,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
 | `ffmpeg-launcher` | service interne | `runtime` | — | **un par hôte Docker** |
 | conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 12 au plus |
 | `search-sync` | worker | `runtime` | — | plusieurs possibles |
+| `workflow` | worker | `runtime` | — | plusieurs possibles (étapes prises avec SKIP LOCKED) ; Swarm : nœud media |
 | `ingest` | service réseau | `media-mxl` avec MXL (défaut du script), sinon `media` | 9000-9003/udp | **une seule instance** (ports d'écoute) |
 | `storage-mounter` | service privilégié | `mounter` | — | **un par hôte** qui porte les montages (Swarm avec workers : manager principal + un secondaire par worker, même configuration) |
 | `postgres`, `redis`, `minio`, `elasticsearch` | infrastructure | images officielles | — (console MinIO 9001 en local) | une instance |
@@ -116,7 +118,7 @@ jamais directement** : ils échangent par les files Redis et par l'outbox Postgr
 
 | De | Vers | Port | Objet |
 |---|---|---|---|
-| Prometheus | `api`, `indexer`, `transcoder`, `search-sync`, `ingest` | 9100 (`/metrics`) | métriques `mam_*` |
+| Prometheus | `api`, `indexer`, `transcoder`, `search-sync`, `ingest`, `workflow` | 9100 (`/metrics`) | métriques `mam_*` |
 | Prometheus | exporters Redis (9121), Elasticsearch (9114), PostgreSQL (9187), MinIO (9000), cAdvisor (8080), node-exporter (9100) | — | dépendances, conteneurs, hôte |
 | Alloy | Docker Engine, puis Loki | socket Docker (lecture seule), Loki 3100 (`/loki/api/v1/push`) | logs des conteneurs |
 | services | Jaeger | OTLP HTTP 4318 | traces OpenTelemetry |
@@ -289,6 +291,21 @@ nuit).
 
 **Ne fait pas** : il ne répond pas aux recherches (c'est l'API) et n'indexe jamais le contenu binaire des
 fichiers.
+
+---
+
+### workflow
+
+**Rôle** : exécuter les **workflows** (briques : [workflows.md](workflows.md)), étape par étape.
+
+| Étape | Détail |
+|---|---|
+| Déclenchement | pas dans ce service : l'**indexer** crée l'exécution et ses étapes dans la transaction qui marque le média indexé (déclencheur « Média prêt ») ; l'**api** pour un lancement manuel |
+| Exécution | `WORKFLOW_CONCURRENCY` fils prennent chacun une étape prête (`FOR UPDATE SKIP LOCKED`), exécutent l'action avec les droits du propriétaire du workflow, puis valident en une transaction « action faite + étape terminée + étape suivante prête » |
+| Échec | transaction annulée, échec noté ; nouvel essai avec délai croissant pour une erreur passagère, échec définitif sinon (relance depuis la page Workflows) |
+
+**Ne fait pas** : aucun transcodage (Send to : envoi mis en file pour le transcoder), aucun accès aux fichiers.
+Sans état local : plusieurs réplicas possibles.
 
 ---
 

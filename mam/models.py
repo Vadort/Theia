@@ -882,3 +882,73 @@ class LdapSyncRun(Base):
     memberships: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # ajouts + retraits de groupes
     message: Mapped[str | None] = mapped_column(Text)
     errors: Mapped[list | None] = mapped_column(JSON, default=list)
+
+
+# --- Moteur de workflows (mam.workflows) ------------------------------------------------------------------------
+
+class Workflow(Base):
+    """Automatisme construit avec des briques : un déclencheur puis une chaîne d'actions (mam.workflows.bricks).
+
+    Les actions s'exécutent avec les droits du compte qui a enregistré le workflow (`owner_id`), revérifiés à chaque
+    étape ; compte désactivé ou droit retiré : l'étape échoue avec la raison. `version` : +1 à chaque modification
+    (une exécution garde la copie des étapes de la version qui l'a lancée)."""
+
+    __tablename__ = "workflows"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    trigger: Mapped[dict] = mapped_column(JSON)                 # {"brick": "asset.ready", "params": {...}}
+    steps: Mapped[list] = mapped_column(JSON, default=list)     # [{"brick": "metadata.set", "params": {...}}, ...]
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class WorkflowRun(Base):
+    """Une exécution d'un workflow, sur un média (ou sans, lancement manuel sans média). Créée dans la transaction de
+    l'événement déclencheur (indexation terminée…) : jamais perdue ni créée deux fois pour le même événement
+    (`trigger_key` unique par workflow : « asset.ready:{asset}:v{version du fichier} », « manual:{uuid} »)."""
+
+    __tablename__ = "workflow_runs"
+    __table_args__ = (UniqueConstraint("workflow_id", "trigger_key", name="uq_workflow_runs_trigger"),
+                      Index("ix_workflow_runs_status_created", "status", "created_at"))
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
+    workflow_version: Mapped[int] = mapped_column(Integer)
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), index=True)
+    trigger_key: Mapped[str] = mapped_column(String(200))
+    triggered_by: Mapped[str] = mapped_column(String(32))       # brique déclencheur, ou « manual »
+    started_by: Mapped[uuid.UUID | None] = mapped_column()      # lancement manuel : qui
+    status: Mapped[str] = mapped_column(String(16), default="pending")   # pending|running|succeeded|failed|cancelled
+    current_step: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WorkflowStep(Base):
+    """Une étape d'une exécution : copie de la brique et de ses paramètres au lancement. Exécutée par le service
+    workflow : action et « étape terminée » validées dans la même transaction (ni perdue, ni faite deux fois pour
+    les actions en base)."""
+
+    __tablename__ = "workflow_steps"
+    __table_args__ = (UniqueConstraint("run_id", "position", name="uq_workflow_steps_position"),
+                      Index("ix_workflow_steps_ready", "status", "next_attempt_at"))
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    brick: Mapped[str] = mapped_column(String(64))
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="waiting")   # waiting|ready|running|succeeded|failed|cancelled
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    output: Mapped[dict | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

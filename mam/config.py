@@ -109,6 +109,11 @@ class Settings:
     reconcile_interval_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_INTERVAL_SECONDS", "300")))
     # Envois Send to et scans de stockage terminés supprimés au-delà de ce délai (0 : jamais) ; voir mam.retention.
     jobs_retention_days: int = field(default_factory=lambda: max(0, int(_env("JOBS_RETENTION_DAYS", "30"))))
+    # Moteur de workflows (service workflow) : étapes exécutées en parallèle au plus, attente entre deux lectures de
+    # la file d'étapes quand elle est vide, tentatives d'une étape en échec transitoire.
+    workflow_concurrency: int = field(default_factory=lambda: max(1, int(_env("WORKFLOW_CONCURRENCY", "4"))))
+    workflow_poll_seconds: float = field(default_factory=lambda: float(_env("WORKFLOW_POLL_SECONDS", "1")))
+    workflow_max_attempts: int = field(default_factory=lambda: max(1, int(_env("WORKFLOW_MAX_ATTEMPTS", "3"))))
     # Journal d'audit (page Activité) : lignes supprimées au-delà de ce délai (0 : jamais) ; même durée dans Loki.
     audit_retention_days: int = field(default_factory=lambda: max(0, int(_env("AUDIT_RETENTION_DAYS", "90"))))
     reconcile_stale_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_STALE_SECONDS", "1800")))
