@@ -400,6 +400,14 @@ def test_cancelled_run_cancels_pending_job_and_sweep_removes_old_files(media_wor
     base.objects["workflow/x/old.wav"] = (b"W", "audio/wav")
     assert engine.sweep_work_files(Session, 7, storage=storage) == 1 and "workflow/x/old.wav" not in base.objects
     assert engine.sweep_work_files(Session, 7, storage=storage) == 0
+    # Travail en attente dont l'exécution a été supprimée (workflow supprimé : run_id et step_id à NULL) : annulé.
+    with Session() as s:
+        j = s.scalars(select(WorkflowMediaJob)).one()
+        j.status, j.run_id, j.step_id = "pending", None, None
+        s.commit()
+    assert runner().run_once() is False
+    with Session() as s:
+        assert s.scalars(select(WorkflowMediaJob)).one().status == "cancelled"
 
 
 # --- Vrai FFmpeg (si installé) : transcodage et contrôle qualité réels -----------------------------------------------

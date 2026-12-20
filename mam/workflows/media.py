@@ -758,7 +758,10 @@ class MediaRunner:
                                    .order_by(WorkflowMediaJob.created_at).limit(20)))
             for job in jobs:
                 step = db.get(WorkflowStep, job.step_id) if job.step_id else None
-                if job.step_id and (step is None or step.status not in ("running", "ready", "on_hold")):
+                # Étape annulée, ou exécution supprimée (workflow supprimé : run_id et step_id remis à NULL) : rien n'attend
+                # plus le résultat, le travail n'est pas exécuté (constaté : des dizaines exécutées pour rien).
+                orphan = job.step_id is None and job.run_id is None
+                if orphan or (job.step_id and (step is None or step.status not in ("running", "ready", "on_hold"))):
                     db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job.id, WorkflowMediaJob.status == "pending")
                                .values(status="cancelled", finished_at=utcnow(), detail="étape annulée"))
                     db.commit()
