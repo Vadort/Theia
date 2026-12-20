@@ -466,8 +466,11 @@ def test_ffmpeg_args_slate_and_mxf_rewrap_are_valid():
         args = m.op_args(o, "/w/src.mp4", "/w/out.mp4", "/w", info, {"lines_file": "/w/lines.txt"})
         joined = " ".join(args)
         assert "line_spacing=13" in joined and "line_spacing=h" not in joined
-        assert "-af" not in args and "loudnorm" in args[args.index("-filter_complex") + 1]
-        assert args[args.index("-map", args.index("[vout]")) + 1] == "[cn]"
+        graph = args[args.index("-filter_complex") + 1]
+        assert "-af" not in args and "-f" not in args[:args.index("-filter_complex")]   # sources dans le graphe
+        assert "smptehdbars=s=1920x1080:r=25:d=" in graph
+        # Sonie : jamais sur la mire ni les silences (pic mémoire doublé, code 137) ; sur le son du média collé derrière.
+        assert ("loudnorm" in graph) == (mode == "prepend") and "[ma]" in graph if mode == "prepend" else "loudnorm" not in graph
     o = m.clean_op("rewrap", {"source": "original", "container": "mxf"})
     args = m.op_args(o, "/w/src.mp4", "/w/out.mxf", "/w", info, {})
     assert args[args.index("-c:a") + 1] == "pcm_s24le" and "-c" in args and args[args.index("-c") + 1] == "copy"

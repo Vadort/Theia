@@ -300,19 +300,22 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
         # line_spacing : entier en pixels (pas d'expression, contrairement à fontsize)
         if o["mode"] == "image":
             return ["-f", "lavfi", "-i", card, "-frames:v", "1", "-update", "1", *th, "-f", "image2", dst]
-        parts, inputs, n = [], [], 0
+        # Sources générées DANS le graphe (et non en entrées -f lavfi) : concat les tire une à une, à la demande. En
+        # entrées séparées, FFmpeg les produisait toutes en même temps et gardait en mémoire les images 1080p des
+        # segments pas encore assemblés → conteneur tué faute de mémoire (code 137, constaté en production).
+        graph, segs, inputs, n, count = [], "", [], 0, 0
         for kind, dur in (("bars", o["bars"]), ("slate", o["slate"]), ("black", o["black"])):
             if not dur:
                 continue
-            video = {"bars": f"smptehdbars=s={w}x{h}:r={rate}", "slate": card,
-                     "black": f"color=c=black:s={w}x{h}:r={rate}"}[kind]
-            audio = "sine=frequency=1000:sample_rate=48000" if kind == "bars" and o["tone"] else "anullsrc=r=48000:cl=stereo"
-            inputs += ["-f", "lavfi", "-t", f"{dur:g}", "-i", video, "-f", "lavfi", "-t", f"{dur:g}", "-i", audio]
-            parts.append((n, n + 1))
-            n += 2
-        graph = [f"[{a}:a]aformat=sample_rates=48000:channel_layouts=stereo[sa{i}]" for i, (_, a) in enumerate(parts)]
-        segs = "".join(f"[{v}:v][sa{i}]" for i, (v, _) in enumerate(parts))
-        count = len(parts)
+            video = {"bars": f"smptehdbars=s={w}x{h}:r={rate}:d={dur:g}", "slate": card.replace(
+                         f"color=c=0x101418:s={w}x{h}:r={rate}", f"color=c=0x101418:s={w}x{h}:r={rate}:d={dur:g}", 1),
+                     "black": f"color=c=black:s={w}x{h}:r={rate}:d={dur:g}"}[kind]
+            audio = (f"sine=frequency=1000:sample_rate=48000:d={dur:g}" if kind == "bars" and o["tone"]
+                     else f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:g}")
+            graph.append(f"{video},format=yuv420p[sv{count}]")
+            graph.append(f"{audio},aformat=sample_rates=48000:channel_layouts=stereo[sa{count}]")
+            segs += f"[sv{count}][sa{count}]"
+            count += 1
         if o["mode"] == "prepend":
             inputs += ["-i", src]
             graph.append(f"[{n}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
@@ -324,16 +327,21 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
                 graph.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={dur:.3f}[ma]")
             segs += "[mv][ma]"
             count += 1
-        graph.append(f"{segs}concat=n={count}:v=1:a=1[cv][ca]")
-        graph.append(f"[cv]{','.join(tail) if tail else 'null'}[vout]")
-        # Son issu du graphe : un filtre -af (normalisation de sonie du profil) y est interdit → déplacé dans le graphe.
+        # Normalisation de sonie du profil (-af loudnorm) : jamais sur la mire de son ni les silences (signal de référence
+        # à niveau fixe, que la normalisation fausserait) ; seulement sur le son du média collé derrière, avant
+        # l'assemblage. Appliquée après l'assemblage, son retard (~3 s) faisait garder en mémoire les images 1080p en
+        # attente : pic doublé (≈ 1 Go), conteneur tué (code 137).
         aargs = _audio_args(enc) if enc["audio_codec"] != "none" else ["-an"]
-        amap = "[ca]"
         if "-af" in aargs:
             i = aargs.index("-af")
-            graph.append(f"[ca]{aargs[i + 1]}[cn]")
-            aargs, amap = aargs[:i] + aargs[i + 2:], "[cn]"
-        return [*inputs, "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", amap, *vcodec, *aargs, *th,
+            loud = aargs[i + 1]
+            aargs = aargs[:i] + aargs[i + 2:]
+            if o["mode"] == "prepend" and has_audio:
+                graph = [g.replace("channel_layouts=stereo[ma]", f"channel_layouts=stereo,{loud},aresample=48000[ma]")
+                         if g.endswith("[ma]") else g for g in graph]
+        graph.append(f"{segs}concat=n={count}:v=1:a=1[cv][ca]")
+        graph.append(f"[cv]{','.join(tail) if tail else 'null'}[vout]")
+        return [*inputs, "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[ca]", *vcodec, *aargs, *th,
                 *_mux(container, enc["video_codec"]), dst]
     raise ValueError(f"traitement inconnu : {o['op']}")
 
