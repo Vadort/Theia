@@ -100,6 +100,9 @@ class StepContext:
     run_id: str = ""
     step_id: str = ""
     linked_ports: frozenset = frozenset()     # sorties de cette brique reliées à une autre brique
+    vars: dict = field(default_factory=dict)  # variables de l'exécution ({var.<alias>.<clé>}, {var.<nom>}, {error.*})
+    node_id: str = ""
+    graph: dict = field(default_factory=dict)
     after_commit: list = field(default_factory=list)     # appelés par le moteur une fois l'étape validée
 
 
@@ -114,11 +117,13 @@ class Brick:
     params: tuple[Param, ...] = ()
     needs_asset: bool = True
     outputs: tuple[tuple[str, str], ...] = (("out", ""),)     # (clé, libellé) ; aucune : brique de fin
+    produces: tuple[tuple[str, str], ...] = ()                # variables proposées dans l'éditeur : (clé, description)
 
     def public(self) -> dict:
         return {"key": self.key, "kind": self.kind, "label": self.label, "description": self.description,
                 "icon": self.icon, "category": self.category, "needs_asset": self.needs_asset,
                 "outputs": [{"key": k, "label": lbl} for k, lbl in self.outputs],
+                "produces": [{"key": k, "label": lbl} for k, lbl in self.produces],
                 "params": [{k: v for k, v in p.__dict__.items() if v is not None} for p in self.params]}
 
 
@@ -173,11 +178,18 @@ TEMPLATE_VARS = {"asset.code": "ID court du média", "asset.title": "titre", "as
                  "date": "date du jour (AAAA-MM-JJ)", "time": "heure (HH:MM:SS)"}
 
 
+ERROR_VARS = ("error.message", "error.brick", "error.node")
+
+
 def template_errors(text: str) -> list[str]:
-    """Variables inconnues d'un gabarit (vérifiées à l'enregistrement)."""
+    """Variables inconnues d'un gabarit (vérifiées à l'enregistrement ; les noms {var.…} le sont avec le graphe)."""
     bad = []
     for name in PLACEHOLDER_RE.findall(text or ""):
-        if name in TEMPLATE_VARS or (name.startswith("asset.fields.") and name.count(".") == 2):
+        if name in TEMPLATE_VARS or name in ERROR_VARS or (name.startswith("asset.fields.") and name.count(".") == 2):
+            continue
+        if name.startswith("var.") and name.count(".") in (1, 2):
+            continue
+        if name.startswith("hook.") and name.count(".") == 1:
             continue
         bad.append("{" + name + "}")
     return bad
@@ -193,6 +205,10 @@ def render_template(text: str, ctx: StepContext, escape=None) -> str:
 
     def raw(m: re.Match) -> str:
         name = m.group(1)
+        if name.startswith("var.") or name.startswith("error.") or name.startswith("hook."):
+            from mam.workflows.flow import lookup
+            v = lookup(ctx.vars or {}, name if name.startswith("var.") else "x." + name)
+            return "" if v is None else _shown(v)
         if name.startswith("asset.") and asset is None:
             return ""
         if name.startswith("asset.fields."):
@@ -262,11 +278,25 @@ def _validate_metadata(db: Session, principal: Principal, params: dict) -> dict:
     unknown = [k for k in values if k not in active]
     if unknown:
         raise BrickInvalid({"fields": f"champ inconnu ou archivé : {', '.join(unknown)}"})
+    # Valeur avec des variables ({var.…}, {asset.title}…) : vérifiée à l'exécution, une fois les variables remplacées.
+    dynamic = {k: v for k, v in values.items() if any(PLACEHOLDER_RE.search(t) for t in _strings(v))}
+    bad = [b for v in dynamic.values() for t in _strings(v) for b in template_errors(t)]
+    if bad:
+        raise BrickInvalid({"fields": "variable inconnue : " + ", ".join(sorted(set(bad)))})
+    static = {k: v for k, v in values.items() if k not in dynamic}
     # Validation de chaque valeur (type, liste de choix, date…), sans exiger les champs obligatoires non concernés.
-    cleaned, errors = validate_values([f for f in defs if f.key in values], values, None)
+    cleaned, errors = validate_values([f for f in defs if f.key in static], static, None)
     if errors:
         raise BrickInvalid({"fields": "; ".join(f"{k} : {v}" for k, v in errors.items())})
-    return {"fields": cleaned}
+    return {"fields": {k: (cleaned.get(k) if k in static else dynamic[k]) for k in values}}
+
+
+def _rendered(value, ctx: StepContext):
+    if isinstance(value, str):
+        return render_template(value, ctx) if PLACEHOLDER_RE.search(value) else value
+    if isinstance(value, list):
+        return [_rendered(v, ctx) for v in value]
+    return value
 
 
 def _run_metadata(ctx: StepContext) -> dict:
@@ -278,7 +308,7 @@ def _run_metadata(ctx: StepContext) -> dict:
     active = {f.key for f in defs if f.active}
     current = asset.fields or {}
     payload = {k: v for k, v in current.items() if k in active}
-    mine = ctx.params.get("fields") or {}
+    mine = {k: _rendered(v, ctx) for k, v in (ctx.params.get("fields") or {}).items()}
     payload.update(mine)                                     # seuls les champs de la brique sont remplacés
     values, errors = validate_values(defs, payload, current)
     # Un champ obligatoire vide ailleurs sur la fiche n'empêche pas la brique d'écrire les siens.
@@ -336,8 +366,43 @@ def _validate_send(db: Session, principal: Principal, params: dict) -> dict:
         subdir = None
     if errors:
         raise BrickInvalid(errors)
+    sidecar = params.get("sidecar") or "none"
+    if sidecar not in SIDECARS:
+        raise BrickInvalid({"sidecar": "choix inconnu"})
     return {"storage_id": str(params["storage_id"]), "storage_subdir": subdir, "overwrite": bool(params.get("overwrite", False)),
-            "pad": bool(params.get("pad", True))}
+            "pad": bool(params.get("pad", True)), "sidecar": sidecar}
+
+
+SIDECARS = {"none": "Aucun", "json": "JSON (même nom, .json)", "xml": "XML (même nom, .xml)"}
+
+
+def sidecar_content(asset: Asset, fmt: str, filename: str, ctx: StepContext, labels: dict[str, str]) -> bytes:
+    """Métadonnées du média à côté du fichier envoyé : identité, technique, informations de production."""
+    data = {"theia": {"asset_id": str(asset.id), "code": asset.code, "workflow": ctx.workflow_name, "run_id": ctx.run_id,
+                      "sent_at": ctx.now.isoformat()},
+            "media": {"title": asset.title, "file": filename, "source_filename": asset.filename, "mime_type": asset.mime_type,
+                      "duration_seconds": asset.duration_seconds, "size_bytes": asset.size_bytes},
+            "fields": {k: v for k, v in (asset.fields or {}).items()}}
+    if fmt == "json":
+        import json
+        return json.dumps(data, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+    from xml.sax.saxutils import escape, quoteattr
+
+    def value(v) -> str:
+        if isinstance(v, list):
+            return "".join(f"<item>{escape(str(x))}</item>" for x in v)
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        return escape("" if v is None else str(v))
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<theia-metadata version="1">']
+    for section in ("theia", "media"):
+        lines.append(f"  <{section}>")
+        lines += [f"    <{k}>{value(v)}</{k}>" for k, v in data[section].items()]
+        lines.append(f"  </{section}>")
+    lines.append("  <fields>")
+    lines += [f"    <field key={quoteattr(k)} label={quoteattr(labels.get(k, k))}>{value(v)}</field>" for k, v in data["fields"].items()]
+    lines += ["  </fields>", "</theia-metadata>"]
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def _run_send(ctx: StepContext) -> dict:
@@ -349,6 +414,12 @@ def _run_send(ctx: StepContext) -> dict:
     from mam.send import default_filename, describe_delivery, pivot_plan, validate_filename
     asset = _require_asset(ctx)
     pad = ctx.params.get("pad", True)
+    if (ctx.output or {}).get("media_job"):             # fichier de métadonnées en cours de dépôt (2e passage)
+        from mam.workflows.media_bricks import await_job
+        await_job(ctx, "deposit", {})
+        out = {k: v for k, v in ctx.output.items() if k not in ("media_job", "progress", "detail")}
+        out["message"] = f"{out.get('filename')} + {out.get('sidecar_name')}"
+        return out
     if not has_capability(ctx.db, ctx.principal, "assets.send"):
         raise BrickError("le propriétaire du workflow n'a plus le droit « Send to »")
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
@@ -370,8 +441,26 @@ def _run_send(ctx: StepContext) -> dict:
                   kind="pad" if pad else "pivot", detail="en attente" if pad else f"en attente : {plan['label']}")
     ctx.db.add(job)
     ctx.db.flush()
-    return {"send_id": str(job.id), "storage": storage.name, "filename": filename, "pad": pad,
-            **({} if pad else {"delivery": plan["label"]})}
+    out = {"send_id": str(job.id), "storage": storage.name, "filename": filename, "pad": pad,
+           **({} if pad else {"delivery": plan["label"]})}
+    fmt = ctx.params.get("sidecar", "none")
+    if fmt != "none":
+        # Fichier de métadonnées (sidecar) : même nom que le média, déposé à côté par le service transcoder (fichier
+        # temporaire puis nom final). Un nom déjà pris : remplacé seulement si « Remplacer » est coché.
+        import io
+        from mam.api.metadata_field_routes import definitions
+        from mam.storage import get_storage
+        from mam.workflows import media
+        from mam.workflows.media_bricks import await_job
+        name = f"{filename.rsplit('.', 1)[0]}.{fmt}"
+        content = sidecar_content(asset, fmt, filename, ctx, {f.key: f.label for f in definitions(ctx.db)})
+        key = f"{media.WORK_PREFIX}{ctx.run_id}/{uuid.uuid4().hex}.{fmt}"
+        get_storage().put(key, io.BytesIO(content), "application/json" if fmt == "json" else "application/xml")
+        out["sidecar_name"] = name
+        await_job(ctx, "deposit", {"source_key": key, "size": len(content), "storage_id": str(storage.id),
+                                   "subdir": ctx.params.get("storage_subdir"), "filename": name,
+                                   "conflict": "overwrite" if ctx.params.get("overwrite") else "fail"}, out)
+    return out
 
 
 def _validate_wait(db: Session, principal: Principal, params: dict) -> dict:
@@ -404,6 +493,50 @@ def _text_param(params: dict, key: str, required: bool, max_len: int) -> str:
     if bad:
         raise BrickInvalid({key: f"variable inconnue : {', '.join(bad)}"})
     return text
+
+
+VAR_TYPES = {"text": "Texte", "number": "Nombre", "bool": "Oui / non"}
+
+
+def _validate_var_set(db: Session, principal: Principal, params: dict) -> dict:
+    from mam.workflows.flow import ALIAS_RE, RESERVED
+    errors: dict = {}
+    name = str(params.get("name") or "").strip()
+    if not ALIAS_RE.match(name) or name in RESERVED:
+        errors["name"] = "nom invalide : minuscules, chiffres et _ (ex. code_programme)"
+    try:
+        value = _text_param(params, "value", False, 2000)
+    except BrickInvalid as exc:
+        errors.update(exc.errors)
+        value = ""
+    if bad := template_errors(value):
+        errors["value"] = "variable inconnue : " + ", ".join(bad)
+    kind = params.get("type") or "text"
+    if kind not in VAR_TYPES:
+        errors["type"] = "type inconnu"
+    if errors:
+        raise BrickInvalid(errors)
+    return {"name": name, "value": value, "type": kind}
+
+
+def _run_var_set(ctx: StepContext) -> dict:
+    from mam.metadata_fields import BOOL_FALSE, BOOL_TRUE
+    from mam.workflows.flow import _number
+    name, text = ctx.params["name"], render_template(ctx.params.get("value") or "", ctx)
+    kind = ctx.params.get("type", "text")
+    if kind == "number":
+        value = _number(text) if text.strip() else None
+        if value is None and text.strip():
+            raise BrickError(f"« {text[:80]} » n'est pas un nombre (variable {name})")
+        value = int(value) if value is not None and value.is_integer() else value
+    elif kind == "bool":
+        folded = text.strip().casefold()
+        if folded not in BOOL_TRUE | BOOL_FALSE | {""}:
+            raise BrickError(f"« {text[:80]} » n'est ni oui ni non (variable {name})")
+        value = folded in BOOL_TRUE
+    else:
+        value = text
+    return {"vars": {name: value}, "message": f"{{var.{name}}} = {_shown(value) if value not in (None, '') else '(vide)'}"[:300]}
 
 
 def _validate_log(db: Session, principal: Principal, params: dict) -> dict:
@@ -931,7 +1064,9 @@ TRIGGERS: dict[str, tuple[Brick, object]] = {
                lambda db, principal, params: {}),
 }
 
-TEMPLATE_HELP = "Variables : {asset.code}, {asset.title}, {asset.filename}, {asset.ext}, {asset.fields.<clé>}, {workflow.name}, {date}, {time}."
+TEMPLATE_HELP = ("Variables : {asset.code}, {asset.title}, {asset.filename}, {asset.ext}, {asset.fields.<clé>}, {workflow.name}, "
+                 "{date}, {time} ; sorties des briques nommées : {var.<nom>.<clé>}, brique Variable : {var.<nom>}, "
+                 "après un échec : {error.message} ; adresse de rappel : {hook.<nom>}.")
 
 ACTIONS: dict[str, tuple[Brick, object, object]] = {
     "metadata.set": (Brick("metadata.set", "action", "Écrire des métadonnées",
@@ -988,7 +1123,10 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                              help="Décoché : livre le format pivot (ou l'original tel quel) sans contrôle PAD, comme "
                                   "« Envoyer quand même »."),
                        Param("storage_subdir", "text", "Sous-dossier", help="Facultatif, sur le stockage de playout."),
-                       Param("overwrite", "bool", "Remplacer un fichier du même nom", default=False))),
+                       Param("overwrite", "bool", "Remplacer un fichier du même nom", default=False),
+                       Param("sidecar", "choice", "Métadonnées à côté (sidecar)", default="none", choices=SIDECARS,
+                             help="Fichier du même nom que le média : identité, technique et informations de production.")),
+                      produces=(("filename", "nom du fichier envoyé"), ("storage", "stockage"), ("send_id", "identifiant de l'envoi"))),
                 _validate_send, _run_send),
     "derivatives.regenerate": (Brick("derivatives.regenerate", "action", "Relancer proxy / forme d'onde / vignette",
                                      "Relance la création des fichiers choisis (comme le clic droit « Relancer ») ; le "
@@ -1010,6 +1148,16 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                            "partage (un nouveau scan le réindexerait).", "trash", "Médias",
                            (Param("mode", "choice", "Supprimer", default="asset", choices=DELETE_MODES),)),
                      _validate_delete, _run_delete),
+    "var.set": (Brick("var.set", "action", "Variable",
+                      "Crée ou remplace une variable {var.<nom>} pour les briques suivantes (nommage, textes, décisions) : "
+                      "valeur fixe ou composée d'autres variables. Avec des sorties personnalisées, elle sert aussi de "
+                      "décision.", "edit", "Contrôle",
+                      (Param("name", "text", "Nom de la variable", required=True, help="Minuscules, chiffres et _ : "
+                             "ex. client donne {var.client}."),
+                       Param("value", "template", "Valeur", help=TEMPLATE_HELP),
+                       Param("type", "choice", "Type", default="text", choices=VAR_TYPES)),
+                      needs_asset=False),
+                _validate_var_set, _run_var_set),
     "wait": (Brick("wait", "action", "Attendre", "Met le job en pause un certain temps avant la brique suivante.", "clock",
                    "Contrôle",
                    (Param("seconds", "number", "Délai (secondes)", required=True, default=60, min=1, max=MAX_WAIT_SECONDS),),
@@ -1137,7 +1285,10 @@ def validate_graph(db: Session, principal: Principal, graph: dict) -> tuple[dict
         except BrickInvalid as exc:
             errors.update({f"nodes.{i}.{k}": v for k, v in exc.errors.items()})
             params = node.get("params") or {}
-        nodes.append({"id": nid, "brick": key, "params": params, "x": _num(node.get("x")), "y": _num(node.get("y"))})
+        from mam.workflows.flow import clean_node_options
+        options = clean_node_options(node, brick_of(key), errors, f"nodes.{i}")
+        nodes.append({"id": nid, "brick": key, "params": params, "x": _num(node.get("x")), "y": _num(node.get("y")), **options})
+    _check_variables(nodes, errors, [str(n.get("id")) for n in raw_nodes[:MAX_NODES] if isinstance(n, dict)])
     by_id = {n["id"]: n for n in nodes}
     triggers = [n for n in nodes if n["brick"] in TRIGGERS]
     if len(triggers) != 1:
@@ -1149,7 +1300,8 @@ def validate_graph(db: Session, principal: Principal, graph: dict) -> tuple[dict
         if src is None or dst is None:
             errors[f"edges.{i}"] = "lien vers une brique absente"
             continue
-        if port not in {k for k, _ in brick_of(src["brick"]).outputs}:
+        from mam.workflows.flow import node_outputs
+        if port not in {k for k, _ in node_outputs(brick_of(src["brick"]), src)}:
             errors[f"edges.{i}"] = "sortie inconnue"
             continue
         if dst["brick"] in TRIGGERS or src["id"] == dst["id"]:
@@ -1165,6 +1317,45 @@ def validate_graph(db: Session, principal: Principal, graph: dict) -> tuple[dict
     elif len(triggers) == 1 and not successors(clean, triggers[0]["id"]):
         errors["graph"] = "reliez le déclencheur à au moins une brique d'action"
     return clean, errors
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def _check_variables(nodes: list[dict], errors: dict, raw_ids: list[str]) -> None:
+    """Noms de briques uniques ; chaque {var.<nom>…} désigne une brique nommée ou une brique « Variable »."""
+    names: dict[str, str] = {}
+    for n in nodes:
+        alias = n.get("alias")
+        if alias:
+            if alias in names:
+                errors[f"nodes.{raw_ids.index(n['id'])}.alias"] = f"nom « {alias} » déjà pris par une autre brique"
+            names[alias] = n["id"]
+    defined = set(names) | {n["params"].get("name") for n in nodes
+                            if n["brick"] in ("var.set", "var.regex") and n["params"].get("name")}
+    called = any(n["brick"] == "workflow.call" for n in nodes)     # variables reçues de l'appelant : inconnues ici
+    hooks = {n.get("alias") for n in nodes if n["brick"] == "event.wait" and n["params"].get("mode") == "webhook" and n.get("alias")}
+    for n in nodes:
+        texts = [name for text in _strings([n["params"], n.get("routes") or []]) for name in PLACEHOLDER_RE.findall(text)]
+        bad_hooks = sorted({x.split(".")[1] for x in texts if x.startswith("hook.")} - hooks)
+        if bad_hooks:
+            errors.setdefault(f"nodes.{raw_ids.index(n['id'])}.brick",
+                              "adresse de rappel inconnue : " + ", ".join("{hook." + m + "}" for m in bad_hooks)
+                              + " (nommez une brique « Attendre un événement » en mode appel externe)")
+        used = {name.split(".")[1] for name in texts if name.startswith("var.")}
+        missing = [] if called else sorted(used - defined)
+        if missing:
+            errors.setdefault(f"nodes.{raw_ids.index(n['id'])}.brick",
+                              "variable inconnue : " + ", ".join("{var." + m + "}" for m in missing)
+                              + " (nommez la brique qui la produit, ou créez-la avec la brique « Variable »)")
 
 
 def linear_graph(trigger: dict, steps: list[dict]) -> dict:
@@ -1189,3 +1380,7 @@ def run_action(brick: str, ctx: StepContext) -> dict:
 # module ajoute ses briques à ACTIONS (import simple : fonctionne quel que soit le module chargé en premier).
 import mam.workflows.integrations  # noqa: E402,F401
 import mam.workflows.media_bricks  # noqa: E402,F401
+import mam.workflows.advanced_bricks  # noqa: E402,F401
+import mam.workflows.notify  # noqa: E402,F401
+import mam.workflows.events  # noqa: E402,F401
+import mam.workflows.composition  # noqa: E402,F401

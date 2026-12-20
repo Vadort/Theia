@@ -415,3 +415,112 @@ def put_api_endpoints(body: ApiEndpointsIn, db: Annotated[Session, Depends(get_d
     audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=API_KEY,
                 endpoints=len(items), hosts=sorted({urlparse(x["base_url"]).hostname for x in items}))
     return _api_out(db)
+
+
+# --- Notifications (brique de workflow « Notification ») ---------------------------------------------------------
+
+NOTIFY_MAX = 20
+
+
+class NotifyChannelIn(BaseModel):
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$", description="identifiant stable (utilisé par les workflows)")
+    name: str = Field(min_length=1, max_length=100)
+    kind: Literal["smtp", "matrix"]
+    host: str | None = Field(None, max_length=255, description="SMTP : serveur")
+    port: int | None = Field(None, ge=1, le=65535, description="SMTP : port (587 STARTTLS, 465 TLS)")
+    security: Literal["starttls", "tls", "none"] = "starttls"
+    username: str | None = Field(None, max_length=200, description="SMTP : identifiant (vide : sans authentification)")
+    from_addr: str | None = Field(None, max_length=320, description="SMTP : adresse d'expéditeur")
+    from_name: str | None = Field(None, max_length=100)
+    homeserver: str | None = Field(None, max_length=500, description="Matrix : adresse du serveur (https://matrix.exemple.org)")
+    room_id: str | None = Field(None, max_length=400, description="Matrix : salon (!identifiant:serveur ou #alias:serveur)")
+    secret: str | None = Field(None, max_length=4000, description="mot de passe SMTP ou jeton d'accès Matrix, en écriture "
+                                                                  "seule : absent = inchangé, vide = retiré. Chiffré en base")
+
+
+class NotifyChannelOut(BaseModel):
+    id: str
+    name: str
+    kind: str
+    host: str | None = None
+    port: int | None = None
+    security: str = "starttls"
+    username: str | None = None
+    from_addr: str | None = None
+    from_name: str | None = None
+    homeserver: str | None = None
+    room_id: str | None = None
+    secret_set: bool = Field(description="un secret est enregistré (sa valeur n'est jamais renvoyée)")
+
+
+class NotifyChannelsIn(BaseModel):
+    items: list[NotifyChannelIn] = Field(max_length=NOTIFY_MAX)
+
+
+class NotifyChannelsOut(BaseModel):
+    items: list[NotifyChannelOut]
+
+
+def _notify_out(db: Session) -> NotifyChannelsOut:
+    from mam.workflows.notify import get_channels
+    return NotifyChannelsOut(items=[NotifyChannelOut(**{k: v for k, v in c.items() if k != "secret"}, secret_set=bool(c.get("secret")))
+                                    for c in get_channels(db)])
+
+
+@router.get("/notify-channels", response_model=NotifyChannelsOut)
+def get_notify_channels(db: Annotated[Session, Depends(get_db)],
+                        principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> NotifyChannelsOut:
+    """Canaux de la brique « Notification » (SMTP, Matrix). Les secrets ne sont jamais renvoyés."""
+    return _notify_out(db)
+
+
+@router.put("/notify-channels", response_model=NotifyChannelsOut)
+def put_notify_channels(body: NotifyChannelsIn, db: Annotated[Session, Depends(get_db)],
+                        principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> NotifyChannelsOut:
+    """Remplace les canaux. Secret : absent = conservé, vide = retiré, sinon chiffré (MAM_SECRET_KEY requise)."""
+    from mam import secretbox
+    from mam.workflows.notify import EMAIL_RE, ROOM_RE, SETTING_KEY, get_channels
+    old = {c["id"]: c for c in get_channels(db)}
+    items, ids = [], set()
+    for i, c in enumerate(body.items):
+        if c.id in ids:
+            raise field_error(["items", i, "id"], "identifiant en double")
+        ids.add(c.id)
+        item = c.model_dump(exclude={"secret"})
+        if c.kind == "smtp":
+            if not (c.host or "").strip():
+                raise field_error(["items", i, "host"], "serveur SMTP requis")
+            if not c.from_addr or not EMAIL_RE.match(c.from_addr):
+                raise field_error(["items", i, "from_addr"], "adresse d'expéditeur valide requise")
+            item.update(homeserver=None, room_id=None, host=c.host.strip(),
+                        port=c.port or (465 if c.security == "tls" else 587))
+        else:
+            bad = check_base_url(c.homeserver or "")
+            if bad:
+                raise field_error(["items", i, "homeserver"], bad)
+            if not c.room_id or not ROOM_RE.match(c.room_id):
+                raise field_error(["items", i, "room_id"], "salon attendu : !identifiant:serveur ou #alias:serveur")
+            item.update(host=None, port=None, username=None, from_addr=None, from_name=None,
+                        homeserver=c.homeserver.rstrip("/"))
+        if c.secret is None:
+            item["secret"] = (old.get(c.id) or {}).get("secret")
+        elif c.secret == "":
+            item["secret"] = None
+        else:
+            try:
+                item["secret"] = secretbox.encrypt(c.secret)
+            except secretbox.SecretKeyMissing as exc:
+                raise field_error(["items", i, "secret"], str(exc)) from None
+        if (c.kind == "matrix" or c.username) and not item["secret"]:
+            raise field_error(["items", i, "secret"], "jeton d'accès Matrix requis" if c.kind == "matrix" else "mot de passe SMTP requis")
+        items.append(item)
+    row = db.get(AppSetting, SETTING_KEY)
+    value = {"items": items}
+    if row is None:
+        db.add(AppSetting(key=SETTING_KEY, value=value, updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = value, principal.user.id
+    db.commit()
+    audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=SETTING_KEY,
+                channels=len(items), kinds=sorted({x["kind"] for x in items}))
+    return _notify_out(db)

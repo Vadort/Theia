@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 
 from mam.auth import Principal
 from mam.models import Asset, User, Workflow, WorkflowRun, WorkflowStep
+from mam.workflows import flow
 from mam.workflows.bricks import (ACTIONS, BrickError, Postpone, StepContext, incoming, node_of, reachable, run_action,
                                   successors, trigger_matches, trigger_node)
 
@@ -294,6 +295,8 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             db.commit()
             return True
         step_id, attempts, brick, node_id = step.id, step.attempts, step.brick, step.node_id
+        node = node_of(run.graph, node_id) or {}
+        tries = (node.get("retry") or {}).get("attempts", max_attempts)
         started = time.monotonic()
         label = brick if brick in ACTIONS else "other"         # étiquette bornée (briques connues)
         try:
@@ -305,7 +308,8 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             ctx = StepContext(db=db, principal=principal, asset=asset, params=step.params or {}, output=step.output, now=now,
                               workflow_name=wf.name, run_id=str(run.id), step_id=str(step.id),
                               linked_ports=frozenset(e.get("port") or "out" for e in (run.graph or {}).get("edges") or []
-                                                     if e.get("from") == node_id))
+                                                     if e.get("from") == node_id),
+                              vars=flow.run_variables(db, run, before_step=step.id), node_id=node_id, graph=run.graph or {})
             output = run_action(brick, ctx)
         except Postpone as p:
             _count(label, "postponed", started)
@@ -316,17 +320,24 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             return True
         except BrickError as exc:
             db.rollback()
-            _count(label, "failed" if exc.permanent or attempts + 1 >= max_attempts else "retry", started)
+            _count(label, "failed" if exc.permanent or attempts + 1 >= tries else "retry", started)
             _record_failure(session_factory, step_id, attempts, str(exc), exc.permanent, max_attempts, now)
             return True
         except Exception as exc:                      # base, réseau… : nouvel essai
             db.rollback()
-            _count(label, "failed" if attempts + 1 >= max_attempts else "retry", started)
+            _count(label, "failed" if attempts + 1 >= tries else "retry", started)
             log.warning("étape de workflow en échec transitoire : %s", exc, extra={"event": "workflow_step_error", "step_id": str(step_id)})
             _record_failure(session_factory, step_id, attempts, f"{type(exc).__name__}: {exc}"[:500], False, max_attempts, now)
             return True
         _count(label, "succeeded", started)
         port = output.get("_port", "out")
+        ports = output.pop("_ports", None)             # « Diviser en branches » : plusieurs sorties à la fois
+        if node.get("routes"):                        # sorties personnalisées : sur les variables, celles de l'étape comprises
+            flow.add_step_vars(ctx.vars, run.graph, node_id, brick, "succeeded", output)
+            port, route = flow.choose_port(node, ctx, port)
+            if route:
+                output["_port"], output["route"] = port, route
+                output["message"] = f"{output.get('message') or ''} → {route}".strip(" →")[:500] if output.get("message") else f"→ {route}"
         end = output.pop("_end", None)
         switch = output.pop("_asset", None)
         if switch:                                    # « continuer le job sur le nouvel asset »
@@ -340,7 +351,7 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             run.status, run.finished_at = ("succeeded" if end == "success" else "failed"), now
             run.error = None if end == "success" else (output.get("message") or "terminé en échec par la brique Fin")[:2000]
         else:
-            for nxt in successors(run.graph, node_id, port):
+            for nxt in [n for p in (ports or [port]) for n in successors(run.graph, node_id, p)]:
                 _add_step(db, run, nxt, node_id)
             db.flush()
             _release_joins(db, run)
@@ -403,7 +414,31 @@ def _record_failure(session_factory, step_id, attempts: int, message: str, perma
         if step is None or step.status not in ACTIVE_STEP or step.attempts != attempts:
             return
         run = db.get(WorkflowRun, step.run_id)
+        node = node_of(run.graph, step.node_id) or {}
+        retry = node.get("retry")
+        max_attempts = retry["attempts"] if retry else max_attempts
         step.attempts, step.error = attempts + 1, message[:2000]
+        handlers = successors(run.graph, step.node_id, flow.ERROR_PORT)
+        if (permanent or step.attempts >= max_attempts) and handlers:
+            # Sortie « Échec » reliée : l'étape est en échec, le job continue par cette sortie.
+            step.status, step.finished_at, step.next_attempt_at = "failed", now, None
+            step.output = {"error_handled": True, "_port": flow.ERROR_PORT, "message": f"échec : {message}"[:500]}
+            if run.status == "pending":
+                run.status, run.started_at = "running", now
+            for nxt in handlers:
+                _add_step(db, run, nxt, step.node_id)
+            db.flush()
+            _release_joins(db, run)
+            db.flush()
+            active = db.scalar(select(func.count()).select_from(WorkflowStep).where(
+                WorkflowStep.run_id == run.id, WorkflowStep.status.in_(ACTIVE_STEP)))
+            if not active:
+                run.status, run.finished_at, run.error = "succeeded", now, None
+                _count_run("succeeded")
+            log.info("étape de workflow en échec, suite par la sortie « échec » : %s", message,
+                     extra={"event": "workflow_step_error_handled", "run_id": str(run.id), "brick": step.brick})
+            db.commit()
+            return
         if permanent or step.attempts >= max_attempts:
             step.status, step.finished_at = "failed", now
             _abort_others(db, run, step.id, ABORTED_BY_FAILURE, now)
@@ -415,7 +450,8 @@ def _record_failure(session_factory, step_id, attempts: int, message: str, perma
                                "action": "corriger la cause puis « Relancer » sur la page Workflows"})
         else:
             step.status = "ready"
-            step.next_attempt_at = now + timedelta(seconds=BACKOFF_SECONDS * 2 ** (step.attempts - 1))
+            step.next_attempt_at = now + timedelta(seconds=flow.retry_delay(retry, step.attempts, BACKOFF_SECONDS))
+            step.error = f"{message[:1800]} — nouvelle tentative {step.attempts + 1}/{max_attempts}"
             if run.status == "pending":
                 run.status, run.started_at = "running", now
         db.commit()

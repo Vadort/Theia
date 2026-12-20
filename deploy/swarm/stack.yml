@@ -260,6 +260,24 @@ services:
       resources:
         limits: {cpus: "${WORKFLOW_CPUS:-0.25}", memory: "${WORKFLOW_MEMORY:-192M}"}
 
+  # Proxy des scripts de workflow « avec accès réseau » : seul passage du réseau interne mam-script-egress (sans
+  # sortie) vers l'extérieur ; hôtes d'API déclarés ou Internet selon la brique, jamais les services de Theia ;
+  # chaque connexion journalisée (mam/script_proxy.py).
+  script-proxy:
+    image: ${MAM_IMAGE_RUNTIME}
+    env_file: mam.env
+    environment: *app-env
+    secrets: *app-secrets
+    command: python -m mam.script_proxy
+    networks: [backend, scriptnet]
+    deploy:
+      replicas: 1
+      placement: *media-node
+      restart_policy: *restart
+      update_config: *update-app
+      resources:
+        limits: {cpus: "0.25", memory: 128M}
+
   # Worker FFmpeg : chaque job (vignette, proxy, pivot, proxy en direct) s'exécute dans un conteneur dédié créé par
   # le ffmpeg-launcher du MÊME nœud, joint par son socket Unix (volume local `launchersock`) : jamais celui d'un autre
   # nœud. Limite : 12 conteneurs pour tout le cluster, et sur chaque nœud ce que ses ressources permettent (Redis).
@@ -327,6 +345,12 @@ services:
       FFMPEG_CONTAINER_CPUS: ${FFMPEG_CONTAINER_CPUS:-1}
       FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}
       FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}
+      # Grand conteneur (transcription Whisper) : compte pour plusieurs places.
+      FFMPEG_CONTAINER_CPUS_LARGE: ${FFMPEG_CONTAINER_CPUS_LARGE:-2}
+      FFMPEG_CONTAINER_MEMORY_LARGE: ${FFMPEG_CONTAINER_MEMORY_LARGE:-3g}
+      # Scripts avec accès réseau : réseau interne, sortie par le proxy des scripts seulement.
+      SCRIPT_EGRESS_NETWORK: mam-script-egress
+      SCRIPT_PROXY_URL: http://script-proxy:3128
       FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-600}
       FFMPEG_IDLE_TIMEOUT_SECONDS: ${FFMPEG_IDLE_TIMEOUT_SECONDS:-300}
       FFMPEG_MAX_JOB_SECONDS: ${FFMPEG_MAX_JOB_SECONDS:-86400}
@@ -393,6 +417,11 @@ networks:
     name: mam-backend
     driver: overlay
     attachable: true                # storage-mounter (Compose, un par nœud app/media) et jobs ponctuels s'y rattachent
+  scriptnet:                        # scripts « avec accès réseau » : aucune sortie, seul le proxy des scripts y est joignable
+    name: mam-script-egress
+    driver: overlay
+    attachable: true
+    internal: true
 
 volumes:
   pgdata:

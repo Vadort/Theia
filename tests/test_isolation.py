@@ -15,7 +15,9 @@ PASSWORD = "mot de passe solide"
 PUBLIC_ROUTES = {("GET", "/health"), ("GET", "/ready"), ("POST", "/auth/login"),
                  ("GET", "/openapi.json"), ("GET", "/docs"), ("GET", "/docs/oauth2-redirect"), ("GET", "/redoc"),
                  # configuration initiale : publique par nature, fermée (409) dès qu'un admin existe (test_account_setup.py)
-                 ("GET", "/setup/status"), ("POST", "/setup")}
+                 ("GET", "/setup/status"), ("POST", "/setup"),
+                 # adresse de rappel d'un workflow : signature HMAC propre à l'exécution et à la brique (403 sans elle)
+                 ("POST", "/workflow-hooks/{run_id}/{node_id}")}
 
 
 def test_every_route_requires_authentication(ctx):

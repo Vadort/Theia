@@ -320,7 +320,7 @@ def test_dockerfile_targets_used_by_compose_and_swarm():
         assert f"--target {target}" in script
     stack = load("stack.yml")["services"]
     assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_MEDIA")} == {"indexer", "transcoder", "transcoder-extra", "ingest"}
-    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher", "workflow"}
+    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher", "workflow", "script-proxy"}
 
 
 def test_swarm_reindex_options_and_nightly_repair_documented():

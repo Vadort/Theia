@@ -187,7 +187,12 @@ def _run_qc(ctx: StepContext) -> dict:
     job = await_job(ctx, "qc", {})
     report = job.result or {}
     passed = bool(report.get("passed"))
-    return {"_port": "pass" if passed else "fail", "report": report,
+    found = {"passed": passed, "duration": report.get("duration"), "failed": ", ".join(report.get("failed") or [])}
+    for c in report.get("checks") or []:          # {var.<nom>.loudness}, {var.<nom>.loudness_ok}…
+        if not isinstance(c.get("value"), (list, dict)):
+            found[c["key"]] = c.get("value")
+        found[f"{c['key']}_ok"] = bool(c.get("ok"))
+    return {"_port": "pass" if passed else "fail", "report": report, "vars": found,
             "message": "conforme" if passed else "non conforme : " + ", ".join(report.get("failed") or [])}
 
 
@@ -573,12 +578,18 @@ MEDIA_ACTIONS = {
                               "Produit un fichier dans le format choisi (conteneur, codecs, taille, cadence, sonie, extrait), "
                               "sur le nœud media (conteneur FFmpeg dédié, NVIDIA si disponible). Le fichier sert aux briques "
                               "suivantes : Créer un asset, Déposer sur un stockage, Contrôle qualité.", "film", "Traitements",
-                              TRANSCODE_PARAMS),
+                              TRANSCODE_PARAMS,
+                              produces=(("file_name", "nom du fichier produit"), ("file_ext", "extension"),
+                                        ("file_size", "taille (octets)"), ("encoder", "encodeur utilisé"))),
                         _validate_transcode, _run_transcode),
     "media.qc": (Brick("media.qc", "action", "Contrôle qualité",
                        "Vérifie le fichier : pistes, durée, codec, résolution, cadence, sonie EBU R 128, noirs, images "
                        "figées, silences. Sortie « conforme » ou « non conforme », avec le rapport.", "check", "Traitements",
-                       QC_PARAMS, outputs=(("pass", "conforme"), ("fail", "non conforme"))),
+                       QC_PARAMS, outputs=(("pass", "conforme"), ("fail", "non conforme")),
+                       produces=(("passed", "conforme (oui / non)"), ("failed", "contrôles en échec"),
+                                 ("duration", "durée (s)"), ("loudness", "sonie intégrée (LUFS)"),
+                                 ("true_peak", "crête vraie (dBTP)"), ("fps", "cadence"), ("resolution", "résolution"),
+                                 ("video_codec", "codec vidéo"), ("loudness_ok", "sonie conforme (oui / non)"))),
                  _validate_qc, _run_qc),
     "asset.create": (Brick("asset.create", "action", "Créer un asset",
                            "Crée un nouvel asset à partir d'un fichier (par défaut celui produit par « Transcoder ») ; il "

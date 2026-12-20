@@ -105,3 +105,21 @@ test('lot 2 : conventions de nommage, recherches enregistrées, résumés des no
   assert.equal(brickSummary({ key: 'asset.delete' }, { mode: 'media' }), 'asset et fichiers');
   assert.equal(brickSummary({ key: 'folder.move' }, { source: 'media', target_id: 'f' }, { folderLabel: () => 'Archives' }), 'dossier du média → Archives');
 });
+
+test('workflows : sorties personnalisées, sortie « échec », variables du graphe', async () => {
+  const { nodeOutputs, ERROR_PORT, pasteNodes } = await import('../../mam/ui/static/js/workflow-canvas.js');
+  const { graphVariables, freeAlias, brickSummary } = await import('../../mam/ui/static/js/views/workflows.js');
+  const qc = { key: 'media.qc', kind: 'action', label: 'Contrôle qualité', outputs: [{ key: 'pass', label: 'conforme' }, { key: 'fail', label: 'non conforme' }],
+    produces: [{ key: 'loudness', label: 'sonie' }] };
+  const node = { id: 'q', brick: 'media.qc', alias: 'qc', routes: [{ key: 'r1', label: 'trop fort' }] };
+  assert.deepEqual(nodeOutputs(qc, node).map((o) => o.key), ['pass', 'fail', 'r1', ERROR_PORT]);
+  assert.deepEqual(nodeOutputs({ kind: 'action', outputs: [] }, {}).map((o) => o.key), []);              // « Fin »
+  assert.deepEqual(nodeOutputs({ kind: 'trigger', outputs: [{ key: 'out' }] }, {}).map((o) => o.key), ['out']);
+  const graph = { nodes: [node, { id: 'v', brick: 'var.set', params: { name: 'client' } }], edges: [] };
+  assert.deepEqual(graphVariables(graph, { 'media.qc': qc }).map((v) => v.name), ['{var.qc.loudness}', '{var.client}']);
+  assert.equal(freeAlias(graph, 'qc'), 'qc2');
+  assert.equal(freeAlias(graph, 'Électrique'), 'electrique');
+  pasteNodes(graph, { nodes: [{ ...node, id: 'z' }], edges: [] });
+  assert.equal(graph.nodes[2].alias, undefined);                                    // nom déjà pris : retiré au collage
+  assert.equal(brickSummary({ key: 'var.set' }, { name: 'client', value: '{asset.title}' }), '{var.client} = {asset.title}');
+});

@@ -190,7 +190,8 @@ class LauncherRunner:
                 payload["gpu"], payload["gpu_api"] = True, gpu
             self._post(job_id, payload, timeout, idle_timeout, on_progress, duration)
 
-    def run_script(self, work: str, timeout: int) -> None:
+    def run_script(self, work: str, timeout: int, size: str = "normal", network: str = "none",
+                   proxy_auth: str | None = None) -> None:
         """Brique « Script » : `python3 -I -B <dossier du job>/wrapper.py` dans un conteneur jetable du lanceur (sans
         réseau, lecture seule, sans privilège, limites CPU, mémoire, processus). `work` : dossier du job ouvert par
         workspace() (le même vu du conteneur)."""
@@ -198,7 +199,9 @@ class LauncherRunner:
         if not job_id or os.path.basename(work.rstrip("/")) != job_id:
             raise RuntimeError("run_script : appeler dans le bloc workspace() du job")
         payload = {"job_id": job_id, "args": ["-I", "-B", f"{self.work_root}/{job_id}/wrapper.py"], "timeout_s": int(timeout),
-                   "tool": "python3"}
+                   "tool": "python3", "size": size, "network": network}
+        if proxy_auth:
+            payload["proxy_auth"] = proxy_auth
         self._post(job_id, payload, timeout, None, None, None)
 
     def _post(self, job_id: str, payload: dict, timeout: int, idle_timeout, on_progress, duration) -> None:

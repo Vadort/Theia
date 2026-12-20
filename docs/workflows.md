@@ -145,6 +145,57 @@ result["data"] = {...}                                                # gardé d
 `print()` va dans le journal de l'étape. Une exception, un dépassement de durée ou de mémoire fait échouer l'étape
 avec la raison.
 
+**Accès réseau** (option de la brique, administrateurs seulement) : par défaut aucun. « Hôtes d'API déclarés » ou
+« Internet » : le conteneur rejoint le réseau interne `mam-script-egress`, dont la **seule sortie** est le service
+`script-proxy` (proxy HTTP/HTTPS, `HTTP(S)_PROXY` posés dans le conteneur). Identifiant propre au travail (signature
+dérivée de `MAM_SECRET_KEY`) ; « Hôtes d'API déclarés » n'ouvre que les hôtes et ports de **Paramètres → Hôtes
+d'API** ; « Internet » refuse toute adresse interne (privée, locale, lien local, métadonnées cloud). **Chaque
+connexion** (hôte, port, octets, refus et raison) est journalisée (`workflow_script_call`) et listée dans l'étape.
+
+### Variables, sorties personnalisées, sortie « échec », nouvelles tentatives
+
+Panneau **Sorties, variables et nouvelles tentatives** de chaque brique :
+
+- **Nom pour les variables** (`alias`) : les sorties de la brique deviennent `{var.<nom>.<clé>}` (ex.
+  `{var.analyse.loudness}`), utilisables dans tous les textes des briques suivantes. La brique **Variable** crée
+  `{var.<nom>}` (texte, nombre, oui / non), la brique **Transformer un texte** aussi. Variables vérifiées à
+  l'enregistrement (nom inconnu : refus).
+- **Sorties personnalisées** (8 au plus) : après la brique, la première condition vraie (égal, différent, contient,
+  vide, non vide, >, ≥, <, ≤) choisit la sortie ; sinon, la sortie prévue par la brique.
+- **Sortie « échec »** (toutes les briques d'action) : reliée, un échec définitif continue le job par ici au lieu de
+  l'arrêter ; `{error.message}`, `{error.brick}` y sont disponibles (ex. **Notification**).
+- **Nouvelles tentatives personnalisées** : nombre d'essais (1 à 10), premier délai, multiplicateur ; seules les
+  erreurs passagères (stockage non monté, réseau, service indisponible) sont retentées.
+
+### Briques avancées
+
+| Brique | Rôle |
+|---|---|
+| **Analyse** | propriétés techniques (conteneur, codecs, résolution, cadence, HDR, pistes, timecode) et sonie EBU R 128 en variables |
+| **Rewrap** | change de conteneur sans réencoder (MOV, MXF, MP4, MKV, TS), timecode gardé |
+| **Timecode** | impose, décale ou reprend le timecode de départ, sans réencoder |
+| **Conversion cadence et couleur** | 25 ↔ 29,97…, HDR PQ/HLG → SDR BT.709 (zscale + tonemap), BT.601 ↔ BT.709 |
+| **Incrustation** | logo (média image), texte avec variables, timecode incrusté (BITC) |
+| **Slate et mire** | mire SMPTE + 1 000 Hz, carton (variables), noir ; seul, devant le média, ou image PNG |
+| **Silences, noirs et figés** | silencedetect / blackdetect / freezedetect, sorties « sans défaut » / « défauts » |
+| **PSE (flashs) — indicatif** | filtre FFmpeg `photosensitivity` : « probablement conforme » / « à vérifier ». **Indicatif** : ni Harding, ni ITU-R BT.1702 |
+| **Transcription** | Whisper (faster-whisper, MIT ; modèles base et small intégrés à l'image media), grand conteneur sans réseau : SRT, WebVTT, texte ; texte écrit dans un champ (cherchable) |
+| **Transformer un texte** | extraire / remplacer / tester (expression régulière, module `regex`, **0,5 s** au plus), nettoyer, casse, date |
+| **Notification** | courriel SMTP ou salon Matrix (canaux : **Paramètres → Notifications**, secrets chiffrés), texte avec variables |
+| **Attendre un événement** | un fichier qui apparaît (taille stable) sur un stockage, ou un appel externe sur l'adresse `{hook.<nom>}` (signée, propre à l'exécution) ; sortie « délai dépassé » |
+| **Créneau et cadence** | plage horaire (nuit, semaine…, fuseau) et au plus N jobs par heure ; les autres attendent |
+| **Diviser / Rejoindre les branches** | branches parallèles, puis attente de toutes |
+| **Sous-workflow** | lance un workflow « Appelé par un autre workflow » sur le même média, avec variables ; attend sa fin (ou non) |
+| **Pour chaque** | un sous-workflow par média d'une recherche enregistrée ou d'un dossier, ou par ligne d'une liste (`{var.item}`), N à la fois |
+
+Boucles : un workflow ne peut pas se relancer lui-même, directement ou par un autre (refus à l'enregistrement), et
+la profondeur d'appel est limitée à 5. Contrôle qualité, défauts et PSE : bouton **Rapport (.txt)** dans le job
+(`GET /workflow-runs/{run}/steps/{step}/report?format=txt|json`). **Send to** : option **Métadonnées à côté**
+(JSON ou XML du même nom que le fichier livré).
+
+Adresse de rappel : `POST https://<theia>/workflow-hooks/<exécution>/<brique>?sig=…` (corps JSON de 64 Kio au plus,
+devient `{var.<nom>.<clé>}`) ; l'adresse publique vient de `MAM_PUBLIC_URL` (en production : `https://MAM_HOST`).
+
 ### Validation par une personne
 
 Les jobs en attente de décision apparaissent en tête de la page **Workflows** (**À valider**), avec la question,
@@ -266,6 +317,9 @@ Theia.
 | `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média (transcodage, QC, copies, dépôt, purge) en parallèle par réplica du **transcoder** |
 | `WORKFLOW_FILES_DAYS` | 7 | conservation des fichiers produits par « Transcoder » après la fin du job |
 | `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 192M | Swarm : réplicas et limites du service |
+| `MAM_PUBLIC_URL` | `https://MAM_HOST` (prod) | adresse publique (adresses de rappel `{hook.<nom>}`) |
+| `FFMPEG_CONTAINER_CPUS_LARGE`, `FFMPEG_CONTAINER_MEMORY_LARGE` | 2, 3g | grand conteneur (transcription) ; compte double dans la limite de conteneurs |
+| `SCRIPT_EGRESS_NETWORK`, `SCRIPT_PROXY_URL` | `mam-script-egress`, `http://script-proxy:3128` | accès réseau des scripts |
 
 Logs : `service="workflow"` dans Loki (événements `workflow_step_succeeded`, `workflow_run_failed`…), métriques
 du processus sur le port 9100 (Prometheus, `app="workflow"`).

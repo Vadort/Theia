@@ -35,6 +35,7 @@ API (jeton `LAUNCHER_TOKEN` exigé, sauf /health) :
 """
 import hmac
 import json
+import math
 import logging
 import os
 import threading
@@ -76,6 +77,12 @@ class Settings:
         self.cpus = float(_env("FFMPEG_CONTAINER_CPUS", "1"))
         self.memory = parse_memory(_env("FFMPEG_CONTAINER_MEMORY", "768m"))
         self.pids = int(_env("FFMPEG_CONTAINER_PIDS", "128"))
+        # Grand conteneur (transcription Whisper) : compte pour plusieurs places dans la limite de conteneurs.
+        self.cpus_large = float(_env("FFMPEG_CONTAINER_CPUS_LARGE", "2"))
+        self.memory_large = parse_memory(_env("FFMPEG_CONTAINER_MEMORY_LARGE", "3g"))
+        # Scripts avec accès réseau : réseau interne (sans sortie) dont le seul passage est le proxy des scripts.
+        self.egress_network = _env("SCRIPT_EGRESS_NETWORK").strip()
+        self.proxy_url = _env("SCRIPT_PROXY_URL", "http://script-proxy:3128").strip().rstrip("/")
         # Plafond de sécurité d'un job (jamais une durée courte fixe : un proxy ou un pivot long qui progresse va
         # jusqu'au bout) : FFMPEG_MAX_JOB_SECONDS (24 h), au moins la durée d'un enregistrement d'ingest + 10 min.
         self.max_timeout = max(int(_env("FFMPEG_MAX_JOB_SECONDS", "86400")), int(_env("FFMPEG_TIMEOUT_SECONDS", "600")),
@@ -115,7 +122,8 @@ class DockerBackend:
         host = self.api.create_host_config(**spec["host_config"])
         container = self.api.create_container(spec["image"], command=spec["command"], entrypoint=spec["entrypoint"],
                                               user=spec["user"], labels=spec["labels"], host_config=host, name=name,
-                                              network_disabled=True, environment=spec.get("environment"))
+                                              network_disabled=spec["host_config"].get("network_mode", "none") == "none",
+                                              environment=spec.get("environment"))
         try:
             self.api.start(container["Id"])
         except Exception:
@@ -182,6 +190,10 @@ class JobIn(BaseModel):
     tool: str = Field("ffmpeg", description="ffmpeg | raw2bmx | mxf2raw | python3 (script de workflow)")
     # Envoi PAD : dossier temporaire de l'envoi sur le stockage de playout, monté en écriture sur /output.
     output_dir: "OutputDir | None" = None
+    size: Literal["normal", "large"] = Field("normal", description="large : transcription (plus de mémoire et de CPU)")
+    network: Literal["none", "egress"] = Field("none", description="egress : script avec accès réseau par le proxy")
+    proxy_auth: str | None = Field(None, pattern=r"^[0-9a-f-]{36}\.(hosts|free):[0-9a-f]{64}$",
+                                   description="identifiant du proxy des scripts (job.mode:signature)")
 
 
 class OutputDir(BaseModel):
@@ -198,6 +210,7 @@ class Launcher:
         self.s = settings
         self.lock = threading.Lock()
         self.active: dict[str, str] = {}   # job → conteneur, jobs suivis par un flux en cours
+        self.weights: dict[str, int] = {}  # job → places occupées (grand conteneur)
         self.tick = 1.0                     # période de la surveillance (inactivité, plafond)
         self._gpu: dict[str, dict] = {}     # derniers statuts NVENC / OpenCL vérifiés (cache)
         ncpu, mem = backend.info()
@@ -216,7 +229,14 @@ class Launcher:
             # ni GPU ; mêmes restrictions que les jobs FFmpeg (aucun réseau, lecture seule, sans privilège).
             if job.args != ["-I", "-B", f"{self.s.work_root}/{job.job_id}/wrapper.py"] or job.input_dir or job.output_dir or job.gpu:
                 raise HTTPException(422, "script : arguments refusés")
+            if job.network == "egress":
+                if not self.s.egress_network:
+                    raise HTTPException(status.HTTP_409_CONFLICT, "accès réseau des scripts non configuré (SCRIPT_EGRESS_NETWORK)")
+                if not job.proxy_auth or not job.proxy_auth.startswith(f"{job.job_id}."):
+                    raise HTTPException(422, "script : identifiant du proxy manquant ou d'un autre job")
             return list(job.args)
+        if job.network != "none" or job.size != "normal":
+            raise HTTPException(422, "réseau et grand conteneur : scripts et transcriptions seulement")
         prefixes = [f"{self.s.work_root}/{job.job_id}/"]
         if job.input_dir is not None:
             prefixes.append(f"{self.s.input_root}/")
@@ -260,6 +280,12 @@ class Launcher:
         spec["environment"] = {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "video,compute,utility"}
         return spec
 
+    def weight(self, job: JobIn) -> int:
+        """Places occupées dans la limite : 1, ou plus pour un grand conteneur (mémoire, CPU)."""
+        if job.size != "large":
+            return 1
+        return max(1, math.ceil(self.s.memory_large / self.s.memory), math.ceil(self.s.cpus_large / self.s.cpus))
+
     def _spec(self, job: JobIn, command: list[str]) -> dict:
         mounts = [{"Type": "volume", "Source": self.s.work_volume, "Target": f"{self.s.work_root}/{job.job_id}",
                    "ReadOnly": False, "VolumeOptions": {"Subpath": str(job.job_id)}}]
@@ -269,14 +295,27 @@ class Launcher:
         if job.output_dir is not None:
             mounts.append({"Type": "bind", "Source": self._output_source(job.output_dir), "Target": OUTPUT_ROOT,
                            "ReadOnly": False, "BindOptions": {"Propagation": "rslave"}})
+        large = job.size == "large"
+        memory, cpus = (self.s.memory_large, self.s.cpus_large) if large else (self.s.memory, self.s.cpus)
+        spec_env = None
+        network = "none"
+        if job.network == "egress":
+            # Réseau interne sans sortie : le proxy des scripts est le seul passage (hôtes déclarés, ou tous,
+            # selon le mode signé dans l'identifiant), chaque connexion est journalisée par le proxy.
+            network = self.s.egress_network
+            scheme, _, host = self.s.proxy_url.partition("://")
+            proxy = f"{scheme}://{job.proxy_auth}@{host}"
+            spec_env = {"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "http_proxy": proxy, "https_proxy": proxy,
+                        "NO_PROXY": "", "no_proxy": ""}
         return {
             "image": self.s.image, "entrypoint": [job.tool], "command": command, "user": self.s.user,
             "labels": {LABEL: str(job.job_id)},
+            **({"environment": spec_env} if spec_env else {}),
             "host_config": {
-                "network_mode": "none", "read_only": True, "tmpfs": {"/tmp": "size=64m,mode=1777"},
+                "network_mode": network, "read_only": True, "tmpfs": {"/tmp": "size=64m,mode=1777"},
                 "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "privileged": False,
-                "pids_limit": self.s.pids, "mem_limit": self.s.memory, "memswap_limit": self.s.memory,
-                "nano_cpus": int(self.s.cpus * 1e9),
+                "pids_limit": self.s.pids, "mem_limit": memory, "memswap_limit": memory,
+                "nano_cpus": int(cpus * 1e9),
                 # Montages : le sous-dossier du job (VolumeOptions.Subpath, Docker ≥ 26) ; l'enregistrement lu par un
                 # proxy en direct (lecture seule) ; le dossier temporaire d'un envoi PAD (écriture).
                 "mounts": mounts,
@@ -365,13 +404,16 @@ class Launcher:
                                 f"{'NVENC' if job.gpu_api == 'nvenc' else 'OpenCL'} indisponible : job à lancer sans GPU")
         with self.lock:
             running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
-            if len(running) >= self.limit:
+            extra = sum(w - 1 for jid, w in self.weights.items() if jid in self.active)
+            if len(running) + extra + self.weight(job) > self.limit:
                 raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"capacité atteinte ({self.limit} conteneurs)")
             if str(job.job_id) in self.active:
                 raise HTTPException(status.HTTP_409_CONFLICT, "job déjà en cours")
             name = f"mam-ffmpeg-{str(job.job_id)[:8]}-{uuid.uuid4().hex[:6]}"
             container_id = self.backend.run(name, self.spec(job, command))
             self.active[str(job.job_id)] = container_id
+            if self.weight(job) > 1:
+                self.weights[str(job.job_id)] = self.weight(job)
         log.info("conteneur FFmpeg démarré", extra={"event": "ffmpeg_container_started", "job": str(job.job_id),
                                                      "container": container_id[:12]})
         return container_id
@@ -425,6 +467,7 @@ class Launcher:
         finally:
             with self.lock:
                 self.active.pop(job_id, None)
+                self.weights.pop(job_id, None)
 
     def stop_job(self, job_id: str) -> bool:
         with self.lock:

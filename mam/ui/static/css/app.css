@@ -1380,3 +1380,18 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 .field-bool .bool-text { font-weight: normal; }
 .bool-view { display: inline-flex; align-items: center; gap: .45rem; }
 .bool-view input[type="checkbox"]:disabled { opacity: 1; }
+/* Workflows : sortie « échec », sorties personnalisées, nom des briques, réglages communs */
+.wf-editable .wf-port-out.wf-port-error, .wf-port-out.wf-port-error { background: var(--danger); border-color: var(--danger); }
+.wf-editable .wf-port-out.wf-port-custom, .wf-port-out.wf-port-custom { background: var(--warn); border-color: var(--warn); }
+.wf-node-alias { font: .72rem/1 monospace; padding: .1rem .3rem; border-radius: 4px; background: var(--raised); margin-left: auto; }
+.wf-flow { margin: .6rem 0; border-top: 1px solid var(--border); padding-top: .5rem; }
+.wf-flow > summary { cursor: pointer; font-weight: 600; margin-bottom: .4rem; }
+.wf-inline { display: flex; gap: .4rem; align-items: center; }
+.wf-inline > input, .wf-inline > select { flex: 1 1 auto; min-width: 0; }
+.wf-routes { list-style: none; padding: 0; margin: .3rem 0; display: grid; gap: .5rem; }
+.wf-route { display: grid; gap: .3rem; padding: .45rem; border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: var(--radius); }
+.wf-retry { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; }
+.wf-retry .field { margin: 0; }
+.wf-vars { margin: .2rem 0; padding-left: 1rem; font-size: .85rem; }
+.wf-vars code { font-size: .8rem; }
+.wf-links-error { border-left: 3px solid var(--danger); padding-left: .5rem; }

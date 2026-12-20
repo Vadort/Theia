@@ -12,11 +12,15 @@
 Droits : `workflows.view` pour voir, `workflows.manage` pour créer, modifier, lancer, relancer et annuler,
 `workflows.approve` pour valider ou refuser (session).
 Les exécutions affichées sont limitées aux médias que l'on peut lire."""
+import json
+import os
+import re
 import uuid
+from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -131,6 +135,9 @@ class OptionsOut(BaseModel):
     copy_storages: list[dict] = Field(default_factory=list,
                                       description="stockages SMB/NFS en lecture et écriture utilisables par « Copie physique »")
     api_endpoints: list[dict] = Field(default_factory=list, description="hôtes d'API autorisés (sans secret) pour « Appel d'API »")
+    notify_channels: list[dict] = Field(default_factory=list, description="canaux de notification (sans secret)")
+    watch_storages: list[dict] = Field(default_factory=list, description="stockages surveillables (« Attendre un événement »)")
+    workflows: list[dict] = Field(default_factory=list, description="workflows appelables (« Sous-workflow », « Pour chaque »)")
     is_admin: bool = Field(False, description="le compte peut utiliser la brique « Script » (administrateur)")
 
 
@@ -247,8 +254,11 @@ def _actor(principal: Principal) -> dict:
     return {"user_id": str(principal.user.id)}
 
 
-def _validated(db: Session, principal: Principal, graph: GraphIn) -> dict:
+def _validated(db: Session, principal: Principal, graph: GraphIn, workflow_id: uuid.UUID | None = None) -> dict:
+    from mam.workflows.composition import call_cycle
     clean, errors = bricks.validate_graph(db, principal, graph.model_dump())
+    if not errors and (cycle := call_cycle(db, workflow_id, clean)):
+        errors["graph"] = "boucle de sous-workflows : " + " → ".join(cycle) + " (un workflow ne peut pas se relancer lui-même)"
     if errors:
         raise _invalid(errors)
     return clean
@@ -273,6 +283,8 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
     from mam.models import SavedSearch
     from mam.api.settings_routes import get_api_endpoints
     from mam.workflows.media_bricks import copy_storages, deposit_targets
+    from mam.workflows.events import watch_storages
+    from mam.workflows.notify import get_channels
     return OptionsOut(storages=[{"id": str(s.id), "name": s.name} for s in _targets(db, principal)],
                       saved_searches=[{"id": str(x.id), "name": x.name, "shared": x.shared, "params": x.params}
                                       for x in db.scalars(visible_searches(db, principal).order_by(SavedSearch.name))],
@@ -281,6 +293,11 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
                                         for s in deposit_targets(db, principal)],
                       copy_storages=[{"id": str(s.id), "name": s.name} for s in copy_storages(db, principal)],
                       api_endpoints=[{"id": e["id"], "name": e["name"], "base_url": e["base_url"]} for e in get_api_endpoints(db)],
+                      watch_storages=[{"id": str(s.id), "name": s.name} for s in watch_storages(db, principal)],
+                      notify_channels=[{"id": c["id"], "name": c["name"], "kind": c["kind"]} for c in get_channels(db)],
+                      workflows=[{"id": str(w.id), "name": w.name,
+                                  "callable": (bricks.trigger_node(w.graph) or {}).get("brick") == "workflow.call"}
+                                 for w in db.scalars(select(Workflow).order_by(Workflow.name))],
                       is_admin=bool(principal.user.is_admin))
 
 
@@ -450,7 +467,7 @@ def update_workflow(workflow_id: uuid.UUID, body: WorkflowPatch, db: Annotated[S
     exécutions en cours gardent leur version. Activer ou désactiver ne change pas le propriétaire."""
     wf = _get(db, workflow_id)
     if body.graph is not None:
-        graph = _validated(db, principal, body.graph)
+        graph = _validated(db, principal, body.graph, wf.id)
         trig = bricks.trigger_node(graph)
         positions_only = _strip_positions(graph) == _strip_positions(wf.graph)
         wf.graph = graph
@@ -597,6 +614,108 @@ def list_runs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Prin
 def get_run(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)]) -> RunOut:
     """Une exécution et ses étapes : brique, d'où vient le job, état, essais, résultat, erreur."""
     return _run_out(db, _run_for(db, principal, run_id), with_steps=True)
+
+
+def _seg(v) -> str:
+    if isinstance(v, list):
+        return ", ".join(f"{a:.2f}–{b:.2f} s" if isinstance(a, (int, float)) else str(a) for a, b in
+                         (x if isinstance(x, (list, tuple)) and len(x) == 2 else (x, None) for x in v)) or "aucun"
+    return "—" if v is None else str(v)
+
+
+def step_report_text(run: WorkflowRun, step: WorkflowStep, asset: Asset | None, workflow_name: str) -> str:
+    """Rapport lisible (texte UTF-8) d'une étape de contrôle : contrôle qualité, défauts, PSE (indicatif)."""
+    from mam.workflows.bricks import brick_of
+    report = (step.output or {}).get("report") or {}
+    b = brick_of(step.brick)
+    lines = [f"Theia — rapport « {b.label if b else step.brick} »", "=" * 44, "",
+             f"Média          : {asset.title if asset else '(supprimé)'}",
+             f"Fichier        : {asset.filename if asset else '—'}",
+             f"Workflow       : {workflow_name}", f"Exécution      : {run.id}",
+             f"Terminé le     : {step.finished_at:%Y-%m-%d %H:%M:%S} UTC" if step.finished_at else "Terminé le     : —", ""]
+    if report.get("kind") == "pse":
+        lines += [f"Résultat : {'PROBABLEMENT CONFORME' if report.get('probably_ok') else 'À VÉRIFIER'} (INDICATIF)", "",
+                  f"Pire valeur (1 = seuil) : {report.get('worst')}" + (f" à {report.get('worst_at')} s" if report.get("worst_at") is not None else ""),
+                  f"Durée signalée          : {report.get('flagged_seconds')} s", "", "Passages à vérifier :"]
+        lines += [f"  - {a:.2f} s → {b2:.2f} s" for a, b2 in report.get("segments") or []] or ["  aucun"]
+        lines += ["", report.get("disclaimer") or ""]
+    else:
+        checks = report.get("checks") or []
+        verdict = "CONFORME" if report.get("passed") else "NON CONFORME"
+        lines += [f"Résultat : {verdict} ({sum(1 for c in checks if c.get('ok'))}/{len(checks)} contrôles réussis)",
+                  f"Durée    : {report.get('duration')} s", ""]
+        for c in checks:
+            lines += [f"[{'OK' if c.get('ok') else 'NON CONFORME'}] {c.get('label')}",
+                      f"    attendu : {_seg(c.get('expected'))}", f"    mesuré  : {_seg(c.get('value'))}"]
+    return "\n".join(lines) + "\n"
+
+
+@router.get("/workflow-runs/{run_id}/steps/{step_id}/report",
+            responses={200: {"content": {"text/plain": {}, "application/json": {}}, "description": "rapport (téléchargement)"},
+                       404: {"description": "étape introuvable ou sans rapport"}})
+def download_step_report(run_id: uuid.UUID, step_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                         principal: Annotated[Principal, Depends(VIEW)],
+                         fmt: Annotated[str, Query(alias="format", pattern="^(txt|json)$")] = "txt") -> Response:
+    """Rapport d'une étape de contrôle (contrôle qualité, défauts, PSE) : texte lisible ou JSON, comme Send to."""
+    run = _run_for(db, principal, run_id)
+    step = db.get(WorkflowStep, step_id)
+    if step is None or step.run_id != run.id or not (step.output or {}).get("report"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "aucun rapport pour cette étape")
+    asset = db.get(Asset, run.asset_id) if run.asset_id else None
+    wf = db.get(Workflow, run.workflow_id)
+    stem = re.sub(r"[^\w.() -]", "_", os.path.splitext(asset.filename or asset.title)[0] if asset else "workflow")[:120]
+    if fmt == "json":
+        body = json.dumps({"run_id": str(run.id), "step_id": str(step.id), "brick": step.brick,
+                           "asset_id": str(run.asset_id) if run.asset_id else None, **(step.output or {})["report"]},
+                          ensure_ascii=False, indent=2, default=str)
+        media_type, ext = "application/json", "json"
+    else:
+        body, media_type, ext = step_report_text(run, step, asset, wf.name if wf else "—"), "text/plain", "txt"
+    name = f"rapport-{step.brick.split('.')[-1]}-{stem}.{ext}"
+    audit_event(db, "workflow_report_downloaded", user_id=str(principal.user.id), target_type="asset",
+                target_id=str(run.asset_id) if run.asset_id else None, workflow_run_id=str(run.id), step_id=str(step.id))
+    return Response(body.encode("utf-8"), media_type=f"{media_type}; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
+class HookOut(BaseModel):
+    received: bool
+    message: str
+
+
+@router.post("/workflow-hooks/{run_id}/{node_id}", response_model=HookOut, tags=["workflows"],
+             responses={403: {"description": "signature invalide"}, 404: {"description": "exécution introuvable"},
+                        409: {"description": "la brique n'attend pas (pas encore, ou plus)"},
+                        413: {"description": "corps trop gros (64 Kio au plus)"}})
+async def workflow_hook(run_id: uuid.UUID, node_id: str, request: Request, db: Annotated[Session, Depends(get_db)],
+                        sig: Annotated[str, Query(max_length=64)] = "") -> HookOut:
+    """Adresse de rappel d'une brique « Attendre un événement » ({hook.<nom>}) : sans session, la signature de l'adresse
+    (propre à l'exécution et à la brique) fait foi. Corps JSON (ou texte) : variables pour la suite du job."""
+    from mam.workflows.events import HOOK_MAX_BYTES, check_hook
+    if not check_hook(str(run_id), node_id, sig):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "signature invalide")
+    body = await request.body()
+    if len(body) > HOOK_MAX_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "corps trop gros (64 Kio au plus)")
+    try:
+        payload = json.loads(body) if body.strip() else {}
+    except ValueError:
+        payload = {"text": body.decode("utf-8", errors="replace")}
+    run = db.get(WorkflowRun, run_id)
+    if run is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "exécution introuvable")
+    step = db.scalar(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.node_id == node_id,
+                                                WorkflowStep.brick == "event.wait", WorkflowStep.status == "on_hold")
+                     .with_for_update())
+    if step is None or run.status not in ACTIVE_RUN or (step.output or {}).get("received") is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "cette brique n'attend pas d'appel (pas encore, ou plus)")
+    now = datetime.now(timezone.utc)
+    step.output = {**(step.output or {}), "received": payload, "received_at": now.isoformat()}
+    step.next_attempt_at = now
+    db.commit()
+    audit_event(db, "workflow_hook_received", target_type="workflow", target_id=str(run.workflow_id), run_id=str(run.id),
+                node_id=node_id, size=len(body), ip=request.client.host if request.client else None)
+    return HookOut(received=True, message="appel reçu : le job reprend")
 
 
 @router.post("/workflow-runs/{run_id}/retry", response_model=RunOut, responses={409: {"description": "exécution non en échec"}})

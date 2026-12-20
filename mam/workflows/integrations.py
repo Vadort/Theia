@@ -203,6 +203,7 @@ def _run_http(ctx: StepContext) -> dict:
     if ctx.params.get("save_field"):
         value = json_pick(parsed, ctx.params.get("json_key", "")) if parsed is not None else (text.strip() or None)
         if value is not None and not isinstance(value, (dict, list)):
+            out["value"] = value
             out["saved"] = _write_fields(ctx, {ctx.params["save_field"]: value})
         elif isinstance(value, list) and all(isinstance(v, str) for v in value):
             out["saved"] = _write_fields(ctx, {ctx.params["save_field"]: value})
@@ -227,6 +228,8 @@ def _write_fields(ctx: StepContext, fields: dict) -> list[str]:
 # --- Script ---------------------------------------------------------------------------------------------------------
 
 WRAPPER = media.SCRIPT_WRAPPER
+SCRIPT_NETWORKS = {"none": "Aucun (isolé)", "hosts": "Hôtes d'API déclarés seulement (Paramètres)",
+                   "free": "Internet (sans le réseau interne de Theia)"}
 
 
 def _validate_script(db: Session, principal: Principal, params: dict) -> dict:
@@ -252,9 +255,12 @@ def _validate_script(db: Session, principal: Principal, params: dict) -> dict:
     source = params.get("file") or "none"
     if source not in SCRIPT_FILES:
         errors["file"] = "choix inconnu"
+    network = params.get("network") or "none"
+    if network not in SCRIPT_NETWORKS:
+        errors["network"] = "choix inconnu"
     if errors:
         raise BrickInvalid(errors)
-    return {"code": code, "timeout": timeout, "file": source}
+    return {"code": code, "timeout": timeout, "file": source, "network": network}
 
 
 def script_context(ctx: StepContext) -> dict:
@@ -283,7 +289,8 @@ def _run_script(ctx: StepContext) -> dict:
         _check_right(ctx, ctx.db.get(Folder, ctx.asset.folder_id) if ctx.asset.folder_id else None, Right.READ,
                      "le dossier du média")
     if (ctx.output or {}).get("media_job") is None:
-        params = {"code": ctx.params["code"], "timeout": ctx.params.get("timeout", 60), "context": script_context(ctx)}
+        params = {"code": ctx.params["code"], "timeout": ctx.params.get("timeout", 60), "context": script_context(ctx),
+                  "network": ctx.params.get("network", "none")}
         if ctx.params.get("file", "none") != "none":
             _require_asset(ctx)
             src = source_file(ctx, ctx.params["file"])
@@ -292,6 +299,10 @@ def _run_script(ctx: StepContext) -> dict:
     job = await_job(ctx, "script", {})
     r = job.result or {}
     out = {"log": (r.get("log") or "")[-MAX_EXCERPT:]}
+    if r.get("calls") is not None:                        # connexions passées par le proxy (journal de l'étape)
+        out["calls"] = r["calls"][:100]
+        log.info("script de workflow : %d connexion(s) réseau", len(r["calls"]),
+                 extra={"event": "workflow_script_network", "run_id": ctx.run_id, "calls": r["calls"][:50]})
     if not r.get("ok"):
         raise BrickError(f"le script a échoué : {(r.get('error') or 'erreur inconnue')[-1500:]}")
     result = r.get("result") or {}
@@ -324,11 +335,13 @@ INTEGRATION_ACTIONS = {
                             Param("save_field", "field", "Écrire la réponse dans le champ (facultatif)"),
                             Param("json_key", "text", "Clé de la réponse JSON (ex. data.id)",
                                   help="Vide : réponse entière (texte).")),
-                           outputs=(("ok", "succès"), ("error", "échec"))),
+                           outputs=(("ok", "succès"), ("error", "échec")),
+                           produces=(("status", "code HTTP"), ("url", "adresse appelée"), ("value", "valeur lue (clé JSON)"))),
                      _validate_http, _run_http),
     "script.run": (Brick("script.run", "action", "Script",
                          "Exécute un script Python (comptes administrateurs seulement) dans un conteneur jetable du nœud "
-                         "media : sans réseau, en lecture seule, durée limitée. Variables : context (média, métadonnées, "
+                         "media : en lecture seule, durée limitée, sans réseau sauf choix « Accès réseau » (proxy journalisé, "
+                         "hôtes déclarés ou Internet). Variables : context (média, métadonnées, "
                          "sorties des briques précédentes, fichier) ; à remplir : result['fields'] (métadonnées à écrire), "
                          "result['message'], result['data'].", "code", "Intégrations",
                          (Param("code", "code", "Script Python", required=True,
@@ -336,7 +349,12 @@ INTEGRATION_ACTIONS = {
                                         "# context['file'] : chemin du fichier (si demandé)\n"
                                         "result['message'] = 'Bonjour ' + context['asset']['title']\n"),
                           Param("file", "choice", "Fichier fourni au script", default="none", choices=SCRIPT_FILES),
-                          Param("timeout", "number", "Durée maximale (s)", default=60, min=1, max=MAX_SCRIPT_SECONDS))),
+                          Param("timeout", "number", "Durée maximale (s)", default=60, min=1, max=MAX_SCRIPT_SECONDS),
+                          Param("network", "choice", "Accès réseau", default="none", choices=SCRIPT_NETWORKS,
+                                help="Par le proxy des scripts, chaque connexion journalisée (hôte, port, octets). « Hôtes "
+                                     "déclarés » : seulement les hôtes de Paramètres → Hôtes d'API. Les services internes de "
+                                     "Theia (base, stockage…) restent inaccessibles.")),
+                         produces=(("data", "result['data'] (un dictionnaire donne data_<clé>)"),)),
                    _validate_script, _run_script),
 }
 

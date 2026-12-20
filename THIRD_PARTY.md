@@ -77,6 +77,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | python-multipart | 0.0.34 | Apache-2.0 |
 | PyYAML | 6.0.4 | MIT |
 | redis | 8.2.0 | MIT |
+| regex | 2026.12.19 | Apache-2.0 |
 | requests | 2.34.2 | Apache-2.0 |
 | s3transfer | 0.19.3 | Apache-2.0 |
 | six | 1.17.0 | MIT |
@@ -104,6 +105,8 @@ Construites par le `Dockerfile` à partir des paquets Debian et des sources offi
 | Python 3.12 (`python:3.12-slim`, Debian) | toutes | PSF-2.0 ; paquets Debian sous leurs licences | image de base |
 | [FFmpeg](https://ffmpeg.org) (paquet Debian, avec libx264) | `media`, `media-mxl` | **GPL-2.0-or-later** | compilé avec des composants GPL |
 | [bmx](https://github.com/ebu/bmx) (EBU), v1.7 | `media`, `media-mxl` | BSD-3-Clause | outils MXF `raw2bmx`, `mxf2raw` |
+| [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 1.2.1, avec CTranslate2, onnxruntime, tokenizers, PyAV | `media` | MIT (CTranslate2 MIT, onnxruntime MIT, tokenizers Apache-2.0, PyAV BSD-3-Clause) | brique « Transcription », environnement séparé `/opt/whisper` |
+| Modèles [Whisper](https://github.com/openai/whisper) base et small (conversion CTranslate2 `Systran/faster-whisper-*`) | `media` | MIT | intégrés à l'image (aucun téléchargement à l'exécution) |
 | [MXL](https://github.com/dmf-mxl/mxl) (Media eXchange Layer) | `media-mxl` | Apache-2.0 | SDK et greffon GStreamer |
 | [GStreamer](https://gstreamer.freedesktop.org) (paquets Debian) | `media-mxl` | LGPL-2.1-or-later | enregistrement MXL |
 | cifs-utils, nfs-common (paquets Debian) | `mounter` | GPL-2.0 / GPL-3.0 | montage SMB/NFS |

@@ -37,6 +37,19 @@ export function newNodeId(graph) {
   return id;
 }
 
+export const ERROR_PORT = 'on_error';
+
+/** Sorties d'une brique du graphe : celles de la brique, les sorties personnalisées, puis « échec » (briques d'action). */
+export function nodeOutputs(brick, node) {
+  if (!brick) return [{ key: 'out', label: '' }];
+  const outs = [...(brick.outputs || [])];
+  if (brick.kind === 'action' && outs.length) {
+    for (const r of node?.routes || []) if (r.key) outs.push({ key: r.key, label: r.label || r.key, custom: true });
+    outs.push({ key: ERROR_PORT, label: 'échec', error: true });
+  }
+  return outs;
+}
+
 /** Peut-on relier `from` (sortie `port`) à `to` sans doublon, sans boucle et pas vers le déclencheur ? */
 export function canLink(graph, from, port, to, isTrigger) {
   if (from === to || isTrigger(to)) return false;
@@ -73,8 +86,9 @@ export function pasteNodes(graph, clip, at = null, offset = PASTE_STEP, known = 
   for (const n of nodes) {
     const id = newNodeId(graph);
     ids.set(n.id, id);
-    graph.nodes.push({ ...JSON.parse(JSON.stringify(n)), id,
-      x: Math.round((n.x + dx) / SNAP) * SNAP, y: Math.round((n.y + dy) / SNAP) * SNAP });
+    const copy = { ...JSON.parse(JSON.stringify(n)), id, x: Math.round((n.x + dx) / SNAP) * SNAP, y: Math.round((n.y + dy) / SNAP) * SNAP };
+    if (copy.alias && graph.nodes.some((x) => x.alias === copy.alias)) delete copy.alias;   // nom déjà pris : à renommer
+    graph.nodes.push(copy);
   }
   for (const e of clip.edges || []) {
     if (ids.has(e.from) && ids.has(e.to)) graph.edges.push({ from: ids.get(e.from), port: e.port, to: ids.get(e.to) });
@@ -92,7 +106,7 @@ const writeClip = (clip) => {
 };
 
 export function createCanvas({ graph, bricks, editable, summary, onSelect = () => {}, onChange = () => {} }) {
-  const outputs = (n) => bricks[n.brick]?.outputs ?? [{ key: 'out', label: '' }];
+  const outputs = (n) => nodeOutputs(bricks[n.brick], n);
   const isTrigger = (id) => bricks[graph.nodes.find((n) => n.id === id)?.brick]?.kind === 'trigger';
   let pan = { x: 40, y: 30 };
   let zoom = 1;
@@ -162,13 +176,14 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     h('div', { class: 'wf-node-head' },
       h('span', { class: 'wf-node-icon', 'aria-hidden': 'true' }, icon(b ? b.icon : 'info', { size: 16 })),
       h('span', { class: 'wf-node-title' }, b ? b.label : n.brick),
+      n.alias ? h('span', { class: 'wf-node-alias', title: `Variables : {var.${n.alias}.…}` }, n.alias) : null,
       st ? h('span', { class: `badge badge-${st} wf-node-state` }, LIVE_STATE[st] || st) : null),
     summary(n) ? h('div', { class: 'wf-node-body' }, summary(n)) : null,
     err ? h('div', { class: 'wf-node-error' }, err) : null,
     h('div', { class: 'wf-node-live', 'aria-live': 'off' }),
     b?.kind !== 'trigger' ? h('span', { class: 'wf-port wf-port-in', 'data-port': 'in', title: 'Entrée' }) : null,
     outs.map((o, i) => {
-      const port = h('span', { class: 'wf-port wf-port-out', 'data-port': o.key, title: o.label ? `Sortie : ${o.label}` : 'Sortie' },
+      const port = h('span', { class: `wf-port wf-port-out${o.error ? ' wf-port-error' : ''}${o.custom ? ' wf-port-custom' : ''}`, 'data-port': o.key, title: o.label ? `Sortie : ${o.label}` : 'Sortie' },
         o.label ? h('span', { class: 'wf-port-label' }, o.label) : null);
       port.style.top = `${PORT_Y + i * PORT_STEP - 9}px`;          // CSSOM : permis par la CSP (pas d'attribut style)
       return port;

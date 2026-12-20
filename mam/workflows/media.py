@@ -775,8 +775,9 @@ class MediaRunner:
             job = db.get(WorkflowMediaJob, job_id)
             kind, params, attempts = job.kind, dict(job.params or {}), job.attempts
             ctx = {"media_job_id": str(job.id), "kind": kind, "run_id": str(job.run_id) if job.run_id else None}
-        handler = {"transcode": self._transcode, "qc": self._qc, "copy": self._copy, "deposit": self._deposit,
-                   "purge": self._purge, "script": self._script}.get(kind)
+        handler = {"transcode": self._transcode, "qc": self._qc, "copy": self._copy, "deposit": self._deposit, "stat": self._stat,
+                   "purge": self._purge, "script": self._script, "op": self._op, "analyze": self._analyze,
+                   "transcribe": self._transcribe}.get(kind)
         try:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
@@ -879,6 +880,163 @@ class MediaRunner:
                 self._ff(job_id, args, duration, 8, 98)
             return evaluate_qc(info, opts, work if args else None)
 
+    def _op(self, job_id, p: dict) -> dict:
+        """Traitement FFmpeg d'une brique avancée (rewrap, timecode, conversion, incrustation, slate, PSE)."""
+        from mam.workflows import media_ops as ops
+        try:
+            o = ops.clean_op(p["op"], p["options"])
+        except OptionError as exc:
+            raise JobFailed("réglages invalides : " + "; ".join(f"{k} : {v}" for k, v in exc.errors.items())) from None
+        texts = p.get("texts") or {}
+        needs_source = not (o["op"] == "slate" and o["mode"] != "prepend")
+        with self.workspace() as work:
+            src, info = None, {"streams": [], "format": {}}
+            if needs_source:
+                src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
+                self._fetch(job_id, p["source_key"], src)
+                info = self._probe(src)
+                if not info.get("streams"):
+                    raise JobFailed("source illisible (aucune piste)")
+            extra: dict = {}
+            for name in ("text", "lines"):
+                if (texts.get(name) or "").strip():
+                    path = os.path.join(work, f"{name}.txt")
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(texts[name].replace("\r", ""))
+                    extra[f"{name}_file"] = path
+            if o["op"] == "slate":
+                extra.setdefault("lines_file", os.path.join(work, "lines.txt"))
+                if not os.path.exists(extra["lines_file"]):
+                    open(extra["lines_file"], "w").close()
+            if o["op"] == "overlay" and o["logo"]:
+                extra["logo"] = os.path.join(work, f"logo.{p.get('logo_ext') or 'png'}")
+                self._fetch(job_id, p["logo_key"], extra["logo"], 5, 6)
+            if o["op"] == "timecode":
+                fps = ops.probe_fps(info) or 25
+                try:
+                    if o["mode"] == "set":
+                        tc = texts.get("timecode", "").strip()
+                        ops.tc_to_frames(tc, fps)
+                    elif o["mode"] == "shift":
+                        tc = ops.tc_shift(ops.probe_tc(info), o["shift"], fps, o["negative"])
+                    else:
+                        tc = ops.probe_tc(info)
+                        if not tc:
+                            raise JobFailed("la source n'a pas de timecode à reprendre")
+                except ValueError as exc:
+                    raise JobFailed(str(exc)) from None
+                extra["timecode"] = tc
+            container, ext, mime = ops.output_of(o, (p.get("source_ext") or "").lower())
+            dst = os.path.join(work, f"output.{ext}")
+            args = ops.op_args(o, src, dst, work, info, extra, self.threads)
+            label = {"rewrap": "rewrap", "timecode": "timecode", "convert": "conversion", "overlay": "incrustation",
+                     "slate": "slate / mire", "pse": "analyse PSE (flashs)"}[o["op"]]
+            self._step(job_id, label, 7)
+            self._ff(job_id, args, ops.op_duration(o, info), 7, 92)
+            if o["op"] == "pse":
+                try:
+                    with open(os.path.join(work, "pse.txt"), encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+                except FileNotFoundError:
+                    text = ""
+                return {"pse": ops.parse_pse(text, ops.probe_fps(info) or 25)}
+            if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
+                raise JobFailed("FFmpeg n'a produit aucun fichier")
+            out_info = self._probe(dst) if ext != "png" else {"streams": [{}], "format": {}}
+            if not out_info.get("streams"):
+                raise JobFailed("fichier produit illisible")
+            size = os.path.getsize(dst)
+            self._step(job_id, "enregistrement du fichier produit", 94)
+            with open(dst, "rb") as f:
+                self.storage.put(p["output_key"], f, mime)
+        try:
+            out_duration = float((out_info.get("format") or {}).get("duration") or 0) or None
+        except ValueError:
+            out_duration = None
+        result = {"file": {"key": p["output_key"], "size": size, "ext": ext, "mime": mime, "duration": out_duration,
+                           "name": p.get("filename") or f"output.{ext}", "label": label}}
+        if o["op"] == "timecode":
+            result["timecode"] = extra["timecode"]
+        return result
+
+    def _analyze(self, job_id, p: dict) -> dict:
+        """Propriétés techniques (ffprobe) et, si demandé, sonie EBU R 128 de la 1re piste son."""
+        from mam.pad import parse_r128
+        from mam.workflows import media_ops as ops
+        with self.workspace() as work:
+            src = os.path.join(work, "source")
+            self._fetch(job_id, p["source_key"], src, 0, 10)
+            self._step(job_id, "analyse de la structure", 12)
+            info = self._probe(src)
+            if not info.get("streams"):
+                raise JobFailed("fichier illisible : aucune piste trouvée")
+            size = os.path.getsize(src)
+            r128 = None
+            if p.get("measure") == "loudness" and any(s.get("codec_type") == "audio" for s in info["streams"]):
+                try:
+                    duration = float((info.get("format") or {}).get("duration") or 0) or None
+                except ValueError:
+                    duration = None
+                self._step(job_id, "mesure de la sonie (EBU R 128)", 15)
+                self._ff(job_id, ops.analyze_args(src, work, self.threads), duration, 15, 98)
+                try:
+                    with open(os.path.join(work, "r128.txt"), encoding="utf-8", errors="replace") as f:
+                        r128 = parse_r128(f.read())
+                except FileNotFoundError:
+                    r128 = None
+        return {"vars": ops.analyze_vars(info, r128, size)}
+
+    def _transcribe(self, job_id, p: dict) -> dict:
+        """Transcription Whisper dans un grand conteneur jetable (sans réseau) ; sous-titres SRT / VTT et texte
+        enregistrés comme fichiers de travail du workflow."""
+        import json
+        from mam.workflows import whisper_job
+        if self.script_runner is None:
+            raise JobFailed("transcription indisponible : il faut les conteneurs dédiés (FFMPEG_RUNNER=docker)")
+        with self.workspace() as work:
+            src = os.path.join(work, f"input.{p.get('source_ext') or 'bin'}")
+            self._fetch(job_id, p["source_key"], src, 0, 8)
+            with open(os.path.join(work, "params.json"), "w", encoding="utf-8") as f:
+                json.dump({"input": src, "model": p.get("model", "base"), "language": p.get("language", "auto"),
+                           "vad": p.get("vad", True), "threads": 2}, f)
+            with open(os.path.join(work, "wrapper.py"), "w", encoding="utf-8") as f:
+                f.write(whisper_job.WRAPPER)
+            os.chmod(work, 0o777)
+            self._step(job_id, f"transcription Whisper ({p.get('model', 'base')})", 10)
+            try:
+                with self._slot(job_id):
+                    self.script_runner(work, int(p.get("timeout") or 4 * 3600), size="large")
+            except Exception as exc:
+                from mam.transcoder.ffmpeg import FFmpegTimeout
+                if isinstance(exc, FFmpegTimeout):
+                    raise JobFailed("transcription trop longue : arrêtée (durée maximale)") from None
+                if not os.path.exists(os.path.join(work, "result.json")):
+                    logtxt = ""
+                    try:
+                        with open(os.path.join(work, "output.log"), encoding="utf-8", errors="replace") as f:
+                            logtxt = f.read()[-600:]
+                    except FileNotFoundError:
+                        pass
+                    raise JobFailed(f"transcription en échec : {' '.join(str(exc).split())[:300]} {logtxt}".strip()) from None
+            try:
+                with open(os.path.join(work, "result.json"), encoding="utf-8") as f:
+                    result = json.load(f)
+            except (FileNotFoundError, ValueError):
+                raise JobFailed("la transcription n'a rendu aucun résultat (mémoire épuisée ?)") from None
+            self._step(job_id, "enregistrement des sous-titres", 95)
+            files = {}
+            for ext, mime in (("srt", "application/x-subrip"), ("vtt", "text/vtt"), ("txt", "text/plain")):
+                path = os.path.join(work, f"transcript.{ext}")
+                if not os.path.isfile(path):
+                    continue
+                key = f"{p['output_prefix']}.{ext}"
+                with open(path, "rb") as f:
+                    self.storage.put(key, f, mime)
+                files[ext] = {"key": key, "size": os.path.getsize(path), "ext": ext, "mime": mime,
+                              "name": f"{p.get('filename') or 'transcription'}.{ext}", "label": f"sous-titres {ext.upper()}"}
+        result["files"] = files
+        return result
+
     def _copy(self, job_id, p: dict) -> dict:
         """Copies [{src, dst}] vers le stockage objet : côté serveur si la source y est, sinon lue sur le montage."""
         from mam.storages.files import parse_key
@@ -955,6 +1113,30 @@ class MediaRunner:
         rel = os.path.relpath(final, base)
         return {"storage": name, "path": rel, "size": size, "mtime": os.path.getmtime(final)}
 
+    def _stat(self, job_id, p: dict) -> dict:
+        """Présence d'un fichier sur un stockage monté (brique « Attendre un événement ») : taille et date, sans lire."""
+        from mam.models import Storage
+        from mam.storages.files import is_mounted, mount_dir
+        with self.session() as db:
+            storage = db.get(Storage, uuid.UUID(p["storage_id"]))
+            if storage is None or not storage.enabled:
+                raise JobFailed("stockage surveillé supprimé ou désactivé")
+            name = storage.name
+        if not is_mounted(self.mount_root, storage.id, self.require_mount):
+            raise RuntimeError(f"stockage « {name} » non monté")          # passager : nouvel essai
+        base = os.path.realpath(mount_dir(self.mount_root, storage.id))
+        path = os.path.realpath(os.path.join(base, p.get("subdir") or "", p["filename"]))
+        if os.path.commonpath([base, path]) != base:
+            raise JobFailed("chemin hors du stockage")
+        try:
+            st = os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return {"exists": False, "storage": name}
+        import stat as stat_mod
+        if not stat_mod.S_ISREG(st.st_mode):
+            return {"exists": False, "storage": name}
+        return {"exists": True, "storage": name, "size": st.st_size, "mtime": st.st_mtime}
+
     def _purge(self, job_id, p: dict) -> dict:
         """Suppression d'un fichier original sur un stockage SMB/NFS en écriture (brique « Supprimer », choix
         « l'asset et ses fichiers »). Chemin vérifié dans le montage ; un fichier déjà absent n'est pas une erreur."""
@@ -999,11 +1181,17 @@ class MediaRunner:
                 with open(os.path.join(work, name), "w", encoding="utf-8") as f:
                     f.write(content)
             os.chmod(work, 0o777)                 # écrit par l'utilisateur du conteneur (result.json, output.log)
-            self._step(job_id, "exécution du script (conteneur sans réseau)", 25)
+            network = p.get("network") or "none"
+            options = {}
+            if network in ("hosts", "free"):
+                from mam.script_proxy import job_credentials
+                options = {"network": "egress", "proxy_auth": job_credentials(str(job_id), network)}
+            self._step(job_id, "exécution du script" + (" (réseau par le proxy journalisé)" if options else
+                                                         " (conteneur sans réseau)"), 25)
             timed_out = False
             try:
                 with self._slot(job_id):
-                    self.script_runner(work, int(p.get("timeout") or 60))
+                    self.script_runner(work, int(p.get("timeout") or 60), **options)
             except Exception as exc:
                 from mam.transcoder.ffmpeg import FFmpegTimeout
                 if isinstance(exc, FFmpegTimeout):
@@ -1024,6 +1212,9 @@ class MediaRunner:
             except (FileNotFoundError, ValueError):
                 raise JobFailed(f"le script n'a rendu aucun résultat (mémoire épuisée ?). Journal : {logtxt[-500:]}") from None
         result["log"] = logtxt[-4000:]
+        if p.get("network") in ("hosts", "free"):
+            from mam.script_proxy import job_calls
+            result["calls"] = job_calls(str(job_id))
         if not isinstance(result.get("result"), dict):
             result["result"] = {}
         try:
@@ -1034,7 +1225,7 @@ class MediaRunner:
         return result
 
 
-def local_script_runner(work: str, timeout: int) -> None:
+def local_script_runner(work: str, timeout: int, **_options) -> None:
     """Tests seulement : exécution locale (aucune isolation). Jamais utilisée par le service en production."""
     import subprocess
     from mam.transcoder.ffmpeg import FFmpegTimeout

@@ -20,7 +20,8 @@ from jsonschema import Draft202012Validator
 from mam.api.main import app
 from mam.api.openapi import EXAMPLES, TAGS
 
-PUBLIC = {("get", "/health"), ("get", "/ready"), ("post", "/auth/login"), ("get", "/setup/status"), ("post", "/setup")}
+PUBLIC = {("get", "/health"), ("get", "/ready"), ("post", "/auth/login"), ("get", "/setup/status"), ("post", "/setup"),
+          ("post", "/workflow-hooks/{run_id}/{node_id}")}       # signature HMAC dans l'adresse, pas de session
 
 
 @pytest.fixture(scope="module")

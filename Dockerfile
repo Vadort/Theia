@@ -79,8 +79,25 @@ RUN curl -fsSL "https://github.com/ebu/bmx/archive/refs/tags/${BMX_VERSION}.tar.
 # matérielle Mesa, que Theia n'utilise pas (NVENC et OpenCL passent par les bibliothèques du pilote NVIDIA, fournies
 # par le runtime NVIDIA). Ils sont retirés (vérification : ldd ci-dessous, puis tests FFmpeg
 # réels — proxy H.264, vignette, pivots MXF/ProRes, SRT, HLS — dans scripts/bench/ffmpeg_smoke.sh).
+# --- Whisper (brique « Transcription ») : faster-whisper (MIT) et modèles Whisper base et small (MIT), dans un
+# environnement à part (/opt/whisper) chargé seulement par le conteneur jetable de la transcription (sans réseau :
+# modèles intégrés à l'image, aucun téléchargement à l'exécution).
+FROM ${PYTHON_IMAGE} AS whisper
+ARG FASTER_WHISPER_VERSION=1.2.1
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1
+RUN python -m venv /opt/whisper \
+    && /opt/whisper/bin/pip install "faster-whisper==${FASTER_WHISPER_VERSION}" \
+    && /opt/whisper/bin/python -c "from huggingface_hub import snapshot_download as d; \
+[d(f'Systran/faster-whisper-{m}', local_dir=f'/opt/whisper/models/{m}') for m in ('base', 'small')]" \
+    && /opt/whisper/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('/opt/whisper/models/base', device='cpu', compute_type='int8')" \
+    && rm -rf /opt/whisper/models/*/.cache /root/.cache \
+    && /opt/whisper/bin/pip uninstall -y pip \
+    && find /opt/whisper -name '__pycache__' -prune -exec rm -rf {} +
+
 FROM runtime AS media
 USER root
+COPY --from=whisper /opt/whisper/lib /opt/whisper/lib
+COPY --from=whisper /opt/whisper/models /opt/whisper/models
 COPY --from=bmx /opt/bmx-run/bin/ /usr/local/bin/
 COPY --from=bmx /opt/bmx-run/lib/ /usr/local/lib/
 # OpenCL (analyse EBU R 103 du contrôle PAD sur GPU, mam/pad_r103.cl) : chargeur ocl-icd, déjà tiré par FFmpeg ;

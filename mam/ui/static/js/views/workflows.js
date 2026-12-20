@@ -9,7 +9,7 @@ import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState
 import { formatDate, formatRelative } from '../format.js';
 import { icon } from '../icons.js';
 import { folderPath, hasCap } from '../perm.js';
-import { createCanvas } from '../workflow-canvas.js';
+import { createCanvas, nodeOutputs } from '../workflow-canvas.js';
 
 const REFRESH_MS = 2500;
 const JOBS_KEY = 'theia.workflows.jobs';
@@ -20,7 +20,7 @@ const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['runnin
   ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
 
 /** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
-export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], copyStorages = [], apiEndpoints = [] } = {}) {
+export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], copyStorages = [], apiEndpoints = [], notifyChannels = [], watchStorages = [], workflows = [] } = {}) {
   if (!brick) return '';
   const p = params || {};
   const fieldLabel = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
@@ -33,6 +33,7 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       return s ? `« ${s.name} »${p.tag ? ` · mot-clé ${p.tag}` : ''}` : 'recherche à choisir';
     }
     case 'metadata.read': return condition();
+    case 'var.set': return p.name ? `{var.${p.name}} = ${p.value || '(vide)'}` : 'nom à choisir';
     case 'tags.remove': return [p.tags, p.trigger_tags ? 'mots-clés anti-boucle' : '',
       p.uncheck_field ? `décoche ${fieldDefs.find((f) => f.key === p.uncheck_field)?.label || p.uncheck_field}` : ''].filter(Boolean).join(' + ') || 'mots-clés à choisir';
     case 'metadata.wait': return `${condition()}${delay()}`;
@@ -96,6 +97,34 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       const first = String(p.code || '').split('\n').find((l) => l.trim() && !l.trim().startsWith('#'));
       return `${first ? first.trim().slice(0, 60) : 'script'} · ${p.timeout || 60} s max`;
     }
+    case 'media.analyze': return [choice('source', p.source || 'original'), p.loudness !== false ? 'sonie' : ''].filter(Boolean).join(' · ');
+    case 'media.rewrap': return `→ ${choice('container', p.container || 'mov')}`;
+    case 'media.timecode': return p.mode === 'shift' ? `décale de ${p.negative ? '−' : '+'}${p.shift || '00:00:00:00'}` : p.mode === 'set' || !p.mode ? `TC ${p.timecode || '10:00:00:00'}` : choice('mode', p.mode);
+    case 'media.convert': return [p.fps && p.fps !== 'keep' ? `${choice('fps', p.fps)}` : '', p.color && p.color !== 'none' ? choice('color', p.color) : ''].filter(Boolean).join(' · ') || 'rien à convertir';
+    case 'media.overlay': return [p.logo ? 'logo' : '', p.text ? `« ${String(p.text).slice(0, 40)} »` : '', p.bitc ? 'BITC' : ''].filter(Boolean).join(' + ') || 'rien à incruster';
+    case 'media.slate': return `${choice('mode', p.mode || 'alone')} · ${choice('size', p.size || '1080')}`;
+    case 'media.detect': return [['max_black', 'noirs'], ['max_freeze', 'figés'], ['max_silence', 'silences']]
+      .filter(([k]) => Number(p[k] ?? 2) > 0).map(([k, l]) => `${l} > ${p[k] ?? 2} s`).join(', ') || 'rien à détecter';
+    case 'media.pse': return `${choice('sensitivity', p.sensitivity || '1')} · indicatif`;
+    case 'media.transcribe': return `${choice('language', p.language || 'auto')} · ${choice('model', p.model || 'base')} · ${(p.format || 'srt').toUpperCase()}${p.field ? ` → ${fieldLabel(p.field)}` : ''}`;
+    case 'var.regex': return p.name ? `${choice('mode', p.mode || 'extract')} → {var.${p.name}}` : 'variable à nommer';
+    case 'notify.send': {
+      const c = notifyChannels.find((x) => x.id === p.channel);
+      return c ? `${c.name}${c.kind === 'smtp' && p.to ? ` → ${p.to}` : ''}` : 'canal à choisir';
+    }
+    case 'event.wait': {
+      if (p.mode === 'webhook') return `appel externe${delay()}`;
+      const s = watchStorages.find((x) => x.id === p.storage_id);
+      return `${s ? s.name : 'stockage à choisir'}${p.path ? ` / ${p.path}` : ''}${delay()}`;
+    }
+    case 'flow.schedule': return `${p.start || '00:00'} → ${p.end || '24:00'} · ${choice('days', p.days || 'all')}${Number(p.per_hour) ? ` · ${p.per_hour}/h` : ''}`;
+    case 'flow.call': case 'flow.foreach': {
+      const w = workflows.find((x) => x.id === p.workflow_id);
+      const what = w ? `« ${w.name} »` : 'workflow à choisir';
+      if (brick.key === 'flow.call') return `${what}${p.wait === false ? ' · sans attendre' : ''}`;
+      const src = p.source === 'list' ? 'liste' : p.source === 'folder' ? (p.folder_id ? folderLabel(p.folder_id) : 'dossier') : (savedSearches.find((x) => x.id === p.saved_search_id)?.name || 'recherche');
+      return `${src} → ${what} · ${p.parallel || 2} à la fois`;
+    }
     case 'wait': return p.seconds ? durationLabel(p.seconds) : '';
     case 'log': return p.message || '';
     case 'end': return (brick.params.find((x) => x.key === 'outcome')?.choices || {})[p.outcome || 'success'] || '';
@@ -124,8 +153,40 @@ export function errorsByPlace(detail) {
   return out;
 }
 
+export const ROUTE_CONDITIONS = { equals: 'est égal à', not_equals: 'est différent de', contains: 'contient', not_empty: 'est renseigné',
+  empty: 'est vide', gt: 'est supérieur à', gte: 'est supérieur ou égal à', lt: 'est inférieur à', lte: 'est inférieur ou égal à' };
+
+/** Variables utilisables dans le graphe : sorties des briques nommées, briques « Variable », et {error.*}. */
+export function graphVariables(graph, bricks) {
+  const out = [];
+  for (const n of graph.nodes) {
+    if (n.brick === 'var.set' && n.params?.name) out.push({ name: `{var.${n.params.name}}`, label: 'brique Variable' });
+    else if (n.alias) {
+      const b = bricks[n.brick];
+      const produced = b?.produces || [];
+      out.push(...(produced.length ? produced.map((p) => ({ name: `{var.${n.alias}.${p.key}}`, label: `${b.label} : ${p.label}` }))
+        : [{ name: `{var.${n.alias}.<clé>}`, label: `${b?.label || n.brick} : ses sorties` }]));
+    }
+  }
+  return out;
+}
+
+/** Nom court libre pour une brique (variables) : « qc », « qc2 »… */
+export function freeAlias(graph, base) {
+  const stem = (base || 'brique').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^[^a-z]+|_+$/g, '').slice(0, 24) || 'brique';
+  const taken = new Set(graph.nodes.map((n) => n.alias).filter(Boolean));
+  if (!taken.has(stem)) return stem;
+  for (let i = 2; ; i++) if (!taken.has(`${stem}${i}`)) return `${stem}${i}`;
+}
+
 /** Texte « où en est le job » d'une exécution. */
 /** Rapport du contrôle qualité : une ligne par contrôle (valeur mesurée, attendu). */
+/** Variables transmises (liste {name, value} ou texte) → « nom = valeur » par ligne. Fonction pure (testée). */
+export function inputsText(value) {
+  if (typeof value === 'string') return value;
+  return (value || []).map((r) => `${r.name} = ${r.value}`).join('\n');
+}
+
 export function qcReport(report) {
   const value = (v) => (Array.isArray(v) ? v.map((seg) => (Array.isArray(seg) ? `${seg[0]}–${seg[1]} s` : seg)).join(', ') || 'aucun' : v ?? '—');
   return h('ul', { class: 'wf-qc' }, report.checks.map((c) => h('li', { class: c.ok ? 'wf-qc-ok' : 'wf-qc-fail' },
@@ -191,7 +252,7 @@ export async function render({ api, state, params, main, signal }) {
   const approve = hasCap(state.me, 'workflows.approve');
   let catalog;
   let fieldDefs = [];
-  let options = { storages: [], saved_searches: [], naming: [], deposit_storages: [], copy_storages: [], api_endpoints: [], is_admin: false };
+  let options = { storages: [], saved_searches: [], naming: [], deposit_storages: [], copy_storages: [], api_endpoints: [], notify_channels: [], watch_storages: [], workflows: [], is_admin: false };
   let workflows = [];
   try {
     [catalog, fieldDefs, options, workflows] = await Promise.all([
@@ -210,7 +271,8 @@ export async function render({ api, state, params, main, signal }) {
   const sortedFolders = () => [...state.folders].map((f) => ({ id: f.id, label: folderLabel(f.id) }))
     .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
   const { storages } = options;
-  const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming, depositStorages: options.deposit_storages || [], copyStorages: options.copy_storages || [], apiEndpoints: options.api_endpoints || [] };
+  const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming, depositStorages: options.deposit_storages || [], copyStorages: options.copy_storages || [], apiEndpoints: options.api_endpoints || [],
+    notifyChannels: options.notify_channels || [], watchStorages: options.watch_storages || [], workflows: options.workflows || [] };
   const summary = (n) => brickSummary(bricks[n.brick], n.params, ctxSummary);
 
   let selectedId = params.id && workflows.some((w) => w.id === params.id) ? params.id : workflows[0]?.id || null;
@@ -337,6 +399,11 @@ export async function render({ api, state, params, main, signal }) {
         return area;
       }
       case 'fields': return fieldsControl(value || {}, id, onChange);
+      case 'inputs': {   // variables transmises à un sous-workflow : « nom = valeur » par ligne
+        const area = h('textarea', { id, rows: '3', maxlength: '4000', class: 'mono', placeholder: 'client = {asset.fields.client}',
+          oninput: () => onChange(area.value) }, inputsText(value));
+        return area;
+      }
       case 'field': {
         const usable = fieldDefs.filter((f) => f.active !== false && (!param.field_types || param.field_types.includes(f.type)));
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
@@ -355,6 +422,27 @@ export async function render({ api, state, params, main, signal }) {
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
           h('option', { value: '' }, list.length ? '— Choisir un stockage —' : 'Aucun stockage en écriture autorisé'),
           list.map((s) => h('option', { value: s.id, selected: s.id === value }, `${s.name}${s.playout ? ' (playout)' : ''}`)));
+        return sel;
+      }
+      case 'watch_storage': {
+        const list = options.watch_storages || [];
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, list.length ? '— Choisir un stockage —' : 'Aucun stockage lisible'),
+          list.map((s) => h('option', { value: s.id, selected: s.id === value }, s.name)));
+        return sel;
+      }
+      case 'notify_channel': {
+        const list = options.notify_channels || [];
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, list.length ? '— Choisir un canal —' : 'Aucun canal (Paramètres → Notifications)'),
+          list.map((c) => h('option', { value: c.id, selected: c.id === value }, `${c.name} (${c.kind === 'smtp' ? 'courriel' : 'Matrix'})`)));
+        return sel;
+      }
+      case 'workflow': {
+        const list = (options.workflows || []).filter((w) => w.callable);
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, list.length ? '— Choisir un workflow —' : 'Aucun workflow « Appelé par un autre workflow »'),
+          list.map((w) => h('option', { value: w.id, selected: w.id === value }, w.name)));
         return sel;
       }
       case 'copy_storage': {
@@ -433,6 +521,75 @@ export async function render({ api, state, params, main, signal }) {
 
   const nodeErrors = (n) => editing?.errors?.[n.id] || {};
 
+  // Réglages communs : nom (variables), sorties personnalisées, nouvelles tentatives.
+  const flowPanel = (n, b, errs) => {
+    const graph = canvas.graph;
+    const changed = (redraw = true) => { dirty = true; canvas.redraw(); if (redraw) drawInspector(); };
+    const err = (k) => (errs[k] ? h('p', { class: 'field-error' }, errs[k]) : null);
+    const aliasId = `wf-alias-${n.id}`;
+    const alias = h('input', { id: aliasId, value: n.alias || '', maxlength: '32', autocomplete: 'off', placeholder: 'ex. analyse',
+      onchange: () => { const v = alias.value.trim(); if (v) n.alias = v; else delete n.alias; changed(); } });
+    const produced = n.alias ? (b.produces || []) : [];
+    const aliasBox = n.brick === 'var.set' ? null : h('div', { class: 'field' }, h('label', { for: aliasId }, 'Nom pour les variables'),
+      h('div', { class: 'wf-inline' }, alias, n.alias ? null : h('button', { type: 'button', class: 'btn btn-small',
+        onclick: () => { n.alias = freeAlias(graph, b.key.split('.').pop()); changed(); } }, 'Proposer')),
+      h('p', { class: 'help' }, n.alias ? `Les sorties de cette brique deviennent {var.${n.alias}.<clé>} pour les briques suivantes.`
+        : 'Facultatif : nommez la brique pour réutiliser ses résultats (nommage, textes, décisions).'),
+      produced.length ? h('ul', { class: 'wf-vars' }, produced.map((p) => h('li', {}, h('code', {}, `{var.${n.alias}.${p.key}}`), ` ${p.label}`))) : null,
+      err('alias'));
+    const routes = n.routes || [];
+    const removeRoute = (i) => {
+      const key = routes[i].key;
+      routes.splice(i, 1);
+      if (!routes.length) delete n.routes;
+      graph.edges = graph.edges.filter((e) => !(e.from === n.id && e.port === key));
+      changed();
+    };
+    const nextKey = () => { for (let i = 1; ; i++) if (!routes.some((r) => r.key === `r${i}`)) return `r${i}`; };
+    const routeRow = (r, i) => {
+      const id = `wf-route-${n.id}-${i}`;
+      const label = h('input', { id: `${id}-label`, value: r.label || '', maxlength: '40', placeholder: 'ex. trop fort', 'aria-label': `Nom de la sortie ${i + 1}`,
+        onchange: () => { r.label = label.value.trim(); changed(false); } });
+      const subject = h('input', { id: `${id}-subject`, value: r.subject || '', placeholder: '{var.analyse.loudness}', 'aria-label': `Valeur testée, sortie ${i + 1}`,
+        onchange: () => { r.subject = subject.value; dirty = true; } });
+      const cond = h('select', { 'aria-label': `Condition, sortie ${i + 1}`, onchange: () => { r.condition = cond.value; changed(); } },
+        Object.entries(ROUTE_CONDITIONS).map(([k, l]) => h('option', { value: k, selected: k === (r.condition || 'equals') }, l)));
+      const value = ['empty', 'not_empty'].includes(r.condition) ? null : h('input', { value: r.value || '', 'aria-label': `Valeur attendue, sortie ${i + 1}`,
+        placeholder: 'ex. -23', onchange: (e) => { r.value = e.target.value; dirty = true; } });
+      return h('li', { class: 'wf-route' },
+        h('div', { class: 'wf-inline' }, label, h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-label': `Retirer la sortie ${r.label || i + 1}`,
+          onclick: () => removeRoute(i) }, icon('close'))),
+        h('div', { class: 'wf-inline' }, h('span', { class: 'muted' }, 'si'), subject), h('div', { class: 'wf-inline' }, cond, value));
+    };
+    const routesBox = h('div', { class: 'field' }, h('p', { class: 'wf-links-title' }, 'Sorties personnalisées'),
+      h('p', { class: 'help' }, 'Essayées dans l’ordre après la brique : la première condition vraie choisit la sortie ; sinon, la sortie prévue par la brique.'),
+      routes.length ? h('ol', { class: 'wf-routes' }, routes.map(routeRow)) : null,
+      routes.length < 8 ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => {
+        n.routes = [...routes, { key: nextKey(), label: '', subject: n.alias ? `{var.${n.alias}.${(b.produces || [])[0]?.key || 'status'}}` : '', condition: 'equals', value: '' }];
+        changed();
+      } }, icon('plus'), 'Ajouter une sortie') : null, err('routes'));
+    const retry = n.retry;
+    const num = (key, label, min, max, step = 1) => {
+      const id = `wf-retry-${n.id}-${key}`;
+      const input = h('input', { id, type: 'number', min: String(min), max: String(max), step: String(step), value: String(retry[key]),
+        onchange: () => { retry[key] = Number(input.value); dirty = true; } });
+      return h('div', { class: 'field' }, h('label', { for: id }, label), input);
+    };
+    const retryToggle = h('input', { type: 'checkbox', id: `wf-retry-${n.id}`, checked: Boolean(retry),
+      onchange: (e) => { if (e.target.checked) n.retry = { attempts: 3, delay: 60, factor: 2 }; else delete n.retry; changed(); } });
+    const retryBox = h('div', { class: 'field' },
+      h('div', { class: 'field field-check' }, h('label', { for: retryToggle.id }, retryToggle, ' Nouvelles tentatives personnalisées')),
+      retry ? h('div', { class: 'wf-retry' }, num('attempts', 'Essais au total', 1, 10), num('delay', 'Premier délai (s)', 5, 86400),
+        num('factor', 'Multiplicateur', 1, 4, 0.5)) : null,
+      h('p', { class: 'help' }, retry ? `Erreur passagère (stockage non monté, réseau, service indisponible) : nouvel essai après ${retry.delay} s, puis le délai est multiplié par ${retry.factor}. Une erreur définitive ne se retente pas.`
+        : 'Par défaut : 3 essais espacés pour une erreur passagère.'), err('retry'));
+    const vars = graphVariables(graph, bricks).filter((v) => !v.name.startsWith(`{var.${n.alias}.`) || !n.alias);
+    return h('details', { class: 'wf-flow', open: Boolean(n.alias || n.routes || n.retry || errs.alias || errs.routes || errs.retry) },
+      h('summary', {}, 'Sorties, variables et nouvelles tentatives'), aliasBox, routesBox, retryBox,
+      vars.length ? h('div', { class: 'field' }, h('p', { class: 'wf-links-title' }, 'Variables du workflow'),
+        h('ul', { class: 'wf-vars' }, vars.map((v) => h('li', {}, h('code', {}, v.name), ` ${v.label}`)))) : null);
+  };
+
   const editNodePanel = (n) => {
     const b = bricks[n.brick];
     const errs = nodeErrors(n);
@@ -456,15 +613,16 @@ export async function render({ api, state, params, main, signal }) {
         control, p.help ? h('p', { class: 'help' }, p.help) : null, err);
     });
     const others = graph.nodes.filter((x) => x.id !== n.id && bricks[x.brick]?.kind !== 'trigger');
-    const outs = b?.outputs || [];
+    const outs = nodeOutputs(b, n);
     const linksBox = outs.map((o) => {
       const targets = graph.edges.map((e, i) => ({ e, i })).filter(({ e }) => e.from === n.id && e.port === o.key);
       const pick = h('select', { 'aria-label': `Relier la sortie${o.label ? ` « ${o.label} »` : ''} à une brique` },
         h('option', { value: '' }, '+ Relier à…'),
         others.filter((x) => canvas.canLink(n.id, o.key, x.id)).map((x) => h('option', { value: x.id }, `${bricks[x.brick]?.label} — ${summary(x) || x.id}`)));
       pick.addEventListener('change', () => { if (pick.value) { canvas.link(n.id, o.key, pick.value); drawInspector(); } });
-      return h('div', { class: 'wf-links-box' },
-        h('p', { class: 'wf-links-title' }, o.label ? `Sortie « ${o.label} »` : 'Suite'),
+      return h('div', { class: `wf-links-box${o.error ? ' wf-links-error' : ''}` },
+        h('p', { class: 'wf-links-title' }, o.error ? 'Sortie « échec » (facultative)' : o.label ? `Sortie « ${o.label} »` : 'Suite'),
+        o.error ? h('p', { class: 'help' }, 'Reliée : un échec définitif continue le job par ici au lieu d’arrêter l’exécution ; {error.message} et {error.brick} y sont disponibles.') : null,
         targets.length ? h('ul', { class: 'wf-links-list' }, targets.map(({ e, i }) => {
           const t = graph.nodes.find((x) => x.id === e.to);
           return h('li', {}, '→ ', bricks[t?.brick]?.label || e.to, ' ',
@@ -478,7 +636,7 @@ export async function render({ api, state, params, main, signal }) {
         catalog.bricks.filter((x) => x.kind === 'trigger').map((x) => h('option', { value: x.key, selected: x.key === n.brick }, x.label)))) : null;
     return [h('h2', {}, icon(b?.icon || 'info'), ' ', b?.label || n.brick), h('p', { class: 'help' }, b?.description || ''),
       errs.brick ? h('p', { class: 'form-msg form-msg-error' }, errs.brick) : null,
-      triggerSwitch, fieldsFor, outs.length ? h('h3', {}, 'Liens') : null, linksBox,
+      triggerSwitch, fieldsFor, b?.kind === 'action' ? flowPanel(n, b, errs) : null, outs.length ? h('h3', {}, 'Liens') : null, linksBox,
       b?.kind !== 'trigger' ? h('button', { type: 'button', class: 'btn btn-danger btn-small wf-remove', onclick: () => { canvas.removeNode(n.id); announce('Brique retirée.'); } },
         icon('trash'), 'Retirer la brique') : null];
   };
@@ -643,6 +801,27 @@ export async function render({ api, state, params, main, signal }) {
   };
 
   // --- Jobs (exécutions) -----------------------------------------------------------------------------------------
+  // Rapport d'une étape de contrôle : téléchargé avec la session (droits revérifiés par l'API), comme Send to.
+  const downloadStepReport = async (run, s, trigger) => {
+    busy(trigger, true, 'Téléchargement…');
+    try {
+      const res = await api.workflowStepReport(run.id, s.id);
+      const blob = await res.blob();
+      const match = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') || '');
+      const name = match ? decodeURIComponent(match[1]) : 'rapport.txt';
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: name, hidden: true });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      announce(`Rapport téléchargé : ${name}.`);
+    } catch (err) {
+      formMessage(msg, 'error', `Rapport indisponible : ${err.message}`);
+    }
+    busy(trigger, false);
+  };
+
   const stepRows = (run) => h('ol', { class: 'steps wf-run-steps' }, (run.steps || []).map((s) => h('li', {},
     statusBadge(s.status === 'ready' ? 'waiting' : s.status), ' ', h('strong', {}, s.label), ' ',
     h('span', { class: 'muted' }, brickSummary(bricks[s.brick], s.params, ctxSummary)),
@@ -654,6 +833,12 @@ export async function render({ api, state, params, main, signal }) {
       ` · ${s.output.detail || 'en cours'}${s.output.progress != null ? ` (${s.output.progress} %)` : ''}`) : null,
     s.output?.message ? h('span', { class: 'muted' }, ` · « ${s.output.message} »`) : null,
     s.output?.report?.checks ? qcReport(s.output.report) : null,
+    s.output?.report?.kind === 'pse' ? h('p', { class: 'help' }, s.output.report.disclaimer) : null,
+    s.output?.report ? h('button', { type: 'button', class: 'btn btn-small', onclick: (e) => downloadStepReport(run, s, e.currentTarget) },
+      icon('download'), 'Rapport (.txt)') : null,
+    s.output?.calls?.length ? h('details', { class: 'wf-calls' }, h('summary', {}, `${s.output.calls.length} connexion(s) réseau du script`),
+      h('ul', {}, s.output.calls.map((c) => h('li', { class: c.allowed ? null : 'wf-qc-fail' },
+        `${c.method} ${c.host}:${c.port} — ${c.allowed ? `${c.sent} o envoyés, ${c.received} o reçus` : `refusée : ${c.reason}`}`)))) : null,
     s.error ? h('p', { class: s.status === 'cancelled' ? 'muted' : 'form-msg form-msg-error' }, s.error) : null)));
 
   const runAction = async (fn, run, button, done) => {
