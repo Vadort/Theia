@@ -21,7 +21,17 @@
   mots-clés, date de tournage, description) tirées de vocabulaires fixes, pour que les recherches par
   métadonnées (q, tag, programme, author, location, field, shot_from/shot_to) trouvent des résultats ; les
   utilisateurs qui travaillent les réécrivent pendant le test.
-Résultats : actions.csv (une ligne par action), media.csv, ingest.csv, summary.json, summary.md."""
+- --workflows N : moteur de workflows sous charge. Trois workflows de test « LOADTEST … » créés au départ (compte
+  administrateur), qui utilisent presque toutes les briques sans configuration propre à l'installation : variables,
+  Regex, Analyse, métadonnées, mots-clés, créneau, branches et jonction, Transcoder (nouvelles tentatives), rewrap,
+  timecode, conversion, incrustation, contrôle qualité, défauts, PSE, slate, transcription Whisper (--wf-whisper
+  off pour l'écarter), sous-workflow (création d'un asset, transcodage qui le met à jour, déplacement, dérivés,
+  suppression), Pour chaque, attente, journal, fin. Écartées : notification, stockages, Send to, API, script,
+  validation, attente d'un événement (rien n'est envoyé hors de Theia, rien n'attend une personne).
+  Pendant la charge, N jobs tournent en même temps sur les médias de test (un nouveau dès qu'un se termine) ; à la
+  fin, ceux encore en cours ont --wf-drain secondes pour finir, puis sont annulés. Workflows supprimés à la fin
+  (et par le nettoyage : created.json). Résultats : workflows.csv, rubrique « workflows » de summary.json.
+Résultats : actions.csv (une ligne par action), media.csv, ingest.csv, workflows.csv, summary.json, summary.md."""
 import argparse
 import csv
 import http.client
@@ -43,6 +53,9 @@ P.add_argument("--users", type=int, default=50)
 P.add_argument("--folders", type=int, default=1, help="dossiers de test (LOADTEST et N-1 rubriques dessous)")
 P.add_argument("--workers", type=int, default=0, help="utilisateurs supplémentaires qui écrivent (sous-dossiers, subclips, métadonnées)")
 P.add_argument("--media", type=int, default=20)
+P.add_argument("--workflows", type=int, default=0, help="jobs de workflow simultanés (0 : scénario workflows désactivé)")
+P.add_argument("--wf-whisper", choices=["on", "off"], default="on", help="brique Transcription (Whisper) dans le scénario")
+P.add_argument("--wf-drain", type=int, default=900, help="secondes laissées aux jobs de workflow en cours après la charge")
 P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
 P.add_argument("--steady", type=int, default=360)
@@ -184,7 +197,7 @@ class Client:
 
 # --- Comptes et dossier de test ----------------------------------------------------------------------------------
 admin = Client()
-CREATED = {"assets": [], "sources": [], "recordings": [], "recording_assets": [], "folders": []}   # pour le nettoyage (prod.sh)
+CREATED = {"assets": [], "sources": [], "recordings": [], "recording_assets": [], "folders": [], "workflows": []}   # pour le nettoyage (prod.sh)
 
 
 _save_lock = threading.Lock()
@@ -236,9 +249,104 @@ if len(FOLDERS) > 1:
     log(f"{len(FOLDERS)} dossiers de test : LOADTEST et {len(FOLDERS) - 1} rubriques")
 
 
+# --- Workflows de test (--workflows) -----------------------------------------------------------------------------
+def _n(i, brick, x, y, alias=None, retry=None, **params):
+    d = {"id": i, "brick": brick, "params": params, "x": x, "y": y}
+    if alias:
+        d["alias"] = alias
+    if retry:
+        d["retry"] = retry
+    return d
+
+
+def _e(a, b, port="out"):
+    return {"from": a, "port": port, "to": b}
+
+
+def create_test_workflows() -> dict:
+    """Trois workflows : enfant léger (Pour chaque), enfant lourd (cycle de vie d'un asset créé), principal."""
+    tag = secrets.token_hex(3)                              # noms uniques : un reste d'un test précédent ne gêne pas
+
+    def post(name, desc, nodes, edges):
+        name = f"{name} {tag}"
+        st, wf = admin.json("POST", "/workflows", {"name": name, "description": desc, "enabled": True,
+                                                   "graph": {"nodes": nodes, "edges": edges}})
+        assert st == 201, f"workflow de test « {name} » refusé ({st}) : {wf}"
+        CREATED["workflows"].append(wf["id"])
+        save_created()
+        return wf["id"]
+    st, sub = admin.json("POST", "/folders", {"name": "LOADTEST workflows", "parent_id": FOLDER})
+    assert st == 201, (st, sub)
+    CREATED["folders"].append(sub["id"])
+    light = post("LOADTEST enfant léger", "Pour chaque : un élément de la liste", [
+        _n("t", "workflow.call", 0, 0), _n("l", "log", 200, 0, message="élément {var.item} {var.index}/{var.total}"),
+        _n("v", "var.set", 400, 0, name="ok", value="{var.item}"), _n("e", "end", 600, 0, outcome="success")],
+        [_e("t", "l"), _e("l", "v"), _e("v", "e")])
+    heavy = post("LOADTEST enfant asset", "Créer un asset, le transcoder (mis à jour), le déplacer, ses dérivés, le supprimer", [
+        _n("t", "workflow.call", 0, 0),
+        _n("ca", "asset.create", 200, 0, source="original", target="fixed", folder_id=FOLDER,
+           title="{asset.title} (workflow {var.client})", copy_fields=True, switch=True),
+        _n("tr", "media.transcode", 400, 0, source="original", container="mp4", video_codec="h264", audio_codec="aac",
+           resolution="720", update_created=True),
+        _n("mv", "asset.move", 600, 0, folder_id=sub["id"]),
+        _n("dr", "derivatives.regenerate", 800, 0, proxy=False, waveform=False, thumbnail=True),
+        _n("tg", "tags.remove", 1000, 0, tags="loadtest-temp"),
+        _n("w", "wait", 1200, 0, seconds=2),
+        _n("dl", "asset.delete", 1400, 0, mode="asset"),
+        _n("e", "end", 1600, 0, outcome="success")],
+        [_e("t", "ca"), _e("ca", "tr"), _e("tr", "mv"), _e("mv", "dr"), _e("dr", "tg"), _e("tg", "w"), _e("w", "dl"),
+         _e("dl", "e")])
+    whisper = A.wf_whisper == "on"
+    nodes = [
+        _n("t", "manual", 0, 300),
+        _n("v", "var.set", 200, 300, name="client", value="LOADTEST"),
+        _n("rx", "var.regex", 400, 300, value="{asset.filename}", mode="extract", pattern=r"^([A-Za-z]+)", name="nom"),
+        _n("an", "media.analyze", 600, 300, alias="analyse", source="original", measure="loudness"),
+        _n("ms", "metadata.set", 800, 300, fields={"programme": "{var.client} {var.nom}"}),
+        _n("mr", "metadata.read", 1000, 300, field="programme", condition="not_empty"),
+        _n("sc", "flow.schedule", 1200, 300, start="00:00", end="", days="all", timezone="Europe/Paris", per_hour=0),
+        _n("sp", "flow.split", 1400, 300),
+        _n("tr", "media.transcode", 1600, 100, retry={"attempts": 2, "delay": 10, "factor": 2}, source="original",
+           container="mp4", video_codec="h264", audio_codec="aac", resolution="720"),
+        _n("rw", "media.rewrap", 1800, 100, source="last", container="mov"),
+        _n("tc", "media.timecode", 2000, 100, source="last", mode="set", timecode="10:00:00:00", container="same"),
+        _n("cv", "media.convert", 2200, 100, source="last", fps="29.97", fps_method="drop", output="h264_web"),
+        _n("ov", "media.overlay", 2400, 100, source="last", text="{var.client}", bitc=True, output="h264_web"),
+        _n("qc", "media.qc", 2600, 100, alias="qc", source="last"),
+        _n("de", "media.detect", 1600, 300, alias="defauts", source="original"),
+        _n("ps", "media.pse", 1800, 300, alias="pse", source="original"),
+        (_n("ts", "media.transcribe", 2000, 300, alias="transcription", source="original", language="auto",
+            model="base", format="srt", vad=True) if whisper else
+         _n("ts", "log", 2000, 300, message="transcription écartée (--wf-whisper off)")),
+        _n("sl", "media.slate", 1600, 500, mode="alone", lines="{asset.title}\nClient : {var.client}\nDate : {date}",
+           size="720", fps="25", bars=3, tone=True, slate=3, black=1, output="h264_web"),
+        _n("j", "flow.join", 2800, 300),
+        _n("cl", "flow.call", 3000, 300, alias="enfant", workflow_id=heavy, inputs="client = {var.client}", wait=True),
+        _n("fe", "flow.foreach", 3200, 300, alias="boucle", source="list", items="un\ndeux\ntrois", workflow_id=light,
+           inputs="client = {var.client}", parallel=2, limit=10),
+        _n("lg", "log", 3400, 300, message="fin : sonie {var.analyse.loudness}, QC {var.qc.passed}, PSE {var.pse.probably_ok}"),
+        _n("w", "wait", 3600, 300, seconds=3),
+        _n("e", "end", 3800, 300, outcome="success")]
+    edges = [_e("t", "v"), _e("v", "rx"), _e("rx", "an"), _e("rx", "an", "nomatch"), _e("an", "ms"), _e("ms", "mr"),
+             _e("mr", "sc", "yes"), _e("mr", "sc", "no"), _e("sc", "sp"), _e("sp", "tr", "b1"), _e("sp", "de", "b2"),
+             _e("sp", "sl", "b3"), _e("tr", "rw"), _e("rw", "tc"), _e("tc", "cv"), _e("cv", "ov"), _e("ov", "qc"),
+             _e("qc", "j", "pass"), _e("qc", "j", "fail"), _e("de", "ps", "clean"), _e("de", "ps", "defects"),
+             _e("ps", "ts", "ok"), _e("ps", "ts", "check"), _e("ts", "j"), _e("sl", "j"), _e("j", "cl"), _e("cl", "fe"),
+             _e("fe", "lg"), _e("fe", "lg", "failed"), _e("lg", "w"), _e("w", "e")]
+    main = post("LOADTEST workflow complet", "Test de charge : presque toutes les briques", nodes, edges)
+    log(f"workflows de test créés : principal ({len(nodes)} briques), enfant asset (9), enfant léger (4)"
+        f"{'' if whisper else ' — transcription écartée'}")
+    return {"main": main, "heavy": heavy, "light": light}
+
+
+WF = create_test_workflows() if A.workflows else {}
+
+
 # --- Médias de test --------------------------------------------------------------------------------------------
 def make_media(i: int) -> str:
     path = os.path.join(WORK, "media", f"loadtest-{i:02d}.mp4")
+    if os.path.isfile(path) and os.path.getsize(path) > 0:      # générés d'avance (swarm.sh : sur le worker)
+        return path
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate=25:duration=30",
                     "-f", "lavfi", "-i", f"sine=frequency={300 + 20 * i}:duration=30", "-c:v", "libx264", "-preset", "veryfast",
                     "-b:v", "1800k", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-shortest", path], check=True)
@@ -758,11 +866,79 @@ def controller():
     VUS_DONE[0] = time.monotonic()
 
 
+workflow_rows, workflow_lock = [], threading.Lock()
+
+
+def workflow_load():
+    """--workflows N : N jobs du workflow principal en même temps sur les médias de test indexés, relancés au fur et
+    à mesure jusqu'à la fin de la charge ; puis --wf-drain s pour finir, et annulation des derniers."""
+    c = Client()
+    c.login("loadtest-admin", ADMIN_PW)
+    inflight = {}                                            # run_id → ligne
+    rnd = random.Random(7)
+
+    def ready_assets():
+        with media_lock:
+            return [m["asset_id"] for m in media_rows if m.get("asset_id") and m.get("index_status") == "indexed"]
+
+    def poll():
+        for rid, row in list(inflight.items()):
+            try:
+                st, r = c.json("GET", f"/workflow-runs/{rid}")
+            except OSError:
+                continue
+            if st != 200 or r["status"] in ("waiting", "running", "on_hold"):
+                continue
+            row.update(status=r["status"], ended=round(time.monotonic() - T0, 1), steps_done=r.get("steps_done"))
+            row["seconds"] = round(row["ended"] - row["started"], 1)
+            failed = [s for s in r.get("steps") or [] if s["status"] == "failed"]
+            if failed:
+                row["failed_brick"], row["error"] = failed[0]["label"], (failed[0].get("error") or "")[:300]
+            inflight.pop(rid)
+
+    deadline = max(END, T0 + 60)
+    while time.monotonic() < deadline and not halted() and not stopped():
+        assets = ready_assets()
+        while assets and len(inflight) < A.workflows:
+            aid = rnd.choice(assets)
+            t = time.monotonic()
+            try:
+                st, r = c.json("POST", f"/workflows/{WF['main']}/runs", {"asset_id": aid})
+            except OSError as exc:
+                st, r = 0, {"detail": str(exc)}
+            row = {"run_id": r.get("id") if st == 201 else None, "asset_id": aid, "started": round(t - T0, 1),
+                   "phase": phase(t - T0), "start_ms": round((time.monotonic() - t) * 1000, 1), "status": "launched" if st == 201 else f"http {st}"}
+            with workflow_lock:
+                workflow_rows.append(row)
+            if st != 201:
+                time.sleep(5)
+                break
+            inflight[row["run_id"]] = row
+        poll()
+        time.sleep(5)
+    log(f"workflows : fin de la charge, {len(inflight)} job(s) encore en cours ({A.wf_drain} s pour finir)")
+    limit = time.monotonic() + A.wf_drain
+    while inflight and time.monotonic() < limit and not stopped():
+        poll()
+        time.sleep(5)
+    for rid, row in list(inflight.items()):
+        c.json("POST", f"/workflow-runs/{rid}/cancel")
+        row.update(status="cancelled (fin du test)", ended=round(time.monotonic() - T0, 1))
+    for _ in range(12):                                     # suppression : refusée tant qu'une exécution tourne encore
+        left = [w for w in WF.values() if c.request("DELETE", f"/workflows/{w}")[0] not in (204, 404)]
+        if not left:
+            break
+        time.sleep(5)
+    log(f"workflows : {len(workflow_rows)} job(s) lancés, workflows de test supprimés")
+
+
 log(f"départ : profil {A.profile}, durée prévue {PLAN.duration} s, réflexion {THINK[0]}–{THINK[1]} s")
 bg = [threading.Thread(target=uploader), threading.Thread(target=media_tracker), threading.Thread(target=sampler),
       threading.Thread(target=watchdog), threading.Thread(target=breaker, daemon=True)]
 if A.profile == "spike" and A.spike_uploads:
     bg.append(threading.Thread(target=spike_uploads))
+if A.workflows:
+    bg.append(threading.Thread(target=workflow_load))
 if A.ingests:
     start_ingests()
     bg.append(threading.Thread(target=ingest_monitor))
@@ -784,7 +960,7 @@ with open(os.path.join(A.out, "actions.csv"), "w", newline="") as f:
     w = csv.writer(f)
     w.writerow(["t", "vu", "action", "status", "ms", "bytes", "phase", "error"])
     w.writerows(actions)
-for name, rows in (("media.csv", media_rows), ("ingest.csv", ingest_rows)):
+for name, rows in (("media.csv", media_rows), ("ingest.csv", ingest_rows), ("workflows.csv", workflow_rows)):
     keys = sorted({k for r in rows for k in r})
     with open(os.path.join(A.out, name), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=keys)
@@ -835,6 +1011,24 @@ for s in range(0, int(max(END, VUS_DONE[0] or END) - T0) + 10, 10):
                                 "p95": pct([r[4] for r in win], 95), "errors": sum(1 for r in win if r[3] == 0 or r[3] >= 400)})
 for r in ingest_rows:
     summary["ingest_final"][r["recording"]] = r
+if A.workflows:
+    done_ = [r for r in workflow_rows if r.get("seconds") is not None]
+    by_status = {}
+    for r in workflow_rows:
+        by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+    fails = {}
+    for r in workflow_rows:
+        if r.get("failed_brick"):
+            k = f"{r['failed_brick']} : {(r.get('error') or '')[:120]}"
+            fails[k] = fails.get(k, 0) + 1
+    summary["workflows"] = {"concurrency": A.workflows, "whisper": A.wf_whisper, "launched": len(workflow_rows),
+                            "by_status": by_status, "duration_s": {"p50": pct([r["seconds"] for r in done_], 50),
+                                                                   "p95": pct([r["seconds"] for r in done_], 95),
+                                                                   "max": max((r["seconds"] for r in done_), default=None)},
+                            "start_ms_p95": pct([r["start_ms"] for r in workflow_rows], 95),
+                            "failures": dict(sorted(fails.items(), key=lambda kv: -kv[1])[:15])}
+    log(f"workflows : {summary['workflows']['launched']} lancés, {by_status}, durée p50 "
+        f"{summary['workflows']['duration_s']['p50']} s, p95 {summary['workflows']['duration_s']['p95']} s")
 with open(os.path.join(A.out, "summary.json"), "w") as f:
     json.dump(summary, f, ensure_ascii=False, indent=1)
 log(f"palier : {summary['steady']}")

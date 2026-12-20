@@ -2,7 +2,7 @@
 # Test de charge contre la pile Swarm EN SERVICE (pile « mam »), lancé SUR LE MANAGER ; données de test isolées puis
 # supprimées (décision explicite d'exploitation). Équivalent Swarm de prod.sh (serveur Compose par SSH).
 #
-#   scripts/loadtest/swarm.sh --confirm-swarm mam [--profile load|spike] [--users 50] [--workers 0] [--folders 1] [--media 20] [--ingests 2]
+#   scripts/loadtest/swarm.sh --confirm-swarm mam [--profile load|spike] [--users 50] [--workers 0] [--workflows 0] [--folders 1] [--media 20] [--ingests 2]
 #       [--ramp 120] [--steady 360] [--down 60] [--spike-base 50] [--spike-peak 600] [--spike-seconds 90]
 #       [--spike-uploads 10] [--budget-gb 5] [--min-free-gb 20] [--out DOSSIER] [--base URL [--cacert CA]]
 #
@@ -30,6 +30,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --confirm-swarm) CONFIRM=$2; shift ;; --profile) PROFILE=$2; shift ;;
     --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --folders) FOLDERS=$2; shift ;; --media) MEDIA=$2; shift ;; --ingests) INGESTS=$2; shift ;;
+    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;;
     --ramp) RAMP=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
     --spike-seconds) SPIKE_SECONDS=$2; shift ;; --spike-uploads) SPIKE_UPLOADS=$2; shift ;;
@@ -67,8 +68,15 @@ STOP="$WORK/STOP"
 BASE_HOST=$(python3 -c "import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname or '')" "$BASE")
 CURL_TLS=(); [ -z "$CACERT" ] || CURL_TLS=(--cacert "$CACERT")
 # FFmpeg du générateur : conteneur éphémère de l'image mam-media (le FFmpeg de ce poste n'a pas forcément libx264).
+# Avec un worker, AUCUN encodage sur le manager : émetteurs SRT (sortie srt://) lancés sur le worker par SSH (arguments
+# protégés par printf %q ; ssh -tt : l'arrêt du test arrête le conteneur distant), médias de test générés d'avance sur
+# le worker (plus bas) ; loadtest.py réutilise les fichiers présents.
 cat > "$WORK/bin/ffmpeg" <<EOF
-#!/bin/sh
+#!/usr/bin/env bash
+if [ -n "$WORKER" ] && [[ " \$* " == *" srt://"* ]]; then
+  exec ssh -tt -o BatchMode=yes -o ConnectTimeout=10 "$WORKER" docker run --rm -i --init --network host --memory 768m \\
+    --label mamload-gen=1 --entrypoint ffmpeg "$GEN_IMAGE" \$(printf '%q ' "\$@")
+fi
 exec docker run --rm -i --init --network host --memory 768m --label mamload-gen=1 --user "$(id -u):$(id -g)" \\
   -v "$WORK:$WORK" -v "$OUT:$OUT" --entrypoint ffmpeg "$GEN_IMAGE" "\$@"
 EOF
@@ -119,6 +127,7 @@ cleanup() {
   log "nettoyage (code $code) : arrêt des générateurs et des relevés, suppression des données de test"
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
   docker ps -q --filter label=mamload-gen=1 | xargs -r docker rm -f >/dev/null
+  [ -n "$WORKER" ] && W 'docker ps -q --filter label=mamload-gen=1 | xargs -r docker rm -f >/dev/null; rm -rf /tmp/mamload-gen-media; true' 2>/dev/null
   [ -n "$WORKER" ] && W 'pkill -u "$(id -u)" -f "[m]amload-sampler"; true' 2>/dev/null
   for _ in $(seq 1 24); do
     n=$(psql_q "select count(*) from ingest_recordings where source_name like 'LOADTEST%' and status in ('receiving', 'finalizing')" 2>/dev/null | tr -d ' ')
@@ -188,10 +197,23 @@ PGQ="SELECT extract(epoch FROM now())::bigint, (SELECT count(*) FROM pg_stat_act
 PIDS+=($!)
 
 # --- 4. Scénario ------------------------------------------------------------------------------------------------
+# Médias de test générés sur le worker (jamais d'encodage sur le manager), mêmes paramètres que loadtest.make_media.
+if [ -n "$WORKER" ] && [ "$MEDIA" -gt 0 ]; then
+  log "génération des $MEDIA médias de test sur le worker $WORKER (3 à la fois)"
+  W "rm -rf /tmp/mamload-gen-media && mkdir -m 777 /tmp/mamload-gen-media && seq 1 $MEDIA | xargs -P 3 -I{} sh -c '
+    n=\$(printf %02d {}); docker run --rm --network none --label mamload-gen=1 -v /tmp/mamload-gen-media:/m --entrypoint ffmpeg $GEN_IMAGE \
+      -nostdin -v error -y -f lavfi -i testsrc2=size=1280x720:rate=25:duration=30 -f lavfi -i sine=frequency=\$((300 + 20 * {})):duration=30 \
+      -c:v libx264 -preset veryfast -b:v 1800k -pix_fmt yuv420p -c:a aac -b:a 96k -shortest /m/loadtest-\$n.mp4'" \
+    || die "génération des médias de test sur le worker impossible"
+  scp -q -o BatchMode=yes "$WORKER:/tmp/mamload-gen-media/loadtest-*.mp4" "$WORK/media/" || die "copie des médias de test impossible"
+  W "docker run --rm -v /tmp/mamload-gen-media:/m --entrypoint sh $GEN_IMAGE -c 'rm -f /m/*'; rm -rf /tmp/mamload-gen-media" || true
+  log "$(ls "$WORK/media" | wc -l) médias de test copiés ($(du -sm "$WORK/media" | cut -f1) Mo)"
+fi
 T_START=$(date +%s)
 SCEN=(--profile "$PROFILE" --users "$USERS" --workers "$WORKERS" --folders "$FOLDERS" --media "$MEDIA" --ingests "$INGESTS" --ramp "$RAMP" --steady "$STEADY" --down "$DOWN")
 [ "$PROFILE" = spike ] && SCEN+=(--spike-base "$SPIKE_BASE" --spike-peak "$SPIKE_PEAK" --spike-seconds "$SPIKE_SECONDS" --spike-uploads "$SPIKE_UPLOADS")
 [ -n "$PORTS" ] && SCEN+=(--ingest-ports "$PORTS")
+[ "${WFS:-0}" -gt 0 ] && SCEN+=(--workflows "$WFS" --wf-whisper "${WF_WHISPER:-on}" --wf-drain "${WF_DRAIN:-900}")
 log "scénario : ${SCEN[*]} (durée prévue $DUR s)"
 LOADTEST_ADMIN_PW="$ADMIN_PW" LOADTEST_OP_PW="$OP_PW" LOADTEST_STOP="$STOP" LOADTEST_WORK="$WORK" \
   python3 scripts/loadtest/loadtest.py --base "$BASE" --allow-host "$BASE_HOST" ${CACERT:+--cacert "$CACERT"} --srt-host "$INGEST_NODE" \

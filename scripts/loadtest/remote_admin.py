@@ -13,7 +13,7 @@ from sqlalchemy import delete, select, update
 from mam.auth import Principal, hash_password
 from mam.db import get_session
 from mam.models import (ApiToken, Asset, AssetVersion, AuditEvent, Folder, FolderGrant, FolderRole, GroupFolderGrant, GroupMember, IngestRecording,
-                        IngestSource, User, UserSession)
+                        IngestSource, User, UserSession, Workflow, WorkflowRun, WorkflowStep)
 from mam.storage import get_storage
 
 ARGS = globals().get("ARGS") or {}
@@ -79,7 +79,19 @@ with get_session() as db:
         created = ARGS.get("created") or {}
         folder = db.get(Folder, uuid.UUID(ARGS["folder_id"])) if ARGS.get("folder_id") else None
         admin = db.scalar(select(User).where(User.username == "loadtest-admin"))
-        report = {"sources": 0, "assets": 0, "recordings": 0, "users": 0, "subfolders": 0, "folder": 0, "skipped": []}
+        report = {"sources": 0, "assets": 0, "recordings": 0, "users": 0, "subfolders": 0, "folder": 0, "workflows": 0, "skipped": []}
+        # 0. Workflows de test (--workflows) : marqués « LOADTEST », listés et créés après le début ; exécutions annulées
+        #    puis supprimées avec leurs étapes (fichiers de travail nettoyés par la rétention : exécution supprimée).
+        for wf in db.scalars(select(Workflow).where(Workflow.name.like("LOADTEST%"))):
+            if str(wf.id) in created.get("workflows", []) and wf.created_at >= since:
+                runs = select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id)
+                db.execute(delete(WorkflowStep).where(WorkflowStep.run_id.in_(runs)))
+                db.execute(delete(WorkflowRun).where(WorkflowRun.workflow_id == wf.id))
+                db.delete(wf)
+                report["workflows"] += 1
+            else:
+                report["skipped"].append(f"workflow {wf.name}")
+        db.commit()
         from mam.api.asset_routes import _delete_asset
         from mam.api.auth_routes import _delete_user
         from mam import live
@@ -94,10 +106,13 @@ with get_session() as db:
         # 2. Médias de test : listés par le test ou rangés dans le dossier de test, créés après le début
         listed = set(created.get("assets", [])) | set(created.get("recording_assets", []))
         cands = list(db.scalars(select(Asset).where(Asset.folder_id == folder.id))) if folder else []
+        test_subs = [uuid.UUID(i) for i in created.get("folders", [])]            # assets créés par les workflows de test
+        cands += [a for a in db.scalars(select(Asset).where(Asset.folder_id.in_(test_subs))) if a not in cands] if test_subs else []
         cands += [a for a in (db.get(Asset, uuid.UUID(i)) for i in listed) if a is not None and a not in cands]
         p = Principal(user=admin) if admin else None
         for a in cands:
-            if a.created_at >= since and (str(a.id) in listed or (folder and a.folder_id == folder.id)) and p:
+            if a.created_at >= since and (str(a.id) in listed or (folder and a.folder_id == folder.id)
+                                          or a.folder_id in test_subs) and p:
                 _delete_asset(db, st, p, a.id)
                 report["assets"] += 1
             else:
@@ -162,6 +177,7 @@ with get_session() as db:
             folder=db.scalar(select(Folder).where(Folder.name == "LOADTEST")) is not None,
             folders_left=[i for i in created.get("folders", []) if db.get(Folder, uuid.UUID(i)) is not None],
             users=[u.username for u in db.scalars(select(User).where(User.username.like("loadtest-%")))],
+            workflows_left=[w.name for w in db.scalars(select(Workflow).where(Workflow.name.like("LOADTEST%")))],
             sources=[s.name for s in db.scalars(select(IngestSource).where(IngestSource.name.like("LOADTEST%")))],
             recordings=db.query(IngestRecording).filter(IngestRecording.source_name.like("LOADTEST%")).count(),
             test_assets_left=[i for i in all_ids if db.get(Asset, uuid.UUID(i)) is not None],
