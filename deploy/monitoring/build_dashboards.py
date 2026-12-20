@@ -483,6 +483,19 @@ def overview() -> dict:
              "short", zero=True), 8, 7)
     b.add(ts("Jobs FFmpeg terminés par heure", [target(f'sum by (kind) (increase(mam_ffmpeg_jobs_total{{{NS}}}[1h]))', "{{kind}}")],
              "short", zero=True, links=[{"title": "FFmpeg, proxys et vignettes", "url": "/d/mam-video"}]), 8, 7)
+    b.add(ts("Jobs de workflow terminés par heure",
+             [target(f'sum by (outcome) (increase(mam_workflow_runs_finished_total{{{NS}}}[1h]))', "{{outcome}}")], "short", zero=True,
+             desc="Exécutions de workflow terminées, par issue (réussi, en échec).",
+             links=[{"title": "Files de tâches et workflows", "url": "/d/mam-queues"}]), 8, 7)
+    b.add(ts("Travaux média des workflows par heure (worker)",
+             [target(f'sum by (kind) (increase(mam_workflow_media_finished_total{{{NS}}}[1h]))', "{{kind}}")], "short", zero=True,
+             desc="Transcodages, transcriptions Whisper, analyses, rewrap, timecode, conversions, incrustations, slates, PSE, "
+                  "contrôles qualité, scripts, copies et dépôts exécutés sur le worker, par type.",
+             links=[{"title": "FFmpeg, proxys et vignettes", "url": "/d/mam-video"}]), 8, 7)
+    b.add(ts("Étapes de workflow actives",
+             [target(f'sum by (state) (max by (brick, state) (mam_workflow_steps_active{{{NS}}}))', "{{state}}")], "short", stack=True,
+             desc="Étapes prêtes, en action, en pause (attente d'un événement, d'une validation, d'un créneau) ou en jonction.",
+             links=[{"title": "Files de tâches et workflows", "url": "/d/mam-queues"}]), 8, 7)
     b.row("Logs récents (Loki)")
     b.add(logs_panel("Erreurs des services Theia", '{service=~".+", level=~"error|critical"}'), 24, 9)
     return b.build()
@@ -727,13 +740,14 @@ def workflow_rows(b: "Board") -> None:
     b.add(ts("Durée des briques (p95)", [target(f'histogram_quantile(0.95, sum by (le, brick) (rate(mam_workflow_step_duration_seconds_bucket{{{NS}}}[15m])))',
                                                "{{brick}}")], "s", desc="Temps d'exécution d'une brique par le moteur, hors attentes."), 12, 8)
     b.add(ts("Travaux média par type", [target(f'max by (kind, status) (mam_workflow_media_jobs{{{NS}, kind!="all"}})', "{{kind}} {{status}}")],
-             "short", stack=True, zero=True, desc="Travaux en attente ou en cours sur le nœud media, par type (transcode, qc, "
-             "copy, deposit, purge, script)."), 12, 8)
+             "short", stack=True, zero=True, desc="Travaux en attente ou en cours sur le nœud media, par type (transcode, qc, op : "
+             "rewrap / timecode / conversion / incrustation / slate / PSE, analyze, transcribe, copy, deposit, stat, purge, script)."), 12, 8)
 
 
 def video() -> dict:
     b = Board("mam-video", "Theia — FFmpeg, proxys H.264 et vignettes",
               "Jobs FFmpeg par type de dérivé (vignette JPEG, proxy H.264/MP4, format pivot, proxy en direct HLS H.264), "
+              "travaux média des workflows sur le worker (transcodage, transcription, analyse, rewrap, incrustation, PSE…), "
               "issues, durées, dérivés par statut et retards.")
     b.row("Jobs FFmpeg")
     b.add(ts("Jobs FFmpeg par type et issue", [target(f'sum by (kind, outcome) (rate(mam_ffmpeg_jobs_total{{{NS}}}[5m]))', "{{kind}} {{outcome}}")],
@@ -752,6 +766,21 @@ def video() -> dict:
         desc="Conteneurs de transcodage vus par cAdvisor, et places de la limite globale réservées par les workers "
              "(y compris les fils en attente de tâche).",
         thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 8}]), 24, 6)
+    b.row("Travaux média des workflows (worker)")
+    b.add(ts("Travaux de workflow par type et issue",
+             [target(f'sum by (kind, outcome) (rate(mam_workflow_media_finished_total{{{NS}}}[5m]))', "{{kind}} {{outcome}}")],
+             "ops", stack=True, zero=True,
+             desc="Travaux confiés au transcoder du worker par les briques de workflow : transcode, qc, rewrap, timecode, convert, "
+                  "overlay, slate, pse, analyze, transcribe (Whisper), script, copy, deposit, stat (attente d'un fichier), purge."), 12, 8)
+    b.add(ts("Durée des travaux de workflow (p50 / p95)", [
+        target(f'histogram_quantile(0.5, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{{{NS}}}[30m])))', "p50 {{kind}}", "A"),
+        target(f'histogram_quantile(0.95, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{{{NS}}}[30m])))', "p95 {{kind}}", "B")],
+        "s", desc="Durée par type de travail (la transcription Whisper et les conversions sont les plus longues)."), 12, 8)
+    b.add(ts("Travaux de workflow en cours", [target(f'sum by (kind) (mam_workflow_media_running{{{NS}}})', "{{kind}}")], "short",
+             stack=True, zero=True, desc="En exécution sur le worker, par type."), 12, 7)
+    b.add(ts("Travaux de workflow en attente",
+             [target(f'max by (kind) (mam_workflow_media_jobs{{{NS}, kind!="all", status="pending"}})', "{{kind}}")], "short",
+             stack=True, zero=True, desc="En attente d'une place sur le worker (WORKFLOW_MEDIA_CONCURRENCY), par type."), 12, 7)
     b.row("Dérivés (proxy H.264, vignettes, pivot)")
     b.add(ts("Dérivés par statut", [target(f'max by (kind, status) (mam_derivatives{{{NS}}})', "{{kind}} {{status}}")], "short"), 12, 8)
     b.add(ts("Plus ancien dérivé en attente", [target(f'max by (kind) (mam_derivative_oldest_pending_seconds{{{NS}}})', "{{kind}}")], "s",
@@ -763,7 +792,7 @@ def video() -> dict:
     b.row("Proxy en direct (ingest)")
     b.add(ts("Segments HLS publiés", [target(f'sum(rate(mam_live_segments_published_total{{{NS}}}[5m])) * 60 or vector(0)', "segments / min")], "short"), 12, 6)
     b.add(ts("Proxys en direct par état", [target(f'max by (status) (mam_live_proxies{{{NS}}})', "{{status}}")], "short"), 12, 6)
-    b.add(logs_panel("Logs du transcodage", problems("transcoder|ffmpeg-launcher|ffmpeg-job")), 24, 8)
+    b.add(logs_panel("Logs du transcodage", problems("transcoder|ffmpeg-launcher|ffmpeg-job|workflow|script-proxy")), 24, 8)
     return b.build()
 
 

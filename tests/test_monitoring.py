@@ -57,10 +57,10 @@ def mam_metric_names() -> set[str]:
         names.add(fam.name)
     for m in (metrics.TASKS, metrics.FFMPEG_JOBS, metrics.SCANS, metrics.SCAN_FILES, metrics.INGEST_RECORDINGS,
               metrics.INGEST_BYTES, metrics.INGEST_FINALIZE, metrics.HTTP_REQUESTS, metrics.DERIVATIVE_BYTES,
-              metrics.WORKFLOW_STEPS, metrics.WORKFLOW_RUNS):
+              metrics.WORKFLOW_STEPS, metrics.WORKFLOW_RUNS, metrics.WORKFLOW_MEDIA):
         names.add(m._name + "_total")
     for h in (metrics.TASK_DURATION, metrics.FFMPEG_DURATION, metrics.FFPROBE_DURATION, metrics.SCAN_DURATION, metrics.HTTP_DURATION,
-              metrics.WORKFLOW_STEP_DURATION):
+              metrics.WORKFLOW_STEP_DURATION, metrics.WORKFLOW_MEDIA_DURATION):
         names |= {h._name + s for s in ("_bucket", "_sum", "_count")}
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)

@@ -769,6 +769,29 @@ class MediaRunner:
 
     # Traitement -----------------------------------------------------------------------------------------------------
     def process(self, job_id) -> None:
+        """Un travail, avec ses métriques (type, issue, durée) pour Grafana."""
+        import time as _time
+
+        from mam import metrics
+        from mam.models import WorkflowMediaJob
+        with self.session() as db:
+            job = db.get(WorkflowMediaJob, job_id)
+            kind = job.kind if job is not None else "other"
+            if kind == "op":
+                kind = str((job.params or {}).get("op") or "op")
+        label = kind if kind in metrics.WORKFLOW_MEDIA_KINDS else "other"
+        started = _time.monotonic()
+        metrics.WORKFLOW_MEDIA_RUNNING.labels(label).inc()
+        outcome = "failed"
+        try:
+            outcome = self._process(job_id)
+        finally:
+            metrics.WORKFLOW_MEDIA_RUNNING.labels(label).dec()
+            metrics.WORKFLOW_MEDIA.labels(label, outcome).inc()
+            if outcome != "retry":
+                metrics.WORKFLOW_MEDIA_DURATION.labels(label).observe(_time.monotonic() - started)
+
+    def _process(self, job_id) -> str:
         from mam.models import WorkflowMediaJob
         from mam.storage import StorageError
         with self.session() as db:
@@ -785,7 +808,7 @@ class MediaRunner:
         except JobFailed as exc:
             self._finish(job_id, "failed", error=str(exc))
             log.warning("travail média de workflow en échec : %s", exc, extra={"event": "workflow_media_failed", **ctx})
-            return
+            return "failed"
         except Exception as exc:
             from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout
             transient = not isinstance(exc, (FFmpegError, FFmpegTimeout, ValueError))
@@ -797,15 +820,16 @@ class MediaRunner:
                     db.commit()
                 log.warning("travail média de workflow interrompu : nouvel essai", exc_info=True,
                             extra={"event": "workflow_media_retry", **ctx})
-                return
+                return "retry"
             message = " ".join(str(exc).split())[:600] if isinstance(exc, (FFmpegError, FFmpegTimeout, StorageError, ValueError)) \
                 else f"erreur interne : {type(exc).__name__}: {str(exc)[:300]}"
             self._finish(job_id, "failed", error=message)
             log.error("travail média de workflow en échec", exc_info=not isinstance(exc, FFmpegError),
                       extra={"event": "workflow_media_failed", "error": message[:300], **ctx})
-            return
+            return "failed"
         self._finish(job_id, "done", result=result)
         log.info("travail média de workflow terminé", extra={"event": "workflow_media_done", **ctx})
+        return "done"
 
     def _fetch(self, job_id, key: str, dst: str, lo: float = 0, hi: float = 5) -> None:
         self._step(job_id, "lecture de la source", lo)

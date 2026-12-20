@@ -181,6 +181,28 @@ export function freeAlias(graph, base) {
 
 /** Texte « où en est le job » d'une exécution. */
 /** Rapport du contrôle qualité : une ligne par contrôle (valeur mesurée, attendu). */
+// --- Export / import JSON ----------------------------------------------------------------------------------------
+export const WORKFLOW_FORMAT = 'theia-workflow';
+
+/** Workflow → document JSON portable (briques, liens, positions, noms, sorties, nouvelles tentatives). Fonction pure (testée). */
+export function workflowExport(wf, exportedAt = new Date().toISOString()) {
+  return { format: WORKFLOW_FORMAT, version: 1, exported_at: exportedAt, name: wf.name, description: wf.description || '',
+    graph: structuredClone(wf.graph) };
+}
+
+/** Texte importé → brouillon de workflow (désactivé, revalidé à l'enregistrement). Lève une Error lisible. Fonction pure (testée). */
+export function parseWorkflowImport(text) {
+  let doc;
+  try { doc = JSON.parse(text); } catch { throw new Error('fichier illisible : JSON invalide'); }
+  if (!doc || typeof doc !== 'object' || doc.format !== WORKFLOW_FORMAT) throw new Error('ce fichier n’est pas un workflow Theia exporté');
+  if (doc.version !== 1) throw new Error(`version ${doc.version} non prise en charge`);
+  const g = doc.graph;
+  if (!g || !Array.isArray(g.nodes) || !Array.isArray(g.edges) || !g.nodes.length) throw new Error('graphe absent ou vide');
+  if (g.nodes.some((n) => !n || typeof n.id !== 'string' || typeof n.brick !== 'string')) throw new Error('brique invalide dans le graphe');
+  return { name: `${String(doc.name || 'Workflow importé').slice(0, 190)} (importé)`, description: String(doc.description || ''),
+    enabled: false, graph: { nodes: g.nodes.map((n) => ({ x: 0, y: 0, params: {}, ...n })), edges: g.edges } };
+}
+
 /** Variables transmises (liste {name, value} ou texte) → « nom = valeur » par ligne. Fonction pure (testée). */
 export function inputsText(value) {
   if (typeof value === 'string') return value;
@@ -344,6 +366,8 @@ export async function render({ api, state, params, main, signal }) {
       manage ? [
         h('button', { type: 'button', class: 'btn btn-small', onclick: () => launch(wf) }, icon('play'), 'Lancer'),
         h('button', { type: 'button', class: 'btn btn-small', onclick: () => startEditing(wf) }, icon('edit'), 'Modifier'),
+        h('button', { type: 'button', class: 'btn btn-small', title: 'Télécharger ce workflow en JSON (à importer ailleurs)',
+          onclick: () => exportWorkflow(wf) }, icon('download'), 'Exporter'),
         h('button', { type: 'button', class: 'btn btn-small', onclick: (e) => toggle(wf, e.currentTarget) }, wf.enabled ? 'Désactiver' : 'Activer'),
         h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-label': `Supprimer ${wf.name}`, onclick: () => remove(wf) }, icon('trash'))] : null);
   };
@@ -699,16 +723,40 @@ export async function render({ api, state, params, main, signal }) {
     loadLive();
     loadRuns();
   };
-  const startEditing = (wf = null) => {
+  const startEditing = (wf = null, imported = null) => {
     const trigger = { id: 't', brick: 'asset.ready', params: {}, x: 40, y: 120 };
     editing = { wf, draft: wf ? { name: wf.name, description: wf.description, enabled: wf.enabled, graph: structuredClone(wf.graph) }
-      : { name: '', description: '', enabled: true, graph: { nodes: [trigger], edges: [] } }, errors: {}, general: [] };
-    selectedNode = wf ? null : 't';
-    dirty = false;
+      : imported || { name: '', description: '', enabled: true, graph: { nodes: [trigger], edges: [] } }, errors: {}, general: [] };
+    selectedNode = wf || imported ? null : 't';
+    dirty = Boolean(imported);
     drawAll();
     if (selectedNode) canvas.select(selectedNode);
     document.getElementById('wf-name')?.focus();
   };
+  // Export : fichier JSON téléchargé ; import : brouillon ouvert dans l'éditeur, désactivé, validé à l'enregistrement
+  // (dossiers, stockages, champs… de cette installation et droits du compte vérifiés comme pour un nouveau workflow).
+  const exportWorkflow = (wf) => {
+    const blob = new Blob([JSON.stringify(workflowExport(wf), null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const name = `${wf.name.replace(/[^\w .()-]+/g, '_').slice(0, 80)}.theia-workflow.json`;
+    const a = h('a', { href: url, download: name, hidden: true });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    announce(`Workflow exporté : ${name}.`);
+  };
+  const importInput = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
+    const file = importInput.files?.[0];
+    importInput.value = '';
+    if (!file) return;
+    try {
+      if (file.size > 2 * 1024 * 1024) throw new Error('fichier trop gros (2 Mo au plus)');
+      const draft = parseWorkflowImport(await file.text());
+      startEditing(null, draft);
+      formMessage(msg, 'ok', `« ${draft.name} » importé : vérifiez les briques (dossiers, stockages, champs de cette installation), puis enregistrez. Il est désactivé.`);
+    } catch (err) { formMessage(msg, 'error', `Import impossible : ${err.message}`); }
+  } });
   const stopEditing = async (force = false) => {
     if (!force && dirty && !(await confirmDialog({ title: 'Abandonner les modifications ?', confirmLabel: 'Abandonner',
       consequences: ['Les briques et liens modifiés depuis le dernier enregistrement sont perdus.'] }))) return;
@@ -971,8 +1019,11 @@ export async function render({ api, state, params, main, signal }) {
   signal.addEventListener('abort', () => main.classList.remove('wf-jobs-hidden'));   // autres pages : hauteur normale
 
   replace(main,
-    pageHeader('Workflows', manage ? h('button', { type: 'button', class: 'btn btn-primary', id: 'wf-new', onclick: () => { if (!editing) startEditing(); } },
-      icon('flow'), 'Nouveau workflow') : null),
+    pageHeader('Workflows', manage ? h('div', { class: 'actions' }, importInput,
+      h('button', { type: 'button', class: 'btn', id: 'wf-import', title: 'Ouvrir un workflow exporté en JSON',
+        onclick: () => { if (!editing) importInput.click(); } }, icon('upload'), 'Importer'),
+      h('button', { type: 'button', class: 'btn btn-primary', id: 'wf-new', onclick: () => { if (!editing) startEditing(); } },
+        icon('flow'), 'Nouveau workflow')) : null),
     msg, approvalsHost,
     h('div', { class: 'wf-shell' }, side, h('section', { class: 'wf-stage card', 'aria-label': 'Canevas' }, stageBar, stageBody), inspector),
     jobsSection);

@@ -3,6 +3,7 @@
 Les critères sont ceux de la bibliothèque (mêmes clés que son adresse) : texte, type, statut, dossier, mots-clé,
 émission, auteur, lieu, dates de tournage, autre champ (« clé=valeur »). Ils sont revalidés à chaque usage : un
 champ archivé depuis l'enregistrement rend la recherche invalide (message clair) plutôt que plus large."""
+import re
 import uuid
 from datetime import date
 
@@ -11,8 +12,9 @@ from sqlalchemy.orm import Session
 from mam.models import AssetStatus
 from mam.search.query import SearchParams
 
-KEYS = ("q", "type", "status", "folder", "tag", "programme", "author", "location", "shot_from", "shot_to", "field")
-TEXT_MAX = {"q": 255, "type": 127, "tag": 50, "programme": 500, "author": 500, "location": 500, "field": 600}
+BOOL_RE = re.compile(r"^[a-z0-9_]{1,64}=(oui|non)$")
+KEYS = ("q", "type", "status", "folder", "tag", "programme", "author", "location", "shot_from", "shot_to", "field", "bools")
+TEXT_MAX = {"q": 255, "type": 127, "tag": 50, "programme": 500, "author": 500, "location": 500, "field": 600, "bools": 600}
 
 
 class SavedSearchInvalid(ValueError):
@@ -48,6 +50,8 @@ def clean_params(raw: dict) -> dict:
                 raise SavedSearchInvalid(f"{key} : date AAAA-MM-JJ attendue") from None
         if key == "field" and "=" not in value:
             raise SavedSearchInvalid("autre champ : « clé=valeur » attendu")
+        if key == "bools" and not all(BOOL_RE.match(x.strip()) for x in value.split(";")):
+            raise SavedSearchInvalid("champs Oui / non : « clé=oui;clé=non » attendu")
         out[key] = value
     if not out:
         raise SavedSearchInvalid("aucun critère : une recherche enregistrée doit filtrer quelque chose")
@@ -62,8 +66,8 @@ def to_search_params(db: Session, params: dict, *, exclude_tag: str | None = Non
     p = clean_params(params)
     defs = {f.key: f for f in field_definitions(db) if f.active}
     fields = []
-    if "field" in p:
-        key, _, value = p["field"].partition("=")
+    for pair in ([p["field"]] if "field" in p else []) + (p["bools"].split(";") if "bools" in p else []):
+        key, _, value = pair.partition("=")
         key, value = key.strip(), value.strip()
         f = defs.get(key)
         if f is None or not value:

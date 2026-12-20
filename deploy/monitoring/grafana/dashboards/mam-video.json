@@ -1,7 +1,7 @@
 {
   "uid": "mam-video",
   "title": "Theia — FFmpeg, proxys H.264 et vignettes",
-  "description": "Jobs FFmpeg par type de dérivé (vignette JPEG, proxy H.264/MP4, format pivot, proxy en direct HLS H.264), issues, durées, dérivés par statut et retards.",
+  "description": "Jobs FFmpeg par type de dérivé (vignette JPEG, proxy H.264/MP4, format pivot, proxy en direct HLS H.264), travaux média des workflows sur le worker (transcodage, transcription, analyse, rewrap, incrustation, PSE…), issues, durées, dérivés par statut et retards.",
   "tags": [
     "mam"
   ],
@@ -411,12 +411,269 @@
     },
     {
       "type": "row",
-      "title": "Dérivés (proxy H.264, vignettes, pivot)",
+      "title": "Travaux média des workflows (worker)",
       "id": 7,
       "collapsed": false,
       "gridPos": {
         "x": 0,
         "y": 23,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Travaux de workflow par type et issue",
+      "description": "Travaux confiés au transcoder du worker par les briques de workflow : transcode, qc, rewrap, timecode, convert, overlay, slate, pse, analyze, transcribe (Whisper), script, copy, deposit, stat (attente d'un fichier), purge.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (kind, outcome) (rate(mam_workflow_media_finished_total{namespace=\"$namespace\"}[5m]))",
+          "legendFormat": "{{kind}} {{outcome}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            },
+            "spanNulls": true
+          },
+          "min": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 8,
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Durée des travaux de workflow (p50 / p95)",
+      "description": "Durée par type de travail (la transcription Whisper et les conversions sont les plus longues).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{namespace=\"$namespace\"}[30m])))",
+          "legendFormat": "p50 {{kind}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{namespace=\"$namespace\"}[30m])))",
+          "legendFormat": "p95 {{kind}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            },
+            "spanNulls": true
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 9,
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Travaux de workflow en cours",
+      "description": "En exécution sur le worker, par type.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (kind) (mam_workflow_media_running{namespace=\"$namespace\"})",
+          "legendFormat": "{{kind}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            },
+            "spanNulls": true
+          },
+          "min": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 10,
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 7
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Travaux de workflow en attente",
+      "description": "En attente d'une place sur le worker (WORKFLOW_MEDIA_CONCURRENCY), par type.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (kind) (mam_workflow_media_jobs{namespace=\"$namespace\", kind!=\"all\", status=\"pending\"})",
+          "legendFormat": "{{kind}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            },
+            "spanNulls": true
+          },
+          "min": 0,
+          "noValue": "0"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 11,
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 7
+      }
+    },
+    {
+      "type": "row",
+      "title": "Dérivés (proxy H.264, vignettes, pivot)",
+      "id": 12,
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 39,
         "w": 24,
         "h": 1
       },
@@ -472,10 +729,10 @@
           "sort": "desc"
         }
       },
-      "id": 8,
+      "id": 13,
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 40,
         "w": 12,
         "h": 8
       }
@@ -546,10 +803,10 @@
           "sort": "desc"
         }
       },
-      "id": 9,
+      "id": 14,
       "gridPos": {
         "x": 12,
-        "y": 24,
+        "y": 40,
         "w": 12,
         "h": 8
       }
@@ -605,10 +862,10 @@
           "sort": "desc"
         }
       },
-      "id": 10,
+      "id": 15,
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 48,
         "w": 12,
         "h": 7
       }
@@ -674,10 +931,10 @@
         "justifyMode": "auto",
         "orientation": "auto"
       },
-      "id": 11,
+      "id": 16,
       "gridPos": {
         "x": 12,
-        "y": 32,
+        "y": 48,
         "w": 12,
         "h": 7
       }
@@ -685,11 +942,11 @@
     {
       "type": "row",
       "title": "Proxy en direct (ingest)",
-      "id": 12,
+      "id": 17,
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 39,
+        "y": 55,
         "w": 24,
         "h": 1
       },
@@ -745,10 +1002,10 @@
           "sort": "desc"
         }
       },
-      "id": 13,
+      "id": 18,
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 56,
         "w": 12,
         "h": 6
       }
@@ -803,10 +1060,10 @@
           "sort": "desc"
         }
       },
-      "id": 14,
+      "id": 19,
       "gridPos": {
         "x": 12,
-        "y": 40,
+        "y": 56,
         "w": 12,
         "h": 6
       }
@@ -826,7 +1083,7 @@
             "type": "loki",
             "uid": "mam-loki"
           },
-          "expr": "{service=~\"transcoder|ffmpeg-launcher|ffmpeg-job\", level=~\"warning|error|critical\"}",
+          "expr": "{service=~\"transcoder|ffmpeg-launcher|ffmpeg-job|workflow|script-proxy\", level=~\"warning|error|critical\"}",
           "queryType": "range",
           "legendFormat": ""
         }
@@ -841,10 +1098,10 @@
         "dedupStrategy": "none",
         "prettifyLogMessage": false
       },
-      "id": 15,
+      "id": 20,
       "gridPos": {
         "x": 0,
-        "y": 46,
+        "y": 62,
         "w": 24,
         "h": 8
       }

@@ -167,6 +167,11 @@ Panneau **Sorties, variables et nouvelles tentatives** de chaque brique :
 - **Nouvelles tentatives personnalisées** : nombre d'essais (1 à 10), premier délai, multiplicateur ; seules les
   erreurs passagères (stockage non monté, réseau, service indisponible) sont retentées.
 
+**Créer un asset puis Transcoder** : quand « Transcoder » traite un asset créé plus haut dans le même job par
+« Créer un asset » (option « Mettre à jour l'asset créé par ce workflow », cochée par défaut), le fichier de cet asset
+est remplacé par le transcodage, puis réindexé : informations techniques, proxy et vignette viennent du nouveau
+fichier. Un média existant, ou un asset qui partage le fichier d'un autre (copie virtuelle), n'est jamais modifié.
+
 ### Briques avancées
 
 | Brique | Rôle |
@@ -209,6 +214,12 @@ l'enregistrement : dossier inaccessible, champ inconnu, destination non autoris�
 cause est entourée de rouge sur le canevas et le message s'affiche dans son panneau.
 
 ## Créer un workflow
+
+**Exporter / Importer** : « Exporter » (barre du workflow) télécharge le workflow en JSON (`*.theia-workflow.json` :
+briques, liens, positions, noms, sorties personnalisées, nouvelles tentatives). « Importer » (en-tête de la page)
+l'ouvre comme **brouillon désactivé** nommé « … (importé) » : rien n'est enregistré avant « Enregistrer », qui le
+valide comme un nouveau workflow (dossiers, stockages, champs et hôtes de cette installation, droits du compte) ; les
+briques à corriger sont entourées de rouge.
 
 1. **Workflows → Nouveau workflow** (droit `workflows.manage`). Le canevas s'ouvre avec un déclencheur.
 2. Choisir le déclencheur et ses paramètres dans le panneau de droite.

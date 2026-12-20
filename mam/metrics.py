@@ -56,6 +56,15 @@ FFMPEG_JOBS = Counter("mam_ffmpeg_jobs_total", "Jobs FFmpeg terminés par type d
                       "(success, failed, timeout, error)", ["kind", "outcome"])
 FFMPEG_DURATION = Histogram("mam_ffmpeg_job_duration_seconds", "Durée d'un job FFmpeg", ["kind"], buckets=DURATION_BUCKETS)
 FFMPEG_RUNNING = Gauge("mam_ffmpeg_jobs_running", "Jobs FFmpeg en cours dans ce processus", ["kind"], multiprocess_mode="livesum")
+# Travaux média des workflows (service transcoder, nœud media) : type = travail, ou traitement pour « op »
+WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "script", "analyze", "transcribe",
+                        "rewrap", "timecode", "convert", "overlay", "slate", "pse")
+WORKFLOW_MEDIA = Counter("mam_workflow_media_finished_total", "Travaux média des workflows terminés par type et issue "
+                         "(done, failed, retry)", ["kind", "outcome"])
+WORKFLOW_MEDIA_DURATION = Histogram("mam_workflow_media_duration_seconds", "Durée d'un travail média de workflow", ["kind"],
+                                    buckets=DURATION_BUCKETS)
+WORKFLOW_MEDIA_RUNNING = Gauge("mam_workflow_media_running", "Travaux média de workflow en cours dans ce processus",
+                               ["kind"], multiprocess_mode="livesum")
 DERIVATIVE_BYTES = Counter("mam_derivative_output_bytes_total", "Octets de dérivés produits (prêts)", ["kind"])
 LIVE_SEGMENTS = Counter("mam_live_segments_published_total", "Segments du proxy en direct publiés")
 FFPROBE_DURATION = Histogram("mam_ffprobe_duration_seconds", "Durée d'une lecture ffprobe (indexation)",
@@ -105,6 +114,10 @@ def prime(service: str) -> None:
             DERIVATIVE_BYTES.labels(kind)
             for outcome in ("success", "failed", "timeout", "error"):
                 FFMPEG_JOBS.labels(kind, outcome)
+        for kind in WORKFLOW_MEDIA_KINDS:
+            WORKFLOW_MEDIA_RUNNING.labels(kind)
+            for outcome in ("done", "failed", "retry"):
+                WORKFLOW_MEDIA.labels(kind, outcome)
     if service == "indexer":                       # le scanner des stockages tourne dans l'indexer
         for outcome in ("completed", "failed", "cancelled"):
             SCANS.labels(outcome)

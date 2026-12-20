@@ -123,3 +123,22 @@ test('workflows : sorties personnalisées, sortie « échec », variables du gra
   assert.equal(graph.nodes[2].alias, undefined);                                    // nom déjà pris : retiré au collage
   assert.equal(brickSummary({ key: 'var.set' }, { name: 'client', value: '{asset.title}' }), '{var.client} = {asset.title}');
 });
+
+test('workflow : export JSON puis import en brouillon désactivé', async () => {
+  const { workflowExport, parseWorkflowImport, inputsText } = await import('../../mam/ui/static/js/views/workflows.js');
+  const wf = { name: 'Livraison', description: 'PAD', graph: { nodes: [{ id: 't', brick: 'manual', params: {}, x: 1, y: 2 },
+    { id: 'a', brick: 'log', params: { message: 'ok' }, alias: 'journal', retry: { attempts: 2, delay: 5, factor: 1 }, x: 3, y: 4 }],
+  edges: [{ from: 't', port: 'out', to: 'a' }] } };
+  const doc = workflowExport(wf, '2026-12-20T00:00:00Z');
+  assert.equal(doc.format, 'theia-workflow');
+  const draft = parseWorkflowImport(JSON.stringify(doc));
+  assert.equal(draft.name, 'Livraison (importé)');
+  assert.equal(draft.enabled, false);
+  assert.deepEqual(draft.graph, wf.graph);
+  doc.graph.nodes[0].x = 99;
+  assert.equal(wf.graph.nodes[0].x, 1);                       // copie, pas une référence
+  assert.throws(() => parseWorkflowImport('{'), /JSON invalide/);
+  assert.throws(() => parseWorkflowImport('{"format":"autre"}'), /workflow Theia/);
+  assert.throws(() => parseWorkflowImport('{"format":"theia-workflow","version":1,"graph":{"nodes":[],"edges":[]}}'), /vide/);
+  assert.equal(inputsText([{ name: 'client', value: 'ACME' }]), 'client = ACME');
+});

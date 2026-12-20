@@ -1328,7 +1328,7 @@
     {
       "type": "timeseries",
       "title": "Travaux média par type",
-      "description": "Travaux en attente ou en cours sur le nœud media, par type (transcode, qc, copy, deposit, purge, script).",
+      "description": "Travaux en attente ou en cours sur le nœud media, par type (transcode, qc, op : rewrap / timecode / conversion / incrustation / slate / PSE, analyze, transcribe, copy, deposit, stat, purge, script).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

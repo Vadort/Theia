@@ -148,12 +148,43 @@ def _validate_transcode(db: Session, principal: Principal, params: dict) -> dict
     except media.OptionError as exc:
         raise BrickInvalid(exc.errors) from None
     opts["filename"] = _text_param(params, "filename", False, 200)
+    opts["update_created"] = bool(params.get("update_created", True))
     return opts
+
+
+def created_by_run(ctx: StepContext, asset: Asset) -> bool:
+    """L'asset a-t-il été créé par « Créer un asset » dans cette exécution, avec son propre fichier (jamais un média
+    existant, ni un fichier partagé par une copie virtuelle) ?"""
+    if not ctx.run_id or asset.storage_key != f"originals/{asset.id}":
+        return False
+    return ctx.db.scalar(select(WorkflowStep.id).where(
+        WorkflowStep.run_id == uuid.UUID(ctx.run_id), WorkflowStep.brick == "asset.create",
+        WorkflowStep.status == "succeeded")
+        .where(WorkflowStep.output["new_asset_id"].as_string() == str(asset.id)).limit(1)) is not None
+
+
+def _apply_to_created(ctx: StepContext, asset: Asset, out: dict) -> dict:
+    """Fichier de l'asset créé remplacé par le transcodage terminé : réindexé (informations techniques, proxy,
+    vignette refaits à partir du nouveau fichier)."""
+    f = out["file"]
+    asset.filename = (f.get("name") or asset.filename)[:255]
+    asset.mime_type = f.get("mime") or asset.mime_type
+    asset.size_bytes = int(f.get("size") or 0)
+    asset.status = AssetStatus.PENDING
+    asset.media_metadata, asset.duration_seconds = None, None
+    _enqueue_index(ctx, str(asset.id))
+    done = {k: v for k, v in out.items() if k not in ("media_job", "phase", "progress", "detail")}
+    done["updated_asset"] = asset.code
+    done["message"] = f"{done.get('message', '')} · asset {asset.code} mis à jour (réindexé)".strip(" ·")
+    return done
 
 
 def _run_transcode(ctx: StepContext) -> dict:
     asset = _require_asset(ctx)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    if (ctx.output or {}).get("phase") == "apply":         # 2e travail : fichier de l'asset créé remplacé
+        await_job(ctx, "copy", {})
+        return _apply_to_created(ctx, asset, dict(ctx.output))
     if (ctx.output or {}).get("media_job") is None:
         src = source_file(ctx, ctx.params.get("source", "original"))
         ext, _ = media.output_ext(media.clean_transcode(ctx.params))
@@ -165,8 +196,14 @@ def _run_transcode(ctx: StepContext) -> dict:
     job = await_job(ctx, "transcode", {})
     result = job.result or {}
     f = result.get("file") or {}
-    return {"file": f, "encoder": result.get("encoder"),
-            "message": f"{f.get('label', '')} {f.get('size', 0) / 1024 ** 2:.1f} Mo".strip()}
+    out = {"file": f, "encoder": result.get("encoder"),
+           "message": f"{f.get('label', '')} {f.get('size', 0) / 1024 ** 2:.1f} Mo".strip()}
+    if ctx.params.get("update_created", True) and f.get("key") and created_by_run(ctx, asset):
+        _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier de l'asset créé")
+        ctx.output = dict(out)
+        await_job(ctx, "copy", {"pairs": [{"src": f["key"], "dst": asset.storage_key, "mime": f.get("mime")}]},
+                  {**out, "phase": "apply"})
+    return out
 
 
 # --- Contrôle qualité -----------------------------------------------------------------------------------------------
@@ -578,7 +615,11 @@ MEDIA_ACTIONS = {
                               "Produit un fichier dans le format choisi (conteneur, codecs, taille, cadence, sonie, extrait), "
                               "sur le nœud media (conteneur FFmpeg dédié, NVIDIA si disponible). Le fichier sert aux briques "
                               "suivantes : Créer un asset, Déposer sur un stockage, Contrôle qualité.", "film", "Traitements",
-                              TRANSCODE_PARAMS,
+                              (*TRANSCODE_PARAMS,
+                               Param("update_created", "bool", "Mettre à jour l'asset créé par ce workflow", default=True,
+                                     help="Si le média est un asset créé plus haut par « Créer un asset », son fichier est "
+                                          "remplacé par le transcodage et réindexé (informations techniques, proxy). "
+                                          "Sans effet sur un média existant.")),
                               produces=(("file_name", "nom du fichier produit"), ("file_ext", "extension"),
                                         ("file_size", "taille (octets)"), ("encoder", "encodeur utilisé"))),
                         _validate_transcode, _run_transcode),

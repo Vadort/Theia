@@ -808,6 +808,12 @@ def test_bool_field_values_filters_conditions_and_search_trigger(world):
     from mam.search.saved import to_search_params
     with Session() as s:
         assert to_search_params(s, {"field": "pad=Non"}).fields == (("pad", "bool", "false"),)
+        both = to_search_params(s, {"field": "pad=oui", "bools": "pad=non"})       # filtres Oui / non dédiés
+        assert both.fields == (("pad", "bool", "true"), ("pad", "bool", "false"))
+    bad = client.post("/saved-searches", headers=h["alice"], json={"name": "X", "params": {"bools": "pad=peut-etre"}})
+    assert bad.status_code == 422
+    ok = client.post("/saved-searches", headers=h["alice"], json={"name": "PAD non", "params": {"bools": "pad=non"}})
+    assert ok.status_code == 201 and ok.json()["params"]["bools"] == "pad=non"
     assert client.get("/assets?field=pad%3Dbof", headers=h["alice"]).status_code == 422
     sid = client.post("/saved-searches", headers=h["alice"], json={"name": "PAD", "params": {"field": "pad=oui"}}).json()["id"]
     g = {"name": "PAD prêt", "graph": {"nodes": [node("t", "search.match", saved_search_id=sid, tag="pad-fait"),

@@ -428,3 +428,29 @@ def test_transcribe_brick_writes_subtitles_and_field(media_world):
     assert base.objects[st.output["files"]["srt"]["key"]][0].decode().startswith("1\n00:00:00,000 --> 00:00:02,000")
     with Session() as s:
         assert s.scalars(select(Asset)).one().fields["transcription"] == "Bonjour à tous"
+
+
+# --- Créer un asset puis transcoder : l'asset créé prend le fichier transcodé ---------------------------------------
+
+def test_transcode_after_create_updates_created_asset(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    start(client, h, ids, Session,
+          [node("c", "asset.create", source="original", target="fixed", folder_id=str(ids["prets"]), title="{asset.title} HQ",
+                switch=True),
+           node("tr", "media.transcode", container="mov", video_codec="prores", prores_profile="hq", audio_codec="pcm_s24le")],
+          [link("t", "c"), link("c", "tr")])
+    with Session() as s:
+        parent = s.scalars(select(Asset)).one()
+        base.objects[parent.storage_key] = (b"ORIGINAL", "video/mp4")
+        parent_id, parent_meta = parent.id, parent.filename
+    work(Session, runner())
+    run = one_run(Session)
+    st = steps_of(Session, run.id)
+    assert run.status == "succeeded", {k: (v.status, v.error) for k, v in st.items()}
+    with Session() as s:
+        new = s.get(Asset, uuid.UUID(st["c"].output["new_asset_id"]))
+        parent = s.get(Asset, parent_id)
+        assert new.filename.endswith(".mov") and new.mime_type == "video/quicktime" and new.media_metadata is None
+        assert base.objects[new.storage_key][0].startswith(b"OUT:")              # fichier de l'asset = transcodage
+        assert parent.filename == parent_meta and base.objects[parent.storage_key][0] == b"ORIGINAL"   # source intacte
+    assert st["tr"].output["updated_asset"] == new.code and ("index", "index", str(new.id)) in queued

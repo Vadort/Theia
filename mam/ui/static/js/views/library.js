@@ -32,6 +32,18 @@ export function normalizeFieldValue(def, value) {
     : ['false', 'non', '0', 'no', 'faux'].includes(String(value || '').trim().toLowerCase()) ? 'non' : 'oui';
 }
 
+/** Filtres des champs Oui / non : « pad=oui;pret=non » ⇄ { pad: 'oui', pret: 'non' }. Fonctions pures (testées). */
+export function parseBools(text) {
+  const out = {};
+  for (const part of String(text || '').split(';')) {
+    const [k, v] = part.split('=').map((x) => (x || '').trim());
+    if (k && (v === 'oui' || v === 'non')) out[k] = v;
+  }
+  return out;
+}
+export const formatBools = (map) => Object.entries(map || {}).filter(([k, v]) => k && (v === 'oui' || v === 'non'))
+  .map(([k, v]) => `${k}=${v}`).join(';') || undefined;
+
 export const SORTS = [['', 'Tri par défaut'], ['relevance', 'Pertinence'], ['newest', 'Plus récents'], ['oldest', 'Plus anciens'], ['title', 'Titre (A→Z)']];
 export const TYPES = [['', 'Tous les types'], ['video', 'Vidéo'], ['audio', 'Audio'], ['image', 'Image'], ['application', 'Document']];
 export const STATUSES = [['', 'Tous les statuts'], ['pending', 'En attente'], ['processing', 'En cours'], ['indexed', 'Indexé'], ['failed', 'En échec']];
@@ -64,12 +76,16 @@ export function activeFilters(params, fieldLabels = {}) {
     const [k, ...rest] = params.field.split('=');
     out.push({ key: 'field', label: `${fieldLabels[k] || k} : ${rest.join('=')}` });
   }
+  const bools = parseBools(params.bools);
+  if (Object.keys(bools).length) {
+    out.push({ key: 'bools', label: Object.entries(bools).map(([k, v]) => `${fieldLabels[k] || k} : ${v === 'oui' ? 'Oui' : 'Non'}`).join(', ') });
+  }
   if (params.sort) out.push({ key: 'sort', label: label(SORTS, params.sort) });
   return out;
 }
 
 /** Les filtres de métadonnées sont-ils renseignés ? (bloc déplié à l'ouverture) */
-export const hasMetaFilters = (params) => Boolean(META_FILTERS.some(([k]) => params[k]) || params.shot_from || params.shot_to || params.field);
+export const hasMetaFilters = (params) => Boolean(META_FILTERS.some(([k]) => params[k]) || params.shot_from || params.shot_to || params.field || params.bools);
 
 /** Index de la sélection après une touche ↑ ↓ Début Fin (bornée). Fonction pure (testée). */
 export function moveSelection(index, key, count) {
@@ -183,7 +199,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const q = h('input', { type: 'search', name: 'q', id: 'flt-q', value: params.q || '', placeholder: 'Titre, nom de fichier, premiers mots, ID…',
     'aria-describedby': 'flt-help', autocomplete: 'off' });
   const fieldDefs = await api.metadataFields(signal).catch(() => []);    // filtre « autre champ » (repli : aucun)
-  const custom = fieldDefs.filter((f) => !f.builtin);
+  const custom = fieldDefs.filter((f) => !f.builtin && f.type !== 'bool');   // « Autre champ »
+  const boolDefs = fieldDefs.filter((f) => f.type === 'bool' && f.active !== false);  // un filtre Oui / non chacun
+  const currentBools = parseBools(params.bools);
   const fieldLabels = Object.fromEntries(fieldDefs.map((f) => [f.key, f.label]));
   const filters = activeFilters(params, fieldLabels);
   const [fieldKey, ...fieldRest] = (params.field || '').split('=');
@@ -191,7 +209,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     h('input', { name, id: `flt-${name}`, value: params[name] || '', autocomplete: 'off', ...attrs }));
   // « Autre champ » : la valeur se choisit selon le type (Oui / non, liste de choix) ou se saisit (texte, nombre, date).
   const fieldPick = h('select', { name: 'fk', id: 'flt-fk' }, h('option', { value: '' }, '— Choisir un champ —'),
-    custom.map((f) => h('option', { value: f.key, selected: f.key === fieldKey }, `${f.label}${f.type === 'bool' ? ' (oui / non)' : ''}`)));
+    custom.map((f) => h('option', { value: f.key, selected: f.key === fieldKey }, f.label)));
   const valueHost = h('div', { class: 'field' });
   const drawValue = (current) => {
     const def = custom.find((f) => f.key === fieldPick.value);
@@ -208,7 +226,11 @@ export async function render({ api, state, params, main, signal, navigate }) {
       ...META_FILTERS.map(([k, l]) => metaInput(k, l, { type: 'text', maxlength: k === 'tag' ? '50' : '500' })),
       metaInput('shot_from', 'Tournage à partir du', { type: 'date' }), metaInput('shot_to', 'Tournage jusqu’au', { type: 'date' }),
       custom.length ? h('div', { class: 'field' }, h('label', { for: 'flt-fk' }, 'Autre champ'), fieldPick) : null,
-      custom.length ? valueHost : null),
+      custom.length ? valueHost : null,
+      ...boolDefs.map((f) => h('div', { class: 'field' }, h('label', { for: `flt-b-${f.key}` }, f.label),
+        h('select', { name: `b_${f.key}`, id: `flt-b-${f.key}` },
+          [['', 'Indifférent'], ['oui', 'Oui (coché)'], ['non', 'Non (décoché)']].map(([v, l]) =>
+            h('option', { value: v, selected: v === (currentBools[f.key] || '') }, l)))))),
     h('p', { class: 'help' }, 'Valeurs exactes (majuscules et accents indifférents). La recherche texte ci-dessus cherche aussi dans la description, les mots-clés et les autres informations de production.'));
   const form = h('form', { role: 'search', class: 'card filter-bar', 'aria-label': 'Rechercher des médias' },
     h('div', { class: 'filters' },
@@ -230,6 +252,12 @@ export async function render({ api, state, params, main, signal, navigate }) {
     v.field = v.fk && v.fv && v.fv.trim() ? `${v.fk}=${v.fv.trim()}` : undefined;
     delete v.fk;
     delete v.fv;
+    const bools = {};
+    for (const k of Object.keys(v).filter((x) => x.startsWith('b_'))) {
+      if (v[k]) bools[k.slice(2)] = v[k];
+      delete v[k];
+    }
+    v.bools = formatBools(bools);
     for (const k of Object.keys(v)) if (v[k] === '') v[k] = undefined;
     return v;
   };
@@ -386,7 +414,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     try {
       data = await api.searchAssets({ q: params.q, type: params.type, status: params.status, sort: params.sort,
         folder_id: params.folder, tag: params.tag, programme: params.programme, author: params.author, location: params.location,
-        shot_from: params.shot_from, shot_to: params.shot_to, field: params.field, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal);
+        shot_from: params.shot_from, shot_to: params.shot_to, field: [params.field, ...Object.entries(parseBools(params.bools)).map(([k, v]) => `${k}=${v}`)], limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal);
     } catch (err) {
       if (err.name === 'AbortError' || signal.aborted) return;
       replace(results, errorState(err, { onRetry: load, what: 'les résultats' }));

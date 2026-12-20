@@ -558,7 +558,7 @@ import { formatTimecode, parseFps, playerKeyAction, stepVolume, volumeIcon } fro
 import { parseTimecode, rangeDuration, rangeProblem } from '../../mam/ui/static/js/subclips.js';
 import { bufferedEnd, percent, snapToFrame } from '../../mam/ui/static/js/markers.js';
 import { clipText } from '../../mam/ui/static/js/send.js';
-import { activeFilters, moveSelection } from '../../mam/ui/static/js/views/library.js';
+import { activeFilters, formatBools, moveSelection, parseBools } from '../../mam/ui/static/js/views/library.js';
 import { jobsBadge, retryable } from '../../mam/ui/static/js/views/jobs.js';
 import { formatClock, formatRelative } from '../../mam/ui/static/js/format.js';
 
@@ -1729,4 +1729,11 @@ test('médias : filtre « Autre champ » Oui / non et liste de choix', async () 
   assert.equal(normalizeFieldValue({ type: 'bool' }, 'false'), 'non');
   assert.equal(normalizeFieldValue({ type: 'bool' }, 'Oui'), 'oui');
   assert.equal(normalizeFieldValue({ type: 'text' }, 'JT'), 'JT');
+});
+
+test('filtres Oui / non : lecture, écriture et pastille', () => {
+  assert.deepEqual(parseBools('pad=oui;pret=non;x=peut-etre;=oui'), { pad: 'oui', pret: 'non' });
+  assert.equal(formatBools({ pad: 'oui', pret: '', z: 'non' }), 'pad=oui;z=non');
+  assert.equal(formatBools({}), undefined);
+  assert.deepEqual(activeFilters({ bools: 'pad=non' }, { pad: 'PAD' }), [{ key: 'bools', label: 'PAD : Non' }]);
 });
