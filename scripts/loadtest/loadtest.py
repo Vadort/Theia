@@ -887,7 +887,9 @@ def workflow_load():
                 st, r = c.json("GET", f"/workflow-runs/{rid}")
             except OSError:
                 continue
-            if st != 200 or r["status"] in ("waiting", "running", "on_hold"):
+            # Seuls les états finaux libèrent une place (l'état « pending » d'un job qui attend son tour en est un
+            # actif : le compter comme fini relançait un job toutes les 5 s, constaté au premier essai).
+            if st != 200 or r["status"] not in ("succeeded", "failed", "cancelled"):
                 continue
             row.update(status=r["status"], ended=round(time.monotonic() - T0, 1), steps_done=r.get("steps_done"))
             row["seconds"] = round(row["ended"] - row["started"], 1)
