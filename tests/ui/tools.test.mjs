@@ -81,3 +81,24 @@ test('menu des médias : « Envoyer vers un workflow… » seulement avec le dro
   assert.equal(workflowOptionLabel({ name: 'JT', enabled: false, active_jobs: 2 }), 'JT (désactivé) · 2 job(s) en cours');
   assert.equal(workflowOptionLabel({ name: 'JT', enabled: true, active_jobs: 0 }), 'JT');
 });
+
+test('lot 2 : conventions de nommage, recherches enregistrées, résumés des nouvelles briques', async () => {
+  const { conventionId, previewPattern } = await import('../../mam/ui/static/js/naming-admin.js');
+  assert.equal(conventionId('Journal télévisé 20h'), 'journal-televise-20h');
+  assert.equal(conventionId('JT', ['jt', 'jt-2']), 'jt-3');
+  assert.equal(previewPattern('{asset.fields.programme}_{asset.code}_{x}', { 'asset.code': 'K5L5WP', fields: { programme: 'JT' } }), 'JT_K5L5WP_{x}');
+  assert.equal(previewPattern('{asset.fields.zz}', { fields: {} }), '‹zz›');
+  const { sameCriteria, searchCriteria } = await import('../../mam/ui/static/js/saved-searches.js');
+  assert.deepEqual(searchCriteria({ q: 'rush', page: '2', view: 'grid', sort: 'title', type: '', programme: 'JT' }), { q: 'rush', programme: 'JT' });
+  assert.equal(sameCriteria({ q: 'rush', programme: 'JT' }, { programme: 'JT', q: 'rush', page: '3' }), true);
+  assert.equal(sameCriteria({ q: 'rush' }, { q: 'rush', type: 'video' }), false);
+  const { brickSummary } = await import('../../mam/ui/static/js/views/workflows.js');
+  const read = { key: 'metadata.read', params: [{ key: 'condition', choices: { equals: 'est égal à', not_empty: 'est renseigné' } }] };
+  const fieldDefs = [{ key: 'programme', label: 'Émission' }];
+  assert.equal(brickSummary(read, { field: 'programme', condition: 'equals', value: 'JT' }, { fieldDefs }), 'Émission est égal à « JT »');
+  assert.equal(brickSummary({ ...read, key: 'metadata.wait' }, { field: 'programme', timeout_hours: 4 }, { fieldDefs }), 'Émission est renseigné · 4 h max');
+  assert.equal(brickSummary({ key: 'search.match' }, { saved_search_id: 's1', tag: 'wf-a' }, { savedSearches: [{ id: 's1', name: 'JT' }] }), '« JT » · mot-clé wf-a');
+  assert.equal(brickSummary({ key: 'derivatives.regenerate' }, { waveform: true }), 'proxy, forme d’onde');
+  assert.equal(brickSummary({ key: 'asset.delete' }, { mode: 'media' }), 'asset et fichiers');
+  assert.equal(brickSummary({ key: 'folder.move' }, { source: 'media', target_id: 'f' }, { folderLabel: () => 'Archives' }), 'dossier du média → Archives');
+});

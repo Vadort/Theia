@@ -884,6 +884,25 @@ class LdapSyncRun(Base):
     errors: Mapped[list | None] = mapped_column(JSON, default=list)
 
 
+# --- Recherches enregistrées (bibliothèque ; déclencheur de workflows) ---------------------------------------------
+
+class SavedSearch(Base):
+    """Recherche enregistrée : critères de la bibliothèque (texte, type, statut, dossier, métadonnées). Personnelle,
+    ou partagée avec tous les comptes (chacun n'y voit que les médias qu'il peut lire). Sert aussi de déclencheur
+    de workflow (« Recherche enregistrée »)."""
+
+    __tablename__ = "saved_searches"
+    __table_args__ = (UniqueConstraint("owner_id", "name", name="uq_saved_searches_owner_name"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    shared: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    params: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 # --- Moteur de workflows (mam.workflows) ------------------------------------------------------------------------
 
 class Workflow(Base):

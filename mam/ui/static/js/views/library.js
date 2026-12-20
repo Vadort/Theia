@@ -13,6 +13,7 @@ import { parseFps } from '../player.js';
 import { folderById, mediaToken } from '../store.js';
 import { previewNode as assetPreview, previewState } from './asset.js';
 import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
+import { savedSearchBar } from '../saved-searches.js';
 
 const PAGE_SIZE = 24;
 const VIEW_KEY = 'mam.libraryView';
@@ -191,6 +192,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       compactSelect('sort', SORTS, params.sort, 'Tri'),
       h('button', { type: 'submit', class: 'btn' }, icon('search', { size: 15 }), 'Rechercher')),
     metaBlock,
+    savedSearchBar({ api, params, navigate, signal }),
     h('p', { class: 'help filter-help', id: 'flt-help' }, 'Début du nom ou premiers mots (« reu », « réunion éq ») ; majuscules et accents indifférents.'),
     filters.length ? h('ul', { class: 'active-filters', 'aria-label': 'Filtres actifs' },
       filters.map((f) => h('li', { class: 'filter-chip' }, f.label,

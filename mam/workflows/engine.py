@@ -22,6 +22,10 @@ on_hold (en pause) · succeeded · failed · cancelled (abandonnée).
 Jonction : une brique où arrivent plusieurs liens attend toutes les branches qui peuvent encore l'atteindre ; une
 branche qui n'y arrivera jamais (autre sortie choisie, brique abandonnée) n'est pas attendue.
 
+Déclencheur « Recherche enregistrée » : toutes les WORKFLOW_SEARCH_SECONDS, chaque workflow actif évalue sa recherche
+(en SQL, avec les droits de son propriétaire) sur les médias prêts qui n'ont pas encore son mot-clé anti-boucle ; pour
+chacun, le mot-clé est posé et le job créé dans la même transaction (verrou sur le workflow : un seul réplica évalue).
+
 Charge : le moteur ne fait que des requêtes courtes ; le travail lourd (Send to) est mis en file pour le worker.
 WORKFLOW_CONCURRENCY borne le nombre d'étapes exécutées en même temps.
 """
@@ -141,6 +145,59 @@ def on_asset_ready(db: Session, asset: Asset) -> int:
     return created
 
 
+def poll_saved_searches(session_factory: Callable[[], Session], batch: int = 100) -> int:
+    """Déclencheur « Recherche enregistrée » : un passage sur tous les workflows actifs qui l'utilisent. Renvoie le
+    nombre de jobs créés. Chaque workflow est traité dans sa propre transaction, sous verrou (SKIP LOCKED)."""
+    from mam.models import SavedSearch
+    from mam.permissions import readable_folder_ids
+    from mam.search.query import sql_search
+    from mam.search.saved import SavedSearchInvalid, to_search_params
+    from mam.workflows.bricks import add_tag
+    with session_factory() as db:
+        ids = [w.id for w in db.scalars(select(Workflow).where(Workflow.enabled.is_(True)))
+               if (w.trigger or {}).get("brick") == "search.match"]
+    created = 0
+    for wf_id in ids:
+        with session_factory() as db:
+            wf = db.scalar(select(Workflow).where(Workflow.id == wf_id, Workflow.enabled.is_(True))
+                           .with_for_update(skip_locked=True))
+            if wf is None:
+                continue                                 # désactivé entre-temps, ou évalué par un autre réplica
+            params = (wf.trigger or {}).get("params") or {}
+            try:
+                owner = _owner(db, wf)
+                saved = db.get(SavedSearch, uuid.UUID(params.get("saved_search_id") or ""))
+                if saved is None:
+                    raise BrickError("recherche enregistrée supprimée")
+                search = to_search_params(db, saved.params, exclude_tag=params.get("tag"), limit=batch, only_ready=True)
+            except (BrickError, SavedSearchInvalid, ValueError) as exc:
+                log.warning("workflow non évalué : %s", exc, extra={"event": "workflow_search_skipped", "workflow_id": str(wf.id),
+                            "action": "corriger le déclencheur du workflow (page Workflows)"})
+                continue
+            readable = None if owner.user.is_admin else readable_folder_ids(db, owner)
+            if readable is not None and not readable:
+                continue
+            assets, _ = sql_search(db, search, readable)
+            for asset in assets:
+                add_tag(asset, params["tag"])
+                create_run(db, wf, asset, f"search.match:{asset.id}:{uuid.uuid4().hex[:12]}", "search.match")
+            db.commit()
+            if assets:
+                created += len(assets)
+                log.info("workflow déclenché par sa recherche : %d média(s)", len(assets),
+                         extra={"event": "workflow_triggered", "workflow_id": str(wf_id), "runs": len(assets)})
+    return created
+
+
+def run_search_trigger(session_factory: Callable[[], Session], stop: threading.Event, interval: float) -> None:
+    while not stop.is_set():
+        try:
+            poll_saved_searches(session_factory)
+        except Exception:
+            log.exception("déclencheur « recherche enregistrée » : erreur (nouvel essai)", extra={"event": "workflow_search_error"})
+        stop.wait(interval)
+
+
 # --- Exécution d'une étape ------------------------------------------------------------------------------------------
 
 def _label(brick: str) -> str:
@@ -193,8 +250,9 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             if run.status == "pending":
                 run.status, run.started_at = "running", now
             step.started_at = step.started_at or now
-            output = run_action(brick, StepContext(db=db, principal=principal, asset=asset, params=step.params or {},
-                                                   output=step.output, now=now, workflow_name=wf.name, run_id=str(run.id)))
+            ctx = StepContext(db=db, principal=principal, asset=asset, params=step.params or {}, output=step.output, now=now,
+                              workflow_name=wf.name, run_id=str(run.id))
+            output = run_action(brick, ctx)
         except Postpone as p:
             step.output, step.next_attempt_at, step.status = p.output, p.until, p.status
             if run.status == "pending":
@@ -230,8 +288,15 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             if not active:
                 run.status, run.finished_at, run.error = "succeeded", now, None
         finished = run.status in FINISHED_RUN
+        asset_id = asset.id if asset is not None else run.asset_id
         db.commit()
-        audit = (wf.id, run.id, run.asset_id, brick, output, principal.user.id)
+        for callback in ctx.after_commit:              # irréversible (file de tâches, fichiers) : après validation
+            try:
+                callback()
+            except Exception:
+                log.exception("suite d'une étape de workflow non faite", extra={"event": "workflow_after_commit_failed",
+                                                                                "run_id": str(run.id), "brick": brick})
+        audit = (wf.id, run.id, asset_id, brick, output, principal.user.id)
         log.info("étape de workflow terminée : %s", _label(brick),
                  extra={"event": "workflow_step_succeeded", "workflow_id": str(wf.id), "run_id": str(run.id),
                         "brick": brick, "node": node_id, "port": port, "run_finished": finished})
@@ -278,6 +343,16 @@ def _audit(session_factory, workflow_id, run_id, asset_id, brick, output, user_i
                 audit_event(db, "asset_fields_updated", keys=output["changed"], **common)
             elif brick == "send.to":
                 audit_event(db, "asset_send_requested", send_id=output.get("send_id"), **common)
+            elif brick == "asset.rename" and output.get("renamed"):
+                audit_event(db, "asset_renamed", old_title=output.get("old_title"), new_title=output.get("new_title"), **common)
+            elif brick == "asset.delete" and output.get("deleted"):
+                audit_event(db, "asset_deleted", folder_id=output.get("folder_id"), mode=output.get("mode"), **common)
+            elif brick == "derivatives.regenerate":
+                for kind in output.get("launched") or []:
+                    audit_event(db, "derivative_regenerated", kind=kind, **common)
+            elif brick == "folder.move" and output.get("moved"):
+                audit_event(db, "folder_moved", **{**common, "target_type": "folder", "target_id": output.get("folder_id")},
+                            from_parent=output.get("from_parent"), to_parent=output.get("to_parent"))
     except Exception:
         log.exception("audit d'une étape de workflow non écrit", extra={"event": "workflow_audit_failed"})
 
@@ -339,10 +414,12 @@ def main() -> None:
     threads = [threading.Thread(target=run_forever, args=(get_session, stop, settings.workflow_poll_seconds,
                                                           settings.workflow_max_attempts),
                                 name=f"workflow-{i}", daemon=True) for i in range(settings.workflow_concurrency)]
+    threads.append(threading.Thread(target=run_search_trigger, args=(get_session, stop, settings.workflow_search_seconds),
+                                    name="workflow-search", daemon=True))
     for t in threads:
         t.start()
-    log.info("moteur de workflows démarré (%d fils)", len(threads), extra={"event": "workflow_engine_started",
-                                                                         "concurrency": len(threads)})
+    log.info("moteur de workflows démarré (%d fils)", settings.workflow_concurrency,
+             extra={"event": "workflow_engine_started", "concurrency": settings.workflow_concurrency})
     try:
         while True:
             time.sleep(3600)

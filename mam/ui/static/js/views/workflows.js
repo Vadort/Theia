@@ -18,10 +18,26 @@ const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['runnin
   ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
 
 /** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
-export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [] } = {}) {
+export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [] } = {}) {
   if (!brick) return '';
   const p = params || {};
+  const fieldLabel = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
+  const choice = (key, v) => (brick.params?.find((x) => x.key === key)?.choices || {})[v] || v || '';
+  const condition = () => (p.field ? `${fieldLabel(p.field)} ${choice('condition', p.condition || 'not_empty')}${p.value ? ` « ${p.value} »` : ''}` : 'champ à choisir');
+  const delay = () => (p.timeout_hours ? ` · ${p.timeout_hours} h max` : '');
   switch (brick.key) {
+    case 'search.match': {
+      const s = savedSearches.find((x) => x.id === p.saved_search_id);
+      return s ? `« ${s.name} »${p.tag ? ` · mot-clé ${p.tag}` : ''}` : 'recherche à choisir';
+    }
+    case 'metadata.read': return condition();
+    case 'metadata.wait': return `${condition()}${delay()}`;
+    case 'user.approve': return `${p.message || 'Valider ce média ?'}${delay()}`;
+    case 'asset.rename': return naming.find((c) => c.id === p.convention)?.pattern || (p.convention ? p.convention : 'convention à choisir');
+    case 'folder.move': return p.target_id ? `${p.source === 'fixed' && p.folder_id ? folderLabel(p.folder_id) : 'dossier du média'} → ${folderLabel(p.target_id)}` : 'destination à choisir';
+    case 'asset.delete': return p.mode === 'media' ? 'asset et fichiers' : 'asset seulement';
+    case 'derivatives.regenerate': return [['proxy', 'proxy'], ['waveform', 'forme d’onde'], ['thumbnail', 'vignette']]
+      .filter(([k]) => p[k] ?? k === 'proxy').map(([, l]) => l).join(', ') || 'rien à relancer';
     case 'asset.ready': {
       if (!p.folder_id) return 'dossier à choisir';
       const kind = (brick.params.find((x) => x.key === 'media_kind')?.choices || {})[p.media_kind || 'any'];
@@ -74,15 +90,16 @@ export function progressLabel(run) {
 export async function render({ api, state, params, main, signal }) {
   const manage = hasCap(state.me, 'workflows.manage');
   replace(main, pageHeader('Workflows'), loadingState());
+  const approve = hasCap(state.me, 'workflows.approve');
   let catalog;
   let fieldDefs = [];
-  let storages = [];
+  let options = { storages: [], saved_searches: [], naming: [] };
   let workflows = [];
   try {
-    [catalog, fieldDefs, storages, workflows] = await Promise.all([
+    [catalog, fieldDefs, options, workflows] = await Promise.all([
       api.workflowBricks(signal),
       api.metadataFields(signal).catch(() => []),
-      manage ? api.workflowOptions(signal).then((o) => o.storages).catch(() => []) : Promise.resolve([]),
+      manage ? api.workflowOptions(signal).catch(() => options) : Promise.resolve(options),
       api.workflows(signal),
     ]);
   } catch (err) {
@@ -94,7 +111,9 @@ export async function render({ api, state, params, main, signal }) {
   const folderLabel = (id) => folderPath(state.folders, id).map((f) => f.name).join(' › ') || 'Dossier inaccessible';
   const sortedFolders = () => [...state.folders].map((f) => ({ id: f.id, label: folderLabel(f.id) }))
     .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
-  const summary = (n) => brickSummary(bricks[n.brick], n.params, { folderLabel, storages, fieldDefs });
+  const { storages } = options;
+  const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming };
+  const summary = (n) => brickSummary(bricks[n.brick], n.params, ctxSummary);
 
   let selectedId = params.id && workflows.some((w) => w.id === params.id) ? params.id : workflows[0]?.id || null;
   let editing = null;                 // { wf (null : nouveau), draft: { name, description, enabled, graph } }
@@ -112,6 +131,7 @@ export async function render({ api, state, params, main, signal }) {
   const stageBody = h('div', { class: 'wf-stage-body' });
   const inspector = h('aside', { class: 'wf-inspector card', 'aria-label': 'Détails de la brique' });
   const runsHost = h('div');
+  const approvalsHost = h('div');
   const current = () => workflows.find((w) => w.id === selectedId) || null;
 
   // --- Colonne de gauche : liste des workflows, ou palette de briques en modification ------------------------------
@@ -217,6 +237,23 @@ export async function render({ api, state, params, main, signal }) {
         return area;
       }
       case 'fields': return fieldsControl(value || {}, id, onChange);
+      case 'field': {
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) }, h('option', { value: '' }, '— Choisir un champ —'),
+          fieldDefs.filter((f) => f.active !== false).map((f) => h('option', { value: f.key, selected: f.key === value }, f.label)));
+        return sel;
+      }
+      case 'saved_search': {
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, options.saved_searches.length ? '— Choisir une recherche —' : 'Aucune recherche enregistrée (Médias → Enregistrer la recherche)'),
+          options.saved_searches.map((x) => h('option', { value: x.id, selected: x.id === value }, `${x.name}${x.shared ? ' (partagée)' : ''}`)));
+        return sel;
+      }
+      case 'naming': {
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, options.naming.length ? '— Choisir une convention —' : 'Aucune convention (Paramètres → Conventions de nommage)'),
+          options.naming.map((c) => h('option', { value: c.id, selected: c.id === value }, `${c.name} — ${c.pattern}`)));
+        return sel;
+      }
       default: {
         const inp = h('input', { type: 'text', id, value: value ?? '', maxlength: '255', oninput: () => onChange(inp.value) });
         return inp;
@@ -254,10 +291,13 @@ export async function render({ api, state, params, main, signal }) {
     const b = bricks[n.brick];
     const errs = nodeErrors(n);
     const graph = canvas.graph;
-    const fieldsFor = (b?.params || []).map((p) => {
+    const fieldsFor = (b?.params || []).filter((p) => !(n.brick === 'folder.move' && p.key === 'folder_id' && n.params.source !== 'fixed')).map((p) => {
       const id = `wf-p-${n.id}-${p.key}`;
       if (n.params[p.key] === undefined && p.default !== undefined) n.params[p.key] = p.default;
-      const control = paramControl(p, n.params[p.key], id, (v) => { n.params[p.key] = v; dirty = true; canvas.redraw(); });
+      const control = paramControl(p, n.params[p.key], id, (v) => {
+        n.params[p.key] = v; dirty = true; canvas.redraw();
+        if (n.brick === 'folder.move' && p.key === 'source') drawInspector();          // « dossier choisi » : son champ
+      });
       const err = errs[p.key] ? h('p', { class: 'field-error' }, errs[p.key]) : null;
       if (err) control.setAttribute('aria-invalid', 'true');
       if (p.type === 'bool') return h('div', { class: 'field field-check' }, h('label', { for: id }, control, ` ${p.label}`), err);
@@ -437,7 +477,9 @@ export async function render({ api, state, params, main, signal }) {
   // --- Jobs (exécutions) -----------------------------------------------------------------------------------------
   const stepRows = (run) => h('ol', { class: 'steps wf-run-steps' }, (run.steps || []).map((s) => h('li', {},
     statusBadge(s.status === 'ready' ? 'waiting' : s.status), ' ', h('strong', {}, s.label), ' ',
-    h('span', { class: 'muted' }, brickSummary(bricks[s.brick], s.params, { folderLabel, storages, fieldDefs })),
+    h('span', { class: 'muted' }, brickSummary(bricks[s.brick], s.params, ctxSummary)),
+    s.output?.decision ? h('span', {}, ` · ${s.output.decision === 'approved' ? 'validé' : 'refusé'} par ${s.output.decided_by}`,
+      s.output.comment ? ` : « ${s.output.comment} »` : '') : null,
     s.attempts > 1 ? h('span', { class: 'muted' }, ` · ${s.attempts} essais`) : null,
     s.next_attempt_at && ['ready', 'on_hold'].includes(s.status) ? h('span', { class: 'muted' }, ` · reprise ${formatRelative(s.next_attempt_at)}`) : null,
     s.output?.message ? h('span', { class: 'muted' }, ` · « ${s.output.message} »`) : null,
@@ -490,6 +532,32 @@ export async function render({ api, state, params, main, signal }) {
       if (key !== shownRunSteps) { shownRunSteps = key; canvas.setRunSteps(steps); }   // redessin seulement si ça change
     }
   };
+  const drawApprovals = (list) => {
+    if (!list.length) { replace(approvalsHost); return; }
+    replace(approvalsHost, h('section', { class: 'card wf-approvals', 'aria-labelledby': 'h-approvals' },
+      h('h2', { id: 'h-approvals' }, icon('check'), ` À valider (${list.length})`),
+      h('ul', { class: 'wf-approval-list' }, list.map((a) => {
+        const comment = h('input', { type: 'text', maxlength: '500', placeholder: 'Commentaire (facultatif)',
+          'aria-label': `Commentaire pour ${a.asset_title || a.workflow_name}` });
+        const decide = async (decision, button) => {
+          busy(button, true);
+          try {
+            await api.decideWorkflowStep(a.run_id, a.step_id, { decision, comment: comment.value.trim() || null });
+            announce(decision === 'approved' ? 'Validé.' : 'Refusé.');
+            await Promise.all([loadApprovals(), loadRuns(), loadLive()]);
+          } catch (err) { formMessage(msg, 'error', err.message); busy(button, false); }
+        };
+        return h('li', { class: 'wf-approval' },
+          h('div', {}, h('strong', {}, a.message || 'Valider ce média ?'),
+            h('div', { class: 'muted' }, a.workflow_name, ' · ', a.asset_id ? h('a', { href: `#/assets/${a.asset_id}` }, a.asset_title || a.asset_code) : 'sans média',
+              a.since ? ` · depuis ${formatRelative(a.since)}` : '', a.timeout_at ? ` · délai ${formatRelative(a.timeout_at)}` : '')),
+          approve ? h('div', { class: 'wf-approval-actions' }, comment,
+            h('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: (e) => decide('approved', e.currentTarget) }, icon('check'), 'Valider'),
+            h('button', { type: 'button', class: 'btn btn-small btn-danger', onclick: (e) => decide('rejected', e.currentTarget) }, icon('close'), 'Refuser'))
+            : h('p', { class: 'muted' }, 'Droit « Workflows : valider » requis pour décider.'));
+      }))));
+  };
+  const loadApprovals = async () => drawApprovals(await api.workflowApprovals(signal).catch(() => []));
   const loadLive = async () => {
     if (!selectedId || editing || !canvas) return;
     const live = await api.workflowLive(selectedId, signal);
@@ -505,7 +573,7 @@ export async function render({ api, state, params, main, signal }) {
   const tick = async () => {
     if (signal.aborted) return;
     if (document.visibilityState === 'visible') {
-      try { await Promise.all([loadRuns(), loadLive()]); } catch { /* prochain essai */ }
+      try { await Promise.all([loadRuns(), loadLive(), loadApprovals()]); } catch { /* prochain essai */ }
     }
     if (!signal.aborted) timer = setTimeout(tick, REFRESH_MS);
   };
@@ -515,12 +583,12 @@ export async function render({ api, state, params, main, signal }) {
   replace(main,
     pageHeader('Workflows', manage ? h('button', { type: 'button', class: 'btn btn-primary', id: 'wf-new', onclick: () => { if (!editing) startEditing(); } },
       icon('flow'), 'Nouveau workflow') : null),
-    msg,
+    msg, approvalsHost,
     h('div', { class: 'wf-shell' }, side, h('section', { class: 'wf-stage card', 'aria-label': 'Canevas' }, stageBar, stageBody), inspector),
     h('h2', {}, 'Jobs'), runsHost);
   drawAll();
   try {
-    await Promise.all([loadRuns(), loadLive()]);
+    await Promise.all([loadRuns(), loadLive(), loadApprovals()]);
   } catch (err) {
     if (err.name === 'AbortError') return null;
     formMessage(msg, 'error', err.message);

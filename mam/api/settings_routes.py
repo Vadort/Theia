@@ -232,3 +232,70 @@ def tools_for(settings) -> list[ToolOut]:
 def get_tools(_: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> ToolsOut:
     """Outils tiers d'administration (Grafana, documentation de l'API) et leurs pages utiles."""
     return ToolsOut(tools=tools_for(get_settings()))
+
+
+# --- Conventions de nommage (brique de workflow « Renommer selon une convention ») -------------------------------
+
+NAMING_KEY = "naming"
+NAMING_MAX = 50
+
+
+class NamingConvention(BaseModel):
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$", description="identifiant stable (utilisé par les workflows)")
+    name: str = Field(min_length=1, max_length=100)
+    pattern: str = Field(min_length=1, max_length=255, description="gabarit du titre : {asset.code}, {asset.fields.<clé>}, {date}…")
+
+
+class NamingOut(BaseModel):
+    items: list[NamingConvention]
+    variables: dict[str, str] = Field(description="variables utilisables dans un gabarit")
+
+
+class NamingIn(BaseModel):
+    items: list[NamingConvention] = Field(max_length=NAMING_MAX)
+
+
+def get_naming(db: Session) -> list[dict]:
+    row = db.get(AppSetting, NAMING_KEY)
+    return list(((row.value or {}) if row else {}).get("items") or [])
+
+
+def _naming_out(db: Session) -> NamingOut:
+    from mam.workflows.bricks import TEMPLATE_VARS
+    return NamingOut(items=[NamingConvention(**c) for c in get_naming(db)],
+                     variables={**{f"{{{k}}}": v for k, v in TEMPLATE_VARS.items()}, "{asset.fields.<clé>}": "valeur d'un champ"})
+
+
+@router.get("/naming", response_model=NamingOut)
+def get_naming_conventions(db: Annotated[Session, Depends(get_db)],
+                           principal: Annotated[Principal, Depends(require_scope("read"))]) -> NamingOut:
+    """Conventions de nommage des médias (gabarits de titre) utilisées par la brique « Renommer »."""
+    return _naming_out(db)
+
+
+@router.put("/naming", response_model=NamingOut)
+def put_naming_conventions(body: NamingIn, db: Annotated[Session, Depends(get_db)],
+                           principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> NamingOut:
+    """Remplace la liste des conventions. Gabarit vérifié (variables connues) ; identifiants uniques. Retirer une
+    convention utilisée par un workflow fait échouer sa brique « Renommer » (message clair) jusqu'à correction."""
+    from mam.workflows.bricks import template_errors
+    ids = set()
+    for i, c in enumerate(body.items):
+        if c.id in ids:
+            raise field_error(["items", i, "id"], "identifiant en double")
+        ids.add(c.id)
+        bad = template_errors(c.pattern)
+        if bad:
+            raise field_error(["items", i, "pattern"], f"variable inconnue : {', '.join(bad)}")
+    before = get_naming(db)
+    value = {"items": [c.model_dump() for c in body.items]}
+    row = db.get(AppSetting, NAMING_KEY)
+    if row is None:
+        db.add(AppSetting(key=NAMING_KEY, value=value, updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = value, principal.user.id
+    db.commit()
+    if before != value["items"]:
+        audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=NAMING_KEY,
+                    conventions=len(body.items))
+    return _naming_out(db)

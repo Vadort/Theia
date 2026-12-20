@@ -114,6 +114,8 @@ class Settings:
     workflow_concurrency: int = field(default_factory=lambda: max(1, int(_env("WORKFLOW_CONCURRENCY", "4"))))
     workflow_poll_seconds: float = field(default_factory=lambda: float(_env("WORKFLOW_POLL_SECONDS", "1")))
     workflow_max_attempts: int = field(default_factory=lambda: max(1, int(_env("WORKFLOW_MAX_ATTEMPTS", "3"))))
+    # Déclencheur « Recherche enregistrée » : intervalle entre deux évaluations des recherches (secondes).
+    workflow_search_seconds: float = field(default_factory=lambda: max(5.0, float(_env("WORKFLOW_SEARCH_SECONDS", "30"))))
     # Journal d'audit (page Activité) : lignes supprimées au-delà de ce délai (0 : jamais) ; même durée dans Loki.
     audit_retention_days: int = field(default_factory=lambda: max(0, int(_env("AUDIT_RETENTION_DAYS", "90"))))
     reconcile_stale_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_STALE_SECONDS", "1800")))

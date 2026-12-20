@@ -67,6 +67,7 @@ class SearchParams:
     shot_to: date | None = None
     fields: tuple[tuple[str, str, str], ...] = ()   # (clé, type du champ, valeur)
     text_keys: tuple[str, ...] = ()                 # champs texte cherchés par `q` en repli SQL
+    exclude_tag: str | None = None                  # SQL seulement : médias SANS ce mot-clé (anti-boucle des workflows)
     sort: Sort | None = None
     limit: int = 50
     offset: int = 0
@@ -274,6 +275,9 @@ def _sql_meta_filters(p: SearchParams, dialect: str) -> list:
             conds.append(equals(key, value))
     if conds:
         conds.insert(0, Asset.fields.is_not(None))
+    if p.exclude_tag and p.exclude_tag.strip():          # sans fiche descriptive : aucun mot-clé, donc candidat
+        tags = Asset.fields["tags"].as_string()          # NULL sans mot-clé : « ne contient pas » doit être vrai
+        conds.append(or_(Asset.fields.is_(None), tags.is_(None), ~has_tag("tags", p.exclude_tag)))
     return conds
 
 

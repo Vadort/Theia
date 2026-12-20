@@ -52,7 +52,7 @@ export const CAP_LABELS = {
   'groups.manage': 'Utilisateurs : gérer les groupes', 'directory.manage': 'Annuaire : gérer', 'activity.view': 'Activité : voir',
   'audit.view': 'Audit : consulter', 'assets.download': 'Télécharger l’original', 'assets.send': 'Send to',
   'assets.classify': 'Classer en lecture seule', 'jobs.retry': 'Relancer les traitements', 'jobs.remove': 'Retirer des jobs', 'assets.delete': 'Supprimer des médias',
-  'workflows.view': 'Workflows : voir', 'workflows.manage': 'Workflows : gérer',
+  'workflows.view': 'Workflows : voir', 'workflows.manage': 'Workflows : gérer', 'workflows.approve': 'Workflows : valider',
 };
 export const capLabel = (cap) => CAP_LABELS[cap] || cap;
 

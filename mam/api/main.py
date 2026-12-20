@@ -36,6 +36,7 @@ from mam.api.system_routes import router as system_router
 from mam.api.capability_routes import router as capability_router
 from mam.api.send_routes import router as send_router
 from mam.api.workflow_routes import router as workflow_router
+from mam.api.saved_search_routes import router as saved_search_router
 from mam.api.subclip_routes import router as subclip_router
 from mam.api.token_routes import router as token_router
 from mam.api.version_routes import router as version_router
@@ -86,6 +87,7 @@ app.include_router(mxl_router)
 app.include_router(system_router)
 app.include_router(capability_router)
 app.include_router(workflow_router)
+app.include_router(saved_search_router)
 
 # Interface web : fichiers statiques servis par l'API (même origine, aucun service supplémentaire).
 UI_DIR = Path(__file__).resolve().parent.parent / "ui" / "static"

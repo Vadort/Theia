@@ -525,3 +525,225 @@ def test_join_does_not_wait_for_a_branch_that_can_no_longer_arrive(world):
     drain(Session)
     with Session() as s:
         assert {x.node_id: x.status for x in s.scalars(select(WorkflowStep))}["j"] == "succeeded"
+
+
+# --- Lot 2 : recherche enregistrée, lecture / attente de métadonnée, validation, renommage, dossiers, suppression ---
+
+def grant(s, user_id, cap):
+    if s.get(UserCapability, (user_id, cap)) is None:
+        s.add(UserCapability(user_id=user_id, capability=cap))
+
+
+def _set_fields(Session, asset_id, **fields):
+    with Session() as s:
+        a = s.get(Asset, asset_id)
+        a.fields = {**(a.fields or {}), **fields}
+        s.commit()
+
+
+def test_saved_search_crud_visibility_and_in_use_protection(world):
+    client, _, h, ids = world
+    r = client.post("/saved-searches", headers=h["alice"], json={"name": "JT", "params": {"programme": "Journal", "type": "video"}})
+    assert r.status_code == 201, r.text
+    sid = r.json()["id"]
+    assert client.post("/saved-searches", headers=h["alice"], json={"name": "JT", "params": {"q": "x"}}).status_code == 409
+    assert client.post("/saved-searches", headers=h["alice"], json={"name": "Vide", "params": {}}).status_code == 422
+    assert client.post("/saved-searches", headers=h["alice"], json={"name": "X", "params": {"evil": "1"}}).status_code == 422
+    assert client.get("/saved-searches", headers=h["bob"]).json() == []                  # personnelle
+    client.patch(f"/saved-searches/{sid}", headers=h["alice"], json={"shared": True})
+    seen = client.get("/saved-searches", headers=h["bob"]).json()
+    assert [s["name"] for s in seen] == ["JT"] and seen[0]["mine"] is False
+    assert client.patch(f"/saved-searches/{sid}", headers=h["bob"], json={"name": "pirate"}).status_code == 403
+    g = {"name": "Par recherche", "graph": {"nodes": [node("t", "search.match", saved_search_id=sid, tag="jt-fait"),
+                                                      node("a", "log", message="ok")], "edges": [link("t", "a")]}}
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    r = client.delete(f"/saved-searches/{sid}", headers=h["alice"])
+    assert r.status_code == 409 and "Par recherche" in r.json()["detail"]
+
+
+def test_search_trigger_tags_asset_and_never_loops(world):
+    client, Session, h, ids = world
+    sid = client.post("/saved-searches", headers=h["alice"], json={"name": "JT", "params": {"programme": "Journal"}}).json()["id"]
+    g = {"name": "Par recherche", "graph": {"nodes": [node("t", "search.match", saved_search_id=sid, tag="JT-traite"),
+                                                      node("a", "log", message="{asset.code}")], "edges": [link("t", "a")]}}
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    hit = add_asset(Session, ids["rushes"], "hit", status=AssetStatus.INDEXED)
+    pending = add_asset(Session, ids["rushes"], "pas prêt")                       # pas indexé : pas candidat
+    other = add_asset(Session, ids["rushes"], "autre", status=AssetStatus.INDEXED)
+    hidden = add_asset(Session, ids["secret"], "caché", status=AssetStatus.INDEXED)  # alice ne le lit pas
+    for a in (hit, pending, hidden):
+        _set_fields(Session, a, programme="journal")                               # casse indifférente
+    _set_fields(Session, other, programme="Météo")
+    assert engine.poll_saved_searches(Session) == 1
+    assert engine.poll_saved_searches(Session) == 0                                # mot-clé posé : plus candidat
+    with Session() as s:
+        assert s.get(Asset, hit).fields["tags"] == ["JT-traite"]
+        assert [r.asset_id for r in s.scalars(select(WorkflowRun))] == [hit]
+        assert s.scalars(select(WorkflowRun)).one().triggered_by == "search.match"
+    _set_fields(Session, hit, tags=[])                                             # mot-clé retiré : de nouveau candidat
+    assert engine.poll_saved_searches(Session) == 1
+
+
+def test_search_trigger_validation_generates_stable_tag(world):
+    client, _, h, ids = world
+    sid = client.post("/saved-searches", headers=h["alice"], json={"name": "JT", "params": {"programme": "Journal"}}).json()["id"]
+    g = {"name": "Auto", "graph": {"nodes": [node("t", "search.match", saved_search_id=sid), node("a", "log", message="x")],
+                                   "edges": [link("t", "a")]}}
+    wf = client.post("/workflows", headers=h["alice"], json=g).json()
+    tag = wf["graph"]["nodes"][0]["params"]["tag"]
+    assert tag.startswith("wf-")
+    again = client.patch(f"/workflows/{wf['id']}", headers=h["alice"], json={"graph": wf["graph"]}).json()
+    assert again["graph"]["nodes"][0]["params"]["tag"] == tag                       # réenregistrer ne le change pas
+    bad = {"name": "Bad", "graph": {"nodes": [node("t", "search.match", saved_search_id=str(uuid.uuid4()), tag="a,b"),
+                                              node("a", "log", message="x")], "edges": [link("t", "a")]}}
+    locs = {tuple(d["loc"][-1:]) for d in client.post("/workflows", headers=h["alice"], json=bad).json()["detail"]}
+    assert {("saved_search_id",), ("tag",)} <= locs
+
+
+def test_metadata_read_branches_and_wait_resumes_when_written(world):
+    client, Session, h, ids = world
+    g = graph_body(ids, [node("r", "metadata.read", field="programme", condition="equals", value="journal"),
+                         node("y", "log", message="oui"), node("n", "log", message="non"),
+                         node("w", "metadata.wait", field="author", condition="not_empty", timeout_hours=0),
+                         node("ok", "log", message="auteur {asset.fields.author}")],
+                   [link("t", "r"), link("r", "y", "yes"), link("r", "n", "no"), link("y", "w"), link("w", "ok", "ok")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    _set_fields(Session, a, programme="Journal")
+    index(Session, a)
+    now = datetime.now(timezone.utc)
+    drain(Session, now=now)
+    with Session() as s:
+        st = {x.node_id: x for x in s.scalars(select(WorkflowStep))}
+        assert st["r"].output["match"] is True and "n" not in st and st["w"].status == "on_hold"
+    drain(Session, now=now + timedelta(seconds=20))                               # toujours vide : reste en pause
+    _set_fields(Session, a, author="Léa")
+    drain(Session, now=now + timedelta(seconds=40))
+    with Session() as s:
+        st = {x.node_id: x for x in s.scalars(select(WorkflowStep))}
+        assert st["w"].output["_port"] == "ok" and st["ok"].output["message"] == "auteur Léa"
+        assert s.scalars(select(WorkflowRun)).one().status == "succeeded"
+
+
+def test_metadata_wait_times_out(world):
+    client, Session, h, ids = world
+    g = graph_body(ids, [node("w", "metadata.wait", field="author", condition="not_empty", timeout_hours=1),
+                         node("late", "log", message="trop tard")], [link("t", "w"), link("w", "late", "timeout")])
+    client.post("/workflows", headers=h["alice"], json=g)
+    index(Session, add_asset(Session, ids["rushes"]))
+    now = datetime.now(timezone.utc)
+    drain(Session, now=now)
+    drain(Session, now=now + timedelta(hours=1, seconds=30))
+    with Session() as s:
+        assert {x.node_id: x.status for x in s.scalars(select(WorkflowStep))}["late"] == "succeeded"
+
+
+def test_user_approval_lists_waits_and_follows_decision(world):
+    client, Session, h, ids = world
+    with Session() as s:
+        s.add(UserCapability(user_id=ids["bob"], capability="workflows.approve"))
+        s.commit()
+    g = graph_body(ids, [node("v", "user.approve", message="Diffuser {asset.title} ?"),
+                         node("ok", "log", message="validé"), node("ko", "log", message="refusé")],
+                   [link("t", "v"), link("v", "ok", "approved"), link("v", "ko", "rejected")])
+    client.post("/workflows", headers=h["alice"], json=g)
+    index(Session, add_asset(Session, ids["rushes"], "sujet"))
+    drain(Session)
+    todo = client.get("/workflow-approvals", headers=h["bob"]).json()
+    assert len(todo) == 1 and todo[0]["message"] == "Diffuser sujet ?"
+    url = f"/workflow-runs/{todo[0]['run_id']}/steps/{todo[0]['step_id']}/decision"
+    assert client.post(url, headers=h["alice"], json={"decision": "approved"}).status_code == 403   # pas le droit Valider
+    r = client.post(url, headers=h["bob"], json={"decision": "rejected", "comment": "son saturé"})
+    assert r.status_code == 200, r.text
+    assert client.post(url, headers=h["bob"], json={"decision": "approved"}).status_code == 409     # une seule décision
+    assert client.get("/workflow-approvals", headers=h["bob"]).json() == []
+    drain(Session)
+    with Session() as s:
+        st = {x.node_id: x for x in s.scalars(select(WorkflowStep))}
+        assert st["v"].output["decided_by"] == "bob@example.org" and st["v"].output["comment"] == "son saturé"
+        assert "ok" not in st and st["ko"].status == "succeeded"
+
+
+def test_rename_with_naming_convention_from_settings(world):
+    client, Session, h, ids = world
+    with Session() as s:
+        grant(s, ids["alice"], "settings.manage")
+        s.commit()
+    bad = client.put("/settings/naming", headers=h["alice"], json={"items": [{"id": "jt", "name": "JT", "pattern": "{oops}"}]})
+    assert bad.status_code == 422
+    r = client.put("/settings/naming", headers=h["alice"], json={"items": [
+        {"id": "jt", "name": "JT", "pattern": "{asset.fields.programme}_{asset.code}_{asset.ext}"}]})
+    assert r.status_code == 200, r.text
+    g = graph_body(ids, [node("r", "asset.rename", convention="jt")], [link("t", "r")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"], "brut")
+    _set_fields(Session, a, programme="JT20")
+    index(Session, a)
+    drain(Session)
+    with Session() as s:
+        asset = s.get(Asset, a)
+        assert asset.title == f"JT20_{asset.code}_mp4"
+    nope = graph_body(ids, [node("r", "asset.rename", convention="absent")], [link("t", "r")], name="Nope")
+    assert client.post("/workflows", headers=h["alice"], json=nope).status_code == 422
+
+
+def test_folder_move_updates_subtree_and_refuses_into_itself(world):
+    client, Session, h, ids = world
+    with Session() as s:
+        s.scalars(select(FolderGrant).filter_by(folder_id=ids["rushes"], user_id=ids["alice"])).one().role = FolderRole.MANAGER
+        s.commit()
+    g = graph_body(ids, [node("m", "folder.move", source="media", target_id=str(ids["prets"]))], [link("t", "m")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201, client.post("/workflows", headers=h["alice"], json=g).text
+    a = add_asset(Session, ids["jour"])                                              # média dans Rushes/Jour 1
+    index(Session, a)
+    drain(Session)
+    with Session() as s:
+        jour, prets = s.get(Folder, ids["jour"]), s.get(Folder, ids["prets"])
+        assert jour.parent_id == prets.id and jour.path == f"{prets.path}{jour.id}/"
+        assert s.scalars(select(WorkflowRun)).one().status == "succeeded"
+    into = graph_body(ids, [node("m", "folder.move", source="fixed", folder_id=str(ids["rushes"]), target_id=str(ids["rushes"]))],
+                      [link("t", "m")], name="Soi")
+    r = client.post("/workflows", headers=h["alice"], json=into)
+    assert r.status_code == 422 and "lui-même" in r.text
+
+
+def test_delete_brick_modes(world):
+    client, Session, h, ids = world
+    with Session() as s:
+        grant(s, ids["alice"], "assets.delete")
+        s.scalars(select(FolderGrant).filter_by(folder_id=ids["rushes"], user_id=ids["alice"])).one().role = FolderRole.MANAGER
+        s.commit()
+    g = graph_body(ids, [node("d", "asset.delete", mode="asset")], [link("t", "d")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])                                            # original dans le stockage de Theia
+    index(Session, a)
+    drain(Session)
+    with Session() as s:
+        run = s.scalars(select(WorkflowRun)).one()
+        assert run.status == "failed" and "stockage de Theia" in run.error and s.get(Asset, a) is not None
+
+
+def test_regenerate_marks_pending_and_enqueues_after_commit(world, monkeypatch):
+    client, Session, h, ids = world
+    from mam.models import Derivative, DerivativeKind, DerivativeStatus
+    with Session() as s:
+        grant(s, ids["alice"], "jobs.retry")
+        s.commit()
+    sent = []
+
+    class Q:
+        def enqueue(self, queue, kind, asset_id):
+            sent.append((queue, kind, asset_id))
+    monkeypatch.setattr("mam.queue.get_queue", lambda: Q())
+    g = graph_body(ids, [node("g", "derivatives.regenerate", proxy=True, waveform=True, thumbnail=False)], [link("t", "g")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        s.get(Asset, a).media_metadata = {"detected_kind": "video"}
+        s.commit()
+    index(Session, a)
+    drain(Session)
+    assert sorted(k for _, k, _ in sent) == ["proxy", "waveform"]
+    with Session() as s:
+        d = s.scalar(select(Derivative).where(Derivative.asset_id == a, Derivative.kind == DerivativeKind.PROXY))
+        assert d.status == DerivativeStatus.PENDING

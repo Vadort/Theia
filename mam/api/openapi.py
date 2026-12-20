@@ -107,9 +107,10 @@ TAGS = [
     {"name": "send", "description": "« Send to » : envoi d'un média (format pivot) vers un stockage de playout (étiquette ply)."},
     {"name": "subclips", "description": "Subclips : extraits virtuels IN/OUT d'un vidéo (sans fichier) ; un « Send to » "
                                         "avec `subclip_id` livre le segment comme un fichier physique."},
-    {"name": "workflows", "description": "Workflows : automatismes en briques (déclencheur « média prêt » ou manuel, puis "
-                                      "métadonnées, déplacement, Send to, attente), exécutions suivies étape par étape."},
-    {"name": "settings", "description": "Paramètres de l'application (format pivot)."},
+    {"name": "workflows", "description": "Workflows : briques posées sur un canevas et reliées (déclencheurs « média prêt », "
+                                      "« recherche enregistrée » ou manuel ; métadonnées, médias, validation, contrôle), "
+                                      "jobs suivis brique par brique, décisions de validation."},
+    {"name": "settings", "description": "Paramètres de l'application (format pivot, conventions de nommage)."},
     {"name": "santé", "description": "Sondes de vivacité et de disponibilité ; état des workers, des files de tâches et des places FFmpeg (page Activité)."},
 ]
 

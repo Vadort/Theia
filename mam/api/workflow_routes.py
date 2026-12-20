@@ -7,7 +7,10 @@
   brique (en attente, en action, en pause, terminée, en échec, abandonnée) avec le nombre d'étapes restant ; vue en
   direct d'un canevas (`GET /workflows/{id}/live`) : jobs présents sur chaque brique et passages récents d'une
   brique à l'autre. Relance d'une exécution en échec, annulation d'une exécution en cours.
-Droits : `workflows.view` pour voir, `workflows.manage` pour créer, modifier, lancer, relancer et annuler (session).
+- Validation par une personne : jobs en pause sur une brique « Validation » (`GET /workflow-approvals`), décision
+  (`POST /workflow-runs/{id}/steps/{step}/decision`) : le job repart par la sortie « validé » ou « refusé ».
+Droits : `workflows.view` pour voir, `workflows.manage` pour créer, modifier, lancer, relancer et annuler,
+`workflows.approve` pour valider ou refuser (session).
 Les exécutions affichées sont limitées aux médias que l'on peut lire."""
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -19,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from mam.api.deps import audit_event, get_db, require_capability
+from mam.api.deps import audit_event, get_db, get_session_principal, require_capability
 from mam.auth import Principal
 from mam.models import Asset, User, Workflow, WorkflowRun, WorkflowStep
 from mam.permissions import Right, effective_rights, readable_folder_ids
@@ -71,6 +74,7 @@ class WorkflowOut(BaseModel):
 
 
 class StepOut(BaseModel):
+    id: uuid.UUID
     node_id: str
     from_node_id: str | None
     brick: str
@@ -120,6 +124,26 @@ class RunIn(BaseModel):
 
 class OptionsOut(BaseModel):
     storages: list[dict] = Field(description="stockages de playout utilisables par la brique « Send to »")
+    saved_searches: list[dict] = Field(default_factory=list, description="recherches enregistrées utilisables comme déclencheur")
+    naming: list[dict] = Field(default_factory=list, description="conventions de nommage (Paramètres)")
+
+
+class ApprovalOut(BaseModel):
+    run_id: uuid.UUID
+    step_id: uuid.UUID
+    workflow_id: uuid.UUID
+    workflow_name: str
+    asset_id: uuid.UUID | None
+    asset_code: str | None
+    asset_title: str | None
+    message: str
+    since: str | None
+    timeout_at: datetime | None = Field(None, description="fin du délai (sortie « délai dépassé »), si un délai est fixé")
+
+
+class DecisionIn(BaseModel):
+    decision: str = Field(pattern="^(approved|rejected)$", description="approved (valider) ou rejected (refuser)")
+    comment: str | None = Field(None, max_length=500)
 
 
 class LiveOut(BaseModel):
@@ -182,10 +206,14 @@ def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_ste
         steps_done=sum(1 for s in steps if s.status == "succeeded"), steps_left=left,
         current=[_label(s.brick) for s in active], error=run.error, created_at=run.created_at,
         started_at=run.started_at, finished_at=run.finished_at,
-        steps=[StepOut(node_id=s.node_id, from_node_id=s.from_node_id, brick=s.brick, label=_label(s.brick),
-                       params=s.params or {}, status=s.status, attempts=s.attempts, output=s.output, error=s.error,
-                       next_attempt_at=s.next_attempt_at, created_at=s.created_at, started_at=s.started_at,
-                       finished_at=s.finished_at) for s in steps] if with_steps else None)
+        steps=[_step_out(s) for s in steps] if with_steps else None)
+
+
+def _step_out(s: WorkflowStep) -> StepOut:
+    return StepOut(id=s.id, node_id=s.node_id, from_node_id=s.from_node_id, brick=s.brick, label=_label(s.brick),
+                   params=s.params or {}, status=s.status, attempts=s.attempts, output=s.output, error=s.error,
+                   next_attempt_at=s.next_attempt_at, created_at=s.created_at, started_at=s.started_at,
+                   finished_at=s.finished_at)
 
 
 def _visible_runs(db: Session, principal: Principal):
@@ -226,9 +254,73 @@ def list_bricks(principal: Annotated[Principal, Depends(VIEW)]) -> dict:
 
 @router.get("/workflows/options", response_model=OptionsOut)
 def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(MANAGE)]) -> OptionsOut:
-    """Choix proposés dans les paramètres des briques : stockages de playout autorisés pour « Send to »."""
+    """Choix proposés dans les paramètres des briques : stockages de playout autorisés pour « Send to », recherches
+    enregistrées (déclencheur), conventions de nommage (« Renommer »)."""
+    from mam.api.saved_search_routes import visible_searches
     from mam.api.send_routes import _targets
-    return OptionsOut(storages=[{"id": str(s.id), "name": s.name} for s in _targets(db, principal)])
+    from mam.api.settings_routes import get_naming
+    from mam.models import SavedSearch
+    return OptionsOut(storages=[{"id": str(s.id), "name": s.name} for s in _targets(db, principal)],
+                      saved_searches=[{"id": str(x.id), "name": x.name, "shared": x.shared, "params": x.params}
+                                      for x in db.scalars(visible_searches(db, principal).order_by(SavedSearch.name))],
+                      naming=[{"id": c["id"], "name": c["name"], "pattern": c["pattern"]} for c in get_naming(db)])
+
+
+# --- Validation par une personne -----------------------------------------------------------------------------------
+
+def _can_view_approvals(db: Session, principal: Principal) -> None:
+    from mam.api.deps import has_capability
+    if not (has_capability(db, principal, "workflows.approve") or has_capability(db, principal, "workflows.view")):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "droit « Workflows : voir » ou « Workflows : valider » requis")
+
+
+def _pending_approvals(db: Session, principal: Principal):
+    return (select(WorkflowStep, WorkflowRun)
+            .join(WorkflowRun, WorkflowRun.id == WorkflowStep.run_id)
+            .where(WorkflowStep.brick == "user.approve", WorkflowStep.status == "on_hold",
+                   WorkflowRun.id.in_(_visible_runs(db, principal).with_only_columns(WorkflowRun.id)))
+            .order_by(WorkflowStep.created_at))
+
+
+@router.get("/workflow-approvals", response_model=list[ApprovalOut])
+def list_approvals(db: Annotated[Session, Depends(get_db)],
+                   principal: Annotated[Principal, Depends(get_session_principal)]) -> list[ApprovalOut]:
+    """Jobs en pause sur une brique « Validation par une personne », les plus anciens d'abord (médias lisibles)."""
+    _can_view_approvals(db, principal)
+    out = []
+    for step, run in db.execute(_pending_approvals(db, principal).limit(200)).all():
+        o = step.output or {}
+        if o.get("awaiting") != "decision" or o.get("decision"):
+            continue
+        wf = db.get(Workflow, run.workflow_id)
+        asset = db.get(Asset, run.asset_id) if run.asset_id else None
+        hours = int((step.params or {}).get("timeout_hours") or 0)
+        out.append(ApprovalOut(run_id=run.id, step_id=step.id, workflow_id=run.workflow_id, workflow_name=wf.name if wf else "",
+                               asset_id=asset.id if asset else None, asset_code=asset.code if asset else None,
+                               asset_title=asset.title if asset else None, message=o.get("message") or "",
+                               since=o.get("since"), timeout_at=step.next_attempt_at if hours else None))
+    return out
+
+
+@router.post("/workflow-runs/{run_id}/steps/{step_id}/decision", response_model=StepOut)
+def decide(run_id: uuid.UUID, step_id: uuid.UUID, body: DecisionIn, db: Annotated[Session, Depends(get_db)],
+           principal: Annotated[Principal, Depends(require_capability("workflows.approve"))]) -> StepOut:
+    """Valide ou refuse un job en attente de décision : il repart par la sortie choisie dès la prochaine seconde.
+    Une seule décision par étape (409 si déjà décidée ou plus en attente)."""
+    run = _run_for(db, principal, run_id)
+    step = db.scalar(select(WorkflowStep).where(WorkflowStep.id == step_id, WorkflowStep.run_id == run.id).with_for_update())
+    if step is None or step.brick != "user.approve":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "étape de validation introuvable")
+    if step.status != "on_hold" or (step.output or {}).get("decision") or run.status not in ACTIVE_RUN:
+        raise HTTPException(status.HTTP_409_CONFLICT, "ce job n'attend plus de décision")
+    now = datetime.now(timezone.utc)
+    step.output = {**(step.output or {}), "decision": body.decision, "decided_by": principal.user.email,
+                   "comment": (body.comment or "").strip() or None, "decided_at": now.isoformat()}
+    step.next_attempt_at = now                         # repris par le moteur à son prochain passage
+    db.commit()
+    audit_event(db, "workflow_step_decided", user_id=str(principal.user.id), target_type="workflow",
+                target_id=str(run.workflow_id), run_id=str(run.id), step_id=str(step.id), decision=body.decision)
+    return _step_out(step)
 
 
 # --- Workflows ------------------------------------------------------------------------------------------------------

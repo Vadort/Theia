@@ -10,8 +10,10 @@ l'enregistrement, avec les droits de la personne qui enregistre. Les actions rev
 du workflow à chaque exécution : un droit retiré entre-temps fait échouer l'étape, avec la raison.
 
 Les actions n'écrivent qu'en base, dans la session de l'étape : l'action et « étape terminée » sont validées dans la
-même transaction. Les traitements lourds (Send to : transcodage) sont seulement mis en file pour les services
-existants (worker FFmpeg), jamais exécutés par le moteur.
+même transaction. Ce qui ne peut pas être annulé (mise en file d'une tâche, suppression d'un fichier du stockage
+objet) est fait APRÈS la validation (`StepContext.after_commit`) : un échec avant validation ne laisse aucune trace.
+Les traitements lourds (Send to, proxys : transcodage) sont seulement mis en file pour les services existants
+(worker FFmpeg), jamais exécutés par le moteur.
 """
 import logging
 import re
@@ -34,6 +36,13 @@ MEDIA_KINDS = {"any": "Tous les médias", "video": "Vidéos", "audio": "Sons", "
 LOG_LEVELS = {"info": "Information", "warning": "Avertissement", "error": "Erreur"}
 END_OUTCOMES = {"success": "Terminé", "failure": "En échec"}
 CATEGORIES = ["Déclencheurs", "Métadonnées", "Médias", "Contrôle", "Journal"]
+CONDITIONS = {"equals": "est égal à", "contains": "contient", "not_empty": "est renseigné", "empty": "est vide"}
+DELETE_MODES = {"asset": "L'asset seulement (l'original reste sur son stockage SMB/NFS)",
+                "media": "L'asset et ses fichiers (purge du stockage de Theia)"}
+FOLDER_SOURCES = {"media": "Le dossier du média", "fixed": "Un dossier choisi"}
+MAX_HOLD_HOURS = 720                     # attente d'une métadonnée ou d'une décision : 30 jours au plus
+RECHECK_SECONDS = 15                     # attente d'une métadonnée : relecture toutes les 15 s
+TAG_RE = re.compile(r"^[A-Za-z0-9_.-]{1,50}$")   # ASCII : comparé tel quel dans le JSON des mots-clés
 
 
 class BrickInvalid(Exception):
@@ -64,7 +73,7 @@ class Postpone(Exception):
 @dataclass(frozen=True)
 class Param:
     key: str
-    type: str            # folder | bool | choice | fields | storage | text | template | number
+    type: str            # folder | bool | choice | fields | field | storage | saved_search | naming | text | template | number
     label: str
     required: bool = False
     help: str | None = None
@@ -84,6 +93,7 @@ class StepContext:
     now: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     workflow_name: str = ""
     run_id: str = ""
+    after_commit: list = field(default_factory=list)     # appelés par le moteur une fois l'étape validée
 
 
 @dataclass(frozen=True)
@@ -151,6 +161,7 @@ def _check_right(ctx: StepContext, folder: Folder | None, right: Right, what: st
 PLACEHOLDER_RE = re.compile(r"\{([a-z_]+(?:\.[a-z0-9_]+){0,2})\}")
 TEMPLATE_VARS = {"asset.code": "ID court du média", "asset.title": "titre", "asset.filename": "nom du fichier",
                  "asset.id": "identifiant complet", "asset.kind": "type (video, audio, image)",
+                 "asset.ext": "extension du fichier (mxf, mp4…)",
                  "workflow.name": "nom du workflow", "run.id": "identifiant de l'exécution",
                  "date": "date du jour (AAAA-MM-JJ)", "time": "heure (HH:MM:SS)"}
 
@@ -178,6 +189,7 @@ def render_template(text: str, ctx: StepContext) -> str:
         getters = {"asset.code": lambda: asset.code, "asset.title": lambda: asset.title,
                    "asset.filename": lambda: asset.filename, "asset.id": lambda: asset.id,
                    "asset.kind": lambda: asset_kind(asset), "workflow.name": lambda: ctx.workflow_name,
+                   "asset.ext": lambda: asset.filename.rsplit(".", 1)[1].lower() if "." in asset.filename else "",
                    "run.id": lambda: ctx.run_id, "date": lambda: ctx.now.strftime("%Y-%m-%d"),
                    "time": lambda: ctx.now.strftime("%H:%M:%S")}
         if name not in getters:
@@ -403,6 +415,375 @@ def _run_end(ctx: StepContext) -> dict:
     return {"_end": ctx.params.get("outcome", "success"), "message": render_template(ctx.params.get("message") or "", ctx)}
 
 
+# --- Déclencheur « Recherche enregistrée » --------------------------------------------------------------------------
+
+def _validate_search_match(db: Session, principal: Principal, params: dict) -> dict:
+    from mam.models import SavedSearch
+    from mam.search.saved import SavedSearchInvalid, to_search_params
+    errors = {}
+    saved = None
+    try:
+        saved = db.get(SavedSearch, uuid.UUID(str(params.get("saved_search_id") or "")))
+    except ValueError:
+        saved = None
+    if saved is None or not (saved.shared or saved.owner_id == principal.user.id or principal.user.is_admin):
+        errors["saved_search_id"] = "choisissez une recherche enregistrée (la vôtre ou une recherche partagée)"
+        saved = None
+    else:
+        try:
+            to_search_params(db, saved.params)
+        except SavedSearchInvalid as exc:
+            errors["saved_search_id"] = f"recherche invalide : {exc}"
+    # Mot-clé anti-boucle : posé sur le média au lancement ; le média ne correspond plus à la recherche du workflow.
+    tag = str(params.get("tag") or "").strip() or f"wf-{uuid.uuid4().hex[:6]}"
+    if not TAG_RE.match(tag):
+        errors["tag"] = "1 à 50 caractères : lettres sans accent, chiffres, « _ », « . » ou « - »"
+    if errors:
+        raise BrickInvalid(errors)
+    return {"saved_search_id": str(saved.id), "tag": tag}
+
+
+def add_tag(asset: Asset, tag: str) -> bool:
+    """Ajoute le mot-clé (s'il n'y est pas déjà, casse et accents indifférents) ; True si ajouté."""
+    from mam.search.query import fold
+    fields = dict(asset.fields or {})
+    tags = fields.get("tags") if isinstance(fields.get("tags"), list) else []
+    if any(fold(str(t)) == fold(tag) for t in tags):
+        return False
+    fields["tags"] = [*tags, tag]
+    asset.fields = fields
+    return True
+
+
+# --- Conditions sur une métadonnée (Lire, Attendre) -----------------------------------------------------------------
+
+def _active_field_keys(db: Session) -> dict[str, str]:
+    from mam.api.metadata_field_routes import definitions
+    return {f.key: f.label for f in definitions(db) if f.active}
+
+
+def _validate_condition(db: Session, params: dict, *, timeout: bool) -> dict:
+    errors, out = {}, {}
+    fields = _active_field_keys(db)
+    key = params.get("field")
+    if key not in fields:
+        errors["field"] = "choisissez un champ de métadonnées actif"
+    out["field"] = key
+    op = params.get("condition") or "not_empty"
+    if op not in CONDITIONS:
+        errors["condition"] = "condition inconnue"
+    out["condition"] = op
+    try:
+        out["value"] = _text_param(params, "value", op in ("equals", "contains"), 500) if op in ("equals", "contains") else ""
+    except BrickInvalid as exc:
+        errors.update(exc.errors)
+    if timeout:
+        try:
+            hours = int(params.get("timeout_hours") or 0)
+        except (TypeError, ValueError):
+            hours = -1
+        if not 0 <= hours <= MAX_HOLD_HOURS:
+            errors["timeout_hours"] = f"entre 0 (sans limite) et {MAX_HOLD_HOURS} heures"
+        out["timeout_hours"] = hours
+    if errors:
+        raise BrickInvalid(errors)
+    return out
+
+
+def condition_holds(value, condition: str, expected: str) -> bool:
+    from mam.search.query import fold
+    empty = value is None or (isinstance(value, str) and not value.strip()) or value == []
+    if condition == "empty":
+        return empty
+    if condition == "not_empty":
+        return not empty
+    if empty:
+        return False
+    values = value if isinstance(value, list) else [value]
+    want = fold(expected or "")
+    if condition == "equals":
+        return any(fold(str(v)) == want for v in values)
+    return any(want in fold(str(v)) for v in values)
+
+
+def _shown(value) -> str:
+    return ", ".join(map(str, value)) if isinstance(value, list) else ("" if value is None else str(value))
+
+
+def _read_condition(ctx: StepContext) -> tuple[bool, str]:
+    asset = _require_asset(ctx)
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    key = ctx.params["field"]
+    if key not in _active_field_keys(ctx.db):
+        raise BrickError(f"le champ « {key} » a été archivé ou supprimé : corrigez la brique")
+    value = (asset.fields or {}).get(key)
+    return condition_holds(value, ctx.params.get("condition", "not_empty"), render_template(ctx.params.get("value") or "", ctx)), _shown(value)
+
+
+def _run_metadata_read(ctx: StepContext) -> dict:
+    match, value = _read_condition(ctx)
+    return {"_port": "yes" if match else "no", "field": ctx.params["field"], "value": value, "match": match}
+
+
+def _hours_elapsed(ctx: StepContext, since: datetime) -> bool:
+    hours = int(ctx.params.get("timeout_hours") or 0)
+    return bool(hours) and ctx.now >= since + timedelta(hours=hours)
+
+
+def _since(ctx: StepContext) -> datetime:
+    raw = (ctx.output or {}).get("since")
+    return datetime.fromisoformat(raw) if raw else ctx.now
+
+
+def _run_metadata_wait(ctx: StepContext) -> dict:
+    match, value = _read_condition(ctx)
+    since = _since(ctx)
+    if match:
+        return {"_port": "ok", "field": ctx.params["field"], "value": value}
+    if _hours_elapsed(ctx, since):
+        return {"_port": "timeout", "field": ctx.params["field"], "value": value}
+    label = _active_field_keys(ctx.db).get(ctx.params["field"], ctx.params["field"])
+    expected = f" « {ctx.params.get('value')} »" if ctx.params.get("value") else ""
+    raise Postpone(ctx.now + timedelta(seconds=RECHECK_SECONDS),
+                   {"since": since.isoformat(), "message": f"attend : {label} {CONDITIONS[ctx.params['condition']]}{expected}"})
+
+
+# --- Validation par une personne ------------------------------------------------------------------------------------
+
+def _validate_approve(db: Session, principal: Principal, params: dict) -> dict:
+    message = _text_param(params, "message", False, 500)
+    try:
+        hours = int(params.get("timeout_hours") or 0)
+    except (TypeError, ValueError):
+        hours = -1
+    if not 0 <= hours <= MAX_HOLD_HOURS:
+        raise BrickInvalid({"timeout_hours": f"entre 0 (sans limite) et {MAX_HOLD_HOURS} heures"})
+    return {"message": message, "timeout_hours": hours}
+
+
+def _run_approve(ctx: StepContext) -> dict:
+    out = dict(ctx.output or {})
+    decision = out.get("decision")
+    if decision in ("approved", "rejected"):
+        return {"_port": decision, **{k: out.get(k) for k in ("decision", "decided_by", "comment", "message", "decided_at")}}
+    since = _since(ctx)
+    message = out.get("message") or render_template(ctx.params.get("message") or "", ctx) or "Valider ce média ?"
+    if _hours_elapsed(ctx, since):
+        return {"_port": "timeout", "message": message}
+    hours = int(ctx.params.get("timeout_hours") or 0)
+    until = since + timedelta(hours=hours) if hours else ctx.now + timedelta(days=1)   # sans limite : relu chaque jour
+    raise Postpone(until, {"awaiting": "decision", "since": since.isoformat(), "message": message})
+
+
+# --- Renommer selon une convention ----------------------------------------------------------------------------------
+
+def _validate_rename(db: Session, principal: Principal, params: dict) -> dict:
+    from mam.api.settings_routes import get_naming
+    conv = params.get("convention")
+    if conv not in {c["id"] for c in get_naming(db)}:
+        raise BrickInvalid({"convention": "choisissez une convention (Paramètres → Conventions de nommage)"})
+    return {"convention": conv}
+
+
+def _run_rename(ctx: StepContext) -> dict:
+    from mam.api.settings_routes import get_naming
+    asset = _require_asset(ctx)
+    conv = next((c for c in get_naming(ctx.db) if c["id"] == ctx.params.get("convention")), None)
+    if conv is None:
+        raise BrickError(f"convention de nommage « {ctx.params.get('convention')} » retirée des paramètres")
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier du média")
+    title = " ".join(render_template(conv["pattern"], ctx).split())[:255]
+    if not title:
+        raise BrickError(f"la convention « {conv['name']} » donne un titre vide pour ce média (champ non renseigné ?)")
+    if title == asset.title:
+        return {"renamed": False, "new_title": title}
+    old, asset.title = asset.title, title
+    return {"renamed": True, "old_title": old, "new_title": title, "convention": conv["name"]}
+
+
+# --- Déplacer un dossier --------------------------------------------------------------------------------------------
+
+def _validate_folder_move(db: Session, principal: Principal, params: dict) -> dict:
+    from mam.permissions import can_create_child
+    errors, out = {}, {}
+    source = params.get("source") or "media"
+    if source not in FOLDER_SOURCES:
+        errors["source"] = "choix inconnu"
+    out["source"] = source
+    out["folder_id"] = None
+    if source == "fixed":
+        try:
+            out["folder_id"] = str(_folder(db, principal, params.get("folder_id")).id)
+        except ValueError as exc:
+            errors["folder_id"] = str(exc)
+    try:
+        target = _folder(db, principal, params.get("target_id"))
+        if not can_create_child(effective_rights(db, principal, target)):
+            errors["target_id"] = "droit « modification » requis sur le dossier de destination"
+        out["target_id"] = str(target.id)
+    except ValueError as exc:
+        errors["target_id"] = str(exc)
+    if not errors and out["folder_id"] == out["target_id"]:
+        errors["target_id"] = "un dossier ne peut pas être déplacé dans lui-même"
+    if errors:
+        raise BrickInvalid(errors)
+    return out
+
+
+def _run_folder_move(ctx: StepContext) -> dict:
+    from sqlalchemy import select
+
+    from mam.models import SearchOutbox
+    from mam.permissions import can_create_child, can_rename_or_delete
+    db = ctx.db
+    if ctx.params.get("source") == "fixed":
+        folder = db.get(Folder, uuid.UUID(ctx.params["folder_id"]))
+        if folder is None:
+            raise BrickError("dossier à déplacer supprimé")
+    else:
+        asset = _require_asset(ctx)
+        folder = db.get(Folder, asset.folder_id) if asset.folder_id else None
+        if folder is None:
+            raise BrickError("le média n'est dans aucun dossier")
+    target = db.get(Folder, uuid.UUID(ctx.params["target_id"]))
+    if target is None:
+        raise BrickError("dossier de destination supprimé")
+    if folder.parent_id == target.id:
+        return {"moved": False, "folder": folder.name}
+    if target.path.startswith(folder.path):
+        raise BrickError(f"« {folder.name} » ne peut pas aller dans lui-même ou dans un de ses sous-dossiers")
+    parent = db.get(Folder, folder.parent_id) if folder.parent_id else None
+    rights = effective_rights(db, ctx.principal, folder)
+    if not can_rename_or_delete(rights, effective_rights(db, ctx.principal, parent) if parent else None):
+        raise BrickError(f"le propriétaire du workflow n'a pas le droit de déplacer « {folder.name} » (gestion du dossier requise)")
+    if not can_create_child(effective_rights(db, ctx.principal, target)):
+        raise BrickError("le propriétaire du workflow n'a plus le droit « modification » sur le dossier de destination")
+    if db.scalar(select(Folder.id).where(Folder.parent_id == target.id, Folder.name == folder.name)) is not None:
+        raise BrickError(f"un dossier « {folder.name} » existe déjà dans « {target.name} »")
+    old, new = folder.path, target.path + f"{folder.id}/"
+    subtree = list(db.scalars(select(Folder).where(Folder.path.startswith(old, autoescape=True))))
+    for f in subtree:
+        f.path = new + f.path[len(old):]
+    source_parent = folder.parent_id
+    folder.parent_id = target.id
+    ids = list(db.scalars(select(Asset.id).where(Asset.folder_id.in_([f.id for f in subtree]))))
+    db.add_all(SearchOutbox(asset_id=i) for i in ids)      # chemin du dossier indexé (recherche « sous-dossiers »)
+    return {"moved": True, "folder_id": str(folder.id), "folder": folder.name, "to": target.name, "assets": len(ids),
+            "from_parent": str(source_parent) if source_parent else None, "to_parent": str(target.id)}
+
+
+# --- Supprimer ------------------------------------------------------------------------------------------------------
+
+def _validate_delete(db: Session, principal: Principal, params: dict) -> dict:
+    from mam.api.deps import has_capability
+    mode = params.get("mode") or "asset"
+    if mode not in DELETE_MODES:
+        raise BrickInvalid({"mode": "choix inconnu"})
+    if not has_capability(db, principal, "assets.delete"):
+        raise BrickInvalid({"mode": "droit « supprimer des médias » requis"})
+    return {"mode": mode}
+
+
+def _run_delete(ctx: StepContext) -> dict:
+    from mam.api.deps import has_capability
+    from mam.storages.files import parse_key
+    asset = _require_asset(ctx)
+    if not has_capability(ctx.db, ctx.principal, "assets.delete"):
+        raise BrickError("le propriétaire du workflow n'a plus le droit « supprimer des médias »")
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.DELETE, "le dossier du média")
+    external = parse_key(asset.storage_key) is not None
+    mode = ctx.params.get("mode", "asset")
+    if mode == "asset" and not external:
+        raise BrickError("l'original de ce média est dans le stockage de Theia : choisissez « L'asset et ses fichiers » "
+                         "pour le supprimer (garder le fichier sans fiche le rendrait introuvable)")
+    keys = [d.storage_key for d in asset.derivatives if not d.uses_original] + [v.storage_key for v in asset.versions]
+    if mode == "media" and not external:
+        keys.insert(0, asset.storage_key)
+    info = {"deleted": True, "mode": mode, "title": asset.title, "code": asset.code, "files": len(keys),
+            "folder_id": str(asset.folder_id) if asset.folder_id else None, "source_kept": external}
+    ctx.db.delete(asset)
+    ctx.db.flush()
+    ctx.asset = None
+
+    def purge() -> None:
+        from mam.storage import get_storage
+        storage, orphans = get_storage(), []
+        for key in keys:
+            try:
+                storage.delete(key)
+            except Exception:
+                orphans.append(key)
+        if orphans:
+            log.error("média supprimé par un workflow mais fichiers restés dans le stockage objet (orphelins)",
+                      extra={"event": "storage_orphans", "orphans": orphans, "run_id": ctx.run_id,
+                             "action": "supprimer les objets listés dans « orphans » du stockage objet (MinIO) si l'espace est nécessaire"})
+    ctx.after_commit.append(purge)
+    return info
+
+
+# --- Relancer proxy, forme d'onde, vignette -------------------------------------------------------------------------
+
+REGEN_KINDS = {"proxy": ("Proxy", ("video",), "mp4", "mp4"), "waveform": ("Forme d'onde", ("video",), None, None),
+               "thumbnail": ("Vignette", ("video", "image"), "jpeg", "jpg")}
+
+
+def _validate_regenerate(db: Session, principal: Principal, params: dict) -> dict:
+    from mam.api.deps import has_capability
+    out = {k: bool(params.get(k, k == "proxy")) for k in REGEN_KINDS}
+    if not any(out.values()):
+        raise BrickInvalid({"proxy": "cochez au moins un traitement à relancer"})
+    if not has_capability(db, principal, "jobs.retry"):
+        raise BrickInvalid({"proxy": "droit « Relancer les traitements » requis"})
+    return out
+
+
+def _run_regenerate(ctx: StepContext) -> dict:
+    from sqlalchemy import select
+
+    from mam.api.deps import has_capability
+    from mam.models import AssetStatus, Derivative, DerivativeKind, DerivativeStatus
+    asset = _require_asset(ctx)
+    if not has_capability(ctx.db, ctx.principal, "jobs.retry"):
+        raise BrickError("le propriétaire du workflow n'a plus le droit « Relancer les traitements »")
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier du média")
+    if asset.status is not AssetStatus.INDEXED:
+        raise BrickError("l'indexation du média doit d'abord réussir")
+    detected = (asset.media_metadata or {}).get("detected_kind")
+    launched, skipped = [], []
+    for key, (label, accepted, fmt, ext) in REGEN_KINDS.items():
+        if not ctx.params.get(key):
+            continue
+        if detected not in accepted:
+            skipped.append(f"{label} : sans objet pour ce type de média")
+            continue
+        kind = DerivativeKind(key)
+        deriv = ctx.db.scalar(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.kind == kind).with_for_update())
+        if deriv is not None and deriv.status in (DerivativeStatus.PENDING, DerivativeStatus.PROCESSING):
+            skipped.append(f"{label} : déjà en cours")
+            continue
+        if deriv is not None:
+            deriv.status, deriv.error, deriv.progress, deriv.removed_at = DerivativeStatus.PENDING, None, None, None
+        elif fmt:                                    # forme d'onde : ligne créée par le worker (proxy prêt requis)
+            ctx.db.add(Derivative(asset_id=asset.id, kind=kind, format=fmt, attempts=0, status=DerivativeStatus.PENDING,
+                                  storage_key=f"derivatives/{asset.id}/{key}.{ext}"))
+        launched.append(key)
+    asset_id = str(asset.id)
+
+    def enqueue() -> None:
+        from mam.queue import get_queue
+        try:
+            q = get_queue()
+            for key in launched:
+                q.enqueue("derive", key, asset_id)
+        except Exception:                            # état « en attente » déjà validé : le rattrapage relancera
+            log.warning("relance de dérivés : file indisponible, reprise par le rattrapage",
+                        extra={"event": "workflow_enqueue_failed", "asset_id": asset_id})
+    if launched:
+        ctx.after_commit.append(enqueue)
+    return {"launched": launched, "skipped": skipped,
+            "message": ", ".join([REGEN_KINDS[k][0] for k in launched]) or "rien à relancer"}
+
+
 # --- Catalogue ------------------------------------------------------------------------------------------------------
 
 TRIGGERS: dict[str, tuple[Brick, object]] = {
@@ -413,13 +794,23 @@ TRIGGERS: dict[str, tuple[Brick, object]] = {
                            Param("include_subfolders", "bool", "Inclure les sous-dossiers", default=True),
                            Param("media_kind", "choice", "Type de média", default="any", choices=MEDIA_KINDS))),
                     _validate_asset_ready),
+    "search.match": (Brick("search.match", "trigger", "Recherche enregistrée",
+                           "Quand un média prêt correspond à une recherche enregistrée (métadonnée renseignée, type, dossier…). "
+                           "Un mot-clé est posé sur le média au lancement : il ne correspond plus et ne repart pas en boucle.",
+                           "search", "Déclencheurs",
+                           (Param("saved_search_id", "saved_search", "Recherche enregistrée", required=True,
+                                  help="Bibliothèque : filtrez, puis « Enregistrer la recherche »."),
+                            Param("tag", "text", "Mot-clé anti-boucle",
+                                  help="Posé sur le média au lancement (vide : choisi automatiquement ; lettres sans "
+                                       "accent, chiffres, _ . -). Le retirer du média le rend de nouveau candidat."))),
+                     _validate_search_match),
     "manual": (Brick("manual", "trigger", "Lancement manuel",
                      "Uniquement à la demande, sur un média choisi (bouton « Lancer » de la page Workflows).", "play",
                      "Déclencheurs"),
                lambda db, principal, params: {}),
 }
 
-TEMPLATE_HELP = "Variables : {asset.code}, {asset.title}, {asset.filename}, {asset.fields.<clé>}, {workflow.name}, {date}, {time}."
+TEMPLATE_HELP = "Variables : {asset.code}, {asset.title}, {asset.filename}, {asset.ext}, {asset.fields.<clé>}, {workflow.name}, {date}, {time}."
 
 ACTIONS: dict[str, tuple[Brick, object, object]] = {
     "metadata.set": (Brick("metadata.set", "action", "Écrire des métadonnées",
@@ -427,6 +818,29 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                            (Param("fields", "fields", "Valeurs", required=True,
                                   help="Champs de métadonnées descriptives (Paramètres) ; vide : champ non modifié."),)),
                      _validate_metadata, _run_metadata),
+    "metadata.read": (Brick("metadata.read", "action", "Lire une métadonnée",
+                            "Lit un champ du média et oriente le job : sortie « oui » si la condition est vraie, « non » sinon.",
+                            "info", "Métadonnées",
+                            (Param("field", "field", "Champ", required=True),
+                             Param("condition", "choice", "Condition", default="not_empty", choices=CONDITIONS),
+                             Param("value", "template", "Valeur", help="Pour « est égal à » et « contient » (majuscules "
+                                   "et accents indifférents).")),
+                            outputs=(("yes", "oui"), ("no", "non"))),
+                      lambda db, principal, params: _validate_condition(db, params, timeout=False), _run_metadata_read),
+    "metadata.wait": (Brick("metadata.wait", "action", "Attendre une métadonnée",
+                            "Met le job en pause jusqu'à ce qu'un champ du média remplisse la condition (relu toutes les "
+                            f"{RECHECK_SECONDS} s), par exemple « Statut est égal à Validé ».", "clock", "Métadonnées",
+                            (Param("field", "field", "Champ", required=True),
+                             Param("condition", "choice", "Condition", default="not_empty", choices=CONDITIONS),
+                             Param("value", "template", "Valeur", help="Pour « est égal à » et « contient »."),
+                             Param("timeout_hours", "number", "Délai maximal (heures)", default=0, min=0, max=MAX_HOLD_HOURS,
+                                   help="0 : sans limite. Délai dépassé : sortie « délai dépassé ».")),
+                            outputs=(("ok", "condition remplie"), ("timeout", "délai dépassé"))),
+                      lambda db, principal, params: _validate_condition(db, params, timeout=True), _run_metadata_wait),
+    "asset.rename": (Brick("asset.rename", "action", "Renommer (convention)",
+                           "Donne au média le titre d'une convention de nommage (Paramètres → Conventions de nommage).",
+                           "edit", "Métadonnées", (Param("convention", "naming", "Convention", required=True),)),
+                     _validate_rename, _run_rename),
     "asset.move": (Brick("asset.move", "action", "Déplacer le média",
                          "Classe le média dans un autre dossier.", "move", "Médias",
                          (Param("folder_id", "folder", "Dossier cible", required=True),)),
@@ -438,11 +852,39 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                        Param("storage_subdir", "text", "Sous-dossier", help="Facultatif, sur le stockage de playout."),
                        Param("overwrite", "bool", "Remplacer un fichier du même nom", default=False))),
                 _validate_send, _run_send),
+    "derivatives.regenerate": (Brick("derivatives.regenerate", "action", "Relancer proxy / forme d'onde / vignette",
+                                     "Relance la création des fichiers choisis (comme le clic droit « Relancer ») ; le "
+                                     "transcodage se fait sur le worker. Déjà en cours : ignoré.", "retry", "Médias",
+                                     (Param("proxy", "bool", "Proxy", default=True),
+                                      Param("waveform", "bool", "Forme d'onde", default=False),
+                                      Param("thumbnail", "bool", "Vignette", default=False))),
+                               _validate_regenerate, _run_regenerate),
+    "folder.move": (Brick("folder.move", "action", "Déplacer un dossier",
+                          "Déplace un dossier (avec ses sous-dossiers et ses médias) dans un autre dossier ; les droits "
+                          "hérités suivent le nouvel emplacement.", "folder", "Médias",
+                          (Param("source", "choice", "Dossier à déplacer", default="media", choices=FOLDER_SOURCES),
+                           Param("folder_id", "folder", "Dossier choisi", help="Si « Un dossier choisi »."),
+                           Param("target_id", "folder", "Dans le dossier", required=True))),
+                    _validate_folder_move, _run_folder_move),
+    "asset.delete": (Brick("asset.delete", "action", "Supprimer",
+                           "Supprime le média de Theia. Un fichier d'un stockage SMB/NFS n'est jamais supprimé (Theia "
+                           "ne fait que lire) : un nouveau scan le réindexerait.", "trash", "Médias",
+                           (Param("mode", "choice", "Supprimer", default="asset", choices=DELETE_MODES),)),
+                     _validate_delete, _run_delete),
     "wait": (Brick("wait", "action", "Attendre", "Met le job en pause un certain temps avant la brique suivante.", "clock",
                    "Contrôle",
                    (Param("seconds", "number", "Délai (secondes)", required=True, default=60, min=1, max=MAX_WAIT_SECONDS),),
                    needs_asset=False),
              _validate_wait, _run_wait),
+    "user.approve": (Brick("user.approve", "action", "Validation par une personne",
+                           "Met le job en pause jusqu'à ce qu'une personne ayant le droit « Workflows : valider » "
+                           "valide ou refuse (page Workflows, « À valider »).", "check", "Contrôle",
+                           (Param("message", "template", "Question", help=TEMPLATE_HELP),
+                            Param("timeout_hours", "number", "Délai maximal (heures)", default=0, min=0, max=MAX_HOLD_HOURS,
+                                  help="0 : sans limite.")),
+                           needs_asset=False,
+                           outputs=(("approved", "validé"), ("rejected", "refusé"), ("timeout", "délai dépassé"))),
+                     _validate_approve, _run_approve),
     "log": (Brick("log", "action", "Logs", "Écrit un message dans les logs (Loki, service workflow) et dans l'historique "
                   "de l'exécution.", "list", "Journal",
                   (Param("level", "choice", "Niveau", default="info", choices=LOG_LEVELS),
