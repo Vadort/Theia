@@ -54,6 +54,12 @@ export function validateFields(defs, raw) {
   return { values, errors };
 }
 
+/** Case à cocher en lecture seule (fiche) : cochée = oui ; texte lu par les lecteurs d'écran. */
+function boolView(f, value) {
+  return h('span', { class: 'bool-view' }, h('input', { type: 'checkbox', checked: value === true, disabled: true, 'aria-hidden': 'true', tabindex: '-1' }),
+    h('span', { class: 'visually-hidden' }, value === true ? 'Oui' : 'Non'));
+}
+
 function inputFor(f, value) {
   const id = `fld-${f.key}`;
   const common = { id, name: f.key, 'aria-describedby': f.help ? `${id}-help` : null, 'aria-required': f.required ? 'true' : null };
@@ -67,10 +73,7 @@ function inputFor(f, value) {
       (f.choices || []).map((c) => h('option', { value: c, selected: c === value }, c)));
   }
   if (f.type === 'date') return h('input', { ...common, type: 'date', value: value ?? '' });
-  if (f.type === 'bool') {
-    return h('select', common, h('option', { value: '' }, '— Non renseigné —'),
-      h('option', { value: 'true', selected: value === true }, 'Oui'), h('option', { value: 'false', selected: value === false }, 'Non'));
-  }
+  if (f.type === 'bool') return h('input', { ...common, type: 'checkbox', checked: value === true, 'aria-required': null });
   if (f.type === 'number') return h('input', { ...common, type: 'text', inputmode: 'decimal', value: value ?? '' });
   if (f.type === 'tags') return h('input', { ...common, type: 'text', value: Array.isArray(value) ? value.join(', ') : (value ?? ''), autocomplete: 'off' });
   return h('input', { ...common, type: 'text', maxlength: String(LIMITS.text), value: value ?? '' });
@@ -86,11 +89,11 @@ export function productionSection({ asset, defs, canEdit, save, onSaved }) {
 
   const view = () => {
     editing = false;
-    const filled = active.filter((f) => !isEmpty(values[f.key]));
+    const filled = active.filter((f) => f.type === 'bool' || !isEmpty(values[f.key]));
     const list = filled.length
       ? h('dl', { class: 'meta' }, filled.flatMap((f) => [h('dt', {}, f.label),
         h('dd', { class: 'meta-value' }, f.type === 'tags' ? h('ul', { class: 'tag-list', 'aria-label': f.label }, values[f.key].map((t) => h('li', { class: 'tag' }, t)))
-          : formatFieldValue(f, values[f.key]))]))
+          : f.type === 'bool' ? boolView(f, values[f.key]) : formatFieldValue(f, values[f.key]))]))
       : h('p', { class: 'help' }, canEdit ? 'Aucune information de production. Renseignez la description, l’émission, les mots-clés…' : 'Aucune information de production.');
     const missing = active.filter((f) => f.required && isEmpty(values[f.key]));
     const edit = canEdit ? h('button', { type: 'button', class: 'btn requires-online', id: 'fields-edit', onclick: () => form() },
@@ -106,6 +109,10 @@ export function productionSection({ asset, defs, canEdit, save, onSaved }) {
     const rows = active.map((f) => {
       const input = inputFor(f, values[f.key]);
       inputs[f.key] = input;
+      if (f.type === 'bool') {
+        return h('div', { class: 'field field-check' }, h('label', { for: input.id }, input, ` ${f.label}`),
+          f.help ? h('p', { class: 'help', id: `${input.id}-help` }, f.help) : null);
+      }
       return h('div', { class: `field${f.type === 'textarea' ? ' field-wide' : ''}` },
         h('label', { for: input.id }, f.label, f.required ? h('span', { class: 'req', 'aria-hidden': 'true' }, ' *') : null),
         input, f.help || f.type === 'tags' ? h('p', { class: 'help', id: `${input.id}-help` }, f.help || 'Séparés par des virgules.') : null);
@@ -125,7 +132,7 @@ export function productionSection({ asset, defs, canEdit, save, onSaved }) {
       e.preventDefault();
       f.querySelectorAll('.field-error').forEach((x) => x.remove());
       f.querySelectorAll('[aria-invalid]').forEach((x) => x.removeAttribute('aria-invalid'));
-      const raw = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value]));
+      const raw = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.type === 'checkbox' ? el.checked : el.value]));
       const { values: clean, errors } = validateFields(active, raw);
       if (Object.keys(errors).length) { showErrors(errors, 'Informations non enregistrées'); return; }
       busy(submit, true, 'Enregistrement…');

@@ -93,6 +93,8 @@ test('champ Oui / non : affichage et saisie (« non » est une valeur)', () => {
   assert.deepEqual(validateFields([pad], { pad: 'false' }), { values: { pad: false }, errors: {} });
   assert.deepEqual(validateFields([pad], { pad: 'true' }).values, { pad: true });
   assert.ok(validateFields([pad], { pad: '' }).errors.pad);
+  assert.deepEqual(validateFields([pad], { pad: false }).values, { pad: false });   // case décochée : « non »
+  assert.deepEqual(validateFields([pad], { pad: true }).values, { pad: true });
 });
 
 test('envoi vers un workflow : un ou plusieurs médias', () => {

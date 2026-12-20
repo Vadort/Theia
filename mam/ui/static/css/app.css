@@ -1372,3 +1372,4 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 .wf-stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; }
 .wf-stat-grid h4 { margin: .5rem 0 .25rem; }
 .wf-stat-list { margin: 0; padding-left: 1.3rem; }
+.bool-view input[type="checkbox"] { width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--primary); opacity: 1; }

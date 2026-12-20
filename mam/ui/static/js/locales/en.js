@@ -7,6 +7,7 @@ export const EN = {
 "(arrêté)": "(stopped)",
 "(différent du type déclaré)": "(different from the declared type)",
 "(désactivé)": "(disabled)",
+"(inchangé)": "(unchanged)",
 "(ordre des trames inversé)": "(field order reversed)",
 "(par défaut)": "(default)",
 "(partagée)": "(shared)",

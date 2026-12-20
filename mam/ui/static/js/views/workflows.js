@@ -391,8 +391,23 @@ export async function render({ api, state, params, main, signal }) {
         control = h('select', { id: fid, onchange: () => set(f.key, control.value) }, h('option', { value: '' }, '— inchangé —'),
           (f.choices || []).map((c) => h('option', { value: c, selected: c === cur[f.key] }, c)));
       } else if (f.type === 'bool') {
-        control = h('select', { id: fid, onchange: () => set(f.key, control.value === '' ? '' : control.value === 'true') }, h('option', { value: '' }, '— inchangé —'),
-          h('option', { value: 'true', selected: cur[f.key] === true }, 'Oui'), h('option', { value: 'false', selected: cur[f.key] === false }, 'Non'));
+        // Case à trois états : inchangé (indéterminée) → cochée (oui) → décochée (non) → inchangé.
+        const state = h('span', { class: 'muted', 'aria-hidden': 'true' });
+        control = h('input', { type: 'checkbox', id: fid });
+        const show = () => {
+          const v = cur[f.key];
+          control.indeterminate = v === undefined;
+          control.checked = v === true;
+          state.textContent = v === undefined ? ' (inchangé)' : v ? ' (oui)' : ' (non)';
+          control.setAttribute('aria-checked', v === undefined ? 'mixed' : String(v));
+        };
+        control.addEventListener('click', () => {
+          const v = cur[f.key];
+          set(f.key, v === undefined ? true : v === true ? false : '');
+          show();
+        });
+        show();
+        return h('div', { class: 'field field-check' }, h('label', { for: fid }, control, ` ${f.label}`, state));
       } else if (f.type === 'tags') {
         control = h('input', { type: 'text', id: fid, placeholder: 'mots-clés séparés par des virgules', value: (cur[f.key] || []).join(', '),
           oninput: () => set(f.key, control.value.split(',').map((t) => t.trim()).filter(Boolean)) });
