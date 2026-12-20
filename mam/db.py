@@ -25,8 +25,12 @@ def get_engine() -> Engine:
                 # reprise (« server closed the connection unexpectedly », constaté sur l'ingest du worker). Connexions
                 # renouvelées avant ce délai, et sondes TCP qui les gardent actives et détectent une coupure.
                 "pool_recycle": 600,
+                # tcp_user_timeout : données envoyées sans accusé de réception pendant 30 s → connexion coupée (erreur,
+                # nouvel essai) ; sans lui, après une coupure réseau (Wi-Fi du manager) une requête en vol attend la
+                # fin des retransmissions TCP (~15 min) et bloque le fil (travaux média figés, constaté en production).
+                # Les sondes keepalive ne couvrent que les connexions inactives.
                 "connect_args": {"connect_timeout": 5, "keepalives": 1, "keepalives_idle": 60,
-                                 "keepalives_interval": 10, "keepalives_count": 5}}
+                                 "keepalives_interval": 10, "keepalives_count": 5, "tcp_user_timeout": 30000}}
     pool.setdefault("connect_args", {"connect_timeout": 5})
     return create_engine(settings.database_url, pool_pre_ping=True,
                          json_serializer=lambda obj: json.dumps(obj, ensure_ascii=False), **pool)
