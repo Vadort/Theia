@@ -16,6 +16,11 @@
   de dossier fait changer la version des droits : le cache des droits de tous les comptes est recalculé.
   Éléments créés listés dans created.json, supprimés par le nettoyage (prod.sh, swarm.sh).
   Aucune autre action destructrice.
+- --folders N : N dossiers de test (« LOADTEST » et N-1 rubriques dessous) ; médias répartis entre eux, listes
+  sur un dossier tiré au hasard. Chaque média reçoit des métadonnées descriptives (émission, journaliste, lieu,
+  mots-clés, date de tournage, description) tirées de vocabulaires fixes, pour que les recherches par
+  métadonnées (q, tag, programme, author, location, field, shot_from/shot_to) trouvent des résultats ; les
+  utilisateurs qui travaillent les réécrivent pendant le test.
 Résultats : actions.csv (une ligne par action), media.csv, ingest.csv, summary.json, summary.md."""
 import argparse
 import csv
@@ -35,6 +40,7 @@ P = argparse.ArgumentParser()
 P.add_argument("--base", required=True)
 P.add_argument("--out", required=True)
 P.add_argument("--users", type=int, default=50)
+P.add_argument("--folders", type=int, default=1, help="dossiers de test (LOADTEST et N-1 rubriques dessous)")
 P.add_argument("--workers", type=int, default=0, help="utilisateurs supplémentaires qui écrivent (sous-dossiers, subclips, métadonnées)")
 P.add_argument("--media", type=int, default=20)
 P.add_argument("--ingests", type=int, default=2)
@@ -88,6 +94,41 @@ STOP, WORK = os.environ["LOADTEST_STOP"], os.environ["LOADTEST_WORK"]
 OPS = 10
 WORDS = ["Journal 13h", "Reportage plateau", "Météo régionale", "Interview maire", "Sport résultats"]
 SEARCHES = ["jour", "repor", "météo", "inter", "sport rés", "LOADTEST", "plateau"]
+RUBRIQUES = ["Actualités", "Sport", "Météo", "Culture", "Politique", "Économie", "International", "Société",
+             "Régions", "Archives", "Magazines", "Documentaires", "Interviews", "Plateaux", "Rushes", "Santé",
+             "Sciences", "Environnement", "Faits divers", "Musique"]
+PROGRAMMES = ["JT 13h", "JT 20h", "Magazine sport", "Météo régionale", "Le grand débat", "Reportages"]
+AUTHORS = ["Claire Martin", "Hugo Bernard", "Léa Petit", "Karim Benali", "Sophie Moreau", "Paul Lefèvre"]
+LOCATIONS = ["Paris", "Lyon", "Marseille", "Bordeaux", "Lille", "Nantes", "Strasbourg"]
+TAGS = ["élection", "football", "orage", "festival", "grève", "inondation", "concert", "économie", "santé", "école"]
+DESC_WORDS = ["interview du maire", "conférence de presse", "match de championnat", "plateau en direct",
+              "images aériennes", "témoignages d'habitants", "répétition générale", "manifestation"]
+
+
+def random_fields(rnd) -> dict:
+    """Métadonnées descriptives d'un média de test (champs intégrés du schéma)."""
+    return {"description": f"LOADTEST {rnd.choice(DESC_WORDS)}, {rnd.choice(DESC_WORDS)}",
+            "tags": rnd.sample(TAGS, 3), "programme": rnd.choice(PROGRAMMES), "author": rnd.choice(AUTHORS),
+            "location": rnd.choice(LOCATIONS), "shot_date": f"2026-{rnd.randint(1, 12):02d}-{rnd.randint(1, 28):02d}"}
+
+
+def metadata_search(rnd) -> str:
+    """Une recherche par métadonnées, comme l'interface (bibliothèque : recherche et filtres de métadonnées)."""
+    kind = rnd.choice(["q", "tag", "programme", "author", "location", "field", "date", "combine"])
+    params = {"limit": 24}
+    if kind == "q":                                      # mots de la description / des champs, en texte libre
+        params["q"] = rnd.choice(["interview maire", "conférence", "championnat", "témoignages", "manifestation",
+                                  rnd.choice(TAGS), rnd.choice(LOCATIONS)])
+    elif kind in ("tag", "programme", "author", "location"):
+        params[kind] = rnd.choice({"tag": TAGS, "programme": PROGRAMMES, "author": AUTHORS, "location": LOCATIONS}[kind])
+    elif kind == "field":
+        params["field"] = f"programme={rnd.choice(PROGRAMMES)}"
+    elif kind == "date":
+        m = rnd.randint(1, 11)
+        params.update(shot_from=f"2026-{m:02d}-01", shot_to=f"2026-{m + 1:02d}-28")
+    else:                                                # filtre combiné + mot
+        params.update(programme=rnd.choice(PROGRAMMES), location=rnd.choice(LOCATIONS), q="LOADTEST")
+    return "/assets?" + urllib.parse.urlencode(params)
 
 
 def stopped() -> bool:
@@ -183,6 +224,16 @@ for n in ([] if A.preset else range(1, OPS + 1)):
     assert st == 204, f"changement du mot de passe initial de {name} : {st}"
 if not A.preset:
     log(f"comptes de test : loadtest-admin, loadtest-op-01..{OPS:02d} (Modification sur « LOADTEST »)")
+FOLDERS = [FOLDER]
+for n in range(max(0, A.folders - 1)):                  # rubriques sous LOADTEST : droits hérités du dossier de test
+    st, f = admin.json("POST", "/folders", {"name": f"{RUBRIQUES[n % len(RUBRIQUES)]}{'' if n < len(RUBRIQUES) else f' {n}'}",
+                                            "parent_id": FOLDER})
+    assert st == 201, (st, f)
+    FOLDERS.append(f["id"])
+    CREATED["folders"].append(f["id"])
+if len(FOLDERS) > 1:
+    save_created()
+    log(f"{len(FOLDERS)} dossiers de test : LOADTEST et {len(FOLDERS) - 1} rubriques")
 
 
 # --- Médias de test --------------------------------------------------------------------------------------------
@@ -326,7 +377,7 @@ def spike_uploads():
 def upload_one(c, i, path):
     """Un dépôt (multipart) ; résultat dans media.csv, asset noté pour le nettoyage."""
     title = f"LOADTEST {WORDS[i % len(WORDS)]} sujet {i:02d}"
-    body, ctype = multipart({"title": title, "folder_id": FOLDER}, "file", path)
+    body, ctype = multipart({"title": title, "folder_id": FOLDERS[i % len(FOLDERS)]}, "file", path)
     t = time.monotonic()
     try:
         st, payload = c.request("POST", "/assets", body=body, headers={"Content-Type": ctype}, timeout=120)
@@ -337,6 +388,13 @@ def upload_one(c, i, path):
     if aid:
         CREATED["assets"].append(aid)
         save_created()
+        t2 = time.monotonic()                            # métadonnées descriptives, comme un documentaliste
+        try:
+            st2, p2 = c.request("PUT", f"/assets/{aid}/fields", body=json.dumps({"fields": random_fields(random.Random(i))}).encode(),
+                                headers={"Content-Type": "application/json"})
+        except OSError as exc:
+            st2, p2 = 0, str(exc).encode()
+        rec(-1, "dépôt : métadonnées", st2, t2, 0, None if st2 < 400 else p2[:120].decode(errors="replace"))
     with media_lock:
         media_rows.append({"n": i, "asset_id": aid, "upload_status": st, "upload_ms": round(ms, 1),
                            "uploaded_at": round(t - T0, 1), "size": os.path.getsize(path)})
@@ -455,11 +513,11 @@ def ingest_monitor():
 actions, act_lock = [], threading.Lock()
 active = [0]
 VUS_DONE = [0.0]                                  # instant où le dernier utilisateur virtuel s'est arrêté
-ACTIONS = [("liste", 22), ("recherche", 18), ("filtre", 10), ("fiche", 18), ("métadonnées", 4), ("versions", 2), ("lecture", 12),
+ACTIONS = [("liste", 22), ("recherche", 18), ("recherche métadonnées", 12), ("filtre", 10), ("fiche", 18), ("métadonnées", 4), ("versions", 2), ("lecture", 12),
            ("dossiers", 5), ("jobs", 5), ("ingest", 4)]
 NAMES, WEIGHTS = zip(*ACTIONS)
 # Utilisateurs qui travaillent (--workers) : écritures dans le dossier de test, avec la consultation qui les entoure.
-WORK_ACTIONS = [("liste", 15), ("recherche", 15), ("fiche", 12), ("création sous-dossier", 6), ("subclip : création", 18),
+WORK_ACTIONS = [("liste", 15), ("recherche", 15), ("recherche métadonnées", 10), ("champs : écriture", 10), ("fiche", 12), ("création sous-dossier", 6), ("subclip : création", 18),
                 ("subclip : suppression", 6), ("métadonnées : écriture", 18), ("dossiers", 10)]
 WNAMES, WWEIGHTS = zip(*WORK_ACTIONS)
 created_lock = threading.Lock()
@@ -519,15 +577,15 @@ def vu(i: int):
         while wanted(i):
             name = rnd.choices(WNAMES, WWEIGHTS)[0] if worker else rnd.choices(NAMES, WEIGHTS)[0]
             if name == "liste":
-                st, p = get(name, f"/assets?folder_id={FOLDER}&sort=newest&limit=24")
+                st, p = get(name, f"/assets?folder_id={rnd.choice(FOLDERS)}&sort=newest&limit=24")
                 if st == 200:
                     items = json.loads(p)["items"]
                     ids = [a["id"] for a in items] or ids
                     thumbs.update(a["id"] for a in items if a.get("thumbnail_ready"))
             elif name == "création sous-dossier":
-                parents = [FOLDER] + [f for f, depth in my_folders if depth < 3]
+                parents = FOLDERS + [f for f, depth in my_folders if depth < 3]
                 parent = rnd.choice(parents)
-                depth = 1 if parent == FOLDER else dict(my_folders)[parent] + 1
+                depth = 1 if parent in FOLDERS else dict(my_folders)[parent] + 1
                 n_folders[0] += 1
                 st, f = send(name, "POST", "/folders", {"name": f"LT {i:03d}-{n_folders[0]:03d} {secrets.token_hex(2)}",
                                                         "parent_id": parent})
@@ -554,6 +612,10 @@ def vu(i: int):
                     {"key": "Journaliste", "value": f"loadtest-op-{i % OPS + 1:02d}"},
                     {"key": "Mots-clés", "value": ", ".join(rnd.sample(SEARCHES, min(3, len(SEARCHES))))},
                     {"key": "Note", "value": f"révision {rnd.randrange(10**6)}"}]})
+            elif name == "recherche métadonnées":
+                get(name, metadata_search(rnd))
+            elif name == "champs : écriture" and durations:
+                send(name, "PUT", f"/assets/{rnd.choice(sorted(durations))}/fields", {"fields": random_fields(rnd)})
             elif name == "recherche":
                 get(name, "/assets?" + urllib.parse.urlencode({"q": rnd.choice(SEARCHES), "limit": 24}))
             elif name == "filtre":

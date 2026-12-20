@@ -1,5 +1,7 @@
 # Test de charge avec écritures — 50 lecteurs + 20 utilisateurs qui travaillent, 40 min (2026-12-19 et 2026-12-20)
 
+Trois passages : 1 dossier (deux fois, avant et après le correctif Valkey), puis 15 dossiers avec recherches par métadonnées.
+
 Cluster Swarm de production (`scripts/loadtest/swarm.sh`), par Traefik en HTTPS : manager « fedora » (portable,
 API, PostgreSQL 18, Valkey 9, MinIO, Elasticsearch) et worker (FFmpeg avec NVENC, ingest SRT). Générateur de
 charge sur le manager. Données de test isolées (dossier `LOADTEST`, comptes `loadtest-*`), supprimées et vérifiées
@@ -45,6 +47,29 @@ Correctif `d39f432` : **une entrée par compte** (`mam:rights:{compte}`, version
 recalcul, 15 min, 1 Mo au plus). Mémoire bornée par le nombre de comptes ; 2e passage : 10 entrées au plus,
 Valkey sous 3,2 Mo. Test : `tests/test_rights_cache.py::test_valkey_memory_is_bounded_one_entry_per_account`.
 
+## 3e passage : 15 dossiers et recherches par métadonnées (2026-12-20, `8b22aa5`)
+
+Même scénario, avec `--folders 15` : « LOADTEST » et 14 rubriques (Actualités, Sport, Météo…), les 60 médias
+répartis entre elles, chacun décrit à son dépôt (émission, journaliste, lieu, 3 mots-clés, date de tournage,
+description). Lecteurs et utilisateurs qui travaillent font des **recherches par métadonnées** : texte libre
+dans la description et les champs, filtres mot-clé / émission / journaliste / lieu, `field=programme=…`,
+période de tournage, filtres combinés ; les utilisateurs qui travaillent réécrivent aussi ces métadonnées.
+
+| | 2e passage (1 dossier) | 3e passage (15 dossiers, métadonnées) |
+|---|---|---|
+| Actions / débit | 86 197 / 39,9 req/s | 85 527 / 39,6 req/s |
+| Latence p50 / p95 / p99 | 28 / 112 / 207 ms | **24 / 95 / 170 ms** |
+| Erreurs | 3 (subclips en double) | 2 (subclips en double) |
+| Recherche par métadonnées | — | 7 367 ; p50 24 ms, p95 91 ms ; 98 % avec résultats |
+| Écriture des métadonnées descriptives | — | 1 713 ; p50 32 ms, p95 89 ms |
+| Médias : dépôt → proxy (médiane / max) | 54 s / 81 s | 54 s / 79 s |
+| Valkey (max) / entrées de droits | 3,2 Mo / 10 | 4,3 Mo / 11 |
+| Avertissements des services | 0 | 0 |
+
+Les recherches par métadonnées coûtent autant que la recherche par nom (p50 24 contre 26 ms) ; les listes sur 15
+dossiers ne ralentissent pas. Écart de latence avec le 2e passage : dans le bruit de mesure (charge identique,
+autre mélange d'actions).
+
 ## Comparaison avec le test de 40 min précédent
 
 Le test précédent (50 lecteurs, sans écritures, API appelée en direct sur le port 8000) donnait 30,5 req/s, p50 20
@@ -56,7 +81,7 @@ latence un peu plus haute s'explique par 40 % d'utilisateurs en plus, les écrit
 ```bash
 # Sur le manager du Swarm en service (décision explicite) ; veille bloquée pendant le test
 systemd-inhibit --what=sleep:idle:handle-lid-switch --why="test de charge" --mode=block \
-  scripts/loadtest/swarm.sh --confirm-swarm mam --profile load --users 50 --workers 20 --media 60 --ingests 2 \
+  scripts/loadtest/swarm.sh --confirm-swarm mam --profile load --users 50 --workers 20 --folders 15 --media 60 --ingests 2 \
   --ramp 120 --steady 2160 --down 120 --base https://theia.av --cacert secrets/tls/ca.pem --out loadtest-results-swarm-work40
 # Pile jetable locale : même option --workers
 scripts/loadtest/run.sh --users 3 --workers 5 --media 4 --ingests 0 --ramp 15 --steady 120 --down 10

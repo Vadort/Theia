@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test de charge de Theia dans une pile JETABLE et ISOLÉE (projet Compose « mamload »), sur ce poste uniquement.
 #
-#   scripts/loadtest/run.sh [--users 50] [--workers 0] [--media 20] [--ingests 2] [--ramp 120] [--steady 360] [--down 60]
+#   scripts/loadtest/run.sh [--users 50] [--workers 0] [--folders 1] [--media 20] [--ingests 2] [--ramp 120] [--steady 360] [--down 60]
 #                           [--budget-gb 5] [--min-free-gb 20] [--out DOSSIER] [--work DOSSIER]
 #
 # Étapes : garde-fous (refus si la cible ressemble à la production ou à une pile en service) → espace disque mesuré
@@ -32,7 +32,7 @@ while [ $# -gt 0 ]; do
     --out) OUT=$2; shift ;; --work) WORK=$2; shift ;;
     # options du scénario transmises telles quelles à loadtest.py (profil stress / spike / soak, seuils, réflexion)
     --profile|--think|--start-users|--step-users|--step-seconds|--max-users|--spike-base|--spike-peak|--spike-seconds|\
-    --spike-uploads|--soak-seconds|--abort-error-pct|--abort-p95-ms|--health-fails|--workers) EXTRA+=("$1" "$2"); shift ;;
+    --spike-uploads|--soak-seconds|--abort-error-pct|--abort-p95-ms|--health-fails|--workers|--folders) EXTRA+=("$1" "$2"); shift ;;
     *) echo "option inconnue : $1" >&2; exit 2 ;;
   esac
   shift
