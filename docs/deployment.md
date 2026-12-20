@@ -647,6 +647,7 @@ puis `docker swarm leave --force`.
 | comptes de l'annuaire : « annuaire injoignable » | flux 636/389 bloqué depuis le nœud app (manager) | pare-feu ; « Tester la connexion » sur l'écran Annuaire |
 | `No such image` sur un autre nœud | images non copiées | `scripts/swarm.sh push-images USER@HÔTE` (ou `MAM_REGISTRY`, `build`) |
 | transcoder : « lanceur de conteneurs FFmpeg injoignable » | lanceur absent du nœud, ou socket `launchersock` non partagé | `docker service ps mam_ffmpeg-launcher` (un par nœud media) ; `docker volume inspect mam_launchersock` sur le nœud |
+| tous les services injoignables d'un coup, worker « failed to resolve host 'postgres' », nœud fedora absent de Grafana | manager portable mis en veille (capot fermé) : la base, l'API et le réseau overlay s'arrêtent avec lui | désactiver la veille du manager (`sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target`, `HandleLidSwitch=ignore` dans `/etc/systemd/logind.conf.d/`) ; câble Ethernet plutôt que Wi-Fi ; adresse fixe (Swarm) |
 | api redémarre en boucle au premier démarrage | base pas encore prête | normal quelques secondes ; sinon `docker service logs mam_api` |
 | stockage SMB/NFS en erreur | storage-mounter absent ou hors du réseau | `scripts/swarm.sh mounter` (manager), `worker-mounter` (worker) ; `docker logs mam-storage-mounter-1` sur le nœud |
 | jobs FFmpeg en attente | 12 conteneurs actifs ou ressources du nœud | tableau « FFmpeg » de Grafana ; `docker ps --filter label=mam.ffmpeg-job` |

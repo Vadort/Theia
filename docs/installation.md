@@ -557,7 +557,7 @@ Détails : [« Surveillance (watch folder) »](ingest.md#surveillance-watch-fold
 - **Poste puissant** (ex. HP Z800, 12 cœurs, 16 Go, Quadro P4000) : `scripts/install.sh --profile station`
   (API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g, MinIO 1g ; limites cumulées ≈ 12,6 Go),
   à ajuster par option (ex. `--profile station --ffmpeg-max 6` si la mémoire le permet). Le script compare la somme des limites à la mémoire de la machine et
-  prévient en cas de dépassement. Valider ensuite avec le test de charge (`scripts/loadtest/`).
+  prévient en cas de dépassement. Valider ensuite avec le test de charge (`scripts/loadtest/`, option `--workers` pour des utilisateurs qui écrivent : [résultats](../scripts/loadtest/RESULTS-ecritures.md)).
 - **Plus de débit** : augmenter `FFMPEG_MAX_CONTAINERS` (≤ 12) et `FFMPEG_CONTAINER_CPUS`, dans la limite du
   serveur. `docker compose up -d --scale transcoder=N` ne dépasse jamais la limite globale.
 

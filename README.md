@@ -37,7 +37,7 @@ et des traitements FFmpeg isolés.
 | **Send to** | Envoi vers le playout au format pivot, avec rapport de conformité. |
 | **Subclips** | Extraits virtuels IN/OUT d'une vidéo sur sa fiche ; un Send to du subclip livre le segment en fichier physique. |
 | **Sécurité** | **HTTPS** par Traefik en production Swarm (certificat fourni ou auto-signé), sessions révocables (12 h au plus, 1 h d'inactivité), tokens d'API à droits limités, annuaire **AD/LDAP**, audit des actions sensibles, médias servis uniquement par l'API après contrôle des droits. Aucun compte par défaut. |
-| **Performances** | Droits par dossier en cache (Valkey), arborescence avec ETag (réponse 304 sans relecture), réponses compressées en gzip. Testé à 70 utilisateurs simultanés dont 20 qui écrivent, 40 min sur un cluster de deux nœuds : 0,00 % d'erreur ([mesures](scripts/bench/RESULTS.md)). |
+| **Performances** | Droits par dossier en cache (Valkey), arborescence avec ETag (réponse 304 sans relecture), réponses compressées en gzip. Testé à 70 utilisateurs simultanés dont 20 qui écrivent, 40 min sur un cluster de deux nœuds : 0,00 % d'erreur ([mesures](scripts/bench/RESULTS.md), [test de charge](scripts/loadtest/RESULTS-ecritures.md)). |
 | **Observabilité** | Logs JSON dans **Loki**, métriques **Prometheus**, traces **Jaeger**, tableaux de bord et alertes **Grafana** fournis. |
 
 ## Démarrage rapide
@@ -130,6 +130,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | [Déploiement Docker Swarm](docs/deployment.md) | cluster, secrets, mises à jour, sauvegarde, comparaison Swarm / Nomad |
 | [Développement](docs/development.md) | arborescence, tests, vérification de bout en bout, décisions techniques |
 | [Mesures de performance](scripts/bench/RESULTS.md) | banc de charge jetable, résultats avant/après, reproduction |
+| [Test de charge avec écritures](scripts/loadtest/RESULTS-ecritures.md) | 70 utilisateurs dont 20 qui écrivent, 40 min sur le cluster de production |
 
 ## Stack technique
 

@@ -27,6 +27,15 @@ curl -o theia-openapi.json http://IP_DU_SERVEUR:8000/openapi.json        # depui
 
 Tests : `tests/test_openapi.py` (page, en-têtes, schéma valide avec openapi-spec-validator, accès de chaque route, exemples, export, désactivation), parcours e2e « Documentation de l'API » (Swagger UI dans Firefox, *Authorize*, appel réel, aucune violation CSP).
 
+### Réponses compressées et cache
+
+- Réponses de plus de 1 Ko compressées en **gzip** quand le client l'accepte (`Accept-Encoding: gzip`, tous les
+  navigateurs) : JSON des listes et de la recherche, interface. Jamais les médias (vidéo, audio, images), les
+  téléchargements (`application/octet-stream`) ni les réponses partielles (`206`). Mesuré : arborescence de 2 000
+  dossiers 427 Ko → 59 Ko.
+- `GET /folders` : **ETag** ; avec `If-None-Match`, `304` sans corps si aucun dossier ni droit n'a changé
+  (rechargement 11,6 → 210 req/s à 2 000 dossiers). Détails : [scripts/bench/RESULTS.md](../scripts/bench/RESULTS.md).
+
 ### Import
 
 `POST /assets` (multipart) : champs `title`, `file` et `folder_id` (facultatif ; par défaut le dossier `Médias`). Droit `upload` requis sur le dossier, vérifié avant l'envoi vers le stockage. Le nom de fichier, le type MIME et la taille viennent du fichier envoyé. Tous les formats vidéo lisibles par FFmpeg sont acceptés : un type absent ou générique (`application/octet-stream`, fréquent pour les `.MOV` de caméra) est remplacé par celui de l'extension, insensible à la casse (`mam/mediatypes.py` : MOV, MP4, MKV, WebM, AVI, MXF, TS/MTS/M2TS, MPG, VOB, WMV, FLV, 3GP, DV…). À l'indexation, ffprobe a le dernier mot : un fichier au type générique ou à extension média est analysé ; s'il contient de la vidéo, de l'audio ou une image, son type est corrigé (le type annoncé est conservé dans `media_metadata.declared_mime_type`), puis la vignette et le proxy sont générés. Un fichier à extension média illisible passe en échec ; un fichier générique illisible est indexé comme document. Médias déjà indexés sans analyse : `python -m mam.cli reprobe [--dry-run]` les remet en indexation. L'original est stocké sous `originals/{id}` ; l'asset est créé en statut `pending` avec son **ID** (`code`, 6 caractères, voir « ID des assets ») et une tâche d'indexation est mise en file. Si Redis est indisponible, l'import réussit quand même et l'asset reste `pending` (erreur journalisée).
