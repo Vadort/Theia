@@ -574,3 +574,49 @@ def test_send_to_without_pad_and_uncheck_bool(media_world):
         assert s.get(Asset, a).fields == {"pad": False, "tags": ["x"]}
         st = s.scalars(select(WorkflowStep).where(WorkflowStep.brick == "tags.remove")).one()
         assert st.output["unchecked"] == "pad" and "PAD" in st.output["message"]
+
+
+def test_retention_covers_all_workflow_files_and_media_jobs(media_world, monkeypatch):
+    """Même rétention que les autres jobs : fichiers de toutes les briques (rewrap, slate, transcription, sidecar)
+    supprimés après JOBS_RETENTION_DAYS, puis lignes des travaux média purgées avec l'exécution ; jamais un fichier
+    devenu l'original d'un asset."""
+    from mam import retention
+    from mam.config import Settings
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    monkeypatch.delenv("WORKFLOW_FILES_DAYS", raising=False)
+    monkeypatch.setenv("JOBS_RETENTION_DAYS", "45")
+    assert Settings().workflow_files_days == 45
+    monkeypatch.setenv("WORKFLOW_FILES_DAYS", "10")
+    assert Settings().workflow_files_days == 10
+    g = graph_body(ids, [node("lg", "log", message="ok")], [link("t", "lg")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    index(Session, a)
+    drain(Session)
+    now = datetime.now(timezone.utc)
+    with Session() as s:
+        s.get(Asset, a).storage_key = "workflow/r/devenu-original.mp4"
+        run = s.get(WorkflowRun, one_run(Session).id)
+        run.status, run.finished_at = "succeeded", now - timedelta(days=40)
+        jobs = [WorkflowMediaJob(run_id=run.id, kind="op", status="done", params={"output_key": "workflow/r/slate.mov"},
+                                 finished_at=now - timedelta(days=40)),
+                WorkflowMediaJob(run_id=run.id, kind="transcribe", status="done", params={"output_prefix": "workflow/r/t"},
+                                 result={"files": {"srt": {"key": "workflow/r/t.srt"}, "vtt": {"key": "workflow/r/t.vtt"}}},
+                                 finished_at=now - timedelta(days=40)),
+                WorkflowMediaJob(run_id=run.id, kind="deposit", status="done", params={"source_key": "workflow/r/side.json"},
+                                 finished_at=now - timedelta(days=40)),
+                WorkflowMediaJob(run_id=run.id, kind="transcode", status="done",
+                                 params={"output_key": "workflow/r/devenu-original.mp4"}, finished_at=now - timedelta(days=40))]
+        s.add_all(jobs)
+        s.commit()
+        run_id = run.id
+    for k in ("slate.mov", "t.srt", "t.vtt", "side.json", "devenu-original.mp4"):
+        base.objects[f"workflow/r/{k}"] = (b"x", "application/octet-stream")
+    assert engine.sweep_work_files(Session, 45, storage=storage) == 0                # 40 j < 45 j : conservés
+    assert engine.sweep_work_files(Session, 30, storage=storage) == 4
+    assert sorted(k for k in base.objects if k.startswith("workflow/r/")) == ["workflow/r/devenu-original.mp4"]
+    with Session() as s:
+        done = retention.purge(s, 30)
+        assert (done["workflow_runs"], done["workflow_media_jobs"]) == (1, 4)        # lignes purgées, fichiers nettoyés
+        assert s.get(WorkflowRun, run_id) is None
+        assert s.scalars(select(WorkflowMediaJob)).all() == []

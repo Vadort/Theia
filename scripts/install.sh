@@ -115,7 +115,7 @@
 #   --no-start               prépare la configuration sans démarrer la pile
 #   --logs-retention JOURS   logs dans Grafana / Loki (défaut 7)
 #   --audit-retention JOURS  journal d'audit, page Activité et Loki (défaut 90 ; 0 : sans limite)
-#   --jobs-retention JOURS   envois Send to et scans de stockage terminés (défaut 30 ; 0 : conservés)
+#   --jobs-retention JOURS   jobs terminés : Send to, scans, workflows et leurs fichiers (défaut 30 ; 0 : conservés)
 #   --metrics-retention DURÉE
 #                            métriques Prometheus, ex. 15d ou 4w (défaut 15d)
 #   --proxy-height LIGNES    hauteur maximale des proxys H.264 (défaut 576 : SD ; 720, 1080…)
@@ -363,7 +363,7 @@ wsh() { wsh_to "$WORKER_OPT" "$@"; }                                            
 SETTINGS=(
   "LOGS_RETENTION_DAYS|^[1-9][0-9]{0,3}$|logs dans Grafana / Loki, en jours"
   "AUDIT_RETENTION_DAYS|^[0-9]{1,4}$|journal d'audit (page Activité et Loki), en jours ; 0 = sans limite"
-  "JOBS_RETENTION_DAYS|^[0-9]{1,4}$|envois Send to et scans de stockage terminés, en jours ; 0 = conservés"
+  "JOBS_RETENTION_DAYS|^[0-9]{1,4}$|jobs terminés (Send to, scans, workflows et leurs fichiers), en jours ; 0 = conservés"
   "PROMETHEUS_RETENTION|^[1-9][0-9]{0,4}[dhw]$|métriques Prometheus (ex. 15d, 4w)"
   "PROXY_MAX_HEIGHT|^[1-9][0-9]{2,3}$|hauteur maximale des proxys en lignes (576 = SD, 720, 1080)"
 )

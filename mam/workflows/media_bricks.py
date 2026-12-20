@@ -3,7 +3,7 @@ copie virtuelle, dépôt sur un stockage. Le travail lourd est confié au servic
 (`workflow_media_jobs`, mam.workflows.media) : l'étape reste « en action » jusqu'à la fin du travail, puis reprend.
 
 Fichier courant : un transcodage produit un fichier de travail (stockage objet, « workflow/<run>/… », nettoyé après
-WORKFLOW_FILES_DAYS jours). Les briques suivantes peuvent le prendre comme source (« le dernier fichier produit »).
+JOBS_RETENTION_DAYS jours, comme les jobs). Les briques suivantes peuvent le prendre comme source (« le dernier fichier produit »).
 """
 import os
 import re

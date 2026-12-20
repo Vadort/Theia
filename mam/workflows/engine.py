@@ -208,40 +208,51 @@ def run_search_trigger(session_factory: Callable[[], Session], stop: threading.E
         stop.wait(interval)
 
 
+def work_keys(job) -> set[str]:
+    """Fichiers de travail (« workflow/… ») d'un travail média : sortie (Transcoder, rewrap, timecode, slate…),
+    fichiers d'une transcription (srt, vtt, txt), sidecar déposé par Send to."""
+    p, r = job.params or {}, job.result or {}
+    keys = {p.get("output_key"), p.get("source_key") if job.kind == "deposit" else None,
+            (r.get("file") or {}).get("key")}
+    keys.update((f or {}).get("key") for f in (r.get("files") or {}).values() if isinstance(f, dict))
+    return {k for k in keys if isinstance(k, str) and k.startswith("workflow/")}
+
+
 def sweep_work_files(session_factory: Callable[[], Session], days: int, now: datetime | None = None,
                      storage=None, batch: int = 200) -> int:
-    """Fichiers produits par « Transcoder » (stockage objet, « workflow/… ») : supprimés quand l'exécution est
-    terminée depuis `days` jours (ou supprimée), sauf s'ils sont devenus l'original d'un asset."""
+    """Fichiers produits par les briques (stockage objet, « workflow/… ») : supprimés quand l'exécution est terminée
+    depuis `days` jours — la rétention des jobs (JOBS_RETENTION_DAYS) — ou a été supprimée, sauf s'ils sont devenus
+    l'original, une version ou un dérivé d'un asset. `days` = 0 : seulement ceux des exécutions supprimées."""
     from mam.models import WorkflowMediaJob
     from mam.storage_refs import still_used
     now = now or utcnow()
-    limit = now - timedelta(days=days)
+    gone = WorkflowRun.id.is_(None)                    # exécution supprimée (run_id vidé ou ligne absente)
     removed = 0
     with session_factory() as db:
         jobs = list(db.scalars(select(WorkflowMediaJob).outerjoin(WorkflowRun, WorkflowRun.id == WorkflowMediaJob.run_id)
-                               .where(WorkflowMediaJob.kind == "transcode", WorkflowMediaJob.cleaned.is_(False),
+                               .where(WorkflowMediaJob.cleaned.is_(False),
                                       WorkflowMediaJob.status.in_(("done", "failed", "cancelled")),
-                                      or_(WorkflowMediaJob.run_id.is_(None),
-                                          WorkflowRun.finished_at < limit))
+                                      or_(gone, WorkflowRun.finished_at < now - timedelta(days=days)) if days > 0 else gone)
                                .limit(batch)))
         if not jobs:
             return 0
-        keys = {j.id: (j.params or {}).get("output_key") for j in jobs}
-        used = still_used(db, [k for k in keys.values() if k])
+        keys = {j.id: work_keys(j) for j in jobs}
+        used = still_used(db, [k for ks in keys.values() for k in ks])
         if storage is None:
             from mam.storage import get_storage
             storage = get_storage()
         for job in jobs:
-            key = keys[job.id]
-            if key and key.startswith("workflow/") and key not in used:
+            failed = False
+            for key in keys[job.id] - used:
                 try:
                     storage.delete(key)
                     removed += 1
                 except Exception:
+                    failed = True
                     log.warning("fichier de travail d'un workflow non supprimé (nouvel essai plus tard)",
                                 extra={"event": "workflow_file_orphan", "key": key})
-                    continue
-            job.cleaned = True
+            if not failed:
+                job.cleaned = True
         db.commit()
     if removed:
         log.info("fichiers de travail des workflows supprimés : %d", removed, extra={"event": "workflow_files_swept",

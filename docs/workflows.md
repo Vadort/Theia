@@ -103,8 +103,10 @@ au-delà de 3 min) ; une erreur passagère est retentée 3 fois.
 | **Déposer sur un stockage** | copie un fichier (produit, original ou proxy) sur un stockage SMB/NFS **en écriture**, dans un sous-dossier et sous un nom choisis (gabarits) ; fichier caché temporaire, taille vérifiée, puis renommage : jamais de fichier partiel sous le nom final. Si le fichier existe : échec, renommer (« nom (2) ») ou remplacer. Stockages proposés : droit de dépôt sur leur dossier, ou stockages de playout autorisés pour « Send to » |
 
 **Fichier courant** : « le dernier fichier produit par le workflow » est celui du dernier **Transcoder** terminé du
-job. Ces fichiers de travail (stockage objet, `workflow/<job>/…`) sont supprimés `WORKFLOW_FILES_DAYS` jours (7) après
-la fin du job, sauf s'ils sont devenus l'original d'un asset.
+job. Les fichiers de travail de toutes les briques (Transcoder, rewrap, timecode, conversion, incrustation, slate,
+transcription, sidecar ; stockage objet, `workflow/<job>/…`) suivent **la même rétention que les autres jobs du MAM**
+(`JOBS_RETENTION_DAYS`, 30 jours) : supprimés avec le job, sauf s'ils sont devenus l'original d'un asset. Les jobs de
+workflow terminés, leurs étapes et leurs travaux média sont purgés au même moment ; un job en cours ne l'est jamais.
 
 Créer un asset, Copie physique et Copie virtuelle proposent **Continuer le job sur le nouvel asset** : les briques
 suivantes agissent alors sur la copie.
@@ -326,7 +328,7 @@ Theia.
 | `WORKFLOW_MAX_ATTEMPTS` | 3 | essais d'une étape en erreur passagère |
 | `WORKFLOW_SEARCH_SECONDS` | 30 | intervalle d'évaluation des recherches enregistrées (déclencheur « Recherche enregistrée », 5 s au moins) |
 | `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média (transcodage, QC, copies, dépôt, purge) en parallèle par réplica du **transcoder** |
-| `WORKFLOW_FILES_DAYS` | 7 | conservation des fichiers produits par « Transcoder » après la fin du job |
+| `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs) |
 | `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 384M | Swarm : réplicas et limites du service |
 | `MAM_PUBLIC_URL` | `https://MAM_HOST` (prod) | adresse publique (adresses de rappel `{hook.<nom>}`) |
 | `FFMPEG_CONTAINER_CPUS_LARGE`, `FFMPEG_CONTAINER_MEMORY_LARGE` | 2, 3g | grand conteneur (transcription) ; compte double dans la limite de conteneurs |
