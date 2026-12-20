@@ -57,7 +57,7 @@ export function validateFields(defs, raw) {
 /** Case à cocher en lecture seule (fiche) : cochée = oui ; texte lu par les lecteurs d'écran. */
 function boolView(f, value) {
   return h('span', { class: 'bool-view' }, h('input', { type: 'checkbox', checked: value === true, disabled: true, 'aria-hidden': 'true', tabindex: '-1' }),
-    h('span', { class: 'visually-hidden' }, value === true ? 'Oui' : 'Non'));
+    h('span', {}, value === true ? 'Oui' : 'Non'));
 }
 
 function inputFor(f, value) {
@@ -109,8 +109,9 @@ export function productionSection({ asset, defs, canEdit, save, onSaved }) {
     const rows = active.map((f) => {
       const input = inputFor(f, values[f.key]);
       inputs[f.key] = input;
-      if (f.type === 'bool') {
-        return h('div', { class: 'field field-check' }, h('label', { for: input.id }, input, ` ${f.label}`),
+      if (f.type === 'bool') {           // libellé au-dessus comme les autres champs ; case à la hauteur d'un champ
+        return h('div', { class: 'field field-bool' }, h('label', { for: input.id }, f.label),
+          h('div', { class: 'bool-input' }, input, h('label', { for: input.id, class: 'bool-text' }, 'Oui')),
           f.help ? h('p', { class: 'help', id: `${input.id}-help` }, f.help) : null);
       }
       return h('div', { class: `field${f.type === 'textarea' ? ' field-wide' : ''}` },

@@ -800,7 +800,14 @@ def test_bool_field_values_filters_conditions_and_search_trigger(world):
     _set_fields(Session, no, pad=False)
     found = client.get("/assets?field=pad%3Doui", headers=h["alice"]).json()["items"]
     assert [a["title"] for a in found] == ["prêt"]
-    assert [a["title"] for a in client.get("/assets?field=pad%3Dnon", headers=h["alice"]).json()["items"]] == ["pas prêt"]
+    unchecked = sorted(a["title"] for a in client.get("/assets?field=pad%3Dnon", headers=h["alice"]).json()["items"])
+    assert unchecked == ["pas prêt", "sans valeur"]                                # « non » = pas coché
+    from mam.search.query import SearchParams, build_es_query
+    es = build_es_query(SearchParams(fields=(("pad", "bool", "false"),)), None)
+    assert {"bool": {"must_not": {"term": {"meta_kv": "pad=true"}}}} in es["query"]["bool"]["filter"]
+    from mam.search.saved import to_search_params
+    with Session() as s:
+        assert to_search_params(s, {"field": "pad=Non"}).fields == (("pad", "bool", "false"),)
     assert client.get("/assets?field=pad%3Dbof", headers=h["alice"]).status_code == 422
     sid = client.post("/saved-searches", headers=h["alice"], json={"name": "PAD", "params": {"field": "pad=oui"}}).json()["id"]
     g = {"name": "PAD prêt", "graph": {"nodes": [node("t", "search.match", saved_search_id=sid, tag="pad-fait"),

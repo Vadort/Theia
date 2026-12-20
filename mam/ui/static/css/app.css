@@ -1373,3 +1373,10 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 .wf-stat-grid h4 { margin: .5rem 0 .25rem; }
 .wf-stat-list { margin: 0; padding-left: 1.3rem; }
 .bool-view input[type="checkbox"] { width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--primary); opacity: 1; }
+/* Champ Oui / non (Informations de production) : case de taille normale, alignée sur la hauteur des autres champs */
+.form-grid input[type="checkbox"] { width: auto; }
+.field-bool .bool-input { display: flex; align-items: center; gap: .5rem; min-height: 2rem; }
+.field-bool .bool-input input[type="checkbox"], .bool-view input[type="checkbox"] { width: 1.15rem; height: 1.15rem; min-height: 0; padding: 0; margin: 0; accent-color: var(--primary); }
+.field-bool .bool-text { font-weight: normal; }
+.bool-view { display: inline-flex; align-items: center; gap: .45rem; }
+.bool-view input[type="checkbox"]:disabled { opacity: 1; }

@@ -18,6 +18,20 @@ import { savedSearchBar } from '../saved-searches.js';
 
 const PAGE_SIZE = 24;
 const VIEW_KEY = 'mam.libraryView';
+/** Valeurs proposées pour le filtre « Autre champ » : Oui / Non (champ booléen), choix d'une liste ; null : saisie libre. */
+export function fieldValueOptions(def) {
+  if (def?.type === 'bool') return [['oui', 'Oui (coché)'], ['non', 'Non (décoché)']];
+  if (def?.type === 'choice') return [['', '— Choisir —'], ...(def.choices || []).map((c) => [c, c])];
+  return null;
+}
+
+/** « true », « Oui »… → « oui » pour un champ booléen (lien partagé, recherche enregistrée). */
+export function normalizeFieldValue(def, value) {
+  if (def?.type !== 'bool') return value;
+  return ['true', 'oui', '1', 'yes', 'vrai'].includes(String(value || '').trim().toLowerCase()) ? 'oui'
+    : ['false', 'non', '0', 'no', 'faux'].includes(String(value || '').trim().toLowerCase()) ? 'non' : 'oui';
+}
+
 export const SORTS = [['', 'Tri par défaut'], ['relevance', 'Pertinence'], ['newest', 'Plus récents'], ['oldest', 'Plus anciens'], ['title', 'Titre (A→Z)']];
 export const TYPES = [['', 'Tous les types'], ['video', 'Vidéo'], ['audio', 'Audio'], ['image', 'Image'], ['application', 'Document']];
 export const STATUSES = [['', 'Tous les statuts'], ['pending', 'En attente'], ['processing', 'En cours'], ['indexed', 'Indexé'], ['failed', 'En échec']];
@@ -175,15 +189,26 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const [fieldKey, ...fieldRest] = (params.field || '').split('=');
   const metaInput = (name, labelText, attrs = {}) => h('div', { class: 'field' }, h('label', { for: `flt-${name}` }, labelText),
     h('input', { name, id: `flt-${name}`, value: params[name] || '', autocomplete: 'off', ...attrs }));
+  // « Autre champ » : la valeur se choisit selon le type (Oui / non, liste de choix) ou se saisit (texte, nombre, date).
+  const fieldPick = h('select', { name: 'fk', id: 'flt-fk' }, h('option', { value: '' }, '— Choisir un champ —'),
+    custom.map((f) => h('option', { value: f.key, selected: f.key === fieldKey }, `${f.label}${f.type === 'bool' ? ' (oui / non)' : ''}`)));
+  const valueHost = h('div', { class: 'field' });
+  const drawValue = (current) => {
+    const def = custom.find((f) => f.key === fieldPick.value);
+    const opts = fieldValueOptions(def);
+    replace(valueHost, h('label', { for: 'flt-fv' }, def?.type === 'bool' ? 'Coché ?' : 'Valeur exacte'),
+      opts ? h('select', { name: 'fv', id: 'flt-fv' }, opts.map(([v, l]) => h('option', { value: v, selected: v === normalizeFieldValue(def, current) }, l)))
+        : h('input', { name: 'fv', id: 'flt-fv', type: def?.type === 'date' ? 'date' : 'text', value: current || '', autocomplete: 'off' }));
+  };
+  drawValue(fieldRest.join('='));
+  fieldPick.addEventListener('change', () => drawValue(''));
   const metaBlock = h('details', { class: 'meta-filters', open: hasMetaFilters(params) },
     h('summary', {}, 'Filtres de métadonnées'),
     h('div', { class: 'form-grid' },
       ...META_FILTERS.map(([k, l]) => metaInput(k, l, { type: 'text', maxlength: k === 'tag' ? '50' : '500' })),
       metaInput('shot_from', 'Tournage à partir du', { type: 'date' }), metaInput('shot_to', 'Tournage jusqu’au', { type: 'date' }),
-      custom.length ? h('div', { class: 'field' }, h('label', { for: 'flt-fk' }, 'Autre champ'),
-        h('select', { name: 'fk', id: 'flt-fk' }, h('option', { value: '' }, '— Choisir un champ —'),
-          custom.map((f) => h('option', { value: f.key, selected: f.key === fieldKey }, f.label)))) : null,
-      custom.length ? metaInput('fv', 'Valeur exacte', { type: 'text', value: fieldRest.join('=') }) : null),
+      custom.length ? h('div', { class: 'field' }, h('label', { for: 'flt-fk' }, 'Autre champ'), fieldPick) : null,
+      custom.length ? valueHost : null),
     h('p', { class: 'help' }, 'Valeurs exactes (majuscules et accents indifférents). La recherche texte ci-dessus cherche aussi dans la description, les mots-clés et les autres informations de production.'));
   const form = h('form', { role: 'search', class: 'card filter-bar', 'aria-label': 'Rechercher des médias' },
     h('div', { class: 'filters' },

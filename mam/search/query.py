@@ -157,6 +157,8 @@ def _meta_filters(p: SearchParams) -> list[dict]:
             filters.append({"term": {ES_FIELD_FOR[key]: value}})
         elif key in ("description", "rights"):
             filters.append({"match": {key: {"query": value, "operator": "and"}}})
+        elif kind == "bool" and value == "false":        # « non » = pas coché : décoché ou jamais renseigné
+            filters.append({"bool": {"must_not": {"term": {"meta_kv": f"{key}=true"}}}})
         else:
             filters.append({"term": {"meta_kv": f"{key}={value}"}})
     return filters
@@ -266,17 +268,22 @@ def _sql_meta_filters(p: SearchParams, dialect: str) -> list:
         conds.append(Asset.fields["shot_date"].as_string() >= p.shot_from.isoformat())
     if p.shot_to:
         conds.append(Asset.fields["shot_date"].as_string() <= p.shot_to.isoformat())
+    unchecked = []                                       # « non » : vrai aussi sans fiche descriptive, hors du filtre ci-dessous
     for key, kind, value in p.fields:
         if kind == "tags":
             conds.append(has_tag(key, value))
+        elif kind == "bool" and value == "false":
+            flag = Asset.fields[key].as_boolean()
+            unchecked.append(or_(Asset.fields.is_(None), flag.is_(None), flag.is_(False)))
         elif kind == "bool":                             # JSON true/false (pas de comparaison de texte : SQLite rend 1/0)
-            conds.append(Asset.fields[key].as_boolean() == (value == "true"))
+            conds.append(Asset.fields[key].as_boolean().is_(True))
         elif kind in ("description", "textarea"):
             conds += [_folded(Asset.fields[key].as_string(), dialect).contains(w, autoescape=True) for w in words(value)]
         else:
             conds.append(equals(key, value))
     if conds:
         conds.insert(0, Asset.fields.is_not(None))
+    conds += unchecked
     if p.exclude_tag and p.exclude_tag.strip():          # sans fiche descriptive : aucun mot-clé, donc candidat
         tags = Asset.fields["tags"].as_string()          # NULL sans mot-clé : « ne contient pas » doit être vrai
         conds.append(or_(Asset.fields.is_(None), tags.is_(None), ~has_tag("tags", p.exclude_tag)))

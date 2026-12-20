@@ -1720,3 +1720,13 @@ test('erreurs de validation pydantic : préfixe « Value error, » retiré', () 
   const body = { detail: [{ loc: ['body', 'host'], msg: 'Value error, adresse du serveur obligatoire' }] };
   assert.equal(messageFromBody('validation', body), 'Valeurs invalides — host : adresse du serveur obligatoire.');
 });
+
+test('médias : filtre « Autre champ » Oui / non et liste de choix', async () => {
+  const { fieldValueOptions, normalizeFieldValue } = await import('../../mam/ui/static/js/views/library.js');
+  assert.deepEqual(fieldValueOptions({ type: 'bool' }).map(([v]) => v), ['oui', 'non']);
+  assert.deepEqual(fieldValueOptions({ type: 'choice', choices: ['A'] }), [['', '— Choisir —'], ['A', 'A']]);
+  assert.equal(fieldValueOptions({ type: 'text' }), null);
+  assert.equal(normalizeFieldValue({ type: 'bool' }, 'false'), 'non');
+  assert.equal(normalizeFieldValue({ type: 'bool' }, 'Oui'), 'oui');
+  assert.equal(normalizeFieldValue({ type: 'text' }, 'JT'), 'JT');
+});
