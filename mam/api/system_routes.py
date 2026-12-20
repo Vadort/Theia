@@ -51,7 +51,7 @@ class WorkerOut(BaseModel):
 
 
 class AuxServiceOut(BaseModel):
-    service: Literal["ingest", "storage-mounter"]
+    service: Literal["ingest", "storage-mounter", "workflow"]
     online: bool
 
 
@@ -89,6 +89,15 @@ def worker_state(last_seen: float | None) -> str:
     return "ok" if last_seen <= LATE_AFTER_SECONDS else "late"
 
 
+
+def _workflow_online(queue) -> bool:
+    from mam.workflows.engine import HEARTBEAT_KEY, HEARTBEAT_SECONDS
+    try:
+        beat = queue.r.get(HEARTBEAT_KEY)
+    except Exception:
+        return False
+    return bool(beat) and time.time() - float(beat) < HEARTBEAT_SECONDS * 4
+
 @router.get("/workers", response_model=WorkersOut, responses={503: {"description": "file de tâches (Redis) injoignable"}})
 def workers_status(queue: Annotated[TaskQueue, Depends(get_queue)],
                    _: Annotated[Principal, Depends(require_capability("activity.view"))]) -> WorkersOut:
@@ -115,7 +124,8 @@ def workers_status(queue: Annotated[TaskQueue, Depends(get_queue)],
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                             "état des workers indisponible : la file de tâches (Redis) ne répond pas") from None
     services = [AuxServiceOut(service="ingest", online=ingest_routes.service_online(queue)),
-                AuxServiceOut(service="storage-mounter", online=storage_routes.service_online(queue))]
+                AuxServiceOut(service="storage-mounter", online=storage_routes.service_online(queue)),
+                AuxServiceOut(service="workflow", online=_workflow_online(queue))]
     limit = max(1, min(ABSOLUTE_MAX, get_settings().ffmpeg_max_jobs))
     return WorkersOut(workers=workers, services=services, ffmpeg=FfmpegOut(active=active, limit=limit, accel=_accel_state(queue)),
                       checked_at=datetime.now(timezone.utc))

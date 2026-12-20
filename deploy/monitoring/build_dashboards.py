@@ -698,7 +698,37 @@ def queues() -> dict:
     b.add(stat("Places FFmpeg réservées (Docker)", [target(f'max(mam_ffmpeg_slots_active{{{NS}}})', "places")], color="value",
                desc="Limite globale des conteneurs FFmpeg dédiés (12 au plus, tous workers et nœuds). Chaque fil du transcoder "
                     "réserve sa place avant de prendre une tâche : les fils en attente de tâche sont comptés."), 12, 4)
+    workflow_rows(b)
     return b.build()
+
+
+def workflow_rows(b: "Board") -> None:
+    """Moteur de workflows : jobs, étapes par brique, travaux média du nœud media, retard du moteur, échecs."""
+    b.row("Workflows")
+    b.add(stat("Jobs de workflow en cours", [target(f'max(mam_workflow_runs{{{NS}, status=~"pending|running"}})', "jobs")], color="value",
+               desc="Jobs démarrés et pas encore terminés (en attente, en action ou en pause)."), 6, 4)
+    b.add(stat("Jobs en échec (à relancer)", [target(f'max(mam_workflow_runs{{{NS}, status="failed"}})', "jobs")], color="value",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
+               desc="Jobs en échec gardés jusqu'à la purge (JOBS_RETENTION_DAYS) : « Relancer » sur la page Workflows."), 6, 4)
+    b.add(stat("Travaux média en attente", [target(f'max(mam_workflow_media_jobs{{{NS}, kind="all", status="pending"}})', "travaux")],
+               color="value", desc="Transcodages, contrôles qualité, copies, dépôts et scripts confiés au nœud media."), 6, 4)
+    b.add(stat("Retard du moteur", [target(f'max(mam_workflow_oldest_ready_seconds{{{NS}}})', "retard")], "s", color="value",
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 30}, {"color": "red", "value": 120}],
+               desc="Âge de la plus ancienne étape prête à exécuter : monte si le moteur est saturé (WORKFLOW_CONCURRENCY) ou arrêté."), 6, 4)
+    b.add(ts("Étapes actives par brique", [target(f'sum by (brick) (max by (brick, state) (mam_workflow_steps_active{{{NS}}}))', "{{brick}}")],
+             "short", stack=True, desc="Jobs présents sur chaque brique (en attente, en action, en pause)."), 12, 8)
+    b.add(ts("Étapes par état", [target(f'sum by (state) (max by (brick, state) (mam_workflow_steps_active{{{NS}}}))', "{{state}}")],
+             "short", desc="ready : prête ; running : en action (travail média…) ; on_hold : en pause ; joining : jonction."), 12, 8)
+    b.add(ts("Étapes exécutées par issue", [target(f'sum by (outcome) (rate(mam_workflow_steps_total{{{NS}}}[5m]))', "{{outcome}}")], "ops",
+             desc="succeeded : réussie ; postponed : en attente (délai, travail média, validation) ; retry : nouvel essai ; failed : échec.",
+             zero=True), 12, 8)
+    b.add(ts("Jobs terminés", [target(f'sum by (outcome) (rate(mam_workflow_runs_finished_total{{{NS}}}[15m])) * 900', "{{outcome}}")],
+             "short", desc="Par quart d'heure.", zero=True), 12, 8)
+    b.add(ts("Durée des briques (p95)", [target(f'histogram_quantile(0.95, sum by (le, brick) (rate(mam_workflow_step_duration_seconds_bucket{{{NS}}}[15m])))',
+                                               "{{brick}}")], "s", desc="Temps d'exécution d'une brique par le moteur, hors attentes."), 12, 8)
+    b.add(ts("Travaux média par type", [target(f'max by (kind, status) (mam_workflow_media_jobs{{{NS}, kind!="all"}})', "{{kind}} {{status}}")],
+             "short", stack=True, zero=True, desc="Travaux en attente ou en cours sur le nœud media, par type (transcode, qc, "
+             "copy, deposit, purge, script)."), 12, 8)
 
 
 def video() -> dict:

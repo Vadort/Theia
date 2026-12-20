@@ -5,7 +5,7 @@ import { announce, busy, formMessage, h, markInvalid, replace } from './dom.js';
 import { LOCALE } from './i18n.js';
 
 export const FIELD_TYPES = [['text', 'Texte court'], ['textarea', 'Texte long'], ['number', 'Nombre'], ['date', 'Date'],
-  ['choice', 'Liste de choix'], ['tags', 'Mots-clés']];
+  ['choice', 'Liste de choix'], ['tags', 'Mots-clés'], ['bool', 'Oui / non']];
 export const LIMITS = { text: 500, textarea: 5000, tags: 30, tag: 50 };
 
 const isEmpty = (v) => v === undefined || v === null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length);
@@ -18,6 +18,7 @@ export function formatFieldValue(field, value) {
     return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
   }
   if (field.type === 'number') return Number(value).toLocaleString(LOCALE);
+  if (field.type === 'bool') return value === true || value === 'true' ? 'Oui' : 'Non';
   if (field.type === 'tags') return (Array.isArray(value) ? value : [value]).join(', ');
   return String(value);
 }
@@ -39,6 +40,7 @@ export function validateFields(defs, raw) {
   for (const f of defs.filter((d) => d.active !== false)) {
     let v = raw[f.key];
     if (f.type === 'tags') v = parseTags(v);
+    else if (f.type === 'bool') v = v === true || v === 'true' ? true : v === false || v === 'false' ? false : null;
     else if (typeof v === 'string') v = f.type === 'textarea' ? v.trim() : v.split(/\s+/).filter(Boolean).join(' ');
     if (isEmpty(v)) { if (f.required) errors[f.key] = 'Champ obligatoire.'; continue; }
     if ((f.type === 'text' || f.type === 'textarea') && v.length > LIMITS[f.type]) errors[f.key] = `${LIMITS[f.type].toLocaleString(LOCALE)} caractères au plus.`;
@@ -65,6 +67,10 @@ function inputFor(f, value) {
       (f.choices || []).map((c) => h('option', { value: c, selected: c === value }, c)));
   }
   if (f.type === 'date') return h('input', { ...common, type: 'date', value: value ?? '' });
+  if (f.type === 'bool') {
+    return h('select', common, h('option', { value: '' }, '— Non renseigné —'),
+      h('option', { value: 'true', selected: value === true }, 'Oui'), h('option', { value: 'false', selected: value === false }, 'Non'));
+  }
   if (f.type === 'number') return h('input', { ...common, type: 'text', inputmode: 'decimal', value: value ?? '' });
   if (f.type === 'tags') return h('input', { ...common, type: 'text', value: Array.isArray(value) ? value.join(', ') : (value ?? ''), autocomplete: 'off' });
   return h('input', { ...common, type: 'text', maxlength: String(LIMITS.text), value: value ?? '' });

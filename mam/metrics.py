@@ -43,6 +43,14 @@ TASK_DURATION = Histogram("mam_task_duration_seconds", "Durée de traitement d'u
 TASKS_IN_PROGRESS = Gauge("mam_tasks_in_progress", "Tâches en cours de traitement dans ce processus", ["queue"],
                           multiprocess_mode="livesum")
 
+# --- Workflows (service workflow) ------------------------------------------------------------------
+WORKFLOW_STEPS = Counter("mam_workflow_steps_total", "Étapes de workflow par brique et issue (succeeded, postponed, "
+                         "retry, failed)", ["brick", "outcome"])
+WORKFLOW_STEP_DURATION = Histogram("mam_workflow_step_duration_seconds", "Durée d'exécution d'une brique (hors attentes)",
+                                   ["brick"], buckets=DURATION_BUCKETS)
+WORKFLOW_RUNS = Counter("mam_workflow_runs_finished_total", "Jobs de workflow terminés par issue (succeeded, failed)",
+                        ["outcome"])
+
 # --- FFmpeg et dérivés -----------------------------------------------------------------------------
 FFMPEG_JOBS = Counter("mam_ffmpeg_jobs_total", "Jobs FFmpeg terminés par type de dérivé et issue "
                       "(success, failed, timeout, error)", ["kind", "outcome"])
@@ -102,6 +110,9 @@ def prime(service: str) -> None:
             SCANS.labels(outcome)
         for result in ("seen", "added", "updated", "missing", "restored", "skipped", "pending"):
             SCAN_FILES.labels(result)
+    if service == "workflow":
+        for outcome in ("succeeded", "failed"):
+            WORKFLOW_RUNS.labels(outcome)
     if service == "ingest":
         INGEST_BYTES.labels("srt")
         for outcome in ("completed", "retry", "failed"):
@@ -330,9 +341,56 @@ class StateCollector:
             obj_limit = GaugeMetricFamily("mam_object_storage_limit_bytes", "Limite d'espace des médias (MINIO_MAX_SIZE ; "
                                           "0 : sans limite)")
             obj_limit.add_metric([], get_settings().minio_max_bytes)
+            workflows = self._workflow_metrics(db, now)
             catalog = self._catalog_metrics(db, now)          # en dernier : un échec n'affecte pas les mesures ci-dessus
         return [assets, missing, waiting, derivs, dwait, recs, lives, storages, last_scan, scans, outbox, outbox_age,
-                obj_used, obj_limit, *catalog]
+                obj_used, obj_limit, *workflows, *catalog]
+
+    def _workflow_metrics(self, db, now: float) -> list:
+        """Workflows : jobs par statut, étapes actives par brique et état, travaux média, attente du moteur. Un échec
+        (tables absentes…) ne retire que ces mesures."""
+        from sqlalchemy import func, select
+
+        from mam.models import Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep
+        try:
+            with db.begin_nested():
+                defs = GaugeMetricFamily("mam_workflows", "Workflows par état (enabled, disabled)", labels=["state"])
+                wf = {"enabled": 0, "disabled": 0}
+                for enabled, n in db.execute(select(Workflow.enabled, func.count()).group_by(Workflow.enabled)):
+                    wf["enabled" if enabled else "disabled"] = n
+                for state, n in wf.items():
+                    defs.add_metric([state], n)
+                runs = GaugeMetricFamily("mam_workflow_runs", "Jobs de workflow par statut", labels=["status"])
+                rc = {s: 0 for s in ("pending", "running", "succeeded", "failed", "cancelled")}
+                rc.update(dict(db.execute(select(WorkflowRun.status, func.count()).group_by(WorkflowRun.status)).all()))
+                for st, n in rc.items():
+                    runs.add_metric([st], n)
+                steps = GaugeMetricFamily("mam_workflow_steps_active", "Étapes actives par brique et état "
+                                          "(ready, joining, running, on_hold)", labels=["brick", "state"])
+                for brick, st, n in db.execute(select(WorkflowStep.brick, WorkflowStep.status, func.count())
+                                               .where(WorkflowStep.status.in_(("ready", "joining", "running", "on_hold")))
+                                               .group_by(WorkflowStep.brick, WorkflowStep.status)):
+                    steps.add_metric([brick[:40], st], n)
+                jobs = GaugeMetricFamily("mam_workflow_media_jobs", "Travaux média des workflows (nœud media) par type et "
+                                         "statut", labels=["kind", "status"])
+                for kind, st, n in db.execute(select(WorkflowMediaJob.kind, WorkflowMediaJob.status, func.count())
+                                              .where(WorkflowMediaJob.status.in_(("pending", "processing")))
+                                              .group_by(WorkflowMediaJob.kind, WorkflowMediaJob.status)):
+                    jobs.add_metric([kind, st], n)
+                for st in ("pending", "processing"):
+                    jobs.add_metric(["all", st], db.scalar(select(func.count()).select_from(WorkflowMediaJob)
+                                                           .where(WorkflowMediaJob.status == st)) or 0)
+                late = GaugeMetricFamily("mam_workflow_oldest_ready_seconds", "Retard du moteur : âge de la plus ancienne "
+                                         "étape prête à exécuter (0 : aucune)")
+                due = datetime.fromtimestamp(now, timezone.utc)
+                oldest = db.scalar(select(func.min(func.coalesce(WorkflowStep.next_attempt_at, WorkflowStep.created_at)))
+                                   .where(WorkflowStep.status == "ready",
+                                          (WorkflowStep.next_attempt_at.is_(None)) | (WorkflowStep.next_attempt_at <= due)))
+                late.add_metric([], _age(oldest, now))
+            return [defs, runs, steps, jobs, late]
+        except Exception as exc:
+            log.warning("métriques des workflows indisponibles : %s", exc, extra={"event": "metrics_workflow_failed"})
+            return []
 
 
 _state_registered = False

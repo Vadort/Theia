@@ -24,7 +24,7 @@ from mam.permissions import Right
 from mam.schemas import AssetDetailOut
 
 router = APIRouter(tags=["metadata"])
-FieldType = Literal["text", "textarea", "number", "date", "choice", "tags"]
+FieldType = Literal["text", "textarea", "number", "date", "choice", "tags", "bool"]
 
 
 class FieldOut(BaseModel):

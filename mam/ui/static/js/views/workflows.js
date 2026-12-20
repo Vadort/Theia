@@ -33,6 +33,7 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       return s ? `« ${s.name} »${p.tag ? ` · mot-clé ${p.tag}` : ''}` : 'recherche à choisir';
     }
     case 'metadata.read': return condition();
+    case 'tags.remove': return [p.tags, p.trigger_tags ? 'mots-clés anti-boucle' : ''].filter(Boolean).join(' + ') || 'mots-clés à choisir';
     case 'metadata.wait': return `${condition()}${delay()}`;
     case 'user.approve': return `${p.message || 'Valider ce média ?'}${delay()}`;
     case 'asset.rename': return naming.find((c) => c.id === p.convention)?.pattern || (p.convention ? p.convention : 'convention à choisir');
@@ -389,6 +390,9 @@ export async function render({ api, state, params, main, signal }) {
       if (f.type === 'choice') {
         control = h('select', { id: fid, onchange: () => set(f.key, control.value) }, h('option', { value: '' }, '— inchangé —'),
           (f.choices || []).map((c) => h('option', { value: c, selected: c === cur[f.key] }, c)));
+      } else if (f.type === 'bool') {
+        control = h('select', { id: fid, onchange: () => set(f.key, control.value === '' ? '' : control.value === 'true') }, h('option', { value: '' }, '— inchangé —'),
+          h('option', { value: 'true', selected: cur[f.key] === true }, 'Oui'), h('option', { value: 'false', selected: cur[f.key] === false }, 'Non'));
       } else if (f.type === 'tags') {
         control = h('input', { type: 'text', id: fid, placeholder: 'mots-clés séparés par des virgules', value: (cur[f.key] || []).join(', '),
           oninput: () => set(f.key, control.value.split(',').map((t) => t.trim()).filter(Boolean)) });

@@ -29,7 +29,7 @@ from mam.pivot import get_pivot_settings, request_pivot
 from mam.pivot import profile as pivot_profile
 from mam.queue import TaskQueue, get_queue
 from mam.schemas import AssetDetailOut, AssetOut, RetryOut, SearchItemOut, SearchOut
-from mam.metadata_fields import FieldDef, clean_value
+from mam.metadata_fields import FieldDef, clean_value, field_text
 from mam.search.index import SearchIndex, field_definitions, get_search_index
 from mam.search.query import MAX_WINDOW, SearchParams, Sort, search
 from mam.storage import S3Storage, StorageError, get_storage
@@ -197,7 +197,7 @@ def search_assets(
             normalized = clean_value(FieldDef(f.key, f.label, "text" if f.type == "textarea" else f.type, f.choices), value)
         except ValueError as exc:
             raise HTTPException(422, [{"loc": ["query", "field"], "type": "value_error", "msg": f"{key} : {exc}"}]) from None
-        filters.append((key, f.type, normalized[0] if isinstance(normalized, list) else str(normalized)))
+        filters.append((key, f.type, normalized[0] if isinstance(normalized, list) else field_text(normalized)))
     params = SearchParams(q=q, title=title, filename=filename, type=type, status=status, folder_id=folder_id,
                           tag=tag, programme=programme, author=author, location=location, shot_from=shot_from,
                           shot_to=shot_to, fields=tuple(filters),

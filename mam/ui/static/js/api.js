@@ -248,6 +248,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     workflowRuns: (query, signal) => request('GET', '/workflow-runs', { query, signal }),
     workflowRun: (id, signal) => request('GET', `/workflow-runs/${id}`, { signal }),
     workflowApprovals: (signal) => request('GET', '/workflow-approvals', { signal }),
+    workflowStats: (signal) => request('GET', '/workflows/stats', { signal }),
     decideWorkflowStep: (runId, stepId, body) => request('POST', `/workflow-runs/${runId}/steps/${stepId}/decision`, { json: body }),
     savedSearches: (signal) => request('GET', '/saved-searches', { signal }),
     createSavedSearch: (body) => request('POST', '/saved-searches', { json: body }),

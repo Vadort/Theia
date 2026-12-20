@@ -17,9 +17,16 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-TYPES = ("text", "textarea", "number", "date", "choice", "tags")
+TYPES = ("text", "textarea", "number", "date", "choice", "tags", "bool")
 TYPE_LABELS = {"text": "Texte court", "textarea": "Texte long", "number": "Nombre", "date": "Date",
-               "choice": "Liste de choix", "tags": "Mots-clés"}
+               "choice": "Liste de choix", "tags": "Mots-clés", "bool": "Oui / non"}
+BOOL_TRUE = {"oui", "o", "true", "vrai", "yes", "y", "1"}
+BOOL_FALSE = {"non", "n", "false", "faux", "no", "0"}
+
+
+def field_text(value) -> str:
+    """Valeur sous forme de texte pour l'index et les filtres : booléens en « true » / « false » (comme PostgreSQL)."""
+    return ("true" if value else "false") if isinstance(value, bool) else str(value)
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 MAX_FIELDS = 60
 MAX_TEXT, MAX_TEXTAREA = 500, 5000
@@ -118,6 +125,15 @@ def clean_value(f: FieldDef, value):
             return date.fromisoformat(value.strip()).isoformat()
         except ValueError:
             raise ValueError("date invalide") from None
+    if f.type == "bool":
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().casefold() if isinstance(value, (str, int)) else None
+        if text in BOOL_TRUE:
+            return True
+        if text in BOOL_FALSE:
+            return False
+        raise ValueError("oui ou non attendu")
     if f.type == "choice":
         if not isinstance(value, str):
             raise ValueError("choix attendu")
@@ -192,7 +208,7 @@ def es_fields(values: dict | None, defs: list[FieldDef]) -> dict:
             continue
         parts = value if isinstance(value, list) else [value]
         for part in parts:
-            text = str(part)
+            text = field_text(part)
             doc["meta_kv"].append(f"{key}={text}"[:256])
             if f.type in ("text", "textarea", "choice", "tags"):
                 doc["meta_text"].append(text)

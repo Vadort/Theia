@@ -70,3 +70,32 @@ test('copier-coller de briques : nouveaux ids, liens internes seulement, déclen
   assert.deepEqual(pasteNodes(graph, clip, null, 40, () => false), []);   // briques inconnues ignorées
   assert.equal(copyNodes(graph, ['t'], (id) => id === 't'), null);
 });
+
+import { shortDuration, workflowAlerts } from '../../mam/ui/static/js/views/activity.js';
+import { formatFieldValue, validateFields } from '../../mam/ui/static/js/fields.js';
+import { sendTitle } from '../../mam/ui/static/js/workflow-send.js';
+
+test('activité : alertes des workflows et durées courtes', () => {
+  const stats = { oldest_ready_seconds: 0, awaiting_approval: 0 };
+  assert.deepEqual(workflowAlerts(stats, true), []);
+  assert.match(workflowAlerts(stats, false)[0], /arrêté/);
+  assert.match(workflowAlerts({ oldest_ready_seconds: 300, awaiting_approval: 2 }, true).join(' '), /5 min.*2 validation/);
+  assert.equal(shortDuration(42), '42 s');
+  assert.equal(shortDuration(190), '3 min 10 s');
+  assert.equal(shortDuration(7500), '2 h 05');
+  assert.equal(shortDuration(null), '—');
+});
+
+test('champ Oui / non : affichage et saisie (« non » est une valeur)', () => {
+  const pad = { key: 'pad', label: 'PAD', type: 'bool', required: true };
+  assert.equal(formatFieldValue(pad, true), 'Oui');
+  assert.equal(formatFieldValue(pad, false), 'Non');
+  assert.deepEqual(validateFields([pad], { pad: 'false' }), { values: { pad: false }, errors: {} });
+  assert.deepEqual(validateFields([pad], { pad: 'true' }).values, { pad: true });
+  assert.ok(validateFields([pad], { pad: '' }).errors.pad);
+});
+
+test('envoi vers un workflow : un ou plusieurs médias', () => {
+  assert.equal(sendTitle([{ title: 'Rush' }]), 'Envoyer « Rush » vers un workflow');
+  assert.equal(sendTitle([{ title: 'a' }, { title: 'b' }, { title: 'c' }]), 'Envoyer 3 médias vers un workflow');
+});

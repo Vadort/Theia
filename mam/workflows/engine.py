@@ -294,6 +294,8 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             db.commit()
             return True
         step_id, attempts, brick, node_id = step.id, step.attempts, step.brick, step.node_id
+        started = time.monotonic()
+        label = brick if brick in ACTIONS else "other"         # étiquette bornée (briques connues)
         try:
             principal = _owner(db, wf)
             asset = db.get(Asset, run.asset_id) if run.asset_id else None
@@ -306,6 +308,7 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
                                                      if e.get("from") == node_id))
             output = run_action(brick, ctx)
         except Postpone as p:
+            _count(label, "postponed", started)
             step.output, step.next_attempt_at, step.status = p.output, p.until, p.status
             if run.status == "pending":
                 run.status, run.started_at = "running", now
@@ -313,13 +316,16 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             return True
         except BrickError as exc:
             db.rollback()
+            _count(label, "failed" if exc.permanent or attempts + 1 >= max_attempts else "retry", started)
             _record_failure(session_factory, step_id, attempts, str(exc), exc.permanent, max_attempts, now)
             return True
         except Exception as exc:                      # base, réseau… : nouvel essai
             db.rollback()
+            _count(label, "failed" if attempts + 1 >= max_attempts else "retry", started)
             log.warning("étape de workflow en échec transitoire : %s", exc, extra={"event": "workflow_step_error", "step_id": str(step_id)})
             _record_failure(session_factory, step_id, attempts, f"{type(exc).__name__}: {exc}"[:500], False, max_attempts, now)
             return True
+        _count(label, "succeeded", started)
         port = output.get("_port", "out")
         end = output.pop("_end", None)
         switch = output.pop("_asset", None)
@@ -344,6 +350,8 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             if not active:
                 run.status, run.finished_at, run.error = "succeeded", now, None
         finished = run.status in FINISHED_RUN
+        if finished:
+            _count_run(run.status)
         asset_id = asset.id if asset is not None else run.asset_id
         db.commit()
         for callback in ctx.after_commit:              # irréversible (file de tâches, fichiers) : après validation
@@ -361,6 +369,32 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
     return True
 
 
+def _count(brick: str, outcome: str, started: float) -> None:
+    from mam import metrics
+    metrics.WORKFLOW_STEPS.labels(brick, outcome).inc()
+    metrics.WORKFLOW_STEP_DURATION.labels(brick).observe(time.monotonic() - started)
+
+
+def _count_run(outcome: str) -> None:
+    from mam import metrics
+    metrics.WORKFLOW_RUNS.labels(outcome if outcome in ("succeeded", "failed") else "other").inc()
+
+
+HEARTBEAT_KEY = "mam:workflow:heartbeat"
+HEARTBEAT_SECONDS = 15
+
+
+def heartbeat(stop: threading.Event, threads: int) -> None:
+    """Battement de cœur dans Redis (page Activité : service « Workflows » en ligne) ; sans Redis, rien n'est bloqué."""
+    from mam.queue import get_queue
+    while not stop.is_set():
+        try:
+            get_queue().r.set(HEARTBEAT_KEY, str(time.time()), ex=HEARTBEAT_SECONDS * 8)
+        except Exception:
+            log.warning("workflow : battement de cœur non écrit (Redis injoignable)", extra={"event": "workflow_heartbeat_failed"})
+        stop.wait(HEARTBEAT_SECONDS)
+
+
 def _record_failure(session_factory, step_id, attempts: int, message: str, permanent: bool, max_attempts: int,
                     now: datetime) -> None:
     """Échec noté seulement si l'étape est toujours celle qu'on a tentée (même nombre d'essais, toujours active)."""
@@ -375,6 +409,7 @@ def _record_failure(session_factory, step_id, attempts: int, message: str, perma
             _abort_others(db, run, step.id, ABORTED_BY_FAILURE, now)
             run.status, run.finished_at = "failed", now
             run.error = f"brique « {_label(step.brick)} » : {message}"[:2000]
+            _count_run("failed")
             log.warning("exécution de workflow en échec : %s", run.error,
                         extra={"event": "workflow_run_failed", "run_id": str(run.id), "brick": step.brick,
                                "action": "corriger la cause puis « Relancer » sur la page Workflows"})
@@ -480,6 +515,7 @@ def main() -> None:
     threads.append(threading.Thread(target=run_search_trigger, args=(get_session, stop, settings.workflow_search_seconds,
                                                                           settings.workflow_files_days),
                                     name="workflow-search", daemon=True))
+    threads.append(threading.Thread(target=heartbeat, args=(stop, settings.workflow_concurrency), name="workflow-heartbeat", daemon=True))
     for t in threads:
         t.start()
     log.info("moteur de workflows démarré (%d fils)", settings.workflow_concurrency,

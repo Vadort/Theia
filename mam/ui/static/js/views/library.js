@@ -10,6 +10,7 @@ import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, medi
 import { icon } from '../icons.js';
 import { buildTree, can, canMoveTo, folderPath, hasCap } from '../perm.js';
 import { parseFps } from '../player.js';
+import { sendToWorkflow } from '../workflow-send.js';
 import { folderById, mediaToken } from '../store.js';
 import { previewNode as assetPreview, previewState } from './asset.js';
 import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
@@ -422,6 +423,9 @@ export async function render({ api, state, params, main, signal, navigate }) {
             report(result, 'classé', ` dans « ${dest.name} »`);
             checked.clear(); await load();
           } }, 'Déplacer')),
+        hasCap(state.me, 'workflows.manage') ? h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'bulk-workflow',
+          onclick: () => sendToWorkflow({ api, assets: chosen, host: bulkMsg, onDone: () => { checked.clear(); sel.refresh(); } }) },
+          icon('flow'), 'Envoyer vers un workflow…') : null,
         h('button', { type: 'button', class: 'btn btn-danger btn-small requires-online', disabled: !deletable.length,
           title: deletable.length ? null : 'Droit de suppression absent sur les dossiers de ces médias.',
           onclick: async () => {

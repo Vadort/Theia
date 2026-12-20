@@ -57,7 +57,7 @@ def clean_params(raw: dict) -> dict:
 def to_search_params(db: Session, params: dict, *, exclude_tag: str | None = None, limit: int = 50,
                      only_ready: bool = False) -> SearchParams:
     """SearchParams d'une recherche enregistrée (champs du schéma actuel ; SavedSearchInvalid si l'un a disparu)."""
-    from mam.metadata_fields import FieldDef, clean_value
+    from mam.metadata_fields import FieldDef, clean_value, field_text
     from mam.search.index import field_definitions
     p = clean_params(params)
     defs = {f.key: f for f in field_definitions(db) if f.active}
@@ -72,7 +72,7 @@ def to_search_params(db: Session, params: dict, *, exclude_tag: str | None = Non
             normalized = clean_value(FieldDef(f.key, f.label, "text" if f.type == "textarea" else f.type, f.choices), value)
         except ValueError as exc:
             raise SavedSearchInvalid(f"{key} : {exc}") from None
-        fields.append((key, f.type, normalized[0] if isinstance(normalized, list) else str(normalized)))
+        fields.append((key, f.type, normalized[0] if isinstance(normalized, list) else field_text(normalized)))
     status = AssetStatus(p["status"]) if "status" in p else (AssetStatus.INDEXED if only_ready else None)
     if only_ready and status is not AssetStatus.INDEXED:
         status = AssetStatus.INDEXED                     # un workflow ne part que sur un média prêt

@@ -21,10 +21,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.auth import Principal
-from mam.models import Asset, Folder
+from mam.models import Asset, Folder, Workflow
 from mam.permissions import Right, effective_rights
 
 log = logging.getLogger("mam.workflows")
@@ -194,8 +195,7 @@ def render_template(text: str, ctx: StepContext, escape=None) -> str:
         if name.startswith("asset.") and asset is None:
             return ""
         if name.startswith("asset.fields."):
-            v = (asset.fields or {}).get(name.split(".", 2)[2])
-            return ", ".join(map(str, v)) if isinstance(v, list) else ("" if v is None else str(v))
+            return _shown((asset.fields or {}).get(name.split(".", 2)[2]))
         getters = {"asset.code": lambda: asset.code, "asset.title": lambda: asset.title,
                    "asset.filename": lambda: asset.filename, "asset.id": lambda: asset.id,
                    "asset.kind": lambda: asset_kind(asset), "workflow.name": lambda: ctx.workflow_name,
@@ -465,6 +465,50 @@ def add_tag(asset: Asset, tag: str) -> bool:
     return True
 
 
+def _split_tags(text: str) -> list[str]:
+    return [" ".join(t.split()) for t in str(text or "").split(",") if t.strip()]
+
+
+def _validate_tags_remove(db: Session, principal: Principal, params: dict) -> dict:
+    tags = _split_tags(params.get("tags"))
+    errors = {}
+    if len(tags) > 30 or any(len(t) > 50 for t in tags):
+        errors["tags"] = "30 mots-clés au plus, de 50 caractères chacun"
+    triggers = bool(params.get("trigger_tags", False))
+    if not tags and not triggers:
+        errors["tags"] = "indiquez les mots-clés à retirer, ou cochez « mots-clés anti-boucle »"
+    if errors:
+        raise BrickInvalid(errors)
+    return {"tags": ", ".join(tags), "trigger_tags": triggers}
+
+
+def trigger_tags(db: Session) -> list[str]:
+    """Mots-clés anti-boucle de tous les workflows « Recherche enregistrée » (actifs ou non)."""
+    return sorted({str((w.trigger or {}).get("params", {}).get("tag") or "") for w in db.scalars(select(Workflow))
+                   if (w.trigger or {}).get("brick") == "search.match"} - {""})
+
+
+def _run_tags_remove(ctx: StepContext) -> dict:
+    """Retire des mots-clés du média (casse et accents indifférents) : avec les mots-clés anti-boucle, le média
+    redevient candidat des workflows « Recherche enregistrée » à leur prochain passage."""
+    from mam.search.query import fold
+    asset = _require_asset(ctx)
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier du média")
+    wanted = _split_tags(ctx.params.get("tags")) + (trigger_tags(ctx.db) if ctx.params.get("trigger_tags") else [])
+    drop = {fold(t) for t in wanted}
+    fields = dict(asset.fields or {})
+    tags = fields.get("tags") if isinstance(fields.get("tags"), list) else []
+    removed = [t for t in tags if fold(str(t)) in drop]
+    if removed:
+        kept = [t for t in tags if fold(str(t)) not in drop]
+        if kept:
+            fields["tags"] = kept
+        else:
+            fields.pop("tags", None)
+        asset.fields = fields or None
+    return {"removed": removed, "message": ("mots-clés retirés : " + ", ".join(map(str, removed))) if removed else "aucun de ces mots-clés sur le média"}
+
+
 # --- Conditions sur une métadonnée (Lire, Attendre) -----------------------------------------------------------------
 
 def _active_field_keys(db: Session) -> dict[str, str]:
@@ -509,6 +553,12 @@ def condition_holds(value, condition: str, expected: str) -> bool:
         return not empty
     if empty:
         return False
+    if isinstance(value, bool):                          # champ Oui / non : « oui », « non », « true »…
+        from mam.metadata_fields import BOOL_FALSE, BOOL_TRUE
+        text = (expected or "").strip().casefold()
+        if condition == "equals":
+            return (text in BOOL_TRUE and value) or (text in BOOL_FALSE and not value)
+        return fold(expected or "") in ("oui" if value else "non")
     values = value if isinstance(value, list) else [value]
     want = fold(expected or "")
     if condition == "equals":
@@ -517,6 +567,8 @@ def condition_holds(value, condition: str, expected: str) -> bool:
 
 
 def _shown(value) -> str:
+    if isinstance(value, bool):
+        return "oui" if value else "non"
     return ", ".join(map(str, value)) if isinstance(value, list) else ("" if value is None else str(value))
 
 
@@ -856,6 +908,15 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                            (Param("fields", "fields", "Valeurs", required=True,
                                   help="Champs de métadonnées descriptives (Paramètres) ; vide : champ non modifié."),)),
                      _validate_metadata, _run_metadata),
+    "tags.remove": (Brick("tags.remove", "action", "Retirer des mots-clés",
+                          "Retire des mots-clés du média (casse et accents indifférents). Avec les mots-clés anti-boucle, le "
+                          "média peut de nouveau déclencher un workflow « Recherche enregistrée » s'il correspond encore à sa "
+                          "recherche.", "tag", "Métadonnées",
+                          (Param("tags", "text", "Mots-clés à retirer", help="Séparés par des virgules (ex. wf-pad, à revoir)."),
+                           Param("trigger_tags", "bool", "Retirer aussi les mots-clés anti-boucle des workflows « Recherche enregistrée »",
+                                 default=False, help="Attention : si le média correspond toujours à la recherche, le workflow "
+                                 "repart à son prochain passage (changez d'abord une métadonnée pour éviter une boucle)."))),
+                    _validate_tags_remove, _run_tags_remove),
     "metadata.read": (Brick("metadata.read", "action", "Lire une métadonnée",
                             "Lit un champ du média et oriente le job : sortie « oui » si la condition est vraie, « non » sinon.",
                             "info", "Métadonnées",

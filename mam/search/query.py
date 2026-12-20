@@ -269,6 +269,8 @@ def _sql_meta_filters(p: SearchParams, dialect: str) -> list:
     for key, kind, value in p.fields:
         if kind == "tags":
             conds.append(has_tag(key, value))
+        elif kind == "bool":                             # JSON true/false (pas de comparaison de texte : SQLite rend 1/0)
+            conds.append(Asset.fields[key].as_boolean() == (value == "true"))
         elif kind in ("description", "textarea"):
             conds += [_folded(Asset.fields[key].as_string(), dialect).contains(w, autoescape=True) for w in words(value)]
         else:

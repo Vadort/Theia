@@ -13,7 +13,7 @@ export const WORKER_LABELS = {
   transcoder: { name: 'Transcodage', role: 'vignettes, proxys H.264, formats pivot' },
   'search-sync': { name: 'Synchronisation de la recherche', role: 'mise à jour de l’index Elasticsearch' },
 };
-export const AUX_LABELS = { ingest: 'Ingest (SRT, MXL)', 'storage-mounter': 'Montage des stockages SMB/NFS' };
+export const AUX_LABELS = { ingest: 'Ingest (SRT, MXL)', 'storage-mounter': 'Montage des stockages SMB/NFS', workflow: 'Moteur de workflows' };
 const WORKER_STATES = {
   ok: { label: 'Actif', badge: 'ok' },
   late: { label: 'Sans nouvelles', badge: 'warn' },
@@ -105,24 +105,68 @@ function ffmpegMeter(f) {
     f.accel ? h('details', { class: 'accel-details' }, h('summary', {}, 'Accélérations GPU et CPU par conteneur'), accelList(f.accel)) : null);
 }
 
+/** Durée courte : « 42 s », « 3 min 10 s », « 2 h 05 » (null : « — »). */
+export function shortDuration(seconds) {
+  if (seconds === null || seconds === undefined) return '—';
+  const s = Math.round(seconds);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
+  return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`;
+}
+
+/** Alertes de la section Workflows (fonction pure, testée). */
+export function workflowAlerts(stats, online) {
+  const out = [];
+  if (online === false) out.push('Moteur de workflows arrêté : les jobs n’avancent plus. Vérifiez le service « workflow ».');
+  if (stats.oldest_ready_seconds > 120) out.push(`Une étape attend son tour depuis ${shortDuration(stats.oldest_ready_seconds)} : le moteur est saturé ou bloqué.`);
+  if (stats.awaiting_approval) out.push(`${stats.awaiting_approval} validation(s) attendent une décision (page Workflows).`);
+  return out;
+}
+
+export function workflowSection(stats, online) {
+  const alerts = workflowAlerts(stats, online);
+  const list = (title, items, empty) => h('div', {}, h('h4', {}, title),
+    items.length ? h('ol', { class: 'wf-stat-list' }, items.map((b) => h('li', {}, b.label, h('span', { class: 'muted' }, ` — ${b.count}`))))
+      : h('p', { class: 'muted' }, empty));
+  return [
+    h('div', { class: 'cards' },
+      card('Jobs en cours', (stats.runs.running || 0) + (stats.runs.pending || 0), '#/workflows'),
+      card('En pause', stats.on_hold, '#/workflows'),
+      card('À valider', stats.awaiting_approval, '#/workflows'),
+      card('En échec', stats.runs.failed || 0, '#/workflows'),
+      card('Travaux média', stats.media_jobs.pending + stats.media_jobs.processing, '#/workflows')),
+    h('p', {}, `${stats.workflows_enabled} workflow${stats.workflows_enabled > 1 ? 's' : ''} actif${stats.workflows_enabled > 1 ? 's' : ''} sur ${stats.workflows_total}. `,
+      `Dernières 24 h : ${stats.last_24h.succeeded} terminé${stats.last_24h.succeeded > 1 ? 's' : ''}, ${stats.last_24h.failed} en échec`,
+      stats.avg_duration_seconds !== null ? `, durée moyenne ${shortDuration(stats.avg_duration_seconds)}` : '', '. ',
+      `Travaux média : ${stats.media_jobs.pending} en attente, ${stats.media_jobs.processing} en cours.`),
+    alerts.length ? h('ul', { class: 'notice-list', role: 'status' }, alerts.map((a) => h('li', { class: 'notice notice-warn' }, a))) : null,
+    h('div', { class: 'wf-stat-grid' },
+      list('Briques les plus chargées', stats.busy_bricks, 'Aucun job actif.'),
+      list('Briques en échec (24 h)', stats.failing_bricks, 'Aucun échec ces dernières 24 h.')),
+  ];
+}
+
 export async function render({ api, state, main, signal }) {
   const refresh = h('button', { type: 'button', class: 'btn', onclick: () => load() }, 'Actualiser');
   const checked = h('p', { class: 'help', 'aria-live': 'polite' });
   const services = h('section', { 'aria-labelledby': 'h-services' }, h('h2', { id: 'h-services' }, 'Services'), loadingState());
   const workers = h('section', { 'aria-labelledby': 'h-workers' }, h('h2', { id: 'h-workers' }, 'Workers'), loadingState());
   const processing = h('section', { 'aria-labelledby': 'h-processing' }, h('h2', { id: 'h-processing' }, 'Traitements'), loadingState());
+  const showWf = hasCap(state.me, 'workflows.view');
+  const workflows = showWf ? h('section', { 'aria-labelledby': 'h-workflows' }, h('h2', { id: 'h-workflows' }, 'Workflows'), loadingState()) : null;
   const audit = hasCap(state.me, 'audit.view') ? h('section', { 'aria-labelledby': 'h-audit' }) : null;
-  replace(main, pageHeader('Activité', refresh), checked, services, workers, processing, audit);
+  replace(main, pageHeader('Activité', refresh), checked, services, workers, processing, workflows, audit);
   let timer = null;
 
   async function load() {
     clearTimeout(timer);
-    const [ready, counts, failed, system, jobs] = await Promise.allSettled([
+    const [ready, counts, failed, system, jobs, wfStats] = await Promise.allSettled([
       api.ready(),
       Promise.all(['pending', 'processing', 'failed'].map((status) => api.searchAssets({ status, limit: 1 }, signal))),
       api.searchAssets({ status: 'failed', limit: 10, sort: 'newest' }, signal),
       api.systemWorkers(signal),
       api.jobs({ limit: 1 }, signal),
+      showWf ? api.workflowStats(signal) : Promise.resolve(null),
     ]);
     if (signal.aborted) return;
     checked.textContent = `Vérifié le ${formatDate(new Date().toISOString())} · actualisation automatique toutes les ${REFRESH_MS / 1000} s.`;
@@ -142,6 +186,13 @@ export async function render({ api, state, main, signal }) {
         h('h3', {}, 'Ingest et stockages'),
         auxTable(system.value.services),
         h('p', { class: 'help' }, 'Un worker envoie un signal toutes les 15 s. Les tâches en attente démarrent dès qu’un worker est libre ; une tâche abandonnée par un worker arrêté est reprise automatiquement.'));
+    }
+
+    if (workflows) {
+      const wTitle2 = h('h2', { id: 'h-workflows' }, 'Workflows');
+      const online = system.status === 'fulfilled' ? system.value.services.find((s) => s.service === 'workflow')?.online : undefined;
+      replace(workflows, wTitle2, ...(wfStats.status === 'fulfilled' ? workflowSection(wfStats.value, online)
+        : [errorState(wfStats.reason, { onRetry: load, what: 'l’état des workflows' })]));
     }
 
     const title = h('h2', { id: 'h-processing' }, 'Traitements');

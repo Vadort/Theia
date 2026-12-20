@@ -1,9 +1,10 @@
-// « Envoyer vers un workflow… » : lance un workflow choisi sur un média, depuis le menu contextuel (clic droit,
-// touche Menu ou Maj+F10) des listes de médias. L'API revérifie le droit « workflows.manage » et la lecture du média ;
+// « Envoyer vers un workflow… » : lance un workflow choisi sur un ou plusieurs médias, depuis le menu contextuel
+// (clic droit, touche Menu ou Maj+F10) des listes de médias ou la barre d'actions de la sélection (page Médias). L'API revérifie le droit « workflows.manage » et la lecture du média ;
 // les briques s'exécutent avec les droits du propriétaire du workflow.
 import { busy, formMessage, h, openDialog, replace } from './dom.js';
 import { icon } from './icons.js';
 import { hasCap } from './perm.js';
+import { runEach, summarizeBulk, failureDetails } from './bulk.js';
 
 /** Entrée du menu : absente sans le droit de lancer des workflows. */
 export function workflowMenuItem({ api, asset, host, me }) {
@@ -16,7 +17,13 @@ export function workflowOptionLabel(w) {
   return `${w.name}${w.enabled ? '' : ' (désactivé)'}${w.active_jobs ? ` · ${w.active_jobs} job(s) en cours` : ''}`;
 }
 
-export async function sendToWorkflow({ api, asset, host }) {
+/** Titre du dialogue et compte-rendu : un média nommé, ou « N médias ». */
+export function sendTitle(assets) {
+  return assets.length === 1 ? `Envoyer « ${assets[0].title} » vers un workflow` : `Envoyer ${assets.length} médias vers un workflow`;
+}
+
+export async function sendToWorkflow({ api, asset, assets: many, host, onDone = () => {} }) {
+  const assets = many || [asset];
   let list;
   try { list = await api.workflows(); } catch (err) { formMessage(host, 'error', `Workflows indisponibles : ${err.message}`); return; }
   const out = h('div', { 'aria-live': 'polite' });
@@ -34,19 +41,31 @@ export async function sendToWorkflow({ api, asset, host }) {
     const button = e.currentTarget;
     const wf = list.find((w) => w.id === select.value);
     busy(button, true, 'Envoi…');
-    try {
-      await api.startWorkflow(wf.id, { asset_id: asset.id });
-      dialog.close();
-      replace(host, h('p', { class: 'form-msg form-msg-ok', role: 'status' }, `« ${asset.title} » envoyé vers le workflow « ${wf.name} ». `,
-        h('a', { href: `#/workflows?id=${encodeURIComponent(wf.id)}` }, 'Suivre le job')));
-    } catch (err) {
-      busy(button, false);
-      formMessage(out, 'error', err.message);
+    if (assets.length === 1) {
+      try {
+        await api.startWorkflow(wf.id, { asset_id: assets[0].id });
+        dialog.close();
+        replace(host, h('p', { class: 'form-msg form-msg-ok', role: 'status' }, `« ${assets[0].title} » envoyé vers le workflow « ${wf.name} ». `,
+          h('a', { href: `#/workflows?id=${encodeURIComponent(wf.id)}` }, 'Suivre le job')));
+        onDone();
+      } catch (err) {
+        busy(button, false);
+        formMessage(out, 'error', err.message);
+      }
+      return;
     }
+    // Plusieurs médias : un job chacun, l'un après l'autre ; un refus (droit de lecture…) n'arrête pas les autres.
+    const result = await runEach(assets.map((a) => a.id), (id) => api.startWorkflow(wf.id, { asset_id: id }));
+    dialog.close();
+    const nameOf = (id) => `« ${assets.find((a) => a.id === id)?.title ?? id} »`;
+    const { kind, text, reasons } = summarizeBulk(result, { verb: 'envoyé', where: ` vers « ${wf.name} »`, one: 'média', many: 'médias', nameOf });
+    replace(host, h('p', { class: `form-msg form-msg-${kind === 'ok' ? 'ok' : 'error'}`, role: kind === 'ok' ? 'status' : 'alert' }, text, ' ',
+      result.succeeded.length ? h('a', { href: `#/workflows?id=${encodeURIComponent(wf.id)}` }, 'Suivre les jobs') : null), failureDetails(reasons));
+    onDone(result);
   };
-  dialog = openDialog({ title: `Envoyer « ${asset.title} » vers un workflow`,
+  dialog = openDialog({ title: sendTitle(assets),
     body: h('div', {}, h('div', { class: 'field' }, h('label', { for: select.id }, 'Workflow'), select,
-      h('p', { class: 'help', id: 'wf-send-help' }, 'Le workflow démarre tout de suite sur ce média, quel que soit son déclencheur. Les briques s’exécutent avec les droits du propriétaire du workflow.')), out),
+      h('p', { class: 'help', id: 'wf-send-help' }, assets.length === 1 ? 'Le workflow démarre tout de suite sur ce média, quel que soit son déclencheur. Les briques s’exécutent avec les droits du propriétaire du workflow.' : `Un job par média (${assets.length}), lancés tout de suite quel que soit le déclencheur. Les briques s’exécutent avec les droits du propriétaire du workflow.`)), out),
     actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Annuler'),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: go }, icon('flow'), 'Envoyer')] });
   select.focus();

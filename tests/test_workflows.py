@@ -750,3 +750,90 @@ def test_regenerate_marks_pending_and_enqueues_after_commit(world, monkeypatch):
     with Session() as s:
         d = s.scalar(select(Derivative).where(Derivative.asset_id == a, Derivative.kind == DerivativeKind.PROXY))
         assert d.status == DerivativeStatus.PENDING
+
+
+# --- Retirer des mots-clés, champ Oui / non, statistiques et métriques ------------------------------------------
+
+def test_tags_remove_brick_lets_search_trigger_fire_again(world):
+    client, Session, h, ids = world
+    sid = client.post("/saved-searches", headers=h["alice"], json={"name": "JT", "params": {"programme": "Journal"}}).json()["id"]
+    g = {"name": "Par recherche", "graph": {"nodes": [node("t", "search.match", saved_search_id=sid, tag="JT-traite"),
+                                                      node("a", "log", message="x")], "edges": [link("t", "a")]}}
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    bad = {"name": "Vide", "graph": {"nodes": [node("t", "manual"), node("r", "tags.remove")], "edges": [link("t", "r")]}}
+    r = client.post("/workflows", headers=h["alice"], json=bad)
+    assert r.status_code == 422 and "anti-boucle" in r.text
+    reset = {"name": "Remise à zéro", "graph": {"nodes": [node("t", "manual"), node("r", "tags.remove", tags="À revoir", trigger_tags=True)],
+                                                "edges": [link("t", "r")]}}
+    wf = client.post("/workflows", headers=h["alice"], json=reset).json()
+    hit = add_asset(Session, ids["rushes"], "hit", status=AssetStatus.INDEXED)
+    _set_fields(Session, hit, programme="Journal", tags=["garder", "a revoir"])
+    assert engine.poll_saved_searches(Session) == 1
+    drain(Session)
+    assert engine.poll_saved_searches(Session) == 0                                # anti-boucle posé
+    assert client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_id": str(hit)}).status_code == 201
+    drain(Session)
+    with Session() as s:
+        assert s.get(Asset, hit).fields["tags"] == ["garder"]                      # « a revoir » : casse et accents indifférents
+        step = s.scalars(select(WorkflowStep).where(WorkflowStep.brick == "tags.remove")).one()
+        assert step.status == "succeeded" and set(step.output["removed"]) == {"JT-traite", "a revoir"}
+    assert engine.poll_saved_searches(Session) == 1                                # de nouveau candidat
+
+
+def test_bool_field_values_filters_conditions_and_search_trigger(world):
+    from mam.metadata_fields import FieldDef, clean_value
+    from mam.models import MetadataField
+    client, Session, h, ids = world
+    f = FieldDef("pad", "PAD", "bool")
+    assert clean_value(f, "oui") is True and clean_value(f, "Non") is False and clean_value(f, False) is False
+    with pytest.raises(ValueError):
+        clean_value(f, "peut-être")
+    assert bricks.condition_holds(True, "equals", "oui") and not bricks.condition_holds(False, "equals", "oui")
+    assert bricks.condition_holds(False, "not_empty", "")                         # « non » est une valeur renseignée
+    with Session() as s:
+        s.add(MetadataField(key="pad", label="PAD", type="bool", position=99))
+        s.commit()
+    yes = add_asset(Session, ids["rushes"], "prêt", status=AssetStatus.INDEXED)
+    no = add_asset(Session, ids["rushes"], "pas prêt", status=AssetStatus.INDEXED)
+    add_asset(Session, ids["rushes"], "sans valeur", status=AssetStatus.INDEXED)
+    _set_fields(Session, yes, pad=True)
+    _set_fields(Session, no, pad=False)
+    found = client.get("/assets?field=pad%3Doui", headers=h["alice"]).json()["items"]
+    assert [a["title"] for a in found] == ["prêt"]
+    assert [a["title"] for a in client.get("/assets?field=pad%3Dnon", headers=h["alice"]).json()["items"]] == ["pas prêt"]
+    assert client.get("/assets?field=pad%3Dbof", headers=h["alice"]).status_code == 422
+    sid = client.post("/saved-searches", headers=h["alice"], json={"name": "PAD", "params": {"field": "pad=oui"}}).json()["id"]
+    g = {"name": "PAD prêt", "graph": {"nodes": [node("t", "search.match", saved_search_id=sid, tag="pad-fait"),
+                                                 node("a", "metadata.read", field="pad", condition="equals", value="oui")],
+                                       "edges": [link("t", "a")]}}
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    assert engine.poll_saved_searches(Session) == 1
+    drain(Session)
+    with Session() as s:
+        run = s.scalars(select(WorkflowRun)).one()
+        assert run.asset_id == yes and run.status == "succeeded"
+        assert s.scalars(select(WorkflowStep).where(WorkflowStep.brick == "metadata.read")).one().output["_port"] == "yes"
+    body_ok = client.put(f"/assets/{no}/fields", headers=h["alice"], json={"fields": {"pad": True}})
+    assert body_ok.status_code == 200 and body_ok.json()["fields"]["pad"] is True
+
+
+def test_workflow_stats_and_state_metrics(world):
+    import fakeredis
+    from prometheus_client import CollectorRegistry
+    from mam import metrics
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids, steps=[{"brick": "wait", "params": {"seconds": 60}}]))
+    for i in range(2):
+        index(Session, add_asset(Session, ids["rushes"], title=f"r{i}"))
+    drain(Session)
+    st = client.get("/workflows/stats", headers=h["bob"]).json()
+    assert st["runs"]["running"] == 2 and st["on_hold"] == 2 and st["workflows_enabled"] == 1
+    assert st["busy_bricks"] == [{"brick": "wait", "label": "Attendre", "count": 2}] and st["media_jobs"] == {"pending": 0, "processing": 0}
+    assert client.get("/workflows/stats", headers=h["carol"]).status_code == 403
+    reg = CollectorRegistry()
+    reg.register(metrics.StateCollector(Session, fakeredis.FakeRedis(decode_responses=True), ttl=0))
+    samples = {(s.name, tuple(sorted(s.labels.items()))): s.value for fam in reg.collect() for s in fam.samples}
+    assert samples[("mam_workflow_runs", (("status", "running"),))] == 2
+    assert samples[("mam_workflow_steps_active", (("brick", "wait"), ("state", "on_hold")))] == 2
+    assert samples[("mam_workflows", (("state", "enabled"),))] == 1
+    assert ("mam_workflow_oldest_ready_seconds", ()) in samples

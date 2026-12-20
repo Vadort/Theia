@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from mam.api.deps import audit_event, get_db, get_session_principal, require_capability
 from mam.auth import Principal
-from mam.models import Asset, User, Workflow, WorkflowRun, WorkflowStep
+from mam.models import Asset, User, Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep
 from mam.permissions import Right, effective_rights, readable_folder_ids
 from mam.workflows import bricks
 from mam.workflows.engine import ACTIVE_RUN, ACTIVE_STEP, cancel_run, create_run, retry_run
@@ -336,6 +336,72 @@ def decide(run_id: uuid.UUID, step_id: uuid.UUID, body: DecisionIn, db: Annotate
     audit_event(db, "workflow_step_decided", user_id=str(principal.user.id), target_type="workflow",
                 target_id=str(run.workflow_id), run_id=str(run.id), step_id=str(step.id), decision=body.decision)
     return _step_out(step)
+
+
+# --- Statistiques (page Activité) -----------------------------------------------------------------------------------
+
+class BrickStat(BaseModel):
+    brick: str
+    label: str
+    count: int
+
+
+class WorkflowStatsOut(BaseModel):
+    workflows_enabled: int
+    workflows_total: int
+    runs: dict[str, int] = Field(description="jobs visibles par statut (pending, running, succeeded, failed, cancelled)")
+    on_hold: int = Field(description="jobs en pause (attente, délai, nouvel essai)")
+    awaiting_approval: int = Field(description="étapes « Validation par une personne » en attente")
+    last_24h: dict[str, int] = Field(description="jobs terminés ces dernières 24 h : succeeded, failed")
+    avg_duration_seconds: float | None = Field(description="durée moyenne des jobs réussis ces dernières 24 h")
+    media_jobs: dict[str, int] = Field(description="travaux média (nœud media) : pending, processing")
+    oldest_ready_seconds: float = Field(description="retard du moteur : plus ancienne étape prête (0 : aucune)")
+    busy_bricks: list[BrickStat] = Field(description="briques où se trouvent le plus de jobs actifs")
+    failing_bricks: list[BrickStat] = Field(description="briques en échec le plus souvent ces dernières 24 h")
+
+
+@router.get("/workflows/stats", response_model=WorkflowStatsOut)
+def workflow_stats(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)]) -> WorkflowStatsOut:
+    """Synthèse des workflows pour la page Activité (jobs limités aux médias lisibles, comme la liste des jobs)."""
+    now = datetime.now(timezone.utc)
+    day = now - timedelta(hours=24)
+    visible = _visible_runs(db, principal).with_only_columns(WorkflowRun.id)
+    runs = {s: 0 for s in RUN_STATUSES}
+    runs.update(dict(db.execute(select(WorkflowRun.status, func.count()).where(WorkflowRun.id.in_(visible))
+                                .group_by(WorkflowRun.status)).all()))
+    on_hold = db.scalar(select(func.count(func.distinct(WorkflowStep.run_id))).where(
+        WorkflowStep.run_id.in_(visible), WorkflowStep.status == "on_hold")) or 0
+    approval = db.scalar(select(func.count()).where(WorkflowStep.run_id.in_(visible), WorkflowStep.status == "on_hold",
+                                                    WorkflowStep.brick == "user.approve")) or 0
+    last = dict(db.execute(select(WorkflowRun.status, func.count()).where(
+        WorkflowRun.id.in_(visible), WorkflowRun.finished_at >= day, WorkflowRun.status.in_(("succeeded", "failed")))
+        .group_by(WorkflowRun.status)).all())
+    durations = [(f - s).total_seconds() for s, f in db.execute(
+        select(WorkflowRun.started_at, WorkflowRun.finished_at).where(
+            WorkflowRun.id.in_(visible), WorkflowRun.status == "succeeded", WorkflowRun.finished_at >= day,
+            WorkflowRun.started_at.is_not(None)).limit(5000)) if s and f]
+    media = {"pending": 0, "processing": 0}
+    media.update(dict(db.execute(select(WorkflowMediaJob.status, func.count()).where(
+        WorkflowMediaJob.status.in_(("pending", "processing"))).group_by(WorkflowMediaJob.status)).all()))
+    oldest = db.scalar(select(func.min(func.coalesce(WorkflowStep.next_attempt_at, WorkflowStep.created_at))).where(
+        WorkflowStep.status == "ready", (WorkflowStep.next_attempt_at.is_(None)) | (WorkflowStep.next_attempt_at <= now)))
+    if oldest is not None and oldest.tzinfo is None:
+        oldest = oldest.replace(tzinfo=timezone.utc)
+    label = lambda key: (bricks.brick_of(key).label if bricks.brick_of(key) else key)
+    busy = db.execute(select(WorkflowStep.brick, func.count()).where(WorkflowStep.run_id.in_(visible), WorkflowStep.status.in_(ACTIVE_STEP))
+                   .group_by(WorkflowStep.brick).order_by(func.count().desc()).limit(5)).all()
+    failing = db.execute(select(WorkflowStep.brick, func.count()).where(
+        WorkflowStep.run_id.in_(visible), WorkflowStep.status == "failed", WorkflowStep.finished_at >= day)
+        .group_by(WorkflowStep.brick).order_by(func.count().desc()).limit(5)).all()
+    enabled = db.scalar(select(func.count()).select_from(Workflow).where(Workflow.enabled.is_(True))) or 0
+    return WorkflowStatsOut(
+        workflows_enabled=enabled, workflows_total=db.scalar(select(func.count()).select_from(Workflow)) or 0,
+        runs=runs, on_hold=on_hold, awaiting_approval=approval,
+        last_24h={"succeeded": last.get("succeeded", 0), "failed": last.get("failed", 0)},
+        avg_duration_seconds=round(sum(durations) / len(durations), 1) if durations else None,
+        media_jobs=media, oldest_ready_seconds=round(max(0.0, (now - oldest).total_seconds()), 1) if oldest else 0.0,
+        busy_bricks=[BrickStat(brick=b, label=label(b), count=n) for b, n in busy],
+        failing_bricks=[BrickStat(brick=b, label=label(b), count=n) for b, n in failing])
 
 
 # --- Workflows ------------------------------------------------------------------------------------------------------
