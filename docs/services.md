@@ -52,6 +52,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
 | conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 12 au plus |
 | `search-sync` | worker | `runtime` | — | plusieurs possibles |
 | `workflow` | worker | `runtime` | — | plusieurs possibles (étapes prises avec SKIP LOCKED) ; Swarm : nœud media |
+| `script-proxy` | service interne | `runtime` | 3128 (réseau interne) | une instance ; nœud media en Swarm |
 | `ingest` | service réseau | `media-mxl` avec MXL (défaut du script), sinon `media` | 9000-9003/udp | **une seule instance** (ports d'écoute) |
 | `storage-mounter` | service privilégié | `mounter` | — | **un par hôte** qui porte les montages (Swarm avec workers : manager principal + un secondaire par worker, même configuration) |
 | `postgres`, `redis`, `minio`, `elasticsearch` | infrastructure | images officielles | — (console MinIO 9001 en local) | une instance |
@@ -305,7 +306,16 @@ fichiers.
 | Échec | transaction annulée, échec noté ; nouvel essai avec délai croissant pour une erreur passagère, échec définitif sinon (relance depuis la page Workflows) |
 
 **Ne fait pas** : aucun transcodage (Send to : envoi mis en file pour le transcoder), aucun accès aux fichiers.
-Sans état local : plusieurs réplicas possibles.
+Sans état local : plusieurs réplicas possibles. Les travaux média des briques (transcodage, analyse, transcription
+Whisper…) sont mis en file pour le **transcoder** du worker, dans des conteneurs FFmpeg dédiés. Les jobs terminés, leurs
+travaux média et leurs fichiers sont purgés après `JOBS_RETENTION_DAYS` (30 j), comme les autres jobs.
+
+### script-proxy
+
+**Rôle** : seul passage vers l'extérieur des scripts de workflow « avec accès réseau » (brique Script). Leur conteneur
+est placé sur un réseau interne sans sortie (`mam-script-egress` en Swarm, `mam_script-egress` en Compose) où seul ce
+proxy est joignable ; il n'autorise que les hôtes d'API déclarés ou Internet selon la brique, jamais les services de
+Theia, et journalise chaque connexion (`mam/script_proxy.py`).
 
 ---
 

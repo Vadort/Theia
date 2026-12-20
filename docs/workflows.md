@@ -179,7 +179,7 @@ fichier. Un média existant, ou un asset qui partage le fichier d'un autre (copi
 | Brique | Rôle |
 |---|---|
 | **Analyse** | propriétés techniques (conteneur, codecs, résolution, cadence, HDR, pistes, timecode) et sonie EBU R 128 en variables |
-| **Rewrap** | change de conteneur sans réencoder (MOV, MXF, MP4, MKV, TS), timecode gardé |
+| **Rewrap** | change de conteneur sans réencoder l'image (MOV, MXF, MP4, MKV, TS), timecode gardé ; MXF : son converti en PCM 24 bits 48 kHz (seul accepté par le format) |
 | **Timecode** | impose, décale ou reprend le timecode de départ, sans réencoder |
 | **Conversion cadence et couleur** | 25 ↔ 29,97…, HDR PQ/HLG → SDR BT.709 (zscale + tonemap), BT.601 ↔ BT.709 |
 | **Incrustation** | logo (média image), texte avec variables, timecode incrusté (BITC) |

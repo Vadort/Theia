@@ -71,7 +71,10 @@ curl -H "Authorization: Bearer $TOKEN" -F title="Mon clip" -F file=@clip.mp4 [-F
 | `type` | type MIME exact (`video/mp4`) ou famille (`video`) |
 | `status` | `pending`, `processing`, `indexed` ou `failed` |
 | `folder_id` | limiter à un dossier (sans ses sous-dossiers) ; un dossier invisible donne une liste vide |
+| `field` | `clé=valeur` sur un champ (répétable, 10 au plus, combinés en ET) ; champ Oui / non : `clé=oui` ou `clé=non` |
 | `sort` | `relevance` (défaut avec du texte), `newest` (défaut sinon), `oldest`, `title` |
+
+Recherches enregistrées (`/saved-searches`) : mêmes filtres, dont `field` (« clé=valeur ») et `bools` (« clé=oui;clé=non », champs Oui / non).
 | `limit` / `offset` | pagination : `limit` de 1 à 100 (défaut 50) ; `offset + limit` ≤ 10 000, sinon 422 |
 
 Chaque résultat porte aussi `thumbnail_ready` (vignette disponible) et `missing_since` : date du scan de stockage où le fichier source n'a pas été trouvé (**haute résolution manquante**), `null` sinon ou pour un média sans emplacement sur un stockage SMB/NFS.
