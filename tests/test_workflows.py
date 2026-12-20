@@ -57,10 +57,20 @@ def add_asset(Session, folder_id, title="rush", mime="video/mp4", status=AssetSt
 
 
 def body(ids, steps=None, trigger=None, name="Rushes prêts"):
-    return {"name": name, "trigger": trigger or {"brick": "asset.ready", "params": {"folder_id": str(ids["rushes"])}},
-            "steps": steps if steps is not None else [
-                {"brick": "metadata.set", "params": {"fields": {"programme": "Journal", "tags": ["rush"]}}},
-                {"brick": "asset.move", "params": {"folder_id": str(ids["prets"])}}]}
+    """Workflow en ligne : déclencheur → briques (graphe « t → s0 → s1… »)."""
+    trigger = trigger or {"brick": "asset.ready", "params": {"folder_id": str(ids["rushes"])}}
+    steps = steps if steps is not None else [
+        {"brick": "metadata.set", "params": {"fields": {"programme": "Journal", "tags": ["rush"]}}},
+        {"brick": "asset.move", "params": {"folder_id": str(ids["prets"])}}]
+    return {"name": name, "graph": bricks.linear_graph(trigger, steps)}
+
+
+def node(nid, brick, x=0, **params):
+    return {"id": nid, "brick": brick, "params": params, "x": x, "y": 0}
+
+
+def link(a, b, port="out"):
+    return {"from": a, "port": port, "to": b}
 
 
 def index(Session, asset_id):
@@ -104,8 +114,9 @@ def test_view_and_manage_capabilities(world):
     r = client.post("/workflows", headers=h["alice"], json=body(ids))
     assert r.status_code == 201, r.text
     wf = r.json()
-    assert wf["owner"] == "alice@example.org" and wf["version"] == 1 and len(wf["steps"]) == 2
-    assert wf["steps"][0]["params"]["fields"] == {"programme": "Journal", "tags": ["rush"]}
+    assert wf["owner"] == "alice@example.org" and wf["version"] == 1 and len(wf["graph"]["nodes"]) == 3
+    assert wf["graph"]["nodes"][1]["params"]["fields"] == {"programme": "Journal", "tags": ["rush"]}
+    assert wf["trigger"]["brick"] == "asset.ready" and len(wf["graph"]["edges"]) == 2
 
 
 def test_bricks_validated_with_author_rights(world):
@@ -118,16 +129,17 @@ def test_bricks_validated_with_author_rights(world):
     r = client.post("/workflows", headers=h["alice"], json=bad)
     assert r.status_code == 422
     locs = {tuple(d["loc"]) for d in r.json()["detail"]}
-    assert ("body", "trigger", "params", "folder_id") in locs
-    assert ("body", "steps", 0, "params", "folder_id") in locs
-    assert ("body", "steps", 1, "params", "fields") in locs
-    assert ("body", "steps", 2, "params", "seconds") in locs
-    assert ("body", "steps", 3, "brick") in locs
-    assert client.post("/workflows", headers=h["alice"], json=body(ids, steps=[])).status_code == 422
+    assert ("body", "graph", "nodes", 0, "folder_id") in locs
+    assert ("body", "graph", "nodes", 1, "folder_id") in locs
+    assert ("body", "graph", "nodes", 2, "fields") in locs
+    assert ("body", "graph", "nodes", 3, "seconds") in locs
+    assert ("body", "graph", "nodes", 4, "brick") in locs
+    r = client.post("/workflows", headers=h["alice"], json=body(ids, steps=[]))
+    assert r.status_code == 422 and r.json()["detail"][0]["loc"] == ["body", "graph", "graph"]
     # Send to : droit « Send to » et stockage de playout autorisé requis
     send = body(ids, steps=[{"brick": "send.to", "params": {"storage_id": str(uuid.uuid4())}}])
     r = client.post("/workflows", headers=h["alice"], json=send)
-    assert r.status_code == 422 and r.json()["detail"][0]["loc"] == ["body", "steps", 0, "params", "storage_id"]
+    assert r.status_code == 422 and r.json()["detail"][0]["loc"] == ["body", "graph", "nodes", 1, "storage_id"]
 
 
 def test_duplicate_name_conflict_and_update_bumps_version(world):
@@ -136,9 +148,13 @@ def test_duplicate_name_conflict_and_update_bumps_version(world):
     assert client.post("/workflows", headers=h["alice"], json=body(ids)).status_code == 409
     r = client.patch(f"/workflows/{wf['id']}", headers=h["alice"], json={"enabled": False})
     assert r.json()["enabled"] is False and r.json()["version"] == 1
-    r = client.patch(f"/workflows/{wf['id']}", headers=h["alice"],
-                     json={"steps": [{"brick": "wait", "params": {"seconds": 5}}]})
-    assert r.status_code == 200 and r.json()["version"] == 2 and r.json()["steps"] == [{"brick": "wait", "params": {"seconds": 5}}]
+    moved = wf["graph"]
+    moved["nodes"][1]["x"] = 999                          # déplacer une brique : pas une nouvelle version
+    r = client.patch(f"/workflows/{wf['id']}", headers=h["alice"], json={"graph": moved})
+    assert r.json()["version"] == 1 and r.json()["graph"]["nodes"][1]["x"] == 999
+    new = body(ids, steps=[{"brick": "wait", "params": {"seconds": 5}}])["graph"]
+    r = client.patch(f"/workflows/{wf['id']}", headers=h["alice"], json={"graph": new})
+    assert r.status_code == 200 and r.json()["version"] == 2 and r.json()["graph"]["nodes"][1]["params"] == {"seconds": 5}
 
 
 # --- Déclenchement -------------------------------------------------------------------------------------------------
@@ -236,7 +252,7 @@ def test_lost_right_fails_step_without_trace_then_retry(world):
     drain(Session)
     with Session() as s:
         run = s.scalars(select(WorkflowRun)).one()
-        assert run.status == "failed" and "étape 2 (Déplacer)" in run.error and "droit" in run.error
+        assert run.status == "failed" and "« Déplacer le média »" in run.error and "droit" in run.error
         assert s.get(Asset, a).folder_id == ids["rushes"]          # rien de fait par l'étape en échec
         assert s.get(Asset, a).fields["programme"] == "Journal"    # l'étape 1 reste faite
         s.add(FolderGrant(folder_id=ids["prets"], user_id=ids["alice"], role=FolderRole.EDITOR))
@@ -374,3 +390,138 @@ def test_asset_kind_uses_detected_kind():
     assert bricks.asset_kind(Asset(mime_type="image/png")) == "image"
     assert bricks.asset_kind(Asset(mime_type="application/pdf")) == "other"
     assert isinstance(Folder, type)
+
+
+# --- Graphe : branches, jonctions, Fin, Logs, vue en direct --------------------------------------------------------
+
+def graph_body(ids, nodes, edges, name="Graphe"):
+    trig = node("t", "asset.ready", folder_id=str(ids["rushes"]))
+    return {"name": name, "graph": {"nodes": [trig, *nodes], "edges": edges}}
+
+
+def test_graph_validation_cycles_ports_and_links(world):
+    client, _, h, ids = world
+    a, b = node("a", "wait", seconds=5), node("b", "wait", seconds=5)
+    cyc = graph_body(ids, [a, b], [link("t", "a"), link("a", "b"), link("b", "a")])
+    r = client.post("/workflows", headers=h["alice"], json=cyc)
+    assert r.status_code == 422 and "boucle" in r.json()["detail"][0]["msg"]
+    bad = graph_body(ids, [a, node("e", "end")], [link("t", "a"), link("a", "e", port="non"), link("e", "a"), link("a", "t")])
+    locs = {tuple(d["loc"]): d["msg"] for d in client.post("/workflows", headers=h["alice"], json=bad).json()["detail"]}
+    assert locs[("body", "graph", "edges", 1)] == "sortie inconnue"
+    assert "Fin" not in str(locs) and ("body", "graph", "edges", 3) in locs          # lien vers le déclencheur
+    two = graph_body(ids, [a, node("t2", "manual")], [link("t", "a")])
+    assert "un seul" in client.post("/workflows", headers=h["alice"], json=two).json()["detail"][0]["msg"]
+    tpl = graph_body(ids, [node("l", "log", message="{asset.nope}")], [link("t", "l")])
+    assert "variable inconnue" in client.post("/workflows", headers=h["alice"], json=tpl).json()["detail"][0]["msg"]
+
+
+def test_parallel_branches_join_once_and_log_template(world, caplog):
+    client, Session, h, ids = world
+    g = graph_body(ids, [node("m", "metadata.set", fields={"programme": "JT"}), node("w", "wait", seconds=30),
+                         node("l", "log", message="prêt : {asset.code} {asset.fields.programme} ({workflow.name})"),
+                         node("v", "asset.move", folder_id=str(ids["prets"]))],
+                   [link("t", "m"), link("t", "w"), link("m", "l"), link("w", "l"), link("l", "v")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    index(Session, a)
+    now = datetime.now(timezone.utc)
+    with caplog.at_level(logging.INFO, logger="mam.workflows"):
+        drain(Session, now=now)                            # m fait ; l attend la branche w (en pause)
+    with Session() as s:
+        code = s.get(Asset, a).code
+        st = {x.node_id: x for x in s.scalars(select(WorkflowStep))}
+        assert st["w"].status == "on_hold" and st["l"].status == "joining" and "v" not in st
+        assert s.scalars(select(WorkflowRun)).one().status == "running"
+    run_id = runs(Session)[0].id
+    detail = client.get(f"/workflow-runs/{run_id}", headers=h["alice"]).json()
+    assert detail["state"] == "on_hold" and detail["steps_left"] == 3 and set(detail["current"]) == {"Attendre", "Logs"}
+    drain(Session, now=now + timedelta(seconds=31))        # w terminé : jonction franchie, l puis v, une fois
+    with Session() as s:
+        st = {x.node_id: x for x in s.scalars(select(WorkflowStep))}
+        assert len(s.scalars(select(WorkflowStep).where(WorkflowStep.node_id == "l")).all()) == 1
+        assert st["l"].output["message"] == f"prêt : {code} JT (Graphe)" and st["v"].status == "succeeded"
+        assert s.scalars(select(WorkflowRun)).one().status == "succeeded"
+    assert any(getattr(r, "event", None) == "workflow_log" for r in caplog.records)
+
+
+def test_end_brick_aborts_other_branches_and_sets_outcome(world):
+    client, Session, h, ids = world
+    g = graph_body(ids, [node("w", "wait", seconds=600), node("e", "end", outcome="failure", message="rejet {asset.code}")],
+                   [link("t", "w"), link("t", "e")])
+    client.post("/workflows", headers=h["alice"], json=g)
+    a = add_asset(Session, ids["rushes"])
+    index(Session, a)
+    drain(Session)
+    with Session() as s:
+        run = s.scalars(select(WorkflowRun)).one()
+        code = s.get(Asset, a).code
+        assert run.status == "failed" and run.error == f"rejet {code}"
+        w = s.scalars(select(WorkflowStep).where(WorkflowStep.node_id == "w")).one()
+        assert w.status == "cancelled" and "fin du workflow" in w.error
+
+
+def test_failure_aborts_branches_and_retry_restores_them(world):
+    client, Session, h, ids = world
+    g = graph_body(ids, [node("w", "wait", seconds=600), node("v", "asset.move", folder_id=str(ids["prets"]))],
+                   [link("t", "w"), link("t", "v")])
+    client.post("/workflows", headers=h["alice"], json=g)
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        s.query(FolderGrant).filter_by(folder_id=ids["prets"], user_id=ids["alice"]).delete()
+        s.commit()
+    index(Session, a)
+    drain(Session)
+    with Session() as s:
+        st = {x.node_id: x.status for x in s.scalars(select(WorkflowStep))}
+        assert st == {"w": "cancelled", "v": "failed"}
+        s.add(FolderGrant(folder_id=ids["prets"], user_id=ids["alice"], role=FolderRole.EDITOR))
+        s.commit()
+    run_id = runs(Session)[0].id
+    assert client.post(f"/workflow-runs/{run_id}/retry", headers=h["alice"]).status_code == 200
+    drain(Session)
+    with Session() as s:
+        st = {x.node_id: x.status for x in s.scalars(select(WorkflowStep))}
+        assert st == {"w": "on_hold", "v": "succeeded"} and s.get(Asset, a).folder_id == ids["prets"]
+
+
+def test_live_view_counts_jobs_per_brick_and_moves(world):
+    client, Session, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids, steps=[
+        {"brick": "metadata.set", "params": {"fields": {"programme": "JT"}}}, {"brick": "wait", "params": {"seconds": 60}}])).json()
+    for i in range(3):
+        index(Session, add_asset(Session, ids["rushes"], title=f"r{i}"))
+    live = client.get(f"/workflows/{wf['id']}/live", headers=h["bob"]).json()
+    assert live["nodes"]["s0"]["ready"] == 3 and live["active_jobs"] == 3
+    drain(Session)
+    live = client.get(f"/workflows/{wf['id']}/live", headers=h["alice"]).json()
+    assert live["nodes"]["s1"]["on_hold"] == 3 and "s0" not in live["nodes"]
+    assert {(m["from"], m["to"]) for m in live["moves"]} == {("t", "s0"), ("s0", "s1")}
+    lst = client.get(f"/workflow-runs?workflow_id={wf['id']}", headers=h["alice"]).json()
+    assert {r["steps_left"] for r in lst["items"]} == {1} and {r["state"] for r in lst["items"]} == {"on_hold"}
+
+
+def test_steps_to_end_counts_longest_branch():
+    g = {"nodes": [{"id": x, "brick": "wait"} for x in "tabcd"],
+         "edges": [link("t", "a"), link("a", "b"), link("b", "c"), link("a", "d")]}
+    assert bricks.steps_to_end(g, "a") == 3 and bricks.steps_to_end(g, "d") == 1 and bricks.has_cycle(g) is False
+
+
+def test_join_does_not_wait_for_a_branch_that_can_no_longer_arrive(world):
+    """Branche abandonnée (Fin d'une autre branche) ou jamais prise : la jonction ne l'attend pas indéfiniment."""
+    from mam.workflows.engine import _release_joins
+    client, Session, h, ids = world
+    g = graph_body(ids, [node("a", "log", message="a"), node("b", "wait", seconds=600), node("j", "log", message="j")],
+                   [link("t", "a"), link("t", "b"), link("a", "j"), link("b", "j")])
+    client.post("/workflows", headers=h["alice"], json=g)
+    index(Session, add_asset(Session, ids["rushes"]))
+    drain(Session)
+    with Session() as s:
+        st = {x.node_id: x for x in s.scalars(select(WorkflowStep))}
+        assert st["j"].status == "joining"
+        st["b"].status = "cancelled"                       # la branche b ne viendra plus
+        run = s.get(WorkflowRun, st["j"].run_id)
+        _release_joins(s, run)
+        s.commit()
+    drain(Session)
+    with Session() as s:
+        assert {x.node_id: x.status for x in s.scalars(select(WorkflowStep))}["j"] == "succeeded"

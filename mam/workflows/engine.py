@@ -1,15 +1,26 @@
 """Moteur de workflows : création des exécutions (dans la transaction de l'événement) et exécution des étapes.
 
+Un workflow est un graphe de briques (mam.workflows.bricks). Un « job » (une exécution) part du déclencheur ; à
+chaque brique terminée, il passe aux briques reliées à la sortie choisie (plusieurs : branches parallèles). Une
+étape (WorkflowStep) = le passage du job sur une brique, créée à son arrivée, une seule fois par brique.
+
 Fiabilité (une étape n'est ni perdue ni faite deux fois) :
 - Une exécution est créée DANS la transaction de l'événement déclencheur (indexation terminée : mam.indexer), avec
-  ses étapes ; clé unique par workflow et par événement (`trigger_key`) : pas de doublon si l'indexation est rejouée.
+  ses premières étapes ; clé unique par workflow et par événement (`trigger_key`) : pas de doublon si l'indexation
+  est rejouée.
 - Le service workflow prend une étape prête avec `SELECT … FOR UPDATE SKIP LOCKED` (plusieurs fils ou réplicas
-  sans s'attendre ni se marcher dessus), exécute l'action dans la même session, puis marque l'étape terminée et
-  prépare la suivante, et valide le tout en une transaction. Panne au milieu : rien n'est validé, l'étape reste prête
-  et sera reprise.
+  sans s'attendre ni se marcher dessus), exécute l'action dans la même session, marque l'étape terminée et crée les
+  étapes suivantes, puis valide le tout en une transaction. Panne au milieu : rien n'est validé, l'étape est reprise.
 - Échec : transaction annulée (l'action ne laisse aucune trace), puis l'échec est noté à part, seulement si l'étape
   n'a pas changé entre-temps. Échec transitoire : nouvel essai avec délai croissant (WORKFLOW_MAX_ATTEMPTS) ; échec
-  définitif (droit retiré, média supprimé…) : étape et exécution en échec, relance possible depuis la page.
+  définitif (droit retiré, média supprimé…) : étape et exécution en échec, les autres branches sont abandonnées
+  (relance possible depuis la page : l'étape en échec et les branches abandonnées repartent).
+
+États d'une étape : ready (en attente) · joining (en attente des autres branches) · running (en action) ·
+on_hold (en pause) · succeeded · failed · cancelled (abandonnée).
+
+Jonction : une brique où arrivent plusieurs liens attend toutes les branches qui peuvent encore l'atteindre ; une
+branche qui n'y arrivera jamais (autre sortie choisie, brique abandonnée) n'est pas attendue.
 
 Charge : le moteur ne fait que des requêtes courtes ; le travail lourd (Send to) est mis en file pour le worker.
 WORKFLOW_CONCURRENCY borne le nombre d'étapes exécutées en même temps.
@@ -21,40 +32,85 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from mam.auth import Principal
 from mam.models import Asset, User, Workflow, WorkflowRun, WorkflowStep
-from mam.workflows.bricks import ACTIONS, BrickError, Postpone, StepContext, run_action, trigger_matches
+from mam.workflows.bricks import (ACTIONS, BrickError, Postpone, StepContext, incoming, node_of, reachable, run_action,
+                                  successors, trigger_matches, trigger_node)
 
 log = logging.getLogger("mam.workflows")
 
 ACTIVE_RUN = ("pending", "running")
 FINISHED_RUN = ("succeeded", "failed", "cancelled")
+ACTIVE_STEP = ("ready", "joining", "running", "on_hold")
+PICKABLE_STEP = ("ready", "running", "on_hold")         # « joining » attend la libération par _release_joins
 BACKOFF_SECONDS = 30
+ABORTED_BY_FAILURE = "abandonnée : une autre branche a échoué"
+ABORTED_BY_END = "abandonnée : fin du workflow atteinte sur une autre branche"
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _aware(dt: datetime | None) -> datetime | None:
-    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+# --- Création des exécutions et des étapes --------------------------------------------------------------------------
+
+def _add_step(db: Session, run: WorkflowRun, node_id: str, from_node: str | None) -> WorkflowStep | None:
+    """Arrivée du job sur une brique : une étape prête, sauf si le job y est déjà passé (jonction de branches)."""
+    node = node_of(run.graph, node_id)
+    if node is None:
+        return None
+    exists = db.scalar(select(WorkflowStep.id).where(WorkflowStep.run_id == run.id, WorkflowStep.node_id == node_id))
+    if exists is not None:
+        return None
+    position = db.scalar(select(func.count()).select_from(WorkflowStep).where(WorkflowStep.run_id == run.id)) or 0
+    joining = len({e["from"] for e in incoming(run.graph, node_id)}) > 1
+    step = WorkflowStep(run_id=run.id, position=position, node_id=node_id, from_node_id=from_node, brick=node["brick"],
+                        params=node.get("params") or {}, status="joining" if joining else "ready", attempts=0)
+    try:
+        with db.begin_nested():               # deux branches qui arrivent en même temps : une seule étape
+            db.add(step)
+            db.flush()
+    except IntegrityError:
+        return None
+    return step
 
 
-# --- Création des exécutions ----------------------------------------------------------------------------------------
+def _release_joins(db: Session, run: WorkflowRun) -> None:
+    """Jonctions : une étape « joining » devient prête quand aucune de ses branches entrantes encore attendues ne
+    peut plus arriver (brique d'origine terminée, ou plus atteignable depuis les briques actives)."""
+    steps = list(db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id)))
+    by_node = {s.node_id: s for s in steps}
+    for step in [s for s in steps if s.status == "joining"]:
+        active = [s.node_id for s in steps if s.status in ACTIVE_STEP and s.id != step.id]
+        waiting = False
+        for edge in incoming(run.graph, step.node_id):
+            src = by_node.get(edge["from"])
+            if src is not None and src.status in ("succeeded", "failed", "cancelled"):
+                continue                                # déjà passé (ou ne passera plus) par cette branche
+            if any(reachable(run.graph, a, edge["from"]) for a in active):
+                waiting = True
+                break
+        if not waiting:
+            step.status = "ready"
+
 
 def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key: str, triggered_by: str,
                started_by: uuid.UUID | None = None) -> WorkflowRun:
-    """Exécution et ses étapes (copie des briques de la version actuelle), dans la transaction de l'appelant."""
-    run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version,
+    """Exécution (copie du graphe actuel) et ses premières étapes, dans la transaction de l'appelant."""
+    run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version, graph=workflow.graph,
                       asset_id=asset.id if asset else None, trigger_key=trigger_key[:200], triggered_by=triggered_by,
                       started_by=started_by, status="pending", current_step=0)
     db.add(run)
-    for i, step in enumerate(workflow.steps or []):
-        db.add(WorkflowStep(run_id=run.id, position=i, brick=step["brick"], params=step.get("params") or {},
-                            status="ready" if i == 0 else "waiting", attempts=0))
+    db.flush()
+    start = trigger_node(workflow.graph)
+    for node_id in successors(workflow.graph, start["id"]) if start else []:
+        _add_step(db, run, node_id, start["id"])
+    db.flush()
+    _release_joins(db, run)
     return run
 
 
@@ -64,20 +120,22 @@ def on_asset_ready(db: Session, asset: Asset) -> int:
     le workflow ; une nouvelle version du fichier le relance. Ne lève jamais d'exception (l'indexation passe d'abord)."""
     created = 0
     try:
-        workflows = [w for w in db.scalars(select(Workflow).where(Workflow.enabled.is_(True)))
-                     if (w.trigger or {}).get("brick") == "asset.ready" and w.steps]
-        for wf in workflows:
-            if not trigger_matches(db, wf.trigger, asset):
-                continue
-            key = f"asset.ready:{asset.id}:v{asset.file_version or 1}"
-            exists = db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger_key == key))
-            if exists is None:
-                create_run(db, wf, asset, key, "asset.ready")
-                created += 1
+        with db.begin_nested():
+            workflows = [w for w in db.scalars(select(Workflow).where(Workflow.enabled.is_(True)))
+                         if (w.trigger or {}).get("brick") == "asset.ready"]
+            for wf in workflows:
+                if not trigger_matches(db, wf.trigger, asset):
+                    continue
+                key = f"asset.ready:{asset.id}:v{asset.file_version or 1}"
+                exists = db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger_key == key))
+                if exists is None:
+                    create_run(db, wf, asset, key, "asset.ready")
+                    created += 1
     except Exception:
         log.exception("workflows non déclenchés pour le média %s", asset.id,
                       extra={"event": "workflow_trigger_failed", "asset_id": str(asset.id),
                              "action": "vérifier la base ; relancer le workflow à la main depuis la page Workflows"})
+        return 0
     if created:
         log.info("workflows déclenchés : %d", created, extra={"event": "workflow_triggered", "asset_id": str(asset.id), "runs": created})
     return created
@@ -100,10 +158,17 @@ def _owner(db: Session, wf: Workflow) -> Principal:
 def _ready_query(now: datetime):
     # Exécutions les plus anciennes d'abord (premier arrivé, premier servi) ; verrou sur l'étape seulement.
     return (select(WorkflowStep).join(WorkflowRun, WorkflowRun.id == WorkflowStep.run_id)
-            .where(WorkflowStep.status == "ready",
+            .where(WorkflowStep.status.in_(PICKABLE_STEP),
                    or_(WorkflowStep.next_attempt_at.is_(None), WorkflowStep.next_attempt_at <= now))
             .order_by(WorkflowRun.created_at, WorkflowStep.position, WorkflowStep.id)
             .limit(1).with_for_update(skip_locked=True, of=WorkflowStep))
+
+
+def _abort_others(db: Session, run: WorkflowRun, keep: uuid.UUID | None, reason: str, now: datetime) -> None:
+    q = update(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status.in_(ACTIVE_STEP))
+    if keep is not None:
+        q = q.where(WorkflowStep.id != keep)
+    db.execute(q.values(status="cancelled", error=reason, finished_at=now).execution_options(synchronize_session=False))
 
 
 def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, now: datetime | None = None) -> bool:
@@ -118,9 +183,10 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
         wf = db.get(Workflow, run.workflow_id) if run else None
         if run is None or wf is None or run.status not in ACTIVE_RUN:
             step.status, step.finished_at = "cancelled", now
+            step.error = step.error or "abandonnée : exécution terminée"
             db.commit()
             return True
-        step_id, attempts, brick, position = step.id, step.attempts, step.brick, step.position
+        step_id, attempts, brick, node_id = step.id, step.attempts, step.brick, step.node_id
         try:
             principal = _owner(db, wf)
             asset = db.get(Asset, run.asset_id) if run.asset_id else None
@@ -128,9 +194,9 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
                 run.status, run.started_at = "running", now
             step.started_at = step.started_at or now
             output = run_action(brick, StepContext(db=db, principal=principal, asset=asset, params=step.params or {},
-                                                   output=step.output, now=now))
+                                                   output=step.output, now=now, workflow_name=wf.name, run_id=str(run.id)))
         except Postpone as p:
-            step.output, step.next_attempt_at = p.output, p.until
+            step.output, step.next_attempt_at, step.status = p.output, p.until, p.status
             if run.status == "pending":
                 run.status, run.started_at = "running", now
             db.commit()
@@ -144,19 +210,31 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             log.warning("étape de workflow en échec transitoire : %s", exc, extra={"event": "workflow_step_error", "step_id": str(step_id)})
             _record_failure(session_factory, step_id, attempts, f"{type(exc).__name__}: {exc}"[:500], False, max_attempts, now)
             return True
-        step.status, step.output, step.error, step.finished_at = "succeeded", output, None, now
+        port = output.get("_port", "out")
+        end = output.pop("_end", None)
+        step.status, step.output, step.error, step.finished_at, step.next_attempt_at = "succeeded", output, None, now, None
         step.attempts = attempts + 1
-        nxt = db.scalar(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.position == position + 1))
-        if nxt is not None:
-            nxt.status, run.current_step = "ready", position + 1
+        run.current_step = (run.current_step or 0) + 1
+        if end is not None:                           # brique « Fin » : l'exécution s'arrête ici
+            _abort_others(db, run, step_id, ABORTED_BY_END, now)
+            run.status, run.finished_at = ("succeeded" if end == "success" else "failed"), now
+            run.error = None if end == "success" else (output.get("message") or "terminé en échec par la brique Fin")[:2000]
         else:
-            run.status, run.finished_at, run.error = "succeeded", now, None
+            for nxt in successors(run.graph, node_id, port):
+                _add_step(db, run, nxt, node_id)
+            db.flush()
+            _release_joins(db, run)
+            db.flush()
+            active = db.scalar(select(func.count()).select_from(WorkflowStep).where(
+                WorkflowStep.run_id == run.id, WorkflowStep.status.in_(ACTIVE_STEP)))
+            if not active:
+                run.status, run.finished_at, run.error = "succeeded", now, None
+        finished = run.status in FINISHED_RUN
         db.commit()
         audit = (wf.id, run.id, run.asset_id, brick, output, principal.user.id)
-        finished = nxt is None
         log.info("étape de workflow terminée : %s", _label(brick),
                  extra={"event": "workflow_step_succeeded", "workflow_id": str(wf.id), "run_id": str(run.id),
-                        "brick": brick, "position": position, "run_finished": finished})
+                        "brick": brick, "node": node_id, "port": port, "run_finished": finished})
     if audit:
         _audit(session_factory, *audit)
     return True
@@ -164,21 +242,23 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
 
 def _record_failure(session_factory, step_id, attempts: int, message: str, permanent: bool, max_attempts: int,
                     now: datetime) -> None:
-    """Échec noté seulement si l'étape est toujours celle qu'on a tentée (même nombre d'essais, toujours prête)."""
+    """Échec noté seulement si l'étape est toujours celle qu'on a tentée (même nombre d'essais, toujours active)."""
     with session_factory() as db:
         step = db.get(WorkflowStep, step_id)
-        if step is None or step.status != "ready" or step.attempts != attempts:
+        if step is None or step.status not in ACTIVE_STEP or step.attempts != attempts:
             return
         run = db.get(WorkflowRun, step.run_id)
         step.attempts, step.error = attempts + 1, message[:2000]
         if permanent or step.attempts >= max_attempts:
             step.status, step.finished_at = "failed", now
+            _abort_others(db, run, step.id, ABORTED_BY_FAILURE, now)
             run.status, run.finished_at = "failed", now
-            run.error = f"étape {step.position + 1} ({_label(step.brick)}) : {message}"[:2000]
+            run.error = f"brique « {_label(step.brick)} » : {message}"[:2000]
             log.warning("exécution de workflow en échec : %s", run.error,
                         extra={"event": "workflow_run_failed", "run_id": str(run.id), "brick": step.brick,
                                "action": "corriger la cause puis « Relancer » sur la page Workflows"})
         else:
+            step.status = "ready"
             step.next_attempt_at = now + timedelta(seconds=BACKOFF_SECONDS * 2 ** (step.attempts - 1))
             if run.status == "pending":
                 run.status, run.started_at = "running", now
@@ -204,20 +284,30 @@ def _audit(session_factory, workflow_id, run_id, asset_id, brick, output, user_i
 
 # --- Relance et annulation (API) ------------------------------------------------------------------------------------
 
-def retry_run(db: Session, run: WorkflowRun) -> None:
-    """Exécution en échec : l'étape en échec repart (essais remis à zéro), l'exécution reprend où elle s'était arrêtée."""
-    step = db.scalar(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status == "failed")
-                     .order_by(WorkflowStep.position).limit(1))
-    if step is None:
+def retry_run(db: Session, run: WorkflowRun, now: datetime | None = None) -> None:
+    """Exécution en échec : l'étape en échec repart (essais remis à zéro), avec les branches abandonnées à cause
+    d'elle ; les étapes réussies ne sont pas refaites."""
+    failed = list(db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status == "failed")))
+    if not failed:
         raise ValueError("aucune étape en échec à relancer")
-    step.status, step.attempts, step.error, step.next_attempt_at, step.finished_at = "ready", 0, None, None, None
+    for step in failed:
+        step.status, step.attempts, step.error, step.next_attempt_at, step.finished_at = "ready", 0, None, None, None
+    now = now or utcnow()
+    for step in db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status == "cancelled",
+                                                      WorkflowStep.error == ABORTED_BY_FAILURE)):
+        resume = step.next_attempt_at
+        paused = resume is not None and (resume if resume.tzinfo else resume.replace(tzinfo=timezone.utc)) > now
+        joins = len({e["from"] for e in incoming(run.graph, step.node_id)}) > 1 and step.started_at is None
+        step.status = "joining" if joins else "on_hold" if paused else "ready"
+        step.error, step.finished_at = None, None
     run.status, run.error, run.finished_at = "running", None, None
+    db.flush()
+    _release_joins(db, run)
 
 
 def cancel_run(db: Session, run: WorkflowRun, now: datetime | None = None) -> None:
     now = now or utcnow()
-    db.execute(update(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status.in_(("ready", "waiting")))
-               .values(status="cancelled", finished_at=now))
+    _abort_others(db, run, None, "abandonnée : exécution annulée", now)
     run.status, run.finished_at = "cancelled", now
 
 

@@ -37,7 +37,7 @@ export function formatDate(iso) {
 
 export const STATUS_LABELS = {
   pending: 'En attente', processing: 'En cours', indexed: 'Indexé', failed: 'En échec',
-  ready: 'Prêt', running: 'En cours', succeeded: 'Terminé', cancelled: 'Annulé', waiting: 'À venir',
+  ready: 'Prêt', running: 'En action', succeeded: 'Terminé', cancelled: 'Abandonné', waiting: 'En attente', on_hold: 'En pause', joining: 'En attente des branches',
 };
 export const statusLabel = (s) => STATUS_LABELS[s] || s || '—';
 

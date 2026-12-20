@@ -1,36 +1,45 @@
-// Workflows : automatismes construits avec des briques. Un déclencheur (média prêt dans un dossier, ou lancement
-// manuel) puis une chaîne de briques d'action (métadonnées, déplacement, Send to, attente), exécutées dans l'ordre
-// par le service workflow avec les droits du compte qui enregistre. Le catalogue des briques et leurs paramètres
-// viennent de l'API (GET /workflows/bricks) : une brique ajoutée côté serveur apparaît ici sans autre changement.
+// Workflows : automatismes construits en posant des briques sur un canevas et en les reliant (comme n8n ou
+// Node-RED). Un déclencheur (média prêt dans un dossier, ou lancement manuel), puis des briques d'action reliées par
+// des liens ; une brique peut avoir plusieurs suites (branches en parallèle). Les jobs (exécutions) se voient sur le
+// canevas : nombre de jobs sur chaque brique (en attente, en action, en pause, en échec) et passages d'une brique à
+// l'autre. Le catalogue des briques vient de l'API (GET /workflows/bricks) : une brique ajoutée côté serveur
+// apparaît dans la palette sans autre changement.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace,
   stateBox, statusBadge } from '../dom.js';
 import { formatDate, formatRelative } from '../format.js';
 import { icon } from '../icons.js';
 import { folderPath, hasCap } from '../perm.js';
+import { createCanvas } from '../workflow-canvas.js';
 
-const REFRESH_MS = 5000;
-const RUN_FILTERS = [['', 'Toutes'], ['running', 'En cours'], ['pending', 'En attente'], ['failed', 'En échec'],
-  ['succeeded', 'Terminées'], ['cancelled', 'Annulées']];
+const REFRESH_MS = 2500;
+const RUN_FILTERS = [['', 'Tous'], ['running', 'En cours'], ['failed', 'En échec'], ['succeeded', 'Terminés'], ['cancelled', 'Annulés']];
+const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['running', 'En action : la brique travaille'],
+  ['on_hold', 'En pause : attente d’un délai ou d’un événement'], ['failed', 'En échec : relance possible'],
+  ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
 
-/** Résumé lisible des paramètres d'une brique (carte du workflow). */
+/** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
 export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [] } = {}) {
   if (!brick) return '';
   const p = params || {};
   switch (brick.key) {
     case 'asset.ready': {
+      if (!p.folder_id) return 'dossier à choisir';
       const kind = (brick.params.find((x) => x.key === 'media_kind')?.choices || {})[p.media_kind || 'any'];
       return `${folderLabel(p.folder_id)}${p.include_subfolders === false ? '' : ' et sous-dossiers'} · ${kind || 'Tous les médias'}`;
     }
-    case 'asset.move': return `vers ${folderLabel(p.folder_id)}`;
+    case 'asset.move': return p.folder_id ? `vers ${folderLabel(p.folder_id)}` : 'dossier à choisir';
     case 'metadata.set': {
       const label = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
-      return Object.keys(p.fields || {}).map(label).join(', ');
+      return Object.keys(p.fields || {}).map(label).join(', ') || 'champs à choisir';
     }
     case 'send.to': {
+      if (!p.storage_id) return 'destination à choisir';
       const name = storages.find((s) => s.id === p.storage_id)?.name || 'stockage de playout';
       return `${name}${p.storage_subdir ? ` / ${p.storage_subdir}` : ''}${p.overwrite ? ' (remplace)' : ''}`;
     }
-    case 'wait': return durationLabel(p.seconds);
+    case 'wait': return p.seconds ? durationLabel(p.seconds) : '';
+    case 'log': return p.message || '';
+    case 'end': return (brick.params.find((x) => x.key === 'outcome')?.choices || {})[p.outcome || 'success'] || '';
     default: return '';
   }
 }
@@ -42,155 +51,144 @@ export function durationLabel(seconds) {
   return `${s} s`;
 }
 
-/** Erreurs 422 de l'API → { "trigger.folder_id": msg, "steps.1.fields": msg, "name": msg }. */
+/** Erreurs 422 de l'API → { nodes: { index: { param: msg } }, general: [msg], name: msg }. */
 export function errorsByPlace(detail) {
-  const out = {};
+  const out = { nodes: {}, general: [], name: null };
   for (const d of Array.isArray(detail) ? detail : []) {
-    const loc = (d.loc || []).slice(1).filter((x) => x !== 'params');
-    out[loc.join('.')] = d.msg;
+    const loc = (d.loc || []).slice(1);
+    if (loc[0] === 'name') out.name = d.msg;
+    else if (loc[0] === 'graph' && loc[1] === 'nodes' && Number.isInteger(loc[2])) {
+      (out.nodes[loc[2]] ||= {})[loc[3] ?? 'brick'] = d.msg;
+    } else if (loc[0] === 'graph' && loc[1] === 'edges') out.general.push(`Lien ${Number(loc[2]) + 1} : ${d.msg}`);
+    else out.general.push(d.msg);
   }
   return out;
 }
 
-export async function render({ api, state, main, signal }) {
-  const me = state.me;
-  const manage = hasCap(me, 'workflows.manage');
+/** Texte « où en est le job » d'une exécution. */
+export function progressLabel(run) {
+  if (run.steps_left > 0) return `${run.steps_left} étape${run.steps_left > 1 ? 's' : ''} avant la fin`;
+  return run.status === 'succeeded' ? 'terminé' : `${run.steps_done} faite${run.steps_done > 1 ? 's' : ''}`;
+}
+
+export async function render({ api, state, params, main, signal }) {
+  const manage = hasCap(state.me, 'workflows.manage');
   replace(main, pageHeader('Workflows'), loadingState());
   let catalog;
   let fieldDefs = [];
   let storages = [];
+  let workflows = [];
   try {
-    [catalog, fieldDefs, storages] = await Promise.all([
+    [catalog, fieldDefs, storages, workflows] = await Promise.all([
       api.workflowBricks(signal),
       api.metadataFields(signal).catch(() => []),
       manage ? api.workflowOptions(signal).then((o) => o.storages).catch(() => []) : Promise.resolve([]),
+      api.workflows(signal),
     ]);
   } catch (err) {
     if (err.name === 'AbortError') return null;
-    replace(main, pageHeader('Workflows'), errorState(err, { what: 'les briques' }));
+    replace(main, pageHeader('Workflows'), errorState(err, { what: 'les workflows' }));
     return null;
   }
   const bricks = Object.fromEntries(catalog.bricks.map((b) => [b.key, b]));
-  const triggers = catalog.bricks.filter((b) => b.kind === 'trigger');
-  const actions = catalog.bricks.filter((b) => b.kind === 'action');
   const folderLabel = (id) => folderPath(state.folders, id).map((f) => f.name).join(' › ') || 'Dossier inaccessible';
   const sortedFolders = () => [...state.folders].map((f) => ({ id: f.id, label: folderLabel(f.id) }))
     .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
-  const summaryCtx = { folderLabel, storages, fieldDefs };
+  const summary = (n) => brickSummary(bricks[n.brick], n.params, { folderLabel, storages, fieldDefs });
 
-  const msg = h('div', { 'aria-live': 'polite' });
-  const editorHost = h('div');
-  const listHost = h('div');
-  const runsHost = h('div');
-  let workflows = [];
+  let selectedId = params.id && workflows.some((w) => w.id === params.id) ? params.id : workflows[0]?.id || null;
+  let editing = null;                 // { wf (null : nouveau), draft: { name, description, enabled, graph } }
+  let canvas = null;
+  let selectedNode = null;
+  let dirty = false;
   let runFilter = '';
   let openRun = null;
   let timer = null;
-  let editing = false;
+  let shownRunSteps = 'null';
 
-  // --- Bloc d'une brique (carte et éditeur) ---------------------------------------------------------------------
-  const brickChip = (key, params, extra = null) => {
-    const b = bricks[key];
-    const detail = params ? brickSummary(b, params, summaryCtx) : '';   // éditeur : paramètres affichés en dessous
-    return h('div', { class: `wf-brick wf-brick-${b ? b.kind : 'action'}` },
-      h('span', { class: 'wf-brick-icon', 'aria-hidden': 'true' }, icon(b ? b.icon : 'info', { size: 16 })),
-      h('span', { class: 'wf-brick-body' }, h('span', { class: 'wf-brick-label' }, b ? b.label : key),
-        h('span', { class: 'wf-brick-detail' }, detail)), extra);
-  };
-  const chain = (wf) => h('ol', { class: 'wf-chain', 'aria-label': `Briques de ${wf.name}` },
-    h('li', {}, brickChip(wf.trigger.brick, wf.trigger.params)),
-    wf.steps.map((s) => h('li', {}, h('span', { class: 'wf-arrow', 'aria-hidden': 'true' }, '→'), brickChip(s.brick, s.params))));
+  const msg = h('div', { 'aria-live': 'polite' });
+  const side = h('aside', { class: 'wf-side card' });
+  const stageBar = h('div', { class: 'wf-stage-bar' });
+  const stageBody = h('div', { class: 'wf-stage-body' });
+  const inspector = h('aside', { class: 'wf-inspector card', 'aria-label': 'Détails de la brique' });
+  const runsHost = h('div');
+  const current = () => workflows.find((w) => w.id === selectedId) || null;
 
-  // --- Liste des workflows ----------------------------------------------------------------------------------------
-  const drawList = () => {
-    if (!workflows.length) {
-      replace(listHost, stateBox({ kind: 'empty', title: 'Aucun workflow',
-        message: manage ? 'Assemblez un premier workflow : un déclencheur, puis les briques à enchaîner.'
-          : 'Aucun automatisme n’est encore configuré.' }));
+  // --- Colonne de gauche : liste des workflows, ou palette de briques en modification ------------------------------
+  const drawSide = () => {
+    if (editing) {
+      const groups = catalog.categories.filter((c) => c !== 'Déclencheurs')
+        .map((cat) => [cat, catalog.bricks.filter((b) => b.kind === 'action' && b.category === cat)]).filter(([, l]) => l.length);
+      replace(side, h('h2', { class: 'wf-side-title' }, 'Briques'),
+        h('p', { class: 'help' }, 'Glissez une brique sur le canevas, ou cliquez pour l’ajouter après la brique choisie.'),
+        groups.map(([cat, list]) => h('div', { class: 'wf-palette-group', role: 'group', 'aria-label': cat },
+          h('h3', {}, cat),
+          list.map((b) => h('button', { type: 'button', class: 'wf-palette-brick', draggable: 'true', title: b.description,
+            ondragstart: (e) => { e.dataTransfer.setData('application/x-theia-brick', b.key); e.dataTransfer.effectAllowed = 'copy'; },
+            onclick: () => { canvas.addNode(b.key); announce(`Brique « ${b.label} » ajoutée.`); } },
+          h('span', { class: 'wf-node-icon', 'aria-hidden': 'true' }, icon(b.icon, { size: 16 })), b.label)))));
       return;
     }
-    replace(listHost, h('div', { class: 'wf-list' }, workflows.map((wf) => {
-      const counts = wf.runs || {};
-      const active = (counts.running || 0) + (counts.pending || 0);
-      return h('article', { class: `card wf-card${wf.enabled ? '' : ' wf-disabled'}`, 'aria-labelledby': `wf-${wf.id}` },
-        h('header', { class: 'wf-card-head' },
-          h('h3', { id: `wf-${wf.id}` }, wf.name),
-          h('span', { class: `badge ${wf.enabled ? 'badge-ok' : 'badge-plain'}` }, wf.enabled ? 'Actif' : 'Désactivé'),
-          h('span', { class: 'spacer' }),
-          manage ? h('div', { class: 'actions' },
-            wf.trigger.brick === 'manual' || wf.enabled ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => launch(wf) }, icon('play'), 'Lancer') : null,
-            h('button', { type: 'button', class: 'btn btn-small', onclick: () => openEditor(wf) }, icon('edit'), 'Modifier'),
-            h('button', { type: 'button', class: 'btn btn-small', onclick: (e) => toggle(wf, e.currentTarget) }, wf.enabled ? 'Désactiver' : 'Activer'),
-            h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-label': `Supprimer ${wf.name}`, onclick: () => remove(wf) }, icon('trash'))) : null),
-        wf.description ? h('p', { class: 'muted' }, wf.description) : null,
-        chain(wf),
-        h('p', { class: 'wf-meta muted' },
-          `Version ${wf.version} · droits de ${wf.owner || 'compte supprimé'} · `,
-          active ? h('strong', {}, `${active} en cours · `) : null,
-          `${counts.succeeded || 0} terminée(s), ${counts.failed || 0} en échec`,
-          wf.last_run_at ? ` · dernière ${formatRelative(wf.last_run_at)}` : ''));
-    })));
+    replace(side, h('h2', { class: 'wf-side-title' }, 'Workflows'),
+      workflows.length ? h('ul', { class: 'wf-side-list' }, workflows.map((w) => h('li', {},
+        h('button', { type: 'button', class: `wf-side-item${w.id === selectedId ? ' wf-current' : ''}`,
+          'aria-current': w.id === selectedId ? 'true' : null, onclick: () => choose(w.id) },
+        h('span', { class: 'wf-side-name' }, w.name),
+        h('span', { class: 'wf-side-meta' }, h('span', { class: `wf-dot ${w.enabled ? 'wf-on' : 'wf-off'}`, 'aria-hidden': 'true' }),
+          w.enabled ? 'Actif' : 'Désactivé', w.active_jobs ? ` · ${w.active_jobs} job(s)` : ''))))) :
+        h('p', { class: 'muted' }, manage ? 'Aucun workflow : créez le premier.' : 'Aucun workflow configuré.'));
   };
 
-  const loadList = async () => {
-    workflows = await api.workflows(signal);
-    if (!editing) drawList();
+  // --- Barre au-dessus du canevas --------------------------------------------------------------------------------
+  const drawBar = () => {
+    const wf = current();
+    if (editing) {
+      const d = editing.draft;
+      const name = h('input', { type: 'text', id: 'wf-name', class: 'wf-name-input', maxlength: '200', value: d.name, placeholder: 'Nom du workflow',
+        'aria-label': 'Nom du workflow', oninput: () => { d.name = name.value; dirty = true; } });
+      replace(stageBar, name,
+        h('label', { class: 'wf-toggle' }, h('input', { type: 'checkbox', checked: d.enabled, onchange: (e) => { d.enabled = e.target.checked; dirty = true; } }), ' Actif'),
+        h('span', { class: 'spacer' }),
+        h('button', { type: 'button', class: 'btn', onclick: () => stopEditing() }, 'Annuler'),
+        h('button', { type: 'button', class: 'btn btn-primary', id: 'wf-save', onclick: save }, 'Enregistrer'));
+      return;
+    }
+    if (!wf) { replace(stageBar); return; }
+    replace(stageBar,
+      h('h2', { class: 'wf-stage-title' }, wf.name),
+      h('span', { class: `badge ${wf.enabled ? 'badge-ok' : 'badge-plain'}` }, wf.enabled ? 'Actif' : 'Désactivé'),
+      h('span', { class: 'muted wf-stage-meta' }, `v${wf.version} · droits de ${wf.owner || 'compte supprimé'}`),
+      h('span', { class: 'spacer' }),
+      manage ? [
+        h('button', { type: 'button', class: 'btn btn-small', onclick: () => launch(wf) }, icon('play'), 'Lancer'),
+        h('button', { type: 'button', class: 'btn btn-small', onclick: () => startEditing(wf) }, icon('edit'), 'Modifier'),
+        h('button', { type: 'button', class: 'btn btn-small', onclick: (e) => toggle(wf, e.currentTarget) }, wf.enabled ? 'Désactiver' : 'Activer'),
+        h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-label': `Supprimer ${wf.name}`, onclick: () => remove(wf) }, icon('trash'))] : null);
   };
 
-  const toggle = async (wf, button) => {
-    busy(button, true);
-    try {
-      await api.updateWorkflow(wf.id, { enabled: !wf.enabled });
-      announce(wf.enabled ? `${wf.name} désactivé.` : `${wf.name} activé.`);
-      await loadList();
-    } catch (err) { formMessage(msg, 'error', err.message); busy(button, false); }
+  // --- Canevas ---------------------------------------------------------------------------------------------------
+  const mountCanvas = () => {
+    const wf = current();
+    if (!editing && !wf) {
+      replace(stageBody, stateBox({ kind: 'empty', title: 'Aucun workflow',
+        message: manage ? 'Créez un workflow : posez un déclencheur, puis les briques à enchaîner, et reliez-les.' : 'Aucun automatisme n’est encore configuré.' }));
+      canvas = null;
+      return;
+    }
+    const graph = editing ? editing.draft.graph : structuredClone(wf.graph);
+    shownRunSteps = 'null';
+    canvas = createCanvas({ graph, bricks, editable: Boolean(editing), summary,
+      onSelect: (sel) => { selectedNode = sel?.type === 'node' ? sel.id : null; drawInspector(); },
+      onChange: () => { dirty = true; if (selectedNode) drawInspector(); } });
+    replace(stageBody, canvas.el);
+    requestAnimationFrame(() => canvas?.fit());
   };
 
-  const remove = async (wf) => {
-    const ok = await confirmDialog({ title: `Supprimer « ${wf.name} » ?`, confirmLabel: 'Supprimer',
-      consequences: ['Le workflow et l’historique de ses exécutions sont supprimés.', 'Les médias ne sont pas touchés.'] });
-    if (!ok) return;
-    try {
-      await api.deleteWorkflow(wf.id);
-      formMessage(msg, 'ok', `Workflow « ${wf.name} » supprimé.`);
-      await Promise.all([loadList(), loadRuns()]);
-    } catch (err) { formMessage(msg, 'error', err.message); }
-  };
-
-  const launch = (wf) => {
-    const needsAsset = wf.steps.some((s) => bricks[s.brick]?.needs_asset !== false);
-    const input = h('input', { type: 'text', id: 'wf-run-code', maxlength: '6', autocomplete: 'off', spellcheck: 'false',
-      class: 'mono', placeholder: 'K5L5WP', 'aria-describedby': 'wf-run-code-help' });
-    const out = h('div', { 'aria-live': 'polite' });
-    let dialog;
-    const go = async (e) => {
-      const button = e?.currentTarget;
-      const code = input.value.trim();
-      if (needsAsset && !code) { markInvalid(input, 'Saisissez l’ID du média (6 caractères).'); input.focus(); return; }
-      busy(button, true);
-      try {
-        const run = await api.startWorkflow(wf.id, code ? { asset_code: code } : {});
-        dialog.close();
-        formMessage(msg, 'ok', `Workflow « ${wf.name} » lancé${run.asset_title ? ` sur « ${run.asset_title} »` : ''}.`);
-        openRun = run.id;
-        await loadRuns();
-      } catch (err) { formMessage(out, 'error', err.message); busy(button, false); }
-    };
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
-    dialog = openDialog({ title: `Lancer « ${wf.name} »`,
-      body: h('div', {}, h('div', { class: 'field' }, h('label', { for: input.id }, 'ID du média'), input,
-        h('p', { class: 'help', id: 'wf-run-code-help' }, 'L’ID court affiché sur la fiche du média. Les briques s’exécutent avec les droits du propriétaire du workflow.')), out),
-      actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Annuler'),
-        h('button', { type: 'button', class: 'btn btn-primary', onclick: go }, icon('play'), 'Lancer')] });
-    input.focus();
-  };
-
-  // --- Éditeur : déclencheur + chaîne de briques ----------------------------------------------------------------
+  // --- Panneau de droite -----------------------------------------------------------------------------------------
   const paramControl = (param, value, id, onChange) => {
     switch (param.type) {
       case 'folder': {
-        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
-          h('option', { value: '' }, '— Choisir un dossier —'),
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) }, h('option', { value: '' }, '— Choisir un dossier —'),
           sortedFolders().map((f) => h('option', { value: f.id, selected: f.id === value }, f.label)));
         return sel;
       }
@@ -214,6 +212,10 @@ export async function render({ api, state, main, signal }) {
           oninput: () => onChange(inp.value === '' ? null : Number(inp.value)) });
         return inp;
       }
+      case 'template': {
+        const area = h('textarea', { id, rows: '3', maxlength: '1000', oninput: () => onChange(area.value) }, value ?? '');
+        return area;
+      }
       case 'fields': return fieldsControl(value || {}, id, onChange);
       default: {
         const inp = h('input', { type: 'text', id, value: value ?? '', maxlength: '255', oninput: () => onChange(inp.value) });
@@ -223,236 +225,305 @@ export async function render({ api, state, main, signal }) {
   };
 
   const fieldsControl = (values, id, onChange) => {
-    const current = { ...values };
+    const cur = { ...values };
     const set = (key, v) => {
-      if (v === '' || v == null || (Array.isArray(v) && !v.length)) delete current[key]; else current[key] = v;
-      onChange({ ...current });
+      if (v === '' || v == null || (Array.isArray(v) && !v.length)) delete cur[key]; else cur[key] = v;
+      onChange({ ...cur });
     };
     const rows = fieldDefs.filter((f) => f.active !== false).map((f) => {
       const fid = `${id}-${f.key}`;
       let control;
       if (f.type === 'choice') {
         control = h('select', { id: fid, onchange: () => set(f.key, control.value) }, h('option', { value: '' }, '— inchangé —'),
-          (f.choices || []).map((c) => h('option', { value: c, selected: c === current[f.key] }, c)));
-      } else if (f.type === 'textarea') {
-        control = h('textarea', { id: fid, rows: '2', placeholder: 'inchangé', oninput: () => set(f.key, control.value) }, current[f.key] || '');
+          (f.choices || []).map((c) => h('option', { value: c, selected: c === cur[f.key] }, c)));
       } else if (f.type === 'tags') {
-        control = h('input', { type: 'text', id: fid, placeholder: 'mots-clés séparés par des virgules',
-          value: (current[f.key] || []).join(', '),
+        control = h('input', { type: 'text', id: fid, placeholder: 'mots-clés séparés par des virgules', value: (cur[f.key] || []).join(', '),
           oninput: () => set(f.key, control.value.split(',').map((t) => t.trim()).filter(Boolean)) });
       } else {
         control = h('input', { type: f.type === 'date' ? 'date' : f.type === 'number' ? 'number' : 'text', id: fid,
-          placeholder: f.type === 'date' ? null : 'inchangé', value: current[f.key] ?? '', oninput: () => set(f.key, control.value) });
+          placeholder: f.type === 'date' ? null : 'inchangé', value: cur[f.key] ?? '', oninput: () => set(f.key, control.value) });
       }
       return h('div', { class: 'field' }, h('label', { for: fid }, f.label), control);
     });
     return h('div', { id, class: 'wf-fields', tabindex: '-1' }, rows.length ? rows : h('p', { class: 'muted' }, 'Aucun champ de métadonnées actif.'));
   };
 
-  const paramForm = (brick, params, prefix) => h('div', { class: 'wf-params' }, brick.params.map((p) => {
-    const id = `${prefix}-${p.key}`;
-    if (params[p.key] === undefined && p.default !== undefined) params[p.key] = p.default;
-    const control = paramControl(p, params[p.key], id, (v) => { params[p.key] = v; });
-    if (p.type === 'bool') {
-      return h('div', { class: 'field field-check' }, h('label', { for: id }, control, ` ${p.label}`),
-        p.help ? h('p', { class: 'help' }, p.help) : null);
+  const nodeErrors = (n) => editing?.errors?.[n.id] || {};
+
+  const editNodePanel = (n) => {
+    const b = bricks[n.brick];
+    const errs = nodeErrors(n);
+    const graph = canvas.graph;
+    const fieldsFor = (b?.params || []).map((p) => {
+      const id = `wf-p-${n.id}-${p.key}`;
+      if (n.params[p.key] === undefined && p.default !== undefined) n.params[p.key] = p.default;
+      const control = paramControl(p, n.params[p.key], id, (v) => { n.params[p.key] = v; dirty = true; canvas.redraw(); });
+      const err = errs[p.key] ? h('p', { class: 'field-error' }, errs[p.key]) : null;
+      if (err) control.setAttribute('aria-invalid', 'true');
+      if (p.type === 'bool') return h('div', { class: 'field field-check' }, h('label', { for: id }, control, ` ${p.label}`), err);
+      return h('div', { class: 'field' }, h('label', { for: id }, p.label, p.required ? h('span', { class: 'req', 'aria-hidden': 'true' }, ' *') : null),
+        control, p.help ? h('p', { class: 'help' }, p.help) : null, err);
+    });
+    const others = graph.nodes.filter((x) => x.id !== n.id && bricks[x.brick]?.kind !== 'trigger');
+    const outs = b?.outputs || [];
+    const linksBox = outs.map((o) => {
+      const targets = graph.edges.map((e, i) => ({ e, i })).filter(({ e }) => e.from === n.id && e.port === o.key);
+      const pick = h('select', { 'aria-label': `Relier la sortie${o.label ? ` « ${o.label} »` : ''} à une brique` },
+        h('option', { value: '' }, '+ Relier à…'),
+        others.filter((x) => canvas.canLink(n.id, o.key, x.id)).map((x) => h('option', { value: x.id }, `${bricks[x.brick]?.label} — ${summary(x) || x.id}`)));
+      pick.addEventListener('change', () => { if (pick.value) { canvas.link(n.id, o.key, pick.value); drawInspector(); } });
+      return h('div', { class: 'wf-links-box' },
+        h('p', { class: 'wf-links-title' }, o.label ? `Sortie « ${o.label} »` : 'Suite'),
+        targets.length ? h('ul', { class: 'wf-links-list' }, targets.map(({ e, i }) => {
+          const t = graph.nodes.find((x) => x.id === e.to);
+          return h('li', {}, '→ ', bricks[t?.brick]?.label || e.to, ' ',
+            h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-label': `Retirer le lien vers ${bricks[t?.brick]?.label || e.to}`,
+              onclick: () => { canvas.removeEdge(i); drawInspector(); } }, icon('close')));
+        })) : h('p', { class: 'muted' }, b.kind === 'trigger' ? 'Reliez le déclencheur à une brique.' : 'Aucune suite : le job s’arrête ici.'),
+        pick);
+    });
+    const triggerSwitch = b?.kind === 'trigger' ? h('div', { class: 'field' }, h('label', { for: 'wf-trigger-kind' }, 'Déclencheur'),
+      h('select', { id: 'wf-trigger-kind', onchange: (e) => { n.brick = e.target.value; n.params = {}; dirty = true; canvas.redraw(); drawInspector(); } },
+        catalog.bricks.filter((x) => x.kind === 'trigger').map((x) => h('option', { value: x.key, selected: x.key === n.brick }, x.label)))) : null;
+    return [h('h2', {}, icon(b?.icon || 'info'), ' ', b?.label || n.brick), h('p', { class: 'help' }, b?.description || ''),
+      errs.brick ? h('p', { class: 'form-msg form-msg-error' }, errs.brick) : null,
+      triggerSwitch, fieldsFor, outs.length ? h('h3', {}, 'Liens') : null, linksBox,
+      b?.kind !== 'trigger' ? h('button', { type: 'button', class: 'btn btn-danger btn-small wf-remove', onclick: () => { canvas.removeNode(n.id); announce('Brique retirée.'); } },
+        icon('trash'), 'Retirer la brique') : null];
+  };
+
+  const drawInspector = () => {
+    if (!canvas) { replace(inspector); return; }
+    const n = selectedNode && canvas.graph.nodes.find((x) => x.id === selectedNode);
+    if (editing && n) { replace(inspector, editNodePanel(n)); return; }
+    if (editing) {
+      const d = editing.draft;
+      const desc = h('textarea', { id: 'wf-desc', rows: '3', maxlength: '2000', oninput: () => { d.description = desc.value; dirty = true; } }, d.description || '');
+      replace(inspector, h('h2', {}, 'Workflow'),
+        h('div', { class: 'field' }, h('label', { for: 'wf-desc' }, 'Description'), desc),
+        h('p', { class: 'help' }, 'Choisissez une brique sur le canevas pour la régler. Tirez la pastille de droite d’une brique vers une autre pour les relier ; un lien se retire en le choisissant puis Suppr.'),
+        h('p', { class: 'help' }, 'Les briques s’exécutent avec vos droits, revérifiés à chaque exécution. Une étape en échec n’a aucun effet ; elle peut être relancée.'),
+        editing.general?.length ? h('div', { class: 'form-msg form-msg-error', role: 'alert' }, editing.general.map((m) => h('p', {}, m))) : null);
+      return;
     }
-    return h('div', { class: 'field' }, h('label', { for: id }, p.label, p.required ? h('span', { class: 'req', 'aria-hidden': 'true' }, ' *') : null),
-      control, p.help ? h('p', { class: 'help' }, p.help) : null);
-  }));
+    const wf = current();
+    if (n) {
+      const b = bricks[n.brick];
+      replace(inspector, h('h2', {}, icon(b?.icon || 'info'), ' ', b?.label || n.brick), h('p', { class: 'help' }, b?.description || ''),
+        summary(n) ? h('p', {}, summary(n)) : null,
+        h('div', { class: 'wf-node-live wf-inspector-live', id: 'wf-inspector-live' }));
+      return;
+    }
+    replace(inspector, h('h2', {}, 'À propos'),
+      wf?.description ? h('p', {}, wf.description) : h('p', { class: 'muted' }, 'Pas de description.'),
+      wf ? h('p', { class: 'muted' }, `${wf.runs.succeeded || 0} terminé(s), ${wf.runs.failed || 0} en échec`,
+        wf.last_run_at ? ` · dernier ${formatRelative(wf.last_run_at)}` : '') : null,
+      h('h3', {}, 'États des jobs'),
+      h('ul', { class: 'wf-legend' }, STATE_HELP.map(([k, label]) => h('li', {}, statusBadge(k), ' ', label.split(' : ')[1]))));
+  };
 
-  const openEditor = (wf = null) => {
-    editing = true;
-    const draft = {
-      name: wf?.name || '', description: wf?.description || '', enabled: wf?.enabled ?? true,
-      trigger: structuredClone(wf?.trigger || { brick: 'asset.ready', params: {} }),
-      steps: structuredClone(wf?.steps || []),
-    };
+  // --- Actions sur un workflow -----------------------------------------------------------------------------------
+  const choose = (id) => {
+    if (editing) return;
+    selectedId = id;
+    selectedNode = null;
+    openRun = null;
+    history.replaceState(null, '', `#/workflows?id=${encodeURIComponent(id)}`);   // adresse partageable, sans recharger la vue
+    drawAll();
+    loadLive();
+    loadRuns();
+  };
+  const startEditing = (wf = null) => {
+    const trigger = { id: 't', brick: 'asset.ready', params: {}, x: 40, y: 120 };
+    editing = { wf, draft: wf ? { name: wf.name, description: wf.description, enabled: wf.enabled, graph: structuredClone(wf.graph) }
+      : { name: '', description: '', enabled: true, graph: { nodes: [trigger], edges: [] } }, errors: {}, general: [] };
+    selectedNode = wf ? null : 't';
+    dirty = false;
+    drawAll();
+    if (selectedNode) canvas.select(selectedNode);
+    document.getElementById('wf-name')?.focus();
+  };
+  const stopEditing = async (force = false) => {
+    if (!force && dirty && !(await confirmDialog({ title: 'Abandonner les modifications ?', confirmLabel: 'Abandonner',
+      consequences: ['Les briques et liens modifiés depuis le dernier enregistrement sont perdus.'] }))) return;
+    editing = null;
+    selectedNode = null;
+    dirty = false;
+    drawAll();
+    loadLive();
+  };
+  const save = async (e) => {
+    const button = e.currentTarget;
+    const d = editing.draft;
+    if (!d.name.trim()) { markInvalid(document.getElementById('wf-name'), 'Donnez un nom au workflow.'); document.getElementById('wf-name').focus(); return; }
+    busy(button, true, 'Enregistrement…');
+    const body = { name: d.name, description: d.description || null, enabled: d.enabled, graph: canvas.graph };
+    try {
+      const saved = editing.wf ? await api.updateWorkflow(editing.wf.id, body) : await api.createWorkflow(body);
+      workflows = await api.workflows(signal);
+      selectedId = saved.id;
+      formMessage(msg, 'ok', `Workflow « ${saved.name} » enregistré.`);
+      await stopEditing(true);
+      loadRuns();
+    } catch (err) {
+      busy(button, false);
+      if (err.status === 422 && Array.isArray(err.detail)) {
+        const places = errorsByPlace(err.detail);
+        const nodes = canvas.graph.nodes;
+        editing.errors = Object.fromEntries(Object.entries(places.nodes).map(([i, m]) => [nodes[i]?.id, m]));
+        editing.general = places.general;
+        canvas.setErrors(Object.fromEntries(Object.entries(editing.errors).map(([id, m]) => [id, Object.values(m)[0]])));
+        const first = Object.keys(editing.errors)[0];
+        if (places.name) markInvalid(document.getElementById('wf-name'), places.name);
+        formMessage(msg, 'error', `Workflow refusé : ${[...Object.values(editing.errors).flatMap((m) => Object.values(m)), ...places.general, places.name].filter(Boolean).length} point(s) à corriger.`);
+        if (first) { selectedNode = first; canvas.select(first); }
+        drawInspector();
+      } else formMessage(msg, 'error', err.message);
+    }
+  };
+  const toggle = async (wf, button) => {
+    busy(button, true);
+    try {
+      await api.updateWorkflow(wf.id, { enabled: !wf.enabled });
+      announce(wf.enabled ? `${wf.name} désactivé.` : `${wf.name} activé.`);
+      workflows = await api.workflows(signal);
+      drawSide();
+      drawBar();
+    } catch (err) { formMessage(msg, 'error', err.message); busy(button, false); }
+  };
+  const remove = async (wf) => {
+    const ok = await confirmDialog({ title: `Supprimer « ${wf.name} » ?`, confirmLabel: 'Supprimer',
+      consequences: ['Le workflow et l’historique de ses exécutions sont supprimés.', 'Les médias ne sont pas touchés.'] });
+    if (!ok) return;
+    try {
+      await api.deleteWorkflow(wf.id);
+      formMessage(msg, 'ok', `Workflow « ${wf.name} » supprimé.`);
+      workflows = await api.workflows(signal);
+      selectedId = workflows[0]?.id || null;
+      drawAll();
+      loadRuns();
+    } catch (err) { formMessage(msg, 'error', err.message); }
+  };
+  const launch = (wf) => {
+    const input = h('input', { type: 'text', id: 'wf-run-code', maxlength: '6', autocomplete: 'off', spellcheck: 'false',
+      class: 'mono', placeholder: 'K5L5WP', 'aria-describedby': 'wf-run-code-help' });
     const out = h('div', { 'aria-live': 'polite' });
-    const triggerHost = h('div');
-    const stepsHost = h('ol', { class: 'wf-steps', 'aria-label': 'Briques d’action, dans l’ordre' });
-    const name = h('input', { type: 'text', id: 'wf-name', maxlength: '200', value: draft.name, autocomplete: 'off', 'aria-required': 'true',
-      oninput: () => { draft.name = name.value; } });
-    const desc = h('textarea', { id: 'wf-desc', rows: '2', maxlength: '2000', oninput: () => { draft.description = desc.value; } }, draft.description);
-    const enabled = h('input', { type: 'checkbox', id: 'wf-enabled', checked: draft.enabled, onchange: () => { draft.enabled = enabled.checked; } });
-
-    const drawTrigger = () => replace(triggerHost,
-      h('fieldset', { class: 'choice-cards' }, h('legend', { class: 'visually-hidden' }, 'Déclencheur'),
-        triggers.map((t) => h('label', { class: 'choice-card' },
-          h('input', { type: 'radio', name: 'wf-trigger', value: t.key, checked: t.key === draft.trigger.brick,
-            onchange: () => { draft.trigger = { brick: t.key, params: {} }; drawTrigger(); } }),
-          h('span', { class: 'choice-title' }, icon(t.icon), ' ', t.label), h('span', { class: 'choice-hint' }, t.description)))),
-      bricks[draft.trigger.brick] ? paramForm(bricks[draft.trigger.brick], draft.trigger.params, 'wf-trigger') : null);
-
-    const move = (i, d) => { const [s] = draft.steps.splice(i, 1); draft.steps.splice(i + d, 0, s); drawSteps(); };
-    const drawSteps = (focusId = null) => {
-      replace(stepsHost, draft.steps.length ? draft.steps.map((s, i) => {
-        const b = bricks[s.brick];
-        const n = draft.steps.length;
-        return h('li', { class: 'wf-step card', id: `wf-step-${i}` },
-          h('div', { class: 'wf-step-head' },
-            h('span', { class: 'wf-step-num', 'aria-hidden': 'true' }, String(i + 1)),
-            brickChip(s.brick, null),
-            h('span', { class: 'spacer' }),
-            h('button', { type: 'button', class: 'btn btn-small btn-quiet', id: `wf-up-${i}`, disabled: i === 0,
-              'aria-label': `Monter la brique ${i + 1} (${b?.label})`, onclick: () => { move(i, -1); document.getElementById(`wf-up-${Math.max(0, i - 1)}`)?.focus(); } }, '↑'),
-            h('button', { type: 'button', class: 'btn btn-small btn-quiet', id: `wf-down-${i}`, disabled: i === n - 1,
-              'aria-label': `Descendre la brique ${i + 1} (${b?.label})`, onclick: () => { move(i, 1); document.getElementById(`wf-down-${Math.min(n - 1, i + 1)}`)?.focus(); } }, '↓'),
-            h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-label': `Retirer la brique ${i + 1} (${b?.label})`,
-              onclick: () => { draft.steps.splice(i, 1); drawSteps(); announce('Brique retirée.'); document.getElementById('wf-palette')?.querySelector('button')?.focus(); } }, icon('close'))),
-          b ? (b.params.length ? paramForm(b, s.params, `wf-s${i}`) : null) : h('p', { class: 'form-msg form-msg-error' }, 'Brique inconnue.'));
-      }) : h('li', { class: 'wf-step-empty muted' }, 'Aucune brique : ajoutez-en depuis la palette ci-dessous.'));
-      if (focusId) document.getElementById(focusId)?.scrollIntoView({ block: 'nearest' });
-    };
-
-    const palette = h('div', { class: 'wf-palette', id: 'wf-palette', role: 'group', 'aria-label': 'Ajouter une brique' },
-      actions.map((b) => h('button', { type: 'button', class: 'btn wf-palette-brick', title: b.description,
-        disabled: false, onclick: () => {
-          if (draft.steps.length >= catalog.max_steps) { formMessage(out, 'error', `${catalog.max_steps} briques au plus.`); return; }
-          draft.steps.push({ brick: b.key, params: {} });
-          drawSteps(`wf-step-${draft.steps.length - 1}`);
-          announce(`Brique « ${b.label} » ajoutée en position ${draft.steps.length}.`);
-        } }, icon(b.icon), b.label)));
-
-    const showErrors = (detail) => {
-      const errs = errorsByPlace(detail);
-      let first = null;
-      for (const [place, text] of Object.entries(errs)) {
-        const parts = place.split('.');
-        let id = null;
-        if (parts[0] === 'name') id = 'wf-name';
-        else if (parts[0] === 'trigger') id = parts[1] === 'brick' ? null : `wf-trigger-${parts[1]}`;
-        else if (parts[0] === 'steps' && parts.length >= 3) id = parts[2] === 'brick' ? `wf-step-${parts[1]}` : `wf-s${parts[1]}-${parts[2]}`;
-        const el = id && document.getElementById(id);
-        if (el && el.tagName !== 'LI') { markInvalid(el, text); first = first || el; }
-      }
-      formMessage(out, 'error', Object.entries(errs).map(([k, v]) => `${placeLabel(k)} : ${v}`).join(' · ') || 'Workflow refusé.');
-      (first || out).focus?.();
-    };
-    const placeLabel = (place) => {
-      const p = place.split('.');
-      if (p[0] === 'trigger') return 'Déclencheur';
-      if (p[0] === 'steps' && p.length > 1) return `Brique ${Number(p[1]) + 1} (${bricks[draft.steps[Number(p[1])]?.brick]?.label || '?'})`;
-      if (p[0] === 'steps') return 'Briques';
-      return p[0] === 'name' ? 'Nom' : place;
-    };
-
-    const save = async (e) => {
-      const button = e.currentTarget;
-      editorHost.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
-      editorHost.querySelectorAll('.field-error').forEach((el) => el.remove());
-      if (!draft.name.trim()) { markInvalid(name, 'Donnez un nom au workflow.'); name.focus(); return; }
-      busy(button, true, 'Enregistrement…');
-      const payload = { name: draft.name, description: draft.description || null, enabled: draft.enabled, trigger: draft.trigger, steps: draft.steps };
+    let dialog;
+    const go = async (e) => {
+      const button = e?.currentTarget;
+      const code = input.value.trim();
+      busy(button, true);
       try {
-        const saved = wf ? await api.updateWorkflow(wf.id, payload) : await api.createWorkflow(payload);
-        closeEditor();
-        formMessage(msg, 'ok', `Workflow « ${saved.name} » enregistré.`);
-        await loadList();
+        const run = await api.startWorkflow(wf.id, code ? { asset_code: code } : {});
+        dialog.close();
+        formMessage(msg, 'ok', `Workflow « ${wf.name} » lancé${run.asset_title ? ` sur « ${run.asset_title} »` : ''}.`);
+        openRun = run.id;
+        loadRuns();
+        loadLive();
       } catch (err) {
+        if (err.status === 422) markInvalid(input, err.message); else formMessage(out, 'error', err.message);
         busy(button, false);
-        if (err.status === 422 && Array.isArray(err.detail)) showErrors(err.detail);
-        else formMessage(out, 'error', err.message);
       }
     };
-
-    replace(editorHost, h('section', { class: 'card wf-editor', 'aria-labelledby': 'wf-editor-title' },
-      h('h2', { id: 'wf-editor-title', tabindex: '-1' }, wf ? `Modifier « ${wf.name} »` : 'Nouveau workflow'),
-      h('div', { class: 'wf-editor-grid' },
-        h('div', { class: 'field' }, h('label', { for: name.id }, 'Nom', h('span', { class: 'req', 'aria-hidden': 'true' }, ' *')), name),
-        h('div', { class: 'field' }, h('label', { for: desc.id }, 'Description'), desc),
-        h('div', { class: 'field field-check' }, h('label', { for: enabled.id }, enabled, ' Actif (se déclenche tout seul)'))),
-      h('h3', {}, '1. Quand'), triggerHost,
-      h('h3', {}, '2. Puis, dans l’ordre'), stepsHost,
-      h('h3', { class: 'visually-hidden' }, 'Palette'), h('p', { class: 'help' }, 'Ajouter une brique :'), palette,
-      h('p', { class: 'help' }, 'Les briques s’exécutent avec vos droits, revérifiés à chaque exécution. Une étape en échec n’a aucun effet ; elle peut être relancée.'),
-      out,
-      h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'btn', onclick: closeEditor }, 'Annuler'),
-        h('button', { type: 'button', class: 'btn btn-primary', onclick: save }, 'Enregistrer'))));
-    drawTrigger();
-    drawSteps();
-    listHost.hidden = true;
-    document.getElementById('wf-editor-title')?.focus();
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    dialog = openDialog({ title: `Lancer « ${wf.name} »`,
+      body: h('div', {}, h('div', { class: 'field' }, h('label', { for: input.id }, 'ID du média'), input,
+        h('p', { class: 'help', id: 'wf-run-code-help' }, 'L’ID court affiché sur la fiche du média. Les briques s’exécutent avec les droits du propriétaire du workflow.')), out),
+      actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Annuler'),
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: go }, icon('play'), 'Lancer')] });
+    input.focus();
   };
 
-  const closeEditor = () => {
-    editing = false;
-    replace(editorHost);
-    listHost.hidden = false;
-    drawList();
-    document.getElementById('wf-new')?.focus();
-  };
-
-  // --- Exécutions -----------------------------------------------------------------------------------------------
+  // --- Jobs (exécutions) -----------------------------------------------------------------------------------------
   const stepRows = (run) => h('ol', { class: 'steps wf-run-steps' }, (run.steps || []).map((s) => h('li', {},
-    statusBadge(s.status === 'ready' ? 'pending' : s.status), ' ', h('strong', {}, s.label), ' ', h('span', { class: 'muted' }, brickSummary(bricks[s.brick], s.params, summaryCtx)),
+    statusBadge(s.status === 'ready' ? 'waiting' : s.status), ' ', h('strong', {}, s.label), ' ',
+    h('span', { class: 'muted' }, brickSummary(bricks[s.brick], s.params, { folderLabel, storages, fieldDefs })),
     s.attempts > 1 ? h('span', { class: 'muted' }, ` · ${s.attempts} essais`) : null,
-    s.next_attempt_at && s.status === 'ready' ? h('span', { class: 'muted' }, ` · reprise ${formatRelative(s.next_attempt_at)}`) : null,
-    s.error ? h('p', { class: 'form-msg form-msg-error' }, s.error) : null)));
+    s.next_attempt_at && ['ready', 'on_hold'].includes(s.status) ? h('span', { class: 'muted' }, ` · reprise ${formatRelative(s.next_attempt_at)}`) : null,
+    s.output?.message ? h('span', { class: 'muted' }, ` · « ${s.output.message} »`) : null,
+    s.error ? h('p', { class: s.status === 'cancelled' ? 'muted' : 'form-msg form-msg-error' }, s.error) : null)));
 
   const runAction = async (fn, run, button, done) => {
     busy(button, true);
-    try { await fn(run.id); announce(done); await Promise.all([loadRuns(), loadList()]); } catch (err) { formMessage(msg, 'error', err.message); busy(button, false); }
+    try { await fn(run.id); announce(done); await Promise.all([loadRuns(), loadLive()]); } catch (err) { formMessage(msg, 'error', err.message); busy(button, false); }
   };
 
   const drawRuns = (data, details) => {
-    const filters = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Filtrer les exécutions' },
+    const filters = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Filtrer les jobs' },
       RUN_FILTERS.map(([key, label]) => h('button', { type: 'button', class: `btn btn-small${runFilter === key ? ' btn-primary' : ''}`,
         'aria-pressed': String(runFilter === key), onclick: () => { runFilter = key; loadRuns(); } },
-        label, key ? ` (${data.counts[key] || 0})` : '')));
+      label, key ? ` (${key === 'running' ? (data.counts.running || 0) + (data.counts.pending || 0) : data.counts[key] || 0})` : '')));
     const rows = data.items.map((r) => {
       const isOpen = openRun === r.id;
-      const progress = r.status === 'running' || r.status === 'pending'
-        ? `étape ${Math.min(r.current_step + 1, r.step_count)}/${r.step_count}${r.current_label ? ` : ${r.current_label}` : ''}`
-        : `${r.step_count} brique(s)`;
-      return [h('tr', {},
+      return [h('tr', { class: isOpen ? 'wf-run-open' : null },
         h('td', {}, h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-expanded': String(isOpen),
-          'aria-label': `Étapes de l’exécution du ${formatDate(r.created_at)}`, onclick: () => { openRun = isOpen ? null : r.id; loadRuns(); } }, icon('chevron')),
-          formatDate(r.created_at)),
-        h('td', {}, r.workflow_name, r.triggered_by === 'manual' ? h('div', { class: 'muted' }, 'lancement manuel') : null),
-        h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, r.asset_title || r.asset_code) : h('span', { class: 'muted' }, 'Média supprimé'),
+          'aria-label': `Étapes du job du ${formatDate(r.created_at)}`, onclick: () => { openRun = isOpen ? null : r.id; loadRuns(); } }, icon('chevron')),
+        formatDate(r.created_at)),
+        selectedId ? null : h('td', {}, r.workflow_name),
+        h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, r.asset_title || r.asset_code) : h('span', { class: 'muted' }, 'sans média'),
           r.asset_code ? h('div', { class: 'muted mono' }, r.asset_code) : null),
-        h('td', {}, statusBadge(r.status === 'running' ? 'processing' : r.status), h('div', { class: 'muted' }, progress)),
+        h('td', {}, statusBadge(r.state), r.triggered_by === 'manual' ? h('div', { class: 'muted' }, 'lancement manuel') : null),
+        h('td', {}, h('strong', {}, progressLabel(r)), r.current.length ? h('div', { class: 'muted' }, `sur : ${r.current.join(', ')}`) : null),
         h('td', { class: 'wf-run-error' }, r.error || ''),
         h('td', {}, manage && r.status === 'failed' ? h('button', { type: 'button', class: 'btn btn-small',
-          onclick: (e) => runAction(api.retryWorkflowRun, r, e.currentTarget, 'Exécution relancée.') }, icon('retry'), 'Relancer') : null,
+          onclick: (e) => runAction(api.retryWorkflowRun, r, e.currentTarget, 'Job relancé.') }, icon('retry'), 'Relancer') : null,
         manage && (r.status === 'running' || r.status === 'pending') ? h('button', { type: 'button', class: 'btn btn-small',
-          onclick: (e) => runAction(api.cancelWorkflowRun, r, e.currentTarget, 'Exécution annulée.') }, 'Annuler') : null)),
-      isOpen ? h('tr', { class: 'wf-run-detail' }, h('td', { colspan: '6' }, details ? stepRows(details) : loadingState())) : null];
+          onclick: (e) => runAction(api.cancelWorkflowRun, r, e.currentTarget, 'Job annulé.') }, 'Annuler') : null)),
+      isOpen ? h('tr', { class: 'wf-run-detail' }, h('td', { colspan: selectedId ? '6' : '7' }, details ? stepRows(details) : loadingState())) : null];
     });
+    const heads = ['Date', selectedId ? null : 'Workflow', 'Média', 'État', 'Avancement', 'Erreur', ''].filter((x) => x !== null);
     replace(runsHost, h('div', { class: 'filters' }, filters),
       data.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
-        h('caption', { class: 'visually-hidden' }, 'Exécutions des workflows, les plus récentes d’abord'),
-        h('thead', {}, h('tr', {}, ['Date', 'Workflow', 'Média', 'État', 'Erreur', ''].map((t) => h('th', { scope: 'col' }, t)))),
-        h('tbody', {}, rows))) : stateBox({ kind: 'empty', title: 'Aucune exécution', message: runFilter ? 'Aucune exécution dans cet état.' : 'Les exécutions apparaîtront ici.' }),
-      data.total > data.items.length ? h('p', { class: 'muted' }, `${data.items.length} affichées sur ${data.total}.`) : null);
+        h('caption', { class: 'visually-hidden' }, 'Jobs du moteur de workflows, les plus récents d’abord'),
+        h('thead', {}, h('tr', {}, heads.map((t) => h('th', { scope: 'col' }, t)))),
+        h('tbody', {}, rows))) : stateBox({ kind: 'empty', title: 'Aucun job', message: runFilter ? 'Aucun job dans cet état.' : 'Les jobs apparaîtront ici dès qu’un workflow se déclenche.' }),
+      data.total > data.items.length ? h('p', { class: 'muted' }, `${data.items.length} affichés sur ${data.total}.`) : null);
   };
 
   const loadRuns = async () => {
-    const data = await api.workflowRuns({ status: runFilter || undefined, limit: 50 }, signal);
+    const data = await api.workflowRuns({ status: runFilter || undefined, workflow_id: selectedId || undefined, limit: 50 }, signal);
     const details = openRun && data.items.some((r) => r.id === openRun) ? await api.workflowRun(openRun, signal).catch(() => null) : null;
     drawRuns(data, details);
+    if (canvas && !editing) {
+      const steps = details && details.workflow_id === selectedId ? Object.fromEntries(details.steps.map((s) => [s.node_id, s.status])) : null;
+      const key = JSON.stringify(steps);
+      if (key !== shownRunSteps) { shownRunSteps = key; canvas.setRunSteps(steps); }   // redessin seulement si ça change
+    }
+  };
+  const loadLive = async () => {
+    if (!selectedId || editing || !canvas) return;
+    const live = await api.workflowLive(selectedId, signal);
+    canvas.setLive(live);
+    const box = document.getElementById('wf-inspector-live');
+    const c = selectedNode && live.nodes[selectedNode];
+    if (box) {
+      replace(box, ...(c ? Object.entries({ ready: 'en attente', running: 'en action', on_hold: 'en pause', failed: 'en échec' })
+        .filter(([k]) => c[k]).map(([k, label]) => h('span', { class: `wf-chip wf-chip-${k}` }, `${c[k]} ${label}`)) : [h('span', { class: 'muted' }, 'Aucun job sur cette brique.')]));
+    }
   };
 
   const tick = async () => {
     if (signal.aborted) return;
     if (document.visibilityState === 'visible') {
-      try { await Promise.all([loadRuns(), editing ? null : loadList()]); } catch { /* prochain essai */ }
+      try { await Promise.all([loadRuns(), loadLive()]); } catch { /* prochain essai */ }
     }
     if (!signal.aborted) timer = setTimeout(tick, REFRESH_MS);
   };
 
+  const drawAll = () => { drawSide(); drawBar(); mountCanvas(); drawInspector(); };
+
   replace(main,
-    pageHeader('Workflows', manage ? h('button', { type: 'button', class: 'btn btn-primary', id: 'wf-new', onclick: () => openEditor() }, icon('flow'), 'Nouveau workflow') : null),
-    h('p', { class: 'muted wf-intro' }, 'Un workflow assemble des briques : un déclencheur (un média prêt dans un dossier, ou un lancement à la main), puis des actions exécutées dans l’ordre.'),
-    msg, editorHost, listHost,
-    h('h2', {}, 'Exécutions'), runsHost);
+    pageHeader('Workflows', manage ? h('button', { type: 'button', class: 'btn btn-primary', id: 'wf-new', onclick: () => { if (!editing) startEditing(); } },
+      icon('flow'), 'Nouveau workflow') : null),
+    msg,
+    h('div', { class: 'wf-shell' }, side, h('section', { class: 'wf-stage card', 'aria-label': 'Canevas' }, stageBar, stageBody), inspector),
+    h('h2', {}, 'Jobs'), runsHost);
+  drawAll();
   try {
-    await Promise.all([loadList(), loadRuns()]);
+    await Promise.all([loadRuns(), loadLive()]);
   } catch (err) {
     if (err.name === 'AbortError') return null;
-    replace(listHost, errorState(err, { what: 'les workflows' }));
+    formMessage(msg, 'error', err.message);
   }
   timer = setTimeout(tick, REFRESH_MS);
   return () => clearTimeout(timer);

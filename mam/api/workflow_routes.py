@@ -1,14 +1,16 @@
-"""Workflows : automatismes construits avec des briques (un déclencheur, puis une chaîne d'actions).
+"""Workflows : automatismes construits avec des briques posées sur un canevas et reliées (graphe).
 
-- Catalogue des briques (`GET /workflows/bricks`) : déclencheurs, actions et leurs paramètres, lus par l'interface.
+- Catalogue des briques (`GET /workflows/bricks`) : déclencheurs, actions, leurs sorties et leurs paramètres.
 - Un workflow est validé à l'enregistrement avec les droits de la personne qui l'enregistre, qui en devient le
   propriétaire : ses actions s'exécutent avec ces droits, revérifiés à chaque étape (mam.workflows.engine).
-- Exécutions : créées par le déclencheur (média prêt) ou à la main sur un média ; suivies étape par étape ; relance
-  d'une exécution en échec, annulation d'une exécution en cours.
+- Exécutions (« jobs ») : créées par le déclencheur (média prêt) ou à la main sur un média ; suivies brique par
+  brique (en attente, en action, en pause, terminée, en échec, abandonnée) avec le nombre d'étapes restant ; vue en
+  direct d'un canevas (`GET /workflows/{id}/live`) : jobs présents sur chaque brique et passages récents d'une
+  brique à l'autre. Relance d'une exécution en échec, annulation d'une exécution en cours.
 Droits : `workflows.view` pour voir, `workflows.manage` pour créer, modifier, lancer, relancer et annuler (session).
 Les exécutions affichées sont limitées aux médias que l'on peut lire."""
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -22,33 +24,34 @@ from mam.auth import Principal
 from mam.models import Asset, User, Workflow, WorkflowRun, WorkflowStep
 from mam.permissions import Right, effective_rights, readable_folder_ids
 from mam.workflows import bricks
-from mam.workflows.engine import ACTIVE_RUN, cancel_run, create_run, retry_run
+from mam.workflows.engine import ACTIVE_RUN, ACTIVE_STEP, cancel_run, create_run, retry_run
 
 router = APIRouter(tags=["workflows"])
 VIEW = require_capability("workflows.view")
 MANAGE = require_capability("workflows.manage")
 RUN_STATUSES = ("pending", "running", "succeeded", "failed", "cancelled")
+LIVE_MOVES_SECONDS = 20
 
 
-class BrickUse(BaseModel):
-    brick: str = Field(max_length=64, description="clé de la brique (catalogue : GET /workflows/bricks)")
-    params: dict = Field(default_factory=dict, description="paramètres de la brique")
+class GraphIn(BaseModel):
+    nodes: list[dict] = Field(default_factory=list, max_length=bricks.MAX_NODES,
+                              description="briques : {id, brick, params, x, y} (catalogue : GET /workflows/bricks)")
+    edges: list[dict] = Field(default_factory=list, max_length=4 * bricks.MAX_NODES,
+                              description="liens : {from, port, to} (port : sortie de la brique de départ, « out » par défaut)")
 
 
 class WorkflowIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(None, max_length=2000)
     enabled: bool = True
-    trigger: BrickUse
-    steps: list[BrickUse] = Field(default_factory=list, max_length=bricks.MAX_STEPS)
+    graph: GraphIn
 
 
 class WorkflowPatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=200)
     description: str | None = Field(None, max_length=2000)
     enabled: bool | None = None
-    trigger: BrickUse | None = None
-    steps: list[BrickUse] | None = Field(None, max_length=bricks.MAX_STEPS)
+    graph: GraphIn | None = None
 
 
 class WorkflowOut(BaseModel):
@@ -56,18 +59,20 @@ class WorkflowOut(BaseModel):
     name: str
     description: str | None
     enabled: bool
+    graph: dict
     trigger: dict
-    steps: list[dict]
     version: int
     owner: str | None = Field(description="compte dont les droits s'appliquent aux actions")
     runs: dict[str, int] = Field(description="nombre d'exécutions par état")
+    active_jobs: int = Field(description="jobs en cours (en attente, en action ou en pause)")
     last_run_at: datetime | None
     created_at: datetime | None
     updated_at: datetime | None
 
 
 class StepOut(BaseModel):
-    position: int
+    node_id: str
+    from_node_id: str | None
     brick: str
     label: str
     params: dict
@@ -76,6 +81,7 @@ class StepOut(BaseModel):
     output: dict | None
     error: str | None
     next_attempt_at: datetime | None
+    created_at: datetime | None
     started_at: datetime | None
     finished_at: datetime | None
 
@@ -90,9 +96,10 @@ class RunOut(BaseModel):
     asset_title: str | None
     triggered_by: str
     status: str
-    current_step: int
-    step_count: int
-    current_label: str | None
+    state: str = Field(description="état affiché : waiting | running | on_hold | succeeded | failed | cancelled")
+    steps_done: int
+    steps_left: int = Field(description="briques restant au plus jusqu'à la fin (0 : terminée)")
+    current: list[str] = Field(description="briques où se trouve le job")
     error: str | None
     created_at: datetime | None
     started_at: datetime | None
@@ -115,19 +122,19 @@ class OptionsOut(BaseModel):
     storages: list[dict] = Field(description="stockages de playout utilisables par la brique « Send to »")
 
 
+class LiveOut(BaseModel):
+    nodes: dict[str, dict[str, int]] = Field(description="par brique : jobs ready / running / on_hold / failed")
+    moves: list[dict] = Field(description=f"passages d'une brique à l'autre des {LIVE_MOVES_SECONDS} dernières secondes")
+    active_jobs: int
+
+
 # --- Outils ---------------------------------------------------------------------------------------------------------
 
 def _invalid(errors: dict[str, str]) -> HTTPException:
     detail = []
     for where, msg in errors.items():
-        parts = where.split(".")
-        if parts[0] == "trigger":
-            loc = ["body", "trigger"] + (["params", *parts[1:]] if parts[1:] != ["brick"] else ["brick"])
-        elif len(parts) >= 3:
-            loc = ["body", "steps", int(parts[1])] + (["brick"] if parts[2] == "brick" else ["params", parts[2]])
-        else:
-            loc = ["body", *[int(p) if p.isdigit() else p for p in parts]]
-        detail.append({"loc": loc, "msg": msg, "type": "value_error"})
+        parts = [int(p) if p.isdigit() else p for p in where.split(".")]
+        detail.append({"loc": ["body", "graph", *parts], "msg": msg, "type": "value_error"})
     return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
 
 
@@ -145,26 +152,40 @@ def _out(db: Session, wf: Workflow) -> WorkflowOut:
         counts[st] = n
     owner = db.get(User, wf.owner_id) if wf.owner_id else None
     last = db.scalar(select(func.max(WorkflowRun.created_at)).where(WorkflowRun.workflow_id == wf.id))
-    return WorkflowOut(id=wf.id, name=wf.name, description=wf.description, enabled=wf.enabled, trigger=wf.trigger,
-                       steps=wf.steps or [], version=wf.version, owner=(owner.username or owner.email) if owner else None,
-                       runs=counts, last_run_at=last, created_at=wf.created_at, updated_at=wf.updated_at)
+    return WorkflowOut(id=wf.id, name=wf.name, description=wf.description, enabled=wf.enabled, graph=wf.graph,
+                       trigger=wf.trigger, version=wf.version, owner=(owner.username or owner.email) if owner else None,
+                       runs=counts, active_jobs=counts["pending"] + counts["running"], last_run_at=last,
+                       created_at=wf.created_at, updated_at=wf.updated_at)
+
+
+def _label(key: str) -> str:
+    b = bricks.brick_of(key)
+    return b.label if b else key
 
 
 def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_steps: bool = False) -> RunOut:
     wf = wf or db.get(Workflow, run.workflow_id)
     asset = db.get(Asset, run.asset_id) if run.asset_id else None
     steps = list(db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id).order_by(WorkflowStep.position)))
-    current = next((s for s in steps if s.position == run.current_step), None)
-    label = lambda key: bricks.ACTIONS[key][0].label if key in bricks.ACTIONS else key  # noqa: E731
+    active = [s for s in steps if s.status in ACTIVE_STEP]
+    if run.status in ACTIVE_RUN:
+        kinds = {s.status for s in active}
+        state = "running" if "running" in kinds else "waiting" if "ready" in kinds or not kinds else "on_hold"   # jonction : suit ses branches
+        done = {s.node_id for s in steps if s.status == "succeeded"}
+        left = max((bricks.steps_to_end(run.graph, s.node_id, done) for s in active), default=0)
+    else:
+        state, left = run.status, 0
     return RunOut(
         id=run.id, workflow_id=run.workflow_id, workflow_name=wf.name if wf else "—", workflow_version=run.workflow_version,
         asset_id=run.asset_id, asset_code=asset.code if asset else None, asset_title=asset.title if asset else None,
-        triggered_by=run.triggered_by, status=run.status, current_step=run.current_step, step_count=len(steps),
-        current_label=label(current.brick) if current else None, error=run.error, created_at=run.created_at,
+        triggered_by=run.triggered_by, status=run.status, state=state,
+        steps_done=sum(1 for s in steps if s.status == "succeeded"), steps_left=left,
+        current=[_label(s.brick) for s in active], error=run.error, created_at=run.created_at,
         started_at=run.started_at, finished_at=run.finished_at,
-        steps=[StepOut(position=s.position, brick=s.brick, label=label(s.brick), params=s.params or {}, status=s.status,
-                       attempts=s.attempts, output=s.output, error=s.error, next_attempt_at=s.next_attempt_at,
-                       started_at=s.started_at, finished_at=s.finished_at) for s in steps] if with_steps else None)
+        steps=[StepOut(node_id=s.node_id, from_node_id=s.from_node_id, brick=s.brick, label=_label(s.brick),
+                       params=s.params or {}, status=s.status, attempts=s.attempts, output=s.output, error=s.error,
+                       next_attempt_at=s.next_attempt_at, created_at=s.created_at, started_at=s.started_at,
+                       finished_at=s.finished_at) for s in steps] if with_steps else None)
 
 
 def _visible_runs(db: Session, principal: Principal):
@@ -187,12 +208,20 @@ def _actor(principal: Principal) -> dict:
     return {"user_id": str(principal.user.id)}
 
 
+def _validated(db: Session, principal: Principal, graph: GraphIn) -> dict:
+    clean, errors = bricks.validate_graph(db, principal, graph.model_dump())
+    if errors:
+        raise _invalid(errors)
+    return clean
+
+
 # --- Catalogue ------------------------------------------------------------------------------------------------------
 
 @router.get("/workflows/bricks")
 def list_bricks(principal: Annotated[Principal, Depends(VIEW)]) -> dict:
-    """Catalogue des briques : déclencheurs et actions, avec leurs paramètres (formulaires de l'interface)."""
-    return {"bricks": bricks.catalog(), "max_steps": bricks.MAX_STEPS}
+    """Catalogue des briques : déclencheurs et actions, leurs sorties et leurs paramètres (canevas de l'interface)."""
+    return {"bricks": bricks.catalog(), "categories": bricks.CATEGORIES, "max_nodes": bricks.MAX_NODES,
+            "template_vars": bricks.TEMPLATE_VARS}
 
 
 @router.get("/workflows/options", response_model=OptionsOut)
@@ -206,20 +235,19 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
 
 @router.get("/workflows", response_model=list[WorkflowOut])
 def list_workflows(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)]) -> list[WorkflowOut]:
-    """Workflows, par nom : déclencheur, briques, propriétaire, exécutions par état."""
+    """Workflows, par nom : graphe de briques, propriétaire, exécutions par état."""
     return [_out(db, wf) for wf in db.scalars(select(Workflow).order_by(func.lower(Workflow.name)))]
 
 
 @router.post("/workflows", response_model=WorkflowOut, status_code=status.HTTP_201_CREATED,
-             responses={409: {"description": "nom déjà pris"}, 422: {"description": "brique ou paramètre refusé"}})
+             responses={409: {"description": "nom déjà pris"}, 422: {"description": "brique, lien ou paramètre refusé"}})
 def create_workflow(body: WorkflowIn, db: Annotated[Session, Depends(get_db)],
                     principal: Annotated[Principal, Depends(MANAGE)]) -> WorkflowOut:
-    """Crée un workflow : briques validées avec vos droits ; vous en devenez le propriétaire."""
-    trigger, steps, errors = bricks.validate_workflow(db, principal, body.trigger.model_dump(), [s.model_dump() for s in body.steps])
-    if errors:
-        raise _invalid(errors)
+    """Crée un workflow : briques et liens validés avec vos droits ; vous en devenez le propriétaire."""
+    graph = _validated(db, principal, body.graph)
+    trig = bricks.trigger_node(graph)
     wf = Workflow(name=" ".join(body.name.split()), description=(body.description or "").strip() or None, enabled=body.enabled,
-                  trigger=trigger, steps=steps, owner_id=principal.user.id)
+                  trigger={"brick": trig["brick"], "params": trig["params"]}, graph=graph, owner_id=principal.user.id)
     db.add(wf)
     try:
         db.commit()
@@ -239,19 +267,20 @@ def get_workflow(workflow_id: uuid.UUID, db: Annotated[Session, Depends(get_db)]
 
 
 @router.patch("/workflows/{workflow_id}", response_model=WorkflowOut,
-              responses={409: {"description": "nom déjà pris"}, 422: {"description": "brique ou paramètre refusé"}})
+              responses={409: {"description": "nom déjà pris"}, 422: {"description": "brique, lien ou paramètre refusé"}})
 def update_workflow(workflow_id: uuid.UUID, body: WorkflowPatch, db: Annotated[Session, Depends(get_db)],
                     principal: Annotated[Principal, Depends(MANAGE)]) -> WorkflowOut:
-    """Modifie un workflow. Changer le déclencheur ou les briques les revalide avec vos droits (vous devenez le
-    propriétaire) ; les exécutions en cours gardent leur version. Activer ou désactiver ne change pas le propriétaire."""
+    """Modifie un workflow. Changer le graphe le revalide avec vos droits (vous devenez le propriétaire) ; les
+    exécutions en cours gardent leur version. Activer ou désactiver ne change pas le propriétaire."""
     wf = _get(db, workflow_id)
-    if body.trigger is not None or body.steps is not None:
-        trigger, steps, errors = bricks.validate_workflow(
-            db, principal, body.trigger.model_dump() if body.trigger else wf.trigger,
-            [s.model_dump() for s in body.steps] if body.steps is not None else wf.steps)
-        if errors:
-            raise _invalid(errors)
-        wf.trigger, wf.steps, wf.owner_id, wf.version = trigger, steps, principal.user.id, wf.version + 1
+    if body.graph is not None:
+        graph = _validated(db, principal, body.graph)
+        trig = bricks.trigger_node(graph)
+        positions_only = _strip_positions(graph) == _strip_positions(wf.graph)
+        wf.graph = graph
+        wf.trigger = {"brick": trig["brick"], "params": trig["params"]}
+        if not positions_only:                        # déplacer des briques n'est pas une nouvelle version
+            wf.owner_id, wf.version = principal.user.id, wf.version + 1
     if body.name is not None:
         wf.name = " ".join(body.name.split())
     if "description" in body.model_fields_set:
@@ -267,6 +296,11 @@ def update_workflow(workflow_id: uuid.UUID, body: WorkflowPatch, db: Annotated[S
     audit_event(db, "workflow_updated", target_type="workflow", target_id=str(wf.id), workflow_name=wf.name, enabled=wf.enabled,
                 version=wf.version, **_actor(principal))
     return _out(db, wf)
+
+
+def _strip_positions(graph: dict) -> dict:
+    return {"nodes": [{k: v for k, v in n.items() if k not in ("x", "y")} for n in (graph or {}).get("nodes", [])],
+            "edges": (graph or {}).get("edges", [])}
 
 
 @router.delete("/workflows/{workflow_id}", status_code=status.HTTP_204_NO_CONTENT,
@@ -289,24 +323,48 @@ def delete_workflow(workflow_id: uuid.UUID, db: Annotated[Session, Depends(get_d
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/workflows/{workflow_id}/live", response_model=LiveOut)
+def workflow_live(workflow_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                  principal: Annotated[Principal, Depends(VIEW)]) -> LiveOut:
+    """Vue en direct du canevas : jobs présents sur chaque brique (en attente, en action, en pause ; en échec pour
+    les exécutions en échec) et passages récents d'une brique à l'autre (animation des jobs)."""
+    _get(db, workflow_id)
+    visible = _visible_runs(db, principal).where(WorkflowRun.workflow_id == workflow_id).with_only_columns(WorkflowRun.id)
+    nodes: dict[str, dict[str, int]] = {}
+    rows = db.execute(select(WorkflowStep.node_id, WorkflowStep.status, func.count())
+                      .join(WorkflowRun, WorkflowRun.id == WorkflowStep.run_id)
+                      .where(WorkflowStep.run_id.in_(visible),
+                             (WorkflowStep.status.in_(ACTIVE_STEP)) | ((WorkflowStep.status == "failed") & (WorkflowRun.status == "failed")))
+                      .group_by(WorkflowStep.node_id, WorkflowStep.status)).all()
+    for node_id, st, n in rows:
+        counts = nodes.setdefault(node_id, {"ready": 0, "running": 0, "on_hold": 0, "failed": 0})
+        counts["ready" if st == "joining" else st] += n          # jonction : en attente des autres branches
+    since = datetime.now(timezone.utc) - timedelta(seconds=LIVE_MOVES_SECONDS)
+    moves = [{"id": str(sid), "from": f, "to": t, "at": at}
+             for sid, f, t, at in db.execute(select(WorkflowStep.id, WorkflowStep.from_node_id, WorkflowStep.node_id,
+                                                    WorkflowStep.created_at)
+                                             .where(WorkflowStep.run_id.in_(visible), WorkflowStep.created_at >= since,
+                                                    WorkflowStep.from_node_id.is_not(None))
+                                             .order_by(WorkflowStep.created_at).limit(200)).all()]
+    active = db.scalar(select(func.count()).select_from(visible.where(WorkflowRun.status.in_(ACTIVE_RUN)).subquery())) or 0
+    return LiveOut(nodes=nodes, moves=moves, active_jobs=active)
+
+
 @router.post("/workflows/{workflow_id}/runs", response_model=RunOut, status_code=status.HTTP_201_CREATED)
 def start_run(workflow_id: uuid.UUID, body: RunIn, db: Annotated[Session, Depends(get_db)],
               principal: Annotated[Principal, Depends(MANAGE)]) -> RunOut:
     """Lance le workflow maintenant sur un média (par son UUID ou son ID court) ; droit de lecture du média requis."""
     wf = _get(db, workflow_id)
-    if not wf.steps:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "ce workflow n'a aucune brique d'action")
     asset = None
     if body.asset_id is not None:
         asset = db.get(Asset, body.asset_id)
     elif body.asset_code:
         asset = db.scalar(select(Asset).where(Asset.code == body.asset_code.strip().upper()))
-    needs_asset = any(bricks.ACTIONS[s["brick"]][0].needs_asset for s in wf.steps if s["brick"] in bricks.ACTIONS)
+    needs_asset = any((bricks.brick_of(n["brick"]) or bricks.ACTIONS["log"][0]).needs_asset
+                      for n in wf.graph.get("nodes", []) if n["brick"] in bricks.ACTIONS)
     if body.asset_id is not None or body.asset_code:
         rights = effective_rights(db, principal, asset.folder) if asset and asset.folder else frozenset()
-        if Right.READ not in rights and not principal.user.is_admin:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "média introuvable")
-        if asset is None:
+        if asset is None or (Right.READ not in rights and not principal.user.is_admin):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "média introuvable")
     elif needs_asset:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "choisissez le média sur lequel lancer le workflow")
@@ -324,7 +382,8 @@ def list_runs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Prin
               workflow_id: uuid.UUID | None = None,
               status_filter: Annotated[str | None, Query(alias="status", description="pending | running | succeeded | failed | cancelled")] = None,
               limit: Annotated[int, Query(ge=1, le=200)] = 50, offset: Annotated[int, Query(ge=0)] = 0) -> RunListOut:
-    """Exécutions, les plus récentes d'abord (médias lisibles seulement) : état, étape en cours, erreur."""
+    """Exécutions (jobs du moteur), les plus récentes d'abord (médias lisibles seulement) : état, briques en cours,
+    étapes faites et restantes, erreur."""
     base = _visible_runs(db, principal)
     if workflow_id is not None:
         base = base.where(WorkflowRun.workflow_id == workflow_id)
@@ -334,7 +393,7 @@ def list_runs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Prin
     if status_filter:
         if status_filter not in RUN_STATUSES:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "état inconnu")
-        base = base.where(WorkflowRun.status == status_filter)
+        base = base.where(WorkflowRun.status.in_(ACTIVE_RUN) if status_filter == "running" else WorkflowRun.status == status_filter)
     total = db.scalar(select(func.count()).select_from(base.subquery()))
     runs = db.scalars(base.order_by(WorkflowRun.created_at.desc(), WorkflowRun.id).limit(limit).offset(offset)).all()
     names = {w.id: w for w in db.scalars(select(Workflow).where(Workflow.id.in_({r.workflow_id for r in runs})))}
@@ -343,13 +402,14 @@ def list_runs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Prin
 
 @router.get("/workflow-runs/{run_id}", response_model=RunOut)
 def get_run(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)]) -> RunOut:
-    """Une exécution et ses étapes : état, essais, résultat, erreur."""
+    """Une exécution et ses étapes : brique, d'où vient le job, état, essais, résultat, erreur."""
     return _run_out(db, _run_for(db, principal, run_id), with_steps=True)
 
 
 @router.post("/workflow-runs/{run_id}/retry", response_model=RunOut, responses={409: {"description": "exécution non en échec"}})
 def retry(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(MANAGE)]) -> RunOut:
-    """Relance une exécution en échec à partir de l'étape en échec (les étapes réussies ne sont pas refaites)."""
+    """Relance une exécution en échec depuis la brique en échec (les étapes réussies ne sont pas refaites ; les
+    branches abandonnées à cause de l'échec repartent)."""
     run = _run_for(db, principal, run_id)
     if run.status != "failed":
         raise HTTPException(status.HTTP_409_CONFLICT, "seule une exécution en échec peut être relancée")
@@ -364,7 +424,7 @@ def retry(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], principal:
 
 @router.post("/workflow-runs/{run_id}/cancel", response_model=RunOut, responses={409: {"description": "exécution déjà terminée"}})
 def cancel(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(MANAGE)]) -> RunOut:
-    """Annule une exécution en attente ou en cours : les étapes restantes ne seront pas exécutées."""
+    """Annule une exécution en attente ou en cours : les étapes restantes sont abandonnées."""
     run = _run_for(db, principal, run_id)
     if run.status not in ACTIVE_RUN:
         raise HTTPException(status.HTTP_409_CONFLICT, "cette exécution est déjà terminée")

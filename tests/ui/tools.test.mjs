@@ -42,8 +42,32 @@ test('workflows : résumé des briques, durées, erreurs par brique', async () =
   assert.equal(brickSummary({ key: 'wait' }, { seconds: 120 }), '2 min');
   assert.deepEqual([durationLabel(45), durationLabel(60), durationLabel(7200), durationLabel(90)], ['45 s', '1 min', '2 h', '90 s']);
   assert.deepEqual(errorsByPlace([
-    { loc: ['body', 'trigger', 'params', 'folder_id'], msg: 'a' },
-    { loc: ['body', 'steps', 1, 'params', 'fields'], msg: 'b' },
-    { loc: ['body', 'steps', 2, 'brick'], msg: 'c' },
-    { loc: ['body', 'name'], msg: 'd' }]), { 'trigger.folder_id': 'a', 'steps.1.fields': 'b', 'steps.2.brick': 'c', name: 'd' });
+    { loc: ['body', 'graph', 'nodes', 0, 'folder_id'], msg: 'a' },
+    { loc: ['body', 'graph', 'nodes', 2, 'fields'], msg: 'b' },
+    { loc: ['body', 'graph', 'nodes', 3, 'brick'], msg: 'c' },
+    { loc: ['body', 'graph', 'edges', 1], msg: 'sortie inconnue' },
+    { loc: ['body', 'graph', 'graph'], msg: 'boucle' },
+    { loc: ['body', 'name'], msg: 'd' }]),
+  { nodes: { 0: { folder_id: 'a' }, 2: { fields: 'b' }, 3: { brick: 'c' } }, general: ['Lien 2 : sortie inconnue', 'boucle'], name: 'd' });
+  const { progressLabel } = await import('../../mam/ui/static/js/views/workflows.js');
+  assert.equal(progressLabel({ steps_left: 3, steps_done: 1, status: 'running' }), '3 étapes avant la fin');
+  assert.equal(progressLabel({ steps_left: 1, steps_done: 2, status: 'running' }), '1 étape avant la fin');
+  assert.equal(progressLabel({ steps_left: 0, steps_done: 4, status: 'succeeded' }), 'terminé');
+});
+
+test('canevas des workflows : ports, liens courbes, liens refusés (boucle, déclencheur, doublon)', async () => {
+  const { canLink, edgePath, NODE_W, newNodeId, portPos, PORT_STEP, PORT_Y } = await import('../../mam/ui/static/js/workflow-canvas.js');
+  const n = { x: 100, y: 50 };
+  assert.deepEqual(portPos(n, 'in'), { x: 100, y: 50 + PORT_Y });
+  assert.deepEqual(portPos(n, 'out', 1), { x: 100 + NODE_W, y: 50 + PORT_Y + PORT_STEP });
+  assert.equal(edgePath({ x: 0, y: 0 }, { x: 200, y: 100 }), 'M 0 0 C 100 0, 100 100, 200 100');   // tangentes horizontales
+  assert.match(edgePath({ x: 300, y: 0 }, { x: 0, y: 0 }), /^M 300 0 C 480 0, -180 0, 0 0$/);    // vers l'arrière : boucle arrondie
+  const g = { nodes: [{ id: 't' }, { id: 'a' }, { id: 'b' }], edges: [{ from: 't', port: 'out', to: 'a' }, { from: 'a', port: 'out', to: 'b' }] };
+  const isTrigger = (id) => id === 't';
+  assert.equal(canLink(g, 'b', 'out', 'a', isTrigger), false);       // boucle
+  assert.equal(canLink(g, 'a', 'out', 't', isTrigger), false);       // vers le déclencheur
+  assert.equal(canLink(g, 'a', 'out', 'b', isTrigger), false);       // doublon
+  assert.equal(canLink(g, 'a', 'out', 'a', isTrigger), false);       // sur elle-même
+  assert.equal(canLink(g, 't', 'out', 'b', isTrigger), true);
+  assert.match(newNodeId(g), /^n[a-z0-9]{1,6}$/);
 });
