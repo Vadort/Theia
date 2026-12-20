@@ -411,6 +411,9 @@ def _delete_asset(db: Session, storage: S3Storage, principal: Principal, asset_i
         if r.live_segments:                               # segments du proxy en direct (au mieux)
             live.drop_live(storage, r, status="replaced")
     db.delete(asset)
+    db.flush()
+    from mam.storage_refs import removable
+    keys = removable(db, keys)                             # fichier partagé avec une copie virtuelle : conservé
     db.commit()
     orphans = []
     for key in keys:

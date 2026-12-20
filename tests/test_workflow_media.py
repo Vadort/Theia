@@ -1,0 +1,454 @@
+"""Briques « Traitements » des workflows (lot 3) : travaux média confiés au service transcoder (faux FFmpeg et faux
+stockage ici ; les arguments FFmpeg sont vérifiés à part, et sur un vrai FFmpeg quand il est installé)."""
+import os
+import shutil
+import subprocess
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import select
+
+from mam.models import (Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, FolderGrant, FolderRole, Storage,
+                        WorkflowMediaJob, WorkflowRun, WorkflowStep)
+from mam.workflows import engine, media
+from tests.test_workflows import add_asset, drain, grant, graph_body, index, link, node, world  # noqa: F401
+
+
+class MediaStorage:
+    """Stockage objet en mémoire + originaux « storages/<id>/… » lus sur un dossier (montage simulé)."""
+
+    def __init__(self, base, mount_root):
+        self.base, self.mount_root = base, mount_root
+
+    def _path(self, key):
+        from mam.storages.files import parse_key
+        p = parse_key(key)
+        return None if p is None else os.path.join(self.mount_root, str(p[0]), p[1])
+
+    def put(self, key, fileobj, content_type):
+        self.base.put(key, fileobj, content_type)
+
+    def download(self, key, fileobj):
+        path = self._path(key)
+        if path:
+            with open(path, "rb") as f:
+                fileobj.write(f.read())
+            return
+        from mam.storage import ObjectNotFound
+        if key not in self.base.objects:
+            raise ObjectNotFound(key)
+        fileobj.write(self.base.objects[key][0])
+
+    def open(self, key, byte_range=None):
+        from mam.storage import StoredObject
+        path = self._path(key)
+        if path:
+            data = open(path, "rb").read()
+            return StoredObject(iter([data]), len(data), None, lambda: None)
+        return self.base.open(key, byte_range)
+
+    def copy(self, src, dst):
+        self.base.objects[dst] = self.base.objects[src]
+
+    def delete(self, key):
+        if not self._path(key):
+            self.base.delete(key)
+
+
+def fake_ffmpeg(args, timeout, **kw):
+    """Écrit un fichier de sortie (dernier argument) ; « -f null » : rien."""
+    if args[-1] != "-":
+        with open(args[-1], "wb") as f:
+            f.write(b"OUT:" + " ".join(args).encode()[:200])
+
+
+def fake_probe(streams):
+    def probe(path, timeout):
+        return {"streams": streams, "format": {"format_name": "mov,mp4", "duration": "12.0"}}
+    return probe
+
+
+H264 = [{"codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080, "r_frame_rate": "25/1"},
+        {"codec_type": "audio", "codec_name": "aac"}]
+
+
+@pytest.fixture
+def media_world(world, ctx, tmp_path, monkeypatch):
+    client, Session, h, ids = world
+    _, base, _, _ = ctx
+    storage = MediaStorage(base, str(tmp_path))
+    monkeypatch.setattr("mam.storage.get_storage", lambda: storage)
+    queued = []
+
+    class Q:
+        def enqueue(self, queue, kind, asset_id):
+            queued.append((queue, kind, asset_id))
+    monkeypatch.setattr("mam.queue.get_queue", lambda: Q())
+
+    def runner(streams=H264):
+        return media.MediaRunner(Session, storage, str(tmp_path), ffmpeg=fake_ffmpeg, probe=fake_probe(streams),
+                                 require_mount=False)
+    return client, Session, h, ids, storage, base, runner, queued, tmp_path
+
+
+def work(Session, runner, rounds=10):
+    """Moteur et service transcoder jusqu'à ce que plus rien ne bouge."""
+    for _ in range(rounds):
+        moved = drain(Session)
+        while runner.run_once():
+            moved += 1
+        if not moved:
+            return
+
+
+def one_run(Session):
+    with Session() as s:
+        return s.scalars(select(WorkflowRun)).one()
+
+
+def steps_of(Session, run_id):
+    with Session() as s:
+        return {st.node_id: st for st in s.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run_id))}
+
+
+def add_storage(Session, ids, tmp_path, read_only=False, folder="prets"):
+    with Session() as s:
+        st = Storage(name=f"NAS {uuid.uuid4().hex[:4]}", protocol="smb", host="nas", share="media", read_only=read_only,
+                     enabled=True, folder_id=ids[folder], access="rw", state="mounted")
+        s.add(st)
+        s.commit()
+        os.makedirs(tmp_path / str(st.id), exist_ok=True)
+        return st.id
+
+
+# --- Options et arguments FFmpeg -----------------------------------------------------------------------------------
+
+def test_transcode_options_compatibility_and_args():
+    with pytest.raises(media.OptionError) as e:
+        media.clean_transcode({"container": "webm", "video_codec": "h264"})
+    assert "WebM" in e.value.errors["video_codec"]
+    with pytest.raises(media.OptionError) as e:
+        media.clean_transcode({"container": "mp4", "video_codec": "copy", "resolution": "720"})
+    assert "Copier" in e.value.errors["video_codec"]
+    with pytest.raises(media.OptionError):
+        media.clean_transcode({"container": "mp4", "video_codec": "none", "audio_codec": "none"})
+    wav = media.clean_transcode({"container": "wav"})
+    assert wav["video_codec"] == "none" and wav["audio_codec"] == "pcm_s24le"
+    args = media.transcode_args("/w/s", "/w/o.wav", wav)
+    assert "-vn" in args and args[-3:] == ["-f", "wav", "/w/o.wav"]
+    pr = media.clean_transcode({"container": "mov", "video_codec": "prores", "prores_profile": "4444", "audio_codec": "pcm_s24le"})
+    a = media.transcode_args("/w/s", "/w/o.mov", pr)
+    assert a[a.index("-profile:v") + 1] == "4" and "format=yuv444p10le" in a[a.index("-vf") + 1]
+    h = media.clean_transcode({"container": "mp4", "video_codec": "h265", "rate_control": "bitrate", "video_bitrate": 5000,
+                               "resolution": "custom", "width": 1280, "height": 536, "scale_mode": "fill", "fps": "29.97",
+                               "loudness": "web", "trim_start": 5, "trim_duration": 10})
+    a = media.transcode_args("/w/s", "/w/o.mp4", h)
+    vf = a[a.index("-vf") + 1]
+    assert "fps=30000/1001" in vf and "crop=1280:536" in vf and a[:2] == ["-ss", "5.000"]
+    assert "-tag:v" in a and a[a.index("-b:v") + 1] == "5000k" and "loudnorm=I=-16:TP=-1:LRA=11" in a
+    assert media.uses_nvenc(h, True) and not media.uses_nvenc({**h, "gpu": "off"}, True)
+    assert not media.uses_nvenc(media.clean_transcode({"container": "mov", "video_codec": "h264", "pix_fmt": "yuv422p"}), True)
+    assert media.expected_duration(h, 100) == 10 and media.expected_duration(h, 12) == 7
+    with pytest.raises(media.OptionError) as e:                     # largeur impaire
+        media.clean_transcode({"resolution": "custom", "width": 1279, "height": 720})
+    assert "paires" in e.value.errors["width"]
+
+
+def test_qc_evaluation_and_segments(tmp_path):
+    opts = media.clean_qc({"video_codec": "h264", "resolution": "1080", "fps": "25", "min_duration": 10, "max_black": 1,
+                           "max_silence": 2, "loudness": True})
+    (tmp_path / "black_start.txt").write_text("frame:0 pts:0 pts_time:0\nlavfi.black_start=0\n")
+    (tmp_path / "black_end.txt").write_text("frame:50 pts:50 pts_time:2\nlavfi.black_end=2\n")
+    (tmp_path / "silence_start.txt").write_text("lavfi.silence_start=9.5\n")          # silence jusqu'à la fin
+    (tmp_path / "r128.txt").write_text("lavfi.r128.I=-23.4\nlavfi.r128.true_peak=1.5\n")
+    report = media.evaluate_qc({"streams": H264, "format": {"duration": "12"}}, opts, str(tmp_path))
+    by = {c["key"]: c for c in report["checks"]}
+    assert by["video_codec"]["ok"] and by["resolution"]["ok"] and by["fps"]["ok"] and by["min_duration"]["ok"]
+    assert by["black"]["value"] == [(0.0, 2.0)] and not by["black"]["ok"]
+    assert by["silence"]["value"] == [(9.5, 12.0)]
+    assert by["loudness"]["ok"] and by["true_peak"]["ok"] is False and by["true_peak"]["value"] == 3.5
+    assert report["passed"] is False and "Noirs" in report["failed"]
+    args = media.qc_args("/w/s", "/w", opts, True, True)
+    assert "blackdetect=d=1" in args[args.index("-filter_complex") + 1] and args[-2:] == ["null", "-"]
+    assert media.qc_args("/w/s", "/w", media.clean_qc({}), True, True) is None
+
+
+# --- Transcoder → Créer un asset → Déposer --------------------------------------------------------------------------
+
+def test_transcode_create_asset_switch_and_deposit(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    sid = add_storage(Session, ids, tmp)
+    g = graph_body(ids, [
+        node("tr", "media.transcode", container="mov", video_codec="prores", prores_profile="hq", audio_codec="pcm_s24le",
+             filename="{asset.code}_HQ"),
+        node("c", "asset.create", source="last", target="fixed", folder_id=str(ids["prets"]), title="{asset.title} (HQ)",
+             switch=True),
+        node("d", "media.deposit", source="last", storage_id=str(sid), subdir="livraisons", filename="",
+             conflict="rename")],
+        [link("t", "tr"), link("tr", "c"), link("c", "d")])
+    r = client.post("/workflows", headers=h["alice"], json=g)
+    assert r.status_code == 201, r.text
+    a = add_asset(Session, ids["rushes"])
+    base.objects[f"o/x"] = (b"x", "video/mp4")
+    with Session() as s:
+        asset = s.get(Asset, a)
+        base.objects[asset.storage_key] = (b"ORIGINAL", "video/mp4")
+        code = asset.code
+    index(Session, a)
+    drain(Session)
+    run = one_run(Session)
+    st = steps_of(Session, run.id)["tr"]
+    assert st.status == "running" and st.output["media_job"]                 # en action : travail confié au transcoder
+    work(Session, runner())
+    run = one_run(Session)
+    assert run.status == "succeeded", run.error
+    steps = steps_of(Session, run.id)
+    f = steps["tr"].output["file"]
+    assert f["key"].startswith(f"workflow/{run.id}/") and f["ext"] == "mov" and f["name"] == f"{code}_HQ.mov"
+    assert base.objects[f["key"]][0].startswith(b"OUT:")
+    with Session() as s:
+        new = s.get(Asset, uuid.UUID(steps["c"].output["new_asset_id"]))
+        assert new.folder_id == ids["prets"] and new.title == "rush (HQ)" and new.status == AssetStatus.PENDING
+        assert base.objects[new.storage_key][0] == base.objects[f["key"]][0]       # fichier recopié
+        assert s.get(WorkflowRun, run.id).asset_id == new.id                     # le job continue sur le nouvel asset
+    assert ("index", "index", str(new.id)) in queued
+    out = steps["d"].output
+    assert out["path"] == f"livraisons/{code}_HQ.mov" and (tmp / str(sid) / "livraisons" / f"{code}_HQ.mov").read_bytes().startswith(b"OUT:")
+    assert not [p for p in os.listdir(tmp / str(sid) / "livraisons") if p.startswith(".theia")]
+
+
+def test_deposit_conflict_fail_and_rights(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    sid = add_storage(Session, ids, tmp)
+    ro = add_storage(Session, ids, tmp, read_only=True)
+    secret = add_storage(Session, ids, tmp, folder="secret")
+    for target in (ro, secret):
+        g = graph_body(ids, [node("d", "media.deposit", source="original", storage_id=str(target))], [link("t", "d")])
+        r = client.post("/workflows", headers=h["alice"], json=g)
+        assert r.status_code == 422 and "stockage" in r.text
+    opts = client.get("/workflows/options", headers=h["alice"]).json()
+    assert [s["id"] for s in opts["deposit_storages"]] == [str(sid)]
+    g = graph_body(ids, [node("d", "media.deposit", source="original", storage_id=str(sid), conflict="fail")], [link("t", "d")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"ORIG", "video/mp4")
+    (tmp / str(sid) / "rush.mp4").write_bytes(b"deja la")
+    index(Session, a)
+    work(Session, runner())
+    run = one_run(Session)
+    assert run.status == "failed" and "existe déjà" in run.error
+    assert (tmp / str(sid) / "rush.mp4").read_bytes() == b"deja la"
+
+
+# --- Contrôle qualité -----------------------------------------------------------------------------------------------
+
+def test_qc_routes_pass_and_fail(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    g = graph_body(ids, [node("q", "media.qc", source="original", video_codec="h264", require_audio=True),
+                         node("ok", "log", message="ok"), node("ko", "end", outcome="failure", message="QC KO")],
+                   [link("t", "q"), link("q", "ok", "pass"), link("q", "ko", "fail")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    for title, streams in (("bon", H264), ("muet", H264[:1])):
+        a = add_asset(Session, ids["rushes"], title=title)
+        with Session() as s:
+            base.objects[s.get(Asset, a).storage_key] = (b"ORIG", "video/mp4")
+        index(Session, a)
+        work(Session, runner(streams))
+    with Session() as s:
+        result = {s.get(Asset, r.asset_id).title: r for r in s.scalars(select(WorkflowRun))}
+        assert result["bon"].status == "succeeded"
+        assert result["muet"].status == "failed" and result["muet"].error == "QC KO"
+        q = s.scalar(select(WorkflowStep).where(WorkflowStep.run_id == result["muet"].id, WorkflowStep.node_id == "q"))
+        assert q.output["report"]["failed"] == ["Piste son"] and "Piste son" in q.output["message"]
+
+
+# --- Copie physique, copie virtuelle, suppression d'un fichier partagé ----------------------------------------------
+
+def test_physical_and_virtual_copies_share_safely(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    with Session() as s:
+        grant(s, ids["alice"], "assets.delete")
+        for fid in (ids["rushes"], ids["prets"]):
+            s.scalars(select(FolderGrant).filter_by(folder_id=fid, user_id=ids["alice"])).one().role = FolderRole.MANAGER
+        s.commit()
+    g = graph_body(ids, [node("cp", "asset.copy", target="fixed", folder_id=str(ids["prets"]), title="{asset.title} copie"),
+                         node("ln", "asset.link", target="fixed", folder_id=str(ids["prets"]), title="{asset.title} lien")],
+                   [link("t", "cp"), link("cp", "ln")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        src = s.get(Asset, a)
+        src.fields = {"programme": "JT"}
+        src.media_metadata = {"detected_kind": "video"}
+        src.duration_seconds = 12.0
+        s.add(Derivative(asset_id=a, kind=DerivativeKind.PROXY, status=DerivativeStatus.READY, format="mp4",
+                         storage_key=f"derivatives/{a}/proxy.mp4", size_bytes=5))
+        s.commit()
+        key = src.storage_key
+    base.objects[key] = (b"ORIGINAL", "video/mp4")
+    base.objects[f"derivatives/{a}/proxy.mp4"] = (b"PROXY", "video/mp4")
+    index(Session, a)
+    work(Session, runner())
+    assert one_run(Session).status == "succeeded", one_run(Session).error
+    with Session() as s:
+        copies = {x.title: x for x in s.scalars(select(Asset).where(Asset.id != a))}
+        cp, ln = copies["rush copie"], copies["rush lien"]
+        assert cp.storage_key == f"originals/{cp.id}" and base.objects[cp.storage_key][0] == b"ORIGINAL"
+        assert ln.storage_key == key and cp.status == ln.status == AssetStatus.INDEXED
+        assert cp.fields == {"programme": "JT"} and ln.duration_seconds == 12.0
+        for x in (cp, ln):
+            d = s.scalar(select(Derivative).where(Derivative.asset_id == x.id))
+            assert d.storage_key == f"derivatives/{x.id}/proxy.mp4" and base.objects[d.storage_key][0] == b"PROXY"
+        ln_id = ln.id
+    # Source supprimée (bouton Supprimer) : le fichier original reste, la copie virtuelle le désigne encore.
+    assert client.delete(f"/assets/{a}", headers=h["alice"]).status_code == 204
+    assert key in base.objects and f"derivatives/{a}/proxy.mp4" not in base.objects
+    assert client.delete(f"/assets/{ln_id}", headers=h["alice"]).status_code == 204
+    assert key not in base.objects                                                # dernier asset : fichier supprimé
+
+
+# --- Supprimer : purge du fichier sur le stockage SMB/NFS -----------------------------------------------------------
+
+def _nas_asset(Session, ids, sid, tmp, name):
+    (tmp / str(sid) / "rushes").mkdir(parents=True, exist_ok=True)
+    (tmp / str(sid) / "rushes" / name).write_bytes(b"NAS")
+    with Session() as s:
+        x = Asset(title=name, filename=name, mime_type="application/mxf", size_bytes=3, folder_id=ids["rushes"],
+                  storage_key=f"storages/{sid}/rushes/{name}", storage_id=sid, location_path=f"rushes/{name}",
+                  status=AssetStatus.PROCESSING)
+        s.add(x)
+        s.commit()
+        return x.id
+
+
+def test_delete_purges_network_file_only_when_writable(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    with Session() as s:
+        grant(s, ids["alice"], "assets.delete")
+        s.scalars(select(FolderGrant).filter_by(folder_id=ids["rushes"], user_id=ids["alice"])).one().role = FolderRole.MANAGER
+        s.commit()
+    g = graph_body(ids, [node("d", "asset.delete", mode="media")], [link("t", "d")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    rw, ro = add_storage(Session, ids, tmp), add_storage(Session, ids, tmp, read_only=True)
+    a = _nas_asset(Session, ids, rw, tmp, "a.mxf")
+    b = _nas_asset(Session, ids, ro, tmp, "b.mxf")
+    index(Session, a)
+    index(Session, b)
+    work(Session, runner())
+    with Session() as s:
+        assert s.get(Asset, a) is None and not (tmp / str(rw) / "rushes" / "a.mxf").exists()
+        assert s.get(Asset, b) is not None and (tmp / str(ro) / "rushes" / "b.mxf").exists()      # intact
+        by = {r.asset_id: r for r in s.scalars(select(WorkflowRun))}
+        assert by[b].status == "failed" and "lecture seule" in by[b].error
+        ok = next(r for r in by.values() if r.status == "succeeded")
+        d = s.scalar(select(WorkflowStep).where(WorkflowStep.run_id == ok.id))
+        assert d.output["source_removed"] is True and d.output["source_path"].endswith("rushes/a.mxf")
+
+
+def test_purge_failure_keeps_asset_and_retry_creates_new_job(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    with Session() as s:
+        grant(s, ids["alice"], "assets.delete")
+        s.scalars(select(FolderGrant).filter_by(folder_id=ids["rushes"], user_id=ids["alice"])).one().role = FolderRole.MANAGER
+        s.commit()
+    assert client.post("/workflows", headers=h["alice"],
+                       json=graph_body(ids, [node("d", "asset.delete", mode="media")], [link("t", "d")])).status_code == 201
+    rw = add_storage(Session, ids, tmp)
+    a = _nas_asset(Session, ids, rw, tmp, "c.mxf")
+    index(Session, a)
+    r = runner()
+    r._purge = lambda job_id, p: (_ for _ in ()).throw(media.JobFailed("suppression refusée par « NAS » (droits du partage)"))
+    work(Session, r)
+    run = one_run(Session)
+    assert run.status == "failed" and "droits du partage" in run.error
+    with Session() as s:
+        assert s.get(Asset, a) is not None
+        engine.retry_run(s, s.get(WorkflowRun, run.id))
+        s.commit()
+    work(Session, runner())
+    with Session() as s:
+        assert one_run(Session).status == "succeeded" and s.get(Asset, a) is None
+        assert len(s.scalars(select(WorkflowMediaJob)).all()) == 2
+
+
+# --- Annulation et nettoyage -----------------------------------------------------------------------------------------
+
+def test_cancelled_run_cancels_pending_job_and_sweep_removes_old_files(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    g = graph_body(ids, [node("tr", "media.transcode", container="wav")], [link("t", "tr")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"O", "video/mp4")
+    index(Session, a)
+    drain(Session)
+    run = one_run(Session)
+    assert client.post(f"/workflow-runs/{run.id}/cancel", headers=h["alice"]).status_code == 200
+    assert runner().run_once() is False
+    with Session() as s:
+        assert s.scalars(select(WorkflowMediaJob)).one().status == "cancelled"
+    # Fichier de travail d'une exécution terminée depuis longtemps : supprimé ; pas celui d'un asset.
+    with Session() as s:
+        old = datetime.now(timezone.utc) - timedelta(days=30)
+        r = s.get(WorkflowRun, run.id)
+        r.finished_at = old
+        j = s.scalars(select(WorkflowMediaJob)).one()
+        j.params = {**j.params, "output_key": "workflow/x/old.wav"}
+        s.commit()
+    base.objects["workflow/x/old.wav"] = (b"W", "audio/wav")
+    assert engine.sweep_work_files(Session, 7, storage=storage) == 1 and "workflow/x/old.wav" not in base.objects
+    assert engine.sweep_work_files(Session, 7, storage=storage) == 0
+
+
+# --- Vrai FFmpeg (si installé) : transcodage et contrôle qualité réels -----------------------------------------------
+
+def _ffmpeg_has(*encoders):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        return False
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    return all(f" {e} " in out for e in encoders)
+
+
+@pytest.mark.skipif(not _ffmpeg_has("ffv1", "pcm_s24le", "prores_ks"), reason="FFmpeg avec ffv1, prores_ks et pcm_s24le requis")
+def test_real_ffmpeg_transcode_and_qc(tmp_path):
+    src = tmp_path / "src.mkv"
+    # 4 s : 2 s de mire puis 2 s de noir ; son : 1 kHz puis silence.
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=2", "-f", "lavfi",
+                    "-i", "color=black:s=320x240:r=25:d=2", "-f", "lavfi", "-i", "sine=f=1000:d=2:sample_rate=48000",
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=2",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a]concat=n=2:v=0:a=1[a]",
+                    "-map", "[v]", "-map", "[a]", "-c:v", "ffv1", "-c:a", "pcm_s24le", "-t", "4", str(src)], check=True)
+
+    class Mem:
+        objects = {}
+
+        def download(self, key, f):
+            f.write(open(src, "rb").read())
+
+        def put(self, key, f, mime):
+            self.objects[key] = f.read()
+
+    runner = media.MediaRunner(lambda: _NoDb(), Mem(), str(tmp_path), require_mount=False)
+    runner._step = lambda *a, **k: None
+    opts = {"container": "mov", "video_codec": "prores", "prores_profile": "lt", "audio_codec": "pcm_s24le",
+            "resolution": "custom", "width": 640, "height": 360, "fps": "50", "loudness": "ebu_r128", "trim_start": 0.5}
+    result = runner._transcode(uuid.uuid4(), {"source_key": "k", "duration": 4, "output_key": "workflow/r/o.mov",
+                                              "filename": "o.mov", "options": opts})
+    assert result["file"]["ext"] == "mov" and result["file"]["duration"] == pytest.approx(3.5, abs=0.1)
+    report = runner._qc(uuid.uuid4(), {"source_key": "k", "options": {"max_black": 1, "max_silence": 1, "silence_db": -50,
+                                                                       "loudness": True, "fps": "25", "min_duration": 3}})
+    by = {c["key"]: c for c in report["checks"]}
+    assert by["fps"]["ok"] and by["min_duration"]["ok"]
+    assert not by["black"]["ok"] and by["black"]["value"][0][0] == pytest.approx(2.0, abs=0.1)
+    assert not by["silence"]["ok"] and by["silence"]["value"][0][0] == pytest.approx(2.0, abs=0.2)
+    assert by["loudness"]["value"] is not None and report["passed"] is False
+
+
+class _NoDb:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False

@@ -189,13 +189,63 @@ def poll_saved_searches(session_factory: Callable[[], Session], batch: int = 100
     return created
 
 
-def run_search_trigger(session_factory: Callable[[], Session], stop: threading.Event, interval: float) -> None:
+def run_search_trigger(session_factory: Callable[[], Session], stop: threading.Event, interval: float,
+                       files_days: int = 7) -> None:
+    last_sweep = 0.0
     while not stop.is_set():
         try:
             poll_saved_searches(session_factory)
         except Exception:
             log.exception("déclencheur « recherche enregistrée » : erreur (nouvel essai)", extra={"event": "workflow_search_error"})
+        if time.monotonic() - last_sweep > 600:
+            last_sweep = time.monotonic()
+            try:
+                sweep_work_files(session_factory, files_days)
+            except Exception:
+                log.exception("nettoyage des fichiers de travail des workflows : erreur (nouvel essai)",
+                              extra={"event": "workflow_files_sweep_error"})
         stop.wait(interval)
+
+
+def sweep_work_files(session_factory: Callable[[], Session], days: int, now: datetime | None = None,
+                     storage=None, batch: int = 200) -> int:
+    """Fichiers produits par « Transcoder » (stockage objet, « workflow/… ») : supprimés quand l'exécution est
+    terminée depuis `days` jours (ou supprimée), sauf s'ils sont devenus l'original d'un asset."""
+    from mam.models import WorkflowMediaJob
+    from mam.storage_refs import still_used
+    now = now or utcnow()
+    limit = now - timedelta(days=days)
+    removed = 0
+    with session_factory() as db:
+        jobs = list(db.scalars(select(WorkflowMediaJob).outerjoin(WorkflowRun, WorkflowRun.id == WorkflowMediaJob.run_id)
+                               .where(WorkflowMediaJob.kind == "transcode", WorkflowMediaJob.cleaned.is_(False),
+                                      WorkflowMediaJob.status.in_(("done", "failed", "cancelled")),
+                                      or_(WorkflowMediaJob.run_id.is_(None),
+                                          WorkflowRun.finished_at < limit))
+                               .limit(batch)))
+        if not jobs:
+            return 0
+        keys = {j.id: (j.params or {}).get("output_key") for j in jobs}
+        used = still_used(db, [k for k in keys.values() if k])
+        if storage is None:
+            from mam.storage import get_storage
+            storage = get_storage()
+        for job in jobs:
+            key = keys[job.id]
+            if key and key.startswith("workflow/") and key not in used:
+                try:
+                    storage.delete(key)
+                    removed += 1
+                except Exception:
+                    log.warning("fichier de travail d'un workflow non supprimé (nouvel essai plus tard)",
+                                extra={"event": "workflow_file_orphan", "key": key})
+                    continue
+            job.cleaned = True
+        db.commit()
+    if removed:
+        log.info("fichiers de travail des workflows supprimés : %d", removed, extra={"event": "workflow_files_swept",
+                                                                                  "count": removed})
+    return removed
 
 
 # --- Exécution d'une étape ------------------------------------------------------------------------------------------
@@ -251,7 +301,7 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
                 run.status, run.started_at = "running", now
             step.started_at = step.started_at or now
             ctx = StepContext(db=db, principal=principal, asset=asset, params=step.params or {}, output=step.output, now=now,
-                              workflow_name=wf.name, run_id=str(run.id))
+                              workflow_name=wf.name, run_id=str(run.id), step_id=str(step.id))
             output = run_action(brick, ctx)
         except Postpone as p:
             step.output, step.next_attempt_at, step.status = p.output, p.until, p.status
@@ -270,6 +320,10 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             return True
         port = output.get("_port", "out")
         end = output.pop("_end", None)
+        switch = output.pop("_asset", None)
+        if switch:                                    # « continuer le job sur le nouvel asset »
+            run.asset_id = uuid.UUID(switch)
+            asset = db.get(Asset, run.asset_id)
         step.status, step.output, step.error, step.finished_at, step.next_attempt_at = "succeeded", output, None, now, None
         step.attempts = attempts + 1
         run.current_step = (run.current_step or 0) + 1
@@ -346,10 +400,16 @@ def _audit(session_factory, workflow_id, run_id, asset_id, brick, output, user_i
             elif brick == "asset.rename" and output.get("renamed"):
                 audit_event(db, "asset_renamed", old_title=output.get("old_title"), new_title=output.get("new_title"), **common)
             elif brick == "asset.delete" and output.get("deleted"):
-                audit_event(db, "asset_deleted", folder_id=output.get("folder_id"), mode=output.get("mode"), **common)
+                audit_event(db, "asset_deleted", folder_id=output.get("folder_id"), mode=output.get("mode"),
+                            source_removed=output.get("source_path") if output.get("source_removed") else None, **common)
             elif brick == "derivatives.regenerate":
                 for kind in output.get("launched") or []:
                     audit_event(db, "derivative_regenerated", kind=kind, **common)
+            elif brick in ("asset.create", "asset.copy", "asset.link") and output.get("created"):
+                audit_event(db, "asset_created", **{**common, "target_id": output.get("new_asset_id")},
+                            source_asset_id=common["target_id"], how=brick, folder_id=output.get("folder_id"))
+            elif brick == "media.deposit" and output.get("deposited"):
+                audit_event(db, "asset_deposited", storage=output.get("storage"), path=output.get("path"), **common)
             elif brick == "folder.move" and output.get("moved"):
                 audit_event(db, "folder_moved", **{**common, "target_type": "folder", "target_id": output.get("folder_id")},
                             from_parent=output.get("from_parent"), to_parent=output.get("to_parent"))
@@ -367,6 +427,7 @@ def retry_run(db: Session, run: WorkflowRun, now: datetime | None = None) -> Non
         raise ValueError("aucune étape en échec à relancer")
     for step in failed:
         step.status, step.attempts, step.error, step.next_attempt_at, step.finished_at = "ready", 0, None, None, None
+        step.output = None                            # travail média en échec : un nouveau sera créé
     now = now or utcnow()
     for step in db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status == "cancelled",
                                                       WorkflowStep.error == ABORTED_BY_FAILURE)):
@@ -414,7 +475,8 @@ def main() -> None:
     threads = [threading.Thread(target=run_forever, args=(get_session, stop, settings.workflow_poll_seconds,
                                                           settings.workflow_max_attempts),
                                 name=f"workflow-{i}", daemon=True) for i in range(settings.workflow_concurrency)]
-    threads.append(threading.Thread(target=run_search_trigger, args=(get_session, stop, settings.workflow_search_seconds),
+    threads.append(threading.Thread(target=run_search_trigger, args=(get_session, stop, settings.workflow_search_seconds,
+                                                                          settings.workflow_files_days),
                                     name="workflow-search", daemon=True))
     for t in threads:
         t.start()

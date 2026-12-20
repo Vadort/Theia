@@ -1,0 +1,910 @@
+"""Travaux média des workflows (transcodage, contrôle qualité, copie, dépôt, purge), exécutés par le service
+transcoder sur le nœud media — jamais par le service workflow ni sur le manager.
+
+- Options de transcodage et arguments FFmpeg (`transcode_args`) : listes fermées, aucune option FFmpeg libre (un
+  argument arbitraire pourrait lire ou écrire n'importe quel fichier du conteneur).
+- Contrôle qualité (`qc_args`, `evaluate_qc`) : structure (ffprobe), durée, résolution, cadence, codec, sonie EBU R 128,
+  noirs, images figées, silences, en un seul passage FFmpeg.
+- `MediaRunner` : file en base `workflow_media_jobs` (réclamée par mise à jour conditionnelle, reprise après arrêt du
+  service), une place de la limite globale FFmpeg (12 au plus) par job FFmpeg. À la fin, l'étape qui attend est
+  réveillée aussitôt.
+"""
+import logging
+import math
+import os
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select, update
+
+log = logging.getLogger("mam.workflows.media")
+
+STALE_SECONDS = 180
+MAX_ATTEMPTS = 3
+PROGRESS_SECONDS = 2.0
+WORK_PREFIX = "workflow/"                # fichiers de travail (sortie d'un transcodage) dans le stockage objet
+DEPOSIT_TMP = ".theia-wf-"
+
+# --- Options de transcodage ----------------------------------------------------------------------------------------
+
+# clé : (libellé, extension, type MIME, muxer FFmpeg, audio seul)
+CONTAINERS = {
+    "mp4": ("MP4", "mp4", "video/mp4", "mp4", False),
+    "mov": ("QuickTime (MOV)", "mov", "video/quicktime", "mov", False),
+    "mxf": ("MXF OP1a", "mxf", "application/mxf", "mxf", False),
+    "mkv": ("Matroska (MKV)", "mkv", "video/x-matroska", "matroska", False),
+    "webm": ("WebM", "webm", "video/webm", "webm", False),
+    "ts": ("MPEG-TS", "ts", "video/mp2t", "mpegts", False),
+    "wav": ("WAV (son seul)", "wav", "audio/wav", "wav", True),
+    "mp3": ("MP3 (son seul)", "mp3", "audio/mpeg", "mp3", True),
+    "m4a": ("M4A / AAC (son seul)", "m4a", "audio/mp4", "ipod", True),
+    "flac": ("FLAC (son seul)", "flac", "audio/flac", "flac", True),
+    "ogg": ("Ogg Opus (son seul)", "ogg", "audio/ogg", "ogg", True),
+}
+VIDEO_CODECS = {
+    "h264": "H.264 / AVC", "h265": "H.265 / HEVC", "prores": "Apple ProRes", "dnxhr": "Avid DNxHR",
+    "xdcam": "XDCAM HD422 (MPEG-2 50 Mb/s, 1080i25)", "mpeg2": "MPEG-2", "vp9": "VP9", "av1": "AV1",
+    "ffv1": "FFV1 (archivage sans perte)", "mjpeg": "Motion JPEG", "copy": "Copier sans réencoder",
+    "none": "Aucune (son seul)",
+}
+AUDIO_CODECS = {
+    "aac": "AAC", "pcm_s16le": "PCM 16 bits", "pcm_s24le": "PCM 24 bits", "mp3": "MP3", "opus": "Opus",
+    "ac3": "Dolby Digital (AC-3)", "flac": "FLAC", "mp2": "MPEG Layer II", "copy": "Copier sans réencoder",
+    "none": "Aucun (image seule)",
+}
+ALLOWED = {        # conteneur : (codecs vidéo, codecs audio)
+    "mp4": ({"h264", "h265", "av1", "mpeg2", "mjpeg", "copy", "none"}, {"aac", "mp3", "ac3", "opus", "flac", "copy", "none"}),
+    "mov": ({"h264", "h265", "prores", "dnxhr", "mjpeg", "mpeg2", "copy", "none"},
+            {"aac", "pcm_s16le", "pcm_s24le", "mp3", "ac3", "copy", "none"}),
+    "mxf": ({"xdcam", "mpeg2", "dnxhr", "copy"}, {"pcm_s16le", "pcm_s24le", "copy", "none"}),   # MXF : vidéo obligatoire
+    "mkv": (set(VIDEO_CODECS), set(AUDIO_CODECS)),
+    "webm": ({"vp9", "av1", "none"}, {"opus", "none"}),
+    "ts": ({"h264", "h265", "mpeg2", "copy", "none"}, {"aac", "mp2", "ac3", "mp3", "copy", "none"}),
+    "wav": ({"none"}, {"pcm_s16le", "pcm_s24le"}),
+    "mp3": ({"none"}, {"mp3"}),
+    "m4a": ({"none"}, {"aac"}),
+    "flac": ({"none"}, {"flac"}),
+    "ogg": ({"none"}, {"opus"}),
+}
+RESOLUTIONS = {"keep": "Conserver", "2160": "3840 × 2160 (UHD)", "1440": "2560 × 1440", "1080": "1920 × 1080 (HD)",
+               "720": "1280 × 720", "576": "1024 × 576", "sd_pal": "720 × 576 (SD 16:9 anamorphique)",
+               "480": "854 × 480", "360": "640 × 360", "custom": "Personnalisée"}
+RES_SIZES = {"2160": (3840, 2160), "1440": (2560, 1440), "1080": (1920, 1080), "720": (1280, 720),
+             "576": (1024, 576), "sd_pal": (720, 576), "480": (854, 480), "360": (640, 360)}
+SCALE_MODES = {"fit": "Ajuster (bandes noires si besoin)", "fill": "Remplir (recadrer)", "stretch": "Étirer",
+               "height": "Hauteur seulement (proportions gardées)"}
+FRAME_RATES = {"keep": "Conserver", "23.976": "23,976", "24": "24", "25": "25", "29.97": "29,97", "30": "30",
+               "50": "50", "59.94": "59,94", "60": "60"}
+FPS_EXPR = {"23.976": "24000/1001", "29.97": "30000/1001", "59.94": "60000/1001"}
+PIX_FMTS = {"auto": "Automatique (selon le codec)", "yuv420p": "4:2:0 8 bits", "yuv422p": "4:2:2 8 bits",
+            "yuv420p10le": "4:2:0 10 bits", "yuv422p10le": "4:2:2 10 bits", "yuv444p10le": "4:4:4 10 bits"}
+RATE_CONTROLS = {"crf": "Qualité constante", "bitrate": "Débit cible"}
+X26X_PRESETS = {p: p for p in ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow")}
+PRORES_PROFILES = {"proxy": "Proxy", "lt": "LT", "standard": "422", "hq": "422 HQ", "4444": "4444"}
+PRORES_IDS = {"proxy": ("0", "yuv422p10le"), "lt": ("1", "yuv422p10le"), "standard": ("2", "yuv422p10le"),
+              "hq": ("3", "yuv422p10le"), "4444": ("4", "yuv444p10le")}
+DNXHR_PROFILES = {"lb": "LB", "sq": "SQ", "hq": "HQ", "hqx": "HQX (10 bits)", "444": "444 (10 bits)"}
+DNXHR_PIX = {"lb": "yuv422p", "sq": "yuv422p", "hq": "yuv422p", "hqx": "yuv422p10le", "444": "yuv444p10le"}
+SAMPLE_RATES = {"keep": "Conserver", "44100": "44,1 kHz", "48000": "48 kHz"}
+CHANNELS = {"keep": "Conserver", "1": "Mono", "2": "Stéréo", "6": "5.1"}
+AUDIO_TRACKS = {"all": "Toutes les pistes", "first": "La première piste"}
+LOUDNESS = {"none": "Ne pas modifier", "ebu_r128": "EBU R 128 (−23 LUFS, −1 dBTP)",
+            "atsc_a85": "ATSC A/85 (−24 LKFS, −2 dBTP)", "web": "Web / podcast (−16 LUFS, −1 dBTP)"}
+LOUDNESS_TARGETS = {"ebu_r128": (-23, -1), "atsc_a85": (-24, -2), "web": (-16, -1)}
+GPU_MODES = {"auto": "NVIDIA (NVENC) si disponible", "off": "Processeur seulement"}
+CRF_CODECS = {"h264": (0, 51), "h265": (0, 51), "vp9": (0, 63), "av1": (0, 63), "mjpeg": (2, 31)}
+BITRATE_CODECS = {"h264", "h265", "vp9", "av1", "mpeg2"}
+AUDIO_BITRATE_CODECS = {"aac", "mp3", "opus", "ac3", "mp2"}
+NVENC_ENCODERS = {"h264": "h264_nvenc", "h265": "hevc_nvenc"}
+SOURCES = {"original": "L'original", "proxy": "Le proxy", "last": "Le dernier fichier produit par le workflow"}
+
+
+class OptionError(ValueError):
+    def __init__(self, errors: dict[str, str]):
+        super().__init__("; ".join(f"{k} : {v}" for k, v in errors.items()))
+        self.errors = errors
+
+
+def _int(params: dict, key: str, default: int, lo: int, hi: int, errors: dict) -> int:
+    raw = params.get(key, default)
+    try:
+        value = int(float(raw if raw not in (None, "") else default))
+    except (TypeError, ValueError):
+        errors[key] = "nombre attendu"
+        return default
+    if not lo <= value <= hi:
+        errors[key] = f"entre {lo} et {hi}"
+    return value
+
+
+def _float(params: dict, key: str, default: float, lo: float, hi: float, errors: dict) -> float:
+    raw = params.get(key, default)
+    try:
+        value = float(raw if raw not in (None, "") else default)
+    except (TypeError, ValueError):
+        errors[key] = "nombre attendu"
+        return default
+    if not math.isfinite(value) or not lo <= value <= hi:
+        errors[key] = f"entre {lo:g} et {hi:g}"
+    return value
+
+
+def _choice(params: dict, key: str, default: str, choices: dict, errors: dict) -> str:
+    value = str(params.get(key) or default)
+    if value not in choices:
+        errors[key] = "choix inconnu"
+        return default
+    return value
+
+
+def clean_transcode(params: dict) -> dict:
+    """Options de transcodage vérifiées (compatibilités conteneur / codecs / réglages). Lève OptionError."""
+    e: dict[str, str] = {}
+    o = {"source": _choice(params, "source", "original", SOURCES, e),
+         "container": _choice(params, "container", "mp4", CONTAINERS, e)}
+    audio_only = CONTAINERS[o["container"]][4]
+    vdefault = "none" if audio_only else "h264"
+    o["video_codec"] = _choice(params, "video_codec", vdefault, VIDEO_CODECS, e)
+    adefault = sorted(ALLOWED[o["container"]][1] - {"copy", "none"})[0] if audio_only else "aac"
+    if o["container"] in ("mxf", "wav"):
+        adefault = "pcm_s24le"
+    elif o["container"] == "webm":
+        adefault = "opus"
+    o["audio_codec"] = _choice(params, "audio_codec", adefault, AUDIO_CODECS, e)
+    vallowed, aallowed = ALLOWED[o["container"]]
+    if o["video_codec"] not in vallowed:
+        e["video_codec"] = f"{VIDEO_CODECS[o['video_codec']]} impossible en {CONTAINERS[o['container']][0]}"
+    if o["audio_codec"] not in aallowed:
+        e["audio_codec"] = f"{AUDIO_CODECS[o['audio_codec']]} impossible en {CONTAINERS[o['container']][0]}"
+    if o["video_codec"] == "none" and o["audio_codec"] == "none":
+        e["audio_codec"] = "ni image ni son : choisissez au moins un codec"
+    vc, ac = o["video_codec"], o["audio_codec"]
+    # Vidéo
+    o["rate_control"] = _choice(params, "rate_control", "crf", RATE_CONTROLS, e)
+    if vc == "mpeg2":
+        o["rate_control"] = "bitrate"
+    lo, hi = CRF_CODECS.get(vc, (0, 63))
+    o["crf"] = _int(params, "crf", {"h264": 20, "h265": 23, "vp9": 31, "av1": 30, "mjpeg": 3}.get(vc, 20), lo, hi, e)
+    o["video_bitrate"] = _int(params, "video_bitrate", 15000 if vc == "mpeg2" else 8000, 100, 1_000_000, e)
+    o["preset"] = _choice(params, "preset", "medium", X26X_PRESETS, e)
+    o["prores_profile"] = _choice(params, "prores_profile", "hq", PRORES_PROFILES, e)
+    o["dnxhr_profile"] = _choice(params, "dnxhr_profile", "hq", DNXHR_PROFILES, e)
+    o["resolution"] = _choice(params, "resolution", "keep", RESOLUTIONS, e)
+    o["width"] = _int(params, "width", 1920, 16, 8192, e) if o["resolution"] == "custom" else None
+    o["height"] = _int(params, "height", 1080, 16, 4320, e) if o["resolution"] == "custom" else None
+    if o["resolution"] == "custom" and not e.get("width") and not e.get("height") and (o["width"] % 2 or o["height"] % 2):
+        e["width"] = "largeur et hauteur paires"
+    o["scale_mode"] = _choice(params, "scale_mode", "fit", SCALE_MODES, e)
+    o["fps"] = _choice(params, "fps", "keep", FRAME_RATES, e)
+    o["pix_fmt"] = _choice(params, "pix_fmt", "auto", PIX_FMTS, e)
+    o["deinterlace"] = bool(params.get("deinterlace", False))
+    o["gpu"] = _choice(params, "gpu", "auto", GPU_MODES, e)
+    # Son
+    o["audio_bitrate"] = _int(params, "audio_bitrate", 192, 32, 1536, e)
+    o["sample_rate"] = _choice(params, "sample_rate", "keep", SAMPLE_RATES, e)
+    o["channels"] = _choice(params, "channels", "keep", CHANNELS, e)
+    o["audio_tracks"] = _choice(params, "audio_tracks", "all", AUDIO_TRACKS, e)
+    o["loudness"] = _choice(params, "loudness", "none", LOUDNESS, e)
+    # Extrait
+    o["trim_start"] = _float(params, "trim_start", 0, 0, 86400 * 2, e)
+    o["trim_duration"] = _float(params, "trim_duration", 0, 0, 86400 * 2, e)
+    if vc == "copy" and (o["resolution"] != "keep" or o["fps"] != "keep" or o["deinterlace"] or o["pix_fmt"] != "auto"):
+        e["video_codec"] = "« Copier sans réencoder » : ni taille, ni cadence, ni désentrelacement, ni format de pixels"
+    if ac == "copy" and (o["loudness"] != "none" or o["sample_rate"] != "keep" or o["channels"] != "keep"):
+        e["audio_codec"] = "« Copier sans réencoder » : ni sonie, ni fréquence, ni nombre de canaux"
+    if vc in ("prores", "dnxhr", "xdcam") and o["pix_fmt"] != "auto":
+        e["pix_fmt"] = "fixé par le profil du codec"
+    if vc == "xdcam" and (o["resolution"] not in ("keep", "1080") or o["fps"] not in ("keep", "25")):
+        e["resolution"] = "XDCAM HD422 : 1920 × 1080, 25 images/s (entrelacé)"
+    if e:
+        raise OptionError(e)
+    return o
+
+
+def output_ext(opts: dict) -> tuple[str, str]:
+    """(extension, type MIME) du fichier produit."""
+    c = CONTAINERS[opts["container"]]
+    return c[1], c[2]
+
+
+def _scale_filter(opts: dict) -> list[str]:
+    if opts["video_codec"] == "xdcam":
+        w, h = 1920, 1080
+        return [f"scale={w}:{h}:force_original_aspect_ratio=decrease:interl=-1",
+                f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", "setsar=1"]
+    if opts["resolution"] == "keep":
+        return []
+    w, h = (opts["width"], opts["height"]) if opts["resolution"] == "custom" else RES_SIZES[opts["resolution"]]
+    sar = "setsar=64/45" if opts["resolution"] == "sd_pal" else "setsar=1"
+    mode = opts["scale_mode"]
+    if mode == "height":
+        return [f"scale=-2:{h}"]
+    if mode == "stretch":
+        return [f"scale={w}:{h}", sar]
+    if mode == "fill":
+        return [f"scale={w}:{h}:force_original_aspect_ratio=increase", f"crop={w}:{h}", sar]
+    return [f"scale={w}:{h}:force_original_aspect_ratio=decrease", f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2", sar]
+
+
+def _pix(opts: dict) -> str | None:
+    vc = opts["video_codec"]
+    if vc == "prores":
+        return PRORES_IDS[opts["prores_profile"]][1]
+    if vc == "dnxhr":
+        return DNXHR_PIX[opts["dnxhr_profile"]]
+    if vc == "xdcam":
+        return "yuv422p"
+    if opts["pix_fmt"] != "auto":
+        return opts["pix_fmt"]
+    if vc in ("h264", "h265", "vp9", "av1", "mpeg2"):
+        return "yuv420p"
+    if vc == "mjpeg":
+        return "yuvj422p"
+    return None                                   # ffv1 : format de la source
+
+
+def uses_nvenc(opts: dict, available: bool) -> bool:
+    return (available and opts["gpu"] == "auto" and opts["video_codec"] in NVENC_ENCODERS
+            and _pix(opts) == "yuv420p")
+
+
+def _video_args(opts: dict, nvenc: bool, threads: int) -> list[str]:
+    vc = opts["video_codec"]
+    if vc == "none":
+        return ["-vn"]
+    if vc == "copy":
+        return ["-c:v", "copy"]
+    filters = []
+    if opts["deinterlace"]:
+        filters.append("bwdif=mode=send_frame:deint=interlaced")
+    fps = "25" if vc == "xdcam" and opts["fps"] == "keep" else opts["fps"]
+    if fps != "keep":
+        filters.append(f"fps={FPS_EXPR.get(fps, fps)}")
+    filters += _scale_filter(opts)
+    pix = _pix(opts)
+    if pix:
+        filters.append(f"format={pix}")
+    args = ["-vf", ",".join(filters)] if filters else []
+    rc, crf, br = opts["rate_control"], opts["crf"], opts["video_bitrate"]
+    bitrate = ["-b:v", f"{br}k", "-maxrate", f"{br}k", "-bufsize", f"{2 * br}k"]
+    if vc in ("h264", "h265") and nvenc:
+        args += ["-c:v", NVENC_ENCODERS[vc], "-preset", "p5", "-tune", "hq"]
+        args += (["-rc", "vbr", "-cq", str(crf), "-b:v", "0"] if rc == "crf" else ["-rc", "vbr", *bitrate])
+    elif vc in ("h264", "h265"):
+        args += ["-c:v", "libx264" if vc == "h264" else "libx265", "-preset", opts["preset"]]
+        args += ["-crf", str(crf)] if rc == "crf" else bitrate
+        if vc == "h265":
+            args += ["-x265-params", "log-level=error"]
+    elif vc == "prores":
+        args += ["-c:v", "prores_ks", "-profile:v", PRORES_IDS[opts["prores_profile"]][0], "-vendor", "apl0"]
+    elif vc == "dnxhr":
+        args += ["-c:v", "dnxhd", "-profile:v", f"dnxhr_{opts['dnxhr_profile']}"]
+    elif vc == "xdcam":
+        args += ["-c:v", "mpeg2video", "-b:v", "50M", "-minrate", "50M", "-maxrate", "50M", "-bufsize", "17825792",
+                 "-rc_init_occupancy", "17825792", "-g", "12", "-bf", "2", "-flags", "+ildct+ilme", "-top", "1",
+                 "-dc", "10", "-intra_vlc", "1", "-non_linear_quant", "1", "-qmin", "1", "-qmax", "12",
+                 "-sc_threshold", "1000000000"]
+    elif vc == "mpeg2":
+        args += ["-c:v", "mpeg2video", *bitrate]
+    elif vc == "vp9":
+        args += ["-c:v", "libvpx-vp9", "-row-mt", "1", "-deadline", "good", "-cpu-used", "2"]
+        args += ["-crf", str(crf), "-b:v", "0"] if rc == "crf" else bitrate
+    elif vc == "av1":
+        args += ["-c:v", "libsvtav1", "-preset", "8"]
+        args += ["-crf", str(crf)] if rc == "crf" else ["-b:v", f"{br}k"]
+    elif vc == "ffv1":
+        args += ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slicecrc", "1", "-slices", "16"]
+    elif vc == "mjpeg":
+        args += ["-c:v", "mjpeg", "-q:v", str(crf)]
+    return args
+
+
+def _audio_args(opts: dict) -> list[str]:
+    ac = opts["audio_codec"]
+    if ac == "none":
+        return ["-an"]
+    if ac == "copy":
+        return ["-c:a", "copy"]
+    encoder = {"mp3": "libmp3lame", "opus": "libopus"}.get(ac, ac)
+    args = ["-c:a", encoder]
+    if ac in AUDIO_BITRATE_CODECS:
+        args += ["-b:a", f"{opts['audio_bitrate']}k"]
+    rate = opts["sample_rate"]
+    # loudnorm sort en 192 kHz ; Opus, AC-3 et MP2 n'acceptent pas toutes les fréquences : 48 kHz par défaut.
+    if rate == "keep" and (opts["loudness"] != "none" or ac in ("opus", "ac3", "mp2")):
+        rate = "48000"
+    if rate != "keep":
+        args += ["-ar", rate]
+    if opts["channels"] != "keep":
+        args += ["-ac", opts["channels"]]
+    if opts["loudness"] != "none":
+        target, peak = LOUDNESS_TARGETS[opts["loudness"]]
+        args += ["-af", f"loudnorm=I={target}:TP={peak}:LRA=11"]
+    return args
+
+
+def transcode_args(src: str, dst: str, opts: dict, nvenc: bool = False, threads: int = 2) -> list[str]:
+    """Arguments FFmpeg (sans le binaire) : uniquement des valeurs des listes fermées ci-dessus et des nombres."""
+    pre = ["-ss", f"{opts['trim_start']:.3f}"] if opts["trim_start"] else []
+    maps = []
+    if opts["video_codec"] != "none":
+        maps += ["-map", "0:v:0"]
+    if opts["audio_codec"] != "none":
+        maps += ["-map", "0:a?" if opts["audio_tracks"] == "all" else "0:a:0?"]
+    post = ["-t", f"{opts['trim_duration']:.3f}"] if opts["trim_duration"] else []
+    muxer = CONTAINERS[opts["container"]][3]
+    mux = ["-movflags", "+faststart"] if muxer in ("mp4", "mov", "ipod") else []
+    if opts["video_codec"] == "h265" and muxer in ("mp4", "mov"):
+        mux += ["-tag:v", "hvc1"]
+    return [*pre, "-i", src, *maps, "-sn", "-dn", *_video_args(opts, nvenc, threads), *_audio_args(opts), *post,
+            "-threads", str(max(1, threads)), *mux, "-f", muxer, dst]
+
+
+def expected_duration(opts: dict, source_duration: float | None) -> float | None:
+    if not source_duration:
+        return opts["trim_duration"] or None
+    rest = max(0.0, source_duration - opts["trim_start"])
+    return min(rest, opts["trim_duration"]) if opts["trim_duration"] else rest
+
+
+# --- Contrôle qualité ----------------------------------------------------------------------------------------------
+
+QC_CODECS = {"any": "Indifférent", "h264": "H.264", "hevc": "H.265 / HEVC", "prores": "ProRes", "dnxhd": "DNxHD / DNxHR",
+             "mpeg2video": "MPEG-2 / XDCAM", "vp9": "VP9", "av1": "AV1", "ffv1": "FFV1"}
+QC_RESOLUTIONS = {"any": "Indifférente", "2160": "3840 × 2160", "1080": "1920 × 1080", "720": "1280 × 720",
+                  "576": "720 × 576 / 1024 × 576"}
+QC_FPS = {"any": "Indifférente", "23.976": "23,976", "24": "24", "25": "25", "29.97": "29,97", "30": "30", "50": "50",
+          "59.94": "59,94", "60": "60"}
+
+
+def clean_qc(params: dict) -> dict:
+    e: dict[str, str] = {}
+    o = {"source": _choice(params, "source", "original", SOURCES, e),
+         "require_video": bool(params.get("require_video", True)),
+         "require_audio": bool(params.get("require_audio", True)),
+         "min_duration": _float(params, "min_duration", 0, 0, 86400 * 2, e),
+         "max_duration": _float(params, "max_duration", 0, 0, 86400 * 2, e),
+         "video_codec": _choice(params, "video_codec", "any", QC_CODECS, e),
+         "resolution": _choice(params, "resolution", "any", QC_RESOLUTIONS, e),
+         "fps": _choice(params, "fps", "any", QC_FPS, e),
+         "loudness": bool(params.get("loudness", False)),
+         "loudness_target": _float(params, "loudness_target", -23, -40, -5, e),
+         "loudness_tolerance": _float(params, "loudness_tolerance", 1, 0.1, 10, e),
+         "true_peak_max": _float(params, "true_peak_max", -1, -20, 3, e),
+         "max_black": _float(params, "max_black", 0, 0, 3600, e),
+         "max_freeze": _float(params, "max_freeze", 0, 0, 3600, e),
+         "max_silence": _float(params, "max_silence", 0, 0, 3600, e),
+         "silence_db": _float(params, "silence_db", -60, -90, -20, e)}
+    if o["max_duration"] and o["min_duration"] > o["max_duration"]:
+        e["max_duration"] = "inférieure à la durée minimale"
+    if e:
+        raise OptionError(e)
+    return o
+
+
+def qc_needs_decode(opts: dict) -> bool:
+    return bool(opts["loudness"] or opts["max_black"] or opts["max_freeze"] or opts["max_silence"])
+
+
+def qc_args(src: str, work: str, opts: dict, has_video: bool, has_audio: bool, threads: int = 2) -> list[str] | None:
+    """Un seul passage FFmpeg : noirs, images figées (vidéo), silences et sonie (1re piste son), valeurs écrites dans
+    des fichiers du dossier du job (lus ensuite par evaluate_qc). None : rien à décoder."""
+    graphs, maps = [], []
+    if has_video and (opts["max_black"] or opts["max_freeze"]):
+        chain = []
+        if opts["max_black"]:
+            chain += [f"blackdetect=d={opts['max_black']:g}:pix_th=0.10",
+                      f"metadata=mode=print:key=lavfi.black_start:file={work}/black_start.txt",
+                      f"metadata=mode=print:key=lavfi.black_end:file={work}/black_end.txt"]
+        if opts["max_freeze"]:
+            chain += [f"freezedetect=n=0.003:d={opts['max_freeze']:g}",
+                      f"metadata=mode=print:key=lavfi.freezedetect.freeze_start:file={work}/freeze_start.txt",
+                      f"metadata=mode=print:key=lavfi.freezedetect.freeze_end:file={work}/freeze_end.txt"]
+        graphs.append("[0:v:0]" + ",".join(chain) + "[vq]")
+        maps += ["-map", "[vq]"]
+    if has_audio and (opts["max_silence"] or opts["loudness"]):
+        chain = []
+        if opts["max_silence"]:
+            chain += [f"silencedetect=n={opts['silence_db']:g}dB:d={opts['max_silence']:g}",
+                      f"ametadata=mode=print:key=lavfi.silence_start:file={work}/silence_start.txt",
+                      f"ametadata=mode=print:key=lavfi.silence_end:file={work}/silence_end.txt"]
+        if opts["loudness"]:
+            chain += ["ebur128=peak=true:metadata=1", f"ametadata=mode=print:file={work}/r128.txt"]
+        graphs.append("[0:a:0]" + ",".join(chain) + "[aq]")
+        maps += ["-map", "[aq]"]
+    if not graphs:
+        return None
+    return ["-i", src, "-filter_complex", ";".join(graphs), *maps, "-threads", str(max(1, threads)), "-f", "null", "-"]
+
+
+def _values(path: str, key: str) -> list[float]:
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                k, _, v = line.strip().partition("=")
+                if k == key:
+                    try:
+                        out.append(float(v))
+                    except ValueError:
+                        pass
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def _segments(work: str, name: str, key: str, duration: float) -> list[tuple[float, float]]:
+    starts = _values(os.path.join(work, f"{name}_start.txt"), f"{key}_start")
+    ends = _values(os.path.join(work, f"{name}_end.txt"), f"{key}_end")
+    segs = []
+    for i, s in enumerate(starts):
+        e = ends[i] if i < len(ends) else duration           # jusqu'à la fin du fichier
+        segs.append((round(s, 2), round(max(s, e), 2)))
+    return segs
+
+
+def _rate(value) -> float:
+    try:
+        num, _, den = str(value).partition("/")
+        return float(num) / float(den or 1)
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def _check(key: str, label: str, ok: bool, value, expected) -> dict:
+    return {"key": key, "label": label, "ok": bool(ok), "value": value, "expected": expected}
+
+
+def evaluate_qc(probe: dict, opts: dict, work: str | None = None) -> dict:
+    """Rapport : liste de contrôles {key, label, ok, value, expected} et résultat global."""
+    from mam.pad import parse_r128
+    streams = probe.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")), None)
+    audio = [s for s in streams if s.get("codec_type") == "audio"]
+    try:
+        duration = float((probe.get("format") or {}).get("duration") or 0)
+    except ValueError:
+        duration = 0.0
+    checks = [_check("readable", "Fichier lisible", bool(streams), probe.get("format", {}).get("format_name"), "lisible")]
+    if opts["require_video"]:
+        checks.append(_check("video", "Piste vidéo", video is not None, video.get("codec_name") if video else None, "présente"))
+    if opts["require_audio"]:
+        checks.append(_check("audio", "Piste son", bool(audio), len(audio), "au moins une"))
+    if opts["min_duration"]:
+        checks.append(_check("min_duration", "Durée minimale", duration >= opts["min_duration"], round(duration, 2),
+                             f"≥ {opts['min_duration']:g} s"))
+    if opts["max_duration"]:
+        checks.append(_check("max_duration", "Durée maximale", duration <= opts["max_duration"], round(duration, 2),
+                             f"≤ {opts['max_duration']:g} s"))
+    if opts["video_codec"] != "any":
+        name = video.get("codec_name") if video else None
+        checks.append(_check("video_codec", "Codec vidéo", name == opts["video_codec"], name, QC_CODECS[opts["video_codec"]]))
+    if opts["resolution"] != "any":
+        size = (video.get("width"), video.get("height")) if video else None
+        want = {"2160": {(3840, 2160)}, "1080": {(1920, 1080)}, "720": {(1280, 720)},
+                "576": {(720, 576), (1024, 576)}}[opts["resolution"]]
+        checks.append(_check("resolution", "Résolution", size in want, f"{size[0]} × {size[1]}" if size else None,
+                             QC_RESOLUTIONS[opts["resolution"]]))
+    if opts["fps"] != "any":
+        fps = _rate(video.get("r_frame_rate") or video.get("avg_frame_rate")) if video else 0.0
+        want = _rate(FPS_EXPR.get(opts["fps"], opts["fps"]))
+        checks.append(_check("fps", "Cadence", abs(fps - want) < 0.01, round(fps, 3) if fps else None, QC_FPS[opts["fps"]]))
+    if work is not None:
+        if opts["max_black"] and video is not None:
+            segs = _segments(work, "black", "lavfi.black", duration)
+            checks.append(_check("black", "Noirs", not segs, segs[:20], f"aucun noir de {opts['max_black']:g} s ou plus"))
+        if opts["max_freeze"] and video is not None:
+            segs = _segments(work, "freeze", "lavfi.freezedetect.freeze", duration)
+            checks.append(_check("freeze", "Images figées", not segs, segs[:20], f"aucune de {opts['max_freeze']:g} s ou plus"))
+        if opts["max_silence"] and audio:
+            segs = _segments(work, "silence", "lavfi.silence", duration)
+            checks.append(_check("silence", "Silences", not segs, segs[:20],
+                                 f"aucun de {opts['max_silence']:g} s ou plus sous {opts['silence_db']:g} dB"))
+        if opts["loudness"] and audio:
+            try:
+                with open(os.path.join(work, "r128.txt"), encoding="utf-8", errors="replace") as f:
+                    m = parse_r128(f.read())
+            except FileNotFoundError:
+                m = {"integrated": None, "true_peak": None}
+            integ, peak = m.get("integrated"), m.get("true_peak")
+            target, tol = opts["loudness_target"], opts["loudness_tolerance"]
+            checks.append(_check("loudness", "Sonie intégrée", integ is not None and abs(integ - target) <= tol,
+                                 None if integ is None else round(integ, 1), f"{target:g} ± {tol:g} LUFS"))
+            checks.append(_check("true_peak", "Crête vraie", peak is None or peak <= opts["true_peak_max"],
+                                 None if peak is None else round(peak, 1), f"≤ {opts['true_peak_max']:g} dBTP"))
+    failed = [c["label"] for c in checks if not c["ok"]]
+    return {"passed": not failed, "checks": checks, "failed": failed, "duration": round(duration, 3)}
+
+
+# --- Service : file des travaux média ------------------------------------------------------------------------------
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class JobFailed(Exception):
+    """Erreur définitive du travail (l'étape du workflow passe en échec avec ce message)."""
+
+
+class MediaRunner:
+    def __init__(self, session_factory, storage, mount_root: str, ffmpeg=None, workspace=None, probe=None,
+                 slots=None, nvenc=None, threads: int = 2, timeout: int = 86400, idle_timeout: int | None = 300,
+                 require_mount: bool = True, clock=time.monotonic):
+        from mam.transcoder.ffmpeg import run_ffmpeg
+        self.session = session_factory
+        self.storage = storage
+        self.mount_root = mount_root
+        self.ffmpeg = ffmpeg or run_ffmpeg
+        self.workspace = workspace or self._tempdir
+        self.probe = probe
+        self.slots = slots
+        self.nvenc = nvenc
+        self.threads = threads
+        self.timeout = timeout
+        self.idle_timeout = idle_timeout
+        self.require_mount = require_mount
+        self.clock = clock
+
+    @staticmethod
+    @contextmanager
+    def _tempdir():
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="mam-wf-") as d:
+            yield d
+
+    # Boucle ---------------------------------------------------------------------------------------------------------
+    def run_forever(self, stop: threading.Event, idle: float = 2.0) -> None:
+        log.info("travaux média des workflows : service démarré", extra={"event": "workflow_media_started"})
+        while not stop.is_set():
+            try:
+                self.recover_stale()
+                worked = self.run_once()
+            except Exception:
+                log.exception("travaux média des workflows : boucle interrompue (PostgreSQL injoignable ?), nouvel essai",
+                              extra={"event": "workflow_media_loop_failed"})
+                worked = False
+            if not worked:
+                stop.wait(idle)
+
+    def recover_stale(self) -> int:
+        from mam.models import WorkflowMediaJob
+        limit = utcnow() - timedelta(seconds=STALE_SECONDS)
+        with self.session() as db:
+            n = db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.status == "processing",
+                                                          WorkflowMediaJob.heartbeat_at < limit)
+                           .values(status="pending", detail="repris après l'arrêt du service")).rowcount
+            db.commit()
+        return n
+
+    def run_once(self) -> bool:
+        from mam.models import WorkflowMediaJob, WorkflowStep
+        with self.session() as db:
+            jobs = list(db.scalars(select(WorkflowMediaJob).where(WorkflowMediaJob.status == "pending")
+                                   .order_by(WorkflowMediaJob.created_at).limit(20)))
+            for job in jobs:
+                step = db.get(WorkflowStep, job.step_id) if job.step_id else None
+                if job.step_id and (step is None or step.status not in ("running", "ready", "on_hold")):
+                    db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job.id, WorkflowMediaJob.status == "pending")
+                               .values(status="cancelled", finished_at=utcnow(), detail="étape annulée"))
+                    db.commit()
+                    continue
+                claimed = db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job.id,
+                                                                    WorkflowMediaJob.status == "pending").values(
+                    status="processing", attempts=WorkflowMediaJob.attempts + 1, started_at=utcnow(),
+                    heartbeat_at=utcnow(), progress=0, detail="démarrage", error=None)
+                    .execution_options(synchronize_session=False)).rowcount
+                db.commit()
+                if claimed:
+                    self.process(job.id)
+                    return True
+        return False
+
+    # Suivi ----------------------------------------------------------------------------------------------------------
+    def _step(self, job_id, detail: str | None = None, progress: float | None = None) -> None:
+        from mam.models import WorkflowMediaJob
+        values = {"heartbeat_at": utcnow()}
+        if detail is not None:
+            values["detail"] = detail
+        if progress is not None:
+            values["progress"] = max(0, min(100, int(progress)))
+        with self.session() as s:
+            s.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job_id).values(**values))
+            s.commit()
+
+    def _progress(self, job_id, lo: float, hi: float):
+        last = [0.0]
+
+        def on_progress(frac: float) -> None:
+            if self.clock() - last[0] >= PROGRESS_SECONDS:
+                last[0] = self.clock()
+                self._step(job_id, progress=lo + (hi - lo) * frac)
+        return on_progress
+
+    @contextmanager
+    def _slot(self, job_id):
+        if self.slots is None:
+            yield
+            return
+        token = self.slots.try_acquire()
+        waited = False
+        while token is None:
+            if not waited:
+                self._step(job_id, "en attente d'une place FFmpeg (12 au plus)")
+                waited = True
+            time.sleep(0.5)
+            self._step(job_id)
+            token = self.slots.try_acquire()
+        with self.slots.hold(token):
+            yield
+
+    def _ff(self, job_id, args, duration=None, lo=5, hi=95, gpu=False) -> None:
+        kw = {"on_progress": self._progress(job_id, lo, hi), "duration": duration} if duration else {}
+        if self.idle_timeout:
+            kw["idle_timeout"] = self.idle_timeout
+        if gpu:
+            kw["gpu"] = True
+        with self._slot(job_id):
+            self.ffmpeg(args, self.timeout, **kw)
+
+    def _finish(self, job_id, status: str, result: dict | None = None, error: str | None = None) -> None:
+        from mam.models import WorkflowMediaJob, WorkflowStep
+        with self.session() as db:
+            job = db.get(WorkflowMediaJob, job_id)
+            if job is None:
+                return
+            job.status, job.finished_at, job.result = status, utcnow(), result
+            job.error = (error or "")[:2000] or None
+            job.progress = 100 if status == "done" else job.progress
+            job.detail = "terminé" if status == "done" else "échec"
+            if job.step_id:                              # l'étape qui attend reprend tout de suite
+                db.execute(update(WorkflowStep).where(WorkflowStep.id == job.step_id, WorkflowStep.status == "running")
+                           .values(next_attempt_at=utcnow()))
+            db.commit()
+
+    # Traitement -----------------------------------------------------------------------------------------------------
+    def process(self, job_id) -> None:
+        from mam.models import WorkflowMediaJob
+        from mam.storage import StorageError
+        with self.session() as db:
+            job = db.get(WorkflowMediaJob, job_id)
+            kind, params, attempts = job.kind, dict(job.params or {}), job.attempts
+            ctx = {"media_job_id": str(job.id), "kind": kind, "run_id": str(job.run_id) if job.run_id else None}
+        handler = {"transcode": self._transcode, "qc": self._qc, "copy": self._copy, "deposit": self._deposit,
+                   "purge": self._purge}.get(kind)
+        try:
+            if handler is None:
+                raise JobFailed(f"travail inconnu : {kind}")
+            result = handler(job_id, params)
+        except JobFailed as exc:
+            self._finish(job_id, "failed", error=str(exc))
+            log.warning("travail média de workflow en échec : %s", exc, extra={"event": "workflow_media_failed", **ctx})
+            return
+        except Exception as exc:
+            from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout
+            transient = not isinstance(exc, (FFmpegError, FFmpegTimeout, ValueError))
+            if transient and attempts < MAX_ATTEMPTS:
+                with self.session() as db:
+                    db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job_id).values(
+                        status="pending", detail=f"nouvel essai automatique ({attempts}/{MAX_ATTEMPTS})",
+                        error=f"{type(exc).__name__}: {exc}"[:2000]))
+                    db.commit()
+                log.warning("travail média de workflow interrompu : nouvel essai", exc_info=True,
+                            extra={"event": "workflow_media_retry", **ctx})
+                return
+            message = " ".join(str(exc).split())[:600] if isinstance(exc, (FFmpegError, FFmpegTimeout, StorageError, ValueError)) \
+                else f"erreur interne : {type(exc).__name__}: {str(exc)[:300]}"
+            self._finish(job_id, "failed", error=message)
+            log.error("travail média de workflow en échec", exc_info=not isinstance(exc, FFmpegError),
+                      extra={"event": "workflow_media_failed", "error": message[:300], **ctx})
+            return
+        self._finish(job_id, "done", result=result)
+        log.info("travail média de workflow terminé", extra={"event": "workflow_media_done", **ctx})
+
+    def _fetch(self, job_id, key: str, dst: str, lo: float = 0, hi: float = 5) -> None:
+        self._step(job_id, "lecture de la source", lo)
+        with open(dst, "wb") as f:
+            self.storage.download(key, f)
+        self._step(job_id, progress=hi)
+
+    def _probe(self, path: str) -> dict:
+        from mam.indexer.probe import run_ffprobe
+        return (self.probe or run_ffprobe)(path, 120)
+
+    def _transcode(self, job_id, p: dict) -> dict:
+        opts = clean_transcode(p["options"])
+        ext, mime = output_ext(opts)
+        key = p["output_key"]
+        nvenc_ok = bool(self.nvenc and self.nvenc.status().available)
+        with self.workspace() as work:
+            src = os.path.join(work, "source")
+            dst = os.path.join(work, f"output.{ext}")
+            self._fetch(job_id, p["source_key"], src)
+            duration = expected_duration(opts, p.get("duration"))
+            nvenc = uses_nvenc(opts, nvenc_ok)
+            self._step(job_id, f"transcodage {CONTAINERS[opts['container']][0]}" + (" (NVENC)" if nvenc else ""), 5)
+            try:
+                self._ff(job_id, transcode_args(src, dst, opts, nvenc, self.threads), duration, 5, 90, gpu=nvenc)
+            except Exception:
+                if not nvenc:
+                    raise
+                log.warning("NVENC en échec pour un transcodage de workflow : nouvel essai sur processeur",
+                            extra={"event": "workflow_media_nvenc_fallback"})
+                if os.path.exists(dst):
+                    os.remove(dst)
+                nvenc = False
+                self._ff(job_id, transcode_args(src, dst, opts, False, self.threads), duration, 5, 90)
+            if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
+                raise JobFailed("FFmpeg n'a produit aucun fichier")
+            info = self._probe(dst)
+            if not info.get("streams"):
+                raise JobFailed("fichier produit illisible")
+            size = os.path.getsize(dst)
+            self._step(job_id, "enregistrement du fichier produit", 92)
+            with open(dst, "rb") as f:
+                self.storage.put(key, f, mime)
+        try:
+            out_duration = float((info.get("format") or {}).get("duration") or 0) or None
+        except ValueError:
+            out_duration = None
+        return {"file": {"key": key, "size": size, "ext": ext, "mime": mime, "duration": out_duration,
+                         "name": p.get("filename") or f"output.{ext}", "label": CONTAINERS[opts["container"]][0]},
+                "encoder": "nvenc" if nvenc else "cpu"}
+
+    def _qc(self, job_id, p: dict) -> dict:
+        opts = clean_qc(p["options"])
+        with self.workspace() as work:
+            src = os.path.join(work, "source")
+            self._fetch(job_id, p["source_key"], src)
+            self._step(job_id, "analyse de la structure", 6)
+            try:
+                info = self._probe(src)
+            except Exception as exc:
+                info = {"streams": [], "format": {}, "error": str(exc)[:300]}
+            streams = info.get("streams") or []
+            has_video = any(s.get("codec_type") == "video" for s in streams)
+            has_audio = any(s.get("codec_type") == "audio" for s in streams)
+            args = qc_args(src, work, opts, has_video, has_audio, self.threads) if streams and qc_needs_decode(opts) else None
+            if args:
+                try:
+                    duration = float((info.get("format") or {}).get("duration") or 0) or None
+                except ValueError:
+                    duration = None
+                self._step(job_id, "analyse du contenu (noirs, figés, silences, sonie)", 8)
+                self._ff(job_id, args, duration, 8, 98)
+            return evaluate_qc(info, opts, work if args else None)
+
+    def _copy(self, job_id, p: dict) -> dict:
+        """Copies [{src, dst}] vers le stockage objet : côté serveur si la source y est, sinon lue sur le montage."""
+        from mam.storages.files import parse_key
+        pairs = p.get("pairs") or []
+        copied = 0
+        for i, pair in enumerate(pairs):
+            src, dst = pair["src"], pair["dst"]
+            self._step(job_id, f"copie {i + 1}/{len(pairs)}", 100 * i / max(1, len(pairs)))
+            if parse_key(src) is None:
+                s3 = getattr(self.storage, "s3", self.storage)
+                s3.copy(src, dst)
+            else:
+                obj = self.storage.open(src)
+                try:
+                    self.storage.put(dst, _Reader(obj.chunks), pair.get("mime") or "application/octet-stream")
+                finally:
+                    obj.close()
+            copied += 1
+        return {"copied": copied}
+
+    def _deposit(self, job_id, p: dict) -> dict:
+        """Dépôt d'un fichier sur un stockage SMB/NFS en écriture : fichier caché temporaire, taille vérifiée, puis
+        renommage atomique vers le nom final (jamais de fichier partiel sous le nom final)."""
+        from mam.models import Storage
+        from mam.storages.files import is_mounted, mount_dir
+        with self.session() as db:
+            storage = db.get(Storage, uuid.UUID(p["storage_id"]))
+            if storage is None or not storage.enabled or storage.read_only:
+                raise JobFailed("stockage de destination supprimé, désactivé ou en lecture seule")
+            name = storage.name
+        if not is_mounted(self.mount_root, storage.id, self.require_mount):
+            raise RuntimeError(f"stockage « {name} » non monté")          # passager : nouvel essai
+        base = os.path.realpath(mount_dir(self.mount_root, storage.id))
+        directory = os.path.realpath(os.path.join(base, p.get("subdir") or ""))
+        if os.path.commonpath([base, directory]) != base:
+            raise JobFailed("sous-dossier hors du stockage")
+        os.makedirs(directory, exist_ok=True)
+        filename = p["filename"]
+        final = os.path.join(directory, filename)
+        if os.path.exists(final):
+            policy = p.get("conflict", "fail")
+            if policy == "fail":
+                raise JobFailed(f"« {filename} » existe déjà sur « {name} »")
+            if policy == "rename":
+                from mam.send import suggest_name
+                filename = suggest_name(directory, filename)
+                final = os.path.join(directory, filename)
+        tmp = os.path.join(directory, f"{DEPOSIT_TMP}{job_id}.tmp")
+        done = [0]
+        total = p.get("size") or 0
+        last = [0.0]
+
+        def written(n: int) -> None:
+            done[0] = n
+            if total and self.clock() - last[0] >= PROGRESS_SECONDS:
+                last[0] = self.clock()
+                self._step(job_id, progress=95 * n / total)
+        try:
+            self._step(job_id, f"copie vers « {name} »", 0)
+            with open(tmp, "wb") as fh:
+                self.storage.download(p["source_key"], _Counter(fh, written))
+                fh.flush()
+                os.fsync(fh.fileno())
+            size = os.path.getsize(tmp)
+            if total and size != total:
+                raise JobFailed(f"copie incomplète ({size} octets sur {total})")
+            os.replace(tmp, final)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    log.warning("fichier temporaire de dépôt non supprimé", extra={"event": "workflow_deposit_tmp_left"})
+        rel = os.path.relpath(final, base)
+        return {"storage": name, "path": rel, "size": size}
+
+    def _purge(self, job_id, p: dict) -> dict:
+        """Suppression d'un fichier original sur un stockage SMB/NFS en écriture (brique « Supprimer », choix
+        « l'asset et ses fichiers »). Chemin vérifié dans le montage ; un fichier déjà absent n'est pas une erreur."""
+        from mam.models import Storage
+        from mam.storage import ObjectNotFound
+        from mam.storages.files import resolve
+        with self.session() as db:
+            storage = db.get(Storage, uuid.UUID(p["storage_id"]))
+            if storage is None:
+                raise JobFailed("stockage supprimé")
+            if storage.read_only:
+                raise JobFailed(f"« {storage.name} » est en lecture seule : fichier non supprimé")
+            name = storage.name
+        try:
+            path = resolve(self.mount_root, storage.id, p["path"], self.require_mount)
+        except ObjectNotFound:
+            raise JobFailed("chemin invalide") from None
+        self._step(job_id, f"suppression sur « {name} »", 10)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            return {"storage": name, "path": p["path"], "removed": False, "message": "fichier déjà absent"}
+        except PermissionError as exc:
+            raise JobFailed(f"suppression refusée par « {name} » (droits du partage) : {exc.strerror}") from None
+        return {"storage": name, "path": p["path"], "removed": True}
+
+
+class _Reader:
+    """Objet lu en flux (StoredObject) présenté comme un fichier pour upload_fileobj."""
+
+    def __init__(self, chunks):
+        self.it = iter(chunks)
+        self.buf = b""
+
+    def read(self, n: int = -1) -> bytes:
+        while n < 0 or len(self.buf) < n:
+            try:
+                self.buf += next(self.it)
+            except StopIteration:
+                break
+        if n < 0:
+            data, self.buf = self.buf, b""
+        else:
+            data, self.buf = self.buf[:n], self.buf[n:]
+        return data
+
+
+class _Counter:
+    def __init__(self, fh, on_written):
+        self.fh, self.on_written, self.n = fh, on_written, 0
+
+    def write(self, data) -> int:
+        n = self.fh.write(data)
+        self.n += len(data)
+        self.on_written(self.n)
+        return n

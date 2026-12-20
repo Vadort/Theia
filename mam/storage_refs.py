@@ -1,0 +1,31 @@
+"""Fichiers partagés entre assets : une copie virtuelle (brique de workflow « Copie virtuelle ») désigne le même
+fichier original que sa source. Avant de supprimer un fichier, vérifier qu'aucun asset, version ni dérivé ne le
+désigne encore — à appeler APRÈS la suppression des lignes en base (flush), dans la même transaction."""
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+
+def still_used(db: Session, keys) -> set[str]:
+    """Clés encore désignées par un asset, une version ou un dérivé."""
+    from mam.models import Asset, AssetVersion, Derivative
+    keys = [k for k in set(keys) if k]
+    if not keys:
+        return set()
+    used: set[str] = set()
+    for i in range(0, len(keys), 500):
+        part = keys[i:i + 500]
+        used.update(db.scalars(select(Asset.storage_key).where(Asset.storage_key.in_(part))))
+        used.update(db.scalars(select(AssetVersion.storage_key).where(AssetVersion.storage_key.in_(part))))
+        used.update(db.scalars(select(Derivative.storage_key).where(Derivative.storage_key.in_(part))))
+    return used
+
+
+def removable(db: Session, keys) -> list[str]:
+    """Clés à supprimer réellement : celles que plus rien ne désigne (ordre conservé, sans doublon)."""
+    used = still_used(db, keys)
+    out, seen = [], set()
+    for k in keys:
+        if k and k not in used and k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out

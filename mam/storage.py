@@ -102,6 +102,25 @@ class S3Storage:
         except (BotoCoreError, ClientError) as exc:
             raise StorageError("URL de lecture indisponible") from exc
 
+    def copy(self, src: str, dst: str) -> None:
+        """Copie dans le stockage objet, côté serveur (aucun octet ne transite par le service ; découpée en
+        parties au-delà de 5 Go)."""
+        self.ensure_bucket()
+        try:
+            self.client.copy({"Bucket": self.bucket, "Key": src}, self.bucket, dst)
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError(f"échec de la copie de {src!r}") from exc
+
+    def size(self, key: str) -> int:
+        try:
+            return int(self.client.head_object(Bucket=self.bucket, Key=key)["ContentLength"])
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                raise ObjectNotFound(key) from exc
+            raise StorageError(f"taille de {key!r} indisponible") from exc
+        except BotoCoreError as exc:
+            raise StorageError(f"taille de {key!r} indisponible") from exc
+
     def delete(self, key: str) -> None:
         try:
             self.client.delete_object(Bucket=self.bucket, Key=key)

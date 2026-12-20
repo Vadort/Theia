@@ -18,7 +18,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -545,7 +545,9 @@ def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
     # le partage (clés « storages/… » jamais supprimées) ; seuls les fichiers propres à Theia (dérivés) sont effacés.
     keys: list[str] = []
     removed = 0
-    for asset in db.scalars(select(Asset).where(Asset.storage_id == s.id)):
+    # Copies virtuelles de ces médias (workflows) : même fichier sur le partage, retirées avec eux.
+    for asset in db.scalars(select(Asset).where(or_(Asset.storage_id == s.id,
+                                                    Asset.storage_key.startswith(f"storages/{s.id}/", autoescape=True)))):
         keys += [d.storage_key for d in asset.derivatives if not d.uses_original and d.storage_key]
         keys += [v.storage_key for v in asset.versions if v.storage_key]
         db.delete(asset)

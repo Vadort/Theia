@@ -76,7 +76,7 @@ leur propre procédure de rotation.
 | `SEARCH_ES_RETRY_AFTER_SECONDS` | après une panne, durée pendant laquelle la recherche passe directement par SQL (défaut 30) |
 | `SYNC_BATCH_SIZE` / `SYNC_POLL_INTERVAL_SECONDS` | lecture de l'outbox par search-sync (défauts 200 / 2 s) |
 | `SEARCH_SYNC_CPUS` / `SEARCH_SYNC_MEMORY` | limites Compose de search-sync |
-| `WORKFLOW_CONCURRENCY` / `WORKFLOW_POLL_SECONDS` / `WORKFLOW_MAX_ATTEMPTS` / `WORKFLOW_SEARCH_SECONDS` | moteur de workflows : étapes en parallèle par réplica (défaut 4), attente quand la file d'étapes est vide (défaut 1 s), essais d'une étape en erreur passagère (défaut 3), intervalle d'évaluation des recherches enregistrées (défaut 30 s) ; [workflows.md](workflows.md#réglages) |
+| `WORKFLOW_CONCURRENCY` / `WORKFLOW_POLL_SECONDS` / `WORKFLOW_MAX_ATTEMPTS` / `WORKFLOW_SEARCH_SECONDS` | moteur de workflows : étapes en parallèle par réplica (défaut 4), attente quand la file d'étapes est vide (défaut 1 s), essais d'une étape en erreur passagère (défaut 3), intervalle d'évaluation des recherches enregistrées (défaut 30 s) ; `WORKFLOW_MEDIA_CONCURRENCY` (service transcoder, défaut 2) : travaux média des workflows en parallèle ; `WORKFLOW_FILES_DAYS` (défaut 7) : conservation des fichiers produits par « Transcoder » ; [workflows.md](workflows.md#réglages) |
 | `WORKFLOW_CPUS` / `WORKFLOW_MEMORY` | limites du service workflow (défauts 0.25 / 192M ; Swarm : aussi `WORKFLOW_REPLICAS`) |
 | `TASK_DEDUP_TTL` | durée de vie du verrou anti-doublon, en secondes (défaut 86400) ; doit dépasser `TASK_VISIBILITY_TIMEOUT` |
 | `RECONCILE_INTERVAL_SECONDS` | intervalle du rattrapage depuis PostgreSQL, exécuté dans l'indexer (défaut 300) |

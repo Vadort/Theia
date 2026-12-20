@@ -31,6 +31,7 @@ Sommaire : [Briques](#briques) · [Créer un workflow](#créer-un-workflow) · [
 | **Déplacer un dossier** | médias | dossier à déplacer (celui du média, ou un dossier choisi), dossier de destination | déplace le dossier avec ses sous-dossiers et ses médias ; les droits hérités suivent le nouvel emplacement. Droits : gestion du dossier déplacé, modification sur la destination. Refusé dans lui-même ou si un dossier du même nom existe déjà |
 | **Supprimer** | médias | l'asset seulement, ou l'asset et ses fichiers | voir [Supprimer](#supprimer). Droit « supprimer des médias » et droit de suppression sur le dossier requis |
 | **Attendre** | contrôle | délai (1 s à 24 h) | met le job **en pause** avant la brique suivante (sans occuper de fil) |
+| **Transcoder**, **Contrôle qualité**, **Créer un asset**, **Copie physique**, **Copie virtuelle**, **Déposer sur un stockage** | traitements | voir [Traitements](#traitements-transcodage-contrôle-qualité-copies-dépôt) | exécutés sur le nœud media |
 | **Validation par une personne** | contrôle | question (avec variables), délai maximal (0 : sans limite) | met le job **en pause** jusqu'à une décision prise dans **À valider** (page Workflows) : sorties **validé**, **refusé**, **délai dépassé**. La décision (qui, commentaire) est gardée dans l'historique du job |
 | **Fin** | contrôle | issue (terminé ou en échec), message | termine l'exécution ici ; les autres branches encore en cours sont **abandonnées** |
 | **Logs** | journal | niveau (information, avertissement, erreur), message | écrit le message dans les logs (Loki, `event="workflow_log"`) et dans l'historique de l'exécution |
@@ -69,11 +70,42 @@ convention retirée fait échouer la brique « Renommer » avec la raison, jusqu
 | Choix | Effet |
 |---|---|
 | **L'asset seulement** | fiche, métadonnées et fichiers produits (proxy, vignette, forme d'onde) supprimés ; le fichier original reste sur son **stockage SMB/NFS**. Refusé (échec avec la raison) pour un original déposé dans le stockage de Theia : le garder sans fiche le rendrait introuvable |
-| **L'asset et ses fichiers** | comme le bouton **Supprimer** : fiche et tous les fichiers du stockage de Theia (original, versions, dérivés) |
+| **L'asset et ses fichiers** | fiche et tous les fichiers du stockage de Theia (original, versions, dérivés). Original sur un **stockage SMB/NFS** : supprimé **du partage** aussi (voir ci-dessous) |
 
-Theia ne supprime **jamais** un fichier d'un stockage SMB/NFS (il ne fait que lire) : un nouveau scan de ce stockage
-réindexerait le fichier. Les fichiers sont supprimés **après** la validation de l'étape (une étape annulée ne
-supprime rien) ; un fichier qui n'a pas pu être supprimé est signalé dans les logs (`event="storage_orphans"`).
+Purge sur un stockage SMB/NFS (choix « L'asset et ses fichiers ») : le fichier est supprimé **d'abord**, par le
+service transcoder du nœud media (seul à monter les stockages en écriture), puis la fiche. Le stockage doit être
+configuré **en écriture** : en lecture seule, l'étape échoue et le média reste intact. Une purge refusée (droits du
+partage) laisse aussi le média intact ; **Relancer** refait la purge. Un fichier déjà absent n'est pas une erreur.
+C'est la seule écriture de Theia sur un stockage indexé ; le bouton **Supprimer** de l'interface, lui, ne touche
+jamais au partage (un nouveau scan réindexerait le fichier).
+
+Un fichier encore désigné par une **copie virtuelle** n'est jamais supprimé (ni du stockage de Theia, ni du partage) :
+il part avec le dernier asset qui le désigne. Les fichiers du stockage de Theia sont supprimés **après** la
+validation de l'étape ; un fichier qui n'a pas pu l'être est signalé dans les logs (`event="storage_orphans"`).
+
+### Traitements (transcodage, contrôle qualité, copies, dépôt)
+
+Le travail lourd n'est jamais fait par le service workflow ni sur le manager : l'étape crée un **travail média**
+(table `workflow_media_jobs`) pris par le service **transcoder du nœud media**, avec les mêmes conteneurs FFmpeg
+dédiés, la même limite globale (12 au plus) et la même détection NVIDIA que les proxys. L'étape reste **en action**
+(avancement affiché dans le job) et reprend dès la fin du travail. Un service arrêté reprend le travail (signe de vie
+au-delà de 3 min) ; une erreur passagère est retentée 3 fois.
+
+| Brique | Effet |
+|---|---|
+| **Transcoder** | produit un fichier : conteneur (MP4, MOV, MXF OP1a, MKV, WebM, MPEG-TS, WAV, MP3, M4A, FLAC, Ogg), vidéo (H.264, H.265, ProRes Proxy à 4444, DNxHR LB à 444, XDCAM HD422 1080i25, MPEG-2, VP9, AV1, FFV1, Motion JPEG, copie sans réencodage, aucune), qualité constante ou débit cible, préréglage, résolution (UHD à 360p, SD 16:9 anamorphique, personnalisée ; ajuster, remplir, étirer), cadence, format de pixels, désentrelacement, audio (AAC, PCM 16/24 bits, MP3, Opus, AC-3, FLAC, MP2, copie, aucun), débit, fréquence, canaux, pistes, normalisation de la sonie (EBU R 128, ATSC A/85, Web −16 LUFS), extrait (début, durée). H.264/H.265 4:2:0 sur NVIDIA (NVENC) si disponible, sinon processeur (bascule automatique). Les combinaisons impossibles sont refusées à l'enregistrement. Aucune option FFmpeg libre |
+| **Contrôle qualité** | sorties **conforme** / **non conforme**, rapport détaillé dans le job : fichier lisible, pistes vidéo et son, durée min./max., codec, résolution, cadence, sonie intégrée et crête vraie (EBU R 128), noirs, images figées, silences (seuils en secondes). Un seul passage FFmpeg |
+| **Créer un asset** | nouvel asset à partir du fichier produit (ou de l'original, du proxy), dans le dossier du média ou un dossier choisi (droit de dépôt), titre selon un gabarit ; indexé, vignette et proxy comme un dépôt |
+| **Copie physique** | asset indépendant : original et dérivés recopiés dans le stockage de Theia (copie côté serveur ; un original SMB/NFS est lu sur le partage) ; prêt aussitôt |
+| **Copie virtuelle** | second asset qui **partage** le fichier original (aucune copie), avec ses propres métadonnées et son dossier ; dérivés recopiés |
+| **Déposer sur un stockage** | copie un fichier (produit, original ou proxy) sur un stockage SMB/NFS **en écriture**, dans un sous-dossier et sous un nom choisis (gabarits) ; fichier caché temporaire, taille vérifiée, puis renommage : jamais de fichier partiel sous le nom final. Si le fichier existe : échec, renommer (« nom (2) ») ou remplacer. Stockages proposés : droit de dépôt sur leur dossier, ou stockages de playout autorisés pour « Send to » |
+
+**Fichier courant** : « le dernier fichier produit par le workflow » est celui du dernier **Transcoder** terminé du
+job. Ces fichiers de travail (stockage objet, `workflow/<job>/…`) sont supprimés `WORKFLOW_FILES_DAYS` jours (7) après
+la fin du job, sauf s'ils sont devenus l'original d'un asset.
+
+Créer un asset, Copie physique et Copie virtuelle proposent **Continuer le job sur le nouvel asset** : les briques
+suivantes agissent alors sur la copie.
 
 ### Validation par une personne
 
@@ -171,8 +203,8 @@ par job : une jonction n'est jamais exécutée deux fois). Arrêt brutal au mili
 
 ## Charge
 
-Le moteur ne fait que des requêtes courtes en base ; le travail lourd (Send to) est mis en file pour le worker
-FFmpeg comme depuis l'interface. Il tourne sur un **nœud media** (Swarm), limité à 0,25 CPU et 192 Mo, et n'ajoute
+Le moteur ne fait que des requêtes courtes en base ; le travail lourd (Send to, transcodage, contrôle qualité,
+copies, dépôt) est confié au service transcoder du nœud media, dans des conteneurs FFmpeg dédiés. Il tourne sur un **nœud media** (Swarm), limité à 0,25 CPU et 192 Mo, et n'ajoute
 à l'indexation qu'une requête sur les workflows actifs par média prêt. Sans workflow, rien ne change pour le reste de
 Theia.
 
@@ -184,6 +216,8 @@ Theia.
 | `WORKFLOW_POLL_SECONDS` | 1 | attente entre deux lectures de la file d'étapes quand elle est vide (délai de démarrage d'une étape) |
 | `WORKFLOW_MAX_ATTEMPTS` | 3 | essais d'une étape en erreur passagère |
 | `WORKFLOW_SEARCH_SECONDS` | 30 | intervalle d'évaluation des recherches enregistrées (déclencheur « Recherche enregistrée », 5 s au moins) |
+| `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média (transcodage, QC, copies, dépôt, purge) en parallèle par réplica du **transcoder** |
+| `WORKFLOW_FILES_DAYS` | 7 | conservation des fichiers produits par « Transcoder » après la fin du job |
 | `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 192M | Swarm : réplicas et limites du service |
 
 Logs : `service="workflow"` dans Loki (événements `workflow_step_succeeded`, `workflow_run_failed`…), métriques
@@ -192,11 +226,13 @@ du processus sur le port 9100 (Prometheus, `app="workflow"`).
 ## Ajouter une brique
 
 Une brique est déclarée dans `mam/workflows/bricks.py` : sa description (clé, libellé, icône, paramètres typés :
-`folder`, `bool`, `choice`, `fields`, `field`, `storage`, `saved_search`, `naming`, `text`, `template`, `number`), sa catégorie de palette et
+`folder`, `bool`, `choice`, `fields`, `field`, `storage`, `deposit_storage`, `saved_search`, `naming`, `text`, `template`, `number` ;
+`when` pour n'afficher un paramètre que selon la valeur d'un autre), sa catégorie de palette et
 ses **sorties** (une par défaut ; plusieurs, par exemple « conforme » / « non conforme », la fonction renvoyant
 `{"_port": "<sortie>"}`), une fonction de **validation** (appelée à
 l'enregistrement avec les droits de l'auteur) et une fonction d'**exécution** (avec les droits du propriétaire,
 dans la transaction de l'étape ; `BrickError` pour un échec, `Postpone` pour reprendre plus tard ; ce qui est
 irréversible — file de tâches, fichiers — dans `ctx.after_commit`, exécuté après la validation). L'interface lit
 le catalogue (`GET /workflows/bricks`) : la nouvelle brique apparaît dans la palette sans autre changement.
-Tests : `tests/test_workflows.py`.
+Travail lourd : `await_job` (mam.workflows.media_bricks) le confie au service transcoder (mam.workflows.media).
+Tests : `tests/test_workflows.py`, `tests/test_workflow_media.py`.

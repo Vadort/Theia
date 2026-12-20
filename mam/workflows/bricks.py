@@ -35,10 +35,10 @@ NODE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 MEDIA_KINDS = {"any": "Tous les médias", "video": "Vidéos", "audio": "Sons", "image": "Images"}
 LOG_LEVELS = {"info": "Information", "warning": "Avertissement", "error": "Erreur"}
 END_OUTCOMES = {"success": "Terminé", "failure": "En échec"}
-CATEGORIES = ["Déclencheurs", "Métadonnées", "Médias", "Contrôle", "Journal"]
+CATEGORIES = ["Déclencheurs", "Métadonnées", "Médias", "Traitements", "Contrôle", "Journal"]
 CONDITIONS = {"equals": "est égal à", "contains": "contient", "not_empty": "est renseigné", "empty": "est vide"}
 DELETE_MODES = {"asset": "L'asset seulement (l'original reste sur son stockage SMB/NFS)",
-                "media": "L'asset et ses fichiers (purge du stockage de Theia)"}
+                "media": "L'asset et ses fichiers (purge, y compris sur le stockage SMB/NFS)"}
 FOLDER_SOURCES = {"media": "Le dossier du média", "fixed": "Un dossier choisi"}
 MAX_HOLD_HOURS = 720                     # attente d'une métadonnée ou d'une décision : 30 jours au plus
 RECHECK_SECONDS = 15                     # attente d'une métadonnée : relecture toutes les 15 s
@@ -81,6 +81,7 @@ class Param:
     choices: dict | None = None
     min: int | None = None
     max: int | None = None
+    when: tuple | None = None        # (clé, (valeurs…)) : affiché seulement si l'autre paramètre a l'une de ces valeurs
 
 
 @dataclass
@@ -93,6 +94,7 @@ class StepContext:
     now: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     workflow_name: str = ""
     run_id: str = ""
+    step_id: str = ""
     after_commit: list = field(default_factory=list)     # appelés par le moteur une fois l'étape validée
 
 
@@ -685,25 +687,53 @@ def _validate_delete(db: Session, principal: Principal, params: dict) -> dict:
 
 
 def _run_delete(ctx: StepContext) -> dict:
+    """« L'asset seulement » : la fiche, l'original reste sur son stockage SMB/NFS (refusé pour un original déposé dans
+    Theia). « L'asset et ses fichiers » : fiche et fichiers de Theia ; un original sur un stockage SMB/NFS est
+    supprimé du partage d'abord (travail confié au nœud media, stockage en écriture requis), la fiche ensuite — un
+    échec de la purge laisse le média intact. Un fichier encore désigné par une copie virtuelle n'est jamais supprimé."""
     from mam.api.deps import has_capability
+    from sqlalchemy import select
+
+    from mam.storage_refs import removable
     from mam.storages.files import parse_key
     asset = _require_asset(ctx)
     if not has_capability(ctx.db, ctx.principal, "assets.delete"):
         raise BrickError("le propriétaire du workflow n'a plus le droit « supprimer des médias »")
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.DELETE, "le dossier du média")
-    external = parse_key(asset.storage_key) is not None
+    external = parse_key(asset.storage_key)
     mode = ctx.params.get("mode", "asset")
-    if mode == "asset" and not external:
+    if mode == "asset" and external is None:
         raise BrickError("l'original de ce média est dans le stockage de Theia : choisissez « L'asset et ses fichiers » "
                          "pour le supprimer (garder le fichier sans fiche le rendrait introuvable)")
+    shared = len(list(ctx.db.scalars(select(Asset.id).where(Asset.storage_key == asset.storage_key).limit(2)))) > 1
+    purged = None
+    if mode == "media" and external is not None and not shared:
+        from mam.models import Storage
+        from mam.workflows.media_bricks import await_job
+        storage = ctx.db.get(Storage, external[0])
+        if storage is None:
+            raise BrickError("stockage SMB/NFS de l'original supprimé")
+        if storage.read_only:
+            raise BrickError(f"« {storage.name} » est en lecture seule : le fichier ne peut pas être supprimé du partage "
+                             "(passez le stockage en écriture, ou choisissez « L'asset seulement »)")
+        job = await_job(ctx, "purge", {"storage_id": str(storage.id), "path": external[1]})
+        purged = job.result or {}
     keys = [d.storage_key for d in asset.derivatives if not d.uses_original] + [v.storage_key for v in asset.versions]
-    if mode == "media" and not external:
+    if mode == "media" and external is None:
         keys.insert(0, asset.storage_key)
-    info = {"deleted": True, "mode": mode, "title": asset.title, "code": asset.code, "files": len(keys),
-            "folder_id": str(asset.folder_id) if asset.folder_id else None, "source_kept": external}
+    info = {"deleted": True, "mode": mode, "title": asset.title, "code": asset.code,
+            "folder_id": str(asset.folder_id) if asset.folder_id else None,
+            "source_kept": external is not None and purged is None}
+    if purged is not None:
+        info["source_removed"] = bool(purged.get("removed"))
+        info["source_path"] = f"{purged.get('storage')} › {purged.get('path')}"
+    if shared:
+        info["message"] = "fichier original conservé : une copie virtuelle le désigne encore"
     ctx.db.delete(asset)
     ctx.db.flush()
     ctx.asset = None
+    keys = removable(ctx.db, keys)
+    info["files"] = len(keys)
 
     def purge() -> None:
         from mam.storage import get_storage
@@ -867,8 +897,9 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                            Param("target_id", "folder", "Dans le dossier", required=True))),
                     _validate_folder_move, _run_folder_move),
     "asset.delete": (Brick("asset.delete", "action", "Supprimer",
-                           "Supprime le média de Theia. Un fichier d'un stockage SMB/NFS n'est jamais supprimé (Theia "
-                           "ne fait que lire) : un nouveau scan le réindexerait.", "trash", "Médias",
+                           "Supprime le média de Theia. « L'asset et ses fichiers » supprime aussi l'original de son "
+                           "stockage SMB/NFS (stockage en écriture requis) ; « l'asset seulement » le laisse sur le "
+                           "partage (un nouveau scan le réindexerait).", "trash", "Médias",
                            (Param("mode", "choice", "Supprimer", default="asset", choices=DELETE_MODES),)),
                      _validate_delete, _run_delete),
     "wait": (Brick("wait", "action", "Attendre", "Met le job en pause un certain temps avant la brique suivante.", "clock",
@@ -1044,3 +1075,9 @@ def run_action(brick: str, ctx: StepContext) -> dict:
     if brick not in ACTIONS:
         raise BrickError(f"brique inconnue : {brick}")
     return ACTIONS[brick][2](ctx) or {}
+
+
+# Briques « Traitements » (transcodage, contrôle qualité, copies, dépôt) : mam.workflows.media_bricks.
+from mam.workflows.media_bricks import MEDIA_ACTIONS  # noqa: E402
+
+ACTIONS.update(MEDIA_ACTIONS)

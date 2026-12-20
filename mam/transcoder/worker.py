@@ -790,6 +790,7 @@ def main() -> None:
     else:
         transcoder, slots, threads = _local_mode(s, queue, profile)
     _start_senders(s, queue, slots)
+    _start_workflow_media(s, transcoder, slots)
     # Proxys en direct : seulement là où l'enregistrement en cours est lisible (nœud de l'ingest) ; ailleurs, la file
     # « derive-live » n'est jamais lue (sinon un job prendrait un enregistrement absent de ce nœud).
     run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots,
@@ -827,6 +828,18 @@ def _start_senders(s, queue, slots) -> None:
                         qc_fps=s.pad_qc_fps, timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds,
                         pivot_threads=s.ffmpeg_threads, pivot_max_bytes=s.pivot_max_bytes, opencl=gpu, qc_threads=threads)
         threading.Thread(target=sender.run_forever, args=(stop,), name=f"send-{i}", daemon=True).start()
+
+
+def _start_workflow_media(s, transcoder, slots) -> None:
+    """Travaux média des workflows (mam.workflows.media) : mêmes FFmpeg (conteneurs dédiés ou local), dossier de travail,
+    détection NVENC et limite globale que les dérivés ; écriture sur les stockages SMB/NFS montés (dépôt, purge)."""
+    from mam.workflows.media import MediaRunner
+    stop = threading.Event()
+    for i in range(s.workflow_media_concurrency):
+        runner = MediaRunner(get_session, get_storage(), s.storage_mount_root, ffmpeg=transcoder.ffmpeg,
+                             workspace=transcoder.workspace, slots=slots, nvenc=transcoder.nvenc, threads=s.ffmpeg_threads,
+                             timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds)
+        threading.Thread(target=runner.run_forever, args=(stop,), name=f"workflow-media-{i}", daemon=True).start()
 
 
 def qc_threads(container_cpus, default: int) -> int:

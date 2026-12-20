@@ -18,7 +18,7 @@ const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['runnin
   ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
 
 /** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
-export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [] } = {}) {
+export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [] } = {}) {
   if (!brick) return '';
   const p = params || {};
   const fieldLabel = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
@@ -53,6 +53,33 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       const name = storages.find((s) => s.id === p.storage_id)?.name || 'stockage de playout';
       return `${name}${p.storage_subdir ? ` / ${p.storage_subdir}` : ''}${p.overwrite ? ' (remplace)' : ''}`;
     }
+    case 'media.transcode': {
+      const parts = [choice('container', p.container || 'mp4')];
+      if (p.video_codec && p.video_codec !== 'none') parts.push(choice('video_codec', p.video_codec).split(' (')[0]);
+      if (p.resolution && p.resolution !== 'keep') parts.push(choice('resolution', p.resolution).split(' (')[0]);
+      if (p.loudness && p.loudness !== 'none') parts.push(choice('loudness', p.loudness).split(' (')[0]);
+      return parts.join(' · ');
+    }
+    case 'media.qc': {
+      const checks = [];
+      if (p.video_codec && p.video_codec !== 'any') checks.push(choice('video_codec', p.video_codec));
+      if (p.resolution && p.resolution !== 'any') checks.push(choice('resolution', p.resolution));
+      if (p.loudness) checks.push(`sonie ${p.loudness_target ?? -23} LUFS`);
+      if (p.max_black) checks.push('noirs');
+      if (p.max_freeze) checks.push('figés');
+      if (p.max_silence) checks.push('silences');
+      return checks.join(', ') || 'structure et pistes';
+    }
+    case 'asset.create': case 'asset.copy': case 'asset.link': {
+      const where = p.target === 'fixed' ? (p.folder_id ? folderLabel(p.folder_id) : 'dossier à choisir') : 'dossier du média';
+      const src = brick.key === 'asset.create' ? `${choice('source', p.source || 'last')} → ` : '';
+      return `${src}${where}${p.switch ? ' · continue dessus' : ''}`;
+    }
+    case 'media.deposit': {
+      if (!p.storage_id) return 'stockage à choisir';
+      const name = depositStorages.find((s) => s.id === p.storage_id)?.name || 'stockage';
+      return `${choice('source', p.source || 'last')} → ${name}${p.subdir ? ` / ${p.subdir}` : ''}`;
+    }
     case 'wait': return p.seconds ? durationLabel(p.seconds) : '';
     case 'log': return p.message || '';
     case 'end': return (brick.params.find((x) => x.key === 'outcome')?.choices || {})[p.outcome || 'success'] || '';
@@ -82,6 +109,21 @@ export function errorsByPlace(detail) {
 }
 
 /** Texte « où en est le job » d'une exécution. */
+/** Rapport du contrôle qualité : une ligne par contrôle (valeur mesurée, attendu). */
+export function qcReport(report) {
+  const value = (v) => (Array.isArray(v) ? v.map((seg) => (Array.isArray(seg) ? `${seg[0]}–${seg[1]} s` : seg)).join(', ') || 'aucun' : v ?? '—');
+  return h('ul', { class: 'wf-qc' }, report.checks.map((c) => h('li', { class: c.ok ? 'wf-qc-ok' : 'wf-qc-fail' },
+    h('span', { class: 'wf-qc-mark', 'aria-hidden': 'true' }, c.ok ? '✓' : '✗'), h('span', { class: 'visually-hidden' }, c.ok ? 'conforme : ' : 'non conforme : '),
+    `${c.label} : ${value(c.value)}`, h('span', { class: 'muted' }, ` (attendu : ${c.expected})`))));
+}
+
+/** Paramètre affiché seulement si un autre a l'une des valeurs prévues (`when` : [clé, [valeurs]]). */
+export function paramVisible(param, params) {
+  if (!param.when) return true;
+  const [key, values] = param.when;
+  return values.map(String).includes(String(params?.[key]));
+}
+
 export function progressLabel(run) {
   if (run.steps_left > 0) return `${run.steps_left} étape${run.steps_left > 1 ? 's' : ''} avant la fin`;
   return run.status === 'succeeded' ? 'terminé' : `${run.steps_done} faite${run.steps_done > 1 ? 's' : ''}`;
@@ -93,7 +135,7 @@ export async function render({ api, state, params, main, signal }) {
   const approve = hasCap(state.me, 'workflows.approve');
   let catalog;
   let fieldDefs = [];
-  let options = { storages: [], saved_searches: [], naming: [] };
+  let options = { storages: [], saved_searches: [], naming: [], deposit_storages: [] };
   let workflows = [];
   try {
     [catalog, fieldDefs, options, workflows] = await Promise.all([
@@ -112,7 +154,7 @@ export async function render({ api, state, params, main, signal }) {
   const sortedFolders = () => [...state.folders].map((f) => ({ id: f.id, label: folderLabel(f.id) }))
     .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
   const { storages } = options;
-  const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming };
+  const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming, depositStorages: options.deposit_storages || [] };
   const summary = (n) => brickSummary(bricks[n.brick], n.params, ctxSummary);
 
   let selectedId = params.id && workflows.some((w) => w.id === params.id) ? params.id : workflows[0]?.id || null;
@@ -248,6 +290,13 @@ export async function render({ api, state, params, main, signal }) {
           options.saved_searches.map((x) => h('option', { value: x.id, selected: x.id === value }, `${x.name}${x.shared ? ' (partagée)' : ''}`)));
         return sel;
       }
+      case 'deposit_storage': {
+        const list = options.deposit_storages || [];
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, list.length ? '— Choisir un stockage —' : 'Aucun stockage en écriture autorisé'),
+          list.map((s) => h('option', { value: s.id, selected: s.id === value }, `${s.name}${s.playout ? ' (playout)' : ''}`)));
+        return sel;
+      }
       case 'naming': {
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
           h('option', { value: '' }, options.naming.length ? '— Choisir une convention —' : 'Aucune convention (Paramètres → Conventions de nommage)'),
@@ -291,12 +340,15 @@ export async function render({ api, state, params, main, signal }) {
     const b = bricks[n.brick];
     const errs = nodeErrors(n);
     const graph = canvas.graph;
-    const fieldsFor = (b?.params || []).filter((p) => !(n.brick === 'folder.move' && p.key === 'folder_id' && n.params.source !== 'fixed')).map((p) => {
+    for (const p of b?.params || []) if (n.params[p.key] === undefined && p.default !== undefined) n.params[p.key] = p.default;
+    const controllers = new Set((b?.params || []).filter((p) => p.when).map((p) => p.when[0]));
+    const fieldsFor = (b?.params || []).filter((p) => !(n.brick === 'folder.move' && p.key === 'folder_id' && n.params.source !== 'fixed'))
+      .filter((p) => paramVisible(p, n.params)).map((p) => {
       const id = `wf-p-${n.id}-${p.key}`;
-      if (n.params[p.key] === undefined && p.default !== undefined) n.params[p.key] = p.default;
       const control = paramControl(p, n.params[p.key], id, (v) => {
         n.params[p.key] = v; dirty = true; canvas.redraw();
-        if (n.brick === 'folder.move' && p.key === 'source') drawInspector();          // « dossier choisi » : son champ
+        // « dossier choisi », options d'un codec… : champs affichés selon ce choix
+        if ((n.brick === 'folder.move' && p.key === 'source') || controllers.has(p.key)) drawInspector();
       });
       const err = errs[p.key] ? h('p', { class: 'field-error' }, errs[p.key]) : null;
       if (err) control.setAttribute('aria-invalid', 'true');
@@ -482,7 +534,10 @@ export async function render({ api, state, params, main, signal }) {
       s.output.comment ? ` : « ${s.output.comment} »` : '') : null,
     s.attempts > 1 ? h('span', { class: 'muted' }, ` · ${s.attempts} essais`) : null,
     s.next_attempt_at && ['ready', 'on_hold'].includes(s.status) ? h('span', { class: 'muted' }, ` · reprise ${formatRelative(s.next_attempt_at)}`) : null,
+    s.status === 'running' && s.output?.media_job ? h('span', { class: 'muted' },
+      ` · ${s.output.detail || 'en cours'}${s.output.progress != null ? ` (${s.output.progress} %)` : ''}`) : null,
     s.output?.message ? h('span', { class: 'muted' }, ` · « ${s.output.message} »`) : null,
+    s.output?.report?.checks ? qcReport(s.output.report) : null,
     s.error ? h('p', { class: s.status === 'cancelled' ? 'muted' : 'form-msg form-msg-error' }, s.error) : null)));
 
   const runAction = async (fn, run, button, done) => {

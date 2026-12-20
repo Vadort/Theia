@@ -1,0 +1,483 @@
+"""Briques « Traitements » des workflows (lot 3) : transcodage, contrôle qualité, création d'asset, copie physique,
+copie virtuelle, dépôt sur un stockage. Le travail lourd est confié au service transcoder du nœud media
+(`workflow_media_jobs`, mam.workflows.media) : l'étape reste « en action » jusqu'à la fin du travail, puis reprend.
+
+Fichier courant : un transcodage produit un fichier de travail (stockage objet, « workflow/<run>/… », nettoyé après
+WORKFLOW_FILES_DAYS jours). Les briques suivantes peuvent le prendre comme source (« le dernier fichier produit »).
+"""
+import os
+import re
+import unicodedata
+import uuid
+from datetime import timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from mam.auth import Principal
+from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder, Storage, WorkflowMediaJob, WorkflowStep
+from mam.permissions import Right, effective_rights
+from mam.workflows import media
+from mam.workflows.bricks import (TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext, _check_right,
+                                  _folder, _require_asset, _text_param, log, render_template)
+
+MEDIA_RECHECK_SECONDS = 5
+FOLDER_TARGETS = {"media": "Le dossier du média", "fixed": "Un dossier choisi"}
+CONFLICTS = {"fail": "Échec (ne rien écraser)", "rename": "Renommer (« nom (2) »)", "overwrite": "Remplacer"}
+SOURCES_FILE = media.SOURCES
+NAME_BAD = re.compile(r"[^\w .,()+@&'-]+")
+
+
+# --- Outils communs -------------------------------------------------------------------------------------------------
+
+def await_job(ctx: StepContext, kind: str, params: dict, extra: dict | None = None) -> WorkflowMediaJob:
+    """Crée le travail média à la première exécution de l'étape, puis attend sa fin (étape « en action »). Renvoie le
+    travail terminé ; échec du travail → échec de l'étape avec sa raison."""
+    out = dict(ctx.output or {})
+    job_id = out.get("media_job")
+    if job_id:
+        job = ctx.db.get(WorkflowMediaJob, uuid.UUID(job_id))
+        if job is None:
+            raise BrickError("travail média introuvable (supprimé)")
+        if job.status == "done":
+            return job
+        if job.status in ("failed", "cancelled"):
+            raise BrickError(job.error or "travail média annulé")
+        out.update(progress=job.progress, detail=job.detail)
+        raise Postpone(ctx.now + timedelta(seconds=MEDIA_RECHECK_SECONDS), out, status="running")
+    job = WorkflowMediaJob(kind=kind, params=params, status="pending", detail="en attente du service transcoder",
+                           run_id=uuid.UUID(ctx.run_id) if ctx.run_id else None,
+                           step_id=uuid.UUID(ctx.step_id) if ctx.step_id else None,
+                           asset_id=ctx.asset.id if ctx.asset is not None else None)
+    ctx.db.add(job)
+    ctx.db.flush()
+    raise Postpone(ctx.now + timedelta(seconds=MEDIA_RECHECK_SECONDS),
+                   {**(extra or {}), "media_job": str(job.id), "progress": 0, "detail": job.detail}, status="running")
+
+
+def source_file(ctx: StepContext, source: str) -> dict:
+    """Fichier source d'un traitement : {key, size, name, ext, mime, duration, label}."""
+    asset = _require_asset(ctx)
+    if source == "original":
+        ext = os.path.splitext(asset.filename or "")[1].lstrip(".").lower()
+        return {"key": asset.storage_key, "size": asset.size_bytes, "name": asset.filename, "ext": ext,
+                "mime": asset.mime_type, "duration": asset.duration_seconds, "label": "original"}
+    if source == "proxy":
+        proxy = ctx.db.scalar(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.kind == DerivativeKind.PROXY,
+                                                       Derivative.status == DerivativeStatus.READY))
+        if proxy is None:
+            raise BrickError("ce média n'a pas de proxy prêt", permanent=False)
+        stem = os.path.splitext(asset.filename or asset.title)[0]
+        return {"key": proxy.storage_key, "size": proxy.size_bytes, "name": f"{stem}_proxy.mp4", "ext": "mp4",
+                "mime": "video/mp4", "duration": asset.duration_seconds, "label": "proxy"}
+    steps = ctx.db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == uuid.UUID(ctx.run_id),
+                                                      WorkflowStep.status == "succeeded")
+                           .order_by(WorkflowStep.finished_at.desc(), WorkflowStep.position.desc()))
+    for step in steps:
+        f = (step.output or {}).get("file")
+        if isinstance(f, dict) and f.get("key"):
+            return f
+    raise BrickError("aucun fichier produit avant cette brique : placez un « Transcoder » avant, ou choisissez l'original")
+
+
+def safe_name(text: str, ext: str | None) -> str:
+    base = unicodedata.normalize("NFC", text or "").strip()
+    base = NAME_BAD.sub("_", base).strip(" ._") or "media"
+    base = base[:180]
+    return f"{base}.{ext}" if ext else base
+
+
+def _target_folder(db: Session, principal: Principal, params: dict, errors: dict, right: Right) -> dict:
+    out = {"target": params.get("target") or "media", "folder_id": None}
+    if out["target"] not in FOLDER_TARGETS:
+        errors["target"] = "choix inconnu"
+    if out["target"] == "fixed":
+        try:
+            folder = _folder(db, principal, params.get("folder_id"))
+            if right not in effective_rights(db, principal, folder):
+                errors["folder_id"] = "droit « dépôt » requis sur ce dossier"
+            out["folder_id"] = str(folder.id)
+        except ValueError as exc:
+            errors["folder_id"] = str(exc)
+    return out
+
+
+def _resolve_target(ctx: StepContext, asset: Asset) -> Folder:
+    if ctx.params.get("target") == "fixed":
+        folder = ctx.db.get(Folder, uuid.UUID(ctx.params["folder_id"]))
+        if folder is None:
+            raise BrickError("dossier de destination supprimé")
+    else:
+        folder = ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None
+        if folder is None:
+            raise BrickError("le média n'est dans aucun dossier")
+    _check_right(ctx, folder, Right.UPLOAD, f"le dossier « {folder.name} »")
+    return folder
+
+
+def _copy_fields(src: Asset, keep: bool) -> dict | None:
+    if not keep or not src.fields:
+        return None
+    fields = dict(src.fields)
+    return fields
+
+
+def _new_asset_params(params: dict, db: Session, principal: Principal, errors: dict) -> dict:
+    out = _target_folder(db, principal, params, errors, Right.UPLOAD)
+    out["title"] = _text_param(params, "title", False, 255) or "{asset.title}"
+    out["copy_fields"] = bool(params.get("copy_fields", True))
+    out["switch"] = bool(params.get("switch", False))
+    return out
+
+
+def _finish_new(ctx: StepContext, new: Asset, folder: Folder, label: str) -> dict:
+    out = {"created": True, "asset_code": new.code, "new_asset_id": str(new.id), "title": new.title,
+           "folder_id": str(folder.id), "folder": folder.name, "message": f"{label} : {new.title}"}
+    if ctx.params.get("switch"):
+        out["_asset"] = str(new.id)
+    return out
+
+
+# --- Transcoder -----------------------------------------------------------------------------------------------------
+
+def _validate_transcode(db: Session, principal: Principal, params: dict) -> dict:
+    try:
+        opts = media.clean_transcode(params)
+    except media.OptionError as exc:
+        raise BrickInvalid(exc.errors) from None
+    opts["filename"] = _text_param(params, "filename", False, 200)
+    return opts
+
+
+def _run_transcode(ctx: StepContext) -> dict:
+    asset = _require_asset(ctx)
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    if (ctx.output or {}).get("media_job") is None:
+        src = source_file(ctx, ctx.params.get("source", "original"))
+        ext, _ = media.output_ext(media.clean_transcode(ctx.params))
+        stem = render_template(ctx.params.get("filename") or "", ctx) or os.path.splitext(asset.filename or asset.title)[0]
+        key = f"{media.WORK_PREFIX}{ctx.run_id}/{uuid.uuid4().hex}.{ext}"
+        params = {"source_key": src["key"], "duration": src.get("duration"), "output_key": key,
+                  "filename": safe_name(stem, ext), "options": {k: v for k, v in ctx.params.items() if k != "filename"}}
+        await_job(ctx, "transcode", params, {"source": src.get("label")})
+    job = await_job(ctx, "transcode", {})
+    result = job.result or {}
+    f = result.get("file") or {}
+    return {"file": f, "encoder": result.get("encoder"),
+            "message": f"{f.get('label', '')} {f.get('size', 0) / 1024 ** 2:.1f} Mo".strip()}
+
+
+# --- Contrôle qualité -----------------------------------------------------------------------------------------------
+
+def _validate_qc(db: Session, principal: Principal, params: dict) -> dict:
+    try:
+        return media.clean_qc(params)
+    except media.OptionError as exc:
+        raise BrickInvalid(exc.errors) from None
+
+
+def _run_qc(ctx: StepContext) -> dict:
+    asset = _require_asset(ctx)
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    if (ctx.output or {}).get("media_job") is None:
+        src = source_file(ctx, ctx.params.get("source", "original"))
+        await_job(ctx, "qc", {"source_key": src["key"], "options": dict(ctx.params)}, {"source": src.get("label")})
+    job = await_job(ctx, "qc", {})
+    report = job.result or {}
+    passed = bool(report.get("passed"))
+    return {"_port": "pass" if passed else "fail", "report": report,
+            "message": "conforme" if passed else "non conforme : " + ", ".join(report.get("failed") or [])}
+
+
+# --- Créer un asset (depuis un fichier) ------------------------------------------------------------------------------
+
+def _validate_create(db: Session, principal: Principal, params: dict) -> dict:
+    errors: dict = {}
+    source = params.get("source") or "last"
+    if source not in SOURCES_FILE:
+        errors["source"] = "choix inconnu"
+    out = {"source": source, **_new_asset_params(params, db, principal, errors)}
+    if errors:
+        raise BrickInvalid(errors)
+    return out
+
+
+def _run_create(ctx: StepContext) -> dict:
+    asset = _require_asset(ctx)
+    folder = _resolve_target(ctx, asset)
+    out = dict(ctx.output or {})
+    if out.get("media_job") is None:
+        src = source_file(ctx, ctx.params.get("source", "last"))
+        new_id = uuid.uuid4()
+        params = {"pairs": [{"src": src["key"], "dst": f"originals/{new_id}", "mime": src.get("mime")}]}
+        await_job(ctx, "copy", params, {"new_id": str(new_id), "src": src})
+    await_job(ctx, "copy", {})
+    src, new_id = out["src"], uuid.UUID(out["new_id"])
+    title = " ".join(render_template(ctx.params.get("title") or "{asset.title}", ctx).split())[:255] or asset.title
+    name = src.get("name") if src.get("label") == "original" else safe_name(title, src.get("ext"))
+    new = Asset(id=new_id, title=title, filename=(name or title)[:255], mime_type=src.get("mime") or "application/octet-stream",
+                size_bytes=int(src.get("size") or 0), storage_key=f"originals/{new_id}", folder_id=folder.id,
+                fields=_copy_fields(asset, ctx.params.get("copy_fields", True)))
+    ctx.db.add(new)
+    ctx.db.flush()
+    _enqueue_index(ctx, str(new.id))
+    return _finish_new(ctx, new, folder, "asset créé")
+
+
+def _enqueue_index(ctx: StepContext, asset_id: str) -> None:
+    def enqueue() -> None:
+        from mam.queue import get_queue
+        try:
+            get_queue().enqueue("index", "index", asset_id)
+        except Exception:                            # asset « pending » : le rattrapage le remettra en file
+            log.warning("asset créé par un workflow : indexation non mise en file, reprise par le rattrapage",
+                        extra={"event": "workflow_enqueue_failed", "asset_id": asset_id})
+    ctx.after_commit.append(enqueue)
+
+
+# --- Copie physique et copie virtuelle ------------------------------------------------------------------------------
+
+def _validate_copy(db: Session, principal: Principal, params: dict) -> dict:
+    errors: dict = {}
+    out = _new_asset_params(params, db, principal, errors)
+    if errors:
+        raise BrickInvalid(errors)
+    return out
+
+
+def _ready_derivatives(db: Session, asset: Asset) -> list[Derivative]:
+    return list(db.scalars(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.status == DerivativeStatus.READY,
+                                                    Derivative.uses_original.is_(False))))
+
+
+def _copy_like(ctx: StepContext, physical: bool) -> dict:
+    asset = _require_asset(ctx)
+    if asset.status is not AssetStatus.INDEXED:
+        raise BrickError("l'indexation du média doit d'abord réussir", permanent=False)
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    folder = _resolve_target(ctx, asset)
+    out = dict(ctx.output or {})
+    if out.get("media_job") is None:
+        new_id = uuid.uuid4()
+        derivs = _ready_derivatives(ctx.db, asset)
+        pairs = [{"src": d.storage_key, "dst": f"derivatives/{new_id}/{os.path.basename(d.storage_key)}"} for d in derivs]
+        if physical:
+            pairs.insert(0, {"src": asset.storage_key, "dst": f"originals/{new_id}", "mime": asset.mime_type})
+        await_job(ctx, "copy", {"pairs": pairs}, {"new_id": str(new_id), "derivatives": [str(d.id) for d in derivs]})
+    await_job(ctx, "copy", {})
+    new_id = uuid.UUID(out["new_id"])
+    title = " ".join(render_template(ctx.params.get("title") or "{asset.title}", ctx).split())[:255] or asset.title
+    new = Asset(id=new_id, title=title, filename=asset.filename, mime_type=asset.mime_type, size_bytes=asset.size_bytes,
+                storage_key=f"originals/{new_id}" if physical else asset.storage_key, folder_id=folder.id,
+                status=AssetStatus.INDEXED, duration_seconds=asset.duration_seconds,
+                media_metadata=dict(asset.media_metadata) if asset.media_metadata else None,
+                custom_metadata=list(asset.custom_metadata) if asset.custom_metadata and ctx.params.get("copy_fields", True) else None,
+                fields=_copy_fields(asset, ctx.params.get("copy_fields", True)))
+    ctx.db.add(new)
+    ctx.db.flush()
+    for did in out.get("derivatives") or []:
+        d = ctx.db.get(Derivative, uuid.UUID(did))
+        if d is None:
+            continue
+        ctx.db.add(Derivative(asset_id=new.id, kind=d.kind, status=DerivativeStatus.READY, format=d.format,
+                              storage_key=f"derivatives/{new_id}/{os.path.basename(d.storage_key)}", width=d.width,
+                              height=d.height, size_bytes=d.size_bytes, attempts=0, progress=100, profile=d.profile,
+                              decision=d.decision, encoder=d.encoder))
+    ctx.db.flush()
+    return _finish_new(ctx, new, folder, "copie physique" if physical else "copie virtuelle")
+
+
+def _run_copy(ctx: StepContext) -> dict:
+    return _copy_like(ctx, True)
+
+
+def _run_link(ctx: StepContext) -> dict:
+    return _copy_like(ctx, False)
+
+
+# --- Déposer sur un stockage ----------------------------------------------------------------------------------------
+
+def deposit_targets(db: Session, principal: Principal) -> list[Storage]:
+    """Stockages SMB/NFS où le propriétaire peut déposer un fichier : activés, en écriture, et soit avec le droit de
+    dépôt sur leur dossier, soit (stockages de playout) autorisés pour lui au titre de « Send to »."""
+    from mam.api.deps import has_capability
+    from mam.api.send_routes import allowed_send_storages
+    send = allowed_send_storages(db, principal) if has_capability(db, principal, "assets.send") else set()
+    out = []
+    for s in db.scalars(select(Storage).where(Storage.enabled.is_(True), Storage.read_only.is_(False)).order_by(Storage.name)):
+        folder = db.get(Folder, s.folder_id)
+        rights = effective_rights(db, principal, folder) if folder else frozenset()
+        if s.id in send or (not s.is_playout and Right.UPLOAD in rights):
+            out.append(s)
+    return out
+
+
+def _validate_deposit(db: Session, principal: Principal, params: dict) -> dict:
+    from mam.storages.spec import SpecError, validate_subdir
+    errors: dict = {}
+    source = params.get("source") or "last"
+    if source not in SOURCES_FILE:
+        errors["source"] = "choix inconnu"
+    if str(params.get("storage_id") or "") not in {str(s.id) for s in deposit_targets(db, principal)}:
+        errors["storage_id"] = "choisissez un stockage en écriture autorisé"
+    try:
+        subdir = _text_param(params, "subdir", False, 200) or None
+        if subdir and "{" not in subdir:                 # avec variables : vérifié à l'exécution
+            subdir = validate_subdir(subdir, "subdir")
+    except SpecError as exc:
+        errors["subdir"] = str(exc)
+        subdir = None
+    except BrickInvalid as exc:
+        errors.update(exc.errors)
+        subdir = None
+    conflict = params.get("conflict") or "fail"
+    if conflict not in CONFLICTS:
+        errors["conflict"] = "choix inconnu"
+    try:
+        filename = _text_param(params, "filename", False, 200)
+    except BrickInvalid as exc:
+        errors.update(exc.errors)
+        filename = ""
+    if errors:
+        raise BrickInvalid(errors)
+    return {"source": source, "storage_id": str(params["storage_id"]), "subdir": subdir, "filename": filename,
+            "conflict": conflict}
+
+
+def _run_deposit(ctx: StepContext) -> dict:
+    asset = _require_asset(ctx)
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    if (ctx.output or {}).get("media_job") is None:
+        if ctx.params["storage_id"] not in {str(s.id) for s in deposit_targets(ctx.db, ctx.principal)}:
+            raise BrickError("le propriétaire du workflow ne peut plus déposer sur ce stockage (droits, stockage désactivé "
+                             "ou en lecture seule)")
+        src = source_file(ctx, ctx.params.get("source", "last"))
+        rendered = render_template(ctx.params.get("filename") or "", ctx)
+        if rendered:
+            name = safe_name(rendered, src.get("ext"))
+        else:
+            name = safe_name(os.path.splitext(src.get("name") or asset.title)[0], src.get("ext"))
+        subdir = render_template(ctx.params.get("subdir") or "", ctx) or None
+        if subdir:
+            from mam.storages.spec import SpecError, validate_subdir
+            try:
+                subdir = validate_subdir(subdir, "subdir")
+            except SpecError as exc:
+                raise BrickError(f"sous-dossier invalide : {exc}") from None
+        await_job(ctx, "deposit", {"source_key": src["key"], "size": src.get("size"), "storage_id": ctx.params["storage_id"],
+                                   "subdir": subdir, "filename": name, "conflict": ctx.params.get("conflict", "fail")},
+                  {"source": src.get("label")})
+    job = await_job(ctx, "deposit", {})
+    r = job.result or {}
+    return {"deposited": True, "storage": r.get("storage"), "path": r.get("path"), "size": r.get("size"),
+            "message": f"{r.get('storage')} › {r.get('path')}"}
+
+
+# --- Catalogue ------------------------------------------------------------------------------------------------------
+
+V = ("video_codec",)
+_ENC = ("h264", "h265", "vp9", "av1", "mpeg2", "mjpeg")
+
+
+def _w(key: str, *values: str) -> tuple:
+    return (key, values)
+
+
+TRANSCODE_PARAMS = (
+    Param("source", "choice", "Source", default="original", choices=media.SOURCES),
+    Param("container", "choice", "Conteneur", default="mp4", choices={k: v[0] for k, v in media.CONTAINERS.items()}),
+    Param("video_codec", "choice", "Codec vidéo", default="h264", choices=media.VIDEO_CODECS),
+    Param("prores_profile", "choice", "Profil ProRes", default="hq", choices=media.PRORES_PROFILES, when=_w("video_codec", "prores")),
+    Param("dnxhr_profile", "choice", "Profil DNxHR", default="hq", choices=media.DNXHR_PROFILES, when=_w("video_codec", "dnxhr")),
+    Param("rate_control", "choice", "Réglage du débit", default="crf", choices=media.RATE_CONTROLS,
+          when=_w("video_codec", "h264", "h265", "vp9", "av1")),
+    Param("crf", "number", "Qualité (CRF : plus petit = meilleur)", default=20, min=0, max=63,
+          when=_w("video_codec", "h264", "h265", "vp9", "av1", "mjpeg")),
+    Param("video_bitrate", "number", "Débit vidéo (kbit/s)", default=8000, min=100, max=1000000,
+          when=_w("video_codec", "h264", "h265", "vp9", "av1", "mpeg2")),
+    Param("preset", "choice", "Préréglage d'encodage", default="medium", choices=media.X26X_PRESETS, when=_w("video_codec", "h264", "h265")),
+    Param("resolution", "choice", "Résolution", default="keep", choices=media.RESOLUTIONS, when=_w("video_codec", *_ENC, "prores", "dnxhr", "ffv1")),
+    Param("width", "number", "Largeur (px)", default=1920, min=16, max=8192, when=_w("resolution", "custom")),
+    Param("height", "number", "Hauteur (px)", default=1080, min=16, max=4320, when=_w("resolution", "custom")),
+    Param("scale_mode", "choice", "Mise à l'échelle", default="fit", choices=media.SCALE_MODES,
+          when=_w("resolution", *[k for k in media.RESOLUTIONS if k != "keep"])),
+    Param("fps", "choice", "Images par seconde", default="keep", choices=media.FRAME_RATES, when=_w("video_codec", *_ENC, "prores", "dnxhr", "ffv1")),
+    Param("pix_fmt", "choice", "Format de pixels", default="auto", choices=media.PIX_FMTS, when=_w("video_codec", "h264", "h265", "vp9", "av1", "mpeg2", "ffv1")),
+    Param("deinterlace", "bool", "Désentrelacer", default=False, when=_w("video_codec", *_ENC, "prores", "dnxhr", "ffv1", "xdcam")),
+    Param("gpu", "choice", "Encodage", default="auto", choices=media.GPU_MODES, when=_w("video_codec", "h264", "h265")),
+    Param("audio_codec", "choice", "Codec audio", default="aac", choices=media.AUDIO_CODECS),
+    Param("audio_bitrate", "number", "Débit audio (kbit/s)", default=192, min=32, max=1536,
+          when=_w("audio_codec", *sorted(media.AUDIO_BITRATE_CODECS))),
+    Param("sample_rate", "choice", "Fréquence", default="keep", choices=media.SAMPLE_RATES, when=_w("audio_codec", *[k for k in media.AUDIO_CODECS if k not in ("copy", "none")])),
+    Param("channels", "choice", "Canaux", default="keep", choices=media.CHANNELS, when=_w("audio_codec", *[k for k in media.AUDIO_CODECS if k not in ("copy", "none")])),
+    Param("audio_tracks", "choice", "Pistes son", default="all", choices=media.AUDIO_TRACKS, when=_w("audio_codec", *[k for k in media.AUDIO_CODECS if k != "none"])),
+    Param("loudness", "choice", "Normalisation de la sonie", default="none", choices=media.LOUDNESS, when=_w("audio_codec", *[k for k in media.AUDIO_CODECS if k not in ("copy", "none")])),
+    Param("trim_start", "number", "Début de l'extrait (s, 0 : début)", default=0, min=0, max=172800),
+    Param("trim_duration", "number", "Durée de l'extrait (s, 0 : jusqu'à la fin)", default=0, min=0, max=172800),
+    Param("filename", "template", "Nom du fichier produit (sans extension)", help=TEMPLATE_HELP + " Vide : nom de l'original."),
+)
+
+QC_PARAMS = (
+    Param("source", "choice", "Fichier contrôlé", default="original", choices=media.SOURCES),
+    Param("require_video", "bool", "Piste vidéo obligatoire", default=True),
+    Param("require_audio", "bool", "Piste son obligatoire", default=True),
+    Param("min_duration", "number", "Durée minimale (s, 0 : sans)", default=0, min=0, max=172800),
+    Param("max_duration", "number", "Durée maximale (s, 0 : sans)", default=0, min=0, max=172800),
+    Param("video_codec", "choice", "Codec vidéo attendu", default="any", choices=media.QC_CODECS),
+    Param("resolution", "choice", "Résolution attendue", default="any", choices=media.QC_RESOLUTIONS),
+    Param("fps", "choice", "Cadence attendue", default="any", choices=media.QC_FPS),
+    Param("loudness", "bool", "Contrôler la sonie (EBU R 128)", default=False),
+    Param("loudness_target", "number", "Sonie cible (LUFS)", default=-23, min=-40, max=-5, when=_w("loudness", "true")),
+    Param("loudness_tolerance", "number", "Tolérance (LU)", default=1, min=0, max=10, when=_w("loudness", "true")),
+    Param("true_peak_max", "number", "Crête vraie maximale (dBTP)", default=-1, min=-20, max=3, when=_w("loudness", "true")),
+    Param("max_black", "number", "Noir refusé à partir de (s, 0 : sans contrôle)", default=0, min=0, max=3600),
+    Param("max_freeze", "number", "Image figée refusée à partir de (s, 0 : sans)", default=0, min=0, max=3600),
+    Param("max_silence", "number", "Silence refusé à partir de (s, 0 : sans)", default=0, min=0, max=3600),
+    Param("silence_db", "number", "Seuil du silence (dB)", default=-60, min=-90, max=-20),
+)
+
+NEW_ASSET_PARAMS = (
+    Param("target", "choice", "Dossier de destination", default="media", choices=FOLDER_TARGETS),
+    Param("folder_id", "folder", "Dossier choisi", when=_w("target", "fixed")),
+    Param("title", "template", "Titre du nouvel asset", default="{asset.title}", help=TEMPLATE_HELP),
+    Param("copy_fields", "bool", "Recopier les métadonnées", default=True),
+    Param("switch", "bool", "Continuer le job sur le nouvel asset", default=False,
+          help="Les briques suivantes agissent alors sur le nouvel asset."),
+)
+
+MEDIA_ACTIONS = {
+    "media.transcode": (Brick("media.transcode", "action", "Transcoder",
+                              "Produit un fichier dans le format choisi (conteneur, codecs, taille, cadence, sonie, extrait), "
+                              "sur le nœud media (conteneur FFmpeg dédié, NVIDIA si disponible). Le fichier sert aux briques "
+                              "suivantes : Créer un asset, Déposer sur un stockage, Contrôle qualité.", "film", "Traitements",
+                              TRANSCODE_PARAMS),
+                        _validate_transcode, _run_transcode),
+    "media.qc": (Brick("media.qc", "action", "Contrôle qualité",
+                       "Vérifie le fichier : pistes, durée, codec, résolution, cadence, sonie EBU R 128, noirs, images "
+                       "figées, silences. Sortie « conforme » ou « non conforme », avec le rapport.", "check", "Traitements",
+                       QC_PARAMS, outputs=(("pass", "conforme"), ("fail", "non conforme"))),
+                 _validate_qc, _run_qc),
+    "asset.create": (Brick("asset.create", "action", "Créer un asset",
+                           "Crée un nouvel asset à partir d'un fichier (par défaut celui produit par « Transcoder ») ; il "
+                           "est indexé et reçoit vignette et proxy comme un dépôt.", "plus", "Traitements",
+                           (Param("source", "choice", "Fichier", default="last", choices=media.SOURCES), *NEW_ASSET_PARAMS)),
+                     _validate_create, _run_create),
+    "asset.copy": (Brick("asset.copy", "action", "Copie physique",
+                         "Crée une copie indépendante du média (nouveau fichier original et dérivés recopiés dans le "
+                         "stockage de Theia) dans un dossier.", "copy", "Traitements", NEW_ASSET_PARAMS),
+                   _validate_copy, _run_copy),
+    "asset.link": (Brick("asset.link", "action", "Copie virtuelle",
+                         "Crée un second asset qui partage le fichier original de la source (aucune copie du fichier) : "
+                         "métadonnées et dossier propres. Le fichier n'est supprimé qu'avec le dernier asset qui le désigne.",
+                         "link", "Traitements", NEW_ASSET_PARAMS),
+                   _validate_copy, _run_link),
+    "media.deposit": (Brick("media.deposit", "action", "Déposer sur un stockage",
+                            "Copie un fichier (original, proxy ou fichier produit) sur un stockage SMB/NFS en écriture, "
+                            "sous un nom choisi ; jamais de fichier partiel sous le nom final.", "upload", "Traitements",
+                            (Param("source", "choice", "Fichier", default="last", choices=media.SOURCES),
+                             Param("storage_id", "deposit_storage", "Stockage", required=True),
+                             Param("subdir", "template", "Sous-dossier", help="Vide : racine du stockage. " + TEMPLATE_HELP),
+                             Param("filename", "template", "Nom du fichier (sans extension)", help="Vide : nom du fichier source. " + TEMPLATE_HELP),
+                             Param("conflict", "choice", "Si le fichier existe", default="fail", choices=CONFLICTS))),
+                      _validate_deposit, _run_deposit),
+}

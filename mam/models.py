@@ -42,7 +42,9 @@ class Asset(Base):
     filename: Mapped[str] = mapped_column(String(255), index=True)
     mime_type: Mapped[str] = mapped_column(String(127), index=True)
     size_bytes: Mapped[int] = mapped_column(BigInteger)
-    storage_key: Mapped[str] = mapped_column(String(512), unique=True)
+    # Pas unique : une copie virtuelle (workflow « Copie virtuelle ») partage le fichier original de sa source. Un
+    # fichier n'est supprimé que si plus aucun asset, version ni dérivé ne le désigne (mam.storage_refs).
+    storage_key: Mapped[str] = mapped_column(String(512), index=True)
     # Dossier de rattachement. Toujours renseigné par l'API ; NULL = visible des seuls administrateurs.
     folder_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("folders.id", ondelete="RESTRICT"), index=True)
     status: Mapped[AssetStatus] = mapped_column(
@@ -946,6 +948,37 @@ class WorkflowRun(Base):
     status: Mapped[str] = mapped_column(String(16), default="pending")   # pending|running|succeeded|failed|cancelled
     current_step: Mapped[int] = mapped_column(Integer, default=0)      # étapes terminées
     error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WorkflowMediaJob(Base):
+    """Travail média confié par une étape de workflow au service transcoder (nœud media) : transcodage, contrôle
+    qualité, copie de fichier, dépôt sur un stockage SMB/NFS, purge d'un fichier sur un stockage. Le service workflow
+    ne lit ni n'écrit jamais de fichier lourd : l'étape attend (« en action ») que le travail soit terminé.
+    File en base (comme les envois Send to) : réclamé par mise à jour conditionnelle, repris si le service s'arrête.
+
+    status : pending | processing | done | failed | cancelled."""
+
+    __tablename__ = "workflow_media_jobs"
+    __table_args__ = (Index("ix_workflow_media_jobs_status", "status", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True)
+    step_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_steps.id", ondelete="SET NULL"))
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(16))                 # transcode | qc | copy | deposit | purge
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    progress: Mapped[int | None] = mapped_column(Integer)
+    detail: Mapped[str | None] = mapped_column(Text)
+    result: Mapped[dict | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Fichier de travail produit (clé « workflow/… » du stockage objet) supprimé : nettoyage après WORKFLOW_FILES_DAYS.
+    cleaned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
