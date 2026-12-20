@@ -235,7 +235,9 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
     if o["op"] == "rewrap":
         maps = ["-map", "0:v?", "-map", "0:a?"] + (["-map", "0:s?"] if o["subtitles"] else [])
         tc = probe_tc(info)
-        return ["-i", src, *maps, "-c", "copy", "-map_metadata", "0", *(["-timecode", tc] if tc else []), *th,
+        # MXF : son PCM 48 kHz seulement (norme SMPTE) → son converti en PCM 24 bits, image toujours copiée telle quelle.
+        codecs = ["-c", "copy"] + (["-c:a", "pcm_s24le", "-ar", "48000"] if container == "mxf" else [])
+        return ["-i", src, *maps, *codecs, "-map_metadata", "0", *(["-timecode", tc] if tc else []), *th,
                 *_mux(container), dst]
     if o["op"] == "timecode":
         return ["-i", src, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-map_metadata", "0",
@@ -294,7 +296,8 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
         w, h = SLATE_SIZES[o["size"]]
         rate = FPS_EXPR.get(o["fps"], o["fps"])
         card = (f"color=c=0x101418:s={w}x{h}:r={rate}," +
-                _drawtext(extra["lines_file"], "center", 4, 0, False) + ":line_spacing=h*1.2/100")
+                _drawtext(extra["lines_file"], "center", 4, 0, False) + f":line_spacing={max(1, round(h * 0.012))}")
+        # line_spacing : entier en pixels (pas d'expression, contrairement à fontsize)
         if o["mode"] == "image":
             return ["-f", "lavfi", "-i", card, "-frames:v", "1", "-update", "1", *th, "-f", "image2", dst]
         parts, inputs, n = [], [], 0
@@ -323,8 +326,14 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
             count += 1
         graph.append(f"{segs}concat=n={count}:v=1:a=1[cv][ca]")
         graph.append(f"[cv]{','.join(tail) if tail else 'null'}[vout]")
-        return [*inputs, "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[ca]", *vcodec,
-                *(_audio_args(enc) if enc["audio_codec"] != "none" else ["-an"]), *th,
+        # Son issu du graphe : un filtre -af (normalisation de sonie du profil) y est interdit → déplacé dans le graphe.
+        aargs = _audio_args(enc) if enc["audio_codec"] != "none" else ["-an"]
+        amap = "[ca]"
+        if "-af" in aargs:
+            i = aargs.index("-af")
+            graph.append(f"[ca]{aargs[i + 1]}[cn]")
+            aargs, amap = aargs[:i] + aargs[i + 2:], "[cn]"
+        return [*inputs, "-filter_complex", ";".join(graph), "-map", "[vout]", "-map", amap, *vcodec, *aargs, *th,
                 *_mux(container, enc["video_codec"]), dst]
     raise ValueError(f"traitement inconnu : {o['op']}")
 

@@ -454,3 +454,22 @@ def test_transcode_after_create_updates_created_asset(media_world):
         assert base.objects[new.storage_key][0].startswith(b"OUT:")              # fichier de l'asset = transcodage
         assert parent.filename == parent_meta and base.objects[parent.storage_key][0] == b"ORIGINAL"   # source intacte
     assert st["tr"].output["updated_asset"] == new.code and ("index", "index", str(new.id)) in queued
+
+
+def test_ffmpeg_args_slate_and_mxf_rewrap_are_valid():
+    """Régressions vues en production : line_spacing de drawtext n'accepte qu'un entier ; -af interdit sur un son issu
+    de -filter_complex (normalisation du profil web) ; MXF : son PCM 48 kHz seulement."""
+    from mam.workflows import media_ops as m
+    info = {"format": {"duration": "3"}, "streams": [{"codec_type": "video"}, {"codec_type": "audio"}]}
+    for mode in ("alone", "prepend"):
+        o = m.clean_op("slate", {"source": "original", "mode": mode, "output": "h264_web", "lines": "x", "size": "1080"})
+        args = m.op_args(o, "/w/src.mp4", "/w/out.mp4", "/w", info, {"lines_file": "/w/lines.txt"})
+        joined = " ".join(args)
+        assert "line_spacing=13" in joined and "line_spacing=h" not in joined
+        assert "-af" not in args and "loudnorm" in args[args.index("-filter_complex") + 1]
+        assert args[args.index("-map", args.index("[vout]")) + 1] == "[cn]"
+    o = m.clean_op("rewrap", {"source": "original", "container": "mxf"})
+    args = m.op_args(o, "/w/src.mp4", "/w/out.mxf", "/w", info, {})
+    assert args[args.index("-c:a") + 1] == "pcm_s24le" and "-c" in args and args[args.index("-c") + 1] == "copy"
+    o = m.clean_op("rewrap", {"source": "original", "container": "mov"})
+    assert "-c:a" not in m.op_args(o, "/w/src.mp4", "/w/out.mov", "/w", info, {})
