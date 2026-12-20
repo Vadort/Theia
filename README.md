@@ -10,7 +10,10 @@ et des traitements FFmpeg isolés.
 [![Licence Apache 2.0](https://img.shields.io/badge/licence-Apache%202.0-blue.svg)](LICENSE)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
+![Valkey 9](https://img.shields.io/badge/Valkey-9-6983FF?logo=valkey&logoColor=white)
+![Elasticsearch 8.15](https://img.shields.io/badge/Elasticsearch-8.15-005571?logo=elasticsearch&logoColor=white)
+![Traefik 3](https://img.shields.io/badge/Traefik-3-24A1C1?logo=traefikproxy&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose%20%7C%20Swarm-2496ED?logo=docker&logoColor=white)
 
 [Fonctionnalités](#fonctionnalités) · [Démarrage rapide](#démarrage-rapide) · [Architecture](#architecture) ·
@@ -27,13 +30,14 @@ et des traitements FFmpeg isolés.
 | **Médiathèque** | Import par l'interface ou l'API, liste ou mosaïque, aperçu sans quitter la liste, fiche média avec lecteur et timecode SMPTE, versions de l'original, métadonnées descriptives et personnalisées (clé/valeur). |
 | **ID des assets** | Chaque média reçoit un ID court unique de 6 caractères (`K8M3QZ`), affiché partout et recherchable, en entier ou en partie (`K8M`, `M3QZ`). |
 | **Recherche rapide** | Elasticsearch avec analyse française : début de mot, plusieurs mots, casse et accents indifférents, filtres, tri, pagination. Bascule automatique sur PostgreSQL si Elasticsearch est indisponible. |
-| **Dossiers et droits** | Explorateur avec glisser-déposer. Trois niveaux par dossier, **Interdit**, **Lecture seule** et **Modification**, hérités par les sous-dossiers avec exceptions. Contrôle côté API ; droits calculés une fois puis gardés en cache (Valkey), invalidés dès qu'un dossier, un droit, un groupe ou un compte change. |
+| **Dossiers et droits** | Explorateur avec glisser-déposer. Accès par dossier, **Interdit**, **Lecture seule**, **Dépôt**, **Modification** et **Gestion du dossier**, pour une personne ou un **groupe**, hérités par les sous-dossiers avec exceptions. Contrôle côté API ; droits calculés une fois puis gardés en cache (Valkey), invalidés dès qu'un dossier, un droit, un groupe ou un compte change. |
 | **Traitements** | Analyse ffprobe, vignettes JPEG, proxys **H.264/MP4** lisibles dans le navigateur (y compris pendant leur création), format pivot configurable (aucun par défaut, MXF recommandé), accélération **NVENC** si un GPU NVIDIA est utilisable. |
 | **Jobs isolés** | Chaque transcodage tourne dans un conteneur FFmpeg dédié, limité en CPU et mémoire, supprimé à la fin. **12 au plus** en même temps, limite appliquée de façon centrale. Relance d'un job en échec depuis la page Jobs ou la fiche. |
 | **Ingest** | Réception de flux **SRT**, sources **MXL** (bêta), stockages **SMB/NFS** indexés en place et surveillés comme des watch folders, sans doublon. |
 | **Send to** | Envoi vers le playout au format pivot, avec rapport de conformité. |
 | **Subclips** | Extraits virtuels IN/OUT d'une vidéo sur sa fiche ; un Send to du subclip livre le segment en fichier physique. |
-| **Sécurité** | Sessions révocables, tokens d'API à droits limités, annuaire **AD/LDAP**, audit des actions sensibles, médias servis uniquement par l'API après contrôle des droits. Aucun compte par défaut. |
+| **Sécurité** | **HTTPS** par Traefik en production Swarm (certificat fourni ou auto-signé), sessions révocables (12 h au plus, 1 h d'inactivité), tokens d'API à droits limités, annuaire **AD/LDAP**, audit des actions sensibles, médias servis uniquement par l'API après contrôle des droits. Aucun compte par défaut. |
+| **Performances** | Droits par dossier en cache (Valkey), arborescence avec ETag (réponse 304 sans relecture), réponses compressées en gzip. Testé à 70 utilisateurs simultanés dont 20 qui écrivent, 40 min sur un cluster de deux nœuds : 0,00 % d'erreur ([mesures](scripts/bench/RESULTS.md)). |
 | **Observabilité** | Logs JSON dans **Loki**, métriques **Prometheus**, traces **Jaeger**, tableaux de bord et alertes **Grafana** fournis. |
 
 ## Démarrage rapide
@@ -131,11 +135,11 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 
 | Couche | Technologies |
 |---|---|
-| Application | Python 3.12, FastAPI, SQLAlchemy 2, Alembic, interface web sans framework (modules JavaScript natifs) |
-| Données | PostgreSQL 18, Valkey 9 (compatible Redis), stockage S3 (MinIO), Elasticsearch 8 |
+| Application | Python 3.12 (image `python:3.12-slim`, Debian), FastAPI, SQLAlchemy 2, Alembic, interface web sans framework (modules JavaScript natifs) |
+| Données | PostgreSQL 18, Valkey 9 (compatible Redis, licence BSD), stockage S3 (MinIO), Elasticsearch 8.15 |
 | Médias | FFmpeg, ffprobe, GStreamer (MXL), NVENC facultatif |
-| Déploiement | Docker Compose (serveur unique), Docker Swarm (cluster) |
-| Observabilité | Grafana, Loki, Alloy, Prometheus, Alertmanager, Jaeger |
+| Déploiement | Docker Compose (serveur unique), Docker Swarm (cluster), Traefik 3.8 (HTTPS en production) |
+| Observabilité | Grafana 12, Loki 3.5, Alloy 1.10, Prometheus 3.7, Alertmanager 0.29, Jaeger 2 |
 
 ## Développement
 
