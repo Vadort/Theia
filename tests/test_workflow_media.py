@@ -452,3 +452,49 @@ class _NoDb:
 
     def __exit__(self, *a):
         return False
+
+
+# --- Profils et choix dépendants du transcodage ; EBU R 103 dans le contrôle qualité --------------------------------
+
+def test_transcode_profiles_are_valid_and_ui_fixture_matches_catalog():
+    import json
+    import pathlib
+    from mam.workflows import bricks
+    for key, (_, values) in media.PROFILES.items():
+        assert media.clean_transcode({**values, "profile": key})["profile"] == key
+    for c, codecs in media.VIDEO_BY_CONTAINER.items():          # chaque choix proposé est accepté par le serveur
+        for v in codecs:
+            for a in media.AUDIO_BY_CONTAINER[c]:
+                if (v, a) == ("none", "none") or (media.CONTAINERS[c][4] and v != "none"):
+                    continue
+                try:
+                    media.clean_transcode({"container": c, "video_codec": v, "audio_codec": a})
+                except media.OptionError as exc:
+                    assert set(exc.args[0]) <= {"video_codec", "audio_codec"}, (c, v, a, exc.args[0])
+    with pytest.raises(media.OptionError) as exc:
+        media.clean_transcode({"container": "webm", "video_codec": "vp9", "pix_fmt": "yuv422p10le", "audio_codec": "opus"})
+    assert "pix_fmt" in exc.value.args[0]
+    with pytest.raises(media.OptionError) as exc:
+        media.clean_transcode({"container": "mp3", "video_codec": "none", "audio_codec": "mp3", "channels": "6"})
+    assert "channels" in exc.value.args[0]
+    fixture = pathlib.Path(__file__).parent / "ui" / "fixtures" / "transcode-brick.json"
+    current = next(b for b in bricks.catalog() if b["key"] == "media.transcode")
+    assert json.loads(fixture.read_text()) == json.loads(json.dumps(current)), \
+        "brique modifiée : régénérer tests/ui/fixtures/transcode-brick.json"
+
+
+def test_qc_r103_levels(tmp_path):
+    opts = media.clean_qc({"gamut": True, "gamut_tolerance": 1, "gamut_sample": "sample"})
+    args = media.qc_args("/w/s", "/w", opts, True, False)
+    graph = args[args.index("-filter_complex") + 1]
+    assert "separatefields" in graph and "/w/gamut.txt" in graph and args[:2] == ["-skip_frame:v", "nokey"]
+    with_black = media.qc_args("/w/s", "/w", {**opts, "max_black": 2}, True, False)
+    assert "-skip_frame:v" not in with_black                     # les noirs ont besoin de toutes les images
+    (tmp_path / "gamut.txt").write_text("frame:0 pts:0 pts_time:0\nlavfi.signalstats.YAVG=20\n"
+                                        "frame:1 pts:1 pts_time:1\nlavfi.signalstats.YAVG=200\n")   # 0,5 % puis 4,9 %
+    probe = {"streams": H264, "format": {"duration": "2"}}
+    by = {c["key"]: c for c in media.evaluate_qc(probe, opts, str(tmp_path))["checks"]}
+    assert by["gamut"]["ok"] is False and "1 trame(s) hors tolérance sur 2" in by["gamut"]["value"]
+    loose = media.clean_qc({"gamut": True, "gamut_tolerance": 5})
+    assert {c["key"]: c for c in media.evaluate_qc(probe, loose, str(tmp_path))["checks"]}["gamut"]["ok"]
+    assert media.qc_args("/w/s", "/w", opts, False, True) is None   # pas de vidéo : rien à analyser

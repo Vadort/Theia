@@ -158,7 +158,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
       const box = div.querySelector('.wf-node-live');
       const c = live?.nodes?.[id];
       replace(box, ...(c ? Object.entries(LIVE_LABELS).filter(([k]) => c[k]).map(([k, label]) =>
-        h('span', { class: `wf-chip wf-chip-${k}` }, `${c[k]} ${label}`)) : []));
+        h('span', { class: `wf-chip wf-chip-${k}`, title: 'Choisir la brique pour voir ses médias' }, `${c[k]} ${label}`)) : []));
       div.classList.toggle('wf-node-busy', Boolean(c && (c.ready || c.running || c.on_hold)));
     }
   };

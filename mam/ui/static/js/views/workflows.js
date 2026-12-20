@@ -12,6 +12,8 @@ import { folderPath, hasCap } from '../perm.js';
 import { createCanvas } from '../workflow-canvas.js';
 
 const REFRESH_MS = 2500;
+const JOBS_KEY = 'theia.workflows.jobs';
+const LIVE_STATES = { ready: 'en attente', running: 'en action', on_hold: 'en pause', failed: 'en échec' };
 const RUN_FILTERS = [['', 'Tous'], ['running', 'En cours'], ['failed', 'En échec'], ['succeeded', 'Terminés'], ['cancelled', 'Annulés']];
 const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['running', 'En action : la brique travaille'],
   ['on_hold', 'En pause : attente d’un délai ou d’un événement'], ['failed', 'En échec : relance possible'],
@@ -54,6 +56,7 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       return `${name}${p.storage_subdir ? ` / ${p.storage_subdir}` : ''}${p.overwrite ? ' (remplace)' : ''}`;
     }
     case 'media.transcode': {
+      if (p.profile && p.profile !== 'custom') return choice('profile', p.profile);
       const parts = [choice('container', p.container || 'mp4')];
       if (p.video_codec && p.video_codec !== 'none') parts.push(choice('video_codec', p.video_codec).split(' (')[0]);
       if (p.resolution && p.resolution !== 'keep') parts.push(choice('resolution', p.resolution).split(' (')[0]);
@@ -64,7 +67,8 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       const checks = [];
       if (p.video_codec && p.video_codec !== 'any') checks.push(choice('video_codec', p.video_codec));
       if (p.resolution && p.resolution !== 'any') checks.push(choice('resolution', p.resolution));
-      if (p.loudness) checks.push(`sonie ${p.loudness_target ?? -23} LUFS`);
+      if (p.loudness) checks.push(`R 128 ${p.loudness_target ?? -23} LUFS`);
+      if (p.gamut) checks.push('R 103');
       if (p.max_black) checks.push('noirs');
       if (p.max_freeze) checks.push('figés');
       if (p.max_silence) checks.push('silences');
@@ -133,6 +137,46 @@ export function paramVisible(param, params) {
   return values.map(String).includes(String(params?.[key]));
 }
 
+/** Choix proposés selon un autre paramètre (`choices_when` : [clé, {valeur: [choix]}]) ; tous si non prévu. */
+export function paramChoices(param, params) {
+  const all = Object.entries(param.choices || {});
+  if (!param.choices_when) return all;
+  const [key, map] = param.choices_when;
+  const allowed = map[String(params?.[key] ?? '')];
+  if (!allowed) return all;
+  const labels = Object.fromEntries(all);
+  return allowed.filter((k) => k in labels).map((k) => [k, labels[k]]);          // ordre prévu (PCM 24 bits d'abord…)
+}
+
+/**
+ * Change un paramètre et garde l'ensemble cohérent : un profil applique ses valeurs (les autres reprennent leur valeur
+ * par défaut), modifier un autre réglage repasse le profil en « Personnalisé », et un choix devenu impossible
+ * (codec absent du conteneur…) prend le premier choix permis. Renvoie les paramètres modifiés.
+ */
+export function setParam(brick, params, key, value) {
+  const defs = brick?.params || [];
+  const next = { ...params, [key]: value };
+  const profile = defs.find((p) => p.presets);
+  if (profile && key === profile.key) {
+    const preset = profile.presets[value];
+    if (preset && value !== 'custom') {
+      for (const p of defs) if (p.key !== profile.key && p.key !== 'source' && p.default !== undefined && p.type !== 'deposit_storage') next[p.key] = p.default;
+      Object.assign(next, preset.values);
+    }
+  } else if (profile && defs.some((p) => p.key === key && p.key !== 'source') && next[profile.key] !== 'custom') {
+    const preset = profile.presets[next[profile.key]];
+    if (!preset || preset.values[key] !== value) next[profile.key] = 'custom';
+  }
+  for (let pass = 0; pass < 3; pass += 1) {                 // conteneur → codec → canaux… : dépendances en chaîne
+    for (const p of defs) {
+      if (!p.choices_when) continue;
+      const allowed = paramChoices(p, next).map(([k]) => k);
+      if (allowed.length && !allowed.includes(String(next[p.key] ?? p.default))) next[p.key] = allowed[0];
+    }
+  }
+  return next;
+}
+
 export function progressLabel(run) {
   if (run.steps_left > 0) return `${run.steps_left} étape${run.steps_left > 1 ? 's' : ''} avant la fin`;
   return run.status === 'succeeded' ? 'terminé' : `${run.steps_done} faite${run.steps_done > 1 ? 's' : ''}`;
@@ -173,6 +217,7 @@ export async function render({ api, state, params, main, signal }) {
   let dirty = false;
   let runFilter = '';
   let openRun = null;
+  let jobsShown = localStorage.getItem(JOBS_KEY) !== '0';
   let timer = null;
   let shownRunSteps = 'null';
 
@@ -249,14 +294,14 @@ export async function render({ api, state, params, main, signal }) {
     const graph = editing ? editing.draft.graph : structuredClone(wf.graph);
     shownRunSteps = 'null';
     canvas = createCanvas({ graph, bricks, editable: Boolean(editing), summary,
-      onSelect: (sel) => { selectedNode = sel?.type === 'node' ? sel.id : null; drawInspector(); },
+      onSelect: (sel) => { selectedNode = sel?.type === 'node' ? sel.id : null; drawInspector(); if (!editing) loadLive().catch(() => {}); },
       onChange: () => { dirty = true; if (selectedNode) drawInspector(); } });
     replace(stageBody, canvas.el);
     requestAnimationFrame(() => canvas?.fit());
   };
 
   // --- Panneau de droite -----------------------------------------------------------------------------------------
-  const paramControl = (param, value, id, onChange) => {
+  const paramControl = (param, value, id, onChange, allParams = {}) => {
     switch (param.type) {
       case 'folder': {
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) }, h('option', { value: '' }, '— Choisir un dossier —'),
@@ -269,7 +314,7 @@ export async function render({ api, state, params, main, signal }) {
       }
       case 'choice': {
         const sel = h('select', { id, onchange: () => onChange(sel.value) },
-          Object.entries(param.choices || {}).map(([k, label]) => h('option', { value: k, selected: k === (value ?? param.default) }, label)));
+          paramChoices(param, allParams).map(([k, label]) => h('option', { value: k, selected: k === (value ?? param.default) }, label)));
         return sel;
       }
       case 'storage': {
@@ -362,15 +407,17 @@ export async function render({ api, state, params, main, signal }) {
     const errs = nodeErrors(n);
     const graph = canvas.graph;
     for (const p of b?.params || []) if (n.params[p.key] === undefined && p.default !== undefined) n.params[p.key] = p.default;
-    const controllers = new Set((b?.params || []).filter((p) => p.when).map((p) => p.when[0]));
+    const controllers = new Set((b?.params || []).flatMap((p) => [p.when?.[0], p.choices_when?.[0], p.presets ? p.key : null]).filter(Boolean));
     const fieldsFor = (b?.params || []).filter((p) => !(n.brick === 'folder.move' && p.key === 'folder_id' && n.params.source !== 'fixed'))
       .filter((p) => paramVisible(p, n.params)).map((p) => {
       const id = `wf-p-${n.id}-${p.key}`;
       const control = paramControl(p, n.params[p.key], id, (v) => {
-        n.params[p.key] = v; dirty = true; canvas.redraw();
+        const before = n.params.profile;
+        Object.assign(n.params, setParam(b, n.params, p.key, v)); dirty = true; canvas.redraw();
+        if (n.params.profile !== before && p.key !== 'profile') drawInspector();   // repassé en « Personnalisé »
         // « dossier choisi », options d'un codec… : champs affichés selon ce choix
         if ((n.brick === 'folder.move' && p.key === 'source') || controllers.has(p.key)) drawInspector();
-      });
+      }, n.params);
       const err = errs[p.key] ? h('p', { class: 'field-error' }, errs[p.key]) : null;
       if (err) control.setAttribute('aria-invalid', 'true');
       if (p.type === 'bool') return h('div', { class: 'field field-check' }, h('label', { for: id }, control, ` ${p.label}`), err);
@@ -599,6 +646,7 @@ export async function render({ api, state, params, main, signal }) {
   };
 
   const loadRuns = async () => {
+    if (!jobsShown) return;                          // tableau masqué : rien à rafraîchir
     const data = await api.workflowRuns({ status: runFilter || undefined, workflow_id: selectedId || undefined, limit: 50 }, signal);
     const details = openRun && data.items.some((r) => r.id === openRun) ? await api.workflowRun(openRun, signal).catch(() => null) : null;
     drawRuns(data, details);
@@ -641,9 +689,25 @@ export async function render({ api, state, params, main, signal }) {
     const box = document.getElementById('wf-inspector-live');
     const c = selectedNode && live.nodes[selectedNode];
     if (box) {
-      replace(box, ...(c ? Object.entries({ ready: 'en attente', running: 'en action', on_hold: 'en pause', failed: 'en échec' })
-        .filter(([k]) => c[k]).map(([k, label]) => h('span', { class: `wf-chip wf-chip-${k}` }, `${c[k]} ${label}`)) : [h('span', { class: 'muted' }, 'Aucun job sur cette brique.')]));
+      const jobs = (selectedNode && live.jobs?.[selectedNode]) || [];
+      replace(box, ...(c ? Object.entries(LIVE_STATES)
+        .filter(([k]) => c[k]).map(([k, label]) => h('span', { class: `wf-chip wf-chip-${k}` }, `${c[k]} ${label}`)) : [h('span', { class: 'muted' }, 'Aucun job sur cette brique.')]),
+      jobs.length ? h('ul', { class: 'wf-live-jobs', 'aria-label': 'Médias sur cette brique' }, jobs.map((j) => h('li', {},
+        h('span', { class: `wf-chip wf-chip-${j.status}` }, LIVE_STATES[j.status] || j.status), ' ',
+        j.asset_id ? h('a', { href: `#/assets/${j.asset_id}` }, j.asset_title || j.asset_code) : h('span', { class: 'muted' }, 'sans média'),
+        j.asset_code ? h('span', { class: 'muted mono' }, ` ${j.asset_code}`) : null,
+        h('div', { class: 'muted' }, j.detail ? `${j.detail}${j.progress != null ? ` (${j.progress} %)` : ''} · ` : '', `depuis ${formatRelative(j.since)} · `,
+          h('button', { type: 'button', class: 'btn-link', onclick: () => showRun(j.run_id) }, 'voir le job'))))) : null);
     }
+  };
+
+  /** Ouvre le détail d'un job dans le tableau Jobs (affiché s'il était masqué). */
+  const showRun = async (runId) => {
+    openRun = runId;
+    runFilter = '';
+    setJobsShown(true);
+    await loadRuns();
+    document.getElementById('wf-jobs')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const tick = async () => {
@@ -656,12 +720,30 @@ export async function render({ api, state, params, main, signal }) {
 
   const drawAll = () => { drawSide(); drawBar(); mountCanvas(); drawInspector(); };
 
+  // Tableau des jobs repliable (choix mémorisé) : masqué, le canevas prend toute la hauteur disponible.
+  const jobsToggle = h('button', { type: 'button', class: 'btn btn-small', id: 'wf-jobs-toggle', 'aria-controls': 'wf-jobs-body' });
+  const jobsSection = h('section', { id: 'wf-jobs', class: 'wf-jobs', 'aria-labelledby': 'wf-jobs-title' },
+    h('div', { class: 'wf-jobs-head' }, h('h2', { id: 'wf-jobs-title' }, 'Jobs'), jobsToggle), h('div', { id: 'wf-jobs-body' }, runsHost));
+  function setJobsShown(on) {
+    jobsShown = on;
+    localStorage.setItem(JOBS_KEY, on ? '1' : '0');
+    jobsToggle.setAttribute('aria-expanded', String(on));
+    replace(jobsToggle, icon('chevron'), on ? 'Masquer les jobs' : 'Afficher les jobs');
+    document.getElementById('wf-jobs-body')?.toggleAttribute('hidden', !on);
+    main.classList.toggle('wf-jobs-hidden', !on);
+    if (on) loadRuns().catch(() => {});
+    requestAnimationFrame(() => canvas?.fit());
+  }
+  jobsToggle.addEventListener('click', () => setJobsShown(!jobsShown));
+  signal.addEventListener('abort', () => main.classList.remove('wf-jobs-hidden'));   // autres pages : hauteur normale
+
   replace(main,
     pageHeader('Workflows', manage ? h('button', { type: 'button', class: 'btn btn-primary', id: 'wf-new', onclick: () => { if (!editing) startEditing(); } },
       icon('flow'), 'Nouveau workflow') : null),
     msg, approvalsHost,
     h('div', { class: 'wf-shell' }, side, h('section', { class: 'wf-stage card', 'aria-label': 'Canevas' }, stageBar, stageBody), inspector),
-    h('h2', {}, 'Jobs'), runsHost);
+    jobsSection);
+  setJobsShown(jobsShown);
   drawAll();
   try {
     await Promise.all([loadRuns(), loadLive(), loadApprovals()]);

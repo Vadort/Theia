@@ -94,8 +94,8 @@ au-delà de 3 min) ; une erreur passagère est retentée 3 fois.
 
 | Brique | Effet |
 |---|---|
-| **Transcoder** | produit un fichier : conteneur (MP4, MOV, MXF OP1a, MKV, WebM, MPEG-TS, WAV, MP3, M4A, FLAC, Ogg), vidéo (H.264, H.265, ProRes Proxy à 4444, DNxHR LB à 444, XDCAM HD422 1080i25, MPEG-2, VP9, AV1, FFV1, Motion JPEG, copie sans réencodage, aucune), qualité constante ou débit cible, préréglage, résolution (UHD à 360p, SD 16:9 anamorphique, personnalisée ; ajuster, remplir, étirer), cadence, format de pixels, désentrelacement, audio (AAC, PCM 16/24 bits, MP3, Opus, AC-3, FLAC, MP2, copie, aucun), débit, fréquence, canaux, pistes, normalisation de la sonie (EBU R 128, ATSC A/85, Web −16 LUFS), extrait (début, durée). H.264/H.265 4:2:0 sur NVIDIA (NVENC) si disponible, sinon processeur (bascule automatique). Les combinaisons impossibles sont refusées à l'enregistrement. Aucune option FFmpeg libre |
-| **Contrôle qualité** | sorties **conforme** / **non conforme**, rapport détaillé dans le job : fichier lisible, pistes vidéo et son, durée min./max., codec, résolution, cadence, sonie intégrée et crête vraie (EBU R 128), noirs, images figées, silences (seuils en secondes). Un seul passage FFmpeg |
+| **Transcoder** | produit un fichier. **Profil** (ProRes 422 HQ / 422 / LT / Proxy / 4444 en MOV, DNxHR HQ en MXF, DNxHR SQ en MOV, XDCAM HD422, H.264 web, H.264 4:2:2 10 bits, H.265, VP9 WebM, FFV1 archivage, WAV broadcast, MP3 320) qui remplit tous les réglages ; en modifier un repasse en « Personnalisé ». L'éditeur ne propose que ce qui va ensemble : codecs permis par le conteneur, puis les réglages du codec choisi (profil ProRes ou DNxHR, formats de pixels, canaux et fréquences possibles) ; un choix devenu impossible prend le premier choix permis. Réglages : conteneur (MP4, MOV, MXF OP1a, MKV, WebM, MPEG-TS, WAV, MP3, M4A, FLAC, Ogg), vidéo (H.264, H.265, ProRes Proxy à 4444, DNxHR LB à 444, XDCAM HD422 1080i25, MPEG-2, VP9, AV1, FFV1, Motion JPEG, copie sans réencodage, aucune), qualité constante ou débit cible, préréglage, résolution (UHD à 360p, SD 16:9 anamorphique, personnalisée ; ajuster, remplir, étirer), cadence, format de pixels, désentrelacement, audio (AAC, PCM 16/24 bits, MP3, Opus, AC-3, FLAC, MP2, copie, aucun), débit, fréquence, canaux, pistes, normalisation de la sonie (EBU R 128, ATSC A/85, Web −16 LUFS), extrait (début, durée). H.264/H.265 4:2:0 sur NVIDIA (NVENC) si disponible, sinon processeur (bascule automatique). Les combinaisons impossibles sont refusées à l'enregistrement. Aucune option FFmpeg libre |
+| **Contrôle qualité** | sorties **conforme** / **non conforme**, rapport détaillé dans le job : fichier lisible, pistes vidéo et son, durée min./max., codec, résolution, cadence, sonie intégrée et crête vraie (EBU R 128), **niveaux vidéo (EBU R 103)** — même analyse que le contrôle PAD : pixels RGB hors 20–984 (10 bits) après filtrage, trame par trame, tolérance en % de pixels par trame (1 % par défaut), sur toutes les trames ou une image par seconde (rapide, seulement sans contrôle des noirs ni des images figées) —, noirs, images figées, silences (seuils en secondes). Un seul passage FFmpeg |
 | **Créer un asset** | nouvel asset à partir du fichier produit (ou de l'original, du proxy), dans le dossier du média ou un dossier choisi (droit de dépôt), titre selon un gabarit ; indexé, vignette et proxy comme un dépôt |
 | **Copie physique** | asset indépendant : original et dérivés recopiés dans le stockage de Theia (copie côté serveur ; un original SMB/NFS est lu sur le partage) ; prêt aussitôt |
 | **Copie virtuelle** | second asset qui **partage** le fichier original (aucune copie), avec ses propres métadonnées et son dossier ; dérivés recopiés |
@@ -181,9 +181,11 @@ attendue.
 Chaque déclenchement crée un **job** qui avance de brique en brique. Le canevas du workflow choisi montre en
 direct (rafraîchi toutes les 2,5 s) le nombre de jobs sur chaque brique (en attente, en action, en pause, en
 échec) et anime chaque passage d'une brique à la suivante par un point qui suit le lien (désactivé si le système
-demande moins d'animations).
+demande moins d'animations). **Choisir une brique** affiche dans le panneau de droite les médias qui s'y trouvent
+(état, depuis quand, avancement d'un transcodage…) : le titre ouvre le média, « voir le job » ouvre son détail.
 
-Sous le canevas, le tableau **Jobs** liste les plus récents : média, état, **étapes avant la fin** (la plus longue
+Sous le canevas, le tableau **Jobs** (bouton **Masquer les jobs** / **Afficher les jobs**, choix mémorisé par le
+navigateur ; masqué, le canevas prend toute la hauteur de l'écran) liste les plus récents : média, état, **étapes avant la fin** (la plus longue
 branche restante), briques où se trouve le job, erreur. Le chevron ouvre le détail des étapes et colore le chemin
 suivi par ce job sur le canevas.
 

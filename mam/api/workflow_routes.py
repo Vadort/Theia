@@ -150,10 +150,15 @@ class DecisionIn(BaseModel):
     comment: str | None = Field(None, max_length=500)
 
 
+LIVE_JOBS_PER_NODE = 50
+
+
 class LiveOut(BaseModel):
     nodes: dict[str, dict[str, int]] = Field(description="par brique : jobs ready / running / on_hold / failed")
     moves: list[dict] = Field(description=f"passages d'une brique à l'autre des {LIVE_MOVES_SECONDS} dernières secondes")
     active_jobs: int
+    jobs: dict[str, list[dict]] = Field(default_factory=dict,
+                                        description=f"par brique : jobs présents ({LIVE_JOBS_PER_NODE} au plus), avec leur média")
 
 
 # --- Outils ---------------------------------------------------------------------------------------------------------
@@ -449,7 +454,24 @@ def workflow_live(workflow_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
                                                     WorkflowStep.from_node_id.is_not(None))
                                              .order_by(WorkflowStep.created_at).limit(200)).all()]
     active = db.scalar(select(func.count()).select_from(visible.where(WorkflowRun.status.in_(ACTIVE_RUN)).subquery())) or 0
-    return LiveOut(nodes=nodes, moves=moves, active_jobs=active)
+    # Médias présents sur chaque brique (clic sur une brique ou ses compteurs) : les plus anciens d'abord.
+    jobs: dict[str, list[dict]] = {}
+    present = db.execute(select(WorkflowStep.node_id, WorkflowStep.status, WorkflowStep.output, WorkflowStep.created_at,
+                                WorkflowRun.id, WorkflowRun.asset_id, Asset.code, Asset.title)
+                         .join(WorkflowRun, WorkflowRun.id == WorkflowStep.run_id)
+                         .outerjoin(Asset, Asset.id == WorkflowRun.asset_id)
+                         .where(WorkflowStep.run_id.in_(visible),
+                                (WorkflowStep.status.in_(ACTIVE_STEP)) | ((WorkflowStep.status == "failed") & (WorkflowRun.status == "failed")))
+                         .order_by(WorkflowStep.created_at).limit(LIVE_JOBS_PER_NODE * 20)).all()
+    for node_id, st, output, since, run_id, asset_id, code, title in present:
+        items = jobs.setdefault(node_id, [])
+        if len(items) >= LIVE_JOBS_PER_NODE:
+            continue
+        out = output or {}
+        items.append({"run_id": str(run_id), "asset_id": str(asset_id) if asset_id else None, "asset_code": code,
+                      "asset_title": title, "status": "ready" if st == "joining" else st, "since": since,
+                      "progress": out.get("progress"), "detail": out.get("detail") if st == "running" else None})
+    return LiveOut(nodes=nodes, moves=moves, active_jobs=active, jobs=jobs)
 
 
 @router.post("/workflows/{workflow_id}/runs", response_model=RunOut, status_code=status.HTTP_201_CREATED)

@@ -82,6 +82,8 @@ class Param:
     min: int | None = None
     max: int | None = None
     when: tuple | None = None        # (clé, (valeurs…)) : affiché seulement si l'autre paramètre a l'une de ces valeurs
+    choices_when: tuple | None = None    # (clé, {valeur: [choix permis]}) : choix proposés selon l'autre paramètre
+    presets: dict | None = None          # profils : {clé: {"label", "values"}} appliqués d'un coup par l'éditeur
 
 
 @dataclass

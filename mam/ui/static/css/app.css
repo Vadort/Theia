@@ -1349,3 +1349,14 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 .wf-code { font-family: var(--font-mono); font-size: .8125rem; tab-size: 4; white-space: pre; width: 100%; }
 .api-endpoint { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: .5rem .75rem; margin: 0 0 .75rem; }
 .api-endpoint legend { font-weight: 600; padding: 0 .25rem; }
+
+/* Jobs des workflows repliables ; masqués, le canevas prend la hauteur de l'écran */
+.wf-jobs-head { display: flex; align-items: center; gap: .75rem; }
+.wf-jobs-head h2 { margin: 0; }
+#wf-jobs-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+.wf-jobs-hidden .wf-stage-body, .wf-jobs-hidden .flow-canvas { min-height: max(560px, calc(100vh - 14rem)); }
+/* Médias présents sur une brique (panneau de droite) ; compteurs cliquables sur le canevas */
+.wf-live-jobs { list-style: none; margin: .5rem 0 0; padding: 0; max-height: 22rem; overflow: auto; font-size: .875rem; }
+.wf-live-jobs li { padding: .3rem 0; border-top: 1px solid var(--border); }
+.wf-node-busy .wf-node-live { cursor: pointer; }
+.btn-link { background: none; border: 0; padding: 0; color: var(--primary); text-decoration: underline; cursor: pointer; font: inherit; }

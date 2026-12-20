@@ -350,7 +350,7 @@ def parse_r128(text: str) -> dict:
             "true_peak": tp_db if tp_db > -math.inf else None}
 
 
-def parse_gamut(text: str, sample_fps: float) -> dict:
+def parse_gamut(text: str, sample_fps: float, max_ratio: float = GAMUT_MAX_RATIO) -> dict:
     """Part des pixels hors gamut par trame ; trame la plus fautive et instant (secondes) correspondant."""
     ratios: list[tuple[float, float]] = []
     pts = 0.0
@@ -363,7 +363,7 @@ def parse_gamut(text: str, sample_fps: float) -> dict:
     if not ratios:
         return {"fields": 0, "max_ratio": None, "over": 0, "worst_time": None}
     worst = max(ratios)
-    return {"fields": len(ratios), "max_ratio": worst[0], "over": sum(1 for r, _ in ratios if r > GAMUT_MAX_RATIO),
+    return {"fields": len(ratios), "max_ratio": worst[0], "over": sum(1 for r, _ in ratios if r > max_ratio),
             "worst_time": worst[1], "sample_fps": sample_fps}
 
 

@@ -99,6 +99,42 @@ CRF_CODECS = {"h264": (0, 51), "h265": (0, 51), "vp9": (0, 63), "av1": (0, 63), 
 BITRATE_CODECS = {"h264", "h265", "vp9", "av1", "mpeg2"}
 AUDIO_BITRATE_CODECS = {"aac", "mp3", "opus", "ac3", "mp2"}
 NVENC_ENCODERS = {"h264": "h264_nvenc", "h265": "hevc_nvenc"}
+# Choix proposés selon un autre réglage (éditeur et contrôle serveur) : conteneur → codecs, codec → pixels, canaux…
+VIDEO_ORDER = ["h264", "h265", "prores", "dnxhr", "xdcam", "mpeg2", "vp9", "av1", "ffv1", "mjpeg", "copy", "none"]
+AUDIO_ORDER = ["aac", "pcm_s24le", "pcm_s16le", "mp3", "opus", "ac3", "flac", "mp2", "copy", "none"]
+VIDEO_BY_CONTAINER = {c: [v for v in VIDEO_ORDER if v in ALLOWED[c][0]] for c in ALLOWED}
+AUDIO_BY_CONTAINER = {c: [a for a in AUDIO_ORDER if a in ALLOWED[c][1]] for c in ALLOWED}
+for _c in ("mxf", "wav"):                                       # PCM 24 bits d'abord (broadcast)
+    AUDIO_BY_CONTAINER[_c].sort(key=lambda a: a != "pcm_s24le")
+PIX_BY_CODEC = {
+    "h264": ["auto", "yuv420p", "yuv422p", "yuv420p10le", "yuv422p10le"],
+    "h265": ["auto", "yuv420p", "yuv422p", "yuv420p10le", "yuv422p10le", "yuv444p10le"],
+    "vp9": ["auto", "yuv420p", "yuv420p10le"], "av1": ["auto", "yuv420p", "yuv420p10le"],
+    "mpeg2": ["auto", "yuv420p", "yuv422p"], "ffv1": list(PIX_FMTS),
+}
+CHANNELS_BY_CODEC = {"mp3": ["keep", "1", "2"], "mp2": ["keep", "1", "2"]}
+RATES_BY_CODEC = {"opus": ["keep", "48000"]}
+
+# Profils : réglages complets d'un coup (l'éditeur remplit les paramètres ; « Personnalisé » dès qu'on en change un).
+PROFILES = {
+    "custom": ("Personnalisé", {}),
+    "prores_hq": ("ProRes 422 HQ (MOV, PCM 24 bits)", {"container": "mov", "video_codec": "prores", "prores_profile": "hq", "audio_codec": "pcm_s24le"}),
+    "prores_422": ("ProRes 422 (MOV, PCM 24 bits)", {"container": "mov", "video_codec": "prores", "prores_profile": "standard", "audio_codec": "pcm_s24le"}),
+    "prores_lt": ("ProRes 422 LT (MOV, PCM 24 bits)", {"container": "mov", "video_codec": "prores", "prores_profile": "lt", "audio_codec": "pcm_s24le"}),
+    "prores_proxy": ("ProRes 422 Proxy (MOV, AAC)", {"container": "mov", "video_codec": "prores", "prores_profile": "proxy", "audio_codec": "aac"}),
+    "prores_4444": ("ProRes 4444 (MOV, PCM 24 bits)", {"container": "mov", "video_codec": "prores", "prores_profile": "4444", "audio_codec": "pcm_s24le"}),
+    "dnxhr_hq_mxf": ("DNxHR HQ (MXF OP1a, PCM 24 bits)", {"container": "mxf", "video_codec": "dnxhr", "dnxhr_profile": "hq", "audio_codec": "pcm_s24le"}),
+    "dnxhr_sq_mov": ("DNxHR SQ (MOV, PCM 24 bits)", {"container": "mov", "video_codec": "dnxhr", "dnxhr_profile": "sq", "audio_codec": "pcm_s24le"}),
+    "xdcam_hd422": ("XDCAM HD422 50 Mb/s 1080i25 (MXF, PCM 24 bits)", {"container": "mxf", "video_codec": "xdcam", "audio_codec": "pcm_s24le", "loudness": "ebu_r128"}),
+    "h264_web": ("H.264 web (MP4, AAC, −16 LUFS)", {"container": "mp4", "video_codec": "h264", "crf": 21, "preset": "medium", "resolution": "1080", "scale_mode": "fit", "audio_codec": "aac", "audio_bitrate": 160, "channels": "2", "loudness": "web"}),
+    "h264_mezz": ("H.264 haute qualité 4:2:2 10 bits (MOV, PCM)", {"container": "mov", "video_codec": "h264", "rate_control": "bitrate", "video_bitrate": 50000, "pix_fmt": "yuv422p10le", "audio_codec": "pcm_s24le", "gpu": "off"}),
+    "h265_mp4": ("H.265 / HEVC (MP4, AAC)", {"container": "mp4", "video_codec": "h265", "crf": 23, "audio_codec": "aac", "audio_bitrate": 192}),
+    "vp9_webm": ("VP9 (WebM, Opus)", {"container": "webm", "video_codec": "vp9", "crf": 31, "audio_codec": "opus", "audio_bitrate": 128}),
+    "ffv1_archive": ("FFV1 archivage sans perte (MKV, FLAC)", {"container": "mkv", "video_codec": "ffv1", "audio_codec": "flac"}),
+    "wav_broadcast": ("WAV PCM 24 bits 48 kHz, EBU R 128", {"container": "wav", "audio_codec": "pcm_s24le", "sample_rate": "48000", "loudness": "ebu_r128"}),
+    "mp3_320": ("MP3 320 kbit/s", {"container": "mp3", "audio_codec": "mp3", "audio_bitrate": 320, "sample_rate": "48000"}),
+}
+
 SOURCES = {"original": "L'original", "proxy": "Le proxy", "last": "Le dernier fichier produit par le workflow"}
 
 
@@ -222,6 +258,13 @@ def clean_transcode(params: dict) -> dict:
         e["audio_codec"] = "« Copier sans réencoder » : ni sonie, ni fréquence, ni nombre de canaux"
     if vc in ("prores", "dnxhr", "xdcam") and o["pix_fmt"] != "auto":
         e["pix_fmt"] = "fixé par le profil du codec"
+    elif o["pix_fmt"] not in PIX_BY_CODEC.get(vc, ["auto"]):
+        e["pix_fmt"] = f"{PIX_FMTS[o['pix_fmt']]} impossible en {VIDEO_CODECS[vc]}"
+    if o["channels"] not in CHANNELS_BY_CODEC.get(ac, list(CHANNELS)):
+        e["channels"] = f"{CHANNELS[o['channels']]} impossible en {AUDIO_CODECS[ac]}"
+    if o["sample_rate"] not in RATES_BY_CODEC.get(ac, list(SAMPLE_RATES)):
+        e["sample_rate"] = f"{SAMPLE_RATES[o['sample_rate']]} impossible en {AUDIO_CODECS[ac]}"
+    o["profile"] = str(params.get("profile") or "custom") if str(params.get("profile") or "custom") in PROFILES else "custom"
     if vc == "xdcam" and (o["resolution"] not in ("keep", "1080") or o["fps"] not in ("keep", "25")):
         e["resolution"] = "XDCAM HD422 : 1920 × 1080, 25 images/s (entrelacé)"
     if e:
@@ -402,7 +445,10 @@ def clean_qc(params: dict) -> dict:
          "max_black": _float(params, "max_black", 0, 0, 3600, e),
          "max_freeze": _float(params, "max_freeze", 0, 0, 3600, e),
          "max_silence": _float(params, "max_silence", 0, 0, 3600, e),
-         "silence_db": _float(params, "silence_db", -60, -90, -20, e)}
+         "silence_db": _float(params, "silence_db", -60, -90, -20, e),
+         "gamut": bool(params.get("gamut", False)),
+         "gamut_tolerance": _float(params, "gamut_tolerance", 1, 0, 100, e),
+         "gamut_sample": _choice(params, "gamut_sample", "full", GAMUT_SAMPLES, e)}
     if o["max_duration"] and o["min_duration"] > o["max_duration"]:
         e["max_duration"] = "inférieure à la durée minimale"
     if e:
@@ -410,8 +456,17 @@ def clean_qc(params: dict) -> dict:
     return o
 
 
+# EBU R 103 (niveaux vidéo, analyse du module PAD) : toutes les trames, ou une image clé par seconde au plus.
+GAMUT_SAMPLES = {"full": "Toutes les trames (exact)", "sample": "Une image par seconde (rapide)"}
+
+
 def qc_needs_decode(opts: dict) -> bool:
-    return bool(opts["loudness"] or opts["max_black"] or opts["max_freeze"] or opts["max_silence"])
+    return bool(opts["loudness"] or opts["max_black"] or opts["max_freeze"] or opts["max_silence"] or opts.get("gamut"))
+
+
+def gamut_sampled(opts: dict) -> bool:
+    """Échantillonnage des images clés seulement si aucune autre analyse vidéo (noirs, figés) n'a besoin de tout."""
+    return opts.get("gamut_sample") == "sample" and not (opts["max_black"] or opts["max_freeze"])
 
 
 def qc_args(src: str, work: str, opts: dict, has_video: bool, has_audio: bool, threads: int = 2) -> list[str] | None:
@@ -430,6 +485,14 @@ def qc_args(src: str, work: str, opts: dict, has_video: bool, has_audio: bool, t
                       f"metadata=mode=print:key=lavfi.freezedetect.freeze_end:file={work}/freeze_end.txt"]
         graphs.append("[0:v:0]" + ",".join(chain) + "[vq]")
         maps += ["-map", "[vq]"]
+    pre: list[str] = []
+    if has_video and opts.get("gamut"):
+        from mam.pad import gamut_filter
+        sampled = gamut_sampled(opts)
+        graphs.append(gamut_filter(f"{work}/gamut.txt", 1.0 if sampled else 0, "cpu") + "[gq]")
+        maps += ["-map", "[gq]"]
+        if sampled:
+            pre += ["-skip_frame:v", "nokey"]
     if has_audio and (opts["max_silence"] or opts["loudness"]):
         chain = []
         if opts["max_silence"]:
@@ -442,7 +505,7 @@ def qc_args(src: str, work: str, opts: dict, has_video: bool, has_audio: bool, t
         maps += ["-map", "[aq]"]
     if not graphs:
         return None
-    return ["-i", src, "-filter_complex", ";".join(graphs), *maps, "-threads", str(max(1, threads)), "-f", "null", "-"]
+    return [*pre, "-i", src, "-filter_complex", ";".join(graphs), *maps, "-threads", str(max(1, threads)), "-f", "null", "-"]
 
 
 def _values(path: str, key: str) -> list[float]:
@@ -540,6 +603,19 @@ def evaluate_qc(probe: dict, opts: dict, work: str | None = None) -> dict:
                                  None if integ is None else round(integ, 1), f"{target:g} ± {tol:g} LUFS"))
             checks.append(_check("true_peak", "Crête vraie", peak is None or peak <= opts["true_peak_max"],
                                  None if peak is None else round(peak, 1), f"≤ {opts['true_peak_max']:g} dBTP"))
+        if opts.get("gamut") and video is not None:
+            from mam.pad import GAMUT_HI, GAMUT_LO, parse_gamut
+            try:
+                with open(os.path.join(work, "gamut.txt"), encoding="utf-8", errors="replace") as f:
+                    g = parse_gamut(f.read(), 1.0 if gamut_sampled(opts) else 0, opts["gamut_tolerance"] / 100)
+            except FileNotFoundError:
+                g = {"fields": 0, "max_ratio": None, "over": 0}
+            r = g.get("max_ratio")
+            how = "1 image/s" if gamut_sampled(opts) else "toutes les trames"
+            value = None if r is None else (f"{r * 100:.2f} % au pire" + (f" à {g['worst_time']:.1f} s" if g.get("worst_time") is not None else "")
+                                            + f", {g['over']} trame(s) hors tolérance sur {g['fields']} ({how})")
+            checks.append(_check("gamut", "Niveaux vidéo (EBU R 103)", r is not None and g["over"] == 0, value,
+                                 f"RGB {GAMUT_LO}–{GAMUT_HI} (10 bits), ≤ {opts['gamut_tolerance']:g} % de pixels hors plage par trame"))
     failed = [c["label"] for c in checks if not c["ok"]]
     return {"passed": not failed, "checks": checks, "failed": failed, "duration": round(duration, 3)}
 
@@ -799,7 +875,7 @@ class MediaRunner:
                     duration = float((info.get("format") or {}).get("duration") or 0) or None
                 except ValueError:
                     duration = None
-                self._step(job_id, "analyse du contenu (noirs, figés, silences, sonie)", 8)
+                self._step(job_id, "analyse du contenu (noirs, figés, silences, sonie, niveaux)", 8)
                 self._ff(job_id, args, duration, 8, 98)
             return evaluate_qc(info, opts, work if args else None)
 
