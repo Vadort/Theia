@@ -630,6 +630,75 @@ class JobFailed(Exception):
     """Erreur définitive du travail (l'étape du workflow passe en échec avec ce message)."""
 
 
+# Travaux en cours dans CE processus : id → (fil, tentative). Le chien de garde y trouve le fil d'un travail figé (pile
+# journalisée, travail repris, fil remplacé) ; la tentative sert de jeton : un fil figé qui se réveille après la reprise
+# ne peut plus écrire de résultat (_finish ignoré).
+_ACTIVE: dict = {}
+_ACTIVE_LOCK = threading.Lock()
+_CURRENT = threading.local()
+
+
+def _stack_of(thread_id: int | None) -> str:
+    import sys
+    import traceback
+    frame = sys._current_frames().get(thread_id) if thread_id else None
+    return "".join(traceback.format_stack(frame))[-6000:] if frame is not None else "(fil introuvable)"
+
+
+class MediaWatchdog:
+    """Indépendant des fils de travail (qui peuvent être tous bloqués) : toutes les 30 s, un travail « en cours » sans
+    signe de vie depuis STALE_SECONDS est remis en file ; s'il tournait dans ce processus, la pile de son fil est
+    journalisée (diagnostic) et un fil de remplacement démarre (MAX_REPLACEMENTS au plus, puis redémarrage demandé)."""
+    MAX_REPLACEMENTS = 8
+
+    def __init__(self, session_factory, spawn, interval: float = 30.0):
+        self.session, self.spawn, self.interval = session_factory, spawn, interval
+        self.replaced = 0
+
+    def check(self) -> int:
+        from mam.models import WorkflowMediaJob
+        limit = utcnow() - timedelta(seconds=STALE_SECONDS)
+        with self.session() as db:
+            stale = list(db.scalars(select(WorkflowMediaJob).where(WorkflowMediaJob.status == "processing",
+                                                                   WorkflowMediaJob.heartbeat_at < limit)))
+            for job in stale:
+                n = db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job.id,
+                                                              WorkflowMediaJob.status == "processing",
+                                                              WorkflowMediaJob.heartbeat_at < limit)
+                               .values(status="pending", detail="repris : plus de signe de vie du traitement")
+                               .execution_options(synchronize_session=False)).rowcount
+                db.commit()
+                if not n:
+                    continue
+                with _ACTIVE_LOCK:
+                    local = _ACTIVE.pop(job.id, None)
+                if local is None:                                    # autre processus arrêté : simple reprise
+                    log.warning("travail média de workflow repris (service arrêté pendant le traitement)",
+                                extra={"event": "workflow_media_recovered", "media_job_id": str(job.id), "kind": job.kind})
+                    continue
+                log.error("travail média de workflow figé : repris par un autre fil (pile du fil bloqué jointe)",
+                          extra={"event": "workflow_media_stuck", "media_job_id": str(job.id), "kind": job.kind,
+                                 "detail": job.detail, "progress": job.progress, "stack": _stack_of(local[0]),
+                                 "action": "si le message se répète : transmettre la pile aux développeurs ; vérifier "
+                                           "le réseau entre le worker et le manager (PostgreSQL, MinIO, Redis)"})
+                if self.replaced < self.MAX_REPLACEMENTS:
+                    self.replaced += 1
+                    self.spawn(self.replaced)
+                else:
+                    log.error("trop de fils de travaux média figés : redémarrer le service transcoder",
+                              extra={"event": "workflow_media_threads_exhausted",
+                                     "action": "docker service update --force mam_transcoder"})
+        return len(stale)
+
+    def run_forever(self, stop: threading.Event) -> None:
+        while not stop.wait(self.interval):
+            try:
+                self.check()
+            except Exception:
+                log.exception("chien de garde des travaux média : erreur (nouvel essai)",
+                              extra={"event": "workflow_media_watchdog_error"})
+
+
 class MediaRunner:
     def __init__(self, session_factory, storage, mount_root: str, ffmpeg=None, workspace=None, probe=None,
                  slots=None, nvenc=None, threads: int = 2, timeout: int = 86400, idle_timeout: int | None = 300,
@@ -695,13 +764,24 @@ class MediaRunner:
                     db.commit()
                     continue
                 claimed = db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job.id,
-                                                                    WorkflowMediaJob.status == "pending").values(
+                                                                    WorkflowMediaJob.status == "pending",
+                                                                    WorkflowMediaJob.attempts == job.attempts).values(
                     status="processing", attempts=WorkflowMediaJob.attempts + 1, started_at=utcnow(),
                     heartbeat_at=utcnow(), progress=0, detail="démarrage", error=None)
                     .execution_options(synchronize_session=False)).rowcount
                 db.commit()
                 if claimed:
-                    self.process(job.id)
+                    attempt = (job.attempts or 0) + 1
+                    _CURRENT.claim = (job.id, attempt)
+                    with _ACTIVE_LOCK:
+                        _ACTIVE[job.id] = (threading.get_ident(), attempt)
+                    try:
+                        self.process(job.id)
+                    finally:
+                        _CURRENT.claim = None
+                        with _ACTIVE_LOCK:
+                            if _ACTIVE.get(job.id, (None, None))[1] == attempt:
+                                _ACTIVE.pop(job.id, None)
                     return True
         return False
 
@@ -758,6 +838,10 @@ class MediaRunner:
             job = db.get(WorkflowMediaJob, job_id)
             if job is None:
                 return
+            if not self._owns(job):
+                log.warning("résultat d'un travail média ignoré : repris entre-temps par un autre fil",
+                            extra={"event": "workflow_media_late_result", "media_job_id": str(job_id)})
+                return
             job.status, job.finished_at, job.result = status, utcnow(), result
             job.error = (error or "")[:2000] or None
             job.progress = 100 if status == "done" else job.progress
@@ -766,6 +850,14 @@ class MediaRunner:
                 db.execute(update(WorkflowStep).where(WorkflowStep.id == job.step_id, WorkflowStep.status == "running")
                            .values(next_attempt_at=utcnow()))
             db.commit()
+
+    @staticmethod
+    def _owns(job) -> bool:
+        """Ce fil détient-il encore ce travail ? (pas de jeton : appel direct, tests)"""
+        claim = getattr(_CURRENT, "claim", None)
+        if not claim or claim[0] != job.id:
+            return True
+        return job.status == "processing" and job.attempts == claim[1]
 
     # Traitement -----------------------------------------------------------------------------------------------------
     def process(self, job_id) -> None:
@@ -814,7 +906,9 @@ class MediaRunner:
             transient = not isinstance(exc, (FFmpegError, FFmpegTimeout, ValueError))
             if transient and attempts < MAX_ATTEMPTS:
                 with self.session() as db:
-                    db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job_id).values(
+                    db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job_id,
+                                                              WorkflowMediaJob.status == "processing",
+                                                              WorkflowMediaJob.attempts == attempts).values(
                         status="pending", detail=f"nouvel essai automatique ({attempts}/{MAX_ATTEMPTS})",
                         error=f"{type(exc).__name__}: {exc}"[:2000]))
                     db.commit()

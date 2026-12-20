@@ -836,13 +836,21 @@ def _start_workflow_media(s, transcoder, slots) -> None:
     from mam.workflows.media import MediaRunner
     # Scripts : seulement en conteneurs dédiés (lanceur) ; en mode local, aucune isolation possible → refusés.
     script_runner = getattr(transcoder.ffmpeg, "run_script", None) if s.ffmpeg_runner == "docker" else None
+    from mam.workflows.media import MediaWatchdog
     stop = threading.Event()
-    for i in range(s.workflow_media_concurrency):
+
+    def start(name: str) -> None:
         runner = MediaRunner(get_session, get_storage(), s.storage_mount_root, ffmpeg=transcoder.ffmpeg,
                              workspace=transcoder.workspace, slots=slots, nvenc=transcoder.nvenc, threads=s.ffmpeg_threads,
                              timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds,
                              script_runner=script_runner)
-        threading.Thread(target=runner.run_forever, args=(stop,), name=f"workflow-media-{i}", daemon=True).start()
+        threading.Thread(target=runner.run_forever, args=(stop,), name=name, daemon=True).start()
+
+    for i in range(s.workflow_media_concurrency):
+        start(f"workflow-media-{i}")
+    # Chien de garde : reprend un travail figé même si tous les fils sont bloqués, et remplace le fil bloqué.
+    dog = MediaWatchdog(get_session, lambda n: start(f"workflow-media-r{n}"))
+    threading.Thread(target=dog.run_forever, args=(stop,), name="workflow-media-watchdog", daemon=True).start()
 
 
 def qc_threads(container_cpus, default: int) -> int:

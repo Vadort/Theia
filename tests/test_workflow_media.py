@@ -620,3 +620,49 @@ def test_retention_covers_all_workflow_files_and_media_jobs(media_world, monkeyp
         assert (done["workflow_runs"], done["workflow_media_jobs"]) == (1, 4)        # lignes purgées, fichiers nettoyés
         assert s.get(WorkflowRun, run_id) is None
         assert s.scalars(select(WorkflowMediaJob)).all() == []
+
+
+def test_watchdog_recovers_stuck_job_logs_stack_and_ignores_late_result(media_world, monkeypatch, caplog):
+    """Fil figé (réseau coupé pendant le travail, constaté en production) : le chien de garde, indépendant des fils,
+    remet le travail en file, journalise la pile du fil bloqué et démarre un fil de remplacement ; le fil figé qui se
+    réveille ensuite ne peut plus écrire son résultat."""
+    import threading as th
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    g = graph_body(ids, [node("tr", "media.transcode", container="wav")], [link("t", "tr")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"O", "video/mp4")
+    index(Session, a)
+    drain(Session)
+    release, entered = th.Event(), th.Event()
+
+    def stuck_ffmpeg(args, timeout, **kw):
+        entered.set()
+        release.wait(10)
+        return fake_ffmpeg(args, timeout, **kw)
+    stuck = media.MediaRunner(Session, storage, str(tmp), ffmpeg=stuck_ffmpeg, probe=fake_probe(H264), require_mount=False)
+    t = th.Thread(target=stuck.run_once, name="workflow-media-0")
+    t.start()
+    assert entered.wait(5)
+    monkeypatch.setattr(media, "STALE_SECONDS", 0)
+    spawned = []
+    with caplog.at_level("ERROR", logger="mam.workflows.media"):
+        assert media.MediaWatchdog(Session, spawned.append).check() == 1
+    assert spawned == [1]
+    rec = [r for r in caplog.records if getattr(r, "event", "") == "workflow_media_stuck"]
+    assert rec and "stuck_ffmpeg" in rec[0].stack                        # pile du fil bloqué journalisée
+    with Session() as s:
+        j = s.scalars(select(WorkflowMediaJob)).one()
+        assert j.status == "pending" and j.attempts == 1
+    monkeypatch.setattr(media, "STALE_SECONDS", 180)
+    assert runner().run_once() is True                                     # fil de remplacement : 2e tentative
+    with Session() as s:
+        j = s.scalars(select(WorkflowMediaJob)).one()
+        assert (j.status, j.attempts) == ("done", 2)
+        done_at = j.finished_at
+    release.set()                                                          # le fil figé se réveille…
+    t.join(5)
+    with Session() as s:
+        j = s.scalars(select(WorkflowMediaJob)).one()
+        assert (j.status, j.attempts, j.finished_at) == ("done", 2, done_at)   # … sans écraser le résultat

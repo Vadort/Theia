@@ -29,8 +29,13 @@ def get_engine() -> Engine:
                 # nouvel essai) ; sans lui, après une coupure réseau (Wi-Fi du manager) une requête en vol attend la
                 # fin des retransmissions TCP (~15 min) et bloque le fil (travaux média figés, constaté en production).
                 # Les sondes keepalive ne couvrent que les connexions inactives.
+                # idle_in_transaction_session_timeout (côté serveur, 5 min) : une transaction restée ouverte sans activité
+                # — client coupé du réseau — est annulée et ses verrous libérés. Sinon PostgreSQL la garde (~15 min et
+                # plus) et tout autre service qui écrit sur les mêmes lignes attend (étapes de workflow verrouillées par
+                # le moteur coupé : résultats des travaux média bloqués, constaté en production).
                 "connect_args": {"connect_timeout": 5, "keepalives": 1, "keepalives_idle": 60,
-                                 "keepalives_interval": 10, "keepalives_count": 5, "tcp_user_timeout": 30000}}
+                                 "keepalives_interval": 10, "keepalives_count": 5, "tcp_user_timeout": 30000,
+                                 "options": "-c idle_in_transaction_session_timeout=300000"}}
     pool.setdefault("connect_args", {"connect_timeout": 5})
     return create_engine(settings.database_url, pool_pre_ping=True,
                          json_serializer=lambda obj: json.dumps(obj, ensure_ascii=False), **pool)
