@@ -40,6 +40,8 @@
 #   --transcoder-cpus N / --transcoder-memory TAILLE    transcoder (TRANSCODER_CPUS, TRANSCODER_MEMORY)
 #   --ingest-cpus N / --ingest-memory TAILLE            ingest SRT/MXL (INGEST_CPUS, INGEST_MEMORY)
 #   --indexer-cpus N / --indexer-memory TAILLE          indexer (INDEXER_CPUS, INDEXER_MEMORY)
+#   --workflow-cpus N / --workflow-memory TAILLE        moteur de workflows (WORKFLOW_CPUS, WORKFLOW_MEMORY)
+#   --whisper-memory TAILLE                             conteneur de transcription Whisper (FFMPEG_CONTAINER_MEMORY_LARGE)
 #   --prometheus-memory TAILLE / --loki-memory TAILLE   supervision (PROMETHEUS_MEMORY, LOKI_MEMORY)
 #                            CPU : 0.5 à 16 par pas de 0,5 ; mémoire : 128m à 64g. Compose : écrits dans .env ;
 #                            Swarm : dans les réglages du cluster (prioritaires sur local.env). Conservés d'une
@@ -181,6 +183,9 @@ RESOURCES=(
   "INGEST_MEMORY|--ingest-memory|mem|mémoire de l'ingest SRT/MXL"
   "INDEXER_CPUS|--indexer-cpus|cpu|CPU de l'indexer (métadonnées, scans de stockages)"
   "INDEXER_MEMORY|--indexer-memory|mem|mémoire de l'indexer"
+  "WORKFLOW_CPUS|--workflow-cpus|cpu|CPU du moteur de workflows"
+  "WORKFLOW_MEMORY|--workflow-memory|mem|mémoire du moteur de workflows (384m par défaut)"
+  "FFMPEG_CONTAINER_MEMORY_LARGE|--whisper-memory|mem|mémoire d'un conteneur de transcription Whisper (3g par défaut)"
   "PROMETHEUS_MEMORY|--prometheus-memory|mem|mémoire de Prometheus (métriques)"
   "LOKI_MEMORY|--loki-memory|mem|mémoire de Loki (logs)"
 )
@@ -1538,6 +1543,15 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     # Option ou réponse > valeur précédente > défaut.
     v=${MAM_ENV_OPT:-$(prev MAM_ENV '^[a-z][a-z0-9-]{0,30}$')}; echo "MAM_ENV=${v:-production}"
     v=${API_PORT:-$(prev MAM_HTTP_PORT '^[0-9]{1,5}$')}; echo "MAM_HTTP_PORT=${v:-8000}"
+    # Adresse de rappel des workflows en HTTP direct (production : https://MAM_HOST, stack.prod.yml) : valeur
+    # précédente, sinon http://IP du manager:port.
+    local pu; pu=$(prev MAM_PUBLIC_URL '^https?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?$')
+    if [ -z "$pu" ]; then
+      pu=$(docker info --format '{{.Swarm.NodeAddr}}' 2>/dev/null || true)
+      is_ip "$pu" || pu=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<NF;i++) if ($i=="src") print $(i+1)}' | head -n1)
+      pu=http://${pu:-localhost}:${v:-8000}
+    fi
+    echo "MAM_PUBLIC_URL=$pu"
     v=${STORAGE_ROOT:-$(prev MAM_STORAGE_ROOT '^/[A-Za-z0-9._/-]+$')}; echo "MAM_STORAGE_ROOT=${v:-/srv/mam/storages}"
     [ -z "$MINIO_DIR" ] || echo "MINIO_DATA_DIR=$MINIO_DIR"   # médias MinIO sur le nœud data (vide : volume Docker)
     echo "DOCKER_GID=$SOCK_GID"
@@ -1732,6 +1746,9 @@ set_opt COMPOSE_PROJECT_NAME "" mam
 [ "$(env_get COMPOSE_PROJECT_NAME)" = mam ] || die "COMPOSE_PROJECT_NAME doit valoir « mam » (noms de volumes et d'image fixes)."
 set_opt MAM_API_BIND "$API_BIND" 0.0.0.0
 set_opt MAM_API_PORT "$API_PORT" 8000
+# Adresse de rappel des workflows (briques « Attendre un événement ») : http://IP de ce serveur:port, sauf valeur
+# déjà choisie (--set MAM_PUBLIC_URL=… : nom DNS, reverse proxy…).
+if [ -z "$(env_get MAM_PUBLIC_URL)" ]; then env_set MAM_PUBLIC_URL "http://$HOST_IP:$(env_get MAM_API_PORT)"; fi
 # Grafana : authentifié (compte admin de .env, inscription et accès anonyme désactivés) → réseau local par
 # défaut. Prometheus, Alertmanager, Jaeger, exporters (sans authentification) et console MinIO restent locaux.
 set_opt CONSOLES_BIND "$CONSOLES_BIND_OPT" 0.0.0.0

@@ -77,7 +77,7 @@ class Settings:
     # du tableau de bord sur l'adresse de l'interface (GRAFANA_IP_PORT, TRAEFIK_IP_PORT ; deploy/swarm/stack.prod*.yml).
     traefik_public_url: str = field(default_factory=lambda: _env("TRAEFIK_PUBLIC_URL").strip())
     # Adresse publique de Theia (https://theia.exemple.org) : adresses de rappel des workflows ({hook.<nom>}).
-    public_url: str = field(default_factory=lambda: _env("MAM_PUBLIC_URL", "http://localhost:8000").strip().rstrip("/"))
+    public_url: str = field(default_factory=lambda: (_env("MAM_PUBLIC_URL").strip() or "http://localhost:8000").rstrip("/"))
     grafana_ip_port: str = field(default_factory=lambda: _env("GRAFANA_IP_PORT").strip())
     traefik_ip_port: str = field(default_factory=lambda: _env("TRAEFIK_IP_PORT").strip())
     ffmpeg_nvenc: str = field(default_factory=lambda: _env("FFMPEG_NVENC", "auto").strip().lower())

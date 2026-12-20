@@ -985,6 +985,7 @@ def test_swarm_install_with_replicas_and_capacity(repo, tmp_path):
     ov = dict(l.split("=", 1) for l in (root / "deploy/swarm/local.override.env").read_text().splitlines() if "=" in l and not l.startswith("#"))
     assert (ov["API_REPLICAS"], ov["INDEXER_REPLICAS"], ov["TRANSCODER_REPLICAS"]) == ("3", "2", "2")
     assert (ov["API_WORKERS"], ov["API_MEMORY"], ov["FFMPEG_MAX_CONTAINERS"], ov["MAM_HTTP_PORT"]) == ("4", "2g", "5", "8080")
+    assert ov["MAM_PUBLIC_URL"].startswith("http://") and ov["MAM_PUBLIC_URL"].endswith(":8080")   # rappel des workflows
     assert ov["ES_JAVA_OPTS"] == '"-Xms1024m -Xmx1024m"' and ov["POSTGRES_SHARED_BUFFERS"] == "256MB"
     assert (root / "deploy/swarm/mam.env").exists()
     calls = log.read_text()
@@ -1304,19 +1305,23 @@ def test_swarm_settings_go_to_mam_env_and_reach_stack_files(repo, tmp_path):
 # --- Ressources par service (CPU, mémoire) : options dédiées, questions, Compose et Swarm -----------------------------
 
 RESOURCE_KEYS = ("FFMPEG_CONTAINER_MEMORY", "TRANSCODER_CPUS", "TRANSCODER_MEMORY", "INGEST_CPUS", "INGEST_MEMORY",
-                 "INDEXER_CPUS", "INDEXER_MEMORY", "PROMETHEUS_MEMORY", "LOKI_MEMORY")
+                 "INDEXER_CPUS", "INDEXER_MEMORY", "WORKFLOW_CPUS", "WORKFLOW_MEMORY", "FFMPEG_CONTAINER_MEMORY_LARGE",
+                 "PROMETHEUS_MEMORY", "LOKI_MEMORY")
 
 
 def test_resource_options_written_to_env_and_kept(repo, tmp_path):
     root = repo[0]
     r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--ffmpeg-memory", "2g", "--ingest-cpus", "3",
             "--ingest-memory", "2G", "--indexer-cpus", "1", "--indexer-memory", "512m", "--transcoder-cpus", "1.5",
-            "--prometheus-memory", "1g", "--loki-memory", "1g", "--transcoder-memory", "1g")
+            "--prometheus-memory", "1g", "--loki-memory", "1g", "--transcoder-memory", "1g", "--workflow-memory", "512m",
+            "--whisper-memory", "4g")
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(root)
     assert (env["FFMPEG_CONTAINER_MEMORY"], env["INGEST_CPUS"], env["INGEST_MEMORY"]) == ("2g", "3", "2g")
     assert (env["INDEXER_CPUS"], env["INDEXER_MEMORY"], env["TRANSCODER_CPUS"]) == ("1", "512m", "1.5")
     assert (env["PROMETHEUS_MEMORY"], env["LOKI_MEMORY"], env["TRANSCODER_MEMORY"]) == ("1g", "1g", "1g")
+    assert (env["WORKFLOW_MEMORY"], env["FFMPEG_CONTAINER_MEMORY_LARGE"]) == ("512m", "4g")
+    assert env["MAM_PUBLIC_URL"].startswith("http://") and env["MAM_PUBLIC_URL"].endswith(":8000")
     assert "ressource INGEST_CPUS=3 (.env)" in r.stdout
     assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st")).returncode == 0          # relance sans option
     again = env_of(root)
@@ -1357,7 +1362,8 @@ def test_resources_asked_at_launch(repo, tmp_path):
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", "o"), ("FFMPEG_CONTAINER_MEMORY —", "beaucoup"), ("FFMPEG_CONTAINER_MEMORY —", "2g"),
             ("TRANSCODER_CPUS —", ""), ("TRANSCODER_MEMORY —", ""), ("INGEST_CPUS —", "3"), ("INGEST_MEMORY —", ""),
-            ("INDEXER_CPUS —", ""), ("INDEXER_MEMORY —", ""), ("PROMETHEUS_MEMORY —", ""),
+            ("INDEXER_CPUS —", ""), ("INDEXER_MEMORY —", ""), ("WORKFLOW_CPUS —", ""), ("WORKFLOW_MEMORY —", "512m"),
+            ("FFMPEG_CONTAINER_MEMORY_LARGE —", ""), ("PROMETHEUS_MEMORY —", ""),
             ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
     r = run_tty(repo, keys, "--no-start", "--loki-memory", "1g", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout
@@ -1365,6 +1371,7 @@ def test_resources_asked_at_launch(repo, tmp_path):
     env = env_of(repo[0])
     assert (env["FFMPEG_CONTAINER_MEMORY"], env["INGEST_CPUS"], env["LOKI_MEMORY"]) == ("2g", "3", "1g")
     assert env["INDEXER_MEMORY"] == "256m" and "INGEST_MEMORY" not in env        # Entrée : inchangé / défaut du service
+    assert env["WORKFLOW_MEMORY"] == "512m" and env["MAM_PUBLIC_URL"].startswith("http://")
 
 
 def test_swarm_resources_beat_local_env_and_survive_rerun(repo, tmp_path):

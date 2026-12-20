@@ -247,7 +247,11 @@ services:
   workflow:
     image: ${MAM_IMAGE_RUNTIME}
     env_file: mam.env
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # Adresse de rappel des briques « Attendre un événement » ({hook.<nom>}) : écrite par scripts/install.sh
+      # (http://IP du manager:port) ; en production, https://MAM_HOST (stack.prod.yml).
+      MAM_PUBLIC_URL: "${MAM_PUBLIC_URL:-http://localhost:8000}"
     secrets: *app-secrets
     command: python -m mam.workflows.engine
     networks: [backend]

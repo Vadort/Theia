@@ -130,11 +130,28 @@ services:
     build: {context: ., target: runtime}
     env_file: .env
     command: python -m mam.workflows.engine
+    environment:
+      # Adresse de Theia vue de l'extérieur : adresse de rappel des briques « Attendre un événement » ({hook.<nom>})
+      MAM_PUBLIC_URL: ${MAM_PUBLIC_URL:-http://localhost:8000}
     depends_on:
       api: {condition: service_healthy}  # migrations appliquées
     stop_grace_period: 30s
     cpus: ${WORKFLOW_CPUS:-0.25}
-    mem_limit: ${WORKFLOW_MEMORY:-192m}
+    mem_limit: ${WORKFLOW_MEMORY:-384m}
+
+  # Proxy des scripts de workflow « avec accès réseau » : seul passage du réseau interne script-egress (sans sortie)
+  # vers l'extérieur ; hôtes d'API déclarés ou Internet selon la brique, jamais les services de Theia ; chaque
+  # connexion journalisée (mam/script_proxy.py).
+  script-proxy:
+    restart: unless-stopped
+    build: {context: ., target: runtime}
+    env_file: .env
+    command: python -m mam.script_proxy
+    networks: [default, scriptnet]
+    depends_on:
+      api: {condition: service_healthy}
+    cpus: 0.25
+    mem_limit: 128m
 
   # Worker FFmpeg (vignettes, proxys). Sans port ni état local : se met à l'échelle avec
   #   docker compose up -d --scale transcoder=N
@@ -181,6 +198,12 @@ services:
       FFMPEG_CONTAINER_CPUS: ${FFMPEG_CONTAINER_CPUS:-1}
       FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}
       FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}
+      # Grand conteneur (transcription Whisper) : compte pour plusieurs places.
+      FFMPEG_CONTAINER_CPUS_LARGE: ${FFMPEG_CONTAINER_CPUS_LARGE:-2}
+      FFMPEG_CONTAINER_MEMORY_LARGE: ${FFMPEG_CONTAINER_MEMORY_LARGE:-3g}
+      # Scripts de workflow avec accès réseau : réseau interne, sortie par le proxy des scripts seulement.
+      SCRIPT_EGRESS_NETWORK: mam_script-egress
+      SCRIPT_PROXY_URL: http://script-proxy:3128
       FFMPEG_TIMEOUT_SECONDS: ${FFMPEG_TIMEOUT_SECONDS:-600}
       # Jobs longs (proxy, pivot) : arrêt seulement si FFmpeg ne progresse plus ; plafond de sécurité très large.
       FFMPEG_IDLE_TIMEOUT_SECONDS: ${FFMPEG_IDLE_TIMEOUT_SECONDS:-300}
@@ -270,6 +293,11 @@ services:
     stop_grace_period: 30s
     cpus: 0.5           # bridé 32 % du temps à 0.25 (scans, montages)
     mem_limit: 192m
+
+networks:
+  scriptnet:      # scripts « avec accès réseau » : aucune sortie, seul le proxy des scripts y est joignable
+    name: mam_script-egress
+    internal: true
 
 volumes:
   ingestwork:
