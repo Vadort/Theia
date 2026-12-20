@@ -128,3 +128,11 @@ def test_mxl_change_domain_form_survives_refresh():
     js = (STATIC / "js" / "views" / "mxl.js").read_text()
     assert "replace(activeBody," in js and "replace(activeHost," not in js
     assert "replace(changeHost, form)" in js and "activeHost.append(form)" not in js
+
+
+def test_waveform_and_workflow_canvas_classes_do_not_collide():
+    """La forme d'onde (.wf-canvas, 44 px) et le canevas des workflows (.flow-canvas) ont des classes distinctes."""
+    css = (STATIC / "css" / "app.css").read_text(encoding="utf-8")
+    assert len(re.findall(r"^\.wf-canvas \{", css, re.M)) == 1
+    assert "height: 44px" in re.search(r"^\.wf-canvas \{[^}]*\}", css, re.M).group(0)
+    assert "'flow-canvas" in (STATIC / "js" / "workflow-canvas.js").read_text(encoding="utf-8").replace("`", "'")

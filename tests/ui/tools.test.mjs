@@ -71,3 +71,13 @@ test('canevas des workflows : ports, liens courbes, liens refusés (boucle, déc
   assert.equal(canLink(g, 't', 'out', 'b', isTrigger), true);
   assert.match(newNodeId(g), /^n[a-z0-9]{1,6}$/);
 });
+
+test('menu des médias : « Envoyer vers un workflow… » seulement avec le droit de lancer', async () => {
+  const { workflowMenuItem, workflowOptionLabel } = await import('../../mam/ui/static/js/workflow-send.js');
+  const asset = { id: 'a', title: 'Rush' };
+  assert.equal(workflowMenuItem({ api: {}, asset, host: null, me: { is_admin: false, capabilities: [] } }), null);
+  assert.equal(workflowMenuItem({ api: {}, asset, host: null, me: null }), null);
+  assert.equal(workflowMenuItem({ api: {}, asset, host: null, me: { is_admin: true, capabilities: [] } }).label, 'Envoyer vers un workflow…');
+  assert.equal(workflowOptionLabel({ name: 'JT', enabled: false, active_jobs: 2 }), 'JT (désactivé) · 2 job(s) en cours');
+  assert.equal(workflowOptionLabel({ name: 'JT', enabled: true, active_jobs: 0 }), 'JT');
+});

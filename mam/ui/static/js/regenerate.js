@@ -5,6 +5,7 @@
 import { confirmDialog, h, menuAnchor, openContextMenu, replace } from './dom.js';
 import { statusLabel } from './format.js';
 import { can, hasCap } from './perm.js';
+import { workflowMenuItem } from './workflow-send.js';
 
 export const REGEN = {
   proxy: { label: 'Relancer la création du proxy', name: 'proxy vidéo', the: 'le proxy vidéo', The: 'Le proxy vidéo',
@@ -115,8 +116,9 @@ export function assetMenuItems({ api, asset, folder, host, navigate, me = null }
     { label: 'Ouvrir la fiche', action: () => navigate(`/assets/${asset.id}`) },
     item('proxy'),
     item('thumbnail'),
+    workflowMenuItem({ api, asset, host, me }),
     { label: 'Voir les jobs de ce média', action: () => navigate('/jobs', { asset: asset.id }) },
-  ];
+  ].filter(Boolean);
 }
 
 /** Branche le menu sur un élément d'asset : clic droit, touche Menu ou Maj+F10. */

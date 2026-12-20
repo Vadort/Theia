@@ -67,7 +67,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     zoomLabel,
     h('button', { type: 'button', class: 'btn btn-small', 'aria-label': 'Zoom avant', onclick: () => zoomBy(1.2) }, '+'),
     h('button', { type: 'button', class: 'btn btn-small', onclick: () => fit() }, 'Ajuster'));
-  const el = h('div', { class: `wf-canvas${editable ? ' wf-editable' : ''}`, role: 'application',
+  const el = h('div', { class: `flow-canvas${editable ? ' wf-editable' : ''}`, role: 'application',
     'aria-label': editable ? 'Canevas du workflow (modification)' : 'Canevas du workflow' }, viewport, tools);
 
   const applyView = () => {

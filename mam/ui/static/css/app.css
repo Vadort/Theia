@@ -1261,11 +1261,11 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .wf-stage-body { flex: 1; min-height: 560px; display: flex; }
 .wf-stage-body > .state { margin: auto; }
 
-.wf-canvas { position: relative; flex: 1; min-height: 560px; overflow: hidden; cursor: grab; touch-action: none; user-select: none;
+.flow-canvas { position: relative; flex: 1; min-height: 560px; overflow: hidden; cursor: grab; touch-action: none; user-select: none;
   background-color: var(--bg);
   background-image: radial-gradient(circle, color-mix(in srgb, var(--text) 14%, transparent) 1px, transparent 1.2px);
   background-size: 22px 22px; }
-.wf-canvas:active { cursor: grabbing; }
+.flow-canvas:active { cursor: grabbing; }
 .wf-viewport { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .wf-links { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
 .wf-link { fill: none; stroke: color-mix(in srgb, var(--text) 40%, transparent); stroke-width: 2.5; stroke-linecap: round; }
