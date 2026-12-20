@@ -296,12 +296,12 @@ fichiers.
 
 ### workflow
 
-**Rôle** : exécuter les **workflows** (briques : [workflows.md](workflows.md)), étape par étape.
+**Rôle** : exécuter les **workflows** (briques : [workflows.md](workflows.md)) : faire avancer chaque job de brique en brique sur le graphe, branches parallèles comprises.
 
 | Étape | Détail |
 |---|---|
 | Déclenchement | pas dans ce service : l'**indexer** crée l'exécution et ses étapes dans la transaction qui marque le média indexé (déclencheur « Média prêt ») ; l'**api** pour un lancement manuel |
-| Exécution | `WORKFLOW_CONCURRENCY` fils prennent chacun une étape prête (`FOR UPDATE SKIP LOCKED`), exécutent l'action avec les droits du propriétaire du workflow, puis valident en une transaction « action faite + étape terminée + étape suivante prête » |
+| Exécution | `WORKFLOW_CONCURRENCY` fils prennent chacun une étape prête (`FOR UPDATE SKIP LOCKED`), exécutent l'action avec les droits du propriétaire du workflow, puis valident en une transaction « action faite + étape terminée + briques suivantes prêtes » (une étape par brique et par job : jonction exécutée une fois) |
 | Échec | transaction annulée, échec noté ; nouvel essai avec délai croissant pour une erreur passagère, échec définitif sinon (relance depuis la page Workflows) |
 
 **Ne fait pas** : aucun transcodage (Send to : envoi mis en file pour le transcoder), aucun accès aux fichiers.
