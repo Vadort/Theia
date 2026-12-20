@@ -20,7 +20,7 @@ const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['runnin
   ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
 
 /** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
-export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], apiEndpoints = [] } = {}) {
+export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], copyStorages = [], apiEndpoints = [] } = {}) {
   if (!brick) return '';
   const p = params || {};
   const fieldLabel = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
@@ -33,7 +33,8 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       return s ? `« ${s.name} »${p.tag ? ` · mot-clé ${p.tag}` : ''}` : 'recherche à choisir';
     }
     case 'metadata.read': return condition();
-    case 'tags.remove': return [p.tags, p.trigger_tags ? 'mots-clés anti-boucle' : ''].filter(Boolean).join(' + ') || 'mots-clés à choisir';
+    case 'tags.remove': return [p.tags, p.trigger_tags ? 'mots-clés anti-boucle' : '',
+      p.uncheck_field ? `décoche ${fieldDefs.find((f) => f.key === p.uncheck_field)?.label || p.uncheck_field}` : ''].filter(Boolean).join(' + ') || 'mots-clés à choisir';
     case 'metadata.wait': return `${condition()}${delay()}`;
     case 'user.approve': return `${p.message || 'Valider ce média ?'}${delay()}`;
     case 'asset.rename': return naming.find((c) => c.id === p.convention)?.pattern || (p.convention ? p.convention : 'convention à choisir');
@@ -54,7 +55,7 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
     case 'send.to': {
       if (!p.storage_id) return 'destination à choisir';
       const name = storages.find((s) => s.id === p.storage_id)?.name || 'stockage de playout';
-      return `${name}${p.storage_subdir ? ` / ${p.storage_subdir}` : ''}${p.overwrite ? ' (remplace)' : ''}`;
+      return `${name}${p.storage_subdir ? ` / ${p.storage_subdir}` : ''}${p.overwrite ? ' (remplace)' : ''}${p.pad === false ? ' · sans PAD' : ' · PAD'}`;
     }
     case 'media.transcode': {
       if (p.profile && p.profile !== 'custom') return choice('profile', p.profile);
@@ -76,7 +77,8 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       return checks.join(', ') || 'structure et pistes';
     }
     case 'asset.create': case 'asset.copy': case 'asset.link': {
-      const where = p.target === 'fixed' ? (p.folder_id ? folderLabel(p.folder_id) : 'dossier à choisir') : 'dossier du média';
+      const where = p.target === 'storage' ? `${p.storage_id ? (copyStorages.find((s) => s.id === p.storage_id)?.name || 'stockage') : 'stockage à choisir'}${p.subdir ? ` / ${p.subdir}` : ''}`
+        : p.target === 'fixed' ? (p.folder_id ? folderLabel(p.folder_id) : 'dossier à choisir') : 'dossier du média';
       const src = brick.key === 'asset.create' ? `${choice('source', p.source || 'last')} → ` : '';
       return `${src}${where}${p.switch ? ' · continue dessus' : ''}`;
     }
@@ -189,7 +191,7 @@ export async function render({ api, state, params, main, signal }) {
   const approve = hasCap(state.me, 'workflows.approve');
   let catalog;
   let fieldDefs = [];
-  let options = { storages: [], saved_searches: [], naming: [], deposit_storages: [], api_endpoints: [], is_admin: false };
+  let options = { storages: [], saved_searches: [], naming: [], deposit_storages: [], copy_storages: [], api_endpoints: [], is_admin: false };
   let workflows = [];
   try {
     [catalog, fieldDefs, options, workflows] = await Promise.all([
@@ -208,7 +210,7 @@ export async function render({ api, state, params, main, signal }) {
   const sortedFolders = () => [...state.folders].map((f) => ({ id: f.id, label: folderLabel(f.id) }))
     .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
   const { storages } = options;
-  const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming, depositStorages: options.deposit_storages || [], apiEndpoints: options.api_endpoints || [] };
+  const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming, depositStorages: options.deposit_storages || [], copyStorages: options.copy_storages || [], apiEndpoints: options.api_endpoints || [] };
   const summary = (n) => brickSummary(bricks[n.brick], n.params, ctxSummary);
 
   let selectedId = params.id && workflows.some((w) => w.id === params.id) ? params.id : workflows[0]?.id || null;
@@ -336,8 +338,10 @@ export async function render({ api, state, params, main, signal }) {
       }
       case 'fields': return fieldsControl(value || {}, id, onChange);
       case 'field': {
-        const sel = h('select', { id, onchange: () => onChange(sel.value || null) }, h('option', { value: '' }, '— Choisir un champ —'),
-          fieldDefs.filter((f) => f.active !== false).map((f) => h('option', { value: f.key, selected: f.key === value }, f.label)));
+        const usable = fieldDefs.filter((f) => f.active !== false && (!param.field_types || param.field_types.includes(f.type)));
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, param.field_types ? (usable.length ? '— Aucun —' : 'Aucun champ Oui / non (Paramètres)') : '— Choisir un champ —'),
+          usable.map((f) => h('option', { value: f.key, selected: f.key === value }, f.label)));
         return sel;
       }
       case 'saved_search': {
@@ -351,6 +355,13 @@ export async function render({ api, state, params, main, signal }) {
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
           h('option', { value: '' }, list.length ? '— Choisir un stockage —' : 'Aucun stockage en écriture autorisé'),
           list.map((s) => h('option', { value: s.id, selected: s.id === value }, `${s.name}${s.playout ? ' (playout)' : ''}`)));
+        return sel;
+      }
+      case 'copy_storage': {
+        const list = options.copy_storages || [];
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, list.length ? '— Choisir un stockage —' : 'Aucun stockage en lecture et écriture autorisé'),
+          list.map((s) => h('option', { value: s.id, selected: s.id === value }, s.name)));
         return sel;
       }
       case 'api_endpoint': {

@@ -953,7 +953,7 @@ class MediaRunner:
                 except OSError:
                     log.warning("fichier temporaire de dépôt non supprimé", extra={"event": "workflow_deposit_tmp_left"})
         rel = os.path.relpath(final, base)
-        return {"storage": name, "path": rel, "size": size}
+        return {"storage": name, "path": rel, "size": size, "mtime": os.path.getmtime(final)}
 
     def _purge(self, job_id, p: dict) -> dict:
         """Suppression d'un fichier original sur un stockage SMB/NFS en écriture (brique « Supprimer », choix

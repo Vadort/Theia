@@ -85,6 +85,7 @@ class Param:
     when: tuple | None = None        # (clé, (valeurs…)) : affiché seulement si l'autre paramètre a l'une de ces valeurs
     choices_when: tuple | None = None    # (clé, {valeur: [choix permis]}) : choix proposés selon l'autre paramètre
     presets: dict | None = None          # profils : {clé: {"label", "values"}} appliqués d'un coup par l'éditeur
+    field_types: tuple | None = None     # type « field » : seulement les champs de ces types (ex. ("bool",))
 
 
 @dataclass
@@ -335,7 +336,8 @@ def _validate_send(db: Session, principal: Principal, params: dict) -> dict:
         subdir = None
     if errors:
         raise BrickInvalid(errors)
-    return {"storage_id": str(params["storage_id"]), "storage_subdir": subdir, "overwrite": bool(params.get("overwrite", False))}
+    return {"storage_id": str(params["storage_id"]), "storage_subdir": subdir, "overwrite": bool(params.get("overwrite", False)),
+            "pad": bool(params.get("pad", True))}
 
 
 def _run_send(ctx: StepContext) -> dict:
@@ -344,14 +346,18 @@ def _run_send(ctx: StepContext) -> dict:
     from mam.api.deps import has_capability
     from mam.api.send_routes import _check_name, _target
     from mam.models import SendJob
-    from mam.send import default_filename, describe_delivery, validate_filename
+    from mam.send import default_filename, describe_delivery, pivot_plan, validate_filename
     asset = _require_asset(ctx)
+    pad = ctx.params.get("pad", True)
     if not has_capability(ctx.db, ctx.principal, "assets.send"):
         raise BrickError("le propriétaire du workflow n'a plus le droit « Send to »")
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
     try:
         storage = _target(ctx.db, ctx.principal, uuid.UUID(ctx.params["storage_id"]))
-        filename = validate_filename(default_filename(asset.title, describe_delivery()["extension"]))
+        # Sans PAD (contrôle qualité fait par une brique « Contrôle qualité ») : comme « Envoyer quand même », format
+        # pivot déjà produit, ou produit pendant l'envoi, ou original tel quel ; ni transcodage PAD ni contrôle PAD.
+        plan = None if pad else pivot_plan(ctx.db, asset)
+        filename = validate_filename(default_filename(asset.title, plan["extension"] if plan else describe_delivery()["extension"]))
         _check_name(ctx.db, storage, ctx.params.get("storage_subdir"), filename, ctx.params.get("overwrite", False), False)
     except HTTPException as exc:
         detail = exc.detail
@@ -361,10 +367,11 @@ def _run_send(ctx: StepContext) -> dict:
         raise BrickError(f"Send to refusé : {message}") from None
     job = SendJob(asset_id=asset.id, storage_id=storage.id, storage_subdir=ctx.params.get("storage_subdir"), filename=filename,
                   overwrite=ctx.params.get("overwrite", False), status="pending", created_by=ctx.principal.user.id,
-                  detail="en attente")
+                  kind="pad" if pad else "pivot", detail="en attente" if pad else f"en attente : {plan['label']}")
     ctx.db.add(job)
     ctx.db.flush()
-    return {"send_id": str(job.id), "storage": storage.name, "filename": filename}
+    return {"send_id": str(job.id), "storage": storage.name, "filename": filename, "pad": pad,
+            **({} if pad else {"delivery": plan["label"]})}
 
 
 def _validate_wait(db: Session, principal: Principal, params: dict) -> dict:
@@ -475,11 +482,17 @@ def _validate_tags_remove(db: Session, principal: Principal, params: dict) -> di
     if len(tags) > 30 or any(len(t) > 50 for t in tags):
         errors["tags"] = "30 mots-clés au plus, de 50 caractères chacun"
     triggers = bool(params.get("trigger_tags", False))
-    if not tags and not triggers:
-        errors["tags"] = "indiquez les mots-clés à retirer, ou cochez « mots-clés anti-boucle »"
+    uncheck = str(params.get("uncheck_field") or "").strip()
+    if uncheck:
+        from mam.api.metadata_field_routes import definitions
+        bools = {f.key for f in definitions(db) if f.active and f.type == "bool"}
+        if uncheck not in bools:
+            errors["uncheck_field"] = "choisissez un champ Oui / non actif"
+    if not tags and not triggers and not uncheck:
+        errors["tags"] = "indiquez les mots-clés à retirer, cochez « mots-clés anti-boucle » ou choisissez un champ à décocher"
     if errors:
         raise BrickInvalid(errors)
-    return {"tags": ", ".join(tags), "trigger_tags": triggers}
+    return {"tags": ", ".join(tags), "trigger_tags": triggers, "uncheck_field": uncheck or None}
 
 
 def trigger_tags(db: Session) -> list[str]:
@@ -499,6 +512,15 @@ def _run_tags_remove(ctx: StepContext) -> dict:
     fields = dict(asset.fields or {})
     tags = fields.get("tags") if isinstance(fields.get("tags"), list) else []
     removed = [t for t in tags if fold(str(t)) in drop]
+    unchecked = None
+    key = ctx.params.get("uncheck_field")
+    if key:
+        if key not in {k for k, _ in _bool_fields(ctx.db)}:
+            raise BrickError(f"le champ « {key} » n'est plus un champ Oui / non actif : corrigez la brique")
+        if fields.get(key) is not False:
+            fields[key] = False                          # décoché : « non »
+            asset.fields = fields
+            unchecked = key
     if removed:
         kept = [t for t in tags if fold(str(t)) not in drop]
         if kept:
@@ -506,7 +528,16 @@ def _run_tags_remove(ctx: StepContext) -> dict:
         else:
             fields.pop("tags", None)
         asset.fields = fields or None
-    return {"removed": removed, "message": ("mots-clés retirés : " + ", ".join(map(str, removed))) if removed else "aucun de ces mots-clés sur le média"}
+    parts = [("mots-clés retirés : " + ", ".join(map(str, removed))) if removed else ""]
+    if unchecked:
+        parts.append(f"« {dict(_bool_fields(ctx.db))[unchecked]} » décoché")
+    message = " ; ".join(p for p in parts if p) or "rien à changer sur le média"
+    return {"removed": removed, "unchecked": unchecked, "message": message}
+
+
+def _bool_fields(db: Session) -> list[tuple[str, str]]:
+    from mam.api.metadata_field_routes import definitions
+    return [(f.key, f.label) for f in definitions(db) if f.active and f.type == "bool"]
 
 
 # --- Conditions sur une métadonnée (Lire, Attendre) -----------------------------------------------------------------
@@ -909,10 +940,13 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                                   help="Champs de métadonnées descriptives (Paramètres) ; vide : champ non modifié."),)),
                      _validate_metadata, _run_metadata),
     "tags.remove": (Brick("tags.remove", "action", "Retirer des mots-clés",
-                          "Retire des mots-clés du média (casse et accents indifférents). Avec les mots-clés anti-boucle, le "
+                          "Retire des mots-clés du média (casse et accents indifférents) et peut décocher un champ Oui / non. "
+                          "Avec les mots-clés anti-boucle, le "
                           "média peut de nouveau déclencher un workflow « Recherche enregistrée » s'il correspond encore à sa "
                           "recherche.", "tag", "Métadonnées",
                           (Param("tags", "text", "Mots-clés à retirer", help="Séparés par des virgules (ex. wf-pad, à revoir)."),
+                           Param("uncheck_field", "field", "Décocher le champ Oui / non (facultatif)", field_types=("bool",),
+                                 help="Par exemple PAD : le média repasse à « non »."),
                            Param("trigger_tags", "bool", "Retirer aussi les mots-clés anti-boucle des workflows « Recherche enregistrée »",
                                  default=False, help="Attention : si le média correspond toujours à la recherche, le workflow "
                                  "repart à son prochain passage (changez d'abord une métadonnée pour éviter une boucle)."))),
@@ -945,9 +979,14 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                          (Param("folder_id", "folder", "Dossier cible", required=True),)),
                    _validate_move, _run_move),
     "send.to": (Brick("send.to", "action", "Send to",
-                      "Envoie le média vers un stockage de playout (format pivot, conformité vérifiée), comme le bouton "
-                      "Send to de la fiche ; le transcodage se fait sur le worker.", "send", "Médias",
+                      "Envoie le média vers un stockage de playout, comme le bouton Send to de la fiche ; le transcodage se "
+                      "fait sur le worker. Avec le PAD : livraison au profil PAD, conformité vérifiée. Sans le PAD (contrôle "
+                      "fait par une brique « Contrôle qualité ») : format pivot ou original tel quel, sans contrôle PAD.",
+                      "send", "Médias",
                       (Param("storage_id", "storage", "Destination", required=True),
+                       Param("pad", "bool", "Faire le PAD (transcodage et contrôle de conformité)", default=True,
+                             help="Décoché : livre le format pivot (ou l'original tel quel) sans contrôle PAD, comme "
+                                  "« Envoyer quand même »."),
                        Param("storage_subdir", "text", "Sous-dossier", help="Facultatif, sur le stockage de playout."),
                        Param("overwrite", "bool", "Remplacer un fichier du même nom", default=False))),
                 _validate_send, _run_send),

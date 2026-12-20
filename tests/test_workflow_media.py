@@ -498,3 +498,79 @@ def test_qc_r103_levels(tmp_path):
     loose = media.clean_qc({"gamut": True, "gamut_tolerance": 5})
     assert {c["key"]: c for c in media.evaluate_qc(probe, loose, str(tmp_path))["checks"]}["gamut"]["ok"]
     assert media.qc_args("/w/s", "/w", opts, False, True) is None   # pas de vidéo : rien à analyser
+
+
+# --- Copie physique vers un stockage, Send to sans PAD, décocher un champ Oui / non --------------------------------
+
+def test_physical_copy_to_writable_storage_creates_asset_on_storage(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    sid = add_storage(Session, ids, tmp)                                         # dossier « Prêts » : alice y dépose
+    ro = add_storage(Session, ids, tmp, read_only=True)
+    bad = graph_body(ids, [node("cp", "asset.copy", target="storage", storage_id=str(ro))], [link("t", "cp")])
+    r = client.post("/workflows", headers=h["alice"], json=bad)
+    assert r.status_code == 422 and "lecture et écriture" in r.text
+    assert [s["id"] for s in client.get("/workflows/options", headers=h["alice"]).json()["copy_storages"]] == [str(sid)]
+    g = graph_body(ids, [node("cp", "asset.copy", target="storage", storage_id=str(sid), subdir="copies/{asset.code}",
+                              conflict="rename", title="{asset.title} NAS", switch=True),
+                         node("m", "metadata.set", fields={"programme": "Sur le NAS"})],
+                   [link("t", "cp"), link("cp", "m")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        src = s.get(Asset, a)
+        src.media_metadata = {"detected_kind": "video"}
+        src.size_bytes = 8
+        s.add(Derivative(asset_id=a, kind=DerivativeKind.PROXY, status=DerivativeStatus.READY, format="mp4",
+                         storage_key=f"derivatives/{a}/proxy.mp4", size_bytes=5))
+        s.commit()
+        key, code = src.storage_key, src.code
+    base.objects[key] = (b"ORIGINAL", "video/mp4")
+    base.objects[f"derivatives/{a}/proxy.mp4"] = (b"PROXY", "video/mp4")
+    (tmp / str(sid) / "copies" / code).mkdir(parents=True)
+    (tmp / str(sid) / "copies" / code / "rush.mp4").write_bytes(b"deja la")   # nom pris : « rush (2).mp4 »
+    index(Session, a)
+    work(Session, runner())
+    run = one_run(Session)
+    assert run.status == "succeeded", run.error
+    with Session() as s:
+        cp = s.scalar(select(Asset).where(Asset.title == "rush NAS"))
+        rel = f"copies/{code}/rush (2).mp4"
+        assert cp.storage_id == sid and cp.location_path == rel and cp.storage_key == f"storages/{sid}/{rel}"
+        assert cp.folder_id == ids["prets"] and cp.status == AssetStatus.INDEXED and cp.size_bytes == 8
+        assert cp.location_mtime == os.path.getmtime(tmp / str(sid) / rel)          # le scan le reconnaîtra tel quel
+        assert cp.fields == {"programme": "Sur le NAS"}                             # job continué sur la copie
+        d = s.scalar(select(Derivative).where(Derivative.asset_id == cp.id))
+        assert base.objects[d.storage_key][0] == b"PROXY"
+    assert (tmp / str(sid) / rel).read_bytes() == b"ORIGINAL"
+    assert (tmp / str(sid) / "copies" / code / "rush.mp4").read_bytes() == b"deja la"
+
+
+def test_send_to_without_pad_and_uncheck_bool(media_world):
+    from mam.models import MetadataField, PLAYOUT_TAG, SendJob
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    sid = add_storage(Session, ids, tmp)
+    with Session() as s:
+        s.get(Storage, sid).tags = [PLAYOUT_TAG]
+        grant(s, ids["alice"], "assets.send")
+        s.add(MetadataField(key="pad", label="PAD", type="bool", position=99))
+        s.commit()
+    r = client.post("/workflows", headers=h["alice"], json=graph_body(ids, [node("r", "tags.remove", uncheck_field="programme")], [link("t", "r")]))
+    assert r.status_code == 422 and "Oui / non" in r.text                          # pas un champ booléen
+    g = graph_body(ids, [node("s1", "send.to", storage_id=str(sid)), node("s2", "send.to", storage_id=str(sid), pad=False,
+                                                                        storage_subdir="sans-pad"),
+                         node("r", "tags.remove", uncheck_field="pad")],
+                   [link("t", "s1"), link("s1", "s2"), link("s2", "r")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        s.get(Asset, a).fields = {"pad": True, "tags": ["x"]}
+        s.commit()
+    index(Session, a)
+    drain(Session)
+    with Session() as s:
+        jobs = {j.storage_subdir: j for j in s.scalars(select(SendJob))}
+        assert jobs[None].kind == "pad" and jobs["sans-pad"].kind == "pivot"
+        assert jobs["sans-pad"].detail.startswith("en attente : ")
+        assert s.get(Asset, a).fields == {"pad": False, "tags": ["x"]}
+        st = s.scalars(select(WorkflowStep).where(WorkflowStep.brick == "tags.remove")).one()
+        assert st.output["unchecked"] == "pad" and "PAD" in st.output["message"]

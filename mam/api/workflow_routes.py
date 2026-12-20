@@ -128,6 +128,8 @@ class OptionsOut(BaseModel):
     naming: list[dict] = Field(default_factory=list, description="conventions de nommage (Paramètres)")
     deposit_storages: list[dict] = Field(default_factory=list,
                                          description="stockages SMB/NFS en écriture utilisables par « Déposer sur un stockage »")
+    copy_storages: list[dict] = Field(default_factory=list,
+                                      description="stockages SMB/NFS en lecture et écriture utilisables par « Copie physique »")
     api_endpoints: list[dict] = Field(default_factory=list, description="hôtes d'API autorisés (sans secret) pour « Appel d'API »")
     is_admin: bool = Field(False, description="le compte peut utiliser la brique « Script » (administrateur)")
 
@@ -270,13 +272,14 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
     from mam.api.settings_routes import get_naming
     from mam.models import SavedSearch
     from mam.api.settings_routes import get_api_endpoints
-    from mam.workflows.media_bricks import deposit_targets
+    from mam.workflows.media_bricks import copy_storages, deposit_targets
     return OptionsOut(storages=[{"id": str(s.id), "name": s.name} for s in _targets(db, principal)],
                       saved_searches=[{"id": str(x.id), "name": x.name, "shared": x.shared, "params": x.params}
                                       for x in db.scalars(visible_searches(db, principal).order_by(SavedSearch.name))],
                       naming=[{"id": c["id"], "name": c["name"], "pattern": c["pattern"]} for c in get_naming(db)],
                       deposit_storages=[{"id": str(s.id), "name": s.name, "playout": s.is_playout}
                                         for s in deposit_targets(db, principal)],
+                      copy_storages=[{"id": str(s.id), "name": s.name} for s in copy_storages(db, principal)],
                       api_endpoints=[{"id": e["id"], "name": e["name"], "base_url": e["base_url"]} for e in get_api_endpoints(db)],
                       is_admin=bool(principal.user.is_admin))
 

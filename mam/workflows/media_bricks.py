@@ -23,6 +23,7 @@ from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, Bri
 
 MEDIA_RECHECK_SECONDS = 5
 FOLDER_TARGETS = {"media": "Le dossier du média", "fixed": "Un dossier choisi"}
+COPY_TARGETS = {**FOLDER_TARGETS, "storage": "Un stockage SMB/NFS en lecture et écriture"}
 CONFLICTS = {"fail": "Échec (ne rien écraser)", "rename": "Renommer (« nom (2) »)", "overwrite": "Remplacer"}
 SOURCES_FILE = media.SOURCES
 NAME_BAD = re.compile(r"[^\w .,()+@&'-]+")
@@ -87,9 +88,10 @@ def safe_name(text: str, ext: str | None) -> str:
     return f"{base}.{ext}" if ext else base
 
 
-def _target_folder(db: Session, principal: Principal, params: dict, errors: dict, right: Right) -> dict:
+def _target_folder(db: Session, principal: Principal, params: dict, errors: dict, right: Right,
+                   targets: dict = FOLDER_TARGETS) -> dict:
     out = {"target": params.get("target") or "media", "folder_id": None}
-    if out["target"] not in FOLDER_TARGETS:
+    if out["target"] not in targets:
         errors["target"] = "choix inconnu"
     if out["target"] == "fixed":
         try:
@@ -122,8 +124,8 @@ def _copy_fields(src: Asset, keep: bool) -> dict | None:
     return fields
 
 
-def _new_asset_params(params: dict, db: Session, principal: Principal, errors: dict) -> dict:
-    out = _target_folder(db, principal, params, errors, Right.UPLOAD)
+def _new_asset_params(params: dict, db: Session, principal: Principal, errors: dict, targets: dict = FOLDER_TARGETS) -> dict:
+    out = _target_folder(db, principal, params, errors, Right.UPLOAD, targets)
     out["title"] = _text_param(params, "title", False, 255) or "{asset.title}"
     out["copy_fields"] = bool(params.get("copy_fields", True))
     out["switch"] = bool(params.get("switch", False))
@@ -245,6 +247,92 @@ def _validate_copy(db: Session, principal: Principal, params: dict) -> dict:
     return out
 
 
+def copy_storages(db: Session, principal: Principal) -> list[Storage]:
+    """Stockages où une copie physique peut aller : en écriture (dépôt possible) et droit « dépôt » sur leur dossier
+    (le nouvel asset y est indexé, comme les fichiers trouvés par les scans)."""
+    out = []
+    for s in deposit_targets(db, principal):
+        folder = db.get(Folder, s.folder_id)
+        if folder is not None and Right.UPLOAD in effective_rights(db, principal, folder):
+            out.append(s)
+    return out
+
+
+def _validate_physical_copy(db: Session, principal: Principal, params: dict) -> dict:
+    from mam.storages.spec import SpecError, validate_subdir
+    errors: dict = {}
+    out = _new_asset_params(params, db, principal, errors, COPY_TARGETS)
+    if out["target"] == "storage":
+        if str(params.get("storage_id") or "") not in {str(s.id) for s in copy_storages(db, principal)}:
+            errors["storage_id"] = "choisissez un stockage en lecture et écriture où vous avez le droit de dépôt"
+        try:
+            subdir = _text_param(params, "subdir", False, 200) or None
+            if subdir and "{" not in subdir:
+                subdir = validate_subdir(subdir, "subdir")
+        except SpecError as exc:
+            errors["subdir"] = str(exc)
+            subdir = None
+        except BrickInvalid as exc:
+            errors.update(exc.errors)
+            subdir = None
+        conflict = params.get("conflict") or "rename"
+        if conflict not in CONFLICTS:
+            errors["conflict"] = "choix inconnu"
+        out.update(storage_id=str(params.get("storage_id") or ""), subdir=subdir, conflict=conflict)
+    if errors:
+        raise BrickInvalid(errors)
+    return out
+
+
+def _copy_to_storage(ctx: StepContext, asset: Asset) -> dict:
+    """Copie physique vers un stockage SMB/NFS en écriture : l'original y est déposé (fichier temporaire puis nom
+    final), les dérivés recopiés dans Theia ; le nouvel asset désigne le fichier déposé, dans le dossier du stockage
+    (le scan suivant le reconnaît : même chemin, même taille, même date)."""
+    out = dict(ctx.output or {})
+    if not out.get("deposited"):
+        if out.get("media_job") is None:
+            storage = next((s for s in copy_storages(ctx.db, ctx.principal) if str(s.id) == ctx.params.get("storage_id")), None)
+            if storage is None:
+                raise BrickError("le propriétaire du workflow ne peut plus copier sur ce stockage (droits, stockage désactivé "
+                                 "ou en lecture seule)")
+            subdir = render_template(ctx.params.get("subdir") or "", ctx) or None
+            if subdir:
+                from mam.storages.spec import SpecError, validate_subdir
+                try:
+                    subdir = validate_subdir(subdir, "subdir")
+                except SpecError as exc:
+                    raise BrickError(f"sous-dossier invalide : {exc}") from None
+            ext = os.path.splitext(asset.filename or "")[1].lstrip(".").lower() or None
+            name = safe_name(os.path.splitext(asset.filename or asset.title)[0], ext)
+            await_job(ctx, "deposit", {"source_key": asset.storage_key, "size": asset.size_bytes, "storage_id": str(storage.id),
+                                       "subdir": subdir, "filename": name, "conflict": ctx.params.get("conflict", "rename")},
+                      {"new_id": str(uuid.uuid4()), "storage_id": str(storage.id)})
+        job = await_job(ctx, "deposit", {})
+        out = {**out, "deposited": job.result or {}, "media_job": None}
+        derivs = _ready_derivatives(ctx.db, asset)
+        if derivs:                                   # 2e travail : dérivés recopiés (vignette, proxy…)
+            new_id = out["new_id"]
+            pairs = [{"src": d.storage_key, "dst": f"derivatives/{new_id}/{os.path.basename(d.storage_key)}"} for d in derivs]
+            ctx.output = {k: v for k, v in out.items() if k != "media_job"}
+            await_job(ctx, "copy", {"pairs": pairs}, {**ctx.output, "derivatives": [str(d.id) for d in derivs]})
+    elif out.get("media_job"):
+        await_job(ctx, "copy", {})
+    return out
+
+
+def _new_copy_asset(ctx: StepContext, asset: Asset, new_id: uuid.UUID, folder: Folder, storage_key: str, **extra) -> Asset:
+    title = " ".join(render_template(ctx.params.get("title") or "{asset.title}", ctx).split())[:255] or asset.title
+    new = Asset(id=new_id, title=title, filename=extra.pop("filename", asset.filename), mime_type=asset.mime_type,
+                size_bytes=extra.pop("size_bytes", asset.size_bytes), storage_key=storage_key, folder_id=folder.id,
+                status=AssetStatus.INDEXED, duration_seconds=asset.duration_seconds,
+                media_metadata=dict(asset.media_metadata) if asset.media_metadata else None,
+                custom_metadata=list(asset.custom_metadata) if asset.custom_metadata and ctx.params.get("copy_fields", True) else None,
+                fields=_copy_fields(asset, ctx.params.get("copy_fields", True)), **extra)
+    ctx.db.add(new)
+    ctx.db.flush()
+    return new
+
+
 def _ready_derivatives(db: Session, asset: Asset) -> list[Derivative]:
     return list(db.scalars(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.status == DerivativeStatus.READY,
                                                     Derivative.uses_original.is_(False))))
@@ -255,6 +343,22 @@ def _copy_like(ctx: StepContext, physical: bool) -> dict:
     if asset.status is not AssetStatus.INDEXED:
         raise BrickError("l'indexation du média doit d'abord réussir", permanent=False)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    if physical and ctx.params.get("target") == "storage":
+        out = _copy_to_storage(ctx, asset)
+        from mam.storages.files import external_key
+        storage = ctx.db.get(Storage, uuid.UUID(out["storage_id"]))
+        folder = ctx.db.get(Folder, storage.folder_id) if storage else None
+        if storage is None or folder is None:
+            raise BrickError("stockage de destination supprimé")
+        dep = out["deposited"]
+        rel = dep["path"]
+        new = _new_copy_asset(ctx, asset, uuid.UUID(out["new_id"]), folder, external_key(storage.id, rel),
+                              filename=os.path.basename(rel)[:255], size_bytes=int(dep.get("size") or asset.size_bytes or 0),
+                              storage_id=storage.id, location_path=rel, location_mtime=dep.get("mtime"))
+        _copy_derivative_rows(ctx, new, out)
+        res = _finish_new(ctx, new, folder, "copie physique")
+        res.update(storage=storage.name, path=rel, message=f"copie physique : {storage.name} › {rel}")
+        return res
     folder = _resolve_target(ctx, asset)
     out = dict(ctx.output or {})
     if out.get("media_job") is None:
@@ -266,25 +370,21 @@ def _copy_like(ctx: StepContext, physical: bool) -> dict:
         await_job(ctx, "copy", {"pairs": pairs}, {"new_id": str(new_id), "derivatives": [str(d.id) for d in derivs]})
     await_job(ctx, "copy", {})
     new_id = uuid.UUID(out["new_id"])
-    title = " ".join(render_template(ctx.params.get("title") or "{asset.title}", ctx).split())[:255] or asset.title
-    new = Asset(id=new_id, title=title, filename=asset.filename, mime_type=asset.mime_type, size_bytes=asset.size_bytes,
-                storage_key=f"originals/{new_id}" if physical else asset.storage_key, folder_id=folder.id,
-                status=AssetStatus.INDEXED, duration_seconds=asset.duration_seconds,
-                media_metadata=dict(asset.media_metadata) if asset.media_metadata else None,
-                custom_metadata=list(asset.custom_metadata) if asset.custom_metadata and ctx.params.get("copy_fields", True) else None,
-                fields=_copy_fields(asset, ctx.params.get("copy_fields", True)))
-    ctx.db.add(new)
-    ctx.db.flush()
+    new = _new_copy_asset(ctx, asset, new_id, folder, f"originals/{new_id}" if physical else asset.storage_key)
+    _copy_derivative_rows(ctx, new, out)
+    return _finish_new(ctx, new, folder, "copie physique" if physical else "copie virtuelle")
+
+
+def _copy_derivative_rows(ctx: StepContext, new: Asset, out: dict) -> None:
     for did in out.get("derivatives") or []:
         d = ctx.db.get(Derivative, uuid.UUID(did))
         if d is None:
             continue
         ctx.db.add(Derivative(asset_id=new.id, kind=d.kind, status=DerivativeStatus.READY, format=d.format,
-                              storage_key=f"derivatives/{new_id}/{os.path.basename(d.storage_key)}", width=d.width,
+                              storage_key=f"derivatives/{new.id}/{os.path.basename(d.storage_key)}", width=d.width,
                               height=d.height, size_bytes=d.size_bytes, attempts=0, progress=100, profile=d.profile,
                               decision=d.decision, encoder=d.encoder))
     ctx.db.flush()
-    return _finish_new(ctx, new, folder, "copie physique" if physical else "copie virtuelle")
 
 
 def _run_copy(ctx: StepContext) -> dict:
@@ -458,6 +558,16 @@ NEW_ASSET_PARAMS = (
           help="Les briques suivantes agissent alors sur le nouvel asset."),
 )
 
+COPY_PARAMS = (
+    Param("target", "choice", "Destination", default="media", choices=COPY_TARGETS),
+    Param("folder_id", "folder", "Dossier choisi", when=_w("target", "fixed")),
+    Param("storage_id", "copy_storage", "Stockage (lecture et écriture)", when=_w("target", "storage"),
+          help="Stockages SMB/NFS en écriture où le propriétaire du workflow a le droit de dépôt."),
+    Param("subdir", "template", "Sous-dossier sur le stockage", when=_w("target", "storage"), help="Vide : racine. " + TEMPLATE_HELP),
+    Param("conflict", "choice", "Si le fichier existe déjà", default="rename", choices=CONFLICTS, when=_w("target", "storage")),
+    *NEW_ASSET_PARAMS[2:],
+)
+
 MEDIA_ACTIONS = {
     "media.transcode": (Brick("media.transcode", "action", "Transcoder",
                               "Produit un fichier dans le format choisi (conteneur, codecs, taille, cadence, sonie, extrait), "
@@ -476,9 +586,11 @@ MEDIA_ACTIONS = {
                            (Param("source", "choice", "Fichier", default="last", choices=media.SOURCES), *NEW_ASSET_PARAMS)),
                      _validate_create, _run_create),
     "asset.copy": (Brick("asset.copy", "action", "Copie physique",
-                         "Crée une copie indépendante du média (nouveau fichier original et dérivés recopiés dans le "
-                         "stockage de Theia) dans un dossier.", "copy", "Traitements", NEW_ASSET_PARAMS),
-                   _validate_copy, _run_copy),
+                         "Crée une copie indépendante du média (nouveau fichier original et dérivés recopiés) : dans le "
+                         "stockage de Theia (dossier du média ou dossier choisi), ou déposée sur un stockage SMB/NFS en "
+                         "lecture et écriture (le nouvel asset est indexé dans le dossier de ce stockage).", "copy",
+                         "Traitements", COPY_PARAMS),
+                   _validate_physical_copy, _run_copy),
     "asset.link": (Brick("asset.link", "action", "Copie virtuelle",
                          "Crée un second asset qui partage le fichier original de la source (aucune copie du fichier) : "
                          "métadonnées et dossier propres. Le fichier n'est supprimé qu'avec le dernier asset qui le désigne.",
