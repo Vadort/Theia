@@ -520,7 +520,7 @@ Détails : [« Stockages SMB/NFS »](ingest.md#stockages-smbnfs).
   local partagé n'est supposé.
 - **ID des assets** : chaque média reçoit à sa création un ID de 6 caractères (A-Z, 0-9, ex. `K8M3QZ`), unique,
   affiché « ID » dans la fiche, la bibliothèque et la page Jobs ; le taper dans la recherche (casse indifférente)
-  retrouve le média. Après une mise à jour qui l'introduit (migration 0029), lancer `python -m mam.cli reindex`.
+  retrouve le média, comme un morceau de l'ID d'au moins 3 caractères (`K8M`, `M3QZ`). Après une mise à jour qui l'introduit (migration 0029), lancer `python -m mam.cli reindex`.
 - **Recherche** : par l'API uniquement (Elasticsearch, analyse française, préfixe, accents et casse ignorés),
   avec repli automatique en SQL si Elasticsearch est indisponible. Pour reconstruire l'index :
   `python -m mam.cli reindex` (§ 6). Une réparation nocturne `--repair` est conseillée (§ 14).

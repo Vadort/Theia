@@ -11,7 +11,7 @@ import mam.models as models
 from mam.models import Asset, AssetStatus, FolderGrant, FolderRole, User, new_asset_code
 from mam.permissions import create_folder, default_folder
 from mam.search.index import MAPPINGS, SearchIndex, build_document
-from mam.search.query import SearchParams, as_asset_code, build_es_query, sql_search
+from mam.search.query import SearchParams, as_asset_code, as_partial_code, build_es_query, sql_search
 
 CODE = re.compile(r"^[A-Z0-9]{6}$")
 
@@ -101,9 +101,22 @@ def test_es_query_matches_code_only_for_q():
     clause = {"term": {"code": {"value": "AB12CD", "boost": 100.0}}}
     q = build_es_query(SearchParams(q=" ab12cd "), None)["query"]["bool"]["must"][0]["bool"]["should"]
     assert clause in q
-    for p in (SearchParams(q="ab12c"), SearchParams(title="ab12cd"), SearchParams(filename="ab12cd"),
-              SearchParams(q="interview marie")):
+    for p in (SearchParams(title="ab12cd"), SearchParams(filename="ab12cd"), SearchParams(q="interview marie"),
+              SearchParams(q="reu"), SearchParams(q="ab"), SearchParams(q="k5l 5wp")):
         assert "'code'" not in str(build_es_query(p, None))
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("K5L", "K5L"), ("k5l5", "K5L5"), (" L5WP ", "L5WP"), ("5L5WP", "5L5WP"), ("JOUR", "JOUR"),
+    ("reu", None), ("K5", None), ("K5L5WP", None), ("K5 L5", None), ("K5-L", None), ("", None), (None, None)])
+def test_what_counts_as_a_partial_code(text, expected):
+    assert as_partial_code(text) == expected
+
+
+def test_es_query_matches_partial_code_anywhere():
+    should = build_es_query(SearchParams(q=" 5l5w "), None)["query"]["bool"]["must"][0]["bool"]["should"]
+    assert {"wildcard": {"code": {"value": "*5l5w*", "boost": 20.0, "case_insensitive": True}}} in should
+    assert not any("term" in c and "code" in c["term"] for c in should)       # l'ID exact n'est pas cherché
 
 
 def test_document_and_mapping_carry_the_code(ctx):
@@ -126,8 +139,10 @@ def test_sql_search_by_code_case_insensitive_and_exact(ctx):
         for q in ("QX7P2M", "qx7p2m", " Qx7P2m "):
             items, total = sql_search(s, SearchParams(q=q), None)
             assert {a.id for a in items} == {target.id, named.id} and total == 2
-        items, _ = sql_search(s, SearchParams(q="QX7P2"), None)        # ID partiel : seulement le nom qui le contient
-        assert [a.id for a in items] == [named.id]
+        for q in ("QX7P2", "x7p", "7P2M", " p2m "):                       # ID partiel, à toute position
+            items, _ = sql_search(s, SearchParams(q=q), None)
+            assert {a.id for a in items} == {target.id, named.id}, q
+        assert sql_search(s, SearchParams(q="qxp"), None)[0] == []         # pas dans l'ID (ni dans un nom)
 
 
 def test_code_search_respects_folder_rights(ctx):
@@ -166,6 +181,8 @@ def test_real_elasticsearch_finds_code_first():
         client.indices.refresh(index=index.alias)
         ids, total = index.search(build_es_query(SearchParams(q="k8m3qz"), {uuid.UUID(folder)}), 2000)
         assert ids[0] == "coded" and set(ids) == {"coded", "named"} and total == 2
-        assert index.search(build_es_query(SearchParams(q="K8M3Q"), None), 2000)[0] == ["named"]   # début du titre seulement
+        ids, _ = index.search(build_es_query(SearchParams(q="K8M3Q"), None), 2000)   # ID partiel : l'ID d'abord
+        assert ids[0] == "coded" and set(ids) == {"coded", "named"}
+        assert index.search(build_es_query(SearchParams(q="m3qz"), None), 2000)[0] == ["coded"]   # fin de l'ID
     finally:
         client.options(ignore_status=404).indices.delete(index=index.index_name)

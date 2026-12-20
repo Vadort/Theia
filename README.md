@@ -25,7 +25,7 @@ et des traitements FFmpeg isolés.
 | | |
 |---|---|
 | **Médiathèque** | Import par l'interface ou l'API, liste ou mosaïque, aperçu sans quitter la liste, fiche média avec lecteur et timecode SMPTE, versions de l'original, métadonnées descriptives et personnalisées (clé/valeur). |
-| **ID des assets** | Chaque média reçoit un ID court unique de 6 caractères (`K8M3QZ`), affiché partout et recherchable. |
+| **ID des assets** | Chaque média reçoit un ID court unique de 6 caractères (`K8M3QZ`), affiché partout et recherchable, en entier ou en partie (`K8M`, `M3QZ`). |
 | **Recherche rapide** | Elasticsearch avec analyse française : début de mot, plusieurs mots, casse et accents indifférents, filtres, tri, pagination. Bascule automatique sur PostgreSQL si Elasticsearch est indisponible. |
 | **Dossiers et droits** | Explorateur avec glisser-déposer. Trois niveaux par dossier, **Interdit**, **Lecture seule** et **Modification**, hérités par les sous-dossiers avec exceptions. Contrôle côté API ; droits calculés une fois puis gardés en cache (Valkey), invalidés dès qu'un dossier, un droit, un groupe ou un compte change. |
 | **Traitements** | Analyse ffprobe, vignettes JPEG, proxys **H.264/MP4** lisibles dans le navigateur (y compris pendant leur création), format pivot configurable (aucun par défaut, MXF recommandé), accélération **NVENC** si un GPU NVIDIA est utilisable. |

@@ -16,8 +16,10 @@ Comportement de la recherche texte (`q`, `title`, `filename`), identique pour le
 
 ID court de l'asset (`code`, 6 caractères A-Z et 0-9) : quand `q` a exactement cette forme (« ab12cd », « AB12CD »,
 espaces autour ignorés), l'asset portant cet ID est trouvé et classé en tête, en plus des noms correspondants ;
-égalité exacte (un ID partiel ne trouve pas l'asset par son ID). Repli SQL : même résultat, sans classement en tête ;
-droits inchangés.
+ID partiel : une saisie d'un seul mot de 3 à 5 lettres ou chiffres (« K5L », « 5L5W », « L5WP ») trouve aussi les
+assets dont l'ID la CONTIENT, à n'importe quelle position, classés après l'ID exact et avant les noms. À 3
+caractères, il faut au moins un chiffre (« reu », « jour » ne remontent pas d'ID au hasard). Repli SQL : mêmes
+résultats, sans classement ; droits inchangés.
 
 Métadonnées descriptives (mam.metadata_fields) : `q` cherche aussi, en mots entiers racinisés, dans la description,
 les mots-clés, l'émission, l'auteur, le lieu, les droits et le texte des champs ajoutés (classement moindre que
@@ -100,6 +102,18 @@ def words(text: str | None) -> list[str]:
     return re.findall(r"[^\W_]+", fold(text or ""))
 
 
+PARTIAL_CODE_RE = re.compile(r"[A-Z0-9]{3,5}")
+
+
+def as_partial_code(text: str | None) -> str | None:
+    """Saisie pouvant être un morceau d'ID court (un mot de 3 à 5 lettres ou chiffres ; à 3, au moins un chiffre) :
+    le morceau en majuscules, sinon None."""
+    candidate = (text or "").strip().upper()
+    if not PARTIAL_CODE_RE.fullmatch(candidate) or (len(candidate) == 3 and not any(c.isdigit() for c in candidate)):
+        return None
+    return candidate
+
+
 def as_asset_code(text: str | None) -> str | None:
     """Saisie ayant la forme d'un ID court d'asset (6 lettres ou chiffres, casse et espaces autour indifférents) :
     l'ID en majuscules, sinon None."""
@@ -159,6 +173,10 @@ def build_es_query(p: SearchParams, readable: set[uuid.UUID] | None) -> dict:
             code = as_asset_code(text) if with_code else None
             if code:   # ID court saisi : l'asset portant cet ID, classé en tête, en plus des noms correspondants
                 required["bool"]["should"].append({"term": {"code": {"value": code, "boost": 100.0}}})
+            part = as_partial_code(text) if with_code else None
+            if part:   # morceau d'ID : les assets dont l'ID le contient, après l'ID exact, avant les noms
+                required["bool"]["should"].append({"wildcard": {"code": {"value": f"*{part.lower()}*", "boost": 20.0,
+                                                                         "case_insensitive": True}}})
             must.append(required)
             should += boosts
     if p.type:
@@ -213,7 +231,13 @@ def _sql_filters(p: SearchParams, readable: set[uuid.UUID] | None, dialect: str 
         # littérale échappée, jamais un joker qui renverrait tout.
         by_words = and_(*(or_(*(c.contains(term, autoescape=True) for c in columns)) for term in words(raw) or [fold(raw)]))
         code = as_asset_code(raw) if with_code else None
-        conds.append(or_(Asset.code == code, by_words) if code else by_words)
+        part = as_partial_code(raw) if with_code else None
+        if code:
+            conds.append(or_(Asset.code == code, by_words))
+        elif part:
+            conds.append(or_(Asset.code.contains(part, autoescape=True), by_words))
+        else:
+            conds.append(by_words)
     if p.type:
         t = p.type.lower()
         conds.append(Asset.mime_type == t if "/" in t else Asset.mime_type.startswith(f"{t}/", autoescape=True))
