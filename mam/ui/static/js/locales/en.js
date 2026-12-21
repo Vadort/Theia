@@ -4467,6 +4467,7 @@ export const EN_PATTERNS = {
 "canal « {0} » : identifiants SMTP refusés": "channel “{0}”: SMTP credentials refused",
 "canal « {0} » injoignable : {1}: {2}": "channel “{0}” unreachable: {1}: {2}",
 "canal « {0} » retiré des Paramètres : corrigez la brique": "channel “{0}” removed from Settings: fix the brick",
+"capacité GPU atteinte ({0} conteneurs NVENC)": "GPU capacity reached ({0} NVENC containers)",
 "capacité atteinte ({0} conteneurs)": "capacity reached ({0} containers)",
 "ce flux est de type « {0} », pas {1}": "this stream is of type “{0}”, not {1}",
 "ce segment existe déjà : « {0} »": "this segment already exists: “{0}”",

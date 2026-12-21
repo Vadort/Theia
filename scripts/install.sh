@@ -19,6 +19,9 @@
 #   --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
 #   --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 12 (défaut 4 ; 12 avec plusieurs --worker),
 #                            pour tout le cluster en Swarm
+#   --ffmpeg-gpu-max N|auto  conteneurs FFmpeg sur GPU (NVENC) EN PLUS des places CPU, 0 à 8 (défaut auto : 4 si un
+#                            GPU NVIDIA est utilisable, 0 avec --no-gpu) ; ils prennent peu de CPU (décodage, filtres
+#                            et encodage sur le GPU) et ne bloquent plus les places CPU (par nœud FFmpeg)
 #   --profile NOM            réglages de capacité : standard (défauts) ou station (poste puissant, ex. 12 cœurs et
 #                            16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g,
 #                            MinIO 1g, API 2g). Les options ci-dessous l'emportent sur le profil.
@@ -163,7 +166,7 @@ MANUAL=()
 . scripts/lib/diagnose.sh   # cause probable et remède d'un service qui ne démarre pas (logs)
 
 # --- Options -----------------------------------------------------------------------------------------------
-API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FFMPEG_CPUS_OPT= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
+API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FFMPEG_GPU_MAX= FFMPEG_CPUS_OPT= INGEST_BIND_OPT= INGEST_PORTS= PUBLIC_HOST=
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 TF_USER_OPT= TF_PASS_FILE= TF_RESET=0
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT= MINIO_DIR_OPT= MINIO_MAX_OPT=
@@ -215,6 +218,7 @@ while [ $# -gt 0 ]; do
     --storage-root) need_arg "$@"; STORAGE_ROOT=$2; shift ;;
     --env) need_arg "$@"; MAM_ENV_OPT=$2; shift ;;
     --ffmpeg-max) need_arg "$@"; FFMPEG_MAX=$2; shift ;;
+    --ffmpeg-gpu-max) need_arg "$@"; FFMPEG_GPU_MAX=${2,,}; shift ;;
     --ffmpeg-cpus) need_arg "$@"; FFMPEG_CPUS_OPT=$2; shift ;;
     --profile) need_arg "$@"; PROFILE=$2; shift ;;
     --swarm) MODE_OPT=swarm ;;
@@ -318,6 +322,7 @@ check_size --minio-memory "$MINIO_MEMORY_OPT" 256 65536
 [ -z "$API_WORKERS_OPT" ] || { [[ "$API_WORKERS_OPT" =~ ^[0-9]{1,2}$ ]] && [ "$API_WORKERS_OPT" -ge 1 ] && [ "$API_WORKERS_OPT" -le 16 ]; } \
   || die "--api-workers : 1 à 16"
 [ -z "$FFMPEG_MAX" ] || { [[ "$FFMPEG_MAX" =~ ^([1-9]|1[0-2])$ ]] || die "--ffmpeg-max : 1 à 12 (limite absolue : 12 conteneurs)"; }
+[ -z "$FFMPEG_GPU_MAX" ] || { [[ "$FFMPEG_GPU_MAX" =~ ^(auto|[0-8])$ ]] || die "--ffmpeg-gpu-max : auto ou 0 à 8 (sessions NVENC simultanées)"; }
 for _s in "${RESOURCES[@]}"; do
   IFS='|' read -r _k _o _t _d <<< "$_s"
   [ -z "${RES_OPT[$_k]+x}" ] || res_ok "$_k" "${RES_OPT[$_k]}" \
@@ -372,7 +377,7 @@ SETTINGS=(
 declare -A MANAGED=(
   [COMPOSE_FILE]=- [COMPOSE_PROJECT_NAME]=- [DATABASE_URL]=- [DOCKER_GID]=- [MAM_HTTP_PORT]=--api-port
   [MAM_API_BIND]=--api-bind [MAM_API_PORT]=--api-port [CONSOLES_BIND]=--consoles-bind [STORAGE_HOST_ROOT]=--storage-root
-  [MAM_STORAGE_ROOT]=--storage-root [MAM_ENV]=--env [FFMPEG_MAX_CONTAINERS]=--ffmpeg-max [FFMPEG_CONTAINER_CPUS]=--ffmpeg-cpus
+  [MAM_STORAGE_ROOT]=--storage-root [MAM_ENV]=--env [FFMPEG_MAX_CONTAINERS]=--ffmpeg-max [FFMPEG_MAX_GPU_CONTAINERS]=--ffmpeg-gpu-max [FFMPEG_CONTAINER_CPUS]=--ffmpeg-cpus
   [FFMPEG_NVENC]=--no-gpu [FFMPEG_OPENCL]=--no-gpu [FFMPEG_WHISPER_GPU]=--no-gpu [API_WORKERS]=--api-workers [API_MEMORY]=--api-memory
   [ES_JAVA_OPTS]=--es-heap [ES_MEMORY]=--es-heap [POSTGRES_MEMORY]=--pg-memory [POSTGRES_SHARED_BUFFERS]=--pg-memory
   [POSTGRES_EFFECTIVE_CACHE_SIZE]=--pg-memory [MINIO_MEMORY]=--minio-memory [INGEST_BIND]=--ingest-bind
@@ -436,6 +441,7 @@ CAPACITY=(
   "API_WORKERS|API_WORKERS_OPT|processus de l'API, 1 à 16 (~400 Mo chacun)|2"
   "API_MEMORY|API_MEMORY_OPT|limite mémoire de l'API, ex. 1g ou 2g (auto : 512 Mo par processus, 1 Go au moins)|auto"
   "FFMPEG_MAX_CONTAINERS|FFMPEG_MAX|conteneurs FFmpeg simultanés, 1 à 12 (12 : limite absolue)|4"
+  "FFMPEG_MAX_GPU_CONTAINERS|FFMPEG_GPU_MAX|conteneurs FFmpeg sur GPU (NVENC) en plus, 0 à 8 (auto : 4 si GPU NVIDIA, sinon 0)|auto"
   "FFMPEG_CPUS|FFMPEG_CPUS_OPT|CPU par conteneur FFmpeg : auto (CPU ÷ places, 1 à 8) ou 0.5 à 16 par pas de 0,5|auto"
   "ES_HEAP|ES_HEAP_OPT|tas Java d'Elasticsearch, ex. 1g (limite du conteneur : le double)|512m"
   "POSTGRES_MEMORY|PG_MEMORY_OPT|limite mémoire de PostgreSQL, ex. 1g (cache réglé en conséquence)|512m"
@@ -451,12 +457,18 @@ capacity_current() {   # valeur en place : .env (Compose), sinon réglages du cl
   done
   printf '%s' "$2"
 }
+gpu_places() {   # gpu_places auto|N : places GPU écrites (auto : 4 si le GPU n'est pas désactivé, sinon 0)
+  if [ "$1" != auto ]; then printf '%s' "$1"
+  elif [ "${GPU_MODE:-auto}" = off ]; then printf 0
+  else printf 4; fi
+}
 capacity_ok() {   # capacity_ok CLÉ VALEUR
   local mb
   case $1 in
     API_WORKERS) [[ "$2" =~ ^([1-9]|1[0-6])$ ]] ;;
     API_MEMORY) [ "$2" = auto ] || { mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 65536 ]; } ;;
     FFMPEG_MAX_CONTAINERS) [[ "$2" =~ ^([1-9]|1[0-2])$ ]] ;;
+    FFMPEG_MAX_GPU_CONTAINERS) [[ "$2" =~ ^(auto|[0-8])$ ]] ;;
     FFMPEG_CPUS) valid_cpus "$2" ;;
     ES_HEAP) mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 31744 ] ;;
     POSTGRES_MEMORY) mb=$(size_mb "$2") && [ "$mb" -ge 256 ] && [ "$mb" -le 131072 ] ;;
@@ -1565,6 +1577,9 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     echo "API_WORKERS=$workers"
     echo "API_MEMORY=${amem,,}"
     echo "FFMPEG_MAX_CONTAINERS=${FFMPEG_MAX:-4}"
+    # Places GPU (NVENC) de chaque nœud FFmpeg, en plus des places CPU : option ou réponse > valeur précédente > auto.
+    v=${FFMPEG_GPU_MAX:-$(prev FFMPEG_MAX_GPU_CONTAINERS '^[0-8]$')}
+    echo "FFMPEG_MAX_GPU_CONTAINERS=$(gpu_places "${v:-auto}")"
     # CPU par conteneur FFmpeg : calculés sur le nœud media (le plus petit worker s'il y en a ; sinon --ffmpeg-cpus N).
     local fmode; fmode=$(choice "${FFMPEG_CPUS_OPT:-$(prev MAM_INSTALL_FFMPEG_CPUS '^(auto|[0-9]{1,2}(\.[05])?)$')}" MAM_INSTALL_FFMPEG_CPUS auto)
     echo "MAM_INSTALL_FFMPEG_CPUS=$fmode"
@@ -1764,6 +1779,10 @@ set_opt STORAGE_HOST_ROOT "$STORAGE_ROOT" /srv/mam/storages
 env_set MINIO_DATA_DIR "$MINIO_DIR"   # vide : volume Docker (étape « Stockage des médias »)
 set_opt MAM_ENV "$MAM_ENV_OPT" production
 set_opt FFMPEG_MAX_CONTAINERS "$FFMPEG_MAX" 4
+# Places GPU (NVENC) en plus des places CPU : option ou réponse > valeur en place > auto (4 avec un GPU, 0 sinon).
+if [ -n "$FFMPEG_GPU_MAX" ] || [ -z "$(env_get FFMPEG_MAX_GPU_CONTAINERS)" ]; then
+  env_set FFMPEG_MAX_GPU_CONTAINERS "$(gpu_places "${FFMPEG_GPU_MAX:-auto}")"
+fi
 # CPU par conteneur FFmpeg : option > choix mémorisé > auto. Auto : CPU du serveur ÷ places, par pas de 0,5, entre 1
 # et 8 — toutes les places restent utilisables (places effectives = min(places, CPU ÷ cette valeur)), et chaque
 # transcodage ou contrôle PAD va plus vite quand le serveur a plus de CPU que de places.
@@ -1803,11 +1822,11 @@ mem_of() { size_mb "$(env_get "$1")" 2>/dev/null || echo "$2"; }
 es_mb=$(env_get ES_MEMORY); es_mb=$(size_mb "${es_mb:-2048m}" 2>/dev/null || echo 2048)
 ff_mb=$(size_mb "$(env_get FFMPEG_CONTAINER_MEMORY | tr -d ' ')" 2>/dev/null || echo 768)
 TOTAL_MB=$(( $(mem_of API_MEMORY 1024) + $(mem_of POSTGRES_MEMORY 512) + $(mem_of MINIO_MEMORY 768) + $(mem_of REDIS_MEMORY 384) \
-  + es_mb + $(env_get FFMPEG_MAX_CONTAINERS) * ff_mb + 2000 ))            # + services secondaires, supervision, système
+  + es_mb + ($(env_get FFMPEG_MAX_CONTAINERS) + $(env_get FFMPEG_MAX_GPU_CONTAINERS || true) + 0) * ff_mb + 2000 ))            # + services secondaires, supervision, système
 if [ "$TOTAL_MB" -gt $(( MEM_MB * 9 / 10 )) ]; then
   warn "limites mémoire cumulées ≈ $TOTAL_MB Mo pour $MEM_MB Mo sur cette machine : réduisez --es-heap, --pg-memory, --minio-memory ou --ffmpeg-max."
 else
-  ok "capacité : API $(env_get API_WORKERS) processus, FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS), limites mémoire cumulées ≈ $TOTAL_MB Mo / $MEM_MB Mo"
+  ok "capacité : API $(env_get API_WORKERS) processus, FFmpeg ≤ $(env_get FFMPEG_MAX_CONTAINERS) + $(env_get FFMPEG_MAX_GPU_CONTAINERS) sur GPU, limites mémoire cumulées ≈ $TOTAL_MB Mo / $MEM_MB Mo"
 fi
 set_opt INGEST_BIND "$INGEST_BIND_OPT" 127.0.0.1
 [ -z "$INGEST_PORTS" ] || { env_set INGEST_PORT_MIN "$IP_MIN"; env_set INGEST_PORT_MAX "$IP_MAX"; }

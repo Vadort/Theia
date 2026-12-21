@@ -448,3 +448,17 @@ def test_gpu_decode_failure_keeps_nvenc_then_cpu(env):
     d = proxy(Session, aid)
     assert d.status is DerivativeStatus.READY and calls == [(True, True), (False, True)]
     assert d.encoder["mode"] == "nvenc" and det.status().available                # GPU toujours utilisé
+
+
+def test_transcoder_adds_gpu_places_only_when_nvenc_really_works():
+    from mam.transcoder.nvenc import NvencStatus
+    from mam.transcoder.worker import gpu_slots
+    cap = {"effective_limit": 4, "gpu_limit": 4}
+    assert gpu_slots(cap, lambda: NvencStatus(True, "ok", 0)) == 4
+    assert gpu_slots(cap, lambda: NvencStatus(False, "pas de GPU", 0)) == 0
+    assert gpu_slots(cap, None) == 0                                         # FFMPEG_NVENC=off
+    assert gpu_slots({"effective_limit": 4}, lambda: NvencStatus(True, "ok", 0)) == 0   # ancien lanceur
+
+    def broken():
+        raise RuntimeError("lanceur muet")
+    assert gpu_slots(cap, broken) == 0

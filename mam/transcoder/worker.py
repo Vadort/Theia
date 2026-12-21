@@ -1005,8 +1005,13 @@ def _docker_mode(s, queue, profile):
         except Exception as exc:
             log.warning("lanceur de conteneurs FFmpeg injoignable : aucun transcodage possible, nouvel essai dans 5 s (%s)", exc, extra={"event": "launcher_unreachable", "action": "vérifier le service ffmpeg-launcher"})
             time.sleep(5)
-    limit = int(capacity["effective_limit"])
+    cpu_limit = int(capacity["effective_limit"])
+    # Places GPU du lanceur (jobs NVENC, peu de CPU) : autant de fils et de places en plus, seulement si NVENC est
+    # réellement utilisable ; sinon ces fils prendraient des tâches CPU qui attendraient une place CPU du lanceur.
+    gpu_places = gpu_slots(capacity, runner.nvenc_status if s.ffmpeg_nvenc != "off" else None)
+    limit = min(ABSOLUTE_MAX, cpu_limit + gpu_places)
     log.info("jobs FFmpeg en conteneurs dédiés", extra={"event": "ffmpeg_runner_docker", "effective_limit": limit,
+                                                        "cpu_limit": cpu_limit, "gpu_limit": gpu_places,
                                                         "capacity": capacity})
     # NVENC vérifié par le lanceur, dans un vrai conteneur de job muni du GPU (le transcoder n'y a pas accès).
     nvenc = NvencDetector(runner.nvenc_status, ttl=s.ffmpeg_nvenc_check_seconds, mode=s.ffmpeg_nvenc,
@@ -1017,16 +1022,33 @@ def _docker_mode(s, queue, profile):
     accel.publish_resources(queue.r, runner="docker", container_cpus=capacity.get("container_cpus"),
                             qc_threads=qc_threads(capacity.get("container_cpus"), s.ffmpeg_threads),
                             effective_limit=limit, host_cpus=capacity.get("host_cpus"))
+    live_max = s.ffmpeg_live_max
     # Autant de fils que de places : chacun attend une place avant de prendre une tâche.
     if s.mam_node:
         # Plusieurs nœuds FFmpeg : FFMPEG_MAX_CONTAINERS (12 au plus) vaut pour tout le cluster ; la limite effective
         # calculée par le lanceur de CE nœud (ses ressources) devient la limite du nœud.
-        cluster = max(1, min(ABSOLUTE_MAX, int(capacity.get("configured") or limit)))
+        cluster = max(1, min(ABSOLUTE_MAX, int(capacity.get("configured") or cpu_limit) + gpu_places))
         log.info("limite FFmpeg : %d pour le cluster, %d sur le nœud %s", cluster, limit, s.mam_node,
                  extra={"event": "ffmpeg_node_limit", "node": s.mam_node, "cluster_limit": cluster, "node_limit": limit})
-        return transcoder, SlotPool(queue.r, cluster, live_limit=s.ffmpeg_live_max, node=s.mam_node,
+        return transcoder, SlotPool(queue.r, cluster, live_limit=live_max, node=s.mam_node,
                                     node_limit=limit), min(limit, cluster)
-    return transcoder, SlotPool(queue.r, limit, live_limit=s.ffmpeg_live_max), limit
+    return transcoder, SlotPool(queue.r, limit, live_limit=live_max), limit
+
+
+def gpu_slots(capacity: dict, nvenc_status=None) -> int:
+    """Places GPU à ajouter aux places CPU : celles du lanceur, si NVENC y est réellement utilisable (essai réel) ;
+    0 si le lanceur n'en a pas, si NVENC est désactivé ou si l'essai échoue (ou ne répond pas)."""
+    places = int(capacity.get("gpu_limit") or 0)
+    if places <= 0 or nvenc_status is None:
+        return 0
+    try:
+        status = nvenc_status()
+    except Exception:
+        log.warning("places GPU non utilisées : essai NVENC du lanceur sans réponse", exc_info=True,
+                    extra={"event": "ffmpeg_gpu_places_skipped"})
+        return 0
+    available = status.get("available") if isinstance(status, dict) else getattr(status, "available", False)
+    return places if available else 0
 
 
 if __name__ == "__main__":

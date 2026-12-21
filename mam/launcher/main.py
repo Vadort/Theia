@@ -90,6 +90,9 @@ class Settings:
         self.image = _env("FFMPEG_JOB_IMAGE", "mam-transcoder:latest")
         self.work_volume = _env("FFMPEG_WORK_VOLUME", "mam-ffmpeg-work")
         self.max_containers = int(_env("FFMPEG_MAX_CONTAINERS", "2"))
+        # Places à part pour les jobs NVENC (proxys, briques et proxy en direct sur GPU) : décodés, filtrés et encodés
+        # par le GPU, ils prennent peu de CPU ; ils ne bloquent plus les places CPU (0 : pas de places à part).
+        self.max_gpu_containers = max(0, int(_env("FFMPEG_MAX_GPU_CONTAINERS", "0") or 0))
         self.cpus = float(_env("FFMPEG_CONTAINER_CPUS", "1"))
         self.memory = parse_memory(_env("FFMPEG_CONTAINER_MEMORY", "768m"))
         self.pids = int(_env("FFMPEG_CONTAINER_PIDS", "128"))
@@ -224,6 +227,26 @@ class OutputDir(BaseModel):
 JobIn.model_rebuild()
 
 
+NVENC_SESSIONS_MAX = 8      # encodages NVENC simultanés permis par les pilotes NVIDIA ≥ 550 sur une carte grand public
+
+
+def gpu_limit(settings: "Settings", cpu_limit: int, host_memory: int) -> int:
+    """Places GPU effectives : FFMPEG_MAX_GPU_CONTAINERS, bornée par les sessions NVENC, le maximum absolu de
+    conteneurs (avec les places CPU) et la mémoire restante du serveur (80 % au plus réservés) ; 0 si NVENC est
+    désactivé."""
+    wanted = settings.max_gpu_containers
+    if wanted <= 0 or settings.nvenc_mode == "off":
+        return 0
+    limit = min(wanted, NVENC_SESSIONS_MAX, max(0, ABSOLUTE_MAX - cpu_limit))
+    if host_memory and settings.memory:
+        spare = int(host_memory * 0.8) - cpu_limit * settings.memory
+        limit = min(limit, max(0, spare // settings.memory))
+    if limit < wanted:
+        log.warning("places GPU ramenées à %d (demandé : %d ; sessions NVENC, 12 conteneurs au plus, mémoire)", limit, wanted,
+                    extra={"event": "ffmpeg_gpu_limit_capped", "action": "réduire FFMPEG_MAX_GPU_CONTAINERS ou FFMPEG_MAX_CONTAINERS"})
+    return limit
+
+
 class Launcher:
     def __init__(self, backend, settings: Settings):
         self.backend = backend
@@ -231,12 +254,15 @@ class Launcher:
         self.lock = threading.Lock()
         self.active: dict[str, str] = {}   # job → conteneur, jobs suivis par un flux en cours
         self.weights: dict[str, int] = {}  # job → places occupées (grand conteneur)
+        self.gpu_jobs: set[str] = set()     # jobs lancés sur les places GPU
         self.tick = 1.0                     # période de la surveillance (inactivité, plafond)
         self._gpu: dict[str, dict] = {}     # derniers statuts NVENC / OpenCL vérifiés (cache)
         ncpu, mem = backend.info()
         self.host_cpus, self.host_memory = ncpu, mem
         self.limit = effective_limit(settings.max_containers, settings.memory, settings.cpus, mem, ncpu)
+        self.gpu_limit = gpu_limit(settings, self.limit, mem)
         log.info("lanceur FFmpeg prêt", extra={"event": "launcher_ready", "effective_limit": self.limit,
+                                                "gpu_limit": self.gpu_limit, "gpu_configured": settings.max_gpu_containers,
                                                 "configured": settings.max_containers, "host_cpus": ncpu,
                                                 "host_memory": mem, "image": settings.image})
 
@@ -301,6 +327,14 @@ class Launcher:
         spec["host_config"]["device_requests"] = [{"driver": "nvidia", "count": -1, "capabilities": [["gpu", "video", "compute", "utility"]]}]
         spec["environment"] = {"NVIDIA_VISIBLE_DEVICES": "all", "NVIDIA_DRIVER_CAPABILITIES": "video,compute,utility"}
         return spec
+
+    def on_gpu_places(self, job: JobIn) -> bool:
+        """Job compté dans les places GPU : encodage NVENC (le décodage et les filtres suivent sur GPU quand la source
+        s'y prête). OpenCL (analyse R 103 : décodage CPU) et Whisper (CPU et mémoire) restent sur les places CPU."""
+        return self.gpu_limit > 0 and job.gpu and job.gpu_api == "nvenc" and job.size == "normal"
+
+    def _cpu_running(self, running: list[dict]) -> int:
+        return sum(1 for c in running if c["job"] not in self.gpu_jobs)
 
     def weight(self, job: JobIn) -> int:
         """Places occupées dans la limite : 1, ou plus pour un grand conteneur (mémoire, CPU)."""
@@ -382,7 +416,7 @@ class Launcher:
                 else opencl.test_args(pad.kernel_path(), "'pipe\\:1'"))       # mesures sur la sortie standard
         with self.lock:
             running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
-            if len(running) >= self.limit:
+            if self._cpu_running(running) >= self.limit:
                 return {k: cached[k] for k in ("available", "reason")} if cached else \
                     {"available": False, "reason": f"{name} non vérifié : tous les conteneurs FFmpeg sont occupés"}
             if api == "cuda":                        # python3 de l'image, mémoire d'une transcription sur GPU
@@ -447,18 +481,26 @@ class Launcher:
             raise HTTPException(status.HTTP_409_CONFLICT, f"{GPU_NAMES[job.gpu_api]} indisponible : job à lancer sans GPU")
         with self.lock:
             running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
-            extra = sum(w - 1 for jid, w in self.weights.items() if jid in self.active)
-            if len(running) + extra + self.weight(job) > self.limit:
-                raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"capacité atteinte ({self.limit} conteneurs)")
+            on_gpu = self.on_gpu_places(job)
+            if on_gpu:
+                if sum(1 for c in running if c["job"] in self.gpu_jobs) + 1 > self.gpu_limit:
+                    raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                                        f"capacité GPU atteinte ({self.gpu_limit} conteneurs NVENC)")
+            else:
+                extra = sum(w - 1 for jid, w in self.weights.items() if jid in self.active)
+                if self._cpu_running(running) + extra + self.weight(job) > self.limit:
+                    raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"capacité atteinte ({self.limit} conteneurs)")
             if str(job.job_id) in self.active:
                 raise HTTPException(status.HTTP_409_CONFLICT, "job déjà en cours")
             name = f"mam-ffmpeg-{str(job.job_id)[:8]}-{uuid.uuid4().hex[:6]}"
             container_id = self.backend.run(name, self.spec(job, command))
             self.active[str(job.job_id)] = container_id
-            if self.weight(job) > 1:
+            if on_gpu:
+                self.gpu_jobs.add(str(job.job_id))
+            elif self.weight(job) > 1:
                 self.weights[str(job.job_id)] = self.weight(job)
         log.info("conteneur FFmpeg démarré", extra={"event": "ffmpeg_container_started", "job": str(job.job_id),
-                                                     "container": container_id[:12]})
+                                                     "container": container_id[:12], "pool": "gpu" if on_gpu else "cpu"})
         return container_id
 
     def stream(self, job: JobIn, container_id: str):
@@ -511,6 +553,7 @@ class Launcher:
             with self.lock:
                 self.active.pop(job_id, None)
                 self.weights.pop(job_id, None)
+                self.gpu_jobs.discard(job_id)
 
     def stop_job(self, job_id: str) -> bool:
         with self.lock:
@@ -591,6 +634,8 @@ def health() -> dict:
 def capacity(launcher: Annotated[Launcher, Depends(get_launcher)]) -> dict:
     running = [c for c in launcher.backend.jobs() if c["state"] in ("created", "running")]
     return {"effective_limit": launcher.limit, "absolute_max": ABSOLUTE_MAX, "configured": launcher.s.max_containers,
+            "gpu_limit": launcher.gpu_limit, "gpu_configured": launcher.s.max_gpu_containers,
+            "gpu_running": sum(1 for c in running if c["job"] in launcher.gpu_jobs),
             "running": len(running), "host_cpus": launcher.host_cpus, "host_memory": launcher.host_memory,
             "container_cpus": launcher.s.cpus, "container_memory": launcher.s.memory}
 

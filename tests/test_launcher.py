@@ -332,3 +332,70 @@ def test_script_tool_only_runs_the_wrapper_without_network(setup):
     hc = spec["host_config"]
     assert hc["network_mode"] == "none" and hc["read_only"] and hc["cap_drop"] == ["ALL"]
     assert [m["Target"] for m in hc["mounts"]] == [f"{launcher.s.work_root}/{jid}"]
+
+
+# --- Places GPU (jobs NVENC) ------------------------------------------------------------------------------------------
+
+def _gpu_launcher(monkeypatch, cpu="2", gpu="2", mem=8 * 1024 ** 3):
+    monkeypatch.setenv("LAUNCHER_TOKEN", TOKEN)
+    monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", cpu)
+    monkeypatch.setenv("FFMPEG_MAX_GPU_CONTAINERS", gpu)
+    monkeypatch.setenv("FFMPEG_CONTAINER_MEMORY", "768m")
+    backend = FakeBackend(ncpu=8, mem=mem)
+    launcher = Launcher(backend, Settings())
+    launcher._gpu["nvenc"] = {"available": True, "reason": "essai", "checked_at": time.time()}
+    return backend, launcher
+
+
+def _nvenc_job():
+    j = JobIn(**job())
+    return j.model_copy(update={"gpu": True, "gpu_api": "nvenc"})
+
+
+def test_nvenc_jobs_use_their_own_places_and_never_block_cpu_jobs(monkeypatch):
+    """CPU plein : un job NVENC démarre quand même sur une place GPU ; places GPU pleines : 429, les places CPU restent
+    aux jobs CPU ; une place libérée est rendue au bon budget."""
+    backend, launcher = _gpu_launcher(monkeypatch)
+    assert launcher.limit == 2 and launcher.gpu_limit == 2
+    cpu = [launcher.start(JobIn(**job())) for _ in range(2)]
+    with pytest.raises(launcher_main.HTTPException) as busy:
+        launcher.start(JobIn(**job()))
+    assert busy.value.status_code == 429
+    g1, g2 = _nvenc_job(), _nvenc_job()
+    launcher.start(g1)
+    launcher.start(g2)                                                      # CPU plein : GPU quand même
+    with pytest.raises(launcher_main.HTTPException) as gbusy:
+        launcher.start(_nvenc_job())
+    assert gbusy.value.status_code == 429 and "GPU" in gbusy.value.detail
+    launcher.cleanup(str(g1.job_id), launcher.active[str(g1.job_id)])
+    with pytest.raises(launcher_main.HTTPException):
+        launcher.start(JobIn(**job()))                                      # place GPU libérée : pas une place CPU
+    launcher.start(_nvenc_job())
+    assert len(cpu) == 2 and len(launcher.gpu_jobs) == 2
+
+
+def test_opencl_and_whisper_stay_on_cpu_places(monkeypatch):
+    _, launcher = _gpu_launcher(monkeypatch)
+    opencl = JobIn(**job()).model_copy(update={"gpu": True, "gpu_api": "opencl"})
+    assert launcher.on_gpu_places(_nvenc_job()) and not launcher.on_gpu_places(opencl)
+
+
+def test_gpu_places_bounded_and_off_without_nvenc(monkeypatch):
+    _, launcher = _gpu_launcher(monkeypatch, cpu="4", gpu="20", mem=64 * 1024 ** 3)
+    assert launcher.gpu_limit == 8                                          # sessions NVENC
+    _, small = _gpu_launcher(monkeypatch, cpu="4", gpu="4", mem=4 * 1024 ** 3)
+    assert small.gpu_limit == 0                                             # mémoire : 80 % déjà réservés aux places CPU
+    monkeypatch.setenv("FFMPEG_NVENC", "off")
+    _, off = _gpu_launcher(monkeypatch)
+    assert off.gpu_limit == 0 and not off.on_gpu_places(_nvenc_job())       # NVENC désactivé : places CPU comme avant
+
+
+def test_capacity_reports_gpu_places(monkeypatch):
+    backend, launcher = _gpu_launcher(monkeypatch)
+    launcher_main.app.dependency_overrides[launcher_main.get_launcher] = lambda: launcher
+    try:
+        launcher.start(_nvenc_job())
+        cap = TestClient(launcher_main.app).get("/capacity", headers=AUTH).json()
+    finally:
+        launcher_main.app.dependency_overrides.clear()
+    assert cap["effective_limit"] == 2 and cap["gpu_limit"] == 2 and cap["gpu_running"] == 1 and cap["gpu_configured"] == 2

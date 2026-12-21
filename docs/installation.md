@@ -118,6 +118,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
 | `--ffmpeg-max N` | `4` (`12` avec plusieurs `--worker`) | conteneurs FFmpeg simultanés, 1 à 12 (`FFMPEG_MAX_CONTAINERS`) ; en Swarm, pour tout le cluster |
+| `--ffmpeg-gpu-max N\|auto` | `auto` : 4 avec un GPU NVIDIA, 0 avec `--no-gpu` | conteneurs FFmpeg sur GPU (NVENC) **en plus** des places CPU, 0 à 8 (`FFMPEG_MAX_GPU_CONTAINERS`, par nœud FFmpeg). Demandé aussi au lancement (réglages). Les jobs NVENC (proxys, briques vidéo, proxy en direct) décodent, filtrent et encodent sur le GPU : ils prennent peu de CPU et n'occupent plus les places CPU |
 | `--profile NOM` | — | réglages de capacité : `standard` (défauts ci-dessous) ou `station` (poste puissant, ex. 12 cœurs / 16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g, MinIO 1g, API 2g) ; chaque option explicite l'emporte |
 | `--api-workers N` | `2` | processus de l'API, 1 à 16 (`API_WORKERS`) ; sans `--api-memory`, limite mémoire de l'API = 512 Mo par processus (1 Go au moins) |
 | `--api-memory TAILLE` | `1g` | limite mémoire de l'API (`API_MEMORY`), ex. `2g` |
@@ -366,6 +367,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `SESSION_TTL_SECONDS`, `SESSION_IDLE_SECONDS` | 12 h, 1 h | sessions |
 | `PASSWORD_MIN_LENGTH` | 12 | mots de passe |
 | `FFMPEG_MAX_CONTAINERS` | 4 | conteneurs FFmpeg simultanés (**12 au maximum**, une valeur supérieure est ramenée à 12) |
+| `FFMPEG_MAX_GPU_CONTAINERS` | 0 (4 par le script avec un GPU) | conteneurs NVENC en plus des places CPU, bornés à 8 (sessions NVENC), à 12 conteneurs au total et à la mémoire du serveur ; 0 : les jobs NVENC prennent des places CPU, comme avant |
 | `FFMPEG_LIVE_MAX` | 0 | places au plus pour les proxys en direct des ingests (0 : limite − 1 ; jamais toutes les places, il en reste toujours une pour les vignettes et proxys) |
 | `API_WORKERS` | 2 | processus de l'API (uvicorn) ; métriques Prometheus agrégées entre processus. 3 sur un serveur à 6 vCPU très sollicité |
 | `API_CPUS` | 2 | Swarm : limite CPU de chaque réplica de l'API (`deploy/swarm/<env>.env`) |
