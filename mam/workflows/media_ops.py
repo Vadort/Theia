@@ -88,9 +88,10 @@ def _profile_opts(params: dict, e: dict, key: str = "output", default: str = "h2
         return clean_transcode(PROFILES[default][1])
 
 
-def encode_parts(opts: dict, threads: int) -> tuple[list[str], list[str]]:
-    """(filtres vidéo du profil, arguments d'encodage vidéo) : les filtres se placent en fin de graphe."""
-    args = _video_args(opts, False, threads)
+def encode_parts(opts: dict, threads: int, nvenc: bool = False) -> tuple[list[str], list[str]]:
+    """(filtres vidéo du profil, arguments d'encodage vidéo) : les filtres se placent en fin de graphe. `nvenc` :
+    encodage NVENC (GPU NVIDIA vérifié, profil H.264 / H.265 4:2:0 : media.uses_nvenc)."""
+    args = _video_args(opts, nvenc, threads)
     if args[:1] == ["-vf"]:
         return args[1].split(","), args[2:]
     return [], args
@@ -227,9 +228,17 @@ def _drawtext(textfile: str, pos: str, size_pct: int, margin: int, box: bool, fo
 
 # --- Arguments FFmpeg --------------------------------------------------------------------------------------------
 
-def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: dict, threads: int = 2) -> list[str]:
+def opencl_tonemap(o: dict) -> bool:
+    """Conversion HDR → SDR possible sur GPU (tonemap_opencl : ~4 fois plus rapide que zscale + tonemap sur CPU) :
+    luminance nominale de 100 cd/m² seulement (référence fixe du filtre OpenCL ; sinon résultat différent du CPU)."""
+    return o["op"] == "convert" and o["color"] == "hdr_sdr" and o["peak"] == 100
+
+
+def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: dict, threads: int = 2,
+            nvenc: bool = False, opencl: bool = False) -> list[str]:
     """Arguments FFmpeg (sans le binaire) d'un traitement ; `info` : ffprobe de la source ; `extra` : textes rendus
-    (`text`, `lines`, `timecode`) et chemins (`logo`)."""
+    (`text`, `lines`, `timecode`) et chemins (`logo`). `nvenc` : encodage NVENC ; `opencl` : conversion HDR → SDR
+    sur GPU (opencl_tonemap)."""
     th = ["-threads", str(max(1, threads))]
     container, _, _ = output_of(o, os.path.splitext(src or "")[1].lstrip(".").lower() if src else None)
     if o["op"] == "rewrap":
@@ -248,11 +257,15 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
                 f"photosensitivity=frames={o['window']}:threshold={thr:g}:bypass=1,"
                 f"metadata=mode=print:key=lavfi.photosensitivity.badness:file={work}/pse.txt", *th, "-f", "null", "-"]
     enc = o["enc"]
-    tail, vcodec = encode_parts(enc, threads)
+    tail, vcodec = encode_parts(enc, threads, nvenc)
     has_audio = any(s.get("codec_type") == "audio" for s in info.get("streams") or [])
     if o["op"] == "convert":
-        chain = []
-        if o["color"] == "hdr_sdr":
+        chain, pre = [], []
+        if o["color"] == "hdr_sdr" and opencl and opencl_tonemap(o):
+            pre = ["-init_hw_device", "opencl=tm:,device_type=gpu", "-filter_hw_device", "tm"]
+            chain += ["format=p010", "hwupload", f"tonemap_opencl=tonemap={o['tonemap']}:desat=0:t=bt709:m=bt709:p=bt709:"
+                      "r=tv:format=nv12", "hwdownload", "format=nv12"]
+        elif o["color"] == "hdr_sdr":
             chain += [f"zscale=t=linear:npl={o['peak']}", "format=gbrpf32le", "zscale=p=bt709",
                       f"tonemap=tonemap={o['tonemap']}:desat=0", "zscale=t=bt709:m=bt709:r=tv"]
         elif o["color"] == "bt601_709":
@@ -265,7 +278,7 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
                       "motion": [f"minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:vsbmc=1"]}[o["fps_method"]]
         tail = [f for f in tail if not f.startswith("fps=")]
         vf = ",".join(chain + tail)
-        return ["-i", src, "-map", "0:v:0", *(["-map", "0:a?"] if enc["audio_codec"] != "none" else []), "-sn", "-dn",
+        return [*pre, "-i", src, "-map", "0:v:0", *(["-map", "0:a?"] if enc["audio_codec"] != "none" else []), "-sn", "-dn",
                 "-vf", vf, *vcodec, *(_audio_args(enc) if has_audio else ["-an"]), *th, *_mux(container, enc["video_codec"]), dst]
     if o["op"] == "overlay":
         inputs, graph, last = ["-i", src], [], "[0:v:0]"

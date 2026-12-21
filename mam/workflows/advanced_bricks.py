@@ -467,7 +467,8 @@ ADVANCED_ACTIONS = {
     "media.transcribe": (Brick("media.transcribe", "action", "Transcription",
                                "Transcrit la parole avec Whisper (libre, licence MIT) sur le worker, sans réseau : "
                                "sous-titres SRT / WebVTT pour les briques suivantes (dépôt, envoi) et texte écrit dans un "
-                               "champ, cherchable dans Médias.", "list", "Traitements",
+                               "champ, cherchable dans Médias. GPU NVIDIA détecté obligatoire (transcription d'essai "
+                               "réussie sur le worker) : sans GPU, la brique échoue.", "list", "Traitements",
                                (Param("source", "choice", "Fichier transcrit", default="original", choices=media.SOURCES),
                                 Param("language", "choice", "Langue", default="auto",
                                       choices=__import__("mam.workflows.whisper_job", fromlist=["LANGUAGES"]).LANGUAGES),

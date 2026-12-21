@@ -304,7 +304,9 @@ def test_launcher_error_during_nvenc_is_retried_without_disabling_nvenc(env):
 def test_invalid_nvenc_output_also_triggers_fallback(env):
     Session, queue = env
     aid, calls = add_asset(Session), []
-    probes = iter([{"format": {"format_name": "mov,mp4"}, "streams": [{"codec_type": "video", "codec_name": "hevc"}]}])
+    # 1er ffprobe : la source (durée inconnue : décodage CPU) ; 2e : la sortie NVENC, illisible dans un navigateur.
+    probes = iter([web_probe(None, None),
+                   {"format": {"format_name": "mov,mp4"}, "streams": [{"codec_type": "video", "codec_name": "hevc"}]}])
 
     def probe(path, timeout):
         return next(probes, None) or web_probe(path, timeout)
@@ -347,13 +349,15 @@ def test_real_fallback_produces_a_complete_valid_proxy(env, tmp_path, monkeypatc
             finally:
                 monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
         if gpu:                                                         # arrêt en cours : sortie tronquée
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", args[1], "-t", "1", "-c:v", "libx264", args[-1]], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", args[args.index("-i") + 1], "-t", "1", "-c:v", "libx264",
+                            args[-1]], check=True)
             raise FFmpegError("h264_nvenc : EncodePicture failed (périphérique perdu)")
         return run_ffmpeg(args, timeout, **kw)
     t = Transcoder(Session, store, queue, Profile(), timeout=120, probe=run_ffprobe, nvenc=status(True), ffmpeg=ffmpeg)
     t.process(str(aid), DerivativeKind.PROXY)
     d = proxy(Session, aid)
-    assert seen == [True, False] and d.status is DerivativeStatus.READY, d.error
+    # Décodage GPU (source H.264 de 4 s), puis NVENC avec décodage CPU, puis mode actuel.
+    assert seen == [True, True, False] and d.status is DerivativeStatus.READY, d.error
     assert d.encoder["mode"] == "cpu" and d.encoder["fallback"]
     out = tmp_path / "final.mp4"
     out.write_bytes(store.objects[f"derivatives/{aid}/proxy.mp4"][0])
@@ -404,3 +408,42 @@ def test_nvenc_proxy_at_disk_cap_fails_without_cpu_retry(env):
         d = s.scalar(select(Derivative).where(Derivative.kind == K.PROXY))
     assert d.status is DerivativeStatus.FAILED and "espace disque" in d.error
     assert [c["gpu"] for c in calls] == [True]
+
+
+def test_proxy_decoded_and_scaled_on_gpu_when_the_source_allows_it(env):
+    """Source H.264 4:2:0 de 30 s, GPU détecté : décodage NVDEC, yadif_cuda et scale_cuda, NVENC (un seul passage)."""
+    from mam.transcoder import gpu
+    Session, queue = env
+    aid, calls = add_asset(Session), []
+
+    def long_probe(path, timeout):
+        return {**web_probe(path, timeout), "format": {"format_name": "mov,mp4", "duration": "30"}}
+    t = Transcoder(Session, Store(), queue, Profile(), ffmpeg=recording_ffmpeg(calls), probe=long_probe, nvenc=status(True))
+    t.process(str(aid), DerivativeKind.PROXY)
+    d = proxy(Session, aid)
+    assert d.status is DerivativeStatus.READY and len(calls) == 1 and calls[0]["gpu"] is True
+    args = calls[0]["args"]
+    assert args[:4] == ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"] and "scale_cuda" in args[args.index("-vf") + 1]
+    assert d.encoder["label"] == gpu.LABELS["full"]
+
+
+def test_gpu_decode_failure_keeps_nvenc_then_cpu(env):
+    """Échec du décodage GPU : NVENC avec décodage CPU (sans désactiver le GPU) ; puis, s'il échoue aussi, CPU."""
+    Session, queue = env
+    aid, calls = add_asset(Session), []
+
+    def long_probe(path, timeout):
+        return {**web_probe(path, timeout), "format": {"format_name": "mov,mp4", "duration": "30"}}
+
+    def ffmpeg(args, timeout, gpu=False, **kw):
+        calls.append(("-hwaccel" in args, gpu))
+        if "-hwaccel" in args:
+            raise FFmpegError("cuvidCreateDecoder failed")
+        with open(args[-1], "wb") as f:
+            f.write(WEB_MP4)
+    det = status(True)
+    t = Transcoder(Session, Store(), queue, Profile(), ffmpeg=ffmpeg, probe=long_probe, nvenc=det)
+    t.process(str(aid), DerivativeKind.PROXY)
+    d = proxy(Session, aid)
+    assert d.status is DerivativeStatus.READY and calls == [(True, True), (False, True)]
+    assert d.encoder["mode"] == "nvenc" and det.status().available                # GPU toujours utilisé

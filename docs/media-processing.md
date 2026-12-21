@@ -51,6 +51,32 @@ Le résultat est mis en cache `FFMPEG_NVENC_CHECK_SECONDS` (300 s). Ensuite :
 
 La limite de 12 conteneurs et les limites CPU/RAM par conteneur ne changent pas. Une carte grand public limite aussi le nombre de sessions NVENC simultanées ; au-delà, la session est refusée, et le job bascule en mode actuel.
 
+#### Décodage et filtres sur GPU (NVDEC, CUDA, OpenCL)
+
+Quand l'essai NVENC a réussi (GPU NVIDIA réellement attribuable aux conteneurs), les jobs vidéo décodent aussi la source
+sur le GPU si NVDEC la prend en charge : H.264, HEVC (8, 10 et 12 bits), MPEG-2, VP9, VC-1 et MPEG-4 en **4:2:0**, d'une
+durée connue d'au moins 2 s. Les sources 4:2:2 et 4:4:4 (XDCAM HD422, ProRes, DNxHR, H.264 4:2:2 10 bits) restent
+décodées sur CPU, tout comme les vignettes (une seule image : le démarrage du GPU coûte plus qu'il ne rapporte).
+
+| Job | Sur GPU | Mesure (30 s de vidéo, conteneur à 1 CPU, GTX 1050 Ti) |
+|---|---|---|
+| Proxy (source 8 bits 4:2:0) | décodage, `yadif_cuda`, `scale_cuda`, NVENC | 21,2 s → 8,6 s |
+| Brique Transcoder vers H.264 / H.265 | décodage, `bwdif_cuda`, `scale_cuda`, NVENC (sinon décodage GPU et filtres CPU : cadence, recadrage, bandes noires) | 10,3 s → 2,4 s |
+| Transcoder vers ProRes, DNxHR, XDCAM… | décodage GPU, encodage CPU | gain du décodage (11,5 s → 1,5 s en 1080i) |
+| Incrustation, slate, sous-titres incrustés | décodage GPU, filtres CPU (logo, texte, libass), NVENC | 11,1 s → 2,9 s |
+| Conversion HDR → SDR | `tonemap_opencl` (luminance nominale 100 cd/m² ; sinon CPU, même résultat) | 108 s → 27 s |
+| Détection des plans, contrôle qualité, analyse PSE | décodage GPU, analyse CPU | 9,3 s → 2,8 s (plans) |
+
+Restent sur CPU : l'audio (sonie, correction R 128, forme d'onde), l'empreinte, la conformité MediaConch (aucun
+décodage), le rewrap et le timecode (flux copiés). Réglage « GPU » de la brique Transcoder (et des profils des briques)
+sur « Processeur seulement » : aucun usage du GPU.
+
+**Repli** : tout échec sur GPU (session NVDEC refusée, mémoire vidéo, flux que NVDEC refuse en cours de route, lanceur qui
+refuse le GPU) est journalisé (`nvdec_fallback`, `workflow_media_gpu_fallback`), le fichier partiel supprimé et le job
+refait entièrement : pour un proxy, d'abord avec NVENC et le décodage CPU (mode précédent), puis en mode actuel ; pour une
+brique, sur CPU. **Sans GPU détecté, tout reste sur CPU**, comme avant. Seule exception : la transcription Whisper exige
+un GPU détecté (voir docs/workflows.md).
+
 Pour activer NVENC sur un serveur avec une carte NVIDIA : `scripts/install.sh` le fait automatiquement lorsque le pilote fonctionne (détection, installation du toolkit, encodage d'essai ; voir docs/installation.md §3). À la main :
 1. installer le pilote NVIDIA et `nvidia-container-toolkit` ;
 2. lancer `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker` ;

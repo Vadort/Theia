@@ -57,15 +57,26 @@ def thumbnail_args(src: str, dst: str, profile: Profile, seek: float | None = No
             "-q:v", "3", "-threads", str(profile.threads), "-fs", str(profile.max_output_bytes), dst]
 
 
-def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False) -> list[str]:
+def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False, gpu: str | None = None) -> list[str]:
     # Désentrelacement des seules images entrelacées (sources broadcast 1080i), hauteur et largeur paires
     # (exigées en 4:2:0), rapport d'aspect conservé ; audio : 1re piste, stéréo 48 kHz ; ni sous-titres, ni
     # données, ni piste de timecode (« tmcd », recopiée sinon depuis un MXF).
-    return ["-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
-            "-vf", f"yadif=deint=interlaced,scale=-2:'trunc(min({profile.proxy_max_height},ih)/2)*2'",
+    # `gpu` (avec NVENC, mam.transcoder.gpu) : « full » = décodage, désentrelacement et redimensionnement sur le GPU ;
+    # « decode » = décodage NVDEC, filtres CPU.
+    height = f"'trunc(min({profile.proxy_max_height},ih)/2)*2'"
+    vf = (f"yadif_cuda=deint=interlaced,scale_cuda=-2:{height}" if gpu == "full" and nvenc
+          else f"yadif=deint=interlaced,scale=-2:{height}")
+    hw = (["-hwaccel", "cuda"] + (["-hwaccel_output_format", "cuda"] if gpu == "full" else [])) if gpu and nvenc else []
+    encoder = video_encoder_args(profile.proxy_video_codec, profile.proxy_crf, profile.proxy_preset, nvenc)
+    if gpu == "full" and nvenc and "-pix_fmt" in encoder:
+        # Images restées sur le GPU (NV12, 4:2:0 8 bits) : une conversion « -pix_fmt » est impossible (NVENC refuse).
+        i = encoder.index("-pix_fmt")
+        encoder = encoder[:i] + encoder[i + 2:]
+    return [*hw, "-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+            "-vf", vf,
             # Encodeur : libx264 (mode actuel) ou h264_nvenc (GPU NVIDIA disponible) ; filtres, profil, audio et
             # conteneur identiques (mam.transcoder.nvenc).
-            *video_encoder_args(profile.proxy_video_codec, profile.proxy_crf, profile.proxy_preset, nvenc),
+            *encoder,
             "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", profile.proxy_audio_bitrate,
             "-movflags", "+faststart", "-write_tmcd", "0", "-threads", str(profile.threads),
             *(["-fs", str(profile.proxy_max_bytes)] if profile.proxy_max_bytes else []),
@@ -233,7 +244,7 @@ class Watchdog:
 
 
 def run_ffmpeg(args: list[str], timeout: int, on_progress: Callable[[float], None] | None = None,
-               duration: float | None = None, idle_timeout: int | None = None, gpu: bool = False) -> None:
+               duration: float | None = None, idle_timeout: int | None = None, gpu: bool | str = False) -> None:
     """Exécute FFmpeg. Job court (vignette) : durée maximale `timeout`. Job long (`idle_timeout` donné : proxy,
     pivot) : arrêté seulement s'il ne progresse plus pendant `idle_timeout`, ou au plafond de sécurité `timeout`.
     Avec `on_progress` et `duration`, l'avancement (0 à 1) est lu sur `-progress pipe:1`. `gpu` : sans effet ici

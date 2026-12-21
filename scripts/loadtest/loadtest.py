@@ -293,7 +293,7 @@ def create_test_workflows() -> dict:
         _n("dr", "derivatives.regenerate", 800, 0, proxy=False, waveform=False, thumbnail=True),
         _n("tg", "tags.remove", 1000, 0, tags="loadtest-temp"),
         _n("w", "wait", 1200, 0, seconds=2),
-        _n("dl", "asset.delete", 1400, 0, mode="asset"),
+        _n("dl", "asset.delete", 1400, 0, mode="media"),   # original dans Theia : fiche et fichiers
         _n("e", "end", 1600, 0, outcome="success")],
         [_e("t", "ca"), _e("ca", "tr"), _e("tr", "mv"), _e("mv", "dr"), _e("dr", "tg"), _e("tg", "w"), _e("w", "dl"),
          _e("dl", "e")])

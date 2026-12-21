@@ -96,7 +96,7 @@ AUDIO_TRACKS = {"all": "Toutes les pistes", "first": "La première piste"}
 LOUDNESS = {"none": "Ne pas modifier", "ebu_r128": "EBU R 128 (−23 LUFS, −1 dBTP)",
             "atsc_a85": "ATSC A/85 (−24 LKFS, −2 dBTP)", "web": "Web / podcast (−16 LUFS, −1 dBTP)"}
 LOUDNESS_TARGETS = {"ebu_r128": (-23, -1), "atsc_a85": (-24, -2), "web": (-16, -1)}
-GPU_MODES = {"auto": "NVIDIA (NVENC) si disponible", "off": "Processeur seulement"}
+GPU_MODES = {"auto": "GPU NVIDIA si disponible (décodage, filtres, NVENC), sinon processeur", "off": "Processeur seulement"}
 CRF_CODECS = {"h264": (0, 51), "h265": (0, 51), "vp9": (0, 63), "av1": (0, 63), "mjpeg": (2, 31)}
 BITRATE_CODECS = {"h264", "h265", "vp9", "av1", "mpeg2"}
 AUDIO_BITRATE_CODECS = {"aac", "mp3", "opus", "ac3", "mp2"}
@@ -321,12 +321,32 @@ def uses_nvenc(opts: dict, available: bool) -> bool:
             and _pix(opts) == "yuv420p")
 
 
-def _video_args(opts: dict, nvenc: bool, threads: int) -> list[str]:
+def cuda_filters(opts: dict) -> list[str] | None:
+    """Filtres de la chaîne entièrement GPU (images restées sur le GPU, NVENC) : désentrelacement et redimensionnement
+    CUDA ; None si un réglage n'a pas d'équivalent CUDA (cadence, recadrage, bandes noires) → décodage GPU seul."""
+    if opts["fps"] != "keep" or opts["video_codec"] not in NVENC_ENCODERS or _pix(opts) != "yuv420p":
+        return None
+    filters = ["bwdif_cuda=mode=send_frame:deint=interlaced"] if opts["deinterlace"] else []
+    if opts["resolution"] != "keep":
+        w, h = (opts["width"], opts["height"]) if opts["resolution"] == "custom" else RES_SIZES[opts["resolution"]]
+        if opts["scale_mode"] == "height":
+            filters.append(f"scale_cuda=-2:{h}")
+        elif opts["scale_mode"] == "stretch":
+            filters += [f"scale_cuda={w}:{h}", "setsar=64/45" if opts["resolution"] == "sd_pal" else "setsar=1"]
+        else:
+            return None
+    return filters
+
+
+def _video_args(opts: dict, nvenc: bool, threads: int, cuda: bool = False) -> list[str]:
     vc = opts["video_codec"]
     if vc == "none":
         return ["-vn"]
     if vc == "copy":
         return ["-c:v", "copy"]
+    if cuda and nvenc and (gpu_filters := cuda_filters(opts)) is not None:
+        args = ["-vf", ",".join(gpu_filters)] if gpu_filters else []
+        return args + _nvenc_args(opts)
     filters = []
     if opts["deinterlace"]:
         filters.append("bwdif=mode=send_frame:deint=interlaced")
@@ -341,8 +361,7 @@ def _video_args(opts: dict, nvenc: bool, threads: int) -> list[str]:
     rc, crf, br = opts["rate_control"], opts["crf"], opts["video_bitrate"]
     bitrate = ["-b:v", f"{br}k", "-maxrate", f"{br}k", "-bufsize", f"{2 * br}k"]
     if vc in ("h264", "h265") and nvenc:
-        args += ["-c:v", NVENC_ENCODERS[vc], "-preset", "p5", "-tune", "hq"]
-        args += (["-rc", "vbr", "-cq", str(crf), "-b:v", "0"] if rc == "crf" else ["-rc", "vbr", *bitrate])
+        args += _nvenc_args(opts)
     elif vc in ("h264", "h265"):
         args += ["-c:v", "libx264" if vc == "h264" else "libx265", "-preset", opts["preset"]]
         args += ["-crf", str(crf)] if rc == "crf" else bitrate
@@ -372,6 +391,13 @@ def _video_args(opts: dict, nvenc: bool, threads: int) -> list[str]:
     return args
 
 
+def _nvenc_args(opts: dict) -> list[str]:
+    rc, crf, br = opts["rate_control"], opts["crf"], opts["video_bitrate"]
+    args = ["-c:v", NVENC_ENCODERS[opts["video_codec"]], "-preset", "p5", "-tune", "hq"]
+    return args + (["-rc", "vbr", "-cq", str(crf), "-b:v", "0"] if rc == "crf"
+                   else ["-rc", "vbr", "-b:v", f"{br}k", "-maxrate", f"{br}k", "-bufsize", f"{2 * br}k"])
+
+
 def _audio_args(opts: dict) -> list[str]:
     ac = opts["audio_codec"]
     if ac == "none":
@@ -396,8 +422,17 @@ def _audio_args(opts: dict) -> list[str]:
     return args
 
 
-def transcode_args(src: str, dst: str, opts: dict, nvenc: bool = False, threads: int = 2) -> list[str]:
-    """Arguments FFmpeg (sans le binaire) : uniquement des valeurs des listes fermées ci-dessus et des nombres."""
+def transcode_args(src: str, dst: str, opts: dict, nvenc: bool = False, threads: int = 2, gpu: str | None = None) -> list[str]:
+    """Arguments FFmpeg (sans le binaire) : uniquement des valeurs des listes fermées ci-dessus et des nombres.
+    `gpu` (mam.transcoder.gpu) : « full » = décodage, filtres CUDA et NVENC (si les réglages le permettent, sinon
+    « decode ») ; « decode » = décodage NVDEC, filtres CPU."""
+    from mam.transcoder.gpu import with_hwaccel
+    full = gpu == "full" and nvenc and cuda_filters(opts) is not None
+    args = _transcode_args(src, dst, opts, nvenc, threads, full)
+    return with_hwaccel(args, src, full) if gpu and opts["video_codec"] not in ("none", "copy") else args
+
+
+def _transcode_args(src: str, dst: str, opts: dict, nvenc: bool, threads: int, full: bool) -> list[str]:
     pre = ["-ss", f"{opts['trim_start']:.3f}"] if opts["trim_start"] else []
     maps = []
     if opts["video_codec"] != "none":
@@ -409,7 +444,7 @@ def transcode_args(src: str, dst: str, opts: dict, nvenc: bool = False, threads:
     mux = ["-movflags", "+faststart"] if muxer in ("mp4", "mov", "ipod") else []
     if opts["video_codec"] == "h265" and muxer in ("mp4", "mov"):
         mux += ["-tag:v", "hvc1"]
-    return [*pre, "-i", src, *maps, "-sn", "-dn", *_video_args(opts, nvenc, threads), *_audio_args(opts), *post,
+    return [*pre, "-i", src, *maps, "-sn", "-dn", *_video_args(opts, nvenc, threads, full), *_audio_args(opts), *post,
             "-threads", str(max(1, threads)), *mux, "-f", muxer, dst]
 
 
@@ -722,7 +757,7 @@ class MediaWatchdog:
 class MediaRunner:
     def __init__(self, session_factory, storage, mount_root: str, ffmpeg=None, workspace=None, probe=None,
                  slots=None, nvenc=None, threads: int = 2, timeout: int = 86400, idle_timeout: int | None = 300,
-                 require_mount: bool = True, clock=time.monotonic, script_runner=None, whisper_gpu=None):
+                 require_mount: bool = True, clock=time.monotonic, script_runner=None, whisper_gpu=None, opencl=None):
         from mam.transcoder.ffmpeg import run_ffmpeg
         self.session = session_factory
         self.storage = storage
@@ -741,6 +776,8 @@ class MediaRunner:
         self.script_runner = script_runner
         # Transcription Whisper sur GPU (essai CUDA du lanceur, mam.transcoder.nvenc.NvencDetector) ; None : CPU.
         self.whisper_gpu = whisper_gpu
+        # Filtres OpenCL (conversion HDR → SDR) : essai OpenCL du lanceur ; None : CPU.
+        self.opencl = opencl
 
     @staticmethod
     @contextmanager
@@ -879,8 +916,53 @@ class MediaRunner:
         if self.idle_timeout:
             kw["idle_timeout"] = self.idle_timeout
         if gpu:
-            kw["gpu"] = True
+            kw["gpu"] = gpu                          # True (NVENC, NVDEC, CUDA) ou « opencl »
         self._launch(job_id, lambda: self.ffmpeg(args, self.timeout, **kw))
+
+    # GPU (décodage NVDEC, filtres CUDA / OpenCL, NVENC : mam.transcoder.gpu) ; le CPU reste le mode de repli -------
+    def _gpu_ok(self) -> bool:
+        return bool(self.nvenc and self.nvenc.status().available)
+
+    def _decode_mode(self, info: dict | None, setting: str = "auto") -> str | None:
+        """« full », « decode » ou None : GPU détecté (essai NVENC du lanceur), réglage de la brique, source décodable
+        par NVDEC et assez longue pour amortir le démarrage du GPU."""
+        from mam.transcoder import gpu
+        if setting == "off" or not info or not gpu.worth_it(info) or not self._gpu_ok():
+            return None
+        return gpu.nvdec_mode(info)
+
+    def _ff_attempts(self, job_id, attempts: list, duration=None, lo=5, hi=95, dst: str | None = None) -> str:
+        """Exécute le premier essai qui réussit parmi [(nom, arguments, gpu)] : GPU d'abord, CPU en dernier. Un échec
+        sur GPU (pilote, mémoire vidéo, flux refusé par NVDEC, lanceur qui refuse le GPU) est consigné, le fichier
+        partiel supprimé, et le traitement refait entièrement avec l'essai suivant. Renvoie le nom de l'essai réussi."""
+        from mam.transcoder.ffmpeg import FFmpegTimeout
+        for i, (name, args, gpu) in enumerate(attempts):
+            try:
+                self._ff(job_id, args, duration, lo, hi, gpu=gpu)
+                return name
+            except (JobFailed, FFmpegTimeout):
+                raise
+            except Exception as exc:
+                if i == len(attempts) - 1:
+                    raise
+                log.warning("traitement sur GPU en échec : nouvel essai (%s)", attempts[i + 1][0],
+                            extra={"event": "workflow_media_gpu_fallback", "job_id": str(job_id), "mode": name,
+                                   "next": attempts[i + 1][0], "error": " ".join(str(exc).split())[:400]})
+                if dst and os.path.exists(dst):
+                    os.remove(dst)
+        raise JobFailed("aucun essai")
+
+    def _decode_attempts(self, args: list[str], src: str, info: dict | None) -> list:
+        """Analyse seule (plans, contrôle qualité, PSE) : décodage NVDEC si possible, filtres CPU ; repli CPU."""
+        from mam.transcoder.gpu import with_hwaccel
+        mode = self._decode_mode(info)
+        return ([("nvdec", with_hwaccel(args, src), True)] if mode else []) + [("cpu", args, False)]
+
+    def _probe_quiet(self, path: str) -> dict | None:
+        try:
+            return self._probe(path)
+        except Exception:
+            return None
 
     def _finish(self, job_id, status: str, result: dict | None = None, error: str | None = None) -> None:
         from mam.models import WorkflowMediaJob, WorkflowStep
@@ -1015,18 +1097,20 @@ class MediaRunner:
             self._fetch(job_id, p["source_key"], src)
             duration = expected_duration(opts, p.get("duration"))
             nvenc = uses_nvenc(opts, nvenc_ok)
-            self._step(job_id, f"transcodage {CONTAINERS[opts['container']][0]}" + (" (NVENC)" if nvenc else ""), 5)
-            try:
-                self._ff(job_id, transcode_args(src, dst, opts, nvenc, self.threads), duration, 5, 90, gpu=nvenc)
-            except Exception:
-                if not nvenc:
-                    raise
-                log.warning("NVENC en échec pour un transcodage de workflow : nouvel essai sur processeur",
-                            extra={"event": "workflow_media_nvenc_fallback"})
-                if os.path.exists(dst):
-                    os.remove(dst)
-                nvenc = False
-                self._ff(job_id, transcode_args(src, dst, opts, False, self.threads), duration, 5, 90)
+            mode = (self._decode_mode(self._probe_quiet(src), opts["gpu"])
+                    if opts["video_codec"] not in ("none", "copy") else None)
+            # Essais : chaîne entièrement GPU (ou décodage GPU), puis NVENC avec décodage CPU, puis CPU seul.
+            attempts = []
+            if mode:
+                full = mode == "full" and nvenc and cuda_filters(opts) is not None
+                attempts.append(("gpu" if full else "nvdec", transcode_args(src, dst, opts, nvenc, self.threads,
+                                                                            "full" if full else "decode"), True))
+            if nvenc:
+                attempts.append(("nvenc", transcode_args(src, dst, opts, True, self.threads), True))
+            attempts.append(("cpu", transcode_args(src, dst, opts, False, self.threads), False))
+            self._step(job_id, f"transcodage {CONTAINERS[opts['container']][0]}" + (" (GPU)" if mode or nvenc else ""), 5)
+            used = self._ff_attempts(job_id, attempts, duration, 5, 90, dst)
+            nvenc = nvenc and used != "cpu"
             if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
                 raise JobFailed("FFmpeg n'a produit aucun fichier")
             info = self._probe(dst)
@@ -1042,7 +1126,7 @@ class MediaRunner:
             out_duration = None
         return {"file": {"key": key, "size": size, "ext": ext, "mime": mime, "duration": out_duration,
                          "name": p.get("filename") or f"output.{ext}", "label": CONTAINERS[opts["container"]][0]},
-                "encoder": "nvenc" if nvenc else "cpu"}
+                "encoder": "nvenc" if nvenc else "cpu", "decoder": "gpu" if used in ("gpu", "nvdec") else "cpu"}
 
     def _qc(self, job_id, p: dict) -> dict:
         opts = clean_qc(p["options"])
@@ -1064,7 +1148,7 @@ class MediaRunner:
                 except ValueError:
                     duration = None
                 self._step(job_id, "analyse du contenu (noirs, figés, silences, sonie, niveaux)", 8)
-                self._ff(job_id, args, duration, 8, 98)
+                self._ff_attempts(job_id, self._decode_attempts(args, src, info if has_video else None), duration, 8, 98)
             return evaluate_qc(info, opts, work if args else None)
 
     def _op(self, job_id, p: dict) -> dict:
@@ -1115,11 +1199,28 @@ class MediaRunner:
                 extra["timecode"] = tc
             container, ext, mime = ops.output_of(o, (p.get("source_ext") or "").lower())
             dst = os.path.join(work, f"output.{ext}")
+            # GPU : décodage NVDEC de la source, encodage NVENC (profil H.264 / H.265 4:2:0), conversion HDR → SDR
+            # en OpenCL ; repli : le même traitement entièrement sur CPU.
+            decodes = src is not None and o["op"] in ("convert", "overlay", "slate", "pse")
+            enc = o.get("enc") or {}
+            setting = enc.get("gpu", "auto")
+            mode = self._decode_mode(info, setting) if decodes else None
+            nvenc = bool(enc) and o["op"] != "pse" and setting == "auto" and uses_nvenc(enc, self._gpu_ok())
+            opencl = (ops.opencl_tonemap(o) and setting == "auto" and bool(self.opencl)
+                      and self.opencl.status().available)
             args = ops.op_args(o, src, dst, work, info, extra, self.threads)
+            attempts = []
+            if mode or nvenc or opencl:
+                gargs = ops.op_args(o, src, dst, work, info, extra, self.threads, nvenc=nvenc, opencl=opencl)
+                if mode:
+                    from mam.transcoder.gpu import with_hwaccel
+                    gargs = with_hwaccel(gargs, src)
+                attempts.append(("gpu", gargs, "opencl" if opencl else True))
             label = {"rewrap": "rewrap", "timecode": "timecode", "convert": "conversion", "overlay": "incrustation",
                      "slate": "slate / mire", "pse": "analyse PSE (flashs)"}[o["op"]]
-            self._step(job_id, label, 7)
-            self._ff(job_id, args, ops.op_duration(o, info), 7, 92)
+            self._step(job_id, label + (" (GPU)" if attempts else ""), 7)
+            attempts.append(("cpu", args, False))
+            self._ff_attempts(job_id, attempts, ops.op_duration(o, info), 7, 92, dst)
             if o["op"] == "pse":
                 try:
                     with open(os.path.join(work, "pse.txt"), encoding="utf-8", errors="replace") as f:
@@ -1180,6 +1281,12 @@ class MediaRunner:
         from mam.workflows import whisper_job
         if self.script_runner is None:
             raise JobFailed("transcription indisponible : il faut les conteneurs dédiés (FFMPEG_RUNNER=docker)")
+        # GPU NVIDIA obligatoire (essai CUDA réel du lanceur) : sur CPU, une transcription occupait un grand
+        # conteneur (2 CPU, 3 Go) plusieurs fois plus longtemps et saturait le worker.
+        status = self.whisper_gpu.status() if self.whisper_gpu else None
+        if status is None or not status.available:
+            reason = status.reason if status else "conteneurs dédiés (FFMPEG_RUNNER=docker) et GPU NVIDIA requis"
+            raise JobFailed(f"transcription impossible : un GPU NVIDIA détecté est obligatoire ({reason[:300]})")
         with self.workspace() as work:
             src = os.path.join(work, f"input.{p.get('source_ext') or 'bin'}")
             self._fetch(job_id, p["source_key"], src, 0, 8)
@@ -1191,42 +1298,16 @@ class MediaRunner:
                                   "-f", "wav", seg], None, 8, 10)
                 os.remove(src)
                 src = seg
-            gpu = bool(self.whisper_gpu and self.whisper_gpu.status().available)
             with open(os.path.join(work, "wrapper.py"), "w", encoding="utf-8") as f:
                 f.write(whisper_job.WRAPPER)
+            with open(os.path.join(work, "params.json"), "w", encoding="utf-8") as f:
+                json.dump({"input": src, "model": p.get("model", "base"), "language": p.get("language", "auto"),
+                           "vad": p.get("vad", True), "device": "cuda"}, f)
             os.chmod(work, 0o777)
             timeout = int(p.get("timeout") or 4 * 3600)
-
-            def run(on_gpu: bool) -> None:
-                with open(os.path.join(work, "params.json"), "w", encoding="utf-8") as f:
-                    json.dump({"input": src, "model": p.get("model", "base"), "language": p.get("language", "auto"),
-                               "vad": p.get("vad", True), "threads": 2, "device": "cuda" if on_gpu else "cpu"}, f)
-                self._step(job_id, f"transcription Whisper ({p.get('model', 'base')})" + (" sur GPU" if on_gpu else ""), 10)
-                if on_gpu:
-                    self._launch(job_id, lambda: self.script_runner(work, timeout, size="large", gpu=True))
-                else:
-                    self._launch(job_id, lambda: self.script_runner(work, timeout, size="large"))
-
+            self._step(job_id, f"transcription Whisper ({p.get('model', 'base')}) sur GPU", 10)
             try:
-                if gpu:
-                    try:
-                        run(True)
-                    except Exception as exc:
-                        from mam.transcoder.ffmpeg import FFmpegTimeout
-                        if isinstance(exc, (FFmpegTimeout, JobFailed)):
-                            raise
-                        # GPU en échec (mémoire vidéo, pilote) : CPU jusqu'à la prochaine vérification, même travail.
-                        self.whisper_gpu.invalidate(str(exc))
-                        log.warning("transcription sur GPU en échec : reprise sur CPU", exc_info=True,
-                                    extra={"event": "workflow_media_whisper_gpu_fallback", "job": str(job_id)})
-                        for name in ("output.log", "result.json"):
-                            try:
-                                os.remove(os.path.join(work, name))
-                            except FileNotFoundError:
-                                pass
-                        run(False)
-                else:
-                    run(False)
+                self._launch(job_id, lambda: self.script_runner(work, timeout, size="large", gpu=True))
             except Exception as exc:
                 from mam.transcoder.ffmpeg import FFmpegTimeout
                 if isinstance(exc, FFmpegTimeout):
@@ -1330,6 +1411,7 @@ class MediaRunner:
                 if not dops.has_cues(f.read(4 * 1024 * 1024)):
                     return {"empty": True}                 # aucune réplique (transcription sans parole) : rien à faire
             src, info = None, {"streams": [], "format": {}}
+            mode = nvenc = None
             if o["mode"] != "convert":
                 src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
                 self._fetch(job_id, p["source_key"], src, 2, 8)
@@ -1344,6 +1426,17 @@ class MediaRunner:
                 dst = os.path.join(work, f"output.{ext}")
                 args = dops.subtitles_args(o, src, sub, dst, ext, ops.encode_parts(enc, self.threads), aargs, self.threads)
                 args = args[:-1] + ops._mux(container, enc["video_codec"]) + [dst]
+                # GPU : décodage NVDEC et encodage NVENC ; rendu des sous-titres (libass) sur CPU.
+                mode = self._decode_mode(info, enc["gpu"])
+                nvenc = uses_nvenc(enc, self._gpu_ok())
+                if mode or nvenc:
+                    gargs = dops.subtitles_args(o, src, sub, dst, ext, ops.encode_parts(enc, self.threads, nvenc), aargs,
+                                                self.threads)
+                    gargs = gargs[:-1] + ops._mux(container, enc["video_codec"]) + [dst]
+                    if mode:
+                        from mam.transcoder.gpu import with_hwaccel
+                        gargs = with_hwaccel(gargs, src)
+                    attempts = [("gpu", gargs, True)]
             else:
                 try:
                     ext, mime = dops.subtitle_output(o, p.get("source_ext"))
@@ -1356,7 +1449,8 @@ class MediaRunner:
             except ValueError:
                 duration = None
             self._step(job_id, dops.SUB_MODES[o["mode"]].split(" (")[0].lower(), 9)
-            self._ff(job_id, args, duration, 9, 93)
+            attempts = (attempts if o["mode"] == "burn" and (mode or nvenc) else []) + [("cpu", args, False)]
+            self._ff_attempts(job_id, attempts, duration, 9, 93, dst)
             if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
                 raise JobFailed("FFmpeg n'a produit aucun fichier")
             size = os.path.getsize(dst)
@@ -1378,7 +1472,8 @@ class MediaRunner:
             except ValueError:
                 duration = None
             self._step(job_id, "détection des changements de plan", 8)
-            self._ff(job_id, dops.scenes_args(src, work, float(p.get("threshold", 0.4)), self.threads), duration, 8, 98)
+            args = dops.scenes_args(src, work, float(p.get("threshold", 0.4)), self.threads)
+            self._ff_attempts(job_id, self._decode_attempts(args, src, info), duration, 8, 98)
             try:
                 with open(os.path.join(work, "scenes.txt"), encoding="utf-8", errors="replace") as f:
                     return {"scenes": dops.parse_scenes(f.read())}

@@ -1,5 +1,5 @@
 """Transcription Whisper sur GPU NVIDIA (CUDA) : essai réel du lanceur (/cuda), conteneur de transcription muni du GPU
-(moins de places qu'un grand conteneur CPU), refus du GPU aux autres scripts, retour au CPU si le GPU échoue."""
+(moins de places qu'un grand conteneur CPU), refus du GPU aux autres scripts ; GPU détecté obligatoire (pas de CPU)."""
 import json
 import os
 import uuid
@@ -111,32 +111,33 @@ def test_transcription_runs_on_gpu_when_the_trial_succeeded(media_world):
     assert calls == [({"size": "large", "gpu": True}, "cuda")]
 
 
-def test_gpu_failure_falls_back_to_cpu_and_disables_the_gpu(media_world):
+def test_gpu_failure_fails_the_transcription_clearly_without_cpu_retry(media_world):
     from mam.transcoder.remote import LauncherError
     calls = []
 
     def fake_container(work, timeout, **options):
-        device = json.load(open(os.path.join(work, "params.json")))["device"]
-        calls.append(device)
-        if device == "cuda":
-            with open(os.path.join(work, "output.log"), "w") as f:
-                f.write("CUDA failed with error out of memory")
-            raise LauncherError("python3 code 1")
-        whisper_job.write_outputs(work, [{"start": 0, "end": 2, "text": "Bonjour"}], "fr", 2.0, 1.0)
+        calls.append(json.load(open(os.path.join(work, "params.json")))["device"])
+        with open(os.path.join(work, "output.log"), "w") as f:
+            f.write("CUDA failed with error out of memory")
+        raise LauncherError("python3 code 1")
     detector = NvencDetector(lambda: NvencStatus(True, "ok", 0.0), name="Whisper CUDA", ttl=3600)
     run, st = _transcribe_world(media_world, detector, fake_container)
-    assert run.status == "succeeded", st.error
-    assert calls == ["cuda", "cpu"]
-    assert detector.status().available is False and "échec" in detector.status().reason
+    assert run.status == "failed" and "out of memory" in st.error
+    assert calls == ["cuda"]
 
 
-def test_without_gpu_the_transcription_stays_on_cpu(media_world):
+def test_without_a_detected_gpu_the_transcription_fails_and_says_why(media_world):
     calls = []
 
     def fake_container(work, timeout, **options):
-        calls.append((options, json.load(open(os.path.join(work, "params.json")))["device"]))
-        whisper_job.write_outputs(work, [{"start": 0, "end": 2, "text": "Bonjour"}], "fr", 2.0, 1.0)
-    detector = NvencDetector(lambda: NvencStatus(False, "aucun GPU", 0.0), name="Whisper CUDA")
+        calls.append(options)
+    detector = NvencDetector(lambda: NvencStatus(False, "aucun GPU NVIDIA attribuable aux conteneurs", 0.0),
+                             name="Whisper CUDA")
     run, st = _transcribe_world(media_world, detector, fake_container)
-    assert run.status == "succeeded", st.error
-    assert calls == [({"size": "large"}, "cpu")]
+    assert run.status == "failed" and calls == []
+    assert "GPU NVIDIA détecté est obligatoire" in st.error and "aucun GPU NVIDIA attribuable" in st.error
+
+
+def test_without_gpu_detection_configured_the_transcription_fails(media_world):
+    run, st = _transcribe_world(media_world, None, lambda work, timeout, **o: None)
+    assert run.status == "failed" and "GPU NVIDIA détecté est obligatoire" in st.error

@@ -651,6 +651,32 @@ class Transcoder:
         if status.available:
             info = encoder_info("nvenc", status.reason)
             self._set_encoder(deriv_id, info)
+            # Décodage sur GPU (NVDEC, et filtres CUDA pour une source 8 bits 4:2:0) si la source s'y prête ; un échec
+            # est repris avec NVENC et le décodage CPU (mode précédent), sans désactiver le GPU.
+            mode = self._gpu_decode_mode(src)
+            if mode:
+                try:
+                    progress = self._progress_writer(deriv_id) if deriv_id and duration else None
+                    self._ff("proxy", proxy_args(src, dst, profile, nvenc=True, gpu=mode), self.long_timeout,
+                             on_progress=progress, duration=duration, idle_timeout=self.idle_timeout, gpu=True)
+                    if not _non_empty(dst):
+                        raise PermanentError("décodage GPU : aucune sortie")
+                    self._check_proxy_room(dst, profile)
+                    self._proxy_dimensions(dst, duration)
+                    from mam.transcoder import gpu
+                    info = {**info, "label": gpu.LABELS[mode]}
+                    self._set_encoder(deriv_id, info)
+                    return info
+                except (ProxyDiskFull, LauncherError):
+                    raise
+                except (FFmpegError, FFmpegTimeout, PermanentError) as exc:
+                    log.warning("décodage GPU en échec pour un proxy : nouvel essai avec décodage CPU et NVENC",
+                                extra={"event": "nvdec_fallback", "mode": mode, "error": " ".join(str(exc).split())[:400]})
+                    metrics.FFMPEG_JOBS.labels("proxy_nvdec_fallback", "fallback").inc()
+                    try:
+                        os.remove(dst)
+                    except FileNotFoundError:
+                        pass
             try:
                 progress = self._progress_writer(deriv_id) if deriv_id and duration else None
                 self._ff("proxy", proxy_args(src, dst, profile, nvenc=True), self.long_timeout, on_progress=progress,
@@ -682,6 +708,15 @@ class Transcoder:
                  idle_timeout=self.idle_timeout)
         self._check_proxy_room(dst, profile)
         return info
+
+    def _gpu_decode_mode(self, src: str) -> str | None:
+        """« full », « decode » ou None (mam.transcoder.gpu) d'après ffprobe de la source ; None si illisible."""
+        from mam.transcoder import gpu
+        try:
+            info = self.probe(src, self.timeout)
+        except Exception:
+            return None
+        return gpu.nvdec_mode(info) if gpu.worth_it(info) else None
 
     def _check_proxy_room(self, dst: str, profile: Profile) -> None:
         """FFmpeg s'arrête sans erreur au plafond -fs : un proxy qui l'atteint est tronqué faute d'espace disque."""
@@ -846,13 +881,20 @@ def _start_workflow_media(s, transcoder, slots) -> None:
                                     off_reason="transcription sur GPU désactivée (FFMPEG_WHISPER_GPU=off) : CPU",
                                     on_status=accel.publisher(transcoder.queue.r, "cuda") if getattr(transcoder, "queue", None) else None)
         threading.Thread(target=whisper_gpu.status, name="cuda-check", daemon=True).start()
+    # Filtres OpenCL des briques (conversion HDR → SDR) : essai OpenCL du lanceur (le même que l'analyse R 103).
+    opencl = None
+    if script_runner is not None and hasattr(transcoder.ffmpeg, "opencl_status"):
+        from mam.transcoder.nvenc import NvencDetector
+        opencl = NvencDetector(transcoder.ffmpeg.opencl_status, ttl=s.ffmpeg_opencl_check_seconds, mode=s.ffmpeg_opencl,
+                               name="OpenCL", off_reason="filtres GPU OpenCL désactivés (FFMPEG_OPENCL=off) : CPU")
     stop = threading.Event()
 
     def start(name: str) -> None:
         runner = MediaRunner(get_session, get_storage(), s.storage_mount_root, ffmpeg=transcoder.ffmpeg,
                              workspace=transcoder.workspace, slots=slots, nvenc=transcoder.nvenc, threads=s.ffmpeg_threads,
                              timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds,
-                             script_runner=script_runner, whisper_gpu=whisper_gpu)
+                             script_runner=script_runner, whisper_gpu=whisper_gpu,
+                             opencl=opencl)
         threading.Thread(target=runner.run_forever, args=(stop,), name=name, daemon=True).start()
 
     for i in range(s.workflow_media_concurrency):

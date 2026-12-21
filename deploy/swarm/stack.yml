@@ -300,7 +300,7 @@ services:
       FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
       FFMPEG_OPENCL: ${FFMPEG_OPENCL:-auto}                           # analyse EBU R 103 sur GPU si l'essai réussit, sinon CPU
       FFMPEG_OPENCL_CHECK_SECONDS: ${FFMPEG_OPENCL_CHECK_SECONDS:-300}
-      FFMPEG_WHISPER_GPU: ${FFMPEG_WHISPER_GPU:-auto}                 # transcription Whisper sur GPU (CUDA) si l'essai réussit, sinon CPU
+      FFMPEG_WHISPER_GPU: ${FFMPEG_WHISPER_GPU:-auto}                 # transcription Whisper : GPU NVIDIA (CUDA) obligatoire, vérifié par un essai
       FFMPEG_WHISPER_GPU_CHECK_SECONDS: ${FFMPEG_WHISPER_GPU_CHECK_SECONDS:-300}
     secrets: *app-secrets
     command: python -m mam.transcoder.worker
@@ -366,7 +366,7 @@ services:
       FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
       FFMPEG_OPENCL: ${FFMPEG_OPENCL:-auto}                           # analyse EBU R 103 sur GPU si l'essai réussit, sinon CPU
       FFMPEG_OPENCL_CHECK_SECONDS: ${FFMPEG_OPENCL_CHECK_SECONDS:-300}
-      FFMPEG_WHISPER_GPU: ${FFMPEG_WHISPER_GPU:-auto}                 # transcription Whisper sur GPU (CUDA) si l'essai réussit, sinon CPU
+      FFMPEG_WHISPER_GPU: ${FFMPEG_WHISPER_GPU:-auto}                 # transcription Whisper : GPU NVIDIA (CUDA) obligatoire, vérifié par un essai
       FFMPEG_WHISPER_GPU_CHECK_SECONDS: ${FFMPEG_WHISPER_GPU_CHECK_SECONDS:-300}
       INGEST_MAX_DURATION_SECONDS: ${INGEST_MAX_DURATION_SECONDS:-43200}
       MAM_ENV: ${MAM_ENV:-production}

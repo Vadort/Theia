@@ -400,6 +400,7 @@ def test_subtitle_formats():
 def test_transcribe_brick_writes_subtitles_and_field(media_world):
     from mam.api.metadata_field_routes import definitions  # noqa: F401  (champ « texte long » créé ci-dessous)
     from mam.models import MetadataField
+    from mam.transcoder.nvenc import NvencDetector, NvencStatus
     from mam.workflows import whisper_job
     client, Session, h, ids, storage, base, runner, queued, tmp = media_world
     with Session() as s:
@@ -419,12 +420,13 @@ def test_transcribe_brick_writes_subtitles_and_field(media_world):
         base.objects[a.storage_key] = (b"ORIGINAL", "video/mp4")
     r = media.MediaRunner(Session, storage, str(tmp), ffmpeg=lambda *a, **k: None,
                           probe=lambda p, t: {"streams": H264, "format": {"duration": "12"}}, require_mount=False,
-                          script_runner=fake_container)
+                          script_runner=fake_container,
+                          whisper_gpu=NvencDetector(lambda: NvencStatus(True, "ok", 0.0), name="Whisper CUDA"))
     work(Session, r)
     run = one_run(Session)
     st = steps_of(Session, run.id)["tr"]
     assert run.status == "succeeded", st.error
-    assert calls == [{"size": "large"}] and st.output["file"]["ext"] == "vtt" and set(st.output["files"]) == {"srt", "vtt", "txt"}
+    assert calls == [{"size": "large", "gpu": True}] and st.output["file"]["ext"] == "vtt" and set(st.output["files"]) == {"srt", "vtt", "txt"}
     assert base.objects[st.output["files"]["srt"]["key"]][0].decode().startswith("1\n00:00:00,000 --> 00:00:02,000")
     with Session() as s:
         assert s.scalars(select(Asset)).one().fields["transcription"] == "Bonjour à tous"
