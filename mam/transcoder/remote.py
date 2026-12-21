@@ -88,7 +88,7 @@ class LauncherRunner:
     def nvenc_status(self) -> "NvencStatus":
         """NVENC réellement utilisable dans un conteneur de job (vérifié par le lanceur, encodage d'essai)."""
         from mam.transcoder.nvenc import NvencStatus
-        r = self.http.request("GET", f"{self.url}/nvenc", headers=self._headers(), timeout=urllib3.Timeout(5, 120))
+        r = self.http.request("GET", f"{self.url}/nvenc", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=180))
         if r.status != 200:
             raise LauncherError(f"lanceur : statut NVENC indisponible (HTTP {r.status})")
         data = json.loads(r.data)
@@ -98,14 +98,14 @@ class LauncherRunner:
         """Analyse EBU R 103 sur GPU (OpenCL) réellement utilisable dans un conteneur de job (essai vérifié par le
         lanceur)."""
         from mam.transcoder.nvenc import NvencStatus
-        r = self.http.request("GET", f"{self.url}/opencl", headers=self._headers(), timeout=urllib3.Timeout(5, 120))
+        r = self.http.request("GET", f"{self.url}/opencl", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=180))
         if r.status != 200:
             raise LauncherError(f"lanceur : statut OpenCL indisponible (HTTP {r.status})")
         data = json.loads(r.data)
         return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time())
 
     def capacity(self) -> dict:
-        r = self.http.request("GET", f"{self.url}/capacity", headers=self._headers(), timeout=urllib3.Timeout(5, 10))
+        r = self.http.request("GET", f"{self.url}/capacity", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=10))
         if r.status != 200:
             raise LauncherError(f"lanceur : capacité indisponible (HTTP {r.status})")
         return json.loads(r.data)
@@ -242,6 +242,6 @@ class LauncherRunner:
 
     def _stop(self, job_id: str) -> None:
         try:
-            self.http.request("DELETE", f"{self.url}/jobs/{job_id}", headers=self._headers(), timeout=urllib3.Timeout(5, 10))
+            self.http.request("DELETE", f"{self.url}/jobs/{job_id}", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=10))
         except Exception:
             log.warning("conteneur du job FFmpeg non arrêté : le nettoyage périodique du lanceur le supprimera", exc_info=True, extra={"event": "ffmpeg_container_stop_failed"})

@@ -84,3 +84,21 @@ def test_stale_socket_replaced_at_restart(tmp_path, monkeypatch):
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.05)
+
+
+def test_gpu_checks_wait_for_the_launcher_trial_not_5_seconds(tmp_path):
+    """Essai NVENC / OpenCL du lanceur (conteneur d'essai + analyse) : plus de 5 s. urllib3.Timeout(5, 120) voulait dire
+    « 5 s au total » : la vérification échouait toujours (« Read timed out ») et l'analyse R 103 passait sur CPU."""
+    import json as _json
+    seen = []
+
+    class Http:
+        def request(self, method, url, headers=None, timeout=None, **kw):
+            seen.append((url.rsplit("/", 1)[-1], timeout))
+            return type("R", (), {"status": 200, "data": _json.dumps({"available": True, "reason": "ok", "effective_limit": 1}).encode()})()
+    runner = LauncherRunner("http://launcher:9000", "t", str(tmp_path), http=Http())
+    assert runner.opencl_status().available and runner.nvenc_status().available
+    runner.capacity()
+    for name, t in seen:
+        assert t.total is None and t.connect_timeout == 5, name
+    assert {n: t.read_timeout for n, t in seen} == {"opencl": 180, "nvenc": 180, "capacity": 10}
