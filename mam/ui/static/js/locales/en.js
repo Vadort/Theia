@@ -2770,6 +2770,7 @@ export const EN = {
 "aucune piste son à transcrire": "no audio track to transcribe",
 "aucune piste vidéo": "no video track",
 "aucune piste vidéo : le profil PAD concerne les programmes vidéo": "no video track: the PAD profile applies to video programmes",
+"aucune réplique dans les sous-titres (transcription sans parole) : étape sans effet": "no cues in the subtitles (transcription found no speech): step skipped",
 "aucune étape en échec à relancer": "no failed step to retry",
 "audio PCM non compressé, flottant 32 bits": "uncompressed PCM audio, 32-bit float",
 "aujourd’hui": "today",

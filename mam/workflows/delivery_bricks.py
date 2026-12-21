@@ -201,6 +201,8 @@ def _run_subtitles(ctx: StepContext) -> dict:
         params.update(output_key=f"{media.WORK_PREFIX}{ctx.run_id}/{uuid.uuid4().hex}.{ext}", filename=safe_name(stem, ext))
         await_job(ctx, "subtitles", params, {"source": (src or {}).get("label")})
     job = await_job(ctx, "subtitles", {})
+    if (job.result or {}).get("empty"):
+        return {"message": "aucune réplique dans les sous-titres (transcription sans parole) : étape sans effet"}
     f = (job.result or {}).get("file") or {}
     return {"file": f, "message": f"{dops.SUB_MODES[o['mode']].split(' (')[0]} : {f.get('name', '')}"}
 

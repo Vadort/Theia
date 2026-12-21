@@ -129,6 +129,13 @@ _EMBED_MUX = {"mp4": ("mp4", "video/mp4", "mov_text"), "mov": ("mov", "video/qui
               "mkv": ("matroska", "video/x-matroska", "srt")}
 
 
+def has_cues(raw: bytes) -> bool:
+    """Le fichier de sous-titres contient-il au moins une réplique ? (SRT / WebVTT : « --> », ASS : « Dialogue: »,
+    TTML : <p>). Une transcription sans parole donne un fichier vide, que FFmpeg refuse d'ouvrir."""
+    text = raw.decode("utf-8", "replace")
+    return "-->" in text or "Dialogue:" in text or "<p" in text
+
+
 def subtitle_output(o: dict, source_ext: str | None, profile_container: str | None = None) -> tuple[str, str]:
     """(extension, MIME) du fichier produit ; ValueError si le conteneur ne peut pas porter de piste de sous-titres."""
     if o["mode"] == "convert":

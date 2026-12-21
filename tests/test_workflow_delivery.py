@@ -307,3 +307,10 @@ def test_workflow_on_subclip_reads_only_the_segment(media_world):
         assert send.filename.startswith("But")
     scene_call = next(c for c in calls if any("scenes.txt" in x for x in c))
     assert scene_call[:5] == ["-ss", "30.000", "-to", "42.500", "-i"]
+
+
+def test_empty_subtitles_are_detected():
+    """Transcription sans parole : SRT vide, que FFmpeg refuse ; la brique passe alors sans effet."""
+    assert not d.has_cues(b"") and not d.has_cues(b"\n\n") and not d.has_cues(b"WEBVTT\n\n")
+    assert d.has_cues(b"1\n00:00:01,000 --> 00:00:02,000\nBonjour\n")
+    assert d.has_cues(b"[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Bonjour")

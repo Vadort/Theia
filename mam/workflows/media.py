@@ -1275,6 +1275,9 @@ class MediaRunner:
         with self.workspace() as work:
             sub = os.path.join(work, f"subs.{p['sub_ext']}")
             self._fetch(job_id, p["sub_key"], sub, 0, 2)
+            with open(sub, "rb") as f:
+                if not dops.has_cues(f.read(4 * 1024 * 1024)):
+                    return {"empty": True}                 # aucune réplique (transcription sans parole) : rien à faire
             src, info = None, {"streams": [], "format": {}}
             if o["mode"] != "convert":
                 src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
