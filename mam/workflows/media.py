@@ -766,6 +766,10 @@ class MediaRunner:
         self.workspace = workspace or self._tempdir
         self.probe = probe
         self.slots = slots
+        # Travaux qui attendent une place FFmpeg : étape affichée « en attente » ; texte de l'étape en cours, remis dès
+        # que le traitement reprend (place obtenue, première progression) pour repasser « en action ».
+        self._resume: dict = {}
+        self._last_detail: dict = {}
         self.nvenc = nvenc
         self.threads = threads
         self.timeout = timeout
@@ -841,6 +845,8 @@ class MediaRunner:
                         self.process(job.id)
                     finally:
                         _CURRENT.claim = None
+                        self._resume.pop(job.id, None)
+                        self._last_detail.pop(job.id, None)
                         with _ACTIVE_LOCK:
                             if _ACTIVE.get(job.id, (None, None))[1] == attempt:
                                 _ACTIVE.pop(job.id, None)
@@ -853,6 +859,13 @@ class MediaRunner:
         values = {"heartbeat_at": utcnow()}
         if detail is not None:
             values["detail"] = detail
+            if detail.startswith("en attente"):
+                self._resume.setdefault(job_id, self._last_detail.get(job_id) or "traitement en cours")
+            else:
+                self._last_detail[job_id] = detail
+                self._resume.pop(job_id, None)
+        elif progress is not None and job_id in self._resume:
+            values["detail"] = self._resume.pop(job_id)          # le traitement avance : plus en attente
         if progress is not None:
             values["progress"] = max(0, min(100, int(progress)))
         with self.session() as s:
@@ -882,6 +895,8 @@ class MediaRunner:
             time.sleep(0.5)
             self._step(job_id)
             token = self.slots.try_acquire()
+        if waited and job_id in self._resume:
+            self._step(job_id, self._resume[job_id])             # place obtenue : de nouveau « en action »
         with self.slots.hold(token):
             yield
 

@@ -773,3 +773,48 @@ def test_work_file_sweep_goes_through_every_batch_in_one_pass(media_world):
     assert not [k for k in base.objects if k.startswith("workflow/gone/")]
     with Session() as s:
         assert all(j.cleaned for j in s.scalars(select(WorkflowMediaJob)))
+
+
+def test_job_shows_running_again_as_soon_as_it_gets_its_ffmpeg_place():
+    """Place FFmpeg obtenue (ou première progression après un lanceur plein) : le texte « en attente d'une place »
+    est remplacé par celui de l'étape en cours, l'étape repasse « en action »."""
+    from mam.workflows.media_bricks import job_waiting
+    from types import SimpleNamespace
+    details = []
+
+    class Db:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, stmt):
+            v = stmt.compile().params
+            if "detail" in v:
+                details.append(v["detail"])
+
+        def commit(self):
+            pass
+
+    class Slots:
+        def __init__(self):
+            self.free = [None, None, "tok"]
+
+        def try_acquire(self):
+            return self.free.pop(0)
+
+        def hold(self, token):
+            from contextlib import nullcontext
+            return nullcontext()
+
+    runner = media.MediaRunner(lambda: Db(), None, "/tmp", require_mount=False, slots=Slots())
+    jid = uuid.uuid4()
+    runner._step(jid, "transcodage")
+    with runner._slot(jid):
+        assert details[-1] == "transcodage"
+    assert details == ["transcodage", "en attente d'une place FFmpeg (12 au plus)", "transcodage"]
+    assert not job_waiting(SimpleNamespace(status="processing", detail=details[-1]))
+    runner._step(jid, "en attente d'une place FFmpeg (lanceur plein)")       # lanceur plein, puis l'encodage avance
+    runner._step(jid, progress=30)
+    assert details[-1] == "transcodage"
