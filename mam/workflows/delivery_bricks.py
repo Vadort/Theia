@@ -19,7 +19,6 @@ from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, Bri
                                   _require_asset, _text_param, render_template, template_errors)
 from mam.workflows.media_bricks import await_job, safe_name, source_file
 
-NON_MEDIA_EXTS = {"srt", "vtt", "ass", "ssa", "ttml", "txt", "json", "xml", "csv", "pdf", "html", "png"}
 
 
 def _w(key: str, *values) -> tuple:
@@ -69,13 +68,7 @@ def _done_steps(ctx: StepContext):
 def media_source(ctx: StepContext, source: str) -> dict:
     """Comme source_file, mais « le dernier fichier produit » ignore les fichiers qui ne sont pas des médias
     (sous-titres, rapports…)."""
-    if source != "last":
-        return source_file(ctx, source)
-    for step in _done_steps(ctx):
-        f = (step.output or {}).get("file")
-        if isinstance(f, dict) and f.get("key") and (f.get("ext") or "").lower() not in NON_MEDIA_EXTS:
-            return f
-    raise BrickError("aucun fichier média produit avant cette brique : placez un traitement avant, ou choisissez l'original")
+    return source_file(ctx, source, media_only=True)
 
 
 def _readable_folder(ctx: StepContext, asset) -> None:

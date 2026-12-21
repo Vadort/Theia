@@ -84,8 +84,15 @@ def await_job(ctx: StepContext, kind: str, params: dict, extra: dict | None = No
                    status="running")
 
 
-def source_file(ctx: StepContext, source: str) -> dict:
-    """Fichier source d'un traitement : {key, size, name, ext, mime, duration, label}."""
+# Fichiers produits qui ne sont pas des médias (sous-titres, rapports…) : jamais pris comme « dernier fichier produit »
+# par une brique de traitement audio/vidéo.
+NON_MEDIA_EXTS = {"srt", "vtt", "ass", "ssa", "ttml", "txt", "json", "xml", "csv", "pdf", "html", "png"}
+
+
+def source_file(ctx: StepContext, source: str, media_only: bool = False) -> dict:
+    """Fichier source d'un traitement : {key, size, name, ext, mime, duration, label}. `media_only` : « le dernier
+    fichier produit » ignore les fichiers qui ne sont pas des médias (une transcription terminée juste avant, sur une
+    branche parallèle, donnait un .srt à une conversion vidéo)."""
     asset = _require_asset(ctx)
     if source == "original":
         ext = os.path.splitext(asset.filename or "")[1].lstrip(".").lower()
@@ -104,8 +111,10 @@ def source_file(ctx: StepContext, source: str) -> dict:
                            .order_by(WorkflowStep.finished_at.desc(), WorkflowStep.position.desc()))
     for step in steps:
         f = (step.output or {}).get("file")
-        if isinstance(f, dict) and f.get("key"):
+        if isinstance(f, dict) and f.get("key") and not (media_only and (f.get("ext") or "").lower() in NON_MEDIA_EXTS):
             return f
+    if media_only:
+        raise BrickError("aucun fichier média produit avant cette brique : placez un traitement avant, ou choisissez l'original")
     raise BrickError("aucun fichier produit avant cette brique : placez un « Transcoder » avant, ou choisissez l'original")
 
 
@@ -214,7 +223,7 @@ def _run_transcode(ctx: StepContext) -> dict:
         await_job(ctx, "copy", {})
         return _apply_to_created(ctx, asset, dict(ctx.output))
     if (ctx.output or {}).get("media_job") is None:
-        src = source_file(ctx, ctx.params.get("source", "original"))
+        src = source_file(ctx, ctx.params.get("source", "original"), media_only=True)
         ext, _ = media.output_ext(media.clean_transcode(ctx.params))
         stem = render_template(ctx.params.get("filename") or "", ctx) or os.path.splitext(asset.filename or asset.title)[0]
         key = f"{media.WORK_PREFIX}{ctx.run_id}/{uuid.uuid4().hex}.{ext}"
@@ -247,7 +256,7 @@ def _run_qc(ctx: StepContext) -> dict:
     asset = _require_asset(ctx)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
     if (ctx.output or {}).get("media_job") is None:
-        src = source_file(ctx, ctx.params.get("source", "original"))
+        src = source_file(ctx, ctx.params.get("source", "original"), media_only=True)
         await_job(ctx, "qc", {"source_key": src["key"], "options": dict(ctx.params)}, {"source": src.get("label")})
     job = await_job(ctx, "qc", {})
     report = job.result or {}

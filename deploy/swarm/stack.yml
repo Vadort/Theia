@@ -80,7 +80,9 @@ services:
     # max_connections : processus × (DB_POOL_SIZE + DB_MAX_OVERFLOW) doit y tenir (docs/configuration.md).
     command: ["postgres", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}",
               "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}",
-              "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}"]
+              "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}",
+              # Requêtes de plus de 500 ms journalisées (Loki) : une requête lente se voit tout de suite.
+              "-c", "log_min_duration_statement=${POSTGRES_SLOW_QUERY_MS:-500}"]
     environment:
       POSTGRES_USER: mam
       POSTGRES_DB: mam
@@ -163,6 +165,10 @@ services:
       retries: 30
       start_period: 60s
     deploy:
+      # DNS direct vers le conteneur, sans l'IP virtuelle (IPVS) : IPVS oublie une connexion inactive depuis 15 min et
+      # la coupe à sa reprise (« Connection aborted » côté API, constaté au test de charge). Une seule réplique, aucun
+      # port publié : rien d'autre ne change.
+      endpoint_mode: dnsrr
       placement: *data-node
       restart_policy: *restart
       update_config: *update-stateful

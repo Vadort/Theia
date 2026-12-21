@@ -8,7 +8,9 @@ services:
     # max_connections : processus × (DB_POOL_SIZE + DB_MAX_OVERFLOW) doit y tenir (docs/configuration.md).
     command: ["postgres", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}",
               "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}",
-              "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}"]
+              "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}",
+              # Requêtes de plus de 500 ms journalisées (Loki) : une requête lente se voit tout de suite.
+              "-c", "log_min_duration_statement=${POSTGRES_SLOW_QUERY_MS:-500}"]
     volumes: [pgdata:/var/lib/postgresql]   # PostgreSQL 18 : données dans 18/docker (scripts/upgrade-datastores.sh)
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]

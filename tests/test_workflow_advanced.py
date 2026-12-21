@@ -478,3 +478,31 @@ def test_ffmpeg_args_slate_and_mxf_rewrap_are_valid():
     assert args[args.index("-c:a") + 1] == "pcm_s24le" and "-c" in args and args[args.index("-c") + 1] == "copy"
     o = m.clean_op("rewrap", {"source": "original", "container": "mov"})
     assert "-c:a" not in m.op_args(o, "/w/src.mp4", "/w/out.mov", "/w", info, {})
+
+
+# --- « Dernier fichier produit » : jamais un sous-titre pour une brique audio/vidéo ------------------------------------
+
+def test_last_file_skips_subtitles_for_media_bricks():
+    """Test de charge : une transcription terminée juste avant (branche parallèle) donnait son .srt à la conversion
+    cadence et couleur (ffprobe : « Invalid data »). Les briques média prennent le dernier fichier MÉDIA ; les autres
+    (dépôt, script…) gardent le dernier fichier, quel qu'il soit."""
+    from types import SimpleNamespace
+    from mam.workflows.bricks import BrickError, StepContext
+    from mam.workflows.media_bricks import source_file
+    srt = {"key": "workflow/r/a.srt", "ext": "srt", "name": "a.srt"}
+    mp4 = {"key": "workflow/r/b.mp4", "ext": "mp4", "name": "b.mp4"}
+
+    class Db:
+        def __init__(self, files):
+            self.files = files
+
+        def scalars(self, _query):
+            return [SimpleNamespace(output={"file": f}) for f in self.files]
+
+    def ctx(files):
+        return StepContext(db=Db(files), principal=None, asset=SimpleNamespace(id=uuid.uuid4(), folder_id=None),
+                           params={}, run_id=str(uuid.uuid4()))
+    assert source_file(ctx([srt, mp4]), "last", media_only=True) == mp4
+    assert source_file(ctx([srt, mp4]), "last") == srt
+    with pytest.raises(BrickError, match="aucun fichier média"):
+        source_file(ctx([srt]), "last", media_only=True)

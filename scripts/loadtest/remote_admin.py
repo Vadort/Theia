@@ -184,7 +184,10 @@ with get_session() as db:
             test_s3_keys_left=test_keys,
             preexisting_assets_same=(n, digest) == (base["assets"], base["assets_digest"]),
             assets_now=n, assets_before=base["assets"],
-            preexisting_s3_missing=[k for k in base["s3_keys"] if k not in keys],
+            # Fichiers de travail des workflows (« workflow/… ») : supprimés par la rétention des jobs pendant le test,
+            # c'est voulu ; comptés à part, pas comme une perte.
+            preexisting_s3_missing=[k for k in base["s3_keys"] if k not in keys and not k.startswith("workflow/")],
+            preexisting_workflow_files_swept=sum(1 for k in base["s3_keys"] if k not in keys and k.startswith("workflow/")),
             s3_new_keys=[k for k in keys if k not in set(base["s3_keys"])],
             s3_objects=len(keys), s3_bytes=sum(keys.values()), s3_bytes_before=base["s3_bytes"],
             sessions_left=db.query(UserSession).join(User, User.id == UserSession.user_id).filter(User.username.like("loadtest-%")).count())

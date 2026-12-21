@@ -1151,6 +1151,9 @@ def _run_regenerate(ctx: StepContext) -> dict:
     require_indexed(ctx, asset)
     detected = (asset.media_metadata or {}).get("detected_kind")
     launched, skipped = [], []
+    # Verrou de l'asset AVANT ceux des dérivés : le transcoder (et tout flush qui modifie un dérivé) met à jour l'asset
+    # puis le dérivé ; dans l'ordre inverse, les deux transactions s'attendaient (deadlock vu au test de charge).
+    ctx.db.execute(select(Asset.id).where(Asset.id == asset.id).with_for_update())
     for key, (label, accepted, fmt, ext) in REGEN_KINDS.items():
         if not ctx.params.get(key):
             continue

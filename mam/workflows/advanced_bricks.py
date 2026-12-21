@@ -73,7 +73,7 @@ def _run_op(ctx: StepContext, op: str) -> dict:
         if needs_source:
             asset = _require_asset(ctx)
             _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
-            src = source_file(ctx, o["source"])
+            src = source_file(ctx, o["source"], media_only=True)
         _, ext, _ = media_ops.output_of(o, (src or {}).get("ext"))
         stem_default = os.path.splitext((asset.filename or asset.title) if asset else "slate")[0] + {
             "rewrap": "", "timecode": "", "convert": "_conv", "overlay": "_incrust", "slate": "_slate", "pse": ""}[op]
@@ -206,7 +206,7 @@ def _run_analyze(ctx: StepContext) -> dict:
     asset = _require_asset(ctx)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
     if (ctx.output or {}).get("media_job") is None:
-        src = source_file(ctx, ctx.params.get("source", "original"))
+        src = source_file(ctx, ctx.params.get("source", "original"), media_only=True)
         await_job(ctx, "analyze", {"source_key": src["key"], "measure": ctx.params.get("measure", "loudness")},
                   {"source": src.get("label")})
     job = await_job(ctx, "analyze", {})
@@ -248,7 +248,7 @@ def _run_detect(ctx: StepContext) -> dict:
     asset = _require_asset(ctx)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
     if (ctx.output or {}).get("media_job") is None:
-        src = source_file(ctx, ctx.params.get("source", "original"))
+        src = source_file(ctx, ctx.params.get("source", "original"), media_only=True)
         opts = {**ctx.params, "require_video": False, "require_audio": False}
         await_job(ctx, "qc", {"source_key": src["key"], "options": opts}, {"source": src.get("label")})
     job = await_job(ctx, "qc", {})
@@ -303,7 +303,7 @@ def _run_transcribe(ctx: StepContext) -> dict:
     asset = _require_asset(ctx)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
     if (ctx.output or {}).get("media_job") is None:
-        src = source_file(ctx, ctx.params.get("source", "original"))
+        src = source_file(ctx, ctx.params.get("source", "original"), media_only=True)
         stem = render_template(ctx.params.get("filename") or "", ctx) or os.path.splitext(asset.filename or asset.title)[0]
         await_job(ctx, "transcribe", {"source_key": src["key"], "source_ext": src.get("ext"), "model": ctx.params.get("model", "base"),
                                       "language": ctx.params.get("language", "auto"), "vad": ctx.params.get("vad", True),
