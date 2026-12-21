@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theia — services et cycle de vie</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;750&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#eef0f3,#0c0e11);--panel:light-dark(#ffffff,#13161a);--panel2:light-dark(#f3f5f7,#1a1e23);
+--ink:light-dark(#14181d,#e6e9ed);--muted:light-dark(#4a535e,#9aa3ad);--line:light-dark(#b5bdc7,#353c45);
+--blue:light-dark(#1d5fb8,#6cb0ff);--blue-soft:light-dark(#e3eefb,#16263b);--ember:light-dark(#d9621a,#ff8a3d);
+--ok:light-dark(#1f7a4d,#5fd39a);--bad:light-dark(#b3261e,#ff7b72)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,50px);line-height:1.05;margin:0 0 14px;font-weight:750;letter-spacing:-.01em}
+h2{font-size:clamp(24px,2.6vw,32px);line-height:1.1;margin:0 0 10px;font-weight:750}
+h3{font-size:18px;margin:26px 0 8px}
+p{max-width:72ch;margin:0 0 12px}
+.lead{font-size:18px;color:var(--muted)}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.86em;overflow-wrap:anywhere}
+nav.scroll{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;padding:10px max(5vw,16px);background:var(--panel);border-bottom:1px solid var(--line)}
+nav.scroll a{flex:none;color:var(--ink);text-decoration:none;padding:10px 14px;border-radius:8px;font-weight:600;font-size:15px}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--blue-soft);outline:2px solid var(--blue);outline-offset:-2px}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+.hero{background:var(--panel)}
+figure{margin:18px 0 0}
+.dia{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px}
+.dia svg{display:block;width:100%;min-width:860px;height:auto;color:var(--ink)}
+figcaption{color:var(--muted);font-size:15px;margin-top:10px;max-width:90ch}
+svg text{font-family:Inter,system-ui,sans-serif}
+#seq{min-width:1100px}
+#seq .h{paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;background:var(--panel);border-radius:10px;overflow:hidden}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+th{background:var(--panel2);font-weight:600}
+.steps{list-style:none;padding:0;margin:16px 0 0;display:grid;gap:10px;counter-reset:s}
+.steps li{display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.steps .who{font-weight:750;color:var(--blue)}
+.steps .who small{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.steps p{margin:0 0 4px}
+.steps .api{color:var(--muted);font-size:14.5px}
+@media(max-width:600px){.steps li{grid-template-columns:1fr;gap:4px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:18px}
+.note{border-left:4px solid var(--ember);padding:10px 14px;background:var(--panel);border-radius:0 10px 10px 0;max-width:90ch}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;background:var(--blue-soft);color:var(--blue);font-size:13px;font-weight:600}
+footer{color:var(--muted);font-size:14px}
+.pdfbtn{position:fixed;right:16px;bottom:16px;z-index:5;font:600 14px Inter,sans-serif;padding:10px 16px;border-radius:99px;border:1px solid var(--line);background:var(--blue);color:var(--bg);cursor:pointer}
+.smgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,560px),1fr));gap:16px;margin-top:18px}
+.sm{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.sm h3{margin:0 0 2px}.sm .who{color:var(--muted);font-size:14px;margin:0 0 8px}
+.sm .dia{background:var(--bg);border:0;padding:0}
+.sm .dia svg{min-width:520px}
+.sm ul{margin:8px 0 0;padding-left:18px;font-size:15px}.sm li{margin:4px 0}
+.sm svg .h{paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.sw{display:inline-block;padding:0 8px;border-radius:99px;border:2px solid;font-size:14px}
+.sw-n{border-color:var(--blue);background:var(--blue-soft)}.sw-ok{border-color:var(--ok)}.sw-bad{border-color:var(--bad)}.sw-mut{border-color:var(--line);border-style:dashed}
+
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin:18px 0 8px}
+.rules div{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.rules b{display:block;margin-bottom:4px}.rules span{color:var(--muted);font-size:15px}
+.idmaster{margin:10px auto 18px;max-width:760px;text-align:center;background:var(--blue-soft);border:2px solid var(--blue);border-radius:16px;padding:16px}
+.idmaster span{display:block;font-weight:750;color:var(--blue)}
+.idmaster>code{display:block;font-size:clamp(15px,2.3vw,22px);font-weight:600;margin:6px 0}
+.idmaster small{color:var(--muted)}
+.idgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px}
+.idcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.idcard h4{margin:2px 0 8px;font-size:16px}
+.idcard ul{list-style:none;margin:0;padding:0;display:grid;gap:9px}
+.idcard small{display:block;color:var(--muted);font-size:14px}
+
+
+@page{size:A4;margin:12mm 11mm 14mm}
+@page paysage{size:A4 landscape;margin:10mm}
+@media print{
+:root,:root[data-theme=dark]{color-scheme:light}
+html,body{background:#fff!important;color:#14181d}
+*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{font-size:10.5pt;line-height:1.45;overflow:visible}
+nav.scroll{display:none}
+#carte{page:paysage}
+#carte .dia svg{max-height:128mm;width:auto!important;margin:0 auto;display:block}
+#carte .lead{margin-bottom:2mm;font-size:10pt}
+#carte h1{font-size:18pt;margin:0 0 1mm}
+#carte figcaption{font-size:8.5pt;margin-top:1mm}
+#seq{max-height:255mm;width:auto!important;display:block;margin:0 auto}
+.noprint{display:none!important}
+.band{padding:0 0 8mm!important;background:#fff!important}
+.hero{background:#fff}
+.wrap{max-width:none}
+h1{font-size:24pt}h2{font-size:16pt;margin-top:0}h3{font-size:12pt;margin:5mm 0 2mm}
+h1,h2,h3,h4{break-after:avoid;page-break-after:avoid}
+p,li{orphans:3;widows:3}
+.lead{font-size:11.5pt}
+#appels,#files,#vie,#sequence,#ids,#etats,#entrees,#api{break-before:page;page-break-before:always}
+.dia,pre,.scroll{overflow:visible!important}
+.dia{padding:4px;border-color:#b5bdc7}
+.dia svg,#seq,.sm .dia svg{min-width:0!important;width:100%!important;height:auto}
+figure{break-inside:avoid;page-break-inside:avoid;margin:3mm 0 0}
+figcaption{font-size:9.5pt}
+#sequence figure{break-inside:auto}
+table{font-size:8.5pt;border:1px solid #d6dbe1}
+th,td{padding:4px 6px}
+thead{display:table-header-group}
+tr{break-inside:avoid;page-break-inside:avoid}
+code,.mono{font-size:.85em}
+.steps li,.idcard,.rules div,.sm,.note,.idmaster{break-inside:avoid;page-break-inside:avoid}
+.steps li{grid-template-columns:32mm minmax(0,1fr);padding:3mm 4mm}
+.smgrid{grid-template-columns:1fr;gap:4mm}
+.sm .dia svg{max-height:85mm;width:auto!important;margin:0 auto;display:block}
+.sm{padding:3mm}
+.sm ul{font-size:9pt}
+.idgrid{grid-template-columns:1fr 1fr;gap:3mm}
+.idcard small{font-size:8.5pt}
+.rules{grid-template-columns:1fr 1fr;gap:3mm}
+.grid2{grid-template-columns:1fr 1fr;gap:4mm}
+a{color:inherit;text-decoration:none}
+footer{font-size:8.5pt}
+}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<button class="noprint pdfbtn" type="button" onclick="window.print()">Exporter en PDF</button>
+<nav class="scroll" aria-label="Sections">
+  <a href="#carte">Carte des services</a><a href="#matrice">Échanges exacts</a><a href="#appels">Appels HTTP</a><a href="#files">Files Redis</a>
+  <a href="#vie">Vie d'un média</a><a href="#sequence">Séquence détaillée</a><a href="#ids">Identifiants</a><a href="#etats">États</a><a href="#entrees">Autres entrées</a><a href="#api">Routes de l'API</a>
+</nav>
+
+<section class="band hero" id="carte"><div class="wrap">
+  <h1>Theia : qui parle à qui</h1>
+  <p class="lead">Seuls quatre appels HTTP internes existent (api → storage-mounter, transcoder → ffmpeg-launcher, mounter → mounter, conteneur de script → script-proxy). Tout le reste passe par PostgreSQL, les files Valkey (protocole Redis) et MinIO : un service n'en appelle jamais un autre directement. Le moteur de workflows lui-même ne fait que des transactions en base.</p>
+  <figure>
+  <div class="dia">
+  <svg viewBox="0 0 1200 862" role="img" aria-label="Carte des services de Theia : clients et sources externes en haut, services api, storage-mounter et ingest, couche de données partagée, workers indexer, transcoder, workflow, search-sync, puis ffmpeg-launcher, conteneurs FFmpeg et script-proxy.">
+    <defs>
+      <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+      <marker id="arE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--ember)"/></marker>
+    </defs>
+    <g font-size="12" fill="currentColor">
+    <!-- externes -->
+    <g stroke="var(--line)" stroke-width="1.5" fill="var(--panel2)">
+      <rect x="20" y="20" width="170" height="56" rx="10" stroke-dasharray="5 4"/>
+      <rect x="230" y="20" width="250" height="56" rx="10" stroke-dasharray="5 4"/>
+      <rect x="540" y="20" width="250" height="56" rx="10" stroke-dasharray="5 4"/>
+      <rect x="850" y="20" width="150" height="56" rx="10" stroke-dasharray="5 4"/>
+      <rect x="1020" y="20" width="160" height="56" rx="10" stroke-dasharray="5 4"/>
+    </g>
+    <text x="105" y="44" text-anchor="middle" font-weight="600" font-size="13">Annuaire AD/LDAP</text><text x="105" y="62" text-anchor="middle" fill="var(--muted)">LDAPS 636 · StartTLS 389</text>
+    <text x="355" y="44" text-anchor="middle" font-weight="600" font-size="13">Navigateur · clients API</text><text x="355" y="62" text-anchor="middle" fill="var(--muted)">UI /ui · Swagger /docs · tokens mam_pat_</text>
+    <text x="665" y="44" text-anchor="middle" font-weight="600" font-size="13">NAS SMB / NFS</text><text x="665" y="62" text-anchor="middle" fill="var(--muted)">stockages surveillés · playout « ply »</text>
+    <text x="925" y="44" text-anchor="middle" font-weight="600" font-size="13">Émetteurs SRT</text><text x="925" y="62" text-anchor="middle" fill="var(--muted)">caméras, encodeurs</text>
+    <text x="1100" y="44" text-anchor="middle" font-weight="600" font-size="13">Applications MXL</text><text x="1100" y="62" text-anchor="middle" fill="var(--muted)">même serveur</text>
+
+    <!-- services ligne 1 -->
+    <g stroke="var(--blue)" stroke-width="2" fill="var(--blue-soft)">
+      <rect x="230" y="170" width="250" height="90" rx="12"/>
+      <rect x="580" y="170" width="220" height="90" rx="12"/>
+      <rect x="850" y="170" width="330" height="90" rx="12"/>
+    </g>
+    <text x="355" y="198" text-anchor="middle" font-weight="750" font-size="16">api</text>
+    <text x="355" y="218" text-anchor="middle">FastAPI :8000 · interface /ui</text>
+    <text x="355" y="236" text-anchor="middle" fill="var(--muted)">droits, sessions, dépôts,</text>
+    <text x="355" y="252" text-anchor="middle" fill="var(--muted)">lecture des médias (Range)</text>
+    <text x="690" y="198" text-anchor="middle" font-weight="750" font-size="16">storage-mounter</text>
+    <text x="690" y="218" text-anchor="middle">:8091 · privilégié</text>
+    <text x="690" y="236" text-anchor="middle" fill="var(--muted)">monte les NAS sous</text>
+    <text x="690" y="252" text-anchor="middle" fill="var(--muted)">/storages/&lt;id&gt; (1 par hôte)</text>
+    <text x="1015" y="198" text-anchor="middle" font-weight="750" font-size="16">ingest</text>
+    <text x="1015" y="218" text-anchor="middle">SRT 9000-9003/udp · MXL /dev/shm</text>
+    <text x="1015" y="236" text-anchor="middle" fill="var(--muted)">enregistre, dépose, crée l'asset ;</text>
+    <text x="1015" y="252" text-anchor="middle" fill="var(--muted)">piloté par la base (revision, REC)</text>
+
+    <!-- flèches externes -->
+    <line x1="355" y1="76" x2="355" y2="166" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="365" y="112">HTTPS (Traefik)</text><text x="365" y="128" fill="var(--muted)">→ :8000, Bearer</text>
+    <path d="M230,215 H150 V80" fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="158" y="150" fill="var(--muted)">bind</text>
+    <line x1="690" y1="170" x2="672" y2="80" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="690" y="112">mount</text><text x="690" y="128" fill="var(--muted)">SMB 445 · NFS 2049</text>
+    <line x1="925" y1="76" x2="925" y2="166" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="933" y="120">flux SRT</text>
+    <line x1="1100" y1="76" x2="1100" y2="166" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="1108" y="120">grains MXL</text>
+    <!-- api -> mounter -->
+    <line x1="480" y1="215" x2="576" y2="215" stroke="var(--ember)" stroke-width="2.2" marker-end="url(#arE)"/>
+    <text x="528" y="200" text-anchor="middle" fill="var(--ember)" font-weight="600">HTTP</text>
+    <text x="528" y="236" text-anchor="middle" fill="var(--ember)">/test</text>
+    <text x="528" y="251" text-anchor="middle" fill="var(--ember)">/credentials</text>
+
+    <!-- couche de données -->
+    <rect x="300" y="320" width="880" height="125" rx="14" fill="none" stroke="var(--line)" stroke-width="1.5"/>
+    <text x="316" y="340" fill="var(--muted)" font-weight="600">Données partagées · réseau interne, aucun port publié</text>
+    <g stroke="var(--line)" stroke-width="1.5" fill="var(--panel2)">
+      <rect x="316" y="352" width="200" height="80" rx="10"/>
+      <rect x="532" y="352" width="250" height="80" rx="10"/>
+      <rect x="798" y="352" width="180" height="80" rx="10"/>
+      <rect x="994" y="352" width="170" height="80" rx="10"/>
+    </g>
+    <text x="416" y="376" text-anchor="middle" font-weight="750" font-size="14">PostgreSQL 18 :5432</text>
+    <text x="416" y="395" text-anchor="middle" fill="var(--muted)">vérité : assets, droits,</text>
+    <text x="416" y="411" text-anchor="middle" fill="var(--muted)">jobs, envois, workflows,</text>
+    <text x="416" y="427" text-anchor="middle" fill="var(--muted)">étapes, search_outbox</text>
+    <text x="657" y="376" text-anchor="middle" font-weight="750" font-size="14">Valkey 9 :6379 (Redis)</text>
+    <text x="657" y="395" text-anchor="middle" fill="var(--muted)">files index · derive · derive-live · search</text>
+    <text x="657" y="411" text-anchor="middle" fill="var(--muted)">places FFmpeg · verrous · jetons média</text>
+    <text x="657" y="427" text-anchor="middle" fill="var(--muted)">heartbeat ingest · catalogue MXL</text>
+    <text x="888" y="376" text-anchor="middle" font-weight="750" font-size="14">MinIO (S3) :9000</text>
+    <text x="888" y="395" text-anchor="middle" fill="var(--muted)">originals/&lt;id&gt;</text>
+    <text x="888" y="411" text-anchor="middle" fill="var(--muted)">derivatives/&lt;id&gt;/…</text>
+    <text x="888" y="427" text-anchor="middle" fill="var(--muted)">live/… · workflow/&lt;job&gt;/…</text>
+    <text x="1079" y="376" text-anchor="middle" font-weight="750" font-size="14">Elasticsearch</text>
+    <text x="1079" y="395" text-anchor="middle" fill="var(--muted)">:9200 · recherche</text>
+    <text x="1079" y="411" text-anchor="middle" fill="var(--muted)">(repli SQL si</text>
+    <text x="1079" y="427" text-anchor="middle" fill="var(--muted)">indisponible)</text>
+
+    <!-- connecteurs vers les données -->
+    <g stroke="currentColor" stroke-width="1.4" fill="none">
+      <line x1="355" y1="260" x2="355" y2="318" marker-end="url(#ar)" marker-start="url(#ar)"/>
+      <line x1="690" y1="260" x2="690" y2="318" marker-end="url(#ar)"/>
+      <line x1="1015" y1="260" x2="1015" y2="318" marker-end="url(#ar)" marker-start="url(#ar)"/>
+    </g>
+    <text x="363" y="286">SQL · S3 · ES</text><text x="363" y="302">Redis (enqueue)</text>
+    <text x="698" y="286">SQL : état</text><text x="698" y="302">des montages</text>
+    <text x="1023" y="286">SQL · S3 · Redis</text><text x="1023" y="302">index, derive-live</text>
+
+    <!-- workers -->
+    <g stroke="var(--blue)" stroke-width="2" fill="var(--blue-soft)">
+      <rect x="130" y="540" width="250" height="96" rx="12"/>
+      <rect x="430" y="540" width="300" height="96" rx="12"/>
+      <rect x="760" y="540" width="190" height="96" rx="12"/>
+      <rect x="980" y="540" width="200" height="96" rx="12"/>
+    </g>
+    <text x="255" y="568" text-anchor="middle" font-weight="750" font-size="16">indexer</text>
+    <text x="255" y="588" text-anchor="middle">consomme « index »</text>
+    <text x="255" y="606" text-anchor="middle" fill="var(--muted)">ffprobe · scans des NAS</text>
+    <text x="255" y="624" text-anchor="middle" fill="var(--muted)">rattrapage · synchro LDAP</text>
+    <text x="580" y="568" text-anchor="middle" font-weight="750" font-size="16">transcoder (+ extra)</text>
+    <text x="580" y="588" text-anchor="middle">consomme « derive », « derive-live »</text>
+    <text x="580" y="606" text-anchor="middle" fill="var(--muted)">vignette · proxy · forme d'onde · pivot</text>
+    <text x="580" y="624" text-anchor="middle" fill="var(--muted)">Send to · travaux des workflows</text>
+    <text x="855" y="568" text-anchor="middle" font-weight="750" font-size="16">workflow</text>
+    <text x="855" y="588" text-anchor="middle">étapes prêtes (SKIP LOCKED)</text>
+    <text x="855" y="606" text-anchor="middle" fill="var(--muted)">briques légères en base ;</text>
+    <text x="855" y="624" text-anchor="middle" fill="var(--muted)">travaux média → transcoder</text>
+    <text x="1080" y="568" text-anchor="middle" font-weight="750" font-size="16">search-sync</text>
+    <text x="1080" y="588" text-anchor="middle">relais outbox → « search »</text>
+    <text x="1080" y="606" text-anchor="middle" fill="var(--muted)">indexe ou retire</text>
+    <text x="1080" y="624" text-anchor="middle" fill="var(--muted)">le document ES</text>
+    <g stroke="currentColor" stroke-width="1.4" fill="none">
+      <line x1="320" y1="540" x2="380" y2="449" marker-end="url(#ar)" marker-start="url(#ar)"/>
+      <line x1="580" y1="540" x2="580" y2="449" marker-end="url(#ar)" marker-start="url(#ar)"/>
+      <line x1="1080" y1="540" x2="1080" y2="449" marker-end="url(#ar)" marker-start="url(#ar)"/>
+      <line x1="855" y1="540" x2="855" y2="449" marker-end="url(#ar)" marker-start="url(#ar)"/>
+      <path d="M60,76 V588 H126" marker-end="url(#ar)"/>
+    </g>
+    <text x="68" y="300" fill="var(--muted)">synchro</text><text x="68" y="316" fill="var(--muted)">des comptes</text>
+    <text x="356" y="500">index → derive</text><text x="356" y="516" fill="var(--muted)">SQL · S3</text>
+    <text x="590" y="490">derive, derive-live</text><text x="590" y="506" fill="var(--muted)">travaux média (SQL)</text>
+    <text x="1088" y="490">outbox → search</text><text x="1088" y="506" fill="var(--muted)">→ ES</text>
+    <text x="863" y="490">SQL seulement</text><text x="863" y="506" fill="var(--muted)">workflow_steps</text>
+
+    <!-- launcher -->
+    <rect x="430" y="720" width="300" height="80" rx="12" fill="var(--blue-soft)" stroke="var(--blue)" stroke-width="2"/>
+    <text x="580" y="748" text-anchor="middle" font-weight="750" font-size="16">ffmpeg-launcher</text>
+    <text x="580" y="768" text-anchor="middle">:8090 · 1 par hôte Docker</text>
+    <text x="580" y="786" text-anchor="middle" fill="var(--muted)">seul à monter docker.sock</text>
+    <line x1="580" y1="636" x2="580" y2="716" stroke="var(--ember)" stroke-width="2.2" marker-end="url(#arE)"/>
+    <text x="590" y="666" fill="var(--ember)" font-weight="600">HTTP POST /jobs (429 si plein)</text>
+    <text x="590" y="682" fill="var(--ember)">réponse NDJSON</text>
+    <text x="590" y="698" fill="var(--ember)">started · progress · done</text>
+    <rect x="820" y="720" width="360" height="80" rx="12" fill="var(--panel2)" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <text x="1000" y="748" text-anchor="middle" font-weight="750" font-size="15">conteneurs FFmpeg · bmx · Whisper · scripts</text>
+    <text x="1000" y="768" text-anchor="middle">1 par job · FFMPEG_MAX_CONTAINERS (≤ 12) · supprimés</text>
+    <text x="1000" y="786" text-anchor="middle" fill="var(--muted)">réseau none · lecture seule · GPU si vérifié</text>
+    <rect x="940" y="812" width="240" height="40" rx="10" fill="var(--blue-soft)" stroke="var(--blue)" stroke-width="2"/>
+    <text x="1060" y="830" text-anchor="middle" font-weight="750" font-size="13">script-proxy :3128</text>
+    <text x="1060" y="846" text-anchor="middle" fill="var(--muted)" font-size="11">seule sortie des scripts réseau</text>
+    <line x1="900" y1="800" x2="936" y2="826" stroke="var(--ember)" stroke-width="2" marker-end="url(#arE)"/>
+    <line x1="730" y1="760" x2="816" y2="760" stroke="currentColor" stroke-width="1.6" marker-end="url(#ar)"/>
+    <text x="773" y="750" text-anchor="middle">socket</text><text x="773" y="782" text-anchor="middle">Docker</text>
+
+    <!-- supervision -->
+    <rect x="20" y="720" width="380" height="120" rx="12" fill="none" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="5 4"/>
+    <text x="36" y="744" font-weight="600" font-size="13">Supervision (facultative)</text>
+    <text x="36" y="766" fill="var(--muted)">Prometheus ← :9100/metrics de chaque service</text>
+    <text x="36" y="784" fill="var(--muted)">Alloy → Loki (logs JSON des conteneurs)</text>
+    <text x="36" y="802" fill="var(--muted)">OTLP :4318 → Jaeger (traces, spans des files)</text>
+    <text x="36" y="820" fill="var(--muted)">Grafana :3000 · tableau de bord Traefik</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption>Flèches orange : les appels HTTP internes (jeton Bearer ; conteneur de script → script-proxy : proxy HTTP filtré par liste d'hôtes). Les travaux média des workflows (transcodage, contrôle, Whisper, copie, dépôt) sont des lignes <code>workflow_media_jobs</code> que les fils du transcoder réclament en base, puis exécutent par le lanceur comme les dérivés. Traits noirs : protocoles externes et accès aux données. Les montages NAS faits par storage-mounter sont vus en lecture par api, indexer, ingest et transcoder sous <code>/storages/&lt;id&gt;</code> (écriture pour ingest et les envois vers le playout). En Swarm, chaque nœud worker a son storage-mounter secondaire, qui récupère les identifiants SMB auprès du principal (<code>GET /peer/credentials/{id}</code>).</figcaption>
+  </figure>
+</div></section>
+
+<section class="band" id="matrice"><div class="wrap">
+  <h2>Qui parle à qui, ressource par ressource</h2>
+  <p>Ce que chaque service lit (L) et écrit (É) dans chaque brique. Toute écriture ORM sur <code>assets</code> ou <code>derivatives</code> ajoute automatiquement une ligne <code>search_outbox</code> et incrémente <code>assets.version</code> (hook <code>before_flush</code>), quel que soit le service : c'est ainsi que la recherche suit l'indexer et le transcoder sans qu'ils appellent search-sync.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Service</th><th>PostgreSQL</th><th>Redis</th><th>MinIO (S3)</th><th>HTTP, fichiers, autres</th></tr></thead>
+    <tbody id="mxrows"></tbody>
+  </table></div>
+  <h3>Boucles de fond : qui interroge quoi, et à quel rythme</h3>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Boucle</th><th>Service</th><th>Rythme</th><th>Ce qu'elle fait</th></tr></thead>
+    <tbody id="looprows"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="appels"><div class="wrap">
+  <h2>Appels HTTP : quatre liaisons internes, un point d'entrée</h2>
+  <p>Chaque appel interne porte un jeton propre au couple de services ; aucun de ces ports n'est publié hors du réseau Docker.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>De</th><th>Vers</th><th>Routes</th><th>Authentification</th></tr></thead>
+    <tbody>
+      <tr><td>Navigateur, scripts</td><td>api :8000 (via Traefik)</td><td>≈ 170 routes REST (détail plus bas), <code>/ui</code>, <code>/docs</code>, <code>/health</code>, <code>/ready</code></td><td>session <code>mam_sess_…</code> ou token <code>mam_pat_…</code> ; jeton média <code>?access=mam_media_…</code> pour &lt;video&gt;/&lt;img&gt;</td></tr>
+      <tr><td>api</td><td>storage-mounter :8091</td><td><code>POST /test</code> · <code>PUT /credentials/{id}</code> · <code>DELETE /credentials/{id}</code> · <code>GET /health</code></td><td><code>MOUNTER_TOKEN</code></td></tr>
+      <tr><td>storage-mounter secondaire</td><td>storage-mounter principal</td><td><code>GET /peer/credentials/{id}</code> (identifiants chiffrés Fernet)</td><td><code>MOUNTER_PEER_TOKEN</code></td></tr>
+      <tr><td>transcoder</td><td>ffmpeg-launcher :8090</td><td><code>POST /jobs</code> (NDJSON) · <code>DELETE /jobs/{id}</code> · <code>GET /capacity</code> · <code>GET /nvenc</code> · <code>GET /opencl</code> · <code>GET /cuda</code> (essais GPU réels) · <code>GET /health</code> ; 429 <code>LauncherBusy</code> quand toutes les places sont prises : l'appelant attend une place (jusqu'à 1 h) sans consommer ses tentatives</td><td><code>LAUNCHER_TOKEN</code></td></tr>
+      <tr><td>conteneur de la brique Script « avec accès réseau »</td><td>script-proxy :3128</td><td>proxy HTTP(S) <code>CONNECT</code> ; réseau interne <code>mam-script-egress</code> sans autre sortie</td><td>liste des hôtes d'API autorisés (Paramètres), services de Theia toujours refusés ; chaque connexion journalisée</td></tr>
+      <tr><td>workflow (briques Appel d'API, notification)</td><td>hôtes externes</td><td>HTTP(S) sortant vers les seuls hôtes autorisés ; <code>POST /workflow-hooks/{run}/{node}</code> en retour (attente d'un rappel)</td><td>liste d'hôtes, secrets chiffrés par <code>MAM_SECRET_KEY</code></td></tr>
+      <tr><td>ffmpeg-launcher</td><td>Docker Engine</td><td>create / start / wait / remove container ; image fixe, montages imposés</td><td>socket <code>/var/run/docker.sock</code></td></tr>
+    </tbody>
+  </table></div>
+  <p class="note" style="margin-top:16px">L'api ne commande jamais l'ingest par HTTP : elle écrit en base (<code>revision</code> de la source, demande REC/STOP) et l'ingest relit toutes les 0,5 s. L'ingest publie en retour son heartbeat, ses capacités et le catalogue MXL dans Redis, que l'api lit pour l'interface.</p>
+</div></section>
+
+<section class="band" id="files" style="background:var(--panel)"><div class="wrap">
+  <h2>Files Valkey (Redis) : le canal entre workers</h2>
+  <p>File maison sur Redis (scripts Lua atomiques) : anti-doublon par <code>type:asset</code>, visibilité de 900 s prolongée pendant les jobs longs, 3 tentatives puis abandon, reprise des tâches d'un worker mort. Les envois Send to ne passent pas par Valkey : les fils d'envoi du transcoder réclament les lignes <code>send_jobs</code> en base. De même, le moteur de workflows prend les <code>workflow_steps</code> prêtes et le transcoder les <code>workflow_media_jobs</code> en attente par <code>FOR UPDATE SKIP LOCKED</code> ; seules les places FFmpeg (<code>mam:ffmpeg:slots</code>) sont partagées dans Valkey.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>File</th><th>Producteurs</th><th>Consommateur</th><th>Tâches</th></tr></thead>
+    <tbody>
+      <tr><td><code>index</code></td><td>api (dépôt, relance, nouvelle version), ingest (finalisation), indexer (scans, rattrapage)</td><td>indexer</td><td><code>index:&lt;asset&gt;</code></td></tr>
+      <tr><td><code>derive</code></td><td>indexer (après indexation), api (relance, régénération, pivot), transcoder (forme d'onde après le proxy)</td><td>transcoder</td><td><code>thumbnail</code> (prioritaire), <code>proxy</code>, <code>waveform</code>, <code>pivot</code></td></tr>
+      <tr><td><code>derive-live</code></td><td>ingest (pendant la réception)</td><td>transcoder (pas transcoder-extra)</td><td><code>live:&lt;recording&gt;</code> : proxy HLS en direct</td></tr>
+      <tr><td><code>search</code></td><td>search-sync (relais de <code>search_outbox</code>, FOR UPDATE SKIP LOCKED)</td><td>search-sync</td><td><code>sync:&lt;asset&gt;</code></td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="vie"><div class="wrap">
+  <h2>La vie d'un média, du dépôt à la suppression</h2>
+  <p>Le parcours de référence : un fichier vidéo déposé depuis l'interface. Les entrées par NAS et par ingest rejoignent ce parcours à l'étape 4.</p>
+  <figure>
+  <div class="dia">
+  <svg viewBox="0 0 1200 300" role="img" aria-label="Chronologie d'un média : dépôt par l'api, indexation, vignette et proxy par le transcoder, recherche, lecture, éditions, envoi Send to, suppression.">
+    <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <g font-size="12" fill="currentColor">
+      <text x="10" y="54" font-weight="600">api</text>
+      <text x="10" y="114" font-weight="600">indexer</text>
+      <text x="10" y="174" font-weight="600">transcoder</text>
+      <text x="10" y="234" font-weight="600">search-sync</text>
+      <g stroke="var(--line)" stroke-dasharray="3 5"><line x1="100" y1="50" x2="1190" y2="50"/><line x1="100" y1="110" x2="1190" y2="110"/><line x1="100" y1="170" x2="1190" y2="170"/><line x1="100" y1="230" x2="1190" y2="230"/></g>
+      <g stroke="var(--blue)" stroke-width="2" fill="var(--blue-soft)">
+        <rect x="104" y="32" width="120" height="36" rx="8"/>
+        <rect x="250" y="92" width="130" height="36" rx="8"/>
+        <rect x="405" y="152" width="110" height="36" rx="8"/>
+        <rect x="530" y="152" width="140" height="36" rx="8"/>
+        <rect x="690" y="152" width="120" height="36" rx="8"/>
+        <rect x="830" y="32" width="110" height="36" rx="8"/>
+        <rect x="960" y="152" width="110" height="36" rx="8"/>
+        <rect x="1085" y="32" width="100" height="36" rx="8"/>
+      </g>
+      <g stroke="var(--ok)" stroke-width="2" fill="none">
+        <rect x="110" y="212" width="110" height="36" rx="8"/>
+        <rect x="262" y="212" width="110" height="36" rx="8"/>
+        <rect x="1085" y="212" width="100" height="36" rx="8"/>
+      </g>
+      <g text-anchor="middle">
+        <text x="164" y="55">1 · dépôt</text>
+        <text x="315" y="115">4 · ffprobe</text>
+        <text x="460" y="175">5 · vignette</text>
+        <text x="600" y="175">5 · proxy H.264</text>
+        <text x="750" y="175">forme d'onde</text>
+        <text x="885" y="55">6-7 · lecture</text>
+        <text x="1015" y="175">9 · Send to</text>
+        <text x="1135" y="55">10 · supprimé</text>
+        <text x="165" y="235">2-3 · visible</text>
+        <text x="317" y="235">indexé</text>
+        <text x="1135" y="235">retiré d'ES</text>
+      </g>
+      <g stroke="currentColor" stroke-width="1.4" fill="none">
+        <path d="M224,50 H240 V110 H246" marker-end="url(#ar2)"/>
+        <path d="M164,68 V208" marker-end="url(#ar2)"/>
+        <path d="M380,110 H392 V170 H401" marker-end="url(#ar2)"/>
+        <path d="M315,128 V208" marker-end="url(#ar2)"/>
+        <path d="M515,170 H526" marker-end="url(#ar2)"/>
+        <path d="M670,170 H686" marker-end="url(#ar2)"/>
+        <path d="M810,170 H820 V50 H826" marker-end="url(#ar2)"/>
+        <path d="M940,50 H950 V170 H956" marker-end="url(#ar2)"/>
+        <path d="M1070,170 H1076 V50 H1081" marker-end="url(#ar2)"/>
+        <path d="M1135,68 V208" marker-end="url(#ar2)"/>
+      </g>
+      <text x="236" y="84" fill="var(--muted)">file index</text>
+      <text x="330" y="150" fill="var(--muted)">derive</text>
+      <text x="172" y="150" fill="var(--muted)">outbox</text>
+      <text x="1143" y="150" fill="var(--muted)">outbox</text>
+      <text x="104" y="285" fill="var(--muted)">Bleu : traitement par le service de la ligne. Vert : effet visible dans la recherche. Les numéros renvoient aux étapes ci-dessous.</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption>La vignette passe en tête de file (aperçu immédiat dans la médiathèque) ; le proxy et le pivot suivent dans l'ordre d'arrivée. La forme d'onde est calculée depuis le proxy, une fois celui-ci prêt.</figcaption>
+  </figure>
+
+  <ol class="steps">
+    <li><div class="who">1 · Dépôt<small>api</small></div><div>
+      <p>Contrôle de la session, du droit de dépôt sur le dossier et du quota MinIO (<code>MINIO_MAX_SIZE</code>, sinon 507). Le formulaire n'est lu qu'après l'authentification. Original écrit dans <code>originals/&lt;id&gt;</code>, asset <span class="tag">pending</span> inséré avec son code court, ligne <code>search_outbox</code>, tâche <code>index</code> mise en file.</p>
+      <p class="api"><code>POST /auth/login</code> → <code>POST /assets</code> (multipart, <code>file</code> + <code>folder_id</code>, <code>title</code>) → 201</p>
+      <p class="api"><b>Créés :</b> <code>asset.id</code> UUIDv4 tiré par l'api avant l'écriture · <code>asset.code</code> 6 caractères A-Z0-9 (hook <code>before_insert</code>) · clé <code>originals/&lt;asset.id&gt;</code> · ligne <code>search_outbox.id</code> (bigint) · verrou <code>mam:dedup:index:index:&lt;asset.id&gt;</code> · <code>request_id</code> du dépôt</p></div></li>
+    <li><div class="who">2 · Relais<small>search-sync</small></div><div>
+      <p>Le relais lit <code>search_outbox</code> (verrou SKIP LOCKED, plusieurs relais possibles), met une tâche <code>sync</code> par asset et supprime les lignes dans la même transaction. Si la tâche existe déjà, les lignes restent pour le tour suivant : aucun changement perdu.</p>
+      <p class="api"><b>Créés :</b> tâche <code>sync:&lt;asset.id&gt;</code> et son verrou <code>mam:dedup:search:sync:&lt;asset.id&gt;</code></p></div></li>
+    <li><div class="who">3 · Indexation ES<small>search-sync</small></div><div>
+      <p>Le document de l'asset est relu en base puis écrit dans Elasticsearch (ou retiré s'il n'existe plus). Le média est trouvable dans la recherche, avec son statut.</p>
+      <p class="api"><b>Créés :</b> document ES <code>_id = asset.id</code>, versionné en externe par <code>asset.version</code> (+1 en SQL à chaque modification) : une écriture ancienne n'écrase jamais une plus récente</p></div></li>
+    <li><div class="who">4 · Analyse<small>indexer</small></div><div>
+      <p>Statut <span class="tag">processing</span>, ffprobe lancé sur place (URL signée S3 ou fichier du NAS, quelques Ko lus) avec repli sur une copie complète. Métadonnées techniques et durée enregistrées, statut <span class="tag">indexed</span>. En erreur : retour à <span class="tag">pending</span> et nouvel essai, puis <span class="tag">failed</span> après 3 tentatives. Pour une vidéo, mise en file de <code>thumbnail</code> et <code>proxy</code>, plus <code>pivot</code> si la génération automatique est active ; une image n'a qu'une vignette.</p>
+      <p class="api"><b>Créés :</b> tâches <code>thumbnail:&lt;asset.id&gt;</code>, <code>proxy:&lt;asset.id&gt;</code>, <code>pivot:&lt;asset.id&gt;</code> (anti-doublon : une seule par type et par asset)</p></div></li>
+    <li><div class="who">5 · Dérivés<small>transcoder → launcher</small></div><div>
+      <p>Pour chaque dérivé : ligne <code>derivatives</code> <span class="tag">pending</span> → <span class="tag">processing</span>, une place parmi les 12 (<code>mam:ffmpeg:slots</code>), puis <code>POST /jobs</code> au lanceur qui crée un conteneur isolé et diffuse l'avancement (écrit dans <code>derivatives.progress</code>, page Jobs). Le proxy est encodé avec NVENC si le GPU est vérifié, sinon sur CPU. Le résultat est vérifié (MP4 faststart, H.264 yuv420p, AAC) puis rangé dans <code>derivatives/&lt;id&gt;/…</code>, statut <span class="tag">ready</span>. Le proxy prêt déclenche la forme d'onde.</p>
+      <p class="api"><code>GET /jobs</code> · <code>POST /jobs/{id}/retry</code> · <code>POST /assets/{id}/derivatives/{kind}/regenerate</code> · <code>POST /assets/{id}/pivot</code></p>
+      <p class="api"><b>Créés :</b> <code>derivatives.id</code> UUIDv4, unique par (asset, type) · clés <code>derivatives/&lt;asset.id&gt;/thumbnail.jpg</code>, <code>proxy.mp4</code>, <code>waveform.json</code>, <code>pivot.&lt;ext du profil&gt;</code> · bail de place FFmpeg <code>uuid4().hex</code> dans <code>mam:ffmpeg:slots</code> · <code>job_id</code> UUIDv4 tiré par le transcoder · conteneur <code>mam-ffmpeg-&lt;8 1ers car. du job_id&gt;-&lt;6 hex&gt;</code> étiqueté avec le <code>job_id</code> · dossier de travail <code>&lt;FFMPEG_WORK_ROOT&gt;/&lt;job_id&gt;</code></p></div></li>
+    <li><div class="who">6 · Consultation<small>api</small></div><div>
+      <p>La fiche et la médiathèque lisent la base ; la recherche interroge Elasticsearch, avec repli SQL s'il ne répond pas.</p>
+      <p class="api"><code>GET /assets?q=…</code> · <code>GET /assets/{id}</code> · <code>GET /folders</code></p></div></li>
+    <li><div class="who">7 · Lecture<small>api ← MinIO / NAS</small></div><div>
+      <p>Le navigateur obtient un jeton média court (haché dans Redis, lié à la session), puis &lt;video&gt; et &lt;img&gt; lisent les fichiers avec <code>?access=</code>. Les droits sont revérifiés à chaque requête, les plages <code>Range</code> transmises au stockage, et la connexion PostgreSQL rendue avant le flux.</p>
+      <p class="api"><code>POST /auth/media-token</code> → <code>GET /assets/{id}/thumbnail|proxy|waveform|pivot|original</code></p>
+      <p class="api"><b>Créés :</b> jeton <code>mam_media_</code> + 32 octets aléatoires (base64url), stocké en Redis sous <code>mam:media:&lt;sha256 du jeton&gt;</code> → <code>{session_id}</code>, expiration 1 h</p></div></li>
+    <li><div class="who">8 · Éditions<small>api</small></div><div>
+      <p>Métadonnées libres et champs du schéma, subclips, déplacement de dossier, nouvelle version de l'original (l'ancienne reste dans <code>asset_versions</code> et l'asset repart à l'étape 4). Chaque modification écrit une ligne d'outbox, donc la recherche suit.</p>
+      <p class="api"><code>PUT /assets/{id}/metadata</code> · <code>PUT /assets/{id}/fields</code> · <code>POST /assets/{id}/subclips</code> · <code>POST /assets/{id}/move</code> · <code>POST /assets/{id}/versions</code></p>
+      <p class="api"><b>Créés :</b> nouvelle version : clé <code>originals/&lt;asset.id&gt;/&lt;UUIDv4&gt;</code> (aucune donnée utilisateur dans la clé), <code>asset_versions.number</code> = numéro courant archivé, <code>asset.file_version</code> +1 par UPDATE conditionnel · subclip : <code>subclips.id</code> UUIDv4, unique par (asset, tc_in, tc_out)</p></div></li>
+    <li><div class="who">9 · Send to<small>api → transcoder</small></div><div>
+      <p>Ligne <code>send_jobs</code> <span class="tag">pending</span> ; un fil d'envoi du transcoder la réclame (<span class="tag">processing</span>, heartbeat), copie la source dans <code>.theia-send-&lt;uuid&gt;</code> sur le stockage <code>ply</code>, contrôle (structure AS-10, EBU R 103, sonie R 128), transcode si besoin dans un conteneur FFmpeg/bmx, recontrôle, publie par renommage atomique : <span class="tag">done</span> ou <span class="tag">failed</span> avec rapport.</p>
+      <p class="api"><code>GET /assets/{id}/send-options</code> · <code>POST /assets/{id}/sends</code> · <code>GET /sends/{id}/report</code> · <code>POST /sends/{id}/retry</code> · <code>POST /sends/{id}/force-pivot</code></p>
+      <p class="api"><b>Créés :</b> <code>send_jobs.id</code> UUIDv4 · dossier caché <code>.theia-send-&lt;send_jobs.id&gt;</code> sur le stockage ply · nom de fichier par défaut tiré du titre (NFKC, caractères sûrs) ; si le nom existe : 409 <code>exists</code> avec proposition « nom (2).ext », « nom (3).ext »… · jobs FFmpeg/bmx du contrôle : nouveaux <code>job_id</code></p></div></li>
+    <li><div class="who">10 · Suppression<small>api</small></div><div>
+      <p>Base d'abord (dérivés, versions, subclips en cascade), puis objets S3 : au pire un fichier orphelin, jamais un asset sans fichier. Un original indexé sur un NAS n'est jamais effacé. L'outbox retire le document d'Elasticsearch.</p>
+      <p class="api"><code>DELETE /assets/{id}</code> · <code>POST /assets/delete</code> (lot)</p>
+      <p class="api"><b>Créés :</b> ligne <code>audit_events.id</code> (bigint) · ligne d'outbox de retrait. L'<code>asset.code</code> libéré peut être retiré au sort plus tard.</p></div></li>
+  </ol>
+</div></section>
+
+<section class="band" id="sequence" style="background:var(--panel)"><div class="wrap">
+  <h2>Séquence exacte : de la connexion à la suppression</h2>
+  <p>Chaque flèche est un appel réel du code, dans l'ordre. Flèches pleines : requêtes ; tiretées : réponses ou flux en retour. Les numéros renvoient au tableau qui suit, qui donne l'appel exact, son effet et ce qui se passe en cas d'erreur.</p>
+  <figure>
+  <div class="dia" style="background:var(--bg)"><svg id="seq" role="img" aria-label="Diagramme de séquence du parcours d'un média vidéo entre le navigateur, l'api, Redis, PostgreSQL, MinIO, l'indexer, le transcoder, le lanceur FFmpeg, le conteneur FFmpeg, search-sync et Elasticsearch."></svg></div>
+  <figcaption>Parcours d'une vidéo déposée par l'interface. Les boucles de search-sync (n° 13 à 18) se répètent après chaque écriture sur l'asset ou un dérivé (n° 9, 20, 23, 28, 38, 47) ; elles ne sont dessinées qu'une fois.</figcaption>
+  </figure>
+  <div class="scroll" style="margin-top:18px"><table class="stack">
+    <thead><tr><th>N°</th><th>De → vers</th><th>Appel exact</th><th>Effet</th><th>En cas d'erreur</th></tr></thead>
+    <tbody id="seqrows"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="ids"><div class="wrap">
+  <h2>Identifiants : un seul est tiré au hasard, les autres s'en déduisent</h2>
+  <p>Quand une vidéo entre dans Theia, l'api (ou le scanner, ou l'ingest) tire <b>un UUID au hasard</b>. Toutes les autres références à cette vidéo, dans la base, dans MinIO, dans Redis et dans Elasticsearch, sont ce même UUID recopié dans un nom. Il suffit donc de connaître l'UUID pour retrouver tout ce qui concerne la vidéo, partout.</p>
+
+  <div class="rules">
+    <div><b>1. Tiré par Python, pas par la base</b><span><code>uuid.uuid4()</code> : 122 bits aléatoires. Aucun compteur, sauf pour le journal d'audit et l'outbox. L'identifiant est connu avant l'écriture, ce qui permet d'écrire le fichier dans MinIO avant la ligne en base.</span></div>
+    <div><b>2. Un code court pour les humains</b><span>6 caractères A-Z et 0-9 (environ 2,2 milliards de valeurs), tirés au hasard et vérifiés en base. On le tape dans la recherche ; il n'apparaît dans aucune clé.</span></div>
+    <div><b>3. Aucune donnée saisie dans une clé</b><span>Le titre ou le nom de fichier n'entrent jamais dans une clé MinIO, Redis ou Elasticsearch : renommer ne casse rien, et rien de personnel ne fuit dans les logs.</span></div>
+    <div><b>4. Les secrets ne sont jamais stockés</b><span>Session, token d'API et jeton média : la base et Redis n'en gardent que l'empreinte SHA-256. Une fuite de la base ne donne aucun accès.</span></div>
+  </div>
+
+  <h3>Exemple : la fiche d'identité d'une vidéo</h3>
+  <p class="api">Valeurs d'exemple, au bon format.</p>
+  <div class="idmaster">
+    <span>asset.id, l'identifiant maître</span>
+    <code>7c9e6679-7425-40de-944b-e07fc1f90ae7</code>
+    <small>Tiré au dépôt par <code>uuid.uuid4()</code>. Code court associé : <code>K7Q2ZD</code>, tiré dans le hook <code>before_insert</code>.</small>
+  </div>
+  <div class="idgrid">
+    <div class="idcard"><h4>PostgreSQL</h4><ul>
+      <li><code>assets.id = 7c9e6679…</code><small>la ligne du média, clé primaire</small></li>
+      <li><code>assets.code = K7Q2ZD</code><small>unique ; recherche directe par ce code</small></li>
+      <li><code>derivatives(asset_id=7c9e6679…, kind=proxy)</code><small>une ligne par type de dérivé, jamais deux ; son propre <code>id</code> est un autre UUID</small></li>
+      <li><code>asset_versions(asset_id=7c9e6679…, number=1)</code><small>original remplacé n° 1, conservé</small></li>
+      <li><code>search_outbox(id=48213, asset_id=7c9e6679…)</code><small>id compteur : l'ordre d'arrivée compte</small></li>
+      <li><code>assets.version = 5</code><small>+1 à chaque modification ; sert de version à Elasticsearch</small></li>
+    </ul></div>
+    <div class="idcard"><h4>MinIO</h4><ul>
+      <li><code>originals/7c9e6679…</code><small>l'original déposé</small></li>
+      <li><code>originals/7c9e6679…/0f8a2c41-…</code><small>une nouvelle version : UUID de la vidéo + un nouvel UUID</small></li>
+      <li><code>derivatives/7c9e6679…/thumbnail.jpg</code></li>
+      <li><code>derivatives/7c9e6679…/proxy.mp4</code></li>
+      <li><code>derivatives/7c9e6679…/waveform.json</code><small>même nom à chaque régénération : l'ancien est remplacé</small></li>
+      <li><code>storages/&lt;storage.id&gt;/Journal/20h.mxf</code><small>uniquement pour un fichier resté sur un NAS : l'id du stockage plus le chemin</small></li>
+    </ul></div>
+    <div class="idcard"><h4>Redis</h4><ul>
+      <li><code>mam:q:index</code> ← <code>{"type":"index","asset_id":"7c9e6679…","attempts":0}</code><small>la tâche ne contient que l'UUID</small></li>
+      <li><code>mam:dedup:index:index:7c9e6679…</code><small>verrou anti-doublon : une seule indexation en file à la fois</small></li>
+      <li><code>mam:dedup:derive:proxy:7c9e6679…</code><small>idem pour le proxy (24 h au plus)</small></li>
+    </ul></div>
+    <div class="idcard"><h4>Elasticsearch</h4><ul>
+      <li><code>mam-assets/_doc/7c9e6679…</code><small>le document porte le même identifiant</small></li>
+      <li><code>version = 5, version_type = external_gte</code><small>une mise à jour plus ancienne ne peut pas en écraser une récente</small></li>
+    </ul></div>
+    <div class="idcard"><h4>URL et interface</h4><ul>
+      <li><code>/ui/#/assets/7c9e6679…</code><small>la fiche du média</small></li>
+      <li><code>GET /assets/7c9e6679…/proxy?access=mam_media_…</code><small>lecture vidéo</small></li>
+      <li>recherche « <code>k7q2zd</code> »<small>reconnu comme code court, mis en majuscules</small></li>
+    </ul></div>
+  </div>
+
+  <h3>Les identifiants propres à un traitement, reliés à la vidéo</h3>
+  <p>Un enregistrement, un envoi ou un job FFmpeg a son propre UUID, car il peut exister plusieurs fois pour la même vidéo. Le lien se fait par une colonne <code>asset_id</code>, ou par le dossier où il travaille.</p>
+  <div class="idgrid">
+    <div class="idcard"><h4>Enregistrement d'ingest</h4><ul>
+      <li><code>ingest_recordings.id = 9b1d…</code><small>tiré à l'ouverture du flux</small></li>
+      <li><code>ingest_recordings.asset_id = 7c9e6679…</code><small>l'UUID de la future vidéo est <b>réservé dès le début</b> : après une panne, la reprise réutilise le même et ne crée pas de doublon</small></li>
+      <li><code>&lt;work&gt;/9b1d…/stream.ts</code><small>fichier en cours de réception</small></li>
+      <li><code>live/9b1d…/seg_00042.m4s</code><small>segments du proxy en direct (numérotés sur 5 chiffres)</small></li>
+    </ul></div>
+    <div class="idcard"><h4>Envoi Send to</h4><ul>
+      <li><code>send_jobs.id = 4e7a…</code><small>un par envoi, avec <code>asset_id = 7c9e6679…</code></small></li>
+      <li><code>.theia-send-4e7a…/</code><small>dossier caché de travail sur le stockage de playout</small></li>
+      <li><code>Journal_20h.mxf</code><small>nom final tiré du titre nettoyé ; si le nom est pris : « Journal_20h (2).mxf » proposé</small></li>
+    </ul></div>
+    <div class="idcard"><h4>Job FFmpeg</h4><ul>
+      <li><code>job_id = 2c5ea4c0-…</code><small>tiré par le transcoder pour chaque exécution</small></li>
+      <li><code>&lt;ffmpeg-work&gt;/2c5ea4c0-…/</code><small>seul dossier visible du conteneur</small></li>
+      <li><code>mam-ffmpeg-2c5ea4c0-a41f3b</code><small>nom du conteneur : 8 premiers caractères du job_id + 6 caractères hexadécimaux aléatoires</small></li>
+      <li><code>mam:ffmpeg:slots</code> ∋ <code>e3b0c442…</code><small>la place occupée : un autre identifiant aléatoire, libéré à la fin</small></li>
+    </ul></div>
+    <div class="idcard"><h4>Sans lien avec la vidéo : les secrets</h4><ul>
+      <li><code>mam_sess_</code> + 43 caractères<small>session ; en base : SHA-256 seulement</small></li>
+      <li><code>mam_pat_</code> + 43 caractères<small>token d'API ; les 12 premiers caractères sont affichés pour le reconnaître</small></li>
+      <li><code>mam_media_</code> + 43 caractères<small>jeton de lecture (1 h) ; Redis <code>mam:media:&lt;sha256&gt;</code> → id de la session</small></li>
+      <li><code>request_id</code><small>repris de X-Request-ID, sinon 32 caractères hexadécimaux ; présent dans chaque ligne de log</small></li>
+    </ul></div>
+  </div>
+
+  <h3>Tableau complet des identifiants</h3>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Identifiant</th><th>Généré par</th><th>Comment</th><th>Unicité, durée de vie</th></tr></thead>
+    <tbody id="idrows"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="etats" style="background:var(--panel)"><div class="wrap">
+  <h2>Les machines à états : qui fait changer quoi</h2>
+  <p>Neuf objets ont un état stocké. Sur chaque flèche : ce qui déclenche le passage (un service, une route de l'API, une erreur). <span class="sw sw-n">bleu</span> en cours, <span class="sw sw-ok">vert</span> terminé, <span class="sw sw-bad">rouge</span> échec, <span class="sw sw-mut">tireté</span> état affiché mais jamais écrit en base.</p>
+  <div class="smgrid">
+    <article class="sm"><h3>Média</h3><p class="who"><code>assets.status</code> · écrit par api, indexer, ingest</p><div class="dia"><svg id="sm-asset" role="img" aria-label="Média : pending, processing, indexed ou failed, avec les retours en pending."></svg></div>
+      <ul><li>Une erreur passagère (stockage, base, délai de ffprobe) renvoie en <code>pending</code> ; la 3ᵉ fait passer en <code>failed</code>. Un format illisible passe en <code>failed</code> tout de suite, sans nouvel essai.</li>
+      <li>Le rattrapage remet en file un média resté <code>pending</code> ou <code>processing</code> plus de 30 min, sans changer son état.</li>
+      <li>Un fichier disparu du NAS ne change pas l'état : seul <code>missing_since</code> est daté, et il est effacé si le fichier revient.</li></ul></article>
+    <article class="sm"><h3>Dérivé (vignette, proxy, forme d'onde, pivot)</h3><p class="who"><code>derivatives.status</code> · écrit par transcoder et api</p><div class="dia"><svg id="sm-deriv" role="img" aria-label="Dérivé : pending, processing, ready ou failed."></svg></div>
+      <ul><li>La ligne naît au premier traitement : une par média et par type, jamais deux.</li>
+      <li>Un fichier illisible ou un code de sortie FFmpeg non nul : <code>failed</code> tout de suite. Un dépassement de délai ou une erreur de stockage : nouvel essai, 3 au plus.</li>
+      <li><code>DELETE /jobs/{id}</code> : un job <code>pending</code> devient <code>failed</code> « annulé » et quitte la liste (<code>removed_at</code>) ; un job <code>processing</code> est refusé (409).</li></ul></article>
+    <article class="sm"><h3>Envoi Send to</h3><p class="who"><code>send_jobs.status</code> · écrit par api et les fils d'envoi du transcoder</p><div class="dia"><svg id="sm-send" role="img" aria-label="Envoi : pending, processing, done ou failed."></svg></div>
+      <ul><li>Le fil d'envoi réclame un envoi par <code>UPDATE … WHERE status='pending'</code> : un seul fil gagne.</li>
+      <li>Un envoi <code>processing</code> qui ne donne plus signe de vie (service arrêté) revient en <code>pending</code> et repart du début.</li>
+      <li>Contrôle non conforme : <code>failed</code> avec rapport ; « Envoyer quand même » (<code>force-pivot</code>) relance avec le format pivot. <code>DELETE /sends/{id}</code> efface la ligne, sauf si l'envoi est <code>processing</code> (409).</li></ul></article>
+    <article class="sm"><h3>Enregistrement d'ingest</h3><p class="who"><code>ingest_recordings.status</code> · écrit par ingest et api</p><div class="dia"><svg id="sm-rec" role="img" aria-label="Enregistrement : receiving, finalizing, completed ou failed."></svg></div>
+      <ul><li>Fin de réception : l'émetteur ferme, STOP, durée ou taille maximale, disque presque plein, ou redémarrage du service (<code>end_reason</code>).</li>
+      <li>Finalisation : envoi vers MinIO ou écriture sur le NAS ; en cas d'échec, nouvel essai après 30 s × n° de tentative, 5 tentatives au plus.</li>
+      <li>Au passage en <code>completed</code>, le média est créé avec l'UUID réservé dès <code>receiving</code>, puis mis en file d'indexation.</li></ul></article>
+    <article class="sm"><h3>Proxy en direct</h3><p class="who"><code>ingest_recordings.live_status</code> · écrit par ingest et transcoder</p><div class="dia"><svg id="sm-live" role="img" aria-label="Proxy en direct : pending, live, complete, replaced, ou skipped et failed."></svg></div>
+      <ul><li>File <code>derive-live</code> séparée, jamais retentée : le direct est passé. Ces jobs ne prennent jamais toutes les places FFmpeg.</li>
+      <li><code>complete</code> : les segments sont réassemblés en proxy définitif, sans réencodage ; puis <code>replaced</code>, et les segments sont effacés de MinIO.</li></ul></article>
+    <article class="sm"><h3>Job de workflow</h3><p class="who"><code>workflow_runs.status</code> · écrit par workflow, api et indexer</p><div class="dia"><svg id="sm-run" role="img" aria-label="Job de workflow : pending, running, succeeded, failed ou cancelled."></svg></div>
+      <ul><li>Créé par l'indexer dans la transaction qui marque le média indexé (déclencheur « Média prêt »), par l'api (lancement manuel, recherche enregistrée, webhook), ou par une brique.</li>
+      <li>Une étape qui attend un service (place FFmpeg, transcoder, indexation) reste <code>running</code> en base mais s'affiche « en attente » (<code>output.waiting</code>) ; elle repasse « en action » dès que le travail obtient sa place.</li>
+      <li><code>failed</code> : <code>POST /workflow-runs/{id}/retry</code> reprend la brique en échec, ou <code>DELETE /workflow-runs/{id}</code> / <code>delete-failed</code> l'efface (jamais un job en cours).</li></ul></article>
+    <article class="sm"><h3>Travail média d'un workflow</h3><p class="who"><code>workflow_media_jobs.status</code> · écrit par workflow et transcoder</p><div class="dia"><svg id="sm-mjob" role="img" aria-label="Travail média : pending, processing, done, failed ou cancelled."></svg></div>
+      <ul><li>Types : transcode, qc, copy, deposit, purge. Réclamé par un fil du transcoder (<code>SKIP LOCKED</code>), une place FFmpeg puis le lanceur.</li>
+      <li>Lanceur plein (429) : le travail attend sa place, sans compter de tentative.</li></ul></article>
+    <article class="sm"><h3>Source d'ingest</h3><p class="who"><code>ingest_sources.state</code> · écrit par ingest seulement</p><div class="dia"><svg id="sm-src" role="img" aria-label="Source d'ingest : stopped, listening, receiving, error."></svg></div>
+      <ul><li>L'api ne change jamais l'état elle-même : elle écrit <code>enabled</code>, <code>revision + 1</code> ou <code>rec_requested</code>, et l'ingest applique la demande en 0,5 s.</li>
+      <li>REC armé : l'écoute continue, mais le flux n'est écrit qu'une fois REC armé ; c'est là que naît l'enregistrement ci-dessus.</li></ul></article>
+    <article class="sm"><h3>Montage d'un stockage</h3><p class="who"><code>storages.state</code> et <code>storage_node_states.state</code> · écrits par storage-mounter</p><div class="dia"><svg id="sm-sto" role="img" aria-label="Stockage : unmounted, mounted, error ; état inconnu déduit par l'api."></svg></div>
+      <ul><li>Réévalué toutes les 10 s, sur chaque nœud. En plus de l'état : <code>access</code> = rw, ro, wo ou none, constaté avec un fichier témoin.</li>
+      <li>« inconnu » n'est jamais écrit : l'api l'affiche quand le service de montage n'a rien écrit depuis 180 s.</li>
+      <li>Un stockage non monté n'est jamais scanné : une coupure ne fait pas passer les fichiers pour supprimés.</li></ul></article>
+  </div>
+</div></section>
+
+<section class="band" id="entrees"><div class="wrap">
+  <h2>Deux autres portes d'entrée rejoignent l'étape 4</h2>
+  <div class="grid2">
+    <div>
+      <h3>Fichier copié sur un NAS surveillé</h3>
+      <ol class="steps">
+        <li><div class="who">Montage<small>api → mounter</small></div><div><p>L'administrateur crée le stockage, l'api teste (<code>POST /test</code>) et dépose les identifiants (<code>PUT /credentials/{id}</code>). Le mounter monte le partage et réécrit son état en base toutes les 10 s : lecture et écriture constatées, par nœud.</p><p class="api"><code>POST /storages</code> · <code>POST /storages/test</code></p></div></li>
+        <li><div class="who">Scan<small>indexer</small></div><div><p>Surveillance ou scan manuel : nouveau fichier détecté, attente de la fin de la copie, asset créé sans doublon avec <code>storage_key = storages/&lt;id&gt;/&lt;chemin&gt;</code>, tâche <code>index</code>. Un fichier disparu reçoit <code>missing_since</code>, jamais de suppression pendant une coupure.</p><p class="api"><code>POST /storages/{id}/scan</code> · <code>GET /storages/{id}/browse</code></p></div></li>
+      </ol>
+    </div>
+    <div>
+      <h3>Flux SRT ou MXL reçu par l'ingest</h3>
+      <ol class="steps">
+        <li><div class="who">Réception<small>ingest</small></div><div><p>La source est créée par l'api ; l'ingest voit la nouvelle <code>revision</code> et écoute. Enregistrement <span class="tag">receiving</span>, tâche <code>derive-live</code> : le transcoder produit un proxy HLS lu pendant la réception.</p><p class="api"><code>POST /ingest/sources</code> · <code>POST /ingest/sources/{id}/rec</code> · <code>GET /ingest/recordings/{id}/live/index.m3u8</code></p></div></li>
+        <li><div class="who">Finalisation<small>ingest</small></div><div><p>Fin du flux : <span class="tag">finalizing</span>, fichier envoyé vers MinIO ou écrit sur le NAS de destination (identifiant d'asset réservé : une reprise ne crée pas de doublon), asset créé, tâche <code>index</code>, puis <span class="tag">completed</span>. Le proxy en direct est réassemblé au lieu d'un réencodage complet.</p><p class="api"><code>GET /ingest/recordings</code> · <code>POST /ingest/schedules</code> (planification)</p></div></li>
+      </ol>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="api" style="background:var(--panel)"><div class="wrap">
+  <h2>Routes de l'API par domaine</h2>
+  <p>Relevé dans <code>mam/api/*_routes.py</code> (167 routes). Les routes d'administration exigent une session ; les tokens d'API n'ont accès qu'aux droits d'action sur les médias.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Domaine</th><th>Routes</th></tr></thead>
+    <tbody id="routes"></tbody>
+  </table></div>
+  <footer style="margin-top:22px">Branche <code>workflow-engine</code>, état du 21 décembre 2026. Sources : <code>docs/services.md</code>, <code>docker-compose.yml</code> et le code de <code>mam/</code>.</footer>
+</div></section>
+
+<script>
+{
+const R=[
+["Authentification","POST /auth/login · POST /auth/logout · GET /auth/me · GET /auth/sessions · DELETE /auth/sessions/{id} · POST /auth/password · GET /setup/status · POST /setup"],
+["Tokens d'API","GET /tokens/policy · POST /tokens · GET /tokens · DELETE /tokens/{id}"],
+["Assets","POST /assets · GET /assets · GET /assets/{id} · PATCH /assets/{id} · POST /assets/{id}/retry · POST /assets/{id}/move · POST /assets/{id}/pivot · PUT /assets/{id}/metadata · PUT /assets/{id}/fields · DELETE /assets/{id} · POST /assets/delete"],
+["Versions","GET /assets/{id}/versions · POST /assets/{id}/versions"],
+["Fichiers des médias","POST /auth/media-token · GET /assets/{id}/thumbnail · /proxy · /waveform · /pivot · /original · /versions/{n}/original · GET /ingest/recordings/{id}/live/index.m3u8 · /live/{segment}"],
+["Jobs","GET /jobs · POST /jobs/{id}/retry · DELETE /jobs/{id} · POST /assets/{id}/derivatives/{kind}/regenerate"],
+["Subclips","GET /assets/{id}/subclips · POST /assets/{id}/subclips · PATCH /subclips/{id} · DELETE /subclips/{id}"],
+["Send to","GET /assets/{id}/send-options · POST /assets/{id}/sends · GET /assets/{id}/sends · GET /sends · DELETE /sends/{id} · GET /sends/{id}/report · POST /sends/{id}/force-pivot · POST /sends/{id}/retry"],
+["Dossiers et droits","GET /folders · GET /folders/{id} · GET /folders/{id}/move-impact · POST /folders · PATCH /folders/{id} · DELETE /folders/{id} · GET|PUT|DELETE /folders/{id}/grants/{user} · GET|PUT|DELETE /folders/{id}/group-grants/{group}"],
+["Groupes et capacités","GET /groups · POST /groups · GET|PATCH|DELETE /groups/{id} · PUT|DELETE /groups/{id}/members/{user} · GET /users/{id}/access · GET /auth/me/access · GET /capabilities · GET /capabilities/send-storages · GET|PUT /users/{id}/capabilities · PUT /groups/{id}/capabilities"],
+["Ingest","GET /ingest/protocols · GET /ingest/mxl/flows · GET|POST /ingest/sources · PATCH|DELETE /ingest/sources/{id} · POST /ingest/sources/test · POST /ingest/sources/{id}/restart · /rec · /stop · GET /ingest/recordings · POST /ingest/recordings/{id}/retry"],
+["Planification","GET|POST /ingest/schedules · PUT|DELETE /ingest/schedules/{id} · POST /ingest/schedules/{id}/skip"],
+["MXL (bêta)","GET /mxl · GET /mxl/flows · POST /mxl/flows/{id}/live · GET|DELETE /mxl/live/{session} · GET /mxl/live/{session}/index.m3u8 · PUT /mxl/domain · POST /mxl/domain/revert · GET|POST /mxl/recordings · POST /mxl/recordings/{source}/stop"],
+["Stockages","GET|POST /storages · PATCH|DELETE /storages/{id} · POST /storages/{id}/scan · POST /storages/test · GET /storages/{id}/scans · GET /storages/{id}/browse"],
+["Champs de métadonnées","GET|POST /metadata-fields · PATCH|DELETE /metadata-fields/{id}"],
+["Annuaire LDAP","GET|PUT /admin/ldap · POST /admin/ldap/test · POST /admin/ldap/sync · GET /admin/ldap/runs · GET /admin/ldap/missing · DELETE /admin/ldap/secret"],
+["Workflows","GET /workflows/bricks · GET /workflows/options · GET /workflows/stats · GET|POST /workflows · GET|PATCH|DELETE /workflows/{id} · GET /workflows/{id}/live · POST /workflows/{id}/runs"],
+["Jobs de workflow","GET /workflow-runs · GET /workflow-runs/{id} · POST /workflow-runs/{id}/retry · POST /workflow-runs/{id}/cancel · DELETE /workflow-runs/{id} · POST /workflow-runs/delete-failed · GET /workflow-runs/{id}/steps/{step}/report · GET /workflow-approvals · POST /workflow-runs/{id}/steps/{step}/decision · POST /workflow-hooks/{run}/{node}"],
+["Paramètres","GET|PUT /settings/pivot · GET|PUT /settings/pad-qc · GET /settings/tools"],
+["Audit et système","GET /audit · GET /audit/retention · GET /system/workers · GET /health · GET /ready · GET /docs"]
+];
+const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const IDS=[
+["Médias","asset.id","api (dépôt), indexer/scanner (NAS), ingest (réception)","uuid.uuid4() côté Python, jamais SERIAL","clé primaire ; sert de base aux clés S3, tâches, document ES"],
+["Médias","asset.code","hook SQLAlchemy before_insert (tous les chemins)","6 caractères A-Z0-9 par secrets.choice ; jusqu'à 20 tirages vérifiés en base","UNIQUE ; affiché et cherchable (« 2BFTZO »)"],
+["Médias","asset.version","trigger ORM (models.py) à chaque modification","version = version + 1 en SQL, atomique","version externe Elasticsearch"],
+["Médias","asset.file_version · asset_versions.number","api, POST /assets/{id}/versions","UPDATE conditionnel current → current + 1 ; l'ancien numéro archivé","UNIQUE (asset_id, number)"],
+["Médias","derivatives.id","transcoder","UUIDv4","UNIQUE (asset_id, kind) : idempotence des dérivés"],
+["Médias","subclips.id","api","UUIDv4","UNIQUE (asset_id, tc_in, tc_out) ; 409 duplicate"],
+["Stockage objet","originals/<asset.id>","api, ingest","clé construite sur l'UUID ; nouvelle version : originals/<asset.id>/<UUIDv4>","aucune donnée utilisateur dans les clés"],
+["Stockage objet","storages/<storage.id>/<chemin>","scanner de l'indexer","storage_key d'un original resté sur le NAS","UNIQUE (storage_id, location_path) ; jamais supprimé par Theia"],
+["Stockage objet","derivatives/<asset.id>/<type>.<ext>","transcoder, pivot.py","thumbnail.jpg, proxy.mp4, waveform.json, pivot.<ext>","remplacé à la régénération, ancien effacé après succès"],
+["Stockage objet","live/<recording.id>/init.mp4 · seg_NNNNN.m4s","transcoder (proxy en direct)","index de segment sur 5 chiffres","supprimés une fois le proxy définitif prêt"],
+["Files Redis","Tâche type:asset_id","api, indexer, ingest, search-sync","JSON {type, asset_id, attempts, trace}","anti-doublon mam:dedup:<file>:<type>:<id>, TTL 24 h"],
+["Files Redis","Bail de place FFmpeg","transcoder (ffmpeg_slots)","uuid4().hex dans mam:ffmpeg:slots (+ :live, :node:<nœud>)","libéré à la fin du job, expire si le worker meurt"],
+["Files Redis","Battement de worker","runner.py","mam:worker:<service>:<token_hex(4)>","page Activité, GET /system/workers"],
+["Files Redis","Verrous","indexer, search-sync","mam:ldap:sync:lock · mam:lock:reconcile · mam:lock:reindex, valeur uuid4().hex","une exécution à la fois"],
+["Ingest","ingest_sources.id · revision","api","UUIDv4 ; revision + 1 à chaque modification ou redémarrage","l'ingest relit la revision toutes les 0,5 s"],
+["Ingest","ingest_recordings.id","ingest","UUIDv4 ; fichier <INGEST_WORK_ROOT>/<id>/stream.ts","asset_id réservé dès receiving"],
+["Ingest","Session MXL en direct","api (mxl_routes)","uuid4().hex","expire sans lecteur (keepalive Redis)"],
+["Envois","send_jobs.id","api","UUIDv4 ; dossier .theia-send-<id> sur le ply","repris après arrêt du service ; 409 si un envoi vers le même nom est actif"],
+["FFmpeg","job_id","transcoder (LauncherRunner)","UUIDv4 ; dossier <work>/<job_id> monté en Subpath","étiquette du conteneur, nettoyage des orphelins"],
+["FFmpeg","Nom du conteneur","ffmpeg-launcher","mam-ffmpeg-<8 premiers car. du job_id>-<uuid4 hex 6> ; essai GPU : mam-ffmpeg-<api>-test-<hex 6>","supprimé à la fin du job"],
+["Recherche","Index Elasticsearch","search reindex","alias mam-assets → mam-assets-v<mapping>-<horodatage>-<hex 6>","bascule d'alias sans coupure"],
+["Comptes","users.id, groups.id, folders.id, storages.id…","api","UUIDv4","noms uniques : (parent_id, name) pour les dossiers"],
+["Secrets","Session mam_sess_…","api, POST /auth/login","mam_sess_ + secrets.token_urlsafe(32) ; SHA-256 en base","12 h absolues, 1 h d'inactivité, révocable"],
+["Secrets","Token d'API mam_pat_…","api, POST /tokens","mam_pat_ + token_urlsafe(32) ; SHA-256 en base, 12 premiers caractères affichés","365 jours au plus"],
+["Secrets","Jeton média mam_media_…","api, POST /auth/media-token","mam_media_ + token_urlsafe(32) ; Redis mam:media:<sha256>","1 h, jamais au-delà de la session"],
+["Secrets","Code d'installation","api (première configuration)","HMAC-SHA256(MAM_SECRET_KEY, « theia-setup-code-v1 »), 20 hex en groupes de 4","stable tant que la clé ne change pas"],
+["Secrets","Compteurs de connexion","api (LoginLimiter)","mam:login:fail:acct:<sha256 de l'identifiant> · :ip:<ip> · :acctip:…","fenêtre glissante ; aucune donnée personnelle en clair"],
+["Traçabilité","request_id","middleware de l'api","X-Request-ID repris s'il est valide (1-64 car.), sinon uuid4().hex","renvoyé dans la réponse, présent dans chaque log"],
+["Traçabilité","trace_id / span_id","OpenTelemetry","contexte propagé dans le JSON des tâches (producteur → consommateur)","relie api, files et workers dans Jaeger"],
+["Traçabilité","audit_events.id · search_outbox.id","PostgreSQL","BIGINT auto-incrémenté (seules séquences du schéma)","audit conservé selon la rétention ; outbox vidée par le relais"]
+];
+document.getElementById('idrows').innerHTML=IDS.map(([g,n,w,h,u])=>`<tr><td><b>${esc(n)}</b><br><small style="color:var(--muted)">${esc(g)}</small></td><td>${esc(w)}</td><td>${esc(h)}</td><td>${esc(u)}</td></tr>`).join('');
+
+const MX=[
+["api (1 à N réplicas, sans état)","É : users, user_sessions (last_seen toutes les 60 s), api_tokens, folders, folder_grants, groups, group_members, capabilities, assets, asset_versions, subclips, metadata_fields, storages (config), ingest_sources (+revision), ingest_schedules, send_jobs, app_settings, audit_events · L : tout, dont derivatives, ingest_recordings, storage_node_states","É : mam:q:index et mam:q:derive (enqueue Lua + mam:dedup:*), mam:media:<sha256> (EX 3600), mam:login:fail:* (fenêtre glissante), mam:ldap:sync:request, mam:mxl:live:want:* · L : mam:ingest:heartbeat, :capabilities, :mxl:*, mam:worker:*, mam:accel, mam:ffmpeg:slots, mam:storage-mounter:heartbeat, longueurs des files","PutObject originals/<id> (dépôt, version), GetObject avec Range (lecture : 200/206), DeleteObject (suppression), HeadBucket (/ready) ; segments live/<rec>/… relus pour HLS","→ storage-mounter :8091 (POST /test, PUT|DELETE /credentials/{id}) · → annuaire LDAPS (bind à la connexion d'un compte annuaire) · L /storages (browse, test d'écriture)"],
+["indexer (+ rattrapage, scans, LDAP, rétention)","É : assets (status, media_metadata, duration, mime corrigé ; INSERT par le scanner, missing_since), storage_scans, storage_pending_files, users et group_members (synchro LDAP), ldap_sync_runs · DELETE send_jobs et storage_scans anciens, audit_events au-delà de la rétention","BLMOVE mam:q:index → :processing, HSET :deadlines ; enqueue derive ; verrous mam:lock:reconcile, mam:retention:lock, mam:ldap:sync:lock ; mam:worker:indexer:*","URL signée GET (5 min) lue en Range par ffprobe ; repli GetObject complet vers un fichier temporaire","L /storages/<id> (os.scandir, stat) · ffprobe local · → annuaire LDAPS (recherche des comptes)"],
+["transcoder et transcoder-extra","É : derivatives (status, attempts, progress par UPDATE direct, taille, dimensions, encodeur), ingest_recordings (live_status, segments), send_jobs (claim conditionnel, heartbeat, progress, rapport), workflow_media_jobs (claim SKIP LOCKED, detail « en attente… » / « en action », progress, résultat) · L : assets, app_settings (pivot, contrôle PAD)","BLMOVE mam:q:derive (+ mam:q:derive-live pour transcoder seul) ; baux ZADD mam:ffmpeg:slots (+ :live, :node:<nœud>) renouvelés toutes les 20 s ; HSET mam:accel (statut NVENC/OpenCL/CUDA) ; enqueue waveform","GetObject originals/<id> → volume de travail ; PutObject derivatives/<id>/<type>.<ext> et live/<rec>/seg_*.m4s ; DeleteObject ancien dérivé, segments live remplacés","→ ffmpeg-launcher :8090 (POST /jobs NDJSON, DELETE /jobs/{id}, GET /capacity, /nvenc, /opencl, /cuda ; attente sur 429) · É /storages/<ply>/.theia-send-<id> (envois) · volume ffmpeg-work"],
+["workflow (moteur, plusieurs réplicas)","L : workflows, workflow_runs, workflow_steps (prêtes, FOR UPDATE SKIP LOCKED), assets, folders, droits du propriétaire · É : workflow_steps (status, output, next_attempt_at), workflow_runs, workflow_media_jobs (INSERT), assets (métadonnées, dossier, marqueurs), send_jobs, audit_events · DELETE des fichiers de travail après JOBS_RETENTION_DAYS","mam:worker:workflow:* ; aucune file : la base est la file","DeleteObject workflow/<job>/… (nettoyage par lots de 200) ; rapports joints","→ hôtes externes autorisés (Appel d'API, notifications) ; aucun FFmpeg, aucun montage"],
+["script-proxy","aucun accès","aucun accès","aucun accès","← conteneurs Script (réseau mam-script-egress) ; → hôtes autorisés uniquement, jamais les services internes"],
+["ffmpeg-launcher (1 par hôte)","aucun accès","aucun accès","aucun accès","← transcoder (HTTP Bearer LAUNCHER_TOKEN) · → Docker Engine par /var/run/docker.sock : create, start, logs (stdout -progress), wait, kill, remove ; nettoyage des orphelins périodique"],
+["conteneur FFmpeg / bmx","aucun accès","aucun accès","aucun accès (réseau none)","L/É uniquement ses montages : work/<job_id> (Subpath), /input en lecture (proxy en direct), /output = dossier .theia-send-<id> (envoi) ; stdout -progress pipe:1 lu par le lanceur"],
+["search-sync","SELECT … FOR UPDATE SKIP LOCKED sur search_outbox (200 lignes), DELETE des lignes relayées · L : assets, folders","enqueue et consomme mam:q:search (tâches sync:<id>) ; mam:worker:search-sync:*","aucun accès","→ Elasticsearch :9200 : index/delete _id=<asset.id>, version_type external_gte ; bulk lors d'un réindexage (alias mam-assets)"],
+["ingest (1 instance)","L : ingest_sources (revision, enabled, REC demandé), ingest_schedules · É : ingest_sources.state/state_message, ingest_recordings (receiving → finalizing → completed|failed, attempts), assets (INSERT avec l'id réservé)","SET mam:ingest:heartbeat (EX 120), :capabilities (EX 300), :mxl, :mxl:catalog, :mxl:flowinfo, mam:mxl:live:state:* ; enqueue mam:q:index (finalisation) et mam:q:derive-live (pendant la réception)","PutObject originals/<asset_id> réservé (enregistrement vers Theia) ; segments de lecture MXL en direct","← émetteurs SRT UDP 9000-9003 · ← /dev/shm/mxl · É volume ingest-work/<rec>/stream.ts · É /storages/<id>/<sous-dossier>/.<nom>.partial puis renommage"],
+["storage-mounter (principal + secondaires)","L : storages (config, revision, enabled) · É : storages.state/state_message/access (principal), storage_node_states (par nœud) toutes les 10 s","SET mam:storage-mounter:heartbeat","aucun accès","mount -t cifs / nfs sous STORAGE_HOST_ROOT/<id> ; fichiers témoins .theia-access-<hex> (droits lecture/écriture) ; identifiants SMB dans le volume mountercreds (0600) ; secondaire → principal GET /peer/credentials/{id}"]
+];
+const LOOPS=[
+["Interface : fiche d'un média","navigateur → api","4 s, puis ×1,5 jusqu'à 30 s tant qu'un traitement est en cours ; arrêt si l'onglet est masqué","GET /assets/{id} ; nouveau jeton média si besoin"],
+["Interface : page Jobs","navigateur → api","3 s si un job est actif, sinon 15 s","GET /jobs"],
+["Relais d'outbox","search-sync","2 s (sans attente tant qu'il reste ≥ 200 lignes)","outbox → file search"],
+["Reprise des tâches abandonnées","tous les workers","30 s","recover_stale : tâche dont l'échéance (900 s) est passée remise en file, comptée comme une tentative"],
+["Rattrapage depuis PostgreSQL","indexer (verrou Redis)","300 s, éléments inchangés depuis 1 800 s","assets pending/processing, dérivés bloqués, dérivés attendus jamais créés, formes d'onde manquantes : remis en file (anti-doublon)"],
+["Scans des stockages","indexer","toutes les 5 s pour les demandes ; surveillance ≥ 60 s ; scan planifié selon le stockage","nouveau fichier stable (même taille et date après 60 s) → asset ; disparu → missing_since"],
+["État des montages","storage-mounter","10 s (STORAGE_POLL_SECONDS)","monte, démonte, vérifie lecture et écriture, écrit l'état ; sans nouvelles depuis 180 s → état inconnu"],
+["Sources d'ingest","ingest","0,5 s pour REC/STOP, relecture des sources à chaque tour","relance l'écoute si revision a changé ; heartbeat Redis"],
+["Baux de places FFmpeg","transcoder","bail 60 s renouvelé toutes les 20 s","une place perdue par un worker mort se libère seule"],
+["Conteneurs orphelins","ffmpeg-launcher","périodique, et tous au démarrage","supprime les conteneurs qu'aucun flux ne suit ou qui dépassent la durée maximale"],
+["Rétention","indexer (verrou Redis)","périodique","envois et scans terminés au-delà de JOBS_RETENTION_DAYS, audit au-delà de AUDIT_RETENTION_DAYS"],
+["Étapes de workflow prêtes","workflow (WORKFLOW_CONCURRENCY fils)","en continu (étape reportée : next_attempt_at, revérifiée toutes les 5 s)","action + étape terminée + briques suivantes prêtes, en une transaction"],
+["Travaux média des workflows","transcoder (WORKFLOW_MEDIA_CONCURRENCY fils)","en continu ; chien de garde 180 s","un travail sans signe de vie depuis 180 s est remis en file, son fil remplacé"],
+["Fichiers de travail des workflows","workflow","10 min","lots de 200 enchaînés jusqu'à épuisement : fichiers des jobs supprimés ou terminés depuis JOBS_RETENTION_DAYS"]
+];
+const L=[["nav","Navigateur"],["api","api"],["rd","Redis"],["pg","PostgreSQL"],["s3","MinIO"],["idx","indexer"],["trc","transcoder"],["lch","launcher"],["ctn","conteneur"],["ssy","search-sync"],["es","Elastic"]];
+// [type, from, to, label, appel exact, effet, erreur]  type: c requête, r réponse, p phase
+const S=[
+["p","Connexion"],
+["c","nav","api","POST /auth/login","POST /auth/login {username, password}","Compte trouvé par identifiant (ou e-mail).","Compteurs mam:login:fail:* dépassés → 429 + Retry-After ; mauvais mot de passe → 401 (scrypt factice si compte inconnu : même durée)"],
+["c","api","rd","compteurs d'échecs","GET mam:login:fail:acct|ip|acctip:<sha256>","Vérifie la limite par compte, par IP et par couple.","Redis absent : connexion refusée (503)"],
+["c","api","pg","session","SELECT users ; scrypt N=2¹⁴ ; INSERT user_sessions(token_hash=sha256)","Session de 12 h, 1 h d'inactivité.",""],
+["r","api","nav","200 mam_sess_…","200 {token, expires_at}","Jeton gardé en sessionStorage (effacé à la fermeture de l'onglet).",""],
+["p","1 · Dépôt"],
+["c","nav","api","POST /assets (multipart)","POST /assets, Authorization: Bearer, champs title, folder_id, file","Le corps n'est lu qu'après authentification et droits.","401 sans lire le corps ; corps > MAX_UPLOAD_BYTES + 1 Mio → 413"],
+["c","api","pg","session + droits","SELECT user_sessions par token_hash ; folder_grants, group_folder_grants, capabilities","Droit upload sur le dossier (défaut : « Médias »).","dossier inconnu ou illisible → 404 ; pas d'upload → 403 audité ; mot de passe à changer → 403"],
+["c","api","pg","quota","object_quota.refusal : somme des tailles (cache) + taille du fichier","Compare à MINIO_MAX_SIZE.","plein → 507 avec le message « espace des médias plein … »"],
+["c","api","s3","PutObject originals/<uuid>","PutObject bucket/originals/<asset.id>, Content-Type déduit (resolve)","UUID tiré avant l'écriture ; aucune donnée utilisateur dans la clé.","MinIO absent → 502 « stockage objet indisponible »"],
+["c","api","pg","INSERT asset + outbox","INSERT assets(status=pending, code tiré, storage_key) ; hook : INSERT search_outbox ; COMMIT","Asset visible dans la médiathèque.","échec base → DeleteObject de l'original (pas d'orphelin), 500"],
+["c","api","rd","enqueue index","EVAL : SET NX mam:dedup:index:index:<id> EX 86400 ; LPUSH mam:q:index","Tâche {type, asset_id, attempts:0, trace}.","Redis absent : l'asset reste pending, le rattrapage (300 s) le remettra en file"],
+["c","api","pg","audit","INSERT audit_events(asset_uploaded) + log event=audit","",""],
+["r","api","nav","201 AssetOut","201 {id, code, status: pending, …}","",""],
+["p","2-3 · Recherche (se répète à chaque écriture)"],
+["c","ssy","pg","outbox","SELECT search_outbox FOR UPDATE SKIP LOCKED LIMIT 200 (toutes les 2 s)","Regroupe les lignes par asset.","PostgreSQL ou Redis absent : rollback, rien n'est perdu"],
+["c","ssy","rd","enqueue sync","enqueue mam:q:search sync:<id> ; DELETE outbox ; COMMIT","Si la tâche existe déjà : lignes gardées pour le tour suivant.",""],
+["c","ssy","rd","BLMOVE search","BLMOVE mam:q:search → :processing ; HSET :deadlines","",""],
+["c","ssy","pg","relit l'asset","SELECT assets, folders","Construit le document (titre, code, statut, dossier, métadonnées, version).",""],
+["c","ssy","es","index _id=<id>","PUT mam-assets/_doc/<id>?version=<assets.version>&version_type=external_gte","Une écriture plus ancienne n'écrase jamais une plus récente. Asset supprimé → DELETE _id.","ES absent : fail → nouvel essai (3 tentatives) ; la recherche de l'api se replie sur SQL"],
+["c","ssy","rd","ack","EVAL ack : LREM :processing, HDEL :deadlines, DEL mam:dedup:search:sync:<id>","",""],
+["p","4 · Indexation"],
+["c","idx","rd","BLMOVE index","BLMOVE mam:q:index → :processing ; HSET :deadlines now+900","",""],
+["c","idx","pg","processing","UPDATE assets SET status=processing ; COMMIT (+ outbox)","",""],
+["c","idx","s3","URL signée","generate_presigned_url(get_object, 300 s)","ffprobe lit quelques Ko par HTTP Range au lieu de copier le fichier.","lecture directe impossible → GetObject complet vers /tmp, ffprobe local"],
+["c","idx","idx","ffprobe","ffprobe -show_format -show_streams (FFPROBE_TIMEOUT)","Type détecté (video, image, audio…), durée, flux ; type MIME corrigé s'il était faux.","délai dépassé → nouvel essai ; format illisible → status=failed définitif"],
+["c","idx","pg","indexed","UPDATE assets SET status=indexed, media_metadata, duration_seconds ; COMMIT (+ outbox)","",""],
+["c","idx","rd","enqueue derive","RPUSH mam:q:derive thumbnail (prioritaire) ; LPUSH proxy ; pivot si auto","Image : vignette seule. Ingest à proxy en direct : proxy aussi prioritaire.",""],
+["c","idx","rd","ack","EVAL ack index","","Exception : fail → pending + « nouvelle tentative prévue », puis failed après 3 tentatives"],
+["p","5 · Vignette, proxy, forme d'onde"],
+["c","trc","rd","bail de place","EVAL acquire : ZREMRANGEBYSCORE expirés ; ZADD mam:ffmpeg:slots <uuid hex> si < limite","Place prise AVANT de réserver une tâche : les tâches en trop restent en file.","pas de place : attente, la tâche reste en file"],
+["c","trc","rd","BLMOVE derive","BLMOVE mam:q:derive → :processing","",""],
+["c","trc","pg","processing","INSERT/UPDATE derivatives(asset, kind) status=processing, attempts+1, progress=0","Ligne unique par (asset, type).","job supprimé depuis la page Jobs (removed_at) → tâche ignorée"],
+["c","trc","s3","GetObject original","GetObject originals/<id> → ffmpeg-work/<job_id>/source","job_id = UUIDv4, dossier supprimé à la fin quoi qu'il arrive.",""],
+["c","trc","lch","POST /jobs","POST /jobs {job_id, args, timeout_s, idle_timeout_s, gpu}","Arguments vérifiés : tout chemin absolu doit rester dans les montages du job.","429 capacité atteinte → nouvel essai ; 422 chemin hors du job"],
+["c","lch","ctn","create + start","create_container(image fixe, entrypoint ffmpeg, network none, read_only, cap_drop ALL, Subpath job_id)","Nom mam-ffmpeg-<8>-<6 hex>, étiquette job_id.","GPU demandé mais non vérifié → 409"],
+["r","lch","trc","NDJSON started","{\"event\":\"started\",\"container\":\"…\"}","",""],
+["r","ctn","lch","stdout -progress","out_time_us=… (lu ligne à ligne, chien de garde)","Inactivité ou plafond dépassé → kill du conteneur.",""],
+["r","lch","trc","NDJSON progress","{\"event\":\"progress\",\"out_time_us\":…}","",""],
+["c","trc","pg","progress %","UPDATE derivatives SET progress (direct, hors outbox)","Affiché par la page Jobs, jamais indexé dans ES.","base absente : avertissement, le job continue"],
+["r","lch","trc","NDJSON done","{\"event\":\"done\",\"exit_code\",\"timed_out\",\"error\"} puis remove du conteneur","Conteneur supprimé avant de cesser de le suivre.","flux coupé → DELETE /jobs/{id} ; exit ≠ 0 → échec définitif ; timeout → nouvel essai"],
+["c","trc","s3","PutObject dérivé","PutObject derivatives/<id>/proxy.mp4 (puis thumbnail.jpg, waveform.json)","Proxy contrôlé avant : MP4 faststart, H.264 yuv420p, AAC.",""],
+["c","trc","pg","ready","UPDATE derivatives status=ready, progress=100, size, width, height (+ outbox)","",""],
+["c","trc","rd","waveform + ack","enqueue derive waveform:<id> ; ack ; ZREM bail","La forme d'onde est calculée depuis le proxy.",""],
+["p","6-7 · Lecture"],
+["c","nav","api","GET /assets/{id}","GET /assets/{id} (4 s → 30 s tant qu'un traitement est en cours)","Statut, dérivés, progression.",""],
+["c","nav","api","POST media-token","POST /auth/media-token (session uniquement)","",""],
+["c","api","rd","SET mam:media:…","SET mam:media:<sha256> {session_id} EX 3600","",""],
+["c","nav","api","GET proxy ?access=","GET /assets/{id}/proxy?access=mam_media_…, Range: bytes=…","&lt;video&gt; ne peut pas envoyer d'en-tête : jeton dans l'URL, jamais journalisé.","jeton inconnu, session révoquée ou inactive → 401"],
+["c","api","pg","droits READ","SELECT session, droits du dossier ; dérivé ready ? ; db.close() avant le flux","Connexion PostgreSQL rendue avant le transfert.","dérivé pas prêt → 404 « proxy non disponible (état : …) »"],
+["c","api","s3","GetObject Range","GetObject Range=bytes=…","Réponse 206, Content-Range, Cache-Control private.","plage invalide → 416 ; objet absent → 404 ; MinIO → 503"],
+["p","10 · Suppression"],
+["c","nav","api","DELETE /assets/{id}","DELETE /assets/{id} (scope delete + droit assets.delete + droit delete du dossier)","","pas de droit de lecture → 404 ; pas de droit delete → 403"],
+["c","api","pg","DELETE asset","DELETE assets (cascade derivatives, asset_versions, subclips) ; hook : outbox ; COMMIT","Base d'abord : jamais un asset sans fichier.",""],
+["c","api","s3","DeleteObject","DeleteObject originals/<id>, derivatives/<id>/*, versions, segments live","Un original sur NAS n'est jamais effacé.","échec → objets listés « orphans » dans le log, asset supprimé quand même"],
+["r","api","nav","204","204 ; INSERT audit_events(asset_deleted)","",""],
+["c","ssy","es","DELETE _id","DELETE mam-assets/_doc/<id> (outbox du DELETE)","Le média disparaît de la recherche.",""]
+];
+const ix={};L.forEach(([k],i)=>ix[k]=i);
+const svg=document.getElementById('seq');
+{
+  const W=1240,x0=70,dx=110,top=50,rh=24,ph=30;
+  let y=top+20,n=0,body='';
+  for(const m of S){
+    if(m[0]==='p'){y+=8;body+=`<rect x="10" y="${y-15}" width="${W-20}" height="22" rx="6" fill="var(--blue-soft)"/><text x="20" y="${y}" font-weight="750" fill="var(--blue)">${esc(m[1])}</text>`;y+=ph-8;continue}
+    n++;const [t,f,to,lab]=m;const a=x0+ix[f]*dx,b=x0+ix[to]*dx;const dash=t==='r'?' stroke-dasharray="5 4"':'';
+    if(a===b){body+=`<path d="M${a},${y-6} h28 v12 h-24" fill="none" stroke="currentColor" stroke-width="1.3" marker-end="url(#sa)"/><text x="${a+34}" y="${y+4}" class="h">${n} · ${esc(lab)}</text>`}
+    else{const l=a<b;body+=`<line x1="${a}" y1="${y}" x2="${b+(l?-3:3)}" y2="${y}" stroke="currentColor" stroke-width="1.3"${dash} marker-end="url(#sa)"/><text x="${l?a+6:a-6}" y="${y-5}" text-anchor="${l?'start':'end'}" class="h">${n} · ${esc(lab)}</text>`}
+    y+=rh;
+  }
+  const H=y+10;
+  const heads=L.map(([k,name],i)=>{const x=x0+i*dx;return `<line x1="${x}" y1="${top}" x2="${x}" y2="${H}" stroke="var(--line)" stroke-dasharray="3 4"/><rect x="${x-50}" y="8" width="100" height="30" rx="8" fill="var(--blue-soft)" stroke="var(--blue)" stroke-width="1.5"/><text x="${x}" y="28" text-anchor="middle" font-weight="750">${esc(name)}</text>`}).join('');
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  svg.innerHTML=`<defs><marker id="sa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><g font-size="11.5" fill="currentColor">${heads}${body}</g>`;
+}
+{
+  let n=0;
+  document.getElementById('seqrows').innerHTML=S.map(m=>{
+    if(m[0]==='p')return `<tr><td colspan="5" style="background:var(--blue-soft);color:var(--blue);font-weight:750">${esc(m[1])}</td></tr>`;
+    n++;const nm=k=>L[ix[k]][1];
+    return `<tr><td><b>${n}</b></td><td>${esc(nm(m[1]))} → ${esc(nm(m[2]))}</td><td><code>${esc(m[4])}</code></td><td>${m[5]}</td><td>${esc(m[6])}</td></tr>`}).join('');
+}
+document.getElementById('mxrows').innerHTML=MX.map(r=>`<tr>${r.map((c,i)=>i?`<td>${esc(c)}</td>`:`<td><b>${esc(c)}</b></td>`).join('')}</tr>`).join('');
+document.getElementById('looprows').innerHTML=LOOPS.map(r=>`<tr>${r.map((c,i)=>i?`<td>${esc(c)}</td>`:`<td><b>${esc(c)}</b></td>`).join('')}</tr>`).join('');
+
+function machine(id,W,H,nodes,edges){
+  const svg=document.getElementById(id);if(!svg)return;
+  const N={};const nw=118,nh=32;
+  nodes.forEach(([k,lab,x,y,t])=>N[k]={lab,x,y,t});
+  const clip=(n,px,py)=>{if(n.t==='s')return [n.x+(px-n.x)/Math.hypot(px-n.x,py-n.y||1)*7,n.y+(py-n.y)/Math.hypot(px-n.x,py-n.y||1)*7];
+    const dx=px-n.x,dy=py-n.y;const t=Math.min(dx?(nw/2+3)/Math.abs(dx):1e9,dy?(nh/2+3)/Math.abs(dy):1e9);return [n.x+dx*t,n.y+dy*t]};
+  let out='';
+  for(const [f,to,lab,cx,cy,lx,ly,anc,dash] of edges){
+    const A=N[f],B=N[to];let d;
+    if(f===to){d=`M${A.x-22},${A.y-nh/2-2} C${A.x-30},${A.y-70} ${A.x+30},${A.y-70} ${A.x+22},${A.y-nh/2-5}`}
+    else{const c1=cx??(A.x+B.x)/2,c2=cy??(A.y+B.y)/2;const [x1,y1]=clip(A,c1,c2),[x2,y2]=clip(B,c1,c2);d=`M${x1},${y1} Q${c1},${c2} ${x2},${y2}`}
+    out+=`<path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4"${dash?' stroke-dasharray="4 4"':''} marker-end="url(#${id}-a)"/>`;
+    const lines=lab.split('|');out+=`<text x="${lx}" y="${ly}" text-anchor="${anc||'middle'}" class="h" fill="var(--muted)">`+lines.map((l,i)=>`<tspan x="${lx}" dy="${i?14:0}">${esc(l)}</tspan>`).join('')+`</text>`;
+  }
+  for(const k in N){const n=N[k];
+    if(n.t==='s'){out+=`<circle cx="${n.x}" cy="${n.y}" r="7" fill="currentColor"/>`;continue}
+    const st=n.t==='ok'?'stroke="var(--ok)" fill="var(--bg)"':n.t==='bad'?'stroke="var(--bad)" fill="var(--bg)"':n.t==='m'?'stroke="var(--line)" stroke-dasharray="4 4" fill="var(--bg)"':'stroke="var(--blue)" fill="var(--blue-soft)"';
+    out+=`<rect x="${n.x-nw/2}" y="${n.y-nh/2}" width="${nw}" height="${nh}" rx="16" stroke-width="2" ${st}/><text x="${n.x}" y="${n.y+5}" text-anchor="middle" font-family="JetBrains Mono,monospace" font-size="13" font-weight="600">${esc(n.lab)}</text>`}
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  svg.innerHTML=`<defs><marker id="${id}-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><g font-size="12" fill="currentColor">${out}</g>`;
+}
+machine('sm-asset',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["i","indexed",565,60,"ok"],["f","failed",565,220,"bad"]],[
+ ["s","p","création",null,null,100,128],
+ ["p","r","indexer réserve",275,112,275,100],
+ ["r","p","erreur, essai < 3",275,168,275,190],
+ ["r","i","ffprobe réussi",470,70,478,58,"end"],
+ ["r","f","3ᵉ échec |format illisible",470,215,478,224,"end"],
+ ["i","p","nouvelle version · fichier NAS modifié",370,-30,370,16],
+ ["f","p","POST /assets/{id}/retry",370,300,370,268]]);
+machine('sm-deriv',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["y","ready",565,60,"ok"],["f","failed",565,220,"bad"]],[
+ ["s","p","mise en file",null,null,100,128],
+ ["p","r","transcoder : place obtenue",275,112,275,100],
+ ["r","p","erreur, essai < 3",275,168,275,190],
+ ["r","y","fichier dans MinIO",470,70,478,58,"end"],
+ ["r","f","3ᵉ échec |FFmpeg en erreur",470,215,478,224,"end"],
+ ["y","p","POST …/derivatives/{kind}/regenerate",370,-30,370,16],
+ ["f","p","POST /jobs/{id}/retry · relance du média",370,300,370,268]]);
+machine('sm-send',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["d","done",565,60,"ok"],["f","failed",565,220,"bad"]],[
+ ["s","p","POST …/sends",null,null,100,128],
+ ["p","r","fil d'envoi réclame",275,112,275,100],
+ ["r","p","essai < 3 · service arrêté",275,168,275,190],
+ ["r","d","conforme, renommé",470,70,478,58,"end"],
+ ["r","f","3ᵉ échec |non conforme",470,215,478,224,"end"],
+ ["f","p","POST /sends/{id}/retry · force-pivot",370,300,370,268]]);
+machine('sm-rec',640,260,[["s","",30,140,"s"],["v","receiving",170,140],["z","finalizing",380,140],["c","completed",565,60,"ok"],["f","failed",565,220,"bad"]],[
+ ["s","v","flux reçu",null,null,100,128],
+ ["v","z","fin du flux · STOP |limite · redémarrage",275,140,275,165],
+ ["z","z","échec : essai < 5 (30 s × n)",0,0,380,62],
+ ["z","c","asset créé, file index",470,70,478,58,"end"],
+ ["z","f","5ᵉ échec",470,215,478,224,"end"],
+ ["f","z","POST /ingest/recordings/{id}/retry",440,290,330,250,"end"]]);
+machine('sm-live',720,220,[["s","",25,80,"s"],["p","pending",125,80],["l","live",300,80],["c","complete",470,80,"ok"],["x","replaced",630,80,"ok"],["k","skipped",125,180,"m"],["f","failed",300,180,"bad"]],[
+ ["s","p","",null,null,0,0],
+ ["p","l","place obtenue",null,null,212,68],
+ ["l","c","fin de réception",null,null,385,68],
+ ["c","x","proxy définitif prêt",null,null,550,50],
+ ["p","k","réception finie avant",null,null,135,134,"start"],
+ ["l","f","erreur FFmpeg",null,null,310,134,"start"]]);
+machine('sm-run',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","running",380,140],["d","succeeded",565,60,"ok"],["f","failed",565,220,"bad"]],[
+ ["s","p","indexer · api · brique",null,null,20,172,"start"],
+ ["p","r","1re étape prise",275,112,275,100],
+ ["r","d","dernière brique finie",470,70,478,58,"end"],
+ ["r","f","brique en échec",470,215,478,224,"end"],
+ ["f","r","POST /workflow-runs/{id}/retry",370,300,370,268]]);
+machine('sm-mjob',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["d","done",565,60,"ok"],["f","failed",565,220,"bad"]],[
+ ["s","p","brique média",null,null,20,172,"start"],
+ ["p","r","fil du transcoder",275,112,275,100],
+ ["r","p","figé > 180 s · lanceur plein",275,168,275,190],
+ ["r","d","résultat vérifié",470,70,478,58,"end"],
+ ["r","f","FFmpeg en erreur",470,215,478,224,"end"]]);
+machine('sm-src',640,250,[["s","",30,110,"s"],["o","stopped",140,110],["l","listening",340,110],["r","receiving",545,110],["e","error",340,210,"bad"]],[
+ ["s","o","",null,null,0,0],
+ ["o","l","démarrer · revision +1",240,78,240,70],
+ ["l","o","arrêter",240,142,240,155],
+ ["l","r","émetteur connecté",442,78,442,70],
+ ["r","l","flux terminé",442,142,442,155],
+ ["l","e","port pris, SDK absent…",310,160,300,180,"end"],
+ ["e","l","nouvel essai · redémarrer",370,160,380,180,"start"]]);
+machine('sm-sto',640,240,[["s","",30,120,"s"],["u","unmounted",150,120],["m","mounted",360,120,"ok"],["e","error",560,120,"bad"],["k","inconnu",360,210,"m"]],[
+ ["s","u","",null,null,0,0],
+ ["u","m","montage réussi",255,90,255,82],
+ ["m","u","déconnecter · désactivé",255,150,255,165],
+ ["m","e","partage muet · droits",460,90,460,82],
+ ["e","m","remonté (essai / 10 s)",460,150,460,165],
+ ["u","e","échec du montage",355,-10,355,30],
+ ["m","k","aucune nouvelle depuis 180 s",null,null,370,170,"start",1]]);
+document.getElementById('routes').innerHTML=R.map(([d,r])=>`<tr><td><b>${esc(d)}</b></td><td>${r.split(' · ').map(x=>`<code>${esc(x)}</code>`).join(' · ')}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>

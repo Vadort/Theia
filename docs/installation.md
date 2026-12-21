@@ -150,7 +150,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--no-monitoring` | supervision **installée** | sans Grafana, Prometheus, Alertmanager, Jaeger, exporters |
 | `--no-swagger` | Swagger **activé** | sans `/docs` ni `/openapi.json` (`API_DOCS_ENABLED=false`) |
 | `--ffmpeg-cpus N\|auto` | `auto` (mémorisé) | CPU par conteneur FFmpeg (`FFMPEG_CONTAINER_CPUS`), 0.5 à 16 par pas de 0,5. `auto` : CPU du serveur ÷ places (`--ffmpeg-max`), par pas de 0,5, entre 1 et 8 — toutes les places restent utilisables et chaque transcodage ou contrôle PAD va plus vite (6 vCPU, 4 places : 1,5). Une valeur plus grande réduit les places (avertissement) |
-| `--no-gpu` | détection **activée** | ni détection ni configuration NVIDIA ; transcodage et contrôle PAD sur CPU (`FFMPEG_NVENC=off`, `FFMPEG_OPENCL=off`) |
+| `--no-gpu` | détection **activée** | ni détection ni configuration NVIDIA ; transcodage et contrôle PAD sur CPU (`FFMPEG_NVENC=off`, `FFMPEG_OPENCL=off`, `FFMPEG_WHISPER_GPU=off` : brique Transcription indisponible) |
 | `--mxl-domain CHEMIN` | MXL **activé**, `/dev/shm/mxl` | domaine MXL de l'hôte (`MXL_DOMAIN`), ajoute `docker-compose.mxl.yml` et l'image d'ingest MXL (§ 10 bis) ; avec `--swarm` : `deploy/swarm/stack.mxl.yml` et l'image `mam-media-mxl`, domaine du nœud de l'ingest (premier `--worker` s'il y en a ; docs/deployment.md, chapitre 10) |
 | `--no-mxl` | — | sans ingest MXL (image d'ingest standard) |
 | `--with-logs` / `--with-monitoring` / `--with-swagger` / `--with-gpu` | — | réactivent un composant désactivé auparavant |
@@ -229,12 +229,16 @@ Après le démarrage, le script demande au lanceur FFmpeg un **encodage d'essai 
 job muni du GPU** (le même contrôle que pour les jobs) et affiche le résultat : « Transcodage GPU NVIDIA (NVENC)
 vérifié » ou la raison du mode CPU. Chaque job refait ce choix (`FFMPEG_NVENC=auto`). De même, une **analyse EBU R 103
 d'essai en OpenCL** (contrôle PAD des envois Send to, résultat vérifié) : « Contrôle PAD EBU R 103 sur GPU NVIDIA
-(OpenCL) vérifié » ou la raison du CPU (`FFMPEG_OPENCL=auto` ; réglable aussi dans Paramètres → Contrôle PAD).
+(OpenCL) vérifié » ou la raison du CPU (`FFMPEG_OPENCL=auto` ; réglable aussi dans Paramètres → Contrôle PAD). Enfin,
+une **transcription d'essai Whisper sur GPU (CUDA)** : « Transcription Whisper sur GPU NVIDIA (CUDA) vérifiée », ou un
+avertissement « transcription Whisper indisponible, GPU NVIDIA obligatoire » avec la raison (la brique Transcription
+échoue sans GPU détecté ; aussi avec `--no-gpu`). Avec NVENC, le décodage NVDEC et les filtres CUDA sont utilisés pour
+les sources 4:2:0, avec retour automatique au CPU.
 
 **Swarm avec workers** (`--swarm --worker`) : les conteneurs FFmpeg tournent sur les workers, pas sur le manager. Le
 contrôle ci-dessus est alors fait **sur chaque worker** par SSH (étape « GPU des workers », mêmes cas que le tableau ;
 sudo du worker : sans mot de passe, ou saisi dans une session SSH interactive, terminal requis) et le manager est
-ignoré ; essais NVENC et OpenCL par le lanceur de chaque worker en fin d'installation. Ordre de préparation d'un
+ignoré ; essais NVENC, OpenCL et Whisper (CUDA) par le lanceur de chaque worker en fin d'installation. Ordre de préparation d'un
 worker (SSH, pilote, pare-feu, adhésion) : [deployment.md](deployment.md), « Manager et workers ».
 
 Étapes affichées par le script :
@@ -252,7 +256,7 @@ worker (SSH, pilote, pare-feu, adhésion) : [deployment.md](deployment.md), « M
 6. **Démarrage** : les migrations sont appliquées par l'API. Les conteneurs de services retirés de la pile
    (ex. Kibana, Filebeat) sont supprimés (`--remove-orphans`), leurs volumes conservés. Avec les logs, le script
    vérifie que Loki est sain et que Grafana reçoit les logs de l'API.
-7. **Vérification** : `/health`, `/ready`, services en marche, `/docs`, encodage d'essai NVENC, page de première
+7. **Vérification** : `/health`, `/ready`, services en marche, `/docs`, essais GPU (NVENC, OpenCL, Whisper), page de première
    configuration. Un récapitulatif liste les accès : interface, Swagger, Grafana et ses logs (avec la commande
    `ssh -L` pour les consoles locales) et le mode de transcodage.
 

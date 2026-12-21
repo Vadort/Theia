@@ -107,7 +107,9 @@ au-delà de 3 min) ; une erreur passagère est retentée 3 fois.
 **Fichier courant** : « le dernier fichier produit par le workflow » est celui du dernier **Transcoder** terminé du
 job. Les fichiers de travail de toutes les briques (Transcoder, rewrap, timecode, conversion, incrustation, slate,
 transcription, sidecar ; stockage objet, `workflow/<job>/…`) suivent **la même rétention que les autres jobs de Theia**
-(`JOBS_RETENTION_DAYS`, 30 jours) : supprimés avec le job, sauf s'ils sont devenus l'original d'un asset. Les jobs de
+(`JOBS_RETENTION_DAYS`, 30 jours) : supprimés avec le job, sauf s'ils sont devenus l'original d'un asset. Le
+nettoyage (service workflow, toutes les 10 min) traite les travaux par lots de 200 enchaînés jusqu'à épuisement : après
+une suppression de jobs en masse, tous leurs fichiers partent au même passage. Les jobs de
 workflow terminés, leurs étapes et leurs travaux média sont purgés au même moment ; un job en cours ne l'est jamais.
 
 Créer un asset, Copie physique et Copie virtuelle proposent **Continuer le job sur le nouvel asset** : les briques
@@ -307,7 +309,8 @@ Les jobs terminés sont supprimés après `JOBS_RETENTION_DAYS` jours (purge hor
 reste. Supprimer un workflow supprime son historique (refusé tant qu'un job est en cours).
 
 API : `GET /workflows/{id}/live` (jobs par brique et passages des 20 dernières secondes),
-`GET /workflow-runs` (`state`, `steps_done`, `steps_left`, `current`).
+`GET /workflow-runs` (`state`, `steps_done`, `steps_left`, `current`), `DELETE /workflow-runs/{id}` (job en échec
+seulement, 409 sinon) et `POST /workflow-runs/delete-failed` (`{"workflow_id": …}` facultatif ; droit `workflows.manage`).
 
 ## Droits
 
