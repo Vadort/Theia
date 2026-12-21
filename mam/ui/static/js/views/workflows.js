@@ -57,6 +57,14 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       if ((p.target || 'none') !== 'folder') return `${every} · sans média`;
       return p.folder_id ? `${every} · médias de ${folderLabel(p.folder_id)}` : `${every} · dossier à choisir`;
     }
+    case 'webhook.receive': return `appel externe${p.secret ? ' signé' : ''} · ${p.per_minute || 60}/min au plus`;
+    case 'folder.watch': {
+      const src = watchStorages.find((x) => x.id === p.storage_id)?.name;
+      if (!src || !p.path) return 'stockage et dossier à choisir';
+      const dest = (p.target || 'object') === 'storage'
+        ? (copyStorages.find((x) => x.id === p.dest_storage_id)?.name || 'stockage à choisir') : (p.folder_id ? folderLabel(p.folder_id) : 'dossier à choisir');
+      return `${src} › ${p.path}${p.include_subfolders === false ? '' : ' (et sous-dossiers)'} → ${dest}${p.source === 'delete' ? ' · original supprimé' : ''}`;
+    }
     case 'asset.move': return p.folder_id ? `vers ${folderLabel(p.folder_id)}` : 'dossier à choisir';
     case 'metadata.set': {
       const label = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
@@ -195,8 +203,12 @@ export const WORKFLOW_FORMAT = 'theia-workflow';
 
 /** Workflow → document JSON portable (briques, liens, positions, noms, sorties, nouvelles tentatives). Fonction pure (testée). */
 export function workflowExport(wf, exportedAt = new Date().toISOString()) {
-  return { format: WORKFLOW_FORMAT, version: 1, exported_at: exportedAt, name: wf.name, description: wf.description || '',
-    graph: structuredClone(wf.graph) };
+  const graph = structuredClone(wf.graph);
+  // Webhook : ni clé de l'adresse ni secret de signature dans le fichier (une nouvelle adresse est créée à l'import).
+  for (const n of graph.nodes || []) {
+    if (n.brick === 'webhook.receive' && n.params) { delete n.params.key; delete n.params.secret; }
+  }
+  return { format: WORKFLOW_FORMAT, version: 1, exported_at: exportedAt, name: wf.name, description: wf.description || '', graph };
 }
 
 /** Texte importé → brouillon de workflow (désactivé, revalidé à l'enregistrement). Lève une Error lisible. Fonction pure (testée). */
@@ -737,6 +749,7 @@ export async function render({ api, state, params, main, signal }) {
       const b = bricks[n.brick];
       replace(inspector, h('h2', {}, icon(b?.icon || 'info'), ' ', b?.label || n.brick), h('p', { class: 'help' }, b?.description || ''),
         summary(n) ? h('p', {}, summary(n)) : null,
+        n.brick === 'webhook.receive' && wf?.webhook_url ? webhookBox(wf.webhook_url) : null,
         h('div', { class: 'wf-node-live wf-inspector-live', id: 'wf-inspector-live' }));
       return;
     }
@@ -746,6 +759,19 @@ export async function render({ api, state, params, main, signal }) {
         wf.last_run_at ? ` · dernier ${formatRelative(wf.last_run_at)}` : '') : null,
       h('h3', {}, 'États des jobs'),
       h('ul', { class: 'wf-legend' }, STATE_HELP.map(([k, label]) => h('li', {}, statusBadge(k), ' ', label.split(' : ')[1]))));
+  };
+
+  // Adresse du déclencheur Webhook : secrète (gestionnaires des workflows seulement), copiable, avec un exemple d'appel.
+  const webhookBox = (url) => {
+    const status = h('span', { class: 'help', role: 'status' });
+    const input = h('input', { type: 'text', readonly: true, value: url, class: 'mono', id: 'wf-webhook-url', 'aria-label': 'Adresse du webhook' });
+    return h('div', { class: 'field wf-webhook' },
+      h('label', { for: 'wf-webhook-url' }, 'Adresse à appeler (secrète)'), input,
+      h('div', {}, h('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
+        try { await navigator.clipboard.writeText(url); status.textContent = 'Adresse copiée.'; } catch { input.select(); status.textContent = 'Copiez l’adresse sélectionnée (Ctrl+C).'; }
+      } }, icon('copy'), 'Copier'), ' ', status),
+      h('p', { class: 'help' }, 'Exemple : ', h('code', {}, `curl -X POST -H 'Content-Type: application/json' -d '{"asset_code": "…"}' '${url}'`)),
+      h('p', { class: 'help' }, 'Pour changer d’adresse : Modifier, cochez « Nouvelle adresse à l’enregistrement », puis Enregistrer.'));
   };
 
   // --- Actions sur un workflow -----------------------------------------------------------------------------------
@@ -972,7 +998,7 @@ export async function render({ api, state, params, main, signal }) {
         h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, r.asset_title || r.asset_code) : h('span', { class: 'muted' }, 'sans média'),
           r.asset_code ? h('div', { class: 'muted mono' }, r.asset_code) : null,
           r.clip_in != null ? h('div', { class: 'muted' }, `subclip « ${r.subclip_title || '—'} » (${Number(r.clip_in).toFixed(1).replace('.', ',')} → ${Number(r.clip_out).toFixed(1).replace('.', ',')} s)`) : null),
-        h('td', {}, statusBadge(r.state), r.triggered_by === 'manual' ? h('div', { class: 'muted' }, 'lancement manuel') : r.triggered_by === 'schedule.interval' ? h('div', { class: 'muted' }, 'planifié') : null),
+        h('td', {}, statusBadge(r.state), r.triggered_by === 'manual' ? h('div', { class: 'muted' }, 'lancement manuel') : r.triggered_by === 'schedule.interval' ? h('div', { class: 'muted' }, 'planifié') : r.triggered_by === 'webhook.receive' ? h('div', { class: 'muted' }, 'webhook') : r.triggered_by === 'folder.watch' ? h('div', { class: 'muted' }, 'watch folder') : null),
         h('td', {}, h('strong', {}, progressLabel(r)), r.current.length ? h('div', { class: 'muted' }, `sur : ${r.current.join(', ')}`) : null),
         h('td', { class: 'wf-run-error' }, r.error || ''),
         h('td', {}, manage && r.status === 'failed' ? h('button', { type: 'button', class: 'btn btn-small',

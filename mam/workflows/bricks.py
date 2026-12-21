@@ -1520,6 +1520,8 @@ def _check_variables(nodes: list[dict], errors: dict, raw_ids: list[str]) -> Non
     defined = set(names) | {n["params"].get("name") for n in nodes
                             if n["brick"] in ("var.set", "var.regex") and n["params"].get("name")}
     called = any(n["brick"] == "workflow.call" for n in nodes)     # variables reçues de l'appelant : inconnues ici
+    # Variables d'entrée des déclencheurs : corps reçu par le Webhook, fichier pris par le Watch folder.
+    defined |= {v for n in nodes for k, v in (("webhook.receive", "webhook"), ("folder.watch", "watch")) if n["brick"] == k}
     hooks = {n.get("alias") for n in nodes if n["brick"] == "event.wait" and n["params"].get("mode") == "webhook" and n.get("alias")}
     for n in nodes:
         texts = [name for text in _strings([n["params"], n.get("routes") or []]) for name in PLACEHOLDER_RE.findall(text)]
@@ -1563,3 +1565,4 @@ import mam.workflows.delivery_bricks  # noqa: E402,F401
 import mam.workflows.notify  # noqa: E402,F401
 import mam.workflows.events  # noqa: E402,F401
 import mam.workflows.composition  # noqa: E402,F401
+import mam.workflows.triggers  # noqa: E402,F401

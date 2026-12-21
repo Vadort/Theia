@@ -998,6 +998,31 @@ class WorkflowRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class WorkflowWatchFile(Base):
+    """Fichier vu par le déclencheur « Watch folder » d'un workflow (dossier d'un stockage SMB/NFS).
+
+    pending : vu, en attente de stabilité (même taille et même date pendant `stable_seconds`) ; importing : copie en
+    cours (repris après 1 h si le service s'est arrêté) ; done : importé et workflow lancé (jamais relancé, sauf si le
+    fichier change : taille ou date) ; failed : import en échec (nouvel essai, 3 au plus, puis seulement s'il change)."""
+
+    __tablename__ = "workflow_watch_files"
+    __table_args__ = (UniqueConstraint("workflow_id", "storage_id", "path", name="uq_workflow_watch_file"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
+    storage_id: Mapped[uuid.UUID] = mapped_column()
+    path: Mapped[str] = mapped_column(String(1024))
+    size: Mapped[int] = mapped_column(BigInteger)
+    mtime: Mapped[float] = mapped_column(Float)
+    state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"))
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class WorkflowMediaJob(Base):
     """Travail média confié par une étape de workflow au service transcoder (nœud media) : transcodage, contrôle
     qualité, copie de fichier, dépôt sur un stockage SMB/NFS, purge d'un fichier sur un stockage. Le service workflow

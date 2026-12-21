@@ -205,6 +205,7 @@ l'exécution de FFmpeg à des conteneurs dédiés.
 | Proxy vidéo | **toujours H.264 / MP4**, en **SD** (≤ `PROXY_MAX_HEIGHT`, 576 lignes : 1024×576 en 16:9, `PROXY_CRF`, `PROXY_PRESET`), lisible dans le navigateur ; **NVENC** si un GPU NVIDIA est réellement utilisable, sinon libx264 (mode affiché dans le job) |
 | Format pivot | profil choisi dans Paramètres (aucun par défaut ; MXF XDCAM HD422 recommandé) ; décision critère par critère : aucun transcodage si l'original est déjà conforme |
 | Proxy en direct (ingest) | suit l'enregistrement SRT pendant qu'il grossit et produit des segments HLS H.264 envoyés dans MinIO ; à la fin, réassemblé sans réencodage et validé, il **devient le proxy définitif** (sinon calcul habituel) ; segments supprimés une fois le proxy prêt |
+| Watch folders des workflows (fil `workflow-watch`) | surveille les dossiers SMB/NFS des déclencheurs **Watch folder** (montages du nœud media), importe chaque fichier stable et lance le workflow ([workflows.md](workflows.md#watch-folder)) ; actif si `WORKFLOW_MEDIA_CONCURRENCY` > 0 |
 | Envois Send to (fils dédiés, `SEND_CONCURRENCY`) | copie vers le stockage `ply`, contrôle PAD (EBU R 103, EBU R 128), transcodage et encapsulation AS-10 (bmx) si nécessaire, contrôle du fichier final, renommage atomique, vérification à destination ; ou livraison au format pivot (« Envoyer quand même ») |
 
 **Déroulement d'un job** :

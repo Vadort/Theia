@@ -13,6 +13,8 @@ Un scan parcourt le montage et compare à PostgreSQL (clé unique stockage + che
 Tous les dossiers et sous-dossiers du partage sont parcourus (stockage en lecture seule ou en lecture/écriture),
 **sauf les dossiers créés par Theia** :
 - dossiers cachés de travail (`.theia-send-*`, fichiers témoins `.theia-access-*`, et tout dossier `.`, `#`, `@`) ;
+- dossiers surveillés par le déclencheur « Watch folder » d'un workflow : leurs fichiers sont importés par le workflow,
+  jamais indexés ici (un fichier n'est jamais pris deux fois) ;
 - dossiers de destination des ingests (SRT, MXL…) sur ce stockage : `storage_subdir` des sources et des enregistrements,
   anciens compris. L'ingest y crée lui-même ses assets (indexés en place) : le scanner n'y entre pas, et les assets
   qui s'y trouvent ne sont jamais marqués absents par un scan. Un ingest écrit à la racine du partage (sans sous-dossier)
@@ -71,9 +73,14 @@ def readable(path: str) -> str | None:
 
 
 def theia_dirs(db, storage_id) -> set[str]:
-    """Dossiers (chemins relatifs) créés par Theia sur ce stockage pour ses ingests : exclus du scan."""
+    """Dossiers (chemins relatifs) réservés par Theia sur ce stockage (ingests, watch folders des workflows) : exclus
+    du scan."""
     dirs = set(db.scalars(select(IngestSource.storage_subdir).where(IngestSource.storage_id == storage_id)))
     dirs |= set(db.scalars(select(IngestRecording.storage_subdir).where(IngestRecording.storage_id == storage_id)))
+    # Dossiers des déclencheurs « Watch folder » des workflows : leurs fichiers sont importés par le workflow, jamais
+    # indexés par le stockage (sinon chaque fichier serait pris deux fois).
+    from mam.workflows.triggers import watch_dirs
+    dirs |= watch_dirs(db, storage_id)
     return {d.strip("/") for d in dirs if d and d.strip("/")}
 
 
@@ -399,10 +406,16 @@ class Scanner:
                               .where(Storage.enabled.is_(True), Storage.state == "mounted", Storage.scan_paused.is_(False),
                                      StoragePendingFile.observed_at <= limit).limit(500)).all()
             mounted: dict = {}
+            reserved: dict = {}
             for p, folder_id, tags in rows:
                 if PLAYOUT_TAG in (tags or []):           # stockage de playout : jamais indexé
                     continue
                 sid = p.storage_id
+                if sid not in reserved:
+                    reserved[sid] = theia_dirs(db, sid)
+                if excluded(p.path, reserved[sid]):           # devenu dossier réservé (watch folder d'un workflow)
+                    db.delete(p)
+                    continue
                 if sid not in mounted:
                     mounted[sid] = is_mounted(self.settings.storage_mount_root, sid, self.require_mount)
                 if not mounted[sid]:

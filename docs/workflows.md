@@ -21,6 +21,8 @@ Sommaire : [Briques](#briques) · [Créer un workflow](#créer-un-workflow) · [
 | **Média prêt** | déclencheur | dossier surveillé, sous-dossiers inclus (oui par défaut), type de média (tous, vidéos, sons, images) | démarre quand un média déposé, enregistré (ingest) ou trouvé sur un stockage indexé est **prêt** (indexation terminée). Une exécution par version du fichier : relancer l'indexation ne relance pas le workflow ; une nouvelle version du fichier le relance |
 | **Recherche enregistrée** | déclencheur | recherche enregistrée (la sienne ou une partagée), mot-clé anti-boucle | démarre pour chaque média **prêt** qui correspond à la recherche (évaluée toutes les `WORKFLOW_SEARCH_SECONDS`, 30 s par défaut). Le mot-clé est posé sur le média au lancement : il ne correspond plus et ne repart pas en boucle. Voir [Déclencher par une recherche](#déclencher-par-une-recherche-enregistrée) |
 | **Planifié** | déclencheur | toutes les N minutes, heures ou jours (10 minutes au plus souvent, 30 jours au plus) ; exécuter **sans média** ou sur **chaque média prêt d'un dossier** (sous-dossiers, type de média) | à intervalle régulier, échéances calées sur l'horloge UTC (toutes les heures : 10 h 00, 11 h 00… ; chaque jour : minuit UTC). La première échéance suit l'enregistrement du workflow (pas de rattrapage à l'activation) ; une seule exécution par échéance, même avec plusieurs réplicas (clé `schedule:<échéance>`). Sans média : les briques qui agissent sur un média sont refusées à l'enregistrement. Dossier : 500 médias au plus par échéance, les plus anciens d'abord, lisibles par le propriétaire du workflow. Évalué par le service workflow toutes les `WORKFLOW_SEARCH_SECONDS` (30 s) |
+| **Webhook** | déclencheur | secret de signature (facultatif), appels au plus par minute (60 par défaut), nouvelle adresse | démarre quand un système extérieur appelle l'**adresse secrète** du workflow (`POST`, sans session). Voir [Déclencher par un webhook](#déclencher-par-un-webhook) |
+| **Watch folder** | déclencheur | stockage SMB ou NFS surveillé, sous-dossier, sous-dossiers inclus, extensions, stabilité (30 s), fréquence (60 s), destination (Theia ou stockage SMB/NFS en écriture), original laissé en place ou supprimé | démarre quand un fichier arrive dans le dossier : importé, indexé, puis workflow lancé sur le nouvel asset. Voir [Watch folder](#watch-folder) |
 | **Lancement manuel** | déclencheur | — | uniquement à la demande : bouton **Lancer** (média choisi par son ID court), ou clic droit sur un média → **Envoyer vers un workflow…**, ou plusieurs médias cochés sur la page Médias → **Envoyer vers un workflow…** dans la barre de sélection (un job par média ; tout workflow, quel que soit son déclencheur) |
 | **Retirer des mots-clés** | action | mots-clés (séparés par des virgules) ; case « mots-clés anti-boucle des workflows Recherche enregistrée » ; champ Oui / non à décocher (facultatif, ex. PAD) | décoche le champ choisi (« non ») et retire ces mots-clés du média (casse et accents indifférents). Avec la case : le média redevient candidat des workflows « Recherche enregistrée » à leur prochain passage s'il correspond encore à la recherche (changer d'abord une métadonnée pour éviter une boucle) |
 | **Écrire des métadonnées** | action | valeurs des champs descriptifs (Paramètres → champs de métadonnées) | remplit les champs choisis ; les autres champs ne changent pas. Valeurs validées comme sur la fiche (liste de choix, date, nombre…) |
@@ -61,6 +63,53 @@ Le mot-clé est choisi automatiquement (`wf-xxxxxx`) si on le laisse vide, et re
 suivants (le changer rendrait tous les médias déjà traités de nouveau candidats). Lettres sans accent, chiffres,
 `_ . -`. Plusieurs réplicas du moteur n'évaluent jamais un même workflow en même temps (verrou sur le workflow). Une
 recherche utilisée par un workflow ne peut pas être supprimée.
+
+### Déclencher par un webhook
+
+L'adresse s'affiche dans l'inspecteur quand on choisit le déclencheur (comptes **Gérer les workflows** seulement),
+avec un bouton **Copier** :
+
+```
+curl -X POST -H 'Content-Type: application/json' \
+     -H 'Idempotency-Key: commande-42' \
+     -d '{"asset_code": "AB12CD", "client": "ACME"}' \
+     'https://<theia>/workflow-triggers/<workflow>/webhook?sig=…'
+```
+
+- **Corps** : JSON de 64 Kio au plus. Ses champs deviennent des variables `{var.webhook.<clé>}` (un corps non JSON :
+  `{var.webhook.text}` ; un tableau : `{var.webhook.body}`).
+- **Média facultatif** : `asset_id` ou `asset_code` dans le corps, lisible par le propriétaire du workflow (sinon 404).
+  Sans média, l'appel est refusé (422) si une brique du workflow agit sur un média.
+- **Idempotency-Key** (en-tête, facultatif) : un appel rejoué avec la même clé ne relance pas (200, même exécution).
+- **Secret de signature** (facultatif) : l'appelant signe le corps, en-tête `X-Theia-Signature: sha256=<HMAC-SHA256
+  du corps en hexadécimal>`. Le secret n'est jamais renvoyé par l'API ni mis dans l'export JSON.
+- Réponses : **202** `{run_id}` ; 403 adresse ou signature invalide ; 409 workflow désactivé ; 413 corps trop gros ;
+  429 au-delà du nombre d'appels par minute. Chaque appel accepté est noté dans le journal d'audit
+  (`workflow_webhook_triggered`).
+- L'adresse (clé propre au workflow, signée avec `MAM_SECRET_KEY`) se renouvelle : **Modifier**, cocher **Nouvelle
+  adresse à l'enregistrement**, **Enregistrer** ; l'ancienne est aussitôt refusée. Un workflow importé reçoit une
+  nouvelle adresse.
+
+### Watch folder
+
+Surveille un sous-dossier d'un **stockage SMB ou NFS** (Paramètres → Stockages), indépendamment de l'indexation de ce
+stockage :
+
+- **Pas d'interférence avec l'indexation** : le dossier surveillé est retiré de l'indexation du stockage (comme les
+  dossiers d'ingest) ; un fichier n'est jamais pris à la fois par l'indexeur du stockage et par le workflow. La racine du
+  stockage ne peut pas être surveillée.
+- **Fichier stable** : pris quand sa taille et sa date n'ont pas bougé depuis N secondes (30 par défaut). Fichiers
+  cachés, liens symboliques et fichiers temporaires (`.part`, `.tmp`, `.crdownload`…) ignorés ; extensions filtrables.
+- **Destination** : dans Theia (stockage objet, dossier choisi ; droit de dépôt requis) ou **copié sur un stockage
+  SMB/NFS en écriture** (sous-dossier, nom déjà pris : renommer, échouer ou remplacer) où l'asset est créé en place.
+- **Original** : laissé en place (par défaut) ou **supprimé après l'import** (stockage surveillé en écriture seulement,
+  et seulement si le fichier n'a pas changé pendant l'import).
+- Le workflow est lancé sur le nouvel asset (les briques attendent son indexation), avec les variables
+  `{var.watch.path}`, `{var.watch.name}`, `{var.watch.size}`, `{var.watch.storage}`.
+- **Une seule fois** : chaque fichier est suivi (table `workflow_watch_files`). Il n'est repris que s'il change ;
+  un import en échec est retenté 3 fois (5 min, 10 min, 15 min).
+- Exécuté par le **service transcoder** (nœud media, qui a les montages SMB/NFS) ; plusieurs réplicas ne traitent
+  jamais un même workflow en même temps (verrou PostgreSQL). 5 fichiers au plus par passage.
 
 ### Conventions de nommage
 

@@ -1,0 +1,562 @@
+"""Déclencheurs « Webhook » et « Watch folder » des workflows.
+
+**Webhook** (`webhook.receive`) : un système extérieur appelle `POST /workflow-triggers/<workflow>/webhook?sig=…`.
+- Adresse secrète : signée par MAM_SECRET_KEY, propre au workflow et à une clé tirée au hasard (« Nouvelle adresse »
+  la change : l'ancienne ne marche plus). Signature HMAC-SHA256 du corps en plus, facultative (secret partagé,
+  en-tête `X-Theia-Signature: sha256=<hex>`).
+- Corps JSON, 64 Kio au plus : ses champs deviennent des variables (`{var.webhook.<clé>}`). Asset facultatif :
+  `asset_id` ou `asset_code` dans le corps (lisible par le propriétaire du workflow) ; sans asset, refusé (422) si le
+  workflow contient des briques qui agissent sur un média.
+- En-tête `Idempotency-Key` : un même appel rejoué ne lance qu'une exécution. Au plus `per_minute` appels par minute.
+
+**Watch folder** (`folder.watch`) : un dossier d'un stockage SMB ou NFS (déclaré dans Theia, monté par le service de
+montage) est surveillé par le service transcoder (nœud media, qui a les montages) :
+- toutes les `interval_seconds` (30 s au moins), fichiers listés (sous-dossiers compris si demandé, fichiers cachés et
+  temporaires ignorés, extensions filtrées) ; un fichier est pris quand sa taille et sa date n'ont pas changé depuis
+  `stable_seconds` (copie terminée) ;
+- puis importé : copié dans le stockage objet de Theia (asset dans le dossier choisi), ou déposé sur un stockage
+  SMB/NFS en lecture et écriture (asset indexé en place, dans le dossier de ce stockage) ; l'asset est indexé, et le
+  workflow lancé sur lui (variables `{var.watch.path}`, `name`, `size`, `storage`) ;
+- le fichier d'origine reste en place (par défaut) ou est supprimé après l'import (stockage surveillé en écriture) ;
+- un fichier déjà importé n'est jamais relancé, sauf s'il change (taille ou date) ;
+- **aucune interférence avec l'indexation du stockage** : le dossier surveillé est exclu des scans et du watch folder
+  du stockage (comme les dossiers des ingests), un fichier n'est donc jamais pris deux fois.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import os
+import secrets
+import stat as stat_mod
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from mam.auth import Principal
+from mam.models import Asset, AssetStatus, Folder, Storage, Workflow, WorkflowRun, WorkflowStep, WorkflowWatchFile
+from mam.permissions import Right, effective_rights
+from mam.workflows.bricks import TRIGGERS, Brick, BrickError, BrickInvalid, Param, _folder
+
+log = logging.getLogger("mam.workflows.triggers")
+
+WEBHOOK_MAX_BYTES = 64 * 1024
+WEBHOOK_PER_MINUTE_MAX = 600
+WATCH_MIN_INTERVAL = 30
+WATCH_MAX_FILES = 10000                 # fichiers listés au plus par passage et par workflow
+WATCH_IMPORTS_PER_PASS = 5              # imports au plus par passage et par workflow (les autres au passage suivant)
+WATCH_MAX_ATTEMPTS = 3
+WATCH_IMPORTING_STALE = timedelta(hours=1)
+WATCH_TMP_SUFFIXES = (".tmp", ".part", ".partial", ".crdownload", "~")
+WATCH_TARGETS = {"object": "Dans Theia (stockage objet)", "storage": "Sur un stockage SMB/NFS en écriture"}
+WATCH_SOURCE = {"keep": "Laissé en place", "delete": "Supprimé après l'import (stockage en écriture)"}
+CONFLICTS = {"rename": "Renommer (« nom (2) »)", "fail": "Échec (ne rien écraser)", "overwrite": "Remplacer"}
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+
+
+# --- Webhook --------------------------------------------------------------------------------------------------------
+
+def webhook_signature(workflow_id: str, key: str) -> str:
+    from mam.workflows.events import _secret
+    return hmac.new(_secret(), f"trigger:{workflow_id}:{key}".encode(), hashlib.sha256).hexdigest()
+
+
+def webhook_url(workflow: Workflow) -> str | None:
+    """Adresse du déclencheur Webhook du workflow (None : autre déclencheur, ou clé secrète absente)."""
+    from mam.config import get_settings
+    trig = workflow.trigger or {}
+    key = (trig.get("params") or {}).get("key")
+    if trig.get("brick") != "webhook.receive" or not key:
+        return None
+    try:
+        sig = webhook_signature(str(workflow.id), key)
+    except BrickError:
+        return None
+    return f"{get_settings().public_url}/workflow-triggers/{workflow.id}/webhook?sig={sig}"
+
+
+def check_webhook(workflow: Workflow, sig: str) -> bool:
+    key = ((workflow.trigger or {}).get("params") or {}).get("key")
+    if (workflow.trigger or {}).get("brick") != "webhook.receive" or not key:
+        return False
+    try:
+        return hmac.compare_digest(webhook_signature(str(workflow.id), key), sig or "")
+    except BrickError:
+        return False
+
+
+def check_body_signature(secret: str, body: bytes, header: str | None) -> bool:
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, (header or "").strip().lower())
+
+
+def _validate_webhook(db: Session, principal: Principal, params: dict) -> dict:
+    errors: dict = {}
+    key = str(params.get("key") or "")
+    if params.get("regenerate") or not (16 <= len(key) <= 64 and key.isalnum()):
+        key = secrets.token_hex(16)                       # nouvelle adresse : l'ancienne ne marche plus
+    secret = str(params.get("secret") or "").strip()
+    if secret and not 16 <= len(secret) <= 200:
+        errors["secret"] = "16 à 200 caractères (ou vide : pas de signature du corps)"
+    try:
+        per_minute = int(params.get("per_minute") if params.get("per_minute") not in (None, "") else 60)
+    except (TypeError, ValueError):
+        per_minute = 0
+    if not 1 <= per_minute <= WEBHOOK_PER_MINUTE_MAX:
+        errors["per_minute"] = f"entre 1 et {WEBHOOK_PER_MINUTE_MAX} appels par minute"
+    if errors:
+        raise BrickInvalid(errors)
+    return {"key": key, "secret": secret, "per_minute": per_minute}
+
+
+def input_vars(db: Session, run: WorkflowRun, values: dict, now: datetime | None = None) -> None:
+    """Variables d'entrée d'une exécution (déclencheur) : étape « Variable » déjà faite, lue par les briques suivantes
+    (comme les variables transmises à un sous-workflow)."""
+    now = now or utcnow()
+    db.add(WorkflowStep(run_id=run.id, position=-1, node_id="_input", from_node_id=None, brick="var.set", params={},
+                        status="succeeded", attempts=1, output={"vars": values, "message": "variables reçues"},
+                        started_at=now, finished_at=now - timedelta(microseconds=1)))
+    db.flush()
+
+
+# --- Watch folder : réglages ----------------------------------------------------------------------------------------
+
+def watch_source_storages(db: Session, principal: Principal) -> list[Storage]:
+    """Stockages SMB/NFS surveillables : activés, hors playout, et droit de lecture sur leur dossier."""
+    from mam.workflows.events import watch_storages
+    return [s for s in watch_storages(db, principal) if not s.is_playout]
+
+
+def _int(params: dict, key: str, default: int, lo: int, hi: int, errors: dict, message: str) -> int:
+    try:
+        value = int(params.get(key) if params.get(key) not in (None, "") else default)
+    except (TypeError, ValueError):
+        value = lo - 1
+    if not lo <= value <= hi:
+        errors[key] = message
+    return value
+
+
+def clean_extensions(text: str) -> list[str]:
+    return sorted({e.strip().lstrip(".").lower() for e in str(text or "").replace(",", " ").split() if e.strip().lstrip(".")})
+
+
+def _validate_watch(db: Session, principal: Principal, params: dict) -> dict:
+    from mam.storages.spec import SpecError, validate_subdir
+    from mam.workflows.media_bricks import copy_storages
+    errors: dict = {}
+    sources = {str(s.id): s for s in watch_source_storages(db, principal)}
+    sid = str(params.get("storage_id") or "")
+    if sid not in sources:
+        errors["storage_id"] = "choisissez un stockage SMB/NFS que vous pouvez lire"
+    path = ""
+    try:
+        path = validate_subdir(str(params.get("path") or "").strip().strip("/"), "path") if params.get("path") else ""
+    except SpecError as exc:
+        errors["path"] = str(exc)
+    if not path and "path" not in errors:
+        errors["path"] = ("sous-dossier du stockage requis (il est retiré de l'indexation du stockage : la racine "
+                          "n'est pas permise)")
+    exts = clean_extensions(params.get("extensions") or "")
+    if any(not e.isalnum() or len(e) > 10 for e in exts) or len(exts) > 30:
+        errors["extensions"] = "extensions séparées par des espaces ou des virgules (ex. mxf mov mp4), 30 au plus"
+    out = {"storage_id": sid, "path": path, "include_subfolders": bool(params.get("include_subfolders", True)),
+           "extensions": " ".join(exts),
+           "stable_seconds": _int(params, "stable_seconds", 30, 5, 3600, errors, "entre 5 et 3600 secondes"),
+           "interval_seconds": _int(params, "interval_seconds", 60, WATCH_MIN_INTERVAL, 86400, errors,
+                                    f"entre {WATCH_MIN_INTERVAL} secondes et 24 heures")}
+    target = params.get("target") or "object"
+    if target not in WATCH_TARGETS:
+        errors["target"] = "choix inconnu"
+        target = "object"
+    out["target"] = target
+    if target == "object":
+        try:
+            out["folder_id"] = str(_folder(db, principal, params.get("folder_id"), Right.UPLOAD).id)
+        except ValueError as exc:
+            errors["folder_id"] = str(exc)
+    else:
+        dest = str(params.get("dest_storage_id") or "")
+        if dest not in {str(s.id) for s in copy_storages(db, principal)}:
+            errors["dest_storage_id"] = "choisissez un stockage en lecture et écriture où vous avez le droit de dépôt"
+        elif dest == sid:
+            errors["dest_storage_id"] = "choisissez un autre stockage que celui surveillé"
+        subdir = None
+        try:
+            subdir = validate_subdir(str(params.get("dest_subdir") or "").strip().strip("/"), "dest_subdir") \
+                if params.get("dest_subdir") else None
+        except SpecError as exc:
+            errors["dest_subdir"] = str(exc)
+        conflict = params.get("conflict") or "rename"
+        if conflict not in CONFLICTS:
+            errors["conflict"] = "choix inconnu"
+        out.update(dest_storage_id=dest, dest_subdir=subdir, conflict=conflict)
+    source = params.get("source") or "keep"
+    if source not in WATCH_SOURCE:
+        errors["source"] = "choix inconnu"
+    elif source == "delete" and sid in sources and sources[sid].read_only:
+        errors["source"] = "le stockage surveillé est en lecture seule : le fichier ne peut pas être supprimé"
+    out["source"] = source
+    if errors:
+        raise BrickInvalid(errors)
+    return out
+
+
+def watch_dirs(db: Session, storage_id) -> set[str]:
+    """Dossiers surveillés par des workflows sur ce stockage (actifs ou non) : exclus de l'indexation du stockage."""
+    out = set()
+    for trig in db.scalars(select(Workflow.trigger)):
+        trig = trig or {}
+        p = trig.get("params") or {}
+        if trig.get("brick") == "folder.watch" and str(p.get("storage_id") or "") == str(storage_id) and p.get("path"):
+            out.add(str(p["path"]).strip("/"))
+    return {d for d in out if d}
+
+
+# --- Watch folder : surveillance et import (service transcoder) -----------------------------------------------------
+
+def _wanted(name: str, exts: set[str]) -> bool:
+    if name.startswith((".", "#", "@", "~$")) or name.lower().endswith(WATCH_TMP_SUFFIXES):
+        return False
+    return not exts or os.path.splitext(name)[1].lstrip(".").lower() in exts
+
+
+def list_files(base: str, path: str, recursive: bool, exts: set[str], limit: int = WATCH_MAX_FILES) -> dict[str, tuple[int, float]]:
+    """{chemin relatif au stockage : (taille, date)} des fichiers ordinaires du dossier surveillé (liens symboliques,
+    fichiers cachés et temporaires ignorés)."""
+    root = os.path.join(base, path)
+    out: dict[str, tuple[int, float]] = {}
+    stack = [root]
+    while stack and len(out) < limit:
+        current = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith((".", "#", "@")):
+                continue
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if recursive:
+                        stack.append(entry.path)
+                    continue
+                if not entry.is_file(follow_symlinks=False) or not _wanted(entry.name, exts):
+                    continue
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            out[os.path.relpath(entry.path, base)] = (st.st_size, st.st_mtime)
+            if len(out) >= limit:
+                break
+    return out
+
+
+class WatchFolders:
+    """Surveillance des dossiers des déclencheurs « Watch folder » (fil du service transcoder). `runner` : le
+    MediaRunner du service (session, stockage objet avec lecture des montages, racine des montages, dépôt)."""
+
+    def __init__(self, runner, clock=utcnow):
+        self.runner = runner
+        self.session = runner.session
+        self.clock = clock
+        self._last: dict[str, datetime] = {}
+
+    # Un seul service à la fois par workflow (plusieurs transcoders sur plusieurs nœuds) : verrou consultatif PostgreSQL
+    # pris pour le passage, relâché à la fin ; ailleurs (tests SQLite), pas de verrou.
+    def _lock(self, db: Session, wf_id: uuid.UUID) -> bool:
+        if db.bind.dialect.name != "postgresql":
+            return True
+        from sqlalchemy import text
+        key = int.from_bytes(hashlib.sha256(f"theia-watch:{wf_id}".encode()).digest()[:8], "big", signed=True)
+        return bool(db.execute(text("select pg_try_advisory_xact_lock(:k)"), {"k": key}).scalar())
+
+    def poll(self) -> int:
+        """Un passage sur tous les workflows actifs « Watch folder » dont l'intervalle est écoulé. Renvoie le nombre
+        d'exécutions lancées."""
+        with self.session() as db:
+            wfs = [(w.id, (w.trigger or {}).get("params") or {}) for w in db.scalars(select(Workflow).where(Workflow.enabled.is_(True)))
+                   if (w.trigger or {}).get("brick") == "folder.watch"]
+        started = 0
+        now = self.clock()
+        for wf_id, params in wfs:
+            last = self._last.get(str(wf_id))
+            if last and (now - last).total_seconds() < int(params.get("interval_seconds") or 60):
+                continue
+            self._last[str(wf_id)] = now
+            try:
+                started += self.poll_workflow(wf_id)
+            except Exception:
+                log.exception("watch folder : surveillance impossible (nouvel essai au prochain passage)",
+                              extra={"event": "workflow_watch_error", "workflow_id": str(wf_id)})
+        return started
+
+    def poll_workflow(self, wf_id: uuid.UUID) -> int:
+        from mam.storages.files import is_mounted, mount_dir
+        now = self.clock()
+        with self.session() as db:
+            if not self._lock(db, wf_id):
+                return 0                                   # un autre service traite ce workflow
+            wf = db.get(Workflow, wf_id)
+            if wf is None or not wf.enabled or (wf.trigger or {}).get("brick") != "folder.watch":
+                return 0
+            p = (wf.trigger or {}).get("params") or {}
+            sid = uuid.UUID(p["storage_id"])
+            storage = db.get(Storage, sid)
+            if storage is None or not storage.enabled:
+                return 0
+            if not is_mounted(self.runner.mount_root, sid, self.runner.require_mount):
+                return 0                                   # non monté ici : rien n'est conclu (pas de « disparu »)
+            base = os.path.realpath(mount_dir(self.runner.mount_root, sid))
+            found = list_files(base, p["path"], bool(p.get("include_subfolders", True)),
+                               set(clean_extensions(p.get("extensions") or "")))
+            stable = timedelta(seconds=int(p.get("stable_seconds") or 30))
+            rows = {r.path: r for r in db.scalars(select(WorkflowWatchFile).where(WorkflowWatchFile.workflow_id == wf_id))}
+            ready: list[uuid.UUID] = []
+            for rel, (size, mtime) in found.items():
+                row = rows.pop(rel, None)
+                if row is not None and row.storage_id != sid:
+                    db.delete(row)
+                    row = None
+                if row is None:
+                    db.add(WorkflowWatchFile(id=uuid.uuid4(), workflow_id=wf_id, storage_id=sid, path=rel, size=size,
+                                             mtime=mtime, state="pending", changed_at=now, updated_at=now))
+                    continue
+                if row.size != size or row.mtime != mtime:
+                    if row.state != "importing":            # fichier modifié : nouvelle attente de stabilité, puis import
+                        row.size, row.mtime, row.state, row.attempts, row.error = size, mtime, "pending", 0, None
+                        row.changed_at = row.updated_at = now
+                    continue
+                if row.state == "importing" and now - _aware(row.updated_at) > WATCH_IMPORTING_STALE:
+                    row.state = "pending"                   # service arrêté pendant la copie : repris
+                if row.state == "failed" and row.attempts < WATCH_MAX_ATTEMPTS \
+                        and now - _aware(row.updated_at) > timedelta(minutes=5 * row.attempts):
+                    row.state = "pending"
+                if row.state == "pending" and now - _aware(row.changed_at) >= stable and len(ready) < WATCH_IMPORTS_PER_PASS:
+                    row.state, row.updated_at = "importing", now
+                    ready.append(row.id)
+            for row in rows.values():                      # plus dans le dossier (ou dossier changé)
+                if row.state in ("pending", "failed") or row.storage_id != sid or not _under(row.path, p["path"]):
+                    db.delete(row)
+            db.commit()
+        started = 0
+        for rid in ready:
+            started += self.import_file(wf_id, rid)
+        return started
+
+    def import_file(self, wf_id: uuid.UUID, row_id: uuid.UUID) -> int:
+        from mam.storages.files import external_key, resolve
+        from mam.workflows.engine import _owner, create_run
+        with self.session() as db:
+            row = db.get(WorkflowWatchFile, row_id)
+            wf = db.get(Workflow, wf_id)
+            if row is None or wf is None or row.state != "importing":
+                return 0
+            p = (wf.trigger or {}).get("params") or {}
+            rel, size, mtime, sid = row.path, row.size, row.mtime, row.storage_id
+        name = os.path.basename(rel)
+        try:
+            src = resolve(self.runner.mount_root, sid, rel, self.runner.require_mount)
+            st = os.stat(src)
+            if not stat_mod.S_ISREG(st.st_mode) or st.st_size != size or st.st_mtime != mtime:
+                return self._mark(row_id, "pending", None)   # modifié depuis : nouvelle attente de stabilité
+            with self.session() as db:
+                owner = _owner(db, db.get(Workflow, wf_id))
+                source = db.get(Storage, sid)
+                if source is None or source not in watch_source_storages(db, owner):
+                    raise BrickError("le propriétaire du workflow ne peut plus lire le stockage surveillé")
+                source_name = source.name
+            new_id = uuid.uuid4()
+            key = external_key(sid, rel)
+            if p.get("target") == "storage":
+                deposited = self._deposit(wf_id, p, key, size, name)
+            else:
+                deposited = None
+                self._to_object(f"originals/{new_id}", key, name)
+            with self.session() as db:
+                wf = db.get(Workflow, wf_id)
+                owner = _owner(db, wf)
+                asset = self._create_asset(db, owner, p, new_id, name, size, deposited)
+                run = create_run(db, wf, asset, f"watch:{row_id}:{int(mtime)}:{size}", "folder.watch")
+                input_vars(db, run, {"watch": {"path": rel, "name": name, "size": size, "storage": source_name}})
+                row = db.get(WorkflowWatchFile, row_id)
+                row.state, row.error, row.asset_id, row.run_id, row.updated_at = "done", None, asset.id, run.id, self.clock()
+                asset_id, needs_index = str(asset.id), asset.status is AssetStatus.PENDING
+                db.commit()
+            if needs_index:
+                self._enqueue_index(asset_id)
+            if p.get("source") == "delete":
+                self._delete_source(sid, rel, size, mtime)
+            log.info("watch folder : %s importé, workflow lancé", name,
+                     extra={"event": "workflow_watch_imported", "workflow_id": str(wf_id), "asset_id": asset_id, "path": rel})
+            return 1
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, BrickError) else f"{type(exc).__name__}: {exc}"
+            log.warning("watch folder : import de %s en échec : %s", name, message[:300],
+                        extra={"event": "workflow_watch_import_failed", "workflow_id": str(wf_id), "path": rel,
+                               "action": "vérifier le stockage, les droits du propriétaire du workflow et l'espace libre"})
+            return self._mark(row_id, "failed", message[:1000])
+
+    def _mark(self, row_id, state: str, error: str | None) -> int:
+        with self.session() as db:
+            row = db.get(WorkflowWatchFile, row_id)
+            if row is not None:
+                row.state, row.error, row.updated_at = state, error, self.clock()
+                if state == "failed":
+                    row.attempts += 1
+                db.commit()
+        return 0
+
+    def _to_object(self, dst: str, key: str, name: str) -> None:
+        from mam.mediatypes import mime_for
+        from mam.workflows.media import _Reader
+        obj = self.runner.storage.open(key)
+        try:
+            self.runner.storage.put(dst, _Reader(obj.chunks), mime_for(name))
+        finally:
+            obj.close()
+
+    def _deposit(self, wf_id, p: dict, key: str, size: int, name: str) -> dict:
+        from mam.workflows.engine import _owner
+        from mam.workflows.media_bricks import copy_storages
+        with self.session() as db:
+            owner = _owner(db, db.get(Workflow, wf_id))
+            if p.get("dest_storage_id") not in {str(s.id) for s in copy_storages(db, owner)}:
+                raise BrickError("le propriétaire du workflow ne peut plus déposer sur le stockage de destination")
+        from mam.workflows.media_bricks import safe_name
+        ext = os.path.splitext(name)[1].lstrip(".").lower() or None
+        return self.runner._deposit_one(uuid.uuid4(), {
+            "source_key": key, "size": size, "storage_id": p["dest_storage_id"], "subdir": p.get("dest_subdir") or None,
+            "filename": safe_name(os.path.splitext(name)[0], ext), "conflict": p.get("conflict") or "rename"})
+
+    def _create_asset(self, db: Session, owner: Principal, p: dict, new_id: uuid.UUID, name: str, size: int,
+                      deposited: dict | None) -> Asset:
+        from mam.mediatypes import mime_for
+        from mam.storages.files import external_key
+        from mam.storages.scanner import title_for
+        if deposited is None:
+            folder = db.get(Folder, uuid.UUID(p["folder_id"]))
+            if folder is None or Right.UPLOAD not in effective_rights(db, owner, folder):
+                raise BrickError("le propriétaire du workflow n'a plus le droit de dépôt sur le dossier de destination")
+            asset = Asset(id=new_id, title=title_for(name), filename=name[:255], mime_type=mime_for(name), size_bytes=size,
+                          storage_key=f"originals/{new_id}", folder_id=folder.id, status=AssetStatus.PENDING)
+            db.add(asset)
+            db.flush()
+            return asset
+        dest = db.get(Storage, uuid.UUID(p["dest_storage_id"]))
+        rel = deposited["path"]
+        asset = Asset(id=new_id, title=title_for(os.path.basename(rel)), filename=os.path.basename(rel)[:255],
+                      mime_type=mime_for(rel), size_bytes=int(deposited.get("size") or size),
+                      storage_key=external_key(dest.id, rel), folder_id=dest.folder_id, storage_id=dest.id,
+                      location_path=rel, location_mtime=deposited.get("mtime"), status=AssetStatus.PENDING)
+        try:
+            with db.begin_nested():
+                db.add(asset)
+        except IntegrityError:                            # déjà trouvé par le scan du stockage de destination : repris
+            asset = db.scalar(select(Asset).where(Asset.storage_id == dest.id, Asset.location_path == rel))
+        db.flush()
+        return asset
+
+    def _enqueue_index(self, asset_id: str) -> None:
+        try:
+            from mam.queue import get_queue
+            get_queue().enqueue("index", "index", asset_id)
+        except Exception:                                 # asset « pending » : le rattrapage le remettra en file
+            log.warning("watch folder : indexation non mise en file, reprise par le rattrapage",
+                        extra={"event": "workflow_enqueue_failed", "asset_id": asset_id})
+
+    def _delete_source(self, sid: uuid.UUID, rel: str, size: int, mtime: float) -> None:
+        from mam.storages.files import resolve
+        with self.session() as db:
+            storage = db.get(Storage, sid)
+            if storage is None or storage.read_only:
+                log.warning("watch folder : fichier d'origine gardé (stockage passé en lecture seule)",
+                            extra={"event": "workflow_watch_source_kept", "path": rel})
+                return
+        try:
+            path = resolve(self.runner.mount_root, sid, rel, self.runner.require_mount)
+            st = os.stat(path)
+            if st.st_size != size or st.st_mtime != mtime:
+                log.warning("watch folder : fichier d'origine modifié depuis l'import, gardé",
+                            extra={"event": "workflow_watch_source_kept", "path": rel})
+                return
+            os.remove(path)
+            log.info("watch folder : fichier d'origine supprimé après l'import",
+                     extra={"event": "workflow_watch_source_deleted", "path": rel})
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.warning("watch folder : fichier d'origine non supprimé (%s)", exc.strerror or type(exc).__name__,
+                        extra={"event": "workflow_watch_source_kept", "path": rel,
+                               "action": "vérifier les droits d'écriture sur le stockage surveillé"})
+
+    def run_forever(self, stop, tick: float = 10.0) -> None:
+        while not stop.is_set():
+            try:
+                self.poll()
+            except Exception:
+                log.exception("watch folder : erreur (nouvel essai)", extra={"event": "workflow_watch_error"})
+            stop.wait(tick)
+
+
+def _under(rel: str, path: str) -> bool:
+    path = path.strip("/")
+    return rel == path or rel.startswith(path + "/")
+
+
+def purge_watch_files(db: Session, workflow_id) -> None:
+    db.execute(delete(WorkflowWatchFile).where(WorkflowWatchFile.workflow_id == workflow_id))
+
+
+# --- Catalogue ------------------------------------------------------------------------------------------------------
+
+TRIGGERS["webhook.receive"] = (
+    Brick("webhook.receive", "trigger", "Webhook",
+          "Quand un système extérieur appelle l'adresse secrète du workflow (POST, JSON de 64 Kio au plus). Ses champs "
+          "deviennent des variables : {var.webhook.<clé>}. Média facultatif : « asset_id » ou « asset_code » dans le "
+          "corps (sinon refusé si une brique agit sur un média). En-tête Idempotency-Key : un appel rejoué ne relance pas.",
+          "link", "Déclencheurs",
+          (Param("secret", "text", "Secret de signature (facultatif)",
+                 help="Si renseigné : en-tête X-Theia-Signature: sha256=<HMAC-SHA256 du corps> obligatoire."),
+           Param("per_minute", "number", "Appels au plus par minute", default=60, min=1, max=WEBHOOK_PER_MINUTE_MAX),
+           Param("regenerate", "bool", "Nouvelle adresse à l'enregistrement",
+                 help="L'adresse actuelle cesse de marcher.")),
+          needs_asset=False),
+    _validate_webhook)
+
+TRIGGERS["folder.watch"] = (
+    Brick("folder.watch", "trigger", "Watch folder",
+          "Quand un fichier arrive dans un dossier d'un stockage SMB ou NFS (copie terminée : taille stable) : il est "
+          "importé (dans Theia, ou sur un stockage en écriture), indexé, et le workflow est lancé sur le nouvel asset. "
+          "Ce dossier est retiré de l'indexation du stockage (jamais pris deux fois). Un fichier déjà importé n'est "
+          "relancé que s'il change. Variables : {var.watch.path}, {var.watch.name}, {var.watch.size}, {var.watch.storage}.",
+          "folder", "Déclencheurs",
+          (Param("storage_id", "watch_storage", "Stockage surveillé (SMB/NFS)", required=True),
+           Param("path", "text", "Dossier surveillé (dans le stockage)", required=True, help="Ex. entrees/promo"),
+           Param("include_subfolders", "bool", "Inclure les sous-dossiers", default=True),
+           Param("extensions", "text", "Extensions (vide : toutes)", help="Ex. mxf mov mp4"),
+           Param("stable_seconds", "number", "Taille stable depuis (secondes)", default=30, min=5, max=3600,
+                 help="Évite de prendre un fichier encore en cours de copie."),
+           Param("interval_seconds", "number", "Vérifier toutes les (secondes)", default=60, min=WATCH_MIN_INTERVAL, max=86400),
+           Param("target", "choice", "Importer", default="object", choices=WATCH_TARGETS),
+           Param("folder_id", "folder", "Dossier Theia", when=("target", ("object",))),
+           Param("dest_storage_id", "copy_storage", "Stockage de destination", when=("target", ("storage",)),
+                 help="L'asset est indexé en place, dans le dossier de ce stockage."),
+           Param("dest_subdir", "text", "Sous-dossier de destination", when=("target", ("storage",))),
+           Param("conflict", "choice", "Si le fichier existe", default="rename", choices=CONFLICTS,
+                 when=("target", ("storage",))),
+           Param("source", "choice", "Fichier d'origine", default="keep", choices=WATCH_SOURCE))),
+    _validate_watch)

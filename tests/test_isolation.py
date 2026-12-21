@@ -17,7 +17,9 @@ PUBLIC_ROUTES = {("GET", "/health"), ("GET", "/ready"), ("POST", "/auth/login"),
                  # configuration initiale : publique par nature, fermée (409) dès qu'un admin existe (test_account_setup.py)
                  ("GET", "/setup/status"), ("POST", "/setup"),
                  # adresse de rappel d'un workflow : signature HMAC propre à l'exécution et à la brique (403 sans elle)
-                 ("POST", "/workflow-hooks/{run_id}/{node_id}")}
+                 ("POST", "/workflow-hooks/{run_id}/{node_id}"),
+                 # déclencheur Webhook d'un workflow : adresse signée propre au workflow (403 sans elle)
+                 ("POST", "/workflow-triggers/{workflow_id}/webhook")}
 
 
 def test_every_route_requires_authentication(ctx):

@@ -75,6 +75,8 @@ class WorkflowOut(BaseModel):
     last_run_at: datetime | None
     created_at: datetime | None
     updated_at: datetime | None
+    webhook_url: str | None = Field(None, description="déclencheur Webhook : adresse secrète à appeler (gestionnaires "
+                                                       "des workflows seulement)")
 
 
 class StepOut(BaseModel):
@@ -192,17 +194,49 @@ def _get(db: Session, workflow_id: uuid.UUID) -> Workflow:
     return wf
 
 
-def _out(db: Session, wf: Workflow) -> WorkflowOut:
+SECRET_MASK = "••••••••"
+
+
+def _masked(params: dict | None, brick: str | None) -> dict:
+    """Paramètres d'un déclencheur Webhook : secret de signature jamais renvoyé (masqué s'il est renseigné)."""
+    params = dict(params or {})
+    if brick == "webhook.receive" and params.get("secret"):
+        params["secret"] = SECRET_MASK
+    return params
+
+
+def _masked_graph(graph: dict) -> dict:
+    nodes = [{**n, "params": _masked(n.get("params"), n.get("brick"))} for n in (graph or {}).get("nodes") or []]
+    return {**(graph or {}), "nodes": nodes}
+
+
+def _unmask(graph: GraphIn, wf: Workflow | None) -> None:
+    """Secret masqué renvoyé tel quel par l'éditeur : le secret enregistré est gardé (vide pour un nouveau workflow)."""
+    old = ((wf.trigger or {}).get("params") or {}).get("secret", "") if wf is not None \
+        and (wf.trigger or {}).get("brick") == "webhook.receive" else ""
+    for n in graph.nodes:
+        if n.get("brick") == "webhook.receive" and (n.get("params") or {}).get("secret") == SECRET_MASK:
+            n["params"]["secret"] = old
+
+
+def _out(db: Session, wf: Workflow, manage: bool = False) -> WorkflowOut:
     counts = {s: 0 for s in RUN_STATUSES}
     for st, n in db.execute(select(WorkflowRun.status, func.count()).where(WorkflowRun.workflow_id == wf.id)
                             .group_by(WorkflowRun.status)).all():
         counts[st] = n
     owner = db.get(User, wf.owner_id) if wf.owner_id else None
     last = db.scalar(select(func.max(WorkflowRun.created_at)).where(WorkflowRun.workflow_id == wf.id))
-    return WorkflowOut(id=wf.id, name=wf.name, description=wf.description, enabled=wf.enabled, graph=wf.graph,
-                       trigger=wf.trigger, version=wf.version, owner=(owner.username or owner.email) if owner else None,
+    from mam.workflows.triggers import webhook_url
+    trigger = {**(wf.trigger or {}), "params": _masked((wf.trigger or {}).get("params"), (wf.trigger or {}).get("brick"))}
+    return WorkflowOut(id=wf.id, name=wf.name, description=wf.description, enabled=wf.enabled, graph=_masked_graph(wf.graph),
+                       trigger=trigger, version=wf.version, owner=(owner.username or owner.email) if owner else None,
                        runs=counts, active_jobs=counts["pending"] + counts["running"], last_run_at=last,
-                       created_at=wf.created_at, updated_at=wf.updated_at)
+                       created_at=wf.created_at, updated_at=wf.updated_at, webhook_url=webhook_url(wf) if manage else None)
+
+
+def _manager(db: Session, principal: Principal) -> bool:
+    from mam.api.deps import has_capability
+    return has_capability(db, principal, "workflows.manage")
 
 
 def _label(key: str) -> str:
@@ -435,7 +469,8 @@ def workflow_stats(db: Annotated[Session, Depends(get_db)], principal: Annotated
 @router.get("/workflows", response_model=list[WorkflowOut])
 def list_workflows(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)]) -> list[WorkflowOut]:
     """Workflows, par nom : graphe de briques, propriétaire, exécutions par état."""
-    return [_out(db, wf) for wf in db.scalars(select(Workflow).order_by(func.lower(Workflow.name)))]
+    manage = _manager(db, principal)
+    return [_out(db, wf, manage) for wf in db.scalars(select(Workflow).order_by(func.lower(Workflow.name)))]
 
 
 @router.post("/workflows", response_model=WorkflowOut, status_code=status.HTTP_201_CREATED,
@@ -443,6 +478,7 @@ def list_workflows(db: Annotated[Session, Depends(get_db)], principal: Annotated
 def create_workflow(body: WorkflowIn, db: Annotated[Session, Depends(get_db)],
                     principal: Annotated[Principal, Depends(MANAGE)]) -> WorkflowOut:
     """Crée un workflow : briques et liens validés avec vos droits ; vous en devenez le propriétaire."""
+    _unmask(body.graph, None)
     graph = _validated(db, principal, body.graph)
     trig = bricks.trigger_node(graph)
     wf = Workflow(name=" ".join(body.name.split()), description=(body.description or "").strip() or None, enabled=body.enabled,
@@ -455,14 +491,14 @@ def create_workflow(body: WorkflowIn, db: Annotated[Session, Depends(get_db)],
         raise HTTPException(status.HTTP_409_CONFLICT, "un workflow porte déjà ce nom") from None
     db.refresh(wf)
     audit_event(db, "workflow_created", target_type="workflow", target_id=str(wf.id), workflow_name=wf.name, **_actor(principal))
-    return _out(db, wf)
+    return _out(db, wf, True)
 
 
 @router.get("/workflows/{workflow_id}", response_model=WorkflowOut)
 def get_workflow(workflow_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                  principal: Annotated[Principal, Depends(VIEW)]) -> WorkflowOut:
     """Un workflow."""
-    return _out(db, _get(db, workflow_id))
+    return _out(db, _get(db, workflow_id), _manager(db, principal))
 
 
 @router.patch("/workflows/{workflow_id}", response_model=WorkflowOut,
@@ -473,6 +509,7 @@ def update_workflow(workflow_id: uuid.UUID, body: WorkflowPatch, db: Annotated[S
     exécutions en cours gardent leur version. Activer ou désactiver ne change pas le propriétaire."""
     wf = _get(db, workflow_id)
     if body.graph is not None:
+        _unmask(body.graph, wf)
         graph = _validated(db, principal, body.graph, wf.id)
         trig = bricks.trigger_node(graph)
         positions_only = _strip_positions(graph) == _strip_positions(wf.graph)
@@ -494,7 +531,7 @@ def update_workflow(workflow_id: uuid.UUID, body: WorkflowPatch, db: Annotated[S
     db.refresh(wf)
     audit_event(db, "workflow_updated", target_type="workflow", target_id=str(wf.id), workflow_name=wf.name, enabled=wf.enabled,
                 version=wf.version, **_actor(principal))
-    return _out(db, wf)
+    return _out(db, wf, True)
 
 
 def _strip_positions(graph: dict) -> dict:
@@ -737,6 +774,91 @@ async def workflow_hook(run_id: uuid.UUID, node_id: str, request: Request, db: A
     audit_event(db, "workflow_hook_received", target_type="workflow", target_id=str(run.workflow_id), run_id=str(run.id),
                 node_id=node_id, size=len(body), ip=request.client.host if request.client else None)
     return HookOut(received=True, message="appel reçu : le job reprend")
+
+
+class TriggerOut(BaseModel):
+    run_id: uuid.UUID
+    duplicate: bool = Field(description="appel déjà reçu (même Idempotency-Key) : exécution existante, rien de relancé")
+    message: str
+
+
+@router.post("/workflow-triggers/{workflow_id}/webhook", response_model=TriggerOut, status_code=status.HTTP_202_ACCEPTED,
+             tags=["workflows"],
+             responses={200: {"description": "appel déjà reçu (Idempotency-Key)"}, 403: {"description": "adresse ou signature invalide"},
+                        404: {"description": "workflow ou média introuvable"}, 409: {"description": "workflow désactivé"},
+                        413: {"description": "corps trop gros (64 Kio au plus)"}, 422: {"description": "média requis"},
+                        429: {"description": "trop d'appels par minute"}})
+async def workflow_trigger_webhook(workflow_id: uuid.UUID, request: Request, response: Response,
+                                   db: Annotated[Session, Depends(get_db)],
+                                   sig: Annotated[str, Query(max_length=64)] = "") -> TriggerOut:
+    """Déclencheur « Webhook » : lance le workflow. Sans session : l'adresse signée (propre au workflow) fait foi, et
+    la signature HMAC-SHA256 du corps (en-tête X-Theia-Signature: sha256=<hex>) si un secret est réglé. Corps JSON :
+    variables {var.webhook.<clé>} ; « asset_id » ou « asset_code » : média sur lequel lancer le workflow."""
+    from mam.workflows.engine import _owner
+    from mam.workflows.triggers import WEBHOOK_MAX_BYTES, check_body_signature, check_webhook, input_vars
+    wf = db.get(Workflow, workflow_id)
+    if wf is None or not check_webhook(wf, sig):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "adresse invalide")
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > WEBHOOK_MAX_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "corps trop gros (64 Kio au plus)")
+    body = await request.body()
+    if len(body) > WEBHOOK_MAX_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "corps trop gros (64 Kio au plus)")
+    params = (wf.trigger or {}).get("params") or {}
+    if params.get("secret") and not check_body_signature(params["secret"], body, request.headers.get("x-theia-signature")):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "signature du corps invalide (en-tête X-Theia-Signature)")
+    if not wf.enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT, "workflow désactivé")
+    try:
+        payload = json.loads(body) if body.strip() else {}
+    except ValueError:
+        payload = {"text": body.decode("utf-8", errors="replace")}
+    values = payload if isinstance(payload, dict) else {"body": payload}
+    idem = (request.headers.get("idempotency-key") or "").strip()[:100]
+    key = f"webhook:{idem}" if idem else f"webhook:{uuid.uuid4()}"
+    if idem:
+        existing = db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger_key == key))
+        if existing is not None:
+            response.status_code = status.HTTP_200_OK
+            return TriggerOut(run_id=existing, duplicate=True, message="appel déjà reçu : rien de relancé")
+    since = datetime.now(timezone.utc) - timedelta(minutes=1)
+    recent = db.scalar(select(func.count()).select_from(WorkflowRun).where(
+        WorkflowRun.workflow_id == wf.id, WorkflowRun.triggered_by == "webhook.receive", WorkflowRun.created_at >= since))
+    if recent >= int(params.get("per_minute") or 60):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"au plus {params.get('per_minute') or 60} appels par minute")
+    try:
+        owner = _owner(db, wf)
+    except bricks.BrickError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    asset = None
+    ref_id, ref_code = values.get("asset_id"), values.get("asset_code")
+    if ref_id or ref_code:
+        try:
+            asset = db.get(Asset, uuid.UUID(str(ref_id))) if ref_id else \
+                db.scalar(select(Asset).where(Asset.code == str(ref_code).strip().upper()))
+        except ValueError:
+            asset = None
+        rights = effective_rights(db, owner, asset.folder) if asset and asset.folder else frozenset()
+        if asset is None or (Right.READ not in rights and not owner.user.is_admin):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "média introuvable (ou illisible par le propriétaire du workflow)")
+    elif any((bricks.brick_of(n["brick"]) or bricks.ACTIONS["log"][0]).needs_asset
+             for n in wf.graph.get("nodes", []) if n["brick"] in bricks.ACTIONS):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "ce workflow agit sur un média : donnez « asset_id » ou « asset_code » dans le corps")
+    try:
+        run = create_run(db, wf, asset, key, "webhook.receive")
+        input_vars(db, run, {"webhook": values})
+        db.commit()
+    except IntegrityError:                            # même Idempotency-Key reçue au même instant
+        db.rollback()
+        existing = db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger_key == key))
+        response.status_code = status.HTTP_200_OK
+        return TriggerOut(run_id=existing, duplicate=True, message="appel déjà reçu : rien de relancé")
+    audit_event(db, "workflow_webhook_triggered", target_type="workflow", target_id=str(wf.id), run_id=str(run.id),
+                asset_id=str(asset.id) if asset else None, size=len(body),
+                ip=request.client.host if request.client else None)
+    return TriggerOut(run_id=run.id, duplicate=False, message="workflow lancé")
 
 
 @router.post("/workflow-runs/{run_id}/retry", response_model=RunOut, responses={409: {"description": "exécution non en échec"}})
