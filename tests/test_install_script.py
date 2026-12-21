@@ -1233,7 +1233,7 @@ def test_settings_listing(repo):
 def test_settings_asked_at_launch(repo, tmp_path):
     root = repo[0]
     keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", "20"), ("API_WORKERS —", "4"), ("API_MEMORY —", ""),
-            ("FFMPEG_MAX_CONTAINERS —", "13"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", ""), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
+            ("FFMPEG_MAX_CONTAINERS —", "13"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("FFMPEG_MAX_GPU_CONTAINERS —", "9"), ("FFMPEG_MAX_GPU_CONTAINERS —", "2"), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", ""), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
             ("AUDIT_RETENTION_DAYS —", ""), ("JOBS_RETENTION_DAYS —", "60"), ("PROMETHEUS_RETENTION —", "4w"),
             ("PROXY_MAX_HEIGHT —", ""), ("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
             ("Confirmer", PW)]
@@ -1245,6 +1245,7 @@ def test_settings_asked_at_launch(repo, tmp_path):
     assert (env["AUDIT_RETENTION_DAYS"], env["PROXY_MAX_HEIGHT"]) == ("90", "576")      # Entrée : valeur inchangée
     # Capacité : comme --api-workers 4 --ffmpeg-max 6 ; mémoire de l'API laissée en auto → 4 × 512 Mo.
     assert (env["API_WORKERS"], env["API_MEMORY"], env["FFMPEG_MAX_CONTAINERS"]) == ("4", "2048m", "6")
+    assert env["FFMPEG_MAX_GPU_CONTAINERS"] == "2"                                    # places GPU : réponse retenue
     assert "ATTENTION" in r.stdout and "aucun .env" in r.stdout
 
 
@@ -1266,7 +1267,7 @@ def test_components_and_network_asked_at_launch(repo, tmp_path):
 
 
 def test_capacity_option_not_asked_again(repo, tmp_path):
-    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
+    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_GPU_CONTAINERS —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
            [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
@@ -1274,6 +1275,21 @@ def test_capacity_option_not_asked_again(repo, tmp_path):
     assert r.returncode == 0, r.stdout
     assert "3 (option)" in r.stdout and "FFMPEG_MAX_CONTAINERS —" not in r.stdout
     assert env_of(repo[0])["FFMPEG_MAX_CONTAINERS"] == "3"
+
+
+def test_gpu_places_option_and_auto(repo, tmp_path):
+    """Places GPU : auto → 4 avec le GPU, 0 avec --no-gpu ; --ffmpeg-gpu-max N retenu ; valeur hors bornes refusée."""
+    st = ("--storage-root", str(tmp_path / "st"))
+    r = run(repo, "--no-start", "--yes", "--ffmpeg-gpu-max", "9", *st)
+    assert r.returncode != 0 and "--ffmpeg-gpu-max" in r.stdout + r.stderr
+    r = run(repo, "--no-start", "--yes", "--no-gpu", *st)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert env_of(repo[0])["FFMPEG_MAX_GPU_CONTAINERS"] == "0"
+    r = run(repo, "--no-start", "--yes", "--ffmpeg-gpu-max", "3", *st)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert env_of(repo[0])["FFMPEG_MAX_GPU_CONTAINERS"] == "3"
+    r = run(repo, "--no-start", "--yes", "--set", "FFMPEG_MAX_GPU_CONTAINERS=2", *st)
+    assert r.returncode != 0 and "--ffmpeg-gpu-max" in r.stdout + r.stderr          # option dédiée, pas --set
 
 
 def test_start_warning_declined_changes_nothing(repo, tmp_path):
@@ -1357,7 +1373,7 @@ def test_resources_listed_in_settings(repo):
 
 
 def test_resources_asked_at_launch(repo, tmp_path):
-    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_CONTAINERS —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
+    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_CONTAINERS —", ""), ("FFMPEG_MAX_GPU_CONTAINERS —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
            [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", "o"), ("FFMPEG_CONTAINER_MEMORY —", "beaucoup"), ("FFMPEG_CONTAINER_MEMORY —", "2g"),
