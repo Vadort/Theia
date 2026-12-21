@@ -231,6 +231,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     moveImpact: (targetId, sourceId) => request('GET', `/folders/${targetId}/move-impact`, { query: { source_id: sourceId } }),
     renameAsset: (id, title) => request('PATCH', `/assets/${id}`, { json: { title } }),
     assetVersions: (id, signal) => request('GET', `/assets/${id}/versions`, { signal }),
+    /** Historique des actions sur un média (le plus récent d'abord) ; `before` : page suivante (next_before). */
+    assetHistory: (id, before = null, signal) => request('GET', `/assets/${encodeURIComponent(id)}/history${before ? `?before=${encodeURIComponent(before)}` : ''}`, { signal }),
     /** Nouvelle version du fichier (multipart : file, comment) avec progression ; renvoie { promise, abort }. */
     addVersion: (id, form, opts = {}) => upload(form, { ...opts, path: `/assets/${encodeURIComponent(id)}/versions` }),
     setAssetMetadata: (id, items) => request('PUT', `/assets/${id}/metadata`, { json: { items } }),

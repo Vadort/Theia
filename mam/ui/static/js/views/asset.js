@@ -14,6 +14,7 @@ import { folderById, mediaToken } from '../store.js';
 import { customMetadataSection } from '../metadata.js';
 import { productionSection } from '../fields.js';
 import { renameControl, versionsSection } from '../versions.js';
+import { historySection } from '../history.js';
 import { decisionNode, encoderNode } from '../decision.js';
 import { sendSection } from '../send.js';
 import { subclipSection } from '../subclips.js';
@@ -164,6 +165,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let custom = { key: null, section: null };  // idem : une saisie en cours survit à l'actualisation automatique
   let production = { key: null, section: null };   // informations de production : même principe
   let rename = { key: null, control: null };   // renommage en cours : conservé lui aussi
+  let history = null;                          // historique des actions (journal d'audit, workflows)
   let versions = null;                         // historique des versions, rechargé quand la version change
   let sends = null;                            // envois « Send to » (suivi autonome, actualisé tant qu'un envoi est actif)
   let subclips = { key: null, section: null }; // subclips (vidéos) : conservés tant que les droits ne changent pas
@@ -182,7 +184,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     if (!isProcessing(asset) || signal.aborted) return;
     timer = setTimeout(async () => {
       if (document.hidden) { schedule(asset); return; }  // pas d'appel inutile si l'onglet est masqué
-      if (custom.section?.editing() || production.section?.editing() || subclips.section?.editing() || rename.control?.editing() || versions?.busy()) { schedule(asset); return; }  // saisie en cours : pas de rafraîchissement (focus)
+      if (custom.section?.editing() || production.section?.editing() || subclips.section?.editing() || rename.control?.editing()) { schedule(asset); return; }  // saisie en cours : pas de rafraîchissement (focus)
       try {
         const fresh = await api.asset(args.id, signal);
         await loadToken();
@@ -362,8 +364,10 @@ export async function render({ api, state, args, main, signal, navigate }) {
       annots = annotationsSection({ api, asset, signal, fps: parseFps(meta) || 25, canEdit: can(rights, 'edit'),
         getMarkers: () => preview.node?.markers || null, getToken: () => (tokenError ? null : token) });
     }
-    if (!versions) versions = versionsSection({ api, asset, token: tokenError || !mayDownload ? null : token, onChanged: refresh });
+    if (!versions) versions = versionsSection({ api, asset, token: tokenError || !mayDownload ? null : token });
     else versions.update(asset, tokenError ? null : token);
+    if (!history) history = historySection({ api, asset });
+    else history.update(asset);
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
     const audio = (meta.streams || []).find((s) => s.codec_type === 'audio') || {};
 
@@ -427,7 +431,9 @@ export async function render({ api, state, args, main, signal, navigate }) {
       h('section', { 'aria-labelledby': 'h-sends' }, h('h2', { id: 'h-sends' }, 'Envois (Send to)'),
         h('div', { class: 'card' }, sends.node)),
       h('section', { 'aria-labelledby': 'h-versions' }, h('h2', { id: 'h-versions' }, `Versions (actuelle : v${asset.file_version || 1})`),
-        h('div', { class: 'card' }, versions.node)));
+        h('div', { class: 'card' }, versions.node)),
+      h('section', { 'aria-labelledby': 'h-history' }, h('h2', { id: 'h-history' }, 'Historique'),
+        h('div', { class: 'card' }, history.node)));
     schedule(asset);
   };
 

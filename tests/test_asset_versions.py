@@ -147,3 +147,70 @@ def test_second_version_numbers_continue(world):
         s.commit()
     items = new_version(client, h, ids["p"], data=b"trois", name="v3.mxf").json()["items"]
     assert [v["number"] for v in items] == [3, 2, 1] and items[0]["mime_type"] == "application/mxf"
+
+
+# --- Historique des actions -------------------------------------------------------------------------------
+
+def test_history_shows_who_did_what_most_recent_first_without_metadata_values(world):
+    """Renommage, métadonnées, régénération d'un proxy, Send to, workflows lancé et déclenché : chaque ligne avec son
+    auteur ; valeurs des métadonnées jamais renvoyées ; stockage nommé ; workflow automatique sans auteur."""
+    from datetime import datetime, timedelta, timezone
+
+    from mam.models import AuditEvent, Storage, Workflow, WorkflowRun
+    client, _, Session, _, h, ids = world
+    assert client.patch(f"/assets/{ids['p']}", headers=h, json={"title": "Journal"}).status_code == 200
+    assert client.put(f"/assets/{ids['p']}/metadata", headers=h,
+                      json={"items": [{"key": "Lieu", "value": "secret de tournage"}]}).status_code == 200
+    with Session() as s:
+        bob = s.scalars(select(User).where(User.email == "bob@example.org")).one()
+        ply = Storage(name="Playout A", protocol="smb", host="nas", share="ply", enabled=True,
+                      folder_id=s.get(Asset, ids["p"]).folder_id)
+        s.add(ply)
+        s.flush()
+        now = datetime.now(timezone.utc)
+        s.add_all([
+            AuditEvent(action="derivative_regenerated", outcome="success", actor_user_id=bob.id, target_type="asset",
+                       target_id=str(ids["p"]), details={"kind": "proxy", "job_id": "x"}, created_at=now + timedelta(seconds=1)),
+            AuditEvent(action="asset_send_requested", outcome="success", actor_user_id=bob.id, target_type="asset",
+                       target_id=str(ids["p"]), details={"storage_id": str(ply.id), "send_id": "y"},
+                       created_at=now + timedelta(seconds=2)),
+            AuditEvent(action="access_denied", outcome="denied", actor_user_id=bob.id, target_type="asset",
+                       target_id=str(ids["p"]), created_at=now + timedelta(seconds=3)),
+            AuditEvent(action="asset_renamed", outcome="success", target_type="asset", target_id=str(ids["d"]),
+                       details={"new_title": "autre média"}, created_at=now + timedelta(seconds=3))])
+        wf = Workflow(name="Enrichir", trigger={}, graph={"nodes": [], "edges": []}, owner_id=bob.id)
+        s.add(wf)
+        s.flush()
+        s.add_all([
+            WorkflowRun(workflow_id=wf.id, workflow_version=1, asset_id=ids["p"], trigger_key="manual:1", graph={},
+                        triggered_by="manual", started_by=bob.id, status="succeeded", created_at=now + timedelta(seconds=4)),
+            WorkflowRun(workflow_id=wf.id, workflow_version=1, asset_id=ids["p"], trigger_key="auto:1", graph={},
+                        triggered_by="trigger.media_ready", status="running", created_at=now + timedelta(seconds=5))])
+        s.commit()
+
+    r = client.get(f"/assets/{ids['p']}/history", headers=h)
+    assert r.status_code == 200
+    items = r.json()["items"]
+    assert [i["action"] for i in items] == ["workflow_run", "workflow_run", "asset_send_requested",
+                                            "derivative_regenerated", "asset_metadata_updated", "asset_renamed"]
+    auto, manual, send, regen, meta, rename = items
+    assert auto["user"] is None and auto["details"]["manual"] is False and auto["details"]["workflow"] == "Enrichir"
+    assert manual["user"]["username"] == "bob@example.org" and manual["details"]["manual"] is True
+    assert manual["details"]["status"] == "succeeded"
+    assert send["details"] == {"storage": "Playout A"}
+    assert regen["details"] == {"kind": "proxy"} and regen["user"]["username"] == "bob@example.org"
+    assert "secret de tournage" not in r.text and meta["details"] == {"items": 1}
+    assert rename["details"]["new_title"] == "Journal"
+    assert r.json()["next_before"] is None
+
+    page = client.get(f"/assets/{ids['p']}/history", headers=h, params={"limit": 2}).json()
+    assert [i["action"] for i in page["items"]] == ["workflow_run", "workflow_run"] and page["next_before"]
+    rest = client.get(f"/assets/{ids['p']}/history", headers=h, params={"limit": 50, "before": page["next_before"]}).json()
+    assert [i["action"] for i in rest["items"]][0] == "asset_send_requested" and len(rest["items"]) == 4
+
+
+def test_history_needs_read_right(world):
+    client, _, _, _, h, ids = world
+    assert client.get(f"/assets/{ids['a']}/history", headers=h).status_code == 200      # lecture seule : visible
+    assert client.get(f"/assets/{ids['d']}/history", headers=h).status_code == 404      # aucun droit
+    assert client.get(f"/assets/{ids['p']}/history").status_code == 401

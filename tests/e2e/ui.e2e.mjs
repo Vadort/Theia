@@ -1576,7 +1576,7 @@ await step('Dépôt d’un .MOV au type générique (application/octet-stream) �
   await waitFor('document.querySelector("main video")', 'lecture du proxy du .MOV sur la fiche');
   await shot('03c-depot-mov');
 });
-await step('Fiche : renommer le média, déposer une nouvelle version (historique, téléchargement, retraitement FFmpeg réel)', async () => {
+await step('Fiche : renommer le média, nouvelle version par l’API (versions, historique des actions, téléchargement, retraitement FFmpeg réel)', async () => {
   const id = await js('location.hash.split("/").pop()');            // fiche du .MOV de l'étape précédente
   const auth = "{headers: {Authorization: 'Bearer ' + sessionStorage.getItem('mam.session')}}";
   await waitFor('document.querySelector("#rename-open") && document.querySelector(".versions table")', 'renommer et historique affichés');
@@ -1590,15 +1590,13 @@ await step('Fiche : renommer le média, déposer une nouvelle version (historiqu
   await fill('#rename-title', 'Rushes  caméra  P1010261');
   await js('document.querySelector(".rename-form").requestSubmit(); true');
   await waitFor('document.querySelector("h1")?.textContent === "Rushes caméra P1010261" && document.querySelector("main").innerText.includes("Média renommé")', 'titre renommé');
-  // 2. nouvelle version : confirmation, envoi, historique v2 / v1
-  await js(`(async () => { const b = await (await fetch('/e2e/sample.mp4')).arrayBuffer(); const dt = new DataTransfer();
-    dt.items.add(new File([b], 'P1010261_v2.mov', {type: ''})); document.querySelector('#version-file').files = dt.files; return true; })()`);
-  await fill('#version-comment', 'Étalonnage final');
-  await js('document.querySelector(".version-form").requestSubmit(); true');
-  await waitFor('document.querySelector("dialog[open]")?.innerText.includes("deviendra la version 2")', 'confirmation de la nouvelle version');
-  await shot('06d-nouvelle-version-confirmation');
-  await click('Déposer la nouvelle version', 'dialog button');
-  await waitFor('document.querySelector("main").innerText.includes("Version 2 déposée")', 'version 2 déposée');
+  // 2. nouvelle version déposée par l'API (le formulaire n'est plus sur la fiche), historique v2 / v1
+  assert(await js('!document.querySelector("#version-file") && !document.querySelector(".version-form")'), 'formulaire « Nouvelle version » encore affiché');
+  assert(await js(`(async () => { const b = await (await fetch('/e2e/sample.mp4')).arrayBuffer(); const f = new FormData();
+    f.append('file', new File([b], 'P1010261_v2.mov', {type: ''})); f.append('comment', 'Étalonnage final');
+    return (await fetch('/assets/${id}/versions', {method: 'POST', body: f, ...${auth}})).status === 201; })()`), 'nouvelle version refusée par l’API');
+  await go(`#/library`);
+  await go(`#/assets/${id}`);                                    // fiche relue : suit le retraitement de la v2
   const versions = JSON.parse(await js(`fetch('/assets/${id}/versions', ${auth}).then(r => r.text())`));
   assert(versions.items.map((v) => v.number).join() === '2,1' && versions.items[0].comment === 'Étalonnage final'
     && versions.items[0].filename === 'P1010261_v2.mov' && versions.items[1].filename === 'P1010261.MOV', JSON.stringify(versions.items));
@@ -1610,6 +1608,8 @@ await step('Fiche : renommer le média, déposer une nouvelle version (historiqu
   assert(await js('document.querySelectorAll(".versions a[download]").length === 1 && document.querySelector(".versions tr.is-current").innerText.includes("Bouton « Télécharger l’original »")'), 'téléchargement de la version actuelle en double');
   const sizes = await js(`Promise.all([...document.querySelectorAll('.versions a[download]'), [...document.querySelectorAll('a')].find(a => a.textContent === 'Télécharger l’original')].map(a => fetch(a.href).then(r => r.ok ? r.arrayBuffer() : null).then(b => b && b.byteLength))).then(x => x.join())`);
   assert(/^\d+,\d+$/.test(sizes) && !sizes.split(',').includes('0'), `téléchargement des versions : ${sizes}`);
+  // historique des actions : renommage et nouvelle version, avec l'auteur
+  await waitFor('document.querySelector(".asset-history")?.innerText.includes("Renommé en « Rushes caméra P1010261 »") && document.querySelector(".asset-history").innerText.includes("Nouvelle version du fichier déposée (v2)")', 'historique des actions');
   await shot('06e-versions');
 });
 await step('Documentation de l’API : Swagger UI servie par l’API (sans CDN), jeton via « Authorize », essai d’un appel réel', async () => {

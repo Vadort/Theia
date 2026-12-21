@@ -25,7 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.auth import Principal
-from mam.models import Asset, Folder, Workflow
+from mam.models import Asset, AssetStatus, Folder, Workflow
 from mam.permissions import Right, effective_rights
 
 log = logging.getLogger("mam.workflows")
@@ -295,6 +295,85 @@ def trigger_matches(db: Session, trigger: dict, asset: Asset) -> bool:
         return False
     here = db.get(Folder, asset.folder_id)
     return bool(watched and here and here.path.startswith(watched.path))
+
+
+SCHEDULE_UNITS = {"minutes": "Minutes", "hours": "Heures", "days": "Jours"}
+SCHEDULE_UNIT_SECONDS = {"minutes": 60, "hours": 3600, "days": 86400}
+SCHEDULE_MIN_SECONDS = 600                # 10 min au plus souvent : la base n'est pas une horloge fine
+SCHEDULE_MAX_SECONDS = 30 * 86400
+SCHEDULE_TARGETS = {"none": "Sans média (une exécution par échéance)",
+                    "folder": "Chaque média prêt d'un dossier (une exécution par média)"}
+SCHEDULE_MAX_ASSETS = 500                 # médias traités par échéance (mode dossier)
+
+
+def schedule_period(params: dict) -> int:
+    """Intervalle du déclencheur « Planifié », en secondes."""
+    return int(params.get("every") or 1) * SCHEDULE_UNIT_SECONDS.get(params.get("unit") or "hours", 3600)
+
+
+def _validate_schedule(db: Session, principal: Principal, params: dict) -> dict:
+    errors, out = {}, {}
+    unit = params.get("unit") or "hours"
+    if unit not in SCHEDULE_UNITS:
+        errors["unit"] = "unité inconnue"
+        unit = "hours"
+    try:
+        every = int(params.get("every") if params.get("every") not in (None, "") else 1)
+    except (TypeError, ValueError):
+        every = 0
+    out.update(every=every, unit=unit)
+    seconds = every * SCHEDULE_UNIT_SECONDS[unit]
+    if every < 1 or seconds < SCHEDULE_MIN_SECONDS:
+        errors["every"] = "toutes les 10 minutes au plus souvent"
+    elif seconds > SCHEDULE_MAX_SECONDS:
+        errors["every"] = "tous les 30 jours au plus"
+    target = params.get("target") or "none"
+    if target not in SCHEDULE_TARGETS:
+        errors["target"] = "choix inconnu"
+        target = "none"
+    out["target"] = target
+    if target == "folder":
+        try:
+            out["folder_id"] = str(_folder(db, principal, params.get("folder_id")).id)
+        except ValueError as exc:
+            errors["folder_id"] = str(exc)
+        out["include_subfolders"] = bool(params.get("include_subfolders", True))
+        kind = params.get("media_kind") or "any"
+        if kind not in MEDIA_KINDS:
+            errors["media_kind"] = "type de média inconnu"
+        out["media_kind"] = kind
+    if errors:
+        raise BrickInvalid(errors)
+    return out
+
+
+def scheduled_assets(db: Session, params: dict, readable, limit: int = SCHEDULE_MAX_ASSETS) -> list[Asset]:
+    """Mode dossier du déclencheur « Planifié » : médias prêts du dossier (sous-dossiers selon le réglage), du type
+    choisi, lisibles par le propriétaire du workflow ; les plus anciens d'abord, `limit` au plus."""
+    try:
+        watched = db.get(Folder, uuid.UUID(params.get("folder_id") or ""))
+    except ValueError:
+        return []
+    if watched is None:
+        return []
+    if params.get("include_subfolders", True):
+        folder_ids = [f for f in db.scalars(select(Folder.id).where(Folder.path.startswith(watched.path)))]
+    else:
+        folder_ids = [watched.id]
+    if readable is not None:
+        folder_ids = [f for f in folder_ids if f in readable]
+    if not folder_ids:
+        return []
+    kind = params.get("media_kind") or "any"
+    out = []
+    query = select(Asset).where(Asset.folder_id.in_(folder_ids), Asset.status == AssetStatus.INDEXED) \
+        .order_by(Asset.created_at, Asset.id)
+    for asset in db.scalars(query.limit(limit * 5)):
+        if kind == "any" or asset_kind(asset) == kind:
+            out.append(asset)
+            if len(out) >= limit:
+                break
+    return out
 
 
 # --- Actions --------------------------------------------------------------------------------------------------------
@@ -1126,6 +1205,23 @@ TRIGGERS: dict[str, tuple[Brick, object]] = {
                                   help="Posé sur le média au lancement (vide : choisi automatiquement ; lettres sans "
                                        "accent, chiffres, _ . -). Le retirer du média le rend de nouveau candidat."))),
                      _validate_search_match),
+    "schedule.interval": (Brick("schedule.interval", "trigger", "Planifié",
+                                "À intervalle régulier (toutes les 10 minutes, toutes les heures, chaque jour…), sans média "
+                                "ou sur chaque média prêt d'un dossier. Échéances calées sur l'horloge UTC (ex. toutes les heures : "
+                                "à 10 h 00, 11 h 00… ; chaque jour : à minuit UTC) ; la première suit l'enregistrement du workflow.",
+                                "clock", "Déclencheurs",
+                                (Param("every", "number", "Toutes les", required=True, default=1, min=1, max=720),
+                                 Param("unit", "choice", "Unité", default="hours", choices=SCHEDULE_UNITS),
+                                 Param("target", "choice", "Exécuter", default="none", choices=SCHEDULE_TARGETS,
+                                       help="Sans média : seules les briques qui n'agissent pas sur un média sont permises "
+                                            "(Appel d'API, notification, script, journal…)."),
+                                 Param("folder_id", "folder", "Dossier", when=("target", ("folder",))),
+                                 Param("include_subfolders", "bool", "Inclure les sous-dossiers", default=True,
+                                       when=("target", ("folder",))),
+                                 Param("media_kind", "choice", "Type de média", default="any", choices=MEDIA_KINDS,
+                                       when=("target", ("folder",)))),
+                                needs_asset=False),
+                          _validate_schedule),
     "manual": (Brick("manual", "trigger", "Lancement manuel",
                      "Uniquement à la demande, sur un média choisi (bouton « Lancer » de la page Workflows).", "play",
                      "Déclencheurs"),
@@ -1388,6 +1484,13 @@ def validate_graph(db: Session, principal: Principal, graph: dict) -> tuple[dict
         errors["graph"] = "boucle interdite : un lien revient vers une brique déjà passée"
     elif len(triggers) == 1 and not successors(clean, triggers[0]["id"]):
         errors["graph"] = "reliez le déclencheur à au moins une brique d'action"
+    elif len(triggers) == 1 and triggers[0]["brick"] == "schedule.interval" \
+            and (triggers[0].get("params") or {}).get("target", "none") == "none":
+        needing = [brick_of(n["brick"]).label for n in nodes if n["brick"] in ACTIONS and brick_of(n["brick"]).needs_asset]
+        if needing:
+            names = ", ".join(sorted(set(needing)))
+            errors["graph"] = (f"déclencheur « Planifié » sans média : ces briques agissent sur un média ({names}) ; "
+                               f"choisissez « Chaque média prêt d'un dossier »")
     return clean, errors
 
 

@@ -49,6 +49,14 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       const kind = (brick.params.find((x) => x.key === 'media_kind')?.choices || {})[p.media_kind || 'any'];
       return `${folderLabel(p.folder_id)}${p.include_subfolders === false ? '' : ' et sous-dossiers'} · ${kind || 'Tous les médias'}`;
     }
+    case 'schedule.interval': {
+      const n = Number(p.every || 1);
+      const unit = p.unit || 'hours';
+      const every = unit === 'minutes' ? `Toutes les ${n} min` : unit === 'days' ? (n === 1 ? 'Chaque jour' : `Tous les ${n} jours`)
+        : (n === 1 ? 'Toutes les heures' : `Toutes les ${n} h`);
+      if ((p.target || 'none') !== 'folder') return `${every} · sans média`;
+      return p.folder_id ? `${every} · médias de ${folderLabel(p.folder_id)}` : `${every} · dossier à choisir`;
+    }
     case 'asset.move': return p.folder_id ? `vers ${folderLabel(p.folder_id)}` : 'dossier à choisir';
     case 'metadata.set': {
       const label = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
@@ -964,7 +972,7 @@ export async function render({ api, state, params, main, signal }) {
         h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, r.asset_title || r.asset_code) : h('span', { class: 'muted' }, 'sans média'),
           r.asset_code ? h('div', { class: 'muted mono' }, r.asset_code) : null,
           r.clip_in != null ? h('div', { class: 'muted' }, `subclip « ${r.subclip_title || '—'} » (${Number(r.clip_in).toFixed(1).replace('.', ',')} → ${Number(r.clip_out).toFixed(1).replace('.', ',')} s)`) : null),
-        h('td', {}, statusBadge(r.state), r.triggered_by === 'manual' ? h('div', { class: 'muted' }, 'lancement manuel') : null),
+        h('td', {}, statusBadge(r.state), r.triggered_by === 'manual' ? h('div', { class: 'muted' }, 'lancement manuel') : r.triggered_by === 'schedule.interval' ? h('div', { class: 'muted' }, 'planifié') : null),
         h('td', {}, h('strong', {}, progressLabel(r)), r.current.length ? h('div', { class: 'muted' }, `sur : ${r.current.join(', ')}`) : null),
         h('td', { class: 'wf-run-error' }, r.error || ''),
         h('td', {}, manage && r.status === 'failed' ? h('button', { type: 'button', class: 'btn btn-small',

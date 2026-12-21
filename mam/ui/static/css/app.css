@@ -755,9 +755,8 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .rename-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .rename-form input { min-width: min(28rem, 70vw); }
 .versions tr.is-current td { background: var(--primary-soft); }
-.version-form { margin-top: 1rem; display: grid; gap: .6rem; max-width: 40rem; }
-.version-form h3 { margin: 0; font-size: 1rem; }
-.version-form progress { width: 12rem; }
+.asset-history td.nowrap { white-space: nowrap; }
+.asset-history .actions { margin-top: .6rem; display: flex; gap: .5rem; }
 
 /* Stockage et Ingest SRT : parcours guidés, états, résultats de test */
 .section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; }

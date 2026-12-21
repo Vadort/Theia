@@ -914,3 +914,75 @@ def test_regenerate_waits_for_the_indexing_instead_of_failing(world, monkeypatch
     with Session() as s:
         failed = s.scalars(select(WorkflowRun).where(WorkflowRun.asset_id == b)).one()
         assert failed.status == "failed" and "indexation du média a échoué" in failed.error
+
+
+# --- Déclencheur « Planifié » -------------------------------------------------------------------------------------------
+
+def _scheduled(client, h, ids, **params):
+    g = {"name": f"Planifié {uuid.uuid4().hex[:6]}",
+         "graph": {"nodes": [node("t", "schedule.interval", **params), node("a", "log", message="tic")],
+                   "edges": [link("t", "a")]}}
+    r = client.post("/workflows", headers=h["alice"], json=g)
+    return r
+
+
+def test_schedule_trigger_runs_once_per_slot_without_media(world):
+    client, Session, h, ids = world
+    r = _scheduled(client, h, ids, every=10, unit="minutes")
+    assert r.status_code == 201, r.text
+    wf_id = uuid.UUID(r.json()["id"])
+    with Session() as s:                                  # enregistré à 9 h : échéances de 10 h dues
+        s.get(Workflow, wf_id).updated_at = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
+        s.commit()
+    t0 = datetime(2026, 12, 21, 10, 3, tzinfo=timezone.utc)
+    assert engine.poll_schedules(Session, now=t0) == 1
+    assert engine.poll_schedules(Session, now=t0 + timedelta(minutes=5)) == 0      # même échéance (10 h 00)
+    assert engine.poll_schedules(Session, now=t0 + timedelta(minutes=8)) == 1      # 10 h 10
+    with Session() as s:
+        made = s.scalars(select(WorkflowRun).where(WorkflowRun.workflow_id == wf_id)).all()
+        assert len(made) == 2 and all(r.asset_id is None and r.triggered_by == "schedule.interval" for r in made)
+    drain(Session)
+    with Session() as s:
+        assert {r.status for r in s.scalars(select(WorkflowRun).where(WorkflowRun.workflow_id == wf_id))} == {"succeeded"}
+
+
+def test_schedule_trigger_waits_for_the_first_slot_after_saving(world):
+    client, Session, h, ids = world
+    wf_id = uuid.UUID(_scheduled(client, h, ids, every=1, unit="hours").json()["id"])
+    with Session() as s:
+        s.get(Workflow, wf_id).updated_at = datetime(2026, 12, 21, 10, 20, tzinfo=timezone.utc)
+        s.commit()
+    assert engine.poll_schedules(Session, now=datetime(2026, 12, 21, 10, 40, tzinfo=timezone.utc)) == 0
+    assert engine.poll_schedules(Session, now=datetime(2026, 12, 21, 11, 0, 30, tzinfo=timezone.utc)) == 1
+
+
+def test_schedule_trigger_on_folder_runs_on_each_ready_readable_media(world):
+    client, Session, h, ids = world
+    ready = add_asset(Session, ids["rushes"], "prêt", status=AssetStatus.INDEXED)
+    add_asset(Session, ids["rushes"], "pas prêt")
+    add_asset(Session, ids["rushes"], "son", mime="audio/wav", status=AssetStatus.INDEXED)
+    r = _scheduled(client, h, ids, every=1, unit="days", target="folder", folder_id=str(ids["rushes"]), media_kind="video")
+    assert r.status_code == 201, r.text
+    wf_id = uuid.UUID(r.json()["id"])
+    with Session() as s:
+        s.get(Workflow, wf_id).updated_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        s.commit()
+    now = datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc)
+    assert engine.poll_schedules(Session, now=now) == 1
+    assert engine.poll_schedules(Session, now=now + timedelta(hours=2)) == 0
+    with Session() as s:
+        assert [r.asset_id for r in s.scalars(select(WorkflowRun).where(WorkflowRun.workflow_id == wf_id))] == [ready]
+
+
+def test_schedule_trigger_validation(world):
+    client, _, h, ids = world
+    for params, loc in (({"every": 5, "unit": "minutes"}, "every"), ({"every": 31, "unit": "days"}, "every"),
+                        ({"every": 1, "unit": "semaines"}, "unit"), ({"every": 1, "target": "folder"}, "folder_id")):
+        r = _scheduled(client, h, ids, **params)
+        assert r.status_code == 422 and loc in {d["loc"][-1] for d in r.json()["detail"]}, (params, r.text)
+    # sans média : une brique qui agit sur un média est refusée
+    g = {"name": "Sans média", "graph": {"nodes": [node("t", "schedule.interval", every=1, unit="hours"),
+                                                   node("m", "metadata.set", fields={"programme": "x"})],
+                                         "edges": [link("t", "m")]}}
+    r = client.post("/workflows", headers=h["alice"], json=g)
+    assert r.status_code == 422 and "sans média" in r.text

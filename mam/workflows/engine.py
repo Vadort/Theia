@@ -202,6 +202,70 @@ def poll_saved_searches(session_factory: Callable[[], Session], batch: int = 100
     return created
 
 
+def poll_schedules(session_factory: Callable[[], Session], now: datetime | None = None) -> int:
+    """Déclencheur « Planifié » : une exécution par échéance (sans média) ou par média du dossier. Échéances calées
+    sur l'horloge (multiples de l'intervalle depuis l'époque Unix, UTC) ; la clé `schedule:<échéance>` (unique par
+    workflow) garantit une seule exécution par échéance, même avec plusieurs réplicas ou après un redémarrage. Une
+    échéance antérieure au dernier enregistrement du workflow est ignorée (pas de rattrapage à l'activation)."""
+    from sqlalchemy.exc import IntegrityError
+
+    from mam.permissions import readable_folder_ids
+    from mam.workflows.bricks import SCHEDULE_MAX_ASSETS, schedule_period, scheduled_assets
+    now = now or datetime.now(timezone.utc)
+    with session_factory() as db:
+        ids = [w.id for w in db.scalars(select(Workflow).where(Workflow.enabled.is_(True)))
+               if (w.trigger or {}).get("brick") == "schedule.interval"]
+    created = 0
+    for wf_id in ids:
+        with session_factory() as db:
+            wf = db.scalar(select(Workflow).where(Workflow.id == wf_id, Workflow.enabled.is_(True))
+                           .with_for_update(skip_locked=True))
+            if wf is None:
+                continue
+            params = (wf.trigger or {}).get("params") or {}
+            period = schedule_period(params)
+            slot = int(now.timestamp()) // period
+            due = datetime.fromtimestamp(slot * period, timezone.utc)
+            changed = wf.updated_at if wf.updated_at.tzinfo else wf.updated_at.replace(tzinfo=timezone.utc)
+            if due < changed:
+                continue                                 # première échéance : celle qui suit l'enregistrement
+            key = f"schedule:{slot}"
+            if db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id,
+                                                      (WorkflowRun.trigger_key == key)
+                                                      | WorkflowRun.trigger_key.startswith(key + ":")).limit(1)):
+                continue                                 # échéance déjà traitée
+            try:
+                if params.get("target") == "folder":
+                    owner = _owner(db, wf)
+                    readable = None if owner.user.is_admin else readable_folder_ids(db, owner)
+                    assets = scheduled_assets(db, params, readable)
+                    for asset in assets:
+                        create_run(db, wf, asset, f"{key}:{asset.id}", "schedule.interval")
+                    n = len(assets)
+                    if not n:
+                        continue                         # aucun média : réévalué au passage suivant de l'échéance
+                    if n >= SCHEDULE_MAX_ASSETS:
+                        log.warning("workflow planifié : %d médias au plus par échéance, les plus anciens d'abord", n,
+                                    extra={"event": "workflow_schedule_capped", "workflow_id": str(wf_id),
+                                           "action": "restreindre le dossier ou le type de média du déclencheur"})
+                else:
+                    create_run(db, wf, None, key, "schedule.interval")
+                    n = 1
+                db.commit()
+            except IntegrityError:
+                db.rollback()                            # un autre réplica a pris cette échéance
+                continue
+            except BrickError as exc:
+                db.rollback()
+                log.warning("workflow planifié non lancé : %s", exc, extra={"event": "workflow_schedule_skipped",
+                            "workflow_id": str(wf_id), "action": "corriger le workflow (page Workflows)"})
+                continue
+            created += n
+            log.info("workflow planifié lancé : %d exécution(s)", n,
+                     extra={"event": "workflow_triggered", "workflow_id": str(wf_id), "runs": n, "trigger": "schedule.interval"})
+    return created
+
+
 def run_search_trigger(session_factory: Callable[[], Session], stop: threading.Event, interval: float,
                        files_days: int = 7) -> None:
     last_sweep = 0.0
@@ -210,6 +274,10 @@ def run_search_trigger(session_factory: Callable[[], Session], stop: threading.E
             poll_saved_searches(session_factory)
         except Exception:
             log.exception("déclencheur « recherche enregistrée » : erreur (nouvel essai)", extra={"event": "workflow_search_error"})
+        try:
+            poll_schedules(session_factory)
+        except Exception:
+            log.exception("déclencheur « Planifié » : erreur (nouvel essai)", extra={"event": "workflow_schedule_error"})
         if time.monotonic() - last_sweep > 600:
             last_sweep = time.monotonic()
             try:

@@ -2,6 +2,7 @@
 
 - `PATCH /assets/{id}` : renommer (titre affiché et recherché ; le nom de fichier reste celui du dépôt).
 - `GET /assets/{id}/versions` : historique, de la plus récente (version courante) à la plus ancienne.
+- `GET /assets/{id}/history` : qui a fait quoi sur le média (journal d'audit et jobs de workflow lancés dessus).
 - `POST /assets/{id}/versions` : nouvelle version du fichier. L'original actuel est conservé tel quel
   (asset_versions) ; le nouveau devient l'original, puis indexation et dérivés (vignette, proxy, pivot) sont
   refaits. Le téléchargement d'une version passe par `GET /assets/{id}/versions/{n}/original` (mam.api.media_routes).
@@ -11,6 +12,7 @@ stockage SMB/NFS : pas de nouvelle version (le fichier appartient au stockage).
 import logging
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -26,7 +28,8 @@ from mam.api.uploads import multipart_schema, read_upload_form, upload_body_max
 from mam.auth import Principal
 from mam.config import get_settings
 from mam.mediatypes import resolve
-from mam.models import Asset, AssetStatus, AssetVersion, DerivativeStatus, User
+from mam.models import (Asset, AssetStatus, AssetVersion, AuditEvent, DerivativeStatus, Folder, Storage, User, Workflow,
+                        WorkflowRun)
 from mam.permissions import Right
 from mam.queue import TaskQueue, get_queue
 from mam.schemas import AssetOut
@@ -85,6 +88,111 @@ def _names(db: Session, ids: set) -> dict:
     """Identifiant de connexion de chaque auteur (affiché dans l'historique)."""
     ids = {i for i in ids if i}
     return dict(db.execute(select(User.id, User.username).where(User.id.in_(ids))).all()) if ids else {}
+
+
+# Actions affichées dans l'historique d'un média : seules ces clés des détails d'audit sont renvoyées (jamais de
+# valeur de métadonnée, jamais de jeton).
+HISTORY_ACTIONS = ("asset_uploaded", "asset_renamed", "asset_moved", "asset_metadata_updated", "asset_fields_updated",
+                   "asset_version_added", "asset_retried", "asset_pivot_requested", "asset_downloaded",
+                   "job_retried", "job_deleted", "derivative_regenerated",
+                   "asset_send_requested", "asset_send_retried", "asset_send_forced_pivot", "send_deleted",
+                   "subclip_created", "subclip_updated", "subclip_deleted",
+                   "asset_markers_cleared", "asset_attachment_deleted", "workflow_report_downloaded")
+HISTORY_KEYS = {"kind", "version", "old_title", "new_title", "items", "keys", "profile", "count", "attachment",
+                "tc_in", "tc_out", "replaced", "cancelled", "previous_status", "overwrite", "queued", "size_bytes",
+                "send_filename"}
+HISTORY_MAX = 100
+
+
+class HistoryUser(BaseModel):
+    id: uuid.UUID
+    username: str
+
+
+class HistoryItem(BaseModel):
+    at: datetime
+    action: str = Field(description="action d'audit, ou « workflow_run » pour un job de workflow sur ce média")
+    user: HistoryUser | None = Field(description="auteur ; null : action automatique ou compte supprimé")
+    via_token: bool = Field(False, description="faite avec un token d'API")
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class HistoryOut(BaseModel):
+    items: list[HistoryItem]
+    next_before: datetime | None = Field(description="à repasser dans `before` pour la page suivante ; null : fin")
+
+
+@router.get("/assets/{asset_id}/history", response_model=HistoryOut)
+def asset_history(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                  principal: Annotated[Principal, Depends(require_scope("read"))],
+                  limit: int = 50, before: datetime | None = None) -> HistoryOut:
+    """Historique d'un média, le plus récent d'abord : actions des utilisateurs (dépôt, renommage, déplacement,
+    métadonnées, relance ou régénération d'un proxy, Send to, subclips, téléchargement…) et jobs de workflow lancés
+    sur ce média, manuellement ou par un déclencheur. Droit `read`. Les noms des dossiers que le compte ne peut pas
+    lire ne sont pas renvoyés ; les valeurs des métadonnées ne sont jamais journalisées."""
+    asset = _asset_for(db, principal, asset_id, Right.READ)
+    limit = max(1, min(int(limit), HISTORY_MAX))
+    audits = select(AuditEvent).where(AuditEvent.target_type == "asset", AuditEvent.target_id == str(asset.id),
+                                      AuditEvent.outcome == "success", AuditEvent.action.in_(HISTORY_ACTIONS))
+    runs = select(WorkflowRun, Workflow.name).join(Workflow, Workflow.id == WorkflowRun.workflow_id) \
+        .where(WorkflowRun.asset_id == asset.id)
+    if before is not None:
+        audits = audits.where(AuditEvent.created_at < before)
+        runs = runs.where(WorkflowRun.created_at < before)
+    events = db.scalars(audits.order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(limit + 1)).all()
+    run_rows = db.execute(runs.order_by(WorkflowRun.created_at.desc()).limit(limit + 1)).all()
+
+    rows: list[tuple[datetime, str, uuid.UUID | None, bool, dict]] = []
+    folder_ids, storage_ids = set(), set()
+    for e in events:
+        raw = e.details or {}
+        details = {k: v for k, v in raw.items() if k in HISTORY_KEYS}
+        for key in ("from_folder", "to_folder"):
+            if raw.get(key):
+                details[key] = raw[key]
+                folder_ids.add(raw[key])
+        if raw.get("storage_id"):
+            details["storage_id"] = raw["storage_id"]
+            storage_ids.add(raw["storage_id"])
+        rows.append((e.created_at, e.action, e.actor_user_id, e.actor_token_id is not None, details))
+    for run, name in run_rows:
+        rows.append((run.created_at, "workflow_run", run.started_by, False,
+                     {"workflow": name, "workflow_id": str(run.workflow_id), "run_id": str(run.id),
+                      "status": run.status, "manual": run.triggered_by == "manual",
+                      "subclip": run.subclip_title}))
+    rows.sort(key=lambda r: _aware(r[0]), reverse=True)
+    more = len(rows) > limit
+    rows = rows[:limit]
+
+    names = _names(db, {r[2] for r in rows})
+    folders = {}
+    for fid in folder_ids:
+        try:
+            folder = db.get(Folder, uuid.UUID(str(fid)))
+        except ValueError:
+            continue
+        if folder is not None and Right.READ in _folder_rights(db, principal, folder.id):
+            folders[str(fid)] = folder.name
+    storages = {str(i): n for i, n in db.execute(select(Storage.id, Storage.name).where(
+        Storage.id.in_([uuid.UUID(str(x)) for x in storage_ids]))).all()} if storage_ids else {}
+    items = []
+    for at, action, user_id, via_token, details in rows:
+        for key in ("from_folder", "to_folder"):
+            if key in details:
+                fid = details.pop(key)
+                if fid in folders:
+                    details[f"{key}_name"] = folders[fid]
+        if "storage_id" in details:
+            sid = details.pop("storage_id")
+            if sid in storages:
+                details["storage"] = storages[sid]
+        user = HistoryUser(id=user_id, username=names[user_id]) if user_id in names else None
+        items.append(HistoryItem(at=at, action=action, user=user, via_token=via_token, details=details))
+    return HistoryOut(items=items, next_before=items[-1].at if more and items else None)
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 @router.get("/assets/{asset_id}/versions", response_model=VersionListOut)
