@@ -170,14 +170,20 @@ class Transcoder:
                     # Ingest en direct : le proxy produit pendant la réception (mêmes réglages H.264 / AAC) est
                     # réassemblé sans réencodage et validé ; sinon (ou s'il est invalide), calcul habituel.
                     reused = kind is DerivativeKind.PROXY and self._reuse_live_proxy(asset, deriv.id, dst, work)
+                    expected = asset.duration_seconds
                     if proxy is not None:
                         self._render_waveform(asset, proxy.storage_key, work, dst)
                     elif not reused:
                         with open(src, "wb") as f:
                             self.storage.download(asset.storage_key, f)
-                        self._render(kind, src, dst, media_kind, asset.duration_seconds, deriv.id)
+                        if kind is DerivativeKind.PROXY:
+                            # Durée du fichier réellement encodé : celle de la fiche peut être périmée (fichier remplacé
+                            # par un workflow, par un extrait, avant la réindexation), et un proxy complet était
+                            # alors refusé comme « incomplet » par tous les encodeurs.
+                            expected = self._source_duration(src) or expected
+                        self._render(kind, src, dst, media_kind, expected, deriv.id)
                     size = os.path.getsize(dst)
-                    width, height = (self._proxy_dimensions(dst, asset.duration_seconds) if kind is DerivativeKind.PROXY
+                    width, height = (self._proxy_dimensions(dst, expected) if kind is DerivativeKind.PROXY
                                      else (None, None) if kind is DerivativeKind.WAVEFORM else self._dimensions(dst))
                     with open(dst, "rb") as f:
                         self.storage.put(deriv.storage_key, f, content_type)
@@ -749,6 +755,14 @@ class Transcoder:
                  idle_timeout=self.idle_timeout)
         self._check_proxy_room(dst, profile)
         return info
+
+    def _source_duration(self, src: str) -> float | None:
+        """Durée (s) du fichier source d'après ffprobe ; None si illisible ou inconnue."""
+        try:
+            d = float(((self.probe(src, self.timeout) or {}).get("format") or {}).get("duration") or 0)
+        except Exception:
+            return None
+        return d if d > 0 else None
 
     def _gpu_decode_mode(self, src: str) -> str | None:
         """« full », « decode » ou None (mam.transcoder.gpu) d'après ffprobe de la source ; None si illisible."""

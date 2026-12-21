@@ -628,3 +628,21 @@ def test_media_deleted_during_the_render_leaves_no_file_behind(env):
     run_one(make(env, storage, ffmpeg), queue, "thumbnail", asset_id)
     assert storage.objects == {}
     assert queue.stats("derive") == {"pending": 0, "processing": 0, "failed": 0}
+
+
+def test_proxy_checked_against_the_real_file_duration_not_a_stale_one(env):
+    """Fichier de l'asset remplacé par un extrait (workflow sur un subclip) avant la réindexation : la fiche dit encore
+    30 s, le fichier en fait 19,8. Le proxy complet de ce fichier est accepté (il était refusé « incomplet » par tous
+    les encodeurs, et NVENC désactivé à tort)."""
+    Session, queue = env
+    asset_id = add_asset(Session, duration=30.0)
+
+    def probe(path, timeout):
+        info = web_probe(path, timeout)
+        info["format"]["duration"] = "19.8"
+        return info
+    Session_, _ = env
+    t = Transcoder(Session_, FakeStorage(), queue, PROFILE, timeout=5, ffmpeg=fake_ffmpeg(), probe=probe)
+    run_one(t, queue, "proxy", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.READY, d.error
