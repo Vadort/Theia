@@ -39,6 +39,7 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
   let tcIn = null;
   let tcOut = null;
   let clips = [];
+  let marks = [];
   let raf = null;
   let stopAt = null;
   const total = () => (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration || 0);
@@ -57,7 +58,8 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
   const track = h('div', { class: 'tl-track', role: 'slider', tabindex: '-1', 'aria-label': 'Position de lecture',
     'aria-valuemin': '0', 'aria-valuenow': '0', 'aria-valuetext': formatTimecode(0, rate) }, buffered, hoverFill, range, played, head, tip);
   const lane = h('div', { class: 'tl-clips', 'aria-hidden': 'true' });
-  const node = h('div', { class: 'timeline' }, h('div', { class: 'tl-flags' }, flagIn, flagOut), track, lane);
+  const markLane = h('div', { class: 'tl-marks', hidden: true, role: 'group', 'aria-label': 'Marqueurs des workflows' });
+  const node = h('div', { class: 'timeline' }, h('div', { class: 'tl-flags' }, flagIn, flagOut), track, lane, markLane);
 
   const emit = () => video.dispatchEvent(new CustomEvent('player-marks', { bubbles: true, detail: { tcIn, tcOut } }));
 
@@ -88,6 +90,19 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
     for (const c of clips) {
       lane.append(placeSpan(h('span', { class: 'tl-clip', title: `${c.title} : ${formatTimecode(c.tc_in, rate)} → ${formatTimecode(c.tc_out, rate)}` }),
         percent(c.tc_in, d), Math.max(0.4, percent(c.tc_out, d) - percent(c.tc_in, d))));
+    }
+  };
+
+  // Marqueurs des workflows : repère cliquable (aller à l'instant), largeur = durée du défaut s'il en a une.
+  const drawMarks = () => {
+    const d = total();
+    while (markLane.firstChild) markLane.firstChild.remove();
+    markLane.hidden = !marks.length;
+    for (const m of marks) {
+      const label = `${m.label} — ${formatTimecode(m.tc, rate)}`;
+      const el = h('button', { type: 'button', class: `tl-mark kind-${m.kind}`, title: label, 'aria-label': label,
+        onclick: () => { video.pause(); video.currentTime = Math.min(m.tc, d || m.tc); } });
+      markLane.append(placeSpan(el, percent(m.tc, d), m.duration ? Math.max(0.3, percent(m.tc + m.duration, d) - percent(m.tc, d)) : 0.3));
     }
   };
 
@@ -177,6 +192,8 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
   for (const ev of ['timeupdate', 'seeked', 'loadedmetadata', 'durationchange', 'progress']) video.addEventListener(ev, draw);
   video.addEventListener('loadedmetadata', drawClips);
   video.addEventListener('durationchange', drawClips);
+  video.addEventListener('loadedmetadata', drawMarks);
+  video.addEventListener('durationchange', drawMarks);
 
   const api = {
     node,
@@ -210,6 +227,10 @@ export function markerTimeline(video, { fps = 25, duration = null } = {}) {
       video.play().catch(() => {});
     },
     setClips(list) { clips = list || []; drawClips(); },
+    /** Marqueurs posés par les workflows : [{ tc, duration, kind, label }]. */
+    setMarks(list) { marks = list || []; drawMarks(); },
+    /** Aller à un instant (liste des marqueurs de la fiche). */
+    seek(t) { video.pause(); video.currentTime = Math.max(0, Math.min(t, total() || t)); },
     destroy() { if (raf) cancelAnimationFrame(raf); video.removeEventListener('play', onPlay); video.removeEventListener('pause', onPause); },
   };
   draw();

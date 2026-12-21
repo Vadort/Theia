@@ -40,8 +40,9 @@ Sommaire : [Briques](#briques) · [Créer un workflow](#créer-un-workflow) · [
 
 Les messages (Logs, Fin, Validation), les valeurs des conditions et les conventions de nommage acceptent des
 variables : `{asset.code}`, `{asset.title}`, `{asset.filename}`, `{asset.ext}`, `{asset.id}`, `{asset.kind}`,
-`{asset.fields.<clé>}`, `{workflow.name}`, `{run.id}`, `{date}`, `{time}`. Une variable inconnue est refusée à
-l'enregistrement.
+`{asset.fields.<clé>}`, `{workflow.name}`, `{run.id}`, `{date}`, `{time}`, et pour un job lancé sur un subclip
+`{subclip.title}`, `{subclip.in}`, `{subclip.out}` (HH:MM:SS.mmm), `{subclip.duration}` (secondes ; vides sinon).
+Une variable inconnue est refusée à l'enregistrement.
 
 ### Déclencher par une recherche enregistrée
 
@@ -104,7 +105,7 @@ au-delà de 3 min) ; une erreur passagère est retentée 3 fois.
 
 **Fichier courant** : « le dernier fichier produit par le workflow » est celui du dernier **Transcoder** terminé du
 job. Les fichiers de travail de toutes les briques (Transcoder, rewrap, timecode, conversion, incrustation, slate,
-transcription, sidecar ; stockage objet, `workflow/<job>/…`) suivent **la même rétention que les autres jobs du MAM**
+transcription, sidecar ; stockage objet, `workflow/<job>/…`) suivent **la même rétention que les autres jobs de Theia**
 (`JOBS_RETENTION_DAYS`, 30 jours) : supprimés avec le job, sauf s'ils sont devenus l'original d'un asset. Les jobs de
 workflow terminés, leurs étapes et leurs travaux média sont purgés au même moment ; un job en cours ne l'est jamais.
 
@@ -194,6 +195,32 @@ fichier. Un média existant, ou un asset qui partage le fichier d'un autre (copi
 | **Diviser / Rejoindre les branches** | branches parallèles, puis attente de toutes |
 | **Sous-workflow** | lance un workflow « Appelé par un autre workflow » sur le même média, avec variables ; attend sa fin (ou non) |
 | **Pour chaque** | un sous-workflow par média d'une recherche enregistrée ou d'un dossier, ou par ligne d'une liste (`{var.item}`), N à la fois |
+
+### Briques de livraison
+
+| Brique | Rôle |
+|---|---|
+| **Conformité de livraison** | MediaConch (MediaArea, libre) contre un profil (PAD HD, web H.264, ProRes HQ, DNxHD) et / ou des règles en clair sur les champs MediaInfo, une par ligne : `Video Format = AVC`, `Audio SamplingRate >= 48000`, `Text absent`. Sorties « conforme » / « non conforme », rapport règle par règle |
+| **Correction de sonie** | 2 passes EBU R 128 : mesure, gain linéaire si la crête vraie le permet, sinon gain + limiteur (suréchantillonné à 192 kHz), puis nouvelle mesure. Cibles : EBU R 128 (−23 LUFS / −1 dBTP), CST-RT-017 PAD (−23 / −3), ATSC A/85 (−24 / −2), web (−16), musique (−14) ou personnalisée. Image recopiée, son réencodé dans la même famille (PCM reste PCM). Sorties « dans la tolérance » / « hors tolérance » |
+| **Sous-titres** | incruster (libass, taille, position, fond), intégrer comme piste sans réencoder l'image (MP4 / MOV : mov_text, MKV : SRT ; langue), ou convertir (SRT, WebVTT, TTML, ASS). Source : la dernière transcription, ou un média sous-titre de Theia (ID court) |
+| **Empreinte (fixité)** | MD5, SHA-1, SHA-256 ou xxHash64 de l'original, du proxy, du dernier fichier produit ou de la copie déposée par « Déposer » ; écrite dans un champ et / ou comparée à une valeur attendue (`{asset.fields.md5}`) : sorties « identique » / « différente » |
+| **Métadonnées depuis un fichier compagnon** | XML, JSON ou CSV du même nom à côté de l'original (stockage SMB/NFS) ou média de Theia ; une ligne `champ = chemin` par information (XML : `Programme/Titre`, `//Client`, `Programme/@id` ; JSON : `programme.titre` ; CSV : nom de colonne et ligne choisie par une colonne). 5 Mo au plus, DOCTYPE / ENTITY refusés |
+| **Condition** | une condition par ligne, `{var.analyse.loudness} > -23`, `{asset.filename} contient PROMO`, `{var.qc.passed} = oui`, `{asset.fields.client} est renseigné` ; toutes (ET) ou au moins une (OU) ; sorties « vrai » / « faux » |
+| **Marqueurs** | pose les défauts (noirs, figés, silences, contrôle qualité), les alertes PSE des briques précédentes et, si demandé, les changements de plan (détectés sur le worker) à leur timecode : sur la timeline du lecteur (fiche du média, clic = aller à l'instant) et / ou dans un champ texte. 500 au plus ; option : remplacer ceux déjà posés par le workflow |
+| **Rapport** | PDF et / ou HTML de l'exécution : propriétés techniques, sonie, contrôle qualité, défauts, PSE, conformité, empreintes, marqueurs, étapes, verdict. Joint au média (fiche, **Pièces jointes**, téléchargement seulement) ou fichier de travail |
+
+**Send to** avec **PAD** coché : option **Rapport du workflow à côté** (PDF ou HTML, `<nom>_rapport.pdf`), celui
+d'une brique « Rapport » précédente, sinon produit pour l'envoi ; déposé avec le fichier et les métadonnées.
+
+### Workflows sur un subclip
+
+Bouton **Workflow** sur chaque subclip de la fiche (droit `workflows.manage`), ou
+`POST /workflows/{id}/runs {"subclip_id": "…"}` : le job porte sur le média parent mais les traitements (analyse,
+transcodage, contrôle qualité, défauts, PSE, sonie, transcription, sous-titres, plans) ne lisent que le segment ;
+les marqueurs sont recalés sur le timecode du média parent ; **Send to** livre le subclip (le PAD ou le format pivot,
+jamais l'original entier ; nom du fichier d'après le titre du subclip). Les briques qui copient l'original (Copier,
+Déposer, Empreinte, Conformité) portent sur le fichier entier. Les sous-workflows lancés sur le même média héritent
+du subclip.
 
 Boucles : un workflow ne peut pas se relancer lui-même, directement ou par un autre (refus à l'enregistrement), et
 la profondeur d'appel est limitée à 5. Contrôle qualité, défauts et PSE : bouton **Rapport (.txt)** dans le job

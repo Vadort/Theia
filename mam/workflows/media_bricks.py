@@ -31,6 +31,26 @@ NAME_BAD = re.compile(r"[^\w .,()+@&'-]+")
 
 # --- Outils communs -------------------------------------------------------------------------------------------------
 
+# Travaux qui lisent le CONTENU du média : sur un subclip, ils ne lisent que le segment (FFmpeg -ss / -to sur l'original
+# ou le proxy). Les autres (copie, dépôt, empreinte, conformité, fichier compagnon…) portent sur le fichier entier.
+CLIP_KINDS = {"transcode", "qc", "op", "analyze", "transcribe", "loudness", "subtitles", "scenes"}
+
+
+def with_clip(ctx: StepContext, kind: str, params: dict) -> dict:
+    """Paramètres du travail, avec le segment du subclip si la source est l'original ou un dérivé du média (un fichier
+    produit par une brique précédente est déjà le segment)."""
+    if not ctx.clip or kind not in CLIP_KINDS or ctx.asset is None or not params.get("source_key"):
+        return params
+    keys = {ctx.asset.storage_key} | {d.storage_key for d in ctx.asset.derivatives if d.storage_key}
+    if params["source_key"] not in keys:
+        return params
+    a, b = float(ctx.clip["tc_in"]), float(ctx.clip["tc_out"])
+    out = {**params, "clip": [a, b]}
+    if out.get("duration"):
+        out["duration"] = round(b - a, 3)
+    return out
+
+
 def await_job(ctx: StepContext, kind: str, params: dict, extra: dict | None = None) -> WorkflowMediaJob:
     """Crée le travail média à la première exécution de l'étape, puis attend sa fin (étape « en action »). Renvoie le
     travail terminé ; échec du travail → échec de l'étape avec sa raison."""
@@ -46,6 +66,7 @@ def await_job(ctx: StepContext, kind: str, params: dict, extra: dict | None = No
             raise BrickError(job.error or "travail média annulé")
         out.update(progress=job.progress, detail=job.detail)
         raise Postpone(ctx.now + timedelta(seconds=MEDIA_RECHECK_SECONDS), out, status="running")
+    params = with_clip(ctx, kind, params)
     job = WorkflowMediaJob(kind=kind, params=params, status="pending", detail="en attente du service transcoder",
                            run_id=uuid.UUID(ctx.run_id) if ctx.run_id else None,
                            step_id=uuid.UUID(ctx.step_id) if ctx.step_id else None,
@@ -511,7 +532,7 @@ def _run_deposit(ctx: StepContext) -> dict:
                   {"source": src.get("label")})
     job = await_job(ctx, "deposit", {})
     r = job.result or {}
-    return {"deposited": True, "storage": r.get("storage"), "path": r.get("path"), "size": r.get("size"),
+    return {"deposited": True, "storage": r.get("storage"), "storage_id": ctx.params["storage_id"], "path": r.get("path"), "size": r.get("size"),
             "message": f"{r.get('storage')} › {r.get('path')}"}
 
 

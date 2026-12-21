@@ -17,12 +17,18 @@ export function workflowOptionLabel(w) {
   return `${w.name}${w.enabled ? '' : ' (désactivé)'}${w.active_jobs ? ` · ${w.active_jobs} job(s) en cours` : ''}`;
 }
 
-/** Titre du dialogue et compte-rendu : un média nommé, ou « N médias ». */
-export function sendTitle(assets) {
+/** Titre du dialogue et compte-rendu : un média nommé, un subclip, ou « N médias ». */
+export function sendTitle(assets, subclip = null) {
+  if (subclip) return `Envoyer le subclip « ${subclip.title} » vers un workflow`;
   return assets.length === 1 ? `Envoyer « ${assets[0].title} » vers un workflow` : `Envoyer ${assets.length} médias vers un workflow`;
 }
 
-export async function sendToWorkflow({ api, asset, assets: many, host, onDone = () => {} }) {
+/** Corps de la requête de lancement : le subclip (segment du média) ou le média. */
+export function runBody(assetId, subclip = null) {
+  return subclip ? { subclip_id: subclip.id } : { asset_id: assetId };
+}
+
+export async function sendToWorkflow({ api, asset, assets: many, subclip = null, host, onDone = () => {} }) {
   const assets = many || [asset];
   let list;
   try { list = await api.workflows(); } catch (err) { formMessage(host, 'error', `Workflows indisponibles : ${err.message}`); return; }
@@ -43,9 +49,9 @@ export async function sendToWorkflow({ api, asset, assets: many, host, onDone = 
     busy(button, true, 'Envoi…');
     if (assets.length === 1) {
       try {
-        await api.startWorkflow(wf.id, { asset_id: assets[0].id });
+        await api.startWorkflow(wf.id, runBody(assets[0].id, subclip));
         dialog.close();
-        replace(host, h('p', { class: 'form-msg form-msg-ok', role: 'status' }, `« ${assets[0].title} » envoyé vers le workflow « ${wf.name} ». `,
+        replace(host, h('p', { class: 'form-msg form-msg-ok', role: 'status' }, `${subclip ? `Subclip « ${subclip.title} »` : `« ${assets[0].title} »`} envoyé vers le workflow « ${wf.name} ». `,
           h('a', { href: `#/workflows?id=${encodeURIComponent(wf.id)}` }, 'Suivre le job')));
         onDone();
       } catch (err) {
@@ -63,9 +69,10 @@ export async function sendToWorkflow({ api, asset, assets: many, host, onDone = 
       result.succeeded.length ? h('a', { href: `#/workflows?id=${encodeURIComponent(wf.id)}` }, 'Suivre les jobs') : null), failureDetails(reasons));
     onDone(result);
   };
-  dialog = openDialog({ title: sendTitle(assets),
+  dialog = openDialog({ title: sendTitle(assets, subclip),
     body: h('div', {}, h('div', { class: 'field' }, h('label', { for: select.id }, 'Workflow'), select,
-      h('p', { class: 'help', id: 'wf-send-help' }, assets.length === 1 ? 'Le workflow démarre tout de suite sur ce média, quel que soit son déclencheur. Les briques s’exécutent avec les droits du propriétaire du workflow.' : `Un job par média (${assets.length}), lancés tout de suite quel que soit le déclencheur. Les briques s’exécutent avec les droits du propriétaire du workflow.`)), out),
+      h('p', { class: 'help', id: 'wf-send-help' }, subclip ? 'Le workflow démarre tout de suite et ne traite que le segment du subclip (analyses, traitements, Send to) ; les briques qui copient l’original (dépôt, copie, empreinte, conformité) portent sur le fichier entier. Les briques s’exécutent avec les droits du propriétaire du workflow.'
+        : assets.length === 1 ? 'Le workflow démarre tout de suite sur ce média, quel que soit son déclencheur. Les briques s’exécutent avec les droits du propriétaire du workflow.' : `Un job par média (${assets.length}), lancés tout de suite quel que soit le déclencheur. Les briques s’exécutent avec les droits du propriétaire du workflow.`)), out),
     actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Annuler'),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: go }, icon('flow'), 'Envoyer')] });
   select.focus();

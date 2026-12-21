@@ -123,7 +123,9 @@ def start_child(ctx: StepContext, wf: Workflow, asset: Asset | None, prefix: str
         raise BrickError(f"trop de sous-workflows imbriqués ({MAX_DEPTH} au plus)")
     if not wf.enabled:
         raise BrickError(f"le sous-workflow « {wf.name} » est désactivé")
-    child = create_run(ctx.db, wf, asset, f"{prefix}:{ctx.run_id}:{ctx.node_id}:d{depth}:{uuid.uuid4().hex[:8]}", "workflow.call")
+    same_asset = asset is not None and ctx.asset is not None and asset.id == ctx.asset.id
+    child = create_run(ctx.db, wf, asset, f"{prefix}:{ctx.run_id}:{ctx.node_id}:d{depth}:{uuid.uuid4().hex[:8]}", "workflow.call",
+                       clip=ctx.clip if same_asset else None)
     if values:                              # variables d'entrée : étape « Variable » déjà faite, lue par le sous-workflow
         ctx.db.add(WorkflowStep(run_id=child.id, position=-1, node_id="_input", from_node_id=None, brick="var.set",
                                 params={}, status="succeeded", attempts=1, output={"vars": values, "message": "variables reçues"},

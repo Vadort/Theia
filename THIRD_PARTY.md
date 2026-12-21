@@ -91,6 +91,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | watchfiles | 1.3.0 | MIT |
 | websockets | 17.4 | BSD-3-Clause |
 | wrapt | 2.5.2 | BSD-2-Clause |
+| xxhash | 3.8.2 | BSD-2-Clause |
 
 **LGPL (`psycopg`, `psycopg-binary`, `ldap3`)** : utilisées comme bibliothèques, sans modification et sans copie de
 leur code dans Theia. La LGPL le permet dans un projet sous une autre licence. Si vous modifiez ces bibliothèques
@@ -107,6 +108,7 @@ Construites par le `Dockerfile` à partir des paquets Debian et des sources offi
 | [bmx](https://github.com/ebu/bmx) (EBU), v1.7 | `media`, `media-mxl` | BSD-3-Clause | outils MXF `raw2bmx`, `mxf2raw` |
 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 1.2.1, avec CTranslate2, onnxruntime, tokenizers, PyAV | `media` | MIT (CTranslate2 MIT, onnxruntime MIT, tokenizers Apache-2.0, PyAV BSD-3-Clause) | brique « Transcription », environnement séparé `/opt/whisper` |
 | Modèles [Whisper](https://github.com/openai/whisper) base et small (conversion CTranslate2 `Systran/faster-whisper-*`) | `media` | MIT | intégrés à l'image (aucun téléchargement à l'exécution) |
+| [MediaConch](https://mediaarea.net/MediaConch) (paquet Debian `mediaconch`, avec MediaInfoLib) | `media` | GPL-3.0-or-later OR MPL-2.0 (MediaInfoLib BSD-2-Clause) | brique « Conformité de livraison », programme séparé appelé en ligne de commande (aucun lien avec le code de Theia) |
 | [MXL](https://github.com/dmf-mxl/mxl) (Media eXchange Layer) | `media-mxl` | Apache-2.0 | SDK et greffon GStreamer |
 | [GStreamer](https://gstreamer.freedesktop.org) (paquets Debian) | `media-mxl` | LGPL-2.1-or-later | enregistrement MXL |
 | cifs-utils, nfs-common (paquets Debian) | `mounter` | GPL-2.0 / GPL-3.0 | montage SMB/NFS |

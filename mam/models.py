@@ -86,6 +86,9 @@ class Asset(Base):
     versions: Mapped[list["AssetVersion"]] = relationship(
         back_populates="asset", cascade="all, delete-orphan", passive_deletes=True, order_by="AssetVersion.number.desc()"
     )
+    attachments: Mapped[list["AssetAttachment"]] = relationship(
+        back_populates="asset", cascade="all, delete-orphan", passive_deletes=True, order_by="AssetAttachment.created_at"
+    )
     # Déclarée pour que l'ORM insère le dossier avant l'asset dans un même flush (clé étrangère).
     folder: Mapped["Folder | None"] = relationship()
     storage: Mapped["Storage | None"] = relationship()
@@ -779,6 +782,42 @@ class Subclip(Base):
     __table_args__ = (UniqueConstraint("asset_id", "tc_in", "tc_out", name="uq_subclips_asset_range"),)
 
 
+class AssetMarker(Base):
+    """Marqueur du lecteur : instant (et durée facultative) d'un média, posé par un workflow (brique « Marqueurs » :
+    défauts, plans, alertes PSE) ; affiché sur la timeline de la fiche. Supprimé avec le média."""
+
+    __tablename__ = "asset_markers"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), index=True)
+    tc: Mapped[float] = mapped_column(Float)                              # secondes depuis le début
+    duration: Mapped[float | None] = mapped_column(Float)
+    kind: Mapped[str] = mapped_column(String(16))                         # black | freeze | silence | pse | scene | qc
+    label: Mapped[str] = mapped_column(String(255))
+    source: Mapped[str | None] = mapped_column(String(255))               # workflow qui l'a posé
+    workflow_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflows.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AssetAttachment(Base):
+    """Pièce jointe d'un média (rapport PDF / HTML d'un workflow…) : fichier du stockage objet sous
+    « attachments/<asset>/ », hors fichiers de travail (jamais purgé par la rétention). Supprimée avec le média."""
+
+    __tablename__ = "asset_attachments"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    storage_key: Mapped[str] = mapped_column(String(512))
+    mime_type: Mapped[str] = mapped_column(String(100))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    source: Mapped[str | None] = mapped_column(String(255))               # workflow qui l'a produite
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    asset: Mapped["Asset"] = relationship(back_populates="attachments")
+
+
 class StorageScan(Base):
     """Indexation (ou réconciliation) d'un stockage : fichiers trouvés, ajoutés, modifiés, absents, erreurs."""
 
@@ -947,6 +986,12 @@ class WorkflowRun(Base):
     started_by: Mapped[uuid.UUID | None] = mapped_column()      # lancement manuel : qui
     status: Mapped[str] = mapped_column(String(16), default="pending")   # pending|running|succeeded|failed|cancelled
     current_step: Mapped[int] = mapped_column(Integer, default=0)      # étapes terminées
+    # Exécution sur un subclip : segment [clip_in, clip_out[ (secondes) de l'original, copié au lancement (un subclip
+    # modifié ou supprimé ensuite ne change pas l'exécution) ; les traitements du worker ne lisent que ce segment.
+    subclip_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("subclips.id", ondelete="SET NULL"))
+    subclip_title: Mapped[str | None] = mapped_column(String(255))
+    clip_in: Mapped[float | None] = mapped_column(Float)
+    clip_out: Mapped[float | None] = mapped_column(Float)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -550,6 +550,7 @@ def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
                                                     Asset.storage_key.startswith(f"storages/{s.id}/", autoescape=True)))):
         keys += [d.storage_key for d in asset.derivatives if not d.uses_original and d.storage_key]
         keys += [v.storage_key for v in asset.versions if v.storage_key]
+        keys += [a.storage_key for a in asset.attachments]
         db.delete(asset)
         removed += 1
     db.flush()

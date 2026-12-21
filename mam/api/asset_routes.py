@@ -405,7 +405,8 @@ def _delete_asset(db: Session, storage: S3Storage, principal: Principal, asset_i
     asset = _asset_for(db, principal, asset_id, Right.DELETE)
     # Un pivot qui réutilise l'original n'a pas de fichier propre.
     keys = [asset.storage_key] + [d.storage_key for d in asset.derivatives if not d.uses_original] \
-        + [v.storage_key for v in asset.versions]                # versions précédentes de l'original
+        + [v.storage_key for v in asset.versions] \
+        + [a.storage_key for a in asset.attachments]             # versions précédentes, pièces jointes
     folder_id = asset.folder_id
     for r in db.scalars(select(IngestRecording).where(IngestRecording.asset_id == asset.id)):
         if r.live_segments:                               # segments du proxy en direct (au mieux)

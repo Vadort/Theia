@@ -104,6 +104,7 @@ class StepContext:
     node_id: str = ""
     graph: dict = field(default_factory=dict)
     after_commit: list = field(default_factory=list)     # appelés par le moteur une fois l'étape validée
+    clip: dict | None = None            # exécution sur un subclip : {id, title, tc_in, tc_out} (secondes de l'original)
 
 
 @dataclass(frozen=True)
@@ -175,7 +176,10 @@ TEMPLATE_VARS = {"asset.code": "ID court du média", "asset.title": "titre", "as
                  "asset.id": "identifiant complet", "asset.kind": "type (video, audio, image)",
                  "asset.ext": "extension du fichier (mxf, mp4…)",
                  "workflow.name": "nom du workflow", "run.id": "identifiant de l'exécution",
-                 "date": "date du jour (AAAA-MM-JJ)", "time": "heure (HH:MM:SS)"}
+                 "date": "date du jour (AAAA-MM-JJ)", "time": "heure (HH:MM:SS)",
+                 "subclip.title": "titre du subclip (exécution sur un subclip, sinon vide)",
+                 "subclip.in": "point d'entrée du subclip (HH:MM:SS.mmm)", "subclip.out": "point de sortie du subclip",
+                 "subclip.duration": "durée du subclip (s)"}
 
 
 ERROR_VARS = ("error.message", "error.brick", "error.node")
@@ -193,6 +197,10 @@ def template_errors(text: str) -> list[str]:
             continue
         bad.append("{" + name + "}")
     return bad
+
+
+def _clock(s: float) -> str:
+    return f"{int(s // 3600):02d}:{int(s // 60 % 60):02d}:{s % 60:06.3f}"
 
 
 def render_template(text: str, ctx: StepContext, escape=None) -> str:
@@ -218,7 +226,11 @@ def render_template(text: str, ctx: StepContext, escape=None) -> str:
                    "asset.kind": lambda: asset_kind(asset), "workflow.name": lambda: ctx.workflow_name,
                    "asset.ext": lambda: asset.filename.rsplit(".", 1)[1].lower() if "." in asset.filename else "",
                    "run.id": lambda: ctx.run_id, "date": lambda: ctx.now.strftime("%Y-%m-%d"),
-                   "time": lambda: ctx.now.strftime("%H:%M:%S")}
+                   "time": lambda: ctx.now.strftime("%H:%M:%S"),
+                   "subclip.title": lambda: (ctx.clip or {}).get("title"),
+                   "subclip.in": lambda: _clock(ctx.clip["tc_in"]) if ctx.clip else None,
+                   "subclip.out": lambda: _clock(ctx.clip["tc_out"]) if ctx.clip else None,
+                   "subclip.duration": lambda: f"{ctx.clip['tc_out'] - ctx.clip['tc_in']:.3f}" if ctx.clip else None}
         if name not in getters:
             return m.group(0)
         v = getters[name]()
@@ -369,8 +381,15 @@ def _validate_send(db: Session, principal: Principal, params: dict) -> dict:
     sidecar = params.get("sidecar") or "none"
     if sidecar not in SIDECARS:
         raise BrickInvalid({"sidecar": "choix inconnu"})
+    report = params.get("report") or "none"
+    if report not in SEND_REPORTS:
+        raise BrickInvalid({"report": "choix inconnu"})
+    pad = bool(params.get("pad", True))
     return {"storage_id": str(params["storage_id"]), "storage_subdir": subdir, "overwrite": bool(params.get("overwrite", False)),
-            "pad": bool(params.get("pad", True)), "sidecar": sidecar}
+            "pad": pad, "sidecar": sidecar, "report": report if pad else "none"}
+
+
+SEND_REPORTS = {"none": "Non", "pdf": "PDF (même nom, _rapport.pdf)", "html": "HTML (même nom, _rapport.html)"}
 
 
 SIDECARS = {"none": "Aucun", "json": "JSON (même nom, .json)", "xml": "XML (même nom, .xml)"}
@@ -414,11 +433,11 @@ def _run_send(ctx: StepContext) -> dict:
     from mam.send import default_filename, describe_delivery, pivot_plan, validate_filename
     asset = _require_asset(ctx)
     pad = ctx.params.get("pad", True)
-    if (ctx.output or {}).get("media_job"):             # fichier de métadonnées en cours de dépôt (2e passage)
+    if (ctx.output or {}).get("media_job"):             # sidecar / rapport en cours de dépôt (2e passage)
         from mam.workflows.media_bricks import await_job
         await_job(ctx, "deposit", {})
         out = {k: v for k, v in ctx.output.items() if k not in ("media_job", "progress", "detail")}
-        out["message"] = f"{out.get('filename')} + {out.get('sidecar_name')}"
+        out["message"] = " + ".join(x for x in (out.get("filename"), out.get("sidecar_name"), out.get("report_name")) if x)
         return out
     if not has_capability(ctx.db, ctx.principal, "assets.send"):
         raise BrickError("le propriétaire du workflow n'a plus le droit « Send to »")
@@ -427,8 +446,11 @@ def _run_send(ctx: StepContext) -> dict:
         storage = _target(ctx.db, ctx.principal, uuid.UUID(ctx.params["storage_id"]))
         # Sans PAD (contrôle qualité fait par une brique « Contrôle qualité ») : comme « Envoyer quand même », format
         # pivot déjà produit, ou produit pendant l'envoi, ou original tel quel ; ni transcodage PAD ni contrôle PAD.
-        plan = None if pad else pivot_plan(ctx.db, asset)
-        filename = validate_filename(default_filename(asset.title, plan["extension"] if plan else describe_delivery()["extension"]))
+        plan = None if pad else pivot_plan(ctx.db, asset, clip=bool(ctx.clip))
+        if ctx.clip and plan is not None and plan["mode"] == "original":
+            raise BrickError("subclip sans PAD : aucun format pivot configuré (jamais l'original entier pour un subclip)")
+        title = ctx.clip["title"] if ctx.clip and ctx.clip.get("title") else asset.title
+        filename = validate_filename(default_filename(title, plan["extension"] if plan else describe_delivery()["extension"]))
         _check_name(ctx.db, storage, ctx.params.get("storage_subdir"), filename, ctx.params.get("overwrite", False), False)
     except HTTPException as exc:
         detail = exc.detail
@@ -439,26 +461,51 @@ def _run_send(ctx: StepContext) -> dict:
     job = SendJob(asset_id=asset.id, storage_id=storage.id, storage_subdir=ctx.params.get("storage_subdir"), filename=filename,
                   overwrite=ctx.params.get("overwrite", False), status="pending", created_by=ctx.principal.user.id,
                   kind="pad" if pad else "pivot", detail="en attente" if pad else f"en attente : {plan['label']}")
+    if ctx.clip:
+        # Exécution sur un subclip : seul le segment est livré (même traitement que le Send to d'un subclip).
+        job.clip_in, job.clip_out, job.clip_title = ctx.clip["tc_in"], ctx.clip["tc_out"], ctx.clip.get("title")
+        job.subclip_id = uuid.UUID(ctx.clip["id"]) if ctx.clip.get("id") else None
     ctx.db.add(job)
     ctx.db.flush()
     out = {"send_id": str(job.id), "storage": storage.name, "filename": filename, "pad": pad,
            **({} if pad else {"delivery": plan["label"]})}
+    # Fichiers à côté du média, du même nom (fichier temporaire puis nom final, par le service transcoder, en un seul
+    # travail) : sidecar de métadonnées ; rapport du workflow (avec le PAD seulement). Un nom déjà pris : remplacé
+    # seulement si « Remplacer » est coché.
+    deposits = []
+    stem = filename.rsplit(".", 1)[0]
     fmt = ctx.params.get("sidecar", "none")
     if fmt != "none":
-        # Fichier de métadonnées (sidecar) : même nom que le média, déposé à côté par le service transcoder (fichier
-        # temporaire puis nom final). Un nom déjà pris : remplacé seulement si « Remplacer » est coché.
         import io
         from mam.api.metadata_field_routes import definitions
         from mam.storage import get_storage
         from mam.workflows import media
-        from mam.workflows.media_bricks import await_job
-        name = f"{filename.rsplit('.', 1)[0]}.{fmt}"
+        name = f"{stem}.{fmt}"
         content = sidecar_content(asset, fmt, filename, ctx, {f.key: f.label for f in definitions(ctx.db)})
         key = f"{media.WORK_PREFIX}{ctx.run_id}/{uuid.uuid4().hex}.{fmt}"
         get_storage().put(key, io.BytesIO(content), "application/json" if fmt == "json" else "application/xml")
         out["sidecar_name"] = name
-        await_job(ctx, "deposit", {"source_key": key, "size": len(content), "storage_id": str(storage.id),
-                                   "subdir": ctx.params.get("storage_subdir"), "filename": name,
+        deposits.append({"source_key": key, "size": len(content), "filename": name})
+    rfmt = ctx.params.get("report", "none") if pad else "none"
+    if rfmt != "none":
+        # Rapport d'une brique « Rapport » déjà faite (même format), sinon produit ici (étapes faites jusqu'à l'envoi).
+        from mam.models import WorkflowStep
+        report_file = None
+        for step in ctx.db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == uuid.UUID(ctx.run_id),
+                                                              WorkflowStep.status == "succeeded", WorkflowStep.brick == "report.create")
+                                   .order_by(WorkflowStep.finished_at.desc())):
+            report_file = next((f for f in (step.output or {}).get("report_files") or [] if f.get("ext") == rfmt), None)
+            if report_file:
+                break
+        if report_file is None:
+            from mam.workflows.delivery_bricks import make_report
+            report_file = make_report(ctx, rfmt, "Rapport de livraison — {asset.title}", True, False)[0]
+        out["report_name"] = f"{stem}_rapport.{rfmt}"
+        deposits.append({"source_key": report_file["key"], "size": report_file["size"], "filename": out["report_name"]})
+    if deposits:
+        from mam.workflows.media_bricks import await_job
+        await_job(ctx, "deposit", {**deposits[0], "files": deposits, "storage_id": str(storage.id),
+                                   "subdir": ctx.params.get("storage_subdir"),
                                    "conflict": "overwrite" if ctx.params.get("overwrite") else "fail"}, out)
     return out
 
@@ -942,7 +989,8 @@ def _run_delete(ctx: StepContext) -> dict:
                              "(passez le stockage en écriture, ou choisissez « L'asset seulement »)")
         job = await_job(ctx, "purge", {"storage_id": str(storage.id), "path": external[1]})
         purged = job.result or {}
-    keys = [d.storage_key for d in asset.derivatives if not d.uses_original] + [v.storage_key for v in asset.versions]
+    keys = [d.storage_key for d in asset.derivatives if not d.uses_original] + [v.storage_key for v in asset.versions] \
+        + [a.storage_key for a in asset.attachments]
     if mode == "media" and external is None:
         keys.insert(0, asset.storage_key)
     info = {"deleted": True, "mode": mode, "title": asset.title, "code": asset.code,
@@ -1125,7 +1173,11 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                        Param("storage_subdir", "text", "Sous-dossier", help="Facultatif, sur le stockage de playout."),
                        Param("overwrite", "bool", "Remplacer un fichier du même nom", default=False),
                        Param("sidecar", "choice", "Métadonnées à côté (sidecar)", default="none", choices=SIDECARS,
-                             help="Fichier du même nom que le média : identité, technique et informations de production.")),
+                             help="Fichier du même nom que le média : identité, technique et informations de production."),
+                       Param("report", "choice", "Rapport du workflow à côté", default="none", choices=SEND_REPORTS,
+                             when=("pad", (True,)),
+                             help="Celui de la brique « Rapport » placée avant (même format), sinon produit à l'envoi : "
+                                  "technique, sonie, contrôles, conformité, étapes.")),
                       produces=(("filename", "nom du fichier envoyé"), ("storage", "stockage"), ("send_id", "identifiant de l'envoi"))),
                 _validate_send, _run_send),
     "derivatives.regenerate": (Brick("derivatives.regenerate", "action", "Relancer proxy / forme d'onde / vignette",
@@ -1381,6 +1433,7 @@ def run_action(brick: str, ctx: StepContext) -> dict:
 import mam.workflows.integrations  # noqa: E402,F401
 import mam.workflows.media_bricks  # noqa: E402,F401
 import mam.workflows.advanced_bricks  # noqa: E402,F401
+import mam.workflows.delivery_bricks  # noqa: E402,F401
 import mam.workflows.notify  # noqa: E402,F401
 import mam.workflows.events  # noqa: E402,F401
 import mam.workflows.composition  # noqa: E402,F401

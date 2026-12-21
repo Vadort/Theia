@@ -17,6 +17,8 @@ import { renameControl, versionsSection } from '../versions.js';
 import { decisionNode, encoderNode } from '../decision.js';
 import { sendSection } from '../send.js';
 import { subclipSection } from '../subclips.js';
+import { annotationsSection } from '../annotations.js';
+import { sendToWorkflow } from '../workflow-send.js';
 
 const EXPECTED = { video: ['thumbnail', 'proxy'], image: ['thumbnail'] };
 const ACTIVE = new Set(['pending', 'processing']);
@@ -165,6 +167,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let versions = null;                         // historique des versions, rechargé quand la version change
   let sends = null;                            // envois « Send to » (suivi autonome, actualisé tant qu'un envoi est actif)
   let subclips = { key: null, section: null }; // subclips (vidéos) : conservés tant que les droits ne changent pas
+  let annots = null;                           // marqueurs et pièces jointes posés par les workflows
   const pivotSettings = await api.pivotSettings(signal).catch(() => null);   // libellés et format attendu
   let fieldDefs = null;                                                       // schéma des métadonnées descriptives
   let fieldDefsError = null;
@@ -315,6 +318,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       preview.node?.destroy?.();                  // lecteur du proxy en direct : arrêt des chargements
       preview = { key, node: previewNode(asset, token, tokenError, mayRetry, reload, api, { markers: meta.detected_kind === 'video' }) };
       subclips.section?.sync();                   // nouveau lecteur : points et subclips reportés sur sa timeline
+      annots?.sync();
     }
     // Forme d'onde : chargée dès qu'elle est prête (la fiche est relue tant qu'un traitement est en cours).
     preview.node?.waveform?.update(asset.derivatives.find((d) => d.kind === 'waveform'),
@@ -351,7 +355,12 @@ export async function render({ api, state, args, main, signal, navigate }) {
       subclips.section?.destroy();
       subclips = { key: subKey, section: subclipSection({ api, asset, signal, fps: parseFps(meta) || 25, canEdit: can(rights, 'edit'),
         canSend: hasCap(state.me, 'assets.send'), getMarkers: () => preview.node?.markers || null,
-        onSend: (clip) => sends.open(clip) }) };
+        onSend: (clip) => sends.open(clip),
+        onWorkflow: hasCap(state.me, 'workflows.manage') ? (clip) => sendToWorkflow({ api, asset, subclip: clip, host: msg }) : null }) };
+    }
+    if (!annots) {
+      annots = annotationsSection({ api, asset, signal, fps: parseFps(meta) || 25, canEdit: can(rights, 'edit'),
+        getMarkers: () => preview.node?.markers || null, getToken: () => (tokenError ? null : token) });
     }
     if (!versions) versions = versionsSection({ api, asset, token: tokenError || !mayDownload ? null : token, onChanged: refresh });
     else versions.update(asset, tokenError ? null : token);
@@ -409,6 +418,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
           h('section', { class: 'card', 'aria-labelledby': 'h-tech' }, h('h2', { id: 'h-tech' }, 'Informations techniques'), techInfo))),
       subclips.section ? h('section', { 'aria-labelledby': 'h-subclips' }, h('h2', { id: 'h-subclips' }, 'Subclips'),
         h('div', { class: 'card' }, subclips.section.node)) : null,
+      annots.node,
       h('section', { 'aria-labelledby': 'h-meta' }, h('h2', { id: 'h-meta' }, 'Métadonnées'),
         h('div', { class: 'card' }, production.section ? production.section.node
           : h('p', { class: 'field-error', role: 'alert' }, `Informations de production indisponibles : ${fieldDefsError?.message || 'schéma des champs non chargé'}.`)),

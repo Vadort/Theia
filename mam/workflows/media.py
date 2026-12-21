@@ -9,6 +9,7 @@ transcoder sur le nœud media — jamais par le service workflow ni sur le manag
   service), une place de la limite globale FFmpeg (12 au plus) par job FFmpeg. À la fin, l'étape qui attend est
   réveillée aussitôt.
 """
+import io
 import logging
 import math
 import os
@@ -636,6 +637,24 @@ class JobFailed(Exception):
 _ACTIVE: dict = {}
 _ACTIVE_LOCK = threading.Lock()
 _CURRENT = threading.local()
+CLIP_SOURCE_NAMES = ("source", "input.")          # fichier source d'un travail dans son dossier (pas logo, sous-titres…)
+
+
+def is_clip_source(path) -> bool:
+    return isinstance(path, str) and os.path.basename(path).startswith(CLIP_SOURCE_NAMES)
+
+
+def clip_inputs(args: list[str], clip: list[float]) -> list[str]:
+    """Subclip : lecture du seul segment [début, fin[ de la source (options d'entrée -ss / -to : à l'image près quand
+    le flux est réencodé, sur l'image clé précédente quand il est recopié ; horodatage repartant de 0)."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "-i" and i + 1 < len(args) and is_clip_source(args[i + 1]):
+            out += ["-ss", f"{clip[0]:.3f}", "-to", f"{clip[1]:.3f}"]
+        out.append(args[i])
+        i += 1
+    return out
 
 
 def _stack_of(thread_id: int | None) -> str:
@@ -827,6 +846,9 @@ class MediaRunner:
             yield
 
     def _ff(self, job_id, args, duration=None, lo=5, hi=95, gpu=False) -> None:
+        clip = getattr(_CURRENT, "clip", None)
+        if clip:
+            args = clip_inputs(args, clip)
         kw = {"on_progress": self._progress(job_id, lo, hi), "duration": duration} if duration else {}
         if self.idle_timeout:
             kw["idle_timeout"] = self.idle_timeout
@@ -887,6 +909,18 @@ class MediaRunner:
                 metrics.WORKFLOW_MEDIA_DURATION.labels(label).observe(_time.monotonic() - started)
 
     def _process(self, job_id) -> str:
+        clip = None
+        with self.session() as db:
+            from mam.models import WorkflowMediaJob
+            job = db.get(WorkflowMediaJob, job_id)
+            clip = (job.params or {}).get("clip") if job is not None else None
+        _CURRENT.clip = [float(clip[0]), float(clip[1])] if isinstance(clip, list) and len(clip) == 2 else None
+        try:
+            return self._process_job(job_id)
+        finally:
+            _CURRENT.clip = None
+
+    def _process_job(self, job_id) -> str:
         from mam.models import WorkflowMediaJob
         from mam.storage import StorageError
         with self.session() as db:
@@ -895,7 +929,9 @@ class MediaRunner:
             ctx = {"media_job_id": str(job.id), "kind": kind, "run_id": str(job.run_id) if job.run_id else None}
         handler = {"transcode": self._transcode, "qc": self._qc, "copy": self._copy, "deposit": self._deposit, "stat": self._stat,
                    "purge": self._purge, "script": self._script, "op": self._op, "analyze": self._analyze,
-                   "transcribe": self._transcribe}.get(kind)
+                   "transcribe": self._transcribe, "loudness": self._loudness, "subtitles": self._subtitles,
+                   "scenes": self._scenes, "conform": self._conform, "checksum": self._checksum,
+                   "sidecar": self._sidecar}.get(kind)
         try:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
@@ -936,7 +972,12 @@ class MediaRunner:
 
     def _probe(self, path: str) -> dict:
         from mam.indexer.probe import run_ffprobe
-        return (self.probe or run_ffprobe)(path, 120)
+        info = (self.probe or run_ffprobe)(path, 120)
+        clip = getattr(_CURRENT, "clip", None)
+        if clip and is_clip_source(path) and isinstance(info, dict):
+            # Subclip : durée du segment (progression, analyse, contrôle qualité, durée du slate collé…).
+            info = {**info, "format": {**(info.get("format") or {}), "duration": f"{clip[1] - clip[0]:.3f}"}}
+        return info
 
     def _transcode(self, job_id, p: dict) -> dict:
         opts = clean_transcode(p["options"])
@@ -1117,6 +1158,14 @@ class MediaRunner:
         with self.workspace() as work:
             src = os.path.join(work, f"input.{p.get('source_ext') or 'bin'}")
             self._fetch(job_id, p["source_key"], src, 0, 8)
+            if getattr(_CURRENT, "clip", None):
+                # Subclip : son du seul segment (Whisper lit le fichier lui-même) ; sous-titres à partir de 0.
+                seg = os.path.join(work, "segment.wav")
+                self._step(job_id, "extraction du son du subclip", 8)
+                self._ff(job_id, ["-i", src, "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                                  "-f", "wav", seg], None, 8, 10)
+                os.remove(src)
+                src = seg
             with open(os.path.join(work, "params.json"), "w", encoding="utf-8") as f:
                 json.dump({"input": src, "model": p.get("model", "base"), "language": p.get("language", "auto"),
                            "vad": p.get("vad", True), "threads": 2}, f)
@@ -1158,6 +1207,196 @@ class MediaRunner:
         result["files"] = files
         return result
 
+    # --- Briques de livraison (mam.workflows.delivery_ops) ---------------------------------------------------------
+
+    def _r128(self, job_id, path: str, work: str, info: dict, name: str, lo: float, hi: float) -> dict:
+        from mam import pad
+        try:
+            duration = float((info.get("format") or {}).get("duration") or 0) or None
+        except ValueError:
+            duration = None
+        self._ff(job_id, pad.loudness_args(path, work, info, name), duration, lo, hi)
+        try:
+            with open(os.path.join(work, f"{name}.txt"), encoding="utf-8", errors="replace") as f:
+                return pad.parse_r128(f.read())
+        except FileNotFoundError:
+            return {}
+
+    def _loudness(self, job_id, p: dict) -> dict:
+        """Correction de sonie : mesure du mixage principal, gain (et limiteur si besoin), vérification du résultat."""
+        from mam.workflows import delivery_ops as dops
+        from mam.workflows import media_ops as ops
+        target, peak = float(p["target"]), float(p["true_peak"])
+        with self.workspace() as work:
+            src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
+            self._fetch(job_id, p["source_key"], src)
+            info = self._probe(src)
+            audio = next((s for s in info.get("streams") or [] if s.get("codec_type") == "audio"), None)
+            if audio is None:
+                raise JobFailed("aucune piste son à corriger")
+            self._step(job_id, "mesure de la sonie (EBU R 128)", 6)
+            before = self._r128(job_id, src, work, info, "before", 6, 35)
+            try:
+                plan = dops.loudness_plan(before, target, peak, int(audio.get("sample_rate") or 48000))
+            except ValueError as exc:
+                raise JobFailed(str(exc)) from None
+            ext, muxer, mime = dops.loudness_output(p, p.get("source_ext"))
+            dst = os.path.join(work, f"output.{ext}")
+            self._step(job_id, f"correction ({plan['gain']:+.1f} dB" + (", limiteur de crêtes)" if plan["method"] == "limiter" else ")"), 36)
+            try:
+                duration = float((info.get("format") or {}).get("duration") or 0) or None
+            except ValueError:
+                duration = None
+            self._ff(job_id, dops.loudness_args(src, dst, info, plan, ext, muxer, ops.probe_tc(info), self.threads), duration, 36, 75)
+            if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
+                raise JobFailed("FFmpeg n'a produit aucun fichier")
+            out_info = self._probe(dst)
+            self._step(job_id, "vérification de la sonie corrigée", 76)
+            after = self._r128(job_id, dst, work, out_info, "after", 76, 95)
+            size = os.path.getsize(dst)
+            with open(dst, "rb") as f:
+                self.storage.put(p["output_key"], f, mime)
+        r = lambda v: None if v is None else round(v, 1)  # noqa: E731
+        i_after = r(after.get("integrated"))
+        ok = i_after is not None and abs(i_after - target) <= float(p.get("tolerance", 1)) and \
+            (after.get("true_peak") is None or after["true_peak"] <= peak + 0.3)
+        return {"file": {"key": p["output_key"], "size": size, "ext": ext, "mime": mime, "duration": duration,
+                         "name": p.get("filename") or f"output.{ext}", "label": "sonie corrigée"},
+                "loudness": {"ok": ok, "target": target, "true_peak_max": peak, "gain_db": plan["gain"], "method": plan["method"],
+                             "loudness_before": r(before.get("integrated")), "true_peak_before": r(before.get("true_peak")),
+                             "lra_before": r(before.get("lra")), "loudness_after": i_after,
+                             "true_peak_after": r(after.get("true_peak")), "lra_after": r(after.get("lra"))}}
+
+    def _subtitles(self, job_id, p: dict) -> dict:
+        """Sous-titres : incrustation (réencodée), piste intégrée (flux copiés) ou conversion de format."""
+        from mam.workflows import delivery_ops as dops
+        from mam.workflows import media_ops as ops
+        o = p["options"]
+        with self.workspace() as work:
+            sub = os.path.join(work, f"subs.{p['sub_ext']}")
+            self._fetch(job_id, p["sub_key"], sub, 0, 2)
+            src, info = None, {"streams": [], "format": {}}
+            if o["mode"] != "convert":
+                src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
+                self._fetch(job_id, p["source_key"], src, 2, 8)
+                info = self._probe(src)
+                if not any(s.get("codec_type") == "video" for s in info.get("streams") or []):
+                    raise JobFailed("la source n'a pas d'image")
+            if o["mode"] == "burn":
+                enc = clean_transcode(p["enc"])
+                container, ext, mime = enc["container"], CONTAINERS[enc["container"]][1], CONTAINERS[enc["container"]][2]
+                has_audio = any(s.get("codec_type") == "audio" for s in info.get("streams") or [])
+                aargs = _audio_args(enc) if has_audio and enc["audio_codec"] != "none" else ["-an"]
+                dst = os.path.join(work, f"output.{ext}")
+                args = dops.subtitles_args(o, src, sub, dst, ext, ops.encode_parts(enc, self.threads), aargs, self.threads)
+                args = args[:-1] + ops._mux(container, enc["video_codec"]) + [dst]
+            else:
+                try:
+                    ext, mime = dops.subtitle_output(o, p.get("source_ext"))
+                except ValueError as exc:
+                    raise JobFailed(str(exc)) from None
+                dst = os.path.join(work, f"output.{ext}")
+                args = dops.subtitles_args(o, src, sub, dst, ext, threads=self.threads)
+            try:
+                duration = float((info.get("format") or {}).get("duration") or 0) or None
+            except ValueError:
+                duration = None
+            self._step(job_id, dops.SUB_MODES[o["mode"]].split(" (")[0].lower(), 9)
+            self._ff(job_id, args, duration, 9, 93)
+            if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
+                raise JobFailed("FFmpeg n'a produit aucun fichier")
+            size = os.path.getsize(dst)
+            with open(dst, "rb") as f:
+                self.storage.put(p["output_key"], f, mime)
+        return {"file": {"key": p["output_key"], "size": size, "ext": ext, "mime": mime, "duration": duration,
+                         "name": p.get("filename") or f"output.{ext}", "label": "sous-titres"}}
+
+    def _scenes(self, job_id, p: dict) -> dict:
+        from mam.workflows import delivery_ops as dops
+        with self.workspace() as work:
+            src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
+            self._fetch(job_id, p["source_key"], src)
+            info = self._probe(src)
+            if not any(s.get("codec_type") == "video" for s in info.get("streams") or []):
+                return {"scenes": []}
+            try:
+                duration = float((info.get("format") or {}).get("duration") or 0) or None
+            except ValueError:
+                duration = None
+            self._step(job_id, "détection des changements de plan", 8)
+            self._ff(job_id, dops.scenes_args(src, work, float(p.get("threshold", 0.4)), self.threads), duration, 8, 98)
+            try:
+                with open(os.path.join(work, "scenes.txt"), encoding="utf-8", errors="replace") as f:
+                    return {"scenes": dops.parse_scenes(f.read())}
+            except FileNotFoundError:
+                return {"scenes": []}
+
+    def _conform(self, job_id, p: dict) -> dict:
+        """Conformité de livraison : MediaConch (lecture de la structure par MediaInfo, aucun décodage)."""
+        import shutil
+        import subprocess
+        from mam.workflows import delivery_ops as dops
+        exe = shutil.which("mediaconch")
+        if exe is None:
+            raise JobFailed("MediaConch absent de l'image du transcoder (image mam-media à reconstruire)")
+        with self.workspace() as work:
+            src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
+            self._fetch(job_id, p["source_key"], src, 0, 60)
+            policy = os.path.join(work, "policy.xml")
+            with open(policy, "w", encoding="utf-8") as f:
+                f.write(dops.policy_xml(p.get("name") or "Theia", p["rules"]))
+            self._step(job_id, "contrôle MediaConch", 65)
+            try:
+                out = subprocess.run([exe, "-mc", "-fj", "-pv", "1", "-p", policy, src], capture_output=True, text=True,
+                                     timeout=900)
+            except subprocess.TimeoutExpired:
+                raise JobFailed("MediaConch : contrôle trop long (15 min)") from None
+            try:
+                return {"conform": dops.parse_mediaconch(out.stdout)}
+            except (ValueError, KeyError, IndexError):
+                raise JobFailed(f"MediaConch : rapport illisible ({(out.stderr or out.stdout)[:300]})") from None
+
+    def _checksum(self, job_id, p: dict) -> dict:
+        """Empreinte d'un fichier (stockage objet ou stockage SMB/NFS), calculée à la lecture, sans copie locale."""
+        from mam.workflows import delivery_ops as dops
+        h = dops.new_hasher(p["algo"])
+        total = p.get("size") or 0
+        last = [0.0]
+
+        class _Hash:
+            n = 0
+
+            def write(_self, data) -> int:
+                h.update(data)
+                _self.n += len(data)
+                if total and self.clock() - last[0] >= PROGRESS_SECONDS:
+                    last[0] = self.clock()
+                    self._step(job_id, progress=98 * _self.n / total)
+                return len(data)
+        w = _Hash()
+        self._step(job_id, f"calcul {dops.HASH_ALGOS[p['algo']].split(' ')[0]}", 0)
+        self.storage.download(p["source_key"], w)
+        return {"checksum": {"algo": p["algo"], "hash": h.hexdigest(), "size": w.n}}
+
+    def _sidecar(self, job_id, p: dict) -> dict:
+        """Fichier compagnon : premier candidat présent, lu entier (5 Mo au plus)."""
+        from mam.storage import ObjectNotFound
+        from mam.workflows.delivery_ops import SIDECAR_MAX
+
+        class _Limited(io.BytesIO):
+            def write(_self, data) -> int:
+                if _self.tell() + len(data) > SIDECAR_MAX:
+                    raise JobFailed("fichier compagnon trop gros (5 Mo au plus)")
+                return super().write(data)
+        for key in p["candidates"]:
+            buf = _Limited()
+            try:
+                self.storage.download(key, buf)
+            except (ObjectNotFound, FileNotFoundError):
+                continue
+            return {"found": True, "key": key, "text": buf.getvalue().decode("utf-8-sig", errors="replace")}
+        return {"found": False}
+
     def _copy(self, job_id, p: dict) -> dict:
         """Copies [{src, dst}] vers le stockage objet : côté serveur si la source y est, sinon lue sur le montage."""
         from mam.storages.files import parse_key
@@ -1179,6 +1418,14 @@ class MediaRunner:
         return {"copied": copied}
 
     def _deposit(self, job_id, p: dict) -> dict:
+        """Dépôt d'un ou plusieurs fichiers (`files` : liste de {source_key, size, filename}, ex. sidecar et rapport
+        d'un Send to) ; résultat du premier, et `files` : résultats de tous."""
+        if not p.get("files"):
+            return self._deposit_one(job_id, p)
+        results = [self._deposit_one(job_id, {**p, **f}) for f in p["files"]]
+        return {**results[0], "files": results}
+
+    def _deposit_one(self, job_id, p: dict) -> dict:
         """Dépôt d'un fichier sur un stockage SMB/NFS en écriture : fichier caché temporaire, taille vérifiée, puis
         renommage atomique vers le nom final (jamais de fichier partiel sous le nom final)."""
         from mam.models import Storage

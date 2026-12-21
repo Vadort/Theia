@@ -77,6 +77,11 @@ export function fieldErrors(body) {
   return Object.keys(out).length ? out : null;
 }
 
+/** URL de téléchargement d'une pièce jointe (rapport…) avec le jeton média. */
+export function attachmentUrl(id, token, base = '') {
+  return `${base}/attachments/${encodeURIComponent(id)}/download?access=${encodeURIComponent(token)}`;
+}
+
 /** URL d'un fichier média (thumbnail | proxy | original) avec le jeton média, pour <img>, <video> et les liens. */
 export function mediaUrl(assetId, kind, token, base = '') {
   return `${base}/assets/${encodeURIComponent(assetId)}/${kind}?access=${encodeURIComponent(token)}`;
@@ -315,6 +320,10 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     createSubclip: (assetId, body) => request('POST', `/assets/${assetId}/subclips`, { json: body }),
     updateSubclip: (id, body) => request('PATCH', `/subclips/${id}`, { json: body }),
     deleteSubclip: (id) => request('DELETE', `/subclips/${id}`),
+    markers: (assetId, signal) => request('GET', `/assets/${assetId}/markers`, { signal }),
+    clearMarkers: (assetId) => request('DELETE', `/assets/${assetId}/markers`),
+    attachments: (assetId, signal) => request('GET', `/assets/${assetId}/attachments`, { signal }),
+    deleteAttachment: (id) => request('DELETE', `/attachments/${id}`),
     sendAsset: (assetId, body) => request('POST', `/assets/${assetId}/sends`, { json: body }),
     assetSends: (assetId, signal) => request('GET', `/assets/${assetId}/sends`, { signal }),
     sends: (query, signal) => request('GET', '/sends', { query, signal }),

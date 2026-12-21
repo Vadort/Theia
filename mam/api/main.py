@@ -38,6 +38,7 @@ from mam.api.send_routes import router as send_router
 from mam.api.workflow_routes import router as workflow_router
 from mam.api.saved_search_routes import router as saved_search_router
 from mam.api.subclip_routes import router as subclip_router
+from mam.api.annotation_routes import router as annotation_router
 from mam.api.token_routes import router as token_router
 from mam.api.version_routes import router as version_router
 from mam import metrics, tracing
@@ -79,6 +80,7 @@ app.include_router(ingest_schedule_router)
 app.include_router(storage_router)
 app.include_router(send_router)
 app.include_router(subclip_router)
+app.include_router(annotation_router)
 app.include_router(settings_router)
 app.include_router(metadata_field_router)
 app.include_router(group_router)

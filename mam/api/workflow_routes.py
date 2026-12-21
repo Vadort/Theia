@@ -103,6 +103,10 @@ class RunOut(BaseModel):
     asset_code: str | None
     asset_title: str | None
     triggered_by: str
+    subclip_id: uuid.UUID | None = None
+    subclip_title: str | None = None
+    clip_in: float | None = Field(None, description="exécution sur un subclip : point d'entrée (s)")
+    clip_out: float | None = None
     status: str
     state: str = Field(description="état affiché : waiting | running | on_hold | succeeded | failed | cancelled")
     steps_done: int
@@ -124,6 +128,7 @@ class RunListOut(BaseModel):
 class RunIn(BaseModel):
     asset_id: uuid.UUID | None = Field(None, description="média sur lequel lancer le workflow")
     asset_code: str | None = Field(None, max_length=6, description="ou son ID court (6 caractères)")
+    subclip_id: uuid.UUID | None = Field(None, description="ou un subclip : le workflow traite seulement ce segment du média parent")
 
 
 class OptionsOut(BaseModel):
@@ -220,7 +225,8 @@ def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_ste
     return RunOut(
         id=run.id, workflow_id=run.workflow_id, workflow_name=wf.name if wf else "—", workflow_version=run.workflow_version,
         asset_id=run.asset_id, asset_code=asset.code if asset else None, asset_title=asset.title if asset else None,
-        triggered_by=run.triggered_by, status=run.status, state=state,
+        triggered_by=run.triggered_by, subclip_id=run.subclip_id, subclip_title=run.subclip_title, clip_in=run.clip_in,
+        clip_out=run.clip_out, status=run.status, state=state,
         steps_done=sum(1 for s in steps if s.status == "succeeded"), steps_left=left,
         current=[_label(s.brick) for s in active], error=run.error, created_at=run.created_at,
         started_at=run.started_at, finished_at=run.finished_at,
@@ -565,7 +571,14 @@ def start_run(workflow_id: uuid.UUID, body: RunIn, db: Annotated[Session, Depend
               principal: Annotated[Principal, Depends(MANAGE)]) -> RunOut:
     """Lance le workflow maintenant sur un média (par son UUID ou son ID court) ; droit de lecture du média requis."""
     wf = _get(db, workflow_id)
-    asset = None
+    asset, clip = None, None
+    if body.subclip_id is not None:
+        from mam.models import Subclip
+        sub = db.get(Subclip, body.subclip_id)
+        if sub is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "subclip introuvable")
+        clip = {"id": str(sub.id), "title": sub.title, "tc_in": sub.tc_in, "tc_out": sub.tc_out}
+        body = RunIn(asset_id=sub.asset_id)
     if body.asset_id is not None:
         asset = db.get(Asset, body.asset_id)
     elif body.asset_code:
@@ -578,10 +591,10 @@ def start_run(workflow_id: uuid.UUID, body: RunIn, db: Annotated[Session, Depend
             raise HTTPException(status.HTTP_404_NOT_FOUND, "média introuvable")
     elif needs_asset:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "choisissez le média sur lequel lancer le workflow")
-    run = create_run(db, wf, asset, f"manual:{uuid.uuid4()}", "manual", started_by=principal.user.id)
+    run = create_run(db, wf, asset, f"manual:{uuid.uuid4()}", "manual", started_by=principal.user.id, clip=clip)
     db.commit()
     audit_event(db, "workflow_run_started", target_type="workflow", target_id=str(wf.id), run_id=str(run.id),
-                asset_id=str(asset.id) if asset else None, **_actor(principal))
+                asset_id=str(asset.id) if asset else None, subclip_id=clip["id"] if clip else None, **_actor(principal))
     return _run_out(db, run, wf, with_steps=True)
 
 

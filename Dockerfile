@@ -103,7 +103,8 @@ COPY --from=bmx /opt/bmx-run/lib/ /usr/local/lib/
 # OpenCL (analyse EBU R 103 du contrôle PAD sur GPU, mam/pad_r103.cl) : chargeur ocl-icd, déjà tiré par FFmpeg ;
 # déclaration de la bibliothèque OpenCL du pilote NVIDIA, fournie au conteneur par le runtime NVIDIA (capacité
 # « compute ») seulement quand un GPU lui est attribué. Sans GPU : aucune plateforme, analyse sur CPU.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburiparser1 \
+# MediaConch (MediaArea, GPL-3.0+ / MPL-2.0) : brique « Conformité de livraison » (politiques sur les champs MediaInfo).
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburiparser1 mediaconch \
     && mkdir -p /etc/OpenCL/vendors && echo "libnvidia-opencl.so.1" > /etc/OpenCL/vendors/nvidia.icd \
     && ldconfig \
     && { dpkg --purge --force-depends libllvm19 libz3-4 mesa-libgallium libgl1-mesa-dri 2>/dev/null || true; } \
@@ -112,6 +113,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburipa
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264 \
     && ffmpeg -hide_banner -protocols 2>/dev/null | grep -q srt \
     && ffmpeg -hide_banner -filters 2>/dev/null | grep -q program_opencl \
+    && ffmpeg -hide_banner -filters 2>/dev/null | grep -q " subtitles " \
+    && mediaconch --version >/dev/null \
     && ! (ldd /usr/local/bin/raw2bmx /usr/local/bin/mxf2raw | grep -q "not found") \
     && raw2bmx -v >/dev/null 2>&1 && mxf2raw -v >/dev/null 2>&1
 USER 10001:10001

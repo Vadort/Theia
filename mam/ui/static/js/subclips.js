@@ -36,7 +36,7 @@ export function rangeDuration(tcIn, tcOut, fps = 25) {
   return formatTimecode(tcOut - tcIn + 1e-6, fps);
 }
 
-export function subclipSection({ api, asset, signal, fps = 25, canEdit, canSend, getMarkers, onSend }) {
+export function subclipSection({ api, asset, signal, fps = 25, canEdit, canSend, getMarkers, onSend, onWorkflow = null }) {
   let clips = null;
   let loadError = null;
   let editing = null;                  // subclip en cours de modification, ou null
@@ -236,6 +236,8 @@ export function subclipSection({ api, asset, signal, fps = 25, canEdit, canSend,
         icon('play', { size: 14 }), 'Lire'),
       canSend ? h('button', { type: 'button', class: 'btn btn-small requires-online', 'aria-haspopup': 'dialog',
         onclick: () => onSend(c), 'aria-label': `Send to — subclip « ${c.title} »` }, icon('send', { size: 14 }), 'Send to') : null,
+      onWorkflow ? h('button', { type: 'button', class: 'btn btn-small requires-online', 'aria-haspopup': 'dialog',
+        onclick: () => onWorkflow(c), 'aria-label': `Envoyer le subclip « ${c.title} » vers un workflow` }, icon('flow', { size: 14 }), 'Workflow') : null,
       canEdit ? h('button', { type: 'button', class: 'btn btn-small btn-ghost', onclick: () => edit(c), 'aria-label': `Modifier le subclip « ${c.title} »` },
         icon('edit', { size: 14 }), 'Modifier') : null,
       canEdit ? h('button', { type: 'button', class: 'btn btn-small btn-ghost subclip-delete requires-online', 'aria-label': `Supprimer le subclip « ${c.title} »`,

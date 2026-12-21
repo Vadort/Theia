@@ -24,6 +24,7 @@ dependencies = [
     "ldap3>=2.9,<3",  # synchronisation des utilisateurs depuis AD/LDAP (client LDAP pur Python, LDAPS/StartTLS)
     "cryptography>=43,<47",  # chiffrement en base du mot de passe du compte de service AD/LDAP (Fernet, mam.secretbox)
     "regex>=2024.11",  # brique « Transformer un texte » : expressions régulières avec délai maximal (Apache-2.0)
+    "xxhash>=3.6,<4",  # brique « Empreinte » : xxHash64 (BSD-2-Clause), en plus de MD5 / SHA de hashlib
     "docker>=7.1,<8",  # service ffmpeg-launcher : un conteneur FFmpeg par job (seul composant avec le socket Docker)  # index de recherche (CLAUDE.md) ; même version majeure que le serveur
 ]
 

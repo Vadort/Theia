@@ -103,12 +103,24 @@ def _release_joins(db: Session, run: WorkflowRun) -> None:
             step.status = "ready"
 
 
+def run_clip(run: WorkflowRun) -> dict | None:
+    """Segment d'une exécution sur un subclip : {id, title, tc_in, tc_out} ; None pour le média entier."""
+    if run.clip_in is None or run.clip_out is None:
+        return None
+    return {"id": str(run.subclip_id) if run.subclip_id else None, "title": run.subclip_title or "",
+            "tc_in": float(run.clip_in), "tc_out": float(run.clip_out)}
+
+
 def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key: str, triggered_by: str,
-               started_by: uuid.UUID | None = None) -> WorkflowRun:
-    """Exécution (copie du graphe actuel) et ses premières étapes, dans la transaction de l'appelant."""
+               started_by: uuid.UUID | None = None, clip: dict | None = None) -> WorkflowRun:
+    """Exécution (copie du graphe actuel) et ses premières étapes, dans la transaction de l'appelant. `clip` :
+    exécution sur un subclip ({id, title, tc_in, tc_out}), segment copié au lancement."""
+    clip = clip or {}
     run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version, graph=workflow.graph,
                       asset_id=asset.id if asset else None, trigger_key=trigger_key[:200], triggered_by=triggered_by,
-                      started_by=started_by, status="pending", current_step=0)
+                      started_by=started_by, status="pending", current_step=0,
+                      subclip_id=uuid.UUID(str(clip["id"])) if clip.get("id") else None, subclip_title=clip.get("title"),
+                      clip_in=clip.get("tc_in"), clip_out=clip.get("tc_out"))
     db.add(run)
     db.flush()
     start = trigger_node(workflow.graph)
@@ -320,7 +332,8 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
                               workflow_name=wf.name, run_id=str(run.id), step_id=str(step.id),
                               linked_ports=frozenset(e.get("port") or "out" for e in (run.graph or {}).get("edges") or []
                                                      if e.get("from") == node_id),
-                              vars=flow.run_variables(db, run, before_step=step.id), node_id=node_id, graph=run.graph or {})
+                              vars=flow.run_variables(db, run, before_step=step.id), node_id=node_id, graph=run.graph or {},
+                              clip=run_clip(run))
             output = run_action(brick, ctx)
         except Postpone as p:
             _count(label, "postponed", started)
