@@ -676,3 +676,24 @@ def test_srt_listening_holds_no_database_transaction(env, monkeypatch):
     monkeypatch.setattr(SourceWorker, "listen_gated", lambda self, connector, source: seen.append((len(opened), source.name)) or 0)
     assert worker(rec, Session, ids["source"]).listen_once() == 0
     assert seen and seen[0][0] == 0 and seen[0][1]
+
+
+def test_startup_waits_for_postgres_instead_of_exiting(monkeypatch):
+    """Déploiement : PostgreSQL redémarré en même temps que l'ingest. La reprise au démarrage est réessayée (pas de sortie
+    du processus, sinon Swarm annule la mise à jour et revient à l'ancienne version)."""
+    import threading
+    from mam.ingest.recorder import Recorder
+    rec = Recorder.__new__(Recorder)
+    calls = []
+
+    def recover():
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("connection refused")
+        return 2
+    rec.recover = recover
+    rec.DB_RETRY_SECONDS = 0
+    assert rec._recover_when_db_ready(threading.Event()) == 2 and len(calls) == 3
+    stopped = threading.Event()
+    stopped.set()
+    assert rec._recover_when_db_ready(stopped) == 0                     # arrêt demandé : pas d'attente sans fin

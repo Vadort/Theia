@@ -1080,7 +1080,7 @@ class Recorder:
 
     def run_forever(self, stop: threading.Event) -> None:
         os.makedirs(self.settings.ingest_work_root, exist_ok=True)
-        resumed = self.recover()
+        resumed = self._recover_when_db_ready(stop)
         if resumed:
             log.warning("ingest : réceptions interrompues par un redémarrage reprises (fichiers reçus finalisés)", extra={"event": "ingest_resumed", "count": resumed})
         finalizer = threading.Thread(target=self._finalize_loop, args=(stop,), name="ingest-finalize", daemon=True)
@@ -1093,6 +1093,22 @@ class Recorder:
             self._wait_with_live(stop, self.settings.ingest_poll_seconds)
         self.stop_all()
         self.finalize_pending()
+
+    DB_RETRY_SECONDS = 5
+
+    def _recover_when_db_ready(self, stop: threading.Event) -> int:
+        """Reprise au démarrage ; PostgreSQL injoignable (redémarré par le même déploiement) : nouvel essai toutes les
+        5 s au lieu de quitter. Quitter faisait échouer la mise à jour du service, et Swarm revenait à l'ancienne
+        version (constaté en production)."""
+        while not stop.is_set():
+            try:
+                return self.recover()
+            except Exception as exc:
+                log.warning("ingest : reprise au démarrage impossible (PostgreSQL injoignable ?), nouvel essai dans %d s : %s",
+                            self.DB_RETRY_SECONDS, type(exc).__name__,
+                            extra={"event": "ingest_waiting_db", "action": "si le message se répète : vérifier le service PostgreSQL"})
+                stop.wait(self.DB_RETRY_SECONDS)
+        return 0
 
     LIVE_TICK_SECONDS = 0.5
 

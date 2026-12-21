@@ -653,6 +653,7 @@ cmd_deploy() {
   FAILED_BEFORE=$(failed_tasks | tr '\n' ' ')   # échecs antérieurs : ignorés par la détection d'échec en boucle
   docker stack deploy --with-registry-auth --prune --detach=true "${files[@]}" "$STACK"
   wait_converged || die "déploiement incomplet : services ci-dessus (docker service ps NOM --no-trunc ; scripts/swarm.sh status)"
+  check_updates || die "déploiement incomplet : service(s) revenu(s) à l'ancienne version (ci-dessus)"
   [ "$env" != prod ] || prune_tls
   ensure_mounters
   log "OK pile déployée : scripts/swarm.sh status"
@@ -744,6 +745,33 @@ wait_converged() {   # attend que tous les services tournent ; MAM_DEPLOY_TIMEOU
     sleep "${MAM_DEPLOY_POLL:-10}"
   done
   log "OK tous les services ont démarré"
+}
+
+check_updates() {   # mises à jour terminées, et aucun service de Theia revenu à une ancienne image
+  # Une nouvelle tâche qui échoue pendant la surveillance de la mise à jour (ex. : ingest démarré pendant le redémarrage
+  # de PostgreSQL) fait revenir Swarm à l'ancienne version ; l'ancienne tâche tourne, wait_converged ne voit rien.
+  local timeout=${MAM_DEPLOY_TIMEOUT:-900} start=$SECONDS s state image bad=0
+  while :; do
+    local busy=""
+    for s in $(docker stack services "$STACK" --format '{{.Name}}'); do
+      state=$(docker service inspect "$s" --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' 2>/dev/null)
+      case "$state" in updating|rollback_started) busy+=" $s" ;; esac
+    done
+    [ -n "$busy" ] || break
+    (( SECONDS - start < timeout )) || { log "mise à jour non terminée après ${timeout} s :$busy"; return 1; }
+    log "mise à jour en cours :$busy"
+    sleep "${MAM_DEPLOY_POLL:-10}"
+  done
+  for s in $(docker stack services "$STACK" --format '{{.Name}}'); do
+    image=$(docker service inspect "$s" --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>/dev/null)
+    case "${image%%@*}" in mam-*:*) ;; *) continue ;; esac
+    [ "${image%%@*}" != "${image%%:*}:$MAM_TAG" ] || continue
+    state=$(docker service inspect "$s" --format '{{if .UpdateStatus}}{{.UpdateStatus.State}} : {{.UpdateStatus.Message}}{{end}}' 2>/dev/null)
+    log "ERREUR $s tourne sur ${image%%@*} au lieu de $MAM_TAG${state:+ ($state)} ; cause : docker service ps $s --no-trunc ;" \
+        "relancer la mise à jour : docker service update --image ${image%%:*}:$MAM_TAG $s"
+    bad=1
+  done
+  [ "$bad" = 0 ]
 }
 
 cmd_render() {   # rendu complet de la pile (contrôle hors déploiement)
