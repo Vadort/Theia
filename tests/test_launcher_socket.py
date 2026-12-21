@@ -102,3 +102,48 @@ def test_gpu_checks_wait_for_the_launcher_trial_not_5_seconds(tmp_path):
     for name, t in seen:
         assert t.total is None and t.connect_timeout == 5, name
     assert {n: t.read_timeout for n, t in seen} == {"opencl": 180, "nvenc": 180, "capacity": 10}
+
+
+
+def test_full_launcher_answer_is_read_before_its_connection_goes_back_to_the_pool(tmp_path):
+    """Lanceur plein (429) : la réponse est lue avant de rendre la connexion au pool. Sinon la requête suivante sur la
+    même connexion échouait (« ResponseNotReady('Request-sent') » : corps de la 429 resté dans le tampon de lecture),
+    16 transcriptions en échec au test de charge. Flux interrompu : connexion fermée, jamais réutilisée."""
+    import urllib3
+    from mam.transcoder.remote import LauncherBusy
+    events = []
+
+    class Resp:
+        def __init__(self, status, lines=()):
+            self.status, self.lines = status, lines
+
+        def drain_conn(self):
+            events.append("drain")
+
+        def close(self):
+            events.append("close")
+
+        def release_conn(self):
+            events.append("release")
+
+        def __iter__(self):
+            for line in self.lines:
+                if line is None:
+                    raise urllib3.exceptions.ProtocolError("connexion coupée")
+                yield line
+
+    answers = [Resp(429), Resp(200, [b'{"event": "progress", "out_time_us": 1}', None])]
+
+    class Http:
+        def request(self, method, url, **kw):
+            events.append(method)
+            return answers.pop(0) if method == "POST" else Resp(200)
+    runner = LauncherRunner("http://launcher:9000", "t", str(tmp_path), http=Http())
+    payload = {"job_id": "j", "args": ["-I", "-B", "w.py"], "timeout_s": 30, "tool": "python3"}
+    with pytest.raises(LauncherBusy):
+        runner._post("j", payload, 30, None, None, None)
+    assert events == ["POST", "drain", "release"]
+    events.clear()
+    with pytest.raises(LauncherError):
+        runner._post("j", payload, 30, None, None, None)
+    assert events == ["POST", "DELETE", "close", "release"]

@@ -179,6 +179,7 @@ class LauncherRunner:
                     done = event
         except (urllib3.exceptions.HTTPError, ValueError) as exc:
             self._stop(job_id)
+            resp.close()                           # flux à moitié lu : connexion fermée, jamais réutilisée
             raise LauncherError(f"flux du lanceur interrompu : {exc}") from exc
         finally:
             resp.release_conn()
@@ -232,6 +233,9 @@ class LauncherRunner:
         done = None
         try:
             if resp.status == 429:
+                # Réponse lue en entier avant de rendre la connexion au pool : sinon la requête suivante sur cette
+                # connexion échoue (ResponseNotReady, constaté au test de charge avec un lanceur plein).
+                resp.drain_conn()
                 raise LauncherBusy("lanceur : capacité atteinte, nouvel essai")
             if resp.status != 200:
                 raise FFmpegError(f"lanceur : HTTP {resp.status} {resp.data[:300].decode(errors='replace')}")
@@ -247,6 +251,7 @@ class LauncherRunner:
                     done = event
         except (urllib3.exceptions.HTTPError, ValueError) as exc:
             self._stop(job_id)
+            resp.close()                           # flux à moitié lu : connexion fermée, jamais réutilisée
             raise LauncherError(f"flux du lanceur interrompu : {exc}") from exc
         finally:
             resp.release_conn()
