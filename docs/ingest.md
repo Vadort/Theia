@@ -151,6 +151,10 @@ NAS (SMB/NFS) ◀── mount ── storage-mounter (seul service privilégié)
 
 ### Surveillance (watch folder)
 
+> À ne pas confondre avec le déclencheur de workflow **Watch folder** ([workflows.md](workflows.md#watch-folder)) : il
+> surveille un sous-dossier précis d'un stockage, importe chaque fichier et lance un workflow ; ce sous-dossier est
+> **exclu** de la surveillance et de l'indexation décrites ici (comme les dossiers d'ingest), jamais pris deux fois.
+
 Chaque stockage peut servir de **watch folder** : bouton « Activer la surveillance » de sa carte dans le menu Stockage, ou case « Surveiller ce stockage » du formulaire (`PATCH /storages/{id}` `{"watch_enabled": true, "watch_interval_seconds": 120}`, administrateurs). La carte affiche l'état de la surveillance : Désactivée, Active (avec le prochain scan), Scan en cours (scan initial ou réconciliation), En pause, Interrompue (stockage non monté). Elle indique aussi les fichiers en attente de fin de copie et ceux que le partage refuse de lire.
 
 | Point | Comportement |

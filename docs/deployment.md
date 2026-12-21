@@ -323,6 +323,10 @@ CPU), l'adresse de la page de création du premier administrateur et son **code 
 **Pare-feu** (jamais modifié par le script) : entre tous les nœuds, **2377/tcp, 7946/tcp+udp, 4789/udp** ; le
 script s'arrête avec ce message si 2377 n'est pas joignable. Accès des utilisateurs : `http://IP_DU_MANAGER:8000`
 (nœud `mam.app` : port publié en mode host, l'API voit l'adresse réelle du client) ; SRT : `srt://IP_DU_PREMIER_WORKER:9000…9003`.
+Sortie réseau : les briques de workflow **Livrer** et **Archiver** se connectent depuis les **workers** (service
+transcoder) aux destinations de Paramètres → Destinations (SFTP 22, FTP / FTPS 21 et ports passifs, S3 443) ; le
+déclencheur **Webhook** est appelé de l'extérieur sur l'adresse publique de l'API (`MAM_PUBLIC_URL`, HTTPS par Traefik
+en production). En Compose (serveur unique), même fonctionnement : tout part du même hôte.
 
 **Stockages SMB/NFS** : ajoutés une seule fois dans le menu Stockage, montés automatiquement sur tous les nœuds
 ([ingest.md](ingest.md), « Plusieurs nœuds ») ; la carte du stockage affiche l'état de chaque nœud. Le NAS doit
