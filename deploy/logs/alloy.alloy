@@ -248,7 +248,24 @@ otelcol.processor.transform "peers" {
     ]
   }
   output {
-    traces = [otelcol.connector.servicegraph.theia.input, otelcol.connector.spanmetrics.theia.input, otelcol.processor.batch.jaeger.input]
+    traces = [otelcol.processor.transform.metrics_only.input, otelcol.processor.batch.jaeger.input]
+  }
+}
+
+// Avant le calcul des métriques seulement (Jaeger garde l'attribut) : service.instance.id est un UUID tiré à chaque
+// démarrage d'un processus ; conservé, il devenait l'étiquette « instance » de chaque série et chaque redémarrage ou
+// déploiement créait de nouvelles séries, gardées sans fin en mémoire par Alloy (≈ 29 000 séries par nœud, mémoire
+// en hausse continue) et dans Prometheus. Les tableaux de bord additionnent par service : rien n'est perdu.
+otelcol.processor.transform "metrics_only" {
+  error_mode = "ignore"
+  trace_statements {
+    context    = "resource"
+    statements = [
+      `delete_key(resource.attributes, "service.instance.id")`,
+    ]
+  }
+  output {
+    traces = [otelcol.connector.servicegraph.theia.input, otelcol.connector.spanmetrics.theia.input]
   }
 }
 
@@ -269,6 +286,8 @@ otelcol.connector.servicegraph "theia" {
 // Débit, erreurs et durées par service et par opération (noms de spans : routes HTTP gabarits, tâches, jobs). Les
 // exemplaires (identifiant d'une trace réelle attaché aux durées) permettent d'ouvrir une trace depuis un graphique.
 otelcol.connector.spanmetrics "theia" {
+  // Série sans nouveau span depuis 30 min : oubliée (route ou tâche plus appelée) ; sinon gardée à vie en mémoire.
+  metrics_expiration = "30m"
   exemplars {
     enabled = true
   }
