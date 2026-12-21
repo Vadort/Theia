@@ -197,6 +197,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
 
   const drawEdges = () => {
     while (links.firstChild) links.removeChild(links.firstChild);
+    const litPaths = [];
     graph.edges.forEach((e, i) => {
       const a = graph.nodes.find((n) => n.id === e.from);
       const b = graph.nodes.find((n) => n.id === e.to);
@@ -207,7 +208,10 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
       const walked = runSteps && runSteps[e.to] && runSteps[e.from] === 'succeeded';
       const path = document.createElementNS(SVG, 'path');
       path.setAttribute('d', d);
-      path.setAttribute('class', `wf-link${sel ? ' wf-selected' : ''}${walked ? ' wf-link-walked' : ''}`);
+      // Brique(s) choisie(s) : liens d'entrée et de sortie en surbrillance, dessinés au-dessus des autres.
+      const lit = picked.has(e.from) ? ' wf-link-lit wf-link-out' : picked.has(e.to) ? ' wf-link-lit wf-link-in' : '';
+      path.setAttribute('class', `wf-link${sel ? ' wf-selected' : ''}${walked ? ' wf-link-walked' : ''}${lit}`);
+      if (lit) litPaths.push(path);
       path.dataset.key = `${e.from}>${e.to}`;
       links.append(path);
       if (editable) {
@@ -218,6 +222,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
         links.append(hit);
       }
     });
+    links.append(...litPaths);                 // au premier plan (sans capter les clics : zones .wf-link-hit dessous)
   };
   const drawLive = () => {
     for (const [id, div] of nodeEls) {

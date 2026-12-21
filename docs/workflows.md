@@ -282,7 +282,8 @@ Chaque déclenchement crée un **job** qui avance de brique en brique. Le caneva
 direct (rafraîchi toutes les 2,5 s) le nombre de jobs sur chaque brique (en attente, en action, en pause, en
 échec) et anime chaque passage d'une brique à la suivante par un point qui suit le lien (désactivé si le système
 demande moins d'animations). **Choisir une brique** affiche dans le panneau de droite les médias qui s'y trouvent
-(état, depuis quand, avancement d'un transcodage…) : le titre ouvre le média, « voir le job » ouvre son détail.
+(état, depuis quand, avancement d'un transcodage…) : le titre ouvre le média, « voir le job » ouvre son détail. Les liens
+de la brique choisie sont en **surbrillance** : sorties en trait plein, entrées en tirets.
 
 Sous le canevas, le tableau **Jobs** (bouton **Masquer les jobs** / **Afficher les jobs**, choix mémorisé par le
 navigateur ; masqué, le canevas prend toute la hauteur de l'écran) liste les plus récents : média, état, **étapes avant la fin** (la plus longue
