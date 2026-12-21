@@ -314,3 +314,33 @@ def test_empty_subtitles_are_detected():
     assert not d.has_cues(b"") and not d.has_cues(b"\n\n") and not d.has_cues(b"WEBVTT\n\n")
     assert d.has_cues(b"1\n00:00:01,000 --> 00:00:02,000\nBonjour\n")
     assert d.has_cues(b"[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Bonjour")
+
+
+def test_each_conformity_check_has_its_own_mediaconch_database(tmp_path, monkeypatch):
+    """Base SQLite de MediaConch dans le dossier de travail du contrôle : plusieurs contrôles en parallèle ne se
+    bloquent plus (« database is locked » avec la base commune /tmp/MediaConch)."""
+    import shutil
+    import subprocess
+    from tests.test_workflow_media import _NoDb
+
+    class Mem:
+        def download(self, key, f):
+            f.write(b"x")
+
+    seen = []
+
+    def fake_run(args, **kw):
+        seen.append((kw["env"]["HOME"], kw["env"]["XDG_DATA_HOME"], os.path.dirname(args[-1])))
+        report = {"MediaConch": {"media": [{"policies": [{"outcome": "pass", "rules": [
+            {"name": "Codec", "requested": "AVC", "actual": "AVC", "outcome": "pass"}]}]}]}}
+        return SimpleNamespace(stdout=json.dumps(report), stderr="", returncode=0)
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/mediaconch")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    runner = media.MediaRunner(lambda: _NoDb(), Mem(), str(tmp_path), require_mount=False)
+    runner._step = lambda *a, **k: None
+    rules, _ = d.parse_rules("Video Format = AVC")
+    for _ in range(2):
+        assert runner._conform(uuid.uuid4(), {"source_key": "k", "source_ext": "mp4", "rules": rules})["conform"]["passed"]
+    (home1, data1, work1), (home2, data2, work2) = seen
+    assert home1 == work1 and home2 == work2 and home1 != home2 and data1.startswith(work1)

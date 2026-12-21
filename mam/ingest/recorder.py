@@ -199,17 +199,21 @@ class SourceWorker(threading.Thread):
     def listen_once(self) -> float:
         """Une écoute : attend un émetteur, enregistre jusqu'à la fin du flux. Retour : pause avant la suivante."""
         rec, s = self.recorder, self.recorder.settings
+        # Réglages lus puis session fermée AVANT d'écouter (des heures en SRT) : sinon la transaction restait ouverte
+        # sans activité, coupée par PostgreSQL au bout de 5 min (IdleInTransactionSessionTimeout), et l'écoute
+        # s'arrêtait en erreur à sa fin.
         with rec.session() as db:
             source = db.get(IngestSource, self.source_id)
             if source is None or not source.enabled:
                 return 0
-            connector = get_connector(source.protocol)
-            if connector.gated:
-                return self.listen_gated(connector, source)
-            name, folder_id, protocol = source.name, source.folder_id, source.protocol
-            target = (source.storage_id, source.storage_subdir)
-            max_seconds, max_bytes = source.max_duration_seconds, source.max_bytes
-            port, config, secret = source.listen_port, dict(source.config or {}), source.secret
+            db.expunge(source)
+        connector = get_connector(source.protocol)
+        if connector.gated:
+            return self.listen_gated(connector, source)
+        name, folder_id, protocol = source.name, source.folder_id, source.protocol
+        target = (source.storage_id, source.storage_subdir)
+        max_seconds, max_bytes = source.max_duration_seconds, source.max_bytes
+        port, config, secret = source.listen_port, dict(source.config or {}), source.secret
         free = rec.free_bytes()
         if free < s.ingest_min_free_bytes:
             rec.set_state(self.source_id, "error", f"espace disque insuffisant pour recevoir ({free // 1024 ** 2} Mo libres)")

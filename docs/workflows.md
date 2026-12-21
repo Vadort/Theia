@@ -28,7 +28,7 @@ Sommaire : [Briques](#briques) · [Créer un workflow](#créer-un-workflow) · [
 | **Renommer (convention)** | métadonnées | convention de nommage | donne au média le titre défini par la convention choisie ([Paramètres → Conventions de nommage](#conventions-de-nommage)). Titre vide (champ non renseigné) : échec avec la raison |
 | **Déplacer le média** | médias | dossier cible | classe le média dans un autre dossier (comme le glisser-déposer) |
 | **Send to** | médias | stockage de playout, **faire le PAD** (oui par défaut), sous-dossier, remplacer un fichier du même nom | crée un envoi Send to, comme le bouton de la fiche. Avec le PAD : livraison au profil PAD et contrôle de conformité. Sans le PAD (le contrôle est fait par une brique **Contrôle qualité** placée avant) : comme « Envoyer quand même », format pivot déjà produit (ou produit pendant l'envoi) ou original tel quel, sans transcodage ni contrôle PAD ; le transcodage se fait sur le **worker FFmpeg**, jamais dans le moteur. Un nom déjà pris sans « remplacer » : l'étape échoue avec la raison |
-| **Relancer proxy / forme d'onde / vignette** | médias | cases proxy, forme d'onde, vignette | remet les fichiers choisis en file (comme le clic droit **Relancer**) ; transcodage sur le worker. Déjà en cours ou sans objet pour ce type de média : ignoré (noté dans l'étape). Droit « Relancer les traitements » requis |
+| **Relancer proxy / forme d'onde / vignette** | médias | cases proxy, forme d'onde, vignette | remet les fichiers choisis en file (comme le clic droit **Relancer**) ; transcodage sur le worker. Déjà en cours ou sans objet pour ce type de média : ignoré (noté dans l'étape). Média pas encore indexé : l'étape attend (« en attente », 2 h au plus) ; indexation en échec : échec. Droit « Relancer les traitements » requis |
 | **Déplacer un dossier** | médias | dossier à déplacer (celui du média, ou un dossier choisi), dossier de destination | déplace le dossier avec ses sous-dossiers et ses médias ; les droits hérités suivent le nouvel emplacement. Droits : gestion du dossier déplacé, modification sur la destination. Refusé dans lui-même ou si un dossier du même nom existe déjà |
 | **Supprimer** | médias | l'asset seulement, ou l'asset et ses fichiers | voir [Supprimer](#supprimer). Droit « supprimer des médias » et droit de suppression sur le dossier requis |
 | **Attendre** | contrôle | délai (1 s à 24 h) | met le job **en pause** avant la brique suivante (sans occuper de fil) |
@@ -291,8 +291,8 @@ branche restante), briques où se trouve le job, erreur. Le chevron ouvre le dé
 suivi par ce job sur le canevas.
 
 Les panneaux de gauche (liste des workflows, ou briques en modification) et de droite (**À propos** / détails de la
-brique) se **replient** par leur bouton chevron pour laisser toute la largeur au canevas ; le choix est mémorisé
-par le navigateur.
+brique) se **replient** par leur bouton chevron, ou au clavier avec **E** (gauche) et **D** (droite), hors saisie, pour
+laisser toute la largeur au canevas ; le choix est mémorisé par le navigateur.
 
 | État | Sens |
 |---|---|

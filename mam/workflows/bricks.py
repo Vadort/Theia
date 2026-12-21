@@ -163,6 +163,27 @@ def _require_asset(ctx: StepContext) -> Asset:
     return ctx.asset
 
 
+INDEX_WAIT_SECONDS = 30
+INDEX_WAIT_MAX = timedelta(hours=2)
+
+
+def require_indexed(ctx: StepContext, asset: Asset) -> None:
+    """Média pas encore indexé (indexer en retard, nouvel asset créé par une brique) : l'étape attend, « en attente »
+    (rien n'est fait), jusqu'à 2 h ; indexation en échec, ou toujours pas finie au bout de 2 h : échec avec la raison."""
+    from mam.models import AssetStatus
+    if asset.status is AssetStatus.INDEXED:
+        return
+    if asset.status is AssetStatus.FAILED:
+        raise BrickError("l'indexation du média a échoué : relancez-la depuis sa fiche, puis relancez le job")
+    out = dict(ctx.output or {})
+    since = out.get("index_wait_since")
+    started = datetime.fromisoformat(since) if since else ctx.now
+    if ctx.now - started > INDEX_WAIT_MAX:
+        raise BrickError("l'indexation du média n'est pas terminée au bout de 2 h")
+    out.update(index_wait_since=started.isoformat(), waiting=True, detail="en attente de l'indexation du média")
+    raise Postpone(ctx.now + timedelta(seconds=INDEX_WAIT_SECONDS), out, status="running")
+
+
 def _check_right(ctx: StepContext, folder: Folder | None, right: Right, what: str) -> None:
     rights = effective_rights(ctx.db, ctx.principal, folder) if folder else frozenset()
     if right not in rights:
@@ -1048,8 +1069,7 @@ def _run_regenerate(ctx: StepContext) -> dict:
     if not has_capability(ctx.db, ctx.principal, "jobs.retry"):
         raise BrickError("le propriétaire du workflow n'a plus le droit « Relancer les traitements »")
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier du média")
-    if asset.status is not AssetStatus.INDEXED:
-        raise BrickError("l'indexation du média doit d'abord réussir")
+    require_indexed(ctx, asset)
     detected = (asset.media_metadata or {}).get("detected_kind")
     launched, skipped = [], []
     for key, (label, accepted, fmt, ext) in REGEN_KINDS.items():

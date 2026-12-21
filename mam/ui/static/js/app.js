@@ -185,7 +185,8 @@ function shortcutsHelp() {
     ['← →', 'Lecteur : image précédente / suivante'], ['Maj + ← →', 'Lecteur : reculer / avancer d’1 s'],
     ['Début / Fin', 'Lecteur : début / fin du média'], ['M', 'Lecteur : couper / rétablir le son'], ['↑ / ↓', 'Lecteur (survolé) : volume ±5 %'],
     ['I / O', 'Fiche média : point d’entrée / de sortie (en lecture ou à l’arrêt)'], ['Maj + I / O', 'Fiche média : aller au point d’entrée / de sortie'],
-    ['Menu, Maj+F10', 'Jobs : actions de la ligne (comme le clic droit)']];
+    ['Menu, Maj+F10', 'Jobs : actions de la ligne (comme le clic droit)'],
+    ['E / D', 'Workflows : replier / déplier le panneau de gauche (workflows, briques) / de droite (détails)']];
   let dialog;
   dialog = openDialog({ title: 'Raccourcis clavier',
     body: h('table', { class: 'shortcuts-table' }, h('tbody', {}, rows.map(([k, v]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, v))))),

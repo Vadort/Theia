@@ -757,3 +757,19 @@ def test_step_waiting_for_the_transcoder_shows_as_waiting_then_running(media_wor
     assert live["nodes"]["tr"]["running"] == 1 and live["nodes"]["tr"]["ready"] == 0
     assert live["jobs"]["tr"][0]["status"] == "running" and live["jobs"]["tr"][0]["progress"] == 40
     assert client.get(f"/workflow-runs/{run.id}", headers=h["alice"]).json()["state"] == "running"
+
+
+def test_work_file_sweep_goes_through_every_batch_in_one_pass(media_world):
+    """Jobs supprimés en masse (fin d'un test de charge, « Supprimer les jobs en échec ») : tous leurs fichiers partent
+    au même passage, par lots, au lieu d'un lot toutes les 10 min."""
+    from mam.models import WorkflowMediaJob
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    with Session() as s:
+        for i in range(7):
+            s.add(WorkflowMediaJob(kind="transcode", status="done", params={"output_key": f"workflow/gone/{i}.mp4"}))
+            base.objects[f"workflow/gone/{i}.mp4"] = (b"W", "video/mp4")
+        s.commit()
+    assert engine.sweep_work_files(Session, 30, storage=storage, batch=3) == 7
+    assert not [k for k in base.objects if k.startswith("workflow/gone/")]
+    with Session() as s:
+        assert all(j.cleaned for j in s.scalars(select(WorkflowMediaJob)))

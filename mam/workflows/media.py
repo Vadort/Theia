@@ -1496,8 +1496,11 @@ class MediaRunner:
                 f.write(dops.policy_xml(p.get("name") or "Theia", p["rules"]))
             self._step(job_id, "contrôle MediaConch", 65)
             try:
+                # Base SQLite de MediaConch propre à ce contrôle (dans le dossier de travail, supprimée avec lui) : la
+                # base commune (/tmp/MediaConch) donnait « database is locked » avec plusieurs contrôles en parallèle.
+                env = {**os.environ, "HOME": work, "XDG_DATA_HOME": os.path.join(work, ".local", "share")}
                 out = subprocess.run([exe, "-mc", "-fj", "-pv", "1", "-p", policy, src], capture_output=True, text=True,
-                                     timeout=900)
+                                     timeout=900, env=env)
             except subprocess.TimeoutExpired:
                 raise JobFailed("MediaConch : contrôle trop long (15 min)") from None
             try:

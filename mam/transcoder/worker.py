@@ -14,6 +14,7 @@ from collections.abc import Callable
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 from mam.config import get_settings
 from mam.db import get_session
@@ -96,6 +97,10 @@ class Transcoder:
         # Fin d'ingest : le job du proxy en direct s'arrête après live_idle_seconds sans donnée ; le proxy définitif
         # l'attend au plus ce délai pour pouvoir le réutiliser (sinon : calcul habituel).
         self.live_reuse_wait = 2 * live_idle_seconds + 30
+        # Lanceur FFmpeg plein (429 : places prises par les travaux des workflows, une transcription…) : attente d'une
+        # place jusqu'à busy_wait_seconds, sans compter de tentative (sinon 3 refus en 1 s abandonnaient la tâche).
+        self.busy_wait_seconds = 3600
+        self.sleep = time.sleep
 
     def handle(self, task: Task) -> None:
         """Traite une tâche et la confirme ou la signale en échec. Ne lève pas d'exception métier."""
@@ -185,10 +190,17 @@ class Transcoder:
                                  "action": "vérifier le fichier source ; relancer depuis la page Jobs si la cause est corrigée"})
                 return
 
+            # Média supprimé pendant le calcul : sa suppression n'a pas pu retirer ce fichier, écrit après. Il est
+            # retiré ici (sinon fichier orphelin dans le stockage objet) et la tâche s'arrête sans nouvel essai.
+            if db.scalar(select(Asset.id).where(Asset.id == asset.id)) is None:
+                return self._drop_orphan(db, deriv.storage_key, asset_id, kind)
             deriv.status = DerivativeStatus.READY
             deriv.progress = 100
             deriv.size_bytes, deriv.width, deriv.height = size, width, height
-            db.commit()
+            try:
+                db.commit()
+            except StaleDataError:                       # supprimé entre la vérification et l'enregistrement
+                return self._drop_orphan(db, deriv.storage_key, asset_id, kind)
             metrics.DERIVATIVE_BYTES.labels(kind.value).inc(size)
             log.info("%s du média prêt (%sx%s, %d octets)", kind.value, width or 0, height, size,
                      extra={"event": "derivative_ready", "asset_id": asset_id, "kind": kind.value, "size_bytes": size})
@@ -200,6 +212,17 @@ class Transcoder:
                 except Exception:
                     log.warning("forme d'onde non demandée (file injoignable) : la réconciliation la relancera",
                                 exc_info=True, extra={"event": "waveform_enqueue_failed", "asset_id": asset_id})
+
+    def _drop_orphan(self, db: Session, key: str, asset_id: str, kind: DerivativeKind) -> None:
+        db.rollback()
+        try:
+            self.storage.delete(key)
+        except Exception:
+            log.warning("fichier d'un dérivé de média supprimé non retiré du stockage", exc_info=True,
+                        extra={"event": "derivative_orphan_left", "asset_id": asset_id, "kind": kind.value, "key": key})
+            return
+        log.info("média supprimé pendant le calcul : %s retiré du stockage", kind.value,
+                 extra={"event": "derivative_task_skipped", "asset_id": asset_id, "kind": kind.value})
 
     def process_pivot(self, asset_id: str) -> None:
         """Format pivot choisi dans les paramètres. Original conservé. Les caractéristiques réelles de la source
@@ -322,7 +345,25 @@ class Transcoder:
             return None
 
     def _ff(self, kind: str, args: list[str], timeout: int, **kw) -> None:
-        """Lance un job FFmpeg (local ou conteneur dédié) : durée, issue et span de trace par type de dérivé."""
+        """Lance un job FFmpeg (local ou conteneur dédié) ; lanceur plein : attente d'une place (voir busy_wait_seconds)."""
+        from mam.transcoder.remote import LauncherBusy
+        deadline = time.monotonic() + self.busy_wait_seconds
+        delay, waited = 2.0, False
+        while True:
+            try:
+                return self._ff_once(kind, args, timeout, **kw)
+            except LauncherBusy:
+                if time.monotonic() >= deadline:
+                    raise
+                if not waited:
+                    waited = True
+                    log.info("lanceur FFmpeg plein : %s en attente d'une place", kind,
+                             extra={"event": "derivative_launcher_busy", "kind": kind})
+                self.sleep(delay)
+                delay = min(delay * 1.5, 15.0)
+
+    def _ff_once(self, kind: str, args: list[str], timeout: int, **kw) -> None:
+        """Un job FFmpeg (local ou conteneur dédié) : durée, issue et span de trace par type de dérivé."""
         started = time.monotonic()
         outcome = "error"
         metrics.FFMPEG_RUNNING.labels(kind).inc()

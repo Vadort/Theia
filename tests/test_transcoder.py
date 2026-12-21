@@ -580,3 +580,51 @@ def test_real_ffmpeg_waveform(env, tmp_path):
     assert -27 <= max(left[2:18]) <= -21
     assert -47 <= max(right[2:18]) <= -41
     assert max(left[23:]) <= -60                             # silence final
+
+
+def test_full_launcher_makes_the_task_wait_for_a_place_without_using_its_attempts(env):
+    """Lanceur plein (429) : la tâche attend une place (vignette, proxy, forme d'onde) au lieu d'épuiser ses 3
+    tentatives en une seconde ; au-delà de l'attente maximale, échec passager habituel."""
+    from mam.transcoder.remote import LauncherBusy
+    Session, queue = env
+    asset_id = add_asset(Session)
+    busy = [LauncherBusy("capacité atteinte (4 conteneurs)")] * 4
+    ok = fake_ffmpeg()
+
+    def ffmpeg(args, timeout, **kw):
+        if busy:
+            raise busy.pop()
+        return ok(args, timeout, **kw)
+
+    t = make(env, ffmpeg=ffmpeg)
+    waits = []
+    t.sleep = waits.append
+    run_one(t, queue, "thumbnail", asset_id)
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.READY and d.attempts == 1 and len(waits) == 4 and waits[0] == 2.0
+    t = make(env, ffmpeg=lambda *a, **k: (_ for _ in ()).throw(LauncherBusy("plein")))
+    t.busy_wait_seconds, t.sleep = 0, lambda s: None
+    asset2 = add_asset(Session)
+    run_one(t, queue, "thumbnail", asset2)
+    assert [x for x in derivatives(Session) if str(x.asset_id) == asset2][0].status is DerivativeStatus.PENDING   # nouvel essai prévu
+
+
+def test_media_deleted_during_the_render_leaves_no_file_behind(env):
+    Session, queue = env
+    asset_id = add_asset(Session)
+    ok = fake_ffmpeg()
+
+    def ffmpeg(args, timeout, **kw):
+        ok(args, timeout, **kw)
+        with Session() as s:                            # suppression du média pendant le calcul
+            s.delete(s.get(Asset, uuid.UUID(asset_id)))
+            s.commit()
+
+    class Storage(FakeStorage):
+        def delete(self, key):
+            self.objects.pop(key, None)
+
+    storage = Storage()
+    run_one(make(env, storage, ffmpeg), queue, "thumbnail", asset_id)
+    assert storage.objects == {}
+    assert queue.stats("derive") == {"pending": 0, "processing": 0, "failed": 0}

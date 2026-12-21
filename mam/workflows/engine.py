@@ -231,13 +231,29 @@ def work_keys(job) -> set[str]:
 
 
 def sweep_work_files(session_factory: Callable[[], Session], days: int, now: datetime | None = None,
-                     storage=None, batch: int = 200) -> int:
+                     storage=None, batch: int = 200, max_batches: int = 50) -> int:
     """Fichiers produits par les briques (stockage objet, « workflow/… ») : supprimés quand l'exécution est terminée
     depuis `days` jours — la rétention des jobs (JOBS_RETENTION_DAYS) — ou a été supprimée, sauf s'ils sont devenus
-    l'original, une version ou un dérivé d'un asset. `days` = 0 : seulement ceux des exécutions supprimées."""
+    l'original, une version ou un dérivé d'un asset. `days` = 0 : seulement ceux des exécutions supprimées.
+    Lots de `batch` travaux, enchaînés jusqu'à épuisement (au plus `max_batches` par passage) : un seul lot toutes les
+    10 min laissait des milliers de fichiers en place pendant des heures après la suppression de jobs."""
+    removed = 0
+    for _ in range(max_batches):
+        jobs, n = _sweep_batch(session_factory, days, now or utcnow(), storage, batch)
+        removed += n
+        if jobs < batch:
+            break
+    if removed:
+        log.info("fichiers de travail des workflows supprimés : %d", removed, extra={"event": "workflow_files_swept",
+                                                                                  "count": removed})
+    return removed
+
+
+def _sweep_batch(session_factory: Callable[[], Session], days: int, now: datetime, storage, batch: int) -> tuple[int, int]:
+    """Un lot : (travaux examinés, fichiers supprimés). Un travail dont un fichier n'a pas pu être supprimé reste à
+    nettoyer (nouvel essai au passage suivant, pas dans ce passage)."""
     from mam.models import WorkflowMediaJob
     from mam.storage_refs import still_used
-    now = now or utcnow()
     gone = WorkflowRun.id.is_(None)                    # exécution supprimée (run_id vidé ou ligne absente)
     removed = 0
     with session_factory() as db:
@@ -245,14 +261,16 @@ def sweep_work_files(session_factory: Callable[[], Session], days: int, now: dat
                                .where(WorkflowMediaJob.cleaned.is_(False),
                                       WorkflowMediaJob.status.in_(("done", "failed", "cancelled")),
                                       or_(gone, WorkflowRun.finished_at < now - timedelta(days=days)) if days > 0 else gone)
+                               .order_by(WorkflowMediaJob.created_at, WorkflowMediaJob.id)
                                .limit(batch)))
         if not jobs:
-            return 0
+            return 0, 0
         keys = {j.id: work_keys(j) for j in jobs}
         used = still_used(db, [k for ks in keys.values() for k in ks])
         if storage is None:
             from mam.storage import get_storage
             storage = get_storage()
+        stuck = 0
         for job in jobs:
             failed = False
             for key in keys[job.id] - used:
@@ -265,11 +283,11 @@ def sweep_work_files(session_factory: Callable[[], Session], days: int, now: dat
                                 extra={"event": "workflow_file_orphan", "key": key})
             if not failed:
                 job.cleaned = True
+            else:
+                stuck += 1
         db.commit()
-    if removed:
-        log.info("fichiers de travail des workflows supprimés : %d", removed, extra={"event": "workflow_files_swept",
-                                                                                  "count": removed})
-    return removed
+    # Lot dont des fichiers résistent : ne pas boucler dessus dans ce passage (ils seraient repris au lot suivant).
+    return (len(jobs) if not stuck else 0), removed
 
 
 # --- Exécution d'une étape ------------------------------------------------------------------------------------------

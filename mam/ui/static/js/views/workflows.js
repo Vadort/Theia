@@ -334,7 +334,8 @@ export async function render({ api, state, params, main, signal }) {
         : (on ? 'Déplier la liste des workflows' : 'Replier la liste des workflows');
     btn.setAttribute('aria-expanded', String(!on));
     btn.setAttribute('aria-label', label);
-    btn.title = label;
+    btn.setAttribute('aria-keyshortcuts', key === 'side' ? 'E' : 'D');
+    btn.title = `${label} (${key === 'side' ? 'E' : 'D'})`;
     replace(btn, icon('chevron', { cls: `wf-fold-icon wf-fold-${key}${on ? ' wf-folded' : ''}` }));
     (key === 'side' ? side : inspector).toggleAttribute('hidden', on);
     shell?.classList.toggle(`wf-${key}-folded`, on);
@@ -1077,7 +1078,21 @@ export async function render({ api, state, params, main, signal }) {
     requestAnimationFrame(() => canvas?.fit());
   }
   jobsToggle.addEventListener('click', () => setJobsShown(!jobsShown));
-  signal.addEventListener('abort', () => main.classList.remove('wf-jobs-hidden'));   // autres pages : hauteur normale
+  signal.addEventListener('abort', () => main.classList.remove('wf-jobs-hidden'));
+  // Raccourcis (sauf pendant une saisie ou une fenêtre ouverte) : E replie / déplie le panneau de gauche (workflows,
+  // briques en modification), D celui de droite (À propos, détails de la brique).
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    const key = e.key.toLowerCase() === 'e' ? 'side' : e.key.toLowerCase() === 'd' ? 'inspector' : null;
+    if (!key || document.querySelector('dialog[open]')) return;
+    const el = document.activeElement;
+    if (el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))) return;
+    e.preventDefault();
+    setFolded(key, !folded.has(key));
+    announce(document.getElementById(key === 'side' ? 'wf-side-body' : 'wf-inspector-body')?.hidden
+      ? (key === 'side' ? 'Panneau de gauche replié.' : 'Panneau de détails replié.')
+      : (key === 'side' ? 'Panneau de gauche déplié.' : 'Panneau de détails déplié.'));
+  }, { signal });   // autres pages : hauteur normale
 
   replace(main,
     pageHeader('Workflows', manage ? h('div', { class: 'actions' }, importInput,

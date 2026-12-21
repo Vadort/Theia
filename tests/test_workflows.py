@@ -877,3 +877,40 @@ def test_failed_jobs_can_be_deleted_one_by_one_or_all_at_once(world):
     with Session() as s:
         assert [x.id for x in s.scalars(select(WorkflowRun))] == [alive]
     assert client.post("/workflow-runs/delete-failed", headers=h["alice"], json={}).json() == {"deleted": 0}
+
+
+def test_regenerate_waits_for_the_indexing_instead_of_failing(world, monkeypatch):
+    """Indexer en retard : « Relancer proxy » attend (« en attente ») que le média soit indexé, puis agit ; indexation
+    en échec : échec clair."""
+    client, Session, h, ids = world
+    with Session() as s:
+        grant(s, ids["alice"], "jobs.retry")
+        s.commit()
+    sent = []
+
+    class Q:
+        def enqueue(self, queue, kind, asset_id):
+            sent.append(kind)
+    monkeypatch.setattr("mam.queue.get_queue", lambda: Q())
+    wf = client.post("/workflows", headers=h["alice"], json={"name": "Regen", "graph": {
+        "nodes": [node("t", "manual"), node("g", "derivatives.regenerate", proxy=True)], "edges": [link("t", "g")]}}).json()
+    a = add_asset(Session, ids["rushes"], "pas indexé", status=AssetStatus.PROCESSING)
+    with Session() as s:
+        s.get(Asset, a).media_metadata = {"detected_kind": "video"}
+        s.commit()
+    assert client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_id": str(a)}).status_code == 201
+    drain(Session)
+    run = runs(Session)[0]
+    with Session() as s:
+        st = s.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.node_id == "g")).one()
+        assert st.status == "running" and st.output["waiting"] and "indexation" in st.output["detail"] and not sent
+        s.get(Asset, a).status = AssetStatus.INDEXED
+        s.commit()
+    drain(Session, now=datetime.now(timezone.utc) + timedelta(minutes=1))
+    assert runs(Session)[0].status == "succeeded" and sent == ["proxy"]
+    b = add_asset(Session, ids["rushes"], "indexation ratée", status=AssetStatus.FAILED)
+    client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_id": str(b)})
+    drain(Session)
+    with Session() as s:
+        failed = s.scalars(select(WorkflowRun).where(WorkflowRun.asset_id == b)).one()
+        assert failed.status == "failed" and "indexation du média a échoué" in failed.error

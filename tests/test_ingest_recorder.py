@@ -652,3 +652,27 @@ def test_stop_during_slot_skips_occurrence(env):
     _wait(lambda: recordings(Session)[0].status == "finalizing")
     t.join(10)
     assert [r.end_reason for r in recordings(Session)] == ["rec_stopped"]
+
+
+def test_srt_listening_holds_no_database_transaction(env, monkeypatch):
+    """L'écoute SRT dure des heures : aucune session (donc aucune transaction) n'est ouverte pendant ce temps, sinon
+    PostgreSQL la coupe (idle_in_transaction_session_timeout) et l'écoute finit en erreur."""
+    rec, Session, storage, queue, ids, procs, _, _ = env
+    opened = []
+    real = rec.session
+
+    class Tracked:
+        def __enter__(self):
+            self.s = real().__enter__()
+            opened.append(self)
+            return self.s
+
+        def __exit__(self, *exc):
+            opened.remove(self)
+            return self.s.__exit__(*exc)
+
+    monkeypatch.setattr(rec, "session", lambda: Tracked())
+    seen = []
+    monkeypatch.setattr(SourceWorker, "listen_gated", lambda self, connector, source: seen.append((len(opened), source.name)) or 0)
+    assert worker(rec, Session, ids["source"]).listen_once() == 0
+    assert seen and seen[0][0] == 0 and seen[0][1]

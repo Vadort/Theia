@@ -19,7 +19,7 @@ from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, Derivativ
 from mam.permissions import Right, effective_rights
 from mam.workflows import media
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext, _check_right,
-                                  _folder, _require_asset, _text_param, log, render_template)
+                                  _folder, _require_asset, _text_param, log, render_template, require_indexed)
 
 MEDIA_RECHECK_SECONDS = 5
 FOLDER_TARGETS = {"media": "Le dossier du média", "fixed": "Un dossier choisi"}
@@ -410,8 +410,7 @@ def _ready_derivatives(db: Session, asset: Asset) -> list[Derivative]:
 
 def _copy_like(ctx: StepContext, physical: bool) -> dict:
     asset = _require_asset(ctx)
-    if asset.status is not AssetStatus.INDEXED:
-        raise BrickError("l'indexation du média doit d'abord réussir", permanent=False)
+    require_indexed(ctx, asset)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
     if physical and ctx.params.get("target") == "storage":
         out = _copy_to_storage(ctx, asset)
