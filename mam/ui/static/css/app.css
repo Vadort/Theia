@@ -1249,8 +1249,21 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .steps li:has(.badge-on_hold) { border-left-color: var(--warn); }
 
 .wf-shell { display: grid; grid-template-columns: 210px minmax(0, 1fr) 300px; gap: .75rem; align-items: stretch; margin-bottom: 1rem; }
+/* Panneaux repliés : bande étroite avec le seul bouton pour les déplier, le canevas prend la place. */
+.wf-shell.wf-side-folded { grid-template-columns: 2.4rem minmax(0, 1fr) 300px; }
+.wf-shell.wf-inspector-folded { grid-template-columns: 210px minmax(0, 1fr) 2.4rem; }
+.wf-shell.wf-side-folded.wf-inspector-folded { grid-template-columns: 2.4rem minmax(0, 1fr) 2.4rem; }
+.wf-fold { float: right; margin: -.25rem -.3rem .25rem .3rem; padding: .2rem; }
+.wf-side.card:has(> .wf-panel-body[hidden]), .wf-inspector.card:has(> .wf-panel-body[hidden]) { padding: .35rem .2rem; overflow: hidden; }
+.wf-side-folded .wf-side .wf-fold, .wf-inspector-folded .wf-inspector .wf-fold { float: none; margin: 0 auto; display: flex; }
+.wf-fold-icon { transition: transform .15s; }
+.wf-fold-side { transform: rotate(180deg); }
+.wf-fold-side.wf-folded, .wf-fold-inspector { transform: none; }
+.wf-fold-inspector.wf-folded { transform: rotate(180deg); }
 @media (max-width: 1200px) { .wf-shell { grid-template-columns: 190px minmax(0, 1fr); } .wf-inspector { grid-column: 1 / -1; } }
-@media (max-width: 760px) { .wf-shell { grid-template-columns: 1fr; } }
+@media (max-width: 1200px) { .wf-shell.wf-side-folded, .wf-shell.wf-side-folded.wf-inspector-folded { grid-template-columns: 2.4rem minmax(0, 1fr); }
+  .wf-shell.wf-inspector-folded { grid-template-columns: 190px minmax(0, 1fr); } }
+@media (max-width: 760px) { .wf-shell, .wf-shell.wf-side-folded, .wf-shell.wf-inspector-folded, .wf-shell.wf-side-folded.wf-inspector-folded { grid-template-columns: 1fr; } }
 .wf-side, .wf-inspector { padding: .7rem; max-height: 640px; overflow: auto; }
 .wf-side-title { margin: 0 0 .5rem; font-size: .9rem; }
 .wf-side-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .25rem; }

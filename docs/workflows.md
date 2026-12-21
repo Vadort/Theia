@@ -90,8 +90,9 @@ validation de l'étape ; un fichier qui n'a pas pu l'être est signalé dans les
 
 Le travail lourd n'est jamais fait par le service workflow ni sur le manager : l'étape crée un **travail média**
 (table `workflow_media_jobs`) pris par le service **transcoder du nœud media**, avec les mêmes conteneurs FFmpeg
-dédiés, la même limite globale (12 au plus) et la même détection NVIDIA que les proxys. L'étape reste **en action**
-(avancement affiché dans le job) et reprend dès la fin du travail. Un service arrêté reprend le travail (signe de vie
+dédiés, la même limite globale (12 au plus) et la même détection NVIDIA que les proxys. Tant que le travail attend
+le service transcoder ou une place FFmpeg, l'étape est **en attente** (rien n'est encore fait) ; dès que le
+traitement commence elle passe **en action** (avancement affiché dans le job) et reprend dès la fin du travail. Un service arrêté reprend le travail (signe de vie
 au-delà de 3 min) ; une erreur passagère est retentée 3 fois.
 
 | Brique | Effet |
@@ -288,13 +289,17 @@ navigateur ; masqué, le canevas prend toute la hauteur de l'écran) liste les p
 branche restante), briques où se trouve le job, erreur. Le chevron ouvre le détail des étapes et colore le chemin
 suivi par ce job sur le canevas.
 
+Les panneaux de gauche (liste des workflows, ou briques en modification) et de droite (**À propos** / détails de la
+brique) se **replient** par leur bouton chevron pour laisser toute la largeur au canevas ; le choix est mémorisé
+par le navigateur.
+
 | État | Sens |
 |---|---|
-| En attente | le job attend son tour (ou, sur une jonction, les autres branches) |
+| En attente | le job attend son tour, un service (transcoder) ou une place FFmpeg (ou, sur une jonction, les autres branches) : aucune action n'est encore faite |
 | En action | une brique travaille |
 | En pause | attente d'un délai (brique Attendre) ou d'un nouvel essai |
 | Terminé | toutes les branches terminées, ou brique Fin « terminé » |
-| En échec | une brique a échoué (les autres branches sont abandonnées) : **Relancer** reprend la brique en échec et les branches abandonnées ; les étapes réussies ne sont pas refaites |
+| En échec | une brique a échoué (les autres branches sont abandonnées) : **Relancer** reprend la brique en échec et les branches abandonnées ; les étapes réussies ne sont pas refaites. **Supprimer** (après confirmation) efface le job et ses étapes, sans toucher au média ; **Supprimer les jobs en échec** les efface tous (ceux du workflow choisi) ; les fichiers de travail des briques partent au nettoyage suivant |
 | Abandonné | **Annuler**, ou branche arrêtée par une brique Fin ou par l'échec d'une autre branche |
 
 Les jobs terminés sont supprimés après `JOBS_RETENTION_DAYS` jours (purge horaire de l'indexer) ; le workflow
@@ -323,7 +328,7 @@ Les exécutions affichées sont limitées aux médias que l'on peut lire. Chaque
 d'audit comme si elle venait de l'interface (`asset_moved`, `asset_fields_updated`, `asset_send_requested`), au nom
 du propriétaire et avec l'identifiant du workflow et de l'exécution ; la gestion des workflows aussi
 (`workflow_created`, `workflow_updated`, `workflow_deleted`, `workflow_run_started`, `workflow_run_retried`,
-`workflow_run_cancelled`).
+`workflow_run_cancelled`, `workflow_run_deleted`, `workflow_runs_deleted`).
 
 ## Fiabilité
 

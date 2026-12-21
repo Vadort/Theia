@@ -13,6 +13,7 @@ import { createCanvas, nodeOutputs } from '../workflow-canvas.js';
 
 const REFRESH_MS = 2500;
 const JOBS_KEY = 'theia.workflows.jobs';
+const FOLD_KEY = 'theia.workflows.folded';   // panneaux repliés : « side », « inspector »
 const LIVE_STATES = { ready: 'en attente', running: 'en action', on_hold: 'en pause', failed: 'en échec' };
 const RUN_FILTERS = [['', 'Tous'], ['running', 'En cours'], ['failed', 'En échec'], ['succeeded', 'Terminés'], ['cancelled', 'Annulés']];
 const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['running', 'En action : la brique travaille'],
@@ -310,16 +311,42 @@ export async function render({ api, state, params, main, signal }) {
   let shownRunSteps = 'null';
 
   const msg = h('div', { 'aria-live': 'polite' });
-  const side = h('aside', { class: 'wf-side card' });
+  // Panneaux latéraux repliables (choix mémorisé) : replié, un panneau devient une bande étroite et le canevas
+  // prend la place. Le contenu (redessiné souvent) vit dans `side` / `inspector`, le bouton reste en place.
+  const side = h('div', { id: 'wf-side-body', class: 'wf-panel-body' });
+  const inspector = h('div', { id: 'wf-inspector-body', class: 'wf-panel-body' });
   const stageBar = h('div', { class: 'wf-stage-bar' });
   const stageBody = h('div', { class: 'wf-stage-body' });
-  const inspector = h('aside', { class: 'wf-inspector card', 'aria-label': 'Détails de la brique' });
+  let folded = (() => { try { return new Set(JSON.parse(localStorage.getItem(FOLD_KEY) || '[]')); } catch { return new Set(); } })();
+  const foldButton = (key) => h('button', { type: 'button', class: 'btn btn-small btn-quiet wf-fold', 'aria-controls': `wf-${key}-body`,
+    'data-fold': key, onclick: () => setFolded(key, !folded.has(key)) });
+  const sideFold = foldButton('side');
+  const inspectorFold = foldButton('inspector');
+  const sidePanel = h('aside', { class: 'wf-side card', 'aria-label': 'Workflows et briques' }, sideFold, side);
+  const inspectorPanel = h('aside', { class: 'wf-inspector card', 'aria-label': 'Détails de la brique' }, inspectorFold, inspector);
+  let shell = null;
+  function setFolded(key, on, save = true) {
+    if (on) folded.add(key); else folded.delete(key);
+    if (save) localStorage.setItem(FOLD_KEY, JSON.stringify([...folded]));
+    const btn = key === 'side' ? sideFold : inspectorFold;
+    const label = key === 'inspector' ? (on ? 'Déplier le panneau de détails' : 'Replier le panneau de détails')
+      : editing ? (on ? 'Déplier les briques' : 'Replier les briques')
+        : (on ? 'Déplier la liste des workflows' : 'Replier la liste des workflows');
+    btn.setAttribute('aria-expanded', String(!on));
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    replace(btn, icon('chevron', { cls: `wf-fold-icon wf-fold-${key}${on ? ' wf-folded' : ''}` }));
+    (key === 'side' ? side : inspector).toggleAttribute('hidden', on);
+    shell?.classList.toggle(`wf-${key}-folded`, on);
+    if (save) requestAnimationFrame(() => canvas?.fit());
+  }
   const runsHost = h('div');
   const approvalsHost = h('div');
   const current = () => workflows.find((w) => w.id === selectedId) || null;
 
   // --- Colonne de gauche : liste des workflows, ou palette de briques en modification ------------------------------
   const drawSide = () => {
+    setFolded('side', folded.has('side'), false);      // libellé du bouton : briques (modification) ou workflows
     if (editing) {
       const groups = catalog.categories.filter((c) => c !== 'Déclencheurs')
         .map((cat) => [cat, catalog.bricks.filter((b) => b.kind === 'action' && b.category === cat && (b.key !== 'script.run' || options.is_admin))]).filter(([, l]) => l.length);
@@ -871,7 +898,7 @@ export async function render({ api, state, params, main, signal }) {
   };
 
   const stepRows = (run) => h('ol', { class: 'steps wf-run-steps' }, (run.steps || []).map((s) => h('li', {},
-    statusBadge(s.status === 'ready' ? 'waiting' : s.status), ' ', h('strong', {}, s.label), ' ',
+    statusBadge(s.status === 'ready' || (s.status === 'running' && s.output?.waiting) ? 'waiting' : s.status), ' ', h('strong', {}, s.label), ' ',
     h('span', { class: 'muted' }, brickSummary(bricks[s.brick], s.params, ctxSummary)),
     s.output?.decision ? h('span', {}, ` · ${s.output.decision === 'approved' ? 'validé' : 'refusé'} par ${s.output.decided_by}`,
       s.output.comment ? ` : « ${s.output.comment} »` : '') : null,
@@ -894,6 +921,33 @@ export async function render({ api, state, params, main, signal }) {
     try { await fn(run.id); announce(done); await Promise.all([loadRuns(), loadLive()]); } catch (err) { formMessage(msg, 'error', err.message); busy(button, false); }
   };
 
+  // Jobs en échec : suppression (un seul, ou tous ceux du workflow affiché) après confirmation ; les fichiers de
+  // travail des briques partent au prochain nettoyage.
+  const deleteRun = async (run, button) => {
+    const ok = await confirmDialog({ title: 'Supprimer ce job en échec ?',
+      message: run.asset_title ? `Le job sur « ${run.asset_title} » et ses étapes seront supprimés ; il ne pourra plus être relancé. Le média n’est pas touché.`
+        : 'Le job et ses étapes seront supprimés ; il ne pourra plus être relancé.',
+      confirmLabel: 'Supprimer', danger: true });
+    if (!ok) return;
+    if (openRun === run.id) openRun = null;
+    await runAction(api.deleteWorkflowRun, run, button, 'Job supprimé.');
+  };
+  const deleteFailed = async (count, button) => {
+    const wf = current();
+    const ok = await confirmDialog({ title: `Supprimer ${count} job(s) en échec ?`,
+      message: wf ? `Tous les jobs en échec de « ${wf.name} » et leurs étapes seront supprimés ; ils ne pourront plus être relancés. Les médias ne sont pas touchés.`
+        : 'Tous les jobs en échec et leurs étapes seront supprimés ; ils ne pourront plus être relancés. Les médias ne sont pas touchés.',
+      confirmLabel: 'Supprimer', danger: true });
+    if (!ok) return;
+    busy(button, true);
+    try {
+      const res = await api.deleteFailedWorkflowRuns(selectedId);
+      openRun = null;
+      announce(`${res.deleted} job(s) en échec supprimé(s).`);
+      await Promise.all([loadRuns(), loadLive()]);
+    } catch (err) { formMessage(msg, 'error', err.message); busy(button, false); }
+  };
+
   const drawRuns = (data, details) => {
     const filters = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Filtrer les jobs' },
       RUN_FILTERS.map(([key, label]) => h('button', { type: 'button', class: `btn btn-small${runFilter === key ? ' btn-primary' : ''}`,
@@ -914,12 +968,18 @@ export async function render({ api, state, params, main, signal }) {
         h('td', { class: 'wf-run-error' }, r.error || ''),
         h('td', {}, manage && r.status === 'failed' ? h('button', { type: 'button', class: 'btn btn-small',
           onclick: (e) => runAction(api.retryWorkflowRun, r, e.currentTarget, 'Job relancé.') }, icon('retry'), 'Relancer') : null,
+        manage && r.status === 'failed' ? h('button', { type: 'button', class: 'btn btn-small btn-danger',
+          'aria-label': `Supprimer le job en échec du ${formatDate(r.created_at)}`,
+          onclick: (e) => deleteRun(r, e.currentTarget) }, icon('trash'), 'Supprimer') : null,
         manage && (r.status === 'running' || r.status === 'pending') ? h('button', { type: 'button', class: 'btn btn-small',
           onclick: (e) => runAction(api.cancelWorkflowRun, r, e.currentTarget, 'Job annulé.') }, 'Annuler') : null)),
       isOpen ? h('tr', { class: 'wf-run-detail' }, h('td', { colspan: selectedId ? '6' : '7' }, details ? stepRows(details) : loadingState())) : null];
     });
     const heads = ['Date', selectedId ? null : 'Workflow', 'Média', 'État', 'Avancement', 'Erreur', ''].filter((x) => x !== null);
-    replace(runsHost, h('div', { class: 'filters' }, filters),
+    const failed = data.counts.failed || 0;
+    replace(runsHost, h('div', { class: 'filters' }, filters,
+      manage && failed ? h('button', { type: 'button', class: 'btn btn-small btn-danger', id: 'wf-delete-failed',
+        onclick: (e) => deleteFailed(failed, e.currentTarget) }, icon('trash'), `Supprimer les jobs en échec (${failed})`) : null),
       data.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
         h('caption', { class: 'visually-hidden' }, 'Jobs du moteur de workflows, les plus récents d’abord'),
         h('thead', {}, h('tr', {}, heads.map((t) => h('th', { scope: 'col' }, t)))),
@@ -933,7 +993,7 @@ export async function render({ api, state, params, main, signal }) {
     const details = openRun && data.items.some((r) => r.id === openRun) ? await api.workflowRun(openRun, signal).catch(() => null) : null;
     drawRuns(data, details);
     if (canvas && !editing) {
-      const steps = details && details.workflow_id === selectedId ? Object.fromEntries(details.steps.map((s) => [s.node_id, s.status])) : null;
+      const steps = details && details.workflow_id === selectedId ? Object.fromEntries(details.steps.map((s) => [s.node_id, s.status === 'running' && s.output?.waiting ? 'ready' : s.status])) : null;
       const key = JSON.stringify(steps);
       if (key !== shownRunSteps) { shownRunSteps = key; canvas.setRunSteps(steps); }   // redessin seulement si ça change
     }
@@ -1026,9 +1086,10 @@ export async function render({ api, state, params, main, signal }) {
       h('button', { type: 'button', class: 'btn btn-primary', id: 'wf-new', onclick: () => { if (!editing) startEditing(); } },
         icon('flow'), 'Nouveau workflow')) : null),
     msg, approvalsHost,
-    h('div', { class: 'wf-shell' }, side, h('section', { class: 'wf-stage card', 'aria-label': 'Canevas' }, stageBar, stageBody), inspector),
+    shell = h('div', { class: 'wf-shell' }, sidePanel, h('section', { class: 'wf-stage card', 'aria-label': 'Canevas' }, stageBar, stageBody), inspectorPanel),
     jobsSection);
   setJobsShown(jobsShown);
+  ['side', 'inspector'].forEach((k) => setFolded(k, folded.has(k), false));
   drawAll();
   try {
     await Promise.all([loadRuns(), loadLive(), loadApprovals()]);

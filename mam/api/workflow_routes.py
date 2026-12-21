@@ -216,7 +216,7 @@ def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_ste
     steps = list(db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id).order_by(WorkflowStep.position)))
     active = [s for s in steps if s.status in ACTIVE_STEP]
     if run.status in ACTIVE_RUN:
-        kinds = {s.status for s in active}
+        kinds = {"ready" if s.status == "running" and (s.output or {}).get("waiting") else s.status for s in active}
         state = "running" if "running" in kinds else "waiting" if "ready" in kinds or not kinds else "on_hold"   # jonction : suit ses branches
         done = {s.node_id for s in steps if s.status == "succeeded"}
         left = max((bricks.steps_to_end(run.graph, s.node_id, done) for s in active), default=0)
@@ -538,6 +538,12 @@ def workflow_live(workflow_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
     for node_id, st, n in rows:
         counts = nodes.setdefault(node_id, {"ready": 0, "running": 0, "on_hold": 0, "failed": 0})
         counts["ready" if st == "joining" else st] += n          # jonction : en attente des autres branches
+    # Étapes qui attendent un service ou une place FFmpeg (travail média non commencé) : « en attente », pas « en action ».
+    for node_id, output in db.execute(select(WorkflowStep.node_id, WorkflowStep.output)
+                                      .where(WorkflowStep.run_id.in_(visible), WorkflowStep.status == "running")).all():
+        if (output or {}).get("waiting") and node_id in nodes and nodes[node_id]["running"] > 0:
+            nodes[node_id]["running"] -= 1
+            nodes[node_id]["ready"] += 1
     since = datetime.now(timezone.utc) - timedelta(seconds=LIVE_MOVES_SECONDS)
     moves = [{"id": str(sid), "from": f, "to": t, "at": at}
              for sid, f, t, at in db.execute(select(WorkflowStep.id, WorkflowStep.from_node_id, WorkflowStep.node_id,
@@ -560,9 +566,11 @@ def workflow_live(workflow_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
         if len(items) >= LIVE_JOBS_PER_NODE:
             continue
         out = output or {}
+        shown = "ready" if st == "joining" or (st == "running" and out.get("waiting")) else st
         items.append({"run_id": str(run_id), "asset_id": str(asset_id) if asset_id else None, "asset_code": code,
-                      "asset_title": title, "status": "ready" if st == "joining" else st, "since": since,
-                      "progress": out.get("progress"), "detail": out.get("detail") if st == "running" else None})
+                      "asset_title": title, "status": shown, "since": since,
+                      "progress": out.get("progress") if shown == "running" else None,
+                      "detail": out.get("detail") if st == "running" else None})
     return LiveOut(nodes=nodes, moves=moves, active_jobs=active, jobs=jobs)
 
 
@@ -745,6 +753,57 @@ def retry(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], principal:
     db.commit()
     audit_event(db, "workflow_run_retried", target_type="workflow", target_id=str(run.workflow_id), run_id=str(run.id), **_actor(principal))
     return _run_out(db, run, with_steps=True)
+
+
+def _delete_runs(db: Session, ids: list[uuid.UUID]) -> None:
+    """Supprime des exécutions terminées et leurs étapes ; leurs travaux média restent (exécution vidée) : leurs
+    fichiers de travail sont supprimés au prochain passage du nettoyage (sweep_work_files)."""
+    from sqlalchemy import delete, update
+    if not ids:
+        return
+    db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.run_id.in_(ids)).values(run_id=None, step_id=None)
+               .execution_options(synchronize_session=False))
+    db.execute(delete(WorkflowStep).where(WorkflowStep.run_id.in_(ids)).execution_options(synchronize_session=False))
+    db.execute(delete(WorkflowRun).where(WorkflowRun.id.in_(ids)).execution_options(synchronize_session=False))
+
+
+class DeleteFailedIn(BaseModel):
+    workflow_id: uuid.UUID | None = None
+
+
+class DeletedOut(BaseModel):
+    deleted: int
+
+
+@router.delete("/workflow-runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT,
+               responses={409: {"description": "exécution non en échec"}})
+def delete_run(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+               principal: Annotated[Principal, Depends(MANAGE)]) -> Response:
+    """Supprime une exécution en échec (job et étapes) ; ses fichiers de travail partent au prochain nettoyage."""
+    run = _run_for(db, principal, run_id)
+    if run.status != "failed":
+        raise HTTPException(status.HTTP_409_CONFLICT, "seule une exécution en échec peut être supprimée")
+    wf_id = run.workflow_id
+    _delete_runs(db, [run.id])
+    db.commit()
+    audit_event(db, "workflow_run_deleted", target_type="workflow", target_id=str(wf_id), run_id=str(run_id), **_actor(principal))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/workflow-runs/delete-failed", response_model=DeletedOut)
+def delete_failed_runs(body: DeleteFailedIn, db: Annotated[Session, Depends(get_db)],
+                       principal: Annotated[Principal, Depends(MANAGE)]) -> DeletedOut:
+    """Supprime toutes les exécutions en échec visibles (d'un workflow, ou de tous)."""
+    q = _visible_runs(db, principal).where(WorkflowRun.status == "failed").with_only_columns(WorkflowRun.id)
+    if body.workflow_id is not None:
+        q = q.where(WorkflowRun.workflow_id == body.workflow_id)
+    ids = list(db.scalars(q))
+    _delete_runs(db, ids)
+    db.commit()
+    if ids:
+        audit_event(db, "workflow_runs_deleted", target_type="workflow",
+                    target_id=str(body.workflow_id) if body.workflow_id else None, count=len(ids), **_actor(principal))
+    return DeletedOut(deleted=len(ids))
 
 
 @router.post("/workflow-runs/{run_id}/cancel", response_model=RunOut, responses={409: {"description": "exécution déjà terminée"}})

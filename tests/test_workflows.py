@@ -850,3 +850,30 @@ def test_workflow_stats_and_state_metrics(world):
     assert samples[("mam_workflow_steps_active", (("brick", "wait"), ("state", "on_hold")))] == 2
     assert samples[("mam_workflows", (("state", "enabled"),))] == 1
     assert ("mam_workflow_oldest_ready_seconds", ()) in samples
+
+
+def test_failed_jobs_can_be_deleted_one_by_one_or_all_at_once(world):
+    client, Session, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids, steps=[
+        {"brick": "metadata.set", "params": {"fields": {"programme": "JT"}}}, {"brick": "wait", "params": {"seconds": 600}}])).json()
+    for i in range(3):
+        index(Session, add_asset(Session, ids["rushes"], title=f"r{i}"))
+    drain(Session)
+    with Session() as s:                                     # deux exécutions en échec, une encore en cours
+        rs = list(s.scalars(select(WorkflowRun).order_by(WorkflowRun.created_at)))
+        for r in rs[:2]:
+            r.status, r.error = "failed", "brique en échec"
+        s.commit()
+        failed, alive = [r.id for r in rs[:2]], rs[2].id
+    assert client.delete(f"/workflow-runs/{alive}", headers=h["alice"]).status_code == 409   # seulement en échec
+    assert client.delete(f"/workflow-runs/{failed[0]}", headers=h["bob"]).status_code == 403
+    assert client.delete(f"/workflow-runs/{failed[0]}", headers=h["alice"]).status_code == 204
+    with Session() as s:
+        assert s.get(WorkflowRun, failed[0]) is None
+        assert not s.scalars(select(WorkflowStep).where(WorkflowStep.run_id == failed[0])).all()
+    assert client.delete(f"/workflow-runs/{failed[0]}", headers=h["alice"]).status_code == 404
+    r = client.post("/workflow-runs/delete-failed", headers=h["alice"], json={"workflow_id": wf["id"]})
+    assert r.status_code == 200 and r.json() == {"deleted": 1}
+    with Session() as s:
+        assert [x.id for x in s.scalars(select(WorkflowRun))] == [alive]
+    assert client.post("/workflow-runs/delete-failed", headers=h["alice"], json={}).json() == {"deleted": 0}

@@ -722,3 +722,38 @@ def test_launcher_full_for_too_long_fails_clearly(media_world, monkeypatch):
     work(Session, run)
     st = steps_of(Session, one_run(Session).id)["tr"]
     assert st.status == "failed" and "lanceur FFmpeg plein" in (st.error or "")
+
+
+# --- Job qui attend un service : « en attente », pas « en action » ---------------------------------------------------
+
+def test_step_waiting_for_the_transcoder_shows_as_waiting_then_running(media_world):
+    from mam.models import WorkflowMediaJob
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    g = graph_body(ids, [node("tr", "media.transcode", container="mov", video_codec="prores", prores_profile="hq",
+                              audio_codec="pcm_s24le")], [link("t", "tr")])
+    wf = client.post("/workflows", headers=h["alice"], json=g).json()
+    a = add_asset(Session, ids["rushes"])
+    index(Session, a)
+    drain(Session)
+    run = one_run(Session)
+    st = steps_of(Session, run.id)["tr"]
+    assert st.status == "running" and st.output["waiting"] is True              # travail créé, service pas encore pris
+    live = client.get(f"/workflows/{wf['id']}/live", headers=h["alice"]).json()
+    assert live["nodes"]["tr"]["ready"] == 1 and live["nodes"]["tr"]["running"] == 0
+    assert live["jobs"]["tr"][0]["status"] == "ready" and live["jobs"]["tr"][0]["detail"] == "en attente du service transcoder"
+    assert client.get(f"/workflow-runs/{run.id}", headers=h["alice"]).json()["state"] == "waiting"
+    with Session() as s:                                     # place FFmpeg attendue : toujours aucune action
+        job = s.scalars(select(WorkflowMediaJob)).one()
+        job.status, job.detail = "processing", "en attente d'une place FFmpeg (lanceur plein)"
+        s.commit()
+    drain(Session, now=datetime.now(timezone.utc) + timedelta(minutes=5))
+    assert client.get(f"/workflows/{wf['id']}/live", headers=h["alice"]).json()["nodes"]["tr"]["ready"] == 1
+    with Session() as s:                                     # le transcodage commence : « en action »
+        job = s.scalars(select(WorkflowMediaJob)).one()
+        job.detail, job.progress = "transcodage", 40
+        s.commit()
+    drain(Session, now=datetime.now(timezone.utc) + timedelta(minutes=10))
+    live = client.get(f"/workflows/{wf['id']}/live", headers=h["alice"]).json()
+    assert live["nodes"]["tr"]["running"] == 1 and live["nodes"]["tr"]["ready"] == 0
+    assert live["jobs"]["tr"][0]["status"] == "running" and live["jobs"]["tr"][0]["progress"] == 40
+    assert client.get(f"/workflow-runs/{run.id}", headers=h["alice"]).json()["state"] == "running"

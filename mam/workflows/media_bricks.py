@@ -51,6 +51,12 @@ def with_clip(ctx: StepContext, kind: str, params: dict) -> dict:
     return out
 
 
+def job_waiting(job: WorkflowMediaJob) -> bool:
+    """Travail média qui attend un service (transcoder) ou une place FFmpeg : aucune action n'est encore faite, l'étape
+    s'affiche « en attente » et non « en action »."""
+    return job.status == "pending" or (job.detail or "").startswith("en attente")
+
+
 def await_job(ctx: StepContext, kind: str, params: dict, extra: dict | None = None) -> WorkflowMediaJob:
     """Crée le travail média à la première exécution de l'étape, puis attend sa fin (étape « en action »). Renvoie le
     travail terminé ; échec du travail → échec de l'étape avec sa raison."""
@@ -64,7 +70,7 @@ def await_job(ctx: StepContext, kind: str, params: dict, extra: dict | None = No
             return job
         if job.status in ("failed", "cancelled"):
             raise BrickError(job.error or "travail média annulé")
-        out.update(progress=job.progress, detail=job.detail)
+        out.update(progress=job.progress, detail=job.detail, waiting=job_waiting(job))
         raise Postpone(ctx.now + timedelta(seconds=MEDIA_RECHECK_SECONDS), out, status="running")
     params = with_clip(ctx, kind, params)
     job = WorkflowMediaJob(kind=kind, params=params, status="pending", detail="en attente du service transcoder",
@@ -74,7 +80,8 @@ def await_job(ctx: StepContext, kind: str, params: dict, extra: dict | None = No
     ctx.db.add(job)
     ctx.db.flush()
     raise Postpone(ctx.now + timedelta(seconds=MEDIA_RECHECK_SECONDS),
-                   {**(extra or {}), "media_job": str(job.id), "progress": 0, "detail": job.detail}, status="running")
+                   {**(extra or {}), "media_job": str(job.id), "progress": 0, "detail": job.detail, "waiting": True},
+                   status="running")
 
 
 def source_file(ctx: StepContext, source: str) -> dict:
