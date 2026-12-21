@@ -998,9 +998,17 @@ def _docker_mode(s, queue, profile):
     from mam.ffmpeg_slots import ABSOLUTE_MAX, SlotPool
     from mam.transcoder.remote import LauncherRunner
     runner = LauncherRunner(s.launcher_url, s.launcher_token, s.ffmpeg_work_root)
+    old_launcher_until = time.monotonic() + 180
     while True:  # le lanceur calcule la limite effective (configuration, 12 au plus, ressources du serveur)
         try:
             capacity = runner.capacity()
+            # Déploiement : le transcoder peut démarrer avant le nouveau lanceur ; l'ancien ne connaît pas les places
+            # GPU (pas de « gpu_limit ») : nouvel essai pendant 3 min, sinon on continue sans places GPU.
+            if "gpu_limit" not in capacity and time.monotonic() < old_launcher_until:
+                log.info("lanceur FFmpeg sans places GPU (ancienne version ?) : nouvel essai dans 10 s",
+                         extra={"event": "launcher_old_version"})
+                time.sleep(10)
+                continue
             break
         except Exception as exc:
             log.warning("lanceur de conteneurs FFmpeg injoignable : aucun transcodage possible, nouvel essai dans 5 s (%s)", exc, extra={"event": "launcher_unreachable", "action": "vérifier le service ffmpeg-launcher"})
