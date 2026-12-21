@@ -16,10 +16,17 @@ export function markerSummary(list) {
   return Object.entries(counts).map(([k, n]) => `${n} ${(MARKER_KINDS[k] || k).toLowerCase()}${n > 1 && !/[sx]$/.test(MARKER_KINDS[k] || k) ? 's' : ''}`).join(', ');
 }
 
+/** Rapports joints (PDF / HTML), du plus récent au plus ancien ; PDF avant HTML pour une même date : fonction pure (testée). */
+export function reportsOf(files) {
+  return (files || []).filter((f) => f.mime_type === 'application/pdf' || f.mime_type === 'text/html')
+    .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || (a.mime_type === 'application/pdf' ? -1 : 1));
+}
+
 export function annotationsSection({ api, asset, signal, fps = 25, canEdit, getMarkers, getToken }) {
   const msg = h('div', { 'aria-live': 'polite' });
   const marksBox = h('div', {});
   const filesBox = h('div', {});
+  const reportBox = h('span', { class: 'report-dl', hidden: true });
   let marks = [];
   let files = [];
   const timeline = () => getMarkers?.() || null;
@@ -38,7 +45,23 @@ export function annotationsSection({ api, asset, signal, fps = 25, canEdit, getM
         'Effacer les marqueurs') : null);
   }
 
+  // Barre d'actions de la fiche : « Rapport » télécharge le dernier rapport ; menu des précédents s'il y en a.
+  function drawReport() {
+    const token = getToken?.();
+    const reports = token ? reportsOf(files) : [];
+    reportBox.hidden = !reports.length;
+    if (!reports.length) { replace(reportBox); return; }
+    const last = reports[0];
+    const link = (f, cls) => h('a', { class: cls, href: attachmentUrl(f.id, token), download: f.name,
+      title: `${f.name} · ${formatDate(f.created_at)}` }, ...(cls === 'btn' ? [icon('file', { size: 16 }), 'Rapport'] : [`${f.name} · ${formatDate(f.created_at)}`]));
+    replace(reportBox, link(last, 'btn'),
+      reports.length > 1 ? h('details', { class: 'report-menu' },
+        h('summary', { class: 'btn btn-quiet', 'aria-label': `Tous les rapports (${reports.length})`, title: `Tous les rapports (${reports.length})` }, icon('chevron', { size: 14 })),
+        h('ul', { role: 'list' }, reports.map((f) => h('li', {}, link(f, ''))))) : null);
+  }
+
   function drawFiles() {
+    drawReport();
     if (!files.length) { replace(filesBox); return; }
     const token = getToken?.();
     replace(filesBox, h('h3', {}, `Pièces jointes (${files.length})`),
@@ -83,6 +106,8 @@ export function annotationsSection({ api, asset, signal, fps = 25, canEdit, getM
   load();
   return {
     node,
+    /** Bouton « Rapport » de la barre d'actions (caché tant qu'aucun rapport n'est joint). */
+    reportButton: reportBox,
     /** Lecteur recréé : marqueurs reportés sur sa timeline ; `reload` : relit après la fin d'un workflow. */
     sync() { timeline()?.setMarks(marks); },
     reload: load,

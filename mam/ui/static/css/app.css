@@ -1412,3 +1412,14 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 .wf-vars { margin: .2rem 0; padding-left: 1rem; font-size: .85rem; }
 .wf-vars code { font-size: .8rem; }
 .wf-links-error { border-left: 3px solid var(--danger); padding-left: .5rem; }
+
+/* Fiche média : bouton « Rapport » (dernier rapport joint) et menu des rapports précédents */
+.report-dl { display: inline-flex; gap: .2rem; align-items: center; position: relative; }
+.report-dl[hidden] { display: none; }
+.report-menu > summary { list-style: none; padding-inline: .45rem; }
+.report-menu > summary::-webkit-details-marker { display: none; }
+.report-menu > ul { position: absolute; right: 0; top: calc(100% + .25rem); z-index: 20; min-width: 18rem; max-height: 18rem; overflow: auto;
+  margin: 0; padding: .3rem; list-style: none; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / .25); }
+.report-menu > ul a { display: block; padding: .35rem .5rem; border-radius: 5px; white-space: nowrap; }
+.report-menu > ul a:hover, .report-menu > ul a:focus-visible { background: var(--surface-2, var(--border)); }

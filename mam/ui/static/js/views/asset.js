@@ -385,7 +385,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       ...pair('Identifiant', h('span', { class: 'mono' }, asset.id)));
     const toolbar = download || moveForm || actions.length || sends
       ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends.button, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
-        moveForm, h('span', { class: 'spacer' }), actions) : null;
+        moveForm, annots?.reportButton || null, h('span', { class: 'spacer' }), actions) : null;
 
     replace(main,
       h('nav', { class: 'breadcrumb', 'aria-label': 'Fil d’Ariane' }, h('ol', {},

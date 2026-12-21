@@ -4305,6 +4305,7 @@ export const EN_PATTERNS = {
 "Token non créé : {0}": "Token not created: {0}",
 "Token « {0} » créé": "Token “{0}” created",
 "Tokens révoqués ou expirés ({0})": "Revoked or expired tokens ({0})",
+"Tous les rapports ({0})": "All reports ({0})",
 "Tout voir ({0})": "See all ({0})",
 "Toutes les informations du SDK (mxl-info, {0} champ{1})": "All SDK information (mxl-info, {0} field(s))",
 "Toutes les {0}": "Every {0}",
