@@ -114,7 +114,9 @@ COPY --from=bmx /opt/bmx-run/lib/ /usr/local/lib/
 # déclaration de la bibliothèque OpenCL du pilote NVIDIA, fournie au conteneur par le runtime NVIDIA (capacité
 # « compute ») seulement quand un GPU lui est attribué. Sans GPU : aucune plateforme, analyse sur CPU.
 # MediaConch (MediaArea, GPL-3.0+ / MPL-2.0) : brique « Conformité de livraison » (politiques sur les champs MediaInfo).
+# Tesseract (Apache-2.0), français et anglais : brique « Texte à l'image (OCR) », sur le CPU (~64 Mo installés).
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburiparser1 mediaconch \
+    tesseract-ocr tesseract-ocr-fra tesseract-ocr-eng \
     && mkdir -p /etc/OpenCL/vendors && echo "libnvidia-opencl.so.1" > /etc/OpenCL/vendors/nvidia.icd \
     && ldconfig \
     && { dpkg --purge --force-depends libllvm19 libz3-4 mesa-libgallium libgl1-mesa-dri 2>/dev/null || true; } \
@@ -122,6 +124,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburipa
     && ! (ldd /usr/bin/ffmpeg /usr/bin/ffprobe | grep -q "not found") \
     && ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264 \
     && ffmpeg -hide_banner -protocols 2>/dev/null | grep -q srt \
+    && tesseract --list-langs 2>/dev/null | grep -qx fra \
     && ffmpeg -hide_banner -filters 2>/dev/null | grep -q program_opencl \
     && ffmpeg -hide_banner -filters 2>/dev/null | grep -q " subtitles " \
     && mediaconch --version >/dev/null \

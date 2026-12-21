@@ -65,6 +65,9 @@ class Asset(Base):
     location_path: Mapped[str | None] = mapped_column(String(400))
     location_mtime: Mapped[float | None] = mapped_column(Float)
     missing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # fichier absent au dernier scan
+    # Original archivé (briques « Archiver » / « Restaurer ») : {kind: remote|storage, target, target_id | storage_id,
+    # path, size, at, storage_class}. remote : original retiré du stockage objet (proxy gardé) jusqu'à la restauration.
+    archive: Mapped[dict | None] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
     # Version du fichier original (1 au dépôt, +1 à chaque nouvelle version déposée) ; les originaux remplacés
     # sont conservés dans asset_versions. Distincte de `version` (synchronisation de l'index de recherche).

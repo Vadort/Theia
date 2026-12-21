@@ -33,7 +33,7 @@ NAME_BAD = re.compile(r"[^\w .,()+@&'-]+")
 
 # Travaux qui lisent le CONTENU du média : sur un subclip, ils ne lisent que le segment (FFmpeg -ss / -to sur l'original
 # ou le proxy). Les autres (copie, dépôt, empreinte, conformité, fichier compagnon…) portent sur le fichier entier.
-CLIP_KINDS = {"transcode", "qc", "op", "analyze", "transcribe", "loudness", "subtitles", "scenes"}
+CLIP_KINDS = {"transcode", "qc", "op", "analyze", "transcribe", "loudness", "subtitles", "scenes", "ocr"}
 
 
 def with_clip(ctx: StepContext, kind: str, params: dict) -> dict:
@@ -95,6 +95,9 @@ def source_file(ctx: StepContext, source: str, media_only: bool = False) -> dict
     branche parallèle, donnait un .srt à une conversion vidéo)."""
     asset = _require_asset(ctx)
     if source == "original":
+        from mam.storage_refs import archived_reason
+        if reason := archived_reason(asset):
+            raise BrickError(reason)
         ext = os.path.splitext(asset.filename or "")[1].lstrip(".").lower()
         return {"key": asset.storage_key, "size": asset.size_bytes, "name": asset.filename, "ext": ext,
                 "mime": asset.mime_type, "duration": asset.duration_seconds, "label": "original"}

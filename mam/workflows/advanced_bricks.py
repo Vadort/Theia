@@ -76,7 +76,8 @@ def _run_op(ctx: StepContext, op: str) -> dict:
             src = source_file(ctx, o["source"], media_only=True)
         _, ext, _ = media_ops.output_of(o, (src or {}).get("ext"))
         stem_default = os.path.splitext((asset.filename or asset.title) if asset else "slate")[0] + {
-            "rewrap": "", "timecode": "", "convert": "_conv", "overlay": "_incrust", "slate": "_slate", "pse": ""}[op]
+            "rewrap": "", "timecode": "", "convert": "_conv", "overlay": "_incrust", "slate": "_slate", "pse": "",
+            "audiomap": "_audio"}[op]
         stem = render_template(ctx.params.get("filename") or "", ctx) or stem_default
         texts = {}
         if op == "overlay":
@@ -174,6 +175,18 @@ OP_PARAMS = {
               Param("output", "choice", "Format de sortie", default="prores_hq", choices=media_ops.OUTPUT_PROFILES,
                     when=_w("mode", "alone", "prepend")),
               FILENAME_PARAM),
+    "audiomap": (SOURCE_PARAM,
+                 Param("layout", "text", "Pistes de sortie (une ligne par piste)", required=True, default="1+2",
+                       help="Canaux de la source numérotés à partir de 1 (toutes ses pistes son à la suite), réunis par "
+                            "« + » : « 1+2 » piste stéréo des canaux 1 et 2, « 3 » piste mono, « 1+2+3+4+5+6 » piste 5.1, "
+                            "« stereo » mixage stéréo de tous les canaux, « silence » piste mono muette. Ex. pour passer "
+                            "la VO (canaux 3-4) devant : 3+4 puis 1+2."),
+                 Param("split", "bool", "Une piste mono par canal", default=False,
+                       help="Chaque canal devient sa propre piste (habituel en MXF de diffusion : 8 pistes mono)."),
+                 Param("video", "choice", "Image", default="copy", choices=media_ops.AUDIOMAP_VIDEO),
+                 Param("container", "choice", "Conteneur", default="same", choices=media_ops.AUDIOMAP_CONTAINERS),
+                 Param("audio_codec", "choice", "Son", default="pcm", choices=media_ops.AUDIOMAP_CODECS),
+                 FILENAME_PARAM),
     "pse": (SOURCE_PARAM,
             Param("sensitivity", "choice", "Sensibilité", default="1", choices=media_ops.PSE_SENSITIVITY),
             Param("window", "number", "Fenêtre d'analyse (images)", default=30, min=4, max=240,
@@ -409,6 +422,7 @@ def _run_regex(ctx: StepContext) -> dict:
 # --- Catalogue ------------------------------------------------------------------------------------------------------
 
 _rewrap, _timecode, _convert, _overlay, _slate, _pse = (_op_brick(k) for k in ("rewrap", "timecode", "convert", "overlay", "slate", "pse"))
+_audiomap = _op_brick("audiomap")
 FILE_PRODUCES = (("file_name", "nom du fichier produit"), ("file_ext", "extension"), ("file_size", "taille (octets)"),
                  ("file_duration", "durée (s)"))
 
@@ -425,6 +439,11 @@ ADVANCED_ACTIONS = {
                            "Change le conteneur (MOV, MXF, MP4, MKV, TS) sans réencoder : flux copiés, timecode gardé. "
                            "Le fichier produit sert aux briques suivantes.", "film", "Traitements", OP_PARAMS["rewrap"],
                            produces=FILE_PRODUCES), _rewrap[0], _rewrap[1]),
+    "media.audiomap": (Brick("media.audiomap", "action", "Pistes audio",
+                             "Réorganise, extrait ou mixe les canaux son : choisir quel canal de la source va sur quelle "
+                             "piste (VO / VF, 8 pistes mono, stéréo depuis du 5.1…), image copiée sans réencodage. Exécuté "
+                             "sur le worker ; le fichier produit sert aux briques suivantes.", "volume", "Traitements",
+                             OP_PARAMS["audiomap"], produces=FILE_PRODUCES), _audiomap[0], _audiomap[1]),
     "media.timecode": (Brick("media.timecode", "action", "Timecode",
                              "Impose, décale ou reprend le timecode de départ du fichier, sans réencoder.", "clock",
                              "Traitements", OP_PARAMS["timecode"], produces=(*FILE_PRODUCES, ("timecode", "timecode appliqué"))),

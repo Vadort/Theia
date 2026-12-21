@@ -142,6 +142,9 @@ class OptionsOut(BaseModel):
     copy_storages: list[dict] = Field(default_factory=list,
                                       description="stockages SMB/NFS en lecture et écriture utilisables par « Copie physique »")
     api_endpoints: list[dict] = Field(default_factory=list, description="hôtes d'API autorisés (sans secret) pour « Appel d'API »")
+    delivery_targets: list[dict] = Field(default_factory=list, description="destinations distantes (sans secret) pour "
+                                                                           "« Livrer » et « Archiver »")
+    constants: list[dict] = Field(default_factory=list, description="variables globales {const.<nom>} (Paramètres → Variables)")
     notify_channels: list[dict] = Field(default_factory=list, description="canaux de notification (sans secret)")
     watch_storages: list[dict] = Field(default_factory=list, description="stockages surveillables (« Attendre un événement »)")
     workflows: list[dict] = Field(default_factory=list, description="workflows appelables (« Sous-workflow », « Pour chaque »)")
@@ -325,6 +328,8 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
     from mam.workflows.media_bricks import copy_storages, deposit_targets
     from mam.workflows.events import watch_storages
     from mam.workflows.notify import get_channels
+    from mam.workflows.constants import get_constants
+    from mam.workflows.transfer import get_targets
     return OptionsOut(storages=[{"id": str(s.id), "name": s.name} for s in _targets(db, principal)],
                       saved_searches=[{"id": str(x.id), "name": x.name, "shared": x.shared, "params": x.params}
                                       for x in db.scalars(visible_searches(db, principal).order_by(SavedSearch.name))],
@@ -333,6 +338,11 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
                                         for s in deposit_targets(db, principal)],
                       copy_storages=[{"id": str(s.id), "name": s.name} for s in copy_storages(db, principal)],
                       api_endpoints=[{"id": e["id"], "name": e["name"], "base_url": e["base_url"]} for e in get_api_endpoints(db)],
+                      delivery_targets=[{"id": t["id"], "name": t["name"], "kind": t["kind"],
+                                         "where": t.get("bucket") if t["kind"] == "s3" else t.get("host")}
+                                        for t in get_targets(db)],
+                      constants=[{"name": c["name"], "value": c.get("value") or "", "description": c.get("description")}
+                                 for c in get_constants(db)],
                       watch_storages=[{"id": str(s.id), "name": s.name} for s in watch_storages(db, principal)],
                       notify_channels=[{"id": c["id"], "name": c["name"], "kind": c["kind"]} for c in get_channels(db)],
                       workflows=[{"id": str(w.id), "name": w.name,

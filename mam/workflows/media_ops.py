@@ -46,6 +46,12 @@ SLATE_LABELS = {"1080": "1920 × 1080", "720": "1280 × 720", "2160": "3840 × 2
 SLATE_FPS = {"25": "25", "50": "50", "29.97": "29,97", "59.94": "59,94", "23.976": "23,976", "24": "24", "30": "30"}
 SLATE_MODES = {"alone": "Seul (fichier slate)", "prepend": "Collé devant le média", "image": "Image fixe du carton (PNG)"}
 PSE_SENSITIVITY = {"1": "Normale", "0.7": "Stricte", "1.5": "Tolérante"}
+AUDIOMAP_CONTAINERS = {"same": "Même conteneur que la source", "mov": "QuickTime (MOV)", "mxf": "MXF OP1a",
+                       "mp4": "MP4", "mkv": "Matroska (MKV)", "wav": "WAV (son seul, une piste)"}
+AUDIOMAP_CODECS = {"pcm": "PCM 24 bits 48 kHz (non compressé)", "aac": "AAC 256 kbit/s"}
+AUDIOMAP_VIDEO = {"copy": "Gardée telle quelle (copiée)", "none": "Retirée (son seul)"}
+AUDIOMAP_MAX_TRACKS = 32
+AUDIOMAP_LAYOUTS = {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}
 
 
 def tc_to_frames(tc: str, fps: float) -> int:
@@ -180,6 +186,23 @@ def clean_op(op: str, params: dict) -> dict:
         if o["mode"] != "image" and not (o["bars"] or o["slate"] or o["black"]):
             e["bars"] = "durée totale nulle : indiquez une durée de mire, de carton ou de noir"
         o["enc"] = _profile_opts(params, e, default="prores_hq")
+    elif op == "audiomap":
+        o["layout"] = str(params.get("layout") or "").strip()[:2000]
+        o["split"] = bool(params.get("split", False))
+        o["video"] = _choice(params, "video", "copy", AUDIOMAP_VIDEO, e)
+        o["container"] = _choice(params, "container", "same", AUDIOMAP_CONTAINERS, e)
+        o["audio_codec"] = _choice(params, "audio_codec", "pcm", AUDIOMAP_CODECS, e)
+        try:
+            tracks = parse_audio_layout(o["layout"])
+        except ValueError as exc:
+            e["layout"] = str(exc)
+        else:
+            outputs = sum(len(t) if (o["split"] and t != ["stereo"]) else 1 for t in tracks)
+            wav = o["container"] == "wav" or (o["container"] == "same" and o["video"] == "none")
+            if wav and outputs > 1:
+                e["layout"] = "WAV : une seule piste (une ligne, sans « une piste par canal »)"
+        if o["container"] == "mp4" and o["audio_codec"] == "pcm":
+            e["audio_codec"] = "MP4 : son AAC seulement"
     elif op == "pse":
         o["sensitivity"] = _choice(params, "sensitivity", "1", PSE_SENSITIVITY, e)
         o["window"] = _int(params, "window", 30, 4, 240, e)
@@ -190,10 +213,87 @@ def clean_op(op: str, params: dict) -> dict:
     return o
 
 
+def parse_audio_layout(text: str) -> list[list]:
+    """Pistes de sortie, une ligne par piste : canaux source numérotés à partir de 1 (toutes les pistes son de la
+    source à la suite), séparés par « + » ; « stereo » : mixage stéréo de tous les canaux ; « silence » : piste mono
+    muette. Ex. « 1+2 », « 3 », « stereo ». Lève ValueError (message lisible)."""
+    tracks: list[list] = []
+    for n, raw in enumerate((text or "").replace(",", "+").splitlines(), 1):
+        line = raw.strip().lower().replace(" ", "")
+        if not line or line.startswith("#"):
+            continue
+        if line in ("stereo", "stéréo", "mix"):
+            tracks.append(["stereo"])
+            continue
+        if line in ("silence", "muet"):
+            tracks.append(["silence"])
+            continue
+        parts = line.split("+")
+        if not all(p.isdigit() and 1 <= int(p) <= 64 for p in parts):
+            raise ValueError(f"ligne {n} « {raw.strip()[:30]} » : canaux attendus (ex. 1+2), « stereo » ou « silence »")
+        if len(parts) > 8:
+            raise ValueError(f"ligne {n} : 8 canaux au plus par piste")
+        tracks.append([int(p) for p in parts])
+    if not tracks:
+        raise ValueError("indiquez au moins une piste de sortie (ex. 1+2)")
+    if len(tracks) > AUDIOMAP_MAX_TRACKS:
+        raise ValueError(f"{AUDIOMAP_MAX_TRACKS} pistes de sortie au plus")
+    return tracks
+
+
+def audio_channels(info: dict) -> list[int]:
+    """Nombre de canaux de chaque piste son de la source, dans l'ordre."""
+    return [int(s.get("channels") or 1) for s in info.get("streams") or [] if s.get("codec_type") == "audio"]
+
+
+def _stereo_mix(total: int) -> str:
+    if total == 1:
+        return "c0=c0|c1=c0"
+    if total == 6:                                   # 5.1 (FL FR FC LFE BL BR) : LFE écarté
+        return "c0<c0+0.707*c2+0.707*c4|c1<c1+0.707*c2+0.707*c5"
+    left = "+".join(f"c{i}" for i in range(0, total, 2))
+    right = "+".join(f"c{i}" for i in range(1, total, 2))
+    return f"c0<{left}|c1<{right}"
+
+
+def audiomap_filter(tracks: list[list], channels: list[int], split: bool) -> tuple[str, int]:
+    """(filter_complex, nombre de pistes produites [o0]…[oN-1]). Lève ValueError si un canal n'existe pas."""
+    total = sum(channels)
+    if not total:
+        raise ValueError("la source n'a aucune piste son")
+    outs: list[str] = []
+    for t in tracks:
+        if t == ["stereo"]:
+            outs.append(f"pan=stereo|{_stereo_mix(total)}")
+        elif t == ["silence"]:
+            outs.append("pan=mono|c0=0*c0")
+        else:
+            if bad := [c for c in t if c > total]:
+                raise ValueError(f"canal {bad[0]} absent : la source a {total} canal(aux) son")
+            if split:
+                outs += [f"pan=mono|c0=c{c - 1}" for c in t]
+            else:
+                layout = AUDIOMAP_LAYOUTS.get(len(t), f"{len(t)}c")
+                outs.append(f"pan={layout}|" + "|".join(f"c{i}=c{c - 1}" for i, c in enumerate(t)))
+    n = len(channels)
+    # Pistes réunies telles quelles (amerge : un rééchantillonnage avant empêche FFmpeg de choisir les formats),
+    # disposition explicite « Nc » (5 canaux, 3 canaux… n'ont pas de nom) ; 48 kHz à la sortie (-ar).
+    chain = ["".join(f"[0:a:{k}]" for k in range(n)) + (f"amerge=inputs={n}," if n > 1 else "")
+             + f"aformat=channel_layouts={total}c[all]"]
+    chain.append("[all]" + (f"asplit={len(outs)}" + "".join(f"[s{i}]" for i in range(len(outs))) if len(outs) > 1 else "anull[s0]"))
+    chain += [f"[s{i}]{f}[o{i}]" for i, f in enumerate(outs)]
+    return ";".join(chain), len(outs)
+
+
 def output_of(o: dict, source_ext: str | None = None) -> tuple[str, str, str]:
     """(conteneur, extension, MIME) du fichier produit (PSE : aucun fichier, rapport seulement)."""
     if o["op"] == "pse":
         return "", "txt", "text/plain"
+    if o["op"] == "audiomap":
+        c = "wav" if o["video"] == "none" and o["container"] == "same" else o["container"]
+        if c == "same":
+            c = source_ext if source_ext in ("mov", "mxf", "mp4", "mkv") else "mov"
+        return c, CONTAINERS[c][1], CONTAINERS[c][2]
     if o["op"] == "slate" and o["mode"] == "image":
         return "png", "png", "image/png"
     if o["op"] in ("rewrap", "timecode"):
@@ -251,6 +351,15 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
     if o["op"] == "timecode":
         return ["-i", src, "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-map_metadata", "0",
                 "-timecode", extra["timecode"], *th, *_mux(container), dst]
+    if o["op"] == "audiomap":
+        graph, n = audiomap_filter(parse_audio_layout(o["layout"]), audio_channels(info), o["split"])
+        video = container != "wav" and o["video"] == "copy"
+        pcm = o["audio_codec"] == "pcm" and container != "mp4"
+        acodec = ["-c:a", "pcm_s24le", "-ar", "48000"] if pcm else ["-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
+        tc = probe_tc(info)
+        return ["-i", src, "-filter_complex", graph, *(["-map", "0:v:0?", "-c:v", "copy"] if video else []),
+                *[a for i in range(n) for a in ("-map", f"[o{i}]")], *acodec, "-map_metadata", "0",
+                *(["-timecode", tc] if tc and video else []), *th, *_mux(container), dst]
     if o["op"] == "pse":
         thr = float(o["sensitivity"])
         return ["-i", src, "-map", "0:v:0", "-vf",

@@ -50,6 +50,8 @@ class SearchItemOut(AssetOut):
     thumbnail_ready: bool = Field(False, description="vignette disponible (GET /assets/{id}/thumbnail)")
     missing_since: datetime | None = Field(None, description="fichier source absent de son stockage au dernier scan "
                                                               "(haute résolution manquante)")
+    archive: dict | None = Field(None, description="original archivé (brique « Archiver ») : kind remote (retiré de Theia, "
+                                                  "proxy gardé, à restaurer) ou storage (sur un stockage SMB/NFS), target, path, at")
 
 
 class MetadataItem(BaseModel):

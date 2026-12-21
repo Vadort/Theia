@@ -168,10 +168,18 @@ def get_pivot(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depe
     d = next((x for x in asset.derivatives if x.kind is DerivativeKind.PIVOT), None)
     if d is None or d.status is not DerivativeStatus.READY:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"format pivot non disponible (état : {d.status.value if d else 'absent'})")
+    if d.uses_original:
+        _not_archived(asset)
     key = asset.storage_key if d.uses_original else d.storage_key
     base = asset.filename.rsplit(".", 1)[0] if "." in asset.filename else asset.filename
     name = asset.filename if d.uses_original else f"{base}_pivot.{d.format}"
     return _stream(request, storage, key, "application/octet-stream", _attachment(name), db=db)
+
+
+def _not_archived(asset: Asset) -> None:
+    from mam.storage_refs import archived_reason
+    if reason := archived_reason(asset):
+        raise HTTPException(status.HTTP_409_CONFLICT, reason)
 
 
 def _attachment(filename: str) -> str:
@@ -179,13 +187,15 @@ def _attachment(filename: str) -> str:
     return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
-@router.get("/assets/{asset_id}/original", response_class=StreamingResponse)
+@router.get("/assets/{asset_id}/original", response_class=StreamingResponse,
+            responses={409: {"description": "original archivé (à restaurer)"}})
 def get_original(asset_id: uuid.UUID, request: Request, db: Annotated[Session, Depends(get_db)],
                  storage: Annotated[S3Storage, Depends(get_storage)],
                  principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
     """Fichier original, tel que déposé, en téléchargement (jamais affiché comme une page)."""
     check_capability(db, principal, "assets.download")
     asset: Asset = _asset_for(db, principal, asset_id, Right.READ)
+    _not_archived(asset)
     media_type = asset.mime_type if asset.mime_type.startswith(INLINE_FAMILIES) else "application/octet-stream"
     byte_range = request.headers.get("range") or ""
     if not byte_range or byte_range.strip().startswith("bytes=0-"):  # un téléchargement, pas chaque morceau

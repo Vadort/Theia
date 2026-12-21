@@ -23,7 +23,7 @@ ERROR_PORT = "on_error"
 ERROR_LABEL = "échec"
 ALIAS_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 KEY_RE = re.compile(r"[^a-z0-9_]+")
-RESERVED = {"error", "asset", "workflow", "run", "date", "time", "var", "hook"}
+RESERVED = {"error", "asset", "workflow", "run", "date", "time", "var", "hook", "const"}
 MAX_ROUTES = 8
 MAX_VARS_PER_STEP = 100
 MAX_VAR_TEXT = 2000
@@ -190,6 +190,9 @@ def run_variables(db: Session, run, before_step: uuid.UUID | None = None) -> dic
     from mam.workflows.events import hook_vars
     if hooks := hook_vars(run.graph, str(run.id)):
         out["hook"] = hooks
+    from mam.workflows.constants import constant_values
+    if consts := constant_values(db):                # Paramètres → Variables : lues à chaque étape (valeur du moment)
+        out["const"] = consts
     return out
 
 

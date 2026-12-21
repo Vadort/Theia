@@ -29,3 +29,12 @@ def removable(db: Session, keys) -> list[str]:
             seen.add(k)
             out.append(k)
     return out
+
+
+def archived_reason(asset) -> str | None:
+    """Original retiré de Theia par la brique « Archiver » (archive distante) : raison lisible, sinon None."""
+    a = getattr(asset, "archive", None) or {}
+    if a.get("kind") != "remote":
+        return None
+    return (f"original archivé sur « {a.get('target')} » ({a.get('path')}) : restaurez-le d'abord "
+            "(brique de workflow « Restaurer »)")

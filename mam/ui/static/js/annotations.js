@@ -7,7 +7,7 @@ import { formatBytes, formatDate } from './format.js';
 import { icon } from './icons.js';
 import { formatTimecode } from './player.js';
 
-export const MARKER_KINDS = { black: 'Noir', freeze: 'Image figée', silence: 'Silence', pse: 'PSE', scene: 'Plan', qc: 'Contrôle' };
+export const MARKER_KINDS = { black: 'Noir', freeze: 'Image figée', silence: 'Silence', pse: 'PSE', scene: 'Plan', qc: 'Contrôle', ocr: 'Texte (OCR)' };
 
 /** Résumé des marqueurs par type (« 3 noirs, 1 PSE, 12 plans ») : fonction pure (testée). */
 export function markerSummary(list) {

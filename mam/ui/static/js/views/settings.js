@@ -6,6 +6,8 @@ import { announce, busy, errorState, formMessage, h, loadingState, pageHeader, r
 import { fieldsAdmin } from '../fields-admin.js';
 import { namingCard } from '../naming-admin.js';
 import { apiEndpointsCard } from '../api-endpoints-admin.js';
+import { constantsCard } from '../constants-admin.js';
+import { deliveryTargetsCard } from '../delivery-admin.js';
 import { notifyChannelsCard } from '../notify-admin.js';
 import { padQcCard } from '../pad-qc.js';
 import { toolsCard } from '../tools.js';
@@ -65,6 +67,6 @@ export async function render({ api, main, signal }) {
     busy(submit, false);
   });
   replace(main, pageHeader('Paramètres'), languageCard(), form, padQcCard({ api, signal }), fieldsAdmin({ api, signal }),
-    namingCard({ api, signal }), apiEndpointsCard({ api, signal }), notifyChannelsCard({ api, signal }), toolsCard({ api, signal }));
+    namingCard({ api, signal }), constantsCard({ api, signal }), apiEndpointsCard({ api, signal }), deliveryTargetsCard({ api, signal }), notifyChannelsCard({ api, signal }), toolsCard({ api, signal }));
   return undefined;
 }

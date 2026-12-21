@@ -1,0 +1,229 @@
+"""Destinations distantes et brique « Livrer » : secrets chiffrés jamais renvoyés, validation par type, destination
+employée non supprimable, chemins sûrs, règle de conflit, envoi depuis le worker (destination simulée), échec clair."""
+import io
+import uuid
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from mam.models import AppSetting, Asset, Workflow, WorkflowRun
+from mam.workflows import transfer
+from tests.test_workflow_advanced import SECRET, secret_key  # noqa: F401
+from tests.test_workflow_media import media_world, one_run, steps_of, work  # noqa: F401
+from tests.test_workflows import add_asset, grant, graph_body, index, link, node, world  # noqa: F401
+
+SFTP = {"id": "client", "name": "Client", "kind": "sftp", "host": "sftp.client.test", "username": "theia",
+        "secret": "mot-de-passe-sftp", "base_path": "/livraisons", "host_key": "SHA256:" + "A" * 43}
+
+
+def _admin(world):
+    client, Session, h, ids = world
+    with Session() as s:
+        grant(s, ids["alice"], "settings.manage")
+        s.commit()
+    return client, Session, h, ids
+
+
+def test_targets_secret_encrypted_never_returned_and_validated(world):
+    client, Session, h, ids = _admin(world)
+    r = client.put("/settings/delivery-targets", headers=h["alice"], json={"items": [SFTP]})
+    assert r.status_code == 200, r.text
+    item = r.json()["items"][0]
+    assert item["secret_set"] is True and "secret" not in item and "mot-de-passe" not in r.text
+    with Session() as s:
+        stored = s.get(AppSetting, transfer.SETTING_KEY).value["items"][0]
+    assert stored["secret"] != SFTP["secret"] and stored["base_path"] == "/livraisons"
+    kept = client.put("/settings/delivery-targets", headers=h["alice"], json={"items": [{**SFTP, "secret": None, "name": "Client B"}]})
+    assert kept.json()["items"][0]["secret_set"] is True                        # secret absent : gardé
+    for bad, field in (({**SFTP, "host": None}, "host"), ({**SFTP, "host_key": "md5:xx"}, "host_key"),
+                       ({"id": "s3", "name": "S3", "kind": "s3"}, "bucket"), ({**SFTP, "base_path": "a/../b"}, "base_path")):
+        r = client.put("/settings/delivery-targets", headers=h["alice"], json={"items": [bad]})
+        assert r.status_code == 422 and field in r.text, (field, r.text)
+    assert client.get("/settings/delivery-targets", headers=h["bob"]).status_code == 403
+
+
+def test_remote_path_and_conflicts():
+    t = {"kind": "sftp", "base_path": "/livraisons", "name": "X"}
+    assert transfer.remote_path(t, "a/b/c.mxf") == "/livraisons/a/b/c.mxf"
+    assert transfer.remote_path({"kind": "ftp", "base_path": "livr"}, "c.mxf") == "livr/c.mxf"    # relatif au compte
+    assert transfer.remote_path({"kind": "s3", "base_path": "pre"}, "x.mp4") == "pre/x.mp4"
+    with pytest.raises(transfer.TransferError):
+        transfer.remote_path(t, "../etc/passwd")
+    r = FakeRemote(t, {"/livraisons/c.mxf": b"x", "/livraisons/c_2.mxf": b"y"})
+    assert r.free_name("/livraisons/c.mxf", "rename") == "/livraisons/c_3.mxf"
+    assert r.free_name("/livraisons/c.mxf", "overwrite") == "/livraisons/c.mxf"
+    with pytest.raises(transfer.TransferError) as e:
+        r.free_name("/livraisons/c.mxf", "fail")
+    assert "existe déjà" in str(e.value)
+
+
+class FakeRemote(transfer.Remote):
+    def __init__(self, t, files):
+        super().__init__(t)
+        self.files = files
+
+    def exists(self, path):
+        return path in self.files
+
+    def _put(self, reader, path, size, overwrite):
+        self.files[path] = reader.read()
+
+
+def test_deliver_brick_sends_from_worker(media_world, monkeypatch):
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    with Session() as s:
+        grant(s, ids["alice"], "settings.manage")
+        s.commit()
+    assert client.put("/settings/delivery-targets", headers=h["alice"], json={"items": [SFTP]}).status_code == 200
+    remote_files: dict = {}
+    seen = {}
+
+    def fake_connect(t, trust_any=False):
+        seen["secret"] = transfer._secret(t)
+        return FakeRemote(t, remote_files)
+    monkeypatch.setattr(transfer, "connect", fake_connect)
+    d = node("d", "delivery.send", target_id="client", source="original", subdir="{asset.code}", filename="final")
+    d["alias"] = "livraison"
+    r = client.post("/workflows", headers=h["alice"], json=graph_body(ids, [
+        d, node("l", "log", message="livré : {var.livraison.path}")], [link("t", "d"), link("d", "l")]))
+    assert r.status_code == 201, r.text
+    assert client.put("/settings/delivery-targets", headers=h["alice"], json={"items": []}).status_code == 409
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        asset = s.get(Asset, a)
+        base.objects[asset.storage_key] = (b"VIDEO-DATA", "video/mp4")
+        code = asset.code
+    index(Session, a)
+    work(Session, runner())
+    run = one_run(Session)
+    st = steps_of(Session, run.id)
+    assert run.status == "succeeded", st["d"].error
+    assert remote_files == {f"/livraisons/{code}/final.mp4": b"VIDEO-DATA"} and seen["secret"] == SFTP["secret"]
+    assert st["l"].output["message"] == f"livré : /livraisons/{code}/final.mp4"
+
+
+def test_deliver_refusal_fails_step_with_reason(media_world, monkeypatch):
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    with Session() as s:
+        grant(s, ids["alice"], "settings.manage")
+        s.commit()
+    client.put("/settings/delivery-targets", headers=h["alice"], json={"items": [{**SFTP, "host_key": None}]})
+
+    def refused(t, trust_any=False):
+        raise transfer.TransferError("clé du serveur SFTP non enregistrée (empreinte reçue : SHA256:xyz)")
+    monkeypatch.setattr(transfer, "connect", refused)
+    r = client.post("/workflows", headers=h["alice"], json=graph_body(ids, [
+        node("d", "delivery.send", target_id="client", source="original")], [link("t", "d")]))
+    assert r.status_code == 201, r.text
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"V", "video/mp4")
+    index(Session, a)
+    work(Session, runner())
+    run = one_run(Session)
+    assert run.status == "failed" and "SHA256:xyz" in steps_of(Session, run.id)["d"].error
+
+
+# --- Archiver / Restaurer -------------------------------------------------------------------------------------------
+
+class ArchiveRemote(FakeRemote):
+    cold = False
+
+    def get(self, path, writer, report=None):
+        if ArchiveRemote.cold:
+            raise transfer.ColdObject("objet en stockage froid : restauration demandée")
+        data = self.files[path]
+        writer.write(data)
+        return len(data)
+
+    def delete(self, path):
+        self.files.pop(path, None)
+
+
+def _archive_world(media_world, monkeypatch, files):
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    with Session() as s:
+        grant(s, ids["alice"], "settings.manage")
+        grant(s, ids["alice"], "assets.download")
+        s.commit()
+    S3 = {"id": "froid", "name": "Archive S3", "kind": "s3", "bucket": "archives", "username": "k", "secret": "s",
+          "storage_class": "DEEP_ARCHIVE"}
+    assert client.put("/settings/delivery-targets", headers=h["alice"], json={"items": [S3]}).status_code == 200
+    monkeypatch.setattr(transfer, "connect", lambda t, trust_any=False: ArchiveRemote(t, files))
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        asset = s.get(Asset, a)
+        asset.storage_key, asset.size_bytes = f"originals/{a}", 8
+        base.objects[asset.storage_key] = (b"ORIGINAL", "video/mp4")
+        s.commit()
+    return a
+
+
+def _run(client, h, ids, Session, runner, brick_nodes, asset_id, name):
+    r = client.post("/workflows", headers=h["alice"], json={**graph_body(ids, brick_nodes, [link("t", brick_nodes[0]["id"])], name=name)})
+    assert r.status_code == 201, r.text
+    with Session() as s:
+        s.get(Workflow, uuid.UUID(r.json()["id"])).trigger = {"brick": "manual", "params": {}}
+        s.commit()
+    with Session() as s:
+        code = s.get(Asset, asset_id).code
+    r = client.post(f"/workflows/{r.json()['id']}/runs", headers=h["alice"], json={"asset_code": code})
+    assert r.status_code == 201, r.text
+    return uuid.UUID(r.json()["id"])
+
+
+def test_archive_to_remote_then_restore(media_world, monkeypatch):
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    files: dict = {}
+    a = _archive_world(media_world, monkeypatch, files)
+    run_id = _run(client, h, ids, Session, runner, [node("ar", "asset.archive", mode="remote", target_id="froid", subdir="{date}")], a, "Archive")
+    work(Session, runner())
+    with Session() as s:
+        run, asset = s.get(WorkflowRun, run_id), s.get(Asset, a)
+        assert run.status == "succeeded", steps_of(Session, run_id)["ar"].error
+        arch = asset.archive
+    assert arch["kind"] == "remote" and arch["target"] == "Archive S3" and arch["storage_class"] == "DEEP_ARCHIVE"
+    assert files[arch["path"]] == b"ORIGINAL" and arch["path"].endswith(".mp4")
+    assert f"originals/{a}" not in base.objects                                # retiré de Theia
+    r = client.get(f"/assets/{a}/original", headers=h["alice"])
+    assert r.status_code == 409 and "Restaurer" in r.text
+    # Glacier : restauration demandée, l'étape attend puis réessaie
+    ArchiveRemote.cold = True
+    run2 = _run(client, h, ids, Session, runner, [node("re", "asset.restore", keep_archive=False)], a, "Restauration")
+    work(Session, runner())
+    st = steps_of(Session, run2)["re"]
+    assert st.status == "on_hold" and "froid" in st.output["message"]
+    ArchiveRemote.cold = False
+    from tests.test_workflow_advanced import advance
+    for _ in range(3):
+        advance(Session, rounds=2, step=timedelta(minutes=31))
+        while runner().run_once():
+            pass
+    with Session() as s:
+        asset = s.get(Asset, a)
+        assert s.get(WorkflowRun, run2).status == "succeeded", steps_of(Session, run2)["re"].error
+        assert asset.archive is None and asset.storage_key == f"originals/{a}"
+    assert base.objects[f"originals/{a}"][0] == b"ORIGINAL" and files == {}     # archive supprimée (option)
+
+
+def test_archive_to_nas_keeps_original_readable(media_world, monkeypatch):
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    from tests.test_workflow_media import add_storage
+    a = _archive_world(media_world, monkeypatch, {})
+    nas = add_storage(Session, ids, tmp_path, folder="prets")
+    run_id = _run(client, h, ids, Session, runner, [node("ar", "asset.archive", mode="storage", storage_id=str(nas), subdir="archives")], a, "Archive NAS")
+    work(Session, runner())
+    with Session() as s:
+        assert s.get(WorkflowRun, run_id).status == "succeeded", steps_of(Session, run_id)["ar"].error
+        asset = s.get(Asset, a)
+        assert asset.storage_id == nas and asset.location_path.startswith("archives/") and asset.archive["kind"] == "storage"
+        path = tmp_path / str(nas) / asset.location_path
+    assert path.read_bytes() == b"ORIGINAL" and f"originals/{a}" not in base.objects
+    run2 = _run(client, h, ids, Session, runner, [node("re", "asset.restore")], a, "Retour")
+    work(Session, runner())
+    with Session() as s:
+        asset = s.get(Asset, a)
+        assert s.get(WorkflowRun, run2).status == "succeeded", steps_of(Session, run2)["re"].error
+        assert asset.storage_id is None and asset.archive is None
+    assert base.objects[f"originals/{a}"][0] == b"ORIGINAL" and path.exists()   # copie archivée gardée

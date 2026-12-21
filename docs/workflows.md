@@ -36,6 +36,10 @@ Sommaire : [Briques](#briques) · [Créer un workflow](#créer-un-workflow) · [
 | **Supprimer** | médias | l'asset seulement, ou l'asset et ses fichiers | voir [Supprimer](#supprimer). Droit « supprimer des médias » et droit de suppression sur le dossier requis |
 | **Attendre** | contrôle | délai (1 s à 24 h) | met le job **en pause** avant la brique suivante (sans occuper de fil) |
 | **Transcoder**, **Contrôle qualité**, **Créer un asset**, **Copie physique**, **Copie virtuelle**, **Déposer sur un stockage** | traitements | voir [Traitements](#traitements-transcodage-contrôle-qualité-copies-dépôt) | exécutés sur le nœud media |
+| **Livrer (SFTP / FTP / S3)** | intégrations | destination (Paramètres → Destinations), fichier (original, proxy, dernier produit), sous-dossier et nom (variables), si le nom existe : échouer, remplacer, renommer | envoie le fichier depuis le worker. Voir [Livrer, archiver, restaurer](#livrer-archiver-restaurer) |
+| **Archiver** / **Restaurer** | médias | archive : destination distante ou stockage SMB/NFS en écriture, sous-dossier ; restaurer : garder ou supprimer la copie archivée | voir [Livrer, archiver, restaurer](#livrer-archiver-restaurer) |
+| **Pistes audio** | traitements | pistes de sortie (une ligne par piste : `1+2`, `3`, `stereo`, `silence`), une piste mono par canal, image copiée ou retirée, conteneur (même que la source, MOV, MXF, MP4, MKV, WAV), son PCM 24 bits ou AAC | réorganise, extrait ou mixe les canaux son (canaux de la source numérotés à partir de 1, toutes ses pistes à la suite) ; image copiée sans réencodage ; exécuté sur le worker |
+| **Texte à l'image (OCR)** | traitements | fichier (proxy par défaut), une image toutes les N s ou une par plan, zone (image entière, tiers bas, tiers haut, centre), langues (français, anglais), confiance minimale, poser en marqueurs et / ou dans un champ | lit les textes incrustés (synthés, titres, noms) avec **Tesseract** sur le CPU du worker (1 500 images au plus ; 1 h lue toutes les 2 s : environ 10 à 25 min de CPU). Textes identiques consécutifs fusionnés ; sorties **texte trouvé** / **aucun texte** ; variables `found`, `count`, `text`, `first`. Indicatif |
 | **Appel d'API**, **Script** | intégrations | voir [Intégrations](#intégrations-appel-dapi-et-script) | appel d'un hôte autorisé ; script Python des administrateurs, isolé |
 | **Validation par une personne** | contrôle | question (avec variables), délai maximal (0 : sans limite) | met le job **en pause** jusqu'à une décision prise dans **À valider** (page Workflows) : sorties **validé**, **refusé**, **délai dépassé**. La décision (qui, commentaire) est gardée dans l'historique du job |
 | **Fin** | contrôle | issue (terminé ou en échec), message | termine l'exécution ici ; les autres branches encore en cours sont **abandonnées** |
@@ -46,6 +50,13 @@ variables : `{asset.code}`, `{asset.title}`, `{asset.filename}`, `{asset.ext}`, 
 `{asset.fields.<clé>}`, `{workflow.name}`, `{run.id}`, `{date}`, `{time}`, et pour un job lancé sur un subclip
 `{subclip.title}`, `{subclip.in}`, `{subclip.out}` (HH:MM:SS.mmm), `{subclip.duration}` (secondes ; vides sinon).
 Une variable inconnue est refusée à l'enregistrement.
+
+**Variables globales** (Paramètres → **Variables**, droit « Gérer les paramètres ») : valeurs fixes réutilisables
+dans toutes les briques sous la forme `{const.<nom>}` (client, chemin de livraison, adresse d'un service…). Une nouvelle
+valeur s'applique aux étapes suivantes de tous les workflows, sans les retoucher. Un nom inconnu est refusé à
+l'enregistrement du workflow ; une variable employée par un workflow ne peut pas être retirée (la page indique
+lesquels l'emploient). Les gestionnaires des workflows les lisent pour construire leurs briques. Pas de secret : les
+valeurs apparaissent dans l'historique des jobs (mots de passe et jetons : hôtes d'API et destinations, chiffrés).
 
 ### Déclencher par une recherche enregistrée
 
@@ -110,6 +121,29 @@ stockage :
   un import en échec est retenté 3 fois (5 min, 10 min, 15 min).
 - Exécuté par le **service transcoder** (nœud media, qui a les montages SMB/NFS) ; plusieurs réplicas ne traitent
   jamais un même workflow en même temps (verrou PostgreSQL). 5 fichiers au plus par passage.
+
+### Livrer, archiver, restaurer
+
+**Paramètres → Destinations** (droit « Gérer les paramètres ») : serveurs **SFTP**, **FTPS** (TLS explicite, canal de
+données chiffré), **FTP** (en clair, à éviter) et seaux **S3** (AWS, MinIO, Ceph, Garage… ; adresse du service vide :
+AWS ; classe de stockage au choix, Glacier compris). Mot de passe, clé privée SSH (OpenSSH ou PEM sans phrase de passe)
+ou clé secrète S3 : chiffrés en base (`MAM_SECRET_KEY`), jamais réaffichés. Dossier de base SFTP / FTP sans `/` au
+début : relatif au dossier du compte ; `/chemin` : absolu. **Tester** essaie la connexion ; en SFTP il affiche
+l'**empreinte de la clé du serveur** (`SHA256:…`) : **Faire confiance** puis **Enregistrer** — aucun envoi tant
+qu'elle n'est pas enregistrée, et une clé qui change est refusée (faux serveur, interception). Une destination
+employée par un workflow ne peut pas être retirée.
+
+- **Livrer** : le fichier est lu en flux et envoyé **depuis le worker** sous un nom caché temporaire, taille vérifiée,
+  puis renommé (S3 : objet visible seulement complet). Réseau coupé : nouvel essai automatique ; identifiants refusés,
+  clé inconnue, nom déjà pris : échec avec la raison.
+- **Archiver** : l'original est envoyé à l'archive (nom `<ID court>_<nom d'origine>`, jamais écrasé), vérifié, puis
+  **retiré du stockage objet de Theia** ; proxy, vignettes, forme d'onde et métadonnées restent, la fiche affiche
+  **Archivé**. Archive distante : télécharger l'original, le traiter ou l'envoyer (Send to) est refusé (409, raison
+  affichée) jusqu'à la restauration. Archive sur un **NAS SMB/NFS** : l'original y reste lisible (le média devient
+  « indexé en place » sur ce stockage). Refusé si une copie virtuelle ou une version désigne le même original.
+- **Restaurer** : l'original revient dans Theia (taille vérifiée) ; la copie archivée est gardée, ou supprimée si
+  choisi. S3 **Glacier / Deep Archive** : la restauration est demandée au service, l'étape reste **en pause** et
+  réessaie toutes les 30 min (quelques heures chez AWS).
 
 ### Conventions de nommage
 

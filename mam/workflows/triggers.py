@@ -28,6 +28,7 @@ import hashlib
 import hmac
 import logging
 import os
+import re
 import secrets
 import stat as stat_mod
 import uuid
@@ -83,7 +84,14 @@ def webhook_url(workflow: Workflow) -> str | None:
         sig = webhook_signature(str(workflow.id), key)
     except BrickError:
         return None
-    return f"{get_settings().public_url}/workflow-triggers/{workflow.id}/webhook?sig={sig}"
+    # « workflow » : nom lisible pour reconnaître l'adresse dans l'outil appelant (ignoré par le serveur)
+    return f"{get_settings().public_url}/workflow-triggers/{workflow.id}/webhook?sig={sig}&workflow={workflow_slug(workflow.name)}"
+
+
+def workflow_slug(name: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", t).strip("-")[:60] or "workflow"
 
 
 def check_webhook(workflow: Workflow, sig: str) -> bool:

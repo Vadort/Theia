@@ -21,7 +21,7 @@ const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['runnin
   ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
 
 /** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
-export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], copyStorages = [], apiEndpoints = [], notifyChannels = [], watchStorages = [], workflows = [] } = {}) {
+export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], copyStorages = [], apiEndpoints = [], notifyChannels = [], watchStorages = [], workflows = [], deliveryTargets = [] } = {}) {
   if (!brick) return '';
   const p = params || {};
   const fieldLabel = (k) => fieldDefs.find((f) => f.key === k)?.label || k;
@@ -104,6 +104,21 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       if (!p.storage_id) return 'stockage à choisir';
       const name = depositStorages.find((s) => s.id === p.storage_id)?.name || 'stockage';
       return `${choice('source', p.source || 'last')} → ${name}${p.subdir ? ` / ${p.subdir}` : ''}`;
+    }
+    case 'delivery.send': {
+      if (!p.target_id) return 'destination à choisir';
+      const t = deliveryTargets.find((x) => x.id === p.target_id);
+      return `${choice('source', p.source || 'last')} → ${t ? t.name : p.target_id}${p.subdir ? ` / ${p.subdir}` : ''}`;
+    }
+    case 'asset.archive': {
+      const sub = p.subdir ? ` / ${p.subdir}` : '';
+      if ((p.mode || 'remote') === 'storage') return p.storage_id ? `vers ${depositStorages.find((x) => x.id === p.storage_id)?.name || 'stockage'}${sub}` : 'stockage à choisir';
+      return p.target_id ? `vers ${deliveryTargets.find((x) => x.id === p.target_id)?.name || p.target_id}${sub} · original retiré de Theia` : 'destination à choisir';
+    }
+    case 'asset.restore': return p.keep_archive === false ? 'archive supprimée après le retour' : 'archive gardée';
+    case 'media.audiomap': {
+      const lines = String(p.layout || '').split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
+      return lines.length ? `pistes : ${lines.join(' · ')}${p.split ? ' (mono par canal)' : ''}${p.video === 'none' ? ' · son seul' : ''}` : 'pistes à définir';
     }
     case 'http.request': {
       if (!p.endpoint) return 'hôte à choisir';
@@ -295,7 +310,7 @@ export async function render({ api, state, params, main, signal }) {
   const approve = hasCap(state.me, 'workflows.approve');
   let catalog;
   let fieldDefs = [];
-  let options = { storages: [], saved_searches: [], naming: [], deposit_storages: [], copy_storages: [], api_endpoints: [], notify_channels: [], watch_storages: [], workflows: [], is_admin: false };
+  let options = { storages: [], saved_searches: [], naming: [], deposit_storages: [], copy_storages: [], api_endpoints: [], notify_channels: [], watch_storages: [], workflows: [], delivery_targets: [], constants: [], is_admin: false };
   let workflows = [];
   try {
     [catalog, fieldDefs, options, workflows] = await Promise.all([
@@ -315,7 +330,7 @@ export async function render({ api, state, params, main, signal }) {
     .sort((a, b) => a.label.localeCompare(b.label, 'fr'));
   const { storages } = options;
   const ctxSummary = { folderLabel, storages, fieldDefs, savedSearches: options.saved_searches, naming: options.naming, depositStorages: options.deposit_storages || [], copyStorages: options.copy_storages || [], apiEndpoints: options.api_endpoints || [],
-    notifyChannels: options.notify_channels || [], watchStorages: options.watch_storages || [], workflows: options.workflows || [] };
+    notifyChannels: options.notify_channels || [], watchStorages: options.watch_storages || [], workflows: options.workflows || [], deliveryTargets: options.delivery_targets || [] };
   const summary = (n) => brickSummary(bricks[n.brick], n.params, ctxSummary);
 
   let selectedId = params.id && workflows.some((w) => w.id === params.id) ? params.id : workflows[0]?.id || null;
@@ -522,6 +537,13 @@ export async function render({ api, state, params, main, signal }) {
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
           h('option', { value: '' }, list.length ? '— Choisir un stockage —' : 'Aucun stockage en lecture et écriture autorisé'),
           list.map((s) => h('option', { value: s.id, selected: s.id === value }, s.name)));
+        return sel;
+      }
+      case 'delivery_target': {
+        const list = options.delivery_targets || [];
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, list.length ? '— Choisir une destination —' : 'Aucune destination (Paramètres → Destinations)'),
+          list.map((t) => h('option', { value: t.id, selected: t.id === value }, `${t.name} — ${t.kind.toUpperCase()} ${t.where || ''}`)));
         return sel;
       }
       case 'api_endpoint': {
@@ -749,11 +771,12 @@ export async function render({ api, state, params, main, signal }) {
       const b = bricks[n.brick];
       replace(inspector, h('h2', {}, icon(b?.icon || 'info'), ' ', b?.label || n.brick), h('p', { class: 'help' }, b?.description || ''),
         summary(n) ? h('p', {}, summary(n)) : null,
-        n.brick === 'webhook.receive' && wf?.webhook_url ? webhookBox(wf.webhook_url) : null,
+        n.brick === 'webhook.receive' && wf?.webhook_url ? webhookBox(wf) : null,
         h('div', { class: 'wf-node-live wf-inspector-live', id: 'wf-inspector-live' }));
       return;
     }
     replace(inspector, h('h2', {}, 'À propos'),
+      wf?.webhook_url ? webhookBox(wf) : null,
       wf?.description ? h('p', {}, wf.description) : h('p', { class: 'muted' }, 'Pas de description.'),
       wf ? h('p', { class: 'muted' }, `${wf.runs.succeeded || 0} terminé(s), ${wf.runs.failed || 0} en échec`,
         wf.last_run_at ? ` · dernier ${formatRelative(wf.last_run_at)}` : '') : null,
@@ -762,11 +785,14 @@ export async function render({ api, state, params, main, signal }) {
   };
 
   // Adresse du déclencheur Webhook : secrète (gestionnaires des workflows seulement), copiable, avec un exemple d'appel.
-  const webhookBox = (url) => {
+  const webhookBox = (wf) => {
+    const url = wf.webhook_url;
     const status = h('span', { class: 'help', role: 'status' });
-    const input = h('input', { type: 'text', readonly: true, value: url, class: 'mono', id: 'wf-webhook-url', 'aria-label': 'Adresse du webhook' });
+    const input = h('input', { type: 'text', readonly: true, value: url, class: 'mono', id: 'wf-webhook-url', 'aria-label': `Adresse du webhook du workflow ${wf.name}` });
     return h('div', { class: 'field wf-webhook' },
-      h('label', { for: 'wf-webhook-url' }, 'Adresse à appeler (secrète)'), input,
+      h('h3', {}, icon('link'), ' Webhook : ', h('strong', {}, wf.name)),
+      !wf.enabled ? h('p', { class: 'form-msg form-msg-error' }, 'Workflow désactivé : les appels sont refusés (409) tant qu’il n’est pas activé.') : null,
+      h('label', { for: 'wf-webhook-url' }, `Adresse à appeler depuis l’extérieur (POST) — propre à « ${wf.name} », secrète`), input,
       h('div', {}, h('button', { type: 'button', class: 'btn btn-small', onclick: async () => {
         try { await navigator.clipboard.writeText(url); status.textContent = 'Adresse copiée.'; } catch { input.select(); status.textContent = 'Copiez l’adresse sélectionnée (Ctrl+C).'; }
       } }, icon('copy'), 'Copier'), ' ', status),

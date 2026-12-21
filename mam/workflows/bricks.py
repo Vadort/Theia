@@ -216,6 +216,8 @@ def template_errors(text: str) -> list[str]:
             continue
         if name.startswith("hook.") and name.count(".") == 1:
             continue
+        if name.startswith("const.") and name.count(".") == 1:     # existence vérifiée avec le graphe (Paramètres)
+            continue
         bad.append("{" + name + "}")
     return bad
 
@@ -234,7 +236,7 @@ def render_template(text: str, ctx: StepContext, escape=None) -> str:
 
     def raw(m: re.Match) -> str:
         name = m.group(1)
-        if name.startswith("var.") or name.startswith("error.") or name.startswith("hook."):
+        if name.startswith(("var.", "error.", "hook.", "const.")):
             from mam.workflows.flow import lookup
             v = lookup(ctx.vars or {}, name if name.startswith("var.") else "x." + name)
             return "" if v is None else _shown(v)
@@ -1460,6 +1462,7 @@ def validate_graph(db: Session, principal: Principal, graph: dict) -> tuple[dict
         options = clean_node_options(node, brick_of(key), errors, f"nodes.{i}")
         nodes.append({"id": nid, "brick": key, "params": params, "x": _num(node.get("x")), "y": _num(node.get("y")), **options})
     _check_variables(nodes, errors, [str(n.get("id")) for n in raw_nodes[:MAX_NODES] if isinstance(n, dict)])
+    _check_constants(db, nodes, errors, [str(n.get("id")) for n in raw_nodes[:MAX_NODES] if isinstance(n, dict)])
     by_id = {n["id"]: n for n in nodes}
     triggers = [n for n in nodes if n["brick"] in TRIGGERS]
     if len(triggers) != 1:
@@ -1538,6 +1541,20 @@ def _check_variables(nodes: list[dict], errors: dict, raw_ids: list[str]) -> Non
                               + " (nommez la brique qui la produit, ou créez-la avec la brique « Variable »)")
 
 
+def _check_constants(db: Session, nodes: list[dict], errors: dict, raw_ids: list[str]) -> None:
+    """Chaque {const.<nom>} désigne une variable de Paramètres → Variables."""
+    from mam.workflows.constants import constant_values, used_constants
+    known = None
+    for n in nodes:
+        used = used_constants(_strings([n["params"], n.get("routes") or []]))
+        if not used:
+            continue
+        known = constant_values(db) if known is None else known
+        if missing := sorted(used - set(known)):
+            errors.setdefault(f"nodes.{raw_ids.index(n['id'])}.brick", "variable globale inconnue : " + ", ".join("{const." + m + "}" for m in missing)
+                              + " (Paramètres → Variables)")
+
+
 def linear_graph(trigger: dict, steps: list[dict]) -> dict:
     """Ancienne forme (déclencheur + liste d'étapes) → graphe en ligne."""
     nodes = [{"id": "t", "brick": trigger.get("brick"), "params": trigger.get("params") or {}, "x": 40, "y": 80}]
@@ -1566,3 +1583,5 @@ import mam.workflows.notify  # noqa: E402,F401
 import mam.workflows.events  # noqa: E402,F401
 import mam.workflows.composition  # noqa: E402,F401
 import mam.workflows.triggers  # noqa: E402,F401
+import mam.workflows.remote_bricks  # noqa: E402,F401
+import mam.workflows.ocr  # noqa: E402,F401

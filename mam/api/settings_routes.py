@@ -417,6 +417,254 @@ def put_api_endpoints(body: ApiEndpointsIn, db: Annotated[Session, Depends(get_d
     return _api_out(db)
 
 
+# --- Destinations distantes (briques « Livrer », « Archiver ») ---------------------------------------------------
+
+class TargetIn(BaseModel):
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$", description="identifiant stable (utilisé par les workflows)")
+    name: str = Field(min_length=1, max_length=100)
+    kind: Literal["sftp", "ftps", "ftp", "s3"]
+    host: str | None = Field(None, max_length=255, description="SFTP / FTP : serveur")
+    port: int | None = Field(None, ge=1, le=65535)
+    username: str | None = Field(None, max_length=200, description="identifiant ; S3 : clé d'accès (access key)")
+    secret: str | None = Field(None, max_length=10000, description="mot de passe, clé privée SSH (PEM / OpenSSH) ou clé "
+                                                                   "secrète S3, en écriture seule : absent = inchangé, "
+                                                                   "vide = retiré. Chiffré en base, jamais renvoyé")
+    base_path: str | None = Field(None, max_length=500, description="dossier de base distant ; S3 : préfixe des clés")
+    host_key: str | None = Field(None, max_length=100, pattern=r"^(SHA256:[A-Za-z0-9+/]{43})?$",
+                                 description="SFTP : empreinte de la clé du serveur (SHA256:…), voir « Tester »")
+    passive: bool = Field(True, description="FTP : mode passif")
+    verify_tls: bool = Field(True, description="FTPS / S3 : vérifier le certificat")
+    endpoint_url: str | None = Field(None, max_length=500, description="S3 : adresse du service (vide : AWS)")
+    bucket: str | None = Field(None, max_length=63, description="S3 : seau")
+    region: str | None = Field(None, max_length=50, description="S3 : région")
+    storage_class: str | None = Field(None, max_length=20, description="S3 : classe de stockage (archivage : GLACIER…)")
+
+
+class TargetOut(BaseModel):
+    id: str
+    name: str
+    kind: str
+    host: str | None = None
+    port: int | None = None
+    username: str | None = None
+    base_path: str | None = None
+    host_key: str | None = None
+    passive: bool = True
+    verify_tls: bool = True
+    endpoint_url: str | None = None
+    bucket: str | None = None
+    region: str | None = None
+    storage_class: str | None = None
+    secret_set: bool = Field(description="un secret est enregistré (sa valeur n'est jamais renvoyée)")
+    used_by: list[str] = Field(default_factory=list, description="workflows qui l'emploient")
+
+
+class TargetsIn(BaseModel):
+    items: list[TargetIn] = Field(max_length=50)
+
+
+class TargetsOut(BaseModel):
+    items: list[TargetOut]
+
+
+class TargetTestOut(BaseModel):
+    ok: bool
+    message: str
+    host_key: str | None = Field(None, description="SFTP : empreinte de la clé reçue du serveur")
+
+
+def _targets_usage(db: Session) -> dict[str, list[str]]:
+    from sqlalchemy import select as _select
+    from mam.models import Workflow
+    usage: dict[str, list[str]] = {}
+    for wf in db.scalars(_select(Workflow).order_by(Workflow.name)):
+        for n in (wf.graph or {}).get("nodes") or []:
+            tid = (n.get("params") or {}).get("target_id")
+            if tid and n.get("brick") in ("delivery.send", "asset.archive"):
+                usage.setdefault(tid, [])
+                if wf.name not in usage[tid]:
+                    usage[tid].append(wf.name)
+    return usage
+
+
+def _targets_out(db: Session) -> TargetsOut:
+    from mam.workflows.transfer import get_targets, public
+    usage = _targets_usage(db)
+    return TargetsOut(items=[TargetOut(**{k: v for k, v in public(t).items() if k in TargetOut.model_fields},
+                                       used_by=usage.get(t["id"], [])) for t in get_targets(db)])
+
+
+@router.get("/delivery-targets", response_model=TargetsOut)
+def get_delivery_targets(db: Annotated[Session, Depends(get_db)],
+                         principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> TargetsOut:
+    """Destinations distantes (SFTP, FTPS, FTP, S3) des briques « Livrer » et « Archiver ». Secrets jamais renvoyés."""
+    return _targets_out(db)
+
+
+@router.put("/delivery-targets", response_model=TargetsOut, responses={409: {"description": "destination employée par un workflow"}})
+def put_delivery_targets(body: TargetsIn, db: Annotated[Session, Depends(get_db)],
+                         principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> TargetsOut:
+    """Remplace la liste. Secret : absent = conservé, vide = retiré, sinon chiffré (MAM_SECRET_KEY requise). Retirer une
+    destination employée par un workflow est refusé."""
+    from fastapi import HTTPException, status
+    from mam import secretbox
+    from mam.workflows.transfer import S3_CLASSES, SETTING_KEY, get_targets
+    old = {t["id"]: t for t in get_targets(db)}
+    usage = _targets_usage(db)
+    ids = {t.id for t in body.items}
+    if removed := sorted(i for i in usage if i not in ids and i in old):
+        raise HTTPException(status.HTTP_409_CONFLICT, "destination employée : " + "; ".join(
+            f"{old[i]['name']} par {', '.join(usage[i][:5])}" for i in removed))
+    items, seen = [], set()
+    for i, t in enumerate(body.items):
+        if t.id in seen:
+            raise field_error(["items", i, "id"], "identifiant en double")
+        seen.add(t.id)
+        item = t.model_dump(exclude={"secret"})
+        bp = (t.base_path or "").strip().rstrip("/")
+        item["base_path"] = (bp.lstrip("/") if t.kind == "s3" else bp) or None   # SFTP / FTP : « /… » absolu
+        if ".." in (item["base_path"] or "").split("/"):
+            raise field_error(["items", i, "base_path"], "« .. » interdit")
+        if t.kind == "s3":
+            if not t.bucket:
+                raise field_error(["items", i, "bucket"], "seau requis")
+            if t.endpoint_url and (bad := check_base_url(t.endpoint_url)):
+                raise field_error(["items", i, "endpoint_url"], bad)
+            if (t.storage_class or "") not in S3_CLASSES:
+                raise field_error(["items", i, "storage_class"], "classe inconnue")
+            item.update(host=None, port=None, host_key=None)
+        else:
+            if not t.host:
+                raise field_error(["items", i, "host"], "serveur requis")
+            item.update(endpoint_url=None, bucket=None, region=None, storage_class=None)
+            if t.kind != "sftp":
+                item["host_key"] = None
+        if t.secret is None:
+            item["secret"] = (old.get(t.id) or {}).get("secret")
+        elif t.secret == "":
+            item["secret"] = None
+        else:
+            try:
+                item["secret"] = secretbox.encrypt(t.secret)
+            except secretbox.SecretKeyMissing as exc:
+                raise field_error(["items", i, "secret"], str(exc)) from None
+        items.append(item)
+    row = db.get(AppSetting, SETTING_KEY)
+    if row is None:
+        db.add(AppSetting(key=SETTING_KEY, value={"items": items}, updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = {"items": items}, principal.user.id
+    db.commit()
+    audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=SETTING_KEY,
+                targets=len(items), hosts=sorted({x.get("host") or x.get("endpoint_url") or x.get("bucket") or "" for x in items}))
+    return _targets_out(db)
+
+
+@router.post("/delivery-targets/{target_id}/test", response_model=TargetTestOut)
+def test_delivery_target(target_id: str, db: Annotated[Session, Depends(get_db)],
+                         principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> TargetTestOut:
+    """Essai de connexion à une destination enregistrée (liste du dossier de base) ; SFTP : empreinte de la clé du
+    serveur, à approuver (« Faire confiance ») avant tout envoi."""
+    from fastapi import HTTPException, status
+    from mam.workflows.transfer import get_target, test_target
+    t = get_target(db, target_id)
+    if t is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "destination introuvable (enregistrez-la d'abord)")
+    out = test_target(t)
+    audit_event(db, "delivery_target_tested", user_id=str(principal.user.id), target_type="settings", target_id=target_id,
+                ok=out["ok"])
+    return TargetTestOut(**out)
+
+
+# --- Variables globales des workflows ({const.<nom>}) -------------------------------------------------------------
+
+class ConstantIn(BaseModel):
+    name: str = Field(min_length=1, max_length=40, pattern=r"^[a-z][a-z0-9_]{0,39}$",
+                      description="nom (minuscules, chiffres, _) : {const.<nom>} dans les briques")
+    value: str = Field("", max_length=2000, description="valeur insérée telle quelle (pas de secret : visible des "
+                                                        "gestionnaires des workflows et dans l'historique des jobs)")
+    description: str | None = Field(None, max_length=300)
+
+
+class ConstantsIn(BaseModel):
+    items: list[ConstantIn] = Field(max_length=200)
+
+
+class ConstantOut(ConstantIn):
+    used_by: list[str] = Field(default_factory=list, description="workflows qui l'emploient")
+
+
+class ConstantsOut(BaseModel):
+    items: list[ConstantOut]
+
+
+def _constants_usage(db: Session) -> dict[str, list[str]]:
+    from sqlalchemy import select as _select
+    from mam.models import Workflow
+    from mam.workflows.bricks import _strings
+    from mam.workflows.constants import used_constants
+    usage: dict[str, list[str]] = {}
+    for wf in db.scalars(_select(Workflow).order_by(Workflow.name)):
+        nodes = (wf.graph or {}).get("nodes") or []
+        for name in used_constants(_strings([[n.get("params") or {}, n.get("routes") or []] for n in nodes])):
+            usage.setdefault(name, []).append(wf.name)
+    return usage
+
+
+def _constants_out(db: Session) -> ConstantsOut:
+    from mam.workflows.constants import get_constants
+    usage = _constants_usage(db)
+    return ConstantsOut(items=[ConstantOut(**c, used_by=usage.get(c["name"], [])) for c in get_constants(db)])
+
+
+def _constants_reader(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(require_scope("read"))]) -> Principal:
+    from fastapi import HTTPException, status
+    from mam.api.deps import has_capability
+    if not (has_capability(db, principal, "settings.manage") or has_capability(db, principal, "workflows.manage")):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "droit « Gérer les paramètres » ou « Gérer les workflows » requis")
+    return principal
+
+
+@router.get("/workflow-constants", response_model=ConstantsOut)
+def get_workflow_constants(db: Annotated[Session, Depends(get_db)],
+                           principal: Annotated[Principal, Depends(_constants_reader)]) -> ConstantsOut:
+    """Variables globales des workflows : {const.<nom>} dans toutes les briques, avec les workflows qui les emploient."""
+    return _constants_out(db)
+
+
+@router.put("/workflow-constants", response_model=ConstantsOut, responses={409: {"description": "variable employée par un workflow"}})
+def put_workflow_constants(body: ConstantsIn, db: Annotated[Session, Depends(get_db)],
+                           principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> ConstantsOut:
+    """Remplace la liste. Une nouvelle valeur s'applique aux étapes suivantes de tous les workflows. Retirer une
+    variable employée par un workflow est refusé (409, workflows nommés)."""
+    from fastapi import HTTPException, status
+    from mam.workflows.constants import SETTING_KEY, get_constants
+    names = set()
+    for i, c in enumerate(body.items):
+        if c.name in names:
+            raise field_error(["items", i, "name"], "nom en double")
+        names.add(c.name)
+    usage = _constants_usage(db)
+    if removed := sorted(n for n in usage if n not in names):
+        raise HTTPException(status.HTTP_409_CONFLICT, "variable employée : " + "; ".join(
+            f"{{const.{n}}} par {', '.join(usage[n][:5])}" for n in removed))
+    before = {c["name"]: c.get("value") for c in get_constants(db)}
+    items = [{"name": c.name, "value": c.value.replace("\r", ""), "description": (c.description or "").strip() or None}
+             for c in body.items]
+    row = db.get(AppSetting, SETTING_KEY)
+    if row is None:
+        db.add(AppSetting(key=SETTING_KEY, value={"items": items}, updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = {"items": items}, principal.user.id
+    db.commit()
+    after = {c["name"]: c["value"] for c in items}
+    changed = sorted(n for n in set(before) | set(after) if before.get(n) != after.get(n))
+    if changed:
+        audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=SETTING_KEY,
+                    constants=len(items), changed=changed[:50])
+    return _constants_out(db)
+
+
 # --- Notifications (brique de workflow « Notification ») ---------------------------------------------------------
 
 NOTIFY_MAX = 20

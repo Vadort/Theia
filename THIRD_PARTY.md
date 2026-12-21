@@ -31,6 +31,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | annotated-types | 0.8.0 | MIT |
 | anyio | 4.16.0 | MIT |
 | asgiref | 3.13.0 | BSD-3-Clause |
+| bcrypt | 5.1.0 | Apache-2.0 |
 | boto3 | 1.44.11 | Apache-2.0 |
 | botocore | 1.44.11 | Apache-2.0 |
 | certifi | 2026.11.20 | MPL-2.0 |
@@ -46,6 +47,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | h11 | 0.16.0 | MIT |
 | httptools | 0.9.0 | MIT |
 | idna | 3.20 | BSD-3-Clause |
+| invoke | 3.0.3 | BSD-2-Clause |
 | jmespath | 1.1.0 | MIT |
 | ldap3 | 2.9.1 | LGPL-3.0 |
 | Mako | 1.4.3 | MIT |
@@ -64,6 +66,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | opentelemetry-semantic-conventions | 0.66b2 | Apache-2.0 |
 | opentelemetry-util-http | 0.66b2 | Apache-2.0 |
 | packaging | 26.4 | Apache-2.0 OR BSD-2-Clause |
+| paramiko | 4.0.0 | LGPL-2.1 |
 | prometheus_client | 0.26.0 | Apache-2.0 AND BSD-2-Clause |
 | protobuf | 7.36.2 | BSD-3-Clause |
 | psycopg | 3.3.9 | LGPL-3.0 |
@@ -72,6 +75,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | pycparser | 3.12 | BSD-3-Clause |
 | pydantic | 2.14.4 | MIT |
 | pydantic_core | 2.50.5 | MIT |
+| PyNaCl | 1.6.2 | Apache-2.0 |
 | python-dateutil | 2.9.0.post0 | Apache-2.0 OR BSD-3-Clause |
 | python-dotenv | 1.2.4 | BSD-3-Clause |
 | python-multipart | 0.0.34 | Apache-2.0 |
@@ -83,8 +87,8 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | six | 1.17.0 | MIT |
 | SQLAlchemy | 2.1.9 | MIT |
 | starlette | 1.10.0 | BSD-3-Clause |
-| typing-inspection | 0.4.5 | MIT |
 | typing_extensions | 4.16.0 | PSF-2.0 |
+| typing-inspection | 0.4.5 | MIT |
 | urllib3 | 2.8.0 | MIT |
 | uvicorn | 0.54.0 | BSD-3-Clause |
 | uvloop | 0.23.0 | Apache-2.0 OR MIT |
@@ -93,7 +97,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | wrapt | 2.5.2 | BSD-2-Clause |
 | xxhash | 3.8.2 | BSD-2-Clause |
 
-**LGPL (`psycopg`, `psycopg-binary`, `ldap3`)** : utilisées comme bibliothèques, sans modification et sans copie de
+**LGPL (`psycopg`, `psycopg-binary`, `ldap3`, `paramiko`)** : utilisées comme bibliothèques, sans modification et sans copie de
 leur code dans Theia. La LGPL le permet dans un projet sous une autre licence. Si vous modifiez ces bibliothèques
 et distribuez la version modifiée, la LGPL s'applique à vos modifications.
 
@@ -110,6 +114,7 @@ Construites par le `Dockerfile` à partir des paquets Debian et des sources offi
 | [NVIDIA cuBLAS](https://pypi.org/project/nvidia-cublas-cu12/) 12.8 (`nvidia-cublas-cu12`) | `media` | Licence NVIDIA (propriétaire, redistribution autorisée) — seule exception non libre, comme le pilote NVIDIA | Whisper sur GPU (CTranslate2 en CUDA), `/opt/whisper` ; inutilisé sans GPU NVIDIA |
 | Modèles [Whisper](https://github.com/openai/whisper) base et small (conversion CTranslate2 `Systran/faster-whisper-*`) | `media` | MIT | intégrés à l'image (aucun téléchargement à l'exécution) |
 | [MediaConch](https://mediaarea.net/MediaConch) (paquet Debian `mediaconch`, avec MediaInfoLib) | `media` | GPL-3.0-or-later OR MPL-2.0 (MediaInfoLib BSD-2-Clause) | brique « Conformité de livraison », programme séparé appelé en ligne de commande (aucun lien avec le code de Theia) |
+| [Tesseract](https://github.com/tesseract-ocr/tesseract) (paquets Debian `tesseract-ocr`, `-fra`, `-eng`, avec Leptonica) | `media` | Apache-2.0 (Leptonica BSD-2-Clause) | brique « Texte à l'image (OCR) », programme séparé appelé en ligne de commande |
 | [MXL](https://github.com/dmf-mxl/mxl) (Media eXchange Layer) | `media-mxl` | Apache-2.0 | SDK et greffon GStreamer |
 | [GStreamer](https://gstreamer.freedesktop.org) (paquets Debian) | `media-mxl` | LGPL-2.1-or-later | enregistrement MXL |
 | cifs-utils, nfs-common (paquets Debian) | `mounter` | GPL-2.0 / GPL-3.0 | montage SMB/NFS |

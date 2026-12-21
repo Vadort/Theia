@@ -13,6 +13,7 @@ import io
 import logging
 import math
 import os
+import subprocess
 import threading
 import time
 import uuid
@@ -1053,7 +1054,8 @@ class MediaRunner:
                    "purge": self._purge, "script": self._script, "op": self._op, "analyze": self._analyze,
                    "transcribe": self._transcribe, "loudness": self._loudness, "subtitles": self._subtitles,
                    "scenes": self._scenes, "conform": self._conform, "checksum": self._checksum,
-                   "sidecar": self._sidecar}.get(kind)
+                   "sidecar": self._sidecar, "deliver": self._deliver, "archive": self._archive,
+                   "restore": self._restore, "ocr": self._ocr}.get(kind)
         try:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
@@ -1223,7 +1225,10 @@ class MediaRunner:
             nvenc = bool(enc) and o["op"] != "pse" and setting == "auto" and uses_nvenc(enc, self._gpu_ok())
             opencl = (ops.opencl_tonemap(o) and setting == "auto" and bool(self.opencl)
                       and self.opencl.status().available)
-            args = ops.op_args(o, src, dst, work, info, extra, self.threads)
+            try:
+                args = ops.op_args(o, src, dst, work, info, extra, self.threads)
+            except ValueError as exc:                     # ex. canal son absent de la source (Pistes audio)
+                raise JobFailed(str(exc)) from None
             attempts = []
             if mode or nvenc or opencl:
                 gargs = ops.op_args(o, src, dst, work, info, extra, self.threads, nvenc=nvenc, opencl=opencl)
@@ -1232,7 +1237,7 @@ class MediaRunner:
                     gargs = with_hwaccel(gargs, src)
                 attempts.append(("gpu", gargs, "opencl" if opencl else True))
             label = {"rewrap": "rewrap", "timecode": "timecode", "convert": "conversion", "overlay": "incrustation",
-                     "slate": "slate / mire", "pse": "analyse PSE (flashs)"}[o["op"]]
+                     "slate": "slate / mire", "pse": "analyse PSE (flashs)", "audiomap": "pistes audio"}[o["op"]]
             self._step(job_id, label + (" (GPU)" if attempts else ""), 7)
             attempts.append(("cpu", args, False))
             self._ff_attempts(job_id, attempts, ops.op_duration(o, info), 7, 92, dst)
@@ -1647,6 +1652,146 @@ class MediaRunner:
                     log.warning("fichier temporaire de dépôt non supprimé", extra={"event": "workflow_deposit_tmp_left"})
         rel = os.path.relpath(final, base)
         return {"storage": name, "path": rel, "size": size, "mtime": os.path.getmtime(final)}
+
+    def _deliver(self, job_id, p: dict) -> dict:
+        """Envoi d'un fichier vers une destination distante (SFTP, FTPS, FTP, S3) : lu en flux depuis le stockage,
+        envoyé sous un nom temporaire puis renommé. Réseau coupé : nouvel essai automatique ; refus (identifiants, clé
+        du serveur, nom déjà pris) : échec avec la raison."""
+        from mam.workflows import transfer
+        with self.session() as db:
+            target = transfer.get_target(db, p["target_id"])
+        if target is None:
+            raise JobFailed("destination supprimée (Paramètres → Destinations)")
+        total = p.get("size") or 0
+        last = [0.0]
+
+        def sent(n: int) -> None:
+            if total and self.clock() - last[0] >= PROGRESS_SECONDS:
+                last[0] = self.clock()
+                self._step(job_id, progress=min(99, 100 * n / total))
+        self._step(job_id, f"connexion à « {target['name']} »", 0)
+        try:
+            with transfer.connect(target) as remote:
+                path = transfer.remote_path(target, p["path"])
+                self._step(job_id, f"envoi vers « {target['name']} »", 1)
+                obj = self.storage.open(p["source_key"])
+                try:
+                    r = remote.put(_Reader(obj.chunks), path, p.get("size"), p.get("conflict", "fail"), sent)
+                finally:
+                    obj.close()
+        except transfer.TransferError as exc:
+            raise JobFailed(str(exc)) from None
+        except ConnectionError as exc:
+            raise RuntimeError(str(exc)) from None            # passager : nouvel essai automatique
+        return {"target": target["name"], "path": r["path"], "size": r["size"]}
+
+    def _archive(self, job_id, p: dict) -> dict:
+        """Archivage vers une destination distante : comme « Livrer », avec la classe de stockage S3 dans le résultat."""
+        from mam.workflows import transfer
+        r = self._deliver(job_id, p)
+        with self.session() as db:
+            t = transfer.get_target(db, p["target_id"]) or {}
+        return {**r, "storage_class": t.get("storage_class") or None}
+
+    def _restore(self, job_id, p: dict) -> dict:
+        """Original rapatrié dans le stockage objet (`dest_key`) depuis une destination distante ou un stockage SMB/NFS ;
+        taille vérifiée ; `delete_after` : copie archivée supprimée une fois l'original revenu. S3 froid : {cold: True}."""
+        from mam.workflows import transfer
+        total = p.get("size") or 0
+        last = [0.0]
+
+        def got(n: int) -> None:
+            if total and self.clock() - last[0] >= PROGRESS_SECONDS:
+                last[0] = self.clock()
+                self._step(job_id, progress=min(90, 90 * n / total))
+        with self.workspace() as work:
+            local = os.path.join(work, "original")
+            if p.get("target_id"):
+                with self.session() as db:
+                    target = transfer.get_target(db, p["target_id"])
+                if target is None:
+                    raise JobFailed("destination de l'archive supprimée (Paramètres → Destinations)")
+                self._step(job_id, f"lecture de l'archive « {target['name']} »", 0)
+                try:
+                    with transfer.connect(target) as remote, open(local, "wb") as fh:
+                        remote.get(p["path"], fh, got)
+                except transfer.ColdObject as exc:
+                    return {"cold": True, "message": str(exc)}
+                except transfer.TransferError as exc:
+                    raise JobFailed(str(exc)) from None
+                except ConnectionError as exc:
+                    raise RuntimeError(str(exc)) from None
+            else:
+                self._step(job_id, "lecture de l'archive (stockage)", 0)
+                self._fetch(job_id, p["source_key"], local, 0, 90)
+            size = os.path.getsize(local)
+            if total and size != total:
+                raise JobFailed(f"archive incomplète ({size} octets sur {total})")
+            self._step(job_id, "enregistrement de l'original", 92)
+            with open(local, "rb") as fh:
+                self.storage.put(p["dest_key"], fh, p.get("mime") or "application/octet-stream")
+        removed = False
+        if p.get("delete_after"):
+            try:
+                if p.get("target_id"):
+                    with transfer.connect(target) as remote:
+                        remote.delete(p["path"])
+                else:
+                    from mam.storages.files import is_mounted, mount_dir
+                    sid = uuid.UUID(p["storage_id"])
+                    if is_mounted(self.mount_root, sid, self.require_mount):
+                        base = os.path.realpath(mount_dir(self.mount_root, sid))
+                        path = os.path.realpath(os.path.join(base, p["path"]))
+                        if os.path.commonpath([base, path]) == base and os.path.isfile(path):
+                            os.remove(path)
+                removed = True
+            except Exception as exc:                      # l'original est revenu : la copie restante n'est pas grave
+                log.warning("copie archivée non supprimée après restauration : %s", exc,
+                            extra={"event": "workflow_archive_left", "path": p.get("path")})
+        return {"size": size, "archive_removed": removed}
+
+    def _ocr(self, job_id, p: dict) -> dict:
+        """Texte à l'image : images extraites par FFmpeg (conteneur de job), lues une à une par Tesseract (CPU, un fil)."""
+        from mam.workflows import ocr
+        with self.workspace() as work:
+            src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
+            self._fetch(job_id, p["source_key"], src)
+            info = self._probe(src)
+            if not any(s.get("codec_type") == "video" for s in info.get("streams") or []):
+                return {"segments": [], "frames": 0}
+            try:
+                duration = float((info.get("format") or {}).get("duration") or 0) or None
+            except ValueError:
+                duration = None
+            os.makedirs(os.path.join(work, "frames"), exist_ok=True)
+            self._step(job_id, "extraction des images", 6)
+            self._ff(job_id, ocr.ocr_args(src, work, p, self.threads), duration, 6, 30)
+            try:
+                with open(os.path.join(work, "frames.txt"), encoding="utf-8", errors="replace") as f:
+                    times = ocr.frame_times(f.read())
+            except FileNotFoundError:
+                times = []
+            frames = sorted(x for x in os.listdir(os.path.join(work, "frames")) if x.endswith(".png"))
+            if p.get("mode") == "interval":              # fps=1/N : une image à 0, N, 2N… (aucune métadonnée à lire)
+                times = [round(i * float(p.get("interval", 2)), 3) for i in range(len(frames))]
+            else:
+                times = (times + [times[-1] if times else 0.0] * len(frames))[:len(frames)]
+            texts: list[str] = []
+            last = 0.0
+            for i, name in enumerate(frames):
+                if self.clock() - last >= PROGRESS_SECONDS:
+                    last = self.clock()
+                    self._step(job_id, f"lecture des textes ({i + 1}/{len(frames)})", 30 + 68 * i / max(1, len(frames)))
+                try:
+                    texts.append(ocr.parse_tsv(ocr.run_tesseract(os.path.join(work, "frames", name), p.get("languages", "fra+eng")),
+                                               float(p.get("min_conf", 60))))
+                except FileNotFoundError as exc:
+                    raise JobFailed(str(exc)) from None
+                except (subprocess.TimeoutExpired, RuntimeError) as exc:
+                    log.warning("image illisible par Tesseract : %s", exc, extra={"event": "workflow_ocr_frame_failed"})
+                    texts.append("")
+            step = float(p.get("interval", 2)) if p.get("mode") == "interval" else 1.0
+            return {"segments": ocr.merge(times, texts, step), "frames": len(frames)}
 
     def _stat(self, job_id, p: dict) -> dict:
         """Présence d'un fichier sur un stockage monté (brique « Attendre un événement ») : taille et date, sans lire."""

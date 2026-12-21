@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -56,7 +57,8 @@ def test_webhook_url_runs_workflow_with_payload_variables(world):
     assert url.startswith(f"https://theia.test/workflow-triggers/{wf['id']}/webhook?sig=")
     bob = client.get(f"/workflows/{wf['id']}", headers=h["bob"]).json()
     assert bob["webhook_url"] is None                                        # lecture seule : pas d'adresse secrète
-    assert client.post(_path(url)[:-4] + "0000", json={}).status_code == 403
+    assert url.endswith("&workflow=appels")                                   # nom lisible dans l'adresse
+    assert client.post(re.sub(r"sig=....", "sig=0000", _path(url)), json={}).status_code == 403
     r = client.post(_path(url), json={"client": "ACME"})
     assert r.status_code == 202, r.text
     drain(Session)

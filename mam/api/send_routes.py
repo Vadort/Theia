@@ -249,6 +249,9 @@ def create_send(asset_id: uuid.UUID, body: SendIn, db: Annotated[Session, Depend
     transcodage direct vers le stockage ; publié seulement après contrôle complet de conformité."""
     check_capability(db, principal, "assets.send")
     asset = _asset_for(db, principal, asset_id, Right.READ)
+    from mam.storage_refs import archived_reason
+    if reason := archived_reason(asset):
+        raise HTTPException(status.HTTP_409_CONFLICT, reason)
     clip = _subclip_of(db, asset, body.subclip_id)
     storage = _target(db, principal, body.storage_id)
     try:
