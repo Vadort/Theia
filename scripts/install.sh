@@ -41,7 +41,8 @@
 #   --ingest-cpus N / --ingest-memory TAILLE            ingest SRT/MXL (INGEST_CPUS, INGEST_MEMORY)
 #   --indexer-cpus N / --indexer-memory TAILLE          indexer (INDEXER_CPUS, INDEXER_MEMORY)
 #   --workflow-cpus N / --workflow-memory TAILLE        moteur de workflows (WORKFLOW_CPUS, WORKFLOW_MEMORY)
-#   --whisper-memory TAILLE                             conteneur de transcription Whisper (FFMPEG_CONTAINER_MEMORY_LARGE)
+#   --whisper-memory TAILLE                             grand conteneur (FFMPEG_CONTAINER_MEMORY_LARGE) ; la transcription
+#                                                       Whisper, sur GPU obligatoire, prend FFMPEG_CONTAINER_MEMORY_GPU
 #   --prometheus-memory TAILLE / --loki-memory TAILLE   supervision (PROMETHEUS_MEMORY, LOKI_MEMORY)
 #                            CPU : 0.5 à 16 par pas de 0,5 ; mémoire : 128m à 64g. Compose : écrits dans .env ;
 #                            Swarm : dans les réglages du cluster (prioritaires sur local.env). Conservés d'une
@@ -132,8 +133,8 @@
 # Ce que fait le script, dans l'ordre : prérequis → .env (secrets aléatoires, jamais affichés) → override des
 # ports → dossier des stockages → GPU NVIDIA (pilote vérifié, NVIDIA Container Toolkit installé si absent) →
 # construction des images → démarrage (migrations appliquées par l'api) → comptes des logs/supervision →
-# vérification (/health, /ready, encodage d'essai NVENC et analyse d'essai OpenCL dans un conteneur de job, page de
-# première configuration).
+# vérification (/health, /ready, encodage d'essai NVENC, analyse d'essai OpenCL et transcription d'essai Whisper sur GPU
+# dans un conteneur de job, page de première configuration).
 #
 # Choix mémorisés dans .env (MAM_INSTALL_LOGS, MAM_INSTALL_MONITORING, MAM_INSTALL_SWAGGER, MAM_INSTALL_GPU) :
 # option fournie > choix d'une exécution précédente > défaut (tout activé).
@@ -185,7 +186,7 @@ RESOURCES=(
   "INDEXER_MEMORY|--indexer-memory|mem|mémoire de l'indexer"
   "WORKFLOW_CPUS|--workflow-cpus|cpu|CPU du moteur de workflows"
   "WORKFLOW_MEMORY|--workflow-memory|mem|mémoire du moteur de workflows (384m par défaut)"
-  "FFMPEG_CONTAINER_MEMORY_LARGE|--whisper-memory|mem|mémoire d'un conteneur de transcription Whisper (3g par défaut)"
+  "FFMPEG_CONTAINER_MEMORY_LARGE|--whisper-memory|mem|mémoire d'un grand conteneur (3g par défaut ; Whisper sur GPU : FFMPEG_CONTAINER_MEMORY_GPU)"
   "PROMETHEUS_MEMORY|--prometheus-memory|mem|mémoire de Prometheus (métriques)"
   "LOKI_MEMORY|--loki-memory|mem|mémoire de Loki (logs)"
 )
@@ -672,7 +673,7 @@ ask_options() {
   printf '\n\033[1mComposants\033[0m\n'
   printf '  ..      logs (Loki, Alloy) : %s ; supervision (Grafana, Prometheus, Jaeger) : %s ; Swagger /docs : %s\n' \
     "$(on_off "$logs")" "$(on_off "$mon")" "$(on_off "$swag")"
-  printf '  ..      GPU NVIDIA (NVENC, OpenCL) : %s ; ingest MXL : %s\n' "$([ "$gpu" = off ] && echo non || echo "oui si présent")" \
+  printf '  ..      GPU NVIDIA (NVENC, NVDEC, OpenCL, Whisper) : %s ; ingest MXL : %s\n' "$([ "$gpu" = off ] && echo non || echo "oui si présent")" \
     "$([ "$mxl" = off ] && echo non || echo "oui ($mxl)")"
   if confirm_soft "Modifier les composants ?"; then
     if [ -z "$OPT_LOGS" ]; then
@@ -856,7 +857,7 @@ if command -v ss >/dev/null && port_busy "$P" && [ "$OWN" -eq 0 ]; then die "por
 ok "port de l'interface : $P"
 
 # =========================================================================================================
-step "GPU NVIDIA (encodage NVENC des proxys)"
+step "GPU NVIDIA (NVENC et décodage NVDEC des proxys et des briques, contrôle PAD OpenCL, transcription Whisper)"
 # Résultat : GPU_STATE = off | none | nodriver | ready | unconfigured. « ready » = pilote fonctionnel et toolkit
 # configuré dans Docker ; l'encodage réel est vérifié après le démarrage (conteneur de job + h264_nvenc).
 GPU_STATE=none
@@ -965,6 +966,7 @@ if [ -n "$WORKER_OPT" ] || { [ "$MODE_OPT" = swarm ] && grep -qE '^MAM_WORKERS=.
 fi
 if [ "$GPU_MODE" = off ]; then
   GPU_STATE=off; ok "détection désactivée (--no-gpu) : transcodage CPU, FFMPEG_NVENC=off"
+  warn "--no-gpu : la brique Transcription (Whisper) échouera, un GPU NVIDIA détecté est obligatoire."
 elif [ "$SWARM_HAS_WORKERS" = 1 ]; then
   ok "Swarm avec worker(s) : FFmpeg tourne sur les workers, GPU et toolkit vérifiés sur chacun d'eux (étape « GPU des workers »)"
 elif ! command -v "$NVSMI" >/dev/null; then
@@ -1609,7 +1611,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     info "MXL : fichiers du domaine lisibles par l'utilisateur 10001 (droits, groupe ou umask de l'application qui écrit les flux) ; encodage à la réception : INGEST_CPUS 4 par défaut."
   fi
   if [ "$GPU_MODE" != off ] && [ -n "$wlist" ]; then
-    step "GPU des workers (encodage NVENC des proxys, contrôle PAD OpenCL)"
+    step "GPU des workers (NVENC et décodage NVDEC, contrôle PAD OpenCL, transcription Whisper)"
     for w in $wlist; do worker_gpu "$w"; done
   fi
   if [ "$BUILD" = 1 ]; then step "Images (scripts/swarm.sh build)"; "$sw" build || die "construction des images en échec"; fi
@@ -1654,7 +1656,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
       gw=0; [[ " ${WORKER_GPU_READY[*]} " == *" $w "* ]] && gw=1
       r=$(swarm_gpu_check "$w" nvenc)
       case "$r" in
-        OUI*) ok "$w : transcodage GPU vérifié (encodage d'essai h264_nvenc dans un conteneur de job)" ;;
+        OUI*) ok "$w : transcodage GPU vérifié (encodage d'essai h264_nvenc dans un conteneur de job ; décodage NVDEC des sources 4:2:0)" ;;
         *) if [ $gw = 1 ]; then warn "$w : GPU configuré mais NVENC inutilisable dans les conteneurs de job : ${r#NON } — transcodage CPU."
            else ok "$w : transcodage CPU : ${r#NON }"; fi ;;
       esac
@@ -1663,6 +1665,11 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
         OUI*) ok "$w : contrôle PAD sur GPU vérifié (analyse EBU R 103 d'essai OpenCL)" ;;
         *) if [ $gw = 1 ]; then warn "$w : GPU configuré mais OpenCL inutilisable dans les conteneurs de job : ${r#NON } — contrôle PAD sur CPU."
            else ok "$w : contrôle PAD (EBU R 103) sur CPU : ${r#NON }"; fi ;;
+      esac
+      r=$(swarm_gpu_check "$w" cuda)
+      case "$r" in
+        OUI*) ok "$w : transcription Whisper sur GPU vérifiée (transcription d'essai CUDA dans un conteneur de job)" ;;
+        *) warn "$w : transcription Whisper indisponible, GPU NVIDIA obligatoire : ${r#NON }" ;;
       esac
     done
   fi
@@ -2090,6 +2097,20 @@ print(("OUI " if s.get("available") else "NON ") + str(s.get("reason") or ""))' 
        else ok "contrôle PAD (EBU R 103) sur CPU : ${OPENCL_RESULT#NON }"; fi ;;
   esac
 fi
+# Transcription Whisper : GPU NVIDIA obligatoire, vérifié par une transcription d'essai (CUDA) dans un conteneur de job.
+CUDA_RESULT=
+if [ "$GPU_MODE" != off ]; then
+  CUDA_RESULT=$(docker compose exec -T ffmpeg-launcher python -c '
+import json, os, urllib.request
+req = urllib.request.Request("http://127.0.0.1:8090/cuda?refresh=true",
+                             headers={"Authorization": "Bearer " + os.environ["LAUNCHER_TOKEN"]})
+s = json.load(urllib.request.urlopen(req, timeout=240))
+print(("OUI " if s.get("available") else "NON ") + str(s.get("reason") or ""))' 2>/dev/null || echo "NON vérification impossible (docker compose logs ffmpeg-launcher)")
+  case "$CUDA_RESULT" in
+    OUI*) ok "transcription Whisper sur GPU vérifiée : transcription d'essai CUDA réussie dans un conteneur de job" ;;
+    *) warn "transcription Whisper indisponible, GPU NVIDIA obligatoire : ${CUDA_RESULT#NON }" ;;
+  esac
+fi
 if [ "$WITH_LOGS" = 1 ]; then
   wait_healthy loki 180 && ok "Loki sain (rétention $(env_get LOGS_RETENTION_DAYS) j)" || warn "Loki pas encore sain (docker compose logs loki)."
   # Logs reçus : services connus de Loki ; avec la supervision, la même requête passe par Grafana (source mam-loki),
@@ -2159,13 +2180,18 @@ if [ "$WITH_LOGS" = 1 ] || [ "$WITH_MON" = 1 ]; then
 fi
 case "$GPU_STATE:$NVENC_RESULT" in
   off:*) printf '  - Transcodage      CPU (--no-gpu)\n' ;;
-  *:OUI*) printf '  - Transcodage      GPU NVIDIA (NVENC) vérifié\n' ;;
+  *:OUI*) printf '  - Transcodage      GPU NVIDIA vérifié (NVENC, décodage NVDEC et filtres CUDA des sources 4:2:0), retour au CPU automatique\n' ;;
   *) printf '  - Transcodage      CPU (aucun GPU NVIDIA utilisable)\n' ;;
 esac
 case "$GPU_STATE:$OPENCL_RESULT" in
   off:*) printf '  - Contrôle PAD     EBU R 103 sur CPU (--no-gpu)\n' ;;
   *:OUI*) printf '  - Contrôle PAD     EBU R 103 sur GPU NVIDIA (OpenCL) vérifié, retour au CPU automatique\n' ;;
   *) printf '  - Contrôle PAD     EBU R 103 sur CPU (aucun GPU OpenCL utilisable)\n' ;;
+esac
+case "$GPU_STATE:$CUDA_RESULT" in
+  off:*) printf '  - Transcription    indisponible (--no-gpu ; Whisper exige un GPU NVIDIA)\n' ;;
+  *:OUI*) printf '  - Transcription    Whisper sur GPU NVIDIA (CUDA) vérifiée\n' ;;
+  *) printf '  - Transcription    indisponible (Whisper exige un GPU NVIDIA détecté)\n' ;;
 esac
 printf '  - FFmpeg           %s CPU par conteneur, %s place(s) (réglable : --ffmpeg-cpus ; Paramètres → Contrôle PAD)\n' \
   "$(env_get FFMPEG_CONTAINER_CPUS)" "$FF_PLACES"
