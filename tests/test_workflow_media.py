@@ -674,3 +674,51 @@ def test_watchdog_recovers_stuck_job_logs_stack_and_ignores_late_result(media_wo
     with Session() as s:
         j = s.scalars(select(WorkflowMediaJob)).one()
         assert (j.status, j.attempts, j.finished_at) == ("done", 2, done_at)   # … sans écraser le résultat
+
+
+def test_full_launcher_makes_the_job_wait_instead_of_failing(media_world, monkeypatch):
+    """Lanceur plein (429 : grand conteneur de transcription compté 3 places, proxys d'ingest en direct) : le travail
+    attend une place et réessaie ; la brique n'échoue plus « capacité atteinte » (test de charge à 4 conteneurs)."""
+    from mam.transcoder.remote import LauncherBusy
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    monkeypatch.setattr(media.time, "sleep", lambda s: None)
+    calls = []
+
+    def busy_then_ok(args, timeout, **kw):
+        calls.append(args)
+        if len(calls) < 3:
+            raise LauncherBusy("lanceur : capacité atteinte (4 conteneurs)")
+        fake_ffmpeg(args, timeout, **kw)
+    g = graph_body(ids, [node("tr", "media.transcode", container="mp4", video_codec="h264", audio_codec="aac")], [link("t", "tr")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"ORIGINAL", "video/mp4")
+    index(Session, a)
+    run = media.MediaRunner(Session, storage, str(tmp), ffmpeg=busy_then_ok, probe=fake_probe(H264), require_mount=False)
+    work(Session, run)
+    st = steps_of(Session, one_run(Session).id)["tr"]
+    assert st.status == "succeeded", st.error
+    assert len(calls) == 3
+
+
+def test_launcher_full_for_too_long_fails_clearly(media_world, monkeypatch):
+    from mam.transcoder.remote import LauncherBusy
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    monkeypatch.setattr(media.time, "sleep", lambda s: None)
+    clock = [0.0]
+
+    def always_busy(args, timeout, **kw):
+        clock[0] += 600
+        raise LauncherBusy("lanceur : capacité atteinte (4 conteneurs)")
+    g = graph_body(ids, [node("tr", "media.transcode", container="mp4", video_codec="h264", audio_codec="aac")], [link("t", "tr")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"ORIGINAL", "video/mp4")
+    index(Session, a)
+    run = media.MediaRunner(Session, storage, str(tmp), ffmpeg=always_busy, probe=fake_probe(H264), require_mount=False,
+                            clock=lambda: clock[0])
+    work(Session, run)
+    st = steps_of(Session, one_run(Session).id)["tr"]
+    assert st.status == "failed" and "lanceur FFmpeg plein" in (st.error or "")

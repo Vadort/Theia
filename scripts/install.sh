@@ -56,7 +56,7 @@
 #                            de 0.5 à 16. auto (défaut, mémorisé) : CPU du serveur ÷ places FFmpeg, entre 1 et 8 ;
 #                            les places effectives ne dépassent jamais CPU du serveur ÷ cette valeur
 #   --no-gpu                 sans détection ni configuration NVIDIA : transcodage et contrôle PAD sur CPU
-#                            (FFMPEG_NVENC=off, FFMPEG_OPENCL=off)
+#                            (FFMPEG_NVENC=off, FFMPEG_OPENCL=off, FFMPEG_WHISPER_GPU=off)
 #   --grafana-user NOM       administrateur Grafana (défaut : valeur de .env, sinon « admin » ; demandé en interactif)
 #   --grafana-password-file FICHIER
 #                            mot de passe administrateur Grafana lu dans ce fichier (1re ligne) : exécution sans
@@ -372,7 +372,7 @@ declare -A MANAGED=(
   [COMPOSE_FILE]=- [COMPOSE_PROJECT_NAME]=- [DATABASE_URL]=- [DOCKER_GID]=- [MAM_HTTP_PORT]=--api-port
   [MAM_API_BIND]=--api-bind [MAM_API_PORT]=--api-port [CONSOLES_BIND]=--consoles-bind [STORAGE_HOST_ROOT]=--storage-root
   [MAM_STORAGE_ROOT]=--storage-root [MAM_ENV]=--env [FFMPEG_MAX_CONTAINERS]=--ffmpeg-max [FFMPEG_CONTAINER_CPUS]=--ffmpeg-cpus
-  [FFMPEG_NVENC]=--no-gpu [FFMPEG_OPENCL]=--no-gpu [API_WORKERS]=--api-workers [API_MEMORY]=--api-memory
+  [FFMPEG_NVENC]=--no-gpu [FFMPEG_OPENCL]=--no-gpu [FFMPEG_WHISPER_GPU]=--no-gpu [API_WORKERS]=--api-workers [API_MEMORY]=--api-memory
   [ES_JAVA_OPTS]=--es-heap [ES_MEMORY]=--es-heap [POSTGRES_MEMORY]=--pg-memory [POSTGRES_SHARED_BUFFERS]=--pg-memory
   [POSTGRES_EFFECTIVE_CACHE_SIZE]=--pg-memory [MINIO_MEMORY]=--minio-memory [INGEST_BIND]=--ingest-bind
   [INGEST_PORT_MIN]=--ingest-ports [INGEST_PORT_MAX]=--ingest-ports [INGEST_PUBLIC_HOST]=--public-host
@@ -1570,7 +1570,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     local nw=${#WORKERS[@]}; [ "$nw" -ge 1 ] || nw=1
     if [ "$fmode" = auto ]; then echo "FFMPEG_CONTAINER_CPUS=$(CPUS=${wcpus:-$CPUS} ffmpeg_cpus_auto $(( (${FFMPEG_MAX:-4} + nw - 1) / nw )))"
     else echo "FFMPEG_CONTAINER_CPUS=$fmode"; fi
-    [ "$GPU_MODE" = off ] && { echo "FFMPEG_NVENC=off"; echo "FFMPEG_OPENCL=off"; }
+    [ "$GPU_MODE" = off ] && { echo "FFMPEG_NVENC=off"; echo "FFMPEG_OPENCL=off"; echo "FFMPEG_WHISPER_GPU=off"; }
     if [ -n "$ES_HEAP_OPT" ]; then local h; h=$(size_mb "$ES_HEAP_OPT")
       echo "ES_JAVA_OPTS=\"-Xms${h}m -Xmx${h}m\""; echo "ES_MEMORY=$((h * 2 > h + 1536 ? h * 2 : h + 1536))m"
     elif [ -n "$(prev ES_JAVA_OPTS '^"-Xms[0-9]+m -Xmx[0-9]+m"$')" ] && [ -n "$(prev ES_MEMORY '^[0-9]+[mMgG]$')" ]; then
@@ -1819,8 +1819,8 @@ env_set MAM_INSTALL_LOGS "$WITH_LOGS"; env_set MAM_INSTALL_MONITORING "$WITH_MON
 env_set MAM_INSTALL_SWAGGER "$WITH_SWAGGER"; env_set MAM_INSTALL_GPU "$GPU_MODE"
 # Swagger UI /docs et /openapi.json : documentation seule, chaque appel reste authentifié.
 [ "$WITH_SWAGGER" = 1 ] && env_set API_DOCS_ENABLED true || env_set API_DOCS_ENABLED false
-# --no-gpu : jamais de NVENC ni d'analyse OpenCL ; sinon détection réelle par job (auto, défaut).
-for k in FFMPEG_NVENC FFMPEG_OPENCL; do
+# --no-gpu : jamais de NVENC, d'analyse OpenCL ni de Whisper sur GPU ; sinon détection réelle par job (auto, défaut).
+for k in FFMPEG_NVENC FFMPEG_OPENCL FFMPEG_WHISPER_GPU; do
   if [ "$GPU_MODE" = off ]; then env_set "$k" off
   elif [ -n "$OPT_GPU" ] || ! env_has "$k"; then env_set "$k" auto; fi
 done

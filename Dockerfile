@@ -82,11 +82,19 @@ RUN curl -fsSL "https://github.com/ebu/bmx/archive/refs/tags/${BMX_VERSION}.tar.
 # --- Whisper (brique « Transcription ») : faster-whisper (MIT) et modèles Whisper base et small (MIT), dans un
 # environnement à part (/opt/whisper) chargé seulement par le conteneur jetable de la transcription (sans réseau :
 # modèles intégrés à l'image, aucun téléchargement à l'exécution).
+# Sur GPU NVIDIA (CUDA, essai réel du lanceur) : cuBLAS (paquet pip de NVIDIA, licence propriétaire redistribuable,
+# comme le pilote fourni par le runtime NVIDIA), seule bibliothèque CUDA chargée par CTranslate2 (compilé sans cuDNN,
+# architectures 5.3 à 12.0 dont Pascal 6.1) ; ~+600 Mo.
 FROM ${PYTHON_IMAGE} AS whisper
 ARG FASTER_WHISPER_VERSION=1.2.1
+ARG CTRANSLATE2_VERSION=4.9.4
+ARG CUBLAS_VERSION=12.8.4.1
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONDONTWRITEBYTECODE=1
 RUN python -m venv /opt/whisper \
     && /opt/whisper/bin/pip install "faster-whisper==${FASTER_WHISPER_VERSION}" \
+       "ctranslate2==${CTRANSLATE2_VERSION}" "nvidia-cublas-cu12==${CUBLAS_VERSION}" \
+    && ls /opt/whisper/lib/python3.12/site-packages/nvidia/cublas/lib/libcublas.so.12 \
+          /opt/whisper/lib/python3.12/site-packages/nvidia/cublas/lib/libcublasLt.so.12 \
     && /opt/whisper/bin/python -c "from huggingface_hub import snapshot_download as d; \
 [d(f'Systran/faster-whisper-{m}', local_dir=f'/opt/whisper/models/{m}') for m in ('base', 'small')]" \
     && /opt/whisper/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('/opt/whisper/models/base', device='cpu', compute_type='int8')" \
@@ -96,6 +104,8 @@ RUN python -m venv /opt/whisper \
 
 FROM runtime AS media
 USER root
+# Bibliothèque CUDA de Whisper (cuBLAS) : chargée par CTranslate2 seulement ; FFmpeg n'en dépend pas.
+ENV LD_LIBRARY_PATH=/opt/whisper/lib/python3.12/site-packages/nvidia/cublas/lib
 COPY --from=whisper /opt/whisper/lib /opt/whisper/lib
 COPY --from=whisper /opt/whisper/models /opt/whisper/models
 COPY --from=bmx /opt/bmx-run/bin/ /usr/local/bin/

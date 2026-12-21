@@ -86,6 +86,9 @@ class Settings:
     # mise en cache (s). Le réglage « Analyse EBU R 103 » des Paramètres peut aussi imposer le CPU.
     ffmpeg_opencl: str = field(default_factory=lambda: _env("FFMPEG_OPENCL", "auto").strip().lower())
     ffmpeg_opencl_check_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_OPENCL_CHECK_SECONDS", "300")))
+    # Transcription Whisper sur GPU NVIDIA (CUDA, conteneurs dédiés) : auto (si l'essai réel réussit) ou off.
+    ffmpeg_whisper_gpu: str = field(default_factory=lambda: _env("FFMPEG_WHISPER_GPU", "auto").strip().lower())
+    ffmpeg_whisper_gpu_check_seconds: int = field(default_factory=lambda: int(_env("FFMPEG_WHISPER_GPU_CHECK_SECONDS", "300")))
     pivot_max_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MAX_BYTES", str(20 * 1024 ** 3))))
     pivot_min_free_bytes: int = field(default_factory=lambda: int(_env("PIVOT_MIN_FREE_BYTES", str(5 * 1024 ** 3))))
     # Taille maximale d'une vignette (garde-fou). Les proxys n'ont pas de taille fixe : leur seule limite est l'espace

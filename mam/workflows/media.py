@@ -26,6 +26,7 @@ log = logging.getLogger("mam.workflows.media")
 STALE_SECONDS = 180
 MAX_ATTEMPTS = 3
 PROGRESS_SECONDS = 2.0
+BUSY_WAIT_SECONDS = 3600              # attente maximale d'une place quand le lanceur FFmpeg est plein (429)
 WORK_PREFIX = "workflow/"                # fichiers de travail (sortie d'un transcodage) dans le stockage objet
 DEPOSIT_TMP = ".theia-wf-"
 
@@ -721,7 +722,7 @@ class MediaWatchdog:
 class MediaRunner:
     def __init__(self, session_factory, storage, mount_root: str, ffmpeg=None, workspace=None, probe=None,
                  slots=None, nvenc=None, threads: int = 2, timeout: int = 86400, idle_timeout: int | None = 300,
-                 require_mount: bool = True, clock=time.monotonic, script_runner=None):
+                 require_mount: bool = True, clock=time.monotonic, script_runner=None, whisper_gpu=None):
         from mam.transcoder.ffmpeg import run_ffmpeg
         self.session = session_factory
         self.storage = storage
@@ -738,6 +739,8 @@ class MediaRunner:
         self.clock = clock
         # Scripts (brique « Script ») : conteneur jetable du lanceur (sans réseau) ; None : refusés (FFMPEG_RUNNER=local).
         self.script_runner = script_runner
+        # Transcription Whisper sur GPU (essai CUDA du lanceur, mam.transcoder.nvenc.NvencDetector) ; None : CPU.
+        self.whisper_gpu = whisper_gpu
 
     @staticmethod
     @contextmanager
@@ -845,6 +848,29 @@ class MediaRunner:
         with self.slots.hold(token):
             yield
 
+    def _launch(self, job_id, fn) -> None:
+        """Lance un conteneur ; lanceur plein (429 : places prises par un grand conteneur de transcription, des proxys
+        d'ingest en direct…) : place rendue, attente, nouvel essai, jusqu'à BUSY_WAIT_SECONDS. Le compteur partagé des
+        places ne connaît pas le poids réel des conteneurs : sans cela la brique échouait (« capacité atteinte »)."""
+        from mam.transcoder.remote import LauncherBusy
+        deadline = self.clock() + BUSY_WAIT_SECONDS
+        delay, waited = 2.0, False
+        while True:
+            try:
+                with self._slot(job_id):
+                    fn()
+                return
+            except LauncherBusy:
+                if self.clock() >= deadline:
+                    raise JobFailed(f"lanceur FFmpeg plein depuis {BUSY_WAIT_SECONDS // 60} min : réessayez plus tard") from None
+                if not waited:
+                    self._step(job_id, "en attente d'une place FFmpeg (lanceur plein)")
+                    waited = True
+                    log.info("lanceur FFmpeg plein : travail média en attente d'une place", extra={"event": "workflow_media_launcher_busy", "job_id": str(job_id)})
+                time.sleep(delay)
+                self._step(job_id)
+                delay = min(delay * 1.5, 15.0)
+
     def _ff(self, job_id, args, duration=None, lo=5, hi=95, gpu=False) -> None:
         clip = getattr(_CURRENT, "clip", None)
         if clip:
@@ -854,8 +880,7 @@ class MediaRunner:
             kw["idle_timeout"] = self.idle_timeout
         if gpu:
             kw["gpu"] = True
-        with self._slot(job_id):
-            self.ffmpeg(args, self.timeout, **kw)
+        self._launch(job_id, lambda: self.ffmpeg(args, self.timeout, **kw))
 
     def _finish(self, job_id, status: str, result: dict | None = None, error: str | None = None) -> None:
         from mam.models import WorkflowMediaJob, WorkflowStep
@@ -1166,16 +1191,42 @@ class MediaRunner:
                                   "-f", "wav", seg], None, 8, 10)
                 os.remove(src)
                 src = seg
-            with open(os.path.join(work, "params.json"), "w", encoding="utf-8") as f:
-                json.dump({"input": src, "model": p.get("model", "base"), "language": p.get("language", "auto"),
-                           "vad": p.get("vad", True), "threads": 2}, f)
+            gpu = bool(self.whisper_gpu and self.whisper_gpu.status().available)
             with open(os.path.join(work, "wrapper.py"), "w", encoding="utf-8") as f:
                 f.write(whisper_job.WRAPPER)
             os.chmod(work, 0o777)
-            self._step(job_id, f"transcription Whisper ({p.get('model', 'base')})", 10)
+            timeout = int(p.get("timeout") or 4 * 3600)
+
+            def run(on_gpu: bool) -> None:
+                with open(os.path.join(work, "params.json"), "w", encoding="utf-8") as f:
+                    json.dump({"input": src, "model": p.get("model", "base"), "language": p.get("language", "auto"),
+                               "vad": p.get("vad", True), "threads": 2, "device": "cuda" if on_gpu else "cpu"}, f)
+                self._step(job_id, f"transcription Whisper ({p.get('model', 'base')})" + (" sur GPU" if on_gpu else ""), 10)
+                if on_gpu:
+                    self._launch(job_id, lambda: self.script_runner(work, timeout, size="large", gpu=True))
+                else:
+                    self._launch(job_id, lambda: self.script_runner(work, timeout, size="large"))
+
             try:
-                with self._slot(job_id):
-                    self.script_runner(work, int(p.get("timeout") or 4 * 3600), size="large")
+                if gpu:
+                    try:
+                        run(True)
+                    except Exception as exc:
+                        from mam.transcoder.ffmpeg import FFmpegTimeout
+                        if isinstance(exc, (FFmpegTimeout, JobFailed)):
+                            raise
+                        # GPU en échec (mémoire vidéo, pilote) : CPU jusqu'à la prochaine vérification, même travail.
+                        self.whisper_gpu.invalidate(str(exc))
+                        log.warning("transcription sur GPU en échec : reprise sur CPU", exc_info=True,
+                                    extra={"event": "workflow_media_whisper_gpu_fallback", "job": str(job_id)})
+                        for name in ("output.log", "result.json"):
+                            try:
+                                os.remove(os.path.join(work, name))
+                            except FileNotFoundError:
+                                pass
+                        run(False)
+                else:
+                    run(False)
             except Exception as exc:
                 from mam.transcoder.ffmpeg import FFmpegTimeout
                 if isinstance(exc, FFmpegTimeout):
@@ -1561,8 +1612,7 @@ class MediaRunner:
                                                          " (conteneur sans réseau)"), 25)
             timed_out = False
             try:
-                with self._slot(job_id):
-                    self.script_runner(work, int(p.get("timeout") or 60), **options)
+                self._launch(job_id, lambda: self.script_runner(work, int(p.get("timeout") or 60), **options))
             except Exception as exc:
                 from mam.transcoder.ffmpeg import FFmpegTimeout
                 if isinstance(exc, FFmpegTimeout):

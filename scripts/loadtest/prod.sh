@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --host) HOST=$2; shift ;; --confirm-production) CONFIRM=$2; shift ;;
     --users) USERS=$2; shift ;; --media) MEDIA=$2; shift ;; --ingests) INGESTS=$2; shift ;;
-    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;;
+    --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;;
     --ramp) RAMP=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --budget-gb) BUDGET_GB=$2; shift ;; --min-free-gb) MIN_FREE_GB=$2; shift ;; --out) OUT=$2; shift ;;
     *) echo "option inconnue : $1" >&2; exit 2 ;;
@@ -136,7 +136,7 @@ LOADTEST_ADMIN_PW="$ADMIN_PW" LOADTEST_OP_PW="$OP_PW" LOADTEST_STOP="$STOP" LOAD
   python3 scripts/loadtest/loadtest.py --base "$BASE" --allow-host "$HOST" --srt-host "$HOST" --preset "$OUT/preset.json" \
   --out "$OUT" --users "$USERS" --media "$MEDIA" --ingests "$INGESTS" --ingest-ports "$PORTS" \
   --ramp "$RAMP" --steady "$STEADY" --down "$DOWN" \
-  ${WFS:+--workflows "$WFS" --wf-whisper "${WF_WHISPER:-on}" --wf-drain "${WF_DRAIN:-900}"} 2>&1 | tee -a "$OUT/run.log"
+  ${WFS:+--workflows "$WFS" --wf-whisper "${WF_WHISPER:-on}" --wf-drain "${WF_DRAIN:-900}" --wf-subclips "${WF_SUB:-0.33}"} 2>&1 | tee -a "$OUT/run.log"
 T_END=$(date +%s)
 
 # --- 5. Latences côté serveur (Prometheus) et journaux ----------------------------------------------------------

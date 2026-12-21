@@ -11,6 +11,8 @@ import sys
 import time
 
 WHISPER_ROOT = "/opt/whisper"
+# Essai CUDA du lanceur (python3 de l'image media) : arguments fixes, jamais fournis par un appelant.
+GPU_CHECK_ARGS = ["-I", "-B", "-c", "from mam.workflows.whisper_job import gpu_check; gpu_check()"]
 MODELS = {"base": "Base (rapide)", "small": "Small (plus précis, plus lent)"}
 LANGUAGES = {"auto": "Détection automatique", "fr": "Français", "en": "Anglais", "es": "Espagnol", "de": "Allemand",
              "it": "Italien", "pt": "Portugais", "nl": "Néerlandais", "ar": "Arabe", "zh": "Chinois", "ja": "Japonais",
@@ -60,16 +62,45 @@ def decode_audio(path: str, ffmpeg: str = "ffmpeg"):
     return np.frombuffer(out.stdout, dtype=np.float32)
 
 
-def main(work: str) -> None:
+def _env() -> None:
     for path in glob.glob(f"{WHISPER_ROOT}/lib/python3*/site-packages"):
         sys.path.insert(0, path)
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HOME="/tmp", XDG_CACHE_HOME="/tmp")
+
+
+def load_model(name: str, device: str, threads: int = 2):
+    """Modèle Whisper intégré à l'image : sur le GPU NVIDIA (CUDA, int8 : Pascal compute 6.1 et plus ; bibliothèques
+    cuBLAS de /opt/whisper, LD_LIBRARY_PATH de l'image) ou sur le CPU (int8)."""
+    from faster_whisper import WhisperModel
+    model_dir = os.path.join(WHISPER_ROOT, "models", name if name in MODELS else "base")
+    if device == "cuda":
+        return WhisperModel(model_dir, device="cuda", compute_type="int8")
+    return WhisperModel(model_dir, device="cpu", compute_type="int8", cpu_threads=threads)
+
+
+def gpu_check() -> None:
+    """Essai CUDA du lanceur (conteneur d'essai muni du GPU) : modèle base chargé sur le GPU et transcription de 2 s
+    de son ; « cuda ok » sur la sortie standard, sinon code non nul et erreur sur la sortie d'erreur."""
+    _env()
+    import ctranslate2
+    import numpy as np
+    if ctranslate2.get_cuda_device_count() < 1:
+        print("aucun GPU CUDA visible dans le conteneur", file=sys.stderr)
+        raise SystemExit(3)
+    model = load_model("base", "cuda")
+    t = np.arange(32000, dtype=np.float32) / 16000
+    segments, _ = model.transcribe((0.1 * np.sin(2 * np.pi * 440 * t)).astype(np.float32), language="en",
+                                   vad_filter=False, beam_size=1)
+    list(segments)
+    print("cuda ok", flush=True)
+
+
+def main(work: str) -> None:
+    _env()
     with open(os.path.join(work, "params.json"), encoding="utf-8") as f:
         p = json.load(f)
-    from faster_whisper import WhisperModel
-    model_dir = os.path.join(WHISPER_ROOT, "models", p.get("model") if p.get("model") in MODELS else "base")
     started = time.monotonic()
-    model = WhisperModel(model_dir, device="cpu", compute_type="int8", cpu_threads=int(p.get("threads") or 2))
+    model = load_model(p.get("model") or "base", "cuda" if p.get("device") == "cuda" else "cpu", int(p.get("threads") or 2))
     audio = decode_audio(p["input"])
     segments, info = model.transcribe(audio, language=None if p.get("language", "auto") == "auto" else p["language"],
                                       vad_filter=bool(p.get("vad", True)), beam_size=5)

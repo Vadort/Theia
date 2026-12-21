@@ -1,7 +1,7 @@
 """État des accélérations GPU et des ressources FFmpeg, publié par le transcoder pour l'interface (Activité,
 Paramètres → Contrôle PAD). Lu dans Redis par l'API, qui ne parle pas au lanceur de conteneurs.
 
-Clé `mam:accel` (hachage) : `nvenc` et `opencl` → {available, reason, checked_at} (dernière vérification réelle,
+Clé `mam:accel` (hachage) : `nvenc`, `opencl` et `cuda` (Whisper) → {available, reason, checked_at} (dernière vérification réelle,
 voir mam.transcoder.nvenc et mam.transcoder.opencl) ; `resources` → {container_cpus, qc_threads, effective_limit,
 host_cpus, runner}. Aucune donnée sensible : raisons lisibles, sans chemin ni secret.
 """
@@ -36,7 +36,7 @@ def read(redis) -> dict:
     """{nvenc, opencl, resources} : chaque entrée absente vaut None (transcoder pas encore démarré)."""
     raw = redis.hgetall(KEY) or {}
     out = {}
-    for name in ("nvenc", "opencl", "resources"):
+    for name in ("nvenc", "opencl", "cuda", "resources"):
         value = raw.get(name) if name in raw else raw.get(name.encode())
         try:
             out[name] = json.loads(value) if value else None

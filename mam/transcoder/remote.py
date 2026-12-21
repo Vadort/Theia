@@ -66,6 +66,11 @@ class LauncherError(Exception):
     """Lanceur injoignable ou réponse inattendue : erreur transitoire (la tâche sera retentée)."""
 
 
+class LauncherBusy(LauncherError):
+    """Lanceur plein (HTTP 429) : toutes ses places sont prises (grand conteneur de transcription compté plusieurs fois,
+    proxys d'ingest en direct…). Attendre une place et réessayer, ce n'est pas un échec du traitement."""
+
+
 class LauncherRunner:
     def __init__(self, url: str, token: str, work_root: str = "/work", http: urllib3.PoolManager | None = None):
         self.token = token
@@ -101,6 +106,15 @@ class LauncherRunner:
         r = self.http.request("GET", f"{self.url}/opencl", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=180))
         if r.status != 200:
             raise LauncherError(f"lanceur : statut OpenCL indisponible (HTTP {r.status})")
+        data = json.loads(r.data)
+        return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time())
+
+    def cuda_status(self) -> "NvencStatus":
+        """Transcription Whisper sur GPU (CUDA) réellement utilisable dans un conteneur de job (essai du lanceur)."""
+        from mam.transcoder.nvenc import NvencStatus
+        r = self.http.request("GET", f"{self.url}/cuda", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=240))
+        if r.status != 200:
+            raise LauncherError(f"lanceur : statut CUDA indisponible (HTTP {r.status})")
         data = json.loads(r.data)
         return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time())
 
@@ -150,6 +164,8 @@ class LauncherRunner:
             raise LauncherError(f"lanceur injoignable : {exc}") from exc
         done = None
         try:
+            if resp.status == 429:
+                raise LauncherBusy(f"lanceur : {resp.data[:200].decode(errors='replace')}")
             if resp.status != 200:
                 raise LauncherError(f"lanceur : HTTP {resp.status} {resp.data[:200].decode(errors='replace')}")
             for raw in resp:
@@ -191,7 +207,7 @@ class LauncherRunner:
             self._post(job_id, payload, timeout, idle_timeout, on_progress, duration)
 
     def run_script(self, work: str, timeout: int, size: str = "normal", network: str = "none",
-                   proxy_auth: str | None = None) -> None:
+                   proxy_auth: str | None = None, gpu: bool = False) -> None:
         """Brique « Script » : `python3 -I -B <dossier du job>/wrapper.py` dans un conteneur jetable du lanceur (sans
         réseau, lecture seule, sans privilège, limites CPU, mémoire, processus). `work` : dossier du job ouvert par
         workspace() (le même vu du conteneur)."""
@@ -202,6 +218,8 @@ class LauncherRunner:
                    "tool": "python3", "size": size, "network": network}
         if proxy_auth:
             payload["proxy_auth"] = proxy_auth
+        if gpu:                                    # transcription Whisper sur GPU (CUDA), grand conteneur
+            payload["gpu"], payload["gpu_api"] = True, "cuda"
         self._post(job_id, payload, timeout, None, None, None)
 
     def _post(self, job_id: str, payload: dict, timeout: int, idle_timeout, on_progress, duration) -> None:
@@ -214,7 +232,7 @@ class LauncherRunner:
         done = None
         try:
             if resp.status == 429:
-                raise LauncherError("lanceur : capacité atteinte (12 conteneurs au plus), nouvel essai")
+                raise LauncherBusy("lanceur : capacité atteinte, nouvel essai")
             if resp.status != 200:
                 raise FFmpegError(f"lanceur : HTTP {resp.status} {resp.data[:300].decode(errors='replace')}")
             for raw in resp:

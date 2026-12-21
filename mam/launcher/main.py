@@ -32,6 +32,10 @@ API (jeton `LAUNCHER_TOKEN` exigé, sauf /health) :
 - `GET /opencl` : analyse EBU R 103 sur GPU (OpenCL, contrôle PAD « Send to ») réellement utilisable : conteneur
   d'essai muni du GPU qui exécute le noyau mam/pad_r103.cl sur une image connue et vérifie le résultat (cache
   FFMPEG_OPENCL_CHECK_SECONDS). Un job `{"gpu": true, "gpu_api": "opencl"}` n'est lancé que si cet essai a réussi.
+- `GET /cuda` : transcription Whisper sur GPU (CUDA) réellement utilisable : conteneur d'essai muni du GPU qui charge
+  le modèle base sur le GPU et transcrit 2 s de son (cache FFMPEG_WHISPER_GPU_CHECK_SECONDS). Seule une transcription
+  (`python3`, grand conteneur) peut demander `{"gpu": true, "gpu_api": "cuda"}` ; elle prend alors la mémoire
+  FFMPEG_CONTAINER_MEMORY_GPU et le CPU d'un conteneur normal (moins de places qu'une transcription sur CPU).
 """
 import hmac
 import json
@@ -62,6 +66,18 @@ TOOLS = ("ffmpeg", "raw2bmx", "mxf2raw", "python3")   # python3 : brique de work
 SEND_DIR_RE = __import__("re").compile(r"\.theia-send-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SEGMENT_RE = __import__("re").compile(r"[A-Za-z0-9 _.@()+-]{1,200}")
 REAP_EVERY_SECONDS = 30
+GPU_NAMES = {"nvenc": "NVENC", "opencl": "OpenCL", "cuda": "Whisper CUDA"}
+
+
+def cuda_failure(stderr: str) -> str:
+    """Dernière ligne utile de l'essai CUDA (exception Python), sans chemin de l'image."""
+    lines = [line.strip() for line in (stderr or "").splitlines() if line.strip()]
+    text = lines[-1] if lines else "aucun message"
+    if "libcublas" in text or "libcudart" in text:
+        return f"bibliothèques CUDA absentes de l'image ({text[:160]})"
+    if "compute capability" in text.lower() or "no kernel image" in text.lower():
+        return f"GPU trop ancien pour CTranslate2 ({text[:160]})"
+    return text[:240]
 
 
 def _env(name: str, default: str = "") -> str:
@@ -95,6 +111,10 @@ class Settings:
         self.nvenc_check_seconds = int(_env("FFMPEG_NVENC_CHECK_SECONDS", "300"))
         self.opencl_mode = _env("FFMPEG_OPENCL", "auto").strip().lower()        # auto | off
         self.opencl_check_seconds = int(_env("FFMPEG_OPENCL_CHECK_SECONDS", "300"))
+        # Transcription Whisper sur GPU (CUDA) : auto (si l'essai réel réussit) ou off ; mémoire de son conteneur.
+        self.cuda_mode = _env("FFMPEG_WHISPER_GPU", "auto").strip().lower()      # auto | off
+        self.cuda_check_seconds = int(_env("FFMPEG_WHISPER_GPU_CHECK_SECONDS", "300"))
+        self.memory_gpu = parse_memory(_env("FFMPEG_CONTAINER_MEMORY_GPU", "1536m"))
         # Dossier hôte des stockages SMB/NFS (montages du service storage-mounter). Vide : lu sur le montage /storages
         # du lanceur lui-même (Compose et Swarm), jamais fourni par l'appelant.
         self.storage_host_root = _env("FFMPEG_STORAGE_HOST_ROOT").rstrip("/")
@@ -185,8 +205,8 @@ class JobIn(BaseModel):
     idle_timeout_s: int | None = Field(None, ge=1, le=86_400, description="arrêt si FFmpeg ne progresse plus pendant ce délai")
     # Proxy en direct : dossier d'un enregistrement (identifiant), monté en lecture seule sur /input.
     input_dir: uuid.UUID | None = None
-    gpu: bool = Field(False, description="conteneur muni du GPU NVIDIA (encodage NVENC, ou analyse OpenCL)")
-    gpu_api: Literal["nvenc", "opencl"] = Field("nvenc", description="usage du GPU, vérifié par un essai avant le job")
+    gpu: bool = Field(False, description="conteneur muni du GPU NVIDIA (encodage NVENC, analyse OpenCL, Whisper CUDA)")
+    gpu_api: Literal["nvenc", "opencl", "cuda"] = Field("nvenc", description="usage du GPU, vérifié par un essai avant le job")
     tool: str = Field("ffmpeg", description="ffmpeg | raw2bmx | mxf2raw | python3 (script de workflow)")
     # Envoi PAD : dossier temporaire de l'envoi sur le stockage de playout, monté en écriture sur /output.
     output_dir: "OutputDir | None" = None
@@ -226,8 +246,10 @@ class Launcher:
             raise HTTPException(422, "outil inconnu")
         if job.tool == "python3":
             # Script de workflow : uniquement l'enveloppe écrite par Theia dans le dossier du job, ni entrée, ni sortie,
-            # ni GPU ; mêmes restrictions que les jobs FFmpeg (aucun réseau, lecture seule, sans privilège).
-            if job.args != ["-I", "-B", f"{self.s.work_root}/{job.job_id}/wrapper.py"] or job.input_dir or job.output_dir or job.gpu:
+            # ni GPU (sauf la transcription : grand conteneur, CUDA, sans réseau) ; mêmes restrictions que les jobs
+            # FFmpeg (aucun réseau, lecture seule, sans privilège).
+            gpu_ok = not job.gpu or (job.size == "large" and job.gpu_api == "cuda" and job.network == "none")
+            if job.args != ["-I", "-B", f"{self.s.work_root}/{job.job_id}/wrapper.py"] or job.input_dir or job.output_dir or not gpu_ok:
                 raise HTTPException(422, "script : arguments refusés")
             if job.network == "egress":
                 if not self.s.egress_network:
@@ -284,6 +306,8 @@ class Launcher:
         """Places occupées dans la limite : 1, ou plus pour un grand conteneur (mémoire, CPU)."""
         if job.size != "large":
             return 1
+        if job.gpu:                                  # transcription sur GPU : CPU d'un conteneur normal
+            return max(1, math.ceil(self.s.memory_gpu / self.s.memory))
         return max(1, math.ceil(self.s.memory_large / self.s.memory), math.ceil(self.s.cpus_large / self.s.cpus))
 
     def _spec(self, job: JobIn, command: list[str]) -> dict:
@@ -297,6 +321,8 @@ class Launcher:
                            "ReadOnly": False, "BindOptions": {"Propagation": "rslave"}})
         large = job.size == "large"
         memory, cpus = (self.s.memory_large, self.s.cpus_large) if large else (self.s.memory, self.s.cpus)
+        if large and job.gpu:
+            memory, cpus = self.s.memory_gpu, self.s.cpus
         spec_env = None
         network = "none"
         if job.network == "egress":
@@ -330,6 +356,9 @@ class Launcher:
     def opencl_status(self, refresh: bool = False) -> dict:
         return self.gpu_status("opencl", refresh)
 
+    def cuda_status(self, refresh: bool = False) -> dict:
+        return self.gpu_status("cuda", refresh)
+
     def gpu_status(self, api: str, refresh: bool = False) -> dict:
         """NVENC ou OpenCL utilisable dans un conteneur de job ? Vérifié par un conteneur d'essai muni du GPU (même
         image, mêmes restrictions, aucun montage) : encodage de quelques images (NVENC), ou analyse R 103 d'une image
@@ -337,11 +366,14 @@ class Launcher:
         atteinte. Résultat mis en cache."""
         from mam import pad
         from mam.transcoder import nvenc, opencl
-        name = "NVENC" if api == "nvenc" else "OpenCL"
-        mode, ttl = ((self.s.nvenc_mode, self.s.nvenc_check_seconds) if api == "nvenc"
-                     else (self.s.opencl_mode, self.s.opencl_check_seconds))
+        from mam.workflows import whisper_job
+        name = GPU_NAMES[api]
+        mode, ttl = {"nvenc": (self.s.nvenc_mode, self.s.nvenc_check_seconds),
+                     "opencl": (self.s.opencl_mode, self.s.opencl_check_seconds),
+                     "cuda": (self.s.cuda_mode, self.s.cuda_check_seconds)}[api]
         if mode == "off":
-            return {"available": False, "reason": f"{name} désactivé (FFMPEG_{name.upper()}=off)"}
+            var = "FFMPEG_WHISPER_GPU" if api == "cuda" else f"FFMPEG_{name.upper()}"
+            return {"available": False, "reason": f"{name} désactivé ({var}=off)"}
         now = time.time()
         cached = self._gpu.get(api)
         if cached and not refresh and now - cached["checked_at"] < ttl:
@@ -353,8 +385,13 @@ class Launcher:
             if len(running) >= self.limit:
                 return {k: cached[k] for k in ("available", "reason")} if cached else \
                     {"available": False, "reason": f"{name} non vérifié : tous les conteneurs FFmpeg sont occupés"}
-            job = JobIn(job_id=uuid.uuid4(), args=args, timeout_s=120)
-            spec = self._with_gpu(self._spec(job, ["-nostdin", "-hide_banner", "-v", "error", "-y", *args]))
+            if api == "cuda":                        # python3 de l'image, mémoire d'une transcription sur GPU
+                job = JobIn(job_id=uuid.uuid4(), args=whisper_job.GPU_CHECK_ARGS, timeout_s=180, tool="python3",
+                            size="large", gpu=True, gpu_api="cuda")
+                spec = self._with_gpu(self._spec(job, list(whisper_job.GPU_CHECK_ARGS)))
+            else:
+                job = JobIn(job_id=uuid.uuid4(), args=args, timeout_s=120)
+                spec = self._with_gpu(self._spec(job, ["-nostdin", "-hide_banner", "-v", "error", "-y", *args]))
             spec["host_config"]["mounts"] = []                       # aucun montage pour l'essai
             cname = f"mam-ffmpeg-{api}-test-{uuid.uuid4().hex[:6]}"
             try:
@@ -371,15 +408,22 @@ class Launcher:
                 return {"available": False, "reason": reason}
         try:
             code = self.backend.wait(cid)
-            if code != 0:
+            if code != 0 and api == "cuda":
+                result = {"available": False, "reason": "GPU NVIDIA attribué mais Whisper (CUDA) indisponible dans le "
+                                                         "conteneur : " + cuda_failure(self.backend.stderr_tail(cid))}
+            elif api == "cuda" and "cuda ok" not in self.backend.stdout_tail(cid):
+                result = {"available": False, "reason": "GPU NVIDIA attribué mais essai Whisper (CUDA) sans résultat"}
+            elif code != 0:
                 explain = nvenc.explain_failure if api == "nvenc" else opencl.explain_failure
                 result = {"available": False, "reason": f"GPU NVIDIA attribué mais {name} indisponible dans le conteneur : "
                                                          + explain(self.backend.stderr_tail(cid))}
             elif api == "opencl" and (problem := opencl.check_result(self.backend.stdout_tail(cid))):
                 result = {"available": False, "reason": f"GPU NVIDIA attribué mais {problem}"}
             else:
-                result = {"available": True, "reason": "encodage d'essai NVENC réussi dans un conteneur de job" if api == "nvenc"
-                          else "analyse d'essai OpenCL réussie dans un conteneur de job (résultat vérifié)"}
+                result = {"available": True, "reason": {
+                    "nvenc": "encodage d'essai NVENC réussi dans un conteneur de job",
+                    "opencl": "analyse d'essai OpenCL réussie dans un conteneur de job (résultat vérifié)",
+                    "cuda": "transcription d'essai Whisper sur GPU (CUDA) réussie dans un conteneur de job"}[api]}
         except Exception as exc:                                 # conteneur disparu, Docker injoignable : non conclu
             log.warning(f"vérification de {name} interrompue : nouvel essai à la prochaine demande", exc_info=True,
                         extra={"event": "gpu_check_interrupted", "api": api})
@@ -400,8 +444,7 @@ class Launcher:
     def start(self, job: JobIn) -> str:
         command = self.validate(job)
         if job.gpu and not self.gpu_status(job.gpu_api)["available"]:
-            raise HTTPException(status.HTTP_409_CONFLICT,
-                                f"{'NVENC' if job.gpu_api == 'nvenc' else 'OpenCL'} indisponible : job à lancer sans GPU")
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{GPU_NAMES[job.gpu_api]} indisponible : job à lancer sans GPU")
         with self.lock:
             running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
             extra = sum(w - 1 for jid, w in self.weights.items() if jid in self.active)
@@ -560,6 +603,11 @@ def nvenc(launcher: Annotated[Launcher, Depends(get_launcher)], refresh: bool = 
 @app.get("/opencl", dependencies=[Depends(authorized)])
 def opencl(launcher: Annotated[Launcher, Depends(get_launcher)], refresh: bool = False) -> dict:
     return launcher.opencl_status(refresh)
+
+
+@app.get("/cuda", dependencies=[Depends(authorized)])
+def cuda(launcher: Annotated[Launcher, Depends(get_launcher)], refresh: bool = False) -> dict:
+    return launcher.cuda_status(refresh)
 
 
 @app.post("/jobs", dependencies=[Depends(authorized)])

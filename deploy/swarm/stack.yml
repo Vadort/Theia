@@ -300,6 +300,8 @@ services:
       FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
       FFMPEG_OPENCL: ${FFMPEG_OPENCL:-auto}                           # analyse EBU R 103 sur GPU si l'essai réussit, sinon CPU
       FFMPEG_OPENCL_CHECK_SECONDS: ${FFMPEG_OPENCL_CHECK_SECONDS:-300}
+      FFMPEG_WHISPER_GPU: ${FFMPEG_WHISPER_GPU:-auto}                 # transcription Whisper sur GPU (CUDA) si l'essai réussit, sinon CPU
+      FFMPEG_WHISPER_GPU_CHECK_SECONDS: ${FFMPEG_WHISPER_GPU_CHECK_SECONDS:-300}
     secrets: *app-secrets
     command: python -m mam.transcoder.worker
     volumes:
@@ -352,6 +354,7 @@ services:
       # Grand conteneur (transcription Whisper) : compte pour plusieurs places.
       FFMPEG_CONTAINER_CPUS_LARGE: ${FFMPEG_CONTAINER_CPUS_LARGE:-2}
       FFMPEG_CONTAINER_MEMORY_LARGE: ${FFMPEG_CONTAINER_MEMORY_LARGE:-3g}
+      FFMPEG_CONTAINER_MEMORY_GPU: ${FFMPEG_CONTAINER_MEMORY_GPU:-1536m}       # transcription sur GPU : mémoire, CPU d'un conteneur normal
       # Scripts avec accès réseau : réseau interne, sortie par le proxy des scripts seulement.
       SCRIPT_EGRESS_NETWORK: mam-script-egress
       SCRIPT_PROXY_URL: http://script-proxy:3128
@@ -363,6 +366,8 @@ services:
       FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
       FFMPEG_OPENCL: ${FFMPEG_OPENCL:-auto}                           # analyse EBU R 103 sur GPU si l'essai réussit, sinon CPU
       FFMPEG_OPENCL_CHECK_SECONDS: ${FFMPEG_OPENCL_CHECK_SECONDS:-300}
+      FFMPEG_WHISPER_GPU: ${FFMPEG_WHISPER_GPU:-auto}                 # transcription Whisper sur GPU (CUDA) si l'essai réussit, sinon CPU
+      FFMPEG_WHISPER_GPU_CHECK_SECONDS: ${FFMPEG_WHISPER_GPU_CHECK_SECONDS:-300}
       INGEST_MAX_DURATION_SECONDS: ${INGEST_MAX_DURATION_SECONDS:-43200}
       MAM_ENV: ${MAM_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

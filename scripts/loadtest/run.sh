@@ -33,7 +33,7 @@ while [ $# -gt 0 ]; do
     # options du scénario transmises telles quelles à loadtest.py (profil stress / spike / soak, seuils, réflexion)
     --profile|--think|--start-users|--step-users|--step-seconds|--max-users|--spike-base|--spike-peak|--spike-seconds|\
     --spike-uploads|--soak-seconds|--abort-error-pct|--abort-p95-ms|--health-fails|--workers|--folders|\
-    --workflows|--wf-whisper|--wf-drain) EXTRA+=("$1" "$2"); shift ;;
+    --workflows|--wf-whisper|--wf-drain|--wf-subclips) EXTRA+=("$1" "$2"); shift ;;
     *) echo "option inconnue : $1" >&2; exit 2 ;;
   esac
   shift

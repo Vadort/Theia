@@ -55,6 +55,7 @@ P.add_argument("--workers", type=int, default=0, help="utilisateurs supplémenta
 P.add_argument("--media", type=int, default=20)
 P.add_argument("--workflows", type=int, default=0, help="jobs de workflow simultanés (0 : scénario workflows désactivé)")
 P.add_argument("--wf-whisper", choices=["on", "off"], default="on", help="brique Transcription (Whisper) dans le scénario")
+P.add_argument("--wf-subclips", type=float, default=0.33, help="part des jobs de workflow lancés sur un subclip (0 à 1)")
 P.add_argument("--wf-drain", type=int, default=900, help="secondes laissées aux jobs de workflow en cours après la charge")
 P.add_argument("--ingests", type=int, default=2)
 P.add_argument("--ramp", type=int, default=120)
@@ -320,6 +321,15 @@ def create_test_workflows() -> dict:
          _n("ts", "log", 2000, 300, message="transcription écartée (--wf-whisper off)")),
         _n("sl", "media.slate", 1600, 500, mode="alone", lines="{asset.title}\nClient : {var.client}\nDate : {date}",
            size="720", fps="25", bars=3, tone=True, slate=3, black=1, output="h264_web"),
+        # Briques de livraison (après la transcription) : sous-titres, empreinte, conformité, sonie, condition, marqueurs, rapport
+        (_n("st", "media.subtitles", 2200, 300, mode="convert", sub_source="last", format="vtt") if whisper else
+         _n("st", "log", 2200, 300, message="sous-titres écartés (--wf-whisper off)")),
+        _n("ck", "media.checksum", 2200, 450, alias="empreinte", source="original", algo="xxh64", mode="compute"),
+        _n("cf", "media.conform", 2400, 450, alias="conformite", source="original", profile="web_h264"),
+        _n("lo", "media.loudness", 2600, 450, alias="sonie", source="original", preset="ebu_r128", container="same"),
+        _n("cd", "flow.condition", 2600, 600, conditions="{var.conformite.passed} = oui\n{var.empreinte.hash} est renseigné", mode="any"),
+        _n("mk", "markers.add", 2800, 600, alias="marqueurs", defects=True, pse=True, scenes=True, scene_source="proxy", target="player"),
+        _n("rp", "report.create", 3000, 600, format="pdf", attach=True),
         _n("j", "flow.join", 2800, 300),
         _n("cl", "flow.call", 3000, 300, alias="enfant", workflow_id=heavy, inputs="client = {var.client}", wait=True),
         _n("fe", "flow.foreach", 3200, 300, alias="boucle", source="list", items="un\ndeux\ntrois", workflow_id=light,
@@ -331,9 +341,11 @@ def create_test_workflows() -> dict:
              _e("mr", "sc", "yes"), _e("mr", "sc", "no"), _e("sc", "sp"), _e("sp", "tr", "b1"), _e("sp", "de", "b2"),
              _e("sp", "sl", "b3"), _e("tr", "rw"), _e("rw", "tc"), _e("tc", "cv"), _e("cv", "ov"), _e("ov", "qc"),
              _e("qc", "j", "pass"), _e("qc", "j", "fail"), _e("de", "ps", "clean"), _e("de", "ps", "defects"),
-             _e("ps", "ts", "ok"), _e("ps", "ts", "check"), _e("ts", "j"), _e("sl", "j"), _e("j", "cl"), _e("cl", "fe"),
+             _e("ps", "ts", "ok"), _e("ps", "ts", "check"), _e("ts", "st"), _e("st", "ck"), _e("ck", "cf"),
+             _e("cf", "lo", "pass"), _e("cf", "lo", "fail"), _e("lo", "cd", "ok"), _e("lo", "cd", "fail"), _e("cd", "mk", "yes"),
+             _e("cd", "mk", "no"), _e("mk", "rp"), _e("rp", "j"), _e("sl", "j"), _e("j", "cl"), _e("cl", "fe"),
              _e("fe", "lg"), _e("fe", "lg", "failed"), _e("lg", "w"), _e("w", "e")]
-    main = post("LOADTEST workflow complet", "Test de charge : presque toutes les briques", nodes, edges)
+    main = post("LOADTEST workflow complet", "Test de charge : presque toutes les briques (livraison comprise)", nodes, edges)
     log(f"workflows de test créés : principal ({len(nodes)} briques), enfant asset (9), enfant léger (4)"
         f"{'' if whisper else ' — transcription écartée'}")
     return {"main": main, "heavy": heavy, "light": light}
@@ -876,6 +888,21 @@ def workflow_load():
     c.login("loadtest-admin", ADMIN_PW)
     inflight = {}                                            # run_id → ligne
     rnd = random.Random(7)
+    durations: dict = {}                                     # asset → durée (s), pour les subclips
+
+    def subclip_for(aid):
+        """Subclip de 5 à 20 s créé sur le média (workflow sur un segment) ; None si impossible (durée inconnue, refus)."""
+        if aid not in durations:
+            st, a = c.json("GET", f"/assets/{aid}")
+            durations[aid] = float(a.get("duration_seconds") or 0) if st == 200 else 0
+        d = durations[aid]
+        if d < 6:
+            return None
+        length = min(d - 0.5, rnd.uniform(5, 20))
+        tc_in = round(rnd.uniform(0, max(0.0, d - length - 0.1)), 3)
+        st, clip = c.json("POST", f"/assets/{aid}/subclips", {"title": f"LOADTEST wf {secrets.token_hex(2)}",
+                                                              "tc_in": tc_in, "tc_out": round(tc_in + length, 3)})
+        return clip if st == 201 else None
 
     def ready_assets():
         with media_lock:
@@ -903,12 +930,19 @@ def workflow_load():
         assets = ready_assets()
         while assets and len(inflight) < A.workflows:
             aid = rnd.choice(assets)
+            clip = None
+            if A.wf_subclips > 0 and rnd.random() < A.wf_subclips:
+                try:
+                    clip = subclip_for(aid)
+                except OSError:
+                    clip = None
             t = time.monotonic()
             try:
-                st, r = c.json("POST", f"/workflows/{WF['main']}/runs", {"asset_id": aid})
+                st, r = c.json("POST", f"/workflows/{WF['main']}/runs", {"subclip_id": clip["id"]} if clip else {"asset_id": aid})
             except OSError as exc:
                 st, r = 0, {"detail": str(exc)}
-            row = {"run_id": r.get("id") if st == 201 else None, "asset_id": aid, "started": round(t - T0, 1),
+            row = {"run_id": r.get("id") if st == 201 else None, "asset_id": aid, "subclip": bool(clip),
+                   "clip_seconds": round(clip["tc_out"] - clip["tc_in"], 1) if clip else None, "started": round(t - T0, 1),
                    "phase": phase(t - T0), "start_ms": round((time.monotonic() - t) * 1000, 1), "status": "launched" if st == 201 else f"http {st}"}
             with workflow_lock:
                 workflow_rows.append(row)

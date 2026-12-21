@@ -49,14 +49,16 @@ services:
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
       interval: 15s
-      timeout: 5s
+      timeout: 10s
       retries: 5
     deploy:
       placement: {constraints: [node.role == manager]}   # lecture de l'état Swarm (socket d'un manager)
       restart_policy: {condition: any, delay: 5s}
       update_config: {parallelism: 1, order: stop-first, failure_action: rollback}
       resources:
-        limits: {cpus: "0.5", memory: 128M}
+        # 0,5 CPU : plafond atteint à 64 req/s HTTPS (test de charge du 21/12/2026) ; le ping de santé, ralenti,
+        # échouait 5 fois et Swarm tuait Traefik (« unhealthy container », code 137) : site injoignable.
+        limits: {cpus: "2", memory: 256M}
       labels:
         traefik.enable: "true"
         traefik.http.middlewares.dashboard-auth.basicauth.usersfile: /run/secrets/traefik_users
