@@ -199,7 +199,7 @@ services:
     # En-têtes X-Forwarded-* crus seulement s'ils viennent de FORWARDED_ALLOW_IPS (défaut : personne ; production : le
     # sous-réseau de Traefik, stack.prod.yml). Jamais « * » : tout client choisirait son IP (limite de connexion par
     # IP contournée, IP du journal d'audit falsifiée).
-    command: sh -c "alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --workers $${API_WORKERS:-2} --proxy-headers --forwarded-allow-ips=$${FORWARDED_ALLOW_IPS:-127.0.0.1}"
+    command: sh -c "python -m mam.waitdb && alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --workers $${API_WORKERS:-2} --proxy-headers --forwarded-allow-ips=$${FORWARDED_ALLOW_IPS:-127.0.0.1}"
     # Métriques multi-processus en mémoire : volume tmpfs (Swarm ignore l'option `tmpfs:` de Compose, et `docker stack`
     # ignore aussi tmpfs.mode). Sans effet ici : chaque redémarrage d'une tâche Swarm crée un conteneur neuf, dont le
     # tmpfs est en 1777 (le remontage en 755 root ne touche que le redémarrage d'un même conteneur, cas Compose).

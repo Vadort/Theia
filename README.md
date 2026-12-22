@@ -133,6 +133,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | [Développement](docs/development.md) | arborescence, tests, vérification de bout en bout, décisions techniques |
 | [Mesures de performance](scripts/bench/RESULTS.md) | banc de charge jetable, résultats avant/après, reproduction |
 | [Test de charge avec écritures](scripts/loadtest/RESULTS-ecritures.md) | 70 utilisateurs dont 20 qui écrivent, 40 min sur le cluster de production |
+| [Test de charge de 2 h avec workflows](scripts/loadtest/RESULTS-workflows-2h.md) | 100 utilisateurs, 25 jobs de workflow simultanés, 80 médias, 2 ingests : avant / après correctifs |
 
 ## Stack technique
 
