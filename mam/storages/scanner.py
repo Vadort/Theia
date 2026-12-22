@@ -74,7 +74,7 @@ def readable(path: str) -> str | None:
 
 
 def theia_dirs(db, storage_id) -> set[str]:
-    """Dossiers (chemins relatifs) réservés par Theia sur ce stockage (ingests, watch folders des workflows) : exclus
+    """Dossiers (chemins relatifs) réservés par Theia sur ce stockage (ingests, watch folders des workflows, sauvegardes de la base) : exclus
     du scan."""
     dirs = set(db.scalars(select(IngestSource.storage_subdir).where(IngestSource.storage_id == storage_id)))
     dirs |= set(db.scalars(select(IngestRecording.storage_subdir).where(IngestRecording.storage_id == storage_id)))
@@ -82,6 +82,8 @@ def theia_dirs(db, storage_id) -> set[str]:
     # indexés par le stockage (sinon chaque fichier serait pris deux fois).
     from mam.workflows.triggers import watch_dirs
     dirs |= watch_dirs(db, storage_id)
+    from mam.dbbackup import backup_dirs
+    dirs |= backup_dirs(db, storage_id)
     return {d.strip("/") for d in dirs if d and d.strip("/")}
 
 

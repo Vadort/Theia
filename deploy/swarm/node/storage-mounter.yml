@@ -30,6 +30,7 @@ services:
       STORAGE_MOUNT_ROOT: /storages
       REDIS_URL: redis://redis:6379/0                    # battement de cœur (sinon « service de montage injoignable »)
       DATABASE_URL_FILE: /run/secrets/database_url
+      DB_REPLICA_HOST: ${DB_REPLICA_HOST:-}              # réplique de PostgreSQL : posé par scripts/swarm.sh
       MOUNTER_TOKEN_FILE: /run/secrets/mounter_token
       MOUNTER_PEER_TOKEN_FILE: /run/secrets/mounter_peer_token
       MOUNTER_PRIMARY: ${MOUNTER_PRIMARY:-1}             # 1 : nœud de l'API ; 0 : worker

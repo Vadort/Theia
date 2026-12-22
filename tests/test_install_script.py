@@ -77,7 +77,7 @@ def repo(tmp_path):
     for f in FILES:
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / f, root / f)
-    for d in ("deploy/logs", "deploy/monitoring", "deploy/swarm"):
+    for d in ("deploy/logs", "deploy/monitoring", "deploy/postgres", "deploy/swarm"):
         # Réglages propres au poste (non versionnés : workers réels, hôtes) jamais copiés : aucun accès SSH réel.
         shutil.copytree(REPO / d, root / d, ignore=shutil.ignore_patterns(
             "__pycache__", "*.override.env", "production.env", "mam.env"))

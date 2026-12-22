@@ -22,7 +22,7 @@ Sommaire : [Briques](#briques) · [Réglages et syntaxe des briques](#réglages-
 | **Recherche enregistrée** | déclencheur | recherche enregistrée (la sienne ou une partagée), mot-clé anti-boucle | démarre pour chaque média **prêt** qui correspond à la recherche (évaluée toutes les `WORKFLOW_SEARCH_SECONDS`, 30 s par défaut). Le mot-clé est posé sur le média au lancement : il ne correspond plus et ne repart pas en boucle. Voir [Déclencher par une recherche](#déclencher-par-une-recherche-enregistrée) |
 | **Planifié** | déclencheur | toutes les N minutes, heures ou jours (10 minutes au plus souvent, 30 jours au plus) ; exécuter **sans média** ou sur **chaque média prêt d'un dossier** (sous-dossiers, type de média) | à intervalle régulier, échéances calées sur l'horloge UTC (toutes les heures : 10 h 00, 11 h 00… ; chaque jour : minuit UTC). La première échéance suit l'enregistrement du workflow (pas de rattrapage à l'activation) ; une seule exécution par échéance, même avec plusieurs réplicas (clé `schedule:<échéance>`). Sans média : les briques qui agissent sur un média sont refusées à l'enregistrement. Dossier : 500 médias au plus par échéance, les plus anciens d'abord, lisibles par le propriétaire du workflow. Évalué par le service workflow toutes les `WORKFLOW_SEARCH_SECONDS` (30 s) |
 | **Webhook** | déclencheur | secret de signature (facultatif), appels au plus par minute (60 par défaut), nouvelle adresse | démarre quand un système extérieur appelle l'**adresse secrète** du workflow (`POST`, sans session). Voir [Déclencher par un webhook](#déclencher-par-un-webhook) |
-| **Watch folder** | déclencheur | stockage SMB ou NFS surveillé, sous-dossier, sous-dossiers inclus, extensions, stabilité (30 s), fréquence (60 s), destination (Theia ou stockage SMB/NFS en écriture), original laissé en place ou supprimé | démarre quand un fichier arrive dans le dossier : importé, indexé, puis workflow lancé sur le nouvel asset. Voir [Watch folder](#watch-folder) |
+| **Watch folder** | déclencheur | stockage SMB ou NFS surveillé, sous-dossier, sous-dossiers inclus, extensions, stabilité (30 s), fréquence (60 s), destination (Theia ou stockage SMB/NFS en écriture), original laissé en place ou supprimé, lecture du fichier XML ou JSON du même nom | démarre quand un fichier arrive dans le dossier : importé, indexé, puis workflow lancé sur le nouvel asset. Voir [Watch folder](#watch-folder) |
 | **Lancement manuel** | déclencheur | — | uniquement à la demande : bouton **Lancer** (média choisi par son ID court), ou clic droit sur un média → **Envoyer vers un workflow…**, ou plusieurs médias cochés sur la page Médias → **Envoyer vers un workflow…** dans la barre de sélection (un job par média ; tout workflow, quel que soit son déclencheur) |
 | **Retirer des mots-clés** | action | mots-clés (séparés par des virgules) ; case « mots-clés anti-boucle des workflows Recherche enregistrée » ; champ Oui / non à décocher (facultatif, ex. PAD) | décoche le champ choisi (« non ») et retire ces mots-clés du média (casse et accents indifférents). Avec la case : le média redevient candidat des workflows « Recherche enregistrée » à leur prochain passage s'il correspond encore à la recherche (changer d'abord une métadonnée pour éviter une boucle) |
 | **Écrire des métadonnées** | action | valeurs des champs descriptifs (Paramètres → champs de métadonnées) | remplit les champs choisis ; les autres champs ne changent pas. Valeurs validées comme sur la fiche (liste de choix, date, nombre…) |
@@ -117,6 +117,18 @@ stockage :
   et seulement si le fichier n'a pas changé pendant l'import).
 - Le workflow est lancé sur le nouvel asset (les briques attendent son indexation), avec les variables
   `{var.watch.path}`, `{var.watch.name}`, `{var.watch.size}`, `{var.watch.storage}`.
+- **Fichier XML ou JSON d'accompagnement** : `sujet.xml` ou `sujet.mxf.xml` (de même en `.json`) à côté de `sujet.mxf`
+  remplit les **métadonnées de l'asset dès l'import**, avant la première brique. Il n'est jamais importé comme média.
+  - *Oui, s'il est là* : attendu 60 s au plus (réglable), puis import sans lui. *Oui, attendre qu'il arrive* : pas d'import
+    sans lui. *Non* : les XML et JSON sont des fichiers comme les autres (workflows enregistrés avant ce réglage).
+  - Sans correspondance saisie, sont reprises les balises ou clés qui portent la **clé ou le libellé d'un champ** (accents et
+    majuscules ignorés), le titre (`title`, `titre`), et les fichiers écrits par Theia. Sinon une ligne `champ = chemin` :
+    `programme = Programme/Titre`, `author = //Journaliste`, `title = Sujet/@nom` ; JSON : `programme = prod.nom`.
+  - Dates acceptées : `2026-12-20`, `20261220`, `20/12/2026`. Une valeur refusée par un champ, ou un fichier illisible en mode
+    *s'il est là*, n'empêche pas l'import : la raison est dans `{var.watch.sidecar_note}` et dans les logs.
+  - Original supprimé après l'import : le fichier d'accompagnement l'est aussi, sauf s'il a posé un problème de lecture ou
+    s'il sert à un autre média du même nom.
+  - Variables : `{var.watch.sidecar}`, `{var.watch.sidecar_fields}`, `{var.watch.sidecar_note}`.
 - **Une seule fois** : chaque fichier est suivi (table `workflow_watch_files`). Il n'est repris que s'il change ;
   un import en échec est retenté 3 fois (5 min, 10 min, 15 min).
 - Exécuté par le **service transcoder** (nœud media, qui a les montages SMB/NFS) ; plusieurs réplicas ne traitent

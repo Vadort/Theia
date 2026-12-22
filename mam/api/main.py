@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
+from mam.api.backup_routes import router as backup_router
 from mam.api.auth_routes import router as auth_router, users_router
 from mam.api.admission import AdmissionControl
 from mam.api.asset_routes import router as asset_router
@@ -82,6 +83,7 @@ app.include_router(send_router)
 app.include_router(subclip_router)
 app.include_router(annotation_router)
 app.include_router(settings_router)
+app.include_router(backup_router)
 app.include_router(metadata_field_router)
 app.include_router(group_router)
 app.include_router(ldap_router)

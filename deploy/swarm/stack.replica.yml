@@ -1,0 +1,58 @@
+# Réplique de PostgreSQL sur un worker (nœud étiqueté mam.replica) : ajoutée par scripts/swarm.sh quand le cluster a un
+# worker (POSTGRES_REPLICA=off dans mam.env pour s'en passer). Les deux bases sont lancées par deploy/postgres/ha.sh, qui
+# recopie, surveille et bascule ; l'application garde seule la connexion à la base qui accepte les écritures
+# (DB_REPLICA_HOST, mam.db.failover_args). Fonctionnement, bascule et retour : docs/deployment.md, « Réplique ».
+x-ha-configs: &ha-configs
+  - {source: pg_ha, target: /etc/theia/ha.sh, mode: 0444}
+  - {source: pg_hba, target: /etc/theia/pg_hba.conf, mode: 0444}
+
+services:
+  postgres:
+    entrypoint: ["bash", "/etc/theia/ha.sh"]
+    environment: {HA_ROLE: primary, HA_PEER: postgres-replica, HA_WAL_KEEP: "${POSTGRES_WAL_KEEP:-2GB}"}
+    configs: *ha-configs
+
+  postgres-replica:
+    logging: {driver: json-file, options: {max-size: "50m", max-file: "3"}}
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5   # même image que « postgres »
+    entrypoint: ["bash", "/etc/theia/ha.sh"]
+    # Mêmes réglages que « postgres » (stack.yml) : cette base peut devenir la principale.
+    command: ["postgres", "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}",
+              "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}",
+              "-c", "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-4GB}",
+              "-c", "log_min_duration_statement=${POSTGRES_SLOW_QUERY_MS:-500}"]
+    environment:
+      POSTGRES_USER: mam
+      POSTGRES_DB: mam
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      HA_ROLE: replica
+      HA_PEER: postgres
+      HA_WAL_KEEP: "${POSTGRES_WAL_KEEP:-2GB}"
+    secrets: [postgres_password]
+    configs: *ha-configs
+    volumes: [pgreplica:/var/lib/postgresql]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "[ -e /tmp/ha-busy ] || pg_isready -U mam -d mam"]
+      interval: 5s
+      retries: 12
+      start_period: 60s
+    stop_grace_period: 60s
+    deploy:
+      placement: {constraints: [node.labels.mam.replica == true]}
+      restart_policy: {condition: any, delay: 5s, window: 60s}
+      update_config: {parallelism: 1, order: stop-first, failure_action: rollback, monitor: 60s}
+      resources:
+        limits: {cpus: "${POSTGRES_CPUS:-1}", memory: "${POSTGRES_MEMORY:-512M}"}
+        reservations: {memory: 128M}
+
+volumes:
+  pgreplica:
+
+configs:
+  pg_ha:
+    name: mam_pg_ha_${MAM_PG_CONFIG_VERSION:?MAM_PG_CONFIG_VERSION (scripts/swarm.sh)}
+    file: ../postgres/ha.sh
+  pg_hba:
+    name: mam_pg_hba_${MAM_PG_CONFIG_VERSION:?MAM_PG_CONFIG_VERSION (scripts/swarm.sh)}
+    file: ../postgres/pg_hba.conf

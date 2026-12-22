@@ -102,8 +102,16 @@ RUN python -m venv /opt/whisper \
     && /opt/whisper/bin/pip uninstall -y pip \
     && find /opt/whisper -name '__pycache__' -prune -exec rm -rf {} +
 
+# --- Client PostgreSQL (sauvegardes de la base, mam/dbbackup.py) : pg_dump doit être au moins de la version du serveur ;
+# Debian trixie ne fournit que la 17. Seuls deux outils et libpq sont repris de l'image officielle (même Debian).
+FROM postgres:18-trixie AS pgclient
+RUN mkdir -p /opt/pgclient/bin /opt/pgclient/lib \
+    && cp /usr/lib/postgresql/18/bin/pg_dump /usr/lib/postgresql/18/bin/pg_restore /opt/pgclient/bin/ \
+    && cp -L /usr/lib/x86_64-linux-gnu/libpq.so.5 /opt/pgclient/lib/
+
 FROM runtime AS media
 USER root
+COPY --from=pgclient /opt/pgclient /opt/pgclient
 # Bibliothèque CUDA de Whisper (cuBLAS) : chargée par CTranslate2 seulement ; FFmpeg n'en dépend pas.
 ENV LD_LIBRARY_PATH=/opt/whisper/lib/python3.12/site-packages/nvidia/cublas/lib
 COPY --from=whisper /opt/whisper/lib /opt/whisper/lib
@@ -116,6 +124,7 @@ COPY --from=bmx /opt/bmx-run/lib/ /usr/local/lib/
 # MediaConch (MediaArea, GPL-3.0+ / MPL-2.0) : brique « Conformité de livraison » (politiques sur les champs MediaInfo).
 # Tesseract (Apache-2.0), français et anglais : brique « Texte à l'image (OCR) », sur le CPU (~64 Mo installés).
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburiparser1 mediaconch \
+    libldap2 libgssapi-krb5-2 libxxhash0 liblz4-1 libzstd1 \
     tesseract-ocr tesseract-ocr-fra tesseract-ocr-eng \
     && mkdir -p /etc/OpenCL/vendors && echo "libnvidia-opencl.so.1" > /etc/OpenCL/vendors/nvidia.icd \
     && ldconfig \
@@ -128,6 +137,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg liburipa
     && ffmpeg -hide_banner -filters 2>/dev/null | grep -q program_opencl \
     && ffmpeg -hide_banner -filters 2>/dev/null | grep -q " subtitles " \
     && mediaconch --version >/dev/null \
+    && LD_LIBRARY_PATH=/opt/pgclient/lib /opt/pgclient/bin/pg_dump --version | grep -q " 18\." \
+    && LD_LIBRARY_PATH=/opt/pgclient/lib /opt/pgclient/bin/pg_restore --version >/dev/null \
     && ! (ldd /usr/local/bin/raw2bmx /usr/local/bin/mxf2raw | grep -q "not found") \
     && raw2bmx -v >/dev/null 2>&1 && mxf2raw -v >/dev/null 2>&1
 USER 10001:10001

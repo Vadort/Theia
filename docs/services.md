@@ -388,7 +388,9 @@ partage.
   `scripts/upgrade-datastores.sh` ([déploiement](deployment.md)).
 - Schéma géré par **Alembic** (`migrations/`), appliqué par l'API au démarrage.
 - Table `rights_version` : version du cache des droits, incrémentée à chaque changement de droits.
-- Volume `mam_pgdata`. C'est la donnée la plus critique : sauvegardée par `scripts/backup.sh`.
+- Volume `mam_pgdata`. C'est la donnée la plus critique : recopiée en continu sur un
+  worker (service `postgres-replica`) et sauvegardée depuis Paramètres → Sauvegardes de la base ou par `scripts/backup.sh`
+  ([déploiement, chapitre 9](deployment.md#9-réplique-sauvegarde-et-restauration)).
 - Aucun port publié.
 
 ### redis

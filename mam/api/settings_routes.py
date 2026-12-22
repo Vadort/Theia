@@ -484,6 +484,9 @@ def _targets_usage(db: Session) -> dict[str, list[str]]:
                 usage.setdefault(tid, [])
                 if wf.name not in usage[tid]:
                     usage[tid].append(wf.name)
+    from mam import dbbackup
+    if (cfg := dbbackup.get_config(db))["target_id"]:
+        usage.setdefault(cfg["target_id"], []).append(dbbackup.USAGE_LABEL)
     # Originaux archivés sur la destination : la retirer les rendrait impossibles à restaurer.
     target = Asset.archive["target_id"].as_string()
     for tid, n in db.execute(_select(target, func.count()).where(Asset.archive["kind"].as_string() == "remote").group_by(target)):

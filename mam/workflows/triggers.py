@@ -19,6 +19,8 @@ montage) est surveillé par le service transcoder (nœud media, qui a les montag
   workflow lancé sur lui (variables `{var.watch.path}`, `name`, `size`, `storage`) ;
 - le fichier d'origine reste en place (par défaut) ou est supprimé après l'import (stockage surveillé en écriture) ;
 - un fichier déjà importé n'est jamais relancé, sauf s'il change (taille ou date) ;
+- fichier XML ou JSON du même nom livré à côté (`sidecar`) : ses données remplissent les métadonnées de l'asset à sa
+  création (mam.workflows.watch_sidecar) ; il n'est pas importé comme média ;
 - **aucune interférence avec l'indexation du stockage** : le dossier surveillé est exclu des scans et du watch folder
   du stockage (comme les dossiers des ingests), un fichier n'est donc jamais pris deux fois.
 """
@@ -41,6 +43,7 @@ from sqlalchemy.orm import Session
 from mam.auth import Principal
 from mam.models import Asset, AssetStatus, Folder, Storage, Workflow, WorkflowRun, WorkflowStep, WorkflowWatchFile
 from mam.permissions import Right, effective_rights
+from mam.workflows import watch_sidecar
 from mam.workflows.bricks import TRIGGERS, Brick, BrickError, BrickInvalid, Param, _folder
 
 log = logging.getLogger("mam.workflows.triggers")
@@ -216,6 +219,19 @@ def _validate_watch(db: Session, principal: Principal, params: dict) -> dict:
     elif source == "delete" and sid in sources and sources[sid].read_only:
         errors["source"] = "le stockage surveillé est en lecture seule : le fichier ne peut pas être supprimé"
     out["source"] = source
+    mode = params.get("sidecar") or "none"
+    if mode not in watch_sidecar.MODES:
+        errors["sidecar"] = "choix inconnu"
+        mode = "none"
+    out["sidecar"] = mode
+    if mode != "none":
+        from mam.api.metadata_field_routes import definitions
+        mapping = str(params.get("sidecar_mapping") or "")[:8000].strip()
+        if mapping and (bad := watch_sidecar.check_mapping(mapping, definitions(db))):
+            errors["sidecar_mapping"] = bad
+        out["sidecar_mapping"] = mapping
+        if mode == "auto":
+            out["sidecar_wait"] = _int(params, "sidecar_wait", 60, 0, 86400, errors, "entre 0 seconde et 24 heures")
     if errors:
         raise BrickInvalid(errors)
     return out
@@ -282,6 +298,8 @@ class WatchFolders:
         self.session = runner.session
         self.clock = clock
         self._last: dict[str, datetime] = {}
+        # Fichiers d'accompagnement vus, par workflow : {chemin : (taille, date, vu ainsi depuis)}
+        self._sidecars: dict[uuid.UUID, dict[str, tuple[int, float, datetime]]] = {}
 
     # Un seul service à la fois par workflow (plusieurs transcoders sur plusieurs nœuds) : verrou consultatif PostgreSQL
     # pris pour le passage, relâché à la fin ; ailleurs (tests SQLite), pas de verrou.
@@ -329,11 +347,15 @@ class WatchFolders:
             if not is_mounted(self.runner.mount_root, sid, self.runner.require_mount):
                 return 0                                   # non monté ici : rien n'est conclu (pas de « disparu »)
             base = os.path.realpath(mount_dir(self.runner.mount_root, sid))
-            found = list_files(base, p["path"], bool(p.get("include_subfolders", True)),
-                               set(clean_extensions(p.get("extensions") or "")))
+            mode = p.get("sidecar") or "none"
+            exts = set(clean_extensions(p.get("extensions") or ""))
+            if exts and mode != "none":
+                exts |= set(watch_sidecar.EXTENSIONS)
+            found = list_files(base, p["path"], bool(p.get("include_subfolders", True)), exts)
             stable = timedelta(seconds=int(p.get("stable_seconds") or 30))
+            sidecars = self._split_sidecars(wf_id, found, now) if mode != "none" else {}
             rows = {r.path: r for r in db.scalars(select(WorkflowWatchFile).where(WorkflowWatchFile.workflow_id == wf_id))}
-            ready: list[uuid.UUID] = []
+            ready: list[tuple[uuid.UUID, str | None]] = []
             for rel, (size, mtime) in found.items():
                 row = rows.pop(rel, None)
                 if row is not None and row.storage_id != sid:
@@ -355,18 +377,56 @@ class WatchFolders:
                         and now - _aware(row.updated_at) > timedelta(minutes=5 * row.attempts):
                     row.state = "pending"
                 if row.state == "pending" and now - _aware(row.changed_at) >= stable and len(ready) < WATCH_IMPORTS_PER_PASS:
+                    side = None
+                    if mode != "none":
+                        side = watch_sidecar.find(rel, sidecars)
+                        waited = now - _aware(row.changed_at) - stable
+                        if side is not None and now - self._sidecars[wf_id][side][2] < stable:
+                            continue                       # encore en cours de copie
+                        if side is None and mode == "required":
+                            row.error = "en attente du fichier XML ou JSON du même nom"
+                            continue
+                        if side is None and waited < timedelta(seconds=int(p.get("sidecar_wait") or 0)):
+                            continue                       # peut encore arriver
                     row.state, row.updated_at = "importing", now
-                    ready.append(row.id)
+                    ready.append((row.id, side))
             for row in rows.values():                      # plus dans le dossier (ou dossier changé)
                 if row.state in ("pending", "failed") or row.storage_id != sid or not _under(row.path, p["path"]):
                     db.delete(row)
             db.commit()
         started = 0
-        for rid in ready:
-            started += self.import_file(wf_id, rid)
+        for rid, side in ready:
+            started += self.import_file(wf_id, rid, side)
         return started
 
-    def import_file(self, wf_id: uuid.UUID, row_id: uuid.UUID) -> int:
+    def _split_sidecars(self, wf_id: uuid.UUID, found: dict, now: datetime) -> dict[str, str]:
+        """Retire de `found` les fichiers XML et JSON (jamais importés comme médias) ; renvoie leur index par nom."""
+        before, seen = self._sidecars.get(wf_id, {}), {}
+        for rel in [r for r in found if watch_sidecar.is_sidecar(r)]:
+            size, mtime = found.pop(rel)
+            old = before.get(rel)
+            seen[rel] = old if old and old[:2] == (size, mtime) else (size, mtime, now)
+        self._sidecars[wf_id] = seen
+        return watch_sidecar.index(seen)
+
+    def _read_sidecar(self, sid: uuid.UUID, side: str, p: dict) -> tuple[dict, str | None, list[str]]:
+        """(métadonnées, titre, remarques) du fichier d'accompagnement. Illisible : refus si le fichier est exigé, sinon
+        import sans lui avec la raison en remarque."""
+        from mam.api.metadata_field_routes import definitions
+        from mam.storages.files import resolve
+        try:
+            with open(resolve(self.runner.mount_root, sid, side, self.runner.require_mount), "rb") as fh:
+                data = fh.read(watch_sidecar.SIDECAR_MAX + 1)
+            with self.session() as db:
+                defs = definitions(db)
+            return watch_sidecar.read(data, side, defs, p.get("sidecar_mapping") or "")
+        except (ValueError, OSError) as exc:
+            reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+            if p.get("sidecar") == "required":
+                raise BrickError(f"« {os.path.basename(side)} » : {reason}") from None
+            return {}, None, [reason]
+
+    def import_file(self, wf_id: uuid.UUID, row_id: uuid.UUID, side: str | None = None) -> int:
         from mam.storages.files import external_key, resolve
         from mam.workflows.engine import _owner, create_run
         with self.session() as db:
@@ -392,6 +452,7 @@ class WatchFolders:
                 source_name = source.name
                 if p.get("target") != "storage":           # vérifié avant de copier, pas seulement après
                     self._target_folder(db, owner, p)
+            fields, title, notes = self._read_sidecar(sid, side, p) if side else ({}, None, [])
             new_id = uuid.uuid4()
             key = external_key(sid, rel)
             if p.get("target") == "storage":
@@ -405,8 +466,15 @@ class WatchFolders:
                 wf = db.get(Workflow, wf_id)
                 owner = _owner(db, wf)
                 asset = self._create_asset(db, owner, p, new_id, name, size, deposited)
+                if fields:                                 # (asset repris du scan : ce qui est déjà saisi est gardé)
+                    asset.fields = {**fields, **(asset.fields or {})}
+                if title:
+                    asset.title = title
                 run = create_run(db, wf, asset, f"watch:{row_id}:{int(mtime)}:{size}", "folder.watch")
-                input_vars(db, run, {"watch": {"path": rel, "name": name, "size": size, "storage": source_name}})
+                input_vars(db, run, {"watch": {"path": rel, "name": name, "size": size, "storage": source_name,
+                                                 "sidecar": os.path.basename(side) if side else "",
+                                                 "sidecar_fields": ", ".join(sorted(fields)),
+                                                 "sidecar_note": " ; ".join(notes)[:1000]}})
                 row = db.get(WorkflowWatchFile, row_id)
                 row.state, row.error, row.asset_id, row.run_id, row.updated_at = "done", None, asset.id, run.id, self.clock()
                 asset_id, needs_index = str(asset.id), asset.status is AssetStatus.PENDING
@@ -416,6 +484,11 @@ class WatchFolders:
                 self._enqueue_index(asset_id)
             if p.get("source") == "delete":
                 self._delete_source(sid, rel, size, mtime)
+                if side and not notes and not self._sidecar_shared(sid, side, rel):
+                    self._delete_source(sid, side, *self._sidecars[wf_id][side][:2])
+            if notes:
+                log.warning("watch folder : %s, fichier d'accompagnement %s : %s", name, os.path.basename(side), " ; ".join(notes)[:300],
+                            extra={"event": "workflow_watch_sidecar_note", "workflow_id": str(wf_id), "asset_id": asset_id, "path": side})
             log.info("watch folder : %s importé, workflow lancé", name,
                      extra={"event": "workflow_watch_imported", "workflow_id": str(wf_id), "asset_id": asset_id, "path": rel})
             return 1
@@ -430,6 +503,17 @@ class WatchFolders:
                         extra={"event": "workflow_watch_import_failed", "workflow_id": str(wf_id), "path": rel,
                                "action": "vérifier le stockage, les droits du propriétaire du workflow et l'espace libre"})
             return self._mark(row_id, "failed", message[:1000])
+
+    def _sidecar_shared(self, sid: uuid.UUID, side: str, media: str) -> bool:
+        """Un autre média du dossier porte le même nom (image et son séparés) : le fichier lui sert encore."""
+        from mam.storages.files import mount_dir
+        folder = os.path.join(mount_dir(self.runner.mount_root, sid), os.path.dirname(side))
+        index = watch_sidecar.index([side])
+        try:
+            return any(watch_sidecar.find(rel, index) and rel != media and not watch_sidecar.is_sidecar(rel)
+                       for rel in (os.path.join(os.path.dirname(side), n) for n in os.listdir(folder)))
+        except OSError:
+            return True
 
     def _discard(self, written: dict) -> None:
         """Import en échec : copie que Theia vient d'écrire supprimée (chaque nouvel essai en laissait une), sauf si un
@@ -589,7 +673,8 @@ TRIGGERS["folder.watch"] = (
           "Quand un fichier arrive dans un dossier d'un stockage SMB ou NFS (copie terminée : taille stable) : il est "
           "importé (dans Theia, ou sur un stockage en écriture), indexé, et le workflow est lancé sur le nouvel asset. "
           "Ce dossier est retiré de l'indexation du stockage (jamais pris deux fois). Un fichier déjà importé n'est "
-          "relancé que s'il change. Variables : {var.watch.path}, {var.watch.name}, {var.watch.size}, {var.watch.storage}.",
+          "relancé que s'il change. Variables : {var.watch.path}, {var.watch.name}, {var.watch.size}, {var.watch.storage}, "
+          "{var.watch.sidecar} (fichier XML ou JSON lu), {var.watch.sidecar_fields}, {var.watch.sidecar_note}.",
           "folder", "Déclencheurs",
           (Param("storage_id", "watch_storage", "Stockage surveillé (SMB/NFS)", required=True),
            Param("path", "text", "Dossier surveillé (dans le stockage)", required=True, help="Ex. entrees/promo"),
@@ -605,5 +690,14 @@ TRIGGERS["folder.watch"] = (
            Param("dest_subdir", "text", "Sous-dossier de destination", when=("target", ("storage",))),
            Param("conflict", "choice", "Si le fichier existe", default="rename", choices=CONFLICTS,
                  when=("target", ("storage",))),
-           Param("source", "choice", "Fichier d'origine", default="keep", choices=WATCH_SOURCE))),
+           Param("source", "choice", "Fichier d'origine", default="keep", choices=WATCH_SOURCE),
+           Param("sidecar", "choice", "Lire le fichier XML ou JSON du même nom", default="auto", choices=watch_sidecar.MODES,
+                 help="Ex. sujet.xml ou sujet.mxf.xml à côté de sujet.mxf. Ses données remplissent les métadonnées dès "
+                      "l'import ; il n'est jamais importé comme média."),
+           Param("sidecar_wait", "number", "L'attendre au plus (secondes)", default=60, min=0, max=86400,
+                 when=("sidecar", ("auto",)), help="Passé ce délai, le média est importé sans lui."),
+           Param("sidecar_mapping", "code", "Correspondances (champ = chemin)", when=("sidecar", ("auto", "required")),
+                 help="Vide : trouvées seules (balises ou clés portant le nom d'un champ, fichiers écrits par Theia). Sinon "
+                      "une ligne par champ. XML : programme = Programme/Titre, //Titre, Programme/@id. JSON : programme = "
+                      "programme.titre. « title = … » : titre du média."))),
     _validate_watch)

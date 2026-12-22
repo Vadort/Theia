@@ -355,7 +355,7 @@ class StateCollector:
             obj_limit = GaugeMetricFamily("mam_object_storage_limit_bytes", "Limite d'espace des médias (MINIO_MAX_SIZE ; "
                                           "0 : sans limite)")
             obj_limit.add_metric([], get_settings().minio_max_bytes)
-            workflows = self._workflow_metrics(db, now)
+            workflows = self._workflow_metrics(db, now) + self._backup_metrics(db, now)
             catalog = self._catalog_metrics(db, now)          # en dernier : un échec n'affecte pas les mesures ci-dessus
         return [assets, missing, waiting, derivs, dwait, recs, lives, storages, last_scan, scans, outbox, outbox_age,
                 obj_used, obj_limit, *workflows, *catalog]
@@ -404,6 +404,48 @@ class StateCollector:
             return [defs, runs, steps, jobs, late]
         except Exception as exc:
             log.warning("métriques des workflows indisponibles : %s", exc, extra={"event": "metrics_workflow_failed"})
+            return []
+
+
+    def _backup_metrics(self, db, now: float) -> list:
+        """Sauvegardes planifiées de la base et réplique PostgreSQL (mam.dbbackup) ; réplique absente : non publiée."""
+        from sqlalchemy import func, select
+
+        from mam import dbbackup
+        from mam.models import DbBackup
+        try:
+            with db.begin_nested():
+                cfg = dbbackup.get_config(db)
+                on = GaugeMetricFamily("mam_db_backup_enabled", "Sauvegardes planifiées de la base actives (1) ou non (0)")
+                active = bool(cfg["enabled"] and dbbackup.configured(cfg))
+                on.add_metric([], int(active))
+                failed = GaugeMetricFamily("mam_db_backup_last_failed", "Dernière sauvegarde terminée de la base en échec (1) ou non (0)")
+                last = db.scalar(select(DbBackup.status).where(DbBackup.status.in_(("done", "failed")))
+                                 .order_by(DbBackup.finished_at.desc()).limit(1))
+                failed.add_metric([], int(last == "failed"))
+                late = GaugeMetricFamily("mam_db_backup_late_seconds", "Retard de la sauvegarde planifiée de la base : temps écoulé "
+                                         "depuis le dernier créneau s'il n'est pas honoré (0 : à jour)")
+                delay = 0.0
+                if active:
+                    slot = dbbackup.last_slot(cfg, datetime.fromtimestamp(now, timezone.utc))
+                    since = datetime.fromisoformat(cfg["since"]) if cfg.get("since") else None
+                    done = db.scalar(select(func.max(DbBackup.slot)).where(DbBackup.status.in_(("done", "deleting", "deleted"))))
+                    if slot and (since is None or slot >= since) and (done is None or dbbackup._aware(done) < slot):
+                        delay = max(0.0, now - slot.timestamp())
+                late.add_metric([], delay)
+                out = [on, failed, late]
+                r = dbbackup.replica_status(db)            # sans réplique : mesures décrites, sans valeur (aucune alerte)
+                for name, doc, key in (
+                        ("mam_db_replica_connected", "Réplique PostgreSQL connectée et à jour en continu (1) ou non (0)", "connected"),
+                        ("mam_db_replica_lag_bytes", "Retard de la réplique PostgreSQL", "lag_bytes"),
+                        ("mam_db_on_replica", "Base principale sur le worker, après une bascule (1), ou sur le manager (0)", "on_replica")):
+                    g = GaugeMetricFamily(name, doc)
+                    if r is not None:
+                        g.add_metric([], int(r[key] or 0))
+                    out.append(g)
+            return out
+        except Exception as exc:
+            log.warning("métriques des sauvegardes de la base indisponibles : %s", exc, extra={"event": "metrics_backup_failed"})
             return []
 
 

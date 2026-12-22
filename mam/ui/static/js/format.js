@@ -90,6 +90,7 @@ export const AUDIT_LABELS = {
   folder_created: 'Dossier créé', folder_renamed: 'Dossier renommé', folder_deleted: 'Dossier supprimé',
   grant_set: 'Droit attribué', grant_removed: 'Droit retiré', asset_uploaded: 'Média déposé',
   asset_retried: 'Traitement relancé', asset_deleted: 'Média supprimé', access_denied: 'Accès refusé', capabilities_changed: 'Droits sur les outils modifiés',
+  db_backup_requested: 'Sauvegarde de la base demandée', db_backup_deleted: 'Sauvegarde de la base supprimée',
 };
 
 export function titleFromFilename(name) {

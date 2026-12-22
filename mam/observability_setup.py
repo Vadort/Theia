@@ -110,7 +110,8 @@ def setup_postgres(database_url: str, connect=None) -> None:
     from psycopg import sql
     url = database_url.replace("postgresql+psycopg://", "postgresql://")
     connect = connect or psycopg.connect
-    with connect(url, autocommit=True, connect_timeout=10) as conn:
+    from mam.db import failover_args
+    with connect(url, autocommit=True, connect_timeout=10, **failover_args(database_url)) as conn:
         exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = 'mam_monitor'").fetchone()
         verb = "ALTER" if exists else "CREATE"
         conn.execute(sql.SQL(verb + " ROLE mam_monitor WITH LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE")

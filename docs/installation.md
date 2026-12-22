@@ -794,13 +794,26 @@ Ce qu'il faut sauvegarder :
 
 | Donnée | Sauvegarde |
 |---|---|
-| PostgreSQL (source de vérité) | `scripts/backup.sh` : dump vérifié, rotation `BACKUP_RETENTION_DAYS` (7) |
+| PostgreSQL (source de vérité) | Paramètres → **Sauvegardes de la base** (planifiées, vers un autre serveur) ; ou `scripts/backup.sh` : dump vérifié, rotation `BACKUP_RETENTION_DAYS` (7) |
 | Médias MinIO (originaux importés, dérivés) | `scripts/backup.sh --with-media` (archive du volume `mam_miniodata`, ou du dossier `MINIO_DATA_DIR`) |
 | `.env` | **à copier à part** (gestionnaire de secrets) : sans lui, la base et MinIO sont inaccessibles, et sans sa `MAM_SECRET_KEY` le mot de passe du compte de service AD/LDAP (chiffré en base) est à ressaisir |
 | Fichiers des stockages SMB/NFS | ceux du NAS (Theia ne les modifie jamais) |
 | Elasticsearch, Redis | non : reconstruits ou rattrapés depuis PostgreSQL |
 
-Planification (crontab de l'utilisateur d'exploitation) :
+**Depuis l'interface (recommandé)** : Paramètres → **Sauvegardes de la base** (administrateurs).
+
+- **Quand** : certains jours à heure fixe (tous les jours à 02:30 par défaut), ou toutes les 1 à 12 h ; **Sauvegarder
+  maintenant** pour une copie immédiate. Un créneau manqué (machine en veille) est rattrapé une fois au retour ; un échec est
+  retenté 3 fois, à 10 minutes d'intervalle.
+- **Où** : un dossier d'un **stockage SMB ou NFS** en lecture et écriture (page Stockages), ou une **destination SFTP, FTPS,
+  FTP ou S3** de Paramètres → Destinations (à tester là-bas). Le dossier choisi sur un stockage n'est jamais indexé comme média.
+- **Quoi** : dump complet compressé (`pg_dump -Fc`), relu avant d'être déposé sous son nom final
+  (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
+- **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à
+  leur suppression dans l'historique. Theia ne supprime que les fichiers qu'il a écrits.
+- Exécution par le service transcoder (il a les montages). Alertes : dernière sauvegarde en échec, créneau en retard de 2 h.
+
+**Avec le script** (seul moyen de sauvegarder aussi les médias MinIO), crontab de l'utilisateur d'exploitation :
 
 ```cron
 30 2 * * *  cd /opt/mam && scripts/backup.sh                                        >> ~/mam-backups/backup.log 2>&1
@@ -810,7 +823,7 @@ Planification (crontab de l'utilisateur d'exploitation) :
 
 ⚠ Copier `~/mam-backups` **hors du serveur** : une sauvegarde sur le même disque ne protège pas d'une panne.
 
-Restauration, application arrêtée :
+Restauration, application arrêtée (fichier `mam-pg-<date>.dump` du script, ou `theia-base-….dump` de l'interface) :
 
 ```bash
 docker compose stop api indexer transcoder search-sync ingest storage-mounter

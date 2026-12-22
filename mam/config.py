@@ -14,6 +14,8 @@ API_TOKEN_ABSOLUTE_MAX_DAYS = 365   # un token d'API n'est jamais valable plus d
 
 @dataclass(frozen=True)
 class Settings:
+    # Seconde base (réplique) : vide sans réplique (mam.db.failover_args).
+    db_replica_host: str = field(default_factory=lambda: _env("DB_REPLICA_HOST", "").strip())
     database_url: str = field(default_factory=lambda: _env("DATABASE_URL", "postgresql+psycopg://mam:mam@localhost:5432/mam"))
     # Connexions PostgreSQL par processus (pool SQLAlchemy) : DB_POOL_SIZE gardées ouvertes + DB_MAX_OVERFLOW en pointe.
     # Total possible = processus × (taille + débordement) ≤ POSTGRES_MAX_CONNECTIONS (docs/configuration.md).

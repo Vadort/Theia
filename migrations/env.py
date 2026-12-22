@@ -6,10 +6,10 @@ from sqlalchemy import engine_from_config, pool, text
 
 from mam.config import get_settings
 from mam import models  # noqa: F401  (enregistre les tables)
-from mam.db import Base
+from mam.db import Base, failover_args
 
 config = context.config
-config.set_main_option("sqlalchemy.url", get_settings().database_url)
+config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))   # « % » : interpolation de configparser
 if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)  # ne pas couper mam.audit & co.
 
@@ -30,7 +30,8 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    engine = engine_from_config(config.get_section(config.config_ini_section, {}), prefix="sqlalchemy.", poolclass=pool.NullPool)
+    engine = engine_from_config(config.get_section(config.config_ini_section, {}), prefix="sqlalchemy.", poolclass=pool.NullPool,
+                                connect_args=failover_args(config.get_main_option("sqlalchemy.url")))
     with engine.connect() as connection:
         locked = connection.dialect.name == "postgresql"
         if locked:

@@ -12,6 +12,18 @@ class Base(DeclarativeBase):
     pass
 
 
+def failover_args(url: str, replica_host: str | None = None) -> dict:
+    """Réplique PostgreSQL (DB_REPLICA_HOST, deploy/postgres/ha.sh) : les deux bases sont proposées au pilote, qui garde
+    celle qui accepte les écritures. Après une bascule, les nouvelles connexions vont donc seules à la bonne base."""
+    from sqlalchemy.engine import make_url
+    replica = get_settings().db_replica_host if replica_host is None else replica_host
+    u = make_url(url)
+    if not replica or not u.drivername.startswith("postgresql") or not u.host or "," in u.host:
+        return {}
+    port = str(u.port or 5432)
+    return {"host": f"{u.host},{replica}", "port": f"{port},{port}", "target_session_attrs": "read-write"}
+
+
 @lru_cache
 def get_engine() -> Engine:
     """Engine unique par processus, créé à la première utilisation (DATABASE_URL)."""
@@ -39,6 +51,7 @@ def get_engine() -> Engine:
                                  "keepalives_interval": 10, "keepalives_count": 5, "tcp_user_timeout": 30000,
                                  "options": "-c idle_in_transaction_session_timeout=300000"}}
     pool.setdefault("connect_args", {"connect_timeout": 10})
+    pool["connect_args"].update(failover_args(settings.database_url))
     return create_engine(settings.database_url, pool_pre_ping=True,
                          json_serializer=lambda obj: json.dumps(obj, ensure_ascii=False), **pool)
 

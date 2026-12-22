@@ -238,3 +238,99 @@ def test_watch_folder_validation(media_world):
     assert r.status_code == 422
     r = _watch(client, h, ids, ro, target="object", folder_id=str(ids["secret"]))
     assert r.status_code == 422                                              # pas le droit de dépôt
+
+
+# --- Fichier XML ou JSON d'accompagnement --------------------------------------------------------------------------------
+
+XML = """<?xml version="1.0" encoding="ISO-8859-1"?>
+<Sujet ref="A12"><Titre>Marché de Noël</Titre><Émission>JT 20h</Émission><Date_de_tournage>20/12/2026</Date_de_tournage>
+<Mots-clés>marché; hiver</Mots-clés><Inconnu>x</Inconnu></Sujet>"""
+
+
+def _import(media_world, files, steps=None, wait=0, passes=3, **params):
+    """Dépose des fichiers, fait passer le temps, renvoie (assets, étapes, dossier, client)."""
+    from mam.workflows.triggers import WatchFolders
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    nas = add_storage(Session, ids, tmp_path, folder="rushes", read_only=False)
+    r = _watch(client, h, ids, nas, target="object", folder_id=str(ids["prets"]), sidecar_wait=wait, steps=steps, **params)
+    assert r.status_code == 201, r.text
+    for name, data in files.items():
+        _write(tmp_path, nas, f"entrees/{name}", data)
+    clock = Clock()
+    watch = WatchFolders(runner(), clock=clock)
+    for _ in range(passes):
+        watch.poll()
+        clock.advance(61)
+    with Session() as db:
+        assets = {a.filename: (a.title, a.fields) for a in db.scalars(select(Asset).where(Asset.folder_id == ids["prets"]))}
+    return assets, watch, clock, nas
+
+
+def test_watch_sidecar_xml_fills_metadata_automatically(media_world):
+    assets, *_ = _import(media_world, {"sujet.mxf": b"MEDIA", "SUJET.XML": XML.encode("latin-1"), "autre.json": b"{}"}, sidecar="auto")
+    assert set(assets) == {"sujet.mxf"}                                          # XML et JSON jamais importés
+    title, fields = assets["sujet.mxf"]
+    assert title == "Marché de Noël"
+    assert fields == {"programme": "JT 20h", "shot_date": "2026-12-20", "tags": ["marché", "hiver"]}
+
+
+def test_watch_sidecar_json_mapping_and_bad_value_reported(media_world):
+    import json
+    data = json.dumps({"prod": {"nom": "Magazine"}, "tournage": "hier", "t": "Titre choisi"}).encode()
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    steps = [node("n", "log", message="{var.watch.sidecar} / {var.watch.sidecar_fields} / {var.watch.sidecar_note}")]
+    assets, *_ = _import(media_world, {"b.mov": b"MEDIA", "b.mov.json": data}, steps=steps, sidecar="required",
+                         sidecar_mapping="programme = prod.nom\nshot_date = tournage\ntitle = t")
+    assert assets == {"b.mov": ("Titre choisi", {"programme": "Magazine"})}
+    with Session() as db:
+        from mam.models import WorkflowStep
+        got = db.scalar(select(WorkflowStep).where(WorkflowStep.node_id == "_input")).output["vars"]["watch"]
+    assert got["sidecar"] == "b.mov.json" and got["sidecar_fields"] == "programme" and "Date de tournage" in got["sidecar_note"]
+
+
+def test_watch_sidecar_written_by_theia_is_read_back(media_world):
+    from types import SimpleNamespace
+
+    from mam.workflows.bricks import sidecar_content
+    asset = SimpleNamespace(id=uuid.uuid4(), code="A1", title="Titre d'origine", filename="x.mov", mime_type="video/mp4", duration_seconds=1,
+                            size_bytes=2, fields={"programme": "JT & météo", "tags": ["a", "b"], "rights": "<libre>"})
+    ctx = SimpleNamespace(workflow_name="w", run_id="r", now=datetime.now(timezone.utc))
+    labels = {"programme": "Émission", "tags": "Mots-clés", "rights": "Droits / copyright"}
+    files = {}
+    for fmt in ("xml", "json"):
+        files |= {f"{fmt}.mov": b"MEDIA", f"{fmt}.{fmt}": sidecar_content(asset, fmt, "x.mov", ctx, labels)}
+    assets, *_ = _import(media_world, files, sidecar="auto")
+    assert assets == {f"{fmt}.mov": ("Titre d'origine", asset.fields) for fmt in ("xml", "json")}
+
+
+def test_watch_sidecar_waits_requires_and_survives_bad_files(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    # Exigé : pas d'import sans lui, puis import dès qu'il est là et stable.
+    assets, watch, clock, nas = _import(media_world, {"c.mxf": b"MEDIA"}, sidecar="required", source="delete")
+    assert assets == {}
+    side = _write(tmp_path, nas, "entrees/c.xml", b"<a><programme>JT</programme></a>")
+    assert watch.poll() == 0                                                     # vu, pas encore stable
+    clock.advance(61)
+    assert watch.poll() == 1
+    with Session() as db:
+        assert db.scalar(select(Asset).where(Asset.filename == "c.mxf")).fields == {"programme": "JT"}
+    assert not os.path.exists(side) and not os.path.exists(side.replace(".xml", ".mxf"))      # supprimés ensemble
+
+
+def test_watch_sidecar_auto_waits_then_imports_without_and_unreadable_is_kept(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    assets, watch, clock, nas = _import(media_world, {"seul.mxf": b"MEDIA", "casse.mxf": b"MEDIA", "casse.xml": b"<a><b></a>"},
+                                        sidecar="auto", wait=200, source="delete")
+    assert assets == {"casse.mxf": ("casse", None)}                              # illisible : importé quand même
+    assert os.path.exists(os.path.join(tmp_path, str(nas), "entrees/casse.xml"))    # et gardé pour être corrigé
+    clock.advance(200)
+    assert watch.poll() == 1                                                     # délai passé : importé sans fichier
+
+
+def test_watch_sidecar_validation_and_old_workflows_unchanged(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    nas = add_storage(Session, ids, tmp_path, folder="rushes")
+    r = _watch(client, h, ids, nas, folder_id=str(ids["prets"]), sidecar="auto", sidecar_mapping="nimporte = A/B")
+    assert r.status_code == 422 and "champs inconnus" in r.text
+    assets, *_ = _import(media_world, {"d.xml": b"<a/>"})                        # réglage absent : comme avant
+    assert set(assets) == {"d.xml"}

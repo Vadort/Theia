@@ -6,6 +6,7 @@ import { announce, busy, errorState, formMessage, h, loadingState, pageHeader, r
 import { fieldsAdmin } from '../fields-admin.js';
 import { namingCard } from '../naming-admin.js';
 import { apiEndpointsCard } from '../api-endpoints-admin.js';
+import { dbBackupCard } from '../backup-admin.js';
 import { constantsCard } from '../constants-admin.js';
 import { deliveryTargetsCard } from '../delivery-admin.js';
 import { notifyChannelsCard } from '../notify-admin.js';
@@ -20,12 +21,12 @@ export function sizeHint(mbPerMinute) {
   return `≈ ${mbPerMinute.toLocaleString(LOCALE)} Mo par minute de vidéo (${perHour.toLocaleString(LOCALE, { maximumFractionDigits: 1 })} Go par heure)`;
 }
 
-export async function render({ api, main, signal }) {
+export async function render({ api, state, main, signal }) {
   replace(main, pageHeader('Paramètres'), loadingState('Chargement des paramètres…'));
   let data;
   try { data = await api.pivotSettings(signal); } catch (err) {
     if (signal.aborted) return;
-    replace(main, pageHeader('Paramètres'), errorState(err, { onRetry: () => render({ api, main, signal }), what: 'les paramètres' }));
+    replace(main, pageHeader('Paramètres'), errorState(err, { onRetry: () => render({ api, state, main, signal }), what: 'les paramètres' }));
     return;
   }
   const msg = h('div', { 'aria-live': 'polite' });
@@ -67,6 +68,7 @@ export async function render({ api, main, signal }) {
     busy(submit, false);
   });
   replace(main, pageHeader('Paramètres'), languageCard(), form, padQcCard({ api, signal }), fieldsAdmin({ api, signal }),
-    namingCard({ api, signal }), constantsCard({ api, signal }), apiEndpointsCard({ api, signal }), deliveryTargetsCard({ api, signal }), notifyChannelsCard({ api, signal }), toolsCard({ api, signal }));
+    namingCard({ api, signal }), constantsCard({ api, signal }), apiEndpointsCard({ api, signal }), deliveryTargetsCard({ api, signal }),
+    state?.me?.is_admin ? dbBackupCard({ api, signal }) : null, notifyChannelsCard({ api, signal }), toolsCard({ api, signal }));
   return undefined;
 }

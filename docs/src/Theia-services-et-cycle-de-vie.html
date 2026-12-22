@@ -320,7 +320,7 @@ footer{font-size:8.5pt}
   <div class="scroll"><table class="stack">
     <thead><tr><th>De</th><th>Vers</th><th>Routes</th><th>Authentification</th></tr></thead>
     <tbody>
-      <tr><td>Navigateur, scripts</td><td>api :8000 (via Traefik)</td><td>≈ 170 routes REST (détail plus bas), <code>/ui</code>, <code>/docs</code>, <code>/health</code>, <code>/ready</code></td><td>session <code>mam_sess_…</code> ou token <code>mam_pat_…</code> ; jeton média <code>?access=mam_media_…</code> pour &lt;video&gt;/&lt;img&gt;</td></tr>
+      <tr><td>Navigateur, scripts</td><td>api :8000 (via Traefik)</td><td>≈ 175 routes REST (détail plus bas), <code>/ui</code>, <code>/docs</code>, <code>/health</code>, <code>/ready</code></td><td>session <code>mam_sess_…</code> ou token <code>mam_pat_…</code> ; jeton média <code>?access=mam_media_…</code> pour &lt;video&gt;/&lt;img&gt;</td></tr>
       <tr><td>api</td><td>storage-mounter :8091</td><td><code>POST /test</code> · <code>PUT /credentials/{id}</code> · <code>DELETE /credentials/{id}</code> · <code>GET /health</code></td><td><code>MOUNTER_TOKEN</code></td></tr>
       <tr><td>storage-mounter secondaire</td><td>storage-mounter principal</td><td><code>GET /peer/credentials/{id}</code> (identifiants chiffrés Fernet)</td><td><code>MOUNTER_PEER_TOKEN</code></td></tr>
       <tr><td>transcoder</td><td>ffmpeg-launcher :8090</td><td><code>POST /jobs</code> (NDJSON) · <code>DELETE /jobs/{id}</code> · <code>GET /capacity</code> · <code>GET /nvenc</code> · <code>GET /opencl</code> · <code>GET /cuda</code> (essais GPU réels) · <code>GET /health</code> ; 429 <code>LauncherBusy</code> quand toutes les places sont prises : l'appelant attend une place (jusqu'à 1 h) sans consommer ses tentatives ; lanceur injoignable (redémarrage) ou 503 (verrou interne non obtenu en 30 s) : même attente ; <code>/health</code> en échec si le verrou est tenu plus de 2 min (Swarm le remplace)</td><td><code>LAUNCHER_TOKEN</code></td></tr>
@@ -697,6 +697,8 @@ const LOOPS=[
 ["Reprise des tâches abandonnées","tous les workers","30 s","recover_stale : tâche dont l'échéance (900 s) est passée remise en file, comptée comme une tentative"],
 ["Rattrapage depuis PostgreSQL","indexer (verrou Redis)","300 s, éléments inchangés depuis 1 800 s","assets pending/processing, dérivés bloqués, dérivés attendus jamais créés, formes d'onde manquantes : remis en file (anti-doublon)"],
 ["Scans des stockages","indexer","toutes les 5 s pour les demandes ; surveillance ≥ 60 s ; scan planifié selon le stockage","nouveau fichier stable (même taille et date après 60 s) → asset ; disparu → missing_since"],
+["Sauvegardes de la base","transcoder (une à la fois : verrou PostgreSQL)","15 s ; créneaux choisis dans Paramètres","pg_dump vérifié → stockage SMB/NFS, SFTP, FTPS, FTP ou S3 ; rotation ; ligne db_backups"],
+["Réplique PostgreSQL","postgres et postgres-replica (Swarm avec worker)","2 s","copie en continu sur le worker ; base du manager en panne → la réplique devient la base principale"],
 ["État des montages","storage-mounter","10 s (STORAGE_POLL_SECONDS)","monte, démonte, vérifie lecture et écriture, écrit l'état ; sans nouvelles depuis 180 s → état inconnu"],
 ["Sources d'ingest","ingest","0,5 s pour REC/STOP, relecture des sources à chaque tour","relance l'écoute si revision a changé ; heartbeat Redis"],
 ["Baux de places FFmpeg","transcoder","bail 60 s renouvelé toutes les 20 s","une place perdue par un worker mort se libère seule"],

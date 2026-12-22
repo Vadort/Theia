@@ -134,7 +134,7 @@ revente sous forme de service hébergé.
 
 | Service | Image | Licence | Usage |
 |---|---|---|---|
-| PostgreSQL | `postgres:18-alpine` | PostgreSQL License | base de données |
+| PostgreSQL | `postgres:18-alpine` ; `pg_dump`, `pg_restore` et libpq 18 repris de `postgres:18-trixie` dans l'image `mam-media` | PostgreSQL License | base de données, sauvegardes |
 | Valkey (compatible Redis) | `valkey/valkey:9-alpine` | BSD-3-Clause | files de tâches, cache |
 | Elasticsearch | `elasticsearch:8.15.3` | **Elastic License 2.0 ou SSPLv1** (non OSI) | recherche |
 | MinIO (build Chainguard) | `cgr.dev/chainguard/minio` | AGPL-3.0 | stockage objet S3 |

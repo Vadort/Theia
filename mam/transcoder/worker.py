@@ -973,6 +973,10 @@ def _start_workflow_media(s, transcoder, slots) -> None:
         from mam.workflows.triggers import WatchFolders
         watch = WatchFolders(make_runner())
         threading.Thread(target=watch.run_forever, args=(stop,), name="workflow-watch", daemon=True).start()
+        # Sauvegardes de la base (Paramètres) : ici aussi pour les montages ; une seule à la fois (mam.dbbackup).
+        from mam.dbbackup import DbBackups
+        backups = DbBackups(make_runner(), s.database_url, s.ffmpeg_work_root if s.ffmpeg_runner == "docker" else None)
+        threading.Thread(target=backups.run_forever, args=(stop,), name="db-backup", daemon=True).start()
 
 
 def qc_threads(container_cpus, default: int) -> int:

@@ -17,7 +17,8 @@ def wait_for_db(url: str, timeout: float, interval: float = 3.0, connect=None, c
     if connect is None:
         from sqlalchemy import create_engine, text
         from sqlalchemy.pool import NullPool
-        engine = create_engine(url, poolclass=NullPool, connect_args={"connect_timeout": 5})
+        from mam.db import failover_args
+        engine = create_engine(url, poolclass=NullPool, connect_args={"connect_timeout": 5, **failover_args(url)})
 
         def connect():
             with engine.connect() as conn:

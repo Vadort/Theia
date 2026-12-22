@@ -28,6 +28,9 @@
 #   scripts/swarm.sh status | verify [URL…]       état des services ; contrôles (santé, réplicas, conteneurs FFmpeg)
 #   scripts/swarm.sh setup-code                    code d'installation de la page /setup (sur un nœud qui exécute mam_api)
 #   scripts/swarm.sh backup [--with-media]         = scripts/backup.sh (à lancer sur le nœud data)
+#   scripts/swarm.sh db-status                     PostgreSQL : base principale, réplique du worker, retard
+#   scripts/swarm.sh db-switchover                 échange les rôles sans perte (ex. retour sur le manager après une panne)
+#   scripts/swarm.sh db-promote                    machine de la base principale perdue : la réplique devient principale
 #   scripts/swarm.sh rm                            retire la pile (volumes et secrets conservés)
 #
 # Variables de déploiement : deploy/swarm/local.env ou deploy/swarm/production.env (non secrètes), complétées par
@@ -143,6 +146,9 @@ mxl_domain() {   # domaine MXL de l'hôte (vide : MXL désactivé), variable ou 
   printf '%s' "$d"
 }
 
+pg_config_version() {   # à part : un changement de tableau de bord ne doit pas redémarrer PostgreSQL
+  MAM_PG_CONFIG_VERSION=$(cat deploy/postgres/ha.sh deploy/postgres/pg_hba.conf 2>/dev/null | sha256sum | cut -c1-10); export MAM_PG_CONFIG_VERSION
+}
 config_version() {   # empreinte des fichiers montés en configs Swarm (immuables : nouveau nom à chaque changement)
   local extra=()
   for f in "${MAM_RULES_THRESHOLDS:-}" "${MAM_ALERTMANAGER_CONFIG:-}"; do if [ -n "$f" ]; then extra+=("$f"); fi; done
@@ -153,13 +159,82 @@ config_version() {   # empreinte des fichiers montés en configs Swarm (immuable
   } | sha256sum | cut -c1-10
 }
 
+# --- PostgreSQL : réplique sur un worker (stack.replica.yml, deploy/postgres/ha.sh) ----------------------------------------
+replica_wanted() {   # POSTGRES_REPLICA=off (mam.env ou réglages du cluster) : pas de réplique
+  local v=${POSTGRES_REPLICA:-}
+  [ -n "$v" ] || v=$(grep -h '^POSTGRES_REPLICA=' "$SWARM_DIR/mam.env" "$SWARM_DIR"/*.override.env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '"' || true)
+  [ "${v:-auto}" != off ]
+}
+replica_node() { docker node ls --filter node.label=mam.replica=true --format '{{.Hostname}}' 2>/dev/null | head -n1; }
+replica_host() {   # nom de la seconde base pour l'application ; vide sans réplique
+  if replica_wanted && [ -n "$(replica_node)" ]; then printf 'postgres-replica'; fi
+}
+db_exec() {   # db_exec postgres|postgres-replica COMMANDE : commande de ha.sh dans le conteneur, sur le nœud où il tourne
+  local run="cid=\$(docker ps -q --filter label=com.docker.swarm.service.name=${STACK}_$1 --filter status=running | head -n1); [ -n \"\$cid\" ] || { echo arrêtée; exit 1; }; docker exec \$cid bash /etc/theia/ha.sh $2"
+  local w out
+  if docker ps -q --filter "label=com.docker.swarm.service.name=${STACK}_$1" --filter status=running 2>/dev/null | grep -q .; then sh -c "$run"; return; fi
+  for w in $(workers); do
+    out=$(rsh "$w" "$run" 2>/dev/null) || { [ -z "$out" ] || [ "$out" = arrêtée ] || { echo "$out"; return 1; }; continue; }
+    echo "$out"; return 0
+  done
+  echo "arrêtée ou injoignable"; return 1
+}
+ensure_replica() {   # avant un déploiement : nœud de la réplique choisi une fois (celui de l'ingest), sinon pas de réplique
+  local node
+  if replica_wanted && [ -z "$(replica_node)" ] && [ -n "$(workers)" ]; then
+    node=$(docker node ls --filter node.label=mam.ingest=true --format '{{.Hostname}}' 2>/dev/null | head -n1)
+    if [ -n "$node" ] && valid_node "$node" \
+       && ! docker node ls --filter node.label=mam.data=true --format '{{.Hostname}}' 2>/dev/null | grep -qx "$node"; then
+      docker node update --label-add mam.replica=true "$node" >/dev/null
+      log "réplique de PostgreSQL : placée sur $node (étiquette mam.replica ; POSTGRES_REPLICA=off pour s'en passer)"
+    fi
+  fi
+  DB_REPLICA_HOST=$(replica_host); export DB_REPLICA_HOST
+  # Réplique retirée alors qu'elle est devenue la base principale : ses données seraient abandonnées.
+  if [ -z "$DB_REPLICA_HOST" ] && docker service inspect "${STACK}_postgres-replica" >/dev/null 2>&1 \
+     && [[ "$(db_exec postgres-replica status 2>/dev/null)" == principale* ]]; then
+    die "la réplique est la base principale : scripts/swarm.sh db-switchover avant de la retirer"
+  fi
+}
+cmd_db_status() {
+  [ -n "$(replica_host)" ] || { log "pas de réplique de PostgreSQL (aucun worker, ou POSTGRES_REPLICA=off)"; return 0; }
+  local a b
+  a=$(db_exec postgres status) || true; b=$(db_exec postgres-replica status) || true
+  log "postgres (manager)         : ${a:-injoignable}"
+  log "postgres-replica ($(replica_node)) : ${b:-injoignable}"
+  case "$a|$b" in
+    principale*streaming*"|réplique streaming"|"réplique streaming|principale"*streaming*) log "OK réplique à jour en continu" ;;
+    *) log "KO la réplique ne suit pas la base principale"; return 1 ;;
+  esac
+}
+cmd_db_switchover() {
+  [ -n "$(replica_host)" ] || die "pas de réplique de PostgreSQL"
+  local from=postgres to=postgres-replica i
+  [[ "$(db_exec postgres status)" == principale* ]] || { from=postgres-replica; to=postgres; }
+  db_exec "$from" switchover || die "bascule refusée (scripts/swarm.sh db-status)"
+  for i in $(seq 60); do
+    sleep 2
+    if [[ "$(db_exec "$to" status 2>/dev/null)" == principale* ]]; then log "OK $to est la base principale"; return 0; fi
+  done
+  die "bascule non confirmée : scripts/swarm.sh db-status"
+}
+cmd_db_promote() {   # la machine de la base principale est perdue : décision humaine, jamais automatique
+  local to=postgres-replica
+  [[ "$(db_exec postgres status 2>/dev/null)" != réplique* ]] || to=postgres
+  log "« $to » va devenir la base principale. Les dernières modifications non recopiées avant la panne seront perdues."
+  if [ -t 0 ]; then local r; read -r -p "La machine de l'autre base est-elle bien arrêtée ? [o/N] " r; [[ "$r" =~ ^[oOyY] ]] || die "annulé"
+  elif [ "${1:-}" != --yes ]; then die "sans terminal : ajouter --yes"; fi
+  db_exec "$to" promote || die "promotion refusée"
+  log "OK $to est la base principale ; l'ancienne se remettra seule en réplique à son retour"
+}
+
 secret_exists() { docker secret inspect "${STACK}_$1" >/dev/null 2>&1; }
 
 cmd_label() {
   local node=${1:?nœud}; shift
   [ $# -gt 0 ] || die "rôle attendu : data, app, media et/ou ingest"
   for role in "$@"; do
-    case "$role" in data|app|media|ingest) docker node update --label-add "mam.$role=true" "$node" >/dev/null ;;
+    case "$role" in data|app|media|ingest|replica) docker node update --label-add "mam.$role=true" "$node" >/dev/null ;;
                     *) die "rôle inconnu : $role" ;; esac
     log "OK $node : mam.$role=true"
   done
@@ -168,7 +243,7 @@ cmd_label() {
 cmd_unlabel() {
   local node=${1:?nœud}; shift
   for role in "$@"; do
-    case "$role" in data|app|media|ingest) docker node update --label-rm "mam.$role" "$node" >/dev/null 2>&1 || true ;;
+    case "$role" in data|app|media|ingest|replica) docker node update --label-rm "mam.$role" "$node" >/dev/null 2>&1 || true ;;
                     *) die "rôle inconnu : $role" ;; esac
     log "OK $node : mam.$role retiré"
   done
@@ -366,7 +441,7 @@ cmd_worker_mounter() {   # service de montage secondaire du worker, par SSH (fic
   for i in $(seq 1 30); do rsh "$target" docker network inspect mam-backend >/dev/null 2>&1 && break; sleep 4; done
   rsh "$target" "$LEGACY_MOUNTER" || true
   rsh "$target" "cd ~/.mam-node && MAM_IMAGE_MOUNTER='$MAM_IMAGE_MOUNTER' MAM_STORAGE_ROOT='$root' MAM_NODE_SECRETS=\$HOME/.mam-node/secrets \
-    MOUNTER_PRIMARY=0 MOUNTER_ROLE=$(node_role "$name") MOUNTER_NODE='$name' MOUNTER_ALIAS='storage-mounter-$name' MAM_ENV='${MAM_ENV:-production}' \
+    MOUNTER_PRIMARY=0 MOUNTER_ROLE=$(node_role "$name") MOUNTER_NODE='$name' MOUNTER_ALIAS='storage-mounter-$name' MAM_ENV='${MAM_ENV:-production}' DB_REPLICA_HOST='$(replica_host)' \
     docker compose -f storage-mounter.yml up -d --remove-orphans" || die "service de montage non démarré sur $target"
   log "OK service de montage secondaire sur $name ($target)"
 }
@@ -617,6 +692,7 @@ stack_files() {   # $1 : local | prod ; puis options
   [ "$env" != prod ] || [ -z "${MAM_HOST_IPS:-}" ] || files+=(-c "$SWARM_DIR/stack.prod.ip.yml")
   [ $mon = 1 ] && files+=(-c "$SWARM_DIR/stack.$env.observability.yml")
   [ -z "$(mxl_domain)" ] || files+=(-c "$SWARM_DIR/stack.mxl.yml")
+  [ -z "${DB_REPLICA_HOST:-}" ] || files+=(-c "$SWARM_DIR/stack.replica.yml")
   printf '%s\n' "${files[@]}"
 }
 
@@ -636,6 +712,7 @@ cmd_deploy() {
   check_datastores                   # avant tout : volumes d'une version précédente à migrer
   [ "$env" != local ] || cap_api_replicas
   MAM_CONFIG_VERSION=$(config_version); export MAM_CONFIG_VERSION
+  ensure_replica; pg_config_version
   mapfile -t files < <(stack_files "$env" "$@")
   push_workers                       # images du worker à jour (rien si déjà identiques)
   ensure_storage_roots
@@ -778,6 +855,7 @@ cmd_render() {   # rendu complet de la pile (contrôle hors déploiement)
   local env=${1:?local ou prod}; shift
   load_env "$env"
   MAM_CONFIG_VERSION=$(config_version); export MAM_CONFIG_VERSION
+  DB_REPLICA_HOST=${DB_REPLICA_HOST-$(replica_host)}; export DB_REPLICA_HOST; pg_config_version
   mapfile -t files < <(stack_files "$env" "$@")
   docker stack config "${files[@]}"
 }
@@ -807,14 +885,14 @@ app_secret_args() {
 cmd_migrate() {
   images
   mapfile -t sec < <(app_secret_args database_url)
-  run_job migrate "${sec[@]}" -e DATABASE_URL_FILE=/run/secrets/database_url \
+  run_job migrate "${sec[@]}" -e DB_REPLICA_HOST="$(replica_host)" -e DATABASE_URL_FILE=/run/secrets/database_url \
     --constraint node.labels.mam.app==true "$MAM_IMAGE_RUNTIME" alembic upgrade head
 }
 
 cmd_setup() {
   images
   mapfile -t sec < <(app_secret_args database_url es_password es_monitor_password pg_monitor_password)
-  run_job setup "${sec[@]}" \
+  run_job setup "${sec[@]}" -e DB_REPLICA_HOST="$(replica_host)" \
     -e DATABASE_URL_FILE=/run/secrets/database_url -e ES_PASSWORD_FILE=/run/secrets/es_password \
     -e ES_MONITOR_PASSWORD_FILE=/run/secrets/es_monitor_password -e PG_MONITOR_PASSWORD_FILE=/run/secrets/pg_monitor_password \
     -e ES_URL=http://elasticsearch:9200 "$MAM_IMAGE_RUNTIME" python -m mam.observability_setup
@@ -829,7 +907,7 @@ cmd_reindex() {
   done
   images
   mapfile -t sec < <(app_secret_args database_url es_password)
-  run_job reindex "${sec[@]}" -e DATABASE_URL_FILE=/run/secrets/database_url -e ES_PASSWORD_FILE=/run/secrets/es_password \
+  run_job reindex "${sec[@]}" -e DB_REPLICA_HOST="$(replica_host)" -e DATABASE_URL_FILE=/run/secrets/database_url -e ES_PASSWORD_FILE=/run/secrets/es_password \
     --env-file "$SWARM_DIR/mam.env" "$MAM_IMAGE_RUNTIME" python -m mam.cli reindex "$@"
 }
 
@@ -843,7 +921,7 @@ cmd_mounter() {   # service de montage PRINCIPAL, sur ce nœud (manager, nœud a
   # Nom de nœud seulement s'il y a des workers (état par nœud) ; un seul nœud : inchangé.
   [ -n "$(workers)" ] && valid_node "$name" || name=""
   sh -c "$LEGACY_MOUNTER" || true
-  MOUNTER_PRIMARY=1 MOUNTER_NODE=$name MOUNTER_ROLE=$(self_role) MOUNTER_ALIAS=storage-mounter \
+  MOUNTER_PRIMARY=1 MOUNTER_NODE=$name MOUNTER_ROLE=$(self_role) MOUNTER_ALIAS=storage-mounter DB_REPLICA_HOST=$(replica_host) \
     docker compose -f "$SWARM_DIR/node/storage-mounter.yml" up -d --remove-orphans
 }
 
@@ -897,6 +975,7 @@ cmd_verify() {   # verify [URL…] : la première pour les contrôles généraux
     if mounter_healthy rsh "$w"; then log "OK service de montage du worker $w"
     else log "KO service de montage du worker $w (scripts/swarm.sh worker-mounter $w)"; ok=0; fi
   done
+  if [ -n "$(replica_host)" ]; then cmd_db_status || ok=0; fi
   [ "$jobs" -le 12 ] && log "OK conteneurs FFmpeg actifs (tous nœuds) : $jobs (12 au plus)" || { log "KO $jobs conteneurs FFmpeg"; ok=0; }
   [ $ok = 1 ] || die "vérification en échec"
 }
@@ -927,6 +1006,9 @@ case "${1:-}" in
   mounter) cmd_mounter ;;
   status) cmd_status ;;
   verify) shift; cmd_verify "$@" ;;
+  db-status) cmd_db_status ;;
+  db-switchover) cmd_db_switchover ;;
+  db-promote) shift; cmd_db_promote "$@" ;;
   backup) shift; exec scripts/backup.sh "$@" ;;
   rm) docker stack rm "$STACK"; docker compose -f "$SWARM_DIR/node/storage-mounter.yml" down 2>/dev/null || true
       for w in $(workers); do rsh "$w" 'cd ~/.mam-node 2>/dev/null && docker compose -f storage-mounter.yml down' 2>/dev/null || true; done ;;

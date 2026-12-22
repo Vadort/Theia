@@ -374,6 +374,68 @@ groups:
       dashboard: mam-ingest
       logs: '{service="ingest"} |= "MXL"'
       runbook: docs/observability.md#supervision-alertes
+- name: mam-database
+  rules:
+  - alert: MamDbBackupFailed
+    expr: max(mam_db_backup_last_failed{namespace="mam"}) == 1
+    for: 5m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Dernière sauvegarde de la base en échec
+      description: 'La dernière sauvegarde de la base a échoué après ses nouveaux essais ; la raison est dans Paramètres, « Sauvegardes de la base ».'
+      dashboard: mam-dependencies
+      logs: '{service="transcoder"} | event="db_backup_failed"'
+      runbook: docs/deployment.md
+  - alert: MamDbBackupLate
+    expr: max(mam_db_backup_late_seconds{namespace="mam"}) > 7200
+    for: 10m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Sauvegarde planifiée de la base en retard de plus de 2 h
+      description: 'Un créneau de sauvegarde n''est pas honoré : service transcoder arrêté, ou destination injoignable.'
+      dashboard: mam-dependencies
+      logs: '{service="transcoder"} | event=~"db_backup.*"'
+      runbook: docs/deployment.md
+  - alert: MamDbReplicaDown
+    expr: min(mam_db_replica_connected{namespace="mam"}) == 0
+    for: 10m
+    labels:
+      severity: critical
+      component: mam
+    annotations:
+      summary: Réplique de PostgreSQL déconnectée
+      description: 'La base principale n''a plus de copie à jour depuis 10 min : une panne ne serait pas rattrapée (scripts/swarm.sh db-status).'
+      dashboard: mam-dependencies
+      logs: '{service=~"postgres.*"}'
+      runbook: docs/deployment.md
+  - alert: MamDbReplicaLag
+    expr: max(mam_db_replica_lag_bytes{namespace="mam"}) > 256 * 1024 * 1024
+    for: 10m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Réplique de PostgreSQL en retard de {{ $value | humanize1024 }}o
+      description: 'La réplique ne suit plus la base principale (réseau ou disque du worker) ; une bascule perdrait ces écritures.'
+      dashboard: mam-dependencies
+      logs: '{service=~"postgres.*"}'
+      runbook: docs/deployment.md
+  - alert: MamDbOnReplica
+    expr: max(mam_db_on_replica{namespace="mam"}) == 1
+    for: 1m
+    labels:
+      severity: warning
+      component: mam
+    annotations:
+      summary: Base de Theia basculée sur le worker
+      description: 'La base du manager est tombée en panne et la réplique a pris le relais. Une fois la cause réglée : scripts/swarm.sh db-switchover.'
+      dashboard: mam-dependencies
+      logs: '{service=~"postgres.*"} |= " ha "'
+      runbook: docs/deployment.md
 # Production (HTTPS par Traefik, deploy/swarm/stack.prod.yml) : sans effet en local (aucune cible traefik).
 - name: mam-https
   rules:

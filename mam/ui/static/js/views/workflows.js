@@ -63,7 +63,7 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       if (!src || !p.path) return 'stockage et dossier à choisir';
       const dest = (p.target || 'object') === 'storage'
         ? (copyStorages.find((x) => x.id === p.dest_storage_id)?.name || 'stockage à choisir') : (p.folder_id ? folderLabel(p.folder_id) : 'dossier à choisir');
-      return `${src} › ${p.path}${p.include_subfolders === false ? '' : ' (et sous-dossiers)'} → ${dest}${p.source === 'delete' ? ' · original supprimé' : ''}`;
+      return `${src} › ${p.path}${p.include_subfolders === false ? '' : ' (et sous-dossiers)'}${p.sidecar && p.sidecar !== 'none' ? ' + XML/JSON' : ''} → ${dest}${p.source === 'delete' ? ' · original supprimé' : ''}`;
     }
     case 'asset.move': return p.folder_id ? `vers ${folderLabel(p.folder_id)}` : 'dossier à choisir';
     case 'metadata.set': {

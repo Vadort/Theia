@@ -80,6 +80,7 @@ redémarrage `any`) tant que leurs dépendances ne répondent pas.
 ```
 deploy/swarm/
   stack.yml                    commun : données (mam.data), API/indexer (mam.app), FFmpeg/ingest (mam.media), secrets, réseau
+  stack.replica.yml            réplique de PostgreSQL sur un worker, prise de relais (dès qu'il y a un worker)
   stack.logs.yml               Loki (nœud fixe), Grafana Alloy (global)
   stack.monitoring.yml         Prometheus, Alertmanager, Grafana, Jaeger, cAdvisor et node-exporter (global), exporters
   stack.local*.yml             ports publiés directement (8000, 3000), sans TLS
@@ -95,7 +96,7 @@ deploy/swarm/
 | Donnée | Où | Exigence |
 |---|---|---|
 | **Originaux, vignettes, proxys, pivots** | MinIO, volume `mam_miniodata` | nœud `mam.data` ; sauvegarde (chapitre 9). Pour la haute disponibilité : MinIO distribué ou S3 externe (`S3_ENDPOINT_URL`) — non fourni |
-| Base (source de vérité) | PostgreSQL, `mam_pgdata` | nœud `mam.data` ; dump quotidien |
+| Base (source de vérité) | PostgreSQL, `mam_pgdata` ; copie en continu dans `mam_pgreplica` (nœud `mam.replica`) | nœud `mam.data` ; réplique sur un worker et sauvegardes planifiées (chapitre 9) |
 | Index de recherche | Elasticsearch, `mam_esdata` | reconstructible (`scripts/swarm.sh reindex`) |
 | Files de tâches | Redis (AOF), `mam_redisdata` | perte tolérée (rattrapage depuis PostgreSQL) |
 | Travail FFmpeg | `mam-ffmpeg-work` | **local au nœud media**, partagé par le transcoder et les conteneurs FFmpeg |
@@ -104,7 +105,7 @@ deploy/swarm/
 
 Conséquences :
 - Les volumes Docker sont **locaux à un nœud** : chaque service à volume est épinglé par contrainte de placement.
-  Si son nœud tombe, le service attend son retour (pas de bascule automatique). **Aucun stockage partagé n'est
+  Si son nœud tombe, le service attend son retour (PostgreSQL : la réplique du worker peut prendre le relais, chapitre 9). **Aucun stockage partagé n'est
   requis** dans cette configuration ; un stockage partagé (NFS, Ceph…) ne serait utile que pour déplacer ces
   services librement, et n'est pas fourni.
 - Sur chaque nœud media, le transcoder et le lanceur FFmpeg partagent le volume de travail **local** du nœud : le
@@ -339,8 +340,8 @@ nœud de l'ingest.
 (lanceur en un seul exemplaire) est convertie au premier `deploy` : l'ancien lanceur est retiré juste avant
 (Swarm ne change pas le mode d'un service), les jobs en cours sont repris par la file.
 
-**Limites** : 4 workers au plus, un seul nœud d'ingest ; pas de haute disponibilité (nœud arrêté : la partie qu'il
-porte s'arrête ; un worker FFmpeg arrêté rend ses places en 60 s et les autres continuent ; l'arrêt du nœud
+**Limites** : 4 workers au plus, un seul nœud d'ingest ; pas de haute disponibilité, base exceptée (nœud arrêté : la partie qu'il
+porte s'arrête ; PostgreSQL a une réplique sur un worker, chapitre 9 ; un worker FFmpeg arrêté rend ses places en 60 s et les autres continuent ; l'arrêt du nœud
 d'ingest arrête l'ingest SRT et les proxys en direct). Retirer un worker supplémentaire :
 `scripts/swarm.sh unlabel <WORKER> media`, puis sur lui `docker compose -f ~/.mam-node/storage-mounter.yml down &&
 docker swarm leave`, `docker node rm <WORKER>`, et le retirer de `MAM_WORKERS` dans `local.override.env`. Retirer
@@ -532,9 +533,50 @@ compte de service AD/LDAP chiffré avec l'ancienne clé devient illisible ; l'é
 le ressaisir. Une migration depuis Compose (`scripts/swarm.sh secrets --from-env .env`) reprend `MAM_SECRET_KEY`
 du `.env` : le mot de passe enregistré reste lisible.
 
-## 9. Sauvegarde et restauration
+## 9. Réplique, sauvegarde et restauration
 
-`scripts/swarm.sh backup [--with-media]` (= `scripts/backup.sh`), **sur le nœud data** : dump PostgreSQL vérifié
+### Réplique de PostgreSQL
+
+Dès qu'il y a un worker, `scripts/swarm.sh deploy` place une seconde base sur lui (`postgres-replica`, étiquette
+`mam.replica`, sur le worker de l'ingest) : elle recopie en continu la base du manager (réplication asynchrone).
+`POSTGRES_REPLICA=off` dans `deploy/swarm/mam.env` s'en passe.
+
+| Panne | Ce qui se passe |
+|---|---|
+| PostgreSQL du manager ne démarre plus (données abîmées, disque plein) ou ne répond plus | redémarrage tenté, puis la réplique devient **seule** la base principale. L'application s'y reconnecte d'elle-même |
+| L'ancienne base revient | elle repart en réplique ; ses anciennes données restent dans `18/docker.ancienne` du volume `mam_pgdata` jusqu'à la bascule suivante |
+| Machine du manager éteinte, en veille ou coupée du réseau | **pas de prise de relais automatique** : vue du worker, une machine en veille ressemble à une machine morte, et deux bases principales donneraient des données divergentes. `scripts/swarm.sh db-promote`, une fois sûr qu'elle est arrêtée |
+| Réplique ou worker en panne | la base principale continue ; au retour, la réplique rattrape son retard ou se recopie entièrement |
+
+La réplication étant asynchrone, les toutes dernières écritures avant une panne peuvent manquer ; une réplique qui n'était
+plus à jour depuis `HA_SYNC_MAX_AGE` (120 s) n'est pas promue d'office. **La réplique ne remplace pas une sauvegarde** : une
+suppression par erreur y est recopiée aussitôt.
+
+```bash
+scripts/swarm.sh db-status       # base principale, réplique, retard (aussi dans Paramètres → Sauvegardes de la base)
+scripts/swarm.sh db-switchover   # échange les rôles proprement (retour sur le manager après une panne, maintenance)
+scripts/swarm.sh db-promote      # machine de la base principale perdue : la réplique prend sa place
+```
+
+L'application reçoit les deux adresses (`DB_REPLICA_HOST`) et garde celle qui accepte les écritures. Alertes : réplique
+déconnectée, réplique en retard, base basculée sur le worker. Fonctionnement : `deploy/postgres/ha.sh`.
+
+### Sauvegardes
+
+**Depuis l'interface (recommandé)** : Paramètres → **Sauvegardes de la base** (administrateurs).
+
+- **Quand** : certains jours à heure fixe (tous les jours à 02:30 par défaut), ou toutes les 1 à 12 h ; **Sauvegarder
+  maintenant** pour une copie immédiate. Un créneau manqué (machine en veille) est rattrapé une fois au retour ; un échec est
+  retenté 3 fois, à 10 minutes d'intervalle.
+- **Où** : un dossier d'un **stockage SMB ou NFS** en lecture et écriture (page Stockages), ou une **destination SFTP, FTPS,
+  FTP ou S3** de Paramètres → Destinations (à tester là-bas). Le dossier choisi sur un stockage n'est jamais indexé comme média.
+- **Quoi** : dump complet compressé (`pg_dump -Fc`), relu avant d'être déposé sous son nom final
+  (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
+- **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à
+  leur suppression dans l'historique. Theia ne supprime que les fichiers qu'il a écrits.
+- Exécution par le service transcoder (il a les montages). Alertes : dernière sauvegarde en échec, créneau en retard de 2 h.
+
+**En ligne de commande** : `scripts/swarm.sh backup [--with-media]` (= `scripts/backup.sh`), **sur le nœud data** : dump PostgreSQL vérifié
 (`pg_restore --list`) depuis le conteneur `mam_postgres`, archive du volume `mam_miniodata` avec `--with-media`,
 rotation, fichiers 0600 dans `BACKUP_DIR` (`~/mam-backups`). Planification (cron du nœud data) :
 
@@ -548,7 +590,7 @@ La dernière ligne répare chaque nuit l'index de recherche (synchronisations ab
 d'Elasticsearch, documents en retard ou orphelins), sans interrompre la recherche.
 
 ⚠ Copier `~/mam-backups` hors du serveur. Elasticsearch n'est pas sauvegardé (reconstruit par `reindex`) ; Redis
-non plus (rattrapage). Restauration, application arrêtée :
+non plus (rattrapage). Restauration, application arrêtée (sur la base principale : `scripts/swarm.sh db-status`) :
 
 ```bash
 docker service scale mam_api=0 mam_indexer=0 mam_transcoder=0 mam_search-sync=0 mam_ingest=0
