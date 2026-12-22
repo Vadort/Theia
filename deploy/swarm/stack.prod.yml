@@ -3,8 +3,13 @@
 # (certificat d'entreprise ou Let's Encrypt obtenu à part ; voir docs/deployment.md). Hôtes : MAM_HOST,
 # GRAFANA_HOST, TRAEFIK_HOST (tableau de bord ; deploy/swarm/production.env). Toute exposition sur Internet et l'ouverture du
 # pare-feu restent des décisions d'exploitation, à valider explicitement.
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   traefik:
+    logging: *logging
     image: traefik:v3.8.3   # ≥ 3.6 : négocie la version d'API de Docker (Docker 29 refuse l'API 1.24 des versions antérieures)
     command:
       - --providers.swarm.endpoint=unix:///var/run/docker.sock

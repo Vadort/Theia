@@ -72,9 +72,14 @@ x-app-node: &app-node
 x-ingest-node: &ingest-node
   constraints: [node.labels.mam.ingest == true]
 
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   # --- Données ---------------------------------------------------------------------------------------------
   postgres:
+    logging: *logging
     # Version figée par empreinte : une étiquette flottante changeait d'image à chaque déploiement et redémarrait la base.
     image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     # max_connections : processus × (DB_POOL_SIZE + DB_MAX_OVERFLOW) doit y tenir (docs/configuration.md).
@@ -105,6 +110,7 @@ services:
         reservations: {memory: 128M}
 
   redis:
+    logging: *logging
     # Version figée par empreinte : une étiquette flottante changeait d'image à chaque déploiement et redémarrait la base.
     image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     # Valkey (fork BSD de Redis, même protocole ; service gardé sous le nom « redis »). Files de tâches persistantes
@@ -125,6 +131,7 @@ services:
         limits: {cpus: "0.5", memory: "${REDIS_MEMORY:-384M}"}
 
   minio:
+    logging: *logging
     # Image Chainguard (non root), épinglée par digest. Originaux, vignettes, proxys et pivots.
     image: cgr.dev/chainguard/minio@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059
     command: server /data --console-address ":9001"
@@ -145,6 +152,7 @@ services:
         limits: {cpus: "${MINIO_CPUS:-1}", memory: "${MINIO_MEMORY:-768M}"}
 
   elasticsearch:
+    logging: *logging
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
     environment:
       discovery.type: single-node
@@ -178,6 +186,7 @@ services:
 
   # --- Application -----------------------------------------------------------------------------------------
   api:
+    logging: *logging
     image: ${MAM_IMAGE_RUNTIME:?MAM_IMAGE_RUNTIME (scripts/swarm.sh build)}
     env_file: mam.env
     environment:
@@ -215,6 +224,7 @@ services:
         reservations: {cpus: "${API_CPU_RESERVATION:-0.25}", memory: 128M}
 
   indexer:
+    logging: *logging
     image: ${MAM_IMAGE_MEDIA:?MAM_IMAGE_MEDIA (scripts/swarm.sh build)}
     env_file: mam.env
     environment: *app-env
@@ -233,6 +243,7 @@ services:
 
   # Synchronisation PostgreSQL (outbox) → Elasticsearch. Sans volume ; nœud app (proche d'Elasticsearch).
   search-sync:
+    logging: *logging
     image: ${MAM_IMAGE_RUNTIME}
     env_file: mam.env
     environment: *app-env
@@ -251,6 +262,7 @@ services:
   # le transcoder). Sur un nœud media : laisse le manager (PostgreSQL, API) tranquille ; plusieurs réplicas possibles
   # (étapes prises avec SKIP LOCKED : jamais deux fois la même).
   workflow:
+    logging: *logging
     image: ${MAM_IMAGE_RUNTIME}
     env_file: mam.env
     environment:
@@ -274,6 +286,7 @@ services:
   # sortie) vers l'extérieur ; hôtes d'API déclarés ou Internet selon la brique, jamais les services de Theia ;
   # chaque connexion journalisée (mam/script_proxy.py).
   script-proxy:
+    logging: *logging
     image: ${MAM_IMAGE_RUNTIME}
     env_file: mam.env
     environment: *app-env
@@ -294,6 +307,7 @@ services:
   # « transcoder » tourne sur le nœud de l'ingest (seul à lire les proxys en direct : l'enregistrement en cours n'existe
   # que là) ; « transcoder-extra », un par autre nœud media, traite vignettes, proxys, pivots et envois.
   transcoder: &transcoder
+    logging: *logging
     image: ${MAM_IMAGE_MEDIA}
     env_file: mam.env
     environment: &transcoder-env
@@ -326,6 +340,7 @@ services:
         limits: {cpus: "${TRANSCODER_CPUS:-1}", memory: "${TRANSCODER_MEMORY:-1G}"}
 
   transcoder-extra:
+    logging: *logging
     <<: *transcoder
     environment:
       <<: *transcoder-env
@@ -343,6 +358,7 @@ services:
   # restreints (image fixe, sans réseau, non root, lecture seule, sans capacités, CPU/mémoire/PID limités,
   # supprimés à la fin, au redémarrage du lanceur et par un nettoyeur périodique). API protégée par jeton.
   ffmpeg-launcher:
+    logging: *logging
     image: ${MAM_IMAGE_RUNTIME}
     command: python -m mam.launcher.main   # TCP 8090 (santé) + socket Unix pour le transcoder du nœud
     user: "10001:${DOCKER_GID:-999}"   # groupe propriétaire du socket sur l'hôte : accès sans être root
@@ -401,6 +417,7 @@ services:
   # Ingest SRT : ports UDP publiés en mode « host » (pas de maillage de routage : adresse source conservée,
   # latence minimale) sur le nœud de l'ingest (mam.ingest). Une seule instance (ports d'écoute). Un port par entrée.
   ingest:
+    logging: *logging
     image: ${MAM_IMAGE_MEDIA}
     env_file: mam.env
     environment:

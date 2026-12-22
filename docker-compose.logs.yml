@@ -6,8 +6,13 @@
 #
 # Variables (.env) : LOGS_RETENTION_DAYS (7), AUDIT_RETENTION_DAYS (90, journal d'audit), LOKI_MEMORY, ALLOY_MEMORY. Aucun secret : Loki n'est publié sur aucun
 # port de l'hôte (réseau Compose seulement) ; seuls Alloy (écriture) et Grafana (lecture) le joignent.
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   loki:
+    logging: *logging
     image: grafana/loki:3.5.5
     command: [-config.file=/etc/loki/loki.yml, -config.expand-env=true]
     environment:
@@ -27,6 +32,7 @@ services:
     restart: unless-stopped
 
   alloy:
+    logging: *logging
     image: grafana/alloy:v1.10.2
     # root et socket Docker en lecture seule : découverte des conteneurs et lecture de leurs logs par l'API Docker.
     # Accès étendu à l'hôte : image officielle, collecte limitée aux conteneurs de Theia (deploy/logs/alloy.alloy).

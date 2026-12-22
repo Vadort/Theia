@@ -15,8 +15,13 @@
 # par Docker (create_host_path), pour que l'api et l'ingest démarrent ; aucun flux n'est alors proposé.
 #
 # Encodage H.264 / AAC à la réception : prévoir plusieurs cœurs (INGEST_CPUS) en Full HD.
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   api:
+    logging: *logging
     environment:
       MXL_DOMAINS: /mxl
     volumes:
@@ -26,6 +31,7 @@ services:
         read_only: true
         bind: {create_host_path: true}
   ingest:
+    logging: *logging
     build: {context: ., target: media-mxl}
     image: mam-ingest-mxl
     environment:

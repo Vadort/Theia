@@ -12,12 +12,17 @@
 # Secrets : fichiers 0600 de MAM_NODE_SECRETS (/etc/mam/secrets sur le manager, écrits par `scripts/swarm.sh
 # secrets` ; ~/.mam-node/secrets sur un worker, copiés par `scripts/swarm.sh worker-mounter`).
 name: mam
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   # Service nommé « mounter » et non « storage-mounter » : Compose ajoute toujours le nom du service comme alias réseau,
   # et deux services de montage répondant à « storage-mounter » se partageaient les identifiants de l'API au hasard
   # (constaté sur un Swarm réel à deux nœuds). Seul l'alias MOUNTER_ALIAS compte : storage-mounter sur le principal,
   # storage-mounter-<nœud> sur un worker.
   mounter:
+    logging: *logging
     container_name: mam-storage-mounter-1
     image: ${MAM_IMAGE_MOUNTER:?MAM_IMAGE_MOUNTER (scripts/swarm.sh build)}
     environment:

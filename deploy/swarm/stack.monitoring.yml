@@ -14,6 +14,10 @@ x-otel: &otel
 x-restart: &restart {condition: any, delay: 10s}
 x-update: &update {parallelism: 1, order: stop-first, failure_action: rollback, monitor: 30s}
 
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   # --- Services de Theia : métriques et traces --------------------------------------------------------------
   api: {environment: *otel}
@@ -26,6 +30,7 @@ services:
 
   # --- Collecte -------------------------------------------------------------------------------------------
   prometheus:
+    logging: *logging
     image: prom/prometheus:v3.7.3
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -48,6 +53,7 @@ services:
         limits: {cpus: "${PROMETHEUS_CPUS:-0.5}", memory: "${PROMETHEUS_MEMORY:-512M}"}
 
   alertmanager:
+    logging: *logging
     image: prom/alertmanager:v0.29.0
     command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager]
     configs: [{source: alertmanager, target: /etc/alertmanager/alertmanager.yml}]
@@ -63,6 +69,7 @@ services:
   # Conteneurs de chaque nœud (CPU, mémoire, limites, réseau, E/S, OOM). Swarm n'accepte pas `privileged` :
   # lecture seule de l'hôte (cgroups, socket Docker). ≥ 0.54 : compatible stockage containerd de Docker 29.
   cadvisor:
+    logging: *logging
     image: ghcr.io/google/cadvisor:0.56.2
     command:
       - --docker_only=true
@@ -84,6 +91,7 @@ services:
         limits: {cpus: "0.3", memory: "${CADVISOR_MEMORY:-192M}"}
 
   node-exporter:
+    logging: *logging
     image: prom/node-exporter:v1.10.2
     hostname: "{{.Node.Hostname}}"   # node_uname_info{nodename} = nom du nœud : séries nommées par nœud dans Grafana
     command: [--path.rootfs=/host, "--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)"]
@@ -96,6 +104,7 @@ services:
         limits: {cpus: "0.5", memory: 64M}
 
   redis-exporter:
+    logging: *logging
     image: oliver006/redis_exporter:v1.97.0
     environment:
       REDIS_ADDR: redis://redis:6379
@@ -107,6 +116,7 @@ services:
         limits: {cpus: "0.25", memory: 64M}
 
   elasticsearch-exporter:
+    logging: *logging
     image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0
     entrypoint: ["/bin/sh", "-c", "ES_PASSWORD=\"$$(cat /run/secrets/es_monitor_password)\" exec /bin/elasticsearch_exporter --es.uri=http://elasticsearch:9200 --es.indices --no-es.aliases --es.timeout=10s"]
     environment:
@@ -119,6 +129,7 @@ services:
         limits: {cpus: "0.25", memory: 96M}
 
   postgres-exporter:
+    logging: *logging
     image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
     environment:
       DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
@@ -132,6 +143,7 @@ services:
         limits: {cpus: "0.25", memory: 96M}
 
   jaeger:
+    logging: *logging
     image: jaegertracing/jaeger:2.23.0
     command: [--config, /etc/jaeger/config.yaml]
     configs: [{source: jaeger, target: /etc/jaeger/config.yaml}]
@@ -143,6 +155,7 @@ services:
 
   # --- Consultation -------------------------------------------------------------------------------------------
   grafana:
+    logging: *logging
     image: grafana/grafana:12.3.0
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}

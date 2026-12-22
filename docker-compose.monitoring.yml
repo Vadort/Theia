@@ -18,28 +18,40 @@ x-otel: &otel
   OTEL_TRACES_SAMPLER: parentbased_traceidratio
   OTEL_TRACES_SAMPLER_ARG: ${OTEL_SAMPLE_RATIO:-0.2}
 
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   # --- Services de Theia : métriques et traces activées ---------------------------------------------------
   api:
+    logging: *logging
     environment:
       <<: *otel
       GRAFANA_PORT: "3000"                          # Paramètres → Outils : lien vers Grafana (port de l'hôte)
   indexer:
+    logging: *logging
     environment: *otel
   search-sync:
+    logging: *logging
     environment: *otel
   workflow:
+    logging: *logging
     environment: *otel
   transcoder:
+    logging: *logging
     environment: *otel
   ingest:
+    logging: *logging
     environment: *otel
   minio:
+    logging: *logging
     environment:
       MINIO_PROMETHEUS_AUTH_TYPE: public           # /minio/v2/metrics/cluster, réseau Compose seulement (port 9000 non publié)
 
   # --- Préparation (une fois, puis après un changement de mot de passe) -------------------------------------
   observability-setup:
+    logging: *logging
     profiles: [setup]
     build: {context: ., target: runtime}
     env_file: .env
@@ -52,6 +64,7 @@ services:
 
   # --- Collecte -------------------------------------------------------------------------------------------
   prometheus:
+    logging: *logging
     image: prom/prometheus:v3.7.3
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -71,6 +84,7 @@ services:
     restart: unless-stopped
 
   alertmanager:
+    logging: *logging
     image: prom/alertmanager:v0.29.0
     command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager]
     volumes:
@@ -83,6 +97,7 @@ services:
   # Conteneurs du projet et conteneurs FFmpeg dédiés : CPU, mémoire, réseau, E/S, OOM, limites.
   # Privilégié et en lecture seule sur l'hôte (cgroups, socket Docker) : image officielle, aucun port publié.
   cadvisor:
+    logging: *logging
     image: ghcr.io/google/cadvisor:0.56.2
     privileged: true
     command:
@@ -104,6 +119,7 @@ services:
 
   # Hôte : CPU, mémoire, disques (réseau : celui du conteneur, voir docs/observability.md).
   node-exporter:
+    logging: *logging
     image: prom/node-exporter:v1.10.2
     hostname: hote-mam   # node_uname_info{nodename} : même nom que l'étiquette instance (tableaux de bord communs)
     command: [--path.rootfs=/host, "--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)"]
@@ -114,6 +130,7 @@ services:
     restart: unless-stopped
 
   redis-exporter:
+    logging: *logging
     image: oliver006/redis_exporter:v1.97.0
     environment:
       REDIS_ADDR: redis://redis:6379
@@ -123,6 +140,7 @@ services:
     restart: unless-stopped
 
   elasticsearch-exporter:
+    logging: *logging
     image: quay.io/prometheuscommunity/elasticsearch-exporter:v1.11.0
     # --no-es.aliases : alias d'index non collectés (inutilisés par les tableaux de bord) ; sinon erreur 403 toutes les
     # 30 s, le compte de supervision n'ayant volontairement pas le droit view_index_metadata.
@@ -135,6 +153,7 @@ services:
     restart: unless-stopped
 
   postgres-exporter:
+    logging: *logging
     image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
     environment:
       DATA_SOURCE_URI: postgres:5432/postgres?sslmode=disable
@@ -146,6 +165,7 @@ services:
 
   # Traces OpenTelemetry (OTLP HTTP 4318), consultées dans Grafana (source Jaeger) : interface non publiée.
   jaeger:
+    logging: *logging
     image: jaegertracing/jaeger:2.23.0
     command: [--config, /etc/jaeger/config.yaml]
     volumes: [./deploy/monitoring/jaeger.yml:/etc/jaeger/config.yaml:ro]
@@ -155,6 +175,7 @@ services:
 
   # --- Consultation -------------------------------------------------------------------------------------------
   grafana:
+    logging: *logging
     image: grafana/grafana:12.3.0
     environment:
       # Compte administrateur appliqué à la PREMIÈRE initialisation de Grafana (volume grafanadata vide) ; ensuite,

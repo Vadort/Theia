@@ -14,8 +14,13 @@
 #
 # Sécurité : application sans authentification, exécutée en root par son image : publiée sur 127.0.0.1 seulement
 # (MXL_DEMO_BIND), port TCP distinct des ports SRT (UDP INGEST_PORT_MIN–MAX). Elle ÉCRIT dans la racine MXL.
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   mxl-demo-generator:
+    logging: *logging
     image: ghcr.io/cbcrc/test-generator:hands-on-d72446f-mxl-8f3f1096   # étiquette figée (SDK MXL 8f3f1096)
     platform: linux/amd64
     ports:

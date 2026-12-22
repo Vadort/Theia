@@ -13,12 +13,18 @@
 # montage n'existe pas (pas de create_host_path) : scripts/swarm.sh crée le dossier sur le nœud de l'ingest avant le
 # déploiement et y installe une règle systemd-tmpfiles (/etc/tmpfiles.d/mam-mxl.conf) qui le recrée, au nom de root,
 # à chaque démarrage du serveur.
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   api:
+    logging: *logging
     environment:
       MXL_DOMAINS: /mxl
       MXL_CATALOG: "1"
   ingest:
+    logging: *logging
     image: ${MAM_IMAGE_MEDIA_MXL:?MAM_IMAGE_MEDIA_MXL (scripts/swarm.sh build)}
     environment:
       MXL_DOMAINS: /mxl

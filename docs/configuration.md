@@ -127,6 +127,13 @@ Au redémarrage, les services lancés avant PostgreSQL/Redis échouent puis sont
 
 Vérification après un reboot : `docker compose ps` (tous `running`, `healthy` pour ceux qui ont un healthcheck) et `curl -fsS http://IP_DU_SERVEUR:8000/ready`.
 
+### Journaux des conteneurs
+
+Tous les services (Compose et Swarm, supervision comprise) écrivent leurs journaux Docker en `json-file` limités à
+**3 fichiers de 50 Mo par conteneur** (ancre `x-logging` de chaque fichier de pile) : sans limite, ils grossissaient
+sans fin sur chaque nœud. L'historique complet reste dans Loki (Alloy lit les journaux par l'API Docker, rotation
+comprise). Les conteneurs de jobs FFmpeg sont supprimés à la fin du job, avec leurs journaux.
+
 ## Performances et images
 
 Mesures avant/après sur 10 000 médias (pile jetable, détails et méthode : [scripts/bench/RESULTS.md](../scripts/bench/RESULTS.md)) :

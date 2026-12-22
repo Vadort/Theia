@@ -3,14 +3,20 @@
 # réseau Compose, par storage-mounter : hôtes « samba-test » et « nfs-test »).
 #   SMB_TEST_PASSWORD=… docker compose -f docker-compose.yml -f docker-compose.storage-test.yml up -d samba-test nfs-test
 #   docker compose -f docker-compose.yml -f docker-compose.storage-test.yml rm -sf samba-test nfs-test
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   samba-test:
+    logging: *logging
     build: {context: deploy/storage-test, dockerfile: Dockerfile.samba}
     environment:
       SMB_TEST_PASSWORD: ${SMB_TEST_PASSWORD:?SMB_TEST_PASSWORD requis pour le serveur SMB de test}
     volumes: [smbtestdata:/share]
     mem_limit: 128m
   nfs-test:
+    logging: *logging
     build: {context: deploy/storage-test, dockerfile: Dockerfile.nfs}
     cap_add: [DAC_READ_SEARCH, SYS_RESOURCE]   # NFS-Ganesha (FSAL VFS : open_by_handle_at)
     volumes: [nfstestdata:/export]

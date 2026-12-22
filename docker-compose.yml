@@ -1,5 +1,10 @@
+x-logging: &logging              # journaux Docker bornés (json-file : 3 fichiers de 50 Mo par conteneur au plus) ;
+  driver: json-file               # sans limite, ils grossissaient sans fin sur chaque nœud (constat du 22/12/2026)
+  options: {max-size: "50m", max-file: "3"}
+
 services:
   postgres:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     # Version figée par empreinte : une étiquette flottante changeait d'image à chaque déploiement et redémarrait la base.
     image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
@@ -19,6 +24,7 @@ services:
     mem_limit: ${POSTGRES_MEMORY:-512m}   # test de charge : 70 Mio au plus (scripts/loadtest/RESULTS.md)
 
   redis:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     # Version figée par empreinte : une étiquette flottante changeait d'image à chaque déploiement et redémarrait la base.
     image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
@@ -34,6 +40,7 @@ services:
     mem_limit: ${REDIS_MEMORY:-384m}      # REDIS_MAXMEMORY (256 Mo) + réécriture de l'AOF
 
   minio:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     # minio/minio a été retiré de Docker Hub et de quay.io : image Chainguard (non root, uid 65532), épinglée par digest
     image: cgr.dev/chainguard/minio@sha256:f6243be11aaaa2fe654d260558e2b3fcef50135e78a3abfd0db802b13444f059  # MinIO RELEASE.2026-11-23T00-10-37Z
@@ -47,6 +54,7 @@ services:
     mem_limit: ${MINIO_MEMORY:-768m}      # test de charge : 373 Mio au plus
 
   elasticsearch:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
     environment:
@@ -65,6 +73,7 @@ services:
       retries: 30
 
   api:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     build: {context: ., target: runtime}
     env_file: .env
@@ -97,6 +106,7 @@ services:
       minio: {condition: service_started}
 
   indexer:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     build: {context: ., target: media}
     env_file: .env
@@ -115,6 +125,7 @@ services:
 
   # Synchronisation PostgreSQL (outbox) → Elasticsearch.
   search-sync:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     build: {context: ., target: runtime}
     env_file: .env
@@ -128,6 +139,7 @@ services:
 
   # Moteur de workflows (briques) : requêtes courtes en base ; le travail lourd est mis en file pour le transcoder.
   workflow:
+    logging: *logging
     restart: unless-stopped
     build: {context: ., target: runtime}
     env_file: .env
@@ -145,6 +157,7 @@ services:
   # vers l'extérieur ; hôtes d'API déclarés ou Internet selon la brique, jamais les services de Theia ; chaque
   # connexion journalisée (mam/script_proxy.py).
   script-proxy:
+    logging: *logging
     restart: unless-stopped
     build: {context: ., target: runtime}
     env_file: .env
@@ -158,6 +171,7 @@ services:
   # Worker FFmpeg (vignettes, proxys). Sans port ni état local : se met à l'échelle avec
   #   docker compose up -d --scale transcoder=N
   transcoder:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     build: {context: ., target: media}
     env_file: .env
@@ -190,6 +204,7 @@ services:
   # FFmpeg »), protégée par LAUNCHER_TOKEN, non publiée hors du réseau Compose. Il construit lui-même
   # des conteneurs restreints : image fixe, sans réseau, non root, lecture seule, sans capacités, limites.
   ffmpeg-launcher:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     build: {context: ., target: runtime}
     command: uvicorn mam.launcher.main:app --host 0.0.0.0 --port 8090 --no-access-log
@@ -249,6 +264,7 @@ services:
   # Ports publiés sur 127.0.0.1 par défaut : les ouvrir au réseau (INGEST_BIND=0.0.0.0) est une décision
   # d'exploitation (pare-feu), à prendre explicitement.
   ingest:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     build: {context: ., target: media}
     env_file: .env
@@ -276,6 +292,7 @@ services:
   # interne réduite au dépôt des identifiants SMB (MOUNTER_TOKEN), gardés dans son volume privé.
   # Les montages sont créés sous STORAGE_HOST_ROOT (propagation rshared) et vus par les autres services.
   storage-mounter:
+    logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
     build: {context: ., target: mounter}
     env_file: .env
