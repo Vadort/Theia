@@ -266,6 +266,11 @@ class JobIn(BaseModel):
     network: Literal["none", "egress"] = Field("none", description="egress : script avec accès réseau par le proxy")
     proxy_auth: str | None = Field(None, pattern=r"^[0-9a-f-]{36}\.(hosts|free):[0-9a-f]{64}$",
                                    description="identifiant du proxy des scripts (job.mode:signature)")
+    # Tour d'attente quand les places sont prises : le même `waiter` à chaque nouvel essai. Sans lui, le job démarre dès
+    # qu'il y a une place, sans passer par la file (envois, essais, worker d'une version précédente).
+    waiter: uuid.UUID | None = None
+    priority: int = Field(0, ge=0, le=4, description="0 aucune … 3 urgent (mam.priority), 4 proxy en direct")
+    waited_s: float = Field(0, ge=0, le=7 * 86_400, description="attente depuis la première demande")
 
 
 class OutputDir(BaseModel):
@@ -296,6 +301,9 @@ def gpu_limit(settings: "Settings", cpu_limit: int, host_memory: int) -> int:
     return limit
 
 
+WAITER_TTL = 10.0           # demande qui ne revient plus (worker arrêté, job annulé) : son tour est perdu après ce délai
+
+
 class Launcher:
     def __init__(self, backend, settings: Settings):
         self.backend = backend
@@ -304,6 +312,7 @@ class Launcher:
         self.active: dict[str, str] = {}   # job → conteneur, jobs suivis par un flux en cours
         self.weights: dict[str, int] = {}  # job → places occupées (grand conteneur)
         self.gpu_jobs: set[str] = set()     # jobs lancés sur les places GPU
+        self.waiting: dict[str, tuple] = {} # demande en attente → (places GPU ?, rang, dernière visite)
         self.tick = 1.0                     # période de la surveillance (inactivité, plafond)
         self._gpu: dict[str, dict] = {}     # derniers statuts NVENC / OpenCL vérifiés (cache)
         ncpu, mem = backend.info()
@@ -524,26 +533,49 @@ class Launcher:
         log.info(f"disponibilité de {name} (conteneurs de jobs)", extra={"event": f"{api}_check", **result})
         return result
 
+    def _refuse(self, job: JobIn, detail: str) -> None:
+        """429, avec le tour : le premier de la file revient plus souvent, pour reprendre aussitôt une place libérée."""
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail,
+                            headers={"X-Theia-Next": "1"} if job.waiter and self._ahead(job) is False else None)
+
+    def _ahead(self, job: JobIn) -> bool:
+        """Une autre demande passe-t-elle avant, pour les mêmes places ? (priorité, puis la plus ancienne)"""
+        gpu, rank, _ = self.waiting.get(str(job.waiter), (None, None, 0))
+        return rank is None or any(g == gpu and r < rank for g, r, _ in self.waiting.values())
+
+    def _take_turn(self, job: JobIn, on_gpu: bool) -> None:
+        now = time.monotonic()
+        self.waiting = {k: v for k, v in self.waiting.items() if now - v[2] < WAITER_TTL}
+        if job.waiter is None or (not on_gpu and self.weight(job) > self.limit):   # trop grand pour ce serveur : ne bloque personne
+            return
+        key = str(job.waiter)
+        known = self.waiting.get(key)
+        since = known[1][1] if known else now - job.waited_s          # rang stable d'une visite à l'autre
+        self.waiting[key] = (on_gpu, (-job.priority, since, key), now)
+        if self._ahead(job):
+            self._refuse(job, "places FFmpeg prises : d'autres traitements attendent avant celui-ci")
+
     def start(self, job: JobIn) -> str:
         command = self.validate(job)
         if job.gpu and not self.gpu_status(job.gpu_api)["available"]:
             raise HTTPException(status.HTTP_409_CONFLICT, f"{GPU_NAMES[job.gpu_api]} indisponible : job à lancer sans GPU")
         with self.lock:
-            running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
             on_gpu = self.on_gpu_places(job)
+            self._take_turn(job, on_gpu)
+            running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
             if on_gpu:
                 if sum(1 for c in running if c["job"] in self.gpu_jobs) + 1 > self.gpu_limit:
-                    raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
-                                        f"capacité GPU atteinte ({self.gpu_limit} conteneurs NVENC)")
+                    self._refuse(job, f"capacité GPU atteinte ({self.gpu_limit} conteneurs NVENC)")
             else:
                 extra = sum(w - 1 for jid, w in self.weights.items() if jid in self.active)
                 if self._cpu_running(running) + extra + self.weight(job) > self.limit:
-                    raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"capacité atteinte ({self.limit} conteneurs)")
+                    self._refuse(job, f"capacité atteinte ({self.limit} conteneurs)")
             if str(job.job_id) in self.active:
                 raise HTTPException(status.HTTP_409_CONFLICT, "job déjà en cours")
             name = f"mam-ffmpeg-{str(job.job_id)[:8]}-{uuid.uuid4().hex[:6]}"
             container_id = self.backend.run(name, self.spec(job, command))
             self.active[str(job.job_id)] = container_id
+            self.waiting.pop(str(job.waiter), None)
             if on_gpu:
                 self.gpu_jobs.add(str(job.job_id))
             elif self.weight(job) > 1:

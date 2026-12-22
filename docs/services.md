@@ -223,7 +223,8 @@ file Redis ──▶ transcoder ──(HTTP + LAUNCHER_TOKEN)──▶ ffmpeg-la
 ```
 
 - **File d'attente** : un fil ne prend une tâche **qu'après avoir obtenu une place**. Les jobs excédentaires
-  restent `pending` et démarrent dès qu'une place se libère.
+  restent `pending` et démarrent dès qu'une place se libère. Si le lanceur est plein (places GPU prises, par exemple), il
+  garde un tour par demande : priorité la plus haute, puis la plus ancienne (« En attente d'une place FFmpeg », page Jobs).
 - **Plusieurs workers (Swarm)** : chaque nœud FFmpeg a son transcoder (`transcoder` sur le nœud d'ingest,
   `transcoder-extra` sur les autres) et son lanceur, joint par un socket Unix local (`LAUNCHER_URL=unix://…`).
   Une place est prise à la fois dans la limite du cluster (12 au plus) et dans celle du nœud (`MAM_NODE`) ; seul

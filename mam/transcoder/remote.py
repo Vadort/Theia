@@ -72,13 +72,62 @@ class LauncherError(Exception):
 
 class LauncherBusy(LauncherError):
     """Lanceur plein (HTTP 429) : toutes ses places sont prises (grand conteneur de transcription compté plusieurs fois,
-    proxys d'ingest en direct…). Attendre une place et réessayer, ce n'est pas un échec du traitement."""
+    proxys d'ingest en direct…). Attendre une place et réessayer, ce n'est pas un échec du traitement.
+    `next_in_line` : premier de la file d'attente du lanceur, à relancer sans tarder."""
+
+    def __init__(self, *args, next_in_line: bool = False):
+        super().__init__(*args)
+        self.next_in_line = next_in_line
 
 
 class LauncherUnavailable(LauncherBusy):
     """Lanceur injoignable avant toute réponse (redémarrage, conteneur remplacé par Swarm, socket absent) : même
     conduite qu'un lanceur plein — attendre et réessayer sans consommer les tentatives du traitement. Constaté en test
     de charge : 8 jobs en échec pendant les quelques secondes du redémarrage du lanceur."""
+
+
+_TURN = threading.local()
+LIVE_PRIORITY = 4                                  # proxy d'un ingest en direct : la réception n'attend pas
+
+
+class Turn:
+    """Tour d'un traitement dans la file d'attente du lanceur (priorité, puis ordre d'arrivée), gardé d'un essai à l'autre :
+    `with turn:` autour de chaque essai ; `delay(exc)` : attente avant le suivant."""
+
+    def __init__(self, priority: int = 0, on_start: Callable[[], None] | None = None):
+        self.on_start = on_start                       # place obtenue
+        self.id, self.priority, self.since, self._backoff = str(uuid.uuid4()), int(priority or 0), time.monotonic(), 2.0
+
+    def __enter__(self) -> "Turn":
+        _TURN.current = self
+        return self
+
+    def __exit__(self, *exc) -> None:
+        _TURN.current = None
+
+    def fields(self) -> dict:
+        return {"waiter": self.id, "priority": self.priority, "waited_s": round(time.monotonic() - self.since, 3)}
+
+    def delay(self, exc: LauncherBusy) -> float:
+        if isinstance(exc, LauncherUnavailable):       # lanceur redémarré : essais de plus en plus espacés
+            wait, self._backoff = self._backoff, min(self._backoff * 1.5, 15.0)
+            return wait
+        return 0.5 if exc.next_in_line else 2.0        # bien moins que WAITER_TTL du lanceur : le tour est conservé
+
+
+def _turn_fields() -> dict:
+    turn = getattr(_TURN, "current", None)
+    return turn.fields() if turn else {}
+
+
+def _turn_started() -> None:
+    turn = getattr(_TURN, "current", None)
+    if turn and turn.on_start:
+        turn.on_start()
+
+
+def _is_next(resp) -> bool:
+    return (getattr(resp, "headers", None) or {}).get("X-Theia-Next") == "1"
 
 
 class LauncherRunner:
@@ -158,7 +207,7 @@ class LauncherRunner:
         job_id = getattr(self._local, "job_id", None)
         if not job_id:
             raise RuntimeError("LauncherRunner : appeler dans un bloc workspace()")
-        payload = {"job_id": job_id, "args": args, "timeout_s": int(timeout)}
+        payload = {"job_id": job_id, "args": args, "timeout_s": int(timeout), **_turn_fields()}
         if idle_timeout:
             payload["idle_timeout_s"] = int(idle_timeout)
         if gpu:
@@ -179,11 +228,12 @@ class LauncherRunner:
         done = None
         try:
             if resp.status == 429:
-                raise LauncherBusy(f"lanceur : {resp.data[:200].decode(errors='replace')}")
+                raise LauncherBusy(f"lanceur : {resp.data[:200].decode(errors='replace')}", next_in_line=_is_next(resp))
             if resp.status == 503:                 # verrou interne du lanceur indisponible : attendre, pas un échec
                 raise LauncherUnavailable(f"lanceur : {resp.data[:200].decode(errors='replace')}")
             if resp.status != 200:
                 raise LauncherError(f"lanceur : HTTP {resp.status} {resp.data[:200].decode(errors='replace')}")
+            _turn_started()
             for raw in resp:
                 event = json.loads(raw)
                 if event.get("event") == "progress" and on_progress and duration:
@@ -240,7 +290,7 @@ class LauncherRunner:
         self._post(job_id, payload, timeout, None, None, None)
 
     def _post(self, job_id: str, payload: dict, timeout: int, idle_timeout, on_progress, duration) -> None:
-        body = json.dumps(payload).encode()
+        body = json.dumps({**payload, **_turn_fields()}).encode()
         try:
             resp = self.http.request("POST", f"{self.url}/jobs", body=body, headers=self._headers(), preload_content=False,
                                      timeout=urllib3.Timeout(connect=5, read=(idle_timeout or timeout) + 60))
@@ -252,12 +302,13 @@ class LauncherRunner:
                 # Réponse lue en entier avant de rendre la connexion au pool : sinon la requête suivante sur cette
                 # connexion échoue (ResponseNotReady, constaté au test de charge avec un lanceur plein).
                 resp.drain_conn()
-                raise LauncherBusy("lanceur : capacité atteinte, nouvel essai")
+                raise LauncherBusy("lanceur : capacité atteinte, nouvel essai", next_in_line=_is_next(resp))
             if resp.status == 503:
                 resp.drain_conn()
                 raise LauncherUnavailable("lanceur occupé (verrou interne), nouvel essai")
             if resp.status != 200:
                 raise FFmpegError(f"lanceur : HTTP {resp.status} {resp.data[:300].decode(errors='replace')}")
+            _turn_started()
             for raw in resp:
                 event = json.loads(raw)
                 if event.get("event") == "progress" and on_progress and duration:

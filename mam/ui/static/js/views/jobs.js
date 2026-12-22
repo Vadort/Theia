@@ -65,6 +65,7 @@ export const showSends = (kind) => !kind || kind === 'send';
 /** Texte de la colonne « Progression ». */
 export function progressText(job) {
   if (job.status === 'ready') return 'Terminé';
+  if (job.status === 'processing' && job.waiting) return 'En attente d’une place FFmpeg';
   if (job.status === 'processing') return job.progress === null || job.progress === undefined ? 'En cours…' : `${job.progress} %`;
   if (job.status === 'pending') return 'En attente';
   return job.progress ? `Interrompu à ${job.progress} %` : '—';
@@ -188,7 +189,7 @@ export async function render({ api, params, main, signal, navigate }) {
     const actions = job.can_retry
       ? h('button', { type: 'button', class: 'btn btn-small requires-online', onclick: (e) => retry(job, e.currentTarget) }, icon('retry', { size: 15 }), 'Relancer')
       : job.status === 'failed' ? h('span', { class: 'help' }, 'Droit de modification requis') : '—';
-    const progress = job.status === 'processing'
+    const progress = job.status === 'processing' && !job.waiting
       ? h('div', { class: 'job-progress' },
         job.progress === null || job.progress === undefined
           ? h('progress', { 'aria-label': 'Avancement inconnu' })

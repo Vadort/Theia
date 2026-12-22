@@ -745,7 +745,7 @@ const S=[
 ["c","trc","rd","BLMOVE derive","BLMOVE mam:q:derive → :processing","",""],
 ["c","trc","pg","processing","INSERT/UPDATE derivatives(asset, kind) status=processing, attempts+1, progress=0","Ligne unique par (asset, type).","job supprimé depuis la page Jobs (removed_at) → tâche ignorée"],
 ["c","trc","s3","GetObject original","GetObject originals/<id> → ffmpeg-work/<job_id>/source","job_id = UUIDv4, dossier supprimé à la fin quoi qu'il arrive.",""],
-["c","trc","lch","POST /jobs","POST /jobs {job_id, args, timeout_s, idle_timeout_s, gpu}","Arguments vérifiés : tout chemin absolu doit rester dans les montages du job.","429 capacité atteinte → nouvel essai ; 422 chemin hors du job"],
+["c","trc","lch","POST /jobs","POST /jobs {job_id, args, timeout_s, idle_timeout_s, gpu, waiter, priority, waited_s}","Arguments vérifiés : tout chemin absolu doit rester dans les montages du job.","429 places prises → nouvel essai, tour gardé (priorité, puis ancienneté) ; 422 chemin hors du job"],
 ["c","lch","ctn","create + start","create_container(image fixe, entrypoint ffmpeg, network none, read_only, cap_drop ALL, Subpath job_id)","Nom mam-ffmpeg-<8>-<6 hex>, étiquette job_id.","GPU demandé mais non vérifié → 409"],
 ["r","lch","trc","NDJSON started","{\"event\":\"started\",\"container\":\"…\"}","",""],
 ["r","ctn","lch","stdout -progress","out_time_us=… (lu ligne à ligne, chien de garde)","Inactivité ou plafond dépassé → kill du conteneur.",""],

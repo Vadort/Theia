@@ -5,7 +5,7 @@ import uuid
 
 import fakeredis
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -607,6 +607,36 @@ def test_full_launcher_makes_the_task_wait_for_a_place_without_using_its_attempt
     asset2 = add_asset(Session)
     run_one(t, queue, "thumbnail", asset2)
     assert [x for x in derivatives(Session) if str(x.asset_id) == asset2][0].status is DerivativeStatus.PENDING   # nouvel essai prévu
+
+
+def test_waiting_for_a_place_is_shown_and_follows_the_priority(env):
+    """« En attente d'une place » pendant l'attente seulement ; la priorité changée entre deux essais est prise en compte."""
+    from mam.transcoder import remote
+    Session, queue = env
+    asset_id = add_asset(Session)
+    seen, ok = [], fake_ffmpeg()
+
+    def ffmpeg(args, timeout, **kw):
+        fields = remote._turn_fields()
+        seen.append((fields["waiter"], fields["priority"], derivatives(Session)[0].waiting))
+        if len(seen) < 3:
+            raise remote.LauncherBusy("plein", next_in_line=len(seen) == 2)
+        remote._turn_started()
+        seen.append(derivatives(Session)[0].waiting)
+        return ok(args, timeout, **kw)
+
+    def sleep(seconds):
+        waits.append(seconds)
+        with Session() as s:
+            s.scalars(select(Derivative)).one().priority = 3
+            s.commit()
+    waits, t = [], make(env, ffmpeg=ffmpeg)
+    t.sleep = sleep
+    run_one(t, queue, "thumbnail", asset_id)
+    assert [x[1:] for x in seen[:3]] == [(0, False), (3, True), (3, True)] and seen[3] is False
+    assert len({x[0] for x in seen[:3]}) == 1 and waits == [2.0, 0.5]
+    [d] = derivatives(Session)
+    assert d.status is DerivativeStatus.READY and not d.waiting and remote._turn_fields() == {}
 
 
 def test_media_deleted_during_the_render_leaves_no_file_behind(env):

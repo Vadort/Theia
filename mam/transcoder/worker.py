@@ -101,6 +101,7 @@ class Transcoder:
         # place jusqu'à busy_wait_seconds, sans compter de tentative (sinon 3 refus en 1 s abandonnaient la tâche).
         self.busy_wait_seconds = 3600
         self.sleep = time.sleep
+        self._job = threading.local()        # dérivé traité par ce fil : attente d'une place affichée, priorité relue
 
     def handle(self, task: Task) -> None:
         """Traite une tâche et la confirme ou la signale en échec. Ne lève pas d'exception métier."""
@@ -166,7 +167,9 @@ class Transcoder:
             deriv.attempts += 1
             deriv.error = None
             deriv.progress = 0
+            deriv.waiting = False
             db.commit()
+            self._job.deriv_id = deriv.id
 
             try:
                 with self.workspace() as work:
@@ -261,7 +264,9 @@ class Transcoder:
             deriv.decision, deriv.encoder = None, None
             deriv.status, deriv.error, deriv.progress = DerivativeStatus.PROCESSING, None, 0
             deriv.attempts += 1
+            deriv.waiting = False
             db.commit()
+            self._job.deriv_id = deriv.id
 
             def fail(message: str) -> None:
                 deriv.status, deriv.error = DerivativeStatus.FAILED, message[:2000]
@@ -362,25 +367,49 @@ class Transcoder:
 
     def _ff(self, kind: str, args: list[str], timeout: int, **kw) -> None:
         """Lance un job FFmpeg (local ou conteneur dédié) ; lanceur plein : attente d'une place (voir busy_wait_seconds)."""
-        from mam.transcoder.remote import LauncherBusy, LauncherUnavailable
+        from mam.transcoder.remote import LIVE_PRIORITY, LauncherBusy, LauncherUnavailable, Turn
         deadline = time.monotonic() + self.busy_wait_seconds
-        delay, waited = 2.0, False
+        deriv_id = None if kind == "live" else getattr(self._job, "deriv_id", None)
+        waited = False
+        turn = Turn(LIVE_PRIORITY if kind == "live" else self._priority(deriv_id),
+                    on_start=lambda: waited and self._waiting(deriv_id, False))
         while True:
             try:
-                return self._ff_once(kind, args, timeout, **kw)
+                with turn:
+                    return self._ff_once(kind, args, timeout, **kw)
             except LauncherBusy as exc:
                 if time.monotonic() >= deadline:
                     raise
                 if not waited:
                     waited = True
+                    self._waiting(deriv_id, True)
                     if isinstance(exc, LauncherUnavailable):        # redémarrage du lanceur : attente, pas un échec
                         log.info("lanceur FFmpeg injoignable : %s en attente", kind,
                                  extra={"event": "derivative_launcher_down", "kind": kind})
                     else:
                         log.info("lanceur FFmpeg plein : %s en attente d'une place", kind,
                                  extra={"event": "derivative_launcher_busy", "kind": kind})
-                self.sleep(delay)
-                delay = min(delay * 1.5, 15.0)
+                self.sleep(turn.delay(exc))
+                if not exc.next_in_line:
+                    turn.priority = LIVE_PRIORITY if kind == "live" else self._priority(deriv_id)   # modifiable pendant l'attente
+
+    def _priority(self, deriv_id: uuid.UUID | None) -> int:
+        if deriv_id is None:
+            return 0
+        with self.session_factory() as db:
+            return db.scalar(select(Derivative.priority).where(Derivative.id == deriv_id)) or 0
+
+    def _waiting(self, deriv_id: uuid.UUID | None, waiting: bool) -> None:
+        """« En attente d'une place » dans la page Jobs (affichage seulement : ne fait jamais échouer le traitement)."""
+        if deriv_id is None:
+            return
+        try:
+            with self.session_factory() as db:
+                db.execute(update(Derivative).where(Derivative.id == deriv_id).values(waiting=waiting))
+                db.commit()
+        except Exception:
+            log.warning("attente d'une place non affichée (base injoignable)", exc_info=True,
+                        extra={"event": "derivative_waiting_not_saved"})
 
     def _ff_once(self, kind: str, args: list[str], timeout: int, **kw) -> None:
         """Un job FFmpeg (local ou conteneur dédié) : durée, issue et span de trace par type de dérivé."""

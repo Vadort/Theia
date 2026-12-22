@@ -973,12 +973,12 @@ class MediaRunner:
         """Lance un conteneur ; lanceur plein (429 : places prises par un grand conteneur de transcription, des proxys
         d'ingest en direct…) : place rendue, attente, nouvel essai, jusqu'à BUSY_WAIT_SECONDS. Le compteur partagé des
         places ne connaît pas le poids réel des conteneurs : sans cela la brique échouait (« capacité atteinte »)."""
-        from mam.transcoder.remote import LauncherBusy, LauncherUnavailable
+        from mam.transcoder.remote import LauncherBusy, LauncherUnavailable, Turn
         deadline = self.clock() + BUSY_WAIT_SECONDS
-        delay, waited = 2.0, False
+        turn, waited = Turn(self._run_priority(job_id)), False
         while True:
             try:
-                with self._slot(job_id), self._alive(job_id):
+                with self._slot(job_id), self._alive(job_id), turn:
                     fn()
                 return
             except LauncherBusy as exc:
@@ -995,9 +995,16 @@ class MediaRunner:
                              else "lanceur FFmpeg plein : travail média en attente d'une place",
                              extra={"event": "workflow_media_launcher_down" if down else "workflow_media_launcher_busy",
                                     "job_id": str(job_id)})
-                time.sleep(delay)
+                time.sleep(turn.delay(exc))
                 self._step(job_id)
-                delay = min(delay * 1.5, 15.0)
+                if not exc.next_in_line:
+                    turn.priority = self._run_priority(job_id)         # modifiable pendant l'attente
+
+    def _run_priority(self, job_id) -> int:
+        from mam.models import WorkflowMediaJob, WorkflowRun
+        with self.session() as db:
+            return db.scalar(select(WorkflowRun.priority).join(WorkflowMediaJob, WorkflowMediaJob.run_id == WorkflowRun.id)
+                             .where(WorkflowMediaJob.id == job_id)) or 0
 
     def _ff(self, job_id, args, duration=None, lo=5, hi=95, gpu=False) -> None:
         clip = getattr(_CURRENT, "clip", None)

@@ -447,3 +447,57 @@ def test_streams_use_their_own_docker_connection():
     next(gen)
     gen.close()                                        # client parti en plein flux
     assert closed == [True, True, True]
+
+
+# --- Tour d'attente (priorité, puis ordre d'arrivée) ----------------------------------------------------------------
+
+def _ask(launcher, waiter, priority=0, waited=0.0, gpu=True):
+    """Une demande : « ok » si elle démarre, sinon « suivant » (premier de la file) ou « attend »."""
+    j = _nvenc_job() if gpu else JobIn(**job())
+    j = j.model_copy(update={"waiter": waiter, "priority": priority, "waited_s": waited})
+    try:
+        launcher.start(j)
+        return "ok"
+    except launcher_main.HTTPException as exc:
+        assert exc.status_code == 429
+        return "suivant" if (exc.headers or {}).get("X-Theia-Next") == "1" else "attend"
+
+
+def _free_gpu(launcher):
+    jid = next(iter(launcher.gpu_jobs))
+    launcher.cleanup(jid, launcher.active[jid])
+
+
+def test_places_are_given_by_priority_then_arrival(monkeypatch):
+    """Constaté en test de charge : chaque proxy réessayait de son côté, un proxy récent doublait celui qui attendait
+    depuis 4 minutes."""
+    _, launcher = _gpu_launcher(monkeypatch)
+    for _ in range(2):
+        launcher.start(_nvenc_job())                                        # places GPU pleines
+    old, young, urgent = (uuid.uuid4() for _ in range(3))
+    assert _ask(launcher, old, waited=240) == "suivant"
+    assert _ask(launcher, young) == "attend"
+    _free_gpu(launcher)
+    assert _ask(launcher, young) == "attend"                                # place libre, mais ce n'est pas son tour
+    assert _ask(launcher, urgent, priority=3) == "ok"
+    assert _ask(launcher, uuid.uuid4(), gpu=False) == "ok"                  # places CPU : autre file
+    _free_gpu(launcher)
+    assert _ask(launcher, young) == "attend"
+    assert _ask(launcher, old, waited=250) == "ok"
+    _free_gpu(launcher)
+    assert _ask(launcher, young) == "ok" and launcher.waiting == {}
+
+
+def test_a_request_that_never_comes_back_loses_its_turn(monkeypatch):
+    _, launcher = _gpu_launcher(monkeypatch)
+    for _ in range(2):
+        launcher.start(_nvenc_job())
+    gone, other = uuid.uuid4(), uuid.uuid4()
+    assert _ask(launcher, gone, priority=3) == "suivant"
+    _free_gpu(launcher)
+    assert _ask(launcher, other) == "attend"
+    monkeypatch.setattr(launcher_main, "WAITER_TTL", -1.0)
+    launcher._take_turn(_nvenc_job(), True)                                 # délai dépassé : tour perdu
+    assert gone not in launcher.waiting
+    monkeypatch.setattr(launcher_main, "WAITER_TTL", 10.0)
+    assert _ask(launcher, other) == "ok"

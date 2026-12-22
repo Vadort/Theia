@@ -42,6 +42,7 @@ class JobOut(BaseModel):
     status: DerivativeStatus
     progress: int | None = Field(description="0-100 pendant le traitement d'un proxy ; null si inconnu")
     priority: Priority | None = Field(None, description="priorité : urgent | high | medium | null (aucune)")
+    waiting: bool = Field(False, description="« processing » mais en attente d'une place FFmpeg")
     attempts: int
     error: str | None
     format: str
@@ -80,7 +81,8 @@ def _rights_lookup(db: Session, principal: Principal):
 
 def _job_out(d: Derivative, a: Asset, rights, pivot_on: bool = True) -> JobOut:
     """pivot_on : un format pivot est configuré (sinon un pivot en échec ne se relance pas : rien à produire)."""
-    return JobOut(id=d.id, kind=d.kind, status=d.status, progress=d.progress, attempts=d.attempts, error=d.error,
+    return JobOut(id=d.id, kind=d.kind, status=d.status, progress=d.progress, attempts=d.attempts,
+                  waiting=d.status is DerivativeStatus.PROCESSING and bool(d.waiting), error=d.error,
                   priority=name_of(d.priority), can_prioritize=d.status is not DerivativeStatus.READY and Right.EDIT in rights(a.folder_id),
                   format=d.format, created_at=d.created_at, updated_at=d.updated_at, decision=d.decision, encoder=d.encoder,
                   asset=JobAsset(id=a.id, code=a.code, title=a.title, mime_type=a.mime_type, folder_id=a.folder_id),

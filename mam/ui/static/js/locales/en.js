@@ -998,6 +998,7 @@ export const EN = {
 "En attente des branches": "Waiting for branches",
 "En attente du flux": "Waiting for the stream",
 "En attente d’un flux : l’émetteur peut se connecter.": "Waiting for a stream: the sender can connect.",
+"En attente d’une place FFmpeg": "Waiting for an FFmpeg slot",
 "En attente…": "Waiting…",
 "En bas au centre": "Bottom centre",
 "En bas à droite": "Bottom right",

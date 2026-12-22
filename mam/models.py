@@ -164,6 +164,7 @@ class Derivative(Base):
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     priority: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")   # 0 aucune … 3 urgent (mam.priority)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    waiting: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # « processing » sans place FFmpeg
     # Avancement 0-100 pendant le traitement (proxy : lu sur la sortie -progress de FFmpeg). Écrit par un
     # UPDATE direct, volontairement hors outbox : l'avancement n'est pas indexé dans Elasticsearch.
     progress: Mapped[int | None] = mapped_column(SmallInteger)

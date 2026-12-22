@@ -554,8 +554,10 @@ qui attendent avec une priorité plus basse ; à priorité égale, le job le plu
 n'est jamais interrompu. Les sous-workflows suivent la priorité du job qui les a lancés.
 
 La même colonne existe dans la page **Jobs** pour les vignettes, proxys, formats pivot et envois « Send to » (droit
-`jobs.retry` et modification sur le dossier). Chaque file a son propre ordre : un proxy urgent passe devant les autres proxys,
-pas devant les traitements de workflows, qui ont leurs propres places.
+`jobs.retry` et modification sur le dossier). Les traitements des médias, ceux des workflows et les envois ont chacun leur file. Quand
+toutes les places FFmpeg sont prises, les traitements des médias et des workflows attendent ensemble : la place libérée va à la
+priorité la plus haute, puis à la demande la plus ancienne (voir « Attente d'une place » dans
+[media-processing.md](media-processing.md)).
 
 ## Droits
 
