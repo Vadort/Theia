@@ -134,6 +134,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | [Mesures de performance](scripts/bench/RESULTS.md) | banc de charge jetable, résultats avant/après, reproduction |
 | [Test de charge avec écritures](scripts/loadtest/RESULTS-ecritures.md) | 70 utilisateurs dont 20 qui écrivent, 40 min sur le cluster de production |
 | [Test de charge de 2 h avec workflows](scripts/loadtest/RESULTS-workflows-2h.md) | 100 utilisateurs, 25 jobs de workflow simultanés, 80 médias, 2 ingests : avant / après correctifs |
+| [Test de charge de 3 h avec workflows](scripts/loadtest/RESULTS-workflows-3h.md) | 200 utilisateurs, 202 jobs de workflow, 120 médias : résultats, défauts trouvés et correctifs |
 
 ## Stack technique
 

@@ -115,6 +115,11 @@ class Transcoder:
         try:
             self.process(task.asset_id, DerivativeKind(task.type))
         except Exception as exc:  # erreur transitoire : stockage, base, délai FFmpeg…
+            if self._asset_deleted(task.asset_id):       # supprimé pendant le traitement : rien à refaire, pas un échec
+                log.info("tâche de dérivé ignorée : média supprimé entre-temps",
+                         extra={"event": "derivative_task_skipped", "asset_id": task.asset_id, "kind": task.type})
+                self.queue.ack(task)
+                return
             requeued = self.queue.fail(task, str(exc))
             fields = {"asset_id": task.asset_id, "kind": task.type, "attempt": task.attempts + 1,
                       "error": f"{type(exc).__name__}: {exc}"[:500]}
@@ -198,15 +203,16 @@ class Transcoder:
 
             # Média supprimé pendant le calcul : sa suppression n'a pas pu retirer ce fichier, écrit après. Il est
             # retiré ici (sinon fichier orphelin dans le stockage objet) et la tâche s'arrête sans nouvel essai.
+            key = deriv.storage_key                      # lue avant : illisible une fois la transaction annulée
             if db.scalar(select(Asset.id).where(Asset.id == asset.id)) is None:
-                return self._drop_orphan(db, deriv.storage_key, asset_id, kind)
+                return self._drop_orphan(db, key, asset_id, kind)
             deriv.status = DerivativeStatus.READY
             deriv.progress = 100
             deriv.size_bytes, deriv.width, deriv.height = size, width, height
             try:
                 db.commit()
             except StaleDataError:                       # supprimé entre la vérification et l'enregistrement
-                return self._drop_orphan(db, deriv.storage_key, asset_id, kind)
+                return self._drop_orphan(db, key, asset_id, kind)
             metrics.DERIVATIVE_BYTES.labels(kind.value).inc(size)
             log.info("%s du média prêt (%sx%s, %d octets)", kind.value, width or 0, height, size,
                      extra={"event": "derivative_ready", "asset_id": asset_id, "kind": kind.value, "size_bytes": size})
@@ -333,7 +339,11 @@ class Transcoder:
                 return fail(str(exc))
             deriv.status, deriv.progress = DerivativeStatus.READY, 100
             deriv.size_bytes, deriv.width, deriv.height = size, width, height
-            db.commit()
+            key = deriv.storage_key
+            try:
+                db.commit()
+            except StaleDataError:                       # média supprimé pendant la conversion : fichier retiré
+                return self._drop_orphan(db, key, asset_id, DerivativeKind.PIVOT)
             metrics.DERIVATIVE_BYTES.labels("pivot").inc(size)
             self._drop_old(old_key, old_uses_original, deriv.storage_key)
             log.info("pivot de %s prêt (%s, %d octets)", asset_id, prof.id, size)
@@ -852,6 +862,14 @@ class Transcoder:
             db.add(deriv)
         return deriv
 
+    def _asset_deleted(self, asset_id: str) -> bool:
+        """Vrai seulement si la base répond que le média n'existe plus (base injoignable : on ne sait pas, donc faux)."""
+        try:
+            with self.session_factory() as db:
+                return db.scalar(select(Asset.id).where(Asset.id == uuid.UUID(asset_id))) is None
+        except Exception:
+            return False
+
     def _set_status(self, task: Task, status: DerivativeStatus, error: str) -> None:
         try:
             with self.session_factory() as db:
@@ -863,8 +881,11 @@ class Transcoder:
                         deriv.progress = None
                     deriv.error = error[:2000]
                     db.commit()
+        except StaleDataError:                           # média supprimé à l'instant : plus de statut à enregistrer
+            log.info("statut du dérivé non enregistré : média supprimé entre-temps",
+                     extra={"event": "derivative_task_skipped", "asset_id": task.asset_id, "kind": task.type})
         except Exception:
-            log.exception("statut du dérivé %s du média %s non enregistré (PostgreSQL injoignable) : le rattrapage le reprendra", task.type, task.asset_id, extra={"event": "derivative_status_not_saved", "action": "si le message se répète : vérifier le service PostgreSQL"})
+            log.exception("statut du dérivé %s du média %s non enregistré (erreur de base de données) : le rattrapage le reprendra", task.type, task.asset_id, extra={"event": "derivative_status_not_saved", "action": "si le message se répète : vérifier le service PostgreSQL"})
 
 
 def _non_empty(path: str) -> bool:

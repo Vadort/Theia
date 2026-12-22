@@ -98,6 +98,7 @@ def get_db_backup(db: Db, principal: Admin) -> DbBackupOut:
 
 @router.put("", response_model=DbBackupOut)
 def put_db_backup(body: BackupConfig, db: Db, principal: Admin) -> DbBackupOut:
+    """Enregistre la planification et la destination des sauvegardes."""
     from mam.storages.spec import SpecError, validate_subdir
     from mam.workflows.transfer import get_target
     try:

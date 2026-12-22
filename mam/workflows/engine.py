@@ -30,6 +30,7 @@ Charge : le moteur ne fait que des requêtes courtes ; le travail lourd (Send to
 WORKFLOW_CONCURRENCY borne le nombre d'étapes exécutées en même temps.
 """
 import logging
+import signal
 import threading
 import time
 import uuid
@@ -53,6 +54,7 @@ FINISHED_RUN = ("succeeded", "failed", "cancelled")
 ACTIVE_STEP = ("ready", "joining", "running", "on_hold")
 PICKABLE_STEP = ("ready", "running", "on_hold")         # « joining » attend la libération par _release_joins
 BACKOFF_SECONDS = 30
+STOP_WAIT_SECONDS = 25                                    # sous stop_grace_period (30 s)
 ABORTED_BY_FAILURE = "abandonnée : une autre branche a échoué"
 ABORTED_BY_END = "abandonnée : fin du workflow atteinte sur une autre branche"
 
@@ -675,15 +677,22 @@ def main() -> None:
                                                                           settings.workflow_files_days),
                                     name="workflow-search", daemon=True))
     threads.append(threading.Thread(target=heartbeat, args=(stop, settings.workflow_concurrency), name="workflow-heartbeat", daemon=True))
+    # Arrêt demandé (mise à jour, redémarrage) : plus de nouvelle étape, celle en cours a STOP_WAIT_SECONDS pour finir ;
+    # au-delà elle est reprise au redémarrage. Sans ce gestionnaire, le processus n° 1 du conteneur ignore SIGTERM.
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
     for t in threads:
         t.start()
     log.info("moteur de workflows démarré (%d fils)", settings.workflow_concurrency,
              extra={"event": "workflow_engine_started", "concurrency": settings.workflow_concurrency})
-    try:
-        while True:
-            time.sleep(3600)
-    except KeyboardInterrupt:
-        stop.set()
+    while not stop.wait(1):
+        pass
+    deadline = time.monotonic() + STOP_WAIT_SECONDS
+    for t in threads:
+        t.join(max(0.0, deadline - time.monotonic()))
+    busy = sum(t.is_alive() for t in threads)
+    log.info("moteur de workflows arrêté (%d fil(s) encore occupé(s), repris au redémarrage)", busy,
+             extra={"event": "workflow_engine_stopped", "interrupted": busy})
 
 
 if __name__ == "__main__":

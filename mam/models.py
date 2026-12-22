@@ -510,6 +510,10 @@ def _record_search_changes(session: Session, _flush_context, _instances) -> None
         elif isinstance(obj, Derivative):
             touched.add(obj.asset_id)
 
+    if deleted:
+        # Fiche verrouillée avant ses lignes liées, comme le font les traitements (fiche puis dérivé) : l'ordre inverse
+        # provoquait un interblocage PostgreSQL quand un média était supprimé pendant le calcul d'une vignette.
+        session.execute(select(Asset.id).where(Asset.id.in_(deleted)).order_by(Asset.id).with_for_update())
     new_ids = {o.id for o in session.new if isinstance(o, Asset)}
     for asset_id in touched - deleted - new_ids:
         asset = bump.get(asset_id) or session.get(Asset, asset_id)

@@ -110,7 +110,7 @@ TAGS = [
     {"name": "workflows", "description": "Workflows : briques posées sur un canevas et reliées (déclencheurs « média prêt », "
                                       "« recherche enregistrée » ou manuel ; métadonnées, médias, validation, contrôle), "
                                       "jobs suivis brique par brique, décisions de validation."},
-    {"name": "settings", "description": "Paramètres de l'application (format pivot, conventions de nommage)."},
+    {"name": "settings", "description": "Paramètres de l'application (format pivot, conventions de nommage, sauvegardes de la base)."},
     {"name": "santé", "description": "Sondes de vivacité et de disponibilité ; état des workers, des files de tâches et des places FFmpeg (page Activité)."},
 ]
 

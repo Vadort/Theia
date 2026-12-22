@@ -646,3 +646,21 @@ def test_proxy_checked_against_the_real_file_duration_not_a_stale_one(env):
     run_one(t, queue, "proxy", asset_id)
     [d] = derivatives(Session)
     assert d.status is DerivativeStatus.READY, d.error
+
+
+def test_media_deleted_while_the_task_fails_is_not_an_error(env, caplog):
+    """Constaté au test de charge : le média supprimé pendant sa vignette donnait un échec, un nouvel essai et
+    « PostgreSQL injoignable » dans les journaux."""
+    Session, queue = env
+    asset_id = add_asset(Session)
+
+    def ffmpeg(args, timeout, **kw):
+        with Session() as s:
+            s.delete(s.get(Asset, uuid.UUID(asset_id)))
+            s.commit()
+        raise StorageError("fichier disparu")
+
+    with caplog.at_level("INFO"):
+        run_one(make(env, FakeStorage(), ffmpeg), queue, "thumbnail", asset_id)
+    assert queue.stats("derive") == {"pending": 0, "processing": 0, "failed": 0}
+    assert [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == []

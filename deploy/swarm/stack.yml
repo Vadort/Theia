@@ -201,7 +201,9 @@ services:
     # En-têtes X-Forwarded-* crus seulement s'ils viennent de FORWARDED_ALLOW_IPS (défaut : personne ; production : le
     # sous-réseau de Traefik, stack.prod.yml). Jamais « * » : tout client choisirait son IP (limite de connexion par
     # IP contournée, IP du journal d'audit falsifiée).
-    command: sh -c "python -m mam.waitdb && alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --workers $${API_WORKERS:-2} --proxy-headers --forwarded-allow-ips=$${FORWARDED_ALLOW_IPS:-127.0.0.1}"
+    # Connexions inactives gardées 120 s : plus que Traefik (90 s), qui sinon pouvait envoyer une requête sur une
+    # connexion que l'API venait de fermer (uvicorn : 5 s par défaut) : « 502 » isolés au test de charge.
+    command: sh -c "python -m mam.waitdb && alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --workers $${API_WORKERS:-2} --timeout-keep-alive 120 --proxy-headers --forwarded-allow-ips=$${FORWARDED_ALLOW_IPS:-127.0.0.1}"
     # Métriques multi-processus en mémoire : volume tmpfs (Swarm ignore l'option `tmpfs:` de Compose, et `docker stack`
     # ignore aussi tmpfs.mode). Sans effet ici : chaque redémarrage d'une tâche Swarm crée un conteneur neuf, dont le
     # tmpfs est en 1777 (le remontage en 755 root ne touche que le redémarrage d'un même conteneur, cas Compose).
@@ -339,7 +341,7 @@ services:
       restart_policy: *restart
       update_config: *update-app
       resources:
-        limits: {cpus: "${TRANSCODER_CPUS:-1}", memory: "${TRANSCODER_MEMORY:-1G}"}
+        limits: {cpus: "${TRANSCODER_CPUS:-1}", memory: "${TRANSCODER_MEMORY:-1536M}"}
 
   transcoder-extra:
     logging: *logging
@@ -354,7 +356,7 @@ services:
       restart_policy: *restart
       update_config: *update-app
       resources:
-        limits: {cpus: "${TRANSCODER_CPUS:-1}", memory: "${TRANSCODER_MEMORY:-1G}"}
+        limits: {cpus: "${TRANSCODER_CPUS:-1}", memory: "${TRANSCODER_MEMORY:-1536M}"}
 
   # Lanceur des conteneurs FFmpeg : SEUL service avec le socket Docker. Il crée sur son nœud des conteneurs
   # restreints (image fixe, sans réseau, non root, lecture seule, sans capacités, CPU/mémoire/PID limités,

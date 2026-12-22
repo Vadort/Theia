@@ -22,6 +22,7 @@ import ipaddress
 import json
 import logging
 import os
+import signal
 import socket
 import time
 from urllib.parse import urlparse
@@ -250,8 +251,15 @@ def main() -> None:
     async def serve():
         server = await asyncio.start_server(proxy.handle, "0.0.0.0", port)
         log.info("proxy des scripts prêt", extra={"event": "script_proxy_ready", "port": port})
-        async with server:
-            await server.serve_forever()
+        stop = asyncio.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):        # sinon le processus n° 1 du conteneur ignore SIGTERM
+            asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+        await stop.wait()
+        server.close()                                     # plus de nouvelle connexion ; celles en cours ont 5 s
+        try:
+            await asyncio.wait_for(server.wait_closed(), 5)
+        except TimeoutError:
+            pass
     asyncio.run(serve())
 
 

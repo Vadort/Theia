@@ -79,7 +79,7 @@ services:
     env_file: .env
     # Plusieurs processus (API_WORKERS) : au test de charge, un seul processus montait à 100 % d'un cœur.
     # Métriques Prometheus agrégées entre processus (PROMETHEUS_MULTIPROC_DIR, en mémoire, vidé à chaque démarrage).
-    command: sh -c "python -m mam.waitdb && alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --workers $${API_WORKERS:-2}"
+    command: sh -c "python -m mam.waitdb && alembic upgrade head && exec uvicorn mam.api.main:app --host 0.0.0.0 --port 8000 --workers $${API_WORKERS:-2} --timeout-keep-alive 120"
     environment:
       API_WORKERS: ${API_WORKERS:-2}
       PROMETHEUS_MULTIPROC_DIR: /run/mam-metrics
@@ -198,7 +198,7 @@ services:
       ffmpeg-launcher: {condition: service_healthy}
     stop_grace_period: 120s  # laisse finir la tâche en cours ; sinon elle est reprise par la file
     cpus: ${TRANSCODER_CPUS:-2}
-    mem_limit: ${TRANSCODER_MEMORY:-1g}
+    mem_limit: ${TRANSCODER_MEMORY:-1536m}
 
   # Lanceur des conteneurs FFmpeg : SEUL service avec le socket Docker. API étroite (« exécuter ce job
   # FFmpeg »), protégée par LAUNCHER_TOKEN, non publiée hors du réseau Compose. Il construit lui-même
