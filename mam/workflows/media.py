@@ -27,6 +27,8 @@ log = logging.getLogger("mam.workflows.media")
 STALE_SECONDS = 180
 MAX_ATTEMPTS = 3
 PROGRESS_SECONDS = 2.0
+BEAT_SECONDS = 20                      # signe de vie pendant une longue étape sans progression mesurable
+MAX_CLAIMS = 8                         # prises d'un même travail (reprises d'un travail figé comprises) avant l'échec
 BUSY_WAIT_SECONDS = 3600              # attente maximale d'une place quand le lanceur FFmpeg est plein (429)
 WORK_PREFIX = "workflow/"                # fichiers de travail (sortie d'un transcodage) dans le stockage objet
 DEPOSIT_TMP = ".theia-wf-"
@@ -830,6 +832,12 @@ class MediaRunner:
                                .values(status="cancelled", finished_at=utcnow(), detail="étape annulée"))
                     db.commit()
                     continue
+                if (job.attempts or 0) >= MAX_CLAIMS:            # figé à chaque reprise : jamais refait sans fin
+                    self._finish(job.id, "failed", error=f"travail repris {job.attempts} fois sans aboutir : abandonné")
+                    log.error("travail média de workflow abandonné après %d reprises", job.attempts,
+                              extra={"event": "workflow_media_failed", "media_job_id": str(job.id), "kind": job.kind,
+                                     "action": "vérifier le stockage et le réseau, puis relancer le job"})
+                    continue
                 claimed = db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job.id,
                                                                     WorkflowMediaJob.status == "pending",
                                                                     WorkflowMediaJob.attempts == job.attempts).values(
@@ -873,6 +881,54 @@ class MediaRunner:
             s.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job_id).values(**values))
             s.commit()
 
+    def _beat(self, job_id):
+        """Signe de vie au passage des octets (au plus un toutes les BEAT_SECONDS) : un gros fichier dont l'envoi dure
+        plus de STALE_SECONDS n'est plus pris pour un travail figé et refait en boucle ; un transfert réellement
+        bloqué (plus aucun octet) reste détecté."""
+        last = [time.monotonic()]
+
+        def beat(*_) -> None:
+            now = time.monotonic()
+            if now - last[0] >= BEAT_SECONDS:
+                last[0] = now
+                try:
+                    self._step(job_id)
+                except Exception:                         # base injoignable un instant : le transfert continue
+                    log.warning("signe de vie d'un travail média non écrit", extra={"event": "workflow_media_beat_failed"})
+        return beat
+
+    def _put(self, job_id, key: str, fileobj, mime: str) -> None:
+        self.storage.put(key, _Alive(fileobj, self._beat(job_id)), mime)
+
+    def _get(self, job_id, key: str, fileobj) -> None:
+        self.storage.download(key, _Alive(fileobj, self._beat(job_id)))
+
+    def _chunks(self, job_id, chunks):
+        beat = self._beat(job_id)
+        for data in chunks:
+            beat()
+            yield data
+
+    @contextmanager
+    def _alive(self, job_id):
+        """Signe de vie pendant l'exécution d'un conteneur (script, transcription, FFmpeg sans durée connue) : sa durée
+        est bornée par le lanceur (plafond et inactivité), ce n'est pas au chien de garde de l'interrompre."""
+        stop = threading.Event()
+
+        def loop() -> None:
+            while not stop.wait(BEAT_SECONDS):
+                try:
+                    self._step(job_id)
+                except Exception:
+                    log.warning("signe de vie d'un travail média non écrit", extra={"event": "workflow_media_beat_failed"})
+        t = threading.Thread(target=loop, name="workflow-media-beat", daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            t.join(5)
+
     def _progress(self, job_id, lo: float, hi: float):
         last = [0.0]
 
@@ -910,7 +966,7 @@ class MediaRunner:
         delay, waited = 2.0, False
         while True:
             try:
-                with self._slot(job_id):
+                with self._slot(job_id), self._alive(job_id):
                     fn()
                 return
             except LauncherBusy as exc:
@@ -1062,7 +1118,7 @@ class MediaRunner:
                    "transcribe": self._transcribe, "loudness": self._loudness, "subtitles": self._subtitles,
                    "scenes": self._scenes, "conform": self._conform, "checksum": self._checksum,
                    "sidecar": self._sidecar, "deliver": self._deliver, "archive": self._archive,
-                   "restore": self._restore, "ocr": self._ocr}.get(kind)
+                   "restore": self._restore, "unarchive": self._unarchive, "ocr": self._ocr}.get(kind)
         try:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
@@ -1098,7 +1154,7 @@ class MediaRunner:
     def _fetch(self, job_id, key: str, dst: str, lo: float = 0, hi: float = 5) -> None:
         self._step(job_id, "lecture de la source", lo)
         with open(dst, "wb") as f:
-            self.storage.download(key, f)
+            self._get(job_id, key, f)
         self._step(job_id, progress=hi)
 
     def _probe(self, path: str) -> dict:
@@ -1143,7 +1199,7 @@ class MediaRunner:
             size = os.path.getsize(dst)
             self._step(job_id, "enregistrement du fichier produit", 92)
             with open(dst, "rb") as f:
-                self.storage.put(key, f, mime)
+                self._put(job_id, key, f, mime)
         try:
             out_duration = float((info.get("format") or {}).get("duration") or 0) or None
         except ValueError:
@@ -1263,7 +1319,7 @@ class MediaRunner:
             size = os.path.getsize(dst)
             self._step(job_id, "enregistrement du fichier produit", 94)
             with open(dst, "rb") as f:
-                self.storage.put(p["output_key"], f, mime)
+                self._put(job_id, p["output_key"], f, mime)
         try:
             out_duration = float((out_info.get("format") or {}).get("duration") or 0) or None
         except ValueError:
@@ -1360,7 +1416,7 @@ class MediaRunner:
                     continue
                 key = f"{p['output_prefix']}.{ext}"
                 with open(path, "rb") as f:
-                    self.storage.put(key, f, mime)
+                    self._put(job_id, key, f, mime)
                 files[ext] = {"key": key, "size": os.path.getsize(path), "ext": ext, "mime": mime,
                               "name": f"{p.get('filename') or 'transcription'}.{ext}", "label": f"sous-titres {ext.upper()}"}
         result["files"] = files
@@ -1414,7 +1470,7 @@ class MediaRunner:
             after = self._r128(job_id, dst, work, out_info, "after", 76, 95)
             size = os.path.getsize(dst)
             with open(dst, "rb") as f:
-                self.storage.put(p["output_key"], f, mime)
+                self._put(job_id, p["output_key"], f, mime)
         r = lambda v: None if v is None else round(v, 1)  # noqa: E731
         i_after = r(after.get("integrated"))
         ok = i_after is not None and abs(i_after - target) <= float(p.get("tolerance", 1)) and \
@@ -1482,7 +1538,7 @@ class MediaRunner:
                 raise JobFailed("FFmpeg n'a produit aucun fichier")
             size = os.path.getsize(dst)
             with open(dst, "rb") as f:
-                self.storage.put(p["output_key"], f, mime)
+                self._put(job_id, p["output_key"], f, mime)
         return {"file": {"key": p["output_key"], "size": size, "ext": ext, "mime": mime, "duration": duration,
                          "name": p.get("filename") or f"output.{ext}", "label": "sous-titres"}}
 
@@ -1554,7 +1610,7 @@ class MediaRunner:
                 return len(data)
         w = _Hash()
         self._step(job_id, f"calcul {dops.HASH_ALGOS[p['algo']].split(' ')[0]}", 0)
-        self.storage.download(p["source_key"], w)
+        self._get(job_id, p["source_key"], w)
         return {"checksum": {"algo": p["algo"], "hash": h.hexdigest(), "size": w.n}}
 
     def _sidecar(self, job_id, p: dict) -> dict:
@@ -1570,7 +1626,7 @@ class MediaRunner:
         for key in p["candidates"]:
             buf = _Limited()
             try:
-                self.storage.download(key, buf)
+                self._get(job_id, key, buf)
             except (ObjectNotFound, FileNotFoundError):
                 continue
             return {"found": True, "key": key, "text": buf.getvalue().decode("utf-8-sig", errors="replace")}
@@ -1586,11 +1642,11 @@ class MediaRunner:
             self._step(job_id, f"copie {i + 1}/{len(pairs)}", 100 * i / max(1, len(pairs)))
             if parse_key(src) is None:
                 s3 = getattr(self.storage, "s3", self.storage)
-                s3.copy(src, dst)
+                s3.copy(src, dst, self._beat(job_id))
             else:
                 obj = self.storage.open(src)
                 try:
-                    self.storage.put(dst, _Reader(obj.chunks), pair.get("mime") or "application/octet-stream")
+                    self._put(job_id, dst, _Reader(self._chunks(job_id, obj.chunks)), pair.get("mime") or "application/octet-stream")
                 finally:
                     obj.close()
             copied += 1
@@ -1644,7 +1700,7 @@ class MediaRunner:
         try:
             self._step(job_id, f"copie vers « {name} »", 0)
             with open(tmp, "wb") as fh:
-                self.storage.download(p["source_key"], _Counter(fh, written))
+                self._get(job_id, p["source_key"], _Counter(fh, written))
                 fh.flush()
                 os.fsync(fh.fileno())
             size = os.path.getsize(tmp)
@@ -1683,7 +1739,7 @@ class MediaRunner:
                 self._step(job_id, f"envoi vers « {target['name']} »", 1)
                 obj = self.storage.open(p["source_key"])
                 try:
-                    r = remote.put(_Reader(obj.chunks), path, p.get("size"), p.get("conflict", "fail"), sent)
+                    r = remote.put(_Reader(self._chunks(job_id, obj.chunks)), path, p.get("size"), p.get("conflict", "fail"), sent)
                 finally:
                     obj.close()
         except transfer.TransferError as exc:
@@ -1702,12 +1758,14 @@ class MediaRunner:
 
     def _restore(self, job_id, p: dict) -> dict:
         """Original rapatrié dans le stockage objet (`dest_key`) depuis une destination distante ou un stockage SMB/NFS ;
-        taille vérifiée ; `delete_after` : copie archivée supprimée une fois l'original revenu. S3 froid : {cold: True}."""
+        taille vérifiée. La copie archivée est supprimée à part, une fois l'asset enregistré (_unarchive). S3 froid : {cold: True}."""
         from mam.workflows import transfer
         total = p.get("size") or 0
         last = [0.0]
+        beat = self._beat(job_id)
 
         def got(n: int) -> None:
+            beat()
             if total and self.clock() - last[0] >= PROGRESS_SECONDS:
                 last[0] = self.clock()
                 self._step(job_id, progress=min(90, 90 * n / total))
@@ -1736,26 +1794,27 @@ class MediaRunner:
                 raise JobFailed(f"archive incomplète ({size} octets sur {total})")
             self._step(job_id, "enregistrement de l'original", 92)
             with open(local, "rb") as fh:
-                self.storage.put(p["dest_key"], fh, p.get("mime") or "application/octet-stream")
-        removed = False
-        if p.get("delete_after"):
-            try:
-                if p.get("target_id"):
-                    with transfer.connect(target) as remote:
-                        remote.delete(p["path"])
-                else:
-                    from mam.storages.files import is_mounted, mount_dir
-                    sid = uuid.UUID(p["storage_id"])
-                    if is_mounted(self.mount_root, sid, self.require_mount):
-                        base = os.path.realpath(mount_dir(self.mount_root, sid))
-                        path = os.path.realpath(os.path.join(base, p["path"]))
-                        if os.path.commonpath([base, path]) == base and os.path.isfile(path):
-                            os.remove(path)
-                removed = True
-            except Exception as exc:                      # l'original est revenu : la copie restante n'est pas grave
-                log.warning("copie archivée non supprimée après restauration : %s", exc,
-                            extra={"event": "workflow_archive_left", "path": p.get("path")})
-        return {"size": size, "archive_removed": removed}
+                self._put(job_id, p["dest_key"], fh, p.get("mime") or "application/octet-stream")
+        return {"size": size}
+
+    def _unarchive(self, job_id, p: dict) -> dict:
+        """Copie archivée supprimée APRÈS le retour de l'original, enregistré en base (« Restaurer » sans garder la
+        copie). Un échec n'est pas grave : la copie reste, l'étape réussit."""
+        from mam.workflows import transfer
+        try:
+            if p.get("target_id"):
+                with self.session() as db:
+                    target = transfer.get_target(db, p["target_id"])
+                if target is None:
+                    raise JobFailed("destination supprimée")
+                with transfer.connect(target) as remote:
+                    remote.delete(p["path"])
+                return {"removed": True}
+            return {"removed": bool(self._purge(job_id, p)["removed"])}
+        except Exception as exc:
+            log.warning("copie archivée non supprimée après restauration : %s", exc,
+                        extra={"event": "workflow_archive_left", "path": p.get("path")})
+            return {"removed": False}
 
     def _ocr(self, job_id, p: dict) -> dict:
         """Texte à l'image : images extraites par FFmpeg (conteneur de job), lues une à une par Tesseract (CPU, un fil)."""
@@ -1766,10 +1825,13 @@ class MediaRunner:
             info = self._probe(src)
             if not any(s.get("codec_type") == "video" for s in info.get("streams") or []):
                 return {"segments": [], "frames": 0}
+            asked = p.get("interval", 2)
             try:
                 duration = float((info.get("format") or {}).get("duration") or 0) or None
             except ValueError:
                 duration = None
+            if p.get("mode") == "interval":             # média long : images espacées pour le lire jusqu'au bout
+                p = {**p, "interval": ocr.fit_interval(float(asked), duration)}
             os.makedirs(os.path.join(work, "frames"), exist_ok=True)
             self._step(job_id, "extraction des images", 6)
             self._ff(job_id, ocr.ocr_args(src, work, p, self.threads), duration, 6, 30)
@@ -1798,7 +1860,13 @@ class MediaRunner:
                     log.warning("image illisible par Tesseract : %s", exc, extra={"event": "workflow_ocr_frame_failed"})
                     texts.append("")
             step = float(p.get("interval", 2)) if p.get("mode") == "interval" else 1.0
-            return {"segments": ocr.merge(times, texts, step), "frames": len(frames)}
+            out = {"segments": ocr.merge(times, texts, step), "frames": len(frames)}
+            if p.get("mode") == "interval":
+                if p["interval"] != float(asked):
+                    out["interval"] = p["interval"]
+            elif len(frames) >= ocr.MAX_FRAMES:
+                out["truncated_at"] = times[-1] if times else None
+            return out
 
     def _stat(self, job_id, p: dict) -> dict:
         """Présence d'un fichier sur un stockage monté (brique « Attendre un événement ») : taille et date, sans lire."""
@@ -1930,16 +1998,40 @@ class _Reader:
         self.buf = b""
 
     def read(self, n: int = -1) -> bytes:
-        while n < 0 or len(self.buf) < n:
+        # Morceaux assemblés une seule fois : « buf += morceau » recopiait tout à chaque morceau (3 Mo/s pour des parties
+        # de 64 Mo vers S3).
+        parts, size = [self.buf], len(self.buf)
+        while n < 0 or size < n:
             try:
-                self.buf += next(self.it)
+                chunk = next(self.it)
             except StopIteration:
                 break
+            parts.append(chunk)
+            size += len(chunk)
+        data = b"".join(parts)
         if n < 0:
-            data, self.buf = self.buf, b""
-        else:
-            data, self.buf = self.buf[:n], self.buf[n:]
-        return data
+            self.buf = b""
+            return data
+        self.buf = data[n:]
+        return data[:n]
+
+
+class _Alive:
+    """Fichier dont chaque lecture ou écriture donne un signe de vie ; le reste (seek, tell…) est délégué."""
+
+    def __init__(self, fh, beat):
+        self._fh, self._beat = fh, beat
+
+    def __getattr__(self, name):
+        return getattr(self._fh, name)
+
+    def read(self, *args) -> bytes:
+        self._beat()
+        return self._fh.read(*args)
+
+    def write(self, data) -> int:
+        self._beat()
+        return self._fh.write(data)
 
 
 class _Counter:

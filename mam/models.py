@@ -8,7 +8,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (JSON, BigInteger, Boolean, Date, DateTime, Enum, Float, ForeignKey, Integer, SmallInteger, String, Text,
                         Index, UniqueConstraint, event, func)
-from sqlalchemy import event, select, text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from mam.db import Base

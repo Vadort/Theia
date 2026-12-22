@@ -1145,12 +1145,15 @@ def _run_regenerate(ctx: StepContext) -> dict:
     from sqlalchemy import select
 
     from mam.api.deps import has_capability
-    from mam.models import AssetStatus, Derivative, DerivativeKind, DerivativeStatus
+    from mam.models import Derivative, DerivativeKind, DerivativeStatus
     asset = _require_asset(ctx)
     if not has_capability(ctx.db, ctx.principal, "jobs.retry"):
         raise BrickError("le propriétaire du workflow n'a plus le droit « Relancer les traitements »")
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier du média")
     require_indexed(ctx, asset)
+    from mam.storage_refs import archived_reason
+    if (reason := archived_reason(asset)) and (ctx.params.get("proxy") or ctx.params.get("thumbnail")):
+        raise BrickError(reason)                     # l'original n'est plus là : le proxy en place ne doit pas être perdu
     detected = (asset.media_metadata or {}).get("detected_kind")
     launched, skipped = [], []
     # Verrou de l'asset AVANT ceux des dérivés : le transcoder (et tout flush qui modifie un dérivé) met à jour l'asset

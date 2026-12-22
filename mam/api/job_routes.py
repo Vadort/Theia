@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
 from mam.api.asset_routes import DERIVE_QUEUE, _asset_for
-from mam.api.deps import audit_event, check_capability, get_db, has_capability, require_scope
+from mam.api.deps import audit_event, check_capability, get_db, has_capability, not_archived, require_scope
 from mam.auth import Principal, utcnow
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus
 from mam.permissions import ALL_RIGHTS, Right, folder_rights_map
@@ -145,6 +145,8 @@ def retry_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     if asset.status is not AssetStatus.INDEXED:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "l'indexation du média doit d'abord réussir (relancer depuis sa fiche)")
+    if deriv.kind is not DerivativeKind.WAVEFORM:             # forme d'onde : calculée sur le proxy
+        not_archived(asset)
     if deriv.kind is DerivativeKind.PIVOT and get_pivot_settings(db)["profile"] == PIVOT_NONE:
         # Le transcoder ignorerait la tâche : le job resterait « en attente » sans fin.
         db.rollback()
@@ -237,6 +239,7 @@ def regenerate_derivative(asset_id: uuid.UUID, kind: DerivativeKind, db: Annotat
         raise HTTPException(status.HTTP_409_CONFLICT, "l'indexation du média doit d'abord réussir (relancer depuis sa fiche)")
     if (asset.media_metadata or {}).get("detected_kind") not in accepted:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{KIND_LABEL[kind]} n'est pas disponible pour ce type de média")
+    not_archived(asset)                              # l'original n'est plus là : le proxy en place serait perdu
     deriv = db.scalar(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.kind == kind).with_for_update())
     if deriv is None:
         deriv = Derivative(asset_id=asset.id, kind=kind, format=fmt, attempts=0,

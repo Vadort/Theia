@@ -424,6 +424,12 @@ def _copy_like(ctx: StepContext, physical: bool) -> dict:
     asset = _require_asset(ctx)
     require_indexed(ctx, asset)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    if not physical:                                 # verrou : un archivage en cours voit la copie, ou elle voit l'archivage
+        ctx.db.refresh(asset, with_for_update=True)
+    if not physical or (ctx.output or {}).get("media_job") is None:
+        from mam.storage_refs import archived_reason
+        if reason := archived_reason(asset):
+            raise BrickError(reason)
     if physical and ctx.params.get("target") == "storage":
         out = _copy_to_storage(ctx, asset)
         from mam.storages.files import external_key

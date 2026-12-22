@@ -10,14 +10,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.auth import Principal
-from mam.models import Asset, AssetVersion, Folder, Storage
+from mam.models import Asset, Derivative, DerivativeStatus, Folder, Storage, WorkflowMediaJob
 from mam.permissions import Right
+from mam.storage_refs import shared_by_others
 from mam.workflows import transfer
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext,
-                                  _check_right, _require_asset, _text_param, render_template, template_errors)
+                                  _check_right, _require_asset, _text_param, render_template, require_indexed, template_errors)
 from mam.workflows.media_bricks import SOURCES_FILE, await_job, deposit_targets, safe_name, source_file
 
 COLD_RETRY = timedelta(minutes=30)
+BUSY_RECHECK = timedelta(seconds=15)
+BUSY_MAX = timedelta(hours=12)            # attente du proxy et des autres traitements avant l'archivage
 
 
 def _templates(params: dict, keys: tuple[str, ...], errors: dict) -> None:
@@ -125,6 +128,27 @@ def _archive_target(ctx: StepContext) -> tuple[dict | None, Storage | None]:
     return None, st
 
 
+def _wait_original_free(ctx: StepContext, asset: Asset) -> None:
+    """L'original sert encore (vignette ou proxy pas encore faits, format pivot en cours, autre traitement de workflow) :
+    l'étape attend. Retiré trop tôt, le proxy ne pouvait plus jamais être créé."""
+    from mam.reconcile import EXPECTED_DERIVATIVES
+    rows = {d.kind.value: d for d in ctx.db.scalars(select(Derivative).where(Derivative.asset_id == asset.id))}
+    detected = (asset.media_metadata or {}).get("detected_kind")
+    busy = [k for k in EXPECTED_DERIVATIVES.get(detected, ()) if k not in rows]
+    busy += [k for k, d in rows.items() if d.removed_at is None and k != "waveform"      # forme d'onde : lue sur le proxy
+             and d.status in (DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)]
+    if not busy and ctx.db.scalar(select(WorkflowMediaJob.id).where(
+            WorkflowMediaJob.asset_id == asset.id, WorkflowMediaJob.status.in_(("pending", "processing"))).limit(1)) is None:
+        return
+    out = dict(ctx.output or {})
+    started = datetime.fromisoformat(out["busy_since"]) if out.get("busy_since") else ctx.now
+    if ctx.now - started > BUSY_MAX:
+        raise BrickError("l'original est encore utilisé par d'autres traitements au bout de 12 h : archivage abandonné")
+    out.update(busy_since=started.isoformat(), waiting=True,
+               detail="en attente des traitements de l'original" + (f" ({', '.join(sorted(set(busy)))})" if busy else ""))
+    raise Postpone(ctx.now + BUSY_RECHECK, out, status="running")
+
+
 def _run_archive(ctx: StepContext) -> dict:
     """Original envoyé à la destination, vérifié, puis retiré du stockage objet de Theia (le proxy, les vignettes et
     les métadonnées restent). Stockage SMB/NFS : l'original y reste lisible (média « en place »)."""
@@ -136,9 +160,10 @@ def _run_archive(ctx: StepContext) -> dict:
             return {"archived": False, "skipped": True, "message": f"déjà archivé ({asset.archive.get('target')})"}
         if asset.storage_id is not None:
             raise BrickError("l'original est déjà sur un stockage SMB/NFS (média indexé en place) : rien à archiver")
-        others = ctx.db.scalar(select(Asset.id).where(Asset.storage_key == asset.storage_key, Asset.id != asset.id).limit(1))
-        if others is not None or ctx.db.scalar(select(AssetVersion.id).where(AssetVersion.storage_key == asset.storage_key).limit(1)):
+        if shared_by_others(ctx.db, asset):
             raise BrickError("une copie virtuelle ou une version désigne cet original : archivage refusé")
+        require_indexed(ctx, asset)
+        _wait_original_free(ctx, asset)
         target, storage = _archive_target(ctx)
         sub = _rel_path(render_template(ctx.params.get("subdir") or "", ctx))
         name = safe_name(f"{asset.code}_{os.path.splitext(asset.filename or asset.title)[0]}",
@@ -152,9 +177,13 @@ def _run_archive(ctx: StepContext) -> dict:
                                        "conflict": "rename"}, {"target": storage.name})
     job = await_job(ctx, ctx.params["mode"] == "remote" and "archive" or "deposit", {})
     r = job.result or {}
-    asset = ctx.db.scalar(select(Asset).where(Asset.id == asset.id).with_for_update())
+    asset = ctx.db.scalar(select(Asset).where(Asset.id == asset.id).with_for_update()
+                          .execution_options(populate_existing=True))
     if asset.storage_key != (job.params or {}).get("source_key") or asset.file_version != (job.params or {}).get("file_version"):
         raise BrickError("l'original a changé pendant l'archivage (nouvelle version) : relancez l'étape")
+    if shared_by_others(ctx.db, asset):               # copie virtuelle créée pendant l'envoi : son fichier est gardé
+        raise BrickError("une copie virtuelle de cet original a été créée pendant l'archivage : original gardé dans Theia "
+                         f"(copie déjà envoyée : {r.get('path')})")
     old_key = asset.storage_key
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if ctx.params["mode"] == "remote":
@@ -195,13 +224,18 @@ def _run_restore(ctx: StepContext) -> dict:
     service, l'étape attend et réessaie toutes les 30 min)."""
     asset = _require_asset(ctx)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier du média")
+    if (ctx.output or {}).get("phase") == "cleanup":     # 2e travail : copie archivée supprimée, original déjà revenu
+        job = await_job(ctx, "unarchive", {})
+        removed = bool((job.result or {}).get("removed"))
+        return {"restored": True, "archive_removed": removed, "message": f"original restauré depuis {ctx.output.get('target')}"
+                + (" (archive supprimée)" if removed else " (copie archivée non supprimée : voir les journaux)")}
     a = asset.archive
     if not a:
         return {"restored": False, "skipped": True, "message": "original non archivé : rien à restaurer"}
     out = dict(ctx.output or {})
     if out.get("media_job") is None:
-        dest = f"originals/{asset.id}"
-        params = {"dest_key": dest, "size": a.get("size") or asset.size_bytes, "delete_after": not ctx.params.get("keep_archive", True),
+        # Clé neuve, comme pour une nouvelle version : « originals/<id> » peut être le fichier de la version 1.
+        params = {"dest_key": f"originals/{asset.id}/{uuid.uuid4()}", "size": a.get("size") or asset.size_bytes,
                   "mime": asset.mime_type}
         if a["kind"] == "remote":
             if transfer.get_target(ctx.db, a["target_id"]) is None:
@@ -215,14 +249,22 @@ def _run_restore(ctx: StepContext) -> dict:
     if r.get("cold"):                                 # S3 Glacier : restauration en cours chez le fournisseur
         raise Postpone(ctx.now + COLD_RETRY, {"media_job": None, "cold_since": out.get("cold_since") or ctx.now.isoformat(),
                                               "detail": r.get("message"), "message": r.get("message")}, status="on_hold")
-    asset = ctx.db.scalar(select(Asset).where(Asset.id == asset.id).with_for_update())
+    asset = ctx.db.scalar(select(Asset).where(Asset.id == asset.id).with_for_update()
+                          .execution_options(populate_existing=True))
+    if asset.archive != a:
+        raise BrickError("le média a changé pendant la restauration : relancez l'étape")
     asset.storage_key = (job.params or {})["dest_key"]
     if a["kind"] == "storage":
         asset.storage_id = asset.location_path = asset.location_mtime = asset.missing_since = None
     asset.archive = None
     ctx.db.flush()
-    return {"restored": True, "message": f"original restauré depuis {a.get('target')}"
-            + ("" if ctx.params.get("keep_archive", True) else " (archive supprimée)")}
+    if not ctx.params.get("keep_archive", True):
+        # Copie archivée supprimée par un 2e travail, lancé dans la transaction qui enregistre le retour de l'original :
+        # jamais une archive supprimée alors que l'asset la désigne encore.
+        ctx.output = None
+        where = {"target_id": a["target_id"]} if a["kind"] == "remote" else {"storage_id": a["storage_id"]}
+        await_job(ctx, "unarchive", {**where, "path": a["path"]}, {"phase": "cleanup", "target": a.get("target")})
+    return {"restored": True, "message": f"original restauré depuis {a.get('target')}"}
 
 
 REMOTE_ACTIONS = {

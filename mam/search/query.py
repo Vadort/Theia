@@ -314,7 +314,7 @@ def search(db: Session, index: SearchIndex | None, p: SearchParams, readable: se
             ids, total = index.search(build_es_query(p, readable), timeout_ms)
         except Exception as exc:
             index.mark_down(retry_after)
-            log.warning("recherche dégradée : Elasticsearch injoignable, recherche faite dans PostgreSQL (sans pertinence ni racinisation)", extra={"event": "search_degraded", "action": "vérifier le service Elasticsearch", 
+            log.warning("recherche dégradée : Elasticsearch injoignable, recherche faite dans PostgreSQL (sans pertinence ni racinisation)", extra={"action": "vérifier le service Elasticsearch", 
                 "event": "search_degraded", "error": repr(exc)[:300], "retry_after_s": retry_after})
         else:
             return SearchResult(_hydrate(db, ids, readable), total, "elasticsearch", False)

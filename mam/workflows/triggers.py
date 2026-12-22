@@ -343,12 +343,13 @@ class WatchFolders:
                     db.add(WorkflowWatchFile(id=uuid.uuid4(), workflow_id=wf_id, storage_id=sid, path=rel, size=size,
                                              mtime=mtime, state="pending", changed_at=now, updated_at=now))
                     continue
+                stale = row.state == "importing" and now - _aware(row.updated_at) > WATCH_IMPORTING_STALE
                 if row.size != size or row.mtime != mtime:
-                    if row.state != "importing":            # fichier modifié : nouvelle attente de stabilité, puis import
+                    if row.state != "importing" or stale:   # modifié (même après un import interrompu) : nouvelle attente
                         row.size, row.mtime, row.state, row.attempts, row.error = size, mtime, "pending", 0, None
                         row.changed_at = row.updated_at = now
                     continue
-                if row.state == "importing" and now - _aware(row.updated_at) > WATCH_IMPORTING_STALE:
+                if stale:
                     row.state = "pending"                   # service arrêté pendant la copie : repris
                 if row.state == "failed" and row.attempts < WATCH_MAX_ATTEMPTS \
                         and now - _aware(row.updated_at) > timedelta(minutes=5 * row.attempts):
@@ -376,6 +377,8 @@ class WatchFolders:
             p = (wf.trigger or {}).get("params") or {}
             rel, size, mtime, sid = row.path, row.size, row.mtime, row.storage_id
         name = os.path.basename(rel)
+        written: dict = {}                                 # copie faite, tant qu'aucun asset ne la désigne
+        committed = False
         try:
             src = resolve(self.runner.mount_root, sid, rel, self.runner.require_mount)
             st = os.stat(src)
@@ -387,12 +390,16 @@ class WatchFolders:
                 if source is None or source not in watch_source_storages(db, owner):
                     raise BrickError("le propriétaire du workflow ne peut plus lire le stockage surveillé")
                 source_name = source.name
+                if p.get("target") != "storage":           # vérifié avant de copier, pas seulement après
+                    self._target_folder(db, owner, p)
             new_id = uuid.uuid4()
             key = external_key(sid, rel)
             if p.get("target") == "storage":
                 deposited = self._deposit(wf_id, p, key, size, name)
+                if p.get("conflict") != "overwrite":       # (remplacement : le nouvel essai réécrit le même fichier)
+                    written = {"storage_id": p["dest_storage_id"], "path": deposited["path"]}
             else:
-                deposited = None
+                deposited, written = None, {"key": f"originals/{new_id}"}
                 self._to_object(f"originals/{new_id}", key, name)
             with self.session() as db:
                 wf = db.get(Workflow, wf_id)
@@ -404,6 +411,7 @@ class WatchFolders:
                 row.state, row.error, row.asset_id, row.run_id, row.updated_at = "done", None, asset.id, run.id, self.clock()
                 asset_id, needs_index = str(asset.id), asset.status is AssetStatus.PENDING
                 db.commit()
+                committed = True
             if needs_index:
                 self._enqueue_index(asset_id)
             if p.get("source") == "delete":
@@ -412,11 +420,44 @@ class WatchFolders:
                      extra={"event": "workflow_watch_imported", "workflow_id": str(wf_id), "asset_id": asset_id, "path": rel})
             return 1
         except Exception as exc:
+            if committed:                                  # asset et exécution enregistrés : surtout pas de 2e import
+                log.exception("watch folder : %s importé, mais la suite a échoué", name,
+                              extra={"event": "workflow_watch_error", "workflow_id": str(wf_id), "path": rel})
+                return 1
+            self._discard(written)
             message = str(exc) if isinstance(exc, BrickError) else f"{type(exc).__name__}: {exc}"
             log.warning("watch folder : import de %s en échec : %s", name, message[:300],
                         extra={"event": "workflow_watch_import_failed", "workflow_id": str(wf_id), "path": rel,
                                "action": "vérifier le stockage, les droits du propriétaire du workflow et l'espace libre"})
             return self._mark(row_id, "failed", message[:1000])
+
+    def _discard(self, written: dict) -> None:
+        """Import en échec : copie que Theia vient d'écrire supprimée (chaque nouvel essai en laissait une), sauf si un
+        asset la désigne (validation passée malgré l'erreur, scan du stockage de destination)."""
+        from mam.storages.files import external_key, resolve
+        if not written:
+            return
+        key = written.get("key") or external_key(uuid.UUID(written["storage_id"]), written["path"])
+        try:
+            with self.session() as db:
+                if db.scalar(select(Asset.id).where(Asset.storage_key == key).limit(1)) is not None:
+                    return
+            if written.get("key"):
+                self.runner.storage.delete(key)
+            else:
+                os.remove(resolve(self.runner.mount_root, uuid.UUID(written["storage_id"]), written["path"], self.runner.require_mount))
+        except FileNotFoundError:
+            pass
+        except Exception as exc:
+            log.warning("watch folder : copie d'un import en échec non supprimée : %s", exc,
+                        extra={"event": "workflow_file_orphan", "key": key})
+
+    @staticmethod
+    def _target_folder(db: Session, owner: Principal, p: dict) -> Folder:
+        folder = db.get(Folder, uuid.UUID(p["folder_id"]))
+        if folder is None or Right.UPLOAD not in effective_rights(db, owner, folder):
+            raise BrickError("le propriétaire du workflow n'a plus le droit de dépôt sur le dossier de destination")
+        return folder
 
     def _mark(self, row_id, state: str, error: str | None) -> int:
         with self.session() as db:
@@ -456,9 +497,7 @@ class WatchFolders:
         from mam.storages.files import external_key
         from mam.storages.scanner import title_for
         if deposited is None:
-            folder = db.get(Folder, uuid.UUID(p["folder_id"]))
-            if folder is None or Right.UPLOAD not in effective_rights(db, owner, folder):
-                raise BrickError("le propriétaire du workflow n'a plus le droit de dépôt sur le dossier de destination")
+            folder = self._target_folder(db, owner, p)
             asset = Asset(id=new_id, title=title_for(name), filename=name[:255], mime_type=mime_for(name), size_bytes=size,
                           storage_key=f"originals/{new_id}", folder_id=folder.id, status=AssetStatus.PENDING)
             db.add(asset)

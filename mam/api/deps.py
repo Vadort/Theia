@@ -138,6 +138,13 @@ def require_user_admin(principal: Annotated[Principal, Security(get_principal, s
     return principal
 
 
+def not_archived(asset) -> None:
+    """409 si l'original a été retiré de Theia par la brique « Archiver » (archive distante)."""
+    from mam.storage_refs import archived_reason
+    if reason := archived_reason(asset):
+        raise HTTPException(status.HTTP_409_CONFLICT, reason)
+
+
 def has_capability(db: Session, principal: Principal, capability: str) -> bool:
     """Le compte a-t-il ce droit (mam.capabilities) ? Avec un token, seuls les droits d'action passent (outils :
     session requise), toujours dans la limite des permissions du token, vérifiées à part (require_scope)."""

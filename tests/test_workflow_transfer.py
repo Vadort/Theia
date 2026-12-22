@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from mam.models import AppSetting, Asset, Workflow, WorkflowRun
+from mam.models import AppSetting, Asset, AssetStatus, Workflow, WorkflowRun
 from mam.workflows import transfer
 from tests.test_workflow_advanced import SECRET, secret_key  # noqa: F401
 from tests.test_workflow_media import media_world, one_run, steps_of, work  # noqa: F401
@@ -154,7 +154,7 @@ def _archive_world(media_world, monkeypatch, files):
     a = add_asset(Session, ids["rushes"])
     with Session() as s:
         asset = s.get(Asset, a)
-        asset.storage_key, asset.size_bytes = f"originals/{a}", 8
+        asset.storage_key, asset.size_bytes, asset.status = f"originals/{a}", 8, AssetStatus.INDEXED
         base.objects[asset.storage_key] = (b"ORIGINAL", "video/mp4")
         s.commit()
     return a
@@ -203,8 +203,8 @@ def test_archive_to_remote_then_restore(media_world, monkeypatch):
     with Session() as s:
         asset = s.get(Asset, a)
         assert s.get(WorkflowRun, run2).status == "succeeded", steps_of(Session, run2)["re"].error
-        assert asset.archive is None and asset.storage_key == f"originals/{a}"
-    assert base.objects[f"originals/{a}"][0] == b"ORIGINAL" and files == {}     # archive supprimée (option)
+        assert asset.archive is None and asset.storage_key.startswith(f"originals/{a}/")   # clé neuve
+    assert base.objects[asset.storage_key][0] == b"ORIGINAL" and files == {}     # archive supprimée (option)
 
 
 def test_archive_to_nas_keeps_original_readable(media_world, monkeypatch):
@@ -226,4 +226,4 @@ def test_archive_to_nas_keeps_original_readable(media_world, monkeypatch):
         asset = s.get(Asset, a)
         assert s.get(WorkflowRun, run2).status == "succeeded", steps_of(Session, run2)["re"].error
         assert asset.storage_id is None and asset.archive is None
-    assert base.objects[f"originals/{a}"][0] == b"ORIGINAL" and path.exists()   # copie archivée gardée
+    assert base.objects[asset.storage_key][0] == b"ORIGINAL" and path.exists()   # copie archivée gardée

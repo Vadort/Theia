@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -45,6 +46,14 @@ def ocr_args(src: str, work: str, o: dict, threads: int = 2) -> list[str]:
     chain += ["scale='min(1920,iw*2)':-2", "format=gray", f"metadata=mode=print:file={work}/frames.txt"]
     return ["-i", src, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", ",".join(chain), "-fps_mode", "vfr",
             "-frames:v", str(MAX_FRAMES), "-threads", str(max(1, threads)), f"{work}/frames/f%06d.png"]
+
+
+def fit_interval(interval: float, duration: float | None) -> float:
+    """Écart entre deux images pour lire tout le média avec MAX_FRAMES images au plus : celui demandé, ou plus grand
+    si le média est long (sinon la lecture s'arrêtait en silence à la 1 500e image)."""
+    if not duration or duration / interval <= MAX_FRAMES:
+        return interval
+    return math.ceil(duration / MAX_FRAMES * 100) / 100
 
 
 def frame_times(text: str) -> list[float]:
@@ -186,6 +195,10 @@ def _run_ocr(ctx: StepContext) -> dict:
         out["saved"] = _write_fields(ctx, {p["field"]: (text or "")[:MAX_TEXT]})
     out["message"] = (f"{len(segs)} texte(s) lu(s) sur {(job.result or {}).get('frames', 0)} image(s)" if segs
                       else f"aucun texte lisible sur {(job.result or {}).get('frames', 0)} image(s)")
+    if wider := (job.result or {}).get("interval"):
+        out["message"] += f" ; média long : une image toutes les {wider:g} s"
+    if (cut := (job.result or {}).get("truncated_at")) is not None:
+        out["message"] += f" ; lecture arrêtée à {cut:.0f} s ({MAX_FRAMES} plans au plus)"
     return out
 
 
@@ -200,7 +213,8 @@ OCR_ACTIONS = {
                          Param("mode", "choice", "Images lues", default="interval", choices=MODES),
                          Param("interval", "number", "Une image toutes les (s)", default=2, min=0.5, max=60,
                                when=("mode", ("interval",)),
-                               help=f"{MAX_FRAMES} images au plus (1 h à 2 s : 1 500 images, environ 10 à 25 min de CPU)."),
+                               help=f"{MAX_FRAMES} images au plus (environ 10 à 25 min de CPU) : média de plus de "
+                                    "50 min à 2 s, images espacées automatiquement pour le lire jusqu'au bout."),
                          Param("threshold", "number", "Sensibilité du changement de plan (%)", default=30, min=5, max=90,
                                when=("mode", ("scenes",))),
                          Param("zone", "choice", "Zone lue", default="full", choices=ZONES),

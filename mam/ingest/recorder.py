@@ -13,7 +13,6 @@
 
 Une seule instance de ce service (les ports d'écoute ne se partagent pas).
 """
-import base64
 import json
 import logging
 import os

@@ -474,8 +474,8 @@ class TargetTestOut(BaseModel):
 
 
 def _targets_usage(db: Session) -> dict[str, list[str]]:
-    from sqlalchemy import select as _select
-    from mam.models import Workflow
+    from sqlalchemy import func, select as _select
+    from mam.models import Asset, Workflow
     usage: dict[str, list[str]] = {}
     for wf in db.scalars(_select(Workflow).order_by(Workflow.name)):
         for n in (wf.graph or {}).get("nodes") or []:
@@ -484,6 +484,11 @@ def _targets_usage(db: Session) -> dict[str, list[str]]:
                 usage.setdefault(tid, [])
                 if wf.name not in usage[tid]:
                     usage[tid].append(wf.name)
+    # Originaux archivés sur la destination : la retirer les rendrait impossibles à restaurer.
+    target = Asset.archive["target_id"].as_string()
+    for tid, n in db.execute(_select(target, func.count()).where(Asset.archive["kind"].as_string() == "remote").group_by(target)):
+        if tid:
+            usage.setdefault(tid, []).append(f"{n} original archivé" if n == 1 else f"{n} originaux archivés")
     return usage
 
 

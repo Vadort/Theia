@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from mam import object_quota
 from mam.api.asset_routes import INDEX_QUEUE, _asset_for, _folder_rights
-from mam.api.deps import audit_event, get_db, require_scope
+from mam.api.deps import audit_event, get_db, not_archived, require_scope
 from mam.api.uploads import multipart_schema, read_upload_form, upload_body_max
 from mam.auth import Principal
 from mam.config import get_settings
@@ -34,6 +34,7 @@ from mam.permissions import Right
 from mam.queue import TaskQueue, get_queue
 from mam.schemas import AssetOut
 from mam.storage import S3Storage, StorageError, get_storage
+from mam.storage_refs import archived_reason
 
 log = logging.getLogger("mam.api.versions")
 router = APIRouter(tags=["versions"])
@@ -208,7 +209,7 @@ def list_versions(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     items += [VersionOut(number=v.number, current=False, filename=v.filename, mime_type=v.mime_type, size_bytes=v.size_bytes,
                          created_at=v.created_at, created_by=who.get(v.created_by), comment=v.comment,
                          replaced_at=v.replaced_at) for v in old]
-    can_add = asset.storage_id is None and Right.EDIT in _folder_rights(db, principal, asset.folder_id) \
+    can_add = asset.storage_id is None and archived_reason(asset) is None and Right.EDIT in _folder_rights(db, principal, asset.folder_id) \
         and (principal.token is None or "edit" in (principal.token.scopes or []))
     return VersionListOut(items=items, can_add=can_add)
 
@@ -221,6 +222,7 @@ async def _version_upload(asset_id: uuid.UUID, request: Request, db: Annotated[S
     if asset.storage_id is not None:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "média indexé sur un stockage réseau : déposez la nouvelle version sur le stockage")
+    not_archived(asset)
     if asset.status in BUSY or any(d.status is DerivativeStatus.PROCESSING for d in asset.derivatives):
         raise HTTPException(status.HTTP_409_CONFLICT, "traitement en cours : réessayez quand il sera terminé")
     await run_in_threadpool(db.commit)      # connexion rendue pendant la lecture du fichier (envoi parfois long)
@@ -266,6 +268,12 @@ def add_version(asset_id: uuid.UUID, upload: Annotated[tuple, Depends(_version_u
         db.rollback()
         _drop(storage, [key])
         raise HTTPException(status.HTTP_409_CONFLICT, "une autre version vient d'être déposée : rechargez la fiche")
+    # Ligne verrouillée par le passage ci-dessus : l'original a pu être archivé (brique « Archiver ») pendant l'envoi.
+    db.refresh(asset)
+    if asset.archive or asset.storage_id is not None:
+        db.rollback()
+        _drop(storage, [key])
+        raise HTTPException(status.HTTP_409_CONFLICT, "l'original vient d'être archivé : restaurez-le avant de déposer une version")
     now = datetime.now(timezone.utc)
     db.add(AssetVersion(asset_id=asset.id, number=current, storage_key=asset.storage_key, filename=asset.filename,
                         mime_type=asset.mime_type, size_bytes=asset.size_bytes,

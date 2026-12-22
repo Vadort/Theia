@@ -13,11 +13,15 @@ import threading
 import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
+from typing import TYPE_CHECKING
 
 import urllib3
 
 from mam.ffmpeg_slots import ABSOLUTE_MAX
 from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout
+
+if TYPE_CHECKING:
+    from mam.transcoder.nvenc import NvencStatus
 
 log = logging.getLogger("mam.transcoder.remote")
 

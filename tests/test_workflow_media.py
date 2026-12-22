@@ -48,7 +48,7 @@ class MediaStorage:
             return StoredObject(iter([data]), len(data), None, lambda: None)
         return self.base.open(key, byte_range)
 
-    def copy(self, src, dst):
+    def copy(self, src, dst, on_progress=None):
         self.base.objects[dst] = self.base.objects[src]
 
     def delete(self, key):

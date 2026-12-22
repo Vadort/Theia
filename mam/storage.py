@@ -102,12 +102,12 @@ class S3Storage:
         except (BotoCoreError, ClientError) as exc:
             raise StorageError("URL de lecture indisponible") from exc
 
-    def copy(self, src: str, dst: str) -> None:
+    def copy(self, src: str, dst: str, on_progress=None) -> None:
         """Copie dans le stockage objet, côté serveur (aucun octet ne transite par le service ; découpée en
-        parties au-delà de 5 Go)."""
+        parties). `on_progress(octets)` : appelé à chaque partie copiée."""
         self.ensure_bucket()
         try:
-            self.client.copy({"Bucket": self.bucket, "Key": src}, self.bucket, dst)
+            self.client.copy({"Bucket": self.bucket, "Key": src}, self.bucket, dst, Callback=on_progress)
         except (BotoCoreError, ClientError) as exc:
             raise StorageError(f"échec de la copie de {src!r}") from exc
 

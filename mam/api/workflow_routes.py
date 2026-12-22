@@ -20,6 +20,7 @@ from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
+from fastapi.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -751,6 +752,16 @@ class HookOut(BaseModel):
     message: str
 
 
+async def _small_body(request: Request, limit: int) -> bytes:
+    """Corps lu en flux, arrêté dès qu'il dépasse `limit` octets (413)."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "corps trop gros (64 Kio au plus)")
+    return body
+
+
 @router.post("/workflow-hooks/{run_id}/{node_id}", response_model=HookOut, tags=["workflows"],
              responses={403: {"description": "signature invalide"}, 404: {"description": "exécution introuvable"},
                         409: {"description": "la brique n'attend pas (pas encore, ou plus)"},
@@ -762,9 +773,12 @@ async def workflow_hook(run_id: uuid.UUID, node_id: str, request: Request, db: A
     from mam.workflows.events import HOOK_MAX_BYTES, check_hook
     if not check_hook(str(run_id), node_id, sig):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "signature invalide")
-    body = await request.body()
-    if len(body) > HOOK_MAX_BYTES:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "corps trop gros (64 Kio au plus)")
+    body = await _small_body(request, HOOK_MAX_BYTES)
+    # Base de données hors de la boucle d'événements : une base lente bloquait tout le processus de l'API.
+    return await run_in_threadpool(_hook_received, db, run_id, node_id, body, request.client.host if request.client else None)
+
+
+def _hook_received(db: Session, run_id: uuid.UUID, node_id: str, body: bytes, ip: str | None) -> HookOut:
     try:
         payload = json.loads(body) if body.strip() else {}
     except ValueError:
@@ -782,7 +796,7 @@ async def workflow_hook(run_id: uuid.UUID, node_id: str, request: Request, db: A
     step.next_attempt_at = now
     db.commit()
     audit_event(db, "workflow_hook_received", target_type="workflow", target_id=str(run.workflow_id), run_id=str(run.id),
-                node_id=node_id, size=len(body), ip=request.client.host if request.client else None)
+                node_id=node_id, size=len(body), ip=ip)
     return HookOut(received=True, message="appel reçu : le job reprend")
 
 
@@ -804,19 +818,24 @@ async def workflow_trigger_webhook(workflow_id: uuid.UUID, request: Request, res
     """Déclencheur « Webhook » : lance le workflow. Sans session : l'adresse signée (propre au workflow) fait foi, et
     la signature HMAC-SHA256 du corps (en-tête X-Theia-Signature: sha256=<hex>) si un secret est réglé. Corps JSON :
     variables {var.webhook.<clé>} ; « asset_id » ou « asset_code » : média sur lequel lancer le workflow."""
+    from mam.workflows.triggers import WEBHOOK_MAX_BYTES
+    body = await _small_body(request, WEBHOOK_MAX_BYTES)
+    out = await run_in_threadpool(_webhook_received, db, workflow_id, sig, body, request.headers.get("x-theia-signature"),
+                                  request.headers.get("idempotency-key"), request.client.host if request.client else None)
+    if out.duplicate:
+        response.status_code = status.HTTP_200_OK
+    return out
+
+
+def _webhook_received(db: Session, workflow_id: uuid.UUID, sig: str, body: bytes, signature: str | None,
+                      idempotency_key: str | None, ip: str | None) -> TriggerOut:
     from mam.workflows.engine import _owner
-    from mam.workflows.triggers import WEBHOOK_MAX_BYTES, check_body_signature, check_webhook, input_vars
+    from mam.workflows.triggers import check_body_signature, check_webhook, input_vars
     wf = db.get(Workflow, workflow_id)
     if wf is None or not check_webhook(wf, sig):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "adresse invalide")
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > WEBHOOK_MAX_BYTES:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "corps trop gros (64 Kio au plus)")
-    body = await request.body()
-    if len(body) > WEBHOOK_MAX_BYTES:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "corps trop gros (64 Kio au plus)")
     params = (wf.trigger or {}).get("params") or {}
-    if params.get("secret") and not check_body_signature(params["secret"], body, request.headers.get("x-theia-signature")):
+    if params.get("secret") and not check_body_signature(params["secret"], body, signature):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "signature du corps invalide (en-tête X-Theia-Signature)")
     if not wf.enabled:
         raise HTTPException(status.HTTP_409_CONFLICT, "workflow désactivé")
@@ -825,12 +844,11 @@ async def workflow_trigger_webhook(workflow_id: uuid.UUID, request: Request, res
     except ValueError:
         payload = {"text": body.decode("utf-8", errors="replace")}
     values = payload if isinstance(payload, dict) else {"body": payload}
-    idem = (request.headers.get("idempotency-key") or "").strip()[:100]
+    idem = (idempotency_key or "").strip()[:100]
     key = f"webhook:{idem}" if idem else f"webhook:{uuid.uuid4()}"
     if idem:
         existing = db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger_key == key))
         if existing is not None:
-            response.status_code = status.HTTP_200_OK
             return TriggerOut(run_id=existing, duplicate=True, message="appel déjà reçu : rien de relancé")
     since = datetime.now(timezone.utc) - timedelta(minutes=1)
     recent = db.scalar(select(func.count()).select_from(WorkflowRun).where(
@@ -863,11 +881,10 @@ async def workflow_trigger_webhook(workflow_id: uuid.UUID, request: Request, res
     except IntegrityError:                            # même Idempotency-Key reçue au même instant
         db.rollback()
         existing = db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger_key == key))
-        response.status_code = status.HTTP_200_OK
         return TriggerOut(run_id=existing, duplicate=True, message="appel déjà reçu : rien de relancé")
     audit_event(db, "workflow_webhook_triggered", target_type="workflow", target_id=str(wf.id), run_id=str(run.id),
                 asset_id=str(asset.id) if asset else None, size=len(body),
-                ip=request.client.host if request.client else None)
+                ip=ip)
     return TriggerOut(run_id=run.id, duplicate=False, message="workflow lancé")
 
 

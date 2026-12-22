@@ -17,7 +17,7 @@ from mam.api.asset_routes import _asset_for
 from mam.api.deps import audit_event, get_db, has_capability, require_capability, require_scope
 from mam.api.ingest_routes import field_error
 from mam.auth import Principal
-from mam.metadata_fields import (BUILTIN_KEYS, KEY_RE, MAX_FIELDS, MAX_HELP, TYPES, FieldDef, clean_choices, clean_label,
+from mam.metadata_fields import (BUILTIN_KEYS, KEY_RE, MAX_FIELDS, MAX_HELP, FieldDef, clean_choices, clean_label,
                                  validate_values)
 from mam.models import Asset, MetadataField, SearchOutbox
 from mam.permissions import Right

@@ -16,7 +16,7 @@ from mam.permissions import Right
 from mam.workflows import delivery_ops as dops
 from mam.workflows import media, media_ops
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, StepContext, _check_right,
-                                  _require_asset, _text_param, render_template, template_errors)
+                                  _require_asset, render_template, template_errors)
 from mam.workflows.media_bricks import await_job, safe_name, source_file
 
 

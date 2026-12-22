@@ -174,7 +174,7 @@ class SearchIndex:
                 self.client.options(ignore_status=400).indices.put_mapping(
                     index=self.alias, properties=MAPPINGS["properties"])
                 log.warning("index de recherche d'une version antérieure : la recherche fonctionne avec l'ancien comportement",
-                            extra={"event": "search_index_outdated", "action": "lancer « python -m mam.cli reindex »", "event": "search_index_outdated", "indices": outdated, "mapping_version": MAPPING_VERSION})
+                            extra={"action": "lancer « python -m mam.cli reindex »", "event": "search_index_outdated", "indices": outdated, "mapping_version": MAPPING_VERSION})
             return
         settings = {**SETTINGS, "number_of_shards": self.shards, "number_of_replicas": self.replicas}
         # 400 « resource_already_exists » ignoré : un autre réplica l'a créé en même temps.

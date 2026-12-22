@@ -31,6 +31,13 @@ def removable(db: Session, keys) -> list[str]:
     return out
 
 
+def shared_by_others(db: Session, asset) -> bool:
+    """Une copie virtuelle ou une version désigne-t-elle le même original ?"""
+    from mam.models import Asset, AssetVersion
+    return db.scalar(select(Asset.id).where(Asset.storage_key == asset.storage_key, Asset.id != asset.id).limit(1)) is not None \
+        or db.scalar(select(AssetVersion.id).where(AssetVersion.storage_key == asset.storage_key).limit(1)) is not None
+
+
 def archived_reason(asset) -> str | None:
     """Original retiré de Theia par la brique « Archiver » (archive distante) : raison lisible, sinon None."""
     a = getattr(asset, "archive", None) or {}

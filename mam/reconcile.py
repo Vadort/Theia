@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, select
 from sqlalchemy.orm import Session
 
 from mam.auth import utcnow
@@ -77,7 +77,7 @@ def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileRep
         report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, DerivativeKind.WAVEFORM.value, str(asset_id))
 
     if report.total:
-        log.warning("rattrapage : tâches bloquées ou perdues remises en file (traitement repris automatiquement)", extra={"event": "reconcile_requeued", 
+        log.warning("rattrapage : tâches bloquées ou perdues remises en file (traitement repris automatiquement)", extra={
             "event": "reconcile", "index": report.index, "derive": report.derive,
             "missing_derivatives": report.missing_derivatives})
     return report

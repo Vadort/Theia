@@ -632,7 +632,7 @@ class Launcher:
                 except Exception:
                     log.warning("conteneur FFmpeg orphelin non supprimé : nouvel essai au prochain nettoyage", exc_info=True, extra={"event": "ffmpeg_orphan_not_removed", "action": "si le message se répète : vérifier Docker sur le nœud"})
         if removed:
-            log.warning("conteneurs FFmpeg orphelins supprimés (job interrompu ou worker arrêté) : jobs repris par la file", extra={"event": "ffmpeg_orphans_removed", "event": "ffmpeg_orphans_removed", "count": removed})
+            log.warning("conteneurs FFmpeg orphelins supprimés (job interrompu ou worker arrêté) : jobs repris par la file", extra={"event": "ffmpeg_orphans_removed", "count": removed})
         return removed
 
 

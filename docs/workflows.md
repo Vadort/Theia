@@ -39,7 +39,7 @@ Sommaire : [Briques](#briques) · [Créer un workflow](#créer-un-workflow) · [
 | **Livrer (SFTP / FTP / S3)** | intégrations | destination (Paramètres → Destinations), fichier (original, proxy, dernier produit), sous-dossier et nom (variables), si le nom existe : échouer, remplacer, renommer | envoie le fichier depuis le worker. Voir [Livrer, archiver, restaurer](#livrer-archiver-restaurer) |
 | **Archiver** / **Restaurer** | médias | archive : destination distante ou stockage SMB/NFS en écriture, sous-dossier ; restaurer : garder ou supprimer la copie archivée | voir [Livrer, archiver, restaurer](#livrer-archiver-restaurer) |
 | **Pistes audio** | traitements | pistes de sortie (une ligne par piste : `1+2`, `3`, `stereo`, `silence`), une piste mono par canal, image copiée ou retirée, conteneur (même que la source, MOV, MXF, MP4, MKV, WAV), son PCM 24 bits ou AAC | réorganise, extrait ou mixe les canaux son (canaux de la source numérotés à partir de 1, toutes ses pistes à la suite) ; image copiée sans réencodage ; exécuté sur le worker |
-| **Texte à l'image (OCR)** | traitements | fichier (proxy par défaut), une image toutes les N s ou une par plan, zone (image entière, tiers bas, tiers haut, centre), langues (français, anglais), confiance minimale, poser en marqueurs et / ou dans un champ | lit les textes incrustés (synthés, titres, noms) avec **Tesseract** sur le CPU du worker (1 500 images au plus ; 1 h lue toutes les 2 s : environ 10 à 25 min de CPU). Textes identiques consécutifs fusionnés ; sorties **texte trouvé** / **aucun texte** ; variables `found`, `count`, `text`, `first`. Indicatif |
+| **Texte à l'image (OCR)** | traitements | fichier (proxy par défaut), une image toutes les N s ou une par plan, zone (image entière, tiers bas, tiers haut, centre), langues (français, anglais), confiance minimale, poser en marqueurs et / ou dans un champ | lit les textes incrustés (synthés, titres, noms) avec **Tesseract** sur le CPU du worker (1 500 images au plus, environ 10 à 25 min de CPU ; média plus long que 50 min à 2 s : images espacées automatiquement pour le lire jusqu'au bout). Textes identiques consécutifs fusionnés ; sorties **texte trouvé** / **aucun texte** ; variables `found`, `count`, `text`, `first`. Indicatif |
 | **Appel d'API**, **Script** | intégrations | voir [Intégrations](#intégrations-appel-dapi-et-script) | appel d'un hôte autorisé ; script Python des administrateurs, isolé |
 | **Validation par une personne** | contrôle | question (avec variables), délai maximal (0 : sans limite) | met le job **en pause** jusqu'à une décision prise dans **À valider** (page Workflows) : sorties **validé**, **refusé**, **délai dépassé**. La décision (qui, commentaire) est gardée dans l'historique du job |
 | **Fin** | contrôle | issue (terminé ou en échec), message | termine l'exécution ici ; les autres branches encore en cours sont **abandonnées** |
@@ -131,7 +131,7 @@ ou clé secrète S3 : chiffrés en base (`MAM_SECRET_KEY`), jamais réaffichés.
 début : relatif au dossier du compte ; `/chemin` : absolu. **Tester** essaie la connexion ; en SFTP il affiche
 l'**empreinte de la clé du serveur** (`SHA256:…`) : **Faire confiance** puis **Enregistrer** — aucun envoi tant
 qu'elle n'est pas enregistrée, et une clé qui change est refusée (faux serveur, interception). Une destination
-employée par un workflow ne peut pas être retirée.
+employée par un workflow, ou qui contient des originaux archivés, ne peut pas être retirée.
 
 - **Livrer** : le fichier est lu en flux et envoyé **depuis le worker** sous un nom caché temporaire, taille vérifiée,
   puis renommé (S3 : objet visible seulement complet). Réseau coupé : nouvel essai automatique ; identifiants refusés,
@@ -141,8 +141,11 @@ employée par un workflow ne peut pas être retirée.
   **Archivé**. Archive distante : télécharger l'original, le traiter ou l'envoyer (Send to) est refusé (409, raison
   affichée) jusqu'à la restauration. Archive sur un **NAS SMB/NFS** : l'original y reste lisible (le média devient
   « indexé en place » sur ce stockage). Refusé si une copie virtuelle ou une version désigne le même original.
-- **Restaurer** : l'original revient dans Theia (taille vérifiée) ; la copie archivée est gardée, ou supprimée si
-  choisi. S3 **Glacier / Deep Archive** : la restauration est demandée au service, l'étape reste **en pause** et
+  L'étape attend que la vignette, le proxy et les autres traitements de l'original soient finis (12 h au plus). Tant que
+  l'original est sur une archive distante, déposer une nouvelle version, copier le média ou refaire son proxy ou sa
+  vignette est refusé.
+- **Restaurer** : l'original revient dans Theia (taille vérifiée), les versions précédentes restent intactes ; la copie
+  archivée est gardée, ou supprimée si choisi, seulement une fois le retour de l'original enregistré. S3 **Glacier / Deep Archive** : la restauration est demandée au service, l'étape reste **en pause** et
   réessaie toutes les 30 min (quelques heures chez AWS).
 
 ### Conventions de nommage

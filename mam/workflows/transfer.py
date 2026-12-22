@@ -197,7 +197,13 @@ class SftpRemote(Remote):
         except paramiko.SSHException as exc:
             self.close()
             raise ConnectionError(f"SFTP {t['host']} : {exc}") from None
+        except TransferError:                             # clé privée illisible
+            self.close()
+            raise
         self.sftp = paramiko.SFTPClient.from_transport(self.transport)
+        # Serveur disparu en plein transfert : erreur (nouvel essai) au lieu d'une attente sans fin.
+        self.transport.set_keepalive(30)
+        self.sftp.get_channel().settimeout(120)
 
     def close(self) -> None:
         for x in (self.sftp, self.transport):

@@ -22,7 +22,7 @@ qualité subjective, compatibilité du downmix, suppression verticale propre au 
 """
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 PROFILE_ID = "pad_cst_rt040"
 PROFILE_LABEL = "PAD HD CST-RT-040 v1.2 — MXF OP1a AS-10 HIGH_HD_2014, XDCAM HD422 1080i25, 8 pistes PCM 24 bits"

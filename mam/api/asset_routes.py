@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from mam import object_quota
 from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
-from mam.api.deps import audit_event, check_capability, get_db, has_capability, require_scope
+from mam.api.deps import audit_event, check_capability, get_db, has_capability, not_archived, require_scope
 from mam.api.uploads import UploadForm, multipart_schema, read_upload_form, upload_body_max
 from mam.auth import Principal
 from mam.config import get_settings
@@ -243,6 +243,9 @@ def retry_asset(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     check_capability(db, principal, "jobs.retry")
     asset = _asset_for(db, principal, asset_id, Right.EDIT)
     tasks: list[tuple[str, str]] = []
+    if asset.status is AssetStatus.FAILED or any(d.status is DerivativeStatus.FAILED and d.kind is not DerivativeKind.WAVEFORM
+                                                 for d in asset.derivatives):
+        not_archived(asset)
     if asset.status is AssetStatus.FAILED:
         asset.status, asset.error = AssetStatus.PENDING, None
         tasks.append((INDEX_QUEUE, "index"))
