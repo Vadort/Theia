@@ -281,7 +281,7 @@ fichier. Un média existant, ou un asset qui partage le fichier d'un autre (copi
 | **Slate et mire** | mire SMPTE + 1 000 Hz, carton (variables), noir ; seul, devant le média, ou image PNG |
 | **Silences, noirs et figés** | silencedetect / blackdetect / freezedetect, sorties « sans défaut » / « défauts » |
 | **PSE (flashs) — indicatif** | filtre FFmpeg `photosensitivity` : « probablement conforme » / « à vérifier ». **Indicatif** : ni Harding, ni ITU-R BT.1702 |
-| **Transcription** | Whisper (faster-whisper, MIT ; modèles base et small intégrés à l'image media), conteneur sans réseau sur le **GPU NVIDIA (CUDA), obligatoire** : la brique échoue avec la raison si aucun GPU n'est détecté (transcription d'essai du lanceur) ; SRT, WebVTT, texte ; texte écrit dans un champ (cherchable) |
+| **Transcription** | Whisper (faster-whisper, MIT ; modèles base et small intégrés à l'image media), conteneur sans réseau sur le **GPU NVIDIA (CUDA), obligatoire** : la brique échoue avec la raison si aucun GPU n'est détecté (transcription d'essai du lanceur) ; SRT, WebVTT, texte ; texte écrit dans un champ (cherchable). Son lu par tranches de 10 min coupées sur un silence : la mémoire ne dépend pas de la durée du média |
 | **Transformer un texte** | extraire / remplacer / tester (expression régulière, module `regex`, **0,5 s** au plus), nettoyer, casse, date |
 | **Notification** | courriel SMTP ou salon Matrix (canaux : **Paramètres → Notifications**, secrets chiffrés), texte avec variables |
 | **Attendre un événement** | un fichier qui apparaît (taille stable) sur un stockage, ou un appel externe sur l'adresse `{hook.<nom>}` (signée, propre à l'exécution) ; sortie « délai dépassé » |

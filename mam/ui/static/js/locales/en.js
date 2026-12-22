@@ -3872,6 +3872,7 @@ export const EN = {
 "transcodage direct vers le stockage": "direct transcoding to the storage",
 "transcodage vers le stockage de playout": "transcoding to the playout storage",
 "transcription d'essai Whisper sur GPU (CUDA) réussie dans un conteneur de job": "Whisper GPU (CUDA) trial transcription succeeded in a job container",
+"transcription en échec : mémoire du conteneur épuisée (code 137) ; augmentez FFMPEG_CONTAINER_MEMORY_GPU": "transcription failed: container out of memory (code 137); increase FFMPEG_CONTAINER_MEMORY_GPU",
 "transcription indisponible : il faut les conteneurs dédiés (FFMPEG_RUNNER=docker)": "transcription unavailable: dedicated containers required (FFMPEG_RUNNER=docker)",
 "transcription sur GPU désactivée (FFMPEG_WHISPER_GPU=off) : CPU": "GPU transcription disabled (FFMPEG_WHISPER_GPU=off): CPU",
 "transcription trop longue : arrêtée (durée maximale)": "transcription too long: stopped (maximum duration)",

@@ -141,3 +141,60 @@ def test_without_a_detected_gpu_the_transcription_fails_and_says_why(media_world
 def test_without_gpu_detection_configured_the_transcription_fails(media_world):
     run, st = _transcribe_world(media_world, None, lambda work, timeout, **o: None)
     assert run.status == "failed" and "GPU NVIDIA détecté est obligatoire" in st.error
+
+
+# --- Son lu par tranches : mémoire indépendante de la durée (30 min : conteneur tué, code 137) ------------------------
+
+def _fake_ffmpeg(tmp_path, samples, code=0):
+    raw, tool = tmp_path / "son.f32", tmp_path / "ffmpeg"
+    samples.astype("float32").tofile(raw)
+    tool.write_text(f'#!/bin/sh\ncat "{raw}"\necho "son abîmé" >&2\nexit {code}\n')
+    tool.chmod(0o755)
+    return str(tool)
+
+
+def test_audio_chunks_cut_on_silence_and_lose_nothing(tmp_path):
+    np = pytest.importorskip("numpy")
+    rate = whisper_job.RATE
+    audio = np.random.default_rng(1).uniform(0.2, 0.9, 25 * rate).astype("float32")
+    for quiet in (8, 17):                                         # une seconde de silence à 8 s et à 17 s
+        audio[quiet * rate:(quiet + 1) * rate] = 0
+    chunks = list(whisper_job.audio_chunks("x", _fake_ffmpeg(tmp_path, audio), seconds=10, search=4))
+    assert len(chunks) == 3 and all(len(c) <= 10 * rate for _, c in chunks)
+    assert 8 <= chunks[1][0] <= 9 and 17 <= chunks[2][0] <= 18
+    assert np.array_equal(np.concatenate([c for _, c in chunks]), audio)
+    assert [o for o, _ in chunks] == [0, len(chunks[0][1]) / rate, (len(chunks[0][1]) + len(chunks[1][1])) / rate]
+
+
+def test_audio_chunks_short_exact_empty_and_broken(tmp_path):
+    np = pytest.importorskip("numpy")
+    rate = whisper_job.RATE
+    run = lambda n, code=0: list(whisper_job.audio_chunks(  # noqa: E731
+        "x", _fake_ffmpeg(tmp_path, np.ones(n), code), seconds=10, search=4))
+    assert [len(c) for _, c in run(3 * rate)] == [3 * rate]
+    assert sum(len(c) for _, c in run(10 * rate)) == 10 * rate    # durée d'une tranche exactement
+    with pytest.raises(RuntimeError, match="aucune piste son"):
+        run(0)
+    with pytest.raises(RuntimeError, match="son abîmé"):
+        run(3 * rate, code=1)
+
+
+def test_transcription_keeps_language_and_shifts_times(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    from types import SimpleNamespace as NS
+    asked = []
+
+    class Model:
+        def transcribe(self, audio, language, **kw):
+            asked.append(language)
+            n = len(asked)                                        # 1re tranche : générique sans parole, langue au hasard
+            return iter([] if n == 1 else [NS(start=1.0, end=2.0, text=f" partie {n}")]), NS(language="en" if n == 1 else "fr")
+    monkeypatch.setattr(whisper_job, "load_model", lambda *a: Model())
+    monkeypatch.setattr(whisper_job, "audio_chunks", lambda path: iter([(0.0, np.zeros(160000)), (600.0, np.zeros(160000)),
+                                                                        (1200.0, np.zeros(16000))]))
+    (tmp_path / "params.json").write_text(json.dumps({"input": "x", "language": "auto", "device": "cuda"}))
+    whisper_job.main(str(tmp_path))
+    result = json.loads((tmp_path / "result.json").read_text())
+    assert asked == [None, None, "fr"] and result["language"] == "fr" and result["duration"] == 1201 and result["segments"] == 2
+    assert "00:10:01,000 --> 00:10:02,000" in (tmp_path / "transcript.srt").read_text()
+    assert "00:20:01,000" in (tmp_path / "transcript.srt").read_text()

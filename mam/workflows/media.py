@@ -1402,6 +1402,9 @@ class MediaRunner:
                             logtxt = f.read()[-600:]
                     except FileNotFoundError:
                         pass
+                    if "code 137" in str(exc):                  # conteneur tué par le système
+                        raise JobFailed("transcription en échec : mémoire du conteneur épuisée (code 137) ; augmentez "
+                                        "FFMPEG_CONTAINER_MEMORY_GPU") from None
                     raise JobFailed(f"transcription en échec : {' '.join(str(exc).split())[:300]} {logtxt}".strip()) from None
             try:
                 with open(os.path.join(work, "result.json"), encoding="utf-8") as f:

@@ -8,9 +8,13 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 WHISPER_ROOT = "/opt/whisper"
+RATE = 16000
+CHUNK_SECONDS = 600                              # tranche transcrite en une fois (mémoire constante)
+CUT_SEARCH_SECONDS = 30                          # la coupe est cherchée dans la fin de la tranche
 # Essai CUDA du lanceur (python3 de l'image media) : arguments fixes, jamais fournis par un appelant.
 GPU_CHECK_ARGS = ["-I", "-B", "-c", "from mam.workflows.whisper_job import gpu_check; gpu_check()"]
 MODELS = {"base": "Base (rapide)", "small": "Small (plus précis, plus lent)"}
@@ -50,16 +54,53 @@ def write_outputs(work: str, segments: list[dict], language: str | None, duratio
     return result
 
 
-def decode_audio(path: str, ffmpeg: str = "ffmpeg"):
-    """Son en mono 16 kHz float32 décodé par FFmpeg (celui de l'image media) : pas de décodage par PyAV."""
+def _quiet_cut(audio, window: int, frame: int = 3200) -> int:
+    """Échantillon où couper : milieu de l'instant (0,2 s) le plus calme des `window` derniers échantillons."""
     import numpy as np
-    out = subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-ac", "1", "-ar", "16000",
-                          "-f", "f32le", "-"], capture_output=True, check=False)
-    if out.returncode != 0:
-        raise RuntimeError(f"son illisible : {out.stderr.decode(errors='replace')[-400:]}")
-    if not out.stdout:
-        raise RuntimeError("aucune piste son à transcrire")
-    return np.frombuffer(out.stdout, dtype=np.float32)
+    start = max(0, len(audio) - window)
+    n = (len(audio) - start) // frame
+    if n < 2:
+        return len(audio)
+    energy = np.square(audio[start:start + n * frame].reshape(n, frame)).mean(axis=1)
+    return start + int(energy.argmin()) * frame + frame // 2
+
+
+def audio_chunks(path: str, ffmpeg: str = "ffmpeg", seconds: int = CHUNK_SECONDS, search: int = CUT_SEARCH_SECONDS):
+    """Son en mono 16 kHz float32 décodé en flux par FFmpeg (celui de l'image media), rendu par tranches (début en
+    secondes, échantillons). Whisper calcule le spectre de tout le son reçu en une fois : environ 1,5 Go pour 30 min,
+    conteneur tué (code 137, constaté en production). Par tranches, la mémoire ne dépend plus de la durée. Coupe sur
+    l'instant le plus calme de la fin de la tranche, pour ne pas couper un mot."""
+    import numpy as np
+    size, window, smallest = seconds * RATE, search * RATE, RATE // 10
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen([ffmpeg, "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-ac", "1", "-ar",
+                                 str(RATE), "-f", "f32le", "-"], stdout=subprocess.PIPE, stderr=err)
+        try:
+            rest, offset = np.empty(0, dtype=np.float32), 0
+            while True:
+                want = (size - len(rest)) * 4
+                raw = proc.stdout.read(want)                      # bloquant : moins que demandé = fin du son
+                audio = np.concatenate((rest, np.frombuffer(raw[:len(raw) // 4 * 4], dtype=np.float32)))
+                last = len(raw) < want
+                del raw
+                cut = len(audio) if last else _quiet_cut(audio, window)
+                if cut >= smallest or (last and offset == 0 and cut):
+                    yield offset / RATE, audio[:cut]
+                if last:
+                    offset += cut
+                    break
+                rest, offset = audio[cut:].copy(), offset + cut
+            code = proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+        if code != 0:
+            err.seek(0)
+            raise RuntimeError(f"son illisible : {err.read().decode(errors='replace')[-400:]}")
+        if not offset:
+            raise RuntimeError("aucune piste son à transcrire")
 
 
 def _env() -> None:
@@ -101,14 +142,19 @@ def main(work: str) -> None:
         p = json.load(f)
     started = time.monotonic()
     model = load_model(p.get("model") or "base", "cuda" if p.get("device") == "cuda" else "cpu", int(p.get("threads") or 2))
-    audio = decode_audio(p["input"])
-    segments, info = model.transcribe(audio, language=None if p.get("language", "auto") == "auto" else p["language"],
-                                      vad_filter=bool(p.get("vad", True)), beam_size=5)
-    rows = []
-    for seg in segments:
-        rows.append({"start": seg.start, "end": seg.end, "text": seg.text})
-        print(f"{seg.end:.1f}", flush=True)                      # avancement (secondes transcrites)
-    write_outputs(work, rows, info.language, info.duration, time.monotonic() - started)
+    rows, language, duration = [], None if p.get("language", "auto") == "auto" else p["language"], 0.0
+    detected = None
+    for offset, audio in audio_chunks(p["input"]):
+        segments, info = model.transcribe(audio, language=language, vad_filter=bool(p.get("vad", True)), beam_size=5)
+        before = len(rows)
+        for seg in segments:
+            rows.append({"start": offset + seg.start, "end": offset + seg.end, "text": seg.text})
+            print(f"{offset + seg.end:.1f}", flush=True)         # avancement (secondes transcrites)
+        detected = info.language if detected is None or len(rows) > before else detected
+        if len(rows) > before:
+            language = info.language                             # langue détectée au premier passage parlé, puis gardée
+        duration = offset + len(audio) / RATE
+    write_outputs(work, rows, language or detected, round(duration, 3), time.monotonic() - started)
 
 
 WRAPPER = '''import sys, traceback
