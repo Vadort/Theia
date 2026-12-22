@@ -88,7 +88,7 @@ curl -X POST -H 'Content-Type: application/json' \
 ```
 
 - **Corps** : JSON de 64 Kio au plus. Ses champs deviennent des variables `{var.webhook.<clé>}` (un corps non JSON :
-  `{var.webhook.text}` ; un tableau : `{var.webhook.body}`).
+  `{var.webhook.text}` ; un tableau : `{var.webhook.body}`). Plus de 50 niveaux d'imbrication : refusé (422).
 - **Média facultatif** : `asset_id` ou `asset_code` dans le corps, lisible par le propriétaire du workflow (sinon 404).
   Sans média, l'appel est refusé (422) si une brique du workflow agit sur un média.
 - **Idempotency-Key** (en-tête, facultatif) : un appel rejoué avec la même clé ne relance pas (200, même exécution).
@@ -109,6 +109,8 @@ stockage :
 - **Pas d'interférence avec l'indexation** : le dossier surveillé est retiré de l'indexation du stockage (comme les
   dossiers d'ingest) ; un fichier n'est jamais pris à la fois par l'indexeur du stockage et par le workflow. La racine du
   stockage ne peut pas être surveillée.
+- **Jamais les sauvegardes de la base** : leur dossier est refusé (et réciproquement dans Paramètres), et un fichier de
+  sauvegarde de Theia n'est jamais importé, où qu'il soit : il contient tous les comptes.
 - **Fichier stable** : pris quand sa taille et sa date n'ont pas bougé depuis N secondes (30 par défaut). Fichiers
   cachés, liens symboliques et fichiers temporaires (`.part`, `.tmp`, `.crdownload`…) ignorés ; extensions filtrables.
 - **Destination** : dans Theia (stockage objet, dossier choisi ; droit de dépôt requis) ou **copié sur un stockage

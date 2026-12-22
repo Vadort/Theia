@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from mam import dbbackup
 from mam.dbbackup import DbBackups, last_slot, next_slot
-from mam.models import AppSetting, DbBackup, Storage, User
+from mam.models import AppSetting, DbBackup, Storage, User, Workflow
 from tests.test_workflow_media import add_storage, media_world  # noqa: F401
 from tests.test_workflows import world  # noqa: F401
 
@@ -183,6 +183,11 @@ def test_validation_and_folder_never_indexed(backup_world):
     assert client.put(url, headers=h["alice"], json=_config(nas)).status_code == 200
     with Session() as s:
         assert "sauvegardes/base" in theia_dirs(s, nas)
+        s.add(Workflow(name="Entrées", enabled=True, graph={"nodes": [], "edges": []}, trigger={
+            "brick": "folder.watch", "params": {"storage_id": str(nas), "path": "entrees"}}))
+        s.commit()
+    r = client.put(url, headers=h["alice"], json=_config(nas, folder="Entrees/base"))      # dossier déjà surveillé
+    assert r.status_code == 422 and "Watch folder" in r.text
 
 
 def test_metrics_report_late_and_failed_backups(backup_world):

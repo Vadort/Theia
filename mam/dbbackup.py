@@ -18,10 +18,12 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
 import uuid
 from datetime import datetime, time as dtime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -121,6 +123,25 @@ def backup_dirs(db: Session, storage_id) -> set[str]:
     if cfg["destination"] == "storage" and str(cfg["storage_id"]) == str(storage_id) and cfg["folder"]:
         dirs.add(cfg["folder"])
     return dirs
+
+
+BACKUP_NAME = re.compile(r"theia-base-\d{8}t\d{6}z-[0-9a-f]{8}\.dump")
+
+
+def is_backup_file(path: str) -> bool:
+    """Fichier de sauvegarde de la base, reconnu à son nom : le dossier peut être vu sous une autre écriture (majuscules
+    d'un partage SMB, second stockage sur le même partage)."""
+    return BACKUP_NAME.fullmatch(os.path.basename(path).lower()) is not None
+
+
+def in_folder(path: str, folder: str) -> bool:
+    """`path` est ce dossier ou dedans (majuscules ignorées, comme sur un partage SMB)."""
+    path, folder = (unicodedata.normalize("NFC", x).casefold().strip("/") + "/" for x in (path, folder))
+    return path.startswith(folder)
+
+
+def folders_overlap(a: str, b: str) -> bool:
+    return in_folder(a, b) or in_folder(b, a)
 
 
 # --- Réplique -------------------------------------------------------------------------------------------------------

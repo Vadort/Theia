@@ -1021,6 +1021,9 @@ class Workflow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+NO_FOLDER = uuid.UUID(int=0)
+
+
 class WorkflowRun(Base):
     """Une exécution d'un workflow, sur un média (ou sans, lancement manuel sans média). Créée dans la transaction de
     l'événement déclencheur (indexation terminée…) : jamais perdue ni créée deux fois pour le même événement
@@ -1034,6 +1037,9 @@ class WorkflowRun(Base):
     workflow_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workflows.id", ondelete="CASCADE"), index=True)
     workflow_version: Mapped[int] = mapped_column(Integer)
     asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), index=True)
+    # Dossier du média, gardé après sa suppression (pas de clé étrangère) : l'exécution reste réservée à qui pouvait le
+    # lire. NULL : exécution sans média ; NO_FOLDER : média hors dossier ou dossier inconnu (administrateurs seulement).
+    folder_id: Mapped[uuid.UUID | None] = mapped_column()
     trigger_key: Mapped[str] = mapped_column(String(200))
     graph: Mapped[dict] = mapped_column(JSON)                   # copie du graphe au lancement (version exécutée)
     triggered_by: Mapped[str] = mapped_column(String(32))       # brique déclencheur, ou « manual »

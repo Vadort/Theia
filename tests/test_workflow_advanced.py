@@ -360,6 +360,15 @@ def test_sidecar_content_json_and_xml(world):
 
 # --- Accès réseau des scripts --------------------------------------------------------------------------------------
 
+def test_script_proxy_blocks_every_non_public_address():
+    from mam.script_proxy import public_address
+    for ip in ("10.0.0.7", "127.0.0.1", "169.254.1.1", "100.64.0.1", "100.127.255.254", "::1", "fd00::1", "::ffff:10.0.0.7",
+               "::ffff:100.64.0.1", "0.0.0.0", "224.0.0.1"):
+        assert not public_address(ip), ip
+    for ip in ("1.1.1.1", "100.63.0.1", "100.128.0.1", "2606:4700:4700::1111", "::ffff:1.1.1.1"):
+        assert public_address(ip), ip
+
+
 def test_script_proxy_credentials_and_decisions():
     from mam import script_proxy as sp
     job = str(uuid.uuid4())

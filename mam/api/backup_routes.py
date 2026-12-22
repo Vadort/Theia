@@ -119,6 +119,9 @@ def put_db_backup(body: BackupConfig, db: Db, principal: Admin) -> DbBackupOut:
             raise field_error(["folder"], "dossier requis sur un stockage (il est retiré de l'indexation des médias)")
         if (body.storage_id or body.enabled) and body.storage_id not in {s.id for s in _storages(db)}:
             raise field_error(["storage_id"], "choisissez un stockage SMB/NFS en lecture et écriture")
+        from mam.workflows.triggers import watch_dirs
+        if body.storage_id and any(dbbackup.folders_overlap(folder, d) for d in watch_dirs(db, body.storage_id)):
+            raise field_error(["folder"], "ce dossier est surveillé par un workflow (Watch folder) : choisissez-en un autre")
     else:
         value["storage_id"] = None
         if (body.target_id or body.enabled) and get_target(db, body.target_id or "") is None:

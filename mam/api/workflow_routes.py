@@ -316,10 +316,11 @@ def _previous_steps(db: Session, pairs: set[tuple[uuid.UUID, str | None]]) -> di
 
 def _visible_runs(db: Session, principal: Principal):
     q = select(WorkflowRun)
-    if not principal.user.is_admin:                 # jamais une exécution sur un média non lisible
+    if not principal.user.is_admin:                 # jamais une exécution sur un média non lisible, même supprimé depuis
         readable = readable_folder_ids(db, principal)
         q = q.outerjoin(Asset, Asset.id == WorkflowRun.asset_id).where(
-            (WorkflowRun.asset_id.is_(None)) | (Asset.folder_id.in_(readable)))
+            (Asset.folder_id.in_(readable))
+            | (WorkflowRun.asset_id.is_(None) & (WorkflowRun.folder_id.is_(None) | WorkflowRun.folder_id.in_(readable))))
     return q
 
 
@@ -827,6 +828,29 @@ class HookOut(BaseModel):
     message: str
 
 
+JSON_MAX_DEPTH = 50
+
+
+def _payload(body: bytes):
+    """Corps d'un appel : JSON, ou {"text": …} s'il n'en est pas. 422 au-delà de JSON_MAX_DEPTH niveaux (une imbrication
+    extrême épuisait la pile de Python : erreur 500)."""
+    too_deep = HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"JSON trop imbriqué ({JSON_MAX_DEPTH} niveaux au plus)")
+    try:
+        payload = json.loads(body) if body.strip() else {}
+    except ValueError:
+        return {"text": body.decode("utf-8", errors="replace")}
+    except RecursionError:
+        raise too_deep from None
+    level = [payload]
+    for _ in range(JSON_MAX_DEPTH):
+        level = [x for v in level if isinstance(v, (dict, list)) for x in (v.values() if isinstance(v, dict) else v)]
+        if not level:
+            return payload
+    if any(isinstance(v, (dict, list)) for v in level):
+        raise too_deep
+    return payload
+
+
 async def _small_body(request: Request, limit: int) -> bytes:
     """Corps lu en flux, arrêté dès qu'il dépasse `limit` octets (413)."""
     body = b""
@@ -854,10 +878,7 @@ async def workflow_hook(run_id: uuid.UUID, node_id: str, request: Request, db: A
 
 
 def _hook_received(db: Session, run_id: uuid.UUID, node_id: str, body: bytes, ip: str | None) -> HookOut:
-    try:
-        payload = json.loads(body) if body.strip() else {}
-    except ValueError:
-        payload = {"text": body.decode("utf-8", errors="replace")}
+    payload = _payload(body)
     run = db.get(WorkflowRun, run_id)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "exécution introuvable")
@@ -914,10 +935,7 @@ def _webhook_received(db: Session, workflow_id: uuid.UUID, sig: str, body: bytes
         raise HTTPException(status.HTTP_403_FORBIDDEN, "signature du corps invalide (en-tête X-Theia-Signature)")
     if not wf.enabled:
         raise HTTPException(status.HTTP_409_CONFLICT, "workflow désactivé")
-    try:
-        payload = json.loads(body) if body.strip() else {}
-    except ValueError:
-        payload = {"text": body.decode("utf-8", errors="replace")}
+    payload = _payload(body)
     values = payload if isinstance(payload, dict) else {"body": payload}
     idem = (idempotency_key or "").strip()[:100]
     key = f"webhook:{idem}" if idem else f"webhook:{uuid.uuid4()}"

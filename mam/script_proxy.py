@@ -70,7 +70,8 @@ def check_credentials(header: str | None) -> tuple[str, str] | None:
 
 def public_address(ip: str) -> bool:
     a = ipaddress.ip_address(ip)
-    return not (a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved or a.is_unspecified
+    # is_global : écarte aussi 100.64.0.0/10 (réseaux d'opérateur, Tailscale), qui n'est pas « privé » pour Python.
+    return a.is_global and not (a.is_private or a.is_loopback or a.is_link_local or a.is_multicast or a.is_reserved or a.is_unspecified
                 or (a.version == 6 and a.ipv4_mapped and not public_address(str(a.ipv4_mapped))))
 
 

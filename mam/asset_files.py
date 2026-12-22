@@ -9,7 +9,7 @@ import os
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from mam.models import (Asset, Derivative, DerivativeKind, Storage, StorageCompanionFile, Workflow, WorkflowMediaJob,
+from mam.models import (NO_FOLDER, Asset, Derivative, DerivativeKind, Storage, StorageCompanionFile, Workflow, WorkflowMediaJob,
                         WorkflowRun, WorkflowStep)
 
 MAX_WORK_JOBS = 200          # fiche : travaux de workflow les plus récents (un média n'en a que quelques-uns)
@@ -22,6 +22,9 @@ def release_files(db: Session, asset: Asset, network: bool) -> int:
     service transcoder (seul à monter les stockages en écriture). Renvoie le nombre de ces fichiers.
     Les originaux, dérivés, versions et pièces jointes restent à la charge de l'appelant."""
     db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.asset_id == asset.id).values(discard=True)
+               .execution_options(synchronize_session=False))
+    # Exécutions du média : son dossier actuel, pour qu'elles ne deviennent pas visibles à tous une fois l'asset supprimé.
+    db.execute(update(WorkflowRun).where(WorkflowRun.asset_id == asset.id).values(folder_id=asset.folder_id or NO_FOLDER)
                .execution_options(synchronize_session=False))
     if not network:
         return 0

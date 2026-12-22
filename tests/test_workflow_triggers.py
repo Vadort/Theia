@@ -334,3 +334,89 @@ def test_watch_sidecar_validation_and_old_workflows_unchanged(media_world):
     assert r.status_code == 422 and "champs inconnus" in r.text
     assets, *_ = _import(media_world, {"d.xml": b"<a/>"})                        # réglage absent : comme avant
     assert set(assets) == {"d.xml"}
+
+
+# --- Relecture de sécurité ------------------------------------------------------------------------------------------
+
+def test_non_ascii_signature_is_refused_not_an_error(world):
+    client, Session, h, ids = world
+    wf = _webhook(client, h, ids, secret="secret-partage-de-signature")
+    assert client.post(f"/workflow-triggers/{wf['id']}/webhook?sig=%C3%A9", json={}).status_code == 403
+    assert client.post(f"/workflow-hooks/{uuid.uuid4()}/n?sig=%C3%A9", json={}).status_code == 403
+    r = client.post(_path(wf["webhook_url"]), content=b"{}", headers={"X-Theia-Signature": b"\xe9"})
+    assert r.status_code == 403
+
+
+def test_deeply_nested_json_is_refused(world):
+    client, Session, h, ids = world
+    path = _path(_webhook(client, h, ids)["webhook_url"])
+    for depth, code in ((30000, 422), (2000, 422), (51, 422), (50, 202), (3, 202)):
+        r = client.post(path, content=b"[" * depth + b"]" * depth)
+        assert r.status_code == code, (depth, r.text)
+    with Session() as s:
+        assert len(s.scalars(select(WorkflowRun)).all()) == 2
+
+
+def _backup_setting(Session, nas, folder):
+    from mam.models import AppSetting
+    with Session() as s:
+        s.merge(AppSetting(key="db_backup", value={"enabled": True, "destination": "storage", "storage_id": str(nas), "folder": folder}))
+        s.commit()
+
+
+def test_watch_folder_never_takes_database_backups(media_world):
+    from mam.workflows.triggers import WatchFolders
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    nas = add_storage(Session, ids, tmp_path, folder="rushes")
+    to = {"target": "object", "folder_id": str(ids["prets"])}
+    _backup_setting(Session, nas, "Archives/Base")
+    for path in ("Archives/Base", "archives/base", "Archives", "Archives/Base/2026"):
+        r = _watch(client, h, ids, nas, path=path, **to)
+        assert r.status_code == 422 and "sauvegardes de la base" in r.text, path
+    r = _watch(client, h, ids, nas, path="entrees", **to)
+    assert r.status_code == 201, r.text
+    # Dossier de sauvegarde choisi après le workflow, et sauvegarde déposée ailleurs dans le dossier surveillé.
+    _backup_setting(Session, nas, "Entrees/base")
+    name = "theia-base-20261222T023000Z-0a1b2c3d.dump"
+    for rel in (f"entrees/base/{name}", "entrees/base/autre.mp4", f"entrees/{name.upper()}", "entrees/basement.mp4"):
+        _write(tmp_path, nas, rel)
+    clock = Clock()
+    watch, wf_id = WatchFolders(runner(), clock=clock), uuid.UUID(r.json()["id"])
+    watch.poll_workflow(wf_id)
+    clock.advance(60)
+    assert watch.poll_workflow(wf_id) == 1
+    with Session() as s:
+        assert [a.filename for a in s.scalars(select(Asset))] == ["basement.mp4"]
+
+
+def test_runs_of_a_deleted_asset_stay_restricted(world):
+    client, Session, h, ids = world
+    from mam.models import FolderGrant, FolderRole, User
+    with Session() as s:                                                     # droit de supprimer dans ses deux dossiers
+        s.execute(FolderGrant.__table__.update().where(FolderGrant.user_id == ids["alice"]).values(role=FolderRole.MANAGER))
+        s.commit()
+    wf = client.post("/workflows", headers=h["alice"], json=graph_body(ids, [node("n", "log", message="titre {asset.title}")],
+                                                                    [link("t", "n")])).json()
+    runs = {}
+    for folder in ("prets", "rushes"):                                       # bob lit Rushes, pas Prêts
+        a = add_asset(Session, ids[folder], title=f"Sujet {folder}")
+        runs[folder] = client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_id": str(a)}).json()["id"]
+        drain(Session)
+        r = client.delete(f"/assets/{a}", headers=h["alice"])
+        assert r.status_code == 204, r.text
+    with Session() as s:                                                     # SQLite des tests : SET NULL fait à la main
+        s.execute(WorkflowRun.__table__.update().values(asset_id=None))
+        s.commit()
+    def get(who, folder):
+        return client.get(f"/workflow-runs/{runs[folder]}", headers=h[who]).status_code
+    assert (get("bob", "prets"), get("bob", "rushes")) == (404, 200)
+    assert (get("alice", "prets"), get("alice", "rushes")) == (200, 200)
+    assert [x["id"] for x in client.get("/workflow-runs", headers=h["bob"]).json()["items"]] == [runs["rushes"]]
+    with Session() as s:                                                     # dossier inconnu : administrateurs seulement
+        s.execute(WorkflowRun.__table__.update().values(folder_id=uuid.UUID(int=0)))
+        s.commit()
+    assert get("alice", "prets") == 404
+    with Session() as s:
+        s.get(User, ids["alice"]).is_admin = True
+        s.commit()
+    assert get("alice", "prets") == 200

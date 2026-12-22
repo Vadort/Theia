@@ -42,7 +42,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from mam.auth import Principal
-from mam.models import Asset, User, Workflow, WorkflowRun, WorkflowStep
+from mam.models import NO_FOLDER, Asset, User, Workflow, WorkflowRun, WorkflowStep
 from mam.workflows import flow
 from mam.workflows.bricks import (ACTIONS, BrickError, Postpone, StepContext, incoming, node_of, reachable, run_action,
                                   successors, trigger_matches, trigger_node)
@@ -119,7 +119,8 @@ def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key
     exécution sur un subclip ({id, title, tc_in, tc_out}), segment copié au lancement."""
     clip = clip or {}
     run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version, graph=workflow.graph,
-                      asset_id=asset.id if asset else None, trigger_key=trigger_key[:200], triggered_by=triggered_by,
+                      asset_id=asset.id if asset else None,
+                      folder_id=(asset.folder_id or NO_FOLDER) if asset else None, trigger_key=trigger_key[:200], triggered_by=triggered_by,
                       started_by=started_by, status="pending", current_step=0,
                       subclip_id=uuid.UUID(str(clip["id"])) if clip.get("id") else None, subclip_title=clip.get("title"),
                       clip_in=clip.get("tc_in"), clip_out=clip.get("tc_out"))
@@ -464,6 +465,7 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
         if switch:                                    # « continuer le job sur le nouvel asset »
             run.asset_id = uuid.UUID(switch)
             asset = db.get(Asset, run.asset_id)
+            run.folder_id = (asset.folder_id if asset else None) or NO_FOLDER
         step.status, step.output, step.error, step.finished_at, step.next_attempt_at = "succeeded", output, None, now, None
         step.attempts = attempts + 1
         run.current_step = (run.current_step or 0) + 1

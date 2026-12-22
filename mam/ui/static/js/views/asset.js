@@ -1,4 +1,4 @@
-// Fiche média : lecteur et, à côté, l'essentiel du média et ses traitements (repliés quand tout est prêt) ; dessous, des
+// Fiche média : lecteur et, à côté, ses traitements et ses informations techniques ; dessous, des
 // onglets : métadonnées, subclips, fichiers, envois, versions, historique.
 // Les fichiers passent par l'API (droits revérifiés) avec un jeton média court lié à la session.
 import { mediaUrl } from '../api.js';
@@ -7,7 +7,7 @@ import { attachPlayer, formatTimecode, parseFps } from '../player.js';
 import { markerTimeline } from '../markers.js';
 import { waveformLane } from '../waveform.js';
 import { livePanel } from '../livepanel.js';
-import { announce, busy, confirmDialog, formMessage, h, loadingState, metaGrid, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
+import { announce, busy, confirmDialog, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
 import { can, folderPath, hasCap, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
@@ -156,12 +156,6 @@ export function canRetry(asset) {
  *  de proxy ou de pivot en échec se relance depuis sa ligne de « Traitements » (une seule commande par action). */
 export const showAssetRetry = (asset) => asset.status === 'failed';
 
-/** État d'ensemble des traitements, pour le résumé replié. Fonction pure (testée) : 'failed', 'processing' ou 'ready'. */
-export function processingSummary(asset) {
-  if (asset.status === 'failed' || asset.derivatives.some((d) => d.status === 'failed')) return 'failed';
-  return isProcessing(asset) ? 'processing' : 'ready';
-}
-
 /** Onglet atteint au clavier (← → Début Fin), en boucle. Fonction pure (testée) ; null : touche sans effet. */
 export function nextTab(ids, current, key) {
   const i = ids.indexOf(current);
@@ -206,8 +200,6 @@ function assetTabs(tabs) {
 }
 
 export async function render({ api, state, args, main, signal, navigate }) {
-  let procOpen = null;                         // choix de la personne (replié / déplié), gardé aux actualisations
-  let techOpen = false;
   let timer = null;
   let delay = 4000;
   let lastStatus = null;
@@ -426,44 +418,24 @@ export async function render({ api, state, args, main, signal, navigate }) {
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
     const audio = (meta.streams || []).find((s) => s.codec_type === 'audio') || {};
 
-    const image = video.width ? `${video.width} × ${video.height}${parseFps(meta) ? ` · ${String(parseFps(meta)).replace('.', ',')} i/s` : ''}${video.field_order && !['progressive', 'unknown'].includes(video.field_order) ? ' · entrelacé' : ''}` : null;
-    const place = folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : '—';
-    const essentials = metaGrid([
-      asset.duration_seconds ? { label: 'Durée', value: formatDuration(asset.duration_seconds) } : null,
-      image ? { label: 'Image', value: image } : null,
-      video.codec_name ? { label: 'Codec vidéo', value: video.codec_name } : null,
-      audio.codec_name ? { label: 'Codec audio', value: `${audio.codec_name}${audio.channels ? `, ${audio.channels} ${audio.channels > 1 ? 'canaux' : 'canal'}` : ''}` } : null,
-      { label: 'Taille', value: formatBytes(asset.size_bytes) },
-      { label: 'ID', value: h('span', { class: 'mono asset-code' }, asset.code) },
-      { label: 'Déposé le', value: formatDate(asset.created_at) },
-      { label: 'Dossier', value: place, wide: true },
-    ].filter(Boolean));
-    const techInfo = h('dl', { class: 'meta compact' },
+    const techInfo = h('dl', { class: 'meta' },
+      ...pair('ID', h('span', { class: 'mono asset-code' }, asset.code)),
       ...pair('Nom du fichier', h('span', { class: 'mono' }, asset.filename)),
       ...pair('Type MIME', asset.mime_type),
       ...pair('Type détecté', meta.detected_kind ? `${meta.detected_kind}${meta.type_mismatch ? ' (différent du type déclaré)' : ''}` : '—'),
-      ...pair('Timecode', asset.duration_seconds ? formatTimecode(asset.duration_seconds, parseFps(meta) || 25) : '—'),
+      ...pair('Taille', formatBytes(asset.size_bytes)),
+      ...pair('Durée', asset.duration_seconds ? `${formatDuration(asset.duration_seconds)} (${formatTimecode(asset.duration_seconds, parseFps(meta) || 25)})` : '—'),
+      ...pair('Image', video.width ? `${video.width} × ${video.height}${parseFps(meta) ? ` · ${String(parseFps(meta)).replace('.', ',')} i/s` : ''}${video.field_order && !['progressive', 'unknown'].includes(video.field_order) ? ' · entrelacé' : ''}` : '—'),
       ...pair('Codec vidéo', video.codec_name ? `${video.codec_name}${video.profile ? ` (${video.profile})` : ''}${video.pix_fmt ? ` · ${video.pix_fmt}` : ''}` : '—'),
       ...pair('Codec audio', audio.codec_name ? `${audio.codec_name}${audio.channels ? `, ${audio.channels} ${audio.channels > 1 ? 'canaux' : 'canal'}` : ''}${audio.sample_rate ? ` · ${Number(audio.sample_rate) / 1000} kHz` : ''}` : '—'),
       ...pair('Conteneur', meta.format_name || '—'),
+      ...pair('Dossier', folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : '—'),
+      ...pair('Déposé le', formatDate(asset.created_at)),
       ...pair('Identifiant', h('span', { class: 'mono' }, asset.id)));
     const toolbar = download || moveForm || actions.length || sends
       ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends.button, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
         moveForm, annots?.reportButton || null, h('span', { class: 'spacer' }), actions) : null;
 
-    const summary = processingSummary(asset);
-    const proc = h('details', { class: 'asset-fold', open: procOpen ?? summary !== 'ready' },
-      h('summary', { onclick: () => { procOpen = !proc.open; } }, h('h2', { id: 'h-proc' }, 'Traitements'), statusBadge(summary)),
-      h('ul', { class: 'steps' },
-        h('li', {}, h('strong', {}, 'Indexation (métadonnées)'),
-          h('span', {}, statusBadge(asset.status), asset.error ? h('span', { class: 'field-error' }, ` ${asset.error}`) : '')),
-        derivRows, pivotRow),
-      asset.status === 'indexed' && !expected.length ? h('p', { class: 'help' }, 'Aucun dérivé n’est produit pour ce type de média.') : null,
-      isProcessing(asset) ? h('p', { class: 'help', role: 'status' }, 'Traitement en cours : cette fiche s’actualise automatiquement.') : null,
-      h('p', { class: 'help' }, `Dernière mise à jour : ${formatDate(asset.updated_at)}. `,
-        asset.derivatives.length ? h('a', { href: `#/jobs?asset=${asset.id}` }, 'Voir ses jobs') : null));
-    const tech = h('details', { class: 'asset-fold tech', open: techOpen },
-      h('summary', { onclick: () => { techOpen = !tech.open; } }, 'Toutes les informations techniques'), techInfo);
     const tabs = assetTabs([
       { id: 'meta', label: 'Métadonnées', nodes: h('div', { class: 'meta-cards' },
         h('div', { class: 'card' }, production.section ? production.section.node
@@ -498,9 +470,17 @@ export async function render({ api, state, args, main, signal, navigate }) {
         message: `L’original est archivé sur « ${asset.archive.target} » (${asset.archive.path}) depuis le ${formatDate(asset.archive.at)}. L’aperçu et les métadonnées restent consultables ; pour télécharger ou traiter l’original, restaurez-le avec un workflow (brique « Restaurer »).` }) : null,
       h('div', { class: 'asset-layout' },
         h('section', { 'aria-labelledby': 'h-preview' }, h('h2', { id: 'h-preview', class: 'visually-hidden' }, 'Aperçu'), preview.node),
-        h('div', { class: 'asset-side' },
-          h('section', { class: 'card', 'aria-labelledby': 'h-tech' }, h('h2', { id: 'h-tech' }, 'L’essentiel'), essentials, tech),
-          h('section', { class: 'card', 'aria-label': 'Traitements' }, proc))),
+        h('div', {},
+          h('section', { class: 'card', 'aria-labelledby': 'h-proc' }, h('h2', { id: 'h-proc' }, 'Traitements'),
+            h('ul', { class: 'steps' },
+              h('li', {}, h('strong', {}, 'Indexation (métadonnées)'),
+                h('span', {}, statusBadge(asset.status), asset.error ? h('span', { class: 'field-error' }, ` ${asset.error}`) : '')),
+              derivRows, pivotRow),
+            asset.status === 'indexed' && !expected.length ? h('p', { class: 'help' }, 'Aucun dérivé n’est produit pour ce type de média.') : null,
+            isProcessing(asset) ? h('p', { class: 'help', role: 'status' }, 'Traitement en cours : cette fiche s’actualise automatiquement.') : null,
+            h('p', { class: 'help' }, `Dernière mise à jour : ${formatDate(asset.updated_at)}. `,
+              asset.derivatives.length ? h('a', { href: `#/jobs?asset=${asset.id}` }, 'Voir ses jobs') : null)),
+          h('section', { class: 'card', 'aria-labelledby': 'h-tech' }, h('h2', { id: 'h-tech' }, 'Informations techniques'), techInfo))),
       tabs);
     if (focusedTab) document.getElementById(focusedTab)?.focus();
     schedule(asset);

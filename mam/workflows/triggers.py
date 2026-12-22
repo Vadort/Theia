@@ -102,14 +102,14 @@ def check_webhook(workflow: Workflow, sig: str) -> bool:
     if (workflow.trigger or {}).get("brick") != "webhook.receive" or not key:
         return False
     try:
-        return hmac.compare_digest(webhook_signature(str(workflow.id), key), sig or "")
+        return hmac.compare_digest(webhook_signature(str(workflow.id), key).encode(), (sig or "").encode("utf-8", "replace"))
     except BrickError:
         return False
 
 
 def check_body_signature(secret: str, body: bytes, header: str | None) -> bool:
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, (header or "").strip().lower())
+    return hmac.compare_digest(expected.encode(), (header or "").strip().lower().encode("utf-8", "replace"))
 
 
 def _validate_webhook(db: Session, principal: Principal, params: dict) -> dict:
@@ -179,6 +179,10 @@ def _validate_watch(db: Session, principal: Principal, params: dict) -> dict:
     if not path and "path" not in errors:
         errors["path"] = ("sous-dossier du stockage requis (il est retiré de l'indexation du stockage : la racine "
                           "n'est pas permise)")
+    if path and sid in sources and "path" not in errors:
+        from mam.dbbackup import backup_dirs, folders_overlap
+        if any(folders_overlap(path, d) for d in backup_dirs(db, sid)):
+            errors["path"] = "ce dossier contient les sauvegardes de la base de Theia : choisissez-en un autre"
     exts = clean_extensions(params.get("extensions") or "")
     if any(not e.isalnum() or len(e) > 10 for e in exts) or len(exts) > 30:
         errors["extensions"] = "extensions séparées par des espaces ou des virgules (ex. mxf mov mp4), 30 au plus"
@@ -352,6 +356,11 @@ class WatchFolders:
             if exts and mode != "none":
                 exts |= set(watch_sidecar.EXTENSIONS)
             found = list_files(base, p["path"], bool(p.get("include_subfolders", True)), exts)
+            # Sauvegardes de la base (tous les comptes) : jamais importées, même si leur dossier a été choisi après.
+            from mam.dbbackup import backup_dirs, in_folder, is_backup_file
+            reserved = backup_dirs(db, sid)
+            found = {rel: v for rel, v in found.items()
+                     if not is_backup_file(rel) and not any(in_folder(rel, d) for d in reserved)}
             stable = timedelta(seconds=int(p.get("stable_seconds") or 30))
             sidecars = self._split_sidecars(wf_id, found, now) if mode != "none" else {}
             rows = {r.path: r for r in db.scalars(select(WorkflowWatchFile).where(WorkflowWatchFile.workflow_id == wf_id))}

@@ -45,7 +45,7 @@ def hook_url(run_id: str, node_id: str) -> str:
 
 def check_hook(run_id: str, node_id: str, sig: str) -> bool:
     try:
-        return hmac.compare_digest(hook_signature(run_id, node_id), sig or "")
+        return hmac.compare_digest(hook_signature(run_id, node_id).encode(), (sig or "").encode("utf-8", "replace"))
     except BrickError:
         return False
 
