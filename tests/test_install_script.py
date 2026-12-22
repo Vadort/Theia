@@ -15,7 +15,8 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 REAL_DOCKER = shutil.which("docker")
-FILES = ["scripts/install.sh", "scripts/swarm.sh", "scripts/lib/diagnose.sh", "docker-compose.yml", "docker-compose.logs.yml",
+INSTALL_LIB = sorted(str(p.relative_to(REPO)) for p in (REPO / "scripts/lib/install").iterdir())
+FILES = ["scripts/install.sh", *INSTALL_LIB, "scripts/swarm.sh", "scripts/lib/diagnose.sh", "docker-compose.yml", "docker-compose.logs.yml",
          "docker-compose.monitoring.yml", "docker-compose.mxl.yml", ".env.example", "Dockerfile"]
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
@@ -445,6 +446,9 @@ def test_check_reports_gpu_without_changes(repo):
 PW = 'Mot de passe "solide" \\ $HOME 2026'
 
 
+WHISPER_QUESTION = "Mémoire d'une transcription"
+
+
 def run_tty(repo, answers, *args, **env_extra):
     """Exécution dans un vrai terminal (pty) : chaque réponse n'est tapée qu'après l'apparition de sa question, comme
     une personne (une saisie anticipée serait renvoyée par le terminal avant que l'écho soit coupé). `answers` :
@@ -463,8 +467,6 @@ def run_tty(repo, answers, *args, **env_extra):
         os.chdir(root)
         os.execvpe("bash", ["bash", str(root / "scripts/install.sh"), *args], env)
     out, pending, seen = b"", list(answers), 0
-    # Question des réglages au lancement : « non » (Entrée) si le test ne la prévoit pas.
-    auto_settings = not any(q.startswith("Modifier ces réglages") for q, _ in answers)
     # Avertissement de début : « oui » si le test ne le prévoit pas.
     auto_warning = not any(q.startswith("La configuration est-elle correcte") for q, _ in answers)
     # Espace maximal des médias (MinIO) : proposition acceptée (Entrée) si le test ne la prévoit pas.
@@ -473,7 +475,9 @@ def run_tty(repo, answers, *args, **env_extra):
     auto_mode = not any(q.startswith("Choix [1/2]") for q, _ in answers)
     # Groupes de questions du lancement (composants, réseau, production) : « non » (Entrée) si le test ne les prévoit pas.
     auto_groups = [g for g in ("Modifier les composants ?", "Modifier le réseau et l'environnement ?",
-                               "Modifier le nom de Grafana ou le certificat ?")
+                               "Modifier le nom de Grafana ou le certificat ?", "Modifier la capacité ?",
+                               WHISPER_QUESTION, "Modifier les durées de conservation et les proxys ?",
+                               "Modifier les ressources par service (CPU, mémoire) ?")
                    if not any(g.startswith(q) for q, _ in answers)]
     deadline = __import__("time").time() + float(os.environ.get("MAM_TEST_TTY_TIMEOUT", "120"))
     while __import__("time").time() < deadline:
@@ -490,9 +494,6 @@ def run_tty(repo, answers, *args, **env_extra):
         if auto_warning and "Continuer l'installation ?" in text:
             auto_warning = False
             os.write(fd, b"o\n")
-        if auto_settings and "Modifier ces réglages ?" in text:
-            auto_settings = False
-            os.write(fd, b"\n")
         if auto_minio and "Espace maximal des médias" in text:
             auto_minio = False
             os.write(fd, b"\n")
@@ -626,7 +627,7 @@ def test_grafana_api_change_with_real_grafana(tmp_path):
             if subprocess.run([REAL_DOCKER, "exec", name, "curl", "-sf", "http://localhost:3000/api/health"], capture_output=True).returncode == 0:
                 break
             time.sleep(1)
-        script = (REPO / "scripts/install.sh").read_text()
+        script = (REPO / "scripts/lib/install/compose-start.sh").read_text()
         funcs = script[script.index("gf_api() {"):script.index("if [ \"$GF_APPLY\" = 1 ]; then")]
         shim = tmp_path / "bin"
         shim.mkdir()
@@ -1232,10 +1233,10 @@ def test_settings_listing(repo):
 
 def test_settings_asked_at_launch(repo, tmp_path):
     root = repo[0]
-    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", "20"), ("API_WORKERS —", "4"), ("API_MEMORY —", ""),
-            ("FFMPEG_MAX_CONTAINERS —", "13"), ("FFMPEG_MAX_CONTAINERS —", "6"), ("FFMPEG_MAX_GPU_CONTAINERS —", "9"), ("FFMPEG_MAX_GPU_CONTAINERS —", "2"), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", ""), ("LOGS_RETENTION_DAYS —", "abc"), ("LOGS_RETENTION_DAYS —", "21"),
-            ("AUDIT_RETENTION_DAYS —", ""), ("JOBS_RETENTION_DAYS —", "60"), ("PROMETHEUS_RETENTION —", "4w"),
-            ("PROXY_MAX_HEIGHT —", ""), ("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
+    keys = [("Modifier la capacité", "o"), ("(API_WORKERS)", "20"), ("(API_WORKERS)", "4"), ("(API_MEMORY)", ""),
+            ("(FFMPEG_MAX_CONTAINERS)", "13"), ("(FFMPEG_MAX_CONTAINERS)", "6"), ("(FFMPEG_MAX_GPU_CONTAINERS)", "9"), ("(FFMPEG_MAX_GPU_CONTAINERS)", "2"), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), ("Modifier les durées", "o"), ("(LOGS_RETENTION_DAYS)", "abc"), ("(LOGS_RETENTION_DAYS)", "21"),
+            ("(AUDIT_RETENTION_DAYS)", ""), ("(JOBS_RETENTION_DAYS)", "60"), ("(PROMETHEUS_RETENTION)", "4w"),
+            ("(PROXY_MAX_HEIGHT)", ""), ("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
             ("Confirmer", PW)]
     r = run_tty(repo, keys, "--no-start", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout
@@ -1267,13 +1268,13 @@ def test_components_and_network_asked_at_launch(repo, tmp_path):
 
 
 def test_capacity_option_not_asked_again(repo, tmp_path):
-    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_GPU_CONTAINERS —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
-           [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
+    keys = [("Modifier la capacité", "o"), ("(API_WORKERS)", ""), ("(API_MEMORY)", ""), ("(FFMPEG_MAX_GPU_CONTAINERS)", ""), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), ("Modifier les durées", "o")] + \
+           [(f"({k})", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
     r = run_tty(repo, keys, "--no-start", "--ffmpeg-max", "3", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout
-    assert "3 (option)" in r.stdout and "FFMPEG_MAX_CONTAINERS —" not in r.stdout
+    assert "3 (option)" in r.stdout and "(FFMPEG_MAX_CONTAINERS)" not in r.stdout
     assert env_of(repo[0])["FFMPEG_MAX_CONTAINERS"] == "3"
 
 
@@ -1295,7 +1296,7 @@ def test_gpu_places_option_and_auto(repo, tmp_path):
 def test_start_warning_declined_changes_nothing(repo, tmp_path):
     r = run_tty(repo, [("La configuration est-elle correcte", "n")], "--no-start", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout
-    assert "Installation annulée" in r.stdout and "Modifier ces réglages" not in r.stdout
+    assert "Installation annulée" in r.stdout and "Modifier la capacité" not in r.stdout
     assert not (repo[0] / ".env").exists() and not repo[3].exists()                      # ni fichier, ni appel docker
 
 
@@ -1322,7 +1323,7 @@ def test_swarm_settings_go_to_mam_env_and_reach_stack_files(repo, tmp_path):
 
 RESOURCE_KEYS = ("FFMPEG_CONTAINER_MEMORY", "TRANSCODER_CPUS", "TRANSCODER_MEMORY", "INGEST_CPUS", "INGEST_MEMORY",
                  "INDEXER_CPUS", "INDEXER_MEMORY", "WORKFLOW_CPUS", "WORKFLOW_MEMORY", "FFMPEG_CONTAINER_MEMORY_LARGE",
-                 "PROMETHEUS_MEMORY", "LOKI_MEMORY")
+                 "FFMPEG_CONTAINER_MEMORY_GPU", "PROMETHEUS_MEMORY", "LOKI_MEMORY")
 
 
 def test_resource_options_written_to_env_and_kept(repo, tmp_path):
@@ -1341,7 +1342,7 @@ def test_resource_options_written_to_env_and_kept(repo, tmp_path):
     assert "ressource INGEST_CPUS=3 (.env)" in r.stdout
     assert run(repo, "--no-start", "--storage-root", str(tmp_path / "st")).returncode == 0          # relance sans option
     again = env_of(root)
-    assert all(again[k] == env[k] for k in RESOURCE_KEYS)
+    assert all(again.get(k) == env.get(k) for k in RESOURCE_KEYS)
 
 
 def test_ffmpeg_memory_counted_in_memory_check(repo, tmp_path):
@@ -1373,21 +1374,37 @@ def test_resources_listed_in_settings(repo):
 
 
 def test_resources_asked_at_launch(repo, tmp_path):
-    keys = [("Modifier ces réglages", "o"), ("API_WORKERS —", ""), ("API_MEMORY —", ""), ("FFMPEG_MAX_CONTAINERS —", ""), ("FFMPEG_MAX_GPU_CONTAINERS —", ""), ("FFMPEG_CPUS —", ""), ("ES_HEAP —", ""), ("POSTGRES_MEMORY —", ""), ("MINIO_MEMORY —", "")] + \
-           [(k + " —", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
+    keys = [("Modifier la capacité", "o"), ("(API_WORKERS)", ""), ("(API_MEMORY)", ""), ("(FFMPEG_MAX_CONTAINERS)", ""), ("(FFMPEG_MAX_GPU_CONTAINERS)", ""), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), ("Modifier les durées", "o")] + \
+           [(f"({k})", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
-           [("Modifier les ressources", "o"), ("FFMPEG_CONTAINER_MEMORY —", "beaucoup"), ("FFMPEG_CONTAINER_MEMORY —", "2g"),
-            ("TRANSCODER_CPUS —", ""), ("TRANSCODER_MEMORY —", ""), ("INGEST_CPUS —", "3"), ("INGEST_MEMORY —", ""),
-            ("INDEXER_CPUS —", ""), ("INDEXER_MEMORY —", ""), ("WORKFLOW_CPUS —", ""), ("WORKFLOW_MEMORY —", "512m"),
-            ("FFMPEG_CONTAINER_MEMORY_LARGE —", ""), ("PROMETHEUS_MEMORY —", ""),
+           [("Modifier les ressources", "o"), ("(FFMPEG_CONTAINER_MEMORY)", "beaucoup"), ("(FFMPEG_CONTAINER_MEMORY)", "2g"),
+            ("(TRANSCODER_CPUS)", ""), ("(TRANSCODER_MEMORY)", ""), ("(INGEST_CPUS)", "3"), ("(INGEST_MEMORY)", ""),
+            ("(INDEXER_CPUS)", ""), ("(INDEXER_MEMORY)", ""), ("(WORKFLOW_CPUS)", ""), ("(WORKFLOW_MEMORY)", "512m"),
+            ("(FFMPEG_CONTAINER_MEMORY_LARGE)", ""), ("(PROMETHEUS_MEMORY)", ""),
             ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
     r = run_tty(repo, keys, "--no-start", "--loki-memory", "1g", "--storage-root", str(tmp_path / "st"))
     assert r.returncode == 0, r.stdout
-    assert "valeur invalide (128m à 64g" in r.stdout and "LOKI_MEMORY —" not in r.stdout     # option : pas redemandée
+    assert "valeur invalide (128m à 64g" in r.stdout and "(LOKI_MEMORY)" not in r.stdout     # option : pas redemandée
     env = env_of(repo[0])
     assert (env["FFMPEG_CONTAINER_MEMORY"], env["INGEST_CPUS"], env["LOKI_MEMORY"]) == ("2g", "3", "1g")
     assert env["INDEXER_MEMORY"] == "256m" and "INGEST_MEMORY" not in env        # Entrée : inchangé / défaut du service
     assert env["WORKFLOW_MEMORY"] == "512m" and env["MAM_PUBLIC_URL"].startswith("http://")
+
+
+def test_whisper_gpu_memory_is_a_question(repo, tmp_path):
+    """Mémoire de Whisper sur GPU : question toujours posée (jamais une option), vérifiée, retenue à la relance."""
+    st = ("--no-start", "--storage-root", str(tmp_path / "st"))
+    first = [("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
+    r = run_tty(repo, [(WHISPER_QUESTION, "beaucoup"), (WHISPER_QUESTION, "2g"), *first], *st)
+    assert r.returncode == 0 and "valeur invalide (128m à 64g" in r.stdout, r.stdout
+    assert env_of(repo[0])["FFMPEG_CONTAINER_MEMORY_GPU"] == "2g"
+    r = run_tty(repo, first, *st)                                                 # Entrée : valeur conservée
+    assert r.returncode == 0 and "(FFMPEG_CONTAINER_MEMORY_GPU) [2g]" in r.stdout, r.stdout
+    assert env_of(repo[0])["FFMPEG_CONTAINER_MEMORY_GPU"] == "2g"
+    r = run_tty(repo, first, *st, "--no-gpu")                                     # sans GPU : pas de transcription
+    assert r.returncode == 0 and WHISPER_QUESTION not in r.stdout, r.stdout
+    r = run(repo, "--whisper-gpu-memory", "2g")
+    assert r.returncode != 0 and "option inconnue : --whisper-gpu-memory" in r.stdout + r.stderr
 
 
 def test_swarm_resources_beat_local_env_and_survive_rerun(repo, tmp_path):

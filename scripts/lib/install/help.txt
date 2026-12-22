@@ -1,0 +1,149 @@
+Installation de Theia sur un serveur unique avec Docker Compose. Guide complet : docs/installation.md.
+
+  scripts/install.sh [options]          installe ou met à niveau la pile Compose du dossier courant du dépôt
+  scripts/install.sh --check            vérifie seulement les prérequis (aucune modification)
+
+En interactif (terminal, sans --yes), le script pose lui-même les questions : mode local ou production, composants
+(logs, supervision, Swagger, GPU, MXL), réseau et environnement, nom de Grafana et certificat en production,
+capacité et mémoire des services, rétentions, ressources par service, médias MinIO, identifiants Grafana et
+Traefik. Chaque groupe affiche les valeurs en place (Entrée : inchangé) ; une option donnée n'est pas redemandée.
+Le mode de déploiement (--swarm, --compose, --worker, --replicas, --worker-replicas) se choisit par option.
+
+Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déjà présentes dans .env) :
+  --api-bind ADRESSE       adresse d'écoute de l'interface et de l'API sur l'hôte (défaut 0.0.0.0 : réseau local)
+  --api-port PORT          port publié de l'interface et de l'API (défaut 8000)
+  --consoles-bind ADRESSE  adresse d'écoute de Grafana (3000 : métriques, logs, traces), console authentifiée
+                           (défaut 0.0.0.0 : réseau local, http://IP:PORT ; 127.0.0.1 : tunnel SSH)
+  --storage-root CHEMIN    dossier de l'hôte où les stockages SMB/NFS sont montés (défaut /srv/mam/storages)
+  --env NOM                environnement inscrit dans les logs : production (défaut), staging, development
+  --ffmpeg-max N           conteneurs FFmpeg simultanés, 1 à 12 (défaut 4 ; 12 avec plusieurs --worker),
+                           pour tout le cluster en Swarm
+  --ffmpeg-gpu-max N|auto  conteneurs FFmpeg sur GPU (NVENC) EN PLUS des places CPU, 0 à 8 (défaut auto : 4 si un
+                           GPU NVIDIA est utilisable, 0 avec --no-gpu) ; ils prennent peu de CPU (décodage, filtres
+                           et encodage sur le GPU) et ne bloquent plus les places CPU (par nœud FFmpeg)
+  --profile NOM            réglages de capacité : standard (défauts) ou station (poste puissant, ex. 12 cœurs et
+                           16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g,
+                           MinIO 1g, API 2g). Les options ci-dessous l'emportent sur le profil.
+  --api-workers N          processus de l'API, 1 à 16 (défaut 2)
+  --api-memory TAILLE      limite mémoire de l'API, ex. 2g (défaut : 1g, ou 512m par processus si plus)
+  --es-heap TAILLE         mémoire (tas Java) d'Elasticsearch, ex. 4g (défaut 512m) ; limite du conteneur : le double
+  --pg-memory TAILLE       limite mémoire de PostgreSQL, ex. 4g (défaut 512m) ; cache réglé en conséquence
+                           (shared_buffers = 1/4, effective_cache_size = 3/4)
+  --minio-memory TAILLE    limite mémoire de MinIO, ex. 2g (défaut 768m)
+  --minio-dir CHEMIN       dossier des médias MinIO sur l'hôte (nœud data), ex. /mnt/medias/theia-minio, au lieu
+                           du volume Docker ; « docker » : retour au volume Docker. Sans option, le script détecte
+                           un disque séparé de celui de Docker et propose d'y placer les médias (copie des médias
+                           existants, volume d'origine conservé). Mémorisé (MINIO_DATA_DIR)
+  --minio-max-size TAILLE  espace maximal des médias dans MinIO, ex. 500g ou 2t ; 0 : sans limite. Demandé au
+                           lancement (proposition : 90 % de l'espace libre du disque des médias). À la limite,
+                           nouveaux dépôts et enregistrements d'ingest refusés avec un message clair ; alerte
+                           Grafana à 80 % (MINIO_MAX_SIZE, mémorisé)
+  --ffmpeg-memory TAILLE   mémoire de chaque conteneur FFmpeg (FFMPEG_CONTAINER_MEMORY, défaut 768m)
+  --transcoder-cpus N / --transcoder-memory TAILLE    transcoder (TRANSCODER_CPUS, TRANSCODER_MEMORY)
+  --ingest-cpus N / --ingest-memory TAILLE            ingest SRT/MXL (INGEST_CPUS, INGEST_MEMORY)
+  --indexer-cpus N / --indexer-memory TAILLE          indexer (INDEXER_CPUS, INDEXER_MEMORY)
+  --workflow-cpus N / --workflow-memory TAILLE        moteur de workflows (WORKFLOW_CPUS, WORKFLOW_MEMORY)
+  --whisper-memory TAILLE                             grand conteneur (FFMPEG_CONTAINER_MEMORY_LARGE)
+  --prometheus-memory TAILLE / --loki-memory TAILLE   supervision (PROMETHEUS_MEMORY, LOKI_MEMORY)
+                           CPU : 0.5 à 16 par pas de 0,5 ; mémoire : 128m à 64g. Compose : écrits dans .env ;
+                           Swarm : dans les réglages du cluster (prioritaires sur local.env). Conservés d'une
+                           exécution à l'autre ; aussi proposés au lancement (« ressources par service »).
+  --ingest-bind ADRESSE    adresse d'écoute des ports SRT (défaut 127.0.0.1 ; 0.0.0.0 pour recevoir du réseau)
+  --ingest-ports MIN-MAX   plage de ports UDP SRT (défaut 9000-9003)
+  --public-host HÔTE       IP ou nom du serveur affiché aux émetteurs SRT (défaut : détection automatique)
+  --no-logs                sans Loki + Alloy (logs dans Grafana, installés par défaut ; implique --no-monitoring)
+  --no-monitoring          sans Grafana, Prometheus, Alertmanager, Jaeger, exporters (installés par défaut)
+  --no-swagger             sans documentation interactive de l'API /docs (activée par défaut)
+  --ffmpeg-cpus N|auto     CPU attribués à chaque conteneur FFmpeg (transcodages, contrôle PAD), par pas de 0,5,
+                           de 0.5 à 16. auto (défaut, mémorisé) : CPU du serveur ÷ places FFmpeg, entre 1 et 8 ;
+                           les places effectives ne dépassent jamais CPU du serveur ÷ cette valeur
+  --no-gpu                 sans détection ni configuration NVIDIA : transcodage et contrôle PAD sur CPU
+                           (FFMPEG_NVENC=off, FFMPEG_OPENCL=off, FFMPEG_WHISPER_GPU=off)
+  --grafana-user NOM       administrateur Grafana (défaut : valeur de .env, sinon « admin » ; demandé en interactif)
+  --grafana-password-file FICHIER
+                           mot de passe administrateur Grafana lu dans ce fichier (1re ligne) : exécution sans
+                           terminal. Sinon, saisie masquée et confirmée ; jamais en argument de commande.
+  --reset-grafana-credentials
+                           Grafana déjà installé : remplace son nom et son mot de passe administrateur (confirmation)
+  --traefik-user NOM       production : utilisateur du tableau de bord Traefik (défaut : précédent, sinon « admin » ;
+                           demandé en interactif)
+  --traefik-password-file FICHIER
+                           production : mot de passe du tableau de bord Traefik lu dans ce fichier (1re ligne).
+                           Sinon, saisie masquée et confirmée ; sans terminal : aléatoire
+  --reset-traefik-credentials
+                           production déjà installée : remplace l'utilisateur et le mot de passe du tableau de bord
+  --mxl-domain CHEMIN      ingest MXL (Media eXchange Layer, mémoire partagée) : domaine MXL de l'hôte. ACTIVÉ PAR
+                           DÉFAUT avec /dev/shm/mxl ; construit l'image d'ingest avec le SDK MXL (20 à 40 min la
+                           première fois, MXL_MIN_FREE_GB Go libres requis, 10 par défaut ; sinon MXL n'est pas
+                           activé pour cette exécution, sans être mémorisé). Compose et --swarm ; en Swarm, domaine
+                           du nœud de l'ingest (premier --worker s'il y en a) : les applications MXL y tournent
+  --no-mxl                désactive l'ingest MXL (choix mémorisé)
+  --with-logs, --with-monitoring, --with-swagger, --with-gpu
+                           réactivent un composant désactivé lors d'une exécution précédente
+  --swarm                  cluster Docker Swarm détecté (nœud manager) : installe Theia en mode Swarm, avec réplicas
+                           (scripts/swarm.sh : images, secrets, pile « mam », montage, vérification). Sans cette
+                           option, le script le propose en interactif ; avec --yes, il reste en Compose.
+  --worker [USER@]HÔTE     Swarm avec workers (implique --swarm ; répétable, ou liste A,B : 4 au plus) : ce serveur
+                           devient le manager (PostgreSQL, Redis, MinIO, Elasticsearch, supervision, API, indexer),
+                           chaque HÔTE un worker FFmpeg (ses conteneurs FFmpeg y sont créés ; 12 au plus pour tout le
+                           cluster), le PREMIER porte aussi l'ingest SRT (ports UDP publiés sur lui). Le script
+                           initialise le cluster si besoin (après accord), fait rejoindre les workers par SSH (clé
+                           requise : ssh-copy-id), pose les étiquettes, copie les images (docker save | ssh docker
+                           load) et démarre un service de montage SMB/NFS sur chaque nœud : un stockage ajouté dans
+                           l'interface est monté automatiquement sur tous. Pare-feu jamais
+                           modifié : 2377/tcp, 7946/tcp+udp et 4789/udp doivent être ouverts entre les nœuds.
+                           En interactif, PREMIÈRE question du script (sans --https ni --no-https) : mode local
+                           ou production ; en production, nom DNS et accès par adresse IP. Sans cluster ni
+                           --worker, la production propose de créer un Swarm à un nœud sur ce serveur.
+  --https HÔTE             Swarm en PRODUCTION (implique --swarm) : HTTPS par Traefik sur ce nom (MAM_HOST), seul
+                           point d'entrée (80 → 443) ; overlay chiffré. Grafana sur grafana.HÔTE (--grafana-host).
+                           Sans --tls-cert : certificat signé par une autorité locale (secrets/tls/ca.pem, à importer
+                           dans les navigateurs), renouvelé automatiquement. Choix mémorisé (--no-https : retour au
+                           HTTP sur le port --api-port). Le nom doit pointer vers le manager (DNS ou /etc/hosts)
+  --grafana-host HÔTE      nom HTTPS de Grafana (défaut : grafana.HÔTE de --https)
+  --https-ip IP[,IP]|auto|off
+                           production : accès AUSSI par adresse IP (https://IP pour Theia, https://IP:3000 pour
+                           Grafana ; adresses ajoutées au certificat auto-signé). auto (défaut) : adresse du
+                           manager dans le cluster ; off : par le nom seulement. Demandé en interactif ; mémorisé
+                           (MAM_HOST_IPS de deploy/swarm/production.env)
+  --tls-cert FICHIER --tls-key FICHIER
+                           certificat réel (chaîne complète PEM) et sa clé, au lieu du certificat auto-signé
+  --no-https               Swarm en HTTP direct (port --api-port), sans Traefik
+  --compose                reste en Docker Compose même si un cluster Swarm est détecté (sans question)
+  --replicas N             Swarm : réplicas de l'API, 1 à 8 (défaut 2 ; répartis par le maillage de routage)
+  --worker-replicas N      Swarm : réplicas de l'indexer et du transcoder, 1 à 4 (défaut 1 ; la limite FFmpeg
+                           reste globale)
+  --no-build               ne reconstruit pas les images (relance seule)
+  --no-start               prépare la configuration sans démarrer la pile
+  --logs-retention JOURS   logs dans Grafana / Loki (défaut 7)
+  --audit-retention JOURS  journal d'audit, page Activité et Loki (défaut 90 ; 0 : sans limite)
+  --jobs-retention JOURS   jobs terminés : Send to, scans, workflows et leurs fichiers (défaut 30 ; 0 : conservés)
+  --metrics-retention DURÉE
+                           métriques Prometheus, ex. 15d ou 4w (défaut 15d)
+  --proxy-height LIGNES    hauteur maximale des proxys H.264 (défaut 576 : SD ; 720, 1080…)
+  --set CLÉ=VALEUR         tout autre réglage non secret de .env.example (répétable), ex. --set PROXY_CRF=26 :
+                           écrit par le script dans .env (Compose) ou deploy/swarm/mam.env (Swarm), sans édition
+                           à la main. Refusé pour un secret, une variable inconnue ou une variable qui a son option.
+  --settings               affiche les réglages proposés (valeurs actuelles) et les variables acceptées par --set
+                           Sans --yes, dans un terminal, le script demande d'abord de confirmer que la configuration
+                           (.env existant) est correcte, puis affiche ces réglages et API_WORKERS, API_MEMORY,
+                           FFMPEG_MAX_CONTAINERS, et propose de les modifier (Entrée : valeur inchangée).
+  -y, --yes                pas de question (exécution automatisée)
+  --check                  prérequis seulement
+
+Ce que fait le script, dans l'ordre : prérequis → .env (secrets aléatoires, jamais affichés) → override des
+ports → dossier des stockages → GPU NVIDIA (pilote vérifié, NVIDIA Container Toolkit installé si absent) →
+construction des images → démarrage (migrations appliquées par l'api) → comptes des logs/supervision →
+vérification (/health, /ready, encodage d'essai NVENC, analyse d'essai OpenCL et transcription d'essai Whisper sur GPU
+dans un conteneur de job, page de première configuration).
+
+Choix mémorisés dans .env (MAM_INSTALL_LOGS, MAM_INSTALL_MONITORING, MAM_INSTALL_SWAGGER, MAM_INSTALL_GPU) :
+option fournie > choix d'une exécution précédente > défaut (tout activé).
+
+Idempotent : un .env existant n'est jamais réécrit (seules les variables absentes sont ajoutées) ; un override
+écrit à la main (sans la marque du script) n'est jamais remplacé ; les images, volumes et données sont conservés.
+Ne touche ni au pare-feu ni aux stockages. Seule modification du système : avec un GPU NVIDIA dont le pilote
+fonctionne, installation de nvidia-container-toolkit (dépôt officiel NVIDIA ou paquets de la distribution),
+`nvidia-ctk runtime configure --runtime=docker` et redémarrage de Docker — uniquement si ce n'est pas déjà fait,
+après confirmation (ou --yes). Pilote NVIDIA jamais installé par le script.
+Ne crée aucun compte applicatif : l'administrateur initial se crée dans le navigateur (page de configuration).

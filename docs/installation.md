@@ -132,7 +132,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--ingest-cpus N` / `--ingest-memory TAILLE` | défaut du service (1 CPU / 512m ; 4 CPU / 2g avec MXL) | ingest SRT/MXL (`INGEST_CPUS`, `INGEST_MEMORY`) |
 | `--indexer-cpus N` / `--indexer-memory TAILLE` | `0.5` / `256m` | indexer (`INDEXER_CPUS`, `INDEXER_MEMORY`) |
 | `--workflow-cpus N` / `--workflow-memory TAILLE` | `0.25` / `384m` | moteur de workflows (`WORKFLOW_CPUS`, `WORKFLOW_MEMORY`) |
-| `--whisper-memory TAILLE` | `3g` | grand conteneur (`FFMPEG_CONTAINER_MEMORY_LARGE`, 2 CPU) ; la transcription Whisper, sur GPU obligatoire, prend `FFMPEG_CONTAINER_MEMORY_GPU` (1536m) |
+| `--whisper-memory TAILLE` | `3g` | grand conteneur (`FFMPEG_CONTAINER_MEMORY_LARGE`, 2 CPU) |
 | `--prometheus-memory TAILLE` / `--loki-memory TAILLE` | `512m` | supervision (`PROMETHEUS_MEMORY`, `LOKI_MEMORY`) |
 | `--swarm` | proposé si un cluster Swarm est détecté | installe Theia en **mode Docker Swarm avec réplicas** (nœud manager) : étiquettes de placement (nœud unique : automatiques), `deploy/swarm/mam.env`, réglages du cluster dans `deploy/swarm/local.override.env` (non versionné), images, secrets Swarm (repris du `.env` d'une installation Compose existante), déploiement, montage SMB/NFS, vérification. Sans `--swarm` : question en interactif ; avec `--yes`, reste en Compose (jamais de bascule silencieuse). Refusé si la pile Compose tourne encore (migration : docs/deployment.md, chapitre 6). Ingest MXL non pris en charge en Swarm |
 | `--worker [USER@]HÔTE` | — | **Swarm avec workers** (implique `--swarm` ; répétable ou liste `A,B`, 4 au plus) : ce serveur devient le manager (PostgreSQL, Redis, MinIO, Elasticsearch, supervision, **API, indexation**), chaque HÔTE un worker FFmpeg (**chaque conteneur FFmpeg est créé sur un worker** ; 12 au plus pour tout le cluster, et par worker selon ses ressources), le **premier** porte aussi l'ingest SRT. Le script crée le cluster s'il n'existe pas (après accord), fait rejoindre chaque worker par SSH (**clé requise** : `ssh-copy-id USER@HÔTE` ; jeton d'adhésion transmis par l'entrée standard puis renouvelé), pose les étiquettes (`data`,`app` / `media` / `ingest`), règle la capacité FFmpeg (limite du cluster 12 par défaut avec plusieurs workers ; CPU par conteneur sur le plus petit worker), copie les images (`docker save \| ssh docker load`, sans registre), crée le dossier des montages sur chaque nœud, déploie, puis démarre **un service de montage SMB/NFS sur chaque nœud** (un stockage ajouté dans l'interface est monté sur tous). Adresse SRT annoncée : celle du premier worker. Pare-feu jamais modifié : **2377/tcp, 7946/tcp+udp, 4789/udp** entre les nœuds. Détails : [deployment.md](deployment.md#manager-et-workers) |
@@ -171,13 +171,20 @@ Le script écrit lui-même les réglages : **aucune édition à la main** de `.e
 
 - **Au lancement** (terminal, sans `--yes` ni `--check`) : un avertissement demande d'abord de confirmer que la
   configuration est correcte (un `.env` existant est conservé et appliqué tel quel) ; « non » arrête le script sans
-  rien modifier. Il affiche ensuite les réglages courants — capacité (`API_WORKERS`, `API_MEMORY` : `auto` = 512 Mo
-  par processus, 1 Go au moins ; `FFMPEG_MAX_CONTAINERS`, 12 au plus), rétention des logs, du journal d'audit, des
-  jobs et des métriques, hauteur des proxys — et propose de les modifier, question par question (Entrée : valeur
-  inchangée ; valeur vérifiée, redemandée si invalide). Une capacité déjà donnée par option (`--api-workers`,
-  `--api-memory`, `--ffmpeg-max`, `--profile`) est affichée « (option) » et n'est pas redemandée. Une seconde
-  question propose ensuite les **ressources par service** (CPU et mémoire du FFmpeg, du transcoder, de l'ingest,
-  de l'indexer, de Prometheus et de Loki ; « défaut » = valeur du service), mêmes règles.
+  rien modifier. Les réglages sont ensuite proposés par thème ; pour chaque groupe, le script affiche les valeurs en
+  place puis demande s'il faut les modifier (Entrée : valeur inchangée ; valeur invalide : redemandée) :
+  - **capacité** : processus et mémoire de l'API (`auto` = 512 Mo par processus, 1 Go au moins), conteneurs FFmpeg
+    sur CPU (12 au plus) et sur GPU, Elasticsearch, PostgreSQL, MinIO ;
+  - **transcription (Whisper sur GPU)** : mémoire d'une transcription (`FFMPEG_CONTAINER_MEMORY_GPU`, 1536m par
+    défaut). La question est toujours posée, sauf sans GPU (`--no-gpu`) ; il n'y a pas d'option. Augmenter cette
+    valeur si une transcription échoue avec le code 137 (mémoire épuisée) ;
+  - **durées de conservation et proxys** : logs, journal d'audit, jobs, métriques, hauteur des proxys ;
+  - **ressources par service** : CPU et mémoire du FFmpeg, du transcoder, de l'ingest, de l'indexer, du moteur de
+    workflows, de Prometheus et de Loki (« défaut » = valeur du service).
+
+  Une valeur déjà donnée par option (`--api-workers`, `--ffmpeg-max`, `--profile`…) n'est pas redemandée.
+- **Organisation du script** : `scripts/install.sh` donne l'ordre des étapes ; chaque étape est un fichier de
+  `scripts/lib/install/`.
 - **Ressources par service** : options dédiées (`--ffmpeg-memory`, `--ingest-cpus`, `--ingest-memory`…, tableau
   ci-dessus). En Compose, écrites dans `.env` ; en Swarm, dans les réglages du cluster
   (`deploy/swarm/local.override.env`), lus après `deploy/swarm/local.env` et donc prioritaires. En Swarm, une
