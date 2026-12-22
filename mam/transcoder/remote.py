@@ -71,6 +71,12 @@ class LauncherBusy(LauncherError):
     proxys d'ingest en direct…). Attendre une place et réessayer, ce n'est pas un échec du traitement."""
 
 
+class LauncherUnavailable(LauncherBusy):
+    """Lanceur injoignable avant toute réponse (redémarrage, conteneur remplacé par Swarm, socket absent) : même
+    conduite qu'un lanceur plein — attendre et réessayer sans consommer les tentatives du traitement. Constaté en test
+    de charge : 8 jobs en échec pendant les quelques secondes du redémarrage du lanceur."""
+
+
 class LauncherRunner:
     def __init__(self, url: str, token: str, work_root: str = "/work", http: urllib3.PoolManager | None = None):
         self.token = token
@@ -165,11 +171,13 @@ class LauncherRunner:
                                      # l'avancement en continu, et applique lui-même inactivité et plafond.
                                      timeout=urllib3.Timeout(connect=5, read=(idle_timeout or timeout) + 60))
         except urllib3.exceptions.HTTPError as exc:
-            raise LauncherError(f"lanceur injoignable : {exc}") from exc
+            self._unreachable(job_id, exc)
         done = None
         try:
             if resp.status == 429:
                 raise LauncherBusy(f"lanceur : {resp.data[:200].decode(errors='replace')}")
+            if resp.status == 503:                 # verrou interne du lanceur indisponible : attendre, pas un échec
+                raise LauncherUnavailable(f"lanceur : {resp.data[:200].decode(errors='replace')}")
             if resp.status != 200:
                 raise LauncherError(f"lanceur : HTTP {resp.status} {resp.data[:200].decode(errors='replace')}")
             for raw in resp:
@@ -233,7 +241,7 @@ class LauncherRunner:
             resp = self.http.request("POST", f"{self.url}/jobs", body=body, headers=self._headers(), preload_content=False,
                                      timeout=urllib3.Timeout(connect=5, read=(idle_timeout or timeout) + 60))
         except urllib3.exceptions.HTTPError as exc:
-            raise LauncherError(f"lanceur injoignable : {exc}") from exc
+            self._unreachable(job_id, exc)
         done = None
         try:
             if resp.status == 429:
@@ -241,6 +249,9 @@ class LauncherRunner:
                 # connexion échoue (ResponseNotReady, constaté au test de charge avec un lanceur plein).
                 resp.drain_conn()
                 raise LauncherBusy("lanceur : capacité atteinte, nouvel essai")
+            if resp.status == 503:
+                resp.drain_conn()
+                raise LauncherUnavailable("lanceur occupé (verrou interne), nouvel essai")
             if resp.status != 200:
                 raise FFmpegError(f"lanceur : HTTP {resp.status} {resp.data[:300].decode(errors='replace')}")
             for raw in resp:
@@ -266,6 +277,17 @@ class LauncherRunner:
             raise FFmpegTimeout(done.get("error") or f"délai de {timeout} s dépassé (conteneur arrêté)")
         if done.get("exit_code") != 0:
             raise FFmpegError(done.get("error") or f"code {done.get('exit_code')}")
+
+    def _unreachable(self, job_id: str, exc: Exception):
+        """Aucune réponse du lanceur. Refus de connexion ou socket absent : rien n'a démarré. Requête envoyée sans
+        réponse (lanceur figé ou tué) : arrêt demandé au cas où le conteneur aurait démarré (le nettoyage périodique
+        du lanceur suivant supprime de toute façon les orphelins)."""
+        refused = isinstance(exc, (urllib3.exceptions.NewConnectionError, urllib3.exceptions.ConnectTimeoutError)) or \
+            isinstance(getattr(exc, "reason", None), (urllib3.exceptions.NewConnectionError,
+                                                      urllib3.exceptions.ConnectTimeoutError))
+        if not refused:
+            self._stop(job_id)
+        raise LauncherUnavailable(f"lanceur injoignable : {exc}") from exc
 
     def _stop(self, job_id: str) -> None:
         try:

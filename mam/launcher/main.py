@@ -50,7 +50,7 @@ from functools import lru_cache
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from mam.ffmpeg_slots import ABSOLUTE_MAX, effective_limit, parse_memory
@@ -66,6 +66,40 @@ TOOLS = ("ffmpeg", "raw2bmx", "mxf2raw", "python3")   # python3 : brique de work
 SEND_DIR_RE = __import__("re").compile(r"\.theia-send-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 SEGMENT_RE = __import__("re").compile(r"[A-Za-z0-9 _.@()+-]{1,200}")
 REAP_EVERY_SECONDS = 30
+DOCKER_TIMEOUT = 30          # appels Docker courts (liste, création, suppression) : jamais d'attente sans fin
+LOCK_WAIT_SECONDS = 30       # attente maximale du verrou interne par une requête (sinon 503 : le transcoder réessaie)
+LOCK_STUCK_SECONDS = 120     # verrou tenu plus longtemps : lanceur déclaré en mauvaise santé (Swarm le remplace)
+
+
+class LockTimeout(HTTPException):
+    def __init__(self):
+        super().__init__(status.HTTP_503_SERVICE_UNAVAILABLE, "lanceur occupé : verrou interne non obtenu (Docker lent ?)")
+
+
+class TimedLock:
+    """Verrou du lanceur : attente bornée et durée de détention mesurée. Constaté en test de charge (2 h) : après
+    l'arrêt brutal du transcoder, un appel Docker resté sans réponse a gardé le verrou 36 min ; chaque requête suivante
+    attendait sans fin et occupait un fil, jusqu'à priver /health de fil. Désormais : 503 au bout de
+    LOCK_WAIT_SECONDS, et /health en échec si le verrou est tenu plus de LOCK_STUCK_SECONDS."""
+
+    def __init__(self, wait: float = LOCK_WAIT_SECONDS):
+        self._lock = threading.Lock()
+        self.wait = wait
+        self.since: float | None = None
+
+    def __enter__(self):
+        if not self._lock.acquire(timeout=self.wait):
+            raise LockTimeout()
+        self.since = time.monotonic()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.since = None
+        self._lock.release()
+
+    def held_for(self) -> float:
+        since = self.since
+        return time.monotonic() - since if since is not None else 0.0
 GPU_NAMES = {"nvenc": "NVENC", "opencl": "OpenCL", "cuda": "Whisper CUDA"}
 
 
@@ -129,8 +163,15 @@ class DockerBackend:
 
     def __init__(self):
         import docker
-        self.client = docker.from_env(version="auto")
+        self.client = docker.from_env(version="auto", timeout=DOCKER_TIMEOUT)
         self.api = self.client.api
+
+    def _own_client(self, timeout: int | None):
+        """Client Docker propre à un appel long (journaux suivis, attente de fin) : sa connexion ne repasse jamais par
+        le pool des appels courts, dont les délais restent ainsi garantis (un flux abandonné à mi-lecture par un
+        transcoder tué ne peut plus laisser une connexion sans délai, réutilisée ensuite sous le verrou)."""
+        import docker
+        return docker.from_env(version=self.api.api_version, timeout=timeout).api
 
     def info(self) -> tuple[int, int]:
         info = self.client.info()
@@ -157,16 +198,24 @@ class DockerBackend:
         return container["Id"]
 
     def stdout_lines(self, container_id: str):
-        buffer = b""
-        for chunk in self.api.logs(container_id, stdout=True, stderr=False, stream=True, follow=True):
-            buffer += chunk
-            *lines, buffer = buffer.split(b"\n")
-            yield from (line.decode(errors="replace") for line in lines)
-        if buffer:
-            yield buffer.decode(errors="replace")
+        api = self._own_client(None)                 # flux suivi : sans délai (inactivité gérée par le Watchdog)
+        try:
+            buffer = b""
+            for chunk in api.logs(container_id, stdout=True, stderr=False, stream=True, follow=True):
+                buffer += chunk
+                *lines, buffer = buffer.split(b"\n")
+                yield from (line.decode(errors="replace") for line in lines)
+            if buffer:
+                yield buffer.decode(errors="replace")
+        finally:
+            api.close()                              # flux abandonné (client parti) : connexion fermée, jamais réutilisée
 
     def wait(self, container_id: str) -> int:
-        return int(self.api.wait(container_id).get("StatusCode", -1))
+        api = self._own_client(None)
+        try:
+            return int(api.wait(container_id).get("StatusCode", -1))
+        finally:
+            api.close()
 
     def host_path(self, target: str) -> str | None:
         """Source hôte d'un montage de ce conteneur (ex. /storages), lue par l'API Docker."""
@@ -251,7 +300,7 @@ class Launcher:
     def __init__(self, backend, settings: Settings):
         self.backend = backend
         self.s = settings
-        self.lock = threading.Lock()
+        self.lock = TimedLock()
         self.active: dict[str, str] = {}   # job → conteneur, jobs suivis par un flux en cours
         self.weights: dict[str, int] = {}  # job → places occupées (grand conteneur)
         self.gpu_jobs: set[str] = set()     # jobs lancés sur les places GPU
@@ -625,8 +674,22 @@ def authorized(authorization: Annotated[str | None, Header()] = None) -> None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "jeton du lanceur requis")
 
 
+def _live_launcher() -> "Launcher | None":
+    """Lanceur déjà créé (jamais créé ici : /health ne doit pas toucher Docker)."""
+    return get_launcher() if get_launcher.cache_info().currsize else None
+
+
 @app.get("/health")
-def health() -> dict:
+async def health():
+    """Sans fil de travail (async) : répond même si tous les fils sont pris ; en échec (503) si le verrou interne est
+    tenu depuis plus de LOCK_STUCK_SECONDS — le lanceur ne peut alors plus rien lancer ni terminer."""
+    launcher = _live_launcher()
+    if launcher is not None:
+        held = launcher.lock.held_for()
+        if held > LOCK_STUCK_SECONDS:
+            log.error("lanceur figé : verrou interne tenu depuis %d s, santé en échec (Swarm le remplacera)", held,
+                      extra={"event": "launcher_lock_stuck", "seconds": round(held)})
+            return JSONResponse({"status": "stuck", "lock_held_seconds": round(held)}, status_code=503)
     return {"status": "ok"}
 
 

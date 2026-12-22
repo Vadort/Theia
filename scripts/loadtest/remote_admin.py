@@ -121,8 +121,7 @@ with get_session() as db:
         rec_ids = set(created.get("recordings", []))
         for r in db.scalars(select(IngestRecording).where(IngestRecording.source_name.like("LOADTEST%"))):
             if (str(r.id) in rec_ids or r.folder_id == (folder.id if folder else None)) and r.started_at >= since:
-                if r.live_segments:
-                    live.drop_live(st, r, status="replaced")
+                live.drop_live(st, r, status="replaced")
                 db.delete(r)
                 report["recordings"] += 1
             else:

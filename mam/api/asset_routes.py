@@ -409,8 +409,7 @@ def _delete_asset(db: Session, storage: S3Storage, principal: Principal, asset_i
         + [a.storage_key for a in asset.attachments]             # versions précédentes, pièces jointes
     folder_id = asset.folder_id
     for r in db.scalars(select(IngestRecording).where(IngestRecording.asset_id == asset.id)):
-        if r.live_segments:                               # segments du proxy en direct (au mieux)
-            live.drop_live(storage, r, status="replaced")
+        live.drop_live(storage, r, status="replaced")     # segments du proxy en direct (au mieux)
     db.delete(asset)
     db.flush()
     from mam.storage_refs import removable

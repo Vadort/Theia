@@ -127,6 +127,25 @@ class S3Storage:
         except (BotoCoreError, ClientError) as exc:
             raise StorageError(f"échec de la suppression de {key!r}") from exc
 
+    def delete_prefix(self, prefix: str) -> int:
+        """Supprime tous les objets sous `prefix` (lus dans le stockage, pas déduits de la base) ; nombre supprimé."""
+        if not prefix or not prefix.endswith("/"):
+            raise ValueError("préfixe de dossier attendu (se termine par /)")
+        removed, token = 0, None
+        try:
+            while True:
+                page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix,
+                                                   **({"ContinuationToken": token} if token else {}))
+                keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
+                if keys:
+                    self.client.delete_objects(Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True})
+                    removed += len(keys)
+                if not page.get("IsTruncated"):
+                    return removed
+                token = page.get("NextContinuationToken")
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError(f"échec de la suppression de {prefix!r}") from exc
+
 
 @lru_cache
 def get_storage():

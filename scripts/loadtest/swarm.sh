@@ -3,7 +3,7 @@
 # supprimées (décision explicite d'exploitation). Équivalent Swarm de prod.sh (serveur Compose par SSH).
 #
 #   scripts/loadtest/swarm.sh --confirm-swarm mam [--profile load|spike] [--users 50] [--workers 0] [--workflows 0] [--folders 1] [--media 20] [--ingests 2]
-#       [--ramp 120] [--steady 360] [--down 60] [--spike-base 50] [--spike-peak 600] [--spike-seconds 90]
+#       [--ramp 120] [--steady 360] [--down 60] [--think 1,3] [--spike-base 50] [--spike-peak 600] [--spike-seconds 90]
 #       [--spike-uploads 10] [--budget-gb 5] [--min-free-gb 20] [--out DOSSIER] [--base URL [--cacert CA]]
 #
 # - API : http://127.0.0.1:8000 (port publié en mode host sur le nœud app = ce manager) ; production HTTPS :
@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
     --confirm-swarm) CONFIRM=$2; shift ;; --profile) PROFILE=$2; shift ;;
     --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --folders) FOLDERS=$2; shift ;; --media) MEDIA=$2; shift ;; --ingests) INGESTS=$2; shift ;;
     --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;;
-    --ramp) RAMP=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
+    --ramp) RAMP=$2; shift ;; --think) THINK=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
     --spike-seconds) SPIKE_SECONDS=$2; shift ;; --spike-uploads) SPIKE_UPLOADS=$2; shift ;;
     --budget-gb) BUDGET_GB=$2; shift ;; --min-free-gb) MIN_FREE_GB=$2; shift ;; --out) OUT=$2; shift ;;
@@ -213,6 +213,7 @@ T_START=$(date +%s)
 SCEN=(--profile "$PROFILE" --users "$USERS" --workers "$WORKERS" --folders "$FOLDERS" --media "$MEDIA" --ingests "$INGESTS" --ramp "$RAMP" --steady "$STEADY" --down "$DOWN")
 [ "$PROFILE" = spike ] && SCEN+=(--spike-base "$SPIKE_BASE" --spike-peak "$SPIKE_PEAK" --spike-seconds "$SPIKE_SECONDS" --spike-uploads "$SPIKE_UPLOADS")
 [ -n "$PORTS" ] && SCEN+=(--ingest-ports "$PORTS")
+[ -n "${THINK:-}" ] && SCEN+=(--think "$THINK")   # temps de réflexion min,max (s) entre deux actions d'un utilisateur
 [ "${WFS:-0}" -gt 0 ] && SCEN+=(--workflows "$WFS" --wf-whisper "${WF_WHISPER:-on}" --wf-drain "${WF_DRAIN:-900}" --wf-subclips "${WF_SUB:-0.33}")
 log "scénario : ${SCEN[*]} (durée prévue $DUR s)"
 LOADTEST_ADMIN_PW="$ADMIN_PW" LOADTEST_OP_PW="$OP_PW" LOADTEST_STOP="$STOP" LOADTEST_WORK="$WORK" \

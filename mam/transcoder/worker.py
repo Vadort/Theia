@@ -352,19 +352,23 @@ class Transcoder:
 
     def _ff(self, kind: str, args: list[str], timeout: int, **kw) -> None:
         """Lance un job FFmpeg (local ou conteneur dédié) ; lanceur plein : attente d'une place (voir busy_wait_seconds)."""
-        from mam.transcoder.remote import LauncherBusy
+        from mam.transcoder.remote import LauncherBusy, LauncherUnavailable
         deadline = time.monotonic() + self.busy_wait_seconds
         delay, waited = 2.0, False
         while True:
             try:
                 return self._ff_once(kind, args, timeout, **kw)
-            except LauncherBusy:
+            except LauncherBusy as exc:
                 if time.monotonic() >= deadline:
                     raise
                 if not waited:
                     waited = True
-                    log.info("lanceur FFmpeg plein : %s en attente d'une place", kind,
-                             extra={"event": "derivative_launcher_busy", "kind": kind})
+                    if isinstance(exc, LauncherUnavailable):        # redémarrage du lanceur : attente, pas un échec
+                        log.info("lanceur FFmpeg injoignable : %s en attente", kind,
+                                 extra={"event": "derivative_launcher_down", "kind": kind})
+                    else:
+                        log.info("lanceur FFmpeg plein : %s en attente d'une place", kind,
+                                 extra={"event": "derivative_launcher_busy", "kind": kind})
                 self.sleep(delay)
                 delay = min(delay * 1.5, 15.0)
 
@@ -480,8 +484,11 @@ class Transcoder:
                 db.commit()
                 return
             local_path = r.local_path
+            restarted = r.live_status == "live" or bool(r.live_segments)
             r.live_status, r.live_error, r.live_segments = "live", None, []
             db.commit()
+        if restarted:                    # relance après un arrêt du service : segments de l'essai précédent retirés
+            live.clear_objects(self.storage, rid)
         # L'enregistreur analyse le flux avant d'écrire ses premiers octets : FFmpeg ne démarre qu'une fois des
         # données reçues (sinon il échouerait sur un fichier vide). Compteur lu en base : valable aussi quand
         # le fichier n'est visible que du conteneur du job.

@@ -399,3 +399,51 @@ def test_capacity_reports_gpu_places(monkeypatch):
     finally:
         launcher_main.app.dependency_overrides.clear()
     assert cap["effective_limit"] == 2 and cap["gpu_limit"] == 2 and cap["gpu_running"] == 1 and cap["gpu_configured"] == 2
+
+
+def test_stuck_lock_fails_fast_and_marks_the_launcher_unhealthy(setup, monkeypatch):
+    """Test de charge (2 h) : un appel Docker resté sans réponse a gardé le verrou 36 min ; les requêtes suivantes
+    attendaient sans fin, jusqu'à priver /health de fil. Désormais : 503 au bout de l'attente bornée (le transcoder
+    réessaie sans consommer ses tentatives) et santé en échec dès que le verrou est tenu trop longtemps."""
+    client, backend, launcher = setup
+    monkeypatch.setattr(launcher_main, "_live_launcher", lambda: launcher)
+    launcher.lock.wait = 0.05
+    assert client.get("/health").status_code == 200
+    launcher.lock._lock.acquire()                      # un autre fil garde le verrou (appel Docker bloqué)
+    launcher.lock.since = time.monotonic() - launcher_main.LOCK_STUCK_SECONDS - 1
+    try:
+        r = client.post("/jobs", headers=AUTH, json=job(str(uuid.uuid4())))
+        assert r.status_code == 503 and "verrou" in r.json()["detail"]
+        h = client.get("/health")
+        assert h.status_code == 503 and h.json()["status"] == "stuck"
+    finally:
+        launcher.lock.since = None
+        launcher.lock._lock.release()
+    assert client.get("/health").status_code == 200
+    assert backend.containers == {}                    # rien n'a été lancé pendant le blocage
+
+
+def test_streams_use_their_own_docker_connection():
+    """Flux suivis et attentes de fin : client Docker propre, fermé à la fin ; le pool des appels courts (sous le
+    verrou, avec délai) ne reçoit jamais une connexion de flux abandonnée à mi-lecture."""
+    backend = launcher_main.DockerBackend.__new__(launcher_main.DockerBackend)
+    closed, shared = [], object()
+
+    class OwnApi:
+        def logs(self, *a, **kw):
+            yield b"out_time_us=1\nout_time"
+            yield b"_us=2\n"
+
+        def wait(self, cid):
+            return {"StatusCode": 0}
+
+        def close(self):
+            closed.append(True)
+    backend.api = shared
+    backend._own_client = lambda timeout: OwnApi()
+    assert list(backend.stdout_lines("c")) == ["out_time_us=1", "out_time_us=2"]
+    assert backend.wait("c") == 0 and closed == [True, True]
+    gen = backend.stdout_lines("c")
+    next(gen)
+    gen.close()                                        # client parti en plein flux
+    assert closed == [True, True, True]

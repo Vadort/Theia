@@ -109,13 +109,26 @@ def build_playlist(durations: list[float], ended: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
-def drop_live(storage, recording, status: str = "replaced") -> None:
-    """Supprime les segments publiés d'un enregistrement (proxy définitif prêt, média supprimé…).
-    Les erreurs de suppression n'empêchent rien : les clés restent sous live/<enregistrement>/."""
-    count = len(recording.live_segments or [])
-    for key in [init_key(recording.id), *[segment_key(recording.id, i) for i in range(count)]]:
+def clear_objects(storage, recording_id, known_segments: int = 0) -> None:
+    """Supprime les objets du proxy en direct de l'enregistrement : tout le dossier live/<enregistrement>/, lu dans le
+    stockage (constaté en test de charge : un proxy en direct relancé après l'arrêt brutal du transcoder repartait de
+    zéro segment en base, et les segments déjà publiés restaient orphelins). Stockage sans listage : segments connus.
+    Les erreurs n'empêchent rien (au mieux)."""
+    deleter = getattr(storage, "delete_prefix", None)
+    if deleter is not None:
+        try:
+            deleter(f"live/{recording_id}/")
+            return
+        except Exception:
+            pass
+    for key in [init_key(recording_id), *[segment_key(recording_id, i) for i in range(known_segments)]]:
         try:
             storage.delete(key)
         except Exception:
             pass
+
+
+def drop_live(storage, recording, status: str = "replaced") -> None:
+    """Supprime les segments publiés d'un enregistrement (proxy définitif prêt, média supprimé…)."""
+    clear_objects(storage, recording.id, len(recording.live_segments or []))
     recording.live_status, recording.live_segments = status, []

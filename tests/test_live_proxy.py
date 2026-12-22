@@ -563,3 +563,48 @@ def test_live_nvenc_failure_after_segments_is_not_restarted(tx):
     t.process_live(str(rid))
     r = get(Session, rid)
     assert len(calls) == 1 and r.live_status == "failed" and "GPU perdu" in r.live_error and r.live_segments == [2.0, 2.0]
+
+
+def test_live_objects_cleared_from_storage_listing_not_from_the_db_counter():
+    """Test de charge (2 h) : proxy en direct relancé après l'arrêt brutal du transcoder, compteur remis à zéro en
+    base, segments déjà publiés laissés dans MinIO. La suppression lit désormais le dossier live/<id>/ du stockage."""
+    rid = uuid.uuid4()
+
+    class Listing(Store):
+        def delete_prefix(self, prefix):
+            gone = [k for k in self.objects if k.startswith(prefix)]
+            for k in gone:
+                self.objects.pop(k)
+            return len(gone)
+    st = Listing()
+    for k in [live.init_key(rid), *[live.segment_key(rid, i) for i in range(5)], "live/autre/init.mp4"]:
+        st.objects[k] = (b"x", "video/mp4")
+    rec = IngestRecording(id=rid, live_segments=[], live_status="failed")      # base : 0 segment connu
+    live.drop_live(st, rec)
+    assert sorted(st.objects) == ["live/autre/init.mp4"] and rec.live_status == "replaced"
+    # Stockage sans listage : repli sur les segments connus en base.
+    plain = Store()
+    rec2 = IngestRecording(id=uuid.uuid4(), live_segments=[2.0, 2.0], live_status="complete")
+    live.drop_live(plain, rec2)
+    assert plain.deleted == [live.init_key(rec2.id), live.segment_key(rec2.id, 0), live.segment_key(rec2.id, 1)]
+
+
+def test_s3_delete_prefix_pages_through_the_listing():
+    from mam.storage import S3Storage
+    calls = []
+
+    class Client:
+        def list_objects_v2(self, **kw):
+            calls.append(("list", kw.get("ContinuationToken")))
+            if kw.get("ContinuationToken") is None:
+                return {"Contents": [{"Key": "live/r/a"}, {"Key": "live/r/b"}], "IsTruncated": True, "NextContinuationToken": "t2"}
+            return {"Contents": [{"Key": "live/r/c"}], "IsTruncated": False}
+
+        def delete_objects(self, Bucket, Delete):
+            calls.append(("delete", [o["Key"] for o in Delete["Objects"]]))
+    st = S3Storage.__new__(S3Storage)
+    st.client, st.bucket = Client(), "b"
+    assert st.delete_prefix("live/r/") == 3
+    assert calls == [("list", None), ("delete", ["live/r/a", "live/r/b"]), ("list", "t2"), ("delete", ["live/r/c"])]
+    with pytest.raises(ValueError):
+        st.delete_prefix("live/r")                      # jamais un préfixe partiel (live/r… effacerait live/r2/)

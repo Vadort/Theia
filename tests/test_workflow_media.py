@@ -818,3 +818,30 @@ def test_job_shows_running_again_as_soon_as_it_gets_its_ffmpeg_place():
     runner._step(jid, "en attente d'une place FFmpeg (lanceur plein)")       # lanceur plein, puis l'encodage avance
     runner._step(jid, progress=30)
     assert details[-1] == "transcodage"
+
+
+def test_launcher_restart_makes_the_job_wait_without_using_its_attempts(media_world, monkeypatch):
+    """Test de charge (2 h) : 8 jobs en échec « lanceur injoignable » pendant les secondes du redémarrage du lanceur
+    (3 tentatives consommées aussitôt). Désormais : attente du lanceur, comme un lanceur plein, puis succès."""
+    from mam.transcoder.remote import LauncherUnavailable
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    monkeypatch.setattr(media.time, "sleep", lambda s: None)
+    calls = []
+
+    def down_then_ok(args, timeout, **kw):
+        calls.append(args)
+        if len(calls) <= media.MAX_ATTEMPTS + 2:
+            raise LauncherUnavailable("lanceur injoignable : [Errno 111] Connection refused")
+        fake_ffmpeg(args, timeout, **kw)
+    g = graph_body(ids, [node("tr", "media.transcode", container="mp4", video_codec="h264", audio_codec="aac")], [link("t", "tr")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"ORIGINAL", "video/mp4")
+    index(Session, a)
+    run = media.MediaRunner(Session, storage, str(tmp), ffmpeg=down_then_ok, probe=fake_probe(H264), require_mount=False)
+    work(Session, run)
+    st = steps_of(Session, one_run(Session).id)["tr"]
+    assert st.status == "succeeded", st.error
+    with Session() as s:
+        assert s.scalars(select(WorkflowMediaJob)).one().attempts == 1

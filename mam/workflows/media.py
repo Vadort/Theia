@@ -905,7 +905,7 @@ class MediaRunner:
         """Lance un conteneur ; lanceur plein (429 : places prises par un grand conteneur de transcription, des proxys
         d'ingest en direct…) : place rendue, attente, nouvel essai, jusqu'à BUSY_WAIT_SECONDS. Le compteur partagé des
         places ne connaît pas le poids réel des conteneurs : sans cela la brique échouait (« capacité atteinte »)."""
-        from mam.transcoder.remote import LauncherBusy
+        from mam.transcoder.remote import LauncherBusy, LauncherUnavailable
         deadline = self.clock() + BUSY_WAIT_SECONDS
         delay, waited = 2.0, False
         while True:
@@ -913,13 +913,20 @@ class MediaRunner:
                 with self._slot(job_id):
                     fn()
                 return
-            except LauncherBusy:
+            except LauncherBusy as exc:
+                down = isinstance(exc, LauncherUnavailable)
                 if self.clock() >= deadline:
-                    raise JobFailed(f"lanceur FFmpeg plein depuis {BUSY_WAIT_SECONDS // 60} min : réessayez plus tard") from None
+                    raise JobFailed(f"lanceur FFmpeg injoignable depuis {BUSY_WAIT_SECONDS // 60} min : réessayez plus tard"
+                                    if down else
+                                    f"lanceur FFmpeg plein depuis {BUSY_WAIT_SECONDS // 60} min : réessayez plus tard") from None
                 if not waited:
-                    self._step(job_id, "en attente d'une place FFmpeg (lanceur plein)")
+                    self._step(job_id, "en attente du lanceur FFmpeg (redémarrage)" if down
+                               else "en attente d'une place FFmpeg (lanceur plein)")
                     waited = True
-                    log.info("lanceur FFmpeg plein : travail média en attente d'une place", extra={"event": "workflow_media_launcher_busy", "job_id": str(job_id)})
+                    log.info("lanceur FFmpeg injoignable : travail média en attente" if down
+                             else "lanceur FFmpeg plein : travail média en attente d'une place",
+                             extra={"event": "workflow_media_launcher_down" if down else "workflow_media_launcher_busy",
+                                    "job_id": str(job_id)})
                 time.sleep(delay)
                 self._step(job_id)
                 delay = min(delay * 1.5, 15.0)

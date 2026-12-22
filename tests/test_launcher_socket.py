@@ -61,6 +61,11 @@ def test_missing_socket_is_a_transient_launcher_error(tmp_path):
         runner.capacity()
     with runner.workspace(), pytest.raises(LauncherError, match="lanceur injoignable"):
         runner(["-version"], 5)
+    # Lanceur en redémarrage (socket absent, connexion refusée) : « attendre », pas un échec du traitement.
+    from mam.transcoder.remote import LauncherBusy, LauncherUnavailable
+    with runner.workspace(), pytest.raises(LauncherUnavailable) as info:
+        runner(["-version"], 5)
+    assert isinstance(info.value, LauncherBusy)
 
 
 def test_stale_socket_replaced_at_restart(tmp_path, monkeypatch):
