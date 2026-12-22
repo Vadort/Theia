@@ -180,7 +180,9 @@ Le travail lourd n'est jamais fait par le service workflow ni sur le manager : l
 dédiés, la même limite globale (12 au plus) et la même détection NVIDIA que les proxys. Tant que le travail attend
 le service transcoder ou une place FFmpeg, l'étape est **en attente** (rien n'est encore fait) ; dès que le
 traitement commence elle passe **en action** (avancement affiché dans le job) et reprend dès la fin du travail. Un service arrêté reprend le travail (signe de vie
-au-delà de 3 min) ; une erreur passagère est retentée 3 fois.
+au-delà de 3 min) ; une erreur passagère est retentée 3 fois. Un long transfert ou un conteneur sans
+progression mesurable (gros fichier, transcription, script) donne aussi son signe de vie ; un travail repris 8 fois sans
+aboutir passe en échec.
 
 | Brique | Effet |
 |---|---|
