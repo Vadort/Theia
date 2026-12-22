@@ -20,7 +20,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 log = logging.getLogger("mam.workflows.media")
 
@@ -1657,39 +1657,84 @@ class MediaRunner:
 
     def _deposit(self, job_id, p: dict) -> dict:
         """Dépôt d'un ou plusieurs fichiers (`files` : liste de {source_key, size, filename}, ex. sidecar et rapport
-        d'un Send to) ; résultat du premier, et `files` : résultats de tous."""
-        if not p.get("files"):
-            return self._deposit_one(job_id, p)
-        results = [self._deposit_one(job_id, {**p, **f}) for f in p["files"]]
-        return {**results[0], "files": results}
+        d'un Send to) ; résultat du premier, et `files` : résultats de tous. Tous les noms sont vérifiés avant la
+        première écriture : un nom déjà pris n'en laisse pas la moitié sur le stockage."""
+        items = [{**p, **f} for f in p["files"]] if p.get("files") else [p]
+        for item in items:
+            name, sid, base, directory = self._deposit_dir(item)
+            self._check_deposit(job_id, item, name, sid, base, directory)
+        results = [self._deposit_one(job_id, item) for item in items]
+        return {**results[0], "files": results} if p.get("files") else results[0]
 
-    def _deposit_one(self, job_id, p: dict) -> dict:
-        """Dépôt d'un fichier sur un stockage SMB/NFS en écriture : fichier caché temporaire, taille vérifiée, puis
-        renommage atomique vers le nom final (jamais de fichier partiel sous le nom final)."""
+    def _deposit_dir(self, p: dict) -> tuple[str, uuid.UUID, str, str]:
+        """(nom du stockage, identifiant, racine du montage, dossier de dépôt) ; refus si le stockage n'accepte plus
+        d'écriture."""
         from mam.models import Storage
         from mam.storages.files import is_mounted, mount_dir
         with self.session() as db:
             storage = db.get(Storage, uuid.UUID(p["storage_id"]))
             if storage is None or not storage.enabled or storage.read_only:
                 raise JobFailed("stockage de destination supprimé, désactivé ou en lecture seule")
-            name = storage.name
-        if not is_mounted(self.mount_root, storage.id, self.require_mount):
+            name, sid = storage.name, storage.id
+        if not is_mounted(self.mount_root, sid, self.require_mount):
             raise RuntimeError(f"stockage « {name} » non monté")          # passager : nouvel essai
-        base = os.path.realpath(mount_dir(self.mount_root, storage.id))
+        base = os.path.realpath(mount_dir(self.mount_root, sid))
         directory = os.path.realpath(os.path.join(base, p.get("subdir") or ""))
         if os.path.commonpath([base, directory]) != base:
             raise JobFailed("sous-dossier hors du stockage")
+        return name, sid, base, directory
+
+    def _check_deposit(self, job_id, p: dict, name: str, sid, base: str, directory: str) -> bool:
+        """Nom déjà pris : refus selon la règle choisie. Renvoie vrai si ce travail a déjà écrit ce fichier annexe
+        (reprise après une coupure)."""
+        final = os.path.join(directory, p["filename"])
+        if not os.path.exists(final):
+            return False
+        policy = p.get("conflict", "fail")
+        if p.get("companion"):
+            from mam.models import Asset, StorageCompanionFile
+            rel = os.path.relpath(final, base)
+            with self.session() as db:
+                if db.scalar(select(StorageCompanionFile.id).where(
+                        StorageCompanionFile.storage_id == sid, StorageCompanionFile.path == rel,
+                        StorageCompanionFile.job_id == job_id)) and os.path.getsize(final) == (p.get("size") or -1):
+                    return True
+                # Partage SMB : « Film.MXF » et « film.mxf » sont le même fichier.
+                media_there = db.scalar(select(Asset.id).where(Asset.storage_id == sid,
+                                                               func.lower(Asset.location_path) == func.lower(rel)).limit(1))
+            if media_there is not None and policy == "overwrite":
+                raise JobFailed(f"« {p['filename']} » est un média de Theia sur « {name} » : jamais remplacé par un fichier "
+                                "annexe ; choisissez un autre nom ou « Renommer »")
+        if policy == "fail":
+            raise JobFailed(f"« {p['filename']} » existe déjà sur « {name} »")
+        return False
+
+    def _register_companion(self, job_id, sid, rel: str) -> None:
+        """Fichier annexe noté AVANT son écriture : un scan qui passe à cet instant ne l'indexe pas."""
+        from mam.models import StorageCompanionFile
+        with self.session() as db:
+            row = db.scalar(select(StorageCompanionFile).where(StorageCompanionFile.storage_id == sid,
+                                                               StorageCompanionFile.path == rel))
+            if row is None:
+                row = StorageCompanionFile(storage_id=sid, path=rel)
+                db.add(row)
+            row.job_id, row.written_at = job_id, datetime.now(timezone.utc)
+            db.commit()
+
+    def _deposit_one(self, job_id, p: dict) -> dict:
+        """Dépôt d'un fichier sur un stockage SMB/NFS en écriture : fichier caché temporaire, taille vérifiée, puis
+        renommage atomique vers le nom final (jamais de fichier partiel sous le nom final)."""
+        name, sid, base, directory = self._deposit_dir(p)
         os.makedirs(directory, exist_ok=True)
         filename = p["filename"]
         final = os.path.join(directory, filename)
-        if os.path.exists(final):
-            policy = p.get("conflict", "fail")
-            if policy == "fail":
-                raise JobFailed(f"« {filename} » existe déjà sur « {name} »")
-            if policy == "rename":
-                from mam.send import suggest_name
-                filename = suggest_name(directory, filename)
-                final = os.path.join(directory, filename)
+        if self._check_deposit(job_id, p, name, sid, base, directory):
+            return {"storage": name, "path": os.path.relpath(final, base), "size": os.path.getsize(final),
+                    "mtime": os.path.getmtime(final)}
+        if os.path.exists(final) and p.get("conflict") == "rename":
+            from mam.send import suggest_name
+            filename = suggest_name(directory, filename)
+            final = os.path.join(directory, filename)
         tmp = os.path.join(directory, f"{DEPOSIT_TMP}{job_id}.tmp")
         done = [0]
         total = p.get("size") or 0
@@ -1709,6 +1754,8 @@ class MediaRunner:
             size = os.path.getsize(tmp)
             if total and size != total:
                 raise JobFailed(f"copie incomplète ({size} octets sur {total})")
+            if p.get("companion"):
+                self._register_companion(job_id, sid, os.path.relpath(final, base))
             os.replace(tmp, final)
         finally:
             if os.path.exists(tmp):

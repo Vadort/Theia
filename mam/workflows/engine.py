@@ -290,11 +290,15 @@ def run_search_trigger(session_factory: Callable[[], Session], stop: threading.E
 
 def work_keys(job) -> set[str]:
     """Fichiers de travail (« workflow/… ») d'un travail média : sortie (Transcoder, rewrap, timecode, slate…),
-    fichiers d'une transcription (srt, vtt, txt), sidecar déposé par Send to."""
+    fichiers d'une transcription (srt, vtt, txt), sidecars déposés par Send to ou « Écrire un fichier compagnon »."""
     p, r = job.params or {}, job.result or {}
     keys = {p.get("output_key"), p.get("source_key") if job.kind == "deposit" else None,
             (r.get("file") or {}).get("key")}
-    keys.update((f or {}).get("key") for f in (r.get("files") or {}).values() if isinstance(f, dict))
+    if isinstance(r.get("files"), dict):
+        keys.update(f.get("key") for f in r["files"].values() if isinstance(f, dict))
+    if job.kind == "deposit":
+        keys.update(f.get("source_key") for f in p.get("files") or [] if isinstance(f, dict))
+    keys.update(p.get("cleanup") or [])
     return {k for k in keys if isinstance(k, str) and k.startswith("workflow/")}
 
 
@@ -591,8 +595,9 @@ def _audit(session_factory, workflow_id, run_id, asset_id, brick, output, user_i
             elif brick in ("asset.create", "asset.copy", "asset.link") and output.get("created"):
                 audit_event(db, "asset_created", **{**common, "target_id": output.get("new_asset_id")},
                             source_asset_id=common["target_id"], how=brick, folder_id=output.get("folder_id"))
-            elif brick == "media.deposit" and output.get("deposited"):
-                audit_event(db, "asset_deposited", storage=output.get("storage"), path=output.get("path"), **common)
+            elif brick in ("media.deposit", "metadata.write") and output.get("deposited"):
+                audit_event(db, "asset_deposited", storage=output.get("storage"), path=output.get("path"),
+                            paths=output.get("paths"), **common)
             elif brick == "folder.move" and output.get("moved"):
                 audit_event(db, "folder_moved", **{**common, "target_type": "folder", "target_id": output.get("folder_id")},
                             from_parent=output.get("from_parent"), to_parent=output.get("to_parent"))

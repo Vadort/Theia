@@ -862,6 +862,21 @@ class StoragePendingFile(Base):
     note: Mapped[str | None] = mapped_column(Text)                           # ex. lecture refusée par le partage
 
 
+class StorageCompanionFile(Base):
+    """Fichier annexe écrit par un workflow sur un stockage (sous-titres, métadonnées, fichier « à côté de
+    l'original ») : le scan l'ignore, il ne devient jamais un média et ne relance aucun workflow. Ligne écrite avant le
+    fichier, retirée par le scan quand le fichier n'existe plus."""
+
+    __tablename__ = "storage_companion_files"
+    __table_args__ = (UniqueConstraint("storage_id", "path", name="uq_storage_companion_path"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    storage_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("storages.id", ondelete="CASCADE"))
+    path: Mapped[str] = mapped_column(String(1024))
+    job_id: Mapped[uuid.UUID | None] = mapped_column()                       # travail média qui l'a écrit (reprise)
+    written_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class MetadataField(Base):
     """Champ de métadonnées descriptives (Paramètres) ; les champs TV standards ont `builtin` vrai."""
 

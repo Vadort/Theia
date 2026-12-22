@@ -166,7 +166,7 @@ Purge sur un stockage SMB/NFS (choix « L'asset et ses fichiers ») : le fichier
 service transcoder du nœud media (seul à monter les stockages en écriture), puis la fiche. Le stockage doit être
 configuré **en écriture** : en lecture seule, l'étape échoue et le média reste intact. Une purge refusée (droits du
 partage) laisse aussi le média intact ; **Relancer** refait la purge. Un fichier déjà absent n'est pas une erreur.
-Theia n'écrit sur un stockage SMB/NFS que par une action choisie : cette purge, les briques Déposer, Copie physique et
+Theia n'écrit sur un stockage SMB/NFS que par une action choisie : cette purge, les briques Déposer, Écrire un fichier compagnon, Copie physique et
 Archiver, Send to, l'ingest et le watch folder (destination, original supprimé si demandé). Le bouton **Supprimer** de l'interface, lui, ne touche
 jamais au partage (un nouveau scan réindexerait le fichier).
 
@@ -192,7 +192,25 @@ aboutir passe en échec.
 | **Créer un asset** | nouvel asset à partir du fichier produit (ou de l'original, du proxy), dans le dossier du média ou un dossier choisi (droit de dépôt), titre selon un gabarit ; indexé, vignette et proxy comme un dépôt |
 | **Copie physique** | asset indépendant : original et dérivés recopiés. Destination : dossier du média ou dossier choisi (original dans le stockage de Theia, copie côté serveur ; un original SMB/NFS est lu sur le partage), ou **un stockage SMB/NFS en lecture et écriture** où le propriétaire a le droit de dépôt (sous-dossier avec variables, nom déjà pris : échec, renommer ou remplacer) : l'original y est déposé sans jamais de fichier partiel, le nouvel asset est indexé dans le dossier de ce stockage et désigne ce fichier (le scan suivant le reconnaît) ; prêt aussitôt |
 | **Copie virtuelle** | second asset qui **partage** le fichier original (aucune copie), avec ses propres métadonnées et son dossier ; dérivés recopiés |
-| **Déposer sur un stockage** | copie un fichier (produit, original ou proxy) sur un stockage SMB/NFS **en écriture**, dans un sous-dossier et sous un nom choisis (gabarits) ; fichier caché temporaire, taille vérifiée, puis renommage : jamais de fichier partiel sous le nom final. Si le fichier existe : échec, renommer (« nom (2) ») ou remplacer. Stockages proposés : droit de dépôt sur leur dossier, ou stockages de playout autorisés pour « Send to » |
+| **Déposer sur un stockage** | copie un fichier (produit, original ou proxy) sur un stockage SMB/NFS **en écriture**, dans un sous-dossier et sous un nom choisis (gabarits) ; fichier caché temporaire, taille vérifiée, puis renommage : jamais de fichier partiel sous le nom final. Si le fichier existe : échec, renommer (« nom (2) ») ou remplacer. Stockages proposés : droit de dépôt sur leur dossier, ou stockages de playout autorisés pour « Send to ». **Tous les fichiers de la transcription** : SRT, WebVTT et texte d'un coup. **Où : à côté de l'original** : voir [Fichiers à côté de l'original](#fichiers-à-côté-de-loriginal) |
+| **Écrire un fichier compagnon** | métadonnées du média (identité, technique, champs) en XML, JSON ou les deux, à côté de l'original et sous le même nom |
+
+#### Fichiers à côté de l'original
+
+Rien n'est écrit automatiquement : les sous-titres d'une **Transcription** restent des fichiers de travail, supprimés avec
+le job. Pour les garder à côté du média, ajouter **Déposer sur un stockage** avec **Où : à côté de l'original** (même
+dossier, nom exact de l'original : `film.mxf` → `film.srt`), ou **Écrire un fichier compagnon** pour les métadonnées.
+
+- Le stockage SMB/NFS de l'original doit être **en lecture et écriture** et le propriétaire du workflow y avoir le droit de
+  dépôt ; sinon l'étape échoue avec la raison et rien n'est écrit.
+- Original dans le stockage de Theia (dépôt web) : le fichier est joint à la fiche du média (**Pièces jointes**).
+- Un média de Theia n'est jamais remplacé par un fichier annexe, même avec « Remplacer ». Plusieurs fichiers : un seul nom
+  déjà pris (choix « échec ») et aucun n'est écrit.
+- Ces fichiers **ne deviennent pas des médias**, même une vidéo (proxy, transcodage) écrite à côté de l'original : le scan
+  les ignore, aucun workflow n'est relancé. Les sous-titres, XML, JSON et rapports ne sont de toute façon jamais indexés.
+- Job sur un subclip : le titre du segment est ajouté au nom.
+- **Send to** : option **Sous-titres à côté** (SRT, WebVTT ou tous les formats produits), au nom du fichier livré. Sans
+  sous-titre produit avant, l'étape échoue et rien n'est envoyé.
 
 **Fichier courant** : « le dernier fichier produit par le workflow » est celui de la dernière brique terminée du job
 qui en produit un (Transcoder, Rewrap, Pistes audio, Correction de sonie, Incrustation…). Les briques de livraison et les briques

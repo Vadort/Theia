@@ -486,13 +486,19 @@ def _validate_send(db: Session, principal: Principal, params: dict) -> dict:
     report = params.get("report") or "none"
     if report not in SEND_REPORTS:
         raise BrickInvalid({"report": "choix inconnu"})
+    subtitles = params.get("subtitles") or "none"
+    if subtitles not in SEND_SUBTITLES:
+        raise BrickInvalid({"subtitles": "choix inconnu"})
     pad = bool(params.get("pad", True))
     return {"storage_id": str(params["storage_id"]), "storage_subdir": subdir, "overwrite": bool(params.get("overwrite", False)),
-            "pad": pad, "sidecar": sidecar, "report": report if pad else "none"}
+            "pad": pad, "sidecar": sidecar, "subtitles": subtitles, "report": report if pad else "none"}
 
 
 SEND_REPORTS = {"none": "Non", "pdf": "PDF (même nom, _rapport.pdf)", "html": "HTML (même nom, _rapport.html)"}
 
+
+SEND_SUBTITLES = {"none": "Aucun", "srt": "SRT (même nom, .srt)", "vtt": "WebVTT (même nom, .vtt)",
+                  "all": "Tous les formats produits"}
 
 SIDECARS = {"none": "Aucun", "json": "JSON (même nom, .json)", "xml": "XML (même nom, .xml)"}
 
@@ -539,11 +545,20 @@ def _run_send(ctx: StepContext) -> dict:
         from mam.workflows.media_bricks import await_job
         await_job(ctx, "deposit", {})
         out = {k: v for k, v in ctx.output.items() if k not in ("media_job", "progress", "detail")}
-        out["message"] = " + ".join(x for x in (out.get("filename"), out.get("sidecar_name"), out.get("report_name")) if x)
+        out["message"] = " + ".join(x for x in (out.get("filename"), *(out.get("subtitle_names") or []), out.get("sidecar_name"),
+                                               out.get("report_name")) if x)
         return out
     if not has_capability(ctx.db, ctx.principal, "assets.send"):
         raise BrickError("le propriétaire du workflow n'a plus le droit « Send to »")
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    # Sous-titres cherchés avant de créer l'envoi : absents, rien ne part (jamais une livraison sans ses sous-titres).
+    subs: dict = {}
+    if (wanted := ctx.params.get("subtitles", "none")) != "none":
+        from mam.workflows.media_bricks import produced_subtitles
+        subs = {k: f for k, f in produced_subtitles(ctx).items() if wanted in ("all", k)}
+        if not subs:
+            raise BrickError("aucun sous-titre dans le format demandé avant ce Send to : placez une brique « Transcription » ou "
+                             "« Sous-titres » avant")
     try:
         storage = _target(ctx.db, ctx.principal, uuid.UUID(ctx.params["storage_id"]))
         # Sans PAD (contrôle qualité fait par une brique « Contrôle qualité ») : comme « Envoyer quand même », format
@@ -572,10 +587,13 @@ def _run_send(ctx: StepContext) -> dict:
     out = {"send_id": str(job.id), "storage": storage.name, "filename": filename, "pad": pad,
            **({} if pad else {"delivery": plan["label"]})}
     # Fichiers à côté du média, du même nom (fichier temporaire puis nom final, par le service transcoder, en un seul
-    # travail) : sidecar de métadonnées ; rapport du workflow (avec le PAD seulement). Un nom déjà pris : remplacé
+    # travail) : sous-titres ; sidecar de métadonnées ; rapport du workflow (avec le PAD seulement). Un nom déjà pris : remplacé
     # seulement si « Remplacer » est coché.
     deposits = []
     stem = filename.rsplit(".", 1)[0]
+    if subs:
+        out["subtitle_names"] = [f"{stem}.{ext}" for ext in subs]
+        deposits += [{"source_key": f["key"], "size": f.get("size"), "filename": f"{stem}.{ext}"} for ext, f in subs.items()]
     fmt = ctx.params.get("sidecar", "none")
     if fmt != "none":
         import io
@@ -1296,6 +1314,9 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
                                   "« Envoyer quand même »."),
                        Param("storage_subdir", "text", "Sous-dossier", help="Facultatif, sur le stockage de playout."),
                        Param("overwrite", "bool", "Remplacer un fichier du même nom", default=False),
+                       Param("subtitles", "choice", "Sous-titres à côté", default="none", choices=SEND_SUBTITLES,
+                             help="Ceux d'une brique « Transcription » ou « Sous-titres » placée avant, au même nom que le média "
+                                  "livré. Aucun sous-titre produit : l'étape échoue et rien n'est envoyé."),
                        Param("sidecar", "choice", "Métadonnées à côté (sidecar)", default="none", choices=SIDECARS,
                              help="Fichier du même nom que le média : identité, technique et informations de production."),
                        Param("report", "choice", "Rapport du workflow à côté", default="none", choices=SEND_REPORTS,

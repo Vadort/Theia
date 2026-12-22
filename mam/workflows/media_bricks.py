@@ -5,6 +5,7 @@ copie virtuelle, dépôt sur un stockage. Le travail lourd est confié au servic
 Fichier courant : un transcodage produit un fichier de travail (stockage objet, « workflow/<run>/… », nettoyé après
 JOBS_RETENTION_DAYS jours, comme les jobs). Les briques suivantes peuvent le prendre comme source (« le dernier fichier produit »).
 """
+import io
 import os
 import re
 import unicodedata
@@ -15,7 +16,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.auth import Principal
-from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder, Storage, WorkflowMediaJob, WorkflowStep
+from mam.mediatypes import mime_for
+from mam.models import Asset, AssetAttachment, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder, Storage, WorkflowMediaJob, WorkflowStep
 from mam.permissions import Right, effective_rights
 from mam.workflows import media
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext, _check_right,
@@ -499,24 +501,144 @@ def deposit_targets(db: Session, principal: Principal) -> list[Storage]:
     return out
 
 
+DEPOSIT_PLACES = {"storage": "Un stockage choisi", "beside": "À côté de l'original (même dossier, même nom)"}
+DEPOSIT_SOURCES = {**media.SOURCES, "transcripts": "Tous les fichiers de la transcription (SRT, WebVTT, texte)"}
+# Fichiers annexes : écrits sur un stockage indexé, ils ne deviennent jamais des médias (voir mam.storages.scanner).
+COMPANION_EXTS = NON_MEDIA_EXTS - {"png"}
+NO_TRANSCRIPT = "aucune transcription faite avant cette brique : placez une brique « Transcription » avant"
+
+
+def produced_subtitles(ctx: StepContext) -> dict[str, dict]:
+    """Sous-titres produits par les briques déjà faites (Transcription, Sous-titres), le plus récent par format :
+    {"srt": fichier, "vtt": …}. Le texte brut (« txt ») ne vient que d'une transcription."""
+    found: dict[str, dict] = {}
+    steps = ctx.db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == uuid.UUID(ctx.run_id),
+                                                      WorkflowStep.status == "succeeded",
+                                                      WorkflowStep.brick.in_(("media.transcribe", "media.subtitles")))
+                           .order_by(WorkflowStep.finished_at.desc(), WorkflowStep.position.desc()))
+    for step in steps:
+        out = step.output or {}
+        files = list(out["files"].values()) if isinstance(out.get("files"), dict) else []
+        for f in [out.get("file"), *files]:
+            ext = (f.get("ext") or "").lower() if isinstance(f, dict) and f.get("key") else ""
+            if ext in ("srt", "vtt", "ass", "ttml") or (ext == "txt" and step.brick == "media.transcribe"):
+                found.setdefault(ext, f)
+    return found
+
+
+def beside_stem(ctx: StepContext, asset: Asset) -> str:
+    """Nom (sans extension) d'un fichier à côté de l'original : exactement le sien ; sur un subclip, suivi du titre du
+    segment (le fichier ne décrit que ce passage)."""
+    stem = os.path.splitext(os.path.basename(asset.location_path or "") or asset.filename or asset.title)[0]
+    if ctx.clip:
+        stem += "_" + safe_name(str(ctx.clip.get("title") or "segment"), None)
+    return stem
+
+
+def check_beside(ctx: StepContext, asset: Asset) -> Storage | None:
+    """Stockage de l'original, s'il accepte un fichier à côté ; None : original dans le stockage de Theia (le fichier
+    sera joint à la fiche). Sinon échec avec la raison."""
+    if asset.storage_id is None:
+        _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier du média")
+        return None
+    storage = asset.storage
+    if not storage.enabled:
+        raise BrickError(f"le stockage « {storage.name} » de l'original est désactivé : rien n'y est écrit")
+    if storage.read_only:
+        raise BrickError(f"le stockage « {storage.name} » de l'original est en lecture seule : rien n'y est écrit")
+    if storage.id not in {s.id for s in deposit_targets(ctx.db, ctx.principal)}:
+        raise BrickError(f"le propriétaire du workflow n'a pas le droit de déposer sur « {storage.name} »")
+    return storage
+
+
+def write_beside(ctx: StepContext, files: list[dict], conflict: str, cleanup: list[str] | None = None) -> dict:
+    """Écrit des fichiers ({key, size, name, mime}) à côté de l'original : même dossier de son stockage SMB/NFS, qui
+    doit accepter l'écriture ; original dans le stockage de Theia : joints à la fiche du média. 1er passage : crée le
+    travail ; passages suivants (`files` vide) : en attend la fin."""
+    asset = _require_asset(ctx)
+    out = dict(ctx.output or {})
+    if out.get("media_job") is None:
+        if asset.storage_id is None:
+            check_beside(ctx, asset)
+            taken = {a.name for a in asset.attachments}
+            attach = []
+            for f in files:
+                name = f["name"]
+                if name in taken and conflict == "fail":
+                    raise BrickError(f"« {name} » est déjà joint à ce média")
+                if name in taken and conflict == "rename":
+                    stem, ext = os.path.splitext(name)
+                    name = next(x for x in (f"{stem} ({n}){ext}" for n in range(2, 100_000)) if x not in taken)
+                taken.add(name)
+                attach.append({"key": f"attachments/{asset.id}/{uuid.uuid4().hex}{os.path.splitext(name)[1]}", "name": name[:255],
+                               "mime": f.get("mime") or mime_for(name), "size": f.get("size")})
+            await_job(ctx, "copy", {"pairs": [{"src": f["key"], "dst": a["key"], "mime": a["mime"]} for f, a in zip(files, attach)],
+                                    "cleanup": cleanup or []}, {"attach": attach})
+        storage = check_beside(ctx, asset)
+        items = [{"source_key": f["key"], "size": f.get("size"), "filename": f["name"]} for f in files]
+        await_job(ctx, "deposit", {**items[0], "files": items, "storage_id": str(storage.id),
+                                   "subdir": os.path.dirname(asset.location_path) or None, "conflict": conflict,
+                                   "companion": True, "cleanup": cleanup or []}, {"storage_id": str(storage.id)})
+    if out.get("attach"):
+        await_job(ctx, "copy", {})
+        names = [f["name"] for f in out["attach"]]
+        if conflict == "overwrite":
+            old = [a for a in asset.attachments if a.name in names]
+            for a in old:
+                ctx.db.delete(a)
+            keys = [a.storage_key for a in old]
+            ctx.after_commit.append(lambda: _drop_objects(keys))
+        for f in out["attach"]:
+            ctx.db.add(AssetAttachment(asset_id=asset.id, name=f["name"], storage_key=f["key"], mime_type=f["mime"][:100],
+                                       size_bytes=f.get("size") or 0, source=ctx.workflow_name[:255] or None,
+                                       run_id=uuid.UUID(ctx.run_id) if ctx.run_id else None))
+        ctx.db.flush()
+        return {"attached": names, "message": " + ".join(names) + " · joint au média"}
+    r = await_job(ctx, "deposit", {}).result or {}
+    return _deposit_result(r, out["storage_id"])
+
+
+def _drop_objects(keys: list[str]) -> None:
+    from mam.storage import get_storage
+    for key in keys:
+        try:
+            get_storage().delete(key)
+        except Exception:
+            log.warning("ancienne pièce jointe non supprimée", extra={"event": "storage_orphans", "orphans": [key]})
+
+
+def _deposit_result(r: dict, storage_id: str) -> dict:
+    paths = [f.get("path") for f in r.get("files") or [r]]
+    return {"deposited": True, "storage": r.get("storage"), "storage_id": storage_id, "path": r.get("path"), "size": r.get("size"),
+            "paths": paths, "message": f"{r.get('storage')} › {' + '.join(str(x) for x in paths)}"}
+
+
 def _validate_deposit(db: Session, principal: Principal, params: dict) -> dict:
     from mam.storages.spec import SpecError, validate_subdir
     errors: dict = {}
     source = params.get("source") or "last"
-    if source not in SOURCES_FILE:
+    if source not in DEPOSIT_SOURCES:
         errors["source"] = "choix inconnu"
-    if str(params.get("storage_id") or "") not in {str(s.id) for s in deposit_targets(db, principal)}:
-        errors["storage_id"] = "choisissez un stockage en écriture autorisé"
-    try:
-        subdir = _text_param(params, "subdir", False, 200) or None
-        if subdir and "{" not in subdir:                 # avec variables : vérifié à l'exécution
-            subdir = validate_subdir(subdir, "subdir")
-    except SpecError as exc:
-        errors["subdir"] = str(exc)
-        subdir = None
-    except BrickInvalid as exc:
-        errors.update(exc.errors)
-        subdir = None
+    place = params.get("place") or "storage"
+    if place not in DEPOSIT_PLACES:
+        errors["place"] = "choix inconnu"
+    subdir = None
+    if place == "beside":
+        if source == "original":
+            errors["source"] = "l'original est déjà à cet endroit : choisissez un autre fichier"
+    else:
+        if str(params.get("storage_id") or "") not in {str(s.id) for s in deposit_targets(db, principal)}:
+            errors["storage_id"] = "choisissez un stockage en écriture autorisé"
+        try:
+            subdir = _text_param(params, "subdir", False, 200) or None
+            if subdir and "{" not in subdir:             # avec variables : vérifié à l'exécution
+                subdir = validate_subdir(subdir, "subdir")
+        except SpecError as exc:
+            errors["subdir"] = str(exc)
+            subdir = None
+        except BrickInvalid as exc:
+            errors.update(exc.errors)
+            subdir = None
     conflict = params.get("conflict") or "fail"
     if conflict not in CONFLICTS:
         errors["conflict"] = "choix inconnu"
@@ -527,37 +649,92 @@ def _validate_deposit(db: Session, principal: Principal, params: dict) -> dict:
         filename = ""
     if errors:
         raise BrickInvalid(errors)
-    return {"source": source, "storage_id": str(params["storage_id"]), "subdir": subdir, "filename": filename,
-            "conflict": conflict}
+    return {"source": source, "place": place, "storage_id": str(params["storage_id"]) if place == "storage" else None,
+            "subdir": subdir, "filename": filename, "conflict": conflict}
 
 
 def _run_deposit(ctx: StepContext) -> dict:
     asset = _require_asset(ctx)
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
-    if (ctx.output or {}).get("media_job") is None:
-        if ctx.params["storage_id"] not in {str(s.id) for s in deposit_targets(ctx.db, ctx.principal)}:
-            raise BrickError("le propriétaire du workflow ne peut plus déposer sur ce stockage (droits, stockage désactivé "
-                             "ou en lecture seule)")
-        src = source_file(ctx, ctx.params.get("source", "last"))
-        rendered = render_template(ctx.params.get("filename") or "", ctx)
+    beside = ctx.params.get("place") == "beside"
+    conflict = ctx.params.get("conflict", "fail")
+    if (ctx.output or {}).get("media_job") is not None:
+        if beside:
+            return write_beside(ctx, [], conflict)
+        return _deposit_result(await_job(ctx, "deposit", {}).result or {}, ctx.params["storage_id"])
+    if not beside and ctx.params["storage_id"] not in {str(s.id) for s in deposit_targets(ctx.db, ctx.principal)}:
+        raise BrickError("le propriétaire du workflow ne peut plus déposer sur ce stockage (droits, stockage désactivé "
+                         "ou en lecture seule)")
+    if ctx.params.get("source") == "transcripts":
+        subs = produced_subtitles(ctx)
+        files = [subs[x] for x in ("srt", "vtt", "txt") if x in subs]
+        if not files:
+            raise BrickError(NO_TRANSCRIPT)
+    else:
+        files = [source_file(ctx, ctx.params.get("source", "last"))]
+    rendered = render_template(ctx.params.get("filename") or "", ctx)
+
+    def name_of(f: dict) -> str:
         if rendered:
-            name = safe_name(rendered, src.get("ext"))
-        else:
-            name = safe_name(os.path.splitext(src.get("name") or asset.title)[0], src.get("ext"))
-        subdir = render_template(ctx.params.get("subdir") or "", ctx) or None
-        if subdir:
-            from mam.storages.spec import SpecError, validate_subdir
-            try:
-                subdir = validate_subdir(subdir, "subdir")
-            except SpecError as exc:
-                raise BrickError(f"sous-dossier invalide : {exc}") from None
-        await_job(ctx, "deposit", {"source_key": src["key"], "size": src.get("size"), "storage_id": ctx.params["storage_id"],
-                                   "subdir": subdir, "filename": name, "conflict": ctx.params.get("conflict", "fail")},
-                  {"source": src.get("label")})
-    job = await_job(ctx, "deposit", {})
-    r = job.result or {}
-    return {"deposited": True, "storage": r.get("storage"), "storage_id": ctx.params["storage_id"], "path": r.get("path"), "size": r.get("size"),
-            "message": f"{r.get('storage')} › {r.get('path')}"}
+            return safe_name(rendered, f.get("ext"))
+        if beside:
+            return beside_stem(ctx, asset) + (f".{f['ext']}" if f.get("ext") else "")
+        return safe_name(os.path.splitext(f.get("name") or asset.title)[0], f.get("ext"))
+    if beside:
+        return write_beside(ctx, [{**f, "name": name_of(f)} for f in files], conflict)
+    subdir = render_template(ctx.params.get("subdir") or "", ctx) or None
+    if subdir:
+        from mam.storages.spec import SpecError, validate_subdir
+        try:
+            subdir = validate_subdir(subdir, "subdir")
+        except SpecError as exc:
+            raise BrickError(f"sous-dossier invalide : {exc}") from None
+    items = [{"source_key": f["key"], "size": f.get("size"), "filename": name_of(f)} for f in files]
+    await_job(ctx, "deposit", {**items[0], **({"files": items} if len(items) > 1 else {}), "storage_id": ctx.params["storage_id"],
+                               "subdir": subdir, "conflict": conflict,
+                               "companion": all((f.get("ext") or "").lower() in COMPANION_EXTS for f in files)},
+              {"source": files[0].get("label")})
+
+
+COMPANION_FORMATS = {"xml": "XML", "json": "JSON", "both": "XML et JSON"}
+
+
+def _validate_write_sidecar(db: Session, principal: Principal, params: dict) -> dict:
+    fmt, conflict = params.get("format") or "xml", params.get("conflict") or "fail"
+    errors = {}
+    if fmt not in COMPANION_FORMATS:
+        errors["format"] = "choix inconnu"
+    if conflict not in CONFLICTS:
+        errors["conflict"] = "choix inconnu"
+    try:
+        filename = _text_param(params, "filename", False, 200)
+    except BrickInvalid as exc:
+        errors.update(exc.errors)
+    if errors:
+        raise BrickInvalid(errors)
+    return {"format": fmt, "filename": filename, "conflict": conflict}
+
+
+def _run_write_sidecar(ctx: StepContext) -> dict:
+    """Métadonnées du média (identité, technique, champs) en XML et / ou JSON, à côté de l'original."""
+    asset = _require_asset(ctx)
+    _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
+    if (ctx.output or {}).get("media_job") is not None:
+        return write_beside(ctx, [], ctx.params["conflict"])
+    from mam.api.metadata_field_routes import definitions
+    from mam.storage import get_storage
+    from mam.workflows.bricks import sidecar_content
+    check_beside(ctx, asset)                                 # refus avant d'écrire le moindre fichier de travail
+    rendered = render_template(ctx.params.get("filename") or "", ctx)
+    labels = {f.key: f.label for f in definitions(ctx.db)}
+    files = []
+    for fmt in ("xml", "json") if ctx.params["format"] == "both" else (ctx.params["format"],):
+        content = sidecar_content(asset, fmt, asset.filename, ctx, labels)
+        key, mime = f"{media.WORK_PREFIX}{ctx.run_id}/{uuid.uuid4().hex}.{fmt}", f"application/{fmt}"
+        get_storage().put(key, io.BytesIO(content), mime)
+        files.append({"key": key, "size": len(content), "mime": mime,
+                      "name": safe_name(rendered, fmt) if rendered else f"{beside_stem(ctx, asset)}.{fmt}"})
+    return write_beside(ctx, files, ctx.params["conflict"], [f["key"] for f in files])
 
 
 # --- Catalogue ------------------------------------------------------------------------------------------------------
@@ -695,13 +872,26 @@ MEDIA_ACTIONS = {
                    _validate_copy, _run_link),
     "media.deposit": (Brick("media.deposit", "action", "Déposer sur un stockage",
                             "Copie un fichier (original, proxy ou fichier produit) sur un stockage SMB/NFS en écriture, "
-                            "sous un nom choisi ; jamais de fichier partiel sous le nom final.", "upload", "Traitements",
-                            (Param("source", "choice", "Fichier", default="last", choices=media.SOURCES),
-                             Param("storage_id", "deposit_storage", "Stockage", required=True),
-                             Param("subdir", "template", "Sous-dossier", help="Vide : racine du stockage. " + TEMPLATE_HELP),
-                             Param("filename", "template", "Nom du fichier (sans extension)", help="Vide : nom du fichier source. " + TEMPLATE_HELP),
+                            "sous un nom choisi, ou à côté de l'original ; jamais de fichier partiel sous le nom final.", "upload", "Traitements",
+                            (Param("source", "choice", "Fichier", default="last", choices=DEPOSIT_SOURCES),
+                             Param("place", "choice", "Où", default="storage", choices=DEPOSIT_PLACES,
+                                   help="À côté de l'original : son stockage SMB/NFS doit être en lecture et écriture. Original "
+                                        "dans le stockage de Theia : le fichier est joint à la fiche du média."),
+                             Param("storage_id", "deposit_storage", "Stockage", required=True, when=("place", ("storage",))),
+                             Param("subdir", "template", "Sous-dossier", help="Vide : racine du stockage. " + TEMPLATE_HELP,
+                                   when=("place", ("storage",))),
+                             Param("filename", "template", "Nom du fichier (sans extension)", help="Vide : nom du fichier source, ou de "
+                                   "l'original à côté de lui. " + TEMPLATE_HELP),
                              Param("conflict", "choice", "Si le fichier existe", default="fail", choices=CONFLICTS))),
                       _validate_deposit, _run_deposit),
+    "metadata.write": (Brick("metadata.write", "action", "Écrire un fichier compagnon",
+                             "Écrit les métadonnées du média (identité, technique, champs) en XML ou JSON à côté de l'original, "
+                             "sous le même nom. Original dans le stockage de Theia : le fichier est joint à la fiche du média.",
+                             "edit", "Métadonnées",
+                             (Param("format", "choice", "Format", default="xml", choices=COMPANION_FORMATS),
+                              Param("filename", "template", "Nom du fichier (sans extension)", help="Vide : nom de l'original. " + TEMPLATE_HELP),
+                              Param("conflict", "choice", "Si le fichier existe", default="fail", choices=CONFLICTS))),
+                       _validate_write_sidecar, _run_write_sidecar),
 }
 
 ACTIONS.update(MEDIA_ACTIONS)

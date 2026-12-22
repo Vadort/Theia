@@ -101,10 +101,13 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       return `${src}${where}${p.switch ? ' · continue dessus' : ''}`;
     }
     case 'media.deposit': {
+      if (p.place === 'beside') return `${choice('source', p.source || 'last')} → à côté de l'original`;
       if (!p.storage_id) return 'stockage à choisir';
       const name = depositStorages.find((s) => s.id === p.storage_id)?.name || 'stockage';
       return `${choice('source', p.source || 'last')} → ${name}${p.subdir ? ` / ${p.subdir}` : ''}`;
     }
+    case 'metadata.write':
+      return `${choice('format', p.format || 'xml')} → à côté de l'original`;
     case 'delivery.send': {
       if (!p.target_id) return 'destination à choisir';
       const t = deliveryTargets.find((x) => x.id === p.target_id);

@@ -9,6 +9,7 @@ Un scan parcourt le montage et compare à PostgreSQL (clé unique stockage + che
 - fichier modifié (taille ou date) → asset mis à jour et réindexé, dérivés régénérés ;
 - fichier disparu → asset marqué « absent du stockage » (jamais supprimé automatiquement) ;
 - fichier réapparu → marque retirée ;
+- fichier annexe écrit par un workflow (vidéo à côté de l'original… : `storage_companion_files`) → ignoré ;
 - chemin trop long, lien symbolique, fichier caché (dont les `.xxx.partial` de l'ingest) → ignoré.
 Tous les dossiers et sous-dossiers du partage sont parcourus (stockage en lecture seule ou en lecture/écriture),
 **sauf les dossiers créés par Theia** :
@@ -36,13 +37,13 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
 from mam import metrics, tracing
 from mam.config import Settings, get_settings
-from mam.models import (PLAYOUT_TAG, Asset, AssetStatus, IngestRecording, IngestSource, Storage, StoragePendingFile,
-                        StorageScan)
+from mam.models import (PLAYOUT_TAG, Asset, AssetStatus, IngestRecording, IngestSource, Storage, StorageCompanionFile,
+                        StoragePendingFile, StorageScan)
 from mam.mediatypes import mime_for
 from mam.storages.files import external_key, is_mounted, mount_dir
 
@@ -87,6 +88,12 @@ def theia_dirs(db, storage_id) -> set[str]:
 def excluded(rel: str, dirs: set[str]) -> bool:
     """Vrai si le chemin relatif est dans (ou est) un dossier exclu."""
     return any(rel == d or rel.startswith(d + "/") for d in dirs)
+
+
+def is_companion(db, storage_id, path: str) -> bool:
+    """Vrai si ce fichier est un fichier annexe écrit par un workflow (jamais indexé)."""
+    return db.scalar(select(StorageCompanionFile.id).where(StorageCompanionFile.storage_id == storage_id,
+                                                           StorageCompanionFile.path == path)) is not None
 
 
 def title_for(name: str) -> str:
@@ -278,6 +285,7 @@ class Scanner:
             restored: list = []
             pending = {p.path: p for p in db.scalars(select(StoragePendingFile).where(StoragePendingFile.storage_id == sid))}
             skip = theia_dirs(db, sid)
+            companions = set(db.scalars(select(StorageCompanionFile.path).where(StorageCompanionFile.storage_id == sid)))
             # Dossiers ou fichiers illisibles pendant ce scan (partage qui se reconnecte : « Host is down ») : leur
             # contenu n'a pas été vu, il n'est donc jamais marqué absent (constaté en production après un remontage).
             unreadable: set[str] = set()
@@ -298,6 +306,10 @@ class Scanner:
                 stats["files_seen"] += 1
                 seen.add(rel)
                 row = rows.get(rel)
+                if row is None and rel in companions:         # fichier annexe écrit par un workflow : jamais un média
+                    if rel in pending:
+                        db.delete(pending.pop(rel))
+                    continue
                 if row is not None and row.missing_since is not None:
                     restored.append(row.id)
                     stats["restored"] += 1
@@ -317,6 +329,16 @@ class Scanner:
             self._set_missing(db, restored, None)
             partial = cancelled or any("scan partiel" in e for e in errors)
             if not partial and is_mounted(self.settings.storage_mount_root, sid, self.require_mount):
+                # Fichiers annexes effacés du stockage : oubliés (un futur fichier de ce nom sera indexé). Les lignes
+                # récentes sont gardées : le fichier est peut-être en cours d'écriture ; celles d'un type jamais parcouru
+                # (srt, xml…) aussi : le scan ne sait pas si le fichier existe encore.
+                lost = [rel for rel in companions
+                        if rel not in seen and rel.rsplit(".", 1)[-1].lower() in self.extensions
+                        and not excluded(rel, skip) and "." not in unreadable and not excluded(rel, unreadable)]
+                for i in range(0, len(lost), 500):
+                    db.execute(delete(StorageCompanionFile).where(
+                        StorageCompanionFile.storage_id == sid, StorageCompanionFile.path.in_(lost[i:i + 500]),
+                        StorageCompanionFile.written_at < self._now() - timedelta(hours=1)))
                 gone = [row.id for rel, row in rows.items()
                         if rel not in seen and row.missing_since is None and not excluded(rel, skip)
                         and "." not in unreadable and not excluded(rel, unreadable)]
@@ -413,7 +435,7 @@ class Scanner:
                 sid = p.storage_id
                 if sid not in reserved:
                     reserved[sid] = theia_dirs(db, sid)
-                if excluded(p.path, reserved[sid]):           # devenu dossier réservé (watch folder d'un workflow)
+                if excluded(p.path, reserved[sid]) or is_companion(db, sid, p.path):   # dossier réservé, fichier annexe
                     db.delete(p)
                     continue
                 if sid not in mounted:
