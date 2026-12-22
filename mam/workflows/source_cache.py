@@ -5,6 +5,8 @@ première copie est gardée dans le volume de travail, puis donnée aux briques 
 dossier de leur job : ni transfert, ni place en plus. Le conteneur du job ne voit que ce lien, jamais les autres sources.
 
 - Clé : fichier et version (ETag) ; un fichier remplacé dans le stockage est donc relu.
+- Un fichier produit par une brique est gardé de la même façon après son envoi ; vignettes, proxys et pivots partagent
+  aussi ces copies.
 - Lecture seule (0444). Les briques qui peuvent modifier leur copie (Script) ne passent pas par ici.
 - Bornée : taille totale, espace libre gardé, fichiers inutilisés supprimés ; tout est effacé au démarrage.
 """
@@ -79,6 +81,34 @@ class SourceCache:
                 if not entry[1]:
                     self._keys.pop(path, None)
 
+    def keep(self, key: str, version: str, size: int, src: str) -> bool:
+        """Garde un fichier qui vient d'être produit et envoyé au stockage : la brique suivante le reprend sans transfert.
+        `src` passe en lecture seule. Au mieux : tout échec laisse simplement la brique suivante le télécharger."""
+        path = os.path.join(self.root, hashlib.sha256(f"{key}\n{version}".encode()).hexdigest())
+        try:
+            if size < self.min_bytes or os.path.getsize(src) != size or not self._make_room(0, size):
+                return False
+            os.chmod(src, 0o444)
+            os.utime(src)
+            os.link(src, path)
+            return True
+        except OSError as exc:
+            log.info("fichier produit non gardé pour la brique suivante", extra={"error": str(exc)[:200]})
+            return False
+
+    def release(self, free: int) -> int:
+        """Supprime les sources les plus anciennes jusqu'à `free` octets libres : le cache ne doit jamais empêcher un
+        traitement. Renvoie la place libre."""
+        with self._lock:
+            for _, _, path in self._files():
+                if self.free_bytes(self.root) >= free:
+                    break
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+            return self.free_bytes(self.root)
+
     @staticmethod
     def _give(path: str, dst: str) -> bool:
         try:
@@ -121,8 +151,9 @@ class SourceCache:
                 total -= size
             return total
 
-    def _make_room(self, size: int) -> bool:
-        if size > self.max_bytes:
+    def _make_room(self, size: int, present: int = 0) -> bool:
+        """`present` : octets déjà sur le disque (fichier produit, gardé par un lien)."""
+        if size + present > self.max_bytes:
             return False
-        self.purge(size)
+        self.purge(size + present)
         return self.free_bytes(self.root) - size >= self.min_free

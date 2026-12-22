@@ -123,3 +123,13 @@ def test_redis_read_timeout_exceeds_blocking_reserve(monkeypatch):
         assert kwargs["socket_timeout"] is not None and kwargs["socket_timeout"] > 5
     finally:
         queue_mod.get_queue.cache_clear()
+
+
+def test_deadline_left_without_a_task_is_dropped(q, monkeypatch):
+    """Échéance posée juste après la fin de la tâche : la page Activité signalait à vie une tâche « sans nouvelles »."""
+    q.enqueue("derive", "proxy", "a1")
+    q.reserve("derive", 0.1)
+    q.r.hset("mam:q:derive:deadlines", '{"asset_id": "disparu"}', 1.0)
+    assert q.overview("derive")["stale"] == 1
+    assert q.recover_stale("derive") == 0
+    assert q.overview("derive")["stale"] == 0 and q.r.hlen("mam:q:derive:deadlines") == 1      # la vraie tâche reste

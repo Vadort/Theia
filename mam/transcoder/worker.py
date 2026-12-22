@@ -103,7 +103,19 @@ class Transcoder:
         self.busy_wait_seconds = 3600
         self.sleep = time.sleep
         self.slots = None                    # places FFmpeg partagées : rendue pendant l'attente du lanceur
+        self.source_cache = None             # copies partagées avec les briques des workflows (mam.workflows.source_cache)
         self._job = threading.local()        # dérivé traité par ce fil : attente d'une place affichée, priorité relue
+
+    def _copy_source(self, key: str, dst: str) -> None:
+        """Original en lecture seule dans le dossier du job : une seule copie pour la vignette, le proxy, le pivot et les
+        briques des workflows."""
+        version = getattr(self.storage, "version", None)
+        if self.source_cache is None or version is None:
+            with open(dst, "wb") as f:
+                self.storage.download(key, f)
+            return
+        tag, size = version(key)
+        self.source_cache.fetch(key, tag, size, dst, lambda f: self.storage.download(key, f))
 
     def handle(self, task: Task) -> None:
         """Traite une tâche et la confirme ou la signale en échec. Ne lève pas d'exception métier."""
@@ -184,8 +196,7 @@ class Transcoder:
                     if proxy is not None:
                         self._render_waveform(asset, proxy.storage_key, work, dst)
                     elif not reused:
-                        with open(src, "wb") as f:
-                            self.storage.download(asset.storage_key, f)
+                        self._copy_source(asset.storage_key, src)
                         if kind is DerivativeKind.PROXY:
                             # Durée du fichier réellement encodé : celle de la fiche peut être périmée (fichier remplacé
                             # par un workflow, par un extrait, avant la réindexation), et un proxy complet était
@@ -286,8 +297,7 @@ class Transcoder:
                     info = self._probe_original(asset.storage_key)
                     copied = info is None
                     if copied:
-                        with open(src, "wb") as f:
-                            self.storage.download(asset.storage_key, f)
+                        self._copy_source(asset.storage_key, src)
                         try:
                             info = self.probe(src, self.timeout)
                         except ProbeError as exc:
@@ -318,6 +328,8 @@ class Transcoder:
                     estimate = prof.estimate_bytes(asset.duration_seconds)
                     needed = (0 if copied else asset.size_bytes) + estimate + self.pivot_min_free_bytes
                     free = self.free_bytes(self.work_root)
+                    if free < needed and self.source_cache is not None:
+                        free = self.source_cache.release(needed)
                     if free < needed:
                         raise PermanentError(f"espace disque insuffisant pour le format pivot : environ {needed / 1024 ** 3:.1f} Go "
                                              f"nécessaires (dont {self.pivot_min_free_bytes / 1024 ** 3:.0f} Go de réserve), "
@@ -327,8 +339,7 @@ class Transcoder:
                                              f"({self.pivot_max_bytes / 1024 ** 3:.0f} Go)")
 
                     if not copied:
-                        with open(src, "wb") as f:
-                            self.storage.download(asset.storage_key, f)
+                        self._copy_source(asset.storage_key, src)
                     video = next((x for x in info.get("streams", []) if x.get("codec_type") == "video"), {})
                     progress = self._progress_writer(deriv.id) if asset.duration_seconds else None
                     self._ff("pivot", prof.args(src, dst, video.get("r_frame_rate"), self.profile.threads, self.pivot_max_bytes,
@@ -731,6 +742,8 @@ class Transcoder:
         dossier de travail moins PROXY_MIN_FREE_BYTES, pour ne jamais remplir le disque du serveur."""
         free = self.free_bytes(os.path.dirname(dst) or ".")
         room = free - self.proxy_min_free_bytes
+        if room <= 0 and self.source_cache is not None:
+            room = self.source_cache.release(2 * self.proxy_min_free_bytes) - self.proxy_min_free_bytes
         if room <= 0:
             raise PermanentError(f"espace disque insuffisant pour produire le proxy : {free / 1024 ** 3:.1f} Go libres, "
                                  f"réserve de {self.proxy_min_free_bytes / 1024 ** 3:.1f} Go (PROXY_MIN_FREE_BYTES) ; "
@@ -1009,6 +1022,7 @@ def _start_workflow_media(s, transcoder, slots) -> None:
         from mam.workflows.source_cache import SourceCache
         cache = SourceCache(s.ffmpeg_work_root if s.ffmpeg_runner == "docker" else tempfile.gettempdir(),
                             s.workflow_source_cache_gb * 1024 ** 3)
+        transcoder.source_cache = cache
 
     def make_runner() -> MediaRunner:
         return MediaRunner(get_session, get_storage(), s.storage_mount_root, ffmpeg=transcoder.ffmpeg,

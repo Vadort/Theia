@@ -73,6 +73,17 @@ redis.call('LPUSH', KEYS[1], payload)
 return 1
 """
 
+# KEYS: deadlines, processing. Échéance sans tâche en cours : posée par recover_stale() juste après la fin de la tâche. Rien
+# ne la retirait, et la page Activité annonçait à tort une tâche « sans nouvelles ». reserve() déplace la tâche avant de
+# poser l'échéance : une échéance seule est donc toujours un reste.
+_DROP_ORPHANS = """
+local n = 0
+for _, raw in ipairs(redis.call('HKEYS', KEYS[1])) do
+  if not redis.call('LPOS', KEYS[2], raw) then n = n + redis.call('HDEL', KEYS[1], raw) end
+end
+return n
+"""
+
 # KEYS: processing, deadlines, dedup | ARGV: raw
 _ACK = """
 local n = redis.call('LREM', KEYS[1], 1, ARGV[1])
@@ -123,6 +134,7 @@ class TaskQueue:
         self._ack = client.register_script(_ACK)
         self._fail = client.register_script(_FAIL)
         self._touch = client.register_script(_TOUCH)
+        self._drop_orphans = client.register_script(_DROP_ORPHANS)
         self._prioritize = client.register_script(_PRIORITIZE)
 
     @staticmethod
@@ -222,6 +234,7 @@ class TaskQueue:
                 # Script atomique : un seul processus gagne la reprise.
                 if self.fail(task, "délai de visibilité dépassé (worker arrêté ?)") is not None:
                     recovered += 1
+        self._drop_orphans(keys=[deadlines, processing])
         return recovered
 
     def failed(self, name: str, limit: int = 100) -> list[dict]:

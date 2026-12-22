@@ -913,8 +913,15 @@ class MediaRunner:
                     log.warning("signe de vie d'un travail média non écrit", extra={"event": "workflow_media_beat_failed"})
         return beat
 
-    def _put(self, job_id, key: str, fileobj, mime: str) -> None:
+    def _put(self, job_id, key: str, fileobj, mime: str, keep: str | None = None) -> None:
+        """`keep` : chemin du fichier envoyé, gardé sur le nœud pour la brique suivante (mam.workflows.source_cache)."""
         self.storage.put(key, _Alive(fileobj, self._beat(job_id)), mime)
+        version = getattr(self.storage, "version", None)
+        if keep and self.source_cache is not None and version is not None:
+            try:
+                self.source_cache.keep(key, *version(key), keep)
+            except Exception as exc:                     # le fichier est enregistré : ce gain ne doit pas faire échouer le travail
+                log.info("fichier produit non gardé pour la brique suivante", extra={"error": str(exc)[:200]})
 
     def _get(self, job_id, key: str, fileobj) -> None:
         self.storage.download(key, _Alive(fileobj, self._beat(job_id)))
@@ -1228,7 +1235,7 @@ class MediaRunner:
             size = os.path.getsize(dst)
             self._step(job_id, "enregistrement du fichier produit", 92)
             with open(dst, "rb") as f:
-                self._put(job_id, key, f, mime)
+                self._put(job_id, key, f, mime, keep=dst)
         try:
             out_duration = float((info.get("format") or {}).get("duration") or 0) or None
         except ValueError:
@@ -1348,7 +1355,7 @@ class MediaRunner:
             size = os.path.getsize(dst)
             self._step(job_id, "enregistrement du fichier produit", 94)
             with open(dst, "rb") as f:
-                self._put(job_id, p["output_key"], f, mime)
+                self._put(job_id, p["output_key"], f, mime, keep=dst)
         try:
             out_duration = float((out_info.get("format") or {}).get("duration") or 0) or None
         except ValueError:
@@ -1502,7 +1509,7 @@ class MediaRunner:
             after = self._r128(job_id, dst, work, out_info, "after", 76, 95)
             size = os.path.getsize(dst)
             with open(dst, "rb") as f:
-                self._put(job_id, p["output_key"], f, mime)
+                self._put(job_id, p["output_key"], f, mime, keep=dst)
         r = lambda v: None if v is None else round(v, 1)  # noqa: E731
         i_after = r(after.get("integrated"))
         ok = i_after is not None and abs(i_after - target) <= float(p.get("tolerance", 1)) and \
@@ -1570,7 +1577,7 @@ class MediaRunner:
                 raise JobFailed("FFmpeg n'a produit aucun fichier")
             size = os.path.getsize(dst)
             with open(dst, "rb") as f:
-                self._put(job_id, p["output_key"], f, mime)
+                self._put(job_id, p["output_key"], f, mime, keep=dst)
         return {"file": {"key": p["output_key"], "size": size, "ext": ext, "mime": mime, "duration": duration,
                          "name": p.get("filename") or f"output.{ext}", "label": "sous-titres"}}
 

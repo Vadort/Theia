@@ -93,3 +93,82 @@ def test_runner_uses_it_except_for_private_copies(media_world, tmp_path):  # noq
     assert reads == ["originals/1"]
     r._fetch("j", "originals/1", str(tmp_path / "script"), shared=False)
     assert len(reads) == 2 and os.access(tmp_path / "script", os.W_OK) and not os.path.samefile(tmp_path / "a", tmp_path / "script")
+
+
+def test_produced_file_is_kept_for_the_next_brick(tmp_path):
+    c, s = cache(tmp_path), Store()
+    (tmp_path / "job").mkdir()
+    out = tmp_path / "job" / "output.mp4"
+    out.write_bytes(b"z" * 100)
+    assert c.keep("workflow/1", "v", 100, str(out)) is True
+    out.unlink()                                                    # dossier du job supprimé : le fichier gardé reste
+    assert c.fetch("workflow/1", "v", 100, str(tmp_path / "next"), s) is True and s.reads == 0
+    assert (tmp_path / "next").read_bytes() == b"z" * 100
+    out.write_bytes(b"z" * 100)
+    assert c.keep("workflow/2", "v", 99, str(out)) is False         # taille différente du stockage : pas gardé
+    assert cache(tmp_path, max_bytes=50).keep("workflow/3", "v", 100, str(out)) is False
+
+
+def test_cache_gives_its_space_back_to_a_job(tmp_path):
+    free = [100]
+    c = cache(tmp_path, min_free_bytes=0, free_bytes=lambda p: free[0] + 100 * (2 - len(os.listdir(tmp_path / ".sources"))))
+    for i in range(2):
+        c.fetch(f"k{i}", "v", 100, str(tmp_path / f"o{i}"), Store())
+        time.sleep(0.02)
+    assert c.release(200) == 200 and len(os.listdir(c.root)) == 1   # juste ce qu'il faut, la plus ancienne d'abord
+
+
+def test_runner_keeps_what_it_uploads_and_never_fails_for_it(media_world, tmp_path):  # noqa: F811
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    objects, broken = {}, []
+
+    class Storage:
+        def put(self, key, f, mime):
+            objects[key] = f.read()
+
+        def version(self, key):
+            if broken:
+                raise OSError("réseau")
+            return "etag", len(objects[key])
+
+        def download(self, key, f):
+            raise AssertionError("aucun transfert attendu")
+    r = media.MediaRunner(Session, Storage(), str(tmp), require_mount=False, source_cache=cache(tmp_path))
+    r._step = lambda *a, **k: None
+    out = tmp_path / "output.mp4"
+    out.write_bytes(b"v" * 100)
+    with open(out, "rb") as f:
+        r._put("j", "workflow/1", f, "video/mp4", keep=str(out))
+    r._fetch("j", "workflow/1", str(tmp_path / "next"))
+    assert (tmp_path / "next").read_bytes() == b"v" * 100
+    broken.append(1)
+    with open(out, "rb") as f:
+        r._put("j", "workflow/2", f, "video/mp4", keep=str(out))
+    assert "workflow/2" in objects
+
+
+def test_original_on_a_network_storage_is_versioned_from_its_file(tmp_path):
+    """RoutingStorage renvoyait cette demande au stockage objet : introuvable, toutes les briques échouaient."""
+    import uuid
+
+    from mam.storages.files import RoutingStorage, external_key
+    sid = uuid.uuid4()
+    path = tmp_path / "mnt" / str(sid) / "rushes" / "a.mxf"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"1" * 100)
+
+    class S3:
+        def version(self, key):
+            assert key == "originals/1", "clé réseau envoyée au stockage objet"
+            return "etag", 5
+    store = RoutingStorage(S3(), str(tmp_path / "mnt"), require_mount=False)
+    key = external_key(sid, "rushes/a.mxf")
+    before = store.version(key)
+    assert before[1] == 100 and store.version("originals/1") == ("etag", 5)
+    c = cache(tmp_path)
+    for n in "ab":
+        c.fetch(key, *before, str(tmp_path / n), lambda f: store.download(key, f))
+    assert os.path.samefile(tmp_path / "a", tmp_path / "b") and not os.path.samefile(tmp_path / "a", path)
+    path.write_bytes(b"2" * 100)
+    os.utime(path, ns=(1, 1))
+    assert store.version(key)[0] != before[0]

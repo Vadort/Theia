@@ -694,3 +694,25 @@ def test_media_deleted_while_the_task_fails_is_not_an_error(env, caplog):
         run_one(make(env, FakeStorage(), ffmpeg), queue, "thumbnail", asset_id)
     assert queue.stats("derive") == {"pending": 0, "processing": 0, "failed": 0}
     assert [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == []
+
+
+def test_thumbnail_and_proxy_share_one_copy_of_the_source(env, tmp_path):
+    from mam.workflows.source_cache import SourceCache
+    Session, queue = env
+    reads = []
+
+    class Shared(FakeStorage):
+        def version(self, key):
+            return "etag", len(self.source)
+
+        def download(self, key, fileobj):
+            reads.append(key)
+            super().download(key, fileobj)
+    aid = add_asset(Session)
+    t = Transcoder(Session, Shared(), queue, PROFILE, ffmpeg=fake_ffmpeg(), probe=fake_probe)
+    t.source_cache = SourceCache(str(tmp_path), 1000, min_bytes=1, free_bytes=lambda p: 10 ** 15)
+    t.process(str(aid), DerivativeKind.THUMBNAIL)
+    t.process(str(aid), DerivativeKind.PROXY)
+    assert len(reads) == 1
+    with Session() as db:
+        assert {d.status for d in db.scalars(select(Derivative))} == {DerivativeStatus.READY}

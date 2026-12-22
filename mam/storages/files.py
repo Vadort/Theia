@@ -93,6 +93,19 @@ class RoutingStorage:
             raise ObjectNotFound(key)
         return path
 
+    def version(self, key: str) -> tuple[str, int]:
+        """Version et taille : ETag du stockage objet ; date, taille et numéro du fichier sur un stockage réseau."""
+        path = self._path(key)
+        if path is None:
+            return self.s3.version(key)
+        try:
+            st = os.stat(path)
+        except FileNotFoundError as exc:
+            raise ObjectNotFound(key) from exc
+        except OSError as exc:
+            raise StorageUnavailable(f"lecture impossible sur le stockage réseau : {exc.strerror}") from exc
+        return f"{st.st_mtime_ns}-{st.st_size}-{st.st_ino}", st.st_size
+
     def download(self, key: str, fileobj: BinaryIO) -> None:
         path = self._path(key)
         if path is None:
