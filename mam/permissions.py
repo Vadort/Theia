@@ -1,9 +1,9 @@
 """Droits par dossier.
 
-Règles (CLAUDE.md, « Modèle d'accès ») :
+Règles :
 - droits : read, upload, edit, delete, admin ;
 - rôles : reader ⊂ contributor ⊂ editor ⊂ manager ; `none` = aucun droit ;
-- trois niveaux d'accès (CLAUDE.md) : **Interdit** = `none`, **Lecture seule** = `reader`,
+- trois niveaux d'accès : **Interdit** = `none`, **Lecture seule** = `reader`,
   **Modification** = `editor` (lire, déposer, modifier) ; `contributor` (dépôt) et `manager`
   (gestion du dossier : supprimer, administrer) restent des rôles avancés ;
 - héritage : le grant le plus proche du dossier (lui-même, puis ses ancêtres) l'emporte ;

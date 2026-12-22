@@ -1,0 +1,32 @@
+name: Signaler un problème / Bug report
+description: Quelque chose ne marche pas comme prévu (français ou anglais).
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Faille de sécurité ? N'ouvrez pas d'issue : suivez [SECURITY.md](https://github.com/Vadort/Theia/blob/main/SECURITY.md).
+        Retirez des journaux les mots de passe, tokens, cookies et adresses internes.
+  - type: textarea
+    id: what
+    attributes:
+      label: Que s'est-il passé ? / What happened?
+      description: Étapes pour reproduire, résultat attendu, résultat obtenu.
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes:
+      label: Version (commit)
+      placeholder: git rev-parse --short HEAD
+    validations: {required: true}
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: Déploiement / Deployment
+      options: [Docker Compose, Docker Swarm, Développement local]
+    validations: {required: true}
+  - type: textarea
+    id: logs
+    attributes:
+      label: Journaux utiles / Relevant logs
+      render: text

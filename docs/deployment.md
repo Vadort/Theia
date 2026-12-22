@@ -168,18 +168,18 @@ Images : construites sur le manager (`scripts/swarm.sh build`) ; avec des worker
 ### Manager et workers
 
 Ordre à suivre, de la préparation des workers au déploiement. Exemple : manager `192.168.1.73`, worker
-`192.168.1.173`, utilisateur `vadort` (le nom d'utilisateur est sensible à la casse). Les étapes 1 à 3 se font une
+`192.168.1.173`, utilisateur `mam` (le nom d'utilisateur est sensible à la casse). Les étapes 1 à 3 se font une
 fois par worker ; l'étape 4 (`install.sh`) enchaîne ensuite tout le reste depuis le manager.
 
 ```bash
-ssh-copy-id vadort@192.168.1.173                                   # 1. SSH par clé vers chaque worker
-ssh vadort@192.168.1.173 nvidia-smi                                # 2. carte NVIDIA : pilote fonctionnel
+ssh-copy-id mam@192.168.1.173                                   # 1. SSH par clé vers chaque worker
+ssh mam@192.168.1.173 nvidia-smi                                # 2. carte NVIDIA : pilote fonctionnel
 sudo scripts/firewall.sh                                           # 3. pare-feu, sur chaque nœud (si ufw)
-sudo -E scripts/install.sh --swarm --worker vadort@192.168.1.173   # 4. cluster (join), GPU, déploiement
+sudo -E scripts/install.sh --swarm --worker mam@192.168.1.173   # 4. cluster (join), GPU, déploiement
 scripts/swarm.sh verify                                            # 5. vérification
 ```
 
-Deux workers FFmpeg : `--worker vadort@192.168.1.173 --worker vadort@192.168.1.174` (le premier reçoit l'ingest SRT).
+Deux workers FFmpeg : `--worker mam@192.168.1.173 --worker mam@192.168.1.174` (le premier reçoit l'ingest SRT).
 
 #### 1. SSH
 
@@ -192,8 +192,8 @@ sudo systemctl enable --now sshd
 sudo ufw allow from 192.168.1.73 to any port 22 proto tcp
 # sur le manager : clé SSH (sans phrase de passe, ou chargée dans ssh-agent), puis copie sur chaque worker
 ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519      # « No identities found » : cette étape manque
-ssh-copy-id vadort@192.168.1.173                       # demande une fois le mot de passe du worker
-ssh -o BatchMode=yes vadort@192.168.1.173 hostname     # doit répondre sans demander de mot de passe
+ssh-copy-id mam@192.168.1.173                       # demande une fois le mot de passe du worker
+ssh -o BatchMode=yes mam@192.168.1.173 hostname     # doit répondre sans demander de mot de passe
 ```
 
 | Symptôme | Cause | Correction |
@@ -265,7 +265,7 @@ pas iptables. Ne jamais ouvrir 2377, 7946 ni 4789 sur Internet.
 
 #### 4. Cluster : `install.sh` et jeton d'adhésion
 
-`sudo -E scripts/install.sh --swarm --worker vadort@192.168.1.173`, sur le manager. Le script crée le cluster
+`sudo -E scripts/install.sh --swarm --worker mam@192.168.1.173`, sur le manager. Le script crée le cluster
 (`docker swarm init`, après accord) s'il n'existe pas, fait rejoindre chaque worker avec le **jeton d'adhésion**
 (passé par l'entrée standard de ssh, puis renouvelé), traite le GPU de chaque worker (étape 2), puis étiquettes,
 images, secrets, déploiement et montages (tableau ci-dessous).
@@ -281,7 +281,7 @@ images, secrets, déploiement et montages (tableau ci-dessous).
 docker swarm join-token worker                         # sur le manager : affiche la commande d'adhésion
 docker swarm join --token SWMTKN-1-… 192.168.1.73:2377 # sur le worker : coller la commande affichée
 docker node ls                                         # sur le manager : le worker doit être « Ready »
-sudo -E scripts/install.sh --swarm --worker vadort@192.168.1.173   # sur le manager : reprend la suite
+sudo -E scripts/install.sh --swarm --worker mam@192.168.1.173   # sur le manager : reprend la suite
 ```
 
 `install.sh` voit que le worker est déjà membre de ce cluster, saute l'adhésion et poursuit (étiquettes, images,
@@ -290,7 +290,7 @@ le renouveler sur le manager (`docker swarm join-token --rotate worker`). Diagno
 
 ```bash
 git log --oneline -1                                   # version à jour du dépôt
-docker swarm join-token -q worker | sudo -u vadort -H -- ssh vadort@192.168.1.173 \
+docker swarm join-token -q worker | sudo -u mam -H -- ssh mam@192.168.1.173 \
   "sh -c 'read -r t; echo recu=\$(echo \$t | cut -c1-12)'"   # « recu=SWMTKN-1-… » attendu ; « recu= » : jeton perdu
 ```
 

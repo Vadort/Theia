@@ -1,0 +1,35 @@
+name: Tests
+on:
+  push:
+    branches: [main, workflow-engine]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Installer
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ffmpeg
+          pip install -c requirements.lock -e '.[dev]'
+      - name: Tests de l'interface
+        run: node --test tests/ui/*.test.mjs
+      # Sans les tests test_real_* : vrais encodages, à lancer sur une machine avec l'image media (docs/development.md).
+      - name: Tests Python
+        run: python -m pytest -q -k "not test_real" -o faulthandler_timeout=300

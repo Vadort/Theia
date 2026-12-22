@@ -1,0 +1,15 @@
+# Journal des modifications
+
+Les versions suivent la [gestion sémantique de version](https://semver.org/lang/fr/). Avant la 1.0, une version mineure
+peut contenir des changements incompatibles, signalés ici.
+
+## Non publié
+
+Première version publique, en préparation (0.1.0).
+
+- Médiathèque, recherche, droits par dossier, versions, subclips, métadonnées personnalisées
+- Proxys H.264, vignettes, format pivot, encodage NVENC facultatif, chaque encodage dans un conteneur isolé
+- Ingest SRT et MXL (bêta), stockages SMB / NFS, Send to
+- Workflows en briques, avec déclencheurs, livraison, archivage et transcription
+- Comptes, groupes, annuaire AD/LDAP, tokens d'API, audit
+- Déploiement Docker Compose ou Swarm (HTTPS), supervision Grafana, réplique et sauvegardes de la base

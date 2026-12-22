@@ -1,0 +1,14 @@
+name: Proposer une amélioration / Feature request
+description: Une idée de fonctionnalité ou de brique de workflow (français ou anglais).
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: Quel besoin ? / What do you need?
+      description: La situation de travail concernée, avant la solution imaginée.
+    validations: {required: true}
+  - type: textarea
+    id: idea
+    attributes:
+      label: Solution imaginée / Proposed solution

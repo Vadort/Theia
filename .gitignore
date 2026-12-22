@@ -12,7 +12,7 @@ scripts/bench/.env
 deploy/swarm/mam.env
 deploy/swarm/production.env
 
-# Consignes locales de Claude Code (non publiées)
+# Consignes locales de l'assistant de code (non publiées)
 CLAUDE.md
 
 # Résultats des tests de charge (CSV/JSON locaux, jamais versionnés)

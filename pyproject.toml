@@ -1,7 +1,7 @@
 [project]
 name = "mam"
 version = "0.1.0"
-description = "MVP de Media Asset Management"
+description = "Theia : Media Asset Management open source pour la télévision et la production audiovisuelle"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
@@ -26,7 +26,7 @@ dependencies = [
     "regex>=2024.11",  # brique « Transformer un texte » : expressions régulières avec délai maximal (Apache-2.0)
     "xxhash>=3.6,<4",  # brique « Empreinte » : xxHash64 (BSD-2-Clause), en plus de MD5 / SHA de hashlib
     "paramiko>=5,<6",  # brique « Livrer » : envoi SFTP (LGPL-2.1) ; FTP / FTPS par ftplib, S3 par boto3
-    "docker>=7.1,<8",  # service ffmpeg-launcher : un conteneur FFmpeg par job (seul composant avec le socket Docker)  # index de recherche (CLAUDE.md) ; même version majeure que le serveur
+    "docker>=7.1,<8",  # service ffmpeg-launcher : un conteneur FFmpeg par job (seul composant avec le socket Docker)
 ]
 
 [project.optional-dependencies]

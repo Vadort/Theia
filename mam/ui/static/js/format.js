@@ -45,7 +45,7 @@ export const KIND_LABELS = { thumbnail: 'Vignette', proxy: 'Proxy vidéo', pivot
 export const MEDIA_TYPE_LABELS = { video: 'Vidéo', audio: 'Audio', image: 'Image', application: 'Document', text: 'Texte' };
 export const mediaTypeLabel = (mime) => MEDIA_TYPE_LABELS[(mime || '').split('/')[0]] || 'Autre';
 
-// Trois niveaux d'accès (CLAUDE.md) : Interdit (none), Lecture seule (reader), Modification (editor).
+// Trois niveaux d'accès : Interdit (none), Lecture seule (reader), Modification (editor).
 // Rôles avancés : dépôt seul (contributor), gestion du dossier (manager).
 export const ROLE_LABELS = {
   none: 'Interdit', reader: 'Lecture seule', editor: 'Modification',

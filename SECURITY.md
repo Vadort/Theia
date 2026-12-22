@@ -13,7 +13,7 @@ Nous accusons réception dès que possible, puis convenons avec vous d'un calend
 publication. Merci de laisser le temps de corriger avant toute divulgation publique.
 
 ## Versions prises en charge
-Le projet est en phase MVP : seule la branche `main` reçoit des correctifs de sécurité.
+Avant la version 1.0, seule la branche `main` reçoit des correctifs de sécurité.
 
 ## Bonnes pratiques de déploiement
 - Changez tous les mots de passe de `.env.example` ; en Swarm, utilisez des secrets Docker (voir `docs/deployment.md`).

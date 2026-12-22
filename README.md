@@ -8,6 +8,7 @@ Importer, indexer, rechercher, prévisualiser et diffuser vos médias, avec des 
 et des traitements FFmpeg isolés.
 
 [![Licence Apache 2.0](https://img.shields.io/badge/licence-Apache%202.0-blue.svg)](LICENSE)
+[![Tests](https://github.com/Vadort/Theia/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Vadort/Theia/actions/workflows/tests.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
@@ -20,6 +21,13 @@ et des traitements FFmpeg isolés.
 [Documentation](#documentation) · [Contribuer](#contribuer)
 
 </div>
+
+> **In English** — Theia is an open source Media Asset Management system for broadcast and video production: ingest
+> (upload, SRT, SMB/NFS), search, H.264 proxies, per-folder permissions, and a visual workflow engine (transcoding, QC,
+> transcription, delivery). It runs on Docker Compose or Docker Swarm. The web interface is available in English and
+> French; the documentation is in French. Issues and pull requests in English are welcome.
+
+> **État du projet** : version 0.x, en développement actif. Sauvegardez avant chaque mise à jour.
 
 ---
 
@@ -38,7 +46,7 @@ et des traitements FFmpeg isolés.
 | **Workflows** | Automatismes en **briques posées sur un canevas** et reliées par des liens courbes (branches parallèles, conditions, boucles « pour chaque », sous-workflows). **Déclencheurs** : média prêt, recherche enregistrée, planifié, lancement manuel, **webhook** (adresse signée propre au workflow), **watch folder** SMB/NFS (indépendant de l'indexation du stockage), appelé par un autre workflow. **Briques** : métadonnées (lire, écrire, attendre, sidecar), renommer, déplacer, supprimer ; transcoder, contrôle qualité, rewrap, timecode, conversion, incrustation, slate, sonie, sous-titres, transcription Whisper (GPU), **pistes audio**, **texte à l'image (OCR, Tesseract)**, détection de défauts, PSE, conformité, empreinte — tous les traitements sur le **worker** ; créer un asset, copies, dépôt sur un stockage, Send to, **livrer en SFTP / FTP / S3**, **archiver / restaurer** l'original ; appel d'API, script Python isolé, notification (e-mail, Matrix), validation par une personne, attente d'un événement, rapport, marqueurs. **Variables globales** `{const.*}` (Paramètres). Jobs visibles en direct sur le canevas ; droits du propriétaire revérifiés à chaque étape, relance d'une étape en échec. |
 | **Subclips** | Extraits virtuels IN/OUT d'une vidéo sur sa fiche ; un Send to du subclip livre le segment en fichier physique. |
 | **Sécurité** | **HTTPS** par Traefik en production Swarm (certificat fourni ou auto-signé), sessions révocables (12 h au plus, 1 h d'inactivité), tokens d'API à droits limités, annuaire **AD/LDAP**, audit des actions sensibles, médias servis uniquement par l'API après contrôle des droits. Aucun compte par défaut. |
-| **Performances** | Droits par dossier en cache (Valkey), arborescence avec ETag (réponse 304 sans relecture), réponses compressées en gzip. Testé à 70 utilisateurs simultanés dont 20 qui écrivent, 40 min sur un cluster de deux nœuds : 0,00 % d'erreur ([mesures](scripts/bench/RESULTS.md), [test de charge](scripts/loadtest/RESULTS-ecritures.md)). |
+| **Performances** | Droits par dossier en cache (Valkey), arborescence avec ETag (réponse 304 sans relecture), réponses compressées en gzip. Testé 3 h avec 200 utilisateurs simultanés et 25 workflows en parallèle, sur un cluster de deux nœuds : 95 % des requêtes en moins de 63 ms, 0,11 % d'erreurs ([test de charge](scripts/loadtest/RESULTS-workflows-3h.md), [mesures](scripts/bench/RESULTS.md)). |
 | **Observabilité** | Logs JSON dans **Loki**, métriques **Prometheus**, traces **Jaeger**, tableaux de bord et alertes **Grafana** fournis. |
 
 ## Démarrage rapide
@@ -83,8 +91,7 @@ sudo -E scripts/install.sh --swarm --worker mam@IP_W1 --worker mam@IP_W2   # FFm
 
 Avec des workers, chaque conteneur FFmpeg est créé sur un worker (12 au plus pour tout le cluster), l'ingest SRT tourne
 sur le premier, et un stockage SMB/NFS ajouté dans l'interface est monté sur tous les nœuds. Prérequis : accès SSH par
-clé aux workers, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre les nœuds. Testé sur un cluster de test (manager + 2 workers, logs, supervision, SMB, NFS, SRT), pas
-encore sur des serveurs de production. Voir le
+clé aux workers, ports 2377/tcp, 7946/tcp+udp et 4789/udp ouverts entre les nœuds. Testé sur un cluster de deux nœuds (un manager, un worker avec GPU). Voir le
 **[guide Swarm](docs/deployment.md)**.
 
 ## Architecture
@@ -161,10 +168,12 @@ Commandes complètes et vérification de bout en bout : [docs/development.md](do
 
 ## Contribuer
 
-Les contributions sont les bienvenues : lisez [CONTRIBUTING.md](CONTRIBUTING.md). Pour signaler une faille de
+Les contributions sont les bienvenues : lisez [CONTRIBUTING.md](CONTRIBUTING.md) et le [code de conduite](CODE_OF_CONDUCT.md). Les
+changements sont suivis dans [CHANGELOG.md](CHANGELOG.md). Pour signaler une faille de
 sécurité, suivez [SECURITY.md](SECURITY.md) plutôt que d'ouvrir une issue publique.
 
 ## Licence
 
 Theia est distribué sous licence [Apache 2.0](LICENSE). Voir aussi [NOTICE](NOTICE) et la liste des
-[composants tiers et de leurs licences](THIRD_PARTY.md).
+[composants tiers et de leurs licences](THIRD_PARTY.md) : certains services utilisés à côté de Theia, comme
+Elasticsearch, ne sont pas sous une licence open source au sens de l'OSI.
