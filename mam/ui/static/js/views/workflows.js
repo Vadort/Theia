@@ -730,7 +730,10 @@ export async function render({ api, state, params, main, signal }) {
         catalog.bricks.filter((x) => x.kind === 'trigger').map((x) => h('option', { value: x.key, selected: x.key === n.brick }, x.label)))) : null;
     return [h('h2', {}, icon(b?.icon || 'info'), ' ', b?.label || n.brick), h('p', { class: 'help' }, b?.description || ''),
       errs.brick ? h('p', { class: 'form-msg form-msg-error' }, errs.brick) : null,
-      triggerSwitch, fieldsFor, b?.kind === 'action' ? flowPanel(n, b, errs) : null, outs.length ? h('h3', {}, 'Liens') : null, linksBox,
+      triggerSwitch, fieldsFor,
+      n.brick === 'webhook.receive' ? (editing.wf?.webhook_url && editing.wf.trigger?.brick === 'webhook.receive' ? webhookBox(editing.wf)
+        : h('p', { class: 'help wf-webhook' }, icon('link'), ' L’adresse à appeler apparaît ici dès que le workflow est enregistré.')) : null,
+      b?.kind === 'action' ? flowPanel(n, b, errs) : null, outs.length ? h('h3', {}, 'Liens') : null, linksBox,
       b?.kind !== 'trigger' ? h('button', { type: 'button', class: 'btn btn-danger btn-small wf-remove', onclick: () => { canvas.removeNode(n.id); announce('Brique retirée.'); } },
         icon('trash'), 'Retirer la brique') : null];
   };

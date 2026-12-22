@@ -1614,6 +1614,7 @@ export const EN = {
 "Légende": "Legend",
 "L’ID court affiché sur la fiche du média. Les briques s’exécutent avec les droits du propriétaire du workflow.": "The short ID shown on the media page. Bricks run with the workflow owner’s rights.",
 "L’action est impossible dans l’état actuel.": "This action is not possible in the current state.",
+"L’adresse à appeler apparaît ici dès que le workflow est enregistré.": "The address to call appears here as soon as the workflow is saved.",
 "L’analyse n’utilise jamais le GPU.": "The analysis never uses the GPU.",
 "L’appareil concerné sera déconnecté immédiatement.": "The device concerned will be signed out immediately.",
 "L’enregistrement en cours se termine et part dans la médiathèque.": "The current recording ends and goes to the library.",
