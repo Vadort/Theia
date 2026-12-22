@@ -289,10 +289,15 @@ def test_every_pad_job_accepted_by_the_launcher(monkeypatch, chans):
 
 
 @needs_tools
-def test_force_pivot_produces_pivot_with_real_ffmpeg_and_delivers(world, media):
-    """« Envoyer quand même » d'un média non conforme PAD (hors gamut) : le format pivot (MXF XDCAM HD422 par défaut) est
+def test_force_pivot_produces_pivot_with_real_ffmpeg_and_delivers(ctx, world, media):
+    """« Envoyer quand même » d'un média non conforme PAD (hors gamut) : le format pivot choisi (MXF XDCAM HD422) est
     produit pendant l'envoi et livré, sans blocage PAD."""
+    from mam.models import AppSetting
+    from mam.pivot import DEFAULT_PROFILE, SETTINGS_KEY
     send, ply = world
+    with ctx[2]() as s:                                  # aucun format pivot par défaut
+        s.merge(AppSetting(key=SETTINGS_KEY, value={"profile": DEFAULT_PROFILE, "auto": True}))
+        s.commit()
     job, dest = send(media / "hot.mp4", "hot-pivot.mxf", kind="pivot")
     assert job.status == "done", job.error
     assert job.mode == "pivot" and "format pivot livré" in job.detail

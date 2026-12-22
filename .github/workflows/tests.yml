@@ -10,9 +10,24 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  tests:
+  interface:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/ui/*.test.mjs
+
+  python:
+    name: python (${{ matrix.part }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,8 +43,24 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends ffmpeg
           pip install -c requirements.lock -e '.[dev]'
-      - name: Tests de l'interface
-        run: node --test tests/ui/*.test.mjs
       # Sans les tests test_real_* : vrais encodages, à lancer sur une machine avec l'image media (docs/development.md).
+      # Mesures vidéo exactes (EBU R 103) : travail « mesures », avec le FFmpeg de l'image de Theia.
       - name: Tests Python
-        run: python -m pytest -q -k "not test_real" -o faulthandler_timeout=300
+        run: |
+          ls -S tests/test_*.py | grep -vE 'test_r103_opencl|test_send_pad' | awk 'NR % 4 == ${{ matrix.part }} - 1' > part.txt
+          python -m pytest -q -k "not test_real" -o faulthandler_timeout=300 $(cat part.txt)
+
+  mesures:
+    name: mesures vidéo (FFmpeg de Theia)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Même base Debian que l'image de Theia : la mesure dépend de la version de FFmpeg (6.1 d'Ubuntu 24.04 : résultats faux).
+    container: python:3.12-slim-trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends ffmpeg
+          pip install -c requirements.lock -e '.[dev]'
+      - run: python -m pytest -q -k "not test_real" tests/test_r103_opencl.py tests/test_send_pad.py
