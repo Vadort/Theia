@@ -299,7 +299,7 @@ def test_K_container_without_progress_keeps_heartbeat(media_world, monkeypatch):
     monkeypatch.setattr(media, "BEAT_SECONDS", 0.1)
     r, beats = runner(), []
     monkeypatch.setattr(r, "_step", lambda job_id, *a, **k: beats.append(job_id))
-    r._launch("job", lambda: time.sleep(0.55))
+    r._launch(uuid.uuid4(), lambda: time.sleep(0.55))
     assert len(beats) >= 3
     n = len(beats)
     time.sleep(0.3)
