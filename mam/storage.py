@@ -111,6 +111,14 @@ class S3Storage:
         except (BotoCoreError, ClientError) as exc:
             raise StorageError(f"échec de la copie de {src!r}") from exc
 
+    def version(self, key: str) -> tuple[str, int]:
+        """Version (ETag) et taille d'un objet : change si le fichier est remplacé sous la même clé."""
+        try:
+            head = self.client.head_object(Bucket=self.bucket, Key=key)
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageError(f"échec de la lecture de {key!r}") from exc
+        return str(head.get("ETag") or ""), int(head["ContentLength"])
+
     def size(self, key: str) -> int:
         try:
             return int(self.client.head_object(Bucket=self.bucket, Key=key)["ContentLength"])

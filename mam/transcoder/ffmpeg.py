@@ -36,7 +36,7 @@ class Profile:
     proxy_max_height: int = 576                     # SD (PROXY_MAX_HEIGHT) : 1024×576 pour une source 16:9
     proxy_video_codec: str = "libx264"
     proxy_crf: int = 28
-    proxy_preset: str = "veryfast"
+    proxy_preset: str = "ultrafast"
     proxy_audio_bitrate: str = "128k"
     max_output_bytes: int = 200 * 1024 * 1024       # vignettes seulement (MAX_DERIVATIVE_BYTES)
     proxy_max_bytes: int | None = None              # proxys : None = aucune taille fixe (plafond posé par le worker

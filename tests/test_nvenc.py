@@ -120,7 +120,7 @@ def test_nvenc_keeps_every_output_parameter_except_the_video_encoder():
     for flag, value in (("-profile:v", "high"), ("-pix_fmt", "yuv420p")):
         assert gpu[gpu.index(flag) + 1] == value == cpu[cpu.index(flag) + 1]
     assert gpu[gpu.index("-cq") + 1] == str(p.proxy_crf) and gpu[gpu.index("-b:v") + 1] == "0"   # même qualité visée
-    assert gpu[gpu.index("-preset") + 1] == "p3"                       # veryfast → p3
+    assert gpu[gpu.index("-preset") + 1] == "p1"                       # ultrafast → p1
 
 
 # --- 1. GPU NVIDIA accessible et NVENC fonctionnel ---------------------------------------------------------
@@ -147,7 +147,8 @@ def test_launcher_checks_nvenc_in_a_real_gpu_container_and_gives_the_gpu_to_jobs
     launcher = Launcher(backend, Settings())
     st = launcher.nvenc_status()
     assert st == {"available": True, "reason": "encodage d'essai NVENC réussi dans un conteneur de job"}
-    test_spec = backend.specs[-1]
+    test_spec, warm = backend.specs                                       # essai, puis préparation des filtres CUDA
+    assert "scale_cuda" in " ".join(warm["command"])
     assert test_spec["host_config"]["device_requests"][0]["capabilities"] == [["gpu", "video", "compute", "utility"]]
     assert test_spec["environment"]["NVIDIA_DRIVER_CAPABILITIES"] == "video,compute,utility"
     assert "h264_nvenc" in test_spec["command"] and test_spec["host_config"]["mounts"] == []
@@ -462,3 +463,10 @@ def test_transcoder_adds_gpu_places_only_when_nvenc_really_works():
     def broken():
         raise RuntimeError("lanceur muet")
     assert gpu_slots(cap, broken) == 0
+
+
+def test_ultrafast_on_cpu_keeps_the_high_profile_announced_to_the_player():
+    fast = video_encoder_args("libx264", 28, "ultrafast", False)
+    assert fast[fast.index("-x264-params") + 1] == "8x8dct=1" and fast[fast.index("-profile:v") + 1] == "high"
+    assert "-x264-params" not in video_encoder_args("libx264", 28, "veryfast", False)
+    assert "-x264-params" not in video_encoder_args("libx264", 28, "ultrafast", True)

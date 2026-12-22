@@ -22,6 +22,12 @@ NVDEC_8BIT = {"h264": {"yuv420p", "yuvj420p"}, "hevc": {"yuv420p", "yuvj420p"}, 
 NVDEC_HIGH = {"hevc": {"yuv420p10le", "yuv420p12le"}, "vp9": {"yuv420p10le", "yuv420p12le"}}
 LABELS = {"full": "NVENC (NVIDIA), décodage et filtres sur GPU", "decode": "NVENC (NVIDIA), décodage sur GPU"}
 # Images trop courtes pour amortir le démarrage du GPU (vignette : 0,15 s sur CPU, 6,8 s sur GPU mesurés).
+# Filtres CUDA : le pilote les compile au premier usage (8 s mesurées sur une GTX 1050 Ti), et ce résultat partait avec
+# chaque conteneur. Le lanceur les compile une fois, sur une image fabriquée, et en donne une copie à chaque job GPU.
+CACHE_DIR = ".cuda"
+WARM_ARGS = ["-init_hw_device", "cuda=cu", "-filter_hw_device", "cu", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=0.4",
+             "-vf", "format=nv12,hwupload,yadif_cuda,bwdif_cuda,scale_cuda=-2:192", "-frames:v", "5",
+             "-c:v", "h264_nvenc", "-f", "null", "-"]
 MIN_SECONDS = 2.0
 
 

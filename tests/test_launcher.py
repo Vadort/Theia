@@ -46,6 +46,9 @@ class FakeBackend:
     def stderr_tail(self, cid):
         return "Invalid data found when processing input"
 
+    def export(self, cid, path, limit):
+        return b"filtres"
+
     def kill(self, cid):
         self.killed.append(cid)
         if self.block is not None:
@@ -198,7 +201,7 @@ def test_gpu_test_container_is_never_reaped_during_the_check(setup):
         return real_wait(cid)
     backend.wait = wait_with_reap
     st = launcher.nvenc_status()
-    assert reaped == [0] and st["available"] is True
+    assert reaped == [0, 0] and st["available"] is True                  # essai NVENC, puis préparation des filtres CUDA
     assert backend.containers == {} and launcher.active == {}             # supprimé à la fin, plus suivi
 
 
@@ -501,3 +504,36 @@ def test_a_request_that_never_comes_back_loses_its_turn(monkeypatch):
     assert gone not in launcher.waiting
     monkeypatch.setattr(launcher_main, "WAITER_TTL", 10.0)
     assert _ask(launcher, other) == "ok"
+
+
+# --- Filtres CUDA compilés une fois, copiés dans chaque job GPU -------------------------------------------------------
+
+def test_cuda_filters_compiled_once_and_given_to_each_gpu_job(monkeypatch):
+    backend, launcher = _gpu_launcher(monkeypatch)
+    launcher._gpu.clear()
+    assert launcher.gpu_status("nvenc")["available"]
+    warm = backend.specs[-1]
+    assert "yadif_cuda" in " ".join(warm["command"]) and warm["host_config"]["mounts"] == [] and launcher.cuda_seed == b"filtres"
+    assert warm["host_config"]["cap_drop"] == ["ALL"] and warm["host_config"]["network_mode"] == "none"
+    n = len(backend.specs)
+    launcher.gpu_status("nvenc", refresh=True)
+    assert len(backend.specs) == n + 1                                      # nouvel essai NVENC, pas de recompilation
+    j = _nvenc_job()
+    launcher.start(j)
+    spec = backend.specs[-1]
+    assert spec["seed"] == (f"/work/{j.job_id}", b"filtres")
+    assert spec["environment"]["CUDA_CACHE_PATH"] == f"/work/{j.job_id}/.cuda" and spec["host_config"]["read_only"] is True
+    launcher.start(JobIn(**job()))
+    assert "seed" not in backend.specs[-1]                                  # job CPU : rien
+
+
+def test_cuda_warm_failure_changes_nothing_and_stops_retrying(monkeypatch):
+    backend, launcher = _gpu_launcher(monkeypatch)
+    launcher._gpu.clear()
+    monkeypatch.setattr(backend, "export", lambda *a: (_ for _ in ()).throw(RuntimeError("Docker")))
+    for _ in range(5):
+        assert launcher.gpu_status("nvenc", refresh=True)["available"]
+    assert sum("yadif_cuda" in " ".join(s["command"]) for s in backend.specs) == launcher_main.WARM_TRIES
+    launcher.start(_nvenc_job())
+    assert "seed" not in backend.specs[-1] and launcher.cuda_seed is None
+    assert not [c for c in backend.containers.values() if c["state"] == "exited"]      # conteneurs d'essai retirés

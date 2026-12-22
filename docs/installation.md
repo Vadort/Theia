@@ -384,7 +384,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | calculé (`--ffmpeg-cpus`) / 768m | ressources par conteneur de job |
 | `FFMPEG_NVENC` | auto | NVENC si un GPU NVIDIA est réellement utilisable, sinon libx264 |
 | `FFMPEG_OPENCL` | auto | contrôle PAD : analyse EBU R 103 sur GPU NVIDIA (OpenCL) si réellement utilisable, sinon CPU |
-| `PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET` | 576 (SD), 28, veryfast | proxys (toujours H.264 / MP4) en **définition standard** : 576 lignes au plus, largeur selon les proportions en pixels carrés (1024×576 pour du 16:9), jamais agrandis ; le proxy en direct suit la même hauteur. Installations antérieures : `.env` garde sa valeur (720) jusqu'à modification |
+| `PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET` | 576 (SD), 28, ultrafast | proxys (toujours H.264 / MP4) en **définition standard** : 576 lignes au plus, largeur selon les proportions en pixels carrés (1024×576 pour du 16:9), jamais agrandis ; le proxy en direct suit la même hauteur. Installations antérieures : `.env` garde sa valeur (720) jusqu’à modification (de même `PROXY_PRESET=veryfast`) |
 | `PIVOT_MAX_BYTES`, `PIVOT_MIN_FREE_BYTES` | 20 Gio, 5 Gio | format pivot |
 | `SEND_CONCURRENCY`, `PAD_QC_FPS` | 2, 1 | envois Send to ; `PAD_QC_FPS` : valeur par défaut de Paramètres → Contrôle PAD |
 | `STORAGE_STABLE_SECONDS` | 60 | délai de stabilité avant d'indexer un fichier (copie terminée) |

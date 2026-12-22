@@ -56,6 +56,7 @@ from pydantic import BaseModel, Field
 from mam.ffmpeg_slots import ABSOLUTE_MAX, effective_limit, parse_memory
 from mam.logs import configure_logging
 from mam.transcoder.ffmpeg import Watchdog
+from mam.transcoder.gpu import CACHE_DIR, WARM_ARGS
 
 log = logging.getLogger("mam.launcher")
 LABEL = "mam.ffmpeg-job"
@@ -188,6 +189,12 @@ class DockerBackend:
                                               user=spec["user"], labels=spec["labels"], host_config=host, name=name,
                                               network_disabled=spec["host_config"].get("network_mode", "none") == "none",
                                               environment=spec.get("environment"))
+        if spec.get("seed"):                         # (dossier du job, archive) : filtres CUDA déjà compilés
+            try:
+                self.api.put_archive(container["Id"], *spec["seed"])
+            except Exception:
+                log.warning("filtres CUDA compilés non déposés dans le dossier du job : il les recompilera", exc_info=True,
+                            extra={"event": "cuda_seed_failed"})
         try:
             self.api.start(container["Id"])
         except Exception:
@@ -231,6 +238,16 @@ class DockerBackend:
 
     def stdout_tail(self, container_id: str) -> str:
         return self.api.logs(container_id, stdout=True, stderr=False, tail=200).decode(errors="replace")
+
+    def export(self, container_id: str, path: str, limit: int) -> bytes | None:
+        """Archive d'un dossier d'un conteneur terminé ; None si elle dépasse `limit` octets."""
+        stream, _ = self.api.get_archive(container_id, path)
+        data = bytearray()
+        for chunk in stream:
+            data += chunk
+            if len(data) > limit:
+                return None
+        return bytes(data)
 
     def kill(self, container_id: str) -> None:
         self.api.kill(container_id)
@@ -301,6 +318,8 @@ def gpu_limit(settings: "Settings", cpu_limit: int, host_memory: int) -> int:
     return limit
 
 
+WARM_TRIES = 3
+SEED_MAX_BYTES = 32 * 1024 ** 2
 WAITER_TTL = 10.0           # demande qui ne revient plus (worker arrêté, job annulé) : son tour est perdu après ce délai
 
 
@@ -314,6 +333,8 @@ class Launcher:
         self.gpu_jobs: set[str] = set()     # jobs lancés sur les places GPU
         self.waiting: dict[str, tuple] = {} # demande en attente → (places GPU ?, rang, dernière visite)
         self.tick = 1.0                     # période de la surveillance (inactivité, plafond)
+        self.cuda_seed: bytes | None = None # filtres CUDA compilés par ce lanceur (archive), copiés dans chaque job GPU
+        self._warm_tries = 0
         self._gpu: dict[str, dict] = {}     # derniers statuts NVENC / OpenCL vérifiés (cache)
         ncpu, mem = backend.info()
         self.host_cpus, self.host_memory = ncpu, mem
@@ -375,6 +396,10 @@ class Launcher:
         spec = self._spec(job, command)
         if job.gpu:
             self._with_gpu(spec)
+            home = f"{self.s.work_root}/{job.job_id}"
+            spec["environment"]["CUDA_CACHE_PATH"] = f"{home}/{CACHE_DIR}"
+            if self.cuda_seed:
+                spec["seed"] = (home, self.cuda_seed)
         return spec
 
     @staticmethod
@@ -531,7 +556,51 @@ class Launcher:
                             extra={"event": "gpu_test_container_not_removed", "api": api})
         self._gpu[api] = {**result, "checked_at": now}
         log.info(f"disponibilité de {name} (conteneurs de jobs)", extra={"event": f"{api}_check", **result})
+        if api == "nvenc" and result["available"]:
+            self._warm_cuda()
         return result
+
+    def _warm_cuda(self) -> None:
+        """Compile une fois les filtres CUDA (mam.transcoder.gpu.WARM_ARGS) dans un conteneur sans aucun fichier
+        d'utilisateur, et garde le résultat : jamais celui d'un job. En échec, les jobs les recompilent, comme avant."""
+        with self.lock:
+            if self.cuda_seed or self._warm_tries >= WARM_TRIES:
+                return
+            self._warm_tries += 1
+            job = JobIn(job_id=uuid.uuid4(), args=WARM_ARGS, timeout_s=120)
+            spec = self._with_gpu(self._spec(job, ["-nostdin", "-hide_banner", "-v", "error", "-y", *WARM_ARGS]))
+            # Aucun montage ; dossier relu après la fin, donc écrit dans le conteneur et non dans un tmpfs.
+            spec["host_config"].update(mounts=[], tmpfs={}, read_only=False)
+            spec["environment"]["CUDA_CACHE_PATH"] = f"/tmp/{CACHE_DIR}"
+            try:
+                cid = self.backend.run(f"mam-ffmpeg-cuda-warm-{uuid.uuid4().hex[:6]}", spec)
+                self.active[str(job.job_id)] = cid
+            except Exception:
+                log.warning("filtres CUDA non préparés : chaque job GPU les compilera", exc_info=True,
+                            extra={"event": "cuda_warm_failed"})
+                return
+        try:
+            code = self.backend.wait(cid)
+            seed = self.backend.export(cid, f"/tmp/{CACHE_DIR}", SEED_MAX_BYTES) if code == 0 else None
+            if seed:
+                self.cuda_seed = seed
+                log.info("filtres CUDA compilés une fois pour tous les jobs GPU (%d octets)", len(seed),
+                         extra={"event": "cuda_warm_ready", "size_bytes": len(seed)})
+            else:
+                log.warning("filtres CUDA non préparés : chaque job GPU les compilera",
+                            extra={"event": "cuda_warm_failed", "exit_code": code,
+                                   "error": self.backend.stderr_tail(cid)[-400:] if code else "archive trop grande"})
+        except Exception:
+            log.warning("filtres CUDA non préparés : chaque job GPU les compilera", exc_info=True,
+                        extra={"event": "cuda_warm_failed"})
+        finally:
+            with self.lock:
+                self.active.pop(str(job.job_id), None)
+            try:
+                self.backend.remove(cid)
+            except Exception:
+                log.warning("conteneur de préparation CUDA non supprimé : le nettoyage périodique s'en chargera",
+                            exc_info=True, extra={"event": "gpu_test_container_not_removed", "api": "cuda-warm"})
 
     def _refuse(self, job: JobIn, detail: str) -> None:
         """429, avec le tour : le premier de la file revient plus souvent, pour reprendre aussitôt une place libérée."""

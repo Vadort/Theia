@@ -765,8 +765,10 @@ class MediaWatchdog:
 class MediaRunner:
     def __init__(self, session_factory, storage, mount_root: str, ffmpeg=None, workspace=None, probe=None,
                  slots=None, nvenc=None, threads: int = 2, timeout: int = 86400, idle_timeout: int | None = 300,
-                 require_mount: bool = True, clock=time.monotonic, script_runner=None, whisper_gpu=None, opencl=None):
+                 require_mount: bool = True, clock=time.monotonic, script_runner=None, whisper_gpu=None, opencl=None,
+                 source_cache=None):
         from mam.transcoder.ffmpeg import run_ffmpeg
+        self.source_cache = source_cache                     # sources gardées d'une brique à l'autre ; None : toujours relues
         self.session = session_factory
         self.storage = storage
         self.mount_root = mount_root
@@ -811,6 +813,8 @@ class MediaRunner:
                               extra={"event": "workflow_media_loop_failed"})
                 worked = False
             if not worked:
+                if self.source_cache is not None and kinds:          # un seul fil s'en charge (voie rapide)
+                    self.source_cache.purge()
                 stop.wait(idle)
 
     def recover_stale(self) -> int:
@@ -1170,10 +1174,16 @@ class MediaRunner:
         log.info("travail média de workflow terminé", extra={"event": "workflow_media_done", **ctx})
         return "done"
 
-    def _fetch(self, job_id, key: str, dst: str, lo: float = 0, hi: float = 5) -> None:
+    def _fetch(self, job_id, key: str, dst: str, lo: float = 0, hi: float = 5, shared: bool = True) -> None:
+        """`shared` : copie en lecture seule, gardée pour les briques suivantes (mam.workflows.source_cache)."""
         self._step(job_id, "lecture de la source", lo)
-        with open(dst, "wb") as f:
-            self._get(job_id, key, f)
+        version = getattr(self.storage, "version", None)
+        if shared and self.source_cache is not None and version is not None:
+            tag, size = version(key)
+            self.source_cache.fetch(key, tag, size, dst, lambda f: self._get(job_id, key, f), lambda: self._step(job_id))
+        else:
+            with open(dst, "wb") as f:
+                self._get(job_id, key, f)
         self._step(job_id, progress=hi)
 
     def _probe(self, path: str) -> dict:
@@ -1868,7 +1878,7 @@ class MediaRunner:
                     raise RuntimeError(str(exc)) from None
             else:
                 self._step(job_id, "lecture de l'archive (stockage)", 0)
-                self._fetch(job_id, p["source_key"], local, 0, 90)
+                self._fetch(job_id, p["source_key"], local, 0, 90, shared=False)
             size = os.path.getsize(local)
             if total and size != total:
                 raise JobFailed(f"archive incomplète ({size} octets sur {total})")
@@ -2055,7 +2065,7 @@ class MediaRunner:
             context = dict(p.get("context") or {})
             if p.get("source_key"):
                 path = os.path.join(work, f"input.{p.get('source_ext') or 'bin'}")
-                self._fetch(job_id, p["source_key"], path, 0, 20)
+                self._fetch(job_id, p["source_key"], path, 0, 20, shared=False)
                 context["file"] = path
             for name, content in (("wrapper.py", SCRIPT_WRAPPER), ("script.py", p["code"]),
                                   ("context.json", json.dumps(context, default=str))):

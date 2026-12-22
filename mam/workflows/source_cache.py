@@ -1,0 +1,128 @@
+"""Sources des travaux média gardées sur le nœud, d'une brique à l'autre.
+
+Chaque brique recopiait la même source depuis le stockage objet (plusieurs minutes par heure de vidéo broadcast). La
+première copie est gardée dans le volume de travail, puis donnée aux briques suivantes par un lien physique dans le
+dossier de leur job : ni transfert, ni place en plus. Le conteneur du job ne voit que ce lien, jamais les autres sources.
+
+- Clé : fichier et version (ETag) ; un fichier remplacé dans le stockage est donc relu.
+- Lecture seule (0444). Les briques qui peuvent modifier leur copie (Script) ne passent pas par ici.
+- Bornée : taille totale, espace libre gardé, fichiers inutilisés supprimés ; tout est effacé au démarrage.
+"""
+import hashlib
+import logging
+import os
+import shutil
+import threading
+import time
+import uuid
+from collections.abc import Callable
+
+log = logging.getLogger("mam.workflows.source_cache")
+
+DIRNAME = ".sources"
+IDLE_SECONDS = 900
+MIN_BYTES = 1024 ** 2                    # plus petit : le transfert ne coûte rien
+MIN_FREE_BYTES = 10 * 1024 ** 3
+
+
+class SourceCache:
+    def __init__(self, work_root: str, max_bytes: int, idle_seconds: float = IDLE_SECONDS, min_bytes: int = MIN_BYTES,
+                 min_free_bytes: int = MIN_FREE_BYTES, free_bytes: Callable[[str], int] | None = None):
+        self.root = os.path.join(work_root, DIRNAME)
+        self.max_bytes, self.idle_seconds, self.min_bytes, self.min_free = max_bytes, idle_seconds, min_bytes, min_free_bytes
+        self.free_bytes = free_bytes or (lambda path: shutil.disk_usage(path).free)
+        self._lock = threading.Lock()
+        self._keys: dict[str, list] = {}         # fichier → [verrou, demandeurs] : un seul transfert à la fois par source
+        shutil.rmtree(self.root, ignore_errors=True)
+        os.makedirs(self.root, mode=0o700, exist_ok=True)
+
+    def fetch(self, key: str, version: str, size: int, dst: str, download: Callable, beat: Callable = lambda: None) -> bool:
+        """Écrit la source dans `dst` ; `download(fichier ouvert)` seulement si elle n'est pas déjà là. Renvoie True si le
+        transfert a été évité."""
+        path = os.path.join(self.root, hashlib.sha256(f"{key}\n{version}".encode()).hexdigest())
+        with self._lock:
+            entry = self._keys.setdefault(path, [threading.Lock(), 0])
+            entry[1] += 1
+        try:
+            while not entry[0].acquire(timeout=5):
+                beat()                                   # une autre brique la copie : ce travail n'est pas figé
+            try:
+                if self._give(path, dst):
+                    return True
+                if size < self.min_bytes or not self._make_room(size):
+                    with open(dst, "wb") as f:
+                        download(f)
+                    return False
+                part = f"{path}.{uuid.uuid4().hex}.part"
+                try:
+                    with open(part, "wb") as f:
+                        download(f)
+                    if os.path.getsize(part) == size:
+                        os.chmod(part, 0o444)
+                        os.replace(part, path)
+                        if self._give(path, dst):
+                            return False
+                    else:                                # remplacée pendant le transfert : servie, pas gardée
+                        os.replace(part, dst)
+                        return False
+                finally:
+                    if os.path.exists(part):
+                        os.remove(part)
+                with open(dst, "wb") as f:               # lien impossible et source retirée entre-temps
+                    download(f)
+                return False
+            finally:
+                entry[0].release()
+        finally:
+            with self._lock:
+                entry[1] -= 1
+                if not entry[1]:
+                    self._keys.pop(path, None)
+
+    @staticmethod
+    def _give(path: str, dst: str) -> bool:
+        try:
+            os.utime(path)
+            os.link(path, dst)
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError:                                  # volume sans liens physiques : copie locale
+            shutil.copyfile(path, dst)
+            return True
+
+    def _files(self) -> list[tuple[float, int, str]]:
+        out = []
+        for name in os.listdir(self.root):
+            if name.endswith(".part"):
+                continue
+            path = os.path.join(self.root, name)
+            try:
+                st = os.stat(path)
+            except FileNotFoundError:
+                continue
+            out.append((st.st_mtime, st.st_size, path))
+        return sorted(out)
+
+    def purge(self, need: int = 0) -> int:
+        """Supprime les sources inutilisées, puis les plus anciennes tant que `need` octets ne tiennent pas. Un job qui
+        lit encore un fichier supprimé garde son lien : rien n'est interrompu. Renvoie la taille restante."""
+        now = time.time()
+        with self._lock:
+            files = self._files()
+            total = sum(size for _, size, _ in files)
+            for used, size, path in files:
+                if now - used < self.idle_seconds and total + need <= self.max_bytes:
+                    break
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+                total -= size
+            return total
+
+    def _make_room(self, size: int) -> bool:
+        if size > self.max_bytes:
+            return False
+        self.purge(size)
+        return self.free_bytes(self.root) - size >= self.min_free

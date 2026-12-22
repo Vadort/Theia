@@ -612,6 +612,7 @@ Theia.
 | `WORKFLOW_MAX_ATTEMPTS` | 3 | essais d'une étape en erreur passagère |
 | `WORKFLOW_SEARCH_SECONDS` | 30 | intervalle d'évaluation des recherches enregistrées (déclencheur « Recherche enregistrée », 5 s au moins) |
 | `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média en parallèle par réplica du **transcoder**, exécution la plus ancienne d'abord ; un fil de plus est réservé aux travaux sans FFmpeg (copie, empreinte, sidecar, suppression) |
+| `WORKFLOW_SOURCE_CACHE_GB` | 50 | sources gardées sur le nœud media entre deux briques (Gio, dans le volume de travail) : un gros fichier n'est copié qu'une fois depuis le stockage objet, puis partagé en lecture seule. Relu si le fichier change ; supprimé après 15 min sans usage ; jamais moins de 10 Gio libres. 0 : relu à chaque brique. La brique Script reçoit toujours sa propre copie |
 | `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs) |
 | `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 384M | Swarm : réplicas et limites du service |
 | `MAM_PUBLIC_URL` | `https://MAM_HOST` (prod) | adresse publique (adresses de rappel `{hook.<nom>}`) |

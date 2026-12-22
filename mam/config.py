@@ -110,7 +110,7 @@ class Settings:
     proxy_max_height: int = field(default_factory=lambda: int(_env("PROXY_MAX_HEIGHT", "576")))
     proxy_video_codec: str = field(default_factory=lambda: _env("PROXY_VIDEO_CODEC", "libx264"))
     proxy_crf: int = field(default_factory=lambda: int(_env("PROXY_CRF", "28")))
-    proxy_preset: str = field(default_factory=lambda: _env("PROXY_PRESET", "veryfast"))
+    proxy_preset: str = field(default_factory=lambda: _env("PROXY_PRESET", "ultrafast"))
     proxy_audio_bitrate: str = field(default_factory=lambda: _env("PROXY_AUDIO_BITRATE", "128k"))
     # Rattrapage depuis PostgreSQL (tâches perdues dans Redis)
     reconcile_interval_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_INTERVAL_SECONDS", "300")))
@@ -125,6 +125,8 @@ class Settings:
     workflow_search_seconds: float = field(default_factory=lambda: max(5.0, float(_env("WORKFLOW_SEARCH_SECONDS", "30"))))
     # Travaux média des workflows (transcodage, QC, copies, dépôt), exécutés par le service transcoder : fils dédiés
     # par réplica (chaque job FFmpeg prend une place de la limite globale) ; fichiers de travail gardés N jours.
+    # Sources des travaux média gardées sur le nœud entre deux briques (Gio) ; 0 : relues à chaque brique.
+    workflow_source_cache_gb: int = field(default_factory=lambda: max(0, int(_env("WORKFLOW_SOURCE_CACHE_GB", "50"))))
     workflow_media_concurrency: int = field(default_factory=lambda: max(0, int(_env("WORKFLOW_MEDIA_CONCURRENCY", "2"))))
     # Fichiers produits par les workflows : même rétention que les jobs (JOBS_RETENTION_DAYS), sauf WORKFLOW_FILES_DAYS.
     workflow_files_days: int = field(default_factory=lambda: max(0, int(_env("WORKFLOW_FILES_DAYS").strip()

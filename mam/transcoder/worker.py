@@ -1004,13 +1004,18 @@ def _start_workflow_media(s, transcoder, slots) -> None:
         opencl = NvencDetector(transcoder.ffmpeg.opencl_status, ttl=s.ffmpeg_opencl_check_seconds, mode=s.ffmpeg_opencl,
                                name="OpenCL", off_reason="filtres GPU OpenCL désactivés (FFMPEG_OPENCL=off) : CPU")
     stop = threading.Event()
+    cache = None
+    if s.workflow_source_cache_gb and s.workflow_media_concurrency > 0:
+        from mam.workflows.source_cache import SourceCache
+        cache = SourceCache(s.ffmpeg_work_root if s.ffmpeg_runner == "docker" else tempfile.gettempdir(),
+                            s.workflow_source_cache_gb * 1024 ** 3)
 
     def make_runner() -> MediaRunner:
         return MediaRunner(get_session, get_storage(), s.storage_mount_root, ffmpeg=transcoder.ffmpeg,
                            workspace=transcoder.workspace, slots=slots, nvenc=transcoder.nvenc, threads=s.ffmpeg_threads,
                            timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds,
                            script_runner=script_runner, whisper_gpu=whisper_gpu,
-                           opencl=opencl)
+                           opencl=opencl, source_cache=cache)
 
     def start(name: str, kinds: tuple[str, ...] | None = None) -> None:
         runner = make_runner()

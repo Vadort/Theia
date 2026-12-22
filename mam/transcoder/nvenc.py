@@ -49,7 +49,10 @@ def video_encoder_args(codec: str, crf: int, preset: str, nvenc: bool) -> list[s
     """Arguments de l'encodeur vidéo H.264 du proxy : libx264 (mode actuel) ou h264_nvenc, mêmes profil et format
     de pixels ; qualité constante équivalente (CRF → CQ, débit libre)."""
     if not nvenc:
-        return ["-c:v", codec, "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", preset]
+        # « ultrafast » coupe la transformée 8×8 : x264 écrirait un profil Baseline, alors que le lecteur du direct
+        # annonce du High (mam.live.CODECS). Remise en place : même vitesse mesurée.
+        high = ["-x264-params", "8x8dct=1"] if preset == "ultrafast" else []
+        return ["-c:v", codec, "-profile:v", "high", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", preset, *high]
     return ["-c:v", "h264_nvenc", "-profile:v", "high", "-pix_fmt", "yuv420p", "-rc", "vbr", "-cq", str(crf),
             "-b:v", "0", "-preset", PRESETS.get(preset, "p4"), "-tune", "hq"]
 
