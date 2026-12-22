@@ -537,3 +537,16 @@ def test_cuda_warm_failure_changes_nothing_and_stops_retrying(monkeypatch):
     launcher.start(_nvenc_job())
     assert "seed" not in backend.specs[-1] and launcher.cuda_seed is None
     assert not [c for c in backend.containers.values() if c["state"] == "exited"]      # conteneurs d'essai retirés
+
+
+def test_job_started_while_docker_lists_its_containers_is_not_reaped(setup):
+    """Conteneur démarré entre le relevé des jobs suivis et la liste de Docker : il était supprimé en plein travail."""
+    _, backend, launcher = setup
+    real = backend.jobs
+
+    def jobs():
+        backend.containers["neuf"] = {"job": "j", "state": "running", "created": time.time()}
+        launcher.active["j"] = "neuf"
+        return real()
+    backend.jobs = jobs
+    assert launcher.reap() == 0 and "neuf" in backend.containers

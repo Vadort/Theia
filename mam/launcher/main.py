@@ -720,9 +720,12 @@ class Launcher:
         suit plus et ceux qui dépassent la durée maximale."""
         with self.lock:
             tracked = set(self.active.values())
+        jobs = self.backend.jobs()
+        with self.lock:                      # relu après la liste : un job démarré entre-temps passait pour orphelin et était coupé
+            tracked |= set(self.active.values())
         removed = 0
         now = time.time()
-        for c in self.backend.jobs():
+        for c in jobs:
             # Au démarrage, tous les conteneurs du processus précédent ; jamais un conteneur suivi par celui-ci (essai
             # GPU lancé pendant ce premier nettoyage).
             orphan = c["id"] not in tracked or now - c["created"] > self.s.max_timeout + 60
