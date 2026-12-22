@@ -6,10 +6,14 @@ politique de la file : nouvelles tentatives, puis liste des échecs ; la reconst
 l'index (étape 19) répare tout écart.
 """
 import logging
+import signal
+import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable
 
+from elasticsearch import ApiError, TransportError
 from sqlalchemy.orm import Session
 
 from mam import metrics, tracing
@@ -52,6 +56,25 @@ class SearchSync:
             log.debug("synchronisé", extra={"result": result})
 
 
+def ensure_when_ready(index: SearchIndex, timeout: float = 600, pause: float = 5,
+                      sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> None:
+    """Prépare l'index en attendant Elasticsearch s'il redémarre (mise à jour) : s'arrêter en boucle pendant ce temps
+    faisait revenir le service à l'ancienne version (Swarm). Au-delà de `timeout` secondes, ou pour une autre erreur
+    (structure d'index refusée, identifiants), l'erreur est levée et le conteneur redémarre."""
+    deadline, told = clock() + timeout, False
+    while True:
+        try:
+            return index.ensure()
+        except (TransportError, ApiError) as exc:
+            if isinstance(exc, ApiError) and exc.status_code not in (429, 502, 503, 504) or clock() >= deadline:
+                raise
+            if not told:
+                log.warning("Elasticsearch ne répond pas encore ; nouvel essai toutes les %g s", pause,
+                            extra={"event": "search_sync_waiting", "action": "rien à faire s'il redémarre", "error": str(exc)[:300]})
+                told = True
+            sleep(pause)
+
+
 def main() -> None:
     configure_logging("search-sync")
     metrics.start_metrics_server("search-sync")
@@ -60,7 +83,8 @@ def main() -> None:
     s = get_settings()
     queue = get_queue()
     index = get_search_index()
-    index.ensure()  # échoue au démarrage si Elasticsearch est injoignable : le conteneur redémarre
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))      # arrêt demandé pendant l'attente (remplacé par run_workers)
+    ensure_when_ready(index)
     stop = threading.Event()
     run_relay(get_session, queue, s.sync_batch_size, s.sync_poll_interval_seconds, stop)
     run_workers(queue, SEARCH_QUEUE, SearchSync(get_session, index, queue).handle, stop=stop)

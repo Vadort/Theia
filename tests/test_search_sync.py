@@ -265,3 +265,32 @@ def test_real_elasticsearch_french_analysis():
         assert [h["_source"]["title"] for h in hits] == ["Interview de l'été"]
     finally:
         client.options(ignore_status=404).indices.delete(index=index.index_name)
+
+
+def test_start_waits_for_elasticsearch_then_gives_up():
+    """Elasticsearch en cours de redémarrage : attendre, au lieu de s'arrêter en boucle (retour en arrière par Swarm)."""
+    from types import SimpleNamespace
+
+    from elasticsearch import ApiError, ConnectionError as EsConnectionError
+
+    from mam.search.worker import ensure_when_ready
+    now = [0.0]
+    wait = dict(timeout=60, pause=5, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+
+    def failing(*errors):
+        left = list(errors)
+
+        def ensure():
+            if left:
+                raise left.pop(0)
+        return SimpleNamespace(ensure=ensure, left=left)
+    api_error = lambda code: ApiError("x", SimpleNamespace(status=code), {})  # noqa: E731
+    index = failing(EsConnectionError("absent"), api_error(503))
+    ensure_when_ready(index, **wait)
+    assert not index.left and now[0] == 10
+    with pytest.raises(ApiError):                                         # erreur durable : pas d'attente
+        ensure_when_ready(failing(api_error(400)), **wait)
+    assert now[0] == 10
+    with pytest.raises(EsConnectionError):                                # toujours absent : abandon
+        ensure_when_ready(failing(*[EsConnectionError("absent")] * 50), **wait)
+    assert now[0] == 70
