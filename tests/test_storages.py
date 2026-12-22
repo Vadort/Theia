@@ -488,6 +488,11 @@ def test_update_password_and_revision(api):
         assert s.get(Storage, uuid.UUID(sid)).revision == 1               # pas de remontage
     client.patch(f"/storages/{sid}", headers=h, json={"password": "nouveau-mdp"})
     assert fake.creds[sid][1] == "nouveau-mdp"
+    other = {**smb(folders["nas"]), "host": "192.0.2.99", "storage_id": sid}
+    other.pop("password")
+    for r in (client.patch(f"/storages/{sid}", headers=h, json={"host": "192.0.2.99"}),      # jamais envoyé ailleurs
+              client.post("/storages/test", headers=h, json={k: other[k] for k in ("protocol", "host", "share", "options", "storage_id")})):
+        assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "password", r.text
     client.patch(f"/storages/{sid}", headers=h, json={"options": {"version": "3.0"}})   # passage en invité
     with Session() as s:
         st = s.get(Storage, uuid.UUID(sid))

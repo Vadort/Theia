@@ -12,7 +12,7 @@ et des traitements FFmpeg isolés.
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
 ![Valkey 9](https://img.shields.io/badge/Valkey-9-6983FF?logo=valkey&logoColor=white)
-![Elasticsearch 8.15](https://img.shields.io/badge/Elasticsearch-8.15-005571?logo=elasticsearch&logoColor=white)
+![Elasticsearch 8.19](https://img.shields.io/badge/Elasticsearch-8.19-005571?logo=elasticsearch&logoColor=white)
 ![Traefik 3](https://img.shields.io/badge/Traefik-3-24A1C1?logo=traefikproxy&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose%20%7C%20Swarm-2496ED?logo=docker&logoColor=white)
 
@@ -141,7 +141,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | Couche | Technologies |
 |---|---|
 | Application | Python 3.12 (image `python:3.12-slim`, Debian), FastAPI, SQLAlchemy 2, Alembic, interface web sans framework (modules JavaScript natifs) |
-| Données | PostgreSQL 18, Valkey 9 (compatible Redis, licence BSD), stockage S3 (MinIO), Elasticsearch 8.15 |
+| Données | PostgreSQL 18, Valkey 9 (compatible Redis, licence BSD), stockage S3 (MinIO), Elasticsearch 8.19 |
 | Médias | FFmpeg, ffprobe, GStreamer (MXL), NVENC facultatif |
 | Déploiement | Docker Compose (serveur unique), Docker Swarm (cluster), Traefik 3.8 (HTTPS en production) |
 | Observabilité | Grafana 12, Loki 3.5, Alloy 1.10, Prometheus 3.7, Alertmanager 0.29, Jaeger 2 |

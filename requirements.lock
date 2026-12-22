@@ -5,6 +5,7 @@
 #   résolues par pip et testées localement ; à revalider au premier déploiement de l'image.
 # 2026-11-30 : ajout de ldap3 (+ pyasn1) et cryptography (+ cffi, pycparser) : synchronisation AD/LDAP,
 #   chiffrement du mot de passe du compte de service ; versions résolues par pip, testées localement.
+# 2026-12-22 : cryptography 50 et paramiko 5 (failles connues corrigées ; RSA-SHA1 retiré de SFTP).
 # 2026-12-20 : ajout de regex (Apache-2.0) : brique « Transformer un texte », expressions avec délai maximal.
 # 2026-12-22 : ajout de paramiko (LGPL-2.1, + bcrypt, invoke, pynacl) : brique « Livrer » en SFTP.
 alembic==1.20.1
@@ -19,7 +20,7 @@ certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.3
 click==8.5.1
-cryptography==46.0.7
+cryptography==50.0.2
 docker==7.1.0
 elastic-transport==8.19.1
 elasticsearch==8.19.3
@@ -47,7 +48,7 @@ opentelemetry-sdk==1.45.2
 opentelemetry-semantic-conventions==0.66b2
 opentelemetry-util-http==0.66b2
 packaging==26.4
-paramiko==4.0.0
+paramiko==5.1.0
 prometheus_client==0.26.0
 protobuf==7.36.2
 psycopg==3.3.9

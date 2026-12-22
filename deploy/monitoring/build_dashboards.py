@@ -943,10 +943,11 @@ def dependencies() -> dict:
              desc="Temps écoulé depuis un créneau non honoré ; 0 : à jour. Alerte au-delà de 2 h.",
              thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 7200}]), 12, 5)
     b.row("MinIO (stockage objet)")
-    b.add(ts("Espace des médias / limite", [
-        target(f'max(mam_object_storage_used_bytes{{{NS}}}) / max(mam_object_storage_limit_bytes{{{NS}}} > 0)', "utilisé")], "percentunit",
-             desc="Espace occupé par les médias rapporté à la limite MINIO_MAX_SIZE ; à 100 %, les dépôts sont refusés. Alerte à 80 %. Vide sans limite.",
-             thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 0.8}, {"color": "red", "value": 0.95}]), 24, 5)
+    b.add(ts("Espace des médias et limite", [
+        target(f'max(mam_object_storage_used_bytes{{{NS}}})', "occupé", "A"),
+        target(f'max(mam_object_storage_limit_bytes{{{NS}}}) > 0', "limite", "B")], "bytes",
+             desc="Espace occupé par les médias, et limite MINIO_MAX_SIZE si elle est réglée (sans limite : une seule courbe). "
+                  "Limite atteinte : les dépôts sont refusés. Alerte à 80 %."), 24, 5)
     b.add(ts("Espace utilisé", [target(f'max(minio_cluster_usage_total_bytes{{{NS}}})', "utilisé", "A"),
                                 target(f'max(minio_cluster_capacity_usable_free_bytes{{{NS}}})', "libre", "B")], "bytes"), 8, 6)
     b.add(ts("Objets stockés", [target(f'max(minio_cluster_usage_object_total{{{NS}}})', "objets")], "short"), 8, 6)

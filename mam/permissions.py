@@ -207,6 +207,23 @@ def explain_access(db: Session, user) -> list[dict]:
     return out
 
 
+def folders_beyond(db: Session, holder, *, user=None, group_id: uuid.UUID | None = None) -> list[uuid.UUID]:
+    """Dossiers où ce compte (`user`) ou ce groupe (`group_id`) a des droits que `holder` n'a pas : garde-fou contre
+    l'élévation de privilège (mot de passe d'autrui, ajout dans un groupe)."""
+    mine = folder_rights_map(db, Principal(holder))
+    if user is not None:
+        theirs = folder_rights_map(db, Principal(user))
+    else:
+        grants = dict(db.execute(select(GroupFolderGrant.folder_id, GroupFolderGrant.role)
+                                 .where(GroupFolderGrant.group_id == group_id)).all())
+        theirs = {}
+        for fid, path in db.execute(select(Folder.id, Folder.path)) if grants else ():
+            role = _role_for([uuid.UUID(p) for p in path.strip("/").split("/")], grants)
+            if role:
+                theirs[fid] = ROLE_RIGHTS[role]
+    return [fid for fid, rights in theirs.items() if rights - mine.get(fid, frozenset())]
+
+
 def readable_folder_ids(db: Session, principal: Principal) -> set[uuid.UUID]:
     return {fid for fid, rights in folder_rights_map(db, principal).items() if Right.READ in rights}
 

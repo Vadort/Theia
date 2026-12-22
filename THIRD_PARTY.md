@@ -38,7 +38,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | cffi | 2.1.1 | MIT-0 |
 | charset-normalizer | 3.5.3 | MIT |
 | click | 8.5.1 | BSD-3-Clause |
-| cryptography | 46.0.7 | Apache-2.0 OR BSD-3-Clause |
+| cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause |
 | docker | 7.1.0 | Apache-2.0 |
 | elastic-transport | 8.19.1 | Apache-2.0 |
 | elasticsearch | 8.19.3 | Apache-2.0 |
@@ -66,7 +66,7 @@ Versions épinglées dans `requirements.lock`. Toutes sont compatibles avec Apac
 | opentelemetry-semantic-conventions | 0.66b2 | Apache-2.0 |
 | opentelemetry-util-http | 0.66b2 | Apache-2.0 |
 | packaging | 26.4 | Apache-2.0 OR BSD-2-Clause |
-| paramiko | 4.0.0 | LGPL-2.1 |
+| paramiko | 5.1.0 | LGPL-2.1 |
 | prometheus_client | 0.26.0 | Apache-2.0 AND BSD-2-Clause |
 | protobuf | 7.36.2 | BSD-3-Clause |
 | psycopg | 3.3.9 | LGPL-3.0 |
@@ -136,7 +136,7 @@ revente sous forme de service hébergé.
 |---|---|---|---|
 | PostgreSQL | `postgres:18-alpine` ; `pg_dump`, `pg_restore` et libpq 18 repris de `postgres:18-trixie` dans l'image `mam-media` | PostgreSQL License | base de données, sauvegardes |
 | Valkey (compatible Redis) | `valkey/valkey:9-alpine` | BSD-3-Clause | files de tâches, cache |
-| Elasticsearch | `elasticsearch:8.15.3` | **Elastic License 2.0 ou SSPLv1** (non OSI) | recherche |
+| Elasticsearch | `elasticsearch:8.19.27` | **Elastic License 2.0 ou SSPLv1** (non OSI) | recherche |
 | MinIO (build Chainguard) | `cgr.dev/chainguard/minio` | AGPL-3.0 | stockage objet S3 |
 | Grafana | `grafana/grafana:12.3.0` | AGPL-3.0 | tableaux de bord |
 | Loki | `grafana/loki:3.5.5` | AGPL-3.0 | logs |

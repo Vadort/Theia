@@ -42,7 +42,7 @@ CATALOG: tuple[Capability, ...] = (
                "Utilisateurs", "tool"),
     Capability("groups.manage", "Gérer les groupes", "créer, modifier et supprimer des groupes ; leurs membres et leurs "
                "droits", "Utilisateurs", "tool"),
-    Capability("directory.manage", "Gérer", "configuration et synchronisation de l'annuaire AD/LDAP", "Annuaire", "tool"),
+    Capability("directory.manage", "Gérer", "synchronisation de l'annuaire AD/LDAP et groupes liés (serveur et recherche : administrateurs)", "Annuaire", "tool"),
     Capability("activity.view", "Voir", "page Activité : services, workers, files de tâches", "Activité", "tool"),
     Capability("audit.view", "Consulter", "journal d'audit (connexions, droits, dépôts, suppressions…)", "Audit", "tool"),
     Capability("assets.download", "Télécharger l'original", "original, versions précédentes et format pivot (droit de "

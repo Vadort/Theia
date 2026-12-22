@@ -574,6 +574,8 @@ déconnectée, réplique en retard, base basculée sur le worker. Fonctionnement
   (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
 - **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à
   leur suppression dans l'historique. Theia ne supprime que les fichiers qu'il a écrits.
+  Stockage ou destination retiré de Theia entre-temps : la sauvegarde sort de la liste, son fichier reste sur place (signalé dans
+  les journaux).
 - Exécution par le service transcoder (il a les montages). Alertes : dernière sauvegarde en échec, créneau en retard de 2 h.
 
 **En ligne de commande** : `scripts/swarm.sh backup [--with-media]` (= `scripts/backup.sh`), **sur le nœud data** : dump PostgreSQL vérifié

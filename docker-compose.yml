@@ -56,7 +56,7 @@ services:
   elasticsearch:
     logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.27
     environment:
       discovery.type: single-node
       xpack.security.enabled: "true"

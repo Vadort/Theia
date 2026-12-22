@@ -43,6 +43,26 @@ def test_targets_secret_encrypted_never_returned_and_validated(world):
     assert client.get("/settings/delivery-targets", headers=h["bob"]).status_code == 403
 
 
+def test_secret_not_kept_for_another_server(world):
+    client, Session, h, ids = _admin(world)
+    put = lambda path, item: client.put(f"/settings/{path}", headers=h["alice"], json={"items": [item]})  # noqa: E731
+    cases = [("delivery-targets", SFTP, [{"host": "pirate.example"}, {"port": 2222}, {"kind": "ftp"}], {"name": "Autre", "base_path": "/x"}),
+             ("api-endpoints", {"id": "a", "name": "A", "base_url": "https://api.example/v1", "auth": "bearer", "secret": "jeton"},
+              [{"base_url": "https://pirate.example/v1"}, {"base_url": "http://api.example/v1"}], {"base_url": "https://API.example:443/v2"}),
+             ("notify-channels", {"id": "m", "name": "M", "kind": "smtp", "host": "smtp.example", "username": "u", "security": "tls",
+                                  "from_addr": "a@example.org", "secret": "mdp"},
+              [{"host": "pirate.example"}, {"security": "none"}], {"from_name": "Theia"})]
+    for path, item, moved, same in cases:
+        assert put(path, item).status_code == 200, path
+        kept = {k: v for k, v in item.items() if k != "secret"}
+        for change in moved:
+            r = put(path, {**kept, **change})
+            assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "secret", (path, change, r.text)
+        r = put(path, {**kept, **same})
+        assert r.status_code == 200 and r.json()["items"][0]["secret_set"] is True, (path, r.text)
+        assert put(path, {**item, **moved[0], "secret": "ressaisi"}).status_code == 200, path
+
+
 def test_remote_path_and_conflicts():
     t = {"kind": "sftp", "base_path": "/livraisons", "name": "X"}
     assert transfer.remote_path(t, "a/b/c.mxf") == "/livraisons/a/b/c.mxf"

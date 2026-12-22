@@ -416,10 +416,22 @@ class DbBackups:
                 db.delete(row)
             db.commit()
 
+    @staticmethod
+    def _destination_gone(db: Session, kind: str, dest_id: str) -> bool:
+        """Destination ou stockage supprimé de Theia (et non en panne) : réessayer ne servirait à rien."""
+        if kind == "target":
+            from mam.workflows.transfer import get_target
+            return get_target(db, dest_id) is None
+        return db.get(Storage, uuid.UUID(dest_id)) is None
+
     def _delete(self, backup_id: uuid.UUID) -> None:
         with self.session() as db:
             row = db.get(DbBackup, backup_id)
             dest_kind, dest_id, path = row.destination, row.destination_id, row.path
+            if path and self._destination_gone(db, dest_kind, dest_id):
+                log.warning("sauvegarde de la base retirée de la liste ; destination supprimée de Theia, fichier laissé sur place : %s",
+                            path, extra={"event": "db_backup_left_behind", "action": "supprimer ce fichier à la main s'il est inutile"})
+                path = None
         try:
             if path and dest_kind == "target":
                 from mam.workflows import transfer

@@ -265,7 +265,8 @@ def _label(key: str) -> str:
     return b.label if b else key
 
 
-def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_steps: bool = False) -> RunOut:
+def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_steps: bool = False,
+             manage: bool = False) -> RunOut:
     wf = wf or db.get(Workflow, run.workflow_id)
     asset = db.get(Asset, run.asset_id) if run.asset_id else None
     steps = list(db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id).order_by(WorkflowStep.position)))
@@ -285,12 +286,14 @@ def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_ste
         steps_done=sum(1 for s in steps if s.status == "succeeded"), steps_left=left,
         current=[_label(s.brick) for s in active], error=run.error, created_at=run.created_at,
         started_at=run.started_at, finished_at=run.finished_at,
-        steps=[_step_out(s) for s in steps] if with_steps else None)
+        steps=[_step_out(s, manage) for s in steps] if with_steps else None)
 
 
-def _step_out(s: WorkflowStep) -> StepOut:
+def _step_out(s: WorkflowStep, manage: bool = False) -> StepOut:
+    """`manage` : faux, l'adresse de rappel de « Attendre un événement » est retirée (qui l'a peut faire avancer le job)."""
+    output = s.output if manage or not s.output else {k: v for k, v in s.output.items() if k != "hook"}
     return StepOut(id=s.id, node_id=s.node_id, from_node_id=s.from_node_id, brick=s.brick, label=_label(s.brick),
-                   params=s.params or {}, status=s.status, attempts=s.attempts, output=s.output, error=s.error,
+                   params=s.params or {}, status=s.status, attempts=s.attempts, output=output, error=s.error,
                    next_attempt_at=s.next_attempt_at, created_at=s.created_at, started_at=s.started_at,
                    finished_at=s.finished_at)
 
@@ -727,7 +730,7 @@ def start_run(workflow_id: uuid.UUID, body: RunIn, db: Annotated[Session, Depend
     db.commit()
     audit_event(db, "workflow_run_started", target_type="workflow", target_id=str(wf.id), run_id=str(run.id),
                 asset_id=str(asset.id) if asset else None, subclip_id=clip["id"] if clip else None, **_actor(principal))
-    return _run_out(db, run, wf, with_steps=True)
+    return _run_out(db, run, wf, with_steps=True, manage=_manager(db, principal))
 
 
 # --- Exécutions -----------------------------------------------------------------------------------------------------
@@ -758,7 +761,7 @@ def list_runs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Prin
 @router.get("/workflow-runs/{run_id}", response_model=RunOut)
 def get_run(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)]) -> RunOut:
     """Une exécution et ses étapes : brique, d'où vient le job, état, essais, résultat, erreur."""
-    return _run_out(db, _run_for(db, principal, run_id), with_steps=True)
+    return _run_out(db, _run_for(db, principal, run_id), with_steps=True, manage=_manager(db, principal))
 
 
 def _seg(v) -> str:
@@ -994,7 +997,7 @@ def retry(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], principal:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     db.commit()
     audit_event(db, "workflow_run_retried", target_type="workflow", target_id=str(run.workflow_id), run_id=str(run.id), **_actor(principal))
-    return _run_out(db, run, with_steps=True)
+    return _run_out(db, run, with_steps=True, manage=_manager(db, principal))
 
 
 def _delete_runs(db: Session, ids: list[uuid.UUID]) -> None:
@@ -1057,4 +1060,4 @@ def cancel(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)], principal
     cancel_run(db, run)
     db.commit()
     audit_event(db, "workflow_run_cancelled", target_type="workflow", target_id=str(run.workflow_id), run_id=str(run.id), **_actor(principal))
-    return _run_out(db, run, with_steps=True)
+    return _run_out(db, run, with_steps=True, manage=_manager(db, principal))

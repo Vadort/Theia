@@ -204,3 +204,16 @@ def test_metrics_report_late_and_failed_backups(backup_world):
     assert read(clock.now)["mam_db_backup_late_seconds"] > 0
     worker.poll()
     assert read(clock.now)["mam_db_backup_late_seconds"] == 0
+
+
+def test_delete_when_destination_no_longer_exists(backup_world):
+    client, Session, h, tmp, nas, worker, clock, tools = backup_world
+    with Session() as s:
+        for kind, dest in (("target", "disparue"), ("storage", str(uuid.uuid4()))):
+            s.add(DbBackup(origin="manual", destination=kind, destination_id=dest, destination_name="X", folder="b",
+                           path="b/x.dump", status="deleting", attempts=0))
+        s.commit()
+    while worker.poll():
+        pass
+    with Session() as s:
+        assert s.query(DbBackup).count() == 0

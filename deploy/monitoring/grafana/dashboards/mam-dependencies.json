@@ -1682,8 +1682,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Espace des médias / limite",
-      "description": "Espace occupé par les médias rapporté à la limite MINIO_MAX_SIZE ; à 100 %, les dépôts sont refusés. Alerte à 80 %. Vide sans limite.",
+      "title": "Espace des médias et limite",
+      "description": "Espace occupé par les médias, et limite MINIO_MAX_SIZE si elle est réglée (sans limite : une seule courbe). Limite atteinte : les dépôts sont refusés. Alerte à 80 %.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1694,14 +1694,23 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(mam_object_storage_used_bytes{namespace=\"$namespace\"}) / max(mam_object_storage_limit_bytes{namespace=\"$namespace\"} > 0)",
-          "legendFormat": "utilisé",
+          "expr": "max(mam_object_storage_used_bytes{namespace=\"$namespace\"})",
+          "legendFormat": "occupé",
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(mam_object_storage_limit_bytes{namespace=\"$namespace\"}) > 0",
+          "legendFormat": "limite",
+          "refId": "B"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "unit": "bytes",
           "custom": {
             "lineWidth": 1,
             "fillOpacity": 8,
@@ -1709,29 +1718,9 @@
             "stacking": {
               "mode": "none"
             },
-            "spanNulls": true,
-            "thresholdsStyle": {
-              "mode": "line+area"
-            }
+            "spanNulls": true
           },
-          "min": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "transparent",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 0.8
-              },
-              {
-                "color": "red",
-                "value": 0.95
-              }
-            ]
-          }
+          "min": 0
         },
         "overrides": []
       },

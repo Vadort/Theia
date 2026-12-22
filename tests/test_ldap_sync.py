@@ -313,8 +313,14 @@ def test_api_config_secret_never_returned_and_audited(ctx, admin):
         assert secretbox.decrypt(stored) == "Tr3s-Secret!"
         ev = s.scalars(select(AuditEvent).where(AuditEvent.action == "ldap_config_updated")).all()[-1]
         assert "bind_password" in ev.details["changes"] and "Tr3s" not in json.dumps(ev.details)
-    r = client.put("/admin/ldap", headers=admin, json=_body(host="dc2.exemple.local"))   # mot de passe conservé
-    assert r.status_code == 200 and r.json()["secret_set"] and r.json()["config"]["host"] == "dc2.exemple.local"
+    r = client.put("/admin/ldap", headers=admin, json=_body(interval_minutes=60))        # mot de passe conservé
+    assert r.status_code == 200 and r.json()["secret_set"] and r.json()["config"]["interval_minutes"] == 60
+    for call in (client.put, client.post):                                               # autre serveur : à ressaisir
+        path = "/admin/ldap" if call == client.put else "/admin/ldap/test"
+        r = call(path, headers=admin, json=_body(host="dc2.exemple.local"))
+        assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "bind_password", path
+    r = client.put("/admin/ldap", headers=admin, json=_body(host="dc2.exemple.local", bind_password="Tr3s-Secret!"))
+    assert r.status_code == 200 and r.json()["config"]["host"] == "dc2.exemple.local"
     r = client.put("/admin/ldap", headers=admin, json=_body(host="ldap://dc2"))
     assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "host"
     r = client.put("/admin/ldap", headers=admin, json=_body(group_mappings=[{"ldap_dn": GRP, "group_id": str(uuid.uuid4())}]))
@@ -373,6 +379,32 @@ def test_api_admin_only(ctx, admin):
         kw = {"json": _body()} if method in ("put", "post") else {}
         assert getattr(client, method)(path, headers=h, **kw).status_code == 403, path
         assert getattr(client, method)(path, **kw).status_code == 401, path
+
+
+def test_delegated_manager_cannot_redirect_directory_nor_map_stronger_group(ctx, admin):
+    from mam.models import Group, GroupCapability, User, UserCapability
+    client, _, Session, _ = ctx
+    assert client.put("/admin/ldap", headers=admin, json=_body(bind_password="Tr3s-Secret!")).status_code == 200
+    with Session() as s:
+        s.add(UserCapability(user_id=s.query(User).filter_by(username="lecteur").one().id, capability="directory.manage"))
+        weak, strong = Group(name="Simple"), Group(name="Fort")
+        s.add_all([weak, strong])
+        s.flush()
+        s.add(GroupCapability(group_id=strong.id, capability="storages.manage"))
+        s.commit()
+        weak_id, strong_id = str(weak.id), str(strong.id)
+    tok = client.post("/auth/login", json={"username": "lecteur", "password": ADMIN_PW}).json()["access_token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    for over in ({"host": "pirate.example"}, {"port": 1636}, {"user_filter": "(cn=*)"}, {"base_dn": "DC=pirate"},
+                 {"attributes": {**_body()["attributes"], "username": "description"}}):
+        assert client.put("/admin/ldap", headers=h, json=_body(bind_password="x", **over)).status_code == 403, over
+        assert client.post("/admin/ldap/test", headers=h, json=_body(bind_password="x", **over)).status_code == 403, over
+    assert client.put("/admin/ldap", headers=h, json=_body(interval_minutes=120)).status_code == 200
+    grp = lambda gid: _body(group_mappings=[{"ldap_dn": GRP, "group_id": gid}])  # noqa: E731
+    assert client.put("/admin/ldap", headers=h, json=grp(strong_id)).status_code == 403
+    assert client.put("/admin/ldap", headers=h, json=grp(weak_id)).status_code == 200
+    assert client.put("/admin/ldap", headers=admin, json=grp(strong_id)).status_code == 200
+    assert client.put("/admin/ldap", headers=h, json=grp(strong_id)).status_code == 200      # déjà choisie par un administrateur
 
 
 # --- Connexion avec le mot de passe de l'annuaire -------------------------------------------------------------------

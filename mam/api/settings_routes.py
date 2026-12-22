@@ -370,6 +370,22 @@ def get_api_endpoint_list(db: Annotated[Session, Depends(get_db)],
     return _api_out(db)
 
 
+def _origin(url: str | None) -> tuple:
+    """(protocole, hôte, port) d'une adresse : ce qui décide à qui part le secret."""
+    u = urlparse(url or "")
+    return u.scheme, u.hostname, u.port or {"https": 443, "http": 80}.get(u.scheme)
+
+
+def _kept_secret(old: dict | None, item: dict, server, loc: list, needed: bool = True) -> str | None:
+    """Secret déjà enregistré, gardé seulement si le serveur (`server(item)`) n'a pas changé ; sinon à ressaisir."""
+    secret = (old or {}).get("secret")
+    if not secret or server(old) == server(item):
+        return secret
+    if needed:
+        raise field_error(loc, "serveur modifié : ressaisissez le secret (jamais envoyé à un autre serveur sans vous)")
+    return None
+
+
 @router.put("/api-endpoints", response_model=ApiEndpointsOut)
 def put_api_endpoints(body: ApiEndpointsIn, db: Annotated[Session, Depends(get_db)],
                       principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> ApiEndpointsOut:
@@ -392,7 +408,8 @@ def put_api_endpoints(body: ApiEndpointsIn, db: Annotated[Session, Depends(get_d
         item = e.model_dump(exclude={"secret"})
         item["base_url"] = e.base_url.rstrip("/")
         if e.secret is None:
-            item["secret"] = (old.get(e.id) or {}).get("secret")
+            item["secret"] = _kept_secret(old.get(e.id), item, lambda x: _origin(x.get("base_url")),
+                                          ["items", i, "secret"], needed=e.auth != "none")
         elif e.secret == "":
             item["secret"] = None
         else:
@@ -548,7 +565,8 @@ def put_delivery_targets(body: TargetsIn, db: Annotated[Session, Depends(get_db)
             if t.kind != "sftp":
                 item["host_key"] = None
         if t.secret is None:
-            item["secret"] = (old.get(t.id) or {}).get("secret")
+            item["secret"] = _kept_secret(old.get(t.id), item, lambda x: (
+                x.get("kind"), (x.get("host") or "").lower(), x.get("port"), _origin(x.get("endpoint_url"))), ["items", i, "secret"])
         elif t.secret == "":
             item["secret"] = None
         else:
@@ -759,7 +777,9 @@ def put_notify_channels(body: NotifyChannelsIn, db: Annotated[Session, Depends(g
             item.update(host=None, port=None, username=None, from_addr=None, from_name=None,
                         homeserver=c.homeserver.rstrip("/"))
         if c.secret is None:
-            item["secret"] = (old.get(c.id) or {}).get("secret")
+            item["secret"] = _kept_secret(old.get(c.id), item, lambda x: (
+                x.get("kind"), (x.get("host") or "").lower(), x.get("port"), x.get("security") if x.get("kind") == "smtp" else None,
+                _origin(x.get("homeserver"))), ["items", i, "secret"], needed=c.kind == "matrix" or bool(c.username))
         elif c.secret == "":
             item["secret"] = None
         else:

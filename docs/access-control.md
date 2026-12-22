@@ -34,7 +34,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8000/auth/me
 | `POST /auth/password` | changement de mot de passe ; révoque les autres sessions et lève l'obligation de changement |
 | `POST /tokens` / `GET /tokens` / `DELETE /tokens/{id}` | tokens d'API : création (valeur affichée une seule fois), liste, révocation (propriétaire, ou administrateur pour tout token) |
 | `GET /users`, `POST /users` | administrateurs (session) **ou token d'API muni de la permission `users`** (créé par un administrateur, effectif tant qu'il le reste) : liste et création ; `group_ids` facultatif ; un token ne peut pas créer d'administrateur (403) ; création imposant un changement de mot de passe à la connexion suivante |
-| `PATCH /users/{id}`, `DELETE /users/{id}` | administrateurs (session) : activation, droits admin, réinitialisation du mot de passe ; suppression définitive (sessions, tokens, accès directs, groupes supprimés ; médias conservés sans auteur ; audit conservé) — 400 sur soi-même, 409 sur le dernier administrateur actif |
+| `PATCH /users/{id}`, `DELETE /users/{id}` | administrateurs (session) : activation, droits admin, réinitialisation du mot de passe (délégué `users.manage` : pas pour un compte qui accède à des dossiers qu'il n'a pas, 403) ; suppression définitive (sessions, tokens, accès directs, groupes supprimés ; médias conservés sans auteur ; audit conservé) — 400 sur soi-même, 409 sur le dernier administrateur actif |
 | `POST /users/delete` | administrateurs (session) : suppression groupée `{"ids": [...]}`, chaque compte comme par `DELETE /users/{id}` (son propre compte refusé, dernier administrateur actif protégé) ; même réponse détaillée que `POST /assets/delete` |
 
 | Code | Cause |
@@ -98,7 +98,7 @@ Déplacer un dossier n'est pas encore possible : il faudrait recalculer les chem
 
 ### Annuaire AD/LDAP (synchronisation des comptes)
 
-Écran **Administration → Annuaire AD/LDAP** (administrateurs connectés ; API `/admin/ldap`). Tout se configure
+Écran **Administration → Annuaire AD/LDAP** (droit `directory.manage` ; serveur, compte de service, recherche et attributs : administrateurs ; API `/admin/ldap`). Tout se configure
 dans l'interface, sans fichier à modifier, en **cinq sections numérotées** — 1. Connexion au serveur, 2. Authentification,
 3. Recherche des utilisateurs, 4. Groupes (facultatif), 5. Synchronisation — avec les **étapes du paramétrage** en tête
 (faite / à faire, jusqu'au test réussi et à l'activation), les champs **obligatoires marqués**, une aide et un exemple
@@ -116,7 +116,7 @@ maintenant » si les changements portent sur la connexion, la recherche, les gro
 | Réglage | Comportement |
 |---|---|
 | Serveur | adresse (nom DNS présent dans le certificat), port, **LDAPS** (636) ou **StartTLS** (389) — jamais de connexion en clair ; certificat du serveur et nom toujours vérifiés (autorité du système, ou certificat d'autorité PEM fourni) |
-| Compte de service | DN ou nom principal (`svc-theia@exemple.local`), en lecture seule ; mot de passe **chiffré en base** (Fernet, clé `MAM_SECRET_KEY` hors base), **jamais réaffiché** ni journalisé ; « Effacer le mot de passe enregistré » désactive la synchronisation |
+| Compte de service | DN ou nom principal (`svc-theia@exemple.local`), en lecture seule ; mot de passe **chiffré en base** (Fernet, clé `MAM_SECRET_KEY` hors base), **jamais réaffiché** ni journalisé, à ressaisir si le serveur, le port ou le chiffrement change ; « Effacer le mot de passe enregistré » désactive la synchronisation |
 | Comptes | base DN, filtre (modèle AD : personnes actives, comptes désactivés dans AD exclus), attributs : identifiant stable (`objectGUID` / `entryUUID`), identifiant de connexion (`sAMAccountName` / `uid`), e-mail (`mail`), groupes (`memberOf`). Modèles « Active Directory » et « OpenLDAP » |
 | Groupes | correspondance *groupe de l'annuaire (DN)* → *groupe Theia* (et donc ses droits par dossier) ; appartenance directe ; les ajouts manuels dans Theia ne sont jamais retirés |
 | Fréquence | **une fois par jour par défaut** ; de 15 min à 7 jours ; « Synchroniser maintenant » à tout moment |
@@ -211,7 +211,7 @@ Catalogue : `mam/capabilities.py` (servi par `GET /capabilities`).
 | Paramètres | `settings.manage` | format pivot, champs de métadonnées, conventions de nommage, hôtes d'API des workflows, variables globales `{const.*}` (lecture aussi avec `workflows.manage`), destinations SFTP / FTP / S3 des briques « Livrer » et « Archiver » et des sauvegardes de la base (secrets en écriture seule) ; carte « Sauvegardes de la base » : administrateurs seulement |
 | Utilisateurs | `users.manage` | comptes (création, activation, mot de passe, suppression) et leurs droits |
 | | `groups.manage` | groupes, membres et droits des groupes ; liste des comptes |
-| Annuaire | `directory.manage` | configuration et synchronisation AD/LDAP |
+| Annuaire | `directory.manage` | synchronisation AD/LDAP : fréquence, règle des absents, correspondances de groupes ; serveur et recherche : administrateurs seulement |
 | Activité | `activity.view` | page Activité (services, workers, files, FFmpeg) |
 | Audit | `audit.view` | journal d'audit |
 
@@ -249,11 +249,18 @@ de token `users` demande `users.manage`.
 - n'attribue ni ne retire que des droits qu'elle a elle-même, et ne modifie pas ses propres droits ;
 - ne modifie ni ne supprime un administrateur, ni un compte qui a des droits qu'elle n'a pas ;
 - ne choisit ou ne retire que des stockages « Send to » vers lesquels elle peut elle-même envoyer ;
-- n'ajoute un membre qu'à un groupe dont les droits (et stockages « Send to ») sont inclus dans les siens, et ne s'ajoute à aucun groupe
-  (un groupe peut aussi donner des accès aux dossiers) ;
+- n'ajoute un membre qu'à un groupe dont les droits, les stockages « Send to » et les **accès aux dossiers** sont inclus dans les
+  siens (compte créé et correspondance de l'annuaire compris), et ne s'ajoute à aucun groupe ;
+- ne fixe pas le mot de passe d'un compte qui accède à des dossiers qui lui sont fermés ;
+- ne change ni le serveur, ni le compte de service, ni la recherche, ni les attributs de l'annuaire (`directory.manage` : fréquence,
+  règle des absents, correspondances, synchronisation) : qui choisit l'annuaire choisit qui se connecte ;
 - ne nomme personne administrateur (seul un administrateur le fait).
 Refus : 403, audité `access_denied` (raisons `capability_missing`, `capability_not_held`, `target_is_admin`,
-`target_more_privileged`, `storage_not_held`, `self_capabilities`, `self_group_join`, `group_more_privileged`, `admin_required`).
+`target_more_privileged`, `target_more_folders`, `storage_not_held`, `self_capabilities`, `self_group_join`, `group_more_privileged`,
+`group_more_folders`, `admin_required`).
+
+**Secrets enregistrés** : changer de serveur (annuaire, stockage SMB, API, destination, notification) demande de ressaisir le
+mot de passe ; il n'est jamais envoyé à une autre adresse que celle pour laquelle il a été saisi.
 
 | Route | Accès |
 |---|---|

@@ -434,8 +434,10 @@ def update_user(user_id: uuid.UUID, body: UserUpdateIn, admin: Annotated[Princip
                     action_requested="set_admin", target_id=str(user.id))
         raise HTTPException(status.HTTP_403_FORBIDDEN, "seul un administrateur peut changer le rôle administrateur")
     if user.id != admin.user.id:
-        from mam.api.capability_routes import guard_target
+        from mam.api.capability_routes import guard_password_reset, guard_target
         guard_target(db, admin, user)
+        if body.password is not None:
+            guard_password_reset(db, admin, user)
     elif body.password is not None:
         # Son propre mot de passe : ancien mot de passe exigé (POST /auth/password). Sinon une session volée
         # suffisait pour changer le mot de passe et exclure durablement le titulaire du compte.

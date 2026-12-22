@@ -145,7 +145,9 @@ ou clé secrète S3 : chiffrés en base (`MAM_SECRET_KEY`), jamais réaffichés.
 début : relatif au dossier du compte ; `/chemin` : absolu. **Tester** essaie la connexion ; en SFTP il affiche
 l'**empreinte de la clé du serveur** (`SHA256:…`) : **Faire confiance** puis **Enregistrer** — aucun envoi tant
 qu'elle n'est pas enregistrée, et une clé qui change est refusée (faux serveur, interception). Une destination
-employée par un workflow, ou qui contient des originaux archivés, ne peut pas être retirée.
+employée par un workflow, ou qui contient des originaux archivés, ne peut pas être retirée. Changer le type, l'adresse ou
+le port demande de **ressaisir le secret** : il n'est jamais envoyé à un autre serveur que celui pour lequel il a été saisi.
+Les serveurs SFTP qui ne connaissent que la signature `ssh-rsa` (SHA-1, OpenSSH antérieur à 7.2) sont refusés.
 
 - **Livrer** : le fichier est lu en flux et envoyé **depuis le worker** sous un nom caché temporaire, taille vérifiée,
   puis renommé (S3 : objet visible seulement complet). Réseau coupé : nouvel essai automatique ; identifiants refusés,
@@ -253,7 +255,8 @@ suivantes agissent alors sur la copie.
   en-tête, identifiant et mot de passe), vérification du certificat TLS.
 - **Secret** : en écriture seule. Chiffré en base (Fernet, clé dérivée de `MAM_SECRET_KEY`), jamais renvoyé par
   l'API ni affiché (seul « secret enregistré »), jamais écrit dans les sorties des étapes ni dans les journaux.
-  Champ vide à l'enregistrement : inchangé ; « Retirer le secret » : supprimé.
+  Champ vide à l'enregistrement : inchangé, sauf si le schéma, l'hôte ou le port de l'adresse change (à ressaisir, comme
+  pour les canaux de notification) ; « Retirer le secret » : supprimé.
 - Brique : méthode, chemin et corps (JSON ou texte) avec variables — insérées **échappées** (JSON, URL), elles ne
   peuvent ni casser le corps ni changer d'hôte ; l'adresse finale est revérifiée (même schéma, hôte, port, sous le
   chemin de base, aucun `..`). Pas de redirection suivie, réponse lue jusqu'à 1 Mo, délai de 1 à 30 s.
@@ -456,6 +459,7 @@ la profondeur d'appel est limitée à 5. Contrôle qualité, défauts et PSE : b
 
 Adresse de rappel : `POST https://<theia>/workflow-hooks/<exécution>/<brique>?sig=…` (corps JSON de 64 Kio au plus,
 devient `{var.<nom>.<clé>}`) ; l'adresse publique vient de `MAM_PUBLIC_URL` (en production : `https://MAM_HOST`).
+Qui la connaît peut faire avancer le job : dans le détail d'une exécution, elle n'est montrée qu'avec `workflows.manage`.
 
 ### Validation par une personne
 

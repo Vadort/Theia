@@ -350,6 +350,9 @@ def _get(db: Session, storage_id: uuid.UUID) -> Storage:
     return s
 
 
+HOST_CHANGED = "serveur modifié : ressaisissez le mot de passe (jamais envoyé à un autre serveur sans vous)"
+
+
 def _check_password(password: str | None) -> None:
     if password is not None and any(c in password for c in "\r\n\x00"):
         raise field_error(["password"], "le mot de passe contient un caractère non autorisé (retour à la ligne)")
@@ -453,6 +456,8 @@ def update_storage(storage_id: uuid.UUID, body: StoragePatch, db: Annotated[Sess
     options = dict(s.options or {}) if body.options is None else body.options
     spec = _spec(s.protocol, body.host if body.host is not None else s.host, body.share if body.share is not None else s.share,
                  options, body.read_only if body.read_only is not None else s.read_only)
+    if spec.host != s.host and spec.options.get("username") and s.credentials_set and not body.password:
+        raise field_error(["password"], HOST_CHANGED)
     if (spec.host, spec.share, spec.options, spec.read_only) != (s.host, s.share, s.options, s.read_only):
         if spec.read_only and not s.read_only and db.scalar(select(IngestSource.id).where(IngestSource.storage_id == s.id).limit(1)):
             raise field_error(["read_only"], "une source d'ingest écrit sur ce stockage : il doit rester en écriture", 409)
@@ -606,7 +611,9 @@ def test_storage(body: StorageTestIn, db: Annotated[Session, Depends(get_db)],
     if spec.protocol == "nfs" and body.password:
         raise field_error(["password"], "NFS n'utilise pas de mot de passe (accès selon l'adresse du serveur Theia)")
     if body.storage_id is not None:
-        _get(db, body.storage_id)
+        saved = _get(db, body.storage_id)
+        if spec.host != saved.host and spec.options.get("username") and not body.password:
+            raise field_error(["password"], HOST_CHANGED)
     payload = {"protocol": spec.protocol, "host": spec.host, "share": spec.share, "options": spec.options,
                "read_only": spec.read_only, "password": body.password,
                "storage_id": str(body.storage_id) if body.storage_id else None}

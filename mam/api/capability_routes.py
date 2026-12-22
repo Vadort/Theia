@@ -20,7 +20,7 @@ from mam.api.deps import audit_event, get_db, get_principal, require_capability,
 from mam.auth import Principal
 from mam.capabilities import CATALOG, KEYS
 from mam.models import Group, GroupCapability, GroupSendTarget, Storage, User, UserCapability, UserSendTarget
-from mam.permissions import effective_capabilities, explain_capabilities, explain_send_targets
+from mam.permissions import effective_capabilities, explain_capabilities, explain_send_targets, folders_beyond
 
 router = APIRouter(tags=["utilisateurs"])
 
@@ -92,6 +92,17 @@ def guard_target(db: Session, principal: Principal, target: User) -> None:
                     target_id=str(target.id), capabilities=sorted(extra))
 
 
+def guard_password_reset(db: Session, principal: Principal, target: User) -> None:
+    """Fixer le mot de passe d'un compte, c'est pouvoir s'en servir : refusé à un non-administrateur si ce compte voit
+    ou modifie des dossiers qui lui sont fermés (les droits sur les outils sont vérifiés par guard_target)."""
+    if principal.user.is_admin:
+        return
+    if beyond := folders_beyond(db, principal.user, user=target):
+        raise _deny(db, principal, "target_more_folders",
+                    "ce compte a accès à des dossiers que vous n'avez pas : mot de passe réservé aux administrateurs",
+                    target_id=str(target.id), folders=len(beyond))
+
+
 def guard_grant(db: Session, principal: Principal, changed: set[str], target_id: str) -> None:
     """Un non-administrateur n'attribue ni ne retire que des droits qu'il a."""
     if principal.user.is_admin:
@@ -109,6 +120,14 @@ def guard_group_join(db: Session, principal: Principal, group: Group, user_id: u
     if user_id == principal.user.id:
         raise _deny(db, principal, "self_group_join", "on ne peut pas s'ajouter soi-même à un groupe",
                     target_id=str(group.id))
+    guard_group_rights(db, principal, group)
+
+
+def guard_group_rights(db: Session, principal: Principal, group: Group) -> None:
+    """Un non-administrateur ne fait entrer personne (ajout, compte créé, correspondance de l'annuaire) dans un groupe
+    qui donne des droits, des envois ou des accès à des dossiers qu'il n'a pas."""
+    if principal.user.is_admin:
+        return
     caps = set(db.scalars(select(GroupCapability.capability).where(GroupCapability.group_id == group.id)))
     extra = caps - effective_capabilities(db, principal.user)
     group_storages = set(db.scalars(select(GroupSendTarget.storage_id).where(GroupSendTarget.group_id == group.id)))
@@ -117,6 +136,10 @@ def guard_group_join(db: Session, principal: Principal, group: Group, user_id: u
         raise _deny(db, principal, "group_more_privileged",
                     "ce groupe donne des droits que vous n'avez pas : réservé aux administrateurs",
                     target_id=str(group.id), capabilities=sorted(extra))
+    if beyond := folders_beyond(db, principal.user, group_id=group.id):
+        raise _deny(db, principal, "group_more_folders",
+                    "ce groupe donne accès à des dossiers que vous n'avez pas : réservé aux administrateurs",
+                    target_id=str(group.id), folders=len(beyond))
 
 
 def _storages_not_held(db: Session, principal: Principal, storages: set) -> set:

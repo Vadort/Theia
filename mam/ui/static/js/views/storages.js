@@ -347,6 +347,7 @@ export async function render({ api, state, params, main, signal }) {
       form.querySelectorAll('[aria-invalid]').forEach((x) => x.removeAttribute('aria-invalid'));
     };
     const show = (errors, prefix) => {
+      if (errors.password && !replacingPassword) { replacingPassword = true; drawPassword(); }   // serveur modifié : à ressaisir
       for (const [f, t] of Object.entries(errors)) { if (inputs[f]) markInvalid(inputs[f], t); }
       const n = Object.keys(errors).length;
       formMessage(formMsg, 'error', `${prefix} : ${n} erreur${n > 1 ? 's' : ''} à corriger (signalée${n > 1 ? 's' : ''} sous chaque champ).`);

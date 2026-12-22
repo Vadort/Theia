@@ -278,6 +278,37 @@ def test_group_joins_guarded(world, manager):
                       json={"capabilities": []}).status_code == 403                                 # retirer : idem
 
 
+def test_folder_access_counts_as_privilege(world, manager):
+    """Un gestionnaire de comptes n'obtient pas l'accès à un dossier qu'il ne voit pas : ni par un groupe, ni par un
+    compte qu'il crée dedans, ni en fixant le mot de passe de quelqu'un qui le voit."""
+    from mam.models import FolderRole, GroupFolderGrant
+    client, Session, login, ids, _, folder_id = world
+    admin = login("admin")
+    secret_group = client.post("/groups", headers=admin, json={"name": "Direction"}).json()["id"]
+    open_group = client.post("/groups", headers=admin, json={"name": "Montage"}).json()["id"]
+    with Session() as s:
+        secret = create_folder(s, "Confidentiel", None)
+        s.flush()
+        s.add_all([GroupFolderGrant(folder_id=secret.id, group_id=uuid.UUID(secret_group), role=FolderRole.READER),
+                   GroupFolderGrant(folder_id=folder_id, group_id=uuid.UUID(open_group), role=FolderRole.READER)])
+        s.commit()
+        secret_id = secret.id
+    new = lambda name, gid: client.post("/users", headers=manager, json={  # noqa: E731
+        "username": name, "password": PASSWORD, "group_ids": [gid]}).status_code
+    assert new("complice", secret_group) == 403 and denied(Session, "group_more_folders")
+    assert new("monteur", open_group) == 201
+    assert client.put(f"/groups/{secret_group}/members/{ids['op2']}", headers=manager).status_code == 403
+    pw = {"password": "nouveau-mot-de-passe-42"}
+    assert client.patch(f"/users/{ids['op2']}", headers=manager, json=pw).status_code == 200
+    with Session() as s:
+        s.add(FolderGrant(folder_id=secret_id, user_id=ids["op2"], role=FolderRole.READER))
+        s.commit()
+    assert client.patch(f"/users/{ids['op2']}", headers=manager, json=pw).status_code == 403
+    assert denied(Session, "target_more_folders")
+    assert client.patch(f"/users/{ids['op2']}", headers=manager, json={"is_active": False}).status_code == 200   # sans risque
+    assert client.patch(f"/users/{ids['op2']}", headers=admin, json=pw).status_code == 200
+
+
 # --- Send to : stockages de playout choisis par compte ou par groupe -------------------------------------------
 
 @pytest.fixture

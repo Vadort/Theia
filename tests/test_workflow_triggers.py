@@ -420,3 +420,15 @@ def test_runs_of_a_deleted_asset_stay_restricted(world):
         s.get(User, ids["alice"]).is_admin = True
         s.commit()
     assert get("alice", "prets") == 200
+
+
+def test_callback_address_reserved_to_managers(world):
+    client, Session, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=graph_body(
+        ids, [node("w", "event.wait", mode="webhook", timeout_hours=1)], [link("t", "w")])).json()
+    a = add_asset(Session, ids["rushes"])
+    run = client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_id": str(a)}).json()
+    drain(Session)
+    seen = {who: client.get(f"/workflow-runs/{run['id']}", headers=h[who]).json()["steps"][0]["output"] for who in ("alice", "bob")}
+    assert "/workflow-hooks/" in seen["alice"]["hook"]
+    assert "hook" not in seen["bob"] and seen["bob"]["awaiting"] == "hook"

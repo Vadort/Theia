@@ -168,6 +168,30 @@ def _validated(db: Session, body: LdapConfigIn) -> dict:
     return cfg
 
 
+# Réglages qui décident de l'identité des comptes de l'annuaire : celui qui les change peut se connecter à la place de
+# n'importe lequel d'entre eux (administrateurs compris), donc administrateurs seulement.
+IDENTITY_KEYS = ("host", "port", "encryption", "ca_cert", "base_dn", "bind_dn", "user_filter", "attributes")
+
+
+def _guard(db: Session, principal: Principal, cfg: dict, password: str | None) -> None:
+    from mam.api.capability_routes import guard_group_rights
+    saved = load_config(db)
+    if not principal.user.is_admin:
+        changed = [k for k in IDENTITY_KEYS if cfg.get(k) != saved.get(k)]
+        if changed:
+            audit_event(db, "access_denied", user_id=str(principal.user.id), reason="admin_required",
+                        action_requested="ldap_connection", fields=changed)
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "serveur, compte de service, recherche et attributs de "
+                                "l'annuaire : réservés aux administrateurs")
+        before = {(m.get("ldap_dn"), m.get("group_id")) for m in saved.get("group_mappings") or []}
+        for m in cfg["group_mappings"]:
+            if (m["ldap_dn"], m["group_id"]) not in before:
+                guard_group_rights(db, principal, db.get(Group, uuid.UUID(m["group_id"])))
+    if not password and secret_set(db) and any(cfg.get(k) != saved.get(k) for k in ("host", "port", "encryption")):
+        raise field_error(["bind_password"], "serveur modifié : ressaisissez le mot de passe du compte de service (jamais "
+                                             "envoyé à un autre serveur sans vous)")
+
+
 @router.get("", response_model=LdapStatusOut)
 def get_ldap(db: Annotated[Session, Depends(get_db)], q: Annotated[TaskQueue, Depends(get_queue)],
              _: Annotated[Principal, Depends(require_capability("directory.manage"))]) -> LdapStatusOut:
@@ -181,6 +205,7 @@ def put_ldap(body: LdapConfigIn, db: Annotated[Session, Depends(get_db)], q: Ann
     """Enregistre la configuration (validée) et, s'il est fourni, le mot de passe du compte de service (chiffré).
     Activation refusée sans mot de passe enregistré."""
     cfg = _validated(db, body)
+    _guard(db, admin, cfg, body.bind_password)
     if body.bind_password is not None and body.bind_password != "":
         try:
             token = secretbox.encrypt(body.bind_password)
@@ -218,6 +243,7 @@ def test_ldap(body: LdapConfigIn, db: Annotated[Session, Depends(get_db)],
     """Teste la configuration saisie (sans l'enregistrer) : connexion chiffrée, certificat, compte de service, base DN,
     filtre et attributs. Sans `bind_password`, utilise le mot de passe enregistré. Rien n'est modifié."""
     cfg = _validated(db, body)
+    _guard(db, admin, cfg, body.bind_password)
     steps: list[TestStep] = []
     password = body.bind_password or None
     if not password:

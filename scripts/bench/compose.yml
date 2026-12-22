@@ -33,7 +33,7 @@ services:
     cpus: 0.5
     mem_limit: 256m
   es:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.27
     environment:
       discovery.type: single-node
       xpack.security.enabled: "false"       # réseau interne jetable uniquement

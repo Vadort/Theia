@@ -70,7 +70,7 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
 | `postgres` | postgres:18-alpine | base, **source de vérité** | aucun | volume `mam_pgdata` |
 | `redis` | valkey/valkey:9-alpine (Valkey, compatible Redis) | files de tâches (AOF), places FFmpeg, cache | aucun | `mam_redisdata` |
 | `minio` | Chainguard MinIO | stockage objet S3 : originaux importés et dérivés | console 9001 (127.0.0.1) | `mam_miniodata`, ou le dossier `MINIO_DATA_DIR` (disque séparé) |
-| `elasticsearch` | elasticsearch 8.15.3 | recherche (index reconstructible) | aucun | `mam_esdata` |
+| `elasticsearch` | elasticsearch 8.19.27 | recherche (index reconstructible) | aucun | `mam_esdata` |
 | `api` | `runtime` | API, interface web, `alembic upgrade head` au démarrage ; vérifie le mot de passe des comptes de l'annuaire | **8000** | — |
 | `indexer` | `media` | ffprobe, scans et surveillance des stockages, rattrapage, synchronisation AD/LDAP | aucun | — |
 | `search-sync` | `runtime` | outbox PostgreSQL → Elasticsearch | aucun | — |
@@ -813,6 +813,8 @@ Ce qu'il faut sauvegarder :
   (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
 - **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à
   leur suppression dans l'historique. Theia ne supprime que les fichiers qu'il a écrits.
+  Stockage ou destination retiré de Theia entre-temps : la sauvegarde sort de la liste, son fichier reste sur place (signalé dans
+  les journaux).
 - Exécution par le service transcoder (il a les montages). Alertes : dernière sauvegarde en échec, créneau en retard de 2 h.
 
 **Avec le script** (seul moyen de sauvegarder aussi les médias MinIO), crontab de l'utilisateur d'exploitation :
