@@ -608,10 +608,11 @@ def retry_run(db: Session, run: WorkflowRun, now: datetime | None = None) -> Non
     failed = list(db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status == "failed")))
     if not failed:
         raise ValueError("aucune étape en échec à relancer")
+    now = now or utcnow()
     for step in failed:
+        step.created_at = now                         # temps passé dans la brique : compté depuis la relance
         step.status, step.attempts, step.error, step.next_attempt_at, step.finished_at = "ready", 0, None, None, None
         step.output = None                            # travail média en échec : un nouveau sera créé
-    now = now or utcnow()
     for step in db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id, WorkflowStep.status == "cancelled",
                                                       WorkflowStep.error == ABORTED_BY_FAILURE)):
         resume = step.next_attempt_at
@@ -619,6 +620,8 @@ def retry_run(db: Session, run: WorkflowRun, now: datetime | None = None) -> Non
         joins = len({e["from"] for e in incoming(run.graph, step.node_id)}) > 1 and step.started_at is None
         step.status = "joining" if joins else "on_hold" if paused else "ready"
         step.error, step.finished_at = None, None
+        if step.status == "ready":
+            step.created_at = now
     run.status, run.error, run.finished_at = "running", None, None
     db.flush()
     _release_joins(db, run)

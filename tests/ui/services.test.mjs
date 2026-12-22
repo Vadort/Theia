@@ -560,7 +560,7 @@ import { bufferedEnd, percent, snapToFrame } from '../../mam/ui/static/js/marker
 import { clipText } from '../../mam/ui/static/js/send.js';
 import { activeFilters, formatBools, moveSelection, parseBools } from '../../mam/ui/static/js/views/library.js';
 import { jobsBadge, retryable } from '../../mam/ui/static/js/views/jobs.js';
-import { formatClock, formatRelative } from '../../mam/ui/static/js/format.js';
+import { formatClock, formatElapsed, formatRelative } from '../../mam/ui/static/js/format.js';
 
 test('thème : sombre par défaut, clair au choix, auto selon le système', () => {
   assert.equal(resolveTheme(undefined), 'dark');
@@ -678,6 +678,9 @@ test('formats : durée compacte et date relative', () => {
   assert.equal(formatClock(3723), '1:02:03');
   assert.equal(formatClock(null), '—');
   const now = Date.parse('2026-11-26T12:00:00Z');
+  assert.equal(formatElapsed('2026-11-26T11:55:40Z', now), '4 min');     // « depuis 4 min », jamais « depuis il y a… »
+  assert.equal(formatElapsed('2026-11-26T11:59:50Z', now), '10 s');
+  assert.equal(formatElapsed('2026-11-23T10:00:00Z', now), '3 j 2 h');
   assert.equal(formatRelative('2026-11-26T11:59:50Z', now), 'à l’instant');
   assert.equal(formatRelative('2026-11-26T11:57:00Z', now), 'il y a 3 minutes');
   assert.equal(formatRelative('2026-11-26T09:00:00Z', now), 'il y a 3 heures');

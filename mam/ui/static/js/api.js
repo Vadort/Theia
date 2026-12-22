@@ -252,6 +252,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     deleteWorkflow: (id) => request('DELETE', `/workflows/${id}`),
     startWorkflow: (id, body) => request('POST', `/workflows/${id}/runs`, { json: body }),
     workflowLive: (id, signal) => request('GET', `/workflows/${id}/live`, { signal }),
+    workflowNodeHistory: (id, node, signal) => request('GET', `/workflows/${id}/nodes/${encodeURIComponent(node)}/history`, { signal }),
     workflowRuns: (query, signal) => request('GET', '/workflow-runs', { query, signal }),
     workflowRun: (id, signal) => request('GET', `/workflow-runs/${id}`, { signal }),
     workflowApprovals: (signal) => request('GET', '/workflow-approvals', { signal }),

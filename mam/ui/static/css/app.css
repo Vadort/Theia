@@ -1392,6 +1392,8 @@ ol.wf-run-steps li { display: block; color: var(--text); }
 /* Médias présents sur une brique (panneau de droite) ; compteurs cliquables sur le canevas */
 .wf-live-jobs { list-style: none; margin: .5rem 0 0; padding: 0; max-height: 22rem; overflow: auto; font-size: .875rem; }
 .wf-live-jobs li { padding: .3rem 0; border-top: 1px solid var(--border); }
+.wf-inspector-history { margin-top: 1rem; }
+.wf-step-time { font-variant-numeric: tabular-nums; }
 .wf-node-busy .wf-node-live { cursor: pointer; }
 .btn-link { background: none; border: 0; padding: 0; color: var(--primary); text-decoration: underline; cursor: pointer; font: inherit; }
 

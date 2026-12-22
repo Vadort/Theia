@@ -6,7 +6,7 @@
 // apparaît dans la palette sans autre changement.
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace,
   stateBox, statusBadge } from '../dom.js';
-import { formatDate, formatRelative } from '../format.js';
+import { formatDate, formatElapsed, formatRelative, parseApiDate, shortDuration } from '../format.js';
 import { icon } from '../icons.js';
 import { folderPath, hasCap } from '../perm.js';
 import { createCanvas, nodeOutputs } from '../workflow-canvas.js';
@@ -775,7 +775,8 @@ export async function render({ api, state, params, main, signal }) {
       replace(inspector, h('h2', {}, icon(b?.icon || 'info'), ' ', b?.label || n.brick), h('p', { class: 'help' }, b?.description || ''),
         summary(n) ? h('p', {}, summary(n)) : null,
         n.brick === 'webhook.receive' && wf?.webhook_url ? webhookBox(wf) : null,
-        h('div', { class: 'wf-node-live wf-inspector-live', id: 'wf-inspector-live' }));
+        h('div', { class: 'wf-node-live wf-inspector-live', id: 'wf-inspector-live' }),
+        h('div', { class: 'wf-inspector-history', id: 'wf-inspector-history' }));
       return;
     }
     replace(inspector, h('h2', {}, 'À propos'),
@@ -961,9 +962,17 @@ export async function render({ api, state, params, main, signal }) {
     busy(trigger, false);
   };
 
+  /** Temps passé par le job dans une brique, attente comprise ; brique en cours : « depuis ». */
+  const stepTime = (s) => {
+    if (s.finished_at && s.started_at) {
+      return h('span', { class: 'wf-step-time', title: `Arrivée ${formatDate(s.created_at)}, sortie ${formatDate(s.finished_at)}` },
+        ` · ${shortDuration(Math.max(0, (parseApiDate(s.finished_at) - parseApiDate(s.created_at)) / 1000))}`);
+    }
+    return s.finished_at || !s.created_at ? null : h('span', { class: 'wf-step-time' }, ` · depuis ${formatElapsed(s.created_at)}`);
+  };
   const stepRows = (run) => h('ol', { class: 'steps wf-run-steps' }, (run.steps || []).map((s) => h('li', {},
-    statusBadge(s.status === 'ready' || (s.status === 'running' && s.output?.waiting) ? 'waiting' : s.status), ' ', h('strong', {}, s.label), ' ',
-    h('span', { class: 'muted' }, brickSummary(bricks[s.brick], s.params, ctxSummary)),
+    statusBadge(s.status === 'ready' || (s.status === 'running' && s.output?.waiting) ? 'waiting' : s.status), ' ', h('strong', {}, s.label), stepTime(s),
+    ((text) => (text ? h('span', { class: 'muted' }, ' · ', text) : null))(brickSummary(bricks[s.brick], s.params, ctxSummary)),
     s.output?.decision ? h('span', {}, ` · ${s.output.decision === 'approved' ? 'validé' : 'refusé'} par ${s.output.decided_by}`,
       s.output.comment ? ` : « ${s.output.comment} »` : '') : null,
     s.attempts > 1 ? h('span', { class: 'muted' }, ` · ${s.attempts} essais`) : null,
@@ -1080,7 +1089,7 @@ export async function render({ api, state, params, main, signal }) {
         return h('li', { class: 'wf-approval' },
           h('div', {}, h('strong', {}, a.message || 'Valider ce média ?'),
             h('div', { class: 'muted' }, a.workflow_name, ' · ', a.asset_id ? h('a', { href: `#/assets/${a.asset_id}` }, a.asset_title || a.asset_code) : 'sans média',
-              a.since ? ` · depuis ${formatRelative(a.since)}` : '', a.timeout_at ? ` · délai ${formatRelative(a.timeout_at)}` : '')),
+              a.since ? ` · depuis ${formatElapsed(a.since)}` : '', a.timeout_at ? ` · expire ${formatRelative(a.timeout_at)}` : '')),
           approve ? h('div', { class: 'wf-approval-actions' }, comment,
             h('button', { type: 'button', class: 'btn btn-small btn-primary', onclick: (e) => decide('approved', e.currentTarget) }, icon('check'), 'Valider'),
             h('button', { type: 'button', class: 'btn btn-small btn-danger', onclick: (e) => decide('rejected', e.currentTarget) }, icon('close'), 'Refuser'))
@@ -1102,9 +1111,38 @@ export async function render({ api, state, params, main, signal }) {
         h('span', { class: `wf-chip wf-chip-${j.status}` }, LIVE_STATES[j.status] || j.status), ' ',
         j.asset_id ? h('a', { href: `#/assets/${j.asset_id}` }, j.asset_title || j.asset_code) : h('span', { class: 'muted' }, 'sans média'),
         j.asset_code ? h('span', { class: 'muted mono' }, ` ${j.asset_code}`) : null,
-        h('div', { class: 'muted' }, j.detail ? `${j.detail}${j.progress != null ? ` (${j.progress} %)` : ''} · ` : '', `depuis ${formatRelative(j.since)} · `,
-          h('button', { type: 'button', class: 'btn-link', onclick: () => showRun(j.run_id) }, 'voir le job'))))) : null);
+        h('div', { class: 'muted' }, j.detail ? `${j.detail}${j.progress != null ? ` (${j.progress} %)` : ''} · ` : '', `depuis ${formatElapsed(j.since)} · `,
+          h('button', { type: 'button', class: 'btn-link', onclick: () => showRun(j.run_id) }, 'voir le job')),
+        previousLine(j.previous)))) : null);
+      await loadHistory(JSON.stringify([c, jobs.map((j) => j.run_id)]));
     }
+  };
+  /** « Avant : Transcoder (1 min 29 s) » : temps passé par le média dans la brique précédente. */
+  const previousLine = (p) => (p ? h('div', { class: 'muted' }, 'Avant : ', p.label, p.seconds != null ? ` (${shortDuration(p.seconds)})` : '') : null);
+
+  // Historique de la brique choisie : relu quand les jobs présents changent, sinon toutes les 15 s.
+  let lastPast = { key: null, at: 0 };         // (pas « history » : nom de l'objet du navigateur)
+  const loadHistory = async (jobsKey) => {
+    const node = selectedNode;
+    const box = document.getElementById('wf-inspector-history');
+    if (!box || !node) return;
+    const key = `${selectedId}/${node}/${jobsKey}`;
+    if (box.childElementCount && lastPast.key === key && Date.now() - lastPast.at < 15000) return;
+    lastPast = { key, at: Date.now() };
+    const data = await api.workflowNodeHistory(selectedId, node, signal).catch(() => null);
+    if (!data || node !== selectedNode || !box.isConnected) return;
+    const top = box.querySelector('ul')?.scrollTop || 0;
+    replace(box, h('h3', {}, `Historique (${data.total})`),
+      data.items.length ? h('ul', { class: 'wf-live-jobs', 'aria-label': 'Médias passés dans cette brique' }, data.items.map((p) => h('li', {},
+        p.seconds != null ? [statusBadge(p.status), ' '] : null,
+        p.asset_id ? h('a', { href: `#/assets/${p.asset_id}` }, p.asset_title || p.asset_code) : h('span', { class: 'muted' }, 'sans média'),
+        p.asset_code ? h('span', { class: 'muted mono' }, ` ${p.asset_code}`) : null,
+        h('div', { class: 'muted' }, p.seconds != null ? [h('strong', {}, shortDuration(p.seconds)), ' dans la brique · '] : null, `${formatDate(p.finished_at)} · `,
+          h('button', { type: 'button', class: 'btn-link', onclick: () => showRun(p.run_id) }, 'voir le job')),
+        previousLine(p.previous)))) : h('p', { class: 'muted' }, 'Aucun média n’est encore passé dans cette brique.'),
+      data.total > data.items.length ? h('p', { class: 'muted' }, `${data.items.length} affichés sur ${data.total}.`) : null);
+    const list = box.querySelector('ul');
+    if (list) list.scrollTop = top;
   };
 
   /** Ouvre le détail d'un job dans le tableau Jobs (affiché s'il était masqué). */

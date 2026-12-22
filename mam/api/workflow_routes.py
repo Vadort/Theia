@@ -23,7 +23,7 @@ from typing import Annotated
 from fastapi.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -181,6 +181,23 @@ class LiveOut(BaseModel):
                                         description=f"par brique : jobs présents ({LIVE_JOBS_PER_NODE} au plus), avec leur média")
 
 
+class NodePassageOut(BaseModel):
+    run_id: uuid.UUID
+    asset_id: uuid.UUID | None
+    asset_code: str | None
+    asset_title: str | None
+    status: str = Field(description="succeeded | failed | cancelled")
+    arrived_at: datetime | None
+    finished_at: datetime | None
+    seconds: float | None = Field(description="temps passé dans la brique, attente comprise (null : déclencheur)")
+    previous: dict | None = Field(None, description="brique précédente du job : `label`, `seconds`")
+
+
+class NodeHistoryOut(BaseModel):
+    total: int = Field(description="passages terminés sur cette brique (jobs conservés, médias lisibles)")
+    items: list[NodePassageOut] = Field(description="les plus récents d'abord")
+
+
 # --- Outils ---------------------------------------------------------------------------------------------------------
 
 def _invalid(errors: dict[str, str]) -> HTTPException:
@@ -276,6 +293,25 @@ def _step_out(s: WorkflowStep) -> StepOut:
                    params=s.params or {}, status=s.status, attempts=s.attempts, output=s.output, error=s.error,
                    next_attempt_at=s.next_attempt_at, created_at=s.created_at, started_at=s.started_at,
                    finished_at=s.finished_at)
+
+
+def _spent(start: datetime | None, end: datetime | None) -> float | None:
+    """Secondes entre l'arrivée d'un job sur une brique et sa sortie."""
+    if start is None or end is None:
+        return None
+    utc = lambda d: d if d.tzinfo else d.replace(tzinfo=timezone.utc)      # noqa: E731 (SQLite : dates sans fuseau)
+    return max(0.0, round((utc(end) - utc(start)).total_seconds(), 1))
+
+
+def _previous_steps(db: Session, pairs: set[tuple[uuid.UUID, str | None]]) -> dict[tuple[uuid.UUID, str], dict]:
+    """Brique précédente (exécution, brique d'origine) → son nom et le temps que le job y a passé."""
+    pairs = {p for p in pairs if p[1]}
+    if not pairs:
+        return {}
+    rows = db.execute(select(WorkflowStep.run_id, WorkflowStep.node_id, WorkflowStep.brick, WorkflowStep.created_at,
+                             WorkflowStep.finished_at)
+                      .where(tuple_(WorkflowStep.run_id, WorkflowStep.node_id).in_(pairs))).all()
+    return {(r, n): {"label": _label(b), "seconds": _spent(a, f)} for r, n, b, a, f in rows}
 
 
 def _visible_runs(db: Session, principal: Principal):
@@ -603,23 +639,62 @@ def workflow_live(workflow_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
     # Médias présents sur chaque brique (clic sur une brique ou ses compteurs) : les plus anciens d'abord.
     jobs: dict[str, list[dict]] = {}
     present = db.execute(select(WorkflowStep.node_id, WorkflowStep.status, WorkflowStep.output, WorkflowStep.created_at,
-                                WorkflowRun.id, WorkflowRun.asset_id, Asset.code, Asset.title)
+                                WorkflowRun.id, WorkflowRun.asset_id, Asset.code, Asset.title, WorkflowStep.from_node_id)
                          .join(WorkflowRun, WorkflowRun.id == WorkflowStep.run_id)
                          .outerjoin(Asset, Asset.id == WorkflowRun.asset_id)
                          .where(WorkflowStep.run_id.in_(visible),
                                 (WorkflowStep.status.in_(ACTIVE_STEP)) | ((WorkflowStep.status == "failed") & (WorkflowRun.status == "failed")))
                          .order_by(WorkflowStep.created_at).limit(LIVE_JOBS_PER_NODE * 20)).all()
-    for node_id, st, output, since, run_id, asset_id, code, title in present:
+    previous = _previous_steps(db, {(row[4], row[8]) for row in present})
+    for node_id, st, output, since, run_id, asset_id, code, title, from_node in present:
         items = jobs.setdefault(node_id, [])
         if len(items) >= LIVE_JOBS_PER_NODE:
             continue
         out = output or {}
         shown = "ready" if st == "joining" or (st == "running" and out.get("waiting")) else st
         items.append({"run_id": str(run_id), "asset_id": str(asset_id) if asset_id else None, "asset_code": code,
-                      "asset_title": title, "status": shown, "since": since,
+                      "asset_title": title, "status": shown, "since": since, "previous": previous.get((run_id, from_node)),
                       "progress": out.get("progress") if shown == "running" else None,
                       "detail": out.get("detail") if st == "running" else None})
     return LiveOut(nodes=nodes, moves=moves, active_jobs=active, jobs=jobs)
+
+
+@router.get("/workflows/{workflow_id}/nodes/{node_id}/history", response_model=NodeHistoryOut)
+def workflow_node_history(workflow_id: uuid.UUID, node_id: str, db: Annotated[Session, Depends(get_db)],
+                          principal: Annotated[Principal, Depends(VIEW)],
+                          limit: Annotated[int, Query(ge=1, le=200)] = 50) -> NodeHistoryOut:
+    """Médias passés sur une brique du workflow (sortis de la brique : réussie, en échec ou abandonnée), les plus récents
+    d'abord, avec le temps passé dans la brique et dans la précédente. Déclencheur : les jobs lancés. L'historique suit
+    la conservation des jobs (`JOBS_RETENTION_DAYS`)."""
+    wf = _get(db, workflow_id)
+    node = next((n for n in (wf.graph or {}).get("nodes", []) if n["id"] == node_id), None)
+    if node is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "brique introuvable dans ce workflow")
+    visible = _visible_runs(db, principal).where(WorkflowRun.workflow_id == wf.id).with_only_columns(WorkflowRun.id)
+    if node["brick"] in bricks.TRIGGERS:
+        total = db.scalar(select(func.count()).select_from(visible.subquery())) or 0
+        rows = db.execute(select(WorkflowRun.id, WorkflowRun.asset_id, Asset.code, Asset.title, WorkflowRun.created_at)
+                          .outerjoin(Asset, Asset.id == WorkflowRun.asset_id).where(WorkflowRun.id.in_(visible))
+                          .order_by(WorkflowRun.created_at.desc(), WorkflowRun.id).limit(limit)).all()
+        return NodeHistoryOut(total=total, items=[
+            NodePassageOut(run_id=r, asset_id=a, asset_code=c, asset_title=t, status="succeeded", arrived_at=at,
+                           finished_at=at, seconds=None) for r, a, c, t, at in rows])
+    # Même brique seulement : un identifiant réemployé par une autre brique après une modification ne compte pas.
+    # `started_at` : une branche abandonnée avant d'avoir commencé n'est pas un passage.
+    where = (WorkflowStep.run_id.in_(visible), WorkflowStep.node_id == node_id, WorkflowStep.brick == node["brick"],
+             WorkflowStep.finished_at.is_not(None), WorkflowStep.started_at.is_not(None),
+             WorkflowStep.status.in_(("succeeded", "failed", "cancelled")))
+    total = db.scalar(select(func.count()).select_from(WorkflowStep).where(*where)) or 0
+    rows = db.execute(select(WorkflowStep.run_id, WorkflowStep.from_node_id, WorkflowStep.status, WorkflowStep.created_at,
+                             WorkflowStep.finished_at, WorkflowRun.asset_id, Asset.code, Asset.title)
+                      .join(WorkflowRun, WorkflowRun.id == WorkflowStep.run_id)
+                      .outerjoin(Asset, Asset.id == WorkflowRun.asset_id).where(*where)
+                      .order_by(WorkflowStep.finished_at.desc(), WorkflowStep.id).limit(limit)).all()
+    previous = _previous_steps(db, {(r[0], r[1]) for r in rows})
+    return NodeHistoryOut(total=total, items=[
+        NodePassageOut(run_id=r, asset_id=a, asset_code=c, asset_title=t, status=st, arrived_at=arrived, finished_at=end,
+                       seconds=_spent(arrived, end), previous=previous.get((r, origin)))
+        for r, origin, st, arrived, end, a, c, t in rows])
 
 
 @router.post("/workflows/{workflow_id}/runs", response_model=RunOut, status_code=status.HTTP_201_CREATED)

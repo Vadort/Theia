@@ -127,3 +127,22 @@ export function formatRelative(iso, now = Date.now()) {
   if (abs < 86400 * 7) return rtf.format(Math.round(diff / 86400), 'day');
   return formatDate(iso);
 }
+
+/** Durée courte (« 42 s », « 3 min 10 s », « 2 h 05 », « 3 j 4 h ») : temps passé dans une brique, durée moyenne d'un job… */
+export function shortDuration(seconds) {
+  if (seconds === null || seconds === undefined) return '—';
+  const s = Math.round(seconds);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
+  if (s >= 172800) return `${Math.floor(s / 86400)} j ${Math.floor((s % 86400) / 3600)} h`;
+  return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`;
+}
+
+/** Temps écoulé depuis une date (« 4 min »), à écrire après « depuis » ; `formatRelative` donne « il y a 4 minutes ». Les
+ *  secondes ne sont pas montrées au-delà d'une minute. */
+export function formatElapsed(iso, now = Date.now()) {
+  const t = parseApiDate(iso).getTime();
+  if (Number.isNaN(t)) return '—';
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  return shortDuration(s < 60 ? s : s - (s % 60));
+}

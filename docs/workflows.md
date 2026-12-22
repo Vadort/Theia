@@ -494,7 +494,13 @@ laisser toute la largeur au canevas ; le choix est mémorisé par le navigateur.
 Les jobs terminés sont supprimés après `JOBS_RETENTION_DAYS` jours (purge horaire de l'indexer) ; le workflow
 reste. Supprimer un workflow supprime son historique (refusé tant qu'un job est en cours).
 
-API : `GET /workflows/{id}/live` (jobs par brique et passages des 20 dernières secondes),
+**Historique d'une brique** : sous les médias présents, la brique choisie liste les 50 derniers médias qui y sont
+passés, avec le résultat, le **temps passé dans la brique** (attente comprise), la date de sortie et le temps passé dans
+la **brique précédente** (« Avant : … »), aussi indiqué pour les médias présents. Sur le déclencheur : les jobs lancés. Dans
+le détail d'un job, chaque étape affiche son temps ; après **Relancer**, il repart de la relance. L'historique suit la
+conservation des jobs (`JOBS_RETENTION_DAYS`).
+
+API : `GET /workflows/{id}/nodes/{brique}/history` (`limit`, 200 au plus), `GET /workflows/{id}/live` (jobs par brique et passages des 20 dernières secondes),
 `GET /workflow-runs` (`state`, `steps_done`, `steps_left`, `current`), `DELETE /workflow-runs/{id}` (job en échec
 seulement, 409 sinon) et `POST /workflow-runs/delete-failed` (`{"workflow_id": …}` facultatif ; droit `workflows.manage`).
 

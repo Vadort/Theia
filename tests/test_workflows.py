@@ -503,6 +503,47 @@ def test_live_view_counts_jobs_per_brick_and_moves(world):
     assert {r["steps_left"] for r in lst["items"]} == {1} and {r["state"] for r in lst["items"]} == {"on_hold"}
 
 
+def test_node_history_lists_past_media_with_time_spent(world):
+    client, Session, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids, steps=[
+        {"brick": "metadata.set", "params": {"fields": {"programme": "JT"}}}, {"brick": "wait", "params": {"seconds": 60}}])).json()
+    for i in range(3):
+        index(Session, add_asset(Session, ids["rushes"], title=f"r{i}"))
+    drain(Session)
+    with Session() as s:                                   # 90 s dans la première brique
+        for st in s.scalars(select(WorkflowStep).where(WorkflowStep.node_id == "s0")):
+            st.created_at = st.finished_at - timedelta(seconds=90)
+        s.commit()
+    url = f"/workflows/{wf['id']}/nodes"
+    past = client.get(f"{url}/s0/history?limit=2", headers=h["alice"]).json()
+    assert past["total"] == 3 and len(past["items"]) == 2
+    assert all(p["seconds"] == 90 and p["status"] == "succeeded" and p["asset_code"] and p["previous"] is None for p in past["items"])
+    assert client.get(f"{url}/s1/history", headers=h["alice"]).json() == {"total": 0, "items": []}      # encore dedans
+    live = client.get(f"/workflows/{wf['id']}/live", headers=h["alice"]).json()["jobs"]["s1"]
+    assert all(j["previous"] == {"label": "Écrire des métadonnées", "seconds": 90} for j in live)
+    trig = client.get(f"{url}/t/history", headers=h["alice"]).json()
+    assert trig["total"] == 3 and {p["asset_title"] for p in trig["items"]} == {"r0", "r1", "r2"}
+    assert client.get(f"{url}/inconnue/history", headers=h["alice"]).status_code == 404
+    drain(Session, now=datetime.now(timezone.utc) + timedelta(seconds=120))
+    done = client.get(f"{url}/s1/history", headers=h["alice"]).json()
+    assert done["total"] == 3 and all(p["previous"]["seconds"] == 90 and p["seconds"] >= 60 for p in done["items"])
+
+
+def test_retry_restarts_the_time_spent_in_the_brick(world):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids, steps=[{"brick": "log", "params": {"message": "x"}}]))
+    index(Session, add_asset(Session, ids["rushes"]))
+    drain(Session)
+    now = datetime.now(timezone.utc)
+    with Session() as s:
+        st = s.scalar(select(WorkflowStep))
+        run = s.get(WorkflowRun, st.run_id)
+        st.status, run.status, st.created_at = "failed", "failed", now - timedelta(hours=5)
+        s.flush()
+        engine.retry_run(s, run, now=now)
+        assert st.status == "ready" and st.created_at == now
+
+
 def test_steps_to_end_counts_longest_branch():
     g = {"nodes": [{"id": x, "brick": "wait"} for x in "tabcd"],
          "edges": [link("t", "a"), link("a", "b"), link("b", "c"), link("a", "d")]}

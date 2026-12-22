@@ -1,7 +1,7 @@
 // Activité et observabilité : services, workers et files de tâches, traitements, journal d'audit (admin).
 // Seules des informations non sensibles sont affichées (aucun hôte, aucune configuration).
 import { errorState, field, h, loadingState, pageHeader, replace, stateBox } from '../dom.js';
-import { AUDIT_LABELS, formatDate, mediaTypeLabel } from '../format.js';
+import { AUDIT_LABELS, formatDate, mediaTypeLabel, shortDuration } from '../format.js';
 import { accelList } from '../pad-qc.js';
 import { hasCap } from '../perm.js';
 
@@ -105,14 +105,7 @@ function ffmpegMeter(f) {
     f.accel ? h('details', { class: 'accel-details' }, h('summary', {}, 'Accélérations GPU et CPU par conteneur'), accelList(f.accel)) : null);
 }
 
-/** Durée courte : « 42 s », « 3 min 10 s », « 2 h 05 » (null : « — »). */
-export function shortDuration(seconds) {
-  if (seconds === null || seconds === undefined) return '—';
-  const s = Math.round(seconds);
-  if (s < 60) return `${s} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`;
-  return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`;
-}
+export { shortDuration };
 
 /** Alertes de la section Workflows (fonction pure, testée). */
 export function workflowAlerts(stats, online) {
