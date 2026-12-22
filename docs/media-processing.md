@@ -32,6 +32,30 @@ transcoder (worker) ──HTTP + jeton──▶ ffmpeg-launcher ──socket Doc
 
 Mise en place : `LAUNCHER_TOKEN` (secret) et `DOCKER_GID` (groupe du socket : `stat -c %g /var/run/docker.sock`) dans `.env`, écrits par `scripts/install.sh` ; l'image des jobs est celle du service transcoder (`FFMPEG_JOB_IMAGE`, défaut `mam-transcoder:latest`, à adapter si `COMPOSE_PROJECT_NAME` n'est pas `mam`). Docker ≥ 26 requis (montage d'un sous-dossier de volume). Pour plus de débit : `FFMPEG_MAX_CONTAINERS` (jusqu'à 12) et ressources par conteneur, dans la limite des ressources du serveur ; `--scale transcoder=N` n'augmente pas la limite globale.
 
+#### Conteneur CPU ou conteneur GPU : la différence
+
+C'est **la même image et la même isolation** ; un conteneur GPU reçoit en plus la carte NVIDIA. Theia choisit seul, job
+par job : GPU s'il est réellement utilisable et utile pour ce fichier, sinon CPU.
+
+| | Conteneur CPU | Conteneur GPU (NVENC / NVDEC) | Transcription (Whisper) |
+|---|---|---|---|
+| Qui calcule | le processeur, du décodage à l'encodage | la carte décode et encode, et filtre quand c'est possible ; le processeur garde l'audio, la lecture et l'écriture, et les filtres que la carte ne fait pas | la carte (CUDA) ; le processeur prépare le son |
+| Jobs | vignettes, formes d'onde, sonie, scripts, encodage ProRes / DNxHR / XDCAM, sources 4:2:2 et 4:4:4, contrôle PAD | proxys, proxy en direct, Transcoder vers H.264 / H.265, incrustation et sous-titres incrustés, décodage pour les plans et le contrôle qualité | brique Transcription |
+| Places | `FFMPEG_MAX_CONTAINERS` (4) | `FFMPEG_MAX_GPU_CONTAINERS` (4 avec un GPU), **en plus** des places CPU | prend des places **CPU** : mémoire du conteneur ÷ mémoire d'un conteneur normal, arrondi au-dessus (2 en général) |
+| Processeur | `FFMPEG_CONTAINER_CPUS` | la même limite, bien moins utilisée quand la carte fait tout | la même limite |
+| Mémoire vive | `FFMPEG_CONTAINER_MEMORY` | la même | `FFMPEG_CONTAINER_MEMORY_GPU` (1536m) |
+| Ce qui limite | le nombre de cœurs | les sessions NVENC et la mémoire de la carte | la mémoire de la carte |
+| Sans GPU, ou s'il échoue | — | refait entièrement sur CPU, dans une place CPU | la brique échoue avec la raison (GPU obligatoire) |
+
+Exemple, worker à 4 cœurs avec une carte NVIDIA et les réglages ci-dessus : jusqu'à **8 conteneurs**, 4 CPU et 4 GPU. Une
+transcription occupe 2 des 4 places CPU. Les jobs en trop attendent leur tour, ils n'échouent pas.
+
+- **Ajouter des places CPU** au-delà du nombre de cœurs n'accélère rien : les jobs se partagent les mêmes cœurs. Theia
+  plafonne d'ailleurs les places à « cœurs ÷ `FFMPEG_CONTAINER_CPUS` ». Il faut plus de cœurs, ou un autre worker.
+- **Ajouter des places GPU** n'aide que si la carte n'est pas déjà pleine ; ces jobs prennent aussi un peu de processeur.
+- L'analyse EBU R 103 et la conversion HDR → SDR utilisent la carte (OpenCL) mais comptent dans les places CPU : une
+  bonne part du travail reste sur le processeur.
+
 #### Accélération NVIDIA (NVENC)
 
 Pour chaque job de **proxy**, le transcoder choisit l'encodeur selon la disponibilité **réelle** de NVENC, la simple présence d'une carte ne suffisant pas :
