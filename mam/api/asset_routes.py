@@ -6,7 +6,7 @@
 """
 import logging
 import uuid
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated
 
 from starlette.concurrency import run_in_threadpool
@@ -19,6 +19,7 @@ from mam import object_quota
 from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
 from mam.api.deps import audit_event, check_capability, get_db, has_capability, not_archived, require_scope
 from mam.api.uploads import UploadForm, multipart_schema, read_upload_form, upload_body_max
+from mam.asset_files import files_of, release_files
 from mam.auth import Principal
 from mam.config import get_settings
 from mam import live
@@ -413,6 +414,7 @@ def _delete_asset(db: Session, storage: S3Storage, principal: Principal, asset_i
     folder_id = asset.folder_id
     for r in db.scalars(select(IngestRecording).where(IngestRecording.asset_id == asset.id)):
         live.drop_live(storage, r, status="replaced")     # segments du proxy en direct (au mieux)
+    beside = release_files(db, asset, network=True)       # fichiers des workflows, fichiers à côté de l'original
     db.delete(asset)
     db.flush()
     from mam.storage_refs import removable
@@ -428,7 +430,31 @@ def _delete_asset(db: Session, storage: S3Storage, principal: Principal, asset_i
         log.error("média supprimé de Theia mais fichiers restés dans le stockage objet (orphelins)", extra={"event": "storage_orphans", "action": "supprimer les objets listés dans « orphans » du stockage objet (MinIO) si l'espace est nécessaire", "asset_id": str(asset_id), "orphans": orphans})
     audit_event(db, "asset_deleted", user_id=str(principal.user.id), target_type="asset", target_id=str(asset_id),
                 folder_id=str(folder_id) if folder_id else None, storage_orphans=len(orphans) or None,
-                token_id=str(principal.token.id) if principal.token else None)
+                companion_files=beside or None, token_id=str(principal.token.id) if principal.token else None)
+
+
+class AssetFileOut(BaseModel):
+    id: str
+    parent: str | None = Field(description="élément dont ce fichier est tiré ; null : l'original")
+    kind: str = Field(description="original | proxy | waveform | thumbnail | pivot | companion (à côté de l'original) | work "
+                                  "(produit par un workflow) | attachment | version")
+    name: str
+    storage: str | None = Field(description="stockage SMB/NFS ou archive ; null : stockage de Theia (MinIO)")
+    path: str | None = Field(description="chemin sur ce stockage ; null : fichier pas encore produit")
+    size_bytes: int | None
+    status: str = Field(description="ready | pending | processing | failed | missing | archived | original (l'original sert de pivot)")
+    source: str | None = Field(description="brique et workflow qui ont produit le fichier")
+    attachment_id: uuid.UUID | None
+    created_at: datetime | None
+
+
+@router.get("/assets/{asset_id}/files", response_model=list[AssetFileOut])
+def asset_files(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                principal: Annotated[Principal, Depends(require_scope("read"))]) -> list[AssetFileOut]:
+    """Tous les fichiers du média : l'original, puis ce que Theia en a tiré (proxy, forme d'onde, vignette, format pivot,
+    sous-titres, rapports, versions…), avec l'emplacement de chacun. Droit `read`."""
+    asset = _asset_for(db, principal, asset_id, Right.READ)
+    return [AssetFileOut(**f) for f in files_of(db, asset, get_settings().s3_bucket)]
 
 
 @router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)

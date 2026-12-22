@@ -332,6 +332,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     deleteSubclip: (id) => request('DELETE', `/subclips/${id}`),
     markers: (assetId, signal) => request('GET', `/assets/${assetId}/markers`, { signal }),
     clearMarkers: (assetId) => request('DELETE', `/assets/${assetId}/markers`),
+    /** Tous les fichiers du média : original, puis ce que Theia en a tiré ({id, parent, path…}). */
+    assetFiles: (id, signal) => request('GET', `/assets/${encodeURIComponent(id)}/files`, { signal }),
     attachments: (assetId, signal) => request('GET', `/assets/${assetId}/attachments`, { signal }),
     deleteAttachment: (id) => request('DELETE', `/attachments/${id}`),
     sendAsset: (assetId, body) => request('POST', `/assets/${assetId}/sends`, { json: body }),

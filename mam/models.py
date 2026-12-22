@@ -863,8 +863,7 @@ class StoragePendingFile(Base):
 
 
 class StorageCompanionFile(Base):
-    """Fichier annexe écrit par un workflow sur un stockage (sous-titres, métadonnées, fichier « à côté de
-    l'original ») : le scan l'ignore, il ne devient jamais un média et ne relance aucun workflow. Ligne écrite avant le
+    """Fichier annexe écrit par un workflow à côté de l'original d'un média (sous-titres, métadonnées, proxy…) : le scan l'ignore, il ne devient jamais un média et ne relance aucun workflow. Ligne écrite avant le
     fichier, retirée par le scan quand le fichier n'existe plus."""
 
     __tablename__ = "storage_companion_files"
@@ -874,6 +873,10 @@ class StorageCompanionFile(Base):
     storage_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("storages.id", ondelete="CASCADE"))
     path: Mapped[str] = mapped_column(String(1024))
     job_id: Mapped[uuid.UUID | None] = mapped_column()                       # travail média qui l'a écrit (reprise)
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), index=True)
+    # Tel que Theia l'a écrit : modifié depuis à la main, il n'est pas supprimé avec le média.
+    size: Mapped[int | None] = mapped_column(BigInteger)
+    mtime: Mapped[float | None] = mapped_column(Float)
     written_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -1055,7 +1058,7 @@ class WorkflowMediaJob(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True)
     step_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_steps.id", ondelete="SET NULL"))
-    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), index=True)
     kind: Mapped[str] = mapped_column(String(16))                 # transcode | qc | copy | deposit | purge
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
@@ -1066,6 +1069,8 @@ class WorkflowMediaJob(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # Fichiers de travail (clés « workflow/… » du stockage objet) supprimés : nettoyage après JOBS_RETENTION_DAYS.
     cleaned: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Média supprimé : fichiers de travail supprimés dès la fin du job, sans attendre la rétention.
+    discard: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

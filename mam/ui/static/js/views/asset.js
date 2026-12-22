@@ -14,6 +14,7 @@ import { folderById, mediaToken } from '../store.js';
 import { customMetadataSection } from '../metadata.js';
 import { productionSection } from '../fields.js';
 import { renameControl, versionsSection } from '../versions.js';
+import { filesSection } from '../asset-files.js';
 import { historySection } from '../history.js';
 import { decisionNode, encoderNode } from '../decision.js';
 import { sendSection } from '../send.js';
@@ -165,6 +166,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let custom = { key: null, section: null };  // idem : une saisie en cours survit à l'actualisation automatique
   let production = { key: null, section: null };   // informations de production : même principe
   let rename = { key: null, control: null };   // renommage en cours : conservé lui aussi
+  let files = null;                            // arborescence des fichiers du média
   let history = null;                          // historique des actions (journal d'audit, workflows)
   let versions = null;                         // historique des versions, rechargé quand la version change
   let sends = null;                            // envois « Send to » (suivi autonome, actualisé tant qu'un envoi est actif)
@@ -227,7 +229,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
           title: `Supprimer « ${asset.title} » ?`,
           message: 'Cette action est définitive.',
           consequences: [asset.location ? `Le fichier original reste sur le stockage « ${asset.location.storage_name} » (il n’est jamais supprimé par Theia) ; un prochain scan pourra l’indexer à nouveau.`
-            : 'Le fichier original est supprimé du stockage.', 'La vignette et le proxy sont supprimés.',
+            : 'Le fichier original est supprimé du stockage.', 'Tout ce que Theia en a tiré est supprimé : proxy, vignette, forme d’onde, versions, sous-titres, rapports et fichiers écrits à côté de l’original.',
             'Le média disparaît de la recherche pour tous les utilisateurs.', 'La suppression est inscrite au journal d’audit.'],
           confirmLabel: 'Supprimer définitivement' });
         if (!ok) return;
@@ -366,6 +368,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
     }
     if (!versions) versions = versionsSection({ api, asset, token: tokenError || !mayDownload ? null : token });
     else versions.update(asset, tokenError ? null : token);
+    if (!files) files = filesSection({ api, asset, getToken: () => (tokenError ? null : token) });
+    else files.update(asset);
     if (!history) history = historySection({ api, asset });
     else history.update(asset);
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
@@ -383,8 +387,6 @@ export async function render({ api, state, args, main, signal, navigate }) {
       ...pair('Codec audio', audio.codec_name ? `${audio.codec_name}${audio.channels ? `, ${audio.channels} ${audio.channels > 1 ? 'canaux' : 'canal'}` : ''}${audio.sample_rate ? ` · ${Number(audio.sample_rate) / 1000} kHz` : ''}` : '—'),
       ...pair('Conteneur', meta.format_name || '—'),
       ...pair('Dossier', folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : '—'),
-      ...pair('Emplacement physique', asset.location ? h('span', {}, `${(asset.location.protocol || '').toUpperCase()} « ${asset.location.storage_name} » : `,
-        h('span', { class: 'mono' }, asset.location.path)) : 'Stockage objet de Theia'),
       ...pair('Déposé le', formatDate(asset.created_at)),
       ...pair('Identifiant', h('span', { class: 'mono' }, asset.id)));
     const toolbar = download || moveForm || actions.length || sends
@@ -435,6 +437,8 @@ export async function render({ api, state, args, main, signal, navigate }) {
         h('div', { class: 'card' }, sends.node)),
       h('section', { 'aria-labelledby': 'h-versions' }, h('h2', { id: 'h-versions' }, `Versions (actuelle : v${asset.file_version || 1})`),
         h('div', { class: 'card' }, versions.node)),
+      h('section', { 'aria-labelledby': 'h-files' }, h('h2', { id: 'h-files' }, 'Fichiers du média'),
+        h('div', { class: 'card' }, files.node)),
       h('section', { 'aria-labelledby': 'h-history' }, h('h2', { id: 'h-history' }, 'Historique'),
         h('div', { class: 'card' }, history.node)));
     schedule(asset);

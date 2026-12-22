@@ -57,7 +57,7 @@ FFMPEG_JOBS = Counter("mam_ffmpeg_jobs_total", "Jobs FFmpeg terminés par type d
 FFMPEG_DURATION = Histogram("mam_ffmpeg_job_duration_seconds", "Durée d'un job FFmpeg", ["kind"], buckets=DURATION_BUCKETS)
 FFMPEG_RUNNING = Gauge("mam_ffmpeg_jobs_running", "Jobs FFmpeg en cours dans ce processus", ["kind"], multiprocess_mode="livesum")
 # Travaux média des workflows (service transcoder, nœud media) : type = travail, ou traitement pour « op »
-WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "script", "analyze", "transcribe",
+WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "purge_files", "script", "analyze", "transcribe",
                         "rewrap", "timecode", "convert", "overlay", "slate", "pse", "loudness", "subtitles", "scenes",
                         "conform", "checksum", "sidecar", "audiomap", "deliver", "archive", "restore", "ocr")
 WORKFLOW_MEDIA = Counter("mam_workflow_media_finished_total", "Travaux média des workflows terminés par type et issue "

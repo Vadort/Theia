@@ -159,8 +159,8 @@ convention retirée fait échouer la brique « Renommer » avec la raison, jusqu
 
 | Choix | Effet |
 |---|---|
-| **L'asset seulement** | fiche, métadonnées et fichiers produits (proxy, vignette, forme d'onde) supprimés ; le fichier original reste sur son **stockage SMB/NFS**. Refusé (échec avec la raison) pour un original déposé dans le stockage de Theia : le garder sans fiche le rendrait introuvable |
-| **L'asset et ses fichiers** | fiche et tous les fichiers du stockage de Theia (original, versions, dérivés). Original sur un **stockage SMB/NFS** : supprimé **du partage** aussi (voir ci-dessous) |
+| **L'asset seulement** | fiche, métadonnées et fichiers du stockage de Theia supprimés (proxy, vignette, forme d'onde, sous-titres, rapports, versions, fichiers des workflows) ; sur le **stockage SMB/NFS**, l'original et les fichiers écrits à côté de lui restent. Refusé (échec avec la raison) pour un original déposé dans le stockage de Theia : le garder sans fiche le rendrait introuvable |
+| **L'asset et ses fichiers** | fiche et tous les fichiers du stockage de Theia (original, versions, dérivés, sous-titres, rapports, fichiers des workflows). Original sur un **stockage SMB/NFS** : supprimé **du partage** aussi, avec les fichiers que Theia avait écrits à côté de lui (voir ci-dessous) |
 
 Purge sur un stockage SMB/NFS (choix « L'asset et ses fichiers ») : le fichier est supprimé **d'abord**, par le
 service transcoder du nœud media (seul à monter les stockages en écriture), puis la fiche. Le stockage doit être
@@ -168,7 +168,13 @@ configuré **en écriture** : en lecture seule, l'étape échoue et le média re
 partage) laisse aussi le média intact ; **Relancer** refait la purge. Un fichier déjà absent n'est pas une erreur.
 Theia n'écrit sur un stockage SMB/NFS que par une action choisie : cette purge, les briques Déposer, Écrire un fichier compagnon, Copie physique et
 Archiver, Send to, l'ingest et le watch folder (destination, original supprimé si demandé). Le bouton **Supprimer** de l'interface, lui, ne touche
-jamais au partage (un nouveau scan réindexerait le fichier).
+jamais à l'original sur le partage (un nouveau scan le réindexerait).
+
+Fichiers écrits par Theia **à côté de l'original** (sous-titres, XML, proxy…) : supprimés du partage par le bouton
+**Supprimer** et par « L'asset et ses fichiers ». Gardés, avec un avertissement dans les journaux : un fichier modifié à
+la main depuis, ou un stockage passé en lecture seule. Les fichiers de travail des workflows partent dès que leur job est
+terminé (10 min au plus), sans attendre la rétention. Les fichiers **livrés ailleurs** (Send to, Livrer, Déposer sur un
+stockage choisi, archive) ne sont jamais supprimés.
 
 Un fichier encore désigné par une **copie virtuelle** n'est jamais supprimé (ni du stockage de Theia, ni du partage) :
 il part avec le dernier asset qui le désigne. Les fichiers du stockage de Theia sont supprimés **après** la

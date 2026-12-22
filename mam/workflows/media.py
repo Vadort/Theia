@@ -20,7 +20,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 log = logging.getLogger("mam.workflows.media")
 
@@ -826,7 +826,7 @@ class MediaRunner:
                 step = db.get(WorkflowStep, job.step_id) if job.step_id else None
                 # Étape annulée, ou exécution supprimée (workflow supprimé : run_id et step_id remis à NULL) : rien n'attend
                 # plus le résultat, le travail n'est pas exécuté (constaté : des dizaines exécutées pour rien).
-                orphan = job.step_id is None and job.run_id is None
+                orphan = job.step_id is None and job.run_id is None and job.kind != "purge_files"
                 if orphan or (job.step_id and (step is None or step.status not in ("running", "ready", "on_hold"))):
                     db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job.id, WorkflowMediaJob.status == "pending")
                                .values(status="cancelled", finished_at=utcnow(), detail="étape annulée"))
@@ -1114,7 +1114,7 @@ class MediaRunner:
             kind, params, attempts = job.kind, dict(job.params or {}), job.attempts
             ctx = {"media_job_id": str(job.id), "kind": kind, "run_id": str(job.run_id) if job.run_id else None}
         handler = {"transcode": self._transcode, "qc": self._qc, "copy": self._copy, "deposit": self._deposit, "stat": self._stat,
-                   "purge": self._purge, "script": self._script, "op": self._op, "analyze": self._analyze,
+                   "purge": self._purge, "purge_files": self._purge_files, "script": self._script, "op": self._op, "analyze": self._analyze,
                    "transcribe": self._transcribe, "loudness": self._loudness, "subtitles": self._subtitles,
                    "scenes": self._scenes, "conform": self._conform, "checksum": self._checksum,
                    "sidecar": self._sidecar, "deliver": self._deliver, "archive": self._archive,
@@ -1711,14 +1711,23 @@ class MediaRunner:
 
     def _register_companion(self, job_id, sid, rel: str) -> None:
         """Fichier annexe noté AVANT son écriture : un scan qui passe à cet instant ne l'indexe pas."""
-        from mam.models import StorageCompanionFile
+        from mam.models import StorageCompanionFile, WorkflowMediaJob
         with self.session() as db:
+            job = db.get(WorkflowMediaJob, job_id)
             row = db.scalar(select(StorageCompanionFile).where(StorageCompanionFile.storage_id == sid,
                                                                StorageCompanionFile.path == rel))
             if row is None:
                 row = StorageCompanionFile(storage_id=sid, path=rel)
                 db.add(row)
             row.job_id, row.written_at = job_id, datetime.now(timezone.utc)
+            row.asset_id, row.size, row.mtime = job.asset_id if job else None, None, None
+            db.commit()
+
+    def _companion_written(self, sid, rel: str, size: int, mtime: float) -> None:
+        from mam.models import StorageCompanionFile
+        with self.session() as db:
+            db.execute(update(StorageCompanionFile).where(StorageCompanionFile.storage_id == sid, StorageCompanionFile.path == rel)
+                       .values(size=size, mtime=mtime))
             db.commit()
 
     def _deposit_one(self, job_id, p: dict) -> dict:
@@ -1763,8 +1772,10 @@ class MediaRunner:
                     os.remove(tmp)
                 except OSError:
                     log.warning("fichier temporaire de dépôt non supprimé", extra={"event": "workflow_deposit_tmp_left"})
-        rel = os.path.relpath(final, base)
-        return {"storage": name, "path": rel, "size": size, "mtime": os.path.getmtime(final)}
+        rel, mtime = os.path.relpath(final, base), os.path.getmtime(final)
+        if p.get("companion"):
+            self._companion_written(sid, rel, size, mtime)
+        return {"storage": name, "path": rel, "size": size, "mtime": mtime}
 
     def _deliver(self, job_id, p: dict) -> dict:
         """Envoi d'un fichier vers une destination distante (SFTP, FTPS, FTP, S3) : lu en flux depuis le stockage,
@@ -1967,6 +1978,52 @@ class MediaRunner:
         except PermissionError as exc:
             raise JobFailed(f"suppression refusée par « {name} » (droits du partage) : {exc.strerror}") from None
         return {"storage": name, "path": p["path"], "removed": True}
+
+    def _purge_files(self, job_id, p: dict) -> dict:
+        """Média supprimé : fichiers que Theia avait écrits à côté de l'original. Un fichier modifié depuis, devenu un
+        média, ou sur un stockage passé en lecture seule est gardé ; un partage injoignable : nouvel essai."""
+        from mam.models import Asset, Storage, StorageCompanionFile
+        from mam.storages.files import resolve
+        removed, kept, offline = [], [], None
+        for f in p.get("files") or []:
+            sid = uuid.UUID(f["storage_id"])
+            with self.session() as db:
+                storage = db.get(Storage, sid)
+                row = db.get(StorageCompanionFile, uuid.UUID(f["id"]))
+                is_asset = db.scalar(select(Asset.id).where(Asset.storage_id == sid, Asset.location_path == f["path"]).limit(1))
+                if storage is None or row is None:            # stockage supprimé, ou déjà fait (reprise)
+                    continue
+                name, read_only = storage.name, storage.read_only
+            label = f"{name} › {f['path']}"
+            try:
+                if is_asset is not None or read_only:
+                    kept.append(label)
+                    continue
+                path = resolve(self.mount_root, sid, f["path"], self.require_mount)
+                st = os.stat(path)
+                if f.get("size") is None or st.st_size != f["size"] or abs(st.st_mtime - (f.get("mtime") or 0)) > 2:
+                    kept.append(label)                         # corrigé à la main depuis : jamais supprimé
+                    continue
+                os.remove(path)
+                removed.append(label)
+            except FileNotFoundError:
+                pass
+            except PermissionError:
+                kept.append(label)
+                continue
+            except Exception as exc:
+                offline = exc
+                continue
+            with self.session() as db:
+                db.execute(delete(StorageCompanionFile).where(StorageCompanionFile.id == uuid.UUID(f["id"])))
+                db.commit()
+        if offline is not None:
+            raise RuntimeError(f"stockage injoignable : {offline}") from offline
+        if kept:
+            log.warning("média supprimé : %d fichier(s) gardé(s) à côté de l'original", len(kept),
+                        extra={"event": "companion_files_kept", "files": kept[:50], "title": p.get("title"),
+                               "action": "fichiers modifiés depuis leur écriture, ou stockage en lecture seule : les supprimer à la main si besoin"})
+        return {"removed": removed, "kept": kept}
 
 
     def _script(self, job_id, p: dict) -> dict:

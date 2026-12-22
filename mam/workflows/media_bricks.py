@@ -503,8 +503,6 @@ def deposit_targets(db: Session, principal: Principal) -> list[Storage]:
 
 DEPOSIT_PLACES = {"storage": "Un stockage choisi", "beside": "À côté de l'original (même dossier, même nom)"}
 DEPOSIT_SOURCES = {**media.SOURCES, "transcripts": "Tous les fichiers de la transcription (SRT, WebVTT, texte)"}
-# Fichiers annexes : écrits sur un stockage indexé, ils ne deviennent jamais des médias (voir mam.storages.scanner).
-COMPANION_EXTS = NON_MEDIA_EXTS - {"png"}
 NO_TRANSCRIPT = "aucune transcription faite avant cette brique : placez une brique « Transcription » avant"
 
 
@@ -691,8 +689,7 @@ def _run_deposit(ctx: StepContext) -> dict:
             raise BrickError(f"sous-dossier invalide : {exc}") from None
     items = [{"source_key": f["key"], "size": f.get("size"), "filename": name_of(f)} for f in files]
     await_job(ctx, "deposit", {**items[0], **({"files": items} if len(items) > 1 else {}), "storage_id": ctx.params["storage_id"],
-                               "subdir": subdir, "conflict": conflict,
-                               "companion": all((f.get("ext") or "").lower() in COMPANION_EXTS for f in files)},
+                               "subdir": subdir, "conflict": conflict},
               {"source": files[0].get("label")})
 
 

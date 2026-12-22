@@ -36,7 +36,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -328,11 +328,16 @@ def _sweep_batch(session_factory: Callable[[], Session], days: int, now: datetim
     from mam.storage_refs import still_used
     gone = WorkflowRun.id.is_(None)                    # exécution supprimée (run_id vidé ou ligne absente)
     removed = 0
+    # Média supprimé (fiche ou brique « Supprimer ») : fichiers inutiles dès la fin du job, sauf si celui-ci a continué
+    # sur un autre média.
+    dropped = and_(WorkflowMediaJob.discard.is_(True), WorkflowRun.finished_at.is_not(None),
+                   ~select(Asset.id).where(Asset.id == WorkflowRun.asset_id).exists())
     with session_factory() as db:
         jobs = list(db.scalars(select(WorkflowMediaJob).outerjoin(WorkflowRun, WorkflowRun.id == WorkflowMediaJob.run_id)
                                .where(WorkflowMediaJob.cleaned.is_(False),
                                       WorkflowMediaJob.status.in_(("done", "failed", "cancelled")),
-                                      or_(gone, WorkflowRun.finished_at < now - timedelta(days=days)) if days > 0 else gone)
+                                      or_(gone, dropped, WorkflowRun.finished_at < now - timedelta(days=days)) if days > 0
+                                      else or_(gone, dropped))
                                .order_by(WorkflowMediaJob.created_at, WorkflowMediaJob.id)
                                .limit(batch)))
         if not jobs:

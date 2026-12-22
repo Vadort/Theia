@@ -6,9 +6,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from mam.models import PLAYOUT_TAG, Asset, AssetAttachment, SendJob, Storage, StorageCompanionFile, StoragePendingFile
+from mam.models import (PLAYOUT_TAG, Asset, AssetAttachment, Derivative, DerivativeKind, DerivativeStatus, FolderGrant, FolderRole,
+                        SendJob, Storage, StorageCompanionFile, StoragePendingFile)
 from mam.transcoder.nvenc import NvencDetector, NvencStatus
 from mam.workflows import engine, media, whisper_job
 from tests.test_storage_watch import STABLE, assets, run_due, watch
@@ -189,3 +190,76 @@ def test_scan_ignores_companions_and_forgets_deleted_ones(scan_env):
     scan()
     with Session() as s:
         assert s.scalars(select(StorageCompanionFile.path)).all() == ["tard.mp4"]
+
+
+# --- Arborescence et suppression d'un média ---------------------------------------------------------------------------
+
+def test_files_tree_lists_every_file_with_its_path(media_world):
+    client, Session, h, ids, storage, base, *_ = media_world
+    sid, a, d = nas(media_world, "film.mxf")
+    with Session() as s:
+        for kind, key in (("thumbnail", "derivatives/x/t.jpg"), ("proxy", "derivatives/x/p.mp4"), ("waveform", "derivatives/x/w.json")):
+            s.add(Derivative(asset_id=a, kind=DerivativeKind(kind), status=DerivativeStatus.READY, format="x", storage_key=key))
+        s.commit()
+    run, _ = launch(media_world, [node("tr", "media.transcribe", language="fr"),
+                                  node("d", "media.deposit", source="last", place="beside"),
+                                  node("r", "report.create", format="pdf")], a)
+    assert run.status == "succeeded", run.error
+    r = client.get(f"/assets/{a}/files", headers=h["alice"])
+    assert r.status_code == 200, r.text
+    files = r.json()
+    by = {f["id"]: f for f in files}
+    assert files[0]["id"] == "original" and files[0]["path"] == "rushes/film.mxf" and files[0]["storage"].startswith("NAS")
+    assert by["waveform"]["parent"] == "proxy" and by["proxy"]["path"].endswith("/derivatives/x/p.mp4")
+    beside = [f for f in files if f["kind"] == "companion"]
+    assert [f["path"] for f in beside] == ["rushes/film.srt"] and beside[0]["size_bytes"] > 0
+    work_files = [f for f in files if f["kind"] == "work"]
+    assert {f["name"].rsplit(".", 1)[-1] for f in work_files} == {"srt", "vtt", "txt"} and "Transcription" in work_files[0]["source"]
+    assert [f["name"] for f in files if f["kind"] == "attachment"] == ["film_rapport.pdf"]
+    assert client.get(f"/assets/{a}/files", headers=h["carol"]).status_code == 404
+
+
+def _transcribed(media_world, extra=()):
+    sid, a, d = nas(media_world, "film.mxf")
+    with media_world[1]() as s:
+        grant(s, media_world[3]["alice"], "assets.delete")
+        s.execute(update(FolderGrant).where(FolderGrant.folder_id == media_world[3]["rushes"],
+                                            FolderGrant.user_id == media_world[3]["alice"]).values(role=FolderRole.MANAGER))
+        s.commit()
+    run, _ = launch(media_world, [node("tr", "media.transcribe", language="fr"),
+                                  node("d", "media.deposit", source="transcripts", place="beside"),
+                                  node("r", "report.create", format="pdf"), *extra], a)
+    assert run.status == "succeeded", run.error
+    return a, d
+
+
+def _leftovers(base):
+    return [k for k in base.objects if k.startswith(("workflow/", "attachments/"))]
+
+
+def test_delete_button_removes_everything_generated_but_not_the_original(media_world):
+    client, Session, h, ids, storage, base, runner, *_ = media_world
+    a, d = _transcribed(media_world)
+    (d / "film.vtt").write_text("corrigé à la main par le montage")
+    assert client.delete(f"/assets/{a}", headers=h["alice"]).status_code == 204
+    work(Session, runner())
+    engine.sweep_work_files(Session, 30, storage=storage)
+    assert sorted(os.listdir(d)) == ["film.mxf", "film.vtt"] and _leftovers(base) == []      # corrigé depuis : gardé
+    with Session() as s:
+        assert s.scalars(select(StorageCompanionFile.path)).all() == ["rushes/film.vtt"]
+
+
+@pytest.mark.parametrize("mode,left", [("media", []), ("asset", ["film.mxf", "film.srt", "film.txt", "film.vtt"])])
+def test_delete_brick_removes_generated_files(media_world, mode, left):
+    client, Session, h, ids, storage, base, runner, *_ = media_world
+    a, d = _transcribed(media_world, [node("x", "asset.delete", mode=mode)])
+    work(Session, runner())
+    engine.sweep_work_files(Session, 0, storage=storage)
+    assert sorted(os.listdir(d)) == left and _leftovers(base) == []
+
+
+def test_files_of_a_living_asset_are_never_swept_early(media_world):
+    storage, base = media_world[4:6]
+    _transcribed(media_world)
+    engine.sweep_work_files(media_world[1], 30, storage=storage)
+    assert len([k for k in base.objects if k.startswith("workflow/")]) == 3

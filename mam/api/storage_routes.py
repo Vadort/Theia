@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from mam.api.deps import audit_event, get_db, has_capability, require_capability, require_scope
 from mam.api.ingest_routes import field_error, _clean_name
+from mam.asset_files import release_files
 from mam.auth import Principal
 from mam.config import get_settings
 from mam.storage import S3Storage, StorageError, get_storage
@@ -551,6 +552,7 @@ def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
         keys += [d.storage_key for d in asset.derivatives if not d.uses_original and d.storage_key]
         keys += [v.storage_key for v in asset.versions if v.storage_key]
         keys += [a.storage_key for a in asset.attachments]
+        release_files(db, asset, network=False)        # fichiers des workflows ; rien n'est supprimé sur le partage
         db.delete(asset)
         removed += 1
     db.flush()

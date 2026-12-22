@@ -1121,6 +1121,11 @@ def _run_delete(ctx: StepContext) -> dict:
         info["source_path"] = f"{purged.get('storage')} › {purged.get('path')}"
     if shared:
         info["message"] = "fichier original conservé : une copie virtuelle le désigne encore"
+    from mam.asset_files import release_files
+    # Fichiers produits par les workflows (supprimés à la fin de ce job) ; à côté de l'original : seulement avec lui.
+    beside = release_files(ctx.db, asset, network=mode == "media" and not shared)
+    if beside:
+        info["companion_files"] = beside
     ctx.db.delete(asset)
     ctx.db.flush()
     ctx.asset = None

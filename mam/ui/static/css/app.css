@@ -755,6 +755,13 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .rename-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .rename-form input { min-width: min(28rem, 70vw); }
 .versions tr.is-current td { background: var(--primary-soft); }
+.file-tree, .file-tree ul { list-style: none; margin: 0; padding: 0; }
+.file-tree ul { margin-left: .8rem; padding-left: 1rem; border-left: 1px solid var(--border); }
+.file-node { padding: .4rem 0; }
+.file-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .6rem; }
+.file-head span, .file-head a, .file-path code { overflow-wrap: anywhere; }
+.file-path { font-size: .85rem; }
+.asset-files .actions { margin-top: .6rem; }
 .asset-history td.nowrap { white-space: nowrap; }
 .asset-history .actions { margin-top: .6rem; display: flex; gap: .5rem; }
 
