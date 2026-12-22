@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import replace
 from collections.abc import Callable
 
@@ -101,6 +102,7 @@ class Transcoder:
         # place jusqu'à busy_wait_seconds, sans compter de tentative (sinon 3 refus en 1 s abandonnaient la tâche).
         self.busy_wait_seconds = 3600
         self.sleep = time.sleep
+        self.slots = None                    # places FFmpeg partagées : rendue pendant l'attente du lanceur
         self._job = threading.local()        # dérivé traité par ce fil : attente d'une place affichée, priorité relue
 
     def handle(self, task: Task) -> None:
@@ -389,7 +391,8 @@ class Transcoder:
                     else:
                         log.info("lanceur FFmpeg plein : %s en attente d'une place", kind,
                                  extra={"event": "derivative_launcher_busy", "kind": kind})
-                self.sleep(turn.delay(exc))
+                with self.slots.pause("live" if kind == "live" else "default") if self.slots else nullcontext():
+                    self.sleep(turn.delay(exc))
                 if not exc.next_in_line:
                     turn.priority = LIVE_PRIORITY if kind == "live" else self._priority(deriv_id)   # modifiable pendant l'attente
 
@@ -936,6 +939,7 @@ def main() -> None:
         transcoder, slots, threads = _docker_mode(s, queue, profile)
     else:
         transcoder, slots, threads = _local_mode(s, queue, profile)
+    transcoder.slots = slots
     _start_senders(s, queue, slots)
     _start_workflow_media(s, transcoder, slots)
     # Proxys en direct : seulement là où l'enregistrement en cours est lisible (nœud de l'ingest) ; ailleurs, la file

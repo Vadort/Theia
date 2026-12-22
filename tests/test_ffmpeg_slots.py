@@ -150,7 +150,7 @@ def test_idle_workers_hold_no_slot_so_other_requesters_get_one():
             pool.release(tok)
         queue.enqueue("derive", "proxy", "a-1")                      # une tâche arrive : elle est traitée
         for _ in range(50):
-            if handled:
+            if handled and pool.active() == 0:
                 break
             time.sleep(0.1)
         assert handled == ["a-1"] and pool.active() == 0             # place rendue après le traitement
@@ -298,3 +298,72 @@ def test_node_limit_validated_and_bounded_by_global():
         SlotPool(fakeredis.FakeRedis(), 8, node="wrk1", node_limit=13)
     assert SlotPool(fakeredis.FakeRedis(), 2, node="wrk1", node_limit=6).node_limit == 2
     assert SlotPool(fakeredis.FakeRedis(), 8, node="wrk1", node_limit=3).live_limit == 2   # quota sur le nœud
+
+
+# --- Attente du lanceur : la place est rendue (test de charge : workflows bloqués 16 min par des proxys en attente) --
+
+def test_pause_gives_the_slot_back_then_takes_one_again():
+    pool = SlotPool(fakeredis.FakeRedis(), 1, lease_seconds=1)
+    with pool.pause():                                              # aucune place tenue : sans effet
+        assert pool.active() == 0
+    with pool.hold(pool.try_acquire()):
+        with pool.pause():
+            other = pool.try_acquire()
+            assert other is not None                                # la place sert à un autre traitement
+            time.sleep(0.5)                                         # battement pendant l'attente : rien n'est repris
+            pool.release(other)
+        assert pool.active() == 1 and pool.try_acquire() is None
+        time.sleep(1.5)
+        assert pool.active() == 1                                   # nouveau bail bien renouvelé
+    assert pool.active() == 0
+
+
+def test_proxies_waiting_for_a_gpu_place_never_block_the_other_jobs():
+    """File de proxys sans fin et GPU plein : un travail de workflow obtient une place FFmpeg tout de suite."""
+    import signal as _signal
+
+    from mam.queue import TaskQueue
+    from mam.runner import run_workers
+    from mam.transcoder.remote import LauncherBusy
+    from mam.transcoder.worker import Transcoder
+    r = fakeredis.FakeRedis(decode_responses=True)
+    queue, pool = TaskQueue(r, 3, 60, 3600), SlotPool(r, 3)
+    for i in range(20):
+        queue.enqueue("derive", "proxy", f"p-{i}")
+    gpu_free, stop, waiting = threading.Event(), threading.Event(), threading.Semaphore(0)
+
+    def ffmpeg(args, timeout, **kw):
+        if not gpu_free.is_set():
+            waiting.release()
+            raise LauncherBusy("capacité GPU atteinte")
+    t = Transcoder(None, None, queue, None, ffmpeg=ffmpeg)
+    t.slots, t.sleep, done = pool, lambda s: time.sleep(0.2), []
+
+    def handle(task):
+        t._ff("proxy", [], 10)
+        done.append(task.asset_id)
+    orig, _signal.signal = _signal.signal, lambda *a, **k: None
+    worker = threading.Thread(target=run_workers, args=(queue, "derive", handle),
+                              kwargs={"concurrency": 3, "stop": stop, "slots": pool}, daemon=True)
+    try:
+        worker.start()
+        for _ in range(3):
+            assert waiting.acquire(timeout=5)                       # les 3 fils attendent le GPU
+        for _ in range(5):                                          # à chaque fois, et pas seulement au premier essai
+            limit, token = time.monotonic() + 3, None
+            while token is None and time.monotonic() < limit:
+                token = pool.try_acquire()
+                time.sleep(0.02)
+            assert token, "aucune place : les proxys en attente les gardent toutes"
+            pool.release(token)
+        gpu_free.set()
+        limit = time.monotonic() + 20
+        while len(done) < 20 and time.monotonic() < limit:
+            time.sleep(0.05)
+        assert len(done) == 20
+    finally:
+        gpu_free.set()
+        stop.set()
+        worker.join(timeout=5)
+        _signal.signal = orig
+    assert pool.active() == 0

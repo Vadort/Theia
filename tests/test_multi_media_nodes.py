@@ -51,7 +51,7 @@ class _Runner:
         pass
 
     def capacity(self):
-        return {"effective_limit": 3, "configured": 8, "container_cpus": 1.5, "host_cpus": 6}
+        return {"effective_limit": 3, "gpu_limit": 0, "configured": 8, "container_cpus": 1.5, "host_cpus": 6}
 
     def workspace(self):
         raise AssertionError

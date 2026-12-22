@@ -19,6 +19,7 @@
 import logging
 import math
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 
@@ -112,6 +113,7 @@ class SlotPool:
         # Quota des proxys en direct : sur les places que ce nœud peut réellement obtenir.
         self.live_limit = live_quota(self.node_limit or limit, live_limit)
         self.lease = lease_seconds
+        self._held = threading.local()        # place tenue par ce fil (hold), rendue pendant une attente (pause)
         self._acquire = self.r.register_script(_ACQUIRE)
         self._renew = self.r.register_script(_RENEW)
         self._active = self.r.register_script(_ACTIVE)
@@ -142,11 +144,14 @@ class SlotPool:
     def hold(self, token: str):
         """Renouvelle le bail tant que le bloc s'exécute, puis libère la place (même en cas d'erreur)."""
         stop = threading.Event()
+        held = {"token": token}
+        outer, self._held.current = getattr(self._held, "current", None), held
 
         def heartbeat() -> None:
             while not stop.wait(self.lease / 3):
                 try:
-                    if not self.renew(token):
+                    current = held["token"]
+                    if current and not self.renew(current) and held["token"] == current:      # sinon : rendue par pause()
                         log.warning("place FFmpeg perdue (bail expiré pendant le job) : la limite globale de conteneurs peut être dépassée brièvement", extra={"event": "ffmpeg_slot_lost", "action": "si le message se répète : vérifier la charge du worker et la latence de Redis"})
                 except Exception:
                     log.warning("renouvellement de la place FFmpeg impossible (Redis injoignable) : nouvel essai", exc_info=True, extra={"event": "ffmpeg_slot_renew_failed", "action": "si le message se répète : vérifier le service Redis"})
@@ -158,7 +163,25 @@ class SlotPool:
         finally:
             stop.set()
             thread.join(timeout=2)
+            self._held.current = outer
             try:
-                self.release(token)
+                if held["token"]:
+                    self.release(held["token"])
             except Exception:
                 log.warning("place FFmpeg non libérée (Redis injoignable) : elle se libérera seule à l'expiration du bail (60 s)", exc_info=True, extra={"event": "ffmpeg_slot_release_failed"})
+
+    @contextmanager
+    def pause(self, kind: str = "default", poll: float = 0.5, sleep=time.sleep):
+        """Rend la place tenue par ce fil (hold) pendant le bloc, puis en reprend une. Un traitement qui attend le lanceur
+        ne garde rien : constaté en test de charge, des proxys en attente d'une place GPU gardaient toutes les places, et
+        les travaux des workflows restaient bloqués 16 minutes devant des places CPU libres."""
+        held = getattr(self._held, "current", None)
+        if held is None or not held["token"]:
+            yield
+            return
+        token, held["token"] = held["token"], None
+        self.release(token)
+        yield
+        while (token := self.try_acquire(kind)) is None:
+            sleep(poll)
+        held["token"] = token

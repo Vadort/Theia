@@ -461,6 +461,9 @@ class _NoDb:
     def __exit__(self, *a):
         return False
 
+    def scalar(self, *a):
+        return None
+
 
 # --- Profils et choix dépendants du transcodage ; EBU R 103 dans le contrôle qualité --------------------------------
 
