@@ -71,6 +71,8 @@ leur propre procédure de rotation.
 | `ES_TIMEOUT_SECONDS` | délai des requêtes Elasticsearch (défaut 5) |
 | `ES_SHARDS` / `ES_REPLICAS` | à la création de l'index (défauts 1 / 0 ; 1 réplica ou plus en production multi-nœuds) |
 | `ES_JAVA_OPTS` / `ES_MEMORY` | tas Java et limite mémoire d'Elasticsearch (Compose : `.env` ; Swarm : `deploy/swarm/<env>.env`) ; tas ≤ 50 % de la limite |
+| `POSTGRES_SHARED_BUFFERS` / `POSTGRES_EFFECTIVE_CACHE_SIZE` | mémoire de PostgreSQL (défauts 128MB / 4GB ; `scripts/install.sh --pg-memory` les calcule : 1/4 et 3/4 de la limite) |
+| `POSTGRES_CPUS`, `MINIO_CPUS`, `ES_CPUS` | limite de CPU de ces services en Swarm (1 par défaut) |
 | `SEARCH_BACKEND` | `elasticsearch` (défaut, repli SQL automatique) ou `postgres` |
 | `ES_SEARCH_TIMEOUT_MS` | délai d'une recherche Elasticsearch (défaut 2000) |
 | `SEARCH_ES_RETRY_AFTER_SECONDS` | après une panne, durée pendant laquelle la recherche passe directement par SQL (défaut 30) |

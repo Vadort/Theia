@@ -9,7 +9,7 @@ la classer dans *Prêts* et l'envoyer au playout ».
 Page **Workflows** de l'interface (menu de gauche), service `workflow` (`python -m mam.workflows.engine`), API
 `/workflows` et `/workflow-runs` (tag `workflows` de la [documentation OpenAPI](api.md)).
 
-Sommaire : [Briques](#briques) · [Créer un workflow](#créer-un-workflow) · [Jobs](#jobs-exécutions) ·
+Sommaire : [Briques](#briques) · [Réglages et syntaxe des briques](#réglages-et-syntaxe-des-briques) · [Créer un workflow](#créer-un-workflow) · [Jobs](#jobs-exécutions) ·
 [Droits](#droits) · [Fiabilité](#fiabilité) · [Charge](#charge) · [Réglages](#réglages) · [Ajouter une brique](#ajouter-une-brique)
 
 ---
@@ -145,8 +145,8 @@ employée par un workflow, ou qui contient des originaux archivés, ne peut pas 
   l'original est sur une archive distante, déposer une nouvelle version, copier le média ou refaire son proxy ou sa
   vignette est refusé.
 - **Restaurer** : l'original revient dans Theia (taille vérifiée), les versions précédentes restent intactes ; la copie
-  archivée est gardée, ou supprimée si choisi, seulement une fois le retour de l'original enregistré. S3 **Glacier / Deep Archive** : la restauration est demandée au service, l'étape reste **en pause** et
-  réessaie toutes les 30 min (quelques heures chez AWS).
+  archivée est gardée, ou supprimée si choisi, seulement une fois le retour de l'original enregistré. S3 **Glacier /
+  Deep Archive** : la restauration est demandée au service, l'étape reste **en pause** et réessaie toutes les 30 min (quelques heures chez AWS).
 
 ### Conventions de nommage
 
@@ -166,7 +166,8 @@ Purge sur un stockage SMB/NFS (choix « L'asset et ses fichiers ») : le fichier
 service transcoder du nœud media (seul à monter les stockages en écriture), puis la fiche. Le stockage doit être
 configuré **en écriture** : en lecture seule, l'étape échoue et le média reste intact. Une purge refusée (droits du
 partage) laisse aussi le média intact ; **Relancer** refait la purge. Un fichier déjà absent n'est pas une erreur.
-C'est la seule écriture de Theia sur un stockage indexé ; le bouton **Supprimer** de l'interface, lui, ne touche
+Theia n'écrit sur un stockage SMB/NFS que par une action choisie : cette purge, les briques Déposer, Copie physique et
+Archiver, Send to, l'ingest et le watch folder (destination, original supprimé si demandé). Le bouton **Supprimer** de l'interface, lui, ne touche
 jamais au partage (un nouveau scan réindexerait le fichier).
 
 Un fichier encore désigné par une **copie virtuelle** n'est jamais supprimé (ni du stockage de Theia, ni du partage) :
@@ -193,8 +194,9 @@ aboutir passe en échec.
 | **Copie virtuelle** | second asset qui **partage** le fichier original (aucune copie), avec ses propres métadonnées et son dossier ; dérivés recopiés |
 | **Déposer sur un stockage** | copie un fichier (produit, original ou proxy) sur un stockage SMB/NFS **en écriture**, dans un sous-dossier et sous un nom choisis (gabarits) ; fichier caché temporaire, taille vérifiée, puis renommage : jamais de fichier partiel sous le nom final. Si le fichier existe : échec, renommer (« nom (2) ») ou remplacer. Stockages proposés : droit de dépôt sur leur dossier, ou stockages de playout autorisés pour « Send to » |
 
-**Fichier courant** : « le dernier fichier produit par le workflow » est celui du dernier **Transcoder** terminé du
-job. Les fichiers de travail de toutes les briques (Transcoder, rewrap, timecode, conversion, incrustation, slate,
+**Fichier courant** : « le dernier fichier produit par le workflow » est celui de la dernière brique terminée du job
+qui en produit un (Transcoder, Rewrap, Pistes audio, Correction de sonie, Incrustation…). Les briques de livraison et les briques
+avancées ignorent alors les fichiers qui ne sont pas des médias (sous-titres, rapport). Les fichiers de travail de toutes les briques (Transcoder, rewrap, timecode, conversion, incrustation, slate,
 transcription, sidecar ; stockage objet, `workflow/<job>/…`) suivent **la même rétention que les autres jobs de Theia**
 (`JOBS_RETENTION_DAYS`, 30 jours) : supprimés avec le job, sauf s'ils sont devenus l'original d'un asset. Le
 nettoyage (service workflow, toutes les 10 min) traite les travaux par lots de 200 enchaînés jusqu'à épuisement : après
@@ -222,7 +224,7 @@ suivantes agissent alors sur la copie.
   gardée dans l'étape ; une valeur (`data.id`…) peut être écrite dans un champ de métadonnées.
 
 **Script** : Python 3.12, **réservé aux comptes administrateurs** (vérifié à l'enregistrement et à chaque exécution).
-Exécuté sur le **nœud media** dans un **conteneur jetable** créé par le lanceur FFmpeg : **aucun réseau**, système de
+Exécuté sur le **nœud media** dans un **conteneur jetable** créé par le lanceur FFmpeg : **aucun réseau par défaut**, système de
 fichiers en lecture seule, utilisateur sans privilège (`cap_drop ALL`, `no-new-privileges`), CPU, mémoire et nombre de
 processus limités, durée maximale (1 à 600 s, conteneur arrêté au-delà), avec le seul dossier du job monté. Le
 lanceur n'accepte que l'enveloppe écrite par Theia (`python3 -I -B <dossier du job>/wrapper.py`). Sans conteneurs
@@ -284,7 +286,7 @@ fichier. Un média existant, ou un asset qui partage le fichier d'un autre (copi
 | **Notification** | courriel SMTP ou salon Matrix (canaux : **Paramètres → Notifications**, secrets chiffrés), texte avec variables |
 | **Attendre un événement** | un fichier qui apparaît (taille stable) sur un stockage, ou un appel externe sur l'adresse `{hook.<nom>}` (signée, propre à l'exécution) ; sortie « délai dépassé » |
 | **Créneau et cadence** | plage horaire (nuit, semaine…, fuseau) et au plus N jobs par heure ; les autres attendent |
-| **Diviser / Rejoindre les branches** | branches parallèles, puis attente de toutes |
+| **Diviser en branches** / **Rejoindre les branches** | branches parallèles, puis attente de toutes |
 | **Sous-workflow** | lance un workflow « Appelé par un autre workflow » sur le même média, avec variables ; attend sa fin (ou non) |
 | **Pour chaque** | un sous-workflow par média d'une recherche enregistrée ou d'un dossier, ou par ligne d'une liste (`{var.item}`), N à la fois |
 
@@ -301,8 +303,103 @@ fichier. Un média existant, ou un asset qui partage le fichier d'un autre (copi
 | **Marqueurs** | pose les défauts (noirs, figés, silences, contrôle qualité), les alertes PSE des briques précédentes et, si demandé, les changements de plan (détectés sur le worker) à leur timecode : sur la timeline du lecteur (fiche du média, clic = aller à l'instant) et / ou dans un champ texte. 500 au plus ; option : remplacer ceux déjà posés par le workflow |
 | **Rapport** | PDF et / ou HTML de l'exécution : propriétés techniques, sonie, contrôle qualité, défauts, PSE, conformité, empreintes, marqueurs, étapes, verdict. Joint au média (fiche, **Pièces jointes**, téléchargement seulement) ou fichier de travail |
 
+#### Conformité de livraison : profil et règles personnalisées
+
+Tout se règle dans la brique : **Workflows** → ouvrir le workflow → cliquer sur la brique → panneau de droite.
+
+- **Profil** : PAD HD, web H.264, ProRes HQ, DNxHD, ou **« Règles personnalisées seulement »** (au moins une règle).
+- **Règles en plus** : une règle par ligne, contrôlées **avec** celles du profil choisi. Une règle d'un profil ne se
+  retire pas : prendre « Règles personnalisées seulement » et recopier celles à garder.
+
+Une règle s'écrit **Piste Champ Opérateur Valeur** :
+
+| Partie | Valeurs |
+|---|---|
+| Piste | `General`, `Video`, `Audio`, `Text` (aussi `Image`, `Menu`, `Other`) |
+| Champ | nom de champ MediaInfo : `Format`, `Width`, `FrameRate`, `BitDepth`, `SamplingRate`… |
+| Opérateur | `=` `!=` `<` `<=` `>` `>=` |
+
+`Audio présent` et `Text absent` contrôlent la présence d'une piste ; une ligne qui commence par `#` est un commentaire.
+Exemple (MP4 H.264 1080p25, son AAC) :
+
+```
+General Format = MPEG-4
+Video Format = AVC
+Video Width = 1920
+Video Height = 1080
+Video FrameRate = 25.000
+Audio Format = AAC
+Audio SamplingRate = 48000
+Text absent
+```
+
+Une règle mal écrite empêche l'enregistrement du workflow, avec le numéro de la ligne. Les règles sont propres à la
+brique : pour un autre workflow, les recopier. Le profil PAD de **Send to** (CST-RT-040) n'est pas modifiable.
+
 **Send to** avec **PAD** coché : option **Rapport du workflow à côté** (PDF ou HTML, `<nom>_rapport.pdf`), celui
 d'une brique « Rapport » précédente, sinon produit pour l'envoi ; déposé avec le fichier et les métadonnées.
+
+### Réglages et syntaxe des briques
+
+Tout se règle dans le panneau de droite, brique choisie, en modification. **Fichier** (ou Source) : l'original, le proxy ou
+le dernier fichier produit par le workflow. Les briques qui produisent un fichier ont un **nom de fichier** (vide : nom du
+média, variables permises).
+
+| Brique | Réglages (défaut) |
+|---|---|
+| **Analyse** | propriétés seulement, ou avec la sonie (défaut) |
+| **Rewrap** | conteneur (MOV), garder les sous-titres (non). Un codec refusé par le conteneur fait échouer la brique |
+| **Timecode** | imposer (`10:00:00:00`), décaler (`HH:MM:SS:II`, vers l'avant ou l'arrière) ou reprendre celui de la source ; `HH:MM:SS;II` : drop frame |
+| **Conversion cadence et couleur** | cadence ; méthode : images dupliquées / supprimées (net, défaut), fondu, interpolation de mouvement (lent) ; couleur ; courbe HDR → SDR (Hable, Möbius, Reinhard) et luminance SDR (100 nits) ; format de sortie (H.264 web) |
+| **Incrustation** | logo (ID court d'une image, PNG transparent de préférence ; largeur 12 %, opacité 80 %), texte (taille 4 %), timecode ; position de chacun, marge, fond sombre ; format de sortie (H.264 web) |
+| **Slate et mire** | seul (défaut), collé devant le média ou image PNG ; texte du carton, une ligne par information ; mire (30 s) avec 1 000 Hz à −18 dBFS, carton (10 s), noir (2 s) ; image et cadence (1080, 25) ; format (ProRes 422 HQ) |
+| **Silences, noirs et figés** | durée tolérée de chaque défaut (2 s ; 0 : non contrôlé), seuil du silence (−60 dB) |
+| **PSE** | sensibilité (normale, stricte, tolérante), fenêtre d'analyse (30 images) |
+| **Transcription** | langue (détection automatique), modèle (base, ou small : plus précis, plus lent), fichier produit (SRT, WebVTT, texte), champ où écrire le texte, ignorer les passages sans parole (oui) |
+| **Sous-titres** | opération, sous-titres (dernière transcription, ou ID court d'un média), langue de la piste ; incrustés : taille, position, marge, fond |
+| **Correction de sonie** | norme (EBU R 128), tolérance (1 LU), conteneur ; « Cible personnalisée » : sonie et crête vraie au choix |
+| **Empreinte** | algorithme (MD5), calculer ou vérifier ; valeur attendue : `{asset.fields.md5}` ou `{var.<nom>.hash}` |
+| **Marqueurs** | défauts (oui), alertes PSE (oui), changements de plan (non ; sensibilité 40 %, plus bas : plus de plans) ; posés dans le lecteur, un champ ou les deux ; remplacer ceux déjà posés par ce workflow (oui) |
+| **Rapport** | PDF, HTML ou les deux ; titre ; lister toutes les étapes ; joindre au média (oui) |
+| **Notification** | canal ; destinataires séparés par des virgules et objet (courriel) ; message |
+| **Attendre un événement** | fichier : stockage, chemin (`retours/{asset.code}.mxf`), taille stable depuis 30 s ; ou appel externe : nommer la brique pour obtenir `{hook.<nom>}` ; délai maximal (24 h ; 0 : sans limite) |
+| **Créneau et cadence** | début et fin (20:00 à 06:00 ; peut passer minuit), jours (tous, semaine, week-end), fuseau (Europe/Paris), jobs par heure (0 : sans limite) |
+| **Sous-workflow** | workflow appelé, variables transmises, attendre sa fin (oui) |
+| **Pour chaque** | recherche enregistrée, dossier ou liste (une valeur par ligne) ; workflow lancé ; variables transmises ; en même temps (2, 10 au plus) ; nombre maximal (100). Sorties « tous réussis » / « au moins un échec » |
+
+**Pistes audio**, une ligne par piste de sortie (32 au plus). Les canaux de la source sont numérotés à partir de 1, toutes
+ses pistes à la suite : `1+2` piste stéréo, `3` piste mono, `1+2+3+4+5+6` piste 5.1, `stereo` mixage de tous les
+canaux, `silence` piste muette. Pour passer la VO (canaux 3 et 4) devant la VF :
+
+```
+3+4
+1+2
+```
+
+**Condition**, une par ligne, opérateur entouré d'espaces. Opérateurs : `=` `!=` `>` `>=` `<` `<=`, `contient`,
+`ne contient pas`, `commence par`, `finit par`, `est vide`, `est renseigné`, `est vrai`, `est faux`. Nombres : `12,5`
+ou `12.5` ; durées : `HH:MM:SS`.
+
+```
+{var.analyse.loudness} > -23
+{asset.filename} commence par PROMO
+{asset.fields.client} est renseigné
+```
+
+**Transformer un texte** : le résultat va dans la variable choisie (`code` donne `{var.code}`). Extraire garde le 1er
+groupe entre parenthèses (`^\d{4}_([A-Z0-9]+)_` sur `2026_TF1_Emission_04.mxf` donne `TF1`) ; Remplacer accepte `\1` pour
+ce groupe ; dates : `%d` jour, `%m` mois, `%Y` année, `%H` heure, `%M` minute.
+
+**Métadonnées depuis un fichier compagnon**, une ligne `champ = chemin` (clé du champ à gauche) :
+
+| Format | Exemples de chemin |
+|---|---|
+| XML | `Programme/Titre`, `//Titre` (n'importe où), `Programme/@id` (attribut), `Item[2]/Nom` |
+| JSON | `programme.titre`, `items.0.nom` |
+| CSV | nom de la colonne ; la ligne est la première, ou celle dont la colonne choisie vaut la valeur cherchée |
+
+**Variables transmises** (Sous-workflow, Pour chaque), une ligne `nom = valeur` : `client = {asset.fields.client}` se lit
+`{var.client}` dans le sous-workflow.
 
 ### Workflows sur un subclip
 
@@ -429,7 +526,7 @@ du propriétaire et avec l'identifiant du workflow et de l'exécution ; la gesti
   l'indexation, avec une clé unique par workflow et par version du fichier. Rejouer l'indexation ne crée rien.
 - **Une étape, une fois** : le service prend une étape prête avec `SELECT … FOR UPDATE SKIP LOCKED`, exécute
   l'action dans la même transaction que « étape terminée » et « briques suivantes prêtes » (une étape par brique et
-par job : une jonction n'est jamais exécutée deux fois). Arrêt brutal au milieu :
+  par job : une jonction n'est jamais exécutée deux fois). Arrêt brutal au milieu :
   rien n'est validé, l'étape est reprise. Plusieurs fils ou réplicas ne prennent jamais la même étape (vérifié sur
   PostgreSQL 18 : 4 fils, 60 exécutions de 3 étapes, chaque étape exécutée une seule fois).
 - **Échec sans trace** : en cas d'erreur, la transaction est annulée (l'action ne laisse rien), puis l'échec est
@@ -440,7 +537,8 @@ par job : une jonction n'est jamais exécutée deux fois). Arrêt brutal au mili
 ## Charge
 
 Le moteur ne fait que des requêtes courtes en base ; le travail lourd (Send to, transcodage, contrôle qualité,
-copies, dépôt) est confié au service transcoder du nœud media, dans des conteneurs FFmpeg dédiés. Il tourne sur un **nœud media** (Swarm), limité à 0,25 CPU et 192 Mo, et n'ajoute
+copies, dépôt) est confié au service transcoder du nœud media, dans des conteneurs FFmpeg dédiés. Il tourne sur un **nœud media** (Swarm), limité à 0,25 CPU et 384 Mo par défaut
+(`WORKFLOW_CPUS`, `WORKFLOW_MEMORY`), et n'ajoute
 à l'indexation qu'une requête sur les workflows actifs par média prêt. Sans workflow, rien ne change pour le reste de
 Theia.
 
