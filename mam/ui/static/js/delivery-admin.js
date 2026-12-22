@@ -1,5 +1,5 @@
-// Paramètres → « Destinations » : serveurs SFTP, FTPS, FTP et seaux S3 où les briques « Livrer » et « Archiver »
-// envoient des fichiers. Secret (mot de passe, clé privée SSH, clé secrète S3) en écriture seule : jamais réaffiché.
+// Paramètres → « Destinations » : serveurs SFTP, FTPS, FTP et seaux S3 où Theia envoie des fichiers (briques « Livrer »
+// et « Archiver », sauvegardes de la base). Secret (mot de passe, clé privée SSH, clé secrète S3) en écriture seule : jamais réaffiché.
 // SFTP : « Tester » montre l'empreinte de la clé du serveur ; « Faire confiance » l'enregistre (aucun envoi sans elle).
 import { announce, busy, errorState, formMessage, h, loadingState, replace } from './dom.js';
 import { icon } from './icons.js';
@@ -88,7 +88,7 @@ export function deliveryTargetsCard({ api, signal }) {
       } catch (err) { formMessage(msg, 'error', `Destinations non enregistrées : ${err.message}`); busy(save, false); }
     } }, 'Enregistrer');
     replace(card, title(),
-      h('p', { class: 'help' }, 'Serveurs et seaux où les briques « Livrer » et « Archiver » envoient des fichiers (envoi depuis le worker, atomique). Les secrets sont chiffrés et jamais réaffichés.'),
+      h('p', { class: 'help' }, 'Serveurs distants où Theia envoie des fichiers : briques « Livrer » et « Archiver » des workflows, et sauvegardes de la base. Les mots de passe et les clés sont chiffrés et jamais réaffichés.'),
       rows.length ? rows : h('p', { class: 'muted' }, 'Aucune destination.'),
       h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'btn', onclick: () => {

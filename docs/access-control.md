@@ -208,7 +208,7 @@ Catalogue : `mam/capabilities.py` (servi par `GET /capabilities`).
 | Workflows | `workflows.view` | page Workflows : workflows, exécutions et leurs étapes |
 | | `workflows.manage` | créer, modifier, activer, supprimer des workflows ; les lancer, relancer ou annuler une exécution. Les actions s'exécutent avec les droits du compte qui enregistre, revérifiés à chaque étape ([Workflows](workflows.md#droits)) |
 | | `workflows.approve` | valider ou refuser les jobs en attente de décision (brique « Validation par une personne ») ; lecture du média requise |
-| Paramètres | `settings.manage` | format pivot, champs de métadonnées, conventions de nommage, hôtes d'API des workflows, variables globales `{const.*}` (lecture aussi avec `workflows.manage`), destinations SFTP / FTP / S3 des briques « Livrer » et « Archiver » (secrets en écriture seule) |
+| Paramètres | `settings.manage` | format pivot, champs de métadonnées, conventions de nommage, hôtes d'API des workflows, variables globales `{const.*}` (lecture aussi avec `workflows.manage`), destinations SFTP / FTP / S3 des briques « Livrer » et « Archiver » et des sauvegardes de la base (secrets en écriture seule) ; carte « Sauvegardes de la base » : administrateurs seulement |
 | Utilisateurs | `users.manage` | comptes (création, activation, mot de passe, suppression) et leurs droits |
 | | `groups.manage` | groupes, membres et droits des groupes ; liste des comptes |
 | Annuaire | `directory.manage` | configuration et synchronisation AD/LDAP |

@@ -951,7 +951,7 @@ await step('Stockage SMB : connexion (erreurs signalées), parcours, indexation 
   await waitFor('[...document.querySelectorAll("a")].some(a => a.textContent === "Ouvrir le média")', 'lien vers le média');
   await js('[...document.querySelectorAll("a")].find(a => a.textContent === "Ouvrir le média").click(); true');
   await waitFor('document.querySelector("h1")?.textContent === "demo plateau"', 'fiche du média indexé en place');
-  await waitFor('document.querySelector("main").innerText.includes("Reportages/demo_plateau.mp4") && [...document.querySelectorAll(".steps li")].filter(li => /^(Vignette|Proxy vidéo)/.test(li.innerText) && li.querySelector(".badge-ready")).length === 2', 'emplacement et dérivés', 60000);
+  await waitFor('document.querySelector("#panel-files")?.textContent.includes("Reportages/demo_plateau.mp4") && [...document.querySelectorAll(".steps li")].filter(li => /^(Vignette|Proxy vidéo)/.test(li.innerText) && li.querySelector(".badge-ready")).length === 2', 'emplacement et dérivés', 60000);
   // mode d'encodage du proxy visible : NVENC (NVIDIA) si le GPU est réellement utilisable, sinon mode actuel
   await waitFor('[...document.querySelectorAll(".steps li")].some(li => li.innerText.startsWith("Proxy vidéo") && /Encodage : (NVENC \\(NVIDIA\\)|mode actuel \\(sans NVIDIA\\))/.test(li.innerText))', 'mode d\'encodage du proxy');
   await shot('15d-stockage-media');
@@ -1192,7 +1192,7 @@ await step('Send to PAD : stockage ply jamais indexé, non-conformité EBU R 103
   assert(await js('document.querySelectorAll(".tl-clips .tl-clip").length === 1'), 'subclip tracé sur la timeline');
   const clipsBefore = await js(`fetch('/assets?q=Mire', ${auth}).then(r => r.json()).then(d => d.total)`);
   assert(clipsBefore === 1, `le subclip ne crée aucun média : ${clipsBefore}`);
-  await js('document.querySelector("#h-subclips").scrollIntoView(); true');
+  await js('document.querySelector("#tab-subclips").click(); document.querySelector(".subclip-editor").scrollIntoView(); true');
   await shot('18e2-subclip-cree');
   await js('[...document.querySelectorAll(".subclip-card button")].find(b => b.textContent === "Send to").click(); true');
   await waitFor('document.activeElement?.id === "send-target"', 'dialogue Send to (subclip)');

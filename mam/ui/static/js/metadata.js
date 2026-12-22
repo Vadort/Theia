@@ -1,6 +1,7 @@
 // Métadonnées personnalisées d'un asset : paires clé/valeur affichées à tous les lecteurs,
 // créées et modifiées par les personnes ayant le droit de modification (contrôle refait par l'API).
-import { announce, busy, formMessage, h, markInvalid, replace } from './dom.js';
+import { announce, busy, formMessage, h, markInvalid, metaGrid, replace } from './dom.js';
+import { icon } from './icons.js';
 import { LOCALE } from './i18n.js';
 
 export const LIMITS = { items: 50, key: 64, value: 2000 };
@@ -48,12 +49,12 @@ export function customMetadataSection({ asset, canEdit, save, onSaved }) {
   const view = () => {
     editing = false;
     const list = items.length
-      ? h('dl', { class: 'meta' }, items.flatMap((it) => [h('dt', {}, it.key), h('dd', { class: 'meta-value' }, it.value)]))
+      ? metaGrid(items.map((it) => ({ label: it.key, value: it.value, wide: it.value.length > 90 || it.value.includes('\n') })))
       : h('p', { class: 'help' }, canEdit ? 'Aucune métadonnée personnalisée. Ajoutez des paires clé/valeur (ex. « Réalisateur » : « Agnès Varda »).'
         : 'Aucune métadonnée personnalisée.');
-    const edit = canEdit ? h('button', { type: 'button', class: 'btn requires-online', id: 'meta-edit', onclick: () => form() },
+    const edit = canEdit ? h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'meta-edit', onclick: () => form() }, icon('edit', { size: 15 }),
       items.length ? 'Modifier les métadonnées' : 'Ajouter des métadonnées') : null;
-    replace(node, h('h3', { id: 'h-custom-meta' }, 'Métadonnées personnalisées'), msg, list, edit ? h('p', {}, edit) : null);
+    replace(node, h('div', { class: 'meta-head' }, h('h3', { id: 'h-custom-meta' }, 'Métadonnées personnalisées'), edit), msg, list);
   };
 
   const form = () => {
@@ -125,7 +126,7 @@ export function customMetadataSection({ asset, canEdit, save, onSaved }) {
         formMessage(msg, 'error', `Métadonnées non enregistrées : ${err.message}${denied}`);
       }
     });
-    replace(node, h('h3', { id: 'h-custom-meta' }, 'Métadonnées personnalisées'), msg, f);
+    replace(node, h('div', { class: 'meta-head' }, h('h3', { id: 'h-custom-meta' }, 'Métadonnées personnalisées')), msg, f);
     items.forEach((it) => addRow(it.key, it.value));
     const first = items.length ? null : addRow();
     (first || tbody.querySelector('.meta-key')).focus();

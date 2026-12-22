@@ -1,7 +1,8 @@
 // Métadonnées descriptives d'un asset (« Informations de production ») : champs TV standards et champs définis par
 // les administrateurs dans Paramètres (schéma : GET /metadata-fields). Lecture pour tous les lecteurs ; saisie avec
 // le droit de modification (contrôle refait par l'API, erreurs rattachées à chaque champ).
-import { announce, busy, formMessage, h, markInvalid, replace } from './dom.js';
+import { announce, busy, formMessage, h, markInvalid, metaGrid, replace } from './dom.js';
+import { icon } from './icons.js';
 import { LOCALE } from './i18n.js';
 
 export const FIELD_TYPES = [['text', 'Texte court'], ['textarea', 'Texte long'], ['number', 'Nombre'], ['date', 'Date'],
@@ -91,16 +92,17 @@ export function productionSection({ asset, defs, canEdit, save, onSaved }) {
     editing = false;
     const filled = active.filter((f) => f.type === 'bool' || !isEmpty(values[f.key]));
     const list = filled.length
-      ? h('dl', { class: 'meta' }, filled.flatMap((f) => [h('dt', {}, f.label),
-        h('dd', { class: 'meta-value' }, f.type === 'tags' ? h('ul', { class: 'tag-list', 'aria-label': f.label }, values[f.key].map((t) => h('li', { class: 'tag' }, t)))
-          : f.type === 'bool' ? boolView(f, values[f.key]) : formatFieldValue(f, values[f.key]))]))
+      ? metaGrid(filled.map((f) => ({ label: f.label, wide: f.type === 'textarea' || String(values[f.key] ?? '').length > 90,
+        value: f.type === 'tags' ? h('ul', { class: 'tag-list', 'aria-label': f.label }, values[f.key].map((t) => h('li', { class: 'tag' }, t)))
+          : f.type === 'bool' ? boolView(f, values[f.key]) : formatFieldValue(f, values[f.key]) })))
       : h('p', { class: 'help' }, canEdit ? 'Aucune information de production. Renseignez la description, l’émission, les mots-clés…' : 'Aucune information de production.');
     const missing = active.filter((f) => f.required && isEmpty(values[f.key]));
-    const edit = canEdit ? h('button', { type: 'button', class: 'btn requires-online', id: 'fields-edit', onclick: () => form() },
+    const empty = active.filter((f) => f.type !== 'bool' && !f.required && isEmpty(values[f.key]));
+    const edit = canEdit ? h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'fields-edit', onclick: () => form() }, icon('edit', { size: 15 }),
       filled.length ? 'Modifier les informations' : 'Renseigner les informations') : null;
-    replace(node, h('h3', { id: 'h-production' }, 'Informations de production'), msg,
+    replace(node, h('div', { class: 'meta-head' }, h('h3', { id: 'h-production' }, 'Informations de production'), edit), msg,
       missing.length ? h('p', { class: 'notice notice-warn' }, `Champ${missing.length > 1 ? 's' : ''} obligatoire${missing.length > 1 ? 's' : ''} à renseigner : ${missing.map((f) => f.label).join(', ')}.`) : null,
-      list, edit ? h('p', {}, edit) : null);
+      list, filled.length && empty.length ? h('p', { class: 'help meta-empty' }, `Non renseigné : ${empty.map((f) => f.label).join(', ')}.`) : null);
   };
 
   const form = () => {
@@ -151,7 +153,7 @@ export function productionSection({ asset, defs, canEdit, save, onSaved }) {
         else formMessage(msg, 'error', `Informations non enregistrées : ${err.message}`);
       }
     });
-    replace(node, h('h3', { id: 'h-production' }, 'Informations de production'), msg, f);
+    replace(node, h('div', { class: 'meta-head' }, h('h3', { id: 'h-production' }, 'Informations de production')), msg, f);
     (f.querySelector('input, textarea, select'))?.focus();
   };
 

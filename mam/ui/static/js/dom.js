@@ -97,6 +97,12 @@ export const deniedState = (message = 'Cette page est réservée aux personnes a
 export const missingApi = (feature, detail) =>
   h('p', { class: 'notice notice-missing' }, h('strong', {}, `${feature} : non disponible. `), detail);
 
+/** Grille « libellé au-dessus, valeur dessous » des métadonnées : [{ label, value, wide }]. */
+export function metaGrid(cells) {
+  return h('dl', { class: 'meta-grid' }, cells.map((c) => h('div', { class: `meta-cell${c.wide ? ' is-wide' : ''}` },
+    h('dt', {}, c.label), h('dd', { class: 'meta-value' }, c.value))));
+}
+
 export function statusBadge(status) {
   return h('span', { class: `badge badge-${status}` }, statusLabel(status));
 }

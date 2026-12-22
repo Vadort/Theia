@@ -7,6 +7,7 @@
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace,
   stateBox, statusBadge } from '../dom.js';
 import { formatDate, formatElapsed, formatRelative, parseApiDate, shortDuration } from '../format.js';
+import { translate } from '../i18n.js';
 import { icon } from '../icons.js';
 import { folderPath, hasCap } from '../perm.js';
 import { createCanvas, nodeOutputs } from '../workflow-canvas.js';
@@ -373,7 +374,7 @@ export async function render({ api, state, params, main, signal }) {
     btn.setAttribute('aria-expanded', String(!on));
     btn.setAttribute('aria-label', label);
     btn.setAttribute('aria-keyshortcuts', key === 'side' ? 'E' : 'D');
-    btn.title = `${label} (${key === 'side' ? 'E' : 'D'})`;
+    btn.title = `${translate(label)} (${key === 'side' ? 'E' : 'D'})`;
     replace(btn, icon('chevron', { cls: `wf-fold-icon wf-fold-${key}${on ? ' wf-folded' : ''}` }));
     (key === 'side' ? side : inspector).toggleAttribute('hidden', on);
     shell?.classList.toggle(`wf-${key}-folded`, on);

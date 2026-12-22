@@ -133,6 +133,10 @@ function bySegment(core, depth) {
     const msg = translateCore(field[2], depth + 1);
     return msg !== field[2] ? `${field[1]}: ${msg}` : null;
   }
+  if (core.startsWith('· ')) {                   // suite d'un nom : « · Proxy vidéo »
+    const out = translateCore(core.slice(2), depth + 1);
+    return out !== core.slice(2) ? `· ${out}` : null;
+  }
   if (!core.includes(' · ')) return null;
   const parts = core.split(' · ');
   const out = parts.map((part) => translateCore(part, depth + 1));

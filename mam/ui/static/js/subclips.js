@@ -64,7 +64,7 @@ export function subclipSection({ api, asset, signal, fps = 25, canEdit, canSend,
     const what = isIn ? 'd’entrée' : 'de sortie';
     return h('div', { class: `mark-card mark-${which}` },
       h('label', { for: input.id, class: 'mark-label' }, h('span', { class: `tl-flag-icon ${which}`, 'aria-hidden': 'true' }),
-        isIn ? 'IN' : 'OUT', h('span', { class: 'visually-hidden' }, ` (point ${what})`)),
+        isIn ? 'IN' : 'OUT', h('span', { class: 'visually-hidden' }, isIn ? ' (point d’entrée)' : ' (point de sortie)')),
       input,
       h('div', { class: 'mark-btns' },
         h('button', { type: 'button', class: 'btn btn-small', onclick: () => mark(which), 'data-mark': which,

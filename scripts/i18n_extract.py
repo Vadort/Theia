@@ -129,7 +129,7 @@ def is_text(s):
                 or s2 in FR_SINGLE)
 
     if CLASSY.match(s2) and not FR_WORD.search(s2): return False   # liste de classes CSS (pas une phrase)
-    if re.search(r"[{};=]|=>|\(\)", s2): return False
+    if re.search(r"[{};=]|=>|\(\)", s2) and not ('. ' in s2 + ' ' and len(FR_WORD.findall(s2)) >= 1): return False
     return True
 
 FR_WORD = re.compile(r"\b(le|la|les|des|du|de|sur|et|par|en|au|aux|pour|dans|avec|sans|un|une|toutes|tous|ou|est|pas|ne|plus|libres?)\b")
@@ -165,6 +165,11 @@ def unescape(s):
 def extract(root=JS):
     """{texte affiché: 'str' | 'tpl'} pour toutes les vues (hors catalogue et i18n.js)."""
     res = {}
+    page = root.parent / 'index.html'            # textes fixes de la page (lien d'évitement, bandeau hors ligne)
+    if page.exists():
+        body = re.sub(r'<(script|style)\b.*?</\1>', '', page.read_text().split('<body', 1)[-1], flags=re.S)
+        for val in re.findall(r'>([^<>]+)<', body) + re.findall(r'(?:aria-label|title|alt)="([^"]+)"', body):
+            if is_text(val): res[val.strip()] = 'str'
     for f in sorted(root.rglob('*.js')):
         if 'locales' in f.parts or f.name == 'i18n.js': continue
         for kind, val in lex(f.read_text()):
