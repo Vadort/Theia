@@ -327,7 +327,7 @@ class Sender:
     def run_once(self) -> bool:
         """Traite au plus un envoi ; met à jour l'étape des envois en attente. True si un envoi a été traité."""
         with self.session() as db:
-            jobs = list(db.scalars(select(SendJob).where(SendJob.status == "pending").order_by(SendJob.created_at).limit(50)))
+            jobs = list(db.scalars(select(SendJob).where(SendJob.status == "pending").order_by(SendJob.priority.desc(), SendJob.created_at).limit(50)))
             for job in jobs:
                 if db.get(Asset, job.asset_id) is None:
                     continue

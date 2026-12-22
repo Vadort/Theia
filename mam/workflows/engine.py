@@ -385,12 +385,25 @@ def _owner(db: Session, wf: Workflow) -> Principal:
 
 
 def _ready_query(now: datetime):
-    # Exécutions les plus anciennes d'abord (premier arrivé, premier servi) ; verrou sur l'étape seulement.
+    # Priorité, puis exécutions les plus anciennes d'abord (premier arrivé, premier servi) ; verrou sur l'étape seulement.
     return (select(WorkflowStep).join(WorkflowRun, WorkflowRun.id == WorkflowStep.run_id)
             .where(WorkflowStep.status.in_(PICKABLE_STEP),
                    or_(WorkflowStep.next_attempt_at.is_(None), WorkflowStep.next_attempt_at <= now))
-            .order_by(WorkflowRun.created_at, WorkflowStep.position, WorkflowStep.id)
+            .order_by(WorkflowRun.priority.desc(), WorkflowRun.created_at, WorkflowStep.position, WorkflowStep.id)
             .limit(1).with_for_update(skip_locked=True, of=WorkflowStep))
+
+
+def set_priority(db: Session, run: WorkflowRun, level: int) -> None:
+    """Priorité d'une exécution et de ses sous-workflows encore actifs (sinon elle attendrait un enfant moins prioritaire)."""
+    todo, seen = [run], set()
+    while todo:
+        current = todo.pop()
+        if current.id in seen:
+            continue
+        seen.add(current.id)
+        current.priority = level
+        todo += db.scalars(select(WorkflowRun).where(WorkflowRun.triggered_by == "workflow.call", WorkflowRun.status.in_(ACTIVE_RUN),
+                                                     WorkflowRun.trigger_key.contains(f":{current.id}:")))
 
 
 def _abort_others(db: Session, run: WorkflowRun, keep: uuid.UUID | None, reason: str, now: datetime) -> None:

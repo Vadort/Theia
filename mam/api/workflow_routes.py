@@ -25,14 +25,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from mam.api.deps import audit_event, get_db, get_session_principal, require_capability
 from mam.auth import Principal
 from mam.models import Asset, User, Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep
 from mam.permissions import Right, effective_rights, readable_folder_ids
+from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.workflows import bricks
-from mam.workflows.engine import ACTIVE_RUN, ACTIVE_STEP, cancel_run, create_run, retry_run
+from mam.workflows.engine import ACTIVE_RUN, ACTIVE_STEP, cancel_run, create_run, retry_run, set_priority
 
 router = APIRouter(tags=["workflows"])
 VIEW = require_capability("workflows.view")
@@ -112,6 +113,7 @@ class RunOut(BaseModel):
     clip_out: float | None = None
     status: str
     state: str = Field(description="état affiché : waiting | running | on_hold | succeeded | failed | cancelled")
+    priority: Priority | None = Field(None, description="priorité : urgent | high | medium | null (aucune)")
     steps_done: int
     steps_left: int = Field(description="briques restant au plus jusqu'à la fin (0 : terminée)")
     current: list[str] = Field(description="briques où se trouve le job")
@@ -266,10 +268,12 @@ def _label(key: str) -> str:
 
 
 def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_steps: bool = False,
-             manage: bool = False) -> RunOut:
+             manage: bool = False, steps: list[WorkflowStep] | None = None) -> RunOut:
+    """`steps` : étapes déjà chargées (liste d'exécutions, _steps_of), sinon lues ici."""
     wf = wf or db.get(Workflow, run.workflow_id)
     asset = db.get(Asset, run.asset_id) if run.asset_id else None
-    steps = list(db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id).order_by(WorkflowStep.position)))
+    if steps is None:
+        steps = list(db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == run.id).order_by(WorkflowStep.position)))
     active = [s for s in steps if s.status in ACTIVE_STEP]
     if run.status in ACTIVE_RUN:
         kinds = {"ready" if s.status == "running" and (s.output or {}).get("waiting") else s.status for s in active}
@@ -282,11 +286,23 @@ def _run_out(db: Session, run: WorkflowRun, wf: Workflow | None = None, with_ste
         id=run.id, workflow_id=run.workflow_id, workflow_name=wf.name if wf else "—", workflow_version=run.workflow_version,
         asset_id=run.asset_id, asset_code=asset.code if asset else None, asset_title=asset.title if asset else None,
         triggered_by=run.triggered_by, subclip_id=run.subclip_id, subclip_title=run.subclip_title, clip_in=run.clip_in,
-        clip_out=run.clip_out, status=run.status, state=state,
+        clip_out=run.clip_out, status=run.status, state=state, priority=name_of(run.priority),
         steps_done=sum(1 for s in steps if s.status == "succeeded"), steps_left=left,
         current=[_label(s.brick) for s in active], error=run.error, created_at=run.created_at,
         started_at=run.started_at, finished_at=run.finished_at,
         steps=[_step_out(s, manage) for s in steps] if with_steps else None)
+
+
+def _steps_of(db: Session, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[WorkflowStep]]:
+    """Étapes de plusieurs exécutions, en deux requêtes quel que soit leur nombre. Résultats et paramètres (JSON parfois
+    lourds) lus seulement pour les étapes actives : les autres ne servent qu'à compter."""
+    steps: dict[uuid.UUID, list[WorkflowStep]] = {i: [] for i in run_ids}
+    light = load_only(WorkflowStep.run_id, WorkflowStep.position, WorkflowStep.node_id, WorkflowStep.brick, WorkflowStep.status)
+    active = WorkflowStep.status.in_(ACTIVE_STEP)
+    for query in (select(WorkflowStep).where(active), select(WorkflowStep).where(~active).options(light)):
+        for s in db.scalars(query.where(WorkflowStep.run_id.in_(run_ids))) if run_ids else ():
+            steps[s.run_id].append(s)
+    return {i: sorted(found, key=lambda s: s.position) for i, found in steps.items()}
 
 
 def _step_out(s: WorkflowStep, manage: bool = False) -> StepOut:
@@ -755,7 +771,13 @@ def list_runs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Prin
     total = db.scalar(select(func.count()).select_from(base.subquery()))
     runs = db.scalars(base.order_by(WorkflowRun.created_at.desc(), WorkflowRun.id).limit(limit).offset(offset)).all()
     names = {w.id: w for w in db.scalars(select(Workflow).where(Workflow.id.in_({r.workflow_id for r in runs})))}
-    return RunListOut(items=[_run_out(db, r, names.get(r.workflow_id)) for r in runs], total=total or 0, counts=counts)
+    steps = _steps_of(db, [r.id for r in runs])
+    # Médias chargés d'un coup : gardés par la session, où _run_out les retrouve sans nouvelle requête.
+    assets = db.scalars(select(Asset).where(Asset.id.in_({r.asset_id for r in runs if r.asset_id}))
+                        .options(load_only(Asset.id, Asset.code, Asset.title))).all()
+    items = [_run_out(db, r, names.get(r.workflow_id), steps=steps[r.id]) for r in runs]
+    del assets
+    return RunListOut(items=items, total=total or 0, counts=counts)
 
 
 @router.get("/workflow-runs/{run_id}", response_model=RunOut)
@@ -1010,6 +1032,22 @@ def _delete_runs(db: Session, ids: list[uuid.UUID]) -> None:
                .execution_options(synchronize_session=False))
     db.execute(delete(WorkflowStep).where(WorkflowStep.run_id.in_(ids)).execution_options(synchronize_session=False))
     db.execute(delete(WorkflowRun).where(WorkflowRun.id.in_(ids)).execution_options(synchronize_session=False))
+
+
+@router.patch("/workflow-runs/{run_id}", response_model=RunOut, responses={409: {"description": "exécution terminée"}})
+def set_run_priority(run_id: uuid.UUID, body: PriorityIn, db: Annotated[Session, Depends(get_db)],
+                     principal: Annotated[Principal, Depends(MANAGE)]) -> RunOut:
+    """Priorité d'une exécution (et de ses sous-workflows actifs) : ses étapes et ses traitements passent avant ceux des
+    exécutions moins prioritaires. Un traitement déjà commencé n'est pas interrompu."""
+    run = _run_for(db, principal, run_id)
+    if run.status not in (*ACTIVE_RUN, "failed"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "job terminé : sa priorité ne change plus")
+    before = name_of(run.priority)
+    set_priority(db, run, LEVELS[body.priority])
+    db.commit()
+    audit_event(db, "job_priority_changed", target_type="workflow", target_id=str(run.workflow_id), run_id=str(run.id),
+                previous=before, priority=body.priority, **_actor(principal))
+    return _run_out(db, run)
 
 
 class DeleteFailedIn(BaseModel):

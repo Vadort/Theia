@@ -1469,3 +1469,9 @@ ol.wf-run-steps li { display: block; color: var(--text); }
   box-shadow: 0 8px 24px rgb(0 0 0 / .25); }
 .report-menu > ul a { display: block; padding: .35rem .5rem; border-radius: 5px; white-space: nowrap; }
 .report-menu > ul a:hover, .report-menu > ul a:focus-visible { background: var(--surface-2, var(--border)); }
+
+/* Priorité d'un job (pages Jobs et Workflows) */
+.priority-select { min-width: 6.4rem; padding: .15rem .35rem; font-size: .82rem; }
+.priority-tag { font-size: .82rem; font-weight: 650; }
+.priority-urgent { color: var(--err); font-weight: 650; }
+.priority-high { color: var(--warn); font-weight: 650; }

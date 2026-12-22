@@ -162,6 +162,7 @@ class Derivative(Base):
     width: Mapped[int | None] = mapped_column(Integer)
     height: Mapped[int | None] = mapped_column(Integer)
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    priority: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")   # 0 aucune … 3 urgent (mam.priority)
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # Avancement 0-100 pendant le traitement (proxy : lu sur la sortie -progress de FFmpeg). Écrit par un
     # UPDATE direct, volontairement hors outbox : l'avancement n'est pas indexé dans Elasticsearch.
@@ -741,6 +742,7 @@ class SendJob(Base):
     storage_subdir: Mapped[str | None] = mapped_column(String(200))
     filename: Mapped[str] = mapped_column(String(200))
     overwrite: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    priority: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")   # 0 aucune … 3 urgent (mam.priority)
     status: Mapped[str] = mapped_column(String(16), index=True, default="pending", server_default="pending")
     detail: Mapped[str | None] = mapped_column(Text)              # étape lisible (« en attente du format pivot »…)
     source: Mapped[str | None] = mapped_column(String(16))         # pivot | original (fixé à l'envoi)
@@ -753,7 +755,7 @@ class SendJob(Base):
     kind: Mapped[str] = mapped_column(String(8), default="pad", server_default="pad")
     # Envoi d'un subclip : segment [clip_in, clip_out[ (secondes) de l'original, copié à la création de l'envoi
     # (un subclip modifié ou supprimé ensuite ne change pas l'envoi). Seul l'envoi produit un fichier physique.
-    subclip_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("subclips.id", ondelete="SET NULL"))
+    subclip_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("subclips.id", ondelete="SET NULL"), index=True)
     clip_in: Mapped[float | None] = mapped_column(Float)
     clip_out: Mapped[float | None] = mapped_column(Float)
     clip_title: Mapped[str | None] = mapped_column(String(255))
@@ -819,7 +821,7 @@ class AssetAttachment(Base):
     mime_type: Mapped[str] = mapped_column(String(100))
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     source: Mapped[str | None] = mapped_column(String(255))               # workflow qui l'a produite
-    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     asset: Mapped["Asset"] = relationship(back_populates="attachments")
@@ -1044,11 +1046,12 @@ class WorkflowRun(Base):
     graph: Mapped[dict] = mapped_column(JSON)                   # copie du graphe au lancement (version exécutée)
     triggered_by: Mapped[str] = mapped_column(String(32))       # brique déclencheur, ou « manual »
     started_by: Mapped[uuid.UUID | None] = mapped_column()      # lancement manuel : qui
+    priority: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")   # 0 aucune … 3 urgent (mam.priority)
     status: Mapped[str] = mapped_column(String(16), default="pending")   # pending|running|succeeded|failed|cancelled
     current_step: Mapped[int] = mapped_column(Integer, default=0)      # étapes terminées
     # Exécution sur un subclip : segment [clip_in, clip_out[ (secondes) de l'original, copié au lancement (un subclip
     # modifié ou supprimé ensuite ne change pas l'exécution) ; les traitements du worker ne lisent que ce segment.
-    subclip_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("subclips.id", ondelete="SET NULL"))
+    subclip_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("subclips.id", ondelete="SET NULL"), index=True)
     subclip_title: Mapped[str | None] = mapped_column(String(255))
     clip_in: Mapped[float | None] = mapped_column(Float)
     clip_out: Mapped[float | None] = mapped_column(Float)
@@ -1077,8 +1080,8 @@ class WorkflowWatchFile(Base):
     state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
     attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     error: Mapped[str | None] = mapped_column(Text)
-    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"))
-    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"))
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), index=True)
+    run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
@@ -1092,11 +1095,13 @@ class WorkflowMediaJob(Base):
     status : pending | processing | done | failed | cancelled."""
 
     __tablename__ = "workflow_media_jobs"
-    __table_args__ = (Index("ix_workflow_media_jobs_status", "status", "created_at"),)
+    __table_args__ = (Index("ix_workflow_media_jobs_status", "status", "created_at"),
+                      Index("ix_workflow_media_jobs_to_clean", "created_at", "id",     # fichiers de travail à nettoyer
+                            postgresql_where=text("NOT cleaned"), sqlite_where=text("NOT cleaned")))
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     run_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_runs.id", ondelete="SET NULL"), index=True)
-    step_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_steps.id", ondelete="SET NULL"))
+    step_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("workflow_steps.id", ondelete="SET NULL"), index=True)
     asset_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), index=True)
     kind: Mapped[str] = mapped_column(String(16))                 # transcode | qc | copy | deposit | purge
     params: Mapped[dict] = mapped_column(JSON, default=dict)

@@ -47,6 +47,32 @@ end
 return 0
 """
 
+# KEYS: pending | ARGV: type, asset_id, niveau — tâche en attente replacée selon son niveau. Côté droit = prise en
+# premier : elle se met derrière celles de niveau égal ou supérieur, devant toutes les autres. Le niveau est gardé dans la
+# tâche (« priority »). Une tâche en cours ou absente n'est pas touchée.
+_PRIORITIZE = """
+local want, items, found = tonumber(ARGV[3]), redis.call('LRANGE', KEYS[1], 0, -1), nil
+local levels = {}
+for i, raw in ipairs(items) do
+  local t = cjson.decode(raw)
+  levels[i] = tonumber(t['priority'] or 0)
+  if t['type'] == ARGV[1] and t['asset_id'] == ARGV[2] then found = i end
+end
+if not found then return 0 end
+local task = cjson.decode(items[found])
+if want > 0 then task['priority'] = want else task['priority'] = nil end
+local payload = cjson.encode(task)
+redis.call('LREM', KEYS[1], 1, items[found])
+for i = #items, 1, -1 do
+  if i ~= found and (levels[i] < want or (want == 0 and levels[i] == 0)) then
+    redis.call('LINSERT', KEYS[1], 'AFTER', items[i], payload)
+    return 1
+  end
+end
+redis.call('LPUSH', KEYS[1], payload)
+return 1
+"""
+
 # KEYS: processing, deadlines, dedup | ARGV: raw
 _ACK = """
 local n = redis.call('LREM', KEYS[1], 1, ARGV[1])
@@ -55,13 +81,14 @@ if n == 1 then redis.call('DEL', KEYS[3]) end
 return n
 """
 
-# KEYS: processing, deadlines, pending, failed, dedup | ARGV: raw, retry_payload ('' = abandon), failed_entry, max
+# KEYS: processing, deadlines, pending, failed, dedup | ARGV: raw, retry_payload ('' = abandon), failed_entry, max,
+# '1' si la tâche est prioritaire (nouvel essai pris en premier)
 _FAIL = """
 local n = redis.call('LREM', KEYS[1], 1, ARGV[1])
 redis.call('HDEL', KEYS[2], ARGV[1])
 if n == 0 then return -1 end
 if ARGV[2] ~= '' then
-  redis.call('LPUSH', KEYS[3], ARGV[2])
+  if ARGV[5] == '1' then redis.call('RPUSH', KEYS[3], ARGV[2]) else redis.call('LPUSH', KEYS[3], ARGV[2]) end
   return 1
 end
 redis.call('LPUSH', KEYS[4], ARGV[3])
@@ -96,6 +123,7 @@ class TaskQueue:
         self._ack = client.register_script(_ACK)
         self._fail = client.register_script(_FAIL)
         self._touch = client.register_script(_TOUCH)
+        self._prioritize = client.register_script(_PRIORITIZE)
 
     @staticmethod
     def _keys(name: str) -> tuple[str, str, str, str]:
@@ -107,8 +135,10 @@ class TaskQueue:
         return f"mam:dedup:{name}:{task_id}"
 
     @staticmethod
-    def _encode(task_type: str, asset_id: str, attempts: int, trace_ctx: dict | None = None) -> str:
+    def _encode(task_type: str, asset_id: str, attempts: int, trace_ctx: dict | None = None, level: int = 0) -> str:
         data = {"type": task_type, "asset_id": asset_id, "attempts": attempts}
+        if level:
+            data["priority"] = level
         if trace_ctx:
             data["trace"] = trace_ctx
         return json.dumps(data, sort_keys=True)
@@ -127,6 +157,10 @@ class TaskQueue:
             if span is not None:
                 span.set_attribute("mam.task.enqueued", added)      # False : déjà en file ou en cours (anti-doublon)
             return added
+
+    def prioritize(self, name: str, task_type: str, asset_id: str, level: int) -> bool:
+        """Change le niveau de priorité (0 à 3, mam.priority) d'une tâche en attente ; False si elle n'attend pas."""
+        return bool(self._prioritize(keys=[self._keys(name)[0]], args=[task_type, asset_id, int(level)]))
 
     def touch(self, task: Task) -> bool:
         """Repousse l'échéance de visibilité d'une tâche en cours (job long : proxy en direct, pivot). Sans
@@ -161,11 +195,12 @@ class TaskQueue:
         """
         pending, processing, deadlines, failed = self._keys(task.queue)
         attempts = task.attempts + 1
-        retry = self._encode(task.type, task.asset_id, attempts, task.trace) if attempts < self.max_retries else ""
+        level = int(json.loads(task.raw).get("priority") or 0)
+        retry = self._encode(task.type, task.asset_id, attempts, task.trace, level) if attempts < self.max_retries else ""
         failed_entry = json.dumps({"type": task.type, "asset_id": task.asset_id, "attempts": attempts,
                                    "error": error[:2000], "failed_at": time.time()})
         result = self._fail(keys=[processing, deadlines, pending, failed, self._dedup_key(task.queue, task.id)],
-                            args=[task.raw, retry, failed_entry, FAILED_LIST_MAX])
+                            args=[task.raw, retry, failed_entry, FAILED_LIST_MAX, "1" if level else "0"])
         if result != -1:
             metrics.TASKS.labels(task.queue, task.type, "retry" if result else "abandoned").inc()
         return None if result == -1 else bool(result)

@@ -37,6 +37,7 @@ from mam.auth import Principal
 from mam.config import get_settings
 from mam.models import Asset, SendJob, Storage, Subclip
 from mam.permissions import Right, readable_folder_ids
+from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.queue import TaskQueue, get_queue
 from mam.send import ACTIVE, default_filename, pivot_plan, describe_delivery, destination, suggest_name, validate_filename
 from mam.storages.spec import SpecError, validate_subdir
@@ -109,6 +110,8 @@ class SendOut(BaseModel):
     mode: str | None = Field(None, description="copy (média déjà conforme, aucun transcodage) | transcode")
     qc: dict | None = Field(None, description="rapport de conformité PAD (contrôles, corrections, notes, limites)")
     error: str | None
+    priority: Priority | None = Field(None, description="priorité : urgent | high | medium | null (aucune)")
+    can_prioritize: bool = Field(False, description="priorité modifiable : envoi non terminé et droits de relance")
     attempts: int
     created_at: datetime
     started_at: datetime | None
@@ -152,7 +155,9 @@ def _out(db: Session, job: SendJob, rights=None) -> SendOut:
                    detail=job.detail, source=job.source, source_label=job.source_label, bytes_total=job.bytes_total,
                    bytes_done=job.bytes_done or 0, progress=progress, mode=job.mode, qc=job.qc, error=job.error, attempts=job.attempts,
                    created_at=job.created_at, started_at=job.started_at, finished_at=job.finished_at,
-                   can_retry=job.status == "failed",
+                   can_retry=job.status == "failed", priority=name_of(job.priority),
+                   can_prioritize=rights is not None and asset is not None and job.status != "done"
+                   and Right.EDIT in rights(asset.folder_id),
                    can_delete=(rights is not None and asset is not None and job.status != "processing"
                                and Right.DELETE in rights(asset.folder_id)))
 
@@ -309,6 +314,25 @@ def list_all_sends(db: Annotated[Session, Depends(get_db)], principal: Annotated
     jobs = db.scalars(base.order_by(order, SendJob.created_at.desc()).limit(limit).offset(offset))
     _, rights = _rights_lookup(db, principal)
     return SendListOut(items=[_out(db, j, rights) for j in jobs], total=total or 0, counts=counts)
+
+
+@router.patch("/sends/{send_id}", response_model=SendOut, responses={409: {"description": "envoi terminé"}})
+def set_send_priority(send_id: uuid.UUID, body: PriorityIn, db: Annotated[Session, Depends(get_db)],
+                      principal: Annotated[Principal, Depends(require_scope("edit"))]) -> SendOut:
+    """Priorité d'un envoi : pris avant les envois en attente moins prioritaires. Un envoi en cours n'est pas interrompu."""
+    check_capability(db, principal, "jobs.retry")
+    job = db.get(SendJob, send_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "envoi introuvable")
+    asset = _asset_for(db, principal, job.asset_id, Right.EDIT)
+    if job.status == "done":
+        raise HTTPException(status.HTTP_409_CONFLICT, "job terminé : sa priorité ne change plus")
+    before, job.priority = name_of(job.priority), LEVELS[body.priority]
+    db.commit()
+    audit_event(db, "job_priority_changed", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                send_id=str(job.id), previous=before, priority=body.priority,
+                token_id=str(principal.token.id) if principal.token else None)
+    return _out(db, job, _rights_lookup(db, principal)[1])
 
 
 @router.delete("/sends/{send_id}", status_code=status.HTTP_204_NO_CONTENT,

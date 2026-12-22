@@ -51,11 +51,14 @@ def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileRep
         report.index += queue.enqueue(INDEX_QUEUE, "index", str(asset_id))
 
     # 2. Dérivés bloqués en attente ou en cours.
-    rows = db.execute(select(Derivative.asset_id, Derivative.kind).where(
+    rows = db.execute(select(Derivative.asset_id, Derivative.kind, Derivative.priority).where(
         Derivative.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)),
         Derivative.removed_at.is_(None), Derivative.updated_at < cutoff).limit(BATCH))
-    for asset_id, kind in rows:
-        report.derive += queue.enqueue(DERIVE_QUEUE, kind.value, str(asset_id))
+    for asset_id, kind, level in rows:
+        added = queue.enqueue(DERIVE_QUEUE, kind.value, str(asset_id))
+        report.derive += added
+        if added and level:
+            queue.prioritize(DERIVE_QUEUE, kind.value, str(asset_id), level)
 
     # 3. Assets indexés dont un dérivé attendu n'a jamais été créé (tâche perdue avant traitement).
     detected = Asset.media_metadata["detected_kind"].as_string()

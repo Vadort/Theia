@@ -546,6 +546,17 @@ API : `GET /workflows/{id}/nodes/{brique}/history` (`limit`, 200 au plus), `GET 
 `GET /workflow-runs` (`state`, `steps_done`, `steps_left`, `current`), `DELETE /workflow-runs/{id}` (job en échec
 seulement, 409 sinon) et `POST /workflow-runs/delete-failed` (`{"workflow_id": …}` facultatif ; droit `workflows.manage`).
 
+### Priorité
+
+Colonne **Priorité** du tableau des jobs (droit `workflows.manage`) : **Urgente**, **Élevée**, **Moyenne** ou **Aucune** (par
+défaut), modifiable tant que le job n'est pas terminé. Les étapes et les traitements d'un job prioritaire passent avant ceux
+qui attendent avec une priorité plus basse ; à priorité égale, le job le plus ancien d'abord. Un traitement déjà commencé
+n'est jamais interrompu. Les sous-workflows suivent la priorité du job qui les a lancés.
+
+La même colonne existe dans la page **Jobs** pour les vignettes, proxys, formats pivot et envois « Send to » (droit
+`jobs.retry` et modification sur le dossier). Chaque file a son propre ordre : un proxy urgent passe devant les autres proxys,
+pas devant les traitements de workflows, qui ont leurs propres places.
+
 ## Droits
 
 | Droit | Ouvre |
@@ -598,7 +609,7 @@ Theia.
 | `WORKFLOW_POLL_SECONDS` | 1 | attente entre deux lectures de la file d'étapes quand elle est vide (délai de démarrage d'une étape) |
 | `WORKFLOW_MAX_ATTEMPTS` | 3 | essais d'une étape en erreur passagère |
 | `WORKFLOW_SEARCH_SECONDS` | 30 | intervalle d'évaluation des recherches enregistrées (déclencheur « Recherche enregistrée », 5 s au moins) |
-| `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média (transcodage, QC, copies, dépôt, purge) en parallèle par réplica du **transcoder** |
+| `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média en parallèle par réplica du **transcoder**, exécution la plus ancienne d'abord ; un fil de plus est réservé aux travaux sans FFmpeg (copie, empreinte, sidecar, suppression) |
 | `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs) |
 | `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 384M | Swarm : réplicas et limites du service |
 | `MAM_PUBLIC_URL` | `https://MAM_HOST` (prod) | adresse publique (adresses de rappel `{hook.<nom>}`) |

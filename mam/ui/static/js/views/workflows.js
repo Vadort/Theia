@@ -4,6 +4,7 @@
 // canevas : nombre de jobs sur chaque brique (en attente, en action, en pause, en échec) et passages d'une brique à
 // l'autre. Le catalogue des briques vient de l'API (GET /workflows/bricks) : une brique ajoutée côté serveur
 // apparaît dans la palette sans autre changement.
+import { choosingPriority, priorityControl, priorityLabel } from '../priority.js';
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace,
   stateBox, statusBadge } from '../dom.js';
 import { formatDate, formatElapsed, formatRelative, parseApiDate, shortDuration } from '../format.js';
@@ -998,6 +999,13 @@ export async function render({ api, state, params, main, signal }) {
     try { await fn(run.id); announce(done); await Promise.all([loadRuns(), loadLive()]); } catch (err) { formMessage(msg, 'error', err.message); busy(button, false); }
   };
 
+  const savePriority = async (run, value) => {
+    try { await api.setWorkflowRunPriority(run.id, value); announce(`Priorité : ${priorityLabel(value)}`); } catch (err) {
+      formMessage(msg, 'error', `Priorité non modifiée : ${err.message}`);
+    }
+    await loadRuns().catch(() => {});
+  };
+
   // Jobs en échec : suppression (un seul, ou tous ceux du workflow affiché) après confirmation ; les fichiers de
   // travail des briques partent au prochain nettoyage.
   const deleteRun = async (run, button) => {
@@ -1041,6 +1049,8 @@ export async function render({ api, state, params, main, signal }) {
           r.asset_code ? h('div', { class: 'muted mono' }, r.asset_code) : null,
           r.clip_in != null ? h('div', { class: 'muted' }, `subclip « ${r.subclip_title || '—'} » (${Number(r.clip_in).toFixed(1).replace('.', ',')} → ${Number(r.clip_out).toFixed(1).replace('.', ',')} s)`) : null),
         h('td', {}, statusBadge(r.state), r.triggered_by === 'manual' ? h('div', { class: 'muted' }, 'lancement manuel') : r.triggered_by === 'schedule.interval' ? h('div', { class: 'muted' }, 'planifié') : r.triggered_by === 'webhook.receive' ? h('div', { class: 'muted' }, 'webhook') : r.triggered_by === 'folder.watch' ? h('div', { class: 'muted' }, 'watch folder') : null),
+        h('td', {}, priorityControl({ value: r.priority, editable: manage && ['pending', 'running', 'failed'].includes(r.status),
+          what: `job du ${formatDate(r.created_at)}`, save: (v) => savePriority(r, v) })),
         h('td', {}, h('strong', {}, progressLabel(r)), r.current.length ? h('div', { class: 'muted' }, `sur : ${r.current.join(', ')}`) : null),
         h('td', { class: 'wf-run-error' }, r.error || ''),
         h('td', {}, manage && r.status === 'failed' ? h('button', { type: 'button', class: 'btn btn-small',
@@ -1050,9 +1060,9 @@ export async function render({ api, state, params, main, signal }) {
           onclick: (e) => deleteRun(r, e.currentTarget) }, icon('trash'), 'Supprimer') : null,
         manage && (r.status === 'running' || r.status === 'pending') ? h('button', { type: 'button', class: 'btn btn-small',
           onclick: (e) => runAction(api.cancelWorkflowRun, r, e.currentTarget, 'Job annulé.') }, 'Annuler') : null)),
-      isOpen ? h('tr', { class: 'wf-run-detail' }, h('td', { colspan: selectedId ? '6' : '7' }, details ? stepRows(details) : loadingState())) : null];
+      isOpen ? h('tr', { class: 'wf-run-detail' }, h('td', { colspan: selectedId ? '7' : '8' }, details ? stepRows(details) : loadingState())) : null];
     });
-    const heads = ['Date', selectedId ? null : 'Workflow', 'Média', 'État', 'Avancement', 'Erreur', ''].filter((x) => x !== null);
+    const heads = ['Date', selectedId ? null : 'Workflow', 'Média', 'État', 'Priorité', 'Avancement', 'Erreur', ''].filter((x) => x !== null);
     const failed = data.counts.failed || 0;
     replace(runsHost, h('div', { class: 'filters' }, filters,
       manage && failed ? h('button', { type: 'button', class: 'btn btn-small btn-danger', id: 'wf-delete-failed',
@@ -1161,7 +1171,7 @@ export async function render({ api, state, params, main, signal }) {
   const tick = async () => {
     if (signal.aborted) return;
     if (document.visibilityState === 'visible') {
-      try { await Promise.all([loadRuns(), loadLive(), loadApprovals()]); } catch { /* prochain essai */ }
+      try { await Promise.all([choosingPriority() ? null : loadRuns(), loadLive(), loadApprovals()]); } catch { /* prochain essai */ }
     }
     if (!signal.aborted) timer = setTimeout(tick, REFRESH_MS);
   };

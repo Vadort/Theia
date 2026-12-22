@@ -21,6 +21,7 @@ from mam.auth import Principal, utcnow
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus
 from mam.permissions import ALL_RIGHTS, Right, folder_rights_map
 from mam.pivot import NONE as PIVOT_NONE, get_pivot_settings
+from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.queue import TaskQueue, get_queue
 
 log = logging.getLogger("mam.api.jobs")
@@ -40,6 +41,7 @@ class JobOut(BaseModel):
     kind: DerivativeKind
     status: DerivativeStatus
     progress: int | None = Field(description="0-100 pendant le traitement d'un proxy ; null si inconnu")
+    priority: Priority | None = Field(None, description="priorité : urgent | high | medium | null (aucune)")
     attempts: int
     error: str | None
     format: str
@@ -51,6 +53,7 @@ class JobOut(BaseModel):
     encoder: dict | None = Field(None, description="mode d'encodage utilisé : « NVENC (NVIDIA) » ou « mode actuel (sans "
                                                       "NVIDIA) », raison, bascule éventuelle après un échec de NVENC")
     can_retry: bool = Field(description="job en échec et droit edit sur le dossier de l'asset")
+    can_prioritize: bool = Field(False, description="priorité modifiable : job non terminé, droit edit sur le dossier et « jobs.retry »")
     can_delete: bool = Field(False, description="job qui n'est pas en cours d'exécution et droit delete sur le dossier de l'asset")
 
 
@@ -78,6 +81,7 @@ def _rights_lookup(db: Session, principal: Principal):
 def _job_out(d: Derivative, a: Asset, rights, pivot_on: bool = True) -> JobOut:
     """pivot_on : un format pivot est configuré (sinon un pivot en échec ne se relance pas : rien à produire)."""
     return JobOut(id=d.id, kind=d.kind, status=d.status, progress=d.progress, attempts=d.attempts, error=d.error,
+                  priority=name_of(d.priority), can_prioritize=d.status is not DerivativeStatus.READY and Right.EDIT in rights(a.folder_id),
                   format=d.format, created_at=d.created_at, updated_at=d.updated_at, decision=d.decision, encoder=d.encoder,
                   asset=JobAsset(id=a.id, code=a.code, title=a.title, mime_type=a.mime_type, folder_id=a.folder_id),
                   can_retry=d.status is DerivativeStatus.FAILED and Right.EDIT in rights(a.folder_id)
@@ -128,6 +132,32 @@ def list_jobs(db: Annotated[Session, Depends(get_db)],
                       counts=counts)
 
 
+@router.patch("/jobs/{job_id}", response_model=JobOut, responses={409: {"description": "job terminé"}})
+def set_job_priority(job_id: uuid.UUID, body: PriorityIn, db: Annotated[Session, Depends(get_db)],
+                     queue: Annotated[TaskQueue, Depends(get_queue)],
+                     principal: Annotated[Principal, Depends(require_scope("edit"))]) -> JobOut:
+    """Priorité d'un job (vignette, proxy, format pivot) : pris avant les jobs en attente moins prioritaires. Un job en
+    cours n'est pas interrompu ; sur un job en échec, elle sert à sa relance."""
+    check_capability(db, principal, "jobs.retry")
+    deriv = db.get(Derivative, job_id)
+    if deriv is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "job introuvable")
+    asset = _asset_for(db, principal, deriv.asset_id, Right.EDIT)
+    if deriv.status is DerivativeStatus.READY:
+        raise HTTPException(status.HTTP_409_CONFLICT, "job terminé : sa priorité ne change plus")
+    before, deriv.priority = name_of(deriv.priority), LEVELS[body.priority]
+    db.commit()
+    try:
+        queue.prioritize(DERIVE_QUEUE, deriv.kind.value, str(asset.id), deriv.priority)
+    except Exception as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "file de tâches indisponible ; réessayez dans un instant") from exc
+    audit_event(db, "job_priority_changed", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
+                job_id=str(deriv.id), kind=deriv.kind.value, previous=before, priority=body.priority,
+                token_id=str(principal.token.id) if principal.token else None)
+    _, rights = _rights_lookup(db, principal)
+    return _job_out(deriv, asset, rights)
+
+
 @router.post("/jobs/{job_id}/retry", response_model=JobOut, status_code=status.HTTP_202_ACCEPTED)
 def retry_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
               queue: Annotated[TaskQueue, Depends(get_queue)],
@@ -155,6 +185,8 @@ def retry_job(job_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     db.commit()  # état `pending` d'abord : si la file est indisponible, le rattrapage relancera
     try:
         queue.enqueue(DERIVE_QUEUE, deriv.kind.value, str(asset.id))
+        if deriv.priority:
+            queue.prioritize(DERIVE_QUEUE, deriv.kind.value, str(asset.id), deriv.priority)
     except Exception as exc:
         log.exception("relance du job refusée : file Redis indisponible (réponse 503 à l'utilisateur)", extra={"event": "job_retry_queue_unavailable", "action": "si le message se répète : vérifier le service Redis", "asset_id": str(asset.id)})
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,

@@ -951,7 +951,7 @@ def _start_senders(s, queue, slots) -> None:
 def _start_workflow_media(s, transcoder, slots) -> None:
     """Travaux média des workflows (mam.workflows.media) : mêmes FFmpeg (conteneurs dédiés ou local), dossier de travail,
     détection NVENC et limite globale que les dérivés ; écriture sur les stockages SMB/NFS montés (dépôt, purge)."""
-    from mam.workflows.media import MediaRunner
+    from mam.workflows.media import LIGHT_KINDS, MediaRunner
     # Scripts : seulement en conteneurs dédiés (lanceur) ; en mode local, aucune isolation possible → refusés.
     script_runner = getattr(transcoder.ffmpeg, "run_script", None) if s.ffmpeg_runner == "docker" else None
     from mam.workflows.media import MediaWatchdog
@@ -979,12 +979,14 @@ def _start_workflow_media(s, transcoder, slots) -> None:
                            script_runner=script_runner, whisper_gpu=whisper_gpu,
                            opencl=opencl)
 
-    def start(name: str) -> None:
+    def start(name: str, kinds: tuple[str, ...] | None = None) -> None:
         runner = make_runner()
-        threading.Thread(target=runner.run_forever, args=(stop,), name=name, daemon=True).start()
+        threading.Thread(target=runner.run_forever, args=(stop,), kwargs={"kinds": kinds}, name=name, daemon=True).start()
 
     for i in range(s.workflow_media_concurrency):
         start(f"workflow-media-{i}")
+    if s.workflow_media_concurrency > 0:
+        start("workflow-media-light", LIGHT_KINDS)          # travaux sans FFmpeg : pas d'attente derrière les encodages
     # Chien de garde : reprend un travail figé même si tous les fils sont bloqués, et remplace le fil bloqué.
     dog = MediaWatchdog(get_session, lambda n: start(f"workflow-media-r{n}"))
     threading.Thread(target=dog.run_forever, args=(stop,), name="workflow-media-watchdog", daemon=True).start()

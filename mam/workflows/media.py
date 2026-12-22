@@ -666,6 +666,11 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Travaux sans FFmpeg (lecture, copie ou suppression de fichiers) : un fil leur est réservé (voie rapide), pour ne pas
+# attendre des minutes derrière des encodages un travail d'une seconde.
+LIGHT_KINDS = ("copy", "checksum", "sidecar", "stat", "purge", "purge_files")
+
+
 class JobFailed(Exception):
     """Erreur définitive du travail (l'étape du workflow passe en échec avec ce message)."""
 
@@ -794,12 +799,13 @@ class MediaRunner:
             yield d
 
     # Boucle ---------------------------------------------------------------------------------------------------------
-    def run_forever(self, stop: threading.Event, idle: float = 2.0) -> None:
+    def run_forever(self, stop: threading.Event, idle: float = 2.0, kinds: tuple[str, ...] | None = None) -> None:
+        """`kinds` : seulement ces types de travaux (voie rapide) ; None : tous."""
         log.info("travaux média des workflows : service démarré", extra={"event": "workflow_media_started"})
         while not stop.is_set():
             try:
                 self.recover_stale()
-                worked = self.run_once()
+                worked = self.run_once(kinds)
             except Exception:
                 log.exception("travaux média des workflows : boucle interrompue (PostgreSQL injoignable ?), nouvel essai",
                               extra={"event": "workflow_media_loop_failed"})
@@ -817,11 +823,17 @@ class MediaRunner:
             db.commit()
         return n
 
-    def run_once(self) -> bool:
-        from mam.models import WorkflowMediaJob, WorkflowStep
+    def run_once(self, kinds: tuple[str, ...] | None = None) -> bool:
+        from mam.models import WorkflowMediaJob, WorkflowRun, WorkflowStep
         with self.session() as db:
-            jobs = list(db.scalars(select(WorkflowMediaJob).where(WorkflowMediaJob.status == "pending")
-                                   .order_by(WorkflowMediaJob.created_at).limit(20)))
+            # Priorité du job, puis exécution la plus ancienne d'abord : finir celles qui sont commencées, au lieu de les faire toutes avancer un
+            # peu et finir tard. À priorité égale, aucune ne peut attendre sans fin : une
+            # exécution plus récente passe toujours après.
+            query = (select(WorkflowMediaJob).outerjoin(WorkflowRun, WorkflowRun.id == WorkflowMediaJob.run_id)
+                     .where(WorkflowMediaJob.status == "pending")
+                     .order_by(func.coalesce(WorkflowRun.priority, 0).desc(), func.coalesce(WorkflowRun.created_at, WorkflowMediaJob.created_at),
+                               WorkflowMediaJob.created_at).limit(20))
+            jobs = list(db.scalars(query.where(WorkflowMediaJob.kind.in_(kinds)) if kinds else query))
             for job in jobs:
                 step = db.get(WorkflowStep, job.step_id) if job.step_id else None
                 # Étape annulée, ou exécution supprimée (workflow supprimé : run_id et step_id remis à NULL) : rien n'attend

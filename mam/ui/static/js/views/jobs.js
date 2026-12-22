@@ -9,6 +9,7 @@ import { announce, busy, closeContextMenu, confirmDialog, errorState, formMessag
 import { KIND_LABELS, formatBytes, formatDate, formatRelative, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { decisionLabel, decisionNode, encoderNode } from '../decision.js';
+import { choosingPriority, priorityControl, priorityLabel } from '../priority.js';
 import { MODE_LABELS, qcSummary } from '../send.js';
 
 const PAGE_SIZE = 50;
@@ -128,6 +129,16 @@ export async function render({ api, params, main, signal, navigate }) {
   let timer = null;
   let focusedId = null;
 
+  const savePriority = async (call, id, value) => {
+    try {
+      await call(id, value);
+      announce(`Priorité : ${priorityLabel(value)}`);
+    } catch (err) {
+      formMessage(msg, 'error', `Priorité non modifiée : ${err.message}`);
+    }
+    await load({ quiet: true });
+  };
+
   const retry = async (job, trigger) => {
     if (trigger) busy(trigger, true, 'Relance…');
     try {
@@ -191,6 +202,8 @@ export async function render({ api, params, main, signal, navigate }) {
       h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title), job.asset.code ? h('div', { class: 'muted mono' }, job.asset.code) : null),
       h('td', {}, KIND_LABELS[job.kind], job.decision ? h('div', { class: `decision-chip ${job.decision.outcome === 'conform' ? 'is-conform' : 'is-convert'}`, title: decisionLabel(job.decision) }, decisionNode(job.decision)) : null, encoderNode(job.encoder)),
       h('td', {}, statusBadge(job.status)),
+      h('td', {}, priorityControl({ value: job.priority, editable: job.can_prioritize, what: `${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`,
+        save: (v) => savePriority(api.setJobPriority, job.id, v) })),
       h('td', {}, progress),
       h('td', { class: 'num' }, String(job.attempts)),
       h('td', {}, error),
@@ -233,7 +246,7 @@ export async function render({ api, params, main, signal, navigate }) {
     clearTimeout(timer);
     if (signal.aborted) return;
     timer = setTimeout(() => {
-      if (document.hidden || isContextMenuOpen()) { schedule(items); return; }  // pas d'actualisation sous le menu
+      if (document.hidden || isContextMenuOpen() || choosingPriority()) { schedule(items); return; }  // pas d'actualisation sous le menu
       load({ quiet: true });
     }, refreshDelay(items));
   };
@@ -299,7 +312,7 @@ export async function render({ api, params, main, signal, navigate }) {
         h('span', { class: 'actions' }, h('span', { class: 'refresh-note' }, 'Actualisation automatique'), bulk)),
         h('div', { class: 'table-wrap' }, h('table', {},
           h('caption', {}, `${data.total} job${data.total > 1 ? 's' : ''}${data.total > PAGE_SIZE ? ` — page ${info.page} sur ${info.pages}` : ''}`),
-          h('thead', {}, h('tr', {}, ['Média', 'Type', 'État', 'Progression', 'Tentatives', 'Dernière erreur', 'Mis à jour', 'Actions']
+          h('thead', {}, h('tr', {}, ['Média', 'Type', 'État', 'Priorité', 'Progression', 'Tentatives', 'Dernière erreur', 'Mis à jour', 'Actions']
             .map((c) => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, data.items.map(row)))));
       if (info.pages > 1) {
@@ -433,6 +446,8 @@ export async function render({ api, params, main, signal, navigate }) {
       s.forced_from ? h('div', { class: 'help' }, '« Envoyer quand même » après un échec') : null),
     h('td', {}, `${s.storage_name || 'Stockage supprimé'} › `, h('span', { class: 'mono' }, s.path)),
     h('td', {}, h('span', { class: `badge badge-${SEND_STATUS[s.status]}` }, s.status_label)),
+    h('td', {}, priorityControl({ value: s.priority, editable: s.can_prioritize, what: `envoi de « ${s.asset_title || s.filename} »`,
+      save: (v) => savePriority(api.setSendPriority, s.id, v) })),
     h('td', {}, s.status === 'processing' && s.progress != null
       ? h('div', { class: 'job-progress' }, h('progress', { max: '100', value: String(s.progress), 'aria-label': `Avancement de l’envoi de ${s.filename}` }),
         h('span', {}, `${s.progress} %`)) : null,
@@ -466,7 +481,7 @@ export async function render({ api, params, main, signal, navigate }) {
             h('strong', {}, String(sends.counts[k] || 0)))))),
         h('div', { class: 'table-wrap' }, h('table', {},
           h('caption', {}, `${sends.total} envoi${sends.total > 1 ? 's' : ''}${sends.total > sends.items.length ? ` (les ${sends.items.length} plus utiles affichés : échecs et envois actifs d’abord)` : ''}`),
-          h('thead', {}, h('tr', {}, ['Média', 'Type', 'Destination', 'État', 'Étape', 'Conformité', 'Dernière erreur', 'Mis à jour', 'Actions']
+          h('thead', {}, h('tr', {}, ['Média', 'Type', 'Destination', 'État', 'Priorité', 'Étape', 'Conformité', 'Dernière erreur', 'Mis à jour', 'Actions']
             .map((c) => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, sends.items.map(sendRow))))]);
 

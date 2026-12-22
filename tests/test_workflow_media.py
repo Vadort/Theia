@@ -845,3 +845,38 @@ def test_launcher_restart_makes_the_job_wait_without_using_its_attempts(media_wo
     assert st.status == "succeeded", st.error
     with Session() as s:
         assert s.scalars(select(WorkflowMediaJob)).one().attempts == 1
+
+
+def test_light_jobs_have_their_lane_and_oldest_run_goes_first(media_world):  # noqa: F811
+    """Voie rapide : jamais un encodage ; file générale : l'exécution la plus ancienne d'abord."""
+    from tests.test_workflows import body
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids)).json()
+    now, jobs = datetime.now(timezone.utc), {}
+    with Session() as s:
+        for name, age in (("ancienne", 60), ("récente", 5)):
+            run = WorkflowRun(workflow_id=uuid.UUID(wf["id"]), workflow_version=1, trigger_key=name, triggered_by="manual",
+                              graph={"nodes": [], "edges": []}, status="running", created_at=now - timedelta(minutes=age))
+            s.add(run)
+            s.flush()
+            # Travaux de l'exécution récente créés avant ceux de l'ancienne : l'ordre d'arrivée ne décide pas.
+            for kind in ("transcode", "copy"):
+                job = WorkflowMediaJob(run_id=run.id, kind=kind, params={}, created_at=now - timedelta(seconds=60 - age))
+                s.add(job)
+                s.flush()
+                jobs[job.id] = (name, kind)
+        s.commit()
+    r, done = runner(), []
+
+    def process(job_id):
+        done.append(jobs[job_id])
+        with Session() as s:
+            s.get(WorkflowMediaJob, job_id).status = "done"
+            s.commit()
+    r.process = process
+    while r.run_once(media.LIGHT_KINDS):
+        pass
+    assert done == [("ancienne", "copy"), ("récente", "copy")]           # les encodages restent à la file générale
+    while r.run_once():
+        pass
+    assert done[2:] == [("ancienne", "transcode"), ("récente", "transcode")]

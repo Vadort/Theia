@@ -1027,3 +1027,29 @@ def test_schedule_trigger_validation(world):
                                          "edges": [link("t", "m")]}}
     r = client.post("/workflows", headers=h["alice"], json=g)
     assert r.status_code == 422 and "sans média" in r.text
+
+
+def test_run_list_query_count_does_not_grow(world):
+    """Liste des exécutions : nombre de requêtes constant, quel que soit le nombre de lignes."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+    client, Session, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids)).json()
+    queries = []
+    listener = lambda conn, cur, statement, *rest: queries.append(statement)  # noqa: E731
+
+    def cost(runs):
+        for _ in range(runs):
+            a = add_asset(Session, ids["rushes"], status=AssetStatus.INDEXED)
+            assert client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_id": str(a)}).status_code < 300
+        client.get("/workflow-runs", headers=h["alice"])
+        queries.clear()
+        event.listen(Engine, "before_cursor_execute", listener)
+        try:
+            r = client.get("/workflow-runs", headers=h["alice"]).json()
+        finally:
+            event.remove(Engine, "before_cursor_execute", listener)
+        assert all(i["asset_code"] and i["current"] for i in r["items"])
+        return len(r["items"]), len(queries)
+    (few, before), (many, after) = cost(2), cost(12)
+    assert many == few + 12 and after == before

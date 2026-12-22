@@ -126,6 +126,7 @@ def start_child(ctx: StepContext, wf: Workflow, asset: Asset | None, prefix: str
     same_asset = asset is not None and ctx.asset is not None and asset.id == ctx.asset.id
     child = create_run(ctx.db, wf, asset, f"{prefix}:{ctx.run_id}:{ctx.node_id}:d{depth}:{uuid.uuid4().hex[:8]}", "workflow.call",
                        clip=ctx.clip if same_asset else None)
+    child.priority = parent.priority or 0
     if values:                              # variables d'entrée : étape « Variable » déjà faite, lue par le sous-workflow
         ctx.db.add(WorkflowStep(run_id=child.id, position=-1, node_id="_input", from_node_id=None, brick="var.set",
                                 params={}, status="succeeded", attempts=1, output={"vars": values, "message": "variables reçues"},

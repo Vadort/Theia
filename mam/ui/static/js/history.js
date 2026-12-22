@@ -3,6 +3,7 @@
 // Source : GET /assets/{id}/history (journal d'audit et jobs de workflow du média ; droit « Lecture seule »).
 import { h, replace } from './dom.js';
 import { formatDate, KIND_LABELS } from './format.js';
+import { priorityLabel } from './priority.js';
 
 const kind = (d) => KIND_LABELS[d.kind] || d.kind || 'dérivé';
 
@@ -26,6 +27,7 @@ export function describe(item) {
     case 'asset_retried': return ['Traitement relancé après un échec'];
     case 'asset_pivot_requested': return ['Format pivot demandé', d.profile ? `Profil : ${d.profile}` : null];
     case 'asset_downloaded': return ['Original téléchargé'];
+    case 'job_priority_changed': return [`Priorité : ${priorityLabel(d.priority)}`, d.kind ? kind(d) : null];
     case 'job_retried': return [`Job relancé : ${kind(d)}`];
     case 'job_deleted': return [d.cancelled ? `Job annulé : ${kind(d)}` : `Job retiré de la liste : ${kind(d)}`];
     case 'derivative_regenerated': return [`Génération relancée : ${kind(d)}`];
