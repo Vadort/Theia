@@ -264,6 +264,8 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     echo "DOCKER_GID=$SOCK_GID"
     [ -z "$wlist" ] || echo "MAM_WORKERS=\"$wlist\""
     [ -z "$gf_user" ] || echo "GRAFANA_ADMIN_USER=$gf_user"
+    # Réplique PostgreSQL sur le premier worker : réponse > valeur précédente > deploy/swarm/mam.env (auto).
+    v=${PG_REPLICA_ANSWER:-$(prev POSTGRES_REPLICA '^(auto|off)$')}; [ -z "$v" ] || echo "POSTGRES_REPLICA=$v"
     echo "API_REPLICAS=${REPLICAS_OPT:-2}"
     echo "INDEXER_REPLICAS=${WORKER_REPLICAS_OPT:-1}"
     echo "TRANSCODER_REPLICAS=${WORKER_REPLICAS_OPT:-1}"
@@ -411,6 +413,9 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
     else printf 'Grafana : %s, administrateur « %s » ; mot de passe inconnu : relancer avec --reset-grafana-credentials\n' "$gf_url" "${gf_user:-admin}"; fi
   fi
   [ -z "$wlist" ] || printf 'API et données sur %s ; FFmpeg sur %s ; ingest SRT sur %s (ports SRT sur son IP). Limite FFmpeg du cluster : %s.\n' "$self" "$wlist" "${wlist%% *}" "${FFMPEG_MAX:-4}"
+  if [ -n "$wlist" ] && [ "$(inst_get POSTGRES_REPLICA)" != off ]; then
+    printf 'Base de données : réplique sur %s, qui prend le relais si PostgreSQL tombe en panne ; manager éteint : scripts/swarm.sh db-promote. État : scripts/swarm.sh db-status.\n' "${wlist%% *}"; fi
+  MANUAL+=("Sauvegardes de la base : choisir une destination dans Paramètres → « Sauvegardes de la base » (rien n'est planifié sinon).")
   printf 'Réplicas : docker service scale mam_api=N (ou relancer avec --replicas N). Retour à Compose : scripts/swarm.sh rm, puis scripts/install.sh --compose.\n'
   if [ "${#MANUAL[@]}" -gt 0 ]; then printf '\nÀ faire :\n'; for m in "${MANUAL[@]}"; do printf '  - %s\n' "$m"; done; fi
   [ "${#WARNINGS[@]}" = 0 ] || printf '%d avertissement(s) ci-dessus.\n' "${#WARNINGS[@]}"

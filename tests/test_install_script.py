@@ -1407,6 +1407,32 @@ def test_whisper_gpu_memory_is_a_question(repo, tmp_path):
     assert r.returncode != 0 and "option inconnue : --whisper-gpu-memory" in r.stdout + r.stderr
 
 
+REPLICA_QUESTION = "Réplique de PostgreSQL sur le worker"
+
+
+def test_database_replica_is_a_question_with_a_worker(repo, tmp_path):
+    """Réplique PostgreSQL : demandée dès qu'il y a un worker, retenue à la relance, jamais une option ; les sauvegardes
+    se règlent dans Paramètres."""
+    root, bin_dir, _, _ = repo
+    env = {**worker_env(tmp_path), "MAM_INSTALL_NPROC": "4"}
+    for k, v in swarm_env(tmp_path).items():
+        env.setdefault(k, v)
+    path = env.pop("PATH")
+    args = ("--worker", "mam@192.168.1.83", "--no-https", "--no-build", "--no-start", "--storage-root", "/srv/mam/storages")
+
+    def go(answer):
+        r = run_tty(repo, [(REPLICA_QUESTION, answer), ("nouveau nom ou mot de passe", "n")],
+                    *args, PATH=f"{bin_dir}:{path}", **env)
+        assert REPLICA_QUESTION in r.stdout and r.returncode == 0, r.stdout[-1500:]
+        return r.stdout, override_of(root).get("POSTGRES_REPLICA")
+    assert go("n")[1] == "off"
+    out, value = go("")
+    assert "(Entrée : n)" in out.split(REPLICA_QUESTION, 1)[1][:120] and value == "off"          # choix précédent proposé
+    assert go("o")[1] == "auto"
+    r = run(repo, "--set", "POSTGRES_REPLICA=off", "--yes")
+    assert r.returncode != 0 and "demandé au lancement" in r.stdout + r.stderr
+
+
 def test_swarm_resources_beat_local_env_and_survive_rerun(repo, tmp_path):
     """Swarm : ressources et capacité dans les réglages du cluster (lus après local.env, qui fixe
     FFMPEG_CONTAINER_MEMORY=768m) ; une relance sans option les conserve ; une valeur trafiquée n'est jamais recopiée."""

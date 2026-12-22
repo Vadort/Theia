@@ -175,6 +175,8 @@ Le script écrit lui-même les réglages : **aucune édition à la main** de `.e
   place puis demande s'il faut les modifier (Entrée : valeur inchangée ; valeur invalide : redemandée) :
   - **capacité** : processus et mémoire de l'API (`auto` = 512 Mo par processus, 1 Go au moins), conteneurs FFmpeg
     sur CPU (12 au plus) et sur GPU, Elasticsearch, PostgreSQL, MinIO ;
+  - **base de données** (Swarm avec un worker) : réplique de PostgreSQL sur le worker (`POSTGRES_REPLICA`, oui par défaut),
+    qui prend le relais si la base tombe en panne ([détail](deployment.md#réplique-de-postgresql)) ; question toujours posée ;
   - **transcription (Whisper sur GPU)** : mémoire d'une transcription (`FFMPEG_CONTAINER_MEMORY_GPU`, 1536m par
     défaut). La question est toujours posée, sauf sans GPU (`--no-gpu`) ; il n'y a pas d'option. Augmenter cette
     valeur si une transcription échoue avec le code 137 (mémoire épuisée) ;
@@ -929,6 +931,6 @@ Diagnostic général :
 | GPU NVIDIA (NVENC) | `nvidia-container-toolkit` sur l'hôte |
 | Annuaire AD/LDAP : compte de service, flux 636/389 vers les contrôleurs, certificat de l'autorité | côté annuaire et pare-feu ; configuration dans l'écran Annuaire AD/LDAP |
 | Application MXL écrivant dans le domaine (`/dev/shm/mxl`), droits de lecture pour l'UID 10001 | logiciel de production tiers, hors Theia |
-| Planification des sauvegardes et copie hors site | crontab, destination externe |
+| Destination et horaire des sauvegardes de la base | Paramètres → Sauvegardes de la base ; médias MinIO : crontab et `scripts/backup.sh --with-media` |
 | Conservation de `.env` | gestionnaire de secrets de l'exploitant |
 | Notifications d'alertes | récepteurs Alertmanager (secrets hors dépôt) |

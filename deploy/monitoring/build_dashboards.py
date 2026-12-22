@@ -921,7 +921,32 @@ def dependencies() -> dict:
     b.add(ts("Taille de la base", [target(f'max(pg_database_size_bytes{{{NS}, datname="mam"}})', "mam")], "bytes"), 12, 6)
     b.add(ts("Interblocages et conflits", [target(f'sum(increase(pg_stat_database_deadlocks{{{NS}, datname="mam"}}[1h]))', "interblocages (1 h)")], "short",
              thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 1}]), 12, 6)
+    b.row("PostgreSQL : réplique et sauvegardes")
+    on_off = [{"type": "value", "options": {"0": {"text": "NON", "color": "orange"}, "1": {"text": "OUI", "color": "green"}}}]
+    b.add(stat("Réplique connectée", [target(f'min(mam_db_replica_connected{{{NS}}})', "réplique")], steps=RED_GREEN, mappings=UP_MAP,
+               desc="La réplique du worker reçoit les écritures en continu ; vide sans réplique (Compose, ou POSTGRES_REPLICA=off)."), 6, 5)
+    b.add(stat("Base principale", [target(f'max(mam_db_on_replica{{{NS}}})', "emplacement")],
+               steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
+               mappings=[{"type": "value", "options": {"0": {"text": "manager", "color": "green"},
+                                                       "1": {"text": "worker (après bascule)", "color": "orange"}}}],
+               desc="Nœud qui sert la base ; « worker » après une bascule. Retour sur le manager : scripts/swarm.sh db-switchover."), 6, 5)
+    b.add(ts("Retard de la réplique", [target(f'max(mam_db_replica_lag_bytes{{{NS}}})', "retard")], "bytes",
+             desc="Écritures pas encore reçues par la réplique, donc perdues si la base principale disparaît maintenant ; proche de 0 en temps normal."), 12, 5)
+    b.add(stat("Sauvegardes planifiées", [target(f'max(mam_db_backup_enabled{{{NS}}})', "planifiées")],
+               steps=[{"color": "orange", "value": None}, {"color": "green", "value": 1}], mappings=on_off,
+               desc="Sauvegardes automatiques de la base actives avec une destination choisie (Paramètres, Sauvegardes de la base)."), 6, 5)
+    b.add(stat("Dernière sauvegarde", [target(f'max(mam_db_backup_last_failed{{{NS}}})', "résultat")],
+               steps=[{"color": "green", "value": None}, {"color": "red", "value": 1}],
+               mappings=[{"type": "value", "options": {"0": {"text": "pas d'échec", "color": "green"}, "1": {"text": "ÉCHEC", "color": "red"}}}],
+               desc="Résultat de la dernière sauvegarde terminée ; « pas d'échec » aussi quand aucune n'a encore été faite. Le détail est dans Paramètres."), 6, 5)
+    b.add(ts("Retard de la sauvegarde planifiée", [target(f'max(mam_db_backup_late_seconds{{{NS}}})', "retard")], "s",
+             desc="Temps écoulé depuis un créneau non honoré ; 0 : à jour. Alerte au-delà de 2 h.",
+             thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 7200}]), 12, 5)
     b.row("MinIO (stockage objet)")
+    b.add(ts("Espace des médias / limite", [
+        target(f'max(mam_object_storage_used_bytes{{{NS}}}) / max(mam_object_storage_limit_bytes{{{NS}}} > 0)', "utilisé")], "percentunit",
+             desc="Espace occupé par les médias rapporté à la limite MINIO_MAX_SIZE ; à 100 %, les dépôts sont refusés. Alerte à 80 %. Vide sans limite.",
+             thresholds=[{"color": "transparent", "value": None}, {"color": "orange", "value": 0.8}, {"color": "red", "value": 0.95}]), 24, 5)
     b.add(ts("Espace utilisé", [target(f'max(minio_cluster_usage_total_bytes{{{NS}}})', "utilisé", "A"),
                                 target(f'max(minio_cluster_capacity_usable_free_bytes{{{NS}}})', "libre", "B")], "bytes"), 8, 6)
     b.add(ts("Objets stockés", [target(f'max(minio_cluster_usage_object_total{{{NS}}})', "objets")], "short"), 8, 6)

@@ -29,7 +29,7 @@ declare -A MANAGED=(
   [MINIO_MAX_SIZE]=--minio-max-size [MINIO_DATA_DIR]=--minio-dir
 )
 for _s in "${RESOURCES[@]}"; do MANAGED[${_s%%|*}]=$(cut -d'|' -f2 <<< "$_s"); done
-MANAGED[FFMPEG_CONTAINER_MEMORY_GPU]=question        # pas d'option : demandé au lancement
+MANAGED[FFMPEG_CONTAINER_MEMORY_GPU]=question MANAGED[POSTGRES_REPLICA]=question        # pas d'option : demandés au lancement
 # CLÉ|motif|description : le motif peut contenir « | » (alternative) ; la description n'en contient jamais.
 setting_field() {   # setting_field CLÉ 1|2|3
   local s r; for s in "${SETTINGS[@]}"; do
