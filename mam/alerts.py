@@ -3,7 +3,8 @@
 - Administrateurs : alertes de la supervision. Theia lit celles d'Alertmanager (sourdines de Grafana respectées) ; un message
   groupé quand une alerte apparaît, un seul quand tout est rentré dans l'ordre. Une alerte qui va et vient n'est pas renvoyée
   avant REPEAT_HOURS. Alertes graves seulement, sauf choix contraire.
-- Utilisateur à l'origine de l'action : son workflow ou son proxy en échec, un message groupé toutes les DIGEST_MINUTES au plus.
+- Utilisateur à l'origine de l'action : son workflow ou son proxy en échec. Pop-up dans l'interface (failures_for) ; en plus, si
+  l'administrateur le choisit, un message groupé toutes les DIGEST_MINUTES au plus.
   Personne à prévenir (déclenchement automatique, compte sans adresse) : les administrateurs.
 
 Tâche du service workflow, un seul réplica à la fois (verrou). État dans Valkey (`mam:alerts`) : perdu, rien n'est renvoyé pour
@@ -30,7 +31,7 @@ from mam.workflows.notify import get_channels, send_email, send_matrix, split_re
 log = logging.getLogger("mam.alerts")
 
 SETTING_KEY = "alerts"
-DEFAULTS = {"enabled": False, "channel": None, "to": "", "level": "critical", "failures": True}
+DEFAULTS = {"enabled": False, "channel": None, "to": "", "level": "critical", "failures": False}
 KEY, LOCK = "mam:alerts", "mam:alerts:lock"
 TICK = 60
 REPEAT_HOURS = 6
@@ -210,20 +211,32 @@ class Alerts:
     @staticmethod
     def _failed(db: Session, since: datetime, until: datetime):
         """(utilisateur à l'origine, texte) de chaque workflow et proxy encore en échec."""
-        def origin(asset_id):
-            return asset_id and db.scalar(select(AuditEvent.actor_user_id).where(
-                AuditEvent.target_id == str(asset_id), AuditEvent.action.in_(ORIGIN), AuditEvent.actor_user_id.is_not(None)).order_by(AuditEvent.created_at.desc()).limit(1))
-        runs = db.execute(select(WorkflowRun, Workflow.name, Asset.title).join(Workflow, Workflow.id == WorkflowRun.workflow_id)
-                          .outerjoin(Asset, Asset.id == WorkflowRun.asset_id)
-                          .where(WorkflowRun.status == "failed", WorkflowRun.finished_at > since, WorkflowRun.finished_at <= until)
-                          .order_by(WorkflowRun.finished_at)).all()
-        for run, name, title in runs:
-            yield run.started_by or origin(run.asset_id), _line(f"Workflow « {name} »" + (f", média « {title} »" if title else ""), run.error)
-        proxies = db.execute(select(Derivative, Asset.title).join(Asset, Asset.id == Derivative.asset_id)
-                             .where(Derivative.kind == DerivativeKind.PROXY, Derivative.status == DerivativeStatus.FAILED, Derivative.removed_at.is_(None),
-                                    Derivative.updated_at > since, Derivative.updated_at <= until).order_by(Derivative.updated_at)).all()
-        for deriv, title in proxies:
-            yield origin(deriv.asset_id), _line(f"Proxy du média « {title} »", deriv.error)
+        for user_id, x in failed(db, since, until):
+            what = (f"Workflow « {x['name']} »" + (f", média « {x['title']} »" if x["title"] else "")) if x["kind"] == "workflow" else f"Proxy du média « {x['title']} »"
+            yield user_id, _line(what, x["error"])
+
+
+def failed(db: Session, since: datetime, until: datetime, limit: int | None = None):
+    """(utilisateur à l'origine ou None, détail) de chaque workflow et proxy encore en échec, fini entre ces deux dates."""
+    def origin(asset_id):
+        return asset_id and db.scalar(select(AuditEvent.actor_user_id).where(
+            AuditEvent.target_id == str(asset_id), AuditEvent.action.in_(ORIGIN), AuditEvent.actor_user_id.is_not(None)).order_by(AuditEvent.created_at.desc()).limit(1))
+    runs = db.execute(select(WorkflowRun, Workflow.name, Asset.title).join(Workflow, Workflow.id == WorkflowRun.workflow_id)
+                      .outerjoin(Asset, Asset.id == WorkflowRun.asset_id)
+                      .where(WorkflowRun.status == "failed", WorkflowRun.finished_at > since, WorkflowRun.finished_at <= until)
+                      .order_by(WorkflowRun.finished_at).limit(limit)).all()
+    for run, name, title in runs:
+        yield run.started_by or origin(run.asset_id), {"kind": "workflow", "name": name, "title": title, "error": run.error, "workflow_id": run.workflow_id}
+    proxies = db.execute(select(Derivative, Asset.title).join(Asset, Asset.id == Derivative.asset_id)
+                         .where(Derivative.kind == DerivativeKind.PROXY, Derivative.status == DerivativeStatus.FAILED, Derivative.removed_at.is_(None),
+                                Derivative.updated_at > since, Derivative.updated_at <= until).order_by(Derivative.updated_at).limit(limit)).all()
+    for deriv, title in proxies:
+        yield origin(deriv.asset_id), {"kind": "proxy", "name": None, "title": title, "error": deriv.error, "workflow_id": None}
+
+
+def failures_for(db: Session, user: User, since: datetime, until: datetime) -> list[dict]:
+    """Échecs des actions de cet utilisateur ; ceux sans auteur (déclenchement automatique) vont aux administrateurs."""
+    return [x for user_id, x in failed(db, since, until, 200) if user_id == user.id or (user_id is None and user.is_admin)]
 
 
 def _line(what: str, error: str | None) -> str:

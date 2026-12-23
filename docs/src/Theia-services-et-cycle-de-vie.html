@@ -648,7 +648,7 @@ const R=[
 ["Pièces jointes et recherches","GET /assets/{id}/attachments · GET /attachments/{id}/download · DELETE /attachments/{id} · GET|POST /saved-searches · PATCH|DELETE /saved-searches/{id}"],
 ["Versions","GET /assets/{id}/versions · POST /assets/{id}/versions"],
 ["Fichiers des médias","POST /auth/media-token · GET /assets/{id}/thumbnail · /proxy · /waveform · /pivot · /original · /versions/{n}/original · GET /ingest/recordings/{id}/live/index.m3u8 · /{segment}"],
-["Jobs","GET /jobs · PATCH /jobs/{id} (priorité) · POST /jobs/{id}/retry · DELETE /jobs/{id} · POST /assets/{id}/derivatives/{kind}/regenerate"],
+["Jobs","GET /jobs · GET /jobs/failures (pop-up d’échec) · PATCH /jobs/{id} (priorité) · POST /jobs/{id}/retry · DELETE /jobs/{id} · POST /assets/{id}/derivatives/{kind}/regenerate"],
 ["Subclips","GET /assets/{id}/subclips · POST /assets/{id}/subclips · PATCH /subclips/{id} · DELETE /subclips/{id}"],
 ["Send to","GET /assets/{id}/send-options · POST /assets/{id}/sends · GET /assets/{id}/sends · GET /sends · PATCH /sends/{id} (priorité) · DELETE /sends/{id} · GET /sends/{id}/report · POST /sends/{id}/force-pivot · POST /sends/{id}/retry"],
 ["Dossiers et droits","GET /folders · GET /folders/{id} · GET /folders/{id}/move-impact · POST /folders · PATCH /folders/{id} · DELETE /folders/{id} · GET /folders/{id}/grants · PUT|DELETE /folders/{id}/grants/{user} · GET /folders/{id}/group-grants · PUT|DELETE /folders/{id}/group-grants/{group}"],
@@ -720,6 +720,7 @@ const MX=[
 ];
 const LOOPS=[
 ["Interface : fiche d'un média","navigateur → api","4 s, puis ×1,5 jusqu'à 30 s tant qu'un traitement est en cours ; arrêt si l'onglet est masqué","GET /assets/{id} ; nouveau jeton média si besoin"],
+["Interface : pop-up d’échec","navigateur → api","10 s","GET /jobs/failures"],
 ["Interface : page Jobs","navigateur → api","3 s si un job est actif, sinon 15 s","GET /jobs"],
 ["Relais d'outbox","search-sync","2 s (sans attente tant qu'il reste ≥ 200 lignes)","outbox → file search"],
 ["Reprise des tâches abandonnées","tous les workers","30 s","recover_stale : tâche dont l'échéance (180 s, repoussée toutes les 20 s) est passée remise en file, comptée comme une tentative"],

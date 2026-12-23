@@ -1,10 +1,11 @@
 """Alertes envoyées (mam.alerts) : groupées, jamais répétées ; échec d'un workflow ou d'un proxy → l'utilisateur concerné."""
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import fakeredis
 import pytest
+from sqlalchemy import select
 
 from mam import alerts
 from mam.models import AppSetting, Asset, AuditEvent, Derivative, DerivativeKind, DerivativeStatus, User, Workflow, WorkflowRun
@@ -29,7 +30,7 @@ def box(ctx):
         muet = User(username="muet", password_hash="x")
         s.add_all([admin, bob, muet, User(username="parti", email="parti@x.org", password_hash="x", is_admin=True, is_active=False),
                    AppSetting(key="notify_channels", value={"items": [{"id": "c", "name": "C", "kind": "smtp"}]}),
-                   AppSetting(key="alerts", value={"enabled": True, "channel": "c"})])
+                   AppSetting(key="alerts", value={"enabled": True, "channel": "c", "failures": True})])
         s.commit()
         state["ids"] = {"bob": bob.id, "muet": muet.id}
     r = fakeredis.FakeRedis(decode_responses=True)
@@ -204,3 +205,30 @@ def test_lost_gpu_is_reported_only_where_there_was_one(box):
     r.hset("mam:accel", "opencl", json.dumps({"available": True, "reason": "ok", "checked_at": 50}))
     tick()
     assert "rentré dans l'ordre" in tick(6)[0][1]
+
+
+def test_popup_lists_only_my_failures(ctx, auth_headers):
+    client, _storage, Session, _queue = ctx
+    first = client.get("/jobs/failures", headers=auth_headers).json()
+    assert first["items"] == []                                              # rien d'antérieur à l'ouverture de la page
+    with Session() as s:
+        me = s.scalar(select(User).where(User.email == "tester@example.org"))
+        bob = User(username="bob", password_hash="x")
+        s.add(bob)
+        s.commit()
+        me_id, bob_id = me.id, bob.id
+    state = {"now": datetime.now(timezone.utc).timestamp() - 120}
+    _fail(Session, state, "À moi", me_id)
+    _fail(Session, state, "Mon proxy", me_id, proxy=True)
+    _fail(Session, state, "À bob", bob_id)
+    _fail(Session, state, "Automatique", None)                               # sans auteur : seulement un administrateur
+    ago = {"since": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()}
+    out = client.get("/jobs/failures", headers=auth_headers, params=ago).json()
+    assert {(x["kind"], x["title"]) for x in out["items"]} == {("workflow", "À moi"), ("proxy", "Mon proxy")}
+    assert client.get("/jobs/failures", headers=auth_headers, params={"since": out["until"]}).json()["items"] == []
+    with Session() as s:
+        assert [x["title"] for x in alerts.failures_for(s, s.get(User, bob_id), datetime.now(timezone.utc) - timedelta(minutes=5), datetime.now(timezone.utc))] == ["À bob"]
+        s.get(User, me_id).is_admin = True
+        s.commit()
+    assert {x["title"] for x in client.get("/jobs/failures", headers=auth_headers, params=ago).json()["items"]} == {"À moi", "Mon proxy", "Automatique"}
+    assert client.get("/jobs/failures").status_code == 401

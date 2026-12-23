@@ -22,8 +22,9 @@ Première version publique, en préparation (0.1.0).
   réplique et d'une autre destination
 - Restauration de la base depuis Paramètres : fichier choisi dans la liste ou glissé dans la page, aperçu de ce qui change,
   ancienne base gardée pour revenir en arrière
-- Alertes par courriel ou Matrix, groupées et sans répétition : aux administrateurs, ou à l'utilisateur dont le workflow ou le
-  proxy échoue (désactivées par défaut)
+- Pop-up de 3 secondes quand un workflow ou un proxy lancé par l'utilisateur échoue
+- Alertes par courriel ou Matrix, groupées et sans répétition, aux administrateurs (désactivées par défaut) ; aussi à
+  l'utilisateur dont le workflow ou le proxy échoue, si l'administrateur le choisit
 - Service `guardian` : prévient quand Theia ne répond plus, même manager éteint, et relit les fichiers originaux pour signaler un
   fichier abîmé ou disparu
 - Destinations FTPS : serveurs qui exigent la réutilisation de session TLS (vsftpd, ProFTPD)

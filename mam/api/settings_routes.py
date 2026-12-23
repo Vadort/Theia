@@ -811,7 +811,7 @@ class AlertsIn(BaseModel):
     channel: str | None = Field(None, max_length=32, description="canal de Paramètres → Notifications")
     to: str = Field("", max_length=2000, description="courriel : adresses des alertes de la supervision ; vide = comptes administrateurs")
     level: Literal["critical", "warning"] = Field("critical", description="critical : alertes graves seulement ; warning : toutes")
-    failures: bool = Field(True, description="prévenir l'utilisateur dont le workflow ou le proxy échoue (canal courriel)")
+    failures: bool = Field(False, description="envoyer aussi un message à l'utilisateur dont le workflow ou le proxy échoue (canal courriel) ; la pop-up de l'interface ne dépend pas de ce réglage")
 
 
 class AlertsOut(AlertsIn):

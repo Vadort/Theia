@@ -6,7 +6,7 @@ la relance exige le droit `edit` sur le dossier de l'asset (contrôlé ici, pas 
 """
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -89,6 +89,31 @@ def _job_out(d: Derivative, a: Asset, rights, pivot_on: bool = True) -> JobOut:
                   can_retry=d.status is DerivativeStatus.FAILED and Right.EDIT in rights(a.folder_id)
                   and (pivot_on or d.kind is not DerivativeKind.PIVOT),
                   can_delete=d.status is not DerivativeStatus.PROCESSING and Right.DELETE in rights(a.folder_id))
+
+
+class FailureOut(BaseModel):
+    kind: str = Field(description="workflow | proxy")
+    name: str | None = Field(description="nom du workflow")
+    title: str | None = Field(description="titre du média")
+    workflow_id: uuid.UUID | None
+
+
+class FailuresOut(BaseModel):
+    items: list[FailureOut]
+    until: datetime = Field(description="à renvoyer dans `since` à l'appel suivant")
+
+
+@router.get("/jobs/failures", response_model=FailuresOut)
+def list_failures(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(require_scope("read"))],
+                  since: Annotated[datetime | None, Query(description="début de la période, une heure en arrière au plus")] = None):
+    """Workflows et proxys en échec lancés par l'utilisateur depuis `since` (pop-up de l'interface). Un administrateur reçoit
+    aussi ceux qui n'ont pas d'auteur (déclenchement automatique). Sans `since` : liste vide et point de départ."""
+    from mam.alerts import failures_for
+    until = utcnow() - timedelta(seconds=3)              # une fin datée juste avant son enregistrement n'est pas manquée
+    if since is None:
+        return FailuresOut(items=[], until=until)
+    since = max(since if since.tzinfo else since.replace(tzinfo=timezone.utc), until - timedelta(hours=1))
+    return FailuresOut(items=failures_for(db, principal.user, since, until) if since < until else [], until=max(since, until))
 
 
 @router.get("/jobs", response_model=JobListOut)

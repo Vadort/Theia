@@ -94,8 +94,13 @@ docker compose up -d                                         # puis http://local
   - **administrateurs** : alertes graves seulement (ou toutes, au choix), regroupées ; jamais répétées tant qu'elles durent, ni
     avant 6 h si elles vont et viennent ; un seul message quand tout est rentré dans l'ordre. Une sourdine posée dans Grafana
     est respectée ;
-  - **utilisateur concerné** : son workflow ou son proxy en échec (lancé ou déposé par lui), un message groupé toutes les
-    15 minutes au plus. Sans utilisateur connu ou sans adresse : les administrateurs.
+  - **utilisateur concerné** : une pop-up dans Theia, sans aucun réglage (voir ci-dessous). Un message en plus, seulement si la
+    case « Envoyer aussi un message à l'utilisateur… » est cochée : groupé, toutes les 15 minutes au plus ; sans utilisateur connu
+    ou sans adresse, il va aux administrateurs.
+- **Pop-up dans l'interface** : quand un workflow ou un proxy lancé ou déposé par l'utilisateur connecté échoue, une pop-up
+  s'affiche en bas à droite pendant 3 secondes (plus longtemps si la souris est dessus), avec un lien vers le workflow ou la page
+  Jobs. Vérifiée toutes les 10 secondes ; plusieurs échecs d'un coup donnent une seule pop-up. Les administrateurs voient aussi
+  les échecs sans auteur (déclenchement automatique).
 
   Envoi par le service `workflow`, qui lit Alertmanager (`ALERTMANAGER_URL`, `http://alertmanager:9093` par défaut).
   Carte graphique qui marchait et ne répond plus : signalée aussi.

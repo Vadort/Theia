@@ -7,6 +7,7 @@ import { startTranslation } from './i18n.js';
 import { accountLinks, canUpload, capLabel, hasCap, navFor } from './perm.js';
 import { buildHash, matchRoute, parseHash } from './router.js';
 import { loadSession, resetState, state } from './store.js';
+import { watchFailures } from './toasts.js';
 import * as account from './views/account.js';
 import * as activity from './views/activity.js';
 import * as assetView from './views/asset.js';
@@ -88,6 +89,16 @@ function showJobsBadge(counts) {
 }
 document.addEventListener('mam:jobs-counts', (e) => showJobsBadge(e.detail));
 
+// Pop-up « workflow ou proxy en échec » : suivi pendant toute la session, quelle que soit la page.
+let failures = null;
+function followFailures() {
+  const user = state.me && !state.me.must_change_password ? state.me.id : null;
+  if (failures?.user === user) return;
+  failures?.stop.abort();
+  failures = user ? { user, stop: new AbortController() } : null;
+  if (failures) watchFailures({ api, signal: failures.stop.signal });
+}
+
 async function refreshJobsBadge() {
   clearTimeout(badgeTimer);
   if (!state.me || state.me.must_change_password) return;
@@ -113,6 +124,7 @@ function themeSwitch() {
 }
 
 function renderHeader(activeNav) {
+  followFailures();
   clear(header);
   clear(sidebar);
   document.body.classList.toggle('logged-out', !state.me);

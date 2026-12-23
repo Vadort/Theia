@@ -21,7 +21,7 @@ export function channelPayload(c) {
 }
 
 /** Réglages envoyés à l'API. Fonction pure (testée). */
-export const alertsPayload = (c) => ({ enabled: Boolean(c.enabled), channel: c.channel || null, to: (c.to || '').trim(), level: c.level || 'critical', failures: c.failures !== false });
+export const alertsPayload = (c) => ({ enabled: Boolean(c.enabled), channel: c.channel || null, to: (c.to || '').trim(), level: c.level || 'critical', failures: Boolean(c.failures) });
 
 /** « Alertes » : qui est prévenu, et de quoi. Désactivées par défaut, messages groupés (mam/alerts.py). */
 function alertsSection({ api, signal, channels }) {
@@ -57,8 +57,9 @@ function alertsSection({ api, signal, channels }) {
         select('level', 'Alertes envoyées aux administrateurs', [['critical', 'Graves seulement (service ou base arrêtés, disque plein…)'], ['warning', 'Toutes']]),
         channel?.kind === 'smtp' ? h('div', { class: 'field' }, h('label', { for: 'al-to' }, 'Adresses des administrateurs'), to,
           h('p', { class: 'help' }, c.admins ? 'Vide : les comptes administrateurs qui ont une adresse.' : 'Aucun compte administrateur n’a d’adresse : indiquez-en une.')) : null,
-        check('failures', 'Prévenir l’utilisateur dont le workflow ou le proxy échoue'),
-        h('p', { class: 'help' }, channel?.kind === 'matrix' ? 'Avec Matrix, ces échecs arrivent dans le salon : il faut un canal courriel pour écrire à l’utilisateur.'
+        check('failures', 'Envoyer aussi un message à l’utilisateur dont le workflow ou le proxy échoue'),
+        h('p', { class: 'help' }, 'Sans cette case, il est prévenu par une pop-up dans Theia.'),
+        !c.failures ? null : h('p', { class: 'help' }, channel?.kind === 'matrix' ? 'Avec Matrix, ces échecs arrivent dans le salon : il faut un canal courriel pour écrire à l’utilisateur.'
           : 'Un message au plus toutes les 15 minutes. Sans utilisateur connu ou sans adresse, les administrateurs sont prévenus.')] : null,
       h('div', { class: 'actions' }, save, c.enabled && channel ? test : null), msg);
   };
@@ -76,15 +77,15 @@ export function notifyChannelsCard({ api, signal }) {
   const draw = () => {
     const rows = items.map((c, i) => {
       const f = (key, label, attrs = {}) => {
-        const inp = h('input', { type: 'text', id: `nc-${key}-${i}`, value: c[key] ?? '', ...attrs, oninput: () => { c[key] = inp.value; } });
+        const inp = h('input', { type: 'text', id: `nch-${key}-${i}`, value: c[key] ?? '', ...attrs, oninput: () => { c[key] = inp.value; } });
         return h('div', { class: 'field' }, h('label', { for: inp.id }, label), inp);
       };
       const sel = (key, label, choices) => {
-        const s = h('select', { id: `nc-${key}-${i}`, onchange: () => { c[key] = s.value; draw(); } },
+        const s = h('select', { id: `nch-${key}-${i}`, onchange: () => { c[key] = s.value; draw(); } },
           Object.entries(choices).map(([k, l]) => h('option', { value: k, selected: k === c[key] }, l)));
         return h('div', { class: 'field' }, h('label', { for: s.id }, label), s);
       };
-      const secret = h('input', { type: 'password', id: `nc-secret-${i}`, autocomplete: 'new-password', value: c.newSecret || '',
+      const secret = h('input', { type: 'password', id: `nch-secret-${i}`, autocomplete: 'new-password', value: c.newSecret || '',
         placeholder: c.secret_set ? 'secret enregistré — laisser vide pour le garder' : (c.kind === 'matrix' ? 'jeton d’accès' : 'mot de passe'),
         oninput: () => { c.newSecret = secret.value; c.clearSecret = false; } });
       const smtp = c.kind !== 'matrix';
@@ -122,7 +123,7 @@ export function notifyChannelsCard({ api, signal }) {
         h('button', { type: 'button', class: 'btn', onclick: () => {
           items.push({ id: conventionId(`canal ${items.length + 1}`, items.map((x) => x.id)), name: `Canal ${items.length + 1}`, kind: 'smtp', security: 'starttls' });
           draw();
-          document.getElementById(`nc-name-${items.length - 1}`)?.focus();
+          document.getElementById(`nch-name-${items.length - 1}`)?.focus();
         } }, icon('edit'), 'Ajouter un canal'), save),
       msg, alerts.node);
     alerts.draw();
