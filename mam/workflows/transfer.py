@@ -296,6 +296,17 @@ def _private_key(text: str):
     raise TransferError("clé privée SSH illisible (format OpenSSH ou PEM sans phrase de passe attendu)")
 
 
+class _FtpTls(ftplib.FTP_TLS):
+    """Canal de données ouvert dans la session TLS du canal de commande : exigé par vsftpd (require_ssl_reuse) et ProFTPD,
+    qui coupent sinon la connexion (« Connection reset by peer »). Python ne le fait pas de lui-même."""
+
+    def ntransfercmd(self, cmd, rest=None):
+        conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
+        if self._prot_p:
+            conn = self.context.wrap_socket(conn, server_hostname=self.host, session=self.sock.session)
+        return conn, size
+
+
 class FtpRemote(Remote):
     def __init__(self, t: dict):
         super().__init__(t)
@@ -305,7 +316,7 @@ class FtpRemote(Remote):
                 ctx = ssl.create_default_context()
                 if t.get("verify_tls") is False:
                     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-                self.ftp = ftplib.FTP_TLS(context=ctx, timeout=TIMEOUT)
+                self.ftp = _FtpTls(context=ctx, timeout=TIMEOUT)
             else:
                 self.ftp = ftplib.FTP(timeout=TIMEOUT)
             self.ftp.connect(t["host"], int(t.get("port") or 21))
