@@ -3,6 +3,7 @@
 import { announce, busy, errorState, formMessage, h, loadingState, replace } from './dom.js';
 import { formatBytes, formatDate } from './format.js';
 import { icon } from './icons.js';
+import { restoreSection } from './restore-admin.js';
 
 export const DAYS = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
 const STATUS = { pending: ['En attente', 'badge-pending'], running: ['En cours', 'badge-running'], done: ['Réussie', 'badge-succeeded'],
@@ -52,6 +53,7 @@ export function dbBackupCard({ api, signal }) {
     busy(button, false);
   };
 
+  const restore = restoreSection({ api, signal });
   const list = h('div', {});
   const status = h('div', {});
   const history = () => {
@@ -60,10 +62,12 @@ export function dbBackupCard({ api, signal }) {
       const del = h('button', { type: 'button', class: 'btn btn-small btn-quiet requires-online', disabled: ['running', 'deleting'].includes(b.status) ? true : null,
         'aria-label': `Supprimer la sauvegarde du ${formatDate(b.created_at)}`,
         onclick: () => { if (window.confirm('Supprimer cette sauvegarde ? Le fichier est effacé de la destination.')) act(del, 'Suppression…', () => api.deleteDbBackup(b.id), 'Suppression demandée.'); } }, icon('trash'), 'Supprimer');
+      const back = b.status === 'done' && b.path ? h('button', { type: 'button', class: 'btn btn-small requires-online',
+        'aria-label': `Restaurer la sauvegarde du ${formatDate(b.created_at)}`, onclick: () => restore.prepare(b, back) }, icon('retry'), 'Restaurer') : null;
       return h('tr', {}, h('td', {}, formatDate(b.created_at), h('div', { class: 'muted' }, b.origin === 'manual' ? 'lancée à la main' : 'planifiée')),
         h('td', {}, h('span', { class: `badge ${cls}` }, label), b.error ? h('p', { class: 'help' }, b.error) : null),
         h('td', {}, b.destination_name, b.path ? h('div', { class: 'muted mono' }, b.path) : null),
-        h('td', {}, b.size ? formatBytes(b.size) : '—'), h('td', {}, del));
+        h('td', {}, b.size ? formatBytes(b.size) : '—'), h('td', {}, back, ' ', del));
     });
     replace(list, rows.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('caption', { class: 'visually-hidden' }, 'Dernières sauvegardes de la base'),
       h('thead', {}, h('tr', {}, ['Date', 'État', 'Destination', 'Taille', 'Actions'].map((x) => h('th', { scope: 'col' }, x)))), h('tbody', {}, rows)))
@@ -121,7 +125,7 @@ export function dbBackupCard({ api, signal }) {
     replace(card, title(),
       h('p', { class: 'help' }, 'Copie complète et vérifiée de la base : comptes, métadonnées, workflows, réglages. Les médias n’y sont pas. '
         + 'Choisissez une destination hors du serveur, et gardez à part la clé MAM_SECRET_KEY : sans elle, les secrets enregistrés sont illisibles après une restauration.'),
-      status, form, h('h3', {}, 'Dernières sauvegardes'), list);
+      status, form, h('h3', {}, 'Dernières sauvegardes'), list, restore.node);
   };
   api.dbBackup(signal).then((out) => { data = out; c = { ...out.config }; draw(); history(); })
     .catch((err) => { if (!signal.aborted) replace(card, title(), errorState(err, { what: 'les sauvegardes de la base' })); });

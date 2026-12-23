@@ -664,6 +664,7 @@ const R=[
 ["Jobs de workflow","GET /workflow-runs · GET /workflow-runs/{id} · PATCH /workflow-runs/{id} (priorité) · POST /workflow-runs/{id}/retry · POST /workflow-runs/{id}/cancel · DELETE /workflow-runs/{id} · POST /workflow-runs/delete-failed · GET /workflow-runs/{id}/steps/{step}/report · GET /workflow-approvals · POST /workflow-runs/{id}/steps/{step}/decision · POST /workflow-hooks/{run}/{node}"],
 ["Paramètres","GET|PUT /settings/pivot · GET|PUT /settings/pad-qc · GET|PUT /settings/naming · GET|PUT /settings/api-endpoints · GET|PUT /settings/notify-channels · GET|PUT /settings/workflow-constants · GET|PUT /settings/delivery-targets · POST /settings/delivery-targets/{id}/test · GET /settings/tools"],
 ["Sauvegardes de la base","GET|PUT /settings/db-backup · POST /settings/db-backup/run · DELETE /settings/db-backup/backups/{id}"],
+["Restauration de la base (aperçu, échange, retour arrière)","GET|POST /settings/db-backup/restore · POST /settings/db-backup/restore/upload · /apply · /cancel · /revert · DELETE /settings/db-backup/restore/previous/{name}"],
 ["Audit et système","GET /audit · GET /audit/retention · GET /system/workers · GET /health · GET /ready · GET /docs"]
 ];
 const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));

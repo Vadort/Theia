@@ -1053,6 +1053,21 @@ def _start_workflow_media(s, transcoder, slots) -> None:
         backups = DbBackups(make_runner(), s.database_url, s.ffmpeg_work_root if s.ffmpeg_runner == "docker" else None,
                             local=s.db_backup_local and s.transcoder_live)
         threading.Thread(target=backups.run_forever, args=(stop,), name="db-backup", daemon=True).start()
+        # Restauration : fichiers des stockages et destinations lus ici ; le reste aussi en Compose (sinon service db-backup).
+        from mam import dbrestore
+        from mam.queue import get_queue
+        from mam.storage import get_s3_storage
+        fetcher = dbrestore.Fetcher(get_queue().r, make_runner(), get_s3_storage(), backups.work_root)
+        threading.Thread(target=dbrestore.run_forever, args=(fetcher, stop), name="db-restore-fetch", daemon=True).start()
+        if s.db_backup_local and s.transcoder_live:
+            restorer = dbrestore.Restorer(get_queue().r, get_session, s.database_url, get_s3_storage(), dbbackup_local_root())
+            threading.Thread(target=dbrestore.run_forever, args=(restorer, stop), name="db-restore", daemon=True).start()
+
+
+def dbbackup_local_root() -> str | None:
+    """Préparation d'une restauration sur le disque de la base (DB_PGSQL monté), sinon dossier temporaire du service."""
+    from mam.dbbackup import LOCAL_ROOT
+    return LOCAL_ROOT if os.path.ismount(LOCAL_ROOT) else None
 
 
 def qc_threads(container_cpus, default: int) -> int:

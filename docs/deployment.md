@@ -601,6 +601,10 @@ depuis PostgreSQL (`reindex`), Redis garde ses files sur disque et le travail pe
 
 ### Restauration
 
+Theia fonctionne : Paramètres → **Sauvegardes de la base** → **Restaurer**, avec aperçu et retour arrière
+([installation, § 14](installation.md#14-sauvegarde-et-restauration)) ; travail fait par le service `db-backup`, la réplique
+suit. Theia ne démarre plus : le script ci-dessous.
+
 Sur le serveur de la base principale (`scripts/swarm.sh db-status`) :
 
 ```bash

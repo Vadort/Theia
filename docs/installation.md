@@ -835,7 +835,22 @@ Ce qu'il faut sauvegarder :
 
 ⚠ Copier `~/mam-backups` **hors du serveur** : une sauvegarde sur le même disque ne protège pas d'une panne.
 
-**Restaurer** (fichier `mam-pg-<date>.dump` du script, ou `theia-base-….dump` de l'interface) :
+**Restaurer depuis l'interface** : Paramètres → **Sauvegardes de la base** → **Restaurer** (administrateurs). Bouton
+**Restaurer** d'une sauvegarde de la liste, ou fichier `.dump` glissé dans la zone prévue.
+
+1. **Aperçu** : la sauvegarde est restaurée dans une base à part, comparée à la base actuelle. Theia affiche sa date, le nombre
+   de médias, comptes, workflows… aujourd'hui et dans la sauvegarde, les médias qui disparaîtraient ou reviendraient, ceux dont
+   le fichier n'existe plus. Rien n'est modifié ; un aperçu non confirmé est effacé après 24 h.
+2. **Confirmation** : mot de passe et mot « Restaurer ». L'échange prend une à deux secondes, puis tout le monde se reconnecte.
+   Les workflows et envois qui étaient en cours dans la sauvegarde sont annulés, jamais rejoués. Les jetons d'API redeviennent
+   ceux de la sauvegarde : révoquer à nouveau ceux qui l'ont été depuis.
+3. **Retour arrière** : l'ancienne base est gardée ; **Revenir en arrière** la remet en service. Theia ne la supprime jamais
+   seul : bouton **Supprimer**, une fois tout vérifié. Prévoir la place d'une seconde base sur le disque du serveur.
+
+Une sauvegarde d'une version antérieure est mise à niveau ; celle d'une version plus récente est refusée. Un fichier déposé qui
+contient autre chose que les tables de Theia (fonctions, déclencheurs…) est refusé.
+
+**Restaurer avec le script**, si Theia ne démarre plus (fichier `mam-pg-<date>.dump` du script, ou `theia-base-….dump` de l'interface) :
 
 ```bash
 scripts/restore.sh --list              # sauvegardes présentes sur ce serveur

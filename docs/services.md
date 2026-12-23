@@ -49,7 +49,7 @@ Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · 
 | `indexer` | worker | `media` | — | plusieurs possibles (verrous Redis) |
 | `transcoder` | worker | `media` | — | `--scale transcoder=N` (limite globale de 12 jobs FFmpeg conservée) |
 | `transcoder-extra` (Swarm) | worker | `media` | — | **un par worker FFmpeg sans ingest** (workers 2 à 4) ; même code que `transcoder`, sans les proxys en direct |
-| `db-backup` (Swarm) | worker | `media` | — | 1, sur le nœud de la base : copie locale planifiée (Compose : faite par `transcoder`) |
+| `db-backup` (Swarm) | worker | `media` | — | 1, sur le nœud de la base : copie locale planifiée et restauration demandée dans Paramètres (Compose : faites par `transcoder`) |
 | `ffmpeg-launcher` | service interne | `runtime` | — | **un par hôte Docker** |
 | conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 12 au plus |
 | `search-sync` | worker | `runtime` | — | plusieurs possibles |

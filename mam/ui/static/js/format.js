@@ -91,6 +91,8 @@ export const AUDIT_LABELS = {
   grant_set: 'Droit attribué', grant_removed: 'Droit retiré', asset_uploaded: 'Média déposé',
   asset_retried: 'Traitement relancé', asset_deleted: 'Média supprimé', access_denied: 'Accès refusé', capabilities_changed: 'Droits sur les outils modifiés',
   db_backup_requested: 'Sauvegarde de la base demandée', db_backup_deleted: 'Sauvegarde de la base supprimée',
+  db_restore_prepared: 'Restauration de la base préparée', db_restore_confirmed: 'Restauration de la base confirmée',
+  db_restored: 'Base restaurée', db_previous_deleted: 'Ancienne base supprimée',
 };
 
 export function titleFromFilename(name) {

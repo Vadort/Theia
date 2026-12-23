@@ -546,6 +546,12 @@ def main() -> None:
     for name in os.listdir(LOCAL_ROOT):
         if name.startswith(TMP_PREFIX):
             shutil.rmtree(os.path.join(LOCAL_ROOT, name), ignore_errors=True)
+    # Restauration demandée depuis Paramètres (mam.dbrestore) : dans son propre fil.
+    from mam import dbrestore
+    from mam.queue import get_queue
+    from mam.storage import get_s3_storage
+    restorer = dbrestore.Restorer(get_queue().r, get_session, get_settings().database_url, get_s3_storage(), LOCAL_ROOT)
+    threading.Thread(target=dbrestore.run_forever, args=(restorer, stop), name="db-restore", daemon=True).start()
     log.info("sauvegardes locales de la base : service prêt", extra={"event": "db_backup_ready"})
     DbBackups(SimpleNamespace(session=get_session), get_settings().database_url, LOCAL_ROOT, remote=False).run_forever(stop)
 

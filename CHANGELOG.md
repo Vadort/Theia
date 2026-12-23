@@ -20,6 +20,8 @@ Première version publique, en préparation (0.1.0).
 - Sauvegardes de la base : copie locale activée par défaut (`/srv/DB_PGSQL/BACKUP` sur le serveur de
   la base), en plus de la
   réplique et d'une autre destination
+- Restauration de la base depuis Paramètres : fichier choisi dans la liste ou glissé dans la page, aperçu de ce qui change,
+  ancienne base gardée pour revenir en arrière
 - Profils AV1 (MP4 8 et 10 bits, WebM), proposés aussi par les briques qui réencodent l'image
 - Briques « Agrandir (upscale) » et « Réduire (downscale) » ; un fichier livré n'est jamais redimensionné par la carte, moins
   fidèle que le processeur

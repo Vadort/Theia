@@ -82,6 +82,16 @@ read_file | pg pg_restore -U "$DB_USER" -d "$NEW" --no-owner --exit-on-error --s
 TABLES=$(sql "$NEW" "select count(*) from information_schema.tables where table_schema = 'public'")
 [ "$(sql "$NEW" "select to_regclass('public.assets') is not null and to_regclass('public.alembic_version') is not null")" = t ] \
   || die "ce fichier n'est pas une sauvegarde de Theia : rien n'a été modifié"
+# Jobs « en cours » à la date de la sauvegarde : annulés (repris, ils referaient des envois ou des suppressions). Sessions
+# fermées. Mêmes instructions que mam/dbrestore.py ; une table absente d'une vieille version est ignorée.
+for s in \
+  "delete from sessions" \
+  "update workflow_media_jobs set status = 'cancelled', error = 'annulé : base restaurée depuis une sauvegarde', finished_at = now() where status in ('pending', 'processing')" \
+  "update workflow_steps set status = 'cancelled', error = 'annulé : base restaurée depuis une sauvegarde', finished_at = now() where status not in ('succeeded', 'failed', 'cancelled')" \
+  "update workflow_runs set status = 'cancelled', error = 'annulé : base restaurée depuis une sauvegarde', finished_at = now() where status in ('pending', 'running')" \
+  "update send_jobs set status = 'failed', error = 'annulé : base restaurée depuis une sauvegarde', finished_at = now() where status in ('pending', 'processing')"; do
+  sql "$NEW" "$s" >/dev/null 2>&1 || log "non appliqué (table absente de cette version ?) : ${s:0:60}"
+done
 sql "$NEW" analyze
 VERSION=$(sql "$NEW" 'select version_num from alembic_version')
 log "OK $TABLES tables, $(sql "$NEW" 'select count(*) from assets') médias, version de la base $VERSION ($(( $(date +%s) - START )) s)"
@@ -106,6 +116,9 @@ swap() {   # swap ACTUELLE GARDÉE_SOUS NOUVELLE
   done
   sql postgres "alter database \"$1\" allow_connections true"; return 1
 }
+# Droits en cache (Valkey), numérotés : un numéro déjà servi ferait appliquer ceux de l'autre base.
+RIGHTS=$(sql "$DB" 'select max(version) from rights_version' 2>/dev/null || true)
+sql "$NEW" "update rights_version set version = greatest(version, ${RIGHTS:-0}) + 1" >/dev/null 2>&1 || true
 swap "$DB" "$OLD" "$NEW" || die "changement de base impossible : la base actuelle est toujours en service"
 trap cleanup EXIT
 log "OK base restaurée ; l'ancienne est gardée sous le nom $OLD"
