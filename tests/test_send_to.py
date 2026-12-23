@@ -138,6 +138,17 @@ def job(Session, send_id):
         return s.get(SendJob, uuid.UUID(send_id))
 
 
+def skip_wait(Session):
+    """L'attente avant le nouvel essai est écoulée."""
+    from datetime import timedelta
+
+    from mam.send import utcnow
+    with Session() as s:
+        for j in s.query(SendJob).filter(SendJob.retry_at.is_not(None)):
+            j.retry_at = utcnow() - timedelta(seconds=1)
+        s.commit()
+
+
 def ply_file(root, ids, rel):
     return root / str(ids["ply"]) / rel
 
@@ -305,6 +316,8 @@ def test_interrupted_transfer_retried_then_failed_and_nothing_left(env):
         s.run_once()
         j = job(Session, r.json()["id"])
         assert j.status == "pending" and j.attempts == attempt and "nouvel essai" in j.detail
+        assert s.run_once() is False and job(Session, r.json()["id"]).attempts == attempt    # pas tout de suite
+        skip_wait(Session)
     s.run_once()
     j = job(Session, r.json()["id"])
     assert j.status == "failed" and "3 tentatives" in j.error
@@ -498,6 +511,7 @@ def test_done_only_after_file_verified_at_destination(env, monkeypatch):
     s = sender(Session, queue, root)
     for _ in range(3):
         s.run_once()
+        skip_wait(Session)
     j = job(Session, r.json()["id"])
     assert j.status == "failed" and "absent de la destination" in j.error and not ply_file(root, ids, "b.mxf").exists()
 

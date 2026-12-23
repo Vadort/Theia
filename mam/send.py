@@ -39,10 +39,10 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from mam import pad
+from mam import outage, pad
 from mam.models import Asset, SendJob, Storage
 from mam.storage import ObjectNotFound, StorageError
 from mam.storages.files import is_mounted, mount_dir
@@ -50,6 +50,7 @@ from mam.storages.files import is_mounted, mount_dir
 log = logging.getLogger("mam.send")
 ACTIVE = ("pending", "processing")
 MAX_ATTEMPTS = 3
+MAX_OUTAGE_ATTEMPTS = 8          # interrompu par la panne d'un service (mam.outage)
 STALE_SECONDS = 120              # « processing » sans signe de vie depuis plus longtemps : service arrêté, repris
 PROGRESS_SECONDS = 2.0
 NAME_RE = re.compile(r"[\w .,()+@&'-]+")
@@ -327,7 +328,7 @@ class Sender:
     def run_once(self) -> bool:
         """Traite au plus un envoi ; met à jour l'étape des envois en attente. True si un envoi a été traité."""
         with self.session() as db:
-            jobs = list(db.scalars(select(SendJob).where(SendJob.status == "pending").order_by(SendJob.priority.desc(), SendJob.created_at).limit(50)))
+            jobs = list(db.scalars(select(SendJob).where(SendJob.status == "pending", or_(SendJob.retry_at.is_(None), SendJob.retry_at <= utcnow())).order_by(SendJob.priority.desc(), SendJob.created_at).limit(50)))
             for job in jobs:
                 if db.get(Asset, job.asset_id) is None:
                     continue
@@ -336,7 +337,12 @@ class Sender:
                         storage.state != "mounted" or not is_mounted(self.mount_root, storage.id, self.require_mount)):
                     self._detail(db, job, f"en attente : stockage « {storage.name} » non monté ou injoignable")
                     continue
+                if job.retry_at is not None and not outage.services_up(getattr(self.slots, "r", None), self.storage):
+                    job.retry_at = utcnow() + outage.RECHECK     # toujours en panne : attendre sans user un essai
+                    db.commit()
+                    continue
                 claimed = db.execute(update(SendJob).where(SendJob.id == job.id, SendJob.status == "pending").values(
+                    retry_at=None,
                     status="processing", attempts=SendJob.attempts + 1, started_at=utcnow(), heartbeat_at=utcnow(),
                     detail="préparation", error=None, bytes_done=0, progress=0, qc=None, mode=None, source="original",
                     source_label=pad.PROFILE_LABEL).execution_options(synchronize_session=False)).rowcount
@@ -406,17 +412,27 @@ class Sender:
                 return
             ctx = {"send_id": str(job.id), "asset_id": str(job.asset_id), "storage_id": str(job.storage_id)}
         try:
-            published = self._deliver(job_id)
+            try:
+                published = self._deliver(job_id)
+            except (Retry, Fail):
+                raise
+            except Exception as exc:
+                if outage.is_outage(exc):                # Redis, MinIO ou base arrêté pendant l'envoi : passager
+                    raise Retry(f"service injoignable : {exc}") from exc
+                raise
         except Retry as exc:
+            down = outage.is_outage(exc)
+            limit = MAX_OUTAGE_ATTEMPTS if down else MAX_ATTEMPTS
             with self.session() as db:
                 job = db.get(SendJob, job_id)
-                if job.attempts >= MAX_ATTEMPTS:
+                if job.attempts >= limit:
                     self._finish(db, job, "failed", f"{exc} (après {job.attempts} tentatives)")
                     log.error("envoi « Send to » en échec après plusieurs tentatives", extra={"event": "send_failed",
                               "error": str(exc)[:300], "action": "vérifier le stockage de playout, puis relancer l'envoi", **ctx})
                 else:
                     job.status, job.error, job.progress = "pending", str(exc)[:2000], 0
-                    job.detail = f"nouvel essai automatique ({job.attempts}/{MAX_ATTEMPTS})"
+                    job.retry_at = utcnow() + outage.delay(job.attempts)
+                    job.detail = outage.WAITING if down else f"nouvel essai automatique ({job.attempts}/{MAX_ATTEMPTS})"
                     db.commit()
                     log.warning("envoi « Send to » interrompu : nouvel essai automatique",
                                 extra={"event": "send_retry", "error": str(exc)[:300], **ctx})

@@ -21,7 +21,9 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
+
+from mam import outage
 
 log = logging.getLogger("mam.workflows.media")
 
@@ -893,7 +895,7 @@ class MediaRunner:
             # peu et finir tard. À priorité égale, aucune ne peut attendre sans fin : une
             # exécution plus récente passe toujours après.
             query = (select(WorkflowMediaJob).outerjoin(WorkflowRun, WorkflowRun.id == WorkflowMediaJob.run_id)
-                     .where(WorkflowMediaJob.status == "pending")
+                     .where(WorkflowMediaJob.status == "pending", or_(WorkflowMediaJob.retry_at.is_(None), WorkflowMediaJob.retry_at <= utcnow()))
                      .order_by(func.coalesce(WorkflowRun.priority, 0).desc(), func.coalesce(WorkflowRun.created_at, WorkflowMediaJob.created_at),
                                WorkflowMediaJob.created_at).limit(20))
             jobs = list(db.scalars(query.where(WorkflowMediaJob.kind.in_(kinds)) if kinds else query))
@@ -907,6 +909,10 @@ class MediaRunner:
                                .values(status="cancelled", finished_at=utcnow(), detail="étape annulée"))
                     db.commit()
                     continue
+                if job.retry_at is not None and not outage.services_up(getattr(self.slots, "r", None), self.storage):
+                    job.retry_at = utcnow() + outage.RECHECK     # toujours en panne : attendre sans user un essai
+                    db.commit()
+                    continue
                 if (job.attempts or 0) >= MAX_CLAIMS:            # figé à chaque reprise : jamais refait sans fin
                     self._finish(job.id, "failed", error=f"travail repris {job.attempts} fois sans aboutir : abandonné")
                     log.error("travail média de workflow abandonné après %d reprises", job.attempts,
@@ -917,7 +923,7 @@ class MediaRunner:
                                                                     WorkflowMediaJob.status == "pending",
                                                                     WorkflowMediaJob.attempts == job.attempts).values(
                     status="processing", attempts=WorkflowMediaJob.attempts + 1, started_at=utcnow(),
-                    heartbeat_at=utcnow(), progress=0, detail="démarrage", error=None)
+                    heartbeat_at=utcnow(), retry_at=None, progress=0, detail="démarrage", error=None)
                     .execution_options(synchronize_session=False)).rowcount
                 db.commit()
                 if claimed:
@@ -1226,12 +1232,14 @@ class MediaRunner:
         except Exception as exc:
             from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout
             transient = not isinstance(exc, (FFmpegError, FFmpegTimeout, ValueError))
-            if transient and attempts < MAX_ATTEMPTS:
+            down = outage.is_outage(exc)                             # service arrêté : attendre son retour, sans abandonner au bout de 3 essais
+            if transient and attempts < (MAX_CLAIMS if down else MAX_ATTEMPTS):
                 with self.session() as db:
                     db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job_id,
                                                               WorkflowMediaJob.status == "processing",
                                                               WorkflowMediaJob.attempts == attempts).values(
-                        status="pending", detail=f"nouvel essai automatique ({attempts}/{MAX_ATTEMPTS})",
+                        status="pending", retry_at=utcnow() + outage.delay(attempts),
+                        detail=outage.WAITING if down else f"nouvel essai automatique ({attempts}/{MAX_ATTEMPTS})",
                         error=f"{type(exc).__name__}: {exc}"[:2000]))
                     db.commit()
                 log.warning("travail média de workflow interrompu : nouvel essai", exc_info=True,
