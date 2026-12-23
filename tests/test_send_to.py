@@ -700,3 +700,18 @@ def test_delete_send_processing_refused_pending_cancelled(env):
     sender(Session, queue, root).run_once()           # annulé : rien ne démarre, rien n'est écrit
     assert job(Session, waiting["id"]) is None and not ply_file(root, ids, "wait.mxf").exists()
     assert client.delete(f"/sends/{running['id']}", headers=admin).status_code == 204   # échec : supprimable
+
+
+def test_stopping_service_hands_its_sends_over(env, monkeypatch):
+    from mam import send
+    client, Session, queue, folders, login, login_op, root, ids = env
+    sid = client.post(f"/assets/{ids['asset']}/sends", headers=login_op(), json={"storage_id": str(ids["ply"])}).json()["id"]
+    monkeypatch.setattr(send, "_ACTIVE", {uuid.UUID(sid)})
+    assert send.hand_over(Session) == 0                                          # déjà rendu ou terminé : inchangé
+    with Session() as s:
+        s.get(SendJob, uuid.UUID(sid)).status = "processing"
+        s.commit()
+    assert send.hand_over(Session) == 1
+    monkeypatch.setattr(send, "_ACTIVE", set())
+    sender(Session, queue, root).run_once()
+    assert job(Session, sid).status == "done" and not send._ACTIVE

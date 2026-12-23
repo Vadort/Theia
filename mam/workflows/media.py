@@ -731,6 +731,30 @@ class JobFailed(Exception):
 # ne peut plus écrire de résultat (_finish ignoré).
 _ACTIVE: dict = {}
 _ACTIVE_LOCK = threading.Lock()
+_CLOSING = threading.Event()             # service en cours d'arrêt : travaux rendus, plus rien n'est écrit pour eux
+
+
+def hand_over(session_factory) -> int:
+    """Arrêt du service (déploiement, redémarrage) : rend ses travaux en cours, repris aussitôt par le nouveau service.
+    Sans cela, ils restaient affichés « en cours » jusqu'au chien de garde (STALE_SECONDS) pendant que d'autres prenaient
+    leur place. À appeler juste avant la fin du processus : leurs fils ne sont pas interrompus."""
+    from mam.models import WorkflowMediaJob
+    _CLOSING.set()
+    with _ACTIVE_LOCK:
+        mine = [(job_id, attempt) for job_id, (_, attempt) in _ACTIVE.items()]
+    n = 0
+    with session_factory() as db:
+        for job_id, attempt in mine:                     # jeton de prise : jamais le travail repris par un autre
+            n += db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job_id,
+                                                           WorkflowMediaJob.status == "processing",
+                                                           WorkflowMediaJob.attempts == attempt)
+                            .values(status="pending", detail="repris après le redémarrage du service")
+                            .execution_options(synchronize_session=False)).rowcount
+        db.commit()
+    if n:
+        log.info("arrêt : %d travail(aux) média rendus, repris par le prochain service", n,
+                 extra={"event": "workflow_media_handed_over", "count": n})
+    return n
 _CURRENT = threading.local()
 CLIP_SOURCE_NAMES = ("source", "input.")          # fichier source d'un travail dans son dossier (pas logo, sous-titres…)
 
@@ -946,6 +970,8 @@ class MediaRunner:
     # Suivi ----------------------------------------------------------------------------------------------------------
     def _step(self, job_id, detail: str | None = None, progress: float | None = None) -> None:
         from mam.models import WorkflowMediaJob
+        if _CLOSING.is_set():                                    # travail rendu : il appartient au prochain service
+            return
         values = {"heartbeat_at": utcnow()}
         if detail is not None:
             values["detail"] = detail
@@ -1051,7 +1077,7 @@ class MediaRunner:
         places ne connaît pas le poids réel des conteneurs : sans cela la brique échouait (« capacité atteinte »)."""
         from mam.transcoder.remote import LauncherBusy, LauncherUnavailable, Turn
         deadline = self.clock() + BUSY_WAIT_SECONDS
-        turn, waited = Turn(self._run_priority(job_id)), False
+        turn, waited = Turn(self._run_priority(job_id)), None
         while True:
             try:
                 with self._slot(job_id), self._alive(job_id), turn:
@@ -1063,10 +1089,11 @@ class MediaRunner:
                     raise JobFailed(f"lanceur FFmpeg injoignable depuis {BUSY_WAIT_SECONDS // 60} min : réessayez plus tard"
                                     if down else
                                     f"lanceur FFmpeg plein depuis {BUSY_WAIT_SECONDS // 60} min : réessayez plus tard") from None
-                if not waited:
-                    self._step(job_id, "en attente du lanceur FFmpeg (redémarrage)" if down
-                               else "en attente d'une place FFmpeg (lanceur plein)")
-                    waited = True
+                reason = ("en attente du lanceur FFmpeg (redémarrage)" if down
+                          else "en attente d'une place FFmpeg (lanceur plein)")
+                if waited != reason:                               # le motif change : lanceur revenu, mais plein
+                    self._step(job_id, reason)
+                    waited = reason
                     log.info("lanceur FFmpeg injoignable : travail média en attente" if down
                              else "lanceur FFmpeg plein : travail média en attente d'une place",
                              extra={"event": "workflow_media_launcher_down" if down else "workflow_media_launcher_busy",

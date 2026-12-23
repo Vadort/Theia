@@ -43,6 +43,13 @@ def test_acquire_until_limit_then_release():
     assert pool.try_acquire() is not None
 
 
+def test_stopping_service_gives_its_places_back_at_once():
+    r = fakeredis.FakeRedis()
+    stopping, other = SlotPool(r, 3), SlotPool(r, 3)
+    stopping.try_acquire(), stopping.try_acquire("live"), other.try_acquire()
+    assert stopping.release_all() == 2 and other.active() == 1 and stopping.release_all() == 0
+
+
 def test_limit_shared_by_several_workers():
     """Deux workers (deux pools) sur le même Redis : la limite est globale, pas par worker."""
     r = fakeredis.FakeRedis()

@@ -51,6 +51,7 @@ log = logging.getLogger("mam.send")
 ACTIVE = ("pending", "processing")
 MAX_ATTEMPTS = 3
 MAX_OUTAGE_ATTEMPTS = 8          # interrompu par la panne d'un service (mam.outage)
+_ACTIVE: set = set()                # envois en cours dans ce processus (rendus à l'arrêt : hand_over)
 STALE_SECONDS = 120              # « processing » sans signe de vie depuis plus longtemps : service arrêté, repris
 PROGRESS_SECONDS = 2.0
 NAME_RE = re.compile(r"[\w .,()+@&'-]+")
@@ -277,6 +278,19 @@ def _read(work: str, name: str) -> str:
         return ""
 
 
+def hand_over(session_factory) -> int:
+    """Arrêt du service : ses envois en cours sont rendus et recommencés aussitôt par le nouveau, au lieu d'attendre
+    STALE_SECONDS. À appeler juste avant la fin du processus."""
+    n = 0
+    with session_factory() as db:
+        for job_id in list(_ACTIVE):
+            n += db.execute(update(SendJob).where(SendJob.id == job_id, SendJob.status == "processing")
+                            .values(status="pending", detail="repris après le redémarrage du service (envoi recommencé)")
+                            .execution_options(synchronize_session=False)).rowcount
+        db.commit()
+    return n
+
+
 class Sender:
     def __init__(self, session_factory, storage, queue, mount_root: str, require_mount: bool = True,
                  free_bytes=None, clock=time.monotonic, tools=None, slots=None, probe=None, qc_fps: float = 1.0,
@@ -348,7 +362,11 @@ class Sender:
                     source_label=pad.PROFILE_LABEL).execution_options(synchronize_session=False)).rowcount
                 db.commit()
                 if claimed:
-                    self.process(job.id)
+                    _ACTIVE.add(job.id)
+                    try:
+                        self.process(job.id)
+                    finally:
+                        _ACTIVE.discard(job.id)
                     return True
         return False
 

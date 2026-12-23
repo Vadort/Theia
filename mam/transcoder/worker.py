@@ -954,16 +954,45 @@ def main() -> None:
     else:
         transcoder, slots, threads = _local_mode(s, queue, profile)
     transcoder.slots = slots
-    _start_senders(s, queue, slots)
-    _start_workflow_media(s, transcoder, slots)
+    stop = threading.Event()                              # commun : à l'arrêt, plus aucun travail n'est pris
+    threading.Thread(target=_exit_in_time, args=(stop, slots), name="shutdown", daemon=True).start()
+    _start_senders(s, queue, slots, stop)
+    _start_workflow_media(s, transcoder, slots, stop)
     # Proxys en direct : seulement là où l'enregistrement en cours est lisible (nœud de l'ingest) ; ailleurs, la file
     # « derive-live » n'est jamais lue (sinon un job prendrait un enregistrement absent de ce nœud).
-    run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots,
+    run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots, stop=stop,
                 live_queue=live.LIVE_QUEUE if s.transcoder_live else None,
                 healthy=lambda: database_up(get_session) and services_up(None, get_storage()))
+    hand_over(slots)
 
 
-def _start_senders(s, queue, slots) -> None:
+SHUTDOWN_SECONDS = 105            # sous le délai d'arrêt des conteneurs (stop_grace_period : 120 s), avant SIGKILL
+
+
+def hand_over(slots=None) -> None:
+    """Fin du service : travaux des workflows, envois et places FFmpeg rendus, repris aussitôt par le prochain."""
+    from mam import send
+    from mam.workflows import media
+    for what, give_back in (("travaux des workflows", lambda: media.hand_over(get_session)),
+                            ("envois", lambda: send.hand_over(get_session)),
+                            ("places FFmpeg", slots.release_all if slots is not None else lambda: 0)):
+        try:
+            give_back()
+        except Exception:                                # base ou Redis injoignable : reprise par les délais habituels
+            log.warning("arrêt : %s non rendus, repris dans 3 min au plus", what, exc_info=True,
+                        extra={"event": "hand_over_failed"})
+
+
+def _exit_in_time(stop: threading.Event, slots, delay: float = SHUTDOWN_SECONDS, leave=os._exit) -> None:
+    """Un long proxy en cours retient l'arrêt jusqu'à SIGKILL : tout est rendu juste avant, puis le service se termine
+    (la tâche coupée est reprise par la file, comme après SIGKILL)."""
+    stop.wait()
+    time.sleep(delay)
+    hand_over(slots)
+    leave(0)
+
+
+def _start_senders(s, queue, slots, stop) -> None:
     """Envois « Send to » au profil PAD vers les stockages de playout : fils dédiés (SEND_CONCURRENCY). Chaque job
     FFmpeg/bmx d'un envoi prend une place de la même limite globale (12 au plus) ; la copie de la source n'en prend pas.
     Conteneurs dédiés (FFMPEG_RUNNER=docker) : le dossier temporaire de l'envoi sur le stockage est monté sur /output."""
@@ -988,7 +1017,6 @@ def _start_senders(s, queue, slots) -> None:
         threads = s.ffmpeg_threads
     # Première vérification au démarrage (affichée dans l'interface), sans retarder le service.
     threading.Thread(target=gpu.status, name="opencl-check", daemon=True).start()
-    stop = threading.Event()
     for i in range(max(1, s.send_concurrency)):
         sender = Sender(get_session, get_storage(), queue, s.storage_mount_root, tools=tools, slots=slots,
                         qc_fps=s.pad_qc_fps, timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds,
@@ -996,7 +1024,7 @@ def _start_senders(s, queue, slots) -> None:
         threading.Thread(target=sender.run_forever, args=(stop,), name=f"send-{i}", daemon=True).start()
 
 
-def _start_workflow_media(s, transcoder, slots) -> None:
+def _start_workflow_media(s, transcoder, slots, stop) -> None:
     """Travaux média des workflows (mam.workflows.media) : mêmes FFmpeg (conteneurs dédiés ou local), dossier de travail,
     détection NVENC et limite globale que les dérivés ; écriture sur les stockages SMB/NFS montés (dépôt, purge)."""
     from mam.workflows.media import LIGHT_KINDS, MediaRunner
@@ -1018,7 +1046,6 @@ def _start_workflow_media(s, transcoder, slots) -> None:
         from mam.transcoder.nvenc import NvencDetector
         opencl = NvencDetector(transcoder.ffmpeg.opencl_status, ttl=s.ffmpeg_opencl_check_seconds, mode=s.ffmpeg_opencl,
                                name="OpenCL", off_reason="filtres GPU OpenCL désactivés (FFMPEG_OPENCL=off) : CPU")
-    stop = threading.Event()
     cache = None
     if s.workflow_source_cache_gb and s.workflow_media_concurrency > 0:
         from mam.workflows.source_cache import SourceCache

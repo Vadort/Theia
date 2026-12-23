@@ -113,6 +113,7 @@ class SlotPool:
         # Quota des proxys en direct : sur les places que ce nœud peut réellement obtenir.
         self.live_limit = live_quota(self.node_limit or limit, live_limit)
         self.lease = lease_seconds
+        self._tokens: set[str] = set()        # places de ce processus, rendues d'un coup à l'arrêt (release_all)
         self._held = threading.local()        # place tenue par ce fil (hold), rendue pendant une attente (pause)
         self._acquire = self.r.register_script(_ACQUIRE)
         self._renew = self.r.register_script(_RENEW)
@@ -125,7 +126,10 @@ class SlotPool:
         quota = self.live_limit if kind == "live" else -1
         node = self.node_limit if self.node else -1
         ok = self._acquire(keys=[KEY, LIVE_KEY, self.node_key], args=[self.limit, self.lease, token, quota, node])
-        return token if ok == 1 else None
+        if ok != 1:
+            return None
+        self._tokens.add(token)
+        return token
 
     def renew(self, token: str) -> bool:
         return self._renew(keys=[KEY, LIVE_KEY, self.node_key], args=[self.lease, token]) == 1
@@ -136,6 +140,14 @@ class SlotPool:
         pipe.zrem(LIVE_KEY, token)
         pipe.zrem(self.node_key, token)
         pipe.execute()
+        self._tokens.discard(token)
+
+    def release_all(self) -> int:
+        """Arrêt du service : rend tout de suite les places encore tenues, sans attendre l'expiration des baux (60 s)."""
+        tokens = list(self._tokens)
+        for token in tokens:
+            self.release(token)
+        return len(tokens)
 
     def active(self) -> int:
         return int(self._active(keys=[KEY]))

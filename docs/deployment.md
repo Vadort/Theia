@@ -595,7 +595,7 @@ début, sans doublon.
 | PostgreSQL | Theia indisponible (la réplique prend le relais si la panne dure) | reprise en quelques secondes |
 | Elasticsearch, search-sync | recherche simplifiée faite par PostgreSQL ; rien d'autre ne s'arrête | index complété automatiquement |
 | API | interface indisponible ; les traitements continuent (plusieurs réplicas : les autres répondent) | immédiat |
-| Transcoder, indexer | leurs traitements attendent | tâche tuée en plein travail : reprise en 3 min |
+| Transcoder, indexer | leurs traitements attendent | arrêt normal (déploiement, redémarrage) du transcoder : travaux des workflows et envois rendus, repris aussitôt ; service tué en plein travail : reprise en 3 min |
 | Moteur de workflows, lanceur FFmpeg | les jobs attendent | reprise en quelques secondes |
 | Ingest | le flux n'est plus enregistré | la partie déjà enregistrée est gardée ; l'enregistrement reprend dans un second fichier |
 | Worker entier, ou son réseau | aucun traitement ; dépôts acceptés | reprise en 3 min environ |

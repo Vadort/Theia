@@ -3,6 +3,7 @@ stockage ici ; les arguments FFmpeg sont vérifiés à part, et sur un vrai FFmp
 import os
 import shutil
 import subprocess
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -883,3 +884,47 @@ def test_light_jobs_have_their_lane_and_oldest_run_goes_first(media_world):  # n
     while r.run_once():
         pass
     assert done[2:] == [("ancienne", "transcode"), ("récente", "transcode")]
+
+
+def test_stopping_service_hands_its_jobs_over_at_once(media_world, monkeypatch):
+    """Déploiement : les travaux en cours du transcoder arrêté restaient « en attente du lanceur FFmpeg (redémarrage) »
+    3 min, pendant que d'autres prenaient leur place. Rendus à l'arrêt, ils sont repris aussitôt, sans être doublés."""
+    from mam.models import WorkflowMediaJob
+    _, Session, *_ = media_world
+    monkeypatch.setattr(media, "_CLOSING", threading.Event())
+    monkeypatch.setattr(media, "_ACTIVE", {})
+    now = datetime.now(timezone.utc)
+    with Session() as s:
+        jobs = [WorkflowMediaJob(kind="qc", params={}, status="processing", attempts=n, heartbeat_at=now) for n in (1, 2, 1)]
+        s.add_all(jobs)
+        s.commit()
+        mine, taken_over, other = (j.id for j in jobs)
+    media._ACTIVE.update({mine: (1, 1), taken_over: (2, 1)})       # le 2e a été repris ailleurs ; le 3e est à un autre service
+    assert media.hand_over(Session) == 1
+    old = media.MediaRunner(Session, None, "/tmp", require_mount=False)
+    old._step(mine, "en attente du lanceur FFmpeg (redémarrage)")     # le fil de l'ancien service n'écrit plus rien
+    media._CURRENT.claim = (mine, 1)
+    try:
+        old._finish(mine, "failed", error="conteneur arrêté")
+    finally:
+        media._CURRENT.claim = None
+    with Session() as s:
+        assert [s.get(WorkflowMediaJob, i).status for i in (mine, taken_over, other)] == ["pending", "processing", "processing"]
+        assert s.get(WorkflowMediaJob, mine).detail == "repris après le redémarrage du service"
+
+
+def test_waiting_reason_follows_the_launcher(media_world, monkeypatch):
+    """Lanceur redémarré puis plein : le motif affiché change, il ne reste pas sur « redémarrage »."""
+    from mam.transcoder.remote import LauncherBusy, LauncherUnavailable
+    _, Session, *_ = media_world
+    monkeypatch.setattr(media.time, "sleep", lambda s: None)
+    runner = media.MediaRunner(Session, None, "/tmp", require_mount=False)
+    details, answers = [], [LauncherUnavailable("x"), LauncherUnavailable("x"), LauncherBusy("y"), LauncherBusy("y"), None]
+    monkeypatch.setattr(runner, "_step", lambda job_id, detail=None, progress=None: detail and details.append(detail))
+
+    def start():
+        answer = answers.pop(0)
+        if answer:
+            raise answer
+    runner._launch(uuid.uuid4(), start)
+    assert details == ["en attente du lanceur FFmpeg (redémarrage)", "en attente d'une place FFmpeg (lanceur plein)"]
