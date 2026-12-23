@@ -238,7 +238,15 @@ class DockerBackend:
         return next((m.get("Source") for m in mounts if m.get("Destination") == target), None)
 
     def stderr_tail(self, container_id: str) -> str:
-        return self.api.logs(container_id, stdout=False, stderr=True, tail=40).decode(errors="replace")
+        """Fin du journal d'erreurs ; vide si le conteneur vient d'être supprimé (job annulé : 404, ou 409 « dead or
+        marked for removal », constaté en « Exception in ASGI application »)."""
+        import docker.errors
+        try:
+            return self.api.logs(container_id, stdout=False, stderr=True, tail=40).decode(errors="replace")
+        except docker.errors.APIError as exc:
+            if exc.status_code not in (404, 409):
+                raise
+            return ""
 
     def stdout_tail(self, container_id: str) -> str:
         return self.api.logs(container_id, stdout=True, stderr=False, tail=200).decode(errors="replace")

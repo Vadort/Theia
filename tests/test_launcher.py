@@ -589,3 +589,23 @@ def test_large_container_for_heavy_cpu_encodes_only(setup, monkeypatch):
         with pytest.raises(Exception) as e:
             launcher.validate(JobIn(**job(), size="large", **bad))
         assert e.value.status_code == 422
+
+
+@pytest.mark.parametrize("code,silent", [(404, True), (409, True), (500, False)])
+def test_error_log_of_a_container_just_removed_is_empty(code, silent):
+    """Job annulé : son conteneur est supprimé pendant la lecture de son journal ; ce n'est pas une panne du lanceur."""
+    from types import SimpleNamespace
+
+    import docker.errors
+
+    from mam.launcher.main import DockerBackend
+
+    def logs(*_a, **_k):
+        raise docker.errors.APIError("Conflict", response=SimpleNamespace(status_code=code, reason="x", url="u"))
+    backend = DockerBackend.__new__(DockerBackend)
+    backend.api = SimpleNamespace(logs=logs)
+    if silent:
+        assert backend.stderr_tail("c") == ""
+    else:
+        with pytest.raises(docker.errors.APIError):
+            backend.stderr_tail("c")
