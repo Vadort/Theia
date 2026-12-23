@@ -559,6 +559,26 @@ scripts/swarm.sh db-switchover   # échange les rôles proprement (retour sur le
 scripts/swarm.sh db-promote      # machine de la base principale perdue : la réplique prend sa place
 ```
 
+**Promouvoir la réplique à la main**, seulement si la **machine** de la base principale est perdue (une panne de PostgreSQL seul
+est rattrapée automatiquement) :
+
+1. Vérifier que cette machine est vraiment éteinte, pas seulement en veille ou débranchée du réseau. En cas de doute,
+   l'éteindre : deux bases principales donneraient des données différentes.
+2. Un manager Swarm fonctionne encore : y lancer `scripts/swarm.sh db-promote`. Sinon (un seul manager, et c'est lui qui est
+   perdu), sur le worker qui porte la réplique :
+
+   ```bash
+   docker exec $(docker ps -q -f name=mam_postgres-replica) bash /etc/theia/ha.sh status    # attendu : réplique …
+   docker exec $(docker ps -q -f name=mam_postgres-replica) bash /etc/theia/ha.sh promote   # attendu : promue
+   ```
+
+   La commande refuse si la base principale répond encore.
+3. Au retour de l'ancienne machine, sa base se remet seule en réplique. `scripts/swarm.sh db-status` pour vérifier, puis
+   `scripts/swarm.sh db-switchover` pour revenir dessus.
+
+⚠ Avec un seul manager, promouvoir sauve la base mais ne relance pas Theia : l'API, MinIO et Redis étaient sur la machine perdue.
+Si elle peut redémarrer vite, mieux vaut attendre ; rien n'est à promouvoir. Les toutes dernières écritures non recopiées sont perdues.
+
 L'application reçoit les deux adresses (`DB_REPLICA_HOST`) et garde celle qui accepte les écritures. Alertes : réplique
 déconnectée, réplique en retard, base basculée sur le worker. Fonctionnement : `deploy/postgres/ha.sh`.
 
