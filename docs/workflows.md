@@ -608,6 +608,24 @@ copies, dépôt) est confié au service transcoder du nœud media, dans des cont
 à l'indexation qu'une requête sur les workflows actifs par média prêt. Sans workflow, rien ne change pour le reste de
 Theia.
 
+### Passages regroupés
+
+Sur les longues vidéos, le décodage et l'encodage prennent presque tout le temps. Le moteur en évite, sans rien changer au
+workflow :
+
+- **Encodages qui se suivent** : « Convertir », « Incruster », « Agrandir » ou « Réduire », suivie d'une de ces briques ou de
+  « Transcoder » réglée sur « Le dernier fichier produit ». La première se termine aussitôt (« fait dans le même encodage que
+  la brique suivante »), la dernière fait tout en un seul encodage. L'image est aussi plus fidèle : une compression de moins.
+  Le fichier intermédiaire n'existe alors pas. Les briques restent séparées dès qu'il peut servir ailleurs : autre suite,
+  sortie « Échec » reliée, sorties personnalisées, variables de la brique utilisées plus loin, branche parallèle qui prend le
+  dernier fichier produit ; de même pour HDR → SDR, un intermédiaire XDCAM ou des réglages de son contraires.
+- **Analyses du même fichier** (l'original ou le proxy) : PSE, « Contrôle qualité », « Analyser » avec la sonie, changements de
+  plan des marqueurs. La première fait aussi celles que le job atteindra à coup sûr ; les suivantes trouvent leur résultat prêt.
+  Elle dure donc plus longtemps, l'ensemble beaucoup moins. Mêmes mesures qu'une analyse seule. Jusqu'à la Full HD.
+
+Un passage regroupé qui échoue est refait brique par brique. Mesures sur un Xeon W3550 et une GTX 1050 Ti (720p) : conversion
+et incrustation 28,6 → 17,1 s, quatre analyses 20,3 → 12,2 s.
+
 ## Réglages
 
 | Variable | Défaut | Rôle |
@@ -617,6 +635,7 @@ Theia.
 | `WORKFLOW_MAX_ATTEMPTS` | 3 | essais d'une étape en erreur passagère |
 | `WORKFLOW_SEARCH_SECONDS` | 30 | intervalle d'évaluation des recherches enregistrées (déclencheur « Recherche enregistrée », 5 s au moins) |
 | `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média en parallèle par réplica du **transcoder**, exécution la plus ancienne d'abord ; un fil de plus est réservé aux travaux sans FFmpeg (copie, empreinte, sidecar, suppression) |
+| `WORKFLOW_GROUPING` | 1 | encodages qui se suivent et analyses d'un même fichier faits en un seul passage (voir « Passages regroupés ») ; 0 : une brique, un passage |
 | `WORKFLOW_SOURCE_CACHE_GB` | 50 | sources gardées sur le nœud media entre deux briques (Gio, dans le volume de travail) : un gros fichier n'est copié qu'une fois depuis le stockage objet, puis partagé en lecture seule entre les briques, la vignette, le proxy et le format pivot. Un fichier produit par une brique est gardé de la même façon pour la suivante. Relu si le fichier change ; supprimé après 15 min sans usage ; jamais moins de 10 Gio libres. 0 : relu à chaque brique. La brique Script reçoit toujours sa propre copie |
 | `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs) |
 | `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 384M | Swarm : réplicas et limites du service |

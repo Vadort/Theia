@@ -86,10 +86,10 @@ def configured(cfg: dict) -> bool:
 
 
 def plans(cfg: dict, scheduled: bool = True) -> list[dict]:
-    """Réglages, un par copie à faire : machine locale et / ou destination choisie. À la main (`scheduled` faux), la
-    destination enregistrée sert même si ses envois automatiques sont coupés."""
+    """Réglages, un par copie à faire : machine locale et / ou destination choisie. À la main (`scheduled` faux), sans
+    copie locale, la destination enregistrée sert même si ses envois automatiques sont coupés."""
     out = [{**cfg, "destination": "local"}] if cfg["local"] else []
-    return out + ([cfg] if configured(cfg) and (cfg["enabled"] or not scheduled) else [])
+    return out + ([cfg] if configured(cfg) and (cfg["enabled"] or not (scheduled or cfg["local"])) else [])
 
 
 def same_kind(cfg: dict):

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { backupPayload, replicaText } from '../../mam/ui/static/js/backup-admin.js';
+import { backupPayload, needsDestination, replicaText } from '../../mam/ui/static/js/backup-admin.js';
 
 test('seule la destination choisie est envoyée, jours triés, dossier nettoyé', () => {
   const c = { enabled: true, mode: 'daily', time: '03:00', days: [4, 0], every_hours: '6', keep: '7', storage_id: 's', target_id: 't', folder: ' base ' };
@@ -11,6 +11,13 @@ test('seule la destination choisie est envoyée, jours triés, dossier nettoyé'
   const b = backupPayload({ ...c, destination: 'target' });
   assert.deepEqual([b.storage_id, b.target_id], [null, 't']);
   assert.deepEqual([a.local, backupPayload({ ...c, local: false }).local], [true, false]);
+});
+
+test('« Où sauvegarder » caché quand seule la copie locale est cochée', () => {
+  assert.equal(needsDestination({ local: true, enabled: false }), false);
+  assert.equal(needsDestination({ enabled: false }), false);
+  assert.equal(needsDestination({ local: true, enabled: true }), true);
+  assert.equal(needsDestination({ local: false, enabled: false }), true);
 });
 
 test('état de la réplique', () => {

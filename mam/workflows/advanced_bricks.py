@@ -15,7 +15,7 @@ from mam.permissions import Right, effective_rights
 from mam.workflows import media, media_ops
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, StepContext, _check_right,
                                   _require_asset, _text_param, render_template, template_errors)
-from mam.workflows.media_bricks import await_job, safe_name, source_file
+from mam.workflows.media_bricks import await_job, grouped_source, hand_over, safe_name, source_file, with_grouped
 
 
 def _w(key: str, *values: str) -> tuple:
@@ -73,7 +73,7 @@ def _run_op(ctx: StepContext, op: str) -> dict:
         if needs_source:
             asset = _require_asset(ctx)
             _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
-            src = source_file(ctx, o["source"], media_only=True)
+            src = grouped_source(ctx, o["source"]) or source_file(ctx, o["source"], media_only=True)
         _, ext, _ = media_ops.output_of(o, (src or {}).get("ext"))
         stem_default = os.path.splitext((asset.filename or asset.title) if asset else "slate")[0] + {
             "rewrap": "", "timecode": "", "convert": "_conv", "overlay": "_incrust", "slate": "_slate", "pse": "",
@@ -95,6 +95,11 @@ def _run_op(ctx: StepContext, op: str) -> dict:
         if op == "overlay" and o["logo"]:
             logo = find_asset(ctx, render_template(o["logo_asset"], ctx))
             params.update(logo_key=logo.storage_key, logo_ext=os.path.splitext(logo.filename or "")[1].lstrip(".") or "png")
+        if src and src.get("before"):
+            params["before"] = src["before"]
+        params["source_label"] = (src or {}).get("label")
+        if after := hand_over(ctx, op, o, params):
+            return after
         await_job(ctx, "op", params, {"source": (src or {}).get("label")})
     job = await_job(ctx, "op", {})
     result = job.result or {}
@@ -117,7 +122,7 @@ def _run_op(ctx: StepContext, op: str) -> dict:
         out.update(width=result.get("width"), height=result.get("height"), resized=bool(result.get("resized")))
         size = f"{result.get('width')} × {result.get('height')}"
         out["message"] += f" · {size}" if result.get("resized") else f" · taille gardée ({size})"
-    return out
+    return with_grouped(out, result)
 
 
 SOURCE_PARAM = Param("source", "choice", "Source", default="original", choices=media.SOURCES)

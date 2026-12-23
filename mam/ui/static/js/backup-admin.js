@@ -16,6 +16,9 @@ export function backupPayload(c) {
     folder: (c.folder || '').trim() };
 }
 
+/** Choix d’une autre destination affiché : inutile quand seule la copie locale est cochée. Fonction pure (testée). */
+export const needsDestination = (c) => Boolean(c.enabled) || c.local === false;
+
 /** État de la réplique en une phrase. Fonction pure (testée). */
 export function replicaText(r) {
   if (!r) return 'Pas de réplique : une seule base.';
@@ -78,8 +81,8 @@ export function dbBackupCard({ api, signal }) {
   };
 
   const draw = () => {
-    const enabled = h('input', { type: 'checkbox', id: 'bk-enabled', checked: c.enabled, onchange: () => { c.enabled = enabled.checked; } });
-    const local = h('input', { type: 'checkbox', id: 'bk-local', checked: c.local !== false, 'aria-describedby': 'bk-local-help', onchange: () => { c.local = local.checked; } });
+    const enabled = h('input', { type: 'checkbox', id: 'bk-enabled', checked: c.enabled, onchange: () => { c.enabled = enabled.checked; showDestination(); } });
+    const local = h('input', { type: 'checkbox', id: 'bk-local', checked: c.local !== false, 'aria-describedby': 'bk-local-help', onchange: () => { c.local = local.checked; showDestination(); } });
     const time = h('input', { type: 'time', id: 'bk-time', value: c.time, required: true, oninput: () => { c.time = time.value; } });
     const keep = h('input', { type: 'number', id: 'bk-keep', min: '1', max: '1000', value: c.keep, oninput: () => { c.keep = keep.value; } });
     const folder = h('input', { type: 'text', id: 'bk-folder', class: 'mono', maxlength: '500', value: c.folder, oninput: () => { c.folder = folder.value; } });
@@ -90,22 +93,27 @@ export function dbBackupCard({ api, signal }) {
     });
     const onTarget = c.destination === 'target';
     const choices = onTarget ? data.targets : data.storages;
+    const destination = h('div', {});
+    const showDestination = () => destination.toggleAttribute('hidden', !needsDestination(c));
     const save = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, 'Enregistrer');
     const run = h('button', { type: 'button', class: 'btn requires-online', onclick: () => act(run, 'Demande…', () => api.runDbBackup(), 'Sauvegarde demandée : elle démarre dans quelques secondes.') }, icon('retry'), 'Sauvegarder maintenant');
     const form = h('form', {},
       h('div', { class: 'field field-check' }, local, h('label', { for: local.id }, 'Copie automatique sur la machine locale')),
-      h('p', { class: 'help', id: 'bk-local-help' }, 'Dossier /srv/DB_PGSQL/BACKUP du serveur de la base. S’ajoute à la réplique et à la destination ci-dessous.'),
+      h('p', { class: 'help', id: 'bk-local-help' }, 'Dossier /srv/DB_PGSQL/BACKUP du serveur de la base. S’ajoute à la réplique.'),
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Copie automatique vers une autre destination')),
       field('Fréquence', select('bk-mode', c.mode, [['daily', 'Certains jours, à heure fixe'], ['hours', 'Plusieurs fois par jour']], (v) => { c.mode = v; draw(); })),
       c.mode === 'hours' ? field('Toutes les', select('bk-hours', c.every_hours, [1, 2, 3, 4, 6, 8, 12].map((n) => [n, `${n} h`]), (v) => { c.every_hours = v; }))
         : [field('Heure', time, `Fuseau horaire : ${c.timezone}`), h('fieldset', {}, h('legend', {}, 'Jours'), days)],
+      destination,
+      field('Sauvegardes planifiées à garder', keep, 'Les plus anciennes sont supprimées. Celles lancées à la main restent jusqu’à leur suppression.'),
+      msg, h('div', { class: 'actions' }, save, run));
+    replace(destination,
       field('Où sauvegarder', select('bk-dest', c.destination, [['storage', 'Stockage SMB ou NFS monté en écriture'], ['target', 'Destination SFTP, FTPS, FTP ou S3']], (v) => { c.destination = v; draw(); })),
       field(onTarget ? 'Destination' : 'Stockage', select('bk-choice', onTarget ? c.target_id : c.storage_id, [['', choices.length ? 'Choisir…' : 'Aucun disponible'], ...choices.map((x) => [x.id, x.name])],
         (v) => { if (onTarget) c.target_id = v; else c.storage_id = v; }),
       onTarget ? 'À déclarer et à tester dans « Destinations », sur cette page.' : 'Stockages en lecture et écriture de la page Stockages.'),
-      field('Dossier', folder, 'Créé s’il n’existe pas. Sur un stockage, il n’est pas indexé comme média.'),
-      field('Sauvegardes planifiées à garder', keep, 'Les plus anciennes sont supprimées. Celles lancées à la main restent jusqu’à leur suppression.'),
-      msg, h('div', { class: 'actions' }, save, run));
+      field('Dossier', folder, 'Créé s’il n’existe pas. Sur un stockage, il n’est pas indexé comme média.'));
+    showDestination();
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       await act(save, 'Enregistrement…', () => api.saveDbBackup(backupPayload(c)), 'Sauvegardes de la base : réglages enregistrés.', false);

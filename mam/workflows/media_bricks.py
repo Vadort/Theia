@@ -11,6 +11,7 @@ import re
 import unicodedata
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,7 +20,7 @@ from mam.auth import Principal
 from mam.mediatypes import mime_for
 from mam.models import Asset, AssetAttachment, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder, Storage, WorkflowMediaJob, WorkflowStep
 from mam.permissions import Right, effective_rights
-from mam.workflows import media
+from mam.workflows import grouping, media
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, Postpone, StepContext, _check_right,
                                   _folder, _require_asset, _text_param, log, render_template, require_indexed)
 
@@ -66,15 +67,29 @@ def await_job(ctx: StepContext, kind: str, params: dict, extra: dict | None = No
     job_id = out.get("media_job")
     if job_id:
         job = ctx.db.get(WorkflowMediaJob, uuid.UUID(job_id))
+        if out.get("grouped"):                               # analyse faite par le travail d'une autre brique
+            if job is not None and job.status == "done" and ctx.node_id in ((job.result or {}).get("also") or {}):
+                return SimpleNamespace(id=job.id, status="done", params=job.params, result=job.result["also"][ctx.node_id])
+            if job is None or job.status in ("done", "failed", "cancelled"):      # sans résultat pour cette brique : faite seule
+                raise Postpone(ctx.now, {"alone": True}, status="running")
         if job is None:
             raise BrickError("travail média introuvable (supprimé)")
         if job.status == "done":
+            if "also" in (job.result or {}):
+                return SimpleNamespace(id=job.id, status="done", params=job.params,
+                                       result={k: v for k, v in job.result.items() if k != "also"})
             return job
         if job.status in ("failed", "cancelled"):
             raise BrickError(job.error or "travail média annulé")
         out.update(progress=job.progress, detail=job.detail, waiting=job_waiting(job))
         raise Postpone(ctx.now + timedelta(seconds=MEDIA_RECHECK_SECONDS), out, status="running")
     params = with_clip(ctx, kind, params)
+    if own := _analysis_of(grouping_node(ctx)):
+        if not out.get("alone") and (shared := _shared_analysis(ctx, own, params)):
+            ctx.output = {**(extra or {}), "media_job": str(shared.id), "grouped": True}
+            return await_job(ctx, kind, params)
+        if also := _also(ctx, own, params):
+            params = {**params, "also": also}
     job = WorkflowMediaJob(kind=kind, params=params, status="pending", detail="en attente du service transcoder",
                            run_id=uuid.UUID(ctx.run_id) if ctx.run_id else None,
                            step_id=uuid.UUID(ctx.step_id) if ctx.step_id else None,
@@ -84,6 +99,109 @@ def await_job(ctx: StepContext, kind: str, params: dict, extra: dict | None = No
     raise Postpone(ctx.now + timedelta(seconds=MEDIA_RECHECK_SECONDS),
                    {**(extra or {}), "media_job": str(job.id), "progress": 0, "detail": job.detail, "waiting": True},
                    status="running")
+
+
+# --- Travaux regroupés (mam.workflows.grouping) ---------------------------------------------------------------------
+
+def grouping_node(ctx: StepContext) -> dict | None:
+    from mam.config import get_settings
+    if not get_settings().workflow_grouping or not ctx.run_id or not ctx.node_id:
+        return None
+    return next((n for n in (ctx.graph or {}).get("nodes") or [] if n.get("id") == ctx.node_id), None)
+
+
+def _analysis_of(node: dict | None) -> dict | None:
+    """Travail d'analyse d'une brique, d'après ses seuls réglages : {source, kind, params} ; None : pas une analyse, ou
+    analyse d'un fichier produit par le workflow (inconnu d'avance)."""
+    brick, p = (node or {}).get("brick"), (node or {}).get("params") or {}
+    source = p.get("source") or "original"
+    if brick == "media.pse":
+        out = {"kind": "op", "params": {"op": "pse", "options": dict(p)}}
+    elif brick == "media.qc":
+        out = {"kind": "qc", "params": {"options": dict(p)}}
+    elif brick == "media.analyze" and (p.get("measure") or "loudness") == "loudness":
+        out = {"kind": "analyze", "params": {"measure": "loudness"}}
+    elif brick == "markers.add" and p.get("scenes"):
+        source = p.get("scene_source") or "proxy"
+        out = {"kind": "scenes", "params": {"threshold": float(p.get("scene_threshold", 40)) / 100}}
+    else:
+        return None
+    return {"source": source, **out} if source in ("original", "proxy") else None
+
+
+def _same_file(ctx: StepContext, params: dict) -> dict:
+    """Ce qui identifie le fichier lu : un original remplacé entre deux briques est donc analysé de nouveau."""
+    a = ctx.asset
+    return {"source_key": params.get("source_key"), "clip": params.get("clip"),
+            "version": [a.size_bytes, a.file_version] if a is not None else None}
+
+
+def _shared_analysis(ctx: StepContext, own: dict, params: dict) -> WorkflowMediaJob | None:
+    """Travail d'une autre brique de l'exécution qui fait, ou a fait, exactement cette analyse."""
+    wanted = {"node": ctx.node_id, "kind": own["kind"], "params": own["params"], **_same_file(ctx, params)}
+    jobs = ctx.db.scalars(select(WorkflowMediaJob).where(WorkflowMediaJob.run_id == uuid.UUID(ctx.run_id),
+                                                         WorkflowMediaJob.status.in_(("pending", "processing", "done")))
+                          .order_by(WorkflowMediaJob.created_at.desc()))
+    for job in jobs:
+        if wanted in ((job.params or {}).get("also") or []):
+            if job.status != "done" or ctx.node_id in ((job.result or {}).get("also") or {}):
+                return job
+    return None
+
+
+def _also(ctx: StepContext, own: dict, params: dict) -> list[dict]:
+    """Analyses du même fichier que l'exécution fera à coup sûr et qui n'ont pas commencé : faites dans le même passage."""
+    graph = ctx.graph or {}
+    trigger = next((n["id"] for n in graph.get("nodes") or [] if not any(e.get("to") == n["id"] for e in graph.get("edges") or [])), None)
+    sure = grouping.sure_nodes(graph, ctx.node_id) | (grouping.sure_nodes(graph, trigger) if trigger else set())
+    steps = ctx.db.scalars(select(WorkflowStep).where(WorkflowStep.run_id == uuid.UUID(ctx.run_id)))
+    begun = {s.node_id for s in steps if s.status != "ready" or (s.output or {}).get("media_job")} | {ctx.node_id}
+    out = []
+    for node in graph.get("nodes") or []:
+        other = _analysis_of(node) if node["id"] in sure - begun else None
+        if other and other["source"] == own["source"]:
+            out.append({"node": node["id"], "kind": other["kind"], "params": other["params"], **_same_file(ctx, params)})
+    return out[:grouping.MAX_ANALYSES - 1]
+
+
+def grouped_source(ctx: StepContext, source: str) -> dict | None:
+    """Source d'un encodage dont la brique précédente lui a confié son traitement : le fichier qu'elle devait lire, et ce
+    traitement à faire avant (`before`)."""
+    prev = grouping.previous_of(ctx.graph, ctx.node_id) if source == "last" and ctx.run_id else None
+    step = ctx.db.scalar(select(WorkflowStep).where(WorkflowStep.run_id == uuid.UUID(ctx.run_id), WorkflowStep.node_id == prev,
+                                                    WorkflowStep.status == "succeeded")) if prev else None
+    d = ((step.output if step else None) or {}).get("deferred")
+    if not d:
+        return None
+    own = {k: d[k] for k in ("op", "options", "texts", "logo_key", "logo_ext") if k in d}
+    return {"key": d["source_key"], "ext": d.get("source_ext"), "label": d.get("source_label"), "before": [*(d.get("before") or []), own]}
+
+
+def hand_over(ctx: StepContext, op: str, o: dict, params: dict) -> dict | None:
+    """Traitement confié à la brique suivante, qui le fera dans son propre encodage ; None : à faire ici."""
+    if grouping_node(ctx) is None or op not in grouping.ENCODE_BRICKS.values() or len(params.get("before") or []) >= grouping.MAX_CHAIN - 1:
+        return None
+    after = grouping.next_encode(ctx.graph, ctx.node_id)
+    if after is None:
+        return None
+    from mam.workflows import media_ops
+    from mam.workflows.bricks import brick_of
+    kind = grouping.FINAL_BRICKS[after["brick"]]
+    try:
+        second = media.clean_transcode(after["params"]) if kind == "transcode" else media_ops.clean_op(kind, after["params"])
+    except media.OptionError:
+        return None
+    if not grouping.can_group(o, kind, second):
+        return None
+    return {"deferred": {k: v for k, v in params.items() if k not in ("output_key", "filename")},
+            "message": f"fait dans le même encodage que la brique suivante, « {brick_of(after['brick']).label} »"}
+
+
+def with_grouped(out: dict, result: dict) -> dict:
+    """Message d'une brique qui a aussi fait le traitement des précédentes."""
+    if result.get("grouped"):
+        out["message"] = f"{out.get('message') or ''} · avec {', '.join(result['grouped'])} (un seul encodage)".strip(" ·")
+    return out
 
 
 # Fichiers produits qui ne sont pas des médias (sous-titres, rapports…) : jamais pris comme « dernier fichier produit »
@@ -228,18 +346,22 @@ def _run_transcode(ctx: StepContext) -> dict:
         await_job(ctx, "copy", {})
         return _apply_to_created(ctx, asset, dict(ctx.output))
     if (ctx.output or {}).get("media_job") is None:
-        src = source_file(ctx, ctx.params.get("source", "original"), media_only=True)
+        source = ctx.params.get("source", "original")
+        src = grouped_source(ctx, source) or source_file(ctx, source, media_only=True)
         ext, _ = media.output_ext(media.clean_transcode(ctx.params))
         stem = render_template(ctx.params.get("filename") or "", ctx) or os.path.splitext(asset.filename or asset.title)[0]
         key = f"{media.WORK_PREFIX}{ctx.run_id}/{uuid.uuid4().hex}.{ext}"
         params = {"source_key": src["key"], "duration": src.get("duration"), "output_key": key,
                   "filename": safe_name(stem, ext), "options": {k: v for k, v in ctx.params.items() if k != "filename"}}
+        if src.get("before"):
+            params["before"] = src["before"]
         await_job(ctx, "transcode", params, {"source": src.get("label")})
     job = await_job(ctx, "transcode", {})
     result = job.result or {}
     f = result.get("file") or {}
     out = {"file": f, "encoder": result.get("encoder"),
            "message": f"{f.get('label', '')} {f.get('size', 0) / 1024 ** 2:.1f} Mo".strip()}
+    with_grouped(out, result)
     if ctx.params.get("update_created", True) and f.get("key") and created_by_run(ctx, asset):
         _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier de l'asset créé")
         ctx.output = dict(out)

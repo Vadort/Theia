@@ -811,6 +811,16 @@ class MediaWatchdog:
                               extra={"event": "workflow_media_watchdog_error"})
 
 
+OP_LABELS = {"rewrap": "rewrap", "timecode": "timecode", "convert": "conversion", "overlay": "incrustation",
+             "slate": "slate / mire", "pse": "analyse PSE (flashs)", "audiomap": "pistes audio",
+             "upscale": "agrandissement", "downscale": "réduction"}
+
+
+def _op_ext(o: dict) -> str:
+    from mam.workflows.media_ops import output_of
+    return output_of(o)[1]
+
+
 class MediaRunner:
     def __init__(self, session_factory, storage, mount_root: str, ffmpeg=None, workspace=None, probe=None,
                  slots=None, nvenc=None, threads: int = 2, timeout: int = 86400, idle_timeout: int | None = 300,
@@ -1208,7 +1218,7 @@ class MediaRunner:
         try:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
-            result = handler(job_id, params)
+            result = (self._analyses(job_id, kind, params) if params.get("also") else None) or handler(job_id, params)
         except JobFailed as exc:
             self._finish(job_id, "failed", error=str(exc))
             log.warning("travail média de workflow en échec : %s", exc, extra={"event": "workflow_media_failed", **ctx})
@@ -1268,20 +1278,36 @@ class MediaRunner:
             dst = os.path.join(work, f"output.{ext}")
             self._fetch(job_id, p["source_key"], src)
             duration = expected_duration(opts, p.get("duration"))
-            nvenc = uses_nvenc(opts, nvenc_ok)
             source = self._probe_quiet(src) if opts["video_codec"] not in ("none", "copy") else None
-            mode = self._decode_mode(source, opts["gpu"])
-            # Essais : chaîne entièrement GPU (ou décodage GPU), puis NVENC avec décodage CPU, puis CPU seul.
-            attempts = []
-            if mode:
-                full = mode == "full" and nvenc and cuda_filters(opts, source) is not None
-                attempts.append(("gpu" if full else "nvdec", transcode_args(src, dst, opts, nvenc, self.threads,
-                                                                            "full" if full else "decode", source), True))
-            if nvenc:
-                attempts.append(("nvenc", transcode_args(src, dst, opts, True, self.threads), True))
-            attempts.append(("cpu", transcode_args(src, dst, opts, False, self.threads), False))
-            self._step(job_id, f"transcodage {CONTAINERS[opts['container']][0]}" + (" (GPU)" if mode or nvenc else ""), 5)
-            used = self._ff_attempts(job_id, attempts, duration, 5, 90, dst, source)
+            title, before, grouped = f"transcodage {CONTAINERS[opts['container']][0]}", p.get("before") or [], []
+
+            def encode(path, info, o, chain=None, lo=5) -> tuple[bool, str]:
+                from mam.workflows.grouping import join_encodes
+                nvenc = uses_nvenc(o, nvenc_ok)
+                mode = self._decode_mode(source if chain else info, o["gpu"])
+
+                def args(nv, gpu=None):
+                    made = transcode_args(path, dst, o, nv, self.threads, None if chain else gpu, info)
+                    if not chain:
+                        return made
+                    from mam.transcoder.gpu import with_hwaccel
+                    made = join_encodes(chain, made, len(before))
+                    return with_hwaccel(made, path) if gpu else made
+                # Essais : chaîne entièrement GPU (ou décodage GPU), puis NVENC avec décodage CPU, puis CPU seul.
+                attempts = []
+                if mode:
+                    full = not chain and mode == "full" and nvenc and cuda_filters(o, info) is not None
+                    attempts.append(("gpu" if full else "nvdec", args(nvenc, "full" if full else "decode"), True))
+                if nvenc:
+                    attempts.append(("nvenc", args(True), True))
+                attempts.append(("cpu", args(False), False))
+                self._step(job_id, title + (" (GPU)" if mode or nvenc else ""), lo)
+                return nvenc, self._ff_attempts(job_id, attempts, duration, lo, 90, dst, info)
+            if before:
+                duration = duration or self._seconds(source)
+                (nvenc, used), grouped = self._after(job_id, work, src, source, before, opts, encode)
+            else:
+                nvenc, used = encode(src, source, opts)
             nvenc = nvenc and used != "cpu"
             if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
                 raise JobFailed("FFmpeg n'a produit aucun fichier")
@@ -1298,7 +1324,123 @@ class MediaRunner:
             out_duration = None
         return {"file": {"key": key, "size": size, "ext": ext, "mime": mime, "duration": out_duration,
                          "name": p.get("filename") or f"output.{ext}", "label": CONTAINERS[opts["container"]][0]},
-                "encoder": "nvenc" if nvenc else "cpu", "decoder": "gpu" if used in ("gpu", "nvdec") else "cpu"}
+                "encoder": "nvenc" if nvenc else "cpu", "decoder": "gpu" if used in ("gpu", "nvdec") else "cpu",
+                **({"grouped": grouped} if grouped else {})}
+
+    @staticmethod
+    def _seconds(info: dict | None) -> float | None:
+        try:
+            return float(((info or {}).get("format") or {}).get("duration") or 0) or None
+        except (TypeError, ValueError):
+            return None
+
+    # Encodages regroupés (mam.workflows.grouping) -------------------------------------------------------------------
+    def _after(self, job_id, work: str, src: str, info: dict | None, before: list[dict], enc: dict, encode) -> tuple:
+        """Traitements confiés par les briques précédentes (`before`), puis celui de cette brique : `encode(source, infos,
+        réglages, chaîne)`. En un seul passage ; si ce passage échoue, l'un après l'autre comme sans regroupement."""
+        from mam.transcoder.ffmpeg import FFmpegTimeout
+        if not info or not info.get("streams"):
+            raise JobFailed("source illisible (aucune piste)")
+        labels = [OP_LABELS[b["op"]] for b in before]
+        try:
+            chain, seen, last = self._chain(job_id, work, src, info, before)
+            return encode(src, seen, self._merged(last, enc), chain, 8), labels
+        except (JobFailed, FFmpegTimeout):
+            raise
+        except Exception as exc:
+            log.warning("encodages regroupés en échec : refaits l'un après l'autre",
+                        extra={"event": "workflow_media_ungrouped", "job_id": str(job_id), "error": " ".join(str(exc).split())[:400]})
+        share = 60 // len(before)
+        for i, b in enumerate(before):
+            o, extra = self._prepared(job_id, work, b, f"seul{i}_")
+            dst = os.path.join(work, f"etape{i}.{_op_ext(o)}")
+            self._encode_op(job_id, o, src, dst, work, info, extra, 5 + i * share, 5 + (i + 1) * share)
+            if i:
+                os.remove(src)                           # fichier intermédiaire précédent (jamais la source)
+            src, info = dst, self._probe(dst)
+        return encode(src, info, enc, None, 65), []
+
+    @staticmethod
+    def _merged(first: dict | None, second: dict) -> dict:
+        from mam.workflows.grouping import merge_audio
+        out = merge_audio(first, second) if first else second
+        if out is None:
+            raise ValueError("réglages du son incompatibles")
+        return out
+
+    def _chain(self, job_id, work: str, src: str, info: dict, before: list[dict]) -> tuple[list[str], dict, dict]:
+        """(arguments d'un passage qui fait tous les traitements `before`, infos du fichier qu'il donnerait, réglages de
+        sortie). Ces infos (taille, cadence, timecode…) viennent d'un essai d'une seconde, pas d'un calcul."""
+        from mam.workflows import grouping
+        from mam.workflows import media_ops as ops
+        chain, enc = None, None
+        for i, b in enumerate(before):
+            o, extra = self._prepared(job_id, work, b, f"{i}_")
+            o = {**o, "enc": self._merged(enc, o["enc"])}
+            peek = os.path.join(work, f"apercu{i}.{_op_ext(o)}")
+            args = ops.op_args(o, src, peek, work, info, extra, self.threads)
+            chain = grouping.join_encodes(chain, args, i) if chain else args
+            self._step(job_id, "préparation de l'encodage regroupé", 6)
+            self._ff_attempts(job_id, [("cpu", grouping.preview(chain, peek), False)], None, 6, 7, peek, info)
+            seen, seconds = self._probe(peek), ops.op_duration(o, info)
+            os.remove(peek)
+            info = {**seen, "format": {**(seen.get("format") or {}), "duration": str(seconds or 0)}}
+            enc = o["enc"]
+        return chain, info, enc
+
+    def _prepared(self, job_id, work: str, p: dict, prefix: str = "") -> tuple[dict, dict]:
+        """(réglages nettoyés, textes et logo écrits dans le dossier du travail) d'un traitement."""
+        from mam.workflows import media_ops as ops
+        try:
+            o = ops.clean_op(p["op"], p["options"])
+        except OptionError as exc:
+            raise JobFailed("réglages invalides : " + "; ".join(f"{k} : {v}" for k, v in exc.errors.items())) from None
+        extra: dict = {}
+        for name in ("text", "lines"):
+            if ((p.get("texts") or {}).get(name) or "").strip():
+                path = os.path.join(work, f"{prefix}{name}.txt")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(p["texts"][name].replace("\r", ""))
+                extra[f"{name}_file"] = path
+        if o["op"] == "overlay" and o["logo"]:
+            extra["logo"] = os.path.join(work, f"{prefix}logo.{p.get('logo_ext') or 'png'}")
+            self._fetch(job_id, p["logo_key"], extra["logo"], 5, 6)
+        return o, extra
+
+    def _encode_op(self, job_id, o: dict, src: str | None, dst: str, work: str, info: dict, extra: dict, lo=7, hi=92,
+                   chain: list[str] | None = None, source: dict | None = None) -> None:
+        """Lance un traitement. GPU : décodage NVDEC de la source, encodage NVENC (profil H.264 / H.265 4:2:0), conversion
+        HDR → SDR en OpenCL ; repli : le même traitement entièrement sur CPU. `chain` : traitements à faire avant, dans le
+        même passage ; `info` décrit alors leur résultat, et `source` le fichier lu."""
+        from mam.workflows import media_ops as ops
+        from mam.workflows.grouping import join_encodes
+        decodes = src is not None and o["op"] in ("convert", "overlay", "slate", "pse", "upscale", "downscale")
+        enc = o.get("enc") or {}
+        setting = enc.get("gpu", "auto")
+        mode = self._decode_mode(source or info, setting) if decodes else None
+        nvenc = bool(enc) and o["op"] != "pse" and setting == "auto" and uses_nvenc(enc, self._gpu_ok())
+        opencl = (ops.opencl_tonemap(o) and setting == "auto" and bool(self.opencl)
+                  and self.opencl.status().available)
+
+        def build(**kw):
+            args = ops.op_args(o, src, dst, work, info, extra, self.threads, **kw)
+            return join_encodes(chain, args, 99) if chain else args
+        try:
+            args = build()
+        except ValueError as exc:                     # ex. canal son absent de la source (Pistes audio)
+            raise JobFailed(str(exc)) from None
+        attempts = []
+        if mode or nvenc or opencl:
+            gargs = build(nvenc=nvenc, opencl=opencl)
+            if mode:
+                from mam.transcoder.gpu import with_hwaccel
+                gargs = with_hwaccel(gargs, src)
+            if mode == "full" and nvenc and not chain and (whole := ops.gpu_args(o, src, dst, work, info, extra, self.threads)):
+                attempts.append(("gpu-full", whole, True))
+            attempts.append(("gpu", gargs, "opencl" if opencl else True))
+        self._step(job_id, OP_LABELS[o["op"]] + (" (GPU)" if attempts else ""), lo)
+        attempts.append(("cpu", args, False))
+        self._ff_attempts(job_id, attempts, ops.op_duration(o, info), lo, hi, dst, info)
 
     def _qc(self, job_id, p: dict) -> dict:
         opts = clean_qc(p["options"])
@@ -1340,20 +1482,11 @@ class MediaRunner:
                 info = self._probe(src)
                 if not info.get("streams"):
                     raise JobFailed("source illisible (aucune piste)")
-            extra: dict = {}
-            for name in ("text", "lines"):
-                if (texts.get(name) or "").strip():
-                    path = os.path.join(work, f"{name}.txt")
-                    with open(path, "w", encoding="utf-8") as f:
-                        f.write(texts[name].replace("\r", ""))
-                    extra[f"{name}_file"] = path
+            _, extra = self._prepared(job_id, work, p)
             if o["op"] == "slate":
                 extra.setdefault("lines_file", os.path.join(work, "lines.txt"))
                 if not os.path.exists(extra["lines_file"]):
                     open(extra["lines_file"], "w").close()
-            if o["op"] == "overlay" and o["logo"]:
-                extra["logo"] = os.path.join(work, f"logo.{p.get('logo_ext') or 'png'}")
-                self._fetch(job_id, p["logo_key"], extra["logo"], 5, 6)
             if o["op"] == "timecode":
                 fps = ops.probe_fps(info) or 25
                 try:
@@ -1371,34 +1504,16 @@ class MediaRunner:
                 extra["timecode"] = tc
             container, ext, mime = ops.output_of(o, (p.get("source_ext") or "").lower())
             dst = os.path.join(work, f"output.{ext}")
-            # GPU : décodage NVDEC de la source, encodage NVENC (profil H.264 / H.265 4:2:0), conversion HDR → SDR
-            # en OpenCL ; repli : le même traitement entièrement sur CPU.
-            decodes = src is not None and o["op"] in ("convert", "overlay", "slate", "pse", "upscale", "downscale")
-            enc = o.get("enc") or {}
-            setting = enc.get("gpu", "auto")
-            mode = self._decode_mode(info, setting) if decodes else None
-            nvenc = bool(enc) and o["op"] != "pse" and setting == "auto" and uses_nvenc(enc, self._gpu_ok())
-            opencl = (ops.opencl_tonemap(o) and setting == "auto" and bool(self.opencl)
-                      and self.opencl.status().available)
-            try:
-                args = ops.op_args(o, src, dst, work, info, extra, self.threads)
-            except ValueError as exc:                     # ex. canal son absent de la source (Pistes audio)
-                raise JobFailed(str(exc)) from None
-            attempts = []
-            if mode or nvenc or opencl:
-                gargs = ops.op_args(o, src, dst, work, info, extra, self.threads, nvenc=nvenc, opencl=opencl)
-                if mode:
-                    from mam.transcoder.gpu import with_hwaccel
-                    gargs = with_hwaccel(gargs, src)
-                if mode == "full" and nvenc and (whole := ops.gpu_args(o, src, dst, work, info, extra, self.threads)):
-                    attempts.append(("gpu-full", whole, True))
-                attempts.append(("gpu", gargs, "opencl" if opencl else True))
-            label = {"rewrap": "rewrap", "timecode": "timecode", "convert": "conversion", "overlay": "incrustation",
-                     "slate": "slate / mire", "pse": "analyse PSE (flashs)", "audiomap": "pistes audio",
-                     "upscale": "agrandissement", "downscale": "réduction"}[o["op"]]
-            self._step(job_id, label + (" (GPU)" if attempts else ""), 7)
-            attempts.append(("cpu", args, False))
-            self._ff_attempts(job_id, attempts, ops.op_duration(o, info), 7, 92, dst, info)
+            label, grouped = OP_LABELS[o["op"]], []
+            if p.get("before"):
+                def encode(path, seen, enc, chain, lo):
+                    nonlocal info
+                    info = seen
+                    self._encode_op(job_id, {**o, "enc": enc}, path, dst, work, seen, extra, lo, 92, chain, source)
+                source = info
+                _, grouped = self._after(job_id, work, src, info, p["before"], o["enc"], encode)
+            else:
+                self._encode_op(job_id, o, src, dst, work, info, extra)
             if o["op"] == "pse":
                 try:
                     with open(os.path.join(work, "pse.txt"), encoding="utf-8", errors="replace") as f:
@@ -1421,6 +1536,8 @@ class MediaRunner:
             out_duration = None
         result = {"file": {"key": p["output_key"], "size": size, "ext": ext, "mime": mime, "duration": out_duration,
                            "name": p.get("filename") or f"output.{ext}", "label": label}}
+        if grouped:
+            result["grouped"] = grouped
         if o["op"] == "timecode":
             result["timecode"] = extra["timecode"]
         if o["op"] in ("upscale", "downscale"):
@@ -1642,6 +1759,73 @@ class MediaRunner:
                 self._put(job_id, p["output_key"], f, mime, keep=dst)
         return {"file": {"key": p["output_key"], "size": size, "ext": ext, "mime": mime, "duration": duration,
                          "name": p.get("filename") or f"output.{ext}", "label": "sous-titres"}}
+
+    # Analyses regroupées (mam.workflows.grouping) -------------------------------------------------------------------
+    def _analyses(self, job_id, kind: str, p: dict) -> dict | None:
+        """Analyse de cette brique et de celles qui suivront sur le même fichier (`also`), en un seul décodage :
+        résultat de la première, avec ceux des autres dans « also » ({brique: résultat}). None : à faire seule."""
+        from mam.transcoder.ffmpeg import FFmpegTimeout
+        from mam.transcoder.gpu import video_stream
+        from mam.workflows.grouping import join_analyses
+        try:
+            with self.workspace() as work:
+                src = os.path.join(work, f"source.{p.get('source_ext') or 'bin'}")
+                self._fetch(job_id, p["source_key"], src)
+                info = self._probe(src)
+                v = video_stream(info) or {}
+                if not v or int(v.get("width") or 0) * int(v.get("height") or 0) > 1920 * 1200:   # mémoire d'un conteneur
+                    return None
+                parts, finish = [], {}
+                for i, (node, k, q) in enumerate([(None, kind, p)] + [(a["node"], a["kind"], a["params"]) for a in p["also"]]):
+                    sub = os.path.join(work, f"analyse{i}")
+                    os.makedirs(sub)
+                    made = self._analysis(k, q, src, sub, info)
+                    if made and join_analyses([*parts, made[0]]):
+                        parts.append(made[0])
+                        finish[node] = made[1]
+                    elif node is None:
+                        return None
+                if len(parts) < 2:
+                    return None
+                self._step(job_id, f"{len(parts)} analyses en un seul passage", 8)
+                self._ff_attempts(job_id, self._decode_attempts(join_analyses(parts), src, info), self._seconds(info), 8, 98)
+                results = {node: done() for node, done in finish.items()}
+                return {**results.pop(None), "also": results}
+        except (JobFailed, FFmpegTimeout):
+            raise
+        except Exception as exc:
+            log.warning("analyses regroupées en échec : refaites séparément",
+                        extra={"event": "workflow_media_ungrouped", "job_id": str(job_id), "error": " ".join(str(exc).split())[:400]})
+            return None
+
+    def _analysis(self, kind: str, p: dict, src: str, work: str, info: dict):
+        """(arguments FFmpeg, lecture du résultat) d'une analyse : les mêmes que la brique seule ; None : rien à décoder."""
+        from mam.pad import parse_r128
+        from mam.workflows import delivery_ops as dops
+        from mam.workflows import media_ops as ops
+        audio = any(s.get("codec_type") == "audio" for s in info["streams"])
+
+        def text(name: str) -> str:
+            try:
+                with open(os.path.join(work, name), encoding="utf-8", errors="replace") as f:
+                    return f.read()
+            except FileNotFoundError:
+                return ""
+        if kind == "op" and p.get("op") == "pse":
+            return (ops.op_args(ops.clean_op("pse", p["options"]), src, "", work, info, {}, self.threads),
+                    lambda: {"pse": ops.parse_pse(text("pse.txt"), ops.probe_fps(info) or 25)})
+        if kind == "qc":
+            opts = clean_qc(p["options"])
+            args = qc_args(src, work, opts, True, audio, self.threads) if qc_needs_decode(opts) else None
+            return (args, lambda: evaluate_qc(info, opts, work)) if args else None
+        if kind == "scenes":
+            return (dops.scenes_args(src, work, float(p.get("threshold", 0.4)), self.threads),
+                    lambda: {"scenes": dops.parse_scenes(text("scenes.txt"))})
+        if kind == "analyze" and p.get("measure") == "loudness" and audio:
+            size = os.path.getsize(src)
+            return (ops.analyze_args(src, work, self.threads),
+                    lambda: {"vars": ops.analyze_vars(info, parse_r128(t) if (t := text("r128.txt")) else None, size)})
+        return None
 
     def _scenes(self, job_id, p: dict) -> dict:
         from mam.workflows import delivery_ops as dops

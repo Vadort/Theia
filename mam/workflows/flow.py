@@ -27,7 +27,7 @@ RESERVED = {"error", "asset", "workflow", "run", "date", "time", "var", "hook", 
 MAX_ROUTES = 8
 MAX_VARS_PER_STEP = 100
 MAX_VAR_TEXT = 2000
-HIDDEN_KEYS = {"media_job", "progress", "detail", "message", "log", "excerpt", "json", "report", "vars", "file"}
+HIDDEN_KEYS = {"media_job", "progress", "detail", "message", "log", "excerpt", "json", "report", "vars", "file", "deferred", "grouped"}
 ROUTE_CONDITIONS = {"equals": "est égal à", "not_equals": "est différent de", "contains": "contient",
                     "not_empty": "est renseigné", "empty": "est vide", "gt": "est supérieur à", "gte": "est supérieur ou égal à",
                     "lt": "est inférieur à", "lte": "est inférieur ou égal à"}

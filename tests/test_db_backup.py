@@ -71,6 +71,8 @@ def test_slots_local_time_days_and_dst():
     hours = {**cfg, "mode": "hours", "every_hours": 6}
     assert next_slot(hours, now) == datetime(2026, 12, 22, 17, 0, tzinfo=UTC)
     assert next_slot({**cfg, "enabled": False}, now) is None
+    only = {**cfg, "enabled": False, "local": True}                                  # destination enregistrée, mais décochée
+    assert [p["destination"] for p in dbbackup.plans(only, scheduled=False)] == ["local"]
     assert next_slot({**cfg, "enabled": False, "local": True}, now) == datetime(2026, 12, 23, 1, 30, tzinfo=UTC)
 
 

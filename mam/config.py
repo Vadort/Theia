@@ -129,6 +129,8 @@ class Settings:
     # par réplica (chaque job FFmpeg prend une place de la limite globale) ; fichiers de travail gardés N jours.
     # Sources des travaux média gardées sur le nœud entre deux briques (Gio) ; 0 : relues à chaque brique.
     workflow_source_cache_gb: int = field(default_factory=lambda: max(0, int(_env("WORKFLOW_SOURCE_CACHE_GB", "50"))))
+    # Encodages qui se suivent et analyses d'un même fichier faits en un seul passage (mam.workflows.grouping).
+    workflow_grouping: bool = field(default_factory=lambda: _env("WORKFLOW_GROUPING", "1").strip() not in ("0", "false", "no"))
     workflow_media_concurrency: int = field(default_factory=lambda: max(0, int(_env("WORKFLOW_MEDIA_CONCURRENCY", "2"))))
     # Fichiers produits par les workflows : même rétention que les jobs (JOBS_RETENTION_DAYS), sauf WORKFLOW_FILES_DAYS.
     workflow_files_days: int = field(default_factory=lambda: max(0, int(_env("WORKFLOW_FILES_DAYS").strip()
