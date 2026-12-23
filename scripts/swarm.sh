@@ -28,6 +28,7 @@
 #   scripts/swarm.sh status | verify [URL…]       état des services ; contrôles (santé, réplicas, conteneurs FFmpeg)
 #   scripts/swarm.sh setup-code                    code d'installation de la page /setup (sur un nœud qui exécute mam_api)
 #   scripts/swarm.sh backup [--with-media]         = scripts/backup.sh (à lancer sur le nœud data)
+#   scripts/swarm.sh restore --list | [--test] FICHIER   = scripts/restore.sh (serveur de la base principale)
 #   scripts/swarm.sh db-status                     PostgreSQL : base principale, réplique du worker, retard
 #   scripts/swarm.sh db-switchover                 échange les rôles sans perte (ex. retour sur le manager après une panne)
 #   scripts/swarm.sh db-promote                    machine de la base principale perdue : la réplique devient principale
@@ -1023,6 +1024,7 @@ case "${1:-}" in
   db-switchover) cmd_db_switchover ;;
   db-promote) shift; cmd_db_promote "$@" ;;
   backup) shift; exec scripts/backup.sh "$@" ;;
+  restore) shift; exec scripts/restore.sh "$@" ;;
   rm) docker stack rm "$STACK"; docker compose -f "$SWARM_DIR/node/storage-mounter.yml" down 2>/dev/null || true
       for w in $(workers); do rsh "$w" 'cd ~/.mam-node 2>/dev/null && docker compose -f storage-mounter.yml down' 2>/dev/null || true; done ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2 ;;

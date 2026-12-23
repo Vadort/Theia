@@ -575,7 +575,7 @@ déconnectée, réplique en retard, base basculée sur le worker. Fonctionnement
   ci-dessus. `/srv/DB_PGSQL/BACKUP` sur le serveur de la base (nœud `mam.data` en Swarm, service `db-backup`), créé au
   déploiement et lisible avec `sudo` ; autre emplacement : `DB_BACKUP_HOST_ROOT`. Une panne du disque de ce serveur emporte la
   base et ces copies : gardez la réplique, ou ajoutez une destination ailleurs.
-- **Quoi** : dump complet compressé (`pg_dump -Fc`), relu avant d'être déposé sous son nom final
+- **Quoi** : dump complet compressé (`pg_dump -Fc`), relu en entier avant d'être déposé sous son nom final
   (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
 - **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à
   leur suppression dans l'historique. Theia ne supprime que les fichiers qu'il a écrits.
@@ -584,7 +584,7 @@ déconnectée, réplique en retard, base basculée sur le worker. Fonctionnement
 - Exécution par le service transcoder (il a les montages) ; copie locale en Swarm : service `db-backup`. Alertes : dernière sauvegarde en échec, créneau en retard de 2 h.
 
 **En ligne de commande** : `scripts/swarm.sh backup [--with-media]` (= `scripts/backup.sh`), **sur le nœud data** : dump PostgreSQL vérifié
-(`pg_restore --list`) depuis le conteneur `mam_postgres`, archive du volume `mam_miniodata` avec `--with-media`,
+(relu en entier) depuis le conteneur `mam_postgres`, archive du volume `mam_miniodata` avec `--with-media`,
 rotation, fichiers 0600 dans `BACKUP_DIR` (`~/mam-backups`). Planification (cron du nœud data) :
 
 ```cron
@@ -596,18 +596,25 @@ rotation, fichiers 0600 dans `BACKUP_DIR` (`~/mam-backups`). Planification (cron
 La dernière ligne répare chaque nuit l'index de recherche (synchronisations abandonnées pendant une panne
 d'Elasticsearch, documents en retard ou orphelins), sans interrompre la recherche.
 
-⚠ Copier `~/mam-backups` hors du serveur. Elasticsearch n'est pas sauvegardé (reconstruit par `reindex`) ; Redis
-non plus (rattrapage). Restauration, application arrêtée (sur la base principale : `scripts/swarm.sh db-status`) :
+⚠ Copier `~/mam-backups` hors du serveur. Elasticsearch et Redis n'ont pas besoin de sauvegarde : l'index se reconstruit
+depuis PostgreSQL (`reindex`), Redis garde ses files sur disque et le travail perdu est remis en file depuis PostgreSQL.
+
+### Restauration
+
+Sur le serveur de la base principale (`scripts/swarm.sh db-status`) :
 
 ```bash
-docker service scale mam_api=0 mam_indexer=0 mam_transcoder=0 mam_search-sync=0 mam_ingest=0
-PG=$(docker ps -q --filter label=com.docker.swarm.service.name=mam_postgres)
-docker exec -i "$PG" sh -c 'pg_restore -U mam -d mam --clean --if-exists' < ~/mam-backups/mam-pg-<date>.dump
-# médias : docker run --rm -v mam_miniodata:/data -v ~/mam-backups:/b alpine tar xzf /b/mam-media-<date>.tar.gz -C /data
-scripts/swarm.sh deploy prod && scripts/swarm.sh reindex
+scripts/swarm.sh restore --list             # sauvegardes présentes sur ce serveur
+scripts/swarm.sh restore --test FICHIER     # essai dans une base jetable : à faire régulièrement, sans aucun risque
+scripts/swarm.sh restore FICHIER            # restaure, puis relance les services
+scripts/swarm.sh reindex
 ```
 
-Tester la restauration régulièrement dans une base jetable (`docker run --rm postgres:18-alpine` + `pg_restore`).
+La sauvegarde est relue en entier, puis restaurée dans une base neuve pendant que Theia tourne ; elle ne remplace l'actuelle
+qu'une fois complète. Un fichier abîmé ou une coupure en route ne change donc rien. L'ancienne base est gardée à côté
+(`mam_avant_<date>`), et la réplique suit d'elle-même. Sauvegarde d'une autre version de Theia : `deploy prod` ensuite.
+Médias : `docker run --rm -v mam_miniodata:/data -v ~/mam-backups:/b alpine tar xzf /b/mam-media-<date>.tar.gz -C /data`,
+services arrêtés.
 
 ## 10. Supervision, logs, routage
 

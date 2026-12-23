@@ -40,6 +40,8 @@ TABLES=$(pg pg_restore --list <"$DUMP.part" | grep -c 'TABLE DATA' || true)
 if [ "${TABLES:-0}" -lt 1 ]; then
   rm -f "$DUMP.part"; log "ERREUR dump PostgreSQL illisible ou vide"; exit 1
 fi
+# Lecture complète : --list ne lit que le sommaire, des données abîmées passeraient.
+pg pg_restore -f /dev/null <"$DUMP.part" || { rm -f "$DUMP.part"; log "ERREUR dump PostgreSQL abîmé"; exit 1; }
 mv "$DUMP.part" "$DUMP"
 log "OK postgres $DUMP ($(du -h "$DUMP" | cut -f1), $TABLES tables)"
 

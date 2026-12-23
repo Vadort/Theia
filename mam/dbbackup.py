@@ -1,7 +1,7 @@
 """Sauvegardes de la base PostgreSQL planifiées depuis l'interface (Paramètres → « Sauvegardes de la base »).
 
-- Contenu : dump complet au format « custom » de PostgreSQL (`pg_dump -Fc`, compressé), relu par `pg_restore --list`
-  avant d'être déposé. Une sauvegarde illisible ou vide n'est jamais annoncée comme réussie.
+- Contenu : dump complet au format « custom » de PostgreSQL (`pg_dump -Fc`, compressé), relu en entier par
+  `pg_restore` avant d'être déposé (`--list` ne lit que le sommaire : des données abîmées passeraient). Une sauvegarde illisible ou vide n'est jamais annoncée comme réussie.
 - Destination : dossier d'un stockage SMB/NFS monté en écriture, ou destination de Paramètres → Destinations (SFTP,
   FTPS, FTP, S3). Fichier temporaire puis renommage : jamais de sauvegarde partielle sous son nom final.
 - Copie locale : /srv/DB_PGSQL/BACKUP sur le serveur de la base (monté en /DB_PGSQL), activée par défaut, aux mêmes
@@ -368,6 +368,7 @@ class DbBackups:
         tables = listing.count(" TABLE DATA ")
         if tables < 1:
             raise BackupFailed("sauvegarde vide : aucune table")
+        self._exec([pg_tool("pg_restore"), "-f", os.devnull, path], env, beat, "vérification de la sauvegarde")
         return tables
 
     @staticmethod

@@ -804,7 +804,7 @@ Ce qu'il faut sauvegarder :
 | Médias MinIO (originaux importés, dérivés) | `scripts/backup.sh --with-media` (archive du volume `mam_miniodata`, ou du dossier `MINIO_DATA_DIR`) |
 | `.env` | **à copier à part** (gestionnaire de secrets) : sans lui, la base et MinIO sont inaccessibles, et sans sa `MAM_SECRET_KEY` le mot de passe du compte de service AD/LDAP (chiffré en base) est à ressaisir |
 | Fichiers des stockages SMB/NFS | ceux du NAS (Theia ne les modifie jamais) |
-| Elasticsearch, Redis | non : reconstruits ou rattrapés depuis PostgreSQL |
+| Elasticsearch, Redis | **inutile** : l'index se reconstruit depuis PostgreSQL (`reindex`) ; Redis garde ses files sur disque (AOF, chaque seconde) et le travail perdu est remis en file depuis PostgreSQL. Une copie restaurée serait plus ancienne que la base, donc fausse |
 
 **Depuis l'interface (recommandé)** : Paramètres → **Sauvegardes de la base** (administrateurs).
 
@@ -817,7 +817,7 @@ Ce qu'il faut sauvegarder :
   ci-dessus. `/srv/DB_PGSQL/BACKUP` sur le serveur de la base (nœud `mam.data` en Swarm, service `db-backup`), créé au
   déploiement et lisible avec `sudo` ; autre emplacement : `DB_BACKUP_HOST_ROOT`. Une panne du disque de ce serveur emporte la
   base et ces copies : gardez la réplique, ou ajoutez une destination ailleurs.
-- **Quoi** : dump complet compressé (`pg_dump -Fc`), relu avant d'être déposé sous son nom final
+- **Quoi** : dump complet compressé (`pg_dump -Fc`), relu en entier avant d'être déposé sous son nom final
   (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
 - **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à
   leur suppression dans l'historique. Theia ne supprime que les fichiers qu'il a écrits.
@@ -835,19 +835,22 @@ Ce qu'il faut sauvegarder :
 
 ⚠ Copier `~/mam-backups` **hors du serveur** : une sauvegarde sur le même disque ne protège pas d'une panne.
 
-Restauration, application arrêtée (fichier `mam-pg-<date>.dump` du script, ou `theia-base-….dump` de l'interface) :
+**Restaurer** (fichier `mam-pg-<date>.dump` du script, ou `theia-base-….dump` de l'interface) :
 
 ```bash
-docker compose stop api indexer transcoder search-sync ingest storage-mounter
-docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < ~/mam-backups/mam-pg-<date>.dump
-# médias (si nécessaire) :
-# docker run --rm -v mam_miniodata:/data -v ~/mam-backups:/b alpine sh -c 'tar xzf /b/mam-media-<date>.tar.gz -C /data'
-docker compose up -d
+scripts/restore.sh --list              # sauvegardes présentes sur ce serveur
+scripts/restore.sh --test FICHIER      # essai dans une base jetable : à faire régulièrement, sans aucun risque
+scripts/restore.sh FICHIER             # restaure (sudo inutile)
 docker compose exec api python -m mam.cli reindex
 ```
 
-Tester régulièrement une restauration dans une base jetable (`docker run --rm postgres:18-alpine` puis
-`pg_restore`).
+La sauvegarde est relue en entier, puis restaurée dans une base neuve pendant que Theia tourne ; elle ne remplace l'actuelle
+qu'une fois complète. Un fichier abîmé ou une coupure en route ne change donc rien. L'ancienne base est gardée à côté
+(`mam_avant_<date>`) : la commande qui la supprime est affichée à la fin. Pour revenir en arrière, services arrêtés :
+renommer les deux bases dans l'autre sens (`alter database … rename to …`).
+
+Médias (si nécessaire), services arrêtés :
+`docker run --rm -v mam_miniodata:/data -v ~/mam-backups:/b alpine sh -c 'tar xzf /b/mam-media-<date>.tar.gz -C /data'`
 
 ## 15. Secrets
 

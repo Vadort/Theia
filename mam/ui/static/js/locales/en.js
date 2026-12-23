@@ -4081,6 +4081,7 @@ export const EN = {
 "vous ne pouvez attribuer ou retirer que vos propres droits": "you can only grant or remove rights you hold yourself",
 "vous ne pouvez choisir que des stockages vers lesquels vous pouvez vous-même envoyer": "you can only choose storages you can send to yourself",
 "vous n’avez pas ce droit : seul un administrateur peut l’attribuer": "you do not have this right: only an administrator can grant it",
+"vérification de la sauvegarde": "backup verification",
 "vérification de la sonie corrigée": "checking the corrected loudness",
 "vérification du fichier à destination": "checking the file at destination",
 "workflow désactivé": "workflow disabled",

@@ -31,7 +31,9 @@ def tools(tmp_path, monkeypatch):
     d.mkdir()
     (d / "pg_dump").write_text('#!/bin/sh\n[ -e "$(dirname "$0")/fail" ] && { echo "connexion refusée" >&2; exit 1; }\n'
                                'case "$*" in *motdepasse*) exit 9;; esac\n[ "$PGPASSWORD" = motdepasse ] || exit 8\necho DUMP > "$4"\n')
-    (d / "pg_restore").write_text('#!/bin/sh\ngrep -q DUMP "$2" && echo "1; 0 1 TABLE DATA public assets mam"\n')
+    (d / "pg_restore").write_text('#!/bin/sh\nfor f; do :; done\n'
+                                 'if [ "$1" = --list ]; then grep -q DUMP "$f" && echo "1; 0 1 TABLE DATA public assets mam"\n'
+                                 'else [ ! -e "$(dirname "$0")/abime" ] || { echo "could not uncompress data" >&2; exit 1; }; fi\n')
     for f in d.iterdir():
         f.chmod(f.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setattr(dbbackup, "PG_BIN", str(d))
@@ -132,6 +134,19 @@ def test_failure_retried_three_times_then_reported(backup_world):
         row = s.scalar(select(DbBackup))
         assert row.status == "failed" and row.attempts == 3 and "connexion refusée" in row.error
         assert "motdepasse" not in row.error
+    assert _files(tmp, nas) == []
+
+
+def test_damaged_backup_is_never_stored(backup_world):
+    """Sommaire lisible mais données abîmées : seule la lecture complète le voit."""
+    client, Session, h, tmp, nas, worker, clock, tools = backup_world
+    client.put("/settings/db-backup", headers=h["alice"], json=_config(nas))
+    (tools / "abime").touch()
+    clock.now = datetime.now(UTC) + timedelta(days=1)
+    assert worker.poll() is True
+    with Session() as s:
+        row = s.scalar(select(DbBackup))
+        assert row.status == "pending" and "could not uncompress data" in row.error
     assert _files(tmp, nas) == []
 
 
