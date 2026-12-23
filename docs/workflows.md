@@ -619,7 +619,7 @@ workflow :
   Le fichier intermédiaire n'existe alors pas. Les briques restent séparées dès qu'il peut servir ailleurs : autre suite,
   sortie « Échec » reliée, sorties personnalisées, variables de la brique utilisées plus loin, branche parallèle qui prend le
   dernier fichier produit ; de même pour HDR → SDR, un intermédiaire XDCAM ou des réglages de son contraires.
-- **Analyses du même fichier** (l'original ou le proxy) : PSE, « Contrôle qualité », « Analyser » avec la sonie, changements de
+- **Analyses du même fichier** (l'original ou le proxy) : PSE, « Contrôle qualité », « Silences, noirs et figés », « Analyser » avec la sonie, changements de
   plan des marqueurs. La première fait aussi celles que le job atteindra à coup sûr ; les suivantes trouvent leur résultat prêt.
   Elle dure donc plus longtemps, l'ensemble beaucoup moins. Mêmes mesures qu'une analyse seule. Jusqu'à la Full HD.
 

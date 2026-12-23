@@ -4,7 +4,7 @@
    brique n'encode rien, elle confie son traitement à la suivante, qui fait tout en un seul passage FFmpeg (filtres mis
    bout à bout). Une compression de moins : plus rapide, et image plus fidèle. Seulement si personne d'autre ne peut lire
    le fichier intermédiaire (`next_encode`) ; dans le doute, les briques restent séparées.
-2. **Analyses d'un même fichier** (flashs, contrôle qualité, changements de plan, sonie) : la première qui démarre fait
+2. **Analyses d'un même fichier** (flashs, contrôle qualité, silences et noirs, changements de plan, sonie) : la première qui démarre fait
    aussi celles que l'exécution atteindra à coup sûr (`sure_nodes`), en un seul décodage. Les arguments de chaque analyse
    sont inchangés, donc ses résultats aussi ; les briques suivantes trouvent leur résultat prêt.
 
@@ -61,7 +61,8 @@ def next_encode(graph: dict, node_id: str) -> dict | None:
     # Branche parallèle qui prend « le dernier fichier produit » : elle pourrait tomber sur celui-ci.
     related = {node_id, after["id"]} | _closure(graph, node_id, "to", "from") | _closure(graph, node_id, "from", "to")
     for n in graph["nodes"]:
-        if n["id"] not in related and "last" in (v for v in (n.get("params") or {}).values() if isinstance(v, str)):
+        # « sub_source » (Sous-titres) : le dernier fichier de sous-titres, jamais une vidéo.
+        if n["id"] not in related and any(v == "last" for k, v in (n.get("params") or {}).items() if k != "sub_source"):
             return None
     return after
 

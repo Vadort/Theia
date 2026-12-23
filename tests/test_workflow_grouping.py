@@ -116,6 +116,44 @@ def test_three_encodes_become_one(media_world):
         assert len(list(s.scalars(select(WorkflowMediaJob)))) == 1
 
 
+def test_subtitle_choice_on_another_branch_does_not_prevent_grouping():
+    """« Sous-titres : le dernier produit » ne lit jamais une vidéo ; une vraie source « dernier fichier » bloque toujours."""
+    nodes = [("t", "manual", {}), ("cv", "media.convert", {"source": "original"}), ("ov", "media.overlay", LAST),
+             ("st", "media.subtitles", {"source": "original", "sub_source": "last"})]
+    links = [("t", "out", "cv"), ("t", "out", "st"), ("cv", "out", "ov")]
+    assert grouping.next_encode(graph(nodes, links), "cv")["id"] == "ov"
+    nodes[3] = ("st", "media.subtitles", {"source": "last", "sub_source": "last"})
+    assert grouping.next_encode(graph(nodes, links), "cv") is None
+
+
+def test_load_test_workflow_is_grouped():
+    """Workflow complet des tests de charge (graphe lu dans le script) : sans regroupement, la mesure ne vaudrait rien."""
+    import ast
+    import pathlib
+
+    from mam.workflows.media_bricks import _analysis_of
+    tree = ast.parse((pathlib.Path(__file__).parents[1] / "scripts/loadtest/loadtest.py").read_text(encoding="utf-8"))
+    found = {n.targets[0].id: n.value for n in ast.walk(tree) if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("nodes", "edges")
+             and "media.overlay" in ast.unparse(n.value) + "media.overlay" * (n.targets[0].id == "edges")}
+    names = {"whisper": True, "heavy": "w1", "light": "w2",
+             "_n": lambda i, b, x, y, **p: {"id": i, "brick": b, "params": p},
+             "_e": lambda a, b, port="out": {"from": a, "to": b, "port": port}}
+    g = {k: eval(compile(ast.Expression(v), k, "eval"), names) for k, v in found.items()}  # noqa: S307
+    assert grouping.next_encode(g, "cv")["id"] == "ov"
+    by_id = {n["id"]: n for n in g["nodes"]}
+    assert "ps" in grouping.sure_nodes(g, "de")
+    assert _analysis_of(by_id["de"])["source"] == _analysis_of(by_id["ps"])["source"] == "original"
+
+
+def test_defects_and_flashes_share_one_decode(media_world):
+    Session, steps, calls = _run(media_world, [("de", "media.detect", {"source": "original"}), ("ps", "media.pse", {"source": "original"})],
+                                 [("t", "out", "de"), ("de", "clean", "ps"), ("de", "defects", "ps")])
+    assert {k: v.status for k, v in steps.items()} == {"de": "succeeded", "ps": "succeeded"}, (steps["de"].error, steps["ps"].error)
+    with Session() as s:
+        job, = s.scalars(select(WorkflowMediaJob))
+        assert [x["node"] for x in job.params["also"]] == ["ps"]
+
+
 def test_grouped_failure_falls_back_to_separate_encodes(media_world):
     from mam.transcoder.ffmpeg import FFmpegError
 
@@ -167,10 +205,11 @@ def test_analyses_are_redone_alone_when_the_common_pass_fails(media_world):
 # --- Vrai FFmpeg ----------------------------------------------------------------------------------------------------
 
 @pytest.mark.skipif(not _ffmpeg_has("libx264"), reason="FFmpeg avec libx264 requis")
-def test_real_one_encode_is_closer_to_the_source_than_two(tmp_path):
+@pytest.mark.parametrize("rate, fps, method", [("50", "25", "drop"), ("25", "29.97", "drop")])
+def test_real_one_encode_is_closer_to_the_source_than_two(tmp_path, rate, fps, method):
     """Même taille, même cadence, même nombre d'images, son au même niveau, et image au moins aussi fidèle."""
     src = str(tmp_path / "source.mp4")
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "mandelbrot=s=640x360:r=50:start_scale=0.4:end_scale=0.05,trim=duration=2,noise=alls=4:allf=t", "-f", "lavfi", "-i",
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"mandelbrot=s=640x360:r={rate}:start_scale=0.4:end_scale=0.05,trim=duration=2,noise=alls=4:allf=t", "-f", "lavfi", "-i",
                     "sine=440:d=2", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-timecode", "10:00:00:00", src], check=True)
 
     def run(args, timeout, **kw):
@@ -178,7 +217,7 @@ def test_real_one_encode_is_closer_to_the_source_than_two(tmp_path):
     m = media.MediaRunner(None, None, str(tmp_path), ffmpeg=run)
     m._step = lambda *a, **k: None
     m._ff = lambda job, args, *a, **k: run(args, 120)
-    first = {"op": "convert", "options": {"fps": "25", "output": "h264_web"}, "texts": {}}
+    first = {"op": "convert", "options": {"fps": fps, "fps_method": method, "output": "h264_web"}, "texts": {}}
     o, extra = m._prepared(None, str(tmp_path), {"op": "overlay", "options": {"text": "Theia", "bitc": True, "output": "h264_web"},
                                                  "texts": {"text": "Theia"}})
     info = m._probe(src)
@@ -236,12 +275,12 @@ def test_real_common_analysis_gives_the_same_results(tmp_path):
     m._step = lambda *a, **k: None
     m._ff = ff
     m._fetch = lambda job, key, dst, *a, **k: shutil.copy(src, dst)
-    jobs = {"ps": ("op", {"op": "pse", "options": {}}), "qc": ("qc", {"options": {"max_black": 1, "max_silence": 1, "loudness": True}}),
+    jobs = {"ps": ("op", {"op": "pse", "options": {}}), "qc": ("qc", {"options": {"max_black": 1, "max_silence": 1, "loudness": True}}), "de": ("qc", {"options": {"require_video": False, "require_audio": False, "max_black": 1}}),
             "sc": ("scenes", {"threshold": 0.3}), "an": ("analyze", {"measure": "loudness"})}
     alone = {n: {"op": m._op, "qc": m._qc, "scenes": m._scenes, "analyze": m._analyze}[k](None, {**p, "source_key": "x", "source_ext": "mp4"})
              for n, (k, p) in jobs.items()}
-    assert len(runs) == 4
+    assert len(runs) == 5
     also = [{"node": n, "kind": k, "params": p} for n, (k, p) in jobs.items() if n != "ps"]
     out = m._analyses(None, "op", {**jobs["ps"][1], "source_key": "x", "source_ext": "mp4", "also": also})
-    assert len(runs) == 5 and set(out["also"]) == {"qc", "sc", "an"}
+    assert len(runs) == 6 and set(out["also"]) == {"qc", "de", "sc", "an"}
     assert {"ps": {"pse": out["pse"]}, **out["also"]} == alone

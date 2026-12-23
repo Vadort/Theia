@@ -15,7 +15,7 @@ from mam.permissions import Right, effective_rights
 from mam.workflows import media, media_ops
 from mam.workflows.bricks import (ACTIONS, TEMPLATE_HELP, Brick, BrickError, BrickInvalid, Param, StepContext, _check_right,
                                   _require_asset, _text_param, render_template, template_errors)
-from mam.workflows.media_bricks import await_job, grouped_source, hand_over, safe_name, source_file, with_grouped
+from mam.workflows.media_bricks import DETECT_OPTIONS, await_job, grouped_source, hand_over, safe_name, source_file, with_grouped
 
 
 def _w(key: str, *values: str) -> tuple:
@@ -287,7 +287,7 @@ def _run_detect(ctx: StepContext) -> dict:
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.READ, "le dossier du média")
     if (ctx.output or {}).get("media_job") is None:
         src = source_file(ctx, ctx.params.get("source", "original"), media_only=True)
-        opts = {**ctx.params, "require_video": False, "require_audio": False}
+        opts = {**ctx.params, **DETECT_OPTIONS}
         await_job(ctx, "qc", {"source_key": src["key"], "options": opts}, {"source": src.get("label")})
     job = await_job(ctx, "qc", {})
     report = job.result or {}

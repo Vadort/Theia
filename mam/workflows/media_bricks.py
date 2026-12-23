@@ -110,6 +110,10 @@ def grouping_node(ctx: StepContext) -> dict | None:
     return next((n for n in (ctx.graph or {}).get("nodes") or [] if n.get("id") == ctx.node_id), None)
 
 
+# « Silences, noirs et figés » : contrôle qualité qui n'exige ni image ni son.
+DETECT_OPTIONS = {"require_video": False, "require_audio": False}
+
+
 def _analysis_of(node: dict | None) -> dict | None:
     """Travail d'analyse d'une brique, d'après ses seuls réglages : {source, kind, params} ; None : pas une analyse, ou
     analyse d'un fichier produit par le workflow (inconnu d'avance)."""
@@ -119,6 +123,8 @@ def _analysis_of(node: dict | None) -> dict | None:
         out = {"kind": "op", "params": {"op": "pse", "options": dict(p)}}
     elif brick == "media.qc":
         out = {"kind": "qc", "params": {"options": dict(p)}}
+    elif brick == "media.detect":                        # mêmes options que _run_detect
+        out = {"kind": "qc", "params": {"options": {**p, **DETECT_OPTIONS}}}
     elif brick == "media.analyze" and (p.get("measure") or "loudness") == "loudness":
         out = {"kind": "analyze", "params": {"measure": "loudness"}}
     elif brick == "markers.add" and p.get("scenes"):
