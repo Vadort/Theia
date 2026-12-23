@@ -83,6 +83,7 @@ leur propre procédure de rotation.
 | `DB_BACKUP_HOST_ROOT` (/srv/DB_PGSQL) | dossier de l'hôte des sauvegardes locales de la base (sous-dossier `BACKUP`) |
 | `DB_BACKUP_CPUS` / `DB_BACKUP_MEMORY` | limites du service db-backup en Swarm (0.5 / 256M) |
 | `GUARDIAN_CPUS` / `GUARDIAN_MEMORY` | limites du service guardian : guetteur et intégrité des médias (0.5 / 256M) |
+| `FFMPEG_JOB_LABEL` | étiquette Docker des conteneurs de jobs (`mam.ffmpeg-job`) ; à changer seulement pour une deuxième pile Theia sur la même machine, sinon chaque lanceur supprime les jobs de l'autre |
 | `SEARCH_SYNC_CPUS` / `SEARCH_SYNC_MEMORY` | limites Compose de search-sync |
 | `WORKFLOW_CONCURRENCY` / `WORKFLOW_POLL_SECONDS` / `WORKFLOW_MAX_ATTEMPTS` / `WORKFLOW_SEARCH_SECONDS` | moteur de workflows : étapes en parallèle par réplica (défaut 4), attente quand la file d'étapes est vide (défaut 1 s), essais d'une étape en erreur passagère (défaut 3), intervalle d'évaluation des recherches enregistrées (défaut 30 s) ; `WORKFLOW_MEDIA_CONCURRENCY` (service transcoder, défaut 2) : travaux média des workflows en parallèle, exécution la plus ancienne d'abord, plus un fil réservé aux travaux sans FFmpeg (copie, empreinte, sidecar, suppression) ; `WORKFLOW_FILES_DAYS` (défaut : `JOBS_RETENTION_DAYS`) : conservation des fichiers produits par les briques ; [workflows.md](workflows.md#réglages) |
 | `WORKFLOW_GROUPING` | encodages qui se suivent et analyses d'un même fichier en un seul passage (défaut 1 ; [détail](workflows.md#passages-regroupés)) |

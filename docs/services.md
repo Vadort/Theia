@@ -9,7 +9,7 @@ régénérer avec `uv run --no-project --with playwright python docs/src/build_p
 
 Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · [indexer](#indexer) ·
 [transcoder](#transcoder) · [ffmpeg-launcher](#ffmpeg-launcher) · [conteneurs de jobs FFmpeg](#conteneurs-de-jobs-ffmpeg) ·
-[search-sync](#search-sync) · [workflow](#workflow) · [ingest](#ingest) · [storage-mounter](#storage-mounter) · **Infrastructure** :
+[search-sync](#search-sync) · [workflow](#workflow) · [guardian](#guardian) · [ingest](#ingest) · [storage-mounter](#storage-mounter) · **Infrastructure** :
 [postgres](#postgres) · [redis](#redis) · [minio](#minio) · [elasticsearch](#elasticsearch) · **Facultatifs** :
 [logs](#logs--loki-et-grafana-alloy) · [supervision](#supervision--grafana-prometheus-et-compagnie) ·
 [Liaisons entre services](#liaisons-entre-services) · [Parcours d'un média](#parcours-dun-média-de-bout-en-bout)
@@ -324,6 +324,19 @@ travaux média et leurs fichiers sont purgés après `JOBS_RETENTION_DAYS` (30 j
 est placé sur un réseau interne sans sortie (`mam-script-egress` en Swarm, `mam_script-egress` en Compose) où seul ce
 proxy est joignable ; il n'autorise que les hôtes d'API déclarés ou Internet selon la brique, jamais les services de
 Theia, et journalise chaque connexion (`mam/script_proxy.py`).
+
+---
+
+### guardian
+
+**Rôle** : deux tâches légères, sur le worker en Swarm.
+
+- **Guetteur** : interroge `http://api:8000/ready` toutes les 30 s ; après 5 minutes sans réponse, un message aux administrateurs, puis
+  un seul au retour. Ses réglages sont gardés dans son volume (`/data/guardian.json`) : il prévient même manager éteint.
+- **Intégrité des médias** (`mam/fixity.py`) : empreinte SHA-256 de chaque original, relue lentement (table `file_checks`). Lecture seule.
+
+Réglages : Paramètres → Notifications (alertes) et Paramètres → Intégrité des médias. Détails :
+[observability.md](observability.md).
 
 ---
 

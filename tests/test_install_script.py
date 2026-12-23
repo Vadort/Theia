@@ -1399,6 +1399,7 @@ def test_resources_asked_at_launch(repo, tmp_path):
            [("Modifier les ressources", "o"), ("(FFMPEG_CONTAINER_MEMORY)", "beaucoup"), ("(FFMPEG_CONTAINER_MEMORY)", "2g"),
             ("(TRANSCODER_CPUS)", ""), ("(TRANSCODER_MEMORY)", ""), ("(INGEST_CPUS)", "3"), ("(INGEST_MEMORY)", ""),
             ("(INDEXER_CPUS)", ""), ("(INDEXER_MEMORY)", ""), ("(WORKFLOW_CPUS)", ""), ("(WORKFLOW_MEMORY)", "512m"),
+            ("(GUARDIAN_CPUS)", ""), ("(GUARDIAN_MEMORY)", "300m"),
             ("(FFMPEG_CONTAINER_MEMORY_LARGE)", ""), ("(PROMETHEUS_MEMORY)", ""),
             ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
     r = run_tty(repo, keys, "--no-start", "--loki-memory", "1g", "--storage-root", str(tmp_path / "st"))
@@ -1407,7 +1408,7 @@ def test_resources_asked_at_launch(repo, tmp_path):
     env = env_of(repo[0])
     assert (env["FFMPEG_CONTAINER_MEMORY"], env["INGEST_CPUS"], env["LOKI_MEMORY"]) == ("2g", "3", "1g")
     assert env["INDEXER_MEMORY"] == "256m" and "INGEST_MEMORY" not in env        # Entrée : inchangé / défaut du service
-    assert env["WORKFLOW_MEMORY"] == "512m" and env["MAM_PUBLIC_URL"].startswith("http://")
+    assert env["WORKFLOW_MEMORY"] == "512m" and env["GUARDIAN_MEMORY"] == "300m" and env["MAM_PUBLIC_URL"].startswith("http://")
 
 
 def test_whisper_gpu_memory_is_a_question(repo, tmp_path):

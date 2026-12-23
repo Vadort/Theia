@@ -74,6 +74,7 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
 | `api` | `runtime` | API, interface web, `alembic upgrade head` au démarrage ; vérifie le mot de passe des comptes de l'annuaire | **8000** | — |
 | `indexer` | `media` | ffprobe, scans et surveillance des stockages, rattrapage, synchronisation AD/LDAP | aucun | — |
 | `search-sync` | `runtime` | outbox PostgreSQL → Elasticsearch | aucun | — |
+| `guardian` | `runtime` | prévient quand Theia ne répond plus ; relit les originaux pour repérer un fichier abîmé ou disparu | aucun | `guardiandata` (copie des réglages) |
 | `transcoder` | `media` | jobs vignette / proxy / pivot, envois Send to | aucun | `mam-ffmpeg-work` |
 | `ffmpeg-launcher` | `runtime` | seul accès au socket Docker ; crée les conteneurs FFmpeg | aucun | — |
 | `ingest` | `media-mxl` avec MXL (défaut), sinon `media` | réception SRT, enregistrement des flux MXL | UDP 9000-9003 (127.0.0.1 par défaut) | `mam_ingestwork` |
@@ -132,6 +133,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--ingest-cpus N` / `--ingest-memory TAILLE` | défaut du service (1 CPU / 512m ; 4 CPU / 2g avec MXL) | ingest SRT/MXL (`INGEST_CPUS`, `INGEST_MEMORY`) |
 | `--indexer-cpus N` / `--indexer-memory TAILLE` | `0.5` / `256m` | indexer (`INDEXER_CPUS`, `INDEXER_MEMORY`) |
 | `--workflow-cpus N` / `--workflow-memory TAILLE` | `0.25` / `384m` | moteur de workflows (`WORKFLOW_CPUS`, `WORKFLOW_MEMORY`) |
+| `--guardian-cpus N` / `--guardian-memory TAILLE` | `0.5` / `256m` | guetteur et intégrité des médias (`GUARDIAN_CPUS`, `GUARDIAN_MEMORY`) |
 | `--whisper-memory TAILLE` | `3g` | grand conteneur (`FFMPEG_CONTAINER_MEMORY_LARGE`, 2 CPU) |
 | `--prometheus-memory TAILLE` / `--loki-memory TAILLE` | `512m` | supervision (`PROMETHEUS_MEMORY`, `LOKI_MEMORY`) |
 | `--swarm` | proposé si un cluster Swarm est détecté | installe Theia en **mode Docker Swarm avec réplicas** (nœud manager) : étiquettes de placement (nœud unique : automatiques), `deploy/swarm/mam.env`, réglages du cluster dans `deploy/swarm/local.override.env` (non versionné), images, secrets Swarm (repris du `.env` d'une installation Compose existante), déploiement, montage SMB/NFS, vérification. Sans `--swarm` : question en interactif ; avec `--yes`, reste en Compose (jamais de bascule silencieuse). Refusé si la pile Compose tourne encore (migration : docs/deployment.md, chapitre 6). Ingest MXL non pris en charge en Swarm |

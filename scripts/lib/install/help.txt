@@ -44,6 +44,7 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
   --ingest-cpus N / --ingest-memory TAILLE            ingest SRT/MXL (INGEST_CPUS, INGEST_MEMORY)
   --indexer-cpus N / --indexer-memory TAILLE          indexer (INDEXER_CPUS, INDEXER_MEMORY)
   --workflow-cpus N / --workflow-memory TAILLE        moteur de workflows (WORKFLOW_CPUS, WORKFLOW_MEMORY)
+  --guardian-cpus N / --guardian-memory TAILLE        guetteur, intégrité des médias (GUARDIAN_CPUS, GUARDIAN_MEMORY)
   --whisper-memory TAILLE                             grand conteneur (FFMPEG_CONTAINER_MEMORY_LARGE)
   --prometheus-memory TAILLE / --loki-memory TAILLE   supervision (PROMETHEUS_MEMORY, LOKI_MEMORY)
                            CPU : 0.5 à 16 par pas de 0,5 ; mémoire : 128m à 64g. Compose : écrits dans .env ;

@@ -27,6 +27,8 @@ RESOURCES=(
   "INDEXER_MEMORY|--indexer-memory|mem|mémoire de l'indexer"
   "WORKFLOW_CPUS|--workflow-cpus|cpu|CPU du moteur de workflows"
   "WORKFLOW_MEMORY|--workflow-memory|mem|mémoire du moteur de workflows (384m par défaut)"
+  "GUARDIAN_CPUS|--guardian-cpus|cpu|CPU du guetteur et du contrôle d'intégrité des médias"
+  "GUARDIAN_MEMORY|--guardian-memory|mem|mémoire du guetteur et du contrôle d'intégrité (256m par défaut)"
   "FFMPEG_CONTAINER_MEMORY_LARGE|--whisper-memory|mem|mémoire d'un grand conteneur (3g par défaut)"
   "FFMPEG_CONTAINER_MEMORY_GPU|(question)|mem|mémoire de la transcription Whisper sur GPU (1536m par défaut)"
   "PROMETHEUS_MEMORY|--prometheus-memory|mem|mémoire de Prometheus (métriques)"

@@ -59,7 +59,8 @@ from mam.transcoder.ffmpeg import Watchdog
 from mam.transcoder.gpu import CACHE_DIR, WARM_ARGS
 
 log = logging.getLogger("mam.launcher")
-LABEL = "mam.ffmpeg-job"
+# Deux piles Theia sur un même Docker : une étiquette chacune, sinon chaque lanceur supprime les jobs de l'autre (reap).
+LABEL = os.environ.get("FFMPEG_JOB_LABEL") or "mam.ffmpeg-job"
 WORK_ROOT = "/work"
 INPUT_ROOT = "/input"   # enregistrement d'ingest lu par un proxy en direct (lecture seule)
 OUTPUT_ROOT = "/output"  # dossier temporaire d'un envoi PAD sur un stockage de playout (écriture)

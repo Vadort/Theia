@@ -416,6 +416,7 @@ puis docker compose down (sans -v : volumes conservés), puis relancer scripts/i
   if [ -n "$wlist" ] && [ "$(inst_get POSTGRES_REPLICA)" != off ]; then
     printf 'Base de données : réplique sur %s, qui prend le relais si PostgreSQL tombe en panne ; manager éteint : scripts/swarm.sh db-promote. État : scripts/swarm.sh db-status.\n' "${wlist%% *}"; fi
   MANUAL+=("Sauvegardes de la base : copie locale chaque nuit par défaut (/srv/DB_PGSQL/BACKUP) ; ajouter une destination ailleurs dans Paramètres → « Sauvegardes de la base ».")
+  MANUAL+=("Alertes (panne de Theia, sauvegarde en échec, fichier abîmé…) : désactivées par défaut ; choisir courriel ou Matrix, puis les activer dans Paramètres → Notifications.")
   printf 'Réplicas : docker service scale mam_api=N (ou relancer avec --replicas N). Retour à Compose : scripts/swarm.sh rm, puis scripts/install.sh --compose.\n'
   if [ "${#MANUAL[@]}" -gt 0 ]; then printf '\nÀ faire :\n'; for m in "${MANUAL[@]}"; do printf '  - %s\n' "$m"; done; fi
   [ "${#WARNINGS[@]}" = 0 ] || printf '%d avertissement(s) ci-dessus.\n' "${#WARNINGS[@]}"
