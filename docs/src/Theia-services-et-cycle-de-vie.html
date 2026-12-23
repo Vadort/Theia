@@ -842,48 +842,48 @@ function machine(id,W,H,nodes,edges){
   svg.innerHTML=`<defs><marker id="${id}-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><g font-size="12" fill="currentColor">${out}</g>`;
 }
 machine('sm-asset',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["i","indexed",565,60,"ok"],["f","failed",565,220,"bad"]],[
- ["s","p","création",null,null,100,128],
- ["p","r","indexer réserve",275,112,275,100],
- ["r","p","erreur, essai < 3",275,168,275,190],
+ ["s","p","création",null,null,20,172,"start"],
+ ["p","r","indexer réserve",275,112,305,100],
+ ["r","p","erreur, essai < 3",275,168,305,190],
  ["r","i","ffprobe réussi",470,70,478,58,"end"],
  ["r","f","3ᵉ échec |format illisible",470,215,478,224,"end"],
- ["i","p","nouvelle version · fichier NAS modifié",370,-30,370,16],
- ["f","p","POST /assets/{id}/retry",370,300,370,268]]);
+ ["i","p","nouvelle version · fichier NAS modifié",370,-30,370,11],
+ ["f","p","POST /assets/{id}/retry",370,300,370,277]]);
 machine('sm-deriv',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["y","ready",565,60,"ok"],["f","failed",565,220,"bad"]],[
- ["s","p","mise en file",null,null,100,128],
- ["p","r","transcoder : place obtenue",275,112,275,100],
- ["r","p","erreur, essai < 3",275,168,275,190],
+ ["s","p","mise en file",null,null,20,172,"start"],
+ ["p","r","transcoder : place obtenue",275,112,335,100],
+ ["r","p","erreur, essai < 3",275,168,305,190],
  ["r","y","fichier dans MinIO",470,70,478,58,"end"],
  ["r","f","3ᵉ échec |FFmpeg en erreur",470,215,478,224,"end"],
- ["y","p","POST …/derivatives/{kind}/regenerate",370,-30,370,16],
- ["f","p","POST /jobs/{id}/retry · relance du média",370,300,370,268]]);
+ ["y","p","POST …/derivatives/{kind}/regenerate",370,-30,370,11],
+ ["f","p","POST /jobs/{id}/retry · relance du média",370,300,370,277]]);
 machine('sm-send',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["d","done",565,60,"ok"],["f","failed",565,220,"bad"]],[
- ["s","p","POST …/sends",null,null,100,128],
+ ["s","p","POST …/sends",null,null,20,172,"start"],
  ["p","r","fil d'envoi réclame",275,112,275,100],
- ["r","p","essai < 3 · service arrêté",275,168,275,190],
+ ["r","p","essai < 3 · service arrêté",275,168,335,190],
  ["r","d","conforme, renommé",470,70,478,58,"end"],
  ["r","f","3ᵉ échec |non conforme",470,215,478,224,"end"],
- ["f","p","POST /sends/{id}/retry · force-pivot",370,300,370,268]]);
+ ["f","p","POST /sends/{id}/retry · force-pivot",370,300,370,277]]);
 machine('sm-rec',640,260,[["s","",30,140,"s"],["v","receiving",170,140],["z","finalizing",380,140],["c","completed",565,60,"ok"],["f","failed",565,220,"bad"]],[
- ["s","v","flux reçu",null,null,100,128],
+ ["s","v","flux reçu",null,null,20,172,"start"],
  ["v","z","fin du flux · STOP |limite · redémarrage",275,140,275,165],
- ["z","z","échec : essai < 5 (30 s × n)",0,0,380,62],
- ["z","c","asset créé, file index",470,70,478,58,"end"],
- ["z","f","5ᵉ échec",470,215,478,224,"end"],
- ["f","z","POST /ingest/recordings/{id}/retry",440,290,330,250,"end"]]);
+ ["z","z","échec, essai < 5 : attente 30 s × n",0,0,335,74],
+ ["z","c","asset créé, file index",470,70,500,112,"start"],
+ ["z","f","5ᵉ échec",470,215,492,184,"start"],
+ ["f","z","POST /ingest/recordings/{id}/retry",440,290,396,240,"end"]]);
 machine('sm-live',720,220,[["s","",25,80,"s"],["p","pending",125,80],["l","live",300,80],["c","complete",470,80,"ok"],["x","replaced",630,80,"ok"],["k","skipped",125,180,"m"],["f","failed",300,180,"bad"]],[
  ["s","p","",null,null,0,0],
- ["p","l","place obtenue",null,null,212,68],
- ["l","c","fin de réception",null,null,385,68],
- ["c","x","proxy définitif prêt",null,null,550,50],
+ ["p","l","place obtenue",null,null,212,54],
+ ["l","c","fin de réception",null,null,385,54],
+ ["c","x","proxy définitif prêt",null,null,550,54],
  ["p","k","réception finie avant",null,null,135,134,"start"],
  ["l","f","erreur FFmpeg",null,null,310,134,"start"]]);
 machine('sm-run',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","running",380,140],["d","succeeded",565,60,"ok"],["f","failed",565,220,"bad"]],[
  ["s","p","indexer · api · brique",null,null,20,172,"start"],
  ["p","r","1re étape prise",275,112,275,100],
  ["r","d","dernière brique finie",470,70,478,58,"end"],
- ["r","f","brique en échec",470,215,478,224,"end"],
- ["f","r","POST /workflow-runs/{id}/retry",370,300,370,268]]);
+ ["r","f","brique en échec",470,215,492,184,"start"],
+ ["f","r","POST /workflow-runs/{id}/retry",370,300,370,277]]);
 machine('sm-mjob',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["d","done",565,60,"ok"],["f","failed",565,220,"bad"]],[
  ["s","p","brique média",null,null,20,172,"start"],
  ["p","r","fil du transcoder",275,112,275,100],
@@ -900,12 +900,12 @@ machine('sm-src',640,250,[["s","",30,110,"s"],["o","stopped",140,110],["l","list
  ["e","l","nouvel essai · redémarrer",370,160,380,180,"start"]]);
 machine('sm-sto',640,240,[["s","",30,120,"s"],["u","unmounted",150,120],["m","mounted",360,120,"ok"],["e","error",560,120,"bad"],["k","inconnu",360,210,"m"]],[
  ["s","u","",null,null,0,0],
- ["u","m","montage réussi",255,90,255,82],
+ ["u","m","montage réussi",255,90,285,84],
  ["m","u","déconnecter · désactivé",255,150,255,165],
- ["m","e","partage muet · droits",460,90,460,82],
+ ["m","e","partage muet · droits",460,90,422,84],
  ["e","m","remonté (essai / 10 s)",460,150,460,165],
- ["u","e","échec du montage",355,-10,355,30],
- ["m","k","aucune nouvelle depuis 180 s",null,null,370,170,"start",1]]);
+ ["u","e","échec du montage",355,-50,355,14],
+ ["m","k","aucune nouvelle depuis 180 s",null,null,370,186,"start",1]]);
 document.getElementById('routes').innerHTML=R.map(([d,r])=>`<tr><td><b>${esc(d)}</b></td><td>${r.split(' · ').map(x=>`<code>${esc(x)}</code>`).join(' · ')}</td></tr>`).join('');
 }
 </script>
