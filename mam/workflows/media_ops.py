@@ -66,6 +66,10 @@ SCALE_OUTPUTS = {
                                               "audio_codec": "aac", "audio_bitrate": 320}),
     "h265_10": ("H.265 10 bits (MP4, AAC), lent", {"container": "mp4", "video_codec": "h265", "crf": 18, "preset": "medium",
                                                   "pix_fmt": "yuv420p10le", "audio_codec": "aac", "audio_bitrate": 320}),
+    "av1": ("AV1 haute qualité (MP4, AAC), lent", {"container": "mp4", "video_codec": "av1", "crf": 23,
+                                                 "audio_codec": "aac", "audio_bitrate": 320}),
+    "av1_10": ("AV1 10 bits haute qualité (MP4, AAC), lent", {"container": "mp4", "video_codec": "av1", "crf": 23,
+                                                            "pix_fmt": "yuv420p10le", "audio_codec": "aac", "audio_bitrate": 320}),
     **{k: PROFILES[k] for k in ("prores_hq", "prores_422", "dnxhr_hq_mxf", "ffv1_archive")},
 }
 AUDIOMAP_LAYOUTS = {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}
@@ -443,6 +447,9 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
                 "-vf", vf, *vcodec, *(_audio_args(enc) if has_audio else ["-an"]), *th, *_mux(container, enc["video_codec"]), dst]
     if o["op"] in ("upscale", "downscale"):
         size = scale_size(o, info)
+        if size and size[0] * size[1] > 2560 * 1440 and "libsvtav1" in vcodec:     # comme media._video_args
+            vcodec = [*vcodec]
+            vcodec[vcodec.index("-preset") + 1] = "10"
         chain = ["bwdif=mode=send_frame:deint=interlaced"]           # images entrelacées seulement
         if size:
             chain += [f"scale={size[0]}:{size[1]}:flags={o['filter']}+accurate_rnd+full_chroma_int", "setsar=1"]

@@ -85,8 +85,9 @@ class FakeRunner(media.MediaRunner):
     def __init__(self, gpu_ok, fail_gpu=False):
         self.nvenc, self.opencl, self.calls, self.fail_gpu = Detector(gpu_ok), Detector(gpu_ok), [], fail_gpu
 
-    def _ff(self, job_id, args, duration=None, lo=5, hi=95, gpu=False):
+    def _ff(self, job_id, args, duration=None, lo=5, hi=95, gpu=False, large=False):
         self.calls.append((args, gpu))
+        self.large = large
         if gpu and self.fail_gpu:
             raise media.JobFailed("ne doit pas arriver") if self.fail_gpu == "job" else RuntimeError("CUDA_ERROR_OUT_OF_MEMORY")
 
@@ -193,3 +194,39 @@ def test_scale_options_are_checked():
 def test_mxf_audio_is_always_48_khz():
     a = media.transcode_args("/w/s", "/w/d", media.clean_transcode(media.PROFILES["dnxhr_hq_mxf"][1]))
     assert a[a.index("-ar") + 1] == "48000"
+
+
+def test_av1_profiles_use_svt_with_bounded_threads_and_never_nvenc():
+    from mam.workflows import media_ops as ops
+    for k, pix in (("av1_mp4", "yuv420p"), ("av1_mp4_10", "yuv420p10le"), ("av1_webm", "yuv420p")):
+        o = media.clean_transcode(media.PROFILES[k][1])
+        a = media.transcode_args("/w/s", "/w/d", o, media.uses_nvenc(o, True), 2, "full", _info())
+        assert a[a.index("-c:v") + 1] == "libsvtav1" and a[a.index("-svtav1-params") + 1] == "lp=2"
+        assert a[a.index("-vf") + 1] == f"format={pix}" and k in ops.OUTPUT_PROFILES
+    assert ops.clean_op("downscale", {"output": "av1_10"})["enc"]["pix_fmt"] == "yuv420p10le"
+
+
+def test_heavy_cpu_encodes_get_the_large_container():
+    from mam.workflows import media_ops as ops
+    hd, uhd = _info(1920, 1080), _info(3840, 2160)
+
+    def args(output, size, info, nvenc=False, op="upscale"):
+        return ops.op_args(ops.clean_op(op, {"output": output, "size": size}), "/w/s", "/w/d", "/w", info, {}, 2, nvenc=nvenc)
+    for out in ("h264", "h265", "h265_10", "av1", "av1_10"):
+        assert media.heavy_encode(args(out, "2160", hd), hd) and not media.heavy_encode(args(out, "1080", _info()), _info())
+    assert media.heavy_encode(args("h265_10", "1440", hd), hd)
+    assert not media.heavy_encode(args("h264", "2160", hd, nvenc=True), hd)          # carte : conteneur GPU habituel
+    assert not media.heavy_encode(args("prores_hq", "2160", hd), hd)
+    keep = media.clean_transcode({"container": "mp4", "video_codec": "h265"})
+    a = media.transcode_args("/w/s", "/w/d", keep)                                    # taille gardée : celle de la source
+    assert media.heavy_encode(a, uhd) and not media.heavy_encode(a, hd) and not media.heavy_encode(a, None)
+    assert "10" == (v := args("av1", "2160", hd))[v.index("-preset") + 1] and "8" == (v := args("av1", "1080", _info()))[v.index("-preset") + 1]
+    # Décodage GPU + encodage lourd CPU : directement le grand conteneur ; NVENC : la carte d'abord, puis le grand conteneur.
+    cpu = args("h265_10", "2160", hd)
+    r = FakeRunner(True)
+    assert r._ff_attempts("j", [("gpu", cpu, True), ("cpu", cpu, False)], info=hd) == "cpu" and r.large and len(r.calls) == 1
+    r = FakeRunner(True, fail_gpu=True)
+    assert r._ff_attempts("j", [("gpu", args("h264", "2160", hd, nvenc=True), True), ("cpu", args("h264", "2160", hd), False)],
+                          info=hd) == "cpu" and r.large and [c[1] for c in r.calls] == [True, False]
+    r = FakeRunner(True)
+    assert r._ff_attempts("j", [("cpu", args("h264", "1080", _info()), False)], info=_info()) == "cpu" and r.large is False

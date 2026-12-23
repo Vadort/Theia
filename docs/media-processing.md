@@ -61,6 +61,8 @@ transcription occupe 2 des 4 places CPU. Les jobs en trop attendent leur tour, i
 - **Long média seul** : un job peut prendre jusqu'à `FFMPEG_CONTAINER_CPUS_BURST` cœurs (2) tant que le serveur en a de
   libres. Quand tout est pris, le noyau partage : les services du nœud et les proxys en direct passent avant les autres
   jobs. Ce réglage ne change pas le nombre de places ; les scripts gardent `FFMPEG_CONTAINER_CPUS`.
+- **4K sur processeur** (H.264, H.265, AV1, VP9 au-delà de la Full HD) : grand conteneur de `FFMPEG_CONTAINER_MEMORY_LARGE`
+  (3 Go), qui compte pour plusieurs places CPU ; 1 Go ne suffit pas. L'encodage NVENC n'est pas concerné.
 - **Ajouter des places GPU** n'aide que si la carte n'est pas déjà pleine ; ces jobs prennent aussi un peu de processeur.
 - L'analyse EBU R 103 et la conversion HDR → SDR utilisent la carte (OpenCL) mais comptent dans les places CPU : une
   bonne part du travail reste sur le processeur.

@@ -575,3 +575,17 @@ def test_gpu_trial_container_is_not_an_orphan_while_it_is_removed(setup):
         return real(cid)
     backend.remove = remove
     assert launcher.nvenc_status()["available"] is True and reaped == [0] and launcher.active == {}
+
+
+def test_large_container_for_heavy_cpu_encodes_only(setup, monkeypatch):
+    from mam.launcher.main import JobIn
+    client, backend, launcher = setup
+    j = job()
+    launcher.start(JobIn(**j, size="large"))
+    assert backend.specs[-1]["host_config"]["mem_limit"] == launcher.s.memory_large
+    assert launcher.weight(JobIn(**job(), size="large")) == launcher.limit == 2       # petit serveur : toutes les places, pas jamais
+    assert client.post("/jobs", json=job(), headers=AUTH).status_code == 429          # rien à côté
+    for bad in ({"gpu": True}, {"tool": "raw2bmx"}):
+        with pytest.raises(Exception) as e:
+            launcher.validate(JobIn(**job(), size="large", **bad))
+        assert e.value.status_code == 422

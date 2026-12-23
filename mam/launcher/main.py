@@ -282,7 +282,7 @@ class JobIn(BaseModel):
     tool: str = Field("ffmpeg", description="ffmpeg | raw2bmx | mxf2raw | python3 (script de workflow)")
     # Envoi PAD : dossier temporaire de l'envoi sur le stockage de playout, monté en écriture sur /output.
     output_dir: "OutputDir | None" = None
-    size: Literal["normal", "large"] = Field("normal", description="large : transcription (plus de mémoire et de CPU)")
+    size: Literal["normal", "large"] = Field("normal", description="large : transcription, encodage CPU au-delà de la HD (plus de mémoire et de CPU)")
     network: Literal["none", "egress"] = Field("none", description="egress : script avec accès réseau par le proxy")
     proxy_auth: str | None = Field(None, pattern=r"^[0-9a-f-]{36}\.(hosts|free):[0-9a-f]{64}$",
                                    description="identifiant du proxy des scripts (job.mode:signature)")
@@ -365,8 +365,10 @@ class Launcher:
                 if not job.proxy_auth or not job.proxy_auth.startswith(f"{job.job_id}."):
                     raise HTTPException(422, "script : identifiant du proxy manquant ou d'un autre job")
             return list(job.args)
-        if job.network != "none" or job.size != "normal":
-            raise HTTPException(422, "réseau et grand conteneur : scripts et transcriptions seulement")
+        if job.network != "none":
+            raise HTTPException(422, "réseau : scripts seulement")
+        if job.size != "normal" and (job.tool != "ffmpeg" or job.gpu):
+            raise HTTPException(422, "grand conteneur : encodage FFmpeg sur processeur, script ou transcription")
         prefixes = [f"{self.s.work_root}/{job.job_id}/"]
         if job.input_dir is not None:
             prefixes.append(f"{self.s.input_root}/")
@@ -428,7 +430,9 @@ class Launcher:
             return 1
         if job.gpu:                                  # transcription sur GPU : CPU d'un conteneur normal
             return max(1, math.ceil(self.s.memory_gpu / self.s.memory))
-        return max(1, math.ceil(self.s.memory_large / self.s.memory), math.ceil(self.s.cpus_large / self.s.cpus))
+        places = max(1, math.ceil(self.s.memory_large / self.s.memory), math.ceil(self.s.cpus_large / self.s.cpus))
+        # Encodage 4K sur un petit serveur : seul, en prenant toutes les places, plutôt que jamais.
+        return min(places, max(1, self.limit)) if job.tool == "ffmpeg" else places
 
     def _spec(self, job: JobIn, command: list[str]) -> dict:
         mounts = [{"Type": "volume", "Source": self.s.work_volume, "Target": f"{self.s.work_root}/{job.job_id}",

@@ -13,6 +13,7 @@ import io
 import logging
 import math
 import os
+import re
 import subprocess
 import threading
 import time
@@ -134,6 +135,9 @@ PROFILES = {
     "h264_web": ("H.264 web (MP4, AAC, −16 LUFS)", {"container": "mp4", "video_codec": "h264", "crf": 21, "preset": "medium", "resolution": "1080", "scale_mode": "fit", "audio_codec": "aac", "audio_bitrate": 160, "channels": "2", "loudness": "web"}),
     "h264_mezz": ("H.264 haute qualité 4:2:2 10 bits (MOV, PCM)", {"container": "mov", "video_codec": "h264", "rate_control": "bitrate", "video_bitrate": 50000, "pix_fmt": "yuv422p10le", "audio_codec": "pcm_s24le", "gpu": "off"}),
     "h265_mp4": ("H.265 / HEVC (MP4, AAC)", {"container": "mp4", "video_codec": "h265", "crf": 23, "audio_codec": "aac", "audio_bitrate": 192}),
+    "av1_mp4": ("AV1 (MP4, AAC)", {"container": "mp4", "video_codec": "av1", "crf": 28, "audio_codec": "aac", "audio_bitrate": 192}),
+    "av1_mp4_10": ("AV1 10 bits (MP4, AAC)", {"container": "mp4", "video_codec": "av1", "crf": 28, "pix_fmt": "yuv420p10le", "audio_codec": "aac", "audio_bitrate": 192}),
+    "av1_webm": ("AV1 (WebM, Opus)", {"container": "webm", "video_codec": "av1", "crf": 28, "audio_codec": "opus", "audio_bitrate": 128}),
     "vp9_webm": ("VP9 (WebM, Opus)", {"container": "webm", "video_codec": "vp9", "crf": 31, "audio_codec": "opus", "audio_bitrate": 128}),
     "ffv1_archive": ("FFV1 archivage sans perte (MKV, FLAC)", {"container": "mkv", "video_codec": "ffv1", "audio_codec": "flac"}),
     "wav_broadcast": ("WAV PCM 24 bits 48 kHz, EBU R 128", {"container": "wav", "audio_codec": "pcm_s24le", "sample_rate": "48000", "loudness": "ebu_r128"}),
@@ -319,6 +323,26 @@ def _pix(opts: dict) -> str | None:
     return None                                   # ffv1 : format de la source
 
 
+HEAVY_ENCODERS = {"libx264", "libx265", "libsvtav1", "libvpx-vp9"}
+_SCALE_RE = re.compile(r"\bscale=(-2|\d+):(\d+)")
+
+
+def heavy_encode(args: list[str], info: dict | None) -> bool:
+    """Encodage sur processeur au-delà de la Full HD : ces encodeurs gardent des dizaines d'images en mémoire et dépassent
+    1 Go (mesuré : conteneur tué, code 137, en 2160p H.264 et dès 1440p H.265) → grand conteneur du lanceur."""
+    if "-c:v" not in args or args[args.index("-c:v") + 1] not in HEAVY_ENCODERS:
+        return False
+    graph = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-vf", "-filter_complex")), "")
+    if sizes := _SCALE_RE.findall(graph):
+        w, h = sizes[-1]
+        pixels = int(h) * (int(w) if w != "-2" else int(h) * 16 // 9)
+    else:
+        from mam.transcoder.gpu import video_stream
+        v = video_stream(info) or {}
+        pixels = int(v.get("width") or 0) * int(v.get("height") or 0)
+    return pixels > 1920 * 1200
+
+
 def uses_nvenc(opts: dict, available: bool) -> bool:
     return (available and opts["gpu"] == "auto" and opts["video_codec"] in NVENC_ENCODERS
             and _pix(opts) == "yuv420p")
@@ -404,7 +428,10 @@ def _video_args(opts: dict, nvenc: bool, threads: int, cuda: bool = False,
         args += ["-c:v", "libvpx-vp9", "-row-mt", "1", "-deadline", "good", "-cpu-used", "2"]
         args += ["-crf", str(crf), "-b:v", "0"] if rc == "crf" else bitrate
     elif vc == "av1":
-        args += ["-c:v", "libsvtav1", "-preset", "8"]
+        # SVT-AV1 ignore « -threads » : sans « lp », il se règle sur tous les cœurs du serveur (mémoire comprise) et non
+        # sur ceux du conteneur. Au-delà de 1440p, préréglage 10 : 3 fois plus rapide et moins de mémoire.
+        size = opts["height"] if opts["resolution"] == "custom" else RES_SIZES.get(opts["resolution"], (0, 0))[1]
+        args += ["-c:v", "libsvtav1", "-preset", "10" if size > 1440 else "8", "-svtav1-params", f"lp={min(6, max(1, threads))}"]
         args += ["-crf", str(crf)] if rc == "crf" else ["-b:v", f"{br}k"]
     elif vc == "ffv1":
         args += ["-c:v", "ffv1", "-level", "3", "-g", "1", "-slicecrc", "1", "-slices", "16"]
@@ -1039,7 +1066,7 @@ class MediaRunner:
             return db.scalar(select(WorkflowRun.priority).join(WorkflowMediaJob, WorkflowMediaJob.run_id == WorkflowRun.id)
                              .where(WorkflowMediaJob.id == job_id)) or 0
 
-    def _ff(self, job_id, args, duration=None, lo=5, hi=95, gpu=False) -> None:
+    def _ff(self, job_id, args, duration=None, lo=5, hi=95, gpu=False, large=False) -> None:
         clip = getattr(_CURRENT, "clip", None)
         if clip:
             args = clip_inputs(args, clip)
@@ -1048,6 +1075,8 @@ class MediaRunner:
             kw["idle_timeout"] = self.idle_timeout
         if gpu:
             kw["gpu"] = gpu                          # True (NVENC, NVDEC, CUDA) ou « opencl »
+        if large:
+            kw["size"] = "large"
         self._launch(job_id, lambda: self.ffmpeg(args, self.timeout, **kw))
 
     # GPU (décodage NVDEC, filtres CUDA / OpenCL, NVENC : mam.transcoder.gpu) ; le CPU reste le mode de repli -------
@@ -1062,14 +1091,19 @@ class MediaRunner:
             return None
         return gpu.nvdec_mode(info)
 
-    def _ff_attempts(self, job_id, attempts: list, duration=None, lo=5, hi=95, dst: str | None = None) -> str:
+    def _ff_attempts(self, job_id, attempts: list, duration=None, lo=5, hi=95, dst: str | None = None,
+                     info: dict | None = None) -> str:
         """Exécute le premier essai qui réussit parmi [(nom, arguments, gpu)] : GPU d'abord, CPU en dernier. Un échec
         sur GPU (pilote, mémoire vidéo, flux refusé par NVDEC, lanceur qui refuse le GPU) est consigné, le fichier
         partiel supprimé, et le traitement refait entièrement avec l'essai suivant. Renvoie le nom de l'essai réussi."""
         from mam.transcoder.ffmpeg import FFmpegTimeout
+        # Encodage lourd sur processeur : grand conteneur, donné sans GPU ; le décodage par la carte n'y gagnerait rien.
+        heavy = heavy_encode(attempts[-1][1], info)
+        if heavy:
+            attempts = [a for a in attempts if not (a[2] and heavy_encode(a[1], info))]
         for i, (name, args, gpu) in enumerate(attempts):
             try:
-                self._ff(job_id, args, duration, lo, hi, gpu=gpu)
+                self._ff(job_id, args, duration, lo, hi, gpu=gpu, **({"large": True} if heavy and not gpu else {}))
                 return name
             except (JobFailed, FFmpegTimeout):
                 raise
@@ -1247,7 +1281,7 @@ class MediaRunner:
                 attempts.append(("nvenc", transcode_args(src, dst, opts, True, self.threads), True))
             attempts.append(("cpu", transcode_args(src, dst, opts, False, self.threads), False))
             self._step(job_id, f"transcodage {CONTAINERS[opts['container']][0]}" + (" (GPU)" if mode or nvenc else ""), 5)
-            used = self._ff_attempts(job_id, attempts, duration, 5, 90, dst)
+            used = self._ff_attempts(job_id, attempts, duration, 5, 90, dst, source)
             nvenc = nvenc and used != "cpu"
             if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
                 raise JobFailed("FFmpeg n'a produit aucun fichier")
@@ -1364,7 +1398,7 @@ class MediaRunner:
                      "upscale": "agrandissement", "downscale": "réduction"}[o["op"]]
             self._step(job_id, label + (" (GPU)" if attempts else ""), 7)
             attempts.append(("cpu", args, False))
-            self._ff_attempts(job_id, attempts, ops.op_duration(o, info), 7, 92, dst)
+            self._ff_attempts(job_id, attempts, ops.op_duration(o, info), 7, 92, dst, info)
             if o["op"] == "pse":
                 try:
                     with open(os.path.join(work, "pse.txt"), encoding="utf-8", errors="replace") as f:
@@ -1600,7 +1634,7 @@ class MediaRunner:
                 duration = None
             self._step(job_id, dops.SUB_MODES[o["mode"]].split(" (")[0].lower(), 9)
             attempts = (attempts if o["mode"] == "burn" and (mode or nvenc) else []) + [("cpu", args, False)]
-            self._ff_attempts(job_id, attempts, duration, 9, 93, dst)
+            self._ff_attempts(job_id, attempts, duration, 9, 93, dst, info)
             if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
                 raise JobFailed("FFmpeg n'a produit aucun fichier")
             size = os.path.getsize(dst)

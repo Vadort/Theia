@@ -201,15 +201,17 @@ class LauncherRunner:
 
     def __call__(self, args: list[str], timeout: int, on_progress: Callable[[float], None] | None = None,
                  duration: float | None = None, input_dir: str | None = None, idle_timeout: int | None = None,
-                 gpu: bool | str = False) -> None:
+                 gpu: bool | str = False, size: str = "normal") -> None:
         """`gpu` : True (GPU NVIDIA vérifié par l'essai NVENC : encodage, décodage NVDEC, filtres CUDA) ou « opencl »
-        (filtres OpenCL : vérifié par l'essai OpenCL)."""
+        (filtres OpenCL : vérifié par l'essai OpenCL). `size` « large » : grand conteneur (encodage CPU au-delà de la HD)."""
         job_id = getattr(self._local, "job_id", None)
         if not job_id:
             raise RuntimeError("LauncherRunner : appeler dans un bloc workspace()")
         payload = {"job_id": job_id, "args": args, "timeout_s": int(timeout), **_turn_fields()}
         if idle_timeout:
             payload["idle_timeout_s"] = int(idle_timeout)
+        if size != "normal":
+            payload["size"] = size
         if gpu:
             payload["gpu"] = True                  # conteneur muni du GPU NVIDIA (NVENC)
             if isinstance(gpu, str):

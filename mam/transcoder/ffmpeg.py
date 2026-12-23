@@ -244,11 +244,13 @@ class Watchdog:
 
 
 def run_ffmpeg(args: list[str], timeout: int, on_progress: Callable[[float], None] | None = None,
-               duration: float | None = None, idle_timeout: int | None = None, gpu: bool | str = False) -> None:
+               duration: float | None = None, idle_timeout: int | None = None, gpu: bool | str = False,
+               size: str = "normal") -> None:
     """Exécute FFmpeg. Job court (vignette) : durée maximale `timeout`. Job long (`idle_timeout` donné : proxy,
     pivot) : arrêté seulement s'il ne progresse plus pendant `idle_timeout`, ou au plafond de sécurité `timeout`.
     Avec `on_progress` et `duration`, l'avancement (0 à 1) est lu sur `-progress pipe:1`. `gpu` : sans effet ici
-    (le processus voit directement le GPU s'il en a un) ; utilisé par le lanceur de conteneurs dédiés."""
+    (le processus voit directement le GPU s'il en a un) ; utilisé par le lanceur de conteneurs dédiés, comme
+    `size`."""
     if (on_progress is None or not duration) and not idle_timeout:
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-y", *args]
         try:

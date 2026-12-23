@@ -14,6 +14,8 @@ Première version publique, en préparation (0.1.0).
 - Traitements plus rapides : filtres GPU compilés une seule fois, source copiée une seule fois (briques, vignette, proxy),
   fichier produit par une brique repris sur place par la suivante, proxys en `ultrafast` ;
   longs médias : changement de cadence fait par la carte quand la taille ne change pas, détection de flashs deux fois plus rapide, jusqu'à 2 cœurs par job quand le serveur en a de libres
+- Encodage 4K sur processeur dans un grand conteneur : il était arrêté faute de mémoire (code 137)
+- Profils AV1 (MP4 8 et 10 bits, WebM), proposés aussi par les briques qui réencodent l'image
 - Briques « Agrandir (upscale) » et « Réduire (downscale) » ; un fichier livré n'est jamais redimensionné par la carte, moins
   fidèle que le processeur
 - Priorité modifiable par job ; places FFmpeg données par priorité, puis par ordre d'arrivée

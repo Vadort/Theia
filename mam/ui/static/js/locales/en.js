@@ -76,6 +76,9 @@ export const EN = {
 "AES-256 (32 octets)": "AES-256 (32 bytes)",
 "API, indexation": "API, indexing",
 "ATSC A/85 (États-Unis) : −24 LKFS, crête −2 dBTP": "ATSC A/85 (United States): −24 LKFS, peak −2 dBTP",
+"AV1 10 bits (MP4, AAC)": "10-bit AV1 (MP4, AAC)",
+"AV1 10 bits haute qualité (MP4, AAC), lent": "High-quality 10-bit AV1 (MP4, AAC), slow",
+"AV1 haute qualité (MP4, AAC), lent": "High-quality AV1 (MP4, AAC), slow",
 "Abandonner": "Discard",
 "Abandonner les modifications ?": "Discard changes?",
 "Abandonné": "Aborted",
@@ -3402,6 +3405,7 @@ export const EN = {
 "gain appliqué (dB)": "applied gain (dB)",
 "gain pour −23 LUFS (dB)": "gain to −23 LUFS (dB)",
 "gestion du dossier": "folder management",
+"grand conteneur : encodage FFmpeg sur processeur, script ou transcription": "large container: CPU FFmpeg encode, script or transcription",
 "graphe absent ou vide": "graph missing or empty",
 "graphe invalide": "invalid graph",
 "greffon GStreamer mxlsrc introuvable (SDK MXL non installé dans le service d'ingest)": "GStreamer mxlsrc plugin not found (MXL SDK not installed in the ingest service)",
@@ -3840,7 +3844,7 @@ export const EN = {
 "référence du message": "message reference",
 "réglages invalides :": "invalid settings:",
 "répétition": "repeat",
-"réseau et grand conteneur : scripts et transcriptions seulement": "network and large container: scripts and transcriptions only",
+"réseau : scripts seulement": "network: scripts only",
 "réservé aux administrateurs et aux responsables de dossier": "reserved to administrators and folder managers",
 "résolution (1920x1080)": "resolution (1920x1080)",
 "résultat (oui / non)": "result (yes / no)",
@@ -4196,7 +4200,6 @@ export const EN = {
 };
 
 export const EN_PATTERNS = {
-"· taille gardée ({0})": "· size kept ({0})",
 " — {0}, {1}": " — {0}, {1}",
 "! écart {0} % ({1} nominal)": "! deviation {0} % ({1} nominal)",
 "(lecteur et « {0} »)": "(player and “{0}”)",
@@ -5353,6 +5356,7 @@ export const EN_PATTERNS = {
 "· mot-clé {0}": "· keyword {0}",
 "· prochain scan vers {0}": "· next scan around {0}",
 "· retard d’environ {0} s": "· about {0} s behind",
+"· taille gardée ({0})": "· size kept ({0})",
 "· vérifiés le {0}": "· checked on {0}",
 "· {0} absent{1} du stockage": "· {0} missing from storage",
 "· {0} en erreur": "· {0} in error",
