@@ -88,11 +88,11 @@ def _measured(name: str, task: Task):
 
 @contextmanager
 def _keep_visible(queue: TaskQueue, task: Task):
-    """Tant que la tâche est traitée, son échéance de visibilité est repoussée (tiers du délai) : un job
+    """Tant que la tâche est traitée, son échéance de visibilité est repoussée (toutes les 20 s) : un job
     plus long que TASK_VISIBILITY_TIMEOUT (proxy en direct, pivot) n'est pas repris en double. Si le
     worker meurt, plus de renouvellement : la tâche est reprise après le délai, comme avant."""
     done = threading.Event()
-    period = max(1.0, queue.visibility_timeout / 3)
+    period = max(1.0, min(20.0, queue.visibility_timeout / 3))
 
     def beat() -> None:
         while not done.wait(period):
@@ -179,6 +179,8 @@ def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], con
                         slots.release(token)
             except Exception:
                 log.exception("worker en pause : lecture de la file impossible (Redis injoignable ?), nouvel essai dans 5 s", extra={"event": "worker_loop_error", "action": "si le message se répète : vérifier le service Redis"})
+                # Redis de retour : les tâches en cours signalent d'abord qu'elles vivent (20 s), avant toute reprise.
+                last_recover = time.monotonic()
                 stop.wait(5)
 
     threads = [threading.Thread(target=loop, args=(i == 0,), name=f"{name}-{i}", daemon=True)

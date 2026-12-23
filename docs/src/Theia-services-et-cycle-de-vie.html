@@ -722,7 +722,7 @@ const LOOPS=[
 ["Interface : fiche d'un média","navigateur → api","4 s, puis ×1,5 jusqu'à 30 s tant qu'un traitement est en cours ; arrêt si l'onglet est masqué","GET /assets/{id} ; nouveau jeton média si besoin"],
 ["Interface : page Jobs","navigateur → api","3 s si un job est actif, sinon 15 s","GET /jobs"],
 ["Relais d'outbox","search-sync","2 s (sans attente tant qu'il reste ≥ 200 lignes)","outbox → file search"],
-["Reprise des tâches abandonnées","tous les workers","30 s","recover_stale : tâche dont l'échéance (900 s) est passée remise en file, comptée comme une tentative"],
+["Reprise des tâches abandonnées","tous les workers","30 s","recover_stale : tâche dont l'échéance (180 s, repoussée toutes les 20 s) est passée remise en file, comptée comme une tentative"],
 ["Rattrapage depuis PostgreSQL","indexer (verrou Redis)","300 s, éléments inchangés depuis 1 800 s","assets pending/processing, dérivés bloqués, dérivés attendus jamais créés, formes d'onde manquantes : remis en file (anti-doublon)"],
 ["Scans des stockages","indexer","toutes les 5 s pour les demandes ; surveillance ≥ 60 s ; scan planifié selon le stockage","nouveau fichier stable (même taille et date après 60 s) → asset ; disparu → missing_since"],
 ["Sauvegardes de la base","db-backup (copie locale) et transcoder (autre destination) ; Compose : transcoder ; une à la fois (verrou PostgreSQL)","15 s ; créneaux choisis dans Paramètres (tous les jours à 02:30 par défaut)","pg_dump vérifié → /srv/DB_PGSQL/BACKUP (activé par défaut), et au choix stockage SMB/NFS, SFTP, FTPS, FTP ou S3 ; rotation ; ligne db_backups"],

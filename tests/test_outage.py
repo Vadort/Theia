@@ -151,3 +151,9 @@ def test_queue_task_survives_an_outage_and_the_others_wait():
         n += 1
         assert n < 100
     assert n == OUTAGE_RETRIES + 3 and len(q.failed("index")) == 1
+
+
+def test_dead_worker_is_replaced_within_three_minutes(monkeypatch):
+    from mam.config import Settings
+    monkeypatch.setenv("TASK_VISIBILITY_TIMEOUT", "900")               # ancien réglage gardé dans un .env
+    assert Settings().task_visibility_timeout == 180

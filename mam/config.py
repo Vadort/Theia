@@ -41,7 +41,7 @@ class Settings:
     # Espace maximal des médias dans le stockage objet (MinIO), ex. 500g ou 2t ; 0 : sans limite (mam.object_quota).
     minio_max_bytes: int = field(default_factory=lambda: parse_size(_env("MINIO_MAX_SIZE", "0")))
     task_max_retries: int = field(default_factory=lambda: int(_env("TASK_MAX_RETRIES", "3")))
-    task_visibility_timeout: int = field(default_factory=lambda: int(_env("TASK_VISIBILITY_TIMEOUT", "900")))
+    task_visibility_timeout: int = field(default_factory=lambda: min(180, int(_env("TASK_VISIBILITY_TIMEOUT", "180"))))   # signe de vie toutes les 20 s : attendre plus ne sert à rien
     task_dedup_ttl: int = field(default_factory=lambda: int(_env("TASK_DEDUP_TTL", "86400")))
     ffprobe_timeout_seconds: int = field(default_factory=lambda: int(_env("FFPROBE_TIMEOUT_SECONDS", "60")))
     # Worker FFmpeg (dérivés)
