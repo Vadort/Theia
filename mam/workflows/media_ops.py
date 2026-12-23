@@ -362,8 +362,12 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
                 *(["-timecode", tc] if tc and video else []), *th, *_mux(container), dst]
     if o["op"] == "pse":
         thr = float(o["sensitivity"])
+        # Le filtre travaille en RVB. Depuis le format rendu par NVDEC (nv12), FFmpeg convertit par un chemin lent : 19,8 s
+        # au lieu de 8,3 s par minute de 720p. Passage par yuv420p, sans perte : mêmes valeurs que le décodage CPU.
+        v = next((s for s in info.get("streams") or [] if s.get("codec_type") == "video"), {})
+        fmt = "format=yuv420p," if v.get("pix_fmt") == "yuv420p" else ""
         return ["-i", src, "-map", "0:v:0", "-vf",
-                f"photosensitivity=frames={o['window']}:threshold={thr:g}:bypass=1,"
+                f"{fmt}photosensitivity=frames={o['window']}:threshold={thr:g}:bypass=1,"
                 f"metadata=mode=print:key=lavfi.photosensitivity.badness:file={work}/pse.txt", *th, "-f", "null", "-"]
     enc = o["enc"]
     tail, vcodec = encode_parts(enc, threads, nvenc)

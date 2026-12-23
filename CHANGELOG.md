@@ -12,7 +12,8 @@ Première version publique, en préparation (0.1.0).
 - Ingest SRT et MXL (bêta), stockages SMB / NFS, Send to
 - Workflows en briques, avec déclencheurs, livraison, archivage et transcription
 - Traitements plus rapides : filtres GPU compilés une seule fois, source copiée une seule fois (briques, vignette, proxy),
-  fichier produit par une brique repris sur place par la suivante, proxys en `ultrafast`
+  fichier produit par une brique repris sur place par la suivante, proxys en `ultrafast` ;
+  longs médias : détection de flashs deux fois plus rapide, jusqu'à 2 cœurs par job quand le serveur en a de libres
 - Priorité modifiable par job ; places FFmpeg données par priorité, puis par ordre d'arrivée
 - Comptes, groupes, annuaire AD/LDAP, tokens d'API, audit
 - Déploiement Docker Compose ou Swarm (HTTPS), supervision Grafana, réplique et sauvegardes de la base

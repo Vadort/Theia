@@ -382,6 +382,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `API_CPUS` | 2 | Swarm : limite CPU de chaque réplica de l'API (`deploy/swarm/<env>.env`) |
 | `API_MEMORY` / `POSTGRES_MEMORY` / `MINIO_MEMORY` / `REDIS_MEMORY` | 1g / 512m / 768m / 384m | limites mémoire (test de charge : 401, 70, 373 et 4 Mio au plus) ; `API_MEMORY` à augmenter avec `API_WORKERS` (~400 Mio par processus) |
 | `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | calculé (`--ffmpeg-cpus`) / 768m | ressources par conteneur de job |
+| `FFMPEG_CONTAINER_CPUS_BURST` | 2 | CPU qu'un job peut prendre quand le serveur en a de libres (sans effet sur le nombre de places) ; égal à `FFMPEG_CONTAINER_CPUS` : limite fixe |
 | `FFMPEG_NVENC` | auto | NVENC si un GPU NVIDIA est réellement utilisable, sinon libx264 |
 | `FFMPEG_OPENCL` | auto | contrôle PAD : analyse EBU R 103 sur GPU NVIDIA (OpenCL) si réellement utilisable, sinon CPU |
 | `PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET` | 576 (SD), 28, ultrafast | proxys (toujours H.264 / MP4) en **définition standard** : 576 lignes au plus, largeur selon les proportions en pixels carrés (1024×576 pour du 16:9), jamais agrandis ; le proxy en direct suit la même hauteur. Installations antérieures : `.env` garde sa valeur (720) jusqu’à modification (de même `PROXY_PRESET=veryfast`) |

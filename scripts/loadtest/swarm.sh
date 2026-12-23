@@ -2,7 +2,7 @@
 # Test de charge contre la pile Swarm EN SERVICE (pile « mam »), lancé SUR LE MANAGER ; données de test isolées puis
 # supprimées (décision explicite d'exploitation). Équivalent Swarm de prod.sh (serveur Compose par SSH).
 #
-#   scripts/loadtest/swarm.sh --confirm-swarm mam [--profile load|spike] [--users 50] [--workers 0] [--workflows 0] [--folders 1] [--media 20] [--ingests 2]
+#   scripts/loadtest/swarm.sh --confirm-swarm mam [--profile load|spike] [--users 50] [--workers 0] [--workflows 0] [--folders 1] [--media 20] [--media-seconds 30] [--ingests 2]
 #       [--ramp 120] [--steady 360] [--down 60] [--think 1,3] [--spike-base 50] [--spike-peak 600] [--spike-seconds 90]
 #       [--spike-uploads 10] [--budget-gb 5] [--min-free-gb 20] [--out DOSSIER] [--base URL [--cacert CA]]
 #
@@ -29,7 +29,7 @@ OUT=${LOADTEST_OUT:-$PWD/loadtest-results-swarm}
 while [ $# -gt 0 ]; do
   case "$1" in
     --confirm-swarm) CONFIRM=$2; shift ;; --profile) PROFILE=$2; shift ;;
-    --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --folders) FOLDERS=$2; shift ;; --media) MEDIA=$2; shift ;; --ingests) INGESTS=$2; shift ;;
+    --users) USERS=$2; shift ;; --workers) WORKERS=$2; shift ;; --folders) FOLDERS=$2; shift ;; --media) MEDIA=$2; shift ;; --media-seconds) MEDIA_SECONDS=$2; shift ;; --ingests) INGESTS=$2; shift ;;
     --workflows) WFS=$2; shift ;; --wf-whisper) WF_WHISPER=$2; shift ;; --wf-drain) WF_DRAIN=$2; shift ;; --wf-subclips) WF_SUB=$2; shift ;;
     --ramp) RAMP=$2; shift ;; --think) THINK=$2; shift ;; --steady) STEADY=$2; shift ;; --down) DOWN=$2; shift ;;
     --spike-base) SPIKE_BASE=$2; shift ;; --spike-peak) SPIKE_PEAK=$2; shift ;;
@@ -199,18 +199,21 @@ PIDS+=($!)
 # --- 4. Scénario ------------------------------------------------------------------------------------------------
 # Médias de test générés sur le worker (jamais d'encodage sur le manager), mêmes paramètres que loadtest.make_media.
 if [ -n "$WORKER" ] && [ "$MEDIA" -gt 0 ]; then
+  LOOPS=$(( (${MEDIA_SECONDS:-30} + 29) / 30 - 1 )); RATE=$([ "$LOOPS" -gt 0 ] && echo 1200k || echo 1800k)   # long : 30 s répétées sans réencodage
   log "génération des $MEDIA médias de test sur le worker $WORKER (3 à la fois)"
   W "rm -rf /tmp/mamload-gen-media && mkdir -m 777 /tmp/mamload-gen-media && seq 1 $MEDIA | xargs -P 3 -I{} sh -c '
     n=\$(printf %02d {}); docker run --rm --network none --label mamload-gen=1 -v /tmp/mamload-gen-media:/m --entrypoint ffmpeg $GEN_IMAGE \
       -nostdin -v error -y -f lavfi -i testsrc2=size=1280x720:rate=25:duration=30 -f lavfi -i sine=frequency=\$((300 + 20 * {})):duration=30 \
-      -c:v libx264 -preset veryfast -b:v 1800k -pix_fmt yuv420p -c:a aac -b:a 96k -shortest /m/loadtest-\$n.mp4'" \
+      -c:v libx264 -preset veryfast -b:v $RATE -pix_fmt yuv420p -c:a aac -b:a 96k -shortest /m/loadtest-\$n.mp4
+    [ $LOOPS -eq 0 ] || docker run --rm --network none --label mamload-gen=1 -v /tmp/mamload-gen-media:/m --entrypoint sh $GEN_IMAGE -c \
+      \"ffmpeg -nostdin -v error -y -stream_loop $LOOPS -i /m/loadtest-\$n.mp4 -c copy /m/long-\$n.mp4 && mv /m/long-\$n.mp4 /m/loadtest-\$n.mp4\"'" \
     || die "génération des médias de test sur le worker impossible"
   scp -q -o BatchMode=yes "$WORKER:/tmp/mamload-gen-media/loadtest-*.mp4" "$WORK/media/" || die "copie des médias de test impossible"
   W "docker run --rm -v /tmp/mamload-gen-media:/m --entrypoint sh $GEN_IMAGE -c 'rm -f /m/*'; rm -rf /tmp/mamload-gen-media" || true
   log "$(ls "$WORK/media" | wc -l) médias de test copiés ($(du -sm "$WORK/media" | cut -f1) Mo)"
 fi
 T_START=$(date +%s)
-SCEN=(--profile "$PROFILE" --users "$USERS" --workers "$WORKERS" --folders "$FOLDERS" --media "$MEDIA" --ingests "$INGESTS" --ramp "$RAMP" --steady "$STEADY" --down "$DOWN")
+SCEN=(--profile "$PROFILE" --users "$USERS" --workers "$WORKERS" --folders "$FOLDERS" --media "$MEDIA" --media-seconds "${MEDIA_SECONDS:-30}" --ingests "$INGESTS" --ramp "$RAMP" --steady "$STEADY" --down "$DOWN")
 [ "$PROFILE" = spike ] && SCEN+=(--spike-base "$SPIKE_BASE" --spike-peak "$SPIKE_PEAK" --spike-seconds "$SPIKE_SECONDS" --spike-uploads "$SPIKE_UPLOADS")
 [ -n "$PORTS" ] && SCEN+=(--ingest-ports "$PORTS")
 [ -n "${THINK:-}" ] && SCEN+=(--think "$THINK")   # temps de réflexion min,max (s) entre deux actions d'un utilisateur

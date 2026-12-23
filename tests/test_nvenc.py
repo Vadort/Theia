@@ -159,7 +159,7 @@ def test_launcher_checks_nvenc_in_a_real_gpu_container_and_gives_the_gpu_to_jobs
     jid = uuid.uuid4()
     gpu_job = JobIn(job_id=jid, args=["-i", f"/work/{jid}/s", f"/work/{jid}/p.mp4"], timeout_s=60, gpu=True)
     launcher.start(gpu_job)
-    assert backend.specs[-1]["host_config"]["device_requests"] and backend.specs[-1]["host_config"]["nano_cpus"] == int(1e9)
+    assert backend.specs[-1]["host_config"]["device_requests"] and backend.specs[-1]["host_config"]["nano_cpus"] == int(2e9)
     plain = JobIn(job_id=uuid.uuid4(), args=["-version"], timeout_s=60)
     assert "device_requests" not in launcher.spec(plain, ["-version"])["host_config"]
 

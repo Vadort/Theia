@@ -53,6 +53,7 @@ P.add_argument("--users", type=int, default=50)
 P.add_argument("--folders", type=int, default=1, help="dossiers de test (LOADTEST et N-1 rubriques dessous)")
 P.add_argument("--workers", type=int, default=0, help="utilisateurs supplémentaires qui écrivent (sous-dossiers, subclips, métadonnées)")
 P.add_argument("--media", type=int, default=20)
+P.add_argument("--media-seconds", type=int, default=30, help="durée des médias de test ; au-delà de 60 s : un seul job de workflow par média")
 P.add_argument("--workflows", type=int, default=0, help="jobs de workflow simultanés (0 : scénario workflows désactivé)")
 P.add_argument("--wf-whisper", choices=["on", "off"], default="on", help="brique Transcription (Whisper) dans le scénario")
 P.add_argument("--wf-subclips", type=float, default=0.33, help="part des jobs de workflow lancés sur un subclip (0 à 1)")
@@ -929,6 +930,10 @@ def workflow_load():
     while time.monotonic() < deadline and not halted() and not stopped():
         assets = ready_assets()
         while assets and len(inflight) < A.workflows:
+            if A.media_seconds > 60:                        # médias longs : un job chacun, comparable d'une version à l'autre
+                assets = [a for a in assets if a not in {r["asset_id"] for r in workflow_rows}]
+                if not assets:
+                    break
             aid = rnd.choice(assets)
             clip = None
             if A.wf_subclips > 0 and rnd.random() < A.wf_subclips:

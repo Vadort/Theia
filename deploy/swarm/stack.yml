@@ -376,6 +376,7 @@ services:
       FFMPEG_MAX_CONTAINERS: ${FFMPEG_MAX_CONTAINERS:-4}             # jamais plus de 12, quoi qu'on indique
       FFMPEG_MAX_GPU_CONTAINERS: ${FFMPEG_MAX_GPU_CONTAINERS:-0}     # places à part pour les jobs NVENC (GPU) ; 0 : aucune
       FFMPEG_CONTAINER_CPUS: ${FFMPEG_CONTAINER_CPUS:-1}
+      FFMPEG_CONTAINER_CPUS_BURST: ${FFMPEG_CONTAINER_CPUS_BURST:-2} # au plus, quand le serveur a du CPU libre
       FFMPEG_CONTAINER_MEMORY: ${FFMPEG_CONTAINER_MEMORY:-768m}
       FFMPEG_CONTAINER_PIDS: ${FFMPEG_CONTAINER_PIDS:-128}
       # Grand conteneur (transcription Whisper) : compte pour plusieurs places.

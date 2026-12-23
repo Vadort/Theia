@@ -129,6 +129,9 @@ class Settings:
         # par le GPU, ils prennent peu de CPU ; ils ne bloquent plus les places CPU (0 : pas de places à part).
         self.max_gpu_containers = max(0, int(_env("FFMPEG_MAX_GPU_CONTAINERS", "0") or 0))
         self.cpus = float(_env("FFMPEG_CONTAINER_CPUS", "1"))
+        # CPU qu'un job peut prendre quand le serveur en a de libres (il ne sert pas au calcul des places) : un long média
+        # seul va presque deux fois plus vite. Serveur chargé : partage par le noyau, les services avant les jobs.
+        self.cpus_burst = max(self.cpus, float(_env("FFMPEG_CONTAINER_CPUS_BURST", "2") or 0))
         self.memory = parse_memory(_env("FFMPEG_CONTAINER_MEMORY", "768m"))
         self.pids = int(_env("FFMPEG_CONTAINER_PIDS", "128"))
         # Grand conteneur (transcription Whisper) : compte pour plusieurs places dans la limite de conteneurs.
@@ -440,6 +443,8 @@ class Launcher:
         memory, cpus = (self.s.memory_large, self.s.cpus_large) if large else (self.s.memory, self.s.cpus)
         if large and job.gpu:
             memory, cpus = self.s.memory_gpu, self.s.cpus
+        if job.tool != "python3":                    # scripts des utilisateurs : jamais plus que leur part
+            cpus = max(cpus, min(self.s.cpus_burst, float(self.host_cpus or 1)))
         spec_env = None
         network = "none"
         if job.network == "egress":
@@ -459,6 +464,9 @@ class Launcher:
                 "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "privileged": False,
                 "pids_limit": self.s.pids, "mem_limit": memory, "memswap_limit": memory,
                 "nano_cpus": int(cpus * 1e9),
+                # Part du processeur quand il est saturé (1024 pour un conteneur ordinaire) : un proxy en direct ne doit
+                # pas prendre de retard ; les autres jobs passent après les services du nœud.
+                "cpu_shares": 1024 if job.input_dir is not None else 512,
                 # Montages : le sous-dossier du job (VolumeOptions.Subpath, Docker ≥ 26) ; l'enregistrement lu par un
                 # proxy en direct (lecture seule) ; le dossier temporaire d'un envoi PAD (écriture).
                 "mounts": mounts,
@@ -804,7 +812,8 @@ def capacity(launcher: Annotated[Launcher, Depends(get_launcher)]) -> dict:
             "gpu_limit": launcher.gpu_limit, "gpu_configured": launcher.s.max_gpu_containers,
             "gpu_running": sum(1 for c in running if c["job"] in launcher.gpu_jobs),
             "running": len(running), "host_cpus": launcher.host_cpus, "host_memory": launcher.host_memory,
-            "container_cpus": launcher.s.cpus, "container_memory": launcher.s.memory}
+            "container_cpus": launcher.s.cpus, "container_cpus_burst": launcher.s.cpus_burst,
+            "container_memory": launcher.s.memory}
 
 
 @app.get("/nvenc", dependencies=[Depends(authorized)])

@@ -117,7 +117,7 @@ def test_container_spec_is_restricted(setup):
     assert spec["entrypoint"] == ["ffmpeg"] and spec["user"] == "10001:10001" and spec["image"] == "mam-transcoder:latest"
     assert hc["network_mode"] == "none" and hc["read_only"] is True and hc["privileged"] is False
     assert hc["cap_drop"] == ["ALL"] and "no-new-privileges:true" in hc["security_opt"]
-    assert hc["mem_limit"] == hc["memswap_limit"] == 768 * 1024 ** 2 and hc["nano_cpus"] == 1_000_000_000 and hc["pids_limit"] == 128
+    assert hc["mem_limit"] == hc["memswap_limit"] == 768 * 1024 ** 2 and hc["nano_cpus"] == 2_000_000_000 and hc["cpu_shares"] == 512 and hc["pids_limit"] == 128
     assert hc["mounts"] == [{"Type": "volume", "Source": "mam-ffmpeg-work", "Target": f"/work/{jid}", "ReadOnly": False,
                              "VolumeOptions": {"Subpath": jid}}]            # seul montage : le dossier du job
     assert "binds" not in hc and "devices" not in hc
@@ -550,3 +550,15 @@ def test_job_started_while_docker_lists_its_containers_is_not_reaped(setup):
         return real()
     backend.jobs = jobs
     assert launcher.reap() == 0 and "neuf" in backend.containers
+
+
+def test_cpu_burst_never_changes_the_number_of_places_nor_the_scripts(monkeypatch):
+    monkeypatch.setenv("FFMPEG_CONTAINER_CPUS_BURST", "16")
+    monkeypatch.setenv("FFMPEG_MAX_CONTAINERS", "4")
+    launcher = Launcher(FakeBackend(), Settings())
+    cpus = lambda **kw: launcher.spec(JobIn(job_id=uuid.uuid4(), args=["-version"], timeout_s=60, **kw), ["-version"])["host_config"]  # noqa: E731
+    assert launcher.limit == 4 and cpus()["nano_cpus"] == launcher.host_cpus * 10 ** 9      # Docker refuse plus que le serveur
+    assert cpus(tool="python3")["nano_cpus"] == 10 ** 9
+    assert cpus(input_dir=uuid.uuid4())["cpu_shares"] > cpus()["cpu_shares"]               # le direct passe avant
+    monkeypatch.setenv("FFMPEG_CONTAINER_CPUS_BURST", "1")
+    assert Launcher(FakeBackend(), Settings()).s.cpus_burst == 1

@@ -89,6 +89,9 @@ def test_op_options_and_ffmpeg_args(tmp_path):
     pse = media_ops.clean_op("pse", {"sensitivity": "0.7"})
     a = media_ops.op_args(pse, "/w/s", "-", "/w", info, {})
     assert "photosensitivity=frames=30:threshold=0.7:bypass=1" in a[a.index("-vf") + 1]
+    for pix, first in (("yuv420p", "format=yuv420p,photosensitivity"), ("yuv422p10le", "photosensitivity")):
+        a = media_ops.op_args(pse, "/w/s", "-", "/w", {"streams": [{"codec_type": "video", "pix_fmt": pix}]}, {})
+        assert a[a.index("-vf") + 1].startswith(first)                     # 4:2:2 et 10 bits : jamais réduits
 
 
 def test_pse_report_is_indicative():
