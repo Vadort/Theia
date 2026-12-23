@@ -13,7 +13,9 @@ Première version publique, en préparation (0.1.0).
 - Workflows en briques, avec déclencheurs, livraison, archivage et transcription
 - Traitements plus rapides : filtres GPU compilés une seule fois, source copiée une seule fois (briques, vignette, proxy),
   fichier produit par une brique repris sur place par la suivante, proxys en `ultrafast` ;
-  longs médias : redimensionnement et changement de cadence faits par la carte, détection de flashs deux fois plus rapide, jusqu'à 2 cœurs par job quand le serveur en a de libres
+  longs médias : changement de cadence fait par la carte quand la taille ne change pas, détection de flashs deux fois plus rapide, jusqu'à 2 cœurs par job quand le serveur en a de libres
+- Briques « Agrandir (upscale) » et « Réduire (downscale) » ; un fichier livré n'est jamais redimensionné par la carte, moins
+  fidèle que le processeur
 - Priorité modifiable par job ; places FFmpeg données par priorité, puis par ordre d'arrivée
 - Comptes, groupes, annuaire AD/LDAP, tokens d'API, audit
 - Déploiement Docker Compose ou Swarm (HTTPS), supervision Grafana, réplique et sauvegardes de la base

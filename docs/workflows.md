@@ -318,6 +318,8 @@ fichier. Un média existant, ou un asset qui partage le fichier d'un autre (copi
 | **Rewrap** | change de conteneur sans réencoder l'image (MOV, MXF, MP4, MKV, TS), timecode gardé ; MXF : son converti en PCM 24 bits 48 kHz (seul accepté par le format) |
 | **Timecode** | impose, décale ou reprend le timecode de départ, sans réencoder |
 | **Conversion cadence et couleur** | 25 ↔ 29,97…, HDR PQ/HLG → SDR BT.709 (zscale + tonemap), BT.601 ↔ BT.709 |
+| **Agrandir (upscale)** | résolution augmentée vers 720p, 1080p, 1440p ou 4K, proportions gardées ; ne réduit jamais |
+| **Réduire (downscale)** | résolution diminuée (1440p à 360p), proportions gardées ; n'agrandit jamais |
 | **Incrustation** | logo (média image), texte avec variables, timecode incrusté (BITC) |
 | **Slate et mire** | mire SMPTE + 1 000 Hz, carton (variables), noir ; seul, devant le média, ou image PNG |
 | **Silences, noirs et figés** | silencedetect / blackdetect / freezedetect, sorties « sans défaut » / « défauts » |
@@ -392,6 +394,9 @@ média, variables permises).
 | **Rewrap** | conteneur (MOV), garder les sous-titres (non). Un codec refusé par le conteneur fait échouer la brique |
 | **Timecode** | imposer (`10:00:00:00`), décaler (`HH:MM:SS:II`, vers l'avant ou l'arrière) ou reprendre celui de la source ; `HH:MM:SS;II` : drop frame |
 | **Conversion cadence et couleur** | cadence ; méthode : images dupliquées / supprimées (net, défaut), fondu, interpolation de mouvement (lent) ; couleur ; courbe HDR → SDR (Hable, Möbius, Reinhard) et luminance SDR (100 nits) ; format de sortie (H.264 web) |
+| **Agrandir (upscale)** | taille (1080p), méthode Lanczos (défaut), spline ou bicubique, netteté ajoutée (aucune), format de sortie (H.264 haute qualité ; H.265, H.265 10 bits, ProRes, DNxHR, FFV1). Filtre du processeur, jamais celui de la carte. Agrandir ne crée pas de détails absents de la source. Source déjà aussi grande : taille gardée, fichier réencodé au format choisi |
+| **Réduire (downscale)** | taille (720p), méthode et format de sortie comme ci-dessus. Source déjà aussi petite : taille gardée, fichier réencodé |
+| | Pour les deux : cadre tourné pour une image verticale, images entrelacées désentrelacées, son gardé au même niveau, variables `width`, `height` et `resized` |
 | **Incrustation** | logo (ID court d'une image, PNG transparent de préférence ; largeur 12 %, opacité 80 %), texte (taille 4 %), timecode ; position de chacun, marge, fond sombre ; format de sortie (H.264 web) |
 | **Slate et mire** | seul (défaut), collé devant le média ou image PNG ; texte du carton, une ligne par information ; mire (30 s) avec 1 000 Hz à −18 dBFS, carton (10 s), noir (2 s) ; image et cadence (1080, 25) ; format (ProRes 422 HQ) |
 | **Silences, noirs et figés** | durée tolérée de chaque défaut (2 s ; 0 : non contrôlé), seuil du silence (−60 dB) |

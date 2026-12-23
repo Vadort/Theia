@@ -4,6 +4,7 @@
 - Rewrap : changement de conteneur sans réencodage (flux copiés).
 - Timecode : imposer ou recaler le timecode de départ (flux copiés).
 - Conversion : cadence (25 ↔ 29,97…) et couleur (HDR → SDR, BT.601 ↔ BT.709), réencodée.
+- Agrandir / Réduire : taille de l'image (filtre CPU de haute qualité), proportions gardées, réencodée.
 - Incrustation : logo, texte (variables) et BITC (timecode incrusté), réencodée.
 - Slate / mire : barres + 1 kHz, carton d'identification, noir ; seul, ou collé devant le média.
 - PSE : flashs lumineux (filtre libre `photosensitivity`) ; résultat INDICATIF, non certifié Harding / ITU-R BT.1702.
@@ -51,6 +52,22 @@ AUDIOMAP_CONTAINERS = {"same": "Même conteneur que la source", "mov": "QuickTim
 AUDIOMAP_CODECS = {"pcm": "PCM 24 bits 48 kHz (non compressé)", "aac": "AAC 256 kbit/s"}
 AUDIOMAP_VIDEO = {"copy": "Gardée telle quelle (copiée)", "none": "Retirée (son seul)"}
 AUDIOMAP_MAX_TRACKS = 32
+UPSCALE_SIZES = {"2160": "4K UHD (3840 × 2160)", "1440": "QHD (2560 × 1440)", "1080": "Full HD (1920 × 1080)", "720": "HD (1280 × 720)"}
+DOWNSCALE_SIZES = {"1440": "QHD (2560 × 1440)", "1080": "Full HD (1920 × 1080)", "720": "HD (1280 × 720)",
+                   "576": "SD (1024 × 576)", "480": "854 × 480", "360": "640 × 360"}
+SCALE_FILTERS = {"lanczos": "Lanczos (le plus net)", "spline": "Spline (net, contours plus doux)", "bicubic": "Bicubique (doux)"}
+SHARPEN = {"none": "Aucune", "light": "Légère", "medium": "Moyenne"}
+SHARPEN_FILTERS = {"light": "unsharp=5:5:0.4:5:5:0", "medium": "unsharp=5:5:0.8:5:5:0"}
+# Formats des briques Agrandir / Réduire : débit élevé, taille et son gardés (aucune normalisation de sonie cachée).
+SCALE_OUTPUTS = {
+    "h264": ("H.264 haute qualité (MP4, AAC)", {"container": "mp4", "video_codec": "h264", "crf": 16, "preset": "medium",
+                                              "audio_codec": "aac", "audio_bitrate": 320}),
+    "h265": ("H.265 haute qualité (MP4, AAC)", {"container": "mp4", "video_codec": "h265", "crf": 18, "preset": "medium",
+                                              "audio_codec": "aac", "audio_bitrate": 320}),
+    "h265_10": ("H.265 10 bits (MP4, AAC), lent", {"container": "mp4", "video_codec": "h265", "crf": 18, "preset": "medium",
+                                                  "pix_fmt": "yuv420p10le", "audio_codec": "aac", "audio_bitrate": 320}),
+    **{k: PROFILES[k] for k in ("prores_hq", "prores_422", "dnxhr_hq_mxf", "ffv1_archive")},
+}
 AUDIOMAP_LAYOUTS = {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}
 
 
@@ -153,6 +170,13 @@ def clean_op(op: str, params: dict) -> dict:
         if o["fps"] == "keep" and o["color"] == "none":
             e["fps"] = "choisissez une cadence ou une conversion de couleur"
         o["enc"] = _profile_opts(params, e)
+    elif op in ("upscale", "downscale"):
+        sizes = UPSCALE_SIZES if op == "upscale" else DOWNSCALE_SIZES
+        o["size"] = _choice(params, "size", "1080" if op == "upscale" else "720", sizes, e)
+        o["filter"] = _choice(params, "filter", "lanczos", SCALE_FILTERS, e)
+        o["sharpen"] = _choice(params, "sharpen", "none", SHARPEN, e) if op == "upscale" else "none"
+        out = _choice(params, "output", "h264", SCALE_OUTPUTS, e)
+        o["enc"] = clean_transcode(SCALE_OUTPUTS[out][1])
     elif op == "overlay":
         o["logo"] = bool(params.get("logo"))
         o["logo_asset"] = str(params.get("logo_asset") or "").strip()[:64]
@@ -285,6 +309,30 @@ def audiomap_filter(tracks: list[list], channels: list[int], split: bool) -> tup
     return ";".join(chain), len(outs)
 
 
+def scale_size(o: dict, info: dict) -> tuple[int, int] | None:
+    """Taille produite par Agrandir / Réduire : la plus grande qui tient dans le cadre choisi (tourné pour une image
+    verticale), proportions affichées gardées (pixels non carrés compris). None : la source est déjà assez grande
+    (Agrandir) ou assez petite (Réduire), sa taille est gardée."""
+    v = next((s for s in info.get("streams") or [] if s.get("codec_type") == "video"
+              and not (s.get("disposition") or {}).get("attached_pic")), None) or {}
+    w, h = int(v.get("width") or 0), int(v.get("height") or 0)
+    if not w or not h:
+        raise ValueError("la source n'a pas d'image")
+    num, _, den = str(v.get("sample_aspect_ratio") or "1:1").partition(":")
+    sar = int(num) / int(den) if num.isdigit() and den.isdigit() and int(num) and int(den) else 1.0
+    dw, dh = w * sar, float(h)
+    if any(abs(int(float(d.get("rotation") or 0))) % 180 == 90 for d in v.get("side_data_list") or []):
+        dw, dh = dh, dw
+    box = media.RES_SIZES[o["size"]]
+    if dh > dw:
+        box = box[::-1]
+    ratio = min(box[0] / dw, box[1] / dh)
+    # Écart d'arrondi (854 × 480, 1366 × 768…) : pas un vrai changement de taille.
+    if (ratio < 1.005) if o["op"] == "upscale" else (ratio > 0.995):
+        return None
+    return max(2, round(dw * ratio / 2) * 2), max(2, round(dh * ratio / 2) * 2)
+
+
 def output_of(o: dict, source_ext: str | None = None) -> tuple[str, str, str]:
     """(conteneur, extension, MIME) du fichier produit (PSE : aucun fichier, rapport seulement)."""
     if o["op"] == "pse":
@@ -393,6 +441,18 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
         vf = ",".join(chain + tail)
         return [*pre, "-i", src, "-map", "0:v:0", *(["-map", "0:a?"] if enc["audio_codec"] != "none" else []), "-sn", "-dn",
                 "-vf", vf, *vcodec, *(_audio_args(enc) if has_audio else ["-an"]), *th, *_mux(container, enc["video_codec"]), dst]
+    if o["op"] in ("upscale", "downscale"):
+        size = scale_size(o, info)
+        chain = ["bwdif=mode=send_frame:deint=interlaced"]           # images entrelacées seulement
+        if size:
+            chain += [f"scale={size[0]}:{size[1]}:flags={o['filter']}+accurate_rnd+full_chroma_int", "setsar=1"]
+            chain += [SHARPEN_FILTERS[o["sharpen"]]] if o["sharpen"] != "none" else []
+        else:
+            chain.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")         # dimensions paires ; sinon image inchangée
+        tc = probe_tc(info)
+        return ["-i", src, "-map", "0:v:0", "-map", "0:a?", "-sn", "-dn", "-vf", ",".join(chain + tail), *vcodec,
+                *(_audio_args(enc) if has_audio else ["-an"]), "-map_metadata", "0", *(["-timecode", tc] if tc else []),
+                *th, *_mux(container, enc["video_codec"]), dst]
     if o["op"] == "overlay":
         inputs, graph, last = ["-i", src], [], "[0:v:0]"
         if o["logo"]:
@@ -473,30 +533,17 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
 
 
 def gpu_args(o: dict, src: str, dst: str, work: str, info: dict, extra: dict, threads: int = 2) -> list[str] | None:
-    """Même traitement avec le redimensionnement sur la carte NVIDIA (source « full » de mam.transcoder.gpu, NVENC) ; None
-    si les réglages demandent des filtres CPU. Conversion de cadence : image jamais sortie de la carte. Incrustation :
-    texte et logo dessinés sur CPU à la taille de la source, puis carte."""
+    """Changement de cadence sans sortir l'image de la carte NVIDIA (source « full » de mam.transcoder.gpu, NVENC) ; None si
+    un réglage demande des filtres CPU, dont tout changement de taille (media.cuda_filters)."""
     from mam.transcoder.gpu import with_hwaccel
-    if o["op"] == "convert" and o["color"] == "none" and (o["fps"] == "keep" or o["fps_method"] == "drop"):
-        filters = media.cuda_filters({**o["enc"], "fps": o["fps"]}, info)
-        full = True
-    elif o["op"] == "overlay":
-        filters, full = media.upload_filters(o["enc"], info), False
-    else:
+    if o["op"] != "convert" or o["color"] != "none" or not (o["fps"] == "keep" or o["fps_method"] == "drop"):
         return None
+    filters = media.cuda_filters({**o["enc"], "fps": o["fps"]}, info)
     if filters is None:
         return None
     args = op_args(o, src, dst, work, info, extra, threads, nvenc=True)
-    old = ",".join(f for f in encode_parts(o["enc"], threads, True)[0] if not (full and f.startswith("fps=")))
-    flag = "-vf" if full else "-filter_complex"
-    i = args.index(flag) + 1
-    if full:
-        args[i:i + 1] = [",".join(filters)] if filters else ["null"]
-    elif old and args[i].endswith(old + "[vout]"):
-        args[i] = args[i][:-len(old + "[vout]")] + ",".join(filters) + "[vout]"
-    else:
-        return None
-    return with_hwaccel(args, src, full)
+    args[args.index("-vf") + 1] = ",".join(filters) or "null"
+    return with_hwaccel(args, src, True)
 
 
 def op_duration(o: dict, info: dict) -> float | None:

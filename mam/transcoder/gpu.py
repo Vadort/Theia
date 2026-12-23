@@ -7,7 +7,8 @@ conteneur à 1 CPU : décodage H.264 1080i 11,5 s → 1,5 s ; proxy 1080i → 72
 H.264 10,3 s → 2,4 s ; incrustation 11,1 s → 2,9 s ; détection des plans 9,3 s → 2,8 s.
 
 Trois modes :
-- « full » : images gardées sur le GPU (yadif_cuda / bwdif_cuda, fps, scale_cuda, h264_nvenc / hevc_nvenc) ; seulement
+- « full » : images gardées sur le GPU (yadif_cuda / bwdif_cuda, fps, h264_nvenc / hevc_nvenc ; scale_cuda pour les proxys seulement,
+  moins fidèle que le processeur) ; seulement
   pour une source 8 bits 4:2:0 et des filtres qui ont un équivalent CUDA ;
 - « decode » : décodage NVDEC, images rapatriées en mémoire, filtres CPU inchangés (incrustation, sous-titres, plans,
   contrôle qualité…) ; FFmpeg repasse de lui-même au décodage logiciel si NVDEC refuse le flux ;

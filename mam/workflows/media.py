@@ -324,24 +324,26 @@ def uses_nvenc(opts: dict, available: bool) -> bool:
             and _pix(opts) == "yuv420p")
 
 
-def _fills_frame(info: dict | None, w: int, h: int) -> bool:
-    """Source 8 bits 4:2:0 en pixels carrés, non pivotée et de mêmes proportions que w×h : « Ajuster » n'ajoute aucune bande
-    et « Remplir » ne coupe rien, un simple redimensionnement donne donc la même image."""
+def _same_size(info: dict | None, w: int | None, h: int) -> bool:
+    """Source 8 bits 4:2:0 en pixels carrés, non pivotée et déjà à la taille demandée (`w` None : hauteur seule) : rien à
+    redimensionner, ni bande ni recadrage."""
     from mam.transcoder.gpu import video_stream
     v = video_stream(info) or {}
     try:
         sw, sh = int(v.get("width") or 0), int(v.get("height") or 0)
     except (TypeError, ValueError):
         return False
-    return (sw > 0 and sh > 0 and sw * h == sh * w and v.get("pix_fmt") == "yuv420p"
+    return (sw > 0 and sh == h and (sw == w if w else sw % 2 == 0) and v.get("pix_fmt") == "yuv420p"
             and v.get("sample_aspect_ratio") in (None, "", "1:1", "0:1", "N/A")
             and not any(d.get("rotation") for d in v.get("side_data_list") or []))
 
 
 def cuda_filters(opts: dict, info: dict | None = None) -> list[str] | None:
-    """Filtres de la chaîne entièrement GPU (images restées sur le GPU, NVENC) : désentrelacement, cadence et
-    redimensionnement ; None si un réglage n'a pas d'équivalent CUDA (recadrage, bandes noires) → décodage GPU seul.
-    `info` (ffprobe) : permet de reconnaître une source qui n'a besoin ni de bandes ni de recadrage."""
+    """Filtres de la chaîne entièrement GPU (images restées sur le GPU, NVENC) : désentrelacement et cadence ; None si un
+    réglage demande des filtres CPU → décodage GPU seul. Jamais de changement de taille : `scale_cuda` est moins fidèle que
+    swscale, surtout en réduction (crénelage : SSIM 0,67 contre 0,95 sur une mire 1080p → 720p). La qualité d'un fichier
+    livré passe avant la vitesse ; seuls les proxys réduisent l'image sur la carte.
+    `info` (ffprobe) : permet de reconnaître une source déjà à la taille demandée."""
     if opts["video_codec"] not in NVENC_ENCODERS or _pix(opts) != "yuv420p":
         return None
     filters = ["bwdif_cuda=mode=send_frame:deint=interlaced"] if opts["deinterlace"] else []
@@ -349,24 +351,12 @@ def cuda_filters(opts: dict, info: dict | None = None) -> list[str] | None:
         filters.append(f"fps={FPS_EXPR.get(opts['fps'], opts['fps'])}")
     if opts["resolution"] != "keep":
         w, h = (opts["width"], opts["height"]) if opts["resolution"] == "custom" else RES_SIZES[opts["resolution"]]
-        if opts["scale_mode"] == "height":
-            filters.append(f"scale_cuda=-2:{h}")
-        elif opts["scale_mode"] == "stretch":
-            filters += [f"scale_cuda={w}:{h}", "setsar=64/45" if opts["resolution"] == "sd_pal" else "setsar=1"]
-        elif opts["resolution"] != "sd_pal" and _fills_frame(info, w, h):
-            filters += [f"scale_cuda={w}:{h}", "setsar=1"]
-        else:
+        by_height = opts["scale_mode"] == "height"
+        if opts["resolution"] == "sd_pal" or not _same_size(info, None if by_height else w, h):
             return None
+        if not by_height:
+            filters.append("setsar=1")
     return filters
-
-
-def upload_filters(opts: dict, info: dict | None) -> list[str] | None:
-    """Fin de graphe quand l'image est dessinée sur CPU (texte, logo, sous-titres) : envoyée à la carte à sa taille
-    d'origine, puis redimensionnée et encodée par elle. None : filtres CPU du profil."""
-    if opts["resolution"] == "keep" or opts["fps"] != "keep" or opts["deinterlace"]:
-        return None
-    scale = cuda_filters(opts, info)
-    return None if scale is None else ["format=nv12", "hwupload_cuda", *scale]
 
 
 def _video_args(opts: dict, nvenc: bool, threads: int, cuda: bool = False,
@@ -442,7 +432,8 @@ def _audio_args(opts: dict) -> list[str]:
         args += ["-b:a", f"{opts['audio_bitrate']}k"]
     rate = opts["sample_rate"]
     # loudnorm sort en 192 kHz ; Opus, AC-3 et MP2 n'acceptent pas toutes les fréquences : 48 kHz par défaut.
-    if rate == "keep" and (opts["loudness"] != "none" or ac in ("opus", "ac3", "mp2")):
+    # MXF : 48 kHz seulement (une source à 44,1 kHz faisait échouer FFmpeg).
+    if opts["container"] == "mxf" or (rate == "keep" and (opts["loudness"] != "none" or ac in ("opus", "ac3", "mp2"))):
         rate = "48000"
     if rate != "keep":
         args += ["-ar", rate]
@@ -1348,7 +1339,7 @@ class MediaRunner:
             dst = os.path.join(work, f"output.{ext}")
             # GPU : décodage NVDEC de la source, encodage NVENC (profil H.264 / H.265 4:2:0), conversion HDR → SDR
             # en OpenCL ; repli : le même traitement entièrement sur CPU.
-            decodes = src is not None and o["op"] in ("convert", "overlay", "slate", "pse")
+            decodes = src is not None and o["op"] in ("convert", "overlay", "slate", "pse", "upscale", "downscale")
             enc = o.get("enc") or {}
             setting = enc.get("gpu", "auto")
             mode = self._decode_mode(info, setting) if decodes else None
@@ -1369,7 +1360,8 @@ class MediaRunner:
                     attempts.append(("gpu-full", whole, True))
                 attempts.append(("gpu", gargs, "opencl" if opencl else True))
             label = {"rewrap": "rewrap", "timecode": "timecode", "convert": "conversion", "overlay": "incrustation",
-                     "slate": "slate / mire", "pse": "analyse PSE (flashs)", "audiomap": "pistes audio"}[o["op"]]
+                     "slate": "slate / mire", "pse": "analyse PSE (flashs)", "audiomap": "pistes audio",
+                     "upscale": "agrandissement", "downscale": "réduction"}[o["op"]]
             self._step(job_id, label + (" (GPU)" if attempts else ""), 7)
             attempts.append(("cpu", args, False))
             self._ff_attempts(job_id, attempts, ops.op_duration(o, info), 7, 92, dst)
@@ -1397,6 +1389,9 @@ class MediaRunner:
                            "name": p.get("filename") or f"output.{ext}", "label": label}}
         if o["op"] == "timecode":
             result["timecode"] = extra["timecode"]
+        if o["op"] in ("upscale", "downscale"):
+            v = next((s for s in out_info.get("streams") or [] if s.get("codec_type") == "video"), {})
+            result.update(width=v.get("width"), height=v.get("height"), resized=ops.scale_size(o, info) is not None)
         return result
 
     def _analyze(self, job_id, p: dict) -> dict:
@@ -1586,8 +1581,6 @@ class MediaRunner:
                 nvenc = uses_nvenc(enc, self._gpu_ok())
                 if mode or nvenc:
                     tail, vcodec = ops.encode_parts(enc, self.threads, nvenc)
-                    if nvenc and (up := upload_filters(enc, info)):
-                        tail = up                        # image agrandie ou réduite par la carte, après les sous-titres
                     gargs = dops.subtitles_args(o, src, sub, dst, ext, (tail, vcodec), aargs, self.threads)
                     gargs = gargs[:-1] + ops._mux(container, enc["video_codec"]) + [dst]
                     if mode:

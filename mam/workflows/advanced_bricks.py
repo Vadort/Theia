@@ -77,7 +77,7 @@ def _run_op(ctx: StepContext, op: str) -> dict:
         _, ext, _ = media_ops.output_of(o, (src or {}).get("ext"))
         stem_default = os.path.splitext((asset.filename or asset.title) if asset else "slate")[0] + {
             "rewrap": "", "timecode": "", "convert": "_conv", "overlay": "_incrust", "slate": "_slate", "pse": "",
-            "audiomap": "_audio"}[op]
+            "audiomap": "_audio", "upscale": "_agrandi", "downscale": "_reduit"}[op]
         stem = render_template(ctx.params.get("filename") or "", ctx) or stem_default
         texts = {}
         if op == "overlay":
@@ -113,6 +113,10 @@ def _run_op(ctx: StepContext, op: str) -> dict:
     if result.get("timecode"):
         out["timecode"] = result["timecode"]
         out["message"] += f" · TC {result['timecode']}"
+    if op in ("upscale", "downscale"):
+        out.update(width=result.get("width"), height=result.get("height"), resized=bool(result.get("resized")))
+        size = f"{result.get('width')} × {result.get('height')}"
+        out["message"] += f" · {size}" if result.get("resized") else f" · taille gardée ({size})"
     return out
 
 
@@ -121,7 +125,23 @@ FILENAME_PARAM = Param("filename", "template", "Nom du fichier produit (sans ext
 OUTPUT_PARAM = Param("output", "choice", "Format de sortie", default="h264_web", choices=media_ops.OUTPUT_PROFILES,
                      help="Profils du transcodeur (codec, conteneur, son).")
 
+def _scale_params(up: bool) -> tuple:
+    return (SOURCE_PARAM,
+            Param("size", "choice", "Taille voulue", default="1080" if up else "720",
+                  choices=media_ops.UPSCALE_SIZES if up else media_ops.DOWNSCALE_SIZES,
+                  help="Proportions gardées, sans bande noire ; cadre tourné pour une image verticale. "
+                       + ("Une source déjà aussi grande garde sa taille." if up else "Une source déjà aussi petite garde sa taille.")),
+            Param("filter", "choice", "Méthode", default="lanczos", choices=media_ops.SCALE_FILTERS),
+            *((Param("sharpen", "choice", "Netteté ajoutée", default="none", choices=media_ops.SHARPEN),) if up else ()),
+            Param("output", "choice", "Format de sortie", default="h264",
+                  choices={k: v[0] for k, v in media_ops.SCALE_OUTPUTS.items()},
+                  help="Son gardé au même niveau. Source HDR ou 10 bits : choisir un format 10 bits (H.265 10 bits, ProRes)."),
+            FILENAME_PARAM)
+
+
 OP_PARAMS = {
+    "upscale": _scale_params(True),
+    "downscale": _scale_params(False),
     "rewrap": (SOURCE_PARAM,
                Param("container", "choice", "Nouveau conteneur", default="mov", choices=media_ops.REWRAP_CONTAINERS,
                      help="Flux copiés tels quels : aucun réencodage. Un codec que le conteneur n'accepte pas fait échouer "
@@ -423,8 +443,10 @@ def _run_regex(ctx: StepContext) -> dict:
 
 _rewrap, _timecode, _convert, _overlay, _slate, _pse = (_op_brick(k) for k in ("rewrap", "timecode", "convert", "overlay", "slate", "pse"))
 _audiomap = _op_brick("audiomap")
+_upscale, _downscale = _op_brick("upscale"), _op_brick("downscale")
 FILE_PRODUCES = (("file_name", "nom du fichier produit"), ("file_ext", "extension"), ("file_size", "taille (octets)"),
                  ("file_duration", "durée (s)"))
+SCALE_PRODUCES = (*FILE_PRODUCES, ("width", "largeur (pixels)"), ("height", "hauteur (pixels)"), ("resized", "taille changée (oui / non)"))
 
 ADVANCED_ACTIONS = {
     "media.analyze": (Brick("media.analyze", "action", "Analyse",
@@ -452,6 +474,14 @@ ADVANCED_ACTIONS = {
                             "Convertit la cadence (25 ↔ 29,97…) et l'espace colorimétrique (HDR PQ / HLG vers SDR "
                             "BT.709, BT.601 ↔ BT.709), réencodé au format choisi sur le worker.", "film", "Traitements",
                             OP_PARAMS["convert"], produces=FILE_PRODUCES), _convert[0], _convert[1]),
+    "media.upscale": (Brick("media.upscale", "action", "Agrandir (upscale)",
+                            "Agrandit l'image (vers HD, Full HD ou 4K) avec un filtre de haute qualité, proportions gardées. "
+                            "N'invente pas de détails et ne réduit jamais une source déjà plus grande.", "film", "Traitements",
+                            OP_PARAMS["upscale"], produces=SCALE_PRODUCES), _upscale[0], _upscale[1]),
+    "media.downscale": (Brick("media.downscale", "action", "Réduire (downscale)",
+                              "Réduit l'image (de la 4K vers Full HD, HD ou SD) avec un filtre de haute qualité, proportions "
+                              "gardées. N'agrandit jamais une source déjà plus petite.", "film", "Traitements",
+                              OP_PARAMS["downscale"], produces=SCALE_PRODUCES), _downscale[0], _downscale[1]),
     "media.overlay": (Brick("media.overlay", "action", "Incrustation",
                             "Incruste un logo, un texte avec variables et / ou le timecode (BITC) : fichiers de "
                             "validation, de visionnage.", "edit", "Traitements", OP_PARAMS["overlay"], produces=FILE_PRODUCES),

@@ -54,9 +54,10 @@ transcription occupe 2 des 4 places CPU. Les jobs en trop attendent leur tour, i
 
 - **Ajouter des places CPU** au-delà du nombre de cœurs n'accélère rien : les jobs se partagent les mêmes cœurs. Theia
   plafonne d'ailleurs les places à « cœurs ÷ `FFMPEG_CONTAINER_CPUS` ». Il faut plus de cœurs, ou un autre worker.
-- **Image gardée sur la carte** : Transcoder, changement de cadence et incrustations (H.264 / H.265 4:2:0) sont redimensionnés
-  par la carte quand la source, en pixels carrés, a déjà les proportions demandées (16:9 vers 16:9). S'il faut des bandes
-  noires, un recadrage, une conversion de couleurs ou un mélange d'images, ces filtres restent sur le processeur.
+- **Image gardée sur la carte** : Transcoder et changement de cadence (H.264 / H.265 4:2:0) quand la taille ne change pas.
+  Tout changement de taille d'un fichier livré est fait par le processeur : le redimensionnement de la carte est moins
+  fidèle, surtout en réduction (SSIM 0,67 contre 0,95 sur une mire très détaillée, 1080p vers 720p). Seuls les proxys, faits
+  pour le visionnage, sont réduits par la carte.
 - **Long média seul** : un job peut prendre jusqu'à `FFMPEG_CONTAINER_CPUS_BURST` cœurs (2) tant que le serveur en a de
   libres. Quand tout est pris, le noyau partage : les services du nœud et les proxys en direct passent avant les autres
   jobs. Ce réglage ne change pas le nombre de places ; les scripts gardent `FFMPEG_CONTAINER_CPUS`.

@@ -138,6 +138,7 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
     case 'media.rewrap': return `→ ${choice('container', p.container || 'mov')}`;
     case 'media.timecode': return p.mode === 'shift' ? `décale de ${p.negative ? '−' : '+'}${p.shift || '00:00:00:00'}` : p.mode === 'set' || !p.mode ? `TC ${p.timecode || '10:00:00:00'}` : choice('mode', p.mode);
     case 'media.convert': return [p.fps && p.fps !== 'keep' ? `${choice('fps', p.fps)}` : '', p.color && p.color !== 'none' ? choice('color', p.color) : ''].filter(Boolean).join(' · ') || 'rien à convertir';
+    case 'media.upscale': case 'media.downscale': return `${choice('size', p.size)} · ${choice('output', p.output)}`;
     case 'media.overlay': return [p.logo ? 'logo' : '', p.text ? `« ${String(p.text).slice(0, 40)} »` : '', p.bitc ? 'BITC' : ''].filter(Boolean).join(' + ') || 'rien à incruster';
     case 'media.slate': return `${choice('mode', p.mode || 'alone')} · ${choice('size', p.size || '1080')}`;
     case 'media.detect': return [['max_black', 'noirs'], ['max_freeze', 'figés'], ['max_silence', 'silences']]

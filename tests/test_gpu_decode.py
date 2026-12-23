@@ -47,9 +47,9 @@ def _opts(**kw):
 
 def test_transcode_full_gpu_only_when_every_setting_has_a_cuda_equivalent():
     a = media.transcode_args("/w/source", "/w/o.mp4", _opts(resolution="720", scale_mode="height", deinterlace=True),
-                             True, 2, "full")
+                             True, 2, "full", _info())
     assert a[:4] == ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-    assert a[a.index("-vf") + 1] == "bwdif_cuda=mode=send_frame:deint=interlaced,scale_cuda=-2:720"
+    assert a[a.index("-vf") + 1] == "bwdif_cuda=mode=send_frame:deint=interlaced"
     assert a[a.index("-c:v") + 1] == "h264_nvenc"
     # Bandes noires (pad) : pas d'équivalent CUDA → décodage GPU, filtres CPU.
     b = media.transcode_args("/w/source", "/w/o.mp4", _opts(resolution="720", scale_mode="fit"), True, 2, "full")
@@ -125,29 +125,71 @@ def _info(w=1280, h=720, **v):
             "format": {"duration": "60"}}
 
 
-def test_fit_stays_on_the_gpu_only_when_no_bars_are_needed():
-    from mam.workflows import media
+def test_delivered_files_are_never_resized_by_the_gpu():
+    """scale_cuda est moins fidèle que swscale : la chaîne « tout sur la carte » n'est prise qu'à taille égale."""
     o = media.clean_transcode({"container": "mp4", "video_codec": "h264", "resolution": "1080", "fps": "29.97"})
-    assert o["scale_mode"] == "fit"
-    assert media.cuda_filters(o, _info()) == ["fps=30000/1001", "scale_cuda=1920:1080", "setsar=1"]
-    for bad in (_info(720, 576), _info(1440, 1080, sample_aspect_ratio="4:3"), _info(pix_fmt="yuvj420p"),
-                _info(side_data_list=[{"rotation": 180}]), _info(0, 0), None):       # bandes, pixels non carrés, rotation, inconnu
+    same = _info(1920, 1080)
+    assert media.cuda_filters(o, same) == ["fps=30000/1001", "setsar=1"]
+    for bad in (_info(), _info(3840, 2160), _info(1440, 1080, sample_aspect_ratio="4:3"), _info(0, 0), None,
+                _info(1920, 1080, pix_fmt="yuvj420p"), _info(1920, 1080, side_data_list=[{"rotation": 180}])):
         assert media.cuda_filters(o, bad) is None
-    args = media.transcode_args("/w/s", "/w/d", o, True, 2, "full", _info())
-    assert args[:4] == ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"] and "pad=" not in " ".join(args)
-    assert "pad=1920:1080" in " ".join(media.transcode_args("/w/s", "/w/d", o, True, 2, "full", _info(720, 576)))
+    for mode in media.SCALE_MODES:
+        for size in ((1280, 720), (3840, 2160)):                                     # agrandi, réduit
+            a = media.transcode_args("/w/s", "/w/d", {**o, "scale_mode": mode}, True, 2, "full", _info(*size))
+            assert "scale_cuda" not in " ".join(a) and "-hwaccel_output_format" not in a and "scale=" in " ".join(a)
+    a = media.transcode_args("/w/s", "/w/d", o, True, 2, "full", same)
+    assert a[:4] == ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"] and "scale" not in a[a.index("-vf") + 1]
 
 
-def test_convert_and_overlay_scale_on_the_gpu():
+def test_frame_rate_change_stays_on_the_gpu_at_the_same_size():
     from mam.workflows import media_ops as ops
     c = ops.clean_op("convert", {"fps": "29.97", "fps_method": "drop", "output": "h264_web"})
-    a = ops.gpu_args(c, "/w/s", "/w/d", "/w", _info(), {})
-    assert a[a.index("-vf") + 1] == "fps=30000/1001,scale_cuda=1920:1080,setsar=1" and "-hwaccel_output_format" in a
-    assert ops.gpu_args(ops.clean_op("convert", {"fps": "29.97", "fps_method": "blend", "output": "h264_web"}),
-                        "/w/s", "/w/d", "/w", _info(), {}) is None                   # images mélangées : filtre CPU
-    v = ops.clean_op("overlay", {"text": "x", "bitc": True, "output": "h264_web"})
-    a = ops.gpu_args(v, "/w/s", "/w/d", "/w", _info(), {"text_file": "/w/t"})
-    graph = a[a.index("-filter_complex") + 1]
-    assert graph.endswith("format=nv12,hwupload_cuda,scale_cuda=1920:1080,setsar=1[vout]") and graph.count("drawtext") == 2
-    assert "-hwaccel_output_format" not in a                                         # dessin sur CPU : images en mémoire
-    assert ops.gpu_args(v, "/w/s", "/w/d", "/w", _info(720, 576), {"text_file": "/w/t"}) is None
+    a = ops.gpu_args(c, "/w/s", "/w/d", "/w", _info(1920, 1080), {})
+    assert a[a.index("-vf") + 1] == "fps=30000/1001,setsar=1" and "-hwaccel_output_format" in a
+    assert ops.gpu_args(c, "/w/s", "/w/d", "/w", _info(), {}) is None                 # 720p → 1080p : processeur
+    blend = ops.clean_op("convert", {"fps": "29.97", "fps_method": "blend", "output": "h264_web"})
+    assert ops.gpu_args(blend, "/w/s", "/w/d", "/w", _info(1920, 1080), {}) is None
+    v = ops.clean_op("overlay", {"text": "x", "output": "h264_web"})
+    assert ops.gpu_args(v, "/w/s", "/w/d", "/w", _info(1920, 1080), {"text_file": "/w/t"}) is None
+
+
+# --- Briques Agrandir / Réduire ---------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("op,size,source,expected", [
+    ("upscale", "1080", _info(1280, 720), (1920, 1080)),
+    ("upscale", "2160", _info(1920, 1080), (3840, 2160)),
+    ("upscale", "1080", _info(720, 576, sample_aspect_ratio="64:45"), (1920, 1080)),   # SD anamorphique : pixels carrés
+    ("upscale", "1080", _info(640, 480), (1440, 1080)),                               # 4:3 : pas de bande
+    ("upscale", "1080", _info(720, 1280), (1080, 1920)),                              # vertical
+    ("upscale", "1080", _info(1280, 720, side_data_list=[{"rotation": -90}]), (1080, 1920)),
+    ("upscale", "1080", _info(1920, 1080), None), ("upscale", "1080", _info(3840, 2160), None),
+    ("downscale", "1080", _info(3840, 2160), (1920, 1080)),
+    ("downscale", "720", _info(1920, 800), (1280, 534)),                              # cinéma, dimensions paires
+    ("downscale", "720", _info(1280, 720), None), ("downscale", "720", _info(640, 360), None),
+])
+def test_scale_size_keeps_proportions_and_never_goes_the_wrong_way(op, size, source, expected):
+    from mam.workflows import media_ops as ops
+    o = ops.clean_op(op, {"size": size})
+    assert ops.scale_size(o, source) == expected
+    vf = (a := ops.op_args(o, "/w/s", "/w/d", "/w", source, {}, 2, nvenc=True))[a.index("-vf") + 1]
+    assert (f"scale={expected[0]}:{expected[1]}:flags=lanczos+accurate_rnd" in vf) if expected else "lanczos" not in vf
+    assert "scale_cuda" not in vf and "loudnorm" not in " ".join(a) and "h264_nvenc" in a
+    assert ops.gpu_args(o, "/w/s", "/w/d", "/w", source, {}) is None
+
+
+def test_scale_options_are_checked():
+    from mam.workflows import media_ops as ops
+    assert ops.clean_op("upscale", {"sharpen": "light"})["sharpen"] == "light"
+    assert ops.clean_op("downscale", {"sharpen": "light"})["sharpen"] == "none"
+    for op, bad in (("upscale", {"size": "360"}), ("downscale", {"size": "2160"}), ("upscale", {"filter": "x;y"}),
+                    ("downscale", {"output": "h264_web"})):
+        with pytest.raises(media.OptionError):
+            ops.clean_op(op, bad)
+    for k in ops.SCALE_OUTPUTS:
+        o = ops.clean_op("upscale", {"output": k})
+        assert o["enc"]["resolution"] == "keep" and o["enc"]["loudness"] == "none"
+
+
+def test_mxf_audio_is_always_48_khz():
+    a = media.transcode_args("/w/s", "/w/d", media.clean_transcode(media.PROFILES["dnxhr_hq_mxf"][1]))
+    assert a[a.index("-ar") + 1] == "48000"
