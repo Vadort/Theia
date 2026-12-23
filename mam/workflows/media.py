@@ -2008,7 +2008,7 @@ class MediaRunner:
         if not os.path.exists(final):
             return False
         policy = p.get("conflict", "fail")
-        if p.get("companion"):
+        if p.get("companion") or p.get("not_media"):
             from mam.models import Asset, StorageCompanionFile
             rel = os.path.relpath(final, base)
             with self.session() as db:
@@ -2019,15 +2019,16 @@ class MediaRunner:
                 # Partage SMB : « Film.MXF » et « film.mxf » sont le même fichier.
                 media_there = db.scalar(select(Asset.id).where(Asset.storage_id == sid,
                                                                func.lower(Asset.location_path) == func.lower(rel)).limit(1))
-            if media_there is not None and policy == "overwrite":
+            if media_there is not None and policy == "overwrite" and p.get("companion"):
                 raise JobFailed(f"« {p['filename']} » est un média de Theia sur « {name} » : jamais remplacé par un fichier "
                                 "annexe ; choisissez un autre nom ou « Renommer »")
         if policy == "fail":
             raise JobFailed(f"« {p['filename']} » existe déjà sur « {name} »")
         return False
 
-    def _register_companion(self, job_id, sid, rel: str) -> None:
-        """Fichier annexe noté AVANT son écriture : un scan qui passe à cet instant ne l'indexe pas."""
+    def _register_companion(self, job_id, sid, rel: str, attached: bool = True) -> None:
+        """Fichier noté AVANT son écriture : un scan qui passe à cet instant ne l'indexe pas. `attached` : fichier annexe,
+        supprimé avec le média ; sinon (« Déposer » sur un stockage choisi) livraison gardée quand le média est supprimé."""
         from mam.models import StorageCompanionFile, WorkflowMediaJob
         with self.session() as db:
             job = db.get(WorkflowMediaJob, job_id)
@@ -2037,7 +2038,7 @@ class MediaRunner:
                 row = StorageCompanionFile(storage_id=sid, path=rel)
                 db.add(row)
             row.job_id, row.written_at = job_id, datetime.now(timezone.utc)
-            row.asset_id, row.size, row.mtime = job.asset_id if job else None, None, None
+            row.asset_id, row.size, row.mtime = job.asset_id if job and attached else None, None, None
             db.commit()
 
     def _companion_written(self, sid, rel: str, size: int, mtime: float) -> None:
@@ -2080,8 +2081,8 @@ class MediaRunner:
             size = os.path.getsize(tmp)
             if total and size != total:
                 raise JobFailed(f"copie incomplète ({size} octets sur {total})")
-            if p.get("companion"):
-                self._register_companion(job_id, sid, os.path.relpath(final, base))
+            if p.get("companion") or p.get("not_media"):
+                self._register_companion(job_id, sid, os.path.relpath(final, base), bool(p.get("companion")))
             os.replace(tmp, final)
         finally:
             if os.path.exists(tmp):
@@ -2090,7 +2091,7 @@ class MediaRunner:
                 except OSError:
                     log.warning("fichier temporaire de dépôt non supprimé", extra={"event": "workflow_deposit_tmp_left"})
         rel, mtime = os.path.relpath(final, base), os.path.getmtime(final)
-        if p.get("companion"):
+        if p.get("companion") or p.get("not_media"):
             self._companion_written(sid, rel, size, mtime)
         return {"storage": name, "path": rel, "size": size, "mtime": mtime}
 

@@ -45,7 +45,7 @@ export function fixityCard({ api, signal }) {
         h('thead', {}, h('tr', {}, ['Média', 'Problème', 'Constaté', 'Actions'].map((x) => h('th', { scope: 'col' }, x)))), h('tbody', {}, d.damaged.map(row)))) : null,
       h('div', { class: 'field field-check' }, enabled, h('label', { for: 'fx-on' }, 'Contrôler les fichiers')),
       h('div', { class: 'field' }, h('label', { for: 'fx-days' }, 'Relire chaque fichier tous les (jours)'), days),
-      h('div', { class: 'field' }, h('label', { for: 'fx-mbps' }, 'Vitesse de lecture (Mo par seconde)'), mbps, h('p', { class: 'help' }, 'Quatre fois moins pendant les traitements.')),
+      h('div', { class: 'field' }, h('label', { for: 'fx-mbps' }, 'Vitesse de lecture (Mo par seconde)'), mbps),
       h('div', { class: 'actions' }, save), msg);
   };
   api.fixity(signal).then((data) => { d = data; draw(); }).catch((err) => { if (!signal.aborted) replace(card, title(), errorState(err, { what: 'l’intégrité des médias' })); });

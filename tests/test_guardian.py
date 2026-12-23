@@ -180,7 +180,8 @@ def test_damaged_and_missing_files_are_found(media):
     files.data["a"] = b"a" * 4999 + b"Z"                             # même taille, un octet changé
     del files.data["b"]
     assert run(days=61) == 3
-    assert (state("a"), state("b"), state("c")) == ("changed", "missing", "ok")
+    assert (state("a"), state("b"), state("c")) == ("changed", "ok", "ok")      # introuvable : confirmé une heure plus tard
+    assert run(hours=1, minutes=1) == 1 and state("b") == "missing"
     with Session() as s:
         found = fixity.alerts(s)
         assert len(found) == 2 and {f["labels"]["severity"] for f in found} == {"critical"} and fixity.summary(s)["problems"] == 2
@@ -273,6 +274,7 @@ def test_damaged_media_reaches_the_admins_without_monitoring(media):
     run()
     del files.data["a"]
     run(days=91)
+    run(hours=1, minutes=1)                                          # introuvable : confirmé une heure plus tard
     with Session() as s:
         s.add_all([User(username="chef", email="chef@x.org", password_hash="x", is_admin=True), AppSetting(key="alerts", value={"enabled": True, "channel": "c"})])
         s.commit()
@@ -326,3 +328,36 @@ def test_media_deleted_while_being_read_is_never_reported(media):
     assert state("a") == "ok" and state("b") is None
     with Session() as s:
         assert fixity.alerts(s) == []
+
+
+@pytest.mark.parametrize("how", ["supprimé dans Theia", "absent d'après l'indexation"])
+def test_removed_media_leaves_the_problem_list_at_once(media, how):
+    """Fichier en défaut puis média supprimé (interface, workflow) ou vu absent par l'indexation : plus rien n'est signalé."""
+    Session, files, add, run, state = media
+    aid = add("a")
+    run()
+    files.data["a"] = b"y" * 5000
+    run(days=91)
+    with Session() as s:
+        assert len(fixity.alerts(s)) == 1
+        if how == "supprimé dans Theia":
+            s.delete(s.get(Asset, aid))
+        else:
+            s.get(Asset, aid).missing_since = datetime.now(timezone.utc)
+        s.commit()
+        assert fixity.alerts(s) == [] and fixity.problems(s) == []
+        assert fixity.summary(s) == {"total": 0, "ok": 0, "problems": 0, "oldest": None}
+
+
+def test_file_purged_before_its_record_is_not_a_problem(media):
+    """Brique « Supprimer » : les fichiers partent d'abord, la fiche ensuite ; une lecture entre les deux ne signale rien."""
+    Session, files, add, run, state = media
+    aid = add("a")
+    run()
+    del files.data["a"]
+    assert run(days=91) == 1 and state("a") == "ok"
+    with Session() as s:
+        assert fixity.alerts(s) == []
+        s.delete(s.get(Asset, aid))
+        s.commit()
+    assert run(hours=2) == 0

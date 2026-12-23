@@ -112,6 +112,8 @@ docker compose up -d                                         # puis http://local
   SHA-256 de chaque original et le relit tous les 90 jours, à 20 Mo/s (5 Mo/s pendant les traitements ; réglable). Fichier abîmé,
   disparu ou illisible : liste dans Paramètres et alerte aux administrateurs. Theia ne copie et ne répare rien : remettre le bon
   fichier depuis votre propre copie, puis **Relire**. Un stockage arrêté ou non monté n'est jamais pris pour un fichier perdu.
-  Fichiers SMB/NFS : un remplacement normal (date ou taille changées) n'est pas signalé.
+  Fichiers SMB/NFS : un remplacement normal (date ou taille changées) n'est pas signalé. Un média supprimé (interface, workflow)
+  ou absent de son stockage d'après l'indexation n'est jamais signalé ici ; un fichier introuvable est revérifié une heure plus
+  tard avant d'être déclaré disparu.
 - **Notifications par Alertmanager** : copier `deploy/monitoring/alertmanager.yml` hors du dépôt, y déclarer un récepteur (e-mail, webhook…), l'indiquer par `scripts/install.sh --set ALERTMANAGER_CONFIG=<fichier>` (Swarm : `MAM_ALERTMANAGER_CONFIG` dans `production.env`), puis `docker compose up -d alertmanager`. Les secrets des récepteurs ne vont jamais dans Git.
 - **Tests** : `tests/test_monitoring.py` vérifie que les tableaux générés sont à jour, que les cibles Swarm et Compose portent les mêmes étiquettes et que chaque requête porte sur une métrique réellement exposée (liste relevée sur la pile déployée : `tests/fixtures/compose_exporter_metrics.txt`). Il vérifie aussi les cibles Prometheus, l'absence de secrets en clair et l'absence de port publié hors de la boucle locale.

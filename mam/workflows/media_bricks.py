@@ -817,7 +817,7 @@ def _run_deposit(ctx: StepContext) -> dict:
             raise BrickError(f"sous-dossier invalide : {exc}") from None
     items = [{"source_key": f["key"], "size": f.get("size"), "filename": name_of(f)} for f in files]
     await_job(ctx, "deposit", {**items[0], **({"files": items} if len(items) > 1 else {}), "storage_id": ctx.params["storage_id"],
-                               "subdir": subdir, "conflict": conflict},
+                               "subdir": subdir, "conflict": conflict, "not_media": True},
               {"source": files[0].get("label")})
 
 
@@ -997,7 +997,8 @@ MEDIA_ACTIONS = {
                    _validate_copy, _run_link),
     "media.deposit": (Brick("media.deposit", "action", "Déposer sur un stockage",
                             "Copie un fichier (original, proxy ou fichier produit) sur un stockage SMB/NFS en écriture, "
-                            "sous un nom choisi, ou à côté de l'original ; jamais de fichier partiel sous le nom final.", "upload", "Traitements",
+                            "sous un nom choisi, ou à côté de l'original ; jamais de fichier partiel sous le nom final. "
+                            "Le fichier déposé n'est pas indexé : il ne devient pas un média.", "upload", "Traitements",
                             (Param("source", "choice", "Fichier", default="last", choices=DEPOSIT_SOURCES),
                              Param("place", "choice", "Où", default="storage", choices=DEPOSIT_PLACES,
                                    help="À côté de l'original : son stockage SMB/NFS doit être en lecture et écriture. Original "

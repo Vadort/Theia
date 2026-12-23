@@ -5,7 +5,8 @@ stockage. Lecture lente (réglable, quatre fois plus lente pendant les traitemen
 
 Jamais de fausse alerte pour une panne : stockage injoignable ou non monté → aucune conclusion, repris plus tard. Une différence
 est relue une seconde fois avant d'être signalée. Fichier d'un stockage réseau remplacé par son propriétaire (date ou taille
-changées) : nouvelle empreinte ; son absence est déjà signalée par le scan du stockage.
+changées) : nouvelle empreinte ; son absence est déjà signalée par le scan du stockage. Média supprimé (interface, workflow) ou absent
+de son stockage d'après l'indexation : jamais un problème d'intégrité, il sort de la liste aussitôt.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ DEFAULTS = {"enabled": True, "days": 90, "mbps": 20}
 ALERT = "fixity:"
 PROBLEMS = {"changed": "contenu modifié ou abîmé", "missing": "fichier disparu", "unreadable": "fichier illisible"}
 READ_ATTEMPTS = 3
+MISSING_ATTEMPTS = 2                       # à une heure d'intervalle : une suppression en cours n'est pas une disparition
 RETRY = timedelta(hours=1)
 RECHECK_PROBLEM = timedelta(days=1)        # fichier remis en place : le problème se referme seul
 CLEAN_SECONDS = 3600
@@ -54,16 +56,21 @@ def _originals():
                  select(AssetVersion.storage_key.label("key")))
 
 
+def _watched():
+    """Fichiers encore à surveiller : ceux d'un média supprimé ou absent de son stockage n'y sont plus."""
+    return FileCheck.storage_key.in_(select(_originals().subquery().c.key))
+
+
 def summary(db: Session) -> dict:
     keys = _originals().subquery()
-    states = dict(db.execute(select(FileCheck.state, func.count()).where(FileCheck.checked_at.is_not(None)).group_by(FileCheck.state)).all())
+    states = dict(db.execute(select(FileCheck.state, func.count()).where(FileCheck.checked_at.is_not(None), _watched()).group_by(FileCheck.state)).all())
     return {"total": db.scalar(select(func.count()).select_from(keys)) or 0, "ok": states.pop("ok", 0), "problems": sum(states.values()),
-            "oldest": db.scalar(select(func.min(FileCheck.checked_at)))}
+            "oldest": db.scalar(select(func.min(FileCheck.checked_at)).where(_watched()))}
 
 
 def problems(db: Session, limit: int = 200) -> list[tuple[FileCheck, Asset | None]]:
     """Fichiers en défaut et un média qui les utilise (original actuel, ou version remplacée)."""
-    rows = list(db.scalars(select(FileCheck).where(FileCheck.state != "ok").order_by(FileCheck.found_at.desc()).limit(limit)))
+    rows = list(db.scalars(select(FileCheck).where(FileCheck.state != "ok", _watched()).order_by(FileCheck.found_at.desc()).limit(limit)))
     keys = [r.storage_key for r in rows]
     owners = {v.storage_key: a for v, a in db.execute(select(AssetVersion, Asset).join(Asset, Asset.id == AssetVersion.asset_id).where(AssetVersion.storage_key.in_(keys)))}
     owners.update({a.storage_key: a for a in db.scalars(select(Asset).where(Asset.storage_key.in_(keys)))})
@@ -164,6 +171,8 @@ class Checker:
         except ObjectNotFound:
             if network:                                                # le scan du stockage le signale déjà sur la fiche
                 return self._save(key, postpone=True)
+            if state != "missing" and attempts + 1 < MISSING_ATTEMPTS:
+                return self._save(key, postpone=True, attempts=attempts + 1)
             return self._save(key, state="missing")
         except StorageUnavailable:
             return self._save(key, postpone=True)

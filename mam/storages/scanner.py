@@ -9,7 +9,7 @@ Un scan parcourt le montage et compare à PostgreSQL (clé unique stockage + che
 - fichier modifié (taille ou date) → asset mis à jour et réindexé, dérivés régénérés ;
 - fichier disparu → asset marqué « absent du stockage » (jamais supprimé automatiquement) ;
 - fichier réapparu → marque retirée ;
-- fichier annexe écrit par un workflow (vidéo à côté de l'original… : `storage_companion_files`) → ignoré ;
+- fichier écrit par un workflow (« Déposer sur un stockage », vidéo à côté de l'original… : `storage_companion_files`) → ignoré ;
 - chemin trop long, lien symbolique, fichier caché (dont les `.xxx.partial` de l'ingest) → ignoré.
 Tous les dossiers et sous-dossiers du partage sont parcourus (stockage en lecture seule ou en lecture/écriture),
 **sauf les dossiers créés par Theia** :
@@ -93,7 +93,9 @@ def excluded(rel: str, dirs: set[str]) -> bool:
 
 
 def is_companion(db, storage_id, path: str) -> bool:
-    """Vrai si ce fichier est un fichier annexe écrit par un workflow (jamais indexé)."""
+    """Vrai si ce fichier a été écrit par un workflow (jamais indexé), sauf s'il a remplacé un média déjà connu."""
+    if db.scalar(select(Asset.id).where(Asset.storage_id == storage_id, Asset.location_path == path)) is not None:
+        return False
     return db.scalar(select(StorageCompanionFile.id).where(StorageCompanionFile.storage_id == storage_id,
                                                            StorageCompanionFile.path == path)) is not None
 

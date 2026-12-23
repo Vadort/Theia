@@ -263,3 +263,38 @@ def test_files_of_a_living_asset_are_never_swept_early(media_world):
     _transcribed(media_world)
     engine.sweep_work_files(media_world[1], 30, storage=storage)
     assert len([k for k in base.objects if k.startswith("workflow/")]) == 3
+
+
+def test_deposited_video_stays_on_the_storage_and_is_never_indexed(media_world):
+    """« Déposer » un transcodage sur un stockage indexé : noté avant l'écriture, ignoré par le scan, gardé si le média
+    d'origine est supprimé."""
+    from mam.asset_files import release_files
+    from mam.storages.scanner import is_companion
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    sid = add_storage(Session, ids, tmp)
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"ORIGINAL", "video/mp4")
+    run, st = launch(media_world, [
+        node("tr", "media.transcode", container="mp4", video_codec="h264", audio_codec="aac", filename="final"),
+        node("d", "media.deposit", source="last", storage_id=str(sid), subdir="livraisons")], a)
+    assert run.status == "succeeded", run.error
+    with Session() as s:
+        row = s.scalars(select(StorageCompanionFile)).one()
+        assert (row.storage_id, row.path, row.asset_id) == (sid, st["d"].output["path"], None) and row.size
+        assert (tmp / str(sid) / row.path).is_file() and is_companion(s, sid, row.path)
+        assert release_files(s, s.get(Asset, a), network=True) == 0
+
+
+def test_file_that_replaced_a_known_media_is_still_followed(scan_env):
+    from mam.storages.scanner import is_companion
+    Session, queue, sid, _, d, put, scan, sc = scan_env
+    put("film.mp4")
+    watch(Session, sid)
+    run_due(sc)
+    sc.advance(STABLE + 1)
+    run_due(sc)
+    with Session() as s:
+        s.add(StorageCompanionFile(storage_id=sid, path="film.mp4", written_at=datetime.now(timezone.utc)))
+        s.commit()
+        assert set(assets(Session, sid)) == {"film.mp4"} and not is_companion(s, sid, "film.mp4")
