@@ -27,6 +27,8 @@ Première version publique, en préparation (0.1.0).
   l'utilisateur dont le workflow ou le proxy échoue, si l'administrateur le choisit
 - Service `guardian` : prévient quand Theia ne répond plus, même manager éteint, et relit les fichiers originaux pour signaler un
   fichier abîmé ou disparu
+- Panne d'un service (Redis, MinIO, PostgreSQL, worker, réseau…) : workflows, envois et proxys attendent son retour au lieu
+  d'échouer ; tâches d'un worker mort reprises en 3 min au lieu de 15. Testé par `scripts/pannes/`
 - Destinations FTPS : serveurs qui exigent la réutilisation de session TLS (vsftpd, ProFTPD)
 - Profils AV1 (MP4 8 et 10 bits, WebM), proposés aussi par les briques qui réencodent l'image
 - Briques « Agrandir (upscale) » et « Réduire (downscale) » ; un fichier livré n'est jamais redimensionné par la carte, moins

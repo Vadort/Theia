@@ -1,0 +1,55 @@
+# Pile JETABLE des tests de pannes (projet « theiapannes ») : surcouche de docker-compose.yml, lancée par pannes.py.
+# Peut tourner à côté d'une pile Theia en service : étiquette des jobs FFmpeg, volumes, réseaux et ports à part. Images déjà
+# construites (PANNES_TAG). Ne jamais l'utiliser pour de vrais médias.
+x-env: &env
+  build: !reset null
+  env_file: !override [ "${PANNES_ENV:?}" ]
+x-runtime: &runtime
+  <<: *env
+  image: mam-runtime:${PANNES_TAG:?}
+x-media: &media
+  <<: *env
+  image: mam-media:${PANNES_TAG:?}
+services:
+  postgres:
+    env_file: !override [ "${PANNES_ENV:?}" ]
+  minio:
+    ports: !reset []
+  api:
+    <<: *runtime
+    ports: !override [ "127.0.0.1:18100:8000" ]
+  search-sync:
+    <<: *runtime
+  workflow:
+    <<: *runtime
+  guardian:
+    <<: *runtime
+  script-proxy:
+    <<: *runtime
+  indexer:
+    <<: *media
+  transcoder:
+    <<: *media
+  ingest:
+    <<: *media
+    ports: !override [ "127.0.0.1:19100-19103:9000-9003/udp" ]
+  ffmpeg-launcher:
+    build: !reset null
+    image: mam-runtime:${PANNES_TAG:?}
+    environment:
+      FFMPEG_JOB_LABEL: theiapannes.ffmpeg-job
+      FFMPEG_JOB_IMAGE: mam-media:${PANNES_TAG:?}
+      FFMPEG_WORK_VOLUME: theiapannes-ffmpeg-work
+      FFMPEG_INPUT_VOLUME: theiapannes_ingestwork
+      SCRIPT_EGRESS_NETWORK: theiapannes_script-egress
+  storage-mounter:
+    build: !reset null
+    profiles: [ "jamais" ]      # service privilégié : non démarré
+networks:
+  scriptnet:
+    name: theiapannes_script-egress
+volumes:
+  ingestwork:
+    name: theiapannes_ingestwork
+  ffmpegwork:
+    name: theiapannes-ffmpeg-work

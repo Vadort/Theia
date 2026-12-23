@@ -598,6 +598,8 @@ du propriétaire et avec l'identifiant du workflow et de l'exécution ; la gesti
 - **Échec sans trace** : en cas d'erreur, la transaction est annulée (l'action ne laisse rien), puis l'échec est
   noté. Erreur passagère (base, réseau) : nouvel essai après 30 s, 60 s… (`WORKFLOW_MAX_ATTEMPTS`, 3 par défaut) ;
   erreur définitive (droit, média supprimé, valeur refusée) : échec immédiat.
+- **Service arrêté** (Redis ou MinIO) : l'étape attend son retour sans user un essai, et le travail interrompu est refait. Détail
+  par service : [déploiement, « Quand un service s'arrête »](deployment.md#quand-un-service-sarrête).
 - **Ordre** : les exécutions les plus anciennes passent d'abord.
 
 ## Charge

@@ -583,6 +583,30 @@ Si elle peut redémarrer vite, mieux vaut attendre ; rien n'est à promouvoir. L
 L'application reçoit les deux adresses (`DB_REPLICA_HOST`) et garde celle qui accepte les écritures. Alertes : réplique
 déconnectée, réplique en retard, base basculée sur le worker. Fonctionnement : `deploy/postgres/ha.sh`.
 
+### Quand un service s'arrête
+
+Docker relance un service arrêté, et ce qui était en cours reprend sans intervention. Un travail interrompu est refait depuis le
+début, sans doublon.
+
+| Service perdu | Pendant la panne | Au retour |
+|---|---|---|
+| Redis | dépôts acceptés ; traitements en attente | reprise en quelques secondes ; média déposé pendant la panne : 3 à 4 min |
+| MinIO | dépôts et lecture refusés ; traitements en attente. MinIO figé : signalé par son contrôle de santé, puis relancé | reprise en moins d'une minute |
+| PostgreSQL | Theia indisponible (la réplique prend le relais si la panne dure) | reprise en quelques secondes |
+| Elasticsearch, search-sync | recherche simplifiée faite par PostgreSQL ; rien d'autre ne s'arrête | index complété automatiquement |
+| API | interface indisponible ; les traitements continuent (plusieurs réplicas : les autres répondent) | immédiat |
+| Transcoder, indexer | leurs traitements attendent | tâche tuée en plein travail : reprise en 3 min |
+| Moteur de workflows, lanceur FFmpeg | les jobs attendent | reprise en quelques secondes |
+| Ingest | le flux n'est plus enregistré | la partie déjà enregistrée est gardée ; l'enregistrement reprend dans un second fichier |
+| Worker entier, ou son réseau | aucun traitement ; dépôts acceptés | reprise en 3 min environ |
+| **Manager entier** | **Theia est arrêté** : l'API, MinIO, Redis et la base y sont. Le service `guardian` prévient | reprise au redémarrage |
+
+Un fichier abîmé échoue toujours tout de suite. Une panne qui dure n'est pas attendue sans fin : un travail de workflow ou un envoi est
+abandonné après 8 interruptions, une tâche de fond après 30 (le rattrapage la reprend ensuite).
+
+Vérifié par `scripts/pannes/pannes.py`, qui coupe un ou deux services au milieu de vrais traitements, dans une pile jetable :
+[résultats](../scripts/pannes/RESULTS.md).
+
 ### Sauvegardes
 
 **Depuis l'interface (recommandé)** : Paramètres → **Sauvegardes de la base** (administrateurs).
