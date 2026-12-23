@@ -345,6 +345,7 @@ Ports internes (8090 lanceur FFmpeg, 8091 montage des stockages, 9100 métriques
 | volume `mam-ffmpeg-work` → `/work` | transcoder, conteneurs FFmpeg | dossiers temporaires des jobs (supprimés à la fin) |
 | volume `mam_ingestwork` → `/ingest` | ingest | enregistrements SRT et MXL en cours |
 | `MXL_DOMAIN` (`/dev/shm/mxl`) → `/mxl` | hôte ; api, ingest (lecture seule) | domaine MXL où les applications de production écrivent leurs flux (tmpfs ; recréé vide par Docker au démarrage s'il a disparu) |
+| volume `DB_PGSQL` → `/DB_PGSQL` | transcoder | sauvegardes locales de la base (dossier `BACKUP`), actives par défaut |
 | `~/mam-backups` (`BACKUP_DIR`) | hôte | sauvegardes (`scripts/backup.sh`) |
 | `/var/run/docker.sock` | ffmpeg-launcher ; Alloy (lecture seule) | création des conteneurs FFmpeg ; lecture des logs |
 
@@ -810,6 +811,10 @@ Ce qu'il faut sauvegarder :
   retenté 3 fois, à 10 minutes d'intervalle.
 - **Où** : un dossier d'un **stockage SMB ou NFS** en lecture et écriture (page Stockages), ou une **destination SFTP, FTPS,
   FTP ou S3** de Paramètres → Destinations (à tester là-bas). Le dossier choisi sur un stockage n'est jamais indexé comme média.
+- **Copie locale** : activée par défaut (case à décocher), aux mêmes horaires, en plus de la réplique et de la destination
+  ci-dessus. Dossier `BACKUP` du volume Docker `DB_PGSQL`, sur le serveur qui traite les médias (nœud `mam.ingest` en Swarm) :
+  `/var/lib/docker/volumes/DB_PGSQL/_data/BACKUP`. Une panne de ce serveur emporte ces copies : si la base y est aussi,
+  ajoutez une destination ailleurs.
 - **Quoi** : dump complet compressé (`pg_dump -Fc`), relu avant d'être déposé sous son nom final
   (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
 - **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à

@@ -929,17 +929,17 @@ class AppSetting(Base):
 
 
 class DbBackup(Base):
-    """Sauvegarde de la base (mam.dbbackup) : planifiée (`slot` : créneau, unique) ou lancée à la main.
+    """Sauvegarde de la base (mam.dbbackup) : planifiée (`slot` : créneau, unique par destination) ou lancée à la main.
     status : pending | running | done | failed | deleting (fichier à supprimer) | deleted (créneau déjà fait)."""
 
     __tablename__ = "db_backups"
-    __table_args__ = (UniqueConstraint("slot", name="uq_db_backups_slot"), Index("ix_db_backups_status", "status", "created_at"))
+    __table_args__ = (UniqueConstraint("slot", "destination", name="uq_db_backups_slot"), Index("ix_db_backups_status", "status", "created_at"))
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     origin: Mapped[str] = mapped_column(String(16))                    # scheduled | manual
     slot: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     requested_by: Mapped[uuid.UUID | None] = mapped_column()
-    destination: Mapped[str] = mapped_column(String(16))               # storage | target
+    destination: Mapped[str] = mapped_column(String(16))               # storage | target | local
     destination_id: Mapped[str] = mapped_column(String(64))
     destination_name: Mapped[str] = mapped_column(String(255))
     folder: Mapped[str] = mapped_column(String(500), default="", server_default="")

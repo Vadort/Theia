@@ -50,7 +50,7 @@ def backup_world(media_world, tools):
 
 
 def _config(nas, **kw):
-    return {"enabled": True, "time": "02:30", "storage_id": str(nas), "folder": "sauvegardes/base", "keep": 2, **kw}
+    return {"enabled": True, "local": False, "time": "02:30", "storage_id": str(nas), "folder": "sauvegardes/base", "keep": 2, **kw}
 
 
 def _files(tmp_path, nas):
@@ -59,7 +59,7 @@ def _files(tmp_path, nas):
 
 
 def test_slots_local_time_days_and_dst():
-    cfg = {**dbbackup.DEFAULTS, "enabled": True, "storage_id": "x"}
+    cfg = {**dbbackup.DEFAULTS, "local": False, "enabled": True, "storage_id": "x"}
     now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)                                 # mardi
     assert last_slot(cfg, now) == datetime(2026, 12, 22, 1, 30, tzinfo=UTC)
     assert next_slot(cfg, now) == datetime(2026, 12, 23, 1, 30, tzinfo=UTC)
@@ -70,6 +70,7 @@ def test_slots_local_time_days_and_dst():
     hours = {**cfg, "mode": "hours", "every_hours": 6}
     assert next_slot(hours, now) == datetime(2026, 12, 22, 17, 0, tzinfo=UTC)
     assert next_slot({**cfg, "enabled": False}, now) is None
+    assert next_slot({**cfg, "enabled": False, "local": True}, now) == datetime(2026, 12, 23, 1, 30, tzinfo=UTC)
 
 
 def test_schedule_runs_once_per_slot_rotates_and_catches_up(backup_world):
@@ -100,6 +101,7 @@ def test_manual_backup_delete_and_rights(backup_world):
     url = "/settings/db-backup"
     assert client.get(url, headers=h["bob"]).status_code == 403
     assert client.post(f"{url}/run", headers=h["bob"]).status_code == 403
+    client.put(url, headers=h["alice"], json={"local": False})
     assert client.post(f"{url}/run", headers=h["alice"]).status_code == 409           # aucune destination
     assert client.put(url, headers=h["alice"], json=_config(nas, enabled=False)).status_code == 200
     assert client.post(f"{url}/run", headers=h["alice"]).status_code == 202
@@ -208,6 +210,7 @@ def test_metrics_report_late_and_failed_backups(backup_world):
 
 def test_delete_when_destination_no_longer_exists(backup_world):
     client, Session, h, tmp, nas, worker, clock, tools = backup_world
+    client.put("/settings/db-backup", headers=h["alice"], json={"local": False})
     with Session() as s:
         for kind, dest in (("target", "disparue"), ("storage", str(uuid.uuid4()))):
             s.add(DbBackup(origin="manual", destination=kind, destination_id=dest, destination_name="X", folder="b",
@@ -217,3 +220,76 @@ def test_delete_when_destination_no_longer_exists(backup_world):
         pass
     with Session() as s:
         assert s.query(DbBackup).count() == 0
+
+
+@pytest.fixture
+def local_volume(tmp_path, monkeypatch):
+    root = tmp_path / "DB_PGSQL"
+    root.mkdir()
+    mounted = {"yes": True}
+    monkeypatch.setattr(dbbackup, "LOCAL_ROOT", str(root))
+    monkeypatch.setattr(dbbackup.os.path, "ismount", lambda p: mounted["yes"] and p == str(root))
+    return root, mounted
+
+
+def _drain(worker):
+    while worker.poll():
+        pass
+
+
+def test_local_copy_is_on_by_default_and_can_be_turned_off(backup_world, local_volume):
+    client, Session, h, tmp, nas, worker, clock, tools = backup_world
+    url, (root, _) = "/settings/db-backup", local_volume
+    out = client.get(url, headers=h["alice"]).json()
+    assert out["config"]["local"] is True and out["config"]["enabled"] is False and out["next_at"]
+    _drain(worker)                                                                   # aucun réglage : première copie aussitôt
+    (name,) = os.listdir(root / "BACKUP")
+    b = client.get(url, headers=h["alice"]).json()["backups"][0]
+    assert b["status"] == "done" and b["path"] == f"BACKUP/{name}" and "DB_PGSQL" in b["destination_name"]
+    assert stat.S_IMODE(os.stat(root / "BACKUP" / name).st_mode) == 0o600
+    off = client.put(url, headers=h["alice"], json={"local": False}).json()
+    assert off["config"]["local"] is False and off["next_at"] is None
+    clock.now += timedelta(days=2)
+    assert worker.poll() is False and os.listdir(root / "BACKUP") == [name]           # copies déjà faites gardées
+    assert client.post(f"{url}/run", headers=h["alice"]).status_code == 409
+
+
+def test_local_copy_and_other_destination_run_and_rotate_separately(backup_world, local_volume):
+    client, Session, h, tmp, nas, worker, clock, tools = backup_world
+    url, (root, mounted) = "/settings/db-backup", local_volume
+    assert client.put(url, headers=h["alice"], json=_config(nas, local=True)).status_code == 200
+    with Session() as s:
+        row = s.get(AppSetting, dbbackup.SETTING_KEY)
+        row.value = {**row.value, "since": "2026-12-22T11:00:00+00:00"}
+        s.commit()
+    for _ in range(4):
+        clock.now += timedelta(days=1)
+        _drain(worker)
+    assert len(os.listdir(root / "BACKUP")) == 2 and len(_files(tmp, nas)) == 2       # « garder 2 », de chaque côté
+    # Volume non monté : la copie locale échoue avec un message clair, l'autre se fait quand même.
+    mounted["yes"] = False
+    clock.now += timedelta(hours=1)
+    assert client.post(f"{url}/run", headers=h["alice"]).status_code == 202
+    _drain(worker)
+    got = {b["destination_name"]: b for b in client.get(url, headers=h["alice"]).json()["backups"] if b["origin"] == "manual"}
+    local = got.pop(dbbackup.LOCAL_NAME)
+    assert local["status"] == "failed" and "volume DB_PGSQL absent" in local["error"]
+    assert [b["status"] for b in got.values()] == ["done"]
+    from mam.metrics import StateCollector
+    with Session() as s:                                                             # la réussite de l'une ne cache pas l'échec de l'autre
+        m = {f.name: f.samples[0].value for f in StateCollector(Session, None)._backup_metrics(s, clock.now.timestamp()) if f.samples}
+    assert m["mam_db_backup_last_failed"] == 1 and m["mam_db_backup_enabled"] == 1
+
+
+def test_only_one_media_server_handles_local_copies(backup_world, local_volume):
+    client, Session, h, tmp, nas, worker, clock, tools = backup_world
+    url, (root, _) = "/settings/db-backup", local_volume
+    other = DbBackups(worker.runner, worker.database_url, str(tmp), clock=clock, local=False)
+    assert client.post(f"{url}/run", headers=h["alice"]).status_code == 202
+    assert other.poll() is False and not (root / "BACKUP").exists()
+    _drain(worker)
+    for b in client.get(url, headers=h["alice"]).json()["backups"]:
+        client.delete(f"{url}/backups/{b['id']}", headers=h["alice"])
+    assert other.poll() is False and os.listdir(root / "BACKUP")
+    _drain(worker)
+    assert os.listdir(root / "BACKUP") == [] and worker.poll() is False               # créneau supprimé : pas refait

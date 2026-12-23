@@ -22,6 +22,17 @@ const STATE_HELP = [['waiting', 'En attente : le job attend son tour'], ['runnin
   ['on_hold', 'En pause : attente d’un délai ou d’un événement'], ['failed', 'En échec : relance possible'],
   ['cancelled', 'Abandonné : annulé ou arrêté par une autre branche']];
 
+/** Briques correspondant à la recherche : nom, catégorie ou description, sans casse ni accents, dans la langue affichée
+ *  comme en français ; tous les mots doivent y être. */
+export function filterBricks(bricks, query = '') {
+  const norm = (s) => (s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const terms = norm(query).split(/\s+/).filter(Boolean);
+  return bricks.filter((b) => {
+    const text = [b.label, b.category, b.description].map((s) => `${norm(s)} ${norm(translate(s || ''))}`).join(' ');
+    return terms.every((w) => text.includes(w));
+  });
+}
+
 /** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
 export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], copyStorages = [], apiEndpoints = [], notifyChannels = [], watchStorages = [], workflows = [], deliveryTargets = [] } = {}) {
   if (!brick) return '';
@@ -387,19 +398,29 @@ export async function render({ api, state, params, main, signal }) {
   const current = () => workflows.find((w) => w.id === selectedId) || null;
 
   // --- Colonne de gauche : liste des workflows, ou palette de briques en modification ------------------------------
+  let brickQuery = '';
   const drawSide = () => {
     setFolded('side', folded.has('side'), false);      // libellé du bouton : briques (modification) ou workflows
     if (editing) {
-      const groups = catalog.categories.filter((c) => c !== 'Déclencheurs')
-        .map((cat) => [cat, catalog.bricks.filter((b) => b.kind === 'action' && b.category === cat && (b.key !== 'script.run' || options.is_admin))]).filter(([, l]) => l.length);
-      replace(side, h('h2', { class: 'wf-side-title' }, 'Briques'),
-        h('p', { class: 'help' }, 'Glissez une brique sur le canevas, ou cliquez pour l’ajouter après la brique choisie.'),
-        groups.map(([cat, list]) => h('div', { class: 'wf-palette-group', role: 'group', 'aria-label': cat },
+      const available = catalog.bricks.filter((b) => b.kind === 'action' && (b.key !== 'script.run' || options.is_admin));
+      const list = h('div');
+      const drawBricks = () => {
+        const found = filterBricks(available, brickQuery);
+        const groups = catalog.categories.map((cat) => [cat, found.filter((b) => b.category === cat)]).filter(([, l]) => l.length);
+        replace(list, groups.length ? groups.map(([cat, items]) => h('div', { class: 'wf-palette-group', role: 'group', 'aria-label': cat },
           h('h3', {}, cat),
-          list.map((b) => h('button', { type: 'button', class: 'wf-palette-brick', draggable: 'true', title: b.description,
+          items.map((b) => h('button', { type: 'button', class: 'wf-palette-brick', draggable: 'true', title: b.description,
             ondragstart: (e) => { e.dataTransfer.setData('application/x-theia-brick', b.key); e.dataTransfer.effectAllowed = 'copy'; },
             onclick: () => { canvas.addNode(b.key); announce(`Brique « ${b.label} » ajoutée.`); } },
-          h('span', { class: 'wf-node-icon', 'aria-hidden': 'true' }, icon(b.icon, { size: 16 })), b.label)))));
+          h('span', { class: 'wf-node-icon', 'aria-hidden': 'true' }, icon(b.icon, { size: 16 })), b.label)))) : h('p', { class: 'muted' }, 'Aucune brique ne correspond.'));
+        return found.length;
+      };
+      const search = h('input', { type: 'search', id: 'wf-brick-search', class: 'wf-brick-search', value: brickQuery, autocomplete: 'off',
+        placeholder: 'Rechercher une brique…', 'aria-label': 'Rechercher une brique',
+        oninput: () => { brickQuery = search.value; announce(`${drawBricks()} brique(s) trouvée(s).`); } });
+      drawBricks();
+      replace(side, h('h2', { class: 'wf-side-title' }, 'Briques'), search,
+        h('p', { class: 'help' }, 'Glissez une brique sur le canevas, ou cliquez pour l’ajouter après la brique choisie.'), list);
       return;
     }
     replace(side, h('h2', { class: 'wf-side-title' }, 'Workflows'),

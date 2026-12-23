@@ -4,12 +4,23 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { paramChoices, paramVisible, setParam } from '../../mam/ui/static/js/views/workflows.js';
+import { filterBricks, paramChoices, paramVisible, setParam } from '../../mam/ui/static/js/views/workflows.js';
 
 const brick = JSON.parse(readFileSync(new URL('./fixtures/transcode-brick.json', import.meta.url)));
 const param = (key) => brick.params.find((p) => p.key === key);
 const defaults = Object.fromEntries(brick.params.filter((p) => p.default !== undefined).map((p) => [p.key, p.default]));
 const keys = (p, params) => paramChoices(param(p), params).map(([k]) => k);
+
+test('recherche de briques : nom, catégorie ou description, sans accents', () => {
+  const bricks = [{ key: 'a', label: 'Réduire', category: 'Vidéo', description: 'Diminue la résolution' },
+    { key: 'b', label: 'Transcription', category: 'Son', description: 'Texte des paroles' }];
+  const found = (q) => filterBricks(bricks, q).map((b) => b.key);
+  assert.deepEqual(found(''), ['a', 'b']);
+  assert.deepEqual(found('  REDUIRE '), ['a']);
+  assert.deepEqual(found('video resolution'), ['a']);
+  assert.deepEqual(found('son texte'), ['b']);
+  assert.deepEqual(found('video texte'), []);
+});
 
 test('codecs proposés selon le conteneur, réglages selon le codec', () => {
   assert.deepEqual(keys('video_codec', { container: 'webm' }), ['vp9', 'av1', 'none']);

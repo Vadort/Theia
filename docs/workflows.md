@@ -488,7 +488,7 @@ briques à corriger sont entourées de rouge.
 
 1. **Workflows → Nouveau workflow** (droit `workflows.manage`). Le canevas s'ouvre avec un déclencheur.
 2. Choisir le déclencheur et ses paramètres dans le panneau de droite.
-3. **Poser des briques** : glisser une brique de la palette (à gauche) sur le canevas, ou cliquer dessus pour
+3. **Poser des briques** : chercher si besoin (champ **Rechercher une brique** : nom, catégorie ou description), puis glisser une brique de la palette (à gauche) sur le canevas, ou cliquer dessus pour
    l'ajouter et la relier après la brique choisie.
 4. **Relier** : tirer la pastille de droite d'une brique (sa sortie) vers une autre brique, ou utiliser « Relier
    à… » dans le panneau. Un lien se choisit d'un clic et se retire avec Suppr ; une brique aussi.

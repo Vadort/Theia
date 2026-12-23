@@ -4,6 +4,8 @@
   avant d'être déposé. Une sauvegarde illisible ou vide n'est jamais annoncée comme réussie.
 - Destination : dossier d'un stockage SMB/NFS monté en écriture, ou destination de Paramètres → Destinations (SFTP,
   FTPS, FTP, S3). Fichier temporaire puis renommage : jamais de sauvegarde partielle sous son nom final.
+- Copie locale : dossier BACKUP du volume Docker DB_PGSQL du serveur média, activée par défaut, aux mêmes horaires et en
+  plus de la destination ci-dessus.
 - Exécution : service transcoder (nœud media : il a les montages), une seule à la fois pour toute l'installation.
 - Planification : tous les jours choisis à une heure donnée, ou toutes les N heures. Un créneau manqué (machine en
   veille) est rattrapé au retour, une seule fois. Échec : 3 essais, espacés de 10 minutes.
@@ -44,9 +46,12 @@ RETRY = timedelta(minutes=10)
 STALE = timedelta(minutes=15)
 MAX_SECONDS = 6 * 3600
 TMP_PREFIX = "theia-db-backup-"
-DEFAULTS = {"enabled": False, "mode": "daily", "time": "02:30", "days": [0, 1, 2, 3, 4, 5, 6], "every_hours": 6,
+DEFAULTS = {"enabled": False, "local": True, "mode": "daily", "time": "02:30", "days": [0, 1, 2, 3, 4, 5, 6], "every_hours": 6,
             "timezone": "Europe/Paris", "keep": 14, "destination": "storage", "storage_id": None, "target_id": None,
             "folder": "theia-sauvegardes", "since": None}
+LOCAL_ROOT = "/DB_PGSQL"                                   # volume Docker « DB_PGSQL » monté dans le service transcoder
+LOCAL_FOLDER = "BACKUP"
+LOCAL_NAME = "Machine locale (volume DB_PGSQL)"
 PG_BIN = "/opt/pgclient/bin"                               # client PostgreSQL 18 de l'image « media »
 DIAGNOSTIC = 400
 
@@ -68,8 +73,26 @@ def get_config(db: Session) -> dict:
     return {**DEFAULTS, **((row.value or {}) if row else {})}
 
 
+def destination_id(cfg: dict) -> str | None:
+    """Identifiant de la destination réglée, None si elle reste à choisir."""
+    kind = cfg.get("destination")
+    return "local" if kind == "local" else cfg.get("storage_id") if kind == "storage" else cfg.get("target_id")
+
+
 def configured(cfg: dict) -> bool:
-    return bool(cfg.get("storage_id") if cfg.get("destination") == "storage" else cfg.get("target_id"))
+    return bool(destination_id(cfg))
+
+
+def plans(cfg: dict, scheduled: bool = True) -> list[dict]:
+    """Réglages, un par copie à faire : machine locale et / ou destination choisie. À la main (`scheduled` faux), la
+    destination enregistrée sert même si ses envois automatiques sont coupés."""
+    out = [{**cfg, "destination": "local"}] if cfg["local"] else []
+    return out + ([cfg] if configured(cfg) and (cfg["enabled"] or not scheduled) else [])
+
+
+def same_kind(cfg: dict):
+    """Lignes de la copie locale, ou de l'autre destination (qui a pu changer) : chacune suit ses propres créneaux."""
+    return DbBackup.destination == "local" if cfg["destination"] == "local" else DbBackup.destination != "local"
 
 
 # --- Planification --------------------------------------------------------------------------------------------------
@@ -94,7 +117,7 @@ def last_slot(cfg: dict, now: datetime) -> datetime | None:
 
 
 def next_slot(cfg: dict, now: datetime) -> datetime | None:
-    if not cfg["enabled"] or not configured(cfg):
+    if not plans(cfg):
         return None
     today = now.astimezone(ZoneInfo(cfg["timezone"])).date()
     return min((s for d in range(9) for s in _slots(cfg, today + timedelta(days=d)) if s > now), default=None)
@@ -102,14 +125,17 @@ def next_slot(cfg: dict, now: datetime) -> datetime | None:
 
 def new_backup(db: Session, cfg: dict, origin: str, slot: datetime | None = None, user_id=None) -> DbBackup:
     from mam.workflows.transfer import get_target, label
-    if cfg["destination"] == "storage":
+    if cfg["destination"] == "local":
+        name = LOCAL_NAME
+    elif cfg["destination"] == "storage":
         storage = db.get(Storage, uuid.UUID(cfg["storage_id"]))
-        name, dest_id = (storage.name if storage else "stockage supprimé"), cfg["storage_id"]
+        name = storage.name if storage else "stockage supprimé"
     else:
         target = get_target(db, cfg["target_id"])
-        name, dest_id = (label(target) if target else "destination supprimée"), cfg["target_id"]
+        name = label(target) if target else "destination supprimée"
     row = DbBackup(id=uuid.uuid4(), origin=origin, slot=slot, requested_by=user_id, destination=cfg["destination"],
-                   destination_id=dest_id, destination_name=name[:255], folder=cfg.get("folder") or "", status="pending",
+                   destination_id=destination_id(cfg), destination_name=name[:255],
+                   folder=LOCAL_FOLDER if cfg["destination"] == "local" else cfg.get("folder") or "", status="pending",
                    attempts=0, created_at=utcnow())
     db.add(row)
     return row
@@ -195,9 +221,11 @@ class _Reader:
 
 
 class DbBackups:
-    """Fil du service transcoder. `runner` : le MediaRunner du service (session, stockages montés)."""
+    """Fil du service transcoder. `runner` : le MediaRunner du service (session, stockages montés). `local` : ce service
+    s'occupe des sauvegardes du volume DB_PGSQL ; un seul par installation, sinon elles seraient dispersées entre serveurs."""
 
-    def __init__(self, runner, database_url: str, work_root: str | None = None, clock=utcnow):
+    def __init__(self, runner, database_url: str, work_root: str | None = None, clock=utcnow, local: bool = True):
+        self.mine = [] if local else [DbBackup.destination != "local"]
         self.runner, self.session = runner, runner.session
         self.database_url, self.work_root, self.clock = database_url, work_root, clock
 
@@ -215,7 +243,7 @@ class DbBackups:
         self._recover()
         self._schedule()
         with self.session() as db:
-            doomed = db.scalar(select(DbBackup.id).where(DbBackup.status == "deleting",
+            doomed = db.scalar(select(DbBackup.id).where(DbBackup.status == "deleting", *self.mine,
                                                          (DbBackup.next_at.is_(None)) | (DbBackup.next_at <= self.clock())).limit(1))
         if doomed:
             self._delete(doomed)
@@ -241,20 +269,22 @@ class DbBackups:
         now = self.clock()
         with self.session() as db:
             cfg = get_config(db)
-            if not cfg["enabled"] or not configured(cfg):
+            todo = plans(cfg)
+            if not todo:
                 return
             slot = last_slot(cfg, now)
             since = datetime.fromisoformat(cfg["since"]) if cfg.get("since") else None
             if slot is None or (since and slot < since):
                 return
-            latest = _aware(db.scalar(select(func.max(DbBackup.slot))))
-            if latest is not None and latest >= slot:
-                return
-            new_backup(db, cfg, "scheduled", slot=slot)
-            try:
-                db.commit()                                # « slot » unique : un seul service crée la ligne
-            except IntegrityError:
-                db.rollback()
+            for plan in todo:
+                latest = _aware(db.scalar(select(func.max(DbBackup.slot)).where(same_kind(plan))))
+                if latest is not None and latest >= slot:
+                    continue
+                new_backup(db, plan, "scheduled", slot=slot)
+                try:
+                    db.commit()                            # créneau et destination uniques : un seul service crée la ligne
+                except IntegrityError:
+                    db.rollback()
 
     def _claim(self) -> uuid.UUID | None:
         now = self.clock()
@@ -264,7 +294,7 @@ class DbBackups:
                 return None
             if db.scalar(select(DbBackup.id).where(DbBackup.status == "running").limit(1)):
                 return None
-            row = db.scalar(select(DbBackup).where(DbBackup.status == "pending",
+            row = db.scalar(select(DbBackup).where(DbBackup.status == "pending", *self.mine,
                                                    (DbBackup.next_at.is_(None)) | (DbBackup.next_at <= now))
                             .order_by(DbBackup.created_at).limit(1))
             if row is None:
@@ -379,11 +409,19 @@ class DbBackups:
             with open(path, "rb") as fh, transfer.connect(target) as remote:
                 remote.put(fh, transfer.remote_path(target, rel), size, "fail", beat)
             return rel
-        _name, _sid, _base, directory = self.runner._deposit_dir({"storage_id": dest["id"], "subdir": dest["folder"]})
+        if dest["destination"] == "local":
+            directory = self._local_dir()
+            free = shutil.disk_usage(LOCAL_ROOT).free
+            if free < size + 512 * 1024 ** 2:
+                raise BackupFailed(f"pas assez de place sur la machine locale ({free // 1024 ** 2} Mo libres)")
+        else:
+            _name, _sid, _base, directory = self.runner._deposit_dir({"storage_id": dest["id"], "subdir": dest["folder"]})
         os.makedirs(directory, exist_ok=True)
         final, tmp = os.path.join(directory, filename), os.path.join(directory, f".{filename}.tmp")
         try:
             with open(path, "rb") as src, open(tmp, "wb") as dst:
+                if dest["destination"] == "local":
+                    os.fchmod(dst.fileno(), 0o600)         # comptes et secrets chiffrés : illisible des autres utilisateurs
                 shutil.copyfileobj(_Reader(src, beat), dst, 4 * 1024 * 1024)
                 dst.flush()
                 os.fsync(dst.fileno())
@@ -395,16 +433,23 @@ class DbBackups:
                 os.remove(tmp)
         return rel
 
+    @staticmethod
+    def _local_dir() -> str:
+        """Dossier BACKUP du volume. Volume non monté : échec, sinon la sauvegarde disparaîtrait avec le conteneur."""
+        if not os.path.ismount(LOCAL_ROOT):
+            raise BackupFailed("volume DB_PGSQL absent du service transcoder : mettez à jour la pile (stack.yml ou docker-compose.yml)")
+        return os.path.join(LOCAL_ROOT, LOCAL_FOLDER)
+
     def _rotate(self) -> None:
         """Sauvegardes planifiées au-delà du nombre à garder, sur la destination et le dossier actuels."""
         with self.session() as db:
             cfg = get_config(db)
-            dest_id = cfg["storage_id"] if cfg["destination"] == "storage" else cfg["target_id"]
-            old = list(db.scalars(select(DbBackup).where(
-                DbBackup.origin == "scheduled", DbBackup.status == "done", DbBackup.destination == cfg["destination"],
-                DbBackup.destination_id == dest_id).order_by(DbBackup.finished_at.desc()).offset(max(1, int(cfg["keep"])))))
-            for row in old:
-                row.status, row.next_at = "deleting", None
+            for plan in plans(cfg, scheduled=False):
+                for row in db.scalars(select(DbBackup).where(
+                        DbBackup.origin == "scheduled", DbBackup.status == "done", DbBackup.destination == plan["destination"],
+                        DbBackup.destination_id == destination_id(plan))
+                        .order_by(DbBackup.finished_at.desc()).offset(max(1, int(cfg["keep"])))).all():
+                    row.status, row.next_at = "deleting", None
             # Créneaux marqués « déjà faits » puis dépassés : lignes inutiles.
             latest = db.scalar(select(func.max(DbBackup.slot)))
             for row in db.scalars(select(DbBackup).where(DbBackup.status == "deleted")):
@@ -419,6 +464,8 @@ class DbBackups:
     @staticmethod
     def _destination_gone(db: Session, kind: str, dest_id: str) -> bool:
         """Destination ou stockage supprimé de Theia (et non en panne) : réessayer ne servirait à rien."""
+        if kind == "local":
+            return False
         if kind == "target":
             from mam.workflows.transfer import get_target
             return get_target(db, dest_id) is None
@@ -441,7 +488,10 @@ class DbBackups:
                     if remote.exists(full):
                         remote.delete(full)
             elif path:
-                _name, _sid, base, directory = self.runner._deposit_dir({"storage_id": dest_id, "subdir": os.path.dirname(path)})
+                if dest_kind == "local":
+                    directory = self._local_dir()
+                else:
+                    _name, _sid, _base, directory = self.runner._deposit_dir({"storage_id": dest_id, "subdir": os.path.dirname(path)})
                 try:
                     os.remove(os.path.join(directory, os.path.basename(path)))
                 except FileNotFoundError:

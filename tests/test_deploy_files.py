@@ -147,6 +147,14 @@ def test_docker_socket_writable_only_by_the_ffmpeg_launcher():
     assert launcher["deploy"]["mode"] == "global" and launcher["user"].startswith("10001:")   # un par nœud media
 
 
+def test_local_database_backups_have_a_named_volume():
+    import yaml
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    for spec in (load("stack.yml"), compose):
+        assert spec["volumes"]["dbbackup"]["name"] == "DB_PGSQL"
+        assert "dbbackup:/DB_PGSQL" in spec["services"]["transcoder"]["volumes"]
+
+
 def test_ffmpeg_limit_never_above_8_and_shared_volumes_named():
     stack = load("stack.yml")
     launcher = stack["services"]["ffmpeg-launcher"]["environment"]

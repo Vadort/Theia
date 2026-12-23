@@ -417,21 +417,23 @@ class StateCollector:
             with db.begin_nested():
                 cfg = dbbackup.get_config(db)
                 on = GaugeMetricFamily("mam_db_backup_enabled", "Sauvegardes planifiées de la base actives (1) ou non (0)")
-                active = bool(cfg["enabled"] and dbbackup.configured(cfg))
-                on.add_metric([], int(active))
+                active = dbbackup.plans(cfg)
+                on.add_metric([], int(bool(active)))
                 failed = GaugeMetricFamily("mam_db_backup_last_failed", "Dernière sauvegarde terminée de la base en échec (1) ou non (0)")
-                last = db.scalar(select(DbBackup.status).where(DbBackup.status.in_(("done", "failed")))
-                                 .order_by(DbBackup.finished_at.desc()).limit(1))
-                failed.add_metric([], int(last == "failed"))
+                # Copie locale et autre destination jugées à part : la réussite de l'une ne cache pas l'échec de l'autre.
+                last = [db.scalar(select(DbBackup.status).where(DbBackup.status.in_(("done", "failed")), dbbackup.same_kind(p))
+                                  .order_by(DbBackup.finished_at.desc()).limit(1)) for p in dbbackup.plans(cfg, scheduled=False)]
+                failed.add_metric([], int("failed" in last))
                 late = GaugeMetricFamily("mam_db_backup_late_seconds", "Retard de la sauvegarde planifiée de la base : temps écoulé "
                                          "depuis le dernier créneau s'il n'est pas honoré (0 : à jour)")
                 delay = 0.0
-                if active:
+                for plan in active:
                     slot = dbbackup.last_slot(cfg, datetime.fromtimestamp(now, timezone.utc))
                     since = datetime.fromisoformat(cfg["since"]) if cfg.get("since") else None
-                    done = db.scalar(select(func.max(DbBackup.slot)).where(DbBackup.status.in_(("done", "deleting", "deleted"))))
+                    done = db.scalar(select(func.max(DbBackup.slot)).where(DbBackup.status.in_(("done", "deleting", "deleted")),
+                                                                         dbbackup.same_kind(plan)))
                     if slot and (since is None or slot >= since) and (done is None or dbbackup._aware(done) < slot):
-                        delay = max(0.0, now - slot.timestamp())
+                        delay = max(delay, now - slot.timestamp())
                 late.add_metric([], delay)
                 out = [on, failed, late]
                 r = dbbackup.replica_status(db)            # sans réplique : mesures décrites, sans valeur (aucune alerte)

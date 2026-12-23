@@ -10,6 +10,7 @@ test('seule la destination choisie est envoyée, jours triés, dossier nettoyé'
   assert.deepEqual([a.storage_id, a.target_id, a.days, a.keep, a.folder], ['s', null, [0, 4], 7, 'base']);
   const b = backupPayload({ ...c, destination: 'target' });
   assert.deepEqual([b.storage_id, b.target_id], [null, 't']);
+  assert.deepEqual([a.local, backupPayload({ ...c, local: false }).local], [true, false]);
 });
 
 test('état de la réplique', () => {

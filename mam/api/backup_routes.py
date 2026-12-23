@@ -24,7 +24,8 @@ Db = Annotated[Session, Depends(get_db)]
 
 
 class BackupConfig(BaseModel):
-    enabled: bool = Field(False, description="sauvegardes planifiées actives")
+    local: bool = Field(True, description="copie planifiée sur la machine locale (volume DB_PGSQL, dossier BACKUP), en plus de la destination")
+    enabled: bool = Field(False, description="sauvegardes planifiées vers la destination actives")
     mode: Literal["daily", "hours"] = Field("daily", description="certains jours à heure fixe, ou toutes les N heures")
     time: str = Field("02:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$", description="heure (HH:MM), mode « daily »")
     days: list[Annotated[int, Field(ge=0, le=6)]] = Field(default=[0, 1, 2, 3, 4, 5, 6], max_length=7,
@@ -105,7 +106,7 @@ def put_db_backup(body: BackupConfig, db: Db, principal: Admin) -> DbBackupOut:
         ZoneInfo(body.timezone)
     except Exception:
         raise field_error(["timezone"], "fuseau horaire inconnu (ex. Europe/Paris)") from None
-    if body.enabled and body.mode == "daily" and not body.days:
+    if (body.enabled or body.local) and body.mode == "daily" and not body.days:
         raise field_error(["days"], "choisissez au moins un jour")
     folder = body.folder.strip().strip("/")
     try:
@@ -127,7 +128,7 @@ def put_db_backup(body: BackupConfig, db: Db, principal: Admin) -> DbBackupOut:
         if (body.target_id or body.enabled) and get_target(db, body.target_id or "") is None:
             raise field_error(["target_id"], "choisissez une destination enregistrée (Paramètres → Destinations)")
     old = dbbackup.get_config(db)
-    schedule = ("enabled", "mode", "time", "days", "every_hours", "timezone")
+    schedule = ("enabled", "local", "mode", "time", "days", "every_hours", "timezone")
     # Créneaux antérieurs au réglage : pas rattrapés (activer à 14 h ne lance pas la sauvegarde de 2 h).
     same = all(old[k] == value[k] for k in schedule) and old.get("since")
     value["since"] = old["since"] if same else dbbackup.utcnow().isoformat()
@@ -138,22 +139,23 @@ def put_db_backup(body: BackupConfig, db: Db, principal: Admin) -> DbBackupOut:
         row.value, row.updated_by = value, principal.user.id
     db.commit()
     audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=dbbackup.SETTING_KEY,
-                enabled=body.enabled, destination=body.destination, keep=body.keep)
+                enabled=body.enabled, local=body.local, destination=body.destination, keep=body.keep)
     return _out(db)
 
 
 @router.post("/run", response_model=DbBackupOut, status_code=202, responses={409: {"description": "destination absente, ou sauvegarde déjà en cours"}})
 def run_db_backup(db: Db, principal: Admin) -> DbBackupOut:
-    """Demande une sauvegarde immédiate vers la destination enregistrée."""
+    """Demande une sauvegarde immédiate : machine locale (si active) et destination enregistrée."""
     cfg = dbbackup.get_config(db)
-    if not dbbackup.configured(cfg):
-        raise HTTPException(status.HTTP_409_CONFLICT, "choisissez et enregistrez d'abord une destination")
+    todo = dbbackup.plans(cfg, scheduled=False)
+    if not todo:
+        raise HTTPException(status.HTTP_409_CONFLICT, "activez la copie locale, ou choisissez et enregistrez d'abord une destination")
     if db.scalar(select(DbBackup.id).where(DbBackup.status.in_(("pending", "running")), DbBackup.next_at.is_(None)).limit(1)):
         raise HTTPException(status.HTTP_409_CONFLICT, "une sauvegarde est déjà demandée ou en cours")
-    row = dbbackup.new_backup(db, cfg, "manual", user_id=principal.user.id)
-    backup_id = str(row.id)
+    ids = [str(dbbackup.new_backup(db, plan, "manual", user_id=principal.user.id).id) for plan in todo]
     db.commit()
-    audit_event(db, "db_backup_requested", user_id=str(principal.user.id), target_type="db_backup", target_id=backup_id)
+    for backup_id in ids:
+        audit_event(db, "db_backup_requested", user_id=str(principal.user.id), target_type="db_backup", target_id=backup_id)
     return _out(db)
 
 

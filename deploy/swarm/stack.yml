@@ -331,6 +331,7 @@ services:
     volumes:
       - ffmpegwork:/work            # sous-dossier par job, monté aussi dans le conteneur FFmpeg du job
       - launchersock:/run/mam-launcher   # socket du lanceur de ce nœud
+      - dbbackup:/DB_PGSQL               # sauvegardes locales de la base (Paramètres), dossier BACKUP
       # Écriture : envois « Send to » vers les stockages de playout (ply) ; les sources indexées ne sont jamais écrites.
       - {type: bind, source: "${MAM_STORAGE_ROOT:-/srv/mam/storages}", target: /storages, bind: {propagation: rslave}}
     networks: [backend]
@@ -470,6 +471,8 @@ volumes:
     name: mam-ffmpeg-work           # nom fixe : le lanceur le monte dans les conteneurs des jobs
   ingestwork:
     name: mam_ingestwork            # nom fixe : monté en lecture seule dans les jobs de proxy en direct
+  dbbackup:
+    name: DB_PGSQL                  # sauvegardes locales de la base : /var/lib/docker/volumes/DB_PGSQL/_data/BACKUP
   launchersock:                     # local à chaque nœud : socket du lanceur, partagé avec le transcoder du nœud
 
 secrets:                            # créés par scripts/swarm.sh secrets ; rotation : docs/deployment.md

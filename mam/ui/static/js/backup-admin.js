@@ -1,5 +1,5 @@
 // Paramètres → « Sauvegardes de la base » (administrateurs) : planification, destination (stockage SMB/NFS en écriture, ou
-// destination SFTP / FTPS / FTP / S3 enregistrée), historique, et état de la réplique PostgreSQL s'il y en a une.
+// destination SFTP / FTPS / FTP / S3 enregistrée, copie locale en plus), historique, et état de la réplique PostgreSQL s'il y en a une.
 import { announce, busy, errorState, formMessage, h, loadingState, replace } from './dom.js';
 import { formatBytes, formatDate } from './format.js';
 import { icon } from './icons.js';
@@ -10,7 +10,7 @@ const STATUS = { pending: ['En attente', 'badge-pending'], running: ['En cours',
 
 /** Corps envoyé à l'API : seule la destination choisie est gardée. Fonction pure (testée). */
 export function backupPayload(c) {
-  return { enabled: Boolean(c.enabled), mode: c.mode || 'daily', time: c.time || '02:30', days: [...(c.days || [])].sort((a, b) => a - b),
+  return { enabled: Boolean(c.enabled), local: c.local !== false, mode: c.mode || 'daily', time: c.time || '02:30', days: [...(c.days || [])].sort((a, b) => a - b),
     every_hours: Number(c.every_hours) || 6, timezone: c.timezone || 'Europe/Paris', keep: Number(c.keep) || 1, destination: c.destination || 'storage',
     storage_id: c.destination === 'target' ? null : (c.storage_id || null), target_id: c.destination === 'target' ? (c.target_id || null) : null,
     folder: (c.folder || '').trim() };
@@ -79,6 +79,7 @@ export function dbBackupCard({ api, signal }) {
 
   const draw = () => {
     const enabled = h('input', { type: 'checkbox', id: 'bk-enabled', checked: c.enabled, onchange: () => { c.enabled = enabled.checked; } });
+    const local = h('input', { type: 'checkbox', id: 'bk-local', checked: c.local !== false, 'aria-describedby': 'bk-local-help', onchange: () => { c.local = local.checked; } });
     const time = h('input', { type: 'time', id: 'bk-time', value: c.time, required: true, oninput: () => { c.time = time.value; } });
     const keep = h('input', { type: 'number', id: 'bk-keep', min: '1', max: '1000', value: c.keep, oninput: () => { c.keep = keep.value; } });
     const folder = h('input', { type: 'text', id: 'bk-folder', class: 'mono', maxlength: '500', value: c.folder, oninput: () => { c.folder = folder.value; } });
@@ -92,7 +93,10 @@ export function dbBackupCard({ api, signal }) {
     const save = h('button', { type: 'submit', class: 'btn btn-primary requires-online' }, 'Enregistrer');
     const run = h('button', { type: 'button', class: 'btn requires-online', onclick: () => act(run, 'Demande…', () => api.runDbBackup(), 'Sauvegarde demandée : elle démarre dans quelques secondes.') }, icon('retry'), 'Sauvegarder maintenant');
     const form = h('form', {},
-      h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Sauvegarder automatiquement')),
+      h('div', { class: 'field field-check' }, local, h('label', { for: local.id }, 'Copie automatique sur la machine locale')),
+      h('p', { class: 'help', id: 'bk-local-help' }, 'Dossier BACKUP du volume Docker DB_PGSQL, sur le serveur qui traite les médias : /var/lib/docker/volumes/DB_PGSQL/_data/BACKUP. '
+        + 'S’ajoute à la réplique et à la destination ci-dessous.'),
+      h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Copie automatique vers une autre destination')),
       field('Fréquence', select('bk-mode', c.mode, [['daily', 'Certains jours, à heure fixe'], ['hours', 'Plusieurs fois par jour']], (v) => { c.mode = v; draw(); })),
       c.mode === 'hours' ? field('Toutes les', select('bk-hours', c.every_hours, [1, 2, 3, 4, 6, 8, 12].map((n) => [n, `${n} h`]), (v) => { c.every_hours = v; }))
         : [field('Heure', time, `Fuseau horaire : ${c.timezone}`), h('fieldset', {}, h('legend', {}, 'Jours'), days)],

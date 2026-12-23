@@ -570,6 +570,10 @@ déconnectée, réplique en retard, base basculée sur le worker. Fonctionnement
   retenté 3 fois, à 10 minutes d'intervalle.
 - **Où** : un dossier d'un **stockage SMB ou NFS** en lecture et écriture (page Stockages), ou une **destination SFTP, FTPS,
   FTP ou S3** de Paramètres → Destinations (à tester là-bas). Le dossier choisi sur un stockage n'est jamais indexé comme média.
+- **Copie locale** : activée par défaut (case à décocher), aux mêmes horaires, en plus de la réplique et de la destination
+  ci-dessus. Dossier `BACKUP` du volume Docker `DB_PGSQL`, sur le serveur qui traite les médias (nœud `mam.ingest` en Swarm) :
+  `/var/lib/docker/volumes/DB_PGSQL/_data/BACKUP`. Une panne de ce serveur emporte ces copies : si la base y est aussi,
+  ajoutez une destination ailleurs.
 - **Quoi** : dump complet compressé (`pg_dump -Fc`), relu avant d'être déposé sous son nom final
   (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
 - **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à
