@@ -436,7 +436,7 @@ def overview() -> dict:
     b.add(stat("Conteneurs en marche", [
         target(f'count(container_start_time_seconds{{{NS}, pod!="", pod!="ffmpeg-job"}})', "services", "A"),
         target(f'count(container_start_time_seconds{{{NS}, pod="ffmpeg-job"}}) or vector(0)', "jobs FFmpeg", "B")], color="none",
-        desc="Conteneurs de la pile vus par cAdvisor ; jobs FFmpeg : conteneurs de transcodage dédiés (12 au plus)."), 6, 4)
+        desc="Conteneurs de la pile vus par cAdvisor ; jobs FFmpeg : conteneurs de transcodage dédiés."), 6, 4)
     b.add(stat("Démarrés depuis moins d'1 h", [target(f'count((time() - container_start_time_seconds{{{NS}, pod!="", pod!="ffmpeg-job"}}) < 3600) or vector(0)', "conteneurs")],
                desc="Conteneurs (re)démarrés récemment : mise à jour, arrêt inattendu ou redémarrage en boucle (orange dès 1, rouge dès 5).",
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}, {"color": "red", "value": 5}], unit="none"), 6, 4)
@@ -707,27 +707,22 @@ def queues() -> dict:
     b.add(ts("Tâches en cours par pod", [target(f'sum by (pod, queue) (mam_tasks_in_progress{{{NS}}})', "{{pod}} {{queue}}")], "short",
              links=service_links()), 12, 8)
     b.add(stat("Conteneurs des workers", [target(f'count by (pod) (container_start_time_seconds{{{NS}, pod=~"indexer|transcoder|transcoder-extra|search-sync|ingest"}})',
-                                                "{{pod}}")], steps=RED_GREEN, color="value"), 12, 4)
-    b.add(stat("Places FFmpeg réservées (Docker)", [target(f'max(mam_ffmpeg_slots_active{{{NS}}})', "places")], color="value",
-               desc="Limite globale des conteneurs FFmpeg dédiés (12 au plus, tous workers et nœuds). Chaque fil du transcoder "
-                    "réserve sa place avant de prendre une tâche : les fils en attente de tâche sont comptés."), 12, 4)
+                                                "{{pod}}")], steps=RED_GREEN, color="value"), 24, 4)
     workflow_rows(b)
     return b.build()
 
 
 def workflow_rows(b: "Board") -> None:
-    """Moteur de workflows : jobs, étapes par brique, travaux média du nœud media, retard du moteur, échecs."""
+    """Moteur de workflows : jobs, étapes par brique, retard, échecs. Les travaux média sur le worker : tableau mam-video."""
     b.row("Workflows")
     b.add(stat("Jobs de workflow en cours", [target(f'max(mam_workflow_runs{{{NS}, status=~"pending|running"}})', "jobs")], color="value",
-               desc="Jobs démarrés et pas encore terminés (en attente, en action ou en pause)."), 6, 4)
+               desc="Jobs démarrés et pas encore terminés (en attente, en action ou en pause)."), 8, 4)
     b.add(stat("Jobs en échec (à relancer)", [target(f'max(mam_workflow_runs{{{NS}, status="failed"}})', "jobs")], color="value",
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
-               desc="Jobs en échec gardés jusqu'à la purge (JOBS_RETENTION_DAYS) : « Relancer » sur la page Workflows."), 6, 4)
-    b.add(stat("Travaux média en attente", [target(f'max(mam_workflow_media_jobs{{{NS}, kind="all", status="pending"}})', "travaux")],
-               color="value", desc="Transcodages, contrôles qualité, copies, dépôts et scripts confiés au nœud media."), 6, 4)
+               desc="Jobs en échec gardés jusqu'à la purge (JOBS_RETENTION_DAYS) : « Relancer » sur la page Workflows."), 8, 4)
     b.add(stat("Retard du moteur", [target(f'max(mam_workflow_oldest_ready_seconds{{{NS}}})', "retard")], "s", color="value",
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 30}, {"color": "red", "value": 120}],
-               desc="Âge de la plus ancienne étape prête à exécuter : monte si le moteur est saturé (WORKFLOW_CONCURRENCY) ou arrêté."), 6, 4)
+               desc="Âge de la plus ancienne étape prête à exécuter : monte si le moteur est saturé (WORKFLOW_CONCURRENCY) ou arrêté."), 8, 4)
     b.add(ts("Étapes actives par brique", [target(f'sum by (brick) (max by (brick, state) (mam_workflow_steps_active{{{NS}}}))', "{{brick}}")],
              "short", stack=True, desc="Jobs présents sur chaque brique (en attente, en action, en pause)."), 12, 8)
     b.add(ts("Étapes par état", [target(f'sum by (state) (max by (brick, state) (mam_workflow_steps_active{{{NS}}}))', "{{state}}")],
@@ -738,14 +733,12 @@ def workflow_rows(b: "Board") -> None:
     b.add(ts("Jobs terminés", [target(f'sum by (outcome) (rate(mam_workflow_runs_finished_total{{{NS}}}[15m])) * 900', "{{outcome}}")],
              "short", desc="Par quart d'heure.", zero=True), 12, 8)
     b.add(ts("Durée des briques (p95)", [target(f'histogram_quantile(0.95, sum by (le, brick) (rate(mam_workflow_step_duration_seconds_bucket{{{NS}}}[15m])))',
-                                               "{{brick}}")], "s", desc="Temps d'exécution d'une brique par le moteur, hors attentes."), 12, 8)
-    b.add(ts("Travaux média par type", [target(f'max by (kind, status) (mam_workflow_media_jobs{{{NS}, kind!="all"}})', "{{kind}} {{status}}")],
-             "short", stack=True, zero=True, desc="Travaux en attente ou en cours sur le nœud media, par type (transcode, qc, op : "
-             "rewrap / timecode / conversion / incrustation / slate / PSE, analyze, transcribe, copy, deposit, stat, purge, script)."), 12, 8)
+                                               "{{brick}}")], "s", desc="Temps d'exécution d'une brique par le moteur, hors attentes.",
+             links=[{"title": "Traitements des workflows sur le worker", "url": "/d/mam-video"}]), 24, 8)
 
 
 def video() -> dict:
-    b = Board("mam-video", "Theia — FFmpeg, proxys H.264 et vignettes",
+    b = Board("mam-video", "Theia — FFmpeg, proxys H.264, vignettes et workflows",
               "Jobs FFmpeg par type de dérivé (vignette JPEG, proxy H.264/MP4, format pivot, proxy en direct HLS H.264), "
               "travaux média des workflows sur le worker (transcodage, transcription, analyse, rewrap, incrustation, PSE…), "
               "issues, durées, dérivés par statut et retards.")
@@ -760,27 +753,50 @@ def video() -> dict:
         target(f'histogram_quantile(0.95, sum by (le, kind) (rate(mam_ffmpeg_job_duration_seconds_bucket{{{NS}}}[30m])))', "p95 {{kind}}", "B")], "s"), 12, 8)
     b.add(ts("Jobs en cours", [target(f'sum by (kind) (mam_ffmpeg_jobs_running{{{NS}}})', "{{kind}}")], "short", stack=True,
              links=service_links()), 12, 8)
-    b.add(ts("Conteneurs FFmpeg dédiés actifs (12 au plus)", [
-        target(f'count(container_start_time_seconds{{{NS}, pod="ffmpeg-job"}}) or vector(0)', "actifs", "A"),
+    b.add(ts("Conteneurs FFmpeg et places", [
+        target(f'count(container_start_time_seconds{{{NS}, pod="ffmpeg-job"}}) or vector(0)', "conteneurs en marche", "A"),
         target(f'max(mam_ffmpeg_slots_active{{{NS}}})', "places réservées", "B")], "short",
-        desc="Conteneurs de transcodage vus par cAdvisor, et places de la limite globale réservées par les workers "
-             "(y compris les fils en attente de tâche).",
-        thresholds=[{"color": "transparent", "value": None}, {"color": "red", "value": 8}]), 24, 6)
+        desc="Proxys, vignettes et workflows confondus : conteneurs jetables vus par cAdvisor, et places réservées par les workers "
+             "(y compris les fils en attente de tâche). Limites : FFMPEG_MAX_CONTAINERS et FFMPEG_MAX_GPU_CONTAINERS."), 24, 6)
     b.row("Travaux média des workflows (worker)")
+    done = "mam_workflow_media_finished_total"
+    b.add(stat("Traitements en attente", [target(f'max(mam_workflow_media_jobs{{{NS}, kind="all", status="pending"}})', "en attente")],
+               color="value", desc="Travaux confiés au worker par les briques de workflow et qui attendent une place."), 6, 4)
+    b.add(stat("Traitements en cours", [target(f'sum(mam_workflow_media_running{{{NS}}})', "en cours")], color="value",
+               desc="Travaux de workflow en exécution sur le worker."), 6, 4)
+    b.add(stat("Traitements réussis (24 h)", [target(pct(f'sum(increase({done}{{{NS}, outcome="done"}}[24h]))',
+                                                         f'sum(increase({done}{{{NS}, outcome=~"done|failed"}}[24h]))'), "réussis")],
+               "percentunit", color="value", desc="Part des travaux terminés sans échec (annulés et nouveaux essais non comptés)."), 6, 4)
+    b.add(stat("Traitements en échec (24 h)", [target(f'round(sum(increase({done}{{{NS}, outcome="failed"}}[24h])))', "échecs")],
+               color="value", steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
+               desc="Raison de chaque échec : page Workflows, détail du job.",
+               links=[{"title": "Page Workflows de Theia", "url": "/ui/#/workflows"}]), 6, 4)
     b.add(ts("Travaux de workflow par type et issue",
-             [target(f'sum by (kind, outcome) (rate(mam_workflow_media_finished_total{{{NS}}}[5m]))', "{{kind}} {{outcome}}")],
-             "ops", stack=True, zero=True,
-             desc="Travaux confiés au transcoder du worker par les briques de workflow : transcode, qc, rewrap, timecode, convert, "
-                  "overlay, slate, pse, analyze, transcribe (Whisper), script, copy, deposit, stat (attente d'un fichier), purge."), 12, 8)
+             [target(f'(sum by (kind, outcome) (increase({done}{{{NS}}}[15m]))) and '
+                     f'(sum by (kind, outcome) (increase({done}{{{NS}}}[24h])) > 0)', "{{kind}} {{outcome}}")],
+             "short", stack=True, zero=True,
+             desc="Par quart d'heure ; types vus sur 24 h. Issues : done (réussi), failed (échec), retry (nouvel essai), cancelled "
+                  "(job annulé). Types : ceux du tableau « Bilan par type »."), 12, 8)
     b.add(ts("Durée des travaux de workflow (p50 / p95)", [
-        target(f'histogram_quantile(0.5, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{{{NS}}}[30m])))', "p50 {{kind}}", "A"),
-        target(f'histogram_quantile(0.95, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{{{NS}}}[30m])))', "p95 {{kind}}", "B")],
-        "s", desc="Durée par type de travail (la transcription Whisper et les conversions sont les plus longues)."), 12, 8)
-    b.add(ts("Travaux de workflow en cours", [target(f'sum by (kind) (mam_workflow_media_running{{{NS}}})', "{{kind}}")], "short",
+        target(f'histogram_quantile(0.5, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{{{NS}}}[1h])))', "p50 {{kind}}", "A"),
+        target(f'histogram_quantile(0.95, sum by (le, kind) (rate(mam_workflow_media_duration_seconds_bucket{{{NS}}}[1h])))', "p95 {{kind}}", "B")],
+        "s", desc="Sur une heure glissante, attente d'une place FFmpeg comprise."), 12, 8)
+    b.add(ts("Travaux de workflow en cours", [target(f'sum by (kind) (mam_workflow_media_running{{{NS}}}) > 0', "{{kind}}")], "short",
              stack=True, zero=True, desc="En exécution sur le worker, par type."), 12, 7)
     b.add(ts("Travaux de workflow en attente",
              [target(f'max by (kind) (mam_workflow_media_jobs{{{NS}, kind!="all", status="pending"}})', "{{kind}}")], "short",
              stack=True, zero=True, desc="En attente d'une place sur le worker (WORKFLOW_MEDIA_CONCURRENCY), par type."), 12, 7)
+    dur = "mam_workflow_media_duration_seconds"
+    seen = f'and on (kind) (sum by (kind) (increase({done}{{{NS}}}[24h])) > 0)'
+    b.add(table("Bilan par type (24 h)", [
+        target(f'round(sum by (kind) (increase({done}{{{NS}, outcome="{o}"}}[24h]))) {seen}', "", ref, True)
+        for ref, o in (("A", "done"), ("B", "failed"), ("C", "cancelled"))] + [
+        target(f'sum by (kind) (increase({dur}_sum{{{NS}}}[24h])) / (sum by (kind) (increase({dur}_count{{{NS}}}[24h])) > 0)', "", "D", True)],
+        rename={"kind": "Type", "Value #A": "Réussis", "Value #B": "Échecs", "Value #C": "Annulés", "Value #D": "Durée moyenne"},
+        units={"Value #D": "s", "Durée moyenne": "s"},
+        desc="transcode, convert, upscale, downscale, rewrap, timecode, overlay (incrustation), slate, audiomap, pse, loudness (sonie), "
+             "analyze, qc, conform, scenes, ocr, transcribe (Whisper), subtitles, script, checksum, sidecar, copy, deposit, deliver, "
+             "archive, restore, unarchive, stat (attente d'un fichier), purge."), 24, 9)
     b.row("Dérivés (proxy H.264, vignettes, pivot)")
     b.add(ts("Dérivés par statut", [target(f'max by (kind, status) (mam_derivatives{{{NS}}})', "{{kind}} {{status}}")], "short"), 12, 8)
     b.add(ts("Plus ancien dérivé en attente", [target(f'max by (kind) (mam_derivative_oldest_pending_seconds{{{NS}}})', "{{kind}}")], "s",

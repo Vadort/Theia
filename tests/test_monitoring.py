@@ -420,3 +420,42 @@ def test_trace_metrics_of_each_alloy_kept_apart():
     for where, expr in queries():
         if "traces_" in expr:
             assert re.search(r"\b(sum|max|min|count) by \(", expr), f"{where} : séries par nœud non additionnées"
+
+
+def test_every_workflow_treatment_has_its_own_metric_label():
+    """Une brique ajoutée sans son type comptait comme « other » dans Grafana."""
+    import inspect
+    import re
+
+    from mam import metrics
+    from mam.workflows import media, media_ops
+    kinds = set(re.findall(r'"(\w+)": self\._\w+', inspect.getsource(media.MediaRunner._process_job))) - {"op"}
+    ops = set(re.findall(r'op == "(\w+)"', inspect.getsource(media_ops.clean_op))) | {"upscale", "downscale"}
+    assert len(kinds) > 15 and len(ops) > 6
+    assert kinds | ops <= set(metrics.WORKFLOW_MEDIA_KINDS), (kinds | ops) - set(metrics.WORKFLOW_MEDIA_KINDS)
+
+
+def test_queues_and_video_boards_do_not_repeat_each_other():
+    exprs = {b: {t["expr"] for p in _boards()[b]["panels"] for t in p.get("targets", [])} for b in ("mam-queues", "mam-video")}
+    assert not exprs["mam-queues"] & exprs["mam-video"]
+    assert not any("mam_workflow_media" in e or "mam_ffmpeg" in e for e in exprs["mam-queues"])
+
+
+def test_waiting_treatments_are_counted_under_their_own_name(tmp_path):
+    """Le travail « op » porte le nom de son traitement, comme dans les compteurs du transcoder."""
+    import fakeredis
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from mam import metrics
+    from mam.models import Base, WorkflowMediaJob
+    engine = create_engine(f"sqlite:///{tmp_path / 'm.db'}")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as s:
+        for kind, params in (("op", {"op": "upscale"}), ("op", {"op": "upscale"}), ("op", {"op": "inconnu"}), ("qc", {})):
+            s.add(WorkflowMediaJob(kind=kind, params=params, status="pending"))
+        s.commit()
+    c = metrics.StateCollector(Session, fakeredis.FakeRedis(decode_responses=True), ttl=0)
+    got = {(x.labels["kind"], x.labels["status"]): x.value for m in c.collect() if m.name == "mam_workflow_media_jobs" for x in m.samples}
+    assert got == {("upscale", "pending"): 2, ("other", "pending"): 1, ("qc", "pending"): 1, ("all", "pending"): 4, ("all", "processing"): 0}

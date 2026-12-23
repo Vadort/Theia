@@ -709,73 +709,14 @@
       "gridPos": {
         "x": 0,
         "y": 33,
-        "w": 12,
-        "h": 4
-      }
-    },
-    {
-      "type": "stat",
-      "title": "Places FFmpeg réservées (Docker)",
-      "description": "Limite globale des conteneurs FFmpeg dédiés (12 au plus, tous workers et nœuds). Chaque fil du transcoder réserve sa place avant de prendre une tâche : les fils en attente de tâche sont comptés.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "max(mam_ffmpeg_slots_active{namespace=\"$namespace\"})",
-          "legendFormat": "places",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "color": {
-            "mode": "thresholds"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value_and_name",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
-      "id": 14,
-      "gridPos": {
-        "x": 12,
-        "y": 33,
-        "w": 12,
+        "w": 24,
         "h": 4
       }
     },
     {
       "type": "row",
       "title": "Workflows",
-      "id": 15,
+      "id": 14,
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -836,11 +777,11 @@
         "justifyMode": "auto",
         "orientation": "auto"
       },
-      "id": 16,
+      "id": 15,
       "gridPos": {
         "x": 0,
         "y": 38,
-        "w": 6,
+        "w": 8,
         "h": 4
       }
     },
@@ -899,70 +840,11 @@
         "justifyMode": "auto",
         "orientation": "auto"
       },
-      "id": 17,
+      "id": 16,
       "gridPos": {
-        "x": 6,
+        "x": 8,
         "y": 38,
-        "w": 6,
-        "h": 4
-      }
-    },
-    {
-      "type": "stat",
-      "title": "Travaux média en attente",
-      "description": "Transcodages, contrôles qualité, copies, dépôts et scripts confiés au nœud media.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "max(mam_workflow_media_jobs{namespace=\"$namespace\", kind=\"all\", status=\"pending\"})",
-          "legendFormat": "travaux",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "color": {
-            "mode": "thresholds"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value_and_name",
-        "justifyMode": "auto",
-        "orientation": "auto"
-      },
-      "id": 18,
-      "gridPos": {
-        "x": 12,
-        "y": 38,
-        "w": 6,
+        "w": 8,
         "h": 4
       }
     },
@@ -1025,11 +907,11 @@
         "justifyMode": "auto",
         "orientation": "auto"
       },
-      "id": 19,
+      "id": 17,
       "gridPos": {
-        "x": 18,
+        "x": 16,
         "y": 38,
-        "w": 6,
+        "w": 8,
         "h": 4
       }
     },
@@ -1083,7 +965,7 @@
           "sort": "desc"
         }
       },
-      "id": 20,
+      "id": 18,
       "gridPos": {
         "x": 0,
         "y": 42,
@@ -1141,7 +1023,7 @@
           "sort": "desc"
         }
       },
-      "id": 21,
+      "id": 19,
       "gridPos": {
         "x": 12,
         "y": 42,
@@ -1200,7 +1082,7 @@
           "sort": "desc"
         }
       },
-      "id": 22,
+      "id": 20,
       "gridPos": {
         "x": 0,
         "y": 50,
@@ -1259,7 +1141,7 @@
           "sort": "desc"
         }
       },
-      "id": 23,
+      "id": 21,
       "gridPos": {
         "x": 12,
         "y": 50,
@@ -1298,7 +1180,13 @@
             },
             "spanNulls": true
           },
-          "min": 0
+          "min": 0,
+          "links": [
+            {
+              "title": "Traitements des workflows sur le worker",
+              "url": "/d/mam-video"
+            }
+          ]
         },
         "overrides": []
       },
@@ -1317,70 +1205,11 @@
           "sort": "desc"
         }
       },
-      "id": 24,
+      "id": 22,
       "gridPos": {
         "x": 0,
         "y": 58,
-        "w": 12,
-        "h": 8
-      }
-    },
-    {
-      "type": "timeseries",
-      "title": "Travaux média par type",
-      "description": "Travaux en attente ou en cours sur le nœud media, par type (transcode, qc, op : rewrap / timecode / conversion / incrustation / slate / PSE, analyze, transcribe, copy, deposit, stat, purge, script).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "max by (kind, status) (mam_workflow_media_jobs{namespace=\"$namespace\", kind!=\"all\"})",
-          "legendFormat": "{{kind}} {{status}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal"
-            },
-            "spanNulls": true
-          },
-          "min": 0,
-          "noValue": "0"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "mean",
-            "max",
-            "lastNotNull"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "id": 25,
-      "gridPos": {
-        "x": 12,
-        "y": 58,
-        "w": 12,
+        "w": 24,
         "h": 8
       }
     }

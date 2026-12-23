@@ -59,7 +59,7 @@ FFMPEG_RUNNING = Gauge("mam_ffmpeg_jobs_running", "Jobs FFmpeg en cours dans ce 
 # Travaux média des workflows (service transcoder, nœud media) : type = travail, ou traitement pour « op »
 WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "purge_files", "script", "analyze", "transcribe",
                         "rewrap", "timecode", "convert", "overlay", "slate", "pse", "loudness", "subtitles", "scenes",
-                        "conform", "checksum", "sidecar", "audiomap", "upscale", "downscale", "deliver", "archive", "restore", "ocr")
+                        "conform", "checksum", "sidecar", "audiomap", "upscale", "downscale", "deliver", "archive", "restore", "unarchive", "ocr")
 WORKFLOW_MEDIA = Counter("mam_workflow_media_finished_total", "Travaux média des workflows terminés par type et issue "
                          "(done, failed, retry, cancelled)", ["kind", "outcome"])
 WORKFLOW_MEDIA_DURATION = Histogram("mam_workflow_media_duration_seconds", "Durée d'un travail média de workflow", ["kind"],
@@ -117,7 +117,7 @@ def prime(service: str) -> None:
                 FFMPEG_JOBS.labels(kind, outcome)
         for kind in WORKFLOW_MEDIA_KINDS:
             WORKFLOW_MEDIA_RUNNING.labels(kind)
-            for outcome in ("done", "failed", "retry"):
+            for outcome in ("done", "failed", "retry", "cancelled"):
                 WORKFLOW_MEDIA.labels(kind, outcome)
     if service == "indexer":                       # le scanner des stockages tourne dans l'indexer
         for outcome in ("completed", "failed", "cancelled"):
@@ -387,10 +387,17 @@ class StateCollector:
                     steps.add_metric([brick[:40], st], n)
                 jobs = GaugeMetricFamily("mam_workflow_media_jobs", "Travaux média des workflows (nœud media) par type et "
                                          "statut", labels=["kind", "status"])
-                for kind, st, n in db.execute(select(WorkflowMediaJob.kind, WorkflowMediaJob.status, func.count())
-                                              .where(WorkflowMediaJob.status.in_(("pending", "processing")))
-                                              .group_by(WorkflowMediaJob.kind, WorkflowMediaJob.status)):
-                    jobs.add_metric([kind, st], n)
+                # « op » : nom du traitement (rewrap, overlay, upscale…), comme les compteurs du transcoder.
+                counts: dict = {}
+                for kind, op, st, n in db.execute(
+                        select(WorkflowMediaJob.kind, WorkflowMediaJob.params["op"].as_string().label("op"), WorkflowMediaJob.status,
+                               func.count()).where(WorkflowMediaJob.status.in_(("pending", "processing")))
+                        .group_by(WorkflowMediaJob.kind, "op", WorkflowMediaJob.status)):
+                    label = (op or "op") if kind == "op" else kind
+                    label = label if label in WORKFLOW_MEDIA_KINDS else "other"
+                    counts[label, st] = counts.get((label, st), 0) + n
+                for (label, st), n in counts.items():
+                    jobs.add_metric([label, st], n)
                 for st in ("pending", "processing"):
                     jobs.add_metric(["all", st], db.scalar(select(func.count()).select_from(WorkflowMediaJob)
                                                            .where(WorkflowMediaJob.status == st)) or 0)
