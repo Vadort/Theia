@@ -10,6 +10,7 @@ import { KIND_LABELS, formatBytes, formatDate, formatRelative, pageInfo, statusL
 import { icon } from '../icons.js';
 import { decisionLabel, decisionNode, encoderNode } from '../decision.js';
 import { choosingPriority, priorityControl, priorityLabel } from '../priority.js';
+import { selection } from '../selection.js';
 import { MODE_LABELS, qcSummary } from '../send.js';
 
 const PAGE_SIZE = 50;
@@ -173,6 +174,19 @@ export async function render({ api, params, main, signal, navigate }) {
     msg.focus?.();
   };
 
+  // Cases à cocher : jobs et envois en échec ou annulés (un job annulé est affiché « en échec »), droit de suppression requis.
+  const selectable = (items) => items.filter((j) => j.status === 'failed' && j.can_delete).map((j) => j.id);
+  const afterRemoval = async ({ errors, text }) => {
+    formMessage(msg, errors.length ? 'error' : 'ok', text);
+    focusedId = null;
+    await load({ quiet: true });
+    msg.focus?.();
+  };
+  const jobSelection = selection({ remove: (id) => api.deleteJob(id), after: afterRemoval,
+    message: 'Les jobs choisis disparaissent de cette page. Les médias et les fichiers déjà produits sont conservés.' });
+  const sendSelection = selection({ remove: (id) => api.deleteSend(id), after: afterRemoval,
+    message: 'Les envois choisis disparaissent de cette page et de la fiche du média. Les médias et les fichiers déjà livrés sont conservés.' });
+
   const showMenu = (job, x, y, row) => {
     const del = deleteInfo(job);
     openContextMenu({ x, y, returnFocus: row, label: `Actions pour ${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`,
@@ -200,6 +214,7 @@ export async function render({ api, params, main, signal, navigate }) {
       ? errorNode(job.error) : h('span', { class: 'job-error' }, job.error);
     const tr = h('tr', { class: `job-row is-${job.status}`, tabindex: '0', 'data-job': job.id,
       'aria-label': `${KIND_LABELS[job.kind]} de « ${job.asset.title} », ${statusLabel(job.status)}. Touche Menu ou Maj+F10 pour les actions.` },
+      jobSelection.cell(job.id, `${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`),
       h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title), job.asset.code ? h('div', { class: 'muted mono' }, job.asset.code) : null),
       h('td', {}, KIND_LABELS[job.kind], job.decision ? h('div', { class: `decision-chip ${job.decision.outcome === 'conform' ? 'is-conform' : 'is-convert'}`, title: decisionLabel(job.decision) }, decisionNode(job.decision)) : null, encoderNode(job.encoder)),
       h('td', {}, statusBadge(job.status)),
@@ -289,6 +304,7 @@ export async function render({ api, params, main, signal, navigate }) {
         : stateBox({ kind: 'empty', title: 'Aucun job', message: 'Les jobs apparaissent après le dépôt d’une vidéo ou d’une image, dans les dossiers que vous pouvez consulter.' }));
     } else {
       const failed = retryable(data.items);
+      jobSelection.start(selectable(data.items));
       const bulk = failed.length > 1 ? h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'retry-all',
         onclick: async (e) => {
           const btn = e.currentTarget;
@@ -310,12 +326,13 @@ export async function render({ api, params, main, signal, navigate }) {
         } }, icon('retry', { size: 15 }), `Relancer les échecs affichés (${failed.length})`) : null;
       children.push(h('div', { class: 'results-bar' },
         h('p', { class: 'help' }, 'Clic droit sur une ligne, ou touche Menu / Maj+F10 quand elle a le focus, pour ses actions.'),
-        h('span', { class: 'actions' }, h('span', { class: 'refresh-note' }, 'Actualisation automatique'), bulk)),
+        h('span', { class: 'actions' }, h('span', { class: 'refresh-note' }, 'Actualisation automatique'), bulk, jobSelection.button)),
         h('div', { class: 'table-wrap' }, h('table', {},
           h('caption', {}, `${data.total} job${data.total > 1 ? 's' : ''}${data.total > PAGE_SIZE ? ` — page ${info.page} sur ${info.pages}` : ''}`),
-          h('thead', {}, h('tr', {}, ['Média', 'Type', 'État', 'Priorité', 'Progression', 'Tentatives', 'Dernière erreur', 'Mis à jour', 'Actions']
+          h('thead', {}, h('tr', {}, jobSelection.head(), ['Média', 'Type', 'État', 'Priorité', 'Progression', 'Tentatives', 'Dernière erreur', 'Mis à jour', 'Actions']
             .map((c) => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, data.items.map(row)))));
+      jobSelection.sync();
       if (info.pages > 1) {
         children.push(h('nav', { class: 'pager', 'aria-label': 'Pagination' },
           h('button', { type: 'button', class: 'btn', disabled: !info.hasPrev, onclick: () => navigate('/jobs', { ...params, page: page - 1 }) }, '← Précédente'),
@@ -324,7 +341,11 @@ export async function render({ api, params, main, signal, navigate }) {
       }
     }
     // Envois « Send to » en tête : sinon ils restaient sous la liste des jobs (50 lignes), invisibles sans défiler.
-    if (showSends(filters.kind)) children.unshift(sendsSection(sends, sendsError));
+    if (showSends(filters.kind)) {
+      sendSelection.start(selectable(sends?.items || []));
+      children.unshift(sendsSection(sends, sendsError));
+      sendSelection.sync();
+    }
     const hadFocus = focusedId && results.contains(document.activeElement);
     replace(results, ...children);
     if (focusStatus) results.querySelector(`.chips a[data-status="${focusStatus}"]`)?.focus({ preventScroll: true });
@@ -441,6 +462,7 @@ export async function render({ api, params, main, signal, navigate }) {
 
   const sendRowNode = (s) => h('tr', { class: `job-row send-row is-${SEND_STATUS[s.status]}`, tabindex: '0', 'data-send': s.id,
     'aria-label': `Send to de « ${s.asset_title} » vers ${s.storage_name}, ${s.status_label}. Touche Menu ou Maj+F10 pour les actions.`, onfocus: () => { focusedId = s.id; } },
+    sendSelection.cell(s.id, `envoi de « ${s.asset_title || s.filename} »`),
     h('td', {}, h('a', { href: `#/assets/${s.asset_id}` }, s.asset_title || 'Média supprimé')),
     h('td', {}, h('strong', {}, s.kind === 'pivot' ? 'Send to · format pivot' : 'Send to'),
       s.mode || s.kind === 'pivot' ? h('div', { class: 'help' }, MODE_LABELS[s.mode || 'pivot']) : null,
@@ -480,9 +502,10 @@ export async function render({ api, params, main, signal, navigate }) {
         : [h('ul', { class: 'chips', 'aria-label': 'Envois par état' }, ['processing', 'pending', 'failed', 'done'].map((k) =>
           h('li', {}, h('span', { class: `chip chip-${SEND_STATUS[k]}` }, { processing: 'En cours', pending: 'En attente', failed: 'En échec', done: 'Terminés' }[k],
             h('strong', {}, String(sends.counts[k] || 0)))))),
+        h('div', { class: 'actions' }, sendSelection.button),
         h('div', { class: 'table-wrap' }, h('table', {},
           h('caption', {}, `${sends.total} envoi${sends.total > 1 ? 's' : ''}${sends.total > sends.items.length ? ` (les ${sends.items.length} plus utiles affichés : échecs et envois actifs d’abord)` : ''}`),
-          h('thead', {}, h('tr', {}, ['Média', 'Type', 'Destination', 'État', 'Priorité', 'Étape', 'Conformité', 'Dernière erreur', 'Mis à jour', 'Actions']
+          h('thead', {}, h('tr', {}, sendSelection.head(), ['Média', 'Type', 'Destination', 'État', 'Priorité', 'Étape', 'Conformité', 'Dernière erreur', 'Mis à jour', 'Actions']
             .map((c) => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, sends.items.map(sendRow))))]);
 

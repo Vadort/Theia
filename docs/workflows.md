@@ -551,6 +551,9 @@ la **brique précédente** (« Avant : … »), aussi indiqué pour les médias 
 le détail d'un job, chaque étape affiche son temps ; après **Relancer**, il repart de la relance. L'historique suit la
 conservation des jobs (`JOBS_RETENTION_DAYS`).
 
+**Supprimer des jobs** (en échec ou annulés) : un par un, par les cases à cocher (**Supprimer la sélection**), ou tous à la
+fois. Mêmes cases à cocher sur la page **Jobs** (vignettes, proxys, envois). Les médias ne sont pas touchés.
+
 API : `GET /workflows/{id}/nodes/{brique}/history` (`limit`, 200 au plus), `GET /workflows/{id}/live` (jobs par brique et passages des 20 dernières secondes),
 `GET /workflow-runs` (`state`, `steps_done`, `steps_left`, `current`), `DELETE /workflow-runs/{id}` (job en échec
 ou annulé, 409 sinon) et `POST /workflow-runs/delete-failed` (`workflow_id` facultatif, `status` : `failed` par défaut ou
