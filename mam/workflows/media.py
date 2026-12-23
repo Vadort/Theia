@@ -30,6 +30,7 @@ log = logging.getLogger("mam.workflows.media")
 STALE_SECONDS = 180
 MAX_ATTEMPTS = 3
 PROGRESS_SECONDS = 2.0
+ABANDON_SECONDS = 3                    # job annulé pendant un traitement : conteneur arrêté dans ce délai
 BEAT_SECONDS = 20                      # signe de vie pendant une longue étape sans progression mesurable
 MAX_CLAIMS = 8                         # prises d'un même travail (reprises d'un travail figé comprises) avant l'échec
 BUSY_WAIT_SECONDS = 3600              # attente maximale d'une place quand le lanceur FFmpeg est plein (429)
@@ -726,6 +727,10 @@ class JobFailed(Exception):
     """Erreur définitive du travail (l'étape du workflow passe en échec avec ce message)."""
 
 
+class Abandoned(BaseException):
+    """Job annulé pendant le traitement. BaseException : aucun repli (GPU puis CPU, nouvel essai) ne doit le rattraper."""
+
+
 # Travaux en cours dans CE processus : id → (fil, tentative). Le chien de garde y trouve le fil d'un travail figé (pile
 # journalisée, travail repris, fil remplacé) ; la tentative sert de jeton : un fil figé qui se réveille après la reprise
 # ne peut plus écrire de résultat (_finish ignoré).
@@ -1023,14 +1028,38 @@ class MediaRunner:
             beat()
             yield data
 
+    def _abandoned(self, job_id, claimed: bool | None = None) -> bool:
+        """Plus rien n'attend ce travail : job annulé ou supprimé, ou étape abandonnée par une autre branche."""
+        from mam.models import WorkflowMediaJob, WorkflowStep
+        if claimed is None:
+            claimed = (getattr(_CURRENT, "claim", None) or (None,))[0] == job_id
+        try:
+            with self.session() as db:
+                row = db.execute(select(WorkflowMediaJob.step_id, WorkflowStep.status).outerjoin(
+                    WorkflowStep, WorkflowStep.id == WorkflowMediaJob.step_id).where(WorkflowMediaJob.id == job_id)).first()
+        except Exception:                                    # base injoignable un instant : on continue
+            return False
+        if row is None or row[0] is None:                    # exécution supprimée pendant le traitement
+            return claimed
+        return row[1] not in ("running", "ready", "on_hold")
+
     @contextmanager
     def _alive(self, job_id):
         """Signe de vie pendant l'exécution d'un conteneur (script, transcription, FFmpeg sans durée connue) : sa durée
-        est bornée par le lanceur (plafond et inactivité), ce n'est pas au chien de garde de l'interrompre."""
+        est bornée par le lanceur (plafond et inactivité), ce n'est pas au chien de garde de l'interrompre. Job annulé :
+        conteneur arrêté, sa place sert aussitôt à un autre."""
         stop = threading.Event()
+        stopper = getattr(self.ffmpeg, "stopper", lambda: None)()          # None : FFmpeg local, il va à son terme
+        claimed = (getattr(_CURRENT, "claim", None) or (None,))[0] == job_id
 
         def loop() -> None:
-            while not stop.wait(BEAT_SECONDS):
+            beat = time.monotonic()
+            while not stop.wait(min(ABANDON_SECONDS, BEAT_SECONDS)):
+                if stopper is not None and self._abandoned(job_id, claimed):
+                    stopper()                                # répété : le conteneur démarrait peut-être à cet instant
+                if time.monotonic() - beat < BEAT_SECONDS:
+                    continue
+                beat = time.monotonic()
                 try:
                     self._step(job_id)
                 except Exception:
@@ -1064,6 +1093,8 @@ class MediaRunner:
                 self._step(job_id, "en attente d'une place FFmpeg (12 au plus)")
                 waited = True
             time.sleep(0.5)
+            if self._abandoned(job_id):
+                raise Abandoned
             self._step(job_id)
             token = self.slots.try_acquire()
         if waited and job_id in self._resume:
@@ -1079,6 +1110,8 @@ class MediaRunner:
         deadline = self.clock() + BUSY_WAIT_SECONDS
         turn, waited = Turn(self._run_priority(job_id)), None
         while True:
+            if self._abandoned(job_id):
+                raise Abandoned
             try:
                 with self._slot(job_id), self._alive(job_id), turn:
                     fn()
@@ -1102,6 +1135,10 @@ class MediaRunner:
                 self._step(job_id)
                 if not exc.next_in_line:
                     turn.priority = self._run_priority(job_id)         # modifiable pendant l'attente
+            except Exception:
+                if self._abandoned(job_id):                            # conteneur arrêté exprès : pas un échec, aucun repli
+                    raise Abandoned from None
+                raise
 
     def _run_priority(self, job_id) -> int:
         from mam.models import WorkflowMediaJob, WorkflowRun
@@ -1252,6 +1289,14 @@ class MediaRunner:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
             result = (self._analyses(job_id, kind, params) if params.get("also") else None) or handler(job_id, params)
+        except Abandoned:
+            with self.session() as db:
+                db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.id == job_id, WorkflowMediaJob.status == "processing",
+                                                          WorkflowMediaJob.attempts == attempts)
+                           .values(status="cancelled", finished_at=utcnow(), detail="étape annulée"))
+                db.commit()
+            log.info("travail média de workflow arrêté : job annulé", extra={"event": "workflow_media_cancelled", **ctx})
+            return "cancelled"
         except JobFailed as exc:
             self._finish(job_id, "failed", error=str(exc))
             log.warning("travail média de workflow en échec : %s", exc, extra={"event": "workflow_media_failed", **ctx})

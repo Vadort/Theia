@@ -346,6 +346,11 @@ class LauncherRunner:
             self._stop(job_id)
         raise LauncherUnavailable(f"lanceur injoignable : {exc}") from exc
 
+    def stopper(self) -> Callable[[], None] | None:
+        """Arrêt, depuis un autre fil, du conteneur que ce fil va lancer (job annulé) ; à prendre dans workspace()."""
+        job_id = getattr(self._local, "job_id", None)
+        return (lambda: self._stop(job_id)) if job_id else None
+
     def _stop(self, job_id: str) -> None:
         try:
             self.http.request("DELETE", f"{self.url}/jobs/{job_id}", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=10))

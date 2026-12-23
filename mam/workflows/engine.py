@@ -413,6 +413,12 @@ def _abort_others(db: Session, run: WorkflowRun, keep: uuid.UUID | None, reason:
     if keep is not None:
         q = q.where(WorkflowStep.id != keep)
     db.execute(q.values(status="cancelled", error=reason, finished_at=now).execution_options(synchronize_session=False))
+    from mam.models import WorkflowMediaJob
+    # Travaux média pas encore commencés : annulés avec leur étape. Ceux en cours : arrêtés par le transcoder (Abandoned).
+    dropped = select(WorkflowStep.id).where(WorkflowStep.run_id == run.id, WorkflowStep.status == "cancelled")
+    db.execute(update(WorkflowMediaJob).where(WorkflowMediaJob.run_id == run.id, WorkflowMediaJob.status == "pending",
+                                              WorkflowMediaJob.step_id.in_(dropped))
+               .values(status="cancelled", detail="étape annulée", finished_at=now).execution_options(synchronize_session=False))
 
 
 def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, now: datetime | None = None) -> bool:
@@ -678,9 +684,22 @@ def retry_run(db: Session, run: WorkflowRun, now: datetime | None = None) -> Non
 
 
 def cancel_run(db: Session, run: WorkflowRun, now: datetime | None = None) -> None:
+    """Annule l'exécution, et avec elle les sous-workflows qu'elle attend (« Sous-workflow », « Pour chaque »). Un
+    sous-workflow lancé sans attendre est indépendant : il continue."""
     now = now or utcnow()
-    _abort_others(db, run, None, "abandonnée : exécution annulée", now)
-    run.status, run.finished_at = "cancelled", now
+    todo, seen = [run], set()
+    while todo:
+        current = todo.pop()
+        if current.id in seen:
+            continue
+        seen.add(current.id)
+        for node_id in db.scalars(select(WorkflowStep.node_id).where(WorkflowStep.run_id == current.id,
+                                                                     WorkflowStep.status.in_(ACTIVE_STEP))).all():
+            todo += db.scalars(select(WorkflowRun).where(
+                WorkflowRun.triggered_by == "workflow.call", WorkflowRun.status.in_(ACTIVE_RUN),
+                WorkflowRun.trigger_key.contains(f":{current.id}:{node_id}:", autoescape=True)))
+        _abort_others(db, current, None, "abandonnée : exécution annulée", now)
+        current.status, current.finished_at = "cancelled", now
 
 
 # --- Service --------------------------------------------------------------------------------------------------------

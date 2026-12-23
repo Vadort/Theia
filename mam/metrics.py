@@ -61,7 +61,7 @@ WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "
                         "rewrap", "timecode", "convert", "overlay", "slate", "pse", "loudness", "subtitles", "scenes",
                         "conform", "checksum", "sidecar", "audiomap", "upscale", "downscale", "deliver", "archive", "restore", "ocr")
 WORKFLOW_MEDIA = Counter("mam_workflow_media_finished_total", "Travaux média des workflows terminés par type et issue "
-                         "(done, failed, retry)", ["kind", "outcome"])
+                         "(done, failed, retry, cancelled)", ["kind", "outcome"])
 WORKFLOW_MEDIA_DURATION = Histogram("mam_workflow_media_duration_seconds", "Durée d'un travail média de workflow", ["kind"],
                                     buckets=DURATION_BUCKETS)
 WORKFLOW_MEDIA_RUNNING = Gauge("mam_workflow_media_running", "Travaux média de workflow en cours dans ce processus",

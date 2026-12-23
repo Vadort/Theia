@@ -551,6 +551,10 @@ la **brique précédente** (« Avant : … »), aussi indiqué pour les médias 
 le détail d'un job, chaque étape affiche son temps ; après **Relancer**, il repart de la relance. L'historique suit la
 conservation des jobs (`JOBS_RETENTION_DAYS`).
 
+**Annuler** arrête aussi ce qui est déjà lancé : le conteneur FFmpeg, Whisper ou Script du job est arrêté en quelques
+secondes et sa place sert au job suivant ; les travaux en attente et les sous-workflows que le job attend sont annulés. Un
+sous-workflow lancé sans attendre, un envoi « Send to » déjà créé et une copie de fichier déjà commencée continuent.
+
 **Supprimer des jobs** (en échec ou annulés) : un par un, par les cases à cocher (**Supprimer la sélection**), ou tous à la
 fois. Mêmes cases à cocher sur la page **Jobs** (vignettes, proxys, envois). Les médias ne sont pas touchés.
 

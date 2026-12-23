@@ -928,3 +928,48 @@ def test_waiting_reason_follows_the_launcher(media_world, monkeypatch):
             raise answer
     runner._launch(uuid.uuid4(), start)
     assert details == ["en attente du lanceur FFmpeg (redémarrage)", "en attente d'une place FFmpeg (lanceur plein)"]
+
+
+@pytest.mark.parametrize("how", ["annulé", "supprimé"])
+def test_cancelled_job_stops_its_running_container(media_world, monkeypatch, how):
+    """Constaté en production : jobs annulés, mais leurs contrôles qualité occupaient encore les 4 places FFmpeg. Le conteneur
+    est arrêté aussitôt ; ni repli sur le processeur, ni nouvel essai, ni échec."""
+    client, Session, h, ids, storage, base, _runner, queued, tmp = media_world
+    monkeypatch.setattr(media, "ABANDON_SECONDS", 0.02)
+    g = graph_body(ids, [node("tr", "media.transcode", container="mp4", video_codec="h264", audio_codec="aac")], [link("t", "tr")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        base.objects[s.get(Asset, a).storage_key] = (b"O", "video/mp4")
+    index(Session, a)
+    drain(Session)
+    run, calls, killed = one_run(Session), [], threading.Event()
+
+    class Launcher:
+        def stopper(self):
+            return killed.set
+
+        def __call__(self, args, timeout, **kw):
+            calls.append(args)
+            assert client.post(f"/workflow-runs/{run.id}/cancel", headers=h["alice"]).status_code == 200
+            if how == "supprimé":
+                assert client.delete(f"/workflow-runs/{run.id}", headers=h["alice"]).status_code == 204
+            assert killed.wait(5), "conteneur jamais arrêté"
+            from mam.transcoder.ffmpeg import FFmpegError
+            raise FFmpegError("ffmpeg code 137")
+    r = media.MediaRunner(Session, storage, str(tmp), ffmpeg=Launcher(), probe=fake_probe(H264), require_mount=False)
+    assert r.run_once() is True and len(calls) == 1 and r.run_once() is False
+    with Session() as s:
+        job = s.scalars(select(WorkflowMediaJob)).one()
+        assert (job.status, job.error) == ("cancelled", None)
+
+
+def test_cancelling_a_run_drops_its_waiting_jobs_at_once(media_world):
+    client, Session, h, ids, storage, base, runner, queued, tmp = media_world
+    g = graph_body(ids, [node("tr", "media.transcode", container="wav")], [link("t", "tr")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    index(Session, add_asset(Session, ids["rushes"]))
+    drain(Session)
+    assert client.post(f"/workflow-runs/{one_run(Session).id}/cancel", headers=h["alice"]).status_code == 200
+    with Session() as s:                                     # sans attendre qu'une place se libère
+        assert s.scalars(select(WorkflowMediaJob)).one().status == "cancelled"

@@ -220,6 +220,32 @@ def test_sub_workflow_passes_variables_and_waits(world):
     assert kid.trigger_key.startswith(f"call:{parent.id}:c:d1:")
 
 
+@pytest.mark.parametrize("wait,expected", [(True, "cancelled"), (False, "running")])
+def test_cancel_reaches_the_awaited_sub_workflow(world, wait, expected):
+    """Sous-workflow attendu : annulé avec le job. Lancé sans attendre : indépendant, il continue."""
+    client, Session, h, ids = world
+    child = _callable(client, h)
+    start(client, h, ids, Session, [node("c", "flow.call", workflow_id=child, inputs="client = ACME", wait=wait),
+                                    node("w", "wait", seconds=3600)], [link("t", "c"), link("c", "w")])
+    with Session() as s:
+        parent = s.scalars(select(WorkflowRun).where(WorkflowRun.workflow_id != uuid.UUID(child))).one().id
+    from mam.workflows import engine
+    kid = None
+    for _ in range(10):
+        engine.process_one(Session)
+        with Session() as s:
+            kid = s.scalars(select(WorkflowRun.id).where(WorkflowRun.workflow_id == uuid.UUID(child))).first()
+        if kid:
+            break
+    assert kid
+    with Session() as s:
+        s.get(WorkflowRun, kid).status = "running"
+        s.commit()
+    assert client.post(f"/workflow-runs/{parent}/cancel", headers=h["alice"]).status_code == 200
+    with Session() as s:
+        assert s.get(WorkflowRun, kid).status == expected and s.get(WorkflowRun, parent).status == "cancelled"
+
+
 def test_sub_workflow_cycle_refused_at_save(world):
     client, Session, h, ids = world
     a = _callable(client, h, "A")
