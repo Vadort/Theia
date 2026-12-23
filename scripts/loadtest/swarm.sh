@@ -64,7 +64,7 @@ W() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$WORKER" "$@"; }
 psql_q() { docker exec "$PG" sh -c "psql -U \"\${POSTGRES_USER:-mam}\" -d \"\${POSTGRES_DB:-\${POSTGRES_USER:-mam}}\" -AtF, -c \"$1\""; }
 rpy() { { printf 'ARGS = %s\n' "$1"; cat scripts/loadtest/remote_admin.py; } | docker exec -i "$API" python - 2>>"$OUT/remote.err" | tail -n 1; }
 
-WORK=$(mktemp -d /tmp/mamload-swarm.XXXXXX); chmod 755 "$WORK"; mkdir -p "$WORK/media" "$WORK/bin"; chmod 777 "$WORK/media"
+WORK=$(mktemp -d "${LOADTEST_TMPDIR:-/var/tmp}/mamload-swarm.XXXXXX"); chmod 755 "$WORK"; mkdir -p "$WORK/media" "$WORK/bin"; chmod 777 "$WORK/media"
 STOP="$WORK/STOP"
 BASE_HOST=$(python3 -c "import sys, urllib.parse; print(urllib.parse.urlsplit(sys.argv[1]).hostname or '')" "$BASE")
 CURL_TLS=(); [ -z "$CACERT" ] || CURL_TLS=(--cacert "$CACERT")
@@ -164,7 +164,7 @@ log "comptes de test et dossier LOADTEST créés ; arrêt d'urgence : Ctrl+C ou 
 
 # --- 3. Relevés (lecture) ---------------------------------------------------------------------------------------
 if [ "$PROFILE" = load ]; then DUR=$((RAMP + STEADY + DOWN)); else DUR=$((120 + SPIKE_SECONDS + 240)); fi
-N=$(( (DUR + 900) / 3 ))
+N=$(( (DUR + ${WF_DRAIN:-900} + 900) / 3 ))
 STATS_LOOP=': mamload-sampler; for i in $(seq 1 '$N'); do t=$(date +%s); docker stats --no-stream --format "$t {{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.NetIO}},{{.BlockIO}}"; sleep 2; done'
 ( echo "t,name,cpu_pct,mem_bytes,mem_limit,net_rx,net_tx,blk_read,blk_write"
   while [ ! -e "$STOP" ]; do t=$(date +%s); docker stats --no-stream --format "$t {{.Name}},{{.CPUPerc}},{{.MemUsage}},{{.NetIO}},{{.BlockIO}}"; sleep 2; done 2>/dev/null \
