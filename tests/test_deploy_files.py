@@ -150,9 +150,14 @@ def test_docker_socket_writable_only_by_the_ffmpeg_launcher():
 def test_local_database_backups_have_a_named_volume():
     import yaml
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
-    for spec in (load("stack.yml"), compose):
+    # Swarm : à côté de la base principale (nœud data), jamais dans les transcoders ; Compose : une seule machine.
+    for spec, holder in ((load("stack.yml"), "db-backup"), (compose, "transcoder")):
         assert spec["volumes"]["dbbackup"]["name"] == "DB_PGSQL"
-        assert "dbbackup:/DB_PGSQL" in spec["services"]["transcoder"]["volumes"]
+        assert [n for n, v in spec["services"].items() if "dbbackup:/DB_PGSQL" in v.get("volumes", [])] == [holder]
+    services = load("stack.yml")["services"]
+    assert services["db-backup"]["deploy"]["placement"] == services["postgres"]["deploy"]["placement"]
+    assert all(services[t]["environment"]["DB_BACKUP_LOCAL"] == "0" for t in ("transcoder", "transcoder-extra"))
+    assert "DB_BACKUP_LOCAL" not in compose["services"]["transcoder"].get("environment", {})
 
 
 def test_ffmpeg_limit_never_above_8_and_shared_volumes_named():
@@ -327,7 +332,7 @@ def test_dockerfile_targets_used_by_compose_and_swarm():
     for target in ("runtime", "media", "mounter"):
         assert f"--target {target}" in script
     stack = load("stack.yml")["services"]
-    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_MEDIA")} == {"indexer", "transcoder", "transcoder-extra", "ingest"}
+    assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_MEDIA")} == {"db-backup", "indexer", "transcoder", "transcoder-extra", "ingest"}
     assert {s for s, v in stack.items() if v["image"].startswith("${MAM_IMAGE_RUNTIME")} == {"api", "search-sync", "ffmpeg-launcher", "workflow", "script-proxy"}
 
 

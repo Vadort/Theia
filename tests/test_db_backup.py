@@ -3,6 +3,7 @@ import os
 import stat
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -287,9 +288,17 @@ def test_only_one_media_server_handles_local_copies(backup_world, local_volume):
     other = DbBackups(worker.runner, worker.database_url, str(tmp), clock=clock, local=False)
     assert client.post(f"{url}/run", headers=h["alice"]).status_code == 202
     assert other.poll() is False and not (root / "BACKUP").exists()
+    # Service db-backup (Swarm) : le volume seulement, sans stockages montés.
+    only = DbBackups(SimpleNamespace(session=Session), worker.database_url, str(root), clock=clock, remote=False)
+    with Session() as s:
+        s.add(DbBackup(origin="manual", destination="storage", destination_id=str(nas), destination_name="X", folder="b", status="pending"))
+        s.commit()
+    _drain(only)
+    assert len(os.listdir(root / "BACKUP")) == 2 and os.listdir(root) == ["BACKUP"] and _files(tmp, nas) == []
     _drain(worker)
     for b in client.get(url, headers=h["alice"]).json()["backups"]:
         client.delete(f"{url}/backups/{b['id']}", headers=h["alice"])
-    assert other.poll() is False and os.listdir(root / "BACKUP")
+    _drain(other)                                                                    # supprime l'autre copie, pas les locales
+    assert _files(tmp, nas) == [] and len(os.listdir(root / "BACKUP")) == 2
     _drain(worker)
     assert os.listdir(root / "BACKUP") == [] and worker.poll() is False               # créneau supprimé : pas refait

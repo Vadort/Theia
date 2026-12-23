@@ -60,6 +60,7 @@ flux, et peuvent être saturés sans effet sur l'interface. Plusieurs workers : 
 | indexer | `mam-media` | `mam.app` | montages SMB/NFS (ro) | — | `INDEXER_REPLICAS` |
 | transcoder | `mam-media` | `mam.ingest` | `mam-ffmpeg-work`, `launchersock`, montages (ro) | — | `TRANSCODER_REPLICAS` |
 | transcoder-extra | `mam-media` | `mam.media` sans `mam.ingest` | idem ; jamais de proxy en direct (`TRANSCODER_LIVE=0`) | — | global (un par worker supplémentaire, aucun sinon) |
+| db-backup | `mam-media` | `mam.data` | `DB_PGSQL` | — | 1 (copie locale de la base, un `pg_dump` par créneau) |
 | ffmpeg-launcher | `mam-runtime` | `mam.media` | socket Docker, `launchersock` | — | global (un par nœud media) |
 | ingest | `mam-media` | `mam.ingest` | `mam_ingestwork`, montages (rw) | 9000-9003/udp, mode host | 1 |
 | search-sync | `mam-runtime` | `mam.app` | — | — | 1 |
@@ -571,16 +572,16 @@ déconnectée, réplique en retard, base basculée sur le worker. Fonctionnement
 - **Où** : un dossier d'un **stockage SMB ou NFS** en lecture et écriture (page Stockages), ou une **destination SFTP, FTPS,
   FTP ou S3** de Paramètres → Destinations (à tester là-bas). Le dossier choisi sur un stockage n'est jamais indexé comme média.
 - **Copie locale** : activée par défaut (case à décocher), aux mêmes horaires, en plus de la réplique et de la destination
-  ci-dessus. Dossier `BACKUP` du volume Docker `DB_PGSQL`, sur le serveur qui traite les médias (nœud `mam.ingest` en Swarm) :
-  `/var/lib/docker/volumes/DB_PGSQL/_data/BACKUP`. Une panne de ce serveur emporte ces copies : si la base y est aussi,
-  ajoutez une destination ailleurs.
+  ci-dessus. Dossier `BACKUP` du volume Docker `DB_PGSQL`, sur le serveur de la base (nœud `mam.data` en Swarm, service
+  `db-backup`) : `/var/lib/docker/volumes/DB_PGSQL/_data/BACKUP`. Une panne du disque de ce serveur emporte la base et ces
+  copies : gardez la réplique, ou ajoutez une destination ailleurs.
 - **Quoi** : dump complet compressé (`pg_dump -Fc`), relu avant d'être déposé sous son nom final
   (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
 - **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à
   leur suppression dans l'historique. Theia ne supprime que les fichiers qu'il a écrits.
   Stockage ou destination retiré de Theia entre-temps : la sauvegarde sort de la liste, son fichier reste sur place (signalé dans
   les journaux).
-- Exécution par le service transcoder (il a les montages). Alertes : dernière sauvegarde en échec, créneau en retard de 2 h.
+- Exécution par le service transcoder (il a les montages) ; copie locale en Swarm : service `db-backup`. Alertes : dernière sauvegarde en échec, créneau en retard de 2 h.
 
 **En ligne de commande** : `scripts/swarm.sh backup [--with-media]` (= `scripts/backup.sh`), **sur le nœud data** : dump PostgreSQL vérifié
 (`pg_restore --list`) depuis le conteneur `mam_postgres`, archive du volume `mam_miniodata` avec `--with-media`,

@@ -262,6 +262,26 @@ services:
       resources:
         limits: {cpus: "${SEARCH_SYNC_CPUS:-0.5}", memory: "${SEARCH_SYNC_MEMORY:-256M}"}
 
+  # Copie locale planifiée de la base (Paramètres → Sauvegardes) : à côté de la base principale, nœud data. Un pg_dump
+  # par créneau, rien d'autre ; image media pour le client PostgreSQL 18. Autres destinations : transcoder.
+  db-backup:
+    logging: *logging
+    image: ${MAM_IMAGE_MEDIA}
+    env_file: mam.env
+    environment: *app-env
+    secrets: *app-secrets
+    command: python -m mam.dbbackup
+    volumes:
+      - dbbackup:/DB_PGSQL               # dossier BACKUP
+    networks: [backend]
+    stop_grace_period: 60s
+    deploy:
+      placement: *data-node
+      restart_policy: *restart
+      update_config: *update-app
+      resources:
+        limits: {cpus: "${DB_BACKUP_CPUS:-0.5}", memory: "${DB_BACKUP_MEMORY:-256M}"}
+
   # Moteur de workflows (briques : mam.workflows) : requêtes courtes en base, rien de lourd (Send to : mis en file pour
   # le transcoder). Sur un nœud media : laisse le manager (PostgreSQL, API) tranquille ; plusieurs réplicas possibles
   # (étapes prises avec SKIP LOCKED : jamais deux fois la même).
@@ -320,6 +340,7 @@ services:
       LAUNCHER_URL: unix:///run/mam-launcher/launcher.sock
       MAM_NODE: "{{.Node.Hostname}}"                                  # limite de conteneurs FFmpeg par nœud
       TRANSCODER_LIVE: "1"
+      DB_BACKUP_LOCAL: "0"                                            # copie locale de la base : service db-backup
       FFMPEG_NVENC: ${FFMPEG_NVENC:-auto}                             # NVENC si réellement utilisable, sinon mode actuel
       FFMPEG_NVENC_CHECK_SECONDS: ${FFMPEG_NVENC_CHECK_SECONDS:-300}
       FFMPEG_OPENCL: ${FFMPEG_OPENCL:-auto}                           # analyse EBU R 103 sur GPU si l'essai réussit, sinon CPU
@@ -331,7 +352,6 @@ services:
     volumes:
       - ffmpegwork:/work            # sous-dossier par job, monté aussi dans le conteneur FFmpeg du job
       - launchersock:/run/mam-launcher   # socket du lanceur de ce nœud
-      - dbbackup:/DB_PGSQL               # sauvegardes locales de la base (Paramètres), dossier BACKUP
       # Écriture : envois « Send to » vers les stockages de playout (ply) ; les sources indexées ne sont jamais écrites.
       - {type: bind, source: "${MAM_STORAGE_ROOT:-/srv/mam/storages}", target: /storages, bind: {propagation: rslave}}
     networks: [backend]

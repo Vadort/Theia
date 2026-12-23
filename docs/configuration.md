@@ -79,6 +79,7 @@ leur propre procédure de rotation.
 | `ES_SEARCH_TIMEOUT_MS` | délai d'une recherche Elasticsearch (défaut 2000) |
 | `SEARCH_ES_RETRY_AFTER_SECONDS` | après une panne, durée pendant laquelle la recherche passe directement par SQL (défaut 30) |
 | `SYNC_BATCH_SIZE` / `SYNC_POLL_INTERVAL_SECONDS` | lecture de l'outbox par search-sync (défauts 200 / 2 s) |
+| `DB_BACKUP_CPUS` / `DB_BACKUP_MEMORY` | limites du service db-backup en Swarm (0.5 / 256M) |
 | `SEARCH_SYNC_CPUS` / `SEARCH_SYNC_MEMORY` | limites Compose de search-sync |
 | `WORKFLOW_CONCURRENCY` / `WORKFLOW_POLL_SECONDS` / `WORKFLOW_MAX_ATTEMPTS` / `WORKFLOW_SEARCH_SECONDS` | moteur de workflows : étapes en parallèle par réplica (défaut 4), attente quand la file d'étapes est vide (défaut 1 s), essais d'une étape en erreur passagère (défaut 3), intervalle d'évaluation des recherches enregistrées (défaut 30 s) ; `WORKFLOW_MEDIA_CONCURRENCY` (service transcoder, défaut 2) : travaux média des workflows en parallèle, exécution la plus ancienne d'abord, plus un fil réservé aux travaux sans FFmpeg (copie, empreinte, sidecar, suppression) ; `WORKFLOW_FILES_DAYS` (défaut : `JOBS_RETENTION_DAYS`) : conservation des fichiers produits par les briques ; [workflows.md](workflows.md#réglages) |
 | `WORKFLOW_CPUS` / `WORKFLOW_MEMORY` | limites du service workflow (défauts 0.25 / 384M ; Swarm : aussi `WORKFLOW_REPLICAS`) |

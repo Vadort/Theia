@@ -1051,7 +1051,7 @@ def _start_workflow_media(s, transcoder, slots) -> None:
         # Sauvegardes de la base (Paramètres) : ici aussi pour les montages ; une seule à la fois (mam.dbbackup).
         from mam.dbbackup import DbBackups
         backups = DbBackups(make_runner(), s.database_url, s.ffmpeg_work_root if s.ffmpeg_runner == "docker" else None,
-                            local=s.transcoder_live)
+                            local=s.db_backup_local and s.transcoder_live)
         threading.Thread(target=backups.run_forever, args=(stop,), name="db-backup", daemon=True).start()
 
 

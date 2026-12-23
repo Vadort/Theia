@@ -4,9 +4,9 @@
   avant d'être déposé. Une sauvegarde illisible ou vide n'est jamais annoncée comme réussie.
 - Destination : dossier d'un stockage SMB/NFS monté en écriture, ou destination de Paramètres → Destinations (SFTP,
   FTPS, FTP, S3). Fichier temporaire puis renommage : jamais de sauvegarde partielle sous son nom final.
-- Copie locale : dossier BACKUP du volume Docker DB_PGSQL du serveur média, activée par défaut, aux mêmes horaires et en
-  plus de la destination ci-dessus.
-- Exécution : service transcoder (nœud media : il a les montages), une seule à la fois pour toute l'installation.
+- Copie locale : dossier BACKUP du volume Docker DB_PGSQL, sur le serveur de la base, activée par défaut, aux mêmes
+  horaires et en plus de la destination ci-dessus. Swarm : service db-backup (nœud data, `python -m mam.dbbackup`).
+- Autres destinations : service transcoder (nœud media : il a les montages). Une seule à la fois pour toute l'installation.
 - Planification : tous les jours choisis à une heure donnée, ou toutes les N heures. Un créneau manqué (machine en
   veille) est rattrapé au retour, une seule fois. Échec : 3 essais, espacés de 10 minutes.
 - Rotation : les N dernières sauvegardes planifiées de la destination sont gardées ; seuls les fichiers écrits par
@@ -22,8 +22,10 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
@@ -49,7 +51,7 @@ TMP_PREFIX = "theia-db-backup-"
 DEFAULTS = {"enabled": False, "local": True, "mode": "daily", "time": "02:30", "days": [0, 1, 2, 3, 4, 5, 6], "every_hours": 6,
             "timezone": "Europe/Paris", "keep": 14, "destination": "storage", "storage_id": None, "target_id": None,
             "folder": "theia-sauvegardes", "since": None}
-LOCAL_ROOT = "/DB_PGSQL"                                   # volume Docker « DB_PGSQL » monté dans le service transcoder
+LOCAL_ROOT = "/DB_PGSQL"                                   # volume Docker « DB_PGSQL » sur le serveur de la base
 LOCAL_FOLDER = "BACKUP"
 LOCAL_NAME = "Machine locale (volume DB_PGSQL)"
 PG_BIN = "/opt/pgclient/bin"                               # client PostgreSQL 18 de l'image « media »
@@ -221,11 +223,12 @@ class _Reader:
 
 
 class DbBackups:
-    """Fil du service transcoder. `runner` : le MediaRunner du service (session, stockages montés). `local` : ce service
-    s'occupe des sauvegardes du volume DB_PGSQL ; un seul par installation, sinon elles seraient dispersées entre serveurs."""
+    """Fil des sauvegardes. `runner` : le MediaRunner du transcoder (session, stockages montés), inutile à la copie locale.
+    `local` / `remote` : copies faites par ce service (volume DB_PGSQL / autres destinations). Un seul service par
+    installation s'occupe du volume, sinon les fichiers seraient dispersés entre serveurs."""
 
-    def __init__(self, runner, database_url: str, work_root: str | None = None, clock=utcnow, local: bool = True):
-        self.mine = [] if local else [DbBackup.destination != "local"]
+    def __init__(self, runner, database_url: str, work_root: str | None = None, clock=utcnow, local: bool = True, remote: bool = True):
+        self.mine = ([] if local else [DbBackup.destination != "local"]) + ([] if remote else [DbBackup.destination == "local"])
         self.runner, self.session = runner, runner.session
         self.database_url, self.work_root, self.clock = database_url, work_root, clock
 
@@ -358,7 +361,7 @@ class DbBackups:
             size = db.scalar(text("select pg_database_size(current_database())")) if db.bind.dialect.name == "postgresql" else 0
         free = shutil.disk_usage(os.path.dirname(path)).free
         if free < size + 512 * 1024 ** 2:
-            raise BackupFailed(f"pas assez de place pour préparer la sauvegarde ({free // 1024 ** 2} Mo libres sur le nœud media)")
+            raise BackupFailed(f"pas assez de place pour préparer la sauvegarde ({free // 1024 ** 2} Mo libres)")
         self._exec([pg_tool("pg_dump"), "-Fc", "--no-password", "-f", path, "-d", conninfo], env, beat, "pg_dump")
         os.chmod(path, 0o600)
         listing = self._exec([pg_tool("pg_restore"), "--list", path], env, beat, "relecture de la sauvegarde")
@@ -437,7 +440,7 @@ class DbBackups:
     def _local_dir() -> str:
         """Dossier BACKUP du volume. Volume non monté : échec, sinon la sauvegarde disparaîtrait avec le conteneur."""
         if not os.path.ismount(LOCAL_ROOT):
-            raise BackupFailed("volume DB_PGSQL absent du service transcoder : mettez à jour la pile (stack.yml ou docker-compose.yml)")
+            raise BackupFailed("volume DB_PGSQL absent : mettez à jour la pile (stack.yml ou docker-compose.yml)")
         return os.path.join(LOCAL_ROOT, LOCAL_FOLDER)
 
     def _rotate(self) -> None:
@@ -526,3 +529,25 @@ class _Digestable:
 
     def readable(self) -> bool:
         return True
+
+
+def main() -> None:
+    """Service db-backup (Swarm, nœud de la base) : copies du volume DB_PGSQL seulement."""
+    from types import SimpleNamespace
+
+    from mam.config import get_settings
+    from mam.db import get_session
+    from mam.logs import configure_logging
+    configure_logging("db-backup")
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    # Préparation dans le volume : même disque que le fichier final, restes d'un arrêt brutal effacés au démarrage.
+    for name in os.listdir(LOCAL_ROOT):
+        if name.startswith(TMP_PREFIX):
+            shutil.rmtree(os.path.join(LOCAL_ROOT, name), ignore_errors=True)
+    log.info("sauvegardes locales de la base : service prêt", extra={"event": "db_backup_ready"})
+    DbBackups(SimpleNamespace(session=get_session), get_settings().database_url, LOCAL_ROOT, remote=False).run_forever(stop)
+
+
+if __name__ == "__main__":
+    main()
