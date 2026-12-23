@@ -306,3 +306,23 @@ def test_routes(media, ctx, auth_headers):
     assert client.post("/settings/fixity/files", headers=auth_headers, json={"key": "a", "action": "accept"}).status_code == 409
     assert client.put("/settings/fixity", headers=auth_headers, json={"enabled": True, "days": 0}).status_code == 422
     assert client.put("/settings/fixity", headers=auth_headers, json={"enabled": False, "days": 30, "mbps": 5}).json()["days"] == 30
+
+
+def test_media_deleted_while_being_read_is_never_reported(media):
+    Session, files, add, run, state = media
+    add("a")
+    gone = add("b")
+    normal = files.open
+
+    def opened(key, byte_range=None):
+        if key == "b":                                               # supprimé dans Theia pendant le contrôle
+            with Session() as s:
+                s.delete(s.get(Asset, gone))
+                s.commit()
+            files.data.pop("b", None)
+        return normal(key, byte_range)
+    files.open = opened
+    run()
+    assert state("a") == "ok" and state("b") is None
+    with Session() as s:
+        assert fixity.alerts(s) == []

@@ -182,7 +182,8 @@ class Checker:
               postpone: bool = False, attempts: int = 0) -> None:
         now = self.clock()
         with self.session() as db:
-            if db.scalar(select(_originals().subquery().c.key).where(_originals().subquery().c.key == key).limit(1)) is None:
+            keys = _originals().subquery()
+            if db.scalar(select(keys.c.key).where(keys.c.key == key).limit(1)) is None:
                 return                                                 # média supprimé entre-temps
             row = db.get(FileCheck, key)
             if row is None:
