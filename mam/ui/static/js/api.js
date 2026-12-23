@@ -298,7 +298,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     retryWorkflowRun: (id) => request('POST', `/workflow-runs/${id}/retry`),
     cancelWorkflowRun: (id) => request('POST', `/workflow-runs/${id}/cancel`),
     deleteWorkflowRun: (id) => request('DELETE', `/workflow-runs/${id}`),
-    deleteFailedWorkflowRuns: (workflowId) => request('POST', '/workflow-runs/delete-failed', { body: { workflow_id: workflowId || null } }),
+    deleteWorkflowRuns: (workflowId, status) => request('POST', '/workflow-runs/delete-failed', { body: { workflow_id: workflowId || null, status } }),
     ingestSources: (signal, protocol) => request('GET', '/ingest/sources', { query: { protocol }, signal }),
     createIngestSource: (body) => request('POST', '/ingest/sources', { json: body }),
     updateIngestSource: (id, body) => request('PATCH', `/ingest/sources/${id}`, { json: body }),

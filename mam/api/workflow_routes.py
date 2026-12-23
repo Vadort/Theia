@@ -18,7 +18,7 @@ import re
 import uuid
 from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -1076,6 +1076,7 @@ def set_run_priority(run_id: uuid.UUID, body: PriorityIn, db: Annotated[Session,
 
 class DeleteFailedIn(BaseModel):
     workflow_id: uuid.UUID | None = None
+    status: Literal["failed", "cancelled"] = Field("failed", description="exécutions en échec, ou annulées")
 
 
 class DeletedOut(BaseModel):
@@ -1083,13 +1084,13 @@ class DeletedOut(BaseModel):
 
 
 @router.delete("/workflow-runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT,
-               responses={409: {"description": "exécution non en échec"}})
+               responses={409: {"description": "exécution ni en échec ni annulée"}})
 def delete_run(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                principal: Annotated[Principal, Depends(MANAGE)]) -> Response:
-    """Supprime une exécution en échec (job et étapes) ; ses fichiers de travail partent au prochain nettoyage."""
+    """Supprime une exécution en échec ou annulée (job et étapes) ; ses fichiers de travail partent au prochain nettoyage."""
     run = _run_for(db, principal, run_id)
-    if run.status != "failed":
-        raise HTTPException(status.HTTP_409_CONFLICT, "seule une exécution en échec peut être supprimée")
+    if run.status not in ("failed", "cancelled"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "seule une exécution en échec ou annulée peut être supprimée")
     wf_id = run.workflow_id
     _delete_runs(db, [run.id])
     db.commit()
@@ -1100,8 +1101,8 @@ def delete_run(run_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
 @router.post("/workflow-runs/delete-failed", response_model=DeletedOut)
 def delete_failed_runs(body: DeleteFailedIn, db: Annotated[Session, Depends(get_db)],
                        principal: Annotated[Principal, Depends(MANAGE)]) -> DeletedOut:
-    """Supprime toutes les exécutions en échec visibles (d'un workflow, ou de tous)."""
-    q = _visible_runs(db, principal).where(WorkflowRun.status == "failed").with_only_columns(WorkflowRun.id)
+    """Supprime toutes les exécutions en échec (ou annulées : `status`) visibles, d'un workflow ou de tous."""
+    q = _visible_runs(db, principal).where(WorkflowRun.status == body.status).with_only_columns(WorkflowRun.id)
     if body.workflow_id is not None:
         q = q.where(WorkflowRun.workflow_id == body.workflow_id)
     ids = list(db.scalars(q))

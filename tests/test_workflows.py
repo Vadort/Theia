@@ -920,6 +920,28 @@ def test_failed_jobs_can_be_deleted_one_by_one_or_all_at_once(world):
     assert client.post("/workflow-runs/delete-failed", headers=h["alice"], json={}).json() == {"deleted": 0}
 
 
+def test_cancelled_jobs_can_be_deleted_without_touching_the_others(world):
+    client, Session, h, ids = world
+    client.post("/workflows", headers=h["alice"], json=body(ids, steps=[{"brick": "wait", "params": {"seconds": 600}}]))
+    for i in range(4):
+        index(Session, add_asset(Session, ids["rushes"], title=f"r{i}"))
+    drain(Session)
+    with Session() as s:
+        rs = [r.id for r in s.scalars(select(WorkflowRun).order_by(WorkflowRun.created_at))]
+        s.get(WorkflowRun, rs[3]).status = "failed"
+        s.commit()
+    for rid in rs[:2]:
+        assert client.post(f"/workflow-runs/{rid}/cancel", headers=h["alice"]).status_code == 200
+    assert client.delete(f"/workflow-runs/{rs[0]}", headers=h["bob"]).status_code == 403
+    assert client.delete(f"/workflow-runs/{rs[0]}", headers=h["alice"]).status_code == 204
+    url = "/workflow-runs/delete-failed"
+    assert client.post(url, headers=h["alice"], json={"status": "running"}).status_code == 422
+    assert client.post(url, headers=h["alice"], json={"status": "cancelled"}).json() == {"deleted": 1}
+    with Session() as s:
+        assert {r.id for r in s.scalars(select(WorkflowRun))} == set(rs[2:])
+        assert not s.scalars(select(WorkflowStep).where(WorkflowStep.run_id.in_(rs[:2]))).all()
+
+
 def test_regenerate_waits_for_the_indexing_instead_of_failing(world, monkeypatch):
     """Indexer en retard : « Relancer proxy » attend (« en attente ») que le média soit indexé, puis agit ; indexation
     en échec : échec clair."""

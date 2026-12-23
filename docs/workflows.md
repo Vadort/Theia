@@ -553,7 +553,8 @@ conservation des jobs (`JOBS_RETENTION_DAYS`).
 
 API : `GET /workflows/{id}/nodes/{brique}/history` (`limit`, 200 au plus), `GET /workflows/{id}/live` (jobs par brique et passages des 20 dernières secondes),
 `GET /workflow-runs` (`state`, `steps_done`, `steps_left`, `current`), `DELETE /workflow-runs/{id}` (job en échec
-seulement, 409 sinon) et `POST /workflow-runs/delete-failed` (`{"workflow_id": …}` facultatif ; droit `workflows.manage`).
+ou annulé, 409 sinon) et `POST /workflow-runs/delete-failed` (`workflow_id` facultatif, `status` : `failed` par défaut ou
+`cancelled` ; droit `workflows.manage`).
 
 ### Priorité
 

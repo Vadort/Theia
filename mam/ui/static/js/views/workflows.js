@@ -1088,10 +1088,10 @@ export async function render({ api, state, params, main, signal }) {
     await loadRuns().catch(() => {});
   };
 
-  // Jobs en échec : suppression (un seul, ou tous ceux du workflow affiché) après confirmation ; les fichiers de
+  // Jobs en échec ou annulés : suppression (un seul, ou tous ceux du workflow affiché) après confirmation ; les fichiers de
   // travail des briques partent au prochain nettoyage.
   const deleteRun = async (run, button) => {
-    const ok = await confirmDialog({ title: 'Supprimer ce job en échec ?',
+    const ok = await confirmDialog({ title: run.status === 'cancelled' ? 'Supprimer ce job annulé ?' : 'Supprimer ce job en échec ?',
       message: run.asset_title ? `Le job sur « ${run.asset_title} » et ses étapes seront supprimés ; il ne pourra plus être relancé. Le média n’est pas touché.`
         : 'Le job et ses étapes seront supprimés ; il ne pourra plus être relancé.',
       confirmLabel: 'Supprimer', danger: true });
@@ -1099,18 +1099,22 @@ export async function render({ api, state, params, main, signal }) {
     if (openRun === run.id) openRun = null;
     await runAction(api.deleteWorkflowRun, run, button, 'Job supprimé.');
   };
-  const deleteFailed = async (count, button) => {
+  const deleteAll = async (status, count, button) => {
     const wf = current();
-    const ok = await confirmDialog({ title: `Supprimer ${count} job(s) en échec ?`,
-      message: wf ? `Tous les jobs en échec de « ${wf.name} » et leurs étapes seront supprimés ; ils ne pourront plus être relancés. Les médias ne sont pas touchés.`
-        : 'Tous les jobs en échec et leurs étapes seront supprimés ; ils ne pourront plus être relancés. Les médias ne sont pas touchés.',
+    const cancelled = status === 'cancelled';
+    const ok = await confirmDialog({ title: cancelled ? `Supprimer ${count} job(s) annulé(s) ?` : `Supprimer ${count} job(s) en échec ?`,
+      message: cancelled
+        ? (wf ? `Tous les jobs annulés de « ${wf.name} » et leurs étapes seront supprimés. Les médias ne sont pas touchés.`
+          : 'Tous les jobs annulés et leurs étapes seront supprimés. Les médias ne sont pas touchés.')
+        : wf ? `Tous les jobs en échec de « ${wf.name} » et leurs étapes seront supprimés ; ils ne pourront plus être relancés. Les médias ne sont pas touchés.`
+          : 'Tous les jobs en échec et leurs étapes seront supprimés ; ils ne pourront plus être relancés. Les médias ne sont pas touchés.',
       confirmLabel: 'Supprimer', danger: true });
     if (!ok) return;
     busy(button, true);
     try {
-      const res = await api.deleteFailedWorkflowRuns(selectedId);
+      const res = await api.deleteWorkflowRuns(selectedId, status);
       openRun = null;
-      announce(`${res.deleted} job(s) en échec supprimé(s).`);
+      announce(cancelled ? `${res.deleted} job(s) annulé(s) supprimé(s).` : `${res.deleted} job(s) en échec supprimé(s).`);
       await Promise.all([loadRuns(), loadLive()]);
     } catch (err) { formMessage(msg, 'error', err.message); busy(button, false); }
   };
@@ -1137,8 +1141,8 @@ export async function render({ api, state, params, main, signal }) {
         h('td', { class: 'wf-run-error' }, r.error || ''),
         h('td', {}, manage && r.status === 'failed' ? h('button', { type: 'button', class: 'btn btn-small',
           onclick: (e) => runAction(api.retryWorkflowRun, r, e.currentTarget, 'Job relancé.') }, icon('retry'), 'Relancer') : null,
-        manage && r.status === 'failed' ? h('button', { type: 'button', class: 'btn btn-small btn-danger',
-          'aria-label': `Supprimer le job en échec du ${formatDate(r.created_at)}`,
+        manage && (r.status === 'failed' || r.status === 'cancelled') ? h('button', { type: 'button', class: 'btn btn-small btn-danger',
+          'aria-label': r.status === 'cancelled' ? `Supprimer le job annulé du ${formatDate(r.created_at)}` : `Supprimer le job en échec du ${formatDate(r.created_at)}`,
           onclick: (e) => deleteRun(r, e.currentTarget) }, icon('trash'), 'Supprimer') : null,
         manage && (r.status === 'running' || r.status === 'pending') ? h('button', { type: 'button', class: 'btn btn-small',
           onclick: (e) => runAction(api.cancelWorkflowRun, r, e.currentTarget, 'Job annulé.') }, 'Annuler') : null)),
@@ -1146,9 +1150,12 @@ export async function render({ api, state, params, main, signal }) {
     });
     const heads = ['Date', selectedId ? null : 'Workflow', 'Média', 'État', 'Priorité', 'Avancement', 'Erreur', ''].filter((x) => x !== null);
     const failed = data.counts.failed || 0;
+    const cancelled = data.counts.cancelled || 0;
     replace(runsHost, h('div', { class: 'filters' }, filters,
       manage && failed ? h('button', { type: 'button', class: 'btn btn-small btn-danger', id: 'wf-delete-failed',
-        onclick: (e) => deleteFailed(failed, e.currentTarget) }, icon('trash'), `Supprimer les jobs en échec (${failed})`) : null),
+        onclick: (e) => deleteAll('failed', failed, e.currentTarget) }, icon('trash'), `Supprimer les jobs en échec (${failed})`) : null,
+      manage && cancelled ? h('button', { type: 'button', class: 'btn btn-small btn-danger', id: 'wf-delete-cancelled',
+        onclick: (e) => deleteAll('cancelled', cancelled, e.currentTarget) }, icon('trash'), `Supprimer les jobs annulés (${cancelled})`) : null),
       data.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
         h('caption', { class: 'visually-hidden' }, 'Jobs du moteur de workflows, les plus récents d’abord'),
         h('thead', {}, h('tr', {}, heads.map((t) => h('th', { scope: 'col' }, t)))),
