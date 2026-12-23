@@ -1740,3 +1740,19 @@ test('filtres Oui / non : lecture, écriture et pastille', () => {
   assert.equal(formatBools({}), undefined);
   assert.deepEqual(activeFilters({ bools: 'pad=non' }, { pad: 'PAD' }), [{ key: 'bools', label: 'PAD : Non' }]);
 });
+
+test('workflows : « Supprimer les jobs annulés / en échec » envoie bien le workflow et l’état', async () => {
+  // Constaté en production : corps vide, l’API répondait « Field required ».
+  const { impl, calls } = fakeFetch({ 'POST /workflow-runs/delete-failed': () => ({ body: { deleted: 2 } }) });
+  const api = createApi({ storage: memoryStorage(), fetchImpl: impl });
+  assert.deepEqual(await api.deleteWorkflowRuns('w1', 'cancelled'), { deleted: 2 });
+  await api.deleteWorkflowRuns(null, 'failed');
+  assert.deepEqual(calls.map((c) => JSON.parse(c.init.body)), [{ workflow_id: 'w1', status: 'cancelled' }, { workflow_id: null, status: 'failed' }]);
+  assert.equal(calls[0].init.headers['Content-Type'], 'application/json');
+});
+
+test('client API : aucun corps passé sous le nom « body », ignoré en silence', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const src = await readFile(new URL('../../mam/ui/static/js/api.js', import.meta.url), 'utf8');
+  assert.equal(/request\([^\n]*\{ ?body\b/.test(src), false, 'corps JSON : « json », pas « body »');
+});
