@@ -197,7 +197,7 @@ ask_options() {
   fi
 }
 
-# --- Capacité, mémoire de Whisper, durées de conservation, ressources par service ---------------------------
+# --- Capacité, GPU, base de données, durées de conservation, ressources par service ---------------------------
 # Trois groupes : valeurs en place affichées, puis « Modifier … ? ». Entrée : valeur inchangée.
 show_value() { printf '  ..      %-28s %-12s %s\n' "$1" "$2" "$3"; }   # show_value CLÉ VALEUR DESCRIPTION
 ask_key() {   # ask_key CLÉ "description" VALEUR_ACTUELLE CONTRÔLE "valeur attendue" → ANSWER (vide : inchangé)
@@ -215,25 +215,33 @@ ask_capacity() {
   printf '\n\033[1mCapacité\033[0m\n'
   for line in "${CAPACITY[@]}"; do
     IFS='|' read -r key var desc def <<< "$line"
+    [ "$key" != FFMPEG_MAX_GPU_CONTAINERS ] || continue        # demandé à part (ask_gpu)
     if [ -n "${!var}" ]; then cur="${!var} (option)"; else cur=$(capacity_current "$key" "$def"); fi
     show_value "$key" "$cur" "$desc"
   done
   confirm_soft "Modifier la capacité ?" || return 0
   for line in "${CAPACITY[@]}"; do
     IFS='|' read -r key var desc def <<< "$line"
+    [ "$key" != FFMPEG_MAX_GPU_CONTAINERS ] || continue        # demandé à part (ask_gpu)
     [ -z "${!var}" ] || continue                              # option déjà donnée : pas redemandée
     ask_key "$key" "$desc" "$(capacity_current "$key" "$def")" capacity_ok "voir les valeurs indiquées"
     [ -z "$ANSWER" ] || { [ "$key" = API_MEMORY ] && [ "$ANSWER" = auto ]; } || printf -v "$var" '%s' "$ANSWER"
   done
 }
 
-# Toujours posée (pas d'option) : c'est la valeur à augmenter quand une transcription échoue avec le code 137.
-ask_whisper_memory() {
-  local key=FFMPEG_CONTAINER_MEMORY_GPU gpu cur
+# Toujours posées avec un GPU : nombre de conteneurs (sauf --ffmpeg-gpu-max), à augmenter sur une grosse carte, et mémoire
+# de Whisper (pas d'option), à augmenter quand une transcription échoue avec le code 137.
+ask_gpu() {
+  local key=FFMPEG_MAX_GPU_CONTAINERS gpu cur
   gpu=${OPT_GPU:-$(inst_get MAM_INSTALL_GPU)}
-  [ "$gpu" != off ] || return 0                               # sans GPU : pas de transcription
+  [ "$gpu" != off ] || return 0
+  printf '\n\033[1mTraitements sur GPU\033[0m\n'
+  if [ -z "$FFMPEG_GPU_MAX" ]; then
+    ask_key "$key" "conteneurs FFmpeg sur GPU par serveur de traitement, en plus de ceux du processeur (auto : 4)" "$(capacity_current "$key" auto)" capacity_ok "auto ou 0 à 8"
+    FFMPEG_GPU_MAX=$ANSWER
+  fi
+  key=FFMPEG_CONTAINER_MEMORY_GPU
   cur=$(res_current "$key"); [ "$cur" != défaut ] || cur=1536m
-  printf '\n\033[1mTranscription (Whisper sur GPU)\033[0m\n'
   ask_key "$key" "mémoire d'une transcription, à augmenter si elle échoue avec le code 137" "$cur" res_ok "128m à 64g, ex. 2g"
   [ -z "$ANSWER" ] || RES_OPT[$key]=$ANSWER
 }
@@ -290,7 +298,7 @@ ask_resources() {
 ask_settings() {
   asking || return 0
   ask_capacity
-  ask_whisper_memory
+  ask_gpu
   ask_database
   ask_retention
   ask_resources

@@ -118,7 +118,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--storage-root CHEMIN` | `/srv/mam/storages` | racine des montages SMB/NFS (`STORAGE_HOST_ROOT`) |
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
 | `--ffmpeg-max N` | `4` (`12` avec plusieurs `--worker`) | conteneurs FFmpeg simultanés, 1 à 12 (`FFMPEG_MAX_CONTAINERS`) ; en Swarm, pour tout le cluster |
-| `--ffmpeg-gpu-max N\|auto` | `auto` : 4 avec un GPU NVIDIA, 0 avec `--no-gpu` | conteneurs FFmpeg sur GPU (NVENC) **en plus** des places CPU, 0 à 8 (`FFMPEG_MAX_GPU_CONTAINERS`, par nœud FFmpeg). Demandé aussi au lancement (réglages). Les jobs NVENC (proxys, briques vidéo, proxy en direct) décodent, filtrent et encodent sur le GPU : ils prennent peu de CPU et n'occupent plus les places CPU. Un ingest en direct garde une place pendant toute la réception : compter une place par ingest simultané, plus celles des proxys |
+| `--ffmpeg-gpu-max N\|auto` | `auto` : 4 avec un GPU NVIDIA, 0 avec `--no-gpu` | conteneurs FFmpeg sur GPU (NVENC) **en plus** des places CPU, 0 à 8 (`FFMPEG_MAX_GPU_CONTAINERS`, par nœud FFmpeg). Toujours demandé au lancement. Les jobs NVENC (proxys, briques vidéo, proxy en direct) décodent, filtrent et encodent sur le GPU : ils prennent peu de CPU et n'occupent plus les places CPU. Un ingest en direct garde une place pendant toute la réception : compter une place par ingest simultané, plus celles des proxys |
 | `--profile NOM` | — | réglages de capacité : `standard` (défauts ci-dessous) ou `station` (poste puissant, ex. 12 cœurs / 16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g, MinIO 1g, API 2g) ; chaque option explicite l'emporte |
 | `--api-workers N` | `2` | processus de l'API, 1 à 16 (`API_WORKERS`) ; sans `--api-memory`, limite mémoire de l'API = 512 Mo par processus (1 Go au moins) |
 | `--api-memory TAILLE` | `1g` | limite mémoire de l'API (`API_MEMORY`), ex. `2g` |
@@ -174,13 +174,14 @@ Le script écrit lui-même les réglages : **aucune édition à la main** de `.e
   rien modifier. Les réglages sont ensuite proposés par thème ; pour chaque groupe, le script affiche les valeurs en
   place puis demande s'il faut les modifier (Entrée : valeur inchangée ; valeur invalide : redemandée) :
   - **capacité** : processus et mémoire de l'API (`auto` = 512 Mo par processus, 1 Go au moins), conteneurs FFmpeg
-    sur CPU (12 au plus) et sur GPU, Elasticsearch, PostgreSQL, MinIO ;
+    sur CPU (12 au plus), Elasticsearch, PostgreSQL, MinIO ;
   - **base de données** : dossier des sauvegardes locales (`DB_BACKUP_HOST_ROOT`, `/srv/DB_PGSQL` par défaut ; en changer ne
     déplace pas les copies déjà faites) ; en Swarm avec un worker, réplique de PostgreSQL (`POSTGRES_REPLICA`, oui par défaut),
     qui prend le relais si la base tombe en panne ([détail](deployment.md#réplique-de-postgresql)) ; question toujours posée ;
-  - **transcription (Whisper sur GPU)** : mémoire d'une transcription (`FFMPEG_CONTAINER_MEMORY_GPU`, 1536m par
-    défaut). La question est toujours posée, sauf sans GPU (`--no-gpu`) ; il n'y a pas d'option. Augmenter cette
-    valeur si une transcription échoue avec le code 137 (mémoire épuisée) ;
+  - **traitements sur GPU** (questions toujours posées, sauf avec `--no-gpu`) : nombre de conteneurs GPU par serveur de
+    traitement (`FFMPEG_MAX_GPU_CONTAINERS`, 0 à 8 ; `auto` met 4 quelle que soit la carte, à augmenter sur une grosse carte),
+    puis mémoire d'une transcription Whisper (`FFMPEG_CONTAINER_MEMORY_GPU`, 1536m par défaut, sans option), à augmenter si
+    une transcription échoue avec le code 137 (mémoire épuisée) ;
   - **durées de conservation et proxys** : logs, journal d'audit, jobs, métriques, hauteur des proxys ;
   - **ressources par service** : CPU et mémoire du FFmpeg, du transcoder, de l'ingest, de l'indexer, du moteur de
     workflows, de Prometheus et de Loki (« défaut » = valeur du service).

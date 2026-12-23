@@ -447,6 +447,7 @@ PW = 'Mot de passe "solide" \\ $HOME 2026'
 
 
 WHISPER_QUESTION = "Mémoire d'une transcription"
+GPU_QUESTION = "Conteneurs FFmpeg sur GPU par serveur"
 BACKUP_QUESTION = "Dossier des sauvegardes locales de la base"
 
 
@@ -477,7 +478,7 @@ def run_tty(repo, answers, *args, **env_extra):
     # Groupes de questions du lancement (composants, réseau, production) : « non » (Entrée) si le test ne les prévoit pas.
     auto_groups = [g for g in ("Modifier les composants ?", "Modifier le réseau et l'environnement ?",
                                "Modifier le nom de Grafana ou le certificat ?", "Modifier la capacité ?",
-                               WHISPER_QUESTION, BACKUP_QUESTION, "Modifier les durées de conservation et les proxys ?",
+                               GPU_QUESTION, WHISPER_QUESTION, BACKUP_QUESTION, "Modifier les durées de conservation et les proxys ?",
                                "Modifier les ressources par service (CPU, mémoire) ?")
                    if not any(g.startswith(q) for q, _ in answers)]
     deadline = __import__("time").time() + float(os.environ.get("MAM_TEST_TTY_TIMEOUT", "120"))
@@ -1235,7 +1236,7 @@ def test_settings_listing(repo):
 def test_settings_asked_at_launch(repo, tmp_path):
     root = repo[0]
     keys = [("Modifier la capacité", "o"), ("(API_WORKERS)", "20"), ("(API_WORKERS)", "4"), ("(API_MEMORY)", ""),
-            ("(FFMPEG_MAX_CONTAINERS)", "13"), ("(FFMPEG_MAX_CONTAINERS)", "6"), ("(FFMPEG_MAX_GPU_CONTAINERS)", "9"), ("(FFMPEG_MAX_GPU_CONTAINERS)", "2"), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), ("Modifier les durées", "o"), ("(LOGS_RETENTION_DAYS)", "abc"), ("(LOGS_RETENTION_DAYS)", "21"),
+            ("(FFMPEG_MAX_CONTAINERS)", "13"), ("(FFMPEG_MAX_CONTAINERS)", "6"), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), (GPU_QUESTION, "9"), (GPU_QUESTION, "2"), ("Modifier les durées", "o"), ("(LOGS_RETENTION_DAYS)", "abc"), ("(LOGS_RETENTION_DAYS)", "21"),
             ("(AUDIT_RETENTION_DAYS)", ""), ("(JOBS_RETENTION_DAYS)", "60"), ("(PROMETHEUS_RETENTION)", "4w"),
             ("(PROXY_MAX_HEIGHT)", ""), ("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW),
             ("Confirmer", PW)]
@@ -1269,7 +1270,7 @@ def test_components_and_network_asked_at_launch(repo, tmp_path):
 
 
 def test_capacity_option_not_asked_again(repo, tmp_path):
-    keys = [("Modifier la capacité", "o"), ("(API_WORKERS)", ""), ("(API_MEMORY)", ""), ("(FFMPEG_MAX_GPU_CONTAINERS)", ""), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), ("Modifier les durées", "o")] + \
+    keys = [("Modifier la capacité", "o"), ("(API_WORKERS)", ""), ("(API_MEMORY)", ""), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), ("Modifier les durées", "o")] + \
            [(f"({k})", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", ""), ("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
@@ -1292,6 +1293,23 @@ def test_gpu_places_option_and_auto(repo, tmp_path):
     assert env_of(repo[0])["FFMPEG_MAX_GPU_CONTAINERS"] == "3"
     r = run(repo, "--no-start", "--yes", "--set", "FFMPEG_MAX_GPU_CONTAINERS=2", *st)
     assert r.returncode != 0 and "--ffmpeg-gpu-max" in r.stdout + r.stderr          # option dédiée, pas --set
+
+
+def test_gpu_places_are_a_question(repo, tmp_path):
+    """Conteneurs GPU : demandés sans passer par « Modifier la capacité ? », retenus à la relance ; pas demandés avec
+    l'option ni sans GPU."""
+    st = ("--no-start", "--storage-root", str(tmp_path / "st"))
+    first = [("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
+    r = run_tty(repo, [(GPU_QUESTION, "9"), (GPU_QUESTION, "8"), *first], *st)
+    assert r.returncode == 0 and "valeur invalide (auto ou 0 à 8)" in r.stdout, r.stdout
+    assert env_of(repo[0])["FFMPEG_MAX_GPU_CONTAINERS"] == "8"
+    r = run_tty(repo, first, *st)                                                 # Entrée : valeur conservée
+    assert r.returncode == 0 and "(FFMPEG_MAX_GPU_CONTAINERS) [8]" in r.stdout, r.stdout
+    assert env_of(repo[0])["FFMPEG_MAX_GPU_CONTAINERS"] == "8"
+    r = run_tty(repo, first, *st, "--ffmpeg-gpu-max", "3")
+    assert r.returncode == 0 and GPU_QUESTION not in r.stdout, r.stdout
+    r = run_tty(repo, first, *st, "--no-gpu")
+    assert r.returncode == 0 and GPU_QUESTION not in r.stdout, r.stdout
 
 
 def test_start_warning_declined_changes_nothing(repo, tmp_path):
@@ -1375,7 +1393,7 @@ def test_resources_listed_in_settings(repo):
 
 
 def test_resources_asked_at_launch(repo, tmp_path):
-    keys = [("Modifier la capacité", "o"), ("(API_WORKERS)", ""), ("(API_MEMORY)", ""), ("(FFMPEG_MAX_CONTAINERS)", ""), ("(FFMPEG_MAX_GPU_CONTAINERS)", ""), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), ("Modifier les durées", "o")] + \
+    keys = [("Modifier la capacité", "o"), ("(API_WORKERS)", ""), ("(API_MEMORY)", ""), ("(FFMPEG_MAX_CONTAINERS)", ""), ("(FFMPEG_CPUS)", ""), ("(ES_HEAP)", ""), ("(POSTGRES_MEMORY)", ""), ("(MINIO_MEMORY)", ""), ("Modifier les durées", "o")] + \
            [(f"({k})", "") for k in ("LOGS_RETENTION_DAYS", "AUDIT_RETENTION_DAYS", "JOBS_RETENTION_DAYS",
                                      "PROMETHEUS_RETENTION", "PROXY_MAX_HEIGHT")] + \
            [("Modifier les ressources", "o"), ("(FFMPEG_CONTAINER_MEMORY)", "beaucoup"), ("(FFMPEG_CONTAINER_MEMORY)", "2g"),
