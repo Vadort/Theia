@@ -562,3 +562,16 @@ def test_cpu_burst_never_changes_the_number_of_places_nor_the_scripts(monkeypatc
     assert cpus(input_dir=uuid.uuid4())["cpu_shares"] > cpus()["cpu_shares"]               # le direct passe avant
     monkeypatch.setenv("FFMPEG_CONTAINER_CPUS_BURST", "1")
     assert Launcher(FakeBackend(), Settings()).s.cpus_burst == 1
+
+
+def test_gpu_trial_container_is_not_an_orphan_while_it_is_removed(setup):
+    """Essai terminé, oublié juste avant sa suppression : le nettoyage signalait un job interrompu qui n'existait pas."""
+    _, backend, launcher = setup
+    real, reaped = backend.remove, []
+
+    def remove(cid):
+        backend.remove = real
+        reaped.append(launcher.reap())
+        return real(cid)
+    backend.remove = remove
+    assert launcher.nvenc_status()["available"] is True and reaped == [0] and launcher.active == {}

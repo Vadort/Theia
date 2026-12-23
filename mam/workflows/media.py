@@ -324,30 +324,59 @@ def uses_nvenc(opts: dict, available: bool) -> bool:
             and _pix(opts) == "yuv420p")
 
 
-def cuda_filters(opts: dict) -> list[str] | None:
-    """Filtres de la chaîne entièrement GPU (images restées sur le GPU, NVENC) : désentrelacement et redimensionnement
-    CUDA ; None si un réglage n'a pas d'équivalent CUDA (cadence, recadrage, bandes noires) → décodage GPU seul."""
-    if opts["fps"] != "keep" or opts["video_codec"] not in NVENC_ENCODERS or _pix(opts) != "yuv420p":
+def _fills_frame(info: dict | None, w: int, h: int) -> bool:
+    """Source 8 bits 4:2:0 en pixels carrés, non pivotée et de mêmes proportions que w×h : « Ajuster » n'ajoute aucune bande
+    et « Remplir » ne coupe rien, un simple redimensionnement donne donc la même image."""
+    from mam.transcoder.gpu import video_stream
+    v = video_stream(info) or {}
+    try:
+        sw, sh = int(v.get("width") or 0), int(v.get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    return (sw > 0 and sh > 0 and sw * h == sh * w and v.get("pix_fmt") == "yuv420p"
+            and v.get("sample_aspect_ratio") in (None, "", "1:1", "0:1", "N/A")
+            and not any(d.get("rotation") for d in v.get("side_data_list") or []))
+
+
+def cuda_filters(opts: dict, info: dict | None = None) -> list[str] | None:
+    """Filtres de la chaîne entièrement GPU (images restées sur le GPU, NVENC) : désentrelacement, cadence et
+    redimensionnement ; None si un réglage n'a pas d'équivalent CUDA (recadrage, bandes noires) → décodage GPU seul.
+    `info` (ffprobe) : permet de reconnaître une source qui n'a besoin ni de bandes ni de recadrage."""
+    if opts["video_codec"] not in NVENC_ENCODERS or _pix(opts) != "yuv420p":
         return None
     filters = ["bwdif_cuda=mode=send_frame:deint=interlaced"] if opts["deinterlace"] else []
+    if opts["fps"] != "keep":                        # images répétées ou retirées : ce filtre ne touche pas à leur contenu
+        filters.append(f"fps={FPS_EXPR.get(opts['fps'], opts['fps'])}")
     if opts["resolution"] != "keep":
         w, h = (opts["width"], opts["height"]) if opts["resolution"] == "custom" else RES_SIZES[opts["resolution"]]
         if opts["scale_mode"] == "height":
             filters.append(f"scale_cuda=-2:{h}")
         elif opts["scale_mode"] == "stretch":
             filters += [f"scale_cuda={w}:{h}", "setsar=64/45" if opts["resolution"] == "sd_pal" else "setsar=1"]
+        elif opts["resolution"] != "sd_pal" and _fills_frame(info, w, h):
+            filters += [f"scale_cuda={w}:{h}", "setsar=1"]
         else:
             return None
     return filters
 
 
-def _video_args(opts: dict, nvenc: bool, threads: int, cuda: bool = False) -> list[str]:
+def upload_filters(opts: dict, info: dict | None) -> list[str] | None:
+    """Fin de graphe quand l'image est dessinée sur CPU (texte, logo, sous-titres) : envoyée à la carte à sa taille
+    d'origine, puis redimensionnée et encodée par elle. None : filtres CPU du profil."""
+    if opts["resolution"] == "keep" or opts["fps"] != "keep" or opts["deinterlace"]:
+        return None
+    scale = cuda_filters(opts, info)
+    return None if scale is None else ["format=nv12", "hwupload_cuda", *scale]
+
+
+def _video_args(opts: dict, nvenc: bool, threads: int, cuda: bool = False,
+                info: dict | None = None) -> list[str]:
     vc = opts["video_codec"]
     if vc == "none":
         return ["-vn"]
     if vc == "copy":
         return ["-c:v", "copy"]
-    if cuda and nvenc and (gpu_filters := cuda_filters(opts)) is not None:
+    if cuda and nvenc and (gpu_filters := cuda_filters(opts, info)) is not None:
         args = ["-vf", ",".join(gpu_filters)] if gpu_filters else []
         return args + _nvenc_args(opts)
     filters = []
@@ -425,17 +454,19 @@ def _audio_args(opts: dict) -> list[str]:
     return args
 
 
-def transcode_args(src: str, dst: str, opts: dict, nvenc: bool = False, threads: int = 2, gpu: str | None = None) -> list[str]:
+def transcode_args(src: str, dst: str, opts: dict, nvenc: bool = False, threads: int = 2, gpu: str | None = None,
+                   info: dict | None = None) -> list[str]:
     """Arguments FFmpeg (sans le binaire) : uniquement des valeurs des listes fermées ci-dessus et des nombres.
     `gpu` (mam.transcoder.gpu) : « full » = décodage, filtres CUDA et NVENC (si les réglages le permettent, sinon
     « decode ») ; « decode » = décodage NVDEC, filtres CPU."""
     from mam.transcoder.gpu import with_hwaccel
-    full = gpu == "full" and nvenc and cuda_filters(opts) is not None
-    args = _transcode_args(src, dst, opts, nvenc, threads, full)
+    full = gpu == "full" and nvenc and cuda_filters(opts, info) is not None
+    args = _transcode_args(src, dst, opts, nvenc, threads, full, info)
     return with_hwaccel(args, src, full) if gpu and opts["video_codec"] not in ("none", "copy") else args
 
 
-def _transcode_args(src: str, dst: str, opts: dict, nvenc: bool, threads: int, full: bool) -> list[str]:
+def _transcode_args(src: str, dst: str, opts: dict, nvenc: bool, threads: int, full: bool,
+                    info: dict | None = None) -> list[str]:
     pre = ["-ss", f"{opts['trim_start']:.3f}"] if opts["trim_start"] else []
     maps = []
     if opts["video_codec"] != "none":
@@ -447,7 +478,7 @@ def _transcode_args(src: str, dst: str, opts: dict, nvenc: bool, threads: int, f
     mux = ["-movflags", "+faststart"] if muxer in ("mp4", "mov", "ipod") else []
     if opts["video_codec"] == "h265" and muxer in ("mp4", "mov"):
         mux += ["-tag:v", "hvc1"]
-    return [*pre, "-i", src, *maps, "-sn", "-dn", *_video_args(opts, nvenc, threads, full), *_audio_args(opts), *post,
+    return [*pre, "-i", src, *maps, "-sn", "-dn", *_video_args(opts, nvenc, threads, full, info), *_audio_args(opts), *post,
             "-threads", str(max(1, threads)), *mux, "-f", muxer, dst]
 
 
@@ -1213,14 +1244,14 @@ class MediaRunner:
             self._fetch(job_id, p["source_key"], src)
             duration = expected_duration(opts, p.get("duration"))
             nvenc = uses_nvenc(opts, nvenc_ok)
-            mode = (self._decode_mode(self._probe_quiet(src), opts["gpu"])
-                    if opts["video_codec"] not in ("none", "copy") else None)
+            source = self._probe_quiet(src) if opts["video_codec"] not in ("none", "copy") else None
+            mode = self._decode_mode(source, opts["gpu"])
             # Essais : chaîne entièrement GPU (ou décodage GPU), puis NVENC avec décodage CPU, puis CPU seul.
             attempts = []
             if mode:
-                full = mode == "full" and nvenc and cuda_filters(opts) is not None
+                full = mode == "full" and nvenc and cuda_filters(opts, source) is not None
                 attempts.append(("gpu" if full else "nvdec", transcode_args(src, dst, opts, nvenc, self.threads,
-                                                                            "full" if full else "decode"), True))
+                                                                            "full" if full else "decode", source), True))
             if nvenc:
                 attempts.append(("nvenc", transcode_args(src, dst, opts, True, self.threads), True))
             attempts.append(("cpu", transcode_args(src, dst, opts, False, self.threads), False))
@@ -1334,6 +1365,8 @@ class MediaRunner:
                 if mode:
                     from mam.transcoder.gpu import with_hwaccel
                     gargs = with_hwaccel(gargs, src)
+                if mode == "full" and nvenc and (whole := ops.gpu_args(o, src, dst, work, info, extra, self.threads)):
+                    attempts.append(("gpu-full", whole, True))
                 attempts.append(("gpu", gargs, "opencl" if opencl else True))
             label = {"rewrap": "rewrap", "timecode": "timecode", "convert": "conversion", "overlay": "incrustation",
                      "slate": "slate / mire", "pse": "analyse PSE (flashs)", "audiomap": "pistes audio"}[o["op"]]
@@ -1552,8 +1585,10 @@ class MediaRunner:
                 mode = self._decode_mode(info, enc["gpu"])
                 nvenc = uses_nvenc(enc, self._gpu_ok())
                 if mode or nvenc:
-                    gargs = dops.subtitles_args(o, src, sub, dst, ext, ops.encode_parts(enc, self.threads, nvenc), aargs,
-                                                self.threads)
+                    tail, vcodec = ops.encode_parts(enc, self.threads, nvenc)
+                    if nvenc and (up := upload_filters(enc, info)):
+                        tail = up                        # image agrandie ou réduite par la carte, après les sous-titres
+                    gargs = dops.subtitles_args(o, src, sub, dst, ext, (tail, vcodec), aargs, self.threads)
                     gargs = gargs[:-1] + ops._mux(container, enc["video_codec"]) + [dst]
                     if mode:
                         from mam.transcoder.gpu import with_hwaccel

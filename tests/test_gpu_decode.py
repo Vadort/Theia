@@ -115,3 +115,39 @@ def test_last_attempt_error_is_raised_and_job_failures_are_not_retried(tmp_path)
     with pytest.raises(media.JobFailed):
         r._ff_attempts("j", r._decode_attempts(["-i", src], src, probe()))
     assert len(r.calls) == 1                                                    # lanceur plein 1 h : pas de 2e essai
+
+
+# --- Image gardée sur la carte : cadence, « Ajuster » sans bandes, incrustation ---------------------------------------
+
+def _info(w=1280, h=720, **v):
+    return {"streams": [{"codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p", "width": w, "height": h,
+                         "sample_aspect_ratio": "1:1", "r_frame_rate": "25/1", **v}, {"codec_type": "audio", "channels": 2}],
+            "format": {"duration": "60"}}
+
+
+def test_fit_stays_on_the_gpu_only_when_no_bars_are_needed():
+    from mam.workflows import media
+    o = media.clean_transcode({"container": "mp4", "video_codec": "h264", "resolution": "1080", "fps": "29.97"})
+    assert o["scale_mode"] == "fit"
+    assert media.cuda_filters(o, _info()) == ["fps=30000/1001", "scale_cuda=1920:1080", "setsar=1"]
+    for bad in (_info(720, 576), _info(1440, 1080, sample_aspect_ratio="4:3"), _info(pix_fmt="yuvj420p"),
+                _info(side_data_list=[{"rotation": 180}]), _info(0, 0), None):       # bandes, pixels non carrés, rotation, inconnu
+        assert media.cuda_filters(o, bad) is None
+    args = media.transcode_args("/w/s", "/w/d", o, True, 2, "full", _info())
+    assert args[:4] == ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"] and "pad=" not in " ".join(args)
+    assert "pad=1920:1080" in " ".join(media.transcode_args("/w/s", "/w/d", o, True, 2, "full", _info(720, 576)))
+
+
+def test_convert_and_overlay_scale_on_the_gpu():
+    from mam.workflows import media_ops as ops
+    c = ops.clean_op("convert", {"fps": "29.97", "fps_method": "drop", "output": "h264_web"})
+    a = ops.gpu_args(c, "/w/s", "/w/d", "/w", _info(), {})
+    assert a[a.index("-vf") + 1] == "fps=30000/1001,scale_cuda=1920:1080,setsar=1" and "-hwaccel_output_format" in a
+    assert ops.gpu_args(ops.clean_op("convert", {"fps": "29.97", "fps_method": "blend", "output": "h264_web"}),
+                        "/w/s", "/w/d", "/w", _info(), {}) is None                   # images mélangées : filtre CPU
+    v = ops.clean_op("overlay", {"text": "x", "bitc": True, "output": "h264_web"})
+    a = ops.gpu_args(v, "/w/s", "/w/d", "/w", _info(), {"text_file": "/w/t"})
+    graph = a[a.index("-filter_complex") + 1]
+    assert graph.endswith("format=nv12,hwupload_cuda,scale_cuda=1920:1080,setsar=1[vout]") and graph.count("drawtext") == 2
+    assert "-hwaccel_output_format" not in a                                         # dessin sur CPU : images en mémoire
+    assert ops.gpu_args(v, "/w/s", "/w/d", "/w", _info(720, 576), {"text_file": "/w/t"}) is None

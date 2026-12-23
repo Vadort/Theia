@@ -472,6 +472,33 @@ def op_args(o: dict, src: str | None, dst: str, work: str, info: dict, extra: di
     raise ValueError(f"traitement inconnu : {o['op']}")
 
 
+def gpu_args(o: dict, src: str, dst: str, work: str, info: dict, extra: dict, threads: int = 2) -> list[str] | None:
+    """Même traitement avec le redimensionnement sur la carte NVIDIA (source « full » de mam.transcoder.gpu, NVENC) ; None
+    si les réglages demandent des filtres CPU. Conversion de cadence : image jamais sortie de la carte. Incrustation :
+    texte et logo dessinés sur CPU à la taille de la source, puis carte."""
+    from mam.transcoder.gpu import with_hwaccel
+    if o["op"] == "convert" and o["color"] == "none" and (o["fps"] == "keep" or o["fps_method"] == "drop"):
+        filters = media.cuda_filters({**o["enc"], "fps": o["fps"]}, info)
+        full = True
+    elif o["op"] == "overlay":
+        filters, full = media.upload_filters(o["enc"], info), False
+    else:
+        return None
+    if filters is None:
+        return None
+    args = op_args(o, src, dst, work, info, extra, threads, nvenc=True)
+    old = ",".join(f for f in encode_parts(o["enc"], threads, True)[0] if not (full and f.startswith("fps=")))
+    flag = "-vf" if full else "-filter_complex"
+    i = args.index(flag) + 1
+    if full:
+        args[i:i + 1] = [",".join(filters)] if filters else ["null"]
+    elif old and args[i].endswith(old + "[vout]"):
+        args[i] = args[i][:-len(old + "[vout]")] + ",".join(filters) + "[vout]"
+    else:
+        return None
+    return with_hwaccel(args, src, full)
+
+
 def op_duration(o: dict, info: dict) -> float | None:
     try:
         src = float((info.get("format") or {}).get("duration") or 0) or None

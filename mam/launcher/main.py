@@ -555,13 +555,13 @@ class Launcher:
             return {k: cached[k] for k in ("available", "reason")} if cached else \
                 {"available": False, "reason": f"{name} non vérifié : essai interrompu ({type(exc).__name__})"}
         finally:
-            with self.lock:
-                self.active.pop(str(job.job_id), None)
-            try:
+            try:                                 # supprimé AVANT de cesser de le suivre : sinon compté comme orphelin
                 self.backend.remove(cid)
             except Exception:
                 log.warning(f"conteneur d'essai {name} non supprimé : le nettoyage périodique s'en chargera", exc_info=True,
                             extra={"event": "gpu_test_container_not_removed", "api": api})
+            with self.lock:
+                self.active.pop(str(job.job_id), None)
         self._gpu[api] = {**result, "checked_at": now}
         log.info(f"disponibilité de {name} (conteneurs de jobs)", extra={"event": f"{api}_check", **result})
         if api == "nvenc" and result["available"]:
@@ -602,13 +602,13 @@ class Launcher:
             log.warning("filtres CUDA non préparés : chaque job GPU les compilera", exc_info=True,
                         extra={"event": "cuda_warm_failed"})
         finally:
-            with self.lock:
-                self.active.pop(str(job.job_id), None)
-            try:
+            try:                                 # supprimé AVANT de cesser de le suivre : sinon compté comme orphelin
                 self.backend.remove(cid)
             except Exception:
                 log.warning("conteneur de préparation CUDA non supprimé : le nettoyage périodique s'en chargera",
                             exc_info=True, extra={"event": "gpu_test_container_not_removed", "api": "cuda-warm"})
+            with self.lock:
+                self.active.pop(str(job.job_id), None)
 
     def _refuse(self, job: JobIn, detail: str) -> None:
         """429, avec le tour : le premier de la file revient plus souvent, pour reprendre aussitôt une place libérée."""
