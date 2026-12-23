@@ -94,8 +94,7 @@ export function dbBackupCard({ api, signal }) {
     const run = h('button', { type: 'button', class: 'btn requires-online', onclick: () => act(run, 'Demande…', () => api.runDbBackup(), 'Sauvegarde demandée : elle démarre dans quelques secondes.') }, icon('retry'), 'Sauvegarder maintenant');
     const form = h('form', {},
       h('div', { class: 'field field-check' }, local, h('label', { for: local.id }, 'Copie automatique sur la machine locale')),
-      h('p', { class: 'help', id: 'bk-local-help' }, 'Dossier BACKUP du volume Docker DB_PGSQL, sur le serveur de la base : /var/lib/docker/volumes/DB_PGSQL/_data/BACKUP. '
-        + 'S’ajoute à la réplique et à la destination ci-dessous.'),
+      h('p', { class: 'help', id: 'bk-local-help' }, 'Dossier /srv/DB_PGSQL/BACKUP du serveur de la base. S’ajoute à la réplique et à la destination ci-dessous.'),
       h('div', { class: 'field field-check' }, enabled, h('label', { for: enabled.id }, 'Copie automatique vers une autre destination')),
       field('Fréquence', select('bk-mode', c.mode, [['daily', 'Certains jours, à heure fixe'], ['hours', 'Plusieurs fois par jour']], (v) => { c.mode = v; draw(); })),
       c.mode === 'hours' ? field('Toutes les', select('bk-hours', c.every_hours, [1, 2, 3, 4, 6, 8, 12].map((n) => [n, `${n} h`]), (v) => { c.every_hours = v; }))

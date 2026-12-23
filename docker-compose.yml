@@ -170,6 +170,20 @@ services:
 
   # Worker FFmpeg (vignettes, proxys). Sans port ni état local : se met à l'échelle avec
   #   docker compose up -d --scale transcoder=N
+  # Dossier des sauvegardes locales de la base, donné à l'utilisateur 10001 des conteneurs ; s'arrête aussitôt.
+  db-backup-init:
+    logging: *logging
+    restart: "no"
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    user: "0"
+    network_mode: none
+    entrypoint: ["install", "-d", "-o", "10001", "-g", "10001", "-m", "700", "/DB_PGSQL", "/DB_PGSQL/BACKUP"]
+    volumes:
+      - type: bind
+        source: ${DB_BACKUP_HOST_ROOT:-/srv/DB_PGSQL}
+        target: /DB_PGSQL
+        bind: {create_host_path: true}
+
   transcoder:
     logging: *logging
     restart: unless-stopped   # redémarre après un reboot du serveur ou un plantage (docs/configuration.md « Redémarrage du serveur »)
@@ -189,7 +203,10 @@ services:
       FFMPEG_WHISPER_GPU_CHECK_SECONDS: ${FFMPEG_WHISPER_GPU_CHECK_SECONDS:-300}
     volumes:
       - ffmpegwork:/work  # dossiers des jobs, partagés avec les conteneurs FFmpeg (sous-dossier par job)
-      - dbbackup:/DB_PGSQL   # sauvegardes locales de la base (Paramètres), dossier BACKUP
+      - type: bind   # sauvegardes locales de la base (Paramètres), dossier BACKUP
+        source: ${DB_BACKUP_HOST_ROOT:-/srv/DB_PGSQL}
+        target: /DB_PGSQL
+        bind: {create_host_path: true}
       - type: bind   # stockages SMB/NFS montés par storage-mounter ; écriture : envois « Send to » vers les stockages
         source: ${STORAGE_HOST_ROOT:-./storages}   # de playout (ply) seulement, les sources indexées ne sont jamais écrites
         target: /storages
@@ -197,6 +214,7 @@ services:
     depends_on:
       api: {condition: service_healthy}
       ffmpeg-launcher: {condition: service_healthy}
+      db-backup-init: {condition: service_completed_successfully}
     stop_grace_period: 120s  # laisse finir la tâche en cours ; sinon elle est reprise par la file
     cpus: ${TRANSCODER_CPUS:-2}
     mem_limit: ${TRANSCODER_MEMORY:-1536m}
@@ -332,8 +350,6 @@ volumes:
   mountercreds:
   ffmpegwork:
     name: mam-ffmpeg-work   # nom fixe : le lanceur le monte dans les conteneurs des jobs
-  dbbackup:
-    name: DB_PGSQL          # sauvegardes locales de la base : /var/lib/docker/volumes/DB_PGSQL/_data/BACKUP
   pgdata:
   miniodata:
   redisdata:

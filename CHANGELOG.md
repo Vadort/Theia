@@ -16,8 +16,8 @@ Première version publique, en préparation (0.1.0).
   longs médias : changement de cadence fait par la carte quand la taille ne change pas, détection de flashs deux fois plus rapide, jusqu'à 2 cœurs par job quand le serveur en a de libres
 - Encodage 4K sur processeur dans un grand conteneur : il était arrêté faute de mémoire (code 137)
 - Workflows : recherche dans la liste des briques (nom, catégorie ou description)
-- Sauvegardes de la base : copie locale activée par défaut (volume Docker `DB_PGSQL`, dossier `BACKUP`, sur le
-  serveur de la base), en plus de la
+- Sauvegardes de la base : copie locale activée par défaut (`/srv/DB_PGSQL/BACKUP` sur le serveur de
+  la base), en plus de la
   réplique et d'une autre destination
 - Profils AV1 (MP4 8 et 10 bits, WebM), proposés aussi par les briques qui réencodent l'image
 - Briques « Agrandir (upscale) » et « Réduire (downscale) » ; un fichier livré n'est jamais redimensionné par la carte, moins

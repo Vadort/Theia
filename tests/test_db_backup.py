@@ -274,7 +274,7 @@ def test_local_copy_and_other_destination_run_and_rotate_separately(backup_world
     _drain(worker)
     got = {b["destination_name"]: b for b in client.get(url, headers=h["alice"]).json()["backups"] if b["origin"] == "manual"}
     local = got.pop(dbbackup.LOCAL_NAME)
-    assert local["status"] == "failed" and "volume DB_PGSQL absent" in local["error"]
+    assert local["status"] == "failed" and "dossier DB_PGSQL non monté" in local["error"]
     assert [b["status"] for b in got.values()] == ["done"]
     from mam.metrics import StateCollector
     with Session() as s:                                                             # la réussite de l'une ne cache pas l'échec de l'autre

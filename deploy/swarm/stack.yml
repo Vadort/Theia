@@ -272,7 +272,8 @@ services:
     secrets: *app-secrets
     command: python -m mam.dbbackup
     volumes:
-      - dbbackup:/DB_PGSQL               # dossier BACKUP
+      # Dossier de l'hôte créé par scripts/swarm.sh deploy (propriétaire : utilisateur 10001 des conteneurs).
+      - {type: bind, source: "${DB_BACKUP_HOST_ROOT:-/srv/DB_PGSQL}", target: /DB_PGSQL}
     networks: [backend]
     stop_grace_period: 60s
     deploy:
@@ -491,8 +492,6 @@ volumes:
     name: mam-ffmpeg-work           # nom fixe : le lanceur le monte dans les conteneurs des jobs
   ingestwork:
     name: mam_ingestwork            # nom fixe : monté en lecture seule dans les jobs de proxy en direct
-  dbbackup:
-    name: DB_PGSQL                  # sauvegardes locales de la base : /var/lib/docker/volumes/DB_PGSQL/_data/BACKUP
   launchersock:                     # local à chaque nœud : socket du lanceur, partagé avec le transcoder du nœud
 
 secrets:                            # créés par scripts/swarm.sh secrets ; rotation : docs/deployment.md

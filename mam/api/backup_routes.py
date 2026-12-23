@@ -24,7 +24,7 @@ Db = Annotated[Session, Depends(get_db)]
 
 
 class BackupConfig(BaseModel):
-    local: bool = Field(True, description="copie planifiée sur la machine locale (volume DB_PGSQL, dossier BACKUP), en plus de la destination")
+    local: bool = Field(True, description="copie planifiée sur la machine locale (/srv/DB_PGSQL/BACKUP), en plus de la destination")
     enabled: bool = Field(False, description="sauvegardes planifiées vers la destination actives")
     mode: Literal["daily", "hours"] = Field("daily", description="certains jours à heure fixe, ou toutes les N heures")
     time: str = Field("02:30", pattern=r"^([01]\d|2[0-3]):[0-5]\d$", description="heure (HH:MM), mode « daily »")

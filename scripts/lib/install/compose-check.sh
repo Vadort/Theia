@@ -71,7 +71,7 @@ printf '\nÀ faire à la main :\n'
 if docker volume inspect mam_filebeatdata >/dev/null 2>&1; then
   MANUAL+=("Ancienne pile de logs Elastic : données conservées. Inventaire : scripts/elastic-logs-cleanup.sh ; suppression (anciens logs, index Kibana) : --apply ; volume mam_filebeatdata (positions de Filebeat) : docker volume rm mam_filebeatdata.")
 fi
-MANUAL+=("Sauvegardes de la base : copie locale chaque nuit par défaut (volume DB_PGSQL) ; ajouter une destination ailleurs dans Paramètres → « Sauvegardes de la base » ; les médias MinIO : scripts/backup.sh --with-media.")
+MANUAL+=("Sauvegardes de la base : copie locale chaque nuit par défaut (/srv/DB_PGSQL/BACKUP) ; ajouter une destination ailleurs dans Paramètres → « Sauvegardes de la base » ; les médias MinIO : scripts/backup.sh --with-media.")
 MANUAL+=("Copier .env en lieu sûr (gestionnaire de secrets) : sans lui, la base et les médias sont inaccessibles.")
 for m in "${MANUAL[@]}"; do printf '  - %s\n' "$m"; done
 if [ "${#WARNINGS[@]}" -gt 0 ]; then printf '\nAvertissements :\n'; for w in "${WARNINGS[@]}"; do printf '  - %s\n' "$w"; done; fi

@@ -1180,7 +1180,7 @@ def test_docker_boot_start_checked(repo, tmp_path, state, enabled):
 def test_core_services_restart_after_reboot():
     import yaml
     services = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]
-    assert {n for n, s in services.items() if s.get("restart") != "unless-stopped"} == set()
+    assert {n for n, s in services.items() if s.get("restart") != "unless-stopped"} == {"db-backup-init"}   # crée un dossier, puis s'arrête
 
 
 # --- Réglages de l'application sans éditer .env : options, --set, questions au lancement ---------------------------

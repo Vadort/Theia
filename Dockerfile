@@ -35,9 +35,8 @@ RUN groupadd --system --gid 10001 mam \
     # pip de l'image de base : inutile à l'exécution.
     && rm -rf /usr/local/lib/python3.12/site-packages/pip /usr/local/bin/pip* \
     # Dossier de travail des jobs FFmpeg (volume partagé worker ↔ conteneurs de jobs) et des enregistrements
-    # d'ingest, sauvegardes locales de la base : propriété de l'utilisateur 10001.
-    && mkdir -p /work /ingest /run/mam-launcher /DB_PGSQL/BACKUP \
-    && chown -R 10001:10001 /work /ingest /run/mam-launcher /DB_PGSQL && chmod 700 /DB_PGSQL/BACKUP
+    # d'ingest, propriété de l'utilisateur 10001.
+    && mkdir -p /work /ingest /run/mam-launcher && chown 10001:10001 /work /ingest /run/mam-launcher
 COPY --from=deps /opt/venv /opt/venv
 WORKDIR /app
 COPY alembic.ini ./

@@ -53,7 +53,7 @@ class Settings:
     # Swarm à plusieurs nœuds FFmpeg : nom du nœud (« {{.Node.Hostname}} », limite de conteneurs par nœud ; vide : un
     # seul nœud FFmpeg) et service des proxys en direct (seulement sur le nœud de l'ingest, où l'enregistrement existe).
     mam_node: str = field(default_factory=lambda: _env("MAM_NODE").strip())
-    # Sauvegardes du volume DB_PGSQL faites par le transcoder (Compose) ; Swarm : 0, par le service db-backup (nœud data).
+    # Sauvegardes locales de la base (DB_PGSQL/BACKUP) faites par le transcoder (Compose) ; Swarm : 0, par le service db-backup (nœud data).
     db_backup_local: bool = field(default_factory=lambda: _env("DB_BACKUP_LOCAL", "1").strip() not in ("0", "false", "no"))
     transcoder_live: bool = field(default_factory=lambda: _env("TRANSCODER_LIVE", "1").strip() not in ("0", "false", "no"))
     ffmpeg_threads: int = field(default_factory=lambda: int(_env("FFMPEG_THREADS", "2")))

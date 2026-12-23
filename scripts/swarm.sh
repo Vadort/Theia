@@ -328,15 +328,28 @@ run_on() {   # $1 : worker (USER@HÔTE) ou vide pour ce nœud ; puis commande (s
   if [ -z "$target" ]; then sh -c "$*"; else rsh "$target" "$*"; fi
 }
 
-ingest_target() {   # nœud de l'ingest : vide pour ce nœud, sinon USER@HÔTE du worker qui le porte
+# Sauvegardes locales de la base (service db-backup) : dossier du nœud data, réservé à l'utilisateur 10001 des conteneurs.
+ensure_backup_root() {
+  local root=${DB_BACKUP_HOST_ROOT:-/srv/DB_PGSQL} target where
+  [[ "$root" =~ ^/[A-Za-z0-9._/-]{1,200}$ ]] && [[ "$root" != *..* ]] && [ -n "${root//\//}" ] || die "DB_BACKUP_HOST_ROOT invalide : $root"
+  target=$(label_target data "sauvegardes locales") || exit 1
+  where=${target:-ce nœud}
+  run_on "$target" "docker run --rm --user 0 --network none --entrypoint install -v /:/host '$MAM_IMAGE_MOUNTER' \
+    -d -o 10001 -g 10001 -m 700 '/host$root' '/host$root/BACKUP'" || die "$root impossible à créer sur $where"
+  log "OK sauvegardes locales de la base : $root/BACKUP sur $where"
+}
+
+ingest_target() { label_target ingest "domaine MXL"; }
+
+label_target() {   # $1 : étiquette mam.X, $2 : usage ; nœud qui la porte : vide pour ce nœud, sinon USER@HÔTE du worker
   local node self w
-  node=$(docker node ls --filter node.label=mam.ingest=true --format '{{.Hostname}}' 2>/dev/null | head -n1)
+  node=$(docker node ls --filter "node.label=mam.$1=true" --format '{{.Hostname}}' 2>/dev/null | head -n1)
   self=$(docker node inspect self --format '{{.Description.Hostname}}' 2>/dev/null || true)
   if [ -z "$node" ] || [ "$node" = "$self" ]; then return 0; fi
   for w in $(workers); do
     if [ "$(rsh "$w" "docker info --format '{{.Name}}'" 2>/dev/null)" = "$node" ]; then echo "$w"; return 0; fi
   done
-  die "MXL : nœud de l'ingest « $node » absent de MAM_WORKERS (accès SSH nécessaire pour y créer le domaine MXL)"
+  die "$2 : nœud mam.$1 « $node » absent de MAM_WORKERS (accès SSH nécessaire pour y créer un dossier)"
 }
 
 ensure_mxl_domain() {   # $1 : domaine ; sur le nœud de l'ingest (ce nœud ou un worker, par SSH)
@@ -715,7 +728,7 @@ cmd_deploy() {
   ensure_replica; pg_config_version
   mapfile -t files < <(stack_files "$env" "$@")
   push_workers                       # images du worker à jour (rien si déjà identiques)
-  ensure_storage_roots
+  ensure_storage_roots; ensure_backup_root
   local dom; dom=$(mxl_domain); [ -z "$dom" ] || ensure_mxl_domain "$dom"
   if [ "$env" = prod ]; then check_backend_network; ensure_tls; ensure_dashboard; fi
   # Lanceur FFmpeg passé en mode global (un par nœud media) : Swarm refuse de changer le mode d'un service existant.

@@ -147,13 +147,17 @@ def test_docker_socket_writable_only_by_the_ffmpeg_launcher():
     assert launcher["deploy"]["mode"] == "global" and launcher["user"].startswith("10001:")   # un par nœud media
 
 
-def test_local_database_backups_have_a_named_volume():
+def test_local_database_backups_go_to_a_host_folder_next_to_the_database():
     import yaml
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
     # Swarm : à côté de la base principale (nœud data), jamais dans les transcoders ; Compose : une seule machine.
     for spec, holder in ((load("stack.yml"), "db-backup"), (compose, "transcoder")):
-        assert spec["volumes"]["dbbackup"]["name"] == "DB_PGSQL"
-        assert [n for n, v in spec["services"].items() if "dbbackup:/DB_PGSQL" in v.get("volumes", [])] == [holder]
+        mounts = {n: v for n, svc in spec["services"].items() for v in svc.get("volumes", [])
+                  if isinstance(v, dict) and v["target"] == "/DB_PGSQL"}
+        assert set(mounts) - {"db-backup-init"} == {holder}
+        assert {v["source"] for v in mounts.values()} == {"${DB_BACKUP_HOST_ROOT:-/srv/DB_PGSQL}"}
+    assert compose["services"]["transcoder"]["depends_on"]["db-backup-init"] == {"condition": "service_completed_successfully"}
+    assert "ensure_storage_roots; ensure_backup_root" in (ROOT / "scripts/swarm.sh").read_text()
     services = load("stack.yml")["services"]
     assert services["db-backup"]["deploy"]["placement"] == services["postgres"]["deploy"]["placement"]
     assert all(services[t]["environment"]["DB_BACKUP_LOCAL"] == "0" for t in ("transcoder", "transcoder-extra"))

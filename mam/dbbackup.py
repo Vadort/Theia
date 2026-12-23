@@ -4,7 +4,7 @@
   avant d'être déposé. Une sauvegarde illisible ou vide n'est jamais annoncée comme réussie.
 - Destination : dossier d'un stockage SMB/NFS monté en écriture, ou destination de Paramètres → Destinations (SFTP,
   FTPS, FTP, S3). Fichier temporaire puis renommage : jamais de sauvegarde partielle sous son nom final.
-- Copie locale : dossier BACKUP du volume Docker DB_PGSQL, sur le serveur de la base, activée par défaut, aux mêmes
+- Copie locale : /srv/DB_PGSQL/BACKUP sur le serveur de la base (monté en /DB_PGSQL), activée par défaut, aux mêmes
   horaires et en plus de la destination ci-dessus. Swarm : service db-backup (nœud data, `python -m mam.dbbackup`).
 - Autres destinations : service transcoder (nœud media : il a les montages). Une seule à la fois pour toute l'installation.
 - Planification : tous les jours choisis à une heure donnée, ou toutes les N heures. Un créneau manqué (machine en
@@ -51,9 +51,9 @@ TMP_PREFIX = "theia-db-backup-"
 DEFAULTS = {"enabled": False, "local": True, "mode": "daily", "time": "02:30", "days": [0, 1, 2, 3, 4, 5, 6], "every_hours": 6,
             "timezone": "Europe/Paris", "keep": 14, "destination": "storage", "storage_id": None, "target_id": None,
             "folder": "theia-sauvegardes", "since": None}
-LOCAL_ROOT = "/DB_PGSQL"                                   # volume Docker « DB_PGSQL » sur le serveur de la base
+LOCAL_ROOT = "/DB_PGSQL"                                   # /srv/DB_PGSQL du serveur de la base (DB_BACKUP_HOST_ROOT)
 LOCAL_FOLDER = "BACKUP"
-LOCAL_NAME = "Machine locale (volume DB_PGSQL)"
+LOCAL_NAME = "Machine locale (DB_PGSQL/BACKUP)"
 PG_BIN = "/opt/pgclient/bin"                               # client PostgreSQL 18 de l'image « media »
 DIAGNOSTIC = 400
 
@@ -224,8 +224,8 @@ class _Reader:
 
 class DbBackups:
     """Fil des sauvegardes. `runner` : le MediaRunner du transcoder (session, stockages montés), inutile à la copie locale.
-    `local` / `remote` : copies faites par ce service (volume DB_PGSQL / autres destinations). Un seul service par
-    installation s'occupe du volume, sinon les fichiers seraient dispersés entre serveurs."""
+    `local` / `remote` : copies faites par ce service (DB_PGSQL / autres destinations). Un seul service par
+    installation s'occupe de DB_PGSQL, sinon les fichiers seraient dispersés entre serveurs."""
 
     def __init__(self, runner, database_url: str, work_root: str | None = None, clock=utcnow, local: bool = True, remote: bool = True):
         self.mine = ([] if local else [DbBackup.destination != "local"]) + ([] if remote else [DbBackup.destination == "local"])
@@ -438,9 +438,9 @@ class DbBackups:
 
     @staticmethod
     def _local_dir() -> str:
-        """Dossier BACKUP du volume. Volume non monté : échec, sinon la sauvegarde disparaîtrait avec le conteneur."""
+        """Dossier BACKUP. DB_PGSQL non monté : échec, sinon la sauvegarde disparaîtrait avec le conteneur."""
         if not os.path.ismount(LOCAL_ROOT):
-            raise BackupFailed("volume DB_PGSQL absent : mettez à jour la pile (stack.yml ou docker-compose.yml)")
+            raise BackupFailed("dossier DB_PGSQL non monté : mettez à jour la pile (stack.yml ou docker-compose.yml)")
         return os.path.join(LOCAL_ROOT, LOCAL_FOLDER)
 
     def _rotate(self) -> None:
@@ -532,7 +532,7 @@ class _Digestable:
 
 
 def main() -> None:
-    """Service db-backup (Swarm, nœud de la base) : copies du volume DB_PGSQL seulement."""
+    """Service db-backup (Swarm, nœud de la base) : copies de DB_PGSQL seulement."""
     from types import SimpleNamespace
 
     from mam.config import get_settings
@@ -541,7 +541,7 @@ def main() -> None:
     configure_logging("db-backup")
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    # Préparation dans le volume : même disque que le fichier final, restes d'un arrêt brutal effacés au démarrage.
+    # Préparation dans DB_PGSQL : même disque que le fichier final, restes d'un arrêt brutal effacés au démarrage.
     for name in os.listdir(LOCAL_ROOT):
         if name.startswith(TMP_PREFIX):
             shutil.rmtree(os.path.join(LOCAL_ROOT, name), ignore_errors=True)
