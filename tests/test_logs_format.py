@@ -99,7 +99,7 @@ def test_abandoned_derivative_logged_as_error_with_action(caplog):
         def __init__(self, result):
             self.result = result
 
-        def fail(self, task, err):
+        def fail(self, task, err, outage=False):
             return self.result
     for result, level, event in ((True, logging.WARNING, "derivative_attempt_failed"), (False, logging.ERROR, "derivative_abandoned")):
         t = Transcoder.__new__(Transcoder)
