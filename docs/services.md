@@ -236,7 +236,9 @@ file Redis ──▶ transcoder ──(HTTP + LAUNCHER_TOKEN)──▶ ffmpeg-la
   Espace disque contrôlé avant de lancer (`PROXY_MIN_FREE_BYTES`, `PIVOT_MIN_FREE_BYTES`).
 - **Échec** : message de FFmpeg conservé, tentatives limitées, puis « En échec » avec **Relancer** (page Jobs ou
   fiche du média). Une relance ne crée jamais de doublon.
-- **Arrêt ou plantage** : ses places reviennent seules à l'expiration du bail (60 s) et la tâche est reprise
+- **Arrêt normal** (déploiement, redémarrage) : les travaux de workflow et les envois en cours sont rendus, le nouveau
+  transcoder les reprend aussitôt. **Job de workflow annulé** : son conteneur est arrêté en quelques secondes.
+- **Plantage** : ses places reviennent seules à l'expiration du bail (60 s) et la tâche est reprise
   par la file (`TASK_VISIBILITY_TIMEOUT`). Un envoi Send to interrompu recommence depuis le début, et son dossier
   temporaire est supprimé.
 
@@ -334,6 +336,7 @@ Theia, et journalise chaque connexion (`mam/script_proxy.py`).
 - **Guetteur** : interroge `http://api:8000/ready` toutes les 30 s ; après 5 minutes sans réponse, un message aux administrateurs, puis
   un seul au retour. Ses réglages sont gardés dans son volume (`/data/guardian.json`) : il prévient même manager éteint.
 - **Intégrité des médias** (`mam/fixity.py`) : empreinte SHA-256 de chaque original, relue lentement (table `file_checks`). Lecture seule.
+  Un média supprimé n'est jamais signalé ; un fichier introuvable est revérifié une heure plus tard.
 
 Réglages : Paramètres → Notifications (alertes) et Paramètres → Intégrité des médias. Détails :
 [observability.md](observability.md).

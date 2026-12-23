@@ -578,11 +578,15 @@ footer{font-size:8.5pt}
     <article class="sm"><h3>Job de workflow</h3><p class="who"><code>workflow_runs.status</code> · écrit par workflow, api et indexer</p><div class="dia"><svg id="sm-run" role="img" aria-label="Job de workflow : pending, running, succeeded, failed ou cancelled."></svg></div>
       <ul><li>Créé par l'indexer dans la transaction qui marque le média indexé (déclencheur « Média prêt »), par l'api (lancement manuel, recherche enregistrée, webhook), ou par une brique.</li>
       <li>Une étape qui attend un service (place FFmpeg, transcoder, indexation) reste <code>running</code> en base mais s'affiche « en attente » (<code>output.waiting</code>) ; elle repasse « en action » dès que le travail obtient sa place.</li>
-      <li><code>failed</code> : <code>POST /workflow-runs/{id}/retry</code> reprend la brique en échec, ou <code>DELETE /workflow-runs/{id}</code> / <code>delete-failed</code> l'efface (jamais un job en cours).</li></ul></article>
+      <li><code>failed</code> : <code>POST /workflow-runs/{id}/retry</code> reprend la brique en échec, ou <code>DELETE /workflow-runs/{id}</code> / <code>delete-failed</code> l'efface, comme un job <code>cancelled</code> (jamais un job en cours).</li>
+      <li><code>POST /workflow-runs/{id}/cancel</code> arrête aussi ce qui est lancé : travaux en attente annulés, conteneur du travail en cours arrêté en quelques secondes, sous-workflows attendus annulés.</li></ul></article>
     <article class="sm"><h3>Travail média d'un workflow</h3><p class="who"><code>workflow_media_jobs.status</code> · écrit par workflow et transcoder</p><div class="dia"><svg id="sm-mjob" role="img" aria-label="Travail média : pending, processing, done, failed ou cancelled."></svg></div>
       <ul><li>Types : transcodage, opérations sur l'image et le son, contrôles et analyses, Whisper, OCR, copie, dépôt, livraison, archivage, purge. Réclamé par un fil du transcoder (<code>SKIP LOCKED</code>), une place FFmpeg puis le lanceur.</li>
       <li>Lanceur plein (429) : le travail attend sa place, sans compter de tentative. Priorité la plus haute d'abord, puis la demande la plus ancienne.</li>
-      <li>Un travail regroupé rend aussi le résultat des briques suivantes (voir « Longues vidéos »).</li></ul></article>
+      <li>Un travail regroupé rend aussi le résultat des briques suivantes (voir « Longues vidéos »).</li>
+      <li><code>cancelled</code> : job annulé. Le transcoder le constate en 3 s environ, arrête le conteneur (<code>DELETE /jobs/{id}</code> du lanceur) et libère la place ; ni repli sur le processeur, ni nouvel essai.</li>
+      <li>Arrêt normal du transcoder (déploiement) : le travail repasse <code>pending</code> et le nouveau transcoder le reprend aussitôt.</li>
+      <li>Un fichier déposé sur un stockage par une brique n'est pas indexé : il ne devient pas un média.</li></ul></article>
     <article class="sm"><h3>Source d'ingest</h3><p class="who"><code>ingest_sources.state</code> · écrit par ingest seulement</p><div class="dia"><svg id="sm-src" role="img" aria-label="Source d'ingest : stopped, listening, receiving, error."></svg></div>
       <ul><li>L'api ne change jamais l'état elle-même : elle écrit <code>enabled</code>, <code>revision + 1</code> ou <code>rec_requested</code>, et l'ingest applique la demande en 0,5 s.</li>
       <li>REC armé : l'écoute continue, mais le flux n'est écrit qu'une fois REC armé ; c'est là que naît l'enregistrement ci-dessus.</li></ul></article>
@@ -729,7 +733,7 @@ const LOOPS=[
 ["Scans des stockages","indexer","toutes les 5 s pour les demandes ; surveillance ≥ 60 s ; scan planifié selon le stockage","nouveau fichier stable (même taille et date après 60 s) → asset ; disparu → missing_since"],
 ["Sauvegardes de la base","db-backup (copie locale) et transcoder (autre destination) ; Compose : transcoder ; une à la fois (verrou PostgreSQL)","15 s ; créneaux choisis dans Paramètres (tous les jours à 02:30 par défaut)","pg_dump vérifié → /srv/DB_PGSQL/BACKUP (activé par défaut), et au choix stockage SMB/NFS, SFTP, FTPS, FTP ou S3 ; rotation ; ligne db_backups"],
 ["Guetteur","guardian","30 s","GET /ready ; 10 échecs de suite → un message aux administrateurs, un autre au retour"],
-["Intégrité des médias","guardian","chaque original tous les 90 jours, 20 Mo/s (5 pendant les traitements)","SHA-256 comparé à celui gardé dans file_checks ; écart → liste dans Paramètres et alerte"],
+["Intégrité des médias","guardian","chaque original tous les 90 jours, 20 Mo/s (5 pendant les traitements)","SHA-256 comparé à celui gardé dans file_checks ; écart → liste dans Paramètres et alerte ; fichier introuvable : revérifié 1 h après ; média supprimé : jamais signalé"],
 ["Réplique PostgreSQL","postgres et postgres-replica (Swarm avec worker)","2 s","copie en continu sur le worker ; base du manager en panne → la réplique devient la base principale"],
 ["État des montages","storage-mounter","10 s (STORAGE_POLL_SECONDS)","monte, démonte, vérifie lecture et écriture, écrit l'état ; sans nouvelles depuis 180 s → état inconnu"],
 ["Sources d'ingest","ingest","0,5 s pour REC/STOP, relecture des sources à chaque tour","relance l'écoute si revision a changé ; heartbeat Redis"],
@@ -737,7 +741,7 @@ const LOOPS=[
 ["Conteneurs orphelins","ffmpeg-launcher","périodique, et tous au démarrage","supprime les conteneurs qu'aucun flux ne suit ou qui dépassent la durée maximale"],
 ["Rétention","indexer (verrou Redis)","périodique","envois et scans terminés au-delà de JOBS_RETENTION_DAYS, audit au-delà de AUDIT_RETENTION_DAYS"],
 ["Étapes de workflow prêtes","workflow (WORKFLOW_CONCURRENCY fils)","en continu (étape reportée : next_attempt_at, revérifiée toutes les 5 s)","action + étape terminée + briques suivantes prêtes, en une transaction"],
-["Travaux média des workflows","transcoder (WORKFLOW_MEDIA_CONCURRENCY fils)","en continu ; chien de garde 180 s","un travail sans signe de vie depuis 180 s est remis en file, son fil remplacé"],
+["Travaux média des workflows","transcoder (WORKFLOW_MEDIA_CONCURRENCY fils)","en continu ; chien de garde 180 s","un travail sans signe de vie depuis 180 s est remis en file, son fil remplacé ; job annulé : conteneur arrêté en quelques secondes ; arrêt normal du service : travaux rendus aussitôt"],
 ["Fichiers de travail des workflows","workflow","10 min","lots de 200 enchaînés jusqu'à épuisement : fichiers des jobs supprimés ou terminés depuis JOBS_RETENTION_DAYS"]
 ];
 const L=[["nav","Navigateur"],["api","api"],["rd","Redis"],["pg","PostgreSQL"],["s3","MinIO"],["idx","indexer"],["trc","transcoder"],["lch","launcher"],["ctn","conteneur"],["ssy","search-sync"],["es","Elastic"]];
@@ -892,12 +896,13 @@ machine('sm-run',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","runn
  ["r","d","dernière brique finie",470,70,478,58,"end"],
  ["r","f","brique en échec",470,215,492,184,"start"],
  ["f","r","POST /workflow-runs/{id}/retry",370,300,370,277]]);
-machine('sm-mjob',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["d","done",565,60,"ok"],["f","failed",565,220,"bad"]],[
+machine('sm-mjob',640,280,[["s","",30,140,"s"],["p","pending",170,140],["r","processing",380,140],["k","cancelled",380,245,"m"],["d","done",565,60,"ok"],["f","failed",565,220,"bad"]],[
  ["s","p","brique média",null,null,20,172,"start"],
  ["p","r","fil du transcoder",275,112,275,100],
  ["r","p","figé > 180 s · lanceur plein",275,168,275,190],
+ ["r","k","annuler",null,null,370,216,"end"],
  ["r","d","résultat vérifié",470,70,478,58,"end"],
- ["r","f","FFmpeg en erreur",470,215,478,224,"end"]]);
+ ["r","f","FFmpeg en erreur",470,215,492,184,"start"]]);
 machine('sm-src',640,250,[["s","",30,110,"s"],["o","stopped",140,110],["l","listening",340,110],["r","receiving",545,110],["e","error",340,210,"bad"]],[
  ["s","o","",null,null,0,0],
  ["o","l","démarrer · revision +1",240,78,240,70],
