@@ -455,11 +455,15 @@ def process_one(session_factory: Callable[[], Session], max_attempts: int = 3, n
             return True
         except BrickError as exc:
             db.rollback()
+            if _wait_for_service(session_factory, step_id, attempts, exc, now):
+                return True
             _count(label, "failed" if exc.permanent or attempts + 1 >= tries else "retry", started)
             _record_failure(session_factory, step_id, attempts, str(exc), exc.permanent, max_attempts, now)
             return True
         except Exception as exc:                      # base, réseau… : nouvel essai
             db.rollback()
+            if _wait_for_service(session_factory, step_id, attempts, exc, now):
+                return True
             _count(label, "failed" if attempts + 1 >= tries else "retry", started)
             log.warning("étape de workflow en échec transitoire : %s", exc, extra={"event": "workflow_step_error", "step_id": str(step_id)})
             _record_failure(session_factory, step_id, attempts, f"{type(exc).__name__}: {exc}"[:500], False, max_attempts, now)
@@ -540,6 +544,23 @@ def heartbeat(stop: threading.Event, threads: int) -> None:
         except Exception:
             log.warning("workflow : battement de cœur non écrit (Redis injoignable)", extra={"event": "workflow_heartbeat_failed"})
         stop.wait(HEARTBEAT_SECONDS)
+
+
+def _wait_for_service(session_factory, step_id, attempts: int, exc: Exception, now: datetime) -> bool:
+    """Redis ou le stockage des médias est arrêté : l'étape attend son retour, sans user un essai (sinon une panne de plus de
+    90 s faisait échouer le job). Vrai si l'étape a été remise à plus tard."""
+    from mam import outage
+    from mam.queue import get_queue
+    from mam.storage import get_storage
+    if not outage.is_outage(exc) or outage.services_up(getattr(get_queue(), "r", None), get_storage()):
+        return False
+    with session_factory() as db:
+        step = db.get(WorkflowStep, step_id)
+        if step is not None and step.status in ACTIVE_STEP and step.attempts == attempts:
+            step.next_attempt_at, step.error = now + outage.RECHECK, outage.WAITING
+            db.commit()
+    log.warning("étape de workflow en attente : service injoignable", extra={"event": "workflow_step_waiting_service", "step_id": str(step_id), "error": str(exc)[:200]})
+    return True
 
 
 def _record_failure(session_factory, step_id, attempts: int, message: str, permanent: bool, max_attempts: int,

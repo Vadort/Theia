@@ -176,3 +176,27 @@ def test_end_of_task_is_kept_while_redis_is_down(monkeypatch):
     monkeypatch.setattr(queue_module.time, "sleep", lambda s: None)
     q.ack(task)
     assert len(calls) == 4 and q.stats("derive") == {"pending": 0, "processing": 0, "failed": 0}
+
+
+def test_workflow_step_waits_for_the_service(broken, monkeypatch):
+    from mam.models import WorkflowStep
+    from mam.workflows import engine
+    Session, _run = broken
+    up, now = [False], utcnow()
+    monkeypatch.setattr(outage, "services_up", lambda r, s: up[0])
+    real = engine.run_action
+
+    def action(brick, ctx):
+        if not up[0]:
+            raise StorageError("stockage objet injoignable")
+        return real(brick, ctx)
+    monkeypatch.setattr(engine, "run_action", action)
+
+    def step():
+        with Session() as s:
+            return s.scalars(select(WorkflowStep).where(WorkflowStep.node_id == "tr")).one()
+    for n in range(8):                                                 # bien plus que les trois essais
+        assert engine.process_one(Session, max_attempts=3, now=now + timedelta(minutes=n))
+    assert step().status == "ready" and step().attempts == 0 and step().error == outage.WAITING
+    up[0] = True
+    assert engine.process_one(Session, max_attempts=3, now=now + timedelta(minutes=9)) and step().status == "running"
