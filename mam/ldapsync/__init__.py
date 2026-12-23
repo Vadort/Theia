@@ -55,7 +55,7 @@ class ConfigError(Exception):
 def _dn_ok(value: str) -> bool:
     from ldap3.utils.dn import parse_dn
     try:
-        return bool(parse_dn(value))
+        return bool(parse_dn(compact_dn(value)))
     except Exception:  # noqa: BLE001 - toute erreur d'analyse : DN invalide
         return False
 
@@ -78,8 +78,8 @@ def validate(raw: dict) -> dict:
     (serveur joignable, certificat, compte de service, base DN) sont faits par « Tester la connexion »."""
     cfg = {**DEFAULTS, **{k: v for k, v in raw.items() if k in DEFAULTS}}
     cfg["host"] = str(cfg["host"] or "").strip()
-    cfg["base_dn"] = str(cfg["base_dn"] or "").strip()
-    cfg["bind_dn"] = str(cfg["bind_dn"] or "").strip()
+    cfg["base_dn"] = compact_dn(str(cfg["base_dn"] or ""))
+    cfg["bind_dn"] = compact_dn(str(cfg["bind_dn"] or ""))
     cfg["user_filter"] = str(cfg["user_filter"] or "").strip()
     cfg["ca_cert"] = str(cfg["ca_cert"] or "").strip()
     if not cfg["host"] or len(cfg["host"]) > 253 or not HOST_RE.match(cfg["host"]):
@@ -128,7 +128,7 @@ def validate(raw: dict) -> dict:
         raise ConfigError("missing_max_percent", "seuil de protection entre 1 et 100 %")
     maps, seen = [], set()
     for i, m in enumerate(cfg["group_mappings"] or []):
-        dn = str((m or {}).get("ldap_dn") or "").strip()
+        dn = compact_dn(str((m or {}).get("ldap_dn") or ""))
         gid = str((m or {}).get("group_id") or "").strip()
         if not dn or len(dn) > 1024 or not _dn_ok(dn):
             raise ConfigError(f"group_mappings.{i}.ldap_dn", "DN du groupe de l'annuaire invalide")
@@ -147,11 +147,15 @@ def validate(raw: dict) -> dict:
     return cfg
 
 
+def compact_dn(dn: str) -> str:
+    """Espaces autour des séparateurs non échappés retirés (« CN=Régie, OU=Groupes », forme courante dans AD)."""
+    return re.sub(r"(?<!\\)\s*([,=+])\s*", r"\1", dn.strip())
+
+
 def norm_dn(dn: str) -> str:
     """DN comparable : attributs et valeurs en minuscules, sans espaces autour des séparateurs."""
     from ldap3.utils.dn import parse_dn
-    # Espaces autour des séparateurs non échappés (« CN=Régie, OU=Groupes ») : retirés avant l'analyse.
-    compact = re.sub(r"(?<!\\)\s*([,=+])\s*", r"\1", dn.strip())
+    compact = compact_dn(dn)
     try:
         return ",".join(f"{a.strip().lower()}={v.strip().lower()}" for a, v, _ in parse_dn(compact))
     except Exception:  # noqa: BLE001

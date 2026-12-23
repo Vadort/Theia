@@ -154,9 +154,12 @@ réinitialise dans Theia. Annuaire injoignable : 503 « annuaire injoignable »,
 utilisables** (garder au moins un administrateur local). Synchronisation désactivée : connexion des comptes de
 l'annuaire refusée.
 
-Limites : appartenance aux groupes **directe** (groupes imbriqués d'AD non suivis) ; un seul annuaire ; essais
-réels sur OpenLDAP (LDAPS et StartTLS, `tests/test_ldap_real.py`, e2e), Active Directory simulé (objectGUID binaire,
-filtre `userAccountControl`) : à valider sur votre domaine avec « Tester la connexion ».
+Limites : appartenance aux groupes **directe** (groupes imbriqués d'AD non suivis) ; un seul annuaire ; un mot de passe
+expiré ou « à changer à la prochaine ouverture de session » est à renouveler dans l'annuaire avant de pouvoir entrer dans Theia.
+
+Essayé sur de vrais annuaires, en LDAPS et StartTLS : OpenLDAP (`tests/test_ldap_real.py`) et Active Directory, avec un contrôleur de
+domaine Samba (`tests/test_ad_real.py` : 1 200 comptes, renommage, déplacement d'unité d'organisation, désactivation, groupes, mot de
+passe changé ou expiré). Pas encore sur un domaine Windows Server : commencer par « Tester la connexion ».
 
 ### Groupes et droits hérités
 
