@@ -249,6 +249,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     workflowOptions: (signal) => request('GET', '/workflows/options', { signal }),
     workflows: (signal) => request('GET', '/workflows', { signal }),
     createWorkflow: (body) => request('POST', '/workflows', { json: body }),
+    orderWorkflows: (ids) => request('PUT', '/workflows/order', { json: { ids } }),
     updateWorkflow: (id, body) => request('PATCH', `/workflows/${id}`, { json: body }),
     deleteWorkflow: (id) => request('DELETE', `/workflows/${id}`),
     startWorkflow: (id, body) => request('POST', `/workflows/${id}/runs`, { json: body }),

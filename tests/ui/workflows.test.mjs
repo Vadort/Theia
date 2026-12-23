@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { filterBricks, paramChoices, paramVisible, setParam } from '../../mam/ui/static/js/views/workflows.js';
+import { filterBricks, filterWorkflows, moveWorkflow, paramChoices, paramVisible, setParam } from '../../mam/ui/static/js/views/workflows.js';
 
 const brick = JSON.parse(readFileSync(new URL('./fixtures/transcode-brick.json', import.meta.url)));
 const param = (key) => brick.params.find((p) => p.key === key);
@@ -111,4 +111,18 @@ test('champ Oui / non : affichage et saisie (« non » est une valeur)', () => {
 test('envoi vers un workflow : un ou plusieurs médias', () => {
   assert.equal(sendTitle([{ title: 'Rush' }]), 'Envoyer « Rush » vers un workflow');
   assert.equal(sendTitle([{ title: 'a' }, { title: 'b' }, { title: 'c' }]), 'Envoyer 3 médias vers un workflow');
+});
+
+test('liste des workflows : recherche et déplacement', () => {
+  const list = [{ id: 'a', name: 'Livraison JT', description: 'vers la régie' }, { id: 'b', name: 'Archivage', description: null }, { id: 'c', name: 'Météo', description: 'Livré à 19 h' }];
+  const ids = (l) => l.map((w) => w.id).join('');
+  assert.equal(ids(filterWorkflows(list, 'livr')), 'ac');
+  assert.equal(ids(filterWorkflows(list, 'METEO')), 'c');
+  assert.equal(ids(filterWorkflows(list, 'regie jt')), 'a');
+  assert.equal(ids(filterWorkflows(list, '')), 'abc');
+  assert.equal(ids(moveWorkflow(list, 'c', 'a')), 'cab');
+  assert.equal(ids(moveWorkflow(list, 'a', 'b', true)), 'bac');
+  assert.equal(ids(moveWorkflow(list, 'a', 'c', true)), 'bca');
+  assert.equal(moveWorkflow(list, 'a', 'a'), list);
+  assert.equal(moveWorkflow(list, 'z', 'a'), list);
 });

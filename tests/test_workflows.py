@@ -1053,3 +1053,20 @@ def test_run_list_query_count_does_not_grow(world):
         return len(r["items"]), len(queries)
     (few, before), (many, after) = cost(2), cost(12)
     assert many == few + 12 and after == before
+
+
+def test_workflow_list_order_is_shared_and_changes_nothing_else(world):
+    client, Session, h, ids = world
+    made = {n: client.post("/workflows", headers=h["alice"], json=body(ids, name=n)).json() for n in ("Bravo", "alpha", "Charlie")}
+    names = lambda who="alice": [w["name"] for w in client.get("/workflows", headers=h[who]).json()]
+    assert names() == ["alpha", "Bravo", "Charlie"]                          # par nom tant que rien n'est choisi
+    order = [made["Charlie"]["id"], str(uuid.uuid4()), made["alpha"]["id"], made["Bravo"]["id"]]
+    assert client.put("/workflows/order", headers=h["bob"], json={"ids": order}).status_code == 403
+    assert client.put("/workflows/order", headers=h["alice"], json={"ids": order}).status_code == 204
+    assert names() == names("bob") == ["Charlie", "alpha", "Bravo"]
+    now = {w["name"]: w for w in client.get("/workflows", headers=h["alice"]).json()}
+    assert all(now[n]["version"] == made[n]["version"] and now[n]["updated_at"] == made[n]["updated_at"] for n in made)
+    assert client.post("/workflows", headers=h["alice"], json=body(ids, name="Aaa")).status_code == 201
+    assert names() == ["Charlie", "alpha", "Bravo", "Aaa"]                   # nouveau : à la fin
+    assert client.put("/workflows/order", headers=h["alice"], json={"ids": [made["Bravo"]["id"]]}).status_code == 204
+    assert names() == ["Bravo", "Charlie", "alpha", "Aaa"]                   # absents de la demande : gardés après

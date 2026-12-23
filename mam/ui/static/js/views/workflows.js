@@ -34,6 +34,21 @@ export function filterBricks(bricks, query = '') {
   });
 }
 
+/** Workflows dont le nom ou la description contient tous les mots cherchés. */
+export function filterWorkflows(workflows, query = '') {
+  const kept = new Set(filterBricks(workflows.map((w) => ({ label: w.name, description: w.description, id: w.id })), query).map((x) => x.id));
+  return workflows.filter((w) => kept.has(w.id));
+}
+
+/** Liste où le workflow `id` est placé juste avant (ou après) `target`. */
+export function moveWorkflow(list, id, target, after = false) {
+  const moved = list.find((w) => w.id === id);
+  if (!moved || id === target || !list.some((w) => w.id === target)) return list;
+  const rest = list.filter((w) => w.id !== id);
+  rest.splice(rest.findIndex((w) => w.id === target) + (after ? 1 : 0), 0, moved);
+  return rest;
+}
+
 /** Résumé lisible des paramètres d'une brique (sur la brique du canevas). */
 export function brickSummary(brick, params, { folderLabel = (id) => id, storages = [], fieldDefs = [], savedSearches = [], naming = [], depositStorages = [], copyStorages = [], apiEndpoints = [], notifyChannels = [], watchStorages = [], workflows = [], deliveryTargets = [] } = {}) {
   if (!brick) return '';
@@ -399,6 +414,45 @@ export async function render({ api, state, params, main, signal }) {
 
   // --- Colonne de gauche : liste des workflows, ou palette de briques en modification ------------------------------
   let brickQuery = '';
+  let workflowQuery = '';
+  let dragged = null;
+  const reorder = async (id, target, after) => {
+    const next = moveWorkflow(workflows, id, target, after);
+    if (next === workflows) return;
+    const before = workflows;
+    workflows = next;
+    drawSide();
+    document.getElementById(`wf-item-${id}`)?.focus();
+    try {
+      await api.orderWorkflows(next.map((w) => w.id));
+      announce('Ordre des workflows enregistré.');
+    } catch (err) {
+      if (workflows === next) { workflows = before; if (!editing) drawSide(); }
+      formMessage(msg, 'error', `Ordre non enregistré : ${err.message}`);
+    }
+  };
+  const workflowItem = (w, shown) => {
+    const li = h('li', {});
+    const isAfter = (e) => { const box = li.getBoundingClientRect(); return e.clientY > box.top + box.height / 2; };
+    const mark = (cls) => { li.classList.remove('wf-drop-before', 'wf-drop-after'); if (cls) li.classList.add(cls); };
+    li.append(h('button', { type: 'button', id: `wf-item-${w.id}`, class: `wf-side-item${w.id === selectedId ? ' wf-current' : ''}`,
+      'aria-current': w.id === selectedId ? 'true' : null, onclick: () => choose(w.id), draggable: manage ? 'true' : null, 'aria-keyshortcuts': manage ? 'Alt+ArrowUp Alt+ArrowDown' : null,
+      ondragstart: (e) => { dragged = w.id; e.dataTransfer.setData('text/plain', w.name); e.dataTransfer.effectAllowed = 'move'; },
+      ondragend: () => { dragged = null; },
+      onkeydown: (e) => {
+        if (!manage || !e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+        e.preventDefault();
+        const near = shown[shown.findIndex((x) => x.id === w.id) + (e.key === 'ArrowDown' ? 1 : -1)];
+        if (near) reorder(w.id, near.id, e.key === 'ArrowDown');
+      } },
+    h('span', { class: 'wf-side-name' }, w.name),
+    h('span', { class: 'wf-side-meta' }, h('span', { class: `wf-dot ${w.enabled ? 'wf-on' : 'wf-off'}`, 'aria-hidden': 'true' }),
+      w.enabled ? 'Actif' : 'Désactivé', w.active_jobs ? ` · ${w.active_jobs} job(s)` : '')));
+    li.addEventListener('dragover', (e) => { if (dragged && dragged !== w.id) { e.preventDefault(); mark(isAfter(e) ? 'wf-drop-after' : 'wf-drop-before'); } });
+    li.addEventListener('dragleave', () => mark(null));
+    li.addEventListener('drop', (e) => { if (dragged) { e.preventDefault(); mark(null); const id = dragged; dragged = null; reorder(id, w.id, isAfter(e)); } });
+    return li;
+  };
   const drawSide = () => {
     setFolded('side', folded.has('side'), false);      // libellé du bouton : briques (modification) ou workflows
     if (editing) {
@@ -423,14 +477,19 @@ export async function render({ api, state, params, main, signal }) {
         h('p', { class: 'help' }, 'Glissez une brique sur le canevas, ou cliquez pour l’ajouter après la brique choisie.'), list);
       return;
     }
-    replace(side, h('h2', { class: 'wf-side-title' }, 'Workflows'),
-      workflows.length ? h('ul', { class: 'wf-side-list' }, workflows.map((w) => h('li', {},
-        h('button', { type: 'button', class: `wf-side-item${w.id === selectedId ? ' wf-current' : ''}`,
-          'aria-current': w.id === selectedId ? 'true' : null, onclick: () => choose(w.id) },
-        h('span', { class: 'wf-side-name' }, w.name),
-        h('span', { class: 'wf-side-meta' }, h('span', { class: `wf-dot ${w.enabled ? 'wf-on' : 'wf-off'}`, 'aria-hidden': 'true' }),
-          w.enabled ? 'Actif' : 'Désactivé', w.active_jobs ? ` · ${w.active_jobs} job(s)` : ''))))) :
-        h('p', { class: 'muted' }, manage ? 'Aucun workflow : créez le premier.' : 'Aucun workflow configuré.'));
+    const title = h('h2', { class: 'wf-side-title' }, 'Workflows');
+    if (!workflows.length) { replace(side, title, h('p', { class: 'muted' }, manage ? 'Aucun workflow : créez le premier.' : 'Aucun workflow configuré.')); return; }
+    const list = h('div');
+    const drawList = () => {
+      const shown = filterWorkflows(workflows, workflowQuery);
+      replace(list, shown.length ? h('ul', { class: 'wf-side-list' }, shown.map((w) => workflowItem(w, shown))) : h('p', { class: 'muted' }, 'Aucun workflow ne correspond.'));
+      return shown.length;
+    };
+    const search = h('input', { type: 'search', id: 'wf-search', class: 'wf-brick-search', value: workflowQuery, autocomplete: 'off',
+      placeholder: 'Rechercher un workflow…', 'aria-label': 'Rechercher un workflow',
+      oninput: () => { workflowQuery = search.value; announce(`${drawList()} workflow(s) trouvé(s).`); } });
+    drawList();
+    replace(side, title, search, manage && workflows.length > 1 ? h('p', { class: 'help' }, 'Glissez un workflow pour le déplacer (ou Alt + ↑ / ↓).') : null, list);
   };
 
   // --- Barre au-dessus du canevas --------------------------------------------------------------------------------
@@ -895,6 +954,7 @@ export async function render({ api, state, params, main, signal }) {
       const saved = editing.wf ? await api.updateWorkflow(editing.wf.id, body) : await api.createWorkflow(body);
       workflows = await api.workflows(signal);
       selectedId = saved.id;
+      workflowQuery = '';
       formMessage(msg, 'ok', `Workflow « ${saved.name} » enregistré.`);
       await stopEditing(true);
       loadRuns();

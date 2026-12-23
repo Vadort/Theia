@@ -535,9 +535,30 @@ def workflow_stats(db: Annotated[Session, Depends(get_db)], principal: Annotated
 
 @router.get("/workflows", response_model=list[WorkflowOut])
 def list_workflows(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)]) -> list[WorkflowOut]:
-    """Workflows, par nom : graphe de briques, propriétaire, exécutions par état."""
+    """Workflows, dans l'ordre choisi (sinon par nom) : graphe de briques, propriétaire, exécutions par état."""
     manage = _manager(db, principal)
-    return [_out(db, wf, manage) for wf in db.scalars(select(Workflow).order_by(func.lower(Workflow.name)))]
+    return [_out(db, wf, manage) for wf in db.scalars(_ordered(select(Workflow)))]
+
+
+def _ordered(q):
+    return q.order_by(Workflow.position.is_(None), Workflow.position, func.lower(Workflow.name))
+
+
+class OrderIn(BaseModel):
+    ids: list[uuid.UUID] = Field(max_length=5000, description="workflows dans l'ordre voulu")
+
+
+@router.put("/workflows/order", status_code=status.HTTP_204_NO_CONTENT)
+def order_workflows(body: OrderIn, db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(MANAGE)]) -> None:
+    """Ordre de la liste, le même pour tous. Un workflow absent de `ids` (créé entre-temps) reste après ; un inconnu est ignoré.
+    Ni la version ni la date de modification ne changent (le déclencheur « Planifié » s'y réfère)."""
+    from sqlalchemy import update
+    current = list(db.scalars(_ordered(select(Workflow.id))))
+    asked = [i for i in dict.fromkeys(body.ids) if i in set(current)]
+    for n, wid in enumerate(asked + [i for i in current if i not in set(asked)], 1):
+        db.execute(update(Workflow).where(Workflow.id == wid).values(position=n, updated_at=Workflow.updated_at).execution_options(synchronize_session=False))
+    db.commit()
+    audit_event(db, "workflows_reordered", target_type="workflow", count=len(current), **_actor(principal))
 
 
 @router.post("/workflows", response_model=WorkflowOut, status_code=status.HTTP_201_CREATED,

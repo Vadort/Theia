@@ -1297,6 +1297,8 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
   border: 1px solid transparent; background: transparent; color: var(--text); cursor: pointer; font: inherit; }
 .wf-side-item:hover { background: var(--surface-2); }
 .wf-side-item.wf-current { background: var(--primary-soft); border-color: var(--primary); }
+.wf-drop-before { box-shadow: 0 -2px 0 var(--primary); }
+.wf-drop-after { box-shadow: 0 2px 0 var(--primary); }
 .wf-side-name { font-weight: 600; overflow-wrap: anywhere; }
 .wf-side-meta { font-size: .78rem; color: var(--muted); display: flex; align-items: center; gap: .3rem; }
 .wf-dot { width: .5rem; height: .5rem; border-radius: 50%; background: var(--faint); }

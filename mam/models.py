@@ -1019,6 +1019,7 @@ class Workflow(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     description: Mapped[str | None] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    position: Mapped[int | None] = mapped_column(Integer)       # place dans la liste ; NULL : par nom, après les autres
     trigger: Mapped[dict] = mapped_column(JSON)                 # copie du déclencheur du graphe (recherche rapide)
     graph: Mapped[dict] = mapped_column(JSON)                   # {"nodes": [{id, brick, params, x, y}], "edges": [{from, port, to}]}
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")

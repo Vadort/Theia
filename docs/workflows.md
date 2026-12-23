@@ -480,6 +480,10 @@ cause est entourée de rouge sur le canevas et le message s'affiche dans son pan
 
 ## Créer un workflow
 
+**Liste de gauche** : recherche par nom ou description ; glisser un workflow (ou Alt + ↑ / ↓) change sa place. L'ordre est enregistré et
+le même pour tous (droit `workflows.manage`) ; un nouveau workflow arrive à la fin. Il ne change pas l'ordre d'exécution des jobs, qui
+dépend de leur priorité.
+
 **Exporter / Importer** : « Exporter » (barre du workflow) télécharge le workflow en JSON (`*.theia-workflow.json` :
 briques, liens, positions, noms, sorties personnalisées, nouvelles tentatives). « Importer » (en-tête de la page)
 l'ouvre comme **brouillon désactivé** nommé « … (importé) » : rien n'est enregistré avant « Enregistrer », qui le
