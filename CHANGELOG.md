@@ -27,6 +27,7 @@ Première version publique, en préparation (0.1.0).
   l'utilisateur dont le workflow ou le proxy échoue, si l'administrateur le choisit
 - Service `guardian` : prévient quand Theia ne répond plus, même manager éteint, et relit les fichiers originaux pour signaler un
   fichier abîmé ou disparu
+- Workflows : un média qui tourne en boucle est arrêté (plus de 5 passages en 5 min, réglable dans Paramètres)
 - Panne d'un service (Redis, MinIO, PostgreSQL, worker, réseau…) : workflows, envois et proxys attendent son retour au lieu
   d'échouer ; tâches d'un worker mort reprises en 3 min au lieu de 15. Testé par `scripts/pannes/`
 - Destinations FTPS : serveurs qui exigent la réutilisation de session TLS (vsftpd, ProFTPD)

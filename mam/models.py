@@ -68,6 +68,8 @@ class Asset(Base):
     # Original archivé (briques « Archiver » / « Restaurer ») : {kind: remote|storage, target, target_id | storage_id,
     # path, size, at, storage_class}. remote : original retiré du stockage objet (proxy gardé) jusqu'à la restauration.
     archive: Mapped[dict | None] = mapped_column(JSON)
+    # Média dont un workflow l'a tiré (« Créer un asset », copies) : sert à reconnaître une boucle. Pas de clé étrangère.
+    origin_id: Mapped[uuid.UUID | None] = mapped_column()
     error: Mapped[str | None] = mapped_column(Text)
     # Version du fichier original (1 au dépôt, +1 à chaque nouvelle version déposée) ; les originaux remplacés
     # sont conservés dans asset_versions. Distincte de `version` (synchronisation de l'index de recherche).

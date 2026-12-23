@@ -877,6 +877,37 @@ def test_alerts(body: AlertsIn, db: Annotated[Session, Depends(get_db)],
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
 
 
+# --- Anti-boucle des workflows (mam.workflows.loops) ----------------------------------------------------------------
+
+class LoopsIn(BaseModel):
+    enabled: bool = True
+    max_runs: int = Field(5, ge=1, le=1000, description="passages autorisés d'un même média dans un même workflow ; le suivant est arrêté")
+    minutes: int = Field(5, ge=1, le=1440, description="durée sur laquelle les passages sont comptés")
+
+
+@router.get("/workflow-loops", response_model=LoopsIn)
+def get_loops(db: Annotated[Session, Depends(get_db)],
+              principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> LoopsIn:
+    """Anti-boucle des workflows : un média qui repasse trop souvent dans le même workflow est arrêté."""
+    from mam.workflows import loops
+    return LoopsIn(**loops.get_config(db))
+
+
+@router.put("/workflow-loops", response_model=LoopsIn)
+def put_loops(body: LoopsIn, db: Annotated[Session, Depends(get_db)],
+              principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> LoopsIn:
+    """Enregistre l'anti-boucle ; pris en compte dès le lancement suivant."""
+    from mam.workflows import loops
+    row = db.get(AppSetting, loops.SETTING_KEY)
+    if row is None:
+        db.add(AppSetting(key=loops.SETTING_KEY, value=body.model_dump(), updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = body.model_dump(), principal.user.id
+    db.commit()
+    audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=loops.SETTING_KEY, **body.model_dump())
+    return body
+
+
 # --- Intégrité des médias (mam.fixity) ------------------------------------------------------------------------------
 
 class FixityIn(BaseModel):

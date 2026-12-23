@@ -32,7 +32,7 @@ from mam.auth import Principal
 from mam.models import Asset, User, Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep
 from mam.permissions import Right, effective_rights, readable_folder_ids
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
-from mam.workflows import bricks
+from mam.workflows import bricks, loops
 from mam.workflows.engine import ACTIVE_RUN, ACTIVE_STEP, cancel_run, create_run, retry_run, set_priority
 
 router = APIRouter(tags=["workflows"])
@@ -993,13 +993,16 @@ def _webhook_received(db: Session, workflow_id: uuid.UUID, sig: str, body: bytes
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "ce workflow agit sur un média : donnez « asset_id » ou « asset_code » dans le corps")
     try:
-        run = create_run(db, wf, asset, key, "webhook.receive")
-        input_vars(db, run, {"webhook": values})
+        run = loops.launch(db, wf, asset, key, "webhook.receive")
+        if run is not None:
+            input_vars(db, run, {"webhook": values})
         db.commit()
     except IntegrityError:                            # même Idempotency-Key reçue au même instant
         db.rollback()
         existing = db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger_key == key))
         return TriggerOut(run_id=existing, duplicate=True, message="appel déjà reçu : rien de relancé")
+    if run is None or run.status == "failed":
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"{loops.PREFIX} : ce média est passé trop de fois dans ce workflow (Paramètres → Boucles de workflows)")
     audit_event(db, "workflow_webhook_triggered", target_type="workflow", target_id=str(wf.id), run_id=str(run.id),
                 asset_id=str(asset.id) if asset else None, size=len(body),
                 ip=ip)

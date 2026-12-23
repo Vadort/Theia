@@ -535,7 +535,7 @@ def _copy_to_storage(ctx: StepContext, asset: Asset) -> dict:
 def _new_copy_asset(ctx: StepContext, asset: Asset, new_id: uuid.UUID, folder: Folder, storage_key: str, **extra) -> Asset:
     title = " ".join(render_template(ctx.params.get("title") or "{asset.title}", ctx).split())[:255] or asset.title
     new = Asset(id=new_id, title=title, filename=extra.pop("filename", asset.filename), mime_type=asset.mime_type,
-                size_bytes=extra.pop("size_bytes", asset.size_bytes), storage_key=storage_key, folder_id=folder.id,
+                size_bytes=extra.pop("size_bytes", asset.size_bytes), storage_key=storage_key, folder_id=folder.id, origin_id=asset.id,
                 status=AssetStatus.INDEXED, duration_seconds=asset.duration_seconds,
                 media_metadata=dict(asset.media_metadata) if asset.media_metadata else None,
                 custom_metadata=list(asset.custom_metadata) if asset.custom_metadata and ctx.params.get("copy_fields", True) else None,

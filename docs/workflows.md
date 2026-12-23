@@ -598,6 +598,15 @@ du propriétaire et avec l'identifiant du workflow et de l'exécution ; la gesti
 - **Échec sans trace** : en cas d'erreur, la transaction est annulée (l'action ne laisse rien), puis l'échec est
   noté. Erreur passagère (base, réseau) : nouvel essai après 30 s, 60 s… (`WORKFLOW_MAX_ATTEMPTS`, 3 par défaut) ;
   erreur définitive (droit, média supprimé, valeur refusée) : échec immédiat.
+- **Boucle** : un média qui passe plus de 5 fois en 5 minutes dans le même workflow est arrêté. Le passage de trop apparaît en échec avec
+  la raison « boucle détectée » (un seul job, même si les lancements continuent) ; « Relancer » reste possible. Nombre, durée et
+  activation : Paramètres → **Boucles de workflows**.
+  - Comptés : Média prêt, Recherche enregistrée, Webhook (réponse 429), Watch folder (fichier redéposé sans fin : il n'est plus
+    importé tant qu'il ne change pas).
+  - Pas comptés : lancements à la main, planifiés, sous-workflows.
+  - Un workflow dont la copie ou le nouvel asset le relance est reconnu aussi, même s'il est lent : les médias créés à la suite les uns
+    des autres sont comptés sans limite de durée. Plusieurs médias tirés d'un même original ne sont pas une boucle.
+  - Pas reconnu : un workflow qui dépose dans son propre watch folder un fichier au **nom différent** à chaque fois.
 - **Service arrêté** (Redis ou MinIO) : l'étape attend son retour sans user un essai, et le travail interrompu est refait. Détail
   par service : [déploiement, « Quand un service s'arrête »](deployment.md#quand-un-service-sarrête).
 - **Ordre** : les exécutions les plus anciennes passent d'abord.

@@ -267,6 +267,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     saveNamingConventions: (items) => request('PUT', '/settings/naming', { json: { items } }),
     apiEndpoints: (signal) => request('GET', '/settings/api-endpoints', { signal }),
     notifyChannels: (signal) => request('GET', '/settings/notify-channels', { signal }),
+    workflowLoops: (signal) => request('GET', '/settings/workflow-loops', { signal }),
+    saveWorkflowLoops: (body) => request('PUT', '/settings/workflow-loops', { json: body }),
     fixity: (signal) => request('GET', '/settings/fixity', { signal }),
     saveFixity: (body) => request('PUT', '/settings/fixity', { json: body }),
     fixityFile: (key, action) => request('POST', '/settings/fixity/files', { json: { key, action } }),

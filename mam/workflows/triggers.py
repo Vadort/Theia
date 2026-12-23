@@ -437,6 +437,7 @@ class WatchFolders:
 
     def import_file(self, wf_id: uuid.UUID, row_id: uuid.UUID, side: str | None = None) -> int:
         from mam.storages.files import external_key, resolve
+        from mam.workflows import loops
         from mam.workflows.engine import _owner, create_run
         with self.session() as db:
             row = db.get(WorkflowWatchFile, row_id)
@@ -445,6 +446,14 @@ class WatchFolders:
                 return 0
             p = (wf.trigger or {}).get("params") or {}
             rel, size, mtime, sid = row.path, row.size, row.mtime, row.storage_id
+            loop = loops.detect(db, wf, None, key_prefix=f"watch:{row_id}:")
+            if loop:                                       # fichier redéposé sans fin : plus importé (jusqu'à sa prochaine modification)
+                row.attempts = WATCH_MAX_ATTEMPTS
+                db.commit()
+                log.warning("watch folder : %s non importé, %s", os.path.basename(rel), loop, extra={"event": "workflow_loop_stopped", "workflow_id": str(wf_id),
+                            "path": rel, "action": "corriger le workflow ; réglage : Paramètres → Boucles de workflows"})
+        if loop:
+            return self._mark(row_id, "failed", loop)
         name = os.path.basename(rel)
         written: dict = {}                                 # copie faite, tant qu'aucun asset ne la désigne
         committed = False

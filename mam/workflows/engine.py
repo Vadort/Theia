@@ -138,6 +138,7 @@ def on_asset_ready(db: Session, asset: Asset) -> int:
     """Indexation terminée (appelé par l'indexer AVANT sa validation) : une exécution par workflow actif dont le
     déclencheur « Média prêt » correspond. Une seule par version du fichier : relancer l'indexation ne relance pas
     le workflow ; une nouvelle version du fichier le relance. Ne lève jamais d'exception (l'indexation passe d'abord)."""
+    from mam.workflows import loops
     created = 0
     try:
         with db.begin_nested():
@@ -149,8 +150,8 @@ def on_asset_ready(db: Session, asset: Asset) -> int:
                 key = f"asset.ready:{asset.id}:v{asset.file_version or 1}"
                 exists = db.scalar(select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id, WorkflowRun.trigger_key == key))
                 if exists is None:
-                    create_run(db, wf, asset, key, "asset.ready")
-                    created += 1
+                    run = loops.launch(db, wf, asset, key, "asset.ready")
+                    created += run is not None and run.status != "failed"
     except Exception:
         log.exception("workflows non déclenchés pour le média %s", asset.id,
                       extra={"event": "workflow_trigger_failed", "asset_id": str(asset.id),
@@ -168,6 +169,7 @@ def poll_saved_searches(session_factory: Callable[[], Session], batch: int = 100
     from mam.permissions import readable_folder_ids
     from mam.search.query import sql_search
     from mam.search.saved import SavedSearchInvalid, to_search_params
+    from mam.workflows import loops
     from mam.workflows.bricks import add_tag
     with session_factory() as db:
         ids = [w.id for w in db.scalars(select(Workflow).where(Workflow.enabled.is_(True)))
@@ -196,7 +198,7 @@ def poll_saved_searches(session_factory: Callable[[], Session], batch: int = 100
             assets, _ = sql_search(db, search, readable)
             for asset in assets:
                 add_tag(asset, params["tag"])
-                create_run(db, wf, asset, f"search.match:{asset.id}:{uuid.uuid4().hex[:12]}", "search.match")
+                loops.launch(db, wf, asset, f"search.match:{asset.id}:{uuid.uuid4().hex[:12]}", "search.match")
             db.commit()
             if assets:
                 created += len(assets)
