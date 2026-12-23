@@ -14,6 +14,7 @@ from mam.queue import Task, TaskQueue
 
 log = logging.getLogger("mam.runner")
 RECOVER_EVERY_SECONDS = 30
+OUTAGE_PAUSE_SECONDS = 5
 # Battement de cœur des workers (page Activité, GET /system/workers) : une clé par instance, rafraîchie toutes les
 # HEARTBEAT_EVERY_SECONDS et expirant seule après HEARTBEAT_TTL_SECONDS (instance arrêtée brutalement).
 WORKER_KEY_PREFIX = "mam:worker:"
@@ -111,14 +112,16 @@ def _keep_visible(queue: TaskQueue, task: Task):
 
 def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], concurrency: int = 1,
                 stop: threading.Event | None = None, slots=None, live_queue: str | None = None,
-                service: str | None = None) -> None:
+                service: str | None = None, healthy: Callable[[], bool] | None = None) -> None:
     """Bloque jusqu'à SIGTERM/SIGINT. Chaque fil traite une tâche à la fois : au plus
     `concurrency` traitements simultanés dans ce processus. `stop` permet un arrêt programmé (tests).
     `slots` (mam.ffmpeg_slots.SlotPool) : limite globale partagée ; un fil ne prend une tâche qu'après
     avoir obtenu une place, sinon la tâche reste en attente dans la file.
     `live_queue` : file des proxys en direct (jobs longs, le direct n'attend pas) : servie en premier tant que le
     quota des places « live » le permet (SlotPool.live_limit, jamais toutes les places) ; sinon la file `name`.
-    `service` : nom publié par le battement de cœur (défaut : déduit de la file)."""
+    `service` : nom publié par le battement de cœur (défaut : déduit de la file).
+    `healthy` : base, stockage… répondent ? Après une tâche interrompue par une panne (TaskQueue.fail(outage=True)), aucune
+    tâche n'est prise tant que la réponse est non : sinon toutes les tâches en attente useraient leurs essais."""
     stop = stop or threading.Event()
     heartbeat = _Heartbeat(queue, service or service_for_queue(name), max(1, concurrency))
 
@@ -138,6 +141,11 @@ def run_workers(queue: TaskQueue, name: str, handle: Callable[[Task], None], con
                     if live_queue:
                         queue.recover_stale(live_queue)
                     last_recover = time.monotonic()
+                if queue.outage.is_set():
+                    stop.wait(OUTAGE_PAUSE_SECONDS)
+                    if healthy is not None and not healthy():
+                        continue
+                    queue.outage.clear()
                 token, qname = None, name
                 if slots is not None:
                     # Un fil inoccupé ne garde jamais de place : sinon les places FFmpeg seraient prises en permanence

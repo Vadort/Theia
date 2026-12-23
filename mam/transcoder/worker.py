@@ -23,6 +23,7 @@ from mam.logs import configure_logging
 from mam.indexer.probe import ProbeError, run_ffprobe
 from mam import live, metrics, tracing
 from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus, IngestRecording
+from mam.outage import database_up, is_outage, services_up
 from mam.pivot import get_pivot_settings
 from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
@@ -135,7 +136,7 @@ class Transcoder:
                          extra={"event": "derivative_task_skipped", "asset_id": task.asset_id, "kind": task.type})
                 self.queue.ack(task)
                 return
-            requeued = self.queue.fail(task, str(exc))
+            requeued = self.queue.fail(task, str(exc), outage=is_outage(exc))
             fields = {"asset_id": task.asset_id, "kind": task.type, "attempt": task.attempts + 1,
                       "error": f"{type(exc).__name__}: {exc}"[:500]}
             if requeued is True:
@@ -958,7 +959,8 @@ def main() -> None:
     # Proxys en direct : seulement là où l'enregistrement en cours est lisible (nœud de l'ingest) ; ailleurs, la file
     # « derive-live » n'est jamais lue (sinon un job prendrait un enregistrement absent de ce nœud).
     run_workers(queue, QUEUE, transcoder.handle, concurrency=threads, slots=slots,
-                live_queue=live.LIVE_QUEUE if s.transcoder_live else None)
+                live_queue=live.LIVE_QUEUE if s.transcoder_live else None,
+                healthy=lambda: database_up(get_session) and services_up(None, get_storage()))
 
 
 def _start_senders(s, queue, slots) -> None:

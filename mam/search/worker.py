@@ -21,6 +21,7 @@ from mam.config import get_settings
 from mam.db import get_session
 from mam.logs import configure_logging
 from mam.models import Asset, Folder
+from mam.outage import database_up, is_outage
 from mam.queue import Task, TaskQueue, get_queue
 from mam.runner import run_workers
 from mam.search.index import SearchIndex, build_document, get_search_index
@@ -49,7 +50,7 @@ class SearchSync:
         try:
             result = self.sync(task.asset_id)
         except Exception as exc:
-            requeued = self.queue.fail(task, str(exc))
+            requeued = self.queue.fail(task, str(exc), outage=is_outage(exc))
             log.warning("synchronisation d'un média vers la recherche en échec (Elasticsearch ?) ; nouvel essai automatique tant que des tentatives restent", extra={"event": "search_sync_failed", "action": "si le message se répète : vérifier Elasticsearch", "error": str(exc)[:300], "requeued": requeued})
         else:
             self.queue.ack(task)
@@ -87,7 +88,8 @@ def main() -> None:
     ensure_when_ready(index)
     stop = threading.Event()
     run_relay(get_session, queue, s.sync_batch_size, s.sync_poll_interval_seconds, stop)
-    run_workers(queue, SEARCH_QUEUE, SearchSync(get_session, index, queue).handle, stop=stop)
+    run_workers(queue, SEARCH_QUEUE, SearchSync(get_session, index, queue).handle, stop=stop,
+                healthy=lambda: database_up(get_session) and index.client.ping())
 
 
 if __name__ == "__main__":

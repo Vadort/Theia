@@ -105,3 +105,49 @@ def test_damaged_media_still_fails_at_once(broken):
         raise FFmpegError("Invalid data found when processing input")
     work(Session, run(ffmpeg))
     assert (_job(Session).status, _job(Session).attempts) == ("failed", 1)
+
+
+def test_queue_task_survives_an_outage_and_the_others_wait():
+    import threading
+
+    import fakeredis
+
+    from mam.queue import OUTAGE_RETRIES, TaskQueue
+    from mam.runner import run_workers
+    q = TaskQueue(fakeredis.FakeRedis(decode_responses=True), 3, 900, 86400)
+    for n in range(3):
+        q.enqueue("derive", "proxy", f"a{n}")
+    up, seen, stop, checks = [False], [], threading.Event(), []
+
+    def handle(task):
+        seen.append((task.asset_id, up[0]))
+        if not up[0]:
+            assert q.fail(task, "stockage objet injoignable", outage=True) is True
+        else:
+            q.ack(task)
+            if q.waiting("derive") == 0:
+                stop.set()
+
+    def healthy():
+        checks.append(1)
+        if len(checks) == 4:
+            up[0] = True
+        return up[0]
+    from mam import runner
+    old, runner.OUTAGE_PAUSE_SECONDS = runner.OUTAGE_PAUSE_SECONDS, 0.01
+    guard = threading.Timer(20, stop.set)
+    guard.start()
+    try:
+        run_workers(q, "derive", handle, stop=stop, healthy=healthy)
+    finally:
+        guard.cancel()
+        runner.OUTAGE_PAUSE_SECONDS = old
+    assert [ok for _, ok in seen] == [False, True, True, True] and q.failed("derive") == []
+    # Un service qui répond mais refuse toujours : abandon au bout du compte, jamais sans fin.
+    q.enqueue("index", "index", "b")
+    n = 0
+    while (task := q.reserve("index", timeout=0.01)) is not None:
+        q.fail(task, "refus", outage=True)
+        n += 1
+        assert n < 100
+    assert n == OUTAGE_RETRIES + 3 and len(q.failed("index")) == 1

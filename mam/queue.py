@@ -15,6 +15,7 @@ Garanties :
   après TASK_VISIBILITY_TIMEOUT. Les traitements doivent donc être idempotents.
 """
 import json
+import threading
 import time
 from dataclasses import dataclass
 from functools import lru_cache
@@ -25,6 +26,7 @@ from mam import metrics, tracing
 from mam.config import get_settings
 
 
+OUTAGE_RETRIES = 30     # essais d'une tâche interrompue par la panne d'un service (mam.outage), en plus de TASK_MAX_RETRIES
 FAILED_LIST_MAX = 1000  # liste des échecs bornée (mémoire Redis)
 FAILED_RECENT_SECONDS = 24 * 3600  # page Activité : seuls les échecs de moins de 24 h sont signalés
 
@@ -117,6 +119,7 @@ class Task:
     attempts: int
     raw: str
     trace: dict | None = None          # contexte OpenTelemetry de la requête ou tâche d'origine
+    waits: int = 0                     # essais interrompus par la panne d'un service (non comptés comme des échecs)
 
     @property
     def id(self) -> str:
@@ -129,6 +132,7 @@ class TaskQueue:
         self.max_retries = max_retries
         self.visibility_timeout = visibility_timeout
         self.dedup_ttl = dedup_ttl
+        self.outage = threading.Event()      # service en panne constaté par une tâche : les fils attendent (mam.runner)
         # Opérations multi-clés atomiques : un crash ne peut pas laisser un verrou sans tâche.
         self._enqueue = client.register_script(_ENQUEUE)
         self._ack = client.register_script(_ACK)
@@ -147,10 +151,12 @@ class TaskQueue:
         return f"mam:dedup:{name}:{task_id}"
 
     @staticmethod
-    def _encode(task_type: str, asset_id: str, attempts: int, trace_ctx: dict | None = None, level: int = 0) -> str:
+    def _encode(task_type: str, asset_id: str, attempts: int, trace_ctx: dict | None = None, level: int = 0, waits: int = 0) -> str:
         data = {"type": task_type, "asset_id": asset_id, "attempts": attempts}
         if level:
             data["priority"] = level
+        if waits:
+            data["waits"] = waits
         if trace_ctx:
             data["trace"] = trace_ctx
         return json.dumps(data, sort_keys=True)
@@ -191,7 +197,7 @@ class TaskQueue:
             return None
         self.r.hset(deadlines, raw, time.time() + self.visibility_timeout)
         data = json.loads(raw)
-        return Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"))
+        return Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"), data.get("waits") or 0)
 
     def ack(self, task: Task) -> None:
         """Tâche terminée avec succès (sans effet si elle a déjà été reprise ailleurs)."""
@@ -199,16 +205,21 @@ class TaskQueue:
         if self._ack(keys=[processing, deadlines, self._dedup_key(task.queue, task.id)], args=[task.raw]):
             metrics.TASKS.labels(task.queue, task.type, "done").inc()
 
-    def fail(self, task: Task, error: str) -> bool | None:
+    def fail(self, task: Task, error: str, outage: bool = False) -> bool | None:
         """Échec : remet en file si des tentatives restent, sinon abandon.
 
         Renvoie True si la tâche est replanifiée, False si elle est abandonnée,
         None si elle ne nous appartient plus (déjà reprise par recover_stale) : ne rien faire.
+        `outage` : interrompue par la panne d'un service ; ce n'est pas un échec de la tâche, et les fils attendent le
+        retour du service avant d'en prendre une autre.
         """
         pending, processing, deadlines, failed = self._keys(task.queue)
-        attempts = task.attempts + 1
+        outage = outage and task.waits < OUTAGE_RETRIES
+        attempts, waits = task.attempts + (0 if outage else 1), task.waits + (1 if outage else 0)
+        if outage:
+            self.outage.set()
         level = int(json.loads(task.raw).get("priority") or 0)
-        retry = self._encode(task.type, task.asset_id, attempts, task.trace, level) if attempts < self.max_retries else ""
+        retry = self._encode(task.type, task.asset_id, attempts, task.trace, level, waits) if attempts < self.max_retries else ""
         failed_entry = json.dumps({"type": task.type, "asset_id": task.asset_id, "attempts": attempts,
                                    "error": error[:2000], "failed_at": time.time()})
         result = self._fail(keys=[processing, deadlines, pending, failed, self._dedup_key(task.queue, task.id)],
@@ -230,7 +241,7 @@ class TaskQueue:
                 continue
             if float(deadline) < now:
                 data = json.loads(raw)
-                task = Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"))
+                task = Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"), data.get("waits") or 0)
                 # Script atomique : un seul processus gagne la reprise.
                 if self.fail(task, "délai de visibilité dépassé (worker arrêté ?)") is not None:
                     recovered += 1

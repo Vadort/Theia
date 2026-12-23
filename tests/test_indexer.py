@@ -105,13 +105,30 @@ def test_unreadable_media_fails_without_retry(env):
 def test_transient_error_retried_then_failed(env):
     Session, queue = env
     asset_id = add_asset(Session)
-    indexer = Indexer(Session, FakeStorage(fail=True), queue, probe=lambda p, t: VIDEO_PROBE)
+    def broken(*_):
+        raise RuntimeError("erreur passagère")
+    indexer = Indexer(Session, FakeStorage(), queue, probe=broken)
     run_one(indexer, queue, asset_id)
     assert load(Session, asset_id).status is AssetStatus.PENDING
     indexer.handle(queue.reserve("index", 0.1))  # 2e et dernière tentative
     asset = load(Session, asset_id)
     assert asset.status is AssetStatus.FAILED and "abandon après 2" in asset.error
     assert queue.stats("index")["failed"] == 1
+
+
+def test_storage_down_is_not_a_failure(env):
+    """MinIO arrêté plus longtemps que tous les essais : le média attend, puis est indexé."""
+    Session, queue = env
+    asset_id = add_asset(Session)
+    storage = FakeStorage(fail=True)
+    indexer = Indexer(Session, storage, queue, probe=lambda p, t: VIDEO_PROBE)
+    run_one(indexer, queue, asset_id)
+    for _ in range(5):
+        indexer.handle(queue.reserve("index", 0.1))
+    assert load(Session, asset_id).status is AssetStatus.PENDING and queue.outage.is_set()
+    storage.fail = False
+    indexer.handle(queue.reserve("index", 0.1))
+    assert load(Session, asset_id).status is AssetStatus.INDEXED
 
 
 def test_probe_timeout_is_retried(env):

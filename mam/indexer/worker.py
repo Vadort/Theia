@@ -15,6 +15,7 @@ from mam.logs import configure_logging
 from mam.indexer.probe import ProbeError, run_ffprobe, summarize
 from mam.mediatypes import NOT_MEDIA_FORMATS, corrected, is_generic, is_media_name
 from mam.models import Asset, AssetStatus
+from mam.outage import database_up, is_outage, services_up
 from mam.pivot import get_pivot_settings, request_pivot
 from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
@@ -45,7 +46,7 @@ class Indexer:
             kind = self.index(task.asset_id)
             self._enqueue_derivatives(task.asset_id, kind)
         except Exception as exc:  # erreur transitoire : stockage, base, délai ffprobe…
-            requeued = self.queue.fail(task, str(exc))
+            requeued = self.queue.fail(task, str(exc), outage=is_outage(exc))
             fields = {"asset_id": task.asset_id, "attempt": task.attempts + 1, "error": f"{type(exc).__name__}: {exc}"[:500]}
             if requeued is True:
                 log.warning("indexation du média en échec (tentative %d) : nouvel essai automatique", task.attempts + 1,
@@ -217,7 +218,8 @@ def main() -> None:
     from mam.ldapsync.scheduler import LdapScheduler
     threading.Thread(target=LdapScheduler(get_session, queue.r).run_forever, args=(stop,), name="ldap-sync",
                      daemon=True).start()
-    run_workers(queue, QUEUE, indexer.handle, stop=stop)
+    run_workers(queue, QUEUE, indexer.handle, stop=stop,
+                healthy=lambda: database_up(get_session) and services_up(None, get_storage()))
 
 
 if __name__ == "__main__":
