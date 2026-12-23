@@ -835,6 +835,20 @@ Ce qu'il faut sauvegarder :
 
 ⚠ Copier `~/mam-backups` **hors du serveur** : une sauvegarde sur le même disque ne protège pas d'une panne.
 
+**Récupérer une sauvegarde locale** (sur le serveur de la base ; dossier réservé à Theia, d'où `sudo`) :
+
+```bash
+sudo ls -lh /srv/DB_PGSQL/BACKUP                       # sauvegardes présentes
+# copier la plus récente dans son dossier personnel, lisible par son compte
+F=$(sudo sh -c 'ls -t /srv/DB_PGSQL/BACKUP/*.dump | head -1')
+sudo install -o "$(id -un)" -m 600 "$F" ~/
+# depuis un autre poste, une fois copiée :
+scp 'UTILISATEUR@SERVEUR:theia-base-*.dump' .
+```
+
+Le fichier peut ensuite être glissé dans Paramètres → **Sauvegardes de la base** → **Restaurer**, ou donné à `restore.sh`. Il
+contient les comptes et les réglages : à garder en lieu sûr.
+
 **Restaurer depuis l'interface** : Paramètres → **Sauvegardes de la base** → **Restaurer** (administrateurs). Bouton
 **Restaurer** d'une sauvegarde de la liste, ou fichier `.dump` glissé dans la zone prévue.
 
