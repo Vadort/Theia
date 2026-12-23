@@ -89,5 +89,15 @@ docker compose up -d                                         # puis http://local
 
 - **Consultation** : Grafana → Alertes (liste filtrée par `component=mam`), annotations rouges « Alertes Theia » sur les tableaux de bord (désactivées par défaut : bouton en haut de chaque tableau pour les afficher), mise en sourdine depuis la source Alertmanager.
 - **Seuils** : sur le serveur, `PROMETHEUS_RULES_DIR=~/mam-rules` (copie de `deploy/monitoring/rules`), modifier `mam-thresholds.yml`, puis `docker compose up -d prometheus`. Supprimer un seuil désactive l'alerte correspondante.
-- **Notifications** : copier `deploy/monitoring/alertmanager.yml` hors du dépôt, y déclarer un récepteur (e-mail, webhook…), l'indiquer par `scripts/install.sh --set ALERTMANAGER_CONFIG=<fichier>` (Swarm : `MAM_ALERTMANAGER_CONFIG` dans `production.env`), puis `docker compose up -d alertmanager`. Les secrets des récepteurs ne vont jamais dans Git.
+- **Notifications depuis Theia** (recommandé) : Paramètres → Notifications → **Alertes**, désactivées par défaut. Par courriel ou
+  Matrix, sur un canal déjà enregistré :
+  - **administrateurs** : alertes graves seulement (ou toutes, au choix), regroupées ; jamais répétées tant qu'elles durent, ni
+    avant 6 h si elles vont et viennent ; un seul message quand tout est rentré dans l'ordre. Une sourdine posée dans Grafana
+    est respectée ;
+  - **utilisateur concerné** : son workflow ou son proxy en échec (lancé ou déposé par lui), un message groupé toutes les
+    15 minutes au plus. Sans utilisateur connu ou sans adresse : les administrateurs.
+
+  Envoi par le service `workflow`, qui lit Alertmanager (`ALERTMANAGER_URL`, `http://alertmanager:9093` par défaut). Si Theia
+  entier ou sa base est arrêté, rien ne part : pour être prévenu dans ce cas, ajouter un récepteur à Alertmanager, ci-dessous.
+- **Notifications par Alertmanager** : copier `deploy/monitoring/alertmanager.yml` hors du dépôt, y déclarer un récepteur (e-mail, webhook…), l'indiquer par `scripts/install.sh --set ALERTMANAGER_CONFIG=<fichier>` (Swarm : `MAM_ALERTMANAGER_CONFIG` dans `production.env`), puis `docker compose up -d alertmanager`. Les secrets des récepteurs ne vont jamais dans Git.
 - **Tests** : `tests/test_monitoring.py` vérifie que les tableaux générés sont à jour, que les cibles Swarm et Compose portent les mêmes étiquettes et que chaque requête porte sur une métrique réellement exposée (liste relevée sur la pile déployée : `tests/fixtures/compose_exporter_metrics.txt`). Il vérifie aussi les cibles Prometheus, l'absence de secrets en clair et l'absence de port publié hors de la boucle locale.

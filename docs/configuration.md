@@ -68,6 +68,7 @@ leur propre procédure de rotation.
 | `API_TOKEN_MAX_PER_USER` | nombre maximal de tokens actifs par utilisateur (défaut 20) |
 | `LOGIN_WINDOW_SECONDS` | durée de la fenêtre de comptage et du blocage (défaut 900) |
 | `MAM_NEW_USER_PASSWORD` | uniquement pour `python -m mam.cli create-user` en mode non interactif ; ne pas laisser dans `.env` |
+| `ALERTMANAGER_URL` | adresse d'Alertmanager lue par les alertes de Paramètres → Notifications (`http://alertmanager:9093`) |
 | `ES_URL` / `ES_USERNAME` / `ES_PASSWORD` | Elasticsearch ; `ES_PASSWORD` est aussi le mot de passe du compte `elastic` du conteneur |
 | `ES_INDEX_ALIAS` | alias de l'index des assets (défaut `mam-assets`) ; l'index réel est `<alias>-v<version du mapping>` |
 | `ES_TIMEOUT_SECONDS` | délai des requêtes Elasticsearch (défaut 5) |

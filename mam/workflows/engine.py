@@ -692,6 +692,9 @@ def main() -> None:
                                                                           settings.workflow_files_days),
                                     name="workflow-search", daemon=True))
     threads.append(threading.Thread(target=heartbeat, args=(stop, settings.workflow_concurrency), name="workflow-heartbeat", daemon=True))
+    from mam import alerts
+    from mam.queue import get_queue
+    threads.append(threading.Thread(target=alerts.run_forever, args=(get_session, get_queue().r, stop), name="alerts", daemon=True))
     # Arrêt demandé (mise à jour, redémarrage) : plus de nouvelle étape, celle en cours a STOP_WAIT_SECONDS pour finir ;
     # au-delà elle est reprise au redémarrage. Sans ce gestionnaire, le processus n° 1 du conteneur ignore SIGTERM.
     for sig in (signal.SIGTERM, signal.SIGINT):

@@ -1,4 +1,4 @@
-// Paramètres → « Notifications » : canaux de la brique de workflow « Notification » (courriel SMTP, Matrix). Le secret
+// Paramètres → « Notifications » : canaux de la brique de workflow « Notification » et des alertes (courriel SMTP, Matrix). Le secret
 // (mot de passe SMTP, jeton d'accès Matrix) est en écriture seule : jamais renvoyé par l'API, seul « secret
 // enregistré » est affiché ; champ vide = inchangé, « Retirer le secret » = supprimé.
 import { announce, busy, errorState, formMessage, h, loadingState, replace } from './dom.js';
@@ -20,11 +20,59 @@ export function channelPayload(c) {
   return out;
 }
 
+/** Réglages envoyés à l'API. Fonction pure (testée). */
+export const alertsPayload = (c) => ({ enabled: Boolean(c.enabled), channel: c.channel || null, to: (c.to || '').trim(), level: c.level || 'critical', failures: c.failures !== false });
+
+/** « Alertes » : qui est prévenu, et de quoi. Désactivées par défaut, messages groupés (mam/alerts.py). */
+function alertsSection({ api, signal, channels }) {
+  const node = h('section', { 'aria-labelledby': 'h-alerts' });
+  const msg = h('div', { 'aria-live': 'polite' });
+  let c = null;
+  let failed = null;
+  const draw = () => {
+    const title = h('h3', { id: 'h-alerts' }, 'Alertes');
+    if (failed) return replace(node, title, errorState(failed, { what: 'les alertes' }));
+    if (!c) return replace(node, title, loadingState());
+    const check = (key, label) => {
+      const box = h('input', { type: 'checkbox', id: `al-${key}`, checked: c[key] ? true : null, onchange: () => { c[key] = box.checked; draw(); } });
+      return h('div', { class: 'field field-check' }, box, h('label', { for: box.id }, label));
+    };
+    const select = (key, label, options) => {
+      const s = h('select', { id: `al-${key}`, onchange: () => { c[key] = s.value; draw(); } }, options.map(([k, l]) => h('option', { value: k, selected: k === (c[key] || '') }, l)));
+      return h('div', { class: 'field' }, h('label', { for: s.id }, label), s);
+    };
+    const channel = channels().find((x) => x.id === c.channel);
+    const to = h('input', { type: 'text', id: 'al-to', maxlength: '2000', value: c.to, oninput: () => { c.to = to.value; } });
+    const run = (button, label, fn, done) => async () => {
+      busy(button(), true, label);
+      try { const out = await fn(alertsPayload(c)); if (out) c = out; formMessage(msg, 'ok', done); announce(done); } catch (err) { formMessage(msg, 'error', err.message); }
+      busy(button(), false);
+    };
+    const save = h('button', { type: 'button', class: 'btn btn-primary requires-online', onclick: run(() => save, 'Enregistrement…', api.saveAlerts, 'Alertes enregistrées.') }, 'Enregistrer les alertes');
+    const test = h('button', { type: 'button', class: 'btn requires-online', onclick: run(() => test, 'Envoi…', api.testAlerts, 'Message d’essai envoyé.') }, 'Envoyer un essai');
+    return replace(node, title,
+      h('p', { class: 'help' }, 'Messages groupés : une alerte n’est pas répétée tant qu’elle dure, et un seul message annonce le retour à la normale.'),
+      check('enabled', 'Envoyer les alertes'),
+      c.enabled ? [select('channel', 'Canal', [['', '— choisir —'], ...channels().map((x) => [x.id, x.name])]),
+        select('level', 'Alertes envoyées aux administrateurs', [['critical', 'Graves seulement (service ou base arrêtés, disque plein…)'], ['warning', 'Toutes']]),
+        channel?.kind === 'smtp' ? h('div', { class: 'field' }, h('label', { for: 'al-to' }, 'Adresses des administrateurs'), to,
+          h('p', { class: 'help' }, c.admins ? 'Vide : les comptes administrateurs qui ont une adresse.' : 'Aucun compte administrateur n’a d’adresse : indiquez-en une.')) : null,
+        check('failures', 'Prévenir l’utilisateur dont le workflow ou le proxy échoue'),
+        h('p', { class: 'help' }, channel?.kind === 'matrix' ? 'Avec Matrix, ces échecs arrivent dans le salon : il faut un canal courriel pour écrire à l’utilisateur.'
+          : 'Un message au plus toutes les 15 minutes. Sans utilisateur connu ou sans adresse, les administrateurs sont prévenus.')] : null,
+      h('div', { class: 'actions' }, save, c.enabled && channel ? test : null), msg);
+  };
+  api.alerts(signal).then((data) => { c = data; draw(); }).catch((err) => { if (!signal.aborted) { failed = err; draw(); } });
+  return { node, draw };
+}
+
 export function notifyChannelsCard({ api, signal }) {
   const title = () => h('h2', { id: 'h-notify' }, 'Notifications');
   const card = h('section', { class: 'card', 'aria-labelledby': 'h-notify' }, title(), loadingState());
   const msg = h('div', { 'aria-live': 'polite' });
   let items = [];
+  let saved = [];                          // canaux enregistrés : seuls utilisables par les alertes
+  const alerts = alertsSection({ api, signal, channels: () => saved });
   const draw = () => {
     const rows = items.map((c, i) => {
       const f = (key, label, attrs = {}) => {
@@ -63,11 +111,12 @@ export function notifyChannelsCard({ api, signal }) {
         items = out.items.map((x) => ({ ...x }));
         formMessage(msg, 'ok', 'Canaux de notification enregistrés.');
         announce('Canaux de notification enregistrés.');
+        saved = items.map((x) => ({ ...x }));
         draw();
       } catch (err) { formMessage(msg, 'error', `Canaux non enregistrés : ${err.message}`); busy(save, false); }
     } }, 'Enregistrer');
     replace(card, title(),
-      h('p', { class: 'help' }, 'Canaux utilisés par la brique de workflow « Notification » : courriel (SMTP) ou salon Matrix. Les secrets sont chiffrés et ne sont jamais réaffichés.'),
+      h('p', { class: 'help' }, 'Canaux utilisés par la brique de workflow « Notification » et par les alertes : courriel (SMTP) ou salon Matrix. Les secrets sont chiffrés et ne sont jamais réaffichés.'),
       rows.length ? rows : h('p', { class: 'muted' }, 'Aucun canal : la brique « Notification » ne peut rien envoyer.'),
       h('div', { class: 'actions' },
         h('button', { type: 'button', class: 'btn', onclick: () => {
@@ -75,9 +124,10 @@ export function notifyChannelsCard({ api, signal }) {
           draw();
           document.getElementById(`nc-name-${items.length - 1}`)?.focus();
         } }, icon('edit'), 'Ajouter un canal'), save),
-      msg);
+      msg, alerts.node);
+    alerts.draw();
   };
-  api.notifyChannels(signal).then((data) => { items = data.items.map((x) => ({ ...x })); draw(); })
+  api.notifyChannels(signal).then((data) => { items = data.items.map((x) => ({ ...x })); saved = data.items; draw(); })
     .catch((err) => { if (!signal.aborted) replace(card, title(), errorState(err, { what: 'les canaux de notification' })); });
   return card;
 }

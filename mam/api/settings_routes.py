@@ -10,7 +10,7 @@ auditée. L'état des accélérations est celui publié par le transcoder (mam.t
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -800,3 +800,76 @@ def put_notify_channels(body: NotifyChannelsIn, db: Annotated[Session, Depends(g
     audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=SETTING_KEY,
                 channels=len(items), kinds=sorted({x["kind"] for x in items}))
     return _notify_out(db)
+
+
+# --- Alertes (mam.alerts) ------------------------------------------------------------------------------------------
+
+class AlertsIn(BaseModel):
+    enabled: bool = False
+    channel: str | None = Field(None, max_length=32, description="canal de Paramètres → Notifications")
+    to: str = Field("", max_length=2000, description="courriel : adresses des alertes de la supervision ; vide = comptes administrateurs")
+    level: Literal["critical", "warning"] = Field("critical", description="critical : alertes graves seulement ; warning : toutes")
+    failures: bool = Field(True, description="prévenir l'utilisateur dont le workflow ou le proxy échoue (canal courriel)")
+
+
+class AlertsOut(AlertsIn):
+    admins: int = Field(description="administrateurs actifs ayant une adresse")
+
+
+def _alerts_out(db: Session) -> AlertsOut:
+    from mam import alerts
+    cfg = alerts.get_config(db)
+    return AlertsOut(**{k: cfg[k] for k in alerts.DEFAULTS}, admins=len(alerts.admin_addresses(db, {})))
+
+
+def _alerts_checked(body: AlertsIn, db: Session) -> dict:
+    from mam import alerts
+    from mam.workflows.notify import EMAIL_RE, MAX_RECIPIENTS, get_channels, split_recipients
+    cfg = body.model_dump()
+    channel = next((c for c in get_channels(db) if c["id"] == body.channel), None)
+    if body.enabled and channel is None:
+        raise field_error(["channel"], "choisissez un canal (enregistrez-le d'abord ci-dessus)")
+    to = split_recipients(body.to)
+    if len(to) > MAX_RECIPIENTS:
+        raise field_error(["to"], f"{MAX_RECIPIENTS} destinataires au plus")
+    if bad := [x for x in to if not EMAIL_RE.match(x)]:
+        raise field_error(["to"], f"adresse invalide : {bad[0]}")
+    cfg["to"] = ", ".join(to)
+    if body.enabled and channel["kind"] == "smtp" and not alerts.admin_addresses(db, cfg):
+        raise field_error(["to"], "indiquez une adresse : aucun administrateur n'en a")
+    return cfg
+
+
+@router.get("/alerts", response_model=AlertsOut)
+def get_alerts(db: Annotated[Session, Depends(get_db)],
+               principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> AlertsOut:
+    """Alertes envoyées : aux administrateurs (supervision), à l'utilisateur concerné (workflow ou proxy en échec)."""
+    return _alerts_out(db)
+
+
+@router.put("/alerts", response_model=AlertsOut)
+def put_alerts(body: AlertsIn, db: Annotated[Session, Depends(get_db)],
+               principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> AlertsOut:
+    """Enregistre les alertes. Désactivées par défaut ; rien n'est envoyé pour ce qui précède l'activation."""
+    from mam import alerts
+    cfg = _alerts_checked(body, db)
+    row = db.get(AppSetting, alerts.SETTING_KEY)
+    if row is None:
+        db.add(AppSetting(key=alerts.SETTING_KEY, value=cfg, updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = cfg, principal.user.id
+    db.commit()
+    audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=alerts.SETTING_KEY, enabled=cfg["enabled"], level=cfg["level"])
+    return _alerts_out(db)
+
+
+@router.post("/alerts/test", status_code=status.HTTP_204_NO_CONTENT, responses={502: {"description": "message non envoyé"}})
+def test_alerts(body: AlertsIn, db: Annotated[Session, Depends(get_db)],
+                principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> None:
+    """Envoie un message d'essai aux administrateurs avec les réglages donnés, sans les enregistrer."""
+    from mam import alerts
+    cfg = _alerts_checked(body.model_copy(update={"enabled": True}), db)
+    try:
+        alerts.send(db, cfg, alerts.admin_addresses(db, cfg), "Theia : message d'essai", "Les alertes de Theia arriveront ici.")
+    except alerts.NotSent as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None

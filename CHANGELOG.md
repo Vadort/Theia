@@ -22,6 +22,8 @@ Première version publique, en préparation (0.1.0).
   réplique et d'une autre destination
 - Restauration de la base depuis Paramètres : fichier choisi dans la liste ou glissé dans la page, aperçu de ce qui change,
   ancienne base gardée pour revenir en arrière
+- Alertes par courriel ou Matrix, groupées et sans répétition : aux administrateurs, ou à l'utilisateur dont le workflow ou le
+  proxy échoue (désactivées par défaut)
 - Profils AV1 (MP4 8 et 10 bits, WebM), proposés aussi par les briques qui réencodent l'image
 - Briques « Agrandir (upscale) » et « Réduire (downscale) » ; un fichier livré n'est jamais redimensionné par la carte, moins
   fidèle que le processeur
