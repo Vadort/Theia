@@ -95,6 +95,7 @@ class FailureOut(BaseModel):
     kind: str = Field(description="workflow | proxy")
     name: str | None = Field(description="nom du workflow")
     title: str | None = Field(description="titre du média")
+    code: str | None = Field(description="ID court du média")
     workflow_id: uuid.UUID | None
 
 

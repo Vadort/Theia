@@ -12,11 +12,11 @@ test('alertes : désactivées et limitées aux graves par défaut', () => {
 });
 
 test('pop-up : un échec nommé, plusieurs échecs regroupés', () => {
-  const wf = { kind: 'workflow', name: 'Livraison', title: 'JT 20h', workflow_id: 'w 1' };
-  const proxy = { kind: 'proxy', name: null, title: 'Météo', workflow_id: null };
+  const wf = { kind: 'workflow', name: 'Livraison', title: 'JT 20h', code: 'A1B2C3', workflow_id: 'w 1' };
+  const proxy = { kind: 'proxy', name: null, title: 'Météo', code: 'X9Y8Z7', workflow_id: null };
   assert.equal(failureToast([]), null);
-  assert.deepEqual(failureToast([wf]), { title: 'Workflow en échec', text: 'Livraison — JT 20h', href: '#/workflows?id=w%201' });
-  assert.deepEqual(failureToast([proxy]), { title: 'Proxy en échec', text: 'Météo', href: '#/jobs' });
-  assert.deepEqual(failureToast([wf, proxy, proxy]), { title: '3 traitements en échec', text: 'JT 20h, Météo', href: '#/jobs' });
+  assert.deepEqual(failureToast([wf]), { title: 'Workflow en échec', text: 'Livraison — JT 20h · A1B2C3', href: '#/workflows?id=w%201' });
+  assert.deepEqual(failureToast([proxy]), { title: 'Proxy en échec', text: 'Météo · X9Y8Z7', href: '#/jobs' });
+  assert.deepEqual(failureToast([wf, proxy, proxy]), { title: '3 traitements en échec', text: 'JT 20h · A1B2C3, Météo · X9Y8Z7', href: '#/jobs' });
   assert.equal(failureToast([wf, wf]).href, '#/workflows');
 });

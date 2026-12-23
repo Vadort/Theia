@@ -225,6 +225,7 @@ def test_popup_lists_only_my_failures(ctx, auth_headers):
     ago = {"since": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()}
     out = client.get("/jobs/failures", headers=auth_headers, params=ago).json()
     assert {(x["kind"], x["title"]) for x in out["items"]} == {("workflow", "À moi"), ("proxy", "Mon proxy")}
+    assert all(len(x["code"]) == 6 for x in out["items"])
     assert client.get("/jobs/failures", headers=auth_headers, params={"since": out["until"]}).json()["items"] == []
     with Session() as s:
         assert [x["title"] for x in alerts.failures_for(s, s.get(User, bob_id), datetime.now(timezone.utc) - timedelta(minutes=5), datetime.now(timezone.utc))] == ["À bob"]

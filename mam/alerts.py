@@ -221,17 +221,17 @@ def failed(db: Session, since: datetime, until: datetime, limit: int | None = No
     def origin(asset_id):
         return asset_id and db.scalar(select(AuditEvent.actor_user_id).where(
             AuditEvent.target_id == str(asset_id), AuditEvent.action.in_(ORIGIN), AuditEvent.actor_user_id.is_not(None)).order_by(AuditEvent.created_at.desc()).limit(1))
-    runs = db.execute(select(WorkflowRun, Workflow.name, Asset.title).join(Workflow, Workflow.id == WorkflowRun.workflow_id)
+    runs = db.execute(select(WorkflowRun, Workflow.name, Asset.title, Asset.code).join(Workflow, Workflow.id == WorkflowRun.workflow_id)
                       .outerjoin(Asset, Asset.id == WorkflowRun.asset_id)
                       .where(WorkflowRun.status == "failed", WorkflowRun.finished_at > since, WorkflowRun.finished_at <= until)
                       .order_by(WorkflowRun.finished_at).limit(limit)).all()
-    for run, name, title in runs:
-        yield run.started_by or origin(run.asset_id), {"kind": "workflow", "name": name, "title": title, "error": run.error, "workflow_id": run.workflow_id}
-    proxies = db.execute(select(Derivative, Asset.title).join(Asset, Asset.id == Derivative.asset_id)
+    for run, name, title, code in runs:
+        yield run.started_by or origin(run.asset_id), {"kind": "workflow", "name": name, "title": title, "code": code, "error": run.error, "workflow_id": run.workflow_id}
+    proxies = db.execute(select(Derivative, Asset.title, Asset.code).join(Asset, Asset.id == Derivative.asset_id)
                          .where(Derivative.kind == DerivativeKind.PROXY, Derivative.status == DerivativeStatus.FAILED, Derivative.removed_at.is_(None),
                                 Derivative.updated_at > since, Derivative.updated_at <= until).order_by(Derivative.updated_at).limit(limit)).all()
-    for deriv, title in proxies:
-        yield origin(deriv.asset_id), {"kind": "proxy", "name": None, "title": title, "error": deriv.error, "workflow_id": None}
+    for deriv, title, code in proxies:
+        yield origin(deriv.asset_id), {"kind": "proxy", "name": None, "title": title, "code": code, "error": deriv.error, "workflow_id": None}
 
 
 def failures_for(db: Session, user: User, since: datetime, until: datetime) -> list[dict]:

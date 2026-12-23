@@ -98,7 +98,7 @@ docker compose up -d                                         # puis http://local
     case « Envoyer aussi un message à l'utilisateur… » est cochée : groupé, toutes les 15 minutes au plus ; sans utilisateur connu
     ou sans adresse, il va aux administrateurs.
 - **Pop-up dans l'interface** : quand un workflow ou un proxy lancé ou déposé par l'utilisateur connecté échoue, une pop-up
-  s'affiche en bas à droite pendant 3 secondes (plus longtemps si la souris est dessus), avec un lien vers le workflow ou la page
+  s'affiche en bas à droite pendant 3 secondes (plus longtemps si la souris est dessus), avec le nom et l'ID court du média et un lien vers le workflow ou la page
   Jobs. Vérifiée toutes les 10 secondes ; plusieurs échecs d'un coup donnent une seule pop-up. Les administrateurs voient aussi
   les échecs sans auteur (déclenchement automatique).
 

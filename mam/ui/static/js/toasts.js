@@ -7,18 +7,21 @@ import { startPolling } from './polling.js';
 export const SHOW_MS = 3000;
 export const EVERY_MS = 10000;
 
+/** « Titre · ID court » du média. */
+const media = (x) => [x.title, x.code].filter(Boolean).join(' · ');
+
 /** Contenu de la pop-up pour les échecs reçus. Fonction pure (testée). */
 export function failureToast(items) {
   if (!items.length) return null;
   if (items.length > 1) {
     const only = (kind) => items.every((x) => x.kind === kind);
-    return { title: `${items.length} traitements en échec`, text: [...new Set(items.map((x) => x.title || x.name).filter(Boolean))].slice(0, 3).join(', '),
+    return { title: `${items.length} traitements en échec`, text: [...new Set(items.map((x) => media(x) || x.name).filter(Boolean))].slice(0, 3).join(', '),
       href: only('workflow') ? '#/workflows' : '#/jobs' };
   }
   const [x] = items;
   return x.kind === 'workflow'
-    ? { title: 'Workflow en échec', text: [x.name, x.title].filter(Boolean).join(' — '), href: `#/workflows?id=${encodeURIComponent(x.workflow_id)}` }
-    : { title: 'Proxy en échec', text: x.title || '', href: '#/jobs' };
+    ? { title: 'Workflow en échec', text: [x.name, media(x)].filter(Boolean).join(' — '), href: `#/workflows?id=${encodeURIComponent(x.workflow_id)}` }
+    : { title: 'Proxy en échec', text: media(x), href: '#/jobs' };
 }
 
 function region() {
