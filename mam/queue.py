@@ -15,6 +15,7 @@ Garanties :
   après TASK_VISIBILITY_TIMEOUT. Les traitements doivent donc être idempotents.
 """
 import json
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -26,7 +27,9 @@ from mam import metrics, tracing
 from mam.config import get_settings
 
 
+log = logging.getLogger("mam.queue")
 OUTAGE_RETRIES = 30     # essais d'une tâche interrompue par la panne d'un service (mam.outage), en plus de TASK_MAX_RETRIES
+PATIENCE_SECONDS = 120  # fin d'une tâche pendant une coupure de Redis : réessayée, sinon le travail fait serait perdu et refait
 FAILED_LIST_MAX = 1000  # liste des échecs bornée (mémoire Redis)
 FAILED_RECENT_SECONDS = 24 * 3600  # page Activité : seuls les échecs de moins de 24 h sont signalés
 
@@ -199,10 +202,24 @@ class TaskQueue:
         data = json.loads(raw)
         return Task(name, data["type"], data["asset_id"], data["attempts"], raw, data.get("trace"), data.get("waits") or 0)
 
+    def _patient(self, call):
+        """Redis coupé au moment de noter la fin d'une tâche : nouvel essai toutes les 2 s, PATIENCE_SECONDS au plus."""
+        end, told = time.monotonic() + PATIENCE_SECONDS, False
+        while True:
+            try:
+                return call()
+            except (redis.ConnectionError, redis.TimeoutError) as exc:
+                if time.monotonic() >= end:
+                    raise
+                if not told:
+                    told = True
+                    log.warning("fin d'une tâche non notée (Redis injoignable) : nouvel essai", extra={"event": "queue_waiting_redis", "error": str(exc)[:200]})
+                time.sleep(2)
+
     def ack(self, task: Task) -> None:
         """Tâche terminée avec succès (sans effet si elle a déjà été reprise ailleurs)."""
         _, processing, deadlines, _ = self._keys(task.queue)
-        if self._ack(keys=[processing, deadlines, self._dedup_key(task.queue, task.id)], args=[task.raw]):
+        if self._patient(lambda: self._ack(keys=[processing, deadlines, self._dedup_key(task.queue, task.id)], args=[task.raw])):
             metrics.TASKS.labels(task.queue, task.type, "done").inc()
 
     def fail(self, task: Task, error: str, outage: bool = False) -> bool | None:
@@ -222,8 +239,8 @@ class TaskQueue:
         retry = self._encode(task.type, task.asset_id, attempts, task.trace, level, waits) if attempts < self.max_retries else ""
         failed_entry = json.dumps({"type": task.type, "asset_id": task.asset_id, "attempts": attempts,
                                    "error": error[:2000], "failed_at": time.time()})
-        result = self._fail(keys=[processing, deadlines, pending, failed, self._dedup_key(task.queue, task.id)],
-                            args=[task.raw, retry, failed_entry, FAILED_LIST_MAX, "1" if level else "0"])
+        result = self._patient(lambda: self._fail(keys=[processing, deadlines, pending, failed, self._dedup_key(task.queue, task.id)],
+                                                  args=[task.raw, retry, failed_entry, FAILED_LIST_MAX, "1" if level else "0"]))
         if result != -1:
             metrics.TASKS.labels(task.queue, task.type, "retry" if result else "abandoned").inc()
         return None if result == -1 else bool(result)

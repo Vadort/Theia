@@ -157,3 +157,22 @@ def test_dead_worker_is_replaced_within_three_minutes(monkeypatch):
     from mam.config import Settings
     monkeypatch.setenv("TASK_VISIBILITY_TIMEOUT", "900")               # ancien réglage gardé dans un .env
     assert Settings().task_visibility_timeout == 180
+
+
+def test_end_of_task_is_kept_while_redis_is_down(monkeypatch):
+    import fakeredis
+
+    from mam import queue as queue_module
+    q = queue_module.TaskQueue(fakeredis.FakeRedis(decode_responses=True), 3, 180, 86400)
+    q.enqueue("derive", "proxy", "a")
+    task, real, calls = q.reserve("derive", 0.1), q._ack, []
+
+    def flaky(**kw):
+        calls.append(1)
+        if len(calls) < 4:
+            raise redis.ConnectionError("Error -3 connecting to redis:6379")
+        return real(**kw)
+    q._ack = flaky
+    monkeypatch.setattr(queue_module.time, "sleep", lambda s: None)
+    q.ack(task)
+    assert len(calls) == 4 and q.stats("derive") == {"pending": 0, "processing": 0, "failed": 0}

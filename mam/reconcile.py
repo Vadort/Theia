@@ -40,7 +40,8 @@ class ReconcileReport:
 
 
 def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileReport:
-    """Une passe de rattrapage. `stale_seconds` doit dépasser la durée maximale d'un traitement."""
+    """Une passe de rattrapage. Un traitement plus long que `stale_seconds` n'est pas doublé : son verrou anti-doublon est
+    gardé tant qu'il tourne (TaskQueue.touch)."""
     cutoff = utcnow() - timedelta(seconds=stale_seconds)
     report = ReconcileReport()
     active = (AssetStatus.PENDING, AssetStatus.PROCESSING)

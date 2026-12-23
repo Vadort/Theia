@@ -115,7 +115,7 @@ class Settings:
     proxy_preset: str = field(default_factory=lambda: _env("PROXY_PRESET", "ultrafast"))
     proxy_audio_bitrate: str = field(default_factory=lambda: _env("PROXY_AUDIO_BITRATE", "128k"))
     # Rattrapage depuis PostgreSQL (tâches perdues dans Redis)
-    reconcile_interval_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_INTERVAL_SECONDS", "300")))
+    reconcile_interval_seconds: int = field(default_factory=lambda: min(60, int(_env("RECONCILE_INTERVAL_SECONDS", "60"))))
     # Envois Send to et scans de stockage terminés supprimés au-delà de ce délai (0 : jamais) ; voir mam.retention.
     jobs_retention_days: int = field(default_factory=lambda: max(0, int(_env("JOBS_RETENTION_DAYS", "30"))))
     # Moteur de workflows (service workflow) : étapes exécutées en parallèle au plus, attente entre deux lectures de
@@ -137,7 +137,7 @@ class Settings:
                                                                         or _env("JOBS_RETENTION_DAYS", "30"))))
     # Journal d'audit (page Activité) : lignes supprimées au-delà de ce délai (0 : jamais) ; même durée dans Loki.
     audit_retention_days: int = field(default_factory=lambda: max(0, int(_env("AUDIT_RETENTION_DAYS", "90"))))
-    reconcile_stale_seconds: int = field(default_factory=lambda: int(_env("RECONCILE_STALE_SECONDS", "1800")))
+    reconcile_stale_seconds: int = field(default_factory=lambda: min(180, int(_env("RECONCILE_STALE_SECONDS", "180"))))   # sans doublon possible (file) : inutile d'attendre plus
     # Elasticsearch (index de recherche) et synchronisation
     es_url: str = field(default_factory=lambda: _env("ES_URL", "http://localhost:9200"))
     es_username: str = field(default_factory=lambda: _env("ES_USERNAME"))

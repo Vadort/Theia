@@ -144,6 +144,15 @@ services:
     secrets: [s3_access_key, s3_secret_key]
     # Médias : volume Docker, ou dossier de l'hôte (MINIO_DATA_DIR, disque séparé choisi par scripts/install.sh).
     volumes: ["${MINIO_DATA_DIR:-miniodata}:/data"]
+    # Figé (ne répond plus sans s'arrêter) : constaté invisible sans ce contrôle. Tolérant (5 échecs, 2 min 30) : un disque lent ne
+    # doit pas faire redémarrer MinIO.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /minio/health/live HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && read -r -t 8 l <&3 && [[ $$l == *' 200 '* ]]"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
     networks: [backend]
     stop_grace_period: 30s
     deploy:
