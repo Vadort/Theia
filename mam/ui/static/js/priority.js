@@ -1,8 +1,8 @@
 // Priorité d'un job (page Jobs, envois, jobs de workflow) : liste de choix si elle est modifiable, sinon étiquette.
 import { h } from './dom.js';
 
-export const PRIORITIES = [['urgent', 'Urgente'], ['high', 'Élevée'], ['medium', 'Moyenne'], ['', 'Aucune']];
-/** Libellé d'une priorité (null ou inconnue : « Aucune ») ; fonction pure, testée. */
+export const PRIORITIES = [['urgent', 'Urgent'], ['high', 'Élevé'], ['medium', 'Moyen'], ['', 'Aucun']];
+/** Libellé d'une priorité (null ou inconnue : « Aucun ») ; fonction pure, testée. */
 export const priorityLabel = (value) => (PRIORITIES.find(([v]) => v === (value || '')) || PRIORITIES[3])[1];
 
 /** Une liste de priorité a le focus : l'actualisation automatique attend, sinon elle se refermerait pendant le choix. */

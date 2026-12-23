@@ -558,7 +558,7 @@ ou annulé, 409 sinon) et `POST /workflow-runs/delete-failed` (`workflow_id` fac
 
 ### Priorité
 
-Colonne **Priorité** du tableau des jobs (droit `workflows.manage`) : **Urgente**, **Élevée**, **Moyenne** ou **Aucune** (par
+Colonne **Priorité** du tableau des jobs (droit `workflows.manage`) : **Urgent**, **Élevé**, **Moyen** ou **Aucun** (par
 défaut), modifiable tant que le job n'est pas terminé. Les étapes et les traitements d'un job prioritaire passent avant ceux
 qui attendent avec une priorité plus basse ; à priorité égale, le job le plus ancien d'abord. Un traitement déjà commencé
 n'est jamais interrompu. Les sous-workflows suivent la priorité du job qui les a lancés.
