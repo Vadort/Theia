@@ -59,7 +59,7 @@ def explain_failure(stderr: str) -> str:
     if "no such filter" in text and "program_opencl" in text:
         hint = "FFmpeg compilé sans OpenCL (filtre program_opencl absent)"
     elif "device creation failed" in text or "no such device" in text or "no matching devices" in text:
-        hint = "aucun GPU OpenCL accessible (pilote NVIDIA ou capacité « compute » absents du conteneur)"
+        hint = "aucun GPU OpenCL accessible (pilote NVIDIA ou capacité « compute » absents du conteneur) ; si le GPU marchait avant, carte décrochée : « nvidia-smi » sur le worker, puis redémarrer ce serveur"
     elif "build" in text and "program" in text:
         hint = "noyau OpenCL refusé par le pilote (compilation en échec)"
     elif "out of memory" in text or "out_of_resources" in text:

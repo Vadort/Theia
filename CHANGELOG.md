@@ -24,6 +24,9 @@ Première version publique, en préparation (0.1.0).
   ancienne base gardée pour revenir en arrière
 - Alertes par courriel ou Matrix, groupées et sans répétition : aux administrateurs, ou à l'utilisateur dont le workflow ou le
   proxy échoue (désactivées par défaut)
+- Service `guardian` : prévient quand Theia ne répond plus, même manager éteint, et relit les fichiers originaux pour signaler un
+  fichier abîmé ou disparu
+- Destinations FTPS : serveurs qui exigent la réutilisation de session TLS (vsftpd, ProFTPD)
 - Profils AV1 (MP4 8 et 10 bits, WebM), proposés aussi par les briques qui réencodent l'image
 - Briques « Agrandir (upscale) » et « Réduire (downscale) » ; un fichier livré n'est jamais redimensionné par la carte, moins
   fidèle que le processeur

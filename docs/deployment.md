@@ -61,6 +61,7 @@ flux, et peuvent être saturés sans effet sur l'interface. Plusieurs workers : 
 | transcoder | `mam-media` | `mam.ingest` | `mam-ffmpeg-work`, `launchersock`, montages (ro) | — | `TRANSCODER_REPLICAS` |
 | transcoder-extra | `mam-media` | `mam.media` sans `mam.ingest` | idem ; jamais de proxy en direct (`TRANSCODER_LIVE=0`) | — | global (un par worker supplémentaire, aucun sinon) |
 | db-backup | `mam-media` | `mam.data` | `/srv/DB_PGSQL` | — | 1 (copie locale de la base, un `pg_dump` par créneau) |
+| guardian | `mam-runtime` | `mam.ingest` | `guardiandata`, stockages en lecture seule | — | 1 (guetteur, intégrité des médias) |
 | ffmpeg-launcher | `mam-runtime` | `mam.media` | socket Docker, `launchersock` | — | global (un par nœud media) |
 | ingest | `mam-media` | `mam.ingest` | `mam_ingestwork`, montages (rw) | 9000-9003/udp, mode host | 1 |
 | search-sync | `mam-runtime` | `mam.app` | — | — | 1 |

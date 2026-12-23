@@ -1147,3 +1147,21 @@ class WorkflowStep(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())   # arrivée du job
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FileCheck(Base):
+    """Empreinte d'un fichier original (mam.fixity), par clé : une copie virtuelle partage celle de sa source."""
+
+    __tablename__ = "file_checks"
+
+    storage_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    sha256: Mapped[str | None] = mapped_column(String(64))          # NULL : jamais lu en entier
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    signature: Mapped[str | None] = mapped_column(String(200))      # stockage réseau : date, taille et numéro du fichier
+    state: Mapped[str] = mapped_column(String(16), default="ok", index=True)     # ok | changed | missing | unreadable
+    accepted: Mapped[bool] = mapped_column(Boolean, default=False)  # contenu actuel accepté par un administrateur
+    attempts: Mapped[int] = mapped_column(Integer, default=0)       # lectures ratées de suite
+    recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    found_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # début du problème
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))   # prochain essai (défaut, lecture remise à plus tard)

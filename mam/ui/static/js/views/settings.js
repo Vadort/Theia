@@ -7,6 +7,7 @@ import { fieldsAdmin } from '../fields-admin.js';
 import { namingCard } from '../naming-admin.js';
 import { apiEndpointsCard } from '../api-endpoints-admin.js';
 import { dbBackupCard } from '../backup-admin.js';
+import { fixityCard } from '../fixity-admin.js';
 import { constantsCard } from '../constants-admin.js';
 import { deliveryTargetsCard } from '../delivery-admin.js';
 import { notifyChannelsCard } from '../notify-admin.js';
@@ -69,6 +70,6 @@ export async function render({ api, state, main, signal }) {
   });
   replace(main, pageHeader('Paramètres'), languageCard(), form, padQcCard({ api, signal }), fieldsAdmin({ api, signal }),
     namingCard({ api, signal }), constantsCard({ api, signal }), apiEndpointsCard({ api, signal }), deliveryTargetsCard({ api, signal }),
-    state?.me?.is_admin ? dbBackupCard({ api, signal }) : null, notifyChannelsCard({ api, signal }), toolsCard({ api, signal }));
+    state?.me?.is_admin ? dbBackupCard({ api, signal }) : null, state?.me?.is_admin ? fixityCard({ api, signal }) : null, notifyChannelsCard({ api, signal }), toolsCard({ api, signal }));
   return undefined;
 }

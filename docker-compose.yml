@@ -153,6 +153,27 @@ services:
     cpus: ${WORKFLOW_CPUS:-0.25}
     mem_limit: ${WORKFLOW_MEMORY:-384m}
 
+  # Guetteur (prévient quand Theia ne répond plus) et contrôle d'intégrité des médias. Une seule machine : éteinte, elle
+  # n'envoie rien ; le guetteur couvre alors l'arrêt de la base, de Redis, de MinIO ou de l'API.
+  guardian:
+    logging: *logging
+    restart: unless-stopped
+    build: {context: ., target: runtime}
+    env_file: .env
+    command: python -m mam.guardian
+    volumes:
+      - guardiandata:/data
+      - type: bind
+        source: ${STORAGE_HOST_ROOT:-./storages}
+        target: /storages
+        read_only: true
+        bind: {propagation: rslave, create_host_path: true}
+    depends_on:
+      api: {condition: service_healthy}
+    stop_grace_period: 15s
+    cpus: ${GUARDIAN_CPUS:-0.5}
+    mem_limit: ${GUARDIAN_MEMORY:-256m}
+
   # Proxy des scripts de workflow « avec accès réseau » : seul passage du réseau interne script-egress (sans sortie)
   # vers l'extérieur ; hôtes d'API déclarés ou Internet selon la brique, jamais les services de Theia ; chaque
   # connexion journalisée (mam/script_proxy.py).
@@ -345,6 +366,7 @@ networks:
     internal: true
 
 volumes:
+  guardiandata:
   ingestwork:
     name: mam_ingestwork    # nom fixe (= nom Compose du projet « mam ») : le lanceur en monte un sous-dossier, en lecture seule, dans un job de proxy en direct
   mountercreds:

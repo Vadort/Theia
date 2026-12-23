@@ -124,7 +124,7 @@ trap cleanup EXIT
 log "OK base restaurée ; l'ancienne est gardée sous le nom $OLD"
 
 # Services relancés : aucun ne continue un travail commencé avec l'ancienne base.
-APP="api indexer transcoder transcoder-extra workflow search-sync ingest db-backup"
+APP="api indexer transcoder transcoder-extra workflow search-sync ingest db-backup guardian"
 if [ "$VERSION" != "$CURRENT" ]; then
   log "À FAIRE la sauvegarde vient d'une autre version de Theia : $([ -n "$SWARM" ] && echo "scripts/swarm.sh deploy prod" || echo "docker compose up -d") la met à niveau"
 elif [ -n "$SWARM" ]; then

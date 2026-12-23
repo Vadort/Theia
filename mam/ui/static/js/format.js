@@ -92,7 +92,7 @@ export const AUDIT_LABELS = {
   asset_retried: 'Traitement relancé', asset_deleted: 'Média supprimé', access_denied: 'Accès refusé', capabilities_changed: 'Droits sur les outils modifiés',
   db_backup_requested: 'Sauvegarde de la base demandée', db_backup_deleted: 'Sauvegarde de la base supprimée',
   db_restore_prepared: 'Restauration de la base préparée', db_restore_confirmed: 'Restauration de la base confirmée',
-  db_restored: 'Base restaurée', db_previous_deleted: 'Ancienne base supprimée',
+  db_restored: 'Base restaurée', db_previous_deleted: 'Ancienne base supprimée', media_check_requested: 'Contrôle d’un fichier demandé',
 };
 
 export function titleFromFilename(name) {

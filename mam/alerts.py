@@ -7,7 +7,7 @@
   Personne à prévenir (déclenchement automatique, compte sans adresse) : les administrateurs.
 
 Tâche du service workflow, un seul réplica à la fois (verrou). État dans Valkey (`mam:alerts`) : perdu, rien n'est renvoyé pour
-le passé. Theia arrêté n'envoie rien : pour cela, un récepteur dans Alertmanager (docs/observability.md).
+le passé. Theia arrêté n'envoie rien : c'est le rôle de mam.guardian, sur le worker.
 """
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ CLEAR_MINUTES = 5
 DIGEST_MINUTES = 15
 SETTLE = timedelta(minutes=2)         # échec aussitôt relancé avec succès : rien à dire
 LISTED = 20
+GPU_LOST, NO_GPU = "gpu:lost", "aucun GPU"           # début des raisons données par le lanceur
 LEVELS = {"critical": ("critical",), "warning": ("critical", "warning")}
 ORIGIN = ("asset_uploaded", "asset_version_added", "asset_retried", "derivative_regenerated", "job_retried")
 
@@ -60,11 +61,16 @@ def admin_addresses(db: Session, cfg: dict) -> list[str]:
 
 
 def send(db: Session, cfg: dict, to: list[str], subject: str, body: str) -> None:
-    from mam import secretbox
     ch = next((c for c in get_channels(db) if c["id"] == cfg.get("channel")), None)
     if ch is None:
         raise NotSent("canal retiré : choisissez-en un autre")
     db.commit()                                                        # pas de transaction ouverte pendant l'envoi
+    deliver(ch, to, subject, body)
+
+
+def deliver(ch: dict, to: list[str], subject: str, body: str) -> None:
+    """Envoi sur un canal déjà lu (aussi par mam.guardian, base arrêtée)."""
+    from mam import secretbox
     try:
         secret = secretbox.decrypt(ch["secret"]) if ch.get("secret") else None
         if ch["kind"] == "smtp":
@@ -132,19 +138,21 @@ class Alerts:
     # Administrateurs ------------------------------------------------------------------------------------------------
 
     def _supervision(self, db: Session, cfg: dict, state: dict) -> None:
-        alerts = self.source()
-        if alerts is None:
-            return
+        from mam import fixity
         now, sent, opened = self.clock(), state.setdefault("sent", {}), state.setdefault("open", [])
+        supervision, damaged = self.source(), fixity.alerts(db) + self._gpu(state)
+        # Alertmanager muet : ses alertes déjà annoncées sont supposées toujours là.
+        kept = [fp for fp in opened if not fp.startswith((fixity.ALERT, GPU_LOST))] if supervision is None else []
+        alerts = (supervision or []) + damaged
         for fp in [fp for fp, at in sent.items() if now - at > REPEAT_HOURS * 3600 and fp not in opened]:
             del sent[fp]
         alerts = [a for a in alerts if a["labels"].get("severity") in LEVELS[cfg["level"]]]
-        active = {a["fingerprint"] for a in alerts}
+        active = {a["fingerprint"] for a in alerts}.union(kept)
         new = [a for a in alerts if a["fingerprint"] not in sent]
         if new and now - state.get("admin_at", 0) >= ADMIN_MINUTES * 60:
             new.sort(key=lambda a: a["labels"].get("severity") != "critical")
             subject = f"Theia : {new[0]['annotations'].get('summary') or new[0]['labels'].get('alertname')}"[:150] if len(new) == 1 else f"Theia : {len(new)} alertes"
-            self.sender(db, cfg, admin_addresses(db, cfg), " ".join(subject.split()), f"{_names(new)}\n\nDétail et mise en sourdine : Grafana → Alertes.")
+            self.sender(db, cfg, admin_addresses(db, cfg), " ".join(subject.split()), f"{_names(new)}\n\nDétail : Grafana → Alertes (mise en sourdine possible) ; fichiers : Paramètres → Intégrité des médias.")
             state["admin_at"] = now
             sent.update({a["fingerprint"]: now for a in new})
             opened.extend(a["fingerprint"] for a in new)
@@ -155,6 +163,18 @@ class Alerts:
             self.sender(db, cfg, admin_addresses(db, cfg), "Theia : tout est rentré dans l'ordre", "Les alertes annoncées sont terminées.")
             state["open"] = []
             del state["clear_at"]
+
+    def _gpu(self, state: dict) -> list[dict]:
+        """Carte graphique qui marchait et ne répond plus (décrochée du bus) : les traitements continuent, plus lents, sur le
+        processeur, et rien d'autre ne le signale. Dernier essai de chaque usage, publié par le transcoder."""
+        tests = [json.loads(v) for k, v in self.r.hgetall("mam:accel").items() if k in ("nvenc", "opencl", "cuda")]
+        latest = max(tests, key=lambda t: t.get("checked_at") or 0, default=None)
+        if latest and latest.get("available"):
+            state["gpu"] = True
+        elif latest and state.get("gpu") and (latest.get("reason") or "").find(NO_GPU) >= 0:
+            return [{"fingerprint": GPU_LOST, "labels": {"alertname": "MamGpuLost", "severity": "critical"}, "annotations": {
+                "summary": "La carte graphique du worker ne répond plus : traitements plus lents, transcription impossible. Redémarrer ce serveur"}}]
+        return []
 
     # Utilisateurs ---------------------------------------------------------------------------------------------------
 

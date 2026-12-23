@@ -7,6 +7,8 @@ disque) : leur pivot reste dans l'ancien format jusqu'à une régénération dem
 Contrôle PAD (« Send to ») : moteur de l'analyse EBU R 103 (automatique : GPU OpenCL si réellement utilisable, sinon
 CPU ; ou CPU imposé) et images analysées. Lecture et modification : droit « Paramètres → Gérer » ; modification
 auditée. L'état des accélérations est celui publié par le transcoder (mam.transcoder.accel), sans donnée sensible."""
+import uuid
+from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
@@ -14,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from mam.api.deps import audit_event, get_db, require_capability, require_scope
+from mam.api.deps import audit_event, get_db, require_admin, require_capability, require_scope
 from mam.api.ingest_routes import field_error
 from mam.auth import Principal
 from mam import pad
@@ -873,3 +875,76 @@ def test_alerts(body: AlertsIn, db: Annotated[Session, Depends(get_db)],
         alerts.send(db, cfg, alerts.admin_addresses(db, cfg), "Theia : message d'essai", "Les alertes de Theia arriveront ici.")
     except alerts.NotSent as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from None
+
+
+# --- Intégrité des médias (mam.fixity) ------------------------------------------------------------------------------
+
+class FixityIn(BaseModel):
+    enabled: bool = True
+    days: int = Field(90, ge=1, le=3650, description="chaque fichier est relu au moins une fois dans ce délai, si la vitesse le permet")
+    mbps: int = Field(20, ge=1, le=1000, description="vitesse de lecture, en Mo par seconde ; quatre fois moins pendant les traitements")
+
+
+class DamagedFile(BaseModel):
+    key: str
+    state: str = Field(description="changed : contenu différent | missing : disparu | unreadable : illisible")
+    found_at: datetime | None
+    asset_id: uuid.UUID | None = None
+    title: str | None = None
+
+
+class FixityOut(FixityIn):
+    total: int = Field(description="fichiers originaux à surveiller, versions remplacées comprises")
+    ok: int
+    problems: int
+    oldest: datetime | None = Field(description="contrôle le plus ancien")
+    damaged: list[DamagedFile] = Field(description="200 au plus")
+
+
+class FixityActionIn(BaseModel):
+    key: str = Field(max_length=512)
+    action: Literal["recheck", "accept"] = Field(description="recheck : relire dès que possible ; accept : garder le fichier actuel comme référence")
+
+
+def _fixity_out(db: Session) -> FixityOut:
+    from mam import fixity
+    return FixityOut(**{k: v for k, v in fixity.get_config(db).items() if k in fixity.DEFAULTS}, **fixity.summary(db),
+                     damaged=[DamagedFile(key=r.storage_key, state=r.state, found_at=r.found_at, asset_id=a and a.id, title=a and a.title) for r, a in fixity.problems(db)])
+
+
+@router.get("/fixity", response_model=FixityOut)
+def get_fixity(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(require_admin)]) -> FixityOut:
+    """Contrôle d'intégrité des fichiers originaux : réglages, avancement, fichiers en défaut."""
+    return _fixity_out(db)
+
+
+@router.put("/fixity", response_model=FixityOut)
+def put_fixity(body: FixityIn, db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(require_admin)]) -> FixityOut:
+    """Active, désactive ou règle le contrôle d'intégrité."""
+    from mam import fixity
+    row = db.get(AppSetting, fixity.SETTING_KEY)
+    if row is None:
+        db.add(AppSetting(key=fixity.SETTING_KEY, value=body.model_dump(), updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = body.model_dump(), principal.user.id
+    db.commit()
+    audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=fixity.SETTING_KEY, **body.model_dump())
+    return _fixity_out(db)
+
+
+@router.post("/fixity/files", response_model=FixityOut, responses={404: {"description": "fichier inconnu du contrôle"}})
+def act_on_file(body: FixityActionIn, db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(require_admin)]) -> FixityOut:
+    """Relit un fichier en défaut, ou accepte son contenu actuel. Le fichier lui-même n'est jamais modifié."""
+    from mam.models import FileCheck
+    row = db.get(FileCheck, body.key)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "fichier inconnu du contrôle")
+    if body.action == "accept" and row.state != "changed":
+        raise HTTPException(status.HTTP_409_CONFLICT, "seul un fichier au contenu différent peut être accepté")
+    if body.action == "accept":
+        row.sha256 = row.size_bytes = None
+        row.accepted = True
+    row.checked_at, row.retry_at, row.attempts = None, None, 0
+    db.commit()
+    audit_event(db, "media_check_requested", user_id=str(principal.user.id), target_type="file", target_id=body.key[-64:], mode=body.action)
+    return _fixity_out(db)

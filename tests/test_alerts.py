@@ -189,3 +189,18 @@ def test_send_uses_the_saved_channel(ctx):
         for cfg, to, reason in (({"channel": "c"}, ["a@x.org"], "injoignable"), ({"channel": "c"}, [], "aucune adresse"), ({"channel": "z"}, ["a@x.org"], "retiré")):
             with pytest.raises(alerts.NotSent, match=reason):
                 alerts.send(s, cfg, to, "x", "y")
+
+
+def test_lost_gpu_is_reported_only_where_there_was_one(box):
+    _S, r, state, tick = box
+    state["firing"] = None                                                  # sans supervision installée
+    lost = json.dumps({"available": False, "reason": "aucun GPU CUDA visible dans le conteneur", "checked_at": 20})
+    r.hset("mam:accel", "cuda", lost)
+    assert tick() == []                                                     # serveur sans carte : normal
+    r.hset("mam:accel", "nvenc", json.dumps({"available": True, "reason": "ok", "checked_at": 30}))
+    assert tick() == []
+    r.hset("mam:accel", "cuda", lost.replace("20", "40"))
+    assert "carte graphique" in tick()[0][1] and tick(30) == [] and tick(300) == []
+    r.hset("mam:accel", "opencl", json.dumps({"available": True, "reason": "ok", "checked_at": 50}))
+    tick()
+    assert "rentré dans l'ordre" in tick(6)[0][1]

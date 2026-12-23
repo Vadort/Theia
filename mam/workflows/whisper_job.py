@@ -126,7 +126,7 @@ def gpu_check() -> None:
     import ctranslate2
     import numpy as np
     if ctranslate2.get_cuda_device_count() < 1:
-        print("aucun GPU CUDA visible dans le conteneur", file=sys.stderr)
+        print("aucun GPU CUDA visible dans le conteneur ; si le GPU marchait avant, carte décrochée : « nvidia-smi » sur le worker, puis redémarrer ce serveur", file=sys.stderr)
         raise SystemExit(3)
     model = load_model("base", "cuda")
     t = np.arange(32000, dtype=np.float32) / 16000

@@ -76,7 +76,7 @@ def explain_failure(stderr: str) -> str:
     if "cannot load libnvidia-encode" in text or "libnvidia-encode" in text:
         hint = "bibliothèque NVENC du pilote absente (libnvidia-encode) : GPU non exposé au conteneur avec la capacité « video »"
     elif "no capable devices" in text or "no nvenc capable devices" in text or "cuda_error_no_device" in text:
-        hint = "aucun GPU NVIDIA capable de NVENC accessible"
+        hint = "aucun GPU NVIDIA capable de NVENC accessible ; si le GPU marchait avant, carte décrochée : « nvidia-smi » sur le worker, puis redémarrer ce serveur"
     elif "driver does not support the required nvenc api" in text or "minimum required nvidia driver" in text:
         hint = "pilote NVIDIA trop ancien pour l'API NVENC de cette version de FFmpeg"
     elif "openencodesessionex failed" in text or "out of memory" in text or "incompatible client key" in text:

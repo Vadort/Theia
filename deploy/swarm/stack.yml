@@ -262,6 +262,25 @@ services:
       resources:
         limits: {cpus: "${SEARCH_SYNC_CPUS:-0.5}", memory: "${SEARCH_SYNC_MEMORY:-256M}"}
 
+  # Guetteur (prévient quand Theia ne répond plus) et contrôle d'intégrité des médias. Sur un nœud media : s'il est
+  # distinct du manager, il lui survit. Lecture lente et réglable, stockages en lecture seule.
+  guardian:
+    logging: *logging
+    image: ${MAM_IMAGE_RUNTIME}
+    env_file: mam.env
+    environment: *app-env
+    secrets: *app-secrets
+    command: python -m mam.guardian
+    volumes: [*storages, "guardiandata:/data"]
+    networks: [backend]
+    stop_grace_period: 15s
+    deploy:
+      placement: *ingest-node          # un seul nœud, toujours le même : son état est dans un volume local
+      restart_policy: *restart
+      update_config: *update-app
+      resources:
+        limits: {cpus: "${GUARDIAN_CPUS:-0.5}", memory: "${GUARDIAN_MEMORY:-256M}"}
+
   # Copie locale planifiée de la base (Paramètres → Sauvegardes) : à côté de la base principale, nœud data. Un pg_dump
   # par créneau, rien d'autre ; image media pour le client PostgreSQL 18. Autres destinations : transcoder.
   db-backup:
@@ -488,6 +507,7 @@ volumes:
   redisdata:
   miniodata:
   esdata:
+  guardiandata:
   ffmpegwork:
     name: mam-ffmpeg-work           # nom fixe : le lanceur le monte dans les conteneurs des jobs
   ingestwork:
