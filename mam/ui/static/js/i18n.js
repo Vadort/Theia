@@ -45,7 +45,7 @@ function compile(patterns) {
     const words = fr.replace(/\{\d+\}/g, ' ').match(/[\p{L}’']{3,}/gu) || [];
     const anchor = words.sort((a, b) => b.length - a.length)[0];
     if (!anchor) continue;
-    const entry = { re: new RegExp(`${source}$`, 'u'), order, en, weight: fr.replace(/\{\d+\}/g, '').length };
+    const entry = { re: new RegExp(`${source}$`, 'u'), order, en, joined: fr.includes(' · '), weight: fr.replace(/\{\d+\}/g, '').length };
     const key = prefix(anchor);
     if (!index.has(key)) index.set(key, []);
     index.get(key).push(entry);
@@ -58,13 +58,15 @@ function compile(patterns) {
 const prefix = (word) => word.slice(0, 3).toLowerCase();
 const patterns = compile(EN_PATTERNS);
 
-function fromPattern(text, depth) {
+function fromPattern(text, depth, crossing = false) {
   const words = new Set((text.match(/[\p{L}’']{3,}/gu) || []).map(prefix));
   const candidates = [...words].flatMap((w) => patterns.get(w) || []).sort((x, y) => y.weight - x.weight);
   {
     for (const p of candidates) {
       const m = p.re.exec(text);
       if (!m) continue;
+      // « Rushes · Tous les médias » n'est pas « {0} médias » : libellé composé, traduit segment par segment (bySegment).
+      if (!crossing && !p.joined && m.slice(1).some((v) => v.includes(' · '))) continue;
       const values = [];
       p.order.forEach((n, i) => { values[n] = m[i + 1]; });
       // Valeur insérée : traduite si elle est elle-même au catalogue (message de l'API dans un message de l'interface).
@@ -85,7 +87,9 @@ function translateCore(text, depth) {
   if (!core || !/\p{L}/u.test(core)) return text;
   let out = lookup(core, depth);
   if (out == null && depth < 3) out = fromServerForm(core, depth);
+  if (out == null && depth < 3) out = aroundVariables(core, depth);
   if (out == null && depth < 3) out = bySegment(core, depth);
+  if (out == null && depth < 3 && core.includes(' · ')) out = fromPattern(core, depth, true);
   if (out == null) return text;
   return text.replace(core, () => out);
 }
@@ -115,6 +119,15 @@ function fromServerForm(core, depth) {
   return null;
 }
 
+/** Aide d'une brique : « phrase. Variables : {asset.code}… phrase. » — la liste des variables est au catalogue à part. */
+const VARIABLE_LISTS = Object.keys(EN).filter((k) => k.startsWith('Variables : {asset')).sort((x, y) => y.length - x.length);
+function aroundVariables(core, depth) {
+  const list = VARIABLE_LISTS.find((v) => core.includes(v));
+  if (!list || list === core) return null;
+  const [before, after] = core.split(list);
+  return translateCore(before, depth + 1) + exact.get(list) + translateCore(after, depth + 1);
+}
+
 /** Repli pour les textes composés « a · b · c » (libellés concaténés) : chaque segment est traduit seul,
  *  les segments inconnus (titres, noms, identifiants) restent tels quels. */
 function bySegment(core, depth) {
@@ -133,6 +146,8 @@ function bySegment(core, depth) {
     const msg = translateCore(field[2], depth + 1);
     return msg !== field[2] ? `${field[1]}: ${msg}` : null;
   }
+  const label = /^([^:]+) : ([\s\S]+)$/.exec(core);   // « Média prêt : Rushes et sous-dossiers » (brique et son résumé)
+  if (label && exact.has(label[1])) return `${exact.get(label[1])}: ${translateCore(label[2], depth + 1)}`;
   if (core.startsWith('· ')) {                   // suite d'un nom : « · Proxy vidéo »
     const out = translateCore(core.slice(2), depth + 1);
     return out !== core.slice(2) ? `· ${out}` : null;

@@ -57,3 +57,41 @@ def test_server_extractor_skips_logs_docstrings_and_metrics():
     assert "un groupe porte déjà ce nom" in found
     assert found["ffprobe a dépassé {0} s"][0] == "tpl"
     assert not any(where.startswith(("mam/metrics.py", "mam/cli.py", "mam/api/openapi.py")) for _, where in found.values())
+
+
+def test_every_brick_text_is_translated():
+    """Noms, aides, choix, sorties et variables des briques : l'extracteur saute les arguments `help` et `description`
+    (documentation de l'API) et les mots sans accent ; ils restaient en français dans l'interface anglaise."""
+    from mam.workflows import bricks
+    texts: set[str] = set()
+
+    def walk(node, key=""):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if key == "choices" and isinstance(v, str):
+                    texts.add(v)
+                elif key != "values":
+                    walk(v, k)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, key)
+        elif isinstance(node, str) and key in ("label", "description", "help", "category"):
+            texts.add(node)
+    walk(bricks.catalog())
+    texts |= set(bricks.CATEGORIES) | set(bricks.TEMPLATE_VARS.values())
+    assert len(texts) > 700
+    _, cat = i18n.load_catalog()
+    known = set(cat["EN"]) | set(cat["EN_IGNORE"])
+    lists = sorted((k for k in cat["EN"] if k.startswith("Variables : {asset")), key=len, reverse=True)
+
+    def ok(text: str) -> bool:                               # même découpage que aroundVariables (i18n.js)
+        found = next((v for v in lists if v in text), None)
+        parts = text.split(found) if found else [text]
+        return all(not i18n.re.search(r"[A-Za-zÀ-ÿ]{2}", p) or p.strip() in known or _pattern(cat, p.strip()) for p in parts)
+    missing = sorted(t for t in texts if not ok(t))
+    assert not missing, "textes de briques sans traduction anglaise :\n" + "\n".join(f"  {t}" for t in missing[:30])
+
+
+def _pattern(cat, text: str) -> bool:
+    re = i18n.re
+    return any(re.fullmatch(re.sub(r"\\\{\d+\\\}", "(.*?)", re.escape(k)), text, re.S) for k in cat["EN_PATTERNS"])

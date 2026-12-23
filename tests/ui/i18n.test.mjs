@@ -80,3 +80,18 @@ test('erreurs de validation listées « champ : message ; … » : messages trad
   assert.equal(en('Valeurs invalides — host : nom d\'hôte ou adresse IP invalide ; port : port entre 1 et 65535 (636 pour LDAPS, 389 pour StartTLS).'),
     'Invalid values — host: invalid host name or IP address; port: port between 1 and 65535 (636 for LDAPS, 389 for StartTLS).');
 });
+
+test('aide d’une brique : phrase, liste des variables et suite traduites ensemble', () => {
+  const list = Object.keys(EN).find((k) => k.startsWith('Variables : {asset') && k.includes('{hook.<nom>}'));
+  assert.equal(translate(`Vide : racine. ${list}`, 'en'), `Empty: root. ${EN[list]}`);
+  assert.equal(translate(`${list} Vide : nom de l'original.`, 'en'), `${EN[list]} Empty: name of the original.`);
+  assert.equal(translate('Pour chaque', 'en'), 'For each');
+});
+
+test('libellé composé « a · b » : chaque partie traduite, jamais un mélange français-anglais', () => {
+  assert.equal(translate('Rushes et sous-dossiers · Tous les médias', 'en'), 'Rushes and subfolders · All media');
+  assert.equal(translate('annulé ou arrêté par une autre branche', 'en'), 'cancelled, or stopped by another branch');
+  assert.equal(translate('« Match · retour » lancé', 'en'), '“Match · retour” started');
+  assert.equal(translate('Média prêt : Rushes et sous-dossiers · Tous les médias', 'en'), 'Media ready: Rushes and subfolders · All media');
+  assert.equal(translate('Relier la sortie « échec » à une brique', 'en'), 'Link output “failure” to a brick');
+});

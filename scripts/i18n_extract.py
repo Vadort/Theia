@@ -115,7 +115,8 @@ CLASSY = re.compile(r"^[a-z0-9_\-:.#\[\]=\"'* >/(),]+$")
 FR_SINGLE = {'raccourcis', 'administrateur', 'conforme', 'lire', 'modifier', 'supprimer', 'administrer', 'lecture', 'vignette',
              'actuelle', 'jamais', 'canaux', 'canal', 'introuvable', 'certificat', 'filtre', 'erreur', 'erreurs', 'groupe',
              'groupes', 'absente', 'resteront', 'restera', 'progressif', 'aucun', 'inconnu', 'serveur', 'partage', 'manuelle',
-             'stockage', 'compte', 'comptes'}
+             'stockage', 'compte', 'comptes', 'faite', 'contient', 'courriel', 'brique', 'dossier', 'liste', 'indexation',
+             'recherche', 'sonie', 'noirs', 'non', 'oui', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'}
 
 
 def is_text(s):
@@ -132,7 +133,8 @@ def is_text(s):
     if re.search(r"[{};=]|=>|\(\)", s2) and not ('. ' in s2 + ' ' and len(FR_WORD.findall(s2)) >= 1): return False
     return True
 
-FR_WORD = re.compile(r"\b(le|la|les|des|du|de|sur|et|par|en|au|aux|pour|dans|avec|sans|un|une|toutes|tous|ou|est|pas|ne|plus|libres?)\b")
+FR_WORD = re.compile(r"\b(le|la|les|des|du|de|sur|et|par|en|au|aux|pour|dans|avec|sans|un|une|toutes|tous|ou|est|pas|ne|plus|libres?|"
+                     r"aucune?|ce|ces|cette|vos|votre|inconnue?|lue?s?|manuel|suspendue|seulement|illisibles?|valide)\b")
 
 IGNORE_WORDS = {'Bearer', 'Authorization', 'GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'Range', 'Escape', 'Enter', 'Tab', 'ArrowUp',
                 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Backspace', 'Delete', 'Content',
