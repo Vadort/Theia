@@ -217,7 +217,7 @@ l'exécution de FFmpeg à des conteneurs dédiés.
 file Redis ──▶ transcoder ──(HTTP + LAUNCHER_TOKEN)──▶ ffmpeg-launcher ──▶ conteneur FFmpeg du job
                    │
                    ├─ 1. réserve une place FFmpeg (Redis, 12 au plus, tous workers confondus)
-                   ├─ 2. prépare /work/<job> (volume mam-ffmpeg-work) et y copie la source
+                   ├─ 2. prépare /work/<job> (volume mam-ffmpeg-work) et y met la source (copiée une fois par nœud)
                    ├─ 3. demande l'exécution au lanceur ; suit la progression (page Jobs)
                    ├─ 4. vérifie le fichier produit, l'envoie dans MinIO
                    └─ 5. enregistre l'état, la progression et l'erreur en base ; libère la place

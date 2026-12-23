@@ -447,6 +447,7 @@ PW = 'Mot de passe "solide" \\ $HOME 2026'
 
 
 WHISPER_QUESTION = "Mémoire d'une transcription"
+BACKUP_QUESTION = "Dossier des sauvegardes locales de la base"
 
 
 def run_tty(repo, answers, *args, **env_extra):
@@ -476,7 +477,7 @@ def run_tty(repo, answers, *args, **env_extra):
     # Groupes de questions du lancement (composants, réseau, production) : « non » (Entrée) si le test ne les prévoit pas.
     auto_groups = [g for g in ("Modifier les composants ?", "Modifier le réseau et l'environnement ?",
                                "Modifier le nom de Grafana ou le certificat ?", "Modifier la capacité ?",
-                               WHISPER_QUESTION, "Modifier les durées de conservation et les proxys ?",
+                               WHISPER_QUESTION, BACKUP_QUESTION, "Modifier les durées de conservation et les proxys ?",
                                "Modifier les ressources par service (CPU, mémoire) ?")
                    if not any(g.startswith(q) for q, _ in answers)]
     deadline = __import__("time").time() + float(os.environ.get("MAM_TEST_TTY_TIMEOUT", "120"))
@@ -1405,6 +1406,18 @@ def test_whisper_gpu_memory_is_a_question(repo, tmp_path):
     assert r.returncode == 0 and WHISPER_QUESTION not in r.stdout, r.stdout
     r = run(repo, "--whisper-gpu-memory", "2g")
     assert r.returncode != 0 and "option inconnue : --whisper-gpu-memory" in r.stdout + r.stderr
+
+
+def test_backup_folder_is_a_question(repo, tmp_path):
+    """Dossier des sauvegardes locales de la base : demandé, vérifié, retenu à la relance."""
+    q, st = BACKUP_QUESTION, ("--no-start", "--storage-root", str(tmp_path / "st"))
+    first = [("Nom de l'administrateur Grafana", "admin"), ("Mot de passe de admin", PW), ("Confirmer", PW)]
+    r = run_tty(repo, [(q, "BACKUP"), (q, "/mnt/Copies"), *first], *st)
+    assert r.returncode == 0 and "valeur invalide" in r.stdout, r.stdout
+    assert env_of(repo[0])["DB_BACKUP_HOST_ROOT"] == "/mnt/Copies"
+    r = run_tty(repo, first, *st)
+    assert r.returncode == 0 and "[/mnt/Copies]" in r.stdout, r.stdout
+    assert env_of(repo[0])["DB_BACKUP_HOST_ROOT"] == "/mnt/Copies"
 
 
 REPLICA_QUESTION = "Réplique de PostgreSQL sur le worker"

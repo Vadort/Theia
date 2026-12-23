@@ -238,10 +238,17 @@ ask_whisper_memory() {
   [ -z "$ANSWER" ] || RES_OPT[$key]=$ANSWER
 }
 
-# Toujours posée quand le cluster a un worker (pas d'option) : seconde base, prête à prendre le relais.
-ask_db_replica() {
-  [ "$MODE_OPT" = swarm ] && { [ ${#WORKERS[@]} -gt 0 ] || [ -n "$(inst_get MAM_WORKERS)" ]; } || return 0
+# Toujours posées (pas d'option) : dossier des copies locales ; avec un worker, seconde base prête à prendre le relais.
+ask_database() {
+  local key=DB_BACKUP_HOST_ROOT file=$ENV_FILE cur dir
+  [ "$MODE_OPT" = swarm ] && file=deploy/swarm/mam.env
   printf '\n\033[1mBase de données\033[0m\n'
+  if [ -z "${SET_VALUES[$key]+x}" ]; then
+    cur=$(setting_value "$file" "$key")
+    ask_val dir "Dossier des sauvegardes locales de la base (sous-dossier BACKUP ; activées dans Paramètres)" "$cur" ok_dir "chemin absolu sans espace"
+    [ "$dir" = "$cur" ] || { SET_KEYS+=("$key"); SET_VALUES[$key]=$dir; }
+  fi
+  [ "$MODE_OPT" = swarm ] && { [ ${#WORKERS[@]} -gt 0 ] || [ -n "$(inst_get MAM_WORKERS)" ]; } || return 0
   if ask_yn "Réplique de PostgreSQL sur le worker, qui prend le relais si la base tombe en panne ?" \
     "$([ "$(inst_get POSTGRES_REPLICA)" = off ] && echo n || echo o)"; then PG_REPLICA_ANSWER=auto; else PG_REPLICA_ANSWER=off; fi
 }
@@ -284,7 +291,7 @@ ask_settings() {
   asking || return 0
   ask_capacity
   ask_whisper_memory
-  ask_db_replica
+  ask_database
   ask_retention
   ask_resources
 }

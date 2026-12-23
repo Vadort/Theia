@@ -175,7 +175,8 @@ Le script écrit lui-même les réglages : **aucune édition à la main** de `.e
   place puis demande s'il faut les modifier (Entrée : valeur inchangée ; valeur invalide : redemandée) :
   - **capacité** : processus et mémoire de l'API (`auto` = 512 Mo par processus, 1 Go au moins), conteneurs FFmpeg
     sur CPU (12 au plus) et sur GPU, Elasticsearch, PostgreSQL, MinIO ;
-  - **base de données** (Swarm avec un worker) : réplique de PostgreSQL sur le worker (`POSTGRES_REPLICA`, oui par défaut),
+  - **base de données** : dossier des sauvegardes locales (`DB_BACKUP_HOST_ROOT`, `/srv/DB_PGSQL` par défaut ; en changer ne
+    déplace pas les copies déjà faites) ; en Swarm avec un worker, réplique de PostgreSQL (`POSTGRES_REPLICA`, oui par défaut),
     qui prend le relais si la base tombe en panne ([détail](deployment.md#réplique-de-postgresql)) ; question toujours posée ;
   - **transcription (Whisper sur GPU)** : mémoire d'une transcription (`FFMPEG_CONTAINER_MEMORY_GPU`, 1536m par
     défaut). La question est toujours posée, sauf sans GPU (`--no-gpu`) ; il n'y a pas d'option. Augmenter cette
