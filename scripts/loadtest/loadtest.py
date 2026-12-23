@@ -38,6 +38,7 @@ import http.client
 import json
 import os
 import random
+import re
 import secrets
 import statistics
 import subprocess
@@ -54,6 +55,8 @@ P.add_argument("--folders", type=int, default=1, help="dossiers de test (LOADTES
 P.add_argument("--workers", type=int, default=0, help="utilisateurs supplémentaires qui écrivent (sous-dossiers, subclips, métadonnées)")
 P.add_argument("--media", type=int, default=20)
 P.add_argument("--media-seconds", type=int, default=30, help="durée des médias de test ; au-delà de 60 s : un seul job de workflow par média")
+P.add_argument("--long-media", type=int, default=0, help="médias longs (LOADTEST long, durée des fichiers fournis) parmi --media : un seul job de workflow chacun")
+P.add_argument("--upload-span", type=int, default=0, help="dépôts étalés sur N secondes (0 : pendant la montée)")
 P.add_argument("--workflows", type=int, default=0, help="jobs de workflow simultanés (0 : scénario workflows désactivé)")
 P.add_argument("--wf-whisper", choices=["on", "off"], default="on", help="brique Transcription (Whisper) dans le scénario")
 P.add_argument("--wf-subclips", type=float, default=0.33, help="part des jobs de workflow lancés sur un subclip (0 à 1)")
@@ -357,7 +360,7 @@ WF = create_test_workflows() if A.workflows else {}
 
 # --- Médias de test --------------------------------------------------------------------------------------------
 def make_media(i: int) -> str:
-    path = os.path.join(WORK, "media", f"loadtest-{i:02d}.mp4")
+    path = os.path.join(WORK, "media", f"loadtest-{i:03d}.mp4")
     if os.path.isfile(path) and os.path.getsize(path) > 0:      # générés d'avance (swarm.sh : sur le worker)
         return path
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size=1280x720:rate=25:duration=30",
@@ -452,23 +455,49 @@ media_rows, media_lock = [], threading.Lock()
 
 def multipart(fields: dict, file_field: str, path: str):
     boundary = uuid.uuid4().hex
-    parts = []
-    for k, v in fields.items():
-        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
-    with open(path, "rb") as f:
-        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; filename="{os.path.basename(path)}"\r\n'
-                     f'Content-Type: video/mp4\r\n\r\n'.encode() + f.read() + b"\r\n")
-    parts.append(f"--{boundary}--\r\n".encode())
-    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+    head = "".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in fields.items())
+    head += (f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; filename="{os.path.basename(path)}"\r\n'
+             'Content-Type: video/mp4\r\n\r\n')
+    return Upload(head.encode(), path, f"\r\n--{boundary}--\r\n".encode()), f"multipart/form-data; boundary={boundary}"
+
+
+class Upload:
+    """Corps d'un dépôt, lu du disque par morceaux (un fichier de 30 min ne passe pas en mémoire) ; relisible au nouvel essai."""
+
+    def __init__(self, head, path, tail):
+        self.head, self.path, self.tail = head, path, tail
+        self.length = len(head) + os.path.getsize(path) + len(tail)
+
+    def __iter__(self):
+        yield self.head
+        with open(self.path, "rb") as f:
+            while chunk := f.read(1 << 20):
+                yield chunk
+        yield self.tail
+
+
+def is_long(path: str) -> bool:
+    """Médias longs : les premiers numéros (générés par swarm.sh)."""
+    return int(re.search(r"(\d+)\.mp4$", path).group(1)) <= A.long_media
+
+
+def upload_order(files):
+    """Médias longs répartis dans la première moitié des dépôts : ils ont le temps de finir avant la fin du test."""
+    longs, order = [f for f in files if is_long(f)], [f for f in files if not is_long(f)]
+    for n, f in enumerate(longs):
+        order.insert(min(len(order), n * max(1, len(files) // 2) // len(longs)), f)
+    return order
 
 
 def uploader():
-    """Dépose les médias au fil de la montée (un toutes les RAMP/MEDIA s) avec un compte opérateur."""
+    """Dépose les médias au fil de la montée (un toutes les RAMP/MEDIA s), ou sur --upload-span, avec un compte opérateur."""
     c = Client()
     c.login("loadtest-op-01", OP_PW)
     span = {"load": A.ramp, "stress": PLAN.duration / 2, "spike": 100, "soak": A.ramp + A.soak_seconds * 0.8}[A.profile]
+    span = A.upload_span or span
+    files = upload_order(media_files[:len(media_files) - A.spike_uploads])
     gap = max(1.0, span / max(1, len(media_files)))
-    for i, path in enumerate(media_files[:len(media_files) - A.spike_uploads], 1):
+    for i, path in enumerate(files, 1):
         if halted():
             break
         upload_one(c, i, path)
@@ -497,11 +526,11 @@ def spike_uploads():
 
 def upload_one(c, i, path):
     """Un dépôt (multipart) ; résultat dans media.csv, asset noté pour le nettoyage."""
-    title = f"LOADTEST {WORDS[i % len(WORDS)]} sujet {i:02d}"
+    title = f"LOADTEST {'long ' if is_long(path) else ''}{WORDS[i % len(WORDS)]} sujet {i:02d}"
     body, ctype = multipart({"title": title, "folder_id": FOLDERS[i % len(FOLDERS)]}, "file", path)
     t = time.monotonic()
     try:
-        st, payload = c.request("POST", "/assets", body=body, headers={"Content-Type": ctype}, timeout=120)
+        st, payload = c.request("POST", "/assets", body=body, headers={"Content-Type": ctype, "Content-Length": str(body.length)}, timeout=120)
     except OSError as exc:
         st, payload = 0, str(exc).encode()
     ms = (time.monotonic() - t) * 1000
@@ -518,7 +547,7 @@ def upload_one(c, i, path):
         rec(-1, "dépôt : métadonnées", st2, t2, 0, None if st2 < 400 else p2[:120].decode(errors="replace"))
     with media_lock:
         media_rows.append({"n": i, "asset_id": aid, "upload_status": st, "upload_ms": round(ms, 1),
-                           "uploaded_at": round(t - T0, 1), "size": os.path.getsize(path)})
+                           "uploaded_at": round(t - T0, 1), "long": is_long(path), "size": os.path.getsize(path)})
 
 
 def media_tracker():
@@ -581,22 +610,44 @@ def start_ingests():
     duration = int(PLAN.duration if A.profile != "load" else A.ramp + A.steady)
     for s in sources:
         url = f"srt://{A.srt_host}:{s['port']}?mode=caller&passphrase={s['phrase']}&pbkeylen=16&latency=200000"
-        p = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
-                              "-f", "lavfi", "-i", "sine=frequency=1000", "-t", str(duration), "-c:v", "libx264", "-preset", "veryfast",
-                              "-b:v", "3M", "-maxrate", "3M", "-bufsize", "6M", "-g", "50", "-pix_fmt", "yuv420p",
-                              "-c:a", "aac", "-b:a", "128k", "-f", "mpegts", url],
-                             stdout=subprocess.DEVNULL, stderr=open(os.path.join(A.out, f"srt-sender-{s['port']}.log"), "w"))
-        senders.append(p)
+        senders.append(Sender(url, duration, os.path.join(A.out, f"srt-sender-{s['port']}.log")))
+
+
+class Sender:
+    """Émetteur SRT ; comme un encodeur de terrain, il se reconnecte seul si la liaison tombe avant la fin."""
+
+    def __init__(self, url, duration, logfile):
+        self.url, self.end, self.log, self.restarts, self.stopping = url, time.monotonic() + duration, open(logfile, "a"), 0, False
+        self.start()
+
+    def start(self):
+        self.p = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
+                                   "-f", "lavfi", "-i", "sine=frequency=1000", "-t", str(max(1, int(self.end - time.monotonic()))), "-c:v", "libx264",
+                                   "-preset", "veryfast", "-b:v", "3M", "-maxrate", "3M", "-bufsize", "6M", "-g", "50", "-pix_fmt", "yuv420p",
+                                   "-c:a", "aac", "-b:a", "128k", "-f", "mpegts", self.url], stdout=subprocess.DEVNULL, stderr=self.log)
+
+    def poll(self):
+        code = self.p.poll()
+        if code is not None and not self.stopping and not halted() and time.monotonic() < self.end - 15 and self.restarts < 200:
+            self.restarts += 1
+            log(f"émetteur SRT arrêté (code {code}) : reconnexion n° {self.restarts}")
+            self.start()
+            return None
+        return code
+
+    def terminate(self):
+        self.stopping = True
+        self.p.terminate()
 
 
 def ingest_monitor():
     """Relevé des enregistrements toutes les 5 s, puis attente de la finalisation (média indexé, proxy prêt)."""
     c = Client()
     c.login("loadtest-admin", ADMIN_PW)
-    final_deadline = None
+    final_deadline, settled = None, {}
     while True:
         now = time.monotonic()
-        st, lst = c.json("GET", "/ingest/recordings?limit=25")
+        st, lst = c.json("GET", "/ingest/recordings?limit=100")
         recs = [r for r in (lst or {}).get("items", []) if r.get("source_name", "").startswith("LOADTEST")
                 and (r.get("source_id") in CREATED["sources"] or not A.preset)]
         for r in recs:                                            # enregistrements et médias créés par ce test
@@ -610,13 +661,17 @@ def ingest_monitor():
                    "status": r["status"], "bytes": r.get("bytes_received"), "duration": r.get("duration_seconds"),
                    "live_status": r.get("live_status"), "live_segments": r.get("live_segments"), "error": r.get("error"),
                    "asset_id": r.get("asset_id"), "proxy": None, "encoder": None}
-            if r.get("asset_id"):
+            if r["id"] in settled:                                # proxy déjà prêt : plus relu
+                row.update(settled[r["id"]])
+            elif r.get("asset_id"):
                 st2, a = c.json("GET", f"/assets/{r['asset_id']}")
                 if st2 == 200:
                     p = next((d for d in a.get("derivatives", []) if d["kind"] == "proxy"), None)
                     row["proxy"] = p and p["status"]
                     row["encoder"] = p and (p.get("encoder") or {}).get("mode")
                     row["asset_status"] = a["status"]
+                    if row["proxy"] in ("ready", "failed") and r["status"] in ("completed", "failed"):
+                        settled[r["id"]] = {k: row[k] for k in ("proxy", "encoder", "asset_status")}
             ingest_rows.append(row)
         senders_done = all(p.poll() is not None for p in senders) and senders
         if senders_done and final_deadline is None:
@@ -625,7 +680,7 @@ def ingest_monitor():
             x.get("proxy") in ("ready", "failed") for x in ingest_rows[-len(recs):] if x["status"] == "completed")
         if (final_deadline and (finished or now > final_deadline)) or stopped():
             break
-        time.sleep(5)
+        time.sleep(5 if PLAN.duration < 3600 else 15)
     for s in sources:                                            # écoute arrêtée (sources de test)
         c.json("PATCH", f"/ingest/sources/{s['id']}", {"enabled": False})
 
@@ -838,7 +893,7 @@ def breaker():
         time.sleep(10)
         now = time.monotonic() - T0
         with act_lock:                                       # requêtes TERMINÉES dans la fenêtre (début + durée)
-            win = [r for r in actions if now - 20 <= r[0] + r[4] / 1000 < now and r[2] != "connexion"]
+            win = [r for r in actions[-20000:] if now - 20 <= r[0] + r[4] / 1000 < now and r[2] != "connexion"]
             users_active = active[0]
         users = PLAN.at(now)[0]
         # blocage : presque plus de réponses alors que des utilisateurs attendent (débit < 5 % du nominal ~0,5 req/s
@@ -934,9 +989,18 @@ def workflow_load():
                 assets = [a for a in assets if a not in {r["asset_id"] for r in workflow_rows}]
                 if not assets:
                     break
-            aid = rnd.choice(assets)
+            if A.long_media:                                # médias longs : un seul job chacun, lancé dès qu'ils sont prêts
+                with media_lock:
+                    longs = {m["asset_id"] for m in media_rows if m.get("long")}
+                fresh = [a for a in assets if a in longs and a not in {r["asset_id"] for r in workflow_rows}]
+                assets_now = fresh or [a for a in assets if a not in longs]
+                if not assets_now:
+                    break
+            else:
+                longs, assets_now = set(), assets
+            aid = rnd.choice(assets_now)
             clip = None
-            if A.wf_subclips > 0 and rnd.random() < A.wf_subclips:
+            if aid not in longs and A.wf_subclips > 0 and rnd.random() < A.wf_subclips:
                 try:
                     clip = subclip_for(aid)
                 except OSError:
@@ -946,7 +1010,7 @@ def workflow_load():
                 st, r = c.json("POST", f"/workflows/{WF['main']}/runs", {"subclip_id": clip["id"]} if clip else {"asset_id": aid})
             except OSError as exc:
                 st, r = 0, {"detail": str(exc)}
-            row = {"run_id": r.get("id") if st == 201 else None, "asset_id": aid, "subclip": bool(clip),
+            row = {"run_id": r.get("id") if st == 201 else None, "asset_id": aid, "subclip": bool(clip), "long": aid in longs,
                    "clip_seconds": round(clip["tc_out"] - clip["tc_in"], 1) if clip else None, "started": round(t - T0, 1),
                    "phase": phase(t - T0), "start_ms": round((time.monotonic() - t) * 1000, 1), "status": "launched" if st == 201 else f"http {st}"}
             with workflow_lock:
@@ -1062,6 +1126,7 @@ if A.workflows:
         if r.get("failed_brick"):
             k = f"{r['failed_brick']} : {(r.get('error') or '')[:120]}"
             fails[k] = fails.get(k, 0) + 1
+    summary["srt_reconnections"] = [s.restarts for s in senders]
     summary["workflows"] = {"concurrency": A.workflows, "whisper": A.wf_whisper, "launched": len(workflow_rows),
                             "by_status": by_status, "duration_s": {"p50": pct([r["seconds"] for r in done_], 50),
                                                                    "p95": pct([r["seconds"] for r in done_], 95),
