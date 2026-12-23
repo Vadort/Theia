@@ -175,6 +175,8 @@ export async function render({ api, params, main, signal, navigate }) {
   };
 
   // Cases à cocher : jobs et envois en échec ou annulés (un job annulé est affiché « en échec »), droit de suppression requis.
+  const canPick = () => filters.status === 'failed';      // cases à cocher : liste « En échec » seulement
+  const canRemove = () => Boolean(filters.status);        // liste « Tous » : aucune suppression
   const selectable = (items) => items.filter((j) => j.status === 'failed' && j.can_delete).map((j) => j.id);
   const afterRemoval = async ({ errors, text }) => {
     formMessage(msg, errors.length ? 'error' : 'ok', text);
@@ -195,7 +197,7 @@ export async function render({ api, params, main, signal, navigate }) {
           hint: job.status !== 'failed' ? 'Seul un job en échec peut être relancé.' : 'Droit de modification requis sur le dossier.' },
         { label: 'Ouvrir le média', action: () => navigate(`/assets/${job.asset.id}`) },
         { label: 'Voir tous les jobs de ce média', action: () => navigate('/jobs', { asset: job.asset.id }) },
-        { label: 'Supprimer le job', danger: true, disabled: del.disabled, hint: del.hint, action: () => removeJob(job) },
+        ...(canRemove() ? [{ label: 'Supprimer le job', danger: true, disabled: del.disabled, hint: del.hint, action: () => removeJob(job) }] : []),
       ] });
   };
 
@@ -214,7 +216,7 @@ export async function render({ api, params, main, signal, navigate }) {
       ? errorNode(job.error) : h('span', { class: 'job-error' }, job.error);
     const tr = h('tr', { class: `job-row is-${job.status}`, tabindex: '0', 'data-job': job.id,
       'aria-label': `${KIND_LABELS[job.kind]} de « ${job.asset.title} », ${statusLabel(job.status)}. Touche Menu ou Maj+F10 pour les actions.` },
-      jobSelection.cell(job.id, `${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`),
+      canPick() ? jobSelection.cell(job.id, `${KIND_LABELS[job.kind].toLowerCase()} de « ${job.asset.title} »`) : null,
       h('td', {}, h('a', { href: `#/assets/${job.asset.id}` }, job.asset.title), job.asset.code ? h('div', { class: 'muted mono' }, job.asset.code) : null),
       h('td', {}, KIND_LABELS[job.kind], job.decision ? h('div', { class: `decision-chip ${job.decision.outcome === 'conform' ? 'is-conform' : 'is-convert'}`, title: decisionLabel(job.decision) }, decisionNode(job.decision)) : null, encoderNode(job.encoder)),
       h('td', {}, statusBadge(job.status)),
@@ -326,10 +328,10 @@ export async function render({ api, params, main, signal, navigate }) {
         } }, icon('retry', { size: 15 }), `Relancer les échecs affichés (${failed.length})`) : null;
       children.push(h('div', { class: 'results-bar' },
         h('p', { class: 'help' }, 'Clic droit sur une ligne, ou touche Menu / Maj+F10 quand elle a le focus, pour ses actions.'),
-        h('span', { class: 'actions' }, h('span', { class: 'refresh-note' }, 'Actualisation automatique'), bulk, jobSelection.button)),
+        h('span', { class: 'actions' }, h('span', { class: 'refresh-note' }, 'Actualisation automatique'), bulk, canPick() ? jobSelection.button : null)),
         h('div', { class: 'table-wrap' }, h('table', {},
           h('caption', {}, `${data.total} job${data.total > 1 ? 's' : ''}${data.total > PAGE_SIZE ? ` — page ${info.page} sur ${info.pages}` : ''}`),
-          h('thead', {}, h('tr', {}, jobSelection.head(), ['Média', 'Type', 'État', 'Priorité', 'Progression', 'Tentatives', 'Dernière erreur', 'Mis à jour', 'Actions']
+          h('thead', {}, h('tr', {}, canPick() ? jobSelection.head() : null, ['Média', 'Type', 'État', 'Priorité', 'Progression', 'Tentatives', 'Dernière erreur', 'Mis à jour', 'Actions']
             .map((c) => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, data.items.map(row)))));
       jobSelection.sync();
@@ -442,7 +444,7 @@ export async function render({ api, params, main, signal, navigate }) {
         ...(s.can_force_pivot ? [{ label: 'Envoyer quand même (format pivot)', action: () => forcePivot(s, null) }] : []),
         ...(s.qc ? [{ label: 'Télécharger le rapport de conformité', action: () => downloadReport(s, null) }] : []),
         { label: 'Ouvrir le média', disabled: !s.asset_title, hint: 'Média supprimé.', action: () => navigate(`/assets/${s.asset_id}`) },
-        { label: 'Supprimer l’envoi', danger: true, disabled: del.disabled, hint: del.hint, action: () => removeSend(s) },
+        ...(canRemove() ? [{ label: 'Supprimer l’envoi', danger: true, disabled: del.disabled, hint: del.hint, action: () => removeSend(s) }] : []),
       ] });
   };
 
@@ -462,7 +464,7 @@ export async function render({ api, params, main, signal, navigate }) {
 
   const sendRowNode = (s) => h('tr', { class: `job-row send-row is-${SEND_STATUS[s.status]}`, tabindex: '0', 'data-send': s.id,
     'aria-label': `Send to de « ${s.asset_title} » vers ${s.storage_name}, ${s.status_label}. Touche Menu ou Maj+F10 pour les actions.`, onfocus: () => { focusedId = s.id; } },
-    sendSelection.cell(s.id, `envoi de « ${s.asset_title || s.filename} »`),
+    canPick() ? sendSelection.cell(s.id, `envoi de « ${s.asset_title || s.filename} »`) : null,
     h('td', {}, h('a', { href: `#/assets/${s.asset_id}` }, s.asset_title || 'Média supprimé')),
     h('td', {}, h('strong', {}, s.kind === 'pivot' ? 'Send to · format pivot' : 'Send to'),
       s.mode || s.kind === 'pivot' ? h('div', { class: 'help' }, MODE_LABELS[s.mode || 'pivot']) : null,
@@ -502,10 +504,10 @@ export async function render({ api, params, main, signal, navigate }) {
         : [h('ul', { class: 'chips', 'aria-label': 'Envois par état' }, ['processing', 'pending', 'failed', 'done'].map((k) =>
           h('li', {}, h('span', { class: `chip chip-${SEND_STATUS[k]}` }, { processing: 'En cours', pending: 'En attente', failed: 'En échec', done: 'Terminés' }[k],
             h('strong', {}, String(sends.counts[k] || 0)))))),
-        h('div', { class: 'actions' }, sendSelection.button),
+        canPick() ? h('div', { class: 'actions' }, sendSelection.button) : null,
         h('div', { class: 'table-wrap' }, h('table', {},
           h('caption', {}, `${sends.total} envoi${sends.total > 1 ? 's' : ''}${sends.total > sends.items.length ? ` (les ${sends.items.length} plus utiles affichés : échecs et envois actifs d’abord)` : ''}`),
-          h('thead', {}, h('tr', {}, sendSelection.head(), ['Média', 'Type', 'Destination', 'État', 'Priorité', 'Étape', 'Conformité', 'Dernière erreur', 'Mis à jour', 'Actions']
+          h('thead', {}, h('tr', {}, canPick() ? sendSelection.head() : null, ['Média', 'Type', 'Destination', 'État', 'Priorité', 'Étape', 'Conformité', 'Dernière erreur', 'Mis à jour', 'Actions']
             .map((c) => h('th', { scope: 'col' }, c)))),
           h('tbody', {}, sends.items.map(sendRow))))]);
 

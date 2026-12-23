@@ -1129,7 +1129,8 @@ export async function render({ api, state, params, main, signal }) {
     } });
 
   const drawRuns = (data, details) => {
-    runSelection.start(manage ? data.items.filter((r) => ['failed', 'cancelled'].includes(r.status)).map((r) => r.id) : []);
+    const removable = manage && ['failed', 'cancelled'].includes(runFilter);      // jamais de suppression dans « Tous »
+    runSelection.start(removable ? data.items.filter((r) => r.status === runFilter).map((r) => r.id) : []);
     const filters = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Filtrer les jobs' },
       RUN_FILTERS.map(([key, label]) => h('button', { type: 'button', class: `btn btn-small${runFilter === key ? ' btn-primary' : ''}`,
         'aria-pressed': String(runFilter === key), onclick: () => { runFilter = key; loadRuns(); } },
@@ -1137,7 +1138,7 @@ export async function render({ api, state, params, main, signal }) {
     const rows = data.items.map((r) => {
       const isOpen = openRun === r.id;
       return [h('tr', { class: isOpen ? 'wf-run-open' : null },
-        manage ? runSelection.cell(r.id, `job du ${formatDate(r.created_at)}`) : null,
+        removable ? runSelection.cell(r.id, `job du ${formatDate(r.created_at)}`) : null,
         h('td', {}, h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-expanded': String(isOpen),
           'aria-label': `Étapes du job du ${formatDate(r.created_at)}`, onclick: () => { openRun = isOpen ? null : r.id; loadRuns(); } }, icon('chevron')),
         formatDate(r.created_at)),
@@ -1152,24 +1153,24 @@ export async function render({ api, state, params, main, signal }) {
         h('td', { class: 'wf-run-error' }, r.error || ''),
         h('td', {}, manage && r.status === 'failed' ? h('button', { type: 'button', class: 'btn btn-small',
           onclick: (e) => runAction(api.retryWorkflowRun, r, e.currentTarget, 'Job relancé.') }, icon('retry'), 'Relancer') : null,
-        manage && (r.status === 'failed' || r.status === 'cancelled') ? h('button', { type: 'button', class: 'btn btn-small btn-danger',
+        removable && r.status === runFilter ? h('button', { type: 'button', class: 'btn btn-small btn-danger',
           'aria-label': r.status === 'cancelled' ? `Supprimer le job annulé du ${formatDate(r.created_at)}` : `Supprimer le job en échec du ${formatDate(r.created_at)}`,
           onclick: (e) => deleteRun(r, e.currentTarget) }, icon('trash'), 'Supprimer') : null,
         manage && (r.status === 'running' || r.status === 'pending') ? h('button', { type: 'button', class: 'btn btn-small',
           onclick: (e) => runAction(api.cancelWorkflowRun, r, e.currentTarget, 'Job annulé.') }, 'Annuler') : null)),
-      isOpen ? h('tr', { class: 'wf-run-detail' }, h('td', { colspan: String((selectedId ? 7 : 8) + (manage ? 1 : 0)) }, details ? stepRows(details) : loadingState())) : null];
+      isOpen ? h('tr', { class: 'wf-run-detail' }, h('td', { colspan: String((selectedId ? 7 : 8) + (removable ? 1 : 0)) }, details ? stepRows(details) : loadingState())) : null];
     });
     const heads = ['Date', selectedId ? null : 'Workflow', 'Média', 'État', 'Priorité', 'Avancement', 'Erreur', ''].filter((x) => x !== null);
     const failed = data.counts.failed || 0;
     const cancelled = data.counts.cancelled || 0;
     replace(runsHost, h('div', { class: 'filters' }, filters,
-      manage && failed ? h('button', { type: 'button', class: 'btn btn-small btn-danger', id: 'wf-delete-failed',
+      removable && runFilter === 'failed' && failed ? h('button', { type: 'button', class: 'btn btn-small btn-danger', id: 'wf-delete-failed',
         onclick: (e) => deleteAll('failed', failed, e.currentTarget) }, icon('trash'), `Supprimer les jobs en échec (${failed})`) : null,
-      manage && cancelled ? h('button', { type: 'button', class: 'btn btn-small btn-danger', id: 'wf-delete-cancelled',
-        onclick: (e) => deleteAll('cancelled', cancelled, e.currentTarget) }, icon('trash'), `Supprimer les jobs annulés (${cancelled})`) : null, runSelection.button),
+      removable && runFilter === 'cancelled' && cancelled ? h('button', { type: 'button', class: 'btn btn-small btn-danger', id: 'wf-delete-cancelled',
+        onclick: (e) => deleteAll('cancelled', cancelled, e.currentTarget) }, icon('trash'), `Supprimer les jobs annulés (${cancelled})`) : null, removable ? runSelection.button : null),
       data.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
         h('caption', { class: 'visually-hidden' }, 'Jobs du moteur de workflows, les plus récents d’abord'),
-        h('thead', {}, h('tr', {}, manage ? runSelection.head() : null, heads.map((t) => h('th', { scope: 'col' }, t)))),
+        h('thead', {}, h('tr', {}, removable ? runSelection.head() : null, heads.map((t) => h('th', { scope: 'col' }, t)))),
         h('tbody', {}, rows))) : stateBox({ kind: 'empty', title: 'Aucun job', message: runFilter ? 'Aucun job dans cet état.' : 'Les jobs apparaîtront ici dès qu’un workflow se déclenche.' }),
       data.total > data.items.length ? h('p', { class: 'muted' }, `${data.items.length} affichés sur ${data.total}.`) : null);
     runSelection.sync();

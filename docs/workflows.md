@@ -555,8 +555,9 @@ conservation des jobs (`JOBS_RETENTION_DAYS`).
 secondes et sa place sert au job suivant ; les travaux en attente et les sous-workflows que le job attend sont annulés. Un
 sous-workflow lancé sans attendre, un envoi « Send to » déjà créé et une copie de fichier déjà commencée continuent.
 
-**Supprimer des jobs** (en échec ou annulés) : un par un, par les cases à cocher (**Supprimer la sélection**), ou tous à la
-fois. Mêmes cases à cocher sur la page **Jobs** (vignettes, proxys, envois). Les médias ne sont pas touchés.
+**Supprimer des jobs** : dans la liste **En échec** ou **Annulés**, un par un, par les cases à cocher (**Supprimer la
+sélection**), ou tous à la fois. Mêmes cases à cocher sur la page **Jobs**, liste **En échec** (vignettes, proxys, envois). La
+liste **Tous** ne propose aucune suppression. Les médias ne sont pas touchés.
 
 API : `GET /workflows/{id}/nodes/{brique}/history` (`limit`, 200 au plus), `GET /workflows/{id}/live` (jobs par brique et passages des 20 dernières secondes),
 `GET /workflow-runs` (`state`, `steps_done`, `steps_left`, `current`), `DELETE /workflow-runs/{id}` (job en échec
