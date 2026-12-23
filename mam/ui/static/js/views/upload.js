@@ -3,6 +3,7 @@
 import { announce, deniedState, field, formMessage, h, pageHeader, replace, statusBadge } from '../dom.js';
 import { formatBytes, statusLabel, titleFromFilename } from '../format.js';
 import { folderPath, uploadableFolders } from '../perm.js';
+import { isGone } from '../polling.js';
 import { isProcessing } from './asset.js';
 
 export async function render({ api, state, params, main, signal }) {
@@ -93,6 +94,7 @@ export async function render({ api, state, params, main, signal }) {
   /** Suivi groupé des médias déposés (un appel par média, espacé, arrêté une fois terminé). */
   function track(asset, status) {
     const update = (a) => {
+      if (!a) { replace(status, 'Média supprimé.'); return false; }
       replace(status, statusBadge(a.status), ' ', a.status === 'failed' ? (a.error || 'Erreur de traitement.')
         : isProcessing(a) ? 'Traitement en cours…' : 'Traitement terminé.');
       return isProcessing(a);
@@ -108,7 +110,9 @@ export async function render({ api, state, params, main, signal }) {
         try {
           const a = await api.asset(id, signal);
           if (!update(a)) { tracked.delete(id); announce(`Média ${statusLabel(a.status).toLowerCase()} : ${a.title}.`); }
-        } catch { /* nouvel essai au prochain tour */ }
+        } catch (err) {
+          if (isGone(err)) { tracked.delete(id); update(null); }   // média supprimé entre-temps ; sinon, nouvel essai au prochain tour
+        }
       }
       pollTimer = tracked.size && !signal.aborted ? poll(Math.min(delay * 1.5, 30000)) : null;
     }, delay);

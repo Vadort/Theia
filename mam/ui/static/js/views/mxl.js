@@ -9,6 +9,7 @@ import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { livePanel } from '../livepanel.js';
 import { ingestTargets } from './ingest.js';
 import { folderPath, uploadableFolders } from '../perm.js';
+import { isGone } from '../polling.js';
 import { LOCALE } from '../i18n.js';
 
 // --- Logique sans DOM (testée dans tests/ui) ---------------------------------------------------------------
@@ -777,7 +778,15 @@ export async function render({ api, main, signal, state: appState, params = {} }
         else if (st.state === 'ended' && box) replace(box, h('p', { class: 'notice' }, st.error || 'Lecture arrêtée.', ' ',
           h('button', { type: 'button', class: 'btn btn-small', onclick: () => watchFlow(f) }, 'Relancer')));
         if (st.state === 'error' || st.state === 'ended') return;
-      } catch { /* l'état sera relu au prochain tour */ }
+      } catch (err) {                                    // lecture oubliée par le service : fin du suivi ; sinon, relu au prochain tour
+        if (isGone(err)) {
+          const box = watching?.session === sid && liveHost.querySelector('#mxl-live-msg');
+          if (box) replace(box, h('p', { class: 'notice' }, 'Lecture arrêtée.', ' ',
+            h('button', { type: 'button', class: 'btn btn-small', onclick: () => watchFlow(f) }, 'Relancer')));
+          return;
+        }
+      }
+      if (watching?.session !== sid) return;             // lecteur fermé pendant la requête
       watching.poll = setTimeout(poll, 3000);
     };
     poll();

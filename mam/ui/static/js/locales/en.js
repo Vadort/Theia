@@ -1560,6 +1560,7 @@ export const EN = {
 "Le titre, le dossier, les droits et les métadonnées personnalisées sont conservés.": "The title, folder, rights and custom metadata are kept.",
 "Le token ne voit que ce dossier et ses sous-dossiers.": "The token only sees this folder and its subfolders.",
 "Le type d’annuaire choisi ne correspond peut-être pas : essayez l’autre type, ou ajustez les attributs (section 3, « Options avancées »).": "The chosen directory type may not match: try the other type, or adjust the attributes (section 3, “Advanced options”).",
+"Le workflow affiché n’existe plus : il a été supprimé.": "The workflow shown no longer exists: it has been deleted.",
 "Le workflow démarre tout de suite et ne traite que le segment du subclip (analyses, traitements, Send to) ; les briques qui copient l’original (dépôt, copie, empreinte, conformité) portent sur le fichier entier. Les briques s’exécutent avec les droits du propriétaire du workflow.": "The workflow starts right away and only processes the subclip segment (analyses, processing, Send to); bricks that copy the original (deposit, copy, checksum, conformance) work on the whole file. Bricks run with the workflow owner's rights.",
 "Le workflow démarre tout de suite sur ce média, quel que soit son déclencheur. Les briques s’exécutent avec les droits du propriétaire du workflow.": "The workflow starts right away on this media, whatever its trigger. Bricks run with the workflow owner’s rights.",
 "Le workflow et l’historique de ses exécutions sont supprimés.": "The workflow and its run history are deleted.",

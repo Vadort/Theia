@@ -11,6 +11,7 @@ import { formatDate, formatElapsed, formatRelative, parseApiDate, shortDuration 
 import { translate } from '../i18n.js';
 import { icon } from '../icons.js';
 import { folderPath, hasCap } from '../perm.js';
+import { startPolling } from '../polling.js';
 import { createCanvas, nodeOutputs } from '../workflow-canvas.js';
 
 const REFRESH_MS = 2500;
@@ -359,7 +360,6 @@ export async function render({ api, state, params, main, signal }) {
   let runFilter = '';
   let openRun = null;
   let jobsShown = localStorage.getItem(JOBS_KEY) !== '0';
-  let timer = null;
   let shownRunSteps = 'null';
 
   const msg = h('div', { 'aria-live': 'polite' });
@@ -1190,12 +1190,20 @@ export async function render({ api, state, params, main, signal }) {
     document.getElementById('wf-jobs')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const tick = async () => {
-    if (signal.aborted) return;
-    if (document.visibilityState === 'visible') {
-      try { await Promise.all([choosingPriority() ? null : loadRuns(), loadLive(), loadApprovals()]); } catch { /* prochain essai */ }
-    }
-    if (!signal.aborted) timer = setTimeout(tick, REFRESH_MS);
+  const refresh = () => Promise.all([choosingPriority() ? null : loadRuns(), loadLive(), loadApprovals()]);
+  /** Workflow affiché supprimé ailleurs (autre onglet, autre utilisateur, API) : liste relue, un autre est affiché. */
+  const workflowGone = async () => {
+    const list = await api.workflows(signal);
+    if (editing) return;                             // modification commencée entre-temps : le brouillon reste
+    workflows = list;
+    if (current()) return;                           // un autre workflow a été choisi entre-temps
+    selectedId = workflows[0]?.id || null;
+    selectedNode = null;
+    openRun = null;
+    history.replaceState(null, '', selectedId ? `#/workflows?id=${encodeURIComponent(selectedId)}` : '#/workflows');
+    drawAll();
+    formMessage(msg, 'error', 'Le workflow affiché n’existe plus : il a été supprimé.');
+    await loadRuns();
   };
 
   const drawAll = () => { drawSide(); drawBar(); mountCanvas(); drawInspector(); };
@@ -1249,6 +1257,5 @@ export async function render({ api, state, params, main, signal }) {
     if (err.name === 'AbortError') return null;
     formMessage(msg, 'error', err.message);
   }
-  timer = setTimeout(tick, REFRESH_MS);
-  return () => clearTimeout(timer);
+  return startPolling(refresh, { every: REFRESH_MS, signal, onGone: workflowGone });
 }
