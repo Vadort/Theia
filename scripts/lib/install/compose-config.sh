@@ -87,7 +87,7 @@ if [ -n "$PG_MEMORY_OPT" ]; then
 else
   set_opt POSTGRES_MEMORY "" 512m
 fi
-if [ -n "$MINIO_MEMORY_OPT" ]; then env_set MINIO_MEMORY "${MINIO_MEMORY_OPT,,}"; else set_opt MINIO_MEMORY "" 768m; fi
+if [ -n "$MINIO_MEMORY_OPT" ]; then env_set MINIO_MEMORY "${MINIO_MEMORY_OPT,,}"; else set_opt MINIO_MEMORY "" 1g; fi
 set_opt REDIS_MEMORY "" 384m
 # Ressources par service (options --*-cpus / --*-memory ou réponses) ; sinon valeurs déjà en place.
 for _s in "${RESOURCES[@]}"; do
@@ -97,7 +97,7 @@ done
 mem_of() { size_mb "$(env_get "$1")" 2>/dev/null || echo "$2"; }
 es_mb=$(env_get ES_MEMORY); es_mb=$(size_mb "${es_mb:-2048m}" 2>/dev/null || echo 2048)
 ff_mb=$(size_mb "$(env_get FFMPEG_CONTAINER_MEMORY | tr -d ' ')" 2>/dev/null || echo 768)
-TOTAL_MB=$(( $(mem_of API_MEMORY 1024) + $(mem_of POSTGRES_MEMORY 512) + $(mem_of MINIO_MEMORY 768) + $(mem_of REDIS_MEMORY 384) \
+TOTAL_MB=$(( $(mem_of API_MEMORY 1024) + $(mem_of POSTGRES_MEMORY 512) + $(mem_of MINIO_MEMORY 1024) + $(mem_of REDIS_MEMORY 384) \
   + es_mb + ($(env_get FFMPEG_MAX_CONTAINERS) + $(env_get FFMPEG_MAX_GPU_CONTAINERS || true) + 0) * ff_mb + 2000 ))            # + services secondaires, supervision, système
 if [ "$TOTAL_MB" -gt $(( MEM_MB * 9 / 10 )) ]; then
   warn "limites mémoire cumulées ≈ $TOTAL_MB Mo pour $MEM_MB Mo sur cette machine : réduisez --es-heap, --pg-memory, --minio-memory ou --ffmpeg-max."

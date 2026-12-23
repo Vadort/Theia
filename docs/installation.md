@@ -125,7 +125,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--api-memory TAILLE` | `1g` | limite mémoire de l'API (`API_MEMORY`), ex. `2g` |
 | `--es-heap TAILLE` | `512m` | tas Java d'Elasticsearch (`ES_JAVA_OPTS`), ex. `4g` (31 Go au plus) ; limite du conteneur : max(2 × tas, tas + 1,5 Go) (`ES_MEMORY`) |
 | `--pg-memory TAILLE` | `512m` | limite mémoire de PostgreSQL (`POSTGRES_MEMORY`) ; cache réglé en conséquence : `shared_buffers` = 1/4, `effective_cache_size` = 3/4 |
-| `--minio-memory TAILLE` | `768m` | limite mémoire de MinIO (`MINIO_MEMORY`) |
+| `--minio-memory TAILLE` | `1g` | limite mémoire de MinIO (`MINIO_MEMORY`) |
 | `--minio-dir CHEMIN` | détection | dossier de l'hôte pour les médias MinIO (`MINIO_DATA_DIR`), sur le nœud data. Sans cette option, le script cherche un **disque séparé** de celui de Docker et du système : un disque local (ext4, xfs, btrfs, f2fs), non amovible, avec au moins 50 Go libres. Il propose ensuite d'y mettre les médias, dans `<point de montage>/theia-minio`. Les médias existants sont copiés, MinIO étant arrêté pendant la copie, et l'ancien volume est conservé. `docker` : retour au volume Docker |
 | `--minio-max-size TAILLE` | demandé | espace maximal des médias dans MinIO, ex. `500g` ou `2t` (`MINIO_MAX_SIZE`, `0` : sans limite). Demandé au lancement, avec comme proposition 90 % de l'espace libre du disque des médias. À la limite, les nouveaux dépôts et enregistrements d'ingest sont refusés avec un message clair, et une alerte Grafana se déclenche à 80 %. Voir docs/configuration.md |
 | `--ffmpeg-memory TAILLE` | `768m` | mémoire de chaque conteneur FFmpeg (`FFMPEG_CONTAINER_MEMORY`) ; comptée dans le contrôle des limites mémoire cumulées |
@@ -385,7 +385,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `FFMPEG_LIVE_MAX` | 0 | places au plus pour les proxys en direct des ingests (0 : limite − 1 ; jamais toutes les places, il en reste toujours une pour les vignettes et proxys) |
 | `API_WORKERS` | 2 | processus de l'API (uvicorn) ; métriques Prometheus agrégées entre processus. 3 sur un serveur à 6 vCPU très sollicité |
 | `API_CPUS` | 2 | Swarm : limite CPU de chaque réplica de l'API (`deploy/swarm/<env>.env`) |
-| `API_MEMORY` / `POSTGRES_MEMORY` / `MINIO_MEMORY` / `REDIS_MEMORY` | 1g / 512m / 768m / 384m | limites mémoire (test de charge : 401, 70, 373 et 4 Mio au plus) ; `API_MEMORY` à augmenter avec `API_WORKERS` (~400 Mio par processus) |
+| `API_MEMORY` / `POSTGRES_MEMORY` / `MINIO_MEMORY` / `REDIS_MEMORY` | 1g / 512m / 1g / 384m | limites mémoire vive, sans rapport avec la place sur le disque (test de charge : 401, 70, 701 et 4 Mio au plus) ; `API_MEMORY` à augmenter avec `API_WORKERS` (~400 Mio par processus) |
 | `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | calculé (`--ffmpeg-cpus`) / 768m | ressources par conteneur de job |
 | `FFMPEG_CONTAINER_CPUS_BURST` | 2 | CPU qu'un job peut prendre quand le serveur en a de libres (sans effet sur le nombre de places) ; égal à `FFMPEG_CONTAINER_CPUS` : limite fixe |
 | `FFMPEG_NVENC` | auto | NVENC si un GPU NVIDIA est réellement utilisable, sinon libx264 |

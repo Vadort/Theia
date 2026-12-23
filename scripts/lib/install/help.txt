@@ -30,7 +30,7 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
   --es-heap TAILLE         mémoire (tas Java) d'Elasticsearch, ex. 4g (défaut 512m) ; limite du conteneur : le double
   --pg-memory TAILLE       limite mémoire de PostgreSQL, ex. 4g (défaut 512m) ; cache réglé en conséquence
                            (shared_buffers = 1/4, effective_cache_size = 3/4)
-  --minio-memory TAILLE    limite mémoire de MinIO, ex. 2g (défaut 768m)
+  --minio-memory TAILLE    limite mémoire de MinIO, ex. 2g (défaut 1g)
   --minio-dir CHEMIN       dossier des médias MinIO sur l'hôte (nœud data), ex. /mnt/medias/theia-minio, au lieu
                            du volume Docker ; « docker » : retour au volume Docker. Sans option, le script détecte
                            un disque séparé de celui de Docker et propose d'y placer les médias (copie des médias

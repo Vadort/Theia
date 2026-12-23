@@ -160,7 +160,7 @@ services:
       restart_policy: *restart
       update_config: *update-stateful
       resources:
-        limits: {cpus: "${MINIO_CPUS:-1}", memory: "${MINIO_MEMORY:-768M}"}
+        limits: {cpus: "${MINIO_CPUS:-1}", memory: "${MINIO_MEMORY:-1G}"}
 
   elasticsearch:
     logging: *logging

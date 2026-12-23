@@ -86,7 +86,7 @@ CAPACITY=(
   "FFMPEG_CPUS|FFMPEG_CPUS_OPT|CPU par conteneur FFmpeg : auto (CPU ÷ places, 1 à 8) ou 0.5 à 16 par pas de 0,5|auto"
   "ES_HEAP|ES_HEAP_OPT|tas Java d'Elasticsearch, ex. 1g (limite du conteneur : le double)|512m"
   "POSTGRES_MEMORY|PG_MEMORY_OPT|limite mémoire de PostgreSQL, ex. 1g (cache réglé en conséquence)|512m"
-  "MINIO_MEMORY|MINIO_MEMORY_OPT|limite mémoire de MinIO, ex. 1g|768m"
+  "MINIO_MEMORY|MINIO_MEMORY_OPT|limite mémoire de MinIO, ex. 1g|1g"
 )
 capacity_current() {   # valeur en place : .env (Compose), sinon réglages du cluster (Swarm), sinon défaut
   local f v k=$1

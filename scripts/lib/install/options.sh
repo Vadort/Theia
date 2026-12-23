@@ -145,7 +145,7 @@ fi
 # Profil de capacité : valeurs de départ, chaque option explicite l'emporte.
 case "$PROFILE" in
   "") ;;
-  standard) : "${FFMPEG_MAX:=4}" "${API_WORKERS_OPT:=2}" "${API_MEMORY_OPT:=1g}" "${ES_HEAP_OPT:=512m}" "${PG_MEMORY_OPT:=512m}" "${MINIO_MEMORY_OPT:=768m}" ;;
+  standard) : "${FFMPEG_MAX:=4}" "${API_WORKERS_OPT:=2}" "${API_MEMORY_OPT:=1g}" "${ES_HEAP_OPT:=512m}" "${PG_MEMORY_OPT:=512m}" "${MINIO_MEMORY_OPT:=1g}" ;;
   station)  : "${FFMPEG_MAX:=5}" "${API_WORKERS_OPT:=4}" "${API_MEMORY_OPT:=2g}" "${ES_HEAP_OPT:=1g}" "${PG_MEMORY_OPT:=1g}" "${MINIO_MEMORY_OPT:=1g}" ;;
   *) die "--profile : standard ou station" ;;
 esac
