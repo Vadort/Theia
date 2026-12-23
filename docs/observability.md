@@ -47,11 +47,11 @@ En local, `LOG_FORMAT=text` donne un format lisible. Aucun secret ni URL signée
 
 | Composant | Rôle |
 |---|---|
-| **Prometheus** | métriques `mam_*` de l'API, de l'indexer, du transcoder, de search-sync et de l'ingest (`METRICS_PORT=9100`, jamais publié) ; règles d'alerte ; rétention `PROMETHEUS_RETENTION` (15 j) et `PROMETHEUS_RETENTION_SIZE` (2 Go) |
+| **Prometheus** | métriques `mam_*` de l'API, de l'indexer, du transcoder, de search-sync, de l'ingest et du moteur de workflows (`METRICS_PORT=9100`, jamais publié) ; règles d'alerte ; rétention `PROMETHEUS_RETENTION` (15 j) et `PROMETHEUS_RETENTION_SIZE` (2 Go) |
 | **cAdvisor** (≥ 0.54, nécessaire avec le stockage containerd de Docker 29) | CPU, mémoire, limites, réseau, E/S et OOM de chaque conteneur du projet `mam` et des conteneurs FFmpeg dédiés (`pod="ffmpeg-job"`) |
 | **node-exporter** | CPU, mémoire et disques de chaque hôte ; séries et alertes de disque nommées par nœud (`nodename` : nom d'hôte du nœud en Swarm, `hote-mam` en Compose), jamais par l'adresse interne de l'exporter (`10.0.x.y:9100` en Swarm) |
 | exporters **Redis**, **Elasticsearch**, **PostgreSQL** ; métriques **MinIO** | dépendances, avec des comptes en lecture ou supervision seule (`mam-es-monitor`, `mam_monitor` membre de `pg_monitor`) |
-| **Alertmanager** | aucune notification par défaut : les alertes s'affichent dans Grafana |
+| **Alertmanager** | regroupe les alertes : affichées dans Grafana, lues par Theia pour ses notifications (ci-dessous) ; n'envoie rien lui-même par défaut |
 | **Alloy** (pile des logs) | reçoit aussi les traces des services (OTLP/HTTP `alloy:4318`, non publié), en calcule le graphe des services et les métriques des spans (écrits dans Prometheus, avec exemplaires), puis les transmet à Jaeger |
 | **Jaeger** | stockage des traces OpenTelemetry (`OTEL_SAMPLE_RATIO`, 20 % par défaut), consultées dans Grafana |
 | **Grafana** | 12 tableaux de bord provisionnés (dossier Theia, dont « Theia — Médiathèque » et « Theia — Logs »), sources Prometheus, Alertmanager, Loki (logs) et Jaeger |
@@ -85,7 +85,7 @@ docker compose up -d                                         # puis http://local
 <a id="supervision-alertes"></a>
 ### Alertes
 
-28 alertes (`deploy/monitoring/rules/`, communes à Swarm et Compose) : service ou dépendance injoignable, conteneur arrêté, Elasticsearch rouge, erreurs 5xx et latence de l'API, tâches abandonnées, bloquées ou en retard, échecs FFmpeg, retards d'indexation, de transcodage, de pivot ou de synchronisation, stockage en erreur, CPU ou mémoire saturés, manque de mémoire (OOM), redémarrages en boucle, disque de l'hôte presque plein, Redis et tas JVM d'Elasticsearch, flux MXL interrompu ou de cadence anormale. Chaque alerte indique le tableau de bord concerné et une requête de logs.
+36 alertes (`deploy/monitoring/rules/`, communes à Swarm et Compose) : service ou dépendance injoignable, conteneur arrêté, Elasticsearch rouge, erreurs 5xx et latence de l'API, tâches abandonnées, bloquées ou en retard, échecs FFmpeg, retards d'indexation, de transcodage, de pivot ou de synchronisation, stockage en erreur, CPU ou mémoire saturés, manque de mémoire (OOM), redémarrages en boucle, disque de l'hôte presque plein, Redis et tas JVM d'Elasticsearch, flux MXL interrompu ou de cadence anormale. Chaque alerte indique le tableau de bord concerné et une requête de logs.
 
 - **Consultation** : Grafana → Alertes (liste filtrée par `component=mam`), annotations rouges « Alertes Theia » sur les tableaux de bord (désactivées par défaut : bouton en haut de chaque tableau pour les afficher), mise en sourdine depuis la source Alertmanager.
 - **Seuils** : sur le serveur, `PROMETHEUS_RULES_DIR=~/mam-rules` (copie de `deploy/monitoring/rules`), modifier `mam-thresholds.yml`, puis `docker compose up -d prometheus`. Supprimer un seuil désactive l'alerte correspondante.

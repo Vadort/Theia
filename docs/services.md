@@ -7,58 +7,63 @@ Schémas complets (qui parle à qui, appels exacts, vie d'un média, identifiant
 [Theia-services-et-cycle-de-vie.pdf](Theia-services-et-cycle-de-vie.pdf). Source : `docs/src/Theia-services-et-cycle-de-vie.html` ;
 régénérer avec `uv run --no-project --with playwright python docs/src/build_pdf.py "$PWD/docs/src/Theia-services-et-cycle-de-vie.html" docs/Theia-services-et-cycle-de-vie.pdf`.
 
-Sommaire : [Vue d'ensemble](#vue-densemble) · **Application** : [api](#api) · [indexer](#indexer) ·
-[transcoder](#transcoder) · [ffmpeg-launcher](#ffmpeg-launcher) · [conteneurs de jobs FFmpeg](#conteneurs-de-jobs-ffmpeg) ·
-[search-sync](#search-sync) · [workflow](#workflow) · [guardian](#guardian) · [ingest](#ingest) · [storage-mounter](#storage-mounter) · **Infrastructure** :
-[postgres](#postgres) · [redis](#redis) · [minio](#minio) · [elasticsearch](#elasticsearch) · **Facultatifs** :
-[logs](#logs--loki-et-grafana-alloy) · [supervision](#supervision--grafana-prometheus-et-compagnie) ·
-[Liaisons entre services](#liaisons-entre-services) · [Parcours d'un média](#parcours-dun-média-de-bout-en-bout)
+Sommaire : [Vue d'ensemble](#vue-densemble) · [Liaisons entre services](#liaisons-entre-services)
+- **Application** : [api](#api) · [indexer](#indexer) · [transcoder](#transcoder) · [ffmpeg-launcher](#ffmpeg-launcher) ·
+  [conteneurs de jobs FFmpeg](#conteneurs-de-jobs-ffmpeg) · [search-sync](#search-sync) · [workflow](#workflow) ·
+  [script-proxy](#script-proxy) · [ingest](#ingest) · [storage-mounter](#storage-mounter) · [guardian](#guardian) · [db-backup](#db-backup)
+- **Infrastructure** : [postgres](#postgres) · [postgres-replica](#postgres-replica) · [redis](#redis) · [minio](#minio) ·
+  [elasticsearch](#elasticsearch) · [traefik](#traefik)
+- **Facultatifs** : [logs](#logs--loki-et-grafana-alloy) · [supervision](#supervision--grafana-prometheus-et-compagnie) · [essais](#services-dessai)
+- [Parcours d'un média](#parcours-dun-média-de-bout-en-bout)
 
 ---
 
 ## Vue d'ensemble
 
 ```
-                         navigateur / clients API
-                                   │ HTTP :8000
-                                   ▼
-   ┌───────────────────────────── api ─────────────────────────────┐
-   │ interface web, API, droits, sessions, migrations au démarrage  │
-   └──┬──────────────┬──────────────┬──────────────┬───────────────┘
-      │              │              │              │ (identifiants SMB)
-  PostgreSQL       Valkey         MinIO        storage-mounter ──mount──▶ NAS SMB/NFS
-  (vérité)      (files, places,  (fichiers)          │
-                 verrous)                            ▼ STORAGE_HOST_ROOT/<id>  (vu par api, indexer,
-      ▲              ▲              ▲                                         transcoder, ingest)
-      │              │              │
-  indexer ── file « index » ──▶ ffprobe, scans des stockages, rattrapage ──▶ file « derive »
-  transcoder ◀── file « derive » ── vignettes, proxys, pivots ; envois Send to
-      │ HTTP + jeton
+                     navigateur / clients API
+                               │ HTTPS 443 (traefik, Swarm en production) ou HTTP 8000
+                               ▼
+   ┌──────────────────────────── api ────────────────────────────┐
+   │ interface web, API, droits, sessions, migrations au démarrage │
+   └──┬─────────────┬─────────────┬──────────────┬───────────────┘
+      │             │             │              │ identifiants SMB
+  PostgreSQL      Redis         MinIO      storage-mounter ──mount──▶ NAS SMB/NFS
+  (vérité)    (files, places,  (fichiers)        ▼ STORAGE_HOST_ROOT/<id> (vu par api, indexer,
+      │          verrous)                          transcoder, ingest, guardian)
+      ├──▶ postgres-replica (Swarm avec worker : copie en continu)
+
+  indexer ─── file « index » ──▶ ffprobe, scans des stockages, rattrapage ──▶ file « derive »
+  transcoder ◀── file « derive » (vignettes, proxys, pivots) et base (travaux des workflows, envois Send to)
+      │ HTTP + jeton                                     └──▶ destinations SFTP, FTP(S), S3
       ▼
   ffmpeg-launcher ──socket Docker──▶ conteneurs FFmpeg (un par job, 12 au plus, supprimés à la fin)
+                                         └─ scripts « avec accès réseau » ──▶ script-proxy ──▶ Internet
   search-sync ── outbox PostgreSQL → file « search » ──▶ Elasticsearch
-  workflow ── étapes prêtes (PostgreSQL, SKIP LOCKED) ──▶ métadonnées, déplacement, envois Send to (pour le transcoder)
-  ingest ◀── SRT/UDP 9000-9003 ── émetteurs ; ◀── domaine MXL (/dev/shm/mxl, même serveur) ── applications MXL
-         dépose les enregistrements, puis file « index »
-  api, indexer ──LDAPS/StartTLS──▶ annuaire AD/LDAP (facultatif : connexion et synchronisation des comptes)
+  workflow ──── étapes prêtes (PostgreSQL) ──▶ actions, travaux pour le transcoder, API externes, alertes
+  ingest ◀───── SRT/UDP 9000-9003 (émetteurs) ; MXL (/dev/shm/mxl, même serveur) ──▶ file « index »
+  guardian ──── interroge l'API, relit les originaux ──▶ message aux administrateurs
+  api, indexer ──LDAPS/StartTLS──▶ annuaire AD/LDAP (facultatif)
 ```
 
 | Service | Type | Image (cible Dockerfile) | Port publié | Mise à l'échelle |
 |---|---|---|---|---|
 | `api` | application | `runtime` | 8000/tcp | plusieurs réplicas possibles (sans état) |
 | `indexer` | worker | `media` | — | plusieurs possibles (verrous Redis) |
-| `transcoder` | worker | `media` | — | `--scale transcoder=N` (limite globale de 12 jobs FFmpeg conservée) |
+| `transcoder` | worker | `media` | — | plusieurs possibles (limite globale de 12 jobs FFmpeg conservée) |
 | `transcoder-extra` (Swarm) | worker | `media` | — | **un par worker FFmpeg sans ingest** (workers 2 à 4) ; même code que `transcoder`, sans les proxys en direct |
-| `db-backup` (Swarm) | worker | `media` | — | 1, sur le nœud de la base : copie locale planifiée et restauration demandée dans Paramètres (Compose : faites par `transcoder`) |
-| `guardian` | worker | `runtime` | — | 1 : prévient quand Theia ne répond plus, relit les fichiers originaux (nœud `mam.ingest` en Swarm) |
+| `db-backup` (Swarm) | worker | `media` | — | une instance, sur le nœud de la base (Compose : ce travail est fait par `transcoder`) |
+| `guardian` | worker | `runtime` | — | une instance ; nœud `mam.ingest` en Swarm |
 | `ffmpeg-launcher` | service interne | `runtime` | — | **un par hôte Docker** |
 | conteneurs FFmpeg | jetables | image du transcoder | — | créés à la demande, 12 au plus |
 | `search-sync` | worker | `runtime` | — | plusieurs possibles |
 | `workflow` | worker | `runtime` | — | plusieurs possibles (étapes prises avec SKIP LOCKED) ; Swarm : nœud media |
-| `script-proxy` | service interne | `runtime` | 3128 (réseau interne) | une instance ; nœud media en Swarm |
+| `script-proxy` | service interne | `runtime` | — (3128, réseau interne) | une instance ; nœud media en Swarm |
 | `ingest` | service réseau | `media-mxl` avec MXL (défaut du script), sinon `media` | 9000-9003/udp | **une seule instance** (ports d'écoute) |
 | `storage-mounter` | service privilégié | `mounter` | — | **un par hôte** qui porte les montages (Swarm avec workers : manager principal + un secondaire par worker, même configuration) |
-| `postgres`, `redis`, `minio`, `elasticsearch` | infrastructure | images officielles | — (console MinIO 9001 en local) | une instance |
+| `postgres`, `redis`, `minio`, `elasticsearch` | infrastructure | PostgreSQL, Valkey, MinIO (Chainguard), Elasticsearch | — (console MinIO 9001 en local) | une instance |
+| `postgres-replica` (Swarm avec worker) | infrastructure | PostgreSQL | — | une instance, sur un worker |
+| `traefik` (Swarm, production) | infrastructure | Traefik | 80, 443/tcp (et 3000, 8443 avec l'accès par adresse IP) | une instance, sur le manager |
 
 Principes communs aux services de Theia :
 
@@ -77,19 +82,24 @@ Principes communs aux services de Theia :
 ## Liaisons entre services
 
 Qui parle à qui, par quel protocole, et avec quelle authentification (relevé dans `docker-compose*.yml`,
-`mam/config.py` et le code). **En dehors des deux appels HTTP internes ci-dessous, les services ne s'appellent
-jamais directement** : ils échangent par les files Redis et par l'outbox PostgreSQL.
+`mam/config.py` et le code). **En dehors des appels HTTP internes ci-dessous, les services ne s'appellent
+jamais directement** : ils échangent par les files Redis et par PostgreSQL (outbox de recherche, étapes et travaux des workflows).
 
 **Entrées et sorties externes**
 
 | De | Vers | Protocole, port | Objet | Authentification |
 |---|---|---|---|---|
-| navigateur, clients API | `api` | HTTP 8000/tcp (publié) | interface `/ui`, API REST, médias (vignettes, proxys, originaux) | cookie de session `mam_sess_…` ou `Authorization: Bearer mam_pat_…` |
-| émetteurs SRT | `ingest` | SRT, UDP 9000-9003 (publié, `INGEST_BIND`) | réception des flux en direct | passphrase SRT par source (facultative) |
+| navigateur, clients API | `api` | HTTP 8000/tcp (publié), ou HTTPS 443/tcp par `traefik` | interface `/ui`, API REST, médias (vignettes, proxys, originaux) | cookie de session `mam_sess_…` ou `Authorization: Bearer mam_pat_…` |
+| émetteurs SRT | `ingest` | SRT, UDP 9000-9003 (publié, `INGEST_BIND`) | réception des flux en direct | phrase secrète SRT, **obligatoire** pour chaque source |
 | applications MXL | `ingest` | mémoire partagée (`/dev/shm/mxl`, même serveur) | lecture des flux MXL | aucune (accès local au domaine) |
 | `storage-mounter` | NAS | SMB 445/tcp, NFS 2049/tcp | montage des stockages sous `STORAGE_HOST_ROOT` | identifiants SMB (fichier 0600 du volume `mountercreds`) |
 | `api`, `indexer` | annuaire AD/LDAP | LDAPS 636/tcp ou StartTLS 389/tcp | connexion des comptes de l'annuaire (`api`), synchronisation (`indexer`) | compte de service, mot de passe chiffré par `MAM_SECRET_KEY` |
-| `transcoder` | stockage de playout | écriture via le montage `/storages` | envoi « Send to » | droits du partage |
+| `transcoder` | stockages SMB/NFS en écriture | montage `/storages` | envoi « Send to » (`ply`), brique « Déposer sur un stockage », suppression demandée par un workflow, sauvegardes de la base | droits du partage |
+| `transcoder` | destinations externes | SFTP, FTP, FTPS, S3 | briques Livrer, Archiver, Restaurer ; sauvegardes de la base | identifiants de la destination, chiffrés par `MAM_SECRET_KEY` |
+| `workflow` | API déclarées, serveur de courriel, Matrix | HTTP(S), SMTP | brique « Appel d'API », notifications, alertes | identifiants chiffrés par `MAM_SECRET_KEY` |
+| systèmes externes | `api` | HTTP(S), adresse signée du workflow | déclencheur « Webhook » | signature dans l'adresse, et du corps si elle est réglée |
+| `script-proxy` | hôtes d'API déclarés ou Internet | HTTP, HTTPS | scripts de workflow « avec accès réseau » | identifiant signé, propre à chaque travail |
+| `guardian` | serveur de courriel, Matrix | SMTP, HTTPS | Theia ne répond plus ; Theia est de retour | canal de Paramètres → Notifications |
 | opérateurs | Grafana | HTTP 3000/tcp (publié, `CONSOLES_BIND`) | supervision, logs, traces | compte Grafana |
 
 **Appels HTTP internes** (réseau Compose, jamais publiés)
@@ -98,34 +108,39 @@ jamais directement** : ils échangent par les files Redis et par l'outbox Postgr
 |---|---|---|---|---|
 | `api` | `storage-mounter` | 8091 (`MOUNTER_URL`) | `POST /test`, `PUT /credentials/{id}`, `DELETE /credentials/{id}`, `GET /health` | jeton `MOUNTER_TOKEN` |
 | `transcoder` | `ffmpeg-launcher` | 8090 (`LAUNCHER_URL`) | `POST /jobs` (réponse NDJSON : `started`, `progress`, `done`), `DELETE /jobs/{id}`, `GET /capacity`, `GET /nvenc`, `GET /opencl`, `GET /health` | jeton `LAUNCHER_TOKEN` |
+| `guardian` | `api` | 8000 | `GET /ready` toutes les 30 s | aucune |
+| `workflow` | Alertmanager | 9093 (`ALERTMANAGER_URL`) | lecture des alertes en cours | aucune (réseau interne) |
 | `ffmpeg-launcher` | Docker Engine | socket `/var/run/docker.sock` | création, suivi et suppression des conteneurs FFmpeg | accès au socket (seul service à le monter) |
 
 **Données** (réseau interne, aucun port publié)
 
-| Brique | Port | Utilisée par |
+| Service | Port | Utilisée par |
 |---|---|---|
 | PostgreSQL | 5432 (`DATABASE_URL`) | tous les services applicatifs (états, droits, jobs, outbox) |
 | Redis | 6379 (`REDIS_URL`) | files `index`, `derive`, `derive-live`, `search` ; places FFmpeg (`mam:ffmpeg:slots`) ; verrous, limitation des connexions |
-| MinIO (S3) | 9000 (`S3_ENDPOINT_URL`) | `api` (dépôt, lecture des médias), `indexer`, `transcoder` (dérivés), `ingest` (enregistrements finalisés) |
+| MinIO (S3) | 9000 (`S3_ENDPOINT_URL`) | `api` (dépôt, lecture des médias), `indexer`, `transcoder` (dérivés, fichiers des workflows), `ingest` (enregistrements finalisés), `guardian` (relecture des originaux) |
 | Elasticsearch | 9200 (`ES_URL`) | `api` (recherche, repli SQL si indisponible), `search-sync` (écriture) |
 
 **Files Redis entre services**
 
 | File | Producteurs | Consommateur |
 |---|---|---|
-| `index` | `api` (dépôt, relance, nouvelle version), `ingest` (finalisation), `indexer` (scans des stockages, rattrapage) | `indexer` |
-| `derive` | `indexer` (après indexation, rattrapage), `api` (relance d'un job, régénération, pivot) | `transcoder` |
+| `index` | `api` (dépôt, relance, nouvelle version), `ingest` (finalisation), `indexer` (scans des stockages, rattrapage), `workflow` et `transcoder` (média créé par un workflow, watch folder) | `indexer` |
+| `derive` | `indexer` (après indexation, rattrapage), `api` (relance d'un job, régénération, pivot), `workflow` (brique qui refait un dérivé), `transcoder` (forme d'onde après le proxy) | `transcoder` |
 | `derive-live` | `ingest` (proxy en direct pendant la réception, prioritaire) | `transcoder` |
 | `search` | relais de l'outbox PostgreSQL (`search-sync`) | `search-sync` |
+
+Les travaux média des workflows et les envois Send to n'utilisent pas ces files : ils attendent dans PostgreSQL
+(`workflow_media_jobs`, envois), où le transcoder les prend par ordre de priorité.
 
 **Supervision** (si installée)
 
 | De | Vers | Port | Objet |
 |---|---|---|---|
 | Prometheus | `api`, `indexer`, `transcoder`, `search-sync`, `ingest`, `workflow` | 9100 (`/metrics`) | métriques `mam_*` |
-| Prometheus | exporters Redis (9121), Elasticsearch (9114), PostgreSQL (9187), MinIO (9000), cAdvisor (8080), node-exporter (9100) | — | dépendances, conteneurs, hôte |
+| Prometheus | exporters Redis (9121), Elasticsearch (9114), PostgreSQL (9187), MinIO (9000), Traefik (8080), cAdvisor (8080), node-exporter (9100) | — | dépendances, conteneurs, hôte |
 | Alloy | Docker Engine, puis Loki | socket Docker (lecture seule), Loki 3100 (`/loki/api/v1/push`) | logs des conteneurs |
-| services | Jaeger | OTLP HTTP 4318 | traces OpenTelemetry |
+| services | Alloy, puis Jaeger | OTLP HTTP 4318 | traces OpenTelemetry et graphe des services |
 | Prometheus | Alertmanager | 9093 | alertes |
 | Grafana | Prometheus, Loki, Jaeger, Alertmanager | réseau interne | consultation |
 
@@ -175,10 +190,10 @@ les workers.
 
 | Tâche | Détail |
 |---|---|
-| Indexation (file `index`) | ffprobe sur le fichier : type réel (vidéo, audio, image, MXF), durée, dimensions, codecs. Il corrige le type MIME déclaré s'il est faux, puis met en file les dérivés (vidéo : vignette + proxy ; image : vignette ; pivot si l'option est active). Format non pris en charge : asset marqué en échec avec un message, **sans bloquer la file** |
+| Indexation (file `index`) | ffprobe sur le fichier : type réel (vidéo, audio, image, MXF), durée, dimensions, codecs. Il corrige le type MIME déclaré s'il est faux, puis met en file les dérivés (vidéo : vignette + proxy ; image : vignette ; pivot si l'option est active) et, dans la même transaction, lance les workflows « Média prêt ». Format non pris en charge : asset marqué en échec avec un message, **sans bloquer la file** |
 | Scans des stockages | indexation en place : liste les dossiers et lit les attributs ; nouveau fichier → asset (clé unique stockage + chemin, aucun doublon) ; modifié → réindexé ; disparu → « absent du stockage » (jamais supprimé) |
 | Surveillance (watch folder) | scans périodiques par stockage surveillé (60 s minimum) ; fichier indexé seulement si sa taille et sa date sont **stables** entre deux observations (`STORAGE_STABLE_SECONDS`) ; scan de réconciliation après une reconnexion |
-| Annuaire AD/LDAP | fil `ldap-sync` : synchronisation des comptes depuis AD/LDAP si elle est activée dans l'interface (une fois par jour par défaut, ou à la demande) ; verrou Redis : une seule à la fois ; exécutions interrompues reprises sans doublon (README, « Annuaire AD/LDAP ») |
+| Annuaire AD/LDAP | fil `ldap-sync` : synchronisation des comptes depuis AD/LDAP si elle est activée dans l'interface (une fois par jour par défaut, ou à la demande) ; verrou Redis : une seule à la fois ; exécutions interrompues reprises sans doublon ([access-control.md](access-control.md#annuaire-adldap-synchronisation-des-comptes)) |
 | Rattrapage (reconcile) | toutes les `RECONCILE_INTERVAL_SECONDS` : remet en file les assets et dérivés restés `pending` ou `processing` trop longtemps (worker arrêté, tâche perdue). Verrou Redis : une seule exécution à la fois |
 | Purge des anciens jobs | une fois par heure : supprime les envois Send to et les scans de stockage **terminés** depuis plus de `JOBS_RETENTION_DAYS` jours (30 par défaut ; le dernier scan de chaque stockage est gardé). Journal d'audit : au-delà de `AUDIT_RETENTION_DAYS` jours (90). Jamais : jobs en cours, dérivés (vignette, proxy, pivot). Verrou Redis : un seul réplica à la fois |
 
@@ -201,15 +216,17 @@ suppression).
 **Rôle** : **produire les fichiers dérivés** et **livrer les envois Send to**. Il organise les jobs, et délègue
 l'exécution de FFmpeg à des conteneurs dédiés.
 
-| Tâche (file `derive`) | Résultat |
+| Tâche | Résultat |
 |---|---|
 | Vignette | JPEG (`THUMBNAIL_WIDTH`) : image d'une photo, ou image représentative d'une vidéo |
 | Proxy vidéo | **toujours H.264 / MP4**, en **SD** (≤ `PROXY_MAX_HEIGHT`, 576 lignes : 1024×576 en 16:9, `PROXY_CRF`, `PROXY_PRESET`), lisible dans le navigateur ; **NVENC** si un GPU NVIDIA est réellement utilisable, sinon libx264 (mode affiché dans le job) |
 | Format pivot | profil choisi dans Paramètres (aucun par défaut ; MXF XDCAM HD422 recommandé) ; décision critère par critère : aucun transcodage si l'original est déjà conforme |
 | Proxy en direct (ingest) | suit l'enregistrement SRT pendant qu'il grossit et produit des segments HLS H.264 envoyés dans MinIO ; à la fin, réassemblé sans réencodage et validé, il **devient le proxy définitif** (sinon calcul habituel) ; segments supprimés une fois le proxy prêt |
+| Travaux média des workflows | transcodage, contrôle qualité, sonie, sous-titres, transcription Whisper, incrustation, copies, dépôts… : pris en base par ordre de priorité, jusqu'à `WORKFLOW_MEDIA_CONCURRENCY` à la fois ([workflows.md](workflows.md)) |
 | Transferts des workflows (Livrer, Archiver, Restaurer) | SFTP (Paramiko), FTP / FTPS (ftplib), S3 (boto3) vers les destinations de Paramètres → Destinations, depuis le nœud media |
 | Texte à l'image (OCR) | images extraites par un conteneur FFmpeg, lues par Tesseract dans le transcoder (CPU, un fil par job) |
 | Watch folders des workflows (fil `workflow-watch`) | surveille les dossiers SMB/NFS des déclencheurs **Watch folder** (montages du nœud media), importe chaque fichier stable et lance le workflow ([workflows.md](workflows.md#watch-folder)) ; actif si `WORKFLOW_MEDIA_CONCURRENCY` > 0 |
+| Sauvegardes de la base | vers un stockage SMB/NFS ou une destination ([installation, § 14](installation.md#14-sauvegarde-et-restauration)) ; en Compose, aussi la copie locale et la restauration (en Swarm : [db-backup](#db-backup)) |
 | Envois Send to (fils dédiés, `SEND_CONCURRENCY`) | copie vers le stockage `ply`, contrôle PAD (EBU R 103, EBU R 128), transcodage et encapsulation AS-10 (bmx) si nécessaire, contrôle du fichier final, renommage atomique, vérification à destination ; ou livraison au format pivot (« Envoyer quand même ») |
 
 **Déroulement d'un job** :
@@ -242,8 +259,10 @@ file Redis ──▶ transcoder ──(HTTP + LAUNCHER_TOKEN)──▶ ffmpeg-la
   par la file (`TASK_VISIBILITY_TIMEOUT`). Un envoi Send to interrompu recommence depuis le début, et son dossier
   temporaire est supprimé.
 
-**Échanges** : Redis, PostgreSQL, MinIO, ffmpeg-launcher, montages `/storages`. Il n'écrit **que** dans les
-dossiers temporaires `.theia-send-<id>` des stockages `ply` ; les sources indexées ne sont jamais écrites.
+**Échanges** : Redis, PostgreSQL, MinIO, ffmpeg-launcher, montages `/storages`, destinations externes. Il n'écrit sur un
+stockage que pour un envoi (`ply`), un dépôt ou une sauvegarde, toujours sous un nom temporaire puis renommé. Un original
+indexé n'est jamais modifié ; il n'est supprimé que par une action explicite d'un workflow (brique Supprimer « L'asset et ses
+fichiers », option « supprimer la source » d'un watch folder), jamais sur un stockage en lecture seule.
 
 **Ne fait pas** : aucun accès au socket Docker (seul le lanceur l'a), aucune indexation, aucune réception de
 flux.
@@ -258,8 +277,8 @@ transcoder, dans un conteneur jetable et restreint.
 | Point | Détail |
 |---|---|
 | API interne | `POST /jobs` (exécuter un job, progression en flux), `GET /capacity` (places), `GET /nvenc` et `GET /opencl` (GPU utilisable pour NVENC / pour l'analyse EBU R 103 ? essai réel), `GET /health` ; jeton `LAUNCHER_TOKEN` comparé à temps constant ; **aucun port publié** |
-| Validation | outils autorisés : `ffmpeg`, `raw2bmx`, `mxf2raw` ; nombre et taille des arguments bornés ; chemins limités à `/work/<job>/` (et `/output` pour un envoi) ; montages choisis **par le lanceur**, jamais fournis par l'appelant |
-| Conteneur créé | image fixe (`FFMPEG_JOB_IMAGE`), **aucun réseau**, système de fichiers en lecture seule, UID 10001, toutes capacités retirées, `no-new-privileges`, limites `FFMPEG_CONTAINER_CPUS` / `_MEMORY` / `_PIDS` ; GPU attribué si NVENC (proxy) ou OpenCL (contrôle PAD) est utilisable |
+| Validation | outils autorisés : `ffmpeg`, `raw2bmx`, `mxf2raw`, et `python3` (brique Script, arguments fixés) ; nombre et taille des arguments bornés ; chemins limités à `/work/<job>/` (et `/output` pour un envoi) ; montages choisis **par le lanceur**, jamais fournis par l'appelant |
+| Conteneur créé | image fixe (`FFMPEG_JOB_IMAGE`), **aucun réseau** (seule exception : un script « avec accès réseau », relié au seul [script-proxy](#script-proxy)), système de fichiers en lecture seule, UID 10001, toutes capacités retirées, `no-new-privileges`, limites `FFMPEG_CONTAINER_CPUS` / `_MEMORY` / `_PIDS` ; GPU attribué si NVENC (encodage), OpenCL (contrôle PAD) ou CUDA (transcription) est utilisable |
 | Limite | 12 conteneurs au maximum, ramenée selon le CPU et la mémoire de l'hôte (valeur journalisée `launcher_ready`) ; refus (429) au-delà, en seconde barrière après les places Redis |
 | Fiabilité | appels Docker courts limités à 30 s ; flux de journaux et attentes de fin sur une connexion Docker propre à chaque job ; verrou interne attendu 30 s au plus (sinon **503**, que le transcoder traite comme un lanceur plein : attente sans consommer les tentatives) ; `/health` en **échec si le verrou est tenu plus de 2 min** (Swarm remplace le lanceur en 4 min environ) ; lanceur injoignable pendant un redémarrage : jobs, dérivés et proxys en attente, jamais en échec (constat du test de charge de 2 h, 22/12/2026) |
 | Nettoyage | conteneur **toujours supprimé** à la fin (succès, échec, délai, appelant déconnecté) ; au démarrage, suppression des conteneurs de jobs restants ; toutes les 30 s, suppression des orphelins |
@@ -273,13 +292,13 @@ petit service à l'API très étroite, plutôt que donné au transcoder, qui man
 
 ### Conteneurs de jobs FFmpeg
 
-**Rôle** : exécuter **un seul** traitement FFmpeg, ou bmx pour un envoi PAD, puis disparaître.
+**Rôle** : exécuter **un seul** traitement (FFmpeg, bmx pour un envoi PAD, Whisper, script d'un workflow), puis disparaître.
 
 - Ils sont créés par ffmpeg-launcher, avec l'étiquette `mam.ffmpeg-job`, et visibles pendant le job avec
   `docker ps --filter label=mam.ffmpeg-job`.
 - Ils ne voient que le dossier de leur job : `/work/<job>`, ou `/output` (le dossier temporaire d'un envoi sur
   le stockage `ply`).
-- Sans réseau, ils ne peuvent ni joindre la base, ni MinIO, ni Internet, même si un fichier piégé exploitait une
+- Sans réseau (sauf script autorisé, voir [script-proxy](#script-proxy)), ils ne peuvent ni joindre la base, ni MinIO, ni Internet, même si un fichier piégé exploitait une
   faille de FFmpeg.
 - Leurs logs (stderr de FFmpeg) sont collectés sous `service="ffmpeg-job"` (Loki, niveau error). Le statut
   et l'erreur restent en base après leur suppression.
@@ -311,14 +330,17 @@ fichiers.
 
 | Étape | Détail |
 |---|---|
-| Déclenchement | pas dans ce service : l'**indexer** crée l'exécution et ses étapes dans la transaction qui marque le média indexé (déclencheur « Média prêt ») ; l'**api** pour un lancement manuel |
+| Déclenchement | dans ce service : « Recherche enregistrée » et « Planifié ». Ailleurs : **indexer** (« Média prêt », dans la transaction qui marque le média indexé), **api** (lancement manuel, « Webhook »), **transcoder** (« Watch folder ») |
 | Exécution | `WORKFLOW_CONCURRENCY` fils prennent chacun une étape prête (`FOR UPDATE SKIP LOCKED`), exécutent l'action avec les droits du propriétaire du workflow, puis valident en une transaction « action faite + étape terminée + briques suivantes prêtes » (une étape par brique et par job : jonction exécutée une fois) |
 | Échec | transaction annulée, échec noté ; nouvel essai avec délai croissant pour une erreur passagère, échec définitif sinon (relance depuis la page Workflows) |
+| Abandon | un job annulé arrête ses travaux en attente ou en cours, et les sous-workflows qu'il attendait |
+| Alertes | lit Alertmanager et prévient les administrateurs ; prévient l'utilisateur dont le workflow ou le proxy a échoué ([observability.md](observability.md#alertes)) |
 
-**Ne fait pas** : aucun transcodage (Send to : envoi mis en file pour le transcoder), aucun accès aux fichiers.
-Sans état local : plusieurs réplicas possibles. Les travaux média des briques (transcodage, analyse, transcription
-Whisper…) sont mis en file pour le **transcoder** du worker, dans des conteneurs FFmpeg dédiés. Les jobs terminés, leurs
-travaux média et leurs fichiers sont purgés après `JOBS_RETENTION_DAYS` (30 j), comme les autres jobs.
+**Ne fait pas** : aucun traitement de fichier ; travaux média et envois Send to sont confiés au [transcoder](#transcoder).
+Sans état local : plusieurs réplicas possibles. Les jobs terminés, leurs travaux et leurs fichiers sont purgés après
+`JOBS_RETENTION_DAYS` (30 j), comme les autres jobs.
+
+---
 
 ### script-proxy
 
@@ -326,20 +348,6 @@ travaux média et leurs fichiers sont purgés après `JOBS_RETENTION_DAYS` (30 j
 est placé sur un réseau interne sans sortie (`mam-script-egress` en Swarm, `mam_script-egress` en Compose) où seul ce
 proxy est joignable ; il n'autorise que les hôtes d'API déclarés ou Internet selon la brique, jamais les services de
 Theia, et journalise chaque connexion (`mam/script_proxy.py`).
-
----
-
-### guardian
-
-**Rôle** : deux tâches légères, sur le worker en Swarm.
-
-- **Guetteur** : interroge `http://api:8000/ready` toutes les 30 s ; après 5 minutes sans réponse, un message aux administrateurs, puis
-  un seul au retour. Ses réglages sont gardés dans son volume (`/data/guardian.json`) : il prévient même manager éteint.
-- **Intégrité des médias** (`mam/fixity.py`) : empreinte SHA-256 de chaque original, relue lentement (table `file_checks`). Lecture seule.
-  Un média supprimé n'est jamais signalé ; un fichier introuvable est revérifié une heure plus tard.
-
-Réglages : Paramètres → Notifications (alertes) et Paramètres → Intégrité des médias. Détails :
-[observability.md](observability.md).
 
 ---
 
@@ -394,6 +402,32 @@ partage.
 
 ---
 
+### guardian
+
+**Rôle** : deux tâches légères, sur le worker en Swarm.
+
+- **Guetteur** : interroge `http://api:8000/ready` toutes les 30 s ; après 5 minutes sans réponse, un message aux administrateurs, puis
+  un seul au retour. Ses réglages sont gardés dans son volume (`/data/guardian.json`) : il prévient même manager éteint.
+- **Intégrité des médias** (`mam/fixity.py`) : empreinte SHA-256 de chaque original, relue lentement (table `file_checks`). Lecture seule.
+
+Réglages : Paramètres → Notifications (alertes) et Paramètres → Intégrité des médias. Détails :
+[observability.md](observability.md).
+
+**Ne fait pas** : il ne répare rien et ne copie rien. Arrêté lui-même (worker éteint), il ne peut prévenir personne.
+
+---
+
+### db-backup
+
+**Rôle** (Swarm) : copie locale planifiée de la base, dans `/srv/DB_PGSQL/BACKUP` sur le nœud de la base, et restauration
+demandée dans Paramètres → Sauvegardes de la base. Il lit la base par `pg_dump` et n'a accès à aucun stockage SMB/NFS : les
+sauvegardes vers un stockage ou une destination partent du [transcoder](#transcoder).
+
+En Compose, le transcoder fait aussi ce travail ; `db-backup-init` prépare seulement le dossier au démarrage, puis s'arrête.
+Réglages, contenu et restauration : [installation, § 14](installation.md#14-sauvegarde-et-restauration).
+
+---
+
 ## Infrastructure
 
 ### postgres
@@ -407,10 +441,19 @@ partage.
   `scripts/upgrade-datastores.sh` ([déploiement](deployment.md)).
 - Schéma géré par **Alembic** (`migrations/`), appliqué par l'API au démarrage.
 - Table `rights_version` : version du cache des droits, incrémentée à chaque changement de droits.
-- Volume `mam_pgdata`. C'est la donnée la plus critique : recopiée en continu sur un
-  worker (service `postgres-replica`) et sauvegardée depuis Paramètres → Sauvegardes de la base ou par `scripts/backup.sh`
-  ([déploiement, chapitre 9](deployment.md#9-réplique-sauvegarde-et-restauration)).
+- Volume `mam_pgdata`. C'est la donnée la plus critique : elle est sauvegardée ([installation, § 14](installation.md#14-sauvegarde-et-restauration)).
 - Aucun port publié.
+
+### postgres-replica
+
+**Rôle** (Swarm avec au moins un worker) : seconde base PostgreSQL, qui recopie la première en continu (réplication
+asynchrone).
+
+- PostgreSQL en panne sur le manager : la réplique devient seule la base principale, et l'application s'y reconnecte.
+- **Machine** du manager perdue ou en veille : pas de bascule automatique, la promotion est une décision humaine.
+- Les deux bases sont pilotées par `deploy/postgres/ha.sh`. Pannes, commandes et retour :
+  [déploiement, chapitre 9](deployment.md#9-réplique-sauvegarde-et-restauration).
+- Ce n'est pas une sauvegarde : une suppression par erreur y est recopiée aussitôt.
 
 ### redis
 
@@ -424,11 +467,12 @@ protocole ; Redis 7.4 (RSALv2/SSPL) a été remplacé. Valkey ne lit pas les don
 | `mam:q:*` | files de tâches `index`, `derive`, `search` : tentatives limitées, reprise des tâches abandonnées, liste des échecs |
 | `mam:dedup:*` | anti-doublon : une même tâche n'est pas mise deux fois en file |
 | `mam:ffmpeg:slots` | places FFmpeg (12 au plus, tous workers confondus), avec bail renouvelé |
-| `mam:lock:*` | verrous (rattrapage, reconstruction de l'index) |
+| `mam:lock:*`, `mam:ldap:sync:*`, `mam:retention:lock` | verrous (rattrapage, reconstruction de l'index, synchronisation AD/LDAP, purge) |
+| `mam:alerts`, `mam:db-restore` | alertes déjà envoyées ; restauration de la base en cours |
 | `mam:media:*` | jetons média (courts, hachés) |
 | `mam:login:*` | compteurs d'échecs de connexion |
 | `mam:rights:{compte}` | cache des droits par dossier d'un compte : une seule entrée par compte, réécrite à chaque recalcul (15 min au plus, 1 Mo au plus), valable pour la version de `rights_version` qu'elle porte |
-| `mam:*:heartbeat` | battements de cœur d'ingest et de storage-mounter |
+| `mam:*:heartbeat` | battements de cœur d'ingest, de storage-mounter et de workflow |
 | `mam:worker:{service}:{instance}` | battement de cœur de chaque instance d'indexer, de transcoder et de search-sync (toutes les 15 s, expire après 60 s, retiré à l'arrêt propre) : fils, fils occupés, heure de démarrage ; identifiant aléatoire, sans nom d'hôte. Lu par `GET /system/workers` (page Activité) |
 
 - Persistance AOF (`appendonly yes`), sans éviction silencieuse (`noeviction`, `REDIS_MAXMEMORY`).
@@ -457,6 +501,16 @@ protocole ; Redis 7.4 (RSALv2/SSPL) a été remplacé. Valkey ne lit pas les don
 - ⚠ Seuils de disque : à 90 %, il n'alloue plus de nouveaux index ; à 95 %, il passe ses index **en lecture
   seule**. L'API se replie alors sur la recherche SQL et le signale.
 
+### traefik
+
+**Rôle** (Swarm, production) : entrée HTTPS. Il redirige HTTP vers HTTPS, porte le certificat et répartit les requêtes entre
+les réplicas de l'API et Grafana.
+
+- Délais longs (1 h) pour les dépôts volumineux ; journal d'accès dans Loki, métriques et date d'expiration du certificat dans
+  Grafana. Tableau de bord derrière un mot de passe.
+- Il lit le socket Docker en lecture seule pour découvrir les services. Certificat et accès par adresse IP :
+  [déploiement, chapitre 10](deployment.md#10-supervision-logs-routage).
+
 ---
 
 ## Facultatifs
@@ -480,13 +534,18 @@ Fichier `docker-compose.monitoring.yml`.
 | Service | Rôle |
 |---|---|
 | Prometheus | collecte les métriques `mam_*` des services et celles des exporters ; règles d'alerte |
-| Alertmanager | alertes (aucune notification par défaut, affichées dans Grafana) |
+| Alertmanager | regroupe les alertes, affichées dans Grafana ; Theia les y lit pour prévenir les administrateurs (Paramètres → Notifications) |
 | cAdvisor | CPU, mémoire, réseau et OOM de chaque conteneur, conteneurs FFmpeg compris |
 | node-exporter | CPU, mémoire et disques de l'hôte |
 | exporters Redis, Elasticsearch, PostgreSQL | état des dépendances (comptes de lecture seule) |
 | Jaeger | traces OpenTelemetry (échantillonnage `OTEL_SAMPLE_RATIO`) |
-| Grafana | 11 tableaux de bord provisionnés (vue d'ensemble, FFmpeg, files, indexation, ingest, stockages, médiathèque, logs, traces et graphe des services…), liens vers les logs et les traces ; annotations « Alertes Theia » désactivées par défaut (bouton en haut de chaque tableau) ; port 3000 |
+| Grafana | 12 tableaux de bord provisionnés (vue d'ensemble, FFmpeg, files, indexation, ingest, stockages, médiathèque, logs, traces et graphe des services…), liens vers les logs et les traces ; annotations « Alertes Theia » désactivées par défaut (bouton en haut de chaque tableau) ; port 3000 |
 | observability-setup | job ponctuel : crée les comptes de supervision dans Elasticsearch et PostgreSQL |
+
+### Services d'essai
+
+Jamais démarrés en production : `samba-test` et `nfs-test` (partages SMB et NFS d'essai), `mxl-demo-generator` (flux MXL de
+démonstration, [installation, § 10 bis](installation.md#10-bis-ingest-mxl-activé-par-défaut-bêta)).
 
 ---
 
@@ -514,3 +573,6 @@ l'asset, puis étapes 2 à 5.
 **Send to** : depuis la fiche (**api**), l'envoi est confié au **transcoder**. Il copie l'original dans le
 dossier temporaire du stockage `ply`, contrôle, transcode si nécessaire dans un **conteneur FFmpeg/bmx**,
 contrôle le résultat, publie par renommage atomique et vérifie le fichier à destination.
+
+**Workflow** : le job créé par son déclencheur est avancé par **workflow** ; les briques qui traitent un fichier passent par le
+**transcoder** et un **conteneur FFmpeg**, puis **workflow** passe à la brique suivante.

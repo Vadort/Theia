@@ -15,9 +15,9 @@ d'exploitation `scripts/swarm.sh`.
 | **Déploiement réel sur un Swarm à trois nœuds** (manager + 2 workers) | **testé sur un cluster de test** (3 nœuds Docker 29 « Docker-in-Docker » sur une même machine, pas sur le serveur de production) | `scripts/install.sh --worker root@W1 --worker root@W2 --no-build`, **logs et supervision compris**, de bout en bout : placement constaté (API, indexer, données sur le manager ; lanceur sur chaque worker ; transcoder + ingest sur le worker 1 ; transcoder-extra sur le worker 2), `verify` vert. **Transcodages parallèles** : 12 vidéos de 60 s déposées sur NFS → 36 jobs (vignette, proxy, pivot) tous `ready`, jusqu'à 4 conteneurs FFmpeg sur **chaque** worker en même temps, **8 au total au maximum**, aucun sur le manager, aucun conteneur restant à la fin. **SMB et NFS** (serveurs de test) ajoutés une fois par l'API : montés `rw` sur les 3 nœuds. **Ingest SRT** reçu sur l'IP du worker 1 (flux chiffré de 45 s) : enregistré, proxy en direct publié (23 segments) puis réutilisé comme proxy final sans réencodage, média indexé ; une source écrivant sur NFS dépose le fichier sur le partage et le scan suivant ne crée pas de doublon. **Logs** : Loki reçoit les 3 nœuds (étiquette `node`), y compris les conteneurs FFmpeg ; **supervision** : sources Grafana Prometheus, Loki et Jaeger OK (Alertmanager : service actif, mais Grafana répond « Plugin unavailable » à son test d’état), 10 tableaux de bord, toutes les cibles Prometheus `up`. Corrigé grâce à cet essai : métriques de `transcoder-extra` non collectées. Essai précédent à 2 nœuds : mot de passe Elasticsearch, tmpfs, dossier des montages, alias réseau des services de montage, scans arrêtés si PostgreSQL démarre après l'indexer. **Non testés** : deux machines physiques distinctes (pare-feu, latence), 3 ou 4 workers, coupure d'un worker pendant un transcodage |
 | Configurations Prometheus / Loki / Alloy / Grafana | testées | `tests/test_monitoring.py`, `tests/test_logs_stack.py` ; tableaux de bord et alertes communs à Compose (déjà en production) |
 | Lecture des secrets par fichier (`*_FILE`) | testée | `tests/test_secretfiles.py` |
-| HTTPS (Traefik, `stack.prod.yml`) | rendu validé ; certificat auto-signé (création, renouvellement) testé hors Swarm (`tests/test_swarm_tls.py`) ; certificat réel non testé | dépend de votre DNS et de votre certificat |
+| HTTPS (Traefik, `stack.prod.yml`) | en service sur un cluster de deux nœuds (manager et worker) avec un certificat auto-signé (création, renouvellement : `tests/test_swarm_tls.py`) ; certificat d'une autorité publique non testé | dépend de votre DNS et de votre certificat |
 | Plus de trois nœuds, registre d'images | **non testé** | procédure standard Docker, chapitre 4 ; le script accepte 4 workers |
-| Annuaire AD/LDAP (secret `mam_secret_key`) | rendu validé ; synchronisation testée hors Swarm | OpenLDAP réel en LDAPS/StartTLS (`tests/test_ldap_real.py`, e2e) ; sous Swarm, seule la lecture du secret par fichier est testée |
+| Annuaire AD/LDAP (secret `mam_secret_key`) | rendu validé ; synchronisation testée hors Swarm | OpenLDAP réel (`tests/test_ldap_real.py`, e2e) et Active Directory réel (contrôleur de domaine Samba, `tests/test_ad_real.py`), en LDAPS et StartTLS ; sous Swarm, seule la lecture du secret par fichier est testée |
 | Ingest MXL (`stack.mxl.yml`) | rendu validé par Docker ; installation testée avec faux Docker (nœud unique et worker d'ingest, `tests/test_install_script.py`) ; catalogue publié par l'ingest et lu par l'api testé (`tests/test_mxl_catalog.py`) ; **réception d'un flux MXL réel sous Swarm non testée** | ingest MXL sur le nœud de l'ingest (premier worker ou nœud unique) ; voir chapitre 10 |
 
 ## 1. Architecture
@@ -25,13 +25,14 @@ d'exploitation `scripts/swarm.sh`.
 ```
                       ┌──── manager : « data » + « app » (mam.data, mam.app) ─────┐
    navigateur ──►     │ postgres  redis  minio  elasticsearch      volumes LOCAUX │
-   (HTTP/HTTPS)       │ api  indexer  search-sync                                  │
+   (HTTP/HTTPS)       │ api  indexer  search-sync  db-backup  traefik (prod)       │
         │             │ prometheus  grafana  alertmanager                          │
         ▼             │ storage-mounter PRINCIPAL (Compose, hors Swarm)            │
  accès direct (host)  └────────────────────────────────────────────────────────────┘
  (local : :8000 sur                     ▲ réseau overlay mam-backend (attachable)
   le nœud mam.app)    ┌──── worker 1 : « media » + « ingest » ──────────────────────┐
  ou Traefik (prod)    │ transcoder  ffmpeg-launcher  ingest      (socket Unix local)│   SRT 9000-9003/udp (host)
+                      │ workflow  script-proxy  guardian  postgres-replica          │
                       │ conteneurs FFmpeg dédiés (créés par le lanceur du nœud)     │
                       │ storage-mounter SECONDAIRE (Compose, hors Swarm)            │
                       └────────────────────────────────────────────────────────────┘
@@ -56,11 +57,13 @@ flux, et peuvent être saturés sans effet sur l'interface. Plusieurs workers : 
 | Service | Image | Placement | Volumes | Exposition | Réplicas |
 |---|---|---|---|---|---|
 | postgres, redis, minio, elasticsearch | officielles, épinglées | `mam.data` | locaux | aucune | 1 |
+| postgres-replica | officielle | `mam.replica` | local (`pgreplica`) | — | 1, dès qu'il y a un worker (chapitre 9) |
 | api | `mam-runtime` | `mam.app` | montages SMB/NFS (ro), tmpfs des métriques | local : `:8000` publié en mode host (nœuds `mam.app`) ; prod : Traefik | `API_REPLICAS` (local : au plus un par nœud `mam.app`, ramené automatiquement ; CPU réservé : `API_CPU_RESERVATION`, 0.25) |
 | indexer | `mam-media` | `mam.app` | montages SMB/NFS (ro) | — | `INDEXER_REPLICAS` |
 | transcoder | `mam-media` | `mam.ingest` | `mam-ffmpeg-work`, `launchersock`, montages (ro) | — | `TRANSCODER_REPLICAS` |
 | transcoder-extra | `mam-media` | `mam.media` sans `mam.ingest` | idem ; jamais de proxy en direct (`TRANSCODER_LIVE=0`) | — | global (un par worker supplémentaire, aucun sinon) |
 | db-backup | `mam-media` | `mam.data` | `/srv/DB_PGSQL` | — | 1 (copie locale de la base, un `pg_dump` par créneau) |
+| workflow, script-proxy | `mam-runtime` | `mam.media` | — | — | `WORKFLOW_REPLICAS` / 1 |
 | guardian | `mam-runtime` | `mam.ingest` | `guardiandata`, stockages en lecture seule | — | 1 (guetteur, intégrité des médias) |
 | ffmpeg-launcher | `mam-runtime` | `mam.media` | socket Docker, `launchersock` | — | global (un par nœud media) |
 | ingest | `mam-media` | `mam.ingest` | `mam_ingestwork`, montages (rw) | 9000-9003/udp, mode host | 1 |
@@ -504,7 +507,7 @@ incident : `docker volume rm mam_pgdata_pre_upgrade mam_redisdata_pre_upgrade`.
 | `mam_es_password` | Elasticsearch (`elastic`) ; application, setup |
 | `mam_launcher_token`, `mam_mounter_token` | transcoder ↔ lanceur ; API ↔ storage-mounter |
 | fichier `mounter_peer_token` (pas un secret Swarm) | storage-mounter du manager ↔ celui du worker : identifiants SMB transmis chiffrés. Créé par `scripts/swarm.sh mounter` dans `/etc/mam/secrets`, copié dans `~/.mam-node/secrets` du worker ; ni l'API ni les autres services ne le reçoivent. Rotation : le remplacer sur le manager, puis `mounter` et `worker-mounter` |
-| `mam_secret_key` | API, indexer : chiffrement des secrets saisis dans l'interface (mot de passe du compte de service AD/LDAP, conservé chiffré en base) |
+| `mam_secret_key` | tous les services de Theia, sauf le lanceur FFmpeg : secrets saisis dans l'interface, adresses de webhook ([détail](installation.md#cle-des-secrets)) |
 | `mam_grafana_admin_password`, `mam_es_monitor_password`, `mam_pg_monitor_password` | Grafana, exporters, setup |
 | `mam_tls_cert`, `mam_tls_key` | Traefik (prod) |
 
@@ -530,10 +533,9 @@ le recopier sur le worker). Certificat TLS : `scripts/swarm.sh tls cert key` (no
 dans `deploy/swarm/prod.override.env`), puis `deploy prod` ; auto-signé : renouvelé par `deploy prod`, ou à la demande
 `scripts/swarm.sh tls --self-signed`.
 
-`mam_secret_key` : après une rotation (`MAM_SECRET_SECRET_KEY=mam_secret_key_v2`, `deploy`), le mot de passe du
-compte de service AD/LDAP chiffré avec l'ancienne clé devient illisible ; l'écran Annuaire AD/LDAP le signale :
-le ressaisir. Une migration depuis Compose (`scripts/swarm.sh secrets --from-env .env`) reprend `MAM_SECRET_KEY`
-du `.env` : le mot de passe enregistré reste lisible.
+`mam_secret_key` : une rotation (`MAM_SECRET_SECRET_KEY=mam_secret_key_v2`, `deploy`) rend illisibles tous les secrets saisis dans
+l'interface ; ce qu'il faut ressaisir : [installation, § 15](installation.md#cle-des-secrets). Une migration depuis Compose (`scripts/swarm.sh secrets --from-env .env`) reprend `MAM_SECRET_KEY`
+du `.env` : ces secrets restent lisibles.
 
 ## 9. Réplique, sauvegarde et restauration
 
@@ -609,24 +611,9 @@ Vérifié par `scripts/pannes/pannes.py`, qui coupe un ou deux services au milie
 
 ### Sauvegardes
 
-**Depuis l'interface (recommandé)** : Paramètres → **Sauvegardes de la base** (administrateurs).
-
-- **Quand** : certains jours à heure fixe (tous les jours à 02:30 par défaut), ou toutes les 1 à 12 h ; **Sauvegarder
-  maintenant** pour une copie immédiate. Un créneau manqué (machine en veille) est rattrapé une fois au retour ; un échec est
-  retenté 3 fois, à 10 minutes d'intervalle.
-- **Où** : un dossier d'un **stockage SMB ou NFS** en lecture et écriture (page Stockages), ou une **destination SFTP, FTPS,
-  FTP ou S3** de Paramètres → Destinations (à tester là-bas). Le dossier choisi sur un stockage n'est jamais indexé comme média.
-- **Copie locale** : activée par défaut (case à décocher), aux mêmes horaires, en plus de la réplique et de la destination
-  ci-dessus. `/srv/DB_PGSQL/BACKUP` sur le serveur de la base (nœud `mam.data` en Swarm, service `db-backup`), créé au
-  déploiement et lisible avec `sudo` ; autre emplacement : `DB_BACKUP_HOST_ROOT`. Une panne du disque de ce serveur emporte la
-  base et ces copies : gardez la réplique, ou ajoutez une destination ailleurs.
-- **Quoi** : dump complet compressé (`pg_dump -Fc`), relu en entier avant d'être déposé sous son nom final
-  (`theia-base-<date>-<id>.dump`). Les médias et `MAM_SECRET_KEY` n'y sont pas : garder la clé à part.
-- **Rotation** : les N dernières sauvegardes planifiées sont gardées (14 par défaut). Celles lancées à la main restent jusqu'à
-  leur suppression dans l'historique. Theia ne supprime que les fichiers qu'il a écrits.
-  Stockage ou destination retiré de Theia entre-temps : la sauvegarde sort de la liste, son fichier reste sur place (signalé dans
-  les journaux).
-- Exécution par le service transcoder (il a les montages) ; copie locale en Swarm : service `db-backup`. Alertes : dernière sauvegarde en échec, créneau en retard de 2 h.
+**Depuis l'interface (recommandé)** : Paramètres → **Sauvegardes de la base**. Horaires, destinations, rotation, récupération d'un
+fichier : [installation, § 14](installation.md#14-sauvegarde-et-restauration), identiques en Swarm. Seule différence : la copie
+locale (`/srv/DB_PGSQL/BACKUP`) est faite sur le nœud `mam.data` par le service `db-backup`.
 
 **En ligne de commande** : `scripts/swarm.sh backup [--with-media]` (= `scripts/backup.sh`), **sur le nœud data** : dump PostgreSQL vérifié
 (relu en entier) depuis le conteneur `mam_postgres`, archive du volume `mam_miniodata` avec `--with-media`,
@@ -641,28 +628,12 @@ rotation, fichiers 0600 dans `BACKUP_DIR` (`~/mam-backups`). Planification (cron
 La dernière ligne répare chaque nuit l'index de recherche (synchronisations abandonnées pendant une panne
 d'Elasticsearch, documents en retard ou orphelins), sans interrompre la recherche.
 
-⚠ Copier `~/mam-backups` hors du serveur. Elasticsearch et Redis n'ont pas besoin de sauvegarde : l'index se reconstruit
-depuis PostgreSQL (`reindex`), Redis garde ses files sur disque et le travail perdu est remis en file depuis PostgreSQL.
-
-**Récupérer une sauvegarde locale** (sur le serveur de la base ; dossier réservé à Theia, d'où `sudo`) :
-
-```bash
-sudo ls -lh /srv/DB_PGSQL/BACKUP                       # sauvegardes présentes
-# copier la plus récente dans son dossier personnel, lisible par son compte
-F=$(sudo sh -c 'ls -t /srv/DB_PGSQL/BACKUP/*.dump | head -1')
-sudo install -o "$(id -un)" -m 600 "$F" ~/
-# depuis un autre poste, une fois copiée :
-scp 'UTILISATEUR@SERVEUR:theia-base-*.dump' .
-```
-
-Le fichier peut ensuite être glissé dans Paramètres → **Sauvegardes de la base** → **Restaurer**, ou donné à `restore.sh`. Il
-contient les comptes et les réglages : à garder en lieu sûr.
+⚠ Copier `~/mam-backups` hors du serveur.
 
 ### Restauration
 
-Theia fonctionne : Paramètres → **Sauvegardes de la base** → **Restaurer**, avec aperçu et retour arrière
-([installation, § 14](installation.md#14-sauvegarde-et-restauration)) ; travail fait par le service `db-backup`, la réplique
-suit. Theia ne démarre plus : le script ci-dessous.
+Theia fonctionne : Paramètres → **Sauvegardes de la base** → **Restaurer**, avec aperçu et retour arrière (travail du service
+`db-backup`). Theia ne démarre plus : le script ci-dessous.
 
 Sur le serveur de la base principale (`scripts/swarm.sh db-status`) :
 
@@ -673,9 +644,8 @@ scripts/swarm.sh restore FICHIER            # restaure, puis relance les service
 scripts/swarm.sh reindex
 ```
 
-La sauvegarde est relue en entier, puis restaurée dans une base neuve pendant que Theia tourne ; elle ne remplace l'actuelle
-qu'une fois complète. Un fichier abîmé ou une coupure en route ne change donc rien. L'ancienne base est gardée à côté
-(`mam_avant_<date>`), et la réplique suit d'elle-même. Sauvegarde d'une autre version de Theia : `deploy prod` ensuite.
+Le déroulement est celui décrit au [§ 14 de l'installation](installation.md#14-sauvegarde-et-restauration) ; la réplique suit
+d'elle-même. Sauvegarde d'une autre version de Theia : `deploy prod` ensuite.
 Médias : `docker run --rm -v mam_miniodata:/data -v ~/mam-backups:/b alpine tar xzf /b/mam-media-<date>.tar.gz -C /data`,
 services arrêtés.
 

@@ -1,8 +1,8 @@
 # Theia — installation et exploitation
 
-Ce guide décrit l'installation et l'exploitation de Theia **sur un serveur unique avec Docker Compose**. C'est
-le mode utilisé en production aujourd'hui, et celui que prend en charge `scripts/install.sh`. Pour un cluster
-Docker Swarm (plusieurs nœuds, secrets Swarm, Traefik), voir [deployment.md](deployment.md). Rôle détaillé de chaque service :
+Ce guide décrit l'installation et l'exploitation de Theia **sur un serveur unique avec Docker Compose**.
+`scripts/install.sh` installe aussi Theia en **Docker Swarm** (plusieurs serveurs, secrets Swarm, HTTPS par Traefik) : voir
+[deployment.md](deployment.md). Rôle détaillé de chaque service :
 [services.md](services.md). Le détail fonctionnel
 de chaque domaine est dans les guides thématiques ([API et recherche](api.md), [droits](access-control.md),
 [traitement des médias](media-processing.md), [ingest et stockages](ingest.md), [logs et supervision](observability.md),
@@ -50,20 +50,8 @@ Ubuntu, installation de Docker (manuelle, hors script) : https://docs.docker.com
 
 ## 2. Architecture et services
 
-```
-navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au démarrage)
-                             │            │             │
-                         PostgreSQL     Redis        MinIO (S3)        Elasticsearch
-                       (vérité : assets, (files de    (originaux,       (index de recherche,
-                        droits, jobs)    tâches,       vignettes,        reconstructible ;
-                                         places FFmpeg) proxys, pivots)   médias seulement)
-                             ▲            ▲             ▲                  ▲
-   indexer (ffprobe, scans des stockages, surveillance)  search-sync (PostgreSQL → ES)
-   transcoder (vignettes, proxys H.264, pivots, envois Send to) ──▶ ffmpeg-launcher ──socket──▶ conteneurs FFmpeg
-   ingest (réception SRT en UDP ; flux MXL en mémoire partagée)        (un par job, 12 au plus, supprimés à la fin)
-   storage-mounter (montages SMB/NFS sous STORAGE_HOST_ROOT, seul service privilégié)
-   api et indexer ──LDAPS/StartTLS──▶ annuaire AD/LDAP (facultatif : connexion et synchronisation des comptes)
-```
+Schéma des échanges et rôle détaillé de chaque service : [services.md](services.md#vue-densemble). Ce tableau donne ce qui
+sert à l'exploitation : image, port et données.
 
 | Service | Image (cible du Dockerfile) | Rôle | Port publié | Données |
 |---|---|---|---|---|
@@ -74,8 +62,10 @@ navigateur ──HTTP :8000──▶ api (FastAPI + interface web, migrations au
 | `api` | `runtime` | API, interface web, `alembic upgrade head` au démarrage ; vérifie le mot de passe des comptes de l'annuaire | **8000** | — |
 | `indexer` | `media` | ffprobe, scans et surveillance des stockages, rattrapage, synchronisation AD/LDAP | aucun | — |
 | `search-sync` | `runtime` | outbox PostgreSQL → Elasticsearch | aucun | — |
+| `workflow` | `runtime` | moteur des workflows, alertes | aucun | — |
+| `script-proxy` | `runtime` | accès réseau des scripts de workflow | aucun | — |
 | `guardian` | `runtime` | prévient quand Theia ne répond plus ; relit les originaux pour repérer un fichier abîmé ou disparu | aucun | `guardiandata` (copie des réglages) |
-| `transcoder` | `media` | jobs vignette / proxy / pivot, envois Send to | aucun | `mam-ffmpeg-work` |
+| `transcoder` | `media` | vignettes, proxys, pivots, travaux des workflows, envois Send to, sauvegardes de la base | aucun | `mam-ffmpeg-work`, `/srv/DB_PGSQL` (préparé par `db-backup-init`) |
 | `ffmpeg-launcher` | `runtime` | seul accès au socket Docker ; crée les conteneurs FFmpeg | aucun | — |
 | `ingest` | `media-mxl` avec MXL (défaut), sinon `media` | réception SRT, enregistrement des flux MXL | UDP 9000-9003 (127.0.0.1 par défaut) | `mam_ingestwork` |
 | `storage-mounter` | `mounter` | montages SMB/NFS (CAP_SYS_ADMIN) | aucun | `mountercreds` (identifiants SMB) |
@@ -366,7 +356,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `ES_PASSWORD` | compte `elastic` |
 | `LAUNCHER_TOKEN` | transcoder ↔ ffmpeg-launcher (obligatoire) |
 | `MOUNTER_TOKEN` | api ↔ storage-mounter (obligatoire) |
-| `MAM_SECRET_KEY` | chiffrement des secrets saisis dans l'interface (mot de passe du compte de service AD/LDAP) ; jamais en base ; la perdre impose de ressaisir ces secrets |
+| `MAM_SECRET_KEY` | chiffre les secrets saisis dans l'interface, signe les adresses de webhook ; jamais en base ; à ne pas perdre ([§ 15](#cle-des-secrets)) |
 | `LOGS_RETENTION_DAYS`, `AUDIT_RETENTION_DAYS`, `LOKI_MEMORY`, `ALLOY_MEMORY` | logs (sauf `--no-logs`) : rétention (7 j ; journal d'audit 90 j, aussi en base), mémoire ; aucun secret |
 | `GRAFANA_ADMIN_USER` (le mot de passe est dans `secrets/grafana_admin_password`, pas dans `.env`), `ES_MONITOR_PASSWORD`, `PG_MONITOR_PASSWORD` | supervision |
 
@@ -804,7 +794,7 @@ Ce qu'il faut sauvegarder :
 |---|---|
 | PostgreSQL (source de vérité) | Paramètres → **Sauvegardes de la base** (planifiées, vers un autre serveur) ; ou `scripts/backup.sh` : dump vérifié, rotation `BACKUP_RETENTION_DAYS` (7) |
 | Médias MinIO (originaux importés, dérivés) | `scripts/backup.sh --with-media` (archive du volume `mam_miniodata`, ou du dossier `MINIO_DATA_DIR`) |
-| `.env` | **à copier à part** (gestionnaire de secrets) : sans lui, la base et MinIO sont inaccessibles, et sans sa `MAM_SECRET_KEY` le mot de passe du compte de service AD/LDAP (chiffré en base) est à ressaisir |
+| `.env` | **à copier à part** (gestionnaire de secrets) : sans lui, la base et MinIO sont inaccessibles, et sans sa `MAM_SECRET_KEY` les secrets saisis dans l'interface sont à ressaisir ([§ 15](#cle-des-secrets)) |
 | Fichiers des stockages SMB/NFS | ceux du NAS (Theia ne les modifie jamais) |
 | Elasticsearch, Redis | **inutile** : l'index se reconstruit depuis PostgreSQL (`reindex`) ; Redis garde ses files sur disque (AOF, chaque seconde) et le travail perdu est remis en file depuis PostgreSQL. Une copie restaurée serait plus ancienne que la base, donc fausse |
 
@@ -891,10 +881,12 @@ Médias (si nécessaire), services arrêtés :
   hachés, révocables et expirent.
 - **Rotation** :
   - `LAUNCHER_TOKEN`, `MOUNTER_TOKEN` : changer la valeur, puis `docker compose up -d`.
-  - `MAM_SECRET_KEY` (chiffrement des secrets saisis dans l'interface : mot de passe du compte de service AD/LDAP) :
-    générée par `scripts/install.sh`. Après une rotation (`.env`, puis `docker compose up -d api indexer`), ces secrets
-    deviennent illisibles : l'écran Annuaire AD/LDAP le signale ; saisir de nouveau le mot de passe du compte de
-    service. Ne pas la perdre : une sauvegarde de la base sans cette clé ne permet pas de relire ces secrets.
+  - <a id="cle-des-secrets"></a>`MAM_SECRET_KEY` (secret Swarm `mam_secret_key`) : générée par `scripts/install.sh`. Elle chiffre en base tous les secrets
+    saisis dans l'interface et signe les adresses des workflows. **Ne pas la perdre** : une sauvegarde de la base ne permet pas de les relire
+    sans elle. Après une rotation (`.env`, puis `docker compose up -d`), il faut :
+    - ressaisir le mot de passe du compte de service **AD/LDAP**, les identifiants des **Destinations** (SFTP, FTP, S3), des
+      **Hôtes d'API** et des canaux de **Notifications** ;
+    - redonner aux systèmes externes les nouvelles adresses des déclencheurs **Webhook** et des attentes de rappel.
   - `POSTGRES_PASSWORD` : la variable ne sert qu'à l'initialisation du volume. Changer d'abord le mot de passe
     dans la base (`docker compose exec postgres psql -U mam -c "\password mam"`), puis `POSTGRES_PASSWORD` et
     `DATABASE_URL` dans `.env`, puis `docker compose up -d`.
