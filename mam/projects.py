@@ -250,7 +250,7 @@ def linked(db: Session, asset_id: uuid.UUID) -> list[tuple[Asset, AssetLink]]:
 
 
 def link_cited(db: Session, project: Asset, names: list[str]) -> int:
-    """Relie le projet aux médias du MAM du même nom de fichier. Nom porté par plusieurs médias : celui du dossier du
+    """Relie le projet aux médias de Theia du même nom de fichier. Nom porté par plusieurs médias : celui du dossier du
     projet, sinon aucun (dans le doute, le lien reste à faire à la main). Subclips écartés : ils portent le nom du parent."""
     db.execute(delete(AssetLink).where(AssetLink.document_id == project.id, AssetLink.auto, AssetLink.path.is_(None)))      # nouvelle version : relus
     db.flush()
