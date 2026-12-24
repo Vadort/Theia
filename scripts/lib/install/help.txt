@@ -24,13 +24,13 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
                            et encodage sur le GPU) et ne bloquent plus les places CPU (par nœud FFmpeg)
   --profile NOM            réglages de capacité : standard (défauts) ou station (poste puissant, ex. 12 cœurs et
                            16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g,
-                           MinIO 1g, API 2g). Les options ci-dessous l'emportent sur le profil.
+                           MinIO 1638m, API 2g). Les options ci-dessous l'emportent sur le profil.
   --api-workers N          processus de l'API, 1 à 16 (défaut 2)
   --api-memory TAILLE      limite mémoire de l'API, ex. 2g (défaut : 1g, ou 512m par processus si plus)
-  --es-heap TAILLE         mémoire (tas Java) d'Elasticsearch, ex. 4g (défaut 512m) ; limite du conteneur : le double
+  --es-heap TAILLE         mémoire (tas Java) d'Elasticsearch, ex. 4g (défaut 512m) ; limite du conteneur calculée
   --pg-memory TAILLE       limite mémoire de PostgreSQL, ex. 4g (défaut 512m) ; cache réglé en conséquence
                            (shared_buffers = 1/4, effective_cache_size = 3/4)
-  --minio-memory TAILLE    limite mémoire de MinIO, ex. 2g (défaut 1g)
+  --minio-memory TAILLE    limite mémoire de MinIO, ex. 2g (défaut 1638m)
   --minio-dir CHEMIN       dossier des médias MinIO sur l'hôte (nœud data), ex. /mnt/medias/theia-minio, au lieu
                            du volume Docker ; « docker » : retour au volume Docker. Sans option, le script détecte
                            un disque séparé de celui de Docker et propose d'y placer les médias (copie des médias

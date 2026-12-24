@@ -33,24 +33,37 @@ et des traitements FFmpeg isolés.
 
 ## Fonctionnalités
 
-| | |
-|---|---|
-| **Médiathèque** | Import par l'interface ou l'API, liste ou mosaïque, aperçu sans quitter la liste, fiche média avec lecteur et timecode SMPTE, versions de l'original, métadonnées descriptives et personnalisées (clé/valeur). |
-| **ID des assets** | Chaque média reçoit un ID court unique de 6 caractères (`K8M3QZ`), affiché partout et recherchable, en entier ou en partie (`K8M`, `M3QZ`). |
-| **Recherche rapide** | Elasticsearch avec analyse française : début de mot, plusieurs mots, casse et accents indifférents, filtres, tri, pagination. Bascule automatique sur PostgreSQL si Elasticsearch est indisponible. |
-| **Dossiers et droits** | Explorateur avec glisser-déposer. Accès par dossier, **Interdit**, **Lecture seule**, **Dépôt**, **Modification** et **Gestion du dossier**, pour une personne ou un **groupe**, hérités par les sous-dossiers avec exceptions. Contrôle côté API ; droits calculés une fois puis gardés en cache (Valkey), invalidés dès qu'un dossier, un droit, un groupe ou un compte change. |
-| **Traitements** | Analyse ffprobe, vignettes JPEG, proxys **H.264/MP4** lisibles dans le navigateur (y compris pendant leur création), format pivot configurable (aucun par défaut, MXF recommandé), accélération **NVENC** si un GPU NVIDIA est utilisable. |
-| **Jobs isolés** | Chaque transcodage tourne dans un conteneur FFmpeg dédié, limité en CPU et mémoire, supprimé à la fin. **12 au plus** en même temps, limite appliquée de façon centrale. Relance d'un job en échec depuis la page Jobs ou la fiche. |
-| **Ingest** | Réception de flux **SRT**, sources **MXL** (bêta), stockages **SMB/NFS** indexés en place et surveillés comme des watch folders, sans doublon. |
-| **Send to** | Envoi vers le playout au format pivot, avec rapport de conformité. |
-| **Workflows** | Automatismes en **briques posées sur un canevas** et reliées par des liens courbes (branches parallèles, conditions, boucles « pour chaque », sous-workflows). **Déclencheurs** : média prêt, recherche enregistrée, planifié, lancement manuel, **webhook** (adresse signée propre au workflow), **watch folder** SMB/NFS (indépendant de l'indexation du stockage), appelé par un autre workflow. **Briques** : métadonnées (lire, écrire, attendre, sidecar), renommer, déplacer, supprimer ; transcoder, contrôle qualité, rewrap, timecode, conversion, incrustation, slate, sonie, sous-titres, transcription Whisper (GPU), **pistes audio**, **texte à l'image (OCR, Tesseract)**, détection de défauts, PSE, conformité, empreinte — tous les traitements sur le **worker** ; créer un asset, copies, dépôt sur un stockage, Send to, **livrer en SFTP / FTP / S3**, **envoyer vers TAMS et importer depuis TAMS**, **archiver / restaurer** l'original ; appel d'API, script Python isolé, notification (e-mail, Matrix), validation par une personne, attente d'un événement, rapport, marqueurs. **Variables globales** `{const.*}` (Paramètres). Jobs visibles en direct sur le canevas ; droits du propriétaire revérifiés à chaque étape, relance d'une étape en échec. |
-| **TAMS** | API ouverte [TAMS](https://github.com/bbc/tams) 8.2 (BBC) **en lecture seule**, à activer dans Paramètres : originaux, proxys et directs SRT lisibles par les logiciels compatibles, sans copie, avec les droits de Theia ([détails](docs/api.md#tams)). Échanges avec un autre serveur TAMS par les workflows, sans réencodage. |
-| **Subclips** | Extraits virtuels IN/OUT d'une vidéo. Chacun est aussi un média, avec sa fiche, son ID, son proxy et ses métadonnées, sans copie de l'original ; un Send to du subclip livre le segment en fichier physique. |
-| **Transcription** | Texte minuté sur la fiche : cliquer une phrase va à ce moment ; cherchable dans Médias. |
-| **Projets de montage** | Projets Premiere Pro, After Effects et DaVinci Resolve (LUT comprises), avec versions, dossier complet et arborescence rendus en ZIP ([détails](docs/ingest.md#projets-de-montage)). |
-| **Sécurité** | **HTTPS** par Traefik en production Swarm (certificat fourni ou auto-signé), sessions révocables (12 h au plus, 1 h d'inactivité), tokens d'API à droits limités, annuaire **AD/LDAP**, audit des actions sensibles, médias servis uniquement par l'API après contrôle des droits. Aucun compte par défaut. |
-| **Performances** | Droits par dossier en cache (Valkey), arborescence avec ETag (réponse 304 sans relecture), réponses compressées en gzip. Testé 3 h avec 200 utilisateurs simultanés et 25 workflows en parallèle, sur un cluster de deux nœuds : 95 % des requêtes en moins de 63 ms, 0,11 % d'erreurs ([test de charge](scripts/loadtest/RESULTS-workflows-3h.md), [mesures](scripts/bench/RESULTS.md)). |
-| **Observabilité** | Logs JSON dans **Loki**, métriques **Prometheus**, traces **Jaeger**, tableaux de bord et alertes **Grafana** fournis. |
+**Médiathèque**
+
+- Dépôt par l'interface ou l'API, liste ou mosaïque, aperçu sans quitter la liste
+- Lecteur avec timecode SMPTE, forme d'onde et raccourcis de montage
+- Recherche rapide en français, filtres de métadonnées, ID court de 6 caractères (`K8M3QZ`)
+- Versions de l'original, champs descriptifs à votre main, transcription cliquable
+- **Subclips** : des extraits IN / OUT qui sont de vrais médias, sans copie de l'original
+- **Projets de montage** Premiere Pro, After Effects et DaVinci Resolve, avec versions et dossier complet
+
+**Entrées et sorties**
+
+- Ingest **SRT** avec REC / STOP et planification, visible en direct ; **MXL** (bêta)
+- Stockages **SMB / NFS** indexés sur place, sans déplacer les fichiers
+- **Send to** : livraison au playout au profil PAD, avec rapport de conformité
+- SFTP, FTPS, S3 et serveurs **TAMS** par les workflows ; API [TAMS](docs/api.md#tams) en lecture seule
+
+**Traitements**
+
+- Vignettes, proxys H.264 lisibles dans le navigateur, format pivot au choix
+- Chaque job FFmpeg dans son propre conteneur isolé ; carte NVIDIA utilisée si elle est là
+- **Workflows** visuels : plus de 60 briques à relier (transcodage, contrôle qualité, sonie, sous-titres, OCR, transcription,
+  livraison, archivage, validation par une personne…)
+
+**Administration**
+
+- Droits par dossier, groupes, annuaire **AD / LDAP**, journal d'audit, tokens d'API
+- HTTPS, sauvegardes programmées et restauration depuis l'interface, réplique de la base
+- Tableaux de bord **Grafana**, logs, alertes par courriel ou Matrix, contrôle d'intégrité des originaux
+
+**Performances** : 200 utilisateurs simultanés et 25 workflows en parallèle pendant 3 h, sur deux petits serveurs, avec 95 % des requêtes
+en moins de 63 ms ([test de charge](scripts/loadtest/RESULTS-workflows-3h.md)).
 
 ## Démarrage rapide
 
@@ -127,27 +140,37 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 
 ## Documentation
 
-| Guide | Contenu |
+**Installer et exploiter**
+
+| Guide | Pour |
 |---|---|
-| [Installation et exploitation](docs/installation.md) | prérequis, `install.sh`, premier démarrage, mises à jour, sauvegardes, secrets, dépannage |
-| [Configuration](docs/configuration.md) | variables d'environnement, lancement local, redémarrage du serveur, performances |
-| [Services](docs/services.md) | rôle de chaque conteneur, échanges entre services, parcours d'un média |
-| [API, recherche et métadonnées](docs/api.md) | import, recherche, ID des assets, métadonnées descriptives, index Elasticsearch |
-| [Interface web](docs/interface.md) | écrans, parcours, raccourcis clavier, accessibilité |
-| [Utilisateurs et droits](docs/access-control.md) | comptes, sessions, droits par dossier, AD/LDAP, groupes, audit, tokens d'API |
-| [Traitement des médias](docs/media-processing.md) | jobs FFmpeg en conteneurs, proxys H.264, NVENC, format pivot |
-| [Ingest, stockages et envois](docs/ingest.md) | SRT, MXL, stockages SMB/NFS, watch folders, Send to |
-| [Workflows](docs/workflows.md) | canevas, briques, déclencheurs, jobs, droits, fiabilité |
-| [Logs et supervision](docs/observability.md) | Loki, Grafana, Prometheus, Jaeger, alertes |
-| [Déploiement Docker Swarm](docs/deployment.md) | cluster, secrets, mises à jour, sauvegarde, comparaison Swarm / Nomad |
-| [Développement](docs/development.md) | arborescence, tests, vérification de bout en bout, décisions techniques |
-| [Mesures de performance](scripts/bench/RESULTS.md) | banc de charge jetable, résultats avant/après, reproduction |
-| [Test de charge avec écritures](scripts/loadtest/RESULTS-ecritures.md) | 70 utilisateurs dont 20 qui écrivent, 40 min sur le cluster de production |
-| [Test de charge de 2 h avec workflows](scripts/loadtest/RESULTS-workflows-2h.md) | 100 utilisateurs, 25 jobs de workflow simultanés, 80 médias, 2 ingests : avant / après correctifs |
-| [Test de charge de 3 h avec workflows](scripts/loadtest/RESULTS-workflows-3h.md) | 200 utilisateurs, 202 jobs de workflow, 120 médias : résultats, défauts trouvés et correctifs |
-| [Test de charge de 5 h](scripts/loadtest/RESULTS-5h.md) | 200 utilisateurs, 123 jobs de workflow, 158 médias dont 8 de 30 min, 2 ingests : résultats et lecture |
-| [Test avec des vidéos de 30 min](scripts/loadtest/RESULTS-longs-medias.md) | 4 vidéos longues en même temps : effet des passages regroupés sur la durée des workflows |
-| [Tests de pannes](scripts/pannes/RESULTS.md) | 18 pannes d'un ou deux services pendant de vrais traitements : tout repart sans intervention |
+| [Installation](docs/installation.md) | installer sur un serveur, mettre à jour, dépanner |
+| [Déploiement Docker Swarm](docs/deployment.md) | plusieurs serveurs, HTTPS, sauvegarde et restauration |
+| [Configuration](docs/configuration.md) | toutes les variables, par thème |
+| [Logs, supervision et alertes](docs/observability.md) | être prévenu et trouver la cause d'un problème |
+
+**Utiliser**
+
+| Guide | Pour |
+|---|---|
+| [Interface web](docs/interface.md) | les écrans et les raccourcis clavier |
+| [Utilisateurs et droits](docs/access-control.md) | comptes, dossiers, groupes, annuaire, tokens |
+| [Ingest, stockages et envois](docs/ingest.md) | SRT, MXL, SMB / NFS, Send to, subclips, projets |
+| [Workflows](docs/workflows.md) | créer un workflow, toutes les briques |
+
+**Comprendre et développer**
+
+| Guide | Pour |
+|---|---|
+| [Services](docs/services.md) | le rôle de chaque conteneur, le parcours d'un média |
+| [Schéma complet (PDF)](docs/Theia-services-et-cycle-de-vie.pdf) | le cycle de vie d'un média, étape par étape |
+| [Traitement des médias](docs/media-processing.md) | conteneurs FFmpeg, carte graphique, format pivot |
+| [API](docs/api.md) | dépôt, recherche, métadonnées, TAMS |
+| [Développement](docs/development.md) | arborescence, tests, choix techniques |
+
+**Mesures** : [banc de performance](scripts/bench/RESULTS.md), [tests de pannes](scripts/pannes/RESULTS.md), tests de charge de
+[2 h](scripts/loadtest/RESULTS-workflows-2h.md), [3 h](scripts/loadtest/RESULTS-workflows-3h.md) et [5 h](scripts/loadtest/RESULTS-5h.md),
+[écritures](scripts/loadtest/RESULTS-ecritures.md), [vidéos longues](scripts/loadtest/RESULTS-longs-medias.md).
 
 ## Stack technique
 

@@ -1,149 +1,257 @@
-# Configuration et exploitation
+# Configuration
 
 [← Retour au README](../README.md)
 
-Variables d'environnement, lancement local avec Docker Compose, redémarrage du serveur et performances.
-Installation pas à pas sur un serveur : [installation.md](installation.md).
+Toutes les variables d'environnement, rangées par thème. La plupart des réglages courants se font sans elles, dans l'interface (**Paramètres**).
+
+## Changer une valeur
+
+**Ne pas éditer `.env` à la main** : le script vérifie la valeur et redémarre ce qu'il faut.
+
+```bash
+scripts/install.sh --settings                          # réglages et valeurs actuelles
+scripts/install.sh --set PROXY_MAX_HEIGHT=720          # changer une valeur
+scripts/install.sh                                     # revoir les réglages courants, question par question
+```
+
+Les secrets ont leur propre procédure ([installation.md](installation.md#secrets)). Ils ne sont jamais versionnés.
 
 ## Variables d'environnement
 
-**Pour changer une valeur, ne pas éditer `.env`** : relancer `scripts/install.sh` (il propose les réglages courants
-au lancement), ou `scripts/install.sh --set CLÉ=VALEUR` ; liste et valeurs actuelles : `scripts/install.sh
---settings` ([installation.md](installation.md), « Modifier un réglage sans éditer `.env` »). Les secrets suivent
-leur propre procédure de rotation.
+### Adresses et environnement
 
-| Variable | Rôle |
-|---|---|
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | initialisation du conteneur PostgreSQL |
-| `DATABASE_URL` | URL SQLAlchemy (`postgresql+psycopg://…`) |
-| `DB_POOL_SIZE` | connexions PostgreSQL gardées ouvertes par processus (défaut 5) |
-| `DB_MAX_OVERFLOW` | connexions supplémentaires par processus en pointe, refermées ensuite (défaut 10) |
-| `DB_POOL_TIMEOUT` | attente maximale (s) d'une connexion libre du pool ; au-delà, l'API répond **503** « service momentanément saturé » avec `Retry-After: 2` au lieu de bloquer (défaut 10) |
-| `API_MAX_CONCURRENCY` | requêtes traitées en même temps par processus de l'API (contrôle d'admission) ; `0` (défaut) = `DB_POOL_SIZE + DB_MAX_OVERFLOW`, ce qui garantit une connexion à chaque requête admise et évite l'interblocage pool de threads ↔ pool de connexions constaté sous charge. Non comptés : `/health`, `/metrics`, interface, documentation, dépôts multipart |
-| `API_QUEUE_TIMEOUT` | attente maximale (s) d'une place quand l'API est à `API_MAX_CONCURRENCY` ; au-delà : **503** avec `Retry-After: 2` (défaut 10) |
-| `POSTGRES_MAX_CONNECTIONS` | limite de connexions du serveur PostgreSQL (défaut 200 ; redémarre PostgreSQL au déploiement suivant si elle change). Pire cas : processus × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`), où processus = réplicas de l'API × `API_WORKERS` + indexer + transcoders + search-sync + ingest + services de montage + exporter. Exemple par défaut (2 réplicas × 2 processus + 7) : 11 × 15 = 165 ≤ 200. `scripts/install.sh --swarm` avertit si le pire cas dépasse la limite |
-| `POSTGRES_REPLICA` | Swarm : `auto` (défaut) place une réplique de PostgreSQL sur un worker, `off` s'en passe ([déploiement](deployment.md#réplique-de-postgresql)) |
-| `DB_REPLICA_HOST` | adresse de la seconde base, donnée par `scripts/swarm.sh deploy` ; ne pas la régler à la main |
-| `REDIS_URL` | cache et file de tâches |
-| `S3_ENDPOINT_URL` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `S3_BUCKET` / `S3_REGION` | stockage objet (MinIO) ; le bucket est créé au premier import s'il n'existe pas |
-| `MAX_UPLOAD_BYTES` | taille maximale d'un import (défaut 524288000 = 500 Mo) |
-| `MINIO_DATA_DIR` | dossier de l'hôte des médias MinIO, sur un disque séparé (vide : volume Docker `mam_miniodata`). Réglé par `scripts/install.sh`, qui détecte un disque séparé et le propose (`--minio-dir`). Le dossier appartient à l'utilisateur 65532 de MinIO. Swarm : dossier du nœud data |
-| `MINIO_MAX_SIZE` | espace maximal des médias dans MinIO, ex. `500g` ou `2t` (défaut `0` : sans limite). Le volume occupé compte les originaux déposés ou reçus, les anciennes versions et les dérivés ; les médias indexés sur un stockage SMB/NFS n'en font pas partie. À la limite, les nouveaux dépôts, versions et enregistrements d'ingest vers MinIO sont refusés avec un message clair (HTTP 507 ; « REC impossible » sur la source), mais les médias déjà acceptés sont traités et un enregistrement en cours va jusqu'au bout. L'alerte `MamObjectStorageNearlyFull` se déclenche à 80 % (`mam_object_storage_used_bytes`, `mam_object_storage_limit_bytes`). Option `scripts/install.sh --minio-max-size` |
-| `TASK_MAX_RETRIES` | tentatives par tâche avant abandon (défaut 3) |
-| `TASK_VISIBILITY_TIMEOUT` | secondes avant qu'une tâche prise par un worker muet soit reprise (180 par défaut et au plus). Un worker actif repousse l'échéance de ses tâches toutes les 20 s : un traitement plus long (pivot, proxy en direct) n'est pas repris en double |
-| `FFPROBE_TIMEOUT_SECONDS` | durée maximale d'un appel ffprobe (défaut 60) ; au-delà la tâche est retentée |
-| `FFMPEG_CONCURRENCY` | traitements FFmpeg simultanés par worker transcoder (défaut 1) |
-| `FFMPEG_THREADS` | threads par processus FFmpeg (défaut 2) |
-| `FFMPEG_TIMEOUT_SECONDS` | durée maximale d'un job FFmpeg **court** (vignette ; défaut 600) ; au-delà la tâche est retentée. Ne s'applique plus aux proxys ni au format pivot |
-| `MAX_DERIVATIVE_BYTES` | taille maximale d'une vignette (défaut 209715200 = 200 Mo) ; au-delà, échec définitif. Ne s'applique pas aux proxys |
-| `SEND_CONCURRENCY` | envois « Send to » simultanés par réplica du transcoder (défaut 2) ; chaque job FFmpeg/bmx d'un envoi prend une place de la limite globale (12 au plus) |
-| `PAD_QC_FPS` | contrôle PAD des niveaux vidéo (EBU R 103) : images analysées par seconde (défaut 1 ; 0 = toutes ; sinon seules les **images clés** sont décodées). Valeur par défaut du réglage **Paramètres → Contrôle PAD**, qui la remplace une fois enregistré (programmes courts : toutes les images si coché). La sonie est toujours mesurée sur tout le programme |
-| `BMX_BIN_DIR` | dossier de `raw2bmx` / `mxf2raw` en exécution locale (développement) ; vide : PATH. Inutile dans les images Docker (bmx inclus) |
-| `PROXY_MIN_FREE_BYTES` | espace disque toujours gardé libre dans le dossier de travail FFmpeg (défaut 1073741824 = 1 Go). Un proxy n'a pas de taille fixe : il peut utiliser l'espace libre restant. Moins que cette réserve au départ, ou proxy arrêté faute d'espace : échec clair (« espace disque »), aucun fichier partiel publié ; libérer de l'espace puis relancer le job |
-| `THUMBNAIL_WIDTH` | largeur maximale de la vignette JPEG (défaut 320) |
-| `PROXY_MAX_HEIGHT` / `PROXY_VIDEO_CODEC` / `PROXY_CRF` / `PROXY_PRESET` / `PROXY_AUDIO_BITRATE` | profil du proxy MP4 H.264 (défauts **576 (SD)**, libx264, 28, ultrafast, 128k). `PROXY_PRESET` : `ultrafast` (NVENC p1), le plus rapide, image de visionnage un peu moins fine ou fichier plus gros ; `veryfast` (p3) ou `medium` (p5) pour une meilleure image. Les proxys existants ne changent pas. `PROXY_VIDEO_CODEC` n'accepte que `libx264` (proxys toujours en H.264) et `PROXY_MAX_HEIGHT` est compris entre 144 et 1080 ; une autre valeur empêche le transcoder de démarrer |
-| `INDEXER_CPUS` / `INDEXER_MEMORY` | limites Compose du conteneur indexer (défauts 0.5, 256m) |
-| `TRANSCODER_CPUS` / `TRANSCODER_MEMORY` | limites de chaque conteneur transcoder (Compose : 2 ; Swarm : 1 ; mémoire 1536M — 512M faisait tuer le transcoder avec 25 jobs de workflow simultanés, et 1G a été atteint au bout de 3 h de charge) |
-| `FFMPEG_RUNNER` / `LAUNCHER_TOKEN` / `FFMPEG_MAX_CONTAINERS` / `FFMPEG_MAX_GPU_CONTAINERS` / `FFMPEG_CONTAINER_CPUS` / `FFMPEG_CONTAINER_MEMORY` / `FFMPEG_CONTAINER_PIDS` / `DOCKER_GID` | jobs FFmpeg en conteneurs dédiés, voir « Jobs FFmpeg en conteneurs dédiés » |
-| `LAUNCHER_URL` (http://ffmpeg-launcher:8090) / `LAUNCHER_SOCKET` / `MAM_NODE` / `TRANSCODER_LIVE` (1) | Swarm à plusieurs nœuds FFmpeg (posés par `deploy/swarm/stack.yml`) : adresse du lanceur (`unix:///run/mam-launcher/launcher.sock` : celui du même nœud), socket Unix ouvert par le lanceur en plus du port TCP, nom du nœud (limite de conteneurs par nœud ; vide : un seul nœud FFmpeg, comportement inchangé), lecture de la file des proxys en direct (0 sur les nœuds sans ingest) |
-| `PIVOT_MAX_BYTES` (20 Gio) / `PIVOT_MIN_FREE_BYTES` (5 Gio) | format pivot : taille maximale d'un fichier pivot, espace disque à préserver ; voir « Format pivot ». |
-| `FFMPEG_IDLE_TIMEOUT_SECONDS` (300) / `FFMPEG_MAX_JOB_SECONDS` (86400) | jobs longs (proxy, format pivot) : **aucune durée fixe** ; arrêtés seulement si FFmpeg ne progresse plus (position, images ou taille de sortie) pendant `FFMPEG_IDLE_TIMEOUT_SECONDS`, ou au plafond de sécurité `FFMPEG_MAX_JOB_SECONDS` (24 h). Appliqués par le worker et par le lanceur ; garder l'inactivité au-dessus de la latence de l'encodeur (x264 : ~40 images) |
-| `FFMPEG_NVENC` (auto) / `FFMPEG_NVENC_CHECK_SECONDS` (300) | encodage NVIDIA des proxys H.264 : `auto` = NVENC seulement si un encodage d'essai réussit dans un conteneur de job muni du GPU (résultat mis en cache), sinon mode actuel (libx264) ; `off` = toujours le mode actuel. Voir « Accélération NVIDIA (NVENC) » |
-| `FFMPEG_OPENCL` (auto) / `FFMPEG_OPENCL_CHECK_SECONDS` (300) | analyse EBU R 103 du contrôle PAD sur GPU NVIDIA par **OpenCL** : `auto` = GPU seulement si une analyse d'essai réelle (résultat vérifié) réussit dans un conteneur de job muni du GPU, sinon CPU ; `off` = toujours le CPU. Le réglage **Paramètres → Contrôle PAD** peut aussi imposer le CPU. Voir docs/media-processing.md, « Contrôle PAD : analyse EBU R 103 sur GPU » |
-| `MOUNTER_PRIMARY` (1) / `MOUNTER_NODE` / `MOUNTER_ROLE` (all) / `MOUNTER_PEER_URL` (http://storage-mounter:8091) / `MOUNTER_PEER_TOKEN` | service de montage, Swarm à plusieurs nœuds (posés par `scripts/swarm.sh mounter` et `worker-mounter`) : principal (1, nœud de l'API, reçoit les identifiants SMB) ou secondaire (0, worker, les obtient du principal), nom du nœud (état par nœud dans le menu Stockage ; vide : un seul nœud), rôle affiché (`app`, `media`), adresse du principal, jeton commun aux services de montage (fichier `mounter_peer_token`, jamais un secret Swarm ni une variable de l'API) |
-| `MOUNTER_TOKEN` / `STORAGE_HOST_ROOT` (./storages) / `STORAGE_STABLE_SECONDS` (60) / `STORAGE_MEDIA_EXTENSIONS` / `STORAGE_SCAN_MAX_FILES` (100000) / `STORAGE_SCAN_WORKERS` (8) / `STORAGE_MAX_STORAGES` (20) | stockages SMB/NFS : jeton API ↔ service de montage, dossier de l'hôte des montages, stabilité exigée avant indexation (même taille et même date entre deux observations espacées de N s), extensions indexées, limites, dossiers lus en parallèle par scan ; voir « Stockages SMB/NFS » |
-| `INGEST_PORT_MIN` / `INGEST_PORT_MAX` (9000–9003) / `INGEST_BIND` (127.0.0.1) / `INGEST_PUBLIC_HOST` / `INGEST_MAX_DURATION_SECONDS` (43200 = 12 h) / `INGEST_MAX_BYTES` (0 = aucune limite de taille) / `INGEST_MIN_FREE_BYTES` (2 Gio) / `INGEST_WORK_ROOT` (/ingest) | ingest SRT : plage de ports UDP d'écoute, adresse publiée, adresse affichée aux émetteurs, limites par enregistrement et espace disque à préserver ; voir « Ingest de flux SRT » |
-| `LIVE_PROXY_ENABLED` (true) / `LIVE_PROXY_IDLE_SECONDS` (20) | proxy en cours de création pendant la réception SRT (HLS fMP4 H.264) ; fin du job après ce nombre de secondes sans nouvelle donnée ; voir « Proxy en cours de création » |
-| `MAM_ENV` | environnement inscrit dans le champ `environment` de chaque log JSON (défaut `development` ; mettre `production` en production) |
-| `LOG_FORMAT` | `json` (défaut, une ligne JSON par événement sur stdout) ou `text` |
-| `LOG_LEVEL` | niveau de log (défaut `INFO`) |
-| `API_DOCS_ENABLED` | documentation de l'API : Swagger UI (`/docs`) et schéma OpenAPI (`/openapi.json`) ; défaut `true`, `false` les retire (404). Voir « Documentation de l'API » |
-| `SESSION_TTL_SECONDS` | durée de vie maximale d'une session (défaut 43200 = 12 h) |
-| `SESSION_IDLE_SECONDS` | inactivité au-delà de laquelle la session expire (défaut 3600) |
-| `MEDIA_TOKEN_TTL_SECONDS` | durée de validité d'un jeton média (lecture des vignettes, proxys et originaux dans le navigateur ; défaut 3600). L'expiration d'inactivité de la session ne s'applique pas pendant la lecture d'une vidéo |
-| `PASSWORD_MIN_LENGTH` | longueur minimale des mots de passe (défaut 12) |
-| `LOGIN_MAX_FAILURES_ACCOUNT` / `LOGIN_MAX_FAILURES_IP` | échecs de connexion tolérés par compte depuis une même IP / par IP avant blocage (défauts 5 / 20) ; par compte toutes IP confondues : 10 × `LOGIN_MAX_FAILURES_ACCOUNT` |
-| `FORWARDED_ALLOW_IPS` | (Swarm) adresses dont l'API croit `X-Forwarded-For` ; défaut 127.0.0.1, production : sous-réseau de `mam-backend` (`MAM_BACKEND_SUBNET`) |
-| `API_TOKEN_MAX_DAYS` | durée de validité maximale d'un token d'API, en jours (défaut 365 = 1 an ; réglable à la baisse, jamais plus de 365) |
-| `API_TOKEN_MAX_PER_USER` | nombre maximal de tokens actifs par utilisateur (défaut 20) |
-| `LOGIN_WINDOW_SECONDS` | durée de la fenêtre de comptage et du blocage (défaut 900) |
-| `MAM_NEW_USER_PASSWORD` | uniquement pour `python -m mam.cli create-user` en mode non interactif ; ne pas laisser dans `.env` |
-| `ALERTMANAGER_URL` | adresse d'Alertmanager lue par les alertes de Paramètres → Notifications (`http://alertmanager:9093`) |
-| `ES_URL` / `ES_USERNAME` / `ES_PASSWORD` | Elasticsearch ; `ES_PASSWORD` est aussi le mot de passe du compte `elastic` du conteneur |
-| `ES_INDEX_ALIAS` | alias de l'index des assets (défaut `mam-assets`) ; l'index réel est `<alias>-v<version du mapping>` |
-| `ES_TIMEOUT_SECONDS` | délai des requêtes Elasticsearch (défaut 5) |
-| `ES_SHARDS` / `ES_REPLICAS` | à la création de l'index (défauts 1 / 0 ; 1 réplica ou plus en production multi-nœuds) |
-| `ES_JAVA_OPTS` / `ES_MEMORY` | tas Java et limite mémoire d'Elasticsearch (Compose : `.env` ; Swarm : `deploy/swarm/<env>.env`) ; tas ≤ 50 % de la limite |
-| `POSTGRES_SHARED_BUFFERS` / `POSTGRES_EFFECTIVE_CACHE_SIZE` | mémoire de PostgreSQL (défauts 128MB / 4GB ; `scripts/install.sh --pg-memory` les calcule : 1/4 et 3/4 de la limite) |
-| `POSTGRES_CPUS`, `MINIO_CPUS`, `ES_CPUS` | limite de CPU de ces services en Swarm (1 par défaut) |
-| `SEARCH_BACKEND` | `elasticsearch` (défaut, repli SQL automatique) ou `postgres` |
-| `ES_SEARCH_TIMEOUT_MS` | délai d'une recherche Elasticsearch (défaut 2000) |
-| `SEARCH_ES_RETRY_AFTER_SECONDS` | après une panne, durée pendant laquelle la recherche passe directement par SQL (défaut 30) |
-| `SYNC_BATCH_SIZE` / `SYNC_POLL_INTERVAL_SECONDS` | lecture de l'outbox par search-sync (défauts 200 / 2 s) |
-| `DB_BACKUP_HOST_ROOT` (/srv/DB_PGSQL) | dossier de l'hôte des sauvegardes locales de la base (sous-dossier `BACKUP`) |
-| `DB_BACKUP_CPUS` / `DB_BACKUP_MEMORY` | limites du service db-backup en Swarm (0.5 / 256M) |
-| `GUARDIAN_CPUS` / `GUARDIAN_MEMORY` | limites du service guardian : guetteur et intégrité des médias (0.5 / 256M) |
-| `FFMPEG_JOB_LABEL` | étiquette Docker des conteneurs de jobs (`mam.ffmpeg-job`) ; à changer seulement pour une deuxième pile Theia sur la même machine, sinon chaque lanceur supprime les jobs de l'autre |
-| `SEARCH_SYNC_CPUS` / `SEARCH_SYNC_MEMORY` | limites Compose de search-sync |
-| `WORKFLOW_CONCURRENCY` / `WORKFLOW_POLL_SECONDS` / `WORKFLOW_MAX_ATTEMPTS` / `WORKFLOW_SEARCH_SECONDS` | moteur de workflows : étapes en parallèle par réplica (défaut 4), attente quand la file d'étapes est vide (défaut 1 s), essais d'une étape en erreur passagère (défaut 3), intervalle d'évaluation des recherches enregistrées (défaut 30 s) ; `WORKFLOW_MEDIA_CONCURRENCY` (service transcoder, défaut 2) : travaux média des workflows en parallèle, exécution la plus ancienne d'abord, plus un fil réservé aux travaux sans FFmpeg (copie, empreinte, sidecar, suppression) ; `WORKFLOW_FILES_DAYS` (défaut : `JOBS_RETENTION_DAYS`) : conservation des fichiers produits par les briques ; [workflows.md](workflows.md#réglages) |
-| `WORKFLOW_GROUPING` | encodages qui se suivent et analyses d'un même fichier en un seul passage (défaut 1 ; [détail](workflows.md#passages-regroupés)) |
-| `WORKFLOW_SOURCE_CACHE_GB` | sources gardées sur le nœud media entre deux briques, en Gio (défaut 50) |
-| `WORKFLOW_CPUS` / `WORKFLOW_MEMORY` | limites du service workflow (défauts 0.25 / 384M ; Swarm : aussi `WORKFLOW_REPLICAS`) |
-| `MAM_PUBLIC_URL` | adresse de Theia vue de l'extérieur, pour les adresses de rappel des workflows (`{hook.<nom>}`) : écrite par `scripts/install.sh` (`http://IP:port` ; production Swarm : `https://MAM_HOST`) |
-| `FFMPEG_WHISPER_GPU` / `FFMPEG_WHISPER_GPU_CHECK_SECONDS` | transcription Whisper sur GPU NVIDIA (CUDA, cuBLAS intégré à l'image media), **GPU obligatoire** : `auto` (défaut) = vérifiée par une transcription d'essai réelle dans un conteneur de job (`GET /cuda` du lanceur, cache 300 s) ; sans GPU détecté, ou avec `off`, la brique Transcription échoue en donnant la raison (pas de transcription sur CPU) |
-| `FFMPEG_CONTAINER_MEMORY_GPU` | mémoire du conteneur de transcription sur GPU (défaut 1536m, demandée par `scripts/install.sh`, CPU d'un conteneur normal) : il compte pour `ceil(1536m / FFMPEG_CONTAINER_MEMORY)` places (2 avec 768m) au lieu de celles d'un grand conteneur |
-| `FFMPEG_CONTAINER_CPUS_LARGE` / `FFMPEG_CONTAINER_MEMORY_LARGE` | conteneur de transcription Whisper (défauts 2 / 3g ; `--whisper-memory`) ; les scripts de workflow « avec accès réseau » passent par le service `script-proxy` (réseau interne `mam_script-egress` en Compose, `mam-script-egress` en Swarm) |
-| `TASK_DEDUP_TTL` | durée de vie du verrou anti-doublon, en secondes (défaut 86400) ; doit dépasser `TASK_VISIBILITY_TIMEOUT` |
-| `RECONCILE_INTERVAL_SECONDS` | intervalle du rattrapage depuis PostgreSQL, exécuté dans l'indexer (60 par défaut et au plus) |
-| `AUDIT_RETENTION_DAYS` | durée de conservation, en jours, du **journal d'audit** (défaut 90 ; 0 : sans limite) : en base (page Activité ; purge par l'indexer, une fois par heure) **et** dans Loki (lignes `category="audit"`, compacteur ; les autres logs suivent `LOGS_RETENTION_DAYS`). Loki relit la valeur à son redémarrage |
-| `JOBS_RETENTION_DAYS` | valeur de départ de **Paramètres → Suppression des jobs** : une fois ce réglage enregistré dans l'interface, il l'emporte sur la variable. Durée de conservation, en jours, des envois Send to, des scans de stockage et des exécutions de workflows **terminés**, avec leurs travaux média et les fichiers produits par les briques (défaut 30 ; 0 : jamais supprimés). Purge **définitive**, une fois par heure dans l'indexer ; le dernier scan de chaque stockage et les jobs en attente ou en cours ne sont jamais purgés ; les jobs de vignette, proxy, forme d'onde et pivot sont seulement retirés de la page Jobs, leur fichier reste ; le journal d'audit suit `AUDIT_RETENTION_DAYS`. Les fichiers livrés par Send to restent sur leur stockage |
-| `RECONCILE_STALE_SECONDS` | ancienneté au-delà de laquelle un asset ou dérivé `pending`/`processing` est remis en file (180 par défaut et au plus) ; un traitement en cours n'est jamais doublé |
-| `METRICS_ADDR` | adresse d'écoute des métriques Prometheus quand `METRICS_PORT` est défini (défaut `0.0.0.0` ; port jamais publié, voir docs/observability.md) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_SERVICE_NAME` | traces OpenTelemetry (variables standard) : actives seulement si l'une des deux adresses OTLP/HTTP est définie (posée à `http://alloy:4318` par `docker-compose.monitoring.yml` et `deploy/swarm/stack.monitoring.yml` : Alloy calcule le graphe des services puis transmet à Jaeger ; pile des logs requise) ; nom du service dans les traces (défaut `mam-<service>`) |
-| `MXL_DOMAINS` | racine des domaines MXL vue dans les conteneurs (`/mxl`, posée par `docker-compose.mxl.yml` et `deploy/swarm/stack.mxl.yml`) ; vide : MXL désactivé. Domaine de l'hôte : `MXL_DOMAIN` (`scripts/install.sh --mxl-domain`) ; voir docs/ingest.md, « MXL » |
-| `MXL_CATALOG` | `1` : l'api lit les domaines et les flux MXL dans le catalogue publié par le service d'ingest (Redis) au lieu du disque ; posé par `deploy/swarm/stack.mxl.yml` (api sur un autre nœud que l'ingest MXL). Vide par défaut : lecture directe (Compose) |
-| `LAUNCHER_EAGER` / `MOUNTER_EAGER` | interne, posé à `1` par les fichiers Compose et Swarm : le lanceur FFmpeg se connecte à Docker et nettoie les conteneurs orphelins dès son démarrage ; le service de montage démarre aussitôt sa boucle. Ne pas modifier |
-| `REDIS_MAXMEMORY` | mémoire maximale de Redis (défaut 256mb ; Swarm : `deploy/swarm/<env>.env`) |
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `MAM_PUBLIC_URL` | selon l'installation | adresse de Theia vue de l'extérieur (webhooks, rappels des workflows) |
+| `MAM_ENV` | `development` | nom inscrit dans les logs ; `production` en production |
+| `MAM_SECRET_KEY` | générée | clé qui chiffre les secrets enregistrés et signe les adresses. **À sauvegarder à part** ([installation.md](installation.md#cle-des-secrets)) |
+| `API_DOCS_ENABLED` | `true` | `/docs` et `/openapi.json` |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Swarm : adresses dont l'API croit `X-Forwarded-For` ; en production, le réseau `MAM_BACKEND_SUBNET` |
+| `LOG_LEVEL` | `INFO` | niveau de détail des logs |
+| `LOG_FORMAT` | `json` | `text` : format lisible, en local |
 
-Les secrets ne sont jamais versionnés : copier `.env.example` en `.env` et changer les mots de passe.
+### Comptes et sessions
 
-## Lancement local (Docker Compose)
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `SESSION_TTL_SECONDS` | `43200` | durée maximale d'une session (12 h) |
+| `SESSION_IDLE_SECONDS` | `3600` | inactivité qui ferme la session |
+| `MEDIA_TOKEN_TTL_SECONDS` | `3600` | durée d'un jeton de lecture dans le navigateur |
+| `PASSWORD_MIN_LENGTH` | `12` | longueur minimale d'un mot de passe |
+| `LOGIN_MAX_FAILURES_ACCOUNT` | `5` | échecs par compte depuis une même IP |
+| `LOGIN_MAX_FAILURES_IP` | `20` | échecs par IP |
+| `LOGIN_WINDOW_SECONDS` | `900` | durée du comptage et du blocage |
+| `API_TOKEN_MAX_DAYS` | `365` | durée maximale d'un token d'API (réglable à la baisse) |
+| `API_TOKEN_MAX_PER_USER` | `20` | tokens actifs par personne |
+| `MAM_NEW_USER_PASSWORD` | — | mot de passe pour `create-user` sans terminal ; ne pas laisser dans `.env` |
 
-Installation sur un serveur (prérequis, script `scripts/install.sh`, configuration, stockages, sauvegardes, dépannage) : **[docs/installation.md](installation.md)**. Rôle détaillé de chaque service : **[docs/services.md](services.md)**.
+### Espace et dépôts
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `MAX_UPLOAD_BYTES` | 500 Mo | taille maximale d'un dépôt |
+| `MINIO_DATA_DIR` | volume Docker | dossier des médias, sur un disque séparé (appartient à l'utilisateur 65532) |
+| `MINIO_MAX_SIZE` | `0` | espace maximal des médias, par exemple `500g` ; 0 : sans limite. À la limite, les nouveaux dépôts sont refusés (507) ; alerte à 80 % |
+| `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION` | MinIO fourni | stockage objet |
+
+### Conservation
+
+0 veut dire « sans limite ».
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `JOBS_RETENTION_DAYS` | `30` | jobs terminés. **Paramètres → Suppression des jobs** l'emporte une fois enregistré |
+| `AUDIT_RETENTION_DAYS` | `90` | journal d'audit, en base et dans Loki |
+| `LOGS_RETENTION_DAYS` | `7` | autres logs dans Loki |
+
+### API
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `API_WORKERS` | `2` | processus de l'API |
+| `API_MAX_CONCURRENCY` | `0` | requêtes en même temps par processus ; 0 : autant que de connexions à la base |
+| `API_QUEUE_TIMEOUT` | `10` | attente (s) avant de répondre 503 « service momentanément saturé » |
+
+### Base de données
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `DATABASE_URL` | — | adresse de PostgreSQL |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | — | création de la base |
+| `DB_POOL_SIZE` | `5` | connexions gardées ouvertes par processus |
+| `DB_MAX_OVERFLOW` | `10` | connexions en plus pendant une pointe |
+| `DB_POOL_TIMEOUT` | `10` | attente (s) d'une connexion libre |
+| `POSTGRES_MAX_CONNECTIONS` | `200` | doit dépasser « processus × (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`) » ; l'installation Swarm le vérifie |
+| `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE` | `128MB`, `4GB` | mémoire ; calculée par `scripts/install.sh --pg-memory` |
+| `POSTGRES_REPLICA` | `auto` | Swarm : réplique sur un worker ; `off` : sans ([deployment.md](deployment.md#réplique-de-postgresql)) |
+| `DB_REPLICA_HOST` | — | posé par `scripts/swarm.sh deploy` : ne pas le régler |
+| `DB_BACKUP_HOST_ROOT` | `/srv/DB_PGSQL` | dossier des sauvegardes locales (sous-dossier `BACKUP`) |
+
+### Recherche
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `SEARCH_BACKEND` | `elasticsearch` | `postgres` : ne pas utiliser Elasticsearch |
+| `ES_URL`, `ES_USERNAME`, `ES_PASSWORD` | — | accès à Elasticsearch |
+| `ES_JAVA_OPTS`, `ES_MEMORY` | — | mémoire ; le tas Java ne dépasse pas la moitié de la limite |
+| `ES_SEARCH_TIMEOUT_MS` | `2000` | délai avant de chercher dans PostgreSQL |
+| `SEARCH_ES_RETRY_AFTER_SECONDS` | `30` | après une panne, attente avant de réessayer Elasticsearch |
+| `ES_TIMEOUT_SECONDS` | `5` | délai des autres requêtes |
+| `ES_INDEX_ALIAS` | `mam-assets` | nom de l'index |
+| `ES_SHARDS`, `ES_REPLICAS` | `1`, `0` | à la création de l'index |
+| `SYNC_BATCH_SIZE`, `SYNC_POLL_INTERVAL_SECONDS` | `200`, `2` | rythme de la synchronisation |
+
+### File de tâches
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `REDIS_URL` | — | adresse de Valkey ou Redis |
+| `REDIS_MAXMEMORY` | `256mb` | mémoire maximale |
+| `TASK_MAX_RETRIES` | `3` | essais avant abandon |
+| `TASK_VISIBILITY_TIMEOUT` | `180` | délai (s) avant de reprendre la tâche d'un worker muet |
+| `TASK_DEDUP_TTL` | `86400` | durée du verrou anti-doublon |
+| `RECONCILE_INTERVAL_SECONDS` | `60` | rythme du rattrapage des tâches perdues |
+| `RECONCILE_STALE_SECONDS` | `180` | ancienneté à partir de laquelle un élément est rattrapé |
+
+### Conteneurs FFmpeg
+
+Explications : [media-processing.md](media-processing.md#jobs-ffmpeg-en-conteneurs-dédiés).
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `FFMPEG_MAX_CONTAINERS` | `4` | places, 12 au plus |
+| `FFMPEG_MAX_GPU_CONTAINERS` | `0` | places en plus pour la carte NVIDIA ; 4 par l'installation s'il y en a une, 8 au plus |
+| `FFMPEG_CONTAINER_CPUS` | `1` | cœurs par conteneur ; calculé à l'installation |
+| `FFMPEG_CONTAINER_CPUS_BURST` | `2` | cœurs qu'un job peut prendre s'ils sont libres |
+| `FFMPEG_CONTAINER_MEMORY` | `768m` | mémoire par conteneur |
+| `FFMPEG_CONTAINER_MEMORY_GPU` | `1536m` | mémoire d'une transcription |
+| `FFMPEG_CONTAINER_CPUS_LARGE`, `FFMPEG_CONTAINER_MEMORY_LARGE` | `2`, `3g` | grand conteneur (4K sur processeur) |
+| `FFMPEG_CONTAINER_PIDS` | `128` | processus par conteneur |
+| `FFMPEG_TIMEOUT_SECONDS` | `600` | durée maximale d'une vignette |
+| `FFMPEG_IDLE_TIMEOUT_SECONDS` | `300` | un job long est arrêté s'il n'avance plus pendant ce temps |
+| `FFMPEG_MAX_JOB_SECONDS` | `86400` | plafond de sécurité d'un job long (24 h) |
+| `FFPROBE_TIMEOUT_SECONDS` | `60` | durée maximale d'une analyse |
+| `FFMPEG_THREADS`, `FFMPEG_CONCURRENCY` | `2`, `1` | fils par processus ; jobs par transcoder sans conteneurs dédiés |
+| `FFMPEG_LIVE_MAX` | — | places au plus pour les directs |
+| `FFMPEG_RUNNER` | `docker` | `local` : sans conteneurs dédiés |
+| `LAUNCHER_TOKEN`, `DOCKER_GID` | générés | accès au lanceur et au socket Docker |
+| `FFMPEG_JOB_LABEL` | `mam.ffmpeg-job` | à changer pour une seconde pile Theia sur la même machine |
+
+### Carte NVIDIA
+
+`auto` : utilisée seulement si un essai réel réussit. `off` : jamais.
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `FFMPEG_NVENC` | `auto` | encodage et décodage vidéo |
+| `FFMPEG_OPENCL` | `auto` | analyse EBU R 103 |
+| `FFMPEG_WHISPER_GPU` | `auto` | transcription ; sans carte, la brique échoue |
+| `FFMPEG_NVENC_CHECK_SECONDS`, `FFMPEG_OPENCL_CHECK_SECONDS`, `FFMPEG_WHISPER_GPU_CHECK_SECONDS` | `300` | durée de validité d'un essai |
+
+### Proxys, vignettes, pivot et envois
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `PROXY_MAX_HEIGHT` | `576` | hauteur du proxy, de 144 à 1080 |
+| `PROXY_PRESET` | `ultrafast` | `veryfast` ou `medium` : meilleure image, plus lent. Les proxys existants ne changent pas |
+| `PROXY_CRF` | `28` | qualité ; plus bas : meilleure |
+| `PROXY_AUDIO_BITRATE` | `128k` | son |
+| `PROXY_VIDEO_CODEC` | `libx264` | seule valeur permise |
+| `PROXY_MIN_FREE_BYTES` | 1 Go | espace toujours gardé libre |
+| `THUMBNAIL_WIDTH` | `320` | largeur de la vignette |
+| `MAX_DERIVATIVE_BYTES` | 200 Mo | taille maximale d'une vignette |
+| `PIVOT_MAX_BYTES`, `PIVOT_MIN_FREE_BYTES` | 20 Gio, 5 Gio | taille maximale d'un pivot, espace à préserver |
+| `SEND_CONCURRENCY` | `2` | envois « Send to » en même temps |
+| `PAD_QC_FPS` | `1` | images analysées par seconde ; **Paramètres → Contrôle PAD** l'emporte |
+
+### Workflows
+
+Voir [workflows.md](workflows.md#réglages).
+
+### Ingest
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `INGEST_PORT_MIN`, `INGEST_PORT_MAX` | `9000`, `9003` | ports UDP d'écoute |
+| `INGEST_BIND` | `127.0.0.1` | adresse publiée ; `0.0.0.0` pour recevoir du réseau |
+| `INGEST_PUBLIC_HOST` | — | adresse montrée aux émetteurs |
+| `INGEST_MAX_DURATION_SECONDS` | `43200` | durée maximale d'un enregistrement (12 h) |
+| `INGEST_MAX_BYTES` | `0` | taille maximale ; 0 : sans limite |
+| `INGEST_MIN_FREE_BYTES` | 2 Gio | espace à préserver |
+| `LIVE_PROXY_ENABLED` | `true` | proxy pendant la réception |
+| `LIVE_PROXY_IDLE_SECONDS` | `20` | silence qui termine ce proxy |
+| `MXL_DOMAIN` | `/dev/shm/mxl` | racine MXL sur l'hôte (`--mxl-domain`) |
+
+### Stockages SMB/NFS
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `MOUNTER_TOKEN` | généré | accès au service de montage |
+| `STORAGE_HOST_ROOT` | `./storages` | dossier des montages sur l'hôte |
+| `STORAGE_STABLE_SECONDS` | `60` | un fichier est indexé s'il n'a pas changé pendant ce temps |
+| `STORAGE_MEDIA_EXTENSIONS` | — | extensions indexées |
+| `STORAGE_SCAN_MAX_FILES` | `100000` | fichiers par scan |
+| `STORAGE_SCAN_WORKERS` | `8` | dossiers lus en parallèle |
+| `STORAGE_MAX_STORAGES` | `20` | nombre de stockages |
+
+### Limites de processeur et de mémoire
+
+`<SERVICE>_CPUS` et `<SERVICE>_MEMORY` limitent chaque service.
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `TRANSCODER_CPUS`, `TRANSCODER_MEMORY` | 2 (Swarm : 1), 1536M | ne pas descendre la mémoire sous cette valeur |
+| `INDEXER_CPUS`, `INDEXER_MEMORY` | `0.5`, `256m` |  |
+| `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | `0.25`, `384M` |  |
+| `DB_BACKUP_CPUS`, `DB_BACKUP_MEMORY` | `0.5`, `256M` |  |
+| `GUARDIAN_CPUS`, `GUARDIAN_MEMORY` | `0.5`, `256M` |  |
+| `POSTGRES_CPUS`, `MINIO_CPUS`, `ES_CPUS` | `1` | Swarm |
+| `SEARCH_SYNC_CPUS`, `API_MEMORY`, `POSTGRES_MEMORY`, `MINIO_MEMORY`, `REDIS_MEMORY`, `SEARCH_SYNC_MEMORY` | — | mémoire des autres services |
+
+### Supervision
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `ALERTMANAGER_URL` | `http://alertmanager:9093` | lue par les alertes de Paramètres → Notifications |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | posée par la supervision | envoi des traces ; vide : pas de traces |
+| `OTEL_SAMPLE_RATIO` | `0.2` | part des demandes tracées |
+| `METRICS_ADDR`, `METRICS_PORT` | `0.0.0.0`, 9100 | écoute des métriques (port jamais publié) |
+
+### Variables internes
+
+Posées par les fichiers de déploiement : **ne pas les modifier**.
+
+| Variable | Défaut | Rôle |
+|---|---|---|
+| `LAUNCHER_URL`, `LAUNCHER_SOCKET`, `LAUNCHER_EAGER` | — | lien entre transcoder et lanceur |
+| `MAM_NODE`, `TRANSCODER_LIVE` | — | rôle de chaque nœud FFmpeg |
+| `MOUNTER_PRIMARY`, `MOUNTER_NODE`, `MOUNTER_ROLE`, `MOUNTER_PEER_URL`, `MOUNTER_PEER_TOKEN`, `MOUNTER_EAGER` | — | montage sur plusieurs nœuds |
+| `MXL_DOMAINS`, `MXL_CATALOG` | — | lecture des flux MXL |
+| `INGEST_WORK_ROOT` | `/ingest` | dossier de réception |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME` | — | variantes standard d'OpenTelemetry |
+| `BMX_BIN_DIR` | — | outils bmx, en développement hors image |
+
+## Lancer en local (Docker Compose)
 
 ```bash
-cp .env.example .env
+cp .env.example .env            # puis changer les mots de passe
 docker compose up --build
-```
-
-API sur http://localhost:8000/docs, console MinIO sur http://localhost:9001.
-
-Services : `postgres`, `redis`, `minio`, `api` (applique les migrations au démarrage), `indexer` (ffprobe), `transcoder` (FFmpeg : vignettes et proxys).
-
-Plus de workers ou de ressources :
-
-```bash
-docker compose up -d --scale transcoder=3          # 3 conteneurs FFmpeg
-# ressources du transcoder : scripts/install.sh --set FFMPEG_CONCURRENCY=2 --set TRANSCODER_CPUS=2 (recrée les services)
 docker compose logs -f indexer transcoder
 ```
 
-Capacité FFmpeg totale = nombre de conteneurs × `FFMPEG_CONCURRENCY`. Prévoir environ `FFMPEG_CONCURRENCY × FFMPEG_THREADS` CPU par conteneur. Les tâches en cours au moment d'un arrêt sont reprises par la file après `TASK_VISIBILITY_TIMEOUT`.
+L'interface est sur `http://localhost:8000/`, la console MinIO sur `http://localhost:9001`. Pour un vrai serveur, suivre
+[installation.md](installation.md) ; le rôle de chaque service est dans [services.md](services.md).
 
 ### Redémarrage du serveur
 
-Aucun script de reboot n'est nécessaire : tous les services ont `restart: unless-stopped` (Swarm : `restart_policy`), et Docker les relance au démarrage s'il est lui-même activé au boot (`sudo systemctl enable docker`, vérifié par `scripts/install.sh`). Un service arrêté volontairement (`docker compose stop`) reste arrêté.
+Rien à faire : Docker relance tous les services s'il démarre lui-même avec le serveur (`sudo systemctl enable docker`, vérifié par l'installation). Compter 1 à
+2 min, le temps que la base réponde. Les jobs interrompus sont repris et les stockages remontés. Un service arrêté volontairement reste arrêté.
 
-Au redémarrage, les services lancés avant PostgreSQL/Redis échouent puis sont relancés par Docker jusqu'à ce que leurs dépendances répondent (1 à 2 min) ; le lanceur FFmpeg supprime les conteneurs de jobs restants et les jobs interrompus sont repris par la file ; `storage-mounter` remonte les stockages SMB/NFS, puis ils sont réconciliés. Le domaine MXL (`/dev/shm/mxl`, en mémoire) est vidé à chaque reboot et recréé par Docker.
-
-Vérification après un reboot : `docker compose ps` (tous `running`, `healthy` pour ceux qui ont un healthcheck) et `curl -fsS http://IP_DU_SERVEUR:8000/ready`.
+Vérifier : `docker compose ps`, puis `curl -fsS http://IP_DU_SERVEUR:8000/ready`.
 
 ### Journaux des conteneurs
 
-Tous les services (Compose et Swarm, supervision comprise) écrivent leurs journaux Docker en `json-file` limités à
-**3 fichiers de 50 Mo par conteneur** (ancre `x-logging` de chaque fichier de pile) : sans limite, ils grossissaient
-sans fin sur chaque nœud. L'historique complet reste dans Loki (Alloy lit les journaux par l'API Docker, rotation
-comprise). Les conteneurs de jobs FFmpeg sont supprimés à la fin du job, avec leurs journaux.
+Chaque conteneur garde au plus 3 fichiers de 50 Mo. L'historique complet est dans Loki ([observability.md](observability.md#logs)).
 
 ## Performances et images
 

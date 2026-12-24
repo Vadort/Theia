@@ -2,139 +2,328 @@
 
 [← Retour au README](../README.md)
 
-Écrans, parcours, raccourcis clavier et accessibilité de l'interface Theia.
+Les écrans de Theia, qui peut les ouvrir et ce qu'on y fait, puis la langue, les raccourcis clavier, la sécurité et
+l'accessibilité.
 
-## Interface web
+- [Ouvrir l'interface](#ouvrir-linterface)
+- [Les écrans](#les-écrans)
+- [Raccourcis clavier](#raccourcis-clavier)
+- [Langue de l'interface](#langue-de-linterface)
+- [Sécurité](#sécurité), [accessibilité](#accessibilité) et [limites](#limites)
+- [Pour les développeurs](#pour-les-développeurs)
 
-### Identité visuelle : Theia
-
-L'application s'appelle **Theia** (titanide grecque de la vue et de la lumière) ; « Media Asset Management » désigne la catégorie de logiciel. Les identifiants techniques ne changent pas : paquet Python `mam`, services et images `mam-*`, variables `MAM_*`, clés Redis `mam:*`, métriques `mam_*`, uid des tableaux de bord — le renommage ne touche que ce qui est visible (interface, titres, messages, API et Swagger, Grafana, alertes, documentation). `tests/test_branding.py` vérifie qu'aucune ancienne appellation ne reste visible.
-
-| Élément | Choix |
-|---|---|
-| Logo | Un œil, son iris et un point de lumière doré (`logo()` dans `js/icons.js`, mêmes tracés que `favicon.svg`), toujours accompagné du nom écrit. |
-| Couleurs | Thème « régie » sombre par défaut, thème clair au choix. **Indigo** pour les actions et la navigation active ; **or** réservé au logo ; couleurs d'état distinctes de l'indigo (succès vert, alerte ambre, erreur rouge, information cyan). Jetons CSS dans `css/app.css` (`--primary`, `--brand-gold`, `--space-*`, `--font-sans`…). |
-| Accessibilité | Contraste WCAG AA (4,5:1) de tous les couples texte/fond des deux thèmes, et 3:1 pour le logo, **vérifié par un test** qui lit les jetons dans la feuille de style (`tests/ui/services.test.mjs`). Contour de focus ambre, inchangé. |
-| Typographie | Police système (aucune police téléchargée : politique de sécurité `'self'`), chiffres tabulaires pour les durées, tailles et timecodes. |
-| Écrans hors session | Connexion, configuration initiale et changement de mot de passe imposé : volet de présentation Theia (logo, accroche, trois fonctions réelles) et volet du formulaire ; empilés sur mobile (présentation compacte puis formulaire, sans défilement horizontal). Formulaire et authentification inchangés. |
-| Sobriété | Pas d'animation décorative ni d'image ; un seul halo statique derrière le logo de l'écran de connexion. |
-
-L'API sert l'interface sur **`/ui/`** (la racine `/` y redirige). Il n'y a ni service, ni dépendance, ni étape de build supplémentaires : HTML, CSS et modules JavaScript natifs.
+## Ouvrir l'interface
 
 | Environnement | Adresse |
 |---|---|
-| Compose | http://localhost:8000/ |
-| Docker Swarm | local : `http://IP_DU_NŒUD:8000/` ; production : `https://MAM_HOST/` (Traefik), et `https://IP_DU_MANAGER/` si l'accès par adresse IP est gardé |
+| Compose | `http://localhost:8000/` |
+| Docker Swarm, local | `http://IP_DU_NŒUD:8000/` |
+| Docker Swarm, production | `https://MAM_HOST/`, et `https://IP_DU_MANAGER/` si l'accès par adresse IP est gardé |
 
-Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour créer le premier administrateur (voir « Authentification »). Les autres comptes se créent ensuite depuis l'écran « Utilisateurs », puis on attribue des rôles par dossier depuis « Dossiers et droits ».
+Au premier démarrage, la page **Configuration initiale** crée le premier administrateur. Il crée ensuite les autres
+comptes (**Utilisateurs**), puis donne les accès dossier par dossier (**Dossiers → Gérer les accès**).
 
-| Écran | Accessible à | Contenu |
-|---|---|---|
-| Connexion | tous | messages distincts : identifiants refusés, trop de tentatives, session expirée, déconnexion |
-| Cadre (toutes les pages) | connectés | **barre latérale** : « Production » — **Accueil · Médias · Jobs** (pastille : nombre de jobs en échec, sinon en cours) **· Ingest** (`ingest.manage`, ou `ingest.view` et droit de dépôt) **· MXL** (`mxl.view`) **· Stockage** (`storages.view`) **· Dossiers · Activité** (`activity.view`) ; « Administration » — Utilisateurs, Groupes, Annuaire, Paramètres (selon les droits sur les outils, voir [access-control.md](access-control.md#droits-sur-les-outils-et-les-actions)) ; choix du **thème** (sombre par défaut, clair, auto) ; **barre supérieure** : recherche de médias (touche `/`), **Déposer** (droit de dépôt), « Mon compte », déconnexion ; aide des raccourcis clavier (touche `?`) |
-| Accueil | connectés | indicateurs des jobs (en échec, en cours, en attente, terminés) et des médias par statut, **« À traiter »** : derniers jobs en échec avec relance directe (`edit`), derniers médias en vignettes, dossiers accessibles avec votre niveau d'accès, état des services |
-| Médias | connectés | arborescence, recherche (titre, nom de fichier, **ID**) et filtres sur une ligne (type, statut, tri), **filtres actifs retirables**, pagination serveur, liste avec vignettes ou mosaïque (durée sur la vignette, mention **Subclip** pour un extrait, **Archivé** ou **Restauré** selon l'état de l'original, repère du logiciel à la place de la vignette d'un projet de montage), **bille rouge** à côté du statut quand la haute résolution manque (fichier source absent de son stockage au dernier scan ; date dans l'infobulle), mode dégradé signalé ; bloc **« Filtres de métadonnées »** (mots-clés, émission, auteur, lieu, dates de tournage, « Autre champ » = valeur, et **un filtre par champ Oui / non** actif : Indifférent, Oui (coché), Non (décoché)) ; **recherches enregistrées** qui gardent tous ces filtres, Oui / non compris (aussi utilisées par le déclencheur de workflow « Recherche enregistrée ») ; **panneau d'aperçu** sans quitter la liste (lecture du proxy avec timecode, informations clés, « Ouvrir la fiche », original) ; clavier : ↑ ↓ sélection et aperçu, Entrée ouvre la fiche, Échap ferme l'aperçu ; double-clic ouvre la fiche ; classement par glisser-déposer d'un média sur un dossier (cibles acceptées et refusées signalées pendant le glissement ; droit « Modification » sur les deux dossiers) ; **menu contextuel d'un média** (clic droit, touche Menu ou Maj+F10 ; aussi dans l'explorateur Dossiers) : ouvrir la fiche, **« Relancer la création du proxy »**, **« Relancer la création de la vignette »** (désactivées avec explication sans droit `edit`, si le média n'est pas indexé ou si le type ne s'y prête pas), voir les jobs du média. L'état actuel est relu avant l'action : job déjà en attente/en cours → rien n'est lancé ; dérivé déjà prêt → confirmation de remplacement. Après lancement, le statut (en attente d'un emplacement FFmpeg, en cours avec %, prêt, échec avec l'erreur) est suivi dans la page, avec liens vers Jobs et la fiche ; **sélection multiple** (case par ligne ou vignette, « tout sélectionner » la page, raccourcis : voir « Sélection multiple : raccourcis ») et barre d'actions : déplacer vers un dossier, **supprimer** (confirmation indiquant le nombre et les médias sans droit de suppression), compte-rendu détaillé des échecs |
-| Fiche média | droit `read` | à côté du lecteur : **Traitements** puis **Informations techniques** (**ID**, fichier, taille, durée, image, codecs, conteneur, dossier, date de dépôt) ; dessous, des **onglets** (souris, ou ← → Début Fin au clavier ; le dernier choisi est gardé d'une fiche à l'autre) : **Métadonnées** (informations de production et métadonnées personnalisées en cartouches, champs non renseignés rappelés), **Subclips et marqueurs** (vidéos), **Transcription** (si le média en a une : cliquer une phrase va à ce moment, recherche dans le texte), **Projets** (projets Premiere Pro, After Effects et Resolve : déposer, télécharger, nouvelle version ; **Projet** sur la fiche d'un projet, avec ses fichiers, ses LUT et le ZIP : [ingest.md](ingest.md#projets-de-montage)), **Fichiers**, **Envois (Send to)**, **Versions**, **Historique** ; onglet **Fichiers** : arborescence de l'original et de tout ce que Theia en a tiré (proxy, forme d'onde, vignette, pivot, sous-titres, rapports, versions) avec le chemin de chacun ; mention **Archivé** (puis **Restauré** au retour de l'original) et encadré (archive, chemin, date ; restaurer avec la brique « Restaurer ») quand l'original a été archivé par un workflow ; badge **« Haute résolution manquante »** à côté du statut et encadré d'erreur (chemin, stockage, date du scan) quand le fichier source n'a pas été trouvé sur son stockage — l'aperçu existant reste consultable, le média n'est pas supprimé ; barre d'actions (télécharger l'original, déplacer vers…, relancer le traitement si l'indexation a échoué, supprimer ; un job de vignette, de proxy ou de pivot en échec se relance sur sa ligne de « Traitements »), lecteur vidéo (proxy) avec **timecode SMPTE** (cadence lue par ffprobe ; 25 i/s supposé et signalé pour les médias indexés avant) et raccourcis de montage (Espace/K, J/L ±5 s, ← → image par image, Maj+← → ±1 s, Début/Fin, M, ↑ ↓ volume ±5 % quand le pointeur ou le focus est sur le lecteur) ; barre de lecture fine qui s'épaissit au survol, pastille de position, partie déjà chargée et bulle du timecode visé ; **forme d'onde** audio au-dessus de la barre (crêtes du son du proxy en dB, gauche/droite, partie lue en couleur, clic ou glisser pour se déplacer ; « en préparation », « indisponible » ou « Pas de piste son » sinon) ; son : bouton couper/rétablir et curseur de volume déplié au survol ou au focus, niveau en %, volume retenu d'une fiche à l'autre, vignette, statut d'indexation et des jobs avec avancement, **métadonnées personnalisées** (paires clé/valeur lisibles par tous, ajoutées, modifiées ou retirées avec le droit `edit` ; erreurs signalées par champ ; actualisation automatique suspendue pendant la saisie), **renommage** en place sous le titre (`edit` ; Échap annule), onglet **Versions** (liste des versions du fichier original avec téléchargement de chaque version ; une nouvelle version se dépose par l'API, `POST /assets/{id}/versions`, ou, pour un projet de montage, depuis l'onglet Projets), onglet **Historique** (qui a fait quoi sur le média, le plus récent d'abord : dépôt, renommage, déplacement, métadonnées, relance ou régénération d'une vignette ou d'un proxy, Send to, subclips, marqueurs, téléchargement de l'original, workflows lancés par un compte ou déclenchés automatiquement avec leur état ; « Afficher plus », `read`), actualisation automatique pendant le traitement, relance globale ou par job — vignette, proxy (`edit`), suppression confirmée (`delete`) ; section **Marqueurs et pièces jointes** (affichée s'il y en a) : marqueurs des workflows (défauts, PSE, plans) aussi tracés sous la timeline du lecteur, couleur par type, clic = aller à l'instant, **Effacer les marqueurs** (droit `edit`) ; rapports PDF / HTML joints, téléchargés avec le jeton média, supprimables (droit `edit`) ; bouton **Rapport** dans la barre d'actions, entre « Déplacer » et « Supprimer » : dernier rapport joint (PDF de préférence), menu des rapports précédents ; bouton **Workflow** sur chaque subclip (`workflows.run`) |
-| Jobs | connectés (jobs des médias lisibles) | **priorité** modifiable par job (Urgent, Élevé, Moyen, Aucun : [workflows.md](workflows.md#priorité)) ; vignettes, proxys H.264 et formats pivot (média associé avec son **ID**) : filtres état et type appliqués dès le choix ; état (échecs et jobs en cours marqués en marge), avancement, tentatives, dernière erreur (dépliable si longue), média associé, mise à jour en temps relatif (date exacte en infobulle) ; compteurs par état, filtres, pagination serveur, actualisation automatique. Relance d'un job en échec (`edit`) par le bouton « Relancer », le menu contextuel (clic droit, touche Menu ou Maj+F10) ou **« Relancer les échecs affichés »** (confirmation ; l'API refuse les relances en double). **« Supprimer le job »** dans le menu contextuel, sauf dans la liste « Tous » (droit `delete`) : confirmation nommant le job et le média, avec les conséquences selon l'état ; retire le job de la liste sans détruire le fichier produit ; un job en attente est annulé ; grisée avec la raison pour un job en cours d'exécution ou sans droit ; message de succès ou d'échec, liste et compteurs actualisés. Envois Send to : même menu contextuel (clic droit, touche Menu, Maj+F10) — relancer, envoyer quand même (format pivot), rapport, ouvrir le média, **« Supprimer l'envoi »** (mêmes droits ; fichier déjà livré conservé sur le playout ; envoi en attente annulé ; grisé pour un envoi en cours) |
-| Workflows | `workflows.view` (création et modification : `workflows.manage` ; brique Script : administrateur) | liste des workflows et éditeur graphique (briques, liens, sorties personnalisées, sortie « échec » — petit anneau gris au bord de la brique, rouge une fois reliée, libellé au survol —, nouvelles tentatives, variables) ; **Lancer**, Modifier, Activer / Désactiver, Supprimer, **Exporter** (fichier JSON `*.theia-workflow.json`, sans la clé ni le secret d'un webhook) et **Importer** (ouvre le fichier comme brouillon désactivé, validé à l'enregistrement) ; jobs du moteur (état, avancement, erreur, étapes dépliables, rapports téléchargeables, Relancer, **Supprimer** un job en échec ou **tous les jobs en échec** du workflow, validations en attente) ; un job qui attend un service ou une place FFmpeg est « en attente », « en action » dès que le traitement commence ; workflow à déclencheur **Webhook** : panneau de droite « Webhook : *nom du workflow* » avec l'adresse à appeler depuis l'extérieur (nom lisible `&workflow=…` dans l'adresse), bouton **Copier** et exemple `curl` (gestionnaires des workflows seulement), avertissement si le workflow est désactivé ; **panneaux latéraux repliables** (chevron, ou touches **E** à gauche et **D** à droite, hors saisie ; choix mémorisé) ; liens d'entrée (tirets) et de sortie (trait plein) de la brique choisie **en surbrillance**. Détail : [workflows.md](workflows.md) |
-| Ingest | `ingest.manage` (configuration) ; `ingest.view` ; droit `upload` sur le dossier cible (adresse de connexion) ; droit `read` (suivi) | sections **Timeline des sources** (une ligne par source, enregistrements sur un axe du temps qui défile, ligne « maintenant », zoom, Suivre le direct ; ● REC / ■ STOP par source ; **planification** : glisser sur une ligne ou « ＋ Planifier un enregistrement », clic sur un créneau pour le modifier, l'annuler ou le supprimer ; clic sur un bloc : détail et actions — voir docs/ingest.md), puis, dans le panneau repliable « Configuration des sources et destinations », **Sources SRT** (état du flux et explication, adresse pour l'émetteur avec bouton Copier, port, latence, chiffrement, limites ; réception en cours : durée, volume, débit moyen, part des limites de durée et de taille, proxy en direct), **Destinations** (dossier de la médiathèque, stockage d'écriture, fichier enregistré MPEG-TS tel que reçu, format pivot des Paramètres) et **Enregistrements** (état, débit, raison de fin, erreur, relance de l'envoi ; **lecture** : « Regarder en direct » pendant la réception, puis, dès que le média est créé, **« Lire »** ouvre sur la page le **même lecteur que la fiche** (proxy définitif avec timecode et raccourcis ; en attendant, proxy provisoire ou état expliqué, actualisé jusqu'au proxy définitif) ; envoi en cours ou en échec : lecture indisponible, raison affichée). Le proxy définitif d'un ingest est le proxy en direct réassemblé et validé, sans second encodage (job « proxy en direct réutilisé ») ; le panneau d'aperçu de la médiathèque lit aussi le proxy provisoire. **Un seul lecteur vidéo** pour tous les médias lisibles (fiche, panneau du menu Médias, page Ingest) : le lecteur commun de Theia (timecode, durée, raccourcis K/J/L, image par image) ; pour un média d'ingest en direct (SRT, MXL) dont le proxy définitif n'est pas encore prêt, seule la source change (proxy provisoire HLS fMP4 chargé par MSE), avec l'état sous la vidéo (en direct, retard, terminé) ; dès que le proxy définitif est prêt, le même lecteur le lit. Création guidée en 3 étapes (source : nom, port libre proposé, phrase secrète avec « Générer » / « Afficher » ; destination ; vérification), **options SRT avancées repliées** (latence, chiffrement, limites), **« Tester la configuration »** avant d'enregistrer (liste de vérifications : paramètres, port libre, service, dossier, stockage). Actions explicites **Démarrer / Arrêter / Redémarrer l'écoute**, Tester, Modifier, Supprimer ; **confirmation** avant toute action ou modification qui interromprait une réception en cours. Phrase secrète jamais réaffichée après l'enregistrement |
-| Stockage | `storages.view` (« Indexer maintenant » : `storages.scan` ; gestion : `storages.manage`) | **Stockages configurés** (protocole SMB/NFS, état de connexion expliqué, emplacement `//serveur/partage` ou `serveur:/export`, accès, espace avec jauge, dossier de la médiathèque, médias indexés et absents) ; bloc **Indexation** (état : jamais indexé, en attente, en cours avec progression, terminée, en pause, interrompue, en échec ; résumé, erreurs) avec une action principale selon l'état : **Indexer maintenant**, **Mettre en pause l'indexation** (le scan en cours s'arrête, médias déjà trouvés conservés), **Reprendre** ou **Relancer**. Parcours guidé **« Ajouter un stockage »** en 3 étapes (type SMB/NFS en cartes ; connexion avec champs propres au protocole, accès invité ou compte, exemples, aperçu de l'adresse et **« Tester la connexion »** avant d'enregistrer ; utilisation : nom, dossier, lecture seule ou écriture, indexation automatique), erreurs sous chaque champ, mot de passe jamais réaffiché (« Enregistré — masqué », « Remplacer le mot de passe »). Tester la connexion, Parcourir, Modifier, Déconnecter (confirmé), Supprimer |
-| Paramètres | `settings.manage` | menu de **rubriques** (Général, Connexions, Médias, Workflows, Échanges, Notifications, Nettoyage et sauvegardes) avec **recherche d'un réglage** ; une rubrique affichée à la fois, adresse partageable ; **Connexions → Sessions** (administrateurs) : garder toutes les sessions d'un compte ouvertes (par défaut) ou fermer la précédente à chaque nouvelle connexion ; **suppression des jobs** : durée en jours des jobs de workflow, et des autres jobs (proxys, vignettes, formes d'onde, pivots, envois, scans ; 0 : toujours) ; seule la ligne du job disparaît, les fichiers du média restent, avec confirmation chiffrée quand des jobs seraient supprimés ; **TAMS** : activer l'API en lecture seule, garder les segments des directs ; **format pivot** : profil (aucun par défaut, MXF XDCAM HD422 recommandé, MXF DNxHR HQ, MOV ProRes 422) avec description et taille estimée par minute, génération automatique des nouvelles vidéos ; la fiche média affiche l'état du pivot (avancement, format, « l'original est déjà au format pivot »), le téléchargement, « Générer le pivot », « Relancer le pivot » et « Régénérer au format actuel » (droit `edit`) ; **Contrôle PAD (Send to)** : analyse EBU R 103 **Automatique (GPU si disponible, sinon CPU)** ou **CPU uniquement**, moteur que prendront les prochains envois, images analysées par seconde (0 : toutes ; sinon images clés), option « toutes les images » pour les programmes de 2 min ou moins, et **accélérations et ressources** réellement vérifiées (GPU OpenCL, NVENC, CPU par conteneur FFmpeg ; « pas encore vérifiée » tant que le service de transcodage ne l'a pas fait) ; **Variables** (valeurs fixes `{const.nom}` des workflows, workflows qui les emploient) ; **Destinations** (SFTP, FTPS, FTP, S3 des briques « Livrer » et « Archiver » et des sauvegardes de la base : secret en écriture seule, **Tester**, en SFTP empreinte de la clé du serveur et **Faire confiance**) ; en bas, **Outils** : liens vers les outils tiers réellement installés, ouverts dans un nouvel onglet — **Grafana** (accueil, et tableaux « Vue d'ensemble », « Logs », « Traces », « Alertes » ; adresse `GRAFANA_PUBLIC_URL` si elle n'est pas `localhost`, sinon même hôte que l'interface sur `GRAFANA_PORT`, posés par les fichiers de supervision), en production le **tableau de bord de Traefik** (routes, services, certificats ; `TRAEFIK_PUBLIC_URL`, identifiants propres au tableau de bord), et la **documentation de l'API** (`/docs`, si `API_DOCS_ENABLED`) ; interface consultée par adresse IP en production : Grafana et Traefik restent sur cette adresse (ports 3000 et 8443) ; aucun outil n'est listé s'il n'est pas déclaré ; **Intégrité des médias** (administrateurs) : avancement du contrôle, fichiers abîmés, disparus ou illisibles, boutons **Relire** et **Accepter** (garde le contenu actuel comme référence) |
-| Déposer | droit `upload` sur au moins un dossier | plusieurs fichiers, progression, annulation, nouvelle tentative, suivi jusqu'à l'indexation |
-| Activité | `activity.view` ; onglet Journal avec `audit.view` | en haut, **ce qui demande une attention**, tous services confondus (ou « Tout fonctionne ») ; puis trois onglets, adresse partageable (`?tab=`) : **Travaux** (une ligne par sorte de travail — indexation, vignettes et proxys, workflows — avec En attente / En cours / En échec, chaque nombre ouvre la liste ; conteneurs FFmpeg occupés sur la limite, 12 au plus, et accélérations GPU et CPU par conteneur ; derniers médias en échec ; avec `workflows.view`, bilan des workflows sur 24 h, briques les plus chargées et les plus souvent en échec) ; **État du système** (un seul tableau en trois groupes : base technique, traitement des médias, entrées et stockages ; état, occupation, file de tâches, dernier signal ; échecs **des dernières 24 h**, l'historique plus ancien reste dans Redis et Grafana) ; **Journal** (qui a fait quoi : actions en clair, noms des comptes et des groupes, filtres ; **conservé `AUDIT_RETENTION_DAYS` jours (90)**, aussi dans Grafana / Loki). Actualisation automatique toutes les 15 s (onglet du navigateur visible) |
-| Dossiers (explorateur, `#/folders`) | connectés (dossiers lisibles ; actions selon les droits) | arborescence avec icônes (dossier, cadenas en lecture seule), navigable au clavier (flèches, début/fin) ; fil d'Ariane ; contenu du dossier : sous-dossiers en liste compacte puis médias (sélection multiple avec raccourcis, pagination) ; « Nouveau dossier », « Renommer », « Supprimer » (actions grisées sans le droit, avec la raison), conflits de noms signalés sur le champ ; glisser-déposer d'un ou plusieurs médias sur un dossier de l'arborescence, un sous-dossier ou le fil d'Ariane (cibles autorisées en vert, refusées grisées, destination complète annoncée), confirmation pour les déplacements sensibles, « Annuler le déplacement » ; « Déplacer vers… » sans souris ; dossier vide, refus et erreurs expliqués ; « Gérer les accès » (droit de gestion) ; sélection multiple (« tout sélectionner », déplacer, supprimer avec confirmation) |
-| Dossiers et droits (`#/admin/folders`) | administrateurs et responsables de dossier | rôles par utilisateur, exceptions `none` (ouvert depuis l'explorateur par « Gérer les accès ») |
-| Utilisateurs | `users.manage` (non-administrateur : ni administrateur, ni compte plus puissant, ni ses propres droits) | **Droits…** : une seule boîte de dialogue, onglets **Dossiers** (accès réels et d'où ils viennent) et **Pages et actions** (un niveau par outil : Aucun accès, Voir, Gérer ; ce qui vient d'un groupe est marqué et ne se retire pas ici) ; recherche (identifiant, e-mail ou groupe) et filtres (actifs, désactivés, administrateurs, mot de passe à changer, jamais connectés) ; création dans une boîte de dialogue (mot de passe généré, groupes, administrateur confirmé) ; menu « Actions » par ligne (bouton, clic droit, touche Menu) : droits, réinitialisation du mot de passe, activation, droits administrateur, **suppression définitive** avec confirmation saisie (« SUPPRIMER ») ; impossible sur son propre compte ou le dernier administrateur actif ; **sélection multiple** (son propre compte exclu, raccourcis ci-dessous) : désactiver, réactiver, supprimer (confirmation saisie avec le nombre de comptes) |
-| Mon compte | connectés | mot de passe, sessions actives, **tokens d'API** : formulaire « Nouveau token » (nom, **validité** au choix 7 jours, 30 jours, 90 jours (défaut), 6 mois ou **1 an au plus**, avec la date d'expiration affichée ; dossier limite ; permissions décrites), liste « Mes tokens » (identifiant abrégé, permissions, dossier, expiration avec délai restant — alerte à 7 jours —, dernier usage, Révoquer avec confirmation), tokens révoqués ou expirés repliés ; valeur affichée une seule fois |
+L'interface ne montre que les actions permises, et l'API revérifie chaque droit : un bouton masqué n'est jamais la seule
+protection. Le détail des droits est dans [access-control.md](access-control.md).
 
-**Légèreté** : à l'ouverture, seul le cadre et la page demandée sont téléchargés (environ 70 Ko compressés pour la connexion) ; chaque autre page l'est à sa première ouverture, préparée dès le survol de son lien, et le dictionnaire anglais seulement en anglais. Ni bibliothèque, ni police, ni image externe ; les animations (fondu, survol) sont en CSS et coupées si le système demande moins de mouvement.
+## Les écrans
 
-**Listes de choix** : toutes les listes déroulantes ouvrent le même menu, au style de l'interface (`js/select-menu.js`). Taper du texte filtre les choix, sans tenir compte des accents ni des majuscules ; flèches, Début, Fin, Entrée et Échap fonctionnent au clavier. Dans une liste de dossiers, le chemin parent est en gris. Sur un écran tactile, le menu du téléphone est gardé.
-
-**Une seule commande par action** : la recherche se fait par le champ de l'en-tête (toutes les pages, touche « / ») ; le dépôt par « Déposer » dans l'en-tête, ou « Déposer ici » dans un dossier de la bibliothèque (dossier présélectionné) ; « Nouvelle source SRT » et « Ajouter un stockage » sont en haut de leur page (les états vides y renvoient) ; une source se modifie par « Modifier » sur sa carte (destination comprise) ; la version actuelle d'un média se télécharge par « Télécharger l'original » (l'historique propose les versions précédentes) ; « Effacer les filtres » est dans la barre des filtres actifs. Vérifié par le parcours e2e.
-
-### Langue de l'interface
-
-L'interface existe en **français** (par défaut) et en **anglais**. Le choix se fait dans **Mon compte** (toute personne
-connectée) et dans **Paramètres** (carte « Langue de l'interface ») ; c'est une **préférence personnelle mémorisée dans le
-navigateur** (`localStorage`, clé `mam.lang`), comme le thème : elle ne change rien pour les autres comptes ni pour le
-serveur. La page se recharge pour l'appliquer. Dates, heures et nombres suivent la langue (`fr-FR` ou `en-GB`), unités de
-taille comprises (Go / GB).
-
-| Point | Comportement |
+| Écran | Qui y a accès |
 |---|---|
-| Ce qui est traduit | textes de l'interface, infobulles et libellés accessibles (`title`, `placeholder`, `aria-label`, `alt`), messages d'erreur de l'API, libellés fournis par le serveur (droits sur les outils, profils pivot, critères et rapports de conformité, raisons NVENC/OpenCL…) |
-| Ce qui ne l'est pas | **contenus saisis** : titres, noms de fichiers, métadonnées, noms de dossiers, groupes et stockages ; journaux techniques (logs, détails bruts de l'audit) ; documentation de l'API (Swagger) |
-| Fonctionnement | `js/i18n.js` traduit le DOM après rendu (observateur de mutations) à partir du catalogue `js/locales/en.js` : correspondances exactes, puis gabarits à valeurs insérées (`{0}`), valeurs elles-mêmes traduites si connues. Les vues restent écrites en français ; un texte absent du catalogue reste en français (jamais d'erreur). Les éléments `translate="no"` sont ignorés. |
-| Ajouter un texte | `python scripts/i18n_extract.py --missing` liste les textes de l'interface sans traduction, puis les messages du serveur (code Python de `mam/` : erreurs de l'API, états des stockages et des sources, raisons d'échec des jobs, résultats des tests LDAP et de montage), chacun avec son fichier et sa ligne ; `--add fichier.tsv` les ajoute (lignes `str`/`tpl`/`ignore` TAB français TAB anglais ; une f-string `{x}` devient `{0}`). Un message du serveur n'est inscrit qu'une fois, sous sa forme d'origine : `i18n.js` le reconnaît aussi capitalisé et suivi d'un point, tel que l'affiche `api.js`. Docstrings, logs, métriques, ligne de commande et descriptions OpenAPI ne sont pas relevés. Le test `tests/test_i18n_catalog.py` échoue tant qu'un texte manque ; il contrôle aussi tous les textes des briques de workflow (noms, aides, choix, sorties, variables), que `--missing` ne liste pas : mettre en `ignore` un terme identique dans les deux langues. |
-| Limite | Les rapports téléchargeables (PDF, HTML, conformité) sont écrits en français par le serveur, quelle que soit la langue de l'interface. |
-| Tests | `tests/ui/i18n.test.mjs` (traduction, gabarits, messages d'API, données utilisateur inchangées) ; parcours navigateur `tests/e2e/ui.e2e.mjs` : passage en anglais depuis Mon compte, 15 pages parcourues sans texte resté en français, retour au français |
+| [Accueil](#accueil), [Médias](#médias), [Dossiers](#dossiers), [Jobs](#jobs), [Mon compte](#mon-compte) | toute personne connectée, pour les médias et dossiers qu'elle peut lire |
+| [Fiche média](#fiche-média) | droit `read` sur le dossier |
+| [Déposer](#déposer) | droit `upload` sur au moins un dossier |
+| [Workflows](#workflows) | `workflows.view` ; créer et modifier : `workflows.manage` ; brique Script : administrateur |
+| [Ingest](#ingest) | `ingest.manage`, ou `ingest.view` avec le droit de dépôt sur le dossier |
+| MXL | `mxl.view` ; voir [ingest.md](ingest.md#ingest-mxl-media-exchange-layer--bêta) |
+| [Stockage](#stockage) | `storages.view` ; indexer : `storages.scan` ; gérer : `storages.manage` |
+| [Activité](#activité) | `activity.view` ; onglet Journal : `audit.view` |
+| [Utilisateurs](#utilisateurs), Groupes, Annuaire | selon les droits d'administration |
+| Dossiers et droits | administrateurs et responsables de dossier |
+| [Paramètres](#paramètres) | `settings.manage` |
 
-### Sélection multiple : raccourcis
+### Éléments communs
 
-Médiathèque (liste et mosaïque), contenu d'un dossier (explorateur) et Utilisateurs se comportent de la même façon.
+- **Barre latérale** : les pages de production, puis celles d'administration. La pastille de Jobs compte les jobs en
+  échec, sinon ceux en cours.
+- **Barre supérieure** : recherche de médias (touche `/`), **Déposer**, Mon compte, déconnexion.
+- **Thème** : sombre par défaut, clair ou automatique.
+- **Listes de choix** : taper du texte filtre les choix, sans tenir compte des accents ni des majuscules. Sur un écran
+  tactile, le menu du téléphone est gardé.
+- **Aide des raccourcis** : touche `?`.
+
+### Accueil
+
+Nombre de jobs et de médias par état, derniers jobs en échec à relancer, derniers médias, dossiers accessibles et état des
+services.
+
+### Médias
+
+**Chercher et filtrer**
+
+- Recherche par titre, nom de fichier ou **ID** ; filtres par type et par statut, tri.
+- **Filtres de métadonnées** : mots-clés, émission, auteur, lieu, dates de tournage, autre champ, champs Oui / non.
+- **Recherches enregistrées** : elles gardent tous les filtres, et peuvent déclencher un workflow.
+
+**Parcourir**
+
+- Affichage en liste ou en mosaïque, arborescence des dossiers à gauche.
+- **Panneau d'aperçu** : lecture du proxy sans quitter la liste. Un double-clic ouvre la fiche.
+- Glisser un média sur un dossier le déplace (droit de modification sur les deux dossiers).
+
+**Mentions affichées sur un média**
+
+| Mention | Sens |
+|---|---|
+| **Subclip** | extrait d'un autre média |
+| **Archivé** | l'original est dans une archive |
+| **Restauré** | l'original est revenu de l'archive |
+| Repère du logiciel | projet de montage Premiere Pro, After Effects ou Resolve |
+| Bille rouge | fichier source absent de son stockage au dernier scan (date dans l'infobulle) |
+
+**Agir**
+
+- **Clic droit** (ou touche Menu, Maj+F10) : ouvrir la fiche, relancer le proxy ou la vignette, voir les jobs du média.
+  Rien n'est lancé en double ; remplacer un fichier déjà prêt demande une confirmation.
+- **Sélection multiple** : déplacer ou supprimer plusieurs médias. Les médias sans droit de suppression sont signalés avant
+  la confirmation, et chaque échec est détaillé après.
+
+### Fiche média
+
+**Lecteur**
+
+- Timecode SMPTE à la cadence du fichier (25 i/s supposé, et signalé, si elle n'est pas connue).
+- Barre de lecture avec la bulle du timecode visé, forme d'onde du son, volume retenu d'une fiche à l'autre.
+- Marqueurs des workflows (défauts, plans…) tracés sous la barre : un clic va à l'instant.
+
+À côté du lecteur : l'état des **Traitements** (chacun se relance sur sa ligne en cas d'échec) et les **Informations
+techniques**.
+
+**Onglets** (le dernier choisi est gardé d'une fiche à l'autre)
+
+| Onglet | Contenu |
+|---|---|
+| Métadonnées | informations de production et champs personnalisés ; modification avec le droit `edit` |
+| Subclips et marqueurs | créer un extrait IN / OUT, l'envoyer, le lancer dans un workflow ; effacer les marqueurs |
+| Transcription | texte minuté : cliquer une phrase va à ce moment, recherche dans le texte |
+| Projets | projets de montage liés : déposer, télécharger, nouvelle version ([ingest.md](ingest.md#projets-de-montage)) |
+| Fichiers | l'original et tout ce que Theia en a tiré (proxy, vignette, pivot, sous-titres, rapports…), avec leur chemin |
+| Envois (Send to) | livraisons du média et leur état |
+| Versions | versions de l'original, chacune téléchargeable |
+| Historique | qui a fait quoi sur le média, le plus récent d'abord |
+
+**Barre d'actions** : télécharger l'original, déplacer, ouvrir le dernier rapport, relancer le traitement si l'indexation a
+échoué, supprimer. Le titre se renomme sur place (Échap annule).
+
+**Encadrés d'alerte**
+
+- **Haute résolution manquante** : le fichier source n'a pas été trouvé sur son stockage. L'aperçu reste consultable et le
+  média n'est pas supprimé.
+- **Archivé** : archive, chemin et date ; l'original revient avec la brique « Restaurer ».
+
+### Déposer
+
+Plusieurs fichiers à la fois, avec progression, annulation, nouvel essai et suivi jusqu'à l'indexation. **Déposer ici**, dans
+un dossier, présélectionne ce dossier.
+
+Une nouvelle version d'un média se dépose par l'API (`POST /assets/{id}/versions`) ; celle d'un projet de montage, depuis
+l'onglet Projets.
+
+### Dossiers
+
+Arborescence et contenu des dossiers.
+
+- Créer, renommer et supprimer un dossier : une action impossible est grisée, avec la raison.
+- Déplacer des médias par glisser-déposer ou avec **Déplacer vers…** ; **Annuler le déplacement** revient en arrière.
+- **Gérer les accès** (droit de gestion) : rôle de chaque utilisateur, avec des exceptions `none`.
+
+### Jobs
+
+Vignettes, proxys, formats pivot, envois et jobs de workflow, avec leur état, leur avancement et leur dernière erreur.
+
+| Action | Droit | Effet |
+|---|---|---|
+| Changer la **priorité** | `edit` et `jobs.retry` | Urgent, Élevé, Moyen ou Aucun ([workflows.md](workflows.md#priorité)) |
+| **Relancer** un job, ou **les échecs affichés** | `edit` | jamais de relance en double |
+| **Supprimer le job** (sauf dans la liste « Tous ») | `delete` | retire la ligne, garde le fichier produit ; un job en attente est annulé, un job en cours ne peut pas être supprimé |
+| **Envoyer quand même** (Send to en échec) | envoi | livre le média au format pivot ([ingest.md](ingest.md#send-to-envoi-vers-le-playout)) |
+
+### Workflows
+
+- **Éditeur graphique** : briques, liens, sorties personnalisées, sortie « échec », nouvelles tentatives, variables. Les
+  liens de la brique choisie sont en surbrillance.
+- **Workflows** : lancer, modifier, activer ou désactiver, supprimer, **exporter** et **importer** en JSON. L'export ne
+  contient ni la clé ni le secret d'un webhook ; un import arrive désactivé.
+- **Jobs du moteur** : étapes dépliables, rapports, relance, suppression, validations en attente. Un job est « en action »
+  dès que le traitement commence ; avant, il est « en attente ».
+- **Webhook** : adresse à appeler, bouton Copier et exemple `curl`, pour les gestionnaires de workflows.
+
+Le détail de chaque brique est dans [workflows.md](workflows.md).
+
+### Ingest
+
+- **Timeline des sources** : une ligne par source, enregistrements et créneaux planifiés sur un axe du temps.
+- **● REC / ■ STOP** par source, et planification à la souris ou avec **Planifier un enregistrement**.
+- **Regarder en direct** pendant la réception ; **Lire** dès que le média est créé.
+- **Configuration des sources et destinations** (panneau repliable) : création guidée en trois étapes, **Tester la
+  configuration** avant d'enregistrer, démarrer / arrêter / redémarrer l'écoute. Toute action qui couperait une réception
+  demande une confirmation. La phrase secrète n'est jamais réaffichée.
+
+Le détail est dans [ingest.md](ingest.md#ingest-de-flux-srt).
+
+### Stockage
+
+- **Ajouter un stockage** SMB ou NFS en trois étapes, avec **Tester la connexion** avant d'enregistrer. Le mot de passe
+  n'est jamais réaffiché.
+- Pour chaque stockage : état de la connexion, espace, dossier de la médiathèque, médias indexés et absents.
+- **Indexation** : une seule action principale selon l'état (indexer, mettre en pause, reprendre, relancer). Une pause garde
+  les médias déjà trouvés.
+
+Le détail est dans [ingest.md](ingest.md#stockages-smbnfs).
+
+### Activité
+
+En haut, **ce qui demande une attention**, ou « Tout fonctionne ». Puis trois onglets, actualisés toutes les 15 s :
+
+| Onglet | Contenu |
+|---|---|
+| Travaux | en attente, en cours et en échec par sorte de travail ; conteneurs FFmpeg occupés, accélérations GPU ; bilan des workflows sur 24 h |
+| État du système | chaque service : état, occupation, file de tâches, échecs des dernières 24 h |
+| Journal | qui a fait quoi, avec filtres ; conservé `AUDIT_RETENTION_DAYS` jours (90 par défaut) |
+
+### Utilisateurs
+
+- Recherche et filtres (actifs, désactivés, administrateurs, mot de passe à changer, jamais connectés).
+- Création avec un mot de passe généré et des groupes.
+- **Droits…** : onglet **Dossiers** (accès réels et leur origine) et onglet **Pages et actions** (aucun accès, voir, gérer).
+- Réinitialiser le mot de passe, désactiver, réactiver, supprimer. La suppression est définitive et demande de saisir
+  « SUPPRIMER ».
+
+Son propre compte et le dernier administrateur actif sont protégés. Un gestionnaire non administrateur ne peut modifier ni un
+administrateur, ni un compte plus puissant, ni ses propres droits.
+
+### Mon compte
+
+Mot de passe, langue, sessions actives et **tokens d'API**. Un token a un nom, une durée (90 jours par défaut, 1 an au plus),
+des permissions et, au choix, un dossier limite. Sa valeur n'est affichée qu'une fois ; une alerte apparaît 7 jours avant
+son expiration.
+
+### Paramètres
+
+Les réglages sont rangés par rubrique, avec une **recherche d'un réglage**.
+
+| Réglage | À quoi il sert |
+|---|---|
+| **Sessions** (administrateurs) | garder toutes les sessions d'un compte, ou fermer la précédente à chaque connexion |
+| **Suppression des jobs** | durée de conservation des jobs de workflow et des autres jobs (0 : toujours) ; les fichiers des médias restent |
+| **TAMS** | activer l'API en lecture seule, garder les segments des directs ([api.md](api.md#tams)) |
+| **Format pivot** | profil et génération automatique ([media-processing.md](media-processing.md#format-pivot)) |
+| **Contrôle PAD** | analyse EBU R 103 sur GPU ou CPU, images analysées par seconde, accélérations réellement vérifiées |
+| **Variables** | valeurs fixes `{const.nom}` des workflows |
+| **Destinations** | serveurs SFTP, FTPS, FTP et S3 des livraisons, des archives et des sauvegardes ; bouton **Tester** |
+| **Notifications** | canaux et alertes envoyés aux administrateurs ([observability.md](observability.md#alertes)) |
+| **Sauvegardes** | copies de la base et restauration ([installation.md](installation.md#sauvegarde-et-restauration)) |
+| **Intégrité des médias** (administrateurs) | fichiers abîmés, disparus ou illisibles : **Relire**, ou **Accepter** le contenu actuel |
+| **Outils** | liens vers Grafana, Traefik et la documentation de l'API, s'ils sont installés |
+
+## Raccourcis clavier
+
+### Lecteur
+
+| Touche | Effet |
+|---|---|
+| **Espace** ou **K** | lecture / pause |
+| **J** / **L** | reculer / avancer de 5 s |
+| **←** / **→** | image précédente / suivante |
+| **Maj + ←** / **Maj + →** | reculer / avancer de 1 s |
+| **Début** / **Fin** | début / fin du média |
+| **I** / **O** | poser le point IN / OUT ; avec **Maj**, y aller |
+| **M** | couper ou rétablir le son |
+| **↑** / **↓** | volume, quand le pointeur ou le focus est sur le lecteur |
+
+### Listes et sélection multiple
+
+Mêmes gestes dans Médias, dans un dossier et dans Utilisateurs.
 
 | Geste | Effet |
 |---|---|
-| Case de la ligne, ou **Espace** sur la ligne active | coche / décoche cet élément ; les autres restent sélectionnés |
-| **Ctrl + clic** (⌘ + clic sur Mac) sur une ligne | idem, sans ouvrir l'aperçu ni quitter la page |
-| **Maj + clic** (sur la ligne ou sa case), **Maj + Espace** | ajoute la plage entre le dernier élément coché ou décoché (l'ancre) et celui-ci, **dans l'ordre affiché** (donc selon le tri en cours) ; plusieurs Maj + clic successifs partent de la même ancre |
-| **Ctrl + A** (⌘ + A) avec le focus dans la liste | sélectionne tous les éléments **affichés** (la page courante ; Utilisateurs : les comptes filtrés, sauf le sien). Dans un champ de saisie (recherche…), Ctrl + A garde son rôle habituel : sélectionner le texte |
-| **Échap** dans la liste | vide la sélection (dans la médiathèque, ferme d'abord l'aperçu s'il est ouvert) |
-| « Tout sélectionner » / « Tout désélectionner » | case d'en-tête et bouton de la barre d'actions, utilisables à la souris et au clavier |
+| **↑** / **↓**, **Entrée**, **Échap** | dans Médias : parcourir avec l'aperçu, ouvrir la fiche, fermer l'aperçu |
+| Case de la ligne, **Espace**, **Ctrl + clic** (⌘ sur Mac) | coche ou décoche cet élément |
+| **Maj + clic**, **Maj + Espace** | ajoute la plage depuis le dernier élément coché ou décoché, dans l'ordre affiché |
+| **Ctrl + A** (⌘ + A) dans la liste | sélectionne tous les éléments affichés |
+| **Échap** | vide la sélection, après avoir fermé l'aperçu |
 
-Cohérence : la sélection ne porte que sur des éléments affichés. Changer de page, de recherche, de filtre ou de tri
-retire de la sélection les éléments qui ne sont plus affichés (aucune action groupée sur un élément invisible) et garde
-les autres ; la plage suit l'ordre affiché. Dans l'explorateur, « Afficher plus » garde la sélection ; changer de
-dossier la vide. Son propre compte n'est jamais ajouté par une plage ou Ctrl + A. Les droits sont signalés à la
-confirmation (médias sans droit de suppression) et revérifiés par l'API pour chaque élément.
+La sélection ne porte que sur des éléments affichés : changer de page, de filtre ou de tri en retire ceux qui ne le sont
+plus. Son propre compte n'est jamais ajouté par une plage ou par Ctrl + A.
 
-L'interface ne montre que les actions permises, mais **l'API revérifie chaque droit** : masquer un bouton n'est jamais un contrôle d'accès.
+### Éditeur de workflows
 
-Sécurité :
-- Le jeton de session est conservé dans `sessionStorage`, effacé à la fermeture de l'onglet. Il n'est jamais mis dans une URL ni journalisé.
-- Une réponse 401 renvoie à la connexion, puis ramène à la page demandée. Une réponse 401 tardive, portant un ancien jeton, ne ferme pas la nouvelle session.
-- En-têtes de `/ui` :
-  - `Content-Security-Policy` stricte : scripts et styles du même domaine uniquement, aucun code en ligne, aucune ressource externe, pas d'affichage dans un cadre ;
-  - `X-Content-Type-Options: nosniff` et `Referrer-Policy: no-referrer`.
-- Les données du serveur sont insérées comme texte, jamais comme HTML. Les tests interdisent `innerHTML`, `eval` et `console`.
+**E** replie ou déplie le panneau de gauche, **D** celui de droite.
 
-Accessibilité :
-- lien d'évitement, focus placé sur le titre à chaque changement de page ;
-- zones `aria-live` pour les messages, `aria-current` sur la page active de la navigation ;
-- dialogues natifs (`<dialog>`) avec retour du focus à leur fermeture ;
-- champs étiquetés, avec leurs erreurs liées par `aria-describedby` ;
-- statuts affichés en texte et pas seulement en couleur ;
-- thème « régie » sombre par défaut (travail sur l'image), thème clair ou automatique au choix, contrastes AA ; animations réduites si le système le demande ;
-- pictogrammes SVG décoratifs (`aria-hidden`), le texte porte toujours le sens ;
-- navigation au clavier dans la liste des médias (sélection, aperçu, ouverture) et dans le lecteur ; aide des raccourcis (`?`) ;
-- mise en page adaptée dès 390 px, avec un menu repliable.
+## Langue de l'interface
 
-Fonctions non disponibles dans l'API, signalées comme telles à l'écran (jamais simulées) :
-- taille et contenu des files de tâches, état des workers, filtre sur les dérivés en échec ;
-- watchfolders locaux (les stockages SMB/NFS servent de watch folders : menu Stockage) ;
-- annuaire des utilisateurs pour les responsables non administrateurs : il faut saisir l'identifiant de la personne ;
-- sessions et tokens des autres utilisateurs ;
-- déplacement de dossier, suppression de compte ;
-- taille maximale d'import.
+L'interface existe en **français** (par défaut) et en **anglais**. Le choix se fait dans **Mon compte** ou dans
+**Paramètres**. C'est une préférence personnelle, gardée dans le navigateur : elle ne change rien pour les autres comptes.
+Dates, nombres et unités suivent la langue.
 
-Tests :
+| | |
+|---|---|
+| **Traduit** | textes, infobulles, messages d'erreur de l'API, libellés fournis par le serveur |
+| **Non traduit** | contenus saisis (titres, fichiers, métadonnées, dossiers), journaux techniques, documentation de l'API |
+| **Toujours en français** | rapports PDF, HTML et de conformité |
+
+## Sécurité
+
+- Le jeton de session est effacé à la fermeture de l'onglet. Il n'est jamais mis dans une adresse ni dans un journal.
+- Une session refusée renvoie à la connexion, puis ramène à la page demandée.
+- La politique de sécurité (`Content-Security-Policy`) n'autorise que les scripts et styles du même domaine : aucun code en
+  ligne, aucune ressource externe, pas d'affichage dans un cadre.
+- Les données du serveur sont insérées comme du texte, jamais comme du HTML.
+
+## Accessibilité
+
+- Contrastes WCAG AA dans les deux thèmes, contrôlés par un test ; un état n'est jamais indiqué par la couleur seule.
+- Toute l'interface s'utilise au clavier ; le focus va sur le titre à chaque changement de page et revient à sa place à la
+  fermeture d'un dialogue.
+- Champs étiquetés et reliés à leurs erreurs, messages annoncés aux lecteurs d'écran.
+- Animations coupées si le système le demande ; mise en page adaptée dès 390 px de large.
+
+## Limites
+
+- Un responsable de dossier qui n'est pas administrateur doit saisir l'identifiant de la personne : il n'a pas accès à la liste
+  des comptes.
+- Les sessions et les tokens des autres utilisateurs ne sont pas visibles.
+- Un dossier ne se déplace pas dans un autre dossier.
+- La taille maximale d'un dépôt (`MAX_UPLOAD_BYTES`) n'est pas affichée.
+
+## Pour les développeurs
+
+HTML, CSS et modules JavaScript natifs, servis par l'API sur `/ui/` : ni étape de build, ni bibliothèque, ni police externe.
+Seuls le cadre et la page demandée sont téléchargés à l'ouverture (environ 70 Ko compressés) ; les autres pages le sont à
+leur première visite.
+
+**Nom et couleurs.** Le produit s'appelle Theia ; les identifiants techniques gardent `mam` (paquet Python, images, variables
+`MAM_*`, métriques). `tests/test_branding.py` vérifie qu'aucune ancienne appellation ne reste visible. Les couleurs sont des
+jetons CSS dans `css/app.css` : indigo pour les actions, or réservé au logo.
+
+**Ajouter un texte.** Les vues s'écrivent en français. `js/i18n.js` traduit la page affichée avec le catalogue
+`js/locales/en.js` ; un texte absent reste en français.
 
 ```bash
-pytest tests/test_ui.py      # service, en-têtes, règles de code, fichiers embarqués + tests JavaScript (node --test tests/ui/)
-tests/e2e/run_ui_e2e.sh      # parcours de bout en bout dans Firefox sans affichage (ffmpeg, node ≥ 22, firefox)
+python scripts/i18n_extract.py --missing          # textes sans traduction : interface et messages du serveur
+python scripts/i18n_extract.py --add fichier.tsv  # lignes « str|tpl|ignore <TAB> français <TAB> anglais »
 ```
 
-Le scénario de bout en bout utilise un **serveur de démonstration** (`tests/e2e/ui_demo_server.py`) : vraie API et vrais workers FFmpeg, avec SQLite, un faux Redis et un stockage en mémoire. Ses comptes `*@demo.local` sont créés dans une base jetable. **Ne jamais l'utiliser en production.**
+`tpl` sert aux textes à valeurs insérées (`{0}`), `ignore` aux termes identiques dans les deux langues.
+`tests/test_i18n_catalog.py` échoue tant qu'un texte manque, textes des briques de workflow compris.
 
-Le scénario vérifie, avec captures d'écran :
-- la connexion et les erreurs d'identifiants ;
-- un dépôt réel jusqu'aux dérivés, et un fichier invalide ;
-- la bibliothèque et la fiche média ;
-- un token affiché une seule fois ;
-- la session révoquée et la déconnexion ;
-- trois rôles : contributeur, lecteur, administrateur ;
-- une suppression confirmée ;
-- l'affichage mobile ;
-- un serveur injoignable ;
-- l'absence d'erreur JavaScript et de violation CSP dans la console.
+**Tests.**
+
+```bash
+pytest tests/test_ui.py      # service, en-têtes, règles de code et tests JavaScript (node --test tests/ui/)
+tests/e2e/run_ui_e2e.sh      # parcours complet dans Firefox sans affichage (ffmpeg, node ≥ 22, firefox)
+```
+
+Le parcours complet passe par la connexion, un dépôt réel, la fiche, les tokens, trois rôles, l'affichage mobile, le passage en
+anglais et un serveur injoignable. Il utilise un serveur de démonstration (`tests/e2e/ui_demo_server.py`) avec une base jetable et des comptes
+`*@demo.local` : **ne jamais l'utiliser en production**.

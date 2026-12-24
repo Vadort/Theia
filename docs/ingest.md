@@ -2,11 +2,24 @@
 
 [← Retour au README](../README.md)
 
-Ingest SRT et MXL, stockages SMB/NFS et watch folders, envoi vers le playout (Send to).
+Comment les médias entrent dans Theia et en sortent.
+
+| Je veux… | Section |
+|---|---|
+| recevoir un direct en SRT | [Ingest de flux SRT](#ingest-de-flux-srt) |
+| enregistrer un flux MXL du même serveur | [Ingest MXL](#ingest-mxl-media-exchange-layer--bêta) |
+| indexer les fichiers d'un NAS | [Stockages SMB/NFS](#stockages-smbnfs) et [Surveillance](#surveillance-watch-folder) |
+| livrer un média au playout (PAD) | [Send to](#send-to-envoi-vers-le-playout) |
+| envoyer un extrait | [Subclips](#subclips) |
+| ranger des projets Premiere Pro, After Effects ou Resolve | [Projets de montage](#projets-de-montage) |
+
+Une **place FFmpeg**, dans cette page, est l'une des places de la limite globale de conteneurs de traitement
+(`FFMPEG_MAX_CONTAINERS`).
 
 ## Ingest de flux SRT
 
-Le menu **Ingest** reçoit des vidéos en direct via **SRT** et les enregistre dans la médiathèque ; pendant la réception, un **proxy en cours de création** est lisible dans le navigateur (voir plus bas). Tests : `tests/test_ingest_api.py`, `tests/test_ingest_recorder.py` (dont un vrai flux SRT émis par FFmpeg), `tests/test_live_proxy.py`, parcours e2e « Ingest SRT » (lecture du direct dans Firefox).
+Le menu **Ingest** reçoit des directs en **SRT** et les enregistre dans la médiathèque. Pendant la réception, un proxy en
+cours de création se regarde dans le navigateur.
 
 ```
 émetteur (OBS, encodeur, ffmpeg) ──SRT/UDP chiffré──▶ service ingest (FFmpeg en écoute, copie sans réencodage)
@@ -15,24 +28,89 @@ Le menu **Ingest** reçoit des vidéos en direct via **SRT** et les enregistre d
                                    stockage objet ◀── finalisation ──▶ asset (dossier cible) ──▶ file « index » ──▶ vignette, proxy
 ```
 
-| Point | Comportement |
+### Enregistrer : REC et STOP
+
+L'écoute reste active en permanence, mais **rien n'est écrit sans REC**. Un émetteur connecté affiche seulement **Signal
+présent**.
+
+| Situation | Ce qui se passe |
 |---|---|
-| Timeline des sources | Haut de la page Ingest (remplace la vue des sources) : **une ligne par source SRT** (pastille d'état, nom, état, durée de l'enregistrement en cours), **axe du temps en heure locale du navigateur** qui défile, ligne rouge « maintenant », passé assombri ; zoom : boutons **− / +**, préréglages **30 min / 1 h / 2 h / 4 h / 8 h / 24 h / 3 j**, **Ctrl + molette** (autour de l'instant sous le pointeur), touches **- / +** ; de 10 min à 7 jours, graduations adaptées (jours marqués au-delà de 4 h) ; mémorisé pour la session, plage précédente / suivante, **Suivre le direct** (« maintenant » à 70 % de la largeur ; désactivé en reculant). **Barre de défilement** sous la grille (7 jours avant et après « maintenant », jours marqués, repère du direct) : glisser le curseur ou cliquer la barre ; clavier : flèches (¼ de plage), Page précédente / suivante (une plage), Début (retour au direct) ; molette horizontale ou Maj + molette sur la grille. Blocs d'enregistrement : **vignette** du média à gauche quand le bloc est assez large ; **survol ou focus** : aperçu du **proxy lu en boucle** (sans son ; vignette si le proxy n'est pas prêt), servi par les accès média contrôlés de l'API (jeton média) ; **enregistrement en cours : aperçu du direct** (proxy en cours de création, lecteur HLS fMP4 commun, quelques secondes de retard, état affiché ; lecteur arrêté en quittant le bloc ; proxy en direct désactivé ou en échec : message). Enregistrement planifié : titre de la planification dans le bloc. Ligne rouge « maintenant » unique sur toute la hauteur (toutes les sources). Formulaire de planification d'un seul tenant (sans barre de défilement ; métadonnées repliées). Blocs : **En enregistrement** (finit sur « maintenant » et s'allonge), **Envoi dans la médiathèque**, **Terminé**, **En échec** ; un bloc qui déborde de la plage est coupé en pointillé ; enregistrements d'une source supprimée regroupés sur une ligne à son nom. Cliquer un bloc (ou Entrée) affiche son **détail** : début, fin, durée, volume, débit, raison de fin, dossier, erreur, et les actions Lire / Regarder en direct / Ouvrir le média / Relancer l'envoi. Données : `GET /ingest/recordings?protocol=srt&since=…&until=…&limit=500` (enregistrements qui chevauchent la plage affichée élargie d'une demi-largeur de chaque côté), relues à chaque actualisation de la page et dès que la plage sort de ce qui a été lu ; la grille est redessinée toutes les 5 s. Chaque ligne porte **● REC / ■ STOP** (voir la ligne suivante) et ses **créneaux planifiés** (cadres en pointillés, voir « Planification »). La **configuration** (sources, adresses, destinations) reste à part : panneau repliable « Sources et destinations » sous la timeline, ouvert tant qu'aucune source n'existe et après la création d'une source. Code : `mam/ui/static/js/ingest-timeline.js`. |
-| REC / STOP | **Une source n'enregistre plus dès qu'un émetteur se connecte** (changement voulu, migration 0034) : l'écoute SRT reste active en permanence — l'émetteur reste connecté et la timeline affiche **Signal présent** (état `connected`) — et le flux n'est écrit sur disque qu'entre **● REC** et **■ STOP**. FFmpeg reçoit et copie le flux (sans réencodage) vers un tube ; un robinet (`mam/ingest/gate.py`) n'écrit que pendant un enregistrement, **à partir du prochain paquet PAT** (fichier lisible dès son début ; sans PAT en 2 s : prochaine frontière de paquet de 188 octets) et **jusqu'à une frontière de paquet** (jamais un paquet coupé). Prise en compte en moins d'une seconde (`REC_POLL_SECONDS`). **REC sans émetteur** : armé, l'enregistrement commence dès la connexion (« REC armé · en attente du flux »). **Émetteur déconnecté pendant REC** : l'enregistrement se termine (`sender_closed`) ; REC reste armé, la reconnexion ouvre un nouvel enregistrement. **Limite de durée ou de taille atteinte** : l'enregistrement se termine et un nouveau fichier commence aussitôt si REC est toujours armé (aucune perte). **STOP** (confirmation dans l'interface) : fichier fermé (`rec_stopped`), envoyé dans la médiathèque et indexé ; l'émetteur reste connecté. **Arrêter l'écoute** désarme REC. Espace disque insuffisant : REC refusé tant qu'il manque de la place (message sur la source), enregistrement en cours arrêté (`disk_low`). API : `POST /ingest/sources/{id}/rec` et `POST /ingest/sources/{id}/stop` (droit `ingest.record` + dépôt sur le dossier de destination ; 409 si déjà armé / non armé, si l'écoute est arrêtée ou pour un protocole sans REC ; 403 audité `access_denied`) ; audit `ingest_rec_started` / `ingest_rec_stopped`. `GET /ingest/sources` : `rec_supported`, `rec_armed`, `rec_armed_at`, `can_record`. MXL : inchangé (page MXL). |
-| Planification | Enregistrements programmés sur une source SRT (migration 0035, table `ingest_schedules`, code `mam/ingest/schedule.py`). **Créer** : glisser sur une ligne vide de la timeline (créneau arrondi à 5 min) ou bouton **＋ Planifier un enregistrement** (clavier) ; formulaire : titre (titre du média, la date y est ajoutée), source, date, début, fin (**fin avant le début = le lendemain**, 24 h au plus), **marges avant / après** (0 à 10 min, l'enregistrement commence plus tôt et finit plus tard), **répétition** (une fois, chaque jour, du lundi au vendredi, jours choisis ; jusqu'à une date incluse ou sans fin), dossier du média (défaut : celui de la source), métadonnées clé/valeur du média. **Heures locales du navigateur** : le fuseau est enregistré avec la planification et une répétition garde la même heure locale, **changement d'heure compris**. **Conflits** : deux créneaux d'une même source ne peuvent pas se chevaucher, marges comprises (bout à bout permis) ; vérifié sur un an pour une répétition sans fin (409 avec le titre et la date du créneau en conflit). **Exécution** : le service d'enregistrement relit les planifications à chaque supervision (`INGEST_POLL_SECONDS`) et enregistre pendant chaque créneau (marges comprises) **sans REC**, même si un REC manuel est armé (un fichier par enregistrement : le REC manuel en cours se termine au début du créneau et reprend à sa fin s'il est toujours armé) ; fin du créneau : `schedule_end`. Aucun flux pendant le créneau : l'occurrence est **Manquée** ; émetteur qui arrive en cours de créneau : enregistrement jusqu'à la fin du créneau. Redémarrage du service pendant un créneau : l'enregistrement reprend au redémarrage (nouveau fichier). **STOP pendant un créneau** : annule cette occurrence seulement (les suivantes restent prévues). Sur la timeline, **glisser un bord d'un créneau** le modifie (bord droit vers la droite : rallonge, vers la gauche : raccourcit ; bord gauche : début, seulement avant le créneau ; arrondi à 5 min ; pour une série, toutes les répétitions) ; **attraper un créneau** (clic gauche maintenu) le déplace dans le temps et/ou **vers une autre source** (fantôme montrant l'heure et la ligne de destination, arrondi à 5 min, Échap annule ; créneau pas encore commencé ; série : toutes les répétitions ; conflit refusé par l'API avec message) ; **clic droit** (ou touche Menu / Maj+F10) : Modifier la planification, Annuler ce créneau (série), Supprimer la planification ; cliquer un créneau ouvre la planification : modifier, **Annuler ce créneau** (série) ou **Supprimer…** (confirmation ; médias déjà enregistrés conservés). États d'une occurrence : Planifié, En attente du flux, En enregistrement, Enregistré, En échec, Manqué (aucun flux), Annulé. API : `GET /ingest/schedules?since=&until=` (62 jours au plus ; planifications et occurrences avec leur état ; droit `ingest.view`), `POST /ingest/schedules`, `PUT /ingest/schedules/{id}`, `DELETE /ingest/schedules/{id}`, `POST /ingest/schedules/{id}/skip` (droit `ingest.record` + dépôt sur le dossier du média, 403 audité ; dates avec fuseau obligatoires). `GET /ingest/sources` : `scheduled_title`, `scheduled_until` (créneau en cours). Audit `ingest_schedule_created` / `_updated` / `_deleted` / `_skipped`. Retour arrière : `alembic downgrade 0034` (planifications perdues, médias conservés). |
-| Test et redémarrage | `POST /ingest/sources/test` (`ingest.manage`) : vérifie une configuration sans l'enregistrer — paramètres SRT (erreurs par champ), port libre dans la plage, service d'enregistrement joignable, dossier et stockage de destination — et renvoie l'adresse pour l'émetteur. `POST /ingest/sources/{id}/restart` : redémarre l'écoute (réception en cours arrêtée, reçu enregistré ; 409 si la source est arrêtée). Audit `ingest_source_restarted` |
-| Architecture | Couche séparée de l'API : `mam/ingest/connectors.py` définit l'interface commune (validation des paramètres, commande d'enregistrement, diagnostic, adresse) et un registre ; `srt.py` est le premier connecteur. Un nouveau protocole (MXL, RTMP…) = un connecteur enregistré, sans toucher à l'API, au modèle ni au service. Les paramètres propres au protocole sont rangés dans `ingest_sources.config` (migration 0010). |
-| Service `ingest` | Un fil par source active : FFmpeg en mode *listener*, flux MPEG-TS **enregistré tel quel** (`-c copy`). Indépendant des workers de transcodage : une file FFmpeg saturée n'interrompt pas la réception ; l'enregistrement n'occupe pas de place parmi les 12 conteneurs de transcodage. **Une seule instance** (les ports d'écoute ne se partagent pas). |
-| Sécurité | Configuration réservée aux **administrateurs connectés par session** (un token d'API ne peut pas). **Chiffrement obligatoire** : phrase secrète de 10 à 79 caractères ASCII, AES-128/192/256 ; un émetteur sans la bonne phrase est refusé par SRT (affiché sur la source). La phrase n'est **jamais renvoyée par l'API ni journalisée** ; elle est stockée en clair dans PostgreSQL (le service doit la transmettre à SRT) : protéger les accès à la base et à ses sauvegardes. Options SRT passées à FFmpeg comme arguments séparés, jamais dans l'URL. |
-| Validation | Nom (1–100 caractères), dossier cible existant, port entier dans la plage ouverte (`INGEST_PORT_MIN`–`INGEST_PORT_MAX`, unique), latence 20–8 000 ms, longueur de clé 16/24/32, durée maximale bornée par `INGEST_MAX_DURATION_SECONDS` (12 h par défaut) ; taille facultative (vide : aucune limite, sauf plafond `INGEST_MAX_BYTES` s'il est défini), l'enregistrement s'arrêtant de toute façon en conservant la partie reçue si l'espace disque descend sous `INGEST_MIN_FREE_BYTES` ; erreurs 422 rattachées au champ. |
-| Droits | Suivi : sources et enregistrements des dossiers cibles lisibles (`read`) ; adresse de connexion : droit `upload` sur le dossier cible ; un dossier cible d'une source ne peut pas être supprimé (409). |
-| Fin d'un enregistrement | Émetteur déconnecté, durée ou taille maximale atteinte, espace disque sous `INGEST_MIN_FREE_BYTES` (arrêt propre, fichier conservé), source désactivée/modifiée/supprimée (ce qui a été reçu est enregistré), redémarrage du service (reprise au démarrage). Un flux vide ne crée pas de média. |
-| Reprise sans doublon | L'identifiant de l'asset est réservé dès le début de la réception : une finalisation relancée (stockage indisponible : 5 tentatives à délai croissant, puis « En échec » avec bouton **Relancer l'envoi**) réutilise le même identifiant et la même clé de stockage. |
-| Suivi du service | Battement de cœur dans Redis (`mam:ingest:heartbeat`) : l'interface affiche « Service d'enregistrement injoignable » s'il cesse. Journaux `mam.ingest` (Grafana, logs) : réception commencée/terminée, média enregistré. FFmpeg s'arrête avec le service (aucun écouteur orphelin). |
+| **● REC** | le flux est écrit tel quel, à partir d'un point qui rend le fichier lisible dès son début (moins d'une seconde) |
+| REC sans émetteur | REC est armé ; l'enregistrement commence dès la connexion |
+| **■ STOP** (confirmation) | le fichier est fermé, envoyé dans la médiathèque et indexé ; l'émetteur reste connecté |
+| Émetteur déconnecté | l'enregistrement se termine ; REC reste armé, et une reconnexion ouvre un nouvel enregistrement |
+| Limite de durée ou de taille | le fichier se termine et un nouveau commence aussitôt, sans perte |
+| Espace disque trop faible | REC est refusé ; un enregistrement en cours s'arrête proprement |
+| Source arrêtée, modifiée ou supprimée | ce qui a été reçu est enregistré |
+| Redémarrage du service | l'enregistrement reprend dans un nouveau fichier |
 
-Adresse affichée aux émetteurs (`mam/ingest/announce.py`, recalculée à chaque affichage, jamais mémorisée) : `INGEST_PUBLIC_HOST` s'il est renseigné ; sinon l'IP de `INGEST_BIND` si elle est précise (seule IP où les ports sont publiés) ; sinon l'hôte par lequel on ouvre l'interface. L'API tourne en conteneur et ne lit jamais ses propres interfaces (172.x). Un avertissement accompagne l'adresse si les ports ne sont publiés que sur 127.0.0.1. En Swarm, renseigner `INGEST_PUBLIC_HOST` avec l'IP du nœud média.
+Un flux vide ne crée pas de média. Si le stockage est indisponible à la fin, l'envoi est retenté 5 fois, puis passe « En échec »
+avec **Relancer l'envoi** : jamais de doublon.
 
-Émettre un flux de test (adresse affichée sur la source) :
+### Timeline des sources
+
+Une ligne par source, sur un axe du temps en heure locale.
+
+- **Se déplacer** : barre de défilement, molette horizontale ou Maj + molette, flèches et Page préc. / suiv. ; **Suivre le
+  direct** revient à « maintenant ».
+- **Zoomer** (de 10 min à 7 jours) : boutons − / +, préréglages de 30 min à 3 jours, Ctrl + molette.
+- **Survoler un bloc** : aperçu du proxy, ou du direct si l'enregistrement est en cours.
+- **Cliquer un bloc** : début, fin, durée, volume, raison de fin, erreur, et les actions lire, regarder en direct, ouvrir le
+  média ou relancer l'envoi.
+
+Les sources, les adresses et les destinations sont dans le panneau repliable sous la timeline.
+
+### Planification
+
+**Créer** : glisser sur une ligne vide, ou **＋ Planifier un enregistrement**.
+
+- Titre, source, date, début et fin (une fin avant le début est le lendemain ; 24 h au plus).
+- Marges avant et après, de 0 à 10 min.
+- Répétition : une fois, chaque jour, du lundi au vendredi ou jours choisis, avec ou sans date de fin. L'heure locale est
+  gardée, changement d'heure compris.
+- Dossier et métadonnées du média.
+
+**Modifier** : glisser un bord change le début ou la fin ; glisser le créneau le déplace dans le temps ou vers une autre
+source. Pour une série, toutes les répétitions suivent. Le clic droit permet de modifier la planification, d'annuler ce
+créneau ou de la supprimer ; les médias déjà enregistrés sont conservés.
+
+**Règles**
+
+- Deux créneaux d'une même source ne se chevauchent pas, marges comprises. Bout à bout est permis.
+- Un créneau enregistre **sans REC**. Un REC manuel en cours se termine au début du créneau et reprend à sa fin.
+- STOP pendant un créneau n'annule que cette occurrence.
+- Sans flux pendant tout le créneau, l'occurrence est **Manquée**.
+
+### Droits et sécurité
+
+| Action | Droit |
+|---|---|
+| Configurer une source | `ingest.manage`, en session (un token d'API ne peut pas) |
+| Voir sources et enregistrements | `ingest.view`, et lecture du dossier de destination |
+| Voir l'adresse de connexion | dépôt sur le dossier de destination |
+| REC, STOP, planifier | `ingest.record`, et dépôt sur le dossier de destination |
+
+**Chiffrement obligatoire** : phrase secrète de 10 à 79 caractères ASCII, AES-128, 192 ou 256. Elle n'est ni réaffichée ni
+journalisée, mais elle est stockée en clair dans PostgreSQL, car le service doit la donner à SRT : **protéger la base et ses
+sauvegardes**.
+
+### Réseau et adresse de l'émetteur
+
+L'adresse affichée est, dans l'ordre : `INGEST_PUBLIC_HOST`, l'IP de `INGEST_BIND` si elle est précise, sinon l'hôte par lequel
+l'interface est ouverte. En Swarm, renseigner `INGEST_PUBLIC_HOST` avec l'IP du nœud média.
+
+| Installation | Ports UDP |
+|---|---|
+| Compose | `INGEST_PORT_MIN` à `INGEST_PORT_MAX`, publiés sur `INGEST_BIND` (`127.0.0.1` par défaut : local uniquement) |
+| Docker Swarm | 9000 à 9003, sur le nœud média |
+
+Recevoir depuis le réseau demande `INGEST_BIND=0.0.0.0` **et** l'ouverture de ces ports au pare-feu. Ne pas les exposer sur
+Internet sans filtrer les adresses sources.
+
+**Limites d'une source** : latence de 20 à 8 000 ms ; durée maximale `INGEST_MAX_DURATION_SECONDS` (12 h) ; taille facultative
+(`INGEST_MAX_BYTES`) ; arrêt sous `INGEST_MIN_FREE_BYTES` d'espace libre. **Tester la configuration** vérifie tout cela sans rien enregistrer.
+
+### Émettre un flux de test
 
 ```bash
 ffmpeg -re -f lavfi -i testsrc=duration=30:size=1280x720:rate=25 -f lavfi -i sine=duration=30 \
@@ -40,142 +118,228 @@ ffmpeg -re -f lavfi -i testsrc=duration=30:size=1280x720:rate=25 -f lavfi -i sin
   'srt://IP_DU_SERVEUR:9000?mode=caller&latency=120000&linger=3'
 ```
 
-Ne pas ajouter `-shortest` à un émetteur FFmpeg : cette option retient jusqu'à 10 s de paquets avant l'envoi (flux reçu par à-coups, proxy en direct retardé).
-
-`linger=3` : à la fin, l'émetteur FFmpeg attend que ses derniers paquets soient partis avant de raccrocher. Sans cela (valeur par défaut de SRT en direct), environ 1 à 2 s de fin de flux sont perdues **côté émetteur** ; Theia enregistre tout ce qu'il reçoit (mesuré : 250/250 images avec `linger=3`, 210/250 sans).
-
-Ports : Compose publie `INGEST_PORT_MIN`–`INGEST_PORT_MAX`/**UDP** sur `INGEST_BIND` (défaut `127.0.0.1`, local uniquement). Recevoir depuis le réseau demande `INGEST_BIND=0.0.0.0` **et** l'ouverture de ces ports UDP au pare-feu : décision d'exploitation à prendre explicitement ; ne pas les exposer sur Internet sans filtrage des adresses sources. **Docker Swarm** : ports 9000-9003/udp publiés en mode host sur le nœud média (`deploy/swarm/stack.yml`).
+- `linger=3` laisse partir les derniers paquets ; sans lui, l'émetteur perd 1 à 2 s à la fin.
+- Ne pas ajouter `-shortest` : l'émetteur retiendrait jusqu'à 10 s de flux avant de l'envoyer.
 
 ### Proxy en cours de création (*growing proxy*)
 
-Pendant qu'un flux SRT est reçu, un proxy **H.264 lisible dans le navigateur** est produit au fil du direct : bouton **Regarder en direct** sur la page Ingest (source en réception et historique), puis sur la fiche du média tant que le proxy définitif n'est pas prêt. Le fichier reçu reste enregistré tel quel. À la fin, **le proxy en direct devient le proxy définitif sans second encodage** : ses segments sont réassemblés en MP4 « faststart » (copie des flux, job FFmpeg court dans un conteneur dédié) puis validés comme un proxy calculé (lisible dans un navigateur, durée de la source à 2 % près) ; le job affiche « proxy en direct réutilisé (sans réencodage) » et les logs `proxy_reused_from_live`. Proxy en direct absent, interrompu, incomplet ou invalide (ou segments illisibles) : calcul habituel depuis le fichier reçu, log `proxy_recomputed` avec la raison. Le proxy définitif attend au plus `2 × LIVE_PROXY_IDLE_SECONDS + 30 s` la fin du job du direct. Les segments ne sont supprimés qu'une fois le proxy définitif prêt. Code : `mam/live.py`, `Transcoder.process_live`, `mam/ui/static/js/liveplayer.js`.
+**Regarder en direct** lit un proxy H.264 produit au fil de la réception, avec **6 à 10 s de retard**. À la fin, ce proxy
+**devient le proxy définitif sans second encodage**.
 
 ```
-enregistreur : /ingest/<enr>/stream.ts (MPEG-TS, écrit à chaque trame)
-      │ tâche « live » prioritaire dès le début de la réception
-      ▼
-conteneur FFmpeg dédié (1 des 12 places) : -follow 1 (suit le fichier), H.264 High + AAC, image clé toutes les 2 s,
-      │ HLS à segments fMP4 de 2 s ; /input = dossier de l'enregistrement monté en LECTURE SEULE
-      ▼
-transcoder : chaque segment terminé → stockage objet live/<enr>/seg_NNNNN.m4s, durée en base
-      ▼
-API (droit read du dossier) : /ingest/recordings/<enr>/live/index.m3u8, init.mp4, seg_NNNNN.m4s ──▶ lecteur MSE
+enregistreur : /ingest/<enr>/stream.ts (écrit à chaque trame)
+      ▼ tâche prioritaire dès le début de la réception
+conteneur FFmpeg dédié (une place) : H.264 + AAC, segments fMP4 de 2 s
+      ▼ chaque segment terminé est envoyé au stockage objet, sa durée en base
+API : /ingest/recordings/<enr>/live/index.m3u8 ──▶ lecteur du navigateur
 ```
 
-| Point | Comportement |
+- **À la fin**, les segments sont réassemblés, puis contrôlés (lisible, bonne durée). S'ils ne conviennent pas, le proxy est
+  calculé depuis le fichier reçu. Les segments sont supprimés une fois le proxy prêt, sauf s'ils sont gardés pour
+  [TAMS](api.md#tams).
+- **Serveur chargé** : l'enregistrement n'attend jamais le proxy. Sans place FFmpeg libre, il n'y a pas d'image en direct et le
+  proxy définitif suit.
+- **Silence de l'émetteur** : le job s'arrête après `LIVE_PROXY_IDLE_SECONDS` (20 s) sans données ; ce qui est publié reste
+  lisible.
+- **Navigateurs** : Chrome, Edge, Firefox, Safari macOS, Safari iOS à partir de 17.1.
+- **Limites** : SRT seulement. Un MXF en cours d'écriture n'est pas pris en charge. `LIVE_PROXY_ENABLED=false` désactive la
+  fonction.
+
+### API et code
+
+| Route | Rôle |
 |---|---|
-| Format | HLS à segments **fMP4** (`init.mp4` + segments de 2 s, `#EXT-X-PLAYLIST-TYPE:EVENT`, `#EXT-X-ENDLIST` à la fin), vidéo **H.264 High 4:2:0**, audio AAC stéréo 48 kHz : mêmes réglages que le proxy définitif (`PROXY_MAX_HEIGHT`, `PROXY_CRF`, `PROXY_PRESET`), indépendants du format pivot. |
-| Ce qui est présenté comme lisible | Uniquement des segments **complets** et déjà envoyés au stockage : la liste servie est construite depuis la base, jamais depuis la liste en cours d'écriture de FFmpeg. Bouton « Regarder » affiché seulement à partir du premier segment publié. |
-| Lecture | Lecteur intégré sans dépendance (Media Source Extensions) : Chrome, Edge, Firefox, Safari macOS ; Safari iOS ≥ 17.1 (ManagedMediaSource). Navigateur sans MSE H.264 : message explicite, pas de lecture. Démarrage près du direct, **retard d'environ 6 à 10 s** (segment de 2 s + envoi + relecture de la liste toutes les 2 s) ; « Revenir au direct » si l'on a pris du retard. Mémoire bornée (~30 s chargées en avance, ce qui est à plus de 60 s derrière est retiré). CSP : seul ajout `media-src blob:`. |
-| Ressources | Le job occupe **une des 12 places FFmpeg** pendant toute la réception ; tâche **prioritaire** (prise avant les vignettes, proxys et pivots en attente), jamais au-delà de la limite. Aucune place libre pendant toute la réception : pas de proxy en direct (« Pas de proxy en direct »), le proxy définitif suit. L'enregistrement n'attend jamais le job : une saturation FFmpeg n'interrompt pas la réception. Durée maximale du job : `INGEST_MAX_DURATION_SECONDS` + 10 min (lanceur). |
-| Fin | FFmpeg s'arrête `LIVE_PROXY_IDLE_SECONDS` (20 s) après les dernières données reçues. Arrêt alors que la réception continue (silence prolongé) : « Proxy en direct interrompu », ce qui est publié reste lisible. Le job ne démarre qu'après les premiers octets reçus. |
-| Tâches longues | La tâche repousse son échéance de visibilité tant qu'elle tourne (`TaskQueue.touch`, toutes les 20 s) : jamais reprise en double ; si le worker meurt, reprise après le délai et état « interrompu ». S'applique aussi au format pivot. |
-| Proxy définitif | **Réutilisation du proxy en direct** (réassemblage sans réencodage, puis validation : lisible, durée de la source) ; repli sur le calcul habituel s'il est inutilisable. Un seul encodage par ingest SRT au lieu de deux. |
-| Nettoyage | Segments supprimés quand le proxy définitif est prêt, ou quand le média est supprimé. |
-| Base | `ingest_recordings.live_status`, `live_error`, `live_segments` (durées des segments publiés), migration 0013 (ajouts seulement). `kept` : segments d'un direct terminé gardés pour [TAMS](api.md#tams). |
-| Limites | **SRT seulement** (MPEG-TS : se lit pendant l'écriture). **MXF en cours d'écriture (« growing MXF ») non pris en charge** : index et partitions écrits au fil de l'eau ou à la fin, FFmpeg ne sait pas suivre ces fichiers de façon fiable ; les fichiers des stockages SMB/NFS sont indexés une fois stables. Désactivation : `LIVE_PROXY_ENABLED=false`. |
+| `GET /ingest/sources` | sources, état, REC, créneau en cours |
+| `POST /ingest/sources/test` | vérifie une configuration sans l'enregistrer |
+| `POST /ingest/sources/{id}/restart`, `/rec`, `/stop` | écoute et enregistrement (409 si l'état ne le permet pas) |
+| `GET /ingest/recordings?since=&until=` | enregistrements d'une période |
+| `GET /ingest/schedules`, `POST`, `PUT /{id}`, `DELETE /{id}`, `POST /{id}/skip` | planifications (62 jours au plus par lecture ; dates avec fuseau) |
+
+Un seul service `ingest`, indépendant des workers de transcodage. Un protocole est un connecteur de `mam/ingest/connectors.py` ;
+`srt.py` est le premier. Autres fichiers : `gate.py` (REC), `schedule.py`, `mam/live.py`. Tests : `test_ingest_api.py`,
+`test_ingest_recorder.py`, `test_live_proxy.py`.
 
 ## Ingest MXL (Media eXchange Layer) — bêta
 
-[MXL](https://github.com/dmf-mxl/mxl) (SDK alpha de l'EBU / DMF, Apache-2.0) échange des flux **non compressés en mémoire partagée** entre applications **du même serveur** : un « domaine » (dossier sur un tmpfs, ex. `/dev/shm/mxl`) contient un dossier par flux (`<uuid>.mxl-flow/` : `flow_def.json` NMOS IS-04, `data`, `grains/`). Ce n'est ni un protocole réseau ni un format de fichier. Theia lit ces flux et en fait des médias.
+[MXL](https://github.com/dmf-mxl/mxl) (EBU / DMF, Apache-2.0) échange des flux **non compressés en mémoire partagée** entre
+applications **du même serveur**. Un *domaine* est un dossier en mémoire (`/dev/shm/mxl`) qui contient un dossier par flux.
+Theia lit ces flux et en fait des médias ; il ne crée ni ne modifie aucun flux.
 
-| Étape | Fonctionnement |
+### Activer
+
+MXL est **activé par défaut** par `scripts/install.sh`. `--mxl-domain CHEMIN` choisit une autre racine, `--no-mxl` le retire.
+La première construction de l'image prend 20 à 40 min et demande 10 Go libres. Au repos, aucun processus ne tourne en plus.
+
+- **Compose** : Docker crée la racine et la recrée après un redémarrage.
+- **Docker Swarm** : la racine est celle du nœud de l'ingest (le premier worker), créée par `scripts/swarm.sh` et recréée à
+  chaque démarrage.
+- **À éviter** : un dossier de `/dev/shm` qui appartient à un utilisateur ordinaire. systemd l'efface à la fin de sa session ;
+  Theia signale alors « supprimé sur l'hôte ».
+
+### Page MXL
+
+À gauche, la liste des flux du domaine choisi, avec recherche et filtres. À droite, la fiche du flux : débit, cadence mesurée
+comparée à la nominale, latence, signal, identité et informations du SDK. Une valeur inconnue est marquée comme telle, jamais
+devinée.
+
+| État d'un flux | Sens |
 |---|---|
-| Activation | **Activé par défaut** par `scripts/install.sh`, racine des domaines `/dev/shm/mxl` (`--mxl-domain CHEMIN` pour une autre racine, `--no-mxl` pour le retirer, choix mémorisés). La racine est montée **en lecture seule** sur `/mxl` dans l'api et l'ingest. Elle n'est **jamais créée par le script** : Docker la crée au démarrage, au nom de root, et la recrée après un redémarrage (tmpfs vidé). **Docker Swarm** (`scripts/install.sh --swarm`) : même activation, surcouche `deploy/swarm/stack.mxl.yml` ; la racine est celle du **nœud de l'ingest** (premier worker s'il y en a : les applications MXL y tournent), créée par `scripts/swarm.sh` et recréée à chaque démarrage par une règle systemd-tmpfiles (Swarm ne crée pas la source d'un montage). L'api ne monte pas la racine : elle lit le catalogue des domaines et des flux publié par l'ingest toutes les 3 s (`MXL_CATALOG=1`) ; ingest hors ligne : « racine indisponible » (docs/deployment.md, chapitre 10). Un dossier sous `/dev/shm` appartenant à un utilisateur ordinaire est effacé par systemd à la fin de sa dernière session (`RemoveIPC=yes`, constaté en production) : le script l'avertit, et le service d'ingest signale un montage dont la source a disparu (« supprimé sur l'hôte », au lieu d'un faux « disponible »). Image d'ingest **media-mxl** (SDK MXL figé + greffon GStreamer `mxlsrc`, 20 à 40 min la première fois ; garde d'espace `MXL_MIN_FREE_GB`, 10 Go). Au repos : aucun processus en plus. |
-| Domaines | La racine est un domaine, ou contient des domaines : sous-dossiers (2 niveaux au plus) avec un `domain_def.json` (identifiant, libellé, description) ou des flux, comme les applications de l'exercice 4 de [cbcrc/mxl-hands-on](https://github.com/cbcrc/mxl-hands-on). Theia ne crée ni ne modifie de domaine ou de flux. |
-| **Page MXL** (administrateurs, `#/mxl`) — **seul parcours MXL** | Inspirée de MXL Info GUI : domaine **réellement utilisé** par le service d'ingest et domaine demandé (statut **Appliqué / En attente / Échec / Non confirmé**), services concernés (repliés s'ils sont tous OK), puis le **navigateur des flux** : à gauche, la liste des flux du domaine choisi (sélecteur « Domaine » dans la barre), **groupés par fonction média** (*group hint* NMOS du `flow_def.json`, ex. « Media Function 7 pipeline0 »), avec état (pastille **Actif** / **Interruption** : écrivain présent mais plus d'écriture depuis 3 s / **Arrêté** : aucun écrivain), type (VID, AUD, ANC), signal en une ligne (`1920×1080p25 · 10 bits · 4:2:2`, `2 voies · 48 kHz · 32 bits`), débit et mini-courbe, badge REC pendant un enregistrement ; recherche (nom, identifiant, groupe, description ; casse et accents ignorés), filtres par état et par type ; compteurs et **débit total** des flux actifs ; flèches ↑ ↓ / Début / Fin pour passer d'un flux à l'autre. À droite, la **fiche du flux** : indicateurs en direct (**débit** et courbe sur 2 min, **cadence mesurée comparée à la nominale** avec alerte au-delà de 2 % d'écart, **latence** en ms et en grains, **âge de la dernière écriture** au moment du relevé, **profondeur du tampon** en ms), **Signal** (résolution, cadence, balayage, format, échantillonnage chroma et profondeur, colorimétrie, transfert, plage ; voies et fréquence pour l'audio), **Identité** (identifiant copiable, description, fonction média et rôle, domaine, type MIME, écrivain), **toutes les informations du SDK** (`mxl-info`, traduites, horodatages convertis, nom brut du champ), diagnostics, « Regarder en direct » et **enregistrement**. Aucune valeur n'est devinée : un champ absent du `flow_def.json` ou de `mxl-info` n'est pas affiché ou est marqué « inconnu ». La page Ingest ne montre plus MXL (sources et enregistrements SRT seulement). |
-| Débit | **Mesuré**, jamais estimé : le service d'ingest relève l'index de tête de chaque flux de **tous les domaines** de la racine (12 au plus ; outil `mxl-info` du SDK) toutes les 5 s ; débit = Δindex / Δtemps × taille d'un grain non compressé (v210 : 128 octets par groupe de 48 pixels × lignes ; float32 : 4 octets × voies). « inconnu » (flux arrêté, premier relevé, SDK absent, domaine non actif, format non reconnu) est distinct de « 0 bit/s » (mesuré). |
-| États | « **Actif** » qualifie un **flux** : un écrivain l'alimente (verrou du SDK) ; « **Interruption** » : écrivain présent mais plus d'écriture depuis 3 s ; « **Arrêté** » : aucun écrivain. Tous les domaines sont visibles, mesurés (débit, dernière écriture), regardables en direct **et enregistrables** : chaque enregistrement lit le **domaine de son flux** (vidéo et audio d'un même domaine), indiqué dans la liste des enregistrements ; plusieurs domaines peuvent être enregistrés en même temps (dans les limites d'enregistrements simultanés). Le domaine « **par défaut** » est seulement celui affiché à l'ouverture de la page et pris quand l'API ne reçoit pas de domaine (`POST /mxl/recordings`, champ `domain`, « / » pour la racine ; 422 s'il est invalide, hors de la racine ou absent). Compatible avec le modèle NMOS : un flux est désigné par son UUID et son domaine, sans basculement global. |
-| **Regarder en direct** | **Vraie vidéo** du flux choisi (tout domaine), pas une suite d'images : à la demande, le service d'ingest lit le flux avec le SDK (GStreamer `mxlsrc`), l'encode en **aperçu H.264 léger : 288 lignes, 12,5 i/s, sans son** (x264 ultrafast, ~400 kbit/s, images en retard abandonnées, image clé chaque seconde) et FFmpeg le découpe en HLS fMP4 (segments de 1 s) ; **aucun enregistrement nécessaire** : le lecteur relit la liste toutes les 2 s jusqu'aux premiers segments (quelques secondes ; abandon expliqué après 60 s) ; segments dans le stockage objet (`live/mxl-<session>/`), servis par l'API (administrateurs, jeton média) au lecteur du proxy en direct. Quelques secondes de retard. Arrêt : fermeture du lecteur, **30 s sans spectateur**, ou **10 min** (relance possible) ; **2 lectures au plus** en même temps ; plusieurs écrans sur un même flux partagent la même lecture. Pas proposé sur un flux arrêté. Pendant un enregistrement : proxy en direct de l'enregistrement (H.264, avec le son, sans second encodage). Sans SDK : raison affichée, rien n'est simulé. API : `POST /mxl/flows/{id}/live`, `GET`/`DELETE /mxl/live/{session}`, `GET /mxl/live/{session}/index.m3u8`. Vérifié en réel : flux 1080p25 → vidéo H.264 640×360 à 25 i/s. |
-| Enregistrement | « Démarrer l'enregistrement » (flux vidéo, flux audio facultatif, dossier, durée maximale, **destination du fichier**) puis « Arrêter » : réutilise l'ingest existant (une source MXL par flux, activée puis désactivée ; enregistreur, finalisation vérifiée, création du média, vignette et proxy). États : **Démarrage** (en attente des premières images), **En cours** (durée, taille), **Finalisation**, **Terminé** (lien vers le média), **Erreur** (raison). Un seul enregistrement par flux : 409 si déjà en cours ou demandé (doubles clics, deux écrans ; verrou Redis + contrôle en base). Le média n'existe qu'une fois le fichier finalisé et vérifié. API : `GET /mxl/recordings`, `POST /mxl/recordings`, `POST /mxl/recordings/{id}/stop` (`mxl.manage` ; liste : `mxl.view`). Audit : `mxl_recording_started`, `mxl_recording_stop_requested`. |
-| Destination | **Stockage objet de Theia** (défaut, inchangé) ou **stockage réseau SMB/NFS** connecté dans le menu Stockage, avec un sous-dossier facultatif — mêmes règles et même mécanisme que l'ingest SRT : seuls les stockages en lecture et écriture confirmées sont proposés (jamais en lecture seule ni de playout ; refus 422 sinon), identifiants du partage jamais renvoyés (chiffrés, gérés par le service de montage). Le fichier est écrit sous un nom caché puis renommé : le média est créé et indexé en place **seulement une fois le fichier complet**. Partage non monté ou écriture refusée : enregistrement « en finalisation » avec la raison (« Écriture reportée… »), nouvel essai automatique (5 au plus, délai croissant), fichier reçu conservé ; tentatives épuisées : « en erreur » avec la raison. `POST /mxl/recordings` : `storage_id`, `storage_subdir` ; état : `storage_id`, `storage_name`, `storage_subdir` ; `asset_id` seulement une fois le média créé |
-| Changement de domaine | Choix parmi les domaines trouvés ou saisie d'un chemin sous la racine ; « Vérifier » (lisible, nombre de flux) ; confirmation listant les conséquences ; étapes affichées (enregistré → appliqué par le service d'ingest), **sans redémarrage** : l'ingest applique le domaine demandé à sa boucle suivante (`INGEST_POLL_SECONDS`) et publie ce qu'il utilise ; l'interface n'affiche « Appliqué » qu'à ce moment. Les enregistrements gardent le domaine de leur flux (seuls ceux créés avant les domaines par enregistrement suivent le domaine par défaut). « Revenir à … » (domaine précédent). API : `GET /mxl`, `GET /mxl/flows`, `PUT /mxl/domain`, `POST /mxl/domain/revert` (administrateurs ; 422 si le domaine est invalide, hors de la racine ou absent). Audit : `mxl_domain_change_requested`, `mxl_domain_reverted`, `mxl_domain_applied`, `mxl_domain_apply_failed`. |
-| Découverte | `GET /mxl/flows` (page MXL ; `GET /ingest/mxl/flows` conservé pour l'API) : identifiant, libellé, type (vidéo, audio, données), format, dimensions, cadence, canaux, description, fonction média (`group`, `group_role`), balayage, colorimétrie, transfert, plage, profondeur, échantillonnage chroma (déduit des composantes), **actif** (même test que `mxlIsFlowActive` du SDK : verrou de l'écrivain sur `data`). Lecture des descriptions seulement : aucun SDK requis côté API. |
-| Source (interne) | Créée par la page MXL au démarrage d'un enregistrement : flux vidéo (obligatoire) et audio (facultatif) choisis parmi les flux découverts (ou UUID saisi pour un flux pas encore créé), dossier de destination, durée maximale ; « Vérifier » contrôle domaine, flux (présents, actifs, bon type) et SDK. |
-| Enregistrement | GStreamer lit les flux (`mxlsrc`), encode en **H.264** (x264, qualité constante `MXL_X264_QUANTIZER`) et **AAC** stéréo 48 kHz, multiplexe en MPEG-TS vers FFmpeg, qui l'enregistre comme un flux SRT (limites de durée et de taille, avancement, proxy en direct, dépôt et indexation dans la médiathèque). Fin : durée maximale, arrêt de la source, ou **flux qui ne produit plus rien pendant `MXL_STALL_SECONDS`** (`mxlsrc` ne signale pas la fin quand l'écrivain s'arrête : constaté à l'essai). |
-| SDK absent | Le service d'ingest publie ses capacités : protocole « indisponible » avec la raison (`MXL non configuré`, `GStreamer absent`, `greffon mxlsrc absent`), source en erreur explicite, nouvel essai chaque minute. Rien n'est simulé ; SRT et le reste de Theia ne sont pas affectés. |
+| **Actif** | une application l'alimente |
+| **Interruption** | l'application est là, mais n'écrit plus depuis 3 s |
+| **Arrêté** | aucune application ne l'alimente |
 
-**Vérifié** (`tests/test_ingest_mxl.py`) : découverte, validation, commande sans shell, capacités, API, et un **essai réel** — écrivain `mxlsink` (1080p25 v210 + audio float32), service d'enregistrement réel avec GStreamer `mxlsrc` dans l'image MXL (domaine en lecture seule), arrêt de l'écrivain détecté, fichier H.264 1080p + AAC, média créé (`MAM_MXL_IMAGE=mam-ingest-mxl pytest tests/test_ingest_mxl.py`).
+**Regarder en direct** affiche un aperçu léger (288 lignes, 12,5 i/s, sans son), sans rien enregistrer. Il s'arrête à la
+fermeture, après 30 s sans spectateur ou après 10 min ; deux lectures au plus en même temps.
 
-**Sources vérifiées** (essais réels) :
+### Enregistrer un flux
 
-| Source | Résultat |
+1. **Démarrer l'enregistrement** : flux vidéo, flux audio facultatif, dossier, durée maximale et destination du fichier.
+2. Theia encode en H.264 et AAC, puis enregistre comme pour un flux SRT.
+3. **Arrêter**, ou fin automatique : durée atteinte, ou flux muet pendant `MXL_STALL_SECONDS`.
+4. Le média est créé une fois le fichier complet et vérifié.
+
+Un seul enregistrement par flux ; plusieurs flux et domaines peuvent être enregistrés en même temps. La destination est le
+stockage de Theia, ou un stockage SMB/NFS dont la lecture et l'écriture sont confirmées. Si le partage ne répond pas, l'écriture est retentée 5 fois
+et le fichier reçu est conservé.
+
+### Changer de domaine par défaut
+
+Choisir un domaine trouvé, ou saisir un chemin sous la racine, puis **Vérifier** et confirmer. Le service d'ingest l'applique
+sans redémarrage ; « Appliqué » ne s'affiche qu'à ce moment. Le domaine par défaut est seulement celui qui s'affiche à
+l'ouverture : tous les domaines restent visibles et enregistrables.
+
+### Essayer
+
+```bash
+scripts/mxl-test-source.sh start --domain test --size 1280x720 --fps 25 --duration 3600
+scripts/mxl-test-source.sh status
+scripts/mxl-test-source.sh stop
+```
+
+Le script écrit une vidéo et un son de test dans le domaine réel : pour les essais seulement. Une démonstration plus complète
+est décrite dans [installation.md](installation.md#ingest-mxl).
+
+| Source essayée | Résultat |
 |---|---|
-| Écrivain GStreamer `mxlsink` du SDK de Theia (1.2) | enregistré : H.264 1080p25 + AAC (`tests/test_ingest_mxl.py`) |
-| Générateur de test CBCRC (`ghcr.io/cbcrc/test-generator`, SDK release/v1.1) | découvert et enregistré par Theia (1.1 → 1.2) ; flux de Theia lus par MXL Info GUI 1.1 (1.2 → 1.1, en-têtes) |
-| Gateway HLS CBCRC (`hls2mxl`) | **non compatible** : flux découverts, mais ses grains sont horodatés depuis le flux HLS (décalage de plusieurs heures avec l'heure courante, flux de référence de l'exercice) et le lecteur GStreamer `mxlsrc` — celui de Theia comme celui de CBCRC 1.1 — ne les lit pas ; elle télécharge aussi des paquets à chaque démarrage. Non intégrée. |
-| SRT, RTSP vers MXL (gateway CBCRC) | non vérifiés (même gateway) |
+| `mxlsink` du SDK de Theia (1.2) | enregistrée |
+| Générateur de test CBCRC (SDK 1.1) | découverte et enregistrée |
+| Passerelle HLS CBCRC (`hls2mxl`) | **non compatible** : horodatage décalé de plusieurs heures |
+| Passerelles SRT et RTSP CBCRC | non vérifiées |
 
-**Générer un flux MXL de test** (le plus rapide) : `scripts/mxl-test-source.sh start [--domain test] [--size
-1280x720] [--fps 25] [--pattern smpte|ball] [--duration 3600] [--name Test]`, puis `status` / `stop`. Il écrit une
-vidéo v210 et un audio stéréo à l'heure courante avec l'écrivain `mxlsink` de l'image d'ingest MXL (aucune image ni
-aucun service en plus, aucun port), dans la racine ou dans un domaine créé avec son `domain_def.json` ; il indique
-ensuite le domaine par défaut de Theia (les flux sont enregistrables depuis leur domaine, quel qu'il soit) et l'heure de fin prévue (`status` aussi) ; identifiants
-stables (même nom, mêmes flux : une source d'ingest reste valable d'un essai à l'autre) ; arrêt automatique après
-`--duration`. Vérifié : flux découverts et actifs, enregistrés par Theia (H.264 1280×720 25 i/s + AAC), inactifs
-après `stop` (`tests/test_mxl_test_source.py` pour les options). Il écrit dans le domaine réel : pour les essais.
+### Limites et API
 
-**Démonstration (environnement de test uniquement)** : `docker-compose.mxl-demo.yml` ajoute le générateur CBCRC
-(étiquette figée, `127.0.0.1:${MXL_DEMO_PORT:-9600}`, port TCP distinct des ports SRT UDP, sans authentification,
-écrit dans la racine) ; jamais ajouté par `scripts/install.sh`. Procédure : docs/installation.md, § 10 bis.
+- Même serveur uniquement (RDMA entre serveurs non intégré) ; en Swarm, les applications MXL tournent sur le nœud de l'ingest.
+- Un flux vidéo et un flux audio par enregistrement ; vidéo 8 bits 4:2:0, son mixé en stéréo.
+- Encodage en temps réel : plusieurs cœurs en Full HD (`INGEST_CPUS`, 4 par défaut avec MXL).
+- Les fichiers du domaine doivent être lisibles par l'utilisateur 10001.
+- Sans SDK, le protocole est « indisponible », avec la raison ; SRT n'est pas touché.
 
-**Limites** (fonction **bêta**, expérimentale) : même serveur uniquement (l'API « Fabrics » du SDK, RDMA entre serveurs, n'est pas intégrée) ; un flux vidéo et un flux audio par source (pas de flux de données / ANC, audio mixé en stéréo) ; encodage temps réel exigeant (plusieurs cœurs en Full HD : `INGEST_CPUS`, 4 par défaut avec MXL ; 8 bits 4:2:0, pas de 10 bits) ; SDK en version alpha ; les fichiers du domaine doivent être lisibles par l'utilisateur 10001 ; Docker Swarm non couvert (le domaine est local à un nœud).
+| Route | Droit |
+|---|---|
+| `GET /mxl`, `GET /mxl/flows`, `GET /mxl/recordings` | `mxl.view` |
+| `POST /mxl/recordings`, `POST /mxl/recordings/{id}/stop` | `mxl.manage` |
+| `POST /mxl/flows/{id}/live`, `GET` et `DELETE /mxl/live/{session}` | `mxl.view` |
+| `PUT /mxl/domain`, `POST /mxl/domain/revert` | `mxl.manage` |
 
 ## Stockages SMB/NFS
 
-Le menu **Stockage** connecte des partages **SMB** et des exports **NFS** ; leurs médias sont **indexés en place** (l'original reste sur le stockage ; vignette et proxy vont dans le stockage objet de Theia). Tests : `tests/test_storages.py`, parcours e2e « Stockage SMB » (montage simulé), vérification réelle sur le serveur avec `docker-compose.storage-test.yml`.
+Le menu **Stockage** connecte des partages **SMB** et des exports **NFS**. Leurs médias sont **indexés sur place** : l'original
+reste sur le stockage, seuls la vignette et le proxy vont dans Theia.
 
 ```
 NAS (SMB/NFS) ◀── mount ── storage-mounter (seul service privilégié)
-                                │ STORAGE_HOST_ROOT/<id>  (propagation rshared → rslave)
+                                │ STORAGE_HOST_ROOT/<id>
           ┌─────────────────────┼──────────────────────┬────────────────────┐
-         api (lecture : aperçu,  indexer + scanner     transcoder            ingest (écriture :
-         téléchargement)         (scan, ffprobe)       (vignette, proxy ;    fichiers reçus)
-                                                       écriture : Send to
-                                                       vers les ply)
+         api (aperçu,            indexer (scan,         transcoder            ingest (fichiers
+         téléchargement)         ffprobe)               (proxy, Send to)      reçus)
 ```
 
-| Point | Comportement |
+### Mise en place
+
+- `MOUNTER_TOKEN` dans `.env` (posé par le script d'installation) ; modules `cifs` et `nfs` du noyau, présents sur Ubuntu.
+- **NFS** : l'export autorise l'adresse du serveur Theia, et de chaque worker en Swarm ; les fichiers sont lisibles par
+  l'utilisateur 10001, et inscriptibles par lui si le stockage est en écriture.
+- **Docker Swarm** : le service de montage tourne avec Compose sur chaque nœud (`scripts/swarm.sh mounter`).
+
+Puis **Stockage → Ajouter un stockage**. **Tester la connexion** monte le partage dans un dossier temporaire, vérifie la lecture
+et l'écriture, puis démonte : rien n'est enregistré.
+
+### Fichiers et indexation
+
+| Fichier du partage | Dans Theia |
 |---|---|
-| Montage | Service `storage-mounter` : root dans son conteneur avec **CAP_SYS_ADMIN** et profil AppArmor par défaut levé (il interdit `mount`) — **seul service privilégié**, sans port publié. Il lit la configuration voulue en base toutes les 10 s, monte/remonte/démonte sous `STORAGE_HOST_ROOT/<id>`, vérifie que le stockage répond (délai borné : un NAS tombé ne bloque rien) et écrit l'état, l'espace libre et une **erreur compréhensible** (identifiants refusés, serveur injoignable, partage introuvable, version refusée…). Options construites à partir de champs validés : `nosuid,nodev,noexec`, **lecture seule par défaut**, `soft` ; aucune option libre. |
-| Identifiants | Le mot de passe SMB va **de l'API directement au service de montage** (réseau interne, `MOUNTER_TOKEN`), qui l'écrit dans son volume privé (`mountercreds`, fichier 0600, `credentials=` de mount.cifs). Il n'est **ni en base ni dans ses sauvegardes, ni dans les journaux, ni sur une ligne de commande**, et n'est jamais réaffiché. Changer le serveur d'un stockage demande de le ressaisir (422 sur `password`). NFS : accès selon l'adresse du serveur Theia (pas de mot de passe ; `sec=sys`). Swarm à deux nœuds : seul le service de montage principal (manager) le reçoit de l'API ; celui du worker l'obtient de lui avant chaque montage, chiffré (Fernet) avec `mounter_peer_token`, jeton propre aux services de montage que l'API ne connaît pas (voir « Plusieurs nœuds »). |
-| Droits | Configuration, parcours et scans : **administrateurs** connectés par session. Les médias indexés sont rangés dans le dossier choisi et suivent ses droits (Interdit / Lecture seule / Modification) ; l'état d'un stockage est visible de qui peut lire ce dossier. |
-| Test de connexion | `POST /storages/test` (`storages.manage`) : paramètres saisis, **avant d'enregistrer** ; le service de montage monte le partage dans un dossier temporaire privé (invisible des autres services), vérifie la lecture (et l'écriture, par un fichier temporaire effacé, si le stockage est en écriture), puis démonte. Réponse : `ok`, message explicite, champ en cause, espace, éléments à la racine. Rien n'est enregistré ; le mot de passe n'est conservé nulle part (`storage_id` : réutiliser les identifiants déjà déposés) |
-| Pause de l'indexation | `PATCH /storages/{id}` `{"scan_paused": true}` : scan en attente annulé, scan en cours arrêté au prochain point de contrôle (statut `cancelled`, médias trouvés conservés et indexés, rien marqué absent), plus de scan automatique ; `POST /storages/{id}/scan` relance et sort de pause. Progression publiée pendant le scan (tous les 100 fichiers ou 2 s). Migration 0015 |
-| Indexation en place | « Indexer maintenant » ou périodiquement (`scan_interval_minutes`, 0 = manuel) : nouveau fichier média stable → asset (clé unique stockage + chemin : **aucun doublon**) puis indexation, vignette et proxy dans la limite des **12 conteneurs FFmpeg** ; fichier modifié → réindexé ; fichier disparu → marqué **« absent du stockage »** (jamais supprimé automatiquement) ; réapparu → marque retirée. Fichier **en cours de copie ou d'écriture jamais indexé** : voir « Surveillance » ci-dessous (taille et date stables entre deux observations). Ignorés : fichiers cachés, liens symboliques, chemins > 400 caractères. **Un stockage non monté n'est jamais scanné** : une coupure ne passe pas pour une suppression. |
-| Lien asset ↔ fichier | `assets.storage_id` + `location_path` (migration 0011) ; la fiche média affiche l'emplacement. Lecture (aperçu, téléchargement avec plages, ffprobe, FFmpeg) directement sur le montage, sans sortir du dossier (`..` et liens refusés). **Supprimer un média de Theia ne supprime jamais le fichier du stockage.** Un stockage ne peut pas être supprimé tant que des médias y sont indexés (le démonter). |
-| Ingest vers un stockage | Une source d'ingest peut écrire sur un stockage SMB/NFS seulement s'il n'est **pas un stockage de playout (`ply`)**, qu'il est monté **en écriture** et que ses **droits de lecture et d'écriture sont confirmés** (`access` = `rw`, voir « Droits constatés »). Les autres (lecture seule, écriture seule, aucun accès, droits non confirmés) ne sont pas proposés dans le formulaire **et** sont refusés par l'API (422), y compris par requête directe et par le test de configuration. Le stockage déjà affecté à une source reste conservable lors d'une coupure passagère (affiché « droits non confirmés, à changer ») ; en choisir un autre exige la règle. Le stockage objet de Theia reste proposé, sans mention « recommandé ». Fichier écrit sous un nom caché puis renommé, puis indexé sur place. « Send to » n'est pas concerné : les stockages `ply` restent ses destinations. |
-| Droits constatés | Le service de montage mesure les droits **réels** de l'utilisateur des services (10001) : liste du dossier, écriture, relecture et suppression d'un fichier témoin caché `.theia-access-…` (jamais indexé). Mesure à chaque montage puis toutes les heures ; résultat `rw`, `ro`, `wo`, `none`, ou non confirmé (non monté, désactivé, serveur muet). Affiché sur la carte du stockage (« Droits constatés ») ; champs `access`, `access_checked_at` et `ingest_target` de `GET /storages` (migration 0024). |
-| Plusieurs nœuds (Swarm) | Avec `scripts/install.sh --swarm --worker USER@HÔTE` (répétable, 4 workers au plus), un **service de montage tourne sur chaque nœud** : manager (API, indexation), worker 1 (conteneurs FFmpeg, ingest) et workers suivants (conteneurs FFmpeg). Tous lisent la même configuration : un stockage **ajouté, modifié, désactivé ou supprimé dans l'interface l'est automatiquement sur tous les nœuds**, sans action manuelle ; un nœud éteint ou redémarré se remet à jour seul (identifiants compris). La carte du stockage affiche alors une ligne **Par nœud** (« manager (API, indexation) : monté · lecture et écriture », « wrk1 (FFmpeg, ingest) : erreur — accès refusé », « wrk2 (FFmpeg) : monté · lecture et écriture », « sans nouvelles » si le service d'un nœud ne répond plus depuis 3 min). L'état global reste celui du manager (indexation, scans, prévisualisation) ; un échec sur un worker ne le change pas mais empêche ce qui en dépend là-bas : **un ingest n'accepte comme destination qu'un stockage monté avec lecture et écriture constatées sur le nœud d'ingest** (worker 1, étiquette `mam.ingest` ; `ingest_target`, `ingest_problem`, refus 422 sinon) ; proxys, pivots et « Send to » ont besoin du montage sur le worker qui prend le job (un worker sans accès laisse le job aux autres). `GET /storages` : champ `nodes` (vide à un seul nœud ; migration 0033, table `storage_node_states`). Cas typique d'échec d'un seul côté : export NFS ou pare-feu du NAS limité à l'adresse du manager — l'ouvrir aussi à chaque worker. |
-| Suppression | Bouton **Supprimer** proposé seulement quand le stockage est **déconnecté**, puis mot « **Supprimer** » à saisir (le bouton ne s'active qu'avec le mot exact). L'API revérifie les deux : `DELETE /storages/{id}?confirm=Supprimer` (sans le mot : 422 ; stockage connecté : 409). Les médias indexés depuis ce stockage sont **retirés de Theia** (fiches, vignettes, proxys, pivots, métadonnées ; index de recherche mis à jour) ; **aucun fichier n'est supprimé sur le partage**. Refusée tant qu'une source d'ingest y écrit ou qu'un envoi « Send to » y copie un fichier. Identifiants du service de montage effacés ; action journalisée (nombre de médias retirés). |
+| nouveau et stable | un média, indexé une seule fois |
+| modifié | réindexé |
+| disparu | marqué **absent du stockage**, jamais supprimé automatiquement |
+| revenu | la marque est retirée |
+| en cours de copie | attendu (voir [Surveillance](#surveillance-watch-folder)) |
+| caché, lien symbolique, chemin de plus de 400 caractères | ignoré |
+
+Un stockage non monté n'est jamais scanné : une coupure ne passe pas pour une suppression. **Supprimer un média de Theia avec le
+bouton Supprimer ne supprime jamais l'original du partage** ; seule la brique de workflow
+[« L'asset et ses fichiers »](workflows.md#supprimer) le peut.
+
+**Mettre en pause l'indexation** arrête le scan en cours et garde les médias déjà trouvés.
+
+### Droits, mots de passe et montage
+
+- **Droits constatés** : Theia essaie réellement la lecture et l'écriture à chaque montage, puis toutes les heures. Le résultat
+  est affiché sur la carte du stockage.
+- **Lecture seule par défaut.** Le montage utilise `nosuid,nodev,noexec`.
+- **Mot de passe SMB** : transmis directement au service de montage, qui le garde dans son volume privé. Il n'est ni en base, ni
+  dans les sauvegardes, ni dans les journaux. Changer de serveur demande de le ressaisir.
+- **Service de montage** : seul service privilégié de Theia, sans port publié. Un NAS en panne ne bloque pas les autres
+  services, et les montages restent actifs si le service s'arrête.
+- Les médias suivent les droits du dossier choisi pour le stockage.
+
+### Écrire un ingest sur un stockage
+
+Un stockage n'est proposé comme destination que s'il est monté, que sa lecture et son écriture sont confirmées, et qu'il n'est
+pas un stockage de playout. Le fichier est écrit sous un nom caché, puis renommé et indexé sur place.
+
+### Plusieurs nœuds (Swarm)
+
+Avec `scripts/install.sh --swarm --worker USER@HÔTE` (4 workers au plus), un service de montage tourne sur chaque nœud. Ajouter,
+modifier ou supprimer un stockage dans l'interface l'applique partout ; un nœud éteint se remet à jour seul.
+
+La carte du stockage affiche une ligne **Par nœud**. L'état global est celui du manager. Un échec sur un seul worker empêche ce
+qui en dépend là-bas : l'ingest sur le nœud d'ingest, les proxys et envois sur ce worker. La cause habituelle est un export
+NFS ou un pare-feu limité à l'adresse du manager.
+
+### Supprimer un stockage
+
+Le stockage doit être **déconnecté**, puis il faut saisir « Supprimer ». Ses médias sont retirés de Theia (fiches, vignettes,
+proxys, métadonnées) ; **aucun fichier n'est supprimé sur le partage**. C'est refusé tant qu'un ingest ou un envoi y écrit.
 
 ### Surveillance (watch folder)
 
-> À ne pas confondre avec le déclencheur de workflow **Watch folder** ([workflows.md](workflows.md#watch-folder)) : il
-> surveille un sous-dossier précis d'un stockage, importe chaque fichier et lance un workflow ; ce sous-dossier est
-> **exclu** de la surveillance et de l'indexation décrites ici (comme les dossiers d'ingest), jamais pris deux fois.
+Un stockage surveillé est relu régulièrement, et ses nouveaux fichiers sont indexés seuls : **Activer la surveillance** sur sa
+carte.
 
-Chaque stockage peut servir de **watch folder** : bouton « Activer la surveillance » de sa carte dans le menu Stockage, ou case « Surveiller ce stockage » du formulaire (`PATCH /storages/{id}` `{"watch_enabled": true, "watch_interval_seconds": 120}`, administrateurs). La carte affiche l'état de la surveillance : Désactivée, Active (avec le prochain scan), Scan en cours (scan initial ou réconciliation), En pause, Interrompue (stockage non monté). Elle indique aussi les fichiers en attente de fin de copie et ceux que le partage refuse de lire.
+> À ne pas confondre avec le déclencheur de workflow **Watch folder** ([workflows.md](workflows.md#watch-folder)), qui importe
+> les fichiers d'un sous-dossier précis et lance un workflow. Ce sous-dossier est exclu de la surveillance décrite ici.
 
-| Point | Comportement |
-|---|---|
-| Activation | **Scan initial** immédiat (`trigger` `watch_start`), qui indexe les médias déjà présents. Si le stockage n'est pas monté, le scan initial a lieu dès le montage. |
-| Détection | **Scans périodiques** toutes les `watch_interval_seconds` (défaut 120 s, **60 s au minimum**), dans le service indexer. Pas de dépendance aux notifications de fichiers : inotify ne voit pas les changements faits par les autres clients d'un partage SMB/NFS. Un scan ne fait que lister les dossiers et lire les attributs (`stat`) ; entre deux scans, seuls les fichiers en attente sont revérifiés, par un simple `stat`. |
-| Dossiers parcourus | **Tous les dossiers et sous-dossiers du partage**, à toute profondeur, que le stockage soit en **lecture seule** ou en **lecture et écriture**, **sauf les dossiers créés par Theia** : dossiers de destination des ingests SRT et MXL sur ce stockage (sous-dossier des sources, actuelles ou supprimées, et des enregistrements passés, sous-dossiers compris) et dossiers cachés de travail (`.theia-send-…`, `.theia-access-…`, et tout dossier commençant par `.`, `#` ou `@`). L'ingest crée lui-même ses assets dans ses dossiers : le scan n'y entre pas, un fichier déposé à la main dedans n'est pas indexé, et les assets de l'ingest qui s'y trouvent ne sont jamais marqués « absents du stockage » par un scan. Un dossier au nom voisin (`SRT2` à côté de `SRT`) reste surveillé. Un ingest écrit à la racine du partage (sans sous-dossier) n'exclut rien : ses fichiers sont déjà connus par leur chemin, sans doublon. |
-| Copie en cours | Un fichier nouveau ou modifié est d'abord noté **en attente** (`storage_pending_files`, en base). Il n'est indexé que si sa **taille et sa date sont identiques entre deux observations espacées d'au moins `STORAGE_STABLE_SECONDS`** (60 s) et s'il **se lit** (verrou d'écriture ou droits du partage : il reste en attente, signalé). La date seule ne suffit pas : `cp -p`, robocopy ou rsync conservent la date d'origine pendant la copie. Fichier supprimé avant la fin de sa copie : oublié. Fichiers temporaires cachés (ex. `.nom.partial` de l'ingest) : ignorés. Ce contrôle s'applique aussi aux scans manuels et périodiques. |
-| Doublons | Clé unique stockage + chemin, relue en base juste avant la création, contrainte unique rattrapée par un savepoint, anti-doublon de la file d'indexation. Scans répétés, revérifications et ingest ne créent jamais deux assets ni deux tâches pour un même fichier. |
-| Coupure et reconnexion | Stockage non monté (SMB/NFS coupé, service de montage arrêté) : aucun scan ni revérification, **rien de marqué absent**, état « Interrompue ». Dès que le service de montage le remonte (état `mounted` plus récent que le dernier scan), un **scan de réconciliation** (`reconnect`) est lancé sans attendre l'intervalle : ajouts, modifications et suppressions faits pendant la coupure sont pris en compte. Redémarrage de l'indexer : le scan interrompu est repris, et les fichiers en attente sont conservés en base. Dossier illisible pendant un scan (partage qui se reconnecte : « Host is down », droits) : signalé dans les erreurs du scan, et **rien de ce qu'il contient n'est marqué absent** (non vu ne veut pas dire supprimé). |
-| Fichiers source | **Lecture seule** : Theia ne modifie, ne déplace, ne renomme ni ne supprime jamais un fichier du partage. Theia ne marque pas non plus les fichiers traités (le suivi est en base). Le stockage peut rester monté en lecture seule. Les permissions du partage s'appliquent : les dossiers ou fichiers illisibles sont signalés, jamais forcés. |
-| Charge | Un scan par stockage à la fois ; limite `STORAGE_SCAN_MAX_FILES` par scan ; dossiers lus en parallèle (`STORAGE_SCAN_WORKERS`, 8), un seul `stat` par média, fichiers inchangés comparés sans requête. Pour un très gros partage, choisir un intervalle de 5 à 30 min (formulaire). Les vignettes et proxys des fichiers détectés respectent la limite des 12 conteneurs FFmpeg. |
-| Pause | « Mettre en pause l'indexation » suspend aussi la surveillance (état « En pause »), jusqu'à la reprise. |
+- **Premier scan** immédiat, puis toutes les 120 s par défaut (60 s au minimum). Pour un très gros partage, choisir 5 à 30 min.
+- **Tous les sous-dossiers** sont lus, sauf ceux que Theia crée (destinations d'ingest) et ceux qui commencent par `.`, `#`
+  ou `@`.
+- **Copie en cours** : un fichier n'est indexé que si sa taille et sa date n'ont pas changé pendant `STORAGE_STABLE_SECONDS`
+  (60 s) et s'il peut être lu. Cela vaut aussi pour les scans manuels.
+- **Coupure** : rien n'est marqué absent. Un scan de rattrapage part dès le retour du stockage.
+- **Dossier illisible** : signalé, et rien de ce qu'il contient n'est marqué absent.
+- **Lecture seule** : Theia ne modifie, ne déplace et ne renomme jamais un fichier surveillé.
+- **Délai** : un changement fait directement sur le NAS peut mettre 30 s de plus à apparaître (cache du client SMB).
 
-Données : migration 0018 (`storages.watch_enabled`, `watch_interval_seconds`, `watch_since`, `storage_scans.pending`, table `storage_pending_files`). Tests : `tests/test_storage_watch.py`.
+Réglages : `STORAGE_SCAN_MAX_FILES` (fichiers par scan) et `STORAGE_SCAN_WORKERS` (dossiers lus en parallèle, 8). Theia
+n'utilise pas inotify, qui ne voit pas les changements faits par les autres clients d'un partage.
 
-Délai de détection : un changement fait **directement sur le NAS** (hors SMB) peut n'apparaître qu'après environ 30 s, durée du cache de dossiers du client SMB Linux ; il est alors pris en compte au scan suivant (vérifié sur le serveur : ajout, absence et retour d'un fichier détectés). Rien n'est perdu ni marqué absent à tort.
+### Essai avec des serveurs de test
 
-Mise en place : `MOUNTER_TOKEN` (secret) dans `.env` ; noyau avec les modules `cifs` et `nfs` (Ubuntu : présents) ; rien à installer sur l'hôte. NFS : l'export doit autoriser l'adresse du serveur Theia et les fichiers être lisibles par l'utilisateur 10001 (ou par tous) ; en écriture, inscriptibles par 10001. Les montages restent actifs sur l'hôte si le service s'arrête (les autres services gardent l'accès) ; `umount STORAGE_HOST_ROOT/*` les retire. **Docker Swarm** : storage-mounter tourne avec Compose sur le nœud média, rattaché au réseau de la pile (Swarm refuse `CAP_SYS_ADMIN` et la levée d'AppArmor) : `deploy/swarm/node/storage-mounter.yml`, `scripts/swarm.sh mounter`.
+```bash
+SMB_TEST_PASSWORD=… docker compose -f docker-compose.yml -f docker-compose.storage-test.yml up -d samba-test nfs-test
+```
 
-Serveurs de **test** (jamais en production, non publiés) : `SMB_TEST_PASSWORD=… docker compose -f docker-compose.yml -f docker-compose.storage-test.yml up -d samba-test nfs-test`, puis déclarer `//samba-test/videos` (compte `mamtest`) et `nfs-test:/export` dans le menu Stockage.
+Déclarer ensuite `//samba-test/videos` (compte `mamtest`) et `nfs-test:/export`. **Jamais en production.** Tests :
+`tests/test_storages.py`, `tests/test_storage_watch.py`.
 
 ## Send to (envoi vers le playout)
 
@@ -213,28 +377,85 @@ citée par les diffuseurs), les niveaux vidéo **EBU R 103 v3.0** (2020) et la s
 6. **Conforme seulement** : renommage **atomique** vers le nom final (même dossier). Le dossier temporaire est
    toujours supprimé ; un fichier partiel ou non conforme n'apparaît jamais sous le nom final.
 
+### Si le média n'est pas conforme
+
+| Écart | Ce que fait Theia |
+|---|---|
+| Format, cadence ou conteneur | transcodage au profil PAD |
+| Sonie | gain linéaire vers −23 LUFS, si les crêtes restent ≤ −3 dBTP ; sinon refus (« à reprendre au mixage »), sans compression ni limiteur |
+| Dynamique (LRA) > 20 LU | refus |
+| Niveaux vidéo hors tolérance | refus : Theia ne corrige pas l'image |
+
+**Envoyer quand même**, sur un envoi en échec, crée un nouvel envoi au **format pivot** des Paramètres, sans le blocage du
+profil PAD. Sans format pivot, ou pour un média non vidéo, l'original est livré tel quel.
+
+### Suivre un envoi
+
+- **Page Jobs, type « Send to »** : destination exacte, étape, avancement, conformité, dernière erreur et relance.
+- **Fiche du média, onglet Envois** : mode (copie ou transcodage), corrections, notes et rapport.
+- **Rapport** : chaque contrôle avec la valeur attendue, la valeur mesurée et la référence.
+- **« Terminé »** ne s'affiche qu'après relecture du fichier à destination.
+
+### Règles d'un envoi
+
+- **Droits** : lecture du média et dépôt sur le dossier rattaché au stockage de playout.
+- **Jamais d'écrasement silencieux** : si le nom existe, un nom libre est proposé ; remplacer demande une confirmation.
+- **Reprise** : un stockage non monté fait attendre l'envoi ; une coupure est retentée 3 fois. Droits refusés, espace
+  insuffisant et non-conformité passent en échec, avec l'action à mener. Un arrêt du service reprend l'envoi depuis le début.
+- **Ressources** : chaque conteneur prend une place FFmpeg. L'analyse des niveaux se règle dans **Paramètres → Contrôle PAD**
+  ([media-processing.md](media-processing.md)).
+
+**Non contrôlé automatiquement** : dialogues en court terme, qualité subjective, downmix et phase, fiche XML et sous-titres STL
+propres à chaque chaîne. Chaque rapport le rappelle.
+
+### Stockage de playout (`ply`)
+
+Il doit être en écriture. Il n'est **jamais indexé ni surveillé**, et ne reçoit pas d'ingest. Donner l'étiquette `ply` à un
+stockage existant coupe sa surveillance ; ses médias déjà indexés restent dans Theia. Le supprimer efface l'historique de ses
+envois, pas les fichiers livrés.
+
+**API** : `POST /assets/{id}/sends`, `GET /assets/{id}/send-options`, `GET /sends`, `GET /sends/{id}/report?format=txt|json`,
+`POST /sends/{id}/force-pivot`. **Outils** : FFmpeg et bmx 1.7 (EBU), compilé dans l'image.
+
+## Subclips
+
+Un **subclip** est un extrait d'une vidéo, défini par un point **IN** (inclus) et un point **OUT** (exclu). Il ne copie ni ne
+modifie l'original.
+
+**Créer**, sur la fiche du média : poser IN et OUT avec les touches **I** et **O**, les boutons ou les drapeaux de la timeline,
+puis donner un titre. **Lire IN → OUT** vérifie l'extrait.
+
+**Chaque subclip est aussi un média**, avec sa fiche, son ID, ses métadonnées, son proxy et sa vignette ; il porte la mention
+**Subclip**.
+
 | Point | Comportement |
 |---|---|
-| Non-conformité | Niveaux vidéo hors tolérance : **refus** (Theia ne corrige pas l'image ; EBU R 103 déconseille les correcteurs automatiques). Sonie : **gain linéaire** pour atteindre −23 LUFS si les crêtes vraies restent ≤ −3 dBTP (et, programme court, court terme ≤ −20 LUFS) ; sinon refus (« à reprendre au mixage », aucune compression ni limiteur). LRA > 20 LU : refus. |
-| Page Jobs | Type de job distinct **« Send to »** (filtre Type) : tableau « Envois vers le playout » — média, destination exacte (stockage › chemin), état, étape et avancement, conformité, dernière erreur, relance. Échecs et envois actifs d'abord ; actualisation automatique. API : `GET /sends` (médias lisibles seulement). |
-| Envoyer quand même (format pivot) | Sur un envoi PAD **en échec**, bouton distinct de « Relancer » dans la page Jobs, sans avertissement : crée un **nouvel envoi** (type « Send to · format pivot ») qui livre le média au **format pivot des Paramètres** vers la même destination, sans le blocage du profil PAD. Pivot du format courant déjà prêt : simple copie. Sinon le pivot est **produit pendant l'envoi**, dans le dossier temporaire du stockage (conteneur FFmpeg dédié, une place des 12) ; original déjà conforme : livré tel quel ; aucun format pivot configuré ou média non vidéo : original tel quel. Même protection contre l'écrasement, fichier vérifié à destination ; erreurs visibles dans Jobs. L'envoi en échec est conservé ; « Relancer » refait la livraison au profil PAD. API `POST /sends/{id}/force-pivot`. |
-| Rapport de conformité | Bouton **« Rapport »** dans la colonne « Conformité » de chaque envoi contrôlé (conforme ou non) : téléchargement d'un rapport texte lisible (média, destination exacte, profil, chaque contrôle avec attendu/mesuré/référence, corrections, notes, limites). API `GET /sends/{id}/report?format=txt|json` (droit de lecture sur le média ; téléchargé avec la session, jamais par lien public ; action journalisée). |
-| Fin d'envoi | « Terminé » seulement après relecture du fichier **à destination** (présent, à la taille attendue) ; le message indique le chemin exact et la taille vérifiée. Chaque étape est journalisée (`send_step`), les échecs aussi (`send_failed`, avec l'action à mener). |
-| Rapport | Section **Envois (Send to)** de la fiche : étape et avancement global, mode (**copie sans transcodage** ou **transcodage direct**), rapport de conformité (contrôle, attendu, mesuré, résultat, référence), corrections appliquées, notes (conversion, affectation des 12 pistes) et limites. Ouvert d'office en cas de non-conformité. |
-| Destinations, droits | Stockages `ply` seulement (jamais un stockage indexé). Lecture du média **et** dépôt dans le **dossier rattaché au stockage de playout** ; token d'API : `upload`. |
-| Anti-écrasement | Nom déjà présent : refus (409, code `exists`) avec un **nom libre proposé** ; remplacement uniquement sur **confirmation explicite** ; revérifié juste avant la publication. |
-| Erreurs, reprise | Stockage non monté : l'envoi attend. Stockage injoignable, lecture interrompue, lanceur saturé : 3 tentatives automatiques (tout est recommencé proprement). Droits d'écriture refusés, espace insuffisant, non-conformité : échec expliqué, **Relancer** (au besoin sous un autre nom). Arrêt du service : envoi repris depuis le début, reste temporaire supprimé. Relance unique (double clic sans effet) ; envoi identique actif non dupliqué. |
-| Ressources | Chaque conteneur FFmpeg/bmx d'un envoi prend **une place de la limite globale (12 au plus)** avant de démarrer (étape « en attente d'une place FFmpeg ») ; la copie n'en prend pas. Niveaux vidéo (EBU R 103) : **Paramètres → Contrôle PAD** — images analysées par seconde (défaut `PAD_QC_FPS` = 1, images clés seulement ; 0 = toutes ; option « toutes les images » pour les programmes de 2 min ou moins), moteur **automatique** (GPU NVIDIA par OpenCL si une analyse d'essai réussit, sinon CPU, avec retour au CPU en cas d'échec) ou **CPU uniquement** ; moteur indiqué dans le rapport. Sonie : tout le programme. Détails : docs/media-processing.md. |
-| Conteneurs | Le lanceur monte dans le conteneur d'un envoi le **seul** dossier `.theia-send-<id>` du stockage, sur `/output` (outils `ffmpeg`, `raw2bmx`, `mxf2raw` seulement ; chemin hôte lu sur son propre montage `/storages`, jamais fourni par le worker). |
-| Non vérifié automatiquement | Plage des dialogues en court terme (−30 à −16 LUFS), qualité subjective, downmix et phase, suppression verticale propre au cadrage, **fiche XML** de l'éditeur et sous-titres STL (formats propres à chaque chaîne, non produits). Ces limites figurent dans chaque rapport. |
-| Outils | FFmpeg (paquet Debian) et **bmx v1.7** (EBU, BSD-3, compilé dans l'image depuis l'archive publiée, empreinte vérifiée). Hors image (développement) : `BMX_BIN_DIR`. |
+| Proxy et vignette | découpés dans le proxy du média d'origine, sans relire l'original. Ils attendent ce proxy s'il n'est pas prêt ; s'il a échoué, l'original est lu |
+| Métadonnées | recopiées du média d'origine à la création, puis indépendantes |
+| Télécharger l'original | donne le fichier entier |
+| Supprimer | supprimer le média enfant supprime le subclip, jamais l'original ; supprimer le média d'origine supprime ses subclips |
+| À faire sur le média d'origine | nouvelle version, archivage, autre subclip |
+| Workflows | bouton **Workflow** : seul le segment est traité ([workflows.md](workflows.md#workflows-sur-un-subclip)). Un subclip ne déclenche pas « Média prêt » |
+
+### Subclips : envoi d'un segment
+
+**Send to** livre seulement le segment, extrait **à l'image près et sans perte**, puis contrôlé comme un média entier. Les
+points sont copiés dans l'envoi : modifier le subclip ensuite ne change pas un envoi demandé. **Envoyer quand même** est
+refusé si aucun format pivot n'est configuré : l'original entier n'est jamais livré à la place du segment. Prévoir environ
+25 Mo d'espace temporaire par seconde.
+
+### Règles des subclips
+
+- Vidéos indexées seulement, une image au minimum, 500 subclips au plus par média, jamais deux fois le même segment.
+- Lire demande le droit de lecture sur le dossier du média ; créer, modifier et supprimer, le droit de modification.
+- API : `GET` et `POST /assets/{id}/subclips`, `PATCH` et `DELETE /subclips/{id}`.
 
 ## Projets de montage
 
 L'onglet **Projets** d'une fiche reçoit les projets **Premiere Pro** (`.prproj`), **After Effects** (`.aep`, `.aepx`) et
 **DaVinci Resolve** (`.drp`). Un projet est un asset ordinaire : dossier, droits, versions, historique. Le repère de son logiciel
-remplace l'aperçu et la vignette. Rien n'est relié automatiquement : seul un projet déposé depuis la fiche d'un média y figure, et ce média ne fait pas partie des
-fichiers du projet.
+remplace l'aperçu et la vignette. Rien n'est relié automatiquement : seul un projet déposé depuis la fiche d'un média y figure,
+et ce média ne fait pas partie des fichiers du projet.
 
 | Action | Effet |
 |---|---|
@@ -251,29 +472,3 @@ importé sans lancer le workflow.
 
 La fiche du projet liste, pour information, les noms des médias qu'il utilise. Le projet n'est ni ouvert ni modifié ; ses chemins
 de médias restent ceux du poste de montage : le logiciel peut demander de relier les médias.
-
-### Subclips : envoi d'un segment
-
-Un **subclip** est un extrait virtuel d'une vidéo : un titre et deux points, **IN** (inclus) et **OUT** (exclu), en
-secondes depuis le début du média. Il n'a **pas de fichier** et n'est pas réencodé à sa création ; il est enregistré
-dans la table `subclips`, rattaché à son média, et supprimé avec lui.
-
-| Point | Comportement |
-|---|---|
-| Média enfant | Chaque subclip est aussi un **média à part entière** : ID, fiche, proxy, vignette, forme d'onde et métadonnées propres (recopiées du média d'origine à la création, puis indépendantes), visible dans Médias et dans la recherche avec le badge **Subclip**. **L'original n'est ni copié ni modifié** : l'enfant désigne le fichier du média d'origine ; proxy, « Send to » et workflows n'en lisent que le segment. « Télécharger l'original » donne le fichier entier. Supprimer l'enfant supprime le subclip, jamais l'original ; supprimer le média d'origine supprime ses subclips. Pas de nouvelle version, d'archivage ni de subclip depuis un enfant : à faire sur le média d'origine. Un enfant ne déclenche pas les workflows « Média prêt ». Les subclips plus anciens reçoivent leur média automatiquement (réconciliation). |
-| Extrait d'un `.ts` ou `.mpg` | Ces formats n'ont pas d'index : la partie utile est d'abord recopiée telle quelle dans un fichier de travail indexé, puis l'extrait y est lu, à l'image près (proxy, vignette, workflows, Send to) |
-| Fiche média | Le lecteur a une **timeline à marqueurs**, comme un moniteur source : barre de lecture fine qui s'épaissit au survol, pastille de position (clic ou glissé, calé sur l'image), partie déjà chargée, bulle du timecode visé, **drapeaux IN et OUT** déplaçables, plage IN→OUT surlignée, subclips existants tracés sous la barre. Touches **I** / **O** : poser le point à l'image affichée, **en lecture comme à l'arrêt**, et même quand le focus est dans un champ timecode IN/OUT ; **Maj + I** / **Maj + O** : aller au point. Section **Subclips** : IN, OUT et durée en grand (timecode `HH:MM:SS:II` modifiable), Marquer / Aller, **Lire IN → OUT** (arrêt sur la dernière image du segment), Effacer, titre et création ; liste numérotée (plage, durée, position dans le média) avec **Lire**, **Send to**, **Modifier** (points rechargés sur la timeline), **Supprimer** (confirmation). |
-| Send to | **La même fonction** que pour le média entier : même dialogue, même route `POST /assets/{id}/sends`, avec `subclip_id` en plus (nom proposé : titre du subclip, `GET /assets/{id}/send-options?subclip_id=`). Le segment est **copié dans l'envoi** à sa création (`clip_in`, `clip_out`, `clip_title`) : modifier ou supprimer le subclip ensuite ne change pas un envoi demandé ; Relancer et « Envoyer quand même » gardent le segment. |
-| Fichier physique | Seul l'envoi produit un fichier. Après la copie de l'original dans le dossier temporaire du stockage `ply`, un **conteneur FFmpeg dédié** (une place des 12) extrait le segment **à l'image près et sans perte** (vidéo FFV1 intra, toutes les pistes audio en PCM 24 bits, Matroska) ; l'original entier est alors supprimé du dossier temporaire et les étapes 3 à 6 s'appliquent au segment (transcodage PAD, contrôle complet, publication atomique). « Envoyer quand même » produit le format pivot **du segment** (jamais la copie du pivot entier) ; sans format pivot configuré, il est refusé pour un subclip (409 `no_pivot` : l'original entier n'est jamais livré à sa place). |
-| Validation | Vidéos indexées seulement ; IN ≥ 0 ; OUT − IN ≥ 0,04 s (une image à 25 i/s) ; OUT ≤ durée du média ; points arrondis à la milliseconde ; 500 subclips au plus par média. Un même segment n'existe qu'une fois par média (409 `duplicate`). |
-| Droits | Ceux du **dossier du média** : lecture pour voir et lire les subclips, **modification** pour les créer, modifier ou supprimer (403 audité) ; média non lisible : 404. Send to : mêmes droits que pour le média entier. Actions journalisées (`subclip_created`, `subclip_updated`, `subclip_deleted` ; `asset_send_requested` avec `subclip_id`). |
-| Workflows | Bouton **Workflow** sur chaque subclip (droit `workflows.run`) : le workflow choisi ne traite que le segment (voir [Workflows sur un subclip](workflows.md#workflows-sur-un-subclip)) ; `POST /workflows/{id}/runs {"subclip_id": …}`. Les jobs de la page **Workflows** indiquent le subclip et sa plage. |
-| API | `GET/POST /assets/{id}/subclips`, `PATCH/DELETE /subclips/{id}`. |
-| Limites | Un segment ne peut pas être livré « copié sans transcodage » : même extrait d'un média déjà au profil PAD, il est réencapsulé et contrôlé. Espace temporaire supplémentaire réservé : environ 25 Mo par seconde de segment. |
-
-**Stockage de playout (`ply`)** : jamais indexé ni surveillé, ni par l'interface, ni par l'API (scan refusé : 409 ;
-surveillance ou indexation automatique refusées : 422), ni par le planificateur, les scans ou la revérification des
-fichiers en attente du service indexer. Il doit être en écriture et ne peut pas recevoir un ingest (les fichiers reçus
-doivent être indexés). Étiqueter `ply` un stockage existant coupe sa surveillance, annule ses scans en attente et oublie
-ses fichiers en attente ; les médias déjà indexés depuis ce stockage restent dans la médiathèque. Supprimer un stockage
-de playout supprime l'historique de ses envois (refusé tant qu'un envoi est actif) ; aucun fichier n'est supprimé.

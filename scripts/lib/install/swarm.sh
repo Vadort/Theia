@@ -79,7 +79,7 @@ swarm_install() {
   fi
   # Données Compose en service : la migration (sauvegarde, arrêt) est une décision explicite, jamais automatique.
   if docker ps -q --filter label=com.docker.compose.project=mam | grep -q .; then
-    die "la pile Compose « mam » tourne encore. Migration (docs/deployment.md, chapitre 6) : scripts/backup.sh --with-media, \
+    die "la pile Compose « mam » tourne encore. Migration (docs/deployment.md, « Migrer depuis Compose ») : scripts/backup.sh --with-media, \
 puis docker compose down (sans -v : volumes conservés), puis relancer scripts/install.sh --swarm (secrets repris du .env)."
   fi
   # Administrateur Grafana : demandé AVANT tout le reste (adhésion, images, déploiement), comme en Compose. Mot de passe
