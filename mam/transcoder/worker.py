@@ -21,7 +21,7 @@ from mam.config import get_settings
 from mam.db import get_session
 from mam.logs import configure_logging
 from mam.indexer.probe import ProbeError, run_ffprobe
-from mam import live, metrics, tracing
+from mam import live, metrics, tams, tracing
 from mam.models import Asset, Derivative, DerivativeKind, DerivativeStatus, IngestRecording
 from mam.outage import database_up, is_outage, services_up
 from mam.pivot import get_pivot_settings
@@ -673,7 +673,7 @@ class Transcoder:
                             select(Derivative.id).where(Derivative.asset_id == r.asset_id,
                                                         Derivative.kind == DerivativeKind.PROXY,
                                                         Derivative.status == DerivativeStatus.READY)):
-                        live.drop_live(self.storage, r)
+                        tams.release_live(db, self.storage, r)
                     db.commit()
         except Exception:
             log.exception("état du proxy en direct non enregistré (PostgreSQL injoignable)", extra={"event": "live_state_not_saved", "action": "si le message se répète : vérifier le service PostgreSQL"})
@@ -683,7 +683,7 @@ class Transcoder:
         try:
             for r in db.scalars(select(IngestRecording).where(IngestRecording.asset_id == asset_id,
                                                               IngestRecording.live_status.in_(("complete", "failed")))):
-                live.drop_live(self.storage, r)
+                tams.release_live(db, self.storage, r)
             db.commit()
         except Exception:
             log.warning("segments du proxy en direct non supprimés du stockage objet (orphelins)", exc_info=True, extra={"event": "live_segments_orphan"})

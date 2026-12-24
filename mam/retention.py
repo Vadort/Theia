@@ -1,5 +1,7 @@
-"""Purge des historiques : jobs au-delà de JOBS_RETENTION_DAYS (30 jours par défaut), journal d'audit au-delà de
-AUDIT_RETENTION_DAYS (90 jours par défaut) ; 0 : jamais.
+"""Purge des historiques ; 0 jour : jamais.
+
+Durées des jobs : Paramètres → « Conservation des jobs » (une pour les envois et les scans, une pour les workflows) ; tant que rien n'y est
+enregistré, JOBS_RETENTION_DAYS (30 jours par défaut) et WORKFLOW_FILES_DAYS. Journal d'audit : AUDIT_RETENTION_DAYS (90 jours par défaut).
 
 Supprimé définitivement, une fois terminé et plus ancien que la durée de rétention :
 - les envois « Send to » (send_jobs) : le fichier livré sur le stockage de destination n'est pas touché ;
@@ -24,64 +26,83 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from mam.models import AuditEvent, SendJob, StorageScan, WorkflowMediaJob, WorkflowRun, WorkflowStep
+from mam.config import get_settings
+from mam.models import AppSetting, AuditEvent, SendJob, StorageScan, WorkflowMediaJob, WorkflowRun, WorkflowStep
 
 log = logging.getLogger("mam.retention")
 
 LOCK_KEY = "mam:retention:lock"
 ACTIVE_SEND = ("pending", "processing")
 ACTIVE_SCAN = ("pending", "running")
+SETTING_KEY = "retention"
 
 
-def purge(db: Session, days: int, now: datetime | None = None, audit_days: int = 0) -> dict[str, int]:
-    """Supprime les jobs terminés plus anciens que `days` jours et les événements d'audit plus anciens que
-    `audit_days` jours ; renvoie le nombre de lignes supprimées par table."""
+def get_config(db: Session) -> dict:
+    """Durées en vigueur, en jours : {"jobs_days", "workflow_days", "files_days"} (0 : conservés)."""
+    row, env = db.get(AppSetting, SETTING_KEY), get_settings()
+    if row is None or not row.value:
+        return {"jobs_days": env.jobs_retention_days, "workflow_days": env.jobs_retention_days, "files_days": env.workflow_files_days}
+    return {"jobs_days": row.value["jobs_days"], "workflow_days": row.value["workflow_days"], "files_days": row.value["workflow_days"]}
+
+
+def _old_sends(cutoff: datetime):
+    return (SendJob.status.not_in(ACTIVE_SEND), func.coalesce(SendJob.finished_at, SendJob.updated_at, SendJob.created_at) < cutoff)
+
+
+def _old_runs(cutoff: datetime):
+    return (WorkflowRun.status.in_(("succeeded", "failed", "cancelled")), func.coalesce(WorkflowRun.finished_at, WorkflowRun.created_at) < cutoff)
+
+
+def preview(db: Session, jobs_days: int, workflow_days: int, now: datetime | None = None) -> dict[str, int]:
+    """Nombre d'envois et de jobs de workflow que ces durées feraient supprimer au prochain passage."""
     now = now or datetime.now(timezone.utc)
+
+    def count(model, where, days: int) -> int:
+        return db.scalar(select(func.count()).select_from(model).where(*where(now - timedelta(days=days)))) if days > 0 else 0
+    return {"jobs": count(SendJob, _old_sends, jobs_days), "workflows": count(WorkflowRun, _old_runs, workflow_days)}
+
+
+def purge(db: Session, days: int, now: datetime | None = None, audit_days: int = 0, workflow_days: int | None = None) -> dict[str, int]:
+    """Supprime les envois et scans terminés depuis plus de `days` jours, les jobs de workflow depuis plus de `workflow_days` (par
+    défaut `days`) et les événements d'audit plus anciens que `audit_days` ; renvoie le nombre de lignes supprimées par table."""
+    now = now or datetime.now(timezone.utc)
+    workflow_days = days if workflow_days is None else workflow_days
     audit = 0
     if audit_days > 0:
         audit = db.execute(delete(AuditEvent).where(AuditEvent.created_at < now - timedelta(days=audit_days))
                            .execution_options(synchronize_session=False)).rowcount or 0
-    if days <= 0:
-        db.commit()
-        return {"send_jobs": 0, "storage_scans": 0, "workflow_runs": 0, "workflow_media_jobs": 0, "audit_events": audit}
-    cutoff = now - timedelta(days=days)
-    sends = db.execute(delete(SendJob).where(
-        SendJob.status.not_in(ACTIVE_SEND),
-        func.coalesce(SendJob.finished_at, SendJob.updated_at, SendJob.created_at) < cutoff,
-    ).execution_options(synchronize_session=False)).rowcount
-    # Le dernier scan de chaque stockage est gardé : la carte du stockage l'affiche.
-    keep = select(StorageScan.storage_id, func.max(StorageScan.created_at).label("last")).group_by(StorageScan.storage_id).subquery()
-    kept_ids = select(StorageScan.id).join(keep, (StorageScan.storage_id == keep.c.storage_id) & (StorageScan.created_at == keep.c.last))
-    scans = db.execute(delete(StorageScan).where(
-        StorageScan.status.not_in(ACTIVE_SCAN),
-        func.coalesce(StorageScan.ended_at, StorageScan.created_at) < cutoff,
-        StorageScan.id.not_in(kept_ids),
-    ).execution_options(synchronize_session=False)).rowcount
-    old_runs = select(WorkflowRun.id).where(WorkflowRun.status.in_(("succeeded", "failed", "cancelled")),
-                                            func.coalesce(WorkflowRun.finished_at, WorkflowRun.created_at) < cutoff)
-    db.execute(delete(WorkflowStep).where(WorkflowStep.run_id.in_(old_runs)).execution_options(synchronize_session=False))
-    runs = db.execute(delete(WorkflowRun).where(WorkflowRun.id.in_(old_runs))
-                      .execution_options(synchronize_session=False)).rowcount
-    # Travaux média des workflows : terminés, plus anciens que la rétention, fichiers déjà nettoyés (sinon au passage
-    # suivant, après sweep_work_files) ; ceux d'une exécution encore conservée restent.
-    media_jobs = db.execute(delete(WorkflowMediaJob).where(
-        WorkflowMediaJob.status.in_(("done", "failed", "cancelled")), WorkflowMediaJob.cleaned.is_(True),
-        func.coalesce(WorkflowMediaJob.finished_at, WorkflowMediaJob.created_at) < cutoff,
-        ~select(WorkflowRun.id).where(WorkflowRun.id == WorkflowMediaJob.run_id).exists(),
-    ).execution_options(synchronize_session=False)).rowcount
+    done = {"send_jobs": 0, "storage_scans": 0, "workflow_runs": 0, "workflow_media_jobs": 0, "audit_events": audit}
+
+    def drop(model, *where) -> int:
+        return db.execute(delete(model).where(*where).execution_options(synchronize_session=False)).rowcount or 0
+
+    if days > 0:
+        cutoff = now - timedelta(days=days)
+        done["send_jobs"] = drop(SendJob, *_old_sends(cutoff))
+        # Le dernier scan de chaque stockage est gardé : la carte du stockage l'affiche.
+        keep = select(StorageScan.storage_id, func.max(StorageScan.created_at).label("last")).group_by(StorageScan.storage_id).subquery()
+        kept_ids = select(StorageScan.id).join(keep, (StorageScan.storage_id == keep.c.storage_id) & (StorageScan.created_at == keep.c.last))
+        done["storage_scans"] = drop(StorageScan, StorageScan.status.not_in(ACTIVE_SCAN),
+                                     func.coalesce(StorageScan.ended_at, StorageScan.created_at) < cutoff, StorageScan.id.not_in(kept_ids))
+    if workflow_days > 0:
+        cutoff = now - timedelta(days=workflow_days)
+        old_runs = select(WorkflowRun.id).where(*_old_runs(cutoff))
+        drop(WorkflowStep, WorkflowStep.run_id.in_(old_runs))
+        done["workflow_runs"] = drop(WorkflowRun, WorkflowRun.id.in_(old_runs))
+        # Travaux média des workflows : terminés, plus anciens que la rétention, fichiers déjà nettoyés (sinon au passage
+        # suivant, après sweep_work_files) ; ceux d'une exécution encore conservée restent.
+        done["workflow_media_jobs"] = drop(
+            WorkflowMediaJob, WorkflowMediaJob.status.in_(("done", "failed", "cancelled")), WorkflowMediaJob.cleaned.is_(True),
+            func.coalesce(WorkflowMediaJob.finished_at, WorkflowMediaJob.created_at) < cutoff,
+            ~select(WorkflowRun.id).where(WorkflowRun.id == WorkflowMediaJob.run_id).exists())
     db.commit()
-    return {"send_jobs": sends or 0, "storage_scans": scans or 0, "workflow_runs": runs or 0,
-            "workflow_media_jobs": media_jobs or 0, "audit_events": audit}
+    return done
 
 
-def run_periodically(session_factory: Callable[[], Session], redis, days: int, stop: threading.Event,
-                     interval: int = 3600, audit_days: int = 0) -> threading.Thread | None:
-    """Purge au démarrage puis toutes les `interval` secondes (une instance à la fois grâce au verrou Redis)."""
-    if days <= 0 and audit_days <= 0:
-        log.info("purge des jobs et de l'audit désactivée (JOBS_RETENTION_DAYS=0, AUDIT_RETENTION_DAYS=0)",
-                 extra={"event": "jobs_retention_disabled"})
-        return None
-
+def run_periodically(session_factory: Callable[[], Session], redis, stop: threading.Event, interval: int = 3600,
+                     audit_days: int = 0) -> threading.Thread:
+    """Purge au démarrage puis toutes les `interval` secondes (une instance à la fois grâce au verrou Redis). Durées relues à chaque
+    passage : un changement dans Paramètres n'attend pas de redémarrage."""
     def loop() -> None:
         wait = 60                                                   # laisse PostgreSQL démarrer
         while not stop.wait(wait):
@@ -90,10 +111,11 @@ def run_periodically(session_factory: Callable[[], Session], redis, days: int, s
                 if not redis.set(LOCK_KEY, "1", nx=True, ex=max(1, interval - 60)):
                     continue
                 with session_factory() as db:
-                    done = purge(db, days, audit_days=audit_days)
+                    cfg = get_config(db)
+                    done = purge(db, cfg["jobs_days"], audit_days=audit_days, workflow_days=cfg["workflow_days"])
                 if any(done.values()):
-                    log.info(f"historique purgé (jobs : {days} j, audit : {audit_days} j ; 0 = conservés)",
-                             extra={"event": "jobs_purged", **done})
+                    log.info(f"historique purgé (envois et scans : {cfg['jobs_days']} j, workflows : {cfg['workflow_days']} j, audit : {audit_days} j ; "
+                             "0 = conservés)", extra={"event": "jobs_purged", **done})
             except Exception:
                 wait = 300
                 log.exception("purge des anciens jobs impossible (PostgreSQL ou Redis injoignable ?) : nouvel essai dans 5 min",

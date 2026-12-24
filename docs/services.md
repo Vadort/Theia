@@ -95,7 +95,7 @@ jamais directement** : ils échangent par les files Redis et par PostgreSQL (out
 | `storage-mounter` | NAS | SMB 445/tcp, NFS 2049/tcp | montage des stockages sous `STORAGE_HOST_ROOT` | identifiants SMB (fichier 0600 du volume `mountercreds`) |
 | `api`, `indexer` | annuaire AD/LDAP | LDAPS 636/tcp ou StartTLS 389/tcp | connexion des comptes de l'annuaire (`api`), synchronisation (`indexer`) | compte de service, mot de passe chiffré par `MAM_SECRET_KEY` |
 | `transcoder` | stockages SMB/NFS en écriture | montage `/storages` | envoi « Send to » (`ply`), brique « Déposer sur un stockage », suppression demandée par un workflow, sauvegardes de la base | droits du partage |
-| `transcoder` | destinations externes | SFTP, FTP, FTPS, S3 | briques Livrer, Archiver, Restaurer ; sauvegardes de la base | identifiants de la destination, chiffrés par `MAM_SECRET_KEY` |
+| `transcoder` | destinations externes | SFTP, FTP, FTPS, S3, HTTP(S) pour TAMS | briques Livrer, Archiver, Restaurer, Envoyer vers TAMS, Importer depuis TAMS ; sauvegardes de la base | identifiants de la destination, chiffrés par `MAM_SECRET_KEY` |
 | `workflow` | API déclarées, serveur de courriel, Matrix | HTTP(S), SMTP | brique « Appel d'API », notifications, alertes | identifiants chiffrés par `MAM_SECRET_KEY` |
 | systèmes externes | `api` | HTTP(S), adresse signée du workflow | déclencheur « Webhook » | signature dans l'adresse, et du corps si elle est réglée |
 | `script-proxy` | hôtes d'API déclarés ou Internet | HTTP, HTTPS | scripts de workflow « avec accès réseau » | identifiant signé, propre à chaque travail |
@@ -195,7 +195,7 @@ les workers.
 | Surveillance (watch folder) | scans périodiques par stockage surveillé (60 s minimum) ; fichier indexé seulement si sa taille et sa date sont **stables** entre deux observations (`STORAGE_STABLE_SECONDS`) ; scan de réconciliation après une reconnexion |
 | Annuaire AD/LDAP | fil `ldap-sync` : synchronisation des comptes depuis AD/LDAP si elle est activée dans l'interface (une fois par jour par défaut, ou à la demande) ; verrou Redis : une seule à la fois ; exécutions interrompues reprises sans doublon ([access-control.md](access-control.md#annuaire-adldap-synchronisation-des-comptes)) |
 | Rattrapage (reconcile) | toutes les `RECONCILE_INTERVAL_SECONDS` : remet en file les assets et dérivés restés `pending` ou `processing` trop longtemps (worker arrêté, tâche perdue). Verrou Redis : une seule exécution à la fois |
-| Purge des anciens jobs | une fois par heure : supprime les envois Send to et les scans de stockage **terminés** depuis plus de `JOBS_RETENTION_DAYS` jours (30 par défaut ; le dernier scan de chaque stockage est gardé). Journal d'audit : au-delà de `AUDIT_RETENTION_DAYS` jours (90). Jamais : jobs en cours, dérivés (vignette, proxy, pivot). Verrou Redis : un seul réplica à la fois |
+| Purge des anciens jobs | une fois par heure : supprime les envois Send to, les scans de stockage et les jobs de workflow **terminés** depuis plus longtemps que la durée choisie dans Paramètres → Conservation des jobs (30 jours par défaut, `JOBS_RETENTION_DAYS` ; le dernier scan de chaque stockage est gardé). Journal d'audit : au-delà de `AUDIT_RETENTION_DAYS` jours (90). Jamais : jobs en cours, dérivés (vignette, proxy, pivot). Verrou Redis : un seul réplica à la fois |
 
 **Sécurité** : ffprobe est lancé avec une liste d'arguments (sans shell), une liste blanche de protocoles et un
 délai maximal (`FFPROBE_TIMEOUT_SECONDS`). Les stockages sont montés **en lecture seule** pour l'indexer : il ne
@@ -221,7 +221,7 @@ l'exécution de FFmpeg à des conteneurs dédiés.
 | Vignette | JPEG (`THUMBNAIL_WIDTH`) : image d'une photo, ou image représentative d'une vidéo |
 | Proxy vidéo | **toujours H.264 / MP4**, en **SD** (≤ `PROXY_MAX_HEIGHT`, 576 lignes : 1024×576 en 16:9, `PROXY_CRF`, `PROXY_PRESET`), lisible dans le navigateur ; **NVENC** si un GPU NVIDIA est réellement utilisable, sinon libx264 (mode affiché dans le job) |
 | Format pivot | profil choisi dans Paramètres (aucun par défaut ; MXF XDCAM HD422 recommandé) ; décision critère par critère : aucun transcodage si l'original est déjà conforme |
-| Proxy en direct (ingest) | suit l'enregistrement SRT pendant qu'il grossit et produit des segments HLS H.264 envoyés dans MinIO ; à la fin, réassemblé sans réencodage et validé, il **devient le proxy définitif** (sinon calcul habituel) ; segments supprimés une fois le proxy prêt |
+| Proxy en direct (ingest) | suit l'enregistrement SRT pendant qu'il grossit et produit des segments HLS H.264 envoyés dans MinIO ; à la fin, réassemblé sans réencodage et validé, il **devient le proxy définitif** (sinon calcul habituel) ; segments supprimés une fois le proxy prêt (ou gardés quelques jours : [TAMS](api.md#tams)) |
 | Travaux média des workflows | transcodage, contrôle qualité, sonie, sous-titres, transcription Whisper, incrustation, copies, dépôts… : pris en base par ordre de priorité, jusqu'à `WORKFLOW_MEDIA_CONCURRENCY` à la fois ([workflows.md](workflows.md)) |
 | Transferts des workflows (Livrer, Archiver, Restaurer) | SFTP (Paramiko), FTP / FTPS (ftplib), S3 (boto3) vers les destinations de Paramètres → Destinations, depuis le nœud media |
 | Texte à l'image (OCR) | images extraites par un conteneur FFmpeg, lues par Tesseract dans le transcoder (CPU, un fil par job) |
@@ -338,7 +338,7 @@ fichiers.
 
 **Ne fait pas** : aucun traitement de fichier ; travaux média et envois Send to sont confiés au [transcoder](#transcoder).
 Sans état local : plusieurs réplicas possibles. Les jobs terminés, leurs travaux et leurs fichiers sont purgés après
-`JOBS_RETENTION_DAYS` (30 j), comme les autres jobs.
+la durée choisie dans Paramètres → Conservation des jobs (30 jours par défaut).
 
 ---
 

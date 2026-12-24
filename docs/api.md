@@ -139,7 +139,9 @@ Valeur invalide (statut, tri inconnu, `limit` hors bornes) : 422.
 | `POST /workflow-triggers/{workflow_id}/webhook?sig=…` | aucune session : adresse signée du workflow | déclencheur **Webhook** (adresse affichée aux gestionnaires des workflows, `webhook_url` de `GET /workflows/{id}`) ; corps JSON ≤ 64 Kio → variables `{var.webhook.*}`, `asset_id` / `asset_code` facultatifs, en-têtes `Idempotency-Key` et `X-Theia-Signature: sha256=…` (si un secret est réglé). 202 `{run_id}` ; 200 doublon ; 403, 404, 409, 413, 422, 429. Voir [workflows.md](workflows.md#déclencher-par-un-webhook) |
 | `GET/PUT /settings/workflow-constants` | lecture : `settings.manage` ou `workflows.manage` ; écriture : `settings.manage` | variables globales des workflows `{const.<nom>}` : `items` (`name`, `value`, `description`, `used_by`) ; retirer une variable employée : 409 |
 | `GET/PUT /settings/workflow-loops` | `settings.manage` | anti-boucle des workflows : `enabled`, `max_runs` (1 à 1000, 5 par défaut), `minutes` (1 à 1440, 5 par défaut) |
-| `GET/PUT /settings/delivery-targets`, `POST /settings/delivery-targets/{id}/test` | `settings.manage` | destinations des briques « Livrer » / « Archiver » et des sauvegardes de la base (SFTP, FTPS, FTP, S3) ; secret en écriture seule (`secret_set`), empreinte SFTP `host_key` ; changer de serveur sans ressaisir le secret : 422 sur `secret` ; essai de connexion : `ok`, `message`, `host_key` reçue. `PUT` : 409 si une destination retirée est employée par un workflow ou par les sauvegardes de la base, ou contient des originaux archivés (`used_by`) |
+| `GET/PUT /settings/delivery-targets`, `POST /settings/delivery-targets/{id}/test` | `settings.manage` | destinations des briques « Livrer » / « Archiver » et des sauvegardes de la base (SFTP, FTPS, FTP, S3), et serveurs TAMS ; secret en écriture seule (`secret_set`), empreinte SFTP `host_key` ; changer de serveur sans ressaisir le secret : 422 sur `secret` ; essai de connexion : `ok`, `message`, `host_key` reçue. `PUT` : 409 si une destination retirée est employée par un workflow ou par les sauvegardes de la base, ou contient des originaux archivés (`used_by`) |
+| `GET/PUT /settings/retention`, `GET /settings/retention/preview` | `settings.manage` | conservation des jobs terminés, en jours (0 : toujours) : `jobs_days` (envois et scans), `workflow_days` ; l'aperçu compte ce que des durées feraient supprimer, sans rien changer |
+| `GET/PUT /settings/tams` | `settings.manage` | API TAMS : `enabled`, `live_days` ([TAMS](#tams)) |
 | `GET /workflow-approvals`, `POST /workflow-runs/{id}/steps/{step}/decision` | session, médias lisibles ; décision : `workflows.approve` | jobs en attente d'une validation, et décision (valider ou refuser) |
 | `POST /workflow-runs/{id}/retry`, `POST /workflow-runs/{id}/cancel` | `workflows.manage` | relance un job en échec à partir de la brique en échec ; annule un job en cours |
 | `GET/PUT /settings/naming`, `/settings/api-endpoints`, `/settings/notify-channels` | écriture : `settings.manage` | conventions de nommage, hôtes d'API et canaux de notification des workflows ; secrets en écriture seule ; changer de serveur sans ressaisir le secret : 422 sur `secret` |
@@ -235,3 +237,32 @@ Garanties :
 - Un verrou Redis (`mam:lock:reindex`, une heure) et `concurrencyPolicy: Forbid` empêchent deux exécutions simultanées.
 - Codes de sortie : `0` succès, `1` erreurs d'indexation (détail sur la sortie d'erreur), `2` exécution déjà en cours.
 - Pendant la construction, l'ancien et le nouvel index coexistent : prévoir l'espace disque pour deux copies.
+
+## TAMS
+
+Theia parle [TAMS](https://github.com/bbc/tams) 8.2 (Time-addressable Media Store, API ouverte de la BBC) **en lecture seule**, sur `/tams`.
+Désactivé par défaut : **Paramètres → TAMS**. Un logiciel compatible se connecte avec un [token d'API](access-control.md) (permission
+`read`) ; il ne voit que les dossiers lisibles par le propriétaire du token.
+
+| TAMS | Theia |
+|---|---|
+| Source | le média ; son identifiant est l'`id` de l'asset. Une Source de plus par piste (image, sons) |
+| Flow | une version : **original**, **proxy**, **direct** ; un Flow « multi » qui porte les fichiers, plus un Flow par piste. Tag `_theia_rendition` |
+| Segment, objet | un fichier. Original et proxy : un seul segment, du début à la fin. Direct : un segment toutes les 2 s environ, avec segment d'initialisation |
+| Tags | `_theia_code`, `_theia_filename`, `_theia_field_<clé>` (métadonnées descriptives) |
+
+- **Rien n'est copié** : les documents sont calculés à la demande, les fichiers servis depuis leur emplacement.
+- **Adresses** (`get_urls`) : `theia` (même en-tête `Authorization`) et `theia-presigned` (jeton dans l'adresse, une heure, ce média seulement ;
+  il cesse de fonctionner si la session ou le token est révoqué). Sans le droit « Télécharger l'original », ou si le fichier est archivé, l'original
+  n'a pas d'adresse ; son proxy en a une.
+- **Direct SRT** : le Flow `direct` apparaît dès les premiers segments (`ingesting`) et s'allonge. Ses segments sont supprimés quand le proxy
+  définitif est prêt, ou gardés le nombre de jours choisi dans Paramètres → TAMS.
+- **Pris en charge** : `/service`, `/service/storage-backends`, `/sources`, `/flows`, `/flows/{id}/segments`, `/objects/{id}`, filtres, tri et
+  pages de la norme. Un paramètre inconnu est refusé (400). **Écritures** (PUT, POST, DELETE) : 405 ; **webhooks TAMS** : non proposés (404).
+- Les réponses sont vérifiées par les tests avec les schémas JSON officiels. Theia n'a pas encore été essayé avec un logiciel TAMS du commerce.
+
+```bash
+curl -H "Authorization: Bearer mam_pat_…" "https://theia.exemple/tams/flows?format=urn:x-nmos:format:multi&limit=20"
+```
+
+Envoyer un média à un autre serveur TAMS, ou en importer un : [briques TAMS](workflows.md#tams).

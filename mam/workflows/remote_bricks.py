@@ -41,7 +41,7 @@ def _rel_path(text: str) -> str:
 def _validate_deliver(db: Session, principal: Principal, params: dict) -> dict:
     errors: dict = {}
     target_id = str(params.get("target_id") or "")
-    if transfer.get_target(db, target_id) is None:
+    if transfer.get_file_target(db, target_id) is None:
         errors["target_id"] = "choisissez une destination (Paramètres → Destinations)"
     source = params.get("source") or "last"
     if source not in SOURCES_FILE:
@@ -97,7 +97,7 @@ def _validate_archive(db: Session, principal: Principal, params: dict) -> dict:
         errors["mode"] = "choix inconnu"
     elif mode == "remote":
         out["target_id"] = str(params.get("target_id") or "")
-        if transfer.get_target(db, out["target_id"]) is None:
+        if transfer.get_file_target(db, out["target_id"]) is None:
             errors["target_id"] = "choisissez une destination (Paramètres → Destinations)"
     else:
         out["storage_id"] = str(params.get("storage_id") or "")

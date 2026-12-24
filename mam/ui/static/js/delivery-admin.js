@@ -1,11 +1,11 @@
-// Paramètres → « Destinations » : serveurs SFTP, FTPS, FTP et seaux S3 où Theia envoie des fichiers (briques « Livrer »
+// Paramètres → « Destinations » : serveurs SFTP, FTPS, FTP seaux S3 et serveurs TAMS où Theia envoie des fichiers (briques « Livrer »
 // et « Archiver », sauvegardes de la base). Secret (mot de passe, clé privée SSH, clé secrète S3) en écriture seule : jamais réaffiché.
 // SFTP : « Tester » montre l'empreinte de la clé du serveur ; « Faire confiance » l'enregistre (aucun envoi sans elle).
 import { announce, busy, errorState, formMessage, h, loadingState, replace } from './dom.js';
 import { icon } from './icons.js';
 import { conventionId } from './naming-admin.js';
 
-export const TARGET_KINDS = { sftp: 'SFTP', ftps: 'FTPS (FTP sur TLS)', ftp: 'FTP (non chiffré)', s3: 'S3 (AWS, MinIO, Ceph…)' };
+export const TARGET_KINDS = { sftp: 'SFTP', ftps: 'FTPS (FTP sur TLS)', ftp: 'FTP (non chiffré)', s3: 'S3 (AWS, MinIO, Ceph…)', tams: 'TAMS' };
 export const S3_CLASSES = { '': 'Par défaut du service', STANDARD: 'Standard', STANDARD_IA: 'Accès peu fréquent',
   GLACIER_IR: 'Glacier (accès instantané)', GLACIER: 'Glacier (restauration en heures)', DEEP_ARCHIVE: 'Glacier Deep Archive (12 h et plus)' };
 
@@ -15,6 +15,7 @@ export function targetPayload(t) {
   const out = { id: t.id, name: (t.name || '').trim(), kind: t.kind || 'sftp', username: trim(t.username), base_path: trim(t.base_path),
     verify_tls: t.verify_tls !== false, passive: t.passive !== false };
   if (out.kind === 's3') Object.assign(out, { endpoint_url: trim(t.endpoint_url), bucket: trim(t.bucket), region: trim(t.region), storage_class: t.storage_class || null });
+  else if (out.kind === 'tams') Object.assign(out, { endpoint_url: trim(t.endpoint_url), base_path: null });
   else Object.assign(out, { host: trim(t.host), port: t.port ? Number(t.port) : null, host_key: out.kind === 'sftp' ? trim(t.host_key) : null });
   if (t.clearSecret) out.secret = '';
   else if (t.newSecret) out.secret = t.newSecret;
@@ -35,6 +36,7 @@ export function deliveryTargetsCard({ api, signal }) {
       const kind = h('select', { id: `dt-kind-${i}`, onchange: () => { t.kind = kind.value; draw(); } },
         Object.entries(TARGET_KINDS).map(([k, l]) => h('option', { value: k, selected: k === t.kind }, l)));
       const s3 = t.kind === 's3';
+      const tams = t.kind === 'tams';
       const secret = h(t.kind === 'sftp' ? 'textarea' : 'input', { type: 'password', id: `dt-secret-${i}`, autocomplete: 'new-password', rows: t.kind === 'sftp' ? '2' : null,
         placeholder: t.secret_set ? 'secret enregistré — laisser vide pour le garder' : (s3 ? 'clé secrète' : t.kind === 'sftp' ? 'mot de passe ou clé privée (-----BEGIN …)' : 'mot de passe'),
         oninput: () => { t.newSecret = secret.value; t.clearSecret = false; } }, t.kind === 'sftp' ? (t.newSecret || '') : null);
@@ -59,18 +61,19 @@ export function deliveryTargetsCard({ api, signal }) {
       return h('fieldset', { class: 'api-endpoint' }, h('legend', {}, t.name || 'Nouvelle destination', h('span', { class: 'muted mono' }, ` (${t.id})`)),
         f('name', 'Nom', { maxlength: '100' }),
         h('div', { class: 'field' }, h('label', { for: kind.id }, 'Type'), kind),
-        s3 ? f('endpoint_url', 'Adresse du service', { class: 'mono', maxlength: '500', placeholder: 'https://minio.exemple.org' }, 'Vide : Amazon S3.') : f('host', 'Serveur', { class: 'mono', maxlength: '255' }),
-        s3 ? f('bucket', 'Seau (bucket)', { class: 'mono', maxlength: '63' }) : f('port', 'Port', { inputmode: 'numeric', placeholder: t.kind === 'sftp' ? '22' : '21' }),
+        tams ? f('endpoint_url', 'Adresse de l’API', { class: 'mono', maxlength: '500', placeholder: 'https://tams.exemple.org/v8.2' }, 'Serveur TAMS (Time-addressable Media Store) : briques « Envoyer vers TAMS » et « Importer depuis TAMS ».')
+          : s3 ? f('endpoint_url', 'Adresse du service', { class: 'mono', maxlength: '500', placeholder: 'https://minio.exemple.org' }, 'Vide : Amazon S3.') : f('host', 'Serveur', { class: 'mono', maxlength: '255' }),
+        tams ? null : s3 ? f('bucket', 'Seau (bucket)', { class: 'mono', maxlength: '63' }) : f('port', 'Port', { inputmode: 'numeric', placeholder: t.kind === 'sftp' ? '22' : '21' }),
         s3 ? f('region', 'Région', { class: 'mono', maxlength: '50', placeholder: 'us-east-1' }) : null,
-        f('username', s3 ? 'Clé d’accès (access key)' : 'Identifiant', { maxlength: '200', autocomplete: 'off' }),
-        h('div', { class: 'field' }, h('label', { for: secret.id }, s3 ? 'Clé secrète' : 'Mot de passe ou clé'), secret,
+        f('username', s3 ? 'Clé d’accès (access key)' : 'Identifiant', { maxlength: '200', autocomplete: 'off' }, tams ? 'Vide : le secret est envoyé comme jeton (Bearer).' : null),
+        h('div', { class: 'field' }, h('label', { for: secret.id }, s3 ? 'Clé secrète' : tams ? 'Mot de passe ou jeton' : 'Mot de passe ou clé'), secret,
           t.secret_set ? h('p', { class: 'help' }, 'Un secret est enregistré (jamais affiché). ',
             h('button', { type: 'button', class: 'btn btn-small btn-quiet', onclick: () => { t.clearSecret = true; t.newSecret = ''; t.secret_set = false; draw(); } }, 'Retirer le secret')) : null),
-        f('base_path', s3 ? 'Préfixe des objets' : 'Dossier de base', { class: 'mono', maxlength: '500', placeholder: s3 ? 'livraisons/' : 'livraisons' }, s3 ? null : 'Sans « / » au début : relatif au dossier du compte ; « /chemin » : chemin absolu sur le serveur.'),
+        tams ? null : f('base_path', s3 ? 'Préfixe des objets' : 'Dossier de base', { class: 'mono', maxlength: '500', placeholder: s3 ? 'livraisons/' : 'livraisons' }, s3 ? null : 'Sans « / » au début : relatif au dossier du compte ; « /chemin » : chemin absolu sur le serveur.'),
         t.kind === 'sftp' ? f('host_key', 'Empreinte de la clé du serveur', { class: 'mono', maxlength: '100', placeholder: 'SHA256:… (Tester pour la lire)' }, 'Aucun envoi tant qu’elle n’est pas renseignée : elle protège contre un faux serveur.') : null,
         s3 ? h('div', { class: 'field' }, h('label', { for: cls.id }, 'Classe de stockage'), cls) : null,
         t.kind === 'ftp' || t.kind === 'ftps' ? check('passive', 'Mode passif') : null,
-        t.kind === 'ftps' || s3 ? check('verify_tls', 'Vérifier le certificat TLS') : null,
+        t.kind === 'ftps' || s3 || tams ? check('verify_tls', 'Vérifier le certificat TLS') : null,
         t.used_by?.length ? h('p', { class: 'help' }, `Employée par : ${t.used_by.join(', ')}`) : null,
         h('div', { class: 'actions' }, test,
           h('button', { type: 'button', class: 'btn btn-small btn-quiet', disabled: t.used_by?.length ? true : null, 'aria-label': `Retirer la destination ${t.name}`,

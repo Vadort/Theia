@@ -11,7 +11,8 @@ from sqlalchemy.pool import StaticPool
 
 from mam import retention
 from mam.db import Base
-from mam.models import AuditEvent, Asset, Derivative, DerivativeKind, DerivativeStatus, Folder, SendJob, Storage, StorageScan
+from mam.models import (AppSetting, AuditEvent, Asset, Derivative, DerivativeKind, DerivativeStatus, Folder, SendJob, Storage, StorageScan,
+                        Workflow, WorkflowRun)
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
 OLD = NOW - timedelta(days=45)
@@ -104,9 +105,8 @@ def test_derivatives_are_never_purged_and_zero_disables(Session):
 
 def test_periodic_purge_runs_once_across_replicas(Session, monkeypatch):
     calls = []
-    monkeypatch.setattr(retention, "purge", lambda db, days, audit_days=0: calls.append((days, audit_days)) or {})
+    monkeypatch.setattr(retention, "purge", lambda db, days, audit_days=0, workflow_days=None: calls.append((days, workflow_days, audit_days)) or {})
     r = fakeredis.FakeRedis()
-    stop = threading.Event()
     waits = []
 
     class FastStop(threading.Event):                                   # premier tour immédiat, puis arrêt
@@ -114,14 +114,34 @@ def test_periodic_purge_runs_once_across_replicas(Session, monkeypatch):
             waits.append(timeout)
             return len(waits) > 1
 
-    t1 = retention.run_periodically(Session, r, 30, FastStop(), audit_days=90)
+    t1 = retention.run_periodically(Session, r, FastStop(), audit_days=90)
     t1.join(2)
     waits.clear()
-    t2 = retention.run_periodically(Session, r, 30, FastStop(), audit_days=90)   # second réplica : verrou pris
+    t2 = retention.run_periodically(Session, r, FastStop(), audit_days=90)   # second réplica : verrou pris
     t2.join(2)
-    assert calls == [(30, 90)]
-    assert retention.run_periodically(Session, r, 0, stop) is None     # tout désactivé : aucun fil
-    assert retention.run_periodically(Session, fakeredis.FakeRedis(), 0, FastStop(), audit_days=90) is not None
+    assert calls == [(30, 30, 90)]                                     # rien d'enregistré : JOBS_RETENTION_DAYS pour les deux
+    with Session() as s:                                               # changement dans Paramètres : pris au passage suivant
+        s.add(AppSetting(key=retention.SETTING_KEY, value={"jobs_days": 7, "workflow_days": 0}))
+        s.commit()
+    waits.clear()
+    retention.run_periodically(Session, fakeredis.FakeRedis(), FastStop()).join(2)
+    assert calls[1:] == [(7, 0, 0)]
+
+
+def test_sends_and_workflows_have_their_own_duration(Session):
+    with Session() as s:
+        wf = Workflow(name="w", trigger="manual", graph={"nodes": [], "edges": []})
+        s.add(wf)
+        s.flush()
+        for days, status in ((5, "succeeded"), (20, "failed"), (400, "running")):
+            s.add(WorkflowRun(workflow_id=wf.id, workflow_version=1, trigger_key=f"k{days}", triggered_by="manual", graph={}, status=status,
+                              finished_at=None if status == "running" else NOW - timedelta(days=days), created_at=NOW - timedelta(days=days)))
+        s.commit()
+        assert retention.preview(s, 30, 10, now=NOW) == {"jobs": 0, "workflows": 1}
+        assert retention.preview(s, 30, 0, now=NOW)["workflows"] == 0
+        assert retention.purge(s, 3, now=NOW, workflow_days=0)["workflow_runs"] == 0      # 0 : conservés
+        assert retention.purge(s, 0, now=NOW, workflow_days=10)["workflow_runs"] == 1
+        assert s.scalar(select(func.count()).select_from(WorkflowRun)) == 2               # récent, et en cours
 
 
 def test_audit_events_older_than_retention_are_deleted(Session):

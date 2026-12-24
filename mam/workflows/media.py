@@ -1284,7 +1284,8 @@ class MediaRunner:
                    "transcribe": self._transcribe, "loudness": self._loudness, "subtitles": self._subtitles,
                    "scenes": self._scenes, "conform": self._conform, "checksum": self._checksum,
                    "sidecar": self._sidecar, "deliver": self._deliver, "archive": self._archive,
-                   "restore": self._restore, "unarchive": self._unarchive, "ocr": self._ocr}.get(kind)
+                   "restore": self._restore, "unarchive": self._unarchive, "ocr": self._ocr,
+                   "tams_send": self._tams_send, "tams_import": self._tams_import}.get(kind)
         try:
             if handler is None:
                 raise JobFailed(f"travail inconnu : {kind}")
@@ -2239,6 +2240,14 @@ class MediaRunner:
             log.warning("copie archivée non supprimée après restauration : %s", exc,
                         extra={"event": "workflow_archive_left", "path": p.get("path")})
             return {"removed": False}
+
+    def _tams_send(self, job_id, p: dict) -> dict:
+        from mam.workflows.tams import run_send
+        return run_send(self, job_id, p)
+
+    def _tams_import(self, job_id, p: dict) -> dict:
+        from mam.workflows.tams import run_import
+        return run_import(self, job_id, p)
 
     def _ocr(self, job_id, p: dict) -> dict:
         """Texte à l'image : images extraites par FFmpeg (conteneur de job), lues une à une par Tesseract (CPU, un fil)."""

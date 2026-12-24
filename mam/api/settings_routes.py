@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -441,7 +441,7 @@ def put_api_endpoints(body: ApiEndpointsIn, db: Annotated[Session, Depends(get_d
 class TargetIn(BaseModel):
     id: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_-]+$", description="identifiant stable (utilisé par les workflows)")
     name: str = Field(min_length=1, max_length=100)
-    kind: Literal["sftp", "ftps", "ftp", "s3"]
+    kind: Literal["sftp", "ftps", "ftp", "s3", "tams"]
     host: str | None = Field(None, max_length=255, description="SFTP / FTP : serveur")
     port: int | None = Field(None, ge=1, le=65535)
     username: str | None = Field(None, max_length=200, description="identifiant ; S3 : clé d'accès (access key)")
@@ -453,7 +453,7 @@ class TargetIn(BaseModel):
                                  description="SFTP : empreinte de la clé du serveur (SHA256:…), voir « Tester »")
     passive: bool = Field(True, description="FTP : mode passif")
     verify_tls: bool = Field(True, description="FTPS / S3 : vérifier le certificat")
-    endpoint_url: str | None = Field(None, max_length=500, description="S3 : adresse du service (vide : AWS)")
+    endpoint_url: str | None = Field(None, max_length=500, description="S3 : adresse du service (vide : AWS) ; TAMS : adresse de l'API")
     bucket: str | None = Field(None, max_length=63, description="S3 : seau")
     region: str | None = Field(None, max_length=50, description="S3 : région")
     storage_class: str | None = Field(None, max_length=20, description="S3 : classe de stockage (archivage : GLACIER…)")
@@ -499,7 +499,7 @@ def _targets_usage(db: Session) -> dict[str, list[str]]:
     for wf in db.scalars(_select(Workflow).order_by(Workflow.name)):
         for n in (wf.graph or {}).get("nodes") or []:
             tid = (n.get("params") or {}).get("target_id")
-            if tid and n.get("brick") in ("delivery.send", "asset.archive"):
+            if tid and n.get("brick") in ("delivery.send", "asset.archive", "tams.send", "tams.import"):
                 usage.setdefault(tid, [])
                 if wf.name not in usage[tid]:
                     usage[tid].append(wf.name)
@@ -560,6 +560,10 @@ def put_delivery_targets(body: TargetsIn, db: Annotated[Session, Depends(get_db)
             if (t.storage_class or "") not in S3_CLASSES:
                 raise field_error(["items", i, "storage_class"], "classe inconnue")
             item.update(host=None, port=None, host_key=None)
+        elif t.kind == "tams":
+            if bad := "adresse requise" if not t.endpoint_url else check_base_url(t.endpoint_url):
+                raise field_error(["items", i, "endpoint_url"], bad)
+            item.update(host=None, port=None, host_key=None, base_path=None, bucket=None, region=None, storage_class=None)
         else:
             if not t.host:
                 raise field_error(["items", i, "host"], "serveur requis")
@@ -905,6 +909,50 @@ def put_loops(body: LoopsIn, db: Annotated[Session, Depends(get_db)],
         row.value, row.updated_by = body.model_dump(), principal.user.id
     db.commit()
     audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=loops.SETTING_KEY, **body.model_dump())
+    return body
+
+
+# --- Conservation des jobs (mam.retention) --------------------------------------------------------------------------
+
+class RetentionIn(BaseModel):
+    jobs_days: int = Field(ge=0, le=3650, description="envois Send to et scans de stockage terminés, en jours ; 0 : conservés")
+    workflow_days: int = Field(ge=0, le=3650, description="jobs de workflow terminés, avec leurs étapes et les fichiers produits, en jours ; 0 : conservés")
+
+
+class RetentionPreview(BaseModel):
+    jobs: int = Field(description="envois supprimés au prochain passage")
+    workflows: int = Field(description="jobs de workflow supprimés au prochain passage")
+
+
+@router.get("/retention", response_model=RetentionIn)
+def get_retention(db: Annotated[Session, Depends(get_db)],
+                  principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> RetentionIn:
+    """Durée de conservation des jobs terminés."""
+    from mam import retention
+    return RetentionIn(**retention.get_config(db))
+
+
+@router.get("/retention/preview", response_model=RetentionPreview)
+def preview_retention(jobs_days: Annotated[int, Query(ge=0, le=3650)], workflow_days: Annotated[int, Query(ge=0, le=3650)],
+                      db: Annotated[Session, Depends(get_db)],
+                      principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> RetentionPreview:
+    """Ce que ces durées feraient supprimer, sans rien changer."""
+    from mam import retention
+    return RetentionPreview(**retention.preview(db, jobs_days, workflow_days))
+
+
+@router.put("/retention", response_model=RetentionIn)
+def put_retention(body: RetentionIn, db: Annotated[Session, Depends(get_db)],
+                  principal: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> RetentionIn:
+    """Enregistre la durée de conservation ; appliquée au passage suivant de la purge (une fois par heure)."""
+    from mam import retention
+    row = db.get(AppSetting, retention.SETTING_KEY)
+    if row is None:
+        db.add(AppSetting(key=retention.SETTING_KEY, value=body.model_dump(), updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = body.model_dump(), principal.user.id
+    db.commit()
+    audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=retention.SETTING_KEY, **body.model_dump())
     return body
 
 

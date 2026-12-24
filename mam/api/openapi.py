@@ -101,6 +101,8 @@ TAGS = [
     {"name": "metadata", "description": "Champs de métadonnées (schéma, champs TV standards) et valeurs d'un média."},
     {"name": "versions", "description": "Versions du fichier original d'un média."},
     {"name": "media", "description": "Lecture contrôlée des vignettes, proxys, pivots et originaux (plages HTTP)."},
+    {"name": "TAMS", "description": "API ouverte TAMS (Time-addressable Media Store, BBC) en lecture seule, à activer dans Paramètres → "
+                                    "TAMS : les médias lisibles, leurs fichiers et les directs, pour les logiciels compatibles."},
     {"name": "jobs", "description": "Jobs d'indexation, vignettes, proxys, format pivot : suivi et relance."},
     {"name": "ingest", "description": "Sources d'ingest (connecteurs, SRT), enregistrements, proxy en direct."},
     {"name": "storages", "description": "Stockages SMB/NFS : connexion, parcours, indexation en place, surveillance."},

@@ -86,13 +86,13 @@ def _storages(db: Session) -> list[Storage]:
 
 
 def _out(db: Session) -> DbBackupOut:
-    from mam.workflows.transfer import get_targets, label
+    from mam.workflows.transfer import file_targets, label
     cfg = dbbackup.get_config(db)
     rows = db.scalars(select(DbBackup).where(DbBackup.status != "deleted").order_by(DbBackup.created_at.desc()).limit(50))
     return DbBackupOut(config=BackupConfig(**{k: v for k, v in cfg.items() if k in BackupConfig.model_fields}),
                        next_at=dbbackup.next_slot(cfg, dbbackup.utcnow()),
                        storages=[Choice(id=str(s.id), name=s.name) for s in _storages(db)],
-                       targets=[Choice(id=t["id"], name=label(t)) for t in get_targets(db)],
+                       targets=[Choice(id=t["id"], name=label(t)) for t in file_targets(db)],
                        backups=[BackupOut.model_validate(r, from_attributes=True) for r in rows],
                        replica=dbbackup.replica_status(db))
 
@@ -107,7 +107,7 @@ def get_db_backup(db: Db, principal: Admin) -> DbBackupOut:
 def put_db_backup(body: BackupConfig, db: Db, principal: Admin) -> DbBackupOut:
     """Enregistre la planification et la destination des sauvegardes."""
     from mam.storages.spec import SpecError, validate_subdir
-    from mam.workflows.transfer import get_target
+    from mam.workflows.transfer import get_file_target
     try:
         ZoneInfo(body.timezone)
     except Exception:
@@ -131,7 +131,7 @@ def put_db_backup(body: BackupConfig, db: Db, principal: Admin) -> DbBackupOut:
             raise field_error(["folder"], "ce dossier est surveillé par un workflow (Watch folder) : choisissez-en un autre")
     else:
         value["storage_id"] = None
-        if (body.target_id or body.enabled) and get_target(db, body.target_id or "") is None:
+        if (body.target_id or body.enabled) and get_file_target(db, body.target_id or "") is None:
             raise field_error(["target_id"], "choisissez une destination enregistrée (Paramètres → Destinations)")
     old = dbbackup.get_config(db)
     schedule = ("enabled", "local", "mode", "time", "days", "every_hours", "timezone")

@@ -67,6 +67,7 @@ def summarize(probe: dict) -> tuple[str, float | None, dict]:
         kind = "unknown"
 
     duration = _float(fmt.get("duration")) if kind in ("video", "audio") else None
+    start = _float(fmt.get("start_time")) if duration else None      # premier instant du fichier (MPEG-TS : rarement 0), pour TAMS
     # r_frame_rate : cadence (timecode SMPTE du lecteur) ; field_order : entrelacement (1080i).
     keep = ("codec_type", "codec_name", "width", "height", "sample_rate", "channels", "bit_rate", "r_frame_rate",
             "field_order", "pix_fmt", "profile")
@@ -75,5 +76,6 @@ def summarize(probe: dict) -> tuple[str, float | None, dict]:
         "format_name": format_name,
         "bit_rate": _float(fmt.get("bit_rate")),
         "streams": [{k: s[k] for k in keep if k in s} for s in streams],
+        **({"start_time": start} if start else {}),
     }
     return kind, duration, metadata

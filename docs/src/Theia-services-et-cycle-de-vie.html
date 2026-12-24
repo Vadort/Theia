@@ -337,6 +337,8 @@ footer{font-size:8.5pt}
       <tr><td>guardian</td><td>api :8000</td><td><code>GET /ready</code> toutes les 30 s</td><td>aucune</td></tr>
       <tr><td>workflow (alertes)</td><td>Alertmanager :9093</td><td><code>GET /api/v2/alerts</code></td><td>aucune (réseau interne)</td></tr>
       <tr><td>workflow (briques Appel d'API, notification)</td><td>hôtes externes</td><td>HTTP(S) sortant vers les seuls hôtes autorisés ; <code>POST /workflow-hooks/{run}/{node}</code> en retour (attente d'un rappel)</td><td>liste d'hôtes, secrets chiffrés par <code>MAM_SECRET_KEY</code></td></tr>
+      <tr><td>logiciels TAMS</td><td>api :8000</td><td><code>GET /tams/…</code> (lecture seule, à activer dans Paramètres)</td><td>token <code>mam_pat_…</code>, ou adresse signée d'une heure pour un fichier</td></tr>
+      <tr><td>transcoder (briques TAMS)</td><td>serveur TAMS et son stockage</td><td>HTTP(S) sortant : Flows, segments, fichiers</td><td>jeton ou mot de passe, chiffré par <code>MAM_SECRET_KEY</code> ; hôtes internes refusés</td></tr>
       <tr><td>ffmpeg-launcher</td><td>Docker Engine</td><td>create / start / wait / remove container ; image fixe, montages imposés</td><td>socket <code>/var/run/docker.sock</code></td></tr>
     </tbody>
   </table></div>
@@ -582,7 +584,7 @@ footer{font-size:8.5pt}
       <li>Au passage en <code>completed</code>, le média est créé avec l'UUID réservé dès <code>receiving</code>, puis mis en file d'indexation.</li></ul></article>
     <article class="sm"><h3>Proxy en direct</h3><p class="who"><code>ingest_recordings.live_status</code> · écrit par ingest et transcoder</p><div class="dia"><svg id="sm-live" role="img" aria-label="Proxy en direct : pending, live, complete, replaced, ou skipped et failed."></svg></div>
       <ul><li>File <code>derive-live</code> séparée, jamais retentée : le direct est passé. Ces jobs ne prennent jamais toutes les places FFmpeg.</li>
-      <li><code>complete</code> : les segments sont réassemblés en proxy définitif, sans réencodage ; puis <code>replaced</code>, et les segments sont effacés de MinIO.</li></ul></article>
+      <li><code>complete</code> : les segments sont réassemblés en proxy définitif, sans réencodage ; puis <code>replaced</code>, et les segments sont effacés de MinIO. Réglage TAMS « garder les segments » : <code>kept</code> d'abord, puis <code>replaced</code> au bout du délai.</li></ul></article>
     <article class="sm"><h3>Job de workflow</h3><p class="who"><code>workflow_runs.status</code> · écrit par workflow, api et indexer</p><div class="dia"><svg id="sm-run" role="img" aria-label="Job de workflow : pending, running, succeeded, failed ou cancelled."></svg></div>
       <ul><li>Créé par l'indexer dans la transaction qui marque le média indexé (déclencheur « Média prêt »), par l'api (lancement manuel, webhook), par le moteur (recherche enregistrée, « Planifié », sous-workflow) ou par le transcoder (watch folder).</li>
       <li>Une étape qui attend un service (place FFmpeg, transcoder, indexation) reste <code>running</code> en base mais s'affiche « en attente » (<code>output.waiting</code>) ; elle repasse « en action » dès que le travail obtient sa place.</li>
@@ -662,7 +664,7 @@ footer{font-size:8.5pt}
 
 <section class="band" id="api" style="background:var(--panel)"><div class="wrap">
   <h2>Routes de l'API par domaine</h2>
-  <p>Relevé dans <code>mam/api/*_routes.py</code> (207 routes). Les routes d'administration exigent une session ; les tokens d'API n'ont accès qu'aux droits d'action sur les médias.</p>
+  <p>Relevé dans <code>mam/api/*_routes.py</code> (228 routes). Les routes d'administration exigent une session ; les tokens d'API n'ont accès qu'aux droits d'action sur les médias.</p>
   <div class="scroll"><table class="stack">
     <thead><tr><th>Domaine</th><th>Routes</th></tr></thead>
     <tbody id="routes"></tbody>
@@ -696,6 +698,8 @@ const R=[
 ["Paramètres","GET|PUT /settings/pivot · GET|PUT /settings/pad-qc · GET|PUT /settings/naming · GET|PUT /settings/api-endpoints · GET|PUT /settings/notify-channels · GET|PUT /settings/workflow-constants · GET|PUT /settings/delivery-targets · POST /settings/delivery-targets/{id}/test · GET /settings/tools"],
 ["Alertes (administrateurs, utilisateur concerné)","GET|PUT /settings/alerts · POST /settings/alerts/test"],
 ["Anti-boucle des workflows","GET|PUT /settings/workflow-loops"],
+["Conservation des jobs","GET|PUT /settings/retention · GET /settings/retention/preview"],
+["TAMS, lecture seule (à activer)","GET|PUT /settings/tams · GET /tams · /tams/service · /tams/service/storage-backends · /tams/service/profiles · /tams/sources · /tams/sources/{id} · /tams/flows · /tams/flows/{id} · /tams/flows/{id}/segments · /tams/objects/{id} · /tams/content/{objet} · /tams/flow-delete-requests"],
 ["Intégrité des médias","GET|PUT /settings/fixity · POST /settings/fixity/files"],
 ["Sauvegardes de la base","GET|PUT /settings/db-backup · POST /settings/db-backup/run · DELETE /settings/db-backup/backups/{id}"],
 ["Restauration de la base (aperçu, échange, retour arrière)","GET|POST /settings/db-backup/restore · POST /settings/db-backup/restore/upload · /apply · /cancel · /revert · DELETE /settings/db-backup/restore/previous/{name}"],
@@ -766,10 +770,10 @@ const LOOPS=[
 ["Sources d'ingest","ingest","0,5 s pour REC/STOP, relecture des sources à chaque tour","relance l'écoute si revision a changé ; heartbeat Redis"],
 ["Baux de places FFmpeg","transcoder","bail 60 s renouvelé toutes les 20 s","une place perdue par un worker mort se libère seule"],
 ["Conteneurs orphelins","ffmpeg-launcher","périodique, et tous au démarrage","supprime les conteneurs qu'aucun flux ne suit ou qui dépassent la durée maximale"],
-["Rétention","indexer (verrou Redis)","périodique","envois et scans terminés au-delà de JOBS_RETENTION_DAYS, audit au-delà de AUDIT_RETENTION_DAYS"],
+["Rétention","indexer (verrou Redis)","périodique","envois, scans et jobs de workflow terminés au-delà de la durée choisie dans Paramètres (30 jours par défaut), audit au-delà de AUDIT_RETENTION_DAYS"],
 ["Étapes de workflow prêtes","workflow (WORKFLOW_CONCURRENCY fils)","en continu (étape reportée : next_attempt_at, revérifiée toutes les 5 s)","action + étape terminée + briques suivantes prêtes, en une transaction"],
 ["Travaux média des workflows","transcoder (WORKFLOW_MEDIA_CONCURRENCY fils)","en continu ; chien de garde 180 s","un travail sans signe de vie depuis 180 s est remis en file, son fil remplacé ; job annulé : conteneur arrêté en quelques secondes ; arrêt normal du service : travaux rendus aussitôt"],
-["Fichiers de travail des workflows","workflow","10 min","lots de 200 enchaînés jusqu'à épuisement : fichiers des jobs supprimés ou terminés depuis JOBS_RETENTION_DAYS"]
+["Fichiers de travail des workflows","workflow","10 min","lots de 200 enchaînés jusqu'à épuisement : fichiers des jobs supprimés ou terminés depuis plus longtemps que la durée choisie dans Paramètres"]
 ];
 const L=[["nav","Navigateur"],["api","api"],["rd","Redis"],["pg","PostgreSQL"],["s3","MinIO"],["idx","indexer"],["trc","transcoder"],["lch","launcher"],["ctn","conteneur"],["ssy","search-sync"],["es","Elastic"]];
 // [type, from, to, label, appel exact, effet, erreur]  type: c requête, r réponse, p phase

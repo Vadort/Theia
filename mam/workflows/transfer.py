@@ -24,8 +24,8 @@ from typing import Callable
 from sqlalchemy.orm import Session
 
 SETTING_KEY = "delivery_targets"
-KINDS = {"sftp": "SFTP", "ftps": "FTPS (FTP sur TLS)", "ftp": "FTP (non chiffré)", "s3": "S3 (AWS, MinIO, Ceph…)"}
-DEFAULT_PORTS = {"sftp": 22, "ftps": 21, "ftp": 21, "s3": None}
+KINDS = {"sftp": "SFTP", "ftps": "FTPS (FTP sur TLS)", "ftp": "FTP (non chiffré)", "s3": "S3 (AWS, MinIO, Ceph…)", "tams": "TAMS"}
+DEFAULT_PORTS = {"sftp": 22, "ftps": 21, "ftp": 21, "s3": None, "tams": None}
 S3_CLASSES = {"": "Par défaut du service", "STANDARD": "Standard", "STANDARD_IA": "Accès peu fréquent",
               "GLACIER_IR": "Glacier (accès instantané)", "GLACIER": "Glacier (restauration en heures)",
               "DEEP_ARCHIVE": "Glacier Deep Archive (restauration en 12 h et plus)"}
@@ -55,13 +55,22 @@ def get_target(db: Session, target_id: str) -> dict | None:
     return next((t for t in get_targets(db) if t.get("id") == target_id), None)
 
 
+def file_targets(db: Session) -> list[dict]:
+    """Destinations où l'on dépose des fichiers (Livrer, Archiver, sauvegardes) : toutes, sauf les serveurs TAMS."""
+    return [t for t in get_targets(db) if t.get("kind") != "tams"]
+
+
+def get_file_target(db: Session, target_id: str) -> dict | None:
+    return next((t for t in file_targets(db) if t.get("id") == target_id), None)
+
+
 def public(t: dict) -> dict:
     """Destination sans secret (listes, options des briques)."""
     return {k: v for k, v in t.items() if k != "secret"} | {"secret_set": bool(t.get("secret"))}
 
 
 def label(t: dict) -> str:
-    where = f"{t.get('bucket')}" if t.get("kind") == "s3" else t.get("host") or ""
+    where = t.get("bucket") if t.get("kind") == "s3" else t.get("host") or t.get("endpoint_url") or ""
     return f"{t.get('name')} ({KINDS.get(t.get('kind'), t.get('kind'))} {where})"
 
 
@@ -508,6 +517,9 @@ def connect(t: dict, trust_any: bool = False) -> Remote:
 def test_target(t: dict) -> dict:
     """Essai de connexion (Paramètres → Tester) : {ok, message, host_key} (empreinte reçue pour SFTP)."""
     try:
+        if t.get("kind") == "tams":
+            from mam.workflows.tams import TamsClient
+            return {"ok": True, "message": TamsClient(t).check(), "host_key": None}
         with connect(t, trust_any=True) as r:
             message = r.check()
             key = getattr(r, "host_key", None)

@@ -157,6 +157,9 @@ revente sous forme de service hébergé.
 - **AGPL (MinIO, Grafana, Loki)** : utilisés sans modification, ils n'imposent rien. Si vous les modifiez et les
   exposez à des utilisateurs par le réseau, vous devez publier vos modifications.
 
+- **TAMS** (BBC, Apache-2.0) : schémas JSON officiels de l'API copiés sans modification dans `tests/fixtures/tams/`, avec leur licence ;
+  employés par les tests seulement, absents des images.
+
 ## Mettre à jour cette liste
 
 À chaque modification de `requirements.lock`, du `Dockerfile` ou des images des fichiers Compose et Swarm :

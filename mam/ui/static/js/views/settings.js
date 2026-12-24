@@ -1,8 +1,9 @@
-// Paramètres (administrateurs) : langue de l'interface (préférence personnelle, language.js), format pivot de Theia — profil (aucun par défaut) et génération
-// automatique pour les nouvelles vidéos (changer de profil ne retraite pas les médias existants) ; contrôle PAD des
-// envois « Send to » (pad-qc.js : analyse EBU R 103 sur GPU ou CPU) ; champs de métadonnées descriptives (fields-admin.js) ; conventions de nommage des workflows (naming-admin.js) ; hôtes d'API des workflows (api-endpoints-admin.js) ;
-// en bas, liens vers les outils tiers installés (tools.js : Grafana, documentation de l'API).
+// Paramètres : un menu de rubriques à gauche, une rubrique affichée à la fois (adresse partageable : ?section=…), recherche par nom de réglage.
+// Chaque carte vient de son propre module et ne charge ses données qu'à l'ouverture de sa rubrique ; une saisie en cours survit au
+// changement de rubrique.
 import { announce, busy, errorState, formMessage, h, loadingState, pageHeader, replace } from '../dom.js';
+import { icon } from '../icons.js';
+import { buildHash } from '../router.js';
 import { fieldsAdmin } from '../fields-admin.js';
 import { namingCard } from '../naming-admin.js';
 import { apiEndpointsCard } from '../api-endpoints-admin.js';
@@ -12,10 +13,50 @@ import { loopsCard } from '../loops-admin.js';
 import { constantsCard } from '../constants-admin.js';
 import { deliveryTargetsCard } from '../delivery-admin.js';
 import { notifyChannelsCard } from '../notify-admin.js';
+import { retentionCard } from '../retention-admin.js';
+import { tamsCard } from '../tams-admin.js';
 import { padQcCard } from '../pad-qc.js';
 import { toolsCard } from '../tools.js';
 import { languageCard } from '../language.js';
-import { LOCALE } from '../i18n.js';
+import { LOCALE, t } from '../i18n.js';
+
+/** Rubriques et cartes. `admin` : réservé aux administrateurs ; `words` : mots trouvés par la recherche, en plus du titre. */
+export const SECTIONS = [
+  { id: 'general', label: 'Général', icon: 'settings', help: 'Langue de l’interface et liens vers les outils installés.', cards: [
+    { title: 'Langue de l’interface', words: 'francais anglais french english', build: () => languageCard() },
+    { title: 'Outils', words: 'grafana api documentation', build: toolsCard }] },
+  { id: 'media', label: 'Médias', icon: 'film', help: 'Ce qui est produit, contrôlé et renseigné pour chaque média.', cards: [
+    { title: 'Format pivot', words: 'mxf prores xdcam transcodage transcoding', build: pivotCard },
+    { title: 'Champs de métadonnées', words: 'fiche formulaire form', build: fieldsAdmin },
+    { title: 'Contrôle PAD (Send to)', words: 'ebu r103 qc gpu', build: padQcCard },
+    { title: 'Intégrité des médias', words: 'empreinte checksum fichiers abimes corruption', admin: true, build: fixityCard }] },
+  { id: 'workflows', label: 'Workflows', icon: 'flow', help: 'Réglages communs à tous les workflows.', cards: [
+    { title: 'Conventions de nommage', words: 'nom fichier file name', build: namingCard },
+    { title: 'Variables', words: 'constantes constants', build: constantsCard },
+    { title: 'Boucles de workflows', words: 'anti-boucle loop', build: loopsCard }] },
+  { id: 'exchanges', label: 'Échanges', icon: 'send', help: 'Serveurs et logiciels avec lesquels Theia échange des fichiers ou des données.', cards: [
+    { title: 'Destinations', words: 'sftp ftp s3 tams livraison archive serveur delivery server', build: deliveryTargetsCard },
+    { title: 'Hôtes d’API', words: 'appel http', build: apiEndpointsCard },
+    { title: 'TAMS', words: 'bbc segments direct live', build: tamsCard }] },
+  { id: 'notifications', label: 'Notifications', icon: 'alert', help: 'Où et quand Theia prévient les administrateurs.', cards: [
+    { title: 'Notifications', words: 'alertes mail smtp matrix canal alerts channel', build: notifyChannelsCard }] },
+  { id: 'retention', label: 'Conservation et sauvegardes', icon: 'storage', help: 'Durée de vie des historiques et copies de la base.', cards: [
+    { title: 'Conservation des jobs', words: 'purge retention jours suppression historique days delete history', build: retentionCard },
+    { title: 'Sauvegardes de la base', words: 'restauration postgres dump restore', admin: true, build: dbBackupCard }] },
+];
+
+/** Rubriques visibles pour cette personne. */
+export const visibleSections = (isAdmin) => SECTIONS.map((s) => ({ ...s, cards: s.cards.filter((c) => !c.admin || isAdmin) })).filter((s) => s.cards.length);
+
+const plain = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** Réglages dont le titre, la rubrique ou les mots associés contiennent tous les mots cherchés : [{ section, title }]. `tr` : traduction. */
+export function findSettings(sections, query, tr = (x) => x) {
+  const words = plain(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  return sections.flatMap((s) => s.cards.map((c) => ({ section: s.id, title: c.title, text: plain([c.title, tr(c.title), s.label, tr(s.label), c.words || ''].join(' ')) })))
+    .filter((x) => words.every((w) => x.text.includes(w))).map(({ section, title }) => ({ section, title }));
+}
 
 /** Texte d'estimation d'espace pour un profil. */
 export function sizeHint(mbPerMinute) {
@@ -23,14 +64,14 @@ export function sizeHint(mbPerMinute) {
   return `≈ ${mbPerMinute.toLocaleString(LOCALE)} Mo par minute de vidéo (${perHour.toLocaleString(LOCALE, { maximumFractionDigits: 1 })} Go par heure)`;
 }
 
-export async function render({ api, state, main, signal }) {
-  replace(main, pageHeader('Paramètres'), loadingState('Chargement des paramètres…'));
-  let data;
-  try { data = await api.pivotSettings(signal); } catch (err) {
-    if (signal.aborted) return;
-    replace(main, pageHeader('Paramètres'), errorState(err, { onRetry: () => render({ api, state, main, signal }), what: 'les paramètres' }));
-    return;
-  }
+function pivotCard({ api, signal }) {
+  const host = h('div', { class: 'settings-slot' }, h('section', { class: 'card' }, h('h2', {}, 'Format pivot'), loadingState()));
+  api.pivotSettings(signal).then((data) => replace(host, pivotForm(api, data)))
+    .catch((err) => { if (!signal.aborted) replace(host, h('section', { class: 'card' }, h('h2', {}, 'Format pivot'), errorState(err, { what: 'le format pivot' }))); });
+  return host;
+}
+
+function pivotForm(api, data) {
   const msg = h('div', { 'aria-live': 'polite' });
   const option = (id, label, description, extra) => {
     const input = h('input', { type: 'radio', name: 'profile', id: `pv-${id}`, value: id, checked: data.profile === id,
@@ -69,8 +110,46 @@ export async function render({ api, state, main, signal }) {
     } catch (err) { formMessage(msg, 'error', `Paramètres non enregistrés : ${err.message}`); }
     busy(submit, false);
   });
-  replace(main, pageHeader('Paramètres'), languageCard(), form, padQcCard({ api, signal }), fieldsAdmin({ api, signal }),
-    namingCard({ api, signal }), constantsCard({ api, signal }), loopsCard({ api, signal }), apiEndpointsCard({ api, signal }), deliveryTargetsCard({ api, signal }),
-    state?.me?.is_admin ? dbBackupCard({ api, signal }) : null, state?.me?.is_admin ? fixityCard({ api, signal }) : null, notifyChannelsCard({ api, signal }), toolsCard({ api, signal }));
+  return form;
+}
+
+export async function render({ api, state, main, params, signal }) {
+  const sections = visibleSections(!!state?.me?.is_admin);
+  const built = {};
+  const panel = h('div', { class: 'settings-panel' });
+  const links = {};
+  let current = null;
+  const show = (id, { focus = null, push = true } = {}) => {
+    const section = sections.find((s) => s.id === id) || sections[0];
+    if (push && section.id !== current) history.pushState(null, '', buildHash('/admin/settings', { section: section.id }));
+    current = section.id;
+    Object.entries(links).forEach(([k, a]) => { if (k === current) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+    built[current] ||= section.cards.map((c) => ({ title: c.title, node: c.build({ api, signal }) }));
+    replace(panel, h('p', { class: 'settings-intro' }, section.help), built[current].map((c) => c.node));
+    const target = focus && built[current].find((c) => c.title === focus)?.node;
+    if (target) {
+      target.setAttribute('tabindex', '-1');
+      target.scrollIntoView({ block: 'start' });
+      target.focus({ preventScroll: true });
+    }
+  };
+  const nav = (id, content, focus) => h('a', { href: buildHash('/admin/settings', { section: id }), onclick: (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    show(id, { focus });
+  } }, content);
+  sections.forEach((s) => { links[s.id] = nav(s.id, [icon(s.icon), s.label]); });
+  const menu = h('ul', { class: 'nav-list' }, sections.map((s) => h('li', {}, links[s.id])));
+  const found = h('ul', { class: 'nav-list', hidden: true });
+  const search = h('input', { type: 'search', id: 'settings-search', placeholder: 'Rechercher un réglage', 'aria-label': 'Rechercher un réglage', oninput: () => {
+    const hits = findSettings(sections, search.value, t);
+    const active = !!search.value.trim();
+    menu.hidden = active;
+    found.hidden = !active;
+    replace(found, hits.length ? hits.map((x) => h('li', {}, nav(x.section, x.title, x.title))) : h('li', { class: 'muted', role: 'status' }, 'Aucun réglage trouvé.'));
+  } });
+  replace(main, pageHeader('Paramètres'), h('div', { class: 'settings-layout' },
+    h('nav', { class: 'settings-nav', 'aria-label': 'Rubriques des paramètres' }, search, menu, found), panel));
+  show(params?.section, { push: false });
   return undefined;
 }

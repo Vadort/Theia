@@ -396,7 +396,7 @@ def workflow_options(db: Annotated[Session, Depends(get_db)], principal: Annotat
                       copy_storages=[{"id": str(s.id), "name": s.name} for s in copy_storages(db, principal)],
                       api_endpoints=[{"id": e["id"], "name": e["name"], "base_url": e["base_url"]} for e in get_api_endpoints(db)],
                       delivery_targets=[{"id": t["id"], "name": t["name"], "kind": t["kind"],
-                                         "where": t.get("bucket") if t["kind"] == "s3" else t.get("host")}
+                                         "where": t.get("bucket") if t["kind"] == "s3" else t.get("host") or t.get("endpoint_url")}
                                         for t in get_targets(db)],
                       constants=[{"name": c["name"], "value": c.get("value") or "", "description": c.get("description")}
                                  for c in get_constants(db)],

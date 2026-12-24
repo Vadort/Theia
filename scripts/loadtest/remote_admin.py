@@ -13,7 +13,7 @@ from sqlalchemy import delete, select, update
 from mam.auth import Principal, hash_password
 from mam.db import get_session
 from mam.models import (ApiToken, Asset, AssetVersion, AuditEvent, Folder, FolderGrant, FolderRole, GroupFolderGrant, GroupMember, IngestRecording,
-                        IngestSource, User, UserSession, Workflow, WorkflowRun, WorkflowStep)
+                        IngestSource, User, UserSession, Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep)
 from mam.storage import get_storage
 
 ARGS = globals().get("ARGS") or {}
@@ -79,12 +79,15 @@ with get_session() as db:
         created = ARGS.get("created") or {}
         folder = db.get(Folder, uuid.UUID(ARGS["folder_id"])) if ARGS.get("folder_id") else None
         admin = db.scalar(select(User).where(User.username == "loadtest-admin"))
-        report = {"sources": 0, "assets": 0, "recordings": 0, "users": 0, "subfolders": 0, "folder": 0, "workflows": 0, "skipped": []}
+        report = {"sources": 0, "assets": 0, "recordings": 0, "users": 0, "subfolders": 0, "folder": 0, "workflows": 0, "media_jobs": 0, "audit_events": 0,
+                  "skipped": []}
+        test_jobs, accounts = [], [u.id for u in db.scalars(select(User).where(User.username.like("loadtest-%"))) if u.created_at >= since]
         # 0. Workflows de test (--workflows) : marqués « LOADTEST », listés et créés après le début ; exécutions annulées
         #    puis supprimées avec leurs étapes (fichiers de travail nettoyés par la rétention : exécution supprimée).
         for wf in db.scalars(select(Workflow).where(Workflow.name.like("LOADTEST%"))):
             if str(wf.id) in created.get("workflows", []) and wf.created_at >= since:
                 runs = select(WorkflowRun.id).where(WorkflowRun.workflow_id == wf.id)
+                test_jobs += list(db.scalars(select(WorkflowMediaJob.id).where(WorkflowMediaJob.run_id.in_(runs))))
                 db.execute(delete(WorkflowStep).where(WorkflowStep.run_id.in_(runs)))
                 db.execute(delete(WorkflowRun).where(WorkflowRun.workflow_id == wf.id))
                 db.delete(wf)
@@ -95,6 +98,14 @@ with get_session() as db:
         from mam.api.asset_routes import _delete_asset
         from mam.api.auth_routes import _delete_user
         from mam import live
+        # Travaux média de ces exécutions : fichiers de travail supprimés, puis lignes (elles resteraient sinon 30 jours en base).
+        if test_jobs:
+            from mam.workflows.engine import sweep_work_files
+            sweep_work_files(get_session, 0, storage=st, max_batches=1000)
+            for i in range(0, len(test_jobs), 1000):
+                report["media_jobs"] += db.execute(delete(WorkflowMediaJob).where(
+                    WorkflowMediaJob.id.in_(test_jobs[i:i + 1000]), WorkflowMediaJob.cleaned.is_(True))).rowcount
+            db.commit()
         # 1. Sources de test (réception arrêtée par le service d'ingest à la suppression)
         for s in db.scalars(select(IngestSource).where(IngestSource.name.like("LOADTEST%"))):
             if str(s.id) in created.get("sources", []) and s.created_at >= since:
@@ -159,6 +170,8 @@ with get_session() as db:
             db.execute(update(Asset).where(Asset.file_version_by == admin.id).values(file_version_by=None))
             db.execute(update(AssetVersion).where(AssetVersion.created_by == admin.id).values(created_by=None))
             db.delete(admin)
+            # Journal d'audit des comptes de test (des dizaines de milliers de lignes) : seul le bilan reste.
+            report["audit_events"] = db.execute(delete(AuditEvent).where(AuditEvent.actor_user_id.in_(accounts), AuditEvent.created_at >= since)).rowcount
             db.add(AuditEvent(action="loadtest_purged", outcome="success", target_type="folder", target_id=ARGS.get("folder_id"),
                               details={k: v for k, v in report.items() if k != "skipped"}))
             db.commit()

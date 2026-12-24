@@ -38,6 +38,8 @@ Sommaire : [Briques](#briques) · [Réglages et syntaxe des briques](#réglages-
 | **Transcoder**, **Contrôle qualité**, **Créer un asset**, **Copie physique**, **Copie virtuelle**, **Déposer sur un stockage** | traitements | voir [Traitements](#traitements-transcodage-contrôle-qualité-copies-dépôt) | exécutés sur le nœud media |
 | **Livrer (SFTP / FTP / S3)** | intégrations | destination (Paramètres → Destinations), fichier (original, proxy, dernier produit), sous-dossier et nom (variables), si le nom existe : échouer, remplacer, renommer | envoie le fichier depuis le worker. Voir [Livrer, archiver, restaurer](#livrer-archiver-restaurer) |
 | **Archiver** / **Restaurer** | médias | archive : destination distante ou stockage SMB/NFS en écriture, sous-dossier ; restaurer : garder ou supprimer la copie archivée | voir [Livrer, archiver, restaurer](#livrer-archiver-restaurer) |
+| **Envoyer vers TAMS** | intégrations | serveur TAMS (Paramètres → Destinations), fichier, découpage et durée visée d'un segment, titre | envoie le média à un serveur TAMS, sans réencodage. Voir [TAMS](#tams) |
+| **Importer depuis TAMS** | intégrations | serveur TAMS, Flow ou Source (variable possible), dossier, titre | télécharge et assemble un média d'un serveur TAMS, sans réencodage. Voir [TAMS](#tams) |
 | **Pistes audio** | traitements | pistes de sortie (une ligne par piste : `1+2`, `3`, `stereo`, `silence`), une piste mono par canal, image copiée ou retirée, conteneur (même que la source, MOV, MXF, MP4, MKV, WAV), son PCM 24 bits ou AAC | réorganise, extrait ou mixe les canaux son (canaux de la source numérotés à partir de 1, toutes ses pistes à la suite) ; image copiée sans réencodage ; exécuté sur le worker |
 | **Texte à l'image (OCR)** | traitements | fichier (proxy par défaut), une image toutes les N s ou une par plan, zone (image entière, tiers bas, tiers haut, centre), langues (français, anglais), confiance minimale, poser en marqueurs et / ou dans un champ | lit les textes incrustés (synthés, titres, noms) avec **Tesseract** sur le CPU du worker (1 500 images au plus, environ 10 à 25 min de CPU ; média plus long que 50 min à 2 s : images espacées automatiquement pour le lire jusqu'au bout). Textes identiques consécutifs fusionnés ; sorties **texte trouvé** / **aucun texte** ; variables `found`, `count`, `text`, `first`. Indicatif |
 | **Appel d'API**, **Script** | intégrations | voir [Intégrations](#intégrations-appel-dapi-et-script) | appel d'un hôte autorisé ; script Python des administrateurs, isolé |
@@ -164,6 +166,24 @@ Les serveurs SFTP qui ne connaissent que la signature `ssh-rsa` (SHA-1, OpenSSH 
   archivée est gardée, ou supprimée si choisi, seulement une fois le retour de l'original enregistré. S3 **Glacier /
   Deep Archive** : la restauration est demandée au service, l'étape reste **en pause** et réessaie toutes les 30 min (quelques heures chez AWS).
 
+### TAMS
+
+[TAMS](https://github.com/bbc/tams) (Time-addressable Media Store) est l'API ouverte de la BBC pour partager des médias découpés en
+segments. L'API de Theia en lecture seule est décrite dans [api.md](api.md#tams) ; les deux briques échangent avec un **autre** serveur
+TAMS, à ajouter dans **Paramètres → Destinations**, type **TAMS** : adresse de l'API, puis jeton (Bearer) ou identifiant et mot de
+passe. **Tester** lit la version annoncée par le serveur.
+
+- **Envoyer vers TAMS** : H.264, H.265 ou MPEG-2 avec son AAC, MPEG ou AC-3 sont découpés en segments MPEG-TS **sur leurs images
+  clés**, par copie des flux. Les autres formats (ProRes, DNxHD, PCM…) partent en un seul segment, fichier inchangé. Rien n'est jamais
+  réencodé. Un fichier à plusieurs pistes donne un Flow « multi » et un Flow par piste. Nouvel essai après une coupure : seuls les
+  segments manquants sont envoyés. Un subclip demande un format découpable : sinon, « Transcoder » avant. Variables : `flow_id`,
+  `source_id`, `segments`, `url`.
+- **Importer depuis TAMS** : identifiant d'un **Flow**, ou d'une **Source** (la version la moins compressée est prise). Image et sons
+  séparés sont réunis. Un montage qui n'emploie qu'une partie d'un fichier est coupé sur l'image clé la plus proche. Un Flow en cours
+  d'enregistrement est refusé. La brique s'emploie avec un déclencheur **Webhook** (`{webhook.flow_id}`), **Planifié** ou à la main.
+- **Sécurité** : le jeton n'est envoyé qu'au serveur configuré, jamais aux autres hôtes que ses réponses désignent ; les adresses qui
+  viseraient la machine ou les services internes de Theia sont refusées.
+
 ### Conventions de nommage
 
 **Paramètres → Conventions de nommage** (droit « Paramètres → Gérer ») : une liste de gabarits de titre, par exemple
@@ -238,7 +258,7 @@ dossier, nom exact de l'original : `film.mxf` → `film.srt`), ou **Écrire un f
 qui en produit un (Transcoder, Rewrap, Pistes audio, Correction de sonie, Incrustation…). Les briques de livraison et les briques
 avancées ignorent alors les fichiers qui ne sont pas des médias (sous-titres, rapport). Les fichiers de travail de toutes les briques (Transcoder, rewrap, timecode, conversion, incrustation, slate,
 transcription, sidecar ; stockage objet, `workflow/<job>/…`) suivent **la même rétention que les autres jobs de Theia**
-(`JOBS_RETENTION_DAYS`, 30 jours) : supprimés avec le job, sauf s'ils sont devenus l'original d'un asset. Le
+(Paramètres → Conservation des jobs, 30 jours par défaut) : supprimés avec le job, sauf s'ils sont devenus l'original d'un asset. Le
 nettoyage (service workflow, toutes les 10 min) traite les travaux par lots de 200 enchaînés jusqu'à épuisement : après
 une suppression de jobs en masse, tous leurs fichiers partent au même passage. Les jobs de
 workflow terminés, leurs étapes et leurs travaux média sont purgés au même moment ; un job en cours ne l'est jamais.
@@ -542,14 +562,14 @@ laisser toute la largeur au canevas ; le choix est mémorisé par le navigateur.
 | En échec | une brique a échoué (les autres branches sont abandonnées) : **Relancer** reprend la brique en échec et les branches abandonnées ; les étapes réussies ne sont pas refaites. **Supprimer** (après confirmation) efface le job et ses étapes, sans toucher au média ; **Supprimer les jobs en échec** les efface tous (ceux du workflow choisi) ; les fichiers de travail des briques partent au nettoyage suivant |
 | Abandonné | **Annuler**, ou branche arrêtée par une brique Fin ou par l'échec d'une autre branche |
 
-Les jobs terminés sont supprimés après `JOBS_RETENTION_DAYS` jours (purge horaire de l'indexer) ; le workflow
+Les jobs terminés sont supprimés après la durée choisie dans **Paramètres → Conservation des jobs** (30 jours par défaut ; purge horaire de l'indexer) ; le workflow
 reste. Supprimer un workflow supprime son historique (refusé tant qu'un job est en cours).
 
 **Historique d'une brique** : sous les médias présents, la brique choisie liste les 50 derniers médias qui y sont
 passés, avec le résultat, le **temps passé dans la brique** (attente comprise), la date de sortie et le temps passé dans
 la **brique précédente** (« Avant : … »), aussi indiqué pour les médias présents. Sur le déclencheur : les jobs lancés. Dans
 le détail d'un job, chaque étape affiche son temps ; après **Relancer**, il repart de la relance. L'historique suit la
-conservation des jobs (`JOBS_RETENTION_DAYS`).
+conservation des jobs de workflow.
 
 **Annuler** arrête aussi ce qui est déjà lancé : le conteneur FFmpeg, Whisper ou Script du job est arrêté en quelques
 secondes et sa place sert au job suivant ; les travaux en attente et les sous-workflows que le job attend sont annulés. Un
@@ -661,7 +681,7 @@ et incrustation 28,6 → 17,1 s, quatre analyses 20,3 → 12,2 s.
 | `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média en parallèle par réplica du **transcoder**, exécution la plus ancienne d'abord ; un fil de plus est réservé aux travaux sans FFmpeg (copie, empreinte, sidecar, suppression) |
 | `WORKFLOW_GROUPING` | 1 | encodages qui se suivent et analyses d'un même fichier faits en un seul passage (voir « Passages regroupés ») ; 0 : une brique, un passage |
 | `WORKFLOW_SOURCE_CACHE_GB` | 50 | sources gardées sur le nœud media entre deux briques (Gio, dans le volume de travail) : un gros fichier n'est copié qu'une fois depuis le stockage objet, puis partagé en lecture seule entre les briques, la vignette, le proxy et le format pivot. Un fichier produit par une brique est gardé de la même façon pour la suivante. Relu si le fichier change ; supprimé après 15 min sans usage ; jamais moins de 10 Gio libres. 0 : relu à chaque brique. La brique Script reçoit toujours sa propre copie |
-| `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs) |
+| `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs ; sans effet dès que Paramètres → Conservation des jobs est enregistré) |
 | `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 384M | Swarm : réplicas et limites du service |
 | `MAM_PUBLIC_URL` | `https://MAM_HOST` (prod) | adresse publique (adresses de rappel `{hook.<nom>}`) |
 | `FFMPEG_CONTAINER_CPUS_LARGE`, `FFMPEG_CONTAINER_MEMORY_LARGE` | 2, 3g | grand conteneur (transcription) ; compte double dans la limite de conteneurs |

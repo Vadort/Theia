@@ -72,7 +72,7 @@ API (droit read du dossier) : /ingest/recordings/<enr>/live/index.m3u8, init.mp4
 | Tâches longues | La tâche repousse son échéance de visibilité tant qu'elle tourne (`TaskQueue.touch`, toutes les 20 s) : jamais reprise en double ; si le worker meurt, reprise après le délai et état « interrompu ». S'applique aussi au format pivot. |
 | Proxy définitif | **Réutilisation du proxy en direct** (réassemblage sans réencodage, puis validation : lisible, durée de la source) ; repli sur le calcul habituel s'il est inutilisable. Un seul encodage par ingest SRT au lieu de deux. |
 | Nettoyage | Segments supprimés quand le proxy définitif est prêt, ou quand le média est supprimé. |
-| Base | `ingest_recordings.live_status`, `live_error`, `live_segments` (durées des segments publiés), migration 0013 (ajouts seulement). |
+| Base | `ingest_recordings.live_status`, `live_error`, `live_segments` (durées des segments publiés), migration 0013 (ajouts seulement). `kept` : segments d'un direct terminé gardés pour [TAMS](api.md#tams). |
 | Limites | **SRT seulement** (MPEG-TS : se lit pendant l'écriture). **MXF en cours d'écriture (« growing MXF ») non pris en charge** : index et partitions écrits au fil de l'eau ou à la fin, FFmpeg ne sait pas suivre ces fichiers de façon fiable ; les fichiers des stockages SMB/NFS sont indexés une fois stables. Désactivation : `LIVE_PROXY_ENABLED=false`. |
 
 ## Ingest MXL (Media eXchange Layer) — bêta

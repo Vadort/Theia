@@ -143,6 +143,12 @@ export function brickSummary(brick, params, { folderLabel = (id) => id, storages
       const t = deliveryTargets.find((x) => x.id === p.target_id);
       return `${choice('source', p.source || 'last')} → ${t ? t.name : p.target_id}${p.subdir ? ` / ${p.subdir}` : ''}`;
     }
+    case 'tams.send':
+    case 'tams.import': {
+      if (!p.target_id) return 'serveur TAMS à choisir';
+      const t = deliveryTargets.find((x) => x.id === p.target_id)?.name || p.target_id;
+      return brick.key === 'tams.send' ? `${choice('source', p.source || 'original')} → ${t}` : `${t} → ${p.folder_id ? folderLabel(p.folder_id) : 'dossier à choisir'}`;
+    }
     case 'asset.archive': {
       const sub = p.subdir ? ` / ${p.subdir}` : '';
       if ((p.mode || 'remote') === 'storage') return p.storage_id ? `vers ${depositStorages.find((x) => x.id === p.storage_id)?.name || 'stockage'}${sub}` : 'stockage à choisir';
@@ -627,10 +633,17 @@ export async function render({ api, state, params, main, signal }) {
         return sel;
       }
       case 'delivery_target': {
-        const list = options.delivery_targets || [];
+        const list = (options.delivery_targets || []).filter((t) => t.kind !== 'tams');
         const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
           h('option', { value: '' }, list.length ? '— Choisir une destination —' : 'Aucune destination (Paramètres → Destinations)'),
           list.map((t) => h('option', { value: t.id, selected: t.id === value }, `${t.name} — ${t.kind.toUpperCase()} ${t.where || ''}`)));
+        return sel;
+      }
+      case 'tams_target': {
+        const list = (options.delivery_targets || []).filter((t) => t.kind === 'tams');
+        const sel = h('select', { id, onchange: () => onChange(sel.value || null) },
+          h('option', { value: '' }, list.length ? '— Choisir un serveur TAMS —' : 'Aucun serveur TAMS (Paramètres → Destinations)'),
+          list.map((t) => h('option', { value: t.id, selected: t.id === value }, `${t.name} — ${t.where || ''}`)));
         return sel;
       }
       case 'api_endpoint': {

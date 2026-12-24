@@ -1613,4 +1613,5 @@ import mam.workflows.events  # noqa: E402,F401
 import mam.workflows.composition  # noqa: E402,F401
 import mam.workflows.triggers  # noqa: E402,F401
 import mam.workflows.remote_bricks  # noqa: E402,F401
+import mam.workflows.tams  # noqa: E402,F401
 import mam.workflows.ocr  # noqa: E402,F401
