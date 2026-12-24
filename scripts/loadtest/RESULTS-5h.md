@@ -52,6 +52,17 @@ Pics de mémoire : MinIO 920 Mio (60 % de 1,5 Go), Elasticsearch 828 Mio (32 %),
 - **Trois pages ralentissent avec le nombre de dossiers.** Le test a créé 3 427 sous-dossiers, un toutes les 4 à 5 s, et chaque
   création fait recalculer les droits. Médianes de la première à la dernière heure : dossiers 26 → 239 ms, jobs 32 → 104 ms,
   ingest 32 → 133 ms. La fiche d'un média reste à 15 ms.
+  **Corrigé après le test** : droits repris du dossier parent au lieu d'être recalculés pour chacun, liste des dossiers
+  envoyée à PostgreSQL en un seul paramètre, réponse de `/folders` écrite directement. Mesuré à part (3 501 dossiers,
+  PostgreSQL jetable, sans autre charge), juste après un changement de dossier, puis sans changement :
+
+  | Page | Avant | Après |
+  |---|---|---|
+  | Dossiers | 306 / 211 ms | 86 / 58 ms |
+  | Jobs | 157 / 65 ms | 58 / 30 ms |
+  | Ingest | 185 / 90 ms | 62 / 34 ms |
+  | Médias (recherche dans PostgreSQL) | 161 / 65 ms | 58 / 29 ms |
+
 - **Les 404 venaient du simulateur** : chaque workflow supprime son média à la fin, et les utilisateurs virtuels le
   redemandaient ensuite. Corrigé : un média introuvable est oublié.
 - Pendant le test (00:36 à 00:40), 95 anciennes images Docker ont été supprimées du worker, ce qui a pu ralentir quelques jobs.

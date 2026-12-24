@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session, load_only
 from mam.api.deps import audit_event, get_db, get_session_principal, require_capability
 from mam.auth import Principal
 from mam.models import Asset, User, Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep
-from mam.permissions import Right, effective_rights, readable_folder_ids
+from mam.permissions import Right, effective_rights, in_folders, readable_folder_ids
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.workflows import bricks, loops
 from mam.workflows.engine import ACTIVE_RUN, ACTIVE_STEP, cancel_run, create_run, retry_run, set_priority
@@ -338,8 +338,8 @@ def _visible_runs(db: Session, principal: Principal):
     if not principal.user.is_admin:                 # jamais une exécution sur un média non lisible, même supprimé depuis
         readable = readable_folder_ids(db, principal)
         q = q.outerjoin(Asset, Asset.id == WorkflowRun.asset_id).where(
-            (Asset.folder_id.in_(readable))
-            | (WorkflowRun.asset_id.is_(None) & (WorkflowRun.folder_id.is_(None) | WorkflowRun.folder_id.in_(readable))))
+            in_folders(db, Asset.folder_id, readable)
+            | (WorkflowRun.asset_id.is_(None) & (WorkflowRun.folder_id.is_(None) | in_folders(db, WorkflowRun.folder_id, readable))))
     return q
 
 

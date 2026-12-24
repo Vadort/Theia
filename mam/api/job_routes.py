@@ -19,7 +19,7 @@ from mam.api.asset_routes import DERIVE_QUEUE, _asset_for
 from mam.api.deps import audit_event, check_capability, get_db, has_capability, not_archived, require_scope
 from mam.auth import Principal, utcnow
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus
-from mam.permissions import ALL_RIGHTS, Right, folder_rights_map
+from mam.permissions import ALL_RIGHTS, Right, folder_rights_map, in_folders
 from mam.pivot import NONE as PIVOT_NONE, get_pivot_settings
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.queue import TaskQueue, get_queue
@@ -127,7 +127,7 @@ def list_jobs(db: Annotated[Session, Depends(get_db)],
               offset: Annotated[int, Query(ge=0, le=10_000)] = 0) -> JobListOut:
     """Jobs visibles, du plus actif au plus ancien : en cours, en attente, en échec, terminés."""
     readable, rights = _rights_lookup(db, principal)
-    visible = [Derivative.removed_at.is_(None)] + ([] if readable is None else [Asset.folder_id.in_(readable)])
+    visible = [Derivative.removed_at.is_(None)] + ([] if readable is None else [in_folders(db, Asset.folder_id, readable)])
     filters = [*visible]
     if status_:
         filters.append(Derivative.status == status_)

@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError
@@ -112,10 +113,13 @@ class AuditOut(BaseModel):
     details: dict | None
 
 
+def _rights_fields(rights, parent_rights=None) -> dict:
+    return {"rights": sorted(r.value for r in rights), "access": access_level(rights).value,
+            "can_create_child": can_create_child(rights), "can_rename": can_rename_or_delete(rights, parent_rights)}
+
+
 def _out(folder: Folder, rights, parent_rights=None) -> FolderOut:
-    return FolderOut(id=folder.id, name=folder.name, parent_id=folder.parent_id,
-                     rights=sorted(r.value for r in rights), access=access_level(rights),
-                     can_create_child=can_create_child(rights), can_rename=can_rename_or_delete(rights, parent_rights))
+    return FolderOut(id=folder.id, name=folder.name, parent_id=folder.parent_id, **_rights_fields(rights, parent_rights))
 
 
 def _parent_rights(db: Session, principal: Principal, folder: Folder) -> frozenset[Right] | None:
@@ -159,7 +163,7 @@ def _require(db: Session, principal: Principal, folder: Folder, rights, right: R
 
 @router.get("/folders", response_model=list[FolderOut],
             responses={304: {"description": "arborescence inchangée depuis l'ETag envoyé (If-None-Match)"}})
-def list_folders(request: Request, response: Response, principal: Annotated[Principal, Depends(get_principal)],
+def list_folders(request: Request, principal: Annotated[Principal, Depends(get_principal)],
                  db: Annotated[Session, Depends(get_db)]) -> list[FolderOut] | Response:
     """Dossiers sur lesquels le principal a au moins un droit, avec ses droits effectifs.
 
@@ -174,12 +178,20 @@ def list_folders(request: Request, response: Response, principal: Annotated[Prin
         cache_headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
         if etag in [t.strip() for t in request.headers.get("if-none-match", "").split(",")]:
             return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=cache_headers)
-        response.headers.update(cache_headers)
     rights = folder_rights_map(db, principal)
-    if not rights:
-        return []
-    folders = db.scalars(select(Folder).where(Folder.id.in_(list(rights))).order_by(Folder.path))
-    return [_out(f, rights[f.id], None if f.parent_id is None else rights.get(f.parent_id, frozenset())) for f in folders]
+    # JSON écrit directement : des milliers de dossiers ne partagent que quelques jeux de droits, calculés une fois
+    # chacun ; un objet FolderOut validé par dossier coûtait l'essentiel du temps de la page.
+    shared: dict[tuple, dict] = {}
+    items = []
+    for folder_id, name, parent_id in db.execute(select(Folder.id, Folder.name, Folder.parent_id).order_by(Folder.path)) if rights else ():
+        own = rights.get(folder_id)
+        if not own:
+            continue
+        above = None if parent_id is None else rights.get(parent_id, frozenset())
+        if (own, above) not in shared:
+            shared[own, above] = _rights_fields(own, above)
+        items.append({"id": str(folder_id), "name": name, "parent_id": str(parent_id) if parent_id else None, **shared[own, above]})
+    return JSONResponse(items, headers=cache_headers if etag else None)
 
 
 @router.get("/folders/{folder_id}", response_model=FolderOut)

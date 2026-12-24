@@ -29,7 +29,7 @@ from mam.ingest.announce import announce_host, announce_note
 from mam.ingest.connectors import ConfigError, get_connector, port_range, protocols
 from mam.models import Asset, Folder, IngestRecording, IngestSource, Storage
 from mam.storages.spec import SpecError, validate_subdir
-from mam.permissions import ALL_RIGHTS, Right, folder_rights_map
+from mam.permissions import ALL_RIGHTS, Right, folder_rights_map, in_folders
 from mam.queue import TaskQueue, get_queue
 
 log = logging.getLogger("mam.api.ingest")
@@ -711,7 +711,7 @@ def list_recordings(db: Annotated[Session, Depends(get_db)],
     visible = []
     if not admin:
         readable = [fid for fid, r in folder_rights_map(db, principal).items() if Right.READ in r]
-        visible.append(IngestRecording.folder_id.in_(readable))
+        visible.append(in_folders(db, IngestRecording.folder_id, readable))
     if protocol:
         visible.append(IngestRecording.protocol == protocol)
     counts = dict(db.execute(select(IngestRecording.status, func.count()).where(*visible)

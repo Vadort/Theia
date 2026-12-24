@@ -26,7 +26,7 @@ import enum
 import uuid
 from collections.abc import Iterable
 
-from sqlalchemy import select
+from sqlalchemy import ARRAY, Text, Uuid, any_, cast, literal, select
 from sqlalchemy.orm import Session
 
 from mam import rights_cache
@@ -161,18 +161,30 @@ def _compute_folder_rights_map(db: Session, principal: Principal) -> dict[uuid.U
     folders = db.execute(select(Folder.id, Folder.path)).all()
     grants = {} if principal.user.is_admin else _user_grants(db, principal.user.id)
     groups = {} if principal.user.is_admin else _group_grants(db, principal.user.id)
-    result = {}
-    for folder_id, path in folders:
-        chain = [uuid.UUID(p) for p in path.strip("/").split("/")]
-        if principal.user.is_admin:
-            base = ALL_RIGHTS
-        else:
-            role = combined_role(chain, grants, groups)
-            base = ROLE_RIGHTS[role] if role else frozenset()
-        rights = _apply_principal(principal, chain, base)
-        if rights:
-            result[folder_id] = rights
-    return result
+    # Un dossier sans droit propre a exactement les droits de son parent : calcul complet pour les seuls dossiers où
+    # une source (droit direct, groupe, racine d'un token) s'applique, repris tel quel pour leurs descendants.
+    own = {str(f) for f in grants} | {str(f) for g in groups.values() for f in g}
+    if principal.token is not None and principal.token.root_folder_id is not None:
+        own.add(str(principal.token.root_folder_id))
+    by_path: dict[str, frozenset[Right]] = {}
+
+    def rights_at(path: str) -> frozenset[Right]:
+        parts = path.strip("/").split("/")
+        while len(parts) > 1 and parts[-1] not in own:
+            parts.pop()
+        key = "/".join(parts)
+        rights = by_path.get(key)
+        if rights is None:
+            chain = [uuid.UUID(p) for p in parts]
+            if principal.user.is_admin:
+                base = ALL_RIGHTS
+            else:
+                role = combined_role(chain, grants, groups)
+                base = ROLE_RIGHTS[role] if role else frozenset()
+            rights = by_path[key] = _apply_principal(principal, chain, base)
+        return rights
+
+    return {folder_id: rights for folder_id, path in folders if (rights := rights_at(path))}
 
 
 def explain_access(db: Session, user) -> list[dict]:
@@ -226,6 +238,15 @@ def folders_beyond(db: Session, holder, *, user=None, group_id: uuid.UUID | None
 
 def readable_folder_ids(db: Session, principal: Principal) -> set[uuid.UUID]:
     return {fid for fid, rights in folder_rights_map(db, principal).items() if Right.READ in rights}
+
+
+def in_folders(db: Session | str, column, folder_ids: Iterable[uuid.UUID]):
+    """Condition « column est l'un de ces dossiers ». PostgreSQL : la liste part en UN paramètre (texte d'un tableau) ; avec IN,
+    chaque dossier est un paramètre et sa préparation coûte plus que la requête elle-même (milliers de dossiers). `db` : session, ou nom du dialecte."""
+    ids = list(folder_ids)
+    if (db if isinstance(db, str) else db.get_bind().dialect.name) != "postgresql":
+        return column.in_(ids)
+    return column == any_(cast(literal("{" + ",".join(map(str, ids)) + "}", Text), ARRAY(Uuid)))
 
 
 def create_folder(db: Session, name: str, parent: Folder | None) -> Folder:

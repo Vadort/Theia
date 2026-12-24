@@ -44,6 +44,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from mam.models import ASSET_CODE_RE, Asset, AssetStatus
+from mam.permissions import in_folders
 from mam.search.index import SearchIndex
 
 log = logging.getLogger("mam.search.query")
@@ -222,7 +223,7 @@ def _folded(column, dialect: str):
 def _sql_filters(p: SearchParams, readable: set[uuid.UUID] | None, dialect: str = "postgresql") -> list:
     conds = []
     if readable is not None:
-        conds.append(Asset.folder_id.in_(readable))
+        conds.append(in_folders(dialect, Asset.folder_id, readable))
     if p.folder_id:
         conds.append(Asset.folder_id == p.folder_id)
     title, filename = _folded(Asset.title, dialect), _folded(Asset.filename, dialect)

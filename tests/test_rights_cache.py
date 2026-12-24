@@ -189,3 +189,41 @@ def test_entry_of_another_version_is_ignored(world):
     assert rights_cache.get(ids["user"], v + 1) is None             # Valkey : autre version → recalcul
     assert rights_cache.get(ids["user"], v) == first_map(Session, ids["user"])
     assert rights(Session, ids["user"]) == first
+
+
+def test_map_equals_folder_by_folder_rights(ctx):
+    """Le calcul groupé (droits repris du parent) donne exactement les droits calculés dossier par dossier : droits
+    directs, groupes, Interdit, administrateur, token limité à un sous-arbre."""
+    import random
+
+    from mam.auth import create_api_token
+    from mam.permissions import _compute_folder_rights_map, effective_rights
+    _, _, Session, _ = ctx
+    rnd = random.Random(7)
+    with Session() as s:
+        folders = [create_folder(s, "R0", None), create_folder(s, "R1", None)]
+        for i in range(120):
+            folders.append(create_folder(s, f"D{i}", rnd.choice(folders)))
+            s.flush()
+        users = [User(email=f"u{i}@example.org", password_hash="x", is_active=True, is_admin=i == 0) for i in range(6)]
+        groups = [Group(name=f"g{i}") for i in range(3)]
+        s.add_all(users + groups)
+        s.flush()
+        for u in users[1:]:
+            for f in rnd.sample(folders, 9):
+                s.add(FolderGrant(folder_id=f.id, user_id=u.id, role=rnd.choice(list(FolderRole))))
+            for g in rnd.sample(groups, 2):
+                s.add(GroupMember(group_id=g.id, user_id=u.id))
+        for g in groups:
+            for f in rnd.sample(folders, 9):
+                s.add(GroupFolderGrant(group_id=g.id, folder_id=f.id, role=rnd.choice(list(FolderRole))))
+        s.commit()
+        for u in users:
+            principals = [Principal(u)]
+            for root in (None, folders[5].id, folders[0].id):
+                _, token = create_api_token(s, u, "t", ["read", "edit"], 30, root_folder_id=root)
+                principals.append(Principal(u, token=token))
+            for p in principals:
+                expected = {f.id: r for f in folders if (r := effective_rights(s, p, f))}
+                got = {k: v for k, v in _compute_folder_rights_map(s, p).items() if k in {f.id for f in folders}}
+                assert got == expected

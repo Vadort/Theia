@@ -36,7 +36,7 @@ from mam.api.storage_routes import require_mount
 from mam.auth import Principal
 from mam.config import get_settings
 from mam.models import Asset, SendJob, Storage, Subclip
-from mam.permissions import Right, readable_folder_ids
+from mam.permissions import Right, in_folders, readable_folder_ids
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.queue import TaskQueue, get_queue
 from mam.send import ACTIVE, default_filename, pivot_plan, describe_delivery, destination, suggest_name, validate_filename
@@ -300,7 +300,7 @@ def list_all_sends(db: Annotated[Session, Depends(get_db)], principal: Annotated
     admin = principal.user.is_admin and not principal.is_token
     base = select(SendJob).join(Asset, Asset.id == SendJob.asset_id)
     if not admin:                                    # droits par dossier : jamais un envoi d'un média non lisible
-        base = base.where(Asset.folder_id.in_(readable_folder_ids(db, principal)))
+        base = base.where(in_folders(db, Asset.folder_id, readable_folder_ids(db, principal)))
     if asset_id is not None:
         base = base.where(SendJob.asset_id == asset_id)
     counts = {k: 0 for k in ("pending", "processing", "done", "failed")}
