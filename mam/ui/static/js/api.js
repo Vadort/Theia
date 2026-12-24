@@ -360,6 +360,9 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     updateSubclip: (id, body) => request('PATCH', `/subclips/${id}`, { json: body }),
     deleteSubclip: (id) => request('DELETE', `/subclips/${id}`),
     transcript: (assetId, signal) => request('GET', `/assets/${assetId}/transcript`, { signal }),
+    links: (assetId, signal) => request('GET', `/assets/${assetId}/links`, { signal }),
+    linkAsset: (assetId, otherId, path = null) => request('POST', `/assets/${assetId}/links`, { json: { asset_id: otherId, path } }),
+    unlinkAsset: (assetId, otherId) => request('DELETE', `/assets/${assetId}/links/${otherId}`),
     markers: (assetId, signal) => request('GET', `/assets/${assetId}/markers`, { signal }),
     clearMarkers: (assetId) => request('DELETE', `/assets/${assetId}/markers`),
     /** Tous les fichiers du média : original, puis ce que Theia en a tiré ({id, parent, path…}). */

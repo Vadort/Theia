@@ -36,6 +36,8 @@ export function describe(item) {
     case 'asset_send_retried': return ['Send to relancé'];
     case 'asset_send_forced_pivot': return [d.storage ? `Send to forcé au format pivot vers « ${d.storage} »` : 'Send to forcé au format pivot'];
     case 'send_deleted': return ['Envoi retiré de la liste', d.send_filename ? `Fichier : ${d.send_filename}` : null];
+    case 'asset_linked': return ['Asset lié'];
+    case 'asset_unlinked': return ['Lien retiré'];
     case 'subclip_created': return ['Subclip créé'];
     case 'subclip_updated': return ['Subclip modifié'];
     case 'subclip_deleted': return ['Subclip supprimé'];

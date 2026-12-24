@@ -32,6 +32,11 @@ EXTRA_TYPES = {
     # images
     "tif": "image/tiff", "tiff": "image/tiff", "dpx": "image/x-dpx", "exr": "image/x-exr", "heic": "image/heic",
     "webp": "image/webp",
+    # projets de montage (mam.projects)
+    "prproj": "application/x-premiere-project", "aep": "application/x-aftereffects-project", "aepx": "application/x-aftereffects-project",
+    "drp": "application/x-davinci-resolve-project", "drt": "application/x-davinci-resolve-project",
+    "cube": "application/x-lut", "3dl": "application/x-lut", "cdl": "application/x-cdl",
+    "fcpxml": "application/x-fcpxml", "otio": "application/x-otio+json", "edl": "text/x-edl",
 }
 # Conteneur détecté par ffprobe (premier nom de format_name) → type, si l'extension ne dit rien d'utile.
 FORMAT_TYPES = {

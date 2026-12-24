@@ -824,6 +824,19 @@ class AssetTranscript(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AssetLink(Base):
+    """Lien entre un document (projet Premiere, After Effects, Resolve…) et un média (mam.projects). Aucun fichier : supprimer
+    l'un des deux assets retire seulement le lien."""
+
+    __tablename__ = "asset_links"
+
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True)
+    media_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True, index=True)
+    auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # trouvé dans le projet
+    path: Mapped[str | None] = mapped_column(String(1024))               # place du média dans le dossier du projet
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class AssetMarker(Base):
     """Marqueur du lecteur : instant (et durée facultative) d'un média, posé par un workflow (brique « Marqueurs » :
     défauts, plans, alertes PSE) ; affiché sur la timeline de la fiche. Supprimé avec le média."""

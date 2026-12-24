@@ -98,7 +98,7 @@ HISTORY_ACTIONS = ("asset_uploaded", "asset_renamed", "asset_moved", "asset_meta
                    "job_retried", "job_deleted", "derivative_regenerated",
                    "asset_send_requested", "asset_send_retried", "asset_send_forced_pivot", "send_deleted",
                    "subclip_created", "subclip_updated", "subclip_deleted",
-                   "asset_markers_cleared", "asset_attachment_deleted", "workflow_report_downloaded")
+                   "asset_markers_cleared", "asset_attachment_deleted", "asset_linked", "asset_unlinked", "workflow_report_downloaded")
 HISTORY_KEYS = {"kind", "version", "old_title", "new_title", "items", "keys", "profile", "count", "attachment",
                 "tc_in", "tc_out", "replaced", "cancelled", "previous_status", "overwrite", "queued", "size_bytes",
                 "send_filename"}

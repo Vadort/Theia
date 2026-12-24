@@ -229,6 +229,25 @@ citée par les diffuseurs), les niveaux vidéo **EBU R 103 v3.0** (2020) et la s
 | Non vérifié automatiquement | Plage des dialogues en court terme (−30 à −16 LUFS), qualité subjective, downmix et phase, suppression verticale propre au cadrage, **fiche XML** de l'éditeur et sous-titres STL (formats propres à chaque chaîne, non produits). Ces limites figurent dans chaque rapport. |
 | Outils | FFmpeg (paquet Debian) et **bmx v1.7** (EBU, BSD-3, compilé dans l'image depuis l'archive publiée, empreinte vérifiée). Hors image (développement) : `BMX_BIN_DIR`. |
 
+## Projets de montage liés aux médias
+
+L'onglet **Projets liés** d'une fiche rattache au média ses projets **Premiere Pro** (`.prproj`), **After Effects** (`.aep`, `.aepx`),
+**DaVinci Resolve** (`.drp`, `.drt`), ses **LUT** et CDL d'étalonnage (`.cube`, `.3dl`, `.cdl`), un FCPXML, OTIO ou EDL, ou tout
+autre asset. Un projet est un asset ordinaire : dossier, droits, versions, historique.
+
+| Action | Effet |
+|---|---|
+| **Télécharger**, puis **Déposer une nouvelle version** | sur la ligne du projet, sans ouvrir sa fiche. Le fichier redéposé (même extension) devient la version suivante ; les précédentes restent téléchargeables |
+| **Ajouter un projet ou une LUT** | déposé dans le dossier du média, et lié |
+| **Ajouter un dossier de projet** | tout le dossier, sous-dossiers compris. Chaque fichier est un asset qui garde sa **place** (`Audio/voix.wav`). Un seul projet dans le dossier : tout est rangé autour de lui. Caches de montage et fichiers cachés écartés. Redéposé, le dossier met à jour les fichiers connus (nouvelle version) ; un fichier de même taille est laissé tel quel, sauf projets et LUT |
+| **Tout le dossier (.zip)** | le projet et ses fichiers liés, avec la même arborescence. Sans place connue : médias dans `Médias/`, LUT dans `LUT/` |
+| **Lier un asset déjà dans Theia** / **Délier** | par titre, nom de fichier ou ID ; délier ne supprime aucun fichier |
+
+À son dépôt et à chaque version, Theia lit dans le projet les **noms des médias utilisés** et le relie à ceux qu'il possède. Plusieurs
+médias du même nom : celui du dossier du projet, sinon aucun. Les noms sans média correspondant sont listés sur la fiche du
+projet. Le projet n'est ni ouvert ni modifié ; ses chemins de médias restent ceux du poste de montage : le logiciel peut demander
+de relier les médias.
+
 ### Subclips : envoi d'un segment
 
 Un **subclip** est un extrait virtuel d'une vidéo : un titre et deux points, **IN** (inclus) et **OUT** (exclu), en

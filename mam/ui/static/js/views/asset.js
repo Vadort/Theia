@@ -20,6 +20,7 @@ import { decisionNode, encoderNode } from '../decision.js';
 import { sendSection } from '../send.js';
 import { subclipSection } from '../subclips.js';
 import { transcriptSection } from '../transcript.js';
+import { linkedSection, projectKind } from '../linked.js';
 import { annotationsSection } from '../annotations.js';
 import { sendToWorkflow } from '../workflow-send.js';
 
@@ -211,6 +212,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let production = { key: null, section: null };   // informations de production : même principe
   let rename = { key: null, control: null };   // renommage en cours : conservé lui aussi
   let transcript = null;                // onglet « Transcription », seulement si le média en a une
+  let links = null;                            // projets et assets liés
   let files = null;                            // arborescence des fichiers du média
   let history = null;                          // historique des actions (journal d'audit, workflows)
   let versions = null;                         // historique des versions, rechargé quand la version change
@@ -413,6 +415,9 @@ export async function render({ api, state, args, main, signal, navigate }) {
     }
     if (!versions) versions = versionsSection({ api, asset, token: tokenError || !mayDownload ? null : token });
     else versions.update(asset, tokenError ? null : token);
+    const linkRights = { edit: can(rights, 'edit'), upload: can(rights, 'upload') };
+    if (!links) links = linkedSection({ api, asset, rights: linkRights, getToken: () => (tokenError || !mayDownload ? null : token), onVersion: refresh });
+    else links.update(asset, linkRights);
     if (!files) files = filesSection({ api, asset, getToken: () => (tokenError ? null : token) });
     else files.update(asset);
     if (!history) history = historySection({ api, asset });
@@ -438,13 +443,17 @@ export async function render({ api, state, args, main, signal, navigate }) {
       ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends.button, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
         moveForm, annots?.reportButton || null, h('span', { class: 'spacer' }), actions) : null;
 
+    // Fiche d'un projet de montage : ses fichiers d'abord.
+    const linksTab = { id: 'links', label: 'Projets liés', title: 'Projets de montage et assets liés', nodes: h('div', { class: 'card' }, links.node) };
     const tabs = assetTabs([
+      projectKind(asset.filename) ? linksTab : null,
       { id: 'meta', label: 'Métadonnées', nodes: h('div', { class: 'meta-cards' },
         h('div', { class: 'card' }, production.section ? production.section.node
           : h('p', { class: 'field-error', role: 'alert' }, `Informations de production indisponibles : ${fieldDefsError?.message || 'schéma des champs non chargé'}.`)),
         h('div', { class: 'card' }, custom.section.node)) },
       subclips.section ? { id: 'subclips', label: 'Subclips et marqueurs', nodes: [h('div', { class: 'card' }, subclips.section.node), annots.node] } : null,
       transcript ? { id: 'transcript', label: 'Transcription', nodes: h('div', { class: 'card' }, transcript.node) } : null,
+      projectKind(asset.filename) ? null : linksTab,
       { id: 'files', label: 'Fichiers', title: 'Fichiers du média', nodes: [h('div', { class: 'card' }, files.node), subclips.section ? null : annots.node] },
       { id: 'sends', label: 'Envois (Send to)', nodes: h('div', { class: 'card' }, sends.node) },
       { id: 'versions', label: 'Versions', title: `Versions (actuelle : v${asset.file_version || 1})`, nodes: h('div', { class: 'card' }, versions.node) },
@@ -497,7 +506,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   draw(first);
   const onVisible = () => { if (!document.hidden) delay = 4000; };
   document.addEventListener('visibilitychange', onVisible);
-  return () => { clearTimeout(timer); preview.node?.destroy?.(); sends?.destroy(); transcript?.destroy(); subclips.section?.destroy(); document.removeEventListener('visibilitychange', onVisible); };
+  return () => { clearTimeout(timer); preview.node?.destroy?.(); sends?.destroy(); links?.destroy(); transcript?.destroy(); subclips.section?.destroy(); document.removeEventListener('visibilitychange', onVisible); };
 }
 
 const pair = (label, value) => [h('dt', {}, label), h('dd', {}, value ?? '—')];

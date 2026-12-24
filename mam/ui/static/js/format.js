@@ -99,7 +99,7 @@ export const AUDIT_LABELS = {
   folder_moved: 'Dossier déplacé', asset_created: 'Média créé', asset_deposited: 'Média déposé sur un stockage', asset_renamed: 'Média renommé',
   asset_moved: 'Média déplacé', asset_downloaded: 'Original téléchargé', asset_fields_updated: 'Fiche modifiée',
   asset_metadata_updated: 'Métadonnées modifiées', asset_version_added: 'Nouvelle version ajoutée',
-  asset_attachment_deleted: 'Fichier joint supprimé', asset_markers_cleared: 'Marqueurs effacés', asset_pivot_requested: 'Format pivot demandé',
+  asset_attachment_deleted: 'Fichier joint supprimé', asset_linked: 'Asset lié', asset_unlinked: 'Lien retiré', asset_markers_cleared: 'Marqueurs effacés', asset_pivot_requested: 'Format pivot demandé',
   derivative_regenerated: 'Proxy ou vignette régénéré', asset_send_requested: 'Envoi demandé (Send to)', asset_send_retried: 'Envoi relancé',
   asset_send_forced_pivot: 'Envoi forcé avec le format pivot', send_deleted: 'Envoi retiré de la liste',
   send_report_downloaded: 'Rapport d’envoi téléchargé', subclip_created: 'Sous-clip créé', subclip_updated: 'Sous-clip modifié',
