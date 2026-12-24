@@ -1321,11 +1321,17 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .wf-dot.wf-on { background: var(--ok); }
 .wf-brick-search { width: 100%; box-sizing: border-box; }
 .wf-side-hint, .wf-brick-search + .help { margin: .4rem 0 .5rem; font-size: .76rem; }
-.wf-palette-group h3 { font-size: .72rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: .8rem 0 .35rem; }
-.wf-palette-brick { display: flex; align-items: center; gap: .45rem; width: 100%; padding: .45rem .55rem; margin-bottom: .3rem; cursor: grab;
-  background: var(--surface-2); color: var(--text); border: 1px dashed var(--border-strong); border-left: 4px solid var(--primary);
-  border-radius: var(--radius); font: inherit; font-size: .86rem; text-align: left; }
-.wf-palette-brick:hover { border-style: solid; }
+.wf-palette-group { margin-top: .55rem; }
+.wf-palette-group > summary { display: flex; align-items: center; gap: .45rem; padding: .3rem .2rem; cursor: pointer; list-style: none; border-radius: var(--radius);
+  font-size: .8rem; font-weight: 650; color: var(--tone); }
+.wf-palette-group > summary::-webkit-details-marker { display: none; }
+.wf-palette-group > summary::before { content: ""; flex: none; width: .55rem; height: .55rem; border-radius: 3px; background: var(--tone); }
+.wf-palette-group:not([open]) > summary::before { background: none; box-shadow: inset 0 0 0 1.5px var(--tone); }
+.wf-palette-group > summary:hover { background: var(--surface-2); }
+.wf-palette-count { margin-left: auto; font-size: .72rem; font-weight: 500; color: var(--faint); font-variant-numeric: tabular-nums; }
+.wf-palette-brick { display: flex; align-items: center; gap: .5rem; width: 100%; padding: .25rem .3rem; margin-bottom: 1px; cursor: grab;
+  background: none; color: var(--text); border: 1px solid transparent; border-radius: 8px; font: inherit; font-size: .84rem; line-height: 1.25; text-align: left; }
+.wf-palette-brick:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); border-color: color-mix(in srgb, var(--tone) 40%, transparent); }
 
 .wf-stage { padding: 0; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .wf-stage-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem .7rem; border-bottom: 1px solid var(--border); min-height: 2.8rem; }
@@ -1362,10 +1368,8 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .wf-node.wf-selected { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary), 0 6px 18px rgb(0 0 0 / 30%); }
 .wf-node-head { height: 52px; display: flex; align-items: center; gap: .5rem; padding: 0 .75rem; border-bottom: 1px solid var(--border);
   border-radius: 8px 8px 0 0; border-left: 5px solid var(--primary); }
-.wf-node-trigger .wf-node-head { border-left-color: var(--brand-ember); }
 .wf-editable .wf-node-head { cursor: move; }
-.wf-node-icon { display: inline-flex; color: var(--primary); }
-.wf-node-trigger .wf-node-icon { color: var(--brand-ember); }
+.wf-node-icon { display: inline-flex; }
 .wf-node-title { font-weight: 650; font-size: .9rem; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-node-state { font-size: .68rem; padding: 0 .35rem; }
 .wf-node-body { padding: .4rem .75rem; font-size: .78rem; color: var(--muted); overflow-wrap: anywhere; }
@@ -1383,7 +1387,7 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .wf-port::before { content: ""; position: absolute; inset: -7px; border-radius: 50%; }
 .wf-port-in { left: -6px; top: 20px; }
 .wf-port-out { right: -6px; margin-top: 3px; }
-.wf-editable .wf-port-out { cursor: crosshair; background: var(--primary); border-color: var(--primary); }
+.wf-editable .wf-port-out { cursor: crosshair; background: var(--tone); border-color: var(--tone); }
 .wf-editable .wf-port-out:hover { transform: scale(1.3); }
 .wf-port-label { position: absolute; left: 16px; top: -15px; font-size: .68rem; color: var(--muted); white-space: nowrap; }
 .wf-st-succeeded { border-color: var(--ok); }
@@ -1598,10 +1602,8 @@ td a:hover { text-decoration-color: currentColor; }
 /* Briques : pictogramme dans une pastille de couleur, en-tête sans trait épais. */
 .wf-node { border-radius: 12px; transition: box-shadow .15s, border-color .15s; }
 .wf-node:hover { border-color: var(--faint); box-shadow: 0 8px 22px rgb(0 0 0 / 32%); }
-.wf-node-head { border-left: 0; border-radius: 12px 12px 0 0; background: linear-gradient(90deg, color-mix(in srgb, var(--primary) 10%, transparent), transparent 70%); }
-.wf-node-trigger .wf-node-head { background: linear-gradient(90deg, color-mix(in srgb, var(--brand-ember) 14%, transparent), transparent 70%); }
-.wf-node-icon { padding: .32rem; border-radius: 8px; background: color-mix(in srgb, var(--primary) 16%, transparent); }
-.wf-node-trigger .wf-node-icon { background: color-mix(in srgb, var(--brand-ember) 18%, transparent); }
+.wf-node-head { border-left: 0; border-radius: 12px 12px 0 0; background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 15%, transparent), transparent 75%); }
+.wf-node-icon { padding: .32rem; border-radius: 8px; color: var(--tone); background: color-mix(in srgb, var(--tone) 17%, transparent); }
 .wf-port { border-width: 1.5px; }
 .wf-side-item { transition: background .12s, border-color .12s; }
 progress { appearance: none; border: 0; border-radius: 99px; overflow: hidden; background: var(--surface-3); color: var(--primary); }
@@ -1617,3 +1619,9 @@ progress:indeterminate { background: linear-gradient(90deg, var(--surface-3), va
 .explorer #h-contents { margin-top: .2rem; }
 .explorer .help + .folder-tiles { margin-top: .6rem; }
 .selection-bar:not(:has(.btn)) { background: none; padding-inline: 0; color: var(--muted); font-size: .85rem; }
+
+/* Sections de briques : une couleur par rang (mam.workflows.bricks.PALETTE). Rouge et vert vif restent réservés aux états. */
+:root { --tone: var(--primary); --tone-0: #ff9a55; --tone-1: #6cb0ff; --tone-2: #4ccbc4; --tone-3: #b79dff; --tone-4: #f394c4; --tone-5: #e8c55a; --tone-6: #a9cf6b; --tone-7: #aab4c0; }
+:root[data-theme="light"] { --tone-0: #b9480d; --tone-1: #1d5fb8; --tone-2: #0b7770; --tone-3: #6a45c9; --tone-4: #b03a78; --tone-5: #856000; --tone-6: #4a7510; --tone-7: #55606c; }
+.wf-tone-0 { --tone: var(--tone-0); } .wf-tone-1 { --tone: var(--tone-1); } .wf-tone-2 { --tone: var(--tone-2); } .wf-tone-3 { --tone: var(--tone-3); }
+.wf-tone-4 { --tone: var(--tone-4); } .wf-tone-5 { --tone: var(--tone-5); } .wf-tone-6 { --tone: var(--tone-6); } .wf-tone-7 { --tone: var(--tone-7); }

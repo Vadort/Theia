@@ -364,6 +364,8 @@ export async function render({ api, state, params, main, signal }) {
     replace(main, pageHeader('Workflows'), errorState(err, { what: 'les workflows' }));
     return null;
   }
+  // Couleur d'une brique : rang de sa section (.wf-tone-N), la même dans la palette et sur le canevas.
+  for (const b of catalog.bricks) b.tone = `wf-tone-${Math.max(0, catalog.categories.indexOf(b.category))}`;
   const bricks = Object.fromEntries(catalog.bricks.map((b) => [b.key, b]));
   const folderLabel = (id) => folderPath(state.folders, id).map((f) => f.name).join(' › ') || 'Dossier inaccessible';
   const sortedFolders = () => [...state.folders].map((f) => ({ id: f.id, label: folderLabel(f.id) }))
@@ -460,6 +462,7 @@ export async function render({ api, state, params, main, signal }) {
     li.addEventListener('drop', (e) => { if (dragged) { e.preventDefault(); mark(null); const id = dragged; dragged = null; reorder(id, w.id, isAfter(e)); } });
     return li;
   };
+  const closedSections = new Set();                  // sections de la palette repliées, gardées tant que la page est ouverte
   const drawSide = () => {
     setFolded('side', folded.has('side'), false);      // libellé du bouton : briques (modification) ou workflows
     if (editing) {
@@ -468,8 +471,9 @@ export async function render({ api, state, params, main, signal }) {
       const drawBricks = () => {
         const found = filterBricks(available, brickQuery);
         const groups = catalog.categories.map((cat) => [cat, found.filter((b) => b.category === cat)]).filter(([, l]) => l.length);
-        replace(list, groups.length ? groups.map(([cat, items]) => h('div', { class: 'wf-palette-group', role: 'group', 'aria-label': cat },
-          h('h3', {}, cat),
+        replace(list, groups.length ? groups.map(([cat, items]) => h('details', { class: `wf-palette-group ${items[0].tone}`, open: Boolean(brickQuery) || !closedSections.has(cat),
+          ontoggle: (e) => { if (!brickQuery) closedSections[e.currentTarget.open ? 'delete' : 'add'](cat); } },
+          h('summary', {}, h('span', { class: 'wf-palette-name' }, cat), h('span', { class: 'wf-palette-count' }, String(items.length))),
           items.map((b) => h('button', { type: 'button', class: 'wf-palette-brick', draggable: 'true', title: b.description,
             ondragstart: (e) => { e.dataTransfer.setData('application/x-theia-brick', b.key); e.dataTransfer.effectAllowed = 'copy'; },
             onclick: () => { canvas.addNode(b.key); announce(`Brique « ${b.label} » ajoutée.`); } },

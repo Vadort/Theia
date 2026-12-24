@@ -36,7 +36,25 @@ NODE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 MEDIA_KINDS = {"any": "Tous les médias", "video": "Vidéos", "audio": "Sons", "image": "Images"}
 LOG_LEVELS = {"info": "Information", "warning": "Avertissement", "error": "Erreur"}
 END_OUTCOMES = {"success": "Terminé", "failure": "En échec"}
-CATEGORIES = ["Déclencheurs", "Métadonnées", "Médias", "Traitements", "Intégrations", "Contrôle", "Journal"]
+# Rangement de la palette : sections dans l'ordre d'un workflow, briques de la plus courante à la plus rare. La couleur d'une
+# section vient de son rang (.wf-tone-N, css/app.css). Seule source : une brique oubliée ici fait échouer les tests.
+PALETTE = {
+    "Déclencheurs": ("asset.ready", "folder.watch", "search.match", "schedule.interval", "webhook.receive", "workflow.call", "manual"),
+    "Fichiers et médias": ("asset.create", "asset.copy", "asset.link", "asset.move", "folder.move", "asset.archive", "asset.restore",
+                           "derivatives.regenerate", "asset.delete"),
+    "Métadonnées": ("metadata.set", "metadata.read", "metadata.wait", "tags.remove", "asset.rename", "metadata.sidecar",
+                    "metadata.write", "markers.add"),
+    "Conversion": ("media.transcode", "media.rewrap", "media.convert", "media.upscale", "media.downscale", "media.audiomap",
+                   "media.loudness", "media.timecode"),
+    "Habillage et sous-titres": ("media.overlay", "media.slate", "media.transcribe", "media.subtitles"),
+    "Analyse et contrôle": ("media.qc", "media.conform", "media.analyze", "media.detect", "media.pse", "media.ocr", "media.checksum",
+                            "report.create"),
+    "Livraison et échanges": ("send.to", "media.deposit", "delivery.send", "tams.send", "tams.import", "http.request", "notify.send"),
+    "Logique et variables": ("flow.condition", "flow.split", "flow.join", "flow.foreach", "flow.call", "user.approve", "wait",
+                             "event.wait", "flow.schedule", "var.set", "var.regex", "script.run", "log", "end"),
+}
+CATEGORIES = list(PALETTE)
+_PLACE = {key: (section, i) for section, keys in PALETTE.items() for i, key in enumerate(keys)}
 CONDITIONS = {"equals": "est égal à", "contains": "contient", "not_empty": "est renseigné", "empty": "est vide"}
 DELETE_MODES = {"asset": "L'asset seulement (l'original reste sur son stockage SMB/NFS)",
                 "media": "L'asset et ses fichiers (purge, y compris sur le stockage SMB/NFS)"}
@@ -114,7 +132,7 @@ class Brick:
     label: str
     description: str
     icon: str
-    category: str
+    category: str        # ancien rangement ; la section affichée vient de PALETTE
     params: tuple[Param, ...] = ()
     needs_asset: bool = True
     outputs: tuple[tuple[str, str], ...] = (("out", ""),)     # (clé, libellé) ; aucune : brique de fin
@@ -122,7 +140,7 @@ class Brick:
 
     def public(self) -> dict:
         return {"key": self.key, "kind": self.kind, "label": self.label, "description": self.description,
-                "icon": self.icon, "category": self.category, "needs_asset": self.needs_asset,
+                "icon": self.icon, "category": _PLACE[self.key][0] if self.key in _PLACE else CATEGORIES[-1], "needs_asset": self.needs_asset,
                 "outputs": [{"key": k, "label": lbl} for k, lbl in self.outputs],
                 "produces": [{"key": k, "label": lbl} for k, lbl in self.produces],
                 "params": [{k: v for k, v in p.__dict__.items() if v is not None} for p in self.params]}
@@ -1390,7 +1408,11 @@ ACTIONS: dict[str, tuple[Brick, object, object]] = {
 
 
 def catalog() -> list[dict]:
-    return [b.public() for b, _ in TRIGGERS.values()] + [b.public() for b, _, _ in ACTIONS.values()]
+    """Briques dans l'ordre de la palette (PALETTE) ; une brique non rangée se place à la fin de la dernière section."""
+    found = [b for b, _ in TRIGGERS.values()] + [b for b, _, _ in ACTIONS.values()]
+    rank = {section: i for i, section in enumerate(CATEGORIES)}
+    last = (CATEGORIES[-1], len(_PLACE))
+    return [b.public() for b in sorted(found, key=lambda b: (rank[_PLACE.get(b.key, last)[0]], _PLACE.get(b.key, last)[1]))]
 
 
 def brick_of(key: str) -> Brick | None:

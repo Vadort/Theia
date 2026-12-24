@@ -512,7 +512,7 @@ briques à corriger sont entourées de rouge.
 
 1. **Workflows → Nouveau workflow** (droit `workflows.manage`). Le canevas s'ouvre avec un déclencheur.
 2. Choisir le déclencheur et ses paramètres dans le panneau de droite.
-3. **Poser des briques** : chercher si besoin (champ **Rechercher une brique** : nom, catégorie ou description), puis glisser une brique de la palette (à gauche) sur le canevas, ou cliquer dessus pour
+3. **Poser des briques** : chercher si besoin (champ **Rechercher une brique** : nom, section ou description ; les briques sont rangées en sections repliables, chacune avec sa couleur, reprise sur le canevas : Déclencheurs, Fichiers et médias, Métadonnées, Conversion, Habillage et sous-titres, Analyse et contrôle, Livraison et échanges, Logique et variables), puis glisser une brique de la palette (à gauche) sur le canevas, ou cliquer dessus pour
    l'ajouter et la relier après la brique choisie.
 4. **Relier** : tirer la pastille de droite d'une brique (sa sortie) vers une autre brique, ou utiliser « Relier
    à… » dans le panneau. Un lien se choisit d'un clic et se retire avec Suppr ; une brique aussi.
@@ -694,7 +694,7 @@ du processus sur le port 9100 (Prometheus, `app="workflow"`).
 
 Une brique est déclarée dans `mam/workflows/bricks.py` : sa description (clé, libellé, icône, paramètres typés :
 `folder`, `bool`, `choice`, `fields`, `field`, `storage`, `deposit_storage`, `api_endpoint`, `saved_search`, `naming`, `text`, `template`, `code`, `number` ;
-`when` pour n'afficher un paramètre que selon la valeur d'un autre), sa catégorie de palette et
+`when` pour n'afficher un paramètre que selon la valeur d'un autre), sa place dans la palette (`PALETTE`, section et rang ; couleur `.wf-tone-N`) et
 ses **sorties** (une par défaut ; plusieurs, par exemple « conforme » / « non conforme », la fonction renvoyant
 `{"_port": "<sortie>"}`), une fonction de **validation** (appelée à
 l'enregistrement avec les droits de l'auteur) et une fonction d'**exécution** (avec les droits du propriétaire,

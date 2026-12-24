@@ -3,6 +3,7 @@ transaction de l'indexation (ni perdues ni en double), étapes exécutées une f
 revérifiés, échec sans trace, relance, annulation, purge, et API (droits workflows.view / workflows.manage)."""
 import logging
 import uuid
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -1092,3 +1093,14 @@ def test_workflow_list_order_is_shared_and_changes_nothing_else(world):
     assert names() == ["Charlie", "alpha", "Bravo", "Aaa"]                   # nouveau : à la fin
     assert client.put("/workflows/order", headers=h["alice"], json={"ids": [made["Bravo"]["id"]]}).status_code == 204
     assert names() == ["Bravo", "Charlie", "alpha", "Aaa"]                   # absents de la demande : gardés après
+
+
+def test_every_brick_is_placed_in_a_palette_section():
+    """Palette de l'éditeur : chaque brique rangée une seule fois (bricks.PALETTE), dans l'ordre des sections."""
+    placed = [k for keys in bricks.PALETTE.values() for k in keys]
+    known = set(bricks.TRIGGERS) | set(bricks.ACTIONS)
+    assert len(placed) == len(set(placed)) and set(placed) == known
+    assert [b["key"] for b in bricks.catalog()] == placed
+    assert set(bricks.PALETTE["Déclencheurs"]) == set(bricks.TRIGGERS)
+    css = (Path(__file__).resolve().parent.parent / "mam/ui/static/css/app.css").read_text()
+    assert all(f".wf-tone-{i} " in css for i in range(len(bricks.CATEGORIES)))

@@ -170,7 +170,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     const err = errors[n.id];
     const sel = picked.has(n.id);
     const div = h('div', {
-      class: `wf-node wf-node-${b ? b.kind : 'action'}${sel ? ' wf-selected' : ''}${err ? ' wf-node-invalid' : ''}${st ? ` wf-st-${st}` : ''}`,
+      class: `wf-node wf-node-${b ? b.kind : 'action'} ${b?.tone || ''}${sel ? ' wf-selected' : ''}${err ? ' wf-node-invalid' : ''}${st ? ` wf-st-${st}` : ''}`,
       'data-id': n.id, tabindex: '0', role: 'group',
       'aria-label': `${b ? b.label : n.brick}${summary(n) ? ` : ${summary(n)}` : ''}${err ? ` — erreur : ${err}` : ''}` },
     h('div', { class: 'wf-node-head' },
