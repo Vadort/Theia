@@ -142,6 +142,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | [Test de charge avec écritures](scripts/loadtest/RESULTS-ecritures.md) | 70 utilisateurs dont 20 qui écrivent, 40 min sur le cluster de production |
 | [Test de charge de 2 h avec workflows](scripts/loadtest/RESULTS-workflows-2h.md) | 100 utilisateurs, 25 jobs de workflow simultanés, 80 médias, 2 ingests : avant / après correctifs |
 | [Test de charge de 3 h avec workflows](scripts/loadtest/RESULTS-workflows-3h.md) | 200 utilisateurs, 202 jobs de workflow, 120 médias : résultats, défauts trouvés et correctifs |
+| [Test de charge de 5 h](scripts/loadtest/RESULTS-5h.md) | 200 utilisateurs, 123 jobs de workflow, 158 médias dont 8 de 30 min, 2 ingests : résultats et lecture |
 | [Test avec des vidéos de 30 min](scripts/loadtest/RESULTS-longs-medias.md) | 4 vidéos longues en même temps : effet des passages regroupés sur la durée des workflows |
 | [Tests de pannes](scripts/pannes/RESULTS.md) | 18 pannes d'un ou deux services pendant de vrais traitements : tout repart sans intervention |
 

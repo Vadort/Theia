@@ -728,6 +728,14 @@ def vu(i: int):
     worker = is_worker(i)
     durations, my_clips, my_folders, n_folders = {}, [], [], [0]   # médias de test indexés (durée), mes créations
 
+    def forget(path):
+        """Média supprimé entre-temps (fin d'un workflow) : l'utilisateur ne le redemande plus."""
+        aid = path.split("?")[0].split("/")[2] if path.startswith("/assets/") else None
+        thumbs.discard(aid)
+        proxies.discard(aid)
+        durations.pop(aid, None)
+        ids[:] = [x for x in ids if x != aid]
+
     def send(name, method, path, body, ok=(200, 201, 204)):
         t0 = time.monotonic()
         try:
@@ -737,6 +745,8 @@ def vu(i: int):
             rec(i, name, 0, t0, 0, type(exc).__name__)
             return 0, None
         rec(i, name, st, t0, len(payload), None if st < 400 else payload[:120].decode(errors="replace"))
+        if st == 404:
+            forget(path)
         return st, (json.loads(payload) if st in ok and payload else None)
 
     def get(name, path, headers=None):
@@ -747,6 +757,8 @@ def vu(i: int):
             rec(i, name, 0, t0, 0, type(exc).__name__)
             return 0, None
         rec(i, name, st, t0, len(payload), None if st < 400 else payload[:120].decode(errors="replace"))
+        if st == 404:
+            forget(path)
         return st, payload
 
     try:
