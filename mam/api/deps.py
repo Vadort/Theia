@@ -184,6 +184,16 @@ def require_capability(capability: str):
     return dependency
 
 
+def require_any_capability(*capabilities: str):
+    """Dépendance (session) : au moins un de ces droits ; refus audité sur le premier, le plus précis."""
+    def dependency(principal: Annotated[Principal, Security(get_session_principal, scopes=[capabilities[0]])],
+                   db: Annotated[Session, Depends(get_db)]) -> Principal:
+        if not any(has_capability(db, principal, c) for c in capabilities):
+            check_capability(db, principal, capabilities[0])
+        return principal
+    return dependency
+
+
 def require_admin(principal: Annotated[Principal, Security(get_session_principal, scopes=["admin"])],
                   db: Annotated[Session, Depends(get_db)]) -> Principal:
     if not principal.user.is_admin:

@@ -1104,3 +1104,29 @@ def test_every_brick_is_placed_in_a_palette_section():
     assert set(bricks.PALETTE["Déclencheurs"]) == set(bricks.TRIGGERS)
     css = (Path(__file__).resolve().parent.parent / "mam/ui/static/css/app.css").read_text()
     assert all(f".wf-tone-{i} " in css for i in range(len(bricks.CATEGORIES)))
+
+
+def test_run_only_capability(world):
+    """« Lancer » sans « Gérer » : workflows actifs seulement, sur un média lisible ; ni modification, ni annulation."""
+    client, Session, h, ids = world
+    wf = client.post("/workflows", headers=h["alice"], json=body(ids)).json()
+    a, hidden = add_asset(Session, ids["rushes"]), add_asset(Session, ids["secret"])
+    url = f"/workflows/{wf['id']}"
+    start = lambda who, asset: client.post(f"{url}/runs", headers=h[who], json={"asset_id": str(asset)}).status_code   # noqa: E731
+    assert start("bob", a) == 403                                        # « Voir » ne suffit pas
+    assert client.get("/workflows", headers=h["carol"]).status_code == 403
+    with Session() as s:
+        carol = s.scalar(select(User).where(User.email == "carol@example.org"))
+        s.add_all([UserCapability(user_id=ids["bob"], capability="workflows.run"), UserCapability(user_id=carol.id, capability="workflows.run")])
+        s.commit()
+    assert client.get("/workflows", headers=h["carol"]).status_code == 200    # la liste, pour choisir
+    assert start("carol", a) == 404                                      # média non lisible
+    if not wf["enabled"]:
+        assert start("bob", a) == 409
+        assert client.patch(url, headers=h["alice"], json={"enabled": True}).status_code == 200
+    assert start("bob", a) == 201 and start("bob", hidden) == 404
+    run = client.get("/workflow-runs", headers=h["bob"]).json()["items"][0]
+    assert client.post(f"/workflow-runs/{run['id']}/cancel", headers=h["bob"]).status_code == 403
+    assert client.patch(url, headers=h["bob"], json={"enabled": False}).status_code == 403
+    assert client.patch(url, headers=h["alice"], json={"enabled": False}).status_code == 200
+    assert start("bob", a) == 409 and start("alice", a) == 201

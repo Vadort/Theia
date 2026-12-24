@@ -1,14 +1,15 @@
 // « Envoyer vers un workflow… » : lance un workflow choisi sur un ou plusieurs médias, depuis le menu contextuel
-// (clic droit, touche Menu ou Maj+F10) des listes de médias ou la barre d'actions de la sélection (page Médias). L'API revérifie le droit « workflows.manage » et la lecture du média ;
+// (clic droit, touche Menu ou Maj+F10) des listes de médias ou la barre d'actions de la sélection (page Médias). L'API revérifie le droit « workflows.run » (ou « workflows.manage ») et la lecture du média ;
 // les briques s'exécutent avec les droits du propriétaire du workflow.
 import { busy, formMessage, h, openDialog, replace } from './dom.js';
 import { icon } from './icons.js';
-import { hasCap } from './perm.js';
+import { canRunWorkflows, hasCap } from './perm.js';
+import { state } from './store.js';
 import { runEach, summarizeBulk, failureDetails } from './bulk.js';
 
 /** Entrée du menu : absente sans le droit de lancer des workflows. */
 export function workflowMenuItem({ api, asset, host, me }) {
-  if (!me || !hasCap(me, 'workflows.manage')) return null;
+  if (!me || !canRunWorkflows(me)) return null;
   return { label: 'Envoyer vers un workflow…', action: () => sendToWorkflow({ api, asset, host }) };
 }
 
@@ -31,12 +32,14 @@ export function runBody(assetId, subclip = null) {
 export async function sendToWorkflow({ api, asset, assets: many, subclip = null, host, onDone = () => {} }) {
   const assets = many || [asset];
   let list;
-  try { list = await api.workflows(); } catch (err) { formMessage(host, 'error', `Workflows indisponibles : ${err.message}`); return; }
+  const manage = hasCap(state.me, 'workflows.manage');
+  try { list = (await api.workflows()).filter((w) => w.enabled || manage); } catch (err) { formMessage(host, 'error', `Workflows indisponibles : ${err.message}`); return; }
   const out = h('div', { 'aria-live': 'polite' });
   let dialog;
   if (!list.length) {
     dialog = openDialog({ title: 'Envoyer vers un workflow',
-      body: h('p', {}, 'Aucun workflow n’est configuré. ', h('a', { href: '#/workflows', onclick: () => dialog.close() }, 'Créer un workflow')),
+      body: h('p', {}, manage ? 'Aucun workflow n’est configuré. ' : 'Aucun workflow actif pour l’instant.',
+        manage ? h('a', { href: '#/workflows', onclick: () => dialog.close() }, 'Créer un workflow') : null),
       actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Fermer')] });
     return;
   }
@@ -52,7 +55,7 @@ export async function sendToWorkflow({ api, asset, assets: many, subclip = null,
         await api.startWorkflow(wf.id, runBody(assets[0].id, subclip));
         dialog.close();
         replace(host, h('p', { class: 'form-msg form-msg-ok', role: 'status' }, `${subclip ? `Subclip « ${subclip.title} »` : `« ${assets[0].title} »`} envoyé vers le workflow « ${wf.name} ». `,
-          h('a', { href: `#/workflows?id=${encodeURIComponent(wf.id)}` }, 'Suivre le job')));
+          hasCap(state.me, 'workflows.view') ? h('a', { href: `#/workflows?id=${encodeURIComponent(wf.id)}` }, 'Suivre le job') : null));
         onDone();
       } catch (err) {
         busy(button, false);
@@ -66,7 +69,7 @@ export async function sendToWorkflow({ api, asset, assets: many, subclip = null,
     const nameOf = (id) => `« ${assets.find((a) => a.id === id)?.title ?? id} »`;
     const { kind, text, reasons } = summarizeBulk(result, { verb: 'envoyé', where: ` vers « ${wf.name} »`, one: 'média', many: 'médias', nameOf });
     replace(host, h('p', { class: `form-msg form-msg-${kind === 'ok' ? 'ok' : 'error'}`, role: kind === 'ok' ? 'status' : 'alert' }, text, ' ',
-      result.succeeded.length ? h('a', { href: `#/workflows?id=${encodeURIComponent(wf.id)}` }, 'Suivre les jobs') : null), failureDetails(reasons));
+      result.succeeded.length && hasCap(state.me, 'workflows.view') ? h('a', { href: `#/workflows?id=${encodeURIComponent(wf.id)}` }, 'Suivre les jobs') : null), failureDetails(reasons));
     onDone(result);
   };
   dialog = openDialog({ title: sendTitle(assets, subclip),

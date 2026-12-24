@@ -35,6 +35,8 @@ CATALOG: tuple[Capability, ...] = (
     Capability("workflows.manage", "Gérer", "créer, modifier, activer et supprimer des workflows ; les lancer sur un média, "
                "relancer ou annuler une exécution (les actions s'exécutent avec les droits du compte qui enregistre)",
                "Workflows", "tool"),
+    Capability("workflows.run", "Lancer", "lancer un workflow actif sur un média que l'on peut lire (compris dans « Gérer ») ; "
+               "ses briques agissent avec les droits du propriétaire du workflow", "Workflows", "tool"),
     Capability("workflows.approve", "Valider", "valider ou refuser les jobs qui attendent une décision (brique « Validation "
                "par une personne ») ; lecture du média requise", "Workflows", "tool"),
     Capability("settings.manage", "Gérer", "format pivot et champs de métadonnées descriptives", "Paramètres", "tool"),

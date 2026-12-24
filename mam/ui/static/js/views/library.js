@@ -8,7 +8,7 @@ import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection,
   selectionState, summarizeBulk } from '../bulk.js';
 import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, mediaTypeLabel, pageInfo, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
-import { buildTree, can, canMoveTo, folderPath, hasCap } from '../perm.js';
+import { buildTree, can, canMoveTo, canRunWorkflows, folderPath, hasCap } from '../perm.js';
 import { parseFps } from '../player.js';
 import { sendToWorkflow } from '../workflow-send.js';
 import { folderById, mediaToken } from '../store.js';
@@ -475,7 +475,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
             report(result, 'classé', ` dans « ${dest.name} »`);
             checked.clear(); await load();
           } }, 'Déplacer')),
-        hasCap(state.me, 'workflows.manage') ? h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'bulk-workflow',
+        canRunWorkflows(state.me) ? h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'bulk-workflow',
           onclick: () => sendToWorkflow({ api, assets: chosen, host: bulkMsg, onDone: () => { checked.clear(); sel.refresh(); } }) },
           icon('flow'), 'Envoyer vers un workflow…') : null,
         h('button', { type: 'button', class: 'btn btn-danger btn-small requires-online', disabled: !deletable.length,

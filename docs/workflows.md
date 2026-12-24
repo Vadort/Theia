@@ -469,7 +469,7 @@ ce groupe ; dates : `%d` jour, `%m` mois, `%Y` année, `%H` heure, `%M` minute.
 
 ### Workflows sur un subclip
 
-Bouton **Workflow** sur chaque subclip de la fiche (droit `workflows.manage`), ou
+Bouton **Workflow** sur chaque subclip de la fiche (droit `workflows.run`), ou
 `POST /workflows/{id}/runs {"subclip_id": "…"}` : le job porte sur le média parent mais les traitements (analyse,
 transcodage, contrôle qualité, défauts, PSE, sonie, transcription, sous-titres, plans) ne lisent que le segment ;
 les marqueurs sont recalés sur le timecode du média parent ; **Send to** livre le subclip (le PAD ou le format pivot,
@@ -603,6 +603,7 @@ priorité la plus haute, puis à la demande la plus ancienne (voir « Attente d'
 |---|---|
 | `workflows.view` | page Workflows : workflows, exécutions et leurs étapes |
 | `workflows.manage` | créer, modifier, activer, supprimer, lancer (bouton ou clic droit « Envoyer vers un workflow… »), relancer, annuler |
+| `workflows.run` | seulement lancer un workflow actif sur un média lisible (bouton « Lancer », « Envoyer vers un workflow… », subclip) ; compris dans `workflows.manage`. Les briques agissent avec les droits du **propriétaire** du workflow : la personne peut donc déclencher une action qu'elle n'aurait pas le droit de faire elle-même |
 | `workflows.approve` | valider ou refuser les jobs en attente de décision (brique « Validation par une personne ») |
 
 Non attribués par défaut (administrateurs : toujours). Voir [Utilisateurs et droits](access-control.md#droits-sur-les-outils-et-les-actions).

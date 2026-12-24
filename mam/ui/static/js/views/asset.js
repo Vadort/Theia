@@ -9,7 +9,7 @@ import { waveformLane } from '../waveform.js';
 import { livePanel } from '../livepanel.js';
 import { announce, busy, confirmDialog, formMessage, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatDuration, mediaTypeLabel, statusLabel } from '../format.js';
-import { can, folderPath, hasCap, movableTargets } from '../perm.js';
+import { can, canRunWorkflows, folderPath, hasCap, movableTargets } from '../perm.js';
 import { folderById, mediaToken } from '../store.js';
 import { customMetadataSection } from '../metadata.js';
 import { productionSection } from '../fields.js';
@@ -403,7 +403,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
       subclips = { key: subKey, section: subclipSection({ api, asset, signal, fps: parseFps(meta) || 25, canEdit: can(rights, 'edit'),
         canSend: hasCap(state.me, 'assets.send'), getMarkers: () => preview.node?.markers || null,
         onSend: (clip) => sends.open(clip),
-        onWorkflow: hasCap(state.me, 'workflows.manage') ? (clip) => sendToWorkflow({ api, asset, subclip: clip, host: msg }) : null }) };
+        onWorkflow: canRunWorkflows(state.me) ? (clip) => sendToWorkflow({ api, asset, subclip: clip, host: msg }) : null }) };
     }
     if (!annots) {
       annots = annotationsSection({ api, asset, signal, fps: parseFps(meta) || 25, canEdit: can(rights, 'edit'),

@@ -10,7 +10,7 @@ import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState
 import { formatDate, formatElapsed, formatRelative, parseApiDate, shortDuration } from '../format.js';
 import { translate } from '../i18n.js';
 import { icon } from '../icons.js';
-import { folderPath, hasCap } from '../perm.js';
+import { canRunWorkflows, folderPath, hasCap } from '../perm.js';
 import { startPolling } from '../polling.js';
 import { selection } from '../selection.js';
 import { createCanvas, nodeOutputs } from '../workflow-canvas.js';
@@ -346,6 +346,7 @@ export function progressLabel(run) {
 
 export async function render({ api, state, params, main, signal }) {
   const manage = hasCap(state.me, 'workflows.manage');
+  const canRun = canRunWorkflows(state.me);
   replace(main, pageHeader('Workflows'), loadingState());
   const approve = hasCap(state.me, 'workflows.approve');
   let catalog;
@@ -523,8 +524,8 @@ export async function render({ api, state, params, main, signal }) {
       h('span', { class: `badge ${wf.enabled ? 'badge-ok' : 'badge-plain'}` }, wf.enabled ? 'Actif' : 'Désactivé'),
       h('span', { class: 'muted wf-stage-meta' }, `v${wf.version} · droits de ${wf.owner || 'compte supprimé'}`),
       h('span', { class: 'spacer' }),
+      canRun && (wf.enabled || manage) ? h('button', { type: 'button', class: 'btn btn-small', onclick: () => launch(wf) }, icon('play'), 'Lancer') : null,
       manage ? [
-        h('button', { type: 'button', class: 'btn btn-small', onclick: () => launch(wf) }, icon('play'), 'Lancer'),
         h('button', { type: 'button', class: 'btn btn-small', onclick: () => startEditing(wf) }, icon('edit'), 'Modifier'),
         h('button', { type: 'button', class: 'btn btn-small', title: 'Télécharger ce workflow en JSON (à importer ailleurs)',
           onclick: () => exportWorkflow(wf) }, icon('download'), 'Exporter'),

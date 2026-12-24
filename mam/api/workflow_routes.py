@@ -9,7 +9,7 @@
   brique à l'autre. Relance d'une exécution en échec, annulation d'une exécution en cours.
 - Validation par une personne : jobs en pause sur une brique « Validation » (`GET /workflow-approvals`), décision
   (`POST /workflow-runs/{id}/steps/{step}/decision`) : le job repart par la sortie « validé » ou « refusé ».
-Droits : `workflows.view` pour voir, `workflows.manage` pour créer, modifier, lancer, relancer et annuler,
+Droits : `workflows.view` pour voir, `workflows.manage` pour créer, modifier, lancer, relancer et annuler, `workflows.run` pour seulement lancer,
 `workflows.approve` pour valider ou refuser (session).
 Les exécutions affichées sont limitées aux médias que l'on peut lire."""
 import json
@@ -27,7 +27,7 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
-from mam.api.deps import audit_event, get_db, get_session_principal, require_capability
+from mam.api.deps import audit_event, get_db, get_session_principal, require_any_capability, require_capability
 from mam.auth import Principal
 from mam.models import Asset, User, Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep
 from mam.permissions import Right, effective_rights, in_folders, readable_folder_ids
@@ -38,6 +38,8 @@ from mam.workflows.engine import ACTIVE_RUN, ACTIVE_STEP, cancel_run, create_run
 router = APIRouter(tags=["workflows"])
 VIEW = require_capability("workflows.view")
 MANAGE = require_capability("workflows.manage")
+RUN = require_any_capability("workflows.run", "workflows.manage")
+LIST = require_any_capability("workflows.view", "workflows.run")       # lancer depuis un média : choisir dans la liste
 RUN_STATUSES = ("pending", "running", "succeeded", "failed", "cancelled")
 LIVE_MOVES_SECONDS = 20
 
@@ -534,7 +536,7 @@ def workflow_stats(db: Annotated[Session, Depends(get_db)], principal: Annotated
 # --- Workflows ------------------------------------------------------------------------------------------------------
 
 @router.get("/workflows", response_model=list[WorkflowOut])
-def list_workflows(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)]) -> list[WorkflowOut]:
+def list_workflows(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(LIST)]) -> list[WorkflowOut]:
     """Workflows, dans l'ordre choisi (sinon par nom) : graphe de briques, propriétaire, exécutions par état."""
     manage = _manager(db, principal)
     return [_out(db, wf, manage) for wf in db.scalars(_ordered(select(Workflow)))]
@@ -740,9 +742,12 @@ def workflow_node_history(workflow_id: uuid.UUID, node_id: str, db: Annotated[Se
 
 @router.post("/workflows/{workflow_id}/runs", response_model=RunOut, status_code=status.HTTP_201_CREATED)
 def start_run(workflow_id: uuid.UUID, body: RunIn, db: Annotated[Session, Depends(get_db)],
-              principal: Annotated[Principal, Depends(MANAGE)]) -> RunOut:
-    """Lance le workflow maintenant sur un média (par son UUID ou son ID court) ; droit de lecture du média requis."""
+              principal: Annotated[Principal, Depends(RUN)]) -> RunOut:
+    """Lance le workflow maintenant sur un média (par son UUID ou son ID court) ; droit de lecture du média requis. Un workflow
+    désactivé n'est lancé que par qui peut le gérer (essai avant activation)."""
     wf = _get(db, workflow_id)
+    if not wf.enabled and not _manager(db, principal):
+        raise HTTPException(status.HTTP_409_CONFLICT, "workflow désactivé : seule une personne qui gère les workflows peut le lancer")
     asset, clip = None, None
     if body.subclip_id is not None:
         from mam.models import Subclip

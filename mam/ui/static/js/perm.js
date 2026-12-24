@@ -44,6 +44,9 @@ export const movableTargets = (asset, folders, me = null) => folders.filter((f) 
 /** Droit sur un outil ou une action (GET /auth/me → capabilities ; administrateur : tous). L'API refait le contrôle. */
 export const hasCap = (me, cap) => Boolean(me) && (me.is_admin || (Array.isArray(me.capabilities) && me.capabilities.includes(cap)));
 
+/** Lancer un workflow sur un média : droit « Lancer », ou « Gérer » qui le comprend. */
+export const canRunWorkflows = (me) => hasCap(me, 'workflows.run') || hasCap(me, 'workflows.manage');
+
 /** Libellés courts (messages « droit requis ») ; le catalogue complet vient de GET /capabilities. */
 export const CAP_LABELS = {
   'ingest.view': 'Ingest : voir', 'ingest.manage': 'Ingest : gérer', 'mxl.view': 'MXL : voir', 'mxl.manage': 'MXL : gérer',
@@ -52,7 +55,7 @@ export const CAP_LABELS = {
   'groups.manage': 'Utilisateurs : gérer les groupes', 'directory.manage': 'Annuaire : gérer', 'activity.view': 'Activité : voir',
   'audit.view': 'Audit : consulter', 'assets.download': 'Télécharger l’original', 'assets.send': 'Send to',
   'assets.classify': 'Classer en lecture seule', 'jobs.retry': 'Relancer les traitements', 'jobs.remove': 'Retirer des jobs', 'assets.delete': 'Supprimer des médias',
-  'workflows.view': 'Workflows : voir', 'workflows.manage': 'Workflows : gérer', 'workflows.approve': 'Workflows : valider',
+  'workflows.view': 'Workflows : voir', 'workflows.manage': 'Workflows : gérer', 'workflows.run': 'Workflows : lancer', 'workflows.approve': 'Workflows : valider',
 };
 export const capLabel = (cap) => CAP_LABELS[cap] || cap;
 

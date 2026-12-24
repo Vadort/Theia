@@ -211,6 +211,7 @@ Catalogue : `mam/capabilities.py` (servi par `GET /capabilities`).
 | | `storages.manage` | ajouter, modifier, tester, connecter, supprimer ; paramètres de connexion |
 | Workflows | `workflows.view` | page Workflows : workflows, exécutions et leurs étapes |
 | | `workflows.manage` | créer, modifier, activer, supprimer des workflows ; les lancer, relancer ou annuler une exécution. Les actions s'exécutent avec les droits du compte qui enregistre, revérifiés à chaque étape ([Workflows](workflows.md#droits)) |
+| | `workflows.run` | lancer un workflow actif sur un média lisible, sans pouvoir le modifier (compris dans `workflows.manage`) ; les briques agissent avec les droits du propriétaire du workflow |
 | | `workflows.approve` | valider ou refuser les jobs en attente de décision (brique « Validation par une personne ») ; lecture du média requise |
 | Paramètres | `settings.manage` | format pivot, champs de métadonnées, conventions de nommage, hôtes d'API des workflows, variables globales `{const.*}` (lecture aussi avec `workflows.manage`), destinations SFTP / FTP / S3 des briques « Livrer » et « Archiver » et des sauvegardes de la base, serveurs TAMS (secrets en écriture seule), API TAMS, suppression des jobs ; carte « Sauvegardes de la base » : administrateurs seulement |
 | Utilisateurs | `users.manage` | comptes (création, activation, mot de passe, suppression) et leurs droits |
