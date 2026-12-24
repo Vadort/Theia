@@ -134,7 +134,7 @@ footer{font-size:8.5pt}
 <button class="noprint pdfbtn" type="button" onclick="window.print()">Exporter en PDF</button>
 <nav class="scroll" aria-label="Sections">
   <a href="#carte">Carte des services</a><a href="#matrice">Échanges exacts</a><a href="#appels">Appels HTTP</a><a href="#files">Files Redis</a>
-  <a href="#vie">Vie d'un média</a><a href="#sequence">Séquence détaillée</a><a href="#ids">Identifiants</a><a href="#etats">États</a><a href="#entrees">Autres entrées</a><a href="#longues">Longues vidéos</a><a href="#api">Routes de l'API</a>
+  <a href="#vie">Vie d'un média</a><a href="#sequence">Séquence détaillée</a><a href="#ids">Identifiants</a><a href="#etats">États</a><a href="#entrees">Autres entrées</a><a href="#longues">Longues vidéos</a><a href="#capacite">Mémoire et capacité</a><a href="#api">Routes de l'API</a>
 </nav>
 
 <section class="band hero" id="carte"><div class="wrap">
@@ -639,6 +639,25 @@ footer{font-size:8.5pt}
     </tbody>
   </table></div>
   <p>Mesures sur un Xeon W3550 et une GTX 1050 Ti (90 s de 720p) : conversion et incrustation 28,6 → 17,1 s ; quatre analyses 20,3 → 12,2 s. Un passage regroupé qui échoue est refait brique par brique. <code>WORKFLOW_GROUPING=0</code> désactive les regroupements.</p>
+</div></section>
+
+<section class="band" id="capacite"><div class="wrap">
+  <h2>Mémoire et capacité : ce que chaque service peut prendre</h2>
+  <p>Chaque service a une limite de mémoire vive, réglable avec <code>scripts/install.sh</code>. Le pic est celui du test de charge de 5 h : 200 utilisateurs, 123 workflows, 158 médias dont 8 de 30 min et 2 ingests SRT, sans aucun échec de workflow ni erreur serveur.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Service</th><th>Limite par défaut</th><th>Pic mesuré</th><th>Réglage</th></tr></thead>
+    <tbody>
+      <tr><td><b>api</b></td><td>1 Go</td><td>668 Mio (4 processus, limite 2 Go)</td><td><code>API_MEMORY</code>, environ 400 Mio par processus (<code>API_WORKERS</code>, 2 par défaut)</td></tr>
+      <tr><td><b>minio</b></td><td>1,6 Go</td><td>920 Mio</td><td><code>MINIO_MEMORY</code> ; mémoire vive, sans rapport avec la place sur le disque</td></tr>
+      <tr><td><b>elasticsearch</b></td><td>2 Go</td><td>828 Mio</td><td><code>ES_MEMORY</code>, avec le tas Java <code>ES_JAVA_OPTS</code> (512 Mo)</td></tr>
+      <tr><td><b>transcoder</b></td><td>1,5 Go</td><td>872 Mio</td><td><code>TRANSCODER_MEMORY</code></td></tr>
+      <tr><td><b>un conteneur FFmpeg</b></td><td>768 Mo</td><td>363 Mio</td><td><code>FFMPEG_CONTAINER_MEMORY</code> ; grands formats 3 Go, Whisper sur GPU 1,5 Go</td></tr>
+      <tr><td><b>postgres</b></td><td>512 Mo</td><td>—</td><td><code>POSTGRES_MEMORY</code></td></tr>
+      <tr><td><b>redis</b></td><td>384 Mo</td><td>—</td><td><code>REDIS_MEMORY</code></td></tr>
+    </tbody>
+  </table></div>
+  <p><b>Travaux média en parallèle.</b> <code>FFMPEG_MAX_CONTAINERS</code> fixe le nombre de places sur le processeur (4 par défaut, 12 au plus) et <code>FFMPEG_MAX_GPU_CONTAINERS</code> celles sur la carte graphique, en plus (8 au plus). À priorité égale, le job le plus ancien passe d'abord : si des vidéos longues occupent toutes les places, les courtes attendent. Sur un serveur puissant, augmentez ces deux nombres.</p>
+  <p><b>Droits sur les dossiers.</b> Ils ne sont calculés que là où un droit est posé ; les sous-dossiers reprennent ceux de leur parent. Avec 3 501 dossiers, juste après un changement : page Dossiers 306 → 86 ms, Jobs 157 → 58 ms, Ingest 185 → 62 ms.</p>
 </div></section>
 
 <section class="band" id="api" style="background:var(--panel)"><div class="wrap">
