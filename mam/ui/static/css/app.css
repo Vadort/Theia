@@ -768,10 +768,14 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .explorer-tree .folder-name { flex: 1; overflow-wrap: anywhere; }
 .explorer-tree .tree button[aria-selected="true"] { background: var(--primary-soft); color: var(--text); font-weight: 650; }
 .explorer-tree .tree button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.folder-tiles { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: .7rem; }
-.folder-tile { display: flex; flex-direction: column; align-items: center; gap: .25rem; text-align: center; text-decoration: none; color: var(--text); padding: .8rem .5rem; }
-.folder-tile:hover { border-color: var(--primary); }
-.folder-icon.big { font-size: 2rem; }
+.folder-tiles { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 0; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); overflow: hidden; }
+.folder-tiles li + li { border-top: 1px solid var(--border); }
+.folder-tile { display: flex; align-items: center; gap: .6rem; padding: .45rem .75rem; text-decoration: none; color: var(--text); font-weight: 550; }
+.folder-tile .help { margin-left: auto; font-weight: 400; }
+.folder-tile:hover { background: var(--surface-2); }
+.folder-tile:focus-visible { outline-offset: -2px; }
+.folder-tile .icon { color: var(--muted); }
 .explorer-toolbar { margin: 0; }
 .selection-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; padding: .45rem .6rem; border-radius: var(--radius); background: var(--primary-soft); }
 .drop-status { margin: .25rem 0; }
@@ -1374,9 +1378,11 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 .wf-chip-running { background: var(--info-bg); color: var(--info); }
 .wf-chip-on_hold { background: var(--warn-bg); color: var(--warn); }
 .wf-chip-failed { background: none; color: var(--err); }                   /* le texte suffit : pas d'aplat rouge */
-.wf-port { position: absolute; width: 14px; height: 14px; border-radius: 50%; background: var(--surface-3); border: 2px solid var(--border-strong); }
-.wf-port-in { left: -9px; top: 17px; }
-.wf-port-out { right: -9px; }
+.wf-port { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: var(--surface-3); border: 2px solid var(--border-strong); }
+/* Pastilles petites, zone cliquable large (::before). */
+.wf-port::before { content: ""; position: absolute; inset: -7px; border-radius: 50%; }
+.wf-port-in { left: -6px; top: 20px; }
+.wf-port-out { right: -6px; margin-top: 3px; }
 .wf-editable .wf-port-out { cursor: crosshair; background: var(--primary); border-color: var(--primary); }
 .wf-editable .wf-port-out:hover { transform: scale(1.3); }
 .wf-port-label { position: absolute; left: 16px; top: -15px; font-size: .68rem; color: var(--muted); white-space: nowrap; }
@@ -1469,7 +1475,6 @@ ol.wf-run-steps li { display: block; color: var(--text); }
    zone cliquable gardée large (::before). Son libellé n'apparaît que lorsqu'il sert. */
 .wf-port-out.wf-port-error, .wf-editable .wf-port-out.wf-port-error { width: 8px; height: 8px; right: -5px; margin-top: 3px; border-width: 1.5px;
   background: var(--raised); border-color: var(--faint); }
-.wf-port-error::before { content: ""; position: absolute; inset: -7px; border-radius: 50%; }
 .wf-port-out.wf-port-error.is-linked { background: var(--danger); }
 .wf-port-out.wf-port-error.is-linked, .wf-port-out.wf-port-error:hover { border-color: var(--danger); }
 .wf-port-error .wf-port-label { left: 12px; top: -7px; visibility: hidden; }
@@ -1570,8 +1575,6 @@ body.logged-out .app-body { background: none; }
 .nav-list a .icon { transition: color .12s; }
 .nav-list a[aria-current="page"] .icon { color: var(--primary); }
 .nav-list a[data-badge]::after { font-size: .7rem; padding: 0 .35rem; min-width: 1.25rem; }
-.user-avatar { display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 50%; font-size: .8rem; font-weight: 700; color: #1b0f06;
-  background: linear-gradient(135deg, #ffc46b, #ff8a3d); }
 
 .btn { transition: background .12s, border-color .12s, color .12s, box-shadow .12s, transform .06s; }
 .btn:not(:disabled):active { transform: translateY(1px); }
@@ -1583,8 +1586,8 @@ select[multiple], select[size]:not([size="1"]) { appearance: auto; background-im
 input, select, textarea { transition: border-color .12s, box-shadow .12s; }
 
 /* Ce qui se clique se soulève ; les images respirent au survol. */
-a.card, .tile, .kpi, .folder-tile { transition: border-color .15s, background .15s, box-shadow .15s, transform .15s; }
-a.card:hover, .tile:hover, a.kpi:hover, .folder-tile:hover { transform: translateY(-2px); box-shadow: var(--lift); }
+a.card, .tile, .kpi { transition: border-color .15s, background .15s, box-shadow .15s, transform .15s; }
+a.card:hover, .tile:hover, a.kpi:hover { transform: translateY(-2px); box-shadow: var(--lift); }
 .tile .thumb img, .row-thumb img { transition: transform .3s ease-out; }
 .tile:hover .thumb img, tr:hover .row-thumb img { transform: scale(1.05); }
 tbody tr { transition: background .1s; }
@@ -1611,3 +1614,6 @@ progress:indeterminate { background: linear-gradient(90deg, var(--surface-3), va
 .app-main > section + .card, .app-main > div + .help, .app-main > details + .help, .app-main > .help + section.card { margin-top: .75rem; }
 .sends-jobs td .priority-select { width: 5.6rem; }
 .sends-jobs th, .sends-jobs td { padding-inline: .5rem; }
+.explorer #h-contents { margin-top: .2rem; }
+.explorer .help + .folder-tiles { margin-top: .6rem; }
+.selection-bar:not(:has(.btn)) { background: none; padding-inline: 0; color: var(--muted); font-size: .85rem; }

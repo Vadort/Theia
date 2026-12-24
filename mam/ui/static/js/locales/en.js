@@ -1416,7 +1416,7 @@ export const EN = {
 "Glacier Deep Archive (restauration en 12 h et plus)": "Glacier Deep Archive (restore in 12 h and more)",
 "Glisser : modifier la fin": "Drag: change the end",
 "Glisser : modifier le début": "Drag: change the start",
-"Glissez des médias sur un dossier (arborescence ou vignettes) pour les classer.": "Drag media onto a folder (tree or thumbnails) to file them.",
+"Glissez des médias sur un dossier (arborescence ou liste) pour les classer.": "Drag media onto a folder (tree or list) to file them.",
 "Glissez ici un fichier de sauvegarde (.dump), ou choisissez-le": "Drop a backup file (.dump) here, or choose it",
 "Glissez pour défiler dans le temps": "Drag to scroll through time",
 "Glissez sur la ligne pour planifier un enregistrement": "Drag on the row to schedule a recording",

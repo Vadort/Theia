@@ -257,10 +257,10 @@ export async function render(ctx) {
     if (!current) {
       const known = new Set(state.folders.map((f) => f.id));        // racine visible : le parent peut être un dossier interdit
       const roots = state.folders.filter((f) => !known.has(f.parent_id)).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
-      replace(contents, h('h2', { id: 'h-contents' }, 'Dossiers'), roots.length ? h('ul', { class: 'folder-tiles', 'aria-label': 'Dossiers' }, roots.map((f) => {
+      replace(contents, h('h2', { id: 'h-contents', class: 'visually-hidden' }, 'Dossiers'), roots.length ? h('ul', { class: 'folder-tiles', 'aria-label': 'Dossiers' }, roots.map((f) => {
         const n = state.folders.filter((x) => x.parent_id === f.id).length;
-        return h('li', {}, h('a', { class: 'card folder-tile', href: `#/folders?id=${f.id}` },
-          h('span', { class: 'folder-icon big', 'aria-hidden': 'true' }, icon('folder', { size: 34 })), h('span', {}, f.name),
+        return h('li', {}, h('a', { class: 'folder-tile', href: `#/folders?id=${f.id}` },
+          icon('folder', { size: 16 }), h('span', {}, f.name),
           n ? h('span', { class: 'help' }, `${n} sous-dossier${n > 1 ? 's' : ''}`) : null));
       })) : stateBox({ kind: 'empty', title: 'Aucun dossier', message: 'Aucun dossier ne vous est ouvert pour l’instant.' }));
       return;
@@ -276,8 +276,8 @@ export async function render(ctx) {
     items = offset ? [...items, ...data.items] : data.items;
     const children = state.folders.filter((f) => f.parent_id === current.id).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
     const folderTiles = children.length ? h('ul', { class: 'folder-tiles', 'aria-label': 'Sous-dossiers' }, children.map((f) =>
-      h('li', {}, dropTarget(h('a', { class: 'card folder-tile', href: `#/folders?id=${f.id}` },
-        h('span', { class: 'folder-icon big', 'aria-hidden': 'true' }, icon('folder', { size: 34 })), h('span', {}, f.name),
+      h('li', {}, dropTarget(h('a', { class: 'folder-tile', href: `#/folders?id=${f.id}` },
+        icon('folder', { size: 16 }), h('span', {}, f.name),
         !can(f.rights, 'edit') ? h('span', { class: 'help' }, accessLabel(f)) : null), f.id)))) : null;
     const editable = can(current.rights, 'edit') || can(current.rights, 'delete');
     const canDelete = can(current.rights, 'delete') && hasCap(state.me, 'assets.delete');
@@ -354,7 +354,7 @@ export async function render(ctx) {
     drawSelection();
     const empty = !children.length && !items.length;
     replace(contents, h('h2', { id: 'h-contents' }, current.name),
-      h('p', { class: 'help' }, `Votre accès : ${accessLabel(current)}.`, editable ? ' Glissez des médias sur un dossier (arborescence ou vignettes) pour les classer.' : ''),
+      h('p', { class: 'help' }, `Votre accès : ${accessLabel(current)}.`, editable ? ' Glissez des médias sur un dossier (arborescence ou liste) pour les classer.' : ''),
       empty ? stateBox({ kind: 'empty', title: 'Ce dossier est vide',
         message: current.can_create_child ? 'Créez un sous-dossier ou déposez des médias ici.' : 'Aucun sous-dossier ni média.' }) : null,
       folderTiles,

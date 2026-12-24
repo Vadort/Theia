@@ -162,7 +162,6 @@ function renderHeader(activeNav) {
       !locked && canUpload(state.folders || []) ? h('a', { class: 'btn btn-primary header-upload', href: '#/upload',
         'aria-current': activeNav === 'upload' ? 'page' : null }, icon('upload'), 'Déposer') : null,
       h('div', { class: 'user-box' },
-        h('span', { class: 'user-avatar', 'aria-hidden': 'true', translate: 'no' }, (state.me.username || '?').charAt(0).toUpperCase()),
         h('span', { class: 'user-email', title: state.me.email || state.me.username }, state.me.username),
         state.me.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : null,
         accountNav, logout))]);
