@@ -248,7 +248,10 @@ def _sql_filters(p: SearchParams, readable: set[uuid.UUID] | None, dialect: str 
             conds.append(by_words)
     if p.type:
         t = p.type.lower()
-        conds.append(Asset.mime_type == t if "/" in t else Asset.mime_type.startswith(f"{t}/", autoescape=True))
+        if t == "subclip":
+            conds.append(Asset.subclip_id.is_not(None))
+        else:
+            conds.append(Asset.mime_type == t if "/" in t else Asset.mime_type.startswith(f"{t}/", autoescape=True))
     if p.status:
         conds.append(Asset.status == p.status)
     conds += _sql_meta_filters(p, dialect)

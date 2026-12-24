@@ -25,6 +25,7 @@ Première version publique, en préparation (0.1.0).
   ancienne base gardée pour revenir en arrière
 - Subclips : chacun est aussi un média (fiche, ID, proxy, vignette, métadonnées), sans copie de l'original
 - Subclips d'enregistrements `.ts` et `.mpg` exacts à l'image près : image perdue au début et proxy refusé corrigés
+- Médias : filtre par type « Subclip » (après la mise à jour, lancer `scripts/swarm.sh reindex` une fois pour les subclips existants)
 - Transcription minutée sur la fiche, cliquable et cherchable dans Médias
 - Projets de montage Premiere Pro, After Effects et DaVinci Resolve : versions, dossier complet en ZIP, LUT dans le projet Resolve
 - Projets de montage : ni « Send to » ni workflow

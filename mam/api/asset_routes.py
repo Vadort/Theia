@@ -169,7 +169,7 @@ def search_assets(
     q: Annotated[str | None, Query(max_length=255, description="texte libre (titre, nom de fichier, métadonnées descriptives ; ID court de 6 caractères en égalité exacte)")] = None,
     title: Annotated[str | None, Query(max_length=255, description="mots du titre")] = None,
     filename: Annotated[str | None, Query(max_length=255, description="mots du nom de fichier")] = None,
-    type: Annotated[str | None, Query(max_length=127, description="type MIME exact (video/mp4) ou famille (video)")] = None,
+    type: Annotated[str | None, Query(max_length=127, description="type MIME exact (video/mp4), famille (video) ou subclip")] = None,
     status: Annotated[AssetStatus | None, Query()] = None,
     folder_id: Annotated[uuid.UUID | None, Query(description="limiter à ce dossier (sans sous-dossiers)")] = None,
     sort: Annotated[Sort | None, Query(description="relevance (défaut avec texte), newest (défaut), oldest, title")] = None,

@@ -61,7 +61,7 @@ services.
 
 **Chercher et filtrer**
 
-- Recherche par titre, nom de fichier ou **ID** ; filtres par type et par statut, tri.
+- Recherche par titre, nom de fichier ou **ID** ; filtres par type (vidéo, audio, subclip, document) et par statut, tri.
 - **Filtres de métadonnées** : mots-clés, émission, auteur, lieu, dates de tournage, autre champ, champs Oui / non.
 - **Recherches enregistrées** : elles gardent tous les filtres, et peuvent déclencher un workflow.
 

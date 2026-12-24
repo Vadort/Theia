@@ -393,3 +393,21 @@ def test_transcript_saved_and_cut_for_the_child(env):
     own = client.get(f"/assets/{c['child_id']}/transcript", headers=h).json()
     assert own["from_parent"] and own["segments"] == [[0.0, 2.0, "début"], [5.0, 10.0, "fin"]]
     assert client.get(f"/assets/{ids['asset']}/transcript", headers=login("autre")).status_code == 404
+
+
+def test_search_filter_on_subclips(env):
+    """Type « Subclip » : seulement les subclips, qui gardent aussi la famille de leur fichier (PostgreSQL comme Elasticsearch)."""
+    from mam.search.index import build_document
+    from mam.search.query import SearchParams, build_es_query
+    client, Session, queue, folders, login, login_op, root, ids = env
+    h = login("admin")
+    child = _clip(client, h, ids["asset"]).json()["child_id"]
+    found = client.get("/assets", params={"type": "subclip"}, headers=h).json()
+    assert [a["id"] for a in found["items"]] == [child]
+    family = client.get(f"/assets/{child}", headers=h).json()["mime_type"].split("/")[0]
+    same = client.get("/assets", params={"type": family}, headers=h).json()["items"]
+    assert {child, str(ids["asset"])} <= {a["id"] for a in same}
+    assert {"term": {"media_type": "subclip"}} in build_es_query(SearchParams(type="subclip"), None)["query"]["bool"]["filter"]
+    with Session() as s:
+        types = {bool(a.subclip_id): build_document(a, None, [])["media_type"] for a in s.query(Asset)}
+    assert types[True] == [family, "subclip"] and types[False] == family

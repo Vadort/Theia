@@ -69,7 +69,7 @@ MAPPINGS = {
                                 "sort": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256},
                                 "prefix": {"type": "text", "analyzer": "name_prefix", "search_analyzer": "name_prefix_search"}}},
         "mime_type": {"type": "keyword"},
-        "media_type": {"type": "keyword"},     # famille déclarée : video, audio, image…
+        "media_type": {"type": "keyword"},     # famille déclarée : video, audio, image… ; « subclip » en plus pour un subclip
         "detected_kind": {"type": "keyword"},  # type détecté par ffprobe
         "status": {"type": "keyword"},
         "size_bytes": {"type": "long"},
@@ -115,6 +115,12 @@ def transcript_text(asset: Asset) -> str | None:
     return db.scalar(select(AssetTranscript.text).where(AssetTranscript.asset_id == asset.id)) if db is not None else None
 
 
+def media_types(asset: Asset) -> str | list[str]:
+    """Valeurs du filtre `type` : la famille du fichier, et « subclip » pour un subclip (qui reste aussi une vidéo)."""
+    family = asset.mime_type.split("/", 1)[0]
+    return [family, "subclip"] if asset.subclip_id else family
+
+
 def build_document(asset: Asset, folder: Folder | None, defs: list[FieldDef] | None = None) -> dict:
     """Document indexé pour un asset (métadonnées seulement). `defs` : schéma des champs descriptifs, relu dans la
     session de l'asset si absent (champs standards par défaut sans session)."""
@@ -130,7 +136,7 @@ def build_document(asset: Asset, folder: Folder | None, defs: list[FieldDef] | N
         "title": asset.title,
         "filename": asset.filename,
         "mime_type": asset.mime_type,
-        "media_type": asset.mime_type.split("/", 1)[0],
+        "media_type": media_types(asset),
         "detected_kind": meta.get("detected_kind"),
         "status": asset.status.value,
         "size_bytes": asset.size_bytes,

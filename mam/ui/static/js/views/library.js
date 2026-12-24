@@ -47,7 +47,7 @@ export const formatBools = (map) => Object.entries(map || {}).filter(([k, v]) =>
   .map(([k, v]) => `${k}=${v}`).join(';') || undefined;
 
 export const SORTS = [['', 'Tri par défaut'], ['relevance', 'Pertinence'], ['newest', 'Plus récents'], ['oldest', 'Plus anciens'], ['title', 'Titre (A→Z)']];
-export const TYPES = [['', 'Tous les types'], ['video', 'Vidéo'], ['audio', 'Audio'], ['image', 'Image'], ['application', 'Document']];
+export const TYPES = [['', 'Tous les types'], ['video', 'Vidéo'], ['audio', 'Audio'], ['subclip', 'Subclip'], ['application', 'Document']];
 export const STATUSES = [['', 'Tous les statuts'], ['pending', 'En attente'], ['processing', 'En cours'], ['indexed', 'Indexé'], ['failed', 'En échec']];
 const TYPE_ICON = { Vidéo: 'media', Audio: 'activity', Image: 'grid', Document: 'list' };
 
