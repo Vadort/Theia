@@ -7,6 +7,7 @@ import { announce, busy, errorState, h, loadingState, pageHeader, replace, state
 import { ACCESS_LABELS, KIND_LABELS, SERVICE_LABELS, accessLabel, formatClock, formatRelative, mediaTypeLabel, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { canUpload, folderPath } from '../perm.js';
+import { projectLogo } from '../projectlogo.js';
 import { mediaToken } from '../store.js';
 
 const STATUSES = ['pending', 'processing', 'indexed', 'failed'];
@@ -127,7 +128,7 @@ export async function render({ api, state, main, signal }) {
       return;
     }
     replace(recent.body, h('ul', { class: 'grid' }, items.map((a) => {
-      const thumb = h('div', { class: 'thumb', 'aria-hidden': 'true' }, icon('media', { size: 28 }));
+      const thumb = h('div', { class: 'thumb', 'aria-hidden': 'true' }, projectLogo(a.filename, 72) || icon('media', { size: 28 }));
       if (token && a.thumbnail_ready) {
         const img = h('img', { src: mediaUrl(a.id, 'thumbnail', token), alt: '', loading: 'lazy' });
         img.addEventListener('error', () => replace(thumb, icon('media', { size: 28 })));
@@ -136,7 +137,7 @@ export async function render({ api, state, main, signal }) {
       }
       if (a.duration_seconds) thumb.append(h('span', { class: 'duration' }, formatClock(a.duration_seconds)));
       if (a.clip) thumb.append(h('span', { class: 'clip-badge' }, 'Subclip'));
-      return h('li', {}, h('a', { class: `card tile${a.clip ? ' is-clip' : ''}`, href: `#/assets/${a.id}` }, thumb,
+      return h('li', {}, h('a', { class: 'card tile', href: `#/assets/${a.id}` }, thumb,
         h('span', { class: 'tile-title' }, a.title),
         h('span', { class: 'tile-meta' }, h('span', {}, `${mediaTypeLabel(a.mime_type)} · ${formatRelative(a.created_at)}`), statusBadge(a.status))));
     })));

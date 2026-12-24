@@ -1,4 +1,4 @@
-"""Projets de montage liés aux médias (mam.projects) : médias cités, liens automatiques et manuels, droits, versions."""
+"""Projets de montage liés aux médias (mam.projects) : médias cités, dépôt, LUT, droits, arborescence."""
 import gzip
 import io
 import uuid
@@ -67,30 +67,25 @@ def projects_mime(name):
     return mime_for(name)
 
 
-def test_indexing_links_the_cited_media(env):  # noqa: F811
+def test_indexing_names_the_used_media_without_linking(env):  # noqa: F811
     client, Session, queue, folders, login, login_op, root, ids = env
     with Session() as s:
         home = s.get(Asset, ids["asset"]).folder_id
-        other = create_folder(s, "Ailleurs", None)
-        s.flush()
-        a001, twin, plage = _add(s, home, "a001.mxf"), _add(s, other.id, "A001.mxf"), _add(s, other.id, "Été & plage.mov")
-        project = _add(s, home, "montage.prproj")
+        _add(s, home, "a001.mxf")
+        project, edl = _add(s, home, "montage.prproj"), _add(s, home, "montage.fcpxml")
         s.commit()
-        pid, wanted, left = project.id, {a001.id, plage.id}, twin.id
+        pid, other = project.id, edl.id
     worker = Indexer(Session, Store(PRPROJ), queue, probe=lambda *a: pytest.fail("ffprobe inutile"))
     worker.index(str(pid))
+    worker.index(str(other))
     with Session() as s:
         p = s.get(Asset, pid)
         assert p.status is AssetStatus.INDEXED and p.media_metadata["project"]["software"] == "Premiere Pro"
-        assert len(p.media_metadata["project"]["media"]) == 3
-        links = s.query(AssetLink).all()
-        assert {ln.media_id for ln in links} == wanted and left not in wanted and all(ln.auto and ln.document_id == pid for ln in links)
-    Indexer(Session, Store(gzip.compress(b"<p>A001.mxf</p>")), queue).index(str(pid))          # nouvelle version : relue
+        assert len(p.media_metadata["project"]["media"]) == 3 and s.query(AssetLink).count() == 0
+        assert "project" not in s.get(Asset, other).media_metadata                     # échange de montage : document ordinaire
+    Indexer(Session, Store(b"\x1f\x8bcass\xc3\xa9"), queue).index(str(pid))                       # illisible : projet gardé
     with Session() as s:
-        assert [ln.media_id for ln in s.query(AssetLink)] == [a001.id]
-    Indexer(Session, Store(b"\x1f\x8bcass\xc3\xa9"), queue).index(str(pid))                       # illisible : liens gardés
-    with Session() as s:
-        assert s.get(Asset, pid).status is AssetStatus.INDEXED and s.query(AssetLink).count() == 1
+        assert s.get(Asset, pid).status is AssetStatus.INDEXED
 
 
 def test_manual_link_rights_and_removal(env):  # noqa: F811
@@ -108,9 +103,9 @@ def test_manual_link_rights_and_removal(env):  # noqa: F811
         assert client.post(f"/assets/{media}/links", headers=h, json={"asset_id": project}).status_code == 204
     assert client.post(f"/assets/{hidden}/links", headers=h, json={"asset_id": media}).status_code == 204
     rows = client.get(f"/assets/{media}/links", headers=h).json()
-    assert [(r["software"], r["file_version"], r["auto"], r["can_edit"]) for r in rows] == [
-        ("After Effects", 1, False, True), ("DaVinci Resolve", 1, False, True)]
-    assert [r["id"] for r in client.get(f"/assets/{project}/links", headers=h).json()] == [media]
+    assert [(r["software"], r["file_version"], r["can_edit"]) for r in rows] == [
+        ("After Effects", 1, True), ("DaVinci Resolve", 1, True)]
+    assert client.get(f"/assets/{project}/links", headers=h).json() == []              # la fiche d'origine n'est pas un fichier du projet
     seen = client.get(f"/assets/{media}/links", headers=login_op())                  # lecteur du NAS, sans accès à « Secret »
     assert seen.status_code == 200 and [(r["id"], r["can_edit"]) for r in seen.json()] == [(project, False)]
     assert client.post(f"/assets/{media}/links", headers=login_op(), json={"asset_id": project}).status_code == 403
@@ -120,30 +115,43 @@ def test_manual_link_rights_and_removal(env):  # noqa: F811
     assert client.get(f"/assets/{media}", headers=h).status_code == 200
 
 
-def test_project_folder_keeps_its_tree(env):  # noqa: F811
+def test_project_folder_keeps_its_tree_and_luts_have_no_page(env):  # noqa: F811
     client, Session, queue, folders, login, login_op, root, ids = env
     h, media = login("admin"), str(ids["asset"])
 
-    def upload(name, data, **form):
-        r = client.post("/assets", headers=h, data={"title": name, **form}, files={"file": (name, data, "application/octet-stream")})
+    def upload(name, data):
+        r = client.post("/assets", headers=h, data={"title": name}, files={"file": (name, data, "application/octet-stream")})
         assert r.status_code == 201, r.text
         return r.json()["id"]
-    project, lut, voice = upload("film.drp", _zip(a="b")), upload("log.cube", b"LUT_3D_SIZE 2"), upload("voix.wav", b"RIFFson")
+    refused = client.post("/assets", headers=h, data={"title": "x"}, files={"file": ("LOG.CUBE", b"LUT", "application/octet-stream")})
+    assert refused.status_code == 422 and "Resolve" in refused.json()["detail"][0]["msg"]
+    project, premiere, voice = upload("film.drp", _zip(a="b")), upload("film.prproj", PRPROJ), upload("voix.wav", b"RIFFson")
     put = lambda other, **body: client.post(f"/assets/{project}/links", headers=h, json={"asset_id": other, **body}).status_code  # noqa: E731
     for bad in ("../x", "/etc/x", "a//b", "C:\\x", "a/\x00", "x" * 1001):
-        assert put(lut, path=bad) == 422, bad
-    assert [put(project, path="Projets/film.drp"), put(lut, path="Étalonnage/log.cube"), put(voice)] == [204] * 3
-    rows = {r["title"]: (r["path"], r["grade"]) for r in client.get(f"/assets/{project}/links", headers=h).json()}
-    assert rows == {"log.cube": ("Étalonnage/log.cube", "LUT"), "voix.wav": (None, None)}
+        assert put(voice, path=bad) == 422, bad
+    assert [put(project, path="Projets/film.drp"), put(voice, path="Audio/voix.wav")] == [204] * 2
+    assert client.post(f"/assets/{media}/links", headers=h, json={"asset_id": voice}).status_code == 422      # aucun projet
+
+    def lut(target, name="log.cube", data=b"LUT_3D_SIZE 2", who=h, **form):
+        return client.post(f"/assets/{target}/luts", headers=who, data=form, files={"file": (name, data, "application/octet-stream")}).status_code
+    assert [lut(premiere), lut(media), lut(project, "x.mov"), lut(project, data=b""), lut(project, path="../x.cube"), lut(project, path="a.exe")] == [422, 422, 422, 400, 422, 422]
+    assert lut(project, who=login_op()) in (403, 404) and lut(project, who={}) == 401
+    assert [lut(project, data=b"ancienne", path="Étalonnage/log.cube"), lut(project, path="Étalonnage/log.cube"), lut(project, "b.3dl")] == [201] * 3
+    luts = client.get(f"/assets/{project}/attachments", headers=h).json()
+    assert sorted((a["name"], a["source"]) for a in luts) == [("LUT/b.3dl", "LUT"), ("Étalonnage/log.cube", "LUT")]      # même place : remplacée
+    one = next(a for a in luts if a["name"].startswith("É"))
+    r = client.get(f"/attachments/{one['id']}/download", headers=h)
+    assert r.content == b"LUT_3D_SIZE 2" and r.headers["content-disposition"].endswith("''log.cube")
     r = client.get(f"/assets/{project}/project.zip", headers=h)
     assert r.status_code == 200 and "film.drp.zip" in r.headers["content-disposition"], r.text
     with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-        assert z.testzip() is None and sorted(z.namelist()) == ["Médias/voix.wav", "Projets/film.drp", "Étalonnage/log.cube"]
+        assert z.testzip() is None and sorted(z.namelist()) == ["Audio/voix.wav", "LUT/b.3dl", "Projets/film.drp", "Étalonnage/log.cube"]
         assert z.read("Étalonnage/log.cube") == b"LUT_3D_SIZE 2"
     assert client.get(f"/assets/{project}/project.zip").status_code == 401
-    assert put(media) == 204                                                # original absent du stockage : l'archive reste complète
+    assert put(media) == 204 and len(client.get(f"/assets/{project}/links", headers=h).json()) == 1
+    assert put(media, path="Médias/jt.mxf") == 204                                                # original absent du stockage : l'archive reste complète
     with zipfile.ZipFile(io.BytesIO(client.get(f"/assets/{project}/project.zip", headers=h).content)) as z:
-        assert z.testzip() is None and z.read("FICHIERS MANQUANTS.txt").decode() == "Médias/jt.mxf\n" and len(z.namelist()) == 4
+        assert z.testzip() is None and z.read("FICHIERS MANQUANTS.txt").decode() == "Médias/jt.mxf\n" and len(z.namelist()) == 5
 
 
 def test_two_files_never_share_a_place():

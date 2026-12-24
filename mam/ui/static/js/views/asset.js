@@ -20,7 +20,8 @@ import { decisionNode, encoderNode } from '../decision.js';
 import { sendSection } from '../send.js';
 import { subclipSection } from '../subclips.js';
 import { transcriptSection } from '../transcript.js';
-import { linkedSection, projectKind } from '../linked.js';
+import { linkedSection } from '../linked.js';
+import { projectKind, projectLogo } from '../projectlogo.js';
 import { annotationsSection } from '../annotations.js';
 import { sendToWorkflow } from '../workflow-send.js';
 
@@ -94,6 +95,8 @@ export const previewSettles = (st) => st.mode === 'pending' || st.mode === 'live
  *  marqueurs IN/OUT (fiche média, subclips), exposée sur le nœud renvoyé (`node.markers`). */
 export function previewNode(asset, token, tokenError, canEdit, reload, api, opts = {}) {
   const box = (cls, ...children) => h('div', { class: `preview ${cls}` }, ...children);
+  const logo = projectLogo(asset.filename, 128);      // projet de montage : repère du logiciel, rien à lire
+  if (logo) return box('', logo);
   if (tokenError) {
     return box('', h('p', {}, `Aperçu momentanément indisponible : ${tokenError.message}`),
       h('button', { type: 'button', class: 'btn', onclick: reload }, 'Réessayer'));
@@ -444,7 +447,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
         moveForm, annots?.reportButton || null, h('span', { class: 'spacer' }), actions) : null;
 
     // Fiche d'un projet de montage : ses fichiers d'abord.
-    const linksTab = { id: 'links', label: 'Projets liés', title: 'Projets de montage et assets liés', nodes: h('div', { class: 'card' }, links.node) };
+    const linksTab = { id: 'links', label: projectKind(asset.filename) ? 'Projet' : 'Projets', title: 'Projets Premiere Pro, After Effects et DaVinci Resolve', nodes: h('div', { class: 'card' }, links.node) };
     const tabs = assetTabs([
       projectKind(asset.filename) ? linksTab : null,
       { id: 'meta', label: 'Métadonnées', nodes: h('div', { class: 'meta-cards' },

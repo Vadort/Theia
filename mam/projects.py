@@ -1,8 +1,9 @@
-"""Assets liés : projets de montage (Premiere Pro, After Effects, DaVinci Resolve…) et autres documents rattachés aux médias.
+"""Projets de montage Premiere Pro, After Effects et DaVinci Resolve.
 
-Un projet est un asset ordinaire (dossier, droits, versions, téléchargement) ; `asset_links` le relie à ses médias. À son
-indexation, les noms de fichiers qu'il cite sont lus et les médias du même nom reliés d'eux-mêmes. Le projet n'est jamais
-exécuté ni modifié : lecture d'octets seulement, bornée en taille (fichier venu de l'extérieur, éventuellement compressé)."""
+Un projet est un asset ordinaire (dossier, droits, versions, téléchargement). `asset_links` garde la fiche d'où il a été
+déposé et les fichiers de son dossier ; rien n'est relié automatiquement. Les LUT d'un projet Resolve sont des pièces jointes
+du projet, sans fiche. À l'indexation, les noms des médias utilisés sont lus pour information. Le projet n'est jamais exécuté
+ni modifié : lecture d'octets seulement, bornée en taille (fichier venu de l'extérieur, éventuellement compressé)."""
 from __future__ import annotations
 
 import logging
@@ -14,7 +15,7 @@ import zlib
 from datetime import datetime
 from urllib.parse import unquote
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from mam.mediatypes import EXTRA_TYPES, extension, is_media_name
@@ -23,10 +24,9 @@ from mam.models import Asset, AssetLink
 log = logging.getLogger(__name__)
 
 # Extension → logiciel affiché.
-PROJECT_KINDS = {"prproj": "Premiere Pro", "aep": "After Effects", "aepx": "After Effects", "drp": "DaVinci Resolve",
-                 "drt": "DaVinci Resolve", "fcpxml": "Montage (FCPXML)", "otio": "Montage (OpenTimelineIO)", "edl": "Montage (EDL)"}
-# Fichiers d'étalonnage (LUT, CDL) : accompagnent un projet, ne citent aucun média.
-GRADE_KINDS = {"cube": "LUT", "3dl": "LUT", "cdl": "CDL"}
+PROJECT_KINDS = {"prproj": "Premiere Pro", "aep": "After Effects", "aepx": "After Effects", "drp": "DaVinci Resolve"}
+LUT_KINDS = {"cube", "3dl", "cdl"}       # étalonnage : pièces jointes d'un projet Resolve (`source` = LUT_SOURCE)
+LUT_SOURCE = "LUT"
 MAX_PATH = 1000
 MAX_FILE = 2 * 1024 ** 3                 # au-delà : projet gardé, médias non cherchés
 MAX_READ = 512 * 1024 ** 2               # octets lus après décompression, tout compris
@@ -132,7 +132,7 @@ def read_project(storage, asset: Asset) -> dict | None:
             try:
                 media = cited_media(tmp)
             except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError, ValueError, OSError) as exc:
-                log.warning("projet illisible : médias non reliés", extra={"event": "project_unreadable", "asset_id": str(asset.id),
+                log.warning("projet illisible : médias utilisés inconnus", extra={"event": "project_unreadable", "asset_id": str(asset.id),
                                                                            "error": " ".join(str(exc).split())[:200]})
     return {"software": kind, "media": media}
 
@@ -147,15 +147,15 @@ def clean_path(raw: str) -> str:
     return "/".join(p.strip() for p in parts)
 
 
-def tree(project: Asset, rows: list[tuple[Asset, str | None]], own: str | None) -> list[tuple[str, Asset]]:
-    """[(chemin, asset)] du dossier du projet : chemins gardés au dépôt ; sinon médias dans « Médias », LUT dans « LUT »."""
-    out: list[tuple[str, Asset]] = []
+def tree(project: Asset, rows: list[tuple], own: str | None) -> list[tuple]:
+    """[(chemin, asset ou LUT)] du dossier du projet : chemins gardés au dépôt ; sinon médias dans « Médias »."""
+    out: list[tuple] = []
     used: set[str] = set()
     for asset, path in [(project, own), *rows]:
         if not path:
             name = re.sub(r'[\x00-\x1f\x7f/\\:*?"<>|]', "_", asset.filename).strip(". ") or str(asset.id)
             root = asset.id == project.id or extension(name) in PROJECT_KINDS
-            path = name if root else f"{'LUT' if extension(name) in GRADE_KINDS else 'Médias'}/{name}"
+            path = name if root else f"Médias/{name}"
         stem, dot, ext = path.rpartition(".")
         candidate, n = path, 2
         while candidate.lower() in used:
@@ -220,7 +220,7 @@ def pair(a: Asset, b: Asset) -> tuple[uuid.UUID, uuid.UUID]:
     return (a.id, b.id) if str(a.id) < str(b.id) else (b.id, a.id)
 
 
-def link(db: Session, a: Asset, b: Asset, auto: bool = False, path: str | None = None) -> bool:
+def link(db: Session, a: Asset, b: Asset, path: str | None = None) -> bool:
     """Relie deux assets ; False si rien n'a changé. `path` : place de `b` dans le dossier du projet `a` (de `a` lui-même si
     b est a : seul lien d'un asset vers lui-même, jamais affiché)."""
     doc, media = (a.id, b.id) if path else pair(a, b)
@@ -228,10 +228,10 @@ def link(db: Session, a: Asset, b: Asset, auto: bool = False, path: str | None =
     if row is None and path:
         unlink(db, a.id, b.id)
     if row is None:
-        db.add(AssetLink(document_id=doc, media_id=media, auto=auto, path=path))
+        db.add(AssetLink(document_id=doc, media_id=media, path=path))
         return True
     if path and row.path != path:
-        row.path, row.auto = path, False
+        row.path = path
         return True
     return False
 
@@ -241,31 +241,13 @@ def unlink(db: Session, a: uuid.UUID, b: uuid.UUID) -> bool:
                                                   (AssetLink.document_id == b) & (AssetLink.media_id == a)))).rowcount > 0
 
 
-def linked(db: Session, asset_id: uuid.UUID) -> list[tuple[Asset, AssetLink]]:
-    rows = db.execute(select(Asset, AssetLink).join(AssetLink, or_(
-        (AssetLink.document_id == asset_id) & (AssetLink.media_id == Asset.id),
-        (AssetLink.media_id == asset_id) & (AssetLink.document_id == Asset.id))).where(Asset.id != asset_id))
-    out = [(a, ln) for a, ln in rows]
+def linked(db: Session, asset: Asset) -> list[tuple[Asset, AssetLink]]:
+    """Projet : fichiers de son dossier (liens avec un chemin ; la fiche d'où il a été déposé n'en fait pas partie). Autre
+    asset : projets déposés depuis sa fiche ou dont il est un fichier."""
+    if kind_of(asset.filename):
+        on = (AssetLink.document_id == asset.id) & (AssetLink.media_id == Asset.id) & AssetLink.path.is_not(None)
+    else:
+        on = (AssetLink.media_id == asset.id) & (AssetLink.document_id == Asset.id)
+    out = [(a, ln) for a, ln in db.execute(select(Asset, AssetLink).join(AssetLink, on).where(Asset.id != asset.id))]
     return sorted(out, key=lambda r: (kind_of(r[0].filename) is None, (r[0].title or "").lower()))
 
-
-def link_cited(db: Session, project: Asset, names: list[str]) -> int:
-    """Relie le projet aux médias de Theia du même nom de fichier. Nom porté par plusieurs médias : celui du dossier du
-    projet, sinon aucun (dans le doute, le lien reste à faire à la main). Subclips écartés : ils portent le nom du parent."""
-    db.execute(delete(AssetLink).where(AssetLink.document_id == project.id, AssetLink.auto, AssetLink.path.is_(None)))      # nouvelle version : relus
-    db.flush()
-    wanted = {n.lower() for n in names}
-    found: dict[str, list[Asset]] = {}
-    ordered = sorted(wanted)
-    for i in range(0, len(ordered), 500):
-        for a in db.scalars(select(Asset).where(or_(func.lower(Asset.filename).in_(ordered[i:i + 500]),
-                                                    Asset.filename.in_([n for n in names if n.lower() in set(ordered[i:i + 500])])), Asset.subclip_id.is_(None),
-                                                Asset.id != project.id)):
-            found.setdefault(a.filename.lower(), []).append(a)
-    n = 0
-    for same in found.values():
-        if len(same) > 1:
-            same = [a for a in same if a.folder_id == project.folder_id]
-        if len(same) == 1 and link(db, project, same[0], auto=True):
-            n += 1
-    return n

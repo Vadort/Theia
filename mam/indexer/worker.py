@@ -133,10 +133,8 @@ class Indexer:
             media_expected = asset.mime_type.startswith(PROBED_PREFIXES) or is_media_name(asset.filename)
             if not media_expected and not is_generic(asset.mime_type):
                 # Type non média : on indexe les métadonnées de base sans appeler ffprobe.
-                from mam.projects import link_cited, read_project
-                project = read_project(self.storage, asset)      # projet de montage : relié aux médias qu'il cite
-                if project and project["media"]:
-                    link_cited(db, asset, project["media"])
+                from mam.projects import read_project
+                project = read_project(self.storage, asset)      # projet de montage : noms des médias qu'il utilise
                 self._finish(db, asset, AssetStatus.INDEXED, {**base, "detected_kind": None, **({"project": project} if project else {})},
                              None, None)
                 return None

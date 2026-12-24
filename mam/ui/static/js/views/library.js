@@ -10,6 +10,7 @@ import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, medi
 import { icon } from '../icons.js';
 import { buildTree, can, canMoveTo, canRunWorkflows, folderPath, hasCap } from '../perm.js';
 import { parseFps } from '../player.js';
+import { projectLogo } from '../projectlogo.js';
 import { sendToWorkflow } from '../workflow-send.js';
 import { folderById, mediaToken } from '../store.js';
 import { previewNode as assetPreview, previewState } from './asset.js';
@@ -348,7 +349,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     } else {
       const text = st.mode === 'pending' ? 'Aperçu en préparation.' : st.mode === 'failed' ? 'Aperçu indisponible : le traitement a échoué.'
           : 'Pas d’aperçu pour ce type de média.';
-      previewNode = h('div', { class: 'preview' }, h('p', {}, text));
+      previewNode = h('div', { class: 'preview' }, projectLogo(a.filename, 96) || h('p', {}, text));
     }
     const f = a.folder_id ? folderById(a.folder_id) : null;
     const pair = (k, v) => [h('dt', {}, k), h('dd', {}, v ?? '—')];
@@ -573,7 +574,7 @@ export const clipBadge = (a) => (a.clip ? h('span', { class: 'clip-badge', title
 
 function thumbFor(a, token) {
   const type = mediaTypeLabel(a.mime_type);
-  const symbol = icon(TYPE_ICON[type] || 'empty', { size: 16 });
+  const symbol = projectLogo(a.filename, 32) || icon(TYPE_ICON[type] || 'empty', { size: 16 });
   const box = h('span', { class: 'row-thumb', 'aria-hidden': 'true' }, symbol);
   if (token && a.thumbnail_ready) {
     const img = h('img', { src: mediaUrl(a.id, 'thumbnail', token), alt: '', loading: 'lazy', decoding: 'async' });
@@ -615,7 +616,7 @@ function missingDot(a) {
 function gridView(items, token = null, decorate = (el) => el, sel = null) {
   return h('ul', { class: 'grid' }, items.map((a, i) => {
     const type = mediaTypeLabel(a.mime_type);
-    const symbol = icon(TYPE_ICON[type] || 'empty', { size: 28 });
+    const symbol = projectLogo(a.filename, 72) || icon(TYPE_ICON[type] || 'empty', { size: 28 });
     const thumb = h('div', { class: 'thumb', 'aria-hidden': 'true' }, symbol);
     if (token && a.thumbnail_ready) {
       // Vignette servie par l'API ; en cas d'échec, retour au symbole du type de média.
@@ -626,7 +627,7 @@ function gridView(items, token = null, decorate = (el) => el, sel = null) {
     }
     if (a.duration_seconds) thumb.append(h('span', { class: 'duration' }, formatClock(a.duration_seconds)));
     if (a.clip) thumb.append(clipBadge(a));
-    return decorate(h('li', { 'data-asset': a.id, 'aria-label': `${a.title}, ${a.clip ? 'subclip, ' : ''}${statusLabel(a.status)}` }, h('div', { class: `card tile${a.clip ? ' is-clip' : ''}` },
+    return decorate(h('li', { 'data-asset': a.id, 'aria-label': `${a.title}, ${a.clip ? 'subclip, ' : ''}${statusLabel(a.status)}` }, h('div', { class: `card tile` },
       sel ? h('span', { class: 'tile-check' }, checkCell(sel, a, 'span')) : null,
       thumb,
       h('a', { class: 'tile-title', href: `#/assets/${a.id}` }, a.title),

@@ -362,6 +362,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     transcript: (assetId, signal) => request('GET', `/assets/${assetId}/transcript`, { signal }),
     links: (assetId, signal) => request('GET', `/assets/${assetId}/links`, { signal }),
     linkAsset: (assetId, otherId, path = null) => request('POST', `/assets/${assetId}/links`, { json: { asset_id: otherId, path } }),
+    addLut: (assetId, form, opts = {}) => upload(form, { ...opts, path: `/assets/${encodeURIComponent(assetId)}/luts` }),
     unlinkAsset: (assetId, otherId) => request('DELETE', `/assets/${assetId}/links/${otherId}`),
     markers: (assetId, signal) => request('GET', `/assets/${assetId}/markers`, { signal }),
     clearMarkers: (assetId) => request('DELETE', `/assets/${assetId}/markers`),

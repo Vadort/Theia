@@ -109,8 +109,9 @@ def download_attachment(attachment_id: uuid.UUID, request: Request, db: Annotate
                         principal: Annotated[Principal, Depends(media_principal)]) -> StreamingResponse:
     """Télécharge la pièce jointe (en-tête Authorization ou jeton média `access`)."""
     att = _attachment(db, principal, attachment_id, Right.READ)
-    ascii_name = att.name.encode("ascii", "replace").decode().replace('"', "_")
-    disposition = f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(att.name)}'
+    name = att.name.rsplit("/", 1)[-1]                     # LUT d'un projet : « LUT/nom.cube »
+    ascii_name = name.encode("ascii", "replace").decode().replace('"', "_")
+    disposition = f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(name)}'
     return _stream(request, storage, att.storage_key, att.mime_type, disposition, db=db)
 
 

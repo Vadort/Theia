@@ -1,20 +1,17 @@
-// Fiche média : projets de montage (Premiere Pro, After Effects, DaVinci Resolve…) et autres assets liés.
-// Chaque projet se télécharge et se redépose ici même : le fichier redéposé devient une nouvelle version, l'ancienne est
-// conservée. Un projet déposé est relié de lui-même aux médias qu'il cite (même nom de fichier).
-import { mediaUrl } from './api.js';
-import { announce, busy, formMessage, h, replace } from './dom.js';
+// Projets de montage (Premiere Pro, After Effects, DaVinci Resolve). Sur un média : les projets déposés depuis sa fiche.
+// Sur un projet : ses fichiers, rangés par dossier, et ses LUT (Resolve seulement, sans fiche). Un projet se télécharge et se
+// redépose ici même : le fichier redéposé devient une nouvelle version, l'ancienne est conservée.
+import { attachmentUrl, mediaUrl } from './api.js';
+import { announce, busy, confirmDialog, formMessage, h, replace } from './dom.js';
 import { formatBytes, formatDate } from './format.js';
 import { icon } from './icons.js';
+import { PROJECT_KINDS, extensionOf, projectKind, projectLogo } from './projectlogo.js';
 
-export const PROJECT_KINDS = { prproj: 'Premiere Pro', aep: 'After Effects', aepx: 'After Effects', drp: 'DaVinci Resolve', drt: 'DaVinci Resolve',
-  fcpxml: 'Montage (FCPXML)', otio: 'Montage (OpenTimelineIO)', edl: 'Montage (EDL)' };
-const GRADES = ['cube', '3dl', 'cdl'];                // LUT et CDL d'étalonnage : déposées comme les projets
-const ACCEPT = [...Object.keys(PROJECT_KINDS), ...GRADES].map((e) => `.${e}`).join(',');
+const LUTS = ['cube', '3dl', 'cdl'];
+const accept = (list) => list.map((e) => `.${e}`).join(',');
+const isLut = (name) => LUTS.includes(extensionOf(name));
 const BUSY = new Set(['pending', 'processing']);
 
-export const extensionOf = (name) => (/\.([^.]+)$/.exec(name || '')?.[1] || '').toLowerCase();
-/** Logiciel d'un fichier de projet, ou null. */
-export const projectKind = (name) => PROJECT_KINDS[extensionOf(name)] || null;
 /** Message si `file` ne peut pas devenir une version de `current` (autre type de fichier), sinon null. */
 export function versionMismatch(current, file) {
   const want = extensionOf(current);
@@ -46,13 +43,13 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
   const list = h('div', {});
   const tools = h('div', {});
   let items = [];
-  let timer = 0;
+  let luts = [];
   let poll = 0;
   let sending = false;                                 // envoi en cours : la liste (et le bouton de progression) reste en place
 
   /** Bouton qui ouvre le choix de fichier puis l'envoie, avec la progression dans son libellé. */
-  function fileButton(label, accept, send, cls = 'btn btn-small', folder = false) {
-    const input = h('input', { type: 'file', accept, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
+  function fileButton(label, types, send, cls = 'btn btn-small', folder = false) {
+    const input = h('input', { type: 'file', accept: types, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
     if (folder) input.webkitdirectory = true;
     const button = h('button', { type: 'button', class: `${cls} requires-online`, onclick: () => input.click() }, icon('upload', { size: 14 }), ` ${label}`);
     input.addEventListener('change', async () => {
@@ -92,12 +89,23 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
   }
 
   async function addProject(file, onProgress) {
-    if (!projectKind(file.name) && !GRADES.includes(extensionOf(file.name))) {
-      throw new Error('Choisissez un projet Premiere Pro, After Effects ou DaVinci Resolve, une LUT (.cube, .3dl, .cdl), ou un FCPXML, OTIO, EDL.');
-    }
+    if (!projectKind(file.name)) throw new Error('Choisissez un projet Premiere Pro (.prproj), After Effects (.aep, .aepx) ou DaVinci Resolve (.drp).');
     const made = await create(file, onProgress);
     await api.linkAsset(asset.id, made.id);
-    formMessage(msg, 'ok', `« ${made.title} » déposé et lié à ce média.`);
+    formMessage(msg, 'ok', `Projet « ${made.title} » déposé.`);
+  }
+
+  async function putLut(projectId, file, path, onProgress) {
+    const form = new FormData();
+    if (path) form.append('path', path);
+    form.append('file', file, file.name);
+    await api.addLut(projectId, form, { onProgress }).promise;
+  }
+
+  async function addLut(file, onProgress) {
+    if (!isLut(file.name)) throw new Error('Choisissez une LUT : .cube, .3dl ou .cdl.');
+    await putLut(asset.id, file, null, onProgress);
+    formMessage(msg, 'ok', `LUT « ${file.name} » ajoutée au projet.`);
   }
 
   /** Dossier de projet entier : chaque fichier devient un asset, rangé à la même place autour du projet. Redéposé, il met à
@@ -106,8 +114,11 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
     const chosen = folderFiles(files);
     if (!chosen.length) throw new Error('Ce dossier ne contient aucun fichier à déposer.');
     const heads = chosen.filter(({ file }) => projectKind(file.name));
-    // Pivot : le projet du dossier s'il est seul, sinon l'asset affiché.
-    const head = !projectKind(asset.filename) && heads.length === 1 ? heads[0] : null;
+    // Pivot : le projet affiché, sinon celui du dossier.
+    const head = projectKind(asset.filename) ? null : heads[0];
+    if (!projectKind(asset.filename) && heads.length !== 1) {
+      throw new Error(heads.length ? 'Ce dossier contient plusieurs projets : déposez un dossier par projet.' : 'Ce dossier ne contient aucun projet Premiere Pro, After Effects ou DaVinci Resolve.');
+    }
     const failed = [];
     let hub = asset;
     let known = items;
@@ -115,8 +126,8 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
     const step = (p) => onProgress(p, `${done + 1}/${chosen.length} · `);
     const deposit = async ({ file, path }, existing) => {
       if (existing) {
-        // Même taille : inchangé, sauf un projet ou une LUT, petits et souvent modifiés sans changer de taille.
-        if (existing.size_bytes === file.size && !projectKind(file.name) && !GRADES.includes(extensionOf(file.name))) return existing;
+        // Même taille : inchangé, sauf un projet, souvent modifié sans changer de taille.
+        if (existing.size_bytes === file.size && !projectKind(file.name)) return existing;
         const form = new FormData();
         form.append('file', file, file.name);
         await api.addVersion(existing.id, form, { onProgress: step }).promise;
@@ -134,6 +145,11 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
     for (const entry of chosen) {
       if (entry === head) continue;
       try {
+        if (isLut(entry.file.name)) {
+          await putLut(hub.id, entry.file, entry.path, step);
+          done += 1;
+          continue;
+        }
         const self = hub.id === asset.id && entry.file.name === asset.filename && projectKind(asset.filename);
         const made = await deposit(entry, self ? asset : known.find((i) => i.path === entry.path));
         await api.linkAsset(hub.id, made.id, entry.path);
@@ -166,76 +182,78 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
     const pending = BUSY.has(it.status);
     return h('li', { class: 'linked-item' },
       h('div', { class: 'linked-main' },
-        h('span', { class: 'linked-icon', 'aria-hidden': 'true' }, icon(it.software ? 'film' : 'file', { size: 18 })),
+        h('span', { class: 'linked-icon', 'aria-hidden': 'true' }, projectLogo(it.filename, 32) || icon('file', { size: 18 })),
         h('div', { class: 'linked-text' },
           own ? h('strong', {}, it.title) : h('a', { href: `#/assets/${it.id}` }, it.title),
-          h('div', { class: 'muted' }, [it.software || it.grade, `v${it.file_version}`, formatBytes(it.size_bytes),
-            it.file_version_at ? `déposée le ${formatDate(it.file_version_at)}` : null, it.auto ? 'trouvé dans le projet' : null,
-            pending ? 'enregistrement en cours' : null].filter(Boolean).join(' · ')))),
+          h('div', { class: 'muted' }, [it.software, `v${it.file_version}`, formatBytes(it.size_bytes),
+            it.file_version_at ? `déposée le ${formatDate(it.file_version_at)}` : null, pending ? 'enregistrement en cours' : null].filter(Boolean).join(' · ')))),
       h('div', { class: 'linked-actions' },
         token ? h('a', { class: 'btn btn-small', href: mediaUrl(it.id, 'original', token), download: it.filename,
           'aria-label': `Télécharger ${it.filename}` }, icon('download', { size: 14 }), ' Télécharger') : null,
         it.software && token ? h('a', { class: 'btn btn-small', href: mediaUrl(it.id, 'project.zip', token), download: '',
-          title: 'Le projet et ses fichiers liés, avec leur arborescence' }, icon('folder', { size: 14 }), ' Tout le dossier (.zip)') : null,
-        (it.software || it.grade) && it.can_edit && !pending ? fileButton('Déposer une nouvelle version', `.${extensionOf(it.filename)}`, depositVersion(it)) : null,
-        rights.edit && !own ? h('button', { type: 'button', class: 'btn btn-small btn-ghost requires-online', title: 'Retirer le lien (les deux assets sont conservés)',
-          onclick: (e) => removeLink(e.currentTarget, it) }, 'Délier') : null),
-      it.software || it.grade ? versionList(it) : null);
+          title: 'Le projet, ses fichiers et ses LUT, avec leur arborescence' }, icon('folder', { size: 14 }), ' Tout le dossier (.zip)') : null,
+        it.software && it.can_edit && !pending ? fileButton('Déposer une nouvelle version', `.${extensionOf(it.filename)}`, depositVersion(it)) : null,
+        rights.edit && !own ? h('button', { type: 'button', class: 'btn btn-small btn-ghost requires-online', title: 'Retirer de cette liste (le fichier est conservé dans Theia)',
+          onclick: (e) => removeLink(e.currentTarget, it) }, 'Retirer') : null),
+      it.software ? versionList(it) : null);
   }
 
   async function removeLink(button, it) {
     busy(button, true, 'Retrait…');
-    try { await api.unlinkAsset(asset.id, it.id); announce('Lien retiré.'); } catch (err) { formMessage(msg, 'error', err.message); }
+    try { await api.unlinkAsset(asset.id, it.id); announce('Retiré de la liste.'); } catch (err) { formMessage(msg, 'error', err.message); }
     await load();
+  }
+
+  function lutRow(lut) {
+    const token = getToken();
+    const parts = lut.name.split('/');
+    return h('li', { class: 'linked-item' },
+      h('div', { class: 'linked-main' }, h('span', { class: 'linked-icon', 'aria-hidden': 'true' }, icon('file', { size: 18 })),
+        h('div', { class: 'linked-text' }, h('span', {}, parts.pop()), h('div', { class: 'muted' }, [parts.join('/'), formatBytes(lut.size_bytes),
+          formatDate(lut.created_at)].filter(Boolean).join(' · ')))),
+      h('div', { class: 'linked-actions' },
+        token ? h('a', { class: 'btn btn-small', href: attachmentUrl(lut.id, token), download: '', 'aria-label': `Télécharger ${lut.name}` }, icon('download', { size: 14 }), ' Télécharger') : null,
+        rights.edit ? h('button', { type: 'button', class: 'btn btn-small btn-ghost requires-online', 'aria-label': `Supprimer ${lut.name}`, onclick: async (e) => {
+          const button = e.currentTarget;
+          if (!await confirmDialog({ title: 'Supprimer cette LUT ?', message: `« ${lut.name} » est supprimée du projet.`, confirmLabel: 'Supprimer', danger: true })) return;
+          busy(button, true, 'Suppression…');
+          try { await api.deleteAttachment(lut.id); announce('LUT supprimée.'); } catch (err) { formMessage(msg, 'error', err.message); }
+          await load();
+        } }, 'Supprimer') : null));
   }
 
   function render() {
     const software = projectKind(asset.filename);
-    const cited = asset.media_metadata?.project?.media;
-    const known = new Set(items.map((i) => i.filename.toLowerCase()));
-    const missing = (cited || []).filter((n) => !known.has(n.toLowerCase()));
-    const own = software ? { ...asset, software, can_edit: rights.edit, file_version: asset.file_version || 1 } : null;
-    replace(list,
-      own ? [h('h3', {}, `Projet ${software}`), h('ul', { class: 'linked-list' }, row(own, true)), h('h3', {}, `Médias du projet (${items.length})`)] : null,
-      items.length ? byFolder(items).map(([dir, group]) => [dir ? h('h4', { class: 'linked-dir' }, icon('folder', { size: 14 }), ` ${dir}`) : null,
-        h('ul', { class: 'linked-list' }, group.map((it) => row(it)))])
-        : h('p', { class: 'muted' }, own ? 'Aucun média de Theia ne porte le nom d’un fichier utilisé par ce projet.' : 'Aucun projet lié à ce média.'),
-      missing.length ? h('details', { class: 'linked-versions' }, h('summary', {}, `Fichiers utilisés par le projet et non liés (${missing.length})`),
-        h('ul', { class: 'annot-list' }, missing.slice(0, 200).map((n) => h('li', { class: 'mono' }, n)))) : null);
+    const used = asset.media_metadata?.project?.media || [];
+    const files = items.length ? byFolder(items).map(([dir, group]) => [dir ? h('h4', { class: 'linked-dir' }, icon('folder', { size: 14 }), ` ${dir}`) : null,
+      h('ul', { class: 'linked-list' }, group.map((it) => row(it)))]) : null;
+    if (!software) { replace(list, files || h('p', { class: 'muted' }, 'Aucun projet déposé pour ce média.')); return; }
+    const own = { ...asset, software, can_edit: rights.edit, file_version: asset.file_version || 1 };
+    replace(list, h('h3', {}, `Projet ${software}`), h('ul', { class: 'linked-list' }, row(own, true)),
+      files ? [h('h3', {}, `Fichiers du projet (${items.length})`), files] : null,
+      software === 'DaVinci Resolve' ? [h('h3', {}, `LUT (${luts.length})`), luts.length ? h('ul', { class: 'linked-list' }, luts.map(lutRow))
+        : h('p', { class: 'muted' }, 'Aucune LUT dans ce projet.')] : null,
+      used.length ? h('details', { class: 'linked-versions' }, h('summary', {}, `Médias utilisés par le projet (${used.length})`),
+        h('ul', { class: 'annot-list' }, used.slice(0, 200).map((n) => h('li', { class: 'mono' }, n)))) : null);
   }
 
   function renderTools() {
-    if (!rights.edit) { replace(tools); return; }
-    const results = h('ul', { class: 'linked-results' });
-    let last = 0;
-    const search = h('input', { type: 'search', id: 'linked-q', autocomplete: 'off', placeholder: 'Titre, nom de fichier ou ID', oninput: () => {
-      clearTimeout(timer);
-      timer = setTimeout(async () => {
-        const q = search.value.trim();
-        last += 1;
-        const mine = last;
-        if (q.length < 2) { replace(results); return; }
-        try {
-          const found = (await api.searchAssets({ q, limit: 8 })).items.filter((a) => a.id !== asset.id && !items.some((i) => i.id === a.id));
-          if (mine !== last) return;
-          replace(results, found.length ? found.map((a) => h('li', {}, h('button', { type: 'button', class: 'btn btn-small', onclick: async (e) => {
-            busy(e.currentTarget, true, 'Liaison…');
-            try { await api.linkAsset(asset.id, a.id); search.value = ''; replace(results); } catch (err) { formMessage(msg, 'error', err.message); }
-            await load();
-          } }, 'Lier'), h('span', {}, a.title), h('span', { class: 'muted mono' }, a.filename))) : h('li', { class: 'muted' }, 'Aucun résultat.'));
-        } catch (err) { if (mine === last) replace(results, h('li', {}, err.message)); }
-      }, 300);
-    } });
-    replace(tools, h('div', { class: 'linked-tools' },
-      rights.upload ? h('div', { class: 'linked-actions' }, fileButton('Ajouter un projet ou une LUT', ACCEPT, addProject, 'btn btn-primary'),
-        fileButton('Ajouter un dossier de projet', '', addFolder, 'btn', true)) : null,
-      h('div', { class: 'field' }, h('label', { for: 'linked-q' }, 'Lier un asset déjà dans Theia'), search)), results);
+    const software = projectKind(asset.filename);
+    replace(tools, rights.edit ? h('div', { class: 'linked-tools' }, h('div', { class: 'linked-actions' },
+      software === 'DaVinci Resolve' ? fileButton('Ajouter une LUT', accept(LUTS), addLut, 'btn btn-primary') : null,
+      rights.upload && !software ? fileButton('Déposer un projet', accept(Object.keys(PROJECT_KINDS)), addProject, 'btn btn-primary') : null,
+      rights.upload ? fileButton('Déposer un dossier de projet', '', addFolder, 'btn', true) : null)) : null);
   }
 
   async function load() {
     clearTimeout(poll);
     if (sending) return;
-    try { items = await api.links(asset.id); } catch (err) { formMessage(msg, 'error', err.message); return; }
+    const resolve = projectKind(asset.filename) === 'DaVinci Resolve';
+    try {
+      const [links, files] = await Promise.all([api.links(asset.id), resolve ? api.attachments(asset.id) : []]);
+      items = links;
+      luts = files.filter((f) => f.source === 'LUT');
+    } catch (err) { formMessage(msg, 'error', err.message); return; }
     if (sending) return;
     render();
     // Fichier déposé, pas encore enregistré : son bouton « nouvelle version » apparaît sans recharger la page.
@@ -255,6 +273,6 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
       if (newRights) renderTools();
       if (changed || newRights) load();
     },
-    destroy() { clearTimeout(timer); clearTimeout(poll); },
+    destroy() { clearTimeout(poll); },
   };
 }

@@ -825,7 +825,7 @@ class AssetTranscript(Base):
 
 
 class AssetLink(Base):
-    """Lien entre un document (projet Premiere, After Effects, Resolve…) et un média (mam.projects). Aucun fichier : supprimer
+    """Lien entre un projet (Premiere, After Effects, Resolve) et la fiche d'où il a été déposé ou un fichier de son dossier (mam.projects). Aucun fichier : supprimer
     l'un des deux assets retire seulement le lien."""
 
     __tablename__ = "asset_links"

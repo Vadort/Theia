@@ -23,7 +23,8 @@ from mam.asset_files import files_of, release_files
 from mam.auth import Principal
 from mam.config import get_settings
 from mam import live
-from mam.mediatypes import resolve
+from mam.mediatypes import extension, resolve
+from mam.projects import LUT_KINDS
 from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Folder, IngestRecording
 from mam.permissions import ALL_RIGHTS, Right, default_folder, effective_rights, readable_folder_ids
 from mam.pivot import get_pivot_settings, request_pivot
@@ -116,6 +117,9 @@ def create_asset(
     filename = (file.filename or "").strip()[:255]
     if not filename:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "nom de fichier manquant")
+    if extension(filename) in LUT_KINDS:
+        db.rollback()
+        raise HTTPException(422, [{"loc": ["body", "file"], "type": "value_error", "msg": "une LUT n'a pas de fiche : ajoutez-la dans un projet DaVinci Resolve (.drp)"}])
     mime_type = resolve(file.content_type, filename)   # type générique du navigateur : déduit de l'extension
 
     asset_id = uuid.uuid4()

@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-const { byFolder, folderFiles, projectKind, versionMismatch } = await import('../../mam/ui/static/js/linked.js');
+const { byFolder, folderFiles, versionMismatch } = await import('../../mam/ui/static/js/linked.js');
+const { projectKind } = await import('../../mam/ui/static/js/projectlogo.js');
 
 test('logiciel reconnu par l’extension', () => {
-  assert.deepEqual(['a.PRPROJ', 'b.aep', 'c.drp', 'd.mov', 'sans', ''].map(projectKind), ['Premiere Pro', 'After Effects', 'DaVinci Resolve', null, null, null]);
+  assert.deepEqual(['a.PRPROJ', 'b.aep', 'c.drp', 'd.mov', 'e.fcpxml', 'f.cube', 'sans', ''].map(projectKind), ['Premiere Pro', 'After Effects', 'DaVinci Resolve', null, null, null, null, null]);
 });
 test('une nouvelle version garde le type du projet', () => {
   assert.equal(versionMismatch('jt.prproj', 'jt_v2 (1).PRPROJ'), null);
