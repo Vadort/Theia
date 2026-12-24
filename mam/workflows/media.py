@@ -1056,14 +1056,15 @@ class MediaRunner:
         """Signe de vie pendant l'exécution d'un conteneur (script, transcription, FFmpeg sans durée connue) : sa durée
         est bornée par le lanceur (plafond et inactivité), ce n'est pas au chien de garde de l'interrompre. Job annulé :
         conteneur arrêté, sa place sert aussitôt à un autre."""
-        stop = threading.Event()
+        stop, abandoned = threading.Event(), threading.Event()
         stopper = getattr(self.ffmpeg, "stopper", lambda: None)()          # None : FFmpeg local, il va à son terme
         claimed = (getattr(_CURRENT, "claim", None) or (None,))[0] == job_id
 
         def loop() -> None:
             beat = time.monotonic()
             while not stop.wait(min(ABANDON_SECONDS, BEAT_SECONDS)):
-                if stopper is not None and self._abandoned(job_id, claimed):
+                if stopper is not None and (abandoned.is_set() or self._abandoned(job_id, claimed)):
+                    abandoned.set()
                     stopper()                                # répété : le conteneur démarrait peut-être à cet instant
                 if time.monotonic() - beat < BEAT_SECONDS:
                     continue
@@ -1076,6 +1077,10 @@ class MediaRunner:
         t.start()
         try:
             yield
+        except Exception:
+            if abandoned.is_set():                           # arrêté exprès : jamais un échec, même si la base ne répond plus
+                raise Abandoned from None
+            raise
         finally:
             stop.set()
             t.join(5)

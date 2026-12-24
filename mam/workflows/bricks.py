@@ -1103,7 +1103,6 @@ def _run_delete(ctx: StepContext) -> dict:
     supprimé du partage d'abord (travail confié au nœud media, stockage en écriture requis), la fiche ensuite — un
     échec de la purge laisse le média intact. Un fichier encore désigné par une copie virtuelle n'est jamais supprimé."""
     from mam.api.deps import has_capability
-    from sqlalchemy import select
 
     from mam.storage_refs import removable
     from mam.storages.files import parse_key

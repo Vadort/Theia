@@ -185,3 +185,25 @@ def test_uploads_release_db_connection_before_reading_the_file():
     for dep in (asset_routes._asset_upload, version_routes._version_upload):
         src = inspect.getsource(dep)
         assert src.index("db.commit") < src.index("read_upload_form(")
+
+
+def test_database_down_is_503_but_other_errors_stay_500(ctx, auth_headers):
+    """Bascule ou redémarrage de PostgreSQL : 503 et réessai, pas une erreur 500 ; un verrou expiré reste une erreur."""
+    import pytest
+    from sqlalchemy.exc import OperationalError
+    client = ctx[0]
+
+    def broken(sqlstate):
+        def dep():
+            orig = Exception("connection failed")
+            orig.sqlstate = sqlstate
+            raise OperationalError("SELECT 1", {}, orig)
+            yield  # pragma: no cover
+        return dep
+    for state in (None, "08006", "57P01"):
+        app.dependency_overrides[get_db] = broken(state)
+        r = client.get("/assets", headers=auth_headers)
+        assert r.status_code == 503 and r.headers["Retry-After"] == "2" and "SELECT" not in r.text
+    app.dependency_overrides[get_db] = broken("55P03")
+    with pytest.raises(OperationalError):
+        client.get("/assets", headers=auth_headers)

@@ -188,6 +188,7 @@ def _run_archive(ctx: StepContext) -> dict:
                          f"(copie déjà envoyée : {r.get('path')})")
     old_key = asset.storage_key
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    asset.restored_at = None
     if ctx.params["mode"] == "remote":
         asset.archive = {"kind": "remote", "target_id": ctx.params["target_id"], "target": r.get("target"),
                          "path": r.get("path"), "size": r.get("size"), "storage_class": r.get("storage_class"), "at": now,
@@ -260,7 +261,7 @@ def _run_restore(ctx: StepContext) -> dict:
     asset.storage_key = (job.params or {})["dest_key"]
     if a["kind"] == "storage":
         asset.storage_id = asset.location_path = asset.location_mtime = asset.missing_since = None
-    asset.archive = None
+    asset.archive, asset.restored_at = None, ctx.now
     ctx.db.flush()
     if not ctx.params.get("keep_archive", True):
         # Copie archivée supprimée par un 2e travail, lancé dans la transaction qui enregistre le retour de l'original :

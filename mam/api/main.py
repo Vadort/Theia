@@ -11,7 +11,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
-from sqlalchemy.exc import TimeoutError as PoolTimeout
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
 from mam.api.backup_routes import router as backup_router
@@ -199,6 +199,19 @@ async def pool_exhausted(request: Request, exc: PoolTimeout) -> JSONResponse:
     plutôt qu'une erreur 500 après 30 s d'attente qui bloquait les fils de traitement (effondrement sous charge)."""
     log.warning("pool PostgreSQL épuisé : requête refusée (503)", extra={"path": request.url.path})
     return JSONResponse({"detail": "service momentanément saturé, réessayer dans quelques secondes"}, status_code=503,
+                        headers={"Retry-After": "2"})
+
+
+@app.exception_handler(OperationalError)
+async def database_unavailable(request: Request, exc: OperationalError) -> JSONResponse:
+    """PostgreSQL injoignable (redémarrage, bascule vers la réplique) : 503 et réessai conseillé. Toute autre erreur de la base
+    (verrou, requête annulée…) reste une erreur 500, avec sa trace."""
+    code = getattr(exc.orig, "sqlstate", None)
+    if code is not None and not code.startswith(("08", "57P")):
+        raise exc
+    log.warning("PostgreSQL injoignable : requête refusée (503)", extra={"event": "database_unavailable", "path": request.url.path,
+                "action": "vérifier le service PostgreSQL si le message se répète"})
+    return JSONResponse({"detail": "base de données momentanément injoignable, réessayer dans quelques secondes"}, status_code=503,
                         headers={"Retry-After": "2"})
 
 

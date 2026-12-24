@@ -329,7 +329,7 @@ footer{font-size:8.5pt}
   <div class="scroll"><table class="stack">
     <thead><tr><th>De</th><th>Vers</th><th>Routes</th><th>Authentification</th></tr></thead>
     <tbody>
-      <tr><td>Navigateur, scripts</td><td>api :8000 (via Traefik)</td><td>236 routes REST (détail plus bas), <code>/ui</code>, <code>/docs</code>, <code>/health</code>, <code>/ready</code></td><td>session <code>mam_sess_…</code> ou token <code>mam_pat_…</code> ; jeton média <code>?access=mam_media_…</code> pour &lt;video&gt;/&lt;img&gt;</td></tr>
+      <tr><td>Navigateur, scripts</td><td>api :8000 (via Traefik)</td><td>237 routes REST (détail plus bas), <code>/ui</code>, <code>/docs</code>, <code>/health</code>, <code>/ready</code></td><td>session <code>mam_sess_…</code> ou token <code>mam_pat_…</code> ; jeton média <code>?access=mam_media_…</code> pour &lt;video&gt;/&lt;img&gt;</td></tr>
       <tr><td>api</td><td>storage-mounter :8091</td><td><code>POST /test</code> · <code>PUT /credentials/{id}</code> · <code>DELETE /credentials/{id}</code> · <code>GET /health</code></td><td><code>MOUNTER_TOKEN</code></td></tr>
       <tr><td>storage-mounter secondaire</td><td>storage-mounter principal</td><td><code>GET /peer/credentials/{id}</code> (identifiants chiffrés Fernet)</td><td><code>MOUNTER_PEER_TOKEN</code></td></tr>
       <tr><td>transcoder</td><td>ffmpeg-launcher :8090</td><td><code>POST /jobs</code> (NDJSON) · <code>DELETE /jobs/{id}</code> · <code>GET /capacity</code> · <code>GET /nvenc</code> · <code>GET /opencl</code> · <code>GET /cuda</code> (essais GPU réels) · <code>GET /health</code> ; 429 <code>LauncherBusy</code> quand toutes les places sont prises : l'appelant attend une place (jusqu'à 1 h) sans consommer ses tentatives ; lanceur injoignable (redémarrage) ou 503 (verrou interne non obtenu en 30 s) : même attente ; <code>/health</code> en échec si le verrou est tenu plus de 2 min (Swarm le remplace)</td><td><code>LAUNCHER_TOKEN</code></td></tr>
@@ -666,7 +666,7 @@ footer{font-size:8.5pt}
 
 <section class="band" id="api" style="background:var(--panel)"><div class="wrap">
   <h2>Routes de l'API par domaine</h2>
-  <p>Relevé dans <code>mam/api/*_routes.py</code> (236 routes). Les routes d'administration exigent une session ; les tokens d'API n'ont accès qu'aux droits d'action sur les médias.</p>
+  <p>Relevé dans <code>mam/api/*_routes.py</code> (237 routes). Les routes d'administration exigent une session ; les tokens d'API n'ont accès qu'aux droits d'action sur les médias.</p>
   <div class="scroll"><table class="stack">
     <thead><tr><th>Domaine</th><th>Routes</th></tr></thead>
     <tbody id="routes"></tbody>
@@ -684,7 +684,7 @@ const R=[
 ["Pièces jointes et recherches","GET /assets/{id}/attachments · GET /attachments/{id}/download · DELETE /attachments/{id} · GET|POST /saved-searches · PATCH|DELETE /saved-searches/{id}"],
 ["Versions","GET /assets/{id}/versions · POST /assets/{id}/versions"],
 ["Fichiers des médias","POST /auth/media-token · GET /assets/{id}/thumbnail · /proxy · /waveform · /pivot · /original · /versions/{n}/original · GET /ingest/recordings/{id}/live/index.m3u8 · /{segment}"],
-["Jobs","GET /jobs · GET /jobs/failures (pop-up d’échec) · PATCH /jobs/{id} (priorité) · POST /jobs/{id}/retry · DELETE /jobs/{id} · POST /assets/{id}/derivatives/{kind}/regenerate"],
+["Jobs","GET /jobs · GET /jobs/active (pastille) · GET /jobs/failures (pop-up d’échec) · PATCH /jobs/{id} (priorité) · POST /jobs/{id}/retry · DELETE /jobs/{id} · POST /assets/{id}/derivatives/{kind}/regenerate"],
 ["Subclips","GET /assets/{id}/subclips · POST /assets/{id}/subclips · PATCH /subclips/{id} · DELETE /subclips/{id}"],
 ["Send to","GET /assets/{id}/send-options · POST /assets/{id}/sends · GET /assets/{id}/sends · GET /sends · PATCH /sends/{id} (priorité) · DELETE /sends/{id} · GET /sends/{id}/report · POST /sends/{id}/force-pivot · POST /sends/{id}/retry"],
 ["Dossiers et droits","GET /folders · GET /folders/{id} · GET /folders/{id}/move-impact · POST /folders · PATCH /folders/{id} · DELETE /folders/{id} · GET /folders/{id}/grants · PUT|DELETE /folders/{id}/grants/{user} · GET /folders/{id}/group-grants · PUT|DELETE /folders/{id}/group-grants/{group}"],
@@ -761,6 +761,7 @@ const MX=[
 ["storage-mounter (principal + secondaires)","L : storages (config, revision, enabled) · É : storages.state/state_message/access (principal), storage_node_states (par nœud) toutes les 10 s","SET mam:storage-mounter:heartbeat","aucun accès","mount -t cifs / nfs sous STORAGE_HOST_ROOT/<id> ; fichiers témoins .theia-access-<hex> (droits lecture/écriture) ; identifiants SMB dans le volume mountercreds (0600) ; secondaire → principal GET /peer/credentials/{id}"]
 ];
 const LOOPS=[
+["Interface : pastille des jobs","navigateur → api","30 s ; arrêt si l’onglet est masqué","GET /jobs/active"],
 ["Interface : fiche d'un média","navigateur → api","4 s, puis ×1,5 jusqu'à 30 s tant qu'un traitement est en cours ; arrêt si l'onglet est masqué","GET /assets/{id} ; nouveau jeton média si besoin"],
 ["Interface : pop-up d’échec","navigateur → api","10 s","GET /jobs/failures"],
 ["Interface : page Jobs","navigateur → api","3 s si un job est actif, sinon 15 s","GET /jobs"],

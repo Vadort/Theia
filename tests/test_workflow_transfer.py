@@ -206,6 +206,9 @@ def test_archive_to_remote_then_restore(media_world, monkeypatch):
     assert arch["kind"] == "remote" and arch["target"] == "Archive S3" and arch["storage_class"] == "DEEP_ARCHIVE"
     assert files[arch["path"]] == b"ORIGINAL" and arch["path"].endswith(".mp4")
     assert f"originals/{a}" not in base.objects                                # retiré de Theia
+    for shown in (client.get(f"/assets/{a}", headers=h["alice"]).json(),        # repère « Archivé » : fiche et listes
+                  next(i for i in client.get("/assets", headers=h["alice"]).json()["items"] if i["id"] == str(a))):
+        assert shown["archive"]["target"] == "Archive S3" and shown["restored_at"] is None
     r = client.get(f"/assets/{a}/original", headers=h["alice"])
     assert r.status_code == 409 and "Restaurer" in r.text
     # Glacier : restauration demandée, l'étape attend puis réessaie
@@ -225,6 +228,11 @@ def test_archive_to_remote_then_restore(media_world, monkeypatch):
         assert s.get(WorkflowRun, run2).status == "succeeded", steps_of(Session, run2)["re"].error
         assert asset.archive is None and asset.storage_key.startswith(f"originals/{a}/")   # clé neuve
     assert base.objects[asset.storage_key][0] == b"ORIGINAL" and files == {}     # archive supprimée (option)
+    shown = client.get(f"/assets/{a}", headers=h["alice"]).json()
+    assert shown["archive"] is None and shown["restored_at"]                      # repère « Restauré »
+    r = client.post(f"/assets/{a}/versions", headers=h["alice"], files={"file": ("v2.mp4", b"DEUX", "video/mp4")})
+    assert r.status_code in (200, 201), r.text
+    assert client.get(f"/assets/{a}", headers=h["alice"]).json()["restored_at"] is None     # nouveau fichier : repère retiré
 
 
 def test_archive_to_nas_keeps_original_readable(media_world, monkeypatch):

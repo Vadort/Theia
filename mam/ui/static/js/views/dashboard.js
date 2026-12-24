@@ -7,6 +7,7 @@ import { announce, busy, errorState, h, loadingState, pageHeader, replace, state
 import { ACCESS_LABELS, KIND_LABELS, SERVICE_LABELS, accessLabel, formatClock, formatRelative, mediaTypeLabel, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { canUpload, folderPath } from '../perm.js';
+import { assetMarks } from '../marks.js';
 import { projectLogo } from '../projectlogo.js';
 import { mediaToken } from '../store.js';
 
@@ -136,7 +137,8 @@ export async function render({ api, state, main, signal }) {
         replace(thumb, img);
       }
       if (a.duration_seconds) thumb.append(h('span', { class: 'duration' }, formatClock(a.duration_seconds)));
-      if (a.clip) thumb.append(h('span', { class: 'clip-badge' }, 'Subclip'));
+      const marks = assetMarks(a);
+      if (marks) thumb.append(marks);
       return h('li', {}, h('a', { class: 'card tile', href: `#/assets/${a.id}` }, thumb,
         h('span', { class: 'tile-title' }, a.title),
         h('span', { class: 'tile-meta' }, h('span', {}, `${mediaTypeLabel(a.mime_type)} · ${formatRelative(a.created_at)}`), statusBadge(a.status))));

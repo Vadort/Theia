@@ -715,3 +715,21 @@ def test_stopping_service_hands_its_sends_over(env, monkeypatch):
     monkeypatch.setattr(send, "_ACTIVE", set())
     sender(Session, queue, root).run_once()
     assert job(Session, sid).status == "done" and not send._ACTIVE
+
+
+def test_active_jobs_counts_only_what_needs_attention_and_is_readable(env):
+    from mam.models import Derivative, DerivativeKind, DerivativeStatus
+    client, Session, queue, folders, login, login_op, root, ids = env
+    with Session() as s:
+        asset = s.get(Asset, ids["asset"])
+        hidden = Asset(title="x", filename="x.mp4", mime_type="video/mp4", size_bytes=1, storage_key="o/x", folder_id=None)
+        s.add(hidden)
+        s.flush()
+        for a in (asset, hidden):
+            s.query(Derivative).filter_by(asset_id=a.id).delete()
+            for kind, state in ((DerivativeKind.PROXY, DerivativeStatus.FAILED), (DerivativeKind.THUMBNAIL, DerivativeStatus.READY)):
+                s.add(Derivative(asset_id=a.id, kind=kind, status=state, format="x", storage_key=f"d/{a.id}/{kind.value}"))
+        s.commit()
+    assert client.get("/jobs/active", headers=login("admin")).json() == {"failed": 2, "processing": 0, "pending": 0}
+    assert client.get("/jobs/active", headers=login_op()).json() == {"failed": 1, "processing": 0, "pending": 0}
+    assert client.get("/jobs/active").status_code == 401

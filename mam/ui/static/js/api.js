@@ -242,6 +242,7 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     updateMetadataField: (id, body) => request('PATCH', `/metadata-fields/${id}`, { json: body }),
     deleteMetadataField: (id) => request('DELETE', `/metadata-fields/${id}`),
     failures: (since, signal) => request('GET', '/jobs/failures', { query: since ? { since } : {}, signal }),
+    activeJobs: () => request('GET', '/jobs/active'),
     jobs: (query, signal) => request('GET', '/jobs', { query, signal }),
     systemWorkers: (signal) => request('GET', '/system/workers', { signal }),
     ingestProtocols: (signal) => request('GET', '/ingest/protocols', { signal }),

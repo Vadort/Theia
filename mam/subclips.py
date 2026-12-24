@@ -11,11 +11,11 @@ import logging
 from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session
 
-from mam.models import Asset, AssetStatus, Derivative, Subclip
+from mam.models import Asset, AssetStatus, Subclip
 
 log = logging.getLogger("mam.subclips")
 # Emplacement et état de l'original : l'enfant suit toujours son parent (nouvelle version, archivage, déplacement du fichier).
-FOLLOWED = ("storage_key", "filename", "mime_type", "size_bytes", "archive", "missing_since", "file_version")
+FOLLOWED = ("storage_key", "filename", "mime_type", "size_bytes", "archive", "restored_at", "missing_since", "file_version")
 
 
 def clip_of(db: Session, asset: Asset | None) -> Subclip | None:

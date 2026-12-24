@@ -285,7 +285,7 @@ def add_version(asset_id: uuid.UUID, upload: Annotated[tuple, Depends(_version_u
     stale = [d.storage_key for d in asset.derivatives if not d.uses_original]
     for d in list(asset.derivatives):
         db.delete(d)
-    asset.file_version = current + 1
+    asset.file_version, asset.restored_at = current + 1, None
     asset.storage_key, asset.filename, asset.mime_type, asset.size_bytes = key, filename, mime_type, size
     asset.file_version_at, asset.file_version_by, asset.file_version_comment = now, principal.user.id, comment
     asset.status, asset.error, asset.duration_seconds, asset.media_metadata = AssetStatus.PENDING, None, None, None

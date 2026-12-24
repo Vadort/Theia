@@ -21,6 +21,7 @@ import { sendSection } from '../send.js';
 import { subclipSection } from '../subclips.js';
 import { transcriptSection } from '../transcript.js';
 import { linkedSection } from '../linked.js';
+import { assetMarks } from '../marks.js';
 import { projectKind, projectLogo } from '../projectlogo.js';
 import { annotationsSection } from '../annotations.js';
 import { sendToWorkflow } from '../workflow-send.js';
@@ -472,8 +473,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
         h('li', {}, h('span', { 'aria-current': 'page' }, asset.title)))),
       pageHeader(asset.title, rename.control ? rename.control.node : null, statusBadge(asset.status),
         asset.location?.missing_since ? h('span', { class: 'badge badge-error', title: `Fichier absent de « ${asset.location.storage_name} » depuis le scan du ${formatDate(asset.location.missing_since)}` }, 'Haute résolution manquante') : null,
-        asset.archive ? h('span', { class: 'badge', title: `Original archivé sur « ${asset.archive.target} » le ${formatDate(asset.archive.at)}` }, 'Archivé') : null,
-        asset.clip ? h('span', { class: 'clip-badge' }, 'Subclip') : null,
+        assetMarks(asset),
         asset.clip ? h('p', { class: 'page-sub' }, 'Extrait de ', h('a', { href: `#/assets/${asset.clip.parent_id}` }, 'son média d’origine'),
           ` : ${formatTimecode(asset.clip.tc_in, parseFps(meta) || 25)} → ${formatTimecode(asset.clip.tc_out, parseFps(meta) || 25)}. L’original est partagé, jamais recopié.`) : null,
         h('p', { class: 'page-sub' }, [mediaTypeLabel(asset.mime_type), asset.duration_seconds ? formatDuration(asset.duration_seconds) : null,

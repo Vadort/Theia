@@ -16,7 +16,7 @@ from typing import Annotated
 from urllib.parse import quote, urlencode
 
 import redis
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, Security, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
@@ -28,7 +28,6 @@ from mam.api.deps import audit_event, get_db, get_principal, has_capability, req
 from mam.api.media_routes import _UNAUTHORIZED, FORMAT_TYPES, _stream
 from mam.api.openapi import bearer_scheme, media_scheme
 from mam.auth import Principal, as_utc, hash_token, utcnow
-from mam.config import get_settings
 from mam.models import ApiToken, AppSetting, Asset, AssetStatus, IngestRecording, UserSession
 from mam.permissions import in_folders, readable_folder_ids
 from mam.queue import TaskQueue, get_queue

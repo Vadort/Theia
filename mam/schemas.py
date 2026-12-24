@@ -29,6 +29,10 @@ class AssetOut(BaseModel):
     folder_id: uuid.UUID | None
     created_at: datetime
     clip: ClipOut | None = Field(None, description="subclip : média d'origine et points du segment ; null : média ordinaire")
+    archive: dict | None = Field(None, description="original archivé (brique « Archiver ») : kind remote (retiré de Theia, "
+                                                  "proxy gardé, à restaurer) ou storage (sur un stockage SMB/NFS), target, path, at")
+    restored_at: datetime | None = Field(None, description="original revenu de son archive à cette date (null après un nouvel "
+                                                           "archivage ou une nouvelle version)")
 
 
 class DerivativeOut(BaseModel):
@@ -59,8 +63,6 @@ class SearchItemOut(AssetOut):
     thumbnail_ready: bool = Field(False, description="vignette disponible (GET /assets/{id}/thumbnail)")
     missing_since: datetime | None = Field(None, description="fichier source absent de son stockage au dernier scan "
                                                               "(haute résolution manquante)")
-    archive: dict | None = Field(None, description="original archivé (brique « Archiver ») : kind remote (retiré de Theia, "
-                                                  "proxy gardé, à restaurer) ou storage (sur un stockage SMB/NFS), target, path, at")
 
 
 class MetadataItem(BaseModel):

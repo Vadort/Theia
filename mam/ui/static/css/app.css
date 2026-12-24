@@ -416,6 +416,7 @@ dl.meta dd.meta-value { white-space: pre-wrap; }
 .thumb.has-img { padding: 0; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .clip-badge { display: inline-block; margin-left: .4rem; color: var(--muted); font-size: .72rem; font-weight: 600; }
+.clip-badge > span + span::before { content: " · "; }
 .thumb .clip-badge { position: absolute; left: .35rem; bottom: .35rem; margin: 0; padding: .05rem .35rem; border-radius: 3px; background: rgb(0 0 0 / 75%); color: #fff; }
 .transcript-head { display: flex; align-items: center; gap: .75rem; margin-bottom: .5rem; }
 .transcript { list-style: none; margin: 0; padding: 0; max-height: 24rem; overflow-y: auto; }

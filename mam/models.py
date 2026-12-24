@@ -68,6 +68,8 @@ class Asset(Base):
     # Original archivé (briques « Archiver » / « Restaurer ») : {kind: remote|storage, target, target_id | storage_id,
     # path, size, at, storage_class}. remote : original retiré du stockage objet (proxy gardé) jusqu'à la restauration.
     archive: Mapped[dict | None] = mapped_column(JSON)
+    # Retour de l'original depuis son archive ; NULL après un nouvel archivage ou une nouvelle version du fichier.
+    restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Média dont un workflow l'a tiré (« Créer un asset », copies) : sert à reconnaître une boucle. Pas de clé étrangère.
     origin_id: Mapped[uuid.UUID | None] = mapped_column()
     # Média enfant d'un subclip (mam.subclips) : storage_key est l'original du parent, seul le segment est lu. NULL : média ordinaire.
@@ -118,7 +120,8 @@ class Asset(Base):
                 "protocol": self.storage.protocol if self.storage else None,
                 "path": self.location_path, "missing_since": self.missing_since}
 
-    __table_args__ = (UniqueConstraint("storage_id", "location_path", name="uq_assets_storage_location"),)
+    __table_args__ = (UniqueConstraint("storage_id", "location_path", name="uq_assets_storage_location"),
+                      Index("ix_assets_created_at", "created_at", "id"))      # liste des médias, plus récents d'abord
 
 
 class DerivativeKind(str, enum.Enum):
@@ -463,6 +466,9 @@ class AuditEvent(Base):
     Ne jamais y stocker de secret (mot de passe, jeton, token)."""
 
     __tablename__ = "audit_events"
+    # Historique d'un média (GET /assets/{id}/history).
+    __table_args__ = (Index("ix_audit_events_target", "target_id", "created_at", postgresql_where=text("target_type = 'asset'"),
+                            sqlite_where=text("target_type = 'asset'")),)
 
     id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

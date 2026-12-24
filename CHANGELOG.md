@@ -28,6 +28,9 @@ Première version publique, en préparation (0.1.0).
 - Transcription minutée sur la fiche, cliquable et cherchable dans Médias
 - Projets de montage Premiere Pro, After Effects et DaVinci Resolve : versions, dossier complet en ZIP, LUT dans le projet Resolve
 - Projets de montage : ni « Send to » ni workflow
+- Mentions **Archivé** et **Restauré** sur la fiche, les listes et les vignettes, comme **Subclip** (« Archivé » ne s'affichait pas)
+- Grandes médiathèques : liste des médias et historique plus rapides (index), pastille des jobs allégée ; PostgreSQL momentanément
+  injoignable : réponse 503 et réessai au lieu d'une erreur 500
 - Médias : titre toujours visible avec l'aperçu ouvert, et clic droit toujours sur le bon média
 - API TAMS 8.2 en lecture seule (à activer), briques « Envoyer vers TAMS » et « Importer depuis TAMS »
 - Droit « Lancer un workflow » séparé de « Gérer »

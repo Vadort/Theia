@@ -9,7 +9,7 @@ import { buildHash, matchRoute, parseHash } from './router.js';
 import { enhanceSelects } from './select-menu.js';
 import { loadSession, resetState, state } from './store.js';
 import { watchFailures } from './toasts.js';
-import { jobsBadge, mergeCounts } from './jobs-count.js';
+import { jobsBadge } from './jobs-count.js';
 
 function safeSessionStorage() {
   try { const s = window.sessionStorage; s.setItem('mam.t', '1'); s.removeItem('mam.t'); return s; } catch { return null; }
@@ -85,8 +85,7 @@ async function refreshJobsBadge() {
   clearTimeout(badgeTimer);
   if (!state.me || state.me.must_change_password) return;
   try {
-    const [jobs, sends] = await Promise.all([api.jobs({ limit: 1 }), api.sends({ limit: 1 }).catch(() => ({ counts: {} }))]);
-    showJobsBadge(mergeCounts(jobs.counts, sends.counts));
+    showJobsBadge(await api.activeJobs());
   } catch { /* pastille facultative : erreurs ignorées (la page Jobs les affiche) */ }
   if (!document.hidden) badgeTimer = setTimeout(refreshJobsBadge, 30000);
 }

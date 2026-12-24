@@ -155,14 +155,15 @@ Les serveurs SFTP qui ne connaissent que la signature `ssh-rsa` (SHA-1, OpenSSH 
   puis renommé (S3 : objet visible seulement complet). Réseau coupé : nouvel essai automatique ; identifiants refusés,
   clé inconnue, nom déjà pris : échec avec la raison.
 - **Archiver** : l'original est envoyé à l'archive (nom `<ID court>_<nom d'origine>`, jamais écrasé), vérifié, puis
-  **retiré du stockage objet de Theia** ; proxy, vignettes, forme d'onde et métadonnées restent, la fiche affiche
-  **Archivé**. Archive distante : télécharger l'original, le traiter ou l'envoyer (Send to) est refusé (409, raison
+  **retiré du stockage objet de Theia** ; proxy, vignettes, forme d'onde et métadonnées restent, le média porte la
+  mention **Archivé** (fiche, listes, vignettes, dossiers). Archive distante : télécharger l'original, le traiter ou l'envoyer (Send to) est refusé (409, raison
   affichée) jusqu'à la restauration. Archive sur un **NAS SMB/NFS** : l'original y reste lisible (le média devient
   « indexé en place » sur ce stockage). Refusé si une copie virtuelle ou une version désigne le même original.
   L'étape attend que la vignette, le proxy et les autres traitements de l'original soient finis (12 h au plus). Tant que
   l'original est sur une archive distante, déposer une nouvelle version, copier le média ou refaire son proxy ou sa
   vignette est refusé.
-- **Restaurer** : l'original revient dans Theia (taille vérifiée), les versions précédentes restent intactes ; la copie
+- **Restaurer** : l'original revient dans Theia (taille vérifiée) et le média porte la mention **Restauré**, jusqu'à un nouvel
+  archivage ou une nouvelle version du fichier ; les versions précédentes restent intactes ; la copie
   archivée est gardée, ou supprimée si choisi, seulement une fois le retour de l'original enregistré. S3 **Glacier /
   Deep Archive** : la restauration est demandée au service, l'étape reste **en pause** et réessaie toutes les 30 min (quelques heures chez AWS).
 

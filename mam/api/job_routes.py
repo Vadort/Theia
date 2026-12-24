@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, load_only
 from mam.api.asset_routes import DERIVE_QUEUE, _asset_for
 from mam.api.deps import audit_event, check_capability, get_db, has_capability, not_archived, require_scope
 from mam.auth import Principal, utcnow
-from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus
+from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, SendJob
 from mam.permissions import ALL_RIGHTS, Right, folder_rights_map, in_folders
 from mam.pivot import NONE as PIVOT_NONE, get_pivot_settings
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
@@ -115,6 +115,30 @@ def list_failures(db: Annotated[Session, Depends(get_db)], principal: Annotated[
         return FailuresOut(items=[], until=until)
     since = max(since if since.tzinfo else since.replace(tzinfo=timezone.utc), until - timedelta(hours=1))
     return FailuresOut(items=failures_for(db, principal.user, since, until) if since < until else [], until=max(since, until))
+
+
+class ActiveJobsOut(BaseModel):
+    failed: int = 0
+    processing: int = 0
+    pending: int = 0
+
+
+@router.get("/jobs/active", response_model=ActiveJobsOut)
+def active_jobs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(require_scope("read"))]) -> ActiveJobsOut:
+    """Jobs visibles en échec, en cours et en attente, envois « Send to » compris (pastille de la navigation, demandée toutes
+    les 30 s par chaque session). Les jobs terminés, presque tous, ne sont pas comptés : le coût ne suit pas la médiathèque."""
+    readable, _ = _rights_lookup(db, principal)
+    states = (DerivativeStatus.FAILED, DerivativeStatus.PROCESSING, DerivativeStatus.PENDING)
+    out = {s.value: 0 for s in states}
+    for query in (select(Derivative.status, func.count()).join(Asset, Asset.id == Derivative.asset_id)
+                  .where(Derivative.status.in_(states), Derivative.removed_at.is_(None)).group_by(Derivative.status),
+                  select(SendJob.status, func.count()).join(Asset, Asset.id == SendJob.asset_id)
+                  .where(SendJob.status.in_(list(out))).group_by(SendJob.status)):
+        if readable is not None:
+            query = query.where(in_folders(db, Asset.folder_id, readable))
+        for state, n in db.execute(query):
+            out[getattr(state, "value", state)] += n
+    return ActiveJobsOut(**out)
 
 
 @router.get("/jobs", response_model=JobListOut)

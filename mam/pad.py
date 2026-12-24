@@ -458,7 +458,7 @@ def evaluate(probe: dict, mxf: dict | None, system_tc: str | None, gamut: dict |
         sample = gamut.get("sample_fps")
         how = "toutes les images" if not sample else f"images clés, {sample:g} par seconde au plus"
         checks.append(_check("levels", "Niveaux vidéo (EBU R 103)",
-                             f"R, G, B dans 20–984 (10 bits) ; ≤ 1 % de pixels hors tolérance par trame",
+                             "R, G, B dans 20–984 (10 bits) ; ≤ 1 % de pixels hors tolérance par trame",
                              "non mesuré" if r is None else (f"{r * 100:.2f} % au pire" + (f" à {gamut['worst_time']:.1f} s" if gamut.get('worst_time') is not None else "")
                                                              + f", {gamut['over']} trame(s) hors tolérance sur {gamut['fields']} analysées ({how})"),
                              r is not None and gamut["over"] == 0, "CST §2.1.3 ; EBU R 103 v3.0"))
