@@ -281,7 +281,7 @@ def test_limits_reported(env):
         src = s.get(IngestSource, ids["source"])
         src.max_duration_seconds, src.max_bytes = 3600, 3000
         s.commit()
-    behaviour.update(chunks=5, gap=0.05)
+    behaviour.update(chunks=40, gap=0.05)                     # ~2 s : la limite est vue avant la fin du flux, même sur une machine lente
     worker(rec, Session, ids["source"]).listen_once()
     first = recordings(Session)[0]
     assert first.end_reason == "max_bytes" and first.bytes_received >= 3000
