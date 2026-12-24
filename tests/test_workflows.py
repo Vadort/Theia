@@ -500,6 +500,7 @@ def test_live_view_counts_jobs_per_brick_and_moves(world):
     assert {j["asset_title"] for j in jobs} == {"r0", "r1", "r2"} and {j["status"] for j in jobs} == {"on_hold"}
     assert all(j["asset_id"] and j["run_id"] and j["since"] for j in jobs) and "s0" not in live["jobs"]
     assert {(m["from"], m["to"]) for m in live["moves"]} == {("t", "s0"), ("s0", "s1")}
+    assert all(m["run"] for m in live["moves"])                   # une seule bille par job (planMoves)
     lst = client.get(f"/workflow-runs?workflow_id={wf['id']}", headers=h["alice"]).json()
     assert {r["steps_left"] for r in lst["items"]} == {1} and {r["state"] for r in lst["items"]} == {"on_hold"}
 

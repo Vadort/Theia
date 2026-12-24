@@ -672,9 +672,9 @@ def workflow_live(workflow_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
             nodes[node_id]["running"] -= 1
             nodes[node_id]["ready"] += 1
     since = datetime.now(timezone.utc) - timedelta(seconds=LIVE_MOVES_SECONDS)
-    moves = [{"id": str(sid), "from": f, "to": t, "at": at}
-             for sid, f, t, at in db.execute(select(WorkflowStep.id, WorkflowStep.from_node_id, WorkflowStep.node_id,
-                                                    WorkflowStep.created_at)
+    moves = [{"id": str(sid), "run": str(run_id), "from": f, "to": t, "at": at}
+             for sid, run_id, f, t, at in db.execute(select(WorkflowStep.id, WorkflowStep.run_id, WorkflowStep.from_node_id,
+                                                            WorkflowStep.node_id, WorkflowStep.created_at)
                                              .where(WorkflowStep.run_id.in_(visible), WorkflowStep.created_at >= since,
                                                     WorkflowStep.from_node_id.is_not(None))
                                              .order_by(WorkflowStep.created_at).limit(200)).all()]

@@ -105,6 +105,23 @@ const writeClip = (clip) => {
   try { sessionStorage.setItem(CLIP_KEY, JSON.stringify(clip)); } catch { /* stockage plein : mémoire seule */ }
 };
 
+/** Départ et durée des billes : [{ move, start, duration }]. Un passage attend que la bille du même job soit arrivée sur la brique de
+ *  départ ; les branches parties d'une même brique avancent ensemble ; des jobs différents sont décalés. Une longue suite de
+ *  briques rapides est accélérée. `moves` : dans l'ordre des passages ; `arrivals` est mis à jour. Fonction pure (testée). */
+export function planMoves(moves, arrivals, now) {
+  for (const [key, at] of arrivals) if (at <= now) arrivals.delete(key);
+  const perRun = new Map();
+  for (const m of moves) perRun.set(m.run, (perRun.get(m.run) || 0) + 1);
+  const runs = [...perRun.keys()];
+  return moves.map((move) => {
+    const duration = Math.round(Math.min(900, Math.max(300, 2700 / perRun.get(move.run))));
+    const start = arrivals.get(`${move.run}|${move.from}`) ?? now + runs.indexOf(move.run) * 140;
+    const to = `${move.run}|${move.to}`;
+    arrivals.set(to, Math.max(arrivals.get(to) || 0, start + duration));
+    return { move, start, duration };
+  });
+}
+
 export function createCanvas({ graph, bricks, editable, summary, onSelect = () => {}, onChange = () => {} }) {
   const outputs = (n) => nodeOutputs(bricks[n.brick], n);
   const isTrigger = (id) => bricks[graph.nodes.find((n) => n.id === id)?.brick]?.kind === 'trigger';
@@ -118,6 +135,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
   let runSteps = null;
   let errors = {};
   const seenMoves = new Set();
+  const arrivals = new Map();          // job et brique → fin de la dernière animation arrivée là
   let liveStarted = false;
 
   const links = document.createElementNS(SVG, 'svg');
@@ -247,22 +265,23 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
   };
 
   // --- Jobs qui passent d'une brique à l'autre -------------------------------------------------------------------
-  const animate = (move, delay) => {
-    const path = links.querySelector(`path.wf-link[data-key="${CSS.escape(`${move.from}>${move.to}`)}"]`);
-    if (!path) return;
+  // Une seule bille par job : les passages d'un même job se suivent (planMoves), même reçus ensemble.
+  const animate = (move, delay, duration) => {
     setTimeout(() => {
+      const path = links.querySelector(`path.wf-link[data-key="${CSS.escape(`${move.from}>${move.to}`)}"]`);
+      if (!path) return;
       const dot = document.createElementNS(SVG, 'circle');
       dot.setAttribute('r', '6');
       dot.setAttribute('class', 'wf-token');
       const anim = document.createElementNS(SVG, 'animateMotion');
-      anim.setAttribute('dur', '0.9s');
+      anim.setAttribute('dur', `${duration}ms`);
       anim.setAttribute('fill', 'freeze');
       anim.setAttribute('begin', 'indefinite');
       anim.setAttribute('path', path.getAttribute('d'));
       dot.append(anim);
       links.append(dot);
       try { anim.beginElement(); } catch { /* navigateur sans SMIL : pas d'animation */ }
-      setTimeout(() => dot.remove(), 1100);
+      setTimeout(() => dot.remove(), duration);
     }, delay);
   };
   const setLive = (data) => {
@@ -271,7 +290,8 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
     const fresh = (data?.moves || []).filter((m) => !seenMoves.has(m.id));
     fresh.forEach((m) => seenMoves.add(m.id));
     if (liveStarted && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      fresh.slice(-20).forEach((m, i) => animate(m, i * 140));
+      const now = performance.now();
+      planMoves(fresh.slice(-20), arrivals, now).forEach((p) => animate(p.move, p.start - now, p.duration));
     }
     liveStarted = true;
   };
