@@ -129,8 +129,8 @@ do_upgrade() {
   step "Nouveautés"; show_news "$now" "$TARGET"; log ""
   confirm "Mettre à jour maintenant ? Les travaux en cours sont repris ensuite."
   step "État avant la mise à jour"; verify_services || die "l'installation actuelle a un problème : le régler d'abord (rien n'a été changé)"
-  step "Sauvegarde"; scripts/backup.sh
-  revision=$(db_revision); [ -n "$revision" ] || die "version de la base illisible (rien n'a été changé)"
+  step "Sauvegarde"; scripts/backup.sh || die "sauvegarde en échec : rien n'a été changé"
+  revision=$(db_revision || true); [ -n "$revision" ] || die "version de la base illisible (rien n'a été changé)"
   state_write "$now" "$revision" "$BRANCH" "$now"
   if [ "$TARGET" != "$(git rev-parse HEAD)" ]; then
     git symbolic-ref -q HEAD >/dev/null || git switch -q "$BRANCH"
@@ -148,13 +148,13 @@ do_rollback() {
   [ -n "$previous" ] && [ -n "$revision" ] || die "aucune mise à jour faite par ce script : rien à annuler ($STATE absent)"
   git rev-parse --verify -q "$previous^{commit}" >/dev/null || die "version $previous introuvable dans ce dossier"
   now=$(running_version); log "Retour : $(git log -1 --format='%h du %cs' "$now") → $(git log -1 --format='%h du %cs' "$previous")"
-  local current; current=$(db_revision); [ -n "$current" ] || die "version de la base illisible"
+  local current; current=$(db_revision || true); [ -n "$current" ] || die "version de la base illisible"
   if [ "$current" != "$revision" ]; then
     log "La structure de la base change ($current → $revision) : les données propres à la nouvelle version seront perdues."
     log "Les médias ne sont pas touchés, et la base actuelle est sauvegardée avant."
   fi
   confirm "Revenir à cette version ?"
-  step "Sauvegarde"; scripts/backup.sh
+  step "Sauvegarde"; scripts/backup.sh || die "sauvegarde en échec : rien n'a été changé"
   if [ "$current" != "$revision" ]; then
     step "Base"; docker exec "$(api_container)" alembic downgrade "$revision" || die "retour de la base refusé : restaurer la sauvegarde faite avant la mise à jour (scripts/restore.sh --list)"
   fi

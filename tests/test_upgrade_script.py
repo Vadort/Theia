@@ -115,7 +115,7 @@ def test_check_changes_nothing(site):
     assert site.head() == site.old and not (site.tmp / "sauvegardes").exists()
 
 
-@pytest.mark.parametrize("extra, message", [({"VERIFY_KO": "1"}, "l'installation actuelle a un problème"), ({"BACKUP_KO": "1"}, "")])
+@pytest.mark.parametrize("extra, message", [({"VERIFY_KO": "1"}, "l'installation actuelle a un problème"), ({"BACKUP_KO": "1"}, "sauvegarde en échec")])
 def test_stops_before_any_change(site, extra, message):
     r = site.run("--yes", **extra)
     assert r.returncode != 0 and message in r.out
@@ -154,3 +154,24 @@ def test_compose(site):
     assert "Déjà à jour" in site.run("--yes", COMPOSE="1").out
     r = site.run("--test", COMPOSE="1", COMPOSE_PS="api running unhealthy 0")
     assert r.returncode != 0 and "api running unhealthy" in r.out
+
+
+def test_real_backup_succeeds_without_media_archive_and_keeps_the_latest(tmp_path):
+    """Sans archive de médias, la sauvegarde sortait en erreur (code 2) et bloquait la mise à jour."""
+    docker = tmp_path / "bin/docker"
+    docker.parent.mkdir()
+    docker.write_text('#!/bin/sh\ncase "$*" in "ps -q"*) echo c1 ;; *pg_dump*) echo dump ;; *--list*) echo "TABLE DATA public assets" ;; *) cat >/dev/null ;; esac\n')
+    docker.chmod(0o755)
+    folder = tmp_path / "sauvegardes"
+    env = {**os.environ, "BACKUP_DIR": str(folder), "BACKUP_MEDIA_KEEP": "1", "PATH": f"{docker.parent}:{os.environ['PATH']}"}
+
+    def backup():
+        return subprocess.run(["bash", str(REPO / "scripts/backup.sh")], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    r = backup()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "terminé" in r.stdout and list(folder.glob("mam-pg-*.dump"))
+    for name, age in (("mam-media-1.tar.gz", 200), ("mam-media-2.tar.gz", 100)):
+        (folder / name).touch()
+        os.utime(folder / name, (1_700_000_000 - age,) * 2)
+    assert backup().returncode == 0
+    assert [p.name for p in folder.glob("mam-media-*")] == ["mam-media-2.tar.gz"]

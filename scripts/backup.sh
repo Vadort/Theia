@@ -64,7 +64,8 @@ fi
 
 # --- Rotation (uniquement les fichiers créés par ce script) --------------------------------------
 find "$DIR" -maxdepth 1 -name 'mam-pg-*.dump' -mtime +"$RETENTION_DAYS" -print -delete | sed 's/^/rotation : /'
-ls -1t "$DIR"/mam-media-*.tar.gz 2>/dev/null | tail -n +"$((MEDIA_KEEP + 1))" | while read -r old; do
+# find, et non ls : sans aucune archive, ls échoue et la sauvegarde, pourtant bonne, finirait en erreur.
+find "$DIR" -maxdepth 1 -name 'mam-media-*.tar.gz' -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- | tail -n +"$((MEDIA_KEEP + 1))" | while read -r old; do
   rm -f "$old"; echo "rotation : $old"
 done
 log "terminé"
