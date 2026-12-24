@@ -32,9 +32,12 @@ def removable(db: Session, keys) -> list[str]:
 
 
 def shared_by_others(db: Session, asset) -> bool:
-    """Une copie virtuelle ou une version désigne-t-elle le même original ?"""
-    from mam.models import Asset, AssetVersion
-    return db.scalar(select(Asset.id).where(Asset.storage_key == asset.storage_key, Asset.id != asset.id).limit(1)) is not None \
+    """Une copie virtuelle ou une version désigne-t-elle le même original ? (Les subclips de ce média suivent leur parent :
+    ils ne comptent pas.)"""
+    from mam.models import Asset, AssetVersion, Subclip
+    own = select(Subclip.id).where(Subclip.asset_id == asset.id)
+    return db.scalar(select(Asset.id).where(Asset.storage_key == asset.storage_key, Asset.id != asset.id,
+                                            Asset.subclip_id.is_(None) | Asset.subclip_id.not_in(own)).limit(1)) is not None \
         or db.scalar(select(AssetVersion.id).where(AssetVersion.storage_key == asset.storage_key).limit(1)) is not None
 
 

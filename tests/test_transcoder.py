@@ -716,3 +716,31 @@ def test_thumbnail_and_proxy_share_one_copy_of_the_source(env, tmp_path):
     assert len(reads) == 1
     with Session() as db:
         assert {d.status for d in db.scalars(select(Derivative))} == {DerivativeStatus.READY}
+
+
+def test_subclip_child_reads_only_its_segment(env):
+    """Média enfant : proxy lu entre les deux points de l'original du parent, vignette prise dans l'extrait."""
+    from mam.models import AssetStatus, Subclip
+    from mam.subclips import create_child
+    Session, queue = env
+    parent_id = add_asset(Session, duration=100.0)
+    with Session() as s:
+        parent = s.get(Asset, uuid.UUID(parent_id))
+        parent.status = AssetStatus.INDEXED
+        clip = Subclip(asset_id=parent.id, title="c", tc_in=30, tc_out=50)
+        s.add(clip)
+        s.flush()
+        child_id = str(create_child(s, parent, clip).id)
+        s.commit()
+    calls = []
+    t = make(env, ffmpeg=fake_ffmpeg(calls=calls))
+    t.process(child_id, DerivativeKind("proxy"))
+    args = calls[-1]
+    i = args.index("-i")
+    assert args[i - 4:i] == ["-ss", "30.000", "-to", "50.000"]
+    t.process(child_id, DerivativeKind("thumbnail"))
+    assert calls[-1][:2] == ["-ss", "32.000"]                      # 10 % de l'extrait, compté depuis son début
+    t.process(parent_id, DerivativeKind("proxy"))                          # le parent, traité ensuite par le même fil : entier
+    assert "-ss" not in calls[-1]
+    t.process(child_id, DerivativeKind("pivot"))
+    assert not [d for d in derivatives(Session) if d.kind is DerivativeKind.PIVOT]

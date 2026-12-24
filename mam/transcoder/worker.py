@@ -29,6 +29,7 @@ from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
 from mam.runner import run_workers
 from mam.storage import S3Storage, get_storage
+from mam.subclips import clip_range
 from mam.transcoder import accel
 from mam.transcoder.nvenc import NvencDetector, NvencStatus, detect_local, encoder_info
 from mam.transcoder.remote import LauncherError
@@ -185,6 +186,7 @@ class Transcoder:
             deriv.waiting = False
             db.commit()
             self._job.deriv_id = deriv.id
+            self._job.clip = clip_range(db, asset)       # subclip : seul le segment de l'original du parent est lu
 
             try:
                 with self.workspace() as work:
@@ -192,7 +194,7 @@ class Transcoder:
                     dst = os.path.join(work, f"{kind.value}.{ext}")
                     # Ingest en direct : le proxy produit pendant la réception (mêmes réglages H.264 / AAC) est
                     # réassemblé sans réencodage et validé ; sinon (ou s'il est invalide), calcul habituel.
-                    reused = kind is DerivativeKind.PROXY and self._reuse_live_proxy(asset, deriv.id, dst, work)
+                    reused = kind is DerivativeKind.PROXY and not self._job.clip and self._reuse_live_proxy(asset, deriv.id, dst, work)
                     expected = asset.duration_seconds
                     if proxy is not None:
                         self._render_waveform(asset, proxy.storage_key, work, dst)
@@ -202,7 +204,7 @@ class Transcoder:
                             # Durée du fichier réellement encodé : celle de la fiche peut être périmée (fichier remplacé
                             # par un workflow, par un extrait, avant la réindexation), et un proxy complet était
                             # alors refusé comme « incomplet » par tous les encodeurs.
-                            expected = self._source_duration(src) or expected
+                            expected = expected if self._job.clip else self._source_duration(src) or expected
                         self._render(kind, src, dst, media_kind, expected, deriv.id)
                     size = os.path.getsize(dst)
                     width, height = (self._proxy_dimensions(dst, expected) if kind is DerivativeKind.PROXY
@@ -259,6 +261,10 @@ class Transcoder:
         copie ; sinon transcodage. La décision et ses critères sont enregistrés dans le job (`decision`).
         Espace disque vérifié avant (estimation de taille) : pas de job qui sature."""
         with self.session_factory() as db:
+            child = db.scalar(select(Asset.subclip_id).where(Asset.id == uuid.UUID(asset_id)))
+            if child is not None:                        # le pivot d'un subclip est produit à l'envoi, jamais l'original entier
+                log.info("pivot ignoré : subclip", extra={"event": "derivative_task_skipped", "asset_id": asset_id, "kind": "pivot"})
+                return
             settings = get_pivot_settings(db)
             prof = pivot_profile(settings["profile"])
             asset = db.get(Asset, uuid.UUID(asset_id))
@@ -384,6 +390,9 @@ class Transcoder:
         from mam.transcoder.remote import LIVE_PRIORITY, LauncherBusy, LauncherUnavailable, Turn
         deadline = time.monotonic() + self.busy_wait_seconds
         deriv_id = None if kind == "live" else getattr(self._job, "deriv_id", None)
+        if kind == "proxy" and getattr(self._job, "clip", None):
+            from mam.workflows.media import clip_inputs
+            args = clip_inputs(args, list(self._job.clip))
         waited = False
         turn = Turn(LIVE_PRIORITY if kind == "live" else self._priority(deriv_id),
                     on_start=lambda: waited and self._waiting(deriv_id, False))
@@ -704,10 +713,13 @@ class Transcoder:
         if kind is DerivativeKind.PROXY:
             self._render_proxy(src, dst, duration, deriv_id)
         else:
+            clip = getattr(self._job, "clip", None)
             # Frame représentative : 10 % de la durée d'une vidéo ; repli sur la 1re image si rien n'est sorti.
             # Le saut peut échouer (FFmpeg en erreur, ou rien en sortie) : flux sans image clé après le début,
             # fréquent pour un MPEG-TS reçu en direct. La 1re image sert alors de vignette.
             seek = duration * 0.1 if media_kind == "video" and duration else None
+            if clip and seek is not None:
+                seek += clip[0]
             if seek:
                 try:
                     self._ff("thumbnail", thumbnail_args(src, dst, self.profile, seek), self.timeout)
@@ -715,7 +727,7 @@ class Transcoder:
                     log.info("vignette : saut à %.1f s impossible, repli sur la première image", seek,
                              extra={"error": str(exc)[:200]})
             if not _non_empty(dst):
-                self._ff("thumbnail", thumbnail_args(src, dst, self.profile), self.timeout)
+                self._ff("thumbnail", thumbnail_args(src, dst, self.profile, clip[0] if clip else None), self.timeout)
         if not _non_empty(dst):
             raise PermanentError("FFmpeg n'a produit aucune sortie")
         if kind is not DerivativeKind.PROXY and os.path.getsize(dst) >= self.profile.max_output_bytes:

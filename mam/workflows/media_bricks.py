@@ -44,7 +44,9 @@ def with_clip(ctx: StepContext, kind: str, params: dict) -> dict:
     produit par une brique précédente est déjà le segment)."""
     if not ctx.clip or kind not in CLIP_KINDS or ctx.asset is None or not params.get("source_key"):
         return params
-    keys = {ctx.asset.storage_key} | {d.storage_key for d in ctx.asset.derivatives if d.storage_key}
+    keys = {ctx.asset.storage_key}
+    if ctx.asset.subclip_id is None:                 # média enfant : son proxy est déjà le segment, seul l'original est à couper
+        keys |= {d.storage_key for d in ctx.asset.derivatives if d.storage_key}
     if params["source_key"] not in keys:
         return params
     a, b = float(ctx.clip["tc_in"]), float(ctx.clip["tc_out"])

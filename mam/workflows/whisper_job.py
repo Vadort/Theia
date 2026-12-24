@@ -13,6 +13,7 @@ import time
 
 WHISPER_ROOT = "/opt/whisper"
 RATE = 16000
+MAX_ROWS = 20_000                                # phrases minutées gardées pour la fiche du média
 CHUNK_SECONDS = 600                              # tranche transcrite en une fois (mémoire constante)
 CUT_SEARCH_SECONDS = 30                          # la coupe est cherchée dans la fin de la tranche
 # Essai CUDA du lanceur (python3 de l'image media) : arguments fixes, jamais fournis par un appelant.
@@ -48,7 +49,8 @@ def write_outputs(work: str, segments: list[dict], language: str | None, duratio
         with open(os.path.join(work, name), "w", encoding="utf-8") as f:
             f.write(content)
     result = {"language": language, "segments": len(segments), "duration": duration, "seconds": round(seconds, 1),
-              "words": len(text.split()), "text": text[:200_000]}
+              "words": len(text.split()), "text": text[:200_000],
+              "rows": [[round(s["start"], 2), round(s["end"], 2), s["text"].strip()] for s in segments[:MAX_ROWS]]}
     with open(os.path.join(work, "result.json"), "w", encoding="utf-8") as f:
         json.dump(result, f)
     return result

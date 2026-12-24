@@ -135,7 +135,8 @@ export async function render({ api, state, main, signal }) {
         replace(thumb, img);
       }
       if (a.duration_seconds) thumb.append(h('span', { class: 'duration' }, formatClock(a.duration_seconds)));
-      return h('li', {}, h('a', { class: 'card tile', href: `#/assets/${a.id}` }, thumb,
+      if (a.clip) thumb.append(h('span', { class: 'clip-badge' }, 'Subclip'));
+      return h('li', {}, h('a', { class: `card tile${a.clip ? ' is-clip' : ''}`, href: `#/assets/${a.id}` }, thumb,
         h('span', { class: 'tile-title' }, a.title),
         h('span', { class: 'tile-meta' }, h('span', {}, `${mediaTypeLabel(a.mime_type)} · ${formatRelative(a.created_at)}`), statusBadge(a.status))));
     })));

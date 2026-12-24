@@ -36,6 +36,7 @@ from mam.api.storage_routes import require_mount
 from mam.auth import Principal
 from mam.config import get_settings
 from mam.models import Asset, SendJob, Storage, Subclip
+from mam.subclips import clip_of
 from mam.permissions import Right, in_folders, readable_folder_ids
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.queue import TaskQueue, get_queue
@@ -213,9 +214,9 @@ def send_options(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
 def _subclip_of(db: Session, asset: Asset, subclip_id: uuid.UUID | None) -> Subclip | None:
     """Subclip de CE média (droits déjà vérifiés sur le média), ou None ; 422 s'il n'existe pas ou appartient à un autre."""
     if subclip_id is None:
-        return None
+        return clip_of(db, asset)                    # média enfant d'un subclip : son segment ; sinon média entier
     clip = db.get(Subclip, subclip_id)
-    if clip is None or clip.asset_id != asset.id:
+    if clip is None or (clip.asset_id != asset.id and clip.id != asset.subclip_id):
         raise field_error(["subclip_id"], "subclip introuvable pour ce média")
     return clip
 

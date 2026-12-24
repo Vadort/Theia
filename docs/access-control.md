@@ -95,7 +95,7 @@ JSON (`event=audit`), collecté par Alloy dans **Loki** avec le label `category=
 `AUDIT_RETENTION_DAYS` jours (**90** par défaut ; les autres logs : `LOGS_RETENTION_DAYS`, 7) puis supprimées
 automatiquement : en base par l'indexer (une fois par heure), dans Loki par son compacteur.
 
-Déplacer un dossier n'est pas encore possible : il faudrait recalculer les chemins de tout le sous-arbre.
+Déplacer un dossier entier se fait avec la brique de workflow **Déplacer un dossier** ; pas encore depuis la page Dossiers ni par l'API.
 
 ### Annuaire AD/LDAP (synchronisation des comptes)
 

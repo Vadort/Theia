@@ -167,7 +167,7 @@ def _run_ocr(ctx: StepContext) -> dict:
             "mode", "interval", "threshold", "zone", "languages", "min_conf")}}, {"source": src.get("label")})
     job = await_job(ctx, "ocr", {})
     segs = (job.result or {}).get("segments") or []
-    offset = float(ctx.clip["tc_in"]) if ctx.clip else 0.0
+    offset = float(ctx.clip["tc_in"]) if ctx.clip and not asset.subclip_id else 0.0
     unique: list[str] = []
     for s in segs:
         if s["text"] not in unique:

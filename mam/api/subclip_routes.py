@@ -7,6 +7,7 @@
 Droits, vérifiés ici : ceux du dossier de l'asset parent — lecture pour lister, modification (`edit`) pour créer,
 modifier ou supprimer. Asset non lisible : 404 ; lecture seule : 403 audité.
 Anti-doublon : un même segment (mêmes IN et OUT, à la milliseconde) n'existe qu'une fois par asset (409 `duplicate`)."""
+import logging
 import uuid
 from datetime import datetime
 from typing import Annotated
@@ -17,12 +18,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from mam.api.asset_routes import _asset_for
+from mam import subclips
 from mam.api.deps import audit_event, get_db, require_scope
 from mam.api.ingest_routes import field_error
 from mam.auth import Principal
 from mam.models import Asset, Subclip
 from mam.permissions import Right
+from mam.queue import TaskQueue, get_queue
+from mam.storage import S3Storage, StorageError, get_storage
 
+log = logging.getLogger(__name__)
 router = APIRouter(tags=["subclips"])
 MIN_DURATION = 0.04          # une image à 25 i/s
 MAX_PER_ASSET = 500
@@ -49,10 +54,11 @@ class SubclipOut(BaseModel):
     duration: float
     created_at: datetime | None
     updated_at: datetime | None
+    child_id: uuid.UUID | None = Field(None, description="média enfant du subclip (fiche, proxy, vignette et métadonnées propres)")
 
 
-def _out(c: Subclip) -> SubclipOut:
-    return SubclipOut(id=c.id, asset_id=c.asset_id, title=c.title, tc_in=c.tc_in, tc_out=c.tc_out,
+def _out(c: Subclip, child_id: uuid.UUID | None = None) -> SubclipOut:
+    return SubclipOut(child_id=child_id, id=c.id, asset_id=c.asset_id, title=c.title, tc_in=c.tc_in, tc_out=c.tc_out,
                       duration=round(c.tc_out - c.tc_in, 3), created_at=c.created_at, updated_at=c.updated_at)
 
 
@@ -91,16 +97,21 @@ def list_subclips(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                   principal: Annotated[Principal, Depends(require_scope("read"))]) -> list[SubclipOut]:
     """Subclips de l'asset, dans l'ordre du point d'entrée."""
     asset = _asset_for(db, principal, asset_id, Right.READ)
-    return [_out(c) for c in db.scalars(select(Subclip).where(Subclip.asset_id == asset.id)
-                                        .order_by(Subclip.tc_in, Subclip.tc_out))]
+    return [_out(c, child) for c, child in db.execute(
+        select(Subclip, Asset.id).outerjoin(Asset, Asset.subclip_id == Subclip.id).where(Subclip.asset_id == asset.id)
+        .order_by(Subclip.tc_in, Subclip.tc_out))]
 
 
 @router.post("/assets/{asset_id}/subclips", response_model=SubclipOut, status_code=status.HTTP_201_CREATED,
              responses={409: {"description": "segment déjà enregistré pour cet asset (code duplicate)"}})
 def create_subclip(asset_id: uuid.UUID, body: SubclipIn, db: Annotated[Session, Depends(get_db)],
+                   queue: Annotated[TaskQueue, Depends(get_queue)],
                    principal: Annotated[Principal, Depends(require_scope("edit"))]) -> SubclipOut:
-    """Crée un subclip virtuel (aucun fichier, aucun job). Droit de modification du dossier de l'asset."""
+    """Crée un subclip et son média enfant (fiche, proxy et vignette propres ; original partagé). Droit de modification du
+    dossier de l'asset."""
     asset = _asset_for(db, principal, asset_id, Right.EDIT)
+    if asset.subclip_id:
+        raise field_error(["asset"], "ce média est déjà un subclip : créez le nouveau depuis le média d'origine")
     tc_in, tc_out = check_range(asset, body.tc_in, body.tc_out)
     _duplicate(db, asset.id, tc_in, tc_out)
     count = len(db.scalars(select(Subclip.id).where(Subclip.asset_id == asset.id)).all())
@@ -108,40 +119,58 @@ def create_subclip(asset_id: uuid.UUID, body: SubclipIn, db: Annotated[Session, 
         raise field_error(["asset"], f"{MAX_PER_ASSET} subclips au plus par média")
     clip = Subclip(asset_id=asset.id, title=body.title.strip(), tc_in=tc_in, tc_out=tc_out, created_by=principal.user.id)
     db.add(clip)
+    db.flush()
+    child_id = subclips.create_child(db, asset, clip).id
     db.commit()
     db.refresh(clip)
+    subclips.enqueue(queue, [child_id])
     audit_event(db, "subclip_created", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                 subclip_id=str(clip.id), tc_in=tc_in, tc_out=tc_out,
                 token_id=str(principal.token.id) if principal.token else None)
-    return _out(clip)
+    return _out(clip, child_id)
 
 
 @router.patch("/subclips/{subclip_id}", response_model=SubclipOut,
               responses={409: {"description": "segment déjà enregistré pour cet asset (code duplicate)"}})
 def update_subclip(subclip_id: uuid.UUID, body: SubclipPatch, db: Annotated[Session, Depends(get_db)],
+                   queue: Annotated[TaskQueue, Depends(get_queue)],
                    principal: Annotated[Principal, Depends(require_scope("edit"))]) -> SubclipOut:
     """Renomme le subclip ou déplace ses points. Les envois déjà demandés gardent le segment d'origine."""
     clip, asset = subclip_for(db, principal, subclip_id, Right.EDIT)
     tc_in, tc_out = check_range(asset, clip.tc_in if body.tc_in is None else body.tc_in,
                                 clip.tc_out if body.tc_out is None else body.tc_out)
     _duplicate(db, asset.id, tc_in, tc_out, ignore=clip.id)
+    moved = (clip.tc_in, clip.tc_out) != (tc_in, tc_out)
     clip.tc_in, clip.tc_out = tc_in, tc_out
     if body.title is not None:
         clip.title = body.title.strip()
+    child = subclips.refresh_child(db, asset, clip)
+    child.title, child_id = clip.title, child.id
     db.commit()
     db.refresh(clip)
+    if moved:
+        subclips.enqueue(queue, [child_id])
     audit_event(db, "subclip_updated", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                 subclip_id=str(clip.id), tc_in=tc_in, tc_out=tc_out)
-    return _out(clip)
+    return _out(clip, child_id)
 
 
 @router.delete("/subclips/{subclip_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_subclip(subclip_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                   storage: Annotated[S3Storage, Depends(get_storage)],
                    principal: Annotated[Principal, Depends(require_scope("edit"))]) -> Response:
-    """Supprime le subclip (aucun fichier à supprimer). Les envois existants et les fichiers livrés sont conservés."""
+    """Supprime le subclip et son média enfant (proxy, vignette) ; l'original est conservé. Les envois existants et les fichiers livrés sont conservés."""
     clip, asset = subclip_for(db, principal, subclip_id, Right.EDIT)
-    db.delete(clip)
+    child = db.scalar(select(Asset).where(Asset.subclip_id == clip.id))
+    keys = subclips.delete_child(db, child) if child is not None else []
+    if child is None:
+        db.delete(clip)
     db.commit()
+    for key in keys:
+        try:
+            storage.delete(key)
+        except StorageError:
+            log.warning("fichier d'un subclip supprimé resté dans le stockage objet", extra={"event": "storage_orphans", "orphans": [key]})
     audit_event(db, "subclip_deleted", user_id=str(principal.user.id), target_type="asset", target_id=str(asset.id),
                 subclip_id=str(subclip_id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)

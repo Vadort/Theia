@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -56,6 +56,22 @@ def list_markers(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     rows = db.scalars(select(AssetMarker).where(AssetMarker.asset_id == asset.id).order_by(AssetMarker.tc, AssetMarker.kind))
     return [MarkerOut(id=m.id, tc=m.tc, duration=m.duration, kind=m.kind, label=m.label, source=m.source,
                       created_at=m.created_at) for m in rows]
+
+
+class TranscriptOut(BaseModel):
+    language: str | None
+    segments: list[tuple[float, float, str]] = Field(description="[début, fin, texte] ; secondes depuis le début du média")
+    outdated: bool = Field(description="faite sur une version précédente du fichier")
+    from_parent: bool = Field(description="subclip sans transcription propre : extrait de celle du média d'origine")
+    created_at: datetime | None
+
+
+@router.get("/assets/{asset_id}/transcript", response_model=TranscriptOut | None)
+def get_transcript(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
+                   principal: Annotated[Principal, Depends(require_scope("read"))]) -> dict | None:
+    """Transcription minutée du média (brique « Transcription »), ou null."""
+    from mam.transcripts import read
+    return read(db, _asset_for(db, principal, asset_id, Right.READ))
 
 
 @router.delete("/assets/{asset_id}/markers", status_code=status.HTTP_204_NO_CONTENT)

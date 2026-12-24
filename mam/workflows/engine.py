@@ -117,6 +117,10 @@ def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key
                started_by: uuid.UUID | None = None, clip: dict | None = None) -> WorkflowRun:
     """Exécution (copie du graphe actuel) et ses premières étapes, dans la transaction de l'appelant. `clip` :
     exécution sur un subclip ({id, title, tc_in, tc_out}), segment copié au lancement."""
+    from mam.subclips import clip_of
+    own = clip_of(db, asset)
+    if own is not None:                                  # média enfant : toujours limité à son segment
+        clip = {"id": str(own.id), "title": asset.title, "tc_in": own.tc_in, "tc_out": own.tc_out}
     clip = clip or {}
     run = WorkflowRun(id=uuid.uuid4(), workflow_id=workflow.id, workflow_version=workflow.version, graph=workflow.graph,
                       asset_id=asset.id if asset else None,

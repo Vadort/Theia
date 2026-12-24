@@ -353,6 +353,11 @@ def _run_transcribe(ctx: StepContext) -> dict:
     out = {"file": files.get(ctx.params.get("format", "srt")) or next(iter(files.values()), None), "files": files,
            "vars": {"language": r.get("language"), "words": r.get("words"), "segments": r.get("segments"),
                     "excerpt": (r.get("text") or "")[:500]}}
+    # Texte minuté de la fiche (cliquable, cherchable) : média entier ou média enfant, jamais un segment lancé depuis le parent.
+    if r.get("rows") and ctx.params.get("source", "original") in ("original", "proxy") and (not ctx.clip or asset.subclip_id):
+        from mam.transcripts import save
+        save(ctx.db, asset, r["rows"], r.get("language"))
+        out["transcript"] = True
     if ctx.params.get("field") and (r.get("text") or "").strip():
         out["saved"] = _write_fields(ctx, {ctx.params["field"]: r["text"][:100_000]})
     out["message"] = (f"{r.get('words', 0)} mots, langue {r.get('language') or '?'}"

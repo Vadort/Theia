@@ -549,11 +549,14 @@ def delete_storage(storage_id: uuid.UUID, db: Annotated[Session, Depends(get_db)
     name = s.name
     # Médias indexés en place : retirés de Theia (suppression ORM : l'index de recherche suit). Les originaux restent sur
     # le partage (clés « storages/… » jamais supprimées) ; seuls les fichiers propres à Theia (dérivés) sont effacés.
+    from mam.subclips import delete_children
     keys: list[str] = []
     removed = 0
     # Copies virtuelles de ces médias (workflows) : même fichier sur le partage, retirées avec eux.
     for asset in db.scalars(select(Asset).where(or_(Asset.storage_id == s.id,
-                                                    Asset.storage_key.startswith(f"storages/{s.id}/", autoescape=True)))):
+                                                    Asset.storage_key.startswith(f"storages/{s.id}/", autoescape=True)),
+                                                Asset.subclip_id.is_(None))).all():
+        keys += delete_children(db, asset)
         keys += [d.storage_key for d in asset.derivatives if not d.uses_original and d.storage_key]
         keys += [v.storage_key for v in asset.versions if v.storage_key]
         keys += [a.storage_key for a in asset.attachments]

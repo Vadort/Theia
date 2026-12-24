@@ -479,7 +479,7 @@ def _run_markers(ctx: StepContext) -> dict:
         scenes = (await_job(ctx, "scenes", {}).result or {}).get("scenes") or []
     steps = [s for s in _done_steps(ctx) if (p.get("defects") and s.brick in ("media.detect", "media.qc"))
              or (p.get("pse") and s.brick == "media.pse")]
-    marks = collect_markers(steps, scenes, float(ctx.clip["tc_in"]) if ctx.clip else 0.0)
+    marks = collect_markers(steps, scenes, float(ctx.clip["tc_in"]) if ctx.clip and not asset.subclip_id else 0.0)
     target = p.get("target", "player")
     out: dict = {"count": len(marks), "vars": {"count": len(marks), "scenes": len(scenes or []),
                                                "defects": sum(1 for m in marks if m["kind"] in _DEFECT_LABELS),

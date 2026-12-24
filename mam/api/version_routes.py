@@ -209,7 +209,7 @@ def list_versions(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
     items += [VersionOut(number=v.number, current=False, filename=v.filename, mime_type=v.mime_type, size_bytes=v.size_bytes,
                          created_at=v.created_at, created_by=who.get(v.created_by), comment=v.comment,
                          replaced_at=v.replaced_at) for v in old]
-    can_add = asset.storage_id is None and archived_reason(asset) is None and Right.EDIT in _folder_rights(db, principal, asset.folder_id) \
+    can_add = asset.subclip_id is None and asset.storage_id is None and archived_reason(asset) is None and Right.EDIT in _folder_rights(db, principal, asset.folder_id) \
         and (principal.token is None or "edit" in (principal.token.scopes or []))
     return VersionListOut(items=items, can_add=can_add)
 
@@ -219,6 +219,8 @@ async def _version_upload(asset_id: uuid.UUID, request: Request, db: Annotated[S
     """Droits et état de l'asset vérifiés, PUIS formulaire lu (mam.api.uploads) : rien n'est écrit sur disque pour un
     client non authentifié, sans droit, ou si la version serait refusée."""
     asset = await run_in_threadpool(_asset_for, db, principal, asset_id, Right.EDIT)
+    if asset.subclip_id is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "subclip : déposez la nouvelle version sur le média d'origine")
     if asset.storage_id is not None:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "média indexé sur un stockage réseau : déposez la nouvelle version sur le stockage")

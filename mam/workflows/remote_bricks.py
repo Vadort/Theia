@@ -153,6 +153,8 @@ def _run_archive(ctx: StepContext) -> dict:
     """Original envoyé à la destination, vérifié, puis retiré du stockage objet de Theia (le proxy, les vignettes et
     les métadonnées restent). Stockage SMB/NFS : l'original y reste lisible (média « en place »)."""
     asset = _require_asset(ctx)
+    if asset.subclip_id is not None:
+        raise BrickError("subclip : son original est celui du média d'origine, archivez ou restaurez ce dernier")
     folder = ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None
     _check_right(ctx, folder, Right.EDIT, "le dossier du média")
     if (ctx.output or {}).get("media_job") is None:
@@ -223,6 +225,8 @@ def _run_restore(ctx: StepContext) -> dict:
     """Original rapatrié dans le stockage objet de Theia depuis son archive (S3 froid : restauration demandée au
     service, l'étape attend et réessaie toutes les 30 min)."""
     asset = _require_asset(ctx)
+    if asset.subclip_id is not None:
+        raise BrickError("subclip : son original est celui du média d'origine, archivez ou restaurez ce dernier")
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.EDIT, "le dossier du média")
     if (ctx.output or {}).get("phase") == "cleanup":     # 2e travail : copie archivée supprimée, original déjà revenu
         job = await_job(ctx, "unarchive", {})

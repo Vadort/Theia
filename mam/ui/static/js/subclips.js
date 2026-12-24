@@ -206,7 +206,7 @@ export function subclipSection({ api, asset, signal, fps = 25, canEdit, canSend,
 
   const remove = async (c, btn) => {
     const ok = await confirmDialog({ title: `Supprimer le subclip « ${c.title} » ?`,
-      consequences: ['Le média d’origine n’est pas modifié (le subclip n’a pas de fichier propre).',
+      consequences: ['Sa fiche, son proxy, sa vignette et ses métadonnées sont supprimés ; le média d’origine et son fichier ne sont pas modifiés.',
         'Les envois déjà demandés et les fichiers déjà livrés sur les stockages de playout sont conservés.'],
       confirmLabel: 'Supprimer le subclip' });
     if (!ok) return;
@@ -223,7 +223,7 @@ export function subclipSection({ api, asset, signal, fps = 25, canEdit, canSend,
     h('span', { class: 'subclip-index num', 'aria-hidden': 'true' }, String(i + 1)),
     h('div', { class: 'subclip-body' },
       h('div', { class: 'subclip-head' },
-        h('strong', { class: 'subclip-title' }, c.title),
+        c.child_id ? h('a', { class: 'subclip-title', href: `#/assets/${c.child_id}`, title: 'Ouvrir la fiche du subclip' }, c.title) : h('strong', { class: 'subclip-title' }, c.title),
         h('span', { class: 'subclip-range' },
           h('span', { class: 'tl-flag-icon in', 'aria-hidden': 'true' }), h('span', { class: 'mono' }, tc(c.tc_in)),
           h('span', {}, ' → '),

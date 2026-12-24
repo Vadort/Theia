@@ -19,6 +19,7 @@ import { historySection } from '../history.js';
 import { decisionNode, encoderNode } from '../decision.js';
 import { sendSection } from '../send.js';
 import { subclipSection } from '../subclips.js';
+import { transcriptSection } from '../transcript.js';
 import { annotationsSection } from '../annotations.js';
 import { sendToWorkflow } from '../workflow-send.js';
 
@@ -209,6 +210,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
   let custom = { key: null, section: null };  // idem : une saisie en cours survit à l'actualisation automatique
   let production = { key: null, section: null };   // informations de production : même principe
   let rename = { key: null, control: null };   // renommage en cours : conservé lui aussi
+  let transcript = null;                // onglet « Transcription », seulement si le média en a une
   let files = null;                            // arborescence des fichiers du média
   let history = null;                          // historique des actions (journal d'audit, workflows)
   let versions = null;                         // historique des versions, rechargé quand la version change
@@ -371,7 +373,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     preview.node?.waveform?.update(asset.derivatives.find((d) => d.kind === 'waveform'),
       token && !tokenError ? mediaUrl(asset.id, 'waveform', token) : null);
     const download = mayDownload && token && !tokenError ? h('a', { class: 'btn', href: mediaUrl(asset.id, 'original', token), download: asset.filename,
-      title: `Fichier original tel que déposé (${formatBytes(asset.size_bytes)})` }, icon('download'), 'Télécharger l’original') : null;
+      title: asset.clip ? `Fichier entier du média d’origine (${formatBytes(asset.size_bytes)}) ; pour l’extrait seul : « Send to » ou un workflow` : `Fichier original tel que déposé (${formatBytes(asset.size_bytes)})` }, icon('download'), 'Télécharger l’original') : null;
     const canEditMeta = can(rights, 'edit');
     const customKey = JSON.stringify([asset.custom_metadata || [], canEditMeta]);
     if (!custom.section || (!custom.section.editing() && custom.key !== customKey)) {
@@ -398,7 +400,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
     else sends.update(asset);
     // Subclips (vidéos) : virtuels ; leur « Send to » est celui du média (même dialogue, segment en plus).
     const subKey = JSON.stringify([meta.detected_kind === 'video', can(rights, 'edit'), hasCap(state.me, 'assets.send'), asset.duration_seconds]);
-    if (meta.detected_kind === 'video' && subKey !== subclips.key && !subclips.section?.editing()) {
+    if (meta.detected_kind === 'video' && !asset.clip && subKey !== subclips.key && !subclips.section?.editing()) {
       subclips.section?.destroy();
       subclips = { key: subKey, section: subclipSection({ api, asset, signal, fps: parseFps(meta) || 25, canEdit: can(rights, 'edit'),
         canSend: hasCap(state.me, 'assets.send'), getMarkers: () => preview.node?.markers || null,
@@ -442,6 +444,7 @@ export async function render({ api, state, args, main, signal, navigate }) {
           : h('p', { class: 'field-error', role: 'alert' }, `Informations de production indisponibles : ${fieldDefsError?.message || 'schéma des champs non chargé'}.`)),
         h('div', { class: 'card' }, custom.section.node)) },
       subclips.section ? { id: 'subclips', label: 'Subclips et marqueurs', nodes: [h('div', { class: 'card' }, subclips.section.node), annots.node] } : null,
+      transcript ? { id: 'transcript', label: 'Transcription', nodes: h('div', { class: 'card' }, transcript.node) } : null,
       { id: 'files', label: 'Fichiers', title: 'Fichiers du média', nodes: [h('div', { class: 'card' }, files.node), subclips.section ? null : annots.node] },
       { id: 'sends', label: 'Envois (Send to)', nodes: h('div', { class: 'card' }, sends.node) },
       { id: 'versions', label: 'Versions', title: `Versions (actuelle : v${asset.file_version || 1})`, nodes: h('div', { class: 'card' }, versions.node) },
@@ -457,6 +460,9 @@ export async function render({ api, state, args, main, signal, navigate }) {
       pageHeader(asset.title, rename.control ? rename.control.node : null, statusBadge(asset.status),
         asset.location?.missing_since ? h('span', { class: 'badge badge-error', title: `Fichier absent de « ${asset.location.storage_name} » depuis le scan du ${formatDate(asset.location.missing_since)}` }, 'Haute résolution manquante') : null,
         asset.archive ? h('span', { class: 'badge', title: `Original archivé sur « ${asset.archive.target} » le ${formatDate(asset.archive.at)}` }, 'Archivé') : null,
+        asset.clip ? h('span', { class: 'clip-badge' }, 'Subclip') : null,
+        asset.clip ? h('p', { class: 'page-sub' }, 'Extrait de ', h('a', { href: `#/assets/${asset.clip.parent_id}` }, 'son média d’origine'),
+          ` : ${formatTimecode(asset.clip.tc_in, parseFps(meta) || 25)} → ${formatTimecode(asset.clip.tc_out, parseFps(meta) || 25)}. L’original est partagé, jamais recopié.`) : null,
         h('p', { class: 'page-sub' }, [mediaTypeLabel(asset.mime_type), asset.duration_seconds ? formatDuration(asset.duration_seconds) : null,
           video.width ? `${video.width}×${video.height}` : null, formatBytes(asset.size_bytes)].filter(Boolean).join(' · '),
         !can(rights, 'edit') && !can(rights, 'delete') ? ' · lecture seule' : '')),
@@ -486,11 +492,12 @@ export async function render({ api, state, args, main, signal, navigate }) {
   };
 
   replace(main, loadingState('Chargement du média…'));
-  const [first] = await Promise.all([api.asset(args.id, signal), loadToken()]);
+  const [first, spoken] = await Promise.all([api.asset(args.id, signal), loadToken().then(() => api.transcript(args.id, signal).catch(() => null))]);
+  if (spoken?.segments?.length) transcript = transcriptSection({ data: spoken, getVideo: () => preview.node?.querySelector?.('video') || null });
   draw(first);
   const onVisible = () => { if (!document.hidden) delay = 4000; };
   document.addEventListener('visibilitychange', onVisible);
-  return () => { clearTimeout(timer); preview.node?.destroy?.(); sends?.destroy(); subclips.section?.destroy(); document.removeEventListener('visibilitychange', onVisible); };
+  return () => { clearTimeout(timer); preview.node?.destroy?.(); sends?.destroy(); transcript?.destroy(); subclips.section?.destroy(); document.removeEventListener('visibilitychange', onVisible); };
 }
 
 const pair = (label, value) => [h('dt', {}, label), h('dd', {}, value ?? '—')];

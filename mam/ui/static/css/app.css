@@ -413,6 +413,14 @@ dl.meta dd.meta-value { white-space: pre-wrap; }
 .thumb { position: relative; aspect-ratio: 16 / 9; display: grid; place-items: center; background: var(--surface-3); border-radius: var(--radius); color: var(--faint); font-size: 1.4rem; text-align: center; overflow: hidden; }
 .thumb.has-img { padding: 0; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.clip-badge { display: inline-block; margin-left: .4rem; padding: 0 .4rem; border-radius: 3px; background: var(--brand-ember); color: #1b1206; font-size: .72rem; font-weight: 600; }
+.thumb .clip-badge { position: absolute; left: .35rem; bottom: .35rem; margin: 0; }
+.tile.is-clip { box-shadow: inset 0 3px 0 var(--brand-ember); }
+.transcript-head { display: flex; align-items: center; gap: .75rem; margin-bottom: .5rem; }
+.transcript { list-style: none; margin: 0; padding: 0; max-height: 24rem; overflow-y: auto; }
+.transcript-line { display: flex; gap: .75rem; width: 100%; padding: .35rem .5rem; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.transcript-line:hover { background: var(--field); }
+.transcript-line[aria-current] { background: var(--field-hover); font-weight: 600; }
 .thumb .duration { position: absolute; right: .35rem; bottom: .35rem; padding: .05rem .35rem; border-radius: 3px; background: rgb(0 0 0 / 75%);
   color: #fff; font-size: .72rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .tile-title { font-weight: 650; overflow-wrap: anywhere; line-height: 1.3; }

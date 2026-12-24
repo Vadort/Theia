@@ -135,7 +135,7 @@ def _text_query(text: str, prefix_fields: list[str], word_fields: list[str], sor
     boosts = [{"prefix": {field: {"value": folded, "boost": boost}}} for field, boost in sort_fields] if folded else []
     return required, boosts
 
-META_WORD_FIELDS = ["description", "tags.text", "programme", "author", "location", "rights", "meta_text"]
+META_WORD_FIELDS = ["description", "tags.text", "programme", "author", "location", "rights", "meta_text", "transcript"]
 ES_FIELD_FOR = {"tags": "tags", "programme": "programme.keyword", "author": "author.keyword",
                 "location": "location.keyword", "shot_date": "shot_date"}
 

@@ -51,6 +51,10 @@ def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileRep
                                .limit(BATCH)):
         report.index += queue.enqueue(INDEX_QUEUE, "index", str(asset_id))
 
+    # Subclips créés avant les médias enfants : enfants ajoutés (proxy et vignette demandés aussitôt).
+    from mam import subclips
+    subclips.enqueue(queue, subclips.backfill(db))
+
     # 2. Dérivés bloqués en attente ou en cours.
     rows = db.execute(select(Derivative.asset_id, Derivative.kind, Derivative.priority).where(
         Derivative.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING)),

@@ -119,6 +119,11 @@ class Indexer:
             if asset is None:
                 log.info("tâche d'indexation ignorée : média supprimé entre-temps", extra={"event": "index_task_skipped", "asset_id": asset_id})
                 return None
+            if asset.subclip_id:                         # subclip : fiche technique reprise du parent, rien à analyser
+                from mam.subclips import refresh_child
+                refresh_child(db, asset.subclip.parent, asset.subclip).status = AssetStatus.INDEXED
+                db.commit()
+                return (asset.media_metadata or {}).get("detected_kind")
             asset.status = AssetStatus.PROCESSING
             db.commit()
 
@@ -180,6 +185,8 @@ class Indexer:
             # en double si l'indexation est rejouée).
             from mam.workflows.engine import on_asset_ready
             on_asset_ready(db, asset)
+            from mam.subclips import refresh_all
+            refresh_all(db, asset)
         db.commit()
         log.info("indexation du média terminée : %s", status.value,
                  extra={"event": "asset_indexed" if status.value == "indexed" else "asset_index_failed", "asset_id": str(asset.id),

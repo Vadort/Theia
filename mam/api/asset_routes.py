@@ -407,10 +407,16 @@ def _delete_asset(db: Session, storage: S3Storage, principal: Principal, asset_i
     """Suppression d'un asset (contrôle des droits, base, fichiers, audit) : commune à DELETE /assets/{id} et à la
     suppression groupée. Lève HTTPException (404 introuvable ou sans droit de lecture, 403 sans droit de suppression)."""
     asset = _asset_for(db, principal, asset_id, Right.DELETE)
+    from mam import subclips
+    if asset.subclip_id:                                   # subclip : l'original appartient au parent
+        folder_id, keys, beside = asset.folder_id, subclips.delete_child(db, asset), 0
+        db.commit()
+        return _drop_files(db, storage, principal, asset_id, folder_id, keys, beside)
+    children = subclips.delete_children(db, asset)
     # Un pivot qui réutilise l'original n'a pas de fichier propre.
     keys = [asset.storage_key] + [d.storage_key for d in asset.derivatives if not d.uses_original] \
         + [v.storage_key for v in asset.versions] \
-        + [a.storage_key for a in asset.attachments]             # versions précédentes, pièces jointes
+        + [a.storage_key for a in asset.attachments] + children  # versions précédentes, pièces jointes, subclips
     folder_id = asset.folder_id
     for r in db.scalars(select(IngestRecording).where(IngestRecording.asset_id == asset.id)):
         live.drop_live(storage, r, status="replaced")     # segments du proxy en direct (au mieux)
@@ -420,6 +426,11 @@ def _delete_asset(db: Session, storage: S3Storage, principal: Principal, asset_i
     from mam.storage_refs import removable
     keys = removable(db, keys)                             # fichier partagé avec une copie virtuelle : conservé
     db.commit()
+    _drop_files(db, storage, principal, asset_id, folder_id, keys, beside)
+
+
+def _drop_files(db: Session, storage: S3Storage, principal: Principal, asset_id: uuid.UUID, folder_id, keys: list[str], beside: int) -> None:
+    """Après validation en base : fichiers retirés du stockage objet (au mieux) et suppression journalisée."""
     orphans = []
     for key in keys:
         try:

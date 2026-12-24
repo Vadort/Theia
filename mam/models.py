@@ -70,6 +70,9 @@ class Asset(Base):
     archive: Mapped[dict | None] = mapped_column(JSON)
     # Média dont un workflow l'a tiré (« Créer un asset », copies) : sert à reconnaître une boucle. Pas de clé étrangère.
     origin_id: Mapped[uuid.UUID | None] = mapped_column()
+    # Média enfant d'un subclip (mam.subclips) : storage_key est l'original du parent, seul le segment est lu. NULL : média ordinaire.
+    subclip_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("subclips.id", ondelete="CASCADE", use_alter=True, name="fk_assets_subclip_id"), unique=True)
     error: Mapped[str | None] = mapped_column(Text)
     # Version du fichier original (1 au dépôt, +1 à chaque nouvelle version déposée) ; les originaux remplacés
     # sont conservés dans asset_versions. Distincte de `version` (synchronisation de l'index de recherche).
@@ -97,6 +100,14 @@ class Asset(Base):
     # Déclarée pour que l'ORM insère le dossier avant l'asset dans un même flush (clé étrangère).
     folder: Mapped["Folder | None"] = relationship()
     storage: Mapped["Storage | None"] = relationship()
+    # Relue en une requête groupée, seulement pour les médias enfants d'une liste.
+    subclip: Mapped["Subclip | None"] = relationship(foreign_keys=[subclip_id], lazy="selectin")
+
+    @property
+    def clip(self) -> dict | None:
+        """Média enfant : média d'origine et points du segment ; None pour un média ordinaire."""
+        c = self.subclip
+        return {"id": c.id, "parent_id": c.asset_id, "tc_in": c.tc_in, "tc_out": c.tc_out} if c else None
 
     @property
     def location(self) -> dict | None:
@@ -502,11 +513,13 @@ def _record_search_changes(session: Session, _flush_context, _instances) -> None
             touched.add(obj.id)  # version initiale 1
         elif isinstance(obj, Derivative):
             touched.add(obj.asset_id or obj.asset.id)
+        elif isinstance(obj, AssetTranscript):
+            touched.add(obj.asset_id)
     for obj in session.dirty:
         if isinstance(obj, Asset) and session.is_modified(obj, include_collections=False):
             touched.add(obj.id)
             bump[obj.id] = obj
-        elif isinstance(obj, Derivative) and session.is_modified(obj, include_collections=False):
+        elif isinstance(obj, (Derivative, AssetTranscript)) and session.is_modified(obj, include_collections=False):
             touched.add(obj.asset_id)
     for obj in session.deleted:
         if isinstance(obj, Asset):
@@ -792,7 +805,23 @@ class Subclip(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
+    parent: Mapped["Asset"] = relationship(foreign_keys=[asset_id], viewonly=True)
+
     __table_args__ = (UniqueConstraint("asset_id", "tc_in", "tc_out", name="uq_subclips_asset_range"),)
+
+
+class AssetTranscript(Base):
+    """Transcription minutée d'un média (brique « Transcription ») : texte cliquable sur la fiche, et cherchable.
+    `segments` : [[début, fin, texte]…] en secondes depuis le début du média. La dernière remplace la précédente."""
+
+    __tablename__ = "asset_transcripts"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True)
+    language: Mapped[str | None] = mapped_column(String(16))
+    segments: Mapped[list] = mapped_column(JSON)
+    text: Mapped[str] = mapped_column(Text)
+    file_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")   # version du fichier transcrite
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AssetMarker(Base):

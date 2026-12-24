@@ -7,6 +7,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from mam.models import AssetStatus, DerivativeKind, DerivativeStatus
 
 
+class ClipOut(BaseModel):
+    """Média enfant d'un subclip : l'original reste celui du parent, seul le segment [tc_in, tc_out[ est lu."""
+    id: uuid.UUID = Field(description="subclip")
+    parent_id: uuid.UUID = Field(description="média d'origine")
+    tc_in: float
+    tc_out: float
+
+
 class AssetOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -20,6 +28,7 @@ class AssetOut(BaseModel):
     duration_seconds: float | None
     folder_id: uuid.UUID | None
     created_at: datetime
+    clip: ClipOut | None = Field(None, description="subclip : média d'origine et points du segment ; null : média ordinaire")
 
 
 class DerivativeOut(BaseModel):

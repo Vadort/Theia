@@ -22,7 +22,8 @@ log = logging.getLogger("mam.search.index")
 # 2 : recherche par début de mot (sous-champs *.prefix, *.sort) ; découpage Unicode des noms de fichiers.
 # 3 : métadonnées descriptives (champs TV standards, champs ajoutés dans meta_text / meta_kv).
 # 4 : ID court de l'asset (code), recherché en égalité exacte casse indifférente.
-MAPPING_VERSION = 4
+# 5 : texte des transcriptions (transcript).
+MAPPING_VERSION = 5
 
 # Analyse adaptée au français : élisions (l', d'…), minuscules, accents, mots vides, racinisation légère.
 SETTINGS = {
@@ -89,6 +90,7 @@ MAPPINGS = {
                "fields": {"keyword": {"type": "keyword", "normalizer": "lower_ascii", "ignore_above": 256}}}
            for k in ES_KEYWORD_FIELDS},
         "rights": {"type": "text", "analyzer": "fr_text"},
+        "transcript": {"type": "text", "analyzer": "fr_text"},
         "shot_date": {"type": "date", "format": "strict_date"},
         # … et champs ajoutés par les administrateurs, sans champ Elasticsearch dédié (mapping strict).
         "meta_text": {"type": "text", "analyzer": "fr_text"},
@@ -101,6 +103,16 @@ def field_definitions(db) -> list[FieldDef]:
     from sqlalchemy import select
     return [FieldDef(f.key, f.label, f.type, tuple(f.choices or ()), f.required, f.active)
             for f in db.scalars(select(MetadataField))]
+
+
+def transcript_text(asset: Asset) -> str | None:
+    """Texte de la transcription minutée (fiche du média), ou None."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import object_session
+
+    from mam.models import AssetTranscript
+    db = object_session(asset)
+    return db.scalar(select(AssetTranscript.text).where(AssetTranscript.asset_id == asset.id)) if db is not None else None
 
 
 def build_document(asset: Asset, folder: Folder | None, defs: list[FieldDef] | None = None) -> dict:
@@ -131,6 +143,7 @@ def build_document(asset: Asset, folder: Folder | None, defs: list[FieldDef] | N
         "created_at": asset.created_at.isoformat() if asset.created_at else None,
         "updated_at": asset.updated_at.isoformat() if asset.updated_at else None,
         "version": asset.version,
+        "transcript": transcript_text(asset),
         **es_fields(asset.fields, defs),
     }
 

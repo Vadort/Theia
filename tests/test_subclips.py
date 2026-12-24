@@ -45,9 +45,11 @@ def test_subclip_crud_is_virtual(env):
     assert r.status_code == 201, r.text
     c = r.json()
     assert (c["tc_in"], c["tc_out"], c["duration"]) == (10.0, 20.5, 10.5)        # arrondi à la milliseconde
-    with Session() as s:                                                          # aucun asset, aucun job créé
-        assert s.query(Asset).count() == 1 and s.query(SendJob).count() == 0
-    assert queue.r.keys("*") == [] or all("derive" not in k and "index" not in k for k in queue.r.keys("*"))
+    with Session() as s:                                    # média enfant : original partagé, rien de recopié ni d'envoyé
+        parent, child = s.get(Asset, ids["asset"]), s.get(Asset, uuid.UUID(c["child_id"]))
+        assert s.query(Asset).count() == 2 and s.query(SendJob).count() == 0
+        assert child.storage_key == parent.storage_key and child.id != parent.id and child.code != parent.code
+        assert (child.title, child.duration_seconds, child.folder_id) == ("Lancement", 10.5, parent.folder_id)
     _clip(client, h, ids["asset"], title="Début", tc_in=0, tc_out=5)
     listed = client.get(f"/assets/{ids['asset']}/subclips", headers=h).json()
     assert [x["title"] for x in listed] == ["Début", "Lancement"]                 # ordre du point d'entrée
@@ -305,3 +307,89 @@ def test_force_pivot_of_subclip_refused_without_pivot_format(env):
     j = job(Session, str(jid))
     assert j.status == "failed" and "jamais l'original entier" in j.error
     assert not ply_file(root, ids, "seg.bin").exists() and leftovers(root, ids) == []
+
+
+# --- Média enfant ---------------------------------------------------------------------------------------------------
+
+def test_child_page_metadata_and_link_to_parent(env):
+    client, Session, queue, folders, login, login_op, root, ids = env
+    h = login("admin")
+    c = _clip(client, h, ids["asset"]).json()
+    page = client.get(f"/assets/{c['child_id']}", headers=h).json()
+    assert page["clip"] == {"id": c["id"], "parent_id": str(ids["asset"]), "tc_in": 10.0, "tc_out": 20.0}
+    assert client.get(f"/assets/{ids['asset']}", headers=h).json()["clip"] is None
+    # métadonnées indépendantes de celles du parent
+    r = client.put(f"/assets/{c['child_id']}/metadata", headers=h, json={"items": [{"key": "Sujet", "value": "x"}]})
+    assert r.status_code == 200 and client.get(f"/assets/{ids['asset']}", headers=h).json()["custom_metadata"] == []
+    # points déplacés : la durée suit ; pas de subclip d'un subclip
+    client.patch(f"/subclips/{c['id']}", headers=h, json={"tc_out": 30})
+    assert client.get(f"/assets/{c['child_id']}", headers=h).json()["duration_seconds"] == 20.0
+    assert _clip(client, h, c["child_id"], tc_in=0, tc_out=1).status_code == 422
+
+
+def test_child_deletion_never_touches_the_original(env):
+    from mam import subclips
+    client, Session, queue, folders, login, login_op, root, ids = env
+    c = _clip(client, login("admin"), ids["asset"]).json()
+    with Session() as s:
+        parent = s.get(Asset, ids["asset"])
+        child = s.get(Asset, uuid.UUID(c["child_id"]))
+        assert parent.storage_key not in subclips.delete_child(s, child)
+        s.commit()
+        assert s.query(Asset).count() == 1 and s.query(Subclip).count() == 0
+
+
+def test_parent_changes_are_followed_and_shared_check_ignores_children(env):
+    from mam.storage_refs import shared_by_others
+    client, Session, queue, folders, login, login_op, root, ids = env
+    c = _clip(client, login("admin"), ids["asset"]).json()
+    with Session() as s:
+        parent = s.get(Asset, ids["asset"])
+        assert not shared_by_others(s, parent)                   # l'archivage du parent reste possible
+        parent.storage_key = "originals/nouvelle"
+        s.commit()
+        child = s.get(Asset, uuid.UUID(c["child_id"]))
+        assert child.storage_key == "originals/nouvelle"
+        child.title = "Renommé"
+        s.commit()
+        assert s.get(Subclip, uuid.UUID(c["id"])).title == "Renommé"
+
+
+def test_send_and_workflow_of_child_are_limited_to_its_segment(env):
+    from mam.models import Workflow
+    from mam.workflows.engine import create_run
+    client, Session, queue, folders, login, login_op, root, ids = env
+    c = _clip(client, login("admin"), ids["asset"], tc_in=12.5, tc_out=42.0).json()
+    r = client.post(f"/assets/{c['child_id']}/sends", headers=login_op(), json={"storage_id": str(ids["ply"])})
+    assert r.status_code == 201, r.text
+    assert (r.json()["clip_in"], r.json()["clip_out"]) == (12.5, 42.0)
+    with Session() as s:
+        wf = Workflow(name="w", graph={"nodes": [], "edges": []}, trigger={})
+        s.add(wf)
+        s.flush()
+        run = create_run(s, wf, s.get(Asset, uuid.UUID(c["child_id"])), "k", "manual")
+        assert (run.clip_in, run.clip_out) == (12.5, 42.0)
+
+
+def test_old_subclips_get_their_child(env):
+    from mam.subclips import backfill
+    client, Session, queue, folders, login, login_op, root, ids = env
+    with Session() as s:
+        s.add(Subclip(asset_id=ids["asset"], title="Ancien", tc_in=1, tc_out=3))
+        s.commit()
+        assert len(backfill(s)) == 1 and backfill(s) == []
+
+
+def test_transcript_saved_and_cut_for_the_child(env):
+    from mam.transcripts import save
+    client, Session, queue, folders, login, login_op, root, ids = env
+    h = login("admin")
+    c = _clip(client, h, ids["asset"], tc_in=10, tc_out=20).json()
+    assert client.get(f"/assets/{ids['asset']}/transcript", headers=h).json() is None
+    with Session() as s:
+        save(s, s.get(Asset, ids["asset"]), [[0, 5, "avant"], [9, 12, "début"], [15, 25, "fin"]], "fr")
+        s.commit()
+    assert len(client.get(f"/assets/{ids['asset']}/transcript", headers=h).json()["segments"]) == 3
+    own = client.get(f"/assets/{c['child_id']}/transcript", headers=h).json()
+    assert own["from_parent"] and own["segments"] == [[0.0, 2.0, "début"], [5.0, 10.0, "fin"]]
+    assert client.get(f"/assets/{ids['asset']}/transcript", headers=login("autre")).status_code == 404

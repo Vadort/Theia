@@ -1109,12 +1109,15 @@ def _run_delete(ctx: StepContext) -> dict:
     if not has_capability(ctx.db, ctx.principal, "assets.delete"):
         raise BrickError("le propriétaire du workflow n'a plus le droit « supprimer des médias »")
     _check_right(ctx, ctx.db.get(Folder, asset.folder_id) if asset.folder_id else None, Right.DELETE, "le dossier du média")
-    external = parse_key(asset.storage_key)
-    mode = ctx.params.get("mode", "asset")
+    from mam import subclips
+    child = asset.subclip_id is not None                       # subclip : l'original appartient au parent, jamais touché
+    external = None if child else parse_key(asset.storage_key)
+    mode = "media" if child else ctx.params.get("mode", "asset")
     if mode == "asset" and external is None:
         raise BrickError("l'original de ce média est dans le stockage de Theia : choisissez « L'asset et ses fichiers » "
                          "pour le supprimer (garder le fichier sans fiche le rendrait introuvable)")
-    shared = len(list(ctx.db.scalars(select(Asset.id).where(Asset.storage_key == asset.storage_key).limit(2)))) > 1
+    from mam.storage_refs import shared_by_others
+    shared = not child and shared_by_others(ctx.db, asset)
     purged = None
     if mode == "media" and external is not None and not shared:
         from mam.models import Storage
@@ -1129,7 +1132,7 @@ def _run_delete(ctx: StepContext) -> dict:
         purged = job.result or {}
     keys = [d.storage_key for d in asset.derivatives if not d.uses_original] + [v.storage_key for v in asset.versions] \
         + [a.storage_key for a in asset.attachments]
-    if mode == "media" and external is None:
+    if mode == "media" and external is None and not child:
         keys.insert(0, asset.storage_key)
     info = {"deleted": True, "mode": mode, "title": asset.title, "code": asset.code,
             "folder_id": str(asset.folder_id) if asset.folder_id else None,
@@ -1141,10 +1144,16 @@ def _run_delete(ctx: StepContext) -> dict:
         info["message"] = "fichier original conservé : une copie virtuelle le désigne encore"
     from mam.asset_files import release_files
     # Fichiers produits par les workflows (supprimés à la fin de ce job) ; à côté de l'original : seulement avec lui.
-    beside = release_files(ctx.db, asset, network=mode == "media" and not shared)
+    if child:
+        info["message"] = "subclip supprimé ; le média d'origine est conservé"
+        subclips.delete_child(ctx.db, asset)
+        beside = 0
+    else:
+        keys += subclips.delete_children(ctx.db, asset)
+        beside = release_files(ctx.db, asset, network=mode == "media" and not shared)
+        ctx.db.delete(asset)
     if beside:
         info["companion_files"] = beside
-    ctx.db.delete(asset)
     ctx.db.flush()
     ctx.asset = None
     keys = removable(ctx.db, keys)

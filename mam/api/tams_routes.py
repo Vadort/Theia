@@ -156,7 +156,7 @@ def _items(db: Session, storage: S3Storage, assets: list[Asset], recordings: lis
 def _find(db: Session, storage: S3Storage, principal: Principal, asset_ids: list[uuid.UUID]) -> tams.Item | None:
     """Média lisible parmi ces identifiants (asset indexé, ou direct en cours)."""
     readable = readable_folder_ids(db, principal)
-    a = db.scalar(select(Asset).where(Asset.id.in_(asset_ids)).options(selectinload(Asset.derivatives)).limit(1))
+    a = db.scalar(select(Asset).where(Asset.id.in_(asset_ids), Asset.subclip_id.is_(None)).options(selectinload(Asset.derivatives)).limit(1))
     if a is not None and a.status is AssetStatus.INDEXED:
         return _items(db, storage, [a], [])[0] if a.folder_id in readable else None
     r = db.scalar(select(IngestRecording).where(IngestRecording.asset_id.in_(asset_ids), IngestRecording.live_status.in_(tams.LIVE_STATES)).limit(1))
@@ -260,7 +260,7 @@ def _listing(request: Request, db: Session, storage: S3Storage, principal: Princ
     column = SORTS[sort]
     down = (sort != "label") is not reverse                              # dates : plus récent d'abord ; titre : ordre alphabétique
     readable = readable_folder_ids(db, principal)
-    q = select(Asset).where(Asset.status == AssetStatus.INDEXED, in_folders(db, Asset.folder_id, readable)).options(selectinload(Asset.derivatives))
+    q = select(Asset).where(Asset.status == AssetStatus.INDEXED, Asset.subclip_id.is_(None), in_folders(db, Asset.folder_id, readable)).options(selectinload(Asset.derivatives))
     if params.get("label") is not None:
         q = q.where(Asset.title == params["label"])
     q = q.order_by(column.desc() if down else column.asc(), Asset.id.desc() if down else Asset.id.asc())
