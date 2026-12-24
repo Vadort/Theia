@@ -613,10 +613,10 @@ TAMS_ACTIONS = {
                           "Télécharge un Flow (ou la meilleure version d'une Source) d'un serveur TAMS, l'assemble sans réencodage et en fait un "
                           "nouveau média, indexé avec vignette et proxy.", "download", "Intégrations",
                           (Param("target_id", "tams_target", "Serveur TAMS", required=True),
-                           Param("ref", "template", "Flow ou Source", required=True, help="Identifiant, ou adresse qui le contient ; variable possible "
-                                 "(ex. {webhook.flow_id}). " + TEMPLATE_HELP),
+                           Param("ref", "template", "Flow ou Source", required=True, help="Identifiant (UUID), ou adresse qui le contient. Variable possible, "
+                                 "par exemple {var.webhook.flow_id}."),
                            Param("folder_id", "folder", "Dossier du nouveau média", required=True),
-                           Param("title", "template", "Titre", help="Vide : titre donné par le serveur TAMS. " + TEMPLATE_HELP),
+                           Param("title", "template", "Titre", help="Vide : titre donné par le serveur TAMS."),
                            Param("switch", "bool", "Continuer le job sur le nouveau média", default=False)),
                           needs_asset=False,
                           produces=(("asset_id", "identifiant du média créé"), ("flow_id", "Flow importé"), ("segments", "nombre de segments"))),

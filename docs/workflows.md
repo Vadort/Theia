@@ -180,7 +180,7 @@ passe. **Tester** lit la version annoncée par le serveur.
   `source_id`, `segments`, `url`.
 - **Importer depuis TAMS** : identifiant d'un **Flow**, ou d'une **Source** (la version la moins compressée est prise). Image et sons
   séparés sont réunis. Un montage qui n'emploie qu'une partie d'un fichier est coupé sur l'image clé la plus proche. Un Flow en cours
-  d'enregistrement est refusé. La brique s'emploie avec un déclencheur **Webhook** (`{webhook.flow_id}`), **Planifié** ou à la main.
+  d'enregistrement est refusé. La brique s'emploie avec un déclencheur **Webhook** (`{var.webhook.flow_id}`), **Planifié** ou à la main.
 - **Sécurité** : le jeton n'est envoyé qu'au serveur configuré, jamais aux autres hôtes que ses réponses désignent ; les adresses qui
   viseraient la machine ou les services internes de Theia sont refusées.
 
