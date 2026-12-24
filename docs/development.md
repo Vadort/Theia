@@ -21,6 +21,7 @@ mam/
   reconcile.py       # rattrapage depuis PostgreSQL des tâches perdues
   permissions.py     # droits par dossier
   ui/static/         # interface web (HTML, CSS, modules JavaScript), servie sur /ui
+  api/ui_files.py    # sert l'interface sous /ui/v/<empreinte>/, gardée par le navigateur jusqu'à la version suivante
   auth.py            # mots de passe, sessions, limitation des tentatives
   api/auth_routes.py # routes /auth et /users
   cli.py             # commandes d'administration (create-user)

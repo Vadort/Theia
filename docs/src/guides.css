@@ -1,0 +1,28 @@
+/* Feuille commune des guides administrateur et utilisateur (A4, imprimés par build_pdf.py). */
+:root{--ink:#14181d;--muted:#4a535e;--line:#c3cad2;--soft:#f3f5f7;--blue:#1d5fb8;--blue-soft:#e3eefb;--ember:#c4550f;--ember-soft:#fdeee3;--ok:#1f7a4d;--ok-soft:#e4f4ec;--bad:#b3261e;--bad-soft:#fbe9e7;color-scheme:light}
+@page{size:A4;margin:15mm 14mm 16mm;@bottom-left{content:"Theia";font:600 8pt Inter,sans-serif;color:#4a535e}@bottom-right{content:counter(page);font:600 8pt Inter,sans-serif;color:#4a535e}}
+*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0 auto;max-width:186mm;background:#fff;color:var(--ink);font:10pt/1.5 Inter,system-ui,sans-serif}
+h1{font-size:30pt;line-height:1.08;font-weight:750;letter-spacing:-.015em;margin:0 0 4mm}
+h2{font-size:17pt;line-height:1.15;font-weight:750;margin:0 0 3mm;break-after:avoid}
+h2 span{color:var(--blue);margin-right:2.5mm}
+h3{font-size:11.5pt;margin:5.5mm 0 1.5mm;break-after:avoid}
+p{margin:0 0 2.5mm;orphans:3;widows:3}
+ul,ol{margin:0 0 3mm;padding-left:5mm}li{margin:.8mm 0}
+section{break-before:page}section.suite{break-before:auto;margin-top:9mm}
+.lead{font-size:12pt;color:var(--muted);max-width:155mm}
+.kicker{color:var(--ember);font-weight:700;margin:0 0 3mm}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.86em;overflow-wrap:anywhere}
+pre{background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:2.5mm 3.5mm;margin:0 0 3mm;font-size:8.6pt;line-height:1.5;white-space:pre-wrap;break-inside:avoid}pre code{font-size:1em}
+figure{margin:3.5mm 0 4mm;break-inside:avoid}
+figure svg{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:8px;background:#fff}
+figcaption{color:var(--muted);font-size:9pt;margin-top:1.5mm}
+table{border-collapse:collapse;width:100%;font-size:9pt;margin:0 0 3.5mm}
+th,td{text-align:left;vertical-align:top;padding:1.5mm 2.2mm;border-bottom:1px solid var(--line)}
+th{background:var(--soft);font-weight:650}thead{display:table-header-group}tr{break-inside:avoid}
+td:first-child{font-weight:600}
+.note{background:var(--ember-soft);border-radius:6px;padding:2.5mm 3.5mm;margin:0 0 3.5mm;break-inside:avoid}
+.note.ok{background:var(--ok-soft)}
+.toc{columns:2;column-gap:9mm;list-style:none;padding:0;margin:4mm 0 0}.toc li{border-bottom:1px solid var(--line);padding:1.4mm 0;margin:0;break-inside:avoid}.toc a{color:inherit;text-decoration:none}.toc b{color:var(--blue);display:inline-block;width:8mm}
+kbd{font:600 8.4pt "JetBrains Mono",monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:.2mm 1.4mm;background:#fff}
+svg text{font-family:Inter,system-ui,sans-serif;fill:var(--ink)}svg .s{fill:var(--muted)}

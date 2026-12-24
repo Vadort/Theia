@@ -144,6 +144,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 
 | Guide | Pour |
 |---|---|
+| [Guide administrateur (PDF)](docs/Theia-guide-administrateur.pdf) | l'essentiel pour installer, régler, protéger et dépanner, avec schémas |
 | [Installation](docs/installation.md) | installer sur un serveur, mettre à jour, dépanner |
 | [Déploiement Docker Swarm](docs/deployment.md) | plusieurs serveurs, HTTPS, sauvegarde et restauration |
 | [Configuration](docs/configuration.md) | toutes les variables, par thème |
@@ -153,6 +154,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 
 | Guide | Pour |
 |---|---|
+| [Guide utilisateur (PDF)](docs/Theia-guide-utilisateur.pdf) | les gestes de tous les jours, avec schémas |
 | [Interface web](docs/interface.md) | les écrans et les raccourcis clavier |
 | [Utilisateurs et droits](docs/access-control.md) | comptes, dossiers, groupes, annuaire, tokens |
 | [Ingest, stockages et envois](docs/ingest.md) | SRT, MXL, SMB / NFS, Send to, subclips, projets |

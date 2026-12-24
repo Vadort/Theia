@@ -1,4 +1,4 @@
-"""Génère docs/Theia-services-et-cycle-de-vie.pdf depuis sa source HTML (Chromium via Playwright).
+"""Génère les PDF de docs/ (services et cycle de vie, guides administrateur et utilisateur) depuis leur source HTML (Chromium via Playwright).
 
 Usage : uv run --no-project --with playwright python docs/src/build_pdf.py <source.html absolu> <sortie.pdf>
 """

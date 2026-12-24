@@ -128,7 +128,8 @@ Ce que fait chaque conteneur, avec qui il parle, et ce qui se passe s'il s'arrê
 
 **Déroulement d'un job**
 
-1. Attendre une place (12 au plus pour tout le cluster). La plus prioritaire passe d'abord, puis la plus ancienne.
+1. Attendre une place (12 au plus pour tout le cluster). La plus prioritaire passe d'abord, puis la plus ancienne ; les proxys et vignettes ont 30 min d'avance
+   sur les briques.
 2. Préparer un dossier de travail et y mettre la source, copiée une seule fois par nœud.
 3. Demander l'exécution au lanceur et suivre la progression.
 4. Vérifier le fichier, l'envoyer dans MinIO, enregistrer l'état, libérer la place.
@@ -363,6 +364,7 @@ Les travaux des workflows et les envois Send to attendent dans PostgreSQL, trié
 | `mam:rights:{compte}` | cache des droits |
 | `mam:media:*`, `mam:login:*` | jetons de lecture, échecs de connexion |
 | `mam:*:heartbeat`, `mam:worker:*` | services vivants |
+| `mam:accel`, `mam:accel:refresh` | état du GPU, nouvel essai demandé |
 | `mam:alerts`, `mam:db-restore` | alertes envoyées, restauration en cours |
 
 </details>

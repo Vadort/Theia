@@ -8,7 +8,7 @@ Ce que Theia fabrique à partir de chaque média, et comment il partage le trava
 |---|---|---|
 | Vignette | reconnaître le média dans les listes | toujours |
 | [Proxy](#proxys) H.264 | lire le média dans le navigateur | chaque vidéo |
-| [Forme d'onde](#forme-donde-crêtes-audio-du-lecteur) | voir le son au-dessus de la barre de lecture | après le proxy |
+| [Forme d'onde](#forme-donde-crêtes-audio-du-lecteur) | voir le son au-dessus de la barre de lecture | avec le proxy |
 | [Format pivot](#format-pivot) | version normalisée pour la diffusion | si un profil est choisi dans Paramètres |
 
 L'original n'est jamais modifié. Les traitements des workflows suivent les mêmes règles.
@@ -150,12 +150,16 @@ qui calculerait faux n'est jamais utilisée.
 | Images analysées par seconde | 1 par défaut, sur les images clés ; 0 : toutes les images |
 | Programmes courts | option « toutes les images » jusqu'à 2 min |
 
+**GPU détecté** donne le modèle et le pilote de la carte. **Revérifier** refait tout de suite un vrai essai d'OpenCL et de NVENC, sans
+attendre `FFMPEG_*_CHECK_SECONDS`. Un lanceur qui redémarre n'est pas affiché comme une carte absente : l'essai est refait 15 s plus tard.
+
 La sonie est toujours mesurée sur tout le programme. Le moteur utilisé est écrit dans le rapport de l'envoi. Cette analyse occupe une place CPU,
 même sur la carte.
 
 ## Forme d'onde (crêtes audio du lecteur)
 
-Elle est calculée à partir du proxy, donc du son entendu dans le lecteur, et refaite avec lui. L'échelle va de −60 à 0 dBFS, voie gauche en haut
+Elle est relevée pendant l'encodage du proxy, sans second conteneur, et refaite avec lui. À défaut (proxy repris d'un direct,
+relance de la forme d'onde seule), elle est calculée depuis le proxy terminé. L'échelle va de −60 à 0 dBFS, voie gauche en haut
 et droite en bas. Chaque colonne garde la crête la plus forte : aucun pic n'est perdu. Une vidéo sans son affiche « Pas de piste son ».
 
 `GET /assets/{id}/waveform` renvoie une mesure par dixième de seconde (plus espacées au-delà de 50 min), en JSON :

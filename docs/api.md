@@ -236,6 +236,7 @@ ressaisir.
 | `workflow-constants` | variables `{const.nom}` ; 409 si une variable retirée est employée |
 | `workflow-loops` | protection contre les boucles de workflows |
 | `delivery-targets` (et `/{id}/test`) | destinations SFTP, FTPS, FTP, S3 et TAMS |
+| `pad-qc` | contrôle PAD et état du GPU ; `POST pad-qc/gpu-check` refait l'essai, terminé quand `state.refresh.id` vaut l'identifiant renvoyé |
 | `naming`, `api-endpoints`, `notify-channels` | nommage, hôtes d'API, canaux de notification |
 | `alerts` (et `/test`) | alertes envoyées |
 | `retention` (et `/preview`) | conservation des jobs ; l'aperçu compte ce qui serait supprimé |

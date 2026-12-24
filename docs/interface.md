@@ -204,7 +204,7 @@ En haut, **ce qui demande une attention**, ou « Tout fonctionne ». Puis trois 
 
 | Onglet | Contenu |
 |---|---|
-| Travaux | en attente, en cours et en échec par sorte de travail ; conteneurs FFmpeg occupés, accélérations GPU ; bilan des workflows sur 24 h |
+| Travaux | en attente, en cours et en échec par sorte de travail ; conteneurs FFmpeg occupés ; carte graphique détectée, essais et bouton **Revérifier** (`settings.manage`) ; bilan des workflows sur 24 h |
 | État du système | chaque service : état, occupation, file de tâches, échecs des dernières 24 h |
 | Journal | qui a fait quoi, avec filtres ; conservé `AUDIT_RETENTION_DAYS` jours (90 par défaut) |
 
@@ -235,7 +235,7 @@ Les réglages sont rangés par rubrique, avec une **recherche d'un réglage**.
 | **Suppression des jobs** | durée de conservation des jobs de workflow et des autres jobs (0 : toujours) ; les fichiers des médias restent |
 | **TAMS** | activer l'API en lecture seule, garder les segments des directs ([api.md](api.md#tams)) |
 | **Format pivot** | profil et génération automatique ([media-processing.md](media-processing.md#format-pivot)) |
-| **Contrôle PAD** | analyse EBU R 103 sur GPU ou CPU, images analysées par seconde, accélérations réellement vérifiées |
+| **Contrôle PAD** | analyse EBU R 103 sur GPU ou CPU, images analysées par seconde, modèle du GPU, accélérations réellement vérifiées et bouton **Revérifier** |
 | **Variables** | valeurs fixes `{const.nom}` des workflows |
 | **Destinations** | serveurs SFTP, FTPS, FTP et S3 des livraisons, des archives et des sauvegardes ; bouton **Tester** |
 | **Notifications** | canaux et alertes envoyés aux administrateurs ([observability.md](observability.md#alertes)) |
