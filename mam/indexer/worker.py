@@ -208,7 +208,7 @@ def main() -> None:
     stop = threading.Event()
     # Rattrapage depuis PostgreSQL : l'indexer est toujours déployé, il porte cette tâche de fond.
     run_periodically(get_session, queue, settings.reconcile_interval_seconds, settings.reconcile_stale_seconds, stop)
-    # Purge des envois Send to et scans et jobs de workflow terminés (Paramètres → Conservation des jobs) et du journal d'audit (AUDIT_RETENTION_DAYS).
+    # Purge des envois Send to et scans et jobs de workflow terminés (Paramètres → Suppression des jobs) et du journal d'audit (AUDIT_RETENTION_DAYS).
     from mam.retention import run_periodically as purge_periodically
     purge_periodically(get_session, queue.r, stop, audit_days=settings.audit_retention_days)
     # Indexation en place et réconciliation des stockages SMB/NFS (scans manuels et périodiques).

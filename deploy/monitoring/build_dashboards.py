@@ -719,7 +719,7 @@ def workflow_rows(b: "Board") -> None:
                desc="Jobs démarrés et pas encore terminés (en attente, en action ou en pause)."), 8, 4)
     b.add(stat("Jobs en échec (à relancer)", [target(f'max(mam_workflow_runs{{{NS}, status="failed"}})', "jobs")], color="value",
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 1}],
-               desc="Jobs en échec gardés jusqu'à la purge (Paramètres → Conservation des jobs) : « Relancer » sur la page Workflows."), 8, 4)
+               desc="Jobs en échec gardés jusqu'à la purge (Paramètres → Suppression des jobs) : « Relancer » sur la page Workflows."), 8, 4)
     b.add(stat("Retard du moteur", [target(f'max(mam_workflow_oldest_ready_seconds{{{NS}}})', "retard")], "s", color="value",
                steps=[{"color": "green", "value": None}, {"color": "orange", "value": 30}, {"color": "red", "value": 120}],
                desc="Âge de la plus ancienne étape prête à exécuter : monte si le moteur est saturé (WORKFLOW_CONCURRENCY) ou arrêté."), 8, 4)

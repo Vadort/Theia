@@ -912,15 +912,16 @@ def put_loops(body: LoopsIn, db: Annotated[Session, Depends(get_db)],
     return body
 
 
-# --- Conservation des jobs (mam.retention) --------------------------------------------------------------------------
+# --- Suppression des jobs (mam.retention) --------------------------------------------------------------------------
 
 class RetentionIn(BaseModel):
-    jobs_days: int = Field(ge=0, le=3650, description="envois Send to et scans de stockage terminés, en jours ; 0 : conservés")
+    jobs_days: int = Field(ge=0, le=3650, description="vignettes, proxys, formes d'onde, pivots (retirés de la page Jobs, fichiers gardés), envois Send to et scans "
+                                                    "terminés, en jours ; 0 : conservés")
     workflow_days: int = Field(ge=0, le=3650, description="jobs de workflow terminés, avec leurs étapes et les fichiers produits, en jours ; 0 : conservés")
 
 
 class RetentionPreview(BaseModel):
-    jobs: int = Field(description="envois supprimés au prochain passage")
+    jobs: int = Field(description="autres jobs (vignettes, proxys, pivots, envois) supprimés de la page Jobs au prochain passage")
     workflows: int = Field(description="jobs de workflow supprimés au prochain passage")
 
 

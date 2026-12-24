@@ -149,7 +149,7 @@ Options (validées ; aucune n'accepte de secret) :
 | `--with-logs` / `--with-monitoring` / `--with-swagger` / `--with-gpu` | — | réactivent un composant désactivé auparavant |
 | `--logs-retention JOURS` | `7` | logs dans Grafana / Loki (`LOGS_RETENTION_DAYS`) |
 | `--audit-retention JOURS` | `90` | journal d'audit, page Activité et Loki (`AUDIT_RETENTION_DAYS` ; 0 : sans limite) |
-| `--jobs-retention JOURS` | `30` | jobs terminés : envois Send to, scans de stockage, jobs de workflow avec leurs étapes, travaux média et fichiers produits (`JOBS_RETENTION_DAYS` ; 0 : conservés) ; modifiable ensuite dans Paramètres → Conservation des jobs, qui l'emporte |
+| `--jobs-retention JOURS` | `30` | jobs terminés : envois Send to, scans de stockage, jobs de workflow avec leurs étapes, travaux média et fichiers produits (`JOBS_RETENTION_DAYS` ; 0 : conservés) ; modifiable ensuite dans Paramètres → Suppression des jobs, qui l'emporte |
 | `--metrics-retention DURÉE` | `15d` | métriques Prometheus (`PROMETHEUS_RETENTION`, ex. `4w`) |
 | `--proxy-height LIGNES` | `576` | hauteur maximale des proxys H.264 (`PROXY_MAX_HEIGHT` : 576 SD, 720, 1080) |
 | `--set CLÉ=VALEUR` | — | tout autre réglage non secret (répétable), ex. `--set PROXY_CRF=26` ; liste : `--settings` |

@@ -195,7 +195,7 @@ les workers.
 | Surveillance (watch folder) | scans périodiques par stockage surveillé (60 s minimum) ; fichier indexé seulement si sa taille et sa date sont **stables** entre deux observations (`STORAGE_STABLE_SECONDS`) ; scan de réconciliation après une reconnexion |
 | Annuaire AD/LDAP | fil `ldap-sync` : synchronisation des comptes depuis AD/LDAP si elle est activée dans l'interface (une fois par jour par défaut, ou à la demande) ; verrou Redis : une seule à la fois ; exécutions interrompues reprises sans doublon ([access-control.md](access-control.md#annuaire-adldap-synchronisation-des-comptes)) |
 | Rattrapage (reconcile) | toutes les `RECONCILE_INTERVAL_SECONDS` : remet en file les assets et dérivés restés `pending` ou `processing` trop longtemps (worker arrêté, tâche perdue). Verrou Redis : une seule exécution à la fois |
-| Purge des anciens jobs | une fois par heure : supprime les envois Send to, les scans de stockage et les jobs de workflow **terminés** depuis plus longtemps que la durée choisie dans Paramètres → Conservation des jobs (30 jours par défaut, `JOBS_RETENTION_DAYS` ; le dernier scan de chaque stockage est gardé). Journal d'audit : au-delà de `AUDIT_RETENTION_DAYS` jours (90). Jamais : jobs en cours, dérivés (vignette, proxy, pivot). Verrou Redis : un seul réplica à la fois |
+| Purge des anciens jobs | une fois par heure : supprime les envois Send to, les scans de stockage et les jobs de workflow **terminés** depuis plus longtemps que la durée choisie dans Paramètres → Suppression des jobs (30 jours par défaut, `JOBS_RETENTION_DAYS` ; le dernier scan de chaque stockage est gardé). Journal d'audit : au-delà de `AUDIT_RETENTION_DAYS` jours (90). Vignettes, proxys, formes d'onde et pivots terminés : retirés de la page Jobs après le même délai, fichiers gardés. Jamais : jobs en attente ou en cours. Verrou Redis : un seul réplica à la fois |
 
 **Sécurité** : ffprobe est lancé avec une liste d'arguments (sans shell), une liste blanche de protocoles et un
 délai maximal (`FFPROBE_TIMEOUT_SECONDS`). Les stockages sont montés **en lecture seule** pour l'indexer : il ne
@@ -338,7 +338,7 @@ fichiers.
 
 **Ne fait pas** : aucun traitement de fichier ; travaux média et envois Send to sont confiés au [transcoder](#transcoder).
 Sans état local : plusieurs réplicas possibles. Les jobs terminés, leurs travaux et leurs fichiers sont purgés après
-la durée choisie dans Paramètres → Conservation des jobs (30 jours par défaut).
+la durée choisie dans Paramètres → Suppression des jobs (30 jours par défaut).
 
 ---
 

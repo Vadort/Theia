@@ -40,8 +40,8 @@ export const SECTIONS = [
     { title: 'TAMS', words: 'bbc segments direct live', build: tamsCard }] },
   { id: 'notifications', label: 'Notifications', icon: 'alert', help: 'Où et quand Theia prévient les administrateurs.', cards: [
     { title: 'Notifications', words: 'alertes mail smtp matrix canal alerts channel', build: notifyChannelsCard }] },
-  { id: 'retention', label: 'Conservation et sauvegardes', icon: 'storage', help: 'Durée de vie des historiques et copies de la base.', cards: [
-    { title: 'Conservation des jobs', words: 'purge retention jours suppression historique days delete history', build: retentionCard },
+  { id: 'retention', label: 'Nettoyage et sauvegardes', icon: 'storage', help: 'Suppression automatique des anciens jobs et copies de la base.', cards: [
+    { title: 'Suppression des jobs', words: 'purge retention conservation jours proxy vignette historique days delete history', build: retentionCard },
     { title: 'Sauvegardes de la base', words: 'restauration postgres dump restore', admin: true, build: dbBackupCard }] },
 ];
 

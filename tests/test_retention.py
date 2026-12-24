@@ -67,7 +67,7 @@ def test_old_finished_jobs_are_deleted_recent_and_active_kept(Session):
         keep_scans = {old_running_scan.id, recent_scan.id}
 
     with Session() as s:
-        assert retention.purge(s, 30, now=NOW) == {"send_jobs": 2, "storage_scans": 3, "workflow_runs": 0, "workflow_media_jobs": 0, "audit_events": 0}
+        assert retention.purge(s, 30, now=NOW) == {"send_jobs": 2, "storage_scans": 3, "derivative_jobs": 0, "workflow_runs": 0, "workflow_media_jobs": 0, "audit_events": 0}
         assert {j.id for j in s.scalars(select(SendJob))} == keep
         assert {x.id for x in s.scalars(select(StorageScan))} == keep_scans
     del old_done, old_failed, old_scans
@@ -87,7 +87,7 @@ def test_last_scan_of_each_storage_is_kept_even_if_old(Session):
         assert {x.id for x in s.scalars(select(StorageScan))} == expected
 
 
-def test_derivatives_are_never_purged_and_zero_disables(Session):
+def test_derivative_files_are_never_purged_and_zero_disables(Session):
     with Session() as s:
         st, other, a = _setup(s)
         s.add(Derivative(asset_id=a.id, kind=DerivativeKind.PROXY, status=DerivativeStatus.READY, format="mp4",
@@ -96,11 +96,28 @@ def test_derivatives_are_never_purged_and_zero_disables(Session):
         s.commit()
 
     with Session() as s:
-        assert retention.purge(s, 0, now=NOW) == {"send_jobs": 0, "storage_scans": 0, "workflow_runs": 0, "workflow_media_jobs": 0, "audit_events": 0}  # 0 : désactivée
+        assert retention.purge(s, 0, now=NOW) == {"send_jobs": 0, "storage_scans": 0, "derivative_jobs": 0, "workflow_runs": 0, "workflow_media_jobs": 0, "audit_events": 0}  # 0 : désactivée
         assert s.scalar(select(func.count()).select_from(SendJob)) == 1
         retention.purge(s, 30, now=NOW)
         assert s.scalar(select(func.count()).select_from(SendJob)) == 0
         assert s.scalar(select(func.count()).select_from(Derivative)) == 1              # le proxy reste
+
+
+def test_proxy_and_thumbnail_jobs_leave_the_jobs_page_but_keep_their_file(Session):
+    with Session() as s:
+        a = _setup(s)[2]
+        for kind, status, at in ((DerivativeKind.PROXY, DerivativeStatus.READY, OLD), (DerivativeKind.THUMBNAIL, DerivativeStatus.READY, RECENT),
+                                 (DerivativeKind.PIVOT, DerivativeStatus.PENDING, OLD), (DerivativeKind.WAVEFORM, DerivativeStatus.FAILED, OLD)):
+            s.add(Derivative(asset_id=a.id, kind=kind, status=status, format="x", storage_key=f"d/{kind.value}", created_at=at, updated_at=at))
+        s.commit()
+        assert retention.preview(s, 30, 30, now=NOW)["jobs"] == 2
+        assert retention.purge(s, 30, now=NOW)["derivative_jobs"] == 2
+        assert retention.purge(s, 30, now=NOW)["derivative_jobs"] == 0
+    with Session() as s:
+        rows = {d.kind: d for d in s.scalars(select(Derivative))}
+        assert {k for k, d in rows.items() if d.removed_at} == {DerivativeKind.PROXY, DerivativeKind.WAVEFORM}
+        proxy = rows[DerivativeKind.PROXY]
+        assert proxy.status is DerivativeStatus.READY and proxy.storage_key == "d/proxy" and proxy.updated_at.replace(tzinfo=timezone.utc) == OLD
 
 
 def test_periodic_purge_runs_once_across_replicas(Session, monkeypatch):

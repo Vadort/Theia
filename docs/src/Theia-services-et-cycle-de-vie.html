@@ -698,7 +698,7 @@ const R=[
 ["Paramètres","GET|PUT /settings/pivot · GET|PUT /settings/pad-qc · GET|PUT /settings/naming · GET|PUT /settings/api-endpoints · GET|PUT /settings/notify-channels · GET|PUT /settings/workflow-constants · GET|PUT /settings/delivery-targets · POST /settings/delivery-targets/{id}/test · GET /settings/tools"],
 ["Alertes (administrateurs, utilisateur concerné)","GET|PUT /settings/alerts · POST /settings/alerts/test"],
 ["Anti-boucle des workflows","GET|PUT /settings/workflow-loops"],
-["Conservation des jobs","GET|PUT /settings/retention · GET /settings/retention/preview"],
+["Suppression des jobs","GET|PUT /settings/retention · GET /settings/retention/preview"],
 ["TAMS, lecture seule (à activer)","GET|PUT /settings/tams · GET /tams · /tams/service · /tams/service/storage-backends · /tams/service/profiles · /tams/sources · /tams/sources/{id} · /tams/flows · /tams/flows/{id} · /tams/flows/{id}/segments · /tams/objects/{id} · /tams/content/{objet} · /tams/flow-delete-requests"],
 ["Intégrité des médias","GET|PUT /settings/fixity · POST /settings/fixity/files"],
 ["Sauvegardes de la base","GET|PUT /settings/db-backup · POST /settings/db-backup/run · DELETE /settings/db-backup/backups/{id}"],
@@ -770,7 +770,7 @@ const LOOPS=[
 ["Sources d'ingest","ingest","0,5 s pour REC/STOP, relecture des sources à chaque tour","relance l'écoute si revision a changé ; heartbeat Redis"],
 ["Baux de places FFmpeg","transcoder","bail 60 s renouvelé toutes les 20 s","une place perdue par un worker mort se libère seule"],
 ["Conteneurs orphelins","ffmpeg-launcher","périodique, et tous au démarrage","supprime les conteneurs qu'aucun flux ne suit ou qui dépassent la durée maximale"],
-["Rétention","indexer (verrou Redis)","périodique","envois, scans et jobs de workflow terminés au-delà de la durée choisie dans Paramètres (30 jours par défaut), audit au-delà de AUDIT_RETENTION_DAYS"],
+["Rétention","indexer (verrou Redis)","périodique","envois, scans et jobs de workflow terminés au-delà de la durée choisie dans Paramètres (30 jours par défaut) ; jobs de proxy, vignette et pivot retirés de la page Jobs, fichiers gardés, audit au-delà de AUDIT_RETENTION_DAYS"],
 ["Étapes de workflow prêtes","workflow (WORKFLOW_CONCURRENCY fils)","en continu (étape reportée : next_attempt_at, revérifiée toutes les 5 s)","action + étape terminée + briques suivantes prêtes, en une transaction"],
 ["Travaux média des workflows","transcoder (WORKFLOW_MEDIA_CONCURRENCY fils)","en continu ; chien de garde 180 s","un travail sans signe de vie depuis 180 s est remis en file, son fil remplacé ; job annulé : conteneur arrêté en quelques secondes ; arrêt normal du service : travaux rendus aussitôt"],
 ["Fichiers de travail des workflows","workflow","10 min","lots de 200 enchaînés jusqu'à épuisement : fichiers des jobs supprimés ou terminés depuis plus longtemps que la durée choisie dans Paramètres"]

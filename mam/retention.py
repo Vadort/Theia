@@ -1,6 +1,6 @@
 """Purge des historiques ; 0 jour : jamais.
 
-Durées des jobs : Paramètres → « Conservation des jobs » (une pour les envois et les scans, une pour les workflows) ; tant que rien n'y est
+Durées des jobs : Paramètres → « Suppression des jobs » (une pour les workflows, une pour les autres jobs) ; tant que rien n'y est
 enregistré, JOBS_RETENTION_DAYS (30 jours par défaut) et WORKFLOW_FILES_DAYS. Journal d'audit : AUDIT_RETENTION_DAYS (90 jours par défaut).
 
 Supprimé définitivement, une fois terminé et plus ancien que la durée de rétention :
@@ -12,9 +12,10 @@ Supprimé définitivement, une fois terminé et plus ancien que la durée de ré
 - les événements du journal d'audit (audit_events, page Activité). Les mêmes événements sont dans Loki
   (label category="audit"), avec la même durée de conservation (deploy/logs/loki.yml).
 
-Jamais supprimé : un job en attente ou en cours ; les jobs de vignette, de proxy et de pivot (table derivatives),
-dont la ligne EST le dérivé (clé du fichier dans le stockage objet) : une ligne par média et par type, qui ne
-grossit pas avec le temps et disparaît avec le média.
+Vignettes, proxys, formes d'onde et formats pivot terminés : la ligne (table derivatives) EST le fichier du média ; elle est seulement
+retirée de la page Jobs (`removed_at`, comme « Supprimer le job »). Le fichier reste, et disparaît avec le média.
+
+Jamais supprimé : un job en attente ou en cours.
 
 Tâche de fond de l'indexer, une fois par heure ; un verrou Redis évite que plusieurs réplicas purgent en même temps.
 """
@@ -23,11 +24,11 @@ import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from mam.config import get_settings
-from mam.models import AppSetting, AuditEvent, SendJob, StorageScan, WorkflowMediaJob, WorkflowRun, WorkflowStep
+from mam.models import AppSetting, AuditEvent, Derivative, DerivativeStatus, SendJob, StorageScan, WorkflowMediaJob, WorkflowRun, WorkflowStep
 
 log = logging.getLogger("mam.retention")
 
@@ -49,21 +50,25 @@ def _old_sends(cutoff: datetime):
     return (SendJob.status.not_in(ACTIVE_SEND), func.coalesce(SendJob.finished_at, SendJob.updated_at, SendJob.created_at) < cutoff)
 
 
+def _old_derivatives(cutoff: datetime):
+    return (Derivative.removed_at.is_(None), Derivative.status.in_((DerivativeStatus.READY, DerivativeStatus.FAILED)), Derivative.updated_at < cutoff)
+
+
 def _old_runs(cutoff: datetime):
     return (WorkflowRun.status.in_(("succeeded", "failed", "cancelled")), func.coalesce(WorkflowRun.finished_at, WorkflowRun.created_at) < cutoff)
 
 
 def preview(db: Session, jobs_days: int, workflow_days: int, now: datetime | None = None) -> dict[str, int]:
-    """Nombre d'envois et de jobs de workflow que ces durées feraient supprimer au prochain passage."""
+    """Nombre de jobs de workflow et d'autres jobs que ces durées feraient supprimer au prochain passage."""
     now = now or datetime.now(timezone.utc)
 
     def count(model, where, days: int) -> int:
         return db.scalar(select(func.count()).select_from(model).where(*where(now - timedelta(days=days)))) if days > 0 else 0
-    return {"jobs": count(SendJob, _old_sends, jobs_days), "workflows": count(WorkflowRun, _old_runs, workflow_days)}
+    return {"jobs": count(SendJob, _old_sends, jobs_days) + count(Derivative, _old_derivatives, jobs_days), "workflows": count(WorkflowRun, _old_runs, workflow_days)}
 
 
 def purge(db: Session, days: int, now: datetime | None = None, audit_days: int = 0, workflow_days: int | None = None) -> dict[str, int]:
-    """Supprime les envois et scans terminés depuis plus de `days` jours, les jobs de workflow depuis plus de `workflow_days` (par
+    """Supprime les envois et scans terminés depuis plus de `days` jours (vignettes, proxys, pivots : retirés de la page Jobs), les jobs de workflow depuis plus de `workflow_days` (par
     défaut `days`) et les événements d'audit plus anciens que `audit_days` ; renvoie le nombre de lignes supprimées par table."""
     now = now or datetime.now(timezone.utc)
     workflow_days = days if workflow_days is None else workflow_days
@@ -71,7 +76,7 @@ def purge(db: Session, days: int, now: datetime | None = None, audit_days: int =
     if audit_days > 0:
         audit = db.execute(delete(AuditEvent).where(AuditEvent.created_at < now - timedelta(days=audit_days))
                            .execution_options(synchronize_session=False)).rowcount or 0
-    done = {"send_jobs": 0, "storage_scans": 0, "workflow_runs": 0, "workflow_media_jobs": 0, "audit_events": audit}
+    done = {"send_jobs": 0, "storage_scans": 0, "derivative_jobs": 0, "workflow_runs": 0, "workflow_media_jobs": 0, "audit_events": audit}
 
     def drop(model, *where) -> int:
         return db.execute(delete(model).where(*where).execution_options(synchronize_session=False)).rowcount or 0
@@ -79,6 +84,9 @@ def purge(db: Session, days: int, now: datetime | None = None, audit_days: int =
     if days > 0:
         cutoff = now - timedelta(days=days)
         done["send_jobs"] = drop(SendJob, *_old_sends(cutoff))
+        # Fichier et date du dérivé inchangés : seul le job disparaît de la page Jobs.
+        done["derivative_jobs"] = db.execute(update(Derivative).where(*_old_derivatives(cutoff)).values(
+            removed_at=now, updated_at=Derivative.updated_at).execution_options(synchronize_session=False)).rowcount or 0
         # Le dernier scan de chaque stockage est gardé : la carte du stockage l'affiche.
         keep = select(StorageScan.storage_id, func.max(StorageScan.created_at).label("last")).group_by(StorageScan.storage_id).subquery()
         kept_ids = select(StorageScan.id).join(keep, (StorageScan.storage_id == keep.c.storage_id) & (StorageScan.created_at == keep.c.last))
@@ -114,7 +122,7 @@ def run_periodically(session_factory: Callable[[], Session], redis, stop: thread
                     cfg = get_config(db)
                     done = purge(db, cfg["jobs_days"], audit_days=audit_days, workflow_days=cfg["workflow_days"])
                 if any(done.values()):
-                    log.info(f"historique purgé (envois et scans : {cfg['jobs_days']} j, workflows : {cfg['workflow_days']} j, audit : {audit_days} j ; "
+                    log.info(f"historique purgé (jobs : {cfg['jobs_days']} j, workflows : {cfg['workflow_days']} j, audit : {audit_days} j ; "
                              "0 = conservés)", extra={"event": "jobs_purged", **done})
             except Exception:
                 wait = 300

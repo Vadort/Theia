@@ -16,7 +16,7 @@ test('rubriques : identifiants uniques, cartes réservées aux administrateurs m
 test('recherche : sans accents, par mot associé, tous les mots exigés', () => {
   const all = visibleSections(true);
   assert.deepEqual(findSettings(all, 'metadonnees'), [{ section: 'media', title: 'Champs de métadonnées' }]);
-  assert.deepEqual(findSettings(all, 'purge'), [{ section: 'retention', title: 'Conservation des jobs' }]);
+  assert.deepEqual(findSettings(all, 'purge'), [{ section: 'retention', title: 'Suppression des jobs' }]);
   assert.deepEqual(findSettings(all, 'sauvegarde postgres').map((x) => x.title), ['Sauvegardes de la base']);
   assert.deepEqual(findSettings(all, 'zzz'), []);
   assert.deepEqual(findSettings(all, '  '), []);
@@ -25,7 +25,7 @@ test('recherche : sans accents, par mot associé, tous les mots exigés', () => 
 
 test('conservation : conséquences annoncées seulement s’il y en a', () => {
   assert.deepEqual(retentionLosses({ jobs: 0, workflows: 0 }), []);
-  assert.match(retentionLosses({ jobs: 1, workflows: 12 }).join(' '), /1 envoi terminé sera supprimé\. 12 jobs de workflow/);
+  assert.match(retentionLosses({ jobs: 1, workflows: 12 }).join(' '), /1 job terminé sera supprimé .*les fichiers restent\. 12 jobs de workflow/);
 });
 
 test('destination TAMS : adresse et jeton seulement', () => {

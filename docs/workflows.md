@@ -258,7 +258,7 @@ dossier, nom exact de l'original : `film.mxf` → `film.srt`), ou **Écrire un f
 qui en produit un (Transcoder, Rewrap, Pistes audio, Correction de sonie, Incrustation…). Les briques de livraison et les briques
 avancées ignorent alors les fichiers qui ne sont pas des médias (sous-titres, rapport). Les fichiers de travail de toutes les briques (Transcoder, rewrap, timecode, conversion, incrustation, slate,
 transcription, sidecar ; stockage objet, `workflow/<job>/…`) suivent **la même rétention que les autres jobs de Theia**
-(Paramètres → Conservation des jobs, 30 jours par défaut) : supprimés avec le job, sauf s'ils sont devenus l'original d'un asset. Le
+(Paramètres → Suppression des jobs, 30 jours par défaut) : supprimés avec le job, sauf s'ils sont devenus l'original d'un asset. Le
 nettoyage (service workflow, toutes les 10 min) traite les travaux par lots de 200 enchaînés jusqu'à épuisement : après
 une suppression de jobs en masse, tous leurs fichiers partent au même passage. Les jobs de
 workflow terminés, leurs étapes et leurs travaux média sont purgés au même moment ; un job en cours ne l'est jamais.
@@ -562,7 +562,7 @@ laisser toute la largeur au canevas ; le choix est mémorisé par le navigateur.
 | En échec | une brique a échoué (les autres branches sont abandonnées) : **Relancer** reprend la brique en échec et les branches abandonnées ; les étapes réussies ne sont pas refaites. **Supprimer** (après confirmation) efface le job et ses étapes, sans toucher au média ; **Supprimer les jobs en échec** les efface tous (ceux du workflow choisi) ; les fichiers de travail des briques partent au nettoyage suivant |
 | Abandonné | **Annuler**, ou branche arrêtée par une brique Fin ou par l'échec d'une autre branche |
 
-Les jobs terminés sont supprimés après la durée choisie dans **Paramètres → Conservation des jobs** (30 jours par défaut ; purge horaire de l'indexer) ; le workflow
+Les jobs terminés sont supprimés après la durée choisie dans **Paramètres → Suppression des jobs** (30 jours par défaut ; purge horaire de l'indexer) ; le workflow
 reste. Supprimer un workflow supprime son historique (refusé tant qu'un job est en cours).
 
 **Historique d'une brique** : sous les médias présents, la brique choisie liste les 50 derniers médias qui y sont
@@ -681,7 +681,7 @@ et incrustation 28,6 → 17,1 s, quatre analyses 20,3 → 12,2 s.
 | `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média en parallèle par réplica du **transcoder**, exécution la plus ancienne d'abord ; un fil de plus est réservé aux travaux sans FFmpeg (copie, empreinte, sidecar, suppression) |
 | `WORKFLOW_GROUPING` | 1 | encodages qui se suivent et analyses d'un même fichier faits en un seul passage (voir « Passages regroupés ») ; 0 : une brique, un passage |
 | `WORKFLOW_SOURCE_CACHE_GB` | 50 | sources gardées sur le nœud media entre deux briques (Gio, dans le volume de travail) : un gros fichier n'est copié qu'une fois depuis le stockage objet, puis partagé en lecture seule entre les briques, la vignette, le proxy et le format pivot. Un fichier produit par une brique est gardé de la même façon pour la suivante. Relu si le fichier change ; supprimé après 15 min sans usage ; jamais moins de 10 Gio libres. 0 : relu à chaque brique. La brique Script reçoit toujours sa propre copie |
-| `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs ; sans effet dès que Paramètres → Conservation des jobs est enregistré) |
+| `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs ; sans effet dès que Paramètres → Suppression des jobs est enregistré) |
 | `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 384M | Swarm : réplicas et limites du service |
 | `MAM_PUBLIC_URL` | `https://MAM_HOST` (prod) | adresse publique (adresses de rappel `{hook.<nom>}`) |
 | `FFMPEG_CONTAINER_CPUS_LARGE`, `FFMPEG_CONTAINER_MEMORY_LARGE` | 2, 3g | grand conteneur (transcription) ; compte double dans la limite de conteneurs |

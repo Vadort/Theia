@@ -788,7 +788,7 @@
     {
       "type": "stat",
       "title": "Jobs en échec (à relancer)",
-      "description": "Jobs en échec gardés jusqu'à la purge (Paramètres → Conservation des jobs) : « Relancer » sur la page Workflows.",
+      "description": "Jobs en échec gardés jusqu'à la purge (Paramètres → Suppression des jobs) : « Relancer » sur la page Workflows.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
