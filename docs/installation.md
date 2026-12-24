@@ -110,12 +110,12 @@ Options (validées ; aucune n'accepte de secret) :
 | `--env NOM` | `production` | environnement des logs (`MAM_ENV`) |
 | `--ffmpeg-max N` | `4` (`12` avec plusieurs `--worker`) | conteneurs FFmpeg simultanés, 1 à 12 (`FFMPEG_MAX_CONTAINERS`) ; en Swarm, pour tout le cluster |
 | `--ffmpeg-gpu-max N\|auto` | `auto` : 4 avec un GPU NVIDIA, 0 avec `--no-gpu` | conteneurs FFmpeg sur GPU (NVENC) **en plus** des places CPU, 0 à 8 (`FFMPEG_MAX_GPU_CONTAINERS`, par nœud FFmpeg). Toujours demandé au lancement. Les jobs NVENC (proxys, briques vidéo, proxy en direct) décodent, filtrent et encodent sur le GPU : ils prennent peu de CPU et n'occupent plus les places CPU. Un ingest en direct garde une place pendant toute la réception : compter une place par ingest simultané, plus celles des proxys |
-| `--profile NOM` | — | réglages de capacité : `standard` (défauts ci-dessous) ou `station` (poste puissant, ex. 12 cœurs / 16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g, MinIO 1g, API 2g) ; chaque option explicite l'emporte |
+| `--profile NOM` | — | réglages de capacité : `standard` (défauts ci-dessous) ou `station` (poste puissant, ex. 12 cœurs / 16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g, MinIO 1,6 Go, API 2g) ; chaque option explicite l'emporte |
 | `--api-workers N` | `2` | processus de l'API, 1 à 16 (`API_WORKERS`) ; sans `--api-memory`, limite mémoire de l'API = 512 Mo par processus (1 Go au moins) |
 | `--api-memory TAILLE` | `1g` | limite mémoire de l'API (`API_MEMORY`), ex. `2g` |
 | `--es-heap TAILLE` | `512m` | tas Java d'Elasticsearch (`ES_JAVA_OPTS`), ex. `4g` (31 Go au plus) ; limite du conteneur : max(2 × tas, tas + 1,5 Go) (`ES_MEMORY`) |
 | `--pg-memory TAILLE` | `512m` | limite mémoire de PostgreSQL (`POSTGRES_MEMORY`) ; cache réglé en conséquence : `shared_buffers` = 1/4, `effective_cache_size` = 3/4 |
-| `--minio-memory TAILLE` | `1g` | limite mémoire de MinIO (`MINIO_MEMORY`) |
+| `--minio-memory TAILLE` | `1638m` | limite mémoire de MinIO (`MINIO_MEMORY`), 1,6 Go par défaut (920 Mio au plus au test de charge de 5 h) |
 | `--minio-dir CHEMIN` | détection | dossier de l'hôte pour les médias MinIO (`MINIO_DATA_DIR`), sur le nœud data. Sans cette option, le script cherche un **disque séparé** de celui de Docker et du système : un disque local (ext4, xfs, btrfs, f2fs), non amovible, avec au moins 50 Go libres. Il propose ensuite d'y mettre les médias, dans `<point de montage>/theia-minio`. Les médias existants sont copiés, MinIO étant arrêté pendant la copie, et l'ancien volume est conservé. `docker` : retour au volume Docker |
 | `--minio-max-size TAILLE` | demandé | espace maximal des médias dans MinIO, ex. `500g` ou `2t` (`MINIO_MAX_SIZE`, `0` : sans limite). Demandé au lancement, avec comme proposition 90 % de l'espace libre du disque des médias. À la limite, les nouveaux dépôts et enregistrements d'ingest sont refusés avec un message clair, et une alerte Grafana se déclenche à 80 %. Voir docs/configuration.md |
 | `--ffmpeg-memory TAILLE` | `768m` | mémoire de chaque conteneur FFmpeg (`FFMPEG_CONTAINER_MEMORY`) ; comptée dans le contrôle des limites mémoire cumulées |
@@ -191,7 +191,7 @@ Le script écrit lui-même les réglages : **aucune édition à la main** de `.e
 
 ```bash
 scripts/install.sh --swarm --worker mam@IP_DU_WORKER \
-  --api-workers 4 --api-memory 2g --pg-memory 1g --es-heap 1g --minio-memory 1g \
+  --api-workers 4 --api-memory 2g --pg-memory 1g --es-heap 1g --minio-memory 1638m \
   --ffmpeg-max 6 --ffmpeg-cpus 2 --ffmpeg-memory 768m \
   --ingest-cpus 2 --ingest-memory 1g --indexer-cpus 1 --indexer-memory 512m \
   --transcoder-cpus 1 --transcoder-memory 768m --prometheus-memory 768m --loki-memory 512m
@@ -375,7 +375,7 @@ La liste complète, commentée, est dans `.env.example`.
 | `FFMPEG_LIVE_MAX` | 0 | places au plus pour les proxys en direct des ingests (0 : limite − 1 ; jamais toutes les places, il en reste toujours une pour les vignettes et proxys) |
 | `API_WORKERS` | 2 | processus de l'API (uvicorn) ; métriques Prometheus agrégées entre processus. 3 sur un serveur à 6 vCPU très sollicité |
 | `API_CPUS` | 2 | Swarm : limite CPU de chaque réplica de l'API (`deploy/swarm/<env>.env`) |
-| `API_MEMORY` / `POSTGRES_MEMORY` / `MINIO_MEMORY` / `REDIS_MEMORY` | 1g / 512m / 1g / 384m | limites mémoire vive, sans rapport avec la place sur le disque (test de charge : 401, 70, 701 et 4 Mio au plus) ; `API_MEMORY` à augmenter avec `API_WORKERS` (~400 Mio par processus) |
+| `API_MEMORY` / `POSTGRES_MEMORY` / `MINIO_MEMORY` / `REDIS_MEMORY` | 1g / 512m / 1638m / 384m | limites mémoire vive, sans rapport avec la place sur le disque (test de charge : 401, 70, 920 et 4 Mio au plus) ; `API_MEMORY` à augmenter avec `API_WORKERS` (~400 Mio par processus) |
 | `FFMPEG_CONTAINER_CPUS` / `_MEMORY` | calculé (`--ffmpeg-cpus`) / 768m | ressources par conteneur de job |
 | `FFMPEG_CONTAINER_CPUS_BURST` | 2 | CPU qu'un job peut prendre quand le serveur en a de libres (sans effet sur le nombre de places) ; égal à `FFMPEG_CONTAINER_CPUS` : limite fixe |
 | `FFMPEG_NVENC` | auto | NVENC si un GPU NVIDIA est réellement utilisable, sinon libx264 |
@@ -568,7 +568,7 @@ Détails : [« Surveillance (watch folder) »](ingest.md#surveillance-watch-fold
 - **GPU NVIDIA** : le script d'installation configure `nvidia-container-toolkit` si le pilote fonctionne (voir
   §3). La détection est faite à chaque job ; le mode utilisé est affiché dans le job.
 - **Poste puissant** (ex. HP Z800, 12 cœurs, 16 Go, Quadro P4000) : `scripts/install.sh --profile station`
-  (API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g, MinIO 1g ; limites cumulées ≈ 12,6 Go),
+  (API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g, MinIO 1,6 Go ; limites cumulées ≈ 13,2 Go),
   à ajuster par option (ex. `--profile station --ffmpeg-max 6` si la mémoire le permet). Le script compare la somme des limites à la mémoire de la machine et
   prévient en cas de dépassement. Valider ensuite avec le test de charge (`scripts/loadtest/`, option `--workers` pour des utilisateurs qui écrivent : [résultats](../scripts/loadtest/RESULTS-ecritures.md) ; option `--workflows N` pour N jobs de workflow simultanés qui utilisent presque toutes les briques — 30 dont Whisper, `--wf-whisper off` pour l'écarter —, résultats dans `workflows.csv` et `summary.json`).
 - **Plus de débit** : augmenter `FFMPEG_MAX_CONTAINERS` (≤ 12) et `FFMPEG_CONTAINER_CPUS`, dans la limite du

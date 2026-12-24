@@ -60,7 +60,7 @@ services:
       start_period: 60s
       start_interval: 2s
     ports: ["9001:9001"]
-    mem_limit: ${MINIO_MEMORY:-1g}      # test de charge de 5 h : 920 Mio au plus (limite de 1,5 Go)
+    mem_limit: ${MINIO_MEMORY:-1638m}   # 1,6 Go ; test de charge de 5 h : 920 Mio au plus
 
   elasticsearch:
     logging: *logging

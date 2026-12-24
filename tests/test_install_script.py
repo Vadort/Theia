@@ -748,7 +748,7 @@ def test_default_capacity_unchanged(repo, tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(root)
     assert (env["API_WORKERS"], env["API_MEMORY"], env["FFMPEG_MAX_CONTAINERS"]) == ("2", "1g", "4")
-    assert (env["POSTGRES_MEMORY"], env["MINIO_MEMORY"], env["REDIS_MEMORY"]) == ("512m", "1g", "384m")
+    assert (env["POSTGRES_MEMORY"], env["MINIO_MEMORY"], env["REDIS_MEMORY"]) == ("512m", "1638m", "384m")
     assert "POSTGRES_SHARED_BUFFERS" not in env                       # PostgreSQL : ses valeurs par défaut
     assert "capacité : API 2 processus, FFmpeg ≤ 4" in r.stdout or "limites mémoire cumulées" in r.stdout
 
