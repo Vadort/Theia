@@ -363,6 +363,11 @@ def _run_transcode(ctx: StepContext) -> dict:
                   "filename": safe_name(stem, ext), "options": {k: v for k, v in ctx.params.items() if k != "filename"}}
         if src.get("before"):
             params["before"] = src["before"]
+        # Asset créé à mettre à jour : son fichier est ce transcodage, il doit donc exister.
+        if not (ctx.params.get("update_created", True) and created_by_run(ctx, asset)):
+            own = {"op": "transcode", "source_ext": src.get("ext"), "source_label": src.get("label"), "texts": {}, **params}
+            if after := hand_over(ctx, "transcode", {"op": "transcode", "enc": media.clean_transcode(ctx.params)}, own):
+                return after
         await_job(ctx, "transcode", params, {"source": src.get("label")})
     job = await_job(ctx, "transcode", {})
     result = job.result or {}

@@ -852,12 +852,12 @@ class MediaWatchdog:
 
 OP_LABELS = {"rewrap": "rewrap", "timecode": "timecode", "convert": "conversion", "overlay": "incrustation",
              "slate": "slate / mire", "pse": "analyse PSE (flashs)", "audiomap": "pistes audio",
-             "upscale": "agrandissement", "downscale": "réduction"}
+             "upscale": "agrandissement", "downscale": "réduction", "transcode": "transcodage"}
 
 
 def _op_ext(o: dict) -> str:
     from mam.workflows.media_ops import output_of
-    return output_of(o)[1]
+    return output_ext(o["enc"])[0] if o["op"] == "transcode" else output_of(o)[1]
 
 
 class MediaRunner:
@@ -1456,7 +1456,13 @@ class MediaRunner:
         for i, b in enumerate(before):
             o, extra = self._prepared(job_id, work, b, f"seul{i}_")
             dst = os.path.join(work, f"etape{i}.{_op_ext(o)}")
-            self._encode_op(job_id, o, src, dst, work, info, extra, 5 + i * share, 5 + (i + 1) * share)
+            if o["op"] == "transcode":
+                gpu = uses_nvenc(o["enc"], self._gpu_ok())
+                attempts = [(n, transcode_args(src, dst, o["enc"], g, self.threads, None, info), g) for n, g in
+                            ([("nvenc", True)] if gpu else []) + [("cpu", False)]]
+                self._ff_attempts(job_id, attempts, self._seconds(info), 5 + i * share, 5 + (i + 1) * share, dst, info)
+            else:
+                self._encode_op(job_id, o, src, dst, work, info, extra, 5 + i * share, 5 + (i + 1) * share)
             if i:
                 os.remove(src)                           # fichier intermédiaire précédent (jamais la source)
             src, info = dst, self._probe(dst)
@@ -1480,7 +1486,8 @@ class MediaRunner:
             o, extra = self._prepared(job_id, work, b, f"{i}_")
             o = {**o, "enc": self._merged(enc, o["enc"])}
             peek = os.path.join(work, f"apercu{i}.{_op_ext(o)}")
-            args = ops.op_args(o, src, peek, work, info, extra, self.threads)
+            args = (transcode_args(src, peek, o["enc"], False, self.threads, None, info) if o["op"] == "transcode"
+                    else ops.op_args(o, src, peek, work, info, extra, self.threads))
             chain = grouping.join_encodes(chain, args, i) if chain else args
             self._step(job_id, "préparation de l'encodage regroupé", 6)
             self._ff_attempts(job_id, [("cpu", grouping.preview(chain, peek), False)], None, 6, 7, peek, info)
@@ -1494,7 +1501,8 @@ class MediaRunner:
         """(réglages nettoyés, textes et logo écrits dans le dossier du travail) d'un traitement."""
         from mam.workflows import media_ops as ops
         try:
-            o = ops.clean_op(p["op"], p["options"])
+            o = ({"op": "transcode", "enc": clean_transcode(p["options"])} if p["op"] == "transcode"
+                 else ops.clean_op(p["op"], p["options"]))
         except OptionError as exc:
             raise JobFailed("réglages invalides : " + "; ".join(f"{k} : {v}" for k, v in exc.errors.items())) from None
         extra: dict = {}

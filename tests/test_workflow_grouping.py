@@ -116,6 +116,37 @@ def test_three_encodes_become_one(media_world):
         assert len(list(s.scalars(select(WorkflowMediaJob)))) == 1
 
 
+TRANSCODE_FIRST = [("tr", "media.transcode", {"source": "original", "resolution": "720"}), ("ov", "media.overlay", {**LAST, "text": "Bonjour"})]
+TRANSCODE_LINKS = [("t", "out", "tr"), ("tr", "out", "ov")]
+
+
+def test_transcode_then_overlay_is_one_encode(media_world):
+    Session, steps, calls = _run(media_world, TRANSCODE_FIRST, TRANSCODE_LINKS)
+    assert {v.status for v in steps.values()} == {"succeeded"}, steps["ov"].error
+    full = [c for c in calls if "-t" not in c]
+    assert len(full) == 1 and "720" in " ".join(full[0]) and "drawtext" in " ".join(full[0])
+    assert "file" not in steps["tr"].output and "transcodage (un seul encodage)" in steps["ov"].output["message"]
+
+
+def test_transcode_first_falls_back_to_two_encodes(media_world):
+    from mam.transcoder.ffmpeg import FFmpegError
+
+    def broken(args, timeout, **kw):
+        if ":720" in " ".join(args) and "drawtext" in " ".join(args) and "-t" not in args:
+            raise FFmpegError("graphe refusé")
+        fake_ffmpeg(args, timeout, **kw)
+    _, steps, calls = _run(media_world, TRANSCODE_FIRST, TRANSCODE_LINKS, broken)
+    assert steps["ov"].status == "succeeded" and steps["ov"].output["file"]["key"], steps["ov"].error
+    assert ["drawtext" in " ".join(c) for c in calls[-2:]] == [False, True]
+
+
+@pytest.mark.parametrize("params", [{"trim_start": 3}, {"trim_duration": 5}, {"audio_tracks": "first"},
+                                    {"container": "mov", "video_codec": "copy", "audio_codec": "copy"}])
+def test_transcode_that_changes_what_is_read_stays_separate(params):
+    o = {"op": "transcode", "enc": media.clean_transcode(params)}
+    assert not grouping.can_group(o, "overlay", media_ops.clean_op("overlay", {"text": "A"}))
+
+
 def test_subtitle_choice_on_another_branch_does_not_prevent_grouping():
     """« Sous-titres : le dernier produit » ne lit jamais une vidéo ; une vraie source « dernier fichier » bloque toujours."""
     nodes = [("t", "manual", {}), ("cv", "media.convert", {"source": "original"}), ("ov", "media.overlay", LAST),
@@ -205,8 +236,8 @@ def test_analyses_are_redone_alone_when_the_common_pass_fails(media_world):
 # --- Vrai FFmpeg ----------------------------------------------------------------------------------------------------
 
 @pytest.mark.skipif(not _ffmpeg_has("libx264"), reason="FFmpeg avec libx264 requis")
-@pytest.mark.parametrize("rate, fps, method", [("50", "25", "drop"), ("25", "29.97", "drop")])
-def test_real_one_encode_is_closer_to_the_source_than_two(tmp_path, rate, fps, method):
+@pytest.mark.parametrize("op, rate, fps, method", [("convert", "50", "25", "drop"), ("convert", "25", "29.97", "drop"), ("transcode", "50", "25", None)])
+def test_real_one_encode_is_closer_to_the_source_than_two(tmp_path, op, rate, fps, method):
     """Même taille, même cadence, même nombre d'images, son au même niveau, et image au moins aussi fidèle."""
     src = str(tmp_path / "source.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"mandelbrot=s=640x360:r={rate}:start_scale=0.4:end_scale=0.05,trim=duration=2,noise=alls=4:allf=t", "-f", "lavfi", "-i",
@@ -218,6 +249,8 @@ def test_real_one_encode_is_closer_to_the_source_than_two(tmp_path, rate, fps, m
     m._step = lambda *a, **k: None
     m._ff = lambda job, args, *a, **k: run(args, 120)
     first = {"op": "convert", "options": {"fps": fps, "fps_method": method, "output": "h264_web"}, "texts": {}}
+    if op == "transcode":
+        first = {"op": op, "options": {"fps": fps, "resolution": "custom", "width": 480, "height": 270}, "texts": {}}
     o, extra = m._prepared(None, str(tmp_path), {"op": "overlay", "options": {"text": "Theia", "bitc": True, "output": "h264_web"},
                                                  "texts": {"text": "Theia"}})
     info = m._probe(src)
@@ -225,12 +258,13 @@ def test_real_one_encode_is_closer_to_the_source_than_two(tmp_path, rate, fps, m
     grouped, mid, separate = (str(tmp_path / n) for n in ("groupe.mp4", "milieu.mp4", "separe.mp4"))
     m._encode_op(None, {**o, "enc": m._merged(enc, o["enc"])}, src, grouped, str(tmp_path), seen, extra, chain=chain, source=info)
     a, _ = m._prepared(None, str(tmp_path), first)
-    m._encode_op(None, a, src, mid, str(tmp_path), info, {})
+    lone = media.transcode_args(src, mid, a["enc"], info=info) if op == "transcode" else media_ops.op_args(a, src, mid, str(tmp_path), info, {})
+    run(lone, 120)
     after = m._probe(mid)
     m._encode_op(None, o, mid, separate, str(tmp_path), after, extra)
     # Référence : mêmes filtres, sans aucune perte.
     exact = str(tmp_path / "exact.mkv")
-    args = grouping.join_encodes(media_ops.op_args(a, src, mid, str(tmp_path), info, {}), media_ops.op_args(o, src, exact, str(tmp_path), seen, extra), 7)
+    args = grouping.join_encodes(lone, media_ops.op_args(o, src, exact, str(tmp_path), seen, extra), 7)
     run([*args[:args.index("-c:v")], "-c:v", "ffv1", "-an", "-f", "matroska", exact], 120)
 
     def ssim(path):

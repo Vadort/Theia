@@ -658,12 +658,13 @@ Theia.
 Sur les longues vidéos, le décodage et l'encodage prennent presque tout le temps. Le moteur en évite, sans rien changer au
 workflow :
 
-- **Encodages qui se suivent** : « Convertir », « Incruster », « Agrandir » ou « Réduire », suivie d'une de ces briques ou de
-  « Transcoder » réglée sur « Le dernier fichier produit ». La première se termine aussitôt (« fait dans le même encodage que
+- **Encodages qui se suivent** : « Transcoder », « Convertir », « Incruster », « Agrandir » ou « Réduire », suivie d'une de ces
+  briques réglée sur « Le dernier fichier produit ». La première se termine aussitôt (« fait dans le même encodage que
   la brique suivante »), la dernière fait tout en un seul encodage. L'image est aussi plus fidèle : une compression de moins.
   Le fichier intermédiaire n'existe alors pas. Les briques restent séparées dès qu'il peut servir ailleurs : autre suite,
   sortie « Échec » reliée, sorties personnalisées, variables de la brique utilisées plus loin, branche parallèle qui prend le
-  dernier fichier produit ; de même pour HDR → SDR, un intermédiaire XDCAM ou des réglages de son contraires.
+  dernier fichier produit ; de même pour HDR → SDR, un intermédiaire XDCAM, des réglages de son contraires, un
+  « Transcoder » qui coupe un extrait ou ne garde qu'une piste son.
 - **Analyses du même fichier** (l'original ou le proxy) : PSE, « Contrôle qualité », « Silences, noirs et figés », « Analyser » avec la sonie, changements de
   plan des marqueurs. La première fait aussi celles que le job atteindra à coup sûr ; les suivantes trouvent leur résultat prêt.
   Elle dure donc plus longtemps, l'ensemble beaucoup moins. Mêmes mesures qu'une analyse seule. Jusqu'à la Full HD. Le contrôle des couleurs (gamut EBU R 103) du « Contrôle qualité » est calculé par le

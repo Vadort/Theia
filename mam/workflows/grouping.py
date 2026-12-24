@@ -1,6 +1,6 @@
 """Travaux média regroupés : moins de décodages et de compressions sur les longues vidéos.
 
-1. **Encodages qui se suivent** (Convertir, Incruster, Agrandir, Réduire, puis l'une d'elles ou Transcoder) : la première
+1. **Encodages qui se suivent** (Transcoder, Convertir, Incruster, Agrandir, Réduire, puis l'une d'elles) : la première
    brique n'encode rien, elle confie son traitement à la suivante, qui fait tout en un seul passage FFmpeg (filtres mis
    bout à bout). Une compression de moins : plus rapide, et image plus fidèle. Seulement si personne d'autre ne peut lire
    le fichier intermédiaire (`next_encode`) ; dans le doute, les briques restent séparées.
@@ -16,8 +16,9 @@ import json
 import re
 
 # Brique → traitement réencodé qui peut être confié à la suivante, ou recevoir le précédent.
-ENCODE_BRICKS = {"media.convert": "convert", "media.overlay": "overlay", "media.upscale": "upscale", "media.downscale": "downscale"}
-FINAL_BRICKS = {**ENCODE_BRICKS, "media.transcode": "transcode"}
+ENCODE_BRICKS = {"media.convert": "convert", "media.overlay": "overlay", "media.upscale": "upscale", "media.downscale": "downscale",
+                 "media.transcode": "transcode"}
+FINAL_BRICKS = ENCODE_BRICKS
 MAX_CHAIN = 4
 MAX_ANALYSES = 4
 _LABEL = re.compile(r"\[([a-z]\w*)\]")
@@ -115,9 +116,16 @@ def merge_audio(first: dict, second: dict) -> dict | None:
     return out
 
 
+def _whole_picture(enc: dict) -> bool:
+    """« Transcoder » en premier : image réencodée, média entier, toutes les pistes son (sinon la suite lirait autre chose)."""
+    return enc["video_codec"] not in ("none", "copy") and not enc["trim_start"] and not enc["trim_duration"] and enc["audio_tracks"] == "all"
+
+
 def can_group(first: dict, second_op: str, second: dict) -> bool:
     """`first` : traitement nettoyé (media_ops.clean_op) ; `second` : le suivant, ou les options d'un Transcoder."""
     enc = second if second_op == "transcode" else second["enc"]
+    if first["op"] == "transcode" and not _whole_picture(first["enc"]):
+        return False
     if first["enc"]["video_codec"] == "xdcam":            # intermédiaire entrelacé : lu autrement par la brique suivante
         return False
     if any(o.get("color") == "hdr_sdr" for o in (first, second)):       # conversion faite par la carte graphique : gardée à part
