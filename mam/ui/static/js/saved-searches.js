@@ -25,7 +25,7 @@ export function savedSearchBar({ api, params, navigate, signal }) {
   const draw = (list) => {
     const current = list.find((s) => sameCriteria(s.params, params));
     const pick = h('select', { id: 'ss-pick', 'aria-label': 'Appliquer une recherche enregistrée' },
-      h('option', { value: '' }, list.length ? 'Recherches enregistrées…' : 'Aucune recherche enregistrée'),
+      h('option', { value: '' }, 'Recherches enregistrées…'),
       list.map((s) => h('option', { value: s.id, selected: s === current }, `${s.name}${s.mine ? '' : ` (${s.owner})`}${s.shared && s.mine ? ' · partagée' : ''}`)));
     pick.addEventListener('change', () => {
       const s = list.find((x) => x.id === pick.value);
@@ -42,7 +42,7 @@ export function savedSearchBar({ api, params, navigate, signal }) {
       } }, icon('trash', { size: 14 })) : null;
     const usedBadge = current?.used_by?.length ? h('span', { class: 'badge badge-plain', title: current.used_by.join(', ') },
       icon('flow', { size: 13 }), ` déclenche ${current.used_by.length} workflow${current.used_by.length > 1 ? 's' : ''}`) : null;
-    replace(bar, pick, saveBtn, usedBadge, removeBtn, msg);
+    replace(bar, list.length ? pick : null, saveBtn, usedBadge, removeBtn, msg);
   };
   const saveDialog = () => {
     const name = h('input', { type: 'text', id: 'ss-name', maxlength: '100', autocomplete: 'off' });

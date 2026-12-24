@@ -255,8 +255,14 @@ export async function render(ctx) {
   // --- Contenu ----------------------------------------------------------------------------------------
   async function loadContents(offset = 0) {
     if (!current) {
-      replace(contents, h('h2', { id: 'h-contents' }, 'Dossiers'), stateBox({ kind: 'info', title: 'Choisissez un dossier',
-        message: 'Sélectionnez un dossier dans l’arborescence pour voir ses sous-dossiers et ses médias.' }));
+      const known = new Set(state.folders.map((f) => f.id));        // racine visible : le parent peut être un dossier interdit
+      const roots = state.folders.filter((f) => !known.has(f.parent_id)).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+      replace(contents, h('h2', { id: 'h-contents' }, 'Dossiers'), roots.length ? h('ul', { class: 'folder-tiles', 'aria-label': 'Dossiers' }, roots.map((f) => {
+        const n = state.folders.filter((x) => x.parent_id === f.id).length;
+        return h('li', {}, h('a', { class: 'card folder-tile', href: `#/folders?id=${f.id}` },
+          h('span', { class: 'folder-icon big', 'aria-hidden': 'true' }, icon('folder', { size: 34 })), h('span', {}, f.name),
+          n ? h('span', { class: 'help' }, `${n} sous-dossier${n > 1 ? 's' : ''}`) : null));
+      })) : stateBox({ kind: 'empty', title: 'Aucun dossier', message: 'Aucun dossier ne vous est ouvert pour l’instant.' }));
       return;
     }
     if (!offset) replace(contents, h('h2', { id: 'h-contents' }, current.name), loadingState('Chargement du dossier…'));
@@ -389,7 +395,7 @@ export async function render(ctx) {
     folderPath(state.folders, current.id).map((f) => h('li', {}, f.id === current.id ? h('span', { 'aria-current': 'page' }, f.name)
       : dropTarget(h('a', { href: `#/folders?id=${f.id}` }, f.name), f.id))))) : null;
   drawTree();
-  replace(main, crumbs, pageHeader('Dossiers'), toolbar(), msg, formHost, dropStatus,
+  replace(main, crumbs, pageHeader('Dossiers', toolbar()), msg, formHost, dropStatus,
     h('div', { class: 'library explorer' }, tree, contents));
   await loadContents();
   return () => { endDrag(); };

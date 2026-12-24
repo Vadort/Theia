@@ -7,8 +7,6 @@
 // nœud texte et les attributs visibles (title, placeholder, aria-label, alt, aria-valuetext) dès leur insertion,
 // quelle que soit la façon dont la vue les a créés. Un texte absent du catalogue reste en français ;
 // tests/ui/i18n.test.mjs vérifie que tous les textes des vues y figurent.
-import { EN, EN_PATTERNS } from './locales/en.js';
-
 const KEY = 'mam.lang';
 export const LANGUAGES = [['fr', 'Français'], ['en', 'English']];
 
@@ -17,6 +15,9 @@ export function storedLang() {
 }
 
 export const LANG = storedLang();
+// Catalogue anglais (un tiers du poids de l'interface) : téléchargé seulement en anglais, et hors navigateur (tests).
+const { EN, EN_PATTERNS } = LANG === 'en' || !globalThis.document?.documentElement
+  ? await import('./locales/en.js') : { EN: {}, EN_PATTERNS: {} };
 /** Locale des dates et nombres (Intl). */
 export const LOCALE = LANG === 'en' ? 'en-GB' : 'fr-FR';
 

@@ -4,11 +4,10 @@
 // droits de la personne (l'API filtre).
 import { mediaUrl } from '../api.js';
 import { announce, busy, errorState, h, loadingState, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
-import { ACCESS_LABELS, KIND_LABELS, accessLabel, formatClock, formatRelative, mediaTypeLabel, statusLabel } from '../format.js';
+import { ACCESS_LABELS, KIND_LABELS, SERVICE_LABELS, accessLabel, formatClock, formatRelative, mediaTypeLabel, statusLabel } from '../format.js';
 import { icon } from '../icons.js';
 import { canUpload, folderPath } from '../perm.js';
 import { mediaToken } from '../store.js';
-import { SERVICE_LABELS } from './activity.js';
 
 const STATUSES = ['pending', 'processing', 'indexed', 'failed'];
 const JOB_STATES = [['failed', 'En échec'], ['processing', 'En cours'], ['pending', 'En attente'], ['ready', 'Terminés']];

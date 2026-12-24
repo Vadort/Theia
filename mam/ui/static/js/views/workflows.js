@@ -493,10 +493,10 @@ export async function render({ api, state, params, main, signal }) {
       return shown.length;
     };
     const search = h('input', { type: 'search', id: 'wf-search', class: 'wf-brick-search', value: workflowQuery, autocomplete: 'off',
-      placeholder: 'Rechercher un workflow…', 'aria-label': 'Rechercher un workflow',
+      placeholder: 'Rechercher…', 'aria-label': 'Rechercher un workflow',
       oninput: () => { workflowQuery = search.value; announce(`${drawList()} workflow(s) trouvé(s).`); } });
     drawList();
-    replace(side, title, search, manage && workflows.length > 1 ? h('p', { class: 'help' }, 'Glissez un workflow pour le déplacer (ou Alt + ↑ / ↓).') : null, list);
+    replace(side, title, search, manage && workflows.length > 1 ? h('p', { class: 'help wf-side-hint' }, 'Glissez un workflow pour le déplacer (ou Alt + ↑ / ↓).') : null, list);
   };
 
   // --- Barre au-dessus du canevas --------------------------------------------------------------------------------
@@ -1145,16 +1145,16 @@ export async function render({ api, state, params, main, signal }) {
     const removable = manage && ['failed', 'cancelled'].includes(runFilter);      // jamais de suppression dans « Tous »
     runSelection.start(removable ? data.items.filter((r) => r.status === runFilter).map((r) => r.id) : []);
     const filters = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Filtrer les jobs' },
-      RUN_FILTERS.map(([key, label]) => h('button', { type: 'button', class: `btn btn-small${runFilter === key ? ' btn-primary' : ''}`,
+      RUN_FILTERS.map(([key, label]) => h('button', { type: 'button', class: 'btn btn-small',
         'aria-pressed': String(runFilter === key), onclick: () => { runFilter = key; loadRuns(); } },
       label, key ? ` (${key === 'running' ? (data.counts.running || 0) + (data.counts.pending || 0) : data.counts[key] || 0})` : '')));
     const rows = data.items.map((r) => {
       const isOpen = openRun === r.id;
       return [h('tr', { class: isOpen ? 'wf-run-open' : null },
         removable ? runSelection.cell(r.id, `job du ${formatDate(r.created_at)}`) : null,
-        h('td', {}, h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-expanded': String(isOpen),
+        h('td', {}, h('div', { class: 'wf-run-date' }, h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'aria-expanded': String(isOpen),
           'aria-label': `Étapes du job du ${formatDate(r.created_at)}`, onclick: () => { openRun = isOpen ? null : r.id; loadRuns(); } }, icon('chevron')),
-        formatDate(r.created_at)),
+        formatDate(r.created_at))),
         selectedId ? null : h('td', {}, r.workflow_name),
         h('td', {}, r.asset_id ? h('a', { href: `#/assets/${r.asset_id}` }, r.asset_title || r.asset_code) : h('span', { class: 'muted' }, 'sans média'),
           r.asset_code ? h('div', { class: 'muted mono' }, r.asset_code) : null,

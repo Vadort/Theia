@@ -210,7 +210,7 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
       path.setAttribute('d', d);
       // Brique(s) choisie(s) : liens d'entrée et de sortie en surbrillance, dessinés au-dessus des autres.
       const lit = picked.has(e.from) ? ' wf-link-lit wf-link-out' : picked.has(e.to) ? ' wf-link-lit wf-link-in' : '';
-      path.setAttribute('class', `wf-link${sel ? ' wf-selected' : ''}${walked ? ' wf-link-walked' : ''}${lit}`);
+      path.setAttribute('class', `wf-link${e.port === ERROR_PORT ? ' wf-link-error' : ''}${sel ? ' wf-selected' : ''}${walked ? ' wf-link-walked' : ''}${lit}`);
       if (lit) litPaths.push(path);
       path.dataset.key = `${e.from}>${e.to}`;
       links.append(path);
@@ -222,6 +222,8 @@ export function createCanvas({ graph, bricks, editable, summary, onSelect = () =
         links.append(hit);
       }
     });
+    // Sortie « échec » : petit anneau discret, plein seulement si elle est reliée.
+    for (const [id, div] of nodeEls) div.querySelector('.wf-port-error')?.classList.toggle('is-linked', graph.edges.some((e) => e.from === id && e.port === ERROR_PORT));
     links.append(...litPaths);                 // au premier plan (sans capter les clics : zones .wf-link-hit dessous)
   };
   const drawLive = () => {

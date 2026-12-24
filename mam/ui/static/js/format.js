@@ -149,3 +149,6 @@ export function formatElapsed(iso, now = Date.now()) {
   const s = Math.max(0, Math.round((now - t) / 1000));
   return shortDuration(s < 60 ? s : s - (s % 60));
 }
+
+/** Services essentiels (GET /ready) : Accueil et Activité. */
+export const SERVICE_LABELS = { postgres: 'Base de données', redis: 'File de tâches', storage: 'Stockage des médias' };

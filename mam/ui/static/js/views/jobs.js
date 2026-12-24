@@ -4,6 +4,7 @@
 // contextuel (clic droit, touche Menu, Maj+F10). « Supprimer le job » (menu contextuel) : le retire de la liste
 // sans détruire le fichier produit ; un job en attente est annulé, un job en cours ne peut pas être supprimé.
 // Les droits sont revérifiés par l'API à chaque action.
+import { mergeCounts } from '../jobs-count.js';
 import { announce, busy, closeContextMenu, confirmDialog, errorState, formMessage, h, isContextMenuOpen, loadingState, menuAnchor,
   openContextMenu, pageHeader, replace, stateBox, statusBadge } from '../dom.js';
 import { KIND_LABELS, formatBytes, formatDate, formatRelative, pageInfo, statusLabel } from '../format.js';
@@ -72,20 +73,7 @@ export function progressText(job) {
   return job.progress ? `Interrompu à ${job.progress} %` : '—';
 }
 
-/** Pastille du lien « Jobs » : échecs (prioritaires) sinon jobs en cours. Fonction pure (testée). */
-/** Compteurs des jobs et des envois « Send to » réunis (pastille de navigation) ; fonction pure, testée. */
-export function mergeCounts(jobs = {}, sends = {}) {
-  return { failed: (jobs.failed || 0) + (sends.failed || 0), processing: (jobs.processing || 0) + (sends.processing || 0),
-    pending: (jobs.pending || 0) + (sends.pending || 0), ready: (jobs.ready || 0) + (sends.done || 0) };
-}
-
-export function jobsBadge(counts) {
-  if (!counts) return null;
-  if (counts.failed) return { text: String(counts.failed), kind: 'failed', label: `${counts.failed} job${counts.failed > 1 ? 's' : ''} en échec` };
-  const busy = (counts.processing || 0) + (counts.pending || 0);
-  if (busy) return { text: String(busy), kind: 'busy', label: `${busy} job${busy > 1 ? 's' : ''} en cours ou en attente` };
-  return null;
-}
+export { jobsBadge, mergeCounts } from '../jobs-count.js';
 
 /** Jobs relançables d'une page (échec + droit de modification). Fonction pure (testée). */
 export const retryable = (items) => items.filter((j) => j.status === 'failed' && j.can_retry);
@@ -518,10 +506,9 @@ export async function render({ api, params, main, signal, navigate }) {
   const form = h('form', { class: 'toolbar inline-form', 'aria-label': 'Filtrer les jobs' },
     h('div', { class: 'field' }, h('label', { for: 'f-status' }, 'État'), statusSel),
     h('div', { class: 'field' }, h('label', { for: 'f-kind' }, 'Type'), kindSel),
-    h('button', { type: 'submit', class: 'btn' }, 'Filtrer'),
     filters.asset_id ? h('a', { class: 'btn btn-quiet', href: '#/jobs' }, 'Tous les médias') : null);
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
+  form.addEventListener('submit', (e) => e.preventDefault());
+  form.addEventListener('change', () => {             // appliqué dès le choix, comme dans la médiathèque
     navigate('/jobs', { status: statusSel.value || undefined, kind: kindSel.value || undefined, asset: filters.asset_id || undefined });
   });
 

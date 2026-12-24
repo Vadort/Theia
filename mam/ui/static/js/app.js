@@ -8,53 +8,34 @@ import { accountLinks, canUpload, capLabel, hasCap, navFor } from './perm.js';
 import { buildHash, matchRoute, parseHash } from './router.js';
 import { loadSession, resetState, state } from './store.js';
 import { watchFailures } from './toasts.js';
-import * as account from './views/account.js';
-import * as activity from './views/activity.js';
-import * as assetView from './views/asset.js';
-import * as dashboard from './views/dashboard.js';
-import * as explorer from './views/explorer.js';
-import * as folders from './views/folders.js';
-import * as ingest from './views/ingest.js';
-import * as workflows from './views/workflows.js';
-import * as jobs from './views/jobs.js';
-import { jobsBadge, mergeCounts } from './views/jobs.js';
-import * as library from './views/library.js';
-import * as login from './views/login.js';
-import * as passwordRequired from './views/password-required.js';
-import * as settingsView from './views/settings.js';
-import * as setup from './views/setup.js';
-import * as storages from './views/storages.js';
-import * as upload from './views/upload.js';
-import * as users from './views/users.js';
-import * as groupsView from './views/groups.js';
-import * as directoryView from './views/directory.js';
-import * as mxlView from './views/mxl.js';
+import { jobsBadge, mergeCounts } from './jobs-count.js';
 
 function safeSessionStorage() {
   try { const s = window.sessionStorage; s.setItem('mam.t', '1'); s.removeItem('mam.t'); return s; } catch { return null; }
 }
 
+// Chaque page est téléchargée à sa première ouverture (ou au survol de son lien) : l'ouverture de Theia reste légère.
 const routes = [
-  { path: '/login', view: login, public: true },
-  { path: '/setup', view: setup, public: true },
-  { path: '/change-password', view: passwordRequired },
-  { path: '/', view: dashboard, nav: 'dashboard' },
-  { path: '/library', view: library, nav: 'library' },
-  { path: '/assets/:id', view: assetView, nav: 'library' },
-  { path: '/upload', view: upload, nav: 'upload' },
-  { path: '/jobs', view: jobs, nav: 'jobs' },
-  { path: '/ingest', view: ingest, nav: 'ingest', cap: 'ingest.view' },
-  { path: '/workflows', view: workflows, nav: 'workflows', cap: 'workflows.view' },
-  { path: '/mxl', view: mxlView, nav: 'mxl', cap: 'mxl.view' },
-  { path: '/storages', view: storages, nav: 'storages', cap: 'storages.view' },
-  { path: '/activity', view: activity, nav: 'activity', cap: 'activity.view' },
-  { path: '/account', view: account, nav: 'account' },
-  { path: '/folders', view: explorer, nav: 'folders' },
-  { path: '/admin/folders', view: folders, nav: 'folders' },
-  { path: '/admin/users', view: users, nav: 'users', cap: 'users.manage' },
-  { path: '/admin/groups', view: groupsView, nav: 'groups', cap: 'groups.manage' },
-  { path: '/admin/directory', view: directoryView, nav: 'directory', cap: 'directory.manage' },
-  { path: '/admin/settings', view: settingsView, nav: 'settings', cap: 'settings.manage' },
+  { path: '/login', load: () => import('./views/login.js'), public: true },
+  { path: '/setup', load: () => import('./views/setup.js'), public: true },
+  { path: '/change-password', load: () => import('./views/password-required.js') },
+  { path: '/', load: () => import('./views/dashboard.js'), nav: 'dashboard' },
+  { path: '/library', load: () => import('./views/library.js'), nav: 'library' },
+  { path: '/assets/:id', load: () => import('./views/asset.js'), nav: 'library' },
+  { path: '/upload', load: () => import('./views/upload.js'), nav: 'upload' },
+  { path: '/jobs', load: () => import('./views/jobs.js'), nav: 'jobs' },
+  { path: '/ingest', load: () => import('./views/ingest.js'), nav: 'ingest', cap: 'ingest.view' },
+  { path: '/workflows', load: () => import('./views/workflows.js'), nav: 'workflows', cap: 'workflows.view' },
+  { path: '/mxl', load: () => import('./views/mxl.js'), nav: 'mxl', cap: 'mxl.view' },
+  { path: '/storages', load: () => import('./views/storages.js'), nav: 'storages', cap: 'storages.view' },
+  { path: '/activity', load: () => import('./views/activity.js'), nav: 'activity', cap: 'activity.view' },
+  { path: '/account', load: () => import('./views/account.js'), nav: 'account' },
+  { path: '/folders', load: () => import('./views/explorer.js'), nav: 'folders' },
+  { path: '/admin/folders', load: () => import('./views/folders.js'), nav: 'folders' },
+  { path: '/admin/users', load: () => import('./views/users.js'), nav: 'users', cap: 'users.manage' },
+  { path: '/admin/groups', load: () => import('./views/groups.js'), nav: 'groups', cap: 'groups.manage' },
+  { path: '/admin/directory', load: () => import('./views/directory.js'), nav: 'directory', cap: 'directory.manage' },
+  { path: '/admin/settings', load: () => import('./views/settings.js'), nav: 'settings', cap: 'settings.manage' },
 ];
 
 const main = document.getElementById('main');
@@ -181,6 +162,7 @@ function renderHeader(activeNav) {
       !locked && canUpload(state.folders || []) ? h('a', { class: 'btn btn-primary header-upload', href: '#/upload',
         'aria-current': activeNav === 'upload' ? 'page' : null }, icon('upload'), 'Déposer') : null,
       h('div', { class: 'user-box' },
+        h('span', { class: 'user-avatar', 'aria-hidden': 'true', translate: 'no' }, (state.me.username || '?').charAt(0).toUpperCase()),
         h('span', { class: 'user-email', title: state.me.email || state.me.username }, state.me.username),
         state.me.is_admin ? h('span', { class: 'badge badge-admin' }, 'Administrateur') : null,
         accountNav, logout))]);
@@ -241,13 +223,31 @@ async function render() {
   clear(main).append(loadingState());
   const ctx = { api, state, params, args, signal, main, navigate, refresh: render, refreshHeader: () => renderHeader(route.nav) };
   try {
-    current.cleanup = (await route.view.render(ctx)) || null;
+    const view = await loadView(route);
+    if (signal.aborted) return;
+    main.classList.add('page-enter');                 // fondu à l'arrivée seulement, jamais lors d'une actualisation
+    setTimeout(() => main.classList.remove('page-enter'), 700);
+    current.cleanup = (await view.render(ctx)) || null;
   } catch (err) {
     if (signal.aborted || (err && err.name === 'AbortError')) return;
     if (err && err.kind === 'unauthorized') return;  // redirection déjà faite
     clear(main).append(errorState(err, { onRetry: render }));
   }
   if (!signal.aborted) focusTitle();
+}
+
+/** Code d'une page. Téléchargement impossible (réseau coupé, ou Theia mis à jour depuis l'ouverture de l'onglet) : dit quoi faire. */
+async function loadView(route) {
+  try { return await route.load(); } catch (cause) {
+    throw Object.assign(new Error('La page n’a pas pu être téléchargée. Vérifiez la connexion puis rechargez l’onglet.'), { cause });
+  }
+}
+
+/** Survol ou focus d'un lien : sa page est préparée, le clic paraît immédiat. */
+function preload(e) {
+  const href = e.target.closest?.('a[href^="#/"]')?.getAttribute('href');
+  const route = href && matchRoute(routes, parseHash(href).path)?.route;
+  if (route && navigator.onLine) route.load().catch(() => {});
 }
 
 /** Focus après navigation : élément marqué data-autofocus, sinon le titre de la page. */
@@ -272,6 +272,8 @@ document.addEventListener('keydown', (e) => {
   const field = document.getElementById('global-search');
   if (field) { e.preventDefault(); field.focus(); }
 });
+document.addEventListener('pointerover', preload, { passive: true });
+document.addEventListener('focusin', preload);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.me) refreshJobsBadge(); });
 applyTheme();
 startTranslation();   // langue de l'interface : traduit le document puis tout ce qui y est ajouté (i18n.js)

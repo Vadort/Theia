@@ -1,11 +1,10 @@
 // Activité et observabilité : services, workers et files de tâches, traitements, journal d'audit (admin).
 // Seules des informations non sensibles sont affichées (aucun hôte, aucune configuration).
 import { errorState, field, h, loadingState, pageHeader, replace, stateBox } from '../dom.js';
-import { AUDIT_LABELS, formatDate, mediaTypeLabel, shortDuration } from '../format.js';
+import { SERVICE_LABELS, AUDIT_LABELS, formatDate, mediaTypeLabel, shortDuration } from '../format.js';
 import { accelList } from '../pad-qc.js';
 import { hasCap } from '../perm.js';
 
-export const SERVICE_LABELS = { postgres: 'Base de données', redis: 'File de tâches', storage: 'Stockage des médias' };
 const REFRESH_MS = 15000;
 
 export const WORKER_LABELS = {
