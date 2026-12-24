@@ -189,7 +189,7 @@ def extract(root=JS):
 
 # Code Python dont les textes ne sont jamais affichés par l'interface : aide des métriques Prometheus, ligne de
 # commande, documentation OpenAPI, réglages de la supervision.
-SERVER_SKIP_FILES = {'metrics.py', 'mxl_metrics.py', 'catalog_metrics.py', 'cli.py', 'observability_setup.py', 'openapi.py',
+SERVER_SKIP_FILES = {'metrics.py', 'mxl_metrics.py', 'catalog_metrics.py', 'cli.py', 'selftest.py', 'observability_setup.py', 'openapi.py',
                      'reindex.py'}
 LOG_METHODS = {'debug', 'info', 'warning', 'error', 'exception', 'critical', 'add_argument'}
 DOC_CALLS = {'Field', 'Query', 'Path', 'Body', 'Form', 'File', 'Header', 'print', 'APIRouter'}

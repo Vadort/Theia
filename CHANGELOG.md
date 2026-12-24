@@ -25,6 +25,8 @@ Première version publique, en préparation (0.1.0).
   ancienne base gardée pour revenir en arrière
 - Subclips : chacun est aussi un média (fiche, ID, proxy, vignette, métadonnées), sans copie de l'original
 - Subclips d'enregistrements `.ts` et `.mpg` exacts à l'image près : image perdue au début et proxy refusé corrigés
+- Mise à jour en une commande, `scripts/upgrade.sh` : sauvegarde, nouvelle version, test complet par le dépôt d'une courte vidéo,
+  retour à la version précédente (`--rollback`) ; `--test` teste une installation à tout moment
 - Médias : filtre par type « Subclip » (après la mise à jour, lancer `scripts/swarm.sh reindex` une fois pour les subclips existants)
 - Médias : recherche avancée (est, n'est pas, contient, plus grand que, au moins…) sur le type, la résolution, la durée, la taille,
   les dates et les champs descriptifs ; utilisable aussi par l'API et les recherches enregistrées

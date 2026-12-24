@@ -300,8 +300,8 @@ def _validate_asset_ready(db: Session, principal: Principal, params: dict) -> di
 def trigger_matches(db: Session, trigger: dict, asset: Asset) -> bool:
     """Le média qui vient d'être indexé correspond-il au déclencheur « Média prêt » ?"""
     params = trigger.get("params") or {}
-    from mam.projects import kind_of
-    if trigger.get("brick") != "asset.ready" or asset.folder_id is None or kind_of(asset.filename):
+    from mam.projects import SELFTEST_FILE, kind_of
+    if trigger.get("brick") != "asset.ready" or asset.folder_id is None or asset.filename == SELFTEST_FILE or kind_of(asset.filename):
         return False
     kind = params.get("media_kind") or "any"
     if kind != "any" and asset_kind(asset) != kind:

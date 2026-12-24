@@ -177,18 +177,38 @@ docker service scale mam_api=3                     # plus d'API
 ## Mises à jour
 
 ```bash
+scripts/upgrade.sh --check                         # nouveautés disponibles et état actuel ; ne change rien
+scripts/upgrade.sh                                 # mise à jour complète, après confirmation
+scripts/upgrade.sh --test                          # tester l'installation, à tout moment
+scripts/upgrade.sh --rollback                      # revenir à la version d'avant
+```
+
+À lancer sur le manager qui porte la base, dans un moment calme. La mise à jour contrôle l'installation, sauvegarde la base,
+récupère la version, construit les images, migre la base, remplace les services un par un, puis teste le résultat.
+
+- **Le test** suit le parcours d'un utilisateur : connexion, dépôt d'une vidéo de 2 secondes, analyse, vignette, proxy, recherche,
+  suppression. Il efface tout ce qu'il a créé et ne lance aucun workflow.
+- Un service qui ne démarre pas revient tout seul à sa version précédente, et la commande le signale.
+- Les travaux en cours sont rendus, puis repris.
+- **Le retour en arrière** remet aussi la base dans son ancienne structure, après une nouvelle sauvegarde. Il ne remonte que d'une
+  mise à jour ; au-delà, restaurer une sauvegarde.
+
+<details>
+<summary>Faire les mêmes étapes à la main</summary>
+
+```bash
 scripts/swarm.sh backup                            # 1. sauvegarder
 git pull                                           # 2. nouvelle version
 scripts/swarm.sh build                             # 3. images
 scripts/swarm.sh secrets                           # 4. secrets ajoutés depuis ; ne change pas les autres
 scripts/swarm.sh migrate                           # 5. base
 scripts/swarm.sh deploy prod                       # 6. mise à jour, service par service (ou : deploy local)
+scripts/swarm.sh verify                            # 7. contrôle
 ```
 
-- Un service qui ne démarre pas revient tout seul à sa version précédente, et la commande le signale.
-- Les travaux en cours sont rendus, puis repris.
+Revenir en arrière : `MAM_TAG=ANCIEN_COMMIT scripts/swarm.sh deploy prod`. Si la base a changé de structure, restaurer la sauvegarde.
 
-**Revenir en arrière** : `MAM_TAG=ANCIEN_COMMIT scripts/swarm.sh deploy prod`. Si la base a changé de structure, restaurer la sauvegarde.
+</details>
 
 <details>
 <summary>Installation très ancienne : PostgreSQL 16 ou Redis 7.4</summary>

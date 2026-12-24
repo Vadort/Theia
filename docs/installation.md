@@ -201,6 +201,17 @@ Choisir un moment calme (page **Jobs**). Les jobs interrompus reprennent tout se
 
 ```bash
 cd /opt/mam
+scripts/upgrade.sh --check              # nouveautés disponibles et état actuel ; ne change rien
+scripts/upgrade.sh                      # sauvegarde, met à jour, puis teste (dépôt d'une courte vidéo, effacée ensuite)
+scripts/upgrade.sh --test               # tester l'installation, à tout moment
+scripts/upgrade.sh --rollback           # revenir à la version d'avant
+```
+
+<details>
+<summary>Faire les mêmes étapes à la main</summary>
+
+```bash
+cd /opt/mam
 scripts/backup.sh                       # 1. toujours sauvegarder d'abord
 docker compose exec api alembic current # 2. noter la version de la base
 git rev-parse --short HEAD              #    et celle du code
@@ -213,6 +224,8 @@ scripts/install.sh --yes                # 4. reconstruire et redémarrer
 1. Si la base a changé de version : `docker compose run --rm --no-deps api alembic downgrade VERSION_NOTÉE`, **avant** de changer de code.
 2. `git checkout COMMIT_NOTÉ`, puis `scripts/install.sh --yes`.
 3. Si le retour de la base est refusé, [restaurer la sauvegarde](#sauvegarde-et-restauration).
+
+</details>
 
 **Libérer de la place** après plusieurs mises à jour : `docker image prune`, puis `docker builder prune`.
 

@@ -51,9 +51,12 @@ def not_sendable(asset) -> str | None:
     return f"« {asset.filename} » est un projet {software} : ni « Send to » ni workflow" if software else None
 
 
+SELFTEST_FILE = "theia-selftest.y4m"     # vidéo du test d'installation (mam.selftest) : ne déclenche aucun workflow
+
+
 def media_only():
-    """Condition SQL : tout asset sauf les projets de montage (candidats des workflows)."""
-    return and_(*(~Asset.filename.ilike(f"%.{ext}") for ext in PROJECT_KINDS))
+    """Condition SQL : tout asset sauf les projets de montage et la vidéo du test d'installation (candidats des workflows)."""
+    return and_(Asset.filename != SELFTEST_FILE, *(~Asset.filename.ilike(f"%.{ext}") for ext in PROJECT_KINDS))
 
 
 def names_in(chunks) -> list[str]:

@@ -4,6 +4,7 @@
   python -m mam.cli reconcile [--stale-seconds N]   # remet en file le travail bloqué (voir mam/reconcile.py)
   python -m mam.cli reindex [--repair] [--batch-size N] [--keep-old]   # index Elasticsearch (mam/search/reindex.py)
   python -m mam.cli reprobe [--dry-run]   # réanalyse les médias indexés sans type détecté (ex. .MOV en octet-stream)
+  python -m mam.cli selftest [--timeout N]   # parcours complet : dépôt, proxy, recherche, suppression (mam/selftest.py)
 
 Codes de sortie de reindex : 0 succès, 1 erreurs d'indexation, 2 reconstruction déjà en cours.
 
@@ -123,7 +124,14 @@ def main(argv: list[str] | None = None) -> int:
     rp = sub.add_parser("reprobe", help="réanalyser les médias indexés sans type détecté (type générique, extension média)")
     rp.add_argument("--dry-run", action="store_true", help="lister sans rien modifier")
     sub.add_parser("setup-code", help="afficher le code d'installation demandé par la page de configuration initiale")
+    st = sub.add_parser("selftest", help="tester l'installation : dépôt d'une courte vidéo, proxy, recherche, puis suppression")
+    st.add_argument("--url", default="http://127.0.0.1:8000", help="adresse de l'API (défaut : celle de ce conteneur)")
+    st.add_argument("--timeout", type=int, default=600, help="attente au plus de chaque traitement, en secondes (défaut 600)")
     args = parser.parse_args(argv)
+
+    if args.command == "selftest":
+        from mam.selftest import run
+        return 0 if run(get_session, args.url, args.timeout) else 1
 
     if args.command == "setup-code":
         from mam.auth import setup_code
