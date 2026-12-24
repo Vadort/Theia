@@ -9,7 +9,8 @@ import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState
 import { mediaUrl } from '../api.js';
 import { formatBytes, formatDate, formatDuration } from '../format.js';
 import { icon } from '../icons.js';
-import { livePanel } from '../livepanel.js';
+import { livePanel, liveStatusText, shortLiveText } from '../livepanel.js';
+import { miniPlayer } from '../miniplayer.js';
 import { mediaToken } from '../store.js';
 import { previewNode, previewSettles, previewState } from './asset.js';
 import { folderPath, hasCap } from '../perm.js';
@@ -660,16 +661,14 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const openPlayer = async (r) => {
     closeViewer();
     const host = h('div', { 'aria-live': 'polite' }, loadingState('Chargement du média…'));
-    const close = h('button', { type: 'button', class: 'btn btn-small', onclick: () => { closeViewer(); main.querySelector(`[data-key="play-${r.id}"]`)?.focus(); } }, 'Fermer le lecteur');
-    const section = h('section', { class: 'card', 'aria-labelledby': 'h-viewer' },
-      h('h2', { id: 'h-viewer' }, `Lecture — ${r.source_name}`), host,
-      h('div', { class: 'actions' }, h('a', { class: 'btn btn-small', href: `#/assets/${r.asset_id}` }, 'Ouvrir le média'), close));
     let node = null;
     let key = null;
     let poll = null;
     const panel = { destroy: () => { clearTimeout(poll); node?.destroy?.(); } };
     watching = { id: r.id, panel };
-    replace(viewer, section);
+    const section = miniPlayer({ host: viewer, title: r.source_name, body: host,
+      link: h('a', { class: 'mini-link', href: `#/assets/${r.asset_id}` }, 'Ouvrir le média'),
+      onClose: () => { closeViewer(); main.querySelector(`[data-key="play-${r.id}"]`)?.focus(); } });
     const draw = async () => {
       if (watching?.panel !== panel) return;
       let asset, token = null, tokenError = null;
@@ -700,11 +699,10 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const openViewer = (r) => {
     closeViewer();
     const panel = livePanel({ api, recordingId: r.id, title: r.source_name, atLiveEdge: r.live_status === 'live',
-      onClose: () => { closeViewer(); main.querySelector(`[data-key="watch-${r.id}"]`)?.focus(); } });
+      statusText: (st) => (st.state === 'live' ? shortLiveText(st) : liveStatusText(st)) });
     watching = { id: r.id, panel };
-    replace(viewer, h('section', { class: 'card', 'aria-labelledby': 'h-viewer' },
-      h('h2', { id: 'h-viewer' }, `Proxy en direct — ${r.source_name}`), panel.node,
-      h('p', { class: 'help' }, 'Aperçu provisoire en H.264 créé pendant la réception (quelques secondes de retard). Le fichier reçu est enregistré tel quel ; vignette et proxy définitif suivent dans la médiathèque.')));
+    miniPlayer({ host: viewer, title: r.source_name, body: panel.node,
+      onClose: () => { closeViewer(); main.querySelector(`[data-key="watch-${r.id}"]`)?.focus(); } });
     viewer.querySelector('video')?.focus();
   };
 

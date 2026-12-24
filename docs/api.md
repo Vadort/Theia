@@ -220,6 +220,7 @@ dans `?access=`. Il cesse de fonctionner avec la session, et les droits sont rev
 | Route | Droit | Effet |
 |---|---|---|
 | `POST /workflow-triggers/{id}/webhook?sig=…` | adresse signée | lance un workflow depuis l'extérieur ([workflows.md](workflows.md#déclencher-par-un-webhook)) |
+| `GET /workflow-runs?asset_id=` | `workflows.view` | jobs d'un média ; pour un subclip, aussi ceux lancés depuis son média d'origine |
 | `POST /workflow-runs/{id}/retry`, `/cancel` | `workflows.manage` | relance depuis la brique en échec ; annule |
 | `PATCH /workflow-runs/{id}` | `workflows.manage` | priorité |
 | `GET /workflow-approvals`, `POST …/decision` | `workflows.approve` pour décider | validations en attente |

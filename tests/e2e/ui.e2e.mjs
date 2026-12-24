@@ -725,7 +725,7 @@ await step('Ingest SRT : source créée (erreurs signalées), vrai flux reçu, e
   // Média créé : « Lire » ouvre le lecteur de la fiche (proxy définitif dès qu'il est prêt), sans quitter la page Ingest
   await waitFor('[...document.querySelectorAll("tr[data-recording] button")].some(b => b.textContent === "Lire")', 'action « Lire » de l’enregistrement terminé');
   await js('[...document.querySelectorAll("tr[data-recording] button")].find(b => b.textContent === "Lire").click(); true');
-  await waitFor('document.querySelector(".ingest-viewer h2")?.textContent.startsWith("Lecture — Plateau test")', 'lecteur du média ouvert');
+  await waitFor('document.querySelector(".ingest-viewer h2")?.textContent.startsWith("Plateau test")', 'lecteur du média ouvert');
   await waitFor('(v => v && v.videoWidth > 0 && v.readyState >= 2 && !v.error)(document.querySelector(".ingest-viewer .player[data-source=proxy] video"))', 'proxy définitif lu avec le lecteur de Theia', 60000);
   assert(await js('!!document.querySelector(".ingest-viewer .player .player-bar")'), 'barre du lecteur de Theia (timecode, raccourcis)');
   const recAsset = await js('fetch("/ingest/recordings", {headers: {Authorization: "Bearer " + sessionStorage.getItem("mam.session")}}).then(r => r.json()).then(d => d.items.find(x => x.asset_id).asset_id)');

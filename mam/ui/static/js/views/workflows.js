@@ -7,7 +7,7 @@
 import { choosingPriority, priorityControl, priorityLabel } from '../priority.js';
 import { announce, busy, confirmDialog, errorState, formMessage, h, loadingState, markInvalid, openDialog, pageHeader, replace,
   stateBox, statusBadge } from '../dom.js';
-import { formatDate, formatElapsed, formatRelative, parseApiDate, shortDuration } from '../format.js';
+import { formatDate, formatElapsed, formatRelative, parseApiDate, progressLabel, shortDuration } from '../format.js';
 import { translate } from '../i18n.js';
 import { icon } from '../icons.js';
 import { canRunWorkflows, folderPath, hasCap } from '../perm.js';
@@ -337,11 +337,6 @@ export function setParam(brick, params, key, value) {
     }
   }
   return next;
-}
-
-export function progressLabel(run) {
-  if (run.steps_left > 0) return `${run.steps_left} étape${run.steps_left > 1 ? 's' : ''} avant la fin`;
-  return run.status === 'succeeded' ? 'terminé' : `${run.steps_done} faite${run.steps_done > 1 ? 's' : ''}`;
 }
 
 export async function render({ api, state, params, main, signal }) {

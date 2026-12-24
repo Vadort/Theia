@@ -26,6 +26,7 @@ import { assetMarks } from '../marks.js';
 import { projectKind, projectLogo } from '../projectlogo.js';
 import { annotationsSection } from '../annotations.js';
 import { sendToWorkflow } from '../workflow-send.js';
+import { workflowRunsSection } from '../asset-workflows.js';
 
 const EXPECTED = { video: ['thumbnail', 'proxy'], image: ['thumbnail'] };
 const ACTIVE = new Set(['pending', 'processing']);
@@ -223,6 +224,7 @@ export async function render({ api, state, args, params = {}, main, signal, navi
   let versions = null;                         // historique des versions, rechargé quand la version change
   let sends = null;                            // envois « Send to » (suivi autonome, actualisé tant qu'un envoi est actif)
   let subclips = { key: null, section: null }; // subclips (vidéos) : conservés tant que les droits ne changent pas
+  let runs = null;                             // jobs de workflow du média (suivis tant qu'un job est actif)
   let annots = null;                           // marqueurs et pièces jointes posés par les workflows
   const pivotSettings = await api.pivotSettings(signal).catch(() => null);   // libellés et format attendu
   let fieldDefs = null;                                                       // schéma des métadonnées descriptives
@@ -428,6 +430,10 @@ export async function render({ api, state, args, params = {}, main, signal, navi
     else files.update(asset);
     if (!history) history = historySection({ api, asset });
     else history.update(asset);
+    if (runs) runs.update(asset);
+    else if (!project && hasCap(state.me, 'workflows.view')) runs = workflowRunsSection({ api, asset, signal, manage: hasCap(state.me, 'workflows.manage') });
+    const toWorkflow = !project && canRunWorkflows(state.me) ? h('button', { type: 'button', class: 'btn requires-online',
+      onclick: () => sendToWorkflow({ api, asset, host: msg, onDone: () => runs?.reload() }) }, icon('flow'), 'Envoyer vers un workflow') : null;
     const video = (meta.streams || []).find((s) => s.codec_type === 'video') || {};
     const audio = (meta.streams || []).find((s) => s.codec_type === 'audio') || {};
 
@@ -445,8 +451,8 @@ export async function render({ api, state, args, params = {}, main, signal, navi
       ...pair('Dossier', folder ? folderPath(state.folders, folder.id).map((f) => f.name).join(' › ') : '—'),
       ...pair('Déposé le', formatDate(asset.created_at)),
       ...pair('Identifiant', h('span', { class: 'mono' }, asset.id)));
-    const toolbar = download || moveForm || actions.length || sends
-      ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends?.button || null, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
+    const toolbar = download || moveForm || actions.length || sends || toWorkflow
+      ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends?.button || null, toWorkflow, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
         moveForm, annots?.reportButton || null, h('span', { class: 'spacer' }), actions) : null;
 
     // Fiche d'un projet de montage : ses fichiers d'abord.
@@ -460,6 +466,7 @@ export async function render({ api, state, args, params = {}, main, signal, navi
       transcript ? { id: 'transcript', label: 'Transcription', nodes: h('div', { class: 'card' }, transcript.node) } : null,
       { id: 'files', label: 'Fichiers', title: 'Fichiers du média', nodes: [h('div', { class: 'card' }, files.node), subclips.section ? null : annots.node] },
       sends ? { id: 'sends', label: 'Envois (Send to)', nodes: h('div', { class: 'card' }, sends.node) } : null,
+      runs ? { id: 'workflows', label: runs.label, title: 'Workflows du média', nodes: h('div', { class: 'card' }, runs.node) } : null,
       { id: 'versions', label: 'Versions', title: `Versions (actuelle : v${asset.file_version || 1})`, nodes: h('div', { class: 'card' }, versions.node) },
       { id: 'history', label: 'Historique', nodes: h('div', { class: 'card' }, history.node) },
     ].filter(Boolean));
@@ -473,11 +480,14 @@ export async function render({ api, state, args, params = {}, main, signal, navi
       pageHeader(asset.title, rename.control ? rename.control.node : null, statusBadge(asset.status),
         asset.location?.missing_since ? h('span', { class: 'badge badge-error', title: `Fichier absent de « ${asset.location.storage_name} » depuis le scan du ${formatDate(asset.location.missing_since)}` }, 'Haute résolution manquante') : null,
         assetMarks(asset),
-        asset.clip ? h('p', { class: 'page-sub' }, 'Extrait de ', h('a', { href: `#/assets/${asset.clip.parent_id}` }, 'son média d’origine'),
-          ` : ${formatTimecode(asset.clip.tc_in, parseFps(meta) || 25)} → ${formatTimecode(asset.clip.tc_out, parseFps(meta) || 25)}. L’original est partagé, jamais recopié.`) : null,
         h('p', { class: 'page-sub' }, [mediaTypeLabel(asset.mime_type), asset.duration_seconds ? formatDuration(asset.duration_seconds) : null,
           video.width ? `${video.width}×${video.height}` : null, formatBytes(asset.size_bytes)].filter(Boolean).join(' · '),
         !can(rights, 'edit') && !can(rights, 'delete') ? ' · lecture seule' : '')),
+      asset.clip ? h('a', { class: 'origin-link', href: `#/assets/${asset.clip.parent_id}?t=${asset.clip.tc_in}`, title: 'Ouvre le média d’origine au début de l’extrait' },
+        h('span', { class: 'origin-arrow' }, icon('back', { size: 20 })),
+        h('span', {}, h('strong', {}, 'Retour au média d’origine'),
+          h('span', { class: 'origin-detail' }, h('span', {}, 'Extrait'), h('span', { class: 'mono' }, ` ${formatTimecode(asset.clip.tc_in, parseFps(meta) || 25)} → ${formatTimecode(asset.clip.tc_out, parseFps(meta) || 25)}`),
+            ' · ', h('span', {}, 'original partagé, jamais recopié')))) : null,
       toolbar,
       msg,
       !can(rights, 'edit') && !can(rights, 'delete') ? h('p', { class: 'help' }, 'Vous consultez ce média en lecture seule.') : null,

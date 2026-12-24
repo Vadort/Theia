@@ -65,3 +65,16 @@ test('lecture : enregistrée toutes les 20 s, à la pause et en quittant', () =>
   f.stop();
   assert.deepEqual(saved, [25, 30, 33]);
 });
+
+test('workflows d’un média : origine et durée des jobs ; état court du direct', async () => {
+  const { runTime, triggerLabel } = await import('../../mam/ui/static/js/asset-workflows.js');
+  const { shortLiveText } = await import('../../mam/ui/static/js/livepanel.js');
+  assert.equal(triggerLabel('manual'), 'lancé à la main');
+  assert.equal(triggerLabel('inconnu'), 'inconnu');
+  const t = '2026-12-24T10:00:00Z';
+  assert.equal(runTime({ status: 'succeeded', created_at: t, finished_at: '2026-12-24T10:00:42Z' }), '42 s');
+  assert.match(runTime({ status: 'running', created_at: t }, Date.parse('2026-12-24T10:05:00Z')), /^depuis 5 min/);
+  assert.equal(runTime({ status: 'cancelled', created_at: t }), '');
+  assert.equal(shortLiveText({ latency: 0.2 }), 'En direct · retard d’environ 1 s');
+  assert.equal(shortLiveText({ latency: null }), 'En direct');
+});

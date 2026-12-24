@@ -111,6 +111,10 @@ La page s'actualise toute seule.
 À côté du lecteur : l'état des **Traitements** (chacun se relance sur sa ligne en cas d'échec) et les **Informations
 techniques**.
 
+**Envoyer vers un workflow** (droit `workflows.run`) lance un workflow sur ce média, sans attendre son déclencheur.
+
+**Subclip** : *Retour au média d'origine* ouvre le média complet au début de l'extrait.
+
 **Onglets** (le dernier choisi est gardé d'une fiche à l'autre)
 
 | Onglet | Contenu |
@@ -121,6 +125,7 @@ techniques**.
 | Projet (fiche d'un projet de montage) | ses fichiers et ses LUT : déposer, télécharger, nouvelle version ([ingest.md](ingest.md#projets-de-montage)) |
 | Fichiers | l'original et tout ce que Theia en a tiré (proxy, vignette, pivot, sous-titres, rapports…), avec leur chemin |
 | Envois (Send to) | livraisons du média et leur état |
+| Workflows | jobs de workflow du média, en cours et passés : étapes, durée, erreur ; annuler ou relancer (droit `workflows.manage`). Visible avec `workflows.view` |
 | Versions | versions de l'original, chacune téléchargeable |
 | Historique | qui a fait quoi sur le média, le plus récent d'abord |
 

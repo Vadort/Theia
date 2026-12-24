@@ -186,3 +186,8 @@ export function formatElapsed(iso, now = Date.now()) {
 
 /** Services essentiels (GET /ready) : Accueil et Activité. */
 export const SERVICE_LABELS = { postgres: 'Base de données', redis: 'File de tâches', storage: 'Stockage des médias' };
+
+export function progressLabel(run) {
+  if (run.steps_left > 0) return `${run.steps_left} étape${run.steps_left > 1 ? 's' : ''} avant la fin`;
+  return run.status === 'succeeded' ? 'terminé' : `${run.steps_done} faite${run.steps_done > 1 ? 's' : ''}`;
+}

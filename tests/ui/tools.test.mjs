@@ -52,7 +52,7 @@ test('workflows : résumé des briques, durées, erreurs par brique', async () =
     { loc: ['body', 'graph', 'graph'], msg: 'boucle' },
     { loc: ['body', 'name'], msg: 'd' }]),
   { nodes: { 0: { folder_id: 'a' }, 2: { fields: 'b' }, 3: { brick: 'c' } }, general: ['Lien 2 : sortie inconnue', 'boucle'], name: 'd' });
-  const { progressLabel } = await import('../../mam/ui/static/js/views/workflows.js');
+  const { progressLabel } = await import('../../mam/ui/static/js/format.js');
   assert.equal(progressLabel({ steps_left: 3, steps_done: 1, status: 'running' }), '3 étapes avant la fin');
   assert.equal(progressLabel({ steps_left: 1, steps_done: 2, status: 'running' }), '1 étape avant la fin');
   assert.equal(progressLabel({ steps_left: 0, steps_done: 4, status: 'succeeded' }), 'terminé');

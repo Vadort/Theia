@@ -23,7 +23,7 @@ from typing import Annotated, Literal
 from fastapi.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, tuple_
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
@@ -783,6 +783,7 @@ def start_run(workflow_id: uuid.UUID, body: RunIn, db: Annotated[Session, Depend
 @router.get("/workflow-runs", response_model=RunListOut)
 def list_runs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(VIEW)],
               workflow_id: uuid.UUID | None = None,
+              asset_id: Annotated[uuid.UUID | None, Query(description="jobs de ce média ; pour un subclip, aussi ceux lancés depuis son média d'origine")] = None,
               status_filter: Annotated[str | None, Query(alias="status", description="pending | running | succeeded | failed | cancelled")] = None,
               limit: Annotated[int, Query(ge=1, le=200)] = 50, offset: Annotated[int, Query(ge=0)] = 0) -> RunListOut:
     """Exécutions (jobs du moteur), les plus récentes d'abord (médias lisibles seulement) : état, briques en cours,
@@ -790,6 +791,10 @@ def list_runs(db: Annotated[Session, Depends(get_db)], principal: Annotated[Prin
     base = _visible_runs(db, principal)
     if workflow_id is not None:
         base = base.where(WorkflowRun.workflow_id == workflow_id)
+    if asset_id is not None:
+        clip = db.scalar(select(Asset.subclip_id).where(Asset.id == asset_id))
+        base = base.where(WorkflowRun.asset_id == asset_id if clip is None
+                          else or_(WorkflowRun.asset_id == asset_id, WorkflowRun.subclip_id == clip))
     counts = {s: 0 for s in RUN_STATUSES}
     for st, n in db.execute(base.with_only_columns(WorkflowRun.status, func.count()).group_by(WorkflowRun.status)).all():
         counts[st] = n

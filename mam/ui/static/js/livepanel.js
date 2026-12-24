@@ -19,6 +19,9 @@ export function liveStatusText(st) {
   }
 }
 
+/** État en direct, court (lecteur flottant). Fonction pure, testée. */
+export const shortLiveText = (st) => (st.latency != null ? `En direct · retard d’environ ${Math.max(1, Math.round(st.latency))} s` : 'En direct');
+
 /**
  * `playlistPath(token)` : URL de la liste (défaut : proxy en direct de l'enregistrement `recordingId`) ; `type` :
  * type MSE (vidéo seule pour l'aperçu MXL) ; `statusText(st)` : textes d'état propres à l'usage.

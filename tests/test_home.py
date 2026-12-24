@@ -116,3 +116,29 @@ def test_days_are_those_of_the_browser(world, monkeypatch):
     # À Paris, il est 0 h 30 le 25 : ce dépôt date d'hier, 23 h 30.
     assert [x["count"] for x in home(client, heads["bob"], tz=-60)["deposits"]][-2:] == [1, 0]
     assert client.get("/home", headers=heads["bob"], params={"tz": 5000}).status_code == 422
+
+
+def test_runs_of_one_media_and_of_its_subclip(world):
+    """Onglet « Workflows » de la fiche : les jobs du média ; pour un subclip, aussi ceux lancés depuis son média d'origine."""
+    from mam.models import Subclip, Workflow, WorkflowRun
+    client, Session, heads, ids = world
+    parent, other, child = (add_asset(Session, ids["rushes"], t) for t in ("parent", "autre", "extrait"))
+    hidden = add_asset(Session, ids["secret"], "caché")
+    with Session() as s:
+        clip = Subclip(asset_id=parent, title="extrait", tc_in=1, tc_out=2)
+        wf = Workflow(name="W", trigger={}, graph={"nodes": [], "edges": []}, owner_id=ids["alice"])
+        s.add_all([clip, wf])
+        s.flush()
+        s.get(Asset, child).subclip_id = clip.id
+        for key, asset, sub in (("p", parent, None), ("s", parent, clip.id), ("c", child, None), ("o", other, None), ("h", hidden, None)):
+            s.add(WorkflowRun(workflow_id=wf.id, workflow_version=1, asset_id=asset, subclip_id=sub, trigger_key=key, graph=wf.graph,
+                              triggered_by="manual", status="succeeded"))
+        s.commit()
+
+    def runs(asset):
+        d = client.get("/workflow-runs", headers=heads["bob"], params={"asset_id": str(asset)}).json()
+        assert d["total"] == len(d["items"]) == d["counts"]["succeeded"]
+        return sorted((r["asset_title"], bool(r["subclip_id"])) for r in d["items"])
+    assert runs(parent) == [("parent", False), ("parent", True)]
+    assert runs(child) == [("extrait", False), ("parent", True)]
+    assert runs(other) == [("autre", False)] and runs(hidden) == []
