@@ -45,6 +45,7 @@ def world(ctx):
         s.add_all(users.values())
         s.flush()
         folder = create_folder(s, "Rushes", None)
+        s.flush()
         s.add(FolderGrant(folder_id=folder.id, user_id=users["lecteur"].id, role=FolderRole.READER))
         s.add(AppSetting(key=tams.SETTING_KEY, value={"enabled": True, "live_days": 0}))
         ids = {"folder": folder.id}
