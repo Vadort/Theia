@@ -36,7 +36,8 @@ il n'a pas de port publié et ne sait lancer que ces conteneurs.
 Exemple : un serveur de 4 cœurs, avec 1 cœur par conteneur et un réglage de 8, a 4 places. Les jobs en trop **attendent leur tour, ils
 n'échouent pas** (page Jobs : « En attente d'une place FFmpeg »).
 
-- **Ordre** : proxy d'un direct, puis priorité (Urgent, Élevé, Moyen, Aucun), puis le plus ancien.
+- **Ordre** : proxy d'un direct, puis priorité (Urgent, Élevé, Moyen, Aucun), puis le plus ancien. À priorité égale, proxys,
+  vignettes et formes d'onde passent avant les briques de workflow, avec 30 min d'avance au plus.
 - **Directs** : ils laissent toujours au moins une place aux autres jobs. Avec une seule place, un direct peut la prendre.
 - **Plusieurs workers** : la limite globale vaut pour le cluster, et chaque nœud a en plus la sienne
   ([deployment.md](deployment.md#manager-et-workers)).

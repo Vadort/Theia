@@ -94,7 +94,8 @@ class Turn:
     """Tour d'un traitement dans la file d'attente du lanceur (priorité, puis ordre d'arrivée), gardé d'un essai à l'autre :
     `with turn:` autour de chaque essai ; `delay(exc)` : attente avant le suivant."""
 
-    def __init__(self, priority: int = 0, on_start: Callable[[], None] | None = None):
+    def __init__(self, priority: int = 0, on_start: Callable[[], None] | None = None, first: bool = False):
+        self.first = first                             # proxy, vignette, forme d'onde : avant les briques, à priorité égale
         self.on_start = on_start                       # place obtenue
         self.id, self.priority, self.since, self._backoff = str(uuid.uuid4()), int(priority or 0), time.monotonic(), 2.0
 
@@ -106,7 +107,7 @@ class Turn:
         _TURN.current = None
 
     def fields(self) -> dict:
-        return {"waiter": self.id, "priority": self.priority, "waited_s": round(time.monotonic() - self.since, 3)}
+        return {"waiter": self.id, "priority": self.priority, "first": self.first, "waited_s": round(time.monotonic() - self.since, 3)}
 
     def delay(self, exc: LauncherBusy) -> float:
         if isinstance(exc, LauncherUnavailable):       # lanceur redémarré : essais de plus en plus espacés

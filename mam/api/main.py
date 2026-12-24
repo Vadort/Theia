@@ -39,6 +39,7 @@ from mam.api.tams_routes import router as tams_router, settings_router as tams_s
 from mam.api.capability_routes import router as capability_router
 from mam.api.send_routes import router as send_router
 from mam.api.workflow_routes import router as workflow_router
+from mam.api.ui_files import UiFiles
 from mam.api.saved_search_routes import router as saved_search_router
 from mam.api.subclip_routes import router as subclip_router
 from mam.api.annotation_routes import router as annotation_router
@@ -113,7 +114,7 @@ UI_SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-cache",
 }
-app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
+app.mount("/ui", UiFiles(UI_DIR), name="ui")
 # Swagger UI : même politique que l'interface (scripts et ressources de l'API seulement) ; styles en ligne permis car
 # Swagger UI en pose sur ses éléments (attributs style), jamais de script en ligne ni d'appel externe.
 DOCS_SECURITY_HEADERS = {**UI_SECURITY_HEADERS, "Content-Security-Policy": UI_SECURITY_HEADERS["Content-Security-Policy"]
@@ -189,7 +190,10 @@ async def request_context(request: Request, call_next):
             })
     response.headers["X-Request-ID"] = request_id
     if request.url.path.startswith("/ui"):
+        cache = response.headers.get("Cache-Control")                 # fichiers à adresse versionnée (mam.api.ui_files)
         response.headers.update(UI_SECURITY_HEADERS)
+        if cache:
+            response.headers["Cache-Control"] = cache
     elif request.url.path == "/docs" or request.url.path.startswith("/docs/") or request.url.path == OPENAPI_URL:
         response.headers.update(DOCS_SECURITY_HEADERS)
     return response

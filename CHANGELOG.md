@@ -25,6 +25,9 @@ Première version publique, en préparation (0.1.0).
   ancienne base gardée pour revenir en arrière
 - Subclips : chacun est aussi un média (fiche, ID, proxy, vignette, métadonnées), sans copie de l'original
 - Subclips d'enregistrements `.ts` et `.mpg` exacts à l'image près : image perdue au début et proxy refusé corrigés
+- Traitements : à priorité égale, proxys, vignettes et formes d'onde passent avant les briques de workflow (avance de 30 min au plus) ; forme d'onde relevée pendant l'encodage du proxy, un conteneur de moins par média
+- Métriques : l'attente d'une place FFmpeg n'est plus comptée comme une erreur
+- Interface : fichiers gardés par le navigateur jusqu'à la mise à jour suivante
 - GPU : un service qui redémarre n'est plus affiché comme un GPU absent (nouvel essai toutes les 15 s) ; modèle de la carte et pilote affichés, bouton « Revérifier »
 - Fiche média : bouton « Envoyer vers un workflow », onglet « Workflows » (jobs du média, en cours et passés), bouton de retour du subclip vers son média d'origine
 - Ingest : le direct s'ouvre dans une petite fenêtre flottante, à agrandir au besoin

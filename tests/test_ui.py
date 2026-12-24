@@ -149,3 +149,20 @@ def test_every_audit_action_has_a_readable_label():
         found |= set(re.findall(r'audit(?:_event)?\(\s*\w+(?:\.\w+)*,\s*"([a-z_]+)"', path.read_text()))
     assert len(found) > 60
     assert not found - known, "libellés à ajouter dans AUDIT_LABELS (format.js)"
+
+
+def test_ui_files_cached_by_version(ctx):
+    """Adresse versionnée : gardée par le navigateur ; page d'entrée et ancienne version : revérifiées."""
+    client = ctx[0]
+    page = client.get("/ui/")
+    assert page.headers["cache-control"] == "no-cache" and "js/app.js" in page.text
+    app_js = re.search(r'src="(v/[0-9a-f]{16}/js/app\.js)"', page.text).group(1)
+    assert re.search(r'href="v/[0-9a-f]{16}/css/app\.css"', page.text)
+    r = client.get(f"/ui/{app_js}")
+    assert r.status_code == 200 and "immutable" in r.headers["cache-control"] and "content-security-policy" in r.headers
+    assert r.content == client.get("/ui/js/app.js").content
+    old = client.get("/ui/v/0123456789abcdef/js/app.js")
+    assert old.status_code == 200 and old.headers["cache-control"] == "no-cache"
+    missing = client.get(app_js.replace("v/", "/ui/v/").replace("app.js", "absent.js"))
+    assert missing.status_code == 404 and missing.headers["cache-control"] == "no-cache"
+    assert client.get(app_js.replace("v/", "/ui/v/").replace("js/app.js", "..%2f..%2fmain.py")).status_code == 404

@@ -300,6 +300,7 @@ class JobIn(BaseModel):
     waiter: uuid.UUID | None = None
     priority: int = Field(0, ge=0, le=4, description="0 aucune … 3 urgent (mam.priority), 4 proxy en direct")
     waited_s: float = Field(0, ge=0, le=7 * 86_400, description="attente depuis la première demande")
+    first: bool = Field(False, description="proxy, vignette, forme d'onde : à priorité égale, avant les briques de workflow (HEAD_START)")
 
 
 class OutputDir(BaseModel):
@@ -333,6 +334,9 @@ def gpu_limit(settings: "Settings", cpu_limit: int, host_memory: int) -> int:
 WARM_TRIES = 3
 SEED_MAX_BYTES = 32 * 1024 ** 2
 WAITER_TTL = 10.0           # demande qui ne revient plus (worker arrêté, job annulé) : son tour est perdu après ce délai
+# Un média est lisible dès que son proxy est prêt : ses dérivés passent avant les briques arrivées jusqu'à 30 min plus tôt.
+# Avance bornée, et non priorité absolue : un flot de dépôts ne bloque jamais les workflows.
+HEAD_START = 1800
 
 
 class Launcher:
@@ -640,7 +644,8 @@ class Launcher:
             return
         key = str(job.waiter)
         known = self.waiting.get(key)
-        since = known[1][1] if known else now - job.waited_s          # rang stable d'une visite à l'autre
+        # Rang stable d'une visite à l'autre.
+        since = known[1][1] if known else now - job.waited_s - (HEAD_START if job.first else 0)
         self.waiting[key] = (on_gpu, (-job.priority, since, key), now)
         if self._ahead(job):
             self._refuse(job, "places FFmpeg prises : d'autres traitements attendent avant celui-ci")

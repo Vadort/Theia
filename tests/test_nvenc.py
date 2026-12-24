@@ -305,9 +305,9 @@ def test_launcher_error_during_nvenc_is_retried_without_disabling_nvenc(env):
 def test_invalid_nvenc_output_also_triggers_fallback(env):
     Session, queue = env
     aid, calls = add_asset(Session), []
-    # 1er et 2e ffprobe : la source (durée attendue, puis mode de décodage : durée inconnue, décodage CPU) ;
-    # 3e : la sortie NVENC, illisible dans un navigateur.
-    probes = iter([web_probe(None, None), web_probe(None, None),
+    # 1er à 3e ffprobe : la source (durée attendue, présence de son, puis mode de décodage : durée inconnue, décodage CPU) ;
+    # 4e : la sortie NVENC, illisible dans un navigateur.
+    probes = iter([web_probe(None, None), web_probe(None, None), web_probe(None, None),
                    {"format": {"format_name": "mov,mp4"}, "streams": [{"codec_type": "video", "codec_name": "hevc"}]}])
 
     def probe(path, timeout):

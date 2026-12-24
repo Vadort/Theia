@@ -515,6 +515,36 @@ def test_proxy_ready_requests_waveform_once(env):
     assert kinds[DerivativeKind.WAVEFORM] is DerivativeStatus.READY
 
 
+def test_waveform_measured_while_encoding_the_proxy(env):
+    """Crêtes relevées par l'encodage du proxy : forme d'onde prête sans second FFmpeg. Source muette : pas demandées."""
+    import json
+    Session, queue = env
+    text = "frame:0    pts:0       pts_time:0\nlavfi.astats.1.Peak_level=-6.4\nlavfi.astats.2.Peak_level=-20\n"
+    calls = []
+
+    def ffmpeg(args, timeout, **kw):
+        calls.append(args)
+        graph = next((a for a in args if "ametadata" in a), None)
+        if graph:
+            with open(graph.split("file=")[1], "w") as f:
+                f.write(text)
+        with open(args[-1], "wb") as f:
+            f.write(WEB_MP4)
+    storage = FakeStorage()
+    asset_id = add_asset(Session)
+    run_one(make(env, storage, ffmpeg), queue, "proxy", asset_id)
+    assert len(calls) == 1 and queue.stats("derive")["pending"] == 0
+    w = next(d for d in derivatives(Session) if d.kind is DerivativeKind.WAVEFORM)
+    body = storage.objects[f"derivatives/{asset_id}/waveform.json"][0]
+    assert w.status is DerivativeStatus.READY and w.size_bytes == len(body) and json.loads(body)["peaks"] == [[-6], [-20]]
+
+    calls.clear()
+    t = make(env, storage, ffmpeg)
+    t.probe = lambda path, timeout: {"streams": [{"codec_type": "video"}]}
+    t._job.peaks = ("/work/peaks.txt", 0.1)
+    assert t._peaks_for("source") is None
+
+
 def test_waveform_without_audio_is_empty_and_ready(env):
     """Vidéo muette : forme d'onde vide (0 canal), prête, sans FFmpeg ni nouvel essai."""
     import json
@@ -572,9 +602,15 @@ def test_real_ffmpeg_waveform(env, tmp_path):
     storage = FakeStorage(source=src.read_bytes())
     t = Transcoder(Session, storage, queue, Profile(threads=1, proxy_max_height=240), timeout=60, probe=run_ffprobe)
     run_one(t, queue, "proxy", asset_id)
-    t.handle(queue.reserve("derive", 0.1))                   # forme d'onde demandée par la fin du proxy
-    w = json.loads(storage.objects[f"derivatives/{asset_id}/waveform.json"][0])
+    assert queue.stats("derive")["pending"] == 0             # relevée pendant l'encodage : aucun FFmpeg de plus
+    key = f"derivatives/{asset_id}/waveform.json"
+    w = json.loads(storage.objects.pop(key)[0])
     assert w["channels"] == 2 and w["bucket"] == 0.1
+    queue.enqueue("derive", "waveform", asset_id)            # calcul depuis le proxy (relance) : même résultat
+    t.handle(queue.reserve("derive", 0.1))
+    again = json.loads(storage.objects[key][0])
+    assert abs(len(again["peaks"][0]) - len(w["peaks"][0])) <= 1
+    assert all(abs(a - b) <= 3 for a, b in zip(again["peaks"][0][2:18], w["peaks"][0][2:18], strict=True))
     left, right = w["peaks"]
     assert 28 <= len(left) <= 31 and len(left) == len(right)
     # Sinus de lavfi à 1/8 de pleine échelle (-18 dBFS) : × 0,5 ≈ -24 dBFS ; × 0,05 ≈ -44 dBFS.

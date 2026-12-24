@@ -1,5 +1,6 @@
 """Worker FFmpeg : lit la file « derive » et produit vignette JPEG, proxy vidéo, format pivot et proxy en
 direct des ingests (tâche « live », voir mam.live)."""
+import io
 import json
 import logging
 import math
@@ -198,6 +199,7 @@ class Transcoder:
             deriv.waiting = False
             db.commit()
             self._job.deriv_id = deriv.id
+            peaks = self._job.peaks = None               # crêtes audio relevées pendant l'encodage du proxy
             self._job.clip = clip_range(db, asset)       # subclip : seul le segment de l'original du parent est lu
 
             try:
@@ -208,6 +210,8 @@ class Transcoder:
                     # réassemblé sans réencodage et validé ; sinon (ou s'il est invalide), calcul habituel.
                     reused = kind is DerivativeKind.PROXY and not self._job.clip and self._reuse_live_proxy(asset, deriv.id, dst, work)
                     expected = asset.duration_seconds
+                    if kind is DerivativeKind.PROXY and not reused:
+                        self._job.peaks = (os.path.join(work, "peaks.txt"), waveform_bucket(expected))
                     if proxy is not None:
                         self._render_waveform(asset, proxy.storage_key, work, dst)
                     elif not reused and not (cut_from and self._cut_from_proxy(cut_from, kind, src, dst, expected, deriv.id)):
@@ -227,6 +231,7 @@ class Transcoder:
                                      else (None, None) if kind is DerivativeKind.WAVEFORM else self._dimensions(dst))
                     with open(dst, "rb") as f:
                         self.storage.put(deriv.storage_key, f, content_type)
+                    peaks = self._read_peaks(asset.duration_seconds)
             except (PermanentError, FFmpegError) as exc:
                 deriv.status = DerivativeStatus.FAILED
                 deriv.error = str(exc)[:2000]
@@ -254,12 +259,61 @@ class Transcoder:
             if kind is DerivativeKind.PROXY:
                 self._drop_live_proxy(db, asset.id)
                 subclips_enqueue(self.queue, waiting_children(db, asset))     # subclips qui attendaient ce proxy
-                # Nouveau proxy : forme d'onde (re)calculée sur ce son (même clé : remplacée, sans doublon).
+                # Nouveau proxy : forme d'onde (re)calculée sur ce son (même clé : remplacée, sans doublon), sauf si elle a
+                # été relevée pendant l'encodage (ni conteneur ni lecture du proxy en plus).
+                if peaks and self._store_waveform(db, asset.id, peaks):
+                    return
                 try:
                     self.queue.enqueue(QUEUE, DerivativeKind.WAVEFORM.value, asset_id)
                 except Exception:
                     log.warning("forme d'onde non demandée (file injoignable) : la réconciliation la relancera",
                                 exc_info=True, extra={"event": "waveform_enqueue_failed", "asset_id": asset_id})
+
+    def _read_peaks(self, duration: float | None) -> dict | None:
+        """Crêtes relevées pendant l'encodage du proxy, ou None : la forme d'onde est alors calculée depuis le proxy."""
+        spec = getattr(self._job, "peaks", None)
+        if not spec or not _non_empty(spec[0]):
+            return None
+        with open(spec[0], encoding="utf-8", errors="replace") as f:
+            data = parse_waveform(f.read(), spec[1], duration)
+        return data if data["channels"] else None
+
+    def _store_waveform(self, db: Session, asset_id: uuid.UUID, data: dict) -> bool:
+        """Enregistre la forme d'onde relevée avec le proxy. False : non faite, le calcul habituel est demandé."""
+        fmt, _, content_type, _ = SPECS[DerivativeKind.WAVEFORM]
+        body = json.dumps(data, separators=(",", ":")).encode()
+        try:
+            deriv = self._get_or_create(db, asset_id, DerivativeKind.WAVEFORM, fmt)
+            if deriv.removed_at is not None:
+                return True                              # job supprimé de la page Jobs : rien à refaire
+            key = deriv.storage_key
+            self.storage.put(key, io.BytesIO(body), content_type)
+            if db.scalar(select(Asset.id).where(Asset.id == asset_id)) is None:
+                self._drop_orphan(db, key, str(asset_id), DerivativeKind.WAVEFORM)
+                return True
+            deriv.status, deriv.error, deriv.progress, deriv.waiting = DerivativeStatus.READY, None, 100, False
+            deriv.size_bytes = len(body)
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.info("forme d'onde relevée avec le proxy non enregistrée : calcul habituel demandé", exc_info=True,
+                     extra={"event": "waveform_with_proxy_failed", "asset_id": str(asset_id)})
+            return False
+        metrics.DERIVATIVE_BYTES.labels("waveform").inc(len(body))
+        log.info("forme d'onde du média prête, relevée avec le proxy", extra={
+            "event": "derivative_ready", "asset_id": str(asset_id), "kind": "waveform", "size_bytes": len(body)})
+        return True
+
+    def _peaks_for(self, src: str) -> tuple[str, float] | None:
+        """Crêtes à relever avec ce proxy : seulement si la source a du son (sinon FFmpeg refuserait la sortie)."""
+        spec = getattr(self._job, "peaks", None)
+        if not spec:
+            return None
+        try:
+            streams = (self.probe(src, self.timeout) or {}).get("streams") or []
+        except Exception:
+            return None
+        return spec if any(st.get("codec_type") == "audio" for st in streams) else None
 
     def _cut_from_proxy(self, key: str, kind: DerivativeKind, src: str, dst: str, duration: float | None, deriv_id: uuid.UUID) -> bool:
         """Proxy ou vignette d'un subclip découpé dans le proxy du média d'origine : ni copie, ni décodage de l'original.
@@ -433,7 +487,7 @@ class Transcoder:
             args = clip_inputs(args, list(self._job.clip))
         waited = False
         turn = Turn(LIVE_PRIORITY if kind == "live" else self._priority(deriv_id),
-                    on_start=lambda: waited and self._waiting(deriv_id, False))
+                    on_start=lambda: waited and self._waiting(deriv_id, False), first=kind in ("proxy", "thumbnail", "waveform"))
         while True:
             try:
                 with turn:
@@ -475,6 +529,7 @@ class Transcoder:
 
     def _ff_once(self, kind: str, args: list[str], timeout: int, **kw) -> None:
         """Un job FFmpeg (local ou conteneur dédié) : durée, issue et span de trace par type de dérivé."""
+        from mam.transcoder.remote import LauncherBusy
         started = time.monotonic()
         outcome = "error"
         metrics.FFMPEG_RUNNING.labels(kind).inc()
@@ -482,6 +537,9 @@ class Transcoder:
             with tracing.span(f"ffmpeg {kind}", **{"mam.derivative.kind": kind}):
                 self.ffmpeg(args, timeout, **kw)
             outcome = "success"
+        except LauncherBusy:                             # pas de place : rien n'a tourné, ni erreur ni durée
+            outcome = None
+            raise
         except FFmpegTimeout:
             outcome = "timeout"
             raise
@@ -490,8 +548,9 @@ class Transcoder:
             raise
         finally:
             metrics.FFMPEG_RUNNING.labels(kind).dec()
-            metrics.FFMPEG_JOBS.labels(kind, outcome).inc()
-            metrics.FFMPEG_DURATION.labels(kind).observe(time.monotonic() - started)
+            if outcome:
+                metrics.FFMPEG_JOBS.labels(kind, outcome).inc()
+                metrics.FFMPEG_DURATION.labels(kind).observe(time.monotonic() - started)
 
     def _reuse_live_proxy(self, asset: Asset, deriv_id: uuid.UUID, dst: str, work: str) -> bool:
         """Réutilise le proxy en cours de création d'un ingest en direct comme proxy définitif, sans réencodage.
@@ -808,6 +867,7 @@ class Transcoder:
         NVENC (démarrage, traitement, sortie invalide) est consigné, le fichier partiel supprimé et le proxy refait
         entièrement en mode actuel, puis vérifié comme d'habitude. Mode enregistré dans le job (`encoder`)."""
         profile = self._proxy_profile(dst)
+        peaks = self._peaks_for(src)
         status = self.nvenc.status()
         fallback = None
         if status.available:
@@ -819,7 +879,7 @@ class Transcoder:
             if mode:
                 try:
                     progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-                    self._ff("proxy", proxy_args(src, dst, profile, nvenc=True, gpu=mode), self.long_timeout,
+                    self._ff("proxy", proxy_args(src, dst, profile, nvenc=True, gpu=mode, peaks=peaks), self.long_timeout,
                              on_progress=progress, duration=duration, idle_timeout=self.idle_timeout, gpu=True)
                     if not _non_empty(dst):
                         raise PermanentError("décodage GPU : aucune sortie")
@@ -841,7 +901,7 @@ class Transcoder:
                         pass
             try:
                 progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-                self._ff("proxy", proxy_args(src, dst, profile, nvenc=True), self.long_timeout, on_progress=progress,
+                self._ff("proxy", proxy_args(src, dst, profile, nvenc=True, peaks=peaks), self.long_timeout, on_progress=progress,
                          duration=duration, idle_timeout=self.idle_timeout, gpu=True)
                 if not _non_empty(dst):
                     raise PermanentError("NVENC n'a produit aucune sortie")
@@ -866,7 +926,7 @@ class Transcoder:
         info = encoder_info("cpu", status.reason, fallback)
         self._set_encoder(deriv_id, info)
         progress = self._progress_writer(deriv_id) if deriv_id and duration else None
-        self._ff("proxy", proxy_args(src, dst, profile), self.long_timeout, on_progress=progress, duration=duration,
+        self._ff("proxy", proxy_args(src, dst, profile, peaks=peaks), self.long_timeout, on_progress=progress, duration=duration,
                  idle_timeout=self.idle_timeout)
         self._check_proxy_room(dst, profile)
         return info

@@ -57,7 +57,9 @@ def thumbnail_args(src: str, dst: str, profile: Profile, seek: float | None = No
             "-q:v", "3", "-threads", str(profile.threads), "-fs", str(profile.max_output_bytes), dst]
 
 
-def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False, gpu: str | None = None) -> list[str]:
+def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False, gpu: str | None = None,
+               peaks: tuple[str, float] | None = None) -> list[str]:
+    # `peaks` (fichier, tranche) : crêtes audio relevées pendant l'encodage, par une première sortie (source avec du son).
     # Désentrelacement des seules images entrelacées (sources broadcast 1080i), hauteur et largeur paires
     # (exigées en 4:2:0), rapport d'aspect conservé ; audio : 1re piste, stéréo 48 kHz ; ni sous-titres, ni
     # données, ni piste de timecode (« tmcd », recopiée sinon depuis un MXF).
@@ -72,7 +74,7 @@ def proxy_args(src: str, dst: str, profile: Profile, nvenc: bool = False, gpu: s
         # Images restées sur le GPU (NV12, 4:2:0 8 bits) : une conversion « -pix_fmt » est impossible (NVENC refuse).
         i = encoder.index("-pix_fmt")
         encoder = encoder[:i] + encoder[i + 2:]
-    return [*hw, "-i", src, "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+    return [*hw, "-i", src, *(peaks_output(*peaks) if peaks else []), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
             "-vf", vf,
             # Encodeur : libx264 (mode actuel) ou h264_nvenc (GPU NVIDIA disponible) ; filtres, profil, audio et
             # conteneur identiques (mam.transcoder.nvenc).
@@ -98,11 +100,16 @@ def waveform_args(src: str, out: str, bucket: float) -> list[str]:
     """Crête (dBFS) de chaque canal par tranche de `bucket` secondes, sur la piste son du proxy (stéréo 48 kHz,
     le son entendu dans le lecteur), écrite dans le fichier `out` (dossier du job). Aucune valeur fournie par
     l'utilisateur dans le graphe : chemin du dossier du job et nombre seulement."""
+    return ["-i", src, *peaks_output(out, bucket)]
+
+
+def peaks_output(out: str, bucket: float) -> list[str]:
+    """Sortie FFmpeg qui n'écrit que les crêtes audio, dans `out`."""
     n = max(1, round(48000 * bucket))
     graph = (f"aresample=48000,aformat=sample_fmts=flt:channel_layouts=stereo,asetnsamples=n={n}:p=0,"
              "astats=metadata=1:reset=1:measure_perchannel=Peak_level:measure_overall=none,"
              f"ametadata=mode=print:file={out}")
-    return ["-i", src, "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", graph, "-f", "null", "-"]
+    return ["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", graph, "-f", "null", "-"]
 
 
 def parse_waveform(text: str, bucket: float, duration: float | None) -> dict:

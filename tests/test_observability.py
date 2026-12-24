@@ -70,20 +70,22 @@ def test_runner_measures_duration_and_in_progress():
 def test_ffmpeg_jobs_counted_by_kind_and_outcome(tmp_path):
     from mam.transcoder.ffmpeg import FFmpegError, FFmpegTimeout, Profile
     from mam.transcoder.worker import Transcoder
-    outcomes = iter([None, FFmpegError("x"), FFmpegTimeout("y")])
+    from mam.transcoder.remote import LauncherBusy
+    outcomes = iter([LauncherBusy("plein"), None, FFmpegError("x"), FFmpegTimeout("y")])
 
     def ffmpeg(args, timeout, **kw):
         err = next(outcomes)
         if err:
             raise err
     t = Transcoder(None, None, None, Profile(), ffmpeg=ffmpeg)
-    before = {o: value("mam_ffmpeg_jobs_total", kind="proxy", outcome=o) for o in ("success", "failed", "timeout")}
+    before = {o: value("mam_ffmpeg_jobs_total", kind="proxy", outcome=o) for o in ("success", "failed", "timeout", "error")}
+    t.sleep = lambda s: None
     t._ff("proxy", ["-i", "a", "b"], 5)
     for exc in (FFmpegError, FFmpegTimeout):
         with pytest.raises(exc):
             t._ff("proxy", ["-i", "a", "b"], 5)
     assert {o: value("mam_ffmpeg_jobs_total", kind="proxy", outcome=o) - before[o] for o in before} == \
-        {"success": 1, "failed": 1, "timeout": 1}
+        {"success": 1, "failed": 1, "timeout": 1, "error": 0}                 # attente d'une place : pas une erreur
     assert value("mam_ffmpeg_jobs_running", kind="proxy") == 0
 
 

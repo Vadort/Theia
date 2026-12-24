@@ -454,10 +454,10 @@ def test_streams_use_their_own_docker_connection():
 
 # --- Tour d'attente (priorité, puis ordre d'arrivée) ----------------------------------------------------------------
 
-def _ask(launcher, waiter, priority=0, waited=0.0, gpu=True):
+def _ask(launcher, waiter, priority=0, waited=0.0, gpu=True, first=False):
     """Une demande : « ok » si elle démarre, sinon « suivant » (premier de la file) ou « attend »."""
     j = _nvenc_job() if gpu else JobIn(**job())
-    j = j.model_copy(update={"waiter": waiter, "priority": priority, "waited_s": waited})
+    j = j.model_copy(update={"waiter": waiter, "priority": priority, "waited_s": waited, "first": first})
     try:
         launcher.start(j)
         return "ok"
@@ -489,6 +489,23 @@ def test_places_are_given_by_priority_then_arrival(monkeypatch):
     assert _ask(launcher, old, waited=250) == "ok"
     _free_gpu(launcher)
     assert _ask(launcher, young) == "ok" and launcher.waiting == {}
+
+
+def test_proxies_go_before_workflow_bricks_with_a_bounded_head_start(monkeypatch):
+    """À priorité égale, un proxy passe avant une brique plus ancienne, mais jamais avant une brique arrivée 30 min plus
+    tôt, ni avant une priorité plus haute."""
+    _, launcher = _gpu_launcher(monkeypatch)
+    for _ in range(2):
+        launcher.start(_nvenc_job())
+    brick, forgotten, high, proxy = (uuid.uuid4() for _ in range(4))
+    assert _ask(launcher, brick, waited=1200) == "suivant"
+    assert _ask(launcher, proxy, first=True) == "suivant"
+    assert _ask(launcher, brick, waited=1200) == "attend"
+    assert _ask(launcher, forgotten, waited=1900) == "suivant"
+    assert _ask(launcher, high, priority=2) == "suivant"
+    for who, kw in ((high, {"priority": 2}), (forgotten, {}), (proxy, {"first": True}), (brick, {})):
+        _free_gpu(launcher)
+        assert _ask(launcher, who, **kw) == "ok"
 
 
 def test_a_request_that_never_comes_back_loses_its_turn(monkeypatch):
