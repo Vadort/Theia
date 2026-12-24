@@ -23,6 +23,17 @@ Première version publique, en préparation (0.1.0).
   réplique et d'une autre destination
 - Restauration de la base depuis Paramètres : fichier choisi dans la liste ou glissé dans la page, aperçu de ce qui change,
   ancienne base gardée pour revenir en arrière
+- Subclips : chacun est aussi un média (fiche, ID, proxy, vignette, métadonnées), sans copie de l'original
+- Subclips d'enregistrements `.ts` et `.mpg` exacts à l'image près : image perdue au début et proxy refusé corrigés
+- Transcription minutée sur la fiche, cliquable et cherchable dans Médias
+- Projets de montage Premiere Pro, After Effects et DaVinci Resolve : versions, dossier complet en ZIP, LUT dans le projet Resolve
+- Projets de montage : ni « Send to » ni workflow
+- Médias : titre toujours visible avec l'aperçu ouvert, et clic droit toujours sur le bon média
+- API TAMS 8.2 en lecture seule (à activer), briques « Envoyer vers TAMS » et « Importer depuis TAMS »
+- Droit « Lancer un workflow » séparé de « Gérer »
+- Paramètres en rubriques avec recherche ; suppression automatique des jobs réglable ; une seule session par compte, au choix
+- Interface plus légère à l'ouverture, listes de choix, droits et page Activité refaits ; briques rangées par section et par couleur
+- « Transcoder » regroupé avec l'encodage qui le suit ; contrôle des couleurs EBU R 103 du « Contrôle qualité » sur le GPU
 - Pop-up de 3 secondes quand un workflow ou un proxy lancé par l'utilisateur échoue
 - Alertes par courriel ou Matrix, groupées et sans répétition, aux administrateurs (désactivées par défaut) ; aussi à
   l'utilisateur dont le workflow ou le proxy échoue, si l'administrateur le choisit
