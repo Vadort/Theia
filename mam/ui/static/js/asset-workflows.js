@@ -3,6 +3,7 @@
 import { announce, busy, h, replace, statusBadge } from './dom.js';
 import { formatDate, formatElapsed, parseApiDate, progressLabel, shortDuration } from './format.js';
 import { icon } from './icons.js';
+import { formatTimecode, parseFps } from './player.js';
 import { isGone, retryDelay } from './polling.js';
 
 const PAGE = 20;
@@ -26,6 +27,7 @@ export function runTime(run, now = Date.now()) {
 export function workflowRunsSection({ api, asset, signal, manage }) {
   const node = h('div', {});
   const label = h('span', {}, 'Workflows');
+  const rate = () => parseFps(asset.media_metadata || {}) || 25;
   const open = new Map();              // job ouvert → ses étapes (null : en chargement)
   let data = null;
   let limit = PAGE;
@@ -69,8 +71,9 @@ export function workflowRunsSection({ api, asset, signal, manage }) {
         h('button', { type: 'button', class: 'btn btn-small btn-quiet', 'data-key': `steps-${r.id}`, 'aria-expanded': String(open.has(r.id)),
           'aria-label': `Étapes du job du ${formatDate(r.created_at)}`, onclick: () => toggle(r) }, icon('chevron')),
         h('div', { class: 'run-main' }, h('a', { href: `#/workflows?id=${encodeURIComponent(r.workflow_id)}` }, r.workflow_name),
-          h('div', { class: 'muted' }, formatDate(r.created_at), ' · ', h('span', {}, triggerLabel(r.triggered_by)), r.finished_at || isActive(r) ? [' · ', h('span', {}, runTime(r))] : null,
-            r.subclip_id && r.asset_id === asset.id ? [' · ', h('span', {}, `subclip « ${r.subclip_title || '—'} »`)] : null)),
+          r.clip_in != null ? h('div', { class: 'run-clip' }, h('span', { class: 'badge badge-plain' }, 'Lancé sur le subclip'), ' ', h('strong', {}, r.subclip_title || '—'),
+            h('span', { class: 'mono muted' }, ` ${formatTimecode(r.clip_in, rate())} → ${formatTimecode(r.clip_out, rate())}`)) : null,
+          h('div', { class: 'muted' }, formatDate(r.created_at), ' · ', h('span', {}, triggerLabel(r.triggered_by)), r.finished_at || isActive(r) ? [' · ', h('span', {}, runTime(r))] : null)),
         h('div', { class: 'muted' }, h('span', {}, progressLabel(r)), isActive(r) && r.current.length ? [' · ', r.current.map((c, i) => [i ? ', ' : '', h('span', {}, c)])] : null),
         statusBadge(r.state),
         manage && isActive(r) ? h('button', { type: 'button', class: 'btn btn-small requires-online', 'data-key': `cancel-${r.id}`,

@@ -1785,6 +1785,7 @@ export const EN = {
 "Lancer un scan": "Start a scan",
 "Lanceur : capacité atteinte (12 conteneurs au plus), nouvel essai.": "Launcher: capacity reached (12 containers maximum), retrying.",
 "Lanczos (le plus net)": "Lanczos (sharpest)",
+"Lancé sur le subclip": "Started on the subclip",
 "Langue": "Language",
 "Langue de la piste": "Track language",
 "Langue de l’interface": "Interface language",
