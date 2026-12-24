@@ -86,4 +86,4 @@ def to_search_params(db: Session, params: dict, *, exclude_tag: str | None = Non
         shot_from=date.fromisoformat(p["shot_from"]) if "shot_from" in p else None,
         shot_to=date.fromisoformat(p["shot_to"]) if "shot_to" in p else None, fields=tuple(fields),
         text_keys=tuple(k for k, f in defs.items() if f.type in ("text", "textarea", "choice", "tags")),
-        sort="oldest", limit=limit, offset=0, exclude_tag=exclude_tag)
+        sort="oldest", limit=limit, offset=0, exclude_tag=exclude_tag, media_only=only_ready)

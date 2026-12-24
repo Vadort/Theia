@@ -401,8 +401,9 @@ export async function render({ api, state, args, main, signal, navigate }) {
         main.querySelector('#rename-open')?.focus();
       } }) : null };
     }
-    if (!sends) sends = sendSection({ api, asset, signal, fps: parseFps(meta) || 25, onMessage: (kind, text) => formMessage(msg, kind, text) });
-    else sends.update(asset);
+    const project = projectKind(asset.filename);        // projet de montage : ni « Send to » ni workflow
+    if (!sends && !project) sends = sendSection({ api, asset, signal, fps: parseFps(meta) || 25, onMessage: (kind, text) => formMessage(msg, kind, text) });
+    else sends?.update(asset);
     // Subclips (vidéos) : virtuels ; leur « Send to » est celui du média (même dialogue, segment en plus).
     const subKey = JSON.stringify([meta.detected_kind === 'video', can(rights, 'edit'), hasCap(state.me, 'assets.send'), asset.duration_seconds]);
     if (meta.detected_kind === 'video' && !asset.clip && subKey !== subclips.key && !subclips.section?.editing()) {
@@ -443,22 +444,22 @@ export async function render({ api, state, args, main, signal, navigate }) {
       ...pair('Déposé le', formatDate(asset.created_at)),
       ...pair('Identifiant', h('span', { class: 'mono' }, asset.id)));
     const toolbar = download || moveForm || actions.length || sends
-      ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends.button, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
+      ? h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Actions sur le média' }, download, sends?.button || null, moveForm ? h('span', { class: 'toolbar-sep', 'aria-hidden': 'true' }) : null,
         moveForm, annots?.reportButton || null, h('span', { class: 'spacer' }), actions) : null;
 
     // Fiche d'un projet de montage : ses fichiers d'abord.
-    const linksTab = { id: 'links', label: projectKind(asset.filename) ? 'Projet' : 'Projets', title: 'Projets Premiere Pro, After Effects et DaVinci Resolve', nodes: h('div', { class: 'card' }, links.node) };
+    const linksTab = { id: 'links', label: project ? 'Projet' : 'Projets', title: 'Projets Premiere Pro, After Effects et DaVinci Resolve', nodes: h('div', { class: 'card' }, links.node) };
     const tabs = assetTabs([
-      projectKind(asset.filename) ? linksTab : null,
+      project ? linksTab : null,
       { id: 'meta', label: 'Métadonnées', nodes: h('div', { class: 'meta-cards' },
         h('div', { class: 'card' }, production.section ? production.section.node
           : h('p', { class: 'field-error', role: 'alert' }, `Informations de production indisponibles : ${fieldDefsError?.message || 'schéma des champs non chargé'}.`)),
         h('div', { class: 'card' }, custom.section.node)) },
       subclips.section ? { id: 'subclips', label: 'Subclips et marqueurs', nodes: [h('div', { class: 'card' }, subclips.section.node), annots.node] } : null,
       transcript ? { id: 'transcript', label: 'Transcription', nodes: h('div', { class: 'card' }, transcript.node) } : null,
-      projectKind(asset.filename) ? null : linksTab,
+      project ? null : linksTab,
       { id: 'files', label: 'Fichiers', title: 'Fichiers du média', nodes: [h('div', { class: 'card' }, files.node), subclips.section ? null : annots.node] },
-      { id: 'sends', label: 'Envois (Send to)', nodes: h('div', { class: 'card' }, sends.node) },
+      sends ? { id: 'sends', label: 'Envois (Send to)', nodes: h('div', { class: 'card' }, sends.node) } : null,
       { id: 'versions', label: 'Versions', title: `Versions (actuelle : v${asset.file_version || 1})`, nodes: h('div', { class: 'card' }, versions.node) },
       { id: 'history', label: 'Historique', nodes: h('div', { class: 'card' }, history.node) },
     ].filter(Boolean));

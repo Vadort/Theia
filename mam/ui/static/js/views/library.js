@@ -10,7 +10,7 @@ import { accessLabel, formatBytes, formatClock, formatDate, formatDuration, medi
 import { icon } from '../icons.js';
 import { buildTree, can, canMoveTo, canRunWorkflows, folderPath, hasCap } from '../perm.js';
 import { parseFps } from '../player.js';
-import { projectLogo } from '../projectlogo.js';
+import { projectKind, projectLogo } from '../projectlogo.js';
 import { sendToWorkflow } from '../workflow-send.js';
 import { folderById, mediaToken } from '../store.js';
 import { previewNode as assetPreview, previewState } from './asset.js';
@@ -465,6 +465,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
       .map((f) => ({ f, label: folderPath(state.folders, f.id).map((x) => x.name).join(' › ') })).sort((x, y) => x.label.localeCompare(y.label, 'fr'));
     const target = h('select', { id: 'bulk-move-target', 'aria-label': 'Dossier de destination', disabled: !targets.length },
       targets.length ? targets.map(({ f, label }) => h('option', { value: f.id }, label)) : h('option', {}, 'Aucun dossier possible'));
+    const hasProject = chosen.some((a) => projectKind(a.filename));
     renderBulkBar(bulkHost, { count: chosen.length, noun: 'média', onClear: () => { checked.clear(); sel.refresh(); },
       actions: [
         h('span', { class: 'bulk-move' }, target, h('button', { type: 'button', class: 'btn btn-small requires-online', disabled: !targets.length,
@@ -476,7 +477,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
             report(result, 'classé', ` dans « ${dest.name} »`);
             checked.clear(); await load();
           } }, 'Déplacer')),
-        canRunWorkflows(state.me) ? h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'bulk-workflow',
+        canRunWorkflows(state.me) ? h('button', { type: 'button', class: 'btn btn-small requires-online', id: 'bulk-workflow', disabled: hasProject,
+          title: hasProject ? 'Un projet de montage ne s’envoie pas vers un workflow : retirez-le de la sélection.' : null,
           onclick: () => sendToWorkflow({ api, assets: chosen, host: bulkMsg, onDone: () => { checked.clear(); sel.refresh(); } }) },
           icon('flow'), 'Envoyer vers un workflow…') : null,
         h('button', { type: 'button', class: 'btn btn-danger btn-small requires-online', disabled: !deletable.length,
@@ -534,7 +536,8 @@ export async function render({ api, state, params, main, signal, navigate }) {
       draggable(el, a);
       el.setAttribute('aria-selected', 'false');
       el.tabIndex = i === 0 ? 0 : -1;
-      el.addEventListener('mousedown', (e) => { if (e.shiftKey) e.preventDefault(); });   // pas de sélection de texte
+      // Maj : pas de sélection de texte. Clic droit : pas de focus, l'aperçu décalerait la liste et le menu serait celui d'un autre média.
+      el.addEventListener('mousedown', (e) => { if (e.shiftKey || e.button === 2) e.preventDefault(); });
       el.addEventListener('click', (e) => {
         if (e.target.closest('a, .row-check')) return;
         const mode = clickMode(e);                  // Ctrl/Cmd + clic : cocher / décocher ; Maj + clic : plage

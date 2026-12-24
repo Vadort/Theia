@@ -196,6 +196,23 @@ def test_watch_folder_imports_stable_file_once_and_runs_workflow(media_world):
     assert watch.poll_workflow(wf_id) == 1
 
 
+def test_watch_folder_imports_an_editing_project_without_running(media_world):
+    from mam.workflows.triggers import WatchFolders
+    client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world
+    nas = add_storage(Session, ids, tmp_path, folder="rushes")
+    wf_id = uuid.UUID(_watch(client, h, ids, nas, target="object", folder_id=str(ids["prets"]), extensions="drp").json()["id"])
+    _write(tmp_path, nas, "entrees/film.drp")
+    clock = Clock()
+    watch = WatchFolders(runner(), clock=clock)
+    watch.poll_workflow(wf_id)
+    clock.advance(35)
+    assert watch.poll_workflow(wf_id) == 1
+    with Session() as s:
+        row = s.scalars(select(WorkflowWatchFile)).one()
+        assert row.state == "done" and row.run_id is None and s.get(Asset, row.asset_id).filename == "film.drp"
+        assert s.scalars(select(WorkflowRun)).all() == []
+
+
 def test_watch_folder_excluded_from_storage_indexing(media_world):
     from mam.storages.scanner import excluded, theia_dirs
     client, Session, h, ids, storage, base, runner, queued, tmp_path = media_world

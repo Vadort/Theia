@@ -1131,3 +1131,34 @@ def test_run_only_capability(world):
     assert client.patch(url, headers=h["bob"], json={"enabled": False}).status_code == 403
     assert client.patch(url, headers=h["alice"], json={"enabled": False}).status_code == 200
     assert start("bob", a) == 409 and start("alice", a) == 201
+
+
+def test_editing_projects_never_enter_a_workflow(world):
+    """Projet de montage : refusé au lancement (API, sous-workflow), ignoré par « Média prêt », la recherche et le planifié."""
+    from mam.workflows.bricks import BrickError
+    client, Session, h, ids = world
+    ready = client.post("/workflows", headers=h["alice"], json=body(ids)).json()["id"]
+    sid = client.post("/saved-searches", headers=h["alice"], json={"name": "JT", "params": {"programme": "Journal"}}).json()["id"]
+    g = {"name": "Par recherche", "graph": {"nodes": [node("t", "search.match", saved_search_id=sid, tag="vu"), node("a", "log", message="x")],
+                                            "edges": [link("t", "a")]}}
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    daily = uuid.UUID(_scheduled(client, h, ids, every=1, unit="days", target="folder", folder_id=str(ids["rushes"])).json()["id"])
+    projects = [add_asset(Session, ids["rushes"], t, status=AssetStatus.INDEXED) for t in ("a", "b", "c", "d")]
+    with Session() as s:
+        s.get(Workflow, daily).updated_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        for pid, name in zip(projects, ("film.prproj", "titre.AEP", "titre.aepx", "film.drp")):
+            s.get(Asset, pid).filename = name
+        s.commit()
+    for pid in projects:
+        _set_fields(Session, pid, programme="Journal")
+        r = client.post(f"/workflows/{ready}/runs", headers=h["alice"], json={"asset_id": str(pid)})
+        assert r.status_code == 422 and "ni « Send to » ni workflow" in r.json()["detail"]
+    with Session() as s:
+        for pid in projects:
+            assert engine.on_asset_ready(s, s.get(Asset, pid)) == 0
+        with pytest.raises(BrickError):
+            engine.create_run(s, s.get(Workflow, uuid.UUID(ready)), s.get(Asset, projects[0]), "x", "workflow.call")
+    assert engine.poll_saved_searches(Session) == 0
+    assert engine.poll_schedules(Session, now=datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc)) == 0
+    with Session() as s:
+        assert s.scalars(select(WorkflowRun)).all() == [] and "tags" not in s.get(Asset, projects[0]).fields

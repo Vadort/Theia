@@ -37,6 +37,7 @@ from mam.auth import Principal
 from mam.config import get_settings
 from mam.models import Asset, SendJob, Storage, Subclip
 from mam.subclips import clip_of
+from mam.projects import not_sendable
 from mam.permissions import Right, in_folders, readable_folder_ids
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
 from mam.queue import TaskQueue, get_queue
@@ -203,12 +204,20 @@ def send_options(asset_id: uuid.UUID, db: Annotated[Session, Depends(get_db)],
                  subclip_id: Annotated[uuid.UUID | None, Query(description="subclip à livrer (nom proposé : son titre)")] = None
                  ) -> SendOptionsOut:
     """Destinations de playout possibles, profil de livraison PAD appliqué et nom proposé (média ou subclip)."""
-    asset = _asset_for(db, principal, asset_id, Right.READ)
+    asset = _sendable(db, principal, asset_id)
     clip = _subclip_of(db, asset, subclip_id)
     source = _plan_out(asset)
     return SendOptionsOut(targets=[TargetOut(id=s.id, name=s.name, protocol=s.protocol, state=s.state, free_bytes=s.free_bytes,
                                              total_bytes=s.total_bytes) for s in _targets(db, principal)],
                           source=source, default_filename=default_filename(clip.title if clip else asset.title, source.extension))
+
+
+def _sendable(db: Session, principal: Principal, asset_id: uuid.UUID) -> Asset:
+    """Média lisible, à livrer ; 422 pour un projet de montage."""
+    asset = _asset_for(db, principal, asset_id, Right.READ)
+    if reason := not_sendable(asset):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reason)
+    return asset
 
 
 def _subclip_of(db: Session, asset: Asset, subclip_id: uuid.UUID | None) -> Subclip | None:
@@ -254,7 +263,7 @@ def create_send(asset_id: uuid.UUID, body: SendIn, db: Annotated[Session, Depend
     """Livre le média à un stockage de playout au profil PAD CST-RT-040 : copie s'il est déjà conforme, sinon
     transcodage direct vers le stockage ; publié seulement après contrôle complet de conformité."""
     check_capability(db, principal, "assets.send")
-    asset = _asset_for(db, principal, asset_id, Right.READ)
+    asset = _sendable(db, principal, asset_id)
     from mam.storage_refs import archived_reason
     if reason := archived_reason(asset):
         raise HTTPException(status.HTTP_409_CONFLICT, reason)
@@ -446,7 +455,7 @@ def force_pivot(send_id: uuid.UUID, body: ForcePivotIn, db: Annotated[Session, D
     job = db.get(SendJob, send_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "envoi introuvable")
-    asset = _asset_for(db, principal, job.asset_id, Right.READ)
+    asset = _sendable(db, principal, job.asset_id)
     storage = _target(db, principal, job.storage_id)
     if job.status != "failed" or (job.kind or "pad") != "pad":
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "not_failed",
@@ -484,7 +493,7 @@ def retry_send(send_id: uuid.UUID, body: RetryIn, db: Annotated[Session, Depends
     job = db.get(SendJob, send_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "envoi introuvable")
-    asset = _asset_for(db, principal, job.asset_id, Right.READ)
+    asset = _sendable(db, principal, job.asset_id)
     storage = _target(db, principal, job.storage_id)
     if job.status != "failed":
         raise HTTPException(status.HTTP_409_CONFLICT, {"code": "not_failed", "message": "seul un envoi en échec peut être relancé"})

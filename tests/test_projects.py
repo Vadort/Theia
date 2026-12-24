@@ -157,3 +157,20 @@ def test_project_folder_keeps_its_tree_and_luts_have_no_page(env):  # noqa: F811
 def test_two_files_never_share_a_place():
     a = [Asset(id=uuid.uuid4(), filename=n) for n in ("p.prproj", "A.mov", "a.mov", "../x.mov")]
     assert [p for p, _ in projects.tree(a[0], [(x, None) for x in a[1:]], None)] == ["p.prproj", "Médias/A.mov", "Médias/a (2).mov", "Médias/_x.mov"]
+
+
+def test_a_project_has_no_send_to_and_a_new_version_keeps_the_previous_one(env):  # noqa: F811
+    client, Session, queue, folders, login, login_op, root, ids = env
+    h = login("admin")
+    for name in ("film.prproj", "titre.aep", "titre.aepx", "film.drp"):
+        up = lambda url, content, **kw: client.post(url, headers=h, files={"file": (name, content, "application/octet-stream")}, **kw)  # noqa: E731, B023
+        pid = up("/assets", b"premier", data={"title": name}).json()["id"]
+        r = client.post(f"/assets/{pid}/sends", headers=h, json={"storage_id": str(uuid.uuid4())})
+        assert r.status_code == 422 and "ni « Send to » ni workflow" in r.json()["detail"]
+        assert client.get(f"/assets/{pid}/send-options", headers=h).status_code == 422
+        with Session() as s:
+            s.get(Asset, uuid.UUID(pid)).status = AssetStatus.INDEXED
+            s.commit()
+        assert up(f"/assets/{pid}/versions", b"second").status_code in (200, 201)
+        read = lambda n: client.get(f"/assets/{pid}/versions/{n}/original", headers=h).content  # noqa: E731, B023
+        assert (read(1), read(2)) == (b"premier", b"second")

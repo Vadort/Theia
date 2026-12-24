@@ -300,7 +300,8 @@ def _validate_asset_ready(db: Session, principal: Principal, params: dict) -> di
 def trigger_matches(db: Session, trigger: dict, asset: Asset) -> bool:
     """Le média qui vient d'être indexé correspond-il au déclencheur « Média prêt » ?"""
     params = trigger.get("params") or {}
-    if trigger.get("brick") != "asset.ready" or asset.folder_id is None:
+    from mam.projects import kind_of
+    if trigger.get("brick") != "asset.ready" or asset.folder_id is None or kind_of(asset.filename):
         return False
     kind = params.get("media_kind") or "any"
     if kind != "any" and asset_kind(asset) != kind:
@@ -386,7 +387,8 @@ def scheduled_assets(db: Session, params: dict, readable, limit: int = SCHEDULE_
         return []
     kind = params.get("media_kind") or "any"
     out = []
-    query = select(Asset).where(Asset.folder_id.in_(folder_ids), Asset.status == AssetStatus.INDEXED) \
+    from mam.projects import media_only
+    query = select(Asset).where(Asset.folder_id.in_(folder_ids), Asset.status == AssetStatus.INDEXED, media_only()) \
         .order_by(Asset.created_at, Asset.id)
     for asset in db.scalars(query.limit(limit * 5)):
         if kind == "any" or asset_kind(asset) == kind:

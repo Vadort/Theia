@@ -69,6 +69,7 @@ class SearchParams:
     fields: tuple[tuple[str, str, str], ...] = ()   # (clé, type du champ, valeur)
     text_keys: tuple[str, ...] = ()                 # champs texte cherchés par `q` en repli SQL
     exclude_tag: str | None = None                  # SQL seulement : médias SANS ce mot-clé (anti-boucle des workflows)
+    media_only: bool = False                        # SQL seulement : sans les projets de montage (workflows)
     sort: Sort | None = None
     limit: int = 50
     offset: int = 0
@@ -226,6 +227,9 @@ def _sql_filters(p: SearchParams, readable: set[uuid.UUID] | None, dialect: str 
         conds.append(in_folders(dialect, Asset.folder_id, readable))
     if p.folder_id:
         conds.append(Asset.folder_id == p.folder_id)
+    if p.media_only:
+        from mam.projects import media_only
+        conds.append(media_only())
     title, filename = _folded(Asset.title, dialect), _folded(Asset.filename, dialect)
     meta = tuple(_folded(Asset.fields[k].as_string(), dialect) for k in p.text_keys)
     for raw, columns, with_code in ((p.q, (title, filename, *meta), True), (p.title, (title,), False), (p.filename, (filename,), False)):

@@ -245,6 +245,10 @@ fichiers du projet.
 | **Tout le dossier (.zip)** | le projet, ses fichiers et ses LUT, avec la même arborescence. Sans place connue : `Médias/` et `LUT/` |
 | **Retirer** | enlève la ligne de la liste ; le fichier est conservé dans Theia |
 
+Un projet n'a **ni « Send to » ni workflow** : boutons absents de sa fiche et des menus, refus par l'API (422), et déclencheurs
+automatiques (« Média prêt », recherche, planifié, dossier d'une boucle) qui l'ignorent. Déposé dans un watch folder, il est
+importé sans lancer le workflow.
+
 La fiche du projet liste, pour information, les noms des médias qu'il utilise. Le projet n'est ni ouvert ni modifié ; ses chemins
 de médias restent ceux du poste de montage : le logiciel peut demander de relier les médias.
 

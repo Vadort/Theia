@@ -48,10 +48,10 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
   let sending = false;                                 // envoi en cours : la liste (et le bouton de progression) reste en place
 
   /** Bouton qui ouvre le choix de fichier puis l'envoie, avec la progression dans son libellé. */
-  function fileButton(label, types, send, cls = 'btn btn-small', folder = false) {
+  function fileButton(label, types, send, cls = 'btn btn-small', folder = false, title = null) {
     const input = h('input', { type: 'file', accept: types, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
     if (folder) input.webkitdirectory = true;
-    const button = h('button', { type: 'button', class: `${cls} requires-online`, onclick: () => input.click() }, icon('upload', { size: 14 }), ` ${label}`);
+    const button = h('button', { type: 'button', class: `${cls} requires-online`, title, onclick: () => input.click() }, icon('upload', { size: 14 }), ` ${label}`);
     input.addEventListener('change', async () => {
       const file = folder ? (input.files.length ? [...input.files] : null) : input.files[0];
       input.value = '';
@@ -192,7 +192,7 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
           'aria-label': `Télécharger ${it.filename}` }, icon('download', { size: 14 }), ' Télécharger') : null,
         it.software && token ? h('a', { class: 'btn btn-small', href: mediaUrl(it.id, 'project.zip', token), download: '',
           title: 'Le projet, ses fichiers et ses LUT, avec leur arborescence' }, icon('folder', { size: 14 }), ' Tout le dossier (.zip)') : null,
-        it.software && it.can_edit && !pending ? fileButton('Déposer une nouvelle version', `.${extensionOf(it.filename)}`, depositVersion(it)) : null,
+        it.software && it.can_edit && !pending ? fileButton('Déposer une nouvelle version', `.${extensionOf(it.filename)}`, depositVersion(it), 'btn btn-small', false, 'La version actuelle est conservée : elle reste téléchargeable dans l’onglet Versions.') : null,
         rights.edit && !own ? h('button', { type: 'button', class: 'btn btn-small btn-ghost requires-online', title: 'Retirer de cette liste (le fichier est conservé dans Theia)',
           onclick: (e) => removeLink(e.currentTarget, it) }, 'Retirer') : null),
       it.software ? versionList(it) : null);

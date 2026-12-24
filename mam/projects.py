@@ -15,7 +15,7 @@ import zlib
 from datetime import datetime
 from urllib.parse import unquote
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import Session
 
 from mam.mediatypes import EXTRA_TYPES, extension, is_media_name
@@ -43,6 +43,17 @@ MAX_NAME = 200
 def kind_of(filename: str | None) -> str | None:
     """Logiciel d'un fichier de projet, d'après son extension ; None : pas un projet."""
     return PROJECT_KINDS.get(extension(filename or ""))
+
+
+def not_sendable(asset) -> str | None:
+    """Raison de refuser « Send to » ou un workflow : un projet de montage n'est pas un média ; sinon None."""
+    software = kind_of(asset.filename) if asset is not None else None
+    return f"« {asset.filename} » est un projet {software} : ni « Send to » ni workflow" if software else None
+
+
+def media_only():
+    """Condition SQL : tout asset sauf les projets de montage (candidats des workflows)."""
+    return and_(*(~Asset.filename.ilike(f"%.{ext}") for ext in PROJECT_KINDS))
 
 
 def names_in(chunks) -> list[str]:

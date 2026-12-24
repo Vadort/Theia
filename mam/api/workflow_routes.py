@@ -32,6 +32,7 @@ from mam.auth import Principal
 from mam.models import Asset, User, Workflow, WorkflowMediaJob, WorkflowRun, WorkflowStep
 from mam.permissions import Right, effective_rights, in_folders, readable_folder_ids
 from mam.priority import LEVELS, Priority, PriorityIn, name_of
+from mam.projects import not_sendable
 from mam.workflows import bricks, loops
 from mam.workflows.engine import ACTIVE_RUN, ACTIVE_STEP, cancel_run, create_run, retry_run, set_priority
 
@@ -768,6 +769,8 @@ def start_run(workflow_id: uuid.UUID, body: RunIn, db: Annotated[Session, Depend
             raise HTTPException(status.HTTP_404_NOT_FOUND, "média introuvable")
     elif needs_asset:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "choisissez le média sur lequel lancer le workflow")
+    if reason := not_sendable(asset):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reason)
     run = create_run(db, wf, asset, f"manual:{uuid.uuid4()}", "manual", started_by=principal.user.id, clip=clip)
     db.commit()
     audit_event(db, "workflow_run_started", target_type="workflow", target_id=str(wf.id), run_id=str(run.id),
@@ -1018,6 +1021,8 @@ def _webhook_received(db: Session, workflow_id: uuid.UUID, sig: str, body: bytes
              for n in wf.graph.get("nodes", []) if n["brick"] in bricks.ACTIONS):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "ce workflow agit sur un média : donnez « asset_id » ou « asset_code » dans le corps")
+    if reason := not_sendable(asset):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, reason)
     try:
         run = loops.launch(db, wf, asset, key, "webhook.receive")
         if run is not None:

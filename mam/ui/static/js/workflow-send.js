@@ -5,11 +5,12 @@ import { busy, formMessage, h, openDialog, replace } from './dom.js';
 import { icon } from './icons.js';
 import { canRunWorkflows, hasCap } from './perm.js';
 import { state } from './store.js';
+import { projectKind } from './projectlogo.js';
 import { runEach, summarizeBulk, failureDetails } from './bulk.js';
 
-/** Entrée du menu : absente sans le droit de lancer des workflows. */
+/** Entrée du menu : absente sans le droit de lancer des workflows, et pour un projet de montage. */
 export function workflowMenuItem({ api, asset, host, me }) {
-  if (!me || !canRunWorkflows(me)) return null;
+  if (!me || !canRunWorkflows(me) || projectKind(asset.filename)) return null;
   return { label: 'Envoyer vers un workflow…', action: () => sendToWorkflow({ api, asset, host }) };
 }
 

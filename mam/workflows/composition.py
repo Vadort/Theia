@@ -222,7 +222,8 @@ def _items(ctx: StepContext) -> list[dict]:
         folder = ctx.db.get(Folder, uuid.UUID(ctx.params["folder_id"]))
         if folder is None or Right.READ not in effective_rights(ctx.db, ctx.principal, folder):
             raise BrickError("dossier supprimé ou plus lisible par le propriétaire du workflow")
-        ids = ctx.db.scalars(select(Asset.id).where(Asset.folder_id == folder.id).order_by(Asset.created_at).limit(limit))
+        from mam.projects import media_only
+        ids = ctx.db.scalars(select(Asset.id).where(Asset.folder_id == folder.id, media_only()).order_by(Asset.created_at).limit(limit))
         return [{"asset": str(i)} for i in ids]
     from mam.search.query import sql_search
     from mam.search.saved import SavedSearchInvalid, to_search_params

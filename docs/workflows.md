@@ -467,6 +467,8 @@ ce groupe ; dates : `%d` jour, `%m` mois, `%Y` année, `%H` heure, `%M` minute.
 **Variables transmises** (Sous-workflow, Pour chaque), une ligne `nom = valeur` : `client = {asset.fields.client}` se lit
 `{var.client}` dans le sous-workflow.
 
+Un **projet de montage** (`.prproj`, `.aep`, `.aepx`, `.drp`) ne passe dans aucun workflow ([ingest.md](ingest.md#projets-de-montage)).
+
 ### Workflows sur un subclip
 
 Bouton **Workflow** sur chaque subclip de la fiche (droit `workflows.run`), ou

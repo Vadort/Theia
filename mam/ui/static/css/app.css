@@ -796,8 +796,8 @@ button.chip { cursor: pointer; font: inherit; font-size: .88rem; }
 .drag-active [data-drop].drop-no { opacity: .5; cursor: not-allowed; }
 .drag-active [data-drop].drop-hover { outline-style: solid; outline-width: 2px; font-weight: 700; }
 /* Aperçu ouvert : la liste garde l'essentiel (titre, statut, durée, taille), sans défilement horizontal. */
-.library.with-preview .media-table th:nth-child(2), .library.with-preview .media-table td:nth-child(2),
-.library.with-preview .media-table th:nth-child(6), .library.with-preview .media-table td:nth-child(6) { display: none; }
+.library.with-preview .media-table th:nth-child(3), .library.with-preview .media-table td:nth-child(3),
+.library.with-preview .media-table th:nth-child(7), .library.with-preview .media-table td:nth-child(7) { display: none; }
 
 /* Fiche média : renommage en place et versions du fichier original */
 .rename-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }

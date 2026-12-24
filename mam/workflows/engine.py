@@ -117,7 +117,10 @@ def create_run(db: Session, workflow: Workflow, asset: Asset | None, trigger_key
                started_by: uuid.UUID | None = None, clip: dict | None = None) -> WorkflowRun:
     """Exécution (copie du graphe actuel) et ses premières étapes, dans la transaction de l'appelant. `clip` :
     exécution sur un subclip ({id, title, tc_in, tc_out}), segment copié au lancement."""
+    from mam.projects import not_sendable
     from mam.subclips import clip_of
+    if reason := not_sendable(asset):
+        raise BrickError(reason)
     own = clip_of(db, asset)
     if own is not None:                                  # média enfant : toujours limité à son segment
         clip = {"id": str(own.id), "title": asset.title, "tc_in": own.tc_in, "tc_out": own.tc_out}

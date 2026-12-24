@@ -438,6 +438,7 @@ class WatchFolders:
     def import_file(self, wf_id: uuid.UUID, row_id: uuid.UUID, side: str | None = None) -> int:
         from mam.storages.files import external_key, resolve
         from mam.workflows import loops
+        from mam.projects import kind_of
         from mam.workflows.engine import _owner, create_run
         with self.session() as db:
             row = db.get(WorkflowWatchFile, row_id)
@@ -488,13 +489,15 @@ class WatchFolders:
                     asset.fields = {**fields, **(asset.fields or {})}
                 if title:
                     asset.title = title
-                run = create_run(db, wf, asset, f"watch:{row_id}:{int(mtime)}:{size}", "folder.watch")
-                input_vars(db, run, {"watch": {"path": rel, "name": name, "size": size, "storage": source_name,
+                # Projet de montage : importé avec sa fiche, sans lancer le workflow.
+                run = None if kind_of(name) else create_run(db, wf, asset, f"watch:{row_id}:{int(mtime)}:{size}", "folder.watch")
+                if run is not None:
+                    input_vars(db, run, {"watch": {"path": rel, "name": name, "size": size, "storage": source_name,
                                                  "sidecar": os.path.basename(side) if side else "",
                                                  "sidecar_fields": ", ".join(sorted(fields)),
                                                  "sidecar_note": " ; ".join(notes)[:1000]}})
                 row = db.get(WorkflowWatchFile, row_id)
-                row.state, row.error, row.asset_id, row.run_id, row.updated_at = "done", None, asset.id, run.id, self.clock()
+                row.state, row.error, row.asset_id, row.run_id, row.updated_at = "done", None, asset.id, run.id if run else None, self.clock()
                 asset_id, needs_index = str(asset.id), asset.status is AssetStatus.PENDING
                 db.commit()
                 committed = True
@@ -507,7 +510,7 @@ class WatchFolders:
             if notes:
                 log.warning("watch folder : %s, fichier d'accompagnement %s : %s", name, os.path.basename(side), " ; ".join(notes)[:300],
                             extra={"event": "workflow_watch_sidecar_note", "workflow_id": str(wf_id), "asset_id": asset_id, "path": side})
-            log.info("watch folder : %s importé, workflow lancé", name,
+            log.info("watch folder : %s importé%s", name, "" if kind_of(name) else ", workflow lancé",
                      extra={"event": "workflow_watch_imported", "workflow_id": str(wf_id), "asset_id": asset_id, "path": rel})
             return 1
         except Exception as exc:
