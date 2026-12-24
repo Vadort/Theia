@@ -1,11 +1,11 @@
-// Projets de montage (Premiere Pro, After Effects, DaVinci Resolve). Sur un média : les projets déposés depuis sa fiche.
-// Sur un projet : ses fichiers, rangés par dossier, et ses LUT (Resolve seulement, sans fiche). Un projet se télécharge et se
+// Projets de montage (Premiere Pro, After Effects, DaVinci Resolve). Fiche d'un projet : ses
+// fichiers, rangés par dossier, et ses LUT (Resolve seulement, sans fiche). Un projet se télécharge et se
 // redépose ici même : le fichier redéposé devient une nouvelle version, l'ancienne est conservée.
 import { attachmentUrl, mediaUrl } from './api.js';
 import { announce, busy, confirmDialog, formMessage, h, replace } from './dom.js';
 import { formatBytes, formatDate } from './format.js';
 import { icon } from './icons.js';
-import { PROJECT_KINDS, extensionOf, projectKind, projectLogo } from './projectlogo.js';
+import { extensionOf, projectKind, projectLogo } from './projectlogo.js';
 
 const LUTS = ['cube', '3dl', 'cdl'];
 const accept = (list) => list.map((e) => `.${e}`).join(',');
@@ -88,13 +88,6 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
     return api.upload(form, { onProgress }).promise;
   }
 
-  async function addProject(file, onProgress) {
-    if (!projectKind(file.name)) throw new Error('Choisissez un projet Premiere Pro (.prproj), After Effects (.aep, .aepx) ou DaVinci Resolve (.drp).');
-    const made = await create(file, onProgress);
-    await api.linkAsset(asset.id, made.id);
-    formMessage(msg, 'ok', `Projet « ${made.title} » déposé.`);
-  }
-
   async function putLut(projectId, file, path, onProgress) {
     const form = new FormData();
     if (path) form.append('path', path);
@@ -113,15 +106,8 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
   async function addFolder(files, onProgress) {
     const chosen = folderFiles(files);
     if (!chosen.length) throw new Error('Ce dossier ne contient aucun fichier à déposer.');
-    const heads = chosen.filter(({ file }) => projectKind(file.name));
-    // Pivot : le projet affiché, sinon celui du dossier.
-    const head = projectKind(asset.filename) ? null : heads[0];
-    if (!projectKind(asset.filename) && heads.length !== 1) {
-      throw new Error(heads.length ? 'Ce dossier contient plusieurs projets : déposez un dossier par projet.' : 'Ce dossier ne contient aucun projet Premiere Pro, After Effects ou DaVinci Resolve.');
-    }
     const failed = [];
-    let hub = asset;
-    let known = items;
+    const known = items;
     let done = 0;
     const step = (p) => onProgress(p, `${done + 1}/${chosen.length} · `);
     const deposit = async ({ file, path }, existing) => {
@@ -135,24 +121,16 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
       }
       return create(file, step);
     };
-    if (head) {
-      hub = await deposit(head, items.find((i) => i.filename === head.file.name));
-      await api.linkAsset(asset.id, hub.id);
-      await api.linkAsset(hub.id, hub.id, head.path);
-      known = await api.links(hub.id);
-      done = 1;
-    }
     for (const entry of chosen) {
-      if (entry === head) continue;
       try {
         if (isLut(entry.file.name)) {
-          await putLut(hub.id, entry.file, entry.path, step);
+          await putLut(asset.id, entry.file, entry.path, step);
           done += 1;
           continue;
         }
-        const self = hub.id === asset.id && entry.file.name === asset.filename && projectKind(asset.filename);
+        const self = entry.file.name === asset.filename;
         const made = await deposit(entry, self ? asset : known.find((i) => i.path === entry.path));
-        await api.linkAsset(hub.id, made.id, entry.path);
+        await api.linkAsset(asset.id, made.id, entry.path);
         if (self) onVersion();
       } catch (err) { failed.push(`${entry.path} (${err.message})`); }
       done += 1;
@@ -227,7 +205,6 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
     const used = asset.media_metadata?.project?.media || [];
     const files = items.length ? byFolder(items).map(([dir, group]) => [dir ? h('h4', { class: 'linked-dir' }, icon('folder', { size: 14 }), ` ${dir}`) : null,
       h('ul', { class: 'linked-list' }, group.map((it) => row(it)))]) : null;
-    if (!software) { replace(list, files || h('p', { class: 'muted' }, 'Aucun projet déposé pour ce média.')); return; }
     const own = { ...asset, software, can_edit: rights.edit, file_version: asset.file_version || 1 };
     replace(list, h('h3', {}, `Projet ${software}`), h('ul', { class: 'linked-list' }, row(own, true)),
       files ? [h('h3', {}, `Fichiers du projet (${items.length})`), files] : null,
@@ -241,7 +218,6 @@ export function linkedSection({ api, asset, rights, getToken, onVersion = () => 
     const software = projectKind(asset.filename);
     replace(tools, rights.edit ? h('div', { class: 'linked-tools' }, h('div', { class: 'linked-actions' },
       software === 'DaVinci Resolve' ? fileButton('Ajouter une LUT', accept(LUTS), addLut, 'btn btn-primary') : null,
-      rights.upload && !software ? fileButton('Déposer un projet', accept(Object.keys(PROJECT_KINDS)), addProject, 'btn btn-primary') : null,
       rights.upload ? fileButton('Déposer un dossier de projet', '', addFolder, 'btn', true) : null)) : null);
   }
 

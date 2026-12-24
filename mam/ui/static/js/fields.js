@@ -160,3 +160,10 @@ export function productionSection({ asset, defs, canEdit, save, onSaved }) {
   view();
   return { node, editing: () => editing };
 }
+
+/** Valeurs proposées pour un champ du schéma dans la recherche avancée : Oui / Non (champ booléen), choix d'une liste ; null : saisie libre. */
+export function fieldValueOptions(def) {
+  if (def?.type === 'bool') return [['oui', 'Oui (coché)'], ['non', 'Non (décoché)']];
+  if (def?.type === 'choice') return [['', '— Choisir —'], ...(def.choices || []).map((c) => [c, c])];
+  return null;
+}

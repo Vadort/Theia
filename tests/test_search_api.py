@@ -188,3 +188,12 @@ def test_real_elasticsearch_query():
         assert (ids, total) == (["d0"], 1)
     finally:
         client.options(ignore_status=404).indices.delete(index=index.index_name)
+
+
+def test_advanced_search_parameter(env):
+    client, stub, ids, login, _ = env
+    h = login("alice")
+    assert client.get("/assets", headers=h, params={"where": "type:not:subclip"}).status_code == 200
+    assert {"bool": {"must_not": {"term": {"media_type": "subclip"}}}} in stub.bodies[-1]["query"]["bool"]["filter"]
+    r = client.get("/assets", headers=h, params={"where": "resolution:gt:grand"})
+    assert r.status_code == 422 and "nombre attendu" in r.text

@@ -558,7 +558,7 @@ import { formatTimecode, parseFps, playerKeyAction, stepVolume, volumeIcon } fro
 import { parseTimecode, rangeDuration, rangeProblem } from '../../mam/ui/static/js/subclips.js';
 import { bufferedEnd, percent, snapToFrame } from '../../mam/ui/static/js/markers.js';
 import { clipText } from '../../mam/ui/static/js/send.js';
-import { activeFilters, formatBools, moveSelection, parseBools } from '../../mam/ui/static/js/views/library.js';
+import { activeFilters, moveSelection, parseBools } from '../../mam/ui/static/js/views/library.js';
 import { jobsBadge, retryable } from '../../mam/ui/static/js/views/jobs.js';
 import { formatClock, formatElapsed, formatRelative } from '../../mam/ui/static/js/format.js';
 
@@ -1732,19 +1732,14 @@ test('erreurs de validation pydantic : préfixe « Value error, » retiré', () 
 });
 
 test('médias : filtre « Autre champ » Oui / non et liste de choix', async () => {
-  const { fieldValueOptions, normalizeFieldValue } = await import('../../mam/ui/static/js/views/library.js');
+  const { fieldValueOptions } = await import('../../mam/ui/static/js/fields.js');
   assert.deepEqual(fieldValueOptions({ type: 'bool' }).map(([v]) => v), ['oui', 'non']);
   assert.deepEqual(fieldValueOptions({ type: 'choice', choices: ['A'] }), [['', '— Choisir —'], ['A', 'A']]);
   assert.equal(fieldValueOptions({ type: 'text' }), null);
-  assert.equal(normalizeFieldValue({ type: 'bool' }, 'false'), 'non');
-  assert.equal(normalizeFieldValue({ type: 'bool' }, 'Oui'), 'oui');
-  assert.equal(normalizeFieldValue({ type: 'text' }, 'JT'), 'JT');
 });
 
 test('filtres Oui / non : lecture, écriture et pastille', () => {
   assert.deepEqual(parseBools('pad=oui;pret=non;x=peut-etre;=oui'), { pad: 'oui', pret: 'non' });
-  assert.equal(formatBools({ pad: 'oui', pret: '', z: 'non' }), 'pad=oui;z=non');
-  assert.equal(formatBools({}), undefined);
   assert.deepEqual(activeFilters({ bools: 'pad=non' }, { pad: 'PAD' }), [{ key: 'bools', label: 'PAD : Non' }]);
 });
 
@@ -1762,4 +1757,24 @@ test('client API : aucun corps passé sous le nom « body », ignoré en silence
   const { readFile } = await import('node:fs/promises');
   const src = await readFile(new URL('../../mam/ui/static/js/api.js', import.meta.url), 'utf8');
   assert.equal(/request\([^\n]*\{ ?body\b/.test(src), false, 'corps JSON : « json », pas « body »');
+});
+
+test('recherche avancée : critères lus, écrits, repris des anciens liens et nommés', async () => {
+  const { criterionFields, criterionLabel, formatWhere, legacyCriteria, parseDuration, parseWhere } = await import('../../mam/ui/static/js/criteria.js');
+  const list = [{ key: 'type', op: 'not', value: 'subclip' }, { key: 'title', op: 'contains', value: '50 % ; à 20:00' }];
+  assert.equal(formatWhere(list), 'type:not:subclip;title:contains:50 %25 %3B à 20:00');
+  assert.deepEqual(parseWhere(formatWhere(list)), list);
+  assert.deepEqual(parseWhere('type:not;;x'), []);
+  assert.equal(formatWhere([]), undefined);
+  assert.deepEqual(legacyCriteria({ programme: 'JT', shot_to: '2026-12-01', field: 'statut=Libre', bools: 'pad=non' }).map((c) => Object.values(c).join(':')),
+    ['programme:is:JT', 'shot_date:lte:2026-12-01', 'f.statut:is:Libre', 'f.pad:is:non']);
+  assert.deepEqual(['5', '1,5', '05:00', '1:30:00', 'abc', '1:99'].map(parseDuration), [300, 90, 300, 5400, null, null]);
+  const fields = criterionFields([{ key: 'pad', label: 'PAD', type: 'bool' }, { key: 'tags', label: 'x', type: 'tags', builtin: true }]);
+  const label = (text) => criterionLabel(parseWhere(text)[0], fields);
+  assert.equal(label('type:not:subclip'), 'Type n’est pas Subclip');
+  assert.equal(label('resolution:gt:1080'), 'Résolution plus grande que Full HD (1080 lignes)');
+  assert.equal(label('duration:lte:5400'), 'Durée au plus 1:30:00');
+  assert.equal(label('shot_date:gte:2026-12-01'), 'Date de tournage à partir du 01/12/2026');
+  assert.equal(label('f.pad:is:oui'), 'PAD est Oui (coché)');
+  assert.deepEqual(activeFilters({ where: 'type:is:audio;size:gt:1073741824' }).map((f) => [f.key, f.index]), [['where', 0], ['where', 1]]);
 });

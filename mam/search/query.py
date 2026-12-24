@@ -45,6 +45,7 @@ from sqlalchemy.orm import Session
 
 from mam.models import ASSET_CODE_RE, Asset, AssetStatus
 from mam.permissions import in_folders
+from mam.search.criteria import Criterion, es_filters, sql_conditions
 from mam.search.index import SearchIndex
 
 log = logging.getLogger("mam.search.query")
@@ -70,6 +71,7 @@ class SearchParams:
     text_keys: tuple[str, ...] = ()                 # champs texte cherchés par `q` en repli SQL
     exclude_tag: str | None = None                  # SQL seulement : médias SANS ce mot-clé (anti-boucle des workflows)
     media_only: bool = False                        # SQL seulement : sans les projets de montage (workflows)
+    where: tuple[Criterion, ...] = ()               # recherche avancée (mam/search/criteria.py)
     sort: Sort | None = None
     limit: int = 50
     offset: int = 0
@@ -141,6 +143,11 @@ ES_FIELD_FOR = {"tags": "tags", "programme": "programme.keyword", "author": "aut
                 "location": "location.keyword", "shot_date": "shot_date"}
 
 
+def type_clause(t: str) -> dict:
+    """Type exact (« video/mp4 »), famille (« video ») ou « subclip »."""
+    return {"term": {"mime_type": t}} if "/" in t else {"term": {"media_type": t}}
+
+
 def _meta_filters(p: SearchParams) -> list[dict]:
     filters = []
     for value, field in ((p.tag, "tags"), (p.programme, "programme.keyword"), (p.author, "author.keyword"),
@@ -185,13 +192,12 @@ def build_es_query(p: SearchParams, readable: set[uuid.UUID] | None) -> dict:
             must.append(required)
             should += boosts
     if p.type:
-        t = p.type.lower()
-        filters.append({"term": {"mime_type": t}} if "/" in t else {"term": {"media_type": t}})
+        filters.append(type_clause(p.type.lower()))
     if p.status:
         filters.append({"term": {"status": p.status.value}})
     if p.folder_id:
         filters.append({"term": {"folder_id": str(p.folder_id)}})
-    filters += _meta_filters(p)
+    filters += _meta_filters(p) + es_filters(p.where)
     if readable is not None:
         filters.append({"terms": {"folder_id": sorted(str(f) for f in readable)}})
     sort = {
@@ -221,6 +227,12 @@ def _folded(column, dialect: str):
     return func.translate(func.replace(func.replace(lowered, "œ", "oe"), "æ", "ae"), _ACCENTED, _PLAIN)
 
 
+def sql_type_clause(t: str):
+    if t == "subclip":
+        return Asset.subclip_id.is_not(None)
+    return Asset.mime_type == t if "/" in t else Asset.mime_type.startswith(f"{t}/", autoescape=True)
+
+
 def _sql_filters(p: SearchParams, readable: set[uuid.UUID] | None, dialect: str = "postgresql") -> list:
     conds = []
     if readable is not None:
@@ -247,14 +259,10 @@ def _sql_filters(p: SearchParams, readable: set[uuid.UUID] | None, dialect: str 
         else:
             conds.append(by_words)
     if p.type:
-        t = p.type.lower()
-        if t == "subclip":
-            conds.append(Asset.subclip_id.is_not(None))
-        else:
-            conds.append(Asset.mime_type == t if "/" in t else Asset.mime_type.startswith(f"{t}/", autoescape=True))
+        conds.append(sql_type_clause(p.type.lower()))
     if p.status:
         conds.append(Asset.status == p.status)
-    conds += _sql_meta_filters(p, dialect)
+    conds += _sql_meta_filters(p, dialect) + sql_conditions(p.where, dialect)
     return conds
 
 

@@ -860,6 +860,14 @@ details.decision.is-convert > summary strong { color: var(--warn); }
 .meta-filters { margin-top: .6rem; }
 .meta-filters > summary { cursor: pointer; font-weight: 600; color: var(--muted); }
 .meta-filters[open] > summary { margin-bottom: .5rem; }
+.criteria { list-style: none; margin: 0 0 .5rem; padding: 0; display: grid; gap: .4rem; }
+.criterion, .criterion-rest { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .4rem; }
+.criterion > select { width: 13rem; }
+.criterion-rest > select { width: 10.5rem; }
+.criterion-value { width: 15rem; }
+.criterion-value > * { width: 100%; }
+.criteria-box .help { margin: .5rem 0 0; }
+@media (max-width: 640px) { .criterion { display: grid; grid-template-columns: 1fr auto; } .criterion > select, .criterion-rest > *, .criterion-rest { width: 100%; } .criterion-rest { grid-row: 2; } }
 .fields-table td.mono { white-space: nowrap; }
 
 /* Groupes et droits effectifs */

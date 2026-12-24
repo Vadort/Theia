@@ -98,10 +98,30 @@ corrigé s'il est faux. Un média illisible passe en échec ; un autre fichier e
 | `tag`, `programme`, `author`, `location` | champs descriptifs |
 | `shot_from`, `shot_to` | date de tournage, bornes comprises |
 | `field` | `clé=valeur` sur n'importe quel champ, 10 au plus ; champ Oui / non : `clé=oui` ou `clé=non` |
+| `where` | recherche avancée, voir ci-dessous |
 | `sort` | `relevance` (par défaut avec du texte), `newest` (par défaut sinon), `oldest`, `title` |
 | `limit`, `offset` | page (50 résultats par défaut) |
 
 Les recherches enregistrées (`/saved-searches`) gardent les mêmes filtres.
+
+**Recherche avancée (`where`).** Critères `champ:opérateur:valeur` séparés par `;`, tous obligatoires (20 au plus). Dans une
+valeur, `;` s'écrit `%3B` et `%` s'écrit `%25`. Un critère illisible donne une réponse 422.
+
+```bash
+curl -G -H "Authorization: Bearer $TOKEN" http://localhost:8000/assets \
+  --data-urlencode 'where=type:not:subclip;resolution:gte:1080;duration:lt:600'
+```
+
+| Champs | Opérateurs | Valeur |
+|---|---|---|
+| `type`, `status` | `is`, `not` | comme les filtres du même nom |
+| `title`, `filename` | `contains`, `lacks` | mots |
+| `resolution`, `duration`, `size` | `eq`, `ne`, `gt`, `gte`, `lt`, `lte` | lignes, secondes, octets |
+| `created`, `shot_date` | les mêmes | `AAAA-MM-JJ` ; `created` accepte aussi un instant ISO avec fuseau |
+| `tag`, `programme`, `author`, `location`, `f.<clé>` | `is`, `not` | valeur exacte, `oui` ou `non` |
+
+`not` et `lacks` gardent les médias où le champ est vide. Les comparaisons, `ne` compris, écartent ceux dont la valeur est
+inconnue : un son n'a pas de résolution.
 
 ### Règles de la recherche par texte
 
@@ -189,7 +209,7 @@ dans `?access=`. Il cesse de fonctionner avec la session, et les droits sont rev
 
 | Route | Droit | Effet |
 |---|---|---|
-| `GET`, `POST` et `DELETE /assets/{id}/links…` | `read` ; `edit` | projets d'un média, ou fichiers d'un projet |
+| `GET`, `POST` et `DELETE /assets/{id}/links…` | `read` ; `edit` | fichiers d'un projet |
 | `POST /assets/{id}/luts` | `edit` | ajoute une LUT à un projet Resolve, 64 Mo au plus |
 | `GET /assets/{id}/project.zip` | `read` et téléchargement | le projet et tous ses fichiers lisibles |
 

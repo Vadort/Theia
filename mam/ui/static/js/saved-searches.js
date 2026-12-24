@@ -4,7 +4,7 @@
 import { announce, busy, confirmDialog, formMessage, h, markInvalid, openDialog, replace } from './dom.js';
 import { icon } from './icons.js';
 
-export const SEARCH_KEYS = ['q', 'type', 'status', 'folder', 'tag', 'programme', 'author', 'location', 'shot_from', 'shot_to', 'field', 'bools'];
+export const SEARCH_KEYS = ['q', 'type', 'status', 'folder', 'tag', 'programme', 'author', 'location', 'shot_from', 'shot_to', 'field', 'bools', 'where'];
 
 /** Critères à enregistrer d'après l'adresse de la bibliothèque (sans page, vue ni tri). Fonction pure (testée). */
 export function searchCriteria(params) {

@@ -32,6 +32,7 @@ from mam.pivot import profile as pivot_profile
 from mam.queue import TaskQueue, get_queue
 from mam.schemas import AssetDetailOut, AssetOut, RetryOut, SearchItemOut, SearchOut
 from mam.metadata_fields import FieldDef, clean_value, field_text
+from mam.search.criteria import MAX_LENGTH, parse_where
 from mam.search.index import SearchIndex, field_definitions, get_search_index
 from mam.search.query import MAX_WINDOW, SearchParams, Sort, search
 from mam.storage import S3Storage, StorageError, get_storage
@@ -182,6 +183,7 @@ def search_assets(
     shot_from: Annotated[date | None, Query(description="date de tournage à partir de (AAAA-MM-JJ)")] = None,
     shot_to: Annotated[date | None, Query(description="date de tournage jusqu'au (AAAA-MM-JJ, inclus)")] = None,
     field: Annotated[list[str] | None, Query(max_length=10, description="« clé=valeur » d'un champ du schéma, répétable")] = None,
+    where: Annotated[str | None, Query(max_length=MAX_LENGTH, description="recherche avancée : « champ:opérateur:valeur » séparés par « ; » (ex. type:not:subclip;resolution:gte:1080)")] = None,
 ) -> SearchOut:
     """Recherche limitée aux dossiers lisibles par le principal. Elasticsearch si disponible,
     sinon repli SQL signalé par `degraded: true` et l'en-tête `X-Search-Degraded`."""
@@ -203,9 +205,13 @@ def search_assets(
         except ValueError as exc:
             raise HTTPException(422, [{"loc": ["query", "field"], "type": "value_error", "msg": f"{key} : {exc}"}]) from None
         filters.append((key, f.type, normalized[0] if isinstance(normalized, list) else field_text(normalized)))
+    try:
+        criteria = parse_where(where, defs)
+    except ValueError as exc:
+        raise HTTPException(422, [{"loc": ["query", "where"], "type": "value_error", "msg": str(exc)}]) from None
     params = SearchParams(q=q, title=title, filename=filename, type=type, status=status, folder_id=folder_id,
                           tag=tag, programme=programme, author=author, location=location, shot_from=shot_from,
-                          shot_to=shot_to, fields=tuple(filters),
+                          shot_to=shot_to, fields=tuple(filters), where=criteria,
                           text_keys=tuple(k for k, f in defs.items() if f.type in ("text", "textarea", "choice", "tags")),
                           sort=sort, limit=limit, offset=offset)
     result = search(db, index, params, readable, s.es_search_timeout_ms, s.search_es_retry_after_seconds)

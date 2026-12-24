@@ -452,16 +452,14 @@ refusé si aucun format pivot n'est configuré : l'original entier n'est jamais 
 
 ## Projets de montage
 
-L'onglet **Projets** d'une fiche reçoit les projets **Premiere Pro** (`.prproj`), **After Effects** (`.aep`, `.aepx`) et
-**DaVinci Resolve** (`.drp`). Un projet est un asset ordinaire : dossier, droits, versions, historique. Le repère de son logiciel
-remplace l'aperçu et la vignette. Rien n'est relié automatiquement : seul un projet déposé depuis la fiche d'un média y figure,
-et ce média ne fait pas partie des fichiers du projet.
+Les projets **Premiere Pro** (`.prproj`), **After Effects** (`.aep`, `.aepx`) et **DaVinci Resolve** (`.drp`) se déposent depuis
+la page **Déposer**, comme un média. Un projet est un asset ordinaire : dossier, droits, versions, historique. Le repère de son logiciel
+remplace l'aperçu et la vignette. Il n'est relié à aucun média. Sa fiche s'ouvre sur l'onglet **Projet** :
 
 | Action | Effet |
 |---|---|
-| **Déposer un projet** (fiche d'un média) | déposé dans le dossier du média, et visible sur sa fiche |
 | **Télécharger**, puis **Déposer une nouvelle version** | sur la ligne du projet, sans ouvrir sa fiche. Le fichier redéposé (même extension) devient la version suivante ; les précédentes restent téléchargeables |
-| **Déposer un dossier de projet** | tout le dossier, sous-dossiers compris ; il contient un seul projet. Chaque fichier garde sa **place** (`Audio/voix.wav`). Caches de montage et fichiers cachés écartés. Redéposé, le dossier met à jour les fichiers connus (nouvelle version) ; un fichier de même taille est laissé tel quel, sauf le projet |
+| **Déposer un dossier de projet** | tout le dossier autour du projet, sous-dossiers compris. Chaque fichier garde sa **place** (`Audio/voix.wav`). Caches de montage et fichiers cachés écartés. Redéposé, le dossier met à jour les fichiers connus (nouvelle version) ; un fichier de même taille est laissé tel quel, sauf le projet |
 | **Ajouter une LUT** (fiche d'un projet Resolve) | `.cube`, `.3dl` ou `.cdl`, 64 Mo au plus. Une LUT n'a **pas de fiche** : elle appartient au projet et est supprimée avec lui. Redéposée à la même place, elle remplace la précédente. Refusée ailleurs que dans un projet Resolve |
 | **Tout le dossier (.zip)** | le projet, ses fichiers et ses LUT, avec la même arborescence. Sans place connue : `Médias/` et `LUT/` |
 | **Retirer** | enlève la ligne de la liste ; le fichier est conservé dans Theia |

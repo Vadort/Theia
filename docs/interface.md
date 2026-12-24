@@ -62,7 +62,12 @@ services.
 **Chercher et filtrer**
 
 - Recherche par titre, nom de fichier ou **ID** ; filtres par type (vidéo, audio, subclip, document) et par statut, tri.
-- **Filtres de métadonnées** : mots-clés, émission, auteur, lieu, dates de tournage, autre champ, champs Oui / non.
+- **Recherche avancée** : des critères « champ, condition, valeur », tous obligatoires. Par exemple « Type *n'est pas* Subclip » et
+  « Résolution *au moins* Full HD ».
+  - *est*, *n'est pas* : type, statut, mot-clé, émission, auteur, lieu, champs ajoutés par l'administrateur ;
+  - *contient*, *ne contient pas* : titre, nom de fichier ;
+  - *égale à*, *différente de*, *plus grande que*, *plus petite que*, *au moins*, *au plus* : résolution, durée, taille du fichier ;
+  - *à partir du*, *avant le* : date d'ajout, date de tournage.
 - **Recherches enregistrées** : elles gardent tous les filtres, et peuvent déclencher un workflow.
 
 **Parcourir**
@@ -106,7 +111,7 @@ techniques**.
 | Métadonnées | informations de production et champs personnalisés ; modification avec le droit `edit` |
 | Subclips et marqueurs | créer un extrait IN / OUT, l'envoyer, le lancer dans un workflow ; effacer les marqueurs |
 | Transcription | texte minuté : cliquer une phrase va à ce moment, recherche dans le texte |
-| Projets | projets de montage liés : déposer, télécharger, nouvelle version ([ingest.md](ingest.md#projets-de-montage)) |
+| Projet (fiche d'un projet de montage) | ses fichiers et ses LUT : déposer, télécharger, nouvelle version ([ingest.md](ingest.md#projets-de-montage)) |
 | Fichiers | l'original et tout ce que Theia en a tiré (proxy, vignette, pivot, sous-titres, rapports…), avec leur chemin |
 | Envois (Send to) | livraisons du média et leur état |
 | Versions | versions de l'original, chacune téléchargeable |
@@ -127,7 +132,7 @@ Plusieurs fichiers à la fois, avec progression, annulation, nouvel essai et sui
 un dossier, présélectionne ce dossier.
 
 Une nouvelle version d'un média se dépose par l'API (`POST /assets/{id}/versions`) ; celle d'un projet de montage, depuis
-l'onglet Projets.
+l'onglet Projet de sa fiche.
 
 ### Dossiers
 

@@ -16,25 +16,12 @@ import { sendToWorkflow } from '../workflow-send.js';
 import { folderById, mediaToken } from '../store.js';
 import { previewNode as assetPreview, previewState } from './asset.js';
 import { assetMenuItems, attachAssetMenu } from '../regenerate.js';
+import { LEGACY_KEYS, STATUSES, TYPES, criteriaBuilder, criterionFields, criterionLabel, formatWhere, legacyCriteria, parseWhere } from '../criteria.js';
 import { savedSearchBar } from '../saved-searches.js';
 
 const PAGE_SIZE = 24;
 const VIEW_KEY = 'mam.libraryView';
-/** Valeurs proposées pour le filtre « Autre champ » : Oui / Non (champ booléen), choix d'une liste ; null : saisie libre. */
-export function fieldValueOptions(def) {
-  if (def?.type === 'bool') return [['oui', 'Oui (coché)'], ['non', 'Non (décoché)']];
-  if (def?.type === 'choice') return [['', '— Choisir —'], ...(def.choices || []).map((c) => [c, c])];
-  return null;
-}
-
-/** « true », « Oui »… → « oui » pour un champ booléen (lien partagé, recherche enregistrée). */
-export function normalizeFieldValue(def, value) {
-  if (def?.type !== 'bool') return value;
-  return ['true', 'oui', '1', 'yes', 'vrai'].includes(String(value || '').trim().toLowerCase()) ? 'oui'
-    : ['false', 'non', '0', 'no', 'faux'].includes(String(value || '').trim().toLowerCase()) ? 'non' : 'oui';
-}
-
-/** Filtres des champs Oui / non : « pad=oui;pret=non » ⇄ { pad: 'oui', pret: 'non' }. Fonctions pures (testées). */
+/** Filtres des champs Oui / non : « pad=oui;pret=non » → { pad: 'oui', pret: 'non' } (anciens liens). Fonction pure (testée). */
 export function parseBools(text) {
   const out = {};
   for (const part of String(text || '').split(';')) {
@@ -43,12 +30,7 @@ export function parseBools(text) {
   }
   return out;
 }
-export const formatBools = (map) => Object.entries(map || {}).filter(([k, v]) => k && (v === 'oui' || v === 'non'))
-  .map(([k, v]) => `${k}=${v}`).join(';') || undefined;
-
 export const SORTS = [['', 'Tri par défaut'], ['relevance', 'Pertinence'], ['newest', 'Plus récents'], ['oldest', 'Plus anciens'], ['title', 'Titre (A→Z)']];
-export const TYPES = [['', 'Tous les types'], ['video', 'Vidéo'], ['audio', 'Audio'], ['subclip', 'Subclip'], ['application', 'Document']];
-export const STATUSES = [['', 'Tous les statuts'], ['pending', 'En attente'], ['processing', 'En cours'], ['indexed', 'Indexé'], ['failed', 'En échec']];
 const TYPE_ICON = { Vidéo: 'media', Audio: 'activity', Image: 'grid', Document: 'list' };
 
 function preferredView(params) {
@@ -62,7 +44,7 @@ const frDate = (iso) => (/^\d{4}-\d{2}-\d{2}$/.test(iso || '') ? iso.split('-').
 
 /** Filtres actifs affichés en pastilles retirables : [{ key, label }]. `fieldLabels` : clé → libellé des champs du
  *  schéma (filtre « field »). Fonction pure (testée). */
-export function activeFilters(params, fieldLabels = {}) {
+export function activeFilters(params, fieldLabels = {}, fields = criterionFields()) {
   const label = (list, v) => (list.find(([k]) => k === v) || [v, v])[1];
   const out = [];
   if (params.q) out.push({ key: 'q', label: `« ${params.q} »` });
@@ -82,12 +64,13 @@ export function activeFilters(params, fieldLabels = {}) {
   if (Object.keys(bools).length) {
     out.push({ key: 'bools', label: Object.entries(bools).map(([k, v]) => `${fieldLabels[k] || k} : ${v === 'oui' ? 'Oui' : 'Non'}`).join(', ') });
   }
+  parseWhere(params.where).forEach((c, index) => out.push({ key: 'where', index, label: criterionLabel(c, fields) }));
   if (params.sort) out.push({ key: 'sort', label: label(SORTS, params.sort) });
   return out;
 }
 
 /** Les filtres de métadonnées sont-ils renseignés ? (bloc déplié à l'ouverture) */
-export const hasMetaFilters = (params) => Boolean(META_FILTERS.some(([k]) => params[k]) || params.shot_from || params.shot_to || params.field || params.bools);
+export const hasMetaFilters = (params) => Boolean(META_FILTERS.some(([k]) => params[k]) || params.shot_from || params.shot_to || params.field || params.bools || params.where);
 
 /** Index de la sélection après une touche ↑ ↓ Début Fin (bornée). Fonction pure (testée). */
 export function moveSelection(index, key, count) {
@@ -201,39 +184,11 @@ export async function render({ api, state, params, main, signal, navigate }) {
   const q = h('input', { type: 'search', name: 'q', id: 'flt-q', value: params.q || '', placeholder: 'Titre, nom de fichier, premiers mots, ID…',
     'aria-describedby': 'flt-help', autocomplete: 'off' });
   const fieldDefs = await api.metadataFields(signal).catch(() => []);    // filtre « autre champ » (repli : aucun)
-  const custom = fieldDefs.filter((f) => !f.builtin && f.type !== 'bool');   // « Autre champ »
-  const boolDefs = fieldDefs.filter((f) => f.type === 'bool' && f.active !== false);  // un filtre Oui / non chacun
-  const currentBools = parseBools(params.bools);
   const fieldLabels = Object.fromEntries(fieldDefs.map((f) => [f.key, f.label]));
-  const filters = activeFilters(params, fieldLabels);
-  const [fieldKey, ...fieldRest] = (params.field || '').split('=');
-  const metaInput = (name, labelText, attrs = {}) => h('div', { class: 'field' }, h('label', { for: `flt-${name}` }, labelText),
-    h('input', { name, id: `flt-${name}`, value: params[name] || '', autocomplete: 'off', ...attrs }));
-  // « Autre champ » : la valeur se choisit selon le type (Oui / non, liste de choix) ou se saisit (texte, nombre, date).
-  const fieldPick = h('select', { name: 'fk', id: 'flt-fk' }, h('option', { value: '' }, '— Choisir un champ —'),
-    custom.map((f) => h('option', { value: f.key, selected: f.key === fieldKey }, f.label)));
-  const valueHost = h('div', { class: 'field' });
-  const drawValue = (current) => {
-    const def = custom.find((f) => f.key === fieldPick.value);
-    const opts = fieldValueOptions(def);
-    replace(valueHost, h('label', { for: 'flt-fv' }, def?.type === 'bool' ? 'Coché ?' : 'Valeur exacte'),
-      opts ? h('select', { name: 'fv', id: 'flt-fv' }, opts.map(([v, l]) => h('option', { value: v, selected: v === normalizeFieldValue(def, current) }, l)))
-        : h('input', { name: 'fv', id: 'flt-fv', type: def?.type === 'date' ? 'date' : 'text', value: current || '', autocomplete: 'off' }));
-  };
-  drawValue(fieldRest.join('='));
-  fieldPick.addEventListener('change', () => drawValue(''));
-  const metaBlock = h('details', { class: 'meta-filters', open: hasMetaFilters(params) },
-    h('summary', {}, 'Filtres de métadonnées'),
-    h('div', { class: 'form-grid' },
-      ...META_FILTERS.map(([k, l]) => metaInput(k, l, { type: 'text', maxlength: k === 'tag' ? '50' : '500' })),
-      metaInput('shot_from', 'Tournage à partir du', { type: 'date' }), metaInput('shot_to', 'Tournage jusqu’au', { type: 'date' }),
-      custom.length ? h('div', { class: 'field' }, h('label', { for: 'flt-fk' }, 'Autre champ'), fieldPick) : null,
-      custom.length ? valueHost : null,
-      ...boolDefs.map((f) => h('div', { class: 'field' }, h('label', { for: `flt-b-${f.key}` }, f.label),
-        h('select', { name: `b_${f.key}`, id: `flt-b-${f.key}` },
-          [['', 'Indifférent'], ['oui', 'Oui (coché)'], ['non', 'Non (décoché)']].map(([v, l]) =>
-            h('option', { value: v, selected: v === (currentBools[f.key] || '') }, l)))))),
-    h('p', { class: 'help' }, 'Valeurs exactes (majuscules et accents indifférents). La recherche texte ci-dessus cherche aussi dans la description, les mots-clés et les autres informations de production.'));
+  const filters = activeFilters(params, fieldLabels, criterionFields(fieldDefs));
+  // Recherche avancée : les filtres d'anciens liens (tag=, field=…) y sont repris en critères.
+  const builder = criteriaBuilder({ criteria: [...legacyCriteria(params), ...parseWhere(params.where)], defs: fieldDefs });
+  const metaBlock = h('details', { class: 'meta-filters', open: hasMetaFilters(params) }, h('summary', {}, 'Recherche avancée'), builder.node);
   const form = h('form', { role: 'search', class: 'card filter-bar', 'aria-label': 'Rechercher des médias' },
     h('div', { class: 'filters' },
       h('div', { class: 'search-field' }, h('label', { for: 'flt-q', class: 'visually-hidden' }, 'Rechercher'), icon('search'), q),
@@ -246,24 +201,19 @@ export async function render({ api, state, params, main, signal, navigate }) {
     filters.length ? h('ul', { class: 'active-filters', 'aria-label': 'Filtres actifs' },
       filters.map((f) => h('li', { class: 'filter-chip' }, f.label,
         h('button', { type: 'button', 'aria-label': `Retirer le filtre ${f.label}`, title: 'Retirer ce filtre',
-          onclick: () => go(Object.fromEntries([f.key].flat().map((k) => [k, undefined]))) }, icon('close', { size: 14 })))),
+          onclick: () => go(f.key === 'where' ? { where: formatWhere(parseWhere(params.where).filter((_, i) => i !== f.index)) }
+            : Object.fromEntries([f.key].flat().map((k) => [k, undefined]))) }, icon('close', { size: 14 })))),
       h('li', {}, h('a', { class: 'btn btn-quiet btn-small', href: `#/library${params.folder ? `?folder=${params.folder}` : ''}` }, 'Effacer les filtres'))) : null);
   const values = () => {
-    const v = Object.fromEntries(new FormData(form).entries());
-    v.field = v.fk && v.fv && v.fv.trim() ? `${v.fk}=${v.fv.trim()}` : undefined;
-    delete v.fk;
-    delete v.fv;
-    const bools = {};
-    for (const k of Object.keys(v).filter((x) => x.startsWith('b_'))) {
-      if (v[k]) bools[k.slice(2)] = v[k];
-      delete v[k];
-    }
-    v.bools = formatBools(bools);
+    const where = builder.read();
+    if (where === null) return null;                     // valeur à corriger : signalée dans la ligne
+    const v = { ...Object.fromEntries(new FormData(form).entries()), ...Object.fromEntries(LEGACY_KEYS.map((k) => [k, undefined])), where };
     for (const k of Object.keys(v)) if (v[k] === '') v[k] = undefined;
     return v;
   };
-  form.addEventListener('submit', (e) => { e.preventDefault(); go(values()); });
-  form.querySelectorAll('.filters select').forEach((s) => s.addEventListener('change', () => go(values())));
+  const apply = () => { const v = values(); if (v) go(v); };
+  form.addEventListener('submit', (e) => { e.preventDefault(); apply(); });
+  form.querySelectorAll('.filters select').forEach((s) => s.addEventListener('change', apply));
 
   // --- Choix de la vue (boutons radio : accessible au clavier) ---
   const viewSwitch = h('fieldset', { class: 'segmented' }, h('legend', { class: 'visually-hidden' }, 'Affichage'),
@@ -415,7 +365,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     try {
       data = await api.searchAssets({ q: params.q, type: params.type, status: params.status, sort: params.sort,
         folder_id: params.folder, tag: params.tag, programme: params.programme, author: params.author, location: params.location,
-        shot_from: params.shot_from, shot_to: params.shot_to, field: [params.field, ...Object.entries(parseBools(params.bools)).map(([k, v]) => `${k}=${v}`)], limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal);
+        shot_from: params.shot_from, shot_to: params.shot_to, field: [params.field, ...Object.entries(parseBools(params.bools)).map(([k, v]) => `${k}=${v}`)], where: params.where, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }, signal);
     } catch (err) {
       if (err.name === 'AbortError' || signal.aborted) return;
       replace(results, errorState(err, { onRetry: load, what: 'les résultats' }));
