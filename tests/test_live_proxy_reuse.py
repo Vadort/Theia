@@ -264,3 +264,14 @@ def test_segments_joined_correctly_with_s3_like_download(tx):  # noqa: F811
     Transcoder(Session, store, queue, Profile(), timeout=5, ffmpeg=ffmpeg, probe=web_probe).process(str(aid), DerivativeKind.PROXY)
     assert joined["data"] == b"INIT-0123456789SEG0-abcdefghSEG1-ijklmnop"
     assert proxy(Session, aid).encoder["mode"] == "live"
+
+
+def test_segments_of_a_deleted_recording_are_removed_when_the_live_job_ends(tx):  # noqa: F811
+    """Enregistrement supprimé pendant le direct : les segments publiés après la suppression ne restent pas orphelins."""
+    Session, queue, _ = tx
+    store = RealStore()
+    gone, kept = uuid.uuid4(), uuid.uuid4()
+    for rid in (gone, kept):
+        store.objects[live.init_key(rid)] = (b"x", "video/mp4")
+    Transcoder(Session, store, queue, Profile(), timeout=5)._live_state(gone, "complete", None)
+    assert list(store.objects) == [live.init_key(kept)]

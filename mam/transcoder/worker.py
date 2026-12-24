@@ -666,6 +666,8 @@ class Transcoder:
         try:
             with self.session_factory() as db:
                 r = db.get(IngestRecording, uuid.UUID(str(rid)))
+                if r is None and status in ("complete", "failed"):       # enregistrement supprimé pendant le direct : rien à garder
+                    live.clear_objects(self.storage, uuid.UUID(str(rid)))
                 if r is not None and r.live_status != "replaced":
                     r.live_status, r.live_error = status, error
                     # Enregistrement court : le proxy définitif peut être prêt avant la fin du job live.
