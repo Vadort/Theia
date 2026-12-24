@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from contextlib import nullcontext
+from functools import partial
 from dataclasses import replace
 from collections.abc import Callable
 
@@ -1007,7 +1008,14 @@ def main() -> None:
     transcoder.slots = slots
     stop = threading.Event()                              # commun : à l'arrêt, plus aucun travail n'est pris
     threading.Thread(target=_exit_in_time, args=(stop, slots), name="shutdown", daemon=True).start()
-    _start_senders(s, queue, slots, stop)
+    if transcoder.nvenc is not None:
+        transcoder.nvenc.check_at_startup()
+    send_gpu = _start_senders(s, queue, slots, stop)
+    ffmpeg, docker = transcoder.ffmpeg, s.ffmpeg_runner == "docker"
+    accel.start_refresh(queue.r, [
+        partial(send_gpu.refresh, partial(ffmpeg.opencl_status, refresh=True) if docker else None),
+        *([partial(transcoder.nvenc.refresh, partial(ffmpeg.nvenc_status, refresh=True) if docker else None)]
+          if transcoder.nvenc is not None else [])], stop)
     _start_workflow_media(s, transcoder, slots, stop)
     # Proxys en direct : seulement là où l'enregistrement en cours est lisible (nœud de l'ingest) ; ailleurs, la file
     # « derive-live » n'est jamais lue (sinon un job prendrait un enregistrement absent de ce nœud).
@@ -1043,7 +1051,7 @@ def _exit_in_time(stop: threading.Event, slots, delay: float = SHUTDOWN_SECONDS,
     leave(0)
 
 
-def _start_senders(s, queue, slots, stop) -> None:
+def _start_senders(s, queue, slots, stop) -> NvencDetector:
     """Envois « Send to » au profil PAD vers les stockages de playout : fils dédiés (SEND_CONCURRENCY). Chaque job
     FFmpeg/bmx d'un envoi prend une place de la même limite globale (12 au plus) ; la copie de la source n'en prend pas.
     Conteneurs dédiés (FFMPEG_RUNNER=docker) : le dossier temporaire de l'envoi sur le stockage est monté sur /output."""
@@ -1067,12 +1075,13 @@ def _start_senders(s, queue, slots, stop) -> None:
                             name="OpenCL", off_reason=off, on_status=accel.publisher(queue.r, "opencl"))
         threads = s.ffmpeg_threads
     # Première vérification au démarrage (affichée dans l'interface), sans retarder le service.
-    threading.Thread(target=gpu.status, name="opencl-check", daemon=True).start()
+    gpu.check_at_startup()
     for i in range(max(1, s.send_concurrency)):
         sender = Sender(get_session, get_storage(), queue, s.storage_mount_root, tools=tools, slots=slots,
                         qc_fps=s.pad_qc_fps, timeout=s.ffmpeg_max_job_seconds, idle_timeout=s.ffmpeg_idle_timeout_seconds,
                         pivot_threads=s.ffmpeg_threads, pivot_max_bytes=s.pivot_max_bytes, opencl=gpu, qc_threads=threads)
         threading.Thread(target=sender.run_forever, args=(stop,), name=f"send-{i}", daemon=True).start()
+    return gpu
 
 
 def _start_workflow_media(s, transcoder, slots, stop) -> None:
@@ -1090,7 +1099,7 @@ def _start_workflow_media(s, transcoder, slots, stop) -> None:
                                     mode=s.ffmpeg_whisper_gpu, name="Whisper CUDA",
                                     off_reason="transcription sur GPU désactivée (FFMPEG_WHISPER_GPU=off) : CPU",
                                     on_status=accel.publisher(transcoder.queue.r, "cuda") if getattr(transcoder, "queue", None) else None)
-        threading.Thread(target=whisper_gpu.status, name="cuda-check", daemon=True).start()
+        whisper_gpu.check_at_startup()
     # Filtres OpenCL des briques (conversion HDR → SDR) : essai OpenCL du lanceur (le même que l'analyse R 103).
     opencl = None
     if script_runner is not None and hasattr(transcoder.ffmpeg, "opencl_status"):

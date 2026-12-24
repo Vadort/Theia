@@ -5,6 +5,7 @@
 import { announce, busy, errorState, formMessage, h, loadingState, replace } from './dom.js';
 import { formatDate } from './format.js';
 import { LOCALE } from './i18n.js';
+import { icon } from './icons.js';
 
 const num = (n) => Number(n).toLocaleString(LOCALE, { maximumFractionDigits: 2 });
 const when = (t) => (t ? ` (vérifié le ${formatDate(new Date(t * 1000).toISOString())})` : '');
@@ -38,20 +39,71 @@ export function nextEngineText(engine, state) {
   return 'Prochains envois : analyse sur CPU (aucun GPU OpenCL utilisable à la dernière vérification ; revérifié automatiquement).';
 }
 
+/** Carte graphique du serveur de transcodage : modèle et pilote, ou aucune. Fonction pure (testée). */
+export function gpuStatus(gpu) {
+  if (!gpu) return { tone: 'muted', text: 'Inconnu : le service de transcodage n’a pas encore démarré.' };
+  if (!gpu.models?.length) return { tone: 'warn', text: 'Aucune carte NVIDIA détectée : tout est traité sur le processeur.' };
+  return { tone: 'ok', text: `${gpu.models.join(', ')}${gpu.driver ? ` · pilote ${gpu.driver}` : ''}` };
+}
+
 /** Échantillonnage lisible. Fonction pure (testée). */
 export function samplingText(fps, shortAll) {
   const base = Number(fps) === 0 ? 'toutes les images' : `images clés, ${num(fps)} par seconde au plus`;
   return shortAll && Number(fps) !== 0 ? `${base} (toutes les images pour les programmes de 2 min ou moins)` : base;
 }
 
-/** Liste « accélérations et ressources » (Paramètres et Activité). */
-export function accelList(state) {
-  const row = (label, s) => [h('dt', {}, label), h('dd', {}, h('span', { class: `badge badge-${s.tone === 'ok' ? 'ok' : s.tone === 'warn' ? 'warn' : 'plain'}` },
-    s.tone === 'ok' ? 'Oui' : s.tone === 'warn' ? 'Non' : '—'), ' ', s.text)];
+const CHECK_MS = 1500;
+const CHECK_TRIES = 50;                   // un peu plus que le délai du transcoder (60 s)
+
+/** Nouvel essai du GPU : demande, puis attend le résultat. Renvoie l'état à jour, ou null si l'essai n'a pas abouti. */
+export async function checkGpu(api, { signal, wait = (ms) => new Promise((r) => { setTimeout(r, ms); }) } = {}) {
+  const { id } = await api.checkGpu();
+  for (let i = 0; i < CHECK_TRIES && !signal?.aborted; i += 1) {
+    await wait(CHECK_MS);
+    const { state } = await api.padQcSettings(signal);
+    if (state.refresh?.id === id) return state.refresh.done ? state : null;
+  }
+  return null;
+}
+
+/** Liste « accélérations et ressources » (Paramètres et Activité). `api` : bouton « Revérifier » (droit settings.manage). */
+export function accelList(state, { api = null, signal } = {}) {
+  const host = h('div', { class: 'accel-box' });
+  const msg = h('p', { class: 'help', 'aria-live': 'polite' });
+  let checking = false;
+  let shown = null;
+  const draw = (current) => {
+    shown = JSON.stringify(current);
+    const button = api ? h('button', { type: 'button', class: 'btn btn-small requires-online' }, icon('retry', { size: 15 }), 'Revérifier') : null;
+    button?.addEventListener('click', async () => {
+      checking = true;
+      busy(button, true, 'Essai du GPU…');
+      msg.textContent = '';
+      let fresh = null;
+      try {
+        fresh = await checkGpu(api, { signal });
+        msg.textContent = fresh ? 'GPU revérifié.' : 'Essai impossible pour l’instant : le service redémarre ou tous les conteneurs FFmpeg sont occupés. Réessayez dans un instant.';
+      } catch (err) { msg.textContent = `Essai non lancé : ${err.message}`; }
+      checking = false;
+      draw(fresh || current);
+      host.querySelector('button')?.focus();
+    });
+    replace(host, accelRows(current, button), msg);
+  };
+  draw(state);
+  // Actualisation de la page : rien n'est redessiné pendant un essai, ni sans changement.
+  host.update = (next) => { if (!checking && JSON.stringify(next) !== shown) draw(next); };
+  return host;
+}
+
+function accelRows(state, button) {
+  const row = (label, s, extra = null) => [h('dt', {}, label), h('dd', {}, h('span', { class: `badge badge-${s.tone === 'ok' ? 'ok' : s.tone === 'warn' ? 'warn' : 'plain'}` },
+    s.tone === 'ok' ? 'Oui' : s.tone === 'warn' ? 'Non' : '—'), ' ', s.text, extra ? [' ', extra] : null)];
   return h('dl', { class: 'meta accel-list' },
     row('GPU pour l’analyse EBU R 103 (OpenCL)', accelStatus(state?.opencl, { enabled: state?.opencl_enabled !== false, offText: 'désactivée à l’installation (FFMPEG_OPENCL=off)' })),
     row('GPU pour les proxys (NVENC)', accelStatus(state?.nvenc)),
-    h('dt', {}, 'CPU'), h('dd', {}, resourcesText(state?.resources)));
+    h('dt', {}, 'CPU'), h('dd', {}, resourcesText(state?.resources)),
+    row('GPU détecté', gpuStatus(state?.gpu), button));
 }
 
 export function padQcCard({ api, signal }) {
@@ -113,7 +165,7 @@ export function padQcCard({ api, signal }) {
         + 'sonie (EBU R 128), structure MXF AS-10. Les réglages s’appliquent aux envois suivants.'),
       form,
       h('h3', {}, 'Accélérations et ressources'),
-      accelList(data.state),
+      accelList(data.state, { api, signal }),
       h('p', { class: 'help' }, 'Le nombre de CPU par conteneur FFmpeg et la détection du GPU se règlent à l’installation '
         + '(scripts/install.sh --ffmpeg-cpus, --with-gpu ou --no-gpu).'));
   };

@@ -521,8 +521,8 @@ class Launcher:
         with self.lock:
             running = [c for c in self.backend.jobs() if c["state"] in ("created", "running")]
             if self._cpu_running(running) >= self.limit:
-                return {k: cached[k] for k in ("available", "reason")} if cached else \
-                    {"available": False, "reason": f"{name} non vérifié : tous les conteneurs FFmpeg sont occupés"}
+                return {k: cached[k] for k in ("available", "reason")} if cached and not refresh else \
+                    {"available": False, "reason": f"{name} non vérifié : tous les conteneurs FFmpeg sont occupés", "conclusive": False}
             if api == "cuda":                        # python3 de l'image, mémoire d'une transcription sur GPU
                 job = JobIn(job_id=uuid.uuid4(), args=whisper_job.GPU_CHECK_ARGS, timeout_s=180, tool="python3",
                             size="large", gpu=True, gpu_api="cuda")
@@ -565,8 +565,8 @@ class Launcher:
         except Exception as exc:                                 # conteneur disparu, Docker injoignable : non conclu
             log.warning(f"vérification de {name} interrompue : nouvel essai à la prochaine demande", exc_info=True,
                         extra={"event": "gpu_check_interrupted", "api": api})
-            return {k: cached[k] for k in ("available", "reason")} if cached else \
-                {"available": False, "reason": f"{name} non vérifié : essai interrompu ({type(exc).__name__})"}
+            return {k: cached[k] for k in ("available", "reason")} if cached and not refresh else \
+                {"available": False, "reason": f"{name} non vérifié : essai interrompu ({type(exc).__name__})", "conclusive": False}
         finally:
             try:                                 # supprimé AVANT de cesser de le suivre : sinon compté comme orphelin
                 self.backend.remove(cid)

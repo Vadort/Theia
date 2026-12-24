@@ -104,12 +104,12 @@ export function allAlerts({ ready, system, stats, searchDegraded }) {
   return [...down, ...(system ? workerSummary(system).alerts : []), ...offline, ...(stats ? workflowAlerts(stats, online) : [])];
 }
 
-function ffmpegMeter(f) {
+function ffmpegMeter(f, accel) {
   return h('div', { class: 'ffmpeg-meter' },
     h('label', { for: 'ffmpeg-slots' }, h('strong', {}, 'Conteneurs FFmpeg : '), `${f.active} / ${f.limit} en cours`,
       h('span', { class: 'muted' }, ` (limite configurée ; ${f.absolute_max} au maximum)`)),
     h('progress', { id: 'ffmpeg-slots', max: String(f.limit), value: String(Math.min(f.active, f.limit)) }),
-    f.accel ? h('details', { class: 'accel-details' }, h('summary', {}, 'Accélérations GPU et CPU par conteneur'), accelList(f.accel)) : null);
+    f.accel ? h('details', { class: 'accel-details', open: Boolean(accel?.closest('details')?.open) }, h('summary', {}, 'Accélérations GPU et CPU par conteneur'), accel) : null);
 }
 
 export { shortDuration };
@@ -157,6 +157,7 @@ export async function render({ api, state, main, params = {}, signal }) {
   const checked = h('p', { class: 'help' });
   const summary = h('div', { 'aria-live': 'polite' }, loadingState());
   const showWf = hasCap(state.me, 'workflows.view');
+  let accelNode = null;                       // gardé d'une actualisation à l'autre (essai du GPU en cours)
   const work = h('div', {}, loadingState());
   const system = h('div', {}, loadingState());
   const audit = hasCap(state.me, 'audit.view') ? h('div', {}) : null;
@@ -193,6 +194,10 @@ export async function render({ api, state, main, params = {}, signal }) {
     replace(summary, alerts.length ? h('ul', { class: 'notice-list' }, alerts.map((a) => h('li', { class: 'notice notice-warn' }, a)))
       : h('p', { class: `notice ${unknown ? 'notice-warn' : 'notice-ok'}` }, unknown ? 'L’état du système n’a pas pu être vérifié en entier.' : 'Tout fonctionne : aucun service arrêté, aucune tâche bloquée.'));
 
+    if (workers?.ffmpeg.accel) {
+      if (accelNode) accelNode.update(workers.ffmpeg.accel);
+      else accelNode = accelList(workers.ffmpeg.accel, { api: hasCap(state.me, 'settings.manage') ? api : null, signal });
+    }
     const rows = [];
     if (counts) {
       rows.push({ name: 'Indexation', role: 'analyse des médias déposés', pending: counts[0].total, running: counts[1].total, failed: counts[2].total,
@@ -209,7 +214,7 @@ export async function render({ api, state, main, params = {}, signal }) {
         failed: null, href: () => '#/workflows' });
     }
     replace(work, rows.length ? workTable(rows) : null, error(1, 'l’état des médias'), error(4, 'les jobs'), error(5, 'l’état des workflows'),
-      workers ? ffmpegMeter(workers.ffmpeg) : null,
+      workers ? ffmpegMeter(workers.ffmpeg, accelNode) : null,
       h('section', { 'aria-labelledby': 'h-failed' }, h('h2', { id: 'h-failed' }, 'Derniers médias en échec'),
         failed ? (failed.items.length ? h('ul', { class: 'plain-list' }, failed.items.map((a) => h('li', {},
           h('a', { href: `#/assets/${a.id}` }, a.title), h('span', { class: 'muted' }, ` — ${mediaTypeLabel(a.mime_type)}, ${formatDate(a.created_at)}`))))

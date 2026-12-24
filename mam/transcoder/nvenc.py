@@ -31,6 +31,8 @@ TEST_ARGS = ["-f", "lavfi", "-i", "color=c=black:s=256x256:r=25:d=0.4", "-frames
 # Preset x264 → preset NVENC (p1 le plus rapide … p7 la meilleure qualité).
 PRESETS = {"ultrafast": "p1", "superfast": "p2", "veryfast": "p3", "faster": "p4", "fast": "p4", "medium": "p5",
            "slow": "p6", "slower": "p7", "veryslow": "p7"}
+# Vérification non conclue : nouvel essai après ce délai, sans attendre FFMPEG_*_CHECK_SECONDS.
+RETRY_SECONDS = 15
 # Codecs vidéo encodables par NVENC (formats pivot exclus).
 NVENC_CODECS = {"h264", "libx264", "hevc", "av1"}
 
@@ -40,6 +42,7 @@ class NvencStatus:
     available: bool
     reason: str
     checked_at: float = 0.0
+    conclusive: bool = True          # False : rien n'a pu être vérifié (lanceur qui redémarre, conteneurs tous occupés)
 
     def as_dict(self) -> dict:
         return {"available": self.available, "reason": self.reason}
@@ -113,7 +116,7 @@ def detect_local(run: Callable = subprocess.run, devices: Callable[[], list[str]
 class NvencDetector:
     """Statut d'une accélération GPU (NVENC ; OpenCL de l'analyse R 103 : mam.transcoder.opencl) mis en cache (`ttl`
     secondes), recalculé à la demande ; invalidé après un échec en cours de job. `on_status` reçoit chaque nouveau
-    statut (publication pour l'interface : mam.transcoder.accel)."""
+    statut conclu (publication pour l'interface : mam.transcoder.accel) : un service qui redémarre n'est pas un GPU absent."""
 
     def __init__(self, probe: Callable[[], NvencStatus], ttl: float = 300, mode: str = "auto", clock=time.time,
                  name: str = "NVENC", off_reason: str = "NVENC désactivé (FFMPEG_NVENC=off)",
@@ -127,18 +130,42 @@ class NvencDetector:
         if self.mode == "off":
             return NvencStatus(False, self.off_reason, self.clock())
         with self._lock:
-            fresh = self._status is None or self.clock() - self._status.checked_at >= self.ttl
+            ttl = self.ttl if self._status is None or self._status.conclusive else min(self.ttl, RETRY_SECONDS)
+            fresh = self._status is None or self.clock() - self._status.checked_at >= ttl
             if fresh:
                 try:
                     self._status = self.probe()
                 except Exception as exc:                      # la détection ne doit jamais bloquer un job
-                    self._status = NvencStatus(False, f"détection {self.name} impossible : {exc}", self.clock())
+                    self._status = NvencStatus(False, f"détection {self.name} impossible : {exc}", self.clock(), False)
                 log.info(f"disponibilité de {self.name}", extra={"accel": self.name, "available": self._status.available,
                                                                   "reason": self._status.reason[:200]})
             status = self._status
-        if fresh:
+        if fresh and status.conclusive:
             self._publish(status)
         return status
+
+    def check_at_startup(self, sleep=time.sleep) -> None:
+        """Première vérification, sans retarder le service : recommencée tant qu'elle n'a pas pu conclure."""
+        def run() -> None:
+            while not self.status().conclusive:
+                sleep(RETRY_SECONDS)
+        threading.Thread(target=run, name=f"{self.name}-check", daemon=True).start()
+
+    def refresh(self, probe: Callable[[], NvencStatus] | None = None) -> bool:
+        """Nouvel essai demandé depuis l'interface, sans attendre le délai. False : rien n'a pu être vérifié, le dernier
+        résultat connu est gardé."""
+        if self.mode == "off":
+            return True
+        try:
+            status = (probe or self.probe)()
+        except Exception as exc:
+            log.info(f"nouvel essai de {self.name} non conclu : {exc}", extra={"event": "accel_refresh_pending"})
+            return False
+        if status.conclusive:
+            with self._lock:
+                self._status = status
+            self._publish(status)
+        return status.conclusive
 
     def invalidate(self, reason: str) -> None:
         """Après un échec : mode CPU jusqu'à la prochaine vérification (TTL)."""

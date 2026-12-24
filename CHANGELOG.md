@@ -25,6 +25,7 @@ Première version publique, en préparation (0.1.0).
   ancienne base gardée pour revenir en arrière
 - Subclips : chacun est aussi un média (fiche, ID, proxy, vignette, métadonnées), sans copie de l'original
 - Subclips d'enregistrements `.ts` et `.mpg` exacts à l'image près : image perdue au début et proxy refusé corrigés
+- GPU : un service qui redémarre n'est plus affiché comme un GPU absent (nouvel essai toutes les 15 s) ; modèle de la carte et pilote affichés, bouton « Revérifier »
 - Fiche média : bouton « Envoyer vers un workflow », onglet « Workflows » (jobs du média, en cours et passés), bouton de retour du subclip vers son média d'origine
 - Ingest : le direct s'ouvre dans une petite fenêtre flottante, à agrandir au besoin
 - Accueil refait : médias à reprendre là où la lecture s'est arrêtée, traitements en cours, dépôts de la semaine, validations et échecs à traiter

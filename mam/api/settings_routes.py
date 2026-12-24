@@ -102,7 +102,19 @@ class ResourcesOut(BaseModel):
     host_cpus: int | None = Field(None, description="CPU du serveur des conteneurs FFmpeg")
 
 
+class GpuOut(BaseModel):
+    models: list[str] = Field(default_factory=list, description="cartes NVIDIA vues par le pilote ; vide : aucune")
+    driver: str | None = Field(None, description="version du pilote NVIDIA")
+
+
+class RefreshOut(BaseModel):
+    id: str
+    done: bool = Field(True, description="False : un essai n'a pas pu être fait (service en redémarrage, conteneurs occupés)")
+
+
 class AccelStateOut(BaseModel):
+    refresh: RefreshOut | None = Field(None, description="dernier essai demandé et terminé")
+    gpu: GpuOut | None = Field(None, description="carte graphique du serveur de transcodage ; None : transcoder pas encore démarré")
     opencl: AccelOut | None = Field(None, description="analyse EBU R 103 sur GPU NVIDIA (OpenCL) ; None : jamais vérifiée")
     nvenc: AccelOut | None = Field(None, description="encodage NVIDIA des proxys (NVENC) ; None : jamais vérifié")
     resources: ResourcesOut | None = Field(None, description="ressources FFmpeg ; None : transcoder pas encore démarré")
@@ -128,7 +140,7 @@ def _accel_state(queue: TaskQueue) -> AccelStateOut:
         data = accel.read(queue.r)
     except Exception:
         data = {}
-    return AccelStateOut(opencl=data.get("opencl"), nvenc=data.get("nvenc"), resources=data.get("resources"),
+    return AccelStateOut(refresh=data.get("refresh"), gpu=data.get("gpu"), opencl=data.get("opencl"), nvenc=data.get("nvenc"), resources=data.get("resources"),
                          opencl_enabled=get_settings().ffmpeg_opencl != "off")
 
 
@@ -142,6 +154,14 @@ def get_pad_qc(db: Annotated[Session, Depends(get_db)], queue: Annotated[TaskQue
                _: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> PadQcOut:
     """Réglage de l'analyse EBU R 103 du contrôle PAD et état des accélérations (GPU OpenCL, NVENC, CPU par conteneur)."""
     return _pad_out(db, queue)
+
+
+@router.post("/pad-qc/gpu-check", status_code=status.HTTP_202_ACCEPTED)
+def check_gpu(queue: Annotated[TaskQueue, Depends(get_queue)],
+              _: Annotated[Principal, Depends(require_capability("settings.manage"))]) -> dict:
+    """Demande au transcoder un nouvel essai réel du GPU (OpenCL et NVENC). Terminé quand `state.refresh.id` de
+    `GET /settings/pad-qc` vaut l'identifiant renvoyé."""
+    return {"id": accel.request_refresh(queue.r)}
 
 
 @router.put("/pad-qc", response_model=PadQcOut)

@@ -184,6 +184,80 @@ def test_detector_publishes_each_new_status_and_never_fails_on_publication():
     assert NvencDetector(lambda: NvencStatus(True, "x"), mode="off", off_reason="désactivé").status().reason == "désactivé"
 
 
+def test_restarting_launcher_is_not_a_missing_gpu():
+    """Mise à jour : le lanceur redémarre pendant la vérification. Rien n'est affiché, nouvel essai 15 s plus tard."""
+    now, seen, answers = [100.0], [], [ConnectionRefusedError("refusé"), NvencStatus(False, "occupés", 115.0, False), NvencStatus(True, "ok", 130.0)]
+
+    def probe():
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    det = NvencDetector(probe, ttl=300, clock=lambda: now[0], name="OpenCL", on_status=seen.append)
+    assert not det.status().available and not det.status().available and len(answers) == 2     # un seul essai par délai
+    now[0] = 115.0
+    assert not det.status().available and seen == []
+    now[0] = 130.0
+    assert det.status().available and [x.available for x in seen] == [True]
+    # Au démarrage : recommencée jusqu'à une réponse.
+    import threading
+    done, tries = threading.Event(), []
+
+    def later():
+        tries.append(1)
+        if len(tries) < 3:
+            raise ConnectionRefusedError("refusé")
+        return NvencStatus(True, "ok", now[0])
+
+    def sleep(seconds):
+        now[0] += seconds
+    NvencDetector(later, ttl=300, clock=lambda: now[0], on_status=lambda s: done.set()).check_at_startup(sleep=sleep)
+    assert done.wait(5) and len(tries) == 3
+
+
+def test_refresh_asked_from_the_interface():
+    """Bouton « Revérifier » : essai recommencé tant qu'il ne peut pas conclure ; le dernier résultat connu est gardé."""
+    import threading
+
+    import fakeredis
+    r = fakeredis.FakeRedis(decode_responses=True)
+    answers = [ConnectionRefusedError("refusé"), NvencStatus(False, "occupés", 5.0, False), NvencStatus(True, "ok", 9.0)]
+
+    def probe():
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    det = NvencDetector(lambda: NvencStatus(False, "ancien", 1.0), ttl=300, clock=lambda: 2.0, name="OpenCL",
+                        on_status=accel.publisher(r, "opencl"))
+    det.status()
+    assert det.refresh(probe) is False and accel.read(r)["opencl"]["reason"] == "ancien"
+    token = accel.request_refresh(r)
+    assert accel.request_refresh(r) == token                                    # demande en cours : partagée
+    stop = threading.Event()
+    thread = threading.Thread(target=accel.serve_refresh, args=(r, [lambda: det.refresh(probe)], stop, 0.01, 0.01))
+    thread.start()
+    for _ in range(300):
+        if accel.read(r)["refresh"]:
+            break
+        stop.wait(0.02)
+    stop.set()
+    thread.join(5)
+    data = accel.read(r)
+    assert data["refresh"] == {"id": token, "done": True} and data["opencl"]["available"] is True and answers == []
+    assert det.status().available and accel.request_refresh(r) != token
+    assert NvencDetector(probe, mode="off").refresh() is True
+
+
+def test_gpu_model_read_from_the_driver(tmp_path):
+    assert accel.detect_gpu(str(tmp_path)) == {"models": [], "driver": None}
+    card = tmp_path / "gpus" / "0000:0f:00.0"
+    card.mkdir(parents=True)
+    (card / "information").write_text("Model: \t\t NVIDIA GeForce GTX 1050 Ti\nIRQ:   \t\t 32\n")
+    (tmp_path / "version").write_text("NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.196.07  Wed Oct  7 19:57:28 UTC 2026\n")
+    assert accel.detect_gpu(str(tmp_path)) == {"models": ["NVIDIA GeForce GTX 1050 Ti"], "driver": "580.196.07"}
+
+
 def test_status_published_for_the_interface():
     import fakeredis
     r = fakeredis.FakeRedis(decode_responses=True)
@@ -192,6 +266,7 @@ def test_status_published_for_the_interface():
     data = accel.read(r)
     assert data["opencl"] == {"available": False, "reason": "aucun GPU", "checked_at": 12.0}
     assert data["resources"]["container_cpus"] == 1.5 and data["nvenc"] is None
+    assert set(data["gpu"]) == {"models", "driver"}
 
 
 # --- Lanceur : essai dans un conteneur de job muni du GPU ------------------------------------------------------
@@ -351,6 +426,8 @@ def test_pad_qc_settings_api(ctx):
     body = r.json()
     assert body["engine"] == "auto" and body["short_all"] is False and body["state"]["opencl"]["available"] is True
     assert body["state"]["nvenc"] is None and body["state"]["opencl_enabled"] is True
+    check = client.post("/settings/pad-qc/gpu-check", headers=h)
+    assert check.status_code == 202 and check.json()["id"] == client.post("/settings/pad-qc/gpu-check", headers=h).json()["id"]
     assert client.put("/settings/pad-qc", headers=h, json={"engine": "gpu", "fps": 1}).status_code == 422
     assert client.put("/settings/pad-qc", headers=h, json={"engine": "cpu", "fps": 30}).status_code == 422
     r = client.put("/settings/pad-qc", headers=h, json={"engine": "cpu", "fps": 0.5, "short_all": True})

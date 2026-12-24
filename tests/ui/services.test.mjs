@@ -1532,7 +1532,7 @@ test('classer en lecture seule et stockages Send to dans l’éditeur', async ()
 });
 
 test('contrôle PAD : état des accélérations, moteur des prochains envois, échantillonnage, rapport', async () => {
-  const { accelStatus, nextEngineText, resourcesText, samplingText } = await import('../../mam/ui/static/js/pad-qc.js');
+  const { accelStatus, gpuStatus, nextEngineText, resourcesText, samplingText } = await import('../../mam/ui/static/js/pad-qc.js');
   const { analysisText } = await import('../../mam/ui/static/js/send.js');
   // État jamais vérifié : signalé, jamais présenté comme disponible.
   assert.equal(accelStatus(null).tone, 'muted');
@@ -1542,6 +1542,9 @@ test('contrôle PAD : état des accélérations, moteur des prochains envois, é
   assert.equal(no.tone, 'warn');
   assert.match(no.text, /CPU utilisé : aucun GPU NVIDIA accessible/);
   assert.match(accelStatus({ available: true, reason: 'x' }, { enabled: false, offText: 'FFMPEG_OPENCL=off' }).text, /Non utilisée : FFMPEG_OPENCL=off/);
+  assert.deepEqual(gpuStatus({ models: ['NVIDIA GeForce GTX 1050 Ti'], driver: '580.196.07' }), { tone: 'ok', text: 'NVIDIA GeForce GTX 1050 Ti · pilote 580.196.07' });
+  assert.equal(gpuStatus({ models: [] }).tone, 'warn');
+  assert.equal(gpuStatus(null).tone, 'muted');
   // Moteur annoncé : CPU imposé, GPU désactivé, GPU disponible, GPU absent.
   assert.match(nextEngineText('cpu', { opencl_enabled: true, opencl: { available: true } }), /CPU \(imposé\)/);
   assert.match(nextEngineText('auto', { opencl_enabled: false }), /désactivé à l’installation/);
@@ -1777,4 +1780,14 @@ test('recherche avancée : critères lus, écrits, repris des anciens liens et n
   assert.equal(label('shot_date:gte:2026-12-01'), 'Date de tournage à partir du 01/12/2026');
   assert.equal(label('f.pad:is:oui'), 'PAD est Oui (coché)');
   assert.deepEqual(activeFilters({ where: 'type:is:audio;size:gt:1073741824' }).map((f) => [f.key, f.index]), [['where', 0], ['where', 1]]);
+});
+
+test('GPU : bouton « Revérifier », attend le résultat de sa demande', async () => {
+  const { checkGpu } = await import('../../mam/ui/static/js/pad-qc.js');
+  const wait = async () => {};
+  const fake = (states) => ({ checkGpu: async () => ({ id: 'b' }), padQcSettings: async () => ({ state: states.length > 1 ? states.shift() : states[0] }) });
+  const ok = { refresh: { id: 'b', done: true }, opencl: { available: true } };
+  assert.equal(await checkGpu(fake([{ refresh: null }, { refresh: { id: 'a', done: true } }, ok]), { wait }), ok);
+  assert.equal(await checkGpu(fake([{ refresh: { id: 'b', done: false } }]), { wait }), null);
+  assert.equal(await checkGpu(fake([{ refresh: null }]), { wait }), null);
 });

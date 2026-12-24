@@ -161,7 +161,7 @@ def test_ffmpeg_slots_and_aux_services(api, monkeypatch):
     body = client.get("/system/workers").json()
     accel = body["ffmpeg"].pop("accel")
     assert body["ffmpeg"] == {"active": 2, "limit": 12, "absolute_max": 12}   # 20 configuré : jamais plus de 12
-    assert accel == {"nvenc": None, "opencl": None, "resources": None, "opencl_enabled": True}  # rien d'inventé
+    assert accel == {"gpu": None, "refresh": None, "nvenc": None, "opencl": None, "resources": None, "opencl_enabled": True}  # rien d'inventé
     assert {s["service"]: s["online"] for s in body["services"]} == {"ingest": True, "storage-mounter": False,
                                                                        "workflow": True}
     queue.r.set("mam:workflow:heartbeat", str(now - 600))           # plus de nouvelles depuis 10 min : arrêté

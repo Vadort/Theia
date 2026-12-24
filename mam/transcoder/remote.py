@@ -149,33 +149,33 @@ class LauncherRunner:
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
 
-    def nvenc_status(self) -> "NvencStatus":
+    def nvenc_status(self, refresh: bool = False) -> "NvencStatus":
         """NVENC réellement utilisable dans un conteneur de job (vérifié par le lanceur, encodage d'essai)."""
         from mam.transcoder.nvenc import NvencStatus
-        r = self.http.request("GET", f"{self.url}/nvenc", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=180))
+        r = self.http.request("GET", f"{self.url}/nvenc{'?refresh=true' if refresh else ''}", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=180))
         if r.status != 200:
             raise LauncherError(f"lanceur : statut NVENC indisponible (HTTP {r.status})")
         data = json.loads(r.data)
-        return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time())
+        return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time(), data.get("conclusive", True))
 
-    def opencl_status(self) -> "NvencStatus":
+    def opencl_status(self, refresh: bool = False) -> "NvencStatus":
         """Analyse EBU R 103 sur GPU (OpenCL) réellement utilisable dans un conteneur de job (essai vérifié par le
         lanceur)."""
         from mam.transcoder.nvenc import NvencStatus
-        r = self.http.request("GET", f"{self.url}/opencl", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=180))
+        r = self.http.request("GET", f"{self.url}/opencl{'?refresh=true' if refresh else ''}", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=180))
         if r.status != 200:
             raise LauncherError(f"lanceur : statut OpenCL indisponible (HTTP {r.status})")
         data = json.loads(r.data)
-        return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time())
+        return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time(), data.get("conclusive", True))
 
-    def cuda_status(self) -> "NvencStatus":
+    def cuda_status(self, refresh: bool = False) -> "NvencStatus":
         """Transcription Whisper sur GPU (CUDA) réellement utilisable dans un conteneur de job (essai du lanceur)."""
         from mam.transcoder.nvenc import NvencStatus
-        r = self.http.request("GET", f"{self.url}/cuda", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=240))
+        r = self.http.request("GET", f"{self.url}/cuda{'?refresh=true' if refresh else ''}", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=240))
         if r.status != 200:
             raise LauncherError(f"lanceur : statut CUDA indisponible (HTTP {r.status})")
         data = json.loads(r.data)
-        return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time())
+        return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time(), data.get("conclusive", True))
 
     def capacity(self) -> dict:
         r = self.http.request("GET", f"{self.url}/capacity", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=10))
