@@ -6,6 +6,7 @@ import { THEMES, applyTheme, setTheme, storedTheme } from './theme.js';
 import { startTranslation } from './i18n.js';
 import { accountLinks, canUpload, capLabel, hasCap, navFor } from './perm.js';
 import { buildHash, matchRoute, parseHash } from './router.js';
+import { enhanceSelects } from './select-menu.js';
 import { loadSession, resetState, state } from './store.js';
 import { watchFailures } from './toasts.js';
 import { jobsBadge, mergeCounts } from './jobs-count.js';
@@ -271,6 +272,7 @@ document.addEventListener('keydown', (e) => {
   const field = document.getElementById('global-search');
   if (field) { e.preventDefault(); field.focus(); }
 });
+enhanceSelects();
 document.addEventListener('pointerover', preload, { passive: true });
 document.addEventListener('focusin', preload);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state.me) refreshJobsBadge(); });

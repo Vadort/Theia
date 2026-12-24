@@ -49,6 +49,8 @@ Au premier démarrage, l'interface ouvre la page **Configuration initiale** pour
 
 **Légèreté** : à l'ouverture, seul le cadre et la page demandée sont téléchargés (environ 70 Ko compressés pour la connexion) ; chaque autre page l'est à sa première ouverture, préparée dès le survol de son lien, et le dictionnaire anglais seulement en anglais. Ni bibliothèque, ni police, ni image externe ; les animations (fondu, survol) sont en CSS et coupées si le système demande moins de mouvement.
 
+**Listes de choix** : toutes les listes déroulantes ouvrent le même menu, au style de l'interface (`js/select-menu.js`). Taper du texte filtre les choix, sans tenir compte des accents ni des majuscules ; flèches, Début, Fin, Entrée et Échap fonctionnent au clavier. Dans une liste de dossiers, le chemin parent est en gris. Sur un écran tactile, le menu du téléphone est gardé.
+
 **Une seule commande par action** : la recherche se fait par le champ de l'en-tête (toutes les pages, touche « / ») ; le dépôt par « Déposer » dans l'en-tête, ou « Déposer ici » dans un dossier de la bibliothèque (dossier présélectionné) ; « Nouvelle source SRT » et « Ajouter un stockage » sont en haut de leur page (les états vides y renvoient) ; une source se modifie par « Modifier » sur sa carte (destination comprise) ; la version actuelle d'un média se télécharge par « Télécharger l'original » (l'historique propose les versions précédentes) ; « Effacer les filtres » est dans la barre des filtres actifs. Vérifié par le parcours e2e.
 
 ### Langue de l'interface
