@@ -973,3 +973,59 @@ def test_cancelling_a_run_drops_its_waiting_jobs_at_once(media_world):
     assert client.post(f"/workflow-runs/{one_run(Session).id}/cancel", headers=h["alice"]).status_code == 200
     with Session() as s:                                     # sans attendre qu'une place se libère
         assert s.scalars(select(WorkflowMediaJob)).one().status == "cancelled"
+
+
+def _r103_runner(tmp_path, monkeypatch, calls, fail_gpu=False, available=True):
+    """MediaRunner avec un GPU OpenCL simulé ; `calls` : [(moteur demandé, arguments)]."""
+    from types import SimpleNamespace
+    invalidated = []
+
+    def ffmpeg(args, timeout, on_progress=None, duration=None, idle_timeout=None, gpu=False, **kw):
+        calls.append((gpu, args))
+        if fail_gpu and gpu == "opencl":
+            raise RuntimeError("clBuildProgram failed")
+        graph = args[args.index("-filter_complex") + 1]
+        path = graph.split("signalstats.YAVG:file=")[1].split("[")[0]
+        with open(path, "w") as f:
+            f.write("frame:0 pts:0 pts_time:0\nlavfi.signalstats.YAVG=20\n")
+    opencl = SimpleNamespace(status=lambda: SimpleNamespace(available=available), invalidate=invalidated.append)
+    r = media.MediaRunner(None, None, str(tmp_path), ffmpeg=ffmpeg, require_mount=False, opencl=opencl,
+                          probe=lambda p, *a, **k: {"streams": [dict(H264[0], width=1920, height=1080)], "format": {"duration": "60"}})
+    monkeypatch.setattr(r, "_fetch", lambda *a, **k: open(a[2], "wb").close())
+    monkeypatch.setattr(r, "_step", lambda *a, **k: None)
+    monkeypatch.setattr(r, "_progress", lambda *a, **k: None)
+    monkeypatch.setattr(r, "_launch", lambda job_id, run: run())
+    return r, invalidated
+
+
+R103 = {"source_key": "originals/x", "options": {"gamut": True, "gamut_tolerance": 1, "gamut_sample": "full"}}
+
+
+def test_qc_gamut_runs_on_gpu_when_usable(tmp_path, monkeypatch):
+    calls = []
+    r, invalidated = _r103_runner(tmp_path, monkeypatch, calls)
+    out = r._qc(uuid.uuid4(), R103)
+    [(gpu, args)] = calls
+    assert gpu == "opencl" and args[0] == "-init_hw_device" and "program_opencl" in args[args.index("-filter_complex") + 1]
+    assert {c["key"]: c["ok"] for c in out["checks"]}["gamut"] and not invalidated
+
+
+def test_qc_gamut_falls_back_to_cpu(tmp_path, monkeypatch):
+    calls = []
+    r, invalidated = _r103_runner(tmp_path, monkeypatch, calls, fail_gpu=True)
+    out = r._qc(uuid.uuid4(), R103)
+    assert [g for g, _ in calls] == ["opencl", False] and "program_opencl" not in " ".join(calls[1][1])
+    assert {c["key"]: c["ok"] for c in out["checks"]}["gamut"] and "clBuildProgram" in invalidated[0]
+    calls.clear()
+    _r103_runner(tmp_path, monkeypatch, calls, available=False)[0]._qc(uuid.uuid4(), R103)
+    assert [g for g, _ in calls] == [False]
+
+
+def test_grouped_analyses_keep_gamut_on_gpu(tmp_path, monkeypatch):
+    calls = []
+    r, _ = _r103_runner(tmp_path, monkeypatch, calls)
+    also = [{"node": "s", "kind": "scenes", "params": {"threshold": 0.4}}]
+    out = r._analyses(uuid.uuid4(), "qc", {**R103, "also": also})
+    [(gpu, args)] = calls
+    assert gpu == "opencl" and args.count("-i") == 1 and args.index("-init_hw_device") < args.index("-i")
+    assert out["also"] == {"s": {"scenes": []}}

@@ -666,7 +666,8 @@ workflow :
   dernier fichier produit ; de même pour HDR → SDR, un intermédiaire XDCAM ou des réglages de son contraires.
 - **Analyses du même fichier** (l'original ou le proxy) : PSE, « Contrôle qualité », « Silences, noirs et figés », « Analyser » avec la sonie, changements de
   plan des marqueurs. La première fait aussi celles que le job atteindra à coup sûr ; les suivantes trouvent leur résultat prêt.
-  Elle dure donc plus longtemps, l'ensemble beaucoup moins. Mêmes mesures qu'une analyse seule. Jusqu'à la Full HD.
+  Elle dure donc plus longtemps, l'ensemble beaucoup moins. Mêmes mesures qu'une analyse seule. Jusqu'à la Full HD. Le contrôle des couleurs (gamut EBU R 103) du « Contrôle qualité » est calculé par le
+  **GPU (OpenCL)** s'il est utilisable, sinon par le processeur, avec le même résultat ; un échec du GPU refait l'analyse sur processeur.
 
 Un passage regroupé qui échoue est refait brique par brique. Mesures sur un Xeon W3550 et une GTX 1050 Ti (720p) : conversion
 et incrustation 28,6 → 17,1 s, quatre analyses 20,3 → 12,2 s.

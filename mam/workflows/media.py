@@ -561,9 +561,17 @@ def gamut_sampled(opts: dict) -> bool:
     return opts.get("gamut_sample") == "sample" and not (opts["max_black"] or opts["max_freeze"])
 
 
-def qc_args(src: str, work: str, opts: dict, has_video: bool, has_audio: bool, threads: int = 2) -> list[str] | None:
+def with_opencl(args: list[str]) -> list[str]:
+    """Options globales du GPU pour l'analyse EBU R 103 par OpenCL (mam.pad.gamut_filter)."""
+    from mam.pad import OPENCL_DEVICE
+    return ["-init_hw_device", OPENCL_DEVICE, "-filter_hw_device", "r103", *args]
+
+
+def qc_args(src: str, work: str, opts: dict, has_video: bool, has_audio: bool, threads: int = 2, engine: str = "cpu",
+            size: tuple[int, int] | None = None) -> list[str] | None:
     """Un seul passage FFmpeg : noirs, images figées (vidéo), silences et sonie (1re piste son), valeurs écrites dans
-    des fichiers du dossier du job (lus ensuite par evaluate_qc). None : rien à décoder."""
+    des fichiers du dossier du job (lus ensuite par evaluate_qc). None : rien à décoder. `engine` « opencl » : gamut
+    EBU R 103 calculé par le GPU (même résultat au pixel près ; ajouter with_opencl) ; `size` : dimensions de l'image."""
     graphs, maps = [], []
     if has_video and (opts["max_black"] or opts["max_freeze"]):
         chain = []
@@ -581,7 +589,7 @@ def qc_args(src: str, work: str, opts: dict, has_video: bool, has_audio: bool, t
     if has_video and opts.get("gamut"):
         from mam.pad import gamut_filter
         sampled = gamut_sampled(opts)
-        graphs.append(gamut_filter(f"{work}/gamut.txt", 1.0 if sampled else 0, "cpu") + "[gq]")
+        graphs.append(gamut_filter(f"{work}/gamut.txt", 1.0 if sampled else 0, engine, size=size) + "[gq]")
         maps += ["-map", "[gq]"]
         if sampled:
             pre += ["-skip_frame:v", "nokey"]
@@ -1193,6 +1201,8 @@ class MediaRunner:
                 log.warning("traitement sur GPU en échec : nouvel essai (%s)", attempts[i + 1][0],
                             extra={"event": "workflow_media_gpu_fallback", "job_id": str(job_id), "mode": name,
                                    "next": attempts[i + 1][0], "error": " ".join(str(exc).split())[:400]})
+                if name == "opencl" and self.opencl is not None:
+                    self.opencl.invalidate(" ".join(str(exc).split())[:300])    # écarté jusqu'à la prochaine vérification
                 if dst and os.path.exists(dst):
                     os.remove(dst)
         raise JobFailed("aucun essai")
@@ -1202,6 +1212,17 @@ class MediaRunner:
         from mam.transcoder.gpu import with_hwaccel
         mode = self._decode_mode(info)
         return ([("nvdec", with_hwaccel(args, src), True)] if mode else []) + [("cpu", args, False)]
+
+    def _opencl_attempt(self, args: list[str]) -> list:
+        """Premier essai du gamut EBU R 103 : GPU par OpenCL, s'il est réellement utilisable (sinon : aucun essai)."""
+        usable = self.opencl is not None and self.opencl.status().available
+        return [("opencl", with_opencl(args), "opencl")] if usable else []
+
+    @staticmethod
+    def _size(info: dict | None) -> tuple[int, int] | None:
+        from mam.transcoder.gpu import video_stream
+        v = video_stream(info or {}) or {}
+        return (int(v["width"]), int(v["height"])) if v.get("width") and v.get("height") else None
 
     def _probe_quiet(self, path: str) -> dict | None:
         try:
@@ -1536,14 +1557,16 @@ class MediaRunner:
             streams = info.get("streams") or []
             has_video = any(s.get("codec_type") == "video" for s in streams)
             has_audio = any(s.get("codec_type") == "audio" for s in streams)
-            args = qc_args(src, work, opts, has_video, has_audio, self.threads) if streams and qc_needs_decode(opts) else None
+            make = lambda engine: qc_args(src, work, opts, has_video, has_audio, self.threads, engine, self._size(info))
+            args = make("cpu") if streams and qc_needs_decode(opts) else None
             if args:
                 try:
                     duration = float((info.get("format") or {}).get("duration") or 0) or None
                 except ValueError:
                     duration = None
                 self._step(job_id, "analyse du contenu (noirs, figés, silences, sonie, niveaux)", 8)
-                self._ff_attempts(job_id, self._decode_attempts(args, src, info if has_video else None), duration, 8, 98)
+                gpu = self._opencl_attempt(make("opencl")) if has_video and opts.get("gamut") else []
+                self._ff_attempts(job_id, gpu + self._decode_attempts(args, src, info if has_video else None), duration, 8, 98)
             return evaluate_qc(info, opts, work if args else None)
 
     def _op(self, job_id, p: dict) -> dict:
@@ -1856,7 +1879,7 @@ class MediaRunner:
                 v = video_stream(info) or {}
                 if not v or int(v.get("width") or 0) * int(v.get("height") or 0) > 1920 * 1200:   # mémoire d'un conteneur
                     return None
-                parts, finish = [], {}
+                parts, on_gpu, finish = [], [], {}
                 for i, (node, k, q) in enumerate([(None, kind, p)] + [(a["node"], a["kind"], a["params"]) for a in p["also"]]):
                     sub = os.path.join(work, f"analyse{i}")
                     os.makedirs(sub)
@@ -1864,12 +1887,15 @@ class MediaRunner:
                     if made and join_analyses([*parts, made[0]]):
                         parts.append(made[0])
                         finish[node] = made[1]
+                        gamut = k == "qc" and clean_qc(q["options"]).get("gamut")
+                        on_gpu.append(self._analysis(k, q, src, sub, info, "opencl")[0] if gamut else made[0])
                     elif node is None:
                         return None
                 if len(parts) < 2:
                     return None
                 self._step(job_id, f"{len(parts)} analyses en un seul passage", 8)
-                self._ff_attempts(job_id, self._decode_attempts(join_analyses(parts), src, info), self._seconds(info), 8, 98)
+                gpu = self._opencl_attempt(join_analyses(on_gpu)) if on_gpu != parts else []
+                self._ff_attempts(job_id, gpu + self._decode_attempts(join_analyses(parts), src, info), self._seconds(info), 8, 98)
                 results = {node: done() for node, done in finish.items()}
                 return {**results.pop(None), "also": results}
         except (JobFailed, FFmpegTimeout):
@@ -1879,7 +1905,7 @@ class MediaRunner:
                         extra={"event": "workflow_media_ungrouped", "job_id": str(job_id), "error": " ".join(str(exc).split())[:400]})
             return None
 
-    def _analysis(self, kind: str, p: dict, src: str, work: str, info: dict):
+    def _analysis(self, kind: str, p: dict, src: str, work: str, info: dict, engine: str = "cpu"):
         """(arguments FFmpeg, lecture du résultat) d'une analyse : les mêmes que la brique seule ; None : rien à décoder."""
         from mam.pad import parse_r128
         from mam.workflows import delivery_ops as dops
@@ -1897,7 +1923,7 @@ class MediaRunner:
                     lambda: {"pse": ops.parse_pse(text("pse.txt"), ops.probe_fps(info) or 25)})
         if kind == "qc":
             opts = clean_qc(p["options"])
-            args = qc_args(src, work, opts, True, audio, self.threads) if qc_needs_decode(opts) else None
+            args = qc_args(src, work, opts, True, audio, self.threads, engine, self._size(info)) if qc_needs_decode(opts) else None
             return (args, lambda: evaluate_qc(info, opts, work)) if args else None
         if kind == "scenes":
             return (dops.scenes_args(src, work, float(p.get("threshold", 0.4)), self.threads),
