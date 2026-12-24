@@ -26,7 +26,8 @@ import enum
 import uuid
 from collections.abc import Iterable
 
-from sqlalchemy import ARRAY, Text, Uuid, any_, cast, literal, select
+from sqlalchemy import any_, bindparam, select
+from sqlalchemy.types import UserDefinedType
 from sqlalchemy.orm import Session
 
 from mam import rights_cache
@@ -240,13 +241,23 @@ def readable_folder_ids(db: Session, principal: Principal) -> set[uuid.UUID]:
     return {fid for fid, rights in folder_rights_map(db, principal).items() if Right.READ in rights}
 
 
+class _UuidArrayText(UserDefinedType):
+    """Tableau d'UUID envoyé en un texte, typé dès la lecture de la requête (« $1::UUID[] »). Surtout pas CAST(texte AS UUID[]) :
+    PostgreSQL refait alors la conversion de toute la liste pour CHAQUE ligne lue (page Jobs : 20 s avec 800 dossiers)."""
+    cache_ok = True
+    render_bind_cast = True
+
+    def get_col_spec(self, **_kw) -> str:
+        return "UUID[]"
+
+
 def in_folders(db: Session | str, column, folder_ids: Iterable[uuid.UUID]):
     """Condition « column est l'un de ces dossiers ». PostgreSQL : la liste part en UN paramètre (texte d'un tableau) ; avec IN,
     chaque dossier est un paramètre et sa préparation coûte plus que la requête elle-même (milliers de dossiers). `db` : session, ou nom du dialecte."""
     ids = list(folder_ids)
     if (db if isinstance(db, str) else db.get_bind().dialect.name) != "postgresql":
         return column.in_(ids)
-    return column == any_(cast(literal("{" + ",".join(map(str, ids)) + "}", Text), ARRAY(Uuid)))
+    return column == any_(bindparam(None, "{" + ",".join(map(str, ids)) + "}", type_=_UuidArrayText(), unique=True))
 
 
 def create_folder(db: Session, name: str, parent: Folder | None) -> Folder:

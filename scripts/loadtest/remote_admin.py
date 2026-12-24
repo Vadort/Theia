@@ -121,13 +121,16 @@ with get_session() as db:
         cands += [a for a in db.scalars(select(Asset).where(Asset.folder_id.in_(test_subs))) if a not in cands] if test_subs else []
         cands += [a for a in (db.get(Asset, uuid.UUID(i)) for i in listed) if a is not None and a not in cands]
         p = Principal(user=admin) if admin else None
-        for a in cands:
-            if a.created_at >= since and (str(a.id) in listed or (folder and a.folder_id == folder.id)
-                                          or a.folder_id in test_subs) and p:
-                _delete_asset(db, st, p, a.id)
+        for aid in [a.id for a in cands]:
+            a = db.get(Asset, aid, populate_existing=True)
+            if a is None:                                # subclip : déjà supprimé avec son média d'origine
+                report["assets"] += 1
+            elif a.created_at >= since and (str(aid) in listed or (folder and a.folder_id == folder.id)
+                                            or a.folder_id in test_subs) and p:
+                _delete_asset(db, st, p, aid)
                 report["assets"] += 1
             else:
-                report["skipped"].append(f"asset {a.id}")
+                report["skipped"].append(f"asset {aid}")
         # 3. Enregistrements d'ingest de test (historique conservé par la suppression des sources)
         rec_ids = set(created.get("recordings", []))
         for r in db.scalars(select(IngestRecording).where(IngestRecording.source_name.like("LOADTEST%"))):

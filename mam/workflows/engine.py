@@ -296,6 +296,8 @@ def run_search_trigger(session_factory: Callable[[], Session], stop: threading.E
                 with session_factory() as db:
                     files_days = get_config(db)["files_days"]
                 sweep_work_files(session_factory, files_days)
+                if files_days:                           # 0 : fichiers des workflows gardés
+                    sweep_intermediates(session_factory)
             except Exception:
                 log.exception("nettoyage des fichiers de travail des workflows : erreur (nouvel essai)",
                               extra={"event": "workflow_files_sweep_error"})
@@ -337,6 +339,57 @@ def sweep_work_files(session_factory: Callable[[], Session], days: int, now: dat
     if removed:
         log.info("fichiers de travail des workflows supprimés : %d", removed, extra={"event": "workflow_files_swept",
                                                                                   "count": removed})
+    return removed
+
+
+INTERMEDIATE_AFTER = timedelta(hours=24)
+INTERMEDIATE_WINDOW = timedelta(days=3)              # au-delà : déjà vu par un passage précédent
+
+
+def _produced(job) -> str | None:
+    """Vidéo ou son de travail produit par ce travail (ni sous-titres, ni rapport)."""
+    from mam.workflows.media_bricks import NON_MEDIA_EXTS
+    f = (job.result or {}).get("file")
+    key = f.get("key") if isinstance(f, dict) else None
+    if not isinstance(key, str) or not key.startswith("workflow/"):
+        return None
+    ext = str(f.get("ext") or key.rsplit(".", 1)[-1]).lower()
+    return None if ext in NON_MEDIA_EXTS else key
+
+
+def sweep_intermediates(session_factory: Callable[[], Session], now: datetime | None = None, storage=None) -> int:
+    """Fichiers intermédiaires d'une exécution réussie depuis 24 h : une vidéo reprise par une brique suivante, qui en a fait
+    une autre. Le dernier fichier de chaque branche, les sous-titres, les rapports et tout ce qu'un média désigne restent
+    jusqu'à la durée de conservation ; une exécution en échec garde tout (relance depuis la brique en échec)."""
+    from mam.models import WorkflowMediaJob
+    from mam.storage_refs import still_used
+    now = now or utcnow()
+    removed = 0
+    with session_factory() as db:
+        runs = select(WorkflowRun.id).where(WorkflowRun.status == "succeeded", WorkflowRun.finished_at < now - INTERMEDIATE_AFTER,
+                                            WorkflowRun.finished_at > now - INTERMEDIATE_WINDOW)
+        jobs = list(db.scalars(select(WorkflowMediaJob).where(WorkflowMediaJob.run_id.in_(runs), WorkflowMediaJob.status == "done",
+                                                              WorkflowMediaJob.cleaned.is_(False))))
+        reused = {(j.run_id, (j.params or {}).get("source_key")) for j in jobs if _produced(j)}
+        todo = [(j, key) for j in jobs if (key := _produced(j)) and (j.run_id, key) in reused and work_keys(j) == {key}]
+        used = still_used(db, [key for _, key in todo])
+        for job, key in todo:
+            if key in used:
+                continue
+            if storage is None:
+                from mam.storage import get_storage
+                storage = get_storage()
+            try:
+                storage.delete(key)
+            except Exception:
+                log.warning("fichier intermédiaire d'un workflow non supprimé (nouvel essai plus tard)",
+                            extra={"event": "workflow_file_orphan", "key": key})
+                continue
+            job.cleaned = True
+            removed += 1
+        db.commit()
+    if removed:
+        log.info("fichiers intermédiaires des workflows supprimés : %d", removed, extra={"event": "workflow_intermediates_swept", "count": removed})
     return removed
 
 

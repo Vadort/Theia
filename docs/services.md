@@ -158,7 +158,7 @@ les règles d'accès.
 | Interface web | fichiers statiques sous `/ui` (JavaScript sans framework, CSP stricte) |
 | Authentification | sessions révocables (expiration, inactivité), tokens d'API (hachés, expiration, permissions), limitation des échecs de connexion, page de première configuration (`/setup`) tant qu'aucun administrateur n'existe ; comptes de l'annuaire AD/LDAP : mot de passe vérifié par l'annuaire (bind chiffré), jamais stocké ; annuaire injoignable → 503, comptes locaux toujours utilisables |
 | Autorisations | droits par dossier (Interdit / Lecture seule / Modification, hérités, avec exceptions), groupes, rôles ; contrôlés **côté serveur** à chaque requête |
-| Subclips et projets | chaque subclip a son média enfant, qui désigne l'original du média d'origine sans le copier ; projets de montage déposés avec leur dossier et leurs LUT, rendus en ZIP ([ingest.md](ingest.md#projets-de-montage)) |
+| Subclips et projets | chaque subclip a son média enfant, qui désigne l'original du média d'origine sans le copier ; son proxy et sa vignette sont découpés dans le proxy du média d'origine, attendu s'il n'est pas prêt (repli sur l'original s'il a échoué) ; projets de montage déposés avec leur dossier et leurs LUT, rendus en ZIP ([ingest.md](ingest.md#projets-de-montage)) |
 | Import | réception des fichiers (`POST /assets`), dépôt dans MinIO, création de l'asset (avec son ID court de 6 caractères) et de la tâche d'indexation |
 | Consultation | fiches, métadonnées personnalisées, versions, dossiers, glisser-déposer, jobs, activité |
 | Médias | vignettes, proxys, pivots et originaux servis **par l'API seulement**, après contrôle des droits ; jeton média court pour les balises `<video>` et `<img>` ; lecture par plages (`Range`) |

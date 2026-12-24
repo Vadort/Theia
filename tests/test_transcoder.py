@@ -2,10 +2,11 @@ import os
 import shutil
 import subprocess
 import uuid
+from datetime import datetime, timezone
 
 import fakeredis
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -732,6 +733,8 @@ def test_subclip_child_reads_only_its_segment(env):
         s.flush()
         child_id = str(create_child(s, parent, clip).id)
         s.commit()
+        s.add(Derivative(asset_id=parent.id, kind=DerivativeKind.PROXY, status=DerivativeStatus.FAILED, format="mp4", storage_key="d/p"))
+        s.commit()                                                  # proxy du parent en échec : l'original est lu
     calls = []
     t = make(env, ffmpeg=fake_ffmpeg(calls=calls))
     t.process(child_id, DerivativeKind("proxy"))
@@ -744,3 +747,56 @@ def test_subclip_child_reads_only_its_segment(env):
     assert "-ss" not in calls[-1]
     t.process(child_id, DerivativeKind("pivot"))
     assert not [d for d in derivatives(Session) if d.kind is DerivativeKind.PIVOT]
+
+
+def test_subclip_is_cut_from_its_parent_proxy(env, monkeypatch):
+    """Le proxy et la vignette d'un subclip attendent le proxy du média d'origine, puis sont découpés dedans : l'original n'est
+    jamais relu ; proxy du parent inutilisable : repli sur l'original."""
+    from mam import subclips
+    from mam.models import AssetStatus, Subclip
+    from mam.reconcile import reconcile
+    Session, queue = env
+    parent_id = add_asset(Session, duration=100.0)
+    with Session() as s:
+        parent = s.get(Asset, uuid.UUID(parent_id))
+        parent.status = AssetStatus.INDEXED
+        clip = Subclip(asset_id=parent.id, title="c", tc_in=30, tc_out=50)
+        s.add(clip)
+        s.flush()
+        child_id = str(subclips.create_child(s, parent, clip).id)
+        s.commit()
+        original = parent.storage_key
+    calls, asked, read = [], [], []
+    t = make(env, ffmpeg=fake_ffmpeg(calls=calls))
+    copy = t._copy_source
+    monkeypatch.setattr(t, "_copy_source", lambda key, dst: (read.append(key), copy(original, dst)))
+    monkeypatch.setattr(queue, "enqueue", lambda q, kind, aid, **kw: asked.append((kind, aid)) or True)
+    for kind in ("proxy", "thumbnail"):
+        t.process(child_id, DerivativeKind(kind))
+    assert calls == [] and derivatives(Session) == []               # rien d'encodé, aucune place FFmpeg prise
+    with Session() as s:
+        s.execute(update(Asset).values(updated_at=datetime(2020, 1, 1, tzinfo=timezone.utc)))
+        s.commit()
+        reconcile(s, queue, 60)
+    assert child_id not in {aid for _, aid in asked}                # il attend : pas une tâche perdue
+    t.process(parent_id, DerivativeKind("proxy"))
+    assert {("proxy", child_id), ("thumbnail", child_id)} <= set(asked)
+    read.clear()
+    t.process(child_id, DerivativeKind("proxy"))
+    args = calls[-1]
+    assert args[args.index("-i") - 4:args.index("-i")] == ["-ss", "30.000", "-to", "50.000"]
+    t.process(child_id, DerivativeKind("thumbnail"))
+    assert calls[-1][:2] == ["-ss", "32.000"]
+    with Session() as s:
+        proxy_key = s.scalar(select(Derivative.storage_key).where(Derivative.asset_id == uuid.UUID(parent_id), Derivative.kind == DerivativeKind.PROXY))
+        assert read == [proxy_key, proxy_key] and subclips.waiting_children(s, s.get(Asset, uuid.UUID(parent_id))) == []
+
+    def broken(key, dst):
+        read.append(key)
+        if key == proxy_key:
+            raise OSError("illisible")
+        copy(original, dst)
+    monkeypatch.setattr(t, "_copy_source", broken)
+    read.clear()
+    t.process(child_id, DerivativeKind("proxy"))
+    assert read == [proxy_key, original]

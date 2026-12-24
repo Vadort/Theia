@@ -1029,3 +1029,76 @@ def test_grouped_analyses_keep_gamut_on_gpu(tmp_path, monkeypatch):
     [(gpu, args)] = calls
     assert gpu == "opencl" and args.count("-i") == 1 and args.index("-init_hw_device") < args.index("-i")
     assert out["also"] == {"s": {"scenes": []}}
+
+
+def test_brick_on_proxy_waits_for_it_instead_of_failing(media_world):
+    """Constaté au test de charge : file des proxys chargée, la brique « Marqueurs » échouait au bout de 3 essais."""
+    from types import SimpleNamespace
+
+    from mam.models import DerivativeKind, DerivativeStatus
+    from mam.workflows.bricks import BrickError, Postpone
+    from mam.workflows.media_bricks import source_file
+    _, Session, _, ids, *_ = media_world
+    a = add_asset(Session, ids["rushes"])
+    with Session() as s:
+        asset = s.get(Asset, a)
+        asset.media_metadata = {"detected_kind": "video"}
+        s.query(Derivative).filter_by(asset_id=a).delete()
+        s.commit()
+        now = datetime(2026, 12, 24, tzinfo=timezone.utc)
+        ctx = SimpleNamespace(db=s, asset=asset, now=now, output=None)
+        with pytest.raises(Postpone) as wait:
+            source_file(ctx, "proxy")
+        assert wait.value.status == "running" and wait.value.output["waiting"] and "proxy" in wait.value.output["detail"]
+        ctx.output, ctx.now = wait.value.output, now + timedelta(hours=13)
+        with pytest.raises(BrickError, match="12 h"):
+            source_file(ctx, "proxy")
+        d = Derivative(asset_id=a, kind=DerivativeKind.PROXY, status=DerivativeStatus.FAILED, format="mp4", storage_key="d/x")
+        s.add(d)
+        s.commit()
+        with pytest.raises(BrickError, match="échoué"):
+            source_file(ctx, "proxy")
+        d.status = DerivativeStatus.READY
+        s.commit()
+        assert source_file(ctx, "proxy")["key"] == "d/x"
+        s.delete(d)
+        asset.media_metadata = {"detected_kind": "audio"}
+        s.commit()
+        with pytest.raises(BrickError, match="choisissez l'original"):
+            source_file(ctx, "proxy")
+
+
+def test_intermediate_files_removed_one_day_after_success(media_world):
+    client, Session, h, ids, storage, base, *_ = media_world
+    g = graph_body(ids, [node("lg", "log", message="ok")], [link("t", "lg")])
+    assert client.post("/workflows", headers=h["alice"], json=g).status_code == 201
+    a = add_asset(Session, ids["rushes"])
+    index(Session, a)
+    drain(Session)
+    now = datetime.now(timezone.utc)
+    k = "workflow/r/{}".format
+
+    def job(kind, out, src, **result):
+        return WorkflowMediaJob(run_id=run_id, kind=kind, status="done", params={"output_key": k(out), "source_key": src},
+                                result={"file": {"key": k(out), "ext": out.rsplit(".")[-1]}, **result})
+    names = ("1.mp4", "2.mov", "final.mxf", "media.mp4", "t.srt")
+    with Session() as s:
+        run = s.get(WorkflowRun, one_run(Session).id)
+        run_id, run.status, run.finished_at = run.id, "succeeded", now - timedelta(hours=2)
+        s.get(Asset, a).storage_key = k("media.mp4")                    # devenu l'original d'un média
+        s.add_all([job("transcode", "1.mp4", "originals/x"), job("op", "2.mov", k("1.mp4")), job("op", "final.mxf", k("2.mov")),
+                   job("transcode", "media.mp4", "originals/x"), job("op", "final.mxf", k("media.mp4")), job("subtitles", "t.srt", k("t.srt"))])
+        s.commit()
+    for n in names:
+        base.objects[k(n)] = (b"x", "video/mp4")
+    left = lambda: sorted(n for n in names if k(n) in base.objects)     # noqa: E731
+    assert engine.sweep_intermediates(Session, storage=storage) == 0                       # moins de 24 h
+    with Session() as s:
+        s.get(WorkflowRun, run_id).status = "failed"
+        s.commit()
+    assert engine.sweep_intermediates(Session, now + timedelta(days=1), storage) == 0      # en échec : relance possible
+    with Session() as s:
+        s.get(WorkflowRun, run_id).status = "succeeded"
+        s.commit()
+    assert engine.sweep_intermediates(Session, now + timedelta(days=1), storage) == 2
+    assert left() == ["final.mxf", "media.mp4", "t.srt"]

@@ -71,7 +71,7 @@ def reconcile(db: Session, queue: TaskQueue, stale_seconds: int) -> ReconcileRep
         for kind in kinds:
             missing = select(Asset.id).where(
                 Asset.status == AssetStatus.INDEXED, detected == media_kind, Asset.updated_at < cutoff,
-                ~exists().where(and_(Derivative.asset_id == Asset.id, Derivative.kind == kind)),
+                ~exists().where(and_(Derivative.asset_id == Asset.id, Derivative.kind == kind)), ~subclips.waits_for_parent(),
             ).limit(BATCH)
             for asset_id in db.scalars(missing):
                 report.missing_derivatives += queue.enqueue(DERIVE_QUEUE, kind, str(asset_id))

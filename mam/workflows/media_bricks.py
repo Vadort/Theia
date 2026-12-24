@@ -10,7 +10,7 @@ import os
 import re
 import unicodedata
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -217,6 +217,26 @@ def with_grouped(out: dict, result: dict) -> dict:
 NON_MEDIA_EXTS = {"srt", "vtt", "ass", "ssa", "ttml", "txt", "json", "xml", "csv", "pdf", "html", "png"}
 
 
+PROXY_WAIT_SECONDS = 15
+PROXY_WAIT_MAX = timedelta(hours=12)
+
+
+def _await_proxy(ctx: StepContext, asset) -> None:
+    """Proxy pas encore prêt (file des proxys chargée) : l'étape attend, « en attente », 12 h au plus. Proxy en échec ou
+    supprimé de la page Jobs, ou média sans proxy : échec avec la raison."""
+    if (asset.media_metadata or {}).get("detected_kind") != "video":
+        raise BrickError("ce média n'a pas de proxy : choisissez l'original")
+    d = ctx.db.scalar(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.kind == DerivativeKind.PROXY))
+    if d is not None and (d.status is DerivativeStatus.FAILED or d.removed_at is not None):
+        raise BrickError("le proxy de ce média a échoué ou a été retiré : relancez-le depuis sa fiche, ou choisissez l'original")
+    out = dict(ctx.output or {})
+    started = datetime.fromisoformat(out["proxy_wait_since"]) if out.get("proxy_wait_since") else ctx.now
+    if ctx.now - started > PROXY_WAIT_MAX:
+        raise BrickError("le proxy de ce média n'est pas prêt au bout de 12 h")
+    out.update(proxy_wait_since=started.isoformat(), waiting=True, detail="en attente du proxy du média")
+    raise Postpone(ctx.now + timedelta(seconds=PROXY_WAIT_SECONDS), out, status="running")
+
+
 def source_file(ctx: StepContext, source: str, media_only: bool = False) -> dict:
     """Fichier source d'un traitement : {key, size, name, ext, mime, duration, label}. `media_only` : « le dernier
     fichier produit » ignore les fichiers qui ne sont pas des médias (une transcription terminée juste avant, sur une
@@ -233,7 +253,7 @@ def source_file(ctx: StepContext, source: str, media_only: bool = False) -> dict
         proxy = ctx.db.scalar(select(Derivative).where(Derivative.asset_id == asset.id, Derivative.kind == DerivativeKind.PROXY,
                                                        Derivative.status == DerivativeStatus.READY))
         if proxy is None:
-            raise BrickError("ce média n'a pas de proxy prêt", permanent=False)
+            _await_proxy(ctx, asset)
         stem = os.path.splitext(asset.filename or asset.title)[0]
         return {"key": proxy.storage_key, "size": proxy.size_bytes, "name": f"{stem}_proxy.mp4", "ext": "mp4",
                 "mime": "video/mp4", "duration": asset.duration_seconds, "label": "proxy"}

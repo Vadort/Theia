@@ -29,7 +29,8 @@ from mam.pivot import profile as pivot_profile
 from mam.queue import Task, TaskQueue, get_queue
 from mam.runner import run_workers
 from mam.storage import S3Storage, get_storage
-from mam.subclips import clip_range
+from mam.subclips import clip_range, parent_proxy, waiting_children
+from mam.subclips import enqueue as subclips_enqueue
 from mam.transcoder import accel
 from mam.transcoder.nvenc import NvencDetector, NvencStatus, detect_local, encoder_info
 from mam.transcoder.remote import LauncherError
@@ -175,6 +176,16 @@ class Transcoder:
                     log.info("forme d'onde différée : proxy pas encore prêt", extra={"event": "derivative_task_skipped", "asset_id": asset_id, "kind": kind.value})
                     return
 
+            cut_from = None                              # subclip : proxy du média d'origine, où le segment est découpé
+            if asset.subclip_id is not None and kind in (DerivativeKind.PROXY, DerivativeKind.THUMBNAIL):
+                state, cut_from = parent_proxy(db, asset)
+                known = db.scalar(select(Derivative.id).where(Derivative.asset_id == asset.id, Derivative.kind == kind))
+                if state == "pending" and known is None:
+                    # Pas de ligne créée : la fin du proxy du média d'origine relancera la tâche (et la réconciliation aussi).
+                    log.info("%s d'un subclip différé : proxy du média d'origine pas encore prêt", kind.value,
+                             extra={"event": "derivative_task_skipped", "asset_id": asset_id, "kind": kind.value})
+                    return
+
             deriv = self._get_or_create(db, asset.id, kind, fmt)
             if deriv.removed_at is not None:             # job supprimé (annulé) depuis la page Jobs : tâche ignorée
                 log.info("tâche de dérivé ignorée : job supprimé de la page Jobs", extra={"event": "derivative_task_skipped", "asset_id": asset_id, "kind": kind.value})
@@ -198,7 +209,7 @@ class Transcoder:
                     expected = asset.duration_seconds
                     if proxy is not None:
                         self._render_waveform(asset, proxy.storage_key, work, dst)
-                    elif not reused:
+                    elif not reused and not (cut_from and self._cut_from_proxy(cut_from, kind, src, dst, expected, deriv.id)):
                         self._copy_source(asset.storage_key, src)
                         if self._job.clip:
                             from mam.clip_source import prepare
@@ -241,12 +252,34 @@ class Transcoder:
                      extra={"event": "derivative_ready", "asset_id": asset_id, "kind": kind.value, "size_bytes": size})
             if kind is DerivativeKind.PROXY:
                 self._drop_live_proxy(db, asset.id)
+                subclips_enqueue(self.queue, waiting_children(db, asset))     # subclips qui attendaient ce proxy
                 # Nouveau proxy : forme d'onde (re)calculée sur ce son (même clé : remplacée, sans doublon).
                 try:
                     self.queue.enqueue(QUEUE, DerivativeKind.WAVEFORM.value, asset_id)
                 except Exception:
                     log.warning("forme d'onde non demandée (file injoignable) : la réconciliation la relancera",
                                 exc_info=True, extra={"event": "waveform_enqueue_failed", "asset_id": asset_id})
+
+    def _cut_from_proxy(self, key: str, kind: DerivativeKind, src: str, dst: str, duration: float | None, deriv_id: uuid.UUID) -> bool:
+        """Proxy ou vignette d'un subclip découpé dans le proxy du média d'origine : ni copie, ni décodage de l'original.
+        Proxy illisible, remplacé ou trop court : False, le calcul habituel (depuis l'original) a lieu."""
+        try:
+            self._copy_source(key, src)
+            self._render(kind, src, dst, "video", duration, deriv_id)
+            if kind is DerivativeKind.PROXY:
+                self._proxy_dimensions(dst, duration)
+            return True
+        except LauncherError:
+            raise                                        # lanceur injoignable : passager
+        except Exception as exc:
+            log.info("subclip : découpe dans le proxy du média d'origine impossible, original utilisé", extra={
+                "event": "subclip_from_original", "kind": kind.value, "error": " ".join(str(exc).split())[:300]})
+            for path in (src, dst):
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+            return False
 
     def _drop_orphan(self, db: Session, key: str, asset_id: str, kind: DerivativeKind) -> None:
         db.rollback()

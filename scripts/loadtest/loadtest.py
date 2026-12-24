@@ -56,6 +56,7 @@ P.add_argument("--workers", type=int, default=0, help="utilisateurs supplémenta
 P.add_argument("--media", type=int, default=20)
 P.add_argument("--media-seconds", type=int, default=30, help="durée des médias de test ; au-delà de 60 s : un seul job de workflow par média")
 P.add_argument("--long-media", type=int, default=0, help="médias longs (LOADTEST long, durée des fichiers fournis) parmi --media : un seul job de workflow chacun")
+P.add_argument("--media-mix", default="", help="durées (s) données tour à tour aux médias courts, fournis par swarm.sh ; notées dans media.csv")
 P.add_argument("--upload-span", type=int, default=0, help="dépôts étalés sur N secondes (0 : pendant la montée)")
 P.add_argument("--workflows", type=int, default=0, help="jobs de workflow simultanés (0 : scénario workflows désactivé)")
 P.add_argument("--wf-whisper", choices=["on", "off"], default="on", help="brique Transcription (Whisper) dans le scénario")
@@ -481,6 +482,14 @@ def is_long(path: str) -> bool:
     return int(re.search(r"(\d+)\.mp4$", path).group(1)) <= A.long_media
 
 
+def media_seconds(path: str) -> int:
+    """Durée du média de test, même règle que swarm.sh."""
+    if is_long(path):
+        return 1800
+    mix = [int(d) for d in A.media_mix.split(",") if d]
+    return mix[(int(re.search(r"(\d+)\.mp4$", path).group(1)) - 1) % len(mix)] if mix else A.media_seconds
+
+
 def upload_order(files):
     """Médias longs répartis dans la première moitié des dépôts : ils ont le temps de finir avant la fin du test."""
     longs, order = [f for f in files if is_long(f)], [f for f in files if not is_long(f)]
@@ -547,7 +556,7 @@ def upload_one(c, i, path):
         rec(-1, "dépôt : métadonnées", st2, t2, 0, None if st2 < 400 else p2[:120].decode(errors="replace"))
     with media_lock:
         media_rows.append({"n": i, "asset_id": aid, "upload_status": st, "upload_ms": round(ms, 1),
-                           "uploaded_at": round(t - T0, 1), "long": is_long(path), "size": os.path.getsize(path)})
+                           "uploaded_at": round(t - T0, 1), "long": is_long(path), "seconds": media_seconds(path), "size": os.path.getsize(path)})
 
 
 def media_tracker():

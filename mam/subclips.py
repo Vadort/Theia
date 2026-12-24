@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import event, inspect, select
+from sqlalchemy import and_, event, func, inspect, or_, select
 from sqlalchemy.orm import Session
 
-from mam.models import Asset, AssetStatus, Subclip
+from mam.models import Asset, AssetStatus, Derivative, DerivativeKind, DerivativeStatus, Subclip
 
 log = logging.getLogger("mam.subclips")
 # Emplacement et état de l'original : l'enfant suit toujours son parent (nouvelle version, archivage, déplacement du fichier).
@@ -66,6 +66,7 @@ def refresh_all(db: Session, parent: Asset) -> None:
     d'onde retirés de la base, la réconciliation les refait sur le nouvel original (mêmes clés, fichiers remplacés)."""
     if parent.subclip_id is not None:
         return
+    db.flush()                                       # le parent d'abord (voir _follow_parent)
     for child in children_of(db, parent.id):
         clip = child.subclip
         stale = (child.media_metadata or {}) != (parent.media_metadata or {})
@@ -73,6 +74,40 @@ def refresh_all(db: Session, parent: Asset) -> None:
         if stale:
             for d in list(child.derivatives):
                 db.delete(d)
+
+
+def parent_proxy(db: Session, child: Asset) -> tuple[str, str | None]:
+    """Proxy du média d'origine, dans lequel le proxy et la vignette d'un subclip sont découpés (bien plus léger que
+    l'original) : (« ready », clé), (« pending », None) s'il va être produit, (« none », None) sinon : l'original est lu."""
+    clip = db.get(Subclip, child.subclip_id)
+    parent = db.get(Asset, clip.asset_id) if clip is not None else None
+    if parent is None or parent.status is AssetStatus.FAILED:
+        return "none", None
+    d = db.scalar(select(Derivative).where(Derivative.asset_id == parent.id, Derivative.kind == DerivativeKind.PROXY))
+    if d is None:                                    # tâche en file (la réconciliation la redemande si elle est perdue)
+        return "pending", None
+    if d.removed_at is not None or d.status is DerivativeStatus.FAILED:
+        return "none", None
+    return ("ready", d.storage_key) if d.status is DerivativeStatus.READY else ("pending", None)
+
+
+def waits_for_parent():
+    """Condition SQL : subclip dont le média d'origine n'a pas encore fini son proxy (rien n'est perdu, il attend)."""
+    d, parent = Derivative.__table__.alias("parent_proxy"), Asset.__table__.alias("parent")
+    unfinished = or_(d.c.id.is_(None), and_(d.c.removed_at.is_(None), d.c.status.in_((DerivativeStatus.PENDING, DerivativeStatus.PROCESSING))))
+    return (select(1).select_from(Subclip.__table__.join(parent, parent.c.id == Subclip.asset_id)
+                                  .outerjoin(d, and_(d.c.asset_id == parent.c.id, d.c.kind == DerivativeKind.PROXY)))
+            .where(Subclip.id == Asset.subclip_id, parent.c.status != AssetStatus.FAILED, unfinished).correlate(Asset).exists())
+
+
+def waiting_children(db: Session, parent: Asset) -> list:
+    """Enfants sans proxy ou sans vignette, à demander quand le proxy du parent est prêt."""
+    if parent.subclip_id is not None:
+        return []
+    done = select(Derivative.asset_id).where(Derivative.kind.in_((DerivativeKind.PROXY, DerivativeKind.THUMBNAIL)),
+                                             Derivative.status == DerivativeStatus.READY).group_by(Derivative.asset_id).having(func.count() == 2)
+    return list(db.scalars(select(Asset.id).join(Subclip, Subclip.id == Asset.subclip_id)
+                           .where(Subclip.asset_id == parent.id, Asset.id.not_in(done)).order_by(Asset.created_at)))
 
 
 def enqueue(queue, asset_ids) -> None:
@@ -117,6 +152,9 @@ def _follow_parent(session: Session, _ctx, _instances) -> None:
         if not changed and not moved.has_changes():
             continue
         with session.no_autoflush:
+            # Toujours le parent verrouillé avant ses enfants : dans l'ordre inverse, un déplacement et la fin d'une
+            # indexation s'attendaient l'un l'autre (deadlock vu au test de charge).
+            session.execute(select(Asset.id).where(Asset.id == parent.id).with_for_update())
             for child in children_of(session, parent.id):
                 for name in changed:
                     setattr(child, name, getattr(parent, name))

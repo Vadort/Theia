@@ -470,6 +470,11 @@ ce groupe ; dates : `%d` jour, `%m` mois, `%Y` année, `%H` heure, `%M` minute.
 
 Un **projet de montage** (`.prproj`, `.aep`, `.aepx`, `.drp`) ne passe dans aucun workflow ([ingest.md](ingest.md#projets-de-montage)).
 
+### Briques qui lisent le proxy
+
+Marqueurs, OCR et toute brique réglée sur « Le proxy » : si le proxy du média n'est pas encore prêt (file chargée), l'étape reste
+**en attente**, 12 h au plus. Proxy en échec ou retiré de la page Jobs : l'étape échoue avec la raison.
+
 ### Workflows sur un subclip
 
 Bouton **Workflow** sur chaque subclip de la fiche (droit `workflows.run`), ou
@@ -687,7 +692,7 @@ et incrustation 28,6 → 17,1 s, quatre analyses 20,3 → 12,2 s.
 | `WORKFLOW_MEDIA_CONCURRENCY` | 2 | travaux média en parallèle par réplica du **transcoder**, exécution la plus ancienne d'abord ; un fil de plus est réservé aux travaux sans FFmpeg (copie, empreinte, sidecar, suppression) |
 | `WORKFLOW_GROUPING` | 1 | encodages qui se suivent et analyses d'un même fichier faits en un seul passage (voir « Passages regroupés ») ; 0 : une brique, un passage |
 | `WORKFLOW_SOURCE_CACHE_GB` | 50 | sources gardées sur le nœud media entre deux briques (Gio, dans le volume de travail) : un gros fichier n'est copié qu'une fois depuis le stockage objet, puis partagé en lecture seule entre les briques, la vignette, le proxy et le format pivot. Un fichier produit par une brique est gardé de la même façon pour la suivante. Relu si le fichier change ; supprimé après 15 min sans usage ; jamais moins de 10 Gio libres. 0 : relu à chaque brique. La brique Script reçoit toujours sa propre copie |
-| `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs ; sans effet dès que Paramètres → Suppression des jobs est enregistré) |
+| `WORKFLOW_FILES_DAYS` | `JOBS_RETENTION_DAYS` (30) | conservation des fichiers produits par les briques après la fin du job (à ne régler que pour une durée différente des jobs ; sans effet dès que Paramètres → Suppression des jobs est enregistré). Les fichiers **intermédiaires** (une vidéo reprise par une brique suivante, qui en a fait une autre) partent 24 h après la réussite du job, sauf si les fichiers sont gardés sans limite (0) |
 | `WORKFLOW_REPLICAS`, `WORKFLOW_CPUS`, `WORKFLOW_MEMORY` | 1, 0.25, 384M | Swarm : réplicas et limites du service |
 | `MAM_PUBLIC_URL` | `https://MAM_HOST` (prod) | adresse publique (adresses de rappel `{hook.<nom>}`) |
 | `FFMPEG_CONTAINER_CPUS_LARGE`, `FFMPEG_CONTAINER_MEMORY_LARGE` | 2, 3g | grand conteneur (transcription) ; compte double dans la limite de conteneurs |

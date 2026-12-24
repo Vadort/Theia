@@ -31,6 +31,9 @@ Première version publique, en préparation (0.1.0).
 - Mentions **Archivé** et **Restauré** sur la fiche, les listes et les vignettes, comme **Subclip** (« Archivé » ne s'affichait pas)
 - Grandes médiathèques : liste des médias et historique plus rapides (index), pastille des jobs allégée ; PostgreSQL momentanément
   injoignable : réponse 503 et réessai au lieu d'une erreur 500
+- Page Jobs et liste des médias : jusqu'à 50 fois plus rapides quand un utilisateur voit des centaines de dossiers
+- Subclips : proxy et vignette découpés dans le proxy du média d'origine, l'original n'est plus relu
+- Workflows : une brique qui lit le proxy l'attend au lieu d'échouer ; fichiers intermédiaires supprimés 24 h après la réussite du job
 - Médias : titre toujours visible avec l'aperçu ouvert, et clic droit toujours sur le bon média
 - API TAMS 8.2 en lecture seule (à activer), briques « Envoyer vers TAMS » et « Importer depuis TAMS »
 - Droit « Lancer un workflow » séparé de « Gérer »
