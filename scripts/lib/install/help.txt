@@ -119,7 +119,8 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
   --no-start               prépare la configuration sans démarrer la pile
   --logs-retention JOURS   logs dans Grafana / Loki (défaut 7)
   --audit-retention JOURS  journal d'audit, page Activité et Loki (défaut 90 ; 0 : sans limite)
-  --jobs-retention JOURS   jobs terminés : Send to, scans, workflows et leurs fichiers (défaut 30 ; 0 : conservés) ;
+  --jobs-retention JOURS   jobs terminés : workflows et leurs fichiers, Send to, scans (défaut 30 ; 0 : conservés) ;
+                           proxys et vignettes : lignes de la page Jobs seulement, fichiers gardés ;
                            valeur de départ : une durée enregistrée dans Paramètres l'emporte
   --metrics-retention DURÉE
                            métriques Prometheus, ex. 15d ou 4w (défaut 15d)

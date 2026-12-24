@@ -569,7 +569,7 @@ reste. Supprimer un workflow supprime son historique (refusé tant qu'un job est
 passés, avec le résultat, le **temps passé dans la brique** (attente comprise), la date de sortie et le temps passé dans
 la **brique précédente** (« Avant : … »), aussi indiqué pour les médias présents. Sur le déclencheur : les jobs lancés. Dans
 le détail d'un job, chaque étape affiche son temps ; après **Relancer**, il repart de la relance. L'historique suit la
-conservation des jobs de workflow.
+suppression des jobs de workflow.
 
 **Annuler** arrête aussi ce qui est déjà lancé : le conteneur FFmpeg, Whisper ou Script du job est arrêté en quelques
 secondes et sa place sert au job suivant ; les travaux en attente et les sous-workflows que le job attend sont annulés. Un
