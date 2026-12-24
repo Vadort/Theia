@@ -37,6 +37,7 @@ Première version publique, en préparation (0.1.0).
 - Médias : titre toujours visible avec l'aperçu ouvert, et clic droit toujours sur le bon média
 - API TAMS 8.2 en lecture seule (à activer), briques « Envoyer vers TAMS » et « Importer depuis TAMS »
 - Droit « Lancer un workflow » séparé de « Gérer »
+- Page de connexion animée : Theia tourne autour d'une planète dessinée par le navigateur, sans image ni bibliothèque
 - Paramètres en rubriques avec recherche ; suppression automatique des jobs réglable ; une seule session par compte, au choix
 - Interface plus légère à l'ouverture, listes de choix, droits et page Activité refaits ; briques rangées par section et par couleur
 - « Transcoder » regroupé avec l'encodage qui le suit ; contrôle des couleurs EBU R 103 du « Contrôle qualité » sur le GPU

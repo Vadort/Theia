@@ -5,7 +5,7 @@
    focus). Chiffres tabulaires (durées, tailles, timecodes alignés).
    Identité Theia (la protoplanète dont l'impact avec la Terre a formé la Lune) : nuit spatiale, basalte, braise de
    l'impact (logo, page de connexion) et argent lunaire. La braise n'est jamais utilisée pour un état. */
-:root, :root[data-theme="dark"] {
+:root, :root[data-theme="dark"], .auth {
   --bg: #0c0e11; --surface: #13161a; --surface-2: #1a1e23; --surface-3: #242930; --raised: #171a1f;
   --text: #e6e9ed; --muted: #9aa3ad; --faint: #7d8691; --border: #252a31; --border-strong: #353c45;
   --primary: #6cb0ff; --primary-strong: #2f74d0; --primary-text: #ffffff; --primary-soft: #16263b;
@@ -508,66 +508,43 @@ progress { width: 100%; height: .5rem; accent-color: var(--primary); }
 .shortcuts-table td:first-child { white-space: nowrap; }
 
 /* --- Connexion, configuration initiale, mot de passe imposé (pages hors session) ------------------- */
-/* Deux volets : identité Theia (toujours sombre, quel que soit le thème) et formulaire ; empilés sur mobile.
-   Décor sobre, sans image ni police externe : ciel étoilé, la planète Theia en basalte éclairée par la braise de
-   l'impact, et la Lune qui en est née. Le décor est purement visuel (aria-hidden), statique, et reste derrière le
-   texte, loin du formulaire. */
+/* Décor à gauche (js/auth-sky.js : planète vue du dessus, Theia qui en fait le tour), formulaire à droite ; empilés sur petit
+   écran. Toujours sombre (variables du thème sombre sur .auth). Sans WebGL, .auth-planet et .auth-moon donnent un décor fixe. */
 body.logged-out .app-main { max-width: none; padding: 0; }
-.auth { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
-.auth-hero { position: relative; overflow: hidden; isolation: isolate; display: flex; flex-direction: column; justify-content: center; gap: 1.3rem;
-  padding: clamp(2rem, 6vw, 5rem); background: radial-gradient(120% 90% at 85% 100%, #1a1310 0%, var(--hero-bg) 55%); color: #f1f3f6; }
-.auth-hero > * { position: relative; }
-.auth-sky { position: absolute !important; inset: 0; z-index: -1; pointer-events: none;
-  background-image:
-    radial-gradient(1px 1px at 12% 18%, rgb(255 255 255 / 70%), transparent),
-    radial-gradient(1px 1px at 27% 64%, rgb(255 255 255 / 45%), transparent),
-    radial-gradient(1.5px 1.5px at 41% 9%, rgb(255 255 255 / 60%), transparent),
-    radial-gradient(1px 1px at 58% 31%, rgb(255 255 255 / 40%), transparent),
-    radial-gradient(1px 1px at 66% 12%, rgb(255 255 255 / 55%), transparent),
-    radial-gradient(1.5px 1.5px at 83% 42%, rgb(255 255 255 / 50%), transparent),
-    radial-gradient(1px 1px at 91% 7%, rgb(255 255 255 / 65%), transparent),
-    radial-gradient(1px 1px at 8% 83%, rgb(255 255 255 / 40%), transparent),
-    radial-gradient(1px 1px at 35% 92%, rgb(255 255 255 / 35%), transparent),
-    radial-gradient(1px 1px at 74% 58%, rgb(255 255 255 / 35%), transparent); }
-/* La planète : disque de basalte, croissant éclairé en haut à gauche par la lueur de l'impact. */
-.auth-planet { position: absolute; width: 44rem; height: 44rem; right: -23rem; bottom: -24rem; border-radius: 50%;
-  background: radial-gradient(circle at 32% 28%, #4a4440 0%, #24242a 34%, #121318 62%, #08090b 80%);
-  box-shadow: inset 22px 18px 46px -14px rgb(255 138 61 / 62%), inset 4px 3px 8px -2px rgb(255 196 107 / 55%),
-    0 0 90px -12px rgb(255 138 61 / 30%), 0 0 0 1px rgb(201 209 220 / 6%); }
-/* La Lune : argent, éclairée du même côté que la planète. */
-.auth-moon { position: absolute; width: 3.4rem; height: 3.4rem; right: 16%; top: 13%; border-radius: 50%;
-  background: radial-gradient(circle at 34% 32%, #eef1f5 0%, #b3bbc6 45%, #5b626c 78%, #2d3138 100%);
-  box-shadow: inset -7px -5px 12px rgb(0 0 0 / 55%), 0 0 28px rgb(201 209 220 / 14%); }
-.auth-brand { display: flex; align-items: center; gap: .85rem; }
-.auth-brand .logo .logo-planet { fill: #2a2f38; stroke: #c9d1dc; }
-.auth-brand .logo .logo-crescent { fill: #ff8a3d; }
-.auth-brand .logo .logo-moon { fill: #c9d1dc; }
-.auth-name { font-size: clamp(2rem, 4vw, 2.75rem); font-weight: 650; letter-spacing: .12em; }
-.auth-tagline { margin: 0; max-width: 30rem; font-size: 1.1rem; line-height: 1.45; color: #c9d1dc; }
-.auth-points { list-style: none; margin: .3rem 0 0; padding: 0; display: grid; gap: .75rem; max-width: 30rem; }
-.auth-points li { display: flex; gap: .75rem; align-items: flex-start; color: #d5dbe3; }
-.auth-points .icon { color: #ff9a55; margin-top: .1rem; }
-.auth-foot { position: absolute; left: clamp(2rem, 6vw, 5rem); bottom: 1.6rem; margin: 0; font-size: .8rem; letter-spacing: .04em; color: #8e98a4; }
-.auth-panel { display: flex; align-items: center; justify-content: center; padding: clamp(1.5rem, 5vw, 4rem) clamp(1rem, 4vw, 3rem); background: var(--bg); }
-.auth-card { width: 100%; max-width: 26rem; }
+body.logged-out .visually-hidden { top: 0; }      /* sinon la page défile d'un pixel */
+.auth { position: relative; isolation: isolate; overflow: hidden; min-height: 100vh; display: flex; justify-content: flex-end; background: #0b0f16; color: var(--text); }
+.auth-sky { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+body.logged-out .auth-sky { position: fixed; }
+.auth-sky canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.auth-sky.is-live > span { display: none; }
+.auth-planet { --d: min(52vh, 31vw); position: absolute; left: 29.75%; top: 50%; width: var(--d); height: var(--d); border-radius: 50%; transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 68% 38%, #29596f 0%, #1b3d58 42%, #0c1c2c 78%); box-shadow: 0 0 0 2px #6ba8db, 0 0 70px rgb(41 102 158 / 35%); }
+.auth-planet::before { content: ""; position: absolute; inset: -30%; border-radius: 50%; border: 1px solid rgb(107 133 163 / 40%); }
+.auth-moon { --d: min(52vh, 31vw); position: absolute; left: calc(29.75% + var(--d) * .566); top: calc(50% - var(--d) * .566); width: calc(var(--d) * .15); height: calc(var(--d) * .15);
+  border-radius: 50%; transform: translate(-50%, -50%); background: #2a2f38; box-shadow: inset -6px 0 0 #ff8a3d, 0 0 0 2px #c9d1dc, 0 0 0 9px #0b0f16; }
+.auth-brand { display: flex; align-items: center; gap: .8rem; margin-bottom: 1.9rem; }
+.auth-name { font-size: 2.2rem; line-height: 1.1; font-weight: 650; letter-spacing: .2em; text-transform: uppercase; }
+.auth-panel { width: 41%; display: flex; align-items: center; justify-content: center; padding: clamp(1.5rem, 5vw, 4rem) clamp(1rem, 4vw, 3rem); }
+.auth-card { width: 100%; max-width: 24rem; }
 .auth-card h1 { font-size: 1.5rem; margin-bottom: .3rem; }
 .auth-lead { margin: 0 0 1.4rem; color: var(--muted); }
 .auth-card form { display: grid; gap: .2rem; }
-.auth-card input { min-height: 2.5rem; padding: .4rem .65rem; }
-.auth-card .btn-primary { min-height: 2.5rem; margin-top: .4rem; font-size: .95rem; }
+.auth-card input { min-height: 2.6rem; padding: .4rem .75rem; }
+.auth-card .btn-primary { min-height: 2.6rem; margin-top: .6rem; font-size: .95rem; background: #ff8a3d; border-color: #ff8a3d; color: #1b0f06; }
+.auth-card .btn-primary:hover:not(:disabled) { background: #ff9d5c; border-color: #ff9d5c; }
 .auth-card .help { margin-top: 1.25rem; }
 .auth-card .card { padding: 0; border: 0; background: none; }
 /* Mot de passe imposé : écran affiché dans le cadre connecté (barre du haut avec la déconnexion). */
-body:not(.logged-out) .auth { min-height: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+body:not(.logged-out) .auth { min-height: 34rem; border-radius: var(--radius-lg); }
 @media (max-width: 860px) {
-  .auth { grid-template-columns: 1fr; min-height: 0; }
-  .auth-hero { padding: 1.5rem 1.25rem 1.4rem; gap: .7rem; }
-  .auth-planet { width: 18rem; height: 18rem; right: -7rem; bottom: -11rem; }
-  .auth-moon { width: 1.8rem; height: 1.8rem; right: 9%; top: 18%; }
+  .auth, body:not(.logged-out) .auth { display: block; min-height: 100vh; padding-top: 34vh; }
+  .auth-sky, body.logged-out .auth-sky { position: absolute; bottom: auto; height: 34vh; }
+  .auth-planet, .auth-moon { --d: 17vh; }
+  .auth-planet { left: 50%; }
+  .auth-moon { left: calc(50% + var(--d) * .566); }
+  .auth-panel { width: auto; align-items: flex-start; padding: 1rem 1.25rem 2.5rem; }
+  .auth-brand { justify-content: center; margin-bottom: 1.4rem; }
   .auth-name { font-size: 1.8rem; }
-  .auth-tagline { font-size: 1rem; }
-  .auth-points, .auth-foot { display: none; }
-  .auth-panel { align-items: flex-start; padding: 1.5rem 1.25rem 2.5rem; }
 }
 
 /* --- Menu contextuel --------------------------------------------------------------------------- */
@@ -1600,8 +1577,10 @@ input[type="file"]::file-selector-button { font: inherit; font-weight: 600; marg
 .app-body { background: var(--glow) no-repeat; }
 body.logged-out .app-body { background: none; }
 .sidebar { background: linear-gradient(180deg, var(--surface), var(--bg)); }
-.brand .logo { transition: transform .5s cubic-bezier(.3, 1.4, .5, 1); }
-.brand:hover .logo { transform: rotate(-24deg); }
+/* Au survol du nom, la petite planète fait le tour de la grande, qui ne bouge pas (centre : planète de LOGO_SHAPES). */
+.brand .logo { overflow: visible; }
+.brand .logo-moon { transform-box: view-box; transform-origin: 14px 18px; transition: transform 1.3s cubic-bezier(.45, .05, .3, 1); }
+.brand:hover .logo-moon, .brand:focus-visible .logo-moon { transform: rotate(-360deg); }
 .page-header h1 { letter-spacing: -.01em; }
 .page-enter > :not(.state-loading) { animation: page-in .2s ease-out both; }
 @keyframes page-in { from { opacity: 0; } }
