@@ -1359,6 +1359,15 @@ class MediaRunner:
         else:
             with open(dst, "wb") as f:
                 self._get(job_id, key, f)
+        clip = getattr(_CURRENT, "clip", None)
+        if clip and is_clip_source(dst):
+            from mam.clip_source import prepare
+            from mam.indexer.probe import run_ffprobe
+            _CURRENT.clip = None                         # recopie de la partie utile : arguments laissés tels quels
+            try:
+                clip = prepare(dst, clip, lambda args: self._ff(job_id, args), lambda path: (self.probe or run_ffprobe)(path, 120))
+            finally:
+                _CURRENT.clip = clip
         self._step(job_id, progress=hi)
 
     def _probe(self, path: str) -> dict:

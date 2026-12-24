@@ -612,7 +612,9 @@ class Sender:
             return src
         out = self.tools.prefix(work)
         target = os.path.join(work, "clip.mkv")
-        tc_in, tc_out = clip
+        from mam.clip_source import prepare
+        tc_in, tc_out = prepare(src, clip, lambda args: self._run(job_id, "ffmpeg", args, work, "lecture du subclip", 14, 15), self.probe,
+                                seen=lambda path: f"{out}/{os.path.basename(path)}")
         try:
             self._run(job_id, "ffmpeg", clip_args(f"{out}/{os.path.basename(src)}", f"{out}/clip.mkv", tc_in, tc_out,
                                                   self.pivot_threads),

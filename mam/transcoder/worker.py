@@ -200,6 +200,10 @@ class Transcoder:
                         self._render_waveform(asset, proxy.storage_key, work, dst)
                     elif not reused:
                         self._copy_source(asset.storage_key, src)
+                        if self._job.clip:
+                            from mam.clip_source import prepare
+                            self._job.clip = prepare(src, self._job.clip, lambda args: self._ff("clip", args, self.timeout),
+                                                     lambda path: self.probe(path, self.timeout))
                         if kind is DerivativeKind.PROXY:
                             # Durée du fichier réellement encodé : celle de la fiche peut être périmée (fichier remplacé
                             # par un workflow, par un extrait, avant la réindexation), et un proxy complet était
