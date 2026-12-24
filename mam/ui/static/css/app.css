@@ -1034,25 +1034,34 @@ details.advanced > summary { cursor: pointer; color: var(--muted); }
 
 /* Droits sur les outils et actions (fiches Utilisateur et Groupe) : grille à colonnes fixes, alignées d'une ligne et
    d'un tableau à l'autre ; chaque case garde sa description collée sous son libellé. */
-.cap-table { width: 100%; table-layout: fixed; }
-.cap-table caption { text-align: left; font-weight: 600; padding: .5rem 0; }
-.cap-table th[scope="row"] { width: 11rem; vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
-.cap-table td { vertical-align: top; }
-.cap-items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem 1.5rem; align-items: start; }
-.cap-item { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .5rem; row-gap: .15rem;
-  align-items: start; align-content: start; }
-.cap-item input[type="checkbox"] { margin: .2rem 0 0; }
-.cap-item label { font-weight: 600; }
-.cap-item .help { grid-column: 2; margin: 0; }
+.cap-editor section + section { margin-top: 1.2rem; }
+.cap-editor h4 { margin: 0 0 .2rem; font-size: .95rem; }
+.cap-editor section > .help { margin: 0 0 .6rem; }
+.cap-row { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: .3rem 1rem; padding: .65rem 0; border-top: 1px solid var(--border); }
+.cap-name { font-weight: 600; padding-top: .25rem; }
+.cap-controls { display: grid; gap: .55rem; min-width: 0; }
+.cap-controls .help, .cap-item .help { margin: .15rem 0 0; }
+.cap-level, .cap-given { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; }
+.cap-level .segmented label.is-disabled { opacity: .45; cursor: not-allowed; }
+.cap-level .segmented label:has(input:checked) { background: var(--primary-strong); color: #fff; opacity: 1; }
+.cap-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: .6rem 1.4rem; align-items: start; }
+.cap-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem; }
+.cap-item label { font-weight: 600; cursor: pointer; }
 .cap-item.is-disabled label { opacity: .65; }
-.cap-storages { grid-column: 2; margin: .4rem 0 0; padding: .4rem .6rem; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
-.cap-storages legend { font-size: .9em; font-weight: 600; padding: 0 .25rem; }
-.cap-storages > .help { margin: 0 0 .3rem; }
-.cap-storages .cap-item { margin: .2rem 0; }
-@media (max-width: 720px) {
-  .cap-items { grid-template-columns: minmax(0, 1fr); }
-  .cap-table th[scope="row"] { width: 7rem; }
-}
+.cap-via { margin-left: .4rem; font-size: .75rem; }
+.cap-storages { margin: .45rem 0 0; padding: .45rem .7rem; border: 1px solid var(--border); border-radius: var(--radius); min-width: 0; }
+.cap-storages legend { font-size: .85rem; font-weight: 600; padding: 0 .25rem; }
+.cap-storage { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .15rem 0; }
+.dialog:has(.rights-dialog) { width: min(60rem, 94vw); max-width: min(60rem, 94vw); padding-bottom: 0; }
+.rights-dialog + .dialog-actions { position: sticky; bottom: 0; margin: 0 -1.3rem; padding: .8rem 1.3rem; background: var(--raised); border-top: 1px solid var(--border); }
+.rights-groups { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.row-group th { background: var(--surface-2); color: var(--muted); font-size: .8rem; font-weight: 650; padding-block: .35rem; }
+.work-table .num { text-align: right; }
+.work-count { display: inline-block; min-width: 2.2rem; padding: .1rem .5rem; border-radius: var(--radius); font-weight: 650; font-size: 1.05rem; text-align: center; text-decoration: none; color: var(--text); }
+.work-count:hover { background: var(--surface-3); }
+.work-count.is-zero { color: var(--faint); font-weight: 400; }
+.work-count.is-failed { color: var(--err); }
+@media (max-width: 640px) { .cap-row { grid-template-columns: minmax(0, 1fr); } }
 
 /* Subclips (fiche média) : timeline à marqueurs du lecteur et éditeur IN/OUT, dans l'esprit d'un moniteur source */
 .btn-ghost { background: transparent; border-color: transparent; }

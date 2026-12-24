@@ -106,10 +106,12 @@ class AuditOut(BaseModel):
     action: str
     outcome: str
     actor_user_id: uuid.UUID | None
+    actor_name: str | None = Field(None, description="identifiant du compte, s'il existe encore")
     actor_token_id: uuid.UUID | None
     ip: str | None
     target_type: str | None
     target_id: str | None
+    target_name: str | None = Field(None, description="nom du compte ou du groupe visé, s'il existe encore")
     details: dict | None
 
 
@@ -425,7 +427,7 @@ def audit_retention(_: Annotated[Principal, Depends(require_capability("audit.vi
 def list_audit(_: Annotated[Principal, Depends(require_capability("audit.view"))], db: Annotated[Session, Depends(get_db)],
                action: str | None = None, outcome: str | None = None, actor_user_id: uuid.UUID | None = None,
                target_id: str | None = None, before_id: int | None = None,
-               limit: Annotated[int, Query(ge=1, le=500)] = 100) -> list[AuditEvent]:
+               limit: Annotated[int, Query(ge=1, le=500)] = 100) -> list[AuditOut]:
     """Journal d'audit, du plus récent au plus ancien. Pagination : `before_id` = plus petit id reçu."""
     query = select(AuditEvent)
     for column, value in ((AuditEvent.action, action), (AuditEvent.outcome, outcome),
@@ -434,4 +436,24 @@ def list_audit(_: Annotated[Principal, Depends(require_capability("audit.view"))
             query = query.where(column == value)
     if before_id is not None:
         query = query.where(AuditEvent.id < before_id)
-    return list(db.scalars(query.order_by(AuditEvent.id.desc()).limit(limit)))
+    events = [AuditOut.model_validate(e, from_attributes=True) for e in db.scalars(query.order_by(AuditEvent.id.desc()).limit(limit))]
+    # Noms lisibles des comptes et des groupes seulement : ceux des médias et des dossiers dépendent des droits sur les dossiers.
+    ids = {"user": {str(e.actor_user_id) for e in events if e.actor_user_id}, "group": set()}
+    for e in events:
+        if e.target_type in ids and e.target_id:
+            ids[e.target_type].add(e.target_id)
+    names = {kind: _names(db, column, model, ids[kind]) for kind, model, column in (("user", User, User.username), ("group", Group, Group.name))}
+    for e in events:
+        e.actor_name = names["user"].get(str(e.actor_user_id))
+        e.target_name = names.get(e.target_type, {}).get(e.target_id)
+    return events
+
+
+def _names(db: Session, column, model, ids: set[str]) -> dict[str, str]:
+    found = []
+    for i in ids:
+        try:
+            found.append(uuid.UUID(i))
+        except ValueError:
+            continue
+    return {str(i): name for i, name in db.execute(select(model.id, column).where(model.id.in_(found)))} if found else {}

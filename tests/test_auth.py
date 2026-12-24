@@ -264,3 +264,26 @@ def test_admin_cannot_reset_own_password_without_current(ctx):
     assert r.status_code == 400 and "Mon compte" in r.json()["detail"]
     assert client.get("/auth/me", headers=bearer(token)).status_code == 200    # session intacte
     assert login(client, email="admin@example.org").status_code == 200        # ancien mot de passe inchangé
+
+
+def test_single_session_setting(ctx):
+    """Paramètres → Connexions : plusieurs sessions par défaut ; sur option, une connexion ferme la précédente."""
+    client, _, Session, _ = ctx
+    add_user(Session, admin=True)
+    add_user(Session, email="bob@example.org")
+    token = lambda email: login(client, email).json()["access_token"]           # noqa: E731
+    works = lambda t: client.get("/auth/me", headers=bearer(t)).status_code == 200   # noqa: E731
+    a1, a2, b1 = token("alice@example.org"), token("alice@example.org"), token("bob@example.org")
+    assert works(a1) and works(a2) and works(b1)
+    assert client.get("/settings/sessions", headers=bearer(a1)).json() == {"single": False}
+    assert client.put("/settings/sessions", headers=bearer(b1), json={"single": True}).status_code == 403
+    assert client.put("/settings/sessions", headers=bearer(a1), json={"single": True}).json() == {"single": True}
+    assert works(a1) and works(a2)                    # rien n'est fermé au moment du réglage
+    a3 = token("alice@example.org")
+    assert works(a3) and not works(a1) and not works(a2) and works(b1)
+    assert login(client, "alice@example.org", "mauvais mot de passe").status_code == 401 and works(a3)
+    events = client.get("/audit?action=login", headers=bearer(a3)).json()
+    assert events[0]["details"]["sessions_closed"] == 2 and events[0]["actor_name"]
+    assert client.put("/settings/sessions", headers=bearer(a3), json={"single": False}).status_code == 200
+    a4 = token("alice@example.org")
+    assert works(a3) and works(a4)

@@ -270,6 +270,8 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     notifyChannels: (signal) => request('GET', '/settings/notify-channels', { signal }),
     workflowLoops: (signal) => request('GET', '/settings/workflow-loops', { signal }),
     saveWorkflowLoops: (body) => request('PUT', '/settings/workflow-loops', { json: body }),
+    sessionsSetting: (signal) => request('GET', '/settings/sessions', { signal }),
+    saveSessionsSetting: (body) => request('PUT', '/settings/sessions', { json: body }),
     retention: (signal) => request('GET', '/settings/retention', { signal }),
     previewRetention: (query) => request('GET', '/settings/retention/preview', { query }),
     saveRetention: (body) => request('PUT', '/settings/retention', { json: body }),

@@ -136,3 +136,16 @@ def test_waveform_and_workflow_canvas_classes_do_not_collide():
     assert len(re.findall(r"^\.wf-canvas \{", css, re.M)) == 1
     assert "height: 44px" in re.search(r"^\.wf-canvas \{[^}]*\}", css, re.M).group(0)
     assert "'flow-canvas" in (STATIC / "js" / "workflow-canvas.js").read_text(encoding="utf-8").replace("`", "'")
+
+
+def test_every_audit_action_has_a_readable_label():
+    """Journal (page Activité) : aucun nom technique affiché ; toute action enregistrée par le code a son libellé."""
+    root = Path(__file__).resolve().parent.parent
+    text = (root / "mam/ui/static/js/format.js").read_text()
+    labels = text[text.index("AUDIT_LABELS = {"):]
+    known = set(re.findall(r"(\w+): '", labels[:labels.index("};")]))
+    found = set()
+    for path in (root / "mam").rglob("*.py"):
+        found |= set(re.findall(r'audit(?:_event)?\(\s*\w+(?:\.\w+)*,\s*"([a-z_]+)"', path.read_text()))
+    assert len(found) > 60
+    assert not found - known, "libellés à ajouter dans AUDIT_LABELS (format.js)"

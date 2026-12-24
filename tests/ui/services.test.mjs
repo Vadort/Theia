@@ -1025,7 +1025,7 @@ test('utilisateurs : filtres, recherche sans accents, actions possibles et mot d
   assert.deepEqual(filterUsers(users, { filter: 'inconnu' }).length, 3);
   const byKey = (list) => Object.fromEntries(list.map((a) => [a.key, a]));
   const self = byKey(userActions(users[0], { meId: 'a', activeAdmins: 1 }));
-  assert.ok(self.delete.disabled && self['toggle-active'].disabled && !self.access.disabled);
+  assert.ok(self.delete.disabled && self['toggle-active'].disabled && !self.rights.disabled);
   const lastAdmin = byKey(userActions(users[0], { meId: 'b', activeAdmins: 1 }));
   assert.ok(lastAdmin.delete.disabled && /Dernier administrateur/.test(lastAdmin.delete.hint));
   assert.ok(!byKey(userActions(users[0], { meId: 'b', activeAdmins: 2 })).delete.disabled);

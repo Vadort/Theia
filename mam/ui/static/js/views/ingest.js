@@ -744,15 +744,6 @@ export async function render({ api, state, params, main, signal, navigate }) {
     if (focused) detail.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
   }
 
-  const openConfig = () => {
-    configOpen = true;
-    sessionStorage.setItem('mam.ingest.config', 'open');
-    const d = document.getElementById('ingest-config');
-    if (!d) return;
-    d.open = true;
-    d.scrollIntoView({ block: 'start' });
-    d.querySelector('summary')?.focus();
-  };
 
   const chips = (counts) => h('ul', { class: 'chips', 'aria-label': 'Enregistrements par état' },
     h('li', {}, h('a', { class: 'chip', href: '#/ingest', 'aria-current': !statusFilter ? 'page' : null }, 'Tous',
@@ -810,7 +801,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     // encore aucune source ; état mémorisé pour la session.
     children.push(h('details', { class: 'ingest-config', id: 'ingest-config', open: configOpen || !src.items.length,
       ontoggle: (e) => { configOpen = e.currentTarget.open; sessionStorage.setItem('mam.ingest.config', configOpen ? 'open' : 'closed'); } },
-    h('summary', { 'data-key': 'config-summary' }, `Configuration des sources et destinations (${src.items.length} source${src.items.length > 1 ? 's' : ''})`), config));
+    h('summary', { 'data-key': 'config-summary' }, `Sources et destinations (${src.items.length} source${src.items.length > 1 ? 's' : ''})`), config));
     const info = { pages: Math.max(1, Math.ceil(recs.total / PAGE_SIZE)) };
     children.push(h('section', { 'aria-labelledby': 'h-recs' }, h('h2', { id: 'h-recs' }, 'Enregistrements'), chips(recs.counts),
       recs.items.length ? h('div', { class: 'table-wrap' }, h('table', {},
@@ -850,8 +841,7 @@ export async function render({ api, state, params, main, signal, navigate }) {
     h('section', { 'aria-labelledby': 'h-timeline' },
       h('div', { class: 'section-head' }, h('h2', { id: 'h-timeline' }, 'Timeline des sources'),
         h('div', { class: 'actions' },
-          planBtn,
-          h('button', { type: 'button', class: 'btn btn-small', 'data-key': 'open-config', onclick: openConfig }, 'Configurer les sources et destinations'))),
+          planBtn)),
       timeline.node, detail),
     viewer, live);
   await load();

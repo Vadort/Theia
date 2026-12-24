@@ -31,6 +31,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8000/auth/me
 | `POST /auth/logout` | révoque la session courante |
 | `GET /auth/me` | utilisateur connecté, dont `must_change_password` |
 | `GET /auth/sessions` / `DELETE /auth/sessions/{id}` | sessions actives de l'utilisateur ; révocation |
+| `GET /settings/sessions`, `PUT` `{"single": true}` | administrateurs : **une seule session par compte** (une connexion réussie ferme les autres sessions du compte ; l'autre poste revient à la page de connexion) ou plusieurs (`false`, par défaut). Appliqué à la prochaine connexion ; les tokens d'API ne sont pas concernés. Interface : Paramètres → Connexions |
 | `POST /auth/password` | changement de mot de passe ; révoque les autres sessions et lève l'obligation de changement |
 | `POST /tokens` / `GET /tokens` / `DELETE /tokens/{id}` | tokens d'API : création (valeur affichée une seule fois), liste, révocation (propriétaire, ou administrateur pour tout token) |
 | `GET /users`, `POST /users` | administrateurs (session) **ou token d'API muni de la permission `users`** (créé par un administrateur, effectif tant qu'il le reste) : liste et création ; `group_ids` facultatif ; un token ne peut pas créer d'administrateur (403) ; création imposant un changement de mot de passe à la connexion suivante |
@@ -190,7 +191,7 @@ Exemple : *Rédaction* a Modification sur Actualités et Interdit sur Actualité
 
 `GET /users` et `GET /auth/me` renvoient les groupes du compte. Toutes les opérations sont auditées (`group_created`, `group_updated`, `group_deleted`, `group_member_added/removed`, `group_grant_set/removed`, refus `access_denied`). Données : tables `groups`, `group_members`, `group_folder_grants` (migration 0020, ajouts seulement : les droits existants sont inchangés).
 
-**Interface** : menu **Groupes** (`groups.manage`), présenté comme **Utilisateurs** : « Nouveau groupe » (boîte de dialogue), recherche (nom, description, sans casse ni accents), filtres avec compteurs (avec / sans membre, avec / sans accès), liste (membres, accès par dossier, date de modification) avec « Gérer » et un menu **Actions** (bouton, clic droit, touche Menu ou Maj+F10 : gérer, renommer, supprimer) ; **sélection multiple** (cases, Maj + clic, Ctrl/Cmd + clic, Ctrl/Cmd + A, Échap) et **suppression groupée** (confirmation nommant les groupes, membres concernés, mot « SUPPRIMER » à saisir, compte-rendu des échecs) ; fiche du groupe : nom, membres et accès par dossier ; états de chargement, liste vide, aucun résultat et erreur avec « Réessayer » ; tableau adapté aux écrans étroits ; **Dossiers et droits** affiche et modifie aussi les accès des groupes sur un dossier ; **Utilisateurs** montre les groupes de chaque compte et un bouton **Droits effectifs** (dossier, accès effectif, origine, règle) ; **Mon compte** affiche « Mes groupes et mes droits ». Tests : `tests/test_groups.py`, parcours e2e « Groupes ».
+**Interface** : menu **Groupes** (`groups.manage`), présenté comme **Utilisateurs** : « Nouveau groupe » (boîte de dialogue), recherche (nom, description, sans casse ni accents), filtres avec compteurs (avec / sans membre, avec / sans accès), liste (membres, accès par dossier, date de modification) avec « Gérer » et un menu **Actions** (bouton, clic droit, touche Menu ou Maj+F10 : gérer, renommer, supprimer) ; **sélection multiple** (cases, Maj + clic, Ctrl/Cmd + clic, Ctrl/Cmd + A, Échap) et **suppression groupée** (confirmation nommant les groupes, membres concernés, mot « SUPPRIMER » à saisir, compte-rendu des échecs) ; fiche du groupe : nom, puis onglets Membres, Dossiers, Pages et actions ; états de chargement, liste vide, aucun résultat et erreur avec « Réessayer » ; tableau adapté aux écrans étroits ; **Dossiers et droits** affiche et modifie aussi les accès des groupes sur un dossier ; **Utilisateurs** montre les groupes de chaque compte et l'action **Droits…** (onglets Dossiers : accès et origine ; Pages et actions) ; **Mon compte** affiche « Mes groupes et mes droits ». Tests : `tests/test_groups.py`, parcours e2e « Groupes ».
 
 ### Droits sur les outils et les actions
 
@@ -275,10 +276,10 @@ mot de passe ; il n'est jamais envoyé à une autre adresse que celle pour laque
 | `GET /users/{id}/access`, `GET /auth/me/access` | ajout de `capabilities` : `[{key, sources: [{type: admin\|direct\|group, id, name}]}]` |
 
 Changements audités `capabilities_changed` (`added`, `removed`). Données : tables `user_capabilities`,
-`group_capabilities` (migration 0030 ; retour arrière : tables supprimées). **Interface** : « Droits sur les outils
-et actions… » dans le menu d'un compte (Utilisateurs) et section du même nom dans la fiche d'un groupe ; une ligne par
-outil, cases Voir / Gérer… ; droits venant d'un groupe cochés et grisés (« déjà donné par le groupe X ») ; droits que
-l'on n'a pas grisés ; confirmation avant d'en retirer. La navigation, les pages et les boutons (télécharger, relancer,
+`group_capabilities` (migration 0030 ; retour arrière : tables supprimées). **Interface** : onglet « Pages et actions » de
+« Droits… » dans le menu d'un compte (Utilisateurs) et de la fiche d'un groupe ; une ligne par outil avec un niveau
+(Aucun accès, Voir, Gérer) et ses droits particuliers à cocher ; un droit venant d'un groupe est marqué « par le groupe X » et
+ne se retire pas ici ; ce que l'on n'a pas soi-même n'est pas modifiable ; confirmation avant d'en retirer. La navigation, les pages et les boutons (télécharger, relancer,
 supprimer, Send to, menus contextuels, actions groupées) suivent ces droits ; l'API refait toujours le contrôle.
 Tests : `tests/test_capabilities.py`, `tests/test_migrations.py::test_0030…`, `tests/ui/services.test.mjs`.
 

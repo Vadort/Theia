@@ -567,8 +567,8 @@ await step('Administrateur : utilisateurs, droits par dossier, audit, suppressio
   await go(`#/admin/folders?id=${actu}`);
   await waitFor('document.querySelector("main").innerText.includes("contrib@demo.local")', 'droits');
   await shot('11-dossiers-droits');
-  await go('#/activity');
-  await waitFor('document.querySelector("main").innerText.includes("Journal d’audit") && document.querySelectorAll("tbody tr").length > 3', 'audit');
+  await go('#/activity?tab=audit');
+  await waitFor('document.querySelector("main").innerText.includes("Qui a fait quoi") && document.querySelectorAll("tbody tr").length > 3', 'audit');
   await shot('12-activite-audit');
   await go(`#/assets/${goodId}`);
   await waitFor('[...document.querySelectorAll("button")].some(b => b.textContent === "Supprimer")', 'bouton supprimer');
@@ -1420,7 +1420,7 @@ await step('Groupes : création, membre, accès hérité ; Interdit direct prior
   await waitFor(`document.querySelector('[data-actions="${uid}"]')`, `bouton « Actions » (${uid})`);
   await js(`document.querySelector('[data-actions="${uid}"]').click(); true`);
   await waitFor('document.querySelector(".context-menu[role=menu]")', 'menu des actions');
-  await click('Voir les droits effectifs', '[role=menuitem]');
+  await click('Droits…', '[role=menuitem]');
   await waitFor('document.querySelector("dialog[open] .access-table")?.innerText.includes("Interdit attribué à la personne : prime sur ses groupes")', 'Interdit direct prioritaire expliqué');
   assert(await js('document.querySelector("dialog[open]").innerText.includes("Groupe Rédaction : Modification")'), 'origine groupe affichée');
   await shot('11d-droits-effectifs');

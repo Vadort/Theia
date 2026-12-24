@@ -14,7 +14,7 @@ from mam.api.bulk import BulkIdsIn, BulkResultOut, run_bulk
 from mam.api.deps import (audit_event, client_ip, get_db, get_login_limiter, get_principal,
                           get_session_principal, has_capability, require_capability, require_user_admin)
 from mam.auth import (setup_code, setup_code_matches, LoginLimiter, Principal, TooManyAttempts, authenticate, check_password_policy,
-                      create_session, find_user, hash_password, revoke_sessions, utcnow, validate_email,
+                      close_previous_sessions, create_session, find_user, hash_password, revoke_sessions, utcnow, validate_email,
                       validate_username, verify_password)
 from mam.config import get_settings
 from mam.models import ApiToken, Asset, AssetVersion, FolderGrant, Group, GroupMember, User, UserSession
@@ -182,9 +182,10 @@ def login(body: LoginIn, request: Request, db: Annotated[Session, Depends(get_db
         audit_event(db, "login_failed", ip=ip)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "identifiants invalides")
     limiter.success(account, ip)
+    closed = close_previous_sessions(db, user)
     token, session = create_session(db, user, get_settings().session_ttl_seconds, ip,
                                     request.headers.get("user-agent"))
-    audit_event(db, "login", user_id=str(user.id), session_id=str(session.id), ip=ip)
+    audit_event(db, "login", user_id=str(user.id), session_id=str(session.id), ip=ip, **({"sessions_closed": closed} if closed else {}))
     return LoginOut(access_token=token, expires_at=session.expires_at)
 
 

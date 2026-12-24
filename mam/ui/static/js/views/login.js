@@ -19,7 +19,7 @@ export async function render({ api, params, main, navigate, state }) {
   const intro = [];
   if (params.expired) {
     intro.push(h('p', { class: 'notice notice-warn', role: 'alert' },
-      'Votre session a expiré ou a été révoquée. Reconnectez-vous pour reprendre là où vous étiez.'));
+      'Votre session est terminée : elle a expiré, ou votre compte s’est connecté sur un autre poste. Reconnectez-vous pour reprendre là où vous étiez.'));
   } else if (params.bye) {
     intro.push(h('p', { class: 'notice', role: 'status' }, 'Vous êtes déconnecté.'));
   }

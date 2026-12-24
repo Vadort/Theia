@@ -14,6 +14,7 @@ import { constantsCard } from '../constants-admin.js';
 import { deliveryTargetsCard } from '../delivery-admin.js';
 import { notifyChannelsCard } from '../notify-admin.js';
 import { retentionCard } from '../retention-admin.js';
+import { sessionsCard } from '../sessions-admin.js';
 import { tamsCard } from '../tams-admin.js';
 import { padQcCard } from '../pad-qc.js';
 import { toolsCard } from '../tools.js';
@@ -25,6 +26,8 @@ export const SECTIONS = [
   { id: 'general', label: 'Général', icon: 'settings', help: 'Langue de l’interface et liens vers les outils installés.', cards: [
     { title: 'Langue de l’interface', words: 'francais anglais french english', build: () => languageCard() },
     { title: 'Outils', words: 'grafana api documentation', build: toolsCard }] },
+  { id: 'security', label: 'Connexions', icon: 'lock', help: 'Comment les personnes se connectent à Theia.', cards: [
+    { title: 'Sessions', words: 'connexion simultanee multiple securite deconnexion login', admin: true, build: sessionsCard }] },
   { id: 'media', label: 'Médias', icon: 'film', help: 'Ce qui est produit, contrôlé et renseigné pour chaque média.', cards: [
     { title: 'Format pivot', words: 'mxf prores xdcam transcodage transcoding', build: pivotCard },
     { title: 'Champs de métadonnées', words: 'fiche formulaire form', build: fieldsAdmin },

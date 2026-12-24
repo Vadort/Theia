@@ -6,6 +6,7 @@ import { RULES_HELP, accessTable, groupChips } from '../access.js';
 import { capabilityEditor, capabilityList, editableCaps, removedCaps } from '../capabilities.js';
 import { USERNAME_HELP, formatDate, isEmail, usernameError } from '../format.js';
 import { icon } from '../icons.js';
+import { tabbed } from '../tabs.js';
 import { applySelection, clickMode, failureDetails, isSelectAll, pruneSelection, renderBulkBar, rowCheckbox, runEach, selectAllCheckbox,
   selectionState, summarizeBulk } from '../bulk.js';
 
@@ -41,9 +42,7 @@ export function userActions(user, { meId, activeAdmins, meAdmin = true }) {
   const adminOnly = 'Réservé aux administrateurs.';
   const protectedAdmin = !meAdmin && user.is_admin;   // un non-administrateur ne modifie pas un administrateur (API : 403)
   return [
-    { key: 'access', label: 'Voir les droits effectifs' },
-    { key: 'capabilities', label: 'Droits sur les outils et actions…', disabled: self || user.is_admin,
-      hint: user.is_admin ? 'Administrateur : il a déjà tous les droits.' : 'Vos propres droits sont modifiés par un administrateur.' },
+    { key: 'rights', label: 'Droits…' },
     { key: 'password', label: 'Réinitialiser le mot de passe…', disabled: self || user.auth_source === 'ldap' || protectedAdmin,
       hint: protectedAdmin ? adminOnly : user.auth_source === 'ldap' ? 'Compte de l’annuaire : mot de passe géré dans l’annuaire (AD/LDAP).' : 'Changez votre mot de passe depuis « Mon compte ».' },
     { key: 'toggle-active', label: user.is_active ? 'Désactiver le compte…' : 'Réactiver le compte', disabled: self || protectedAdmin,
@@ -258,8 +257,7 @@ export async function render({ api, state, main, params = {} }) {
 
   async function run(key, u) {
     closeContextMenu({ restoreFocus: false });
-    if (key === 'access') { showAccess(api, u); return; }
-    if (key === 'capabilities') { editCapabilities(api, state.me, u, notify); return; }
+    if (key === 'rights') { showRights(api, state.me, u, notify); return; }
     if (key === 'password') { resetPassword(api, u, notify); return; }
     if (key === 'toggle-active') {
       if (u.is_active && !await confirmDialog({ title: `Désactiver ${u.username} ?`, confirmLabel: 'Désactiver',
@@ -330,7 +328,7 @@ function createDialog(api, me, onCreated, notify) {
       h('p', { class: 'help', id: 'new-user-pw-help' }, `${MIN_PASSWORD} caractères minimum. À transmettre par un canal sûr : la personne devra le changer à sa première connexion.`)),
     h('fieldset', {}, h('legend', {}, 'Groupes (accès hérités)'), groupsHost),
     me.is_admin ? h('div', { class: 'checks' }, h('label', { for: admin.id }, admin, 'Administrateur (tous les droits)')) : null,
-    h('p', { class: 'help' }, 'Le compte reçoit les droits d’un compte ordinaire (vue Ingest et Activité, actions sur les médias selon les dossiers), modifiables ensuite par « Droits sur les outils et actions ».'),
+    h('p', { class: 'help' }, 'Le compte reçoit les droits d’un compte ordinaire (vue Ingest et Activité, actions sur les médias selon les dossiers), modifiables ensuite par « Droits ».'),
     local);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -381,29 +379,17 @@ function resetPassword(api, user, notify) {
   input.focus();
 }
 
-/** Droits effectifs d'un compte et leur origine (accès direct, groupe, hérité), dans une boîte de dialogue. */
-async function showAccess(api, user) {
-  const body = h('div', {}, loadingState('Calcul des droits…'));
-  let dialog;
-  dialog = openDialog({ title: `Droits effectifs de ${user.username}`, body,
-    actions: [h('button', { type: 'button', class: 'btn', 'data-autofocus': true, onclick: () => dialog.close() }, 'Fermer')] });
-  try {
-    const data = await api.userAccess(user.id);
-    const catalog = await api.capabilities();
-    replace(body, h('p', {}, 'Groupes : ', groupChips(data.groups)), accessTable(data), capabilityList(catalog, data.capabilities || []),
-      h('details', {}, h('summary', {}, 'Règles appliquées'), h('ul', {}, RULES_HELP.map((t) => h('li', {}, t)))));
-  } catch (err) { replace(body, errorState(err, { onRetry: () => { dialog.close(); showAccess(api, user); }, what: 'les droits' })); }
-}
-
-/** Droits sur les outils et les actions attribués directement au compte ; ceux de ses groupes sont affichés grisés.
- *  Seuls les droits que la personne connectée a elle-même sont modifiables (l'API applique la même règle). */
-async function editCapabilities(api, me, user, notify) {
+/** Tous les droits d'un compte dans une seule boîte de dialogue : « Dossiers » (accès effectifs et leur origine) et « Pages et actions »
+ *  (droits attribués au compte ; ceux de ses groupes sont affichés, non modifiables). Son propre compte et un administrateur : lecture
+ *  seule. Seuls les droits que la personne connectée a elle-même sont modifiables (l'API applique la même règle). */
+async function showRights(api, me, user, notify) {
   const body = h('div', {}, loadingState('Chargement des droits…'));
   const local = h('div', { 'aria-live': 'polite' });
+  const editing = !user.is_admin && user.id !== me.id;
   let dialog;
   let editor = null;
   let before = [];
-  const save = h('button', { type: 'button', class: 'btn btn-primary requires-online', disabled: true, onclick: async () => {
+  const save = h('button', { type: 'button', class: 'btn btn-primary requires-online', hidden: true, onclick: async () => {
     const after = editor.value();
     const removed = removedCaps(before, after);
     if (removed.length && !await confirmDialog({ title: `Retirer ${removed.length} droit${removed.length > 1 ? 's' : ''} à ${user.username} ?`,
@@ -413,25 +399,25 @@ async function editCapabilities(api, me, user, notify) {
     try { await api.setUserCapabilities(user.id, after, editor.storages()); dialog.close(); notify('ok', `Droits de ${user.username} enregistrés.`); }
     catch (err) { busy(save, false); formMessage(local, 'error', err.message); }
   } }, 'Enregistrer');
-  dialog = openDialog({ title: `Droits de ${user.username} sur les outils et actions`, body: h('div', {}, local, body),
-    actions: [h('button', { type: 'button', class: 'btn', onclick: () => dialog.close() }, 'Annuler'), save] });
+  dialog = openDialog({ title: `Droits de ${user.username}`, body: h('div', { class: 'rights-dialog' }, local, body),
+    actions: [h('button', { type: 'button', class: 'btn', 'data-autofocus': true, onclick: () => dialog.close() }, 'Fermer'), save] });
   try {
-    const [catalog, caps, storages] = await Promise.all([api.capabilities(), api.userCapabilities(user.id), api.sendStorages()]);
-    const inheritedStorages = {};
-    for (const st of caps.send_storages_effective || []) {
-      const groups = st.sources.filter((x) => x.type === 'group').map((x) => `le groupe « ${x.name} »`);
-      if (groups.length && !caps.send_storages.includes(st.id)) inheritedStorages[st.id] = groups.join(', ');
+    const [catalog, access, caps, storages] = await Promise.all([api.capabilities(), api.userAccess(user.id),
+      editing ? api.userCapabilities(user.id) : null, editing ? api.sendStorages() : []]);
+    if (editing) {
+      const fromGroups = (sources) => sources.filter((x) => x.type === 'group').map((x) => `le groupe « ${x.name} »`).join(', ');
+      const pick = (items, idOf, direct) => Object.fromEntries(items.map((x) => [idOf(x), fromGroups(x.sources)]).filter(([id, from]) => from && !direct.includes(id)));
+      before = caps.direct;
+      editor = capabilityEditor(catalog, { selected: caps.direct, inherited: pick(caps.effective, (x) => x.key, caps.direct), editable: editableCaps(me, catalog), idPrefix: 'ucap',
+        storages, selectedStorages: caps.send_storages || [], inheritedStorages: pick(caps.send_storages_effective || [], (x) => x.id, caps.send_storages || []) });
     }
-    const inherited = {};
-    for (const e of caps.effective) {
-      const groups = e.sources.filter((s) => s.type === 'group').map((s) => `le groupe « ${s.name} »`);
-      if (groups.length && !caps.direct.includes(e.key)) inherited[e.key] = groups.join(', ');
-    }
-    before = caps.direct;
-    editor = capabilityEditor(catalog, { selected: caps.direct, inherited, editable: editableCaps(me, catalog), idPrefix: 'ucap',
-      storages, selectedStorages: caps.send_storages || [], inheritedStorages });
-    replace(body, h('p', { class: 'help' }, 'Ces droits s’ajoutent aux accès par dossier : une action sur un média demande aussi le droit correspondant sur son dossier.'),
-      editor.element);
-    save.disabled = false;
-  } catch (err) { replace(body, errorState(err, { onRetry: () => { dialog.close(); editCapabilities(api, me, user, notify); }, what: 'les droits' })); }
+    const folders = h('div', {}, accessTable(access),
+      h('p', { class: 'help' }, 'Pour changer l’accès à un dossier : ', h('a', { href: '#/folders', onclick: () => dialog.close() }, 'page Dossiers'), ', ou l’un de ses groupes.'),
+      h('details', {}, h('summary', {}, 'Comment ces droits sont calculés'), h('ul', {}, RULES_HELP.map((t) => h('li', {}, t)))));
+    const tools = editing ? editor.element : h('div', {}, h('p', { class: 'notice' }, user.is_admin ? 'Administrateur : il a déjà tous les droits.' : 'Vos propres droits sont modifiés par un administrateur.'),
+      user.is_admin ? null : capabilityList(catalog, access.capabilities || []));
+    replace(body, h('p', { class: 'rights-groups' }, 'Groupes : ', groupChips(access.groups)),
+      tabbed([{ id: 'folders', label: 'Dossiers', node: folders }, { id: 'tools', label: 'Pages et actions', node: tools }],
+        { label: 'Droits', onSelect: (id) => { save.hidden = !(editing && id === 'tools'); } }));
+  } catch (err) { replace(body, errorState(err, { onRetry: () => { dialog.close(); showRights(api, me, user, notify); }, what: 'les droits' })); }
 }

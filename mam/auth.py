@@ -20,7 +20,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from mam.config import API_TOKEN_ABSOLUTE_MAX_DAYS
-from mam.models import ApiToken, User, UserSession
+from mam.models import ApiToken, AppSetting, User, UserSession
 
 SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN = 2**14, 8, 1, 32
 SESSION_PREFIX = "mam_sess_"
@@ -239,6 +239,24 @@ def revoke_sessions(db: Session, user_id: uuid.UUID, except_id: uuid.UUID | None
     if except_id is not None:
         query = query.where(UserSession.id != except_id)
     return db.execute(query.values(revoked_at=utcnow())).rowcount
+
+
+SESSIONS_KEY = "sessions"            # réglage : Paramètres → Connexions
+
+
+def single_session(db: Session) -> bool:
+    """Une seule session par compte (réglage) ; par défaut, autant de sessions que l'on veut."""
+    row = db.get(AppSetting, SESSIONS_KEY)
+    return bool(row and row.value and row.value.get("single"))
+
+
+def close_previous_sessions(db: Session, user: User) -> int:
+    """Avant d'ouvrir une session : ferme les autres si une seule est autorisée. Le compte est verrouillé jusqu'à la
+    création de la session (même transaction) : deux connexions simultanées en laissent une ouverte, jamais zéro ni deux."""
+    if not single_session(db):
+        return 0
+    db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    return revoke_sessions(db, user.id)
 
 
 # --- Limitation des tentatives --------------------------------------------------------------

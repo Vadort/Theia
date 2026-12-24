@@ -957,6 +957,34 @@ def put_retention(body: RetentionIn, db: Annotated[Session, Depends(get_db)],
     return body
 
 
+# --- Sessions simultanées (mam.auth) --------------------------------------------------------------------------------
+
+class SessionsIn(BaseModel):
+    single: bool = Field(description="true : une seule session par compte, une connexion ferme la précédente ; false : autant que l'on veut")
+
+
+@router.get("/sessions", response_model=SessionsIn)
+def get_sessions_setting(db: Annotated[Session, Depends(get_db)], principal: Annotated[Principal, Depends(require_admin)]) -> SessionsIn:
+    """Une seule session par compte, ou plusieurs."""
+    from mam.auth import single_session
+    return SessionsIn(single=single_session(db))
+
+
+@router.put("/sessions", response_model=SessionsIn)
+def put_sessions_setting(body: SessionsIn, db: Annotated[Session, Depends(get_db)],
+                         principal: Annotated[Principal, Depends(require_admin)]) -> SessionsIn:
+    """Choisit une ou plusieurs sessions par compte ; appliqué à la prochaine connexion de chacun. Tokens d'API non concernés."""
+    from mam.auth import SESSIONS_KEY
+    row = db.get(AppSetting, SESSIONS_KEY)
+    if row is None:
+        db.add(AppSetting(key=SESSIONS_KEY, value=body.model_dump(), updated_by=principal.user.id))
+    else:
+        row.value, row.updated_by = body.model_dump(), principal.user.id
+    db.commit()
+    audit_event(db, "settings_updated", user_id=str(principal.user.id), target_type="settings", target_id=SESSIONS_KEY, **body.model_dump())
+    return body
+
+
 # --- Intégrité des médias (mam.fixity) ------------------------------------------------------------------------------
 
 class FixityIn(BaseModel):

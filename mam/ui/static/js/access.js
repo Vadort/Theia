@@ -26,7 +26,7 @@ export function sourceText(src) {
 }
 
 /** Tableau des droits effectifs (un dossier par ligne). */
-export function accessTable(data, { caption = 'Droits effectifs par dossier' } = {}) {
+export function accessTable(data, { caption = 'Dossiers accessibles' } = {}) {
   if (data.is_admin) {
     return h('p', { class: 'notice' }, 'Administrateur : tous les droits sur tous les dossiers (les groupes et accès attribués ne changent rien).');
   }
@@ -35,12 +35,12 @@ export function accessTable(data, { caption = 'Droits effectifs par dossier' } =
   }
   return h('div', { class: 'table-wrap' }, h('table', { class: 'access-table' },
     h('caption', {}, caption),
-    h('thead', {}, h('tr', {}, ['Dossier', 'Accès effectif', 'Origine', 'Règle'].map((c) => h('th', { scope: 'col' }, c)))),
+    h('thead', {}, h('tr', {}, ['Dossier', 'Accès', 'D’où il vient'].map((c) => h('th', { scope: 'col' }, c)))),
     h('tbody', {}, data.folders.map((f) => h('tr', {},
       h('th', { scope: 'row' }, f.folder_path.join(' › ')),
       h('td', {}, h('span', { class: `badge badge-access badge-${f.level}` }, f.role && !['none', 'reader', 'editor'].includes(f.role) ? ROLE_LABELS[f.role] : LEVEL_LABELS[f.level])),
-      h('td', {}, h('ul', { class: 'plain-list' }, f.sources.map((s) => h('li', {}, sourceText(s))))),
-      h('td', { class: 'help' }, RULE_TEXT[f.rule] || f.rule))))));
+      h('td', {}, h('ul', { class: 'plain-list' }, f.sources.map((s) => h('li', {}, sourceText(s)))),
+        f.rule === 'single' ? null : h('p', { class: 'help' }, RULE_TEXT[f.rule] || f.rule)))))));
 }
 
 /** Groupes du compte, en pastilles. */
