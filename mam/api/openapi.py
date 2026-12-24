@@ -103,6 +103,7 @@ TAGS = [
     {"name": "media", "description": "Lecture contrôlée des vignettes, proxys, pivots et originaux (plages HTTP)."},
     {"name": "TAMS", "description": "API ouverte TAMS (Time-addressable Media Store, BBC) en lecture seule, à activer dans Paramètres → "
                                     "TAMS : les médias lisibles, leurs fichiers et les directs, pour les logiciels compatibles."},
+    {"name": "accueil", "description": "Page d'accueil : médias à reprendre, traitements en cours, dépôts de la semaine."},
     {"name": "jobs", "description": "Jobs d'indexation, vignettes, proxys, format pivot : suivi et relance."},
     {"name": "ingest", "description": "Sources d'ingest (connecteurs, SRT), enregistrements, proxy en direct."},
     {"name": "storages", "description": "Stockages SMB/NFS : connexion, parcours, indexation en place, surveillance."},

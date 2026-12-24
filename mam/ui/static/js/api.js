@@ -241,6 +241,10 @@ export function createApi({ base = '', storage = null, fetchImpl = globalThis.fe
     createMetadataField: (body) => request('POST', '/metadata-fields', { json: body }),
     updateMetadataField: (id, body) => request('PATCH', `/metadata-fields/${id}`, { json: body }),
     deleteMetadataField: (id) => request('DELETE', `/metadata-fields/${id}`),
+    /** Accueil : médias à reprendre, traitements en cours, dépôts de la semaine (journées de la personne). */
+    home: (signal) => request('GET', '/home', { query: { tz: new Date().getTimezoneOffset() }, signal }),
+    /** Média ouvert, et position de lecture s'il est lu (« Reprendre » de l'accueil). */
+    recordView: (id, position = null) => request('PUT', `/assets/${id}/view`, { json: { position_seconds: position } }),
     failures: (since, signal) => request('GET', '/jobs/failures', { query: since ? { since } : {}, signal }),
     activeJobs: () => request('GET', '/jobs/active'),
     jobs: (query, signal) => request('GET', '/jobs', { query, signal }),

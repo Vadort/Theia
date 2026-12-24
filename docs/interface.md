@@ -54,8 +54,15 @@ protection. Le détail des droits est dans [access-control.md](access-control.md
 
 ### Accueil
 
-Nombre de jobs et de médias par état, derniers jobs en échec à relancer, derniers médias, dossiers accessibles et état des
-services.
+- **En haut** : nombre de traitements en échec, en cours, en attente et terminés aujourd'hui, et état des services.
+- **Reprendre** : vos cinq derniers médias ouverts. Un clic reprend la lecture là où vous vous étiez arrêté, sur n'importe quel
+  poste. Cette liste est personnelle : personne d'autre ne la voit dans Theia, administrateurs compris. Les 30 derniers sont gardés.
+- **Traitements** en cours avec leur avancement : proxys, envois, briques de workflow.
+- **Dépôts des 7 derniers jours**, subclips exclus.
+- **À traiter** : validations demandées par un workflow, à accepter ou refuser sur place, et jobs en échec à relancer.
+- **Derniers arrivés** : les cinq derniers médias.
+
+La page s'actualise toute seule.
 
 ### Médias
 

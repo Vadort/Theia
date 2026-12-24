@@ -1,6 +1,7 @@
 // Fiche média : lecteur et, à côté, ses traitements et ses informations techniques ; dessous, des
 // onglets : métadonnées, subclips, fichiers, envois, versions, historique.
 // Les fichiers passent par l'API (droits revérifiés) avec un jeton média court lié à la session.
+import { followPlayback } from '../playback.js';
 import { mediaUrl } from '../api.js';
 import { icon } from '../icons.js';
 import { attachPlayer, formatTimecode, parseFps } from '../player.js';
@@ -205,7 +206,7 @@ function assetTabs(tabs) {
   return h('div', { class: 'asset-tabs' }, list, ids.map((k) => panels[k]));
 }
 
-export async function render({ api, state, args, main, signal, navigate }) {
+export async function render({ api, state, args, params = {}, main, signal, navigate }) {
   let timer = null;
   let delay = 4000;
   let lastStatus = null;
@@ -506,9 +507,12 @@ export async function render({ api, state, args, main, signal, navigate }) {
   const [first, spoken] = await Promise.all([api.asset(args.id, signal), loadToken().then(() => api.transcript(args.id, signal).catch(() => null))]);
   if (spoken?.segments?.length) transcript = transcriptSection({ data: spoken, getVideo: () => preview.node?.querySelector?.('video') || null });
   draw(first);
+  api.recordView(args.id).catch(() => {});
+  const resume = followPlayback({ getVideo: () => preview.node?.querySelector?.('video') || null, startAt: Number(params.t) || 0,
+    save: (position) => api.recordView(args.id, position).catch(() => {}) });
   const onVisible = () => { if (!document.hidden) delay = 4000; };
   document.addEventListener('visibilitychange', onVisible);
-  return () => { clearTimeout(timer); preview.node?.destroy?.(); sends?.destroy(); links?.destroy(); transcript?.destroy(); subclips.section?.destroy(); document.removeEventListener('visibilitychange', onVisible); };
+  return () => { resume.stop(); clearTimeout(timer); preview.node?.destroy?.(); sends?.destroy(); links?.destroy(); transcript?.destroy(); subclips.section?.destroy(); document.removeEventListener('visibilitychange', onVisible); };
 }
 
 const pair = (label, value) => [h('dt', {}, label), h('dd', {}, value ?? '—')];

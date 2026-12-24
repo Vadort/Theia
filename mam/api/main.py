@@ -30,6 +30,7 @@ from mam.api.media_routes import router as media_router
 from mam.api.settings_routes import router as settings_router
 from mam.api.metadata_field_routes import router as metadata_field_router
 from mam.api.group_routes import router as group_router
+from mam.api.home_routes import router as home_router
 from mam.api.ldap_routes import router as ldap_router
 from mam.api.mxl_routes import router as mxl_router
 from mam.api.storage_routes import router as storage_router
@@ -78,6 +79,7 @@ app.include_router(asset_router)
 app.include_router(version_router)
 app.include_router(media_router)
 app.include_router(job_router)
+app.include_router(home_router)
 app.include_router(ingest_router)
 app.include_router(ingest_schedule_router)
 app.include_router(storage_router)

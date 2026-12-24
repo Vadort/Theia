@@ -162,7 +162,9 @@ class Derivative(Base):
     """Fichier dérivé d'un asset (vignette, proxy). Un seul dérivé par (asset, type) : idempotence."""
 
     __tablename__ = "derivatives"
-    __table_args__ = (UniqueConstraint("asset_id", "kind", name="uq_derivatives_asset_kind"),)
+    __table_args__ = (UniqueConstraint("asset_id", "kind", name="uq_derivatives_asset_kind"),
+                      Index("ix_derivatives_ready_updated", "updated_at",      # « terminés aujourd'hui » de l'accueil
+                            postgresql_where=text("status = 'ready'"), sqlite_where=text("status = 'ready'")))
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), index=True)
@@ -841,6 +843,17 @@ class AssetLink(Base):
     auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")   # trouvé dans le projet
     path: Mapped[str | None] = mapped_column(String(1024))               # place du média dans le dossier du projet
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AssetView(Base):
+    """Média ouvert par une personne et position de sa lecture : section « Reprendre » de l'accueil (mam.api.home_routes)."""
+
+    __tablename__ = "asset_views"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True, index=True)
+    position_seconds: Mapped[float | None] = mapped_column(Float)
+    viewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class AssetMarker(Base):

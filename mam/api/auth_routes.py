@@ -17,7 +17,7 @@ from mam.auth import (setup_code, setup_code_matches, LoginLimiter, Principal, T
                       close_previous_sessions, create_session, find_user, hash_password, revoke_sessions, utcnow, validate_email,
                       validate_username, verify_password)
 from mam.config import get_settings
-from mam.models import ApiToken, Asset, AssetVersion, FolderGrant, Group, GroupMember, User, UserSession
+from mam.models import ApiToken, Asset, AssetVersion, AssetView, FolderGrant, Group, GroupMember, User, UserSession
 
 router = APIRouter(tags=["auth"])
 users_router = APIRouter(tags=["utilisateurs"])
@@ -391,7 +391,7 @@ def _delete_user(db: Session, admin: Principal, user_id: uuid.UUID) -> None:
             raise HTTPException(status.HTTP_409_CONFLICT, "impossible de supprimer le dernier administrateur actif")
     was_admin = user.is_admin
     # Explicite (mêmes effets que les ON DELETE de la base, quel que soit le moteur) : rien d'orphelin.
-    for model in (UserSession, ApiToken, FolderGrant, GroupMember):
+    for model in (UserSession, ApiToken, FolderGrant, GroupMember, AssetView):
         db.execute(delete(model).where(model.user_id == user.id))
     db.execute(update(Asset).where(Asset.file_version_by == user.id).values(file_version_by=None))
     db.execute(update(AssetVersion).where(AssetVersion.created_by == user.id).values(created_by=None))
