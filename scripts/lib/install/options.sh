@@ -7,11 +7,12 @@ API_BIND= CONSOLES_BIND_OPT= API_PORT= STORAGE_ROOT= MAM_ENV_OPT= FFMPEG_MAX= FF
 GF_USER_OPT= GF_PASS_FILE= GF_RESET=0 MXL_OPT=
 TF_USER_OPT= TF_PASS_FILE= TF_RESET=0
 PROFILE= API_WORKERS_OPT= API_MEMORY_OPT= ES_HEAP_OPT= PG_MEMORY_OPT= MINIO_MEMORY_OPT= MINIO_DIR_OPT= MINIO_MAX_OPT=
+FFMPEG_MAX_DEFAULTED=   # 1 : --ffmpeg-max non donné, 12 par défaut avec plusieurs workers
 PG_REPLICA_ANSWER=   # réponse à la question (auto ou off), pas une option
 MODE_OPT= REPLICAS_OPT= WORKER_REPLICAS_OPT= WORKER_OPT= WORKERS=()
 HTTPS_OPT= GRAFANA_HOST_OPT= TLS_CERT_OPT= TLS_KEY_OPT= HTTPS_IP_OPT=
 OPT_LOGS= OPT_MON= OPT_SWAGGER= OPT_GPU= BUILD=1 START=1 YES=0 CHECK_ONLY=0
-SETS=() SHOW_SETTINGS=0 PUBLIC_HOST_CLEAR=0
+SETS=() SHOW_SETTINGS=0 SHOW_HARDWARE=0 PUBLIC_HOST_CLEAR=0
 ENV_FILE=.env
 APP_CURL=() PROD_GRAFANA_HOST=   # Swarm en production : options curl vers Traefik (ce serveur), nom HTTPS de Grafana
 # Ressources par service : CLÉ|option|cpu ou mem|description. Option dédiée ou réponse au lancement ; Compose : .env,
@@ -100,6 +101,7 @@ while [ $# -gt 0 ]; do
     --minio-max-size) need_arg "$@"; MINIO_MAX_OPT=${2,,}; shift ;;
     --minio-dir) need_arg "$@"; MINIO_DIR_OPT=$2; shift ;;
     --settings) SHOW_SETTINGS=1 ;;
+    --hardware) SHOW_HARDWARE=1 ;;
     -y|--yes) YES=1 ;;
     --check) CHECK_ONLY=1 ;;
     -h|--help) cat scripts/lib/install/help.txt; exit 0 ;;
@@ -147,7 +149,8 @@ case "$PROFILE" in
   "") ;;
   standard) : "${FFMPEG_MAX:=4}" "${API_WORKERS_OPT:=2}" "${API_MEMORY_OPT:=1g}" "${ES_HEAP_OPT:=512m}" "${PG_MEMORY_OPT:=512m}" "${MINIO_MEMORY_OPT:=1638m}" ;;
   station)  : "${FFMPEG_MAX:=5}" "${API_WORKERS_OPT:=4}" "${API_MEMORY_OPT:=2g}" "${ES_HEAP_OPT:=1g}" "${PG_MEMORY_OPT:=1g}" "${MINIO_MEMORY_OPT:=1638m}" ;;
-  *) die "--profile : standard ou station" ;;
+  auto) ;;                          # configuration conseillée pour le matériel détecté (hardware.sh)
+  *) die "--profile : standard, station ou auto" ;;
 esac
 # Tailles mémoire : nombre suivi de m ou g ; converties en Mo pour les contrôles.
 size_mb() { local v=${1,,}; [[ "$v" =~ ^([0-9]{1,6})([mg])$ ]] || return 1
@@ -187,7 +190,7 @@ if [ ${#WORKERS[@]} -gt 0 ]; then
   [ "$MODE_OPT" != compose ] || die "--worker exige le mode Swarm : incompatible avec --compose"
   MODE_OPT=swarm
   # Plusieurs workers : but = plus de transcodages en parallèle → limite du cluster à 12 sauf --ffmpeg-max.
-  [ ${#WORKERS[@]} -lt 2 ] || FFMPEG_MAX=${FFMPEG_MAX:-12}
+  if [ ${#WORKERS[@]} -ge 2 ] && [ -z "$FFMPEG_MAX" ]; then FFMPEG_MAX=12 FFMPEG_MAX_DEFAULTED=1; fi
   WORKER_OPT=${WORKERS[0]}          # premier worker : ingest SRT (ports publiés, adresse annoncée), FFmpeg
 fi
 SSH_BIN=${MAM_SSH:-ssh}

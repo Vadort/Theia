@@ -162,11 +162,12 @@ class FeederProcess:
 
 
 @pytest.fixture
-def mxl_env(ctx, tmp_path, monkeypatch, domain):
+def mxl_env(ctx, file_sessions, tmp_path, monkeypatch, domain):
     monkeypatch.setenv("INGEST_WORK_ROOT", str(tmp_path / "work"))
     monkeypatch.setenv("INGEST_MIN_FREE_BYTES", "1000")
     monkeypatch.setenv("MXL_STALL_SECONDS", "2")
-    _, storage, Session, queue = ctx
+    _, storage, _, queue = ctx
+    Session = file_sessions
     with Session() as s:
         folder = create_folder(s, "Direct", None)
         source = IngestSource(name="Régie MXL", protocol="mxl", folder_id=folder.id, enabled=True, listen_port=None,

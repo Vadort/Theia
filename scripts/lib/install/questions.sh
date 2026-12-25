@@ -297,9 +297,9 @@ ask_resources() {
 
 ask_settings() {
   asking || return 0
-  ask_capacity
+  [ "$HW_DONE" = 1 ] || ask_capacity
   ask_gpu
   ask_database
   ask_retention
-  ask_resources
+  [ "$HW_DONE" = 1 ] || ask_resources
 }

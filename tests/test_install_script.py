@@ -464,6 +464,7 @@ def run_tty(repo, answers, *args, **env_extra):
            "MAM_INSTALL_NVIDIA_SMI": "fake-nvidia-smi", "MAM_INSTALL_NVIDIA_CTK": "fake-nvidia-ctk",
            "MAM_INSTALL_SYSFS_PCI": str(tmp / "pci"), "MAM_INSTALL_OS_RELEASE": str(tmp / "os-release"),
            "MAM_INSTALL_DISKS": "", "MAM_INSTALL_MINIO_UID": str(os.getuid()), **env_extra}
+    # Matériel : « garder les valeurs en place » si le test ne prévoit pas la question (tableau : --hardware).
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(root)
@@ -476,7 +477,7 @@ def run_tty(repo, answers, *args, **env_extra):
     # Swarm : mode de déploiement (local ou production) : choix proposé (Entrée) si le test ne le prévoit pas.
     auto_mode = not any(q.startswith("Choix [1/2]") for q, _ in answers)
     # Groupes de questions du lancement (composants, réseau, production) : « non » (Entrée) si le test ne les prévoit pas.
-    auto_groups = [g for g in ("Modifier les composants ?", "Modifier le réseau et l'environnement ?",
+    auto_groups = [g for g in ("Configuration [1/2/3]", "Modifier les composants ?", "Modifier le réseau et l'environnement ?",
                                "Modifier le nom de Grafana ou le certificat ?", "Modifier la capacité ?",
                                GPU_QUESTION, WHISPER_QUESTION, BACKUP_QUESTION, "Modifier les durées de conservation et les proxys ?",
                                "Modifier les ressources par service (CPU, mémoire) ?")
@@ -504,7 +505,7 @@ def run_tty(repo, answers, *args, **env_extra):
             os.write(fd, b"\n")
         for g in [g for g in auto_groups if g in text]:
             auto_groups.remove(g)
-            os.write(fd, b"\n")
+            os.write(fd, b"3\n" if g.startswith("Configuration") else b"\n")
         if pending and pending[0][0] in text[seen:]:
             seen = text.index(pending[0][0], seen) + len(pending[0][0])
             os.write(fd, (pending.pop(0)[1] + "\n").encode())
@@ -784,7 +785,7 @@ def test_api_workers_alone_scales_api_memory(repo, tmp_path):
     assert env["API_WORKERS"] == "6" and env["API_MEMORY"] == "3072m"   # 512 Mo par processus
 
 
-@pytest.mark.parametrize("args,why", [(["--profile", "z800"], "standard ou station"), (["--api-workers", "0"], "1 à 16"),
+@pytest.mark.parametrize("args,why", [(["--profile", "z800"], "standard, station ou auto"), (["--api-workers", "0"], "1 à 16"),
                                       (["--es-heap", "64g"], "--es-heap"), (["--pg-memory", "4 Go"], "taille attendue"),
                                       (["--minio-memory", "100m"], "--minio-memory")])
 def test_capacity_options_validated(repo, tmp_path, args, why):
@@ -795,6 +796,87 @@ def test_capacity_options_validated(repo, tmp_path, args, why):
 def test_memory_overcommit_warned(repo, tmp_path):
     r = run(repo, "--no-start", "--storage-root", str(tmp_path / "st"), "--es-heap", "31g", "--pg-memory", "128g", "--minio-memory", "64g", "--api-memory", "64g")
     assert r.returncode == 0 and "limites mémoire cumulées" in r.stdout and "réduisez" in r.stdout
+
+
+# --- Matériel des serveurs et configuration conseillée -----------------------------------------------------------------
+
+def advise(*args, **env):
+    """hw_advise WORKERS CPU MÉMOIRE CPU_FFMPEG MÉMOIRE_FFMPEG VRAM → (réglages conseillés, avertissements)."""
+    script = """set -euo pipefail; A=("$@"); set --; ROOT=$PWD LIB=scripts/lib/install
+for f in common options settings questions hardware; do . $LIB/$f.sh; done
+hw_advise "${A[@]}"; for l in "${HW_ROWS[@]}"; do echo "${l%%|*}=${ADVICE[${l%%|*}]}"; done; for l in "${HW_WARN[@]}"; do echo "WARN=$l"; done"""
+    r = subprocess.run(["bash", "-c", script, "x", *map(str, args)], cwd=REPO, capture_output=True, text=True, env={**os.environ, **env}, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    rows = [line.split("=", 1) for line in r.stdout.splitlines()]
+    return {k: v for k, v in rows if k != "WARN"}, [v for k, v in rows if k == "WARN"]
+
+
+def mb(v):
+    return int(v[:-1]) * (1024 if v[-1] == "g" else 1)
+
+
+def test_hardware_advice_matches_measured_worker_and_grows_with_the_machine():
+    """Worker 4 cœurs / 12 Go / GTX 1050 Ti : les réglages validés par les tests de charge ; 24 fils / 32 Go : plus de CPU par conteneur."""
+    small, warns = advise(1, 12, 14784, 4, 11939, 4096)
+    assert warns == [] and (small["FFMPEG_MAX_CONTAINERS"], small["FFMPEG_MAX_GPU_CONTAINERS"]) == ("4", "6")
+    assert (small["FFMPEG_CONTAINER_MEMORY"], small["FFMPEG_CONTAINER_MEMORY_LARGE"]) == ("950m", "2850m")
+    assert (small["API_WORKERS"], small["POSTGRES_MEMORY"], small["ES_HEAP"]) == ("4", "2048m", "1024m")
+    big, _ = advise(1, 12, 14784, 24, 32000, 8192)
+    assert (big["FFMPEG_MAX_CONTAINERS"], big["FFMPEG_MAX_GPU_CONTAINERS"], big["FFMPEG_CONTAINER_MEMORY"]) == ("6", "6", "2048m")
+    assert big["INGEST_CPUS"] == "4" and "INGEST_CPUS" not in small
+
+
+@pytest.mark.parametrize("args", [(0, 2, 3900, 2, 3900, 0), (0, 4, 7900, 4, 7900, 8192), (0, 4, 15900, 4, 15900, 4096), (0, 12, 32000, 12, 32000, 8192),
+                                  (0, 64, 256000, 64, 256000, 24000), (1, 8, 16000, 4, 7900, 0), (4, 16, 32000, 24, 32000, 8192)])
+def test_hardware_advice_stays_within_the_limits_of_the_machine(args):
+    a, warns = advise(*args)
+    workers, _, mem, _, ffmem, _ = args
+    gpu, per = int(a["FFMPEG_MAX_GPU_CONTAINERS"]), mb(a["FFMPEG_CONTAINER_MEMORY"])
+    share = -(-int(a["FFMPEG_MAX_CONTAINERS"]) // max(1, workers))
+    assert 1 <= share and share + gpu <= 12 and int(a["FFMPEG_MAX_CONTAINERS"]) <= 12 and per >= 768
+    if any("mémoire insuffisante" in w for w in warns):
+        assert share + gpu == 1 and mem < 9000
+    else:
+        assert (share + gpu) * per <= ffmem * 0.8                            # règle du lanceur FFmpeg
+    if workers:
+        assert mb(a["POSTGRES_MEMORY"]) <= max(512, ffmem // 4)              # sa copie tourne sur le worker
+
+
+def test_hardware_shown_without_change_and_gpu_detected(repo):
+    tool(repo[1], "fake-nvidia-smi", 'echo "8192, Quadro P4000"')
+    r = run(repo, "--hardware", MAM_INSTALL_NPROC="12", MAM_INSTALL_MEM_MB="32000")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ce serveur : 12 CPU, 31 Go de mémoire, Quadro P4000 (8 Go)" in r.stdout and "FFMPEG_MAX_GPU_CONTAINERS" in r.stdout and "Aucune modification faite" in r.stdout
+    assert not (repo[0] / ".env").exists()
+
+
+def test_profile_auto_applies_advice_and_options_win(repo, tmp_path):
+    hw = {"MAM_INSTALL_NPROC": "12", "MAM_INSTALL_MEM_MB": "32000"}
+    r = run(repo, "--no-start", "--yes", "--no-gpu", "--storage-root", str(tmp_path / "st"), "--profile", "auto", "--minio-memory", "3g", **hw)
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(repo[0])
+    assert (env["API_WORKERS"], env["POSTGRES_MEMORY"], env["ES_JAVA_OPTS"]) == ("4", "2048m", "-Xms1024m -Xmx1024m")
+    assert (env["FFMPEG_MAX_CONTAINERS"], env["FFMPEG_MAX_GPU_CONTAINERS"], env["FFMPEG_CONTAINER_CPUS"]) == ("6", "0", "2")
+    assert env["MINIO_MEMORY"] == "3g" and env["INGEST_CPUS"] == "4"
+    # Relance sans le profil : rien ne change, même si le serveur a changé.
+    assert run(repo, "--no-start", "--yes", MAM_INSTALL_NPROC="12", MAM_INSTALL_MEM_MB="8000").returncode == 0
+    assert env_of(repo[0]) == env
+
+
+def test_hardware_advice_offered_first_then_current_values_kept(repo, tmp_path):
+    pw = tmp_path / "gf"
+    pw.write_text("mot-de-passe-grafana-2026\n")
+    path = {"PATH": f"{repo[1]}:{os.environ['PATH']}"}
+    args = ("--no-start", "--no-gpu", "--compose", "--storage-root", str(tmp_path / "st"), "--grafana-user", "admin", "--grafana-password-file", str(pw))
+    r = run_tty(repo, [("Configuration [1/2/3]", "")], *args, MAM_INSTALL_NPROC="8", MAM_INSTALL_MEM_MB="24000", **path)
+    assert r.returncode == 0 and "Matériel détecté" in r.stdout and "(Entrée : 1)" in r.stdout and "Modifier la capacité" not in r.stdout, r.stdout
+    env = env_of(repo[0])
+    assert env["API_WORKERS"] == "4" and env["FFMPEG_MAX_CONTAINERS"] == "4" and env["FFMPEG_CONTAINER_CPUS"] == "2"
+    # Relance sur un serveur plus gros : les valeurs en place restent proposées par défaut.
+    r = run_tty(repo, [("Configuration [1/2/3]", "")], *args, MAM_INSTALL_NPROC="16", MAM_INSTALL_MEM_MB="64000", **path)
+    assert r.returncode == 0 and "(Entrée : 3)" in r.stdout, r.stdout[-900:]
+    again = env_of(repo[0])
+    assert again["API_WORKERS"] == "4" and again["POSTGRES_MEMORY"] == env["POSTGRES_MEMORY"]
 
 
 # --- Cluster Docker Swarm détecté : proposition du mode réplicas -----------------------------------------------------

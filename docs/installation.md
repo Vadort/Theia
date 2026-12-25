@@ -118,7 +118,8 @@ Toutes les variables : [configuration.md](configuration.md). `--set` refuse les 
 | `--yes` | — | aucune question |
 | `--no-build`, `--no-start` | — | ne pas reconstruire ; ne pas démarrer |
 | `--api-port`, `--api-bind` | 8000, `0.0.0.0` | port et adresse de l'interface |
-| `--profile station` | `standard` | réglages pour un poste puissant (12 cœurs, 16 Go) |
+| `--hardware` | — | affiche le matériel des serveurs et la configuration conseillée, sans rien changer |
+| `--profile auto` | `standard` | applique la configuration conseillée, sans question ; `station` : réglages fixes d'un poste puissant (12 cœurs, 16 Go) |
 | `--minio-dir`, `--minio-max-size` | demandés | disque des médias et place maximale |
 | `--storage-root` | `/srv/mam/storages` | dossier des montages SMB / NFS |
 | `--no-logs`, `--no-monitoring`, `--no-gpu`, `--no-mxl`, `--no-swagger` | tout activé | retirer un composant ; `--with-…` le remet |
@@ -143,11 +144,25 @@ Toutes les variables : [configuration.md](configuration.md). `--set` refuse les 
 
 **Swarm et HTTPS** (`--swarm`, `--worker`, `--https`…) : [deployment.md](deployment.md).
 
-### Exemple : serveur plus puissant
+### Configuration conseillée selon le matériel
+
+Le script lit les processeurs, la mémoire et la carte NVIDIA de ce serveur et de chaque worker (par SSH), puis affiche les
+réglages en place à côté de ceux qu'il conseille pour chaque service : API, PostgreSQL, Elasticsearch, MinIO, indexation, workflows,
+ingest, FFmpeg, supervision. Trois choix : **appliquer**, **modifier ligne par ligne**, **garder les valeurs en place**. À la relance,
+Entrée garde les valeurs en place.
 
 ```bash
-scripts/install.sh --profile station --ffmpeg-max 6
+scripts/install.sh --hardware                                      # voir, sans rien changer
+scripts/install.sh --worker mam@192.168.1.83 --hardware            # avec un worker
+scripts/install.sh --yes --profile auto --minio-memory 3g          # appliquer ; une option donnée l'emporte
 ```
+
+- **Un seul serveur** : la mémoire est partagée entre tous les services et FFmpeg.
+- **Avec des workers** : la base, l'API et la supervision sont calculées sur le manager, FFmpeg sur le plus petit worker.
+- **Petite machine** : moins de traitements en même temps, et un avertissement si la mémoire ne suffit pas.
+
+Ce sont des valeurs de départ, tirées de nos tests de charge sur un worker 4 cœurs / 12 Go avec une GTX 1050 Ti ; pour les autres
+machines, elles sont calculées et non mesurées.
 
 Le script compare la mémoire demandée à celle de la machine et prévient en cas de dépassement.
 

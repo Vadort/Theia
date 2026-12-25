@@ -5,7 +5,7 @@ Installation de Theia sur un serveur unique avec Docker Compose. Guide complet :
 
 En interactif (terminal, sans --yes), le script pose lui-même les questions : mode local ou production, composants
 (logs, supervision, Swagger, GPU, MXL), réseau et environnement, nom de Grafana et certificat en production,
-capacité et mémoire des services, GPU (conteneurs, mémoire de Whisper), base de données (dossier des sauvegardes,
+configuration conseillée pour le matériel détecté, capacité et mémoire des services, GPU (conteneurs, mémoire de Whisper), base de données (dossier des sauvegardes,
 réplique), rétentions, ressources par service, médias MinIO, identifiants Grafana et Traefik.
 Chaque groupe affiche les valeurs en place (Entrée : inchangé) ; une option donnée n'est pas redemandée.
 Le mode de déploiement (--swarm, --compose, --worker, --replicas, --worker-replicas) se choisit par option.
@@ -22,6 +22,10 @@ Options (toutes facultatives ; une nouvelle exécution reprend les valeurs déj�
   --ffmpeg-gpu-max N|auto  conteneurs FFmpeg sur GPU (NVENC) EN PLUS des places CPU, 0 à 8 (défaut auto : 6 si un
                            GPU NVIDIA est utilisable, 0 avec --no-gpu) ; ils prennent peu de CPU (décodage, filtres
                            et encodage sur le GPU) et ne bloquent plus les places CPU (par nœud FFmpeg)
+  --hardware               affiche le matériel de ce serveur et des workers (CPU, mémoire, carte NVIDIA) et la
+                           configuration conseillée à côté des valeurs en place ; aucune modification
+  --profile auto           applique sans question la configuration conseillée pour ce matériel (proposée au lancement
+                           dans un terminal : appliquer, modifier ligne par ligne ou garder). Une option l'emporte
   --profile NOM            réglages de capacité : standard (défauts) ou station (poste puissant, ex. 12 cœurs et
                            16 Go : API 4 processus, 5 conteneurs FFmpeg, Elasticsearch 1g, PostgreSQL 1g,
                            MinIO 1638m, API 2g). Les options ci-dessous l'emportent sur le profil.

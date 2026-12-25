@@ -75,6 +75,7 @@ en moins de 63 ms ([test de charge](scripts/loadtest/RESULTS-workflows-3h.md)).
 git clone https://github.com/Vadort/Theia.git /opt/mam && cd /opt/mam
 scripts/install.sh --check     # vérifie les prérequis, ne modifie rien
 scripts/install.sh             # installe et démarre la pile complète (propose les réglages au lancement)
+scripts/install.sh --hardware  # matériel des serveurs et configuration conseillée, ne modifie rien
 scripts/install.sh --settings  # réglages actuels ; les changer : --set CLÉ=VALEUR, --audit-retention 180…
 ```
 

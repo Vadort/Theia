@@ -91,22 +91,11 @@ class FakeProcess:
 
 
 @pytest.fixture
-def env(ctx, tmp_path, tmp_path_factory, monkeypatch):
+def env(ctx, file_sessions, tmp_path, monkeypatch):
     monkeypatch.setenv("INGEST_WORK_ROOT", str(tmp_path))
     monkeypatch.setenv("INGEST_MIN_FREE_BYTES", "1000")
     _, storage, _, queue = ctx
-    # Base dans un fichier, une connexion par session comme en production : l'enregistreur écrit depuis son propre fil, et
-    # la connexion unique de `ctx` (base en mémoire) laissait la fin d'une session du test annuler son écriture en cours.
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import NullPool
-
-    from mam.db import Base
-    engine = create_engine(f"sqlite:///{tmp_path_factory.mktemp("db")}/ingest.db", connect_args={"timeout": 30}, poolclass=NullPool)
-    with engine.connect() as c:
-        c.exec_driver_sql("PRAGMA journal_mode=WAL")
-    Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    Session = file_sessions
     with Session() as s:
         folder = create_folder(s, "Direct", None)
         source = IngestSource(name="Plateau A", protocol="srt", folder_id=folder.id, listen_port=9000,

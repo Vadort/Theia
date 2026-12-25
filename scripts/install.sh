@@ -3,6 +3,7 @@
 #
 #   scripts/install.sh            installe ou met à niveau ; les questions sont posées dans le terminal
 #   scripts/install.sh --check    vérifie seulement les prérequis (aucune modification)
+#   scripts/install.sh --hardware affiche le matériel des serveurs et la configuration conseillée (aucune modification)
 #   scripts/install.sh --help     toutes les options (exécution sans terminal : --yes)
 #
 # Ce fichier donne l'ordre des étapes ; chacune est dans scripts/lib/install/.
@@ -20,9 +21,11 @@ LIB=scripts/lib/install
 
 # 2. Questions (terminal seulement ; Entrée : valeur inchangée)
 . $LIB/questions.sh
+. $LIB/hardware.sh                 # matériel des serveurs, configuration conseillée
 ask_mode                           # local ou production
 ask_ready                          # configuration relue ?
 ask_options                        # composants, réseau, certificat
+ask_hardware                       # tableau « en place / conseillé » : appliquer, modifier ou garder
 ask_settings                       # capacité, mémoire de Whisper, conservation, ressources
 
 # 3. Vérification du serveur

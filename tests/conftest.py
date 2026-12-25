@@ -70,6 +70,18 @@ def setup_code(monkeypatch):
 
 
 @pytest.fixture
+def file_sessions(tmp_path_factory):
+    """Base dans un fichier, une connexion par session comme en production : l'enregistreur écrit depuis son propre fil, et
+    la connexion unique de `ctx` (base en mémoire) laissait la session d'un fil annuler ou fermer la requête de l'autre."""
+    from sqlalchemy.pool import NullPool
+    engine = create_engine(f"sqlite:///{tmp_path_factory.mktemp('db')}/ingest.db", connect_args={"timeout": 30}, poolclass=NullPool)
+    with engine.connect() as c:
+        c.exec_driver_sql("PRAGMA journal_mode=WAL")
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, expire_on_commit=False)
+
+
+@pytest.fixture
 def ctx():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
