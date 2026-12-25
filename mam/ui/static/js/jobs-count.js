@@ -13,3 +13,9 @@ export function jobsBadge(counts) {
   if (busy) return { text: String(busy), kind: 'busy', label: `${busy} job${busy > 1 ? 's' : ''} en cours ou en attente` };
   return null;
 }
+
+/** Pastille du lien « Workflows » : jobs en cours ou en attente (bleu) ; sans aucun, échecs restants (rouge). */
+export function workflowsBadge(counts) {
+  if (!counts) return null;
+  return jobsBadge({ ...counts, failed: 0 }) || jobsBadge(counts);
+}

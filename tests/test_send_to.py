@@ -730,6 +730,9 @@ def test_active_jobs_counts_only_what_needs_attention_and_is_readable(env):
             for kind, state in ((DerivativeKind.PROXY, DerivativeStatus.FAILED), (DerivativeKind.THUMBNAIL, DerivativeStatus.READY)):
                 s.add(Derivative(asset_id=a.id, kind=kind, status=state, format="x", storage_key=f"d/{a.id}/{kind.value}"))
         s.commit()
-    assert client.get("/jobs/active", headers=login("admin")).json() == {"failed": 2, "processing": 0, "pending": 0}
-    assert client.get("/jobs/active", headers=login_op()).json() == {"failed": 1, "processing": 0, "pending": 0}
+    assert client.get("/jobs/active", headers=login("admin")).json() == {"failed": 2, "processing": 0, "pending": 0,
+                                                                          "workflows": {"failed": 0, "processing": 0, "pending": 0}}
+    out = client.get("/jobs/active", headers=login_op()).json()
+    out.pop("workflows", None)
+    assert out == {"failed": 1, "processing": 0, "pending": 0}
     assert client.get("/jobs/active").status_code == 401

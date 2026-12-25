@@ -9,7 +9,7 @@ import { buildHash, matchRoute, parseHash } from './router.js';
 import { enhanceSelects } from './select-menu.js';
 import { loadSession, resetState, state } from './store.js';
 import { watchFailures } from './toasts.js';
-import { jobsBadge } from './jobs-count.js';
+import { jobsBadge, workflowsBadge } from './jobs-count.js';
 
 function safeSessionStorage() {
   try { const s = window.sessionStorage; s.setItem('mam.t', '1'); s.removeItem('mam.t'); return s; } catch { return null; }
@@ -60,15 +60,15 @@ const NAV_ICONS = { dashboard: 'home', library: 'media', jobs: 'jobs', ingest: '
 const sidebar = document.getElementById('app-sidebar');
 let badgeTimer = null;
 
-function showJobsBadge(counts) {
-  const link = sidebar.querySelector('a[data-nav="jobs"]');
-  const desc = document.getElementById('jobs-badge-desc');
-  const badge = jobsBadge(counts);
+function showBadge(nav, badge) {
+  const link = sidebar.querySelector(`a[data-nav="${nav}"]`);
+  const desc = document.getElementById(`${nav}-badge-desc`);
   if (link) {
     if (badge) { link.dataset.badge = badge.text; link.dataset.badgeKind = badge.kind; } else { delete link.dataset.badge; delete link.dataset.badgeKind; }
   }
   if (desc) desc.textContent = badge ? badge.label : '';
 }
+const showJobsBadge = (counts) => showBadge('jobs', jobsBadge(counts));
 document.addEventListener('mam:jobs-counts', (e) => showJobsBadge(e.detail));
 
 // Pop-up « workflow ou proxy en échec » : suivi pendant toute la session, quelle que soit la page.
@@ -85,7 +85,9 @@ async function refreshJobsBadge() {
   clearTimeout(badgeTimer);
   if (!state.me || state.me.must_change_password) return;
   try {
-    showJobsBadge(await api.activeJobs());
+    const counts = await api.activeJobs();
+    showJobsBadge(counts);
+    showBadge('workflows', workflowsBadge(counts.workflows));
   } catch { /* pastille facultative : erreurs ignorées (la page Jobs les affiche) */ }
   if (!document.hidden) badgeTimer = setTimeout(refreshJobsBadge, 30000);
 }
@@ -115,7 +117,7 @@ function renderHeader(activeNav) {
   const locked = Boolean(state.me.must_change_password);   // mot de passe à changer : seulement la déconnexion
   const items = locked ? [] : navFor(state.me, state.folders || []);
   const link = (item) => h('li', {}, h('a', { href: item.href, 'data-nav': item.id, 'aria-current': item.id === activeNav ? 'page' : null,
-    'aria-describedby': item.id === 'jobs' ? 'jobs-badge-desc' : null }, icon(NAV_ICONS[item.id]), item.label));
+    'aria-describedby': ['jobs', 'workflows'].includes(item.id) ? `${item.id}-badge-desc` : null }, icon(NAV_ICONS[item.id]), item.label));
   const navList = h('ul', { id: 'nav-list', class: 'nav-list' }, items.map(link));
   const admin = locked ? [] : accountLinks(state.me).filter((l) => l.id !== 'account');
   const toggle = h('button', { type: 'button', class: 'btn btn-quiet nav-toggle', 'aria-expanded': 'false', 'aria-controls': 'nav-list',
@@ -130,7 +132,7 @@ function renderHeader(activeNav) {
     h('div', { class: 'nav-group' }, h('p', { class: 'nav-group-title', 'aria-hidden': 'true' }, 'Production'), navList),
     admin.length ? h('div', { class: 'nav-group' }, h('p', { class: 'nav-group-title', id: 'admin-nav-title' }, 'Administration'),
       h('ul', { id: 'admin-nav', class: 'nav-list', 'aria-labelledby': 'admin-nav-title' }, admin.map(link))) : null,
-    h('span', { id: 'jobs-badge-desc', class: 'visually-hidden' }),
+    h('span', { id: 'jobs-badge-desc', class: 'visually-hidden' }), h('span', { id: 'workflows-badge-desc', class: 'visually-hidden' }),
     h('div', { class: 'sidebar-foot' }, themeSwitch(),
       h('p', { class: 'shortcut-hint' }, h('kbd', {}, '/'), ' recherche · ', h('kbd', {}, '?'), ' raccourcis'))]);
 

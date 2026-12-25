@@ -559,6 +559,7 @@ import { parseTimecode, rangeDuration, rangeProblem } from '../../mam/ui/static/
 import { bufferedEnd, percent, snapToFrame } from '../../mam/ui/static/js/markers.js';
 import { clipText } from '../../mam/ui/static/js/send.js';
 import { activeFilters, moveSelection, parseBools } from '../../mam/ui/static/js/views/library.js';
+import { workflowsBadge } from '../../mam/ui/static/js/jobs-count.js';
 import { jobsBadge, retryable } from '../../mam/ui/static/js/views/jobs.js';
 import { formatClock, formatElapsed, formatRelative } from '../../mam/ui/static/js/format.js';
 
@@ -668,6 +669,9 @@ test('jobs : pastille de navigation, échecs relançables', () => {
   assert.deepEqual(jobsBadge({ failed: 0, processing: 1, pending: 2 }), { text: '3', kind: 'busy', label: '3 jobs en cours ou en attente' });
   assert.equal(jobsBadge({ failed: 0, processing: 0, pending: 0, ready: 9 }), null);
   assert.equal(jobsBadge(null), null);
+  assert.deepEqual(workflowsBadge({ failed: 2, processing: 3, pending: 1 }), { text: '4', kind: 'busy', label: '4 jobs en cours ou en attente' });
+  assert.equal(workflowsBadge({ failed: 2, processing: 0, pending: 0 }).kind, 'failed');
+  assert.equal(workflowsBadge(undefined), null);
   const items = [{ status: 'failed', can_retry: true }, { status: 'failed', can_retry: false }, { status: 'ready', can_retry: false }];
   assert.equal(retryable(items).length, 1);
 });

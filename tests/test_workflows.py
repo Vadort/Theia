@@ -345,7 +345,12 @@ def test_manual_run_by_code_and_run_list_filtered_by_readable_assets(world):
     assert client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_code": "ZZZZZZ"}).status_code == 404
     r = client.post(f"/workflows/{wf['id']}/runs", headers=h["alice"], json={"asset_code": code.lower()})
     assert r.status_code == 201 and r.json()["asset_code"] == code and r.json()["triggered_by"] == "manual"
+    # Pastille du menu : mêmes limites que la liste, et rien sans le droit « Workflows : voir » (carol).
+    badge = {who: client.get("/jobs/active", headers=h[who]).json().get("workflows") for who in ("alice", "bob", "carol")}
+    none = {"failed": 0, "processing": 0, "pending": 0}
+    assert badge == {"alice": {**none, "pending": 1}, "bob": none, "carol": None}
     drain(Session)
+    assert client.get("/jobs/active", headers=h["alice"]).json()["workflows"] == none      # terminé : plus compté
     lst = client.get("/workflow-runs", headers=h["alice"]).json()
     assert lst["total"] == 1 and lst["counts"]["succeeded"] == 1 and lst["items"][0]["workflow_name"] == "Rushes prêts"
     assert client.get("/workflow-runs", headers=h["bob"]).json()["total"] == 0        # bob ne lit pas Prêts

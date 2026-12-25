@@ -198,7 +198,7 @@ dans `?access=`. Il cesse de fonctionner avec la session, et les droits sont rev
 | `GET /jobs` | `read` | vignettes, proxys, pivots : état, avancement, erreur, compteurs |
 | `GET /home` | session | contenu de l'accueil ; `tz` : décalage horaire du navigateur, en minutes |
 | `PUT /assets/{id}/view` | session | noter l'ouverture d'un média, et `position_seconds` s'il est lu (« Reprendre ») |
-| `GET /jobs/active` | `read` | seulement les nombres en échec, en cours et en attente |
+| `GET /jobs/active` | `read` | seulement les nombres en échec, en cours et en attente ; ceux des workflows à part (`workflows`) |
 | `GET /jobs/failures?since=` | `read` | échecs récents de vos propres traitements |
 | `POST /jobs/{id}/retry` | `edit` | relance un job en échec, jamais deux fois |
 | `PATCH /jobs/{id}`, `/sends/{id}` | `edit` et `jobs.retry` | `priority` : `urgent`, `high`, `medium` ou `null` |

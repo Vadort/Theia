@@ -33,6 +33,7 @@ Première version publique, en préparation (0.1.0).
   reste de l'image garde ses couleurs exactes
 - Sonie relevée une seule fois, pendant l'encodage du proxy, puis reprise par les briques « Analyse » et « Correction de sonie »
 - Vérification du déploiement : un service de montage qui vient de démarrer n'est plus dit absent à tort
+- Menu : nombre de jobs de workflow en cours ou en attente à côté de « Workflows », comme pour « Jobs »
 - Recherche : type « Projet » (Premiere Pro, After Effects, Resolve) à la place de « Document » ; un MXF est classé en vidéo
 - Grafana, « FFmpeg » : pour chaque brique, attente d'une place, travail réel et copies comptés à part
 - Docker lent quelques secondes : un job terminé n'est plus pris pour un job interrompu, puis refait
