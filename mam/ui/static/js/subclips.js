@@ -6,7 +6,8 @@
 import { announce, busy, confirmDialog, formMessage, h, loadingState, markInvalid, replace, stateBox } from './dom.js';
 import { icon } from './icons.js';
 import { formatTimecode } from './player.js';
-import { percent, placeSpan } from './markers.js';
+import { mediaUrl } from './api.js';
+import { mediaToken } from './store.js';
 
 const TC_RE = /^(\d{1,2}):([0-5]\d):([0-5]\d)[:;.](\d{1,2})$/;
 
@@ -219,18 +220,35 @@ export function subclipSection({ api, asset, signal, fps = 25, canEdit, canSend,
     } catch (err) { busy(btn, false); say('error', `Suppression impossible : ${err.message}`); }
   };
 
-  const item = (c, i) => h('li', { class: `subclip-card${editing?.id === c.id ? ' is-editing' : ''}`, 'data-subclip': c.id },
-    h('span', { class: 'subclip-index num', 'aria-hidden': 'true' }, String(i + 1)),
-    h('div', { class: 'subclip-body' },
-      h('div', { class: 'subclip-head' },
-        c.child_id ? h('a', { class: 'subclip-title', href: `#/assets/${c.child_id}`, title: 'Ouvrir la fiche du subclip' }, c.title) : h('strong', { class: 'subclip-title' }, c.title),
+  // Vignette du média enfant ; pas encore prête (subclip tout juste créé) : icône, puis nouvel essai pendant une minute.
+  const thumb = (c) => {
+    const box = h('span', { class: 'subclip-thumb', 'aria-hidden': 'true' });
+    const symbol = icon('film', { size: 20 });
+    const time = h('span', { class: 'subclip-dur mono' }, rangeDuration(c.tc_in, c.tc_out, fps));
+    replace(box, symbol, time);
+    let tries = 0;
+    const load = async () => {
+      if (signal?.aborted || (tries && !box.isConnected)) return;
+      tries += 1;
+      let token;
+      try { token = await mediaToken(api); } catch { return; }
+      const img = h('img', { src: `${mediaUrl(c.child_id, 'thumbnail', token)}&v=${encodeURIComponent(c.updated_at || '')}-${tries}`, alt: '', decoding: 'async' });
+      img.addEventListener('load', () => replace(box, img, time));
+      img.addEventListener('error', () => { if (tries < 12) setTimeout(load, 5000); });
+    };
+    if (c.child_id) load();
+    return box;
+  };
+
+  const item = (c) => h('li', { class: `subclip-card${editing?.id === c.id ? ' is-editing' : ''}`, 'data-subclip': c.id },
+    h(c.child_id ? 'a' : 'div', { class: 'subclip-open', ...(c.child_id ? { href: `#/assets/${c.child_id}`, title: 'Ouvrir la fiche du subclip' } : {}) },
+      thumb(c),
+      h('span', { class: 'subclip-body' },
+        h('strong', { class: 'subclip-title' }, c.title),
         h('span', { class: 'subclip-range' },
           h('span', { class: 'tl-flag-icon in', 'aria-hidden': 'true' }), h('span', { class: 'mono' }, tc(c.tc_in)),
           h('span', {}, ' → '),
-          h('span', { class: 'tl-flag-icon out', 'aria-hidden': 'true' }), h('span', { class: 'mono' }, tc(c.tc_out))),
-        h('span', { class: 'subclip-dur mono', title: 'Durée' }, rangeDuration(c.tc_in, c.tc_out, fps))),
-      duration ? h('div', { class: 'subclip-mini', 'aria-hidden': 'true' },
-        placeSpan(h('span'), percent(c.tc_in, duration), Math.max(0.6, percent(c.tc_out, duration) - percent(c.tc_in, duration)))) : null),
+          h('span', { class: 'tl-flag-icon out', 'aria-hidden': 'true' }), h('span', { class: 'mono' }, tc(c.tc_out))))),
     h('div', { class: 'subclip-actions', role: 'group', 'aria-label': `Actions sur le subclip « ${c.title} »` },
       h('button', { type: 'button', class: 'btn btn-small', onclick: () => play(c), 'aria-label': `Lire le subclip « ${c.title} »` },
         icon('play', { size: 14 }), 'Lire'),
@@ -256,7 +274,7 @@ export function subclipSection({ api, asset, signal, fps = 25, canEdit, canSend,
         : 'Aucun subclip pour ce média.'));
       return;
     }
-    replace(list, h('ol', { class: 'subclip-list', 'aria-label': `${clips.length} subclip${clips.length > 1 ? 's' : ''}` }, clips.map(item)));
+    replace(list, h('ol', { class: 'subclip-list', 'aria-label': `${clips.length} subclip${clips.length > 1 ? 's' : ''}` }, clips.map((c) => item(c))));
     if (highlight) list.querySelector(`[data-subclip="${highlight}"]`)?.classList.add('is-new');
   }
 

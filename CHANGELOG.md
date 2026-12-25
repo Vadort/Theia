@@ -36,6 +36,7 @@ Première version publique, en préparation (0.1.0).
 - Interface : une petite bille par état de média : verte indexé, bleue subclip, orange archivé, rouge fichier absent
 - Installation : matériel détecté (ce serveur et les workers) et configuration conseillée pour chaque service, à appliquer, modifier
   ou ignorer ; `--hardware` pour la voir, `--profile auto` pour l'appliquer sans question
+- Fiche d'un média : chaque subclip montre sa vignette et sa durée ; un clic sur la vignette ou le titre ouvre sa fiche
 - Traitements : 24 en même temps par serveur au lieu de 12 pour tout le cluster, 10 au plus sur la carte graphique ; les briques de
   workflow en même temps suivent le nombre de places
 - Workflows : « Send to » livre le dernier fichier produit par les briques d'avant (les workflows existants gardent l'original) ; une brique reliée
