@@ -1,10 +1,15 @@
 """Brique « Texte à l'image (OCR) » : arguments FFmpeg, lecture du TSV de Tesseract, fusion des passages, exécution
 sur le worker (FFmpeg et Tesseract simulés), marqueurs du lecteur et champ de métadonnées."""
+import re
+import shutil
+import subprocess
 import os
 
 from sqlalchemy import select
 
 from mam.models import Asset, AssetMarker
+import pytest
+
 from mam.workflows import ocr
 from tests.test_workflow_media import H264, fake_probe, media_world, one_run, steps_of, work  # noqa: F401
 from tests.test_workflows import add_asset, graph_body, index, link, node, world  # noqa: F401
@@ -63,3 +68,15 @@ def test_ocr_brick_markers_and_field(media_world, monkeypatch):
         marks = s.scalars(select(AssetMarker).where(AssetMarker.asset_id == a)).all()
         assert [(m.kind, m.tc, m.duration, m.label) for m in marks] == [("ocr", 0.0, 4.0, "JEAN DUPONT")]
         assert s.get(Asset, a).fields["textes"] == "JEAN DUPONT"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg absent")
+def test_ocr_by_scene_reports_progress_on_a_still_video(tmp_path):
+    """Vidéo fixe : une seule image à lire, mais FFmpeg doit annoncer son avancement jusqu'au bout."""
+    (tmp_path / "frames").mkdir()
+    src = tmp_path / "s.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=25:d=4", "-c:v", "mpeg4", str(src)], check=True, timeout=60)
+    args = ocr.ocr_args(str(src), str(tmp_path), {"mode": "scenes", "threshold": 40, "zone": "full"})
+    out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-progress", "pipe:1", *args], check=True, timeout=60, capture_output=True, text=True).stdout
+    assert int(re.findall(r"^frame=\s*(\d+)", out, re.M)[-1]) == 100
+    assert len(list((tmp_path / "frames").iterdir())) == 1 and ocr.frame_times((tmp_path / "frames.txt").read_text()) == [0.0]

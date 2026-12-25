@@ -56,6 +56,15 @@ FFMPEG_JOBS = Counter("mam_ffmpeg_jobs_total", "Jobs FFmpeg terminés par type d
                       "(success, failed, timeout, error)", ["kind", "outcome"])
 FFMPEG_DURATION = Histogram("mam_ffmpeg_job_duration_seconds", "Durée d'un job FFmpeg", ["kind"], buckets=DURATION_BUCKETS)
 FFMPEG_RUNNING = Gauge("mam_ffmpeg_jobs_running", "Jobs FFmpeg en cours dans ce processus", ["kind"], multiprocess_mode="livesum")
+# Carte graphique du nœud, lue par le lanceur (mam.launcher.gpu_watch) et publiée par le transcoder du même nœud
+GPU = {key: Gauge(f"mam_gpu_{name}", text, ["node", "gpu", "model"], multiprocess_mode="livemax") for key, name, text in (
+    ("utilization", "utilization_ratio", "Part du temps où la carte calcule (0 à 1)"),
+    ("encoder", "encoder_ratio", "Usage de l'encodeur vidéo de la carte (0 à 1)"),
+    ("decoder", "decoder_ratio", "Usage du décodeur vidéo de la carte (0 à 1)"),
+    ("memory_used", "memory_used_bytes", "Mémoire de la carte utilisée"),
+    ("memory_total", "memory_total_bytes", "Mémoire de la carte"),
+    ("temperature", "temperature_celsius", "Température de la carte"),
+    ("power", "power_watts", "Puissance consommée (absente si la carte ne la donne pas)"))}
 # Travaux média des workflows (service transcoder, nœud media) : type = travail, ou traitement pour « op »
 WORKFLOW_MEDIA_KINDS = ("transcode", "qc", "copy", "deposit", "stat", "purge", "purge_files", "script", "analyze", "transcribe",
                         "rewrap", "timecode", "convert", "overlay", "slate", "pse", "loudness", "subtitles", "scenes",

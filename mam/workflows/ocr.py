@@ -44,7 +44,10 @@ def ocr_args(src: str, work: str, o: dict, threads: int = 2) -> list[str]:
     if crop := _CROPS[o["zone"]]:
         chain.append(crop)
     chain += ["scale='min(1920,iw*2)':-2", "format=gray", f"metadata=mode=print:file={work}/frames.txt"]
-    return ["-i", src, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", ",".join(chain), "-fps_mode", "vfr",
+    # Changements de plan : une vidéo fixe ne donne qu'une image, et la surveillance arrêtait à tort un job sans avancement.
+    # Une première sortie sans fichier, simple recopie du flux, le fait avancer (aucun décodage en plus).
+    beat = [] if o["mode"] == "interval" else ["-map", "0:v:0", "-c:v", "copy", "-f", "null", "-"]
+    return ["-i", src, *beat, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", ",".join(chain), "-fps_mode", "vfr",
             "-frames:v", str(MAX_FRAMES), "-threads", str(max(1, threads)), f"{work}/frames/f%06d.png"]
 
 

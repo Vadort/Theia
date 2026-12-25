@@ -163,8 +163,12 @@ def _follow_parent(session: Session, _ctx, _instances) -> None:
 
 
 def own_files(asset: Asset) -> list[str]:
-    """Fichiers propres à un enfant (jamais l'original, qui appartient au parent)."""
-    return [d.storage_key for d in asset.derivatives if not d.uses_original] + [a.storage_key for a in asset.attachments]
+    """Fichiers propres à un enfant (jamais l'original, qui appartient au parent). Clés fixes ajoutées même sans ligne en
+    base : après une nouvelle version du parent, les lignes sont retirées avant que les fichiers soient refaits (voir
+    refresh_all), et une suppression à ce moment-là laissait ces fichiers orphelins."""
+    from mam.transcoder.worker import SPECS, derivative_key
+    keys = [d.storage_key for d in asset.derivatives if not d.uses_original] + [a.storage_key for a in asset.attachments]
+    return list(dict.fromkeys(keys + [derivative_key(asset.id, kind) for kind in SPECS]))
 
 
 def delete_child(db: Session, child: Asset) -> list[str]:

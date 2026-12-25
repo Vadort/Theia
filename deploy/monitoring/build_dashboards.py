@@ -587,6 +587,20 @@ def containers() -> dict:
     b.add(ts("Disque : prévision à 24 h", [target(by_node('min by (instance) (predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs", mountpoint="/"}[6h], 86400))'), "{{nodename}}")],
              "bytes", desc="Espace libre prévu dans 24 h d'après la tendance des 6 dernières heures ; sous 0, le disque sera plein.",
              min0=False, thresholds=[{"color": "red", "value": None}, {"color": "transparent", "value": 0}]), 12, 7)
+    b.row("Carte graphique")
+    gpu = lambda name: f"max by (node, gpu, model) (mam_gpu_{name}{{{NS}}})"          # noqa: E731
+    none = " Vide sur un nœud sans carte NVIDIA."
+    b.add(ts("Utilisation de la carte", [target(gpu("utilization_ratio"), "{{node}} · {{model}}")], "percentunit",
+             desc="Part du temps où la carte calcule (filtres, OpenCL, transcription), mesurée toutes les 15 s. L'encodage et le "
+                  "décodage vidéo utilisent des circuits à part : voir le panneau suivant." + none), 12, 7)
+    b.add(ts("Encodeur et décodeur vidéo", [target(gpu("encoder_ratio"), "encodeur · {{node}}", "A"), target(gpu("decoder_ratio"), "décodeur · {{node}}", "B")],
+             "percentunit", desc="Usage des circuits NVENC et NVDEC. Un encodeur proche de 100 % en continu : la carte limite les proxys, "
+             "plus de places GPU n'y changera rien." + none), 12, 7)
+    b.add(ts("Mémoire de la carte", [target(gpu("memory_used_bytes"), "utilisée · {{node}}", "A"), target(gpu("memory_total_bytes"), "totale · {{node}}", "B")],
+             "bytes", desc="Mémoire utilisée et mémoire de la carte. Presque pleine : une transcription ou un encodage peut échouer ; "
+             "réduire FFMPEG_MAX_GPU_CONTAINERS." + none), 12, 7)
+    b.add(ts("Température de la carte", [target(gpu("temperature_celsius"), "{{node}} · {{model}}")], "celsius",
+             desc="Température de la carte ; elle ralentit d'elle-même quand elle chauffe trop." + none), 12, 7)
     return b.build()
 
 

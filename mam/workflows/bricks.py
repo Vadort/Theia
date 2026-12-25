@@ -1147,7 +1147,7 @@ def _run_delete(ctx: StepContext) -> dict:
     # Fichiers produits par les workflows (supprimés à la fin de ce job) ; à côté de l'original : seulement avec lui.
     if child:
         info["message"] = "subclip supprimé ; le média d'origine est conservé"
-        subclips.delete_child(ctx.db, asset)
+        keys = subclips.delete_child(ctx.db, asset)
         beside = 0
     else:
         keys += subclips.delete_children(ctx.db, asset)

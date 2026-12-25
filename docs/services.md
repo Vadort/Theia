@@ -128,7 +128,7 @@ Ce que fait chaque conteneur, avec qui il parle, et ce qui se passe s'il s'arrê
 
 **Déroulement d'un job**
 
-1. Attendre une place (12 au plus pour tout le cluster). La plus prioritaire passe d'abord, puis la plus ancienne ; les proxys et vignettes ont 30 min d'avance
+1. Attendre une place (12 au plus pour tout le cluster). La plus prioritaire passe d'abord, puis la plus ancienne ; les proxys et vignettes des médias déposés ont 30 min d'avance
    sur les briques.
 2. Préparer un dossier de travail et y mettre la source, copiée une seule fois par nœud.
 3. Demander l'exécution au lanceur et suivre la progression.

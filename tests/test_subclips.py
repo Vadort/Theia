@@ -334,7 +334,10 @@ def test_child_deletion_never_touches_the_original(env):
     with Session() as s:
         parent = s.get(Asset, ids["asset"])
         child = s.get(Asset, uuid.UUID(c["child_id"]))
-        assert parent.storage_key not in subclips.delete_child(s, child)
+        keys = subclips.delete_child(s, child)
+        assert parent.storage_key not in keys
+        # aucune ligne « dérivé » (recalcul en attente après une nouvelle version) : les fichiers en place partent quand même
+        assert {f"derivatives/{c['child_id']}/{n}" for n in ("proxy.mp4", "thumbnail.jpg", "waveform.json")} <= set(keys)
         s.commit()
         assert s.query(Asset).count() == 1 and s.query(Subclip).count() == 0
 

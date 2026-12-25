@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import uuid
 from types import SimpleNamespace
 
@@ -92,6 +94,22 @@ def test_subtitles_args_three_modes_and_scenes():
     assert vf.startswith("subtitles=filename=/w/subs.srt") and "Alignment=2" in vf and vf.endswith(",scale=1280:-2")
     text = "frame:0 pts:0 pts_time:0.0\nlavfi.scene_score=1\nframe:1 pts:9 pts_time:4.2\nframe:2 pts:9 pts_time:4.4\nframe:3 pts:9 pts_time:9.96\n"
     assert d.parse_scenes(text) == [0.0, 4.2, 9.96]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg absent")
+def test_scenes_found_and_progress_reported_even_without_any_cut(tmp_path):
+    """Vidéo fixe : FFmpeg doit annoncer son avancement, sinon la surveillance l'arrête (vu en test de charge)."""
+    red, blue = "color=red:s=320x180:r=25:d=2", "color=blue:s=320x180:r=25:d=2"
+    for name, graph, cuts in (("fixe", red, []), ("plans", f"{red}[a];{blue}[b];[a][b]concat=n=2", [2.0])):
+        work = tmp_path / name
+        work.mkdir()
+        src = work / "s.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", graph, "-c:v", "mpeg4", str(src)], check=True, timeout=60)
+        out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-progress", "pipe:1", *d.scenes_args(str(src), str(work), 0.4)],
+                             check=True, timeout=60, capture_output=True, text=True).stdout
+        assert int(re.findall(r"^frame=(\d+)", out, re.M)[-1]) >= 50
+        text = (work / "scenes.txt").read_text() if (work / "scenes.txt").exists() else ""
+        assert d.parse_scenes(text) == cuts
 
 
 def test_clip_inputs_only_on_the_source():

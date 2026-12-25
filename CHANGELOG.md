@@ -25,7 +25,10 @@ Première version publique, en préparation (0.1.0).
   ancienne base gardée pour revenir en arrière
 - Subclips : chacun est aussi un média (fiche, ID, proxy, vignette, métadonnées), sans copie de l'original
 - Subclips d'enregistrements `.ts` et `.mpg` exacts à l'image près : image perdue au début et proxy refusé corrigés
-- Traitements : à priorité égale, proxys, vignettes et formes d'onde passent avant les briques de workflow (avance de 30 min au plus) ; forme d'onde relevée pendant l'encodage du proxy, un conteneur de moins par média
+- Briques « Marqueurs » et OCR : une longue vidéo sans changement de plan n'est plus arrêtée à tort (« FFmpeg ne progresse plus »)
+- Subclips supprimés pendant le recalcul de leur proxy : leurs fichiers ne restent plus dans le stockage objet
+- Grafana, « Conteneurs et nœuds » : utilisation, mémoire, encodeur, décodeur et température de la carte graphique
+- Traitements : à priorité égale, proxys, vignettes et formes d'onde des médias déposés passent avant les briques de workflow (avance de 30 min au plus) ; forme d'onde relevée pendant l'encodage du proxy, un conteneur de moins par média
 - Métriques : l'attente d'une place FFmpeg n'est plus comptée comme une erreur
 - Interface : fichiers gardés par le navigateur jusqu'à la mise à jour suivante
 - GPU : un service qui redémarre n'est plus affiché comme un GPU absent (nouvel essai toutes les 15 s) ; modèle de la carte et pilote affichés, bouton « Revérifier »

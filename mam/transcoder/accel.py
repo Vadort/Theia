@@ -13,6 +13,8 @@ import threading
 import time
 import uuid
 
+from mam import metrics
+
 log = logging.getLogger("mam.transcoder.accel")
 KEY = "mam:accel"
 REFRESH_KEY = "mam:accel:refresh"      # nouvel essai demandé depuis l'interface (identifiant de la demande)
@@ -88,6 +90,24 @@ def serve_refresh(redis, checks: list, stop, every: float = 2, retry: float = 5)
 
 def start_refresh(redis, checks: list, stop) -> None:
     threading.Thread(target=serve_refresh, args=(redis, checks, stop), name="accel-refresh", daemon=True).start()
+
+
+def publish_gpu_usage(rows: list[dict], node: str) -> None:
+    """Mesures de la carte pour Prometheus ; ce qui n'est plus mesuré disparaît, jamais de valeur figée."""
+    for key, gauge in metrics.GPU.items():
+        gauge.clear()
+        for row in rows:
+            if row.get(key) is not None:
+                gauge.labels(node, row["index"], row["name"]).set(row[key] / 100 if key in ("utilization", "encoder", "decoder") else row[key])
+
+
+def watch_gpu(usage, node: str, stop, every: float = 15) -> None:
+    while not stop.wait(every):
+        try:
+            rows = usage()
+        except Exception:                            # lanceur qui redémarre : mesures absentes, jamais une panne
+            rows = []
+        publish_gpu_usage(rows, node)
 
 
 def read(redis) -> dict:

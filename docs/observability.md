@@ -124,7 +124,7 @@ Alertmanager et Jaeger restent internes. En Compose, un accès réseau à Grafan
 | Tableau | Ce qu'il montre |
 |---|---|
 | Vue d'ensemble | état, erreurs, retards, ressources, activité et dernières erreurs, dans l'ordre utile pendant un incident |
-| Conteneurs et nœuds | processeur, mémoire, disque, réseau ; conteneurs proches de leur limite |
+| Conteneurs et nœuds | processeur, mémoire, disque, réseau ; conteneurs proches de leur limite ; carte graphique : utilisation, mémoire, encodeur, décodeur, température |
 | API | trafic, erreurs, latence |
 | Files et workers | tâches en attente et en retard ; workflows par brique et par état |
 | FFmpeg | proxys, vignettes, pivots et travaux des workflows ; places occupées, durées, échecs |

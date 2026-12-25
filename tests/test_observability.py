@@ -89,6 +89,18 @@ def test_ffmpeg_jobs_counted_by_kind_and_outcome(tmp_path):
     assert value("mam_ffmpeg_jobs_running", kind="proxy") == 0
 
 
+def test_gpu_usage_published_and_never_frozen():
+    from mam.transcoder import accel
+    row = {"index": "0", "name": "P4000", "utilization": 50.0, "encoder": 25.0, "decoder": None, "memory_used": 1024.0,
+           "memory_total": 4096.0, "temperature": 60.0, "power": None}
+    labels = {"node": "worker", "gpu": "0", "model": "P4000"}
+    accel.publish_gpu_usage([row], "worker")
+    assert value("mam_gpu_utilization_ratio", **labels) == 0.5 and value("mam_gpu_memory_used_bytes", **labels) == 1024
+    accel.publish_gpu_usage([], "worker")
+    from prometheus_client import REGISTRY
+    assert REGISTRY.get_sample_value("mam_gpu_utilization_ratio", labels) is None
+
+
 # --- État partagé (API) -----------------------------------------------------------------------------------
 
 @pytest.fixture

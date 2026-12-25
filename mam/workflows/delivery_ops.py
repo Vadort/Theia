@@ -177,8 +177,10 @@ MAX_MARKERS = 500
 
 
 def scenes_args(src: str, work: str, threshold: float, threads: int = 2) -> list[str]:
+    # Toutes les images vont jusqu'à la sortie, seuls les changements de plan sont écrits : si `select` les écartait, une vidéo
+    # sans changement de plan n'avancerait jamais aux yeux de la surveillance, qui l'arrêtait à tort au bout de 5 min.
     return ["-i", src, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf",
-            f"scale=320:-2,select='gt(scene,{threshold:.3f})',metadata=mode=print:file={work}/scenes.txt",
+            f"scale=320:-2,select='gte(scene,0)',metadata=mode=print:key=lavfi.scene_score:value={threshold:.3f}:function=greater:file={work}/scenes.txt",
             "-threads", str(max(1, threads)), "-f", "null", "-"]
 
 

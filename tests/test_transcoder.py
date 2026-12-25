@@ -1,4 +1,5 @@
 import os
+import contextlib
 import shutil
 import subprocess
 import uuid
@@ -543,6 +544,24 @@ def test_waveform_measured_while_encoding_the_proxy(env):
     t.probe = lambda path, timeout: {"streams": [{"codec_type": "video"}]}
     t._job.peaks = ("/work/peaks.txt", 0.1)
     assert t._peaks_for("source") is None
+
+
+def test_only_deposited_media_get_the_head_start(env):
+    """Média déposé : avant les briques ; subclip : à son tour (constaté en test de charge, les workflows attendaient)."""
+    from mam.transcoder import remote
+    Session, queue = env
+    asset_id, seen = add_asset(Session), []
+    base = fake_ffmpeg()
+
+    def ffmpeg(args, timeout, **kw):
+        seen.append(remote._turn_fields().get("first"))
+        base(args, timeout)
+    t = make(env, ffmpeg=ffmpeg)
+    run_one(t, queue, "proxy", asset_id)
+    t._job.first = False
+    with contextlib.suppress(Exception):
+        t._ff("proxy", ["-i", "a", "/dev/null"], 5)
+    assert seen[0] is True and seen[-1] is False
 
 
 def test_waveform_without_audio_is_empty_and_ready(env):

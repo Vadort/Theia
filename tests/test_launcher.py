@@ -27,10 +27,13 @@ class FakeBackend:
     def jobs(self):
         return [{"id": cid, "job": c["job"], "state": c["state"], "created": c["created"]} for cid, c in self.containers.items()]
 
+    def remove_labelled(self, label):
+        self.cleaned = label
+
     def run(self, name, spec):
         cid = uuid.uuid4().hex
         self.specs.append(spec)
-        self.containers[cid] = {"job": spec["labels"][LABEL], "state": "running", "created": time.time()}
+        self.containers[cid] = {"job": spec["labels"].get(LABEL), "state": "running", "created": time.time()}
         return cid
 
     def stdout_lines(self, cid):
@@ -506,6 +509,33 @@ def test_proxies_go_before_workflow_bricks_with_a_bounded_head_start(monkeypatch
     for who, kw in ((high, {"priority": 2}), (forgotten, {}), (proxy, {"first": True}), (brick, {})):
         _free_gpu(launcher)
         assert _ask(launcher, who, **kw) == "ok"
+
+
+def test_gpu_usage_read_by_one_small_container_outside_the_places(monkeypatch):
+    """Un seul conteneur pour toutes les mesures, sans montage ni place occupée ; rien sans carte utilisable."""
+    from mam.launcher import gpu_watch
+    backend, launcher = _gpu_launcher(monkeypatch)
+    backend.progress = ["0, NVIDIA GeForce GTX 1050 Ti, 12, 34, 5, 475, 4096, 44, [N/A]", "ligne illisible"]
+    backend.block = threading.Event()
+    launcher._gpu["nvenc"]["available"] = False
+    assert launcher.gpu_usage() == [] and backend.specs == []
+    launcher._gpu["nvenc"]["available"] = True
+    launcher.gpu_usage()
+    until = time.monotonic() + 3
+    while not (rows := launcher.gpu_usage()) and time.monotonic() < until:
+        time.sleep(0.01)
+    assert rows == [{"index": "0", "name": "NVIDIA GeForce GTX 1050 Ti", "utilization": 12.0, "encoder": 34.0, "decoder": 5.0,
+                     "memory_used": 475 * 1024 ** 2, "memory_total": 4096 * 1024 ** 2, "temperature": 44.0, "power": None}]
+    [spec] = backend.specs
+    host = spec["host_config"]
+    assert LABEL not in spec["labels"] and backend.cleaned == gpu_watch.LABEL and launcher.active == {}
+    assert spec["entrypoint"] == ["timeout"] and spec["command"][1] == "nvidia-smi"
+    assert host["mounts"] == [] and host["network_mode"] == "none" and host["read_only"] and host["mem_limit"] == 128 * 1024 ** 2
+    monkeypatch.setattr(gpu_watch, "STALE", -1)
+    assert launcher.gpu_usage() == []                                       # mesure ancienne : jamais une valeur figée
+    backend.block.set()
+    launcher.watch._thread.join(3)
+    assert len(backend.removed) == 1
 
 
 def test_a_request_that_never_comes_back_loses_its_turn(monkeypatch):

@@ -733,7 +733,7 @@ def vu(i: int):
     ids, media_token = [], None
     # Comme l'interface : vignette demandée seulement si la liste l'annonce prête (thumbnail_ready), lecture du proxy
     # seulement si la fiche l'a montré prêt (dérivé « proxy » à l'état ready) ; jamais de 404 provoqués par le test.
-    thumbs, proxies = set(), set()
+    thumbs, proxies, sizes = set(), set(), {}
     worker = is_worker(i)
     durations, my_clips, my_folders, n_folders = {}, [], [], [0]   # médias de test indexés (durée), mes créations
 
@@ -823,9 +823,11 @@ def vu(i: int):
                 st, p = get(name, f"/assets/{aid}")
                 if st == 200:
                     detail = json.loads(p)
-                    if any(d.get("kind") == "proxy" and d.get("status") == "ready" for d in detail.get("derivatives", [])):
+                    ready = next((d for d in detail.get("derivatives", []) if d.get("kind") == "proxy" and d.get("status") == "ready"), None)
+                    if ready:
                         proxies.add(aid)
-                    if detail.get("duration_seconds") or detail.get("duration"):   # indexé : subclips possibles
+                        sizes[aid] = ready.get("size_bytes") or 0
+                    if (detail.get("duration_seconds") or detail.get("duration")) and not detail.get("clip"):   # indexé, pas déjà un subclip
                         durations[aid] = float(detail.get("duration_seconds") or detail.get("duration"))
             elif name == "métadonnées":                          # schéma des métadonnées descriptives (fiche)
                 get(name, "/metadata-fields")
@@ -850,7 +852,7 @@ def vu(i: int):
                         st, _ = get("lecture : proxy (1er Mo)", f"/assets/{aid}/proxy{q}", {"Range": "bytes=0-1048575"})
                     if st == 401:
                         media_token = None
-                    elif st == 206:
+                    elif st == 206 and sizes.get(aid, 0) > 2097152:      # petit proxy (subclip) : rien après 2 Mio
                         get("lecture : proxy (saut)", f"/assets/{aid}/proxy{q}", {"Range": "bytes=2097152-3145727"})
             elif name == "dossiers":
                 get(name, "/folders")

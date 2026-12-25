@@ -36,6 +36,7 @@ API (jeton `LAUNCHER_TOKEN` exigé, sauf /health) :
   le modèle base sur le GPU et transcrit 2 s de son (cache FFMPEG_WHISPER_GPU_CHECK_SECONDS). Seule une transcription
   (`python3`, grand conteneur) peut demander `{"gpu": true, "gpu_api": "cuda"}` ; elle prend alors la mémoire
   FFMPEG_CONTAINER_MEMORY_GPU et le CPU d'un conteneur normal (moins de places qu'une transcription sur CPU).
+- `GET /gpu` : usage de la carte (calcul, mémoire, encodeur, décodeur, température), voir mam.launcher.gpu_watch.
 """
 import hmac
 import json
@@ -54,6 +55,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from mam.ffmpeg_slots import ABSOLUTE_MAX, effective_limit, parse_memory
+from mam.launcher import gpu_watch
 from mam.logs import configure_logging
 from mam.transcoder.ffmpeg import Watchdog
 from mam.transcoder.gpu import CACHE_DIR, WARM_ARGS
@@ -187,6 +189,10 @@ class DockerBackend:
         rows = self.api.containers(all=True, filters={"label": LABEL})
         return [{"id": c["Id"], "job": c["Labels"].get(LABEL), "state": c["State"], "created": c["Created"]} for c in rows]
 
+    def remove_labelled(self, label: str) -> None:
+        for c in self.api.containers(all=True, filters={"label": label}):
+            self.remove(c["Id"])
+
     def run(self, name: str, spec: dict) -> str:
         host = self.api.create_host_config(**spec["host_config"])
         container = self.api.create_container(spec["image"], command=spec["command"], entrypoint=spec["entrypoint"],
@@ -300,7 +306,7 @@ class JobIn(BaseModel):
     waiter: uuid.UUID | None = None
     priority: int = Field(0, ge=0, le=4, description="0 aucune … 3 urgent (mam.priority), 4 proxy en direct")
     waited_s: float = Field(0, ge=0, le=7 * 86_400, description="attente depuis la première demande")
-    first: bool = Field(False, description="proxy, vignette, forme d'onde : à priorité égale, avant les briques de workflow (HEAD_START)")
+    first: bool = Field(False, description="proxy, vignette, forme d'onde d'un média déposé : à priorité égale, avant les briques de workflow (HEAD_START)")
 
 
 class OutputDir(BaseModel):
@@ -352,6 +358,7 @@ class Launcher:
         self.cuda_seed: bytes | None = None # filtres CUDA compilés par ce lanceur (archive), copiés dans chaque job GPU
         self._warm_tries = 0
         self._gpu: dict[str, dict] = {}     # derniers statuts NVENC / OpenCL vérifiés (cache)
+        self.watch = gpu_watch.GpuWatch(backend, self._watch_spec)
         ncpu, mem = backend.info()
         self.host_cpus, self.host_memory = ncpu, mem
         self.limit = effective_limit(settings.max_containers, settings.memory, settings.cpus, mem, ncpu)
@@ -584,6 +591,16 @@ class Launcher:
         if api == "nvenc" and result["available"]:
             self._warm_cuda()
         return result
+
+    def _watch_spec(self) -> dict:
+        spec = self._with_gpu(self._spec(JobIn(job_id=uuid.uuid4(), args=["-version"], timeout_s=60), gpu_watch.COMMAND))
+        spec.update(entrypoint=["timeout"], labels={gpu_watch.LABEL: "1"})      # ni job, ni place occupée
+        spec["host_config"].update(mounts=[], mem_limit=128 * 1024 ** 2, memswap_limit=128 * 1024 ** 2, nano_cpus=int(0.2e9))
+        return spec
+
+    def gpu_usage(self) -> list[dict]:
+        """Usage des cartes du nœud ; vide tant qu'aucun essai n'a trouvé de carte utilisable."""
+        return self.watch.read() if any(v.get("available") for v in list(self._gpu.values())) else []
 
     def _warm_cuda(self) -> None:
         """Compile une fois les filtres CUDA (mam.transcoder.gpu.WARM_ARGS) dans un conteneur sans aucun fichier
@@ -847,6 +864,11 @@ def opencl(launcher: Annotated[Launcher, Depends(get_launcher)], refresh: bool =
 @app.get("/cuda", dependencies=[Depends(authorized)])
 def cuda(launcher: Annotated[Launcher, Depends(get_launcher)], refresh: bool = False) -> dict:
     return launcher.cuda_status(refresh)
+
+
+@app.get("/gpu", dependencies=[Depends(authorized)])
+def gpu(launcher: Annotated[Launcher, Depends(get_launcher)]) -> dict:
+    return {"gpus": launcher.gpu_usage()}
 
 
 @app.post("/jobs", dependencies=[Depends(authorized)])

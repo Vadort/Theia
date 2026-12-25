@@ -74,7 +74,7 @@ brique affiche les médias qui s'y trouvent et ses 50 derniers passages, avec le
 ### Priorité
 
 **Urgent**, **Élevé**, **Moyen** ou **Aucun** (par défaut), modifiable tant que le job n'est pas terminé. Un job prioritaire passe avant ceux
-qui attendent, sans interrompre un traitement commencé ; à priorité égale, le plus ancien d'abord (les proxys et vignettes ont 30 min d'avance sur les briques). Les sous-workflows suivent la priorité du
+qui attendent, sans interrompre un traitement commencé ; à priorité égale, le plus ancien d'abord (les proxys et vignettes des médias déposés ont 30 min d'avance sur les briques). Les sous-workflows suivent la priorité du
 job qui les a lancés. La page **Jobs** a la même colonne pour les proxys, vignettes, pivots et envois.
 
 ### Validation par une personne

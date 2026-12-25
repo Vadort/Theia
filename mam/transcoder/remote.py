@@ -178,6 +178,11 @@ class LauncherRunner:
         data = json.loads(r.data)
         return NvencStatus(bool(data.get("available")), str(data.get("reason") or ""), time.time(), data.get("conclusive", True))
 
+    def gpu_usage(self) -> list[dict]:
+        """Usage des cartes du nœud (mam.launcher.gpu_watch) ; vide sans carte, ou avec un lanceur plus ancien."""
+        r = self.http.request("GET", f"{self.url}/gpu", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=10))
+        return json.loads(r.data).get("gpus") or [] if r.status == 200 else []
+
     def capacity(self) -> dict:
         r = self.http.request("GET", f"{self.url}/capacity", headers=self._headers(), timeout=urllib3.Timeout(connect=5, read=10))
         if r.status != 200:

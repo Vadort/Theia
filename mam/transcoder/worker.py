@@ -199,6 +199,9 @@ class Transcoder:
             deriv.waiting = False
             db.commit()
             self._job.deriv_id = deriv.id
+            # Média déposé : avant les briques. Un subclip se lit déjà dans son média d'origine, et ils sont nombreux :
+            # les faire passer devant retardait les workflows (test de charge du 25/12/2026).
+            self._job.first = asset.subclip_id is None
             peaks = self._job.peaks = None               # crêtes audio relevées pendant l'encodage du proxy
             self._job.clip = clip_range(db, asset)       # subclip : seul le segment de l'original du parent est lu
 
@@ -487,7 +490,7 @@ class Transcoder:
             args = clip_inputs(args, list(self._job.clip))
         waited = False
         turn = Turn(LIVE_PRIORITY if kind == "live" else self._priority(deriv_id),
-                    on_start=lambda: waited and self._waiting(deriv_id, False), first=kind in ("proxy", "thumbnail", "waveform"))
+                    on_start=lambda: waited and self._waiting(deriv_id, False), first=getattr(self._job, "first", False) and kind in ("proxy", "thumbnail", "waveform"))
         while True:
             try:
                 with turn:
@@ -1076,6 +1079,8 @@ def main() -> None:
         partial(send_gpu.refresh, partial(ffmpeg.opencl_status, refresh=True) if docker else None),
         *([partial(transcoder.nvenc.refresh, partial(ffmpeg.nvenc_status, refresh=True) if docker else None)]
           if transcoder.nvenc is not None else [])], stop)
+    if docker and os.environ.get("METRICS_PORT"):         # usage de la carte, pour Grafana
+        threading.Thread(target=accel.watch_gpu, args=(ffmpeg.gpu_usage, s.mam_node or "local", stop), name="gpu-usage", daemon=True).start()
     _start_workflow_media(s, transcoder, slots, stop)
     # Proxys en direct : seulement là où l'enregistrement en cours est lisible (nœud de l'ingest) ; ailleurs, la file
     # « derive-live » n'est jamais lue (sinon un job prendrait un enregistrement absent de ce nœud).

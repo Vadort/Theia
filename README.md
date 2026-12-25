@@ -171,7 +171,7 @@ Rôle détaillé de chaque service : **[docs/services.md](docs/services.md)**.
 | [Développement](docs/development.md) | arborescence, tests, choix techniques |
 
 **Mesures** : [banc de performance](scripts/bench/RESULTS.md), [tests de pannes](scripts/pannes/RESULTS.md), tests de charge de
-[2 h](scripts/loadtest/RESULTS-workflows-2h.md), [3 h](scripts/loadtest/RESULTS-workflows-3h.md) et [5 h](scripts/loadtest/RESULTS-5h.md),
+[2 h](scripts/loadtest/RESULTS-workflows-2h.md), [3 h](scripts/loadtest/RESULTS-workflows-3h.md) et 5 h ([1](scripts/loadtest/RESULTS-5h.md), [2](scripts/loadtest/RESULTS-5h-proxys.md)),
 [écritures](scripts/loadtest/RESULTS-ecritures.md), [vidéos longues](scripts/loadtest/RESULTS-longs-medias.md).
 
 ## Stack technique
